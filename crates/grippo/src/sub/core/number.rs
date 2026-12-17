@@ -33,7 +33,7 @@
 //! ```
 
 use std::borrow::Cow;
-use std::fmt::{self, Write as _};
+use std::fmt::{self, NumBuffer, Write as _};
 
 use crate::sub::core::{Hint, Value};
 
@@ -73,37 +73,45 @@ impl Number {
 /// A whole number is written in decimal and a float in the shortest form that
 /// reads back as the same `f64`, as `{:?}` writes it, so `1.0` stays `1.0`.
 /// A float that isn't finite has no number text: a parser writes it as text.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct NumberText {
-    buf: [u8; Self::CAPACITY],
-    len: usize,
+    int: NumBuffer<i64>,
+    uint: NumBuffer<u64>,
+    float: FloatText,
 }
 
 impl NumberText {
-    /// Room for the longest text a finite number has: `-2.2250738585072014e-308`
-    /// is 24 bytes.
-    const CAPACITY: usize = 32;
-
     /// An empty buffer.
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            buf: [0; Self::CAPACITY],
-            len: 0,
+            int: NumBuffer::new(),
+            uint: NumBuffer::new(),
+            float: FloatText::new(),
         }
     }
 
     /// `number` as text, in place of whatever was written before.
     pub fn write(&mut self, number: Number) -> &[u8] {
-        self.len = 0;
-        // Every finite number fits, so a failed write is a non-finite float
-        // that wrote a part, and the text stops there.
-        let _ = match number {
-            Number::Int(n) => write!(self, "{n}"),
-            Number::UInt(n) => write!(self, "{n}"),
-            Number::Float(n) => write!(self, "{n:?}"),
-        };
-        &self.buf[..self.len]
+        match number {
+            Number::Int(n) => n.format_into(&mut self.int).as_bytes(),
+            Number::UInt(n) => n.format_into(&mut self.uint).as_bytes(),
+            Number::Float(n) => {
+                self.float.len = 0;
+                // Every finite float fits, so a failed write is a non-finite
+                // float that wrote a part, and the text stops there.
+                let _ = write!(self.float, "{n:?}");
+                &self.float.bytes[..self.float.len]
+            }
+        }
+    }
+}
+
+impl Clone for NumberText {
+    /// An empty buffer, because `NumBuffer` isn't `Clone` and a text lasts only
+    /// until the next `write`.
+    fn clone(&self) -> Self {
+        Self::new()
     }
 }
 
@@ -113,10 +121,30 @@ impl Default for NumberText {
     }
 }
 
-impl fmt::Write for NumberText {
+/// A float's `{:?}` text. Floats have no `format_into`.
+#[derive(Debug)]
+struct FloatText {
+    bytes: [u8; Self::CAPACITY],
+    len: usize,
+}
+
+impl FloatText {
+    /// Room for the longest text a finite float has: `-2.2250738585072014e-308`
+    /// is 24 bytes.
+    const CAPACITY: usize = 32;
+
+    const fn new() -> Self {
+        Self {
+            bytes: [0; Self::CAPACITY],
+            len: 0,
+        }
+    }
+}
+
+impl fmt::Write for FloatText {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         let end = self.len + s.len();
-        let room = self.buf.get_mut(self.len..end).ok_or(fmt::Error)?;
+        let room = self.bytes.get_mut(self.len..end).ok_or(fmt::Error)?;
         room.copy_from_slice(s.as_bytes());
         self.len = end;
         Ok(())

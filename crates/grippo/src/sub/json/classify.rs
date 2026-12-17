@@ -32,7 +32,7 @@ mod tests {
     fn each_key_failure_has_its_class() {
         let rows = [
             (KeyError::NotAnObject(Kind::List), ErrorClass::Type),
-            (KeyError::Malformed { at: 0 }, ErrorClass::Malformed),
+            (KeyError::Malformed { offset: 0 }, ErrorClass::Malformed),
             (
                 KeyError::SameKey {
                     first: 0,

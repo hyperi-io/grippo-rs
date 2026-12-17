@@ -26,7 +26,7 @@ pub type Written = Vec<(String, Vec<u8>)>;
 /// The first input where the paths disagree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Disagreement {
+pub enum DisagreementError {
     /// The paths disagree on whether the input matches, or on its fields.
     Fields {
         /// The input.
@@ -43,7 +43,7 @@ pub enum Disagreement {
     },
 }
 
-impl std::fmt::Display for Disagreement {
+impl std::fmt::Display for DisagreementError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Fields {
@@ -64,7 +64,7 @@ impl std::fmt::Display for Disagreement {
     }
 }
 
-impl std::error::Error for Disagreement {}
+impl std::error::Error for DisagreementError {}
 
 /// Run `parser` and `pattern` over every input. Field names must equal the
 /// regex's group names. A group that took no part writes nothing, on both
@@ -74,13 +74,13 @@ impl std::error::Error for Disagreement {}
 ///
 /// # Errors
 ///
-/// [`CheckError`] when `pattern` doesn't compile. A [`Disagreement`] is
+/// [`CheckError`] when `pattern` doesn't compile. A [`DisagreementError`] is
 /// returned inside `Ok` so the caller can print it in its own gate.
 pub fn check<'i, I>(
     parser: &dyn Parser,
     pattern: &str,
     inputs: I,
-) -> Result<Result<usize, Disagreement>, CheckError>
+) -> Result<Result<usize, DisagreementError>, CheckError>
 where
     I: IntoIterator<Item = &'i [u8]>,
 {
@@ -97,7 +97,7 @@ where
             _ => None,
         };
         if native.is_some() && !parser.signature().may_match(input) {
-            return Ok(Err(Disagreement::Signature {
+            return Ok(Err(DisagreementError::Signature {
                 input: input.to_vec(),
             }));
         }
@@ -112,7 +112,7 @@ where
             }))
         });
         if native != regex {
-            return Ok(Err(Disagreement::Fields {
+            return Ok(Err(DisagreementError::Fields {
                 input: input.to_vec(),
                 native,
                 regex,
@@ -190,14 +190,14 @@ mod tests {
     fn a_loose_parser_is_caught_on_the_first_input_it_gets_wrong() {
         let got = check(&pair(true, ":"), RE, INPUTS).unwrap().unwrap_err();
         assert!(
-            matches!(&got, Disagreement::Fields { input, native: Some(_), regex: None } if input == b"1:")
+            matches!(&got, DisagreementError::Fields { input, native: Some(_), regex: None } if input == b"1:")
         );
     }
 
     #[test]
     fn a_signature_that_rules_out_an_accepted_input_is_caught() {
         let got = check(&pair(false, "::"), RE, INPUTS).unwrap().unwrap_err();
-        assert!(matches!(got, Disagreement::Signature { .. }));
+        assert!(matches!(got, DisagreementError::Signature { .. }));
     }
 
     #[test]

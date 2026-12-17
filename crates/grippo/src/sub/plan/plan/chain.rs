@@ -29,6 +29,7 @@ pub use crate::sub::parser::parse::RESERVED;
 /// Why a string isn't a chain.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("chain: {reason} at byte {offset}")]
+#[non_exhaustive]
 pub struct ChainError {
     /// Byte offset into the string.
     pub offset: usize,
@@ -102,7 +103,8 @@ impl<'t> Cursor<'t> {
         loop {
             match self.peek() {
                 None => return self.fail("the field name has no closing quote"),
-                Some(b'\\') => self.at += 2,
+                // A backslash that ends the text leaves the offset at its end.
+                Some(b'\\') => self.at = (self.at + 2).min(self.text.len()),
                 Some(b'"') => break,
                 Some(_) => self.at += 1,
             }

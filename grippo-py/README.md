@@ -1,15 +1,37 @@
 # grippo
 
-Grok, regex, CEL and scrubbing on typed primitives. Up to 9 times faster than the stock Rust regex. Python binding for grippo.
+Bring the fastest Rust Grok, regex, CEL and scrubbing to Python.
 
-It replaces secrets, credential fields and personal data in log text with tokens, and gives Python [grippo](https://github.com/hyperi-io/grippo-rs)'s field scanners, literal sets, regex patterns and CEL filters over raw JSON.
+Python bindings for [grippo](https://github.com/hyperi-io/grippo-rs) Rust. Calls run grippo's Rust code, so Python gets that speed and not a port. `LiteralSet` is the exception: it wraps the aho-corasick crate.
+
+## Optimised Primitives
+
+grippo is built from optimised tuned typed primitives, one per sub-pattern: a literal, an IPv4 address, a timestamp. Each matches one thing and nothing else. `Field` and `LiteralSet` give Python those primitives ([below](#fields-and-literal-sets)).
+
+## Grok and regex
+
+`Field("IPV4")` runs grippo's scanner for that grok pattern. `StrMatcher` reads a regex as Rust's regex does and runs the cheapest check that gives the answer ([below](#patterns-and-cel-filters)). Whole grok patterns and composed parsers are in the Rust crate.
+
+## Formats and nesting
+
+`read_path` reads a field from a raw JSON record, `str` or `bytes`, with no `json.loads` ([below](#field-paths)). The other formats and parser chains are in the Rust crate.
+
+## CEL filters
+
+`Program` lowers a CEL filter to grippo's checks over raw JSON, with cel's meaning and no interpreter. `ProgramSet` runs many filters and reads each field once a record ([below](#filter-sets)).
+
+## Scrub
+
+`Scrubber` replaces secrets, credential fields and personal data in log text or any Python value with tokens ([below](#scrubbing)).
+
+## Quick look
 
 ```python
 from datetime import UTC, datetime
 
 from grippo import Field, LiteralSet, Scrubber
 
-scrubber = Scrubber()  # gitleaks' rules, every layer, mask redaction
+scrubber = Scrubber()  # the bundled rules, every layer, mask redaction
 text, report = scrubber.scrub_text("login password=hunter2 from alice@example.com")
 record, report = scrubber.scrub_value(
     {"user": {"password": "hunter2"}, "at": datetime.now(UTC)}
@@ -20,13 +42,17 @@ LiteralSet(["db-1", "alice"], boundary=True).find_all(
 )  # [(0, 5, 1), (9, 13, 0)]
 ```
 
+PyPI has one abi3 wheel a platform, for CPython 3.11 and later. It has no wheel or source package for free-threaded Python (3.14t). A call over text or a record of 4096 bytes or more lets go of the GIL while it runs, and so does every scrub, every compile and a filter that runs on cel, so threads share the work.
+
+The Linux x86_64 wheel is built for x86-64-v3 with PCLMULQDQ. It needs an Intel Haswell (2013) or newer CPU, or an AMD Excavator (2015) or newer one. An older CPU, or a VM whose CPU model lacks AVX2, can't run it. The aarch64 Linux, Apple Silicon macOS and Windows x86_64 builds use no target CPU flags.
+
 ## Scrubbing
 
 Build one `Scrubber` and share it across threads.
 
 - `scrub_text_or_none(text)` gives the scrubbed text, or `None` when there's no change, so a caller that just wants to know skips the copy.
 - A value runs on through a lone surrogate in `scrub_text` and is masked whole. A surrogate outside a masked value comes back as it went in.
-- `scrub_value(value, *, default=None, max_depth=32, max_strings=64)` reads any Python value the way a log record's fields are read. A dict's own keys and string values are always read. A list or dict that `max_strings` or `max_nodes` cuts partway reads as `["<elided: N more items>"]` or `{"<elided>": "N more entries"}` with N its length, and so does each holding it below the record, so a value never goes out without the keys beside it, as `{"value": ..., "name": "password"}` needs. A container `max_depth` deep reads `<depth limit>`, and one inside itself `<cycle>`. NaN and the infinities read by name. Anything else, such as `bytes`, `datetime`, `Decimal` or a `set`, goes through `default`, `str` when `None`, and one that raises reads `<unprintable TYPE>`. Keys are scrubbed too, and their order is kept.
+- `scrub_value(value, *, default=None, max_depth=32, max_strings=64, max_nodes=100_000)` reads any Python value the way a log record's fields are read. A dict's own keys and string values are always read. A list or dict that `max_strings` or `max_nodes` cuts partway reads as `["<elided: N more items>"]` or `{"<elided>": "N more entries"}` with N its length, and so does each holding it below the record, so a value never goes out without the keys beside it, as `{"value": ..., "name": "password"}` needs. A container `max_depth` deep reads `<depth limit>`, and one inside itself `<cycle>`. NaN and the infinities read by name. Anything else, such as `bytes`, `datetime`, `Decimal` or a `set`, goes through `default`, `str` when `None`, and one that raises reads `<unprintable TYPE>`. Keys are scrubbed too, and their order is kept.
 - In `scrub_value`, a tuple, or a two-item list inside a list, whose first item names a credential keeps the name and masks the value, as a header list holds them. An int past 64 bits reads as its decimal text. `None` or an empty string under a credential name is kept, as there is nothing in it.
 - `Scrubber(only_rules=[...])` builds just those config rules. `without_rules=[...]` leaves rules out by id, a PII check or the credential-field rule included.
 - `Scrubber(redaction="hash", hash_key=...)` writes `[<RULE>_<32 hex>]`, the first 16 bytes of HMAC-SHA384 over the secret, keyed as [below](#keys-and-hash-keys).
@@ -34,10 +60,11 @@ Build one `Scrubber` and share it across threads.
 
 The module functions need no `Scrubber`:
 
-- `is_credential_name(name, parent="", *, extra=())` says whether a field name holds a credential, and `mask_text(text, mask, *, extra=())` masks every credential value in a text. `extra` adds terms to `SENSITIVE_FIELDS`, a `frozenset`, for that call.
+- `is_credential_name(name, parent=None, *, extra=None)` says whether a field name holds a credential, and `mask_text(text, mask=MASK_VALUE, *, extra=None)` masks every credential value in a text. `extra` adds terms to `SENSITIVE_FIELDS`, a `frozenset`, for that call.
 - The text layer and `mask_text` mask a header value an HTTP client's error quotes as refused, whole and past `\` escapes: `Illegal header value b'Basic dXNlcg=='` keeps its head and quotes and loses the value. One that never closes is masked to the end of its line.
 - `mask_url_userinfo(text, mask=MASK_VALUE, *, keep_user=True)` masks every URL password, and the user too with `keep_user=False`. `MASK_VALUE` is `***REDACTED***`.
 - `url_passwords(text)` lists every URL password in a text, as written.
+- `url_userinfos(text)` lists every URL userinfo in a text, as written: `user:password`, or `user` alone for `ssh://git@host`. The authority ends at the first `/`, `?` or `#`, so `https://h/a@b` has none, and not at white space, so a guard on one value refuses it when the list isn't empty. An empty userinfo is listed as `""`. `url_passwords` reads further so a password holding `/`, `?` or `#` is masked whole.
 - `rule_token(rule)` gives the stem of the token a rule writes: `rule_token("credit-card")` is `CREDIT_CARD`, written as `[CREDIT_CARD_REDACTED]`.
 
 ## Keys and hash keys
@@ -57,7 +84,7 @@ The module functions need no `Scrubber`:
 ## Rule ids
 
 - An id in `only_rules` or `without_rules` that no rule has is a `ValueError` naming it and the argument it came from.
-- `known_rules(config=None)` gives `(rule, layer)` for every id a `Scrubber` built from that config accepts, gitleaks' own by default. It builds nothing.
+- `known_rules(config=None)` gives a `RuleId(rule, layer)` for every id a `Scrubber` built from that config accepts, grippo's bundled rules by default. It builds nothing.
 - `PII_RULES` is the id of every PII check, in the order they run, and `FIELD_RULE` is `credential-field`, the id of a value redacted for its field name.
 - `Scrubber.rules()` gives `(rule, layer)` for each rule that scrubber runs.
 - `Scrubber.skipped()` gives `(name, kind, reason)` for each rule or `except_fields` path the build left out. `kind` is `rule` or `field_path`.
@@ -68,6 +95,12 @@ The module functions need no `Scrubber`:
 - `fullmatch(text)` says whether the field, read from the start, takes all of the text. `scan(text, at=0)` gives where it ends from an index, and `find_all(text)` the `(start, end)` of each match. Indices are `str` indices.
 - `Field("IPV6", validate=True)` takes an address whole with no `:` or `.` beside it that would extend it, and `Field("PORT", validate=True)` holds a port to 16 bits. `IPV4` holds each octet to 255 or less with or without it.
 - `LiteralSet(literals, *, boundary=False)` finds every literal in one pass. `find_all(text)` gives `(start, end, index)`: leftmost first, the longest at one start, none overlapping. With `boundary`, a match has no ASCII letter or digit beside it, and a literal that fails that gives way to a shorter one at the same start, as `(?<![A-Za-z0-9])(?:...)(?![A-Za-z0-9])` does with its alternatives longest first.
+
+## Field paths
+
+- `read_path(record, segments)` gives what a JSON record, `str` or `bytes`, holds at a path of keys, one key a step, into objects only and never an array. A string is its decoded text, a bool `true` or `false`, and a number a `NumberText`, a `str` printed as `serde_json` prints it: `1.50` reads `1.5`, `1e2` reads `100.0` and `-0` reads `-0.0`.
+- A field with no text is a marker: `MISSING` for an absent key or a step into a value that isn't an object, `NULL`, and `COMPOSITE` for an object or an array. A marker comes back from `pickle` and `copy` as itself, so `is MISSING` still holds. A record nested past 64 levels, malformed where the path reads, or holding a key on the path twice in one object, is a `ValueError`, because `json.loads` keeps the last of two keys and grippo's lookups the first.
+- `parse_path("a.b")` gives `("a", "b")`, and `None` for empty text or an empty key. `present_text(found)` is the text when it is non-empty, else `None`. `normalised_number(text)` prints JSON number text as `read_path` does, and leaves text that is no JSON number as it is.
 
 ## Patterns and CEL filters
 

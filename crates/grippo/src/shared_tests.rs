@@ -66,11 +66,13 @@ fn the_matchers_are_shared() {
 #[test]
 fn the_field_types_are_shared() {
     use crate::field::{Edge, Field, Scan};
-    use crate::ip::{IpNetwork, IpNetworkError};
+    use crate::ip::{IpNetwork, IpNetworkError, IpSet, IpSetError};
     shared::<Edge>();
     shared::<Field>();
     shared::<IpNetwork>();
     shared::<IpNetworkError>();
+    shared::<IpSet>();
+    shared::<IpSetError>();
     shared::<Scan>();
 }
 
@@ -122,11 +124,11 @@ fn the_parse_types_are_shared() {
     shared::<ParseStatus>();
     shared::<TraceStep>();
     shared::<Trace>();
-    #[cfg(feature = "both-paths")]
+    #[cfg(feature = "parse-both-paths")]
     {
-        use crate::parse::both_paths::{CheckError, Disagreement, Written};
+        use crate::parse::both_paths::{CheckError, DisagreementError, Written};
         shared::<CheckError>();
-        shared::<Disagreement>();
+        shared::<DisagreementError>();
         shared::<Written>();
     }
 }
@@ -143,7 +145,7 @@ fn the_engines_built_once_are_shared() {
     #[cfg(feature = "json")]
     {
         shared::<crate::json::KeyIndex>();
-        shared::<crate::json::LiteralIndex>();
+        shared::<crate::json::LiteralRowSet>();
         shared::<crate::json::Paths>();
     }
     #[cfg(any(
@@ -165,9 +167,9 @@ fn the_engines_built_once_are_shared() {
 #[test]
 fn the_time_types_are_shared() {
     use crate::time::{
-        ChronoFormat, EpochUnit, FormatCache, Fraction, IsoProfile, JavaPattern, RenderFormat,
-        Stamp, StrftimeFormat, StrptimeDialect, StrptimeFormat, TimeDefaults, TimeError,
-        TimeFormat, YearRule,
+        ChronoFormat, EpochUnit, FormatCache, FormatError, Fraction, IsoProfile, JavaPattern,
+        RangeError, RenderFormat, Stamp, StrftimeFormat, StrptimeDialect, StrptimeFormat,
+        TimeDefaults, TimeError, TimeFormat, YearRule,
     };
     shared::<ChronoFormat>();
     shared::<EpochUnit>();
@@ -183,6 +185,8 @@ fn the_time_types_are_shared() {
     shared::<StrptimeDialect>();
     shared::<TimeDefaults>();
     shared::<TimeError>();
+    shared::<RangeError>();
+    shared::<FormatError>();
     shared::<TimeFormat>();
 }
 
@@ -236,6 +240,10 @@ fn the_stock_parsers_are_shared() {
         shared::<crate::format::gelf::Gelf>();
         shared::<crate::format::gelf::GelfConfig>();
     }
+    #[cfg(feature = "format-hec")]
+    shared::<crate::format::hec::Hec>();
+    #[cfg(feature = "format-beats")]
+    shared::<crate::format::beats::Beats>();
     #[cfg(feature = "format-kv")]
     {
         shared::<crate::format::kv::Kv>();

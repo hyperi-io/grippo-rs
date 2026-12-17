@@ -90,7 +90,7 @@ mod tests {
     fn each_percent_failure_has_its_class() {
         use crate::sub::text::uri::percent::PercentError;
         let rows = [
-            (PercentError::BadEscape { at: 0 }, ErrorClass::Malformed),
+            (PercentError::BadEscape { offset: 0 }, ErrorClass::Malformed),
             (PercentError::Utf8 { valid_up_to: 0 }, ErrorClass::Malformed),
         ];
         for (error, class) in rows {

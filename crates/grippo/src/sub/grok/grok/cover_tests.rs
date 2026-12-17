@@ -129,8 +129,8 @@ fn agrees(g: &Grok, pattern: &str, line: &[u8]) -> bool {
 /// lines, lines the steps decided).
 fn walk(reach: Reach, dialect: Dialect) -> (usize, usize, usize) {
     let lib = Library::default();
-    let mut names: Vec<&String> = lib.defs.keys().collect();
-    names.sort();
+    let mut names: Vec<&str> = lib.names().collect();
+    names.sort_unstable();
     let (mut patterns, mut lines, mut decided) = (0, 0, 0);
     for name in names {
         let p = format!("%{{{name}:f}}");

@@ -36,6 +36,7 @@
 //! ```
 
 use std::borrow::Cow;
+use std::ops::ControlFlow;
 
 use crate::sub::core::Value;
 
@@ -55,17 +56,17 @@ mod xml;
 #[doc(hidden)]
 pub use crate::sub::record::json::Wanted;
 #[cfg(feature = "parse")]
-pub use fields::FieldsAt;
+pub use fields::{FieldsAt, FieldsJsonError};
 #[cfg(feature = "parse")]
 #[doc(hidden)]
-pub use fields::{Spot, names_after, spot, write_strings};
+pub use fields::{NamesAfter, Spot, names_after, spot, write_strings};
 pub use json::Json;
 #[doc(hidden)]
 pub use json::ReadPlan;
 #[doc(hidden)]
 pub use json::{WalkBufs, Walked};
 pub use line::Line;
-pub use literal_rows::LiteralRows;
+pub use literal_rows::LiteralRowSet;
 #[cfg(feature = "parse")]
 #[doc(hidden)]
 pub use nested::FirstRead;
@@ -79,17 +80,38 @@ pub use xml::{Xml, XmlAt};
 
 pub use crate::sub::core::{Kind, Miss};
 
-/// A string literal holding no `"` or `\`, so a JSON string spelling it byte
-/// for byte between its quotes is its text with no decode.
+/// The position in `items` of the item `order` ranks equal, with `new()` pushed
+/// when there is none. `sorted` holds the positions in the order `order` ranks
+/// their items, for a binary search with no hashing and no allocation on a hit.
+fn find_or_add<T>(
+    items: &mut Vec<T>,
+    sorted: &mut Vec<usize>,
+    order: impl Fn(&T) -> std::cmp::Ordering,
+    new: impl FnOnce() -> T,
+) -> usize {
+    match sorted.binary_search_by(|&i| order(&items[i])) {
+        Ok(at) => sorted[at],
+        Err(at) => {
+            sorted.insert(at, items.len());
+            items.push(new());
+            items.len() - 1
+        }
+    }
+}
+
+/// A string literal holding no `"`, `\` or byte below 0x20, so a JSON string
+/// spelling it byte for byte between its quotes is its text with no decode.
+/// JSON bars a raw byte below 0x20 from a string, so none spells a literal.
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlainLiteral(Box<str>);
 
 impl PlainLiteral {
-    /// `text` as a plain literal, `None` when it holds a `"` or `\`.
+    /// `text` as a plain literal, `None` when it holds a `"`, `\` or byte
+    /// below 0x20.
     #[must_use]
     pub fn new(text: &str) -> Option<Self> {
-        (!text.contains(['"', '\\'])).then(|| Self(text.into()))
+        (!text.bytes().any(|b| b == b'"' || b == b'\\' || b < 0x20)).then(|| Self(text.into()))
     }
 
     /// The literal's text.
@@ -165,9 +187,12 @@ pub trait Record<'a>: Copy {
     /// past `f64`, is a [`Value::Str`] holding its text as written. Every
     /// other value reads as [`Record::value`] reads it. A `Fields` value
     /// reads under its hint, as `number_from_hint` does: `Int` is whole and
-    /// `Float` is a double. The exact reading covers a value that isn't a
-    /// list or an object: one built as JSON, from a parser's fields, writes
-    /// its numbers as `value` reads them.
+    /// `Float` is a double. A list or an object is JSON text that keeps its
+    /// numbers as written: a JSON source's own text, or one built from a
+    /// parser's fields, where an `Int` field is written from its digits and a
+    /// `Float` field spelled as a JSON number as spelled. A number in it past
+    /// `f64` is a string holding its text, so the text stays JSON that
+    /// `serde_json` reads.
     ///
     /// An implementation has to say what it reads, so a source can't hand a
     /// store a rounded integer by leaving it out. A source whose values are
@@ -261,19 +286,25 @@ pub trait Record<'a>: Copy {
     /// set together skips the paths not wanted where that saves a read. The
     /// default is [`Record::find_all`] where every path is wanted, and a
     /// [`Record::find_in`] for each path wanted otherwise.
+    ///
+    /// Returns `true` where a wanted path `out` got no call for is
+    /// [`Miss::MissingRoot`], so the caller fills those in one pass. The
+    /// default calls `out` for every wanted path and returns `false`.
     #[doc(hidden)]
     fn find_some<F: FnMut(usize, Result<Self::At, Miss>)>(
         self,
         reads: &Reads,
         wanted: &Wanted,
         mut out: F,
-    ) {
+    ) -> bool {
         if wanted.is_all() {
-            return self.find_all(reads, out);
+            self.find_all(reads, out);
+            return false;
         }
         for i in (0..reads.len()).filter(|&i| wanted.has(i)) {
             out(i, self.find_in(reads, i));
         }
+        false
     }
 
     /// The raw JSON bytes this record reads, and how a value's JSON text in
@@ -300,6 +331,20 @@ pub enum Name<'n> {
     /// as an XML namespace declaration's URI, decoded.
     Context(&'n [u8]),
 }
+
+/// What a [`KeyPath`] hands each key to: `Break` once it needs no more.
+#[doc(hidden)]
+pub type KeyVisit<'v> = &'v mut dyn FnMut(&str) -> ControlFlow<()>;
+
+/// Visits the keys of a node's path, root first, as a walk's nodes are keyed,
+/// until the visit breaks.
+#[doc(hidden)]
+pub type KeyPath<'k> = &'k dyn Fn(KeyVisit<'_>) -> ControlFlow<()>;
+
+/// The [`KeyPath`] of the value a [`Name`] belongs to: a scrub reads the name
+/// where it reads that value. `None` where the walk can't place the name.
+#[doc(hidden)]
+pub type NameKeys<'k> = Option<KeyPath<'k>>;
 
 /// One value a walk reaches.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -390,12 +435,13 @@ pub trait Walk<'a>: Record<'a> {
     /// processing instruction's target, as [`Name::Literal`], and a field's
     /// name as [`Name::Path`]. An XML namespace declaration's value, which
     /// is no node, goes as [`Name::Context`]. A JSON object's key is its
-    /// node's, at [`Node::key_at`].
+    /// node's, at [`Node::key_at`]. Each name comes with the path of the
+    /// value it belongs to, [`NameKeys`].
     #[doc(hidden)]
     fn walk_named<F: FnMut(Node<'a, Self::At>)>(
         self,
         visit: F,
-        _names: &dyn Fn(Name<'_>),
+        _names: &dyn Fn(Name<'_>, NameKeys<'_>),
     ) -> Result<(), Miss> {
         self.walk(visit)
     }

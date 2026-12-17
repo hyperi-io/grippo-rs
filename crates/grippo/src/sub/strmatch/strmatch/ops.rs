@@ -22,7 +22,7 @@ use regex_automata::{Anchored, Input};
 
 use super::cached::Lease;
 use super::dialect;
-use super::plan::{BacktrackLimit, JavaEnd, Matches, Plan, count_regex, count_run, resume};
+use super::plan::{BacktrackLimitError, JavaEnd, Matches, Plan, count_regex, count_run, resume};
 use super::replace::{self, Part};
 use super::{Match, StrMatcher, on_boundaries};
 
@@ -117,80 +117,80 @@ pub enum ReplaceSyntax {
 }
 
 /// Why [`StrMatcher::try_replacement`] refused a replacement, where its
-/// syntax's engine throws. `at` is the byte offset of the `$` or `\`.
+/// syntax's engine throws. `offset` is the byte offset of the `$` or `\`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ReplaceError {
     /// A `$` ends the text.
-    #[error("the `$` at byte {at} ends the replacement")]
+    #[error("the `$` at byte {offset} ends the replacement")]
     MissingGroup {
         /// Where the `$` is.
-        at: usize,
+        offset: usize,
     },
     /// A `$` before neither a digit nor `{`.
-    #[error("the `$` at byte {at} is followed by neither a digit nor `{{`")]
+    #[error("the `$` at byte {offset} is followed by neither a digit nor `{{`")]
     IllegalReference {
         /// Where the `$` is.
-        at: usize,
+        offset: usize,
     },
     /// `$N` whose first digit is past the last group.
-    #[error("`${number}` at byte {at} names no group")]
+    #[error("`${number}` at byte {offset} names no group")]
     NoGroup {
         /// The group number read.
         number: usize,
         /// Where the `$` is.
-        at: usize,
+        offset: usize,
     },
     /// `${` not followed by ASCII letters and digits, a letter first, then `}`.
-    #[error("the `${{` at byte {at} doesn't hold a group name")]
+    #[error("the `${{` at byte {offset} doesn't hold a group name")]
     BadName {
         /// Where the `$` is.
-        at: usize,
+        offset: usize,
     },
     /// `${name}` where no group has that name.
-    #[error("`${{{name}}}` at byte {at} names no group")]
+    #[error("`${{{name}}}` at byte {offset} names no group")]
     NoGroupNamed {
         /// The name read.
         name: String,
         /// Where the `$` is.
-        at: usize,
+        offset: usize,
     },
     /// A `\` ends the text, with nothing to escape.
-    #[error("the `\\` at byte {at} ends the replacement")]
+    #[error("the `\\` at byte {offset} ends the replacement")]
     TrailingBackslash {
         /// Where the `\` is.
-        at: usize,
+        offset: usize,
     },
     /// A reference, in a Python or sed replacement, to a group number the
     /// pattern doesn't have.
-    #[error("the reference to group {number} at byte {at} names no group")]
+    #[error("the reference to group {number} at byte {offset} names no group")]
     GroupRef {
         /// The group number read.
         number: usize,
         /// Where the `\` is.
-        at: usize,
+        offset: usize,
     },
     /// A reference, in a Python replacement, to a group name the pattern
     /// doesn't have.
-    #[error("the reference to group `{name}` at byte {at} names no group")]
+    #[error("the reference to group `{name}` at byte {offset} names no group")]
     UnknownName {
         /// The name read.
         name: String,
         /// Where the `\` is.
-        at: usize,
+        offset: usize,
     },
     /// A Python `\g<...>` that isn't well formed.
-    #[error("the `\\g` at byte {at} doesn't hold a group number or name in `<>`")]
+    #[error("the `\\g` at byte {offset} doesn't hold a group number or name in `<>`")]
     BadReference {
         /// Where the `\` is.
-        at: usize,
+        offset: usize,
     },
     /// An escape the syntax rejects, or sed's case conversion, which isn't
     /// read.
-    #[error("the escape at byte {at} isn't one this syntax reads")]
+    #[error("the escape at byte {offset} isn't one this syntax reads")]
     BadEscape {
         /// Where the `\` is.
-        at: usize,
+        offset: usize,
     },
 }
 
@@ -670,11 +670,11 @@ impl StrMatcher {
     ///
     /// # Errors
     ///
-    /// [`BacktrackLimit`] when the search didn't finish.
-    pub fn try_captures(&self, hay: &[u8]) -> Result<Option<Captures>, BacktrackLimit> {
+    /// [`BacktrackLimitError`] when the search didn't finish.
+    pub fn try_captures(&self, hay: &[u8]) -> Result<Option<Captures>, BacktrackLimitError> {
         let mut caps = self.create_captures();
         if !self.captures_from(&self.plan, hay, 0, &mut caps) {
-            return Err(BacktrackLimit);
+            return Err(BacktrackLimitError);
         }
         Ok(caps.slots.is_match().then_some(caps))
     }
@@ -732,7 +732,8 @@ impl StrMatcher {
 
     /// The groups of every non-overlapping match, in order. On the Regex tier
     /// each match is searched for as the iterator is advanced, on a cache the
-    /// iterator holds until its last match or its drop. The other tiers find
+    /// iterator holds from when it is made until its first `None` or its drop.
+    /// Under Java's rule for empty matches, and on the other tiers, it finds
     /// every match up front.
     pub fn captures_iter(&self, hay: &[u8]) -> impl Iterator<Item = Captures> {
         let kind = match &self.plan {
@@ -740,12 +741,12 @@ impl StrMatcher {
                 let input = Input::new(hay);
                 if self.non_empty {
                     CapturesKind::Run {
-                        lease: r.lease(),
+                        lease: r.lease(hay.len()),
                         input,
                     }
                 } else {
                     CapturesKind::Regex {
-                        lease: r.lease(),
+                        lease: r.lease(hay.len()),
                         it: Searcher::new(input),
                     }
                 }
@@ -958,13 +959,13 @@ impl StrMatcher {
     ///
     /// # Errors
     ///
-    /// [`BacktrackLimit`] when the search didn't finish.
+    /// [`BacktrackLimitError`] when the search didn't finish.
     pub fn try_replacen_str<'h>(
         &self,
         hay: &'h str,
         limit: usize,
         rep: &Replacement,
-    ) -> Result<Cow<'h, str>, BacktrackLimit> {
+    ) -> Result<Cow<'h, str>, BacktrackLimitError> {
         if let Some(done) = self.replacen_text(hay, limit, rep)? {
             return Ok(done);
         }
@@ -984,7 +985,7 @@ impl StrMatcher {
         hay: &'h str,
         limit: usize,
         rep: &Replacement,
-    ) -> Result<Option<Cow<'h, str>>, BacktrackLimit> {
+    ) -> Result<Option<Cow<'h, str>>, BacktrackLimitError> {
         let Text::Str(text) = &rep.text else {
             return Ok(None);
         };
@@ -1015,7 +1016,7 @@ impl StrMatcher {
             })
         };
         if !complete {
-            return Err(BacktrackLimit);
+            return Err(BacktrackLimitError);
         }
         if !pieces.whole {
             return Ok(None);
@@ -1047,13 +1048,13 @@ impl StrMatcher {
     ///
     /// # Errors
     ///
-    /// [`BacktrackLimit`] when the search didn't finish.
+    /// [`BacktrackLimitError`] when the search didn't finish.
     pub fn try_replacen<'h>(
         &self,
         hay: &'h [u8],
         limit: usize,
         rep: &Replacement,
-    ) -> Result<Cow<'h, [u8]>, BacktrackLimit> {
+    ) -> Result<Cow<'h, [u8]>, BacktrackLimitError> {
         let mut out: Option<Vec<u8>> = None;
         let mut last = 0;
         let mut done = 0;
@@ -1083,7 +1084,7 @@ impl StrMatcher {
             })
         };
         if !complete {
-            return Err(BacktrackLimit);
+            return Err(BacktrackLimitError);
         }
         Ok(out.map_or(Cow::Borrowed(hay), |mut dst| {
             dst.extend_from_slice(&hay[last..]);
@@ -1118,12 +1119,12 @@ impl StrMatcher {
     ///
     /// # Errors
     ///
-    /// [`BacktrackLimit`] when the search didn't finish.
+    /// [`BacktrackLimitError`] when the search didn't finish.
     pub fn try_splitn<'h>(
         &self,
         hay: &'h [u8],
         limit: usize,
-    ) -> Result<impl Iterator<Item = &'h [u8]>, BacktrackLimit> {
+    ) -> Result<impl Iterator<Item = &'h [u8]>, BacktrackLimitError> {
         let matches = self.matches(hay, None, limit.saturating_sub(1))?;
         Ok(CutPieces {
             cuts: Cuts::new(matches, hay.len(), limit),
@@ -1212,7 +1213,7 @@ impl StrMatcher {
     ) -> bool {
         self.fit(caps);
         if let (Plan::Meta(r), false, true) = (&self.plan, self.java_empty, self.non_empty) {
-            let mut lease = r.lease();
+            let mut lease = r.lease(hay.len());
             let mut input = Input::new(hay).span(from.min(hay.len())..hay.len());
             loop {
                 lease.search_captures(&input, &mut caps.slots);
@@ -1247,7 +1248,7 @@ impl StrMatcher {
         mut f: impl FnMut(&Captures) -> bool,
     ) -> bool {
         let mut lease = match &self.plan {
-            Plan::Meta(r) => Some(r.lease()),
+            Plan::Meta(r) => Some(r.lease(hay.len())),
             _ => None,
         };
         let mut at = from;
@@ -1276,7 +1277,7 @@ impl StrMatcher {
     ) -> bool {
         match plan {
             Plan::Meta(r) => {
-                let mut lease = r.lease();
+                let mut lease = r.lease(hay.len());
                 each_search(
                     hay,
                     from,
@@ -1300,7 +1301,7 @@ impl StrMatcher {
             Plan::LineEnd(le) => match (le.terminators.final_in(hay), &le.java) {
                 (None, _) => self.each_captures_on(&le.inner, hay, from, caps, f),
                 (Some(_), JavaEnd::Regex { find, groups, .. }) => {
-                    let mut lease = groups.as_ref().unwrap_or(find).lease();
+                    let mut lease = groups.as_ref().unwrap_or(find).lease(hay.len());
                     each_search(
                         hay,
                         from,

@@ -6,12 +6,14 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
+use std::fmt::NumBuffer;
+
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::fmt::strtime::BrokenDownTime;
 use jiff::tz::{Offset, TimeZone};
 
-use super::{JavaPattern, StrftimeFormat, StrptimeDialect, TimeError, TimeFormat};
+use super::{FormatError, JavaPattern, StrftimeFormat, StrptimeDialect, TimeError, TimeFormat};
 
 /// How many fraction digits [`RenderFormat::Rfc3339`] writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,19 +68,19 @@ impl RenderFormat {
     ///
     /// # Errors
     ///
-    /// [`TimeError::Directive`] for a directive jiff can't write, and for any
+    /// [`FormatError::Directive`] for a directive jiff can't write, and for any
     /// format in [`StrptimeDialect::Chrono`], which only reads, and
-    /// [`TimeError::Pattern`] for a Java-style pattern that doesn't build.
-    pub fn strftime(dialect: StrptimeDialect, format: &str) -> Result<Self, TimeError> {
+    /// [`FormatError::Pattern`] for a Java-style pattern that doesn't build.
+    pub fn strftime(dialect: StrptimeDialect, format: &str) -> Result<Self, FormatError> {
         let built = match TimeFormat::translate(dialect, format)? {
             TimeFormat::Java(pattern) => return Ok(Self::Java(pattern)),
             TimeFormat::Strptime(translated) => translated,
-            _ => return Err(TimeError::Directive(format.to_owned())),
+            _ => return Err(FormatError::Directive(format.to_owned())),
         };
         let mut out = String::new();
         BrokenDownTime::from(&Timestamp::UNIX_EPOCH.to_zoned_datetime(TimeZone::UTC))
             .format(built.as_str().as_bytes(), &mut out)
-            .map_err(|_| TimeError::Directive(format.to_owned()))?;
+            .map_err(|_| FormatError::Directive(format.to_owned()))?;
         Ok(Self::Strftime(StrftimeFormat::new(
             built.as_str().to_owned(),
         )))
@@ -119,7 +121,7 @@ pub fn render_into(
         RenderFormat::Strftime(fmt) => {
             BrokenDownTime::from(&ts.to_zoned_datetime(zone.clone()))
                 .format(fmt.as_str().as_bytes(), out)
-                .map_err(TimeError::read)?;
+                .map_err(TimeError::write)?;
         }
         RenderFormat::Java(pattern) => pattern.print(ts, zone, out),
     }
@@ -131,20 +133,12 @@ pub(super) fn number(out: &mut String, value: i128, width: usize) {
     if value < 0 {
         out.push('-');
     }
-    let mut digits = [0_u8; 40];
-    let mut v = value.unsigned_abs();
-    let mut len = 0;
-    while v > 0 || len == 0 {
-        digits[len] = u8::try_from(v % 10).unwrap_or(0);
-        v /= 10;
-        len += 1;
-    }
-    for _ in len..width {
+    let mut buf = NumBuffer::new();
+    let digits = value.unsigned_abs().format_into(&mut buf);
+    for _ in digits.len()..width {
         out.push('0');
     }
-    for &d in digits[..len].iter().rev() {
-        out.push(char::from(b'0' + d));
-    }
+    out.push_str(digits);
 }
 
 /// `YYYY-MM-DD`, with a sign and five places for a year before 0.

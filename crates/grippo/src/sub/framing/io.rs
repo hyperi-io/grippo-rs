@@ -19,6 +19,7 @@
 //! never ends a long-running reader.
 
 mod scan;
+pub(crate) mod split;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -37,7 +38,7 @@ use crate::sub::framing::frame::StreamConfig;
 use text::Text;
 
 pub use scan::{ScanStep, Scanner};
-pub use write::{WriteRefused, Writer};
+pub use write::{WriteError, Writer};
 
 /// One item of a framed stream, its bytes held as `B`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +56,7 @@ pub enum StreamFrame<B> {
         /// Its first bytes, when [`StreamConfig::keep_head`] asks for any.
         head: Option<Box<[u8]>>,
     },
-    /// Bytes a JSON split couldn't read.
+    /// Bytes a JSON or `MessagePack` split couldn't read.
     Malformed {
         /// Where, as a stream offset.
         offset: u64,
@@ -132,6 +133,9 @@ pub(crate) struct Feed {
     text: Option<Text>,
     /// An input decoded to UTF-8, kept for its capacity.
     decoded: Vec<u8>,
+    /// Whether the last input left nothing held and the scanner at rest, as
+    /// [`Self::note_idle`] found it.
+    idle: bool,
 }
 
 /// An [`Emit`] that owns every frame's bytes, for text decoded into a
@@ -155,24 +159,38 @@ impl<'t, 'a, E: Emit<'a>> Emit<'t> for Owned<'_, 'a, E> {
 const JOIN_STEP: usize = 256;
 
 impl Feed {
+    #[inline]
     pub(crate) fn new(config: &StreamConfig) -> Self {
         Self {
             scanner: Scanner::new(config),
             held: Vec::new(),
             text: Text::new(config.encoding),
             decoded: Vec::new(),
+            idle: false,
         }
+    }
+
+    /// Whether the feed frames the next input as a new one would, once a byte
+    /// order mark is ruled out, as of the last [`Self::note_idle`].
+    #[inline]
+    pub(crate) const fn idle(&self) -> bool {
+        self.idle
+    }
+
+    /// Record whether the feed holds nothing and its scanner is at rest.
+    pub(crate) const fn note_idle(&mut self) {
+        self.idle = self.held.is_empty() && self.scanner.idle();
+    }
+
+    /// Rule out a byte order mark, as bytes framed before this feed did.
+    pub(crate) const fn rule_bom(&mut self) {
+        self.scanner.rule_bom();
     }
 
     /// Bytes held of a frame cut across inputs.
     #[doc(hidden)]
     pub const fn held(&self) -> usize {
         self.held.len()
-    }
-
-    /// Stream bytes fed so far: the stream offset of the next input.
-    pub(crate) fn fed(&self) -> u64 {
-        self.scanner.consumed() + u64::try_from(self.held.len()).unwrap_or(u64::MAX)
     }
 
     /// Frame `input`, the next bytes of the stream, `eof` when it is the
@@ -186,7 +204,8 @@ impl Feed {
         }
     }
 
-    /// Decode `input` to UTF-8, then frame it with each frame owned.
+    /// Decode `input` to UTF-8, then frame it with each frame owned. A stream
+    /// that settles on UTF-8 drops its decoder, so later inputs are borrowed.
     #[inline(never)]
     fn push_decoded<'a>(&mut self, input: &[u8], eof: bool, emit: &mut impl Emit<'a>) {
         let mut decoded = std::mem::take(&mut self.decoded);
@@ -195,6 +214,10 @@ impl Feed {
             text.push(input, eof, |bytes| decoded.extend_from_slice(bytes));
         }
         self.push_utf8(&decoded, eof, &mut Owned(emit, PhantomData));
+        if self.text.as_ref().is_some_and(Text::is_utf8) {
+            self.text = None;
+            decoded = Vec::new();
+        }
         self.decoded = decoded;
     }
 
@@ -355,7 +378,7 @@ impl<R: BufRead> Iterator for Frames<R> {
 /// # Errors
 ///
 /// The writer's error, or [`io::ErrorKind::InvalidInput`] holding the
-/// [`WriteRefused`] for a record that wouldn't read back as itself. The records
+/// [`WriteError`] for a record that wouldn't read back as itself. The records
 /// before it are written. [`write_error_class`] tells the two apart.
 pub fn write_frames<W, I>(mut writer: W, config: &StreamConfig, records: I) -> io::Result<()>
 where
@@ -382,12 +405,12 @@ where
 }
 
 /// The class of an error from [`write_frames`] or the tokio helpers: the
-/// [`WriteRefused`] class for a record they refused, and
+/// [`WriteError`] class for a record they refused, and
 /// [`ErrorClass::External`] for the writer's own error.
 #[must_use]
 pub fn write_error_class(error: &io::Error) -> ErrorClass {
     error
         .get_ref()
-        .and_then(|e| e.downcast_ref::<WriteRefused>())
+        .and_then(|e| e.downcast_ref::<WriteError>())
         .map_or(ErrorClass::External, Classify::class)
 }

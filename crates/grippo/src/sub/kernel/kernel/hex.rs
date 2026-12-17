@@ -16,26 +16,20 @@
 //! step with a byte that isn't a digit, and every CPU with no vector tier.
 
 use super::Failure;
+use crate::sub::core::hex;
 
 /// A byte that isn't a hex digit, in [`VALUE`].
 const OUTSIDE: u8 = 0xFF;
 
 /// Each byte's digit value, or [`OUTSIDE`].
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "a digit's value is below 16"
-)]
+#[allow(clippy::cast_possible_truncation, reason = "i is below 256")]
 static VALUE: [u8; 256] = {
     let mut table = [OUTSIDE; 256];
     let mut i = 0;
-    while i < 10 {
-        table[b'0' as usize + i] = i as u8;
-        i += 1;
-    }
-    let mut i = 0;
-    while i < 6 {
-        table[b'a' as usize + i] = 10 + i as u8;
-        table[b'A' as usize + i] = 10 + i as u8;
+    while i < 256 {
+        if let Some(value) = hex::digit(i as u8) {
+            table[i] = value;
+        }
         i += 1;
     }
     table
@@ -90,6 +84,17 @@ pub(super) fn by_table(text: &[u8], dst: &mut [u8], base: usize) -> Result<(), F
 /// Decodes whole vector steps of `text` into `dst`, half its length. Returns
 /// the digits it took: it stops at a step with a byte that isn't a digit. 0 on
 /// a CPU with no tier.
+#[cfg_attr(
+    not(any(
+        target_arch = "x86_64",
+        all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        )
+    )),
+    expect(clippy::missing_const_for_fn, reason = "the vector tiers aren't const")
+)]
 fn vector_steps(text: &[u8], dst: &mut [u8]) -> usize {
     #[cfg(target_arch = "x86_64")]
     {

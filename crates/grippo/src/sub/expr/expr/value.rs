@@ -13,34 +13,45 @@ use crate::sub::core::{Classify, ErrorClass};
 use crate::sub::expr::record::Miss;
 
 /// Why an expression's result is an error rather than true or false.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum EvalError {
     /// A root field is absent, an undeclared variable in cel.
+    #[error("a root field is absent")]
     MissingRoot,
     /// A key below the root is absent, or a step reads into a non-object.
+    #[error("a key is absent, or a step reads into a non-object")]
     MissingField,
     /// An operator or method met a value of a type it doesn't take.
+    #[error("an operator or method met a value of a type it doesn't take")]
     TypeMismatch,
     /// The record is malformed where a field was read.
+    #[error("the record is malformed where a field was read")]
     Malformed,
     /// An int or uint sum, or an `int()` conversion, past its type's range.
+    #[error("an int or uint is past its type's range")]
     Overflow,
     /// `int()` met a string that isn't an int.
+    #[error("int() met a string that isn't an int")]
     Conversion,
     /// A division or remainder by zero, an index past a list's end, or a
     /// double with no JSON number, raised by the cel fallback.
+    #[error("a division by zero, an index past a list's end or a double with no JSON number")]
     OutOfRange,
     /// A function or variable cel's environment doesn't declare, raised by
     /// the cel fallback.
+    #[error("a function or variable cel's environment doesn't declare")]
     Undeclared,
     /// A function's own failure, such as a bad regex, raised by the cel
     /// fallback.
+    #[error("a function failed")]
     Function,
     /// A map with two keys that are one key: equal in cel, such as `1` and
     /// `1u`, or spelling one JSON key in a value result, such as `1` and `"1"`.
+    #[error("a map holds two keys that are one key")]
     DuplicateKey,
     /// Any other error cel raises.
+    #[error("cel raised an error grippo reads no further")]
     Other,
 }
 

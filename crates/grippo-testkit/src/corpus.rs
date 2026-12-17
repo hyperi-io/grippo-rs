@@ -12,18 +12,18 @@
 //! Committed sources sit under `tests/corpus/<id>/`. Local ones sit in
 //! the cache `scripts/corpus_fetch.py` fills, and are read only when present.
 
-#![allow(dead_code, reason = "each area's test uses its own part of this")]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Licences a committed source may carry. The last is a source whose page
 /// names no licence but says it may be freely redistributed.
-const COMMITTABLE: [&str; 9] = [
+#[cfg(test)]
+const COMMITTABLE: [&str; 11] = [
     "MIT",
     "curl",
     "BSD-2-Clause",
@@ -32,12 +32,16 @@ const COMMITTABLE: [&str; 9] = [
     "CC0-1.0",
     "CC-BY-3.0",
     "CC-BY-4.0",
+    "Unicode-3.0",
+    "blessing",
     "LicenseRef-freely-redistributed",
 ];
 
 /// Most bytes one committed source, and all of them, may hold, a gzipped
 /// file counted at its packed size.
+#[cfg(test)]
 const SOURCE_CAP: u64 = 512 * 1024;
+#[cfg(test)]
 const TOTAL_CAP: u64 = 5 * 1024 * 1024;
 
 /// Most bytes one gzipped file may unpack to, committed or local. The
@@ -62,7 +66,8 @@ const SCALE_REPS: usize = 5;
 const SCALE_SLOW_REPS: usize = 2;
 const SCALE_SLOW_RUN: Duration = Duration::from_millis(250);
 const SCALE_FLOOR: Duration = Duration::from_micros(1);
-const SCALE_SEED_CAP: usize = 4 * 1024;
+/// The longest seed a cost check grows.
+pub const SCALE_SEED_CAP: usize = 4 * 1024;
 /// The work check's limit: linear work differs by `SCALE_FACTOR`, a reread of
 /// the input from each position by its square.
 const SCALE_WORK_BOUND: usize = 40;
@@ -101,7 +106,9 @@ impl Join<'static> {
 }
 
 impl Join<'_> {
-    fn repeat(&self, seed: &[u8], copies: usize) -> Vec<u8> {
+    /// `copies` copies of `seed`, joined.
+    #[must_use]
+    pub fn repeat(&self, seed: &[u8], copies: usize) -> Vec<u8> {
         let mut out = self.open.to_vec();
         for i in 0..copies {
             if i > 0 {
@@ -132,6 +139,7 @@ pub enum Unit {
 #[derive(Debug)]
 pub struct Source {
     pub id: String,
+    pub url: String,
     pub licence: String,
     /// The licence text under `LICENSES/`, for a committed source.
     pub licence_file: Option<String>,
@@ -192,8 +200,26 @@ impl Record<'_> {
     }
 }
 
+static ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+/// Read the committed tier from `dir`, for a saved bench executable run away from its checkout.
+///
+/// # Panics
+///
+/// When the root is already another directory, set earlier or fixed by a read of the corpus, because
+/// the manifest is read once and its files must come from the root it was read under.
+pub fn set_root(dir: &Path) {
+    let fixed = ROOT.get_or_init(|| dir.to_path_buf());
+    assert!(
+        fixed == dir,
+        "the corpus root is {fixed:?} and can't move to {dir:?}"
+    );
+}
+
+/// The committed tier's directory: [`set_root`]'s, else the checkout's `tests/corpus`, fixed at the first read.
 pub fn root() -> PathBuf {
-    crate::repo().join("tests/corpus")
+    ROOT.get_or_init(|| crate::repo().join("tests/corpus"))
+        .clone()
 }
 
 /// The local tier's cache: `GRIPPO_CORPUS`, else `~/.cache/grippo-corpus`.
@@ -260,6 +286,7 @@ fn read_source(s: &toml::Value) -> Source {
         .map(|f| read_file(f, &id))
         .collect();
     Source {
+        url: text(s, "url", &id).to_owned(),
         licence: text(s, "licence", &id).to_owned(),
         licence_file: s
             .get("licence_file")
@@ -290,14 +317,17 @@ pub static MANIFEST: LazyLock<Vec<Source>> = LazyLock::new(|| {
 });
 
 /// The file's bytes, or `None` for a local source the cache doesn't hold.
+///
+/// After [`require_local`] a local file the cache lacks panics naming it.
 pub fn load(source: &Source, file: &File) -> Option<Vec<u8>> {
+    let strict = STRICT.load(Ordering::Relaxed);
     let dir = match source.mode {
         Mode::Committed => root(),
-        Mode::Local => cache()?,
+        Mode::Local => cache().or_else(|| unread(strict, source, file))?,
     };
     let path = dir.join(&source.id).join(file.stored());
     if source.mode == Mode::Local && !path.is_file() {
-        return None;
+        return unread(strict, source, file);
     }
     let raw = std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
     if !file.gzip {
@@ -315,30 +345,80 @@ pub fn load(source: &Source, file: &File) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Whether the file is here: committed always, local when the cache holds it.
-fn present(source: &Source, file: &File) -> bool {
-    source.mode == Mode::Committed
-        || cache().is_some_and(|dir| dir.join(&source.id).join(file.stored()).is_file())
+static STRICT: AtomicBool = AtomicBool::new(false);
+
+/// A local file the tier lacks when it is loaded: skipped, or a panic naming it when `strict`.
+fn unread<T>(strict: bool, source: &Source, file: &File) -> Option<T> {
+    assert!(
+        !strict,
+        "the local tier lacks {}/{}",
+        source.id,
+        file.stored()
+    );
+    None
+}
+
+/// Make [`files`] panic on a local file the cache lacks, in place of skipping it with a warning.
+///
+/// A bench asked for the local tier calls this, so a partial cache can't give rows over fewer records.
+pub fn require_local() {
+    STRICT.store(true, Ordering::Relaxed);
+}
+
+/// Each of `tagged` that is a local file the `tier` directory lacks, as `source/path`.
+fn lacking(tagged: &[(&Source, &File)], tier: Option<&Path>) -> Vec<String> {
+    let here = |source: &Source, file: &File| {
+        source.mode == Mode::Committed
+            || tier.is_some_and(|dir| dir.join(&source.id).join(file.stored()).is_file())
+    };
+    tagged
+        .iter()
+        .filter(|(source, file)| !here(source, file))
+        .map(|(source, file)| format!("{}/{}", source.id, file.stored()))
+        .collect()
 }
 
 /// Every file tagged `tag` that is here.
 ///
 /// Committed files always are, local ones when the cache holds them. Each is
 /// read as the iterator reaches it, so only one is held at a time. Prints one
-/// line naming what the cache lacks.
+/// line naming what the cache lacks, and one for each file gone by the time it
+/// is read.
 pub fn files(tag: &str) -> impl Iterator<Item = (&'static Source, &'static File, Vec<u8>)> + use<> {
     let tagged: Vec<(&'static Source, &'static File)> = MANIFEST
         .iter()
         .flat_map(|s| s.files.iter().map(move |f| (s, f)))
         .filter(|(_, f)| f.tags.iter().any(|t| t == tag))
         .collect();
-    let missing = tagged.iter().filter(|(s, f)| !present(s, f)).count();
-    if missing > 0 {
-        println!("corpus {tag}: {missing} local files skipped, run scripts/corpus_fetch.py");
+    let missing = lacking(&tagged, cache().as_deref());
+    if !missing.is_empty() {
+        let shown = missing
+            .iter()
+            .take(20)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert!(
+            !STRICT.load(Ordering::Relaxed),
+            "corpus {tag}: the local tier lacks {} files, {shown}",
+            missing.len()
+        );
+        println!(
+            "corpus {tag}: {} local files skipped, run scripts/corpus_fetch.py",
+            missing.len()
+        );
     }
-    tagged
-        .into_iter()
-        .filter_map(|(source, file)| load(source, file).map(|bytes| (source, file, bytes)))
+    let tag = tag.to_owned();
+    tagged.into_iter().filter_map(move |(source, file)| {
+        let Some(bytes) = load(source, file) else {
+            let name = format!("{}/{}", source.id, file.stored());
+            if !missing.contains(&name) {
+                println!("corpus {tag}: {name} went missing after the check, skipped");
+            }
+            return None;
+        };
+        Some((source, file, bytes))
+    })
 }
 
 /// The bytes of the file `path` of source `id`.
@@ -350,6 +430,28 @@ pub fn file_bytes(id: &str, path: &str) -> Vec<u8> {
         .find(|(_, f)| f.path == path)
         .and_then(|(s, f)| load(s, f))
         .unwrap_or_else(|| panic!("no {id}/{path}"))
+}
+
+/// Up to `n` distinct ASCII words of 3 letters or more in `bytes`, in order,
+/// none a prefix of another, so an alternation of them keeps every one.
+pub fn words(bytes: &[u8], n: usize) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    for word in bytes
+        .split(|b| !b.is_ascii_alphabetic())
+        .filter(|w| w.len() >= 3)
+    {
+        if kept.len() == n {
+            break;
+        }
+        let word = String::from_utf8_lossy(word);
+        if !kept
+            .iter()
+            .any(|k| k.starts_with(&*word) || word.starts_with(k.as_str()))
+        {
+            kept.push(word.into_owned());
+        }
+    }
+    kept
 }
 
 /// Each line of `bytes` with its number from 1, the line end and a CR before
@@ -400,6 +502,17 @@ pub fn for_each_record_of(tags: &[&str], mut f: impl FnMut(&Record<'_>)) -> usiz
     n
 }
 
+/// `line` with `é`, then a lone `\xff`, put at its end and in front of its last
+/// `=`, so the last value and the last key each take a valid and an invalid
+/// UTF-8 byte sequence.
+pub fn utf8_variants(line: &[u8]) -> Vec<Vec<u8>> {
+    let eq = line.iter().rposition(|&b| b == b'=').unwrap_or(line.len());
+    [&b"\xc3\xa9"[..], b"\xff"]
+        .into_iter()
+        .flat_map(|bad| [line.len(), eq].map(|at| [&line[..at], bad, &line[at..]].concat()))
+        .collect()
+}
+
 /// What one test saw: per file and check, the records and the hits, and
 /// every panic, mismatch and cost overrun.
 #[derive(Debug, Default)]
@@ -411,9 +524,6 @@ pub struct Tally {
     longest: Vec<u8>,
     /// Where the cost check's short input starts, or 0 for `SCALE_BYTES`.
     scale_bytes: usize,
-    /// Known bugs: a problem holding the text is counted under its note,
-    /// not failed. Each has an `#[ignore]` test that fails until it's fixed.
-    known: Vec<(&'static str, &'static str, usize)>,
 }
 
 impl Tally {
@@ -428,17 +538,8 @@ impl Tally {
         e.1 += usize::from(hit);
     }
 
-    /// Count a problem holding `text` under `bug` in place of failing on it.
-    pub fn known_bug(&mut self, text: &'static str, bug: &'static str) {
-        self.known.push((text, bug, 0));
-    }
-
     /// Record a broken invariant.
     pub fn problem(&mut self, what: &str, record: &Record<'_>, detail: &str) {
-        if let Some(k) = self.known.iter_mut().find(|k| detail.contains(k.0)) {
-            k.2 += 1;
-            return;
-        }
         self.problems.push(format!(
             "{what} on {}: {detail}: {:?}",
             record.at(),
@@ -487,7 +588,19 @@ impl Tally {
     /// its fastest of `SCALE_REPS`, so a stall on a shared host slows
     /// neither. An input `run` stops reading early costs the same at either
     /// length and passes.
-    pub fn scales(&mut self, what: &str, seed: &[u8], join: Join<'_>, mut run: impl FnMut(&[u8])) {
+    pub fn scales(&mut self, what: &str, seed: &[u8], join: Join<'_>, run: impl FnMut(&[u8])) {
+        self.scales_built(what, seed, |seed, copies| join.repeat(seed, copies), run);
+    }
+
+    /// [`Self::scales`] on inputs `build` makes from `copies` copies of `seed`, for a format whose
+    /// copies need more than a separator to stay one valid input.
+    pub fn scales_built(
+        &mut self,
+        what: &str,
+        seed: &[u8],
+        build: impl Fn(&[u8], usize) -> Vec<u8>,
+        mut run: impl FnMut(&[u8]),
+    ) {
         if seed.is_empty() || seed.len() > SCALE_SEED_CAP {
             return;
         }
@@ -495,10 +608,7 @@ impl Tally {
             .max(self.scale_bytes)
             .div_ceil(seed.len())
             .max(SCALE_MIN_COPIES);
-        let (short, long) = (
-            join.repeat(seed, copies),
-            join.repeat(seed, copies * SCALE_FACTOR),
-        );
+        let (short, long) = (build(seed, copies), build(seed, copies * SCALE_FACTOR));
         let mut time = |input: &[u8]| {
             let start = Instant::now();
             let out = catch_unwind(AssertUnwindSafe(|| run(input)));
@@ -580,14 +690,9 @@ impl Tally {
         }
     }
 
-    /// Record a problem with no single record, counted under a known bug
-    /// whose text it holds.
+    /// Record a problem with no single record.
     fn flag(&mut self, detail: String) {
-        if let Some(k) = self.known.iter_mut().find(|k| detail.contains(k.0)) {
-            k.2 += 1;
-        } else {
-            self.problems.push(detail);
-        }
+        self.problems.push(detail);
     }
 
     fn unwound<T>(
@@ -615,9 +720,6 @@ impl Tally {
     /// the rows to add, and so does a floor for a file and a check this test
     /// ran that never ran together.
     pub fn finish(self, what: &str) {
-        for (_, bug, n) in &self.known {
-            println!("{what}: {n} records hit the known bug: {bug}");
-        }
         let committed: BTreeSet<String> = MANIFEST
             .iter()
             .filter(|s| s.mode == Mode::Committed)
@@ -698,8 +800,66 @@ static FLOORS: LazyLock<BTreeMap<String, usize>> = LazyLock::new(|| {
 });
 
 /// Each line trimmed, so an excerpt matches NOTICE however it is indented.
+#[cfg(test)]
 fn trimmed(text: &str) -> String {
     text.lines().map(str::trim).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn a_local_tier_that_lacks_a_file_names_it() {
+    let committed = MANIFEST
+        .iter()
+        .find(|s| s.mode == Mode::Committed)
+        .expect("a committed source");
+    let real = &committed.files[0];
+    let local = Source {
+        id: committed.id.clone(),
+        url: String::new(),
+        licence: String::new(),
+        licence_file: None,
+        notice: None,
+        mode: Mode::Local,
+        files: Vec::new(),
+    };
+    let gone = File {
+        path: "no/such/file".to_owned(),
+        tags: Vec::new(),
+        unit: real.unit,
+        keep: "whole".to_owned(),
+        gzip: false,
+        format: None,
+        headers: 0,
+    };
+    let tier = root();
+    assert_eq!(
+        lacking(&[(&local, real)], Some(&tier)),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        lacking(&[(&local, real), (&local, &gone)], Some(&tier)),
+        [format!("{}/no/such/file", committed.id)]
+    );
+    assert_eq!(lacking(&[(&local, real)], None).len(), 1);
+    assert_eq!(load(&local, &gone), None);
+    assert_eq!(unread::<()>(false, &local, &gone), None);
+    let stopped = catch_unwind(|| unread::<()>(true, &local, &gone));
+    let message = stopped
+        .expect_err("a strict load stops")
+        .downcast::<String>()
+        .expect("a formatted message");
+    assert!(
+        message.ends_with(&format!("lacks {}/no/such/file", committed.id)),
+        "{message}"
+    );
+}
+
+#[test]
+fn the_root_is_fixed_by_its_first_use() {
+    let fixed = root();
+    set_root(&fixed);
+    let moved = fixed.join("elsewhere");
+    assert!(catch_unwind(|| set_root(&moved)).is_err());
+    assert_eq!(root(), fixed);
 }
 
 #[test]
@@ -741,6 +901,153 @@ fn committed_sources_carry_a_licence_we_may_ship() {
             s.id
         );
     }
+}
+
+/// The licence text for each repository a fixture row quotes under a licence
+/// other than Apache-2.0, whose text is grippo's own LICENSE.
+#[cfg(test)]
+const FIXTURE_LICENCES: [(&str, &str); 32] = [
+    (
+        "github.com/PyCQA/pycodestyle",
+        "LICENSES/pycodestyle-MIT.txt",
+    ),
+    ("github.com/composer/composer", "LICENSES/composer-MIT.txt"),
+    ("github.com/composer/semver", "LICENSES/semver-MIT.txt"),
+    (
+        "github.com/django/django",
+        "LICENSES/django-BSD-3-Clause.txt",
+    ),
+    ("github.com/eslint/eslint", "LICENSES/eslint-MIT.txt"),
+    ("github.com/expressjs/express", "LICENSES/express-MIT.txt"),
+    (
+        "github.com/jessesquires/template-jekyll-site",
+        "LICENSES/template-jekyll-site-MIT.txt",
+    ),
+    (
+        "github.com/laravel/framework",
+        "LICENSES/laravel-framework-MIT.txt",
+    ),
+    ("github.com/moment/moment", "LICENSES/moment-MIT.txt"),
+    ("github.com/nvm-sh/nvm", "LICENSES/nvm-MIT.txt"),
+    (
+        "github.com/pallets/click",
+        "LICENSES/click-BSD-3-Clause.txt",
+    ),
+    (
+        "github.com/pallets/flask",
+        "LICENSES/flask-BSD-3-Clause.txt",
+    ),
+    (
+        "github.com/pallets/jinja",
+        "LICENSES/jinja-BSD-3-Clause.txt",
+    ),
+    (
+        "github.com/pallets/werkzeug",
+        "LICENSES/werkzeug-BSD-3-Clause.txt",
+    ),
+    ("github.com/psf/black", "LICENSES/black-MIT.txt"),
+    ("github.com/pydantic/pydantic", "LICENSES/pydantic-MIT.txt"),
+    ("github.com/pyenv/pyenv", "LICENSES/pyenv-MIT.txt"),
+    ("github.com/pypa/pip", "LICENSES/pip-MIT.txt"),
+    ("github.com/pypa/setuptools", "LICENSES/setuptools-MIT.txt"),
+    ("github.com/pytest-dev/pytest", "LICENSES/pytest-MIT.txt"),
+    ("github.com/rbenv/rbenv", "LICENSES/rbenv-MIT.txt"),
+    (
+        "github.com/scrapy/scrapy",
+        "LICENSES/scrapy-BSD-3-Clause.txt",
+    ),
+    (
+        "github.com/sebastianbergmann/phpunit",
+        "LICENSES/phpunit-BSD-3-Clause.txt",
+    ),
+    (
+        "github.com/sqlalchemy/sqlalchemy",
+        "LICENSES/sqlalchemy-MIT.txt",
+    ),
+    ("github.com/symfony/symfony", "LICENSES/symfony-MIT.txt"),
+    ("github.com/tj/git-extras", "LICENSES/git-extras-MIT.txt"),
+    (
+        "github.com/trimstray/nginx-admins-handbook",
+        "LICENSES/nginx-admins-handbook-MIT.txt",
+    ),
+    ("github.com/twigphp/Twig", "LICENSES/Twig-BSD-3-Clause.txt"),
+    (
+        "github.com/validatorjs/validator.js",
+        "LICENSES/validator.js-MIT.txt",
+    ),
+    ("github.com/vuejs/core", "LICENSES/vue-core-MIT.txt"),
+    ("github.com/webpack/webpack", "LICENSES/webpack-MIT.txt"),
+    ("github.com/yt-dlp/yt-dlp", "LICENSES/yt-dlp-Unlicense.txt"),
+];
+
+/// The string `key` holds in a one-line JSON object, for a value with no
+/// escapes in it, such as a URL or a licence id.
+#[cfg(test)]
+fn json_text<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let after = &line[line.find(&format!("\"{key}\""))? + key.len() + 2..];
+    let value = after.trim_start().strip_prefix(':')?.trim_start();
+    let value = value.strip_prefix('"')?;
+    value.find('"').map(|end| &value[..end])
+}
+
+/// A URL's host and first two path segments, `github.com/owner/repo`.
+#[cfg(test)]
+fn repository(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let parts: Vec<&str> = rest.split('/').take(3).collect();
+    (parts.len() == 3).then(|| parts.join("/"))
+}
+
+#[test]
+fn every_fixture_row_quoting_a_repository_has_its_licence_text() {
+    let root = crate::repo();
+    let manifest: BTreeMap<String, &str> = MANIFEST
+        .iter()
+        .filter_map(|s| Some((repository(&s.url)?, s.licence_file.as_deref()?)))
+        .collect();
+    let mut dirs = vec![root.join("tests/fixtures")];
+    let (mut missing, mut used) = (BTreeSet::new(), BTreeSet::new());
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).expect("fixture dir") {
+            let path = entry.expect("fixture entry").path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|e| e != "jsonl") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("a fixture is UTF-8");
+            for line in text.lines() {
+                let Some(repo) = json_text(line, "source").and_then(repository) else {
+                    continue;
+                };
+                let licence = json_text(line, "licence").unwrap_or_default();
+                let file = FIXTURE_LICENCES
+                    .iter()
+                    .find(|(r, _)| *r == repo)
+                    .map(|&(_, file)| file)
+                    .or_else(|| manifest.get(&repo).copied())
+                    .or_else(|| (licence == "Apache-2.0").then_some("LICENSE"));
+                let fits = file.is_some_and(|file| {
+                    root.join(file).is_file()
+                        && (file == "LICENSE" || file.ends_with(&format!("-{licence}.txt")))
+                });
+                if fits {
+                    used.insert(repo);
+                } else {
+                    missing.insert(format!("{repo} ({licence}) in {}", path.display()));
+                }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "no licence text for {missing:#?}");
+    let unused: Vec<&str> = FIXTURE_LICENCES
+        .iter()
+        .map(|&(repo, _)| repo)
+        .filter(|repo| !used.contains(*repo))
+        .collect();
+    assert!(unused.is_empty(), "no fixture row quotes {unused:?}");
 }
 
 #[test]

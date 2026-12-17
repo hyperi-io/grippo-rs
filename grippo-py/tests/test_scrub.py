@@ -14,9 +14,12 @@ import json
 import math
 import random
 import re
+import sys
 import threading
 import tomllib
-from collections.abc import Callable, Iterable
+import tracemalloc
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -28,7 +31,15 @@ from uuid import UUID
 
 import grippo
 import pytest
-from grippo import MASK_VALUE, is_credential_name, mask_url_userinfo, url_passwords
+from _corpus import CORPUS as CORPUS_DIR
+from _corpus import committed_files
+from grippo import (
+    MASK_VALUE,
+    is_credential_name,
+    mask_url_userinfo,
+    url_passwords,
+    url_userinfos,
+)
 
 FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "scrub"
 CORPUS = json.loads(
@@ -38,6 +49,8 @@ NARROWING = tomllib.loads(
     (FIXTURES / "narrowing_fixtures.toml").read_text(encoding="utf-8")
 )
 PII_EXPECTED = json.loads((FIXTURES / "pii_expected.json").read_text(encoding="utf-8"))
+# The checks a region turns on, in the order they run.
+REGIONAL = ["au-abn", "au-acn", "au-medicare", "au-tfn"]
 MASK = "[REDACTED]"
 FIELD_MASK = "[CREDENTIAL_FIELD_REDACTED]"
 SECRET = "FAKE-" + "credname" + "-" + "X" * 12
@@ -53,19 +66,22 @@ def fill(text: str, mask: str) -> str:
     )
 
 
-@pytest.mark.parametrize("name", NARROWING["credential_names"]["credential"])
-def test_a_credential_name_matches(name: str) -> None:
-    assert grippo.is_credential_name(name)
+# The corpus names alone, then a bare name under the holder that settles it.
+NAME_CASES = [
+    *[(name, "", True) for name in NARROWING["credential_names"]["credential"]],
+    *[(name, "", False) for name in NARROWING["credential_names"]["not_credential"]],
+    *[(c["name"], c["parent"], c["credential"]) for c in NARROWING["parent_cases"]],
+    ("key", "tls", True),
+    ("key", "kafka", False),
+    ("routing_key", "", False),
+]
 
 
-@pytest.mark.parametrize("name", NARROWING["credential_names"]["not_credential"])
-def test_a_setting_name_does_not_match(name: str) -> None:
-    assert not grippo.is_credential_name(name)
-
-
-@pytest.mark.parametrize("case", NARROWING["parent_cases"])
-def test_a_bare_name_takes_its_parents_credential(case: dict[str, object]) -> None:
-    assert grippo.is_credential_name(case["name"], case["parent"]) is case["credential"]
+@pytest.mark.parametrize(("name", "parent", "credential"), NAME_CASES)
+def test_a_name_and_its_holder_are_judged_by_position(
+    name: str, parent: str, credential: bool
+) -> None:
+    assert grippo.is_credential_name(name, parent) is credential
 
 
 # grippo's credential names hold no regional tax id.
@@ -100,7 +116,7 @@ PII_ROWS = [
 def test_pii_samples_match_the_recorded_output(
     section: str, text: str, want: str
 ) -> None:
-    out, _ = grippo.Scrubber(layers=["pii"]).scrub_text(text)
+    out, _ = grippo.Scrubber(layers=["pii"], regions=["au"]).scrub_text(text)
     assert out == want
 
 
@@ -330,8 +346,10 @@ def test_rules_are_kept_or_left_out_by_id() -> None:
 
 def test_known_rules_list_every_id_a_build_accepts() -> None:
     known = grippo.known_rules()
-    secret = [rule for rule, layer in known if layer == "secret"]
-    assert len(secret) == 222
+    assert all(type(row) is grippo.RuleId for row in known)
+    assert grippo.RuleId("email", "pii") in known
+    secret = [row.rule for row in known if row.layer == "secret"]
+    assert len(secret) == 228
     assert "github-pat" in secret
     assert ("email", "pii") in known
     assert ("credential-field", "field") in known
@@ -344,7 +362,7 @@ def test_known_rules_list_every_id_a_build_accepts() -> None:
         .splitlines()
     ]
     assert [[rule, layer] for rule, layer in known if rule != "phone"] == wire
-    assert [rule for rule, layer in known if layer == "pii"] == list(grippo.PII_RULES)
+    assert [rule for rule, layer in known if layer == "pii"] == [*grippo.PII_RULES, *REGIONAL]
     assert "phone" in grippo.PII_RULES
     assert {rule for rule, layer in wire if layer in ("field", "text")} == {
         grippo.FIELD_RULE
@@ -364,15 +382,15 @@ def test_a_scrubber_lists_the_rules_it_runs() -> None:
     rules = scrubber.rules()
     known = grippo.known_rules()
     assert all(row in known for row in rules)
-    assert len([rule for rule, layer in rules if layer == "secret"]) == 217
-    # What it doesn't run is what the build skipped.
+    assert len([rule for rule, layer in rules if layer == "secret"]) == 223
+    # What it doesn't run is what the build skipped and the regions it wasn't given.
     not_run = {rule for rule, _ in known} - {rule for rule, _ in rules}
-    assert not_run == {name for name, _, _ in scrubber.skipped()}
+    assert not_run == {name for name, _, _ in scrubber.skipped()} | set(REGIONAL)
     assert {kind for _, kind, _ in scrubber.skipped()} == {"rule"}
     trimmed = grippo.Scrubber(config=EMAIL_RULE, without_rules=["email"])
     assert all(rule != "email" for rule, _ in trimmed.rules())
     pii = grippo.Scrubber(layers=["pii"]).rules()
-    assert pii == [row for row in known if row[1] == "pii"]
+    assert pii == [row for row in known if row[1] == "pii" and row[0] not in REGIONAL]
 
 
 PUBLIC_LINES = [
@@ -432,9 +450,9 @@ def test_rules_are_compiled_once_and_policies_over_them_are_cheap() -> None:
     policy_time = (perf_counter() - start) / runs
     assert policy_time * 20 < compile_time, (compile_time, policy_time)
     assert len(rules) == len(rules.rules())
-    assert len([rule for rule, layer in rules.rules() if layer == "secret"]) == 217
+    assert len([rule for rule, layer in rules.rules() if layer == "secret"]) == 223
     compiled = dict(rules.rules())
-    assert {name for name, _, _ in rules.skipped()} == {
+    assert {name for name, _, _ in rules.skipped()} | set(REGIONAL) == {
         rule for rule, _ in grippo.known_rules() if rule not in compiled
     }
 
@@ -467,35 +485,82 @@ def test_policies_over_the_same_rules_serve_calls_from_many_threads() -> None:
     assert set(observed) == {text}
 
 
-@pytest.mark.parametrize(
-    ("name", "parent", "credential"),
-    [
-        ("db_password", "", True),
-        ("key", "tls", True),
-        ("key", "kafka", False),
-        ("routing_key", "", False),
-    ],
-)
-def test_a_name_and_its_holder_are_judged_by_position(
-    name: str, parent: str, credential: bool
-) -> None:
-    assert is_credential_name(name, parent) is credential
+def has_userinfo(text: str) -> bool:
+    """Return whether scalo-py's managed config refuses `text` for a URL userinfo.
+
+    This is `_has_userinfo` from scalo-py's `src/scalo/config/managed.py`
+    (Apache-2.0), copied as it stands.
+    """
+    _, separator, rest = text.partition("://")
+    authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    return bool(separator) and "@" in authority
 
 
 @pytest.mark.parametrize(
-    ("text", "passwords"),
+    ("text", "guard", "userinfos", "passwords"),
     [
-        ("https://u:p@ss/w@db/app", ["p@ss/w"]),
-        ("https://u:a#b@evil@host/x", ["a#b@evil"]),
-        ("ssh://git@host/repo", []),
-        ("https://v:@host", []),
-        ("no url here", []),
+        # The rows scalo-py's managed config refuses a value on, or keeps.
+        ("https://u:p@h/x", True, ["u:p"], ["p"]),
+        ("https://u@h/x", True, ["u"], []),
+        ("postgres://svc@db:5432/app", True, ["svc"], []),
+        ("https://h/x?a=b@c", False, [], []),
+        ("https://h/a@b", False, [], []),
+        ("https://h/#u@x", False, [], []),
+        ("u:p@h", False, [], []),
+        ("mailto:u@h", False, [], []),
+        ("ssh://git@host/repo", True, ["git"], []),
+        ("https://v:@host", True, ["v:"], []),
+        ("no url here", False, [], []),
+        ("", False, [], []),
+        # Where the list reads the authority and the masker reads further.
+        ("https://u:p@ss/w@h/x", True, ["u:p"], ["p@ss/w"]),
+        ("https://u:a#b@evil@host/x", False, [], ["a#b@evil"]),
+        ("https://host:8443/@scope/pkg", False, [], ["8443/"]),
+        # The authority ends at `/`, `?` or `#` and not at white space, and an empty
+        # userinfo is listed, as scalo-py's guard reads them.
+        ("https://user :password@host", True, ["user :password"], []),
+        ("https://u @h", True, ["u "], None),
+        ("https://h/a b@c", False, [], None),
+        ("https://@host", True, [""], None),
+        ("https://:@host", True, [":"], None),
+        ("https://@h/ https://:@h/", True, ["", ":"], []),
+        ("ssh://git@host/ a://u:p@h/ b://v@h/", True, ["git", "u:p", "v"], ["p"]),
+        ("db://u:p\ud800w@h/a", True, ["u:p\ufffdw"], ["p\ufffdw"]),
+        # The guard reads the first `://` alone, so the list refuses a later URL it doesn't.
+        ("https://h/x?next=https://u:p@h2/", False, ["u:p"], None),
+        ("a://h/ b://u@h", False, ["u"], None),
     ],
 )
-def test_url_passwords_list_what_the_masker_replaces(
-    text: str, passwords: list[str]
+def test_url_userinfos_refuse_what_the_managed_config_guard_refuses(
+    text: str, guard: bool, userinfos: list[str], passwords: list[str] | None
 ) -> None:
-    assert url_passwords(text) == passwords
+    """`passwords`, where given, is what the masker replaces."""
+    assert has_userinfo(text) is guard
+    assert url_userinfos(text) == userinfos
+    if passwords is not None:
+        assert url_passwords(text) == passwords
+
+
+def test_url_userinfos_refuse_what_the_guard_refuses_on_the_url_parser_cases() -> None:
+    path = CORPUS_DIR / "wpt-url" / "url" / "resources" / "urltestdata.json"
+    cases = json.loads(path.read_text(encoding="utf-8"))
+    inputs = [c["input"] for c in cases if isinstance(c, dict) and "://" in c["input"]]
+    assert len(inputs) == 568
+    assert sum(has_userinfo(text) for text in inputs) == 43
+    assert [t for t in inputs if bool(url_userinfos(t)) != has_userinfo(t)] == []
+
+
+def test_url_userinfos_refuse_what_the_guard_refuses_on_corpus_text() -> None:
+    tags = ["text", "syslog", "kv", "access", "cef", "w3c", "csv", "ua"]
+    checked = refused = 0
+    for file in committed_files(tags):
+        for text in file.texts():
+            checked += 1
+            if has_userinfo(text):
+                refused += 1
+                assert url_userinfos(text), file.key
+    assert checked > 1_000
+    assert refused > 0
 
 
 @pytest.mark.parametrize(
@@ -524,9 +589,7 @@ def test_url_passwords_list_what_the_masker_replaces(
 def test_url_masking_keeps_the_user_unless_asked(
     text: str, kept: str, dropped: str
 ) -> None:
-    redacted = MASK_VALUE
-    assert MASK_VALUE == "***REDACTED***"
-    assert mask_url_userinfo(text, redacted) == kept
+    assert mask_url_userinfo(text, MASK_VALUE) == kept
     assert mask_url_userinfo(text) == kept
     assert mask_url_userinfo(text, "***", keep_user=False) == dropped
 
@@ -584,6 +647,19 @@ def test_extra_terms_mask_their_values_in_text() -> None:
     assert grippo.mask_text(line, MASK) == line
     masked = grippo.mask_text(line, MASK, extra=["employee_code"])
     assert masked == f"employee_code={MASK} user=bob"
+    # A matcher built for one set of terms answers for that set alone, however the calls interleave.
+    alone = f"employee_code=1234 user={MASK}"
+    both = f"employee_code={MASK} user={MASK}"
+    for _ in range(3):
+        for extra, want in [
+            (["employee_code"], masked),
+            (["user"], alone),
+            (["employee_code", "user"], both),
+            (["user", "employee_code"], both),
+            ([], line),
+            *[([f"term{n}"], line) for n in range(10)],
+        ]:
+            assert grippo.mask_text(line, MASK, extra=extra) == want, extra
 
 
 def test_the_default_terms_are_a_frozen_set() -> None:
@@ -910,6 +986,13 @@ class Boom:
         raise RuntimeError("no")
 
 
+class ElidedName:
+    """A key that reads as `<elided>`."""
+
+    def __str__(self) -> str:
+        return "<elided>"
+
+
 class Colour(StrEnum):
     """A str value of its own type."""
 
@@ -1089,14 +1172,105 @@ WALK_CASES: list[tuple[str, Callable[[], object], object]] = [
 ]
 
 
+PLACEHOLDERS = {"<depth limit>": "max_depth", "<cycle>": "cycle", "<duplicate keys>": "duplicate_keys"}
+
+
+def placeholders(value: object, elided: str) -> Counter[str]:
+    """The placeholders `value` holds by kind, an elided container as `elided`."""
+    found: Counter[str] = Counter()
+    todo = [value]
+    while todo:
+        v = todo.pop()
+        if isinstance(v, dict):
+            if "<elided>" in v:
+                found[elided] += 1
+                continue
+            found["unprintable"] += sum(k.startswith("<unprintable ") for k in v)
+            todo.extend(v.values())
+        elif isinstance(v, list):
+            if len(v) == 1 and isinstance(v[0], str) and v[0].startswith("<elided: "):
+                found[elided] += 1
+                continue
+            todo.extend(v)
+        elif isinstance(v, str):
+            kind = PLACEHOLDERS.get(v, "unprintable" if v.startswith("<unprintable ") else "")
+            found[kind] += bool(kind)
+    return +found
+
+
+def assert_stand_ins(report: grippo.Report, want: object, elided: str = "max_strings") -> None:
+    rows = report.stand_ins()
+    assert all(n > 0 for _, n in rows), rows
+    assert Counter(dict(rows)) == placeholders(want, elided)
+
+
 @pytest.mark.parametrize(
     ("build", "want"), [c[1:] for c in WALK_CASES], ids=[c[0] for c in WALK_CASES]
 )
 def test_scrub_value_walks_as_the_log_field_walker_does(
     build: Callable[[], object], want: object
 ) -> None:
-    out, _ = grippo.Scrubber(layers=["field"]).scrub_value(build())
+    out, report = grippo.Scrubber(layers=["field"]).scrub_value(build())
     assert out == want
+    assert_stand_ins(report, want)
+
+
+class BreaksAfterBoom(list[object]):
+    """Yields a `Boom`, then raises."""
+
+    def __iter__(self) -> Iterator[object]:
+        yield Boom()
+        raise RuntimeError("no")
+
+
+def test_a_list_that_raises_counts_only_its_own_placeholder() -> None:
+    # The caller's string reads as the dropped child placeholder and may reuse its address.
+    record = {"a": BreaksAfterBoom([0]), "b": "<unprintable Boom>"}
+    out, report = grippo.Scrubber(layers=["field"]).scrub_value(record)
+    assert out == {"a": "<unprintable BreaksAfterBoom>", "b": "<unprintable Boom>"}
+    assert report.stand_ins() == [("unprintable", 1)]
+
+
+def cyclic(build: Callable[[dict[str, object]], dict[str, object]]) -> dict[str, object]:
+    """Return `{"a": d}`, `d` a dict `build` fills with references back to `d`."""
+    held: dict[str, object] = {}
+    held.update(build(held))
+    return {"a": held}
+
+
+@pytest.mark.parametrize(
+    ("build", "want", "rows"),
+    [
+        (
+            lambda r: {"password": r, "token": Boom(), "secret": r, "keep": r, "b": "<cycle>"},
+            {"password": T, "token": T, "secret": T, "keep": "<cycle>", "b": "<cycle>"},
+            [("cycle", 1)],
+        ),
+        (
+            lambda r: {"l": [r, ("password", r), r]},
+            {"l": ["<cycle>", ["password", T], "<cycle>"]},
+            [("cycle", 2)],
+        ),
+        (lambda r: {"bob@example.com": r}, {"[EMAIL_REDACTED]": "<cycle>"}, []),
+    ],
+    ids=["masks-take-freed-addresses", "list-indices", "renamed-key-undercounts"],
+)
+def test_stand_ins_counts_placeholders_where_the_walk_wrote_them(
+    build: Callable[[dict[str, object]], dict[str, object]],
+    want: object,
+    rows: list[tuple[str, int]],
+) -> None:
+    out, report = grippo.Scrubber().scrub_value(cyclic(build))
+    assert out == {"a": want}
+    assert report.stand_ins() == rows
+
+
+def test_placeholders_under_one_long_deep_path_share_it() -> None:
+    # Copied or walked once per placeholder, the path would take 10,000 x 100 KB.
+    record = cyclic(lambda r: {"k" * 100_000: nested(20, [r] * 10_000)})
+    out, report = grippo.Scrubber(layers=["field"]).scrub_value(record, max_strings=None)
+    assert out == {"a": {"k" * 100_000: nested(20, ["<cycle>"] * 10_000)}}
+    assert report.stand_ins() == [("cycle", 10_000)]
 
 
 def test_scrub_value_keeps_the_key_order() -> None:
@@ -1180,6 +1354,41 @@ def test_an_error_that_is_no_exception_ends_scrub_value(raised: type[BaseExcepti
         grippo.Scrubber().scrub_value({"o": Shown(), "s": "x"}, default=default)
 
 
+class Interrupts:
+    """Raises `KeyboardInterrupt` when rendered."""
+
+    def __str__(self) -> str:
+        raise KeyboardInterrupt
+
+
+class InterruptsAsInt(int):
+    """An int that raises `KeyboardInterrupt` when rendered."""
+
+    def __str__(self) -> str:
+        raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize(
+    "record",
+    [{Interrupts(): "x"}, {"login": ("password", InterruptsAsInt(5))}],
+    ids=["name", "number"],
+)
+def test_a_keyboard_interrupt_while_reading_a_name_or_number_ends_scrub_value(
+    record: object,
+) -> None:
+    with pytest.raises(KeyboardInterrupt):
+        grippo.Scrubber().scrub_value(record)
+
+
+@pytest.fixture
+def deep_compare() -> Iterator[None]:
+    """Python 3.11 counts each level of `==` on nested dicts against the recursion limit."""
+    old = sys.getrecursionlimit()
+    sys.setrecursionlimit(max(old, 5_000))
+    yield
+    sys.setrecursionlimit(old)
+
+
 @pytest.mark.parametrize(
     ("record", "options", "want"),
     [
@@ -1219,6 +1428,17 @@ def test_an_error_that_is_no_exception_ends_scrub_value(raised: type[BaseExcepti
             {"max_depth": 1000, "max_strings": None},
             {"a": nested(1000, 1)},
         ),
+        # Depth stays capped with no string or node budget, past Python's own limit.
+        (
+            {"a": nested(100_000, 1)},
+            {"max_strings": None},
+            {"a": nested(32, "<depth limit>")},
+        ),
+        (
+            {"a": nested(100_000, 1)},
+            {"max_depth": 1000, "max_strings": None, "max_nodes": None},
+            {"a": nested(1000, "<depth limit>")},
+        ),
         ({"a": nested(70, 1)}, {"max_depth": 100}, {"a": ELIDED_ONE}),
         ({"a": [1, 2, 3]}, {"max_nodes": 2}, {"a": ["<elided: 3 more items>"]}),
         ({"a": {"k": 1, "m": 2}}, {"max_nodes": 1}, {"a": {"<elided>": "2 more entries"}}),
@@ -1230,13 +1450,39 @@ def test_an_error_that_is_no_exception_ends_scrub_value(raised: type[BaseExcepti
         ({"a": [1] * 100}, {"max_nodes": None}, {"a": [1] * 100}),
         ({"a": {1: "x", "1": "y"}}, {}, {"a": "<duplicate keys>"}),
         ({1: "x", "1": "y"}, {}, "<duplicate keys>"),
+        ({"<elided>": Boom(), ElidedName(): 1}, {}, "<duplicate keys>"),
+        ({"a": {"<elided>": Boom(), ElidedName(): 1}}, {}, {"a": "<duplicate keys>"}),
+        # A placeholder the field rule masks leaves the output and the counts.
+        ({"password": Boom()}, {}, {"password": FIELD_MASK}),
+        ({"password": {"a": nested(70, 1)}}, {"max_strings": None}, {"password": FIELD_MASK}),
     ],
 )
+@pytest.mark.usefixtures("deep_compare")
 def test_the_limits_are_options(
     record: object, options: dict[str, object], want: object
 ) -> None:
-    out, _ = grippo.Scrubber(layers=["field"]).scrub_value(record, **options)
+    out, report = grippo.Scrubber(layers=["field"]).scrub_value(record, **options)
     assert out == want
+    nodes = isinstance(options.get("max_nodes"), int)
+    assert_stand_ins(report, want, "max_nodes" if nodes else "max_strings")
+
+
+@pytest.mark.parametrize(
+    ("record", "want"),
+    [
+        ({1: "x", "1": "y", "password": "hunter2"}, "<duplicate keys>"),
+        ({"password": "hunter2", 1: "x", "1": "y"}, "<duplicate keys>"),
+        ({"a": {1: "x", "1": "y", "password": "hunter2"}}, {"a": "<duplicate keys>"}),
+        ({1: ("password", "0123456789abcdef"), "1": "x"}, "<duplicate keys>"),
+    ],
+)
+def test_a_dict_dropped_for_duplicate_keys_counts_nothing_read_inside_it(
+    record: object, want: object
+) -> None:
+    out, report = grippo.Scrubber(layers=["field"]).scrub_value(record)
+    assert out == want
+    assert report.counts() == []
+    assert report.stand_ins() == [("duplicate_keys", 1)]
 
 
 def test_a_value_that_shares_its_parts_is_read_within_the_node_budget() -> None:
@@ -1250,6 +1496,38 @@ def test_a_value_that_shares_its_parts_is_read_within_the_node_budget() -> None:
     assert flat.count("[") <= 1001
 
 
+def test_a_dict_past_the_node_budget_is_read_without_copying_it_whole() -> None:
+    # A million entries under one key, against a budget of ten nodes: a copy of the dict
+    # alone takes tens of megabytes, while the budget reads ten entries.
+    wide = dict.fromkeys(range(1_000_000), 0)
+    tracemalloc.start()
+    try:
+        out, _ = grippo.Scrubber(layers=["field"]).scrub_value({"a": wide}, max_nodes=10)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert "<elided>" in out["a"]
+    assert len(out["a"]) <= 11
+    assert peak < 8 * 1024 * 1024, peak
+
+
+# Record members are not charged to the node budget, so each case nests its dict.
+@pytest.mark.parametrize(
+    ("record", "nodes", "want"),
+    [
+        ({"a": {}}, 0, {"a": {}}),
+        ({"a": {"k": 1}}, 0, {"a": {"<elided>": "1 more entries"}}),
+        ({"a": {"a": 1, "b": 2}}, 2, {"a": {"a": 1, "b": 2}}),
+        ({"a": {"a": 1, "b": 2, "c": 3}}, 2, {"a": {"<elided>": "3 more entries"}}),
+    ],
+)
+def test_a_dict_is_kept_when_the_node_budget_covers_its_entries(
+    record: dict[str, object], nodes: int, want: dict[str, object]
+) -> None:
+    out, _ = grippo.Scrubber(layers=["field"]).scrub_value(record, max_nodes=nodes)
+    assert out == want
+
+
 def test_bad_limits_say_why() -> None:
     scrubber = grippo.Scrubber()
     with pytest.raises(ValueError, match="max_depth is at most 1000"):
@@ -1260,6 +1538,7 @@ def test_bad_limits_say_why() -> None:
         scrubber.scrub_value({}, str)
 
 
+@pytest.mark.usefixtures("deep_compare")
 def test_the_deepest_limit_fits_a_one_megabyte_stack() -> None:
     # Windows gives a thread 1 MB of stack, Linux 8 MB.
     record = {"a": nested(1000, 1)}
@@ -1289,6 +1568,99 @@ def test_a_pair_hashes_as_the_field_it_names() -> None:
     token = f"[CREDENTIAL_FIELD_{digest}]"
     assert pair == {"login": ["password", token]}
     assert field == {"login": {"password": token}}
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="0.5.x: a bare pair's text is counted twice under observe",
+)
+def test_observe_counts_a_pair_as_it_counts_a_dict_entry() -> None:
+    observe = grippo.Scrubber(redaction="observe")
+    _, pair = observe.scrub_value({"login": ("password", "bob@example.com")})
+    _, entry = observe.scrub_value({"login": {"password": "bob@example.com"}})
+    assert entry.counts() != []
+    assert pair.counts() == entry.counts()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"redaction": "observe"},
+        {"redaction": "hash", "hash_key": b"fleet-key-sixteen"},
+    ],
+    ids=["mask", "observe", "hash"],
+)
+@pytest.mark.xfail(
+    strict=True,
+    reason="0.5.x: an except_fields name masks a bare pair too much, or counts it twice",
+)
+def test_an_excepted_bare_pair_keeps_its_value_as_its_dict_entry_does(
+    options: dict[str, Any],
+) -> None:
+    scrubber = grippo.Scrubber(except_fields=["login.password"], **options)
+    pair, pair_report = scrubber.scrub_value({"login": ("password", "bob@example.com")})
+    entry, entry_report = scrubber.scrub_value(
+        {"login": {"password": "bob@example.com"}}
+    )
+    assert entry == {"login": {"password": "bob@example.com"}}
+    assert pair == {"login": ["password", "bob@example.com"]}
+    assert pair_report.counts() == entry_report.counts()
+
+
+@pytest.mark.parametrize(
+    ("options", "want"),
+    [
+        ({}, {"kind": "Secret", "data": {"creds": "[CREDENTIAL_FIELD_REDACTED]"}}),
+        (
+            {"redaction": "observe"},
+            {"kind": "Secret", "data": {"creds": [["password", "hunter2"]]}},
+        ),
+    ],
+    ids=["mask", "observe"],
+)
+def test_a_pair_in_a_container_a_rule_replaces_whole_takes_the_mode_on_the_container(
+    options: dict[str, Any], want: dict[str, Any]
+) -> None:
+    record = {"kind": "Secret", "data": {"creds": [("password", "hunter2")]}}
+    out, _ = grippo.Scrubber(**options).scrub_value(record)
+    assert out == want
+
+
+def test_a_hash_of_a_pair_in_a_container_replaced_whole_is_deterministic() -> None:
+    # The container is hashed with the pair's settled token in it, so the hash
+    # is fixed by the key and the token, and the secret itself never appears.
+    record = {"kind": "Secret", "data": {"creds": [("password", "hunter2")]}}
+
+    def scrub() -> dict[str, Any]:
+        scrubber = grippo.Scrubber(redaction="hash", hash_key=b"fleet-key-sixteen")
+        out, _ = scrubber.scrub_value(record)
+        return out
+
+    first = scrub()
+    assert first == {
+        "kind": "Secret",
+        "data": {"creds": "[CREDENTIAL_FIELD_9e4429620eb85c3ffd67671ce17fbea0]"},
+    }
+    assert scrub() == first
+
+
+def test_a_redaction_after_a_replaced_container_is_not_overwritten() -> None:
+    # The allowed pair sits in the Secret member a sibling's email makes
+    # `creds` replace whole, then 300 redactions follow it.
+    record = {
+        "kind": "Secret",
+        "data": {"creds": [("password", "allowed-value"), ["x", "bob@example.com"]]},
+        "tail": ["bob@example.com"] * 300,
+    }
+    scrubber = grippo.Scrubber(allow=[{"regexes": ["^allowed-value$"]}])
+    out, _ = scrubber.scrub_value(record, max_strings=None)
+    assert out == {
+        "kind": "Secret",
+        "data": {"creds": "[CREDENTIAL_FIELD_REDACTED]"},
+        "tail": ["[EMAIL_REDACTED]"] * 300,
+    }
+    assert "allowed-value" not in repr(out)
 
 
 def test_a_hash_token_has_a_fixed_known_answer() -> None:

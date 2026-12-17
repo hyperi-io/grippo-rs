@@ -16,6 +16,7 @@ use std::fmt;
 use std::slice;
 
 use crate::sub::core::{ErrorClass, Value};
+use crate::sub::kernel::kernel::digits;
 use memchr::memmem::Finder;
 
 use crate::sub::expr::record::{
@@ -26,7 +27,8 @@ use crate::sub::expr::strmatch::StrMatcher;
 
 #[cfg(feature = "expr-cel")]
 use super::fallback::CelProgram;
-use super::parse::{self, Ast, Cmp, Func, Lit, Method, Path, Refusal};
+use super::lex::{self, Lexed};
+use super::parse::{self, Ast, Cmp, Func, Lit, Method, Path, RefusalError};
 use super::value::{EvalError, read_error};
 
 /// The most distinct field paths, prefixes included, one program reads.
@@ -52,7 +54,7 @@ pub enum Outcome {
 /// ```
 /// use grippo::expr::{Fallback, Options};
 ///
-/// let options = Options::default().allow_regex(true).fallback(Fallback::Cel);
+/// let options = Options::default().with_allow_regex(true).with_fallback(Fallback::Cel);
 /// let mut same = Options::default();
 /// same.allow_regex = true;
 /// same.fallback = Fallback::Cel;
@@ -99,42 +101,42 @@ pub struct Options {
 impl Options {
     /// Sets `whole_record`.
     #[must_use]
-    pub const fn whole_record(mut self, on: bool) -> Self {
+    pub const fn with_whole_record(mut self, on: bool) -> Self {
         self.whole_record = on;
         self
     }
 
     /// Sets `allow_regex`.
     #[must_use]
-    pub const fn allow_regex(mut self, on: bool) -> Self {
+    pub const fn with_allow_regex(mut self, on: bool) -> Self {
         self.allow_regex = on;
         self
     }
 
     /// Sets `root_presence`.
     #[must_use]
-    pub const fn root_presence(mut self, on: bool) -> Self {
+    pub const fn with_root_presence(mut self, on: bool) -> Self {
         self.root_presence = on;
         self
     }
 
     /// Sets `missing_parent_false`.
     #[must_use]
-    pub const fn missing_parent_false(mut self, on: bool) -> Self {
+    pub const fn with_missing_parent_false(mut self, on: bool) -> Self {
         self.missing_parent_false = on;
         self
     }
 
     /// Sets `dotted_root_keys`.
     #[must_use]
-    pub const fn dotted_root_keys(mut self, on: bool) -> Self {
+    pub const fn with_dotted_root_keys(mut self, on: bool) -> Self {
         self.dotted_root_keys = on;
         self
     }
 
     /// Sets `fallback`.
     #[must_use]
-    pub const fn fallback(mut self, fallback: Fallback) -> Self {
+    pub const fn with_fallback(mut self, fallback: Fallback) -> Self {
         self.fallback = fallback;
         self
     }
@@ -144,13 +146,13 @@ impl Options {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Fallback {
-    /// It's a [`Refusal`].
+    /// It's a [`RefusalError`].
     #[default]
     Refuse,
     /// It runs on cel-rust when its refusal is classed
     /// [`ErrorClass::Refused`]. A malformed or over-limit text stays the
-    /// lowering's [`Refusal`]. Without the `expr-cel` feature it's a
-    /// [`Refusal`] naming the feature. `matches()` still needs
+    /// lowering's [`RefusalError`]. Without the `expr-cel` feature it's a
+    /// [`RefusalError`] naming the feature. `matches()` still needs
     /// `Options::allow_regex`.
     ///
     /// Each field path the text reads, and each `has()` of one, is read as
@@ -175,27 +177,31 @@ pub enum Engine {
 /// `expr-cel` feature, or `lowered` when the text is malformed or too deep
 /// for cel too.
 #[cfg(not(feature = "expr-cel"))]
-pub(super) fn no_cel(text: &str, lowered: Refusal) -> Refusal {
-    if !matches!(lowered.class, ErrorClass::Refused) {
+pub(super) fn no_cel(text: &str, lowered: RefusalError) -> RefusalError {
+    if !matches!(lowered.kind, ErrorClass::Refused) {
         return lowered;
     }
-    Refusal {
-        span: 0..text.len(),
-        why: Cow::Borrowed("Fallback::Cel, which runs only with the expr-cel feature"),
-        class: ErrorClass::Refused,
-    }
+    RefusalError::new(
+        0..text.len(),
+        Cow::Borrowed("Fallback::Cel, which runs only with the expr-cel feature"),
+        ErrorClass::Refused,
+    )
 }
 
 /// `refusal`, the lowering's of `text`, with cel's parse errors in its place
-/// when it's malformed and cel's parser rejects the text too.
+/// when it's read and cel's parser rejects the text.
 #[cfg(feature = "expr-cel")]
-pub(super) fn with_parse_errors(text: &str, options: &Options, refusal: Refusal) -> Refusal {
-    super::fallback::malformed(text, options.root_presence, refusal)
+pub(super) fn with_parse_errors(
+    text: &str,
+    options: &Options,
+    refusal: RefusalError,
+) -> RefusalError {
+    refusal.checked_by_cel(text, options.root_presence)
 }
 
 /// `refusal` as it is: without the `expr-cel` feature there's no cel parser.
 #[cfg(not(feature = "expr-cel"))]
-pub(super) const fn with_parse_errors(_: &str, _: &Options, refusal: Refusal) -> Refusal {
+pub(super) const fn with_parse_errors(_: &str, _: &Options, refusal: RefusalError) -> RefusalError {
     refusal
 }
 
@@ -228,6 +234,8 @@ pub struct Program {
     /// The frame places a record's reads use: the slots, then the probes
     /// from `reads.probe_base` when there are any.
     frame_len: usize,
+    /// Each field path the text reads, as [`Program::reads`] lists them.
+    inputs: Box<[Box<[String]>]>,
     /// The interpreter that runs the text in place of `root`.
     #[cfg(feature = "expr-cel")]
     cel: Option<Box<CelProgram>>,
@@ -343,6 +351,9 @@ fn one_pass<'a, R: Record<'a>>(record: R) -> bool {
 /// Frame room for a program's slots and then its root probes.
 pub(super) const FRAME: usize = 2 * MAX_FIELDS;
 
+/// The most root probes a program takes: a slot's guards hold a bit each.
+const MAX_PROBES: usize = u64::BITS as usize;
+
 /// The string literals an `in` list has before they are hashed.
 const HASH_IN_FROM: usize = 16;
 
@@ -375,7 +386,12 @@ impl Plan {
         let mut builder = Reads::builder();
         let mut places: Vec<usize> = Vec::new();
         let mut copies = Vec::new();
-        let mut path_of = vec![None; probe_base + probes.len()];
+        let frame = if probes.is_empty() {
+            slots.len()
+        } else {
+            probe_base + probes.len()
+        };
+        let mut path_of = vec![None; frame];
         for &(at, path) in &chosen {
             let p = builder.path(path).index();
             if places.len() <= p {
@@ -565,9 +581,10 @@ pub(super) struct Slot {
     joined: Option<Joined>,
 }
 
-/// The string literals of an `in` list, hashed.
+/// The string literals of an `in` list, hashed with a seed of its own, as a
+/// record's strings are looked up in it.
 #[derive(Debug)]
-pub(super) struct StringSet(HashSet<Box<str>>);
+pub(super) struct StringSet(HashSet<Box<str>, ahash::RandomState>);
 
 /// A root key holding a dot, such as `a.b` for the path `a.b`.
 #[derive(Debug)]
@@ -665,8 +682,8 @@ impl Program {
     ///
     /// # Errors
     ///
-    /// A [`Refusal`] naming the form, so the caller can run its interpreter.
-    pub fn compile(text: &str) -> Result<Self, Refusal> {
+    /// A [`RefusalError`] naming the form, so the caller can run its interpreter.
+    pub fn compile(text: &str) -> Result<Self, RefusalError> {
         Self::compile_with(text, &Options::default())
     }
 
@@ -675,32 +692,47 @@ impl Program {
     ///
     /// # Errors
     ///
-    /// A [`Refusal`] naming the form, so the caller can run its interpreter.
+    /// A [`RefusalError`] naming the form, so the caller can run its interpreter.
     /// Under [`Fallback::Cel`] it means the text is malformed or over a
     /// limit, cel can't compile it either, it calls `matches()` without
     /// `Options::allow_regex`, or the `expr-cel` feature is off.
-    pub fn compile_with(text: &str, options: &Options) -> Result<Self, Refusal> {
-        match (options.fallback, Self::lower(text, options)) {
-            (Fallback::Cel, Err(lowered)) if lowered.class == ErrorClass::Refused => {
-                Self::cel(text, options, lowered)
+    pub fn compile_with(text: &str, options: &Options) -> Result<Self, RefusalError> {
+        Self::compile_capped(text, options, MAX_FIELDS)
+    }
+
+    /// [`Program::compile_with`] with room for `max_fields` slots, which a set
+    /// gives each text it took in alongside the others.
+    pub(super) fn compile_capped(
+        text: &str,
+        options: &Options,
+        max_fields: usize,
+    ) -> Result<Self, RefusalError> {
+        let lexed = lex::lex(text);
+        match (options.fallback, Self::lower(&lexed, options, max_fields)) {
+            (Fallback::Cel, Err(lowered)) if lowered.cel_runs() => {
+                Self::cel(&lexed, options, lowered)
             }
             (_, lowered) => lowered.map_err(|r| with_parse_errors(text, options, r)),
         }
     }
 
     #[cfg(feature = "expr-cel")]
-    fn cel(text: &str, options: &Options, _: Refusal) -> Result<Self, Refusal> {
-        CelProgram::compile(text, options).map(|cel| Self::from_cel(cel, options))
+    fn cel(lexed: &Lexed<'_>, options: &Options, _: RefusalError) -> Result<Self, RefusalError> {
+        CelProgram::compile(lexed, options).map(|cel| Self::from_cel(cel, options))
     }
 
     #[cfg(not(feature = "expr-cel"))]
-    fn cel(text: &str, _: &Options, lowered: Refusal) -> Result<Self, Refusal> {
-        Err(no_cel(text, lowered))
+    fn cel(lexed: &Lexed<'_>, _: &Options, lowered: RefusalError) -> Result<Self, RefusalError> {
+        Err(no_cel(lexed.text, lowered))
     }
 
-    fn lower(text: &str, options: &Options) -> Result<Self, Refusal> {
-        let ast = parse::parse(text)?;
-        let mut lower = Lower::new(options, text.len(), MAX_FIELDS);
+    fn lower(
+        lexed: &Lexed<'_>,
+        options: &Options,
+        max_fields: usize,
+    ) -> Result<Self, RefusalError> {
+        let ast = parse::parse(lexed)?;
+        let mut lower = Lower::new(options, lexed.text.len(), max_fields);
         let root = lower.node(ast)?;
         let mut program = Self::from_lower(lower);
         // One read in the plan is the leaf's slot, with no dotted root key
@@ -731,21 +763,20 @@ impl Program {
             read,
             probes,
             unprobed,
+            inputs,
             max_fields,
             options,
             ..
         } = lower;
         mark_shared(&mut slots, &read);
+        let plan = Plan::new(&slots, &read, &probes, &unprobed, max_fields);
         Self {
-            frame_len: if probes.is_empty() {
-                slots.len()
-            } else {
-                max_fields + probes.len()
-            },
-            plan: Plan::new(&slots, &read, &probes, &unprobed, max_fields),
+            frame_len: plan.path_of.len(),
+            plan,
             whole_record: options.whole_record,
             one_leaf: false,
             slots,
+            inputs: inputs.into(),
             root: Node::Const(true),
             #[cfg(feature = "expr-cel")]
             cel: None,
@@ -763,8 +794,8 @@ impl Program {
     /// Text cel runs whole, never lowered, so a test holds both engines to
     /// one answer.
     #[cfg(all(test, feature = "expr-cel"))]
-    pub(super) fn compile_cel(text: &str, options: &Options) -> Result<Self, Refusal> {
-        CelProgram::compile(text, options).map(|cel| Self::from_cel(cel, options))
+    pub(super) fn compile_cel(text: &str, options: &Options) -> Result<Self, RefusalError> {
+        CelProgram::compile(&lex::lex(text), options).map(|cel| Self::from_cel(cel, options))
     }
 
     /// Which engine runs this program.
@@ -775,6 +806,24 @@ impl Program {
             return Engine::Cel;
         }
         Engine::Lowered
+    }
+
+    /// Each field path the expression reads, as its keys from the record's
+    /// root, once each, in the order the text first reads it, whichever
+    /// engine runs it. A `has()` reads its whole path, so `has(a.b)` lists
+    /// `["a", "b"]`. A computed index ends the path before it: `a[x]` lists
+    /// `["a"]` and `["x"]`, and `a[0]` lists `["a"]`. A name a comprehension
+    /// binds is no field. With [`Options::dotted_root_keys`], `a.b` lists the
+    /// root key `["a.b"]` before `["a", "b"]`, as it is tried first.
+    pub fn reads(&self) -> impl ExactSizeIterator<Item = &[String]> {
+        #[cfg(feature = "expr-cel")]
+        let inputs = self
+            .cel
+            .as_ref()
+            .map_or(&self.inputs, |cel| &cel.reads.inputs);
+        #[cfg(not(feature = "expr-cel"))]
+        let inputs = &self.inputs;
+        inputs.iter().map(|p| &**p)
     }
 
     /// The expression's result on the JSON record `json`, every field it
@@ -813,6 +862,14 @@ impl Program {
             && plan.places.len() > 1
             && self.slots.iter().all(|s| s.joined.is_none() && !s.shared))
         .then_some(&*plan.places)
+    }
+
+    /// Whether a root key holding a dot has no probe left, so every path is
+    /// read alone, as its own lookup, and not in one pass.
+    pub(super) fn reads_each_path_alone(&self) -> bool {
+        self.slots
+            .iter()
+            .any(|s| s.joined.as_ref().is_some_and(|j| j.probe.is_none()))
     }
 
     /// Every path the plan reads, in one pass, each with its place in the plan.
@@ -895,7 +952,7 @@ impl Program {
         text: &str,
         options: &Options,
         builder: &mut ReadsBuilder,
-    ) -> Result<Self, Refusal> {
+    ) -> Result<Self, RefusalError> {
         let mut program = Self::compile_with(text, options)?;
         program.share(builder);
         Ok(program)
@@ -1325,9 +1382,25 @@ fn int(v: Option<Value<'_>>) -> Result<i64, EvalError> {
         Some(Value::UInt(n)) => i64::try_from(n).map_err(|_| EvalError::Overflow),
         Some(Value::Float(d)) if d > i64::MIN as f64 && d < i64::MAX as f64 => Ok(d as i64),
         Some(Value::Float(_)) => Err(EvalError::Overflow),
-        Some(Value::Str(s)) => s.parse::<i64>().map_err(|_| EvalError::Conversion),
+        Some(Value::Str(s)) => parse_i64(&s),
         _ => Err(EvalError::TypeMismatch),
     }
+}
+
+/// `s` as `str::parse::<i64>` reads it: an optional sign and decimal digits.
+/// Up to 18 digits can't pass i64, so [`digits::read`] sums them where `parse`
+/// is an out-of-line call. Other text goes to `parse`.
+fn parse_i64(s: &str) -> Result<i64, EvalError> {
+    let (negative, digits) = match s.as_bytes() {
+        [b'-', digits @ ..] => (true, digits),
+        [b'+', digits @ ..] | digits => (false, digits),
+    };
+    if digits.is_empty() || digits.len() > 18 {
+        return s.parse::<i64>().map_err(|_| EvalError::Conversion);
+    }
+    let n = digits::read(digits).ok_or(EvalError::Conversion)?;
+    let n = i64::try_from(n).map_err(|_| EvalError::Conversion)?;
+    Ok(if negative { -n } else { n })
 }
 
 /// cel's `==`: numbers across int, uint and double by value, an int
@@ -1393,6 +1466,8 @@ pub(super) struct Lower {
     pub(super) probes: Vec<Vec<String>>,
     /// The root keys read with no probe left for them, each once.
     pub(super) unprobed: Vec<String>,
+    /// Each field path the text reads, once, in the order first read.
+    pub(super) inputs: Vec<Box<[String]>>,
     pub(super) len: usize,
     options: Options,
     /// The most slots this lowering may add.
@@ -1431,15 +1506,16 @@ impl Lower {
             max_fields,
             probes: Vec::new(),
             unprobed: Vec::new(),
+            inputs: Vec::new(),
             full: false,
         }
     }
 
-    fn nodes(&mut self, terms: Vec<Ast>) -> Result<Vec<Node>, Refusal> {
+    fn nodes(&mut self, terms: Vec<Ast>) -> Result<Vec<Node>, RefusalError> {
         terms.into_iter().map(|t| self.node(t)).collect()
     }
 
-    pub(super) fn node(&mut self, ast: Ast) -> Result<Node, Refusal> {
+    pub(super) fn node(&mut self, ast: Ast) -> Result<Node, RefusalError> {
         Ok(match ast {
             Ast::Or(terms) => Node::Or(self.nodes(terms)?),
             Ast::And(terms) => Node::And(self.nodes(terms)?),
@@ -1451,15 +1527,16 @@ impl Lower {
                 };
                 if parent.is_empty() {
                     if !self.options.root_presence {
-                        return Err(Refusal {
-                            span: at,
-                            why: Cow::Borrowed(
+                        return Err(RefusalError::new(
+                            at,
+                            Cow::Borrowed(
                                 "has() on a bare name, which runs only with Options::root_presence",
                             ),
-                            class: ErrorClass::Refused,
-                        });
+                            ErrorClass::Refused,
+                        ));
                     }
                     let probe = self.probe(key);
+                    self.input(&path.0);
                     return Ok(Node::Leaf(Leaf::HasRoot {
                         key: key.clone(),
                         probe,
@@ -1473,7 +1550,9 @@ impl Lower {
                         missing_parent_false: self.options.missing_parent_false,
                     }));
                 }
-                let parent = self.read(&path.prefix(parent.len()))?;
+                let parent = self.slot(&path.prefix(parent.len()))?;
+                self.read.push(parent);
+                self.inputs_at(parent, &path.0);
                 Node::Leaf(Leaf::Has {
                     parent,
                     key: key.clone(),
@@ -1548,7 +1627,7 @@ impl Lower {
 
     /// A `matches()` leaf: refused unless the caller allows regex, or when
     /// cel's string regex wouldn't compile the pattern.
-    fn matches(&self, slot: usize, pattern: String) -> Result<Leaf, Refusal> {
+    fn matches(&self, slot: usize, pattern: String) -> Result<Leaf, RefusalError> {
         if !self.options.allow_regex {
             return Err(self.refuse("matches(), which runs only with Options::allow_regex"));
         }
@@ -1571,10 +1650,10 @@ impl Lower {
     }
 
     /// The slot for `path`, adding it and its prefixes when new.
-    fn slot(&mut self, path: &Path) -> Result<usize, Refusal> {
+    fn slot(&mut self, path: &Path) -> Result<usize, RefusalError> {
         // Each prefix takes a slot, so this bounds the recursion below.
         if path.0.len() > self.max_fields {
-            return Err(self.refuse("more field paths than one program holds"));
+            return Err(parse::too_many_fields(self.len));
         }
         // Without dotted root keys, `a.b` and `a["b"]` read the same field.
         let unnamed;
@@ -1597,7 +1676,7 @@ impl Lower {
         };
         if self.slots.len() == self.max_fields {
             self.full = true;
-            return Err(self.refuse("more field paths than one program holds"));
+            return Err(parse::too_many_fields(self.len));
         }
         let joined = path.joined().map(|key| Joined {
             probe: self.probe(&key),
@@ -1613,11 +1692,12 @@ impl Lower {
     }
 
     /// The frame place for a `has()` of the root key `key`, `None` once
-    /// `max_fields` probes are taken, when the key is listed in `unprobed`.
+    /// `max_fields` probes, or [`MAX_PROBES`], are taken, when the key is
+    /// listed in `unprobed`.
     fn probe(&mut self, key: &str) -> Option<usize> {
         let j = match self.probes.iter().position(|p| p[0] == key) {
             Some(j) => j,
-            None if self.probes.len() < self.max_fields => {
+            None if self.probes.len() < self.max_fields.min(MAX_PROBES) => {
                 self.probes.push(vec![key.to_owned()]);
                 self.probes.len() - 1
             }
@@ -1632,18 +1712,35 @@ impl Lower {
     }
 
     /// The slot for `path`, recorded as read by one leaf.
-    pub(super) fn read(&mut self, path: &Path) -> Result<usize, Refusal> {
+    pub(super) fn read(&mut self, path: &Path) -> Result<usize, RefusalError> {
         let i = self.slot(path)?;
         self.read.push(i);
+        self.inputs_at(i, &path.0);
         Ok(i)
     }
 
-    pub(super) const fn refuse(&self, why: &'static str) -> Refusal {
-        Refusal {
-            span: 0..self.len,
-            why: Cow::Borrowed(why),
-            class: ErrorClass::Refused,
+    /// Records the root key each dotted path at `slot` and above tries
+    /// first, then `keys`.
+    fn inputs_at(&mut self, slot: usize, keys: &[String]) {
+        let mut at = Some(slot);
+        while let Some(i) = at {
+            if let Some(key) = self.slots[i].joined.as_ref().map(|j| j.key.clone()) {
+                self.input(&[key]);
+            }
+            at = self.slots[i].parent;
         }
+        self.input(keys);
+    }
+
+    /// Records `keys` as a path the text reads, unless it already is one.
+    fn input(&mut self, keys: &[String]) {
+        if !self.inputs.iter().any(|p| **p == *keys) {
+            self.inputs.push(keys.into());
+        }
+    }
+
+    pub(super) const fn refuse(&self, why: &'static str) -> RefusalError {
+        RefusalError::new(0..self.len, Cow::Borrowed(why), ErrorClass::Refused)
     }
 }
 

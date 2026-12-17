@@ -16,26 +16,40 @@ component, and llvm-bolt with merge-fdata for --bolt.
 
     scripts/bench_optimised.py lines --features format-ndjson --bolt --run
 
-With --instructions it runs an example workload (examples/instr_w1.rs and its
-siblings) instead: each arm under `perf stat -e instructions:u` at N and at 0,
+With --instructions it runs an instruction example (examples/instr_*.rs)
+instead: each arm under `perf stat -e instructions:u` at N and at 0,
 reported as (the count at N less the count at 0) / N, with the spread of the
 repeats. --control builds the tree twice and reads the second against the first.
+--base REV builds REV, then the working tree, at one path and reads the tree
+against REV: a build in another directory moves the counts with no code change.
 
-    scripts/bench_optimised.py instr_w1 --instructions --control \\
-        --features format-ndjson,convert,time
+    scripts/bench_optimised.py instr_lines --instructions --control \\
+        --features format-ndjson,json
+    scripts/bench_optimised.py instr_scrub --instructions --base ga/beta \\
+        --features scrub,record,parse
+
+The quiet bench host builds and counts in one job, pinned to a core. A build host has
+no ga/beta ref, so give --base a SHA from the branch's own history, such as
+`git merge-base HEAD ga/beta`, because the sync ships only that history:
+
+    hyperi-ai remote run --quiet -- scripts/bench_optimised.py instr_time \\
+        --instructions --features time-tz --base BASE_SHA --pin 0
 """
 
 import argparse
+import contextlib
 import copy
 import json
 import os
 import platform
+import re
 import shutil
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Generator
 from pathlib import Path
 
 # BOLT reads a PLT as 16-byte slots and mold's header is 32, so a build for
@@ -50,8 +64,14 @@ NOISE_FLOOR = 0.01
 # Percent. The change an always-on edit may add to an arm, which `--against` checks.
 GATE = 2.0
 # glibc's per-thread malloc cache. Its state differs between processes and moves
-# instruction counts by about 3%, so every measured run raises it.
-TCACHE = "glibc.malloc.tcache_count=4096"
+# instruction counts by about 3%, so every measured run raises it unless `--tcache` says.
+TCACHE = 4096
+# Iterations: the first probe that sizes N, the least N, the most N for an
+# instruction count and the most N for a timed run.
+PROBE_N = 100
+MIN_N = 100
+INSTRUCTIONS_N = 100_000
+MAX_N = 100_000_000
 # What `--side` counts beside instructions, for the first build only.
 SIDE_EVENTS = ("cycles:u", "branch-misses:u")
 # Later flags win, so these undo the repo's own target flags.
@@ -68,22 +88,36 @@ BOLT_FLAGS = [
 ]
 
 
-def measured_env() -> dict[str, str]:
-    """The environment for a measured run: GLIBC_TUNABLES with the malloc cache raised.
+def measured_env(tcache: int) -> dict[str, str]:
+    """The environment for a measured run: GLIBC_TUNABLES with the malloc cache at `tcache`.
 
     Any GLIBC_TUNABLES already set is kept, and the cache setting goes last.
     """
     env = dict(os.environ)
     existing = env.get("GLIBC_TUNABLES", "")
-    env["GLIBC_TUNABLES"] = f"{existing}:{TCACHE}" if existing else TCACHE
+    setting = f"glibc.malloc.tcache_count={tcache}"
+    env["GLIBC_TUNABLES"] = f"{existing}:{setting}" if existing else setting
     return env
 
 
-def run(cmd: list[str], *, capture: bool = False) -> str:
-    """Run `cmd`, echoing it, and return its stdout when captured."""
+def run(
+    cmd: list[str],
+    *,
+    capture: bool = False,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    check: bool = True,
+) -> str:
+    """Run `cmd` in `cwd`, echoing it, and return its stdout when captured."""
     print("+", " ".join(cmd), file=sys.stderr)
     done = subprocess.run(
-        cmd, check=True, capture_output=capture, encoding="utf-8", errors="replace"
+        cmd,
+        check=check,
+        capture_output=capture,
+        cwd=cwd,
+        env=env,
+        encoding="utf-8",
+        errors="replace",
     )
     return done.stdout or ""
 
@@ -130,13 +164,25 @@ def bolt(exe: Path, seconds: str) -> Path:
     return bolted
 
 
-def build_example(name: str, features: str) -> Path:
-    """Build the release example `name` and return its executable."""
+def build_example(
+    name: str, features: str, cwd: Path | None = None, out: Path | None = None
+) -> Path:
+    """Build the release example `name` from the tree at `cwd` and return it.
+
+    With `out`, cargo's target and build directories go under it, so the build
+    neither reads nor replaces the checkout's own artefacts.
+    """
     cmd = ["cargo", "build", "--release", "-p", "grippo", "--example", name]
     if features:
         cmd += ["--features", features]
-    out = run([*cmd, "--message-format=json-render-diagnostics"], capture=True)
-    for line in reversed(out.splitlines()):
+    cmd.append("--message-format=json-render-diagnostics")
+    env = None
+    if out:
+        env = dict(os.environ)
+        env["CARGO_TARGET_DIR"] = str(out / "target")
+        env["CARGO_BUILD_BUILD_DIR"] = str(out / "build")
+    built = run(cmd, capture=True, cwd=cwd, env=env)
+    for line in reversed(built.splitlines()):
         try:
             message = json.loads(line)
         except json.JSONDecodeError:
@@ -147,8 +193,62 @@ def build_example(name: str, features: str) -> Path:
     sys.exit(f"no {name} executable built")
 
 
+@contextlib.contextmanager
+def build_pair(name: str, features: str, rev: str) -> Generator[tuple[Path, Path]]:
+    """Build the example `name` at `rev`, then at the working tree, in one place.
+
+    The same code built in another directory counts differently, so both builds
+    run in turn in one worktree, with cargo's output kept apart from the
+    checkout's. The worktree stays until the block ends, because an example
+    reads its corpus from the tree it was built in: both read the working
+    tree's.
+
+    Args:
+        name: The example to build.
+        features: Its cargo features.
+        rev: The revision to build first, as A.
+
+    Yields:
+        The executable built at `rev`, then the one built at the working tree.
+    """
+    root = Path(run(["git", "rev-parse", "--show-toplevel"], capture=True).strip())
+    git = ["git", "-C", str(root)]
+    head = run([*git, "rev-parse", "HEAD"], capture=True).strip()
+    # Bytes, so a CRLF line in the diff still matches the file it patches.
+    changes = subprocess.run(
+        [*git, "diff", "--binary", "HEAD"], check=True, capture_output=True
+    ).stdout
+    untracked = run(
+        [*git, "ls-files", "--others", "--exclude-standard", "-z"], capture=True
+    )
+    held = Path(tempfile.mkdtemp(prefix=".bench-pair-", dir=root.parent))
+    src = held / "src"
+    try:
+        run([*git, "worktree", "add", "--detach", str(src), rev])
+        base = held / f"{name}.base"
+        shutil.copy2(build_example(name, features, src, held), base)
+        run(["git", "checkout", "--quiet", "--detach", head], cwd=src)
+        if changes:
+            patch = held / "tree.patch"
+            patch.write_bytes(changes)
+            run(["git", "apply", "--binary", str(patch)], cwd=src)
+        for path in filter(None, untracked.split("\0")):
+            (src / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(root / path, src / path, follow_symlinks=False)
+        tree = held / f"{name}.tree"
+        shutil.copy2(build_example(name, features, src, held), tree)
+        yield base, tree
+    finally:
+        run([*git, "worktree", "remove", "--force", str(src)], check=False)
+        shutil.rmtree(held, ignore_errors=True)
+        run([*git, "worktree", "prune"], check=False)
+        listed = run([*git, "worktree", "list", "--porcelain"], capture=True)
+        if held.exists() or str(src) in listed:
+            print(f"left behind: {held}, see `git worktree list`", file=sys.stderr)
+
+
 def counts(
-    exe: Path, mode: str, n: int, pin: str, events: tuple[str, ...]
+    exe: Path, mode: str, n: int, pin: str, events: tuple[str, ...], *, tcache: int
 ) -> dict[str, int]:
     """The `events` that `exe MODE N` counts, from one `perf stat` run."""
     cmd = ["perf", "stat", "-x,", "-e", ",".join(events), "--", str(exe), mode, str(n)]
@@ -160,15 +260,18 @@ def counts(
         capture_output=True,
         encoding="utf-8",
         errors="replace",
-        env=measured_env(),
+        env=measured_env(tcache),
     )
     if done.returncode:
         sys.exit(f"{' '.join(cmd)} failed:\n{done.stderr}")
     # A hybrid CPU reports one line a core type, such as `cpu_core/instructions/u`,
-    # and the type the run wasn't on is `<not counted>`, so the lines add.
+    # and the type the run wasn't on is `<not counted>`, so the lines add. A run
+    # that moved between types has each line scaled up from part of the run.
     total = dict.fromkeys(events, 0)
     for line in done.stderr.splitlines():
         cells = line.split(",")
+        if len(cells) > 4 and cells[0].isdigit() and float(cells[4] or 100) < 100:
+            sys.exit(f"perf scaled a count, so pin the run with --pin:\n{line}")
         if len(cells) > 2 and cells[0].isdigit():
             for event in events:
                 if event.split(":")[0] in cells[2]:
@@ -179,9 +282,43 @@ def counts(
     return total
 
 
-def instructions(exe: Path, mode: str, n: int, pin: str) -> int:
+def instructions(exe: Path, mode: str, n: int, pin: str, tcache: int) -> int:
     """The user instructions `exe MODE N` retires, from `perf stat`."""
-    return counts(exe, mode, n, pin, ("instructions:u",))["instructions:u"]
+    return counts(exe, mode, n, pin, ("instructions:u",), tcache=tcache)[
+        "instructions:u"
+    ]
+
+
+def callgrind(exe: Path, mode: str, n: int, pin: str, tcache: int) -> int:
+    """The instructions `exe MODE N` executes under Callgrind, for `--callgrind`.
+
+    Callgrind counts on a simulated CPU, so the count is the same on a busy build
+    host and with no hardware counter, at about 50 times the run's time.
+    """
+    cmd = [
+        "valgrind",
+        "--tool=callgrind",
+        "--callgrind-out-file=/dev/null",
+        str(exe),
+        mode,
+        str(n),
+    ]
+    if pin:
+        cmd = ["taskset", "-c", pin, *cmd]
+    done = subprocess.run(
+        cmd,
+        check=False,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        env=measured_env(tcache),
+    )
+    if done.returncode:
+        sys.exit(f"{' '.join(cmd)} failed:\n{done.stderr}")
+    found = re.search(r"Collected : (\d+)", done.stderr)
+    if not found:
+        sys.exit(f"callgrind gave no count:\n{done.stderr}")
+    return int(found.group(1))
 
 
 def side_events(
@@ -198,8 +335,8 @@ def side_events(
     n = iterations(exe, mode, timed)
     found: dict[str, list[float]] = {event: [] for event in SIDE_EVENTS}
     for _ in range(args.repeats):
-        base = counts(exe, mode, 0, args.pin, SIDE_EVENTS)
-        full = counts(exe, mode, n, args.pin, SIDE_EVENTS)
+        base = counts(exe, mode, 0, args.pin, SIDE_EVENTS, tcache=args.tcache)
+        full = counts(exe, mode, n, args.pin, SIDE_EVENTS, tcache=args.tcache)
         for event in SIDE_EVENTS:
             found[event].append((full[event] - base[event]) / n)
     return {
@@ -208,13 +345,13 @@ def side_events(
     }
 
 
-def elapsed(exe: Path, mode: str, n: int, pin: str) -> float:
+def elapsed(exe: Path, mode: str, n: int, pin: str, tcache: int) -> float:
     """Seconds `exe MODE N` takes, for the elapsed-time pass."""
     cmd = [str(exe), mode, str(n)]
     if pin:
         cmd = ["taskset", "-c", pin, *cmd]
     start = time.perf_counter()
-    subprocess.run(cmd, check=True, capture_output=True, env=measured_env())
+    subprocess.run(cmd, check=True, capture_output=True, env=measured_env(tcache))
     return time.perf_counter() - start
 
 
@@ -222,23 +359,33 @@ def warm(exe: Path, mode: str, args: argparse.Namespace) -> None:
     """Keep the pinned core busy for `--warmup` seconds, so it reaches its steady clock."""
     end = time.monotonic() + args.warmup
     while time.monotonic() < end:
-        elapsed(exe, mode, args.n, args.pin)
+        elapsed(exe, mode, args.n or PROBE_N, args.pin, args.tcache)
 
 
 def iterations(exe: Path, mode: str, args: argparse.Namespace) -> int:
-    """`N` for an arm: `--n`, or in elapsed mode enough to run for `--seconds`."""
-    if not args.elapsed:
+    """`N` for an arm: `--n`, else enough to run for `--seconds`.
+
+    An instruction count is exact well below the old fixed N of 100,000, so it
+    stays the cap there, and an arm that builds its patterns on every pass
+    counts in seconds instead of minutes.
+    """
+    if args.n:
         return args.n
-    setup = statistics.median(elapsed(exe, mode, 0, args.pin) for _ in range(3))
-    probe = 2000
+    setup = statistics.median(
+        elapsed(exe, mode, 0, args.pin, args.tcache) for _ in range(3)
+    )
+    cap = MAX_N if args.elapsed else INSTRUCTIONS_N
+    probe = PROBE_N
     while True:
-        took = statistics.median(elapsed(exe, mode, probe, args.pin) for _ in range(3))
+        took = statistics.median(
+            elapsed(exe, mode, probe, args.pin, args.tcache) for _ in range(3)
+        )
         # A probe has to dwarf the start of a process, or it sizes N from noise.
-        if took - setup >= 0.25 or probe >= 100_000_000:
+        if took - setup >= 0.25 or probe >= cap:
             break
-        probe *= 8
+        probe = min(probe * 8, cap)
     each = max((took - setup) / probe, 1e-9)
-    return max(args.n, min(int(args.seconds / each), 100_000_000))
+    return max(MIN_N, min(int(args.seconds / each), cap))
 
 
 def per_iteration(
@@ -251,17 +398,17 @@ def per_iteration(
     inside a repeat, in the opposite order each repeat, so a host that drifts
     moves them alike. Returns `N` and the estimates for each binary.
     """
-    measure = elapsed if args.elapsed else instructions
+    measure = elapsed if args.elapsed else callgrind if args.callgrind else instructions
     centre = statistics.median if args.elapsed else statistics.mean
     n = iterations(exes[0], mode, args)
     setups: list[list[float]] = [[] for _ in exes]
     runs: list[list[float]] = [[] for _ in exes]
     for r in range(args.repeats):
         for i in turns(len(exes), r):
-            setups[i].append(measure(exes[i], mode, 0, args.pin))
+            setups[i].append(measure(exes[i], mode, 0, args.pin, args.tcache))
     for r in range(args.repeats):
         for i in turns(len(exes), r):
-            total = measure(exes[i], mode, n, args.pin)
+            total = measure(exes[i], mode, n, args.pin, args.tcache)
             runs[i].append((total - centre(setups[i])) / n)
     return n, runs
 
@@ -371,7 +518,15 @@ def instruction_mode(args: argparse.Namespace) -> None:
     Elapsed time (`--elapsed`) is the same loop on a clock. It waits for a
     host kept for it: pinned to one core with `--pin 0`, a `--warmup` of 45 s
     and the bench lease. Nothing publishes it from any other host.
+
+    `--base REV` builds REV as A and the working tree as B in one directory,
+    the one way to read a change against the gate.
     """
+    if args.base:
+        with build_pair(args.bench, args.features, args.base) as (first, second):
+            args.against = second
+            run_builds(args, first, arms(first, args.arms))
+        return
     first = args.exe or build_example(args.bench, args.features)
     names = arms(first, args.arms)
     # A copy, as `--control` builds over `first`, in a directory of its own
@@ -403,10 +558,10 @@ def run_builds(args: argparse.Namespace, keep: Path, names: list[str]) -> None:
         warm(keep, names[0], args)
     rows = []
     sides: dict[str, dict[str, tuple[float, float]]] = {}
-    iterations_run = 0
+    n_of: dict[str, int] = {}
     centre = statistics.median if args.elapsed else statistics.mean
     for mode in names:
-        iterations_run, runs = per_iteration(exes, mode, args)
+        n_of[mode], runs = per_iteration(exes, mode, args)
         if args.raw:
             scale = 1e9 if args.elapsed else 1.0
             for exe, r in zip(exes, runs, strict=True):
@@ -416,15 +571,21 @@ def run_builds(args: argparse.Namespace, keep: Path, names: list[str]) -> None:
         if args.side and not args.elapsed:
             sides[mode] = side_events(exes[0], mode, args)
     print(
-        f"{args.bench}, {iterations_run:,} iterations the last arm, "
-        f"{args.repeats} repeats, {platform.node()}, {time.strftime('%Y-%m-%d')}"
+        f"{args.bench}, {args.repeats} repeats, {platform.node()}, "
+        f"{time.strftime('%Y-%m-%d')}"
     )
+    print("N: " + ", ".join(f"{mode} {n:,}" for mode, n in n_of.items()))
     report([(mode, both[0][0], both[0][1]) for mode, both in rows], unit)
     if sides:
         report_side([(mode, both[0][0]) for mode, both in rows], sides)
     if other is None:
         return
-    heading = "same tree built a second time" if args.control else str(other)
+    if args.control:
+        heading = "same tree built a second time"
+    elif args.base:
+        heading = f"working tree, built where {args.base} was"
+    else:
+        heading = str(other)
     print(f"\nB, the {heading}, against A, the first:")
     held = compare(
         [(m, a[0], b[0], a[1], b[1]) for m, (a, b) in rows], unit, args.control
@@ -442,7 +603,7 @@ def main() -> None:
         action="store_true",
         help=(
             "count the user instructions of each arm of an example workload, with "
-            "GLIBC_TUNABLES raising glibc's malloc cache to 4096 for every run"
+            "GLIBC_TUNABLES setting glibc's malloc cache to --tcache for every run"
         ),
     )
     parser.add_argument(
@@ -451,17 +612,30 @@ def main() -> None:
         help="with --instructions, also count cycles:u and branch-misses:u of the first build",
     )
     parser.add_argument("--arms", default="", help="arms to run, comma separated")
-    parser.add_argument("--n", type=int, default=100_000, help="iterations an arm runs")
+    parser.add_argument(
+        "--n", type=int, help="iterations an arm runs, in place of sizing to --seconds"
+    )
+    parser.add_argument(
+        "--tcache",
+        type=int,
+        default=TCACHE,
+        help="glibc's malloc cache count for every run",
+    )
     parser.add_argument("--repeats", type=int, default=3, help="runs for each count")
     parser.add_argument("--control", action="store_true", help="build twice, compare")
     parser.add_argument("--elapsed", action="store_true", help="time, not instructions")
+    parser.add_argument(
+        "--callgrind",
+        action="store_true",
+        help="with --instructions, count under Callgrind in place of perf stat",
+    )
     parser.add_argument("--pin", default="", help="a CPU to pin the runs to")
     parser.add_argument("--warmup", type=int, default=0, help="seconds, with --elapsed")
     parser.add_argument(
         "--seconds",
         type=float,
         default=2.0,
-        help="with --elapsed, the least time an arm's run takes: N grows to fit",
+        help="the time an arm's run takes: N grows to fit, up to 100,000 for a count",
     )
     parser.add_argument(
         "--raw", action="store_true", help="print each repeat to stderr"
@@ -474,6 +648,11 @@ def main() -> None:
         type=Path,
         help="a second build of the example as B: arms take turns, B read against A",
     )
+    parser.add_argument(
+        "--base",
+        default="",
+        help="a revision to build as A, with the working tree as B, both in one place",
+    )
     parser.add_argument("--features", default="")
     parser.add_argument("--bolt", action="store_true", help="BOLT the PGO binary")
     parser.add_argument("--run", action="store_true", help="run the result")
@@ -484,6 +663,19 @@ def main() -> None:
         help="build for plain x86-64, as a consumer with no target flags does",
     )
     args = parser.parse_args()
+    if args.base and (args.exe or args.against or args.control):
+        parser.error("--base builds both sides: drop --exe, --against and --control")
+    if args.callgrind and args.elapsed:
+        parser.error("--callgrind counts instructions: drop --elapsed")
+    if args.callgrind and not args.instructions:
+        parser.error("--callgrind counts an example's instructions: add --instructions")
+    if args.callgrind and args.side:
+        parser.error("--side counts with perf stat: drop it with --callgrind")
+    # A shared bench slot hands the job its CPU, and other jobs run on the rest.
+    if shared_cpu := os.environ.get("HYPERI_AI_BENCH_CPU"):
+        if args.elapsed:
+            parser.error("a shared bench slot counts instructions only: drop --elapsed")
+        args.pin = shared_cpu
     if args.instructions or args.elapsed:
         instruction_mode(args)
         return

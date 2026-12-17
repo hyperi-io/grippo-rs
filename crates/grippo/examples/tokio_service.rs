@@ -89,7 +89,7 @@ async fn receive(
         tally.records += 1;
         tally.biggest = tally.biggest.max(record.len());
         let mut fields = Fields::new();
-        if plan.parse_with(&record, &mut scan, &mut fields).status == ParseStatus::Parsed {
+        if plan.parse_with(&record, &mut scan, &mut fields).status() == ParseStatus::Parsed {
             tally.parsed += 1;
         }
         let mut text = TextBytes(record.to_vec());
@@ -109,7 +109,7 @@ async fn receive(
 }
 
 async fn serve() -> Result<Tally, Failure> {
-    let scrubber = Arc::new(build(Scrubber::gitleaks).await??);
+    let scrubber = Arc::new(build(Scrubber::bundled).await??);
     let plan = build(|| ParsePlan::from_chain("syslog", &Formats::stock()));
     let plan = Arc::new(plan.await??);
     let input: &'static [u8] = Vec::leak(stream());

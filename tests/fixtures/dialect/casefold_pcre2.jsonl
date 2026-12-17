@@ -1,0 +1,13 @@
+{"source": "generated", "licence": "", "flags": "", "pattern": "^[a-zA-Z]:", "matches": [[], [], [], [], [], [], [], [[0, 2]], [[0, 2]], [], [], [], [], []]}
+{"source": "generated", "licence": "", "flags": "", "pattern": "^/[a-zA-Z]:/", "matches": [[], [], [], [], [], [], [], [], [], [], [], [], [], []]}
+{"source": "generated", "licence": "", "flags": "", "pattern": "^[a-zA-Z]:/", "matches": [[], [], [], [], [], [], [], [[0, 3]], [], [], [], [], [], []]}
+{"source": "generated", "licence": "", "flags": "", "pattern": "^/[a-zA-Z]:", "matches": [[], [], [], [], [], [], [], [], [], [], [], [], [], []]}
+{"source": "generated", "licence": "", "flags": "", "pattern": "^[A-Z]{2}", "matches": [[], [], [], [], [], [], [], [], [], [[0, 2]], [[0, 2]], [], [], []]}
+{"source": "generated", "licence": "", "flags": "i", "pattern": "^[A-Z]:[/\\\\]", "matches": [[[0, 4]], [[0, 5]], [], [], [], [], [], [[0, 3]], [[0, 3]], [], [], [], [], []]}
+{"source": "generated", "licence": "", "flags": "", "pattern": "^[A-Za-z]:\\\\", "matches": [[], [], [], [], [], [], [], [], [[0, 3]], [], [], [], [], []]}
+{"source": "generated", "licence": "", "flags": "", "pattern": "^\\d", "matches": [[], [], [], [], [], [], [], [], [], [], [], [], [], [[0, 1]]]}
+{"source": "generated", "licence": "", "flags": "", "pattern": "^[0-7]", "matches": [[], [], [], [], [], [], [], [], [], [], [], [], [], [[0, 1]]]}
+{"source": "generated", "licence": "", "flags": "i", "pattern": "^[A-Z]{2}", "matches": [[], [], [], [], [[0, 5]], [[0, 4]], [[0, 3]], [], [], [[0, 2]], [[0, 2]], [[0, 2]], [], []]}
+{"source": "generated", "licence": "", "flags": "i", "pattern": "^[a-z]:", "matches": [[[0, 3]], [[0, 4]], [], [], [], [], [], [[0, 2]], [[0, 2]], [], [], [], [], []]}
+{"source": "generated", "licence": "", "flags": "i", "pattern": "^sk", "matches": [[], [], [], [], [[0, 5]], [], [], [], [], [[0, 2]], [], [], [], []]}
+{"engine": "PCRE2 version 10.49 2026-09-28, UTF without UCP, newline LF", "hays": ["\u017f:/x", "\u212a:/x", "/\u017f:/x", "/\u212a:", "\u017f\u212a", "\u212aene", "\u017fgru", "s:/x", "K:\\x", "SK", "ENE", "gRU", "\u0660x", "7x"]}

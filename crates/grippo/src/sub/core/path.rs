@@ -23,10 +23,13 @@
 //! ```
 
 use std::borrow::Cow;
+use std::ops::Range;
 use std::str::FromStr;
 
 use memchr::{memchr, memchr2};
 use thiserror::Error;
+
+use crate::sub::core::hex;
 
 /// The most dotted parts a whole-key-first path may have: a path of `n` parts
 /// has `2^(n-1)` readings.
@@ -67,12 +70,12 @@ pub enum PathError {
     #[error("a path needs at least one key")]
     Empty,
     /// [`Path::parse`] text that isn't a path.
-    #[error("{why} at byte {at}")]
+    #[error("{reason} at byte {offset}")]
     Syntax {
         /// The byte offset where reading stopped.
-        at: usize,
+        offset: usize,
         /// What was expected there.
-        why: &'static str,
+        reason: &'static str,
     },
     /// A whole-key-first path with more than [`MAX_DOTTED_PARTS`] parts.
     #[error("{parts} dotted parts, past the {max} a whole-key-first path takes", max = MAX_DOTTED_PARTS)]
@@ -230,12 +233,12 @@ impl Path {
     /// Each step list this path is read as, in the order tried, and the one
     /// whose miss is reported when none finds a value.
     #[doc(hidden)]
-    pub fn readings(&self) -> (Vec<Vec<Step>>, usize) {
+    pub fn readings(&self) -> (Vec<Cow<'_, [Step]>>, usize) {
         match &self.reading {
-            Reading::Steps(steps) => (vec![steps.clone()], 0),
+            Reading::Steps(steps) => (vec![Cow::Borrowed(steps)], 0),
             Reading::WholeKeyFirst(text) => {
                 let parts: Vec<&str> = text.split('.').collect();
-                let readings: Vec<Vec<Step>> = groupings(&parts)
+                let readings: Vec<Cow<'_, [Step]>> = groupings(&parts)
                     .into_iter()
                     .map(|keys| keys.into_iter().map(Step::Key).collect())
                     .collect();
@@ -303,7 +306,10 @@ impl FromStr for Path {
 }
 
 const fn syntax(at: usize, why: &'static str) -> PathError {
-    PathError::Syntax { at, why }
+    PathError::Syntax {
+        offset: at,
+        reason: why,
+    }
 }
 
 /// The key in the `["..."]` at `at`, and the offset just past its `]`.
@@ -356,6 +362,49 @@ pub fn key_part(key: Cow<'_, str>) -> Cow<'_, str> {
     }
 }
 
+/// [`key_part`] of a non-empty `key` whose caller has already found whether it
+/// holds a byte that [`needs_quotes`] quotes, so a plain key is not read twice.
+pub(crate) fn key_part_flagged(key: &str, quoted: bool) -> Cow<'_, str> {
+    debug_assert_eq!(quoted, needs_quotes(key), "the flag reads {key:?} wrongly");
+    if quoted {
+        key_part(Cow::Borrowed(key))
+    } else {
+        Cow::Borrowed(key)
+    }
+}
+
+/// The keys of one run of bytes read as text. The run is checked as UTF-8 once, and
+/// a key of a valid run is a slice of it. A key the run can't slice, or any key of a
+/// run that isn't valid, is checked alone.
+pub(crate) struct KeyRun<'a> {
+    bytes: &'a [u8],
+    text: Option<&'a str>,
+}
+
+impl<'a> KeyRun<'a> {
+    #[inline]
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            text: std::str::from_utf8(bytes).ok(),
+        }
+    }
+
+    /// `at` of the run as text, `None` where that isn't UTF-8 or isn't in the run.
+    #[inline]
+    pub(crate) fn key(&self, at: Range<usize>) -> Option<&'a str> {
+        self.text
+            .and_then(|text| text.get(at.clone()))
+            .or_else(|| key_alone(self.bytes, at))
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn key_alone(bytes: &[u8], at: Range<usize>) -> Option<&str> {
+    std::str::from_utf8(bytes.get(at)?).ok()
+}
+
 /// Appends `key` to the field name `name`: after a `.`, or quoted.
 pub fn push_key(name: &mut String, key: &str) {
     if needs_quotes(key) {
@@ -375,12 +424,11 @@ fn push_quoted(out: &mut String, key: &str) {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
-            c if u32::from(c) < 0x20 => {
+            c @ '\0'..='\u{1f}' => {
+                let [hi, lo] = hex::lower(c as u8);
                 out.push_str("\\u00");
-                let code = u32::from(c);
-                for digit in [code >> 4, code & 0xF] {
-                    out.push(char::from_digit(digit, 16).unwrap_or('0'));
-                }
+                out.push(char::from(hi));
+                out.push(char::from(lo));
             }
             c => out.push(c),
         }
@@ -475,6 +523,47 @@ pub fn keys(name: &str) -> impl Iterator<Item = Cow<'_, str>> {
     })
 }
 
+/// `a == b`, by 8-byte words where a call to `memcmp` costs more than the
+/// compare on a key or a field value a few words long.
+#[doc(hidden)]
+#[inline]
+#[must_use]
+pub fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    let n = a.len();
+    if n != b.len() {
+        return false;
+    }
+    // Under a word, two loads that overlap cover every length.
+    if n < 2 {
+        return n == 0 || a[0] == b[0];
+    }
+    if n < 4 {
+        let pair = |s: &[u8], at: usize| u16::from_ne_bytes([s[at], s[at + 1]]);
+        return pair(a, 0) == pair(b, 0) && pair(a, n - 2) == pair(b, n - 2);
+    }
+    if n < 8 {
+        let quad = |s: &[u8], at: usize| {
+            let mut w = [0; 4];
+            w.copy_from_slice(&s[at..at + 4]);
+            u32::from_ne_bytes(w)
+        };
+        return quad(a, 0) == quad(b, 0) && quad(a, n - 4) == quad(b, n - 4);
+    }
+    let word = |s: &[u8], at: usize| {
+        let mut w = [0; 8];
+        w.copy_from_slice(&s[at..at + 8]);
+        u64::from_ne_bytes(w)
+    };
+    let mut at = 0;
+    while at + 8 < n {
+        if word(a, at) != word(b, at) {
+            return false;
+        }
+        at += 8;
+    }
+    word(a, n - 8) == word(b, n - 8)
+}
+
 /// The record ends, or holds something that isn't JSON, where a read needs more.
 #[derive(Debug)]
 #[doc(hidden)]
@@ -536,6 +625,29 @@ pub fn unescape(mut raw: &[u8], mut out: impl FnMut(&[u8])) -> Result<(), Malfor
     }
 }
 
+/// Whether every escape in the contents of a JSON string, from its first backslash on, is one JSON
+/// has, each `\u` pair of surrogates whole. A raw control character isn't looked for. `raw` starts
+/// with a backslash.
+#[doc(hidden)]
+#[must_use]
+pub fn escapes_ok(mut raw: &[u8]) -> bool {
+    while let [b'\\', escape, rest @ ..] = raw {
+        raw = match escape {
+            b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => rest,
+            b'u' => match code_point(rest) {
+                Ok((_, rest)) => rest,
+                Err(Malformed) => return false,
+            },
+            _ => return false,
+        };
+        match memchr(b'\\', raw) {
+            Some(next) => raw = &raw[next..],
+            None => return true,
+        }
+    }
+    raw.is_empty()
+}
+
 /// The character a `\u` escape spells, from its first hex digit, and what
 /// follows it. A high surrogate takes the `\u` low surrogate after it.
 fn code_point(raw: &[u8]) -> Result<(char, &[u8]), Malformed> {
@@ -553,18 +665,13 @@ fn code_point(raw: &[u8]) -> Result<(char, &[u8]), Malformed> {
         0xDC00..=0xDFFF => return Err(Malformed),
         code => code,
     };
+    let code = u32::try_from(code).map_err(|_| Malformed)?;
     Ok((char::from_u32(code).ok_or(Malformed)?, rest))
 }
 
 /// Four hex digits at the start of `raw`.
-fn hex4(raw: &[u8]) -> Result<u32, Malformed> {
-    raw.get(..4)
-        .ok_or(Malformed)?
-        .iter()
-        .try_fold(0, |code, &b| {
-            let digit = char::from(b).to_digit(16).ok_or(Malformed)?;
-            Ok((code << 4) | digit)
-        })
+fn hex4(raw: &[u8]) -> Result<u64, Malformed> {
+    raw.get(..4).and_then(hex::value).ok_or(Malformed)
 }
 
 #[cfg(test)]

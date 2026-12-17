@@ -215,7 +215,10 @@ fn known_lines_match_as_the_regex_does() {
             "ops+alerts@mail.example.com>",
             Some("ops+alerts@mail.example.com"),
         ),
-        ("EMAILADDRESS", "a@b", None),
+        ("EMAILADDRESS", "a@b", Some("a@b")),
+        ("EMAILADDRESS", "o'b@x.ie;", Some("o'b@x.ie")),
+        ("EMAILADDRESS", "a;b@example.com", None),
+        ("EMAILADDRESS", "\"a b\"@example.com", None),
     ];
     for (name, hay, want) in rows {
         let f = field(name).unwrap();
@@ -436,6 +439,13 @@ fn pieces() -> Vec<&'static str> {
         "%eth0.1-",
         "d",
         "f",
+        "\u{17f}",
+        "\u{b}",
+        "\u{c}",
+        "\r",
+        ";",
+        "<",
+        "#!{|}~",
     ]
 }
 
@@ -864,7 +874,8 @@ fn real_lines_scan_as_the_regex_does() {
 
 /// Every maximal run of hex digits, `:` and `.` in the corpus with two colons
 /// is read as `Ipv6Addr` reads it by the validator, and the checked scan
-/// takes exactly the ones it accepts, whole.
+/// takes exactly the ones it accepts, whole, or defers where the next byte
+/// isn't UTF-8.
 #[test]
 fn real_ipv6_candidates_are_validated_as_std_reads_them() {
     use crate::sub::field::shared_tests::corpus::{MANIFEST, for_each_record_of};
@@ -912,7 +923,8 @@ fn real_ipv6_candidates_are_validated_as_std_reads_them() {
             let bounded = !word_before(h, start) && !word_at(h, end);
             if std_ok && bounded && h.get(end) != Some(&b'%') {
                 whole += 1;
-                if scan != Scan::Match(end) {
+                let defers = end < h.len() && char_at(h, end).is_none();
+                if scan != Scan::Match(end) && !(defers && scan == Scan::Defer) {
                     problems.push(format!("{}: checked scan {scan:?} on {text:?}", r.at()));
                 }
             }

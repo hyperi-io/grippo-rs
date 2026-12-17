@@ -36,7 +36,7 @@
 //!
 //! `json_literals` finds the first of 1,008 `data_stream.dataset equals` rows
 //! true on each record, hitting the first row, the last, or none: by
-//! `LiteralIndex::first_with` (`grippo`), and by one sonic-rs lookup and compare
+//! `LiteralRowSet::first_with` (`grippo`), and by one sonic-rs lookup and compare
 //! per row in turn (`in_turn`), as a rules table reads them.
 //!
 //! ```text
@@ -53,7 +53,7 @@ use std::hint::black_box;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use grippo::json::{
-    Compare, Edit, KeyIndex, LiteralIndex, Park, Path, Paths, Raw, Slot, Slots, Text,
+    Compare, Edit, KeyIndex, LiteralRowSet, Park, Path, Paths, Raw, Slot, Slots, Text,
 };
 use serde_json::Value;
 use sonic_rs::PointerTree;
@@ -477,7 +477,7 @@ fn rows_in_turn(json: &[u8], literals: &[String]) -> Option<usize> {
 fn bench_literals(c: &mut Criterion) {
     let mut group = c.benchmark_group("json_literals");
     let literals: Vec<String> = (0..CATALOGUE).map(|i| format!("app{i}.log")).collect();
-    let index = LiteralIndex::new(literals.iter().map(|l| {
+    let index = LiteralRowSet::new(literals.iter().map(|l| {
         (
             Path::parse("data_stream.dataset").unwrap(),
             l.as_str(),

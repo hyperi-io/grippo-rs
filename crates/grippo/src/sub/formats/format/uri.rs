@@ -67,6 +67,7 @@ impl Parser for Uri {
         if text.is_empty() {
             return Ok(Parsed::NoMatch);
         }
+        out.input_text(text);
         let parts = crate::sub::text::uri::split(text);
         let port_hint = |p: &str| {
             if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) {
@@ -181,7 +182,7 @@ mod tests {
         let plan = ParsePlan::from_chain(r#"uri > field("query"):query"#, &parsers).unwrap();
         let mut out = Fields::new();
         let outcome = plan.parse(b"/s?q=caf%C3%A9&tag=a&tag=b", &mut out);
-        assert_eq!(outcome.status, ParseStatus::Parsed, "{outcome:?}");
+        assert_eq!(outcome.status(), ParseStatus::Parsed, "{outcome:?}");
         let all = |n: &str| -> Vec<String> {
             out.get_all(n)
                 .map(|v| String::from_utf8_lossy(&v.bytes).into_owned())

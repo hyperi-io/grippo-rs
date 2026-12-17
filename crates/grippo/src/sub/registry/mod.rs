@@ -31,6 +31,8 @@ const FORMAT_FEATURES: &[(&str, &str, bool)] = &[
     ("leef", "format-leef", cfg!(feature = "format-leef")),
     ("ndjson", "format-ndjson", cfg!(feature = "format-ndjson")),
     ("gelf", "format-gelf", cfg!(feature = "format-gelf")),
+    ("hec", "format-hec", cfg!(feature = "format-hec")),
+    ("beats", "format-beats", cfg!(feature = "format-beats")),
     ("csv", "format-csv", cfg!(feature = "format-csv")),
     ("kv", "format-kv", cfg!(feature = "format-kv")),
     ("logfmt", "format-kv", cfg!(feature = "format-kv")),
@@ -115,7 +117,7 @@ pub fn missing_feature(name: &str) -> Option<&'static str> {
 }
 
 /// Every feature [`missing_feature`] can name.
-#[doc(hidden)]
+#[cfg(test)]
 pub fn feature_names() -> impl Iterator<Item = &'static str> {
     FORMAT_FEATURES.iter().map(|&(_, feature, _)| feature)
 }
@@ -141,7 +143,21 @@ pub fn resolve_error(name: &str) -> ResolveError {
 
 #[cfg(test)]
 mod tests {
-    use super::{missing_feature, resolve_error};
+    use super::{FORMAT_FEATURES, Formats, missing_feature, resolve_error};
+
+    /// Every format the stock registry holds is in the table with its feature
+    /// on, so a format added to the registry and not the table fails here. The
+    /// table also names formats the registry leaves to the caller (`yaml`).
+    #[test]
+    fn the_feature_table_names_what_the_stock_registry_holds() {
+        for name in Formats::stock().formats() {
+            let format = super::format_of(name);
+            assert!(
+                FORMAT_FEATURES.iter().any(|&(n, _, on)| n == format && on),
+                "{name} is in the stock registry and not the feature table"
+            );
+        }
+    }
 
     #[test]
     fn a_format_left_out_names_its_feature() {

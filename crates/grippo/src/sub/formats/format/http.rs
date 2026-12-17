@@ -9,7 +9,7 @@
 //! HTTP/1.x messages and RFC 822 header blocks, read with httparse.
 //!
 //! A message is an envelope: its start line and headers are fields, and its
-//! body goes on to the next hop as [`Parsed::Body`], hinted with the format
+//! body goes on to the next hop as [`Parsed::Body`], with the format
 //! its `Content-Type` names.
 //!
 //! - A request writes `method`, `path` and `version`, a response `version`,
@@ -31,41 +31,34 @@
 //! httparse is SIMD-tuned and well used, so grippo keeps no header scanner of
 //! its own: headers are an envelope, read once a message.
 
-use std::borrow::Cow;
+use std::mem::MaybeUninit;
 
-use httparse::{EMPTY_HEADER, Header, Request, Response, Status};
+use httparse::{EMPTY_HEADER, Header, ParserConfig, Request, Response, Status};
+use serde::{Deserialize, Serialize};
 
+use crate::sub::core::fold::{ends_with_fold, find_fold};
 use crate::sub::core::number::Number;
 use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
+use crate::sub::kernel::kernel::digits;
+use crate::sub::kernel::kernel::lower::{FOLD_BYTES, lower_part};
 use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser};
 use crate::sub::signature::signature::Signature;
-
-pub use settings::HttpConfig;
 
 /// Most headers one message may hold.
 pub const MAX_HEADERS: usize = 128;
 
-#[allow(
-    clippy::empty_enums,
-    reason = "serde's derive for a struct with no fields writes an empty enum"
-)]
-mod settings {
-    use serde::{Deserialize, Serialize};
-
-    /// An HTTP parser's settings. The name picks what it reads, so a chain's
-    /// `settings` holds `{}` for `http` or `headers`, and any other key is
-    /// refused.
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(default, deny_unknown_fields)]
-    #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-    #[non_exhaustive]
-    pub struct HttpConfig {
-        /// Hand on the body that is there when it is shorter than
-        /// `Content-Length`, for a response to `HEAD` or a capture cut short.
-        /// Off, a short body is `Malformed`.
-        pub incomplete_body: bool,
-    }
+/// An HTTP parser's settings. The name picks what it reads, `http` or `headers`, and a key other
+/// than these settings is refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct HttpConfig {
+    /// Hand on the body that is there when it is shorter than
+    /// `Content-Length`, for a response to `HEAD` or a capture cut short.
+    /// Off, a short body is `Malformed`.
+    pub incomplete_body: bool,
 }
 
 /// Why an [`HttpConfig`] didn't build.
@@ -134,25 +127,31 @@ impl Http {
 /// a layer reads.
 #[must_use]
 pub fn body_format(content_type: &[u8]) -> Option<&'static str> {
+    const KINDS: [(&[u8], &str); 15] = [
+        (b"application/json", "ndjson"),
+        (b"application/x-ndjson", "ndjson"),
+        (b"application/jsonl", "ndjson"),
+        (b"application/xml", "xml"),
+        (b"text/xml", "xml"),
+        (b"text/csv", "csv"),
+        (b"application/yaml", "yaml"),
+        (b"application/x-yaml", "yaml"),
+        (b"text/yaml", "yaml"),
+        (b"application/toml", "toml"),
+        (b"application/msgpack", "msgpack"),
+        (b"application/x-msgpack", "msgpack"),
+        (b"application/vnd.msgpack", "msgpack"),
+        (b"application/x-protobuf", "protobuf"),
+        (b"application/protobuf", "protobuf"),
+    ];
     let essence = content_type
         .split(|&b| b == b';')
         .next()
         .unwrap_or_default()
         .trim_ascii();
-    let essence = String::from_utf8_lossy(essence).to_ascii_lowercase();
-    let format = match essence.as_str() {
-        "application/json" | "application/x-ndjson" | "application/jsonl" => "ndjson",
-        "application/xml" | "text/xml" => "xml",
-        "text/csv" => "csv",
-        "application/yaml" | "application/x-yaml" | "text/yaml" => "yaml",
-        "application/toml" => "toml",
-        "application/msgpack" | "application/x-msgpack" | "application/vnd.msgpack" => "msgpack",
-        "application/x-protobuf" | "application/protobuf" => "protobuf",
-        e if e.ends_with("+json") => "ndjson",
-        e if e.ends_with("+xml") => "xml",
-        _ => return None,
-    };
-    Some(format)
+    find_fold(&KINDS, essence)
+        .or_else(|| ends_with_fold(essence, b"+json").then_some("ndjson"))
+        .or_else(|| ends_with_fold(essence, b"+xml").then_some("xml"))
 }
 
 /// Whether `input` opens as an HTTP/1.x message: `HTTP/` for a response, or
@@ -178,46 +177,58 @@ const fn http_error(e: httparse::Error) -> ParseError {
     }
 }
 
-/// Write each header under `headers.`, returning the body's hint and whether
+/// Write each header under `headers.`, returning the body's format and whether
 /// it is chunked, and its declared length.
 fn headers<'a>(
     list: &[Header<'a>],
     out: &mut dyn FieldSink<'a>,
 ) -> Result<(Option<&'static str>, bool, Option<usize>), ParseError> {
-    let (mut hint, mut chunked, mut length) = (None, false, None);
+    let (mut format, mut chunked, mut length) = (None, false, None);
     out.push_prefix("headers.");
+    let mut buf = [0_u8; FOLD_BYTES];
     for h in list {
-        let name = h.name.to_ascii_lowercase();
-        match name.as_str() {
-            "content-type" => hint = body_format(h.value),
+        let (name, plain) = lower_part(h.name, &mut buf);
+        match &*name {
+            "content-type" => format = body_format(h.value),
             "transfer-encoding" => {
                 chunked |= h
                     .value
                     .split(|&b| b == b',')
                     .any(|c| c.trim_ascii().eq_ignore_ascii_case(b"chunked"));
             }
-            "content-length" => {
-                let n = std::str::from_utf8(h.value.trim_ascii())
-                    .ok()
-                    .and_then(|v| v.parse::<usize>().ok());
-                match (n, length) {
-                    (Some(n), None) => length = Some(n),
-                    (Some(n), Some(seen)) if n == seen => {}
-                    _ => {
-                        out.pop_prefix();
-                        return Err(malformed("a Content-Length that isn't one number"));
-                    }
+            "content-length" => match (content_length(h.value), length) {
+                (Some(n), None) => length = Some(n),
+                (Some(n), Some(seen)) if n == seen => {}
+                _ => {
+                    out.pop_prefix();
+                    return Err(malformed("a Content-Length that isn't one number"));
                 }
-            }
+            },
             _ => {}
         }
-        out.field(
-            &key_part(Cow::Borrowed(&name)),
-            FieldValue::borrowed(h.value, Hint::Text),
-        );
+        let value = FieldValue::borrowed(h.value, Hint::Text);
+        if plain {
+            out.field(&name, value);
+        } else {
+            out.field(&key_part(name), value);
+        }
     }
     out.pop_prefix();
-    Ok((hint, chunked, length))
+    Ok((format, chunked, length))
+}
+
+/// A `Content-Length` value as `str::parse::<usize>` reads it: digits through
+/// [`digits::read`], anything else (a leading `+`, 20 digits) through `parse`.
+fn content_length(value: &[u8]) -> Option<usize> {
+    let value = value.trim_ascii();
+    digits::read(value).map_or_else(|| content_length_std(value), |n| usize::try_from(n).ok())
+}
+
+/// `str::parse::<usize>` for the text [`content_length`] leaves to it.
+#[cold]
+#[inline(never)]
+fn content_length_std(value: &[u8]) -> Option<usize> {
+    std::str::from_utf8(value).ok()?.parse().ok()
 }
 
 /// How the body after a head is bounded.
@@ -240,7 +251,7 @@ const fn bodyless(status: u16) -> bool {
 fn body<'a>(
     input: &'a [u8],
     head: usize,
-    (hint, chunked, length): (Option<&'static str>, bool, Option<usize>),
+    (format, chunked, length): (Option<&'static str>, bool, Option<usize>),
     bound: Bound,
     out: &mut dyn FieldSink<'a>,
 ) -> Result<Parsed, ParseError> {
@@ -263,7 +274,7 @@ fn body<'a>(
     }
     Ok(Parsed::Body {
         span: head..end,
-        hint,
+        format,
     })
 }
 
@@ -272,10 +283,19 @@ fn message<'a>(
     incomplete_body: bool,
     out: &mut dyn FieldSink<'a>,
 ) -> Result<Parsed, ParseError> {
-    let mut list = [EMPTY_HEADER; MAX_HEADERS];
+    let mut list = [MaybeUninit::<Header<'a>>::uninit(); MAX_HEADERS];
+    let config = ParserConfig::default();
+    let bound = if incomplete_body {
+        Bound::Clamp
+    } else {
+        Bound::Strict
+    };
     if input.starts_with(b"HTTP/") {
-        let mut res = Response::new(&mut list);
-        let Status::Complete(head) = res.parse(input).map_err(http_error)? else {
+        let mut res = Response::new(&mut []);
+        let Status::Complete(head) = config
+            .parse_response_with_uninit_headers(&mut res, input, &mut list)
+            .map_err(http_error)?
+        else {
             return Err(malformed("an HTTP head with no blank line after it"));
         };
         write_version(res.version, out);
@@ -296,15 +316,13 @@ fn message<'a>(
                 Ok(Parsed::Done)
             };
         }
-        let bound = if incomplete_body {
-            Bound::Clamp
-        } else {
-            Bound::Strict
-        };
         body(input, head, found, bound, out)
     } else {
-        let mut req = Request::new(&mut list);
-        let Status::Complete(head) = req.parse(input).map_err(http_error)? else {
+        let mut req = Request::new(&mut []);
+        let Status::Complete(head) = config
+            .parse_request_with_uninit_headers(&mut req, input, &mut list)
+            .map_err(http_error)?
+        else {
             return Err(malformed("an HTTP head with no blank line after it"));
         };
         for (name, value) in [("method", req.method), ("path", req.path)] {
@@ -314,11 +332,6 @@ fn message<'a>(
         }
         write_version(req.version, out);
         let found = headers(req.headers, out)?;
-        let bound = if incomplete_body {
-            Bound::Clamp
-        } else {
-            Bound::Strict
-        };
         body(input, head, found, bound, out)
     }
 }
@@ -355,15 +368,14 @@ fn block<'a>(input: &'a [u8], out: &mut dyn FieldSink<'a>) -> Result<Parsed, Par
     else {
         return Err(malformed("a header block that doesn't end"));
     };
-    let base = closed.as_ptr() as usize;
     let lent: Vec<Header<'a>> = found
         .iter()
         .map(|h| {
-            let at = h.value.as_ptr() as usize - base;
-            let end = (at + h.value.len()).min(input.len());
+            let value = closed.subslice_range(h.value).unwrap_or_default();
+            let end = value.end.min(input.len());
             Header {
-                name: lend_name(input, h.name.as_ptr() as usize - base, h.name.len()),
-                value: &input[at.min(end)..end],
+                name: lend_name(input, closed.subslice_range(h.name.as_bytes())),
+                value: &input[value.start.min(end)..end],
             }
         })
         .collect();
@@ -372,9 +384,8 @@ fn block<'a>(input: &'a [u8], out: &mut dyn FieldSink<'a>) -> Result<Parsed, Par
 }
 
 /// The header name at `at`, read back from the input.
-fn lend_name(input: &[u8], at: usize, len: usize) -> &str {
-    input
-        .get(at..at + len)
+fn lend_name(input: &[u8], at: Option<std::range::Range<usize>>) -> &str {
+    at.and_then(|at| input.get(at))
         .and_then(|n| std::str::from_utf8(n).ok())
         .unwrap_or_default()
 }
@@ -605,6 +616,44 @@ mod tests {
                     Some(("short", None)),
                 )),
             ),
+            // A length is read as `str::parse::<usize>` reads it: a sign, leading zeros past 19
+            // digits and a letter or an overflow included.
+            (
+                HttpKind::Message,
+                b"POST / HTTP/1.1\r\nContent-Length: +5\r\n\r\nshort",
+                Ok((
+                    &[
+                        ("outer.method", "POST"),
+                        ("outer.path", "/"),
+                        ("outer.version", "1.1"),
+                        ("outer.headers.content-length", "+5"),
+                    ],
+                    Some(("short", None)),
+                )),
+            ),
+            (
+                HttpKind::Message,
+                b"POST / HTTP/1.1\r\nContent-Length: 000000000000000000005\r\n\r\nshort",
+                Ok((
+                    &[
+                        ("outer.method", "POST"),
+                        ("outer.path", "/"),
+                        ("outer.version", "1.1"),
+                        ("outer.headers.content-length", "000000000000000000005"),
+                    ],
+                    Some(("short", None)),
+                )),
+            ),
+            (
+                HttpKind::Message,
+                b"POST / HTTP/1.1\r\nContent-Length: 5x\r\n\r\nshort",
+                Err("malformed"),
+            ),
+            (
+                HttpKind::Message,
+                b"POST / HTTP/1.1\r\nContent-Length: 99999999999999999999999\r\n\r\nshort",
+                Err("malformed"),
+            ),
             (
                 HttpKind::Headers,
                 b"Content-Type: application/json\nContent-Length: 42",
@@ -640,8 +689,8 @@ mod tests {
                         rows.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
                     assert_eq!(rows, fields, "{shown}");
                     let got = match parsed {
-                        Parsed::Body { span, hint } => {
-                            Some((std::str::from_utf8(&input[span]).unwrap(), hint))
+                        Parsed::Body { span, format } => {
+                            Some((std::str::from_utf8(&input[span]).unwrap(), format))
                         }
                         Parsed::Done => None,
                         other => panic!("{shown}: {other:?}"),
@@ -754,6 +803,40 @@ mod tests {
         let (got, rows) = read(HttpKind::Message, &msg);
         assert!(matches!(got, Err(ParseError::Limit { .. })), "{got:?}");
         assert_eq!(rows.len(), 0);
+    }
+
+    /// Every header name in the `http` corpus files reads the same through
+    /// the stack fold as through a lower-case copy and `key_part`.
+    #[test]
+    fn header_names_fold_as_a_heap_copy_does() {
+        let mut buf = [0_u8; FOLD_BYTES];
+        let mut seen = 0;
+        for (_, _, body) in grippo_testkit::corpus::files("http") {
+            for head in String::from_utf8_lossy(&body).split("\n\n") {
+                let message = format!("{head}\n\n");
+                let mut list = [EMPTY_HEADER; MAX_HEADERS];
+                let names: Vec<&str> = if message.starts_with("HTTP/") {
+                    let mut res = Response::new(&mut list);
+                    match res.parse(message.as_bytes()) {
+                        Ok(Status::Complete(_)) => res.headers.iter().map(|h| h.name).collect(),
+                        _ => continue,
+                    }
+                } else {
+                    let mut req = Request::new(&mut list);
+                    match req.parse(message.as_bytes()) {
+                        Ok(Status::Complete(_)) => req.headers.iter().map(|h| h.name).collect(),
+                        _ => continue,
+                    }
+                };
+                for name in names {
+                    let (lowered, plain) = lower_part(name, &mut buf);
+                    let part = if plain { lowered } else { key_part(lowered) };
+                    assert_eq!(part, key_part(name.to_ascii_lowercase().into()), "{name}");
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen >= 24, "{seen} header names in the corpus");
     }
 
     #[test]

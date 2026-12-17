@@ -15,7 +15,7 @@
 
 use std::net::IpAddr;
 
-use super::{ConvertError, IpText, Width, bool_word, int_error, widen};
+use super::{ConvertError, IpText, Width, bool_word, int_error, radix, widen};
 
 /// `text` as an `i64`, as `Long.decode` reads text starting `0x` or `-0x`
 /// and `Long.parseLong` reads the rest.
@@ -34,11 +34,7 @@ pub fn parse_int(text: &str) -> Result<i64, ConvertError> {
     let (negative, hex) = match (text.strip_prefix("0x"), text.strip_prefix("-0x")) {
         (Some(hex), _) => (false, hex),
         (_, Some(hex)) => (true, hex),
-        _ => {
-            return text
-                .parse::<i64>()
-                .map_err(|error| int_error(&error, text, 10));
-        }
+        _ => return radix(text, 10),
     };
     if hex.starts_with(['+', '-']) {
         return Err(ConvertError::NotInteger);

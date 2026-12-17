@@ -34,6 +34,7 @@ The crate scaffold and the tier enum are written new. Each grippo module and whe
 | format: NDJSON | written new: a one-pass serde visitor on sonic-rs (x86_64, aarch64) and serde_json | - | - | 1,051 | 11, two of them proptests, and 1 over local real lines |
 | format: stock parsers through the chain driver: bodies, values, detection, fallbacks and bounds | written new | - | - | 1,166 | 26, and 1 over local real lines |
 | format: GELF | written new on the NDJSON walker | - | - | 117 | 2 |
+| format: HEC and Beats | written new on the NDJSON walker | - | - | 511 | 9, and 6 over real exporter and shipper output |
 | format: CSV | written new to RFC 4180 | - | - | 260 | 3 |
 | format: key=value | written new | - | - | 265 | 3 |
 | format: dissect | written new | - | - | 289 | 3 |

@@ -542,3 +542,328 @@ mod hex_steps {
         }
     }
 }
+
+mod word_steps {
+    //! The word scan against the byte loop, at every length up to 40 and every
+    //! place of a stop byte.
+
+    use proptest::prelude::*;
+
+    use crate::sub::kernel::kernel::word::{equal, low, until};
+
+    /// A class of stop bytes as a caller gives it: what marks a word, the exact
+    /// test, and the bytes that pass it.
+    struct Case {
+        name: &'static str,
+        near: fn(u64) -> u64,
+        stop: fn(u8) -> bool,
+        stops: &'static [u8],
+    }
+
+    const CASES: [Case; 3] = [
+        Case {
+            name: "ascii whitespace",
+            near: low,
+            stop: |b| b.is_ascii_whitespace(),
+            stops: b" \t\n\x0c\r",
+        },
+        Case {
+            name: "space or ]",
+            near: |w| low(w) | equal(w, b']'),
+            stop: |b| b == b' ' || b == b']',
+            stops: b" ]",
+        },
+        Case {
+            name: "equals",
+            near: |w| equal(w, b'='),
+            stop: |b| b == b'=',
+            stops: b"=",
+        },
+    ];
+
+    fn agrees(case: &Case, h: &[u8]) -> Result<(), TestCaseError> {
+        let want = h.iter().position(|&b| (case.stop)(b)).unwrap_or(h.len());
+        prop_assert_eq!(
+            until(h, case.near, case.stop),
+            want,
+            "{} on {:?}",
+            case.name,
+            h
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn every_byte_at_every_place_of_a_word_and_its_tail() {
+        for case in &CASES {
+            for len in 0..=40 {
+                for at in 0..len {
+                    for byte in 0..=u8::MAX {
+                        let mut h = vec![b'x'; len];
+                        h[at] = byte;
+                        assert!(
+                            agrees(case, &h).is_ok(),
+                            "{} {byte:#x} at {at} of {len}",
+                            case.name
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn a_stop_is_the_byte_loops_wherever_it_sits(
+            fill in proptest::collection::vec(any::<u8>(), 41),
+        ) {
+            for case in &CASES {
+                // Random bytes as they come, and with none that stops.
+                let clear: Vec<u8> = fill
+                    .iter()
+                    .map(|&b| if (case.stop)(b) { b'x' } else { b })
+                    .collect();
+                for len in 0..=40 {
+                    agrees(case, &fill[..len])?;
+                    agrees(case, &clear[..len])?;
+                    for at in 0..len {
+                        for &stop in case.stops {
+                            let mut h = clear[..len].to_vec();
+                            h[at] = stop;
+                            agrees(case, &h)?;
+                            // A second stop after the first changes nothing.
+                            if let Some(later) = h.get_mut(at + 1) {
+                                *later = stop;
+                                agrees(case, &h)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+mod digit_steps {
+    //! The digit kernel against `u64`'s parse, at every length to 21, every byte at
+    //! every place, and runs of random digits.
+
+    use proptest::prelude::*;
+
+    use crate::sub::kernel::kernel::digits::{self, MAX_DIGITS};
+
+    /// What `read` must answer: a number of 1 to 19 ASCII digits, else none.
+    fn want(text: &[u8]) -> Option<u64> {
+        if text.is_empty() || text.len() > MAX_DIGITS || !text.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        std::str::from_utf8(text).ok()?.parse().ok()
+    }
+
+    #[test]
+    fn every_byte_at_every_place_of_every_length() {
+        for len in 0..=21 {
+            let digits_only = vec![b'7'; len];
+            assert_eq!(
+                digits::read(&digits_only),
+                want(&digits_only),
+                "{len} sevens"
+            );
+            for at in 0..len {
+                for byte in 0..=u8::MAX {
+                    let mut text = digits_only.clone();
+                    text[at] = byte;
+                    assert_eq!(
+                        digits::read(&text),
+                        want(&text),
+                        "{byte:#x} at {at} of {len}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_ends_of_the_range() {
+        for (text, number) in [
+            ("0", 0),
+            ("00000000", 0),
+            ("99999999", 99_999_999),
+            ("0000000000000000000", 0),
+            ("9999999999999999999", 9_999_999_999_999_999_999),
+            ("18446744073709551615", u64::MAX),
+        ] {
+            let read = digits::read(text.as_bytes());
+            let expect = (text.len() <= MAX_DIGITS).then_some(number);
+            assert_eq!(read, expect, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_word_of_digits_is_its_value_and_a_lane_past_nine_is_flagged() {
+        for number in [0_u64, 1, 9, 10, 99, 100, 12_345_678, 99_999_999] {
+            let text = format!("{number:08}");
+            let lanes = u64::from_le_bytes(text.as_bytes().try_into().unwrap()) ^ digits::ZEROS;
+            assert_eq!(digits::not_digits(lanes), 0, "{text}");
+            assert_eq!(digits::value(lanes), number, "{text}");
+        }
+        for lane in 0..8 {
+            for byte in 0..=u8::MAX {
+                let mut text = *b"12345678";
+                text[lane] = byte;
+                let lanes = u64::from_le_bytes(text) ^ digits::ZEROS;
+                assert_eq!(
+                    digits::not_digits(lanes) == 0,
+                    byte.is_ascii_digit(),
+                    "{byte:#x} in lane {lane}"
+                );
+            }
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn a_run_of_digits_is_the_parse_of_it(text in "[0-9]{0,21}") {
+            prop_assert_eq!(digits::read(text.as_bytes()), want(text.as_bytes()));
+        }
+
+        #[test]
+        fn any_bytes_are_the_parse_of_them(text in proptest::collection::vec(any::<u8>(), 0..24)) {
+            prop_assert_eq!(digits::read(&text), want(&text));
+        }
+    }
+}
+
+/// The nearest integer is the one with ties to even, and a NaN or a double of 2^63 or more in size is
+/// `i64::MIN` on every target, so the size test of each caller refuses it. The portable form is held
+/// to the instruction where there is one.
+#[cfg(feature = "time")]
+#[test]
+fn the_nearest_integer_gives_i64_min_for_what_it_cannot_hold() {
+    use super::float::{nearest, nearest_portable};
+
+    let held = [
+        (0.0, 0),
+        (-0.0, 0),
+        (0.49, 0),
+        (0.5, 0),
+        (0.51, 1),
+        (1.5, 2),
+        (2.5, 2),
+        (-0.5, 0),
+        (-1.5, -2),
+        (-2.5, -2),
+        (1_000_000_000_000_000.5, 1_000_000_000_000_000),
+        (9_007_199_254_740_991.0, 9_007_199_254_740_991),
+        (-9_007_199_254_740_991.0, -9_007_199_254_740_991),
+        (4_611_686_018_427_387_904.0, 4_611_686_018_427_387_904),
+    ];
+    for (x, n) in held {
+        assert_eq!(nearest(x), n, "{x}");
+        assert_eq!(nearest_portable(x), n, "portable {x}");
+    }
+    let out = [
+        f64::NAN,
+        -f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        9_223_372_036_854_775_808.0,
+        1e19,
+        -1e19,
+        f64::MAX,
+        f64::MIN,
+    ];
+    for x in out {
+        assert_eq!(nearest(x), i64::MIN, "{x}");
+        assert_eq!(nearest_portable(x), i64::MIN, "portable {x}");
+    }
+}
+
+/// A float is a count of `1 / pow` where it is the decimal of that many places below the size where
+/// doubles stop being closer together than the last place, and nothing for any other double.
+#[cfg(feature = "time")]
+#[test]
+fn a_float_is_a_count_of_a_decimal_unit_or_nothing() {
+    use super::float::{micros, thousandths, whole};
+
+    let some = [
+        (0.0, 0),
+        (-0.0, 0),
+        (1.5, 1_500_000),
+        (-1.5, -1_500_000),
+        (1_700_000_000.123_456, 1_700_000_000_123_456),
+        (-1_700_000_000.123_456, -1_700_000_000_123_456),
+        (1_700_000_000.0, 1_700_000_000_000_000),
+        // The product of this double and 1e6 rounds to a count one off, and the neighbour is the count.
+        (4_503_599_627.359_999, 4_503_599_627_359_999),
+    ];
+    for (f, m) in some {
+        assert_eq!(micros(f), Some(m), "{f}");
+    }
+    assert_eq!(
+        thousandths(1_700_000_000_123.456),
+        Some(1_700_000_000_123_456)
+    );
+    assert_eq!(thousandths(-1.5), Some(-1_500));
+    assert_eq!(whole(9_007_199_254_740_991.0), Some(9_007_199_254_740_991));
+    assert_eq!(whole(-5.0), Some(-5));
+    let none = [
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        2_f64.powi(33),
+        -(2_f64.powi(33)),
+        1e300,
+        0.1 + 0.2,
+        1_700_000_000.123_456_7,
+    ];
+    for f in none {
+        assert_eq!(micros(f), None, "{f}");
+    }
+    assert_eq!(thousandths(1.2345), None);
+    assert_eq!(thousandths(2_f64.powi(43)), None);
+    assert_eq!(whole(0.5), None);
+    assert_eq!(whole(2_f64.powi(53)), None);
+}
+
+#[cfg(feature = "time")]
+mod float_reads_back {
+    use super::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(50_000))]
+
+        /// The double nearest `m / 1e6` is the count `m`, including where the product of the double and
+        /// 1e6 passes 2^52 and stops holding halves.
+        #[test]
+        #[allow(clippy::cast_precision_loss, reason = "the count is below 2^53")]
+        fn a_count_of_millionths_reads_back_near_2_pow_52(
+            m in prop_oneof![
+                (4_503_599_627_000_000_i64..4_503_599_628_000_000),
+                (-4_503_599_628_000_000_i64..-4_503_599_627_000_000),
+                (8_589_934_000_000_000_i64..8_589_934_592_000_000),
+                (-8_589_934_592_000_000_i64 + 1..-8_589_934_000_000_000),
+                (-8_589_934_592_000_000_i64 + 1..8_589_934_592_000_000),
+            ],
+        ) {
+            let f = m as f64 / 1e6;
+            prop_assert_eq!(crate::sub::kernel::kernel::float::micros(f), Some(m), "{}", f);
+        }
+
+        /// The same for thousandths, up to 2^43.
+        #[test]
+        #[allow(clippy::cast_precision_loss, reason = "the count is below 2^53")]
+        fn a_count_of_thousandths_reads_back(
+            m in prop_oneof![
+                (4_503_599_627_000_000_i64..4_503_599_628_000_000),
+                (8_796_093_000_000_000_i64..8_796_093_022_208_000),
+                (-8_796_093_022_208_000_i64 + 1..8_796_093_022_208_000),
+            ],
+        ) {
+            let f = m as f64 / 1e3;
+            prop_assert_eq!(crate::sub::kernel::kernel::float::thousandths(f), Some(m), "{}", f);
+        }
+    }
+}

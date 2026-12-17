@@ -20,14 +20,15 @@ use grippo::parse::{Fields, Parsed, Parser, Resolve};
 use libfuzzer_sys::fuzz_target;
 
 /// The stock parsers in their stock order, which the seeds' first byte picks by.
-static PARSERS: LazyLock<Vec<Arc<dyn Parser>>> =
-    LazyLock::new(|| Formats::stock().candidates());
+static PARSERS: LazyLock<Vec<Arc<dyn Parser>>> = LazyLock::new(|| Formats::stock().candidates());
 
 fuzz_target!(|data: &[u8]| {
     let Some((&pick, input)) = data.split_first() else {
         return;
     };
     let parser = &PARSERS[usize::from(pick) % PARSERS.len()];
+    // Repeated-key checks take untrusted records, so they must not panic on any bytes.
+    let _ = grippo::json::repeated_key(input);
     let mut out = Fields::new();
     let took = !matches!(parser.parse(input, &mut out), Ok(Parsed::NoMatch) | Err(_));
     assert!(

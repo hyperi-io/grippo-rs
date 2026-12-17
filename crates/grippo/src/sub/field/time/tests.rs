@@ -417,6 +417,8 @@ fn iso8601_reads_and_refuses_as_the_loader_does() {
         ("", "Shape"),
         ("2026-04-07", "Shape"),
         ("2026-04-07X07:03:00", "Shape"),
+        ("2026-04-07T", "Shape"),
+        ("2026-04-07T07", "Shape"),
         ("2026-13-07 07:03:00", "Range"),
         ("2026-02-29 07:03:00", "Range"),
         ("2026-04-31 07:03:00", "Range"),
@@ -645,7 +647,8 @@ fn other_tools_formats_translate_to_the_right_instant() {
         .iter()
         .filter_map(|&(dialect, fmt, input, want)| {
             let got = TimeFormat::strptime(dialect, fmt)
-                .and_then(|f| parse_time(&f, input.as_bytes(), &d));
+                .map_err(|e| e.to_string())
+                .and_then(|f| parse_time(&f, input.as_bytes(), &d).map_err(|e| e.to_string()));
             (got.as_ref().ok() != Some(&utc(want)))
                 .then(|| format!("{dialect:?} {fmt:?} {input:?}: {got:?}"))
         })
@@ -653,7 +656,7 @@ fn other_tools_formats_translate_to_the_right_instant() {
     assert!(failed.is_empty(), "{failed:#?}");
 
     let refused = |dialect, fmt| match TimeFormat::strptime(dialect, fmt) {
-        Err(TimeError::Directive(spec)) => spec,
+        Err(FormatError::Directive(spec)) => spec,
         other => panic!("{fmt}: {other:?}"),
     };
     assert_eq!(refused(PercentN, "%Y %Z"), "%Z");
@@ -679,7 +682,7 @@ fn a_strptime_format_jiff_cannot_read_fails_at_build() {
         assert!(
             matches!(
                 TimeFormat::strptime(dialect, format),
-                Err(TimeError::Directive(ref got)) if got == spec
+                Err(FormatError::Directive(ref got)) if got == spec
             ),
             "{dialect:?} {format}"
         );
@@ -792,6 +795,16 @@ fn a_named_zone_follows_its_daylight_saving() {
         .to_string(),
         "2026-01-15T01:00:00Z"
     );
+    // An unknown zone outranks a bad date.
+    let both_bad = parse_time(
+        &strptime_jiff("%F %T %Q"),
+        b"2025-02-29 12:00:00 Nowhere/Atlantis",
+        &TimeDefaults::default(),
+    );
+    assert!(
+        matches!(both_bad, Err(TimeError::Zone(ZoneError::Unknown))),
+        "{both_bad:?}"
+    );
 }
 
 /// With no year set, a year-less timestamp takes the year nearest the time
@@ -902,6 +915,108 @@ fn at_hours(hours: i8, year: i16) -> TimeDefaults {
 
 fn java(pattern: &str) -> TimeFormat {
     TimeFormat::strptime(StrptimeDialect::Java, pattern).unwrap()
+}
+
+/// `yy` reads 2000 to 2099 as java.time's base 2000 does, and an offset's
+/// minutes and seconds stop at 59.
+#[test]
+fn java_two_digit_years_and_offset_parts_read_as_java_time_does() {
+    let d = TimeDefaults::default();
+    for (pattern, input, want) in [
+        ("dd/MM/yy", "31/12/99", Some("2099-12-31T00:00:00Z")),
+        ("dd/MM/yy", "01/01/00", Some("2000-01-01T00:00:00Z")),
+        ("dd/MM/yy", "15/06/69", Some("2069-06-15T00:00:00Z")),
+        (
+            "yy-MM-dd HH:mmXXX",
+            "24-01-01 10:00+01:59",
+            Some("2024-01-01T08:01:00Z"),
+        ),
+        ("yy-MM-dd HH:mmXXX", "24-01-01 10:00+01:99", None),
+        ("yy-MM-dd HH:mmXX", "24-01-01 10:00+0160", None),
+        (
+            "yy-MM-dd HH:mmXXXXX",
+            "24-01-01 10:00+01:00:59",
+            Some("2024-01-01T08:59:01Z"),
+        ),
+        ("yy-MM-dd HH:mmXXXXX", "24-01-01 10:00+01:00:60", None),
+    ] {
+        let got = parse_time(&java(pattern), input.as_bytes(), &d).ok();
+        assert_eq!(got, want.map(utc), "{pattern} {input}");
+    }
+}
+
+/// `yyyy` needs four digits of its own, and an hour of the day takes no `a` on the other side of
+/// noon, as java.time reads them.
+#[test]
+fn v4_java_wide_year_needs_its_own_four_digits() {
+    let d = TimeDefaults::default();
+    let fraction = "yyyy-MM-dd HH:mm:ss.SSSS";
+    let meridiem = "yyyy-MM-dd HH:mm:ss a";
+    // the pattern, the text and its instant, none for a refusal
+    let rows: &[(&str, &str, Option<&str>)] = &[
+        (
+            fraction,
+            "0023-01-01 00:00:00.0000",
+            Some("0023-01-01T00:00:00Z"),
+        ),
+        (fraction, "23-01-01 00:00:00.0000", None),
+        (fraction, "23-01-01 00:00:00.0023", None),
+        (fraction, "-23-01-01 00:00:00.0023", None),
+        (fraction, "-023-01-01 00:00:00.0023", None),
+        ("yyyy G", "0023 BC", Some("-000022-01-01T00:00:00Z")),
+        ("yyyy G", "23 BC", None),
+        (meridiem, "2026-01-01 14:30:00 AM", None),
+        (meridiem, "2026-01-01 02:30:00 PM", None),
+        (meridiem, "2026-01-01 12:30:00 AM", None),
+        (
+            meridiem,
+            "2026-01-01 14:30:00 PM",
+            Some("2026-01-01T14:30:00Z"),
+        ),
+        (
+            meridiem,
+            "2026-01-01 02:30:00 am",
+            Some("2026-01-01T02:30:00Z"),
+        ),
+        (
+            "yyyy-MM-dd a kk:mm",
+            "2026-01-01 AM 24:30",
+            Some("2026-01-01T00:30:00Z"),
+        ),
+        ("yyyy-MM-dd a kk:mm", "2026-01-01 PM 24:30", None),
+        (
+            "yyyy-MM-dd hh:mm:ss a",
+            "2026-01-01 02:30:00 PM",
+            Some("2026-01-01T14:30:00Z"),
+        ),
+    ];
+    for &(pattern, input, want) in rows {
+        let got = parse_time(&java(pattern), input.as_bytes(), &d);
+        assert_eq!(got.ok(), want.map(utc), "{pattern} {input}: {got:?}");
+    }
+}
+
+/// A region id that names no zone, or isn't spelled as the database spells it, stops a list in a
+/// stamp with no year as it does in one with a year.
+#[cfg(feature = "time-tz")]
+#[test]
+fn v4_java_unknown_zone_with_no_year_is_a_zone_error() {
+    let d = TimeDefaults {
+        now: Some(utc("2026-06-01T00:00:00Z")),
+        ..TimeDefaults::default()
+    };
+    let named = java("MMM dd HH:mm:ss VV");
+    for input in [
+        &b"Jan 01 00:00:00 Mars/Olympus_Mons"[..],
+        b"Jan 01 00:00:00 australia/sydney",
+    ] {
+        let got = parse(&named, input, &d);
+        assert!(matches!(got, Err(TimeError::Zone(_))), "{got:?}");
+        let got = parse_any(&[named.clone(), java("MMM dd HH:mm:ss")], input, &d);
+        assert!(matches!(got, Err(TimeError::Zone(_))), "{got:?}");
+    }
+    let got = parse_time(&named, b"Jan 01 00:00:00 Australia/Sydney", &d);
+    assert_eq!(got, Ok(utc("2025-12-31T13:00:00Z")));
 }
 
 const FRACTIONS: &str =
@@ -1293,8 +1408,8 @@ fn java_patterns_read_to_the_right_instant() {
 fn java_rows_read_as_trying_every_reading_does() {
     for &(pattern, input, hours, _) in JAVA_ROWS {
         let d = at_hours(hours, 2026);
-        let readings = java::oracle::build(pattern).unwrap();
-        let want = java::oracle::parse(&readings, input.as_bytes(), &d).ok();
+        let readings = java::reference::build(pattern).unwrap();
+        let want = java::reference::parse(&readings, input.as_bytes(), &d).ok();
         let got = parse(&java(pattern), input.as_bytes(), &d).ok();
         assert_eq!(got, want, "{pattern:?} {input:?}");
     }
@@ -1477,7 +1592,7 @@ fn a_java_pattern_that_cant_be_read_fails_at_build() {
     ];
     for &(pattern, want) in rows {
         match TimeFormat::strptime(StrptimeDialect::Java, pattern) {
-            Err(TimeError::Pattern { pattern: p, part }) => {
+            Err(FormatError::Pattern { pattern: p, part }) => {
                 assert_eq!((p.as_str(), part.as_str()), (pattern, want));
             }
             other => panic!("{pattern}: {other:?}"),
@@ -1588,11 +1703,67 @@ fn a_java_zone_name_follows_its_zone() {
             "UTC",
             "2026-01-15T15:00:00Z",
         ),
+        (
+            "yyyy-MM-dd HH:mm VV",
+            "2026-01-15 10:00 EST5EDT",
+            "UTC",
+            "2026-01-15T15:00:00Z",
+        ),
+        (
+            "yyyy-MM-dd HH:mm VV",
+            "2026-07-15 10:00 EST5EDT",
+            "UTC",
+            "2026-07-15T14:00:00Z",
+        ),
+        (
+            "yyyy-MM-dd VVHHmm",
+            "2026-01-15 UTC1200",
+            "UTC",
+            "2026-01-15T12:00:00Z",
+        ),
+        (
+            "yyyy-MM-dd VVH",
+            "2026-01-15 GMT0",
+            "Australia/Sydney",
+            "2026-01-15T00:00:00Z",
+        ),
+        (
+            "yyyy-MM-dd VVHHmm",
+            "2026-01-15 EST5EDT1200",
+            "UTC",
+            "2026-01-15T17:00:00Z",
+        ),
+        (
+            "yyyy-MM-dd HH:mm VV",
+            "2026-07-15 10:00 US/Eastern",
+            "UTC",
+            "2026-07-15T14:00:00Z",
+        ),
+        (
+            "yyyy-MM-dd HH:mm VV",
+            "2026-01-15 10:00 Etc/GMT+5",
+            "UTC",
+            "2026-01-15T15:00:00Z",
+        ),
     ];
     for &(pattern, input, zone, want) in rows {
         let got = parse_time(&java(pattern), input.as_bytes(), &in_zone(zone)).unwrap();
         assert_eq!(got, utc(want), "{pattern} {input} in {zone}");
     }
+    // Java reads zone ids case-sensitively.
+    let id = java("yyyy-MM-dd HH:mm VV");
+    for input in [
+        "2026-01-15 10:00 cet",
+        "2026-01-15 10:00 japan",
+        "2026-01-15 10:00 america/new_york",
+    ] {
+        assert!(
+            parse_time(&id, input.as_bytes(), &in_zone("UTC")).is_err(),
+            "{input}"
+        );
+    }
+    let got = parse_time(&id, b"2026-01-15 10:00 CET", &in_zone("UTC")).unwrap();
+    assert_eq!(got, utc("2026-01-15T09:00:00Z"));
     let years = [java("dd/MM/yyyy H:mm:ss"), java("dd/MM/yy H:mm:ss")];
     let got = parse_time_any(&years, b"24/10/23 7:07:31", &in_zone("America/Los_Angeles"));
     assert_eq!(got.unwrap(), utc("2023-10-24T14:07:31Z"));
@@ -2819,13 +2990,13 @@ fn a_render_format_built_from_text_fails_at_build() {
     ));
     for (dialect, text) in [(Jiff, "%+"), (Jiff, "%Y %"), (PercentL, "%Z")] {
         assert!(
-            matches!(built(dialect, text), Err(TimeError::Directive(_))),
+            matches!(built(dialect, text), Err(FormatError::Directive(_))),
             "{dialect:?} {text}"
         );
     }
     assert!(matches!(
         built(Java, "yyyy QQ"),
-        Err(TimeError::Pattern { .. })
+        Err(FormatError::Pattern { .. })
     ));
 }
 
@@ -2977,11 +3148,70 @@ fn strict_readings_refuse_what_the_java_reference_refuses() {
     );
 }
 
+/// What an ISO profile makes of a text with a date alone, a date joined to a time by `T`, `t` and a
+/// space, and a text that is neither: the instant or the error's text. The texts are 9, 10 and 11
+/// bytes, a date the month lacks, and bytes that are no date.
+#[test]
+fn an_iso_text_with_a_date_alone_or_no_time_is_read_or_refused_by_profile() {
+    const NOT_ISO: &str = "not an ISO 8601 timestamp";
+    const DAY: &str = "day past the end of its month";
+    const MONTH: &str = "month out of range 1..=12";
+    let (grok, java, strict) = (
+        IsoProfile::GROK,
+        IsoProfile::JAVA_STRICT,
+        IsoProfile::STRICT,
+    );
+    let rows: [(IsoProfile, &[u8], Result<&str, &str>); 26] = [
+        (java, b"2026-11-30", Ok("2026-11-30T00:00:00Z")),
+        (grok, b"2026-11-30", Err(NOT_ISO)),
+        (strict, b"2026-11-30", Err(NOT_ISO)),
+        (java, b"2026-02-30", Err(DAY)),
+        (java, b"2026-02-29", Err(DAY)),
+        (java, b"2024-02-29", Ok("2024-02-29T00:00:00Z")),
+        (java, b"2026-13-01", Err(MONTH)),
+        (java, b"2026-00-01", Err(MONTH)),
+        (java, b"2026-12-00", Err(DAY)),
+        (java, b"2026-11-3", Err(NOT_ISO)),
+        (java, b"2026-11-300", Err(NOT_ISO)),
+        (java, b"2026-11-30t", Err(NOT_ISO)),
+        (java, b"2026-11-30 ", Err(NOT_ISO)),
+        (java, b"2026-11-30T", Err(NOT_ISO)),
+        (grok, b"2026-11-30T", Err(NOT_ISO)),
+        (java, b"2026-11-30t10:00:00", Err(NOT_ISO)),
+        (java, b"2026-11-30 10:00:00", Err(NOT_ISO)),
+        (grok, b"2026-11-30t10:00:00", Ok("2026-11-30T10:00:00Z")),
+        (grok, b"2026-11-30 10:00:00", Ok("2026-11-30T10:00:00Z")),
+        (java, b"2026-11-30T10:00:00", Ok("2026-11-30T10:00:00Z")),
+        (java, b"2026/11/30", Err(NOT_ISO)),
+        (java, b"2026113000", Err(NOT_ISO)),
+        (java, b"abcd-ef-gh", Err(NOT_ISO)),
+        (
+            java,
+            b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff",
+            Err(NOT_ISO),
+        ),
+        (java, b"", Err(NOT_ISO)),
+        (grok, b"2026-11-3", Err(NOT_ISO)),
+    ];
+    let defaults = TimeDefaults::default();
+    for (profile, text, want) in rows {
+        let got = parse(&TimeFormat::Iso(profile), text, &defaults)
+            .map(|stamp| stamp.timestamp.to_string())
+            .map_err(|e| e.to_string());
+        assert_eq!(
+            got.as_deref().map_err(String::as_str),
+            want,
+            "{profile:?} on {:?}",
+            String::from_utf8_lossy(text)
+        );
+    }
+}
+
 proptest::proptest! {
-    /// The `i64` epoch path gives the 128-bit path's answer, errors included.
+    /// The `u64` epoch path gives the 128-bit path's answer, errors included.
     #[test]
-    fn small_epochs_read_as_the_wide_path_does(
-        whole in "[0-9]{1,18}",
+    fn short_epochs_read_as_the_wide_path_does(
+        whole in "[0-9]{1,19}",
         frac in "[0-9]{0,12}",
         neg in proptest::bool::ANY,
         unit in proptest::sample::select(vec![
@@ -2992,10 +3222,413 @@ proptest::proptest! {
             EpochUnit::Auto,
         ]),
     ) {
-        let (w, f) = (whole.as_bytes(), frac.as_bytes());
-        let small = epoch_small(w, f, unit, neg).ok();
-        let wide = epoch_wide(w, f, unit, neg).ok();
-        proptest::prop_assert_eq!(small, wide, "{}{}.{} {:?}", if neg { "-" } else { "" }, whole, frac, unit);
+        let sign = if neg { "-" } else { "" };
+        let text = if frac.is_empty() { format!("{sign}{whole}") } else { format!("{sign}{whole}.{frac}") };
+        let short = epoch(text.as_bytes(), unit).ok();
+        let wide = epoch_wide(whole.as_bytes(), frac.as_bytes(), unit, neg).ok();
+        proptest::prop_assert_eq!(short, wide, "{} {:?}", text, unit);
+    }
+
+    /// A typed integer reads as its printed digits do, errors included.
+    #[test]
+    fn typed_counts_read_as_their_digits_do(
+        n in proptest::prop_oneof![
+            proptest::num::i64::ANY,
+            -100_000_000_000_000_000_i64..1_000_000_000_000_000_000,
+        ],
+        unit in proptest::sample::select(vec![
+            EpochUnit::Seconds,
+            EpochUnit::Millis,
+            EpochUnit::Micros,
+            EpochUnit::Nanos,
+            EpochUnit::Auto,
+            EpochUnit::FileTime,
+            EpochUnit::DotNetTicks,
+        ]),
+    ) {
+        let format = TimeFormat::Epoch(unit);
+        let kind = |r: Result<Stamp, TimeError>| r.map_err(|e| std::mem::discriminant(&e));
+        let defaults = TimeDefaults::default();
+        let typed = kind(parse_value(&format, &Value::Int(n), &defaults));
+        let text = kind(parse(&format, n.to_string().as_bytes(), &defaults));
+        proptest::prop_assert_eq!(typed, text, "{} {:?}", n, unit);
+    }
+}
+
+/// The units a count kernel reads, which is every one but the Windows tick counts.
+const PLAIN_UNITS: [EpochUnit; 5] = [
+    EpochUnit::Seconds,
+    EpochUnit::Millis,
+    EpochUnit::Micros,
+    EpochUnit::Nanos,
+    EpochUnit::Auto,
+];
+
+/// A reading as the text a caller sees: the stamp, or the error's variant and message.
+fn shown(read: &Result<Stamp, TimeError>) -> String {
+    match read {
+        Ok(stamp) => format!("{stamp:?}"),
+        Err(e) => format!("{e:?}: {e}"),
+    }
+}
+
+/// [`parse_value`] of `value` in `unit` is what the general reader makes of it, error text and
+/// kind included. Whether the count kernel settled it.
+fn count_reads_as_general_does(unit: EpochUnit, value: &Value<'_>) -> bool {
+    let format = TimeFormat::Epoch(unit);
+    let defaults = TimeDefaults::default();
+    let read = parse_value(&format, value, &defaults);
+    let general = kernel::probe::without_kernels(|| {
+        shown(&value_general(&format, value, &defaults, |text| {
+            parse(&format, text, &defaults)
+        }))
+    });
+    assert_eq!(shown(&read), general, "{unit:?} {value:?}");
+    assert_eq!(
+        kernel::probe::without_kernels(|| shown(&parse_value(&format, value, &defaults))),
+        general,
+        "kernels off, {unit:?} {value:?}"
+    );
+    kernel::count_value(unit, value).is_some()
+}
+
+/// A deterministic stream of 64-bit words, `SplitMix64`.
+fn splitmix(mut state: u64) -> impl FnMut() -> u64 {
+    move || {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+}
+
+/// Floats near each band's edge, the sizes that matter to `Auto`, and the ones that never read.
+fn float_cases() -> Vec<f64> {
+    let mut cases = vec![
+        1_700_000_000.0,
+        1_700_000_000.5,
+        1_700_000_000.123,
+        1_700_000_000.123_456,
+        1_700_000_000.123_456_7,
+        1_700_000_000.999_999,
+        1_700_000_000.999_999_9,
+        1_700_000_000_000.0,
+        1_700_000_000_000.123,
+        1_700_000_000_000.123_4,
+        1_700_000_000_000.5,
+        1_700_000_000_000_000.0,
+        1_700_000_000_000_000.5,
+        1_700_000_000_000_001.0,
+        1_000_000_000_000.0,
+        1_000_000_000_001.0,
+        1_000_000_000_000_000.0,
+        1_000_000_000_000_000.5,
+        // Either side of the instant range's ends, in the band of 3 places.
+        253_402_207_200.999,
+        253_402_207_201.0,
+        377_705_023_201.0,
+        377_705_023_201.001,
+        377_705_023_200.999,
+        0.0,
+        0.5,
+        0.123_456,
+        0.123_456_7,
+        0.000_001,
+        0.000_000_1,
+        1e-9,
+        12_345.123_456_789,
+        1.123_456_7,
+        0.123_456_789,
+        0.1 + 0.2,
+        f64::from_bits(1),
+        f64::MIN_POSITIVE,
+        f64::EPSILON,
+        1e16,
+        1e17,
+        1e18,
+        1e19,
+        1e22,
+        1e23,
+        1e300,
+        1.844_674_407_370_955_2e19,
+        9.223_372_036_854_776e18,
+        f64::MAX,
+        f64::NAN,
+        f64::INFINITY,
+    ];
+    for edge in [2_f64.powi(33), 2_f64.powi(43), 2_f64.powi(53)] {
+        cases.extend([
+            edge.next_down(),
+            edge,
+            edge.next_up(),
+            edge + 0.5,
+            edge - 0.5,
+            edge + 0.001,
+        ]);
+    }
+    let negatives: Vec<f64> = cases.iter().map(|f| -f).collect();
+    cases.extend(negatives);
+    cases
+}
+
+/// A float reads as the digits it prints do: stamp, error text and kind, on every plain unit.
+#[test]
+fn a_float_count_reads_as_its_printed_digits_do() {
+    let defaults = TimeDefaults::default();
+    let mut taken = 0;
+    for f in float_cases() {
+        for unit in PLAIN_UNITS {
+            taken += usize::from(count_reads_as_general_does(unit, &Value::Float(f)));
+        }
+        // The general reader gets a float through its text, so the two agree outright.
+        let text = format!("{f}");
+        if text.len() <= 32 {
+            let value = Value::Float(f);
+            let format = TimeFormat::Epoch(EpochUnit::Auto);
+            assert_eq!(
+                shown(&parse_value(&format, &value, &defaults)),
+                shown(&parse(&format, text.as_bytes(), &defaults)),
+                "{text}"
+            );
+        }
+    }
+    assert!(taken > 150, "the kernel took {taken} readings");
+
+    // The decimals a record holds, and every bit pattern the generator reaches.
+    let mut next = splitmix(0x5EED_0001);
+    let mut decimals = 0;
+    for _ in 0..100_000 {
+        let places = usize::try_from(next() % 10).unwrap_or(0);
+        let whole_digits = u32::try_from(next() % 16 + 1).unwrap_or(1);
+        let whole = next() % 10_u64.pow(whole_digits);
+        let frac = next() % 10_u64.pow(u32::try_from(places).unwrap_or(0));
+        let sign = if next().is_multiple_of(4) { "-" } else { "" };
+        let text = if places == 0 {
+            format!("{sign}{whole}")
+        } else {
+            format!("{sign}{whole}.{frac:0places$}")
+        };
+        let f: f64 = text.parse().unwrap_or(0.0);
+        for unit in PLAIN_UNITS {
+            decimals += usize::from(count_reads_as_general_does(unit, &Value::Float(f)));
+        }
+    }
+    assert!(decimals > 100_000, "the kernel took {decimals} decimals");
+    for _ in 0..100_000 {
+        let f = f64::from_bits(next());
+        for unit in PLAIN_UNITS {
+            count_reads_as_general_does(unit, &Value::Float(f));
+        }
+    }
+}
+
+/// The floats the kernel takes and the ones it leaves to the general reader.
+#[test]
+fn the_count_kernel_takes_short_decimals_only() {
+    // `Auto` reads each size as the unit it is, so every value here is an instant in range.
+    let auto = EpochUnit::Auto;
+    for f in [
+        1_700_000_000.0,
+        1_700_000_000.123_456,
+        -1_700_000_000.5,
+        1_700_000_000_000.123,
+        1_700_000_000_000_000.0,
+        0.0,
+        -0.0,
+        2_f64.powi(33),
+        2_f64.powi(43),
+        2_f64.powi(53) - 2.0,
+    ] {
+        assert!(kernel::count_value(auto, &Value::Float(f)).is_some(), "{f}");
+    }
+    for f in [
+        1_700_000_000.123_456_7,
+        1_700_000_000_000.123_4,
+        1_700_000_000_000_000.5,
+        0.1 + 0.2,
+        1e-7,
+        2_f64.powi(53),
+        1e300,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
+        assert!(kernel::count_value(auto, &Value::Float(f)).is_none(), "{f}");
+    }
+    // A string, a bool and the Windows units are the general reader's.
+    for (unit, value) in [
+        (auto, Value::Str("1700000000".into())),
+        (auto, Value::Bool(true)),
+        (auto, Value::Null),
+        (EpochUnit::FileTime, Value::Int(132_000_000_000_000_000)),
+        (EpochUnit::DotNetTicks, Value::UInt(638_000_000_000_000_000)),
+        (EpochUnit::FileTime, Value::Float(1.5)),
+    ] {
+        assert!(
+            kernel::count_value(unit, &value).is_none(),
+            "{unit:?} {value:?}"
+        );
+    }
+    let read = |f: f64| {
+        parse_value(
+            &TimeFormat::Epoch(auto),
+            &Value::Float(f),
+            &TimeDefaults::default(),
+        )
+    };
+    assert_eq!(
+        read(-0.0).map(|s| s.timestamp).ok(),
+        Some(Timestamp::UNIX_EPOCH)
+    );
+    assert_eq!(
+        read(-1.5).map(|s| s.timestamp).ok(),
+        Some(utc("1969-12-31T23:59:58.5Z"))
+    );
+}
+
+/// A count reads as the general reader reads it at every size that matters: zero, the units'
+/// range ends, `Auto`'s sizes, and the limits of both integer types.
+#[test]
+fn an_integer_count_reads_as_general_does() {
+    let mut counts = vec![0_i64, 1, -1, i64::MIN, i64::MAX];
+    let (min, max) = (Timestamp::MIN.as_second(), Timestamp::MAX.as_second());
+    for places in [0_u32, 3, 6, 9] {
+        let unit = 10_i64.pow(places);
+        // Nanoseconds reach past `i64` at the instant range's ends, so those ends have no count.
+        for (end, step) in [(max, 1), (max, unit), (min, -1), (min, -unit)] {
+            if let Some(n) = end.checked_mul(unit).and_then(|n| n.checked_add(step)) {
+                counts.extend([n, n - step.signum()]);
+            }
+        }
+    }
+    for edge in [
+        1_000_000_000_000_i64,
+        1_000_000_000_000_000,
+        100_000_000_000_000_000,
+        1_000_000_000_000_000_000,
+    ] {
+        counts.extend([edge - 1, edge, edge + 1, -edge, 1 - edge, -edge - 1]);
+    }
+    let mut taken = 0;
+    for n in counts {
+        for unit in PLAIN_UNITS {
+            taken += usize::from(count_reads_as_general_does(unit, &Value::Int(n)));
+            if let Ok(u) = u64::try_from(n) {
+                taken += usize::from(count_reads_as_general_does(unit, &Value::UInt(u)));
+            }
+        }
+    }
+    for n in [u64::MAX, u64::MAX - 1, 1 << 63, (1 << 63) - 1] {
+        for unit in PLAIN_UNITS {
+            count_reads_as_general_does(unit, &Value::UInt(n));
+        }
+    }
+    assert!(taken > 100, "the kernel took {taken} counts");
+}
+
+/// The text of a count reads as the general reader reads it, error text and kind included, and
+/// whether the count kernel settled it.
+fn count_text_reads_as_general_does(unit: EpochUnit, text: &[u8]) -> bool {
+    let format = TimeFormat::Epoch(unit);
+    let defaults = TimeDefaults::default();
+    let read = parse(&format, text, &defaults);
+    let general = kernel::probe::without_kernels(|| parse(&format, text, &defaults));
+    assert_eq!(
+        shown(&read),
+        shown(&general),
+        "{unit:?} {:?}",
+        String::from_utf8_lossy(text)
+    );
+    kernel::head_lanes(text).is_some_and(|head| kernel::count_text(head, text, unit).is_some())
+}
+
+/// A count's text reads as the general reader reads it at every length from 1 to 20, with leading
+/// zeros, behind a minus sign, which the kernel leaves to the general reader, and with any byte
+/// value at any position of a count.
+#[test]
+fn a_count_text_reads_as_general_does() {
+    let mut taken = 0;
+    for unit in PLAIN_UNITS {
+        for len in 1..=20 {
+            let digits = &b"17000000001234567890"[..len];
+            let zeros = vec![b'0'; len];
+            for text in [digits, zeros.as_slice()] {
+                taken += usize::from(count_text_reads_as_general_does(unit, text));
+                let minus = [b"-", text].concat();
+                assert!(!count_text_reads_as_general_does(unit, &minus), "{minus:?}");
+            }
+        }
+        // Every byte value at each position of the shortest, a usual and the longest count.
+        for count in [&b"17000000"[..], b"1700000000123", b"1700000000123456"] {
+            for at in 0..count.len() {
+                for byte in 0..=u8::MAX {
+                    let mut text = count.to_vec();
+                    text[at] = byte;
+                    count_text_reads_as_general_does(unit, &text);
+                }
+            }
+        }
+        for text in [
+            &b"+1700000000"[..],
+            b"1700000000.5",
+            b"-1700000000.123456",
+            b"1700000000 ",
+            b" 1700000000",
+            b"1700000000\n",
+            b"--1700000000",
+            b"-",
+            b"",
+        ] {
+            assert!(!count_text_reads_as_general_does(unit, text), "{text:?}");
+        }
+    }
+    assert!(taken > 40, "the kernel took {taken} counts");
+}
+
+/// A text with more than one field out of range reports the first, in the order month, day, hour,
+/// minute, second, and a leap second is a valid 59.
+#[test]
+fn a_text_with_two_bad_fields_reports_the_first() {
+    let defaults = TimeDefaults::default();
+    let formats = [
+        strptime_jiff("%Y-%m-%d %H:%M:%S"),
+        TimeFormat::strptime(StrptimeDialect::Java, "yyyy-MM-dd HH:mm:ss").unwrap(),
+    ];
+    let rows: [(&str, Option<&str>); 11] = [
+        ("2026-13-01 25:00:00", Some("month out of range 1..=12")),
+        ("2026-13-32 25:61:61", Some("month out of range 1..=12")),
+        ("2026-02-30 25:61:61", Some("day past the end of its month")),
+        ("2026-02-29 25:61:61", Some("day past the end of its month")),
+        ("2026-04-31 10:30:00", Some("day past the end of its month")),
+        ("2024-02-29 25:61:61", Some("hour out of range 0..=23")),
+        ("2026-01-31 24:61:61", Some("hour out of range 0..=23")),
+        ("2026-01-31 10:60:61", Some("minute out of range 0..=59")),
+        ("2026-01-31 10:30:61", Some("second out of range 0..=59")),
+        ("2026-01-31 10:30:60", None),
+        ("2024-02-29 10:30:59", None),
+    ];
+    for format in &formats {
+        for (text, refused) in rows {
+            let read = parse(format, text.as_bytes(), &defaults);
+            match (read, refused) {
+                (Ok(_), None) => {}
+                (Err(TimeError::Range(e)), Some(message)) => {
+                    assert_eq!(e.to_string(), message, "{text}");
+                }
+                (read, _) => panic!("{text}: {read:?}"),
+            }
+        }
+    }
+    let iso = TimeFormat::Iso(IsoProfile::GROK);
+    for (text, message) in [
+        ("2026-13-01T25:00:00", "month out of range 1..=12"),
+        ("2026-02-30T25:61:61", "day past the end of its month"),
+    ] {
+        let Err(TimeError::Range(e)) = parse(&iso, text.as_bytes(), &defaults) else {
+            panic!("{text}");
+        };
+        assert_eq!(e.to_string(), message, "{text}");
     }
 }
 
@@ -3536,6 +4169,29 @@ const BEYOND_JIFF: &[(&str, &str)] = &[
     ("%Y-%m-%d %H:%M", "+10000-01-01 00:00"),
 ];
 
+/// Text at the edges of chrono's years, of `i64` seconds and of offsets,
+/// through a date and time, a timestamp, and both.
+const EDGE_ROWS: &[(&str, &str)] = &[
+    ("%Y-%m-%d %H:%M:%S %z", "+262142-12-31 23:59:59 -2359"),
+    ("%Y-%m-%d %H:%M:%S %z", "-262143-01-01 00:00:00 +2359"),
+    ("%Y-%m-%d %H:%M:%S %z", "+262143-01-01 00:00:00 +0000"),
+    ("%Y-%m-%d %H:%M:%S %z", "-262144-12-31 23:59:59 +0000"),
+    ("%s", "9223372036854775807"),
+    ("%s", "9223372036854775808"),
+    ("%s %z", "9223372036854775807 +2359"),
+    ("%s %z", "9223372036854775807 -2359"),
+    ("%Y %s", "262142 9223372036854775807"),
+    ("%Y-%m-%d %H:%M:%S %z %s", "+262142-12-31 23:59:59 -2359 0"),
+    (
+        "%Y-%m-%d %H:%M:%S %z %s",
+        "-262143-01-01 00:00:00 +2359 9223372036854775807",
+    ),
+    (
+        "%Y-%m-%d %H %z %s",
+        "+262142-12-31 23 -2359 9223372036854775807",
+    ),
+];
+
 #[test]
 fn the_chrono_dialect_reads_chrono_own_test_rows_as_chrono_does() {
     let at = |text| utc(text).as_nanosecond();
@@ -3580,6 +4236,9 @@ fn the_chrono_dialect_reads_chrono_own_test_rows_as_chrono_does() {
             failed.push(format!("{format:?} {input:?}: beyond jiff's years"));
         }
     }
+    for &(format, input) in EDGE_ROWS {
+        failed.extend(disagreement(format, input, 0));
+    }
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
@@ -3592,7 +4251,7 @@ fn the_chrono_dialect_refuses_a_format_chrono_has_no_item_for() {
         assert!(
             matches!(
                 TimeFormat::strptime(StrptimeDialect::Chrono, format),
-                Err(TimeError::Directive(_))
+                Err(FormatError::Directive(_))
             ),
             "{format:?} built"
         );
@@ -3602,11 +4261,11 @@ fn the_chrono_dialect_refuses_a_format_chrono_has_no_item_for() {
         );
     }
     let built = TimeFormat::strptime(StrptimeDialect::Chrono, "%Q");
-    assert!(matches!(built, Err(TimeError::Directive(d)) if d == "%Q"));
+    assert!(matches!(built, Err(FormatError::Directive(d)) if d == "%Q"));
     // The dialect reads and doesn't write.
     assert!(matches!(
         RenderFormat::strftime(StrptimeDialect::Chrono, "%Y-%m-%d"),
-        Err(TimeError::Directive(_))
+        Err(FormatError::Directive(_))
     ));
 }
 
@@ -3806,7 +4465,7 @@ fn a_directive_jiff_reads_but_wont_write_builds_for_reading() {
     assert_eq!(got, utc("2026-11-30T00:00:00.123Z"));
     assert!(matches!(
         RenderFormat::strftime(StrptimeDialect::Jiff, text),
-        Err(TimeError::Directive(_))
+        Err(FormatError::Directive(_))
     ));
 }
 
@@ -3842,6 +4501,7 @@ fn the_strict_iso_profile_reads_what_it_names() {
     built.lower_z = true;
     built.seconds_optional = false;
     built.any_fraction_mark = false;
+    built.time_optional = false;
     assert_eq!(built, IsoProfile::STRICT);
     for (text, want) in [
         ("2026-11-30T10:00:00", "2026-11-30T10:00:00Z"),
@@ -3916,11 +4576,38 @@ fn each_iso_preset_reads_apart_from_the_others() {
         ("2026-11-30T10:005Z", [true, false, false]),
         ("2026-11-30T10:00:5", [true, false, false]),
         ("2026-11-30T10:00:05Z", [true, true, true]),
+        // A date alone is the Java reading's, and only all ten bytes of it.
+        ("2026-11-30", [false, true, false]),
+        ("2026-11-30T", [false, false, false]),
+        ("2026-11-30Z", [false, false, false]),
+        ("2026-11-3", [false, false, false]),
+        ("2026-02-30", [false, false, false]),
+        // A join at byte 10 with too little after it, or a byte there that is none.
+        ("2026-11-30t", [false, false, false]),
+        ("2026-11-30 ", [false, false, false]),
+        ("2026-11-30T1", [false, false, false]),
+        ("2026-11-30T10:0", [false, false, false]),
+        ("2026-11-30X10:00:00Z", [false, false, false]),
+        ("2026-13-30T10:00:00Z", [false, false, false]),
+        ("2026-11-31T10:00:00Z", [false, false, false]),
     ] {
         for (preset, want) in presets.iter().zip(want) {
             let got = parse(&TimeFormat::Iso(*preset), text.as_bytes(), &d).is_ok();
             assert_eq!(got, want, "{text} under {preset:?}");
         }
+    }
+}
+
+#[test]
+fn a_date_alone_is_midnight_in_the_default_zone() {
+    let format = TimeFormat::Iso(IsoProfile::JAVA_STRICT);
+    for (d, want) in [
+        (TimeDefaults::default(), "2025-03-01T00:00:00Z"),
+        (plus_ten(), "2025-02-28T14:00:00Z"),
+    ] {
+        let got = parse(&format, b"2025-03-01", &d).unwrap();
+        assert_eq!(got.timestamp, utc(want));
+        assert_eq!(got.offset, None);
     }
 }
 
@@ -3939,7 +4626,7 @@ fn grok_reads_one_digit_seconds_with_no_colon() {
     );
 }
 
-/// The profile with switch `i` of seven taken from bit `i` of `bits`.
+/// The profile with switch `i` of eight taken from bit `i` of `bits`.
 fn profile_of(bits: u8) -> IsoProfile {
     let on = |i: u8| bits & (1 << i) != 0;
     IsoProfile {
@@ -3950,15 +4637,16 @@ fn profile_of(bits: u8) -> IsoProfile {
         lower_z: on(4),
         spaced_offset: on(5),
         one_digit_second: on(6),
+        time_optional: on(7),
     }
 }
 
-/// Over all 128 profiles, flipping one switch changes whether a text reads
+/// Over all 256 profiles, flipping one switch changes whether a text reads
 /// only for the texts that switch is about, and each of those texts reads
-/// apart under some setting of the other six.
+/// apart under some setting of the other seven.
 #[test]
 fn each_iso_switch_changes_only_its_own_texts() {
-    let about: [&[&str]; 7] = [
+    let about: [&[&str]; 8] = [
         &["2026-11-30t10:00:00Z", "2026-11-30 10:00:00Z"],
         &[
             "2026-11-30T10:00Z",
@@ -3975,6 +4663,7 @@ fn each_iso_switch_changes_only_its_own_texts() {
             "2026-11-30T10:00:5",
             "2026-11-30T10:005Z",
         ],
+        &["2026-11-30"],
     ];
     let neutral = [
         "2026-11-30T10:00:00Z",
@@ -3983,6 +4672,8 @@ fn each_iso_switch_changes_only_its_own_texts() {
         "2026-11-30T10:00:00+24",
         "2026-11-30T10:00:",
         "2026-11-30T10:00:00.",
+        "2026-11-30T",
+        "2026-11-30Z",
         "not a time",
     ];
     let d = TimeDefaults::default();
@@ -3997,7 +4688,7 @@ fn each_iso_switch_changes_only_its_own_texts() {
     for (switch, own) in about.iter().enumerate() {
         let flip = 1_u8 << switch;
         for text in &texts {
-            let changes = (0..128_u8)
+            let changes = (0..=u8::MAX)
                 .filter(|bits| bits & flip == 0)
                 .filter(|&bits| reads(bits, text) != reads(bits | flip, text))
                 .count();
@@ -4076,4 +4767,1056 @@ fn an_iso_profile_reads_the_corpus_as_its_rules_say() {
     println!("{seen} ISO-like texts, {read} read by the strict profile");
     assert!(problems.is_empty(), "{problems:#?}");
     assert!(read > 500 && seen > read, "{seen} seen, {read} read");
+}
+
+#[cfg(feature = "time-tz")]
+#[test]
+fn place_keeps_the_offset_its_zone_source_gives() {
+    let sydney = TimeDefaults {
+        zone: TimeZone::get("Australia/Sydney").unwrap(),
+        ..TimeDefaults::default()
+    };
+    let off = |h: i32, m: i32| Offset::from_seconds(h * 3600 + m * 60).unwrap();
+    let (sydney_zone, lord_howe) = (
+        TimeZone::get("Australia/Sydney").unwrap(),
+        TimeZone::get("Australia/Lord_Howe").unwrap(),
+    );
+    let named = |tz| Some(TextZone::Named(tz));
+    // A fold (April) and a gap (October) resolve as jiff's compatible rule
+    // does, and a named zone's offset is the one at the resolved instant.
+    let cases = [
+        (
+            "2026-04-05T02:30:00",
+            Some(TextZone::Fixed(Offset::UTC)),
+            "2026-04-05T02:30:00Z",
+            Some(Offset::UTC),
+        ),
+        (
+            "2026-04-05T02:30:00",
+            Some(TextZone::Fixed(off(5, 30))),
+            "2026-04-04T21:00:00Z",
+            Some(off(5, 30)),
+        ),
+        ("2026-04-05T02:30:00", None, "2026-04-04T15:30:00Z", None),
+        (
+            "2026-04-05T02:30:00",
+            named(&sydney_zone),
+            "2026-04-04T15:30:00Z",
+            Some(off(11, 0)),
+        ),
+        ("2026-10-04T02:30:00", None, "2026-10-03T16:30:00Z", None),
+        (
+            "2026-10-04T02:30:00",
+            named(&sydney_zone),
+            "2026-10-03T16:30:00Z",
+            Some(off(11, 0)),
+        ),
+        (
+            "2026-10-04T02:15:00",
+            named(&lord_howe),
+            "2026-10-03T15:45:00Z",
+            Some(off(11, 0)),
+        ),
+        (
+            "1969-12-31T23:59:59.5",
+            Some(TextZone::Fixed(off(-5, 0))),
+            "1970-01-01T04:59:59.5Z",
+            Some(off(-5, 0)),
+        ),
+    ];
+    for (civil, zone, instant, offset) in cases {
+        let dt: DateTime = civil.parse().unwrap();
+        let stamp = place(dt, zone, &sydney).unwrap();
+        assert_eq!(
+            (stamp.timestamp, stamp.offset),
+            (utc(instant), offset),
+            "{civil} {zone:?}"
+        );
+    }
+    assert!(matches!(
+        resolve_named("Nowhere/Atlantis", Spelling::Exact),
+        Err(TimeError::Zone(ZoneError::Unknown))
+    ));
+}
+
+/// `zone`'s offset in seconds at `at`.
+fn offset_at(zone: &TimeZone, at: &str) -> i32 {
+    zone.to_offset(utc(at)).seconds()
+}
+
+const JANUARY: &str = "2026-01-15T00:00:00Z";
+const JULY: &str = "2026-07-15T00:00:00Z";
+
+#[test]
+fn zone_reads_each_setting_form_and_refuses_the_rest() {
+    let names = ZoneNames::new();
+    let read: &[(&str, i32)] = &[
+        ("Z", 0),
+        ("UTC", 0),
+        ("GMT", 0),
+        ("UT", 0),
+        ("+1", 3600),
+        ("+01", 3600),
+        ("-0530", -19_800),
+        ("+01:30", 5400),
+        ("+013015", 5415),
+        ("+01:30:15", 5415),
+        ("UTC+01:00", 3600),
+        ("GMT-3", -10_800),
+        ("UT+0530", 19_800),
+        ("+18:00", 64_800),
+        ("-18:00", -64_800),
+    ];
+    for &(text, secs) in read {
+        let zone = names
+            .zone(text.as_bytes())
+            .unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert_eq!(
+            (offset_at(&zone, JANUARY), offset_at(&zone, JULY)),
+            (secs, secs),
+            "{text}"
+        );
+    }
+    let long = "x".repeat(65);
+    for text in [
+        "",
+        "+",
+        "+1:30",
+        "+01:99",
+        "+01:30:60",
+        "+18:01",
+        "+19",
+        "+001",
+        "01:00",
+        "UTC+",
+        "UTX",
+        "utc",
+        "z",
+        "EDT",
+        "PST",
+        "AEST",
+        "IST",
+        "Nowhere/Atlantis",
+        &long,
+    ] {
+        assert_eq!(
+            names.zone(text.as_bytes()),
+            Err(ZoneError::Unknown),
+            "{text:?}"
+        );
+    }
+    assert_eq!(names.zone(&[0xff, 0xfe]), Err(ZoneError::Unknown));
+}
+
+#[test]
+fn abbreviation_reads_the_table_then_the_offset_forms() {
+    let names = ZoneNames::new();
+    let read: &[(&str, i32)] = &[
+        ("CET", 3600),
+        ("cet", 3600),
+        ("AEDT", 39_600),
+        ("NZDT", 46_800),
+        ("SAST", 7200),
+        ("WAT", 3600),
+        ("PKT", 18_000),
+        ("WET", 0),
+        ("EST", -18_000),
+        ("EDT", -14_400),
+        ("CST", -21_600),
+        ("CDT", -18_000),
+        ("PST", -28_800),
+        ("gmt", 0),
+        ("Z", 0),
+        ("+0530", 19_800),
+        ("utc+01:00", 3600),
+    ];
+    for &(text, secs) in read {
+        let zone = names
+            .abbreviation(text.as_bytes())
+            .unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert_eq!(
+            (offset_at(&zone, JANUARY), offset_at(&zone, JULY)),
+            (secs, secs),
+            "{text}"
+        );
+    }
+    for text in ["QQQ", "A", "", "+01:99"] {
+        assert_eq!(
+            names.abbreviation(text.as_bytes()),
+            Err(ZoneError::Unknown),
+            "{text:?}"
+        );
+    }
+    for (text, name, count, naming) in [
+        ("ist", "IST", 3, "Asia/Kolkata +05:30"),
+        ("Ast", "AST", 2, "America/Halifax -04:00"),
+    ] {
+        let err = names.abbreviation(text.as_bytes()).unwrap_err();
+        assert!(
+            matches!(err, ZoneError::Ambiguous { name: n, meanings } if n == name && meanings.len() == count),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains(naming), "{err}");
+    }
+}
+
+#[test]
+fn an_alias_wins_in_both_lookups_whatever_its_case() {
+    fn is_send_sync<T: Send + Sync>() {}
+
+    let fixed = |hours: i8| TimeZone::fixed(Offset::from_hours(hours).unwrap());
+    let names = ZoneNames::new()
+        .alias("zz", fixed(5))
+        .alias("Aa", fixed(1))
+        .alias("mm", fixed(2))
+        .alias("CET", fixed(3))
+        .alias("pst", fixed(-8))
+        .alias("MM", fixed(4));
+    for (text, secs) in [
+        ("ZZ", 5 * 3600),
+        ("aa", 3600),
+        ("Mm", 4 * 3600),
+        ("cet", 3 * 3600),
+        ("PST", -8 * 3600),
+    ] {
+        for lookup in [ZoneNames::zone, ZoneNames::abbreviation] {
+            let zone = lookup(&names, text.as_bytes()).unwrap_or_else(|e| panic!("{text}: {e}"));
+            assert_eq!(offset_at(&zone, JULY), secs, "{text}");
+        }
+    }
+    // An alias settles an ambiguous name, and a name no alias holds reads as before.
+    let base = ZoneNames::new().alias("IST", fixed(5));
+    let settled = base.clone();
+    for names in [&base, &settled] {
+        assert_eq!(
+            offset_at(&names.abbreviation(b"IST").unwrap(), JULY),
+            5 * 3600
+        );
+    }
+    assert_eq!(
+        offset_at(&ZoneNames::new().abbreviation(b"AEST").unwrap(), JULY),
+        10 * 3600
+    );
+    is_send_sync::<ZoneNames>();
+}
+
+/// The table is sorted for binary search, upper case, and each row reads back.
+#[test]
+fn the_abbreviation_table_is_sorted_and_every_row_reads() {
+    use zone::{ABBREVIATIONS, Meaning};
+
+    assert!(ABBREVIATIONS.windows(2).all(|w| w[0].0 < w[1].0));
+    let longest = ABBREVIATIONS.iter().map(|(name, _)| name.len()).max();
+    assert_eq!(longest, Some(zone::LONGEST_ABBREVIATION));
+    assert!(zone::KEYS.windows(2).all(|w| w[0] < w[1]));
+    let names = ZoneNames::new();
+    for (name, meaning) in ABBREVIATIONS {
+        assert_eq!(*name, name.to_ascii_uppercase());
+        match meaning {
+            Meaning::Fixed(minutes) | Meaning::Us(minutes) => {
+                let zone = names.abbreviation(name.as_bytes()).unwrap();
+                assert_eq!(offset_at(&zone, JULY), minutes * 60, "{name}");
+            }
+            Meaning::Ambiguous(meanings) => {
+                assert!(meanings.len() >= 2, "{name}");
+                assert!(matches!(
+                    names.abbreviation(name.as_bytes()),
+                    Err(ZoneError::Ambiguous { .. })
+                ));
+            }
+        }
+    }
+}
+
+/// An offset's parts each stop at 59 and the whole at the dialect's own bound.
+#[test]
+fn a_checked_offset_stops_each_part_and_the_whole() {
+    use zone::{JAVA_OFFSET_LIMIT, checked_offset};
+
+    let rows: &[(bool, i64, i64, i64, i64, Option<i32>)] = &[
+        (false, 17, 59, 59, JAVA_OFFSET_LIMIT, Some(64_799)),
+        (false, 1, 60, 0, JAVA_OFFSET_LIMIT, None),
+        (false, 1, 0, 60, JAVA_OFFSET_LIMIT, None),
+        (true, 18, 0, 0, JAVA_OFFSET_LIMIT, Some(-64_800)),
+        (false, 18, 0, 1, JAVA_OFFSET_LIMIT, None),
+        (false, 0, 0, 0, JAVA_OFFSET_LIMIT, Some(0)),
+    ];
+    for &(negative, h, m, s, limit, want) in rows {
+        let got = checked_offset(negative, h, m, s, limit).map(Offset::seconds);
+        assert_eq!(got, want, "{negative} {h}:{m}:{s} within {limit}");
+    }
+}
+
+/// A zone name closing an RFC 2822 stamp reads through the abbreviation table.
+#[test]
+fn rfc2822_reads_a_zone_name_through_the_abbreviation_table() {
+    const DEC9: &str = "Wed, 09 Dec 2026 12:00:00";
+    let rows: &[(&str, Option<(&str, i32)>)] = &[
+        (" CET", Some(("11:00:00Z", 3600))),
+        (" cet", Some(("11:00:00Z", 3600))),
+        (" AEDT", Some(("01:00:00Z", 39_600))),
+        (" WEST\r\n", Some(("11:00:00Z", 3600))),
+        (" SAST", Some(("10:00:00Z", 7200))),
+        (" WAT", Some(("11:00:00Z", 3600))),
+        (" PKT", Some(("07:00:00Z", 18_000))),
+        (" CET (Central European Time)", Some(("11:00:00Z", 3600))),
+        (" CET (a (nested) note)", Some(("11:00:00Z", 3600))),
+        // Names jiff reads itself keep their readings.
+        (" EST", Some(("17:00:00Z", -18_000))),
+        (" pdt", Some(("19:00:00Z", -25_200))),
+        (" GMT", Some(("12:00:00Z", 0))),
+        (" UT", Some(("12:00:00Z", 0))),
+        (" A", Some(("12:00:00Z", 0))),
+        (" +1100 (Sydney)", Some(("01:00:00Z", 39_600))),
+        (" +0000 (UTC)", Some(("12:00:00Z", 0))),
+        (" -0000", Some(("12:00:00Z", 0))),
+        // A name the table lacks is RFC 5322's "-0000", and an ambiguous one is refused.
+        (" QQQ", Some(("12:00:00Z", 0))),
+        (" QQQ\t", Some(("12:00:00Z", 0))),
+        (" CET\n", Some(("11:00:00Z", 3600))),
+        (" gmt", Some(("12:00:00Z", 0))),
+        (" UTC", Some(("12:00:00Z", 0))),
+        (" utc", Some(("12:00:00Z", 0))),
+        (" IST", None),
+        (" AST", None),
+        (" IST (India)", None),
+    ];
+    for &(zone, want) in rows {
+        let input = format!("{DEC9}{zone}");
+        let got = parse(
+            &TimeFormat::Rfc2822,
+            input.as_bytes(),
+            &TimeDefaults::default(),
+        );
+        match (got, want) {
+            (Ok(stamp), Some((clock, secs))) => {
+                assert_eq!(
+                    stamp.timestamp,
+                    utc(&format!("2026-12-09T{clock}")),
+                    "{input:?}"
+                );
+                assert_eq!(stamp.offset.map(Offset::seconds), Some(secs), "{input:?}");
+            }
+            (Err(TimeError::Zone(e @ ZoneError::Ambiguous { .. })), None) => {
+                assert!(e.to_string().contains("ambiguous"), "{input:?}: {e}");
+            }
+            (got, want) => panic!("{input:?}: {got:?}, wanted {want:?}"),
+        }
+    }
+    // The clock may leave out its seconds, and a name can move the day.
+    let got = parse(
+        &TimeFormat::Rfc2822,
+        b"Wed, 09 Dec 2026 12:00 NZDT",
+        &TimeDefaults::default(),
+    )
+    .unwrap();
+    assert_eq!(got.timestamp, utc("2026-12-08T23:00:00Z"));
+    // The text must be UTF-8, a comment's included.
+    let got = parse(
+        &TimeFormat::Rfc2822,
+        b"Wed, 09 Dec 2026 12:00:00 +0000 (\xff)",
+        &TimeDefaults::default(),
+    );
+    assert!(matches!(got, Err(TimeError::Shape(_))), "{got:?}");
+}
+
+/// A Java pattern's `z` reads each abbreviation the table has at its offset, and the short ids
+/// that name a zone ahead of the table.
+#[test]
+fn a_java_zone_abbreviation_reads_as_the_table_does() {
+    use zone::{ABBREVIATIONS, Meaning};
+
+    let pattern = java("yyyy-MM-dd HH:mm z");
+    for (name, meaning) in ABBREVIATIONS {
+        let input = format!("2026-07-15 12:00 {name}");
+        let got = parse(&pattern, input.as_bytes(), &TimeDefaults::default());
+        match meaning {
+            Meaning::Fixed(minutes) | Meaning::Us(minutes) if *name != "CST" => {
+                let offset = got.unwrap_or_else(|e| panic!("{input}: {e}")).offset;
+                assert_eq!(offset.map(Offset::seconds), Some(minutes * 60), "{input}");
+            }
+            // The short ids name Chicago and Kolkata, which need the database.
+            _ => assert_eq!(got.is_ok(), cfg!(feature = "time-tz"), "{input}: {got:?}"),
+        }
+    }
+    assert!(parse(&pattern, b"2026-07-15 12:00 cet", &TimeDefaults::default()).is_err());
+}
+
+#[cfg(feature = "time-tz")]
+#[test]
+fn a_java_short_id_that_names_a_zone_beats_the_table() {
+    let pattern = java("yyyy-MM-dd HH:mm z");
+    for (input, secs) in [
+        ("2026-01-15 12:00 CST", -21_600),
+        ("2026-07-15 12:00 CST", -18_000),
+        ("2026-07-15 12:00 IST", 19_800),
+    ] {
+        let got = parse(&pattern, input.as_bytes(), &TimeDefaults::default()).unwrap();
+        assert_eq!(got.offset.map(Offset::seconds), Some(secs), "{input}");
+    }
+}
+
+#[cfg(feature = "time-tz")]
+#[test]
+fn zone_reads_tz_database_ids_by_exact_spelling_and_posix_strings() {
+    let names = ZoneNames::new();
+    // text, offset in January, offset in July
+    let read: &[(&str, i32, i32)] = &[
+        ("CET", 3600, 7200),
+        ("EST", -18_000, -18_000),
+        ("EST5EDT", -18_000, -14_400),
+        ("US/Eastern", -18_000, -14_400),
+        ("America/New_York", -18_000, -14_400),
+        ("Australia/Sydney", 39_600, 36_000),
+        ("Etc/GMT+5", -18_000, -18_000),
+        ("EST5EDT,M3.2.0,M11.1.0", -18_000, -14_400),
+        ("PST8", -28_800, -28_800),
+    ];
+    for &(text, jan, jul) in read {
+        let zone = names
+            .zone(text.as_bytes())
+            .unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert_eq!(
+            (offset_at(&zone, JANUARY), offset_at(&zone, JULY)),
+            (jan, jul),
+            "{text}"
+        );
+    }
+    for text in ["cet", "europe/paris", "Etc/Unknown", "Europe/Atlantis"] {
+        assert_eq!(
+            names.zone(text.as_bytes()),
+            Err(ZoneError::Unknown),
+            "{text}"
+        );
+    }
+    let empty = ZoneNames::with_database(jiff::tz::TimeZoneDatabase::none());
+    assert_eq!(empty.zone(b"CET"), Err(ZoneError::Unknown));
+    assert_eq!(empty.zone(b"+01:00").map(|z| offset_at(&z, JULY)), Ok(3600));
+}
+
+#[cfg(feature = "time-tz")]
+#[test]
+fn cet_is_the_zone_in_a_setting_and_the_fixed_offset_in_a_stamp() {
+    let names = ZoneNames::new();
+    let setting = names.zone(b"CET").unwrap();
+    let stamp = names.abbreviation(b"CET").unwrap();
+    assert_eq!(
+        (offset_at(&setting, JANUARY), offset_at(&setting, JULY)),
+        (3600, 7200)
+    );
+    assert_eq!(
+        (offset_at(&stamp, JANUARY), offset_at(&stamp, JULY)),
+        (3600, 3600)
+    );
+    // An id is read as a stamp's zone text too, and by exact spelling.
+    assert_eq!(
+        offset_at(&names.abbreviation(b"Japan").unwrap(), JULY),
+        32_400
+    );
+    assert_eq!(names.abbreviation(b"japan"), Err(ZoneError::Unknown));
+}
+
+/// The table's rows, read against every zone the bundled tz database has in force 2020 to 2030.
+/// A fixed row a zone uses at another offset fails, unless it is one of RFC 5322's US names.
+#[cfg(feature = "time-tz")]
+#[test]
+fn the_abbreviation_table_agrees_with_the_bundled_tz_database() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use jiff::tz::TimeZoneDatabase;
+    use zone::{ABBREVIATIONS, Meaning};
+
+    let db = TimeZoneDatabase::bundled();
+    let (from, to) = (utc("2020-01-01T00:00:00Z"), utc("2030-12-31T23:59:59Z"));
+    let mut seen: BTreeMap<String, BTreeSet<i32>> = BTreeMap::new();
+    for id in db.available() {
+        let zone = db.get(id.as_str()).unwrap();
+        let first = zone.to_offset_info(from);
+        seen.entry(first.abbreviation().to_owned())
+            .or_default()
+            .insert(first.offset().seconds());
+        for change in zone.following(from).take_while(|t| t.timestamp() <= to) {
+            seen.entry(change.abbreviation().to_owned())
+                .or_default()
+                .insert(change.offset().seconds());
+        }
+    }
+    let rfc5322 = [
+        ("EST", -300),
+        ("EDT", -240),
+        ("CST", -360),
+        ("CDT", -300),
+        ("MST", -420),
+        ("MDT", -360),
+        ("PST", -480),
+        ("PDT", -420),
+    ];
+    let mut wrong = Vec::new();
+    for (name, meaning) in ABBREVIATIONS {
+        let offsets = seen.get(*name);
+        match meaning {
+            Meaning::Fixed(minutes) => {
+                if let Some(o) = offsets.filter(|o| o.iter().any(|&s| s != minutes * 60)) {
+                    wrong.push(format!("{name} fixed at {minutes} minutes, tzdb has {o:?}"));
+                }
+            }
+            Meaning::Us(minutes) => {
+                if !rfc5322.contains(&(*name, *minutes)) {
+                    wrong.push(format!("{name} at {minutes} minutes is no RFC 5322 name"));
+                }
+            }
+            Meaning::Ambiguous(meanings) => {
+                let shown = |secs: i32| {
+                    let sign = if secs < 0 { '-' } else { '+' };
+                    let (h, m) = (secs.abs() / 3600, secs.abs() % 3600 / 60);
+                    format!("{sign}{h:02}:{m:02}")
+                };
+                for secs in offsets.into_iter().flatten() {
+                    if !meanings.iter().any(|m| m.ends_with(&shown(*secs))) {
+                        wrong.push(format!(
+                            "{name} is used at {}, which no meaning lists",
+                            shown(*secs)
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let us = ABBREVIATIONS
+        .iter()
+        .filter(|(_, m)| matches!(m, Meaning::Us(_)))
+        .count();
+    assert_eq!(us, rfc5322.len());
+}
+
+#[cfg(feature = "time-tz")]
+#[test]
+fn rfc2822_reads_a_tz_database_id_it_has_room_for() {
+    let got = parse(
+        &TimeFormat::Rfc2822,
+        b"Wed, 09 Dec 2026 12:00:00 Japan",
+        &TimeDefaults::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        (got.timestamp, got.offset.map(Offset::seconds)),
+        (utc("2026-12-09T03:00:00Z"), Some(32_400))
+    );
+}
+
+/// The zone fields cost 8 bytes over the offset and instant alone.
+#[test]
+fn a_stamp_is_32_bytes() {
+    assert_eq!(size_of::<(Timestamp, Option<Offset>)>(), 24);
+    assert_eq!(size_of::<Stamp>(), 32);
+}
+
+fn sydney_defaults() -> TimeDefaults {
+    TimeDefaults {
+        zone: TimeZone::get("Australia/Sydney").unwrap(),
+        year: Some(2026),
+        ..TimeDefaults::default()
+    }
+}
+
+/// Each reader's `effective`, `from` and `resolution`, beside the text's own `offset`.
+#[cfg(feature = "time-tz")]
+#[test]
+#[allow(clippy::too_many_lines, reason = "one table, a row a reader")]
+fn a_stamp_says_which_zone_placed_it() {
+    use Resolution::{Fold, Gap, Unique};
+    use ZoneFrom::{Format, Reader, Text};
+    let sydney = sydney_defaults();
+    let utc_defaults = TimeDefaults::default();
+    #[allow(clippy::type_complexity, reason = "one row a reader")]
+    let rows: Vec<(
+        TimeFormat,
+        &str,
+        &TimeDefaults,
+        Option<i32>,
+        i32,
+        ZoneFrom,
+        Resolution,
+    )> = vec![
+        (
+            TimeFormat::Iso(IsoProfile::GROK),
+            "2026-07-15T10:00:00+05:30",
+            &sydney,
+            Some(19_800),
+            19_800,
+            Text,
+            Unique,
+        ),
+        (
+            TimeFormat::Iso(IsoProfile::GROK),
+            "2026-07-15T10:00:00Z",
+            &sydney,
+            Some(0),
+            0,
+            Text,
+            Unique,
+        ),
+        (
+            TimeFormat::Iso(IsoProfile::GROK),
+            "2026-07-15T10:00:00",
+            &utc_defaults,
+            None,
+            0,
+            Reader,
+            Unique,
+        ),
+        (
+            TimeFormat::Iso(IsoProfile::GROK),
+            "2026-07-15T10:00:00",
+            &sydney,
+            None,
+            36_000,
+            Reader,
+            Unique,
+        ),
+        (
+            TimeFormat::Iso(IsoProfile::GROK),
+            "2026-01-15T10:00:00",
+            &sydney,
+            None,
+            39_600,
+            Reader,
+            Unique,
+        ),
+        (
+            TimeFormat::Iso(IsoProfile::GROK),
+            "2026-04-05T02:30:00",
+            &sydney,
+            None,
+            39_600,
+            Reader,
+            Fold,
+        ),
+        (
+            TimeFormat::Iso(IsoProfile::GROK),
+            "2026-10-04T02:30:00",
+            &sydney,
+            None,
+            39_600,
+            Reader,
+            Gap,
+        ),
+        (
+            TimeFormat::Epoch(EpochUnit::Seconds),
+            "1764116553",
+            &sydney,
+            Some(0),
+            0,
+            Format,
+            Unique,
+        ),
+        (
+            TimeFormat::Epoch(EpochUnit::FileTime),
+            "133800000000000000",
+            &sydney,
+            Some(0),
+            0,
+            Format,
+            Unique,
+        ),
+        (
+            TimeFormat::Tai64n,
+            "@400000006b0d492a00000000",
+            &sydney,
+            Some(0),
+            0,
+            Format,
+            Unique,
+        ),
+        (
+            TimeFormat::Epoch(EpochUnit::DotNetTicks),
+            "638700000000000000",
+            &sydney,
+            None,
+            39_600,
+            Reader,
+            Unique,
+        ),
+        (
+            TimeFormat::MsJsonDate,
+            "/Date(1764116553000)/",
+            &sydney,
+            Some(0),
+            0,
+            Format,
+            Unique,
+        ),
+        (
+            TimeFormat::MsJsonDate,
+            "/Date(1764116553000+1000)/",
+            &sydney,
+            Some(36_000),
+            36_000,
+            Text,
+            Unique,
+        ),
+        (
+            TimeFormat::HttpDate,
+            "26/Nov/2026:11:22:33 +1100",
+            &utc_defaults,
+            Some(39_600),
+            39_600,
+            Text,
+            Unique,
+        ),
+        (
+            TimeFormat::Syslog,
+            "Nov 26 11:22:33",
+            &sydney,
+            None,
+            39_600,
+            Reader,
+            Unique,
+        ),
+        (
+            TimeFormat::Rfc2822,
+            "Thu, 26 Nov 2026 11:22:33 CET",
+            &sydney,
+            Some(3600),
+            3600,
+            Text,
+            Unique,
+        ),
+        (
+            strptime_jiff("%s"),
+            "1796032800",
+            &sydney,
+            Some(0),
+            0,
+            Format,
+            Unique,
+        ),
+        (
+            strptime_jiff("%Y-%m-%d %H:%M"),
+            "2026-10-04 02:30",
+            &sydney,
+            None,
+            39_600,
+            Reader,
+            Gap,
+        ),
+        (
+            strptime_jiff("%Y-%m-%d %H:%M %z"),
+            "2026-10-04 02:30 +0930",
+            &sydney,
+            Some(34_200),
+            34_200,
+            Text,
+            Unique,
+        ),
+        (
+            java("yyyy-MM-dd HH:mm VV"),
+            "2026-04-05 02:30 Australia/Sydney",
+            &utc_defaults,
+            Some(39_600),
+            39_600,
+            Text,
+            Fold,
+        ),
+        (
+            java("yyyy-MM-dd HH:mm VV"),
+            "2026-11-01 01:30 America/New_York",
+            &utc_defaults,
+            Some(-14_400),
+            -14_400,
+            Text,
+            Fold,
+        ),
+        (
+            java("yyyy-MM-dd HH:mm VV"),
+            "2026-03-08 02:30 America/New_York",
+            &utc_defaults,
+            Some(-14_400),
+            -14_400,
+            Text,
+            Gap,
+        ),
+        (
+            java("yyyy-MM-dd HH:mm z"),
+            "2026-07-15 12:00 AEST",
+            &sydney,
+            Some(36_000),
+            36_000,
+            Text,
+            Unique,
+        ),
+        (
+            java("yyyy-MM-dd HH:mm"),
+            "2026-07-15 12:00",
+            &sydney,
+            None,
+            36_000,
+            Reader,
+            Unique,
+        ),
+    ];
+    for (format, input, defaults, offset, effective, from, resolution) in rows {
+        let got = parse(&format, input.as_bytes(), defaults)
+            .unwrap_or_else(|e| panic!("{format:?} {input}: {e}"));
+        assert_eq!(
+            (
+                got.offset.map(Offset::seconds),
+                got.effective.seconds(),
+                got.from,
+                got.resolution
+            ),
+            (offset, effective, from, resolution),
+            "{format:?} {input}"
+        );
+    }
+}
+
+/// Each rule's instant and offset for a local time the clock showed twice or skipped.
+#[cfg(feature = "time-tz")]
+#[test]
+fn a_gap_or_fold_resolves_under_each_rule() {
+    use DstRule::{Compatible, Earlier, Later, Reject};
+    // zone, local time, then each rule's instant and effective offset, and the resolution
+    #[allow(clippy::type_complexity, reason = "one row a zone and change")]
+    let rows: &[(&str, &str, Resolution, [Option<(&str, i32)>; 4])] = &[
+        // Sydney goes back at 03:00 AEDT on 2026-04-05, so 02:30 is shown twice.
+        (
+            "Australia/Sydney",
+            "2026-04-05T02:30:00",
+            Resolution::Fold,
+            [
+                Some(("2026-04-04T15:30:00Z", 39_600)),
+                Some(("2026-04-04T15:30:00Z", 39_600)),
+                Some(("2026-04-04T16:30:00Z", 36_000)),
+                None,
+            ],
+        ),
+        // It goes forward at 02:00 AEST on 2026-10-04, so 02:30 is skipped.
+        (
+            "Australia/Sydney",
+            "2026-10-04T02:30:00",
+            Resolution::Gap,
+            [
+                Some(("2026-10-03T16:30:00Z", 39_600)),
+                Some(("2026-10-03T15:30:00Z", 36_000)),
+                Some(("2026-10-03T16:30:00Z", 39_600)),
+                None,
+            ],
+        ),
+        (
+            "America/New_York",
+            "2026-11-01T01:30:00",
+            Resolution::Fold,
+            [
+                Some(("2026-11-01T05:30:00Z", -14_400)),
+                Some(("2026-11-01T05:30:00Z", -14_400)),
+                Some(("2026-11-01T06:30:00Z", -18_000)),
+                None,
+            ],
+        ),
+        (
+            "America/New_York",
+            "2026-03-08T02:30:00",
+            Resolution::Gap,
+            [
+                Some(("2026-03-08T07:30:00Z", -14_400)),
+                Some(("2026-03-08T06:30:00Z", -18_000)),
+                Some(("2026-03-08T07:30:00Z", -14_400)),
+                None,
+            ],
+        ),
+        (
+            "Australia/Sydney",
+            "2026-07-15T02:30:00",
+            Resolution::Unique,
+            [
+                Some(("2026-07-14T16:30:00Z", 36_000)),
+                Some(("2026-07-14T16:30:00Z", 36_000)),
+                Some(("2026-07-14T16:30:00Z", 36_000)),
+                Some(("2026-07-14T16:30:00Z", 36_000)),
+            ],
+        ),
+        // Lord Howe shifts 30 minutes, so its gap is half an hour.
+        (
+            "Australia/Lord_Howe",
+            "2026-10-04T02:15:00",
+            Resolution::Gap,
+            [
+                Some(("2026-10-03T15:45:00Z", 39_600)),
+                Some(("2026-10-03T15:15:00Z", 37_800)),
+                Some(("2026-10-03T15:45:00Z", 39_600)),
+                None,
+            ],
+        ),
+    ];
+    for &(zone, local, resolution, wants) in rows {
+        let dt: DateTime = local.parse().unwrap();
+        let tz = TimeZone::get(zone).unwrap();
+        let defaults = TimeDefaults {
+            zone: tz,
+            ..TimeDefaults::default()
+        };
+        for (rule, want) in [Compatible, Earlier, Later, Reject].into_iter().zip(wants) {
+            for text_zone in [None, Some(TextZone::Named(&defaults.zone))] {
+                let got = place_with(dt, text_zone, &defaults, Some(rule));
+                match want {
+                    Some((instant, effective)) => {
+                        let stamp = got.unwrap_or_else(|e| panic!("{zone} {local} {rule:?}: {e}"));
+                        assert_eq!(
+                            (stamp.timestamp, stamp.effective.seconds(), stamp.resolution),
+                            (utc(instant), effective, resolution),
+                            "{zone} {local} {rule:?} {text_zone:?}"
+                        );
+                        assert_eq!(
+                            stamp.offset.map(Offset::seconds),
+                            text_zone.map(|_| effective),
+                            "{zone} {local} {rule:?} {text_zone:?}"
+                        );
+                    }
+                    None => assert!(
+                        matches!(got, Err(TimeError::Dst(r)) if r == resolution),
+                        "{zone} {local} {rule:?} {text_zone:?}: {got:?}"
+                    ),
+                }
+            }
+        }
+    }
+}
+
+/// A fixed zone and a fixed text offset have no gap or fold, whatever the rule.
+#[test]
+fn a_fixed_offset_resolves_uniquely_under_every_rule() {
+    use DstRule::{Compatible, Earlier, Later, Reject};
+    let dt: DateTime = "2026-04-05T02:30:00".parse().unwrap();
+    let plus_ten = TimeDefaults {
+        zone: TimeZone::fixed(Offset::from_hours(10).unwrap()),
+        ..TimeDefaults::default()
+    };
+    for rule in [Compatible, Earlier, Later, Reject] {
+        let zone_less = place_with(dt, None, &plus_ten, Some(rule)).unwrap();
+        let text = place_with(
+            dt,
+            Some(TextZone::Fixed(Offset::from_hours(1).unwrap())),
+            &plus_ten,
+            Some(rule),
+        )
+        .unwrap();
+        assert_eq!(zone_less.timestamp, utc("2026-04-04T16:30:00Z"));
+        assert_eq!(text.timestamp, utc("2026-04-05T01:30:00Z"));
+        for stamp in [zone_less, text] {
+            assert_eq!(stamp.resolution, Resolution::Unique);
+        }
+    }
+}
+
+/// The chrono dialect keeps refusing a time the clock showed twice or skipped.
+#[cfg(feature = "time-tz")]
+#[test]
+fn the_chrono_dialect_still_refuses_a_gap_and_a_fold() {
+    let format = TimeFormat::strptime(StrptimeDialect::Chrono, "%Y-%m-%d %H:%M:%S").unwrap();
+    let sydney = sydney_defaults();
+    for input in ["2026-04-05 02:30:00", "2026-10-04 02:30:00"] {
+        assert!(
+            parse(&format, input.as_bytes(), &sydney).is_err(),
+            "{input}"
+        );
+    }
+    let got = parse(&format, b"2026-07-15 02:30:00", &sydney).unwrap();
+    assert_eq!(
+        (got.effective.seconds(), got.from, got.resolution),
+        (36_000, ZoneFrom::Reader, Resolution::Unique)
+    );
+}
+
+/// A timestamp with no year takes it from `now` in the zone that places it, which the text can
+/// name: at 18:00 UTC on 31 December it is already 2027 at +11:00 and still 2026 at -05:00.
+#[test]
+fn a_year_comes_from_now_in_the_zone_the_text_names() {
+    let now = utc("2026-12-31T18:00:00Z");
+    let this_year = TimeDefaults {
+        now: Some(now),
+        year_rule: YearRule::ThisYear,
+        ..TimeDefaults::default()
+    };
+    let nearest = TimeDefaults {
+        now: Some(now),
+        ..TimeDefaults::default()
+    };
+    #[allow(clippy::type_complexity, reason = "one row a reader")]
+    let rows: Vec<(TimeFormat, &str, &TimeDefaults, &str)> = vec![
+        (
+            strptime_jiff("%b %d %H:%M:%S %z"),
+            "Jan 01 00:30:00 +1100",
+            &this_year,
+            "2026-12-31T13:30:00Z",
+        ),
+        (
+            strptime_jiff("%b %d %H:%M:%S %z"),
+            "Dec 31 23:00:00 -0500",
+            &this_year,
+            "2027-01-01T04:00:00Z",
+        ),
+        (
+            strptime_jiff("%b %d %H:%M:%S %z"),
+            "Jan 01 00:30:00 +1100",
+            &nearest,
+            "2026-12-31T13:30:00Z",
+        ),
+        (
+            java("MMM dd HH:mm:ss XX"),
+            "Jan 01 00:30:00 +1100",
+            &this_year,
+            "2026-12-31T13:30:00Z",
+        ),
+        (
+            java("MMM dd HH:mm:ss XX"),
+            "Dec 31 23:00:00 -0500",
+            &this_year,
+            "2027-01-01T04:00:00Z",
+        ),
+        (
+            java("HH:mm XX"),
+            "00:30 +1100",
+            &this_year,
+            "2026-12-31T13:30:00Z",
+        ),
+        // No zone in the text: the defaults' zone, as before.
+        (
+            strptime_jiff("%b %d %H:%M:%S"),
+            "Jan 01 00:30:00",
+            &this_year,
+            "2026-01-01T00:30:00Z",
+        ),
+        (
+            java("MMM dd HH:mm:ss"),
+            "Jan 01 00:30:00",
+            &this_year,
+            "2026-01-01T00:30:00Z",
+        ),
+    ];
+    for (format, input, defaults, want) in rows {
+        let got = parse_time(&format, input.as_bytes(), defaults)
+            .unwrap_or_else(|e| panic!("{format:?} {input}: {e}"));
+        assert_eq!(got, utc(want), "{format:?} {input}");
+    }
+}
+
+#[cfg(feature = "time-tz")]
+#[test]
+fn a_year_comes_from_now_in_a_named_text_zone() {
+    // 2026-12-31T12:30Z is 2027-01-01T01:30 in Auckland and 2026-12-31T07:30 in New York.
+    let this_year = TimeDefaults {
+        now: Some(utc("2026-12-31T12:30:00Z")),
+        year_rule: YearRule::ThisYear,
+        ..TimeDefaults::default()
+    };
+    let format = java("MMM dd HH:mm:ss VV");
+    for (input, want) in [
+        ("Jan 01 00:30:00 Pacific/Auckland", "2026-12-31T11:30:00Z"),
+        ("Jan 01 00:30:00 America/New_York", "2026-01-01T05:30:00Z"),
+    ] {
+        let got = parse_time(&format, input.as_bytes(), &this_year).unwrap();
+        assert_eq!(got, utc(want), "{input}");
+    }
 }

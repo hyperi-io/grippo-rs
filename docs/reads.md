@@ -6,16 +6,19 @@ A reader that asks one record for many paths builds a `Reads` once and a `Stage`
 use grippo::Value;
 use grippo::record::{Found, Json, Reads, Record};
 
-let mut builder = Reads::builder();
-let host = builder.path(&["host", "name"]);
-let user = builder.path(&["user"]);
-let reads = builder.build(); // shared by every worker
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut builder = Reads::builder();
+    let host = builder.path(&["host", "name"]);
+    let user = builder.path(&["user"]);
+    let reads = builder.build(); // shared by every worker
 
-let json = Json::new(br#"{"host":{"name":"h1"},"user":"bob"}"#);
-let mut frame: [Found<&str>; 2] = [None; 2]; // one per record, on the stack
-let mut stage = reads.stage(json, &mut frame);
-assert_eq!(json.text(stage.at(host)?)?, "h1");
-assert_eq!(stage.scalar(user)?, Some(Value::from("bob")));
+    let json = Json::new(br#"{"host":{"name":"h1"},"user":"bob"}"#);
+    let mut frame: [Found<&str>; 2] = [None; 2]; // one per record, on the stack
+    let mut stage = reads.stage(json, &mut frame);
+    assert_eq!(json.text(stage.at(host)?)?, "h1");
+    assert_eq!(stage.scalar(user)?, Some(Value::from("bob")));
+    Ok(())
+}
 ```
 
 `Stage::at(slot)` finds a path once and keeps it in the frame. A slot past the end of the frame is found each time it is asked for, so the frame's length changes no answer. A slot belongs to the set that made it, and another set's slot is `MissingRoot`.

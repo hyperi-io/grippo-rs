@@ -14,6 +14,11 @@
 //! `%{*k}` and `%{&k}` are a reference pair: the `*` value names a field and
 //! the `&` value fills it. The whole input must be consumed. Append order
 //! (`/n`) is refused when the pattern compiles.
+//!
+//! Trailing `\r` and `\n` bytes are dropped before matching. A pattern with a
+//! `\r` or `\n` that misses is retried on the input as given, so
+//! `%{a}\r\n\r\n%{body}` reads an HTTP request that ends in its blank line.
+//! [`DissectConfig::trim_line_end`] set false matches every input as given.
 
 use std::ops::Range;
 
@@ -33,10 +38,13 @@ use crate::sub::signature::signature::Signature;
 #[non_exhaustive]
 pub struct DissectConfig {
     /// The pattern, such as `%{ts} %{+ts} %{host} %{msg}`. Empty by default,
-    /// which [`Dissect::new`] refuses.
+    /// which [`Dissect::from_config`] refuses.
     pub pattern: String,
     /// Between appended values. Default one space.
     pub append_separator: String,
+    /// Drop trailing `\r` and `\n` before matching. Default true. False
+    /// matches the input as given, so the last key keeps a line end.
+    pub trim_line_end: bool,
 }
 
 impl Default for DissectConfig {
@@ -44,6 +52,7 @@ impl Default for DissectConfig {
         Self {
             pattern: String::new(),
             append_separator: " ".to_owned(),
+            trim_line_end: true,
         }
     }
 }
@@ -100,7 +109,14 @@ pub struct Dissect {
     lead: Vec<u8>,
     keys: Vec<Key>,
     joiner: Vec<u8>,
+    /// Some key is joined.
+    joins: bool,
     signature: Signature,
+    /// [`DissectConfig::trim_line_end`].
+    trim: bool,
+    /// The pattern has a `\r` or `\n`, so a miss on the trimmed input is
+    /// retried on the input as given.
+    line_breaks: bool,
 }
 
 impl Dissect {
@@ -110,7 +126,7 @@ impl Dissect {
     ///
     /// [`DissectError`] for an unclosed key, two keys with no delimiter
     /// between them, an unpaired reference, an ordered append, or no key.
-    pub fn new(config: &DissectConfig) -> Result<Self, DissectError> {
+    pub fn from_config(config: &DissectConfig) -> Result<Self, DissectError> {
         let p = config.pattern.as_bytes();
         let mut lead = Vec::new();
         let mut keys: Vec<Key> = Vec::new();
@@ -148,6 +164,7 @@ impl Dissect {
             key.joined = appended.contains(&key.name);
             key.finder = memmem::Finder::new(&key.then).into_owned();
         }
+        let joins = keys.iter().any(|key| key.joined);
         let mut sig = Signature::builder();
         if !lead.is_empty() {
             sig = sig.anchored([lead.clone()]);
@@ -159,8 +176,106 @@ impl Dissect {
             lead,
             keys,
             joiner: config.append_separator.as_bytes().to_vec(),
+            joins,
             signature,
+            trim: config.trim_line_end,
+            line_breaks: p.iter().any(|&b| b == b'\r' || b == b'\n'),
         })
+    }
+
+    /// Writes each joined name last, in the order its first key sits. Its
+    /// value is that key's, then each later `+` key's, after the joiner.
+    /// A key that isn't a `+` and repeats a name makes a field of its own.
+    fn write_joined<'a>(
+        &self,
+        line: &'a [u8],
+        spans: &[Range<usize>],
+        out: &mut dyn FieldSink<'a>,
+    ) {
+        let joins = |key: &Key| key.joined && key.name.is_some() && key.role == Role::Field;
+        for (i, key) in self.keys.iter().enumerate() {
+            let Some(name) = key.name.as_deref().filter(|_| joins(key)) else {
+                continue;
+            };
+            let named = |other: &Key| joins(other) && other.name.as_deref() == Some(name);
+            let first = !self.keys[..i].iter().any(named);
+            if key.append && !first {
+                continue;
+            }
+            let own = &line[spans[i].clone()];
+            out.field_with(name, Hint::Text, own.len(), &mut |buf| {
+                buf.extend_from_slice(own);
+                if !first {
+                    return;
+                }
+                for (other, span) in self.keys.iter().zip(spans).skip(i + 1) {
+                    if other.append && named(other) {
+                        buf.extend_from_slice(&self.joiner);
+                        buf.extend_from_slice(&line[span.clone()]);
+                    }
+                }
+            });
+        }
+    }
+
+    /// Match `line` whole. A miss writes nothing to `out`.
+    fn read<'a>(&self, line: &'a [u8], out: &mut dyn FieldSink<'a>) -> Parsed {
+        if !line.starts_with(&self.lead) {
+            return Parsed::NoMatch;
+        }
+        let mut pos = self.lead.len();
+        // A pattern of up to 16 keys keeps its spans on the stack.
+        let mut stack: [Range<usize>; 16] = std::array::from_fn(|_| 0..0);
+        let mut heap: Vec<Range<usize>> = Vec::new();
+        let spans: &mut [Range<usize>] = if self.keys.len() <= stack.len() {
+            &mut stack[..self.keys.len()]
+        } else {
+            heap.resize(self.keys.len(), 0..0);
+            &mut heap
+        };
+        for (key, span) in self.keys.iter().zip(spans.iter_mut()) {
+            let end = if key.then.is_empty() {
+                line.len()
+            } else {
+                match key.finder.find(&line[pos..]) {
+                    Some(n) => pos + n,
+                    None => return Parsed::NoMatch,
+                }
+            };
+            *span = pos..end;
+            pos = end + key.then.len();
+            while key.pad && !key.then.is_empty() && line[pos..].starts_with(&key.then) {
+                pos += key.then.len();
+            }
+        }
+        if pos != line.len() {
+            return Parsed::NoMatch;
+        }
+        for (key, span) in self.keys.iter().zip(spans.iter()) {
+            let Some(name) = key.name.as_deref() else {
+                continue;
+            };
+            let value = &line[span.clone()];
+            match key.role {
+                Role::Field => {}
+                Role::RefName => continue,
+                Role::RefValue(at) => {
+                    let named = String::from_utf8_lossy(&line[spans[at].clone()]);
+                    if !named.is_empty() {
+                        let field = crate::sub::core::path::key_part(named);
+                        out.field(&field, FieldValue::borrowed(value, Hint::Text));
+                    }
+                    continue;
+                }
+            }
+            if !key.joined {
+                out.field(name, FieldValue::borrowed(value, Hint::Text));
+            }
+        }
+        if self.joins {
+            self.write_joined(line, spans, out);
+        }
+        Parsed::Done
     }
 }
 
@@ -252,71 +367,15 @@ impl Parser for Dissect {
         input: &'a [u8],
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Parsed, ParseError> {
-        let line = trim_end_by(input, b"\n\r");
-        if !line.starts_with(&self.lead) {
-            return Ok(Parsed::NoMatch);
+        if !self.trim {
+            return Ok(self.read(input, out));
         }
-        let mut pos = self.lead.len();
-        // A pattern of up to 16 keys keeps its spans on the stack.
-        let mut stack: [Range<usize>; 16] = std::array::from_fn(|_| 0..0);
-        let mut heap: Vec<Range<usize>> = Vec::new();
-        let spans: &mut [Range<usize>] = if self.keys.len() <= stack.len() {
-            &mut stack[..self.keys.len()]
-        } else {
-            heap.resize(self.keys.len(), 0..0);
-            &mut heap
-        };
-        for (key, span) in self.keys.iter().zip(spans.iter_mut()) {
-            let end = if key.then.is_empty() {
-                line.len()
-            } else {
-                match key.finder.find(&line[pos..]) {
-                    Some(n) => pos + n,
-                    None => return Ok(Parsed::NoMatch),
-                }
-            };
-            *span = pos..end;
-            pos = end + key.then.len();
-            while key.pad && !key.then.is_empty() && line[pos..].starts_with(&key.then) {
-                pos += key.then.len();
-            }
+        let trimmed = trim_end_by(input, b"\n\r");
+        let parsed = self.read(trimmed, out);
+        if parsed == Parsed::NoMatch && self.line_breaks && trimmed.len() < input.len() {
+            return Ok(self.read(input, out));
         }
-        if pos != line.len() {
-            return Ok(Parsed::NoMatch);
-        }
-        let mut written: Vec<(&str, Vec<u8>)> = Vec::new();
-        for (key, span) in self.keys.iter().zip(spans.iter()) {
-            let Some(name) = key.name.as_deref() else {
-                continue;
-            };
-            let value = &line[span.clone()];
-            match key.role {
-                Role::Field => {}
-                Role::RefName => continue,
-                Role::RefValue(at) => {
-                    let named = String::from_utf8_lossy(&line[spans[at].clone()]);
-                    if !named.is_empty() {
-                        let field = crate::sub::core::path::key_part(named);
-                        out.field(&field, FieldValue::borrowed(value, Hint::Text));
-                    }
-                    continue;
-                }
-            }
-            if key.append
-                && let Some((_, joined)) = written.iter_mut().find(|(n, _)| *n == name)
-            {
-                joined.extend_from_slice(&self.joiner);
-                joined.extend_from_slice(value);
-            } else if key.joined {
-                written.push((name, value.to_vec()));
-            } else {
-                out.field(name, FieldValue::borrowed(value, Hint::Text));
-            }
-        }
-        for (name, joined) in written {
-            out.field(name, FieldValue::owned(joined, Hint::Text));
-        }
-        Ok(Parsed::Done)
+        Ok(parsed)
     }
 }
 
@@ -326,9 +385,14 @@ mod tests {
     use crate::sub::parser::parse::Fields;
 
     fn dissect(pattern: &str) -> Dissect {
-        Dissect::new(&DissectConfig {
+        dissect_trimmed(pattern, true)
+    }
+
+    fn dissect_trimmed(pattern: &str, trim_line_end: bool) -> Dissect {
+        Dissect::from_config(&DissectConfig {
             pattern: pattern.to_owned(),
-            append_separator: " ".to_owned(),
+            trim_line_end,
+            ..DissectConfig::default()
         })
         .unwrap()
     }
@@ -412,6 +476,106 @@ mod tests {
         }
     }
 
+    /// An f5 ASM `request` header block from the logtriage corpus, its
+    /// escaped `\r\n`s turned into bytes, keeps its blank line.
+    #[test]
+    fn a_line_end_is_dropped_unless_the_pattern_needs_it() {
+        // Trim the line end, pattern, line, the fields or `None` for no match.
+        type Row<'a> = (bool, &'a str, &'a str, Option<&'a [(&'a str, &'a str)]>);
+        let log = include_str!(
+            "../../../../../../tests/corpus/logtriage/samples/f5-asm/benign/f5_asm_normal.log"
+        );
+        let (_, tail) = log.split_once(r#"request=""#).unwrap();
+        let (request, _) = tail.split_once('"').unwrap();
+        let request = request.replace(r"\r\n", "\r\n");
+        let header = "%{method} %{path} HTTP/%{version}\r\nHost: %{host}\r\nUser-Agent: %{agent}\r\nAccept: %{accept}\r\n\r\n";
+        let rows: &[Row<'_>] = &[
+            (
+                true,
+                header,
+                &request,
+                Some(&[
+                    ("method", "GET"),
+                    ("path", "/api/v1/products"),
+                    ("version", "1.1"),
+                    ("host", "api.example.com"),
+                    (
+                        "agent",
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                    ),
+                    ("accept", "*/*"),
+                ]),
+            ),
+            (true, header, request.trim_end(), None),
+            (
+                true,
+                "%{start}\r\n\r\n%{body}",
+                "GET / HTTP/1.1\r\n\r\n",
+                Some(&[("start", "GET / HTTP/1.1"), ("body", "")]),
+            ),
+            (
+                true,
+                "%{a}\n%{b}",
+                "x\ny\r",
+                Some(&[("a", "x"), ("b", "y")]),
+            ),
+            (true, "a\nb %{x}", "a\nb val\n", Some(&[("x", "val")])),
+            (
+                true,
+                "%{a} %{b}",
+                "x y\r\n",
+                Some(&[("a", "x"), ("b", "y")]),
+            ),
+            (true, "%{a} %{b}", "x y\r", Some(&[("a", "x"), ("b", "y")])),
+            (
+                true,
+                "%{a} %{b}\n",
+                "x y\n",
+                Some(&[("a", "x"), ("b", "y")]),
+            ),
+            (
+                true,
+                "%{a} %{b}\n",
+                "x y\r\n",
+                Some(&[("a", "x"), ("b", "y\r")]),
+            ),
+            (true, "%{a} %{b}\n", "x y", None),
+            (
+                false,
+                "%{a} %{b}",
+                "1 2\r\n",
+                Some(&[("a", "1"), ("b", "2\r\n")]),
+            ),
+            (false, "a\nb %{x}", "a\nb val\n", Some(&[("x", "val\n")])),
+            (
+                false,
+                "%{a} %{b}\n",
+                "x y\r\n",
+                Some(&[("a", "x"), ("b", "y\r")]),
+            ),
+            (false, "%{a} %{b}\n", "x y", None),
+            (
+                false,
+                "%{start}\r\n\r\n%{body}",
+                "GET / HTTP/1.1\r\n\r\n",
+                Some(&[("start", "GET / HTTP/1.1"), ("body", "")]),
+            ),
+        ];
+        for &(trim, pattern, line, want) in rows {
+            let (p, f) = run(&dissect_trimmed(pattern, trim), line);
+            let Some(want) = want else {
+                assert_eq!(p, Parsed::NoMatch, "{pattern:?} on {line:?}");
+                continue;
+            };
+            assert_eq!(p, Parsed::Done, "{pattern:?} on {line:?}");
+            let want: Vec<(String, String)> = want
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            assert_eq!(f, want, "{pattern:?} on {line:?}");
+        }
+    }
+
     #[test]
     fn a_lead_literal_anchors_and_the_input_must_be_consumed() {
         let d = dissect("[%{level}] %{msg}");
@@ -427,9 +591,9 @@ mod tests {
     #[test]
     fn bad_patterns_are_refused() {
         let new = |p: &str| {
-            Dissect::new(&DissectConfig {
+            Dissect::from_config(&DissectConfig {
                 pattern: p.to_owned(),
-                append_separator: " ".to_owned(),
+                ..DissectConfig::default()
             })
         };
         assert!(matches!(new("%{a"), Err(DissectError::Unclosed(_))));
@@ -494,5 +658,11 @@ mod tests {
         let names: Vec<&str> = f.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["a", "b", "t"]);
         assert_eq!(f[2].1, "x y");
+
+        // A repeat of the name with no `+` is a field of its own.
+        let d = dissect("%{t} %{+t} %{t}");
+        let (_, f) = run(&d, "x y z");
+        let rows: Vec<(&str, &str)> = f.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
+        assert_eq!(rows, [("t", "x y"), ("t", "z")]);
     }
 }

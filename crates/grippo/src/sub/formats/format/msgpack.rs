@@ -23,8 +23,9 @@ use std::borrow::Cow;
 use rmpv::decode::{Error, read_value_ref_with_max_depth};
 use rmpv::{Integer, ValueRef};
 
-use super::tree::{MAX_DEPTH, Tree};
+use super::tree::{MAX_DEPTH, Tree, each_scalar};
 use crate::sub::core::number::Number;
+use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser};
 use crate::sub::signature::signature::Signature;
@@ -55,11 +56,14 @@ impl Msgpack {
 }
 
 /// A float as a number, or an infinity or NaN as text.
-fn float(tree: &mut Tree<'_, '_>, f: f64) -> Result<(), ParseError> {
+fn float(tree: &mut Tree<'_, '_>, name: Option<&str>, f: f64) -> Result<(), ParseError> {
     if f.is_finite() {
-        tree.number(Number::Float(f))
+        tree.number(name, Number::Float(f))
     } else {
-        tree.scalar(FieldValue::owned(f.to_string().into_bytes(), Hint::Text))
+        tree.scalar(
+            name,
+            FieldValue::owned(f.to_string().into_bytes(), Hint::Text),
+        )
     }
 }
 
@@ -97,40 +101,48 @@ fn key<'a>(k: &ValueRef<'a>) -> Result<Cow<'a, str>, ParseError> {
     Ok(Cow::Owned(text))
 }
 
-fn walk<'a>(tree: &mut Tree<'_, 'a>, value: ValueRef<'a>) -> Result<(), ParseError> {
+fn walk<'a>(
+    tree: &mut Tree<'_, 'a>,
+    name: Option<&str>,
+    value: ValueRef<'a>,
+) -> Result<(), ParseError> {
     match value {
-        ValueRef::Nil => tree.skip(),
+        ValueRef::Nil => tree.null(name),
         ValueRef::Boolean(b) => {
             let text: &'static [u8] = if b { b"true" } else { b"false" };
-            tree.scalar(FieldValue::borrowed(text, Hint::Bool))?;
+            tree.scalar(name, FieldValue::borrowed(text, Hint::Bool))?;
         }
-        ValueRef::Integer(n) => tree.number(integer(n))?,
-        ValueRef::F32(f) => float(tree, f64::from(f))?,
-        ValueRef::F64(f) => float(tree, f)?,
+        ValueRef::Integer(n) => tree.number(name, integer(n))?,
+        ValueRef::F32(f) => float(tree, name, f64::from(f))?,
+        ValueRef::F64(f) => float(tree, name, f)?,
         ValueRef::String(s) => {
             let value = s.into_str().map_or_else(
                 || FieldValue::owned(s.into_bytes(), Hint::Text),
                 |text| FieldValue::borrowed(text.as_bytes(), Hint::Text),
             );
-            tree.scalar(value)?;
+            tree.scalar(name, value)?;
         }
         ValueRef::Binary(b) | ValueRef::Ext(_, b) => {
-            tree.scalar(FieldValue::borrowed(b, Hint::Text))?;
+            tree.scalar(name, FieldValue::borrowed(b, Hint::Text))?;
         }
         ValueRef::Array(items) => {
-            tree.open_list()?;
-            for item in items {
-                walk(tree, item)?;
-            }
-            tree.close()?;
+            let each = each_scalar(&items, |item| {
+                !matches!(item, ValueRef::Nil | ValueRef::Array(_) | ValueRef::Map(_))
+            });
+            tree.list(name, each, |tree| {
+                items
+                    .into_iter()
+                    .try_for_each(|item| walk(tree, name, item))
+            })?;
         }
+        ValueRef::Map(entries) if entries.is_empty() => tree.empty_map(name)?,
         ValueRef::Map(entries) => {
-            tree.open_map()?;
-            for (k, v) in entries {
-                tree.key(key(&k)?);
-                walk(tree, v)?;
-            }
-            tree.close()?;
+            tree.map(name, |tree| {
+                entries.into_iter().try_for_each(|(k, v)| {
+                    let key = key_part(key(&k)?);
+                    walk(tree, Some(&key), v)
+                })
+            })?;
         }
     }
     Ok(())
@@ -163,7 +175,10 @@ impl Parser for Msgpack {
             return Ok(Parsed::NoMatch);
         }
         let mut rest = input;
-        let value = read_value_ref_with_max_depth(&mut rest, MAX_DEPTH).map_err(|e| match e {
+        // rmpv spends two of its depth on a container and three on a string
+        // leaf, so `Tree` holds the 64.
+        let rmpv_depth = 2 * MAX_DEPTH + 3;
+        let value = read_value_ref_with_max_depth(&mut rest, rmpv_depth).map_err(|e| match e {
             Error::DepthLimitExceeded => ParseError::Limit {
                 what: "`MessagePack` nested deeper than 64 levels",
             },
@@ -179,7 +194,7 @@ impl Parser for Msgpack {
             });
         }
         let mut tree = Tree::new(out, input.len());
-        let walked = walk(&mut tree, value);
+        let walked = walk(&mut tree, None, value);
         tree.finish(walked)?;
         Ok(Parsed::Done)
     }
@@ -282,7 +297,24 @@ mod tests {
         let mut trailing = encode(&map(vec![("a", 1.into())]));
         trailing.push(0xc0);
         let deep = (0..70).fold(Value::from(1), |v, _| map(vec![("a", v)]));
+        // 64 containers, the root counted, with a string at the bottom.
+        let maps = |n| (0..n).fold(Value::from("x"), |v, _| map(vec![("a", v)]));
+        let lists = |n| {
+            map(vec![(
+                "a",
+                (1..n).fold(Value::from("x"), |v, _| Value::Array(vec![v])),
+            )])
+        };
+        let deepest = vec!["a"; 64].join(".");
+        let nested_lists = format!("{}\"x\"{}", "[".repeat(63), "]".repeat(63));
         let cases: Vec<(Vec<u8>, Want<'_>)> = vec![
+            (encode(&maps(64)), Ok(vec![(deepest.as_str(), b"x", Text)])),
+            (encode(&maps(65)), Err("limit")),
+            (
+                encode(&lists(64)),
+                Ok(vec![("a", nested_lists.as_bytes(), Json)]),
+            ),
+            (encode(&lists(65)), Err("limit")),
             (
                 encode(&nested),
                 Ok(vec![

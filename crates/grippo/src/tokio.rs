@@ -33,6 +33,8 @@
 //! # }
 //! ```
 
+#![forbid(unsafe_code)]
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -48,8 +50,8 @@ pub enum Work {
     Xml,
     /// A JSON record parsed or read by path.
     Json,
-    /// A compressed or encoded input decoded, sized by its input bytes at 10
-    /// times compression.
+    /// A compressed or encoded input decoded, sized by its expected output
+    /// over 10: its input bytes at 10 times compression.
     Decode,
 }
 
@@ -140,7 +142,7 @@ pub fn sized<T>(kind: Work, bytes: usize, work: impl FnOnce() -> T) -> T {
 }
 
 /// Build an engine on tokio's blocking pool and wait for it, such as
-/// `build(Scrubber::gitleaks).await`, about 130 ms.
+/// `build(Scrubber::bundled).await`, about 130 ms.
 ///
 /// Dropping the future before the pool starts `make` skips it. Once started,
 /// `make` runs to the end and its result is dropped, so bound how many builds

@@ -15,22 +15,24 @@
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
+use std::num::NonZeroU32;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use regex_automata::util::pool::{Pool, PoolGuard};
 use thiserror::Error;
 
-use super::capture::{Budget, Capture, Captured, Glob, Promote, Want};
+use super::capture::{Budget, Capture, Captured, Glob, GotPool, Promote, Want};
 use super::chain::ChainError;
 use super::config::{FallbackConfig, FormatChoice, HopConfig, ParseConfig, Settings};
 use super::trace::{Trace, TraceEvent, TraceFailure, TraceInput, TraceStep};
 use crate::sub::core::path::canonical;
 use crate::sub::framing::frame::{Frame, FrameError, FrameState, FramingConfigError, FramingPlan};
+use crate::sub::kernel::kernel::pool::{Guard, Pool};
 use crate::sub::parser::parse::{
     Counter, FieldSink, ParseError, Parsed, Parser, ParserCounts, Resolve, ResolveError, SinkMark,
-    counter, valid_parser_name,
+    counter, detects, valid_parser_name,
 };
 use crate::sub::signature::signature::{SignatureError, SignatureScratch, SignatureSet};
 
@@ -62,7 +64,8 @@ pub enum PlanError {
         /// The settings key.
         key: String,
     },
-    /// A name in `candidates` whose parser `auto` can't detect.
+    /// A name in `candidates` whose parser `auto` can't detect, or settings
+    /// that build a candidate `auto` detects into one it can't.
     #[error("candidate {name:?} can't be detected: it has no signature to scan for")]
     Undetectable {
         /// The name.
@@ -86,7 +89,8 @@ pub enum PlanError {
         /// The config key.
         key: &'static str,
     },
-    /// `max_depth` over what a plan allocates a counter for.
+    /// `max_depth` over what a plan allocates a counter for, or
+    /// `max_invocations` over the most a record is allowed.
     #[error("{key} is over {max}")]
     OverLimit {
         /// The config key.
@@ -185,17 +189,83 @@ impl ParseStatus {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct ParseOutcome {
-    /// How it ended.
-    pub status: ParseStatus,
-    /// Parsers that took an input and kept their fields. 0 after a reject.
-    pub layers: usize,
-    /// The input left unparsed where the status was set, when it is a range
-    /// of the record.
-    pub rest: Option<Range<usize>>,
+    status: ParseStatus,
+    layers: usize,
+    rest: Option<Range<usize>>,
+    error: Option<ParseError>,
+    /// The parser that took the record's first hop, its index in the plan's
+    /// names plus one, kept small because every record returns this.
+    first: Option<NonZeroU32>,
+    /// The plan that parsed the record, so [`ParseOutcome::instance`] reads
+    /// `first` only against it.
+    plan: u32,
+    /// That parser's stock name.
+    family: Option<&'static &'static str>,
+}
+
+impl ParseOutcome {
+    /// How the record's parse ended.
+    #[must_use]
+    #[inline]
+    pub const fn status(&self) -> ParseStatus {
+        self.status
+    }
+
     /// The parser error behind the status, when there was one. Errors from
     /// a choice a later one made good, or on a value nothing had to parse,
     /// are in the [`Trace`] alone.
-    pub error: Option<ParseError>,
+    #[must_use]
+    #[inline]
+    pub const fn error(&self) -> Option<&ParseError> {
+        self.error.as_ref()
+    }
+
+    /// Parsers that took an input and kept their fields. 0 after a reject.
+    #[must_use]
+    #[inline]
+    pub const fn layers(&self) -> usize {
+        self.layers
+    }
+
+    /// The input left unparsed where the status was set, when it is a range
+    /// of the record.
+    #[must_use]
+    #[inline]
+    pub fn rest(&self) -> Option<Range<usize>> {
+        self.rest.clone()
+    }
+
+    /// Whether no parser took the record and `fallback: raw` left it as written.
+    #[must_use]
+    pub fn missed(&self) -> bool {
+        self.status == ParseStatus::Fallback && self.layers == 0
+    }
+
+    /// The format of the parser that took the record's first hop, by its
+    /// stock name: `cef` for a CEF parser however it was configured. `None`
+    /// when none did. A process that registers more than 64 distinct formats
+    /// gets `other` for each past the 64th.
+    #[must_use]
+    pub const fn format(&self) -> Option<&'static str> {
+        match self.family {
+            Some(family) => Some(*family),
+            None => None,
+        }
+    }
+
+    /// The name that parser was configured under in `plan`: `arcsight` for a
+    /// CEF parser configured under that name, else the same as
+    /// [`Self::format`].
+    ///
+    /// `None` when `plan` isn't the plan that parsed the record, since the
+    /// outcome holds an index into that plan's parsers alone.
+    #[must_use]
+    pub fn instance<'p>(&self, plan: &'p ParsePlan) -> Option<&'p str> {
+        if plan.id != self.plan {
+            return None;
+        }
+        plan.names.get(slot(self.first?)).map(String::as_str)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -230,9 +300,6 @@ struct Hop {
     /// Added by the plan for the body the last parser hands on, not written
     /// in the chain: a miss leaves the body alone.
     implicit: bool,
-    /// An implicit hop after `auto`, which reads one level: it detects only
-    /// the body that hop's fallback hands on.
-    after_auto: bool,
 }
 
 /// Parsers chosen by signature: set index `i` is parser `ids[i]`.
@@ -361,8 +428,8 @@ pub struct ScanScratch {
         Reverse<u8>,
         usize,
     )>,
-    /// The last `auto` hop missed and its fallback took the input.
-    fell_back: bool,
+    /// Buffers for the values a hop keeps for the next.
+    got: GotPool,
 }
 
 /// The most entries a scan buffer that grows with the input keeps when it goes
@@ -376,7 +443,7 @@ impl ScanScratch {
             scratch: SignatureScratch::default(),
             body: SignatureScratch::default(),
             ranked: Vec::new(),
-            fell_back: false,
+            got: GotPool::default(),
         }
     }
 
@@ -397,7 +464,7 @@ impl ScanScratch {
 
 /// A scan scratch on loan from the plan's pool. It is trimmed as it goes back,
 /// when the parse unwinds as well.
-struct Borrowed<'p>(PoolGuard<'p, ScanScratch, fn() -> ScanScratch>);
+struct Borrowed<'p>(Guard<'p, ScanScratch>);
 
 impl std::ops::Deref for Borrowed<'_> {
     type Target = ScanScratch;
@@ -419,11 +486,56 @@ impl Drop for Borrowed<'_> {
     }
 }
 
+/// The distinct formats [`family`] holds for the life of the process.
+const MAX_FAMILIES: usize = 64;
+
+/// The format part of a parser name, held for the life of the process, for
+/// the first [`MAX_FAMILIES`] distinct formats. Every later one is `other`, so
+/// a format name that comes from data can't grow the held set without bound.
+fn family(name: &str) -> &'static &'static str {
+    static HELD: Mutex<Vec<&'static &'static str>> = Mutex::new(Vec::new());
+    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    hold_family(&mut held, MAX_FAMILIES, name)
+}
+
+/// `name`'s format from `held`, added while `held` has fewer than `max`.
+pub(super) fn hold_family(
+    held: &mut Vec<&'static &'static str>,
+    max: usize,
+    name: &str,
+) -> &'static &'static str {
+    static OTHER: &str = OTHER_PLANS;
+    let format = name.split_once(':').map_or(name, |(format, _)| format);
+    if let Some(&known) = held.iter().find(|&&known| *known == format) {
+        return known;
+    }
+    if held.len() >= max {
+        return &OTHER;
+    }
+    let text: &'static str = Box::leak(format.into());
+    let known: &'static &'static str = Box::leak(Box::new(text));
+    held.push(known);
+    known
+}
+
+/// The next [`ParsePlan::id`]: one a compile, for the life of the process.
+static NEXT_PLAN: AtomicU32 = AtomicU32::new(0);
+
+/// A plan index from its `ParseOutcome::first` form.
+fn slot(first: NonZeroU32) -> usize {
+    usize::try_from(first.get() - 1).unwrap_or(usize::MAX)
+}
+
 /// A source's parse config, compiled.
 pub struct ParsePlan {
+    /// Which compile made this plan, so a [`ParseOutcome`] can tell its plan.
+    id: u32,
     parsers: Vec<Arc<dyn Parser>>,
     /// Per parser, the name the config gave it, such as `kv:fw`.
     names: Vec<String>,
+    /// Per parser, its format: `kv` for `kv:fw`, `cef` for a CEF parser
+    /// configured as `arcsight`.
+    families: Vec<&'static &'static str>,
     /// Per parser, whether its signature rejects a span more cheaply than
     /// the parser does.
     gated: Vec<bool>,
@@ -439,7 +551,7 @@ pub struct ParsePlan {
     max_invocations: usize,
     framing: FramingPlan,
     /// The scan buffers [`ParsePlan::parse`] borrows, one a thread that runs it.
-    pool: Pool<ScanScratch, fn() -> ScanScratch>,
+    pool: Pool<ScanScratch>,
 }
 
 impl std::fmt::Debug for ParsePlan {
@@ -472,6 +584,10 @@ impl<'r> Builder<'r> {
             .filter(named)
             .find(|&id| self.built_with[id].is_some())
             .or_else(|| ids.clone().find(named))
+    }
+
+    fn hands_on(&self, id: usize) -> bool {
+        self.parsers[id].hands_on_body()
     }
 
     fn push(
@@ -537,11 +653,16 @@ impl<'r> Builder<'r> {
         let mut ids = Vec::new();
         if let Some(list) = list {
             for name in list {
-                let id = self.configured(name)?;
-                if !detects(self.parsers[id].as_ref()) {
+                let first = self.configured(name)?;
+                let found = if detects(self.parsers[first].as_ref()) {
+                    Some(first)
+                } else {
+                    self.detectable_variant(name)
+                };
+                let Some(id) = found else {
                     return Err(PlanError::Undetectable { name: name.clone() });
-                }
-                if !ids.contains(&id) {
+                };
+                if !self.listed(&ids, id) {
                     ids.push(id);
                 }
             }
@@ -552,14 +673,14 @@ impl<'r> Builder<'r> {
         let settings: &'r Settings = self.plan_settings;
         for name in settings.keys() {
             let id = self.configured(name)?;
-            if detects(self.parsers[id].as_ref()) && !ids.contains(&id) {
+            if detects(self.parsers[id].as_ref()) && !self.listed(&ids, id) {
                 ids.push(id);
             }
         }
         // A hop that only names a stock parser leaves the registry's order.
         for id in 0..self.parsers.len() {
             let configured = self.built_with[id].is_some();
-            if configured && detects(self.parsers[id].as_ref()) && !ids.contains(&id) {
+            if configured && detects(self.parsers[id].as_ref()) && !self.listed(&ids, id) {
                 ids.push(id);
             }
         }
@@ -573,17 +694,39 @@ impl<'r> Builder<'r> {
                 .filter(|&id| self.built_with[id].is_some())
                 .or_else(|| (0..self.parsers.len()).find(|&id| Arc::ptr_eq(&self.parsers[id], &p)));
             let id = if let Some(id) = kept {
+                if detects(p.as_ref())
+                    && !detects(self.parsers[id].as_ref())
+                    && self.detectable_variant(&name).is_none()
+                {
+                    return Err(PlanError::Undetectable { name });
+                }
                 id
             } else if detects(p.as_ref()) {
                 self.push(&name, p, None)
             } else {
                 continue;
             };
-            if detects(self.parsers[id].as_ref()) && !ids.contains(&id) {
+            if detects(self.parsers[id].as_ref()) && !self.listed(&ids, id) {
                 ids.push(id);
             }
         }
         Ok(ids)
+    }
+
+    /// Whether `ids` holds `id`, or the same parser object under another name.
+    fn listed(&self, ids: &[usize], id: usize) -> bool {
+        ids.iter()
+            .any(|&j| j == id || Arc::ptr_eq(&self.parsers[j], &self.parsers[id]))
+    }
+
+    /// The first parser configured as `name`, under the plan's settings or
+    /// any hop's, that `auto` detects.
+    fn detectable_variant(&self, name: &str) -> Option<usize> {
+        (0..self.parsers.len()).find(|&id| {
+            self.names[id] == name
+                && self.built_with[id].is_some()
+                && detects(self.parsers[id].as_ref())
+        })
     }
 
     /// The parser named `name` with the plan's settings for it, or the one a
@@ -664,20 +807,17 @@ impl<'r> Builder<'r> {
             prefix: hop.prefix.clone(),
             fallback,
             implicit: false,
-            after_auto: false,
         })
     }
-}
-
-/// Whether `auto` can pick `parser`: it says it's detectable, and its
-/// signature has a literal to scan for.
-fn detects(parser: &dyn Parser) -> bool {
-    parser.detectable() && !parser.signature().is_literal_free()
 }
 
 /// The most `max_depth` a plan takes: a counter is made for each level of
 /// each parser.
 const MAX_DEPTH: usize = 64;
+
+/// The most `max_invocations` a plan takes: 256 times the default, so a
+/// config can't turn the call bound off.
+const MAX_INVOCATIONS: usize = 65_536;
 
 /// The parsers a hop may run: the ones it names or detects, and its fallback.
 fn runs(hop: &Hop, detected: &[usize]) -> Vec<usize> {
@@ -820,14 +960,16 @@ struct Run<'r> {
     budget: &'r Budget,
     /// Whether a promote is already copying what the hop below writes.
     promoting: bool,
-    /// The record's address range, to turn a slice of it into offsets.
-    record: Range<usize>,
+    /// The record, to turn a slice of it into offsets.
+    record: &'r [u8],
     /// The sink's position when the record started.
     mark: SinkMark,
     /// Parser calls left.
     calls: usize,
     status: ParseStatus,
     layers: usize,
+    /// The parser that took the first hop, as `ParseOutcome::first` holds it.
+    first: Option<NonZeroU32>,
     rest: Option<Range<usize>>,
     error: Option<ParseError>,
     /// Set by a reject or a spent bound: nothing more is scheduled.
@@ -844,10 +986,7 @@ struct Run<'r> {
 impl Run<'_> {
     /// `input`'s range in the record, when it is a slice of it.
     fn span(&self, input: &[u8]) -> Option<Range<usize>> {
-        let start = input.as_ptr().addr();
-        let end = start + input.len();
-        (self.record.start <= start && end <= self.record.end)
-            .then(|| start - self.record.start..end - self.record.start)
+        self.record.subslice_range(input).map(Range::from)
     }
 
     /// Take `status` if it outranks the record's, with the failure behind it.
@@ -958,10 +1097,16 @@ impl ParsePlan {
                 max: MAX_DEPTH,
             });
         }
+        if config.max_invocations > MAX_INVOCATIONS {
+            return Err(PlanError::OverLimit {
+                key: "max_invocations",
+                max: MAX_INVOCATIONS,
+            });
+        }
         let framing = FramingPlan::new(config.framing.clone())?
             .with_max_records(config.framing_max_records)
             .with_max_groups(config.framing_max_groups);
-        let written = &config.chain.0;
+        let written: &[HopConfig] = &config.chain;
         if written.is_empty() {
             return Err(PlanError::EmptyChain);
         }
@@ -986,42 +1131,37 @@ impl ParsePlan {
             }
             hops.push(b.hop(at, hop, &config.fallback)?);
         }
-        // The body a named last parser or its fallback hands on is detected,
-        // unless the chain has no room for another level. `auto` reads one
-        // level, so only its fallback's body is.
-        let hands_on = |id: usize| b.parsers[id].hands_on_body();
-        let body_after = config.detect_bodies
-            && hops.len() < config.max_depth
-            && hops.last().is_some_and(|h| {
-                let fallback = matches!(h.fallback, Fallback::Parser(id) if hands_on(id));
-                match &h.choice {
-                    Choice::Named(ids) => fallback || ids.iter().any(|&id| hands_on(id)),
-                    Choice::Auto => fallback,
-                    Choice::AutoStar => false,
-                }
-            });
-        let auto = body_after
-            || hops
-                .iter()
-                .any(|h| matches!(h.choice, Choice::Auto | Choice::AutoStar));
-        let detect_ids = if auto {
+        // The body the last parser or its fallback hands on is detected, one
+        // level, unless the chain has no room for another. After `auto` any
+        // candidate may be the parser that took the record.
+        let room = config.detect_bodies && hops.len() < config.max_depth;
+        let named_body = hops.last().is_some_and(|h| {
+            let fallback = matches!(h.fallback, Fallback::Parser(id) if b.hands_on(id));
+            match &h.choice {
+                Choice::Named(ids) => fallback || ids.iter().any(|&id| b.hands_on(id)),
+                Choice::Auto => fallback,
+                Choice::AutoStar => false,
+            }
+        });
+        let auto = hops
+            .iter()
+            .any(|h| matches!(h.choice, Choice::Auto | Choice::AutoStar));
+        let detect_ids = if auto || (room && named_body) {
             b.candidates(config.candidates.as_deref())?
         } else if config.candidates.is_some() {
             return Err(PlanError::StrayCandidates);
         } else {
             Vec::new()
         };
-        if body_after {
-            let after_auto = hops
-                .last()
-                .is_some_and(|h| matches!(h.choice, Choice::Auto));
+        let auto_body = matches!(hops.last().map(|h| &h.choice), Some(Choice::Auto))
+            && detect_ids.iter().any(|&id| b.hands_on(id));
+        if room && (named_body || auto_body) {
             hops.push(Hop {
                 selector: Selector::Body,
                 choice: Choice::Auto,
                 prefix: None,
                 fallback: Fallback::Raw,
                 implicit: true,
-                after_auto,
             });
         }
         if let Some(key) = config
@@ -1050,9 +1190,12 @@ impl ParsePlan {
             config.max_depth,
         );
         let gated = parsers.iter().map(|p| gate_pays(p.as_ref())).collect();
+        let families = parsers.iter().map(|p| family(p.name())).collect();
         Ok(Self {
+            id: NEXT_PLAN.fetch_add(1, Ordering::Relaxed),
             parsers,
             names,
+            families,
             gated,
             dotted,
             hops,
@@ -1065,7 +1208,7 @@ impl ParsePlan {
             max_depth: config.max_depth,
             max_invocations: config.max_invocations,
             framing,
-            pool: Pool::new(ScanScratch::empty),
+            pool: Pool::new(),
         })
     }
 
@@ -1087,7 +1230,7 @@ impl ParsePlan {
             scratch: self.detect.set.scratch(),
             body: self.bodies.set.scratch(),
             ranked: Vec::new(),
-            fell_back: false,
+            got: GotPool::default(),
         }
     }
 
@@ -1211,14 +1354,14 @@ impl ParsePlan {
 
     /// A scan scratch from the pool.
     fn borrow(&self) -> Borrowed<'_> {
-        Borrowed(self.pool.get())
+        Borrowed(self.pool.get(ScanScratch::empty))
     }
 
     /// The entries the pool's scratch on this thread has room for that grow
     /// with the input.
     #[cfg(test)]
     pub(super) fn retained(&self) -> usize {
-        self.pool.get().retained()
+        self.pool.get(ScanScratch::empty).retained()
     }
 
     /// Parse one record into `out`, for a caller with no one place to keep a
@@ -1254,17 +1397,17 @@ impl ParsePlan {
     ) -> ParseOutcome {
         let passes = PASSES_PER_LEVEL.saturating_mul(self.max_depth);
         let budget = Budget::new(input.len().saturating_mul(passes).max(BUDGET_FLOOR));
-        let start = input.as_ptr().addr();
         let mut cx = Run {
             scan,
             trace,
             budget: &budget,
             promoting: false,
-            record: start..start + input.len(),
+            record: input,
             mark: out.mark(),
             calls: self.max_invocations,
             status: ParseStatus::Parsed,
             layers: 0,
+            first: None,
             rest: None,
             error: None,
             stop: false,
@@ -1291,6 +1434,9 @@ impl ParsePlan {
             layers: cx.layers,
             rest: cx.rest,
             error: cx.error,
+            first: cx.first,
+            plan: self.id,
+            family: cx.first.map(|first| self.families[slot(first)]),
         }
     }
 
@@ -1335,7 +1481,6 @@ impl ParsePlan {
         let named = match &hop.choice {
             Choice::Named(ids) => Some(ids),
             Choice::Auto | Choice::AutoStar => {
-                cx.scan.fell_back = false;
                 if !cx.budget.charge(input.len()) {
                     cx.truncate(at, input);
                     return Tried::Stopped;
@@ -1371,7 +1516,10 @@ impl ParsePlan {
                     }
                     return Tried::Won(won);
                 }
-                Attempt::NoMatch => {}
+                // A detected candidate that takes nothing gives its call back, so
+                // a false offer doesn't cost the next candidate its turn. Its
+                // bytes stay charged, which keeps the work proportional to the record.
+                Attempt::NoMatch => cx.calls += usize::from(named.is_none()),
                 Attempt::Error(e) => {
                     first_error.get_or_insert(e);
                 }
@@ -1393,7 +1541,13 @@ impl ParsePlan {
         } = scan;
         let scratch = if body { body_scratch } else { scratch };
         candidates.set.for_each_match(bytes, scratch, |m| {
-            let sig = self.parsers[candidates.ids[m.index]].signature();
+            let parser = &self.parsers[candidates.ids[m.index]];
+            // Rank by the signature the set was built from.
+            let sig = if body {
+                parser.body_signature()
+            } else {
+                parser.signature()
+            };
             ranked.push((Reverse(sig.specificity()), Reverse(sig.priority()), m.index));
         });
         ranked.sort_unstable();
@@ -1448,6 +1602,7 @@ impl ParsePlan {
         let mark = out.mark();
         out.push_prefix(prefix);
         let (budget, traced) = (cx.budget, cx.trace.is_some());
+        let copied = budget.copied();
         // In a batch the parser's own counts are held with the driver's.
         let own = cx
             .counts
@@ -1456,14 +1611,27 @@ impl ParsePlan {
         let (result, got) = match self.want(at.hop) {
             Want::Nothing => (call(parser.as_ref(), input, out, own), Vec::new()),
             want => {
-                let mut capture = Capture::new(&mut *out, want, budget, traced);
+                let got = cx.scan.got.take();
+                let mut capture = Capture::new(&mut *out, want, got, budget, traced);
                 let result = call(parser.as_ref(), input, &mut capture, own);
+                let kept = match &result {
+                    Ok(Parsed::Done | Parsed::Decoded(_)) => true,
+                    Ok(Parsed::Body { span, .. }) => input.get(span.clone()).is_some(),
+                    _ => false,
+                };
+                if !kept {
+                    // A parser that missed, or named a body outside its input,
+                    // keeps nothing, so what it captured is given back.
+                    capture.rollback(mark);
+                }
                 (result, capture.into_values())
             }
         };
         out.pop_prefix();
         if cx.budget.is_spent() {
             out.rollback(mark);
+            budget.refund_copies(copied);
+            cx.scan.got.give(got);
             cx.truncate(at, input);
             return Attempt::Stopped;
         }
@@ -1472,6 +1640,8 @@ impl ParsePlan {
             Ok(Parsed::Body { span, .. }) => {
                 let Some(body) = input.get(span) else {
                     out.rollback(mark);
+                    budget.refund_copies(copied);
+                    cx.scan.got.give(got);
                     let error = ParseError::Malformed {
                         offset: 0,
                         reason: "a parser returned a body outside its input",
@@ -1501,10 +1671,14 @@ impl ParsePlan {
             // NoMatch, and a result the parser crate adds later.
             Ok(_) => {
                 out.rollback(mark);
+                budget.refund_copies(copied);
+                cx.scan.got.give(got);
                 return Attempt::NoMatch;
             }
             Err(error) => {
                 out.rollback(mark);
+                budget.refund_copies(copied);
+                cx.scan.got.give(got);
                 self.count(cx.counts.as_deref_mut(), Count::Error(id));
                 cx.step(
                     at,
@@ -1515,6 +1689,9 @@ impl ParsePlan {
             }
         };
         cx.layers += 1;
+        if at.depth == 1 {
+            cx.first = u32::try_from(id + 1).ok().and_then(NonZeroU32::new);
+        }
         let depth = at.depth;
         self.count(cx.counts.as_deref_mut(), Count::Layer { depth, id });
         let step = cx.step(at, Some(self.names[id].as_str()), win);
@@ -1537,6 +1714,7 @@ impl ParsePlan {
                 out.rollback(cx.mark);
                 cx.raise(ParseStatus::Rejected, rest, error);
                 cx.layers = 0;
+                cx.first = None;
                 cx.stop = true;
                 if let Some(trace) = cx.trace.as_deref_mut() {
                     trace.steps.iter_mut().for_each(|step| step.kept = false);
@@ -1548,7 +1726,6 @@ impl ParsePlan {
                 match self.attempt(id, at, TraceEvent::FallbackParsed, input, out, cx) {
                     Attempt::Won(won) => {
                         cx.raise(ParseStatus::Fallback, None, error);
-                        cx.scan.fell_back = true;
                         Some(won)
                     }
                     Attempt::Stopped => None,
@@ -1568,7 +1745,13 @@ impl ParsePlan {
     }
 
     /// Run what follows hop `at.hop` on what its parser produced.
-    fn below<'i>(&self, at: At<'_>, won: Won<'i>, out: &mut dyn FieldSink<'i>, cx: &mut Run<'_>) {
+    fn below<'i>(
+        &self,
+        at: At<'_>,
+        mut won: Won<'i>,
+        out: &mut dyn FieldSink<'i>,
+        cx: &mut Run<'_>,
+    ) {
         let parent = won.step;
         let depth = at.depth + 1;
         let body = Origin::Body { parent };
@@ -1582,10 +1765,10 @@ impl ParsePlan {
             if at.depth == self.max_depth {
                 self.at_the_limit(down, parent, &won, cx);
             } else {
-                if let Some(body) = won.body {
+                if let Some(body) = won.body.take() {
                     self.body(down, body, out, cx);
                 }
-                for value in won.got {
+                for value in won.got.drain(..) {
                     self.value(down, parent, value, out, cx);
                 }
             }
@@ -1599,16 +1782,20 @@ impl ParsePlan {
             match &next.selector {
                 Selector::Body if next.implicit => {
                     down.need = Need::Optional;
-                    if let Some(body) = won.body.filter(|b| self.bodies.set.could_fire(b.bytes())) {
+                    if let Some(body) = won
+                        .body
+                        .take()
+                        .filter(|b| self.bodies.set.could_fire(b.bytes()))
+                    {
                         self.detect_body(down, body, out, cx);
                     }
                 }
-                Selector::Body => match won.body {
+                Selector::Body => match won.body.take() {
                     Some(body) => self.body(down, body, out, cx),
                     None => self.missing(down, TraceEvent::NoBody, out, cx),
                 },
                 Selector::Field(name) => {
-                    if let Some(value) = won.got.into_iter().next() {
+                    if let Some(value) = won.got.pop() {
                         self.value(down, parent, value, out, cx);
                     } else {
                         down.origin = Origin::Value { parent, name };
@@ -1617,12 +1804,13 @@ impl ParsePlan {
                 }
                 Selector::Each | Selector::Names(_) => {
                     down.need = Need::Optional;
-                    for value in won.got {
+                    for value in won.got.drain(..) {
                         self.value(down, parent, value, out, cx);
                     }
                 }
             }
         }
+        cx.scan.got.give(won.got);
     }
 
     /// Detect a body no hop names, on detection's own calls and bytes, so the
@@ -1636,9 +1824,6 @@ impl ParsePlan {
         out: &mut dyn FieldSink<'i>,
         cx: &mut Run<'_>,
     ) {
-        if self.hops[at.hop].after_auto && !cx.scan.fell_back {
-            return;
-        }
         let (mark, layers) = (out.mark(), cx.layers);
         let steps = cx.trace.as_deref().map_or(0, |t| t.steps.len());
         let outer = std::mem::replace(&mut cx.speculation, Speculation::Running);

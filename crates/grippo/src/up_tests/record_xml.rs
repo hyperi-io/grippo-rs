@@ -111,7 +111,9 @@ mod cel {
         ];
         let xml = Xml::new(EVENT_XML.as_bytes());
         let json = Json::new(EVENT_JSON.as_bytes());
-        let options = Options::default().allow_regex(true).root_presence(true);
+        let options = Options::default()
+            .with_allow_regex(true)
+            .with_root_presence(true);
         for (text, want) in rows {
             let program = Program::compile_with(text, &options).unwrap();
             assert_eq!(program.eval_record(xml), *want, "xml: {text}");
@@ -260,6 +262,65 @@ mod scrub {
             br#"<Event><EventData><Data Name="Password">kept-value</Data></EventData></Event>"#;
         let mut report = s.report();
         assert_eq!(masked(&s, Xml::new(doc), &mut report).len(), 0);
+        // `scrub_xml_with` keys a Windows event's `Data` by its `Name`.
+        let m = "[CREDENTIAL_FIELD_REDACTED]";
+        let mut scratch = s.scratch();
+        for (doc, want) in [
+            (
+                &doc[..],
+                format!(r#"<Event><EventData><Data Name="Password">{m}</Data></EventData></Event>"#),
+            ),
+            (
+                br#"<EventData><Data Name="Password">hunter2xyz</Data><Data Name="LogonType">3</Data></EventData>"#,
+                format!(r#"<EventData><Data Name="Password">{m}</Data><Data Name="LogonType">3</Data></EventData>"#),
+            ),
+            (
+                br#"<Data Name="Password">hunter2xyz</Data>"#,
+                format!(r#"<Data Name="Password">{m}</Data>"#),
+            ),
+        ] {
+            let out = s.scrub_xml_with(doc, &mut scratch, &mut report);
+            assert_eq!(out.as_deref(), Some(want.as_bytes()), "{want}");
+        }
+    }
+
+    /// Under a scope, a keyed element is read by its keyed name: its text is
+    /// masked where the scope names that key, and a secret as the key fails
+    /// the record closed where the scope covers it.
+    #[test]
+    fn a_keyed_element_is_scoped_by_its_keyed_name() {
+        // Made at run time, so the source holds nothing a scanner would flag.
+        let run: String = (0..36_u8).map(|i| char::from(b'a' + i * 7 % 26)).collect();
+        let tok = format!("ghp_{run}");
+        let rules = [crate::xml::Keyed::new("Event.EventData.Data", "Name")];
+        let gitleaks = crate::scrub::ScrubRules::bundled().unwrap();
+        let s = gitleaks.policy().only_fields(["Event.EventData.User"]);
+        let s = s.build().unwrap();
+        let doc = format!(
+            r#"<Event><EventData><Data Name="User">ok {tok}</Data><Data Name="Other">ok {tok}</Data></EventData></Event>"#
+        );
+        let xml = Xml::new(doc.as_bytes()).with_keyed(&rules);
+        let mut report = s.report();
+        let from_xml = masked(&s, xml, &mut report);
+        let mut out = Vec::new();
+        xml.splice_text(&from_xml, &mut out).unwrap();
+        let scrubbed = Xml::new(&out).with_keyed(&rules);
+        assert_eq!(
+            read(scrubbed, &["Event", "EventData", "User"]),
+            Ok(Want::Str("ok [GITHUB_PAT_REDACTED]".to_owned()))
+        );
+        assert_eq!(
+            read(scrubbed, &["Event", "EventData", "Other"]),
+            Ok(Want::Str(format!("ok {tok}")))
+        );
+        let doc = format!(r#"<Event><EventData><Data Name="{tok}">1</Data></EventData></Event>"#);
+        let xml = Xml::new(doc.as_bytes()).with_keyed(&rules);
+        for (only, closed) in [("Event.EventData", true), ("Event.System", false)] {
+            let s = gitleaks.policy().only_fields([only]).build().unwrap();
+            let (mut scratch, mut report) = (s.scratch(), s.report());
+            let got = s.scrub_record_with(xml, &mut scratch, &mut report, |_, _| {});
+            assert_eq!(got.is_err(), closed, "{only}");
+        }
     }
 }
 

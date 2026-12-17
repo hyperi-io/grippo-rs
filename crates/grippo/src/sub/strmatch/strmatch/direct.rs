@@ -21,6 +21,7 @@
 //! for `%{SYSLOGLINE}`, and a DFA cache a pool slot. Build one only once a
 //! caller needs it.
 
+use super::dense::{self, Deferred};
 use crate::sub::kernel::kernel::pool::Pool;
 use regex_automata::nfa::thompson::{self, WhichCaptures};
 use regex_automata::util::look::LookMatcher;
@@ -29,6 +30,7 @@ use regex_automata::util::syntax;
 use regex_automata::{Anchored, Input, MatchKind, hybrid, meta};
 use regex_syntax::hir::literal::{ExtractKind, Extractor, Seq};
 use regex_syntax::hir::{Hir, HirKind, Look, Properties};
+use std::borrow::Borrow;
 
 /// A regex's lazy DFA pair, with a cache a pool slot.
 #[derive(Debug)]
@@ -57,24 +59,58 @@ pub struct DirectPlan {
 }
 
 impl Direct {
-    /// `regexes` built as one `meta::Regex` with `syntax` and `config`, and
-    /// the plan for its pair. No plan where meta's own search is the better
-    /// call: meta is accelerated, matches other than leftmost-first, or runs
-    /// with captures off, where its search finds nothing.
+    /// `regexes` built as one `meta::Regex` with `syntax` and `config`, its
+    /// dense DFA deferred to an [`Upgrade`], and the plan for its pair. No
+    /// plan where meta's own search is the better call: meta is accelerated,
+    /// matches other than leftmost-first, or runs with captures off, where
+    /// its search finds nothing.
     ///
     /// # Errors
     ///
     /// The regex's build error.
-    pub fn meta(
+    pub(crate) fn meta(
         regexes: &[&str],
         syntax: syntax::Config,
         config: meta::Config,
-    ) -> Result<(meta::Regex, Option<DirectPlan>), Box<meta::BuildError>> {
-        let regex = meta::Builder::new()
-            .configure(config.clone())
-            .syntax(syntax)
-            .build_many(regexes)
-            .map_err(Box::new)?;
+    ) -> Result<(Deferred, Option<DirectPlan>), Box<meta::BuildError>> {
+        match syntax::parse_many_with(regexes, &syntax) {
+            Ok(hirs) => Self::meta_parsed(regexes, &hirs, syntax, config),
+            // meta's own build names the pattern and the error.
+            Err(_) => Err(meta(regexes, syntax, config)
+                .err()
+                .unwrap_or_else(|| unreachable!("invariant: meta parses as parse_many_with"))),
+        }
+    }
+
+    /// [`Direct::meta`] for `regexes` already parsed with `syntax` as `hirs`,
+    /// so the build parses them no more. The dense rebuild and the pair, both
+    /// deferred, parse the text when they're built.
+    ///
+    /// # Errors
+    ///
+    /// The regex's build error.
+    pub(crate) fn meta_parsed<H: Borrow<Hir>>(
+        regexes: &[&str],
+        hirs: &[H],
+        syntax: syntax::Config,
+        config: meta::Config,
+    ) -> Result<(Deferred, Option<DirectPlan>), Box<meta::BuildError>> {
+        assert_eq!(regexes.len(), hirs.len(), "one parsed pattern a regex");
+        let (regex, dense) = dense::lazy_first(
+            &config,
+            |nfa| nfa.build_many_from_hir(hirs).ok(),
+            |config| {
+                meta::Builder::new()
+                    .configure(config)
+                    .build_many_from_hir(hirs)
+                    .map_err(Box::new)
+            },
+            || {
+                let owned: Box<[Box<str>]> = regexes.iter().map(|&r| r.into()).collect();
+                move |config| meta(&owned, syntax, config)
+            },
+            |regex| regex,
+        )?;
         let plan = (!regex.is_accelerated()
             && config.get_match_kind() == MatchKind::LeftmostFirst
             && !matches!(config.get_which_captures(), WhichCaptures::None)
@@ -84,7 +120,7 @@ impl Direct {
             syntax,
             config,
         });
-        Ok((regex, plan))
+        Ok((Deferred::new(regex, dense), plan))
     }
 
     /// The leftmost match in `h` as (pattern, start, end), the one
@@ -224,6 +260,19 @@ impl DirectPlan {
     }
 }
 
+/// `regexes` as one `meta::Regex`, parsed with `syntax`.
+fn meta<P: AsRef<str>>(
+    regexes: &[P],
+    syntax: syntax::Config,
+    config: meta::Config,
+) -> Result<meta::Regex, Box<meta::BuildError>> {
+    meta::Builder::new()
+        .configure(config)
+        .syntax(syntax)
+        .build_many(regexes)
+        .map_err(Box::new)
+}
+
 /// The prefix literals meta's prefilter is built from, as regex-automata
 /// 0.4.19 src/util/prefilter/mod.rs extracts them for leftmost-first.
 fn prefixes(hirs: &[Hir]) -> Seq {
@@ -264,7 +313,7 @@ mod tests {
         config: meta::Config,
     ) -> (meta::Regex, Option<Direct>) {
         let (meta, plan) = Direct::meta(regexes, syntax, config).unwrap();
-        (meta, plan.and_then(|p| p.build()))
+        (meta.lazy().clone(), plan.and_then(|p| p.build()))
     }
 
     fn direct(regexes: &[&str]) -> Option<Direct> {

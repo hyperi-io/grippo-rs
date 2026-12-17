@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/expr/expr/tests.rs
+// Purpose:   Tests for compiling and evaluating CEL filter expressions
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 use std::borrow::Cow;
 
 use crate::sub::core::ErrorClass;
@@ -131,7 +139,7 @@ fn the_subset_parses_to_its_tree() {
         ),
     ];
     for (text, want) in cases {
-        assert_eq!(parse(text).as_ref(), Ok(&want), "{text}");
+        assert_eq!(parse(&lex::lex(text)).as_ref(), Ok(&want), "{text}");
     }
 }
 
@@ -160,8 +168,8 @@ fn forms_outside_the_subset_are_refused_where_they_start() {
         ("has(a[\"b\"])", "has"),
     ];
     for &(text, at) in cases {
-        let refusal = parse(text).expect_err(text);
-        assert_eq!(&text[refusal.span.clone()], at, "{text}: {refusal}");
+        let refusal = parse(&lex::lex(text)).expect_err(text);
+        assert_eq!(&text[refusal.span()], at, "{text}: {refusal}");
     }
 }
 
@@ -183,17 +191,13 @@ fn text_cel_rejects_is_a_lexing_refusal() {
         "h\u{e9} == 1",
     ] {
         assert!(lex::tokens(text).is_err(), "{text:?}");
-        let refusal = parse(text).expect_err(text);
-        assert_eq!(refusal.class, ErrorClass::Malformed, "{text:?}");
+        let refusal = parse(&lex::lex(text)).expect_err(text);
+        assert_eq!(refusal.class(), ErrorClass::Malformed, "{text:?}");
     }
     // A bad escape's span ends after the escaped character, whatever its width.
     for (text, escape) in [(r"a == '\q'", r"\q"), ("a == 'x\\\u{e9}'", "\\\u{e9}")] {
-        let refusal = parse(text).expect_err(text);
-        assert_eq!(
-            text.get(refusal.span.clone()),
-            Some(escape),
-            "{text}: {refusal}"
-        );
+        let refusal = parse(&lex::lex(text)).expect_err(text);
+        assert_eq!(text.get(refusal.span()), Some(escape), "{text}: {refusal}");
     }
     // cel's own reading: a form feed is whitespace, `rb` is a name and not a
     // prefix, and an unclosed `"""` is an empty literal.
@@ -671,7 +675,8 @@ fn a_lone_root_key_is_read_by_its_root_members() {
 }
 
 /// Each case through `eval` and through `eval_record` on a `record::Json`,
-/// and the whole table as one set both ways.
+/// and the whole table as one set both ways, whose `outcomes` on each record
+/// are what every text gives alone.
 fn raw_json_cases(cases: &[(&str, &[u8], super::Outcome)]) {
     use super::{Options, Program, ProgramSet};
     use crate::sub::expr::record::Json;
@@ -679,6 +684,7 @@ fn raw_json_cases(cases: &[(&str, &[u8], super::Outcome)]) {
         root_presence: true,
         ..Options::default()
     };
+    let mut alone = Vec::new();
     for (text, json, want) in cases {
         let p = Program::compile_with(text, &presence).expect(text);
         let on = String::from_utf8_lossy(json);
@@ -698,20 +704,30 @@ fn raw_json_cases(cases: &[(&str, &[u8], super::Outcome)]) {
                 "{text} lazily on cel's fallback on {on}"
             );
         }
+        alone.push(p);
     }
     let texts: Vec<&str> = cases.iter().map(|&(t, _, _)| t).collect();
     let set = ProgramSet::compile(&texts, &presence).expect("the set compiles");
     let (mut one_pass, mut lazy) = (Vec::new(), Vec::new());
-    for (_, json, _) in cases {
+    let (mut outcomes, mut outcomes_lazy) = (Vec::new(), Vec::new());
+    for (at, (_, json, want)) in cases.iter().enumerate() {
+        let on = String::from_utf8_lossy(json);
         set.matching(json, &mut one_pass);
         set.matching_record(Json::new(json), &mut lazy);
-        assert_eq!(one_pass, lazy, "{}", String::from_utf8_lossy(json));
+        assert_eq!(one_pass, lazy, "{on}");
+        set.outcomes(json, &mut outcomes);
+        set.outcomes_record(Json::new(json), &mut outcomes_lazy);
+        assert_eq!(outcomes, outcomes_lazy, "{on}");
+        let each: Vec<_> = alone.iter().map(|p: &Program| Some(p.eval(json))).collect();
+        assert_eq!(outcomes, each, "{on}");
+        assert_eq!(outcomes[at], Some(*want), "{} on {on}", texts[at]);
     }
 }
 
 /// A set fails only for the text that needs a field path past the
-/// `MAX_SET_FIELDS` it holds. Behind filters that fill them, any other text
-/// lowers or is listed as it would be in an empty set.
+/// `MAX_SET_FIELDS` it holds and is refused for nothing else. Behind filters
+/// that fill them, any other text lowers or is listed as it would be in an
+/// empty set, whichever operand reads the new path.
 #[test]
 fn a_full_set_fails_only_for_a_new_field_path() {
     use super::{Fallback, MAX_SET_FIELDS, Options, Program, ProgramSet};
@@ -725,7 +741,9 @@ fn a_full_set_fails_only_for_a_new_field_path() {
         ("f0 < f1", Some(ErrorClass::Refused)),
         ("f0 ==", Some(ErrorClass::Malformed)),
         (r#"f0 == "\q""#, Some(ErrorClass::Malformed)),
-        (deep.as_str(), Some(ErrorClass::Refused)),
+        (deep.as_str(), Some(ErrorClass::Limit)),
+        (r#"g == 1 && msg.matches("err")"#, Some(ErrorClass::Refused)),
+        (r#"msg.matches("err") && g == 1"#, Some(ErrorClass::Refused)),
     ];
     let members: Vec<String> = (0..MAX_SET_FIELDS)
         .map(|i| format!(r#""f{i}":"v""#))
@@ -738,7 +756,7 @@ fn a_full_set_fails_only_for_a_new_field_path() {
             let texts: Vec<&str> = lead.iter().map(String::as_str).chain([text]).collect();
             let set = ProgramSet::compile(&texts, &options).expect(text);
             let refused: Vec<(usize, ErrorClass)> =
-                set.refused().iter().map(|(i, r)| (*i, r.class)).collect();
+                set.refused().iter().map(|(i, r)| (*i, r.class())).collect();
             assert_eq!(
                 refused,
                 listed.map(|c| (at, c)).into_iter().collect::<Vec<_>>()
@@ -766,9 +784,12 @@ fn a_full_set_fails_only_for_a_new_field_path() {
         for options in [&options, &cel] {
             let error = ProgramSet::compile(&texts, options).expect_err("past the limit");
             assert_eq!(error.index, index);
-            assert_eq!(error.refusal.why, "more field paths than one program holds");
-            assert_eq!(error.refusal.span, 0..texts[index].len());
-            assert_eq!(error.refusal.class, ErrorClass::Refused);
+            assert_eq!(
+                error.refusal.why(),
+                "more field paths than one program holds"
+            );
+            assert_eq!(error.refusal.span(), 0..texts[index].len());
+            assert_eq!(error.refusal.class(), ErrorClass::Limit);
             assert_eq!(error.to_string(), error.refusal.to_string());
         }
     }
@@ -798,6 +819,16 @@ fn lowering_refuses_what_it_cant_run() {
     ] {
         assert!(Program::compile(text).is_err(), "{text}");
     }
+    // Past MAX_FIELDS is a limit, and cel, which has none, runs the text.
+    for text in [&wide, &long] {
+        let refusal = Program::compile(text).expect_err("past MAX_FIELDS");
+        assert_eq!(refusal.class(), ErrorClass::Limit);
+    }
+    #[cfg(feature = "expr-cel")]
+    {
+        let cel = super::Options::default().with_fallback(super::Fallback::Cel);
+        assert!(Program::compile_with(&wide, &cel).is_ok(), "{wide}");
+    }
     #[cfg(not(feature = "expr-cel"))]
     {
         use super::{Fallback, Options, ProgramSet, ValueProgram};
@@ -808,16 +839,30 @@ fn lowering_refuses_what_it_cant_run() {
         };
         let why = "Fallback::Cel, which runs only with the expr-cel feature";
         let refused = Program::compile_with("a == b", &options).expect_err("needs cel");
-        assert_eq!(refused.why, why);
+        assert_eq!(refused.why(), why);
         let refused = ValueProgram::compile_with("a * b", &options).expect_err("needs cel");
-        assert_eq!(refused.why, why);
+        assert_eq!(refused.why(), why);
         let set = ProgramSet::compile(&["a == b"], &options).expect("compiles");
-        assert_eq!(set.refused()[0].1.why, why);
+        assert_eq!(set.refused()[0].1.why(), why);
         assert!(Program::compile_with(r#"a == "x""#, &options).is_ok());
     }
     for text in ["has(_table)", "! has(  _table  )", "!has(a.b) || has(c)"] {
         let refusal = Program::compile(text).expect_err(text);
-        assert_eq!(&text[refusal.span.clone()], "has", "{text}: {refusal:?}");
+        // With cel's parser built, its error is the refusal, as on the fallback.
+        #[cfg(feature = "expr-cel")]
+        {
+            use super::{Fallback, Options};
+
+            let cel = Options::default().with_fallback(Fallback::Cel);
+            assert_eq!(
+                refusal.class(),
+                crate::sub::core::ErrorClass::Malformed,
+                "{text}"
+            );
+            assert_eq!(Program::compile_with(text, &cel).expect_err(text), refusal);
+        }
+        #[cfg(not(feature = "expr-cel"))]
+        assert_eq!(&text[refusal.span()], "has", "{text}: {refusal:?}");
     }
     let p = Program::compile(r#"!(a.b == "x" && c.contains("yz")) || d.startsWith("q")"#)
         .expect("compiles");
@@ -848,7 +893,8 @@ fn a_record_a_parser_rejects_is_an_error_not_a_pass() {
 
     let text = r#"a == "x""#;
     let ends = Program::compile(text).expect(text);
-    let whole = Program::compile_with(text, &Options::default().whole_record(true)).expect(text);
+    let whole =
+        Program::compile_with(text, &Options::default().with_whole_record(true)).expect(text);
     let torn = Outcome::Error(EvalError::Malformed);
     let (yes, missing) = (Outcome::True, Outcome::Error(EvalError::MissingRoot));
     // The record, what a read to the closing brace gives, and what a whole check gives.
@@ -885,4 +931,261 @@ fn a_record_a_parser_rejects_is_an_error_not_a_pass() {
         Ok(crate::sub::core::Value::Str("x".into()))
     );
     assert_eq!(value.eval(br#"{"a":"x""#), Err(EvalError::Malformed));
+}
+
+/// A transport's filters, one of them cel's, lowered with the options a
+/// transport filter takes: `outcomes` gives each its position's outcome as it
+/// gives alone, an error kind included, and `None` for the one refused. A field
+/// that's missing is an error under `==` and `!=`, not false.
+#[test]
+fn a_sets_outcomes_are_each_filters_outcome_alone() {
+    use super::{EvalError, Options, Outcome, Program, ProgramSet};
+
+    let options = Options::default()
+        .with_root_presence(true)
+        .with_missing_parent_false(true);
+    let texts = [
+        r#"status == "drop_me""#,
+        r#"tags == owner && source != "internal""#,
+        r#"level == "debug""#,
+        "severity > 3",
+        r#"user.name != "svc""#,
+    ];
+    let set = ProgramSet::compile(&texts, &options).expect("the set compiles");
+    assert_eq!(set.refused().len(), 1);
+    assert_eq!(set.refused()[0].0, 1);
+    let (yes, no) = (Some(Outcome::True), Some(Outcome::False));
+    let error = |kind| Some(Outcome::Error(kind));
+    let (missing, torn) = (error(EvalError::MissingRoot), error(EvalError::Malformed));
+    let rows: [(&[u8], [Option<Outcome>; 5]); 6] = [
+        (
+            br#"{"status":"drop_me","severity":9}"#,
+            [yes, None, missing, yes, missing],
+        ),
+        (
+            br#"{"level":"debug","severity":"x"}"#,
+            [missing, None, yes, error(EvalError::TypeMismatch), missing],
+        ),
+        (
+            br#"{"severity":1,"user":{"name":"svc"}}"#,
+            [missing, None, missing, no, no],
+        ),
+        (
+            br#"{"user":"flat"}"#,
+            [
+                missing,
+                None,
+                missing,
+                missing,
+                error(EvalError::MissingField),
+            ],
+        ),
+        (b"{}", [missing, None, missing, missing, missing]),
+        (br#"{"status":"drop_me""#, [torn, None, torn, torn, torn]),
+    ];
+    let mut out = Vec::new();
+    for (json, want) in rows {
+        let on = String::from_utf8_lossy(json);
+        set.outcomes(json, &mut out);
+        assert_eq!(out, want, "{on}");
+        let alone: Vec<Option<Outcome>> = texts
+            .iter()
+            .map(|t| {
+                Program::compile_with(t, &options)
+                    .ok()
+                    .map(|p| p.eval(json))
+            })
+            .collect();
+        assert_eq!(out, alone, "alone on {on}");
+    }
+}
+
+/// A set gives a record that is closed with a fault inside it each filter's
+/// outcome alone, though the set reads its paths together and a text reads its
+/// own. The first case is one a byte change found: behind 64 `has()` probes
+/// with `dotted_root_keys`, `b.x` read in a set was `Malformed` and read alone
+/// was false.
+#[test]
+fn a_set_gives_a_record_with_a_fault_inside_each_outcome_alone() {
+    use super::{EvalError, Options, Outcome, Program, ProgramSet};
+
+    let probes: Vec<String> = (0..64).map(|i| format!("has(p{i})")).collect();
+    let rows = [r#"b == "q""#, r#"b.x == "q""#];
+    let both = Options::default()
+        .with_root_presence(true)
+        .with_dotted_root_keys(true);
+    let present = Options::default().with_root_presence(true);
+    let record: &[u8] = br#"{"b":{"x":"","y":""}}"#;
+    let faulty: &[u8] = br#"{"b":{"x":"",#y":""}}"#;
+    // The two rows after the probes, on the minimal case.
+    let want = [
+        Some(Outcome::Error(EvalError::Malformed)),
+        Some(Outcome::False),
+    ];
+    let texts: Vec<&str> = probes.iter().map(String::as_str).chain(rows).collect();
+    let set = ProgramSet::compile(&texts, &both).expect("the set compiles");
+    let mut out = Vec::new();
+    set.outcomes(faulty, &mut out);
+    assert_eq!(out[64..], want, "{}", String::from_utf8_lossy(faulty));
+
+    // Every record one byte changed from `record`, under the mixes of options
+    // a `has()` probe is read with, with and without the probes.
+    for (options, lead) in [
+        (&Options::default(), 0),
+        (&present, 0),
+        (&present, 64),
+        (&both, 0),
+        (&both, 64),
+    ] {
+        let texts: Vec<&str> = probes[..lead]
+            .iter()
+            .map(String::as_str)
+            .chain(rows)
+            .collect();
+        let set = ProgramSet::compile(&texts, options).expect("the set compiles");
+        let alone: Vec<Program> = texts
+            .iter()
+            .map(|t| Program::compile_with(t, options).expect(t))
+            .collect();
+        for at in 0..record.len() {
+            for change in [0x01_u8, 0x20, 0x7f, 0xff] {
+                let mut json = record.to_vec();
+                json[at] ^= change;
+                set.outcomes(&json, &mut out);
+                let each: Vec<Option<Outcome>> =
+                    alone.iter().map(|p| Some(p.eval(&json))).collect();
+                let on = String::from_utf8_lossy(&json);
+                assert_eq!(out, each, "{lead} probes on {on}");
+            }
+        }
+    }
+}
+
+/// A set takes in a filter past `MAX_FIELDS` paths, which `Program::compile_with`
+/// refuses, and gives its outcome alone as it does one at `MAX_FIELDS`. Both
+/// hold on a record with a fault inside and under a plan with no probe left.
+#[test]
+fn a_set_runs_a_filter_past_the_public_cap_alone() {
+    use super::{EvalError, MAX_FIELDS, MAX_SET_FIELDS, Options, Outcome, Program, ProgramSet};
+
+    // `b.x` leads, so a record where it isn't "q" is false there and read alone
+    // never gets to the fields after it.
+    let text = |slots: usize| {
+        let fields: Vec<String> = (0..slots - 2).map(|i| format!(r#"f{i} == "q""#)).collect();
+        format!(r#"b.x == "q" && {}"#, fields.join(" && "))
+    };
+    let record = |x: &str, quote: &str| {
+        let fields: Vec<String> = (0..MAX_FIELDS).map(|i| format!(r#""f{i}":"q""#)).collect();
+        format!(r#"{{"b":{{"x":"{x}",{quote}y":""}},{}}}"#, fields.join(","))
+    };
+    let options = Options::default()
+        .with_root_presence(true)
+        .with_dotted_root_keys(true);
+    let (small, past) = (text(MAX_FIELDS), text(MAX_FIELDS + 1));
+    // Reads all of `b`, so a fault inside it is a fault in the shared read.
+    let whole_b = r#"b == "q""#;
+    let public = Program::compile_with(&small, &options).expect("a filter at MAX_FIELDS");
+    assert!(Program::compile_with(&past, &options).is_err());
+
+    let malformed = Outcome::Error(EvalError::Malformed);
+    let rows = [
+        ("q", "\"", [Outcome::True; 2]),
+        ("", "\"", [Outcome::False; 2]),
+        ("", "#", [Outcome::False; 2]),
+        ("q", "#", [malformed; 2]),
+    ];
+    let pads: Vec<String> = (0..MAX_SET_FIELDS).map(|i| format!("has(p{i})")).collect();
+    // Without the pads a record's fault sends the set to each filter alone,
+    // and with them `b.x` has no probe, so every record does.
+    for lead in [0, MAX_SET_FIELDS] {
+        let texts: Vec<&str> = pads[..lead]
+            .iter()
+            .map(String::as_str)
+            .chain([small.as_str(), past.as_str(), whole_b])
+            .collect();
+        let set = ProgramSet::compile(&texts, &options).expect("the set compiles");
+        assert_eq!(set.refused().len(), 0);
+        let alone: Vec<Program> = texts
+            .iter()
+            .map(|t| Program::compile_capped(t, &options, MAX_SET_FIELDS).expect(t))
+            .collect();
+        let mut out = Vec::new();
+        for (x, quote, want) in rows {
+            let json = record(x, quote);
+            set.outcomes(json.as_bytes(), &mut out);
+            assert_eq!(
+                out[lead..lead + 2],
+                want.map(Some),
+                "{lead} probes on {json}"
+            );
+        }
+        // Every record one byte changed from a whole one.
+        for x in ["q", ""] {
+            let whole = record(x, "\"").into_bytes();
+            for at in 0..whole.len() {
+                for change in [0x01_u8, 0x20, 0x7f, 0xff] {
+                    let mut json = whole.clone();
+                    json[at] ^= change;
+                    set.outcomes(&json, &mut out);
+                    let each: Vec<Option<Outcome>> =
+                        alone.iter().map(|p| Some(p.eval(&json))).collect();
+                    let on = String::from_utf8_lossy(&json);
+                    assert_eq!(out, each, "{lead} probes on {on}");
+                    assert_eq!(out[lead], Some(public.eval(&json)), "{lead} probes on {on}");
+                }
+            }
+        }
+    }
+}
+
+/// cel builds a `matches()` pattern with the regex crate, which refuses one
+/// whose compiled size passes its limit. A pattern grippo accepted and cel
+/// refused would run here and fail there.
+#[test]
+fn matches_refuses_a_pattern_cels_regex_finds_too_large() {
+    let options = super::Options::default().with_allow_regex(true);
+    let patterns = [
+        r"(?:\pL{100}){100}",
+        r"\pL{50000}",
+        r"(?:\w{500}){500}",
+        r"[a-z]{100000}",
+        r"(?:a{1000}){1000}",
+        r"[a-c]{20}",
+    ];
+    let mut too_large = 0;
+    for pattern in patterns {
+        let text = format!(r#"msg.matches("{}")"#, pattern.replace('\\', r"\\"));
+        let ours = super::Program::compile_with(&text, &options);
+        if regex::Regex::new(pattern).is_err() {
+            too_large += 1;
+            assert!(ours.is_err(), "{pattern} compiled here and not in cel");
+        } else {
+            assert!(ours.is_ok(), "{pattern} is refused here and built in cel");
+        }
+    }
+    assert!(too_large > 0, "no pattern passed the regex size limit");
+}
+
+/// Past 64 probes of root keys holding a dot, cel's reads still give each
+/// root key its own value: a slot's guards hold one bit a probe.
+#[cfg(feature = "expr-cel")]
+#[test]
+fn fallback_past_64_dotted_probes() {
+    use super::{Engine, Fallback, Options, Outcome, Program};
+    let text = (0..65)
+        .map(|i| format!("a{i}.b == 1"))
+        .collect::<Vec<_>>()
+        .join(" || ");
+    let options = Options::default()
+        .with_fallback(Fallback::Cel)
+        .with_dotted_root_keys(true);
+    let program = Program::compile_with(&text, &options).expect("cel compiles it");
+    assert_eq!(program.engine(), Engine::Cel);
+    for record in [
+        br#"{"a64.b":1,"a0":{"b":5}}"#.as_slice(),
+        br#"{"a63.b":1,"a0":{"b":5}}"#,
+        br#"{"a0":{"b":1}}"#,
+    ] {
+        assert_eq!(program.eval(record), Outcome::True, "{record:?}");
+    }
 }

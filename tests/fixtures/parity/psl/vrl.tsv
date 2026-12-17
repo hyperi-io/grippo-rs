@@ -1,0 +1,1062 @@
+# The filebeat program's registered-domain block (dfe-transform-vrl pipelines/filebeat/filebeat.vrl:4276): downcase, VRL 0.35.0 parse_etld(plus_parts: 1) on psl 2.1.264, subdomain cut, compact.
+# Columns: input, the consumer's output, source of the input, status (same: the default call agrees, opt: only the opt-in call agrees, gap: neither), then each call's answer where it differs from the consumer's.
+# Cells escape tab, newline, carriage return and backslash. Outputs come from running the consumer's code over the input. A source of edge is a hand-written case.
+input	output	source	status	grippo	opt
+COM	{"registered_domain":"com","top_level_domain":"com"}	psl-tests:test_psl.txt:7	opt	{"top_level_domain":"com"}	
+example.COM	{"registered_domain":"example.com","top_level_domain":"com"}	psl-tests:test_psl.txt:8	same		
+WwW.example.COM	{"registered_domain":"example.com","subdomain":"www","top_level_domain":"com"}	psl-tests:test_psl.txt:9	same		
+.com	{"registered_domain":".com","top_level_domain":"com"}	psl-tests:test_psl.txt:11	gap	!error	!error
+.example	{"registered_domain":".example","top_level_domain":"example"}	psl-tests:test_psl.txt:12	gap	!error	!error
+.example.com	{"registered_domain":"example.com","top_level_domain":"com"}	psl-tests:test_psl.txt:13	gap	!error	!error
+.example.example	{"registered_domain":"example.example","top_level_domain":"example"}	psl-tests:test_psl.txt:14	gap	!error	!error
+example	{"registered_domain":"example","top_level_domain":"example"}	psl-tests:test_psl.txt:16	opt	{"top_level_domain":"example"}	
+example.example	{"registered_domain":"example.example","top_level_domain":"example"}	psl-tests:test_psl.txt:17	same		
+b.example.example	{"registered_domain":"example.example","subdomain":"b","top_level_domain":"example"}	psl-tests:test_psl.txt:18	same		
+a.b.example.example	{"registered_domain":"example.example","subdomain":"a.b","top_level_domain":"example"}	psl-tests:test_psl.txt:19	same		
+biz	{"registered_domain":"biz","top_level_domain":"biz"}	psl-tests:test_psl.txt:26	opt	{"top_level_domain":"biz"}	
+domain.biz	{"registered_domain":"domain.biz","top_level_domain":"biz"}	psl-tests:test_psl.txt:27	same		
+b.domain.biz	{"registered_domain":"domain.biz","subdomain":"b","top_level_domain":"biz"}	psl-tests:test_psl.txt:28	same		
+a.b.domain.biz	{"registered_domain":"domain.biz","subdomain":"a.b","top_level_domain":"biz"}	psl-tests:test_psl.txt:29	same		
+com	{"registered_domain":"com","top_level_domain":"com"}	psl-tests:test_psl.txt:31	opt	{"top_level_domain":"com"}	
+example.com	{"registered_domain":"example.com","top_level_domain":"com"}	psl-tests:test_psl.txt:32	same		
+b.example.com	{"registered_domain":"example.com","subdomain":"b","top_level_domain":"com"}	psl-tests:test_psl.txt:33	same		
+a.b.example.com	{"registered_domain":"example.com","subdomain":"a.b","top_level_domain":"com"}	psl-tests:test_psl.txt:34	same		
+uk.com	{"registered_domain":"uk.com","top_level_domain":"uk.com"}	psl-tests:test_psl.txt:35	opt	{"top_level_domain":"uk.com"}	
+example.uk.com	{"registered_domain":"example.uk.com","top_level_domain":"uk.com"}	psl-tests:test_psl.txt:36	same		
+b.example.uk.com	{"registered_domain":"example.uk.com","subdomain":"b","top_level_domain":"uk.com"}	psl-tests:test_psl.txt:37	same		
+a.b.example.uk.com	{"registered_domain":"example.uk.com","subdomain":"a.b","top_level_domain":"uk.com"}	psl-tests:test_psl.txt:38	same		
+test.ac	{"registered_domain":"test.ac","top_level_domain":"ac"}	psl-tests:test_psl.txt:39	same		
+mm	{"registered_domain":"mm","top_level_domain":"mm"}	psl-tests:test_psl.txt:41	opt	{"top_level_domain":"mm"}	
+c.mm	{"registered_domain":"c.mm","top_level_domain":"c.mm"}	psl-tests:test_psl.txt:42	opt	{"top_level_domain":"c.mm"}	
+b.c.mm	{"registered_domain":"b.c.mm","top_level_domain":"c.mm"}	psl-tests:test_psl.txt:43	same		
+a.b.c.mm	{"registered_domain":"b.c.mm","subdomain":"a","top_level_domain":"c.mm"}	psl-tests:test_psl.txt:44	same		
+jp	{"registered_domain":"jp","top_level_domain":"jp"}	psl-tests:test_psl.txt:46	opt	{"top_level_domain":"jp"}	
+test.jp	{"registered_domain":"test.jp","top_level_domain":"jp"}	psl-tests:test_psl.txt:47	same		
+www.test.jp	{"registered_domain":"test.jp","subdomain":"www","top_level_domain":"jp"}	psl-tests:test_psl.txt:48	same		
+ac.jp	{"registered_domain":"ac.jp","top_level_domain":"ac.jp"}	psl-tests:test_psl.txt:49	opt	{"top_level_domain":"ac.jp"}	
+test.ac.jp	{"registered_domain":"test.ac.jp","top_level_domain":"ac.jp"}	psl-tests:test_psl.txt:50	same		
+www.test.ac.jp	{"registered_domain":"test.ac.jp","subdomain":"www","top_level_domain":"ac.jp"}	psl-tests:test_psl.txt:51	same		
+kyoto.jp	{"registered_domain":"kyoto.jp","top_level_domain":"kyoto.jp"}	psl-tests:test_psl.txt:52	opt	{"top_level_domain":"kyoto.jp"}	
+test.kyoto.jp	{"registered_domain":"test.kyoto.jp","top_level_domain":"kyoto.jp"}	psl-tests:test_psl.txt:53	same		
+ide.kyoto.jp	{"registered_domain":"ide.kyoto.jp","top_level_domain":"ide.kyoto.jp"}	psl-tests:test_psl.txt:54	opt	{"top_level_domain":"ide.kyoto.jp"}	
+b.ide.kyoto.jp	{"registered_domain":"b.ide.kyoto.jp","top_level_domain":"ide.kyoto.jp"}	psl-tests:test_psl.txt:55	same		
+a.b.ide.kyoto.jp	{"registered_domain":"b.ide.kyoto.jp","subdomain":"a","top_level_domain":"ide.kyoto.jp"}	psl-tests:test_psl.txt:56	same		
+c.kobe.jp	{"registered_domain":"c.kobe.jp","top_level_domain":"c.kobe.jp"}	psl-tests:test_psl.txt:57	opt	{"top_level_domain":"c.kobe.jp"}	
+b.c.kobe.jp	{"registered_domain":"b.c.kobe.jp","top_level_domain":"c.kobe.jp"}	psl-tests:test_psl.txt:58	same		
+a.b.c.kobe.jp	{"registered_domain":"b.c.kobe.jp","subdomain":"a","top_level_domain":"c.kobe.jp"}	psl-tests:test_psl.txt:59	same		
+city.kobe.jp	{"registered_domain":"city.kobe.jp","top_level_domain":"kobe.jp"}	psl-tests:test_psl.txt:60	same		
+www.city.kobe.jp	{"registered_domain":"city.kobe.jp","subdomain":"www","top_level_domain":"kobe.jp"}	psl-tests:test_psl.txt:61	same		
+ck	{"registered_domain":"ck","top_level_domain":"ck"}	psl-tests:test_psl.txt:63	opt	{"top_level_domain":"ck"}	
+test.ck	{"registered_domain":"test.ck","top_level_domain":"test.ck"}	psl-tests:test_psl.txt:64	opt	{"top_level_domain":"test.ck"}	
+b.test.ck	{"registered_domain":"b.test.ck","top_level_domain":"test.ck"}	psl-tests:test_psl.txt:65	same		
+a.b.test.ck	{"registered_domain":"b.test.ck","subdomain":"a","top_level_domain":"test.ck"}	psl-tests:test_psl.txt:66	same		
+www.ck	{"registered_domain":"www.ck","top_level_domain":"ck"}	psl-tests:test_psl.txt:67	same		
+www.www.ck	{"registered_domain":"www.ck","subdomain":"www","top_level_domain":"ck"}	psl-tests:test_psl.txt:68	same		
+us	{"registered_domain":"us","top_level_domain":"us"}	psl-tests:test_psl.txt:70	opt	{"top_level_domain":"us"}	
+test.us	{"registered_domain":"test.us","top_level_domain":"us"}	psl-tests:test_psl.txt:71	same		
+www.test.us	{"registered_domain":"test.us","subdomain":"www","top_level_domain":"us"}	psl-tests:test_psl.txt:72	same		
+ak.us	{"registered_domain":"ak.us","top_level_domain":"ak.us"}	psl-tests:test_psl.txt:73	opt	{"top_level_domain":"ak.us"}	
+test.ak.us	{"registered_domain":"test.ak.us","top_level_domain":"ak.us"}	psl-tests:test_psl.txt:74	same		
+www.test.ak.us	{"registered_domain":"test.ak.us","subdomain":"www","top_level_domain":"ak.us"}	psl-tests:test_psl.txt:75	same		
+k12.ak.us	{"registered_domain":"k12.ak.us","top_level_domain":"k12.ak.us"}	psl-tests:test_psl.txt:76	opt	{"top_level_domain":"k12.ak.us"}	
+test.k12.ak.us	{"registered_domain":"test.k12.ak.us","top_level_domain":"k12.ak.us"}	psl-tests:test_psl.txt:77	same		
+www.test.k12.ak.us	{"registered_domain":"test.k12.ak.us","subdomain":"www","top_level_domain":"k12.ak.us"}	psl-tests:test_psl.txt:78	same		
+食狮.com.cn	{"registered_domain":"食狮.com.cn","top_level_domain":"com.cn"}	psl-tests:test_psl.txt:80	same		
+食狮.公司.cn	{"registered_domain":"食狮.公司.cn","top_level_domain":"公司.cn"}	psl-tests:test_psl.txt:81	same		
+www.食狮.公司.cn	{"registered_domain":"食狮.公司.cn","subdomain":"www","top_level_domain":"公司.cn"}	psl-tests:test_psl.txt:82	same		
+shishi.公司.cn	{"registered_domain":"shishi.公司.cn","top_level_domain":"公司.cn"}	psl-tests:test_psl.txt:83	same		
+公司.cn	{"registered_domain":"公司.cn","top_level_domain":"公司.cn"}	psl-tests:test_psl.txt:84	opt	{"top_level_domain":"公司.cn"}	
+食狮.中国	{"registered_domain":"食狮.中国","top_level_domain":"中国"}	psl-tests:test_psl.txt:85	same		
+www.食狮.中国	{"registered_domain":"食狮.中国","subdomain":"www","top_level_domain":"中国"}	psl-tests:test_psl.txt:86	same		
+shishi.中国	{"registered_domain":"shishi.中国","top_level_domain":"中国"}	psl-tests:test_psl.txt:87	same		
+中国	{"registered_domain":"中国","top_level_domain":"中国"}	psl-tests:test_psl.txt:88	opt	{"top_level_domain":"中国"}	
+xn--85x722f.com.cn	{"registered_domain":"xn--85x722f.com.cn","top_level_domain":"com.cn"}	psl-tests:test_psl.txt:90	same		
+xn--85x722f.xn--55qx5d.cn	{"registered_domain":"xn--85x722f.xn--55qx5d.cn","top_level_domain":"xn--55qx5d.cn"}	psl-tests:test_psl.txt:91	same		
+www.xn--85x722f.xn--55qx5d.cn	{"registered_domain":"xn--85x722f.xn--55qx5d.cn","subdomain":"www","top_level_domain":"xn--55qx5d.cn"}	psl-tests:test_psl.txt:92	same		
+shishi.xn--55qx5d.cn	{"registered_domain":"shishi.xn--55qx5d.cn","top_level_domain":"xn--55qx5d.cn"}	psl-tests:test_psl.txt:93	same		
+xn--55qx5d.cn	{"registered_domain":"xn--55qx5d.cn","top_level_domain":"xn--55qx5d.cn"}	psl-tests:test_psl.txt:94	opt	{"top_level_domain":"xn--55qx5d.cn"}	
+xn--85x722f.xn--fiqs8s	{"registered_domain":"xn--85x722f.xn--fiqs8s","top_level_domain":"xn--fiqs8s"}	psl-tests:test_psl.txt:95	same		
+www.xn--85x722f.xn--fiqs8s	{"registered_domain":"xn--85x722f.xn--fiqs8s","subdomain":"www","top_level_domain":"xn--fiqs8s"}	psl-tests:test_psl.txt:96	same		
+shishi.xn--fiqs8s	{"registered_domain":"shishi.xn--fiqs8s","top_level_domain":"xn--fiqs8s"}	psl-tests:test_psl.txt:97	same		
+xn--fiqs8s	{"registered_domain":"xn--fiqs8s","top_level_domain":"xn--fiqs8s"}	psl-tests:test_psl.txt:98	opt	{"top_level_domain":"xn--fiqs8s"}	
+vinrcl.safercar.gov	{"registered_domain":"safercar.gov","subdomain":"vinrcl","top_level_domain":"gov"}	elastic-compat:akamai/siem/test-placeholder-json/expected.ndjson	same		
+www.example.com	{"registered_domain":"example.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:akamai/siem/test-placeholder-json/expected.ndjson	same		
+congress.nato	{"registered_domain":"congress.nato","top_level_domain":"nato"}	elastic-compat:amazon_security_lake/event/test-application-activity/expected.ndjson	same		
+hawaii unfortunately copying	{"registered_domain":"hawaii unfortunately copying","top_level_domain":"hawaii unfortunately copying"}	elastic-compat:amazon_security_lake/event/test-application-activity/expected.ndjson	opt	{"top_level_domain":"hawaii unfortunately copying"}	
+saudi.int	{"registered_domain":"saudi.int","top_level_domain":"int"}	elastic-compat:amazon_security_lake/event/test-application-activity/expected.ndjson	same		
+thank.coop	{"registered_domain":"thank.coop","top_level_domain":"coop"}	elastic-compat:amazon_security_lake/event/test-application-activity/expected.ndjson	same		
+generic.edu	{"registered_domain":"generic.edu","top_level_domain":"edu"}	elastic-compat:amazon_security_lake/event/test-application-activity/expected.ndjson	same		
+collected.org	{"registered_domain":"collected.org","top_level_domain":"org"}	elastic-compat:amazon_security_lake/event/test-network-activity/expected.ndjson	same		
+side.pro	{"registered_domain":"side.pro","top_level_domain":"pro"}	elastic-compat:amazon_security_lake/event/test-network-activity/expected.ndjson	same		
+ip-127-0-0-62.alert.firewall.canary.	{"registered_domain":"firewall.canary.","subdomain":"ip-127-0-0-62.alert","top_level_domain":"canary."}	elastic-compat:amazon_security_lake/event/test-network-activity/expected.ndjson	opt	{"registered_domain":"firewall.canary","subdomain":"ip-127-0-0-62.alert","top_level_domain":"canary"}	
+cloud.int	{"registered_domain":"cloud.int","top_level_domain":"int"}	elastic-compat:amazon_security_lake/event/test-network-activity/expected.ndjson	same		
+scores.net	{"registered_domain":"scores.net","top_level_domain":"net"}	elastic-compat:amazon_security_lake/event/test-network-activity/expected.ndjson	same		
+climate.gov	{"registered_domain":"climate.gov","top_level_domain":"gov"}	elastic-compat:amazon_security_lake/event/test-network-activity/expected.ndjson	same		
+larger.mil	{"registered_domain":"larger.mil","top_level_domain":"mil"}	elastic-compat:amazon_security_lake/event/test-network-activity/expected.ndjson	same		
+sara.web	{"registered_domain":"sara.web","top_level_domain":"web"}	elastic-compat:amazon_security_lake/event/test-network-activity/expected.ndjson	same		
+novelty.arpa	{"registered_domain":"novelty.arpa","top_level_domain":"arpa"}	elastic-compat:amazon_security_lake/event/test-network-activity/expected.ndjson	same		
+visit.name	{"registered_domain":"visit.name","top_level_domain":"name"}	elastic-compat:amazon_security_lake/event/test-network-activity/expected.ndjson	same		
+seattle.cat	{"registered_domain":"seattle.cat","top_level_domain":"cat"}	elastic-compat:amazon_security_lake/event/test-network-activity/expected.ndjson	same		
+preview lectures oo	{"registered_domain":"preview lectures oo","top_level_domain":"preview lectures oo"}	elastic-compat:amazon_security_lake/event/test-network-activity/expected.ndjson	opt	{"top_level_domain":"preview lectures oo"}	
+collectible.firm	{"registered_domain":"collectible.firm","top_level_domain":"firm"}	elastic-compat:amazon_security_lake/event/test-network-activity/expected.ndjson	same		
+menu.travel	{"registered_domain":"menu.travel","top_level_domain":"travel"}	elastic-compat:amazon_security_lake/event/test-network-activity/expected.ndjson	same		
+sage.mil	{"registered_domain":"sage.mil","top_level_domain":"mil"}	elastic-compat:amazon_security_lake/event/test-network-activity/expected.ndjson	same		
+sporting.edu	{"registered_domain":"sporting.edu","top_level_domain":"edu"}	elastic-compat:amazon_security_lake/event/test-network-activity/expected.ndjson	same		
+sacrifice.jobs	{"registered_domain":"sacrifice.jobs","top_level_domain":"jobs"}	elastic-compat:amazon_security_lake/event/test-network-activity/expected.ndjson	same		
+while.mobi	{"registered_domain":"while.mobi","top_level_domain":"mobi"}	elastic-compat:amazon_security_lake/event/test-network-activity/expected.ndjson	same		
+api.anthropic.com	{"registered_domain":"anthropic.com","subdomain":"api","top_level_domain":"com"}	elastic-compat:anthropic/audit/test-anthropic-audit-generated/expected.ndjson	same		
+monitoring-server	{"registered_domain":"monitoring-server","top_level_domain":"monitoring-server"}	elastic-compat:apache/access/test-access-basic/expected.ndjson	opt	{"top_level_domain":"monitoring-server"}	
+127.0.1.1	{"registered_domain":"1.1","subdomain":"127.0","top_level_domain":"1"}	elastic-compat:apache/access/test-access-basic/expected.ndjson	same		
+vhost1.domaine.fr	{"registered_domain":"domaine.fr","subdomain":"vhost1","top_level_domain":"fr"}	elastic-compat:apache/access/test-access-vhost/expected.ndjson	same		
+amer.ng.msg.teams.microsoft.com	{"registered_domain":"microsoft.com","subdomain":"amer.ng.msg.teams","top_level_domain":"com"}	elastic-compat:arista_ngfw/log/test-http-request/expected.ndjson	same		
+mozilla.cloudflare-dns.com	{"registered_domain":"cloudflare-dns.com","subdomain":"mozilla","top_level_domain":"com"}	elastic-compat:arista_ngfw/log/test-http-request/expected.ndjson	same		
+sb.scorecardresearch.com	{"registered_domain":"scorecardresearch.com","subdomain":"sb","top_level_domain":"com"}	elastic-compat:arista_ngfw/log/test-http-request/expected.ndjson	same		
+www.gstatic.com	{"registered_domain":"gstatic.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:arista_ngfw/log/test-http-request/expected.ndjson	same		
+inapps.appsflyer.com	{"registered_domain":"appsflyer.com","subdomain":"inapps","top_level_domain":"com"}	elastic-compat:arista_ngfw/log/test-http-request/expected.ndjson	same		
+data.pendo.io	{"registered_domain":"pendo.io","subdomain":"data","top_level_domain":"io"}	elastic-compat:arista_ngfw/log/test-http-request/expected.ndjson	same		
+telemetry.elastic.co	{"registered_domain":"elastic.co","subdomain":"telemetry","top_level_domain":"co"}	elastic-compat:arista_ngfw/log/test-http-request/expected.ndjson	same		
+wn0.rumble.com	{"registered_domain":"rumble.com","subdomain":"wn0","top_level_domain":"com"}	elastic-compat:arista_ngfw/log/test-http-request/expected.ndjson	same		
+play-fe.googleapis.com	{"registered_domain":"play-fe.googleapis.com","top_level_domain":"googleapis.com"}	elastic-compat:arista_ngfw/log/test-http-request/expected.ndjson	same		
+api.accuweather.com	{"registered_domain":"accuweather.com","subdomain":"api","top_level_domain":"com"}	elastic-compat:arista_ngfw/log/test-http-request/expected.ndjson	same		
+detectportal.firefox.com	{"registered_domain":"firefox.com","subdomain":"detectportal","top_level_domain":"com"}	elastic-compat:arista_ngfw/log/test-http-response/expected.ndjson	same		
+ocsp.entrust.net	{"registered_domain":"entrust.net","subdomain":"ocsp","top_level_domain":"net"}	elastic-compat:arista_ngfw/log/test-http-response/expected.ndjson	same		
+ctldl.windowsupdate.com	{"registered_domain":"windowsupdate.com","subdomain":"ctldl","top_level_domain":"com"}	elastic-compat:arista_ngfw/log/test-http-response/expected.ndjson	same		
+dmd.metaservices.microsoft.com	{"registered_domain":"microsoft.com","subdomain":"dmd.metaservices","top_level_domain":"com"}	elastic-compat:arista_ngfw/log/test-http-response/expected.ndjson	same		
+go.microsoft.com	{"registered_domain":"microsoft.com","subdomain":"go","top_level_domain":"com"}	elastic-compat:arista_ngfw/log/test-http-response/expected.ndjson	same		
+connectivitycheck.gstatic.com	{"registered_domain":"gstatic.com","subdomain":"connectivitycheck","top_level_domain":"com"}	elastic-compat:arista_ngfw/log/test-http-response/expected.ndjson	same		
+ocsp.digicert.com	{"registered_domain":"digicert.com","subdomain":"ocsp","top_level_domain":"com"}	elastic-compat:arista_ngfw/log/test-http-response/expected.ndjson	same		
+2.tlu.dl.delivery.mp.microsoft.com	{"registered_domain":"microsoft.com","subdomain":"2.tlu.dl.delivery.mp","top_level_domain":"com"}	elastic-compat:arista_ngfw/log/test-http-response/expected.ndjson	same		
+ocsp.verisign.com	{"registered_domain":"verisign.com","subdomain":"ocsp","top_level_domain":"com"}	elastic-compat:arista_ngfw/log/test-http-response/expected.ndjson	same		
+sync.hydra.opendns.com	{"registered_domain":"opendns.com","subdomain":"sync.hydra","top_level_domain":"com"}	elastic-compat:arista_ngfw/log/test-web-filter/expected.ndjson	same		
+api.github.com	{"registered_domain":"github.com","subdomain":"api","top_level_domain":"com"}	elastic-compat:arista_ngfw/log/test-web-filter/expected.ndjson	same		
+graph-fallback.instagram.com	{"registered_domain":"instagram.com","subdomain":"graph-fallback","top_level_domain":"com"}	elastic-compat:arista_ngfw/log/test-web-filter/expected.ndjson	same		
+ssl.google-analytics.com	{"registered_domain":"google-analytics.com","subdomain":"ssl","top_level_domain":"com"}	elastic-compat:arista_ngfw/log/test-web-filter/expected.ndjson	same		
+config.ads.vungle.com	{"registered_domain":"vungle.com","subdomain":"config.ads","top_level_domain":"com"}	elastic-compat:arista_ngfw/log/test-web-filter/expected.ndjson	same		
+d111111abcdef8.cloudfront.net	{"registered_domain":"d111111abcdef8.cloudfront.net","top_level_domain":"cloudfront.net"}	elastic-compat:aws/cloudfront_logs/test-cloudfront/expected.ndjson	same		
+test.com	{"registered_domain":"test.com","top_level_domain":"com"}	elastic-compat:aws/cloudfront_logs/test-cloudfront/expected.ndjson	same		
+domain.tld	{"registered_domain":"domain.tld","top_level_domain":"tld"}	elastic-compat:aws/cloudfront_logs/test-cloudfront/expected.ndjson	same		
+127.0.0.1	{"registered_domain":"0.1","subdomain":"127.0","top_level_domain":"1"}	elastic-compat:aws/elb_logs/test-alb/expected.ndjson	same		
+my-network-loadbalancer-c6e77e28c25b2234.elb.us-east-2.amazonaws.com	{"registered_domain":"amazonaws.com","subdomain":"my-network-loadbalancer-c6e77e28c25b2234.elb.us-east-2","top_level_domain":"com"}	elastic-compat:aws/elb_logs/test-alb/expected.ndjson	same		
+[oauthce.eu-central-1.XXXX.c1.XXXXX.com](https://oauthce.eu-central-1.xxxx.c1.xxxxx.com/)	{"registered_domain":"xxxxx.com/)","subdomain":"[oauthce.eu-central-1.xxxx.c1.xxxxx.com](https://oauthce.eu-central-1.xxxx.c1","top_level_domain":"com/)"}	elastic-compat:aws/elb_logs/test-alb/expected.ndjson	same		
+216.160.83.57	{"registered_domain":"83.57","subdomain":"216.160","top_level_domain":"57"}	elastic-compat:aws/firewall_logs/test-firewall/expected.ndjson	same		
+sqs.eu-central-1.amazonaws.com	{"registered_domain":"amazonaws.com","subdomain":"sqs.eu-central-1","top_level_domain":"com"}	elastic-compat:aws/firewall_logs/test-firewall/expected.ndjson	same		
+GeneratedFindingDomainName	{"registered_domain":"generatedfindingdomainname","top_level_domain":"generatedfindingdomainname"}	elastic-compat:aws/guardduty/test-guardduty/expected.ndjson	opt	{"top_level_domain":"generatedfindingdomainname"}	
+bad.example.com	{"registered_domain":"example.com","subdomain":"bad","top_level_domain":"com"}	elastic-compat:aws/route53_public_logs/test-route53/expected.ndjson	same		
+txt.example.com	{"registered_domain":"example.com","subdomain":"txt","top_level_domain":"com"}	elastic-compat:aws/route53_public_logs/test-route53/expected.ndjson	same		
+_spf.example.com	{"registered_domain":"example.com","subdomain":"_spf","top_level_domain":"com"}	elastic-compat:aws/route53_public_logs/test-route53/expected.ndjson	same		
+does-not-exist.abc.com	{"registered_domain":"abc.com","subdomain":"does-not-exist","top_level_domain":"com"}	elastic-compat:aws/route53_resolver_logs/test-route53/expected.ndjson	same		
+159.86.31.172.in-addr.arpa	{"registered_domain":"172.in-addr.arpa","subdomain":"159.86.31","top_level_domain":"in-addr.arpa"}	elastic-compat:aws/route53_resolver_logs/test-route53/expected.ndjson	same		
+does-not-exist.example.com	{"registered_domain":"example.com","subdomain":"does-not-exist","top_level_domain":"com"}	elastic-compat:aws/route53_resolver_logs/test-route53/expected.ndjson	same		
+__cloud_init_expected_not_found__	{"registered_domain":"__cloud_init_expected_not_found__","top_level_domain":"__cloud_init_expected_not_found__"}	elastic-compat:aws/route53_resolver_logs/test-route53/expected.ndjson	opt	{"top_level_domain":"__cloud_init_expected_not_found__"}	
+example.invalid	{"registered_domain":"example.invalid","top_level_domain":"invalid"}	elastic-compat:aws/route53_resolver_logs/test-route53/expected.ndjson	same		
+instance-data	{"registered_domain":"instance-data","top_level_domain":"instance-data"}	elastic-compat:aws/route53_resolver_logs/test-route53/expected.ndjson	opt	{"top_level_domain":"instance-data"}	
+__cloud_init_expected_not_found__.ec2.internal	{"registered_domain":"ec2.internal","subdomain":"__cloud_init_expected_not_found__","top_level_domain":"internal"}	elastic-compat:aws/route53_resolver_logs/test-route53/expected.ndjson	same		
+amazonlinux-2-repos-us-east-1.s3.dualstack.us-east-1.amazonaws.com	{"registered_domain":"amazonlinux-2-repos-us-east-1.s3.dualstack.us-east-1.amazonaws.com","top_level_domain":"s3.dualstack.us-east-1.amazonaws.com"}	elastic-compat:aws/route53_resolver_logs/test-route53/expected.ndjson	same		
+ec2-instance-connect.us-east-1.amazonaws.com	{"registered_domain":"ec2-instance-connect.us-east-1.amazonaws.com","top_level_domain":"us-east-1.amazonaws.com"}	elastic-compat:aws/route53_resolver_logs/test-route53/expected.ndjson	same		
+s3-r-w.dualstack.us-east-1.amazonaws.com	{"registered_domain":"dualstack.us-east-1.amazonaws.com","subdomain":"s3-r-w","top_level_domain":"us-east-1.amazonaws.com"}	elastic-compat:aws/route53_resolver_logs/test-route53/expected.ndjson	same		
+s3-r-w.us-east-1.amazonaws.com	{"registered_domain":"s3-r-w.us-east-1.amazonaws.com","top_level_domain":"us-east-1.amazonaws.com"}	elastic-compat:aws/route53_resolver_logs/test-route53/expected.ndjson	same		
+amazonlinux-2-repos-us-east-1.s3.us-east-1.amazonaws.com	{"registered_domain":"amazonlinux-2-repos-us-east-1.s3.us-east-1.amazonaws.com","top_level_domain":"s3.us-east-1.amazonaws.com"}	elastic-compat:aws/route53_resolver_logs/test-route53/expected.ndjson	same		
+156.20.160.89.in-addr.arpa	{"registered_domain":"89.in-addr.arpa","subdomain":"156.20.160","top_level_domain":"in-addr.arpa"}	elastic-compat:aws/route53_resolver_logs/test-route53/expected.ndjson	same		
+1.amazon.pool.ntp.org	{"registered_domain":"ntp.org","subdomain":"1.amazon.pool","top_level_domain":"org"}	elastic-compat:aws/route53_resolver_logs/test-route53/expected.ndjson	same		
+2.amazon.pool.ntp.org	{"registered_domain":"ntp.org","subdomain":"2.amazon.pool","top_level_domain":"org"}	elastic-compat:aws/route53_resolver_logs/test-route53/expected.ndjson	same		
+0.amazon.pool.ntp.org	{"registered_domain":"ntp.org","subdomain":"0.amazon.pool","top_level_domain":"org"}	elastic-compat:aws/route53_resolver_logs/test-route53/expected.ndjson	same		
+143.69.2.81.in-addr.arpa	{"registered_domain":"81.in-addr.arpa","subdomain":"143.69.2","top_level_domain":"in-addr.arpa"}	elastic-compat:aws/route53_resolver_logs/test-route53/expected.ndjson	same		
+test.example.com	{"registered_domain":"example.com","subdomain":"test","top_level_domain":"com"}	elastic-compat:aws/route53_resolver_logs/test-route53/expected.ndjson	same		
+abcd.example.com	{"registered_domain":"example.com","subdomain":"abcd","top_level_domain":"com"}	elastic-compat:aws/route53_resolver_logs/test-route53/expected.ndjson	same		
+15.199.16.175.in-addr.arpa	{"registered_domain":"175.in-addr.arpa","subdomain":"15.199.16","top_level_domain":"in-addr.arpa"}	elastic-compat:aws/route53_resolver_logs/test-route53/expected.ndjson	same		
+6.c.f.6.a.9.0.e.2.b.9.a.2.f.1.9.2.0.0.4.d.d.a.0.0.4.f.c.2.0.a.2.ip6.arpa	{"registered_domain":"2.ip6.arpa","subdomain":"6.c.f.6.a.9.0.e.2.b.9.a.2.f.1.9.2.0.0.4.d.d.a.0.0.4.f.c.2.0.a","top_level_domain":"ip6.arpa"}	elastic-compat:aws/route53_resolver_logs/test-route53/expected.ndjson	same		
+threatintelweekly.org	{"registered_domain":"threatintelweekly.org","top_level_domain":"org"}	elastic-compat:aws/securityhub_findings/test-securityhub-findings/expected.ndjson	same		
+example2.com	{"registered_domain":"example2.com","top_level_domain":"com"}	elastic-compat:aws/securityhub_findings/test-securityhub-findings/expected.ndjson	same		
+example1.com	{"registered_domain":"example1.com","top_level_domain":"com"}	elastic-compat:aws/securityhub_findings/test-securityhub-findings/expected.ndjson	same		
+www.contoso.com	{"registered_domain":"contoso.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:azure/application_gateway/test-application-gateway-raw/expected.ndjson	same		
+md-qp4jv5snxgk5.z13.blob.storage.azure.net	{"registered_domain":"azure.net","subdomain":"md-qp4jv5snxgk5.z13.blob.storage","top_level_domain":"net"}	elastic-compat:azure/firewall_logs/test-applicationrules-raw/expected.ndjson	same		
+guestconfiguration.azure.com	{"registered_domain":"azure.com","subdomain":"guestconfiguration","top_level_domain":"com"}	elastic-compat:azure/firewall_logs/test-applicationrules-raw/expected.ndjson	same		
+ocsp.msocsp.com	{"registered_domain":"msocsp.com","subdomain":"ocsp","top_level_domain":"com"}	elastic-compat:azure/firewall_logs/test-applicationrules-raw/expected.ndjson	same		
+instance01.westeurope.datafactory.azure.net	{"registered_domain":"azure.net","subdomain":"instance01.westeurope.datafactory","top_level_domain":"net"}	elastic-compat:azure/firewall_logs/test-applicationrules-raw/expected.ndjson	same		
+www.google.com	{"registered_domain":"google.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:azure/firewall_logs/test-applicationrules-raw/expected.ndjson	same		
+au.download.windowsupdate.com	{"registered_domain":"windowsupdate.com","subdomain":"au.download","top_level_domain":"com"}	elastic-compat:azure/firewall_logs/test-applicationrules-raw/expected.ndjson	same		
+www.microsoft.com	{"registered_domain":"microsoft.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:azure/firewall_logs/test-applicationrules-structured-raw/expected.ndjson	same		
+test.us.endpoint.security.microsoft.com	{"registered_domain":"microsoft.com","subdomain":"test.us.endpoint.security","top_level_domain":"com"}	elastic-compat:azure/firewall_logs/test-applicationrules-structured-raw/expected.ndjson	same		
+ntp.ubuntu.com.	{"registered_domain":"ubuntu.com.","subdomain":"ntp","top_level_domain":"com."}	elastic-compat:azure/firewall_logs/test-dnsproxy-structured-raw/expected.ndjson	opt	{"registered_domain":"ubuntu.com","subdomain":"ntp","top_level_domain":"com"}	
+test.us.endpoint.security.microsoft.com.	{"registered_domain":"microsoft.com.","subdomain":"test.us.endpoint.security","top_level_domain":"com."}	elastic-compat:azure/firewall_logs/test-dnsproxy-structured-raw/expected.ndjson	opt	{"registered_domain":"microsoft.com","subdomain":"test.us.endpoint.security","top_level_domain":"com"}	
+wpad.example.com	{"registered_domain":"example.com","subdomain":"wpad","top_level_domain":"com"}	elastic-compat:azure/firewall_logs/test-dnsproxyrules-raw/expected.ndjson	same		
+blob.storage.example.net	{"registered_domain":"example.net","subdomain":"blob.storage","top_level_domain":"net"}	elastic-compat:azure/firewall_logs/test-dnsproxyrules-raw/expected.ndjson	same		
+ocsp.sca1b.amazontrust.com	{"registered_domain":"amazontrust.com","subdomain":"ocsp.sca1b","top_level_domain":"com"}	elastic-compat:azure/firewall_logs/test-networkrules-raw/expected.ndjson	same		
+graph.microsoft.com	{"registered_domain":"microsoft.com","subdomain":"graph","top_level_domain":"com"}	elastic-compat:azure/graphactivitylogs/test-activitylogs-raw/expected.ndjson	same		
+azure-aifoundry-apm.azure-api.net	{"registered_domain":"azure-aifoundry-apm.azure-api.net","top_level_domain":"azure-api.net"}	elastic-compat:azure_ai_foundry/logs/test-ai-foundry-gateway/expected.ndjson	same		
+azure-ai-foundry-apim.azure-api.net	{"registered_domain":"azure-ai-foundry-apim.azure-api.net","top_level_domain":"azure-api.net"}	elastic-compat:azure_ai_foundry/logs/test-ai-foundry-gateway/expected.ndjson	same		
+erp.testcloud.com	{"registered_domain":"testcloud.com","subdomain":"erp","top_level_domain":"com"}	elastic-compat:azure_frontdoor/access/test-fdaccess/expected.ndjson	same		
+test.internal.orangemushroom-b8de5ef7.westus2.azurecontainerapps.io	{"registered_domain":"azurecontainerapps.io","subdomain":"test.internal.orangemushroom-b8de5ef7.westus2","top_level_domain":"io"}	elastic-compat:azure_frontdoor/health_probe/test-health-probe/expected.ndjson	same		
+backend.example.com	{"registered_domain":"example.com","subdomain":"backend","top_level_domain":"com"}	elastic-compat:azure_frontdoor/health_probe/test-health-probe/expected.ndjson	same		
+connect.testcloud.com	{"registered_domain":"testcloud.com","subdomain":"connect","top_level_domain":"com"}	elastic-compat:azure_frontdoor/waf/test-fdwaf/expected.ndjson	same		
+azure-openai-apm.azure-api.net	{"registered_domain":"azure-openai-apm.azure-api.net","top_level_domain":"azure-api.net"}	elastic-compat:azure_openai/logs/test-open-ai-gateway/expected.ndjson	same		
+www.heise.de	{"registered_domain":"heise.de","subdomain":"www","top_level_domain":"de"}	elastic-compat:barracuda_cloudgen_firewall/log/test-web/expected.ndjson	same		
+clientservices.googleapis.com	{"registered_domain":"clientservices.googleapis.com","top_level_domain":"googleapis.com"}	elastic-compat:barracuda_cloudgen_firewall/log/test-web/expected.ndjson	same		
+ns02.domaincontrol.com	{"registered_domain":"domaincontrol.com","subdomain":"ns02","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+ns01.domaincontrol.com	{"registered_domain":"domaincontrol.com","subdomain":"ns01","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+example-com.mail.protection.outlook.com	{"registered_domain":"outlook.com","subdomain":"example-com.mail.protection","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+login.windows.net	{"registered_domain":"windows.net","subdomain":"login","top_level_domain":"net"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+sts.windows.net	{"registered_domain":"windows.net","subdomain":"sts","top_level_domain":"net"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+pas.windows.net	{"registered_domain":"windows.net","subdomain":"pas","top_level_domain":"net"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+hub.docker.com	{"registered_domain":"docker.com","subdomain":"hub","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+blsgvt.com	{"registered_domain":"blsgvt.com","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+o365.example.com	{"registered_domain":"example.com","subdomain":"o365","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+o365-example-com.mail.protection.outlook.com	{"registered_domain":"outlook.com","subdomain":"o365-example-com.mail.protection","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+redirector.example.com	{"registered_domain":"example.com","subdomain":"redirector","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+blog.example.com	{"registered_domain":"example.com","subdomain":"blog","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+redirector3.example.com	{"registered_domain":"example.com","subdomain":"redirector3","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+redirector4.example.com	{"registered_domain":"example.com","subdomain":"redirector4","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+example.github.io	{"registered_domain":"example.github.io","top_level_domain":"github.io"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+target.substack-custom-domains.com	{"registered_domain":"substack-custom-domains.com","subdomain":"target","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+pentest3.example.com	{"registered_domain":"example.com","subdomain":"pentest3","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+redirector2.example.com	{"registered_domain":"example.com","subdomain":"redirector2","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+redirector5.example.com	{"registered_domain":"example.com","subdomain":"redirector5","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+autodiscover.example.com	{"registered_domain":"example.com","subdomain":"autodiscover","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+lab.example.com	{"registered_domain":"example.com","subdomain":"lab","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+lab-dev.example.com	{"registered_domain":"example.com","subdomain":"lab-dev","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+autodiscover.outlook.com	{"registered_domain":"outlook.com","subdomain":"autodiscover","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+2fbucketeer-e05bbc84-baa3-437e-9518-adb32be77984.s3.amazonaws.com	{"registered_domain":"2fbucketeer-e05bbc84-baa3-437e-9518-adb32be77984.s3.amazonaws.com","top_level_domain":"s3.amazonaws.com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+livekit-egress-custom-recorder.s3-website-us-east-1.amazonaws.com	{"registered_domain":"livekit-egress-custom-recorder.s3-website-us-east-1.amazonaws.com","top_level_domain":"s3-website-us-east-1.amazonaws.com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+bucketeer-e05bbc84-baa3-437e-9518-adb32be77984.s3.amazonaws.com	{"registered_domain":"bucketeer-e05bbc84-baa3-437e-9518-adb32be77984.s3.amazonaws.com","top_level_domain":"s3.amazonaws.com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+2fsubstack-post-media.s3.amazonaws.com	{"registered_domain":"2fsubstack-post-media.s3.amazonaws.com","top_level_domain":"s3.amazonaws.com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+mux-livestream-assets.s3.us-east-1.amazonaws.com	{"registered_domain":"mux-livestream-assets.s3.us-east-1.amazonaws.com","top_level_domain":"s3.us-east-1.amazonaws.com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+substack-video.s3.amazonaws.com	{"registered_domain":"substack-video.s3.amazonaws.com","top_level_domain":"s3.amazonaws.com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+substack-post-media.s3.amazonaws.com	{"registered_domain":"substack-post-media.s3.amazonaws.com","top_level_domain":"s3.amazonaws.com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+linkedin.com	{"registered_domain":"linkedin.com","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+facebook.com	{"registered_domain":"facebook.com","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+twitter.com	{"registered_domain":"twitter.com","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+discord.gg	{"registered_domain":"discord.gg","top_level_domain":"gg"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+github.com	{"registered_domain":"github.com","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+www.linkedin.com	{"registered_domain":"linkedin.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+substack.com	{"registered_domain":"substack.com","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+gist.github.com	{"registered_domain":"github.com","subdomain":"gist","top_level_domain":"com"}	elastic-compat:bbot/asm_intel/test-bbot-v2-ndjson/expected.ndjson	same		
+1.128.0.16	{"registered_domain":"0.16","subdomain":"1.128","top_level_domain":"16"}	elastic-compat:beelzebub/logs/test-logs-ndjson/expected.ndjson	same		
+localhost	{"registered_domain":"localhost","top_level_domain":"localhost"}	elastic-compat:beelzebub/logs/test-logs-ndjson/expected.ndjson	opt	{"top_level_domain":"localhost"}	
+foo.example.com	{"registered_domain":"example.com","subdomain":"foo","top_level_domain":"com"}	elastic-compat:beyondtrust_epm/event/test-event/expected.ndjson	same		
+admin-host	{"registered_domain":"admin-host","top_level_domain":"admin-host"}	elastic-compat:beyondtrust_pra/access_session/test-event/expected.ndjson	opt	{"top_level_domain":"admin-host"}	
+192.168.0.1	{"registered_domain":"0.1","subdomain":"192.168","top_level_domain":"1"}	elastic-compat:bitdefender/push_notifications/test-push-notification-jsonrpc/expected.ndjson	same		
+dns-query.example.com	{"registered_domain":"example.com","subdomain":"dns-query","top_level_domain":"com"}	elastic-compat:cato_networks/event/test-event/expected.ndjson	same		
+anonymizer.example.com	{"registered_domain":"example.com","subdomain":"anonymizer","top_level_domain":"com"}	elastic-compat:cato_networks/event/test-event/expected.ndjson	same		
+dns.google	{"registered_domain":"dns.google","top_level_domain":"google"}	elastic-compat:cato_networks/event/test-event/expected.ndjson	same		
+it.example.com	{"registered_domain":"example.com","subdomain":"it","top_level_domain":"com"}	elastic-compat:cato_networks/event/test-event/expected.ndjson	same		
+suspicious.example.net	{"registered_domain":"example.net","subdomain":"suspicious","top_level_domain":"net"}	elastic-compat:cato_networks/event/test-event/expected.ndjson	same		
+centos7	{"registered_domain":"centos7","top_level_domain":"centos7"}	elastic-compat:cef/log/test-syslog/expected.ndjson	opt	{"top_level_domain":"centos7"}	
+WIN-RM6HM42G65V	{"registered_domain":"win-rm6hm42g65v","top_level_domain":"win-rm6hm42g65v"}	elastic-compat:cef/log/test-trend-micro/expected.ndjson	opt	{"top_level_domain":"win-rm6hm42g65v"}	
+'auditTest_domain'	{"registered_domain":"'audittest_domain'","top_level_domain":"'audittest_domain'"}	elastic-compat:checkpoint/firewall/test-checkpoint-audit/expected.ndjson	opt	{"top_level_domain":"'audittest_domain'"}	
+'testUser_domain'	{"registered_domain":"'testuser_domain'","top_level_domain":"'testuser_domain'"}	elastic-compat:checkpoint/firewall/test-checkpoint-audit/expected.ndjson	opt	{"top_level_domain":"'testuser_domain'"}	
+machine.checkpoint.net	{"registered_domain":"checkpoint.net","subdomain":"machine","top_level_domain":"net"}	elastic-compat:checkpoint/firewall/test-checkpoint-audit/expected.ndjson	same		
+auditTest_domain	{"registered_domain":"audittest_domain","top_level_domain":"audittest_domain"}	elastic-compat:checkpoint/firewall/test-checkpoint-audit/expected.ndjson	opt	{"top_level_domain":"audittest_domain"}	
+desktop0001.example.local	{"registered_domain":"example.local","subdomain":"desktop0001","top_level_domain":"local"}	elastic-compat:checkpoint/firewall/test-checkpoint-authentication/expected.ndjson	same		
+relay599.rdnssender.com	{"registered_domain":"rdnssender.com","subdomain":"relay599","top_level_domain":"com"}	elastic-compat:checkpoint/firewall/test-checkpoint-authentication/expected.ndjson	same		
+cp_console.example.local	{"registered_domain":"example.local","subdomain":"cp_console","top_level_domain":"local"}	elastic-compat:checkpoint/firewall/test-checkpoint-authentication/expected.ndjson	same		
+192.168.32.48	{"registered_domain":"32.48","subdomain":"192.168","top_level_domain":"48"}	elastic-compat:checkpoint/firewall/test-checkpoint/expected.ndjson	same		
+EXAMPLE.LOCAL	{"registered_domain":"example.local","top_level_domain":"local"}	elastic-compat:checkpoint/firewall/test-checkpoint/expected.ndjson	same		
+xxx.com	{"registered_domain":"xxx.com","top_level_domain":"com"}	elastic-compat:checkpoint/firewall/test-r80x/expected.ndjson	same		
+orac	{"registered_domain":"orac","top_level_domain":"orac"}	elastic-compat:checkpoint/firewall/test-r81x/expected.ndjson	opt	{"top_level_domain":"orac"}	
+zen	{"registered_domain":"zen","top_level_domain":"zen"}	elastic-compat:checkpoint/firewall/test-r81x/expected.ndjson	opt	{"top_level_domain":"zen"}	
+SMC User	{"registered_domain":"smc user","top_level_domain":"smc user"}	elastic-compat:checkpoint/firewall/test-r81x/expected.ndjson	opt	{"top_level_domain":"smc user"}	
+sc1.checkpoint.com	{"registered_domain":"checkpoint.com","subdomain":"sc1","top_level_domain":"com"}	elastic-compat:checkpoint/firewall/test-r81x/expected.ndjson	same		
+livingliquidz.com	{"registered_domain":"livingliquidz.com","top_level_domain":"com"}	elastic-compat:checkpoint_harmony_endpoint/urlfiltering/test-urlfiltering-info-severity/expected.ndjson	same		
+secure.indeed.com	{"registered_domain":"indeed.com","subdomain":"secure","top_level_domain":"com"}	elastic-compat:checkpoint_harmony_endpoint/urlfiltering/test-urlfiltering-info-severity/expected.ndjson	same		
+main.sbm-demo.xyz	{"registered_domain":"sbm-demo.xyz","subdomain":"main","top_level_domain":"xyz"}	elastic-compat:checkpoint_harmony_endpoint/zerophishing/test-zerophishing-high-severity/expected.ndjson	same		
+192.18.4	{"registered_domain":"18.4","subdomain":"192","top_level_domain":"4"}	elastic-compat:cisco_asa/log/additional_messages/expected.ndjson	same		
+192.1682.2.2	{"registered_domain":"2.2","subdomain":"192.1682","top_level_domain":"2"}	elastic-compat:cisco_asa/log/additional_messages/expected.ndjson	same		
+10.20.30.40	{"registered_domain":"30.40","subdomain":"10.20","top_level_domain":"40"}	elastic-compat:cisco_asa/log/additional_messages/expected.ndjson	same		
+somedomainname.local	{"registered_domain":"somedomainname.local","top_level_domain":"local"}	elastic-compat:cisco_asa/log/additional_messages/expected.ndjson	same		
+console	{"registered_domain":"console","top_level_domain":"console"}	elastic-compat:cisco_asa/log/additional_messages/expected.ndjson	opt	{"top_level_domain":"console"}	
+target.destination.hostname.local	{"registered_domain":"hostname.local","subdomain":"target.destination","top_level_domain":"local"}	elastic-compat:cisco_asa/log/hostnames/expected.ndjson	same		
+Prod-host.name.addr	{"registered_domain":"name.addr","subdomain":"prod-host","top_level_domain":"addr"}	elastic-compat:cisco_asa/log/hostnames/expected.ndjson	same		
+shule	{"registered_domain":"shule","top_level_domain":"shule"}	elastic-compat:cisco_asa/log/non-canonical/expected.ndjson	opt	{"top_level_domain":"shule"}	
+exp_srv	{"registered_domain":"exp_srv","top_level_domain":"exp_srv"}	elastic-compat:cisco_asa/log/non-canonical/expected.ndjson	opt	{"top_level_domain":"exp_srv"}	
+ns10	{"registered_domain":"ns10","top_level_domain":"ns10"}	elastic-compat:cisco_asa/log/non-canonical/expected.ndjson	opt	{"top_level_domain":"ns10"}	
+exp-angle	{"registered_domain":"exp-angle","top_level_domain":"exp-angle"}	elastic-compat:cisco_asa/log/non-canonical/expected.ndjson	opt	{"top_level_domain":"exp-angle"}	
+sh-mailgw1	{"registered_domain":"sh-mailgw1","top_level_domain":"sh-mailgw1"}	elastic-compat:cisco_asa/log/non-canonical/expected.ndjson	opt	{"top_level_domain":"sh-mailgw1"}	
+exp-wait	{"registered_domain":"exp-wait","top_level_domain":"exp-wait"}	elastic-compat:cisco_asa/log/non-canonical/expected.ndjson	opt	{"top_level_domain":"exp-wait"}	
+exp-srv	{"registered_domain":"exp-srv","top_level_domain":"exp-srv"}	elastic-compat:cisco_asa/log/non-canonical/expected.ndjson	opt	{"top_level_domain":"exp-srv"}	
+eth0_fw	{"registered_domain":"eth0_fw","top_level_domain":"eth0_fw"}	elastic-compat:cisco_asa/log/non-canonical/expected.ndjson	opt	{"top_level_domain":"eth0_fw"}	
+mirror.example.com	{"registered_domain":"example.com","subdomain":"mirror","top_level_domain":"com"}	elastic-compat:cisco_asa/log/non-canonical/expected.ndjson	same		
+mirror	{"registered_domain":"mirror","top_level_domain":"mirror"}	elastic-compat:cisco_asa/log/non-canonical/expected.ndjson	opt	{"top_level_domain":"mirror"}	
+WHAT-IS-THIS-A-HOSTNAME-192.0.2.244	{"registered_domain":"2.244","subdomain":"what-is-this-a-hostname-192.0","top_level_domain":"244"}	elastic-compat:cisco_asa/log/not-ip/expected.ndjson	same		
+example.org	{"registered_domain":"example.org","top_level_domain":"org"}	elastic-compat:cisco_asa/log/not-ip/expected.ndjson	same		
+OCSP_Server	{"registered_domain":"ocsp_server","top_level_domain":"ocsp_server"}	elastic-compat:cisco_asa/log/sample/expected.ndjson	opt	{"top_level_domain":"ocsp_server"}	
+www.example.net	{"registered_domain":"example.net","subdomain":"www","top_level_domain":"net"}	elastic-compat:cisco_asa/log/sample/expected.ndjson	same		
+testingserver.com	{"registered_domain":"testingserver.com","top_level_domain":"com"}	elastic-compat:cisco_asa/log/sample/expected.ndjson	same		
+81.2.69.1452	{"registered_domain":"69.1452","subdomain":"81.2","top_level_domain":"1452"}	elastic-compat:cisco_asa/log/sample/expected.ndjson	same		
+admin-xxxxxxxx.duosecurity.com	{"registered_domain":"duosecurity.com","subdomain":"admin-xxxxxxxx","top_level_domain":"com"}	elastic-compat:cisco_duo/trust_monitor/test-trust-monitor/expected.ndjson	same		
+elastic.co	{"registered_domain":"elastic.co","top_level_domain":"co"}	elastic-compat:cisco_ftd/log/dns/expected.ndjson	same		
+www.elastic.co	{"registered_domain":"elastic.co","subdomain":"www","top_level_domain":"co"}	elastic-compat:cisco_ftd/log/dns/expected.ndjson	same		
+refusedthis.com	{"registered_domain":"refusedthis.com","top_level_domain":"com"}	elastic-compat:cisco_ftd/log/dns/expected.ndjson	same		
+laskdfjlaksdf.elastic.co	{"registered_domain":"elastic.co","subdomain":"laskdfjlaksdf","top_level_domain":"co"}	elastic-compat:cisco_ftd/log/dns/expected.ndjson	same		
+ns-1168.awsdns-18.org	{"registered_domain":"awsdns-18.org","subdomain":"ns-1168","top_level_domain":"org"}	elastic-compat:cisco_ftd/log/dns/expected.ndjson	same		
+_http._tcp.security.ubuntu.com	{"registered_domain":"ubuntu.com","subdomain":"_http._tcp.security","top_level_domain":"com"}	elastic-compat:cisco_ftd/log/dns/expected.ndjson	same		
+eu-central-1.ec2.archive.ubuntu.com	{"registered_domain":"ubuntu.com","subdomain":"eu-central-1.ec2.archive","top_level_domain":"com"}	elastic-compat:cisco_ftd/log/security-connection/expected.ndjson	same		
+siem-inside	{"registered_domain":"siem-inside","top_level_domain":"siem-inside"}	elastic-compat:cisco_ftd/log/security-connection/expected.ndjson	opt	{"top_level_domain":"siem-inside"}	
+www.eicar.org	{"registered_domain":"eicar.org","subdomain":"www","top_level_domain":"org"}	elastic-compat:cisco_ftd/log/security-connection/expected.ndjson	same		
+10.0.100.30	{"registered_domain":"100.30","subdomain":"10.0","top_level_domain":"30"}	elastic-compat:cisco_ftd/log/security-connection/expected.ndjson	same		
+10.0.100.30:8000	{"registered_domain":"100.30:8000","subdomain":"10.0","top_level_domain":"30:8000"}	elastic-compat:cisco_ftd/log/security-connection/expected.ndjson	same		
+18.197.225.123	{"registered_domain":"225.123","subdomain":"18.197","top_level_domain":"123"}	elastic-compat:cisco_ftd/log/security-file-malware/expected.ndjson	same		
+bad-malwaresite-grr.info	{"registered_domain":"bad-malwaresite-grr.info","top_level_domain":"info"}	elastic-compat:cisco_ftd/log/security-malware-site/expected.ndjson	same		
+eyedropper-color-pick.info	{"registered_domain":"eyedropper-color-pick.info","top_level_domain":"info"}	elastic-compat:cisco_ftd/log/security-malware-site/expected.ndjson	same		
+bitbucket.org	{"registered_domain":"bitbucket.org","top_level_domain":"org"}	elastic-compat:cisco_meraki/log/test-urls/expected.ndjson	same		
+lh3.googleusercontent.com	{"registered_domain":"googleusercontent.com","subdomain":"lh3","top_level_domain":"com"}	elastic-compat:cisco_meraki/log/test-urls/expected.ndjson	same		
+www.msftconnecttest.com	{"registered_domain":"msftconnecttest.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:cisco_meraki/log/test-urls/expected.ndjson	same		
+unknown	{"registered_domain":"unknown","top_level_domain":"unknown"}	elastic-compat:cisco_secure_email_gateway/log/test-common-consolidated-event/expected.ndjson	opt	{"top_level_domain":"unknown"}	
+example.cisco.com	{"registered_domain":"cisco.com","subdomain":"example","top_level_domain":"com"}	elastic-compat:cisco_secure_email_gateway/log/test-common-consolidated-event/expected.ndjson	same		
+mail-oi1-f182.google.com	{"registered_domain":"google.com","subdomain":"mail-oi1-f182","top_level_domain":"com"}	elastic-compat:cisco_secure_email_gateway/log/test-common-consolidated-event/expected.ndjson	same		
+company.example.com	{"registered_domain":"example.com","subdomain":"company","top_level_domain":"com"}	elastic-compat:cisco_secure_email_gateway/log/test-common-consolidated-event/expected.ndjson	same		
+mail-q6by9-a42.google.com	{"registered_domain":"google.com","subdomain":"mail-q6by9-a42","top_level_domain":"com"}	elastic-compat:cisco_secure_email_gateway/log/test-common-consolidated-event/expected.ndjson	same		
+smtp-out.us-west-1.amazon.com	{"registered_domain":"amazon.com","subdomain":"smtp-out.us-west-1","top_level_domain":"com"}	elastic-compat:cisco_secure_email_gateway/log/test-common-consolidated-event/expected.ndjson	same		
+mail-db8eur05lp2105.outbound.protection.outlook.com	{"registered_domain":"outlook.com","subdomain":"mail-db8eur05lp2105.outbound.protection","top_level_domain":"com"}	elastic-compat:cisco_secure_email_gateway/log/test-common-consolidated-event/expected.ndjson	same		
+gr1.mta.exacttarget.com	{"registered_domain":"exacttarget.com","subdomain":"gr1.mta","top_level_domain":"com"}	elastic-compat:cisco_secure_email_gateway/log/test-common-consolidated-event/expected.ndjson	same		
+mailout12.example.com	{"registered_domain":"example.com","subdomain":"mailout12","top_level_domain":"com"}	elastic-compat:cisco_secure_email_gateway/log/test-common-consolidated-event/expected.ndjson	same		
+shost@example.com	{"registered_domain":"shost@example.com","top_level_domain":"com"}	elastic-compat:cisco_secure_email_gateway/log/test-common-consolidated-event/expected.ndjson	same		
+http://example.com/example/example.txt.com	{"registered_domain":"txt.com","subdomain":"http://example.com/example/example","top_level_domain":"com"}	elastic-compat:cisco_secure_email_gateway/log/test-common-text-mail/expected.ndjson	same		
+redacted.redactedMailFrom.com	{"registered_domain":"redactedmailfrom.com","subdomain":"redacted","top_level_domain":"com"}	elastic-compat:cisco_secure_email_gateway/log/test-common-text-mail/expected.ndjson	same		
+google.com	{"registered_domain":"google.com","top_level_domain":"com"}	elastic-compat:cisco_umbrella/log/test-umbrella-dlplogs/expected.ndjson	same		
+eu-v20.events.data.microsoft.com	{"registered_domain":"microsoft.com","subdomain":"eu-v20.events.data","top_level_domain":"com"}	elastic-compat:cisco_umbrella/log/test-umbrella-dnslogs/expected.ndjson	same		
+i.ytimg.com	{"registered_domain":"ytimg.com","subdomain":"i","top_level_domain":"com"}	elastic-compat:cisco_umbrella/log/test-umbrella-dnslogs/expected.ndjson	same		
+outlook.office365.com	{"registered_domain":"office365.com","subdomain":"outlook","top_level_domain":"com"}	elastic-compat:cisco_umbrella/log/test-umbrella-dnslogs/expected.ndjson	same		
+test.servicebus.windows.net	{"registered_domain":"test.servicebus.windows.net","top_level_domain":"servicebus.windows.net"}	elastic-compat:cisco_umbrella/log/test-umbrella-dnslogs/expected.ndjson	same		
+domain-visited.com	{"registered_domain":"domain-visited.com","top_level_domain":"com"}	elastic-compat:cisco_umbrella/log/test-umbrella-dnslogs/expected.ndjson	same		
+android.googleapis.com	{"registered_domain":"android.googleapis.com","top_level_domain":"googleapis.com"}	elastic-compat:cisco_umbrella/log/test-umbrella-dnslogs/expected.ndjson	same		
+d27xxe7juh1us6.cloudfront.net	{"registered_domain":"d27xxe7juh1us6.cloudfront.net","top_level_domain":"cloudfront.net"}	elastic-compat:cisco_umbrella/log/test-umbrella-dnslogs/expected.ndjson	same		
+us-v10c.events.data.microsoft.com	{"registered_domain":"microsoft.com","subdomain":"us-v10c.events.data","top_level_domain":"com"}	elastic-compat:cisco_umbrella/log/test-umbrella-dnslogs/expected.ndjson	same		
+presence.gcc.teams.microsoft.com	{"registered_domain":"microsoft.com","subdomain":"presence.gcc.teams","top_level_domain":"com"}	elastic-compat:cisco_umbrella/log/test-umbrella-dnslogs/expected.ndjson	same		
+luna.avcdn.net	{"registered_domain":"avcdn.net","subdomain":"luna","top_level_domain":"net"}	elastic-compat:cisco_umbrella/log/test-umbrella-proxylogs/expected.ndjson	same		
+analyticsnew.overwolf.com	{"registered_domain":"overwolf.com","subdomain":"analyticsnew","top_level_domain":"com"}	elastic-compat:cisco_umbrella/log/test-umbrella-proxylogs/expected.ndjson	same		
+subdomain.domain.com	{"registered_domain":"domain.com","subdomain":"subdomain","top_level_domain":"com"}	elastic-compat:citrix_adc/log/test-citrix-native/expected.ndjson	same		
+elastic.test.com	{"registered_domain":"test.com","subdomain":"elastic","top_level_domain":"com"}	elastic-compat:citrix_adc/log/test-citrix-rfc5424/expected.ndjson	same		
+elastic.test.test	{"registered_domain":"test.test","subdomain":"elastic","top_level_domain":"test"}	elastic-compat:citrix_adc/log/test-citrix-rfc5424/expected.ndjson	same		
+test.customdomain.com	{"registered_domain":"customdomain.com","subdomain":"test","top_level_domain":"com"}	elastic-compat:citrix_adc/log/test-citrix-sslvpn-message/expected.ndjson	same		
+noschnaps.northyork-sports.org	{"registered_domain":"northyork-sports.org","subdomain":"noschnaps","top_level_domain":"org"}	elastic-compat:citrix_adc/log/test-citrix-sslvpn-message/expected.ndjson	same		
+aaron.stratum8.net	{"registered_domain":"stratum8.net","subdomain":"aaron","top_level_domain":"net"}	elastic-compat:citrix_adc/log/test-citrix-waf-cef/expected.ndjson	same		
+vpx247.example.net	{"registered_domain":"example.net","subdomain":"vpx247","top_level_domain":"net"}	elastic-compat:citrix_adc/log/test-citrix-waf-cef/expected.ndjson	same		
+some.url.com	{"registered_domain":"url.com","subdomain":"some","top_level_domain":"com"}	elastic-compat:citrix_adc/log/test-citrix-waf-native-14-1/expected.ndjson	same		
+www.example.org	{"registered_domain":"example.org","subdomain":"www","top_level_domain":"org"}	elastic-compat:citrix_adc/log/test-citrix-waf-native/expected.ndjson	same		
+1.128.0.0	{"registered_domain":"0.0","subdomain":"1.128","top_level_domain":"0"}	elastic-compat:citrix_adc/log/test-citrix-waf-native/expected.ndjson	same		
+example.domain.com	{"registered_domain":"domain.com","subdomain":"example","top_level_domain":"com"}	elastic-compat:citrix_adc/log/test-citrix-waf-native/expected.ndjson	same		
+some-domain.company.com	{"registered_domain":"company.com","subdomain":"some-domain","top_level_domain":"com"}	elastic-compat:citrix_adc/log/test-citrix-waf-native/expected.ndjson	same		
+service.example.org	{"registered_domain":"example.org","subdomain":"service","top_level_domain":"org"}	elastic-compat:citrix_adc/log/test-citrix-waf-native/expected.ndjson	same		
+citrix.example.com	{"registered_domain":"example.com","subdomain":"citrix","top_level_domain":"com"}	elastic-compat:citrix_adc/log/test-citrix-waf-native/expected.ndjson	same		
+url.local	{"registered_domain":"url.local","top_level_domain":"local"}	elastic-compat:citrix_waf/log/test-citrix-waf-rfc5424/expected.ndjson	same		
+EP-1002562	{"registered_domain":"ep-1002562","top_level_domain":"ep-1002562"}	elastic-compat:claroty_ctd/event/test-event/expected.ndjson	opt	{"top_level_domain":"ep-1002562"}	
+EP-1002321	{"registered_domain":"ep-1002321","top_level_domain":"ep-1002321"}	elastic-compat:claroty_ctd/event/test-event/expected.ndjson	opt	{"top_level_domain":"ep-1002321"}	
+DISKVM	{"registered_domain":"diskvm","top_level_domain":"diskvm"}	elastic-compat:claroty_ctd/event/test-event/expected.ndjson	opt	{"top_level_domain":"diskvm"}	
+EndPoint1A	{"registered_domain":"endpoint1a","top_level_domain":"endpoint1a"}	elastic-compat:claroty_ctd/event/test-event/expected.ndjson	opt	{"top_level_domain":"endpoint1a"}	
+Endpoint2	{"registered_domain":"endpoint2","top_level_domain":"endpoint2"}	elastic-compat:claroty_ctd/event/test-event/expected.ndjson	opt	{"top_level_domain":"endpoint2"}	
+Endpoint1	{"registered_domain":"endpoint1","top_level_domain":"endpoint1"}	elastic-compat:claroty_ctd/event/test-event/expected.ndjson	opt	{"top_level_domain":"endpoint1"}	
+dsthost	{"registered_domain":"dsthost","top_level_domain":"dsthost"}	elastic-compat:claroty_ctd/event/test-event/expected.ndjson	opt	{"top_level_domain":"dsthost"}	
+srchost	{"registered_domain":"srchost","top_level_domain":"srchost"}	elastic-compat:claroty_ctd/event/test-event/expected.ndjson	opt	{"top_level_domain":"srchost"}	
+cf-analytics.com	{"registered_domain":"cf-analytics.com","top_level_domain":"com"}	elastic-compat:cloudflare/logpull/test-http-json/expected.ndjson	same		
+eqlplayground.io	{"registered_domain":"eqlplayground.io","top_level_domain":"io"}	elastic-compat:cloudflare/logpull/test-http-json/expected.ndjson	same		
+partner-zt-logs.cloudflareaccess.com/warp	{"registered_domain":"cloudflareaccess.com/warp","subdomain":"partner-zt-logs","top_level_domain":"com/warp"}	elastic-compat:cloudflare_logpush/access_request/test-pipeline-access-request/expected.ndjson	same		
+nonexistentdomain.xyz	{"registered_domain":"nonexistentdomain.xyz","top_level_domain":"xyz"}	elastic-compat:cloudflare_logpush/dns_firewall/test-pipeline-dns-firewall/expected.ndjson	same		
+xyz.example.com	{"registered_domain":"example.com","subdomain":"xyz","top_level_domain":"com"}	elastic-compat:cloudflare_logpush/firewall_event/test-pipeline-firewall-event/expected.ndjson	same		
+logs.nota.real.name	{"registered_domain":"real.name","subdomain":"logs.nota","top_level_domain":"name"}	elastic-compat:cloudflare_logpush/firewall_event/test-pipeline-firewall-event/expected.ndjson	same		
+shop.example.com	{"registered_domain":"example.com","subdomain":"shop","top_level_domain":"com"}	elastic-compat:cloudflare_logpush/firewall_event/test-pipeline-firewall-event/expected.ndjson	same		
+security.ubuntu.com	{"registered_domain":"ubuntu.com","subdomain":"security","top_level_domain":"com"}	elastic-compat:cloudflare_logpush/gateway_dns/test-pipeline-gateway-dns/expected.ndjson	same		
+epicunitscan.info	{"registered_domain":"epicunitscan.info","top_level_domain":"info"}	elastic-compat:cloudflare_logpush/gateway_dns/test-pipeline-gateway-dns/expected.ndjson	same		
+login.salesforce.com	{"registered_domain":"salesforce.com","subdomain":"login","top_level_domain":"com"}	elastic-compat:cloudflare_logpush/gateway_dns/test-pipeline-gateway-dns/expected.ndjson	same		
+api.salesforce.com	{"registered_domain":"salesforce.com","subdomain":"api","top_level_domain":"com"}	elastic-compat:cloudflare_logpush/gateway_http/test-pipeline-gateway-http/expected.ndjson	same		
+example.test.gr	{"registered_domain":"test.gr","subdomain":"example","top_level_domain":"gr"}	elastic-compat:cloudflare_logpush/http_request/test-pipeline-http-request/expected.ndjson	same		
+login.example.com	{"registered_domain":"example.com","subdomain":"login","top_level_domain":"com"}	elastic-compat:cloudflare_logpush/http_request/test-pipeline-http-request/expected.ndjson	same		
+api.example.com	{"registered_domain":"example.com","subdomain":"api","top_level_domain":"com"}	elastic-compat:cloudflare_logpush/network_analytics/test-pipeline-network-analytics/expected.ndjson	same		
+booksite.com	{"registered_domain":"booksite.com","top_level_domain":"com"}	elastic-compat:cloudflare_logpush/sinkhole_http/test-pipeline-sinkhole-http/expected.ndjson	same		
+chat-gpt-little-butterfly-0c3d.example.workers.dev	{"registered_domain":"example.workers.dev","subdomain":"chat-gpt-little-butterfly-0c3d","top_level_domain":"workers.dev"}	elastic-compat:cloudflare_logpush/workers_trace/test-pipeline-workers-trace/expected.ndjson	same		
+basic-bundle-broken-darkness-00e7.example.workers.dev	{"registered_domain":"example.workers.dev","subdomain":"basic-bundle-broken-darkness-00e7","top_level_domain":"workers.dev"}	elastic-compat:cloudflare_logpush/workers_trace/test-pipeline-workers-trace/expected.ndjson	same		
+image-resizer-prod.example.workers.dev	{"registered_domain":"example.workers.dev","subdomain":"image-resizer-prod","top_level_domain":"workers.dev"}	elastic-compat:cloudflare_logpush/workers_trace/test-pipeline-workers-trace/expected.ndjson	same		
+19-courier.push.apple.com	{"registered_domain":"apple.com","subdomain":"19-courier.push","top_level_domain":"com"}	elastic-compat:coredns/log/test-coredns-error/expected.ndjson	same		
+avs-alexa-18-na.amazon.com	{"registered_domain":"amazon.com","subdomain":"avs-alexa-18-na","top_level_domain":"com"}	elastic-compat:coredns/log/test-coredns-error/expected.ndjson	same		
+ims-prod07.adobelogin.com	{"registered_domain":"adobelogin.com","subdomain":"ims-prod07","top_level_domain":"com"}	elastic-compat:coredns/log/test-coredns-error/expected.ndjson	same		
+active.vault.service.va.consul	{"registered_domain":"va.consul","subdomain":"active.vault.service","top_level_domain":"consul"}	elastic-compat:coredns/log/test-coredns-error/expected.ndjson	same		
+httpbin.org.cluster.local	{"registered_domain":"cluster.local","subdomain":"httpbin.org","top_level_domain":"local"}	elastic-compat:coredns/log/test-coredns-json/expected.ndjson	same		
+httpbin.org	{"registered_domain":"httpbin.org","top_level_domain":"httpbin.org"}	elastic-compat:coredns/log/test-coredns-json/expected.ndjson	opt	{"top_level_domain":"httpbin.org"}	
+czbaoyu.com	{"registered_domain":"czbaoyu.com","top_level_domain":"com"}	elastic-compat:coredns/log/test-coredns-json/expected.ndjson	same		
+host.example.com	{"registered_domain":"example.com","subdomain":"host","top_level_domain":"com"}	elastic-compat:coredns/log/test-coredns/expected.ndjson	same		
+abc.xyz	{"registered_domain":"abc.xyz","top_level_domain":"xyz"}	elastic-compat:coredns/log/test-coredns/expected.ndjson	same		
+asdf.coma	{"registered_domain":"asdf.coma","top_level_domain":"coma"}	elastic-compat:coredns/log/test-coredns/expected.ndjson	same		
+abc-xyz.com	{"registered_domain":"abc-xyz.com","top_level_domain":"com"}	elastic-compat:coredns/log/test-coredns/expected.ndjson	same		
+vpn.example.com	{"registered_domain":"example.com","subdomain":"vpn","top_level_domain":"com"}	elastic-compat:coredns/log/test-coredns/expected.ndjson	same		
+81.2.69.195	{"registered_domain":"69.195","subdomain":"81.2","top_level_domain":"195"}	elastic-compat:coredns/log/test-coredns/expected.ndjson	same		
+www.yahoo.com	{"registered_domain":"yahoo.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:coredns/log/test-coredns/expected.ndjson	same		
+GH787.net.example.com	{"registered_domain":"example.com","subdomain":"gh787.net","top_level_domain":"com"}	elastic-compat:crowdstrike/alert/test-alert/expected.ndjson	same		
+ABDC454.net.example.com	{"registered_domain":"example.com","subdomain":"abdc454.net","top_level_domain":"com"}	elastic-compat:crowdstrike/alert/test-alert/expected.ndjson	same		
+GH787.abc.example.com	{"registered_domain":"example.com","subdomain":"gh787.abc","top_level_domain":"com"}	elastic-compat:crowdstrike/alert/test-alert/expected.ndjson	same		
+censys.io	{"registered_domain":"censys.io","top_level_domain":"io"}	elastic-compat:crowdstrike/alert/test-correlation-detection/expected.ndjson	same		
+host-nas-01.example.local	{"registered_domain":"example.local","subdomain":"host-nas-01","top_level_domain":"local"}	elastic-compat:crowdstrike/alert/test-correlation-detection/expected.ndjson	same		
+slack.com	{"registered_domain":"slack.com","top_level_domain":"com"}	elastic-compat:crowdstrike/alert/test-correlation-detection/expected.ndjson	same		
+hooks.example.com	{"registered_domain":"example.com","subdomain":"hooks","top_level_domain":"com"}	elastic-compat:cursor/audit/test-cursor-audit-api/expected.ndjson	same		
+components.cyberark.local	{"registered_domain":"cyberark.local","subdomain":"components","top_level_domain":"local"}	elastic-compat:cyberark_pta/events/test-active-dormant-user-syslog/expected.ndjson	same		
+None	{"registered_domain":"none","top_level_domain":"none"}	elastic-compat:cyberark_pta/events/test-active-dormant-user-syslog/expected.ndjson	opt	{"top_level_domain":"none"}	
+dev1.domain.com	{"registered_domain":"domain.com","subdomain":"dev1","top_level_domain":"com"}	elastic-compat:cyberark_pta/events/test-suspected-cred-theft/expected.ndjson	same		
+prod1.domain.com	{"registered_domain":"domain.com","subdomain":"prod1","top_level_domain":"com"}	elastic-compat:cyberark_pta/events/test-suspected-cred-theft/expected.ndjson	same		
+radiussrv.cyberark.local	{"registered_domain":"cyberark.local","subdomain":"radiussrv","top_level_domain":"local"}	elastic-compat:cyberarkpas/audit/test-22-cpm-verify-password/expected.ndjson	same		
+components	{"registered_domain":"components","top_level_domain":"components"}	elastic-compat:cyberarkpas/audit/test-24-cpm-change-password/expected.ndjson	opt	{"top_level_domain":"components"}	
+dbserver.cyberark.local	{"registered_domain":"cyberark.local","subdomain":"dbserver","top_level_domain":"local"}	elastic-compat:cyberarkpas/audit/test-295-retrieve-password/expected.ndjson	same		
+test	{"registered_domain":"test","top_level_domain":"test"}	elastic-compat:cyberarkpas/audit/test-295-retrieve-password/expected.ndjson	opt	{"top_level_domain":"test"}	
+centos8	{"registered_domain":"centos8","top_level_domain":"centos8"}	elastic-compat:cyberarkpas/audit/test-295-retrieve-password/expected.ndjson	opt	{"top_level_domain":"centos8"}	
+oracle.cybr.com	{"registered_domain":"cybr.com","subdomain":"oracle","top_level_domain":"com"}	elastic-compat:cyberarkpas/audit/test-359-sql-command/expected.ndjson	same		
+Driver={MySQL ODBC 5.3 Unicode Driver};server=127.0.0.1;user=root;option=3;port=3306;Password=1234	{"registered_domain":"0.1;user=root;option=3;port=3306;password=1234","subdomain":"driver={mysql odbc 5.3 unicode driver};server=127.0","top_level_domain":"1;user=root;option=3;port=3306;password=1234"}	elastic-compat:cyberarkpas/audit/test-38-cpm-verify-password-failed/expected.ndjson	same		
+tgtsvr01.cybr.com	{"registered_domain":"cybr.com","subdomain":"tgtsvr01","top_level_domain":"com"}	elastic-compat:cyberarkpas/audit/test-412-keystroke-logging/expected.ndjson	same		
+rhel7.cybr.com	{"registered_domain":"cybr.com","subdomain":"rhel7","top_level_domain":"com"}	elastic-compat:cyberarkpas/audit/test-414-cpm-verify-ssh-key/expected.ndjson	same		
+sampleAlert.com	{"registered_domain":"samplealert.com","top_level_domain":"com"}	elastic-compat:doppel/alerts/test-alerts/expected.ndjson	same		
+dashboard.doppler.com	{"registered_domain":"doppler.com","subdomain":"dashboard","top_level_domain":"com"}	elastic-compat:doppler/activity/test-doppler-activity/expected.ndjson	same		
+89.160.20.112	{"registered_domain":"20.112","subdomain":"89.160","top_level_domain":"112"}	elastic-compat:ece/adminconsole/test-adminconsole-log/expected.ndjson	same		
+containerhost	{"registered_domain":"containerhost","top_level_domain":"containerhost"}	elastic-compat:ece/adminconsole/test-adminconsole-log/expected.ndjson	opt	{"top_level_domain":"containerhost"}	
+localhost:8000	{"registered_domain":"localhost:8000","top_level_domain":"localhost:8000"}	elastic-compat:envoyproxy/log/test-log/expected.ndjson	opt	{"top_level_domain":"localhost:8000"}	
+192.168.99.107:30901	{"registered_domain":"99.107:30901","subdomain":"192.168","top_level_domain":"107:30901"}	elastic-compat:envoyproxy/log/test-log/expected.ndjson	same		
+localhost:9001	{"registered_domain":"localhost:9001","top_level_domain":"localhost:9001"}	elastic-compat:envoyproxy/log/test-log/expected.ndjson	opt	{"top_level_domain":"localhost:9001"}	
+host1	{"registered_domain":"host1","top_level_domain":"host1"}	elastic-compat:f5_bigip/log/test-pipeline-bigip-afm/expected.ndjson	opt	{"top_level_domain":"host1"}	
+host	{"registered_domain":"host","top_level_domain":"host"}	elastic-compat:f5_bigip/log/test-pipeline-bigip-afm/expected.ndjson	opt	{"top_level_domain":"host"}	
+itbqa.gent.be	{"registered_domain":"gent.be","subdomain":"itbqa","top_level_domain":"be"}	elastic-compat:f5_bigip/log/test-pipeline-bigip-asm/expected.ndjson	same		
+host.westus.cloudapp.azure.com	{"registered_domain":"azure.com","subdomain":"host.westus.cloudapp","top_level_domain":"com"}	elastic-compat:f5_bigip/log/test-pipeline-bigip-asm/expected.ndjson	same		
+fourthexample.com	{"registered_domain":"fourthexample.com","top_level_domain":"com"}	elastic-compat:falco/alerts/test-falco/expected.ndjson	same		
+thirdexample.com	{"registered_domain":"thirdexample.com","top_level_domain":"com"}	elastic-compat:falco/alerts/test-falco/expected.ndjson	same		
+cloud.fireeye.com	{"registered_domain":"fireeye.com","subdomain":"cloud","top_level_domain":"com"}	elastic-compat:fireeye/nx/test-nx/expected.ndjson	same		
+192.168.100.31	{"registered_domain":"100.31","subdomain":"192.168","top_level_domain":"31"}	elastic-compat:fireeye/nx/test-nx/expected.ndjson	same		
+time-ios.apple.com	{"registered_domain":"apple.com","subdomain":"time-ios","top_level_domain":"com"}	elastic-compat:fireeye/nx/test-nx/expected.ndjson	same		
+aom-au.nearmap.com	{"registered_domain":"nearmap.com","subdomain":"aom-au","top_level_domain":"com"}	elastic-compat:forcepoint_web/logs/test-forcepoint-web/expected.ndjson	same		
+FW_QA4	{"registered_domain":"fw_qa4","top_level_domain":"fw_qa4"}	elastic-compat:fortinet_fortigate/log/test-fortinet-6-2/expected.ndjson	opt	{"top_level_domain":"fw_qa4"}	
+172.16.200.55	{"registered_domain":"200.55","subdomain":"172.16","top_level_domain":"55"}	elastic-compat:fortinet_fortigate/log/test-fortinet-6-2/expected.ndjson	same		
+morrishittu.ddns.net	{"registered_domain":"morrishittu.ddns.net","top_level_domain":"ddns.net"}	elastic-compat:fortinet_fortigate/log/test-fortinet-6-2/expected.ndjson	same		
+changelogs.ubuntu.com	{"registered_domain":"ubuntu.com","subdomain":"changelogs","top_level_domain":"com"}	elastic-compat:fortinet_fortigate/log/test-fortinet-6-2/expected.ndjson	same		
+www.dailymotion.com	{"registered_domain":"dailymotion.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:fortinet_fortigate/log/test-fortinet-6-2/expected.ndjson	same		
+fortinetweb.s3.amazonaws.com	{"registered_domain":"fortinetweb.s3.amazonaws.com","top_level_domain":"s3.amazonaws.com"}	elastic-compat:fortinet_fortigate/log/test-fortinet-6-2/expected.ndjson	same		
+www.fortinet.com	{"registered_domain":"fortinet.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:fortinet_fortigate/log/test-fortinet-7-4/expected.ndjson	same		
+[server.example.com](https://server.example.com/)	{"registered_domain":"example.com/)","subdomain":"[server.example.com](https://server","top_level_domain":"com/)"}	elastic-compat:fortinet_fortigate/log/test-fortinet-7-4/expected.ndjson	same		
+elastic.example.com	{"registered_domain":"example.com","subdomain":"elastic","top_level_domain":"com"}	elastic-compat:fortinet_fortigate/log/test-fortinet/expected.ndjson	same		
+elastic.no	{"registered_domain":"elastic.no","top_level_domain":"no"}	elastic-compat:fortinet_fortigate/log/test-fortinet/expected.ndjson	same		
+steampowered.com	{"registered_domain":"steampowered.com","top_level_domain":"com"}	elastic-compat:fortinet_fortiproxy/log/test-example/expected.ndjson	same		
+adobe.com	{"registered_domain":"adobe.com","top_level_domain":"com"}	elastic-compat:fortinet_fortiproxy/log/test-example/expected.ndjson	same		
+www.adobe.com	{"registered_domain":"adobe.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:fortinet_fortiproxy/log/test-example/expected.ndjson	same		
+10.0.0.199	{"registered_domain":"0.199","subdomain":"10.0","top_level_domain":"199"}	elastic-compat:fortinet_fortiproxy/log/test-example/expected.ndjson	same		
+fonts.googleapis.com	{"registered_domain":"fonts.googleapis.com","top_level_domain":"googleapis.com"}	elastic-compat:fortinet_fortiproxy/log/test-example/expected.ndjson	same		
+api.eu-1.crowdstrike	{"registered_domain":"eu-1.crowdstrike","subdomain":"api","top_level_domain":"crowdstrike"}	elastic-compat:gcp/dns/test-dns-empty-rdata/expected.ndjson	same		
+asdf.gcp.example.com	{"registered_domain":"example.com","subdomain":"asdf.gcp","top_level_domain":"com"}	elastic-compat:gcp/dns/test-dns/expected.ndjson	same		
+gcp.example.com	{"registered_domain":"example.com","subdomain":"gcp","top_level_domain":"com"}	elastic-compat:gcp/dns/test-dns/expected.ndjson	same		
+aaaa.gcp.example.com	{"registered_domain":"example.com","subdomain":"aaaa.gcp","top_level_domain":"com"}	elastic-compat:gcp/dns/test-dns/expected.ndjson	same		
+efd3d.gcp.example.com	{"registered_domain":"example.com","subdomain":"efd3d.gcp","top_level_domain":"com"}	elastic-compat:gcp/dns/test-dns/expected.ndjson	same		
+cname.gcp.example.com	{"registered_domain":"example.com","subdomain":"cname.gcp","top_level_domain":"com"}	elastic-compat:gcp/dns/test-dns/expected.ndjson	same		
+local-adrian-test	{"registered_domain":"local-adrian-test","top_level_domain":"local-adrian-test"}	elastic-compat:gcp/firewall/test-firewall/expected.ndjson	opt	{"top_level_domain":"local-adrian-test"}	
+test-es	{"registered_domain":"test-es","top_level_domain":"test-es"}	elastic-compat:gcp/firewall/test-firewall/expected.ndjson	opt	{"top_level_domain":"test-es"}	
+adrian-test	{"registered_domain":"adrian-test","top_level_domain":"adrian-test"}	elastic-compat:gcp/firewall/test-firewall/expected.ndjson	opt	{"top_level_domain":"adrian-test"}	
+test-windows	{"registered_domain":"test-windows","top_level_domain":"test-windows"}	elastic-compat:gcp/firewall/test-firewall/expected.ndjson	opt	{"top_level_domain":"test-windows"}	
+test-kibana	{"registered_domain":"test-kibana","top_level_domain":"test-kibana"}	elastic-compat:gcp/firewall/test-firewall/expected.ndjson	opt	{"top_level_domain":"test-kibana"}	
+81.2.69.193	{"registered_domain":"69.193","subdomain":"81.2","top_level_domain":"193"}	elastic-compat:gcp/loadbalancing_logs/test-load-balancer/expected.ndjson	same		
+pictures.example.com	{"registered_domain":"example.com","subdomain":"pictures","top_level_domain":"com"}	elastic-compat:gcp/loadbalancing_logs/test-load-balancer/expected.ndjson	same		
+kibana	{"registered_domain":"kibana","top_level_domain":"kibana"}	elastic-compat:gcp/vpcflow/test-vpcflow/expected.ndjson	opt	{"top_level_domain":"kibana"}	
+elasticsearch	{"registered_domain":"elasticsearch","top_level_domain":"elasticsearch"}	elastic-compat:gcp/vpcflow/test-vpcflow/expected.ndjson	opt	{"top_level_domain":"elasticsearch"}	
+simianhacker-demo	{"registered_domain":"simianhacker-demo","top_level_domain":"simianhacker-demo"}	elastic-compat:gcp/vpcflow/test-vpcflow/expected.ndjson	opt	{"top_level_domain":"simianhacker-demo"}	
+siem-windows	{"registered_domain":"siem-windows","top_level_domain":"siem-windows"}	elastic-compat:gcp/vpcflow/test-vpcflow/expected.ndjson	opt	{"top_level_domain":"siem-windows"}	
+suricata-iowa	{"registered_domain":"suricata-iowa","top_level_domain":"suricata-iowa"}	elastic-compat:gcp/vpcflow/test-vpcflow/expected.ndjson	opt	{"top_level_domain":"suricata-iowa"}	
+zeek-nsm	{"registered_domain":"zeek-nsm","top_level_domain":"zeek-nsm"}	elastic-compat:gcp/vpcflow/test-vpcflow/expected.ndjson	opt	{"top_level_domain":"zeek-nsm"}	
+infraops-docker-data	{"registered_domain":"infraops-docker-data","top_level_domain":"infraops-docker-data"}	elastic-compat:gcp/vpcflow/test-vpcflow/expected.ndjson	opt	{"top_level_domain":"infraops-docker-data"}	
+f.7.5.2.e.7.6.2.4.c.1.c.4.c.6.1.0.8.0.2.1.0.0.0.0.0.0.0.b.a.c.f. ip6.arpa	{"registered_domain":" ip6.arpa","subdomain":"f.7.5.2.e.7.6.2.4.c.1.c.4.c.6.1.0.8.0.2.1.0.0.0.0.0.0.0.b.a.c.f","top_level_domain":"arpa"}	elastic-compat:gigamon/ami/test-ami/expected.ndjson	same		
+HCT_6011-181e00a30af6._tcn_eqaHCT._tcp.local	{"registered_domain":"_tcp.local","subdomain":"hct_6011-181e00a30af6._tcn_eqahct","top_level_domain":"local"}	elastic-compat:gigamon/ami/test-ami/expected.ndjson	same		
+229.85.115.10.in-addr.arpa	{"registered_domain":"10.in-addr.arpa","subdomain":"229.85.115","top_level_domain":"in-addr.arpa"}	elastic-compat:gigamon/ami/test-ami/expected.ndjson	same		
+224.85.115.10.in-addr.arpa	{"registered_domain":"10.in-addr.arpa","subdomain":"224.85.115","top_level_domain":"in-addr.arpa"}	elastic-compat:gigamon/ami/test-ami/expected.ndjson	same		
+7.7.4.f.0.1.0.d.e.7.9.c.d.f.6.a.0.8.0.2.1.0.0.0.0.0.0.0.b.a.c.f. ip6.arpa	{"registered_domain":" ip6.arpa","subdomain":"7.7.4.f.0.1.0.d.e.7.9.c.d.f.6.a.0.8.0.2.1.0.0.0.0.0.0.0.b.a.c.f","top_level_domain":"arpa"}	elastic-compat:gigamon/ami/test-ami/expected.ndjson	same		
+2.7.8.c.f.f.6.2.a.5.8.1.2.3.4.a.0.8.0.2.1.0.0.0.0.0.0.0.b.a.c.f. ip6.arpa	{"registered_domain":" ip6.arpa","subdomain":"2.7.8.c.f.f.6.2.a.5.8.1.2.3.4.a.0.8.0.2.1.0.0.0.0.0.0.0.b.a.c.f","top_level_domain":"arpa"}	elastic-compat:gigamon/ami/test-ami/expected.ndjson	same		
+219.85.115.10.in-addr.arpa	{"registered_domain":"10.in-addr.arpa","subdomain":"219.85.115","top_level_domain":"in-addr.arpa"}	elastic-compat:gigamon/ami/test-ami/expected.ndjson	same		
+7.7.f.2.5.b.4.f.6.1.a.2.0.1.1.d.0.0.0.0.0.0.0.0.0.0.0.0.0.8.e.f. ip6.arpa	{"registered_domain":" ip6.arpa","subdomain":"7.7.f.2.5.b.4.f.6.1.a.2.0.1.1.d.0.0.0.0.0.0.0.0.0.0.0.0.0.8.e.f","top_level_domain":"arpa"}	elastic-compat:gigamon/ami/test-ami/expected.ndjson	same		
+220.85.115.10.in-addr.arpa	{"registered_domain":"10.in-addr.arpa","subdomain":"220.85.115","top_level_domain":"in-addr.arpa"}	elastic-compat:gigamon/ami/test-ami/expected.ndjson	same		
+221.85.115.10.in-addr.arpa	{"registered_domain":"10.in-addr.arpa","subdomain":"221.85.115","top_level_domain":"in-addr.arpa"}	elastic-compat:gigamon/ami/test-ami/expected.ndjson	same		
+_ipps._tcp.local	{"registered_domain":"_tcp.local","subdomain":"_ipps","top_level_domain":"local"}	elastic-compat:gigamon/ami/test-ami/expected.ndjson	same		
+75.83.114.10.in-addr.arpa	{"registered_domain":"10.in-addr.arpa","subdomain":"75.83.114","top_level_domain":"in-addr.arpa"}	elastic-compat:gigamon/ami/test-ami/expected.ndjson	same		
+6.7.e.b.f.9.e.f.c.6.7.b.f.4.5.6.0.8.0.2.1.0.0.0.0.0.0.0.b.a.c.f. ip6.arpa	{"registered_domain":" ip6.arpa","subdomain":"6.7.e.b.f.9.e.f.c.6.7.b.f.4.5.6.0.8.0.2.1.0.0.0.0.0.0.0.b.a.c.f","top_level_domain":"arpa"}	elastic-compat:gigamon/ami/test-ami/expected.ndjson	same		
+8.3.5.1.c.a.c.b.d.3.2.5.9.0.f.3.0.8.0.2.1.0.0.0.0.0.0.0.b.a.c.f. ip6.arpa	{"registered_domain":" ip6.arpa","subdomain":"8.3.5.1.c.a.c.b.d.3.2.5.9.0.f.3.0.8.0.2.1.0.0.0.0.0.0.0.b.a.c.f","top_level_domain":"arpa"}	elastic-compat:gigamon/ami/test-ami/expected.ndjson	same		
+17.82.114.10.in-addr.arpa	{"registered_domain":"10.in-addr.arpa","subdomain":"17.82.114","top_level_domain":"in-addr.arpa"}	elastic-compat:gigamon/ami/test-ami/expected.ndjson	same		
+227.85.115.10.in-addr.arpa	{"registered_domain":"10.in-addr.arpa","subdomain":"227.85.115","top_level_domain":"in-addr.arpa"}	elastic-compat:gigamon/ami/test-ami/expected.ndjson	same		
+43.83.115.10.in-addr.arpa	{"registered_domain":"10.in-addr.arpa","subdomain":"43.83.115","top_level_domain":"in-addr.arpa"}	elastic-compat:gigamon/ami/test-ami/expected.ndjson	same		
+_webdav._tcp.local	{"registered_domain":"_tcp.local","subdomain":"_webdav","top_level_domain":"local"}	elastic-compat:gigamon/ami/test-ami/expected.ndjson	same		
+34.21.12.61.in-addr.arpa	{"registered_domain":"61.in-addr.arpa","subdomain":"34.21.12","top_level_domain":"in-addr.arpa"}	elastic-compat:gigamon/ami/test-ami/expected.ndjson	same		
+www.adwait.com	{"registered_domain":"adwait.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:google_scc/finding/test-finding/expected.ndjson	same		
+console.cloud.google.com	{"registered_domain":"google.com","subdomain":"console.cloud","top_level_domain":"com"}	elastic-compat:google_scc/finding/test-finding/expected.ndjson	same		
+target-host.example.com	{"registered_domain":"example.com","subdomain":"target-host","top_level_domain":"com"}	elastic-compat:google_secops/alert/test-alert/expected.ndjson	same		
+src-host2.example.com	{"registered_domain":"example.com","subdomain":"src-host2","top_level_domain":"com"}	elastic-compat:google_secops/alert/test-alert/expected.ndjson	same		
+malicious.example.com	{"registered_domain":"example.com","subdomain":"malicious","top_level_domain":"com"}	elastic-compat:google_secops/alert_v2/test-alert-v2/expected.ndjson	same		
+target.example.com	{"registered_domain":"example.com","subdomain":"target","top_level_domain":"com"}	elastic-compat:google_secops/alert_v2/test-alert-v2/expected.ndjson	same		
+exchange.example.com	{"registered_domain":"example.com","subdomain":"exchange","top_level_domain":"com"}	elastic-compat:google_workspace/calendar/test-calendar/expected.ndjson	same		
+chat.elastic.com	{"registered_domain":"elastic.com","subdomain":"chat","top_level_domain":"com"}	elastic-compat:google_workspace/chat/test-chat/expected.ndjson	same		
+1wt.eu	{"registered_domain":"1wt.eu","top_level_domain":"eu"}	elastic-compat:haproxy/log/test-https/expected.ndjson	same		
+192.168.1.2	{"registered_domain":"1.2","subdomain":"192.168","top_level_domain":"2"}	elastic-compat:hpe_aruba_cx/log/test-aruba-fabricated/expected.ndjson	same		
+se119654.saifg.rbc.com	{"registered_domain":"rbc.com","subdomain":"se119654.saifg","top_level_domain":"com"}	elastic-compat:iis/access/test-iis-8/expected.ndjson	same		
+seth.contorso.org	{"registered_domain":"contorso.org","subdomain":"seth","top_level_domain":"org"}	elastic-compat:iis/access/test-iis-access/expected.ndjson	same		
+images.hogeschoolrotterdam.nl	{"registered_domain":"hogeschoolrotterdam.nl","subdomain":"images","top_level_domain":"nl"}	elastic-compat:iis/access/test-x-forward-for-extended/expected.ndjson	same		
+site123.abcd.info	{"registered_domain":"abcd.info","subdomain":"site123","top_level_domain":"info"}	elastic-compat:imperva_cloud_waf/event/test-event/expected.ndjson	same		
+www.domain.com	{"registered_domain":"domain.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:imperva_cloud_waf/event/test-event/expected.ndjson	same		
+string	{"registered_domain":"string","top_level_domain":"string"}	elastic-compat:infoblox_bloxone_ddi/dns_data/test-pipeline-dns-data/expected.ndjson	opt	{"top_level_domain":"string"}	
+Test name	{"registered_domain":"test name","top_level_domain":"test name"}	elastic-compat:infoblox_bloxone_ddi/dns_data/test-pipeline-dns-data/expected.ndjson	opt	{"top_level_domain":"test name"}	
+DNS Absolute Name	{"registered_domain":"dns absolute name","top_level_domain":"dns absolute name"}	elastic-compat:infoblox_bloxone_ddi/dns_data/test-pipeline-dns-data/expected.ndjson	opt	{"top_level_domain":"dns absolute name"}	
+a1.foo.com	{"registered_domain":"foo.com","subdomain":"a1","top_level_domain":"com"}	elastic-compat:infoblox_nios/log/test-dns/expected.ndjson	same		
+a2.foo.com	{"registered_domain":"foo.com","subdomain":"a2","top_level_domain":"com"}	elastic-compat:infoblox_nios/log/test-dns/expected.ndjson	same		
+non-exist.foo.com	{"registered_domain":"foo.com","subdomain":"non-exist","top_level_domain":"com"}	elastic-compat:infoblox_nios/log/test-dns/expected.ndjson	same		
+config.nos-avg.cz	{"registered_domain":"nos-avg.cz","subdomain":"config","top_level_domain":"cz"}	elastic-compat:infoblox_nios/log/test-dns/expected.ndjson	same		
+test1.com	{"registered_domain":"test1.com","top_level_domain":"com"}	elastic-compat:infoblox_nios/log/test-dns/expected.ndjson	same		
+local_7.com	{"registered_domain":"local_7.com","top_level_domain":"com"}	elastic-compat:infoblox_nios/log/test-dns/expected.ndjson	same		
+hostrec3.test.com	{"registered_domain":"test.com","subdomain":"hostrec3","top_level_domain":"com"}	elastic-compat:infoblox_nios/log/test-dns/expected.ndjson	same		
+settings-win.data.microsoft.com	{"registered_domain":"microsoft.com","subdomain":"settings-win.data","top_level_domain":"com"}	elastic-compat:infoblox_nios/log/test-dns/expected.ndjson	same		
+89.160.20.128.a1.foo.com	{"registered_domain":"foo.com","subdomain":"89.160.20.128.a1","top_level_domain":"com"}	elastic-compat:infoblox_nios/log/test-dns/expected.ndjson	same		
+abugtera.tun.p2.42	{"registered_domain":"p2.42","subdomain":"abugtera.tun","top_level_domain":"42"}	elastic-compat:infoblox_nios/log/test-dns/expected.ndjson	same		
+version.bind	{"registered_domain":"version.bind","top_level_domain":"bind"}	elastic-compat:infoblox_nios/log/test-dns/expected.ndjson	same		
+wx-test-2.	{"registered_domain":"wx-test-2.","top_level_domain":"wx-test-2."}	elastic-compat:infoblox_threat_defense/event/test-dhcp-lease/expected.ndjson	opt	{"top_level_domain":"wx-test-2"}	
+ap.gov.	{"registered_domain":"ap.gov.","top_level_domain":"gov."}	elastic-compat:infoblox_threat_defense/event/test-dns-response/expected.ndjson	opt	{"registered_domain":"ap.gov","top_level_domain":"gov"}	
+nxbot4074.abpjlhib.de.	{"registered_domain":"abpjlhib.de.","subdomain":"nxbot4074","top_level_domain":"de."}	elastic-compat:infoblox_threat_defense/event/test-dns-response/expected.ndjson	opt	{"registered_domain":"abpjlhib.de","subdomain":"nxbot4074","top_level_domain":"de"}	
+soc-botnet.iavzxxrb.de.	{"registered_domain":"iavzxxrb.de.","subdomain":"soc-botnet","top_level_domain":"de."}	elastic-compat:infoblox_threat_defense/event/test-dns-response/expected.ndjson	opt	{"registered_domain":"iavzxxrb.de","subdomain":"soc-botnet","top_level_domain":"de"}	
+nxbot5864.fbxbmxfy.de.	{"registered_domain":"fbxbmxfy.de.","subdomain":"nxbot5864","top_level_domain":"de."}	elastic-compat:infoblox_threat_defense/event/test-dns-response/expected.ndjson	opt	{"registered_domain":"fbxbmxfy.de","subdomain":"nxbot5864","top_level_domain":"de"}	
+nxbot5964.fbxbmxfy.de.	{"registered_domain":"fbxbmxfy.de.","subdomain":"nxbot5964","top_level_domain":"de."}	elastic-compat:infoblox_threat_defense/event/test-dns-response/expected.ndjson	opt	{"registered_domain":"fbxbmxfy.de","subdomain":"nxbot5964","top_level_domain":"de"}	
+nxbot5987.fbxbmxfy.de.	{"registered_domain":"fbxbmxfy.de.","subdomain":"nxbot5987","top_level_domain":"de."}	elastic-compat:infoblox_threat_defense/event/test-dns-response/expected.ndjson	opt	{"registered_domain":"fbxbmxfy.de","subdomain":"nxbot5987","top_level_domain":"de"}	
+nxbot5848.fbxbmxfy.de.	{"registered_domain":"fbxbmxfy.de.","subdomain":"nxbot5848","top_level_domain":"de."}	elastic-compat:infoblox_threat_defense/event/test-dns-response/expected.ndjson	opt	{"registered_domain":"fbxbmxfy.de","subdomain":"nxbot5848","top_level_domain":"de"}	
+go.ezoic.net.	{"registered_domain":"ezoic.net.","subdomain":"go","top_level_domain":"net."}	elastic-compat:infoblox_threat_defense/event/test-dns-response/expected.ndjson	opt	{"registered_domain":"ezoic.net","subdomain":"go","top_level_domain":"net"}	
+such.jusuk.com.	{"registered_domain":"jusuk.com.","subdomain":"such","top_level_domain":"com."}	elastic-compat:infoblox_threat_defense/event/test-rpz/expected.ndjson	opt	{"registered_domain":"jusuk.com","subdomain":"such","top_level_domain":"com"}	
+d.dns.ripn.net.	{"registered_domain":"ripn.net.","subdomain":"d.dns","top_level_domain":"net."}	elastic-compat:infoblox_threat_defense/event/test-rpz/expected.ndjson	opt	{"registered_domain":"ripn.net","subdomain":"d.dns","top_level_domain":"net"}	
+sharepoint.company.com	{"registered_domain":"company.com","subdomain":"sharepoint","top_level_domain":"com"}	elastic-compat:island_browser/audit/test-audit/expected.ndjson	same		
+salesforce.com	{"registered_domain":"salesforce.com","top_level_domain":"com"}	elastic-compat:island_browser/audit/test-audit/expected.ndjson	same		
+terminal.startup.io	{"registered_domain":"startup.io","subdomain":"terminal","top_level_domain":"io"}	elastic-compat:island_browser/audit/test-audit/expected.ndjson	same		
+quickbooks.intuit.com	{"registered_domain":"intuit.com","subdomain":"quickbooks","top_level_domain":"com"}	elastic-compat:island_browser/audit/test-audit/expected.ndjson	same		
+chatgpt.com	{"registered_domain":"chatgpt.com","top_level_domain":"com"}	elastic-compat:island_browser/audit/test-audit/expected.ndjson	same		
+speedtracer.apple.com	{"registered_domain":"apple.com","subdomain":"speedtracer","top_level_domain":"com"}	elastic-compat:jamf_protect/telemetry/test-jamf-protect-telemetry-sample-logs/expected.ndjson	same		
+malware.threatops.co.uk	{"registered_domain":"threatops.co.uk","subdomain":"malware","top_level_domain":"co.uk"}	elastic-compat:jamf_protect/web_threat_events/test-jamf-protect-threat-sample-logs/expected.ndjson	same		
+eicar.org	{"registered_domain":"eicar.org","top_level_domain":"org"}	elastic-compat:jamf_protect/web_threat_events/test-jamf-protect-threat-sample-logs/expected.ndjson	same		
+secure.eicar.org	{"registered_domain":"eicar.org","subdomain":"secure","top_level_domain":"org"}	elastic-compat:jamf_protect/web_threat_events/test-jamf-protect-threat-sample-logs/expected.ndjson	same		
+sli.bidagy.com	{"registered_domain":"bidagy.com","subdomain":"sli","top_level_domain":"com"}	elastic-compat:jamf_protect/web_threat_events/test-jamf-protect-threat-sample-logs/expected.ndjson	same		
+servedby.aqua-adserver.com	{"registered_domain":"aqua-adserver.com","subdomain":"servedby","top_level_domain":"com"}	elastic-compat:jamf_protect/web_threat_events/test-jamf-protect-threat-sample-logs/expected.ndjson	same		
+jsecoin.com	{"registered_domain":"jsecoin.com","top_level_domain":"com"}	elastic-compat:jamf_protect/web_threat_events/test-jamf-protect-threat-sample-logs/expected.ndjson	same		
+s.youtube.com	{"registered_domain":"youtube.com","subdomain":"s","top_level_domain":"com"}	elastic-compat:jamf_protect/web_traffic_events/test-jamf-protect-traffic-sample-logs/expected.ndjson	same		
+edge.microsoft.com	{"registered_domain":"microsoft.com","subdomain":"edge","top_level_domain":"com"}	elastic-compat:jamf_protect/web_traffic_events/test-jamf-protect-traffic-sample-logs/expected.ndjson	same		
+presence.services.sfb.trafficmanager.net	{"registered_domain":"sfb.trafficmanager.net","subdomain":"presence.services","top_level_domain":"trafficmanager.net"}	elastic-compat:jamf_protect/web_traffic_events/test-jamf-protect-traffic-sample-logs/expected.ndjson	same		
+p25-content.icloud.com	{"registered_domain":"icloud.com","subdomain":"p25-content","top_level_domain":"com"}	elastic-compat:jamf_protect/web_traffic_events/test-jamf-protect-traffic-sample-logs/expected.ndjson	same		
+crowdexpert.org	{"registered_domain":"crowdexpert.org","top_level_domain":"org"}	elastic-compat:jamf_protect/web_traffic_events/test-jamf-protect-traffic-sample-logs/expected.ndjson	same		
+www.mytest.com	{"registered_domain":"mytest.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:juniper_srx/log/test-atp/expected.ndjson	same		
+dummy_host	{"registered_domain":"dummy_host","top_level_domain":"dummy_host"}	elastic-compat:juniper_srx/log/test-atp/expected.ndjson	opt	{"top_level_domain":"dummy_host"}	
+www.baidu.com	{"registered_domain":"baidu.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:juniper_srx/log/test-utm/expected.ndjson	same		
+www.checkpoint.com	{"registered_domain":"checkpoint.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:juniper_srx/log/test-utm/expected.ndjson	same		
+EICAR-Test-File	{"registered_domain":"eicar-test-file","top_level_domain":"eicar-test-file"}	elastic-compat:juniper_srx/log/test-utm/expected.ndjson	opt	{"top_level_domain":"eicar-test-file"}	
+datawrapper.dwcdn.net	{"registered_domain":"dwcdn.net","subdomain":"datawrapper","top_level_domain":"net"}	elastic-compat:juniper_srx/log/test-utm/expected.ndjson	same		
+dsp.adfarm1.adition.com	{"registered_domain":"adition.com","subdomain":"dsp.adfarm1","top_level_domain":"com"}	elastic-compat:juniper_srx/log/test-utm/expected.ndjson	same		
+apps.us.jupiterone.io	{"registered_domain":"jupiterone.io","subdomain":"apps.us","top_level_domain":"io"}	elastic-compat:jupiter_one/asset/test-asset/expected.ndjson	same		
+idp-example.okta.com	{"registered_domain":"okta.com","subdomain":"idp-example","top_level_domain":"com"}	elastic-compat:kolide/audit/test-kolide-audit-pipeline/expected.ndjson	same		
+download.windowsupdate.com	{"registered_domain":"windowsupdate.com","subdomain":"download","top_level_domain":"com"}	elastic-compat:m365_defender/event/test-device/expected.ndjson	same		
+janeslaptop1.corporatedomain	{"registered_domain":"janeslaptop1.corporatedomain","top_level_domain":"corporatedomain"}	elastic-compat:m365_defender/event/test-device/expected.ndjson	same		
+maps.windows.com	{"registered_domain":"windows.com","subdomain":"maps","top_level_domain":"com"}	elastic-compat:m365_defender/event/test-device/expected.ndjson	same		
+[fe80::39f0:832a:89a1:f6a4]	{"registered_domain":"[fe80::39f0:832a:89a1:f6a4]","top_level_domain":"[fe80::39f0:832a:89a1:f6a4]"}	elastic-compat:m365_defender/event/test-device/expected.ndjson	opt	{"top_level_domain":"[fe80::39f0:832a:89a1:f6a4]"}	
+southcentralusr-notifyp.svc.ms	{"registered_domain":"svc.ms","subdomain":"southcentralusr-notifyp","top_level_domain":"ms"}	elastic-compat:m365_defender/event/test-email/expected.ndjson	same		
+tinyupload.com	{"registered_domain":"tinyupload.com","top_level_domain":"com"}	elastic-compat:menlo/dlp/test-dlp/expected.ndjson	same		
+Sample-Storage.blob.core.windows.net	{"registered_domain":"sample-storage.blob.core.windows.net","top_level_domain":"blob.core.windows.net"}	elastic-compat:microsoft_defender_cloud/event/test-alert/expected.ndjson	same		
+057182593757.test.com	{"registered_domain":"test.com","subdomain":"057182593757","top_level_domain":"com"}	elastic-compat:microsoft_dhcp/log/test-log/expected.ndjson	same		
+1-07.test.com	{"registered_domain":"test.com","subdomain":"1-07","top_level_domain":"com"}	elastic-compat:microsoft_dhcp/log/test-log/expected.ndjson	same		
+3-07.test.com	{"registered_domain":"test.com","subdomain":"3-07","top_level_domain":"com"}	elastic-compat:microsoft_dhcp/log/test-log/expected.ndjson	same		
+035856103966.test.com	{"registered_domain":"test.com","subdomain":"035856103966","top_level_domain":"com"}	elastic-compat:microsoft_dhcp/log/test-log/expected.ndjson	same		
+001100581357.test.com	{"registered_domain":"test.com","subdomain":"001100581357","top_level_domain":"com"}	elastic-compat:microsoft_dhcp/log/test-log/expected.ndjson	same		
+host.test.com	{"registered_domain":"test.com","subdomain":"host","top_level_domain":"com"}	elastic-compat:microsoft_dhcp/log/test-log/expected.ndjson	same		
+hostname.test.com	{"registered_domain":"test.com","subdomain":"hostname","top_level_domain":"com"}	elastic-compat:microsoft_dhcp/log/test-log/expected.ndjson	same		
+domain.local	{"registered_domain":"domain.local","top_level_domain":"local"}	elastic-compat:microsoft_dhcp/log/test-log/expected.ndjson	same		
+test.local	{"registered_domain":"test.local","top_level_domain":"local"}	elastic-compat:microsoft_dhcp/log/test-logv6/expected.ndjson	same		
+test-host	{"registered_domain":"test-host","top_level_domain":"test-host"}	elastic-compat:microsoft_dhcp/log/test-logv6/expected.ndjson	opt	{"top_level_domain":"test-host"}	
+test-host.local	{"registered_domain":"test-host.local","top_level_domain":"local"}	elastic-compat:microsoft_dhcp/log/test-logv6/expected.ndjson	same		
+google.es	{"registered_domain":"google.es","top_level_domain":"es"}	elastic-compat:microsoft_dnsserver/analytical/test-events/expected.ndjson	same		
+211.52.31.172.in-addr.arpa	{"registered_domain":"172.in-addr.arpa","subdomain":"211.52.31","top_level_domain":"in-addr.arpa"}	elastic-compat:microsoft_dnsserver/analytical/test-events/expected.ndjson	same		
+google.com.us-east-1.ec2-utilities.amazonaws.com	{"registered_domain":"amazonaws.com","subdomain":"google.com.us-east-1.ec2-utilities","top_level_domain":"com"}	elastic-compat:microsoft_dnsserver/analytical/test-events/expected.ndjson	same		
+south.contoso.com	{"registered_domain":"contoso.com","subdomain":"south","top_level_domain":"com"}	elastic-compat:microsoft_dnsserver/analytical/test-events/expected.ndjson	same		
+B.ROOT-SERVERS.NET	{"registered_domain":"root-servers.net","subdomain":"b","top_level_domain":"net"}	elastic-compat:microsoft_dnsserver/audit/test-events/expected.ndjson	same		
+contoso.com	{"registered_domain":"contoso.com","top_level_domain":"com"}	elastic-compat:microsoft_exchange_online_message_trace/log/test-log/expected.ndjson	same		
+azure.microsoft.com	{"registered_domain":"microsoft.com","subdomain":"azure","top_level_domain":"com"}	elastic-compat:microsoft_exchange_online_message_trace/log/test-log/expected.ndjson	same		
+Elastic595.onmicrosoft.com	{"registered_domain":"onmicrosoft.com","subdomain":"elastic595","top_level_domain":"com"}	elastic-compat:microsoft_exchange_online_message_trace/log/test-log/expected.ndjson	same		
+microsoft.com	{"registered_domain":"microsoft.com","top_level_domain":"com"}	elastic-compat:microsoft_exchange_online_message_trace/log/test-log/expected.ndjson	same		
+CONTOSO.COM	{"registered_domain":"contoso.com","top_level_domain":"com"}	elastic-compat:microsoft_exchange_online_message_trace/log/test-log/expected.ndjson	same		
+Testing1	{"registered_domain":"testing1","top_level_domain":"testing1"}	elastic-compat:microsoft_intune/audit/test-audit/expected.ndjson	opt	{"top_level_domain":"testing1"}	
+Testing	{"registered_domain":"testing","top_level_domain":"testing"}	elastic-compat:microsoft_intune/audit/test-audit/expected.ndjson	opt	{"top_level_domain":"testing"}	
+<null>	{"registered_domain":"<null>","top_level_domain":"<null>"}	elastic-compat:microsoft_intune/audit/test-audit/expected.ndjson	opt	{"top_level_domain":"<null>"}	
+senderdomain.tld	{"registered_domain":"senderdomain.tld","top_level_domain":"tld"}	elastic-compat:mimecast/siem_logs/test-siem-docs-logs/expected.ndjson	same		
+bdomain.tld	{"registered_domain":"bdomain.tld","top_level_domain":"tld"}	elastic-compat:mimecast/siem_logs/test-siem-docs-logs/expected.ndjson	same		
+false	{"registered_domain":"false","top_level_domain":"false"}	elastic-compat:mimecast/siem_logs/test-siem-docs-logs/expected.ndjson	opt	{"top_level_domain":"false"}	
+domain.com	{"registered_domain":"domain.com","top_level_domain":"com"}	elastic-compat:mimecast/siem_logs/test-siem-docs-logs/expected.ndjson	same		
+zenz.us	{"registered_domain":"zenz.us","top_level_domain":"us"}	elastic-compat:mimecast/siem_logs/test-siem-v1-logs/expected.ndjson	same		
+example.net	{"registered_domain":"example.net","top_level_domain":"net"}	elastic-compat:mimecast/siem_logs/test-siem-v2-logs/expected.ndjson	same		
+click.emailinfo2.bestbuy.com	{"registered_domain":"bestbuy.com","subdomain":"click.emailinfo2","top_level_domain":"com"}	elastic-compat:mimecast/ttp_url_logs/test-ttp-url-logs/expected.ndjson	same		
+www.livingsocial.com	{"registered_domain":"livingsocial.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:mimecast/ttp_url_logs/test-ttp-url-logs/expected.ndjson	same		
+www.nflshop.com	{"registered_domain":"nflshop.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:mimecast/ttp_url_logs/test-ttp-url-logs/expected.ndjson	same		
+updates.example.com	{"registered_domain":"example.com","subdomain":"updates","top_level_domain":"com"}	elastic-compat:mimecast/ttp_url_logs/test-ttp-url-logs/expected.ndjson	same		
+www.enron.com	{"registered_domain":"enron.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:mimecast/ttp_url_logs/test-ttp-url-logs/expected.ndjson	same		
+oneclient.sfx.ms	{"registered_domain":"sfx.ms","subdomain":"oneclient","top_level_domain":"ms"}	elastic-compat:mimecast/ttp_url_logs/test-ttp-url-logs/expected.ndjson	same		
+sploitus.com	{"registered_domain":"sploitus.com","top_level_domain":"com"}	elastic-compat:miniflux/feed_entry/test-vulnerability/expected.ndjson	same		
+cybersecuritynews.com	{"registered_domain":"cybersecuritynews.com","top_level_domain":"com"}	elastic-compat:miniflux/feed_entry/test-vulnerability/expected.ndjson	same		
+test.website.com	{"registered_domain":"website.com","subdomain":"test","top_level_domain":"com"}	elastic-compat:modsecurity/auditlog/test-apache-audit/expected.ndjson	same		
+kibana.contoso.com	{"registered_domain":"contoso.com","subdomain":"kibana","top_level_domain":"com"}	elastic-compat:modsecurity/auditlog/test-apache-audit/expected.ndjson	same		
+34.87.56.16	{"registered_domain":"56.16","subdomain":"34.87","top_level_domain":"16"}	elastic-compat:modsecurity/auditlog/test-audit/expected.ndjson	same		
+test.com.mm	{"registered_domain":"test.com.mm","top_level_domain":"com.mm"}	elastic-compat:modsecurity/auditlog/test-audit/expected.ndjson	same		
+10.0.1.175	{"registered_domain":"1.175","subdomain":"10.0","top_level_domain":"175"}	elastic-compat:modsecurity/auditlog/test-audit/expected.ndjson	same		
+atlas-ccx4uc-shard-00-01.q5ljb.mongodb.net	{"registered_domain":"mongodb.net","subdomain":"atlas-ccx4uc-shard-00-01.q5ljb","top_level_domain":"net"}	elastic-compat:mongodb_atlas/alert/test-alert-logs/expected.ndjson	same		
+support.notanapp.com	{"registered_domain":"notanapp.com","subdomain":"support","top_level_domain":"com"}	elastic-compat:neon_cyber/detections/test-detections/expected.ndjson	same		
+click.this.link.banckcorp.com	{"registered_domain":"banckcorp.com","subdomain":"click.this.link","top_level_domain":"com"}	elastic-compat:neon_cyber/detections/test-detections/expected.ndjson	same		
+ftp.abcd.com	{"registered_domain":"abcd.com","subdomain":"ftp","top_level_domain":"com"}	elastic-compat:netskope/alerts_events_v2/test-combined/expected.ndjson	same		
+ftp.efgh.com	{"registered_domain":"efgh.com","subdomain":"ftp","top_level_domain":"com"}	elastic-compat:netskope/alerts_events_v2/test-combined/expected.ndjson	same		
+tcp.abcd.com	{"registered_domain":"abcd.com","subdomain":"tcp","top_level_domain":"com"}	elastic-compat:netskope/alerts_events_v2/test-combined/expected.ndjson	same		
+www.bing.com	{"registered_domain":"bing.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:netskope/transaction/test-transaction/expected.ndjson	same		
+us-west1-b-osconfig.googleapis.com	{"registered_domain":"us-west1-b-osconfig.googleapis.com","top_level_domain":"googleapis.com"}	elastic-compat:netskope/transaction/test-transaction/expected.ndjson	same		
+achecker-alliances.eu.goskope.com	{"registered_domain":"goskope.com","subdomain":"achecker-alliances.eu","top_level_domain":"com"}	elastic-compat:netskope/transaction/test-transaction/expected.ndjson	same		
+amazonaws.com	{"registered_domain":"amazonaws.com","top_level_domain":"com"}	elastic-compat:okta/system/test-okta-system-events/expected.ndjson	same		
+comcast.net	{"registered_domain":"comcast.net","top_level_domain":"net"}	elastic-compat:okta/system/test-okta-system-events/expected.ndjson	same		
+swisscom.ch	{"registered_domain":"swisscom.ch","top_level_domain":"ch"}	elastic-compat:okta/system/test-okta-system-events/expected.ndjson	same		
+german-local.net	{"registered_domain":"german-local.net","top_level_domain":"net"}	elastic-compat:okta/system/test-okta-system-events/expected.ndjson	same		
+thisisadomain.com	{"registered_domain":"thisisadomain.com","top_level_domain":"com"}	elastic-compat:okta/system/test-okta-system-events/expected.ndjson	same		
+sbcglobal.net	{"registered_domain":"sbcglobal.net","top_level_domain":"net"}	elastic-compat:okta/system/test-okta-system-events/expected.ndjson	same		
+voenergies.net	{"registered_domain":"voenergies.net","top_level_domain":"net"}	elastic-compat:okta/system/test-okta-system-events/expected.ndjson	same		
+verizon.net	{"registered_domain":"verizon.net","top_level_domain":"net"}	elastic-compat:okta/system/test-okta-system-events/expected.ndjson	same		
+lorexx.cn	{"registered_domain":"lorexx.cn","top_level_domain":"cn"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+lsiu.info	{"registered_domain":"lsiu.info","top_level_domain":"info"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+liteautobestguide.cn	{"registered_domain":"liteautobestguide.cn","top_level_domain":"cn"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+litetopdetect.cn	{"registered_domain":"litetopdetect.cn","top_level_domain":"cn"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+lkmpmlm.com	{"registered_domain":"lkmpmlm.com","top_level_domain":"com"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+girlteenxxxfreemov.com	{"registered_domain":"girlteenxxxfreemov.com","top_level_domain":"com"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+imagesrepository.com	{"registered_domain":"imagesrepository.com","top_level_domain":"com"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+hottestfiles.com	{"registered_domain":"hottestfiles.com","top_level_domain":"com"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+infodist1.com	{"registered_domain":"infodist1.com","top_level_domain":"com"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+cls-softwares.com	{"registered_domain":"cls-softwares.com","top_level_domain":"com"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+findmorepill.com	{"registered_domain":"findmorepill.com","top_level_domain":"com"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+allowedwebsurfing.com	{"registered_domain":"allowedwebsurfing.com","top_level_domain":"com"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+antivirus-remote.com	{"registered_domain":"antivirus-remote.com","top_level_domain":"com"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+bklinkov.ru	{"registered_domain":"bklinkov.ru","top_level_domain":"ru"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+blogsexnakedgirlxxx.com	{"registered_domain":"blogsexnakedgirlxxx.com","top_level_domain":"com"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+-	{"registered_domain":"-","top_level_domain":"-"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	opt	{"top_level_domain":"-"}	
+wantfinest.com	{"registered_domain":"wantfinest.com","top_level_domain":"com"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+sameshitasiteverwas.com	{"registered_domain":"sameshitasiteverwas.com","top_level_domain":"com"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+svarkon.ru	{"registered_domain":"svarkon.ru","top_level_domain":"ru"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+onlinescanxpp.com	{"registered_domain":"onlinescanxpp.com","top_level_domain":"com"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+nolagtime.com	{"registered_domain":"nolagtime.com","top_level_domain":"com"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+karavan.us	{"registered_domain":"karavan.us","top_level_domain":"us"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+findnolimits.com	{"registered_domain":"findnolimits.com","top_level_domain":"com"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+bizoplata.ru	{"registered_domain":"bizoplata.ru","top_level_domain":"ru"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+controller.php	{"registered_domain":"controller.php","top_level_domain":"php"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+www.15min.it	{"registered_domain":"15min.it","subdomain":"www","top_level_domain":"it"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+tubemov.com	{"registered_domain":"tubemov.com","top_level_domain":"com"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+pagesinxt.com	{"registered_domain":"pagesinxt.com","top_level_domain":"com"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+movfree.com	{"registered_domain":"movfree.com","top_level_domain":"com"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+gometascan.com	{"registered_domain":"gometascan.com","top_level_domain":"com"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+antivirus-powerful-scannerv2.com	{"registered_domain":"antivirus-powerful-scannerv2.com","top_level_domain":"com"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+basdzsdas.com	{"registered_domain":"basdzsdas.com","top_level_domain":"com"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+uLLGRaXP.exe	{"registered_domain":"ullgraxp.exe","top_level_domain":"exe"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+FunkyEmoticons_setup.exe	{"registered_domain":"funkyemoticons_setup.exe","top_level_domain":"exe"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+52hxw.exe	{"registered_domain":"52hxw.exe","top_level_domain":"exe"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+softsellfast.com	{"registered_domain":"softsellfast.com","top_level_domain":"com"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+setup.exe	{"registered_domain":"setup.exe","top_level_domain":"exe"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+Live-Player_setup.exe	{"registered_domain":"live-player_setup.exe","top_level_domain":"exe"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+boialex.narod.ru	{"registered_domain":"narod.ru","subdomain":"boialex","top_level_domain":"ru"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+edw-melon.narod.ru	{"registered_domain":"narod.ru","subdomain":"edw-melon","top_level_domain":"ru"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+maximtushin.narod.ru	{"registered_domain":"narod.ru","subdomain":"maximtushin","top_level_domain":"ru"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+www.sportspar.de	{"registered_domain":"sportspar.de","subdomain":"www","top_level_domain":"de"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+default.aspx	{"registered_domain":"default.aspx","top_level_domain":"aspx"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+sck.aspx	{"registered_domain":"sck.aspx","top_level_domain":"aspx"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+ADSAdClient31.dll	{"registered_domain":"adsadclient31.dll","top_level_domain":"dll"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+c.gif	{"registered_domain":"c.gif","top_level_domain":"gif"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+csi	{"registered_domain":"csi","top_level_domain":"csi"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	opt	{"top_level_domain":"csi"}	
+internal-tuner.pandora.com	{"registered_domain":"pandora.com","subdomain":"internal-tuner","top_level_domain":"com"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+js	{"registered_domain":"js","top_level_domain":"js"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	opt	{"top_level_domain":"js"}	
+about.exe	{"registered_domain":"about.exe","top_level_domain":"exe"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+__utm.gif	{"registered_domain":"__utm.gif","top_level_domain":"gif"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+nav_logo107.png	{"registered_domain":"nav_logo107.png","top_level_domain":"png"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+Eadweard_Muybridge	{"registered_domain":"eadweard_muybridge","top_level_domain":"eadweard_muybridge"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	opt	{"top_level_domain":"eadweard_muybridge"}	
+load.php	{"registered_domain":"load.php","top_level_domain":"php"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+8fe44cb728c0f40750c64ee906eb72.css	{"registered_domain":"8fe44cb728c0f40750c64ee906eb72.css","top_level_domain":"css"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+appcast.xml	{"registered_domain":"appcast.xml","top_level_domain":"xml"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+index.php	{"registered_domain":"index.php","top_level_domain":"php"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+ga.js	{"registered_domain":"ga.js","top_level_domain":"js"}	elastic-compat:panw/panos/pan_inc_threat/expected.ndjson	same		
+consent.cmp.oath.com	{"registered_domain":"oath.com","subdomain":"consent.cmp","top_level_domain":"com"}	elastic-compat:panw/panos/threat/expected.ndjson	same		
+b.scorecardresearch.com	{"registered_domain":"scorecardresearch.com","subdomain":"b","top_level_domain":"com"}	elastic-compat:panw/panos/threat/expected.ndjson	same		
+cdn.taboola.com	{"registered_domain":"taboola.com","subdomain":"cdn","top_level_domain":"com"}	elastic-compat:panw/panos/threat/expected.ndjson	same		
+rules.quantcount.com	{"registered_domain":"quantcount.com","subdomain":"rules","top_level_domain":"com"}	elastic-compat:panw/panos/threat/expected.ndjson	same		
+srv-2018-11-30-22.config.parsely.com	{"registered_domain":"parsely.com","subdomain":"srv-2018-11-30-22.config","top_level_domain":"com"}	elastic-compat:panw/panos/threat/expected.ndjson	same		
+www.googleadservices.com	{"registered_domain":"googleadservices.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:panw/panos/threat/expected.ndjson	same		
+service.maxymiser.net	{"registered_domain":"maxymiser.net","subdomain":"service","top_level_domain":"net"}	elastic-compat:panw/panos/threat/expected.ndjson	same		
+segment-data.zqtk.net	{"registered_domain":"zqtk.net","subdomain":"segment-data","top_level_domain":"net"}	elastic-compat:panw/panos/threat/expected.ndjson	same		
+api.opensubtitles.org	{"registered_domain":"opensubtitles.org","subdomain":"api","top_level_domain":"org"}	elastic-compat:pfsense/log/test-opensense/expected.ndjson	same		
+clients4.google.com	{"registered_domain":"google.com","subdomain":"clients4","top_level_domain":"com"}	elastic-compat:pfsense/log/test-pfsense-unbound/expected.ndjson	same		
+api.pingone.asia	{"registered_domain":"pingone.asia","subdomain":"api","top_level_domain":"asia"}	elastic-compat:ping_one/audit/test-pipeline-audit/expected.ndjson	same		
+api.pingone.com	{"registered_domain":"pingone.com","subdomain":"api","top_level_domain":"com"}	elastic-compat:ping_one/audit/test-pipeline-audit/expected.ndjson	same		
+src1_host_list-0	{"registered_domain":"src1_host_list-0","top_level_domain":"src1_host_list-0"}	elastic-compat:prisma_access/event/test-event/expected.ndjson	opt	{"top_level_domain":"src1_host_list-0"}	
+web-server-02.example.com	{"registered_domain":"example.com","subdomain":"web-server-02","top_level_domain":"com"}	elastic-compat:prisma_access/event/test-event/expected.ndjson	same		
+web-server-01.example.com	{"registered_domain":"example.com","subdomain":"web-server-01","top_level_domain":"com"}	elastic-compat:prisma_access/event/test-event/expected.ndjson	same		
+webserver-01.example.com	{"registered_domain":"example.com","subdomain":"webserver-01","top_level_domain":"com"}	elastic-compat:prisma_access/event/test-event/expected.ndjson	same		
+pan-506	{"registered_domain":"pan-506","top_level_domain":"pan-506"}	elastic-compat:prisma_access/event/test-event/expected.ndjson	opt	{"top_level_domain":"pan-506"}	
+pan-505	{"registered_domain":"pan-505","top_level_domain":"pan-505"}	elastic-compat:prisma_access/event/test-event/expected.ndjson	opt	{"top_level_domain":"pan-505"}	
+pan-301	{"registered_domain":"pan-301","top_level_domain":"pan-301"}	elastic-compat:prisma_access/event/test-event/expected.ndjson	opt	{"top_level_domain":"pan-301"}	
+console.aws.amazon.com	{"registered_domain":"amazon.com","subdomain":"console.aws","top_level_domain":"com"}	elastic-compat:prisma_cloud/alert/test-alert/expected.ndjson	same		
+code1.observeit.net	{"registered_domain":"observeit.net","subdomain":"code1","top_level_domain":"net"}	elastic-compat:proofpoint_itm/report/test-alert/expected.ndjson	same		
+test.example.net	{"registered_domain":"example.net","subdomain":"test","top_level_domain":"net"}	elastic-compat:proofpoint_on_demand/message/test-message/expected.ndjson	same		
+user2.example.net	{"registered_domain":"example.net","subdomain":"user2","top_level_domain":"net"}	elastic-compat:proofpoint_on_demand/message/test-message/expected.ndjson	same		
+mail-123456.google.com	{"registered_domain":"google.com","subdomain":"mail-123456","top_level_domain":"com"}	elastic-compat:proofpoint_on_demand/message/test-message/expected.ndjson	same		
+mail-abcd-1234.google.com	{"registered_domain":"google.com","subdomain":"mail-abcd-1234","top_level_domain":"com"}	elastic-compat:proofpoint_on_demand/message/test-message/expected.ndjson	same		
+xyz123456789.support.com	{"registered_domain":"support.com","subdomain":"xyz123456789","top_level_domain":"com"}	elastic-compat:proofpoint_tap/clicks_permitted/test-clicks-permitted/expected.ndjson	same		
+tr6.snapchat.com	{"registered_domain":"snapchat.com","subdomain":"tr6","top_level_domain":"com"}	elastic-compat:proxysg/log/test-proxy-bcreportermainv1/expected.ndjson	same		
+dt.adsafeprotected.com	{"registered_domain":"adsafeprotected.com","subdomain":"dt","top_level_domain":"com"}	elastic-compat:proxysg/log/test-proxy-bcreportermainv1/expected.ndjson	same		
+server.googleapis.com	{"registered_domain":"server.googleapis.com","top_level_domain":"googleapis.com"}	elastic-compat:proxysg/log/test-proxy-bcreportersslv1/expected.ndjson	same		
+px.moatads.com	{"registered_domain":"moatads.com","subdomain":"px","top_level_domain":"com"}	elastic-compat:proxysg/log/test-proxy-bcreportersslv1/expected.ndjson	same		
+t.txt.com	{"registered_domain":"txt.com","subdomain":"t","top_level_domain":"com"}	elastic-compat:proxysg/log/test-proxy-bcreportersslv1/expected.ndjson	same		
+secure.espn.com	{"registered_domain":"espn.com","subdomain":"secure","top_level_domain":"com"}	elastic-compat:proxysg/log/test-proxy-bcreportersslv1/expected.ndjson	same		
+pixel.tapad.com	{"registered_domain":"tapad.com","subdomain":"pixel","top_level_domain":"com"}	elastic-compat:proxysg/log/test-proxy-main/expected.ndjson	same		
+p.rfihub.com	{"registered_domain":"rfihub.com","subdomain":"p","top_level_domain":"com"}	elastic-compat:proxysg/log/test-proxy-main/expected.ndjson	same		
+token.rubiconproject.com	{"registered_domain":"rubiconproject.com","subdomain":"token","top_level_domain":"com"}	elastic-compat:proxysg/log/test-proxy-main/expected.ndjson	same		
+rtb-csync.smartadserver.com	{"registered_domain":"smartadserver.com","subdomain":"rtb-csync","top_level_domain":"com"}	elastic-compat:proxysg/log/test-proxy-main/expected.ndjson	same		
+a.vidoomy.com	{"registered_domain":"vidoomy.com","subdomain":"a","top_level_domain":"com"}	elastic-compat:proxysg/log/test-proxy-main/expected.ndjson	same		
+pixel.quantserve.com	{"registered_domain":"quantserve.com","subdomain":"pixel","top_level_domain":"com"}	elastic-compat:proxysg/log/test-proxy-main/expected.ndjson	same		
+x.bidswitch.net	{"registered_domain":"bidswitch.net","subdomain":"x","top_level_domain":"net"}	elastic-compat:proxysg/log/test-proxy-main/expected.ndjson	same		
+aax-eu.amazon-adsystem.com	{"registered_domain":"amazon-adsystem.com","subdomain":"aax-eu","top_level_domain":"com"}	elastic-compat:proxysg/log/test-proxy-main/expected.ndjson	same		
+mozilla	{"registered_domain":"mozilla","top_level_domain":"mozilla"}	elastic-compat:proxysg/log/test-proxy-ssl/expected.ndjson	opt	{"top_level_domain":"mozilla"}	
+user-laptop	{"registered_domain":"user-laptop","top_level_domain":"user-laptop"}	elastic-compat:qnap_nas/log/test-access/expected.ndjson	opt	{"top_level_domain":"user-laptop"}	
+pc-test-0001	{"registered_domain":"pc-test-0001","top_level_domain":"pc-test-0001"}	elastic-compat:qnap_nas/log/test-access/expected.ndjson	opt	{"top_level_domain":"pc-test-0001"}	
+Unknown	{"registered_domain":"unknown","top_level_domain":"unknown"}	elastic-compat:qnap_nas/log/test-access/expected.ndjson	opt	{"top_level_domain":"unknown"}	
+host-1.example.local	{"registered_domain":"example.local","subdomain":"host-1","top_level_domain":"local"}	elastic-compat:qnap_nas/log/test-event/expected.ndjson	same		
+attacker.example.com	{"registered_domain":"example.com","subdomain":"attacker","top_level_domain":"com"}	elastic-compat:sentinel_one/unified_alert/test-pipeline-unified-alert/expected.ndjson	same		
+hornunicorn	{"registered_domain":"hornunicorn","top_level_domain":"hornunicorn"}	elastic-compat:sentinel_one/unified_alert/test-pipeline-unified-alert/expected.ndjson	opt	{"top_level_domain":"hornunicorn"}	
+vrnorfva01.usa.ccu.clearchannel.com	{"registered_domain":"clearchannel.com","subdomain":"vrnorfva01.usa.ccu","top_level_domain":"com"}	elastic-compat:sentinel_one_cloud_funnel/event/test-dns/expected.ndjson	same		
+www.asdf.com	{"registered_domain":"asdf.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:sentinel_one_cloud_funnel/event/test-url/expected.ndjson	same		
+somevalue	{"registered_domain":"somevalue","top_level_domain":"somevalue"}	elastic-compat:servicenow/event/test-event/expected.ndjson	opt	{"top_level_domain":"somevalue"}	
+noscheme	{"registered_domain":"noscheme","top_level_domain":"noscheme"}	elastic-compat:servicenow/event/test-event/expected.ndjson	opt	{"top_level_domain":"noscheme"}	
+app.snyk.io	{"registered_domain":"snyk.io","subdomain":"app","top_level_domain":"io"}	elastic-compat:snyk/audit_logs/test-snyk-audit/expected.ndjson	same		
+www.sampledomain.es	{"registered_domain":"sampledomain.es","subdomain":"www","top_level_domain":"es"}	elastic-compat:sonicwall_firewall/log/test-drizzthacker/expected.ndjson	same		
+DSTHOST	{"registered_domain":"dsthost","top_level_domain":"dsthost"}	elastic-compat:sonicwall_firewall/log/test-general/expected.ndjson	opt	{"top_level_domain":"dsthost"}	
+SOURCEHOST	{"registered_domain":"sourcehost","top_level_domain":"sourcehost"}	elastic-compat:sonicwall_firewall/log/test-general/expected.ndjson	opt	{"top_level_domain":"sourcehost"}	
+nb020.example.com	{"registered_domain":"example.com","subdomain":"nb020","top_level_domain":"com"}	elastic-compat:sonicwall_firewall/log/test-general/expected.ndjson	same		
+chat-pa.clients6.google.com	{"registered_domain":"google.com","subdomain":"chat-pa.clients6","top_level_domain":"com"}	elastic-compat:sonicwall_firewall/log/test-general/expected.ndjson	same		
+seg.ad.gt	{"registered_domain":"ad.gt","subdomain":"seg","top_level_domain":"gt"}	elastic-compat:sonicwall_firewall/log/test-general/expected.ndjson	same		
+rcs-us-east-1.neoservice-aws.com	{"registered_domain":"neoservice-aws.com","subdomain":"rcs-us-east-1","top_level_domain":"com"}	elastic-compat:sonicwall_firewall/log/test-general/expected.ndjson	same		
+myurl.test.com	{"registered_domain":"test.com","subdomain":"myurl","top_level_domain":"com"}	elastic-compat:sophos/utm/test-sophos-utm-http/expected.ndjson	same		
+iview.com	{"registered_domain":"iview.com","top_level_domain":"com"}	elastic-compat:sophos/xg/test-sophos-18-5-anti-spam/expected.ndjson	same		
+postman.local	{"registered_domain":"postman.local","top_level_domain":"local"}	elastic-compat:sophos/xg/test-sophos-18-5-anti-spam/expected.ndjson	same		
+floater.baldrys.ca	{"registered_domain":"baldrys.ca","subdomain":"floater","top_level_domain":"ca"}	elastic-compat:sophos/xg/test-sophos-18-5-anti-virus-web/expected.ndjson	same		
+the.earth.li	{"registered_domain":"earth.li","subdomain":"the","top_level_domain":"li"}	elastic-compat:sophos/xg/test-sophos-18-5-content-filtering-http/expected.ndjson	same		
+ads.adaptv.advertising.com	{"registered_domain":"advertising.com","subdomain":"ads.adaptv","top_level_domain":"com"}	elastic-compat:sophos/xg/test-sophos-18-5-content-filtering-http/expected.ndjson	same		
+www.vancity.com	{"registered_domain":"vancity.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:sophos/xg/test-sophos-18-5-content-filtering-http/expected.ndjson	same		
+www.google.ca	{"registered_domain":"google.ca","subdomain":"www","top_level_domain":"ca"}	elastic-compat:sophos/xg/test-sophos-18-5-content-filtering-http/expected.ndjson	same		
+ta-web-static.qa.astaro.de	{"registered_domain":"astaro.de","subdomain":"ta-web-static.qa","top_level_domain":"de"}	elastic-compat:sophos/xg/test-sophos-18-5-sandstorm/expected.ndjson	same		
+elasticuser.com	{"registered_domain":"elasticuser.com","top_level_domain":"com"}	elastic-compat:sophos/xg/test-sophos-xg/expected.ndjson	same		
+constant-big.email	{"registered_domain":"constant-big.email","top_level_domain":"email"}	elastic-compat:sophos/xg/test-sophos-xg/expected.ndjson	same		
+17buddies.net	{"registered_domain":"17buddies.net","top_level_domain":"net"}	elastic-compat:sophos/xg/test-sophos-xg/expected.ndjson	same		
+ELTOBGI.COM	{"registered_domain":"eltobgi.com","top_level_domain":"com"}	elastic-compat:sophos/xg/test-sophos-xg/expected.ndjson	same		
+ iview.com	{"registered_domain":" iview.com","top_level_domain":"com"}	elastic-compat:sophos/xg/test-sophos-xg/expected.ndjson	same		
+sophostest.com	{"registered_domain":"sophostest.com","top_level_domain":"com"}	elastic-compat:sophos/xg/test-sophos-xg/expected.ndjson	same		
+farasamed.com	{"registered_domain":"farasamed.com","top_level_domain":"com"}	elastic-compat:sophos/xg/test-sophos-xg/expected.ndjson	same		
+divella.it	{"registered_domain":"divella.it","top_level_domain":"it"}	elastic-compat:sophos/xg/test-sophos-xg/expected.ndjson	same		
+r8---sn-ci5gup-qxas.googlevideo.com	{"registered_domain":"googlevideo.com","subdomain":"r8---sn-ci5gup-qxas","top_level_domain":"com"}	elastic-compat:sophos/xg/test-sophos-xg/expected.ndjson	same		
+hanuman.com	{"registered_domain":"hanuman.com","top_level_domain":"com"}	elastic-compat:sophos/xg/test-sophos-xg/expected.ndjson	same		
+his-eur1-neur1.servicebus.windows.net	{"registered_domain":"his-eur1-neur1.servicebus.windows.net","top_level_domain":"servicebus.windows.net"}	elastic-compat:sophos/xg/test-sophos-xg/expected.ndjson	same		
+175.16.199.1	{"registered_domain":"199.1","subdomain":"175.16","top_level_domain":"1"}	elastic-compat:sophos/xg/test-sophos-xg/expected.ndjson	same		
+update.eset.com	{"registered_domain":"eset.com","subdomain":"update","top_level_domain":"com"}	elastic-compat:sophos/xg/test-sophos-xg/expected.ndjson	same		
+10.198.241.50	{"registered_domain":"241.50","subdomain":"10.198","top_level_domain":"50"}	elastic-compat:sophos/xg/test-sophos-xg/expected.ndjson	same		
+hls14.asiancdn.net	{"registered_domain":"asiancdn.net","subdomain":"hls14","top_level_domain":"net"}	elastic-compat:sophos/xg/test-xg-cfilter-new/expected.ndjson	same		
+info.cspserver.net	{"registered_domain":"cspserver.net","subdomain":"info","top_level_domain":"net"}	elastic-compat:sophos/xg/test-xg-cfilter-new/expected.ndjson	same		
+array611.prod.do.dsp.mp.microsoft.com	{"registered_domain":"microsoft.com","subdomain":"array611.prod.do.dsp.mp","top_level_domain":"com"}	elastic-compat:sophos/xg/test-xg-cfilter-new/expected.ndjson	same		
+89.160.20.156	{"registered_domain":"20.156","subdomain":"89.160","top_level_domain":"156"}	elastic-compat:sophos/xg/test-xg-cfilter-new/expected.ndjson	same		
+mtalk.google.com	{"registered_domain":"google.com","subdomain":"mtalk","top_level_domain":"com"}	elastic-compat:sophos/xg/test-xg-cfilter-new/expected.ndjson	same		
+alive.github.com	{"registered_domain":"github.com","subdomain":"alive","top_level_domain":"com"}	elastic-compat:sophos/xg/test-xg-cfilter-new/expected.ndjson	same		
+192.168.2.90	{"registered_domain":"2.90","subdomain":"192.168","top_level_domain":"90"}	elastic-compat:sophos/xg/test-xg-cfilter-new/expected.ndjson	same		
+tpcf.feedify.net	{"registered_domain":"feedify.net","subdomain":"tpcf","top_level_domain":"net"}	elastic-compat:sophos/xg/test-xg-cfilter-new/expected.ndjson	same		
+logsink.devices.nest.com	{"registered_domain":"nest.com","subdomain":"logsink.devices","top_level_domain":"com"}	elastic-compat:sophos/xg/test-xg-cfilter-new/expected.ndjson	same		
+api.smartthings.com	{"registered_domain":"smartthings.com","subdomain":"api","top_level_domain":"com"}	elastic-compat:sophos/xg/test-xg-cfilter-new/expected.ndjson	same		
+realtime.www.linkedin.com	{"registered_domain":"linkedin.com","subdomain":"realtime.www","top_level_domain":"com"}	elastic-compat:sophos/xg/test-xg-cfilter-new/expected.ndjson	same		
+checkip.dyndns.org	{"registered_domain":"checkip.dyndns.org","top_level_domain":"dyndns.org"}	elastic-compat:sophos/xg/test-xg-cfilter-new/expected.ndjson	same		
+device-metrics-us-2.amazon.com	{"registered_domain":"amazon.com","subdomain":"device-metrics-us-2","top_level_domain":"com"}	elastic-compat:sophos/xg/test-xg-cfilter-new/expected.ndjson	same		
+api.thetake.com	{"registered_domain":"thetake.com","subdomain":"api","top_level_domain":"com"}	elastic-compat:sophos/xg/test-xg-cfilter-new/expected.ndjson	same		
+tools.google.com	{"registered_domain":"google.com","subdomain":"tools","top_level_domain":"com"}	elastic-compat:sophos/xg/test-xg-cfilter-new/expected.ndjson	same		
+catalog.gamepass.com	{"registered_domain":"gamepass.com","subdomain":"catalog","top_level_domain":"com"}	elastic-compat:sophos/xg/test-xg-cfilter-new/expected.ndjson	same		
+www.googleapis.com	{"registered_domain":"www.googleapis.com","top_level_domain":"googleapis.com"}	elastic-compat:sophos/xg/test-xg-cfilter-new/expected.ndjson	same		
+play.googleapis.com	{"registered_domain":"play.googleapis.com","top_level_domain":"googleapis.com"}	elastic-compat:sophos/xg/test-xg-cfilter-new/expected.ndjson	same		
+discord.com	{"registered_domain":"discord.com","top_level_domain":"com"}	elastic-compat:sophos/xg/test-xg-cfilter-new/expected.ndjson	same		
+backend-ssp.adstudio.cloud	{"registered_domain":"adstudio.cloud","subdomain":"backend-ssp","top_level_domain":"cloud"}	elastic-compat:sophos/xg/test-xg-cfilter-new/expected.ndjson	same		
+vortex.data.microsoft.com	{"registered_domain":"microsoft.com","subdomain":"vortex.data","top_level_domain":"com"}	elastic-compat:sophos/xg/test-xg-cfilter-new/expected.ndjson	same		
+us-trc-events.taboola.com	{"registered_domain":"taboola.com","subdomain":"us-trc-events","top_level_domain":"com"}	elastic-compat:sophos/xg/test-xg-cfilter-new/expected.ndjson	same		
+deviceintegritytokens-pa.googleapis.com	{"registered_domain":"deviceintegritytokens-pa.googleapis.com","top_level_domain":"googleapis.com"}	elastic-compat:sophos/xg/test-xg-cfilter-new/expected.ndjson	same		
+www.targetsite.com	{"registered_domain":"targetsite.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:spycloud/compass/test-compass/expected.ndjson	same		
+targetsite.com	{"registered_domain":"targetsite.com","top_level_domain":"com"}	elastic-compat:spycloud/compass/test-compass/expected.ndjson	same		
+www.goonernews.com	{"registered_domain":"goonernews.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+www.google-analytics.com	{"registered_domain":"google-analytics.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+as.casalemedia.com	{"registered_domain":"casalemedia.com","subdomain":"as","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+impgb.tradedoubler.com	{"registered_domain":"tradedoubler.com","subdomain":"impgb","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+4.adbrite.com	{"registered_domain":"adbrite.com","subdomain":"4","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+ff.connextra.com	{"registered_domain":"connextra.com","subdomain":"ff","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+dd.connextra.com	{"registered_domain":"connextra.com","subdomain":"dd","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+hi5.com	{"registered_domain":"hi5.com","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+update.messenger.yahoo.com	{"registered_domain":"yahoo.com","subdomain":"update.messenger","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+shttp.msg.yahoo.com	{"registered_domain":"yahoo.com","subdomain":"shttp.msg","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+rms.adobe.com	{"registered_domain":"adobe.com","subdomain":"rms","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+images.hi5.com	{"registered_domain":"hi5.com","subdomain":"images","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+insider.msg.yahoo.com	{"registered_domain":"yahoo.com","subdomain":"insider.msg","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+radio.launch.yahoo.com	{"registered_domain":"yahoo.com","subdomain":"radio.launch","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+address.yahoo.com	{"registered_domain":"yahoo.com","subdomain":"address","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+fxfeeds.mozilla.org	{"registered_domain":"mozilla.org","subdomain":"fxfeeds","top_level_domain":"org"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+us.mcafee.com	{"registered_domain":"mcafee.com","subdomain":"us","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+us.i1.yimg.com	{"registered_domain":"yimg.com","subdomain":"us.i1","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+newsrss.bbc.co.uk	{"registered_domain":"bbc.co.uk","subdomain":"newsrss","top_level_domain":"co.uk"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+us.ent1.yimg.com	{"registered_domain":"yimg.com","subdomain":"us.ent1","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+us.news1.yimg.com	{"registered_domain":"yimg.com","subdomain":"us.news1","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+radio.music.yahoo.com	{"registered_domain":"yahoo.com","subdomain":"radio.music","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+natrocket.kmip.net	{"registered_domain":"kmip.net","subdomain":"natrocket","top_level_domain":"net"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+us.a2.yimg.com	{"registered_domain":"yimg.com","subdomain":"us.a2","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+us.bc.yahoo.com	{"registered_domain":"yahoo.com","subdomain":"us.bc","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+a1568.g.akamai.net	{"registered_domain":"g.akamai.net","subdomain":"a1568","top_level_domain":"akamai.net"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+launch.adserver.yahoo.com	{"registered_domain":"yahoo.com","subdomain":"launch.adserver","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+uk.f250.mail.yahoo.com	{"registered_domain":"yahoo.com","subdomain":"uk.f250.mail","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+us.js2.yimg.com	{"registered_domain":"yimg.com","subdomain":"us.js2","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+us.js1.yimg.com	{"registered_domain":"yimg.com","subdomain":"us.js1","top_level_domain":"com"}	elastic-compat:squid/log/test-access/expected.ndjson	same		
+ntp2.stormshieldcs.eu	{"registered_domain":"stormshieldcs.eu","subdomain":"ntp2","top_level_domain":"eu"}	elastic-compat:stormshield/log/test-firewall/expected.ndjson	same		
+Firewall_out	{"registered_domain":"firewall_out","top_level_domain":"firewall_out"}	elastic-compat:stormshield/log/test-firewall/expected.ndjson	opt	{"top_level_domain":"firewall_out"}	
+update2-sns.stormshieldcs.eu	{"registered_domain":"stormshieldcs.eu","subdomain":"update2-sns","top_level_domain":"eu"}	elastic-compat:stormshield/log/test-firewall/expected.ndjson	same		
+update1-sns.stormshieldcs.eu	{"registered_domain":"stormshieldcs.eu","subdomain":"update1-sns","top_level_domain":"eu"}	elastic-compat:stormshield/log/test-firewall/expected.ndjson	same		
+connectivity-check.ubuntu.com	{"registered_domain":"ubuntu.com","subdomain":"connectivity-check","top_level_domain":"com"}	elastic-compat:stormshield/log/test-firewall/expected.ndjson	same		
+blocked.example.com	{"registered_domain":"example.com","subdomain":"blocked","top_level_domain":"com"}	elastic-compat:stormshield/log/test-log-families/expected.ndjson	same		
+remote_gateway	{"registered_domain":"remote_gateway","top_level_domain":"remote_gateway"}	elastic-compat:stormshield/log/test-log-families/expected.ndjson	opt	{"top_level_domain":"remote_gateway"}	
+sublimesecurity.com	{"registered_domain":"sublimesecurity.com","top_level_domain":"com"}	elastic-compat:sublime_security/email_message/test-email-message/expected.ndjson	same		
+testmynids.org	{"registered_domain":"testmynids.org","top_level_domain":"org"}	elastic-compat:suricata/eve/test-eve-6-0/expected.ndjson	same		
+archive.ubuntu.com	{"registered_domain":"ubuntu.com","subdomain":"archive","top_level_domain":"com"}	elastic-compat:suricata/eve/test-eve-alerts/expected.ndjson	same		
+hostname.domain.net	{"registered_domain":"domain.net","subdomain":"hostname","top_level_domain":"net"}	elastic-compat:suricata/eve/test-eve-alerts/expected.ndjson	same		
+host.domain.net	{"registered_domain":"domain.net","subdomain":"host","top_level_domain":"net"}	elastic-compat:suricata/eve/test-eve-alerts/expected.ndjson	same		
+l2.io	{"registered_domain":"l2.io","top_level_domain":"io"}	elastic-compat:suricata/eve/test-eve-small/expected.ndjson	same		
+192.168.86.28	{"registered_domain":"86.28","subdomain":"192.168","top_level_domain":"28"}	elastic-compat:suricata/eve/test-eve-small/expected.ndjson	same		
+p33-btmmdns.icloud.com	{"registered_domain":"icloud.com","subdomain":"p33-btmmdns","top_level_domain":"com"}	elastic-compat:suricata/eve/test-eve-small/expected.ndjson	same		
+192.168.50.1	{"registered_domain":"50.1","subdomain":"192.168","top_level_domain":"1"}	elastic-compat:suricata/eve/test-eve-small/expected.ndjson	same		
+[gke-prod-us-east4-li-c3-standard-8-ba-7ca8245f-98p4.us](https://gke-prod-us-east4-li-c3-standard-8-ba-7ca8245f-98p4.us/)-east4-a.c.bay1-pj-prod-live-pci.internal	{"registered_domain":"bay1-pj-prod-live-pci.internal","subdomain":"[gke-prod-us-east4-li-c3-standard-8-ba-7ca8245f-98p4.us](https://gke-prod-us-east4-li-c3-standard-8-ba-7ca8245f-98p4.us/)-east4-a.c","top_level_domain":"internal"}	elastic-compat:suricata/eve/test-eve-small/expected.ndjson	same		
+turbine.domain.tld	{"registered_domain":"domain.tld","subdomain":"turbine","top_level_domain":"tld"}	elastic-compat:swimlane/tenant_api/test-events/expected.ndjson	same		
+TESTHOST01	{"registered_domain":"testhost01","top_level_domain":"testhost01"}	elastic-compat:symantec_endpoint/log/test-agent-activity/expected.ndjson	opt	{"top_level_domain":"testhost01"}	
+attraction.example.org	{"registered_domain":"example.org","subdomain":"attraction","top_level_domain":"org"}	elastic-compat:symantec_endpoint/log/test-agent-proactive-detection-sonar/expected.ndjson	same		
+sourceComputer	{"registered_domain":"sourcecomputer","top_level_domain":"sourcecomputer"}	elastic-compat:symantec_endpoint/log/test-agent-proactive-detection-sonar/expected.ndjson	opt	{"top_level_domain":"sourcecomputer"}	
+Test Device_Domain_UID	{"registered_domain":"test device_domain_uid","top_level_domain":"test device_domain_uid"}	elastic-compat:symantec_endpoint_security/event/test-category-application/expected.ndjson	opt	{"top_level_domain":"test device_domain_uid"}	
+www.url-host.com	{"registered_domain":"url-host.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:symantec_endpoint_security/event/test-category-application/expected.ndjson	same		
+www.connection-url-host.com	{"registered_domain":"connection-url-host.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:symantec_endpoint_security/event/test-category-security/expected.ndjson	same		
+sep.securitycloud.symantec.com	{"registered_domain":"symantec.com","subdomain":"sep.securitycloud","top_level_domain":"com"}	elastic-compat:symantec_endpoint_security/incident/test-incident/expected.ndjson	same		
+EQP01777	{"registered_domain":"eqp01777","top_level_domain":"eqp01777"}	elastic-compat:system/security/test-security-windows2012-4778/expected.ndjson	opt	{"top_level_domain":"eqp01777"}	
+VAGRANT-2012-R2	{"registered_domain":"vagrant-2012-r2","top_level_domain":"vagrant-2012-r2"}	elastic-compat:system/security/test-security-windows2012r2-logon/expected.ndjson	opt	{"top_level_domain":"vagrant-2012-r2"}	
+spanner.googleapis.com	{"registered_domain":"spanner.googleapis.com","top_level_domain":"googleapis.com"}	elastic-compat:teleport/audit/test-teleport-all-events/expected.ndjson	same		
+dynamodb.us-west-2.amazonaws.com	{"registered_domain":"amazonaws.com","subdomain":"dynamodb.us-west-2","top_level_domain":"com"}	elastic-compat:teleport/audit/test-teleport-all-events/expected.ndjson	same		
+opensearch-aws-aaa111.eu-central-1.es.amazonaws.com	{"registered_domain":"amazonaws.com","subdomain":"opensearch-aws-aaa111.eu-central-1.es","top_level_domain":"com"}	elastic-compat:teleport/audit/test-teleport-all-events/expected.ndjson	same		
+dynamodb.us-east-2.amazonaws.com	{"registered_domain":"amazonaws.com","subdomain":"dynamodb.us-east-2","top_level_domain":"com"}	elastic-compat:teleport/audit/test-teleport-generated/expected.ndjson	same		
+onlyforlex.com	{"registered_domain":"onlyforlex.com","top_level_domain":"com"}	elastic-compat:tencent_cloud/clb/test-clb-log/expected.ndjson	same		
+axrszo1ibm.click	{"registered_domain":"axrszo1ibm.click","top_level_domain":"click"}	elastic-compat:ti_domaintools/domainhotlist_feed/test-event/expected.ndjson	same		
+tqnbs936.com	{"registered_domain":"tqnbs936.com","top_level_domain":"com"}	elastic-compat:ti_domaintools/domainhotlist_feed/test-event/expected.ndjson	same		
+trackers-fr-relais.com	{"registered_domain":"trackers-fr-relais.com","top_level_domain":"com"}	elastic-compat:ti_domaintools/domainhotlist_feed/test-event/expected.ndjson	same		
+bathroom-remodeling-65908.bond	{"registered_domain":"bathroom-remodeling-65908.bond","top_level_domain":"bond"}	elastic-compat:ti_domaintools/domainrisk_feed/test-event/expected.ndjson	same		
+dental-implants-45730.bond	{"registered_domain":"dental-implants-45730.bond","top_level_domain":"bond"}	elastic-compat:ti_domaintools/domainrisk_feed/test-event/expected.ndjson	same		
+mental-health-36341.bond	{"registered_domain":"mental-health-36341.bond","top_level_domain":"bond"}	elastic-compat:ti_domaintools/domainrisk_feed/test-event/expected.ndjson	same		
+185.215.113.97	{"registered_domain":"113.97","subdomain":"185.215","top_level_domain":"97"}	elastic-compat:ti_google_threat_intelligence/cryptominer/test-cryptominer/expected.ndjson	same		
+norsegods.online	{"registered_domain":"norsegods.online","top_level_domain":"online"}	elastic-compat:ti_recordedfuture/identity_detection/test-identity-detection/expected.ndjson	same		
+portal.example.com	{"registered_domain":"example.com","subdomain":"portal","top_level_domain":"com"}	elastic-compat:ti_recordedfuture/identity_detection/test-identity-detection/expected.ndjson	same		
+vpn.asgard-corp.io	{"registered_domain":"asgard-corp.io","subdomain":"vpn","top_level_domain":"io"}	elastic-compat:ti_recordedfuture/identity_detection/test-identity-detection/expected.ndjson	same		
+www.example-shop.com	{"registered_domain":"example-shop.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:ti_recordedfuture/identity_detection/test-identity-detection/expected.ndjson	same		
+mail.valhalla-bank.com	{"registered_domain":"valhalla-bank.com","subdomain":"mail","top_level_domain":"com"}	elastic-compat:ti_recordedfuture/identity_detection/test-identity-detection/expected.ndjson	same		
+portal.asgard-corp.io	{"registered_domain":"asgard-corp.io","subdomain":"portal","top_level_domain":"io"}	elastic-compat:ti_recordedfuture/identity_detection/test-identity-detection/expected.ndjson	same		
+ehr.midgard-health.com	{"registered_domain":"midgard-health.com","subdomain":"ehr","top_level_domain":"com"}	elastic-compat:ti_recordedfuture/identity_detection/test-identity-detection/expected.ndjson	same		
+malicious-example.com	{"registered_domain":"malicious-example.com","top_level_domain":"com"}	elastic-compat:ti_ticura/indicator/test-default/expected.ndjson	same		
+backend.elastic-package-service.docker.localhost	{"registered_domain":"docker.localhost","subdomain":"backend.elastic-package-service","top_level_domain":"localhost"}	elastic-compat:traefik/access/test-format-json/expected.ndjson	same		
+backend.docker.docker.localhost	{"registered_domain":"docker.localhost","subdomain":"backend.docker","top_level_domain":"localhost"}	elastic-compat:traefik/access/test-format-json/expected.ndjson	same		
+10.10.10.11	{"registered_domain":"10.11","subdomain":"10.10","top_level_domain":"11"}	elastic-compat:traefik/access/test-format-json/expected.ndjson	same		
+foo.acme.com	{"registered_domain":"acme.com","subdomain":"foo","top_level_domain":"com"}	elastic-compat:traefik/access/test-format-json/expected.ndjson	same		
+api-students.unpad.ac.id	{"registered_domain":"unpad.ac.id","subdomain":"api-students","top_level_domain":"ac.id"}	elastic-compat:traefik/access/test-format-json/expected.ndjson	same		
+https://example.com	{"registered_domain":"https://example.com","top_level_domain":"com"}	elastic-compat:trellix_epo_cloud/event/test-pipeline-event/expected.ndjson	same		
+portal-int.visionone.trendmicro.com	{"registered_domain":"trendmicro.com","subdomain":"portal-int.visionone","top_level_domain":"com"}	elastic-compat:trend_micro_vision_one/alert/test-pipeline-alert/expected.ndjson	same		
+Workgroup	{"registered_domain":"workgroup","top_level_domain":"workgroup"}	elastic-compat:trend_micro_vision_one/detection/test-pipeline-detection/expected.ndjson	opt	{"top_level_domain":"workgroup"}	
+sampleshost	{"registered_domain":"sampleshost","top_level_domain":"sampleshost"}	elastic-compat:trend_micro_vision_one/detection/test-pipeline-detection/expected.ndjson	opt	{"top_level_domain":"sampleshost"}	
+10.100.20.12	{"registered_domain":"20.12","subdomain":"10.100","top_level_domain":"12"}	elastic-compat:varonis/logs/test-logs/expected.ndjson	same		
+x29-1-13.sc.tvec	{"registered_domain":"sc.tvec","subdomain":"x29-1-13","top_level_domain":"tvec"}	elastic-compat:vectra_detect/log/test-account-detection/expected.ndjson	same		
+abc1	{"registered_domain":"abc1","top_level_domain":"abc1"}	elastic-compat:vectra_detect/log/test-account-detection/expected.ndjson	opt	{"top_level_domain":"abc1"}	
+domainxyz	{"registered_domain":"domainxyz","top_level_domain":"domainxyz"}	elastic-compat:vectra_detect/log/test-account-detection/expected.ndjson	opt	{"top_level_domain":"domainxyz"}	
+abpd	{"registered_domain":"abpd","top_level_domain":"abpd"}	elastic-compat:vectra_detect/log/test-account-detection/expected.ndjson	opt	{"top_level_domain":"abpd"}	
+tyhegr	{"registered_domain":"tyhegr","top_level_domain":"tyhegr"}	elastic-compat:vectra_detect/log/test-account-detection/expected.ndjson	opt	{"top_level_domain":"tyhegr"}	
+examplefomain	{"registered_domain":"examplefomain","top_level_domain":"examplefomain"}	elastic-compat:vectra_detect/log/test-account-detection/expected.ndjson	opt	{"top_level_domain":"examplefomain"}	
+x29-1-37.sc.tvec	{"registered_domain":"sc.tvec","subdomain":"x29-1-37","top_level_domain":"tvec"}	elastic-compat:vectra_detect/log/test-account-scoring/expected.ndjson	same		
+minutemen.vault-tech.org	{"registered_domain":"vault-tech.org","subdomain":"minutemen","top_level_domain":"org"}	elastic-compat:vectra_detect/log/test-campaign/expected.ndjson	same		
+badactor.net	{"registered_domain":"badactor.net","top_level_domain":"net"}	elastic-compat:vectra_detect/log/test-campaign/expected.ndjson	same		
+abcdomain	{"registered_domain":"abcdomain","top_level_domain":"abcdomain"}	elastic-compat:vectra_detect/log/test-host-detection/expected.ndjson	opt	{"top_level_domain":"abcdomain"}	
+ts01-b.cloudsink.net	{"registered_domain":"cloudsink.net","subdomain":"ts01-b","top_level_domain":"net"}	elastic-compat:vectra_detect/log/test-host-detection/expected.ndjson	same		
+api.groupfabric.com	{"registered_domain":"groupfabric.com","subdomain":"api","top_level_domain":"com"}	elastic-compat:vectra_detect/log/test-host-detection/expected.ndjson	same		
+trendmicro.com	{"registered_domain":"trendmicro.com","top_level_domain":"com"}	elastic-compat:vectra_detect/log/test-host-detection/expected.ndjson	same		
+207031206993.uw2.devportal.vectra.ai	{"registered_domain":"vectra.ai","subdomain":"207031206993.uw2.devportal","top_level_domain":"ai"}	elastic-compat:vectra_rux/detection_event/test-detection-event/expected.ndjson	same		
+123589577.cc1.portal.vectra.ai	{"registered_domain":"vectra.ai","subdomain":"123589577.cc1.portal","top_level_domain":"ai"}	elastic-compat:vectra_rux/detection_event/test-detection-event/expected.ndjson	same		
+200888808432.uw2.devportal.vectra.ai	{"registered_domain":"vectra.ai","subdomain":"200888808432.uw2.devportal","top_level_domain":"ai"}	elastic-compat:vectra_rux/entity_event/test-entity-event/expected.ndjson	same		
+esxihost01.domain.com	{"registered_domain":"domain.com","subdomain":"esxihost01","top_level_domain":"com"}	elastic-compat:vsphere/log/test-format-common/expected.ndjson	same		
+esxihost02.domain.com	{"registered_domain":"domain.com","subdomain":"esxihost02","top_level_domain":"com"}	elastic-compat:vsphere/log/test-format-common/expected.ndjson	same		
+esxihost02.domain.comm	{"registered_domain":"domain.comm","subdomain":"esxihost02","top_level_domain":"comm"}	elastic-compat:vsphere/log/test-format-common/expected.ndjson	same		
+esxihosts.domain.com	{"registered_domain":"domain.com","subdomain":"esxihosts","top_level_domain":"com"}	elastic-compat:vsphere/log/test-format-common/expected.ndjson	same		
+vcsa.vmware.com	{"registered_domain":"vmware.com","subdomain":"vcsa","top_level_domain":"com"}	elastic-compat:vsphere/log/test-format-common/expected.ndjson	same		
+members.dyndns.org	{"registered_domain":"members.dyndns.org","top_level_domain":"dyndns.org"}	elastic-compat:watchguard_firebox/log/test-diagnostic/expected.ndjson	same		
+members.dyndns.com	{"registered_domain":"dyndns.com","subdomain":"members","top_level_domain":"com"}	elastic-compat:watchguard_firebox/log/test-diagnostic/expected.ndjson	same		
+pagead2.googlesyndication.com	{"registered_domain":"googlesyndication.com","subdomain":"pagead2","top_level_domain":"com"}	elastic-compat:watchguard_firebox/log/test-traffic/expected.ndjson	same		
+www.walkscore.com	{"registered_domain":"walkscore.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:watchguard_firebox/log/test-traffic/expected.ndjson	same		
+192.168.53.92	{"registered_domain":"53.92","subdomain":"192.168","top_level_domain":"92"}	elastic-compat:watchguard_firebox/log/test-traffic/expected.ndjson	same		
+intext.nav-links.com	{"registered_domain":"nav-links.com","subdomain":"intext","top_level_domain":"com"}	elastic-compat:watchguard_firebox/log/test-traffic/expected.ndjson	same		
+api.yontoo.com	{"registered_domain":"yontoo.com","subdomain":"api","top_level_domain":"com"}	elastic-compat:watchguard_firebox/log/test-traffic/expected.ndjson	same		
+en.wikipedia.org	{"registered_domain":"wikipedia.org","subdomain":"en","top_level_domain":"org"}	elastic-compat:watchguard_firebox/log/test-traffic/expected.ndjson	same		
+216.160.83.56	{"registered_domain":"83.56","subdomain":"216.160","top_level_domain":"56"}	elastic-compat:watchguard_firebox/log/test-traffic/expected.ndjson	same		
+www.wine.com	{"registered_domain":"wine.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:watchguard_firebox/log/test-traffic/expected.ndjson	same		
+testbox.test.net	{"registered_domain":"test.net","subdomain":"testbox","top_level_domain":"net"}	elastic-compat:watchguard_firebox/log/test-traffic/expected.ndjson	same		
+ssl.gstatic.com	{"registered_domain":"gstatic.com","subdomain":"ssl","top_level_domain":"com"}	elastic-compat:watchguard_firebox/log/test-traffic/expected.ndjson	same		
+1.0.0.127.dnsbugtest.1.0.0.127.in-addr.arpa	{"registered_domain":"127.in-addr.arpa","subdomain":"1.0.0.127.dnsbugtest.1.0.0","top_level_domain":"in-addr.arpa"}	elastic-compat:watchguard_firebox/log/test-traffic/expected.ndjson	same		
+enterpriseregistration.windows.net	{"registered_domain":"windows.net","subdomain":"enterpriseregistration","top_level_domain":"net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+www.msn.com	{"registered_domain":"msn.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+static-global-s-msn-com.akamaized.net	{"registered_domain":"static-global-s-msn-com.akamaized.net","top_level_domain":"akamaized.net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+linkmaker.itunes.apple.com	{"registered_domain":"apple.com","subdomain":"linkmaker.itunes","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+confiant-integrations.global.ssl.fastly.net	{"registered_domain":"confiant-integrations.global.ssl.fastly.net","top_level_domain":"global.ssl.fastly.net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+c.msn.com	{"registered_domain":"msn.com","subdomain":"c","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+c.bing.com	{"registered_domain":"bing.com","subdomain":"c","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+contextual.media.net	{"registered_domain":"media.net","subdomain":"contextual","top_level_domain":"net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+at.atwola.com	{"registered_domain":"atwola.com","subdomain":"at","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+m.adnxs.com	{"registered_domain":"adnxs.com","subdomain":"m","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+cms.analytics.yahoo.com	{"registered_domain":"yahoo.com","subdomain":"cms.analytics","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+cvision.media.net	{"registered_domain":"media.net","subdomain":"cvision","top_level_domain":"net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+g.bing.com	{"registered_domain":"bing.com","subdomain":"g","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+lg3.media.net	{"registered_domain":"media.net","subdomain":"lg3","top_level_domain":"net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+service.sp.advertising.com	{"registered_domain":"advertising.com","subdomain":"service.sp","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+otf.msn.com	{"registered_domain":"msn.com","subdomain":"otf","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+ping.chartbeat.net	{"registered_domain":"chartbeat.net","subdomain":"ping","top_level_domain":"net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+clarium.freetls.fastly.net	{"registered_domain":"clarium.freetls.fastly.net","top_level_domain":"freetls.fastly.net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+nym1-ib.adnxs.com	{"registered_domain":"adnxs.com","subdomain":"nym1-ib","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+eb2.3lift.com	{"registered_domain":"3lift.com","subdomain":"eb2","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+px.ads.linkedin.com	{"registered_domain":"linkedin.com","subdomain":"px.ads","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+login.live.com	{"registered_domain":"live.com","subdomain":"login","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+dis.criteo.com	{"registered_domain":"criteo.com","subdomain":"dis","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+ib.adnxs.com	{"registered_domain":"adnxs.com","subdomain":"ib","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+cm.g.doubleclick.net	{"registered_domain":"doubleclick.net","subdomain":"cm.g","top_level_domain":"net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+match.adsrvr.org	{"registered_domain":"adsrvr.org","subdomain":"match","top_level_domain":"org"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+ssum-sec.casalemedia.com	{"registered_domain":"casalemedia.com","subdomain":"ssum-sec","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+protected-by.clarium.io	{"registered_domain":"clarium.io","subdomain":"protected-by","top_level_domain":"io"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+googleads.g.doubleclick.net	{"registered_domain":"doubleclick.net","subdomain":"googleads.g","top_level_domain":"net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+pixel.advertising.com	{"registered_domain":"advertising.com","subdomain":"pixel","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+onevideosync.uplynk.com	{"registered_domain":"uplynk.com","subdomain":"onevideosync","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+ad.turn.com	{"registered_domain":"turn.com","subdomain":"ad","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+ups.analytics.yahoo.com	{"registered_domain":"yahoo.com","subdomain":"ups.analytics","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+pm.w55c.net	{"registered_domain":"w55c.net","subdomain":"pm","top_level_domain":"net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+cm.eyereturn.com	{"registered_domain":"eyereturn.com","subdomain":"cm","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+www.googletagservices.com	{"registered_domain":"googletagservices.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+cm.adgrx.com	{"registered_domain":"adgrx.com","subdomain":"cm","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+csm2waycm-atl.netmng.com	{"registered_domain":"netmng.com","subdomain":"csm2waycm-atl","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+pr-bh.ybp.yahoo.com	{"registered_domain":"yahoo.com","subdomain":"pr-bh.ybp","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+ps.eyeota.net	{"registered_domain":"eyeota.net","subdomain":"ps","top_level_domain":"net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+idpix.media6degrees.com	{"registered_domain":"media6degrees.com","subdomain":"idpix","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+tpc.googlesyndication.com	{"registered_domain":"googlesyndication.com","subdomain":"tpc","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+image2.pubmatic.com	{"registered_domain":"pubmatic.com","subdomain":"image2","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+sam.msn.com	{"registered_domain":"msn.com","subdomain":"sam","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+c1.adform.net	{"registered_domain":"adform.net","subdomain":"c1","top_level_domain":"net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+urs.microsoft.com	{"registered_domain":"microsoft.com","subdomain":"urs","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+dsum-sec.casalemedia.com	{"registered_domain":"casalemedia.com","subdomain":"dsum-sec","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+ocsp.godaddy.com	{"registered_domain":"godaddy.com","subdomain":"ocsp","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+ocsp.usertrust.com	{"registered_domain":"usertrust.com","subdomain":"ocsp","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+isrg.trustid.ocsp.identrust.com	{"registered_domain":"identrust.com","subdomain":"isrg.trustid.ocsp","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+ad.doubleclick.net	{"registered_domain":"doubleclick.net","subdomain":"ad","top_level_domain":"net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+ocsp.sectigo.com	{"registered_domain":"sectigo.com","subdomain":"ocsp","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+vagrant-2012-r2.local.crowbird.com	{"registered_domain":"crowbird.com","subdomain":"vagrant-2012-r2.local","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+ocsp.int-x3.letsencrypt.org	{"registered_domain":"letsencrypt.org","subdomain":"ocsp.int-x3","top_level_domain":"org"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+ocsp.pki.goog	{"registered_domain":"pki.goog","subdomain":"ocsp","top_level_domain":"goog"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+googleads4.g.doubleclick.net	{"registered_domain":"doubleclick.net","subdomain":"googleads4.g","top_level_domain":"net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+images.taboola.com	{"registered_domain":"taboola.com","subdomain":"images","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+api-s2s.taboola.com	{"registered_domain":"taboola.com","subdomain":"api-s2s","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+pixel.adsafeprotected.com	{"registered_domain":"adsafeprotected.com","subdomain":"pixel","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+ml314.com	{"registered_domain":"ml314.com","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+aa.agkn.com	{"registered_domain":"agkn.com","subdomain":"aa","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+s0.2mdn.net	{"registered_domain":"2mdn.net","subdomain":"s0","top_level_domain":"net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+edw.edmunds.com	{"registered_domain":"edmunds.com","subdomain":"edw","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+pre-usermatch.targeting.unrulymedia.com	{"registered_domain":"unrulymedia.com","subdomain":"pre-usermatch.targeting","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+farm.plista.com	{"registered_domain":"plista.com","subdomain":"farm","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+beacon.krxd.net	{"registered_domain":"krxd.net","subdomain":"beacon","top_level_domain":"net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+dsum.casalemedia.com	{"registered_domain":"casalemedia.com","subdomain":"dsum","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+sync.mathtag.com	{"registered_domain":"mathtag.com","subdomain":"sync","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+status.rapidssl.com	{"registered_domain":"rapidssl.com","subdomain":"status","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+sync.extend.tv	{"registered_domain":"extend.tv","subdomain":"sync","top_level_domain":"tv"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+ocsp.comodoca.com	{"registered_domain":"comodoca.com","subdomain":"ocsp","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+sync-tm.everesttech.net	{"registered_domain":"everesttech.net","subdomain":"sync-tm","top_level_domain":"net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+idsync.rlcdn.com	{"registered_domain":"rlcdn.com","subdomain":"idsync","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+cm.adform.net	{"registered_domain":"adform.net","subdomain":"cm","top_level_domain":"net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+dm.hybrid.ai	{"registered_domain":"hybrid.ai","subdomain":"dm","top_level_domain":"ai"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+static.adsafeprotected.com	{"registered_domain":"adsafeprotected.com","subdomain":"static","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+trc.taboola.com	{"registered_domain":"taboola.com","subdomain":"trc","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+pippio.com	{"registered_domain":"pippio.com","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+pixel-sync.sitescout.com	{"registered_domain":"sitescout.com","subdomain":"pixel-sync","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+prod.y-medialink.com	{"registered_domain":"y-medialink.com","subdomain":"prod","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+jadserve.postrelease.com	{"registered_domain":"postrelease.com","subdomain":"jadserve","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+appnexus-partners.tremorhub.com	{"registered_domain":"tremorhub.com","subdomain":"appnexus-partners","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+x.dlx.addthis.com	{"registered_domain":"addthis.com","subdomain":"x.dlx","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+dh.serving-sys.com	{"registered_domain":"serving-sys.com","subdomain":"dh","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+match.sharethrough.com	{"registered_domain":"sharethrough.com","subdomain":"match","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+tags.rd.linksynergy.com	{"registered_domain":"linksynergy.com","subdomain":"tags.rd","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+sc.iasds01.com	{"registered_domain":"iasds01.com","subdomain":"sc","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+status.thawte.com	{"registered_domain":"thawte.com","subdomain":"status","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+ads.stickyadstv.com	{"registered_domain":"stickyadstv.com","subdomain":"ads","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+hbx.media.net	{"registered_domain":"media.net","subdomain":"hbx","top_level_domain":"net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+match.taboola.com	{"registered_domain":"taboola.com","subdomain":"match","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+img-s-msn-com.akamaized.net	{"registered_domain":"img-s-msn-com.akamaized.net","top_level_domain":"akamaized.net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+static-entertainment-eus-s-msn-com.akamaized.net	{"registered_domain":"static-entertainment-eus-s-msn-com.akamaized.net","top_level_domain":"akamaized.net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+radarmaps.weather.microsoft.com	{"registered_domain":"microsoft.com","subdomain":"radarmaps.weather","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+tag.sp.advertising.com	{"registered_domain":"advertising.com","subdomain":"tag.sp","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+cdn.doubleverify.com	{"registered_domain":"doubleverify.com","subdomain":"cdn","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+cdn3.doubleverify.com	{"registered_domain":"doubleverify.com","subdomain":"cdn3","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+rtb0.doubleverify.com	{"registered_domain":"doubleverify.com","subdomain":"rtb0","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+dev.virtualearth.net	{"registered_domain":"virtualearth.net","subdomain":"dev","top_level_domain":"net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+t.ssl.ak.dynamic.tiles.virtualearth.net	{"registered_domain":"virtualearth.net","subdomain":"t.ssl.ak.dynamic.tiles","top_level_domain":"net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+rp.gwallet.com	{"registered_domain":"gwallet.com","subdomain":"rp","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+ads.yahoo.com	{"registered_domain":"yahoo.com","subdomain":"ads","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+um.simpli.fi	{"registered_domain":"simpli.fi","subdomain":"um","top_level_domain":"fi"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+mpp.vindicosuite.com	{"registered_domain":"vindicosuite.com","subdomain":"mpp","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+sync.1rx.io	{"registered_domain":"1rx.io","subdomain":"sync","top_level_domain":"io"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+sync.teads.tv	{"registered_domain":"teads.tv","subdomain":"sync","top_level_domain":"tv"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+s.thebrighttag.com	{"registered_domain":"thebrighttag.com","subdomain":"s","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+t.a3cloud.net	{"registered_domain":"a3cloud.net","subdomain":"t","top_level_domain":"net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+tps618.doubleverify.com	{"registered_domain":"doubleverify.com","subdomain":"tps618","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+dpm.demdex.net	{"registered_domain":"demdex.net","subdomain":"dpm","top_level_domain":"net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+secure.adnxs.com	{"registered_domain":"adnxs.com","subdomain":"secure","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+tps.doubleverify.com	{"registered_domain":"doubleverify.com","subdomain":"tps","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+i.liadm.com	{"registered_domain":"liadm.com","subdomain":"i","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+pixel.s3xified.com	{"registered_domain":"s3xified.com","subdomain":"pixel","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+router.infolinks.com	{"registered_domain":"infolinks.com","subdomain":"router","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+grey.erne.co	{"registered_domain":"erne.co","subdomain":"grey","top_level_domain":"co"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+sync.jivox.com	{"registered_domain":"jivox.com","subdomain":"sync","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+b1sync.zemanta.com	{"registered_domain":"zemanta.com","subdomain":"b1sync","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+tg.socdm.com	{"registered_domain":"socdm.com","subdomain":"tg","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+prebid.adnxs.com	{"registered_domain":"adnxs.com","subdomain":"prebid","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+ul1.dvtps.com	{"registered_domain":"dvtps.com","subdomain":"ul1","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+tags.bluekai.com	{"registered_domain":"bluekai.com","subdomain":"tags","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+cdnjs.cloudflare.com	{"registered_domain":"cloudflare.com","subdomain":"cdnjs","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+pixel.onaudience.com	{"registered_domain":"onaudience.com","subdomain":"pixel","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+status.geotrust.com	{"registered_domain":"geotrust.com","subdomain":"status","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+ocsp.trust-provider.com	{"registered_domain":"trust-provider.com","subdomain":"ocsp","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+ocsp.comodoca4.com	{"registered_domain":"comodoca4.com","subdomain":"ocsp","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+sync.crwdcntrl.net	{"registered_domain":"crwdcntrl.net","subdomain":"sync","top_level_domain":"net"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+match.sync.ad.cpe.dotomi.com	{"registered_domain":"dotomi.com","subdomain":"match.sync.ad.cpe","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+tps10230.doubleverify.com	{"registered_domain":"doubleverify.com","subdomain":"tps10230","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+tps10221.doubleverify.com	{"registered_domain":"doubleverify.com","subdomain":"tps10221","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+www.facebook.com	{"registered_domain":"facebook.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+platform.twitter.com	{"registered_domain":"twitter.com","subdomain":"platform","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+syndication.twitter.com	{"registered_domain":"twitter.com","subdomain":"syndication","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+ade.googlesyndication.com	{"registered_domain":"googlesyndication.com","subdomain":"ade","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+iecvlist.microsoft.com	{"registered_domain":"microsoft.com","subdomain":"iecvlist","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+tsfe.trafficshaping.dsp.mp.microsoft.com	{"registered_domain":"microsoft.com","subdomain":"tsfe.trafficshaping.dsp.mp","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+isatap.local.crowbird.com	{"registered_domain":"crowbird.com","subdomain":"isatap.local","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+puppet	{"registered_domain":"puppet","top_level_domain":"puppet"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	opt	{"top_level_domain":"puppet"}	
+wpad	{"registered_domain":"wpad","top_level_domain":"wpad"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	opt	{"top_level_domain":"wpad"}	
+v10.vortex-win.data.microsoft.com	{"registered_domain":"microsoft.com","subdomain":"v10.vortex-win.data","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+c.urs.microsoft.com	{"registered_domain":"microsoft.com","subdomain":"c.urs","top_level_domain":"com"}	elastic-compat:windows/forwarded/test-sysmon-operational-events/expected.ndjson	same		
+some.other.domain.com	{"registered_domain":"domain.com","subdomain":"some.other","top_level_domain":"com"}	elastic-compat:windows/sysmon_operational/test-events/expected.ndjson	same		
+portal.az.com	{"registered_domain":"az.com","subdomain":"portal","top_level_domain":"com"}	elastic-compat:wiz/issue/test-issue/expected.ndjson	same		
+acme	{"registered_domain":"acme","top_level_domain":"acme"}	elastic-compat:xm_cyber/audit_trail/test-audit-trail/expected.ndjson	opt	{"top_level_domain":"acme"}	
+demo.clients.example.com	{"registered_domain":"example.com","subdomain":"demo.clients","top_level_domain":"com"}	elastic-compat:xm_cyber/audit_trail/test-audit-trail/expected.ndjson	same		
+dd625ffb4fc54735b281862aa1cd6cd4.us-west1.gcp.cloud.es.io	{"registered_domain":"es.io","subdomain":"dd625ffb4fc54735b281862aa1cd6cd4.us-west1.gcp.cloud","top_level_domain":"io"}	elastic-compat:zeek/dns/test-dns/expected.ndjson	same		
+manage.office.com	{"registered_domain":"office.com","subdomain":"manage","top_level_domain":"com"}	elastic-compat:zeek/dns/test-dns/expected.ndjson	same		
+login.microsoftonline.com	{"registered_domain":"microsoftonline.com","subdomain":"login","top_level_domain":"com"}	elastic-compat:zeek/dns/test-dns/expected.ndjson	same		
+ocsp.apple.com	{"registered_domain":"apple.com","subdomain":"ocsp","top_level_domain":"com"}	elastic-compat:zeek/http/test-http/expected.ndjson	same		
+msedge.b.tlw.d2.delivery.mp.microsoft.com	{"registered_domain":"microsoft.com","subdomain":"msedge.b.tlw.d2.delivery.mp","top_level_domain":"com"}	elastic-compat:zeek/http/test-http/expected.ndjson	same		
+msedge.b.tlu.di.delivery.mp.microsoft.com	{"registered_domain":"microsoft.com","subdomain":"msedge.b.tlu.di.delivery.mp","top_level_domain":"com"}	elastic-compat:zeek/http/test-http/expected.ndjson	same		
+mail.safemarch.com	{"registered_domain":"safemarch.com","subdomain":"mail","top_level_domain":"com"}	elastic-compat:zscaler_zia/dns/test-dns-http-endpoint/expected.ndjson	same		
+example.salesforce.com	{"registered_domain":"salesforce.com","subdomain":"example","top_level_domain":"com"}	elastic-compat:zscaler_zia/saas_security/test-saas-security/expected.ndjson	same		
+example.service-now.com	{"registered_domain":"service-now.com","subdomain":"example","top_level_domain":"com"}	elastic-compat:zscaler_zia/saas_security/test-saas-security/expected.ndjson	same		
+example.s3.amazonaws.com	{"registered_domain":"example.s3.amazonaws.com","top_level_domain":"s3.amazonaws.com"}	elastic-compat:zscaler_zia/saas_security/test-saas-security/expected.ndjson	same		
+example-tenant.onedrive.com	{"registered_domain":"onedrive.com","subdomain":"example-tenant","top_level_domain":"com"}	elastic-compat:zscaler_zia/saas_security/test-saas-security/expected.ndjson	same		
+example-tenant.box.com	{"registered_domain":"box.com","subdomain":"example-tenant","top_level_domain":"com"}	elastic-compat:zscaler_zia/saas_security/test-saas-security/expected.ndjson	same		
+aws.amazon.com	{"registered_domain":"amazon.com","subdomain":"aws","top_level_domain":"com"}	elastic-compat:zscaler_zia/web/test-web-http-endpoint/expected.ndjson	same		
+www.trythisencodeurl.com	{"registered_domain":"trythisencodeurl.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:zscaler_zia/web/test-web/expected.ndjson	same		
+mail.google.com	{"registered_domain":"google.com","subdomain":"mail","top_level_domain":"com"}	elastic-compat:zscaler_zia/web/test-web/expected.ndjson	same		
+www.dropbox.com	{"registered_domain":"dropbox.com","subdomain":"www","top_level_domain":"com"}	elastic-compat:zscaler_zia/web/test-web/expected.ndjson	same		
+portal.beta.zdemo.net	{"registered_domain":"zdemo.net","subdomain":"portal.beta","top_level_domain":"net"}	elastic-compat:zscaler_zpa/browser_access/test-browser-access/expected.ndjson	same		
+example.com.	{"registered_domain":"example.com.","top_level_domain":"com."}	edge	opt	{"registered_domain":"example.com","top_level_domain":"com"}	
+1.0.0.172.in-addr.arpa	{"registered_domain":"172.in-addr.arpa","subdomain":"1.0.0","top_level_domain":"in-addr.arpa"}	edge	same		
+a..example.com	{"registered_domain":"example.com","subdomain":"a.","top_level_domain":"com"}	edge	same		
+com.	{"registered_domain":"com.","top_level_domain":"com."}	edge	opt	{"top_level_domain":"com"}	
+unknown.	{"registered_domain":"unknown.","top_level_domain":"unknown."}	edge	opt	{"top_level_domain":"unknown"}	
+.	{"registered_domain":".","top_level_domain":"."}	edge	gap	!error	!error
+example.com..	{"registered_domain":"com..","subdomain":"example","top_level_domain":"."}	edge	opt	{"registered_domain":"example.com.","top_level_domain":"com."}	
+a.b.mm	{"registered_domain":"a.b.mm","top_level_domain":"b.mm"}	edge	same		

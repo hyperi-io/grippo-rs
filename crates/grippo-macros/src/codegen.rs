@@ -7,7 +7,7 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! The code `grok!` writes, shared with the generator of grippo's compiled
-//! stock library (`examples/stock.rs`).
+//! stock library (`examples/grok_stock.rs`).
 
 use grippo::__private::{Class, Gate, MAX_PASSES, Op, STEP};
 use proc_macro2::TokenStream as Tokens;
@@ -61,8 +61,12 @@ pub fn steps_fn(name: &Ident, ops: &[Op]) -> Tokens {
 fn size(ops: &[Op]) -> usize {
     ops.iter()
         .map(|op| match op {
-            Op::Optional(inner) | Op::Loop { body: inner, .. } => 1 + size(inner),
-            Op::Choice(branches) => 1 + branches.iter().map(|b| size(b)).sum::<usize>(),
+            Op::Optional(inner) | Op::Loop { body: inner, .. } | Op::Repeat { body: inner, .. } => {
+                1 + size(inner)
+            }
+            Op::Choice(branches) | Op::Switch(branches) => {
+                1 + branches.iter().map(|b| size(b)).sum::<usize>()
+            }
             _ => 1,
         })
         .sum()
@@ -74,11 +78,35 @@ fn size(ops: &[Op]) -> usize {
 /// fails: [`STEP`] for the try and a unit for each byte it moved over from
 /// where it began. The budget is the steps' own units.
 fn pay() -> Tokens {
+    charge(&quote! { i.saturating_sub(i0) + #STEP })
+}
+
+/// The bytes from `from` to `i`, paid when the work since `from` missed: a
+/// pass or branch the code steps back from, or a function whose rest missed.
+fn moved(from: &Tokens) -> Tokens {
+    charge(&quote! { i.saturating_sub(#from) })
+}
+
+/// Take `n` units off the line's work budget, or give the line to the regex
+/// when the budget is short.
+fn charge(n: &Tokens) -> Tokens {
     quote! {
         {
-            let n: usize = i.saturating_sub(i0) + #STEP;
+            let n: usize = #n;
             if w.fuel < n { return Steps::Spent; }
             w.fuel -= n;
+        }
+    }
+}
+
+/// A call whose `NoMatch` ends this function: the bytes this function moved
+/// over are paid first, as its caller may try it again from elsewhere.
+fn tail_call(call: &Tokens) -> Tokens {
+    let moved = moved(&quote! { i0 });
+    quote! {
+        match #call {
+            Steps::NoMatch => { #moved return Steps::NoMatch; }
+            other => return other,
         }
     }
 }
@@ -172,7 +200,7 @@ fn seq_code(ops: &[Op], tail: &Tokens) -> Tokens {
             } => {
                 let next = cont(rest, tail);
                 let name = loop_helper(body, *min, *max, *lazy, rest, &next);
-                out.push(quote! { return #name(h, i, caps, forced, w, 0); });
+                out.push(tail_call(&quote! { #name(h, i, caps, forced, w, 0) }));
                 return quote! { #(#out)* };
             }
             Op::Until {
@@ -222,10 +250,18 @@ fn loop_helper(
     NAMES.set(n + 1);
     let name = quote::format_ident!("loop{n}");
     let block = Lifetime::new(&format!("'pass{n}"), proc_macro2::Span::call_site());
-    let miss = quote! { { w.far = w.far.max(i); break #block Steps::NoMatch } };
+    // A lazy run in the pass clears `forced`, and a miss after it is one the
+    // regex retries with the run taken to its next literal.
+    let miss = quote! {
+        {
+            w.far = w.far.max(i);
+            break #block if forced { Steps::NoMatch } else { Steps::Unsure };
+        }
+    };
     let pass: Vec<Tokens> = body.iter().map(|o| op_code(o, &miss)).collect();
     let unset_all = unset(&[body, rest]);
     let fail = fail();
+    let missed = moved(&quote! { save });
     let max_passes = MAX_PASSES;
     let more = max.map_or_else(|| quote! { true }, |m| quote! { count < #m });
     let enough = if min == 0 {
@@ -236,12 +272,14 @@ fn loop_helper(
     let again = quote! {
         let tried: Steps = #block: {
             let start = i;
+            let outer = forced;
+            let mut forced = true;
             #(#pass)*
             // A pass that matched nothing ends the loop, as in the regex.
             if i == start {
                 break #block Steps::NoMatch;
             }
-            #name(h, i, caps, forced, w, count + 1)
+            #name(h, i, caps, outer && forced, w, count + 1)
         };
     };
     let order = if lazy {
@@ -255,7 +293,7 @@ fn loop_helper(
             if #more {
                 #again
                 match tried {
-                    Steps::NoMatch => { i = save; #unset_all }
+                    Steps::NoMatch => { #missed i = save; #unset_all }
                     other => return other,
                 }
             }
@@ -265,7 +303,7 @@ fn loop_helper(
             if #more {
                 #again
                 match tried {
-                    Steps::NoMatch => { i = save; #unset_all }
+                    Steps::NoMatch => { #missed i = save; #unset_all }
                     other => return other,
                 }
             }
@@ -511,7 +549,7 @@ fn op_code(op: &Op, fail: &Tokens) -> Tokens {
                         }
                         #fail;
                     }
-                    ::grippo::__private::Scan::Defer => return Steps::Unsure,
+                    _ => return Steps::Unsure,
                 }
                 #check
                 #write
@@ -555,6 +593,8 @@ fn op_code(op: &Op, fail: &Tokens) -> Tokens {
             literal,
         } => until_code(*c, *class, *min, literal, fail),
         Op::End => quote! { if i != h.len() { #fail; } },
+        Op::Repeat { body, min, max } => repeat_code(body, *min, *max, fail),
+        Op::Switch(branches) => switch_code(branches, fail),
         Op::Optional(_) | Op::Choice(_) | Op::GiveBack { .. } | Op::Loop { .. } => {
             unreachable!("invariant: seq_code writes groups, choices and give-back runs")
         }
@@ -565,6 +605,78 @@ fn op_code(op: &Op, fail: &Tokens) -> Tokens {
             "grippo: an op this macro doesn't know",
         )
         .to_compile_error(),
+    }
+}
+
+/// A label for a block in the code, unique within one steps function.
+fn label(base: &str) -> Lifetime {
+    let n = NAMES.get();
+    NAMES.set(n + 1);
+    Lifetime::new(&format!("'{base}{n}"), proc_macro2::Span::call_site())
+}
+
+/// A held loop: passes run until one misses or `max` is reached, and the
+/// count is checked once, as no other count could let the rest match.
+fn repeat_code(body: &[Op], min: usize, max: Option<usize>, fail: &Tokens) -> Tokens {
+    let pass = label("held");
+    let miss = quote! { { w.far = w.far.max(i); break #pass false } };
+    let ops: Vec<Tokens> = body.iter().map(|o| op_code(o, &miss)).collect();
+    let stop = max.map_or_else(Tokens::new, |m| quote! { if count == #m { break; } });
+    let short = if min == 0 {
+        Tokens::new()
+    } else {
+        quote! { if count < #min { #fail; } }
+    };
+    let missed = moved(&quote! { start });
+    quote! {
+        {
+            let mut count: usize = 0;
+            loop {
+                #stop
+                let start = i;
+                let passed: bool = #pass: {
+                    #(#ops)*
+                    break #pass true;
+                };
+                if !passed || i == start {
+                    #missed
+                    i = start;
+                    break;
+                }
+                count += 1;
+            }
+            #short
+        }
+    }
+}
+
+/// Branches that start with different characters, tried in turn from one
+/// place: the first that matches is the only one that could.
+fn switch_code(branches: &[Vec<Op>], fail: &Tokens) -> Tokens {
+    let done = label("switch");
+    let missed = moved(&quote! { at });
+    let tries: Vec<Tokens> = branches
+        .iter()
+        .map(|ops| {
+            let branch = label("branch");
+            let miss = quote! { { w.far = w.far.max(i); break #branch } };
+            let code: Vec<Tokens> = ops.iter().map(|o| op_code(o, &miss)).collect();
+            quote! {
+                #branch: {
+                    #(#code)*
+                    break #done;
+                }
+                #missed
+                i = at;
+            }
+        })
+        .collect();
+    quote! {
+        #done: {
+            let at = i;
+            #(#tries)*
+            #fail;
+        }
     }
 }
 
@@ -639,7 +751,7 @@ fn until_code(c: Option<usize>, class: Class, min: usize, literal: &[u8], fail: 
             let last = i + ::grippo::__private::memchr(b'\n', &h[i..]).unwrap_or(h.len() - i);
             let mut p = i;
             #first
-            let Some(p) = ::grippo::__private::find(h, p, last, #bytes) else { #fail; };
+            let Some(p) = ::grippo::__private::find(h, p, last, #bytes) else { i = last; #fail; };
             #set
             i = p;
             forced = false;
@@ -654,14 +766,15 @@ fn until_code(c: Option<usize>, class: Class, min: usize, literal: &[u8], fail: 
         while !h[p..].starts_with(#bytes) {
             match h.get(p) {
                 Some(&b) if b < 0x80 => {
-                    if !(#has) { #fail; }
+                    if !(#has) { i = p; #fail; }
                     p += 1;
                 }
                 Some(_) => {
                     if #other { return Steps::Unsure; }
+                    i = p;
                     #fail;
                 }
-                None => { #fail; }
+                None => { i = p; #fail; }
             }
         }
         #set
@@ -755,8 +868,14 @@ fn captures_in(ops: &[Op], out: &mut Vec<usize>) {
             | Op::GiveBack { capture, .. }
             | Op::Until { capture, .. } => out.extend(*capture),
             Op::Open(c) => out.push(*c),
-            Op::Optional(inner) | Op::Loop { body: inner, .. } => captures_in(inner, out),
-            Op::Choice(branches) => branches.iter().for_each(|b| captures_in(b, out)),
+            Op::Optional(inner) | Op::Loop { body: inner, .. } | Op::Repeat { body: inner, .. } => {
+                captures_in(inner, out);
+            }
+            Op::Choice(branches) | Op::Switch(branches) => {
+                for b in branches {
+                    captures_in(b, out);
+                }
+            }
             _ => {}
         }
     }
@@ -769,7 +888,7 @@ fn choice_code(branches: &[Vec<Op>], rest: &[Op], next: &Tokens, fail: &Tokens) 
     let mut groups: Vec<&[Op]> = branches.iter().map(Vec::as_slice).collect();
     groups.push(rest);
     let unset_all = unset(&groups);
-    let tail = quote! { return #next; };
+    let tail = tail_call(next);
     let tries: Vec<Tokens> = branches
         .iter()
         .map(|ops| {

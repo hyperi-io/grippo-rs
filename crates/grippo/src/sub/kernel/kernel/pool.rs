@@ -212,8 +212,8 @@ impl<T> Pool<T> {
         Self::with_slots(0)
     }
 
-    /// A pool with `slots` slots, rounded up to a power of two, 0 for one per
-    /// core.
+    /// A pool with `slots` slots, rounded up to a power of two and at most
+    /// [`MAX_SLOTS`], 0 for one per core.
     #[must_use]
     pub const fn with_slots(slots: usize) -> Self {
         Self {
@@ -226,16 +226,19 @@ impl<T> Pool<T> {
     }
 
     /// Values `make` has made for this pool.
+    #[cfg(test)]
     pub fn made(&self) -> usize {
         self.made.load(Ordering::Relaxed)
     }
 
     /// Slots made so far, 0 before the first take off the owner.
+    #[cfg(test)]
     pub fn slots(&self) -> usize {
         self.shards.get().map_or(0, |slots| slots.len())
     }
 
     /// Spare values in the slots, not counting the owner's.
+    #[cfg(test)]
     pub fn spares(&self) -> usize {
         self.shards.get().map_or(0, |slots| {
             slots
@@ -270,10 +273,11 @@ impl<T> Pool<T> {
                 owner: &self.owner,
                 id: caller,
             };
+            let owned = &self.owned;
             // SAFETY: this caller moved `owner` from its id to `IN_USE`, and
             // an owner's id is stored only once `owned` holds a value, so only
             // this caller reaches the value until `_back` drops.
-            let value = unsafe { (*self.owned.get()).as_deref_mut().unwrap_unchecked() };
+            let value = unsafe { owned.as_mut_unchecked().as_deref_mut().unwrap_unchecked() };
             return f(value);
         }
         self.with_slow(caller, make, f)
@@ -294,8 +298,9 @@ impl<T> Pool<T> {
                 owner: &self.owner,
                 id: caller,
             };
+            let owned = &self.owned;
             // SAFETY: as in `with`.
-            let value = unsafe { (*self.owned.get()).as_deref_mut().unwrap_unchecked() };
+            let value = unsafe { owned.as_mut_unchecked().as_deref_mut().unwrap_unchecked() };
             return f(value);
         }
         let owner = self.owner.load(Ordering::Acquire);
@@ -360,7 +365,7 @@ impl<T> Pool<T> {
         // SAFETY: an owner's id is stored only by a guard that has given the
         // value back, and this exchange moved `owner` off it to `IN_USE`, so
         // no other caller reaches `owned`.
-        let kept = unsafe { &mut *self.owned.get() };
+        let kept = unsafe { self.owned.as_mut_unchecked() };
         if kept.is_none() {
             self.owner.store(UNOWNED, Ordering::Release);
             return None;
@@ -401,7 +406,7 @@ impl<T> Pool<T> {
             let n = if self.slots == 0 {
                 slot_count()
             } else {
-                self.slots.next_power_of_two()
+                self.slots.min(MAX_SLOTS).next_power_of_two()
             };
             (0..n).map(|_| Slot(Mutex::new(None))).collect()
         })
@@ -481,10 +486,11 @@ impl<T> Deref for Guard<'_, T> {
             Ok(value) => value,
             Err(id) => {
                 debug_assert_ne!(*id, DROPPED);
+                let owned = &self.pool.owned;
                 // SAFETY: this guard's caller set `owner` to `IN_USE` after
                 // `owned` held a value, so only it reaches the value until the
                 // guard drops.
-                unsafe { (*self.pool.owned.get()).as_deref().unwrap_unchecked() }
+                unsafe { owned.as_ref_unchecked().as_deref().unwrap_unchecked() }
             }
         }
     }
@@ -498,8 +504,9 @@ impl<T> DerefMut for Guard<'_, T> {
             Ok(value) => value,
             Err(id) => {
                 debug_assert_ne!(*id, DROPPED);
+                let owned = &self.pool.owned;
                 // SAFETY: as for `deref`.
-                unsafe { (*self.pool.owned.get()).as_deref_mut().unwrap_unchecked() }
+                unsafe { owned.as_mut_unchecked().as_deref_mut().unwrap_unchecked() }
             }
         }
     }

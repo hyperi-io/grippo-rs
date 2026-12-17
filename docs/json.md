@@ -4,7 +4,7 @@ Field paths read from a raw JSON record in one pass with no value tree (`json`),
 
 | Module | Feature | Source | Entry point |
 | --- | --- | --- | --- |
-| `grippo::json` | `json` | `crates/grippo/src/sub/json/json/paths.rs`, `crates/grippo/src/sub/json/json/literals.rs` | `Paths::new`, `Paths::read_with`, `LiteralIndex::new`, `LiteralIndex::matching_with`, `LiteralIndex::matching_values` |
+| `grippo::json` | `json` | `crates/grippo/src/sub/json/json/paths.rs`, `crates/grippo/src/sub/json/json/literals.rs` | `Paths::new`, `Paths::read_with`, `LiteralRowSet::new`, `LiteralRowSet::matching_with`, `LiteralRowSet::matching_values` |
 | `grippo::path` | `json`, `parse`, `scrub` or `xml` | `crates/grippo/src/sub/core/path.rs` | `Path::parse`, `Path::from_keys`, `Path::from_pointer`, `Path::whole_key_first`. `json::Path` is the same type, and it displays as `Path::parse` reads it back, a whole-key-first path as its text |
 | `grippo::json` | `json` | `crates/grippo/src/sub/json/json/keys.rs` | `KeyIndex::read`, `KeyIndex::read_tail_first`, `Members::splice`, `Members::check` |
 | `grippo::json` | `json` | `crates/grippo/src/sub/json/json.rs` | `depth_within` |
@@ -14,17 +14,21 @@ Field paths read from a raw JSON record in one pass with no value tree (`json`),
 ```rust
 use grippo::json::{Path, Paths, Slot, Slots};
 
-let paths = Paths::new([
-    Path::parse("event.dns.type")?,
-    Path::parse(r#"labels["app.kind"]"#)?,
-    Path::whole_key_first("ResourceAttributes.service.name")?,
-]);
-let mut slots = Slots::new();
-for record in batch {
-    let values = paths.read_with(record, &mut slots);
-    if let Some(Slot::Found(v)) = values.get(0) {
-        // v.text() is the value as the record spells it, v.kind() its type.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let batch: [&[u8]; 1] = [br#"{"event":{"dns":{"type":"query"}},"labels":{"app.kind":"web"},"ResourceAttributes.service.name":"api"}"#];
+    let paths = Paths::new([
+        Path::parse("event.dns.type")?,
+        Path::parse(r#"labels["app.kind"]"#)?,
+        Path::whole_key_first("ResourceAttributes.service.name")?,
+    ]);
+    let mut slots = Slots::new();
+    for record in batch {
+        let values = paths.read_with(record, &mut slots);
+        if let Some(Slot::Found(v)) = values.get(0) {
+            // v.text() is the value as the record spells it, v.kind() its type.
+        }
     }
+    Ok(())
 }
 ```
 
@@ -39,46 +43,50 @@ for record in batch {
 
 Whole key first tries each grouping of the dotted parts, and the first that finds a value wins. The whole text as one key comes first, then each dot from the left as a step, the rest read the same way inside that key's object. So `a.b.c` tries `a.b.c`, then `a` > `b.c`, then `a` > `b` > `c`, then `a.b` > `c`. On `{"a":{"b.c":1},"a.b":{"c":2}}` that's 1, where splitting on every dot finds nothing. A path of `n` parts has `2^(n-1)` groupings, so it takes at most `MAX_DOTTED_PARTS` (8).
 
-`Path::parse("data[0].x")` reads element 0 of the array at `data`, then its key `x`. An index past the array's end is `MissingKey`, and an index step on an object, or a key step on an array, is `WrongParentType`. The record itself may be an array, as in `[0].message`. `Raw::span` gives a found value's offsets in the record, for a caller that slices it or splices around it. The root path reads the record's first value, whatever its type, to its end: `Found` for the whole value, `Malformed` when it is cut short. Only `from_pointer("")` makes one, and it displays as empty text, which `Path::parse` and `from_keys` still reject.
+`Path::parse("data[0].x")` reads element 0 of the array at `data`, then its key `x`. An index past the array's end is `MissingField`, and an index step on an object, or a key step on an array, is `WrongParentType`. The record itself may be an array, as in `[0].message`. `Raw::span` gives a found value's offsets in the record, for a caller that slices it or splices around it. The root path reads the record's first value, whatever its type, to its end: `Found` for the whole value, `Malformed` when it is cut short. Only `from_pointer("")` makes one, and it displays as empty text, which `Path::parse` and `from_keys` still reject.
 
 | Slot | Means | On `{"a":{"b":[1]}}` |
 | --- | --- | --- |
 | `Found(raw)` | the value's exact text and its `Kind` | `a.b` gives `[1]`, an array |
-| `MissingKey` | the parent is there and the last key isn't, or the last index is past the array's end | `a.c`, `a.b[1]` |
-| `MissingParent(i)` | key `i` of the path, before the last, isn't there | `x.y` gives 0 |
+| `MissingRoot` | the path's first key isn't in the record | `x.y` |
+| `MissingField(i)` | key or index `i` of the path, after the first, isn't there: the last step's key is absent, its index is past the array's end, or an earlier step is absent | `a.c` gives 1, `a.b[1]` gives 2 |
 | `WrongParentType(i)` | the value that should hold step `i` isn't an object for a key or an array for an index, 0 being the record | `a.b.c` gives 2 |
 | `Malformed` | the record is malformed where the path was read | `a` on `{"a":tru}` |
 
-The index tells a missing root from a missing field below it, as CEL's errors do. A whole-key-first path that finds nothing gives the miss of its plain reading, every dot a step.
+`MissingRoot` and `MissingField` are the names `xml::Slot` and `record::Miss` use, and the index tells a missing root from a missing field below it, as CEL's errors do. A whole-key-first path that finds nothing gives the miss of its plain reading, every dot a step.
 
 ## Many equals rows
 
 ```rust
-use grippo::json::{Compare, LiteralIndex, Path, Slots};
+use grippo::json::{Compare, LiteralRowSet, Path, Slots};
 
-let rows = LiteralIndex::new([
-    (Path::parse("data_stream.dataset")?, "system.auth", Compare::Text),
-    (Path::parse("event.code")?, "4688", Compare::Text),
-]);
-let mut slots = Slots::new();
-let mut hits = Vec::new();
-rows.matching_with(record, &mut slots, &mut hits);
-let first = rows.first_with(record, &mut slots);
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let record: &[u8] = br#"{"data_stream":{"dataset":"system.auth"},"event":{"code":"4688"}}"#;
+    let rows = LiteralRowSet::new([
+        (Path::parse("data_stream.dataset")?, "system.auth", Compare::Text),
+        (Path::parse("event.code")?, "4688", Compare::Text),
+    ]);
+    let mut slots = Slots::new();
+    let mut hits = Vec::new();
+    rows.matching_with(record, &mut slots, &mut hits);
+    let first = rows.first_with(record, &mut slots);
+    Ok(())
+}
 ```
 
-`LiteralIndex` answers a rules table's `field equals literal` rows together. Each path is read once with `Paths`, and its rows are one hash lookup on the value found, so 1,008 rows on one path cost one read and one lookup. `matching` gives every row true on the record, by its position in the rows, and `first` the lowest, for a table that stops at its first match.
+`LiteralRowSet` answers a rules table's `field equals literal` rows together. Each path is read once with `Paths`, and its rows are one hash lookup on the value found, so 1,008 rows on one path cost one read and one lookup. `matching` gives every row true on the record, by its position in the rows, and `first` the lowest, for a table that stops at its first match.
 
 When a field's value comes from somewhere other than the record's bytes, such as an override, `matching_values` and `first_value` take the values you've read: one `Scalar` per path of `paths()`, in order, `None` where there's none. Each compares as the record's own value would. `rows_for(path, value, f)` hands `f` the matching rows on one path as borrowed slices in row order, with nothing allocated, for a loop that reads them in place.
 
 ## Equals rows on any record
 
-`record::LiteralRows::new(rows)` takes the same rows and answers them on any `record::Record`: a raw line, parser `Fields` or XML as well as JSON. Each path is read as `Record::find` reads it, and a path with an array index finds nothing on a record read by keys. `first(record)` reads the paths lowest row first and stops once no path left can give a lower row. `matching_in(&mut stage, &mut out)` reads through a `Stage` shared with other consumers after `new_in(rows, &mut builder)`. On raw JSON bytes, `matching_with` reads every path in one pass.
+`record::LiteralRowSet::new(rows)` takes the same rows and answers them on any `record::Record`: a raw line, parser `Fields` or XML as well as JSON. Each path is read as `Record::find` reads it, and a path with an array index finds nothing on a record read by keys. `matching_record(record, &mut out)` lists every row true. `first_record(record)` reads the paths lowest row first and stops once no path left can give a lower row. `matching_in(&mut stage, &mut out)` reads through a `Stage` shared with other consumers after `new_in(rows, &mut builder)`. On raw JSON bytes, `json().matching_with` reads every path in one pass.
 
 `Compare::Text` matches the value's text as the record writes it: a string decoded, a number or `true` and `false` as written. So `"123"` matches `123` and `"123"`, and `"1.50"` matches `1.50` but not `1.5`. `Compare::Str` matches a string only, as CEL's `==` with a string literal does. Null, an object, an array, a missing path or a malformed read matches no row.
 
 `Compare::Number` reads a number as `serde_json` prints it, the way a rules engine reads one from raw bytes and from a `serde_json::Value` alike. `1.50` reads `1.5`, `1e2` reads `100.0`, `-0` reads `-0.0`, `18446744073709551616` reads `1.8446744073709552e+19` and an integer reads as written. The literal is read the same way when the index is built, so `"1.50"` matches `1.5`, `1.50` and `15e-1`, but `"1e2"` doesn't match `100`. A literal that isn't a JSON number, such as `"abc"` or `"1e400"`, stays as written. A string or a bool matches the literal as written, as `Compare::Text` reads it, so `"1.50"` matches the string `"1.50"` but not `"1.5"`.
 
-`Compare::Number` needs the `compare-number` feature, because it prints with `serde_json`, and so it agrees with a rules engine under whatever `serde_json` features the build turns on. An integer of up to 18 digits is compared as written with no parse. Any other number on a path with a `Compare::Number` row is parsed and printed, which allocates.
+`Compare::Number` needs the `json-compare-number` feature, because it prints with `serde_json`, and so it agrees with a rules engine under whatever `serde_json` features the build turns on. An integer of up to 18 digits is compared as written with no parse. Any other number on a path with a `Compare::Number` row is parsed and printed, which allocates. `json::number_form(text)` is that print for one number: `1.50` is `1.5`, `1e2` is `100.0` and `-0` is `-0.0`.
 
 ## What a read checks and costs
 
@@ -99,22 +107,27 @@ The paths compile to a tree of keys, each node's children sorted by length then 
 ```rust
 use grippo::json::{Edit, KeyIndex, Park, Spliced, Text};
 
-let mut index = KeyIndex::new();
-let mut out = Vec::new();
-for record in batch {
-    let mut members = index.read(record)?;
-    if members.count("tenant") > 1 {
-        // The record names its tenant twice: refuse it.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let batch: [&[u8]; 1] = [br#"{"tenant":"t1","msg":"hi"}"#];
+    let source = "edge-7";
+    let mut index = KeyIndex::new();
+    let mut out = Vec::new();
+    for record in batch {
+        let mut members = index.read(record)?;
+        if members.count("tenant") > 1 {
+            // The record names its tenant twice: refuse it.
+        }
+        let edits = [
+            Edit::strip("tenant"),
+            Edit::set("source", Text::string(source), Park::IfChanged("_original")),
+        ];
+        out.clear();
+        match members.splice(&edits, &mut out)? {
+            Spliced::Unchanged(bytes) => {} // the record as it came, nothing written
+            Spliced::Written(bytes) => {}   // the record as edited, appended to `out`
+        }
     }
-    let edits = [
-        Edit::strip("tenant"),
-        Edit::set("source", Text::string(source), Park::IfChanged("_original")),
-    ];
-    out.clear();
-    match members.splice(&edits, &mut out)? {
-        Spliced::Unchanged(bytes) => {} // the record as it came, nothing written
-        Spliced::Written(bytes) => {}   // the record as edited, appended to `out`
-    }
+    Ok(())
 }
 ```
 

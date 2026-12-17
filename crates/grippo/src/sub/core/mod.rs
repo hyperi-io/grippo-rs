@@ -17,13 +17,34 @@ pub mod cost;
 #[doc(hidden)]
 pub mod dialect;
 mod error;
+#[cfg(any(
+    feature = "format-ndjson",
+    feature = "framing",
+    feature = "json",
+    feature = "record",
+    feature = "xml"
+))]
+pub(crate) mod escape;
+pub mod fold;
 pub mod fp;
+pub(crate) mod hex;
 mod hint;
 #[doc(hidden)]
 pub mod lease;
 mod miss;
 pub mod number;
 pub mod path;
+#[cfg(feature = "strmatch")]
+pub(crate) mod rare;
+#[cfg(any(feature = "record", feature = "xml"))]
+pub(crate) mod siblings;
+#[cfg(any(
+    feature = "format-ndjson",
+    feature = "framing",
+    feature = "json",
+    feature = "record"
+))]
+pub(crate) mod space;
 #[doc(hidden)]
 pub mod tier;
 mod value;

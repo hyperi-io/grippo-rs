@@ -43,7 +43,7 @@ impl Classify for PlanError {
     }
 }
 
-#[cfg(feature = "both-paths")]
+#[cfg(feature = "parse-both-paths")]
 impl Classify for crate::sub::plan::plan::both_paths::CheckError {
     /// `regex_error_class` for the engine's error.
     fn class(&self) -> ErrorClass {
@@ -53,8 +53,8 @@ impl Classify for crate::sub::plan::plan::both_paths::CheckError {
     }
 }
 
-#[cfg(feature = "both-paths")]
-impl Classify for crate::sub::plan::plan::both_paths::Disagreement {
+#[cfg(feature = "parse-both-paths")]
+impl Classify for crate::sub::plan::plan::both_paths::DisagreementError {
     /// The parser's fields aren't the regex's: its output is malformed.
     fn class(&self) -> ErrorClass {
         ErrorClass::Malformed
@@ -64,7 +64,7 @@ impl Classify for crate::sub::plan::plan::both_paths::Disagreement {
 #[cfg(test)]
 mod tests {
     use crate::sub::core::{Classify, ErrorClass};
-    use crate::sub::framing::FramingConfigError;
+    use crate::sub::framing::frame::FramingConfigError;
     use crate::sub::parser::parse::ResolveError;
     use crate::sub::signature::signature::SignatureError;
 

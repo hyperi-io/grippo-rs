@@ -16,6 +16,7 @@
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
 pub enum Escaped {
     /// Bytes below 0x20, which rsyslog escapes unless told not to.
     #[default]
@@ -37,6 +38,14 @@ pub(super) fn decode(
 ) -> bool {
     let start = out.len();
     out.reserve(input.len().min(cap.saturating_add(1)));
+    // Checked before each copy, so input far past the cap is never copied whole.
+    let passes = |out: &mut Vec<u8>, more: usize| {
+        let over = out.len() - start + more > cap;
+        if over {
+            out.truncate(start);
+        }
+        over
+    };
     let mut from = 0;
     for at in memchr::memchr_iter(prefix, input) {
         if at < from {
@@ -45,15 +54,17 @@ pub(super) fn decode(
         let Some(byte) = escape_at(input, at, escaped) else {
             continue;
         };
+        if passes(out, at - from + 1) {
+            return false;
+        }
         out.extend_from_slice(&input[from..at]);
         out.push(byte);
         from = at + 4;
     }
-    out.extend_from_slice(&input[from..]);
-    if out.len() - start > cap {
-        out.truncate(start);
+    if passes(out, input.len() - from) {
         return false;
     }
+    out.extend_from_slice(&input[from..]);
     true
 }
 

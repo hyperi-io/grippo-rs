@@ -12,6 +12,8 @@
 
 #[cfg(feature = "format-access")]
 pub mod access;
+#[cfg(feature = "format-beats")]
+pub mod beats;
 #[cfg(feature = "format-cef")]
 pub mod cef;
 #[cfg(feature = "format-cloud")]
@@ -24,6 +26,8 @@ pub mod csv;
 pub mod dissect;
 #[cfg(feature = "format-gelf")]
 pub mod gelf;
+#[cfg(feature = "format-hec")]
+pub mod hec;
 #[cfg(feature = "format-http")]
 pub mod http;
 #[cfg(feature = "format-ini")]
@@ -64,7 +68,9 @@ pub mod yaml;
 
 use std::sync::Arc;
 
-use crate::sub::parser::parse::{Parser, Parsers, ResolveError};
+use crate::sub::parser::parse::Parser;
+#[cfg(test)]
+use crate::sub::parser::parse::{Parsers, ResolveError};
 use crate::sub::signature::signature::Signature;
 
 /// The signature of a parser `auto` never detects: it has no literal, so any
@@ -119,6 +125,11 @@ impl NameBudget {
     }
 }
 
+/// The stock parsers `auto` takes only where a plan lists them. Their signature
+/// reads every JSON record for a key that few hold, so a plan that doesn't ask
+/// for them doesn't pay it.
+pub(crate) const OPT_IN: [&str; 2] = ["beats", "hec"];
+
 /// Every stock parser this build enables, the decoders of [`crate::sub::formats::decode`]
 /// included, for a registry to hold under each one's `name()`.
 #[must_use]
@@ -129,12 +140,16 @@ impl NameBudget {
 )]
 pub fn stock() -> Vec<Arc<dyn Parser>> {
     let mut all: Vec<Arc<dyn Parser>> = Vec::new();
+    #[cfg(feature = "format-beats")]
+    all.push(Arc::new(beats::Beats::new()));
     #[cfg(feature = "format-cef")]
     all.push(Arc::new(cef::Cef::new()));
     #[cfg(feature = "format-cri")]
     all.push(Arc::new(cri::Cri::new()));
     #[cfg(feature = "format-gelf")]
     all.push(Arc::new(gelf::Gelf::new()));
+    #[cfg(feature = "format-hec")]
+    all.push(Arc::new(hec::Hec::new()));
     #[cfg(feature = "format-kv")]
     all.push(Arc::new(kv::Kv::default()));
     #[cfg(feature = "format-leef")]
@@ -165,14 +180,22 @@ pub fn stock() -> Vec<Arc<dyn Parser>> {
     all
 }
 
-/// Register every parser in [`stock`].
+/// Register every parser in [`stock`]. The ones in [`OPT_IN`] are named by a
+/// chain or a plan's `candidates`, and are none of the `auto` default.
 ///
 /// # Errors
 ///
 /// [`ResolveError::BadName`] only if a stock parser's name broke the name
 /// rule, which a test rules out.
+#[cfg(test)]
 pub fn register_stock(parsers: &mut Parsers) -> Result<(), ResolveError> {
-    stock().into_iter().try_for_each(|p| parsers.register(p))
+    stock().into_iter().try_for_each(|p| {
+        if OPT_IN.contains(&p.name()) {
+            parsers.register_unlisted(p)
+        } else {
+            parsers.register(p)
+        }
+    })
 }
 
 #[cfg(test)]
@@ -252,7 +275,7 @@ mod tests {
         for (chain, want) in rows {
             let got = ParsePlan::from_chain(chain, &mine).map(|plan| {
                 let outcome = plan.parse(line, &mut Fields::new());
-                (outcome.status, outcome.layers)
+                (outcome.status(), outcome.layers())
             });
             match (got, want) {
                 (Ok(got), Ok(want)) => assert_eq!(got, *want, "{chain}"),
@@ -277,7 +300,10 @@ mod tests {
             b"<13>Nov  6 08:01:02 fw01 CEF:0|Acme|Wall|1|100|blocked|7|src=10.1.2.3 act=deny";
         let mut out = Fields::new();
         let outcome = plan.parse(line, &mut out);
-        assert_eq!((outcome.status, outcome.layers), (ParseStatus::Parsed, 2));
+        assert_eq!(
+            (outcome.status(), outcome.layers()),
+            (ParseStatus::Parsed, 2)
+        );
         let get = |n: &str| {
             out.get(n)
                 .map(|v| String::from_utf8_lossy(&v.bytes).into_owned())
@@ -322,14 +348,14 @@ mod tests {
         for (record, name) in rows {
             let mut out = Fields::new();
             let outcome = auto.parse(record.as_bytes(), &mut out);
-            assert_eq!(outcome.status, ParseStatus::Parsed, "{record}");
+            assert_eq!(outcome.status(), ParseStatus::Parsed, "{record}");
             let taken = ["f", "_f"].into_iter().find(|n| out.get(n).is_some());
             assert_eq!(taken, name, "{record}");
         }
         let mut out = Fields::new();
         let none = r#"{"version":"1.1","short_message":"x","_f":1}"#;
         let outcome = gelf.parse(none.as_bytes(), &mut out);
-        assert_ne!(outcome.status, ParseStatus::Parsed, "{none}");
+        assert_ne!(outcome.status(), ParseStatus::Parsed, "{none}");
         assert!(out.is_empty(), "{none}");
     }
 
@@ -381,6 +407,8 @@ mod tests {
             ("DissectConfig", row::<dissect::DissectConfig>),
             #[cfg(feature = "format-xml")]
             ("XmlParserConfig", row::<xml::XmlParserConfig>),
+            #[cfg(feature = "xml")]
+            ("XmlConfig", row::<crate::sub::xml::xml::XmlConfig>),
             #[cfg(any(
                 feature = "decode-base64",
                 feature = "decode-hex",

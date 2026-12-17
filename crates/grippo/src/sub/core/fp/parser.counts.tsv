@@ -1,12 +1,14 @@
-corpus	t1@a5217eddc73c4f80e9960c7ff85ff6a45bd8221b1fbada12b4d8674923d1fa0c
-table	5119259e1c67c2ff
+corpus	t1@d55e72d9e4aed6c36b29d54ab728aeba0bb8d72412eeb628090db6e44f37fe16
+table	87e9c5efadaee1d7
 check	label	taken	total
 auto.cef	access	0	38108
 auto.cef	alb	0	7
+auto.cef	beats	0	932
 auto.cef	cef	41	46
 auto.cef	cri	0	107
 auto.cef	csv	0	570
-auto.cef	kv	0	78
+auto.cef	hec	0	770
+auto.cef	kv	0	103
 auto.cef	ndjson	0	105
 auto.cef	prometheus	0	2076
 auto.cef	s3	0	6
@@ -18,10 +20,12 @@ auto.cef	xml	0	4158
 auto.cef	zeek	0	143
 auto.cri	access	0	38108
 auto.cri	alb	0	7
+auto.cri	beats	0	932
 auto.cri	cef	0	46
 auto.cri	cri	17	107
 auto.cri	csv	0	570
-auto.cri	kv	0	78
+auto.cri	hec	0	770
+auto.cri	kv	0	103
 auto.cri	ndjson	0	105
 auto.cri	prometheus	0	2076
 auto.cri	s3	0	6
@@ -33,10 +37,12 @@ auto.cri	xml	0	4158
 auto.cri	zeek	0	143
 auto.ndjson	access	0	38108
 auto.ndjson	alb	0	7
+auto.ndjson	beats	932	932
 auto.ndjson	cef	0	46
 auto.ndjson	cri	0	107
 auto.ndjson	csv	0	570
-auto.ndjson	kv	0	78
+auto.ndjson	hec	770	770
+auto.ndjson	kv	0	103
 auto.ndjson	ndjson	104	105
 auto.ndjson	prometheus	0	2076
 auto.ndjson	s3	0	6
@@ -48,10 +54,12 @@ auto.ndjson	xml	0	4158
 auto.ndjson	zeek	0	143
 auto.syslog	access	0	38108
 auto.syslog	alb	0	7
+auto.syslog	beats	0	932
 auto.syslog	cef	2	46
 auto.syslog	cri	0	107
 auto.syslog	csv	0	570
-auto.syslog	kv	0	78
+auto.syslog	hec	0	770
+auto.syslog	kv	0	103
 auto.syslog	ndjson	0	105
 auto.syslog	prometheus	0	2076
 auto.syslog	s3	0	6
@@ -63,10 +71,12 @@ auto.syslog	xml	0	4158
 auto.syslog	zeek	0	143
 auto.xml	access	0	38108
 auto.xml	alb	0	7
+auto.xml	beats	0	932
 auto.xml	cef	0	46
 auto.xml	cri	0	107
 auto.xml	csv	0	570
-auto.xml	kv	0	78
+auto.xml	hec	0	770
+auto.xml	kv	0	103
 auto.xml	ndjson	0	105
 auto.xml	prometheus	0	2076
 auto.xml	s3	0	6
@@ -78,10 +88,12 @@ auto.xml	xml	4022	4158
 auto.xml	zeek	0	143
 parser.base64	access	0	38108
 parser.base64	alb	0	7
+parser.base64	beats	0	932
 parser.base64	cef	0	46
 parser.base64	cri	0	107
 parser.base64	csv	0	570
-parser.base64	kv	0	78
+parser.base64	hec	0	770
+parser.base64	kv	0	103
 parser.base64	ndjson	0	105
 parser.base64	prometheus	0	2076
 parser.base64	s3	0	6
@@ -93,10 +105,12 @@ parser.base64	xml	0	4158
 parser.base64	zeek	0	143
 parser.base64url	access	0	38108
 parser.base64url	alb	0	7
+parser.base64url	beats	0	932
 parser.base64url	cef	0	46
 parser.base64url	cri	0	107
 parser.base64url	csv	0	570
-parser.base64url	kv	0	78
+parser.base64url	hec	0	770
+parser.base64url	kv	0	103
 parser.base64url	ndjson	0	105
 parser.base64url	prometheus	0	2076
 parser.base64url	s3	0	6
@@ -106,12 +120,31 @@ parser.base64url	vpc-flow	0	40
 parser.base64url	w3c	0	8
 parser.base64url	xml	0	4158
 parser.base64url	zeek	0	143
+parser.beats	access	0	38108
+parser.beats	alb	0	7
+parser.beats	beats	932	932
+parser.beats	cef	0	46
+parser.beats	cri	0	107
+parser.beats	csv	0	570
+parser.beats	hec	0	770
+parser.beats	kv	0	103
+parser.beats	ndjson	0	105
+parser.beats	prometheus	0	2076
+parser.beats	s3	0	6
+parser.beats	syslog	0	1157
+parser.beats	text	0	272
+parser.beats	vpc-flow	0	40
+parser.beats	w3c	0	8
+parser.beats	xml	0	4158
+parser.beats	zeek	0	143
 parser.cef	access	0	38108
 parser.cef	alb	0	7
+parser.cef	beats	0	932
 parser.cef	cef	41	46
 parser.cef	cri	0	107
 parser.cef	csv	0	570
-parser.cef	kv	0	78
+parser.cef	hec	0	770
+parser.cef	kv	0	103
 parser.cef	ndjson	0	105
 parser.cef	prometheus	0	2076
 parser.cef	s3	0	6
@@ -123,10 +156,12 @@ parser.cef	xml	0	4158
 parser.cef	zeek	0	143
 parser.charset:windows-1252	access	38108	38108
 parser.charset:windows-1252	alb	7	7
+parser.charset:windows-1252	beats	932	932
 parser.charset:windows-1252	cef	46	46
 parser.charset:windows-1252	cri	107	107
 parser.charset:windows-1252	csv	570	570
-parser.charset:windows-1252	kv	78	78
+parser.charset:windows-1252	hec	770	770
+parser.charset:windows-1252	kv	103	103
 parser.charset:windows-1252	ndjson	105	105
 parser.charset:windows-1252	prometheus	2076	2076
 parser.charset:windows-1252	s3	6	6
@@ -138,10 +173,12 @@ parser.charset:windows-1252	xml	4158	4158
 parser.charset:windows-1252	zeek	143	143
 parser.cri	access	0	38108
 parser.cri	alb	0	7
+parser.cri	beats	0	932
 parser.cri	cef	0	46
 parser.cri	cri	17	107
 parser.cri	csv	0	570
-parser.cri	kv	0	78
+parser.cri	hec	0	770
+parser.cri	kv	0	103
 parser.cri	ndjson	0	105
 parser.cri	prometheus	0	2076
 parser.cri	s3	0	6
@@ -153,10 +190,12 @@ parser.cri	xml	0	4158
 parser.cri	zeek	0	143
 parser.gelf	access	0	38108
 parser.gelf	alb	0	7
+parser.gelf	beats	0	932
 parser.gelf	cef	0	46
 parser.gelf	cri	0	107
 parser.gelf	csv	0	570
-parser.gelf	kv	0	78
+parser.gelf	hec	0	770
+parser.gelf	kv	0	103
 parser.gelf	ndjson	0	105
 parser.gelf	prometheus	0	2076
 parser.gelf	s3	0	6
@@ -168,10 +207,12 @@ parser.gelf	xml	0	4158
 parser.gelf	zeek	0	143
 parser.gzip	access	0	38108
 parser.gzip	alb	0	7
+parser.gzip	beats	0	932
 parser.gzip	cef	0	46
 parser.gzip	cri	0	107
 parser.gzip	csv	0	570
-parser.gzip	kv	0	78
+parser.gzip	hec	0	770
+parser.gzip	kv	0	103
 parser.gzip	ndjson	0	105
 parser.gzip	prometheus	0	2076
 parser.gzip	s3	0	6
@@ -181,12 +222,31 @@ parser.gzip	vpc-flow	0	40
 parser.gzip	w3c	0	8
 parser.gzip	xml	0	4158
 parser.gzip	zeek	0	143
+parser.hec	access	0	38108
+parser.hec	alb	0	7
+parser.hec	beats	0	932
+parser.hec	cef	0	46
+parser.hec	cri	0	107
+parser.hec	csv	0	570
+parser.hec	hec	770	770
+parser.hec	kv	0	103
+parser.hec	ndjson	0	105
+parser.hec	prometheus	0	2076
+parser.hec	s3	0	6
+parser.hec	syslog	0	1157
+parser.hec	text	0	272
+parser.hec	vpc-flow	0	40
+parser.hec	w3c	0	8
+parser.hec	xml	0	4158
+parser.hec	zeek	0	143
 parser.hex	access	0	38108
 parser.hex	alb	0	7
+parser.hex	beats	0	932
 parser.hex	cef	0	46
 parser.hex	cri	0	107
 parser.hex	csv	0	570
-parser.hex	kv	0	78
+parser.hex	hec	0	770
+parser.hex	kv	0	103
 parser.hex	ndjson	0	105
 parser.hex	prometheus	0	2076
 parser.hex	s3	0	6
@@ -198,10 +258,12 @@ parser.hex	xml	0	4158
 parser.hex	zeek	0	143
 parser.kv	access	4301	38108
 parser.kv	alb	7	7
+parser.kv	beats	566	932
 parser.kv	cef	44	46
 parser.kv	cri	2	107
 parser.kv	csv	12	570
-parser.kv	kv	78	78
+parser.kv	hec	560	770
+parser.kv	kv	103	103
 parser.kv	ndjson	11	105
 parser.kv	prometheus	1648	2076
 parser.kv	s3	0	6
@@ -213,10 +275,12 @@ parser.kv	xml	4066	4158
 parser.kv	zeek	16	143
 parser.leef	access	0	38108
 parser.leef	alb	0	7
+parser.leef	beats	0	932
 parser.leef	cef	0	46
 parser.leef	cri	0	107
 parser.leef	csv	0	570
-parser.leef	kv	0	78
+parser.leef	hec	0	770
+parser.leef	kv	0	103
 parser.leef	ndjson	0	105
 parser.leef	prometheus	0	2076
 parser.leef	s3	0	6
@@ -228,10 +292,12 @@ parser.leef	xml	0	4158
 parser.leef	zeek	0	143
 parser.ndjson	access	0	38108
 parser.ndjson	alb	0	7
+parser.ndjson	beats	932	932
 parser.ndjson	cef	0	46
 parser.ndjson	cri	0	107
 parser.ndjson	csv	0	570
-parser.ndjson	kv	0	78
+parser.ndjson	hec	770	770
+parser.ndjson	kv	0	103
 parser.ndjson	ndjson	104	105
 parser.ndjson	prometheus	0	2076
 parser.ndjson	s3	0	6
@@ -243,10 +309,12 @@ parser.ndjson	xml	0	4158
 parser.ndjson	zeek	0	143
 parser.rsyslog	access	38108	38108
 parser.rsyslog	alb	7	7
+parser.rsyslog	beats	932	932
 parser.rsyslog	cef	46	46
 parser.rsyslog	cri	107	107
 parser.rsyslog	csv	570	570
-parser.rsyslog	kv	78	78
+parser.rsyslog	hec	770	770
+parser.rsyslog	kv	103	103
 parser.rsyslog	ndjson	105	105
 parser.rsyslog	prometheus	2076	2076
 parser.rsyslog	s3	6	6
@@ -258,10 +326,12 @@ parser.rsyslog	xml	4158	4158
 parser.rsyslog	zeek	143	143
 parser.snappy	access	0	38108
 parser.snappy	alb	0	7
+parser.snappy	beats	0	932
 parser.snappy	cef	0	46
 parser.snappy	cri	0	107
 parser.snappy	csv	0	570
-parser.snappy	kv	0	78
+parser.snappy	hec	0	770
+parser.snappy	kv	0	103
 parser.snappy	ndjson	0	105
 parser.snappy	prometheus	0	2076
 parser.snappy	s3	0	6
@@ -273,10 +343,12 @@ parser.snappy	xml	0	4158
 parser.snappy	zeek	0	143
 parser.snappy_raw	access	0	38108
 parser.snappy_raw	alb	0	7
+parser.snappy_raw	beats	0	932
 parser.snappy_raw	cef	0	46
 parser.snappy_raw	cri	0	107
 parser.snappy_raw	csv	0	570
-parser.snappy_raw	kv	0	78
+parser.snappy_raw	hec	0	770
+parser.snappy_raw	kv	0	103
 parser.snappy_raw	ndjson	0	105
 parser.snappy_raw	prometheus	0	2076
 parser.snappy_raw	s3	0	6
@@ -288,10 +360,12 @@ parser.snappy_raw	xml	0	4158
 parser.snappy_raw	zeek	0	143
 parser.syslog	access	0	38108
 parser.syslog	alb	0	7
+parser.syslog	beats	0	932
 parser.syslog	cef	2	46
 parser.syslog	cri	0	107
 parser.syslog	csv	0	570
-parser.syslog	kv	0	78
+parser.syslog	hec	0	770
+parser.syslog	kv	0	103
 parser.syslog	ndjson	0	105
 parser.syslog	prometheus	0	2076
 parser.syslog	s3	0	6
@@ -303,10 +377,12 @@ parser.syslog	xml	0	4158
 parser.syslog	zeek	0	143
 parser.syslog_nopri	access	0	38108
 parser.syslog_nopri	alb	0	7
+parser.syslog_nopri	beats	0	932
 parser.syslog_nopri	cef	4	46
 parser.syslog_nopri	cri	23	107
 parser.syslog_nopri	csv	8	570
-parser.syslog_nopri	kv	0	78
+parser.syslog_nopri	hec	0	770
+parser.syslog_nopri	kv	0	103
 parser.syslog_nopri	ndjson	0	105
 parser.syslog_nopri	prometheus	0	2076
 parser.syslog_nopri	s3	0	6
@@ -318,10 +394,12 @@ parser.syslog_nopri	xml	0	4158
 parser.syslog_nopri	zeek	0	143
 parser.utf16be	access	38108	38108
 parser.utf16be	alb	7	7
+parser.utf16be	beats	932	932
 parser.utf16be	cef	46	46
 parser.utf16be	cri	107	107
 parser.utf16be	csv	570	570
-parser.utf16be	kv	78	78
+parser.utf16be	hec	770	770
+parser.utf16be	kv	103	103
 parser.utf16be	ndjson	105	105
 parser.utf16be	prometheus	2076	2076
 parser.utf16be	s3	6	6
@@ -333,10 +411,12 @@ parser.utf16be	xml	4158	4158
 parser.utf16be	zeek	143	143
 parser.utf16le	access	38108	38108
 parser.utf16le	alb	7	7
+parser.utf16le	beats	932	932
 parser.utf16le	cef	46	46
 parser.utf16le	cri	107	107
 parser.utf16le	csv	570	570
-parser.utf16le	kv	78	78
+parser.utf16le	hec	770	770
+parser.utf16le	kv	103	103
 parser.utf16le	ndjson	105	105
 parser.utf16le	prometheus	2076	2076
 parser.utf16le	s3	6	6
@@ -348,10 +428,12 @@ parser.utf16le	xml	4158	4158
 parser.utf16le	zeek	143	143
 parser.utf8	access	38108	38108
 parser.utf8	alb	7	7
+parser.utf8	beats	932	932
 parser.utf8	cef	46	46
 parser.utf8	cri	107	107
 parser.utf8	csv	570	570
-parser.utf8	kv	78	78
+parser.utf8	hec	770	770
+parser.utf8	kv	103	103
 parser.utf8	ndjson	105	105
 parser.utf8	prometheus	2076	2076
 parser.utf8	s3	6	6
@@ -363,10 +445,12 @@ parser.utf8	xml	4158	4158
 parser.utf8	zeek	143	143
 parser.xml	access	0	38108
 parser.xml	alb	0	7
+parser.xml	beats	0	932
 parser.xml	cef	0	46
 parser.xml	cri	0	107
 parser.xml	csv	0	570
-parser.xml	kv	0	78
+parser.xml	hec	0	770
+parser.xml	kv	0	103
 parser.xml	ndjson	0	105
 parser.xml	prometheus	0	2076
 parser.xml	s3	0	6
@@ -378,10 +462,12 @@ parser.xml	xml	4022	4158
 parser.xml	zeek	0	143
 parser.zlib	access	0	38108
 parser.zlib	alb	0	7
+parser.zlib	beats	0	932
 parser.zlib	cef	0	46
 parser.zlib	cri	0	107
 parser.zlib	csv	0	570
-parser.zlib	kv	0	78
+parser.zlib	hec	0	770
+parser.zlib	kv	0	103
 parser.zlib	ndjson	0	105
 parser.zlib	prometheus	0	2076
 parser.zlib	s3	0	6
@@ -393,10 +479,12 @@ parser.zlib	xml	0	4158
 parser.zlib	zeek	0	143
 parser.zstd	access	0	38108
 parser.zstd	alb	0	7
+parser.zstd	beats	0	932
 parser.zstd	cef	0	46
 parser.zstd	cri	0	107
 parser.zstd	csv	0	570
-parser.zstd	kv	0	78
+parser.zstd	hec	0	770
+parser.zstd	kv	0	103
 parser.zstd	ndjson	0	105
 parser.zstd	prometheus	0	2076
 parser.zstd	s3	0	6
@@ -407,30 +495,32 @@ parser.zstd	w3c	0	8
 parser.zstd	xml	0	4158
 parser.zstd	zeek	0	143
 check	decisions
-auto.cef	355bc72803e82e7be708ad91eb7615ab
-auto.cri	700de1b88bdd31ec89989e9ba859b169
-auto.ndjson	02ba5744cafd022aa1e7cbd2c6958a1a
-auto.syslog	36c1a304d86b7dbd40a3bd0a4312eedf
-auto.xml	cbcd5533bb688cef3af8f0ca308cc0a9
-parser.base64	bb85a8e30d3faf313db079a19068890d
-parser.base64url	c09d6b5fc31aff207685520fd9a75341
-parser.cef	70149c7f87221dab4d0544c33c8f0c99
-parser.charset:windows-1252	5d74d028a36aca14e3f60972791795f5
-parser.cri	1d55bdeb484eeb3780bab66e70a4cae9
-parser.gelf	4576ad3392796718e421227e4012f163
-parser.gzip	8cfffadc1e9cd5d1e9719e14798fcbf3
-parser.hex	bb9d93d0ecb3051d0e8c9a8fe6cd7b07
-parser.kv	cdd2f6ba8b3852cc1e379ee39ed7f02c
-parser.leef	adec3b8b27e8db62151e83a6c338f09b
-parser.ndjson	dd06309702573b5808aa1f43994b83f2
-parser.rsyslog	5d74d028a36aca14e3f60972791795f5
-parser.snappy	0a49c59de8c2274b56f2d64799e6331b
-parser.snappy_raw	a5f3592536b34a8f18e256e08854e5f5
-parser.syslog	07e719f69712090577ab6189fb917949
-parser.syslog_nopri	65bac2ba0f3a0dcedc5ace1ab30213a8
-parser.utf16be	5d74d028a36aca14e3f60972791795f5
-parser.utf16le	5d74d028a36aca14e3f60972791795f5
-parser.utf8	5d74d028a36aca14e3f60972791795f5
-parser.xml	cbcd5533bb688cef3af8f0ca308cc0a9
-parser.zlib	c7852435e5993f8833511704c00006b3
-parser.zstd	3f86059442468de80eacf3657cbf16b1
+auto.cef	fe21abf3dee07889f752b32760653150
+auto.cri	38d3c68466d57bfa99e2a4311d48cd0e
+auto.ndjson	c2e95a67d5b8199acab05f5a96906844
+auto.syslog	ff8787d0b363c7cb50edc29fb8020a84
+auto.xml	949339ff9660d6fd4b42f65fa57bdc4e
+parser.base64	844b8daee837f93f4dfa7f370557a4b2
+parser.base64url	79a870a2d528ba66b33ebb9911c5ecba
+parser.beats	706385227218b965b439738c248c7ac0
+parser.cef	38da814b621a67b95d4f4a58b17e283e
+parser.charset:windows-1252	cd7aee4ca1b43157e9d7a3ad21adedeb
+parser.cri	e61ba2b7234735459104bc03e593e68e
+parser.gelf	0e3c91ff6d71b126f46b2813b5020d08
+parser.gzip	55c5dfa7f9951fdff9bba3a9ee7ee798
+parser.hec	71835a453808ef6ab0f3e1194fa4f975
+parser.hex	8463789cc7ab4f2b1ed6a0255bbc96ac
+parser.kv	a4492a587974333c5d27180a9ca3cdf9
+parser.leef	76b2205702e125702568893c38280c40
+parser.ndjson	9d3533ba0d1252c83172b2cb6946621c
+parser.rsyslog	cd7aee4ca1b43157e9d7a3ad21adedeb
+parser.snappy	d30faa69c3ba7159673cdbdd0ed54ec0
+parser.snappy_raw	6eb93df111ab949d292c5c75fd44019a
+parser.syslog	d0acfec2720a531387f5671f708094ee
+parser.syslog_nopri	2e80a785ea3257dceca4d3b027f12f4d
+parser.utf16be	cd7aee4ca1b43157e9d7a3ad21adedeb
+parser.utf16le	cd7aee4ca1b43157e9d7a3ad21adedeb
+parser.utf8	cd7aee4ca1b43157e9d7a3ad21adedeb
+parser.xml	949339ff9660d6fd4b42f65fa57bdc4e
+parser.zlib	904b0901c0918996439b1c9a34ef2258
+parser.zstd	084bea601d3ed7f61ef6f8faf1ae3256

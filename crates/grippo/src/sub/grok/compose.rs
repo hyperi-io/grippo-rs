@@ -125,8 +125,9 @@ pub fn field(name: impl Into<String>) -> Part {
     part(Node::Field(name.into()))
 }
 
-/// The longest run of `chars`, one or more. [`Part::at_least`] and
-/// [`Part::at_most`] change the counts.
+/// The longest run of `chars`, one or more, after which the rest matches: it
+/// gives back characters the next part starts with, as the regex does.
+/// [`Part::at_least`] and [`Part::at_most`] change the counts.
 #[must_use]
 pub const fn run(chars: Chars) -> Part {
     part(Node::Run {

@@ -9,16 +9,18 @@
 """Types for the compiled binding."""
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import Literal, Self, final
+from typing import Literal, Self, TypeAlias, final
 
 from grippo._errors import Refusal
-from grippo._rows import Count, RuleId, Skipped
+from grippo._paths import Found
+from grippo._rows import Count, RuleId, Skipped, StandIn
 
 __all__ = [
     "FIELD_NAMES",
     "FIELD_RULE",
     "HASH_ALGORITHM",
     "MASK_VALUE",
+    "PII_REGIONS",
     "PII_RULES",
     "SENSITIVE_FIELDS",
     "Call",
@@ -38,21 +40,25 @@ __all__ = [
     "mask_text",
     "mask_url_userinfo",
     "names",
+    "normalised_number",
+    "read_path",
     "rule_token",
     "url_passwords",
+    "url_userinfos",
 ]
 
 FIELD_NAMES: tuple[str, ...]
 FIELD_RULE: str
 HASH_ALGORITHM: str
 MASK_VALUE: str
+PII_REGIONS: tuple[str, ...]
 PII_RULES: tuple[str, ...]
 SENSITIVE_FIELDS: frozenset[str]
 
-type _Json = dict[str, _Json] | list[_Json] | str | int | float | bool | None
-type _Allowlist = Mapping[str, str | Sequence[str]]
-type _Layer = Literal["secret", "field", "text", "pii"]
-type _LogFpName = Literal[
+_Json: TypeAlias = dict[str, _Json] | list[_Json] | str | int | float | bool | None
+_Allowlist: TypeAlias = Mapping[str, str | Sequence[str]]
+_Layer: TypeAlias = Literal["secret", "field", "text", "pii"]
+_LogFpName: TypeAlias = Literal[
     "epoch",
     "epoch_ms",
     "epoch_us",
@@ -77,6 +83,16 @@ class Report:
     def counts(self) -> list[Count]:
         """Return a `Count(rule, layer, kind, count)` for every rule that fired."""
 
+    def stand_ins(self) -> list[StandIn]:
+        """Return a `StandIn(kind, count)` for each placeholder `scrub_value` left.
+
+        A placeholder a rule then masked, as under a credential key, isn't
+        counted, so the counts match the output. A placeholder under a key the
+        scrub renames isn't counted either. `kind` is `max_strings` or `max_nodes` for a container a budget elided,
+        `max_depth`, `cycle`, `unprintable` or `duplicate_keys`. A kind it never
+        wrote is left out, so a whole read returns an empty list.
+        """
+
 @final
 class Scrubber:
     """A scrubber built once and shared across threads."""
@@ -98,11 +114,12 @@ class Scrubber:
         strict: bool = True,
         only_rules: Sequence[str] | None = None,
         without_rules: Sequence[str] | None = None,
+        regions: Sequence[str] | None = None,
         short_hash_key: bool = False,
         log_fp: Sequence[_LogFpName] | Literal["all"] | None = None,
         skip_log_fp: Sequence[_LogFpName] | Literal["all"] | None = None,
     ) -> Self:
-        """Build from a gitleaks TOML config, gitleaks' own by default.
+        """Build from a gitleaks TOML config, grippo's bundled rules by default.
 
         A rule or field path that can't run raises `ValueError`, and
         `strict=False` leaves it out and lists it in `skipped()` instead. A
@@ -114,6 +131,8 @@ class Scrubber:
         id recovered by trying every value. An empty key is refused either way.
         `only_rules` builds just those config rules. `without_rules` leaves
         rules out by id, a PII check or the credential-field rule included.
+        `regions` adds a region's PII checks: `["au"]` adds `au-abn`,
+        `au-acn`, `au-medicare` and `au-tfn`.
 
         `only_fields` scrubs only those field paths and below. `observe_rules`
         counts those rules' finds and leaves their bytes. `allow` adds an
@@ -140,7 +159,8 @@ class Scrubber:
                 that can't run unless `strict=False`, a setting grippo lacks,
                 a `hash_key` without `redaction="hash"`, a `hash_key` under 16
                 bytes without `short_hash_key`, an empty `hash_key`, an id in
-                `only_rules` or `without_rules` that no rule has, a
+                `only_rules` or `without_rules` that no rule has, a region
+                no PII check names, a
                 `credential_terms` entry with no letter or digit in it, or a
                 `log_fp` or `skip_log_fp` name no member has.
         """
@@ -178,7 +198,7 @@ class Scrubber:
         keys that read alike, as `1` and `"1"` do, `<duplicate keys>`. NaN and the
         infinities read by name. Any other value goes through `default`, `str`
         when None, and one that raises an `Exception` reads
-        `<unprintable TYPE>`. A `MemoryError`, or an error that is no
+        `<unprintable TYPE>`. `Report.stand_ins()` counts each by kind. A `MemoryError`, or an error that is no
         `Exception` such as `KeyboardInterrupt`, ends the call and is raised. A tuple, or
         a two-item list inside a list, whose first item names a credential
         keeps the name and masks the value. An int past 64 bits reads as its
@@ -219,18 +239,21 @@ class ScrubRules:
         strict: bool = True,
         only_rules: Sequence[str] | None = None,
         without_rules: Sequence[str] | None = None,
+        regions: Sequence[str] | None = None,
     ) -> Self:
-        """Compile a gitleaks TOML config, gitleaks' own by default.
+        """Compile a gitleaks TOML config, grippo's bundled rules by default.
 
         `layers` are the layers to compile, all by default, and a policy runs
         these or fewer. `only_rules` compiles just those config rules.
         `without_rules` leaves rules out by id, a PII check or the
-        credential-field rule included. `strict` is as `Scrubber` takes it.
+        credential-field rule included. `regions` adds a region's PII checks,
+        as `Scrubber` takes it. `strict` is as `Scrubber` takes it.
 
         Raises:
             ValueError: For a config that doesn't parse, a rule that can't run
-                unless `strict=False`, a layer grippo lacks, or an id in
-                `only_rules` or `without_rules` that no rule has.
+                unless `strict=False`, a layer grippo lacks, a region no PII
+                check names, or an id in `only_rules` or `without_rules` that
+                no rule has.
         """
 
     def policy(
@@ -305,6 +328,51 @@ def mask_url_userinfo(
 def url_passwords(text: str) -> list[str]:
     """Return every URL password in `text`, as written."""
 
+def read_path(record: str | bytes, segments: Sequence[str]) -> Found:
+    """Return what the JSON `record` holds at the path of keys `segments`.
+
+    A step reads into objects only, never an array. The result is the field's
+    text, or one of three markers: `MISSING` when a key is absent or a step
+    reads into a value that isn't an object, `NULL` for JSON null, and
+    `COMPOSITE` for an object or an array. A string is its decoded text, a
+    bool `true` or `false`, and a number a `NumberText` as `normalised_number`
+    prints it.
+
+    Raises:
+        TypeError: For a `record` that is neither `str` nor `bytes`, or
+            `segments` that is one `str` or holds a non-`str`.
+        ValueError: For no segments, a record nested past 64 levels, one that
+            is malformed where the path was read, or a key on the path that its
+            object holds more than once. `json.loads` keeps the last of those
+            and grippo's lookups the first, so neither is read. The message
+            names the key's dotted path and never a value.
+    """
+
+def normalised_number(text: str) -> str:
+    """Return JSON number text as `serde_json` prints it.
+
+    `1.50` reads `1.5`, `1e2` reads `100.0`, `-0` reads `-0.0`, and a whole
+    number that fits 64 bits is as written. Text that is no JSON number, or
+    reads past an `f64`, comes back unchanged.
+    """
+
+def url_userinfos(text: str) -> list[str]:
+    """Return every URL userinfo in `text`, as written.
+
+    Each is `user:password`, or `user` alone as in `scheme://user@host`. The
+    userinfo is read from the URL's authority, the text after `://` up to the
+    first `/`, `?` or `#`, to the last `@` in it. So `https://h/a@b` and
+    `https://host:8443/@scope/pkg` have none. White space doesn't end an
+    authority, so `https://user :password@host` lists `user :password`, and an
+    empty userinfo is listed, so `https://@host` gives `""`. A guard on one
+    value can refuse it when the list isn't empty. `url_passwords` reads
+    further, past `/`, `?` and `#`, so that a password holding them is masked
+    whole.
+    """
+
+_ERROR_NAMES: tuple[str, ...]
+"""Every name `Outcome.error` gives, in order. Private: a test holds the list fixed."""
+
 def _detached_calls() -> int:
     """Return how many calls have released the GIL since the module loaded.
 
@@ -314,10 +382,10 @@ def _detached_calls() -> int:
 def rule_token(rule: str) -> str:
     """Return the stem of the token a rule writes: `[<stem>_REDACTED]`."""
 
-def known_rules(config: str | None = None) -> list[tuple[str, str]]:
-    """Return `(rule, layer)` for every rule id a `Scrubber` from `config` accepts.
+def known_rules(config: str | None = None) -> list[RuleId]:
+    """Return a `RuleId(rule, layer)` for every rule id a `Scrubber` from `config` accepts.
 
-    The config is gitleaks' own by default. Nothing is built.
+    The config is grippo's bundled rules by default. Nothing is built.
 
     Raises:
         ValueError: For a config that doesn't parse.
@@ -444,8 +512,8 @@ class Outcome:
         """Return the name of the error cel would raise, None for true or false.
 
         The names are `missing_root`, `missing_field`, `type_mismatch`,
-        `malformed`, `overflow`, `conversion`, `out_of_range`, `undeclared`,
-        `function`, `duplicate_key` and `other`.
+        `malformed`, `overflow`, `conversion`, `out_of_range`, `duplicate_key`,
+        `undeclared`, `function` and `other`.
         """
 
     def __bool__(self) -> bool:
@@ -484,6 +552,14 @@ class Program:
     @property
     def engine(self) -> str:
         """Return `lowered` for grippo's own checks, `cel` for the fallback."""
+
+    def reads(self) -> list[list[str]]:
+        """Return each field path the expression reads, as its keys, once each.
+
+        Paths come in the order the text first reads them. `has(a.b)` reads
+        `["a", "b"]`. A computed index ends the path before it, so `a[x]`
+        reads `["a"]` and `["x"]`. Keys stay apart because a key can hold a dot.
+        """
 
     def eval(self, record: bytes | str) -> Outcome:
         """Return the filter's `Outcome` on the JSON record.
@@ -529,6 +605,14 @@ class ValueProgram:
     @property
     def engine(self) -> str:
         """Return `lowered` for grippo's own checks, `cel` for the fallback."""
+
+    def reads(self) -> list[list[str]]:
+        """Return each field path the expression reads, as its keys, once each.
+
+        Paths come in the order the text first reads them. `has(a.b)` reads
+        `["a", "b"]`. A computed index ends the path before it, so `a[x]`
+        reads `["a"]` and `["x"]`. Keys stay apart because a key can hold a dot.
+        """
 
     def eval(self, record: bytes | str) -> _Json:
         """Return the expression's value on the JSON record.

@@ -7,7 +7,7 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! The driver's own tests run on the stock parsers, in
-//! `src/format/chain_tests.rs`.
+//! `src/sub/formats/format/chain_tests.rs`.
 
 use std::sync::Arc;
 
@@ -24,6 +24,18 @@ use crate::sub::signature::signature::{Signature, Specificity};
 fn hops(text: &str) -> serde_json::Value {
     let chain: Chain = text.parse().unwrap_or_else(|e| panic!("{text}: {e}"));
     serde_json::to_value(chain).unwrap()
+}
+
+#[test]
+fn a_format_is_held_for_the_first_names_only() {
+    let mut held = Vec::new();
+    let mut family = |name: &str| *driver::hold_family(&mut held, 3, name);
+    assert_eq!(family("a:one"), "a");
+    assert_eq!(family("b"), "b");
+    assert_eq!(family("a:two"), "a", "a held format serves every instance");
+    assert_eq!(family("c:one"), "c");
+    assert_eq!(family("d"), "other", "a name past the cap");
+    assert_eq!(family("a"), "a", "a held format still reads past the cap");
 }
 
 #[test]
@@ -97,6 +109,18 @@ fn a_chain_string_reads_into_the_list_it_is_short_for() {
 }
 
 #[test]
+fn a_chain_gives_its_hops_by_value_by_reference_or_to_edit() {
+    let mut chain: Chain = "syslog > cef".parse().unwrap();
+    let syslog = chain[0].clone();
+    for hop in &mut chain {
+        *hop = syslog.clone();
+    }
+    let want = vec![syslog.clone(), syslog];
+    assert_eq!(chain, Chain::from(want.clone()));
+    assert_eq!(chain.into_iter().collect::<Vec<_>>(), want);
+}
+
+#[test]
 fn a_string_that_is_no_chain_says_where() {
     let cases = [
         ("", 0, "expected a parser name"),
@@ -118,6 +142,7 @@ fn a_string_that_is_no_chain_says_where() {
             "expected a quoted field name",
         ),
         (r#"syslog > field("msg):cef"#, 24, "no closing quote"),
+        (r#"syslog > field("ab\"#, 19, "no closing quote"),
         (r#"syslog > field("\q"):cef"#, 15, "isn't a JSON string"),
         (
             r#"syslog > field("msg") cef"#,
@@ -160,7 +185,7 @@ fn config_reads_a_string_a_list_and_a_mix_of_both() {
         "settings": {"grok:fw": {"patterns": ["x"]}},
     }))
     .unwrap();
-    let hops = &list.chain.0;
+    let hops = &list.chain;
     assert_eq!(
         hops[0],
         HopConfig::new(FormatChoice::Named(vec!["syslog".into()]))
@@ -314,7 +339,7 @@ fn the_byte_budget_runs_out_the_same_with_a_gate_on_or_off() {
             let mut out = Fields::new();
             let outcome = plan.parse(&record, &mut out);
             assert_eq!(
-                (outcome.status, outcome.layers),
+                (outcome.status(), outcome.layers()),
                 (want, 0),
                 "{count} parsers over {len} bytes, priced {price:?}"
             );

@@ -276,7 +276,62 @@ impl<'de> Deserialize<'de> for HopConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-pub struct Chain(pub Vec<HopConfig>);
+pub struct Chain(Vec<HopConfig>);
+
+impl From<Vec<HopConfig>> for Chain {
+    fn from(hops: Vec<HopConfig>) -> Self {
+        Self(hops)
+    }
+}
+
+impl From<Chain> for Vec<HopConfig> {
+    fn from(chain: Chain) -> Self {
+        chain.0
+    }
+}
+
+/// The hops, outermost first. A hop is edited in place and none is added,
+/// so a chain built from a list keeps the length it was given.
+impl std::ops::Deref for Chain {
+    type Target = [HopConfig];
+
+    fn deref(&self) -> &[HopConfig] {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Chain {
+    fn deref_mut(&mut self) -> &mut [HopConfig] {
+        &mut self.0
+    }
+}
+
+impl IntoIterator for Chain {
+    type Item = HopConfig;
+    type IntoIter = std::vec::IntoIter<HopConfig>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Chain {
+    type Item = &'a HopConfig;
+    type IntoIter = std::slice::Iter<'a, HopConfig>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Chain {
+    type Item = &'a mut HopConfig;
+    type IntoIter = std::slice::IterMut<'a, HopConfig>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter_mut()
+    }
+}
 
 impl std::str::FromStr for Chain {
     type Err = ChainError;
@@ -341,9 +396,11 @@ pub struct ParseConfig {
     /// Most parsers one record may nest through on one branch, from 1 to 64.
     #[serde(default = "default_max_depth")]
     pub max_depth: usize,
-    /// Most parser calls the chain's hops may take on one record, misses
-    /// included. Body detection gets as many again of its own, and the byte
-    /// budget is split the same way, so a record does at most twice this work.
+    /// Most parser calls the chain's hops may take on one record, from 1 to
+    /// 65,536. A parser a chain names counts when it misses, and an `auto`
+    /// candidate that takes nothing is given back. Body detection gets as many
+    /// again of its own, and the byte budget is split the same way, so a record
+    /// does at most twice this work.
     #[serde(default = "default_max_invocations")]
     pub max_invocations: usize,
     /// How inputs become records before any hop runs.

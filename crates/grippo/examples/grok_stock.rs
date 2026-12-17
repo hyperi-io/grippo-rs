@@ -71,10 +71,15 @@ pub fn stock() -> String {
         })
         .collect();
     text.push('\n');
-    // The file sits in the grok module, so it names that module's hidden items.
+    // The file sits in the grok module, so it names that module's hidden items, and there
+    // `Scan` is exhaustive, so `Defer` takes the wildcard arm a crate outside grippo needs.
     text.push_str(
         &prettyplease::unparse(&parsed)
-            .replace("::grippo::__private::", "crate::sub::grok::__private::"),
+            .replace("::grippo::__private::", "crate::sub::grok::__private::")
+            .replace(
+                "_ => return Steps::Unsure,",
+                "crate::sub::grok::__private::Scan::Defer => return Steps::Unsure,",
+            ),
     );
     text
 }

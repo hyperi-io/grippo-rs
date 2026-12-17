@@ -74,15 +74,51 @@ pub struct IpText<'a> {
 /// [`ConvertError::NotInteger`] for anything else that isn't that form.
 #[inline]
 pub fn parse_int(text: &str) -> Result<i64, ConvertError> {
-    let text = text.trim();
-    match text.strip_prefix("0x") {
-        // from_str_radix takes a sign, which can't follow the prefix.
-        Some(hex) if hex.starts_with(['+', '-']) => Err(ConvertError::NotInteger),
-        Some(hex) => i64::from_str_radix(hex, 16).map_err(|error| int_error(&error, hex, 16)),
-        None => text
-            .parse::<i64>()
-            .map_err(|error| int_error(&error, text, 10)),
-    }
+    parse_int_as(text.trim(), IntSyntax::HexOrDecimal)
+}
+
+/// The integer forms [`parse_int_as`] reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IntSyntax {
+    /// [`parse_int`]'s form: `0x` then hex digits with no sign, else an
+    /// optional sign and decimal digits.
+    HexOrDecimal,
+    /// The base from the prefix: `0b`, `0o` or `0x` in lower case reads the
+    /// rest in base 2, 8 or 16, another leading `0` reads the whole text in
+    /// base 8, and anything else is base 10. A sign may only lead the digits
+    /// read, so `0x-1F` is -31, `-0x1F` is refused and `010` is 8.
+    AutoRadix,
+    /// An optional sign and decimal digits.
+    DecimalOnly,
+}
+
+/// `text` as an `i64` in `syntax`.
+///
+/// Nothing is trimmed: pass `text.trim()` to drop surrounding whitespace.
+///
+/// # Errors
+///
+/// [`ConvertError::OutOfRange`] for a number past `i64`, and
+/// [`ConvertError::NotInteger`] for anything else that isn't that form.
+#[inline]
+pub fn parse_int_as(text: &str, syntax: IntSyntax) -> Result<i64, ConvertError> {
+    let (digits, base) = match (syntax, text.as_bytes()) {
+        (IntSyntax::HexOrDecimal, [b'0', b'x', b'+' | b'-', ..]) => {
+            return Err(ConvertError::NotInteger);
+        }
+        (IntSyntax::HexOrDecimal | IntSyntax::AutoRadix, [b'0', b'x', ..]) => (&text[2..], 16),
+        (IntSyntax::AutoRadix, [b'0', b'b', ..]) => (&text[2..], 2),
+        (IntSyntax::AutoRadix, [b'0', b'o', ..]) => (&text[2..], 8),
+        (IntSyntax::AutoRadix, [b'0', ..]) => (text, 8),
+        _ => (text, 10),
+    };
+    radix(digits, base)
+}
+
+/// `digits` as an `i64` in `base`, with an optional leading sign.
+fn radix(digits: &str, base: u32) -> Result<i64, ConvertError> {
+    i64::from_str_radix(digits, base).map_err(|error| int_error(&error, digits, base))
 }
 
 /// The error for text `std` failed to read as an integer in `radix`.

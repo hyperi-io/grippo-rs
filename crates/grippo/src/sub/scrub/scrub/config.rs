@@ -27,12 +27,33 @@ pub struct RuleConfig {
     pub allowlist: Option<AllowlistConfig>,
     /// The rules, in file order.
     pub rules: Vec<RuleSpec>,
+    /// grippo's `[pii]` table, which gitleaks doesn't read.
+    #[serde(skip_serializing_if = "PiiConfig::is_empty")]
+    pub pii: PiiConfig,
     #[serde(rename = "title", skip_serializing)]
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
     pub(crate) _title: IgnoredAny,
     #[serde(rename = "minVersion", skip_serializing)]
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
     pub(crate) _min_version: IgnoredAny,
+}
+
+/// The PII checks a config turns on beside the default ones.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct PiiConfig {
+    /// Regions whose PII checks run, such as `au`, as
+    /// [`super::ScrubRulesBuilder::regions`] takes them. An unknown one fails
+    /// the build.
+    pub regions: Vec<String>,
+}
+
+impl PiiConfig {
+    const fn is_empty(&self) -> bool {
+        self.regions.is_empty()
+    }
 }
 
 /// One rule.
@@ -64,12 +85,42 @@ pub struct RuleSpec {
     pub allowlists: Vec<AllowlistConfig>,
     #[serde(skip_serializing)]
     pub(crate) allowlist: Option<AllowlistConfig>,
+    /// A rule that reads a command's arguments in place of a regex.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<CommandSpec>,
     #[serde(rename = "description", skip_serializing)]
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
     pub(crate) _description: IgnoredAny,
     #[serde(rename = "tags", skip_serializing)]
     #[cfg_attr(feature = "schemars", schemars(with = "Option<Vec<String>>"))]
     pub(crate) _tags: IgnoredAny,
+}
+
+/// A rule that reads a command's arguments, in place of a regex:
+/// `[rules.command]` in TOML.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct CommandSpec {
+    /// The commands, such as `net`, read with or without `.exe`, at any
+    /// path, in any case.
+    pub programs: Vec<String>,
+    /// The word after the program. Empty for a rule reading `glued` or
+    /// `next` flags anywhere after it.
+    pub subcommand: String,
+    /// The secret is this argument, counted from 1, switches not counted.
+    pub argument: Option<usize>,
+    /// The secret is the argument after the first `\\host\share`.
+    pub after_unc: bool,
+    /// With `after_unc`: the switches a password can follow with no share.
+    pub after_switch: Vec<String>,
+    /// Flags the secret is written straight after in one argument, dashes
+    /// included and compared with case, as mysql's `-p` in `-phunter2`.
+    pub glued: Vec<String>,
+    /// Flags whose next argument is the secret, dashes included and compared
+    /// with case, as sqlcmd's `-P`.
+    pub next: Vec<String>,
 }
 
 /// An allowlist: a finding it matches is not reported.
@@ -104,6 +155,37 @@ pub struct AllowlistConfig {
 /// under a name for one is [`super::LogFp::Digest`].
 pub const GITLEAKS: &str = include_str!("gitleaks.toml");
 
+/// The bundled rule config: [`GITLEAKS`], then grippo's own rules.
+///
+/// Each of grippo's cites the issuer's description of its format, and its id
+/// starts `grippo-`. They find a private key cut before its END line, GitHub's
+/// 2026 installation token, Slack's rotated tokens, and the password mysql's
+/// `-p` and sqlcmd's `-P` take.
+pub const BUNDLED: &str = concat!(
+    include_str!("gitleaks.toml"),
+    "\n",
+    include_str!("grippo.toml")
+);
+
+impl RuleSpec {
+    /// The opt-in rule `id` names, `windows-net-use-password` or
+    /// `windows-net-user-password`, to push onto a config's `rules`.
+    ///
+    /// ```
+    /// use grippo::scrub::{RuleConfig, RuleSpec, Scrubber};
+    ///
+    /// let mut config = RuleConfig::bundled()?;
+    /// config.rules.extend(RuleSpec::opt_in("windows-net-use-password"));
+    /// let scrubber = Scrubber::new(&config)?;
+    /// # Ok::<(), grippo::scrub::ScrubError>(())
+    /// ```
+    #[must_use]
+    pub fn opt_in(id: &str) -> Option<Self> {
+        let config = RuleConfig::from_toml(include_str!("opt_in.toml")).ok()?;
+        config.rules.into_iter().find(|rule| rule.id == id)
+    }
+}
+
 impl RuleConfig {
     /// Read a config.
     ///
@@ -118,5 +200,22 @@ impl RuleConfig {
             }
         }
         Ok(config)
+    }
+
+    /// The [`BUNDLED`] config, to build rules with options of your own.
+    ///
+    /// ```
+    /// use grippo::scrub::{RuleConfig, ScrubRules};
+    ///
+    /// let rules = ScrubRules::builder().build(&RuleConfig::bundled()?)?;
+    /// let scrubber = rules.policy().build()?;
+    /// # Ok::<(), grippo::scrub::ScrubError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`RuleConfig::from_toml`].
+    pub fn bundled() -> Result<Self, ScrubError> {
+        Self::from_toml(BUNDLED)
     }
 }

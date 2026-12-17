@@ -323,9 +323,7 @@ fn field_span(
 
 /// Where `inner` sits in `outer`, `None` when it isn't inside it.
 fn within(outer: &[u8], inner: &[u8]) -> Option<Range<usize>> {
-    let start = inner.as_ptr().addr().checked_sub(outer.as_ptr().addr())?;
-    let end = start.checked_add(inner.len())?;
-    (end <= outer.len()).then_some(start..end)
+    outer.subslice_range(inner).map(Range::from)
 }
 
 /// Appends `bytes` with each span replaced by its text.

@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 from grippo import Outcome, Program, ProgramSet, Refusal, StrMatcher
+from grippo._grippo import _ERROR_NAMES
 
 PUBLIC = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "public"
 LINES = (PUBLIC / "lines.jsonl").read_text(encoding="utf-8").splitlines()
@@ -131,10 +132,11 @@ def test_a_matcher_agrees_with_re_where_both_read_alike(pattern: str) -> None:
 # and its error class.
 FILTERS = [
     ("has(metadata.source)", "has(metadata.source)", None, None),
-    ("has(_table)", None, "has", "refused"),
-    ("  has( _internal )  ", None, "has", "refused"),
-    ("!has(_internal)", None, "has", "refused"),
-    ("! has(  _table  )", None, "has", "refused"),
+    # cel's parser rejects has() on a bare name, at the name.
+    ("has(_table)", None, "_", "malformed"),
+    ("  has( _internal )  ", None, "_", "malformed"),
+    ("!has(_internal)", None, "_", "malformed"),
+    ("! has(  _table  )", None, "_", "malformed"),
     ('source == "internal"', 'Eq(source, Str("internal"))', None, None),
     ('source != "external"', 'Ne(source, Str("external"))', None, None),
     ('host.startsWith("prod-")', 'prefix(host, "prod-")', None, None),
@@ -220,6 +222,25 @@ def test_matches_lowers_only_where_the_caller_allows_regex() -> None:
     assert not program.matches(b'{"host":"dev-1"}')
     with pytest.raises(Refusal):
         Program.compile('a.matches("(?=x)")', allow_regex=True)
+
+
+def test_the_error_names_are_frozen() -> None:
+    """A caller branches on `Outcome.error`, so a renamed or dropped name breaks it."""
+    assert _ERROR_NAMES == (
+        "missing_root",
+        "missing_field",
+        "type_mismatch",
+        "malformed",
+        "overflow",
+        "conversion",
+        "out_of_range",
+        "duplicate_key",
+        "undeclared",
+        "function",
+        "other",
+    )
+    docs = (PUBLIC.parents[2] / "docs" / "python-cel.md").read_text(encoding="utf-8")
+    assert all(f"`{name}`" in docs for name in _ERROR_NAMES)
 
 
 @pytest.mark.parametrize(
@@ -445,4 +466,4 @@ def test_a_new_field_past_a_full_set_raises_with_its_index(
     assert caught.value.index == index
     assert caught.value.why == "more field paths than one program holds"
     assert caught.value.span == (0, len(texts[index]))
-    assert caught.value.error_class == "refused"
+    assert caught.value.error_class == "limit"

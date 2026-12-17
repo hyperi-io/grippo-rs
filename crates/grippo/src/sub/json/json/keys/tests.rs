@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/json/json/keys/tests.rs
+// Purpose:   Tests for reading and splicing a JSON object's top-level keys
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 //! Top-level keys read, stripped and set on raw JSON, against `serde_json`
 //! reading the same bytes, and the consumers' own cases.
 
@@ -75,7 +83,7 @@ enum Out {
 }
 
 const fn bad(at: usize) -> Out {
-    Out::Err(KeyError::Malformed { at })
+    Out::Err(KeyError::Malformed { offset: at })
 }
 
 const fn not_object(kind: Kind) -> Out {
@@ -398,24 +406,24 @@ const READS: &[(&[u8], Read)] = &[
     (b" 7", Err(KeyError::NotAnObject(Kind::Number))),
     (b"not json", Err(KeyError::NotAnObject(Kind::Null))),
     // Malformed where read.
-    (b"", Err(KeyError::Malformed { at: 0 })),
-    (b"   ", Err(KeyError::Malformed { at: 3 })),
-    (b"x", Err(KeyError::Malformed { at: 0 })),
-    (b"\xEF\xBB\xBF{}", Err(KeyError::Malformed { at: 0 })),
-    (br#"{"a":1} x"#, Err(KeyError::Malformed { at: 8 })),
-    (br#"{"a":1}{"b":2}"#, Err(KeyError::Malformed { at: 7 })),
-    (br#"{"a":1"#, Err(KeyError::Malformed { at: 5 })),
-    (br#"{"a" 1}"#, Err(KeyError::Malformed { at: 5 })),
-    (br#"{"a":}"#, Err(KeyError::Malformed { at: 5 })),
-    (b"{a:1}", Err(KeyError::Malformed { at: 1 })),
-    (br#"{"a":1,}"#, Err(KeyError::Malformed { at: 7 })),
-    (br#"{"a":1 "b":2}"#, Err(KeyError::Malformed { at: 7 })),
-    (br#"{"a\q":1}"#, Err(KeyError::Malformed { at: 1 })),
-    (br#"{"a\ud800":1}"#, Err(KeyError::Malformed { at: 1 })),
-    (b"{\"a\nb\":1}", Err(KeyError::Malformed { at: 1 })),
-    (b"{\"\xff\":1}", Err(KeyError::Malformed { at: 1 })),
-    (br#"{"a":"x"#, Err(KeyError::Malformed { at: 5 })),
-    (br#"{"a":[1,2"#, Err(KeyError::Malformed { at: 5 })),
+    (b"", Err(KeyError::Malformed { offset: 0 })),
+    (b"   ", Err(KeyError::Malformed { offset: 3 })),
+    (b"x", Err(KeyError::Malformed { offset: 0 })),
+    (b"\xEF\xBB\xBF{}", Err(KeyError::Malformed { offset: 0 })),
+    (br#"{"a":1} x"#, Err(KeyError::Malformed { offset: 8 })),
+    (br#"{"a":1}{"b":2}"#, Err(KeyError::Malformed { offset: 7 })),
+    (br#"{"a":1"#, Err(KeyError::Malformed { offset: 5 })),
+    (br#"{"a" 1}"#, Err(KeyError::Malformed { offset: 5 })),
+    (br#"{"a":}"#, Err(KeyError::Malformed { offset: 5 })),
+    (b"{a:1}", Err(KeyError::Malformed { offset: 1 })),
+    (br#"{"a":1,}"#, Err(KeyError::Malformed { offset: 7 })),
+    (br#"{"a":1 "b":2}"#, Err(KeyError::Malformed { offset: 7 })),
+    (br#"{"a\q":1}"#, Err(KeyError::Malformed { offset: 1 })),
+    (br#"{"a\ud800":1}"#, Err(KeyError::Malformed { offset: 1 })),
+    (b"{\"a\nb\":1}", Err(KeyError::Malformed { offset: 1 })),
+    (b"{\"\xff\":1}", Err(KeyError::Malformed { offset: 1 })),
+    (br#"{"a":"x"#, Err(KeyError::Malformed { offset: 5 })),
+    (br#"{"a":[1,2"#, Err(KeyError::Malformed { offset: 5 })),
 ];
 
 #[test]
@@ -518,7 +526,11 @@ fn json_text_is_one_value() {
         ("[1]]", 3),
         ("{\"a\":1} ", 7),
     ] {
-        assert_eq!(Text::json(bad), Err(KeyError::Malformed { at }), "{bad:?}");
+        assert_eq!(
+            Text::json(bad),
+            Err(KeyError::Malformed { offset: at }),
+            "{bad:?}"
+        );
     }
 }
 
@@ -544,7 +556,7 @@ fn errors_say_where() {
         "the record is List, not an object"
     );
     assert_eq!(
-        KeyError::Malformed { at: 3 }.to_string(),
+        KeyError::Malformed { offset: 3 }.to_string(),
         "malformed JSON at byte 3"
     );
     assert_eq!(
@@ -591,13 +603,13 @@ const LOADER: &[(&[u8], Result<(usize, usize), KeyError>)] = &[
     ),
     (
         br#"{"_org_id":"a"}{"_org_id":"b"}"#,
-        Err(KeyError::Malformed { at: 15 }),
+        Err(KeyError::Malformed { offset: 15 }),
     ),
     (
         br#"{"_org_id":"unterminated"#,
-        Err(KeyError::Malformed { at: 11 }),
+        Err(KeyError::Malformed { offset: 11 }),
     ),
-    (b"", Err(KeyError::Malformed { at: 0 })),
+    (b"", Err(KeyError::Malformed { offset: 0 })),
 ];
 
 #[test]
@@ -1099,7 +1111,7 @@ const TAILS: &[(&str, &[&str], Reached)] = &[
         HEADER,
         Reached::Tail(&["_source", "_org_id"]),
     ),
-    (r#"{"a":1}"#, &[], Reached::Tail(&[])),
+    (r#"{"a":1}"#, &[], Reached::Whole(&["a"])),
     (
         r#"{"a":1,"_org_id":"acme"}"#,
         &["_org_id", "_org_id"],
@@ -1158,29 +1170,29 @@ const TAILS: &[(&str, &[&str], Reached)] = &[
     (
         r#"{"a":1 "_source":"web","_org_id":"acme"}"#,
         HEADER,
-        Reached::Err(KeyError::Malformed { at: 7 }),
+        Reached::Err(KeyError::Malformed { offset: 7 }),
     ),
     (
         r#"x{"_source":"web","_org_id":"acme"}"#,
         HEADER,
-        Reached::Err(KeyError::Malformed { at: 0 }),
+        Reached::Err(KeyError::Malformed { offset: 0 }),
     ),
     (
         r#"{"_source":"web"} x"#,
         HEADER,
-        Reached::Err(KeyError::Malformed { at: 18 }),
+        Reached::Err(KeyError::Malformed { offset: 18 }),
     ),
     (
         r#"{"a":1,"_org_id":"ac"#,
         HEADER,
-        Reached::Err(KeyError::Malformed { at: 17 }),
+        Reached::Err(KeyError::Malformed { offset: 17 }),
     ),
     (
         r#"[{"_source":"web"}]"#,
         HEADER,
         Reached::Err(KeyError::NotAnObject(Kind::List)),
     ),
-    ("", HEADER, Reached::Err(KeyError::Malformed { at: 0 })),
+    ("", HEADER, Reached::Err(KeyError::Malformed { offset: 0 })),
 ];
 
 #[test]
@@ -1601,7 +1613,7 @@ fn a_check_refuses_what_serde_json_refuses() {
             "{text}: grippo {ours:?}, serde_json refuses: {theirs}"
         );
         if let Some(at) = at {
-            assert_eq!(ours, Some(KeyError::Malformed { at }), "{text}");
+            assert_eq!(ours, Some(KeyError::Malformed { offset: at }), "{text}");
         }
     }
 }
@@ -1751,4 +1763,78 @@ fn a_wide_record_leaves_no_large_index_with_the_thread() {
     let json = format!("{{{}}}", members.join(","));
     assert_eq!(read_keys(json.as_bytes(), |m| m.len()), Ok(20_000));
     assert!(Lease::take(&super::KEYS).room() <= crate::sub::core::lease::KEEP_BYTES);
+}
+
+#[test]
+fn the_repeated_key_check_finds_the_first_repeat_at_any_depth() {
+    let repeat = |name: &str, offset| {
+        Ok(Some(RepeatedKey {
+            name: name.to_owned(),
+            offset,
+        }))
+    };
+    let cases: [(&str, Result<Option<RepeatedKey>, KeyError>); 17] = [
+        (r#"{"user":"guest","user":"admin"}"#, repeat("user", 16)),
+        (r#"{"user":"a","\u0075ser":"b"}"#, repeat("user", 12)),
+        (r#"{"\u0061":1,"\u0061":2}"#, repeat("a", 12)),
+        (r#"{"\u0061":{"\u0062":1},"\u0062":2}"#, Ok(None)),
+        (r#"{"a":{"x":1,"x":2}}"#, repeat("x", 12)),
+        (r#"{"a":{"x":1},"a":{"x":2}}"#, repeat("a", 13)),
+        (r#"[{"k":1},{"k":2},{"k":1,"k":2}]"#, repeat("k", 24)),
+        (r#"{"k":1,"z":{"k":9},"y":[]}"#, Ok(None)),
+        (r#"{"msg":"\"user\" set","user":"a"}"#, Ok(None)),
+        (r#"{"a":{"b":{}},"c":[[],{"d":[{"e":1,"f":2}]}]}"#, Ok(None)),
+        (" { } ", Ok(None)),
+        ("[1, \"x\", null]", Ok(None)),
+        (r#"{"a":1,}"#, Err(KeyError::Malformed { offset: 7 })),
+        (r#"{"a":1} x"#, Err(KeyError::Malformed { offset: 8 })),
+        (r#"{"a":[1}"#, Err(KeyError::Malformed { offset: 7 })),
+        (r#"{"a":1,"b""#, Err(KeyError::Malformed { offset: 10 })),
+        // An undecodable key stops the walk before a later repeat.
+        (
+            r#"{"\ud800":1,"user":"guest","user":"admin"}"#,
+            Err(KeyError::Malformed { offset: 1 }),
+        ),
+    ];
+    for (json, want) in cases {
+        assert_eq!(repeated_key(json.as_bytes()), want, "{json}");
+    }
+}
+
+/// The thread keeps the repeated-key table of a small record and drops one a
+/// wide record grew past the cap.
+#[test]
+fn a_wide_record_leaves_no_large_repeat_table_with_the_thread() {
+    assert_eq!(repeated_key(br#"{"a":1,"b":2}"#), Ok(None));
+    assert!(Lease::take(&super::REPEATS).room() > 0);
+    let members: Vec<String> = (0..20_000).map(|i| format!(r#""k{i}":{i}"#)).collect();
+    let json = format!("{{{}}}", members.join(","));
+    assert_eq!(repeated_key(json.as_bytes()), Ok(None));
+    assert_eq!(Lease::take(&super::REPEATS).room(), 0);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(RECORD_CASES))]
+
+    #[test]
+    fn the_repeated_key_check_finds_a_members_second_copy(members in members(), seed in any::<u64>()) {
+        let second = (0..members.len()).find(|&i| members[..i].iter().any(|(k, _)| *k == members[i].0));
+        for mut style in styles(seed) {
+            let written = Record::new(&members, &mut style);
+            let want = second.map(|i| RepeatedKey { name: members[i].0.clone(), offset: written.members[i].start });
+            prop_assert_eq!(repeated_key(written.json.as_bytes()), Ok(want.clone()), "{}", written.json);
+            let nested = format!("[0,{{\"r\":{}}}]", written.json);
+            let shift = nested.len() - written.json.len() - 2;
+            let want = want.map(|w| RepeatedKey { offset: w.offset + shift, ..w });
+            prop_assert_eq!(repeated_key(nested.as_bytes()), Ok(want), "{}", nested);
+        }
+    }
+}
+
+#[test]
+fn a_tail_read_for_no_names_still_reads_an_object() {
+    let mut index = KeyIndex::new();
+    assert!(index.read_tail_first(b"not json }", &[]).is_err());
+    let mut index = KeyIndex::new();
+    assert!(index.read_tail_first(b"{}", &[]).unwrap().is_whole());
 }

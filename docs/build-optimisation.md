@@ -1,6 +1,6 @@
 # Building for speed
 
-grippo is a library, so your binary's build decides how fast it runs. Three things matter: the CPU features the compiler may use, the release profile, and a profile-guided build. Every figure in [performance.md](performance.md) says which of these it was built with.
+grippo is a library, so your binary's build decides how fast it runs. Three things matter: the CPU features the compiler may use, the release profile, and a profile-guided build. Every figure in [benchmarks.md](benchmarks.md) says which of these it was built with.
 
 ## The CPU floor
 
@@ -27,7 +27,7 @@ rustflags = ["-C", "target-cpu=x86-64-v3", "-C", "target-feature=+pclmulqdq"]
 - Put it under `[target.<triple>]`, never `[build]` and never `RUSTFLAGS`. Cargo joins every matching `[target]` section with the PGO tools' flags. `RUSTFLAGS` replaces them, and drops anything else you set, such as `crt-static` on Windows.
 - grippo's `.cargo/config.toml` sets these flags for its tests and benches. Cargo never applies a dependency's config to your build.
 - aarch64 needs nothing: NEON is part of the base target, and sonic-rs's aarch64 path keys on it.
-- grippo's NDJSON parser never calls the sonic-rs routine that module serves. [performance.md](performance.md#json-read-once) has its figures with and without the flags.
+- grippo's NDJSON parser never calls the sonic-rs routine that module serves. [benchmarks.md](benchmarks.md#json-read-once) has its figures with and without the flags.
 
 ## Hosts below the floor
 
@@ -65,7 +65,7 @@ It needs the `llvm-tools-preview` component, plus `llvm-bolt` and `merge-fdata` 
 
 Link a build for BOLT with lld or GNU ld, never mold. BOLT reads the PLT as 16-byte slots and mold's PLT header is 32 bytes, so BOLT decodes the middle of it. We hit it with LLVM 23.1.6 and mold 2.40.4: `BOLT-ERROR: unable to disassemble instruction in PLT section .plt at offset 0x10` on some binaries and nothing on others, by what those bytes happened to be. `-C link-arg=-fuse-ld=lld` on the BOLT build fixes it, and `scripts/bench_optimised.py` passes it.
 
-What it bought us, each against the same code built without it, is in [performance.md](performance.md): "Profile-guided builds" for grok parsing, and "JSON, read once" for JSON lines with BOLT on top.
+What it bought us, each against the same code built without it, is in [benchmarks.md](benchmarks.md): "Profile-guided builds" for grok parsing, and "JSON, read once" for JSON lines with BOLT on top.
 
 ## Checking what a binary got
 

@@ -10,6 +10,8 @@
     feature = "format-syslog",
     feature = "format-ndjson",
     feature = "format-gelf",
+    feature = "format-hec",
+    feature = "format-beats",
     feature = "format-cef",
     feature = "format-leef",
     feature = "format-cri",
@@ -23,7 +25,7 @@ use serde_json::json;
 
 use crate::sub::core::tier::Tier;
 use crate::sub::formats::format;
-use crate::sub::framing::FrameState;
+use crate::sub::framing::frame::FrameState;
 use crate::sub::parser::parse::{
     FieldBuffers, FieldSink, FieldValue, Fields, Hint, ParseError, Parsed, Parser, Parsers,
     SinkMark,
@@ -42,6 +44,24 @@ fn registry() -> Parsers {
 
 fn chain(text: &str) -> ParsePlan {
     ParsePlan::from_chain(text, &registry()).unwrap_or_else(|e| panic!("{text}: {e}"))
+}
+
+/// `chain` with `hec` and `beats` listed beside the stock candidates, which a
+/// plan does to have `auto` take them.
+fn chain_listing_dialects(text: &str) -> ParsePlan {
+    use crate::sub::parser::parse::{Resolve, detects};
+    let registry = registry();
+    let mut config = ParseConfig::from_chain(text).unwrap();
+    config.candidates = Some(
+        registry
+            .candidates()
+            .iter()
+            .filter(|p| detects(p.as_ref()))
+            .map(|p| p.name().to_owned())
+            .chain(["hec", "beats"].map(str::to_owned))
+            .collect(),
+    );
+    ParsePlan::compile(&config, &registry).unwrap_or_else(|e| panic!("{text}: {e}"))
 }
 
 fn config(config: serde_json::Value) -> ParsePlan {
@@ -121,6 +141,8 @@ const SPACED_JSON: &str = r#"<174>May 24 13:09:53 gw01 uvm[0]:  {"login":"admin"
 const CEF: &str = "CEF:0|Acme|Gate|1.0|100|login ok|5|src=10.0.0.1 suser=bob";
 const LEEF: &str = "LEEF:1.0|Acme|Gate|1.0|login|src=10.0.0.1\tusrName=bob";
 const GELF: &str = r#"{"version":"1.1","host":"web-01","short_message":"disk at 91%","level":4}"#;
+const HEC: &str = r#"{"host":"web-01","sourcetype":"app","event":"disk at 91%"}"#;
+const BEATS: &str = r#"{"@metadata":{"beat":"filebeat","version":"8.0.0"},"message":"disk at 91%","host":{"name":"web-01"}}"#;
 const BSD_CEF: &str =
     "<134>Oct 30 16:05:55 fw01 CEF:0|Acme|Gate|1.0|100|login ok|5|src=10.0.0.1 suser=bob";
 const BSD_LEEF: &str =
@@ -216,8 +238,16 @@ fn one_parser_a_chain_and_auto_each_do_what_they_say() {
             "",
             "ndjson.",
         ),
-        ("auto", BSD_CEF, ParseStatus::Parsed, 1, "hostname", "cef."),
+        ("auto", BSD_CEF, ParseStatus::Parsed, 2, "cef.name", "leef."),
         ("auto", CEF, ParseStatus::Parsed, 1, "name", "cef."),
+        (
+            "auto",
+            CRI_JSON,
+            ParseStatus::Parsed,
+            2,
+            "ndjson.level",
+            "cef.",
+        ),
         (
             "auto*",
             BSD_CEF,
@@ -262,7 +292,11 @@ fn one_parser_a_chain_and_auto_each_do_what_they_say() {
     ];
     for &(text, line, status, layers, wrote, absent) in cases {
         let (o, out) = run(&chain(text), line);
-        assert_eq!((o.status, o.layers), (status, layers), "{text} on {line}");
+        assert_eq!(
+            (o.status(), o.layers()),
+            (status, layers),
+            "{text} on {line}"
+        );
         if !wrote.is_empty() {
             assert!(out.get(wrote).is_some(), "{text} on {line}: no {wrote}");
         }
@@ -271,7 +305,10 @@ fn one_parser_a_chain_and_auto_each_do_what_they_say() {
             usize::from(absent.is_empty()) * out.len()
         );
         if status == ParseStatus::Parsed {
-            assert!(o.error.is_none() && o.rest.is_none(), "{text} on {line}");
+            assert!(
+                o.error().is_none() && o.rest().is_none(),
+                "{text} on {line}"
+            );
         }
     }
 }
@@ -330,8 +367,8 @@ fn a_syslog_message_goes_to_the_parser_its_content_names() {
     ];
     for (line, want) in cases {
         let (o, out) = run(&plan, line);
-        assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 2), "{line}");
-        assert!(o.error.is_none(), "{line}: {:?}", o.error);
+        assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 2), "{line}");
+        assert!(o.error().is_none(), "{line}: {:?}", o.error());
         for (name, value) in *want {
             assert_eq!(text(&out, name), *value, "{name} of {line}");
         }
@@ -345,33 +382,272 @@ fn a_syslog_message_goes_to_the_parser_its_content_names() {
 /// message: the parser `auto` picks is a function of the line.
 #[test]
 fn auto_picks_each_stock_parser_on_its_own_line() {
-    let top = chain("auto");
-    let under = chain("syslog > auto");
+    let top = chain_listing_dialects("auto");
+    let under = chain_listing_dialects("syslog > auto");
     let lines = [
         ("cef", CEF),
         ("leef", LEEF),
         ("gelf", GELF),
+        ("hec", HEC),
+        ("beats", BEATS),
         ("ndjson", r#"{"user":"bob","version":"1.1"}"#),
         ("cri", CRI_JSON),
         ("syslog", BSD_TEXT),
     ];
     for (parser, line) in lines {
+        // `cri` hands its JSON message on, and `auto` reads that too.
+        let mut want = vec![format!("0 record {parser} Parsed")];
+        want.extend((parser == "cri").then(|| "1 body<0 ndjson Parsed".to_owned()));
         let (o, steps) = traced(&top, line);
-        assert_eq!(o.status, ParseStatus::Parsed, "{line}");
-        assert_eq!(steps, [format!("0 record {parser} Parsed")], "{line}");
+        assert_eq!(o.status(), ParseStatus::Parsed, "{line}");
+        assert_eq!(steps, want, "{line}");
+        assert_eq!((o.format(), o.missed()), (Some(parser), false), "{line}");
 
         let framed = format!("<134>Oct 30 16:05:54 fw01 {line}");
         let (o, steps) = traced(&under, &framed);
-        assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 2), "{framed}");
+        let layers = 1 + want.len();
+        assert_eq!(
+            (o.status(), o.layers()),
+            (ParseStatus::Parsed, layers),
+            "{framed}"
+        );
         assert_eq!(steps[1], format!("1 body<0 {parser} Parsed"), "{framed}");
+        assert_eq!(o.format(), Some("syslog"), "{framed}");
     }
     let (o, steps) = traced(&top, "action=allow src=10.0.0.1");
-    assert_eq!((o.status, o.layers), (ParseStatus::Fallback, 0));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Fallback, 0));
+    assert_eq!((o.format(), o.missed()), (None, true));
     assert_eq!(
         steps,
         ["0 record - Unparsed"],
         "kv has no literal to detect"
     );
+    // Unlisted, `hec` and `beats` are none of `auto`'s: `ndjson` reads their lines.
+    for line in [HEC, BEATS] {
+        let (_, steps) = traced(&chain("auto"), line);
+        assert_eq!(steps, ["0 record ndjson Parsed"], "{line}");
+    }
+}
+
+/// JSON that only looks like a HEC or beats event is `ndjson`'s: the signature
+/// nominates it, the reader declines, and `auto` goes on to the next candidate
+/// with nothing written. The three authentik records are real ones, with a root
+/// `event` and `host` among keys of their own.
+#[test]
+fn auto_leaves_json_that_only_looks_like_hec_or_beats_to_ndjson() {
+    let auto = chain_listing_dialects("auto");
+    let ndjson = chain("ndjson");
+    let authentik = grippo_testkit::corpus::file_bytes(
+        "crowdsec-hub",
+        ".tests/authentik-logs/authentik-logs.log",
+    );
+    let authentik = String::from_utf8(authentik).unwrap();
+    assert_eq!(authentik.lines().count(), 3);
+    let looks_like = [
+        r#"{"event":"x"}"#,
+        r#"{"event":"x","foo":1}"#,
+        r#"{"@metadata":{},"message":"x"}"#,
+        r#"{"@metadata":{"type":"_doc"},"message":"x"}"#,
+    ];
+    for record in authentik.lines().chain(looks_like) {
+        let (outcome, steps) = traced(&auto, record);
+        assert_eq!(outcome.status(), ParseStatus::Parsed, "{record}");
+        assert_eq!(steps, ["0 record ndjson Parsed"], "{record}");
+        let (_, by_auto) = run(&auto, record);
+        let (_, by_ndjson) = run(&ndjson, record);
+        assert_eq!(rows(&by_auto), rows(&by_ndjson), "{record}");
+    }
+}
+
+/// A record whose `event` or `@metadata` key is spelt with a JSON escape still
+/// reaches `hec` or `beats`, and reads as the named parser reads it. A
+/// backslash in a value, or in a key no parser wants, leaves the record with
+/// `ndjson`, with the fields it gave before.
+#[test]
+fn auto_offers_a_record_with_an_escaped_key_to_its_parser() {
+    let auto = chain_listing_dialects("auto");
+    let beats = BEATS.replace(r#""@metadata""#, r#""@m\u0065tadata""#);
+    assert!(beats != BEATS);
+    let hec = r#"{"ev\u0065nt":{"a":1},"host":"h"}"#;
+    let cases = [
+        (hec, "hec"),
+        (beats.as_str(), "beats"),
+        (r#"{"event":"C:\\temp \"q\"","host":"h"}"#, "hec"),
+        (r#"{"msg":"a\nb \"q\"","version":"1.1"}"#, "ndjson"),
+        (r#"{"msg":"{\"event\":1}","n":1}"#, "ndjson"),
+        (r#"{"us\u0065r":"bob","host":"h","n":1}"#, "ndjson"),
+        (r#"{"ev\u0065nt":"x","foo":1}"#, "ndjson"),
+    ];
+    for (record, parser) in cases {
+        let (outcome, steps) = traced(&auto, record);
+        assert_eq!(outcome.status(), ParseStatus::Parsed, "{record}");
+        assert_eq!(steps, [format!("0 record {parser} Parsed")], "{record}");
+        let (_, by_auto) = run(&auto, record);
+        let (_, by_name) = run(&chain(parser), record);
+        assert_eq!(rows(&by_auto), rows(&by_name), "{record}");
+    }
+    let (_, out) = run(&auto, hec);
+    assert!(
+        out.get("a").is_some(),
+        "the event's fields are the record's"
+    );
+}
+
+/// A candidate that takes nothing spends no parser call, so the next one still
+/// runs under `max_invocations`. An escaped letter in a value, a literal
+/// `event` key beside a foreign one, and a record all three dialects decline
+/// are read by `ndjson`, with one call a record or two, and at one level.
+#[test]
+fn a_candidate_that_takes_nothing_leaves_its_call_to_the_next() {
+    let padded = format!(
+        r#"{{"event":"x","@metadata":{{}},"version":"1.1","short_message":"x","pad":"{}"}}"#,
+        "x".repeat(20_000)
+    );
+    let cases = [
+        (r#"{"message":"\u0065"}"#, &["hec", "ndjson"][..], 1, 4),
+        (
+            r#"{"message":"\u0065"}"#,
+            &["hec", "beats", "ndjson"][..],
+            2,
+            4,
+        ),
+        (r#"{"event":"x","foo":1}"#, &["hec", "ndjson"][..], 1, 4),
+        (
+            padded.as_str(),
+            &["hec", "beats", "gelf", "ndjson"][..],
+            256,
+            1,
+        ),
+    ];
+    let mut stopped = Vec::new();
+    for (record, candidates, calls, depth) in cases {
+        let plan = config(json!({
+            "chain": "auto",
+            "candidates": candidates,
+            "max_invocations": calls,
+            "max_depth": depth,
+        }));
+        let (outcome, steps) = traced(&plan, record);
+        if outcome.status() != ParseStatus::Parsed || steps != ["0 record ndjson Parsed"] {
+            let status = outcome.status();
+            stopped.push(format!(
+                "{record:.24} {candidates:?}, {calls} calls: {status:?}"
+            ));
+        }
+    }
+    assert!(stopped.is_empty(), "{stopped:#?}");
+}
+
+/// A record led by a UTF-8 byte order mark reaches its dialect parser and is
+/// read as the record without one: the same fields, and for a HEC or beats
+/// message the body the next hop reads, which a shifted span would mangle.
+#[test]
+fn a_dialect_record_after_a_byte_order_mark_reads_as_without_it() {
+    let auto = chain_listing_dialects("auto");
+    let hec_cef = format!(r#"{{"host":"h","event":"{CEF}"}}"#);
+    let beats_cef = format!(r#"{{"@metadata":{{"beat":"b"}},"message":"{CEF}"}}"#);
+    let cases = [
+        ("gelf", GELF),
+        ("hec", HEC),
+        ("beats", BEATS),
+        ("hec", hec_cef.as_str()),
+        ("beats", beats_cef.as_str()),
+    ];
+    for (parser, record) in cases {
+        let marked = format!("\u{feff}{record}");
+        let (outcome, steps) = traced(&auto, &marked);
+        assert_eq!(outcome.status(), ParseStatus::Parsed, "{record}");
+        assert_eq!(steps[0], format!("0 record {parser} Parsed"), "{record}");
+        let (_, with) = run(&auto, &marked);
+        let (_, without) = run(&auto, record);
+        assert_eq!(rows(&with), rows(&without), "{record}");
+    }
+    let marked = format!("\u{feff}{hec_cef}");
+    let (_, out) = run(&auto, &marked);
+    assert_eq!(text(&out, "cef.name"), "login ok");
+}
+
+/// `auto` takes every line the OpenTelemetry Collector posted to HEC and every
+/// line Filebeat wrote as JSON, and none of the lines Filebeat's text codec
+/// wrote is read as beats or HEC.
+#[test]
+fn auto_picks_hec_and_beats_on_every_real_line_and_not_on_text() {
+    use grippo_testkit::corpus::{file_bytes, lines};
+    let auto = chain_listing_dialects("auto");
+    let files = [
+        ("lab-hec", "hec-a-bare-single.ndjson", "hec", 385),
+        ("lab-hec", "hec-b-fields-single.ndjson", "hec", 385),
+        ("lab-beats", "filebeat-run1-default.ndjson", "beats", 547),
+        (
+            "lab-beats",
+            "filebeat-run2-multiline-fields.ndjson",
+            "beats",
+            385,
+        ),
+    ];
+    for (source, file, parser, count) in files {
+        let bytes = file_bytes(source, file);
+        let mut seen = 0;
+        for (at, line) in lines(&bytes) {
+            let line = std::str::from_utf8(line).unwrap();
+            let (outcome, steps) = traced(&auto, line);
+            assert_eq!(outcome.status(), ParseStatus::Parsed, "{file}:{at}");
+            assert_eq!(steps[0], format!("0 record {parser} Parsed"), "{file}:{at}");
+            // Any step after it detects the body the event hands on.
+            assert!(
+                steps[1..].iter().all(|s| s.contains(" body<0 ")),
+                "{file}:{at}: {steps:?}"
+            );
+            seen += 1;
+        }
+        assert_eq!(seen, count, "{file}");
+    }
+    let text = file_bytes("lab-beats", "filebeat-run3-codec-format.txt");
+    for (at, line) in lines(&text) {
+        let line = std::str::from_utf8(line).unwrap();
+        let (_, steps) = traced(&auto, line);
+        assert!(
+            steps
+                .iter()
+                .all(|s| !s.contains(" beats ") && !s.contains(" hec ")),
+            "text line {at}: {steps:?}"
+        );
+    }
+}
+
+/// A string `event` or `message` is the body `auto*` reads next, with or
+/// without a JSON escape in it.
+#[test]
+fn auto_star_reads_the_line_a_hec_or_beats_event_holds() {
+    let plan = chain_listing_dialects("auto*");
+    let rows = [
+        (
+            r#"{"host":"h","event":"CEF:0|Acme|Gate|1.0|100|login ok|5|src=10.0.0.1 suser=bob"}"#,
+            "hec",
+            ("cef.src", "10.0.0.1"),
+        ),
+        (
+            r#"{"host":"h","event":"CEF:0|Acme|Gate|1.0|100|login ok|5|msg=say \"hi\" src=10.0.0.1"}"#,
+            "hec",
+            ("cef.msg", r#"say "hi""#),
+        ),
+        (
+            r#"{"@metadata":{"beat":"filebeat"},"message":"<134>Oct 30 16:05:54 fw01 sshd[12]: Accepted"}"#,
+            "beats",
+            ("syslog.hostname", "fw01"),
+        ),
+    ];
+    for (line, parser, (name, value)) in rows {
+        let (outcome, steps) = traced(&plan, line);
+        assert_eq!(
+            (outcome.status(), outcome.layers()),
+            (ParseStatus::Parsed, 2),
+            "{line}"
+        );
+        assert_eq!(steps[0], format!("0 record {parser} Parsed"), "{line}");
+        let (_, out) = run(&plan, line);
+        assert_eq!(text(&out, name), value, "{line}");
+    }
 }
 
 /// A line with no `<PRI>`: `auto` takes a file's header and reads what is
@@ -380,26 +656,26 @@ fn auto_picks_each_stock_parser_on_its_own_line() {
 fn a_line_with_no_pri_is_detected_only_as_a_file_header() {
     let filed = "Jan 15 09:00:01 relay01 LEEF:1.0|Acme|Gate|1.0|login|src=10.0.0.1\tusrName=bob";
     let (o, steps) = traced(&chain("auto*"), filed);
-    assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 2));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 2));
     assert_eq!(steps, ["0 record syslog Parsed", "0 body<0 leef Parsed"]);
 
     // A syslog line a JSON value holds is read where it sits.
     let held = "Jan 15 09:00:01 web-01 sshd[2000]: Accepted publickey";
     let record = json!({"id": 7, "full_log": held}).to_string();
     let (o, out) = run(&chain("auto*"), &record);
-    assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 2));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 2));
     assert_eq!(text(&out, "syslog.appname"), "sshd");
 
     // Prose that starts with a date stays a value.
     let record = json!({"note": "Jan 15 09:00:01 Disk full on /var"}).to_string();
     let (o, _) = run(&chain("auto*"), &record);
-    assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 1));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 1));
 
     let device = "Jan 15 2024 09:00:01 fw-01 action=allow src=10.0.0.1";
     let (o, _) = run(&chain("auto"), device);
-    assert_eq!((o.status, o.layers), (ParseStatus::Fallback, 0));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Fallback, 0));
     let (o, out) = run(&chain("syslog_nopri > kv"), device);
-    assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 2));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 2));
     assert_eq!(text(&out, "hostname"), "fw-01");
     assert_eq!(text(&out, "kv.action"), "allow");
 }
@@ -446,8 +722,13 @@ fn a_message_no_parser_takes_falls_back_with_its_span() {
         (BSD_TEXT, "link up on port 3"),
     ] {
         let (o, out) = run(&plan, line);
-        assert_eq!((o.status, o.layers), (ParseStatus::Fallback, 1), "{line}");
-        let rest = o.rest.unwrap();
+        assert_eq!(
+            (o.status(), o.layers()),
+            (ParseStatus::Fallback, 1),
+            "{line}"
+        );
+        assert!(!o.missed(), "{line}: syslog took the header");
+        let rest = o.rest().unwrap();
         assert_eq!(&line[rest], message);
         assert_eq!(text(&out, "hostname"), "fw01");
         assert_eq!(text(&out, "message"), message);
@@ -460,11 +741,14 @@ fn a_broken_inner_record_keeps_the_outer_fields_and_reports_why() {
     let outer = rows(&run(&plan, BSD_TEXT).1).len();
 
     let (o, out) = run(&plan, BSD_BROKEN_JSON);
-    assert_eq!((o.status, o.layers), (ParseStatus::Fallback, 1));
-    assert!(matches!(o.error, Some(ParseError::Malformed { .. })));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Fallback, 1));
+    assert!(matches!(o.error(), Some(ParseError::Malformed { .. })));
     assert_eq!(out.len(), outer);
     assert_eq!(names_under(&out, "ndjson."), Vec::<&str>::new());
-    assert_eq!(&BSD_BROKEN_JSON[o.rest.unwrap()], r#"{"user":"bob","n":}"#);
+    assert_eq!(
+        &BSD_BROKEN_JSON[o.rest().unwrap()],
+        r#"{"user":"bob","n":}"#
+    );
     let (_, steps) = traced(&plan, BSD_BROKEN_JSON);
     assert_eq!(steps[0], "0 record syslog Parsed");
     assert!(
@@ -479,8 +763,8 @@ fn a_broken_inner_record_keeps_the_outer_fields_and_reports_why() {
         "]".repeat(64)
     );
     let (o, out) = run(&plan, &deep);
-    assert_eq!((o.status, o.layers), (ParseStatus::Fallback, 1));
-    assert!(matches!(o.error, Some(ParseError::Limit { .. })));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Fallback, 1));
+    assert!(matches!(o.error(), Some(ParseError::Limit { .. })));
     assert_eq!(out.len(), outer);
 }
 
@@ -489,11 +773,11 @@ fn a_later_choice_makes_good_an_earlier_one_that_failed() {
     let line = r#"<134>Oct 30 16:06:03 fw01 {"n":} action=allow"#;
     let plan = chain("syslog > (ndjson, kv)");
     let (o, out) = run(&plan, line);
-    assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 2));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 2));
     assert!(
-        o.error.is_none(),
+        o.error().is_none(),
         "the error stays in the trace: {:?}",
-        o.error
+        o.error()
     );
     assert_eq!(text(&out, "kv.action"), "allow");
     assert_eq!(names_under(&out, "ndjson."), Vec::<&str>::new());
@@ -512,7 +796,11 @@ fn the_fallback_is_raw_a_reject_or_one_parser_per_hop_or_per_plan() {
         json!({"chain": "syslog > (cef, kv)"}),
     ] {
         let (o, out) = run(&config(named.clone()), BSD_PAIRS);
-        assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 2), "{named}");
+        assert_eq!(
+            (o.status(), o.layers()),
+            (ParseStatus::Parsed, 2),
+            "{named}"
+        );
         assert_eq!(text(&out, "kv.dst"), "10.0.0.2");
     }
 
@@ -524,22 +812,22 @@ fn the_fallback_is_raw_a_reject_or_one_parser_per_hop_or_per_plan() {
         let plan = config(fallback.clone());
         let (o, out) = run(&plan, BSD_PAIRS);
         assert_eq!(
-            (o.status, o.layers),
+            (o.status(), o.layers()),
             (ParseStatus::Fallback, 2),
             "{fallback}"
         );
-        assert!(o.rest.is_none());
+        assert!(o.rest().is_none());
         assert_eq!(text(&out, "kv.action"), "allow");
         let (_, steps) = traced(&plan, BSD_PAIRS);
         assert_eq!(steps[1], "1 body<0 kv FallbackParsed");
         // The fallback parser misses too: the message is left raw.
         let (o, out) = run(&plan, BSD_TEXT);
         assert_eq!(
-            (o.status, o.layers),
+            (o.status(), o.layers()),
             (ParseStatus::Fallback, 1),
             "{fallback}"
         );
-        assert_eq!(&BSD_TEXT[o.rest.unwrap()], "link up on port 3");
+        assert_eq!(&BSD_TEXT[o.rest().unwrap()], "link up on port 3");
         assert_eq!(text(&out, "hostname"), "fw01");
     }
 
@@ -549,19 +837,46 @@ fn the_fallback_is_raw_a_reject_or_one_parser_per_hop_or_per_plan() {
     ] {
         let plan = config(reject.clone());
         let (o, out) = run(&plan, BSD_TEXT);
-        assert_eq!((o.status, o.layers), (ParseStatus::Rejected, 0), "{reject}");
+        assert_eq!(
+            (o.status(), o.layers()),
+            (ParseStatus::Rejected, 0),
+            "{reject}"
+        );
+        assert_eq!(
+            (o.format(), o.instance(&plan), o.missed()),
+            (None, None, false),
+            "{reject}"
+        );
         assert!(out.is_empty(), "a rejected record keeps nothing");
-        assert_eq!(&BSD_TEXT[o.rest.unwrap()], "link up on port 3");
+        assert_eq!(&BSD_TEXT[o.rest().unwrap()], "link up on port 3");
         let (o, _) = run(&plan, BSD_CEF);
-        assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 2), "{reject}");
+        assert_eq!(
+            (o.status(), o.layers()),
+            (ParseStatus::Parsed, 2),
+            "{reject}"
+        );
     }
+}
+
+#[test]
+fn an_outcome_names_its_instance_in_its_own_plan_alone() {
+    let plan = config(json!({"chain": "syslog > cef"}));
+    let other = config(json!({"chain": "cef"}));
+    let (o, _) = run(&plan, BSD_CEF);
+    assert_eq!(o.instance(&plan), Some("syslog"));
+    assert_eq!(
+        o.instance(&other),
+        None,
+        "a plan that did not parse the record names nothing"
+    );
+    assert_eq!(o.format(), Some("syslog"));
 }
 
 #[test]
 fn a_hop_can_read_one_value_or_each_value_of_the_hop_before() {
     let one = chain(r#"ndjson > field("event"):cef"#);
     let (o, out) = run(&one, JSON_EVENTS);
-    assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 2));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 2));
     assert_eq!(text(&out, "cef.name"), "login ok");
     assert_eq!(
         text(&out, "event"),
@@ -572,7 +887,7 @@ fn a_hop_can_read_one_value_or_each_value_of_the_hop_before() {
 
     let each = chain("ndjson > each:(cef, leef)");
     let (o, out) = run(&each, JSON_EVENTS);
-    assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 3));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 3));
     assert_eq!(text(&out, "cef.src"), "10.0.0.1");
     assert_eq!(text(&out, "leef.src"), "10.0.0.9");
     assert_eq!(text(&out, "note"), "plain");
@@ -588,7 +903,7 @@ fn a_hop_can_read_one_value_or_each_value_of_the_hop_before() {
 
     // A value the hop has to read and the record doesn't hold.
     let (o, steps) = traced(&one, r#"{"n":1}"#);
-    assert_eq!((o.status, o.layers), (ParseStatus::Fallback, 1));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Fallback, 1));
     assert_eq!(steps[1..], ["1 event<0 - NoField", "1 event<0 - Unparsed"]);
     // A body the hop has to read after a parser that never hands one on is
     // refused when the plan compiles, and so is a field read after a decoder.
@@ -611,7 +926,7 @@ fn a_hop_can_read_one_value_or_each_value_of_the_hop_before() {
     assert!(ParsePlan::from_chain("base64 > ndjson", &registry()).is_ok());
     // Each over values none of which is CEF is a hop that found nothing to do.
     let (o, _) = run(&chain("ndjson > each:cef"), r#"{"n":1,"m":"x"}"#);
-    assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 1));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 1));
 }
 
 #[test]
@@ -641,13 +956,13 @@ fn a_hop_field_names_a_dotted_key_apart_from_a_nested_one() {
 fn a_field_is_named_as_its_parser_wrote_it() {
     let line = r#"{"a":{"b":"CEF:0|Acme|Gate|1.0|100|deep|5|src=10.0.0.1"}}"#;
     let (o, out) = run(&chain(r#"ndjson > field("a.b"):cef"#), line);
-    assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 2));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 2));
     assert_eq!(text(&out, "cef.name"), "deep");
 
     let framed = format!("<134>Oct 30 16:05:54 fw01 {line}");
     let plan = chain(r#"syslog > ndjson > field("a.b"):cef"#);
     let (o, out) = run(&plan, &framed);
-    assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 3));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 3));
     assert_eq!(
         text(&out, "ndjson.a.b"),
         "CEF:0|Acme|Gate|1.0|100|deep|5|src=10.0.0.1"
@@ -662,7 +977,7 @@ fn a_field_is_named_as_its_parser_wrote_it() {
 #[test]
 fn a_value_the_parser_rewrote_is_parsed_and_its_fields_are_copied_out() {
     let (o, out) = run(&chain(r#"ndjson > field("event"):cef"#), JSON_ESCAPED_EVENT);
-    assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 2));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 2));
     assert_eq!(text(&out, "cef.name"), r#"login "ok""#);
     assert_eq!(text(&out, "cef.src"), "10.0.0.1");
     assert!(
@@ -678,13 +993,13 @@ fn a_value_the_parser_rewrote_is_parsed_and_its_fields_are_copied_out() {
     let record = json!({"wrapped": middle.to_string(), "n": 1}).to_string();
     let plan = chain(r#"ndjson > field("wrapped"):ndjson > each:ndjson > field("p"):cef"#);
     let (o, out) = run(&plan, &record);
-    assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 6));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 6));
     assert_eq!(out.get_all("cef.name").count(), 2);
     assert_eq!(out.get_all("ndjson.q").count(), 2);
     assert_eq!(text(&out, "cef.src"), "10.0.0.7");
 
     let (o, out) = run(&chain("auto*"), &record);
-    assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 6));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 6));
     assert_eq!(out.get_all("cef.name").count(), 2);
     assert_eq!(out.get_all("ndjson.q").count(), 2);
 }
@@ -697,7 +1012,7 @@ fn a_number_reads_the_same_at_every_depth() {
     let record = json!({"n": u64::MAX, "inner": inner.to_string()});
     let line = format!("<34>Oct 11 22:14:15 web01 app: {record}");
     let (o, out) = run(&chain(r#"syslog > ndjson > field("inner"):ndjson"#), &line);
-    assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 3));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 3));
     let number = |name: &str| out.get(name).unwrap().number();
     assert_eq!(number("pri"), Some(Number::Int(34)));
     assert_eq!(number("ndjson.n"), Some(Number::UInt(u64::MAX)));
@@ -709,13 +1024,13 @@ fn a_number_reads_the_same_at_every_depth() {
 #[test]
 fn auto_star_reads_values_and_never_the_copy_of_a_body() {
     let (o, out) = run(&chain("auto*"), JSON_EVENTS);
-    assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 3));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 3));
     assert_eq!(text(&out, "cef.name"), "login ok");
     assert_eq!(text(&out, "leef.src"), "10.0.0.9");
 
     for (line, inner) in [(BSD_JSON, "ndjson.user"), (CRI_JSON, "ndjson.level")] {
         let (o, out) = run(&chain("auto*"), line);
-        assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 2), "{line}");
+        assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 2), "{line}");
         assert_eq!(out.get_all("message").count(), 1, "{line}");
         assert_eq!(out.get_all(inner).count(), 1, "the message parsed once");
     }
@@ -724,7 +1039,7 @@ fn auto_star_reads_values_and_never_the_copy_of_a_body() {
     for text_chain in ["syslog > each:auto*", r#"syslog > field("message"):ndjson"#] {
         let (o, out) = run(&chain(text_chain), BSD_JSON);
         assert_eq!(
-            (o.status, o.layers),
+            (o.status(), o.layers()),
             (ParseStatus::Parsed, 2),
             "{text_chain}"
         );
@@ -739,7 +1054,7 @@ fn xml_is_a_body_a_value_and_a_detected_format() {
     for text_chain in ["syslog > xml", "syslog > auto", "auto*"] {
         let (o, out) = run(&chain(text_chain), BSD_XML);
         assert_eq!(
-            (o.status, o.layers),
+            (o.status(), o.layers()),
             (ParseStatus::Parsed, 2),
             "{text_chain}"
         );
@@ -755,7 +1070,7 @@ fn xml_is_a_body_a_value_and_a_detected_format() {
         (r#"{"n":1,"doc":"<a x=\"1\"><b>t</b></a>"}"#, false),
     ] {
         let (o, out) = run(&plan, line);
-        assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 2), "{line}");
+        assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 2), "{line}");
         assert_eq!(text(&out, "xml.a.@x"), "1");
         assert_eq!(text(&out, "xml.a.b"), "t");
         assert_eq!(out.lent_at(position(&out, "xml.a.b")), lent, "{line}");
@@ -770,7 +1085,7 @@ fn xml_is_a_body_a_value_and_a_detected_format() {
     ] {
         let (o, out) = run(&chain(text_chain), line);
         assert_eq!(
-            (o.status, o.layers),
+            (o.status(), o.layers()),
             (ParseStatus::Parsed, 3),
             "{text_chain}"
         );
@@ -783,8 +1098,8 @@ fn xml_is_a_body_a_value_and_a_detected_format() {
         &chain("syslog > xml"),
         "<134>Oct 30 16:05:59 fw01 <a><b></a>",
     );
-    assert_eq!((o.status, o.layers), (ParseStatus::Fallback, 1));
-    assert!(matches!(o.error, Some(ParseError::Malformed { .. })));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Fallback, 1));
+    assert!(matches!(o.error(), Some(ParseError::Malformed { .. })));
     assert_eq!(names_under(&out, "xml."), Vec::<&str>::new());
 }
 
@@ -792,12 +1107,12 @@ fn xml_is_a_body_a_value_and_a_detected_format() {
 fn container_logs_nest_two_and_three_parsers() {
     let plan = chain("auto*");
     let (o, out) = run(&plan, CRI_JSON);
-    assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 2));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 2));
     assert_eq!(text(&out, "stream"), "stdout");
     assert_eq!(text(&out, "ndjson.level"), "info");
 
     let (o, out) = run(&plan, CRI_SYSLOG_JSON);
-    assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 3));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 3));
     assert_eq!(text(&out, "syslog.hostname"), "fw01");
     assert_eq!(text(&out, "ndjson.a"), "1");
 }
@@ -819,6 +1134,8 @@ fn a_mixed_stream_parses_each_line_as_it_would_alone() {
         BSD_PAIRS,
         SHORT_JSON,
         GELF,
+        HEC,
+        BEATS,
         JSON_EVENTS,
         CRI_SYSLOG_JSON,
         BSD_CEF,
@@ -836,8 +1153,8 @@ fn a_mixed_stream_parses_each_line_as_it_would_alone() {
                 let (alone, alone_out) = run(&plan, line);
                 let (mixed, mixed_out) = run_on(&plan, &mut scratch, line);
                 assert_eq!(
-                    (mixed.status, mixed.layers, mixed.rest),
-                    (alone.status, alone.layers, alone.rest),
+                    (mixed.status(), mixed.layers(), mixed.rest()),
+                    (alone.status(), alone.layers(), alone.rest()),
                     "{text_chain}, round {round}: {line}"
                 );
                 assert_eq!(rows(&mixed_out), rows(&alone_out), "round {round}: {line}");
@@ -850,19 +1167,19 @@ fn a_mixed_stream_parses_each_line_as_it_would_alone() {
 fn auto_star_stops_at_max_depth_and_says_when_more_was_there() {
     let two = config(json!({"chain": "auto*", "max_depth": 2}));
     let (o, out) = run(&two, CRI_SYSLOG_JSON);
-    assert_eq!((o.status, o.layers), (ParseStatus::DepthLimit, 2));
-    assert_eq!(&CRI_SYSLOG_JSON[o.rest.unwrap()], r#"{"a":1}"#);
+    assert_eq!((o.status(), o.layers()), (ParseStatus::DepthLimit, 2));
+    assert_eq!(&CRI_SYSLOG_JSON[o.rest().unwrap()], r#"{"a":1}"#);
     assert_eq!(text(&out, "syslog.hostname"), "fw01");
     assert_eq!(names_under(&out, "ndjson."), Vec::<&str>::new());
 
     // Two parsers deep with nothing detectable below is a full parse.
     let framed = "2026-11-26T00:22:33Z stdout F <134>Oct 30 16:06:00 fw01 link up on port 3";
     let (o, _) = run(&two, framed);
-    assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 2));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 2));
 
     let three = config(json!({"chain": "auto*", "max_depth": 3}));
     let (o, _) = run(&three, CRI_SYSLOG_JSON);
-    assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 3));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 3));
 }
 
 /// Writes far more than it read: what the byte budget is for, and nothing a
@@ -907,15 +1224,15 @@ impl Parser for Echo {
 fn a_bound_that_runs_out_ends_the_record_truncated_with_the_rest_kept() {
     let three_events = r#"{"a":"CEF:0|Acme|Gate|1.0|1|one|5|x=1","b":"CEF:0|Acme|Gate|1.0|2|two|5|x=2","c":"CEF:0|Acme|Gate|1.0|3|three|5|x=3"}"#;
     let (o, out) = run(&chain("ndjson > each:cef"), three_events);
-    assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 4));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 4));
     assert_eq!(out.get_all("cef.name").count(), 3);
 
     let calls = config(json!({"chain": "ndjson > each:cef", "max_invocations": 2}));
     let (o, out) = run(&calls, three_events);
-    assert_eq!((o.status, o.layers), (ParseStatus::Truncated, 2));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Truncated, 2));
     assert_eq!(out.get_all("cef.name").count(), 1);
     assert_eq!(
-        &three_events[o.rest.unwrap()],
+        &three_events[o.rest().unwrap()],
         "CEF:0|Acme|Gate|1.0|2|two|5|x=2"
     );
 
@@ -928,17 +1245,17 @@ fn a_bound_that_runs_out_ends_the_record_truncated_with_the_rest_kept() {
     let plan = ParsePlan::from_chain("echo > each:kv", &registry).unwrap();
     let small = "ECHO a=1";
     let (o, out) = run(&plan, small);
-    assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 41));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 41));
     assert_eq!(out.get_all("kv.a").count(), 40);
     let large = format!("ECHO {}", "k=v ".repeat(1024));
     let (o, out) = run(&plan, &large);
-    assert_eq!((o.status, o.layers), (ParseStatus::Truncated, 0));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Truncated, 0));
     assert!(out.is_empty(), "the parser that overran is rolled back");
-    assert_eq!(o.rest, Some(0..large.len()));
+    assert_eq!(o.rest(), Some(0..large.len()));
 
     // Values too small to cost a copy still draw on the budget.
     let (o, out) = run(&plan, "FLOOD");
-    assert_eq!((o.status, o.layers), (ParseStatus::Truncated, 0));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Truncated, 0));
     assert!(out.is_empty());
 
     // Under a rewritten value, every field is copied out and charged. The
@@ -947,10 +1264,115 @@ fn a_bound_that_runs_out_ends_the_record_truncated_with_the_rest_kept() {
     let record = json!({"x": inner, "n": 1}).to_string();
     let nested = ParsePlan::from_chain(r#"ndjson > field("x"):echo"#, &registry).unwrap();
     let (o, out) = run(&nested, &record);
-    assert_eq!((o.status, o.layers), (ParseStatus::Truncated, 1));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Truncated, 1));
     let names: Vec<&str> = out.iter().map(|(n, _)| n).collect();
     assert_eq!(names, ["n", "x"]);
-    assert!(o.rest.is_none(), "the value isn't a range of the record");
+    assert!(o.rest().is_none(), "the value isn't a range of the record");
+}
+
+/// Writes its input `writes` times as a value and then fails, as a parser does
+/// that finds its fault late. `takes_back` rolls its own writes back first,
+/// and `outside` fails by naming a body past the end of its input.
+struct Late {
+    name: &'static str,
+    writes: usize,
+    takes_back: bool,
+    outside: bool,
+    signature: Signature,
+}
+
+impl Parser for Late {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn tier(&self) -> Tier {
+        Tier::Byte
+    }
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+    fn parse<'a>(
+        &self,
+        input: &'a [u8],
+        out: &mut dyn FieldSink<'a>,
+    ) -> Result<Parsed, ParseError> {
+        let mark = out.mark();
+        for _ in 0..self.writes {
+            out.field("v", FieldValue::borrowed(input, Hint::Text));
+        }
+        if self.takes_back {
+            out.rollback(mark);
+        }
+        if self.outside {
+            let span = input.len()..input.len() + 1;
+            return Ok(Parsed::Body { span, format: None });
+        }
+        Err(ParseError::Malformed {
+            offset: input.len(),
+            reason: "a fault after the values",
+        })
+    }
+}
+
+/// What a parser wrote for the next hop and then took back costs the budget
+/// nothing, so a parser that fails late and a second one after it both run,
+/// and the record ends as a miss and not as truncated. A plan of `max_depth` 2
+/// has 16 bytes of budget for each byte of the record. `Late` captures 8 of
+/// them for each write and `ndjson` 9 for each `1,` of a record cut short. In
+/// the decoded row each write is also a copy of the 4 KiB under two promotes,
+/// charged once by the outer one.
+#[test]
+fn a_parser_that_fails_late_gives_what_it_wrote_back_to_the_budget() {
+    let mut registry = registry();
+    for (name, writes, takes_back, outside) in [
+        ("late1", 8192, false, false),
+        ("late2", 8192, false, false),
+        ("back1", 8192, true, false),
+        ("back2", 8192, true, false),
+        ("span1", 8192, false, true),
+        ("span2", 8192, false, true),
+        ("deep1", 60, false, false),
+        ("deep2", 60, false, false),
+    ] {
+        let signature = Signature::builder().build().unwrap();
+        let late = Late {
+            name,
+            writes,
+            takes_back,
+            outside,
+            signature,
+        };
+        registry.register(Arc::new(late)).unwrap();
+    }
+    let bytes = "x".repeat(8192);
+    let cut = format!("{{\"a\":[{}", "1,".repeat(50_000));
+    // The chain, its `max_depth`, the record and the layers that read it.
+    #[allow(unused_mut, reason = "the decoded row needs `decode-base64`")]
+    let mut cases = vec![
+        ("(late1, late2) > each:kv", 2, bytes.clone(), 0),
+        ("(back1, back2) > each:kv", 2, bytes.clone(), 0),
+        ("(span1, span2) > each:kv", 2, bytes, 0),
+        ("(ndjson, ndjson, ndjson, ndjson) > each:kv", 2, cut, 0),
+    ];
+    #[cfg(feature = "decode-base64")]
+    {
+        use base64::Engine;
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let twice = encode(encode(&[b'x'; 4096]).as_bytes());
+        cases.push(("base64 > base64 > (deep1, deep2) > each:kv", 4, twice, 2));
+    }
+    let mut wrong = Vec::new();
+    for (chain, max_depth, record, layers) in cases {
+        let config = json!({"chain": chain, "max_depth": max_depth});
+        let config: ParseConfig = serde_json::from_value(config).unwrap();
+        let plan = ParsePlan::compile(&config, &registry).unwrap();
+        let (o, out) = run(&plan, &record);
+        let failed = o.error().is_some();
+        if (o.status(), o.layers(), failed, out.len()) != (ParseStatus::Fallback, layers, true, 0) {
+            wrong.push(format!("{chain}: {o:?}, {} fields", out.len()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
@@ -962,7 +1384,7 @@ fn a_wide_record_is_read_whole() {
         for text_chain in ["auto*", "ndjson > each:cef"] {
             let (o, out) = run(&chain(text_chain), record);
             assert_eq!(
-                (o.status, o.layers),
+                (o.status(), o.layers()),
                 (ParseStatus::Parsed, 1),
                 "{text_chain}"
             );
@@ -976,12 +1398,12 @@ fn a_value_its_parser_took_back_is_not_read() {
     // The full header reads this JSON as an app name, then gives that up for
     // the short header, which has no app name.
     let (o, out) = run(&chain(r#"syslog > field("appname"):ndjson"#), SHORT_JSON);
-    assert_eq!((o.status, o.layers), (ParseStatus::Fallback, 1));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Fallback, 1));
     assert!(out.get("appname").is_none());
     assert_eq!(names_under(&out, "ndjson."), Vec::<&str>::new());
 
     let (o, out) = run(&chain("syslog > each:ndjson"), SHORT_JSON);
-    assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 2));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::Parsed, 2));
     assert_eq!(out.get_all("ndjson.n").count(), 1);
 }
 
@@ -1000,8 +1422,8 @@ fn a_reject_below_a_rewritten_value_drops_the_record_and_nothing_before_it() {
         out.field("earlier", FieldValue::borrowed(b"kept", Hint::Text));
         let mut trace = Trace::new();
         let o = plan.parse_traced(line.as_bytes(), &mut out, &mut trace);
-        assert_eq!(o.status, status, "{line}");
-        assert_eq!(o.layers, if kept { 2 } else { 0 }, "{line}");
+        assert_eq!(o.status(), status, "{line}");
+        assert_eq!(o.layers(), if kept { 2 } else { 0 }, "{line}");
         assert_eq!(out.name_at(0), Some("earlier"));
         assert_eq!(out.len() == 1, !kept, "{line}");
         let steps = trace.steps();
@@ -1016,10 +1438,10 @@ fn a_reject_below_a_rewritten_value_drops_the_record_and_nothing_before_it() {
 fn the_depth_limit_names_the_value_that_was_still_detectable() {
     let one = config(json!({"chain": "auto*", "max_depth": 1}));
     let (o, steps) = traced(&one, JSON_EVENTS);
-    assert_eq!((o.status, o.layers), (ParseStatus::DepthLimit, 1));
+    assert_eq!((o.status(), o.layers()), (ParseStatus::DepthLimit, 1));
     assert_eq!(steps, ["0 record ndjson Parsed", "0 event<0 - DepthLimit"]);
     assert_eq!(
-        &JSON_EVENTS[o.rest.unwrap()],
+        &JSON_EVENTS[o.rest().unwrap()],
         "CEF:0|Acme|Gate|1.0|100|login ok|5|src=10.0.0.1"
     );
 }
@@ -1044,6 +1466,10 @@ fn bad_configs_are_refused_at_compile() {
         (
             json!({"chain": "syslog", "max_invocations": 0}),
             "max_invocations must be",
+        ),
+        (
+            json!({"chain": "syslog", "max_invocations": 65_537}),
+            "max_invocations is over 65536",
         ),
         (
             json!({"chain": "cri > syslog > ndjson", "max_depth": 2}),
@@ -1131,7 +1557,7 @@ fn framing_from_config_joins_lines_before_parsing() {
     );
     let mut out = Fields::new();
     let outcome = plan.parse(records[1], &mut out);
-    assert_eq!(outcome.status, ParseStatus::Parsed);
+    assert_eq!(outcome.status(), ParseStatus::Parsed);
     assert_eq!(&*out.get("src").unwrap().bytes, b"10.0.0.2");
 }
 
@@ -1217,9 +1643,9 @@ fn a_parse_with_no_scratch_gives_what_a_parse_with_one_does() {
             let (mut kept, mut bare) = (Fields::new(), Fields::new());
             let with = plan.parse_with(line, &mut scratch, &mut kept);
             let without = plan.parse(line, &mut bare);
-            assert_eq!(without.status, with.status, "{text}");
-            assert_eq!(without.layers, with.layers, "{text}");
-            assert_eq!(without.rest, with.rest, "{text}");
+            assert_eq!(without.status(), with.status(), "{text}");
+            assert_eq!(without.layers(), with.layers(), "{text}");
+            assert_eq!(without.rest(), with.rest(), "{text}");
             assert_eq!(rows(&bare), rows(&kept), "{text}");
         }
     }
@@ -1237,7 +1663,7 @@ fn one_plan_parses_on_many_threads_with_no_scratch() {
                 for _ in 0..200 {
                     let mut out = Fields::new();
                     let outcome = plan.parse(line, &mut out);
-                    assert_eq!(outcome.status, ParseStatus::Parsed);
+                    assert_eq!(outcome.status(), ParseStatus::Parsed);
                     assert_eq!(rows(&out), rows(&want));
                 }
             });
@@ -1251,11 +1677,17 @@ fn key_value_is_parsed_where_it_is_named_and_never_detected() {
     let (mut detected, mut named) = (Fields::new(), Fields::new());
     let auto = chain("syslog > auto");
     let outcome = auto.parse(line, &mut detected);
-    assert_eq!((outcome.status, outcome.layers), (ParseStatus::Fallback, 1));
+    assert_eq!(
+        (outcome.status(), outcome.layers()),
+        (ParseStatus::Fallback, 1)
+    );
     assert!(detected.get("kv.action").is_none());
     let listed = chain("syslog > (cef, kv)");
     let outcome = listed.parse(line, &mut named);
-    assert_eq!((outcome.status, outcome.layers), (ParseStatus::Parsed, 2));
+    assert_eq!(
+        (outcome.status(), outcome.layers()),
+        (ParseStatus::Parsed, 2)
+    );
     assert_eq!(&*named.get("kv.action").unwrap().bytes, b"allow");
 }
 
@@ -1649,7 +2081,7 @@ fn a_named_gelf_chain_reads_escaped_keys_with_the_gate_on() {
     ];
     for (record, parses) in rows {
         let (outcome, out) = run(&plan, record);
-        assert_eq!(outcome.status == ParseStatus::Parsed, parses, "{record}");
+        assert_eq!(outcome.status() == ParseStatus::Parsed, parses, "{record}");
         assert_eq!(out.get("f").is_some(), parses, "{record}");
     }
 }
@@ -1736,7 +2168,7 @@ fn by_hand_real_lines_through_auto_star() {
     for line in &lines {
         let (alone, alone_out) = run(&plan, line);
         let (mixed, mixed_out) = run_on(&plan, &mut scratch, line);
-        if (mixed.status, mixed.layers) != (alone.status, alone.layers)
+        if (mixed.status(), mixed.layers()) != (alone.status(), alone.layers())
             || rows(&mixed_out) != rows(&alone_out)
         {
             order_dependent += 1;
@@ -1761,7 +2193,7 @@ fn by_hand_real_lines_through_auto_star() {
                 );
             }
         }
-        let error = match alone.error {
+        let error = match alone.error() {
             Some(ParseError::Malformed { .. }) => " malformed",
             Some(ParseError::Limit { .. }) => " limit",
             Some(_) => " error",
@@ -1769,8 +2201,8 @@ fn by_hand_real_lines_through_auto_star() {
         };
         let key = format!(
             "{:?} layers={} inner=[{}]{error}",
-            alone.status,
-            alone.layers,
+            alone.status(),
+            alone.layers(),
             inner.join(",")
         );
         if line.starts_with('<') && line.contains(" {\"") {
@@ -1778,7 +2210,7 @@ fn by_hand_real_lines_through_auto_star() {
                 .entry(format!("JSON under a syslog header: {key}"))
                 .or_default() += 1;
         }
-        if let Some(ParseError::Malformed { reason, .. }) = &alone.error {
+        if let Some(ParseError::Malformed { reason, .. }) = &alone.error() {
             *tally.entry(format!("refused: {reason}")).or_default() += 1;
         }
         *tally.entry(key).or_default() += 1;
@@ -1797,7 +2229,7 @@ fn a_cr_ending_a_split_line_goes_by_the_framing_or_the_parser_when_asked() {
     use crate::sub::formats::format::kv::{Kv, KvConfig};
     const LINE: &[u8] = b"user=svc_backup host=WS01.example.com result=ok\r";
     let result = |framing: serde_json::Value, trim_cr: bool| {
-        let kv = Kv::new(&KvConfig {
+        let kv = Kv::from_config(&KvConfig {
             pair: Some(" ".to_owned()),
             trim_cr,
             ..KvConfig::default()
@@ -1848,6 +2280,27 @@ impl Parser for Miss {
     }
 }
 
+/// A parser that fails on any input.
+struct Fault(Signature);
+
+impl Parser for Fault {
+    fn name(&self) -> &'static str {
+        "fault"
+    }
+    fn tier(&self) -> Tier {
+        Tier::Byte
+    }
+    fn signature(&self) -> &Signature {
+        &self.0
+    }
+    fn parse<'a>(&self, _: &'a [u8], _: &mut dyn FieldSink<'a>) -> Result<Parsed, ParseError> {
+        Err(ParseError::Malformed {
+            offset: 0,
+            reason: "a fault",
+        })
+    }
+}
+
 /// A parser that takes what follows a run of `Z` as the record's body.
 struct Skip(Signature);
 
@@ -1865,7 +2318,7 @@ impl Parser for Skip {
         let skipped = input.iter().take_while(|&&b| b == b'Z').count();
         Ok(Parsed::Body {
             span: skipped..input.len(),
-            hint: None,
+            format: None,
         })
     }
 }
@@ -1904,7 +2357,7 @@ fn a_cisco_shaped_line_with_no_evidence_costs_the_budget_what_plain_rfc_3164_doe
             .iter()
             .map(|(name, value)| format!("{name}={}", String::from_utf8_lossy(&value.bytes).len()))
             .collect();
-        (outcome.status, outcome.layers, kept)
+        (outcome.status(), outcome.layers(), kept)
     };
     let mut statuses = Vec::new();
     for skipped in 300..700 {
@@ -1994,16 +2447,15 @@ fn two_plans_count_apart_under_the_plan_label() {
 #[cfg(feature = "metrics")]
 #[test]
 fn a_dropped_detection_is_counted_alone_and_in_a_batch() {
-    // A miss ahead of `cef` spends detection's one call, so `cef` never runs.
+    // A fault ahead of `cef` spends detection's one call, so `cef` never runs.
+    // A miss gives its call back, so it can't drop one.
     let mut registry = registry();
     let signature = Signature::builder()
         .anchored(["CEF:"])
         .priority(255)
         .build()
         .unwrap();
-    registry
-        .register(Arc::new(Miss("miss".into(), signature)))
-        .unwrap();
+    registry.register(Arc::new(Fault(signature))).unwrap();
     let line: &[u8] = b"<34>Oct 11 22:14:15 host app[1]: CEF:0|Acme|Gate|1.0|1|boom|5|src=10.0.0.1";
     let plan = |name: &str, calls: usize| {
         let config: ParseConfig = serde_json::from_value(

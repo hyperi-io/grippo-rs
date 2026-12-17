@@ -1,0 +1,26 @@
+error: grippo: grok!("^a{5,2}$") doesn't build: the expanded patterns don't compile: error parsing pattern 0
+         reason: regex parse error:
+           ^a{5,2}$
+             ^^^^^
+       error: invalid repetition count range, the start must be <= the end
+ --> tests/ui/fail/grok_regex_refuses.rs:2:34
+  |
+2 |     let _ = grippo_macros::grok!("^a{5,2}$");
+  |                                  ^^^^^^^^^^
+
+error: grippo: grok!("^a{4294967296}$") doesn't build: the expanded patterns don't compile: error parsing pattern 0
+         reason: regex parse error:
+           ^a{4294967296}$
+              ^^^^^^^^^^
+       error: decimal literal invalid
+ --> tests/ui/fail/grok_regex_refuses.rs:3:34
+  |
+3 |     let _ = grippo_macros::grok!("^a{4294967296}$");
+  |                                  ^^^^^^^^^^^^^^^^^
+
+error: grippo: grok!("^a{100000000}$") doesn't build: the expanded patterns don't compile: error building NFA
+         reason: heap usage during NFA compilation exceeded limit of 10485760
+ --> tests/ui/fail/grok_regex_refuses.rs:4:34
+  |
+4 |     let _ = grippo_macros::grok!("^a{100000000}$");
+  |                                  ^^^^^^^^^^^^^^^^

@@ -35,6 +35,8 @@ pub const UNSET: (usize, usize) = (usize::MAX, usize::MAX);
 /// The most passes of a repeated group open at once, in the steps and in
 /// generated code. Each pass nests the rest of the match inside it, so this
 /// bounds the stack and the record's length doesn't.
+///
+/// A held loop with one end a pass runs its passes in turn, with no bound.
 pub const MAX_PASSES: usize = 128;
 
 /// What a continuation entered or a try that failed costs generated code's
@@ -167,6 +169,20 @@ pub enum Op {
         /// The fewest passes first.
         lazy: bool,
     },
+    /// A group repeated as often as it matches, up to `max`. What follows
+    /// can't start where a pass starts and each pass has one end, so the most
+    /// passes is the only count the regex keeps.
+    Repeat {
+        /// The ops of one pass, each with one end.
+        body: Vec<Self>,
+        /// Fewest passes.
+        min: usize,
+        /// Most passes.
+        max: Option<usize>,
+    },
+    /// Branches no two of which start with one character, each with one
+    /// end: the one that matches is the only one that could.
+    Switch(Vec<Vec<Self>>),
     /// Where this capture starts, for a group of several ops.
     Open(usize),
     /// Where this capture ends.
@@ -260,10 +276,8 @@ pub(super) fn run_steps<'a>(
         Steps::Matched => {
             for (c, &(start, end)) in captures.iter().zip(caps.iter()) {
                 // A capture in an optional group that wasn't taken.
-                if start != usize::MAX
-                    && let Some(v) = c.value(&input[start..end])
-                {
-                    out.field(&c.field, v);
+                if start != usize::MAX {
+                    c.write(&input[start..end], out);
                 }
             }
             Ok(Parsed::Done)
@@ -440,14 +454,14 @@ pub fn settle(
     }
 }
 
-#[cfg(feature = "meter")]
+#[cfg(feature = "grok-meter")]
 thread_local! {
     static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static MATCHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Field `index`'s scan from `at`.
-#[cfg(not(feature = "meter"))]
+#[cfg(not(feature = "grok-meter"))]
 #[doc(hidden)]
 #[must_use]
 #[inline]
@@ -462,7 +476,7 @@ pub fn scan(index: usize, h: &[u8], at: usize, _alphabet: Class) -> crate::sub::
 /// Field `index`'s scan from `at` on a slice cut one byte past the run of
 /// `alphabet` bytes, so the scanner can't read what the charge for a miss
 /// doesn't cover. The slice lengths are what [`meter_read`] sums.
-#[cfg(feature = "meter")]
+#[cfg(feature = "grok-meter")]
 #[doc(hidden)]
 #[must_use]
 pub fn scan(index: usize, h: &[u8], at: usize, alphabet: Class) -> crate::sub::grok::field::Scan {
@@ -479,7 +493,7 @@ pub fn scan(index: usize, h: &[u8], at: usize, alphabet: Class) -> crate::sub::g
 }
 
 /// The scans that matched on this thread since [`meter_reset`].
-#[cfg(feature = "meter")]
+#[cfg(feature = "grok-meter")]
 #[doc(hidden)]
 #[must_use]
 pub fn meter_matched() -> usize {
@@ -488,7 +502,7 @@ pub fn meter_matched() -> usize {
 
 /// The end of the slice a scan from `at` may read: past the run of
 /// `alphabet` bytes, the byte that stops it and the rest of that character.
-#[cfg(feature = "meter")]
+#[cfg(feature = "grok-meter")]
 fn reach(h: &[u8], at: usize, alphabet: Class) -> usize {
     let member = |b: u8| {
         if b < 0x80 {
@@ -510,7 +524,7 @@ fn reach(h: &[u8], at: usize, alphabet: Class) -> usize {
 
 /// The bytes the scanners were handed and [`pay_read`] read, on this thread
 /// since [`meter_reset`].
-#[cfg(feature = "meter")]
+#[cfg(feature = "grok-meter")]
 #[doc(hidden)]
 #[must_use]
 pub fn meter_read() -> usize {
@@ -518,7 +532,7 @@ pub fn meter_read() -> usize {
 }
 
 /// Start the count of [`meter_read`] from 0.
-#[cfg(feature = "meter")]
+#[cfg(feature = "grok-meter")]
 #[doc(hidden)]
 pub fn meter_reset() {
     READ.with(|r| r.set(0));
@@ -548,7 +562,7 @@ pub fn pay_read(h: &[u8], at: usize, alphabet: Class, fuel: &mut usize) -> bool 
         }
         read += 1;
     }
-    #[cfg(feature = "meter")]
+    #[cfg(feature = "grok-meter")]
     READ.with(|r| r.set(r.get() + read + 1));
     if let Some(left) = fuel.checked_sub(read + 1) {
         *fuel = left;

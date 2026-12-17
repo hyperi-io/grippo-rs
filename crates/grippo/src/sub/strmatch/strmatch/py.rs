@@ -28,14 +28,10 @@ use super::python_tables as tables;
 /// The most an interval's count may be here.
 const INTERVAL_MAX: u32 = 1000;
 
-/// Why a multi-line `$` needs the backtracking tier.
-const MULTILINE: &str = "a multi-line $ runs only on the backtracking tier: turn on \
-     StrMatcherBuilder::backtracking (the strmatch-backtracking feature)";
-
 /// Why a Unicode `\b` needs the backtracking tier.
 const WORD_BOUNDARY: &str = "a Unicode \\b or \\B is written as lookaround over Python's \\w, \
      which only the backtracking tier reads: turn on StrMatcherBuilder::backtracking (the \
-     strmatch-backtracking feature), or use the a flag for ASCII";
+     backtracking feature), or use the a flag for ASCII";
 
 /// Flags a pattern can switch with `(?...)`.
 #[derive(Clone, Copy, Default)]
@@ -264,8 +260,8 @@ impl<'p> Py<'p> {
                 }
                 b'$' => {
                     if self.flags.m {
-                        self.need_backtracking(MULTILINE);
-                        self.push(r"(?=\n|\z)", 1);
+                        // CPython's, before each `\n` and at the end.
+                        self.push("(?m:$)", 1);
                     } else {
                         self.push("(?-m:$)", 1);
                     }
@@ -555,7 +551,7 @@ impl<'p> Py<'p> {
             return Err("a flag turned on and off in one group, which Python rejects");
         }
         if closes
-            && (!self.out.is_empty()
+            && (!only_flag_groups(&self.out)
                 || !self.open.is_empty()
                 || !off.is_empty()
                 || rest.as_bytes()[..end].contains(&b'-'))
@@ -826,6 +822,23 @@ const NOTHING_TO_REPEAT: &str = "a quantifier with nothing before it to repeat, 
 
 /// Why a lookbehind of no fixed width is refused.
 const FIXED_WIDTH: &str = "a lookbehind whose body isn't one width, which Python rejects";
+
+/// Whether `out` is nothing but `(?...)` flag groups, the only text a global flag group may follow.
+fn only_flag_groups(mut out: &str) -> bool {
+    while let Some(rest) = out.strip_prefix("(?") {
+        let Some(end) = rest.find(')') else {
+            return false;
+        };
+        if !rest[..end]
+            .bytes()
+            .all(|b| b.is_ascii_alphabetic() || b == b'-')
+        {
+            return false;
+        }
+        out = &rest[end + 1..];
+    }
+    out.is_empty()
+}
 
 /// `text`, the proxy of what the reader wrote, with each class, `\x{..}` escape,
 /// dot and non-ASCII character as one `a`, so a regex length in bytes counts

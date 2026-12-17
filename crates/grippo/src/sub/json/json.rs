@@ -1,6 +1,6 @@
 // Project:   grippo
 // File:      crates/grippo/src/sub/json/json.rs
-// Purpose:   JSON nesting-depth guard: a bounded, stack-safe check before a recursive parse
+// Purpose:   Raw JSON bytes read with no value tree: paths, key edits, literal rows and a depth guard
 // Language:  Rust
 //
 // License:   Apache-2.0
@@ -10,7 +10,7 @@
 //! top-level key edits, a literal index and a depth guard for untrusted JSON.
 //!
 //! `Paths` reads many field paths from a raw record in one pass, and
-//! `LiteralIndex` answers many `path equals literal` rows over those reads.
+//! `LiteralRowSet` answers many `path equals literal` rows over those reads.
 //! `KeyIndex` finds a record's top-level keys, and strips and sets them on its
 //! raw bytes.
 //!
@@ -23,14 +23,21 @@
 
 use wide::u8x32;
 
+use crate::sub::core::escape::{Spelling, escape_pieces};
+
 mod closer;
 mod keys;
 mod literals;
 mod paths;
 pub use crate::sub::json::path::{MAX_DOTTED_PARTS, Path, PathError};
 pub use closer::{Closed, Closer};
-pub use keys::{Edit, KeyError, KeyIndex, Member, Members, Park, Spliced, Text, read_keys};
-pub use literals::{Compare, LiteralIndex, Scalar};
+pub use keys::{
+    Edit, KeyError, KeyIndex, Member, Members, Park, RepeatedKey, Spliced, Text, read_keys,
+    repeated_key,
+};
+#[cfg(feature = "json-compare-number")]
+pub use literals::number_form;
+pub use literals::{Compare, LiteralRowSet, Scalar};
 #[doc(hidden)]
 pub use paths::in_range;
 pub use paths::{Kind, Paths, Raw, Slot, Slots, Values, Wanted};
@@ -39,42 +46,49 @@ pub use paths::{Kind, Paths, Raw, Slot, Slots, Values, Wanted};
 /// real data and well under a stack hazard.
 pub const MAX_DEPTH: usize = 64;
 
-/// The JSON escape for each byte below U+0020, as `serde_json` writes it.
-const CONTROL: [&str; 32] = [
-    "\\u0000", "\\u0001", "\\u0002", "\\u0003", "\\u0004", "\\u0005", "\\u0006", "\\u0007", "\\b",
-    "\\t", "\\n", "\\u000b", "\\f", "\\r", "\\u000e", "\\u000f", "\\u0010", "\\u0011", "\\u0012",
-    "\\u0013", "\\u0014", "\\u0015", "\\u0016", "\\u0017", "\\u0018", "\\u0019", "\\u001a",
-    "\\u001b", "\\u001c", "\\u001d", "\\u001e", "\\u001f",
-];
-
 /// Calls `put` with the pieces of `text` written as a JSON string, quotes
-/// included: the runs that need no escape as they are, and each escape. A
-/// caller appends the pieces to a `String` or a `Vec<u8>` as it likes.
+/// included: the runs that need no escape as they are, and each escape as
+/// `serde_json` writes it. A caller appends the pieces to a `String` or a
+/// `Vec<u8>` as it likes.
 #[doc(hidden)]
 pub fn string_pieces(text: &str, mut put: impl FnMut(&str)) {
     put("\"");
-    let mut from = 0;
-    for (at, byte) in text.bytes().enumerate() {
-        let escape = match byte {
-            b'"' => "\\\"",
-            b'\\' => "\\\\",
-            0..=0x1f => CONTROL[usize::from(byte)],
-            _ => continue,
-        };
-        // The byte is ASCII, so `at` is a character boundary.
-        put(&text[from..at]);
-        put(escape);
-        from = at + 1;
-    }
-    put(&text[from..]);
+    escape_pieces(text, Spelling::Named, &mut put);
     put("\"");
 }
 
 /// Bytes classified per step, one bit each in a `u64` mask.
 const BLOCK: usize = 64;
 
+/// The bytes of `block` equal to `byte`, one bit each.
+#[inline]
+pub(crate) fn eq_mask(block: &[u8; BLOCK], byte: u8) -> u64 {
+    let wanted = u8x32::splat(byte);
+    let (halves, _) = block.as_chunks::<32>();
+    halves
+        .iter()
+        .zip([0_u32, 32])
+        .fold(0, |bits, (half, shift)| {
+            bits | u64::from(u8x32::from(*half).simd_eq(wanted).to_bitmask()) << shift
+        })
+}
+
 /// Every odd bit position, which tells an odd run of backslashes from an even one.
 const ODD_BITS: u64 = 0xAAAA_AAAA_AAAA_AAAA;
+
+/// The bytes of a block a backslash escapes, given its backslashes and
+/// whether the block opens escaped, 1 or 0, and whether the next block opens
+/// escaped. A byte is escaped when an odd run of backslashes precedes it
+/// (simdjson's escape scanner).
+#[inline]
+const fn escapes(backslashes: u64, carried: u64) -> (u64, u64) {
+    if backslashes == 0 {
+        return (carried, 0);
+    }
+    let potential = backslashes & !carried;
+    let codes = ((potential << 1) | ODD_BITS).wrapping_sub(potential) ^ ODD_BITS;
+    (codes ^ (backslashes | carried), (codes & backslashes) >> 63)
+}
 
 /// `true` if the JSON payload nests no deeper than `max`.
 ///
@@ -184,7 +198,7 @@ impl Classes {
         };
         let (halves, _) = block.as_chunks::<32>();
         for (half, shift) in halves.iter().zip([0_u32, 32]) {
-            let bytes = u8x32::new(*half);
+            let bytes = u8x32::from(*half);
             let folded = bytes | fold;
             classes.quotes |= u64::from(bytes.simd_eq(quote).to_bitmask()) << shift;
             classes.backslashes |= u64::from(bytes.simd_eq(backslash).to_bitmask()) << shift;
@@ -234,17 +248,7 @@ impl Scan {
             opens,
             closes,
         } = classes;
-        // A byte is escaped when an odd run of backslashes precedes it (simdjson's escape scanner).
-        let (escaped, next_escaped) = if backslashes == 0 {
-            (self.escaped, 0)
-        } else {
-            let potential = backslashes & !self.escaped;
-            let codes = ((potential << 1) | ODD_BITS).wrapping_sub(potential) ^ ODD_BITS;
-            (
-                codes ^ (backslashes | self.escaped),
-                (codes & backslashes) >> 63,
-            )
-        };
+        let (escaped, next_escaped) = escapes(backslashes, self.escaped);
         // Set from each opening quote up to, not including, its closing quote.
         let strings = prefix_xor(quotes & !escaped) ^ self.in_string;
         if backslashes & !strings != 0 {

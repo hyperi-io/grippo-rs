@@ -34,7 +34,7 @@ const INTERVAL_MAX: u32 = 1000;
 /// Why a multi-line `^` or `$` needs the backtracking tier.
 const MULTILINE: &str = "a multi-line ^ or $ runs only on the backtracking tier, since \
      JavaScript's also hold at \\r, U+2028 and U+2029: turn on StrMatcherBuilder::backtracking \
-     (the strmatch-backtracking feature)";
+     (the backtracking feature)";
 
 /// The line terminators JavaScript's `.`, `^` and `$` know.
 const TERMINATORS: &str = r"\n\r\x{2028}\x{2029}";
@@ -329,6 +329,10 @@ impl<'p> Js<'p> {
     fn sequence(&mut self) -> Result<(), &'static str> {
         let mut atom = false;
         while let Some(b) = self.byte(0) {
+            // A quantifier right after a `)` repeats that group. Any other token ends its reach.
+            if !matches!(b, b'*' | b'+' | b'?' | b'{') {
+                self.last_closed = None;
+            }
             let now = match b {
                 b'\\' => self.escape()?,
                 b'[' => {
@@ -399,6 +403,7 @@ impl<'p> Js<'p> {
                                     rejects: write \\{");
                     }
                     None => {
+                        self.last_closed = None;
                         self.push("\\x{7B}", 1);
                         Some(true)
                     }

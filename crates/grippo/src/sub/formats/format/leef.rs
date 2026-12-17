@@ -15,12 +15,11 @@
 //! first attribute, and a tab separates them. Each attribute is `key=value`,
 //! split at its first `=`.
 
-use std::borrow::Cow;
 use std::ops::Range;
 
-use memchr::memmem;
+use memchr::{memchr, memmem};
 
-use crate::sub::core::path::key_part;
+use crate::sub::core::path::key_part_flagged;
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{
     FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, trim_end_by,
@@ -67,9 +66,13 @@ impl Leef {
 
 /// The first `N` unescaped `|` after `LEEF:`, or `None` with fewer.
 fn pipes<const N: usize>(span: &[u8]) -> Option<[usize; N]> {
+    pipes_from(span, 5)
+}
+
+/// The first `N` unescaped `|` at or after `from`, or `None` with fewer.
+fn pipes_from<const N: usize>(span: &[u8], mut i: usize) -> Option<[usize; N]> {
     let mut ends = [0; N];
     let mut found = 0;
-    let mut i = 5;
     while found < N {
         match span.get(i)? {
             b'\\' => i += 2,
@@ -101,6 +104,14 @@ impl Separator {
     fn as_bytes(&self) -> &[u8] {
         &self.bytes[..self.len]
     }
+
+    /// Where `hay` first holds the separator.
+    fn find(&self, hay: &[u8]) -> Option<usize> {
+        match self.as_bytes() {
+            &[byte] => memchr(byte, hay),
+            bytes => memmem::find(hay, bytes),
+        }
+    }
 }
 
 /// LEEF 2.0's separator field: one character, or its code point as `xH` to
@@ -122,11 +133,16 @@ fn separator(field: &[u8]) -> Option<Separator> {
     chars.next().is_none().then(|| Separator::of(one))
 }
 
-/// Where each of a header's pipes is: the five of the fields, and a sixth
-/// when there is one, `usize::MAX` when there isn't.
+/// Where each of a header's pipes is: the five of the fields, and a sixth when
+/// a 2.0 header has one, `usize::MAX` when it doesn't or the header is 1.0.
 fn header_ends(input: &[u8]) -> Option<[usize; 6]> {
-    pipes::<6>(input)
-        .or_else(|| pipes::<5>(input).map(|e| [e[0], e[1], e[2], e[3], e[4], usize::MAX]))
+    let [first, second, third, fourth, fifth] = pipes::<5>(input)?;
+    let sixth = if input[5..first].starts_with(b"2") {
+        pipes_from::<1>(input, fifth + 1).map_or(usize::MAX, |[pipe]| pipe)
+    } else {
+        usize::MAX
+    };
+    Some([first, second, third, fourth, fifth, sixth])
 }
 
 /// Where a record's attributes start, and what is wrong when they can't.
@@ -162,21 +178,6 @@ fn attribute_separator(input: &[u8]) -> Option<Separator> {
         Layout::Attributes(sep, _) => Some(sep),
         Layout::Short | Layout::Bad(_) => None,
     }
-}
-
-/// `attrs` split at each `sep`.
-fn split<'a>(attrs: &'a [u8], sep: &[u8]) -> impl Iterator<Item = &'a [u8]> {
-    let mut rest = Some(attrs);
-    std::iter::from_fn(move || {
-        let current = rest?;
-        if let Some(at) = memmem::find(current, sep) {
-            rest = Some(&current[at + sep.len()..]);
-            Some(&current[..at])
-        } else {
-            rest = None;
-            Some(current)
-        }
-    })
 }
 
 impl Parser for Leef {
@@ -231,9 +232,7 @@ impl Parser for Leef {
             } else {
                 attribute_separator(input)?
             };
-            if memmem::find(value, sep.as_bytes()).is_some()
-                || matches!(value.last(), Some(b'\n' | b'\r'))
-            {
+            if sep.find(value).is_some() || matches!(value.last(), Some(b'\n' | b'\r')) {
                 return None;
             }
         }
@@ -269,19 +268,31 @@ impl Parser for Leef {
         }
         let end = trim_end_by(input, b"\n\r").len();
         let attrs = &input[attrs_at.min(end)..end];
-        for pair in split(attrs, sep.as_bytes()) {
-            let Some(eq) = pair.iter().position(|&b| b == b'=') else {
-                continue;
-            };
-            let Ok(key) = std::str::from_utf8(&pair[..eq]) else {
-                continue;
-            };
-            if !key.is_empty() {
+        // A valid whole holds a valid key, so only a record that isn't checks each.
+        let text = std::str::from_utf8(attrs).ok();
+        let mut from = 0;
+        loop {
+            let rest = &attrs[from..];
+            let found = sep.find(rest);
+            let pair = &rest[..found.unwrap_or(rest.len())];
+            let mut quoted = false;
+            let eq = pair.iter().position(|&b| {
+                quoted |= matches!(b, b'.' | b'[' | b']' | b'"');
+                b == b'='
+            });
+            if let Some(eq) = eq.filter(|&eq| eq > 0)
+                && let Some(key) = text.map_or_else(
+                    || std::str::from_utf8(&pair[..eq]).ok(),
+                    |text| text.get(from..from + eq),
+                )
+            {
                 out.field(
-                    &key_part(Cow::Borrowed(key)),
+                    &key_part_flagged(key, quoted),
                     FieldValue::borrowed(&pair[eq + 1..], Hint::Text),
                 );
             }
+            let Some(at) = found else { break };
+            from += at + sep.len;
         }
         Ok(Parsed::Done)
     }
@@ -290,6 +301,7 @@ impl Parser for Leef {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sub::core::path::key_part;
     use crate::sub::parser::parse::Fields;
 
     fn parse(line: &str) -> (Result<Parsed, ParseError>, Vec<(String, String)>) {
@@ -307,6 +319,71 @@ mod tests {
             .iter()
             .find(|(n, _)| n == name)
             .map(|(_, v)| v.as_str())
+    }
+
+    /// The outcome and the fields `parse` gives `line`.
+    fn read(line: &[u8]) -> (String, Vec<(String, Vec<u8>)>) {
+        let mut out = Fields::new();
+        let outcome = Leef::new().parse(line, &mut out);
+        let fields = out.iter().map(|(n, v)| (n.to_owned(), v.bytes.to_vec()));
+        (format!("{outcome:?}"), fields.collect())
+    }
+
+    /// What `line` read as when each attribute was found by a `memmem` search
+    /// for the separator and each key was checked as UTF-8 and read again for
+    /// quotes, and a 1.0 header's pipes were sought on to a sixth.
+    fn by_search(line: &[u8]) -> (String, Vec<(String, Vec<u8>)>) {
+        fn walk<'a>(input: &'a [u8], out: &mut Fields<'a>) -> Result<Parsed, ParseError> {
+            if !input.starts_with(b"LEEF:") {
+                return Ok(Parsed::NoMatch);
+            }
+            let Some(ends) = pipes::<6>(input)
+                .or_else(|| pipes::<5>(input).map(|e| [e[0], e[1], e[2], e[3], e[4], usize::MAX]))
+            else {
+                return Ok(Parsed::NoMatch);
+            };
+            let (sep, attrs_at) = match layout(input, ends) {
+                Layout::Attributes(sep, at) => (sep, at),
+                Layout::Short => return Ok(Parsed::NoMatch),
+                Layout::Bad(offset) => {
+                    return Err(ParseError::Malformed {
+                        offset,
+                        reason: "a LEEF 2.0 separator that is not one character or its code point as xH to xHHHH",
+                    });
+                }
+            };
+            let mut start = 5;
+            for (name, end) in HEADER.iter().zip(ends) {
+                out.field(name, FieldValue::borrowed(&input[start..end], Hint::Text));
+                start = end + 1;
+            }
+            let end = trim_end_by(input, b"\n\r").len();
+            let mut rest = Some(&input[attrs_at.min(end)..end]);
+            while let Some(current) = rest {
+                let pair = if let Some(at) = memmem::find(current, sep.as_bytes()) {
+                    rest = Some(&current[at + sep.len..]);
+                    &current[..at]
+                } else {
+                    rest = None;
+                    current
+                };
+                let Some(eq) = pair.iter().position(|&b| b == b'=') else {
+                    continue;
+                };
+                let Ok(key) = std::str::from_utf8(&pair[..eq]) else {
+                    continue;
+                };
+                if !key.is_empty() {
+                    let name = key_part(std::borrow::Cow::Borrowed(key));
+                    out.field(&name, FieldValue::borrowed(&pair[eq + 1..], Hint::Text));
+                }
+            }
+            Ok(Parsed::Done)
+        }
+        let mut out = Fields::new();
+        let outcome = walk(line, &mut out);
+        let fields = out.iter().map(|(n, v)| (n.to_owned(), v.bytes.to_vec()));
+        (format!("{outcome:?}"), fields.collect())
     }
 
     #[cfg(feature = "record")]
@@ -409,6 +486,10 @@ mod tests {
                 let Some(at) = memmem::find(line, b"LEEF:") else {
                     continue;
                 };
+                assert_eq!(read(&line[at..]), by_search(&line[at..]));
+                for broken in corpus::utf8_variants(&line[at..]) {
+                    assert_eq!(read(&broken), by_search(&broken));
+                }
                 let mut out = Fields::new();
                 let got = Leef::new().parse(&line[at..], &mut out);
                 assert!(matches!(got, Ok(Parsed::Done)), "{got:?}");
@@ -491,6 +572,48 @@ mod tests {
             proptest::prop_assert_eq!(get(&f, "vendor"), Some(vendor.as_str()));
             proptest::prop_assert_eq!(get(&f, "a"), Some(value.as_str()));
             proptest::prop_assert_eq!(get(&f, "z"), Some("2"));
+        }
+
+        /// Records read as they did when attributes were found by a search
+        /// for the separator: both versions, separators of one byte and of
+        /// several, keys holding `.`, `[`, `]` and `"`, and bytes that are not
+        /// UTF-8.
+        #[test]
+        fn the_scan_reads_what_the_search_read(
+            head in proptest::sample::select(vec![
+                "LEEF:1.0|V|P|1|E|",
+                "LEEF:1.0|V|P|1|E|^|a=1\t",
+                "LEEF:2.0|V|P|1|E|^|",
+                "LEEF:2.0|V|P|1|E|x09|",
+                "LEEF:2.0|V|P|1|E||",
+                "LEEF:2.0|V|P|1|E|x2022|",
+                "LEEF:2.0|V|P|1|E|\u{2022}|",
+                "LEEF:2.0|V|P|1|E|x5E|",
+                "LEEF:2.0|V|P|1|E|ab|",
+                "LEEF:2.0|V|P|1|E|",
+                "LEEF:2.0|V|P|1|E|a=1|",
+            ]),
+            parts in proptest::collection::vec(
+                {
+                    use proptest::strategy::{Just, Strategy};
+                    proptest::prop_oneof![
+                        "[a-zA-Z0-9_.\\[\\]\"-]{1,5}".prop_map(String::into_bytes),
+                        Just(b"=".to_vec()),
+                        Just(b"^".to_vec()),
+                        Just(b"\t".to_vec()),
+                        Just(b"|".to_vec()),
+                        Just(b" ".to_vec()),
+                        Just(b"\n".to_vec()),
+                        Just("\u{2022}".as_bytes().to_vec()),
+                        Just(vec![0xFF]),
+                    ]
+                },
+                0..24,
+            ),
+        ) {
+            let mut line = head.as_bytes().to_vec();
+            line.extend(parts.concat());
+            proptest::prop_assert_eq!(read(&line), by_search(&line));
         }
     }
 }

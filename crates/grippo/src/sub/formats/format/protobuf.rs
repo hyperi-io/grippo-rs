@@ -28,12 +28,16 @@
 
 use std::borrow::Cow;
 
-use prost_reflect::{DescriptorPool, DynamicMessage, Kind, MapKey, MessageDescriptor, Value};
+use prost_reflect::{
+    DescriptorPool, DynamicMessage, FieldDescriptor, Kind, MapKey, MessageDescriptor, Value,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use super::tree::Tree;
+use super::tree::{Tree, each_scalar};
+use crate::sub::core::hex;
 use crate::sub::core::number::Number;
+use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
 #[cfg(feature = "format-otlp")]
 use crate::sub::framing::frame::otlp_pool;
@@ -179,45 +183,38 @@ impl Protobuf {
     }
 }
 
-const fn owned(text: String, hint: Hint) -> FieldValue<'static> {
-    FieldValue::owned(text.into_bytes(), hint)
-}
-
 /// A float as a number, or an infinity or NaN as text.
-fn float(tree: &mut Tree<'_, '_>, f: f64) -> Result<(), ParseError> {
+fn float(tree: &mut Tree<'_, '_>, name: Option<&str>, f: f64) -> Result<(), ParseError> {
     if f.is_finite() {
-        tree.number(Number::Float(f))
+        tree.number(name, Number::Float(f))
     } else {
-        tree.scalar(owned(f.to_string(), Hint::Text))
+        tree.copy(name, f.to_string().as_bytes(), Hint::Text)
     }
 }
 
-fn map_key(key: &MapKey) -> String {
+fn map_key(key: &MapKey) -> Cow<'_, str> {
     match key {
-        MapKey::Bool(b) => b.to_string(),
-        MapKey::I32(n) => n.to_string(),
-        MapKey::I64(n) => n.to_string(),
-        MapKey::U32(n) => n.to_string(),
-        MapKey::U64(n) => n.to_string(),
-        MapKey::String(s) => s.clone(),
+        MapKey::Bool(b) => Cow::Owned(b.to_string()),
+        MapKey::I32(n) => Cow::Owned(n.to_string()),
+        MapKey::I64(n) => Cow::Owned(n.to_string()),
+        MapKey::U32(n) => Cow::Owned(n.to_string()),
+        MapKey::U64(n) => Cow::Owned(n.to_string()),
+        MapKey::String(s) => Cow::Borrowed(s),
     }
 }
 
-/// `bytes` as lower-case hex.
-fn hex(bytes: &[u8]) -> Vec<u8> {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    bytes
-        .iter()
-        .flat_map(|b| [DIGITS[usize::from(b >> 4)], DIGITS[usize::from(b & 15)]])
-        .collect()
+/// Append `bytes` to `out` as lower-case hex.
+fn hex_text(bytes: &[u8], out: &mut Vec<u8>) {
+    out.extend(bytes.iter().flat_map(|&b| hex::lower(b)));
 }
 
-/// `bytes` as standard base64, padded: how OTLP/JSON writes a bytes value.
-fn base64_text(bytes: &[u8]) -> Vec<u8> {
-    use ::base64::Engine as _;
-    ::base64::engine::general_purpose::STANDARD
-        .encode(bytes)
-        .into_bytes()
+/// Append `bytes` to `out` as standard base64, padded: how OTLP/JSON writes a
+/// bytes value.
+fn base64_text(bytes: &[u8], out: &mut Vec<u8>) {
+    use ::base64::display::Base64Display;
+    use ::base64::engine::general_purpose::STANDARD;
+    use std::io::Write as _;
+    let _ = write!(out, "{}", Base64Display::new(bytes, &STANDARD));
 }
 
 /// Whether OTLP/JSON writes the bytes field `name` as hex: the ids of a
@@ -226,87 +223,97 @@ fn is_id(name: &str) -> bool {
     matches!(name, "trace_id" | "span_id" | "parent_span_id")
 }
 
-/// Write `value`, of a field of kind `kind`, as the next value. `id` when the
-/// field is one of the ids OTLP/JSON writes as hex.
+/// Write `value`, of `field`, under `name`. `in_map` when `value` is a value
+/// of the map `field`, and `id` when `field` is one of the ids OTLP/JSON
+/// writes as hex.
 fn walk(
     tree: &mut Tree<'_, '_>,
+    name: Option<&str>,
     value: &Value,
-    kind: &Kind,
+    field: &FieldDescriptor,
+    in_map: bool,
     naming: Naming,
     id: bool,
 ) -> Result<(), ParseError> {
     match value {
         Value::Bool(b) => {
             let text: &'static [u8] = if *b { b"true" } else { b"false" };
-            tree.scalar(FieldValue::borrowed(text, Hint::Bool))?;
+            tree.scalar(name, FieldValue::borrowed(text, Hint::Bool))?;
         }
-        Value::I32(n) => tree.number(Number::Int(i64::from(*n)))?,
-        Value::I64(n) => tree.wide_number(Number::Int(*n))?,
-        Value::U32(n) => tree.number(Number::Int(i64::from(*n)))?,
-        Value::U64(n) => tree.wide_number(Number::from_u64(*n))?,
-        Value::F32(f) => float(tree, f64::from(*f))?,
-        Value::F64(f) => float(tree, *f)?,
-        Value::String(s) => tree.copy(s.as_bytes(), Hint::Text)?,
+        Value::EnumNumber(n) if naming == Naming::Declared => {
+            let kind = match field.kind() {
+                Kind::Message(entry) if in_map => entry.map_entry_value_field().kind(),
+                kind => kind,
+            };
+            match kind.as_enum().and_then(|e| e.get_value(*n)) {
+                Some(v) => tree.copy(name, v.name().as_bytes(), Hint::Text)?,
+                None => tree.number(name, Number::Int(i64::from(*n)))?,
+            }
+        }
+        Value::I32(n) | Value::EnumNumber(n) => tree.number(name, Number::Int(i64::from(*n)))?,
+        Value::I64(n) => tree.wide_number(name, Number::Int(*n))?,
+        Value::U32(n) => tree.number(name, Number::Int(i64::from(*n)))?,
+        Value::U64(n) => tree.wide_number(name, Number::from_u64(*n))?,
+        Value::F32(f) => float(tree, name, f64::from(*f))?,
+        Value::F64(f) => float(tree, name, *f)?,
+        Value::String(s) => tree.copy(name, s.as_bytes(), Hint::Text)?,
         Value::Bytes(b) if naming == Naming::OtlpJson && id => {
-            tree.scalar(FieldValue::owned(hex(b), Hint::Text))?;
+            tree.with(name, Hint::Text, b.len() * 2, &mut |out| hex_text(b, out))?;
         }
         Value::Bytes(b) if naming == Naming::OtlpJson => {
-            tree.scalar(FieldValue::owned(base64_text(b), Hint::Text))?;
+            tree.with(name, Hint::Text, b.len().div_ceil(3) * 4, &mut |out| {
+                base64_text(b, out);
+            })?;
         }
-        Value::Bytes(b) => tree.copy(b, Hint::Text)?,
-        Value::EnumNumber(n) => {
-            let name = match kind {
-                Kind::Enum(e) if naming == Naming::Declared => {
-                    e.get_value(*n).map(|v| v.name().to_owned())
-                }
-                _ => None,
-            };
-            match name {
-                Some(name) => tree.scalar(owned(name, Hint::Text))?,
-                None => tree.number(Number::Int(i64::from(*n)))?,
-            }
-        }
+        Value::Bytes(b) => tree.copy(name, b, Hint::Text)?,
         Value::Message(m) => {
-            tree.open_map()?;
-            message(tree, m, naming)?;
-            tree.close()?;
+            let mut fields = m.fields().peekable();
+            if fields.peek().is_none() {
+                tree.empty_map(name)?;
+            } else {
+                tree.map(name, |tree| message(tree, fields, naming))?;
+            }
         }
         Value::List(items) => {
-            tree.open_list()?;
-            for item in items {
-                walk(tree, item, kind, naming, id)?;
-            }
-            tree.close()?;
+            let each = each_scalar(items, |item| {
+                !matches!(item, Value::Message(_) | Value::List(_) | Value::Map(_))
+            });
+            tree.list(name, each, |tree| {
+                items
+                    .iter()
+                    .try_for_each(|item| walk(tree, name, item, field, in_map, naming, id))
+            })?;
         }
+        Value::Map(entries) if entries.is_empty() => tree.empty_map(name)?,
         Value::Map(entries) => {
-            let value_kind = match kind {
-                Kind::Message(entry) => entry.map_entry_value_field().kind(),
-                other => other.clone(),
-            };
             let mut sorted: Vec<(&MapKey, &Value)> = entries.iter().collect();
             sorted.sort_by(|a, b| a.0.cmp(b.0));
-            tree.open_map()?;
-            for (key, item) in sorted {
-                tree.key(Cow::Owned(map_key(key)));
-                walk(tree, item, &value_kind, naming, false)?;
-            }
-            tree.close()?;
+            tree.map(name, |tree| {
+                sorted.into_iter().try_for_each(|(key, item)| {
+                    let key = key_part(map_key(key));
+                    walk(tree, Some(&key), item, field, true, naming, false)
+                })
+            })?;
         }
     }
     Ok(())
 }
 
-fn message(tree: &mut Tree<'_, '_>, m: &DynamicMessage, naming: Naming) -> Result<(), ParseError> {
-    for (field, value) in m.fields() {
+/// Write the set `fields` of a message, each under its name.
+fn message<'v>(
+    tree: &mut Tree<'_, '_>,
+    mut fields: impl Iterator<Item = (FieldDescriptor, &'v Value)>,
+    naming: Naming,
+) -> Result<(), ParseError> {
+    fields.try_for_each(|(field, value)| {
         let name = match naming {
             Naming::Declared => field.name(),
             Naming::OtlpJson => field.json_name(),
         };
-        tree.key(Cow::Borrowed(name));
         let id = naming == Naming::OtlpJson && is_id(field.name());
-        walk(tree, value, &field.kind(), naming, id)?;
-    }
-    Ok(())
+        let name = key_part(Cow::Borrowed(name));
+        walk(tree, Some(&name), value, &field, false, naming, id)
+    })
 }
 
 impl Parser for Protobuf {
@@ -334,18 +341,28 @@ impl Parser for Protobuf {
         input: &'a [u8],
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Parsed, ParseError> {
-        let m = DynamicMessage::decode(self.message.clone(), input).map_err(|_| {
-            ParseError::Malformed {
-                offset: 0,
-                reason: "protobuf that doesn't decode as the configured message",
-            }
-        })?;
+        let m =
+            DynamicMessage::decode(self.message.clone(), input).map_err(|e| decode_error(&e))?;
         let mut tree = Tree::new(out, input.len());
-        let walked = tree
-            .open_map()
-            .and_then(|()| message(&mut tree, &m, self.naming));
+        let walked = tree.map(None, |tree| message(tree, m.fields(), self.naming));
         tree.finish(walked)?;
         Ok(Parsed::Done)
+    }
+}
+
+/// Why `input` didn't decode. prost stops at 100 nested messages, past the 64 the tree allows, so
+/// its depth error is the same limit.
+#[cold]
+fn decode_error(error: &prost_reflect::prost::DecodeError) -> ParseError {
+    if error.to_string().ends_with("recursion limit reached") {
+        ParseError::Limit {
+            what: "a document nested deeper than 64 levels",
+        }
+    } else {
+        ParseError::Malformed {
+            offset: 0,
+            reason: "protobuf that doesn't decode as the configured message",
+        }
     }
 }
 
@@ -461,11 +478,15 @@ mod tests {
         m.encode_to_vec()
     }
 
-    fn nested(levels: usize) -> Vec<u8> {
+    /// An event holding `levels` messages around a last one, which is empty
+    /// or holds a string.
+    fn nested(levels: usize, empty: bool) -> Vec<u8> {
         let pool = DescriptorPool::decode(descriptors().as_slice()).unwrap();
         let inner = pool.get_message_by_name("acme.Inner").unwrap();
         let mut m = DynamicMessage::new(inner.clone());
-        m.set_field_by_name("a_b", Value::String("leaf".to_owned()));
+        if !empty {
+            m.set_field_by_name("a_b", Value::String("leaf".to_owned()));
+        }
         for _ in 0..levels {
             let mut up = DynamicMessage::new(inner.clone());
             up.set_field_by_name("child", Value::Message(m));
@@ -513,7 +534,7 @@ mod tests {
 
     #[test]
     fn messages_read_into_fields_or_fail_whole() {
-        use Hint::{Bool, Float, Int, Text};
+        use Hint::{Bool, Float, Int, Json, Text};
         let pool = DescriptorPool::decode(descriptors().as_slice()).unwrap();
         let inner_desc = pool.get_message_by_name("acme.Inner").unwrap();
         let mut inner = DynamicMessage::new(inner_desc);
@@ -547,6 +568,7 @@ mod tests {
         ]);
         let mut truncated = full.clone();
         truncated.truncate(full.len() - 3);
+        let deepest_empty = format!("outer.inner{}", ".child".repeat(62));
         let cases: Vec<(Vec<u8>, Want<'_>)> = vec![
             (
                 full,
@@ -571,7 +593,14 @@ mod tests {
             (Vec::new(), Ok(vec![])),
             (truncated, Err("malformed")),
             (vec![0xff, 0xff, 0xff], Err("malformed")),
-            (nested(70), Err("limit")),
+            (nested(70, false), Err("limit")),
+            (nested(120, false), Err("limit")),
+            // The empty message is the 64th container, then the 65th.
+            (
+                nested(62, true),
+                Ok(vec![(deepest_empty.as_str(), b"{}", Json)]),
+            ),
+            (nested(63, true), Err("limit")),
         ];
         for (input, want) in cases {
             let mut out = Fields::new();
@@ -599,10 +628,38 @@ mod tests {
                 (got, want) => panic!("{input:x?}: {got:?}, want {want:?}"),
             }
         }
-        let deep = nested(60);
+        let deep = nested(60, false);
         let mut out = Fields::new();
         assert!(matches!(parser().parse(&deep, &mut out), Ok(Parsed::Done)));
         assert_eq!(out.len(), 1);
+    }
+
+    /// A wire message can't hold a map with no entry, so the value is walked directly.
+    #[test]
+    fn a_map_value_with_no_entry_is_one_json_field() {
+        let pool = DescriptorPool::decode(descriptors().as_slice()).unwrap();
+        let counts = pool
+            .get_message_by_name("acme.Event")
+            .and_then(|event| event.get_field_by_name("counts"))
+            .unwrap();
+        let mut out = Fields::new();
+        let mut tree = Tree::new(&mut out, 0);
+        let none = Value::Map(std::collections::HashMap::new());
+        let walked = walk(
+            &mut tree,
+            Some("counts"),
+            &none,
+            &counts,
+            false,
+            Naming::Declared,
+            false,
+        );
+        tree.finish(walked).unwrap();
+        let rows: Vec<(String, Vec<u8>, Hint)> = out
+            .iter()
+            .map(|(name, value)| (name.to_owned(), value.bytes.to_vec(), value.hint))
+            .collect();
+        assert_eq!(rows, [("counts".to_owned(), b"{}".to_vec(), Hint::Json)]);
     }
 
     /// The checked-in OTLP descriptor set is what protox compiles from the

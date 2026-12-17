@@ -13,10 +13,10 @@
 
 use crate::sub::kernel::kernel;
 
-#[cfg(feature = "time")]
 mod classify;
 pub mod field;
 pub mod ip;
+pub(crate) mod steps;
 #[cfg(feature = "time")]
 pub mod time;
 

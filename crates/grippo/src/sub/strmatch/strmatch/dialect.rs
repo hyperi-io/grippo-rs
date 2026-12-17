@@ -36,7 +36,7 @@ pub(super) const MULTILINE_END_REFUSED: &str = "a multi-line `$` can't be read a
 /// Why [`java_line_ends`] refused a `$` with more pattern after it.
 pub(super) const NOT_LAST_END_REFUSED: &str = "a `$` followed by more pattern that can match \
      text or test a position can't be read at linear cost: end its branch with the \
-     `$`, or turn on backtracking (the strmatch-backtracking feature)";
+     `$`, or turn on backtracking (the backtracking feature)";
 
 /// Why [`java_line_ends_text`] refused a verbose pattern.
 #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
@@ -91,18 +91,69 @@ impl Terminators {
         }
     }
 
-    const fn chars(self) -> &'static [char] {
+    /// How many kinds of final terminator there are: Java's six, or one.
+    pub(super) const fn kinds(self) -> usize {
         match self {
-            Self::Java => &['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'],
-            Self::Lf => &['\n'],
+            Self::Java => KINDS,
+            Self::Lf => 1,
         }
     }
 
-    /// Every byte of the terminators' UTF-8.
-    const fn bytes(self) -> &'static [u8] {
+    /// Which kind of terminator starts at `t`, where [`Self::final_in`]
+    /// found it in `hay`: an index into [`Ending::chars`]' table.
+    #[inline]
+    pub(super) const fn kind(self, hay: &[u8], t: usize) -> usize {
         match self {
-            Self::Java => &[b'\r', b'\n', 0xC2, 0x85, 0xE2, 0x80, 0xA8, 0xA9],
-            Self::Lf => b"\n",
+            Self::Lf => 0,
+            Self::Java => match (hay.len() - t, hay.last()) {
+                (1, Some(b'\n')) => 0,
+                (1, _) => 1,
+                (2, Some(b'\n')) => 2,
+                (2, _) => 3,
+                (3, Some(0xA8)) => 4,
+                _ => 5,
+            },
+        }
+    }
+}
+
+/// The kinds of terminator Java's `$` stands before.
+pub(super) const KINDS: usize = 6;
+
+/// One kind of final terminator: `\n`, `\r`, `\r\n`, U+0085, U+2028 and U+2029
+/// in that order under Java, `\n` alone under [`Terminators::Lf`].
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Ending {
+    terminators: Terminators,
+    kind: usize,
+}
+
+impl Ending {
+    pub(super) const fn new(terminators: Terminators, kind: usize) -> Self {
+        Self { terminators, kind }
+    }
+
+    /// The characters of the terminator.
+    const fn chars(self) -> &'static [char] {
+        match (self.terminators, self.kind) {
+            (Terminators::Lf, _) | (Terminators::Java, 0) => &['\n'],
+            (Terminators::Java, 1) => &['\r'],
+            (Terminators::Java, 2) => &['\r', '\n'],
+            (Terminators::Java, 3) => &['\u{85}'],
+            (Terminators::Java, 4) => &['\u{2028}'],
+            (Terminators::Java, _) => &['\u{2029}'],
+        }
+    }
+
+    /// The bytes of the terminator's UTF-8.
+    const fn bytes(self) -> &'static [u8] {
+        match (self.terminators, self.kind) {
+            (Terminators::Lf, _) | (Terminators::Java, 0) => b"\n",
+            (Terminators::Java, 1) => b"\r",
+            (Terminators::Java, 2) => b"\r\n",
+            (Terminators::Java, 3) => &[0xC2, 0x85],
+            (Terminators::Java, 4) => &[0xE2, 0x80, 0xA8],
+            (Terminators::Java, _) => &[0xE2, 0x80, 0xA9],
         }
     }
 }
@@ -414,17 +465,18 @@ fn flag_runs(text: &[u8]) -> (&[u8], &[u8], &[u8]) {
 }
 
 /// The ASCII set for a Perl class letter, in the form its position needs.
+/// The space is `\x20`, as verbose mode drops a literal one even in a class.
 pub const fn ascii_set(letter: u8, in_class: bool) -> Option<&'static str> {
     Some(match (letter, in_class) {
         (b'd', false) => "[0-9]",
         (b'd', true) => "0-9",
         (b'w', false) => "[0-9A-Za-z_]",
         (b'w', true) => "0-9A-Za-z_",
-        (b's', false) => r"[\t\n\x0B\x0C\r ]",
-        (b's', true) => r"\t\n\x0B\x0C\r ",
+        (b's', false) => r"[\t\n\x0B\x0C\r\x20]",
+        (b's', true) => r"\t\n\x0B\x0C\r\x20",
         (b'D', _) => "[^0-9]",
         (b'W', _) => "[^0-9A-Za-z_]",
-        (b'S', _) => r"[^\t\n\x0B\x0C\r ]",
+        (b'S', _) => r"[^\t\n\x0B\x0C\r\x20]",
         _ => return None,
     })
 }
@@ -619,51 +671,97 @@ impl JavaEnds {
         })
     }
 
-    /// Whether no match can take a byte of the terminator that ends a
-    /// haystack, nor test the haystack's end but by a `$`. Such a pattern
-    /// with no empty match finds on the haystack cut before the terminator
-    /// what it finds on all of it.
-    pub(super) fn cuttable(&self) -> bool {
-        terminator_free(&self.hir, self.terminators)
+    /// Whether no match can take a byte of the `kind` of terminator that
+    /// ends a haystack, nor test the haystack's end but by a `$`. Such a
+    /// pattern with no empty match finds on the haystack cut before the
+    /// terminator what it finds on all of it.
+    pub(super) fn cuttable(&self, kind: usize) -> bool {
+        terminator_free(&self.hir, Ending::new(self.terminators, kind))
     }
 
-    /// Whether each `$` follows a greedy, unbounded repeat of a class holding
-    /// every terminator, as `[^ ]+$` does. The repeat takes a final terminator
+    /// Whether each `$` is reached only after a greedy, unbounded repeat of a
+    /// class holding every character of the `kind` of terminator stops,
+    /// through groups, branches and skippable repeats, as in `[^ ]+$` or
+    /// `^[^,]+(?:,[^,]+)*$`. The repeat takes a final terminator of that kind
     /// before `$` can stop short of it, so `$` holds at the end alone.
-    pub(super) fn whole(&self) -> bool {
-        ends_whole(&self.hir, self.terminators)
+    pub(super) fn whole(&self, kind: usize) -> bool {
+        ends_whole(&self.hir, Ending::new(self.terminators, kind))
+    }
+
+    /// `Some(tie_long)` when the pattern is a prefix of one length that takes
+    /// no terminator, a class or a repeat of one, then its one `$`, as
+    /// `k=[^ ]+?$` is. A match from one start then ends at the final
+    /// terminator or at the end, and the loop's greed picks: a lazy or
+    /// fixed-count loop takes the terminator's end if it can, and otherwise
+    /// the end wins a tie (`tie_long`).
+    pub(super) fn ordered(&self, kind: usize) -> Option<bool> {
+        if self.count != 1 {
+            return None;
+        }
+        let bare = rebuild(&self.hir, &|c, sub| {
+            if c.index == MARK {
+                Hir::capture(Capture {
+                    index: c.index,
+                    name: c.name.clone(),
+                    sub: Box::new(sub),
+                })
+            } else {
+                sub
+            }
+        });
+        let HirKind::Concat(parts) = bare.kind() else {
+            return None;
+        };
+        let [prefix @ .., tail, end] = parts.as_slice() else {
+            return None;
+        };
+        if !matches!(end.kind(), HirKind::Capture(c) if c.index == MARK) {
+            return None;
+        }
+        let tie_long = match tail.kind() {
+            HirKind::Class(_) => false,
+            HirKind::Repetition(rep) if matches!(rep.sub.kind(), HirKind::Class(_)) => {
+                rep.greedy && rep.max != Some(rep.min)
+            }
+            _ => return None,
+        };
+        let prefix = Hir::concat(prefix.to_vec());
+        let props = prefix.properties();
+        let ending = Ending::new(self.terminators, kind);
+        (props.minimum_len() == props.maximum_len() && terminator_free(&prefix, ending))
+            .then_some(tie_long)
     }
 }
 
-/// Whether `hir` takes no byte of `terminators` and tests the end only
+/// Whether `hir` takes no byte of the `ending` and tests the end only
 /// through a marked `$`. A word boundary stays, as every terminator is a
 /// non-word character.
-fn terminator_free(hir: &Hir, terminators: Terminators) -> bool {
+fn terminator_free(hir: &Hir, ending: Ending) -> bool {
     match hir.kind() {
         HirKind::Empty => true,
-        HirKind::Capture(c) => c.index == MARK || terminator_free(&c.sub, terminators),
+        HirKind::Capture(c) => c.index == MARK || terminator_free(&c.sub, ending),
         HirKind::Concat(parts) | HirKind::Alternation(parts) => {
-            parts.iter().all(|p| terminator_free(p, terminators))
+            parts.iter().all(|p| terminator_free(p, ending))
         }
-        HirKind::Repetition(r) => terminator_free(&r.sub, terminators),
+        HirKind::Repetition(r) => terminator_free(&r.sub, ending),
         HirKind::Look(look) => !matches!(
             look,
             Look::End | Look::EndLF | Look::EndCRLF | Look::StartCRLF
         ),
         HirKind::Literal(lit) => std::str::from_utf8(&lit.0).map_or_else(
-            |_| !lit.0.iter().any(|b| terminators.bytes().contains(b)),
-            |text| !text.chars().any(|c| terminators.chars().contains(&c)),
+            |_| !lit.0.iter().any(|b| ending.bytes().contains(b)),
+            |text| !text.chars().any(|c| ending.chars().contains(&c)),
         ),
-        HirKind::Class(class) => terminators_held(class, terminators).0 == 0,
+        HirKind::Class(class) => terminators_held(class, ending).0 == 0,
     }
 }
 
-/// How many of `terminators`' characters `class` holds, or of their bytes for
+/// How many of the `ending`'s characters `class` holds, or of their bytes for
 /// a byte class, and how many there are.
-fn terminators_held(class: &Class, terminators: Terminators) -> (usize, usize) {
+fn terminators_held(class: &Class, ending: Ending) -> (usize, usize) {
     match class {
         Class::Unicode(class) => {
-            let chars = terminators.chars();
+            let chars = ending.chars();
             let held = chars.iter().filter(|c| {
                 class
                     .ranges()
@@ -673,7 +771,7 @@ fn terminators_held(class: &Class, terminators: Terminators) -> (usize, usize) {
             (held.count(), chars.len())
         }
         Class::Bytes(class) => {
-            let bytes = terminators.bytes();
+            let bytes = ending.bytes();
             let held = bytes.iter().filter(|b| {
                 class
                     .ranges()
@@ -685,56 +783,56 @@ fn terminators_held(class: &Class, terminators: Terminators) -> (usize, usize) {
     }
 }
 
-/// Whether each marked `$` in `hir` follows a greedy, unbounded repeat of a
-/// class holding every terminator, past only empty parts.
-fn ends_whole(hir: &Hir, terminators: Terminators) -> bool {
+/// Whether every marked `$` in `hir` holds at the end alone: on every path
+/// to it, the last step that read the haystack was a taker deciding to stop.
+/// That taker would rather take a final terminator, so `$` can't stop short
+/// of one.
+fn ends_whole(hir: &Hir, ending: Ending) -> bool {
+    after(hir, false, ending).is_some()
+}
+
+/// The [`ends_whole`] state after `hir`, from `taker` before it: true when
+/// a taker stopped last on every path. `None` when a marked `$` is reached
+/// while it is false.
+fn after(hir: &Hir, taker: bool, ending: Ending) -> Option<bool> {
     match hir.kind() {
-        HirKind::Capture(c) => c.index != MARK && ends_whole(&c.sub, terminators),
-        HirKind::Concat(parts) => parts.iter().enumerate().all(|(at, part)| {
-            if !matches!(part.kind(), HirKind::Capture(c) if c.index == MARK) {
-                return ends_whole(part, terminators);
-            }
-            parts[..at]
-                .iter()
-                .rev()
-                .find(|p| !matches!(p.kind(), HirKind::Empty))
-                .is_some_and(|p| takes_every_terminator(p, terminators))
+        HirKind::Empty => Some(taker),
+        HirKind::Look(_) | HirKind::Literal(_) | HirKind::Class(_) => Some(false),
+        HirKind::Capture(c) if c.index == MARK => taker.then_some(true),
+        HirKind::Capture(c) => after(&c.sub, taker, ending),
+        HirKind::Concat(parts) => parts
+            .iter()
+            .try_fold(taker, |state, part| after(part, state, ending)),
+        HirKind::Alternation(branches) => branches.iter().try_fold(true, |all, branch| {
+            let state = after(branch, taker, ending)?;
+            Some(all && state)
         }),
-        HirKind::Alternation(branches) => branches.iter().all(|b| ends_whole(b, terminators)),
-        HirKind::Repetition(r) => ends_whole(&r.sub, terminators),
-        HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) | HirKind::Look(_) => true,
+        HirKind::Repetition(rep) if is_taker(rep, ending) => Some(true),
+        HirKind::Repetition(rep) if rep.max == Some(0) => Some(taker),
+        HirKind::Repetition(rep) => {
+            let first = after(&rep.sub, taker, ending)?;
+            if rep.max != Some(1) {
+                after(&rep.sub, first, ending)?;
+            }
+            Some(if rep.min > 0 { first } else { taker && first })
+        }
     }
 }
 
-/// Whether every way through `hir` ends in a greedy, unbounded repeat of a
-/// class holding every terminator: the repeat itself, or a group, a concat
-/// whose last part, or an alternation each of whose branches, does.
-fn takes_every_terminator(hir: &Hir, terminators: Terminators) -> bool {
-    match hir.kind() {
-        HirKind::Capture(c) => c.index != MARK && takes_every_terminator(&c.sub, terminators),
-        HirKind::Concat(parts) => parts
-            .iter()
-            .rev()
-            .find(|p| !matches!(p.kind(), HirKind::Empty))
-            .is_some_and(|p| takes_every_terminator(p, terminators)),
-        HirKind::Alternation(branches) => branches
-            .iter()
-            .all(|b| takes_every_terminator(b, terminators)),
-        HirKind::Repetition(rep) => {
-            let mut sub = &*rep.sub;
-            while let HirKind::Capture(c) = sub.kind()
-                && c.index != MARK
-            {
-                sub = &c.sub;
-            }
-            let HirKind::Class(class) = sub.kind() else {
-                return false;
-            };
-            let (held, all) = terminators_held(class, terminators);
-            rep.greedy && rep.max.is_none() && held == all
-        }
-        HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) | HirKind::Look(_) => false,
+/// Whether `rep` is a taker: a greedy, unbounded repeat of a class holding
+/// every character of the `ending`, as in `[^ ]+`.
+fn is_taker(rep: &Repetition, ending: Ending) -> bool {
+    let mut sub = &*rep.sub;
+    while let HirKind::Capture(c) = sub.kind()
+        && c.index != MARK
+    {
+        sub = &c.sub;
     }
+    let HirKind::Class(class) = sub.kind() else {
+        return false;
+    };
+    let (held, all) = terminators_held(class, ending);
+    rep.greedy && rep.max.is_none() && held == all
 }
 
 /// Wrap each node `hit` picks in a group of capture index `index`.
@@ -990,18 +1088,17 @@ fn range_item(span: Span, a: u8, z: u8) -> ClassSetItem {
 }
 
 /// A Unicode class with the other case of its ASCII letters added, negated
-/// after the fold when the class is. `None` when it holds no ASCII letter.
+/// after the fold when the class is, `\P{..}` or `\p{name!=value}` alike.
+/// `None` when it holds no ASCII letter.
 fn fold_unicode(class: &ast::ClassUnicode, pattern: &str) -> Option<ClassBracketed> {
     let mut positive = class.clone();
     positive.negated = false;
-    if matches!(
-        positive.kind,
-        ClassUnicodeKind::NamedValue {
-            op: ast::ClassUnicodeOpKind::NotEqual,
-            ..
-        }
-    ) {
-        return None;
+    let mut negated = class.negated;
+    if let ClassUnicodeKind::NamedValue { op, .. } = &mut positive.kind
+        && *op == ast::ClassUnicodeOpKind::NotEqual
+    {
+        *op = ast::ClassUnicodeOpKind::Equal;
+        negated = !negated;
     }
     let text = &pattern[class.span.start.offset..class.span.end.offset];
     let parsed = regex_syntax::ParserBuilder::new()
@@ -1011,7 +1108,7 @@ fn fold_unicode(class: &ast::ClassUnicode, pattern: &str) -> Option<ClassBracket
     let HirKind::Class(Class::Unicode(mut set)) = parsed.into_kind() else {
         return None;
     };
-    if class.negated {
+    if negated {
         set.negate();
     }
     let extra: Vec<ClassSetItem> = set
@@ -1026,7 +1123,7 @@ fn fold_unicode(class: &ast::ClassUnicode, pattern: &str) -> Option<ClassBracket
     items.extend(extra);
     Some(ClassBracketed {
         span: class.span,
-        negated: class.negated,
+        negated,
         kind: ClassSet::Item(ClassSetItem::Union(ClassSetUnion {
             span: class.span,
             items,
@@ -1088,7 +1185,9 @@ pub(super) fn java_replacement_check(
     let mut i = 0;
     while i < text.len() {
         i = match text[i] {
-            b'\\' if i + 1 == text.len() => return Err(ReplaceError::TrailingBackslash { at: i }),
+            b'\\' if i + 1 == text.len() => {
+                return Err(ReplaceError::TrailingBackslash { offset: i });
+            }
             b'\\' => i + 2,
             b'$' => java_reference_check(text, i, group_len, &named)?,
             _ => i + 1,
@@ -1107,13 +1206,13 @@ fn java_reference_check(
     named: &impl Fn(&str) -> bool,
 ) -> Result<usize, ReplaceError> {
     match text.get(at + 1) {
-        None => Err(ReplaceError::MissingGroup { at }),
+        None => Err(ReplaceError::MissingGroup { offset: at }),
         Some(d) if d.is_ascii_digit() => {
             let number = usize::from(d - b'0');
             if number < group_len {
                 Ok(at + 2)
             } else {
-                Err(ReplaceError::NoGroup { number, at })
+                Err(ReplaceError::NoGroup { number, offset: at })
             }
         }
         Some(b'{') => {
@@ -1125,7 +1224,7 @@ fn java_reference_check(
             let close = at + 2 + name.len();
             if !name.first().is_some_and(u8::is_ascii_alphabetic) || text.get(close) != Some(&b'}')
             {
-                return Err(ReplaceError::BadName { at });
+                return Err(ReplaceError::BadName { offset: at });
             }
             let name = String::from_utf8_lossy(name);
             if named(&name) {
@@ -1133,11 +1232,11 @@ fn java_reference_check(
             } else {
                 Err(ReplaceError::NoGroupNamed {
                     name: name.into_owned(),
-                    at,
+                    offset: at,
                 })
             }
         }
-        Some(_) => Err(ReplaceError::IllegalReference { at }),
+        Some(_) => Err(ReplaceError::IllegalReference { offset: at }),
     }
 }
 
@@ -1302,21 +1401,21 @@ pub(super) fn empty_retry(hir: &Hir) -> bool {
 
 /// Why a possessive quantifier needs the backtracking tier.
 pub(super) const POSSESSIVE: &str = "a possessive quantifier, *+ ++ ?+ or {n,m}+, runs only on the \
-     backtracking tier: turn on StrMatcherBuilder::backtracking (the strmatch-backtracking \
+     backtracking tier: turn on StrMatcherBuilder::backtracking (the backtracking \
      feature)";
 
 /// Why an atomic group needs the backtracking tier.
 pub(super) const ATOMIC: &str = "an atomic group, (?>...), runs only on the backtracking tier: turn on \
-     StrMatcherBuilder::backtracking (the strmatch-backtracking feature)";
+     StrMatcherBuilder::backtracking (the backtracking feature)";
 
 /// Why lookaround needs the backtracking tier.
 pub(super) const LOOKAROUND: &str = "lookaround, (?=...) (?!...) (?<=...) (?<!...), runs only on the \
-     backtracking tier: turn on StrMatcherBuilder::backtracking (the strmatch-backtracking \
+     backtracking tier: turn on StrMatcherBuilder::backtracking (the backtracking \
      feature)";
 
 /// Why a backreference needs the backtracking tier.
 pub(super) const BACKREFERENCE: &str = "a backreference, \\1 or \\k<name>, runs only on the backtracking \
-     tier: turn on StrMatcherBuilder::backtracking (the strmatch-backtracking feature)";
+     tier: turn on StrMatcherBuilder::backtracking (the backtracking feature)";
 
 /// A Java pattern in the regex crate's syntax, and what the rest of the build
 /// needs to read it as Java does.

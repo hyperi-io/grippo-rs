@@ -14,7 +14,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use super::{FieldSink, FieldValue, Hint, SinkMark};
+use super::{FieldSink, FieldValue, Hint, Scope, SinkMark};
 use crate::sub::parser::number::Number;
 
 /// The edits an [`EditSink`] makes. The default makes none.
@@ -81,7 +81,11 @@ impl FieldEdits {
         let hint = value.hint;
         match value.bytes {
             Cow::Borrowed(b) => FieldValue::borrowed(&b[from..to], hint),
-            Cow::Owned(b) => FieldValue::owned(b[from..to].to_vec(), hint),
+            Cow::Owned(mut b) => {
+                b.truncate(to);
+                b.drain(..from);
+                FieldValue::owned(b, hint)
+            }
         }
     }
 }
@@ -114,8 +118,9 @@ fn trim_span(bytes: &[u8], set: &str) -> (usize, usize) {
 /// A [`FieldSink`] that writes each field to `inner` as `edits` says.
 ///
 /// A key is trimmed, kept or dropped, then prefixed, and its value trimmed
-/// and unbracketed. Prefixes pushed on it, marks and rollbacks go to `inner`
-/// unchanged.
+/// and unbracketed. Prefixes pushed on it, repeats, marks and rollbacks go to
+/// `inner` unchanged. A repeat names the prefixes, which no edit touches, and
+/// one whose element keeps no field is dropped where it lands.
 #[derive(Debug)]
 pub struct EditSink<'e, 's, S: ?Sized> {
     edits: &'e FieldEdits,
@@ -189,6 +194,22 @@ impl<'a, S: FieldSink<'a> + ?Sized> FieldSink<'a> for EditSink<'_, '_, S> {
 
     fn pop_prefix(&mut self) {
         self.inner.pop_prefix();
+    }
+
+    fn push_scope(&mut self, name: &str, scope: Scope) {
+        self.inner.push_scope(name, scope.unfilled());
+    }
+
+    fn pop_scope(&mut self) {
+        self.inner.pop_scope();
+    }
+
+    fn repeat(&mut self) {
+        self.inner.repeat();
+    }
+
+    fn input_text(&mut self, text: &'a str) {
+        self.inner.input_text(text);
     }
 
     fn mark(&self) -> SinkMark {

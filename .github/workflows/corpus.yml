@@ -9,7 +9,7 @@ name: corpus
 
 on:
   push:
-    branches: [main]
+    branches: [main, beta]
   pull_request:
     paths:
       - "tests/corpus/**"
@@ -53,7 +53,7 @@ jobs:
           restore-keys: grippo-corpus-
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.14.10"
+          python-version: "3.14.11"
       # Each cached file is checked by sha256 and only a miss is downloaded.
       # corpus-upstream.yml re-checks the sources against upstream each week.
       - name: Fetch the local tier
@@ -64,7 +64,7 @@ jobs:
         with:
           path: ~/.cache/grippo-corpus
           key: ${{ steps.corpus.outputs.cache-primary-key }}
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
       # rlibphonenumber's build script compiles its metadata with protoc.

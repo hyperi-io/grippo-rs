@@ -15,20 +15,28 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use regex_automata::PatternID;
 
-use super::config::{GITLEAKS, RuleConfig, RuleSpec};
+use super::config::{RuleConfig, RuleSpec};
 use super::pii::{self, Pii};
 use super::policy::PolicyBuilder;
 use super::prefix::Prefixes;
 use super::report::RuleMeta;
-use super::rule::{self, Allow, Rule};
+use super::rule::{self, Allow, Matcher, Rule};
 use super::{
-    FIELD_RULE, Layer, Layers, PII_RULES, Report, RuleId, RuleList, ScrubError, ScrubScratch,
-    SkipReason, SkipTarget, Skipped, Strictness, UnknownRule, known_rules,
+    FIELD_RULE, Layer, Layers, Report, RuleId, RuleList, ScrubError, ScrubScratch, SkipReason,
+    SkipTarget, Skipped, Strictness, UnknownRule, known_rules,
 };
+use crate::sub::kernel::kernel::pool::Pool;
 use crate::sub::scrub::strmatch::{Signature, SignatureSet};
+use crate::sub::strmatch::strmatch::scan::Walker;
 
-/// Each rule set's id, so a scratch or report from another one is caught.
+/// Each rule set's and policy's id, so a scratch or report from another one
+/// is caught.
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// A rule set or policy id no other has.
+pub(super) fn next_id() -> u64 {
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 /// What a build compiled. Shared by every policy over the rules.
 #[derive(Debug)]
@@ -53,8 +61,15 @@ pub(super) struct Compiled {
     /// that cross or have no keyword starts, without ASCII case, to rule a
     /// name out before [`Compiled::keywords`] runs. `None` when one isn't
     /// ASCII.
-    pub name_words: Option<rule::ShortWords>,
+    pub name_words: Option<Walker>,
     pub unkeyed: Vec<usize>,
+    /// A rule with no keyword can run from a name into its value, so no name
+    /// is ruled out by its keywords.
+    pub unkeyed_crosses: bool,
+    /// A keyword holds `_` in its first three bytes, so it can start in one
+    /// key of a path and end in the next, as `co_api_key` does in `co` then
+    /// `api_key`.
+    pub keyword_joins: bool,
     /// The fewest bytes any rule's match takes, `usize::MAX` with no rules.
     pub shortest: usize,
     /// Per rule, whether it anchors at the start or end of a text.
@@ -74,6 +89,8 @@ pub(super) struct Compiled {
     pub config_ids: Box<[Box<str>]>,
     /// Ties a scratch and a report to the rules that made them.
     pub id: u64,
+    /// Buffers for the plain calls of every policy over the rules.
+    pub pool: Pool<(ScrubScratch, Report)>,
 }
 
 /// A compiled rule set, shared across policies and threads.
@@ -96,6 +113,7 @@ impl ScrubRules {
             layers: Layers::ALL,
             only_rules: None,
             without: Vec::new(),
+            regions: Vec::new(),
         }
     }
 
@@ -108,13 +126,14 @@ impl ScrubRules {
         Self::builder().build(config)
     }
 
-    /// The gitleaks v8.30.1 default rules with the builder's defaults.
+    /// The [`super::BUNDLED`] rules, gitleaks v8.30.1's default rules then
+    /// grippo's own, with the builder's defaults.
     ///
     /// # Errors
     ///
     /// As [`ScrubRulesBuilder::build`].
-    pub fn gitleaks() -> Result<Self, ScrubError> {
-        Self::new(&RuleConfig::from_toml(GITLEAKS)?)
+    pub fn bundled() -> Result<Self, ScrubError> {
+        Self::new(&RuleConfig::bundled()?)
     }
 
     /// A policy over these rules: mask redaction, the rules' strictness, the
@@ -174,13 +193,14 @@ impl ScrubRules {
             .rules
             .iter()
             .map(|r| {
-                r.regex.memory_usage() + r.allow.iter().map(Allow::memory_usage).sum::<usize>()
+                r.matcher.memory_usage() + r.allow.iter().map(Allow::memory_usage).sum::<usize>()
             })
             .sum();
         rules
             + c.global.iter().map(Allow::memory_usage).sum::<usize>()
             + c.pii.iter().map(Pii::memory_usage).sum::<usize>()
             + c.pii_gate.memory_usage()
+            + c.name_words.as_ref().map_or(0, Walker::memory_usage)
     }
 
     /// Buffers for one thread, good for every policy over these rules.
@@ -195,10 +215,12 @@ impl ScrubRules {
         Report::new(Arc::clone(&self.0.meta), self.0.id)
     }
 
-    /// `true` when `id` is a config rule, a [`PII_RULES`] id or
+    /// `true` when `id` is a config rule, a PII check, a region's too, or
     /// [`FIELD_RULE`], built or not.
     pub(super) fn knows(&self, id: &str) -> bool {
-        self.0.config_ids.iter().any(|c| &**c == id) || PII_RULES.contains(&id) || id == FIELD_RULE
+        self.0.config_ids.iter().any(|c| &**c == id)
+            || pii::ROWS.iter().any(|row| row.id == id)
+            || id == FIELD_RULE
     }
 }
 
@@ -212,6 +234,7 @@ pub struct ScrubRulesBuilder {
     layers: Layers,
     only_rules: Option<Vec<String>>,
     without: Vec<String>,
+    regions: Vec<String>,
 }
 
 impl ScrubRulesBuilder {
@@ -251,7 +274,7 @@ impl ScrubRulesBuilder {
         self
     }
 
-    /// Leave these rules out by id: a config rule, one of [`PII_RULES`], or
+    /// Leave these rules out by id: a config rule, a PII check, or
     /// [`FIELD_RULE`], which drops the field and text layers. A rule left out
     /// is never evaluated and never counted.
     pub fn without_rules<I, S>(mut self, ids: I) -> Self
@@ -260,6 +283,18 @@ impl ScrubRulesBuilder {
         S: Into<String>,
     {
         self.without.extend(ids.into_iter().map(Into::into));
+        self
+    }
+
+    /// Add the PII checks of these regions, such as `au` for the ABN, ACN,
+    /// Medicare and TFN checks, beside those of the config's `pii.regions`.
+    /// Only the default checks run when neither names one.
+    pub fn regions<I, S>(mut self, regions: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.regions.extend(regions.into_iter().map(Into::into));
         self
     }
 
@@ -292,12 +327,24 @@ impl ScrubRulesBuilder {
     ///
     /// # Errors
     ///
-    /// [`ScrubError::UnknownRules`] naming each id in `only_rules` or
+    /// [`ScrubError::UnknownRegion`] for a region no PII check names, here or
+    /// in the config's `pii.regions`, and [`ScrubError::UnknownRules`] naming each id in `only_rules` or
     /// `without_rules` that no rule has. A rule the layers or [`Self::keep`]
     /// leave out is still known. [`ScrubError`] too when the global allowlist
     /// or the keyword set doesn't build, or under [`Strictness::Strict`] when
     /// a rule can't run.
-    pub fn build(self, config: &RuleConfig) -> Result<ScrubRules, ScrubError> {
+    pub fn build(mut self, config: &RuleConfig) -> Result<ScrubRules, ScrubError> {
+        self.regions.extend(config.pii.regions.iter().cloned());
+        if let Some(region) = self
+            .regions
+            .iter()
+            .find(|r| !pii::regions().any(|k| k == *r))
+        {
+            return Err(ScrubError::UnknownRegion {
+                region: region.clone(),
+                known: pii::regions().collect::<Vec<&str>>().join(", "),
+            });
+        }
         let unknown = self.unknown_rules(config);
         if !unknown.is_empty() {
             return Err(ScrubError::UnknownRules { unknown });
@@ -354,11 +401,20 @@ impl ScrubRulesBuilder {
                 }
             };
             let i = rules.len();
-            rules.push(rule);
             let re = spec.regex.as_deref().unwrap_or_default();
-            shortest = shortest.min(rule::shortest_match(re));
-            anchored.push(rule::text_anchored(re));
-            crosses.push(rule::crosses_a_gap(re));
+            let (least, anchors, cross) = match &rule.matcher {
+                Matcher::Regex(_) => (
+                    rule::shortest_match(re),
+                    rule::text_anchored(re),
+                    rule::crosses_a_gap(re),
+                ),
+                // A command's match always holds a blank.
+                Matcher::Command(c) => (c.shortest(), false, true),
+            };
+            rules.push(rule);
+            shortest = shortest.min(least);
+            anchored.push(anchors);
+            crosses.push(cross);
             meta.push(RuleMeta::new(&spec.id, Layer::Secret));
             let words: Vec<String> = spec
                 .keywords
@@ -372,7 +428,13 @@ impl ScrubRulesBuilder {
             if words.is_empty() {
                 unkeyed.push(i);
             } else {
-                sigs.push(Signature::builder().any_of(&words).build()?);
+                let every = rules[i].reads_hits();
+                sigs.push(
+                    Signature::builder()
+                        .any_of(&words)
+                        .every_hit(every)
+                        .build()?,
+                );
                 keyed.push(i);
                 words_all.extend(words);
             }
@@ -386,17 +448,17 @@ impl ScrubRulesBuilder {
         meta.push(RuleMeta::new(FIELD_RULE, Layer::Field));
         meta.push(RuleMeta::new(FIELD_RULE, Layer::Text));
         let mut pii = if layers.runs(Layer::Pii) {
-            pii::defaults().map_err(|source| ScrubError::Builtin { source })?
+            pii::defaults(&self.regions).map_err(|source| ScrubError::Builtin { source })?
         } else {
             Vec::new()
         };
-        pii.retain(|p| !out(p.id));
-        let pii_gate = pii::Gate::new(&pii).map_err(|source| ScrubError::Builtin { source })?;
-        meta.extend(pii.iter().map(|p| RuleMeta::new(p.id, Layer::Pii)));
+        pii.retain(|p| !out(p.id()));
+        let pii_gate = pii::Gate::new(&pii)?;
+        meta.extend(pii.iter().map(|p| RuleMeta::new(p.id(), Layer::Pii)));
         let name_words = name_words
             .iter()
             .all(|w| w.is_ascii())
-            .then(|| rule::ShortWords::new(&name_words))
+            .then(|| Walker::words(&name_words))
             .flatten();
         // A cut joins the byte before it to the bytes after, so a keyword
         // across a join holds that byte short of its end.
@@ -404,6 +466,10 @@ impl ScrubRulesBuilder {
             let head = &w.as_bytes()[..w.len().saturating_sub(1).min(2)];
             !head.iter().copied().any(super::opens_digest)
         });
+        let unkeyed_crosses = unkeyed.iter().any(|&i| crosses[i]);
+        let keyword_joins = words_all
+            .iter()
+            .any(|w| w.bytes().take(3).any(|b| b == b'_'));
         Ok(ScrubRules(Arc::new(Compiled {
             keywords: SignatureSet::new(&sigs)?,
             keyword_starts: Prefixes::new(words_all.iter().map(String::as_bytes)),
@@ -414,6 +480,8 @@ impl ScrubRulesBuilder {
             meta: meta.into(),
             keyed,
             unkeyed,
+            unkeyed_crosses,
+            keyword_joins,
             shortest,
             anchored,
             global,
@@ -423,7 +491,8 @@ impl ScrubRulesBuilder {
             layers,
             strictness: self.strictness,
             config_ids: config.rules.iter().map(|r| r.id.as_str().into()).collect(),
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            id: next_id(),
+            pool: Pool::new(),
         })))
     }
 }
@@ -432,27 +501,50 @@ fn compile_rule(spec: &RuleSpec) -> Result<Rule, SkipReason> {
     if spec.path.is_some() {
         return Err(SkipReason::PathGated);
     }
+    let allow = || {
+        spec.allowlists
+            .iter()
+            .map(rule::allow)
+            .collect::<Result<Vec<Allow>, _>>()
+            .map_err(|(class, reason)| SkipReason::of(class, reason))
+    };
+    if let Some(command) = &spec.command {
+        let bad = SkipReason::BadCommand;
+        if spec.regex.is_some() || spec.secret_group.is_some() {
+            return Err(bad("regex or secretGroup beside command".to_owned()));
+        }
+        let keywords: Vec<String> = spec
+            .keywords
+            .iter()
+            .map(|k| rule::fold_keyword(k))
+            .filter(|k| !k.is_empty())
+            .collect();
+        let command = super::command::CommandRule::new(command, &keywords).map_err(bad)?;
+        return Ok(Rule {
+            matcher: Matcher::Command(command),
+            starts: None,
+            secret_group: None,
+            entropy: spec.entropy.filter(|&e| e != 0.0),
+            log_fp_digest: spec.log_fp_digest,
+            allow: allow()?,
+        });
+    }
     let re = spec.regex.as_deref().ok_or(SkipReason::NoRegex)?;
     let bad = |e: Box<regex_automata::meta::BuildError>| {
         SkipReason::of(crate::sub::strmatch::regex_error_class(&*e), e.to_string())
     };
     let regex = rule::compile(re).map_err(bad)?;
     let secret_group = spec.secret_group.filter(|&g| g > 0);
-    let groups = regex.group_info().group_len(PatternID::ZERO) - 1;
+    let groups = regex.lazy().group_info().group_len(PatternID::ZERO) - 1;
     if let Some(group) = secret_group.filter(|&g| g > groups) {
         return Err(SkipReason::NoSecretGroup { group, groups });
     }
     Ok(Rule {
-        regex,
+        matcher: Matcher::Regex(regex),
         starts: rule::KeywordStarts::new(re, &spec.keywords),
         secret_group,
         entropy: spec.entropy.filter(|&e| e != 0.0),
         log_fp_digest: spec.log_fp_digest,
-        allow: spec
-            .allowlists
-            .iter()
-            .map(rule::allow)
-            .collect::<Result<_, _>>()
-            .map_err(|(class, reason)| SkipReason::of(class, reason))?,
+        allow: allow()?,
     })
 }

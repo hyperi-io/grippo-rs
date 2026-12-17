@@ -124,7 +124,7 @@ impl GlobBuilder {
                 .run()
                 .map_err(|(at, hint)| BuildError::GlobSyntax {
                     pattern: glob.to_owned(),
-                    at,
+                    offset: at,
                     hint,
                 })?
         } else {
@@ -160,7 +160,13 @@ struct Translate {
     b: GlobBuilder,
     /// The separators, written as they go inside a regex class.
     sep: &'static str,
+    /// How many `*{` bodies enclose this one, each translated twice.
+    doubled: usize,
 }
+
+/// `*{` bodies that may enclose one another under `literal_leading_dot`: each level
+/// translates its body twice, so the regex holds 2^N copies of the innermost.
+const DOUBLED_BRACE_DEPTH: usize = 4;
 
 /// Where reading stopped, and what to change.
 type Stop = (usize, &'static str);
@@ -173,6 +179,7 @@ impl Translate {
             out: String::from("^"),
             b,
             sep: if b.either_separator { r"/\\" } else { "/" },
+            doubled: 0,
         }
     }
 
@@ -250,7 +257,7 @@ impl Translate {
                     self.out.push_str(&one);
                 }
                 '*' => {
-                    if self.stars(start)? {
+                    if self.stars(depth, start)? {
                         continue;
                     }
                 }
@@ -307,7 +314,7 @@ impl Translate {
     /// A run of `*`. `**` that is a whole component spans components, and
     /// takes the separator after it. `true` when the next component starts
     /// where the run ends.
-    fn stars(&mut self, start: bool) -> Result<bool, Stop> {
+    fn stars(&mut self, depth: usize, start: bool) -> Result<bool, Stop> {
         let count = self.chars[self.i..]
             .iter()
             .take_while(|&&(_, c)| c == '*')
@@ -316,6 +323,30 @@ impl Translate {
         let next = self.peek();
         let whole = count > 1 && start && next.is_none_or(|n| self.is_sep(n));
         if !whole {
+            // A `*` that matches nothing puts the brace after it at the component start.
+            if start && self.b.literal_leading_dot && next == Some('{') {
+                if self.doubled == DOUBLED_BRACE_DEPTH {
+                    return Err((
+                        self.at(),
+                        "a `*{` nested more than four deep under literal_leading_dot, where \
+                         each level doubles its body: flatten the braces",
+                    ));
+                }
+                let body = self.i;
+                let mark = self.out.len();
+                self.doubled += 1;
+                self.alternatives(depth, true)?;
+                let at_start = self.out.split_off(mark);
+                self.i = body;
+                self.alternatives(depth, false)?;
+                self.doubled -= 1;
+                let inside = self.out.split_off(mark);
+                let lead = self.one(true);
+                let inner = self.one(false);
+                self.out
+                    .extend(["(?:", &lead, &inner, "*", &inside, "|", &at_start, ")"]);
+                return Ok(false);
+            }
             // A `*` that matches nothing leaves the component start to the `?` or class after it.
             if start && self.b.literal_leading_dot && matches!(next, Some('?' | '[')) {
                 let (any, first) = if next == Some('?') {
@@ -520,7 +551,7 @@ mod tests {
 
     use super::*;
 
-    fn oracle(glob: &str, literal_separator: bool) -> globset::GlobMatcher {
+    fn globset_matcher(glob: &str, literal_separator: bool) -> globset::GlobMatcher {
         globset::GlobBuilder::new(glob)
             .literal_separator(literal_separator)
             .build()
@@ -635,6 +666,20 @@ mod tests {
     }
 
     #[test]
+    fn leading_dot_braces_translate_in_linear_size() {
+        let dot = GlobMatcher::builder()
+            .literal_separator(true)
+            .literal_leading_dot(true);
+        let translate = |glob: &str| Translate::new(glob, dot).run();
+        let one = translate("*{a,b}/").unwrap().len();
+        let sequential = translate(&"*{a,b}/".repeat(50)).unwrap().len();
+        assert!(sequential <= 50 * one, "{sequential} > 50 x {one}");
+        let nested = |n: usize| format!("{}a{}", "*{".repeat(n), "}".repeat(n));
+        assert!(translate(&nested(DOUBLED_BRACE_DEPTH)).is_ok());
+        assert!(translate(&nested(20)).is_err_and(|(_, hint)| hint.contains("nested")));
+    }
+
+    #[test]
     fn braces_nest_to_the_limit_and_no_further() {
         let literal = GlobMatcher::builder().backslash_literal(true);
         let nested = |n: usize| format!("{}a{}", "{".repeat(n), "}".repeat(n));
@@ -727,7 +772,7 @@ mod tests {
             let ours = GlobMatcher::builder().literal_separator(sep).build(&glob).unwrap();
             prop_assert_eq!(
                 ours.is_match(hay.as_bytes()),
-                oracle(&glob, sep).is_match(&hay),
+                globset_matcher(&glob, sep).is_match(&hay),
                 "glob {:?} reason {}", glob, ours.reason()
             );
         }

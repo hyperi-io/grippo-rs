@@ -15,9 +15,9 @@
 //!   anchored or unanchored literal. Dispatched via direct `memchr` /
 //!   `starts_with` / `ends_with` / `memmem` calls at match time.
 //! - **`LiteralOnly`**: an alternation (or extracted prefix set) of
-//!   *exact* literals with no look-around assertions. Dispatched via a
-//!   single `aho_corasick::AhoCorasick` automaton. The regex engine is
-//!   never invoked at match time.
+//!   *exact* literals with no look-around assertions, each folded or not as
+//!   one set. Dispatched via the [`super::scan::LiteralScan`] picked for
+//!   the set. The regex engine is never invoked at match time.
 //! - **Meta**: anything else. Dispatched via
 //!   `regex_automata::meta::Regex`, which has its own internal
 //!   prefilter pipeline (memchr -> Teddy -> AC -> NFA/DFA).
@@ -32,7 +32,6 @@
 
 use std::borrow::Cow;
 
-use aho_corasick::{AhoCorasick, MatchKind, StartKind};
 use regex_automata::meta;
 use regex_automata::util::captures::GroupInfo;
 use regex_automata::util::primitives::PatternID;
@@ -40,11 +39,17 @@ use regex_syntax::hir::literal::{ExtractKind, Extractor};
 use regex_syntax::hir::{Class, Hir, HirKind, Literal, Look};
 
 use super::cached::CachedRegex;
-use super::dialect::{self, EndRefusal, JavaEnds, Reading, Terminators};
+use super::dense;
+use super::dialect::{self, EndRefusal, JavaEnds, KINDS, Reading, Terminators};
+use super::endrun::{Chain, EndRun, Lead};
 #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
 use super::plan::Backtrack;
-use super::plan::{Anchor, EndLiterals, JavaEnd, LineEnd, Plan, SetStart, ShapeOp, SmallByteSet};
+use super::plan::{
+    Anchor, EndLiterals, EndRule, JavaEnd, LineEnd, Plan, SetStart, ShapeOp, SmallByteSet,
+};
+use super::scan::{LiteralScan, undominated};
 use super::{BuildError, Tier};
+use crate::sub::kernel::kernel::ByteClass;
 
 /// Soft-cap on the size of a character class we'll attempt to reduce to
 /// a small byte set. An ASCII `\w` is 63 bytes, and a Unicode `\w` or
@@ -53,10 +58,16 @@ use super::{BuildError, Tier};
 /// regex.
 const CLASS_BYTE_CAP: usize = 16;
 
+/// Most bytes a start-anchored class run checks, each with a 272-byte table.
+const START_CLASS_CAP: usize = 16;
+
+/// The backtracks one backtracking-tier search may take before it fails.
+const SEARCH_BACKTRACKS: usize = 1_000_000;
+
 /// Soft-cap on the number of literals we'll lift into an Aho-Corasick
 /// automaton. Beyond this the AC build cost dominates and the meta
 /// engine's compiled NFA is usually competitive.
-const LITERAL_SET_CAP: usize = 2048;
+pub(super) const LITERAL_SET_CAP: usize = 2048;
 
 /// What the classifier picked, plus the human-readable trail.
 pub struct Classified {
@@ -117,9 +128,9 @@ pub struct Options {
 #[derive(Debug, Clone)]
 pub struct Descriptor {
     pub tier: Tier,
-    /// Short machine-readable reason. For `LiteralOnly` / Shape this is
-    /// `"shape:{name}"` / `"literal-only:{n}"`. For Meta this names the
-    /// disqualifying feature.
+    /// Short machine-readable reason: `"literal-only:{n}"` for `LiteralOnly`,
+    /// `"byte:{name}"` or `"literal:{name}"` for a shape, by its tier. For Meta
+    /// this names the disqualifying feature.
     pub reason: &'static str,
     /// Human-readable hint pointing at a fix (Rustc-style).
     /// Empty `""` when no hint applies (Shape / `LiteralOnly` success
@@ -139,12 +150,14 @@ pub struct Descriptor {
 ///
 /// When `case_insensitive` is set:
 /// - The Shape tier is unavailable (`memchr` does not fold case).
-/// - Single-literal patterns are routed to a one-element AC with the
-///   case-insensitive flag set.
+/// - Single-literal patterns become a one-literal folded set.
 /// - Alternation, anchored alternation, and extractor-fallback all
-///   propagate the flag to the AC builder.
+///   build folded sets.
 /// - The regex engines run on a copy of the pattern with every ASCII letter
 ///   folded, so every tier folds ASCII and nothing else.
+///
+/// A literal whose every ASCII letter is a class of that letter's two cases,
+/// as an inline `(?i)` writes it, is a folded set without the flag.
 pub fn classify(pattern: &str, text: &str, opts: Options) -> Result<Classified, BuildError> {
     if text.is_empty() {
         return Err(BuildError::Empty);
@@ -161,6 +174,10 @@ pub fn classify(pattern: &str, text: &str, opts: Options) -> Result<Classified, 
     if opts.require_backtracking {
         return backtrack(pattern, &text, opts)?
             .ok_or_else(|| dialect_error(pattern, BACKTRACK_REFUSED));
+    }
+
+    if let Some(classified) = word_list(pattern, &text, opts)? {
+        return Ok(classified);
     }
 
     let base = Reading {
@@ -204,12 +221,16 @@ pub fn classify(pattern: &str, text: &str, opts: Options) -> Result<Classified, 
     let groups = groups(pattern, &plan, literal_hits, &hir, &engine, chars)?;
     let non_empty = hir.properties().minimum_len().is_some_and(|len| len > 0);
     let plan = match ends {
-        // Each `$` holds at the end alone, so the plan reading it as the end
-        // answers every haystack.
-        Some(ends) if reads_whole(&ends) => plan,
         Some(ends) => {
-            let end = end_set.or_else(|| plan.end_literals());
-            line_end(pattern, plan, end, &groups, &ends, chars, non_empty)?
+            let rules = end_rules(&ends, non_empty);
+            // Each `$` holds at the end alone, so the plan reading it as the end
+            // answers every haystack.
+            if rules.iter().all(|rule| *rule == EndRule::Whole) {
+                plan
+            } else {
+                let end = end_set.or_else(|| plan.end_literals());
+                line_end(pattern, plan, end, &groups, &ends, rules, chars)?
+            }
         }
         None => plan,
     };
@@ -224,21 +245,78 @@ pub fn classify(pattern: &str, text: &str, opts: Options) -> Result<Classified, 
     })
 }
 
+/// Bytes of a word the regex parser reads as the byte itself, outside a class.
+const WORD_BYTES: &[u8] = b"_-:/=,;@%'\"<>!&~ ";
+
+/// A plain word list, `|` between words of ASCII letters, digits and
+/// [`WORD_BYTES`], classified as the parse route classifies it, with no
+/// parse. `None` for anything else, and for any option that rewrites or
+/// anchors the text. Words all one byte long parse to a class, so they take
+/// the parse route.
+fn word_list(pattern: &str, text: &str, opts: Options) -> Result<Option<Classified>, BuildError> {
+    #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+    if opts.require_backtracking {
+        return Ok(None);
+    }
+    #[cfg(test)]
+    if WORDS_OFF.with(std::cell::Cell::get) {
+        return Ok(None);
+    }
+    if opts.case_insensitive || opts.ascii_classes || opts.java_line_end {
+        return Ok(None);
+    }
+    let plain = |b: &u8| b.is_ascii_alphanumeric() || *b == b'|' || WORD_BYTES.contains(b);
+    if !text.as_bytes().iter().all(plain) {
+        return Ok(None);
+    }
+    let words: Vec<Vec<u8>> = text.split('|').map(|w| w.as_bytes().to_vec()).collect();
+    if words.len() < 2
+        || words.len() > LITERAL_SET_CAP
+        || words.iter().any(Vec::is_empty)
+        || words.iter().all(|w| w.len() == 1)
+    {
+        return Ok(None);
+    }
+    let Some(scan) = LiteralScan::new(&undominated(&words, false), false) else {
+        return Ok(None);
+    };
+    Ok(Some(Classified {
+        plan: Plan::LiteralOnly {
+            scan: Box::new(scan),
+            start: SetStart::Anywhere,
+            literals: literals_to_boxed(words),
+            case_insensitive: false,
+        },
+        descriptor: Descriptor {
+            tier: Tier::LiteralSet,
+            reason: "literal-only:alternation",
+            hint: "",
+        },
+        groups: Groups {
+            info: group_info(pattern, [None])?,
+            anchored: None,
+        },
+        java_empty: false,
+        non_empty: true,
+        boundary_safe: true,
+    }))
+}
+
 /// Wrap `plan` to read each `$` as Java's on a haystack that ends in a line
 /// terminator. An end-anchored literal plan stays literal, tried at both
 /// places `$` holds. Anything else gets the rewritten regex. A pattern with
 /// no empty match that can't take the terminator is cut before it instead,
-/// where a search has the rewritten regex's answer.
+/// where a search has the rewritten regex's answer. `rules` says which of
+/// them each kind of final terminator gets.
 fn line_end(
     pattern: &str,
     plan: Plan,
     end: Option<EndLiterals>,
     groups: &Groups,
     ends: &JavaEnds,
+    rules: [EndRule; KINDS],
     chars: bool,
-    non_empty: bool,
 ) -> Result<Plan, BuildError> {
-    let cut = non_empty && ends.cuttable();
     let java = match end {
         Some((literals, case_insensitive, exact)) if ends.count == 1 => JavaEnd::Literals {
             literals,
@@ -270,7 +348,10 @@ fn line_end(
             let props = rewritten.properties();
             let from_end = props.look_set_suffix().contains(Look::End)
                 && !props.look_set_prefix().contains(Look::Start);
-            let eol = if ends.terminators == Terminators::Lf && !cut && !from_end {
+            let eol = if ends.terminators == Terminators::Lf
+                && rules[0] == EndRule::Marked
+                && !from_end
+            {
                 Some(Box::new(build_meta(pattern, &ends.rewrite_eol(), chars)?))
             } else {
                 None
@@ -283,28 +364,58 @@ fn line_end(
             }
         }
     };
+    let uniform = rules.iter().all(|rule| *rule == rules[0]);
     Ok(Plan::LineEnd(Box::new(LineEnd {
         inner: plan,
         java,
         terminators: ends.terminators,
-        cut,
+        rule: if uniform { rules[0] } else { EndRule::PerKind },
+        per_kind: (!uniform).then(|| Box::new(rules)),
     })))
+}
+
+/// The rule for each kind of final terminator: the plan that reads each `$`
+/// as the end where the pattern takes every character of the kind before it,
+/// the haystack cut where it takes none, the ordered search where the end is
+/// a class loop after a prefix of one length, else the marked search.
+fn end_rules(ends: &JavaEnds, non_empty: bool) -> [EndRule; KINDS] {
+    let kinds = ends.terminators.kinds();
+    let rule = |kind: usize| {
+        if reads_whole(ends, kind) {
+            EndRule::Whole
+        } else if non_empty && ends.cuttable(kind) {
+            EndRule::Cut
+        } else if let Some(tie_long) = non_empty.then(|| ends.ordered(kind)).flatten() {
+            EndRule::Ordered { tie_long }
+        } else {
+            EndRule::Marked
+        }
+    };
+    std::array::from_fn(|kind| rule(kind.min(kinds - 1)))
 }
 
 /// [`JavaEnds::whole`], unless a test has turned it off to build the
 /// marked search it replaces.
-fn reads_whole(ends: &JavaEnds) -> bool {
+fn reads_whole(ends: &JavaEnds, kind: usize) -> bool {
     #[cfg(test)]
     if WHOLE_OFF.with(std::cell::Cell::get) {
         return false;
     }
-    ends.whole()
+    ends.whole(kind)
 }
 
 #[cfg(test)]
 thread_local! {
     /// Builds a whole pattern as a [`LineEnd`] with its marked search.
     pub(super) static WHOLE_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Sends a plain word list down the parse route.
+    pub(super) static WORDS_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether [`word_list`] takes `text`.
+#[cfg(test)]
+pub(super) fn word_list_taken(text: &str, opts: Options) -> bool {
+    matches!(word_list(text, text, opts), Ok(Some(_)))
 }
 
 fn dialect_error(pattern: &str, hint: &'static str) -> BuildError {
@@ -340,6 +451,29 @@ fn choose(
     case_insensitive: bool,
     chars: bool,
 ) -> Result<Choice, BuildError> {
+    // 0. A start-anchored run of ASCII classes, before the class cap below
+    //    sends `[A-Z]` to the regex engine.
+    if !case_insensitive && let Some(shape) = start_class_run(hir) {
+        let descriptor = Descriptor {
+            tier: tier_for_shape(&shape),
+            reason: shape_reason(&shape),
+            hint: "",
+        };
+        return Ok((Plan::Shape(shape), descriptor, None));
+    }
+
+    // 0b. A chain of ASCII class runs that ends the haystack, likewise.
+    if !case_insensitive && let Some(chain) = end_chain(hir) {
+        let regex = build_meta(pattern, engine, chars)?;
+        let shape = ShapeOp::EndRun(Box::new(EndRun::new(chain, regex)));
+        let descriptor = Descriptor {
+            tier: tier_for_shape(&shape),
+            reason: shape_reason(&shape),
+            hint: "",
+        };
+        return Ok((Plan::Shape(shape), descriptor, None));
+    }
+
     // 1. Hard rejection: any feature we can't safely reduce.
     if let Some((reason, hint)) = hard_reject(hir) {
         let (plan, descriptor) = meta_plan(pattern, engine, chars, reason, hint)?;
@@ -348,7 +482,7 @@ fn choose(
 
     // 2. Single-pattern simple shape (skipped when case-insensitive --
     //    memchr/memmem can't fold case. We route those through a
-    //    one-element AC below instead).
+    //    one-literal folded set below instead).
     if !case_insensitive && let Some(shape) = try_simple_shape(hir) {
         let descriptor = Descriptor {
             tier: tier_for_shape(&shape),
@@ -360,24 +494,32 @@ fn choose(
 
     // 3. Top-level alternation of literals (and Concat-wrapped
     //    anchored alternation: `^(?:foo|bar)$`).
-    if let Some(set) = try_literal_alternation(hir, case_insensitive) {
-        let reason = "literal-only:alternation";
-        return set_plan(pattern, engine, chars, set, case_insensitive, reason);
+    if let Some(set) = try_literal_alternation(hir, case_insensitive)
+        && let Some(choice) = set_plan(pattern, engine, chars, set, "literal-only:alternation")?
+    {
+        return Ok(choice);
     }
 
-    // 4. Case-insensitive single-literal fast path. We've already
-    //    refused the Shape tier above, but the pattern may still
-    //    reduce to a single literal byte sequence -- route it through
-    //    a one-element AC so the case-folding happens at match time.
-    if case_insensitive && let Some(set) = try_single_literal_for_case_insensitive(hir) {
-        let reason = "literal-only:case-insensitive";
-        return set_plan(pattern, engine, chars, set, case_insensitive, reason);
+    // 4. A single literal that folds, by the flag or by its own classes.
+    //    The Shape tier above has every single literal that doesn't.
+    if let Some(set) = try_single_folded_literal(hir, case_insensitive)
+        && let Some(choice) =
+            set_plan(pattern, engine, chars, set, "literal-only:case-insensitive")?
+    {
+        return Ok(choice);
     }
 
     // 5. Extractor fallback: literals are exact and finite.
-    if let Some(set) = try_extractor_fallback(hir, case_insensitive) {
-        let reason = "literal-only:extracted";
-        return set_plan(pattern, engine, chars, set, case_insensitive, reason);
+    if let Some((anchor, literals)) = try_extractor_fallback(hir)
+        && let Some(choice) = set_plan(
+            pattern,
+            engine,
+            chars,
+            (anchor, literals, case_insensitive),
+            "literal-only:extracted",
+        )?
+    {
+        return Ok(choice);
     }
 
     // 6. Fall through to the meta engine.
@@ -396,41 +538,48 @@ fn choose(
 /// The plan, its descriptor, and an end-anchored set's literals for `line_end`.
 type Choice = (Plan, Descriptor, Option<EndLiterals>);
 
-/// An end-anchored set keeps the `LiteralSet` tier but searches on the regex
-/// engine, which beat a reverse scan of the literals on every end row.
+/// The plan for a literal set, matched without ASCII case when `fold`. An
+/// end-anchored set keeps the `LiteralSet` tier but searches on the regex
+/// engine, which beat a reverse scan of the literals on every end row. `None`
+/// when the scan can't be built, and the next step is tried.
 fn set_plan(
     pattern: &str,
     engine: &Hir,
     chars: bool,
-    (ac, anchor, literals): (AhoCorasick, Anchor, Vec<Vec<u8>>),
-    case_insensitive: bool,
+    (anchor, literals, fold): (Anchor, Vec<Vec<u8>>, bool),
     reason: &'static str,
-) -> Result<Choice, BuildError> {
+) -> Result<Option<Choice>, BuildError> {
     let descriptor = Descriptor {
         tier: Tier::LiteralSet,
         reason,
         hint: "",
     };
-    let start = match anchor {
-        Anchor::Anywhere => SetStart::Anywhere,
-        Anchor::AtStart => SetStart::AtStart,
+    let (scan, start) = match anchor {
+        // The scan drops literals leftmost-first never reaches, where no
+        // capture could report them. The plan keeps every literal, for
+        // `StrMatcherSet`'s leftmost-longest merge.
+        Anchor::Anywhere if engine.properties().explicit_captures_len() == 0 => (
+            LiteralScan::new(&undominated(&literals, fold), fold),
+            SetStart::Anywhere,
+        ),
+        Anchor::Anywhere => (LiteralScan::new(&literals, fold), SetStart::Anywhere),
+        Anchor::AtStart => (LiteralScan::anchored(&literals, fold), SetStart::AtStart),
         Anchor::AtEnd | Anchor::Exact => {
             let plan = Plan::Meta(Box::new(build_meta(pattern, engine, chars)?));
-            let end = (
-                literals_to_boxed(literals),
-                case_insensitive,
-                anchor == Anchor::Exact,
-            );
-            return Ok((plan, descriptor, Some(end)));
+            let end = (literals_to_boxed(literals), fold, anchor == Anchor::Exact);
+            return Ok(Some((plan, descriptor, Some(end))));
         }
     };
+    let Some(scan) = scan else {
+        return Ok(None);
+    };
     let plan = Plan::LiteralOnly {
-        ac: Box::new(ac),
+        scan: Box::new(scan),
         start,
         literals: literals_to_boxed(literals),
-        case_insensitive,
+        case_insensitive: fold,
     };
-    Ok((plan, descriptor, None))
+    Ok(Some((plan, descriptor, None)))
 }
 
 /// A literal plan, or a regex plan whose hits `literal_hits` finds by
@@ -545,7 +694,9 @@ fn backtrack(pattern: &str, text: &str, opts: Options) -> Result<Option<Classifi
             Cow::Borrowed(text)
         };
         let mut builder = fancy_regex::RegexBuilder::new(&text);
-        builder.case_insensitive(opts.case_insensitive);
+        builder
+            .case_insensitive(opts.case_insensitive)
+            .backtrack_limit(SEARCH_BACKTRACKS);
         builder.build().ok()
     };
     let Some(r) = build(java_end_text.as_deref().unwrap_or(&text)) else {
@@ -638,7 +789,7 @@ const SYNTAX_HINT: &str = "check the regex syntax and ensure it parses under \
                            the regex-syntax crate's default flags";
 
 const BACKTRACK_HINT: &str = "lookaround and backreferences run only on the backtracking tier: \
-                              enable the strmatch-backtracking feature and \
+                              enable the backtracking feature and \
                               StrMatcherBuilder::backtracking(true), or rewrite the pattern \
                               without them";
 
@@ -757,6 +908,178 @@ fn anchored_literal(parts: &[Hir]) -> Option<ShapeOp> {
     }
 }
 
+/// `^` then a fixed-length run of ASCII literals and classes, one class at
+/// least, as one [`ByteClass`] per byte. A capture, `$` or a non-ASCII
+/// member leaves it to the tiers below.
+fn start_class_run(hir: &Hir) -> Option<ShapeOp> {
+    let HirKind::Concat(parts) = hir.kind() else {
+        return None;
+    };
+    let (true, body, false) = strip_anchors(parts)? else {
+        return None;
+    };
+    let mut masks: Vec<u128> = Vec::new();
+    let (mut has_class, mut wide) = (false, false);
+    for part in body {
+        push_masks(part, &mut masks, &mut has_class, &mut wide)?;
+    }
+    (has_class && !wide)
+        .then(|| ShapeOp::StartClasses(masks.into_iter().map(ByteClass::new).collect()))
+}
+
+/// A class, as its ASCII members in bits.
+struct Members {
+    ascii: u128,
+    /// A member lies past ASCII.
+    wide: bool,
+}
+
+/// A class or an ASCII byte, repeated.
+struct Repeat {
+    class: Members,
+    min: usize,
+    /// `None` is unbounded.
+    max: Option<usize>,
+}
+
+/// The ASCII members of `cls`, and whether any member lies past ASCII.
+fn class_members(cls: &Class) -> Members {
+    let ranges: Vec<(u32, u32)> = match cls {
+        Class::Bytes(b) => b
+            .iter()
+            .map(|r| (r.start().into(), r.end().into()))
+            .collect(),
+        Class::Unicode(u) => u
+            .iter()
+            .map(|r| (r.start().into(), r.end().into()))
+            .collect(),
+    };
+    ranges.into_iter().fold(
+        Members {
+            ascii: 0,
+            wide: false,
+        },
+        |all, (lo, hi)| Members {
+            ascii: all.ascii | ascii_mask(lo, hi.min(127)).unwrap_or(0),
+            wide: all.wide || hi > 127,
+        },
+    )
+}
+
+/// The members of `hir` when it is a class or an ASCII byte.
+fn members(hir: &Hir) -> Option<Members> {
+    match hir.kind() {
+        HirKind::Class(cls) => Some(class_members(cls)),
+        HirKind::Literal(Literal(bytes)) => match **bytes {
+            [b] => Some(Members {
+                ascii: ascii_mask(b.into(), b.into())?,
+                wide: false,
+            }),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `hir` when it is a class or an ASCII byte repeated.
+fn repeat_of(hir: &Hir) -> Option<Repeat> {
+    let HirKind::Repetition(r) = hir.kind() else {
+        return None;
+    };
+    Some(Repeat {
+        class: members(&r.sub)?,
+        min: usize::try_from(r.min).ok()?,
+        max: r.max.map(usize::try_from).transpose().ok()?,
+    })
+}
+
+/// `[lead]+ fixed bytes [last]+ $` with every class inside the last and no
+/// capture: a chain of ASCII class runs that [`EndRun`] finds from the end.
+/// The lead is an unbounded run that shares no byte with what follows it.
+/// The fixed bytes are read as a start-class run is.
+fn end_chain(hir: &Hir) -> Option<Chain> {
+    let HirKind::Concat(parts) = hir.kind() else {
+        return None;
+    };
+    let (false, body, true) = strip_anchors(parts)? else {
+        return None;
+    };
+    let (last, before) = body.split_last()?;
+    let tail = repeat_of(last)?;
+    if tail.min == 0 || tail.max.is_some() {
+        return None;
+    }
+    let lead = before
+        .first()
+        .and_then(repeat_of)
+        .filter(|run| run.max.is_none() && run.min > 0);
+    let mut rest: Vec<u128> = Vec::new();
+    let (mut has_class, mut wide) = (false, false);
+    for part in &before[usize::from(lead.is_some())..] {
+        push_masks(part, &mut rest, &mut has_class, &mut wide)?;
+    }
+    let inside = |m: &Members| m.ascii & !tail.class.ascii == 0 && (tail.class.wide || !m.wide);
+    let fixed = Members {
+        ascii: rest.iter().fold(0, |all, mask| all | mask),
+        wide,
+    };
+    // The lead ends where the next class starts: the first fixed byte, or the last run.
+    let next = rest.first().copied().unwrap_or(tail.class.ascii);
+    if !inside(&fixed)
+        || lead
+            .as_ref()
+            .is_some_and(|l| !inside(&l.class) || l.class.ascii & next != 0)
+    {
+        return None;
+    }
+    Some(Chain {
+        tail: ByteClass::new(tail.class.ascii),
+        wide: tail.class.wide,
+        tail_min: tail.min,
+        lead: lead.map(|run| Lead {
+            class: ByteClass::new(run.class.ascii),
+            min: run.min,
+        }),
+        rest: rest.into_iter().map(ByteClass::new).collect(),
+    })
+}
+
+/// Append one member mask per byte `hir` matches, or `None` past
+/// [`START_CLASS_CAP`] bytes or at anything but an ASCII literal, class or
+/// fixed repeat. `wide` is set by a class with a member past ASCII.
+fn push_masks(
+    hir: &Hir,
+    masks: &mut Vec<u128>,
+    has_class: &mut bool,
+    wide: &mut bool,
+) -> Option<()> {
+    match hir.kind() {
+        HirKind::Literal(Literal(bytes)) => {
+            for &b in bytes {
+                masks.push(ascii_mask(b.into(), b.into())?);
+            }
+        }
+        HirKind::Class(cls) => {
+            let members = class_members(cls);
+            *has_class = true;
+            *wide |= members.wide;
+            masks.push(members.ascii);
+        }
+        HirKind::Repetition(r) if r.max == Some(r.min) => {
+            for _ in 0..r.min {
+                push_masks(&r.sub, masks, has_class, wide)?;
+            }
+        }
+        _ => return None,
+    }
+    (masks.len() <= START_CLASS_CAP).then_some(())
+}
+
+/// Bits `lo..=hi`, `None` when `hi` is past ASCII.
+fn ascii_mask(lo: u32, hi: u32) -> Option<u128> {
+    (hi < 128 && lo <= hi).then(|| (u128::MAX >> (127 - hi)) & (u128::MAX << lo))
+}
+
 /// Split a `Concat` into `(has_start_anchor, body, has_end_anchor)`.
 ///
 /// Returns `None` if the parts aren't "optional ^ + body + optional $",
@@ -812,6 +1135,94 @@ fn capture_literal_bytes(c: &regex_syntax::hir::Capture) -> Option<Vec<u8>> {
     }
 }
 
+/// The lowercase bytes of a run of `Literal`, `Concat`, `Capture` and
+/// `Class` nodes in which every class is the two cases of one ASCII letter
+/// and no literal byte is an ASCII letter. `None` for any other run, or one
+/// with no letter.
+fn folded_literal(parts: &[Hir]) -> Option<Vec<u8>> {
+    let mut out: Vec<u8> = Vec::new();
+    let read = parts.iter().all(|p| push_folded(p, &mut out));
+    (read && out.iter().any(u8::is_ascii_alphabetic)).then_some(out)
+}
+
+fn push_folded(hir: &Hir, out: &mut Vec<u8>) -> bool {
+    match hir.kind() {
+        HirKind::Literal(Literal(bytes)) => {
+            out.extend_from_slice(bytes);
+            !bytes.iter().any(u8::is_ascii_alphabetic)
+        }
+        HirKind::Class(cls) => two_case_letter(cls).is_some_and(|lower| {
+            out.push(lower);
+            true
+        }),
+        HirKind::Concat(parts) => parts.iter().all(|p| push_folded(p, out)),
+        HirKind::Capture(c) => push_folded(&c.sub, out),
+        _ => false,
+    }
+}
+
+/// The lowercase letter a class of exactly one ASCII letter's two cases
+/// holds, as `(?i)` and `(?i-u)` write a letter.
+fn two_case_letter(cls: &Class) -> Option<u8> {
+    let (upper, lower) = match cls {
+        Class::Unicode(u) => match u.ranges() {
+            [a, b] if a.start() == a.end() && b.start() == b.end() => {
+                (u8::try_from(a.start()).ok()?, u8::try_from(b.start()).ok()?)
+            }
+            _ => return None,
+        },
+        Class::Bytes(c) => match c.ranges() {
+            [a, b] if a.start() == a.end() && b.start() == b.end() => (a.start(), b.start()),
+            _ => return None,
+        },
+    };
+    (upper.is_ascii_uppercase() && lower == upper.to_ascii_lowercase()).then_some(lower)
+}
+
+/// How the ASCII letters of a literal match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Case {
+    /// The literal holds no ASCII letter.
+    Neither,
+    /// Letters match as written.
+    Exact,
+    /// Each letter is a class of its two cases, held lower-cased.
+    Folded,
+}
+
+/// The bytes of a literal run, and how its letters match. `None` for a run
+/// that isn't a literal or mixes letters as written with folded ones.
+fn read_literal(parts: &[Hir]) -> Option<(Vec<u8>, Case)> {
+    if let Some(bytes) = collect_literal_bytes(parts) {
+        let case = if bytes.iter().any(u8::is_ascii_alphabetic) {
+            Case::Exact
+        } else {
+            Case::Neither
+        };
+        return Some((bytes, case));
+    }
+    folded_literal(parts).map(|bytes| (bytes, Case::Folded))
+}
+
+/// A node as the run of parts a literal reads.
+fn literal_parts(hir: &Hir) -> &[Hir] {
+    match hir.kind() {
+        HirKind::Concat(parts) => parts,
+        _ => std::slice::from_ref(hir),
+    }
+}
+
+/// Whether a set of literals folds: always under the flag, else when its
+/// letters are folded classes. `None` for a set that mixes folded letters
+/// with letters as written, which the extractor reads instead.
+const fn set_fold(flag: bool, exact: bool, folded: bool) -> Option<bool> {
+    match (flag, exact, folded) {
+        (true, _, _) => Some(true),
+        (false, true, true) => None,
+        (false, _, folded) => Some(folded),
+    }
+}
+
 /// The number of bytes in a `Class`, or `None` when it holds a non-ASCII
 /// codepoint or more than [`CLASS_BYTE_CAP`] bytes.
 fn class_byte_count(cls: &Class) -> Option<usize> {
@@ -856,10 +1267,11 @@ fn collect_class_bytes(cls: &Class) -> Option<Vec<u8>> {
 // Top-level literal alternation
 // ---------------------------------------------------------------------------
 
+/// The anchor, literals and fold of a top-level alternation of literals.
 fn try_literal_alternation(
     hir: &Hir,
     case_insensitive: bool,
-) -> Option<(AhoCorasick, Anchor, Vec<Vec<u8>>)> {
+) -> Option<(Anchor, Vec<Vec<u8>>, bool)> {
     // Accepted forms:
     //   Alternation([foo, bar])             -> Anchor::Anywhere
     //   Concat([^, Alternation, $])         -> Anchor inferred from outer ^/$
@@ -878,45 +1290,22 @@ fn try_literal_alternation(
     }
 
     let mut literals: Vec<Vec<u8>> = Vec::with_capacity(branches.len());
+    let (mut exact, mut folded) = (false, false);
     for branch in branches {
-        let body_bytes = match branch.kind() {
-            HirKind::Literal(Literal(b)) => b.to_vec(),
-            HirKind::Concat(parts) => collect_literal_bytes(parts)?,
-            HirKind::Capture(c) => capture_literal_bytes(c)?,
-            _ => return None,
-        };
+        let (body_bytes, case) = read_literal(literal_parts(branch))?;
         if body_bytes.is_empty() {
             return None;
         }
+        exact |= case == Case::Exact;
+        folded |= case == Case::Folded;
         literals.push(body_bytes);
     }
 
     if literals.len() < 2 || literals.len() > LITERAL_SET_CAP {
         return None;
     }
-
-    let ac = set_automaton(&literals, case_insensitive, outer_anchor)?;
-    Some((ac, outer_anchor, literals))
-}
-
-/// A set anchored at the start only ever runs anchored searches, so its
-/// automaton is built for those alone.
-fn set_automaton(
-    literals: &[Vec<u8>],
-    case_insensitive: bool,
-    anchor: Anchor,
-) -> Option<AhoCorasick> {
-    let start = if anchor == Anchor::AtStart {
-        StartKind::Anchored
-    } else {
-        StartKind::Unanchored
-    };
-    AhoCorasick::builder()
-        .match_kind(MatchKind::LeftmostFirst)
-        .ascii_case_insensitive(case_insensitive)
-        .start_kind(start)
-        .build(literals)
-        .ok()
+    let fold = set_fold(case_insensitive, exact, folded)?;
+    Some((outer_anchor, literals, fold))
 }
 
 /// Strip optional `^` start and `$` end anchors from a top-level
@@ -939,35 +1328,37 @@ fn strip_outer_concat_anchors(hir: &Hir) -> Option<(Anchor, &Hir)> {
     }
 }
 
-/// For the case-insensitive path: accept a top-level literal (possibly
-/// anchored) and route it through a one-element AC so the case-fold
-/// happens at match time.
-fn try_single_literal_for_case_insensitive(
+/// A top-level literal (possibly anchored) that folds, as a one-literal set
+/// with its anchor. Under the flag any literal folds. Without it only a
+/// literal whose letters are all folded classes does, and only it may span
+/// several parts between the anchors, as each class is a part of its own.
+fn try_single_folded_literal(
     hir: &Hir,
-) -> Option<(AhoCorasick, Anchor, Vec<Vec<u8>>)> {
-    let (anchor, inner) = strip_outer_concat_anchors(hir)?;
-    let body_bytes = match inner.kind() {
-        HirKind::Literal(Literal(b)) => b.to_vec(),
-        HirKind::Concat(parts) => collect_literal_bytes(parts)?,
-        HirKind::Capture(c) => capture_literal_bytes(c)?,
-        _ => return None,
+    case_insensitive: bool,
+) -> Option<(Anchor, Vec<Vec<u8>>, bool)> {
+    let (anchor, parts) = match hir.kind() {
+        HirKind::Concat(parts) => {
+            let (start, body, end) = strip_anchors(parts)?;
+            (anchor_of(start, end), body)
+        }
+        _ => (Anchor::Anywhere, std::slice::from_ref(hir)),
+    };
+    let (body_bytes, case) = match parts {
+        [one] => read_literal(literal_parts(one))?,
+        many => read_literal(many).filter(|(_, case)| *case == Case::Folded)?,
     };
     if body_bytes.is_empty() {
         return None;
     }
-    let literals = vec![body_bytes];
-    let ac = set_automaton(&literals, true, anchor)?;
-    Some((ac, anchor, literals))
+    let fold = set_fold(case_insensitive, case == Case::Exact, case == Case::Folded)?;
+    fold.then(|| (anchor, vec![body_bytes], fold))
 }
 
 // ---------------------------------------------------------------------------
 // Extractor fallback (last-chance literal-only path)
 // ---------------------------------------------------------------------------
 
-fn try_extractor_fallback(
-    hir: &Hir,
-    case_insensitive: bool,
-) -> Option<(AhoCorasick, Anchor, Vec<Vec<u8>>)> {
+fn try_extractor_fallback(hir: &Hir) -> Option<(Anchor, Vec<Vec<u8>>)> {
     // The extractor reads an assertion as the empty string, so only an outer
     // `^` or `$` can stay, as the plan's anchor.
     let (anchor, body) = match hir.kind() {
@@ -997,8 +1388,7 @@ fn try_extractor_fallback(
         return None;
     }
     let owned: Vec<Vec<u8>> = literals.iter().map(|l| l.as_bytes().to_vec()).collect();
-    let ac = set_automaton(&owned, case_insensitive, anchor)?;
-    Some((ac, anchor, owned))
+    Some((anchor, owned))
 }
 
 const fn anchor_of(start: bool, end: bool) -> Anchor {
@@ -1036,47 +1426,90 @@ fn meta_plan(
 /// crate's bytes API does. With `chars` they fall between characters alone,
 /// as in a language that matches strings of characters.
 fn build_meta(pattern: &str, hir: &Hir, chars: bool) -> Result<CachedRegex, BuildError> {
-    meta::Regex::builder()
-        .configure(meta::Config::new().utf8_empty(chars))
-        .build_from_hir(hir)
-        .map(|regex| {
-            let props = hir.properties();
-            // `None` isn't "never matches": `(fail)?` gives it and matches empty.
-            let shortest = props.minimum_len().unwrap_or(0);
-            let once = props.look_set_prefix().contains(Look::Start)
-                || props.look_set_suffix().contains(Look::End);
-            CachedRegex::new(regex).shortest(shortest).once(once)
-        })
-        .map_err(|e| BuildError::Compile {
-            pattern: pattern.to_string(),
-            source: Box::new(e),
-            hint: "shorten the pattern, or replace a large bounded repetition such as \
+    let props = hir.properties();
+    // `None` isn't "never matches": `(fail)?` gives it and matches empty.
+    let shortest = props.minimum_len().unwrap_or(0);
+    let once = props.look_set_prefix().contains(Look::Start)
+        || props.look_set_suffix().contains(Look::End);
+    let config = meta::Config::new()
+        .utf8_empty(chars)
+        .dfa_state_limit(dense_state_limit(hir));
+    let meta = |hir: &Hir, config: meta::Config| {
+        meta::Regex::builder()
+            .configure(config)
+            .build_from_hir(hir)
+            .map_err(Box::new)
+    };
+    dense::lazy_first(
+        &config,
+        |nfa| nfa.build_from_hir(hir).ok(),
+        |config| meta(hir, config),
+        || {
+            let owned = hir.clone();
+            move |config| meta(&owned, config)
+        },
+        move |regex| CachedRegex::new(regex).shortest(shortest).once(once),
+    )
+    .map(|(regex, dense)| regex.dense(dense))
+    .map_err(|e| BuildError::Compile {
+        pattern: pattern.to_string(),
+        source: e,
+        hint: "shorten the pattern, or replace a large bounded repetition such as \
                `\\w{5000}` with `\\w+` or a length check",
-        })
+    })
+}
+
+/// meta's dense DFA state limit for `hir`. A group adds two capture states to
+/// the NFA and none to the DFA, so the gate counts the pattern as if it had
+/// none.
+pub(super) fn dense_state_limit(hir: &Hir) -> Option<usize> {
+    let limit = meta::Config::new().get_dfa_state_limit();
+    #[cfg(test)]
+    if DENSE_DEFAULT.with(std::cell::Cell::get) {
+        return limit;
+    }
+    let groups = hir.properties().explicit_captures_len();
+    limit.map(|limit| limit + 2 * groups.min(limit))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Builds every regex with meta's default dense DFA state limit.
+    pub(super) static DENSE_DEFAULT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 // ---------------------------------------------------------------------------
 // Reason strings for the shape tier (no hint needed -- success path).
 // ---------------------------------------------------------------------------
 
-const fn shape_reason(shape: &ShapeOp) -> &'static str {
+/// The reason's prefix is the tier the op lands on: `byte:` or `literal:`.
+fn shape_reason(shape: &ShapeOp) -> &'static str {
+    let byte = tier_for_shape(shape) == Tier::Byte;
     match shape {
-        ShapeOp::ContainsByte(_) => "shape:contains-byte",
-        ShapeOp::ByteSet(_) => "shape:byte-set",
-        ShapeOp::Contains(_) => "shape:contains-literal",
-        ShapeOp::StartsWith(_) => "shape:starts-with",
-        ShapeOp::EndsWith(_) => "shape:ends-with",
-        ShapeOp::ExactMatch(_) => "shape:exact-match",
+        ShapeOp::ContainsByte(_) => "byte:contains",
+        ShapeOp::ByteSet(_) => "byte:set",
+        ShapeOp::StartClasses(_) => "byte:start-classes",
+        ShapeOp::EndRun(_) => "byte:end-run",
+        ShapeOp::Contains(_) => "literal:contains",
+        ShapeOp::StartsWith(_) if byte => "byte:starts-with",
+        ShapeOp::StartsWith(_) => "literal:starts-with",
+        ShapeOp::EndsWith(_) if byte => "byte:ends-with",
+        ShapeOp::EndsWith(_) => "literal:ends-with",
+        ShapeOp::ExactMatch(_) if byte => "byte:exact",
+        ShapeOp::ExactMatch(_) => "literal:exact",
     }
 }
 
 /// Map a `ShapeOp` to the public [`Tier`]. Single-byte
-/// dispatch (memchr, hay.first/last, `hay == [b]`) lands in
-/// [`Tier::Byte`]. Multi-byte literals (memmem, multi-byte
+/// dispatch (memchr, hay.first/last, `hay == [b]`) and per-byte class
+/// tests land in [`Tier::Byte`]. Multi-byte literals (memmem, multi-byte
 /// `starts_with`/`ends_with`/eq) land in [`Tier::Literal`].
 fn tier_for_shape(shape: &ShapeOp) -> Tier {
     match shape {
-        ShapeOp::ContainsByte(_) | ShapeOp::ByteSet(_) => Tier::Byte,
+        ShapeOp::ContainsByte(_)
+        | ShapeOp::ByteSet(_)
+        | ShapeOp::StartClasses(_)
+        | ShapeOp::EndRun(_) => Tier::Byte,
         ShapeOp::StartsWith(b) | ShapeOp::EndsWith(b) | ShapeOp::ExactMatch(b) if b.len() == 1 => {
             Tier::Byte
         }

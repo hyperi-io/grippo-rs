@@ -38,7 +38,7 @@
 //! assert!(words.is_match(b"a foo b"));
 //! ```
 
-use grippo::__private::ops;
+use grippo::__private::{Compiled, Steps, ops};
 use grippo::Tier;
 use grippo::strmatch::{GlobMatcher, StrMatcher};
 use proc_macro::TokenStream;
@@ -188,6 +188,18 @@ fn expand_grok(input: TokenStream) -> Tokens {
             return syn::Error::new(lit.span(), note).to_compile_error();
         }
     };
+    // The parser the call site builds on first use, built here so a pattern
+    // the regex refuses fails the build, not the first line.
+    if let Err(e) = Compiled::new("grok", &text, |_, _| Steps::Unsure) {
+        let mut note = format!("grippo: grok!({text:?}) doesn't build: {e}");
+        // The regex's own words are the last error in the chain.
+        let causes = std::iter::successors(std::error::Error::source(&e), |c| c.source());
+        if let Some(root) = causes.last() {
+            note.push_str("\n  reason: ");
+            note.push_str(&root.to_string());
+        }
+        return syn::Error::new(lit.span(), note).to_compile_error();
+    }
     let steps = codegen::steps_fn(&Ident::new("__grippo_steps", lit.span()), &ops);
     quote! {{
         #steps

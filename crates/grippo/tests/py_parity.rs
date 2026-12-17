@@ -18,21 +18,26 @@
     reason = "a test: a panic is the failing check"
 )]
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use fancy_regex::Regex;
 use grippo::expr::{EvalError, Outcome, Program};
-use grippo::field::field;
+use grippo::field::{Field, Scan, field};
 use grippo::scrub::Scrubber;
+use grippo::scrub::field::url_userinfos;
 use grippo::strmatch::StrMatcher;
 use grippo_testkit::corpus::{self, Mode, Unit};
+use regex_automata::meta::Regex;
+use regex_automata::{Anchored, Input};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 /// Corpus files read as text, and as JSON records.
 const TEXT_TAGS: [&str; 7] = ["text", "syslog", "kv", "access", "cef", "w3c", "csv"];
 const JSON_TAGS: [&str; 1] = ["json"];
+/// Corpus files read for URL userinfo: the text files, and the URL parser's cases.
+const USERINFO_TAGS: [&str; 8] = ["text", "syslog", "kv", "access", "cef", "w3c", "csv", "uri"];
 
 const PATTERNS: [&str; 8] = [
     r"^\d{4}-\d{2}-\d{2}",
@@ -135,7 +140,7 @@ fn entry(files: usize, digests: BTreeMap<String, (usize, String)>) -> Value {
 }
 
 fn scrub_digests() -> Value {
-    let scrubber = Scrubber::gitleaks().unwrap();
+    let scrubber = Scrubber::bundled().unwrap();
     let mut scratch = scrubber.scratch();
     let mut report = scrubber.report();
     let all = records(&TEXT_TAGS);
@@ -179,25 +184,48 @@ fn strmatch_digests() -> Value {
     entry(all.len(), rows)
 }
 
+/// Byte spans of `field` in `text` as the binding's `find_all` reads them:
+/// the field's scan at each char, its regex anchored there where it defers.
+/// `regex` holds the field's regex, built on its first defer.
+fn field_spans(field: &Field, regex: &OnceCell<Regex>, text: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut at = 0;
+    while at < text.len() {
+        let end = match (field.scan)(text.as_bytes(), at) {
+            Scan::Match(end) => Some(end),
+            Scan::NoMatch => None,
+            // Defer, or an answer a later grippo adds: the regex says.
+            _ => regex
+                .get_or_init(|| Regex::new(field.regex).unwrap())
+                .find(Input::new(text).range(at..).anchored(Anchored::Yes))
+                .map(|m| m.end()),
+        };
+        match end {
+            Some(end) if end > at => {
+                spans.push((at, end));
+                at = end;
+            }
+            _ => at += text[at..].chars().next().map_or(1, char::len_utf8),
+        }
+    }
+    spans
+}
+
 fn field_digests() -> Value {
-    let regexes: Vec<Regex> = FIELDS
-        .iter()
-        .map(|name| Regex::new(field(name).unwrap().regex).unwrap())
-        .collect();
+    let fields: Vec<&Field> = FIELDS.iter().map(|name| field(name).unwrap()).collect();
+    let regexes: Vec<OnceCell<Regex>> = fields.iter().map(|_| OnceCell::new()).collect();
     let all = records(&TEXT_TAGS);
     let mut rows = BTreeMap::new();
     for (key, texts) in &all {
         let mut feed = Feed(Sha256::new());
         for text in texts {
-            for re in &regexes {
+            for (f, regex) in fields.iter().zip(&regexes) {
                 let mut at = (0, 0);
-                let spans: Vec<(usize, usize)> = re
-                    .find_iter(text)
-                    .filter_map(Result::ok)
-                    .filter(|m| m.end() > m.start())
-                    .map(|m| {
-                        let start = char_at(text, m.start(), &mut at);
-                        (start, char_at(text, m.end(), &mut at))
+                let spans: Vec<(usize, usize)> = field_spans(f, regex, text)
+                    .into_iter()
+                    .map(|(start, end)| {
+                        let start = char_at(text, start, &mut at);
+                        (start, char_at(text, end, &mut at))
                     })
                     .collect();
                 feed.number(spans.len());
@@ -234,6 +262,23 @@ fn expr_digests() -> Value {
     entry(all.len(), rows)
 }
 
+fn userinfo_digests() -> Value {
+    let all = records(&USERINFO_TAGS);
+    let mut rows = BTreeMap::new();
+    for (key, texts) in &all {
+        let mut feed = Feed(Sha256::new());
+        for text in texts {
+            let found = url_userinfos(text);
+            feed.number(found.len());
+            for userinfo in found {
+                feed.bytes(userinfo.as_bytes());
+            }
+        }
+        rows.insert(key.clone(), (texts.len(), hex(feed)));
+    }
+    entry(all.len(), rows)
+}
+
 fn golden() -> Value {
     json!({
         "patterns": PATTERNS,
@@ -241,11 +286,13 @@ fn golden() -> Value {
         "filters": FILTERS,
         "text_tags": TEXT_TAGS,
         "json_tags": JSON_TAGS,
+        "userinfo_tags": USERINFO_TAGS,
         "digests": {
             "scrub": scrub_digests(),
             "strmatch": strmatch_digests(),
             "field": field_digests(),
             "expr": expr_digests(),
+            "userinfo": userinfo_digests(),
         },
     })
 }

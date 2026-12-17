@@ -14,7 +14,7 @@
 //! - `strptime`: the jiff format that reads the same text as `java/iso`, for
 //!   what the translation costs.
 //! - `strptime/httpdate`: an access log's timestamp, `%d/%b/%Y:%H:%M:%S %z`,
-//!   the date step of `examples/instr_w2.rs`.
+//!   the date step of grippo-bench's app group (`transform`).
 //! - `epoch`: `Auto` against the unit named, on a millisecond count.
 //! - `render/*`: one instant written as RFC 3339 with milliseconds, through
 //!   the Java-style pattern that spells the same text, and through the
@@ -39,10 +39,7 @@ use jiff::Timestamp;
 use jiff::tz::{Offset, TimeZone};
 
 fn bench(c: &mut Criterion) {
-    let d = TimeDefaults {
-        year: Some(2026),
-        ..TimeDefaults::default()
-    };
+    let d = TimeDefaults::default().with_year(2026);
     let java = |p: &str| TimeFormat::strptime(StrptimeDialect::Java, p).unwrap();
     let cases: [(&str, TimeFormat, &[u8], &[u8]); 8] = [
         (

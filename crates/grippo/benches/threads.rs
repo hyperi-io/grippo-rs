@@ -21,7 +21,8 @@
 //! exporter does. `batched` is the shared plan through `ParsePlan::batch`,
 //! which adds to those counters once in 64 records. `fresh` is a shared grok
 //! parser the bench's own thread never parsed with, so a worker owns the
-//! fast slot of each pool inside it.
+//! fast slot of each pool inside it. `plain` is the shared scrubber's
+//! `scrub_text`, its buffers from the rules' pool.
 //!
 //! Run with `cargo bench --bench threads --all-features`.
 
@@ -222,7 +223,7 @@ fn plan(chain: &str, line: &[u8], layers: usize) -> ParsePlan {
     let mut fields = Count::default();
     let outcome = plan.parse(line, &mut fields);
     assert_eq!(
-        (outcome.status, outcome.layers),
+        (outcome.status(), outcome.layers()),
         (ParseStatus::Parsed, layers),
         "{chain}"
     );
@@ -231,7 +232,7 @@ fn plan(chain: &str, line: &[u8], layers: usize) -> ParsePlan {
 }
 
 fn scrubber(text: &str, redacts: bool) -> Scrubber {
-    let scrubber = Scrubber::gitleaks().unwrap();
+    let scrubber = Scrubber::bundled().unwrap();
     let redacted = scrubber
         .scrub_text_with(
             text.as_bytes(),
@@ -284,7 +285,7 @@ fn parse_arms(c: &mut Criterion, counts: &[usize], suffix: &str) {
         let record = |plan: &ParsePlan, scratch: &mut ScanScratch| {
             let mut out = Count::default();
             let outcome = plan.parse_with(black_box(line), scratch, &mut out);
-            black_box((outcome.layers, out.0));
+            black_box((outcome.layers(), out.0));
         };
         let mut g = c.benchmark_group(format!("threads/plan_{name}{suffix}"));
         for &threads in counts {
@@ -306,7 +307,7 @@ fn parse_arms(c: &mut Criterion, counts: &[usize], suffix: &str) {
                 move || {
                     let mut out = Count::default();
                     let outcome = batch.parse(black_box(line), &mut out);
-                    black_box((outcome.layers, out.0));
+                    black_box((outcome.layers(), out.0));
                     held += 1;
                     if held == 64 {
                         batch.publish();
@@ -344,6 +345,13 @@ fn scrub_arms(c: &mut Criterion, counts: &[usize]) {
                 let own = scrubber(text, name == "secret");
                 let (mut scratch, mut report) = (own.scratch(), own.report());
                 move || record(&own, &mut scratch, &mut report)
+            });
+            // The plain call: buffers from the rules' pool, against `shared`.
+            scaled(&mut g, "plain", threads, || {
+                let shared = &shared;
+                move || {
+                    black_box(shared.scrub_text(black_box(text.as_bytes())));
+                }
             });
         }
         g.finish();

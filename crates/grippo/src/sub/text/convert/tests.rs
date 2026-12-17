@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/text/convert/tests.rs
+// Purpose:   Tests for converting field text to typed values
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use proptest::prelude::*;

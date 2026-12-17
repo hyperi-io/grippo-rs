@@ -26,11 +26,11 @@ python3 scripts/corpus_fetch.py --only loghub-2k
 env GRIPPO_CORPUS=/data/corpus cargo nextest run --all-features
 ```
 
-The cache is `$GRIPPO_CORPUS`, else `~/.cache/grippo-corpus`. loghub asks anyone who uses its logs to cite it: Jieming Zhu, Shilin He, Pinjia He, Jinyang Liu and Michael R. Lyu, 'Loghub: A Large Collection of System Log Datasets for AI-driven Log Analytics', ISSRE 2023. Its notice stays with the cache, never in git. `python3 fuzz/seed_from_corpus.py` seeds the `parsers` fuzz target from the committed tier.
+The cache is `$GRIPPO_CORPUS`, else `~/.cache/grippo-corpus`. loghub asks anyone who uses its logs to cite it: Jieming Zhu, Shilin He, Pinjia He, Jinyang Liu and Michael R. Lyu, 'Loghub: A Large Collection of System Log Datasets for AI-driven Log Analytics', ISSRE 2023. Its notice stays with the cache, never in git. `python3 fuzz/seed_from_corpus.py` seeds the `parsers`, `factory` and `framers` fuzz targets from the committed tier.
 
 ## Logs we produce
 
-`own-syslog`, `own-httpd`, `own-nginx` and `own-zookeeper` are the output of real servers run in containers. `windows-lab` is PowerShell 5.1 and event log output from two Windows images. We made them, so they're Apache-2.0 and need no upstream (`fetch = "own"` in the manifest). CI sees them, and it never sees fail2ban's or loghub's local samples, so they cover the same formats where a stock image exists.
+`own-syslog`, `own-httpd`, `own-nginx` and `own-zookeeper` are the output of real servers run in containers. `windows-lab` is PowerShell 5.1 and event log output from two Windows images. `lab-hec` is what the OpenTelemetry Collector's Splunk HEC exporter posted, and `lab-beats` is what Filebeat wrote, both run in containers pinned by digest over synthetic logs. We made them, so they're Apache-2.0 and need no upstream (`fetch = "own"` in the manifest). CI sees them, and it never sees fail2ban's or loghub's local samples, so they cover the same formats where a stock image exists.
 
 `scripts/own_logs.py` builds four images pinned by digest: Debian trixie running sshd, postfix, dovecot, named, vsftpd, cron and rsyslog, then httpd, nginx and ZooKeeper. `scripts/own_logs/traffic.py` drives them the same way every run, from RFC 5737 and RFC 3849 addresses, and the logs are kept unchanged. rsyslog writes each program's lines as RFC 3164 with a PRI, as RFC 5424, and in the file format with no PRI. The run stops before it writes anything if a log holds an address or name outside those ranges and example.com, example.org and example.net.
 
@@ -47,7 +47,7 @@ Find it first. Other parser projects' test fixtures and published sample sets ar
 
 Then read the licence. Read the file in the repo itself, not the badge on the GitHub page, which says `NOASSERTION` for half of them. The rule is short:
 
-- MIT and its curl variant, BSD, Apache-2.0, CC0 and CC-BY can be committed. CC-BY needs a line saying what we changed, and the row's `changes` field is that line.
+- MIT and its curl variant, BSD, Apache-2.0, CC0, CC-BY, the Unicode licence (CLDR data) and SQLite's public-domain blessing can be committed. CC-BY needs a line saying what we changed, and the row's `changes` field is that line.
 - A page that names no licence but says the data 'may be freely redistributed' can be committed too, as `LicenseRef-freely-redistributed` with the sentence quoted in `licence_read`. NASA's 1995 web log is the one case, its client hosts swapped for stand-ins first.
 - GPL, research-only, a product's own licence terms and anything unclear stay local. They never go in git, trimmed or not.
 - Nothing under a source-available licence that limits competing use, either tier.
@@ -60,7 +60,8 @@ Add the row. Pin `ref` to a commit, never a branch. Tag each file with the forma
 
 ## A test over the corpus
 
-```rust
+<!-- doctest: ignored, a fragment of the crate's test helpers, which an outside crate can't reach -->
+```rust,ignore
 use crate::shared_tests::corpus::{Join, Tally, for_each_record_of};
 
 let mut tally = Tally::default();
@@ -83,7 +84,7 @@ What a test may assert on real data is what holds for any input:
 - no panic, and a cost that grows in proportion to the input
 - a typed answer: a match, a no-match or an error, never an abort
 - a field written back through the parser's own escape reads back the same
-- agreement with an oracle where we have one: the regex a grok pattern expands to, the regex crate for strmatch, cel for CEL, ua-parser for user agents, serde_json for JSON, jiff for ISO timestamps
+- agreement with a reference engine where we have one: the regex a grok pattern expands to, the regex crate for strmatch, cel for CEL, ua-parser for user agents, serde_json for JSON, jiff for ISO timestamps
 - the same answer alone and mid-stream, and the same records at any read size
 - the hit floor
 
@@ -96,6 +97,10 @@ Each test also feeds the parser two mutations of every record, a stray 0xff in t
 It's a bug in the parser. Keep the line.
 
 Fix the parser, and add the line as a hand-written case beside the fix so the reason is on record. If the fix has to wait, put the line in an `#[ignore]` test whose reason names the bug and the source line, and let the corpus loop skip that one record. Never trim the line out of the corpus and never loosen the check to make it pass.
+
+## Hostile input
+
+`crates/grippo/tests/hostile_input.rs` runs every format the build has, and an instance of each one that builds only from settings, over hostile rows on a worker's stack with its bytes counted. A corpus record over its bound on a chain that reaches grok is parsed again, and passes when that warm parse is in bound, because grok's lazy DFA cache grows on a thread up to 2 MiB as records reach new states. Its growth checks count user-space instructions. A host that gives no count (a VM with no PMU, or `perf_event_paranoid` above 2) skips each one with a `SKIPPED` line and a running total. With `GRIPPO_REQUIRE_PMU` set a skip is a failure, so the bench host can't pass a growth check it never ran. The local gate sets it, because the build hosts have a PMU. Hosted CI runners have none, so CI skips every growth check and the local gate is where they run.
 
 ## Gaps
 

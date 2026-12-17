@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/record/record/xml/tests.rs
+// Purpose:   Tests for reading raw XML as a record
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 //! XML read as a record, walked and written back, against roxmltree reading
 //! the same document into a tree.
 
@@ -270,7 +278,7 @@ fn walked(xml: Xml<'_>) -> Result<Vec<(usize, String, Kind, String)>, Miss> {
     nodes
         .into_iter()
         .map(|n| {
-            let key = n.key.map(Cow::into_owned).unwrap_or_default();
+            let key = n.key.map_or_default(Cow::into_owned);
             Ok((n.depth, key, n.kind, xml.text(n.at)?.into_owned()))
         })
         .collect()
@@ -436,7 +444,7 @@ fn text_no_element_holds_is_written_back_in_place() {
                <!--q--><?p d?></r><!--e-->";
     let xml = Xml::new(doc.as_bytes());
     let mut nodes = Vec::new();
-    xml.walk(|n| nodes.push((n.key.map(Cow::into_owned).unwrap_or_default(), n.at)))
+    xml.walk(|n| nodes.push((n.key.map_or_default(Cow::into_owned), n.at)))
         .unwrap();
     let edits: Vec<(XmlAt, &[u8])> = nodes
         .iter()
@@ -747,4 +755,42 @@ fn find_all_passes_nested_content_once() {
         "{passed} bytes passed in {} bytes",
         doc.len()
     );
+}
+
+#[test]
+fn two_edits_to_one_empty_element_are_refused() {
+    let xml = Xml::new(b"<r><e></e></r>");
+    let e = xml.find(&["r", "e"]).unwrap();
+    let mut out = Vec::new();
+    let got = xml.splice_text(&[(e, &b"x"[..]), (e, &b"y"[..])], &mut out);
+    assert_eq!(
+        got,
+        Err(Miss::Malformed),
+        "{}",
+        String::from_utf8_lossy(&out)
+    );
+}
+
+#[test]
+fn two_edits_to_one_attribute_are_refused() {
+    let xml = Xml::new(b"<r><a x=\"1\"/></r>");
+    let x = xml.find(&["r", "a", "@x"]).unwrap();
+    let mut out = Vec::new();
+    let got = xml.splice_text(&[(x, &b"p"[..]), (x, &b"q"[..])], &mut out);
+    assert_eq!(
+        got,
+        Err(Miss::Malformed),
+        "{}",
+        String::from_utf8_lossy(&out)
+    );
+}
+
+#[test]
+fn a_keyed_rule_with_a_quoted_dotted_name_applies() {
+    let rules = [crate::sub::record::xml::Keyed::new(
+        r#"Event["a.b"]"#,
+        "Name",
+    )];
+    let xml = Xml::new(br#"<Event><a.b Name="k">v</a.b></Event>"#).with_keyed(&rules);
+    assert_eq!(read(xml, &["Event", "k"]), s("v"));
 }

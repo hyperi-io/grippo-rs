@@ -22,20 +22,27 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt::NumBuffer;
 use std::ops::Range;
 
-use crate::sub::core::Value;
+use thiserror::Error;
 
-use crate::sub::record::json::string_pieces;
+use crate::sub::core::Value;
+use crate::sub::kernel::kernel::json::quote_str;
+
 use crate::sub::record::number::{Number, NumberReading, Whole, number_from_hint, whole};
 use crate::sub::record::parse::{FieldValue, Fields, Hint};
 use crate::sub::record::path::{after_key, below, first_key, keys};
 
 use super::{Kind, Miss, Node, Reads, Record, Walk, Wanted, json, number};
+use tree::NameTree;
 
 /// How deep an object built from dotted names may nest before it's refused
 /// as malformed, so the build's recursion stays bounded.
 const MAX_NESTING: usize = 64;
+
+/// How many fields a walk marks seen on the stack, past which it uses the heap.
+const SEEN_ON_STACK: usize = 64;
 
 /// Where a value sits in [`Fields`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,7 +81,7 @@ impl<'a, 'v: 'a> Record<'a> for &'a Fields<'v> {
         reads: &Reads,
         wanted: &Wanted,
         mut out: F,
-    ) {
+    ) -> bool {
         let level = Level::new(self, Within::All, None);
         let groups: HashMap<&str, &[usize]> = level
             .keys
@@ -92,6 +99,7 @@ impl<'a, 'v: 'a> Record<'a> for &'a Fields<'v> {
                 locate_in(self, named(self, group.iter().copied()), None, path).map(FieldsAt),
             );
         }
+        false
     }
 
     fn find_below<K: AsRef<str>>(self, at: FieldsAt<'a>, path: &[K]) -> Result<FieldsAt<'a>, Miss> {
@@ -156,7 +164,7 @@ impl<'a, 'v: 'a> Record<'a> for &'a Fields<'v> {
             Place::Json(_, raw) => json::text(raw),
             place => {
                 let mut out = String::new();
-                write_json(self, place, Within::All, 0, &mut out)?;
+                write_place(self, place, Form::Text, &mut out).map_err(miss)?;
                 Ok(Cow::Owned(out))
             }
         }
@@ -173,12 +181,19 @@ impl<'a, 'v: 'a> Walk<'a> for &'a Fields<'v> {
         if names(self).any(|name| keys(name).nth(MAX_NESTING + 1).is_some()) {
             return Err(Miss::Malformed);
         }
-        let mut seen = vec![false; self.len()];
-        members(self, Within::All, None, 0, &mut seen, &mut visit)?;
+        let mut stack = [false; SEEN_ON_STACK];
+        let mut heap;
+        let seen: &mut [bool] = if self.len() <= SEEN_ON_STACK {
+            &mut stack[..self.len()]
+        } else {
+            heap = vec![false; self.len()];
+            &mut heap
+        };
+        members(self, Within::All, None, 0, seen, &mut visit)?;
         for i in 0..self.len() {
             if !seen[i] {
                 let key = Cow::Borrowed(name_at(self, i));
-                one(self, i, 0, Some(key), &mut seen, &mut visit)?;
+                one(self, i, 0, Some(key), seen, &mut visit)?;
             }
         }
         Ok(())
@@ -189,10 +204,11 @@ impl<'a, 'v: 'a> Walk<'a> for &'a Fields<'v> {
     fn walk_named<F: FnMut(Node<'a, FieldsAt<'a>>)>(
         self,
         visit: F,
-        names_of: &dyn Fn(super::Name<'_>),
+        names_of: &dyn Fn(super::Name<'_>, super::NameKeys<'_>),
     ) -> Result<(), Miss> {
         for name in names(self) {
-            names_of(super::Name::Path(name.as_bytes()));
+            let path = |visit: super::KeyVisit<'_>| keys(name).try_for_each(|key| visit(&key));
+            names_of(super::Name::Path(name.as_bytes()), Some(&path));
         }
         self.walk(visit)
     }
@@ -326,8 +342,13 @@ fn json_root(fields: &Fields<'_>, i: usize, raw: &str) -> bool {
 /// root the walk gives, so a lookup reads the same text the walk does.
 /// `Malformed` when it isn't JSON, which the walk reads as a string.
 fn json_text(value: Val<'_>) -> Result<&str, Miss> {
+    json_text_within(value, 0)
+}
+
+/// As [`json_text`], for a value written inside `outer` containers.
+fn json_text_within(value: Val<'_>, outer: usize) -> Result<&str, Miss> {
     let text = value.utf8()?;
-    if !json::valid(text) {
+    if !json::valid_within(text, outer) {
         return Err(Miss::Malformed);
     }
     Ok(text.trim_matches(JSON_SPACE))
@@ -353,13 +374,12 @@ enum Within<'p> {
 }
 
 impl Within<'_> {
-    /// The fields it holds, in order, each with its name.
-    fn named<'f>(self, fields: &'f Fields<'_>) -> impl Iterator<Item = (usize, &'f str)> {
-        let (all, group) = match self {
-            Self::All => (Some(names(fields).enumerate()), None),
-            Self::Group(group) => (None, Some(named(fields, group.iter().copied()))),
-        };
-        all.into_iter().flatten().chain(group.into_iter().flatten())
+    /// How many fields it holds.
+    const fn len(self, fields: &Fields<'_>) -> usize {
+        match self {
+            Self::All => fields.len(),
+            Self::Group(group) => group.len(),
+        }
     }
 }
 
@@ -375,16 +395,21 @@ struct Level<'a> {
 impl<'a> Level<'a> {
     /// The fields in `within` below `prefix`, `None` for the root.
     fn new(fields: &'a Fields<'_>, within: Within<'_>, prefix: Option<&str>) -> Self {
-        let mut keyed: Vec<(Cow<'a, str>, usize)> = within
-            .named(fields)
-            .filter_map(|(i, name)| {
-                let rest = under(name, prefix)?;
-                Some((first_key(rest).0, i))
-            })
-            .collect();
+        let mut keyed: Vec<(Cow<'a, str>, usize)> = Vec::with_capacity(within.len(fields));
+        let mut keep = |i: usize, name: &'a str| {
+            if let Some(rest) = under(name, prefix) {
+                keyed.push((first_key(rest).0, i));
+            }
+        };
+        match within {
+            Within::All => names(fields)
+                .enumerate()
+                .for_each(|(i, name)| keep(i, name)),
+            Within::Group(group) => group.iter().for_each(|&i| keep(i, name_at(fields, i))),
+        }
         keyed.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
         let mut order = Vec::with_capacity(keyed.len());
-        let mut keys: Vec<(Cow<'a, str>, Range<usize>)> = Vec::new();
+        let mut keys: Vec<(Cow<'a, str>, Range<usize>)> = Vec::with_capacity(keyed.len());
         for (key, i) in keyed {
             match keys.last_mut() {
                 Some((last, run)) if *last == key => run.end += 1,
@@ -595,9 +620,15 @@ pub fn write_strings(fields: &mut Fields<'_>, mut edits: Vec<(Spot, Vec<u8>)>) -
         out.extend_from_slice(bytes.get(copied..).ok_or(Miss::Malformed)?);
         fields.set(field, &out, Hint::Json);
     }
-    let (landed, gone) = landings(fields, edits[k..].iter().map(|(spot, _)| spot))?;
+    // A spot that can't land fails before any is written.
+    let mut gone = Vec::new();
+    for (spot, _) in &edits[k..] {
+        landing(fields, spot, &mut gone)?;
+    }
     let mut names: Vec<Option<String>> = Vec::new();
-    for ((_, masked), (i, name)) in edits.drain(k..).zip(landed) {
+    for (spot, masked) in edits.drain(k..) {
+        let (i, name) = landing(fields, &spot, &mut gone)?;
+        let name = name.map(str::to_owned);
         if i >= fields.len() {
             return Err(Miss::Malformed);
         }
@@ -610,75 +641,101 @@ pub fn write_strings(fields: &mut Fields<'_>, mut edits: Vec<(Spot, Vec<u8>)>) -
     if !names.is_empty() {
         fields.rename_each(|i, _| names.get_mut(i).and_then(Option::take));
     }
-    let mut i = 0;
-    fields.retain(|_, _| {
-        i += 1;
-        !gone[i - 1]
-    });
+    if gone.contains(&true) {
+        let mut i = 0;
+        fields.retain(|_, _| {
+            i += 1;
+            !gone[i - 1]
+        });
+    }
     Ok(())
 }
 
 /// The names [`write_strings`] leaves once `edits` are written, in order: a
 /// list or object replaced whole once, under its name, and none below it.
 #[doc(hidden)]
+pub enum NamesAfter<'f> {
+    /// No list or object is replaced whole, so every name stands.
+    Written(&'f Fields<'f>),
+    /// The names left once a list or object is replaced whole.
+    Edited(Vec<Cow<'f, str>>),
+}
+
+impl NamesAfter<'_> {
+    /// The names, in order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &str> {
+        let len = match self {
+            Self::Written(fields) => fields.len(),
+            Self::Edited(names) => names.len(),
+        };
+        (0..len).map(|i| match self {
+            Self::Written(fields) => name_at(fields, i),
+            Self::Edited(names) => &*names[i],
+        })
+    }
+}
+
+/// See [`NamesAfter`].
+#[doc(hidden)]
 pub fn names_after<'f>(
     fields: &'f Fields<'_>,
     edits: &[(Spot, Vec<u8>)],
-) -> Result<Vec<Cow<'f, str>>, Miss> {
-    let whole = edits
-        .iter()
-        .map(|(spot, _)| spot)
-        .filter(|spot| !matches!(spot, Spot::Inside { .. }));
-    let (landed, gone) = landings(fields, whole)?;
-    let mut all: Vec<Cow<'f, str>> = names(fields).map(Cow::Borrowed).collect();
-    for (i, name) in landed {
-        if let Some(name) = name {
-            all[i] = Cow::Owned(name);
+) -> Result<NamesAfter<'f>, Miss> {
+    let (mut gone, mut named) = (Vec::new(), Vec::new());
+    for (spot, _) in edits {
+        if !matches!(spot, Spot::Inside { .. })
+            && let (i, Some(name)) = landing(fields, spot, &mut gone)?
+        {
+            named.push((i, name));
         }
     }
-    Ok(all
-        .into_iter()
-        .zip(gone)
-        .filter_map(|(name, gone)| (!gone).then_some(name))
-        .collect())
+    if gone.is_empty() {
+        return Ok(NamesAfter::Written(fields));
+    }
+    let mut all: Vec<Cow<'f, str>> = names(fields).map(Cow::Borrowed).collect();
+    for (i, name) in named {
+        all[i] = Cow::Borrowed(name);
+    }
+    Ok(NamesAfter::Edited(
+        all.into_iter()
+            .zip(gone)
+            .filter_map(|(name, gone)| (!gone).then_some(name))
+            .collect(),
+    ))
 }
 
-/// Where each spot outside a `Hint::Json` field lands: the field written,
-/// with the name it takes when an object is replaced whole, and whether
-/// each field goes, as one below a list or object replaced whole does.
-type Landings = (Vec<(usize, Option<String>)>, Vec<bool>);
-
-/// See [`Landings`].
-fn landings<'s>(
-    fields: &Fields<'_>,
-    spots: impl Iterator<Item = &'s Spot>,
-) -> Result<Landings, Miss> {
-    let mut gone = vec![false; fields.len()];
-    let mut landed = Vec::new();
-    for spot in spots {
-        landed.push(match *spot {
-            Spot::One(i) => (i, None),
-            Spot::Many(first) => {
-                let name = fields.name_at(first).ok_or(Miss::Malformed)?;
-                for (i, n) in names(fields).enumerate() {
-                    gone[i] |= i != first && same_name(n, name);
-                }
-                (first, None)
+/// Where a spot outside a `Hint::Json` field lands: the field written, with
+/// the name it takes when an object is replaced whole. A list or object
+/// replaced whole marks each field below it in `gone`, which stays empty
+/// until one is.
+fn landing<'f>(
+    fields: &'f Fields<'_>,
+    spot: &Spot,
+    gone: &mut Vec<bool>,
+) -> Result<(usize, Option<&'f str>), Miss> {
+    Ok(match *spot {
+        Spot::One(i) => (i, None),
+        Spot::Many(first) => {
+            let name = fields.name_at(first).ok_or(Miss::Malformed)?;
+            gone.resize(fields.len(), false);
+            for (i, n) in names(fields).enumerate() {
+                gone[i] |= i != first && same_name(n, name);
             }
-            Spot::Object { witness, len } => {
-                let prefix = prefix_of(fields, witness, len)?;
-                let mut members = (0..fields.len())
-                    .filter(|&i| under(name_at(fields, i), Some(prefix)).is_some());
-                let first = members.next().ok_or(Miss::Malformed)?;
-                for i in members {
-                    gone[i] = true;
-                }
-                (first, Some(prefix.to_owned()))
+            (first, None)
+        }
+        Spot::Object { witness, len } => {
+            let prefix = prefix_of(fields, witness, len)?;
+            let mut members =
+                (0..fields.len()).filter(|&i| under(name_at(fields, i), Some(prefix)).is_some());
+            let first = members.next().ok_or(Miss::Malformed)?;
+            gone.resize(fields.len(), false);
+            for i in members {
+                gone[i] = true;
             }
-            Spot::Inside { .. } => return Err(Miss::Malformed),
-        });
-    }
-    Ok((landed, gone))
+            (first, Some(prefix))
+        }
+        Spot::Inside { .. } => return Err(Miss::Malformed),
+    })
 }
 
 /// How a field's name stands to a path below the same prefix.
@@ -767,7 +824,13 @@ fn under<'n>(name: &'n str, prefix: Option<&str>) -> Option<&'n str> {
     let Some(p) = prefix else {
         return Some(name);
     };
-    match name.strip_prefix(p).and_then(below) {
+    // An empty prefix is the one key `""` spelled plain, so a quoted part after it is that key.
+    let found = if p.is_empty() {
+        name.strip_prefix('.')
+    } else {
+        name.strip_prefix(p).and_then(below)
+    };
+    match found {
         None if spelled_apart(name, p) => under_keys(name, p),
         found => found,
     }
@@ -786,7 +849,8 @@ fn under_keys<'n>(name: &'n str, prefix: &str) -> Option<&'n str> {
         }
         left = after;
     }
-    below(left)
+    // What follows a key is the next key as `keys` reads it, a bare `[` after a quoted part included.
+    after_key(left)
 }
 
 /// The place `path` names below `prefix`, `None` for the record's root. A
@@ -967,14 +1031,18 @@ fn read<'a>(
             scalar(value, reading)?.ok_or(Miss::Malformed)
         }
         Place::Json(_, raw) => json::value(raw, reading),
-        place @ (Place::Many(_) | Place::Object { .. }) => container(fields, place),
+        place @ (Place::Many(_) | Place::Object { .. }) => container(fields, place, reading),
     }
 }
 
-/// A list's or an object's value, its JSON built.
-fn container<'a>(fields: &Fields<'_>, place: Place<'_>) -> Result<Value<'a>, Miss> {
+/// A list's or an object's value, its JSON built with numbers under `reading`.
+fn container<'a>(
+    fields: &Fields<'_>,
+    place: Place<'_>,
+    reading: NumberReading,
+) -> Result<Value<'a>, Miss> {
     let mut out = String::new();
-    write_json(fields, place, Within::All, 0, &mut out)?;
+    write_place(fields, place, Form::Value(reading), &mut out).map_err(miss)?;
     Ok(if matches!(place, Place::Many(_)) {
         Value::List(Cow::Owned(out))
     } else {
@@ -1009,132 +1077,310 @@ fn scalar(value: Val<'_>, reading: NumberReading) -> Result<Option<Value<'_>>, M
     }))
 }
 
-/// Appends the JSON for `place`, found among the fields in `within`.
-fn write_json(
+/// What [`write_json`] writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// A record's text: numbers read as cel, and the text need not be JSON
+    /// `serde_json` reads.
+    Text,
+    /// A value's JSON, its numbers under the reading. A name below a name that
+    /// holds a value is left out.
+    Value(NumberReading),
+    /// A whole record's JSON. As [`Form::Value`], except that a name below a
+    /// name that holds a value is written beside it, the value under `#text`.
+    Record(NumberReading),
+}
+
+impl Form {
+    const fn reading(self) -> Option<NumberReading> {
+        match self {
+            Self::Text => None,
+            Self::Value(reading) | Self::Record(reading) => Some(reading),
+        }
+    }
+}
+
+/// Why [`Fields::write_json`] can't write a record as JSON. A record that
+/// raises one is never written in part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum FieldsJsonError {
+    /// Names or `Hint::Json` values nest more than 64 containers deep.
+    #[error("the record nests more than {max} containers deep", max = MAX_NESTING)]
+    TooDeep,
+    /// One key can't hold what the names ask of it. Either a name written
+    /// more than once has names below it, or a name below a value is `#text`,
+    /// the key the value is written under.
+    #[error("field {field} can't share its key with the names below it")]
+    Clash {
+        /// The position of the field that holds the value, as
+        /// [`Fields::name_at`] takes it.
+        field: usize,
+    },
+    /// A `Hint::Json` field isn't JSON `serde_json` reads where it sits: it
+    /// isn't valid, isn't UTF-8 or nests past the depth `serde_json` reads.
+    #[error("field {field} is hinted as JSON and isn't JSON serde_json reads")]
+    RawJson {
+        /// The position of the field.
+        field: usize,
+    },
+    /// A field that isn't JSON holds bytes that aren't UTF-8, which no JSON
+    /// string spells.
+    #[error("field {field} isn't UTF-8")]
+    NotUtf8 {
+        /// The position of the field.
+        field: usize,
+    },
+    /// The fields can't be read, as a position past their end can't. A parser
+    /// doesn't write such a record.
+    #[error("the fields can't be read: {0}")]
+    Read(#[from] Miss),
+}
+
+/// The [`Miss`] a read of a record gives for what stopped a write.
+const fn miss(error: FieldsJsonError) -> Miss {
+    match error {
+        FieldsJsonError::Read(miss) => miss,
+        _ => Miss::Malformed,
+    }
+}
+
+impl Fields<'_> {
+    /// Appends the record to `out` as one JSON object that `serde_json` reads.
+    ///
+    /// Names nest as [`Record`] reads them: `a.b` is the key `b` in the object
+    /// `a`, a name written more than once is a list, and a `Hint::Json` value
+    /// is written as its JSON. Keys come in first-written order. An empty
+    /// record is `{}`.
+    ///
+    /// Where a name holds a value and names sit below it, as XML's `x` and
+    /// `x.@attr` do, the value is written in the object of the names below
+    /// under `#text`, as xmltodict writes it. Where a parser marked a repeat
+    /// with [`FieldSink::repeat`](crate::parse::FieldSink::repeat), as the XML
+    /// parser does, the name is a list with one value for each element. With
+    /// no mark, a name written more than once with names below it is a
+    /// [`FieldsJsonError::Clash`].
+    ///
+    /// A number is written under `reading`. `NumberReading::Exact` writes a
+    /// `Float` field as spelled where the text is a JSON number, so a long
+    /// integer and `-0` keep their text. `NumberReading::Cel` writes the double
+    /// cel reads from it. An `Int` field's whole number is written from its
+    /// digits under either, so none is rounded.
+    ///
+    /// JSON has no number for NaN or an infinity, so a native float that
+    /// isn't finite is written as the string `"NaN"`, `"Infinity"` or
+    /// `"-Infinity"`, never as `null`. Text that is no finite number, `inf`
+    /// and `1e999` among it, is written as a string of that text.
+    ///
+    /// ```
+    /// use grippo::number::NumberReading;
+    /// use grippo::parse::{FieldSink, FieldValue, Fields, Hint};
+    ///
+    /// let mut fields = Fields::new();
+    /// fields.field("host", FieldValue::borrowed(b"web-1", Hint::Text));
+    /// fields.field("http.status", FieldValue::borrowed(b"404", Hint::Int));
+    /// fields.field("tag", FieldValue::borrowed(b"a", Hint::Text));
+    /// fields.field("tag", FieldValue::borrowed(b"b", Hint::Text));
+    ///
+    /// let mut json = String::new();
+    /// fields.write_json(NumberReading::Exact, &mut json)?;
+    /// assert_eq!(json, r#"{"host":"web-1","http":{"status":404},"tag":["a","b"]}"#);
+    /// # Ok::<(), grippo::record::FieldsJsonError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`FieldsJsonError::Clash`] where one key can't hold what the names ask
+    /// of it, [`FieldsJsonError::TooDeep`] past 64 containers,
+    /// [`FieldsJsonError::RawJson`] for a `Hint::Json` field that isn't JSON
+    /// and [`FieldsJsonError::NotUtf8`] for any other field that isn't text.
+    /// `out` is left as it was.
+    pub fn write_json(
+        &self,
+        reading: NumberReading,
+        out: &mut String,
+    ) -> Result<(), FieldsJsonError> {
+        if stream::write(self, reading, out).is_ok() {
+            return Ok(());
+        }
+        self.write_tree(reading, out)
+    }
+
+    /// [`Fields::write_json`] through the tree of the names, which writes every record the names
+    /// allow and raises the errors.
+    fn write_tree(&self, reading: NumberReading, out: &mut String) -> Result<(), FieldsJsonError> {
+        let start = out.len();
+        let all = names(self).enumerate().map(|(i, name)| (i, Some(name)));
+        let n = self.len();
+        let written = NameTree::new(n, n + n / 2, all, self.repeats())
+            .and_then(|tree| tree.write_object(self, 0, 0, Form::Record(reading), None, out));
+        if written.is_err() {
+            out.truncate(start);
+        }
+        written
+    }
+}
+
+/// Appends the JSON for `place`, written as `form` says, from the tree of the
+/// names at or below it.
+fn write_place(
     fields: &Fields<'_>,
     place: Place<'_>,
-    within: Within<'_>,
-    depth: usize,
+    form: Form,
     out: &mut String,
-) -> Result<(), Miss> {
-    if depth > MAX_NESTING {
-        return Err(Miss::Malformed);
-    }
+) -> Result<(), FieldsJsonError> {
     match place {
-        Place::One(i) => write_value(value(fields, i)?, out),
-        Place::Json(_, raw) => {
+        Place::One(i) => write_value(value(fields, i)?, 0, form.reading(), out),
+        Place::Json(i, raw) => {
+            if form.reading().is_some() && !json::valid_within(raw, 0) {
+                return Err(FieldsJsonError::RawJson { field: i });
+            }
             out.push_str(raw);
             Ok(())
         }
         Place::Many(first) => {
             let name = fields.name_at(first).ok_or(Miss::Malformed)?;
-            out.push('[');
-            let same = within
-                .named(fields)
+            let same = names(fields)
+                .enumerate()
                 .filter(|&(_, n)| same_name(n, name))
-                .map(|(i, _)| i);
-            for (k, i) in same.enumerate() {
-                if k > 0 {
-                    out.push(',');
-                }
-                write_value(value(fields, i)?, out)?;
-            }
-            out.push(']');
-            Ok(())
+                .map(|(i, _)| (i, None));
+            NameTree::new(fields.len(), 0, same, std::iter::empty())?
+                .write_list(fields, 0, 0, form, out)
         }
         Place::Object { witness, len } => {
             let prefix = prefix_of(fields, witness, len)?;
-            let level = Level::new(fields, within, Some(prefix));
-            out.push('{');
-            for (k, (key, run)) in level.keys.iter().enumerate() {
-                if k > 0 {
-                    out.push(',');
-                }
-                write_string(key, out);
-                out.push(':');
-                let group = &level.order[run.clone()];
-                match locate_in(
-                    fields,
-                    named(fields, group.iter().copied()),
-                    Some(prefix),
-                    &[&**key],
-                )? {
-                    child @ Place::Object { witness, len } => {
-                        let below = below_in(fields, group, prefix_of(fields, witness, len)?);
-                        write_json(fields, child, Within::Group(&below), depth + 1, out)?;
-                    }
-                    child => write_json(fields, child, Within::Group(group), depth + 1, out)?,
-                }
-            }
-            out.push('}');
-            Ok(())
+            let below = names(fields)
+                .enumerate()
+                .filter_map(|(i, n)| Some((i, Some(under(n, Some(prefix))?))));
+            NameTree::new(fields.len(), 0, below, std::iter::empty())?
+                .write_object(fields, 0, 0, form, None, out)
         }
     }
 }
 
-/// The digits of an `Int` field's whole number as JSON writes them, or `None`
-/// when the text isn't whole. A number past `u64` keeps every digit.
-fn whole_digits(value: Val<'_>) -> Result<Option<String>, Miss> {
-    Ok(match value.number() {
-        Some(Number::Int(n)) => Some(n.to_string()),
-        Some(Number::UInt(n)) => Some(n.to_string()),
-        _ => {
-            let text = value.utf8()?;
-            matches!(whole(text.as_bytes()), Err(Whole::Past)).then(|| {
-                let digits = text.trim_start_matches(['+', '-']).trim_start_matches('0');
-                let sign = if text.starts_with('-') { "-" } else { "" };
-                format!("{sign}{digits}")
-            })
-        }
-    })
+/// The key a value is written under when names sit below its name.
+const TEXT_KEY: &str = "#text";
+
+/// Appends a `,` where a member was written before, and counts this one.
+fn separate(written: &mut usize, out: &mut String) {
+    if *written > 0 {
+        out.push(',');
+    }
+    *written += 1;
 }
 
-/// Appends one field's value as JSON, read as [`Record::value`] reads it. An
-/// `Int` field's whole number is written from its digits, so none is rounded.
-fn write_value(value: Val<'_>, out: &mut String) -> Result<(), Miss> {
+/// Appends `"#text":` and the value of field `field`, inside `depth` containers.
+fn write_text(
+    fields: &Fields<'_>,
+    field: usize,
+    depth: usize,
+    form: Form,
+    out: &mut String,
+) -> Result<(), FieldsJsonError> {
+    write_string(TEXT_KEY, out);
+    out.push(':');
+    write_value(value(fields, field)?, depth + 1, form.reading(), out)
+}
+
+/// The digits of an `Int` field's whole number past `u64`, or `None` when the
+/// text isn't whole or fits 64 bits. A number past `u64` keeps every digit.
+fn digits_past_u64(value: Val<'_>) -> Result<Option<String>, Miss> {
+    let text = value.utf8()?;
+    Ok(matches!(whole(text.as_bytes()), Err(Whole::Past)).then(|| {
+        let digits = text.trim_start_matches(['+', '-']).trim_start_matches('0');
+        let sign = if text.starts_with('-') { "-" } else { "" };
+        format!("{sign}{digits}")
+    }))
+}
+
+/// Appends one field's value as JSON, inside `outer` containers, a number
+/// under `reading`, `None` for a record's text. An `Int` field's whole number
+/// that reads as a finite double is written from its digits, so none is
+/// rounded. Under [`NumberReading::Exact`] a `Float` field spelled as such a
+/// JSON number is written as spelled, so a long integer and `-0` keep their
+/// text. Any other number is written as the field reads alone.
+fn write_value(
+    value: Val<'_>,
+    outer: usize,
+    reading: Option<NumberReading>,
+    out: &mut String,
+) -> Result<(), FieldsJsonError> {
+    let field = value.i;
+    let not_utf8 = |_: Miss| FieldsJsonError::NotUtf8 { field };
     if value.hint == Hint::Json {
-        out.push_str(json_text(value)?);
+        let text = json_text_within(value, if reading.is_some() { outer } else { 0 })
+            .map_err(|_| FieldsJsonError::RawJson { field })?;
+        out.push_str(text);
         return Ok(());
     }
-    if value.hint == Hint::Int
-        && let Some(digits) = whole_digits(value)?
-    {
-        out.push_str(&digits);
-        return Ok(());
-    }
-    match scalar(value, NumberReading::Cel)? {
-        Some(Value::Str(s)) => write_string(&s, out),
-        Some(Value::Int(n)) => out.push_str(&n.to_string()),
-        Some(Value::UInt(n)) => out.push_str(&n.to_string()),
-        Some(Value::Float(n)) => {
-            out.push_str(&serde_json::to_string(&n).map_err(|_| Miss::Malformed)?);
+    if value.hint == Hint::Int {
+        // A whole number of 64 bits is a JSON number a finite double reads, as it is.
+        match value.number() {
+            Some(Number::Int(n)) => {
+                out.push_str(n.format_into(&mut NumBuffer::new()));
+                return Ok(());
+            }
+            Some(Number::UInt(n)) => {
+                out.push_str(n.format_into(&mut NumBuffer::new()));
+                return Ok(());
+            }
+            _ => {}
         }
+        if let Some(digits) = digits_past_u64(value).map_err(not_utf8)?
+            && (reading.is_none() || json::is_number(&digits))
+        {
+            out.push_str(&digits);
+            return Ok(());
+        }
+    }
+    if value.hint == Hint::Float
+        && reading == Some(NumberReading::Exact)
+        && value.fields.number_at(value.i).is_none()
+    {
+        let text = value.utf8().map_err(not_utf8)?;
+        if json::is_number(text) {
+            out.push_str(text);
+            return Ok(());
+        }
+    }
+    match scalar(value, reading.unwrap_or(NumberReading::Cel)).map_err(not_utf8)? {
+        Some(Value::Str(s)) => write_string(&s, out),
+        Some(Value::Int(n)) => out.push_str(n.format_into(&mut NumBuffer::new())),
+        Some(Value::UInt(n)) => out.push_str(n.format_into(&mut NumBuffer::new())),
+        Some(Value::Float(n)) => write_float(n, out)?,
         Some(Value::Bool(b)) => out.push_str(if b { "true" } else { "false" }),
         Some(Value::Null) => out.push_str("null"),
         // A list or an object, and a kind the core crate adds later.
-        _ => return Err(Miss::Malformed),
+        _ => return Err(Miss::Malformed.into()),
+    }
+    Ok(())
+}
+
+/// Appends a float as its shortest JSON number, or as the string `"NaN"`,
+/// `"Infinity"` or `"-Infinity"` where it has none.
+fn write_float(n: f64, out: &mut String) -> Result<(), FieldsJsonError> {
+    if n.is_finite() {
+        out.push_str(&serde_json::to_string(&n).map_err(|_| Miss::Malformed)?);
+    } else if n.is_nan() {
+        out.push_str(r#""NaN""#);
+    } else if n.is_sign_negative() {
+        out.push_str(r#""-Infinity""#);
+    } else {
+        out.push_str(r#""Infinity""#);
     }
     Ok(())
 }
 
 /// Appends `s` as a JSON string.
 fn write_string(s: &str, out: &mut String) {
-    string_pieces(s, |piece| out.push_str(piece));
+    quote_str(out, s);
 }
 
-#[cfg(all(
-    test,
-    feature = "format-kv",
-    feature = "format-ndjson",
-    feature = "format-xml"
-))]
-mod oracle;
-#[cfg(all(
-    test,
-    feature = "format-kv",
-    feature = "format-ndjson",
-    feature = "format-xml"
-))]
-mod oracle_tests;
+#[cfg(test)]
+mod json_tests;
+mod stream;
+#[cfg(test)]
+mod stream_tests;
 #[cfg(test)]
 mod tests;
+mod tree;

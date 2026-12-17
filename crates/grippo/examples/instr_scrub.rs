@@ -6,18 +6,32 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! `Scrubber::gitleaks()` over the lines a log pipeline writes, one arm each:
+//! `Scrubber::bundled()` over the lines a log pipeline writes, one arm each:
 //!
 //! - `json200-clean`, `json1k-clean`: a JSON log line of about 200 B or 1 KB,
 //!   nothing in it to mask, scrubbed in place in a reused buffer.
 //! - `json200-secret`: a 200 B line whose message holds a token.
 //! - `text-plain`: `scrub_text_with` on a plain log line of about 256 B.
+//! - `text-pooled`: `scrub_text` on the same lines, its buffers from the rules' pool.
 //! - `text-typographic`: `scrub_text_with` on each corpus line holding a
 //!   curly quote or apostrophe, padded to about 256 B as `text-plain` is:
 //!   the dialogue of three chapters of a typeset novel, and 7 lines of
 //!   `naughty-strings` and `regex-testdata`.
 //! - `text-typographic-raw`: the same lines as they are, prose paragraphs
 //!   with their share of 0xE2 bytes.
+//! - `text-many-tokens`: `scrub_text_with` on a line holding 32 tokens and
+//!   3 KiB of plain text after them.
+//! - `text-winpath`: `scrub_text_with` on the same line ending in a Windows path.
+//! - `text-json-escaped`: `scrub_text_with` on a JSON log line of about 256 B whose
+//!   message holds quoted words, so the text holds `\"`.
+//! - `text-url`, `text-url-user`, `text-url-password`: `scrub_text_with` on the
+//!   same line ending in a URL with no userinfo, with a user alone, or with a
+//!   password the URL masker replaces.
+//! - `xml-event`: a Sysmon event of the corpus, scrubbed in place as W4's `scrub` row does, with
+//!   the `xml` feature.
+//! - `value-clean`, `value-secret`: a `serde_json::Value` of the 200 B JSON line, with or without
+//!   a token, scrubbed in place, with the `scrub-json` feature.
+//! - `value-clone`: the copy alone, which `value-secret` pays.
 //! - `fields-clean`: a `Fields` of six values, nothing to mask, scrubbed in place.
 //! - `fields-secret`: a copy of a `Fields` with a token in `msg`, scrubbed in place.
 //! - `fields-clone`: the copy alone, which `fields-secret` pays.
@@ -28,8 +42,41 @@
 //! - `argument-words`: `scrub_argument_with` on each argument of the Sysmon
 //!   command lines in the corpus, each after the argument before it, so bare
 //!   and dashed words name what follows as they do on a real command line.
+//! - `logfp-numbers`: `scrub_text_with` on the corpus lines that hold a bare
+//!   number of 8 to 19 digits, the epochs, dates and ids a `LogFP` member reads.
+//! - `text-keyword`, `text-keyword-dense`: `scrub_text_with` on lines holding
+//!   bundled-rule keywords and no secret, one phrase a line or 256 bytes of them.
+//! - `net-{use,user,json,clean}-{command,regex047,regexmain,none}-{warm,cold}`:
+//!   `scrub_text_with` with the opt-in `net use` and `net user` rules added, as
+//!   the documented command rules, 0.4.7's regexes or main's `net use` regex,
+//!   or the bundled rules alone, on lines ending in a `net use` or `net user`
+//!   command, a JSON record holding both, or `net` commands holding no password.
 //!
-//! It builds against any tree that has `Scrubber::gitleaks`, so one file measures
+//! On a tree without the command rules, the `net-*-command-*` arms fail at setup.
+//!
+//! And the cold arms, each from the bundled rule config's text to one scrub of a 256 B line
+//! that holds a token. The text is parsed, the rules built and the line scrubbed inside the
+//! count, for every arm:
+//!
+//! - `cold-scrub`: `Scrubber::bundled()`, then `scrub_text_with`.
+//! - `cold-scrub-hand`: the config read with the toml crate into the rules the regex crate
+//!   runs (no path gate, a regex it parses as ASCII bytes), a `RegexSet` over their regexes
+//!   and one more for a list of credential key names, then a `Regex` built for each pattern
+//!   that fires and replacing what it finds. Both build ASCII with a size limit of 2 GiB, as
+//!   the scrubber builds its rules.
+//! - `cold-scrub-gated`: the same rules as gitleaks reads them, an aho-corasick scan of
+//!   every rule's literals and then a `Regex` built for each rule whose literal is in
+//!   the line.
+//! - `cold-scrub-clean`, `cold-scrub-gated-clean`: the same on a line with no keyword.
+//! - `cold-*-first`: the first call of a fresh process, a static's one-time init
+//!   included: read it at `N` of 1.
+//!
+//! Setup holds the bytes each hand arm leaves to the scrubber's, and the scrubber's to the
+//! hand set's on the line with a token and to the line itself on the clean one. The hand arms
+//! leave out the entropy floor, the allowlists and the PII checks, so they do less than the
+//! scrubber, and a rule that finds nothing allocates nothing in them as in the scrubber.
+//!
+//! It builds against any tree that has `Scrubber::bundled`, so one file measures
 //! `main` against a change to scrub. Run `instr_scrub json200-clean 200000` under
 //! `perf stat -e instructions:u`, or `scripts/bench_optimised.py instr_scrub
 //! --instructions`.
@@ -40,14 +87,23 @@
     reason = "a workload that fails to build is a bench bug"
 )]
 
+#[path = "common/cold.rs"]
+mod cold;
 #[path = "common/instr.rs"]
 mod instr;
 
+use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::process::ExitCode;
 
+use aho_corasick::AhoCorasick;
 use grippo::parse::{FieldSink, FieldValue, Fields, Hint};
-use grippo::scrub::{JsonBytes, Scrubber};
+#[cfg(feature = "xml")]
+use grippo::scrub::XmlBytes;
+use grippo::scrub::{BUNDLED, JsonBytes, RuleConfig, RuleSpec, Scrubber};
 use instr::{Arm, Iteration};
+use regex::bytes::{NoExpand, Regex, RegexBuilder, RegexSetBuilder};
+use serde::Deserialize;
 
 /// A token the gitleaks rules mask, made at run time so the source holds nothing
 /// a scanner would flag.
@@ -70,6 +126,11 @@ fn line(n: usize, tail: &str) -> String {
     }
     text.push_str(tail);
     text
+}
+
+/// 300 log lines, each ending in the URL text `tail` makes.
+fn url_lines(tail: fn(usize) -> String) -> Vec<String> {
+    (0..300).map(|n| line(n, &tail(n))).collect()
 }
 
 /// The corpus source of typeset prose.
@@ -101,7 +162,7 @@ fn typographic_lines() -> Vec<String> {
 fn text_arm(name: &'static str, lines: fn() -> Vec<String>) -> Arm {
     Arm::new(name, move || {
         let lines = lines();
-        let scrubber = Scrubber::gitleaks().unwrap();
+        let scrubber = Scrubber::bundled().unwrap();
         let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
         Box::new(move |i: usize| {
             report.clear();
@@ -111,6 +172,47 @@ fn text_arm(name: &'static str, lines: fn() -> Vec<String>) -> Arm {
                 .map_or(0, |v| v.len() as u64)
         })
     })
+}
+
+/// Whether `line` holds a bare run of 8 to 19 digits: set apart from its
+/// neighbours by a blank, a quote, a bracket or a separator, as a `LogFP` member is.
+fn has_number(line: &[u8]) -> bool {
+    const APART: &[u8] = b"\"'`\\=:,;()[]{}<>|";
+    let apart = |b: Option<&u8>| b.is_none_or(|b| b.is_ascii_whitespace() || APART.contains(b));
+    let mut at = 0;
+    while at < line.len() {
+        if !line[at].is_ascii_digit() {
+            at += 1;
+            continue;
+        }
+        let len = line[at..].iter().take_while(|b| b.is_ascii_digit()).count();
+        let before = at.checked_sub(1).map(|i| &line[i]);
+        if (8..=19).contains(&len) && apart(before) && apart(line.get(at + len)) {
+            return true;
+        }
+        at += len;
+    }
+    false
+}
+
+/// Each line of the corpus's text, key=value and JSON logs that holds a bare number of 8 to
+/// 19 digits, up to a kilobyte of it.
+fn number_lines() -> Vec<String> {
+    let mut out = Vec::new();
+    grippo_testkit::corpus::for_each_record_of(
+        &["text", "cef", "syslog", "kv", "logfmt", "access", "json"],
+        |r| {
+            if r.unit == grippo_testkit::corpus::Unit::Line
+                && r.bytes.len() <= 1024
+                && has_number(r.bytes)
+                && let Ok(line) = std::str::from_utf8(r.bytes)
+            {
+                out.push(line.to_owned());
+            }
+        },
+    );
+    assert!(!out.is_empty(), "the corpus has no line with a bare number");
+    out
 }
 
 /// A JSON log line about `size` bytes long, its message ending in `tail`.
@@ -203,6 +305,160 @@ fn command_pairs() -> Vec<(String, Vec<u8>)> {
     out
 }
 
+/// The opt-in `net use` and `net user` rules an arm adds to the bundled set.
+#[derive(Clone, Copy)]
+enum Net {
+    /// The command rules `docs/scrub.md` documents.
+    Command,
+    /// The regexes 0.4.7 shipped.
+    Regex047,
+    /// The `net use` regex of `net_use_regex_main.txt`, with 0.4.7's `net user` regex.
+    RegexMain,
+    /// The bundled rules alone.
+    None,
+}
+
+/// A `[[rules]]` block reading `regex` under `id`.
+fn regex_rule(id: &str, regex: &str) -> String {
+    format!("[[rules]]\nid = \"{id}\"\nregex = '''{regex}'''\nkeywords = [\"net\"]\n")
+}
+
+/// The bundled rules and the `net` rules of `net`.
+fn net_scrubber(net: Net) -> Scrubber {
+    const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/scrub/");
+    let fixture = |name: &str| std::fs::read_to_string(format!("{FIXTURES}{name}")).unwrap();
+    let user_rule = regex_rule(
+        "windows-net-user-password",
+        &fixture("net_user_regex_0_4_7.txt"),
+    );
+    let toml = match net {
+        Net::None => return Scrubber::bundled().unwrap(),
+        Net::Command => {
+            let mut config = RuleConfig::bundled().unwrap();
+            config.rules.extend(
+                ["windows-net-use-password", "windows-net-user-password"]
+                    .map(|id| RuleSpec::opt_in(id).unwrap()),
+            );
+            return Scrubber::new(&config).unwrap();
+        }
+        Net::Regex047 => {
+            regex_rule(
+                "windows-net-use-password",
+                &fixture("net_use_regex_0_4_7.txt"),
+            ) + "\n"
+                + &user_rule
+        }
+        Net::RegexMain => {
+            regex_rule(
+                "windows-net-use-password",
+                &fixture("net_use_regex_main.txt"),
+            ) + "\n"
+                + &user_rule
+        }
+    };
+    let mut config = RuleConfig::bundled().unwrap();
+    let added = RuleConfig::from_toml(&toml).unwrap().rules;
+    assert_eq!(added.len(), 2, "two net rules");
+    config.rules.extend(added);
+    Scrubber::new(&config).unwrap()
+}
+
+/// A password made at run time, so the source holds nothing a scanner flags.
+fn password(n: usize) -> String {
+    let shift = u8::try_from(n % 26).unwrap();
+    let run: String = (0..10_u8)
+        .map(|i| char::from(b'a' + (i * 5 + shift) % 26))
+        .collect();
+    format!("{run}{n}!")
+}
+
+/// 300 log lines, each ending in the command `command` makes.
+fn net_lines(command: fn(usize, &str) -> String) -> Vec<String> {
+    (0..300)
+        .map(|n| line(n, &command(n, &password(n))))
+        .collect()
+}
+
+/// The lines of a `net-*` arm.
+fn net_kind(kind: &str) -> Vec<String> {
+    match kind {
+        "use" => net_lines(|n, pw| match n % 3 {
+            0 => format!(r"net use \\files{n}\share {pw} /user:corp\svc{n}"),
+            1 => format!(r"net use z: \\files{n}\share /user:corp\svc{n} {pw} /persistent:no"),
+            _ => format!(r#"cmd /c net use \\files{n}\ipc$ "{pw}" /u:svc{n} & echo ok"#),
+        }),
+        "user" => net_lines(|n, pw| match n % 3 {
+            0 => format!("net user svc{n} {pw} /add"),
+            1 => format!(r#"net1 user /domain svc{n} "{pw}""#),
+            _ => format!("net user svc{n} * /active:yes"),
+        }),
+        "json" => (0..300)
+            .map(|n| {
+                let pw = password(n);
+                let command = format!(
+                    "cmd.exe /c \"net use \\\\files{n}\\share {pw} /user:svc{n}\"\r\nnet user svc{n} {pw}"
+                );
+                serde_json::json!({"EventID": 1, "Image": "cmd.exe", "CommandLine": command})
+                    .to_string()
+            })
+            .collect(),
+        _ => net_lines(|n, _| format!(r"net view \\files{n} & net time /domain & dotnet run")),
+    }
+}
+
+/// A `scrub_text_with` arm over `kind`'s lines under `net`'s rules. A warm
+/// arm reuses its scratch, a cold one takes a fresh scratch each line, so a
+/// regex's lazy DFA starts empty.
+fn net_arm(name: String, net: Net, kind: &'static str, warm: bool) -> Arm {
+    Arm::new(name, move || {
+        let lines = net_kind(kind);
+        let scrubber = net_scrubber(net);
+        let masked = lines
+            .iter()
+            .filter(|l| scrubber.scrub_text(l.as_bytes()).is_some())
+            .count();
+        assert!(
+            matches!(net, Net::None) || (masked == 0) == (kind == "clean"),
+            "{kind}: {masked} lines masked"
+        );
+        let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+        Box::new(move |i: usize| {
+            report.clear();
+            if !warm {
+                scratch = scrubber.scratch();
+            }
+            let text = lines[i % lines.len()].as_bytes();
+            scrubber
+                .scrub_text_with(text, &mut scratch, &mut report)
+                .map_or(0, |v| v.len() as u64)
+        })
+    })
+}
+
+/// Each `net-*` arm: every line kind under each rule set, warm and cold.
+fn net_arms() -> Vec<Arm> {
+    let mut out = Vec::new();
+    for (net, rules) in [
+        (Net::Command, "command"),
+        (Net::Regex047, "regex047"),
+        (Net::RegexMain, "regexmain"),
+        (Net::None, "none"),
+    ] {
+        for kind in ["use", "user", "json", "clean"] {
+            for warm in [true, false] {
+                let heat = if warm { "warm" } else { "cold" };
+                out.push(net_arm(
+                    format!("net-{kind}-{rules}-{heat}"),
+                    net,
+                    kind,
+                    warm,
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// The record `fields-*` scrub, its message ending in `tail`.
 fn fields(tail: &str) -> Fields<'static> {
     let mut out = Fields::new();
@@ -224,7 +480,7 @@ fn json_arm(name: &'static str, size: usize, secret: bool) -> Arm {
     Arm::new(name, move || {
         let tail = if secret { token() } else { String::new() };
         let source = json_line(size, &tail);
-        let scrubber = Scrubber::gitleaks().unwrap();
+        let scrubber = Scrubber::bundled().unwrap();
         let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
         let mut buffer = JsonBytes(Vec::with_capacity(2 * source.len()));
         let iteration: Iteration = Box::new(move |_: usize| {
@@ -239,19 +495,73 @@ fn json_arm(name: &'static str, size: usize, secret: bool) -> Arm {
 }
 
 fn arms() -> Vec<Arm> {
-    vec![
+    let mut out = vec![
         json_arm("json200-clean", 200, false),
         json_arm("json1k-clean", 1024, false),
         json_arm("json200-secret", 200, true),
         text_arm("text-plain", || (0..300).map(|n| line(n, "")).collect()),
+        text_arm("text-keyword", || {
+            (0..300)
+                .map(|n| line(n, "auth refreshed for key id 42, access granted to the api"))
+                .collect()
+        }),
+        text_arm("text-keyword-dense", || {
+            (0..300)
+                .map(|n| {
+                    let mut text = format!("{n} ");
+                    while text.len() < 256 {
+                        text.push_str("key=1 token=2 api=3 auth=4 secret=5 access=6 ");
+                    }
+                    text
+                })
+                .collect()
+        }),
         text_arm("text-typographic", || {
             let lines = typographic_lines();
             (0..300).map(|n| line(n, &lines[n % lines.len()])).collect()
         }),
+        Arm::new("text-pooled", || {
+            let lines: Vec<String> = (0..300).map(|n| line(n, "")).collect();
+            let scrubber = Scrubber::bundled().unwrap();
+            Box::new(move |i: usize| {
+                let text = lines[i % lines.len()].as_bytes();
+                scrubber.scrub_text(text).map_or(0, |v| v.len() as u64)
+            })
+        }),
         text_arm("text-typographic-raw", typographic_lines),
+        text_arm("logfp-numbers", number_lines),
+        text_arm("text-many-tokens", || {
+            let tail = format!(
+                "{} {}",
+                vec![token(); 32].join(" "),
+                "upstream ok ".repeat(256)
+            );
+            (0..300).map(|n| line(n, &tail)).collect()
+        }),
+        text_arm("text-winpath", || {
+            url_lines(|n| format!(r"opened C:\Users\svc{n}\AppData\Local\app\cache.db"))
+        }),
+        text_arm("text-json-escaped", || {
+            (0..300)
+                .map(|n| {
+                    let tail =
+                        format!(r#"user {n} said "account" and "client" config record header"#);
+                    String::from_utf8(json_line(256, &tail)).unwrap()
+                })
+                .collect()
+        }),
+        text_arm("text-url", || {
+            url_lines(|n| format!("get https://cdn.example.net/v1/{n}?sig=a1b2"))
+        }),
+        text_arm("text-url-user", || {
+            url_lines(|n| format!("clone ssh://git@code{n}.example.net/repo.git"))
+        }),
+        text_arm("text-url-password", || {
+            url_lines(|n| format!("connect postgres://svc:hunter{n}@db.example.net/app"))
+        }),
         Arm::new("fields-clean", || {
             let mut record = fields("");
-            let scrubber = Scrubber::gitleaks().unwrap();
+            let scrubber = Scrubber::bundled().unwrap();
             let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
             Box::new(move |_: usize| {
                 report.clear();
@@ -261,7 +571,7 @@ fn arms() -> Vec<Arm> {
         }),
         Arm::new("fields-secret", || {
             let template = fields(&token());
-            let scrubber = Scrubber::gitleaks().unwrap();
+            let scrubber = Scrubber::bundled().unwrap();
             let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
             Box::new(move |_: usize| {
                 report.clear();
@@ -275,21 +585,26 @@ fn arms() -> Vec<Arm> {
             Box::new(move |_: usize| template.clone().len() as u64)
         }),
         Arm::new("field-path", || {
-            let pairs = corpus_pairs(20_000);
-            let scrubber = Scrubber::gitleaks().unwrap();
+            let pairs: &'static [(Vec<String>, Vec<u8>)] = corpus_pairs(20_000).leak();
+            // Each path as `&str` keys, built in setup so the count holds no allocation of the bench's.
+            let paths: Vec<Vec<&str>> = pairs
+                .iter()
+                .map(|(path, _)| path.iter().map(String::as_str).collect())
+                .collect();
+            let scrubber = Scrubber::bundled().unwrap();
             let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
             Box::new(move |i: usize| {
                 report.clear();
-                let (path, value) = &pairs[i % pairs.len()];
-                let path: Vec<&str> = path.iter().map(String::as_str).collect();
+                let at = i % pairs.len();
+                let (path, value) = (&paths[at], &pairs[at].1);
                 scrubber
-                    .scrub_field_with(&path, value, &mut scratch, &mut report)
+                    .scrub_field_with(path, value, &mut scratch, &mut report)
                     .map_or(0, |v| v.len() as u64)
             })
         }),
         Arm::new("argument-words", || {
             let pairs = command_pairs();
-            let scrubber = Scrubber::gitleaks().unwrap();
+            let scrubber = Scrubber::bundled().unwrap();
             let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
             Box::new(move |i: usize| {
                 report.clear();
@@ -304,7 +619,7 @@ fn arms() -> Vec<Arm> {
                 .into_iter()
                 .map(|(path, value)| (format!("--{}", path.last().unwrap()), value))
                 .collect();
-            let scrubber = Scrubber::gitleaks().unwrap();
+            let scrubber = Scrubber::bundled().unwrap();
             let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
             Box::new(move |i: usize| {
                 report.clear();
@@ -314,9 +629,271 @@ fn arms() -> Vec<Arm> {
                     .map_or(0, |v| v.len() as u64)
             })
         }),
-    ]
+    ];
+    #[cfg(feature = "xml")]
+    out.push(xml_arm());
+    #[cfg(feature = "scrub-json")]
+    out.extend([
+        value_arm("value-clean", false),
+        value_arm("value-secret", true),
+        value_clone_arm(),
+    ]);
+    out.extend(net_arms());
+    out
+}
+
+/// The corpus's Sysmon events scrubbed in place, as W4's `scrub` arm does.
+#[cfg(feature = "xml")]
+fn xml_arm() -> Arm {
+    Arm::new("xml-event", || {
+        let mut events: Vec<Vec<u8>> = Vec::new();
+        grippo_testkit::corpus::for_each_record("xml-lines", |r| {
+            if r.bytes.starts_with(b"<Event") {
+                events.push(r.bytes.to_vec());
+            }
+        });
+        assert!(!events.is_empty(), "the corpus has no Sysmon event");
+        let scrubber = Scrubber::bundled().unwrap();
+        let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+        let mut buffer = XmlBytes(Vec::with_capacity(4096));
+        Box::new(move |i: usize| {
+            report.clear();
+            buffer.0.clear();
+            buffer.0.extend_from_slice(&events[i % events.len()]);
+            let changed = scrubber.scrub_in_place_with(&mut buffer, &mut scratch, &mut report);
+            buffer.0.len() as u64 + u64::from(changed)
+        })
+    })
+}
+
+/// A `serde_json::Value` of a 200 B JSON line scrubbed in place, a fresh copy
+/// each time when it holds a token to mask.
+#[cfg(feature = "scrub-json")]
+fn value_arm(name: &'static str, secret: bool) -> Arm {
+    Arm::new(name, move || {
+        let tail = if secret { token() } else { String::new() };
+        let template: serde_json::Value = serde_json::from_slice(&json_line(200, &tail)).unwrap();
+        let scrubber = Scrubber::bundled().unwrap();
+        let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+        let mut record = template.clone();
+        Box::new(move |_: usize| {
+            report.clear();
+            if secret {
+                record = template.clone();
+            }
+            u64::from(scrubber.scrub_value_with(&mut record, &mut scratch, &mut report))
+        })
+    })
+}
+
+/// The copy of the `value-secret` record alone.
+#[cfg(feature = "scrub-json")]
+fn value_clone_arm() -> Arm {
+    Arm::new("value-clone", || {
+        let template: serde_json::Value =
+            serde_json::from_slice(&json_line(200, &token())).unwrap();
+        Box::new(move |_: usize| {
+            template
+                .clone()
+                .as_object()
+                .map_or(0, |fields| fields.len() as u64)
+        })
+    })
+}
+
+/// The credential key names a developer lists.
+const CREDENTIAL_KEYS: [&str; 7] = [
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "api_key",
+    "apikey",
+    "authorization",
+];
+
+/// The keys of a bundled rule a developer keeps, as the toml crate reads them.
+#[derive(Deserialize)]
+struct RawRule {
+    id: String,
+    regex: Option<String>,
+    #[serde(default)]
+    keywords: Vec<String>,
+    path: Option<String>,
+}
+
+/// The bundled config as the toml crate reads it, whose other keys it skips.
+#[derive(Deserialize)]
+struct RawConfig {
+    rules: Vec<RawRule>,
+}
+
+/// A rule as a developer holds it: its id, its regex and the literals one of which the text
+/// must hold.
+struct HandRule {
+    id: String,
+    pattern: String,
+    keywords: Vec<String>,
+}
+
+/// The bundled config's text read with the toml crate, keeping the rules the regex crate runs
+/// (no path gate, a regex it parses as ASCII bytes), then a rule for the credential key names.
+/// It leaves out the entropy floor, the allowlists and the PII checks the scrubber adds.
+fn hand_rules() -> Vec<HandRule> {
+    let config: RawConfig = toml::from_str(BUNDLED).unwrap();
+    let mut parser = regex_syntax::ParserBuilder::new()
+        .unicode(false)
+        .utf8(false)
+        .build();
+    let mut rules: Vec<HandRule> = config
+        .rules
+        .into_iter()
+        .filter(|rule| rule.path.is_none())
+        .filter_map(|rule| {
+            let pattern = rule.regex.filter(|r| parser.parse(r).is_ok())?;
+            Some(HandRule {
+                id: rule.id,
+                pattern,
+                keywords: rule.keywords,
+            })
+        })
+        .collect();
+    rules.push(HandRule {
+        id: "credential".to_owned(),
+        pattern: format!(r"(?i)\b(?:{})\s*[=:]\s*\S+", CREDENTIAL_KEYS.join("|")),
+        keywords: CREDENTIAL_KEYS.map(str::to_owned).to_vec(),
+    });
+    rules
+}
+
+/// `pattern` built as the scrubber builds its rules: ASCII classes, and a size limit of 2 GiB
+/// past the regex crate's 10 MB default.
+fn hand_regex(pattern: &str) -> Regex {
+    RegexBuilder::new(pattern)
+        .unicode(false)
+        .size_limit(2 << 30)
+        .build()
+        .unwrap()
+}
+
+/// A hand scrubber: the rules built from the config's text, then `text` through them, borrowed
+/// when no rule masked anything.
+type HandScrub = for<'t> fn(&[HandRule], &'t [u8]) -> Cow<'t, [u8]>;
+
+/// `text` with each rule of `hits` built and applied in turn, its id the token it leaves. A rule
+/// that finds nothing allocates nothing, as the scrubber's `None` does.
+fn hand_apply<'t>(
+    rules: &[HandRule],
+    hits: impl IntoIterator<Item = usize>,
+    text: &'t [u8],
+) -> Cow<'t, [u8]> {
+    let mut out = Cow::Borrowed(text);
+    for at in hits {
+        let rule = &rules[at];
+        let found = hand_regex(&rule.pattern);
+        if !found.is_match(&out) {
+            continue;
+        }
+        let token = format!("[{}_REDACTED]", rule.id.to_uppercase().replace('-', "_"));
+        let masked = found
+            .replace_all(&out, NoExpand(token.as_bytes()))
+            .into_owned();
+        out = Cow::Owned(masked);
+    }
+    out
+}
+
+/// `text` scrubbed by a `RegexSet` over every rule's regex, built as [`hand_regex`] builds one.
+fn hand_set_scrub<'t>(rules: &[HandRule], text: &'t [u8]) -> Cow<'t, [u8]> {
+    let set = RegexSetBuilder::new(rules.iter().map(|r| r.pattern.as_str()))
+        .unicode(false)
+        .size_limit(2 << 30)
+        .build()
+        .unwrap();
+    hand_apply(rules, set.matches(text).iter(), text)
+}
+
+/// `text` scrubbed as gitleaks reads it: an aho-corasick scan of every rule's literals, then
+/// only the rules whose literal is in the text built and applied.
+fn hand_gated_scrub<'t>(rules: &[HandRule], text: &'t [u8]) -> Cow<'t, [u8]> {
+    let (mut words, mut owners) = (Vec::new(), Vec::new());
+    for (at, rule) in rules.iter().enumerate() {
+        for word in &rule.keywords {
+            words.push(word.as_str());
+            owners.push(at);
+        }
+    }
+    let scan = AhoCorasick::builder()
+        .ascii_case_insensitive(true)
+        .build(&words)
+        .unwrap();
+    let mut hits: BTreeSet<usize> = scan
+        .find_overlapping_iter(text)
+        .map(|found| owners[found.pattern().as_usize()])
+        .collect();
+    hits.extend((0..rules.len()).filter(|&at| rules[at].keywords.is_empty()));
+    hand_apply(rules, hits, text)
+}
+
+/// The scrubber built from the bundled config's text, then `text` through it, as a digest of
+/// the bytes it leaves.
+fn scrubbed(text: &[u8]) -> u64 {
+    let scrubber = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+    let out = scrubber.scrub_text_with(text, &mut scratch, &mut report);
+    cold::digest(out.as_deref().unwrap_or(text))
+}
+
+/// A hand scrubber built from the bundled config's text, then `text` through it, as a digest
+/// of the bytes it leaves.
+fn hand_scrubbed(scrub: HandScrub, text: &[u8]) -> u64 {
+    cold::digest(&scrub(&hand_rules(), text))
+}
+
+/// The `cold-scrub` arms. The hand arms read the same config text as the scrubber, and setup
+/// holds each side's bytes to the other's. It also holds the scrubber to masking the line that
+/// holds a token and to leaving the clean line as it was.
+fn cold_arms(arms: &mut Vec<Arm>) {
+    let hit: &'static [u8] =
+        Vec::leak(line(7, &format!("auth failed token {}", token())).into_bytes());
+    let masked = cold::want(move || {
+        assert_ne!(
+            scrubbed(hit),
+            cold::digest(hit),
+            "the scrubber left the token in the line"
+        );
+        hand_scrubbed(hand_set_scrub, hit)
+    });
+    cold::push(arms, "cold-scrub", Some(masked), move || scrubbed(hit));
+    for (name, scrub) in [
+        ("cold-scrub-hand", hand_set_scrub as HandScrub),
+        ("cold-scrub-gated", hand_gated_scrub),
+    ] {
+        let want = cold::want(move || scrubbed(hit));
+        cold::push(arms, name, Some(want), move || hand_scrubbed(scrub, hit));
+    }
+    // A line with no keyword: the gated hand scrubber, then grippo's.
+    let clean: &'static [u8] = Vec::leak(line(7, "upstream ok").into_bytes());
+    let untouched = cold::want(move || {
+        let want = hand_scrubbed(hand_gated_scrub, clean);
+        assert_eq!(
+            want,
+            cold::digest(clean),
+            "a hand rule masked the clean line"
+        );
+        want
+    });
+    cold::push(arms, "cold-scrub-clean", Some(untouched), move || {
+        scrubbed(clean)
+    });
+    let want = cold::want(move || scrubbed(clean));
+    cold::push(arms, "cold-scrub-gated-clean", Some(want), move || {
+        hand_scrubbed(hand_gated_scrub, clean)
+    });
 }
 
 fn main() -> ExitCode {
-    instr::run("instr_scrub", &arms())
+    let mut arms = arms();
+    cold_arms(&mut arms);
+    instr::run("instr_scrub", &arms)
 }

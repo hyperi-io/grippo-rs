@@ -652,17 +652,51 @@ const JUDGED: &[Judged] = &[
     (
         "EMAILLOCALPART",
         95,
-        &[(
-            "a letter, then one or more letters, digits or `_+,-./:;<=`",
-            &[
-                ("john.doe", 0, Out::M(8)),
-                ("x1", 0, Out::M(2)),
-                ("a_+,-./:;<=b", 0, Out::M(12)),
-                ("ab@c", 0, Out::M(2)),
-                ("a", 0, Out::No),
-                ("1a", 0, Out::No),
-            ],
-        )],
+        &[
+            (
+                "dot-separated runs of letters, digits and the 19 symbols of RFC 5322 `atext`",
+                &[
+                    ("john.doe", 0, Out::M(8)),
+                    ("a", 0, Out::M(1)),
+                    ("1a", 0, Out::M(2)),
+                    ("o'brien", 0, Out::M(7)),
+                    ("a!#$%&*+-/=?^_`{}~b", 0, Out::M(19)),
+                    ("ab@c", 0, Out::M(2)),
+                    ("a..b", 0, Out::M(1)),
+                    ("a.", 0, Out::M(1)),
+                    ("a;b", 0, Out::M(1)),
+                    ("a<b", 0, Out::M(1)),
+                    (".a", 0, Out::No),
+                    ("(a", 0, Out::No),
+                ],
+            ),
+            (
+                "the first at most 64 long, each after at most 62, any number of runs",
+                &[
+                    (
+                        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        0,
+                        Out::M(64),
+                    ),
+                    (
+                        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b",
+                        0,
+                        Out::M(66),
+                    ),
+                    (
+                        "a.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.c",
+                        0,
+                        Out::M(64),
+                    ),
+                    (
+                        "a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a",
+                        0,
+                        Out::M(129),
+                    ),
+                    (".", 0, Out::No),
+                ],
+            ),
+        ],
     ),
     (
         "EMAILADDRESS",
@@ -671,8 +705,10 @@ const JUDGED: &[Judged] = &[
             "an EMAILLOCALPART, an at sign and a HOSTNAME",
             &[
                 ("ab@example.com", 0, Out::M(14)),
-                ("a@example.com", 0, Out::No),
+                ("a@example.com", 0, Out::M(13)),
+                ("o'brien@example.ie", 0, Out::M(18)),
                 ("ab@-x", 0, Out::No),
+                ("a.@example.com", 0, Out::No),
             ],
         )],
     ),

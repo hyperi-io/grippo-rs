@@ -12,6 +12,7 @@ mod errors;
 mod expr;
 mod fields;
 mod gil;
+mod paths;
 mod strmatch;
 mod walk;
 
@@ -20,9 +21,9 @@ use std::sync::{Arc, Mutex};
 
 use grippo::scrub::field::{self, CredentialMatcher};
 use grippo::scrub::{
-    AllowMarker, AllowlistConfig, FIELD_RULE, GITLEAKS, HASH_ALGORITHM, HashKey, Layer, Layers,
-    LogFp, MIN_HASH_KEY, PII_RULES, Redaction, Report as RustReport, RuleConfig,
-    ScrubRules as RustRules, ScrubScratch, Scrubber as RustScrubber, Skipped, Strictness,
+    AllowMarker, AllowlistConfig, BUNDLED, FIELD_RULE, HASH_ALGORITHM, HashKey, Layer, Layers,
+    LogFp, MIN_HASH_KEY, PII_REGIONS, PII_RULES, Redaction, Report as RustReport, RuleConfig,
+    ScrubRules as RustRules, Scrubber as RustScrubber, Skipped, Strictness,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -43,12 +44,14 @@ const MAX_DEPTH_CEILING: usize = 1_000;
 const SHALLOW_DEPTH: usize = 64;
 const DEEP_STACK: usize = 32 << 20;
 
-/// What one scrub found: rows of `(rule, layer, kind, count)`.
+/// What one scrub found: rows of `(rule, layer, kind, count)`, and the
+/// placeholders `scrub_value` wrote.
 #[pyclass(frozen, module = "grippo")]
 struct Report {
     #[pyo3(get)]
     changed: bool,
     rows: Vec<(String, &'static str, &'static str, u32)>,
+    stand_ins: Vec<(&'static str, u32)>,
 }
 
 /// The named tuple `name` from `grippo._rows`.
@@ -65,6 +68,20 @@ impl Report {
             self.rows
                 .iter()
                 .map(|(rule, layer, kind, n)| row.call1((rule.as_str(), *layer, *kind, *n)))
+                .collect()
+        })
+    }
+
+    /// A `StandIn(kind, count)` for each placeholder `scrub_value` wrote in a
+    /// value's place and left in its output, by kind: `max_strings` or `max_nodes` for a container
+    /// a budget elided, `max_depth`, `cycle`, `unprintable` and
+    /// `duplicate_keys`. A kind it never wrote is left out.
+    fn stand_ins<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        guarded(|| {
+            let row = row_type(py, "StandIn")?;
+            self.stand_ins
+                .iter()
+                .map(|&(kind, n)| row.call1((kind, n)))
                 .collect()
         })
     }
@@ -89,13 +106,10 @@ impl Report {
                     )
                 })
                 .collect(),
+            stand_ins: Vec::new(),
         }
     }
 }
-
-/// Per-call buffers kept for reuse. They belong to the rules, so every policy
-/// over them shares one pool.
-type Spare = Arc<Mutex<Vec<(ScrubScratch, RustReport)>>>;
 
 /// A scrubber built once and shared across threads.
 #[pyclass(frozen, module = "grippo")]
@@ -104,23 +118,9 @@ struct Scrubber {
     /// The terms `inner` reads field names with, or `None` when it runs no
     /// field layer.
     credentials: Option<CredentialMatcher>,
-    /// Reused per-call buffers.
-    spare: Spare,
 }
 
 impl Scrubber {
-    fn with_buffers<T>(&self, f: impl FnOnce(&mut ScrubScratch, &mut RustReport) -> T) -> T {
-        let taken = self.spare.lock().ok().and_then(|mut s| s.pop());
-        let (mut scratch, mut report) =
-            taken.unwrap_or_else(|| (self.inner.scratch(), self.inner.report()));
-        report.clear();
-        let out = f(&mut scratch, &mut report);
-        if let Ok(mut s) = self.spare.lock() {
-            s.push((scratch, report));
-        }
-        out
-    }
-
     /// The scrubbed copy of `text`, `None` when the scrub changes nothing,
     /// and what `finish` reads from the report.
     fn scrub_str<'py, R: Send>(
@@ -131,7 +131,7 @@ impl Scrubber {
         let py = text.py();
         let bytes = text_bytes(text)?;
         let (out, read) = gil::detached(py, || {
-            self.with_buffers(|scratch, report| {
+            self.inner.with_buffers(|scratch, report| {
                 let out = self.inner.scrub_text_with(&bytes, scratch, report);
                 (out, finish(report))
             })
@@ -178,7 +178,11 @@ struct PolicyArgs<'py> {
 impl PolicyArgs<'_> {
     /// The policy over `rules`, and its credential terms when it runs the
     /// field layer.
-    fn build(self, rules: &RustRules) -> PyResult<(RustScrubber, Option<CredentialMatcher>)> {
+    fn build(
+        self,
+        py: Python<'_>,
+        rules: &RustRules,
+    ) -> PyResult<(RustScrubber, Option<CredentialMatcher>)> {
         let mut builder = rules
             .policy()
             .redaction(self.redaction)
@@ -201,8 +205,7 @@ impl PolicyArgs<'_> {
         for (ids, list) in &self.allow_rules {
             builder = builder.allow_rules(ids.clone(), allowlist(list)?);
         }
-        let inner = builder
-            .build()
+        let inner = gil::detached(py, || builder.build())
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         let credentials = inner.layers().runs(Layer::Field).then_some(self.matcher);
         Ok((inner, credentials))
@@ -330,20 +333,23 @@ fn redaction(
     }
 }
 
-/// The rule config `config` gives, gitleaks' own by default.
+/// The rule config `config` gives, grippo's bundled rules by default.
 fn rule_config(config: Option<&str>) -> PyResult<RuleConfig> {
-    RuleConfig::from_toml(config.unwrap_or(GITLEAKS))
+    RuleConfig::from_toml(config.unwrap_or(BUNDLED))
         .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
 #[pymethods]
 impl Scrubber {
-    /// `config` is a gitleaks TOML config, gitleaks' own by default.
+    /// `config` is a gitleaks TOML config, grippo's bundled rules by default.
     /// `redaction` is `"mask"`, `"observe"` or `"hash"` with `hash_key`, at
     /// least 16 bytes unless `short_hash_key` and never empty.
     /// `only_rules` builds just those config rules, and `without_rules`
     /// leaves rules out by id, a PII check or the credential-field rule too.
-    /// An id no rule has is a `ValueError`. `log_fp` checks LogFP members,
+    /// An id no rule has is a `ValueError`. `regions` adds a region's PII
+    /// checks, as `["au"]` does the ABN, ACN, Medicare and TFN ones, beside
+    /// a config's `[pii] regions`. `PII_REGIONS` lists them, and an unknown
+    /// one is a `ValueError`. `log_fp` checks LogFP members,
     /// log values a check would wrongly take for PII, as any other value:
     /// names such as `["epoch_ms"]`, or `"all"`. Every member but
     /// `digit_columns` is left alone by default, unless a key or word that
@@ -351,7 +357,7 @@ impl Scrubber {
     /// names alone, after `log_fp`, `digit_columns` the one it changes by
     /// default.
     #[new]
-    #[pyo3(signature = (config=None, *, redaction="mask", hash_key=None, layers=None, except_fields=None, only_fields=None, credential_terms=None, observe_rules=None, allow=None, allow_rules=None, allow_marker="ignore", strict=true, only_rules=None, without_rules=None, short_hash_key=false, log_fp=None, skip_log_fp=None))]
+    #[pyo3(signature = (config=None, *, redaction="mask", hash_key=None, layers=None, except_fields=None, only_fields=None, credential_terms=None, observe_rules=None, allow=None, allow_rules=None, allow_marker="ignore", strict=true, only_rules=None, without_rules=None, regions=None, short_hash_key=false, log_fp=None, skip_log_fp=None))]
     #[allow(
         clippy::too_many_arguments,
         reason = "one keyword argument a setting, as Python callers write them"
@@ -372,6 +378,7 @@ impl Scrubber {
         strict: bool,
         only_rules: Option<Vec<String>>,
         without_rules: Option<Vec<String>>,
+        regions: Option<Vec<String>>,
         short_hash_key: bool,
         log_fp: Option<&Bound<'_, PyAny>>,
         skip_log_fp: Option<&Bound<'_, PyAny>>,
@@ -401,15 +408,13 @@ impl Scrubber {
             if let Some(ids) = without_rules {
                 compile = compile.without_rules(ids);
             }
-            let compiled = py
-                .detach(|| compile.build(&rules))
+            if let Some(regions) = regions {
+                compile = compile.regions(regions);
+            }
+            let compiled = gil::detached(py, || compile.build(&rules))
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
-            let (inner, credentials) = args.build(&compiled)?;
-            Ok(Self {
-                inner,
-                credentials,
-                spare: Arc::default(),
-            })
+            let (inner, credentials) = args.build(py, &compiled)?;
+            Ok(Self { inner, credentials })
         })
     }
 
@@ -452,14 +457,14 @@ impl Scrubber {
         }
         let default = default.unwrap_or_else(|| py.get_type::<PyString>().into_any());
         let run = || {
-            self.with_buffers(|scratch, report| {
+            self.inner.with_buffers(|scratch, report| {
                 let limits = walk::Limits {
                     default,
                     max_depth,
                     max_strings,
                     max_nodes,
                 };
-                let mut record = walk::to_json(
+                let (mut record, mut stand_ins) = walk::to_json(
                     value,
                     limits,
                     self.credentials.as_ref(),
@@ -467,11 +472,19 @@ impl Scrubber {
                     scratch,
                     report,
                 )?;
+                stand_ins.locate(&record);
                 gil::detached(py, || {
                     self.inner.scrub_value_with(&mut record, scratch, report)
                 });
+                let stand_ins = stand_ins.rows(&record);
                 let out = walk::to_python(py, record)?;
-                Ok((out, Report::from(report)))
+                Ok((
+                    out,
+                    Report {
+                        stand_ins,
+                        ..Report::from(report)
+                    },
+                ))
             })
         };
         guarded(|| {
@@ -521,19 +534,19 @@ fn rule_rows<'py, 'r>(
 #[pyclass(frozen, module = "grippo")]
 struct ScrubRules {
     inner: RustRules,
-    /// Per-call buffers, shared by every policy over these rules.
-    spare: Spare,
 }
 
 #[pymethods]
 impl ScrubRules {
-    /// `config` is a gitleaks TOML config, gitleaks' own by default.
+    /// `config` is a gitleaks TOML config, grippo's bundled rules by default.
     /// `layers` are the layers to compile, all by default, and a policy runs
     /// these or fewer. `only_rules` builds just those config rules, and
     /// `without_rules` leaves rules out by id, a PII check or the
     /// credential-field rule too. An id no rule has is a `ValueError`.
+    /// `regions` adds a region's PII checks, as `["au"]` does, and an
+    /// unknown region is a `ValueError`.
     #[new]
-    #[pyo3(signature = (config=None, *, layers=None, strict=true, only_rules=None, without_rules=None))]
+    #[pyo3(signature = (config=None, *, layers=None, strict=true, only_rules=None, without_rules=None, regions=None))]
     fn new(
         py: Python<'_>,
         config: Option<&str>,
@@ -541,6 +554,7 @@ impl ScrubRules {
         strict: bool,
         only_rules: Option<Vec<String>>,
         without_rules: Option<Vec<String>>,
+        regions: Option<Vec<String>>,
     ) -> PyResult<Self> {
         guarded(|| {
             let rules = rule_config(config)?;
@@ -554,13 +568,12 @@ impl ScrubRules {
             if let Some(ids) = without_rules {
                 builder = builder.without_rules(ids);
             }
-            let inner = py
-                .detach(|| builder.build(&rules))
+            if let Some(regions) = regions {
+                builder = builder.regions(regions);
+            }
+            let inner = gil::detached(py, || builder.build(&rules))
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
-            Ok(Self {
-                inner,
-                spare: Arc::default(),
-            })
+            Ok(Self { inner })
         })
     }
 
@@ -574,6 +587,7 @@ impl ScrubRules {
     )]
     fn policy(
         &self,
+        py: Python<'_>,
         redaction: &str,
         hash_key: Option<Vec<u8>>,
         layers: Option<Vec<String>>,
@@ -604,12 +618,8 @@ impl ScrubRules {
                 log_fp: log_fp_members(log_fp)?,
                 skip_log_fp: log_fp_members(skip_log_fp)?,
             };
-            let (inner, credentials) = args.build(&self.inner)?;
-            Ok(Scrubber {
-                inner,
-                credentials,
-                spare: Arc::clone(&self.spare),
-            })
+            let (inner, credentials) = args.build(py, &self.inner)?;
+            Ok(Scrubber { inner, credentials })
         })
     }
 
@@ -630,21 +640,27 @@ impl ScrubRules {
     }
 }
 
-/// `(rule, layer)` for every rule id a `Scrubber` built from `config`
-/// accepts, gitleaks' own config by default.
+/// A `RuleId(rule, layer)` for every rule id a `Scrubber` built from `config`
+/// accepts, grippo's bundled rules by default.
 #[pyfunction]
 #[pyo3(signature = (config=None))]
-fn known_rules(config: Option<&str>) -> PyResult<Vec<(String, &'static str)>> {
+fn known_rules<'py>(py: Python<'py>, config: Option<&str>) -> PyResult<Vec<Bound<'py, PyAny>>> {
     guarded(|| {
         let rules = rule_config(config)?;
-        Ok(grippo::scrub::known_rules(&rules)
-            .map(|r| (r.id.to_owned(), r.layer.as_str()))
-            .collect())
+        rule_rows(py, grippo::scrub::known_rules(&rules))
     })
 }
 
-/// The default terms and `extra`, or `None` when `extra` adds nothing.
-fn with_extra(extra: Option<&Bound<'_, PyAny>>) -> PyResult<Option<CredentialMatcher>> {
+/// The matchers [`with_extra`] built most recently, by the terms each adds.
+static EXTRA_MATCHERS: Mutex<Vec<(Vec<String>, Arc<CredentialMatcher>)>> = Mutex::new(Vec::new());
+
+/// The most `extra` term lists [`EXTRA_MATCHERS`] holds a matcher for.
+const EXTRA_MATCHERS_KEPT: usize = 8;
+
+/// The default terms and `extra`, or `None` when `extra` adds nothing. A matcher is built
+/// once for each of the last [`EXTRA_MATCHERS_KEPT`] term lists, so a caller passing the
+/// same `extra` on every call pays for the build once.
+fn with_extra(extra: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Arc<CredentialMatcher>>> {
     let Some(extra) = extra else {
         return Ok(None);
     };
@@ -661,11 +677,24 @@ fn with_extra(extra: Option<&Bound<'_, PyAny>>) -> PyResult<Option<CredentialMat
     if added.is_empty() {
         return Ok(None);
     }
+    // A poisoned lock is passed over: the matcher is built again and not kept.
+    if let Ok(kept) = EXTRA_MATCHERS.lock()
+        && let Some((_, matcher)) = kept.iter().find(|(terms, _)| *terms == added)
+    {
+        return Ok(Some(Arc::clone(matcher)));
+    }
     let terms = field::SENSITIVE_FIELDS
         .iter()
         .map(|&term| term.to_owned())
-        .chain(added);
-    Ok(Some(matcher_over(terms)?))
+        .chain(added.iter().cloned());
+    let matcher = Arc::new(matcher_over(terms)?);
+    if let Ok(mut kept) = EXTRA_MATCHERS.lock() {
+        if kept.len() == EXTRA_MATCHERS_KEPT {
+            kept.remove(0);
+        }
+        kept.push((added, Arc::clone(&matcher)));
+    }
+    Ok(Some(matcher))
 }
 
 /// The matcher over `terms` alone, or the default terms when none are given.
@@ -716,9 +745,24 @@ fn mask_text(
     guarded(|| {
         let added = with_extra(extra)?;
         let matcher = added
-            .as_ref()
+            .as_deref()
             .unwrap_or_else(|| CredentialMatcher::default_terms());
-        Ok(field::mask_text(&fields::readable(text)?, matcher, mask).into_owned())
+        released_text(text, |hay| {
+            field::mask_text(hay, matcher, mask).into_owned()
+        })
+    })
+}
+
+/// `f` over `text` as `str`, a lone surrogate as U+FFFD, with the GIL released once the
+/// text is [`gil::DETACH_MIN`] bytes or more.
+fn released_text<T: Send>(
+    text: &Bound<'_, PyString>,
+    f: impl FnOnce(&str) -> T + Send,
+) -> PyResult<T> {
+    let raw = hand_over(text)?;
+    let (valid, bytes) = (raw.valid(), raw.bytes());
+    gil::detached_over(text.py(), bytes.len(), || {
+        Ok(f(&fields::resolve(valid, bytes)?))
     })
 }
 
@@ -728,8 +772,9 @@ fn mask_text(
 #[pyo3(signature = (text, mask=MASK_VALUE, *, keep_user=true))]
 fn mask_url_userinfo(text: &Bound<'_, PyString>, mask: &str, keep_user: bool) -> PyResult<String> {
     guarded(|| {
-        let text = fields::readable(text)?;
-        Ok(field::mask_url_userinfo(&text, mask, keep_user).into_owned())
+        released_text(text, |hay| {
+            field::mask_url_userinfo(hay, mask, keep_user).into_owned()
+        })
     })
 }
 
@@ -737,11 +782,26 @@ fn mask_url_userinfo(text: &Bound<'_, PyString>, mask: &str, keep_user: bool) ->
 #[pyfunction]
 fn url_passwords(text: &Bound<'_, PyString>) -> PyResult<Vec<String>> {
     guarded(|| {
-        let text = fields::readable(text)?;
-        Ok(field::url_passwords(&text)
-            .into_iter()
-            .map(str::to_owned)
-            .collect())
+        released_text(text, |hay| {
+            field::url_passwords(hay)
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        })
+    })
+}
+
+/// Every URL userinfo in `text`, as written: `user:password`, or `user` alone.
+/// A lone surrogate reads as U+FFFD.
+#[pyfunction]
+fn url_userinfos(text: &Bound<'_, PyString>) -> PyResult<Vec<String>> {
+    guarded(|| {
+        released_text(text, |hay| {
+            field::url_userinfos(hay)
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        })
     })
 }
 
@@ -751,8 +811,8 @@ fn rule_token(rule: &str) -> PyResult<String> {
     guarded(|| Ok(grippo::scrub::rule_token(rule)))
 }
 
-/// `gil_used = false`: every class is `frozen` and the module holds no
-/// mutable global, so a free-threaded interpreter keeps the GIL off.
+/// `gil_used = false`: every class is `frozen` and each module global is set once or sits
+/// behind a lock or an atomic, so a free-threaded interpreter keeps the GIL off.
 #[pymodule(gil_used = false)]
 #[pyo3(name = "_grippo")]
 fn grippo_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -760,6 +820,7 @@ fn grippo_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ScrubRules>()?;
     m.add_class::<Report>()?;
     fields::register(m)?;
+    paths::register(m)?;
     strmatch::register(m)?;
     expr::register(m)?;
     #[cfg(debug_assertions)]
@@ -769,6 +830,7 @@ fn grippo_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mask_text, m)?)?;
     m.add_function(wrap_pyfunction!(mask_url_userinfo, m)?)?;
     m.add_function(wrap_pyfunction!(url_passwords, m)?)?;
+    m.add_function(wrap_pyfunction!(url_userinfos, m)?)?;
     m.add_function(wrap_pyfunction!(rule_token, m)?)?;
     m.add_function(wrap_pyfunction!(known_rules, m)?)?;
     m.add(
@@ -779,5 +841,6 @@ fn grippo_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("HASH_ALGORITHM", HASH_ALGORITHM)?;
     m.add("FIELD_RULE", FIELD_RULE)?;
     m.add("PII_RULES", PyTuple::new(m.py(), PII_RULES)?)?;
+    m.add("PII_REGIONS", PyTuple::new(m.py(), PII_REGIONS)?)?;
     Ok(())
 }

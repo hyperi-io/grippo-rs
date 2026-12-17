@@ -12,7 +12,11 @@
 //! it can't settle as [`Record::find`](crate::sub::record::record::Record::find) would is
 //! left to `find`.
 
-use super::{Miss, first_bad_unicode_escape, number_end, plain, same_bytes, space};
+use std::cell::Cell;
+
+use super::{Miss, Wanted, first_bad_unicode_escape, number_end, plain, same_bytes, space};
+use crate::sub::core::lease::Lease;
+use crate::sub::core::space::json_space;
 use crate::sub::record::path::unescape;
 
 /// The most paths and the most nodes a tree holds, one bit each.
@@ -39,6 +43,9 @@ trait Halt: Copy {
     /// A control byte at `at` in a string the scan passed over, which a
     /// strict lookup that passes the same string refuses.
     fn control(at: usize) -> Self;
+    /// Bytes a strict lookup that passes them refuses, with no control byte
+    /// to place.
+    fn fault() -> Self;
 }
 
 /// The scan can't show `find` agrees with what it would say next.
@@ -52,14 +59,21 @@ impl Halt for Stuck {
     fn control(_: usize) -> Self {
         Self
     }
+
+    #[inline]
+    fn fault() -> Self {
+        Self
+    }
 }
 
-/// [`Stuck`] with a control byte told apart, for a scan run again once the
-/// first stopped: a stop the first can't name leaves its hot path as fast.
+/// [`Stuck`] with a control byte and other bytes a strict lookup refuses told
+/// apart, for a scan run again once the first stopped: a stop the first can't
+/// name leaves its hot path as fast.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Why {
     Unsure,
     Control(usize),
+    Fault,
 }
 
 impl Halt for Why {
@@ -67,6 +81,10 @@ impl Halt for Why {
 
     fn control(at: usize) -> Self {
         Self::Control(at)
+    }
+
+    fn fault() -> Self {
+        Self::Fault
     }
 }
 
@@ -105,15 +123,155 @@ fn key_hash(key: &[u8]) -> usize {
     usize::try_from(h >> 32).unwrap_or_default()
 }
 
+/// The root keys of a plan too wide for the tree that have no path below
+/// them, found through a table of their keys.
+#[derive(Debug)]
+struct Leaves {
+    /// The leaves' keys end to end.
+    keys: Box<[u8]>,
+    /// Where each leaf's key ends in `keys`.
+    ends: Box<[u32]>,
+    /// Each leaf's path, by the plan's position.
+    path: Box<[u32]>,
+    /// Each leaf's root key, by the plan's position of roots.
+    root: Box<[u32]>,
+    /// One more than a leaf, by [`key_hash`] of its key, open addressed, 0 for an empty slot.
+    table: Box<[u32]>,
+    /// The shortest key, and how much longer the longest is.
+    shortest: usize,
+    spread: usize,
+}
+
+impl Leaves {
+    /// The leaves of `paths` at `leaves`, each one root key, numbered as
+    /// `root_of` numbers them, `None` where two are equal.
+    fn new(paths: &[Box<[String]>], leaves: &[usize], root_of: &[usize]) -> Option<Self> {
+        let key = |l: usize| paths[leaves[l]][0].as_bytes();
+        let mut keys = Vec::with_capacity((0..leaves.len()).map(|l| key(l).len()).sum());
+        let mut ends = Vec::with_capacity(leaves.len());
+        let mut table = vec![0_u32; (leaves.len() * 2).next_power_of_two()].into_boxed_slice();
+        let mask = table.len() - 1;
+        for l in 0..leaves.len() {
+            let mut slot = key_hash(key(l)) & mask;
+            while let Some(other) = table[slot].checked_sub(1) {
+                if key(other as usize) == key(l) {
+                    return None;
+                }
+                slot = (slot + 1) & mask;
+            }
+            table[slot] = u32::try_from(l + 1).ok()?;
+            keys.extend_from_slice(key(l));
+            ends.push(u32::try_from(keys.len()).ok()?);
+        }
+        let shortest = (0..leaves.len()).map(|l| key(l).len()).min()?;
+        let longest = (0..leaves.len()).map(|l| key(l).len()).max()?;
+        Some(Self {
+            path: leaves
+                .iter()
+                .map(|&i| u32::try_from(i).ok())
+                .collect::<Option<_>>()?,
+            root: leaves
+                .iter()
+                .map(|&i| u32::try_from(root_of[i]).unwrap_or(u32::MAX))
+                .collect(),
+            keys: keys.into(),
+            ends: ends.into(),
+            table,
+            shortest,
+            spread: longest - shortest,
+        })
+    }
+
+    /// The leaf whose key is `key`, a member key's text.
+    #[inline]
+    fn find(&self, key: &[u8]) -> Option<usize> {
+        if key.len().wrapping_sub(self.shortest) > self.spread {
+            return None;
+        }
+        let mask = self.table.len() - 1;
+        let mut slot = key_hash(key) & mask;
+        loop {
+            let l = self.table[slot].checked_sub(1)? as usize;
+            let start = l.checked_sub(1).map_or(0, |p| self.ends[p] as usize);
+            if same_bytes(&self.keys[start..self.ends[l] as usize], key) {
+                return Some(l);
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+}
+
+thread_local! {
+    /// The thread's [`Hits`] words.
+    static HITS: Cell<Vec<u64>> = const { Cell::new(Vec::new()) };
+}
+
+/// The leaves one scan has answered, one bit each, with the leaves not
+/// wanted set from the start.
+#[derive(Debug, Default)]
+pub(super) struct Hits {
+    bits: Option<Lease<Vec<u64>>>,
+    /// The wanted leaves not answered yet.
+    left: usize,
+    /// The root object closed with only white space after it in a record
+    /// that is UTF-8 throughout, so a leaf not answered is missing.
+    closed: bool,
+}
+
+impl Hits {
+    /// Whether leaf `l` is wanted and not answered yet.
+    #[inline]
+    fn open(&self, l: usize) -> bool {
+        self.bits
+            .as_ref()
+            .and_then(|bits| bits.get(l / 64))
+            .is_some_and(|word| word >> (l % 64) & 1 == 0)
+    }
+
+    /// Notes that leaf `l`, which [`Hits::open`] gives, is answered.
+    #[inline]
+    fn answer(&mut self, l: usize) {
+        if let Some(word) = self.bits.as_mut().and_then(|bits| bits.get_mut(l / 64)) {
+            *word |= 1 << (l % 64);
+            self.left -= 1;
+        }
+    }
+
+    /// Whether a wanted leaf is still open.
+    pub(super) const fn any_left(&self) -> bool {
+        self.left != 0
+    }
+
+    /// Whether every leaf still open is missing.
+    pub(super) const fn closed(&self) -> bool {
+        self.closed
+    }
+}
+
+/// What a keyed scan walked: the members it read, the bytes it passed, and
+/// whether it reached the root's close and so checked the whole record.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Walked {
+    pub(super) members: u32,
+    pub(super) bytes: u32,
+    pub(super) closed: bool,
+}
+
 /// The wanted paths as a tree of keys, each node's subtree after it. Node 0
-/// is the record's root.
+/// is the record's root. A plan too wide for the tree keeps its root keys
+/// with no path below them in a table beside it.
 #[derive(Debug)]
 pub(super) struct KeyTree {
     nodes: Box<[KeyNode]>,
-    /// Each path's root key, as a node. A path with no keys has none.
+    /// Each tree path's root key, as a node.
     root_of: Box<[u8]>,
-    /// The paths in the tree, one bit each: every path with a key.
+    /// Each tree path's position in the plan, by its bit.
+    path_of: Box<[u32]>,
+    /// The paths in the tree, one bit each.
     paths: u64,
+    /// The plan's paths with no keys.
+    empty: Box<[u32]>,
+    leaves: Option<Leaves>,
     /// The paths of each of the plan's root keys, by the root's position.
     by_root: Box<[u64]>,
     /// The plan's root keys with a path in the tree, one bit a root.
@@ -122,54 +280,106 @@ pub(super) struct KeyTree {
     one_each: bool,
 }
 
+/// The set bits of `bits`, lowest first.
+fn ones(mut bits: u64) -> impl Iterator<Item = u32> {
+    std::iter::from_fn(move || {
+        let b = (bits != 0).then(|| bits.trailing_zeros())?;
+        bits &= bits - 1;
+        Some(b)
+    })
+}
+
 impl KeyTree {
     /// The tree of `paths`, by position, with `root_of` each path's root
-    /// key as the plan numbers them. `None` where it needs more than [`MAX`]
-    /// paths or nodes or [`MAX_DEPTH`] keys, two paths are equal, or a key
-    /// holds a byte no record can spell without an escape.
-    pub(super) fn new(paths: &[&[String]], root_of: &[usize]) -> Option<Self> {
-        let items: Vec<(usize, &[String])> = paths
-            .iter()
-            .enumerate()
-            .map(|(i, p)| (i, *p))
-            .filter(|(_, keys)| !keys.is_empty())
-            .collect();
+    /// key as the plan numbers them. A plan of more than [`MAX`] paths or
+    /// nodes keeps its root keys with no path below them in a table. `None`
+    /// where the rest still needs more than [`MAX`] paths or nodes, a path
+    /// has more than [`MAX_DEPTH`] keys, two paths are equal, or a key holds
+    /// a byte no record can spell without an escape.
+    pub(super) fn new(paths: &[Box<[String]>], root_of: &[usize]) -> Option<Self> {
         let spelt = |key: &String| !key.bytes().any(|b| b < 0x20 || matches!(b, b'"' | b'\\'));
-        if paths.len() > MAX
-            || items.len() < 2
-            || items
+        let (keyed, empty): (Vec<usize>, Vec<usize>) =
+            (0..paths.len()).partition(|&i| !paths[i].is_empty());
+        if keyed.len() < 2
+            || keyed
                 .iter()
-                .any(|(_, keys)| keys.len() > MAX_DEPTH || !keys.iter().all(spelt))
+                .any(|&i| paths[i].len() > MAX_DEPTH || !paths[i].iter().all(spelt))
         {
             return None;
         }
+        let empty: Box<[u32]> = empty
+            .into_iter()
+            .map(|i| u32::try_from(i).ok())
+            .collect::<Option<_>>()?;
+        if let Some(tree) = Self::build(paths, root_of, &keyed, None, &empty) {
+            return Some(tree);
+        }
+        let mut deep: Vec<&str> = keyed
+            .iter()
+            .filter(|&&i| paths[i].len() > 1)
+            .map(|&i| paths[i][0].as_str())
+            .collect();
+        deep.sort_unstable();
+        let (leaves, below): (Vec<usize>, Vec<usize>) = keyed.into_iter().partition(|&i| {
+            paths[i].len() == 1 && deep.binary_search(&paths[i][0].as_str()).is_err()
+        });
+        let leaves = Leaves::new(paths, &leaves, root_of)?;
+        Self::build(paths, root_of, &below, Some(leaves), &empty)
+    }
+
+    /// The tree of the paths at `items`, with `leaves` beside it.
+    fn build(
+        paths: &[Box<[String]>],
+        root_of: &[usize],
+        items: &[usize],
+        leaves: Option<Leaves>,
+        empty: &[u32],
+    ) -> Option<Self> {
+        if items.len() > MAX {
+            return None;
+        }
+        let path_of: Box<[u32]> = items
+            .iter()
+            .map(|&i| u32::try_from(i).ok())
+            .collect::<Option<_>>()?;
+        let bits: Vec<(usize, &[String])> = items
+            .iter()
+            .enumerate()
+            .map(|(b, &i)| (b, &*paths[i]))
+            .collect();
         let mut nodes = Vec::new();
-        add(&mut nodes, "", &items);
+        add(&mut nodes, "", &bits);
         let ended = nodes.iter().filter(|n| n.path.is_some()).count();
-        if nodes.len() > MAX || ended != items.len() {
+        if nodes.len() > MAX || ended != bits.len() {
             return None;
         }
         for parent in 0..nodes.len() {
             let table = table_of(&nodes, parent);
             nodes[parent].table = table;
         }
-        let mut node_of = vec![0; paths.len()];
+        let mut node_of = vec![0; bits.len()];
         let mut at = 1;
         while at < nodes.len() {
-            for (p, root) in node_of.iter_mut().enumerate() {
-                if nodes[at].under & 1 << p != 0 {
+            for (b, root) in node_of.iter_mut().enumerate() {
+                if nodes[at].under & 1 << b != 0 {
                     *root = u8::try_from(at).ok()?;
                 }
             }
             at += usize::from(nodes[at].size) + 1;
         }
-        let roots = root_of.iter().filter(|&&r| r != usize::MAX).max();
-        let mut by_root = vec![0_u64; roots.map_or(0, |r| r + 1)];
-        for &(p, _) in &items {
-            *by_root.get_mut(*root_of.get(p)?)? |= 1 << p;
+        let last = items
+            .iter()
+            .map(|&i| root_of[i])
+            .filter(|&r| r != usize::MAX)
+            .max();
+        let mut by_root = vec![0_u64; last.map_or(0, |r| r + 1)];
+        for (b, &i) in items.iter().enumerate() {
+            *by_root.get_mut(*root_of.get(i)?)? |= 1 << b;
         }
+        // A root past the 128 `roots` holds is never ruled out unread.
         let roots = by_root
             .iter()
+            .take(128)
             .enumerate()
             .filter(|(_, paths)| **paths != 0)
             .fold(0_u128, |roots, (r, _)| roots | 1 << r);
@@ -177,15 +387,142 @@ impl KeyTree {
             paths: nodes[0].under,
             nodes: nodes.into(),
             root_of: node_of.into(),
-            one_each: by_root.iter().all(|paths| paths.count_ones() <= 1),
+            path_of,
+            empty: empty.into(),
+            one_each: leaves.is_none()
+                && by_root.len() <= 128
+                && by_root.iter().all(|paths| paths.count_ones() <= 1),
             by_root: by_root.into(),
             roots,
+            leaves,
         })
     }
 
-    /// The paths in the tree, one bit each.
-    pub(super) const fn paths(&self) -> u64 {
-        self.paths
+    /// The plan's position of the tree path at bit `b`.
+    #[inline]
+    pub(super) fn path(&self, b: u32) -> usize {
+        self.path_of.get(b as usize).map_or(0, |&i| i as usize)
+    }
+
+    /// The plan's position of leaf `l`.
+    #[inline]
+    fn leaf_path(&self, l: usize) -> usize {
+        self.leaves
+            .as_ref()
+            .map_or(0, |leaves| leaves.path[l] as usize)
+    }
+
+    /// The plan's positions of the tree paths at the bits of `bits`, lowest
+    /// bit first.
+    #[inline]
+    pub(super) fn plan_paths(&self, bits: u64) -> impl Iterator<Item = usize> + '_ {
+        ones(bits).map(|b| self.path(b))
+    }
+
+    /// Gives `out` `MissingRoot` for the tree paths at the bits of `gone`, then
+    /// for each path with no keys that `wanted` names.
+    pub(super) fn missing_roots<T>(
+        &self,
+        gone: u64,
+        wanted: &Wanted,
+        out: &mut impl FnMut(usize, Result<T, Miss>),
+    ) {
+        let empty = self.empty.iter().map(|&i| i as usize);
+        for i in self
+            .plan_paths(gone)
+            .chain(empty.filter(|&i| wanted.has(i)))
+        {
+            out(i, Err(Miss::MissingRoot));
+        }
+    }
+
+    /// The tree paths `wanted` names, one bit each.
+    #[inline]
+    pub(super) fn want(&self, wanted: &Wanted) -> u64 {
+        if wanted.is_all() {
+            return self.paths;
+        }
+        ones(self.paths)
+            .filter(|&b| wanted.has(self.path(b)))
+            .fold(0, |want, b| want | 1 << b)
+    }
+
+    /// The tree paths `wanted` names and the ones of them a scan reads, one
+    /// bit each, with the roots `absent` rules out, one bit a root. `None`
+    /// where the scan reads one path at most.
+    #[inline]
+    pub(super) fn live(&self, absent: u128, wanted: &Wanted) -> Option<(u64, u64)> {
+        if self.one_left(absent) {
+            return None;
+        }
+        let want = self.want(wanted);
+        let live = want & !self.ruled_out(absent);
+        (self.leaves.is_some() || live.count_ones() >= 2).then_some((want, live))
+    }
+
+    /// A scan's [`Hits`], each leaf `wanted` doesn't name answered, and each
+    /// wanted leaf of a root `absent` rules out, one bit a root, answered and
+    /// given to `gone` by its plan position.
+    pub(super) fn hits(&self, wanted: &Wanted, absent: u128, mut gone: impl FnMut(usize)) -> Hits {
+        let Some(leaves) = &self.leaves else {
+            return Hits::default();
+        };
+        let n = leaves.path.len();
+        let mut bits = Lease::take(&HITS);
+        bits.resize(n.div_ceil(64), 0);
+        if n % 64 != 0
+            && let Some(last) = bits.last_mut()
+        {
+            *last = u64::MAX << (n % 64);
+        }
+        let mut left = n;
+        if !wanted.is_all() || absent != 0 {
+            for (l, (&i, &r)) in leaves.path.iter().zip(&leaves.root).enumerate() {
+                let ruled_out = r < 128 && absent >> r & 1 == 1;
+                if !wanted.has(i as usize) || ruled_out {
+                    bits[l / 64] |= 1 << (l % 64);
+                    left -= 1;
+                    if ruled_out && wanted.has(i as usize) {
+                        gone(i as usize);
+                    }
+                }
+            }
+        }
+        Hits {
+            bits: Some(bits),
+            left,
+            closed: false,
+        }
+    }
+
+    /// Gives `out` each leaf the scan behind `hits` left open: `MissingRoot`
+    /// once the root closed, and else what `alone` finds for its path.
+    #[inline]
+    pub(super) fn leaves_left<'a>(
+        &self,
+        hits: &Hits,
+        mut alone: impl FnMut(usize) -> Result<&'a str, Miss>,
+        mut out: impl FnMut(usize, Result<&'a str, Miss>),
+    ) {
+        let (Some(leaves), Some(bits)) = (&self.leaves, &hits.bits) else {
+            return;
+        };
+        for (w, &word) in bits.iter().enumerate() {
+            let mut open = !word;
+            while open != 0 {
+                let l = w * 64 + open.trailing_zeros() as usize;
+                open &= open - 1;
+                let i = leaves.path[l] as usize;
+                out(
+                    i,
+                    if hits.closed {
+                        Err(Miss::MissingRoot)
+                    } else {
+                        alone(i)
+                    },
+                );
+            }
+        }
     }
 
     /// Whether a node finds its children through a table.
@@ -194,16 +531,35 @@ impl KeyTree {
         self.nodes.iter().any(|node| !node.table.is_empty())
     }
 
+    /// Whether the scan looks a root member's key up in a hash table.
+    pub(super) fn hashed(&self) -> bool {
+        !self.nodes[0].table.is_empty()
+    }
+
     /// Whether the root keys `absent` rules out, one bit a root, leave one
-    /// path of the tree at most.
+    /// path of the plan at most.
     #[inline]
     pub(super) const fn one_left(&self, absent: u128) -> bool {
         let open = self.roots & !absent;
-        open == 0 || self.one_each && open.is_power_of_two()
+        self.leaves.is_none() && (open == 0 || self.one_each && open.is_power_of_two())
+    }
+
+    /// The tree paths of the root keys `absent` rules out, one bit a root,
+    /// from whichever of the ruled-out and the open roots are fewer.
+    #[inline]
+    pub(super) fn ruled_out(&self, absent: u128) -> u64 {
+        let gone = self.roots & absent;
+        let open = self.roots & !absent;
+        // A root past the 128 `roots` holds has paths no open bit names.
+        if self.by_root.len() <= 128 && open.count_ones() < gone.count_ones() {
+            self.paths & !self.under_roots(open)
+        } else {
+            self.under_roots(gone)
+        }
     }
 
     /// The paths of the root keys in `roots`, one bit a root.
-    pub(super) fn under_roots(&self, mut roots: u128) -> u64 {
+    fn under_roots(&self, mut roots: u128) -> u64 {
         let mut paths = 0;
         while roots != 0 {
             let r = roots.trailing_zeros() as usize;
@@ -257,10 +613,14 @@ impl KeyTree {
     }
 
     /// The child of `parent` whose key `escaped`, a member key's text with an
-    /// escape in it, decodes to. `Stuck` where it doesn't decode or is too
-    /// long to compare.
+    /// escape in it, decodes to, and the leaf it names below the root.
+    /// `Stuck` where it doesn't decode or is too long to compare.
     #[cold]
-    fn child_named<H: Halt>(&self, parent: usize, escaped: &[u8]) -> Result<Option<usize>, H> {
+    fn child_named<H: Halt>(
+        &self,
+        parent: usize,
+        escaped: &[u8],
+    ) -> Result<(Option<usize>, Option<usize>), H> {
         let mut key = [0_u8; KEY_ROOM];
         let mut len = 0;
         let mut room = true;
@@ -280,27 +640,39 @@ impl KeyTree {
         while c <= end {
             let node = &self.nodes[c];
             if same_bytes(node.key(), &key[..len]) {
-                return Ok(Some(c));
+                return Ok((Some(c), None));
             }
             c += usize::from(node.size) + 1;
         }
-        Ok(None)
+        let leaf = self
+            .leaves
+            .as_ref()
+            .filter(|_| parent == 0)
+            .and_then(|leaves| leaves.find(&key[..len]));
+        Ok((None, leaf))
     }
 
-    /// Reads `json` for the paths of `live`, one bit a position, and gives
-    /// `out` each one it settles: the value `find` gives, or its miss. The
-    /// paths it couldn't settle come back, for the caller to find on their own.
+    /// Reads `json` for the tree paths of `live`, one bit each, and the leaves
+    /// `hits` holds open, and gives `out` each one it settles by the plan's
+    /// position: the value `find` gives, or a tree path's miss. The tree paths
+    /// it couldn't settle come back, for the caller to find on their own,
+    /// with what the scan walked.
     pub(super) fn scan<'a>(
         &self,
         json: &'a [u8],
         live: u64,
+        hits: &mut Hits,
         out: &mut dyn FnMut(usize, Result<&'a str, Miss>),
-    ) -> u64 {
+    ) -> (u64, Walked) {
         let mut left = live;
-        if self.run::<Stuck>(json, &mut left, out).is_err() {
+        let mut walked = Walked::default();
+        let stop = self.run::<Stuck>(json, &mut left, &mut 0, &mut walked.members, hits, out);
+        if stop.is_err() {
             self.faulted(json, live, &mut left, out);
         }
-        left
+        walked.bytes = u32::try_from(stop.unwrap_or(json.len())).unwrap_or(u32::MAX);
+        walked.closed = hits.closed;
+        (left, walked)
     }
 
     /// Each path of `left` whose root key is first spelt past the control
@@ -317,7 +689,10 @@ impl KeyTree {
         out: &mut dyn FnMut(usize, Result<&'a str, Miss>),
     ) {
         let mut again = live;
-        let Err(Why::Control(at)) = self.run::<Why>(json, &mut again, &mut |_, _| {}) else {
+        let mut none = Hits::default();
+        let Err(Why::Control(at)) =
+            self.run::<Why>(json, &mut again, &mut 0, &mut 0, &mut none, &mut |_, _| {})
+        else {
             return;
         };
         let ahead = &json[..at];
@@ -330,21 +705,31 @@ impl KeyTree {
             let p = bits.trailing_zeros() as usize;
             bits &= bits - 1;
             let root = &self.nodes[usize::from(self.root_of[p])].quoted;
-            if memchr::memmem::find(ahead, root).is_none() {
+            // A root spelt nowhere is `MissingRoot` to `find`, whatever the fault.
+            if memchr::memmem::find(ahead, root).is_none()
+                && memchr::memmem::find(&json[at..], root).is_some()
+            {
                 *left &= !(1 << p);
-                out(p, Err(Miss::Malformed));
+                out(self.path(bits_at(p)), Err(Miss::Malformed));
             }
         }
     }
 
     // One compiled copy for every caller, so no caller's closure reshapes it.
     #[inline(never)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the scan's own state, kept in its caller"
+    )]
     fn run<'a, H: Halt>(
         &self,
         json: &'a [u8],
         left: &mut u64,
+        seen: &mut u64,
+        members: &mut u32,
+        hits: &mut Hits,
         out: &mut dyn FnMut(usize, Result<&'a str, Miss>),
-    ) -> Result<(), H> {
+    ) -> Result<usize, H> {
         let mut at = skip(json, 0);
         if json.get(at) != Some(&b'{') {
             return Err(H::UNSURE);
@@ -353,8 +738,6 @@ impl KeyTree {
         let mut open = [(0_u8, 0_usize); MAX_DEPTH];
         let mut depth = 0;
         open[0] = (0, at);
-        // The nodes whose key has been read.
-        let mut seen = 0_u64;
         // The paths that ran into a value that isn't an object.
         let mut wrong = 0_u64;
         let mut valid_to = 0;
@@ -362,6 +745,7 @@ impl KeyTree {
         let mut member = json.get(at) != Some(&b'}');
         loop {
             if member {
+                *members += 1;
                 if json.get(at) != Some(&b'"') {
                     return Err(H::UNSURE);
                 }
@@ -372,17 +756,25 @@ impl KeyTree {
                 } else {
                     None
                 };
-                let (child, key_end) = if let Some((c, end)) = found {
-                    (Some(c), end)
+                let (child, key_end, leaf) = if let Some((c, end)) = found {
+                    (Some(c), end, None)
                 } else {
                     let (end, escaped) = string_end::<H>(json, at + 1)?;
                     let key = &json[at + 1..end];
                     if escaped {
-                        (self.child_named::<H>(parent, key)?, end)
-                    } else if table.is_empty() {
-                        (None, end)
+                        let (child, leaf) = self.child_named::<H>(parent, key)?;
+                        (child, end, leaf)
                     } else {
-                        (self.child_hashed(table, key), end)
+                        let child = if table.is_empty() {
+                            None
+                        } else {
+                            self.child_hashed(table, key)
+                        };
+                        let leaf = match &self.leaves {
+                            Some(leaves) if depth == 0 && child.is_none() => leaves.find(key),
+                            _ => None,
+                        };
+                        (child, end, leaf)
                     }
                 };
                 let mut colon = key_end + 1;
@@ -395,8 +787,8 @@ impl KeyTree {
                 let start = skip(json, colon + 1);
                 let used = u32::try_from(depth + 1).map_err(|_| H::UNSURE)?;
                 match child {
-                    Some(c) if seen & 1 << c == 0 => {
-                        seen |= 1 << c;
+                    Some(c) if *seen & 1 << c == 0 => {
+                        *seen |= 1 << c;
                         let node = &self.nodes[c];
                         let own = node.path.map_or(0, |p| 1_u64 << p);
                         if (node.under & !own) & *left != 0 && json.get(start) == Some(&b'{') {
@@ -409,11 +801,11 @@ impl KeyTree {
                             member = json.get(at) != Some(&b'}');
                             continue;
                         }
-                        let end = value_end::<H>(json, start, used, usize::MAX)?;
+                        let end = value_end::<H>(json, start, used)?;
                         if own & *left != 0 {
                             let raw = whole::<H>(json, start, end, &mut valid_to)?;
                             *left &= !own;
-                            out(own.trailing_zeros() as usize, Ok(raw));
+                            out(self.path(own.trailing_zeros()), Ok(raw));
                         }
                         wrong |= node.under & !own & *left;
                         at = end;
@@ -423,12 +815,22 @@ impl KeyTree {
                         if self.nodes[c].under & *left != 0 {
                             return Err(H::UNSURE);
                         }
-                        at = value_end::<H>(json, start, used, usize::MAX)?;
+                        at = value_end::<H>(json, start, used)?;
                     }
-                    None => at = value_end::<H>(json, start, used, usize::MAX)?,
+                    None => {
+                        let end = value_end::<H>(json, start, used)?;
+                        if let Some(l) = leaf
+                            && hits.open(l)
+                        {
+                            let raw = whole::<H>(json, start, end, &mut valid_to)?;
+                            hits.answer(l);
+                            out(self.leaf_path(l), Ok(raw));
+                        }
+                        at = end;
+                    }
                 }
-                if *left == 0 {
-                    return Ok(());
+                if *left == 0 && hits.left == 0 {
+                    return Ok(at);
                 }
             }
             // After a value, or in an empty object: a `,` or the object's `}`.
@@ -440,7 +842,9 @@ impl KeyTree {
                 Some(b'}') => {
                     let (node, start) = open[depth];
                     if depth == 0 {
-                        return self.misses::<H>(json, at + 1, left, wrong, seen, out);
+                        return self
+                            .misses::<H>(json, at + 1, left, wrong, *seen, hits, out)
+                            .map(|()| json.len());
                     }
                     depth -= 1;
                     at += 1;
@@ -448,9 +852,9 @@ impl KeyTree {
                     if own & *left != 0 {
                         let raw = whole::<H>(json, start, at, &mut valid_to)?;
                         *left &= !own;
-                        out(own.trailing_zeros() as usize, Ok(raw));
-                        if *left == 0 {
-                            return Ok(());
+                        out(self.path(own.trailing_zeros()), Ok(raw));
+                        if *left == 0 && hits.left == 0 {
+                            return Ok(at);
                         }
                     }
                     // The object closed is a member's value.
@@ -464,10 +868,15 @@ impl KeyTree {
 
     /// The root object closed just before `after` with paths not given: each
     /// whose key was never there is a miss, named as `find` names it, once
-    /// the record is UTF-8 throughout with only white space after the root.
-    /// A path that ran into a value that isn't an object is left to `find`,
-    /// which reads that value its own way before it names the miss.
+    /// the record is UTF-8 throughout with only white space after the root,
+    /// and so is each leaf `hits` holds open. A path that ran into a value
+    /// that isn't an object is left to `find`, which reads that value its own
+    /// way before it names the miss.
     #[cold]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the scan's own state, handed over at the root's close"
+    )]
     fn misses<'a, H: Halt>(
         &self,
         json: &'a [u8],
@@ -475,6 +884,7 @@ impl KeyTree {
         left: &mut u64,
         wrong: u64,
         seen: u64,
+        hits: &mut Hits,
         out: &mut dyn FnMut(usize, Result<&'a str, Miss>),
     ) -> Result<(), H> {
         if space(json, after) != json.len()
@@ -482,6 +892,7 @@ impl KeyTree {
         {
             return Err(H::UNSURE);
         }
+        hits.closed = true;
         let mut absent = *left & !wrong;
         while absent != 0 {
             let p = absent.trailing_zeros() as usize;
@@ -494,16 +905,17 @@ impl KeyTree {
             };
             absent &= absent - 1;
             *left &= !(1 << p);
-            out(p, Err(miss));
+            out(self.path(bits_at(p)), Err(miss));
         }
         Ok(())
     }
 }
 
-/// How far past the root key's first match a lone read goes below the root,
-/// and the furthest that match may sit: past it, sonic-rs's SIMD skip costs
-/// less.
-pub(super) const LONE_BYTES: usize = 4096;
+/// A bit's position, under 64, as [`KeyTree::path`] takes it.
+#[inline]
+fn bits_at(p: usize) -> u32 {
+    u32::try_from(p).unwrap_or(u32::MAX)
+}
 
 /// Whether [`lone`] takes a path whose keys below its root are `below`: fewer
 /// than [`MAX_DEPTH`] of them, each spelt with no escape. The caller holds the
@@ -514,9 +926,9 @@ pub(super) fn lone_takes(below: &[String]) -> bool {
 
 /// What `find` gives for one path of `keys` in `json`, its value or its miss,
 /// where `hit` is the first match of the root key's quoted spelling.
-/// `Malformed` past a control byte in a string the read passes over, which
-/// only a strict lookup gives. `None` for any other fault, an escaped key, or
-/// a read below the root that runs [`LONE_BYTES`] past `hit`.
+/// `Malformed` past bytes a strict lookup refuses in a member the read passes
+/// over, which only a strict lookup gives. `None` for a fault in the value
+/// read, one the lookup reads on past, or an escaped key.
 #[inline]
 pub(super) fn lone<'a>(
     keys: &[String],
@@ -530,13 +942,15 @@ pub(super) fn lone<'a>(
 }
 
 /// What [`lone`] gives once its read stopped on a member it passes over:
-/// `Malformed` where that was a control byte in a string, which the lookup
-/// passes too.
+/// `Malformed` where the lookup passes the same bytes and refuses them.
 #[cold]
 #[inline(never)]
 fn lone_passed<'a>(keys: &[String], json: &'a [u8], hit: usize) -> Option<Result<&'a str, Miss>> {
-    matches!(lone_read::<Why>(keys, json, hit), Err(Why::Control(_)))
-        .then_some(Err(Miss::Malformed))
+    matches!(
+        lone_read::<Why>(keys, json, hit),
+        Err(Why::Control(_) | Why::Fault)
+    )
+    .then_some(Err(Miss::Malformed))
 }
 
 /// [`lone`]'s read, `Err` where it stopped on a member it passes over.
@@ -546,20 +960,16 @@ fn lone_read<'a, H: Halt>(
     json: &'a [u8],
     hit: usize,
 ) -> Result<Option<Result<&'a str, Miss>>, H> {
-    let stop = hit + LONE_BYTES;
     let mut at = skip(json, 0);
     if json.get(at) != Some(&b'{') {
         return Ok(None);
     }
     at = skip(json, at + 1);
     let mut level = 0;
-    // A root member is read however long it is: no member before `hit` can be
-    // the root key, and the member at `hit` is it.
-    let mut bound = usize::MAX;
     // Where the object being read closed with no member of the wanted name.
     let close = loop {
-        if at > bound || json.get(at) != Some(&b'"') {
-            return Ok(None);
+        if json.get(at) != Some(&b'"') {
+            return key_missing(json, at);
         }
         let key = keys[level].as_bytes();
         // The key's closing quote, were this member the wanted one.
@@ -583,7 +993,7 @@ fn lone_read<'a, H: Halt>(
         if json.get(colon) != Some(&b':') {
             colon = space(json, colon);
             if json.get(colon) != Some(&b':') {
-                return Ok(None);
+                return Err(H::fault());
             }
         }
         let start = skip(json, colon + 1);
@@ -593,27 +1003,26 @@ fn lone_read<'a, H: Halt>(
         if wanted {
             level += 1;
             if level == keys.len() {
-                let Ok(end) = value_end::<Stuck>(json, start, used, stop) else {
+                let Ok(end) = value_end::<Stuck>(json, start, used) else {
                     return Ok(None);
                 };
                 return Ok(whole::<Stuck>(json, start, end, &mut 0).ok().map(Ok));
             }
             if json.get(start) != Some(&b'{') {
-                return Ok(lone_wrong(keys, json, level, start, bound));
+                return Ok(lone_wrong(keys, json, level, start));
             }
             at = skip(json, start + 1);
-            bound = stop;
             // An object with no member holds no key.
             if json.get(at) == Some(&b'}') {
                 break at;
             }
             continue;
         }
-        at = skip(json, value_end::<H>(json, start, used, bound)?);
+        at = skip(json, value_end::<H>(json, start, used)?);
         match json.get(at) {
             Some(b',') => at = skip(json, at + 1),
             Some(b'}') => break at,
-            _ => return Ok(None),
+            _ => return Err(H::fault()),
         }
     };
     let miss = if level == 0 {
@@ -622,6 +1031,19 @@ fn lone_read<'a, H: Halt>(
         Miss::MissingField
     };
     Ok(lone_missed(keys, json, level, close, miss))
+}
+
+/// A byte at `at` that opens no member key: past a comma the lookup refuses
+/// it, and past an opening brace it reads on.
+#[cold]
+#[inline(never)]
+fn key_missing<'a, H: Halt>(json: &[u8], at: usize) -> Result<Option<Result<&'a str, Miss>>, H> {
+    let after_comma = json[..at].iter().rev().find(|&&b| !json_space(b)) == Some(&b',');
+    if after_comma {
+        Err(H::fault())
+    } else {
+        Ok(None)
+    }
 }
 
 /// The miss `find` names where the value at `start`, `level` keys down, isn't
@@ -633,10 +1055,9 @@ fn lone_wrong<'a>(
     json: &'a [u8],
     level: usize,
     start: usize,
-    bound: usize,
 ) -> Option<Result<&'a str, Miss>> {
     let used = u32::try_from(level).ok()?;
-    let end = value_end::<Stuck>(json, start, used, bound).ok()?;
+    let end = value_end::<Stuck>(json, start, used).ok()?;
     lone_missed(keys, json, level, end - 1, Miss::WrongParentType)
 }
 
@@ -680,7 +1101,7 @@ fn lone_missed<'a>(
                 }
                 let start = skip(json, colon + 1);
                 let used = u32::try_from(depth).ok()?;
-                at = value_end::<Stuck>(json, start, used, usize::MAX).ok()?;
+                at = value_end::<Stuck>(json, start, used).ok()?;
             }
             _ => return None,
         }
@@ -730,7 +1151,7 @@ fn add(nodes: &mut Vec<KeyNode>, key: &str, items: &[(usize, &[String])]) {
         .find(|(_, rest)| rest.is_empty())
         .and_then(|&(i, _)| u8::try_from(i).ok());
     nodes.push(KeyNode {
-        quoted: format!("\"{key}\"").into_bytes().into(),
+        quoted: super::quote(key),
         path,
         size: 0,
         under: path.map_or(0, |p| 1 << p),
@@ -805,22 +1226,22 @@ fn whole<'a, H: Halt>(
             return Err(H::UNSURE);
         }
     }
-    let raw = std::str::from_utf8(&json[start..end]).map_err(|_| H::UNSURE)?;
+    let raw = crate::sub::kernel::kernel::quoted::text(&json[start..end]).ok_or(H::UNSURE)?;
     *valid_to = (*valid_to).max(end);
     Ok(raw)
 }
 
 /// The end of the value at `at`, checked as strictly as JSON's grammar, with
-/// `used` containers open around it. A container read [`Stuck`]s past `stop`.
+/// `used` containers open around it.
 #[allow(
     clippy::inline_always,
     reason = "made generic over `Halt`, #[inline] left it a call that cost a lone read 22 instructions"
 )]
 #[inline(always)]
-fn value_end<H: Halt>(json: &[u8], at: usize, used: u32, stop: usize) -> Result<usize, H> {
+fn value_end<H: Halt>(json: &[u8], at: usize, used: u32) -> Result<usize, H> {
     match json.get(at) {
         Some(b'"') => Ok(string_end::<H>(json, at + 1)?.0 + 1),
-        Some(b'{' | b'[') => container_end::<H>(json, at, used, stop),
+        Some(b'{' | b'[') => container_end::<H>(json, at, used),
         _ => literal_end::<H>(json, at),
     }
 }
@@ -830,28 +1251,28 @@ fn value_end<H: Halt>(json: &[u8], at: usize, used: u32, stop: usize) -> Result<
 #[inline]
 fn literal_end<H: Halt>(json: &[u8], at: usize) -> Result<usize, H> {
     let end = match json.get(at) {
-        Some(b'-' | b'0'..=b'9') => number_end(json, at).map_err(|_| H::UNSURE)?,
+        Some(b'-' | b'0'..=b'9') => number_end(json, at).map_err(|_| H::fault())?,
         Some(b't') if json[at..].starts_with(b"true") => at + 4,
         Some(b'f') if json[at..].starts_with(b"false") => at + 5,
         Some(b'n') if json[at..].starts_with(b"null") => at + 4,
-        _ => return Err(H::UNSURE),
+        _ => return Err(H::fault()),
     };
     match json.get(end) {
         Some(b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r') => Ok(end),
-        _ => Err(H::UNSURE),
+        _ => Err(H::fault()),
     }
 }
 
 /// The end of the object or array opening at `open`, every member, element,
-/// separator and nested container in it checked, [`Stuck`] once it runs past
-/// `stop`. Each container open is one bit, set for an object.
-fn container_end<H: Halt>(json: &[u8], open: usize, used: u32, stop: usize) -> Result<usize, H> {
+/// separator and nested container in it checked. Each container open is one
+/// bit, set for an object.
+fn container_end<H: Halt>(json: &[u8], open: usize, used: u32) -> Result<usize, H> {
     let mut objects = 0_u128;
     let mut depth = 0_u32;
     let mut at = open;
     loop {
         // `at` is a container's opening byte.
-        if used + depth >= MAX_OPEN || at > stop {
+        if used + depth >= MAX_OPEN {
             return Err(H::UNSURE);
         }
         let object = json[at] == b'{';
@@ -864,13 +1285,13 @@ fn container_end<H: Halt>(json: &[u8], open: usize, used: u32, stop: usize) -> R
             if !after_value {
                 if objects & 1 == 1 {
                     if json.get(at) != Some(&b'"') {
-                        return Err(H::UNSURE);
+                        return Err(H::fault());
                     }
                     at = string_end::<H>(json, at + 1)?.0 + 1;
                     if json.get(at) != Some(&b':') {
                         at = space(json, at);
                         if json.get(at) != Some(&b':') {
-                            return Err(H::UNSURE);
+                            return Err(H::fault());
                         }
                     }
                     at = skip(json, at + 1);
@@ -885,7 +1306,7 @@ fn container_end<H: Halt>(json: &[u8], open: usize, used: u32, stop: usize) -> R
             after_value = false;
             let closer = if objects & 1 == 1 { b'}' } else { b']' };
             match json.get(at) {
-                Some(b',') if at <= stop => at = skip(json, at + 1),
+                Some(b',') => at = skip(json, at + 1),
                 Some(&b) if b == closer => {
                     depth -= 1;
                     objects >>= 1;
@@ -895,7 +1316,7 @@ fn container_end<H: Halt>(json: &[u8], open: usize, used: u32, stop: usize) -> R
                     at = skip(json, at + 1);
                     after_value = true;
                 }
-                _ => return Err(H::UNSURE),
+                _ => return Err(H::fault()),
             }
         }
     }
@@ -904,7 +1325,7 @@ fn container_end<H: Halt>(json: &[u8], open: usize, used: u32, stop: usize) -> R
 /// The string whose text starts at `from`, read to its closing quote: the
 /// quote's offset, and whether the string holds an escape. A control
 /// character, an escape JSON doesn't have and a `\u` escape `find` refuses
-/// are [`Stuck`].
+/// stop the read.
 #[allow(
     clippy::inline_always,
     reason = "made generic over `Halt`, #[inline] left it a call in the scans' loops"
@@ -934,7 +1355,7 @@ fn escaped_end<H: Halt>(json: &[u8], from: usize, mut at: usize) -> Result<(usiz
                 unicode = true;
                 6
             }
-            _ => return Err(H::UNSURE),
+            _ => return Err(H::fault()),
         };
         at = quote_or_backslash::<H>(json, at)?;
         if json[at] == b'"' {
@@ -945,7 +1366,7 @@ fn escaped_end<H: Halt>(json: &[u8], from: usize, mut at: usize) -> Result<(usiz
     // string the scan passes is checked, not only a wanted one. Only a string
     // holding a `\u` escape can hold a bad one.
     if unicode && first_bad_unicode_escape(&json[from..at]).is_some() {
-        return Err(H::UNSURE);
+        return Err(H::fault());
     }
     Ok((at, true))
 }
@@ -954,8 +1375,8 @@ fn escaped_end<H: Halt>(json: &[u8], from: usize, mut at: usize) -> Result<(usiz
 /// character before it.
 #[inline]
 fn quote_or_backslash<H: Halt>(json: &[u8], from: usize) -> Result<usize, H> {
-    let rest = json.get(from..).ok_or(H::UNSURE)?;
-    let i = crate::sub::kernel::kernel::quoted::stop_or_control(rest).ok_or(H::UNSURE)?;
+    let rest = json.get(from..).ok_or_else(H::fault)?;
+    let i = crate::sub::kernel::kernel::quoted::stop_or_control(rest).ok_or_else(H::fault)?;
     if rest[i] < 0x20 {
         Err(H::control(from + i))
     } else {

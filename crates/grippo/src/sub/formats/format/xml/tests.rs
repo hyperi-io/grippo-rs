@@ -9,7 +9,8 @@
 use proptest::prelude::*;
 
 use super::*;
-use crate::sub::parser::parse::{FieldBuffers, Fields};
+use crate::sub::parser::parse::fields::FieldByField;
+use crate::sub::parser::parse::{FieldBuffers, Fields, SinkMark};
 
 type Rows = Vec<(String, String)>;
 
@@ -60,6 +61,19 @@ fn a_document_writes_the_fields_its_table_says() {
         ("<a><![CDATA[ ]]><b/></a>", &[("a.b", ""), ("a", " ")]),
         ("<a>1 &lt; 2 &#65;&#x42;</a>", &[("a", "1 < 2 AB")]),
         ("<a>x<![CDATA[<y>]]>z</a>", &[("a", "x<y>z")]),
+        ("<a>x<!--c-->y</a>", &[("a", "xy")]),
+        (
+            "<a>x&amp;<b>y&lt;<c>&#65;</c>z</b>w&gt;</a>",
+            &[("a.b.c", "A"), ("a.b", "y<z"), ("a", "x&w>")],
+        ),
+        (
+            "<a><b>1&amp;2</b><c>3&amp;4</c></a>",
+            &[("a.b", "1&2"), ("a.c", "3&4")],
+        ),
+        (
+            r#"<a x="&lt;1&gt;" n:y="&amp;" xmlns:n="urn:n"/>"#,
+            &[("a.@x", "<1>"), ("a.@y", "&"), ("a", "")],
+        ),
         (
             r#"<a x="1 &amp; 2" y='q"'><b>1</b><b>2</b><c><d>3</d></c></a>"#,
             &[
@@ -73,6 +87,10 @@ fn a_document_writes_the_fields_its_table_says() {
         (
             r#"<n:a xmlns:n="urn:x" n:k="v" xmlns="urn:y"><n:b>1</n:b></n:a>"#,
             &[("a.@k", "v"), ("a.b", "1")],
+        ),
+        (
+            r#"<a u="http://x/y" t='12:00'/>"#,
+            &[("a.@u", "http://x/y"), ("a.@t", "12:00"), ("a", "")],
         ),
         (
             "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- c -->\n<a>1</a>\n<?pi x?>\n",
@@ -230,6 +248,63 @@ fn a_value_is_borrowed_unless_it_was_put_together() {
     assert_eq!(borrowed, ["a.@x", "a.c", "a.d.e", "a"]);
 }
 
+/// A sink on the required methods alone, so the input's text never reaches
+/// the fields inside.
+#[cfg(feature = "record")]
+struct Unforwarded<'a>(Fields<'a>);
+
+#[cfg(feature = "record")]
+impl<'a> FieldSink<'a> for Unforwarded<'a> {
+    fn field(&mut self, name: &str, value: FieldValue<'a>) {
+        self.0.field(name, value);
+    }
+
+    fn push_prefix(&mut self, prefix: &str) {
+        self.0.push_prefix(prefix);
+    }
+
+    fn pop_prefix(&mut self) {
+        self.0.pop_prefix();
+    }
+
+    fn repeat_filled(&mut self) {
+        self.0.repeat_filled();
+    }
+
+    fn mark(&self) -> SinkMark {
+        self.0.mark()
+    }
+
+    fn rollback(&mut self, mark: SinkMark) {
+        self.0.rollback(mark);
+    }
+}
+
+#[cfg(feature = "record")]
+#[test]
+fn a_sink_that_drops_the_input_text_reads_the_same_fields() {
+    use crate::number::NumberReading;
+    for doc in [
+        r#"<a x="1" y="&amp;">t<b>1 &lt; 2</b><c><![CDATA[z]]></c><d> p <e/> q </d></a>"#,
+        "<r><n>naïve</n><n>über</n><m k=\"ß\">€</m></r>",
+        "\u{feff}<r>ok</r>",
+    ] {
+        let mut told = FieldBuffers::new().open(doc.as_bytes());
+        Xml::new().parse(doc.as_bytes(), &mut told).unwrap();
+        let mut untold = Unforwarded(FieldBuffers::new().open(doc.as_bytes()));
+        Xml::new().parse(doc.as_bytes(), &mut untold).unwrap();
+        let untold = untold.0;
+        assert_eq!(rows(&told), rows(&untold), "{doc}");
+        for i in 0..told.len() {
+            assert_eq!(told.text_at(i), untold.text_at(i), "{doc} field {i}");
+        }
+        let (mut one, mut other) = (String::new(), String::new());
+        told.write_json(NumberReading::Exact, &mut one).unwrap();
+        untold.write_json(NumberReading::Exact, &mut other).unwrap();
+        assert_eq!(one, other, "{doc}");
+    }
+}
+
 /// What a refused input comes to, and what stays true of the sink after it.
 fn refused(xml: &Xml, input: &[u8]) -> Result<Parsed, ParseError> {
     let mut out = Fields::new();
@@ -363,7 +438,300 @@ fn depth_attributes_and_names_are_bounded() {
     }
 }
 
-fn element(depth: u32) -> BoxedStrategy<String> {
+/// A repeated element starts a new element of its name in the record, and a
+/// document with no repeat marks nothing.
+#[cfg(feature = "record")]
+#[test]
+fn a_repeated_element_is_written_as_one_object_each() {
+    use crate::number::NumberReading;
+    let xml = Xml::new();
+    let cases = [
+        (
+            EVENT,
+            3,
+            concat!(
+                r##"{"Event":{"System":{"EventID":{"@Qualifiers":"0","#text":"4624"},"Computer":"dc01"},"##,
+                r##""EventData":{"Data":[{"@Name":"TargetUserName","#text":"alice"},"##,
+                r##"{"@Name":"LogonType","@x":"1","#text":"3"},"bare",{"@Name":" ","#text":"blank"}]}}}"##,
+            ),
+        ),
+        (
+            "<r><a/><b><a>1</a></b><a x=\"1\"/></r>",
+            1,
+            r##"{"r":{"a":["",{"@x":"1","#text":""}],"b":{"a":"1"}}}"##,
+        ),
+        (
+            "<r><a><b>1</b></a><c/></r>",
+            0,
+            r#"{"r":{"a":{"b":"1"},"c":""}}"#,
+        ),
+    ];
+    for (doc, repeats, want) in cases {
+        let mut fields = Fields::new();
+        assert!(
+            matches!(xml.parse(doc.as_bytes(), &mut fields), Ok(Parsed::Done)),
+            "{doc}"
+        );
+        assert_eq!(fields.repeat_count(), repeats, "{doc}");
+        let mut json = String::new();
+        fields.write_json(NumberReading::Exact, &mut json).unwrap();
+        assert_eq!(json, want, "{doc}");
+        assert_eq!(
+            super::agrees_with_to_json(doc.as_bytes(), &json),
+            Ok(()),
+            "{doc}"
+        );
+    }
+}
+
+/// A repeat goes through an `EditSink`, and one whose element the edits
+/// leave with no field starts nothing.
+#[cfg(feature = "record")]
+#[test]
+fn a_repeat_goes_through_an_edit_sink() {
+    use crate::number::NumberReading;
+    use crate::sub::parser::parse::{EditSink, FieldEdits};
+    let doc = r#"<r><a k="1">x</a><a j="2"/><a k="3">z</a></r>"#;
+    let mut only_k = FieldEdits::new();
+    only_k.include.insert("k".into());
+    let mut prefixed = FieldEdits::new();
+    prefixed.prefix = "kv_".into();
+    let rows = [
+        (
+            FieldEdits::new(),
+            r##"{"r":{"a":[{"@k":"1","#text":"x"},{"@j":"2","#text":""},{"@k":"3","#text":"z"}]}}"##,
+        ),
+        (only_k, r#"{"r":{"a":[{"@k":"1"},{"@k":"3"}]}}"#),
+        (
+            prefixed,
+            r#"{"r":{"a":[{"@kv_k":"1"},{"@kv_j":"2"},{"@kv_k":"3"}],"kv_a":["x","","z"]}}"#,
+        ),
+    ];
+    for (edits, want) in rows {
+        let mut fields = Fields::new();
+        let parsed = Xml::new().parse(doc.as_bytes(), &mut EditSink::new(&edits, &mut fields));
+        assert!(matches!(parsed, Ok(Parsed::Done)), "{edits:?}");
+        let mut json = String::new();
+        fields.write_json(NumberReading::Exact, &mut json).unwrap();
+        assert_eq!(json, want, "{edits:?}");
+    }
+}
+
+/// A repeat from the parser reads its name from its element's first field. It
+/// keeps that name when the field is renamed, moving to the element's next
+/// field, and moves with the element through a retain.
+#[cfg(feature = "record")]
+#[test]
+fn a_repeat_read_from_its_field_survives_rename_and_retain() {
+    use crate::number::NumberReading;
+    let doc = r#"<r><a k="1">x</a><a j="2"/><a k="3">z</a></r>"#;
+    let parsed = || {
+        let mut fields = Fields::new();
+        let read = Xml::new().parse(doc.as_bytes(), &mut fields);
+        assert!(matches!(read, Ok(Parsed::Done)));
+        fields
+    };
+    let mut renamed = parsed();
+    assert_eq!(renamed.repeat_starts().first(), Some(&(2, "r.a", true)));
+    renamed.rename(2, "q.z.@j");
+    assert_eq!(renamed.repeat_starts().first(), Some(&(3, "r.a", true)));
+    let rows: [(&[&str], &str); 2] = [
+        (
+            &["r.a.@j"],
+            r##"{"r":{"a":[{"@k":"1","#text":"x"},"",{"@k":"3","#text":"z"}]}}"##,
+        ),
+        (&["r.a.@j", "r.a"], r#"{"r":{"a":[{"@k":"1"},{"@k":"3"}]}}"#),
+    ];
+    for (dropped, want) in rows {
+        let mut fields = parsed();
+        fields.retain(|name, _| !dropped.contains(&name));
+        let mut json = String::new();
+        fields.write_json(NumberReading::Exact, &mut json).unwrap();
+        assert_eq!(json, want, "{dropped:?}");
+    }
+}
+
+/// A repeat whose first fields are renamed out of the element still starts it
+/// at its next field, written directly, after a filter, or after a copy
+/// through `write_to`. A child's repeat renamed out with them doesn't end it.
+#[test]
+#[cfg(feature = "record")]
+fn a_repeat_survives_its_first_fields_renamed_out() {
+    use crate::number::NumberReading;
+    type Rename = (&'static str, usize, &'static str);
+    /// Drops the empty `#text` an element writes unless a filter removed it.
+    fn drop_empty_text(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                map.retain(|k, v| !(k == "#text" && v == ""));
+                map.values_mut().for_each(drop_empty_text);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(drop_empty_text),
+            _ => {}
+        }
+    }
+    let rows: [(&str, &[Rename], serde_json::Value); 4] = [
+        (
+            r#"<r><a x="1" y="2"/><a x="3" y="4"/></r>"#,
+            &[("r.a.@x", 1, "q.x")],
+            serde_json::json!({"r": {"a": [{"@x": "1", "@y": "2"}, {"@y": "4"}]}, "q": {"x": "3"}}),
+        ),
+        (
+            r#"<r><a x="1"><b>1</b><b>2</b><c>3</c></a><a x="2"><b>4</b><b>5</b><c>6</c></a></r>"#,
+            &[
+                ("r.a.@x", 1, "q.x"),
+                ("r.a.b", 2, "q.b1"),
+                ("r.a.b", 3, "q.b2"),
+            ],
+            serde_json::json!({
+                "r": {"a": [{"@x": "1", "b": ["1", "2"], "c": "3"}, {"c": "6"}]},
+                "q": {"x": "2", "b1": "4", "b2": "5"},
+            }),
+        ),
+        (
+            r#"<r><a x="1"><b>1</b><b>2</b></a><a x="2"><b>4</b><b>5</b><b>6</b><c>7</c></a></r>"#,
+            &[
+                ("r.a.@x", 1, "q.x"),
+                ("r.a.b", 2, "q.b1"),
+                ("r.a.b", 3, "q.b2"),
+            ],
+            serde_json::json!({
+                "r": {"a": [{"@x": "1", "b": ["1", "2"]}, {"b": "6", "c": "7"}]},
+                "q": {"x": "2", "b1": "4", "b2": "5"},
+            }),
+        ),
+        (
+            "<r><m>1</m><n>2</n><o>3</o><m>4</m><n>5</n><o>6</o><p>7</p></r>",
+            &[("r.m", 1, "q.m"), ("r.n", 1, "q.n"), ("r.o", 1, "q.o")],
+            serde_json::json!({
+                "r": {"m": "1", "n": "2", "o": "3", "p": "7"},
+                "q": {"m": "4", "n": "5", "o": "6"},
+            }),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (doc, renames, want) in rows {
+        for how in ["direct", "retain", "write_to"] {
+            let mut fields = Fields::new();
+            let read = Xml::new().parse(doc.as_bytes(), &mut fields);
+            assert!(matches!(read, Ok(Parsed::Done)));
+            let at: Vec<usize> = renames
+                .iter()
+                .map(|&(name, nth, _)| {
+                    fields
+                        .names()
+                        .enumerate()
+                        .filter(|&(_, n)| n == name)
+                        .nth(nth)
+                        .unwrap()
+                        .0
+                })
+                .collect();
+            for (&i, &(_, _, to)) in at.iter().zip(renames) {
+                fields.rename(i, to);
+            }
+            let mut copy = Fields::new();
+            let fields = match how {
+                "retain" => {
+                    fields.retain(|name, _| name != "r.a");
+                    &fields
+                }
+                "write_to" => {
+                    fields.write_to(&mut copy);
+                    &copy
+                }
+                _ => &fields,
+            };
+            let mut json = String::new();
+            let wrote = fields.write_json(NumberReading::Exact, &mut json);
+            let mut value: serde_json::Value = match wrote {
+                Ok(()) => serde_json::from_str(&json).unwrap(),
+                Err(e) => serde_json::json!(format!("{e:?}")),
+            };
+            drop_empty_text(&mut value);
+            if value != want {
+                wrong.push(format!("{how} {doc}: {value}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Thousands of sibling names of one length and the same end bytes, each
+/// written twice, cost a linear count of name reads: one a repeat, and each
+/// name read again as the sibling table grows.
+#[test]
+fn many_sibling_names_cost_linear_work() {
+    use std::fmt::Write as _;
+    let n = 3_000;
+    let mut doc = String::from("<r>");
+    for i in (0..n).chain(0..n) {
+        write!(doc, "<n{i:04}x/>").unwrap();
+    }
+    doc.push_str("</r>");
+    super::NAME_COMPARES.with(|c| c.set(0));
+    let mut fields = Fields::new();
+    assert!(matches!(
+        Xml::new().parse(doc.as_bytes(), &mut fields),
+        Ok(Parsed::Done)
+    ));
+    assert_eq!(fields.repeat_count(), n);
+    let compares = super::NAME_COMPARES.with(std::cell::Cell::get);
+    assert!(compares < 3 * n, "{compares} name reads for {n} names");
+}
+
+/// Repeats renamed out of their elements cost work linear in the siblings, and
+/// a name of thousands of keys after a repeat that waits costs no more than one
+/// of hundreds.
+#[test]
+#[cfg(feature = "record")]
+fn many_repeats_renamed_out_cost_linear_work() {
+    use std::fmt::Write as _;
+
+    use crate::sub::parser::parse::fields::REPEAT_WORK;
+    type Case = fn(usize) -> (String, Vec<(usize, String)>);
+    let siblings: Case = |n| {
+        let mut doc = String::from("<r>");
+        for i in (0..n).chain(0..n) {
+            write!(doc, "<n{i:05}>v</n{i:05}>").unwrap();
+        }
+        doc.push_str("</r>");
+        let renames = (0..n).map(|i| (n + i, format!("q.n{i:05}"))).collect();
+        (doc, renames)
+    };
+    let deep_name: Case = |n| {
+        let doc = "<r><a>1</a><a>2</a><c>3</c></r>".to_owned();
+        (
+            doc,
+            vec![(1, "q.a".to_owned()), (2, format!("q{}", ".d".repeat(n)))],
+        )
+    };
+    for (what, case, most) in [("siblings", siblings, 10), ("keys", deep_name, 1)] {
+        let work = |n: usize| {
+            let (doc, renames) = case(n);
+            let mut fields = Fields::new();
+            let read = Xml::new().parse(doc.as_bytes(), &mut fields);
+            assert!(matches!(read, Ok(Parsed::Done)));
+            for (i, to) in &renames {
+                fields.rename(*i, to);
+            }
+            REPEAT_WORK.with(|work| work.set(0));
+            assert!(fields.repeat_starts().iter().all(|&(.., held)| !held));
+            let mut copy = Fields::new();
+            fields.write_to(&mut copy);
+            REPEAT_WORK.with(std::cell::Cell::get)
+        };
+        let (small, large) = (work(500), work(4_000));
+        assert!(
+            small > 0 && large <= most * small,
+            "{small} bytes at 500 {what}, {large} at 4000"
+        );
+    }
+}
+
+/// An element `depth` deep at most. `grouped` puts the repeats of a name
+/// next to each other.
+fn element(depth: u32, grouped: bool) -> BoxedStrategy<String> {
     let name = prop::sample::select(vec!["a", "b", "c", "item"]);
     let text = prop::sample::select(vec!["x", "two words", "1 &lt; 2", "\u{e9}t\u{e9}", "42"]);
     let attributes =
@@ -374,12 +742,14 @@ fn element(depth: u32) -> BoxedStrategy<String> {
     if depth == 0 {
         return leaf.boxed();
     }
-    // Children in name order, so repeats of a name sit together.
     let named = |kid: &str| kid[1..].split([' ', '>']).next().map(str::to_owned);
-    let children = prop::collection::vec(element(depth - 1), 1..4).prop_map(move |mut kids| {
-        kids.sort_by_key(|kid| named(kid));
-        kids.join("\n  ")
-    });
+    let children =
+        prop::collection::vec(element(depth - 1, grouped), 1..4).prop_map(move |mut kids| {
+            if grouped {
+                kids.sort_by_key(|kid| named(kid));
+            }
+            kids.join("\n  ")
+        });
     let container =
         (name, attributes, children).prop_map(|(n, a, kids)| format!("<{n}{a}>\n  {kids}\n</{n}>"));
     prop_oneof![leaf, container].boxed()
@@ -416,7 +786,7 @@ fn from_json(path: &str, value: &serde_json::Value, out: &mut Rows) {
 proptest! {
     /// Where `to_json` loses nothing this parser keeps, the two agree.
     #[test]
-    fn the_parser_agrees_with_to_json_where_it_loses_nothing(doc in element(3)) {
+    fn the_parser_agrees_with_to_json_where_it_loses_nothing(doc in element(3, true)) {
         let json = crate::sub::xml::xml::to_json(doc.as_bytes(), &crate::sub::xml::xml::XmlConfig::default()).unwrap();
         let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
         let root = json["_xml"]["element"].as_str().unwrap().to_owned();
@@ -428,11 +798,52 @@ proptest! {
         prop_assert_eq!(ours, theirs, "{}", doc);
     }
 
+    /// `Fields::write_json` of what the parser reads, repeats anywhere, is
+    /// what `to_json` writes with arrays only for a repeat.
+    #[cfg(feature = "record")]
+    #[test]
+    fn a_record_writes_the_json_to_json_writes(doc in element(3, false)) {
+        let mut fields = Fields::new();
+        prop_assert!(matches!(Xml::new().parse(doc.as_bytes(), &mut fields), Ok(Parsed::Done)));
+        let mut json = String::new();
+        fields.write_json(crate::number::NumberReading::Exact, &mut json).unwrap();
+        prop_assert_eq!(super::agrees_with_to_json(doc.as_bytes(), &json), Ok(()), "{}", doc);
+    }
+
+    /// A record copied in one step is the record copied by field, with the
+    /// repeats of its first fields renamed out of their elements.
+    #[test]
+    fn a_copy_in_one_step_is_the_copy_by_field(
+        doc in element(3, false),
+        renames in prop::collection::vec(
+            (any::<prop::sample::Index>(), prop::sample::select(vec!["q", "q.a", "x.y"])),
+            0..5,
+        ),
+    ) {
+        let mut src = Fields::new();
+        prop_assert!(matches!(Xml::new().parse(doc.as_bytes(), &mut src), Ok(Parsed::Done)));
+        for (at, name) in &renames {
+            src.rename(at.index(src.len()), name);
+        }
+        let (mut whole, mut by_field) = (Fields::new(), FieldByField::default());
+        src.write_to(&mut whole);
+        src.write_to(&mut by_field);
+        prop_assert_eq!(rows(&whole), rows(&by_field.0), "{}", doc);
+        let held = |f: &Fields<'_>| -> Vec<(usize, String)> {
+            f.repeat_starts()
+                .into_iter()
+                .filter(|&(.., held)| held)
+                .map(|(at, name, _)| (at, name.to_owned()))
+                .collect()
+        };
+        prop_assert_eq!(held(&whole), held(&by_field.0), "{}", doc);
+    }
+
     /// A document with one byte changed never panics, and one that is
     /// refused leaves the sink and its prefixes as they were.
     #[test]
     fn a_damaged_document_is_refused_whole(
-        doc in element(3),
+        doc in element(3, true),
         at in any::<prop::sample::Index>(),
         byte in any::<u8>(),
     ) {
@@ -494,5 +905,20 @@ fn a_control_character_in_an_event_is_read() {
             ),
             "{refused}"
         );
+    }
+}
+
+/// A colon in a quoted value says nothing about the names, and one outside the values is a prefix.
+#[test]
+fn only_a_colon_outside_the_values_reads_the_names_again() {
+    for (raw, want) in [
+        (r#" u="http://x" t='12:00'"#, false),
+        (r#" k='x:"' n:k="2""#, true),
+        (r#" k="a'b:c" j='d"e:f'"#, false),
+        (r#" n:k="v""#, true),
+        (r#" k="open:"#, false),
+        ("", false),
+    ] {
+        assert_eq!(colon_outside_values(raw.as_bytes()), want, "{raw}");
     }
 }

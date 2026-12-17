@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/parser/parse/fields/tests.rs
+// Purpose:   Tests for Fields, the parsed record
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 //! Where `Fields` keeps each value, and what open, close, rollback, set,
 //! rename and retain leave behind. The corpus reference in the record module holds
 //! the reads to the record this one replaced.
@@ -7,6 +15,7 @@ use std::borrow::Cow;
 use proptest::prelude::*;
 
 use super::*;
+use crate::sub::parser::parse::{EditSink, FieldEdits, scoped_fields, walk_scopes};
 
 fn rows<'f>(fields: &'f Fields<'_>) -> Vec<(&'f str, &'f [u8], Hint)> {
     (0..fields.len())
@@ -25,15 +34,21 @@ fn a_value_is_kept_in_the_input_the_arena_or_as_a_far_borrow() {
     fields.field("near", FieldValue::borrowed(near, Hint::Text));
     fields.field("owned", FieldValue::owned(b"made".to_vec(), Hint::Text));
     fields.field_copy("copied", b"lent for a call", Hint::Text);
+    fields.field_with("built", Hint::Json, 4, &mut |arena| {
+        arena.extend_from_slice(b"[1,");
+        arena.extend_from_slice(b"2]");
+    });
     assert_eq!(fields.span_at(0), Some(5..10));
     assert_eq!(fields.span_at(1), None);
     assert!(std::ptr::eq(fields.bytes_at(1).unwrap(), far.as_slice()));
     assert!(std::ptr::eq(fields.bytes_at(2).unwrap(), near.as_slice()));
     let owned = fields.bytes_at(3).unwrap().as_ptr_range();
-    let copied = fields.bytes_at(4).unwrap().as_ptr();
-    assert_eq!(owned.end, copied, "both copies sit in the one arena");
+    let copied = fields.bytes_at(4).unwrap().as_ptr_range();
+    let built = fields.bytes_at(5).unwrap().as_ptr();
+    assert_eq!(owned.end, copied.start, "both copies sit in the one arena");
+    assert_eq!(copied.end, built, "a value built in place sits beside them");
     let lent: Vec<bool> = (0..fields.len()).map(|i| fields.lent_at(i)).collect();
-    assert_eq!(lent, [true, true, true, false, false]);
+    assert_eq!(lent, [true, true, true, false, false, false]);
     assert_eq!(
         rows(&fields),
         [
@@ -42,8 +57,36 @@ fn a_value_is_kept_in_the_input_the_arena_or_as_a_far_borrow() {
             ("near", &near[..], Hint::Text),
             ("owned", &b"made"[..], Hint::Text),
             ("copied", &b"lent for a call"[..], Hint::Text),
+            ("built", &b"[1,2]"[..], Hint::Json),
         ]
     );
+}
+
+/// A sink that only takes whole values gets a built one as an owned value.
+#[test]
+fn field_with_on_a_sink_that_keeps_owned_values_makes_one() {
+    struct Whole(Vec<(String, FieldValue<'static>)>);
+    impl FieldSink<'static> for Whole {
+        fn field(&mut self, name: &str, value: FieldValue<'static>) {
+            self.0.push((name.to_owned(), value));
+        }
+        fn push_prefix(&mut self, _: &str) {}
+        fn pop_prefix(&mut self) {}
+        fn mark(&self) -> SinkMark {
+            SinkMark(self.0.len())
+        }
+        fn rollback(&mut self, mark: SinkMark) {
+            self.0.truncate(mark.0);
+        }
+    }
+    let mut sink = Whole(Vec::new());
+    sink.field_with("built", Hint::Text, 3, &mut |bytes| {
+        bytes.extend_from_slice(b"abc");
+    });
+    sink.field_with("empty", Hint::Text, 0, &mut |_| {});
+    assert_eq!(sink.0[0].0, "built");
+    assert!(matches!(&sink.0[0].1.bytes, Cow::Owned(b) if b == b"abc"));
+    assert!(matches!(&sink.0[1].1.bytes, Cow::Owned(b) if b.is_empty()));
 }
 
 #[test]
@@ -137,6 +180,35 @@ fn a_rollback_cuts_back_to_the_mark_and_no_further() {
     }
 }
 
+/// A rollback drops the names its repeat marks copied, so a sink a budget
+/// keeps rolling back doesn't grow them.
+#[test]
+fn a_rollback_drops_the_names_its_repeats_copied() {
+    let copied = |f: &Fields<'_>| f.b.repeats.as_ref().map_or(0, |r| r.names.len());
+    let mut from = Fields::new();
+    from.push_prefix("a");
+    from.repeat();
+    from.pop_prefix();
+    from.field("a.x", FieldValue::owned(b"1".to_vec(), Hint::Text));
+    // The second record is a one-step copy, holding the first's marks as they stand.
+    let mut copy = Fields::new();
+    from.write_to(&mut copy);
+    assert_eq!((copied(&copy), copy.len()), (1, 1));
+    for mut f in [from, copy] {
+        let mark = f.mark();
+        for _ in 0..100 {
+            f.push_prefix("long.name");
+            f.repeat();
+            f.pop_prefix();
+            f.field("long.name.y", FieldValue::owned(b"2".to_vec(), Hint::Text));
+            f.rollback(mark);
+            assert_eq!(copied(&f), 1);
+        }
+        f.rollback(SinkMark(0));
+        assert_eq!(copied(&f), 0);
+    }
+}
+
 #[test]
 fn a_rename_moves_the_names_after_it() {
     let cases: &[(&[(usize, &str)], [&str; 3])] = &[
@@ -227,21 +299,36 @@ fn closed_buffers_open_empty_with_their_room_kept() {
 #[test]
 fn text_over_a_str_input_slices_it_and_any_other_is_checked() {
     let input = "naïve=über";
-    let mut fields = FieldBuffers::new().open_str(input);
-    fields.field(
-        "a",
-        FieldValue::borrowed(&input.as_bytes()[7..], Hint::Text),
-    );
-    // A span that cuts a character in two isn't text.
-    fields.field(
-        "cut",
-        FieldValue::borrowed(&input.as_bytes()[2..3], Hint::Text),
-    );
-    fields.field("bad", FieldValue::borrowed(b"\xff", Hint::Text));
-    assert_eq!(fields.text_at(0), Some(Ok("über")));
-    assert!(matches!(fields.text_at(1), Some(Err(_))));
-    assert!(matches!(fields.text_at(2), Some(Err(_))));
-    assert_eq!(fields.text_at(3), None);
+    let other = String::from(input);
+    let opened: [(&str, fn(&str) -> Fields<'_>); 3] = [
+        ("open_str", |s| FieldBuffers::new().open_str(s)),
+        ("input_text", |s| {
+            let mut fields = FieldBuffers::new().open(s.as_bytes());
+            fields.input_text(s);
+            fields
+        }),
+        ("bytes", |s| FieldBuffers::new().open(s.as_bytes())),
+    ];
+    for (how, open) in opened {
+        let mut fields = open(input);
+        fields.input_text(&other);
+        fields.field(
+            "a",
+            FieldValue::borrowed(&input.as_bytes()[7..], Hint::Text),
+        );
+        // A span that cuts a character in two isn't text.
+        fields.field(
+            "cut",
+            FieldValue::borrowed(&input.as_bytes()[2..3], Hint::Text),
+        );
+        fields.field("bad", FieldValue::borrowed(b"\xff", Hint::Text));
+        assert_eq!(fields.text_at(0), Some(Ok("über")), "{how}");
+        assert!(matches!(fields.text_at(1), Some(Err(_))), "{how}");
+        assert!(matches!(fields.text_at(2), Some(Err(_))), "{how}");
+        assert_eq!(fields.text_at(3), None, "{how}");
+        // Text of another input is never kept as this one's.
+        assert_eq!(fields.text.is_some(), how != "bytes", "{how}");
+    }
 }
 
 #[test]
@@ -291,6 +378,136 @@ fn write_to_hands_each_field_on_as_it_was_kept() {
     assert_eq!(out.span_at(0), Some(0..4));
     assert_eq!(out.number_at(2), Some(Number::Float(0.5)));
     assert!(!out.lent_at(1));
+}
+
+/// A record holding each kind of value and two elements of `r.a`, the first
+/// field renamed out of its element when `renamed`.
+fn source<'a>(input: &'a [u8], far: &'a [u8], renamed: bool) -> Fields<'a> {
+    let mut fields = FieldBuffers::new().open(input);
+    fields.push_prefix("r.a");
+    fields.repeat_filled();
+    fields.pop_prefix();
+    fields.field("r.a.x", FieldValue::borrowed(&input[0..4], Hint::Text));
+    fields.field("r.a.y", FieldValue::borrowed(far, Hint::Text));
+    fields.number("r.n", Number::Float(0.5));
+    fields.field("r.m", FieldValue::owned(b"made".to_vec(), Hint::Text));
+    fields.field_copy("r.c", b"copied", Hint::Text);
+    fields.push_prefix("r.a");
+    fields.repeat_filled();
+    fields.pop_prefix();
+    fields.field("r.a.x", FieldValue::borrowed(&input[4..8], Hint::Text));
+    if renamed {
+        fields.rename(0, "q");
+    }
+    fields
+}
+
+/// Which marks start an element, with where, for the record's repeats that
+/// hold a field.
+fn held(fields: &Fields<'_>) -> Vec<(usize, String)> {
+    fields
+        .repeat_starts()
+        .into_iter()
+        .filter(|&(.., held)| held)
+        .map(|(at, name, _)| (at, name.to_owned()))
+        .collect()
+}
+
+/// A destination of each kind, and whether a record is copied into it in one
+/// step. Any other takes it field by field.
+fn destination<'a>(kind: &str, input: &'a [u8]) -> (Fields<'a>, bool) {
+    let mut out = Fields::new();
+    let one_step = match kind {
+        "new" | "recycled" => true,
+        "cleared" => {
+            out.field_copy("x", b"1", Hint::Text);
+            out.clear();
+            true
+        }
+        "holding a field" => {
+            out.field_copy("x", b"1", Hint::Text);
+            false
+        }
+        "under a prefix" => {
+            out.push_prefix("p.");
+            false
+        }
+        "over an input" => {
+            out = FieldBuffers::new().open(input);
+            false
+        }
+        other => panic!("{other}"),
+    };
+    if kind == "recycled" {
+        let mut spent = Fields::new();
+        spent.field_copy("x", b"1", Hint::Text);
+        out = FieldBuffers::open(spent.close(), &[]);
+    }
+    (out, one_step)
+}
+
+/// A record copied in one step reads as the same record copied by field,
+/// whatever the destination holds, and the destinations that can't take it in
+/// one step take it by field.
+#[test]
+fn write_to_copies_in_one_step_only_into_a_destination_that_holds_nothing() {
+    let (input, far) = (b"lent in a record".as_slice(), b"far borrow".as_slice());
+    for renamed in [false, true] {
+        for kind in [
+            "new",
+            "recycled",
+            "cleared",
+            "holding a field",
+            "under a prefix",
+            "over an input",
+        ] {
+            let src = source(input, far, renamed);
+            let (mut whole, one_step) = destination(kind, input);
+            let mut by_field = FieldByField(destination(kind, input).0);
+            assert_eq!(
+                destination(kind, input).0.copy_record(&src),
+                one_step,
+                "{kind}"
+            );
+            src.write_to(&mut whole);
+            src.write_to(&mut by_field);
+            let by_field = by_field.0;
+            let what = format!("{kind}, renamed {renamed}");
+            assert_eq!(rows(&whole), rows(&by_field), "{what}");
+            for i in 0..whole.len() {
+                assert_eq!(whole.lent_at(i), by_field.lent_at(i), "{what} {i}");
+                assert_eq!(whole.span_at(i), by_field.span_at(i), "{what} {i}");
+                assert_eq!(whole.number_at(i), by_field.number_at(i), "{what} {i}");
+            }
+            assert_eq!(held(&whole), held(&by_field), "{what}");
+            let (mut whole, mut by_field) = (
+                destination(kind, input).0,
+                FieldByField(destination(kind, input).0),
+            );
+            let (at_whole, at_field) = (whole.mark(), by_field.mark());
+            src.write_to(&mut whole);
+            src.write_to(&mut by_field);
+            whole.rollback(at_whole);
+            by_field.rollback(at_field);
+            assert_eq!(rows(&whole), rows(&by_field.0), "rolled back, {what}");
+            assert_eq!(whole.b.arena.len(), by_field.0.b.arena.len(), "{what}");
+        }
+    }
+}
+
+/// A record whose arena holds bytes no field reads is copied by field, which
+/// leaves them out.
+#[test]
+fn a_source_with_dead_bytes_is_copied_by_field() {
+    let (input, far) = (b"lent in a record".as_slice(), b"far borrow".as_slice());
+    let mut src = source(input, far, false);
+    src.set(3, b"a value longer than the one it replaced", Hint::Text);
+    assert!(src.b.dead > 0);
+    let mut out = Fields::new();
+    assert!(!out.copy_record(&src));
+    src.write_to(&mut out);
+    assert_eq!(rows(&out), rows(&src));
+    assert_eq!(out.b.dead, 0);
 }
 
 #[test]
@@ -386,6 +603,7 @@ enum Op {
     Input(usize, usize),
     Far(usize),
     Owned(usize),
+    Built(usize),
     Number(i64),
     Set(usize, usize),
     Retain(u64),
@@ -399,6 +617,7 @@ fn op() -> impl Strategy<Value = Op> {
         3 => (0..48usize, 0..16usize).prop_map(|(s, l)| Op::Input(s, l)),
         2 => (0..64usize).prop_map(Op::Far),
         2 => (0..40usize).prop_map(Op::Owned),
+        2 => (0..40usize).prop_map(Op::Built),
         1 => any::<i64>().prop_map(Op::Number),
         3 => (any::<usize>(), 0..40usize).prop_map(|(i, l)| Op::Set(i, l)),
         1 => any::<u64>().prop_map(Op::Retain),
@@ -439,6 +658,12 @@ fn apply(
         Op::Owned(l) => {
             fields.field(&name, FieldValue::owned(vec![b'o'; l], Hint::Text));
             model.push((name, vec![b'o'; l]));
+        }
+        Op::Built(l) => {
+            fields.field_with(&name, Hint::Text, l, &mut |arena| {
+                arena.resize(arena.len() + l, b'b');
+            });
+            model.push((name, vec![b'b'; l]));
         }
         Op::Number(x) => {
             fields.number(&name, Number::Int(x));
@@ -533,4 +758,106 @@ fn repeated_sets_rollbacks_and_retains_reclaim_their_bytes() {
         held <= 2 * 32 + DEAD_FLOOR + DEAD_A_FIELD,
         "{held} bytes held"
     );
+}
+
+/// A scope puts later fields under what two `push_prefix` calls do, and marks
+/// a repeat while the prefixes spell its name alone, a quoted key included.
+#[test]
+fn a_scope_is_a_name_and_a_dot() {
+    let written = |scoped: bool| {
+        let mut fields = Fields::new();
+        let enter = |fields: &mut Fields<'_>, name: &str, scope: Scope| {
+            if scoped {
+                fields.push_scope(name, scope);
+            } else {
+                fields.push_prefix(name);
+                match scope {
+                    Scope::First => {}
+                    Scope::Repeat => fields.repeat(),
+                    Scope::Filled => fields.repeat_filled(),
+                }
+                fields.push_prefix(".");
+            }
+        };
+        let leave = |fields: &mut Fields<'_>| {
+            if scoped {
+                fields.pop_scope();
+            } else {
+                fields.pop_prefix();
+                fields.pop_prefix();
+            }
+        };
+        enter(&mut fields, "r", Scope::First);
+        enter(&mut fields, "a", Scope::First);
+        fields.field("x", FieldValue::borrowed(b"1", Hint::Int));
+        leave(&mut fields);
+        enter(&mut fields, "a", Scope::Filled);
+        fields.field("x", FieldValue::borrowed(b"2", Hint::Int));
+        enter(&mut fields, r#"["k.l"]"#, Scope::First);
+        fields.field("y", FieldValue::borrowed(b"3", Hint::Int));
+        leave(&mut fields);
+        enter(&mut fields, r#"["k.l"]"#, Scope::Repeat);
+        fields.field("y", FieldValue::borrowed(b"4", Hint::Int));
+        leave(&mut fields);
+        leave(&mut fields);
+        leave(&mut fields);
+        fields.field("end", FieldValue::borrowed(b"5", Hint::Int));
+        let names: Vec<String> = fields.iter().map(|(name, _)| name.to_owned()).collect();
+        (names, held(&fields))
+    };
+    let (names, marks) = written(true);
+    let quoted = r#"r.a["k.l"].y"#;
+    assert_eq!(names, ["r.a.x", "r.a.x", quoted, quoted, "end"]);
+    assert_eq!((names, marks), written(false));
+}
+
+/// A sink that wraps `Fields` leaves the fields and the repeat starts a bare
+/// `Fields` holds after the same scopes.
+#[test]
+fn an_edit_sink_leaves_the_fields_of_a_bare_one() {
+    let bare = scoped_fields(|fields| walk_scopes(fields));
+    let edits = FieldEdits::new();
+    let edited = scoped_fields(|fields| walk_scopes(&mut EditSink::new(&edits, fields)));
+    assert_eq!(bare.0.len(), 6);
+    assert_eq!(edited, bare);
+}
+
+/// Two elements whose marks settle out of write order: `a` waits past `b`'s
+/// field once its own first field is renamed away or dropped.
+fn interleaved() -> Fields<'static> {
+    let mut f = Fields::new();
+    f.push_prefix("a");
+    f.repeat_filled();
+    f.pop_prefix();
+    f.field_copy("a.x", b"1", Hint::Text);
+    f.push_prefix("b");
+    f.repeat_filled();
+    f.pop_prefix();
+    f.field_copy("b.y", b"2", Hint::Text);
+    f.field_copy("a.z", b"3", Hint::Text);
+    f
+}
+
+#[test]
+fn marks_that_settle_out_of_order_survive_copy_and_retain() {
+    let mut renamed = interleaved();
+    renamed.rename(0, "other");
+    let mut by_field = FieldByField(Fields::new());
+    renamed.write_to(&mut by_field);
+    let mut whole = Fields::new();
+    renamed.write_to(&mut whole);
+    assert_eq!(
+        held(&by_field.0),
+        held(&whole),
+        "a copy by field keeps every mark"
+    );
+    let mut retained = interleaved();
+    retained.retain(|n, _| n != "a.x");
+    let marks: Vec<usize> = retained
+        .b
+        .repeats
+        .as_ref()
+        .map_or_else(Vec::new, |r| r.marks.iter().map(|m| m.at).collect());
+    assert!(marks.is_sorted(), "{marks:?}");
+    assert_eq!(held(&retained).len(), 2, "both elements still hold a field");
 }

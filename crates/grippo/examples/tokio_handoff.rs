@@ -7,7 +7,7 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! Two runs on a 4-worker runtime, over real corpus lines joined into one
-//! record, scrubbed with `Scrubber::gitleaks()`:
+//! record, scrubbed with `Scrubber::bundled()`:
 //!
 //! - `elapsed`: one scrub at 1, 2 and 10 times `Work::Scrub.inline_bytes()`,
 //!   in place and through `sized`, with the runtime otherwise idle and then
@@ -189,7 +189,7 @@ fn ticker(scrubber: &Arc<Scrubber>) {
 }
 
 fn main() -> ExitCode {
-    let scrubber = Arc::new(Scrubber::gitleaks().unwrap());
+    let scrubber = Arc::new(Scrubber::bundled().unwrap());
     match std::env::args().nth(1).as_deref() {
         Some("elapsed") => elapsed(&scrubber),
         Some("ticker") => ticker(&scrubber),

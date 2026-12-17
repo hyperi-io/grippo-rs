@@ -20,6 +20,7 @@ use memchr::{memchr2, memchr3};
 use serde::{Deserialize, Serialize};
 
 use super::Frame;
+use crate::sub::core::space::skip_space;
 use crate::sub::json::json::{Closed, Closer};
 use crate::sub::parser::parse::FrameError;
 
@@ -58,10 +59,10 @@ pub enum PointerError {
     #[error("a JSON pointer is empty or starts with `/`: {0:?}")]
     NoSlash(String),
     /// A `~` not followed by `0` or `1`.
-    #[error("a `~` at byte {at} of a JSON pointer is followed by neither `0` nor `1`")]
+    #[error("a `~` at byte {offset} of a JSON pointer is followed by neither `0` nor `1`")]
     Tilde {
         /// Its byte offset in the pointer.
-        at: usize,
+        offset: usize,
     },
 }
 
@@ -111,8 +112,9 @@ fn unescape(segment: &str, offset: usize) -> Result<String, PointerError> {
             Some(b'0') => token.push('~'),
             Some(b'1') => token.push('/'),
             _ => {
-                let at = offset + segment.len() - rest.len() + i;
-                return Err(PointerError::Tilde { at });
+                return Err(PointerError::Tilde {
+                    offset: offset + segment.len() - rest.len() + i,
+                });
             }
         }
         rest = &rest[i + 2..];
@@ -200,9 +202,9 @@ impl Scan {
     /// Scan `buf` from `at` for the value's end. Under `seq` an RS outside a
     /// string's escape cuts the value short.
     ///
-    /// Inside a container it reads 64 bytes a step, and a block with a
-    /// backslash outside a string, with the bytes after the last whole block,
-    /// are read a byte at a time as a string or a scalar is.
+    /// Inside a container or a string it reads 64 bytes a step, and a block
+    /// with a backslash outside a string, with the bytes after the last whole
+    /// block, are read a byte at a time as a string or a scalar is.
     pub fn run(&mut self, buf: &[u8], mut at: usize, seq: bool) -> Step {
         if self.escape {
             if at >= buf.len() {
@@ -223,6 +225,19 @@ impl Scan {
                 Closed::Through(n) | Closed::Irregular(n) => {
                     self.depth = u32::try_from(closer.depth()).unwrap_or(u32::MAX);
                     self.string = closer.in_string();
+                    self.escape = closer.escaped();
+                    at += n;
+                }
+            }
+        } else if self.string {
+            let mut closer = Closer::new(1, true, false);
+            match closer.string_end(buf.get(at..).unwrap_or_default(), seq.then_some(RS)) {
+                Closed::At(i) => {
+                    *self = Self::done();
+                    return Step::End(at + i + 1);
+                }
+                Closed::Cut(i) => return Step::Cut(at + i),
+                Closed::Through(n) | Closed::Irregular(n) => {
                     self.escape = closer.escaped();
                     at += n;
                 }
@@ -306,18 +321,6 @@ impl Scan {
 /// A byte that can go on a number or a literal.
 const fn scalar_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')
-}
-
-/// JSON whitespace.
-pub const fn space(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | b'\n' | b'\r')
-}
-
-/// The offset of the first byte at or after `at` that isn't JSON whitespace.
-pub(super) fn skip_space(buf: &[u8], at: usize) -> usize {
-    buf.get(at..)
-        .and_then(|rest| rest.iter().position(|&b| !space(b)))
-        .map_or(buf.len(), |i| at + i)
 }
 
 /// The offset past the value that starts at `at`, in a buffer that holds it
@@ -503,11 +506,16 @@ fn walk<'a>(
     let root = skip_space(input, 0);
     let mut parents = Vec::with_capacity(pointer.tokens.len());
     let mut at = root;
+    // Where the value the pointer missed in ends, once it has.
+    let mut missed = None;
     for token in &pointer.tokens {
         let mut entries = match input.get(at) {
             Some(b'{') => members(input, at),
             Some(b'[') => elements(input, at),
-            _ => return whole(input, root),
+            _ => {
+                missed = Some(value_end(input, at).ok_or_else(|| broken(at))?);
+                break;
+            }
         };
         let want = index(token);
         let mut n = 0;
@@ -529,12 +537,15 @@ fn walk<'a>(
             n += 1;
         };
         let Some(value) = found else {
-            return whole(input, root);
+            missed = Some(entries.close_end().map_err(|()| broken(at))?);
+            break;
         };
         parents.push((at, entries));
         at = value;
     }
-    let mut end = if input.get(at) == Some(&b'[') {
+    let mut end = if let Some(end) = missed {
+        end
+    } else if input.get(at) == Some(&b'[') {
         let mut entries = elements(input, at);
         for entry in entries.by_ref() {
             let (_, value) = entry.map_err(|()| broken(at))?;
@@ -555,15 +566,6 @@ fn walk<'a>(
         entries.after(end).map_err(|()| broken(open))?;
         end = entries.close_end().map_err(|()| broken(open))?;
     }
-    trailing(input, end)
-}
-
-/// Check the document at `root` is whole, for a pointer that reached nothing.
-fn whole(input: &[u8], root: usize) -> Result<(), FrameError> {
-    let end = value_end(input, root).ok_or(FrameError::Malformed {
-        offset: root,
-        reason: "no whole JSON document",
-    })?;
     trailing(input, end)
 }
 
@@ -625,21 +627,22 @@ mod tests {
             prop_assert_eq!(fast, slow);
         }
 
-        /// Reading a container 64 bytes a step gives the step and the state
-        /// the byte scan does, whole or fed in pieces.
+        /// Reading a container or a string 64 bytes a step gives the step and
+        /// the state the byte scan does, whole or fed in pieces.
         #[test]
         fn the_block_scan_agrees_with_the_byte_scan(
+            open in prop::sample::select(b"{\"".to_vec()),
             tail in prop::collection::vec(prop::sample::select(ALPHABET), 0..700),
             seq in any::<bool>(),
             mut cuts in prop::collection::vec(0_usize..700, 0..4),
         ) {
-            let mut buf = vec![b'{'];
+            let mut buf = vec![open];
             buf.extend(tail);
-            let mut slow = Scan::open(b'{').unwrap();
+            let mut slow = Scan::open(open).unwrap();
             let want = slow.run_bytes(&buf, 1, seq);
 
             cuts.sort_unstable();
-            let mut fast = Scan::open(b'{').unwrap();
+            let mut fast = Scan::open(open).unwrap();
             let (mut at, mut got) = (1, Step::More);
             for end in cuts.into_iter().map(|c| c.min(buf.len())).chain([buf.len()]) {
                 if end < at {
@@ -655,6 +658,16 @@ mod tests {
             if want == Step::More {
                 prop_assert_eq!(fast, slow);
             }
+        }
+    }
+
+    #[test]
+    fn a_pointer_that_misses_refuses_a_malformed_parent() {
+        let pointer: JsonPointer = "/a/b".parse().unwrap();
+        for doc in [&br#"{"a": {"b": 1} garbage}"#[..], br#"{"a": 1 garbage}"#] {
+            let mut out = Vec::new();
+            let got = at_pointer(&pointer, doc, 10, &mut out);
+            assert!(got.is_err(), "{}: {got:?}", String::from_utf8_lossy(doc));
         }
     }
 }

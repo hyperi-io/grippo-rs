@@ -13,12 +13,15 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::sub::core::ErrorClass;
-use aho_corasick::AhoCorasick;
+use crate::sub::strmatch::strmatch::dense::{self, Deferred};
+use crate::sub::strmatch::strmatch::scan::LiteralScan;
+use aho_corasick::MatchKind;
 use regex_automata::meta::Regex;
 use regex_automata::util::captures::Captures;
 use regex_automata::util::syntax;
 use regex_automata::{Anchored, Input, PatternID};
 
+use super::command::{CommandRule, CommandScan};
 use super::config::AllowlistConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,16 +44,53 @@ enum Condition {
 /// One allowlist, compiled. A clone shares its regexes and automaton.
 #[derive(Debug, Clone)]
 pub(super) struct Allow {
-    regexes: Vec<Regex>,
-    /// Lower-cased stopwords in one automaton, matched without ASCII case.
-    stopwords: Option<AhoCorasick>,
+    regexes: Vec<Deferred>,
+    /// Lower-cased stopwords in one scan, matched without ASCII case.
+    stopwords: Option<LiteralScan>,
     target: Target,
     condition: Condition,
 }
 
+/// What finds a rule's matches.
+#[derive(Debug)]
+pub(super) enum Matcher {
+    Regex(Deferred),
+    /// A Windows command's argument, read with no regex.
+    Command(CommandRule),
+}
+
+impl Matcher {
+    /// Heap bytes held by a regex. A command rule holds a few names.
+    pub(super) fn memory_usage(&self) -> usize {
+        match self {
+            Self::Regex(r) => r.memory_usage(),
+            Self::Command(_) => 0,
+        }
+    }
+
+    /// The regex, `None` for a command rule.
+    const fn regex(&self) -> Option<&Deferred> {
+        match self {
+            Self::Regex(r) => Some(r),
+            Self::Command(_) => None,
+        }
+    }
+
+    /// Captures for the regex, empty for a command rule.
+    pub(super) fn create_captures(&self) -> Captures {
+        match self {
+            Self::Regex(r) => r.lazy().create_captures(),
+            Self::Command(_) => Captures::empty(regex_automata::util::captures::GroupInfo::empty()),
+        }
+    }
+}
+
+/// A command rule's read of one text.
+type Scan<'a> = Option<CommandScan<'a>>;
+
 #[derive(Debug)]
 pub(super) struct Rule {
-    pub regex: Regex,
+    pub matcher: Matcher,
     /// Where a match can start, for a rule led by a bounded run before its
     /// keyword. `None` searches the whole text.
     pub starts: Option<KeywordStarts>,
@@ -107,63 +147,6 @@ pub(super) fn fold_keyword(keyword: &str) -> String {
     let mut out = Vec::with_capacity(keyword.len());
     fold_into(keyword.as_bytes(), false, &mut out);
     String::from_utf8_lossy(&out).into_owned()
-}
-
-/// Words found in any ASCII case in short text, such as a key, by walking
-/// their automaton a byte at a time, where a search's set-up costs more than
-/// the text.
-#[derive(Debug)]
-pub(super) struct ShortWords(aho_corasick::dfa::DFA);
-
-impl ShortWords {
-    /// `None` when the words can't be built.
-    pub(super) fn new<P: AsRef<[u8]>>(words: impl IntoIterator<Item = P>) -> Option<Self> {
-        use aho_corasick::automaton::Automaton;
-        let dfa = aho_corasick::dfa::Builder::new()
-            .ascii_case_insensitive(true)
-            .prefilter(false)
-            .build(words)
-            .ok()?;
-        dfa.start_state(aho_corasick::Anchored::No).ok()?;
-        Some(Self(dfa))
-    }
-
-    /// Calls `on` with each word in `text`, overlapping ones included, as
-    /// its index and span, by end, until `on` returns `false`.
-    pub(super) fn each(&self, text: &[u8], mut on: impl FnMut(usize, Range<usize>) -> bool) {
-        use aho_corasick::automaton::Automaton;
-        let dfa = &self.0;
-        // `new` saw this start.
-        let Ok(mut sid) = dfa.start_state(aho_corasick::Anchored::No) else {
-            return;
-        };
-        let mut end = 0;
-        loop {
-            if dfa.is_special(sid) && dfa.is_match(sid) {
-                for i in 0..dfa.match_len(sid) {
-                    let word = dfa.match_pattern(sid, i);
-                    if !on(word.as_usize(), end - dfa.pattern_len(word)..end) {
-                        return;
-                    }
-                }
-            }
-            let Some(&b) = text.get(end) else {
-                return;
-            };
-            sid = dfa.next_state(aho_corasick::Anchored::No, sid, b);
-            end += 1;
-        }
-    }
-
-    /// Whether `text` holds a word.
-    pub(super) fn any_in(&self, text: &[u8]) -> bool {
-        let mut found = false;
-        self.each(text, |_, _| {
-            found = true;
-            false
-        });
-        found
-    }
 }
 
 /// The allowlists beside a rule's own: the config's global ones, the
@@ -323,12 +306,29 @@ fn parse(re: &str) -> Option<regex_syntax::hir::Hir> {
         .ok()
 }
 
-pub(super) fn compile(re: &str) -> Result<Regex, Box<regex_automata::meta::BuildError>> {
-    Regex::builder()
-        .configure(Regex::config().hybrid_cache_capacity(DFA_CACHE))
-        .syntax(syntax::Config::new().unicode(false).utf8(false))
-        .build(&from_re2(re))
-        .map_err(Box::new)
+/// `re` compiled, its dense DFA bought once the bytes searched repay it.
+pub(super) fn compile(re: &str) -> Result<Deferred, Box<regex_automata::meta::BuildError>> {
+    let pattern = from_re2(re);
+    let syntax = syntax::Config::new().unicode(false).utf8(false);
+    let config = Regex::config().hybrid_cache_capacity(DFA_CACHE);
+    let regex = move |pattern: &str, config: regex_automata::meta::Config| {
+        Regex::builder()
+            .configure(config)
+            .syntax(syntax)
+            .build(pattern)
+            .map_err(Box::new)
+    };
+    let (lazy, dense) = dense::lazy_first(
+        &config,
+        |nfa| nfa.syntax(syntax).build(&pattern).ok(),
+        |config| regex(&pattern, config),
+        || {
+            let pattern = pattern.clone();
+            move |config| regex(&pattern, config)
+        },
+        |regex| regex,
+    )?;
+    Ok(Deferred::new(lazy, dense))
 }
 
 /// `cfg` compiled, or the failure's class and text.
@@ -347,7 +347,7 @@ pub(super) fn allow(cfg: &AllowlistConfig) -> Result<Allow, (ErrorClass, String)
             "an AND allowlist with no regex or stopword would allow every find".to_owned(),
         ));
     }
-    let regexes: Vec<Regex> = cfg
+    let regexes: Vec<Deferred> = cfg
         .regexes
         .iter()
         .map(|r| compile(r))
@@ -357,11 +357,9 @@ pub(super) fn allow(cfg: &AllowlistConfig) -> Result<Allow, (ErrorClass, String)
         None
     } else {
         let words: Vec<String> = cfg.stopwords.iter().map(|s| s.to_lowercase()).collect();
-        let ac = AhoCorasick::builder()
-            .ascii_case_insensitive(true)
-            .build(&words)
+        let scan = LiteralScan::with_kind(&words, true, MatchKind::Standard, None)
             .map_err(|e| (ErrorClass::Limit, e.to_string()))?;
-        Some(ac)
+        Some(scan)
     };
     Ok(Allow {
         regexes,
@@ -438,7 +436,7 @@ pub(super) fn allowlisted_in(
 
 impl Allow {
     pub(super) fn memory_usage(&self) -> usize {
-        self.regexes.iter().map(Regex::memory_usage).sum()
+        self.regexes.iter().map(Deferred::memory_usage).sum()
     }
 
     /// `line_hit` caches the line regexes' answer, which is the same for
@@ -453,7 +451,11 @@ impl Allow {
         if self.condition == Condition::Never {
             return false;
         }
-        let any = |target: &[u8]| self.regexes.iter().any(|r| r.is_match(target));
+        let any = |target: &[u8]| {
+            self.regexes
+                .iter()
+                .any(|r| r.engine(target.len()).is_match(target))
+        };
         let regex = match self.target {
             Target::Secret => any(secret),
             Target::Match => any(matched),
@@ -486,7 +488,7 @@ impl Allow {
 #[derive(Debug)]
 pub(super) struct KeywordStarts {
     /// Every occurrence of the rule's keywords, without ASCII case.
-    keywords: AhoCorasick,
+    keywords: LiteralScan,
     class: [bool; 256],
     reach: usize,
 }
@@ -542,10 +544,7 @@ impl KeywordStarts {
         if run.min != 0 || !covered {
             return None;
         }
-        let keywords = AhoCorasick::builder()
-            .ascii_case_insensitive(true)
-            .build(keywords)
-            .ok()?;
+        let keywords = LiteralScan::with_kind(keywords, true, MatchKind::Standard, None).ok()?;
         Some(Self {
             keywords,
             class,
@@ -553,16 +552,12 @@ impl KeywordStarts {
         })
     }
 
-    /// Where each keyword starts in `text`, in order.
-    pub(super) fn hits(&self, text: &[u8]) -> Vec<usize> {
-        let mut hits: Vec<usize> = self
-            .keywords
-            .find_overlapping_iter(text)
-            .map(|m| m.start())
-            .collect();
+    /// Where each keyword starts in `text`, in order, into `hits`.
+    pub(super) fn hits(&self, text: &[u8], hits: &mut Vec<usize>) {
+        hits.clear();
+        hits.extend(self.keywords.find_overlapping_iter(text).map(|m| m.start()));
         hits.sort_unstable();
         hits.dedup();
-        hits
     }
 
     /// The first match `regex` finds in `text` from `floor`, as a search from
@@ -616,31 +611,57 @@ fn next_char(text: &[u8], at: usize) -> usize {
 }
 
 impl Rule {
-    /// The first match in `text` from `at`, and the keyword start it came
-    /// from for a rule that has [`KeywordStarts`], `hits` its keyword starts
-    /// and those at or before `past` passed over.
-    fn next_match(
+    /// Whether the rule reads a command's words, which split on ASCII white
+    /// space only, so it reads the text with its other white space kept.
+    pub(super) const fn reads_commands(&self) -> bool {
+        match &self.matcher {
+            Matcher::Regex(_) => false,
+            #[cfg(feature = "windows")]
+            Matcher::Command(_) => true,
+        }
+    }
+
+    /// Whether the keyword gate's hits give the rule where to read.
+    pub(super) fn reads_hits(&self) -> bool {
+        match &self.matcher {
+            Matcher::Regex(_) => false,
+            #[cfg(feature = "windows")]
+            Matcher::Command(c) => c.reads_hits(),
+        }
+    }
+
+    /// The first match in `text` from `at`, the keyword start it came from
+    /// for a rule that has [`KeywordStarts`], and the secret when the
+    /// matcher picked it. `hits` are the keyword or command starts, and those
+    /// at or before `past` are passed over.
+    fn next_match<'a>(
         &self,
-        text: &[u8],
+        regex: Option<&Regex>,
+        text: &'a [u8],
         at: usize,
         past: Option<usize>,
-        hits: Option<&[usize]>,
-    ) -> Option<(Range<usize>, Option<usize>)> {
+        hits: Option<&'a [usize]>,
+        scan: &mut Scan<'a>,
+    ) -> Option<(Range<usize>, Option<usize>, Option<Range<usize>>)> {
         if at > text.len() {
             return None;
         }
-        let found = match (&self.starts, hits) {
-            (Some(starts), Some(hits)) => starts
-                .next(&self.regex, text, at, past, hits)
-                .map(|(m, hit)| (m, Some(hit))),
-            _ => self
-                .regex
+        let found = match (&self.matcher, regex, &self.starts, hits) {
+            (Matcher::Command(c), _, _, _) => scan.as_mut().and_then(|scan| {
+                c.next(text, at, hits.unwrap_or_default(), scan)
+                    .map(|(m, secret)| (m, None, Some(secret)))
+            }),
+            (Matcher::Regex(_), None, _, _) => None,
+            (Matcher::Regex(_), Some(regex), Some(starts), Some(hits)) => starts
+                .next(regex, text, at, past, hits)
+                .map(|(m, hit)| (m, Some(hit), None)),
+            (Matcher::Regex(_), Some(regex), _, _) => regex
                 .search(&Input::new(text).range(at..))
-                .map(|m| (m.range(), None)),
+                .map(|m| (m.range(), None, None)),
         };
         #[cfg(test)]
         SEARCHED.with(|s| {
-            let to = found.as_ref().map_or(text.len(), |(m, _)| m.end);
+            let to = found.as_ref().map_or(text.len(), |(m, _, _)| m.end);
             s.set(s.get() + to.saturating_sub(at));
         });
         found
@@ -648,19 +669,23 @@ impl Rule {
 
     /// Call `on` with the outcome of every match in `text`.
     ///
-    /// A match left in place, one an allowlist or the entropy gate exempts or
-    /// a find `on` answers `true` to, hides nothing: the rule reads on from a
-    /// character past its start, so an overlapping match is found. One that
+    /// After a secret the rule reads on from the secret's end, so text a
+    /// match read past its secret can start the next match. A match left in
+    /// place, one an allowlist or the entropy gate exempts or a find `on`
+    /// answers `true` to, hides nothing: the rule reads on from a character
+    /// past its start, so an overlapping match is found. One that
     /// gives the same secret again is that secret, and passed over, as is a
-    /// keyword start the left match reached. Those reads cover at most four
-    /// times the text and 1 KiB, so the work stays linear. Past that a match
-    /// is a find no caller may leave.
+    /// keyword start the left match reached. Each kind of read again covers
+    /// at most four times the text and 1 KiB, so the work stays linear. Past
+    /// that the rule reads on from a match's end, and a match is a find no
+    /// caller may leave.
     pub(super) fn run(
         &self,
         text: &[u8],
         extra: Allows<'_>,
         honour_marker: bool,
         caps: &mut Captures,
+        (keyword_hits, located): (&mut Vec<usize>, Option<&[(usize, usize)]>),
         mut on: impl FnMut(Outcome) -> bool,
     ) {
         // The lines the last match spanned, and whether they hold the marker.
@@ -669,12 +694,32 @@ impl Rule {
         // Each allowlist's line-regex answer for `lines`, cleared when it moves.
         let mut line_hits: Vec<Option<bool>> = Vec::new();
         let mut reusable = false;
-        let hits = self.starts.as_ref().map(|starts| starts.hits(text));
+        let mut reading: Scan<'_> = match &self.matcher {
+            Matcher::Command(c) => {
+                c.starts(text, located, keyword_hits);
+                Some(CommandScan::new(text.len()))
+            }
+            Matcher::Regex(_) => None,
+        };
+        let hits = match (&self.starts, &reading) {
+            (Some(starts), _) => {
+                starts.hits(text, keyword_hits);
+                Some(&keyword_hits[..])
+            }
+            (None, Some(_)) => Some(&keyword_hits[..]),
+            _ => None,
+        };
+        // The text counts once towards the dense upgrade, however many matches it holds.
+        let regex = self.matcher.regex().map(|r| r.engine(text.len()));
         let mut room = 4 * text.len() + 1024;
+        let mut again = room;
+        let mut slashes = Slashes::default();
         let mut at = 0;
         // The secret of the last match left, and the keyword start it came from.
         let (mut left_secret, mut past): (Option<Range<usize>>, Option<usize>) = (None, None);
-        while let Some((matched, hit)) = self.next_match(text, at, past, hits.as_deref()) {
+        while let Some((matched, hit, picked)) =
+            self.next_match(regex, text, at, past, hits, &mut reading)
+        {
             let inside = next_char(text, matched.start);
             let cost = matched.end.saturating_sub(inside);
             (at, past) = (matched.end.max(matched.start + 1), None);
@@ -708,12 +753,34 @@ impl Rule {
                 on(Outcome::Dropped);
                 continue;
             }
+            let line_start = span.start;
             let line = &text[span];
-            let Some((local, fallback)) = self.secret_in(&text[matched.clone()], caps) else {
+            // A command rule's reader picked its secret with the match.
+            let read = picked.is_some();
+            let Some((found, fallback)) = picked
+                .map(|s| (s, false))
+                .or_else(|| self.secret_in(regex, text, matched.clone(), caps))
+            else {
                 on(Outcome::Dropped);
                 continue;
             };
-            let secret = matched.start + local.start..matched.start + local.end;
+            // A command rule's reader already ends its secret on whole escapes.
+            let secret = if read {
+                found.clone()
+            } else {
+                let whole = escape_whole(text, found.clone(), &mut slashes);
+                // A generic rule's value class stops at a quote the value may hold.
+                let end = if self.log_fp_digest {
+                    super::field::stray_quote_end(text, line_start, whole.start, whole.end)
+                } else {
+                    whole.end
+                };
+                whole.start..end
+            };
+            let (back, resume) = (
+                matched.end.saturating_sub(secret.end),
+                secret.end.max(matched.start + 1),
+            );
             // The secret left last, found again from a later start.
             if left_secret.as_ref() == Some(&secret) {
                 if cost <= room {
@@ -722,7 +789,7 @@ impl Rule {
                 }
                 continue;
             }
-            let bytes = &text[secret.clone()];
+            let bytes = &text[found];
             let leave = cost <= room;
             // The entropy floor is for the secret, which a fallback never read.
             let low = !fallback && self.entropy.is_some_and(|min| entropy(bytes) <= min);
@@ -756,47 +823,195 @@ impl Rule {
             if left && leave {
                 room -= cost;
                 (at, past, left_secret) = (inside, hit, Some(kept));
+            } else if back <= again {
+                // Text the match read after a masked secret is searched again, so it can start the next match.
+                again -= back;
+                at = resume;
             }
         }
     }
 
-    /// The secret within one match, as gitleaks picks it: the regex re-run on
-    /// the match, then the configured group, else the first non-empty group,
-    /// else the whole match. A configured group that is empty or took no part
-    /// gives the whole match, flagged `true`, so the match is masked rather
-    /// than kept. `None` when the configured group doesn't exist.
-    fn secret_in(&self, whole: &[u8], caps: &mut Captures) -> Option<(Range<usize>, bool)> {
-        // A regex with no group of its own has nothing to pick from.
+    /// The secret within the match at `matched` in `text`: the configured
+    /// group, else the first non-empty group, else the whole match, read from
+    /// the search that found it so `$` and `\b` see the text around it. A
+    /// configured group that is empty or took no part gives the whole match,
+    /// flagged `true`, so the match is masked rather than kept. `None` when the
+    /// configured group doesn't exist.
+    fn secret_in(
+        &self,
+        regex: Option<&Regex>,
+        text: &[u8],
+        matched: Range<usize>,
+        caps: &mut Captures,
+    ) -> Option<(Range<usize>, bool)> {
+        // A command rule picks its own secret, and a regex with no group of
+        // its own has nothing to pick from.
+        let Some(regex) = regex else {
+            return Some((matched, false));
+        };
         if caps.group_info().group_len(PatternID::ZERO) < 2 {
-            return Some((0..whole.len(), false));
+            return Some((matched, false));
         }
-        // The match nearly always starts the text it is re-run on, and a
-        // search held to the start can read the groups in one pass. Where
-        // it finds nothing, a search from anywhere runs instead and gives the
-        // same answer.
-        self.regex
-            .search_captures(&Input::new(whole).anchored(Anchored::Yes), caps);
-        if !caps.is_match() {
-            self.regex.search_captures(&Input::new(whole), caps);
-        }
+        // Held to the match's start, the search finds the same match.
+        let input = Input::new(text)
+            .range(matched.start..)
+            .anchored(Anchored::Yes);
+        regex.search_captures(&input, caps);
         let groups = caps.group_len();
-        if groups < 2 {
-            return Some((0..whole.len(), self.secret_group.is_some()));
+        if !caps.is_match() || groups < 2 {
+            return Some((matched, self.secret_group.is_some()));
         }
-        match self.secret_group {
-            Some(g) if g >= groups => None,
-            Some(g) => Some(
-                caps.get_group(g)
-                    .filter(|s| !s.is_empty())
-                    .map_or((0..whole.len(), true), |s| (s.range(), false)),
-            ),
-            None => Some((
+        let (secret, fallback) = match self.secret_group {
+            Some(g) if g >= groups => return None,
+            Some(g) => caps
+                .get_group(g)
+                .filter(|s| !s.is_empty())
+                .map_or((matched, true), |s| (s.range(), false)),
+            None => (
                 (1..groups)
                     .find_map(|g| caps.get_group(g).filter(|s| !s.is_empty()))
-                    .map_or(0..whole.len(), |s| s.range()),
+                    .map_or(matched, |s| s.range()),
                 false,
-            )),
+            ),
+        };
+        Some((secret, fallback))
+    }
+}
+
+/// `span` of `text` grown to take the backslash that escapes its first
+/// character, and moved off a last backslash that escapes the character after
+/// it, so a mask over it leaves every escape whole. The secret is masked
+/// where it is found, so the masked text stays JSON when it was. A span that
+/// is only that backslash takes the character it escapes, and an edge inside
+/// a `\uXXXX` escape takes the whole escape. An empty span stays.
+fn escape_whole(text: &[u8], span: Range<usize>, slashes: &mut Slashes) -> Range<usize> {
+    let Range { mut start, mut end } = span;
+    if start == end {
+        return span;
+    }
+    if let Some(at) = unicode_escape_around(text, start, slashes) {
+        start = at;
+    } else if slashes.escaped(text, start) {
+        start -= 1;
+    }
+    if let Some(at) = unicode_escape_around(text, end, slashes) {
+        end = at + 6;
+    } else if end < text.len() && slashes.escaped(text, end) {
+        end = if end > start + 1 {
+            end - 1
+        } else {
+            (end + utf8_width(text[end])).min(text.len())
+        };
+    }
+    start..end
+}
+
+/// The start of the `\uXXXX` escape that `at` falls strictly inside.
+fn unicode_escape_around(text: &[u8], at: usize, slashes: &mut Slashes) -> Option<usize> {
+    (at.saturating_sub(5)..at).find(|&e| {
+        text.get(e..e + 6).is_some_and(|esc| {
+            esc.starts_with(b"\\u") && esc[2..].iter().all(u8::is_ascii_hexdigit)
+        }) && !slashes.escaped(text, e)
+    })
+}
+
+/// The run of backslashes last read in one text, so a run is read once
+/// however many matches fall in it.
+#[derive(Default)]
+struct Slashes(Range<usize>);
+
+impl Slashes {
+    /// Whether an odd run of backslashes ends just before `at`.
+    fn escaped(&mut self, text: &[u8], at: usize) -> bool {
+        if at == 0 || text[at - 1] != b'\\' {
+            return false;
         }
+        let Range { start, end } = self.0;
+        let from = if start < at && at <= end {
+            start
+        } else if start < end && end < at && text[end..at].iter().all(|&b| b == b'\\') {
+            self.0.end = at;
+            start
+        } else {
+            let from = at - text[..at].iter().rev().take_while(|&&b| b == b'\\').count();
+            self.0 = from..at;
+            from
+        };
+        (at - from) % 2 == 1
+    }
+}
+
+/// The bytes of the UTF-8 character that opens with `lead`, 1 for a byte that opens none.
+const fn utf8_width(lead: u8) -> usize {
+    match lead {
+        0xF0..=0xF7 => 4,
+        0xE0..=0xEF => 3,
+        0xC0..=0xDF => 2,
+        _ => 1,
+    }
+}
+
+#[cfg(test)]
+mod escape_tests {
+    use std::ops::Range;
+
+    use super::Slashes;
+
+    fn escape_whole(text: &[u8], span: Range<usize>) -> Range<usize> {
+        super::escape_whole(text, span, &mut Slashes::default())
+    }
+
+    /// One `Slashes` read across a text answers as a fresh one does at every position.
+    #[test]
+    fn a_kept_backslash_run_answers_as_a_fresh_read() {
+        let text = br"a\\\b\c\\\\\\d\".as_slice();
+        let mut kept = Slashes::default();
+        let order = (0..=text.len())
+            .chain((0..=text.len()).rev())
+            .chain([9, 3, 12, 4, 15]);
+        for at in order {
+            let fresh = Slashes::default().escaped(text, at);
+            assert_eq!(kept.escaped(text, at), fresh, "{at}");
+        }
+    }
+
+    #[test]
+    fn a_span_never_splits_a_backslash_escape() {
+        for (text, span, whole) in [
+            (r#"p4ss\""#, 0..5, 0..4),
+            (r#"p4ss\\""#, 0..6, 0..6),
+            (r#"p4ss\\\""#, 0..7, 0..6),
+            (r#"\"p4ss"#, 1..6, 0..6),
+            (r"\\p4ss", 2..6, 2..6),
+            (r"p4ss\", 0..5, 0..5),
+            (r"x\y", 1..2, 1..3),
+            (r#"a\"b"#, 2..2, 2..2),
+            (r#"a\"b"#, 1..2, 1..3),
+            ("a\\\u{e9}b", 1..2, 1..4),
+            (r"p4\u00e9ss", 0..4, 0..8),
+            (r"p4\u00e9ss", 5..10, 2..10),
+            (r"p4\u00e9ss", 2..8, 2..8),
+            (r"p4\\u00e9ss", 0..5, 0..5),
+            (r"p4\u00zzss", 0..3, 0..2),
+        ] {
+            assert_eq!(escape_whole(text.as_bytes(), span), whole, "{text}");
+        }
+        let long = ["\\".repeat(257).as_str(), "\"p4ss"].concat();
+        assert_eq!(escape_whole(long.as_bytes(), 257..262), 256..262);
+    }
+
+    /// A backslash before a cut-off UTF-8 character at the end of the text.
+    #[test]
+    fn a_span_never_runs_past_the_text() {
+        use super::super::{RuleConfig, Scrubber};
+        assert_eq!(escape_whole(b"a\\\xf0\x9f", 1..2), 1..4);
+        let config = RuleConfig::from_toml("[[rules]]\nid = \"t\"\nregex = 'k=(\\\\)'\n").unwrap();
+        let s = Scrubber::new(&config).unwrap();
+        let text = b"k=\\\xf0\x9f";
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        let found = s.find_with(text, &mut scratch);
+        assert!(found.iter().all(|f| f.secret.end <= text.len()));
+        assert!(s.scrub_text_with(text, &mut scratch, &mut report).is_some());
     }
 }
 

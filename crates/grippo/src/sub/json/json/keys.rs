@@ -38,7 +38,12 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::ops::Range;
 
+use crate::sub::core::escape::{Spelling, push_quoted};
+use crate::sub::core::space::{json_space as is_space, skip_space as space};
+
 use crate::sub::core::lease::{Lease, Scratch};
+use hashbrown::HashTable;
+use hashbrown::hash_table::Entry;
 use memchr::{memchr, memrchr};
 use thiserror::Error;
 
@@ -54,10 +59,10 @@ pub enum KeyError {
     #[error("the record is {0:?}, not an object")]
     NotAnObject(Kind),
     /// The record, or a [`Text::json`] value, isn't JSON where it was read.
-    #[error("malformed JSON at byte {at}")]
+    #[error("malformed JSON at byte {offset}")]
     Malformed {
         /// The offset of the token being read.
-        at: usize,
+        offset: usize,
     },
     /// Two edits of one splice name the same key.
     #[error("edits {first} and {second} name the same key")]
@@ -189,8 +194,8 @@ impl KeyIndex {
     /// or opening brace before it. The read stops as soon as every name has
     /// been seen, and the members read come back with
     /// [`is_whole`](Members::is_whole) unset. A member it doesn't want, a
-    /// container value, or anything it can't read that way sends it to the
-    /// forward read. Reaching the opening brace reads them all.
+    /// container value, no names, or anything it can't read that way sends it
+    /// to the forward read. Reaching the opening brace reads them all.
     ///
     /// [`Members::last`] answers the same either way, for a name in `names`.
     /// A tail read checks only the members it reads, so a fault before them
@@ -275,7 +280,7 @@ impl<'a> Members<'_, 'a> {
         }
         for span in self.spans {
             valid(self.json, span.value, span.end, DEPTH)
-                .map_err(|at| KeyError::Malformed { at })?;
+                .map_err(|at| KeyError::Malformed { offset: at })?;
         }
         Ok(())
     }
@@ -435,7 +440,8 @@ impl<'a> Members<'_, 'a> {
     /// Adds each set key the record lacks, then each set's parked values.
     fn write_appended(&self, edits: &[Edit<'_>], out: &mut Vec<u8>, kept: &mut bool) {
         let json = self.json;
-        let mut parked: Vec<String> = Vec::new();
+        // Built at the first park: every member and edit name, and each name parked.
+        let mut taken: Option<Taken<'a>> = None;
         for (j, edit) in edits.iter().enumerate() {
             let Op::Set(text, park) = edit.op else {
                 continue;
@@ -448,6 +454,7 @@ impl<'a> Members<'_, 'a> {
             let (Park::Always(suffix) | Park::IfChanged(suffix)) = park else {
                 continue;
             };
+            let mut n = 1;
             for (span, _) in self
                 .spans
                 .iter()
@@ -457,34 +464,61 @@ impl<'a> Members<'_, 'a> {
                 if matches!(park, Park::IfChanged(_)) && text.holds(self.member(*span)) {
                     continue;
                 }
-                let name = self.free_name(edits, &parked, edit.name, suffix);
+                let taken = taken.get_or_insert_with(|| self.taken(edits));
+                let name = free_name(taken, edit.name, suffix, &mut n);
                 push_key(out, kept, &name);
                 out.extend_from_slice(&json[span.value..span.end]);
-                parked.push(name);
+                taken.insert(Cow::Owned(name.into_bytes()));
             }
         }
     }
 
-    /// `<name><suffix>`, or the first `<name><suffix>_<n>` from 2 that no
-    /// member, edit or earlier park in this splice holds.
-    fn free_name(&self, edits: &[Edit<'_>], parked: &[String], name: &str, suffix: &str) -> String {
-        let mut candidate = format!("{name}{suffix}");
-        let base = candidate.len();
-        let mut n: u64 = 1;
-        while self
-            .spans
-            .iter()
-            .any(|span| span.named(self.json, &candidate))
-            || edits.iter().any(|edit| edit.name == candidate)
-            || parked.contains(&candidate)
-        {
-            n += 1;
-            candidate.truncate(base);
-            candidate.push('_');
-            candidate.push_str(&n.to_string());
+    /// Every member's name, decoded, and every edit's.
+    fn taken(&self, edits: &[Edit<'_>]) -> Taken<'a> {
+        let mut taken = Taken::with_capacity_and_hasher(
+            self.spans.len() + edits.len(),
+            ahash::RandomState::new(),
+        );
+        for &span in self.spans {
+            let raw = span.raw_key(self.json);
+            taken.insert(if span.escaped {
+                let mut decoded = Vec::with_capacity(raw.len());
+                // The read checked the escapes, so this can't fail.
+                let _ = unescape(raw, |part| decoded.extend_from_slice(part));
+                Cow::Owned(decoded)
+            } else {
+                Cow::Borrowed(raw)
+            });
         }
-        candidate
+        taken.extend(
+            edits
+                .iter()
+                .map(|edit| Cow::Owned(edit.name.as_bytes().to_vec())),
+        );
+        taken
     }
+}
+
+/// The names a park can't take, decoded.
+type Taken<'a> = std::collections::HashSet<Cow<'a, [u8]>, ahash::RandomState>;
+
+/// `<name><suffix>`, or the first `<name><suffix>_<n>` from 2 that `taken`
+/// lacks. `n` starts at the last one a park of this edit took, since every
+/// name below it is taken.
+fn free_name(taken: &Taken<'_>, name: &str, suffix: &str, n: &mut u64) -> String {
+    let mut candidate = format!("{name}{suffix}");
+    let base = candidate.len();
+    if *n > 1 {
+        candidate.push('_');
+        candidate.push_str(&n.to_string());
+    }
+    while taken.contains(candidate.as_bytes()) {
+        *n += 1;
+        candidate.truncate(base);
+        candidate.push('_');
+        candidate.push_str(&n.to_string());
+    }
+    candidate
 }
 
 /// One top-level member: its key, decoded on request, and where its value lies.
@@ -570,7 +604,7 @@ impl<'v> Text<'v> {
             .first()
             .copied()
             .and_then(kind_of)
-            .ok_or(KeyError::Malformed { at: 0 })?;
+            .ok_or(KeyError::Malformed { offset: 0 })?;
         let end = match kind {
             Kind::Map | Kind::List => close(bytes, 1).ok(),
             Kind::Str => string_end(bytes, 1).ok().map(|(quote, _)| quote + 1),
@@ -586,7 +620,7 @@ impl<'v> Text<'v> {
             && checked(kind, bytes).is_some();
         if !whole {
             return Err(KeyError::Malformed {
-                at: end.unwrap_or(0),
+                offset: end.unwrap_or(0),
             });
         }
         Ok(Self {
@@ -715,20 +749,6 @@ impl Spliced<'_, '_> {
     }
 }
 
-#[inline]
-const fn is_space(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | b'\n' | b'\r')
-}
-
-/// The first offset from `at` that isn't whitespace.
-#[inline]
-fn space(json: &[u8], mut at: usize) -> usize {
-    while json.get(at).copied().is_some_and(is_space) {
-        at += 1;
-    }
-    at
-}
-
 /// The offset just past the last byte before `at` that isn't whitespace.
 #[inline]
 const fn space_back(json: &[u8], mut at: usize) -> usize {
@@ -746,9 +766,11 @@ fn top_level(json: &[u8], spans: &mut Vec<Span>) -> Result<usize, KeyError> {
     match json.get(open) {
         Some(b'{') => {}
         Some(&b) => {
-            return Err(kind_of(b).map_or(KeyError::Malformed { at: open }, KeyError::NotAnObject));
+            return Err(
+                kind_of(b).map_or(KeyError::Malformed { offset: open }, KeyError::NotAnObject)
+            );
         }
-        None => return Err(KeyError::Malformed { at: open }),
+        None => return Err(KeyError::Malformed { offset: open }),
     }
     let mut at = space(json, open + 1);
     let close = if json.get(at) == Some(&b'}') {
@@ -761,25 +783,25 @@ fn top_level(json: &[u8], spans: &mut Vec<Span>) -> Result<usize, KeyError> {
             match json.get(at) {
                 Some(b',') => at = space(json, at + 1),
                 Some(b'}') => break at,
-                _ => return Err(KeyError::Malformed { at }),
+                _ => return Err(KeyError::Malformed { offset: at }),
             }
         }
     };
     let rest = space(json, close + 1);
     if rest < json.len() {
-        return Err(KeyError::Malformed { at: rest });
+        return Err(KeyError::Malformed { offset: rest });
     }
     Ok(close)
 }
 
 /// The member whose key's opening quote should be at `at`.
 fn member(json: &[u8], at: usize) -> Result<Span, KeyError> {
-    let bad = |at| KeyError::Malformed { at };
+    let bad = |at| KeyError::Malformed { offset: at };
     if json.get(at) != Some(&b'"') {
         return Err(bad(at));
     }
     let (quote, escaped) = string_end(json, at + 1).map_err(|_| bad(at))?;
-    key_ok(&json[at + 1..quote], escaped).map_err(|_| bad(at))?;
+    key_ok(&json[at + 1..quote], escaped, |_| {}).map_err(|_| bad(at))?;
     let colon = space(json, quote + 1);
     if json.get(colon) != Some(&b':') {
         return Err(bad(colon));
@@ -802,10 +824,11 @@ fn member(json: &[u8], at: usize) -> Result<Span, KeyError> {
 }
 
 /// Whether a key's text between its quotes is a JSON string's: no raw
-/// control character, good escapes, and UTF-8.
-fn key_ok(raw: &[u8], escaped: bool) -> Result<(), Malformed> {
+/// control character, good escapes, and UTF-8. An escaped key's decoded parts
+/// go to `part`.
+fn key_ok(raw: &[u8], escaped: bool, part: impl FnMut(&[u8])) -> Result<(), Malformed> {
     if escaped {
-        unescape(raw, |_| {})?;
+        unescape(raw, part)?;
     } else if raw.iter().all(|&b| (0x20..0x80).contains(&b)) {
         return Ok(());
     } else if raw.iter().any(|&b| b < 0x20) {
@@ -848,39 +871,7 @@ fn string_is(raw: &[u8], want: &[u8]) -> bool {
 /// Appends `s` as a JSON string, escaping what `serde_json` escapes: the
 /// quote, the backslash and control characters.
 fn push_string(out: &mut Vec<u8>, s: &str) {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    out.push(b'"');
-    let bytes = s.as_bytes();
-    let mut run = 0;
-    for (i, &b) in bytes.iter().enumerate() {
-        let short = match b {
-            b'"' => b'"',
-            b'\\' => b'\\',
-            b'\n' => b'n',
-            b'\r' => b'r',
-            b'\t' => b't',
-            0x08 => b'b',
-            0x0c => b'f',
-            0x00..=0x1f => 0,
-            _ => continue,
-        };
-        out.extend_from_slice(&bytes[run..i]);
-        if short == 0 {
-            out.extend_from_slice(&[
-                b'\\',
-                b'u',
-                b'0',
-                b'0',
-                HEX[usize::from(b >> 4)],
-                HEX[usize::from(b & 0xf)],
-            ]);
-        } else {
-            out.extend_from_slice(&[b'\\', short]);
-        }
-        run = i + 1;
-    }
-    out.extend_from_slice(&bytes[run..]);
-    out.push(b'"');
+    push_quoted(out, s.as_bytes(), Spelling::Named);
 }
 
 /// Writes `"name":`, with a comma first once a member is written.
@@ -908,7 +899,7 @@ fn tail(json: &[u8], names: &[&str], spans: &mut Vec<Span>) -> Option<(usize, bo
         .filter(|(i, name)| !names[..*i].contains(name))
         .count();
     if wanted == 0 {
-        return Some((close, false));
+        return None;
     }
     let mut seen = 0;
     let mut end = space_back(json, close);
@@ -973,7 +964,7 @@ fn member_back(json: &[u8], end: usize) -> Option<Span> {
     }
     let key = string_back(json, quote)?;
     let escaped = memchr(b'\\', &json[key + 1..quote]).is_some();
-    key_ok(&json[key + 1..quote], escaped).ok()?;
+    key_ok(&json[key + 1..quote], escaped, |_| {}).ok()?;
     Some(Span {
         key,
         key_end: quote + 1,
@@ -1001,6 +992,186 @@ fn string_back(json: &[u8], quote: usize) -> Option<usize> {
         at = candidate;
     };
     (string_end(json, open + 1).ok()?.0 == quote).then_some(open)
+}
+
+/// A key some object in a record holds twice, from [`repeated_key`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RepeatedKey {
+    /// The key, decoded.
+    pub name: String,
+    /// The byte offset of its second copy's opening quote.
+    pub offset: usize,
+}
+
+/// A key [`repeated_key`] has met: its object, and where its decoded name
+/// lies, in [`Repeats::decoded`] when `decoded` and in the record otherwise.
+struct Seen {
+    hash: u64,
+    object: usize,
+    start: usize,
+    end: usize,
+    decoded: bool,
+}
+
+/// The scratch of [`repeated_key`].
+#[derive(Default)]
+struct Repeats {
+    /// Each open container: its opening offset, which names an object's keys
+    /// in `seen`, and whether it's an object.
+    open: Vec<(usize, bool)>,
+    seen: HashTable<Seen>,
+    /// The decoded names of escaped keys.
+    decoded: Vec<u8>,
+}
+
+impl Repeats {
+    const fn new() -> Self {
+        Self {
+            open: Vec::new(),
+            seen: HashTable::new(),
+            decoded: Vec::new(),
+        }
+    }
+}
+
+impl Scratch for Repeats {
+    fn clear(&mut self) {
+        self.open.clear();
+        self.seen.clear();
+        self.decoded.clear();
+    }
+
+    fn room(&self) -> usize {
+        self.open.capacity() * size_of::<(usize, bool)>()
+            + self.seen.allocation_size()
+            + self.decoded.capacity()
+    }
+}
+
+thread_local! {
+    /// The thread's [`Repeats`], lent to [`repeated_key`].
+    static REPEATS: Cell<Repeats> = const { Cell::new(Repeats::new()) };
+    /// The thread's seed for [`Repeats::seen`], kept whatever the lease keeps.
+    static SEED: ahash::RandomState = ahash::RandomState::new();
+}
+
+/// The first key that an object of the record `json` holds twice, at any
+/// depth, compared decoded, so `"user"` and `"\u0075ser"` are one key.
+///
+/// Every path read takes a repeated key's first copy, as sonic-rs does. A
+/// pipeline that filters a record and then stores it where the store reads
+/// the last copy calls this before filtering, and rejects a record unless it
+/// gives `Ok(None)`, since an `Err` stops the walk before any later repeat.
+/// It walks the record once and costs nothing unless called.
+///
+/// # Errors
+///
+/// [`KeyError::Malformed`] at the first token that isn't JSON. A string or
+/// number value is read by its extent, as [`KeyIndex::read`] reads it.
+pub fn repeated_key(json: &[u8]) -> Result<Option<RepeatedKey>, KeyError> {
+    let bad = |at| KeyError::Malformed { offset: at };
+    let mut scratch = Lease::take(&REPEATS);
+    let Repeats {
+        open,
+        seen,
+        decoded,
+    } = &mut *scratch;
+    let hasher = SEED.try_with(ahash::RandomState::clone).unwrap_or_default();
+    let mut at = space(json, 0);
+    let mut key = false;
+    loop {
+        if key {
+            let &(object, _) = open.last().ok_or_else(|| bad(at))?;
+            if json.get(at) != Some(&b'"') {
+                return Err(bad(at));
+            }
+            let (quote, escaped) = string_end(json, at + 1).map_err(|_| bad(at))?;
+            let raw = &json[at + 1..quote];
+            let from = decoded.len();
+            key_ok(raw, escaped, |part| decoded.extend_from_slice(part)).map_err(|_| bad(at))?;
+            let (start, end, name) = if escaped {
+                (from, decoded.len(), &decoded[from..])
+            } else {
+                (at + 1, quote, raw)
+            };
+            let hash = hasher.hash_one((object, name));
+            let name_of = |s: &Seen| {
+                if s.decoded {
+                    &decoded[s.start..s.end]
+                } else {
+                    &json[s.start..s.end]
+                }
+            };
+            match seen.entry(
+                hash,
+                |s| s.object == object && name_of(s) == name,
+                |s| s.hash,
+            ) {
+                Entry::Occupied(_) => {
+                    return Ok(Some(RepeatedKey {
+                        name: String::from_utf8_lossy(name).into_owned(),
+                        offset: at,
+                    }));
+                }
+                Entry::Vacant(slot) => {
+                    slot.insert(Seen {
+                        hash,
+                        object,
+                        start,
+                        end,
+                        decoded: escaped,
+                    });
+                }
+            }
+            let colon = space(json, quote + 1);
+            if json.get(colon) != Some(&b':') {
+                return Err(bad(colon));
+            }
+            at = space(json, colon + 1);
+        }
+        let kind = json
+            .get(at)
+            .copied()
+            .and_then(kind_of)
+            .ok_or_else(|| bad(at))?;
+        if matches!(kind, Kind::Map | Kind::List) {
+            let object = kind == Kind::Map;
+            open.push((at, object));
+            at = space(json, at + 1);
+            if json.get(at) != Some(if object { &b'}' } else { &b']' }) {
+                key = object;
+                continue;
+            }
+            open.pop();
+            at += 1;
+        } else {
+            at = value_end(json, at, kind).map_err(|_| bad(at))?;
+        }
+        // Past a value: close every container that ends here.
+        loop {
+            at = space(json, at);
+            let Some(&(_, object)) = open.last() else {
+                return if at < json.len() {
+                    Err(bad(at))
+                } else {
+                    Ok(None)
+                };
+            };
+            match json.get(at) {
+                Some(b',') => {
+                    at = space(json, at + 1);
+                    key = object;
+                    break;
+                }
+                Some(b'}') if object => {}
+                Some(b']') if !object => {}
+                _ => return Err(bad(at)),
+            }
+            open.pop();
+            at += 1;
+        }
+    }
 }
 
 #[cfg(test)]

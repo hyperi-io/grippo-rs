@@ -13,8 +13,10 @@
 //! YAML is config, read once, so it goes through noyalib rather than one of
 //! grippo's own scanners: it doesn't need the speed. noyalib reads YAML 1.2,
 //! borrows a string that holds no escape, and bounds the document: 64
-//! containers deep, 1,024 expansions of an alias, and its node and event
-//! counts. A stream of several documents is split by framing first:
+//! containers deep, 1,024 expansions of an alias, its node and event counts,
+//! and the nodes all aliases expand to at 100 times the events read so far,
+//! so aliases of aliases can't multiply a short document into a large tree.
+//! A stream of several documents is split by framing first:
 //! `multi_line` with `start: "---"`.
 
 use std::borrow::Cow;
@@ -22,8 +24,9 @@ use std::borrow::Cow;
 use noyalib::borrowed::{BorrowedValue, from_str_borrowed_with_config};
 use noyalib::{ErrorKind, Number, ParserConfig, ParserLimits};
 
-use super::tree::{MAX_DEPTH, Tree};
+use super::tree::{MAX_DEPTH, Tree, each_scalar};
 use crate::sub::core::number::Number as Num;
+use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser};
 use crate::sub::signature::signature::Signature;
@@ -53,6 +56,7 @@ impl Yaml {
         let mut limits = ParserLimits::default();
         limits.max_depth = MAX_DEPTH;
         limits.max_documents = 1;
+        limits.alias_jump_event_factor = Some(100);
         Self {
             signature,
             config: ParserConfig::new().with_limits(limits),
@@ -60,30 +64,39 @@ impl Yaml {
     }
 }
 
-/// Write `value`, the next value in `tree`.
-fn walk<'a>(tree: &mut Tree<'_, 'a>, value: BorrowedValue<'a>) -> Result<(), ParseError> {
+/// Write `value` under `name`.
+fn walk<'a>(
+    tree: &mut Tree<'_, 'a>,
+    name: Option<&str>,
+    value: BorrowedValue<'a>,
+) -> Result<(), ParseError> {
     match value {
-        BorrowedValue::Null => tree.skip(),
+        BorrowedValue::Null => tree.null(name),
         BorrowedValue::Bool(b) => {
             let text: &'static [u8] = if b { b"true" } else { b"false" };
-            tree.scalar(FieldValue::borrowed(text, Hint::Bool))?;
+            tree.scalar(name, FieldValue::borrowed(text, Hint::Bool))?;
         }
-        BorrowedValue::Number(n) => number(tree, &n)?,
-        BorrowedValue::String(s) => tree.scalar(text(s))?,
+        BorrowedValue::Number(n) => number(tree, name, &n)?,
+        BorrowedValue::String(s) => tree.scalar(name, text(s))?,
         BorrowedValue::Sequence(items) => {
-            tree.open_list()?;
-            for item in items {
-                walk(tree, item)?;
-            }
-            tree.close()?;
+            let each = each_scalar(&items, |item| {
+                !matches!(
+                    item,
+                    BorrowedValue::Null | BorrowedValue::Sequence(_) | BorrowedValue::Mapping(_)
+                )
+            });
+            tree.list(name, each, |tree| {
+                items
+                    .into_iter()
+                    .try_for_each(|item| walk(tree, name, item))
+            })?;
         }
+        BorrowedValue::Mapping(map) if map.is_empty() => tree.empty_map(name)?,
         BorrowedValue::Mapping(map) => {
-            tree.open_map()?;
-            for (key, item) in map {
-                tree.key(key);
-                walk(tree, item)?;
-            }
-            tree.close()?;
+            tree.map(name, |tree| {
+                map.into_iter()
+                    .try_for_each(|(key, item)| walk(tree, Some(&key_part(key)), item))
+            })?;
         }
     }
     Ok(())
@@ -91,13 +104,19 @@ fn walk<'a>(tree: &mut Tree<'_, 'a>, value: BorrowedValue<'a>) -> Result<(), Par
 
 /// A number as a value: an integer in base 10, a float in its shortest form,
 /// and an infinity or NaN as text.
-fn number(tree: &mut Tree<'_, '_>, n: &Number) -> Result<(), ParseError> {
+fn number(tree: &mut Tree<'_, '_>, name: Option<&str>, n: &Number) -> Result<(), ParseError> {
     match *n {
-        Number::Integer(i) => tree.number(Num::Int(i)),
-        Number::Float(f) if f.is_finite() => tree.number(Num::Float(f)),
-        Number::Float(f) => tree.scalar(FieldValue::owned(format!("{f}").into_bytes(), Hint::Text)),
+        Number::Integer(i) => tree.number(name, Num::Int(i)),
+        Number::Float(f) if f.is_finite() => tree.number(name, Num::Float(f)),
+        Number::Float(f) => tree.scalar(
+            name,
+            FieldValue::owned(format!("{f}").into_bytes(), Hint::Text),
+        ),
         // An unsigned integer, when a crate in the build turns on noyalib's `lossless-u64`.
-        _ => tree.scalar(FieldValue::owned(n.to_string().into_bytes(), Hint::Int)),
+        _ => tree.scalar(
+            name,
+            FieldValue::owned(n.to_string().into_bytes(), Hint::Int),
+        ),
     }
 }
 
@@ -134,6 +153,7 @@ impl Parser for Yaml {
             offset: e.valid_up_to(),
             reason: "YAML that isn't UTF-8",
         })?;
+        out.input_text(doc);
         let value = from_str_borrowed_with_config(doc, &self.config).map_err(|e| {
             if e.kind() == ErrorKind::Budget {
                 ParseError::Limit {
@@ -149,7 +169,7 @@ impl Parser for Yaml {
         match value {
             BorrowedValue::Mapping(_) => {
                 let mut tree = Tree::new(out, input.len());
-                let walked = walk(&mut tree, value);
+                let walked = walk(&mut tree, None, value);
                 tree.finish(walked)?;
                 Ok(Parsed::Done)
             }
@@ -240,6 +260,14 @@ mod tests {
                     ("list", r#"[{"x":1},[2,[3]],"4"]"#, Json),
                     ("lit", "two\nlines\n", Text),
                 ]),
+            ),
+            (
+                "q:\n  - {a.b: 1, e: {}, n: ~, i: .inf}\n  - 2\n",
+                Ok(&[("q", r#"[{"a.b":1,"e":{},"n":null,"i":"inf"},2]"#, Json)]),
+            ),
+            (
+                "q:\n  - {k: \"a\\\"b\\\\c\\nd\"}\n",
+                Ok(&[("q", r#"[{"k":"a\"b\\c\nd"}]"#, Json)]),
             ),
             (
                 "base: &b {port: 80}\nweb: *b\ninf: .inf\n",

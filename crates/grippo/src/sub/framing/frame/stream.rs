@@ -19,7 +19,7 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 
-use super::Frame;
+use super::{Frame, Held};
 use crate::sub::framing::io::{self, Emit, Feed};
 use crate::sub::parser::parse::FrameError;
 
@@ -54,6 +54,30 @@ pub enum StreamSplit {
     /// a stray comma are malformed, and the end of input before the `]` is a
     /// cut.
     JsonArray,
+    /// `MessagePack` values back to back, as the Fluent forward protocol
+    /// sends them. No byte frames a value: it ends where its markers and
+    /// lengths say, and one cut across inputs waits for the rest. The reserved
+    /// marker 0xc1 and nesting past 64 containers are malformed, and as no
+    /// byte says where the next value starts, the rest of the stream is
+    /// dropped. The bytes aren't text, so no byte order mark is looked for and
+    /// `encoding` must be UTF-8.
+    #[cfg(feature = "format-msgpack")]
+    Msgpack,
+}
+
+impl StreamSplit {
+    /// Whether the split reads bytes that aren't text.
+    #[cfg(feature = "format-msgpack")]
+    pub(crate) const fn binary(self) -> bool {
+        matches!(self, Self::Msgpack)
+    }
+
+    /// Whether the split reads bytes that aren't text.
+    #[cfg(not(feature = "format-msgpack"))]
+    pub(crate) const fn binary(self) -> bool {
+        let _ = self;
+        false
+    }
 }
 
 /// What an LF line keeps of the `\r`s before its `\n`.
@@ -111,7 +135,7 @@ pub struct StreamConfig {
     pub max_frame_bytes: usize,
     /// Whether a UTF-8 byte order mark (EF BB BF) at the start of the stream
     /// is dropped, as a Windows tool often writes one. One anywhere else is
-    /// part of a record.
+    /// part of a record. A `MessagePack` stream drops none: 0xef is a value.
     pub strip_bom: bool,
     /// The bytes' text encoding. Anything but UTF-8 is decoded to UTF-8
     /// before the split, so offsets and lengths count the UTF-8 text and a
@@ -140,31 +164,69 @@ impl Default for StreamConfig {
     }
 }
 
-/// A source's stream between inputs: its scanner and the bytes of a frame
-/// cut across inputs.
-#[derive(Debug, Default, Clone)]
-pub(super) struct Joined(Option<Feed>);
+/// What a plan's stream split reads on every call, copied from its config
+/// when the plan is built.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Fast {
+    kernel: Kernel,
+    /// An LF or NUL split's delimiter.
+    delimiter: u8,
+    /// Whether a line drops the `\r`s before its `\n`.
+    strip: bool,
+    max: usize,
+    /// The largest octet count taken as a frame.
+    limit: u64,
+    /// Whether a byte order mark may start the stream.
+    bom: bool,
+}
 
-impl Joined {
-    /// Bytes held of a frame cut across inputs.
-    #[doc(hidden)]
-    pub fn held(&self) -> usize {
-        self.0.as_ref().map_or(0, Feed::held)
+/// How a call at rest ends its records before the step machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kernel {
+    /// LF or NUL, as UTF-8.
+    Delimited,
+    /// Octet counting.
+    Counted,
+    /// Through the feed's scanner every call.
+    Scanner,
+}
+
+impl Fast {
+    pub(super) fn new(c: &StreamConfig) -> Self {
+        let utf8 = c.encoding == StreamEncoding::Utf8;
+        let kernel = match c.split {
+            StreamSplit::Lf | StreamSplit::Nul if utf8 => Kernel::Delimited,
+            StreamSplit::OctetCounted if utf8 => Kernel::Counted,
+            _ => Kernel::Scanner,
+        };
+        Self {
+            kernel,
+            delimiter: if c.split == StreamSplit::Nul {
+                0
+            } else {
+                b'\n'
+            },
+            strip: c.split != StreamSplit::Nul && c.carriage_returns == CarriageReturns::Strip,
+            max: c.max_bytes,
+            limit: u64::try_from(c.max_frame_bytes.max(c.max_bytes)).unwrap_or(u64::MAX),
+            bom: c.strip_bom,
+        }
     }
 }
 
-/// The error `frame` stands for, when it stands for one, `base` the stream
-/// offset of the input it came from.
+/// The error `frame` stands for, when it stands for one. A malformed offset
+/// counts from the stream's start, as only splits with no kernel raise one and
+/// their feed sees every byte.
 #[cold]
 #[inline(never)]
-fn error<B>(frame: &io::StreamFrame<B>, max: usize, base: u64) -> Option<FrameError> {
+fn error<B>(frame: &io::StreamFrame<B>, max: usize) -> Option<FrameError> {
     if let Some(len) = ended_inside(frame) {
         return Some(FrameError::Truncated { len });
     }
     match *frame {
         io::StreamFrame::Oversize { len, .. } => Some(FrameError::TooLong { len, max }),
         io::StreamFrame::Malformed { offset, reason } => Some(FrameError::Malformed {
-            offset: usize::try_from(offset.saturating_sub(base)).unwrap_or(usize::MAX),
+            offset: usize::try_from(offset).unwrap_or(usize::MAX),
             reason,
         }),
         io::StreamFrame::Cut { .. } | io::StreamFrame::Record(_) => None,
@@ -184,46 +246,108 @@ const fn ended_inside<B>(frame: &io::StreamFrame<B>) -> Option<u64> {
 
 /// The records an input gave, its first error, and the frame the end of the
 /// stream came inside.
-struct Records<'o, 'a> {
-    out: &'o mut Vec<Frame<'a>>,
+struct Records<'o, F> {
+    each: &'o mut F,
     first: Option<FrameError>,
     truncated: Option<u64>,
     max: usize,
-    /// The stream offset of the input.
-    base: u64,
 }
 
-impl<'a> Emit<'a> for Records<'_, 'a> {
+impl<'a, F: FnMut(Frame<'a>)> Emit<'a> for Records<'_, F> {
     #[inline]
     fn borrowed(&mut self, record: &'a [u8]) {
-        self.out.push(Frame::new(record));
+        (self.each)(Frame::new(record));
     }
 
     fn frame(&mut self, frame: io::StreamFrame<Cow<'a, [u8]>>) {
         match frame {
-            io::StreamFrame::Record(bytes) => self.out.push(Frame::new(bytes)),
+            io::StreamFrame::Record(bytes) => (self.each)(Frame::new(bytes)),
             other => {
                 self.truncated = self.truncated.or_else(|| ended_inside(&other));
                 if self.first.is_none() {
-                    self.first = error(&other, self.max, self.base);
+                    self.first = error(&other, self.max);
                 }
             }
         }
     }
 }
 
-/// Split `input`, the next bytes of the stream, appending each finished
-/// record to `out`, and return the input's first error.
+/// Split `input`, the next bytes of the stream, giving `each` every finished
+/// record, and return the input's first error. A call that starts and ends at
+/// rest runs the split's kernel over `input` and nothing else.
+#[inline]
 pub(super) fn frame<'a>(
     c: &StreamConfig,
+    fast: Fast,
     input: &'a [u8],
-    joined: &mut Joined,
-    out: &mut Vec<Frame<'a>>,
+    held: &mut Held,
+    mut each: impl FnMut(Frame<'a>),
 ) -> Result<(), FrameError> {
-    let feed = joined.0.get_or_insert_with(|| Feed::new(c));
+    if fast.kernel == Kernel::Scanner {
+        return scanned(c, input, held, &mut each);
+    }
+    let at = match held {
+        Held::New if fast.bom && input.first() == Some(&crate::sub::core::UTF8_BOM[0]) => 0,
+        Held::New | Held::Rest => kernel(fast, input, &mut each),
+        Held::Stream(feed) if feed.idle() => kernel(fast, input, &mut each),
+        _ => 0,
+    };
+    if at < input.len() {
+        return slow(c, input, at, held, &mut each);
+    }
+    if matches!(held, Held::New) && at > 0 {
+        // A new state holds nothing, so it is replaced without a call to its drop glue.
+        std::mem::forget(std::mem::replace(held, Held::Rest));
+    }
+    Ok(())
+}
+
+/// The bytes of the whole records `kernel` ends at the front of `input`.
+#[inline]
+fn kernel<'a>(fast: Fast, input: &'a [u8], each: &mut impl FnMut(Frame<'a>)) -> usize {
+    let each = |record| each(Frame::new(record));
+    match fast.kernel {
+        Kernel::Delimited => {
+            io::split::delimited(input, fast.delimiter, fast.strip, fast.max, each).0
+        }
+        Kernel::Counted => io::split::counted(input, fast.strip, fast.max, fast.limit, each).0,
+        Kernel::Scanner => 0,
+    }
+}
+
+/// Frame `input` from `at` through the source's feed, built for `c` when the
+/// state has none.
+#[inline(never)]
+fn slow<'a>(
+    c: &StreamConfig,
+    input: &'a [u8],
+    at: usize,
+    held: &mut Held,
+    each: &mut impl FnMut(Frame<'a>),
+) -> Result<(), FrameError> {
+    let feed = feed(c, held, at > 0);
     let mut records = Records {
-        base: feed.fed(),
-        out,
+        each,
+        first: None,
+        truncated: None,
+        max: c.max_bytes,
+    };
+    feed.push(&input[at..], false, &mut records);
+    feed.note_idle();
+    records.first.map_or(Ok(()), Err)
+}
+
+/// Frame `input` through the source's feed, for a split with no kernel.
+#[inline(never)]
+fn scanned<'a>(
+    c: &StreamConfig,
+    input: &'a [u8],
+    held: &mut Held,
+    each: &mut impl FnMut(Frame<'a>),
+) -> Result<(), FrameError> {
+    let feed = feed(c, held, false);
+    let mut records = Records {
+        each,
         first: None,
         truncated: None,
         max: c.max_bytes,
@@ -232,23 +356,39 @@ pub(super) fn frame<'a>(
     records.first.map_or(Ok(()), Err)
 }
 
+/// The source's feed, built in place for `c` when the state has none, its
+/// byte order mark ruled out when bytes were framed before it.
+#[inline]
+fn feed<'h>(c: &StreamConfig, held: &'h mut Held, framed: bool) -> &'h mut Feed {
+    if !matches!(held, Held::Stream(_)) {
+        let ruled = framed || matches!(held, Held::Rest);
+        *held = Held::Stream(Feed::new(c));
+        if ruled && let Held::Stream(feed) = held {
+            feed.rule_bom();
+        }
+    }
+    let Held::Stream(feed) = held else {
+        unreachable!("invariant: a stream feed was set above")
+    };
+    feed
+}
+
 /// End the stream. A last record with no delimiter after it goes to `out`.
 /// One cut short, a counted frame or a JSON value, is dropped. The error is
 /// [`FrameError::Truncated`] when the stream ended inside a frame, over
 /// `max_bytes` or not, and otherwise the first the end of the stream raised,
-/// such as a last record over `max_bytes`. The feed goes with the stream, so
-/// the next input starts one.
+/// such as a last record over `max_bytes`.
 pub(super) fn finish(
     c: &StreamConfig,
-    joined: &mut Joined,
+    held: &mut Held,
     out: &mut Vec<Frame<'static>>,
 ) -> Result<(), FrameError> {
-    let Some(mut feed) = joined.0.take() else {
+    let Held::Stream(feed) = held else {
         return Ok(());
     };
+    let mut each = |frame| out.push(frame);
     let mut records = Records {
-        base: feed.fed(),
-        out,
+        each: &mut each,
         first: None,
         truncated: None,
         max: c.max_bytes,

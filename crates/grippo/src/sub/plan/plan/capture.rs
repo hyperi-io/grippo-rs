@@ -15,11 +15,16 @@ use std::borrow::Cow;
 use std::cell::Cell;
 
 use crate::sub::core::number::{Number, NumberText};
-use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, PrefixStack, SinkMark};
+use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, PrefixStack, Scope, SinkMark};
 use crate::sub::signature::signature::SignatureSet;
 
 /// Room a capture of every value starts with.
 const KEPT: usize = 16;
+
+/// The most empty buffers a [`GotPool`] holds, and the most values one may have
+/// room for when it goes back.
+const POOLED: usize = 8;
+const POOLED_ROOM: usize = 128;
 
 /// What keeping one value for the next hop is charged, on top of any copy,
 /// so a flood of tiny values draws on the budget too.
@@ -38,6 +43,11 @@ pub(super) struct Budget {
     /// The allowance not in use: detection's while the chain charges, the
     /// chain's while a detection does.
     held: Cell<(usize, bool)>,
+    /// What the promotes charged the allowance in use for copies, less what a
+    /// failed attempt gave back.
+    copied: Cell<usize>,
+    /// The held allowance's.
+    held_copied: Cell<usize>,
 }
 
 impl Budget {
@@ -46,6 +56,8 @@ impl Budget {
             left: Cell::new(bytes),
             spent: Cell::new(false),
             held: Cell::new((bytes, false)),
+            copied: Cell::new(0),
+            held_copied: Cell::new(0),
         }
     }
 
@@ -54,6 +66,7 @@ impl Budget {
         let (left, spent) = self.held.replace((self.left.get(), self.spent.get()));
         self.left.set(left);
         self.spent.set(spent);
+        self.copied.swap(&self.held_copied);
     }
 
     pub(super) const fn is_spent(&self) -> bool {
@@ -84,6 +97,33 @@ impl Budget {
             None => self.spent.set(true),
         }
         !self.spent.get()
+    }
+
+    /// [`Budget::charge`] for a copy a promote makes, counted so a failed
+    /// attempt can give it back.
+    pub(super) fn charge_copy(&self, bytes: usize) -> bool {
+        let charged = self.charge(bytes);
+        if charged {
+            self.copied.set(self.copied.get().saturating_add(bytes));
+        }
+        charged
+    }
+
+    /// What the promotes have charged for copies, to hand to
+    /// [`Budget::refund_copies`] when an attempt fails.
+    pub(super) const fn copied(&self) -> usize {
+        self.copied.get()
+    }
+
+    /// Give back the copies charged since [`Budget::copied`] read `since`,
+    /// because the sink dropped them. An allowance that has run out stays out:
+    /// the writes it refused don't come back.
+    pub(super) fn refund_copies(&self, since: usize) {
+        let back = self.copied.get().saturating_sub(since);
+        if back > 0 {
+            self.copied.set(since);
+            self.credit(back, false);
+        }
     }
 }
 
@@ -220,6 +260,57 @@ pub(super) enum Want<'p> {
     },
 }
 
+/// What keeping `value` takes off the budget: [`VALUE_COST`], and its bytes
+/// when the capture holds a copy.
+const fn cost(value: &FieldValue<'_>) -> usize {
+    let copied = match &value.bytes {
+        Cow::Borrowed(_) => 0,
+        Cow::Owned(bytes) => bytes.len(),
+    };
+    VALUE_COST.saturating_add(copied)
+}
+
+/// Empty buffers for the values a hop keeps, reused hop to hop and record to
+/// record. A clone starts with none, since a buffer holds no value.
+#[derive(Default)]
+pub(super) struct GotPool(Vec<Vec<Captured<'static>>>);
+
+impl Clone for GotPool {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for GotPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("GotPool").field(&self.0.len()).finish()
+    }
+}
+
+impl GotPool {
+    /// An empty buffer, one given back when the pool has one.
+    pub(super) fn take<'i>(&mut self) -> Vec<Captured<'i>> {
+        self.0.pop().map_or_else(Vec::new, relabel)
+    }
+
+    /// Keep `got`'s room for a later [`Self::take`].
+    pub(super) fn give(&mut self, got: Vec<Captured<'_>>) {
+        if got.capacity() > 0 && got.capacity() <= POOLED_ROOM && self.0.len() < POOLED {
+            self.0.push(relabel(got));
+        }
+    }
+}
+
+/// `got` emptied, as a buffer for values that live for `'b`: std collects a
+/// `Vec`'s own iterator into its allocation, and where it can't the buffer
+/// starts with no room.
+fn relabel<'b>(mut got: Vec<Captured<'_>>) -> Vec<Captured<'b>> {
+    got.clear();
+    got.into_iter()
+        .map(|_| unreachable!("invariant: the buffer was emptied"))
+        .collect()
+}
+
 /// A value kept for the next hop.
 pub(super) struct Captured<'i> {
     /// The sink's position when it was written.
@@ -243,22 +334,19 @@ pub(super) struct Capture<'s, 'i> {
 }
 
 impl<'s, 'i> Capture<'s, 'i> {
+    /// A capture that keeps its values in `got`, an empty buffer.
     pub(super) fn new(
         inner: &'s mut dyn FieldSink<'i>,
         want: Want<'s>,
+        got: Vec<Captured<'i>>,
         budget: &'s Budget,
         named: bool,
     ) -> Self {
-        let room = match want {
-            Want::Nothing => 0,
-            Want::Field(_) => 1,
-            Want::Names(_) | Want::Values { .. } => KEPT,
-        };
         Self {
             inner,
             want,
             prefixes: PrefixStack::new(),
-            got: Vec::with_capacity(room),
+            got,
             budget,
             named,
         }
@@ -295,16 +383,18 @@ impl<'s, 'i> Capture<'s, 'i> {
     /// Keep `value`, which the next hop reads. `false` when that would
     /// overrun the budget.
     fn retain(&mut self, name: &str, value: &FieldValue<'i>) -> bool {
-        let copied = match &value.bytes {
-            Cow::Borrowed(_) => 0,
-            Cow::Owned(bytes) => bytes.len(),
-        };
-        if !self.budget.charge(VALUE_COST.saturating_add(copied)) {
+        if !self.budget.charge(cost(value)) {
             return false;
         }
         let name = self
             .named
             .then(|| self.prefixes.with_full(name, |full| Box::from(full)));
+        if self.got.capacity() == 0 {
+            self.got.reserve(match self.want {
+                Want::Field(_) => 1,
+                _ => KEPT,
+            });
+        }
         self.got.push(Captured {
             mark: self.inner.mark(),
             name,
@@ -366,13 +456,35 @@ impl<'i> FieldSink<'i> for Capture<'_, 'i> {
         self.inner.pop_prefix();
     }
 
+    fn push_scope(&mut self, name: &str, scope: Scope) {
+        self.prefixes.push(name);
+        self.prefixes.dot();
+        self.inner.push_scope(name, scope.unfilled());
+    }
+
+    fn pop_scope(&mut self) {
+        self.prefixes.pop();
+        self.inner.pop_scope();
+    }
+
+    fn repeat(&mut self) {
+        self.inner.repeat();
+    }
+
+    fn input_text(&mut self, text: &'i str) {
+        self.inner.input_text(text);
+    }
+
     fn mark(&self) -> SinkMark {
         self.inner.mark()
     }
 
+    /// The values written at `mark` or after are dropped and their cost goes
+    /// back to the budget, since nothing reads them. A budget already spent
+    /// stays spent, because the writes it refused don't come back.
     fn rollback(&mut self, mark: SinkMark) {
-        while self.got.last().is_some_and(|c| c.mark >= mark) {
-            self.got.pop();
+        while let Some(kept) = self.got.pop_if(|c| c.mark >= mark) {
+            self.budget.credit(cost(&kept.value), false);
         }
         self.inner.rollback(mark);
     }
@@ -404,7 +516,7 @@ impl<'s, 'o> Promote<'s, 'o> {
     /// Take `bytes` off the budget, `false` when it has run out. A promote
     /// that doesn't charge leaves that to the one below it.
     fn pay(&self, bytes: usize) -> bool {
-        !self.charges || self.budget.charge(bytes)
+        !self.charges || self.budget.charge_copy(bytes)
     }
 
     /// `value` owned, or `None` when the copy would overrun the budget. This
@@ -415,7 +527,7 @@ impl<'s, 'o> Promote<'s, 'o> {
             Cow::Borrowed(bytes) => bytes.len(),
             Cow::Owned(_) => 0,
         };
-        self.budget.charge(copies).then(|| value.into_owned())
+        self.budget.charge_copy(copies).then(|| value.into_owned())
     }
 }
 
@@ -465,6 +577,21 @@ impl<'x> FieldSink<'x> for Promote<'_, '_> {
         self.inner.pop_prefix();
     }
 
+    fn push_scope(&mut self, name: &str, scope: Scope) {
+        self.inner.push_scope(name, scope.unfilled());
+    }
+
+    fn pop_scope(&mut self) {
+        self.inner.pop_scope();
+    }
+
+    fn repeat(&mut self) {
+        self.inner.repeat();
+    }
+
+    /// The sink below reads another input, so this text stops here.
+    fn input_text(&mut self, _text: &'x str) {}
+
     fn mark(&self) -> SinkMark {
         self.inner.mark()
     }
@@ -508,6 +635,25 @@ mod tests {
 
     fn left(budget: &Budget) -> usize {
         budget.left.get()
+    }
+
+    /// A capture or a promote over `Fields` leaves what a bare `Fields` holds
+    /// after the same scopes.
+    #[test]
+    fn a_capture_and_a_promote_leave_the_fields_of_a_bare_sink() {
+        use crate::sub::parser::parse::{scoped_fields, walk_scopes};
+        let bare = scoped_fields(|fields| walk_scopes(fields));
+        let budget = Budget::new(1000);
+        let globs = [Glob::new("*")];
+        let captured = scoped_fields(|fields| {
+            let mut capture = Capture::new(fields, Want::Names(&globs), Vec::new(), &budget, false);
+            walk_scopes(&mut capture);
+        });
+        let promoted = scoped_fields(|fields| {
+            walk_scopes(&mut Promote::new(fields, &budget, false));
+        });
+        assert_eq!(captured, bare);
+        assert_eq!(promoted, bare);
     }
 
     #[test]
@@ -572,7 +718,7 @@ mod tests {
     fn names_keeps_every_value_a_glob_or_a_name_matches() {
         let (mut inner, budget) = (Calls::default(), Budget::new(1000));
         let globs = [Glob::new("a"), Glob::new("*.x")];
-        let mut capture = Capture::new(&mut inner, Want::Names(&globs), &budget, false);
+        let mut capture = Capture::new(&mut inner, Want::Names(&globs), Vec::new(), &budget, false);
         capture.push_prefix("p.");
         for (name, text) in [("a", "1"), ("b.x", "2"), ("b.y", "3"), ("c.x", "4")] {
             capture.field(name, FieldValue::borrowed(text.as_bytes(), Hint::Text));
@@ -589,7 +735,7 @@ mod tests {
     #[test]
     fn a_capture_that_reads_nothing_forwards_the_native_calls() {
         let (mut inner, budget) = (Calls::default(), Budget::new(1000));
-        let mut capture = Capture::new(&mut inner, Want::Nothing, &budget, false);
+        let mut capture = Capture::new(&mut inner, Want::Nothing, Vec::new(), &budget, false);
         capture.number("n", Number::Int(5));
         capture.field_copy("c", b"text", Hint::Text);
         assert!(capture.into_values().is_empty());
@@ -600,7 +746,7 @@ mod tests {
     #[test]
     fn a_wanted_number_is_kept_as_text_and_forwarded_as_a_number() {
         let (mut inner, budget) = (Calls::default(), Budget::new(1000));
-        let mut capture = Capture::new(&mut inner, Want::Field("n"), &budget, false);
+        let mut capture = Capture::new(&mut inner, Want::Field("n"), Vec::new(), &budget, false);
         capture.number("other", Number::Int(1));
         capture.number("n", Number::Float(1.5));
         capture.field_copy("n", b"second", Hint::Text);
@@ -630,11 +776,11 @@ mod tests {
             body_too: false,
             detect: None,
         };
-        let mut by1 = Capture::new(&mut s1, values, &by_field, false);
+        let mut by1 = Capture::new(&mut s1, values, Vec::new(), &by_field, false);
         by1.field("n", FieldValue::owned(b"-12".to_vec(), Hint::Int));
-        let mut by2 = Capture::new(&mut s2, values, &by_number, false);
+        let mut by2 = Capture::new(&mut s2, values, Vec::new(), &by_number, false);
         by2.number("n", Number::Int(-12));
-        let mut by3 = Capture::new(&mut s3, values, &by_copy, false);
+        let mut by3 = Capture::new(&mut s3, values, Vec::new(), &by_copy, false);
         by3.field_copy("n", b"-12", Hint::Int);
         assert_eq!(left(&by_number), left(&by_field));
         assert_eq!(left(&by_copy), left(&by_field));
@@ -643,7 +789,7 @@ mod tests {
     #[test]
     fn a_spent_budget_refuses_a_native_write() {
         let (mut inner, budget) = (Calls::default(), Budget::new(VALUE_COST));
-        let mut capture = Capture::new(&mut inner, Want::Field("n"), &budget, false);
+        let mut capture = Capture::new(&mut inner, Want::Field("n"), Vec::new(), &budget, false);
         capture.number("n", Number::Int(123));
         capture.number("m", Number::Int(1));
         capture.field_copy("m", b"1", Hint::Int);
@@ -651,14 +797,77 @@ mod tests {
         assert_eq!(inner.log, Vec::<String>::new());
     }
 
+    /// A buffer given back keeps its room for the next take, at any lifetime,
+    /// and one past the room bound is dropped.
+    #[test]
+    fn a_pooled_buffer_keeps_its_room() {
+        let mut pool = GotPool::default();
+        let text = String::from("v");
+        let mut got: Vec<Captured<'_>> = Vec::with_capacity(KEPT);
+        got.push(Captured {
+            mark: SinkMark(0),
+            name: None,
+            value: FieldValue::borrowed(text.as_bytes(), Hint::Text),
+        });
+        pool.give(got);
+        let again: Vec<Captured<'static>> = pool.take();
+        assert!(again.is_empty() && again.capacity() >= KEPT);
+        pool.give(Vec::<Captured<'_>>::with_capacity(POOLED_ROOM + 1));
+        let dropped: Vec<Captured<'static>> = pool.take();
+        assert_eq!(dropped.capacity(), 0);
+    }
+
     #[test]
     fn a_rollback_drops_the_numbers_a_capture_kept() {
         let (mut inner, budget) = (Calls::default(), Budget::new(1000));
-        let mut capture = Capture::new(&mut inner, Want::Field("n"), &budget, false);
+        let mut capture = Capture::new(&mut inner, Want::Field("n"), Vec::new(), &budget, false);
         let mark = capture.mark();
         capture.number("n", Number::Int(9));
         capture.rollback(mark);
         assert!(capture.into_values().is_empty());
+        assert_eq!(inner.log, Vec::<String>::new());
+        assert_eq!(left(&budget), 1000);
+    }
+
+    /// A rollback gives back what each value it drops cost, a borrowed one, a
+    /// number's text and a copy alike, and keeps what was written before it.
+    #[test]
+    fn a_rollback_credits_what_the_dropped_values_cost() {
+        let (mut inner, budget) = (Calls::default(), Budget::new(1000));
+        let values = Want::Values {
+            body_too: true,
+            detect: None,
+        };
+        let mut capture = Capture::new(&mut inner, values, Vec::new(), &budget, false);
+        capture.field("a", FieldValue::borrowed(b"x", Hint::Text));
+        let mark = capture.mark();
+        capture.number("n", Number::Int(9));
+        capture.field_copy("c", b"text", Hint::Text);
+        capture.field("o", FieldValue::owned(b"xy".to_vec(), Hint::Text));
+        let (number, copy, owned) = (VALUE_COST + 1, VALUE_COST + 4, VALUE_COST + 2);
+        assert_eq!(left(&budget), 1000 - VALUE_COST - number - copy - owned);
+        capture.rollback(mark);
+        assert_eq!(left(&budget), 1000 - VALUE_COST);
+        assert_eq!(capture.into_values().len(), 1);
+    }
+
+    /// The latch stays thrown through a rollback: the writes a spent budget
+    /// refused are gone, so the record can't read as whole.
+    #[test]
+    fn a_rollback_does_not_unspend_the_budget() {
+        let (mut inner, budget) = (Calls::default(), Budget::new(VALUE_COST + 1));
+        let values = Want::Values {
+            body_too: true,
+            detect: None,
+        };
+        let mut capture = Capture::new(&mut inner, values, Vec::new(), &budget, false);
+        let mark = capture.mark();
+        capture.field("a", FieldValue::borrowed(b"x", Hint::Text));
+        capture.number("n", Number::Int(9));
+        assert!(budget.is_spent());
+        capture.rollback(mark);
+        assert!(budget.is_spent());
+        capture.field("b", FieldValue::borrowed(b"y", Hint::Text));
         assert_eq!(inner.log, Vec::<String>::new());
     }
 
@@ -679,6 +888,50 @@ mod tests {
         );
         // A borrowed value and a copy are charged their bytes. An owned one and a number, none.
         assert_eq!(left(&budget), 1000 - 3 - 2);
+    }
+
+    /// A failed attempt gives back the copies charged since it began, once
+    /// however deep the promotes nest, and keeps the ones from before.
+    #[test]
+    fn a_refund_gives_back_the_copies_charged_since_the_checkpoint() {
+        let (mut inner, budget) = (Calls::default(), Budget::new(1000));
+        let mut outer = Promote::new(&mut inner, &budget, false);
+        outer.field_copy("a", b"abc", Hint::Text);
+        let since = budget.copied();
+        {
+            let mut nested = Promote::new(&mut outer, &budget, true);
+            nested.field("b", FieldValue::borrowed(b"de", Hint::Text));
+            nested.body_field("c", FieldValue::borrowed(b"fghi", Hint::Text));
+            nested.number("n", Number::Int(1));
+        }
+        assert_eq!(left(&budget), 1000 - 3 - 2 - 4);
+        budget.refund_copies(since);
+        assert_eq!(left(&budget), 1000 - 3);
+        budget.refund_copies(since);
+        assert_eq!(left(&budget), 1000 - 3);
+        assert_eq!(budget.copied(), 3);
+    }
+
+    /// The refund goes to the allowance that paid, and only while it has room.
+    #[test]
+    fn a_refund_credits_neither_a_spent_nor_a_swapped_budget() {
+        let (mut inner, budget) = (Calls::default(), Budget::new(4));
+        let mut promote = Promote::new(&mut inner, &budget, false);
+        promote.field_copy("a", b"abc", Hint::Text);
+        promote.field_copy("b", b"de", Hint::Text);
+        assert!(budget.is_spent());
+        budget.refund_copies(0);
+        assert!(budget.is_spent());
+        assert_eq!(left(&budget), 1);
+
+        let (mut inner, budget) = (Calls::default(), Budget::new(10));
+        let mut promote = Promote::new(&mut inner, &budget, false);
+        promote.field_copy("a", b"abc", Hint::Text);
+        budget.swap();
+        budget.refund_copies(0);
+        assert_eq!(left(&budget), 10);
+        budget.swap();
+        assert_eq!(left(&budget), 7);
     }
 
     /// One copy goes through three promotes, one inside another, and is charged

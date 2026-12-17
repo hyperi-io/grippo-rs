@@ -89,8 +89,14 @@ impl StreamCodec {
                 let decoded = &mut self.decoded;
                 text.push(src, eof, |bytes| decoded.extend_from_slice(bytes));
                 src.clear();
+                let utf8 = text.is_utf8();
                 let mut decoded = std::mem::take(&mut self.decoded);
                 self.batch(&mut decoded, eof);
+                if utf8 {
+                    // The bytes not yet framed go back to the read buffer, which later reads extend.
+                    std::mem::swap(src, &mut decoded);
+                    self.text = None;
+                }
                 self.decoded = decoded;
             } else {
                 self.batch(src, eof);
@@ -102,13 +108,12 @@ impl StreamCodec {
 
     /// Find every frame `src` holds and take their bytes as `chunk`.
     fn batch(&mut self, src: &mut BytesMut, eof: bool) {
-        let base = src.as_ptr().addr();
+        let whole: &[u8] = src;
         let ready = &mut self.ready;
-        let used = self.scanner.each(src, eof, |frame| {
-            ready.push_back(frame.map(|bytes| {
-                let start = bytes.as_ptr().addr() - base;
-                start..start + bytes.len()
-            }));
+        let used = self.scanner.each(whole, eof, |frame| {
+            ready.push_back(
+                frame.map(|bytes| whole.subslice_range(bytes).map_or(0..0, Range::from)),
+            );
         });
         // One split a batch, so each frame costs a reference count, not a split. With no
         // frame the last batch's bytes go, so the next read can reuse the buffer.
@@ -153,7 +158,7 @@ impl StreamCodec {
 
 /// A record refused as [`Writer::frame`] refuses one is an
 /// [`io::ErrorKind::InvalidInput`] error holding the
-/// [`WriteRefused`](super::WriteRefused).
+/// [`WriteError`](super::WriteError).
 impl Encoder<&[u8]> for StreamCodec {
     type Error = io::Error;
 
@@ -191,7 +196,7 @@ pub fn frames<R: AsyncRead>(reader: R, config: &StreamConfig) -> FramedRead<R, S
 /// # Errors
 ///
 /// The writer's error, or [`io::ErrorKind::InvalidInput`] holding the
-/// [`WriteRefused`](super::WriteRefused) for a record that wouldn't read back as
+/// [`WriteError`](super::WriteError) for a record that wouldn't read back as
 /// itself. The records before it are flushed.
 /// [`write_error_class`](super::write_error_class) tells the two apart.
 pub async fn write_frames<W, S>(writer: W, config: &StreamConfig, records: S) -> io::Result<()>

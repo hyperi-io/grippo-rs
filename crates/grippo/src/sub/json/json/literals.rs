@@ -9,7 +9,7 @@
 //! Many `equals` rows over a record's fields: each path is read once, in one
 //! pass, and each path's rows are one hash lookup on the value found.
 
-#[cfg(feature = "compare-number")]
+#[cfg(feature = "json-compare-number")]
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -34,11 +34,11 @@ pub enum Compare {
     /// index is built, so `"1.50"` matches `1.5` and `1.50`, and a literal
     /// that isn't a JSON number stays as written. A string or a bool matches
     /// the literal as written, as [`Compare::Text`] reads it.
-    #[cfg(feature = "compare-number")]
+    #[cfg(feature = "json-compare-number")]
     Number,
 }
 
-/// A value read by the caller, for [`LiteralIndex::matching_values`].
+/// A value read by the caller, for [`LiteralRowSet::matching_values`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Scalar<'a> {
@@ -55,7 +55,7 @@ pub enum Scalar<'a> {
 /// Built once and `Send + Sync`, so one index serves every worker, each with
 /// its own [`Slots`].
 #[derive(Debug, Clone)]
-pub struct LiteralIndex {
+pub struct LiteralRowSet {
     paths: Paths,
     /// The distinct paths, in the order of `by_path`.
     path_list: Box<[Path]>,
@@ -76,11 +76,11 @@ struct Rows {
     string: RowMap,
     /// `Compare::Number` rows by their literal as written, for a string or a
     /// bool.
-    #[cfg(feature = "compare-number")]
+    #[cfg(feature = "json-compare-number")]
     number_text: RowMap,
     /// `Compare::Number` rows by their literal as `serde_json` prints it, for
     /// a number.
-    #[cfg(feature = "compare-number")]
+    #[cfg(feature = "json-compare-number")]
     number: RowMap,
 }
 
@@ -113,24 +113,24 @@ impl Rows {
             Scalar::Str(s) => {
                 hit_on(&self.text, s, &mut hit);
                 hit_on(&self.string, s, &mut hit);
-                #[cfg(feature = "compare-number")]
+                #[cfg(feature = "json-compare-number")]
                 hit_on(&self.number_text, s, &mut hit);
             }
             Scalar::Bool(b) => {
                 let text = if b { "true" } else { "false" };
                 hit_on(&self.text, text, &mut hit);
-                #[cfg(feature = "compare-number")]
+                #[cfg(feature = "json-compare-number")]
                 hit_on(&self.number_text, text, &mut hit);
             }
             Scalar::Number(n) => {
                 hit_on(&self.text, n, &mut hit);
-                #[cfg(feature = "compare-number")]
+                #[cfg(feature = "json-compare-number")]
                 self.number_hits(n, &mut hit);
             }
         }
     }
 
-    #[cfg(feature = "compare-number")]
+    #[cfg(feature = "json-compare-number")]
     fn number_hits<'s>(&'s self, text: &str, hit: &mut impl FnMut(&'s [usize])) {
         // Printing a number that isn't a plain integer allocates, so skip it
         // when no row would read the result.
@@ -140,11 +140,26 @@ impl Rows {
     }
 }
 
-/// A number's text as `serde_json` prints it. An integer of 1 to 18 digits,
-/// other than `-0`, is already in that form, and text that isn't a JSON
-/// number stays as written.
-#[cfg(feature = "compare-number")]
-fn number_form(text: &str) -> Cow<'_, str> {
+/// A number's text as `serde_json` prints it, the form a [`Compare::Number`]
+/// row compares in.
+///
+/// `1.50` is `1.5`, `1e2` is `100.0`, `-0` is `-0.0`, and a whole number that
+/// fits `i64` or `u64` is as written. A whole number past both prints as the
+/// nearest `f64`. Text that isn't a JSON number, or reads past `f64`, stays as
+/// written.
+///
+/// ```
+/// use grippo::json::number_form;
+///
+/// assert_eq!(number_form("1.50"), "1.5");
+/// assert_eq!(number_form("1e2"), "100.0");
+/// assert_eq!(number_form("-0"), "-0.0");
+/// assert_eq!(number_form("42"), "42");
+/// assert_eq!(number_form("1e400"), "1e400");
+/// ```
+#[cfg(feature = "json-compare-number")]
+#[must_use]
+pub fn number_form(text: &str) -> Cow<'_, str> {
     let digits = text.strip_prefix('-').unwrap_or(text);
     let plain_integer = (1..=18).contains(&digits.len())
         && digits.bytes().all(|b| b.is_ascii_digit())
@@ -157,7 +172,7 @@ fn number_form(text: &str) -> Cow<'_, str> {
         .map_or(Cow::Borrowed(text), |number| Cow::Owned(number.to_string()))
 }
 
-impl LiteralIndex {
+impl LiteralRowSet {
     /// Indexes `rows`, each a path, a literal and how they compare. A row's
     /// id is its position in `rows`. Equal paths share one read.
     #[must_use]
@@ -180,7 +195,7 @@ impl LiteralIndex {
             let map = match compare {
                 Compare::Text => &mut rows.text,
                 Compare::Str => &mut rows.string,
-                #[cfg(feature = "compare-number")]
+                #[cfg(feature = "json-compare-number")]
                 Compare::Number => {
                     let printed: Box<str> = number_form(&literal).into();
                     rows.number.entry(printed).or_default().push(id);
@@ -199,7 +214,7 @@ impl LiteralIndex {
     }
 
     /// The distinct paths the rows read, in the order
-    /// [`LiteralIndex::matching_values`] takes their values.
+    /// [`LiteralRowSet::matching_values`] takes their values.
     #[must_use]
     pub fn paths(&self) -> &[Path] {
         &self.path_list
@@ -217,13 +232,13 @@ impl LiteralIndex {
         self.len == 0
     }
 
-    /// [`LiteralIndex::matching_with`] in the thread's own [`Slots`]: a reader
+    /// [`LiteralRowSet::matching_with`] in the thread's own [`Slots`]: a reader
     /// of many records in a hot loop keeps a [`Slots`] instead.
     pub fn matching(&self, json: &[u8], out: &mut Vec<usize>) {
         self.matching_with(json, &mut Lease::take(&SLOTS), out);
     }
 
-    /// [`LiteralIndex::first_with`] in the thread's own [`Slots`]: a reader of
+    /// [`LiteralRowSet::first_with`] in the thread's own [`Slots`]: a reader of
     /// many records in a hot loop keeps a [`Slots`] instead.
     #[must_use]
     pub fn first(&self, json: &[u8]) -> Option<usize> {
@@ -268,8 +283,8 @@ impl LiteralIndex {
         first
     }
 
-    /// As [`LiteralIndex::matching_with`], on values the caller has read: one per
-    /// path of [`LiteralIndex::paths`], in order, `None` where a path has no
+    /// As [`LiteralRowSet::matching_with`], on values the caller has read: one per
+    /// path of [`LiteralRowSet::paths`], in order, `None` where a path has no
     /// scalar. For a record whose fields come from somewhere other than its
     /// bytes.
     pub fn matching_values<'v>(
@@ -292,7 +307,7 @@ impl LiteralIndex {
         }
     }
 
-    /// The rows on the path at `path`, an index into [`LiteralIndex::paths`],
+    /// The rows on the path at `path`, an index into [`LiteralRowSet::paths`],
     /// that `value` matches: `rows` called once per matching run of ids, each
     /// in row order, with nothing allocated. A path whose rows share one
     /// [`Compare`] gets at most one run. An index past the paths matches
@@ -303,8 +318,8 @@ impl LiteralIndex {
         }
     }
 
-    /// As [`LiteralIndex::first_with`], on values given as
-    /// [`LiteralIndex::matching_values`] takes them.
+    /// As [`LiteralRowSet::first_with`], on values given as
+    /// [`LiteralRowSet::matching_values`] takes them.
     #[must_use]
     pub fn first_value<'v>(
         &self,

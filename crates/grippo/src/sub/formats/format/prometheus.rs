@@ -20,10 +20,11 @@
 //! or a file is read, and writes each sample's `type` from it.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 use memchr::memchr2;
 
-use crate::sub::core::path::key_part;
+use crate::sub::core::path::{KeyRun, key_part};
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser};
 use crate::sub::signature::signature::Signature;
@@ -114,8 +115,15 @@ impl Parser for Prometheus {
         let read = match read_line(input)? {
             Read::Comment => return Ok(Parsed::NoMatch),
             Read::Directive(d) => {
+                let (field, written, escaped) = (d.kind.field(), d.written, d.escaped());
                 out.field("name", text_value(d.name));
-                out.field(d.kind.field(), text_value(d.text));
+                if escaped {
+                    out.field_with(field, Hint::Text, written.len(), &mut |buf| {
+                        unescape_help_into(written, buf);
+                    });
+                } else {
+                    out.field(field, FieldValue::borrowed(written.as_bytes(), Hint::Text));
+                }
                 Ok(())
             }
             Read::Sample(at) => write_sample(input, at, out).map(drop),
@@ -134,6 +142,7 @@ pub struct PrometheusReader {
 
 /// What a stream's directives say about one metric family.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Family {
     /// The family's name.
     pub name: String,
@@ -208,9 +217,9 @@ impl PrometheusReader {
             ..Family::default()
         });
         match d.kind {
-            Kind::Help => family.help = Some(d.text.clone().into_owned()),
-            Kind::Unit => family.unit = Some(d.text.clone().into_owned()),
-            Kind::Type => family.kind = TYPES.iter().copied().find(|t| *t == d.text),
+            Kind::Help => family.help = Some(d.text().into_owned()),
+            Kind::Unit => family.unit = Some(d.written.to_owned()),
+            Kind::Type => family.kind = TYPES.iter().copied().find(|t| *t == d.written),
         }
     }
 }
@@ -245,7 +254,28 @@ impl Kind {
 struct Directive<'a> {
     kind: Kind,
     name: Cow<'a, str>,
-    text: Cow<'a, str>,
+    /// The text as written, a `# HELP`'s with its escapes still in.
+    written: &'a str,
+}
+
+impl<'a> Directive<'a> {
+    /// Whether the text holds escapes to undo.
+    fn escaped(&self) -> bool {
+        self.kind == Kind::Help && self.written.contains('\\')
+    }
+
+    /// The text with a `# HELP`'s escapes undone.
+    fn text(&self) -> Cow<'a, str> {
+        if self.escaped() {
+            let mut out = Vec::with_capacity(self.written.len());
+            unescape_help_into(self.written, &mut out);
+            let text = String::from_utf8(out)
+                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+            Cow::Owned(text)
+        } else {
+            Cow::Borrowed(self.written)
+        }
+    }
 }
 
 /// What a line is, before a sample is read.
@@ -273,7 +303,11 @@ const fn malformed(offset: usize, reason: &'static str) -> ParseError {
 
 /// Classifies `line`, reading a directive whole.
 fn read_line(line: &[u8]) -> Result<Read<'_>, ParseError> {
-    let mut c = Cursor { s: line, i: 0 };
+    let mut c = Cursor {
+        s: line,
+        i: 0,
+        keys: None,
+    };
     c.blanks();
     match c.peek() {
         None | Some(b'\r') if c.rest().iter().all(|&b| blank(b) || b == b'\r') => Ok(Read::Comment),
@@ -293,53 +327,67 @@ fn read_line(line: &[u8]) -> Result<Read<'_>, ParseError> {
                 return Err(malformed(c.i, "a directive with no metric name"));
             }
             let name = c.metric_name()?;
-            let text = if c.blanks() == 0 {
+            let written = if c.blanks() == 0 {
                 if c.at_end() {
-                    Cow::Borrowed("")
+                    ""
                 } else {
                     return Err(malformed(c.i, "text joined to a directive's name"));
                 }
             } else {
                 let rest = c.rest_trimmed();
-                let text = std::str::from_utf8(rest).map_err(|e| {
-                    malformed(c.i + e.valid_up_to(), "a directive that isn't UTF-8")
-                })?;
-                match kind {
-                    Kind::Help => unescape_help(text),
-                    _ => Cow::Borrowed(text),
-                }
+                std::str::from_utf8(rest)
+                    .map_err(|e| malformed(c.i + e.valid_up_to(), "a directive that isn't UTF-8"))?
             };
-            if kind == Kind::Type && !TYPES.contains(&&*text) {
+            if kind == Kind::Type && !TYPES.contains(&written) {
                 return Err(malformed(c.i, "a # TYPE naming no metric type"));
             }
-            Ok(Read::Directive(Directive { kind, name, text }))
+            Ok(Read::Directive(Directive {
+                kind,
+                name,
+                written,
+            }))
         }
         _ => Ok(Read::Sample(c.i)),
     }
 }
 
-/// HELP text with `\\` and `\n` undone. Any other backslash stays.
-fn unescape_help(text: &str) -> Cow<'_, str> {
-    if !text.contains('\\') {
-        return Cow::Borrowed(text);
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(ch) = chars.next() {
-        if ch != '\\' {
-            out.push(ch);
+/// Appends HELP `text` to `out` with `\\` and `\n` undone. Any other backslash
+/// stays.
+fn unescape_help_into(text: &str, out: &mut Vec<u8>) {
+    let mut bytes = text.bytes();
+    while let Some(b) = bytes.next() {
+        if b != b'\\' {
+            out.push(b);
             continue;
         }
-        match chars.next() {
-            Some('n') => out.push('\n'),
-            Some('\\') | None => out.push('\\'),
-            Some(other) => {
-                out.push('\\');
-                out.push(other);
-            }
+        match bytes.next() {
+            Some(b'n') => out.push(b'\n'),
+            Some(b'\\') | None => out.push(b'\\'),
+            Some(other) => out.extend_from_slice(&[b'\\', other]),
         }
     }
-    Cow::Owned(out)
+}
+
+/// Appends the bytes of a quoted string to `out` with `\\`, `\"` and `\n`
+/// undone. Any other backslash stays with the byte after it.
+fn unescape_quoted_into(bytes: &[u8], out: &mut Vec<u8>) {
+    let mut at = 0;
+    while at < bytes.len() {
+        let b = bytes[at];
+        let next = bytes.get(at + 1).copied();
+        match (b, next) {
+            (b'\\', Some(b'\\')) => out.push(b'\\'),
+            (b'\\', Some(b'"')) => out.push(b'"'),
+            (b'\\', Some(b'n')) => out.push(b'\n'),
+            (b'\\', Some(other)) => out.extend_from_slice(&[b'\\', other]),
+            _ => {
+                out.push(b);
+                at += 1;
+                continue;
+            }
+        }
+        at += 2;
+    }
 }
 
 /// Writes the sample starting at `at` and returns its metric name and the
@@ -349,7 +397,11 @@ fn write_sample<'a>(
     at: usize,
     out: &mut dyn FieldSink<'a>,
 ) -> Result<(Cow<'a, str>, usize), ParseError> {
-    let mut c = Cursor { s: line, i: at };
+    let mut c = Cursor {
+        s: line,
+        i: at,
+        keys: Some(KeyRun::new(line)),
+    };
     let mut name = if c.peek() == Some(b'{') {
         None
     } else {
@@ -386,10 +438,11 @@ fn write_sample<'a>(
     Ok((name, written))
 }
 
-/// A position in one line.
+/// A position in one line, with the line's UTF-8 check where a sample's names need it.
 struct Cursor<'a> {
     s: &'a [u8],
     i: usize,
+    keys: Option<KeyRun<'a>>,
 }
 
 impl<'a> Cursor<'a> {
@@ -465,23 +518,29 @@ impl<'a> Cursor<'a> {
             self.i += 1;
         }
         // Only ASCII bytes were taken.
-        Ok(Cow::Borrowed(
-            std::str::from_utf8(&self.s[start..self.i]).unwrap_or_default(),
-        ))
+        Ok(Cow::Borrowed(self.text(start..self.i).unwrap_or_default()))
+    }
+
+    /// `at` of the line as text, from the line's UTF-8 check where it has one.
+    fn text(&self, at: Range<usize>) -> Option<&'a str> {
+        self.keys.as_ref().map_or_else(
+            || std::str::from_utf8(self.s.get(at.clone())?).ok(),
+            |keys| keys.key(at.clone()),
+        )
     }
 
     fn metric_name(&mut self) -> Result<Cow<'a, str>, ParseError> {
         self.name(true)
     }
 
-    /// A `"`-quoted string with `\\`, `\"` and `\n` undone. Any other
-    /// backslash stays with the byte after it.
-    fn quoted(&mut self) -> Result<Cow<'a, str>, ParseError> {
+    /// The span of the `"`-quoted string at the cursor, between its quotes, and
+    /// whether it holds an escape to undo. The cursor ends past the closing
+    /// quote.
+    fn quoted_span(&mut self) -> Result<(Range<usize>, bool), ParseError> {
         let open = self.i;
         self.i += 1;
         let start = self.i;
-        let mut owned: Option<Vec<u8>> = None;
-        let mut copied = start;
+        let mut escaped = false;
         loop {
             let Some(at) = memchr2(b'"', b'\\', self.rest()) else {
                 return Err(malformed(open, "a quoted string with no closing quote"));
@@ -493,34 +552,48 @@ impl<'a> Cursor<'a> {
             let Some(&next) = self.s.get(self.i + 1) else {
                 return Err(malformed(open, "a quoted string with no closing quote"));
             };
-            let undone = match next {
-                b'\\' => Some(b'\\'),
-                b'"' => Some(b'"'),
-                b'n' => Some(b'\n'),
-                _ => None,
-            };
-            if let Some(byte) = undone {
-                let buf = owned.get_or_insert_with(Vec::new);
-                buf.extend_from_slice(&self.s[copied..self.i]);
-                buf.push(byte);
-                copied = self.i + 2;
-            }
+            escaped |= matches!(next, b'\\' | b'"' | b'n');
             self.i += 2;
         }
         let end = self.i;
         self.i += 1;
-        let bytes: Cow<'a, [u8]> = match owned {
-            None => Cow::Borrowed(&self.s[start..end]),
-            Some(mut buf) => {
-                buf.extend_from_slice(&self.s[copied..end]);
-                Cow::Owned(buf)
-            }
-        };
-        match bytes {
-            Cow::Borrowed(b) => std::str::from_utf8(b).map(Cow::Borrowed).ok(),
-            Cow::Owned(b) => String::from_utf8(b).map(Cow::Owned).ok(),
+        Ok((start..end, escaped))
+    }
+
+    /// A `"`-quoted string with `\\`, `\"` and `\n` undone. Any other
+    /// backslash stays with the byte after it.
+    fn quoted(&mut self) -> Result<Cow<'a, str>, ParseError> {
+        let (span, escaped) = self.quoted_span()?;
+        let start = span.start;
+        if !escaped {
+            return self
+                .text(span)
+                .map(Cow::Borrowed)
+                .ok_or_else(|| malformed(start, "a quoted string that isn't UTF-8"));
         }
-        .ok_or_else(|| malformed(start, "a quoted string that isn't UTF-8"))
+        let mut buf = Vec::with_capacity(span.len());
+        unescape_quoted_into(&self.s[span], &mut buf);
+        String::from_utf8(buf)
+            .map(Cow::Owned)
+            .map_err(|_| malformed(start, "a quoted string that isn't UTF-8"))
+    }
+
+    /// A label's `"`-quoted value, written under `name`: borrowed from the
+    /// line, or with its escapes undone in the sink's buffer.
+    fn label_value(&mut self, out: &mut dyn FieldSink<'a>, name: &str) -> Result<(), ParseError> {
+        let (span, escaped) = self.quoted_span()?;
+        let start = span.start;
+        let text = self
+            .text(span)
+            .ok_or_else(|| malformed(start, "a quoted string that isn't UTF-8"))?;
+        if escaped {
+            out.field_with(name, Hint::Text, text.len(), &mut |buf| {
+                unescape_quoted_into(text.as_bytes(), buf);
+            });
+        } else {
+            out.field(name, FieldValue::borrowed(text.as_bytes(), Hint::Text));
+        }
+        Ok(())
     }
 
     /// `{...}` at the cursor: each `label="value"` written, and a quoted
@@ -550,8 +623,7 @@ impl<'a> Cursor<'a> {
                     if self.peek() != Some(b'"') {
                         return Err(malformed(self.i, "a label value that isn't quoted"));
                     }
-                    let value = self.quoted()?;
-                    out.field(&key_part(name), text_value(value));
+                    self.label_value(out, &key_part(name))?;
                     written += 1;
                 }
                 Some(b',' | b'}') if quoted && metric.is_none() => *metric = Some(name),
@@ -587,7 +659,7 @@ impl<'a> Cursor<'a> {
         let time = self.word();
         let hint = if is_int(time) {
             Hint::Int
-        } else if is_float(time) {
+        } else if is_finite_float(time) {
             Hint::Float
         } else {
             return Err(malformed(at, "a timestamp that isn't a number"));
@@ -619,6 +691,11 @@ fn is_int(text: &[u8]) -> bool {
 /// `text` reads as a float: a decimal, `NaN` or an infinity.
 fn is_float(text: &[u8]) -> bool {
     std::str::from_utf8(text).is_ok_and(|t| t.parse::<f64>().is_ok())
+}
+
+/// `text` reads as a float that is neither `NaN` nor an infinity, as a timestamp must be.
+fn is_finite_float(text: &[u8]) -> bool {
+    std::str::from_utf8(text).is_ok_and(|t| t.parse::<f64>().is_ok_and(f64::is_finite))
 }
 
 #[cfg(test)]

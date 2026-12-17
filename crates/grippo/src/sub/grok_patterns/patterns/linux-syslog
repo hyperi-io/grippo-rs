@@ -1,7 +1,7 @@
 # Changed from the upstream grok pattern library (Apache-2.0), see LICENSES.
-# RFC 5424 section 6: PRIVAL 0-191 and VERSION 1-999, with an optional timestamp, host, app name, procid and msgid, each a NILVALUE or printable US-ASCII.
+# RFC 5424 section 6: VERSION 1-999, with an optional timestamp, host, app name, procid and msgid, each a NILVALUE or printable US-ASCII. PRI takes any digits, as the upstream legacy files read it.
 SYSLOG5424PRINTASCII [!-~]+
-SYSLOG5424PRI <(?<syslog5424_pri>19[01]|1[0-8][0-9]|[1-9]?[0-9])>
+SYSLOG5424PRI <%{NONNEGINT:syslog5424_pri}>
 # RFC 5424 section 6.3: SD-ELEMENTs are `[id name="value" ...]` where a value escapes `"`, `\` and `]` with a backslash.
 SYSLOG5424SD (?:\[[^\s="\]]+(?: [^\s="\]]+="(?:[^"\\]|\\.)*")*\])+
 SYSLOG5424BASE %{SYSLOG5424PRI}(?<syslog5424_ver>[1-9][0-9]{0,2}) +(?:%{TIMESTAMP_ISO8601:syslog5424_ts}|-) +(?<syslog5424_host>[!-~]{1,255}) +(?:-|(?<syslog5424_app>[!-~]{1,48})) +(?:-|(?<syslog5424_proc>[!-~]{1,128})) +(?:-|(?<syslog5424_msgid>[!-~]{1,32})) +(?:%{SYSLOG5424SD:syslog5424_sd}|-)

@@ -6,12 +6,37 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! Grok, regex, CEL and scrubbing on typed primitives.
-//! Up to 9 times faster than the stock Rust regex.
+//! Grok, regex, CEL and scrubbing on optimised tuned typed primitives.
+//! Up to 5 times faster than the stock Rust regex.
 //!
 //! Grok and regex are how a pattern is written, not how it runs. Every
 //! matcher and parser reports the [`Tier`] it runs on, and the regex
 //! engine runs only when no native route covers the pattern.
+//!
+//! # Quick start
+//!
+//! Build a parser once per source, then run it on each line. Grok needs the
+//! `grok` feature, and [docs/feature-flags.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/feature-flags.md)
+//! lists the rest.
+//!
+//! ```
+//! # #[cfg(feature = "grok")] {
+//! use grippo::Tier;
+//! use grippo::grok::Grok;
+//! use grippo::parse::{Fields, Parsed, Parser};
+//!
+//! let grok = Grok::builder("grok:app")
+//!     .pattern("^%{TIMESTAMP_ISO8601:ts} %{WORD:level} %{GREEDYDATA:msg}$")
+//!     .build()?;
+//! assert_eq!(grok.tier(), Tier::Field);
+//!
+//! let mut out = Fields::new();
+//! let parsed = grok.parse(b"2026-12-16T01:02:03Z WARN disk full", &mut out)?;
+//! assert_eq!(parsed, Parsed::Done);
+//! assert_eq!(out.len(), 3);
+//! # }
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 //!
 //! # Sync by default, tokio when you ask
 //!
@@ -27,7 +52,7 @@
 //! it.
 //!
 //! On a tokio runtime, parse or scrub a record inline in the task that read
-//! it. The `tokio` feature's [`tokio`] module covers the rest:
+//! it. The `tokio` feature's `tokio` module covers the rest:
 //! `tokio::sized` runs a big record through `tokio::off_worker`, which on a
 //! multi-thread runtime's worker hands its other tasks to another thread
 //! where tokio allows it (its docs give the limits and a panic), and
@@ -42,12 +67,40 @@
 // Generated code names this crate `::grippo`, as it would from outside.
 extern crate self as grippo;
 
+// These features turn every other one on, so a build with all of them reports dead code.
+#[cfg_attr(
+    not(all(
+        feature = "compose",
+        feature = "convert",
+        feature = "domain",
+        feature = "expr-cel-pratt",
+        feature = "full",
+        feature = "glob",
+        feature = "grok-meter",
+        feature = "html",
+        feature = "json-compare-number",
+        feature = "macros",
+        feature = "metrics",
+        feature = "parse-both-paths",
+        feature = "schemars",
+        feature = "scrub-json",
+        feature = "scrub-phone",
+        feature = "time-tz",
+        feature = "tokio",
+        feature = "tracing",
+        feature = "ua",
+        feature = "uri-whatwg"
+    )),
+    allow(
+        dead_code,
+        unused_imports,
+        reason = "a build without every feature leaves code that only the others call"
+    )
+)]
 #[allow(
-    dead_code,
-    unused_imports,
     clippy::redundant_pub_crate,
     clippy::module_inception,
-    reason = "each feature set reaches its own part of the tree, and each module keeps its crate's layout"
+    reason = "each module keeps its crate's layout"
 )]
 mod sub;
 
@@ -67,10 +120,10 @@ pub use crate::sub::core::{Classify, Dialect, ErrorClass, Hint, Kind, Tier, Tier
 #[cfg(feature = "strmatch")]
 pub mod strmatch {
     pub use crate::sub::strmatch::strmatch::{
-        BacktrackLimit, BuildError, Captures, Dialect, MAX_ALL_OF, MAX_VERIFY, Match, OnBelowMin,
-        ReplaceError, ReplaceSyntax, Replacement, SetMatch, Signature, SignatureBuilder,
-        SignatureError, SignatureMatch, SignatureScratch, SignatureSet, Specificity, StrMatcher,
-        StrMatcherBuilder, StrMatcherSet, Tier, Verify,
+        BacktrackLimitError, BuildError, Captures, Dialect, MAX_ALL_OF, MAX_VERIFY, Match,
+        OnBelowMin, ReplaceError, ReplaceSyntax, Replacement, SetMatch, Signature,
+        SignatureBuilder, SignatureError, SignatureMatch, SignatureScratch, SignatureSet,
+        Specificity, StrMatcher, StrMatcherBuilder, StrMatcherSet, Tier, Verify,
     };
     #[cfg(feature = "glob")]
     pub use crate::sub::strmatch::strmatch::{GlobBuilder, GlobMatcher};
@@ -85,19 +138,22 @@ pub mod field {
     pub use crate::sub::field::field::{Edge, FIELDS, Field, Scan, checked, field, validator};
 }
 
-/// IP networks in CIDR notation, and whether one holds an address.
+/// IP networks in CIDR notation, sets of networks and named ranges, and
+/// whether one holds an address.
 #[cfg(feature = "field")]
 pub mod ip {
-    pub use crate::sub::field::ip::{IpNetwork, IpNetworkError};
+    pub use crate::sub::field::ip::{IpNetwork, IpNetworkError, IpSet, IpSetError};
 }
 
 /// Turn a matched timestamp into an instant, and write an instant out.
 #[cfg(feature = "time")]
 pub mod time {
     pub use crate::sub::field::time::{
-        ChronoFormat, EpochUnit, FormatCache, Fraction, IsoProfile, JavaPattern, RenderFormat,
-        Stamp, StrftimeFormat, StrptimeDialect, StrptimeFormat, TimeDefaults, TimeError,
-        TimeFormat, YearRule, parse, parse_any, parse_value, render, render_into,
+        BatchContext, BatchReader, ChronoFormat, DstRule, EpochUnit, FormatCache, FormatError,
+        Fraction, IsoProfile, JavaPattern, RangeError, ReadOptions, RecordContext, RenderFormat,
+        Resolution, Stamp, StrftimeFormat, StrptimeDialect, StrptimeFormat, TimeDefaults,
+        TimeError, TimeFormat, TimeReader, YearRule, ZoneError, ZoneFallback, ZoneFrom, ZoneNames,
+        parse, parse_any, parse_value, render, render_into,
     };
 }
 
@@ -126,6 +182,8 @@ pub mod compose {
 pub mod format {
     #[cfg(feature = "format-access")]
     pub use crate::sub::formats::format::access;
+    #[cfg(feature = "format-beats")]
+    pub use crate::sub::formats::format::beats;
     #[cfg(feature = "format-cef")]
     pub use crate::sub::formats::format::cef;
     #[cfg(feature = "format-cloud")]
@@ -138,6 +196,8 @@ pub mod format {
     pub use crate::sub::formats::format::dissect;
     #[cfg(feature = "format-gelf")]
     pub use crate::sub::formats::format::gelf;
+    #[cfg(feature = "format-hec")]
+    pub use crate::sub::formats::format::hec;
     #[cfg(feature = "format-http")]
     pub use crate::sub::formats::format::http;
     #[cfg(feature = "format-ini")]
@@ -181,7 +241,7 @@ pub mod __private {
         Class, Compiled, FIELDS, Op, Scan, Steps, UNSET, Walk, find, fuel, memchr, memmem, ops,
         pair, pay_read, scan, settle,
     };
-    #[cfg(feature = "meter")]
+    #[cfg(feature = "grok-meter")]
     pub use crate::sub::grok::__private::{meter_matched, meter_read, meter_reset};
     #[cfg(feature = "grok")]
     pub use crate::sub::grok::grok::spec::{Gate, MAX_PASSES, STEP};
@@ -237,8 +297,8 @@ pub mod framing {
         PointerError, StreamConfig, StreamEncoding, StreamSplit,
     };
     pub use crate::sub::framing::frame::{
-        Frame, FrameError, FrameState, FramingConfig, FramingConfigError, FramingPlan,
-        MultiLineConfig, Shared,
+        Frame, FrameContext, FrameError, FrameState, FramingConfig, FramingConfigError,
+        FramingPlan, MultiLineConfig, Shared,
     };
     #[cfg(feature = "format-otlp")]
     #[doc(hidden)]
@@ -247,7 +307,7 @@ pub mod framing {
     pub use crate::sub::framing::io::tokio;
     #[cfg(feature = "framing")]
     pub use crate::sub::framing::io::{
-        Frames, ScanStep, Scanner, StreamFrame, WriteRefused, Writer, frames, write_error_class,
+        Frames, ScanStep, Scanner, StreamFrame, WriteError, Writer, frames, write_error_class,
         write_frames,
     };
 }
@@ -272,7 +332,7 @@ pub mod decode {
     };
 }
 
-/// Secret detection and redaction with gitleaks' rules and gitleaks' answers.
+/// Secret, credential and PII redaction with gitleaks' rules and grippo's own.
 #[cfg(feature = "scrub")]
 pub mod scrub {
     #[cfg(feature = "record")]
@@ -282,16 +342,17 @@ pub mod scrub {
     #[cfg(all(feature = "record", feature = "xml"))]
     pub use crate::sub::scrub::scrub::XmlBytes;
     pub use crate::sub::scrub::scrub::{
-        AllowMarker, AllowlistConfig, Entry, FIELD_RULE, FindKind, Finding, GITLEAKS,
-        HASH_ALGORITHM, HashKey, Layer, Layers, LogFp, MIN_HASH_KEY, PII_RULES, PolicyBuilder,
-        Redaction, Report, RuleConfig, RuleId, RuleList, RuleSpec, Scrub, ScrubError, ScrubRules,
-        ScrubRulesBuilder, ScrubScratch, Scrubber, SkipReason, SkipTarget, Skipped, Strictness,
-        TextBytes, UnknownLogFp, UnknownRule, field, known_rules, rule_token,
+        AllowMarker, AllowlistConfig, BUNDLED, CommandSpec, Entry, FIELD_RULE, FindKind, Finding,
+        GITLEAKS, HASH_ALGORITHM, HashKey, Layer, Layers, LogFp, MIN_HASH_KEY, PII_REGIONS,
+        PII_RULES, PiiConfig, PolicyBuilder, Redaction, Report, RuleConfig, RuleId, RuleList,
+        RuleSpec, Scrub, ScrubError, ScrubRules, ScrubRulesBuilder, ScrubScratch, Scrubber,
+        SkipReason, SkipTarget, Skipped, Strictness, TextBytes, UnknownLogFp, UnknownRule, field,
+        known_rules, rule_token,
     };
 }
 
 /// A number's text read as a value, by one of two stated readings.
-#[cfg(any(feature = "parse", feature = "record"))]
+#[cfg(any(feature = "parse", feature = "record", feature = "time"))]
 pub mod number {
     pub use crate::sub::core::number::{Number, NumberReading, NumberText, number_from_hint};
 }
@@ -316,17 +377,21 @@ pub mod path {
 pub mod expr {
     pub use crate::sub::expr::expr::{
         Call, Engine, EvalError, Fallback, MAX_FIELDS, MAX_SET_FIELDS, Names, Options, Outcome,
-        Program, ProgramSet, Refusal, SetError, Value, ValueProgram, names,
+        Program, ProgramSet, RefusalError, SetError, Value, ValueProgram, names,
     };
+    #[cfg(feature = "expr-cel")]
+    pub use crate::sub::expr::expr::{Diag, Stats, check};
 }
 /// Raw JSON bytes read with no value tree: many field paths in one pass,
 /// top-level key edits, a literal index and a depth guard for untrusted JSON.
 #[cfg(feature = "json")]
 pub mod json {
+    #[cfg(feature = "json-compare-number")]
+    pub use crate::sub::json::json::number_form;
     pub use crate::sub::json::json::{
-        Compare, Edit, KeyError, KeyIndex, Kind, LiteralIndex, MAX_DEPTH, MAX_DOTTED_PARTS, Member,
-        Members, Park, Path, PathError, Paths, Raw, Scalar, Slot, Slots, Spliced, Text, Values,
-        depth_within, read_keys,
+        Compare, Edit, KeyError, KeyIndex, Kind, LiteralRowSet, MAX_DEPTH, MAX_DOTTED_PARTS,
+        Member, Members, Park, Path, PathError, Paths, Raw, RepeatedKey, Scalar, Slot, Slots,
+        Spliced, Text, Values, Wanted, depth_within, read_keys, repeated_key,
     };
 }
 /// A record read by field path, whatever holds it: raw JSON bytes, a raw text
@@ -337,12 +402,12 @@ pub mod record {
     pub use crate::sub::record::record::ReadPlan;
     #[cfg(feature = "parse")]
     pub use crate::sub::record::record::{
-        FieldsAt, LayerCache, LayerError, LayerPlan, Layered, LayeredAt, MAX_LAYERS, Source,
-        SourceAt,
+        FieldsAt, FieldsJsonError, LayerCache, LayerError, LayerPlan, Layered, LayeredAt,
+        MAX_LAYERS, Source, SourceAt,
     };
     pub use crate::sub::record::record::{
-        Found, Json, Kind, Line, LiteralRows, Miss, Node, Reads, ReadsBuilder, Record, Slot, Stage,
-        Walk,
+        Found, Json, Kind, Line, LiteralRowSet, Miss, Node, Reads, ReadsBuilder, Record, Slot,
+        Stage, Walk,
     };
     #[cfg(feature = "xml")]
     pub use crate::sub::record::record::{Xml, XmlAt};
@@ -352,8 +417,8 @@ pub mod record {
 #[cfg(feature = "convert")]
 pub mod convert {
     pub use crate::sub::text::convert::{
-        ConvertError, IpText, Width, bool, float, int, ip, java, narrow, parse_bool, parse_float,
-        parse_int, parse_ip, truncate,
+        ConvertError, IntSyntax, IpText, Width, bool, float, int, ip, java, narrow, parse_bool,
+        parse_float, parse_int, parse_int_as, parse_ip, truncate,
     };
 }
 /// A host name split at its public suffix from the list psl compiles in:
@@ -361,11 +426,20 @@ pub mod convert {
 /// subdomain below that, each a span of the name as written.
 #[cfg(feature = "domain")]
 pub mod domain {
-    pub use crate::sub::text::domain::{Case, DomainSplit, SuffixKind, split};
+    pub use crate::sub::text::domain::{
+        Case, DomainRules, DomainSplit, NameIsSuffix, SuffixKind, TrailingDot, split, split_with,
+    };
+}
+/// The text of an HTML fragment with its markup removed.
+#[cfg(feature = "html")]
+pub mod html {
+    pub use crate::sub::text::html::strip_html;
 }
 /// URI references split into borrowed parts.
 #[cfg(feature = "uri")]
 pub mod uri {
+    #[cfg(feature = "uri-whatwg")]
+    pub use crate::sub::text::uri::whatwg;
     pub use crate::sub::text::uri::{UriRef, extension, java, percent, split};
 }
 /// A Windows command line split into arguments as the Microsoft C runtime
@@ -400,6 +474,25 @@ pub mod xml {
 
 #[cfg(feature = "tokio")]
 pub mod tokio;
+
+// The README's code blocks run as doctests, so an example that drifts from the API fails.
+#[cfg(all(
+    doctest,
+    feature = "compose",
+    feature = "expr",
+    feature = "format-cef",
+    feature = "format-syslog"
+))]
+#[doc = include_str!("../../../README.md")]
+mod readme_examples {}
+
+#[cfg(doctest)]
+mod doc_pages;
+
+/// The unit tests count each thread's allocations, as the allocation tests do.
+#[cfg(test)]
+#[global_allocator]
+static COUNTING: grippo_testkit::alloc::Counting = grippo_testkit::alloc::Counting;
 
 #[cfg(test)]
 mod corpus_tests;

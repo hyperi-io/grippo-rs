@@ -38,6 +38,7 @@ fn a_key_holding_a_path_byte_is_quoted_and_reads_back_as_one_key() {
         (&[r#"say "hi""#], r#"["say \"hi\""]"#),
         (&[r"back\slash.x"], r#"["back\\slash.x"]"#),
         (&["tab\t.x"], r#"["tab\u0009.x"]"#),
+        (&["us\u{1f}.x"], r#"["us\u001f.x"]"#),
         (&[r"plain\back"], r"plain\back"),
         (&[""], r#"[""]"#),
         (&["", "b"], r#"[""].b"#),
@@ -144,5 +145,95 @@ proptest! {
         let path = Path::from_keys(keys).unwrap();
         prop_assert_eq!(path.to_string(), name.as_str());
         prop_assert_eq!(Path::parse(&name), Ok(path));
+    }
+}
+
+proptest! {
+    /// A key of a run is the text `std::str::from_utf8` gives that slice, for a run
+    /// of any bytes, of ASCII, and of valid text cut inside its characters.
+    #[test]
+    fn a_run_reads_each_key_as_std_reads_the_slice(
+        run in prop_oneof![
+            prop::collection::vec(any::<u8>(), 0..24),
+            "[ -~]{0,24}".prop_map(String::into_bytes),
+            "\\PC{0,12}".prop_map(String::into_bytes),
+        ],
+        from in 0_usize..32,
+        to in 0_usize..32,
+    ) {
+        let keys = KeyRun::new(&run);
+        for at in [from..to, from.min(to)..from.max(to)] {
+            let want = run.get(at.clone()).and_then(|b| std::str::from_utf8(b).ok());
+            prop_assert_eq!(keys.key(at), want);
+        }
+    }
+}
+
+/// The word compare agrees with `==` on spans of corpus records, as they are and with one byte
+/// changed at each place.
+#[test]
+fn the_word_compare_agrees_with_equality() {
+    let mut checked = 0;
+    grippo_testkit::corpus::for_each_record("json", |r| {
+        let bytes = &r.bytes[..r.bytes.len().min(48)];
+        for len in 0..=bytes.len() {
+            let a = &bytes[..len];
+            let mut b = a.to_vec();
+            assert!(same_bytes(a, &b), "{a:?}");
+            for at in 0..len {
+                b[at] ^= 0x20;
+                assert!(!same_bytes(a, &b), "{a:?} at {at}");
+                b[at] = a[at];
+                checked += 1;
+            }
+            assert_eq!(
+                same_bytes(a, &bytes[..len.saturating_sub(1)]),
+                len == 0,
+                "{a:?}"
+            );
+        }
+    });
+    assert!(checked > 1_000, "{checked} compares");
+}
+
+/// `escapes_ok` says what `unescape` says of a string with no raw control byte, from its first
+/// backslash on.
+#[test]
+fn escapes_ok_reads_each_escape_as_unescape_does() {
+    let cases: &[(&str, bool)] = &[
+        (r"", true),
+        (r"\n", true),
+        (r#"\"\\\/\b\f\n\r\t"#, true),
+        (r"\u00e9 and more \u0041", true),
+        (r"\ud83d\ude00", true),
+        (r"\ud83d\ude00 tail \n", true),
+        (r"\n caf\u00e9, then plain text", true),
+        (r"\", false),
+        (r"\x", false),
+        (r"\u", false),
+        (r"\u12", false),
+        (r"\u12g4", false),
+        (r"\ud83d", false),
+        (r"\ud83dx", false),
+        (r"\ud83dA", false),
+        (r"\ude00", false),
+        (r"\n\q", false),
+        (r"\n text \u12", false),
+    ];
+    for &(raw, want) in cases {
+        assert_eq!(escapes_ok(raw.as_bytes()), want, "{raw}");
+        assert_eq!(unescape(raw.as_bytes(), |_| {}).is_ok(), want, "{raw}");
+    }
+}
+
+proptest! {
+    #[test]
+    fn escapes_ok_agrees_with_unescape(body in "[\\\\a-fuUnrtbf0-9d\"/ ]{0,18}") {
+        let raw = format!("\\{body}");
+        prop_assert_eq!(
+            escapes_ok(raw.as_bytes()),
+            unescape(raw.as_bytes(), |_| {}).is_ok(),
+            "{}", raw
+        );
     }
 }

@@ -8,7 +8,7 @@
 
 use crate::sub::core::{Classify, ErrorClass};
 
-use crate::sub::scrub::scrub::{ScrubError, SkipReason};
+use crate::sub::scrub::scrub::{ScrubError, SkipReason, UnknownLogFp};
 
 impl Classify for ScrubError {
     /// [`ErrorClass::Missing`] for a rule id or a layer the build doesn't
@@ -18,11 +18,21 @@ impl Classify for ScrubError {
         match self {
             Self::Config(_) | Self::CredentialTerm { .. } => ErrorClass::Malformed,
             Self::Allowlist { class, .. } => *class,
+            Self::TooManyPiiChecks { .. } => ErrorClass::Limit,
             Self::Builtin { source } => crate::sub::strmatch::regex_error_class(source.as_ref()),
-            Self::UnknownRules { .. } | Self::LayersNotCompiled { .. } => ErrorClass::Missing,
+            Self::UnknownRules { .. }
+            | Self::UnknownRegion { .. }
+            | Self::LayersNotCompiled { .. } => ErrorClass::Missing,
             Self::Skipped { .. } | Self::FieldRuleAllowlist => ErrorClass::Refused,
             Self::Keywords(e) => e.class(),
         }
+    }
+}
+
+impl Classify for UnknownLogFp {
+    /// [`ErrorClass::Missing`]: no `LogFp` member has the name.
+    fn class(&self) -> ErrorClass {
+        ErrorClass::Missing
     }
 }
 
@@ -33,9 +43,10 @@ impl Classify for SkipReason {
         match self {
             Self::PathGated => ErrorClass::Refused,
             Self::NoRegex => ErrorClass::Missing,
-            Self::BadRegex(_) | Self::BadFieldPath | Self::NoSecretGroup { .. } => {
-                ErrorClass::Malformed
-            }
+            Self::BadRegex(_)
+            | Self::BadCommand(_)
+            | Self::BadFieldPath
+            | Self::NoSecretGroup { .. } => ErrorClass::Malformed,
             Self::TooLarge(_) => ErrorClass::Limit,
         }
     }
@@ -45,7 +56,7 @@ impl Classify for SkipReason {
 mod tests {
     use crate::sub::core::{Classify, ErrorClass};
 
-    use crate::sub::scrub::scrub::{Layers, ScrubError, SkipReason, SkipTarget};
+    use crate::sub::scrub::scrub::{Layers, ScrubError, SkipReason, SkipTarget, UnknownLogFp};
     use crate::sub::scrub::strmatch::SignatureError;
 
     #[test]
@@ -68,6 +79,20 @@ mod tests {
                     unknown: Vec::new(),
                 },
                 ErrorClass::Missing,
+            ),
+            (
+                ScrubError::UnknownRegion {
+                    region: "xx".into(),
+                    known: "au".into(),
+                },
+                ErrorClass::Missing,
+            ),
+            (
+                ScrubError::TooManyPiiChecks {
+                    checks: 33,
+                    most: 32,
+                },
+                ErrorClass::Limit,
             ),
             (
                 ScrubError::CredentialTerm { term: "-".into() },
@@ -105,9 +130,11 @@ mod tests {
             (SkipReason::PathGated, ErrorClass::Refused),
             (SkipReason::NoRegex, ErrorClass::Missing),
             (SkipReason::BadRegex("(".into()), ErrorClass::Malformed),
+            (SkipReason::BadCommand("x".into()), ErrorClass::Malformed),
             (SkipReason::TooLarge("x".into()), ErrorClass::Limit),
             (SkipReason::BadFieldPath, ErrorClass::Malformed),
         ];
+        assert_eq!(UnknownLogFp("x".into()).class(), ErrorClass::Missing);
         for (reason, class) in reasons {
             assert_eq!(reason.class(), class, "{reason}");
         }

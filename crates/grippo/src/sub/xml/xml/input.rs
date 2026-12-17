@@ -64,7 +64,7 @@ impl Input {
 }
 
 /// The encoding, once the first bytes say. `None` asks for more.
-fn sniff(raw: &[u8], last: bool) -> Result<Option<Input>, XmlError> {
+pub(super) fn sniff(raw: &[u8], last: bool) -> Result<Option<Input>, XmlError> {
     let decode = |charset: Charset| Input::Decode {
         decoder: Transcoder::new(charset, OnMalformed::Reject),
         strip: true,

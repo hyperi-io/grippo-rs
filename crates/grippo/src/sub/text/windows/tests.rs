@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/text/windows/tests.rs
+// Purpose:   Tests for splitting Windows command lines into arguments
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 use std::borrow::Cow;
 use std::iter::repeat_n;
 
@@ -444,7 +452,8 @@ fn command_lines(text: &str) -> Vec<String> {
     found
 }
 
-fn corpus_command_lines() -> Vec<String> {
+/// Every command line in the `xml-lines` corpus records.
+pub(super) fn corpus_command_lines() -> Vec<String> {
     let mut lines = Vec::new();
     for_each_record_of(&["xml-lines"], |r| {
         lines.extend(command_lines(&String::from_utf8_lossy(r.bytes)));

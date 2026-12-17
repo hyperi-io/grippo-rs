@@ -32,6 +32,56 @@ mod tests {
         }
     }
 
+    /// Every evaluation error reads as text and is a `std::error::Error`.
+    #[test]
+    fn each_eval_error_displays() {
+        let rows = [
+            (EvalError::MissingRoot, "a root field is absent"),
+            (
+                EvalError::MissingField,
+                "a key is absent, or a step reads into a non-object",
+            ),
+            (
+                EvalError::TypeMismatch,
+                "an operator or method met a value of a type it doesn't take",
+            ),
+            (
+                EvalError::Malformed,
+                "the record is malformed where a field was read",
+            ),
+            (
+                EvalError::Overflow,
+                "an int or uint is past its type's range",
+            ),
+            (
+                EvalError::Conversion,
+                "int() met a string that isn't an int",
+            ),
+            (
+                EvalError::OutOfRange,
+                "a division by zero, an index past a list's end or a double with no JSON number",
+            ),
+            (
+                EvalError::Undeclared,
+                "a function or variable cel's environment doesn't declare",
+            ),
+            (EvalError::Function, "a function failed"),
+            (
+                EvalError::DuplicateKey,
+                "a map holds two keys that are one key",
+            ),
+            (
+                EvalError::Other,
+                "cel raised an error grippo reads no further",
+            ),
+        ];
+        for (error, text) in rows {
+            assert_eq!(error.to_string(), text, "{error:?}");
+            let boxed: Box<dyn std::error::Error> = Box::new(error);
+            assert_eq!(boxed.to_string(), text, "{error:?}");
+        }
+    }
+
     /// Text that isn't an expression is malformed, and a form outside the
     /// subset is refused.
     #[test]
@@ -99,6 +149,26 @@ mod tests {
                 let got = ValueProgram::compile_with(text, options).expect_err(text);
                 assert_eq!(got.class(), class, "value {text:?} {:?}", options.fallback);
             }
+            // A syntax error past where the lowering stops reading is cel's
+            // to class.
+            #[cfg(feature = "expr-cel")]
+            for text in ["(true true)", "a == 1 b == 2", "a in [1 2]", "a ? 1 2"] {
+                let got = Program::compile_with(text, options).expect_err(text);
+                assert_eq!(
+                    got.class(),
+                    ErrorClass::Malformed,
+                    "{text:?} {:?}",
+                    options.fallback
+                );
+                let set = ProgramSet::compile(&[text], options).expect("one text");
+                assert_eq!(
+                    set.refused()[0].1.class(),
+                    ErrorClass::Malformed,
+                    "set {text:?}"
+                );
+                let got = ValueProgram::compile_with(text, options).expect_err(text);
+                assert_eq!(got.class(), ErrorClass::Malformed, "value {text:?}");
+            }
         }
         for text in ["a + b == c", "a == b", "a.size() == 1 ? 1 : 2", "a[0] == 1"] {
             let got = Program::compile_with(text, &refuse).expect_err(text);
@@ -106,7 +176,7 @@ mod tests {
         }
         // A literal matches() pattern the lowering can't build is refused,
         // so cel runs it under the fallback.
-        let regex = Options::default().allow_regex(true);
+        let regex = Options::default().with_allow_regex(true);
         for text in [r#"a.matches("(")"#, r#"a.matches("\\w{5000}")"#] {
             let got = Program::compile_with(text, &regex).expect_err(text);
             assert_eq!(got.class(), ErrorClass::Refused, "{text}");
@@ -120,6 +190,72 @@ mod tests {
             let got = ValueProgram::compile_with(&value, &regex).expect_err(text);
             assert_eq!(got.class(), ErrorClass::Refused, "value {text}");
         }
+    }
+
+    /// Every CEL conformance line cel's parser rejects, and each line with its
+    /// first `&&`, `||`, `==` or `,` dropped, has one class with or without the
+    /// fallback, from every entry point.
+    #[cfg(feature = "expr-cel")]
+    #[test]
+    fn a_conformance_syntax_error_has_one_class() {
+        // cel's parser needs more than a test thread's stack on the nested conformance lines.
+        std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(conformance_syntax_errors)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[cfg(feature = "expr-cel")]
+    fn conformance_syntax_errors() {
+        let refuse = Options::default().with_allow_regex(true);
+        let cel = Options::default()
+            .with_allow_regex(true)
+            .with_fallback(Fallback::Cel);
+        let mut wrong = Vec::new();
+        let mut rejected = 0;
+        crate::sub::expr::shared_tests::corpus::for_each_record("cel", |r| {
+            let Ok(line) = std::str::from_utf8(r.bytes) else {
+                return;
+            };
+            let cut: Option<String> = [" && ", " || ", " == ", ", "].iter().find_map(|op| {
+                let at = line.find(op)?;
+                Some(format!("{} {}", &line[..at], &line[at + op.len()..]))
+            });
+            for text in std::iter::once(line.to_owned()).chain(cut) {
+                if crate::sub::expr::expr::cel_parse(&text).is_ok() {
+                    continue;
+                }
+                rejected += 1;
+                let set = |options: &Options| {
+                    let set = ProgramSet::compile(&[text.as_str()], options).expect("one text");
+                    set.refused().first().map(|(_, r)| r.class())
+                };
+                let classes = [
+                    Program::compile_with(&text, &refuse)
+                        .err()
+                        .map(|r| r.class()),
+                    Program::compile_with(&text, &cel).err().map(|r| r.class()),
+                    set(&refuse),
+                    set(&cel),
+                    ValueProgram::compile_with(&text, &refuse)
+                        .err()
+                        .map(|r| r.class()),
+                    ValueProgram::compile_with(&text, &cel)
+                        .err()
+                        .map(|r| r.class()),
+                ];
+                let first = classes[0];
+                if !matches!(first, Some(ErrorClass::Malformed | ErrorClass::Limit))
+                    || classes.iter().any(|c| *c != first)
+                {
+                    wrong.push(format!("{}:{} {text:?}: {classes:?}", r.file, r.line));
+                }
+            }
+        });
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert!(rejected >= 50, "{rejected}");
     }
 
     /// A refusal is final, Malformed or Limit, only for text cel rejects too,
@@ -196,8 +332,10 @@ mod tests {
             long_sum.as_str(),
             "-9223372036854775808",
         ];
-        let refuse = Options::default().allow_regex(true);
-        let cel = Options::default().allow_regex(true).fallback(Fallback::Cel);
+        let refuse = Options::default().with_allow_regex(true);
+        let cel = Options::default()
+            .with_allow_regex(true)
+            .with_fallback(Fallback::Cel);
         let mut wrong = Vec::new();
         for text in filters {
             let compiles = crate::sub::expr::expr::cel_parse(text).is_ok();
@@ -500,7 +638,7 @@ mod tests {
     ];
 
     /// Bracketed text past cel's nesting limit is a Limit refusal before
-    /// cel's parser runs, on a 2 MiB thread, and text cel compiles compiles.
+    /// cel's parser runs, on a 1 MiB thread, and text cel compiles compiles.
     #[cfg(feature = "expr-cel")]
     #[test]
     fn deep_refused_text_is_refused_before_cel() {
@@ -512,7 +650,7 @@ mod tests {
             .join()
             .unwrap();
         std::thread::Builder::new()
-            .stack_size(2 << 20)
+            .stack_size(1 << 20)
             .spawn(past_cels_limit)
             .unwrap()
             .join()
@@ -554,18 +692,22 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    /// Past cel's limit, a Limit refusal comes before cel's parser runs.
+    /// Past cel's limit, a Limit refusal comes before cel's parser runs, with
+    /// the fallback or without.
     #[cfg(feature = "expr-cel")]
     fn past_cels_limit() {
         let mut wrong = Vec::new();
         for (name, form) in BRACKETED {
             for n in [97, 98, 1_000, 100_000] {
-                match Program::compile_with(&form(n), &fallback()) {
-                    Err(r) if r.class() == ErrorClass::Limit => {}
-                    got => wrong.push(format!(
-                        "{name} {n} deep: {:?}",
-                        got.map(|_| ()).map_err(|r| r.class())
-                    )),
+                for options in [fallback(), Options::default()] {
+                    match Program::compile_with(&form(n), &options) {
+                        Err(r) if r.class() == ErrorClass::Limit => {}
+                        got => wrong.push(format!(
+                            "{name} {n} deep, {:?}: {:?}",
+                            options.fallback,
+                            got.map(|_| ()).map_err(|r| r.class())
+                        )),
+                    }
                 }
             }
         }

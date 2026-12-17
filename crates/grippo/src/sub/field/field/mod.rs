@@ -85,6 +85,7 @@ pub use crate::sub::field::kernel::ByteClass;
 
 /// One anchored scan's answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Scan {
     /// The regex matches from the start position up to this end.
     Match(usize),
@@ -96,6 +97,7 @@ pub enum Scan {
 
 /// A grok pattern with a native scan.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct Field {
     /// The grok pattern name, such as `IPV4`.
     pub name: &'static str,
@@ -485,10 +487,13 @@ pub fn every() -> impl Iterator<Item = &'static Field> {
         .chain(&WIDE_ZONE_CHECKED)
 }
 
-/// `+-=` is the range `+` to `=`: `+,-./0-9:;<=`.
+/// The ECS definition: dot-separated runs of RFC 5322 `atext`, at most 64
+/// characters before the first dot and 62 in each run after. ECS also caps
+/// the runs at 64, left out because it takes an access-log pattern past the
+/// anchored tables' build budget.
 macro_rules! emaillocalpart_re {
     () => {
-        r"[a-zA-Z][a-zA-Z0-9_.+-=:]+"
+        r"[a-zA-Z0-9!#$%&'*+\-/=?^_`{|}~]{1,64}(?:\.[a-zA-Z0-9!#$%&'*+\-/=?^_`{|}~]{1,62})*"
     };
 }
 
@@ -500,8 +505,8 @@ const MONTH_RE: &str = concat!(
 /// Every field, by grok name.
 ///
 /// Definitions are the upstream grok library's (see NOTICE), except that
-/// `INT`, `BASE16NUM` and the timestamps drop their lookbehinds, and
-/// `WINPATH`'s atomic group is decided by its first byte.
+/// `BASE16NUM` drops its lookbehind, `WINPATH`'s atomic group is decided by
+/// its first byte, and `EMAILLOCALPART` is the library's ECS definition.
 pub static FIELDS: &[Field] = &[
     Field {
         name: "GREEDYDATA",
@@ -760,7 +765,7 @@ pub static FIELDS: &[Field] = &[
     },
 ];
 
-#[cfg(feature = "meter")]
+#[cfg(feature = "grok-meter")]
 thread_local! {
     /// The end of the furthest byte a scanner has asked to read.
     static HIGH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -768,7 +773,7 @@ thread_local! {
 
 /// A scanner reads input only through the accessors below. Each scalar read
 /// records the end of the byte or step it is about to read before it reads, so
-/// the recorder never depends on a count the read returns. Under the `meter`
+/// the recorder never depends on a count the read returns. Under the `grok-meter`
 /// feature a test holds a scan to the extent a charge for it covers. Otherwise
 /// this does nothing.
 ///
@@ -777,19 +782,19 @@ thread_local! {
 /// a constant per call that isn't instrumented here. Reads backwards from a
 /// scan's start (`char_before`, [`Edge`]'s before checks) touch only bytes
 /// below the start, so they can't raise this forward mark.
-#[cfg(feature = "meter")]
+#[cfg(feature = "grok-meter")]
 #[inline]
 fn touched(h: &[u8], end: usize) {
     let end = end.min(h.len());
     HIGH.with(|r| r.set(r.get().max(end)));
 }
 
-#[cfg(not(feature = "meter"))]
+#[cfg(not(feature = "grok-meter"))]
 #[inline]
 const fn touched(_h: &[u8], _end: usize) {}
 
 /// Start recording where scanners read, on this thread.
-#[cfg(feature = "meter")]
+#[cfg(all(test, feature = "grok-meter"))]
 #[doc(hidden)]
 pub fn reach_reset() {
     HIGH.with(|r| r.set(0));
@@ -797,7 +802,7 @@ pub fn reach_reset() {
 
 /// The end of the logical extent of the scans on this thread since
 /// [`reach_reset`].
-#[cfg(feature = "meter")]
+#[cfg(all(test, feature = "grok-meter"))]
 #[doc(hidden)]
 #[must_use]
 pub fn reach_high() -> usize {
@@ -938,6 +943,36 @@ fn word_at(h: &[u8], i: usize) -> bool {
 fn word_before(h: &[u8], i: usize) -> bool {
     char_before(h, i).is_some_and(is_word)
 }
+
+/// ASCII letters and digits, and the bytes of `extra`, as a class.
+const fn alnum_and(extra: &[u8]) -> ByteClass {
+    let mut bits = 0_u128;
+    let mut byte = 0_u8;
+    while byte < 128 {
+        if byte.is_ascii_alphanumeric() {
+            bits |= 1 << byte;
+        }
+        byte += 1;
+    }
+    let mut k = 0;
+    while k < extra.len() {
+        bits |= 1 << extra[k];
+        k += 1;
+    }
+    ByteClass::new(bits)
+}
+
+/// A `URIPATH` segment's bytes.
+static URIPATH_SEGMENT: ByteClass = alnum_and(b"$.+!*'(){},~:;=@#%&_-");
+
+/// `URIPARAM`'s bytes after the `?`.
+static URIPARAM_TEXT: ByteClass = alnum_and(b"$.+!*'|(){},~@#%&/=:;_?-[]<>");
+
+/// A `UNIXPATH` segment's ASCII bytes.
+static UNIXPATH_SEGMENT: ByteClass = alnum_and(b"_%!$@:.,+~-");
+
+/// RFC 5322 `atext`: letters, digits and ``!#$%&'*+-/=?^_`{|}~``.
+static ATEXT: ByteClass = alnum_and(b"!#$%&'*+-/=?^_`{|}~");
 
 /// ASCII bytes that aren't whitespace, as `char::is_whitespace` has it.
 static NOTSPACE: ByteClass = ByteClass::new({
@@ -1791,46 +1826,59 @@ fn base16num(h: &[u8], at: usize) -> Scan {
     some_if(hex(s) > 0, s + hex(s))
 }
 
-/// One or more `/` segments, each followed by a run of `keep`.
-fn segments(h: &[u8], at: usize, sep: u8, keep: impl Fn(u8) -> bool) -> Option<usize> {
+/// The run of `class` members from `i`, recorded as read up to the byte that
+/// stopped it.
+fn class_run(h: &[u8], i: usize, class: &ByteClass) -> usize {
+    let n = class.run(h.get(i..).unwrap_or_default());
+    touched(h, i + n + 1);
+    n
+}
+
+/// Segments from `at`, each `sep` then a run of `class`. A miss stays a byte
+/// compare, with the vector run out of line.
+fn segments(h: &[u8], at: usize, sep: u8, class: &ByteClass) -> Option<usize> {
+    (byte(h, at) == Some(sep)).then(|| segments_from(h, at, sep, class))
+}
+
+#[inline(never)]
+fn segments_from(h: &[u8], at: usize, sep: u8, class: &ByteClass) -> usize {
     let mut i = at;
     while byte(h, i) == Some(sep) {
-        i += 1 + run(h, i + 1, &keep);
+        i += 1 + class_run(h, i + 1, class);
     }
-    (i > at).then_some(i)
+    i
 }
 
 fn uripath(h: &[u8], at: usize) -> Scan {
-    segments(h, at, b'/', |b| {
-        b.is_ascii_alphanumeric() || b"$.+!*'(){},~:;=@#%&_-".contains(&b)
-    })
-    .map_or(Scan::NoMatch, Scan::Match)
+    segments(h, at, b'/', &URIPATH_SEGMENT).map_or(Scan::NoMatch, Scan::Match)
 }
 
 fn uriparam(h: &[u8], at: usize) -> Scan {
     if byte(h, at) != Some(b'?') {
         return Scan::NoMatch;
     }
-    Scan::Match(
-        at + 1
-            + run(h, at + 1, |b| {
-                b.is_ascii_alphanumeric() || b"$.+!*'|(){},~@#%&/=:;_?-[]<>".contains(&b)
-            }),
-    )
+    Scan::Match(at + 1 + class_run(h, at + 1, &URIPARAM_TEXT))
 }
 
 fn unixpath(h: &[u8], at: usize) -> Scan {
-    let keep = |b: u8| b.is_ascii_alphanumeric() || b"_%!$@:.,+~-".contains(&b);
+    if byte(h, at) != Some(b'/') {
+        return Scan::NoMatch;
+    }
+    unixpath_from(h, at)
+}
+
+#[inline(never)]
+fn unixpath_from(h: &[u8], at: usize) -> Scan {
     let mut i = at;
     while byte(h, i) == Some(b'/') {
-        i += 1 + run(h, i + 1, keep);
+        i += 1 + class_run(h, i + 1, &UNIXPATH_SEGMENT);
         // Whether a character past ASCII is a letter, mark or digit is the
         // regex's table to read.
         if byte(h, i).is_some_and(|b| b >= 0x80) {
             return Scan::Defer;
         }
     }
-    some_if(i > at, i)
+    Scan::Match(i)
 }
 
 fn winpath(h: &[u8], at: usize) -> Scan {
@@ -1867,13 +1915,21 @@ fn javaclass(h: &[u8], at: usize) -> Scan {
 }
 
 fn emaillocalpart(h: &[u8], at: usize) -> Scan {
-    if !byte(h, at).is_some_and(|b| b.is_ascii_alphabetic()) {
+    let atext = |b| ATEXT.has(b);
+    let first = run_to(h, at, 64, atext);
+    if first == 0 {
         return Scan::NoMatch;
     }
-    let n = run(h, at + 1, |b| {
-        b.is_ascii_alphanumeric() || b == b'_' || (b'+'..=b'=').contains(&b)
-    });
-    some_if(n > 0, at + 1 + n)
+    let mut end = at + first;
+    // A run cut at its cap goes on in `atext`, so no dot follows it.
+    while byte(h, end) == Some(b'.') {
+        let n = run_to(h, end + 1, 62, atext);
+        if n == 0 {
+            break;
+        }
+        end += 1 + n;
+    }
+    Scan::Match(end)
 }
 
 fn emailaddress(h: &[u8], at: usize) -> Scan {

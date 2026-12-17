@@ -19,14 +19,25 @@
 
 use std::borrow::Cow;
 
+use crate::sub::kernel::kernel::word::{low, until};
+
 /// The names a `#Fields:` directive gives, from the bytes after its colon.
 #[must_use]
 pub fn names(fields: &[u8]) -> Vec<String> {
-    fields
-        .split(u8::is_ascii_whitespace)
-        .filter(|name| !name.is_empty())
-        .map(|name| String::from_utf8_lossy(name).into_owned())
-        .collect()
+    // A name and its separator come to about 8 bytes.
+    let mut names = Vec::with_capacity(fields.len() / 8);
+    names.extend(
+        fields
+            .split(u8::is_ascii_whitespace)
+            .filter(|name| !name.is_empty())
+            .map(|name| {
+                std::str::from_utf8(name).map_or_else(
+                    |_| String::from_utf8_lossy(name).into_owned(),
+                    str::to_owned,
+                )
+            }),
+    );
+    names
 }
 
 /// The values of one data line, in order.
@@ -55,14 +66,17 @@ impl<'a> Iterator for Row<'a> {
             self.rest = after;
             return Some(value);
         }
-        let end = rest
-            .iter()
-            .position(u8::is_ascii_whitespace)
-            .unwrap_or(rest.len());
+        let end = until_whitespace(rest);
         self.rest = &rest[end..];
         let value = &rest[..end];
         Some(Cow::Borrowed(if value == b"-" { b"" } else { value }))
     }
+}
+
+/// Bytes at the start of `h` before its first ASCII whitespace byte. Every
+/// other control byte is part of the value.
+fn until_whitespace(h: &[u8]) -> usize {
+    until(h, low, |b| b.is_ascii_whitespace())
 }
 
 /// The quoted value `rest` opens with, and what follows it. `None` for a
@@ -103,6 +117,38 @@ mod tests {
         Row::new(line.as_bytes())
             .map(|v| String::from_utf8_lossy(&v).into_owned())
             .collect()
+    }
+
+    /// The eight-byte scan finds the first `u8::is_ascii_whitespace` byte wherever it
+    /// sits, past other control bytes and bytes above ASCII, at every length and offset.
+    #[test]
+    fn a_values_end_is_the_first_ascii_whitespace_byte() {
+        for byte in 0..=u8::MAX {
+            for len in [0, 1, 7, 8, 9, 15, 16, 17, 31] {
+                for at in 0..=len {
+                    let mut h = vec![b'x'; len + 1];
+                    h[at] = byte;
+                    let want = h
+                        .iter()
+                        .position(u8::is_ascii_whitespace)
+                        .unwrap_or(h.len());
+                    assert_eq!(
+                        until_whitespace(&h),
+                        want,
+                        "{byte:#x} at {at} of {}",
+                        h.len()
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            row("a\x0cb\rc\nd\x0be\x01 f"),
+            ["a", "b", "c", "d\x0be\x01", "f"]
+        );
+        assert_eq!(
+            row("caf\u{e9}\u{e9}\u{e9} \u{a0}x"),
+            ["caf\u{e9}\u{e9}\u{e9}", "\u{a0}x"]
+        );
     }
 
     #[test]

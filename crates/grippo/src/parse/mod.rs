@@ -14,14 +14,16 @@
 //! and the rest is another parser's input, so syslog hands its message to a
 //! CEF parser without a copy.
 
-#[cfg(feature = "both-paths")]
+#![forbid(unsafe_code)]
+
+#[cfg(feature = "parse-both-paths")]
 pub use crate::sub::plan::plan::both_paths;
 
 pub use crate::sub::core::Tier;
 pub use crate::sub::parser::parse::{
-    DECODE_MAX_BYTES, Decoded, FieldBuffers, FieldSink, FieldValue, Fields, Hint, ParseError,
-    Parsed, Parser, ParserCounts, Parsers, PrefixStack, Resolve, ResolveError, SinkMark,
-    valid_parser_name,
+    DECODE_MAX_BYTES, Decoded, EditSink, FieldBuffers, FieldEdits, FieldSink, FieldValue, Fields,
+    Hint, ParseError, Parsed, Parser, ParserCounts, Parsers, PrefixStack, Resolve, ResolveError,
+    Scope, SinkMark, valid_parser_name,
 };
 #[cfg(test)]
 #[allow(

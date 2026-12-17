@@ -8,6 +8,9 @@
 
 use std::fmt;
 
+use super::kernel::Kernel;
+use crate::sub::field::steps::{self, Step};
+
 /// A strptime format in jiff's dialect, from [`TimeFormat::strptime`], which
 /// checks each directive once. It holds the text it reads by.
 ///
@@ -24,6 +27,9 @@ use std::fmt;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct StrptimeFormat {
     text: Box<str>,
+    kernel: Option<Kernel>,
+    /// The text compiled to steps, or none where jiff reads it from the text on each call.
+    steps: Option<Box<[Step]>>,
 }
 
 /// A strftime format in jiff's dialect, from [`RenderFormat::strftime`],
@@ -38,8 +44,20 @@ pub struct StrftimeFormat {
 impl StrptimeFormat {
     pub(super) fn new(text: String) -> Self {
         Self {
+            kernel: Kernel::for_strptime(&text),
+            steps: steps::compile(&text),
             text: text.into_boxed_str(),
         }
+    }
+
+    /// The steps the format compiled to.
+    pub(super) fn steps(&self) -> Option<&[Step]> {
+        self.steps.as_deref()
+    }
+
+    /// The fixed layout the format reads as, where it is one.
+    pub(super) const fn kernel(&self) -> Option<Kernel> {
+        self.kernel
     }
 
     /// The format in jiff's dialect, after any translation from another.

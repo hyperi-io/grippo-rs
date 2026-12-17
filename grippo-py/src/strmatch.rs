@@ -16,7 +16,7 @@ use pyo3::{Bound, PyResult, Python, pyclass, pymethods};
 
 use crate::errors::guarded;
 use crate::fields::{hand_over, resolve};
-use crate::gil::detached_over;
+use crate::gil::{detached, detached_over};
 
 /// Add `StrMatcher` to the module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -32,9 +32,9 @@ struct StrMatcher {
 #[pymethods]
 impl StrMatcher {
     #[new]
-    fn new(pattern: &str) -> PyResult<Self> {
+    fn new(py: Python<'_>, pattern: &str) -> PyResult<Self> {
         guarded(|| {
-            RustMatcher::new(pattern)
+            detached(py, || RustMatcher::new(pattern))
                 .map(|inner| Self { inner })
                 .map_err(|e| PyValueError::new_err(e.to_string()))
         })

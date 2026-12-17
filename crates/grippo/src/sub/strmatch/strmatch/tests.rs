@@ -24,7 +24,7 @@ use super::*;
 fn byte_tier_contains_byte() {
     let m = StrMatcher::new("x").unwrap();
     assert_eq!(m.tier(), Tier::Byte);
-    assert_eq!(m.reason(), "shape:contains-byte");
+    assert_eq!(m.reason(), "byte:contains");
     assert!(m.is_match(b"axc"));
     assert!(!m.is_match(b"abc"));
 }
@@ -33,7 +33,7 @@ fn byte_tier_contains_byte() {
 fn byte_tier_byte_set_2() {
     let m = StrMatcher::new("[ab]").unwrap();
     assert_eq!(m.tier(), Tier::Byte);
-    assert_eq!(m.reason(), "shape:byte-set");
+    assert_eq!(m.reason(), "byte:set");
     assert!(m.is_match(b"...a..."));
     assert!(m.is_match(b"...b..."));
     assert!(!m.is_match(b"...c..."));
@@ -59,11 +59,33 @@ fn byte_tier_single_byte_anchored_start() {
     assert!(!m.is_match(b"api"));
 }
 
+/// A shape's reason names the tier it lands on, so a one-byte literal reads
+/// `byte:` and a longer one `literal:`.
+#[test]
+fn a_shape_reason_is_prefixed_with_its_tier() {
+    for (pattern, tier, reason) in [
+        ("x", Tier::Byte, "byte:contains"),
+        ("[ab]", Tier::Byte, "byte:set"),
+        ("^/", Tier::Byte, "byte:starts-with"),
+        ("/$", Tier::Byte, "byte:ends-with"),
+        ("^/$", Tier::Byte, "byte:exact"),
+        ("foo", Tier::Literal, "literal:contains"),
+        ("^/api", Tier::Literal, "literal:starts-with"),
+        (r"\.log$", Tier::Literal, "literal:ends-with"),
+        ("^foo$", Tier::Literal, "literal:exact"),
+        ("foo|bar", Tier::LiteralSet, "literal-only:alternation"),
+        (r"\bfoo", Tier::Regex, "word-boundary"),
+    ] {
+        let m = StrMatcher::new(pattern).unwrap();
+        assert_eq!((m.tier(), m.reason()), (tier, reason), "{pattern:?}");
+    }
+}
+
 #[test]
 fn literal_tier_multi_byte_unanchored() {
     let m = StrMatcher::new("foo").unwrap();
     assert_eq!(m.tier(), Tier::Literal);
-    assert_eq!(m.reason(), "shape:contains-literal");
+    assert_eq!(m.reason(), "literal:contains");
     assert!(m.is_match(b"xfoox"));
     assert!(!m.is_match(b"xbarx"));
 }
@@ -72,16 +94,61 @@ fn literal_tier_multi_byte_unanchored() {
 fn literal_tier_starts_with_multi_byte() {
     let m = StrMatcher::new(r"^/api/v1/").unwrap();
     assert_eq!(m.tier(), Tier::Literal);
-    assert_eq!(m.reason(), "shape:starts-with");
+    assert_eq!(m.reason(), "literal:starts-with");
     assert!(m.is_match(b"/api/v1/orders"));
     assert!(!m.is_match(b"prefix/api/v1/orders"));
+}
+
+/// A start-anchored run of ASCII classes tests one byte a position. A
+/// Unicode `\d` keeps the regex engine, which matches the Arabic-Indic three.
+#[test]
+fn start_class_runs_test_each_byte() {
+    let three = "\u{0663}7".as_bytes();
+    let rows: &[(&str, Tier, &[u8], Option<(usize, usize)>)] = &[
+        ("^[0-7]", Tier::Byte, b"5 rows", Some((0, 1))),
+        ("^[0-7]", Tier::Byte, b"8 rows", None),
+        ("^[0-7]", Tier::Byte, b"", None),
+        (r"(?-u)^\d\d", Tier::Byte, b"42K", Some((0, 2))),
+        (r"(?-u)^\d\d", Tier::Byte, b"4", None),
+        (r"(?-u)^\d", Tier::Byte, three, None),
+        (r"^\d", Tier::Regex, three, Some((0, 2))),
+        ("^[A-Z]{2}-", Tier::Byte, b"AB-12", Some((0, 3))),
+        ("^[A-Z]{2}-", Tier::Byte, b"Ab-12", None),
+        ("^[A-Z]{2}-", Tier::Byte, b"xAB-12", None),
+        ("(?i)^[a-c]x", Tier::Byte, b"BX", Some((0, 2))),
+        ("^(?:a|b)c", Tier::Byte, b"bcx", Some((0, 2))),
+        ("^[^a]", Tier::Regex, b"b", Some((0, 1))),
+        ("^([0-7])", Tier::LiteralSet, b"5", Some((0, 1))),
+        ("^[0-7]$", Tier::LiteralSet, b"5", Some((0, 1))),
+        (
+            "^[0-7]{17}",
+            Tier::Regex,
+            b"01234567012345670",
+            Some((0, 17)),
+        ),
+    ];
+    for &(pattern, tier, hay, want) in rows {
+        let m = StrMatcher::new(pattern).unwrap();
+        assert_eq!(m.tier(), tier, "{pattern}");
+        let found = m.find(hay).map(|f| (f.start, f.end));
+        assert_eq!(found, want, "{pattern} on {hay:?}");
+        assert_eq!(m.is_match(hay), want.is_some(), "{pattern} on {hay:?}");
+        assert_eq!(
+            m.find_iter(hay).count(),
+            usize::from(want.is_some()),
+            "{pattern}"
+        );
+        if tier == Tier::Byte {
+            assert_eq!(m.reason(), "byte:start-classes", "{pattern}");
+        }
+    }
 }
 
 #[test]
 fn literal_tier_ends_with_multi_byte() {
     let m = StrMatcher::new(r"\.log$").unwrap();
     assert_eq!(m.tier(), Tier::Literal);
-    assert_eq!(m.reason(), "shape:ends-with");
+    assert_eq!(m.reason(), "literal:ends-with");
     assert!(m.is_match(b"server.log"));
     assert!(!m.is_match(b"server.log.gz"));
 }
@@ -117,7 +184,7 @@ fn ends_with_find_does_not_panic_on_short_haystack() {
 fn literal_tier_exact_match_multi_byte() {
     let m = StrMatcher::new(r"^foo$").unwrap();
     assert_eq!(m.tier(), Tier::Literal);
-    assert_eq!(m.reason(), "shape:exact-match");
+    assert_eq!(m.reason(), "literal:exact");
     assert!(m.is_match(b"foo"));
     assert!(!m.is_match(b"foobar"));
     assert!(!m.is_match(b"barfoo"));
@@ -661,7 +728,38 @@ fn set_earliest_match_returns_lowest_start() {
     // "bar" appears later (at offset 8) but "foo" appears at offset 4.
     assert_eq!(m.start, 4);
     assert_eq!(m.end, 7);
-    assert_eq!(m.pattern_idx, 1); // "foo" was second in input
+    assert_eq!(m.index, 1); // "foo" was second in input
+}
+
+/// A pattern in a set ends its match where [`StrMatcher`] ends it, alone or
+/// beside other patterns, the merged literals included.
+#[test]
+fn a_set_pattern_ends_where_its_own_matcher_does() {
+    for (patterns, hay) in [
+        (&["a|ab"][..], "ab"),
+        (&["ab|a"], "ab"),
+        (&["a|ab"], "xab ab"),
+        (&["a|ab", "zz"], "xab ab zz"),
+        (&["a|ab", r"\d+"], "ab 12"),
+    ] {
+        let set = StrMatcherSet::new(patterns).unwrap();
+        let mut ours: Vec<(usize, usize, usize)> = Vec::new();
+        for (index, pattern) in patterns.iter().enumerate() {
+            let one = StrMatcher::new(pattern).unwrap();
+            ours.extend(
+                one.find_iter(hay.as_bytes())
+                    .map(|m| (m.start, index, m.end)),
+            );
+        }
+        ours.sort_unstable();
+        let got: Vec<(usize, usize, usize)> = set
+            .find_iter(hay.as_bytes())
+            .map(|m| (m.start, m.index, m.end))
+            .collect();
+        assert_eq!(got, ours, "{patterns:?} on {hay:?}");
+        let first = set.find(hay.as_bytes()).map(|m| (m.start, m.index, m.end));
+        assert_eq!(first, ours.first().copied(), "{patterns:?} on {hay:?}");
+    }
 }
 
 #[test]
@@ -700,6 +798,369 @@ fn ascii_case_insensitive_alternation() {
     assert!(m.is_match(b"akia1234"));
     assert!(m.is_match(b"ghp_abc"));
     assert!(m.is_match(b"AKIA1234"));
+}
+
+/// A property written `name!=value` folds as its `\P` form does, the fold
+/// first and the negation after.
+#[test]
+fn ascii_case_insensitive_not_equal_property_folds_as_its_negation() {
+    for pattern in [r"\P{Ll}", r"\p{gc!=Ll}", r"[\p{gc!=Ll}]", r"\P{gc!=Lu}"] {
+        let m = StrMatcher::builder()
+            .ascii_case_insensitive(true)
+            .build(pattern)
+            .unwrap();
+        let re = regex::bytes::Regex::new(&format!("(?i){pattern}")).unwrap();
+        for hay in [&b"a"[..], b"A", b"1", b"-"] {
+            assert_eq!(m.is_match(hay), re.is_match(hay), "{pattern} on {hay:?}");
+        }
+    }
+}
+
+/// Folded literals and sets, by the option and inline, find what the regex
+/// crate's ASCII fold finds: a near miss, overlapping starts, a hit at the
+/// end, one literal starting another, and every haystack length to 40.
+#[test]
+fn folded_literal_sets_agree_with_the_regex_crate() {
+    let patterns = [
+        "secret",
+        "password",
+        "abc",
+        "ab",
+        "ab|abc",
+        "abc|ab",
+        "ghp_1x",
+        "secret|token",
+        "fail|failed",
+        "failed|fail",
+    ];
+    let mut hays: Vec<Vec<u8>> = [
+        "secrXt secret",
+        "ssecret",
+        "secsecret",
+        "xx SECRET",
+        "SeCrEt",
+        "pa55word PASSword",
+        "xABC aBd ab",
+        "GHP_1X ghp_1",
+        "Token SECRE secreT",
+        "FAILED fail FaIlEd",
+    ]
+    .iter()
+    .map(|h| h.as_bytes().to_vec())
+    .collect();
+    let cycle = b"aBcSeCrEt_x1ToKeNgHp_1X";
+    hays.extend((0..=40).map(|n| cycle.iter().copied().cycle().take(n).collect::<Vec<u8>>()));
+    for pattern in patterns {
+        let re = regex::bytes::RegexBuilder::new(pattern)
+            .case_insensitive(true)
+            .unicode(false)
+            .build()
+            .unwrap();
+        let option = StrMatcher::builder()
+            .ascii_case_insensitive(true)
+            .build(pattern)
+            .unwrap();
+        let inline = StrMatcher::new(&format!("(?i-u:{pattern})")).unwrap();
+        for m in [&option, &inline] {
+            assert_eq!(m.tier(), Tier::LiteralSet, "{}", m.pattern());
+            for hay in &hays {
+                let want: Vec<(usize, usize)> =
+                    re.find_iter(hay).map(|g| (g.start(), g.end())).collect();
+                let got: Vec<(usize, usize)> = m.find_iter(hay).map(|g| (g.start, g.end)).collect();
+                assert_eq!(
+                    got,
+                    want,
+                    "{} on {:?}",
+                    m.pattern(),
+                    String::from_utf8_lossy(hay)
+                );
+                assert_eq!(m.is_match(hay), !want.is_empty(), "{}", m.pattern());
+            }
+        }
+    }
+}
+
+/// A set whose later literal starts with an earlier one keeps the
+/// `LiteralSet` tier and finds what the regex crate finds, in both orders and
+/// with each literal captured.
+#[test]
+fn dominated_literals_agree_with_the_regex_crate() {
+    let patterns = [
+        "fail|failed",
+        "failed|fail",
+        "(fail)|(failed)",
+        "(?P<short>fail)|(?P<long>failed)",
+        "ab|abc|b",
+    ];
+    let hays: [&[u8]; 6] = [
+        b"Failed password, fail, failed again",
+        b"failfailed",
+        b"fai",
+        b"",
+        b"xabcab b",
+        b"FAILED",
+    ];
+    for pattern in patterns {
+        let re = regex::bytes::Regex::new(pattern).unwrap();
+        let m = StrMatcher::new(pattern).unwrap();
+        assert_eq!(m.tier(), Tier::LiteralSet, "{pattern}");
+        for hay in hays {
+            let want: Vec<(usize, usize)> =
+                re.find_iter(hay).map(|g| (g.start(), g.end())).collect();
+            let got: Vec<(usize, usize)> = m.find_iter(hay).map(|g| (g.start, g.end)).collect();
+            assert_eq!(got, want, "{pattern} on {:?}", String::from_utf8_lossy(hay));
+            let groups = |len: usize, get: &dyn Fn(usize) -> Option<(usize, usize)>| {
+                (0..len).map(get).collect::<Vec<_>>()
+            };
+            let ours = m
+                .captures(hay)
+                .map(|c| groups(re.captures_len(), &|i| c.get(i).map(|g| (g.start, g.end))));
+            let theirs = re.captures(hay).map(|c| {
+                groups(re.captures_len(), &|i| {
+                    c.get(i).map(|g| (g.start(), g.end()))
+                })
+            });
+            assert_eq!(
+                ours,
+                theirs,
+                "{pattern} groups on {:?}",
+                String::from_utf8_lossy(hay)
+            );
+        }
+    }
+    let rows: [(&[&str], bool, &[&str]); 5] = [
+        (&["fail", "failed"], false, &["fail"]),
+        (&["failed", "fail"], false, &["failed", "fail"]),
+        (&["Fail", "FAILED"], true, &["Fail"]),
+        (&["Fail", "FAILED"], false, &["Fail", "FAILED"]),
+        (&["ab", "abc", "b", "bc"], false, &["ab", "b"]),
+    ];
+    for (literals, fold, kept) in rows {
+        let want: Vec<&[u8]> = kept.iter().map(|k| k.as_bytes()).collect();
+        assert_eq!(scan::undominated(literals, fold), want, "{literals:?}");
+    }
+}
+
+/// (literals, fold, rule, haystack, first match)
+type ScanRow = (
+    &'static [&'static str],
+    bool,
+    scan::Rule,
+    &'static str,
+    Option<(usize, usize)>,
+);
+
+/// The rows [`literal_scan_takes_the_first_rule_that_holds`] checks.
+fn literal_scan_rows() -> &'static [ScanRow] {
+    use scan::Rule;
+    &[
+        (
+            &["secret"],
+            false,
+            Rule::One,
+            "a SECRET secret",
+            Some((9, 15)),
+        ),
+        (
+            &["secret"],
+            true,
+            Rule::Window,
+            "a SECRET secret",
+            Some((2, 8)),
+        ),
+        // A window hit the literal doesn't verify, then overlapping windows.
+        (
+            &["secret"],
+            true,
+            Rule::Window,
+            "secrXt ssecsecret",
+            Some((11, 17)),
+        ),
+        // `password` has a rare byte, `secret` doesn't.
+        (
+            &["password"],
+            true,
+            Rule::Rare,
+            "a PassWord password",
+            Some((2, 10)),
+        ),
+        (
+            &["password"],
+            true,
+            Rule::Rare,
+            "paXsword password",
+            Some((9, 17)),
+        ),
+        (
+            &["and ", "or "],
+            true,
+            Rule::Window,
+            "x OR and ",
+            Some((2, 5)),
+        ),
+        (&["abc", "abcd"], true, Rule::Window, "xABCD", Some((1, 4))),
+        (&["abcd", "abc"], true, Rule::Window, "xABCD", Some((1, 5))),
+        (
+            &["fail", "failed"],
+            true,
+            Rule::Window,
+            "FAILED",
+            Some((0, 4)),
+        ),
+        (
+            &["failed", "fail"],
+            true,
+            Rule::Window,
+            "FAILED",
+            Some((0, 6)),
+        ),
+        (&["id_1", "ok"], true, Rule::Folded, "ID_1", Some((0, 4))),
+        (
+            &[
+                "one", "two", "six", "ten", "red", "tan", "map", "cab", "con",
+            ],
+            true,
+            Rule::Folded,
+            "a CONtroller",
+            Some((2, 5)),
+        ),
+        (&["ab", "abc"], true, Rule::Folded, "xABC", Some((1, 3))),
+        (&["abc", "ab"], true, Rule::Folded, "xABC", Some((1, 4))),
+        (&["a", ""], false, Rule::Exact, "ba", Some((0, 0))),
+        (
+            &["bundle", "controller"],
+            false,
+            Rule::Whole,
+            "a controller_ x",
+            Some((2, 12)),
+        ),
+        // One literal starts another, in both orders: the first listed wins.
+        (
+            &["con", "controller"],
+            false,
+            Rule::Whole,
+            "controller",
+            Some((0, 3)),
+        ),
+        (
+            &["controller", "con"],
+            false,
+            Rule::Whole,
+            "controller",
+            Some((0, 10)),
+        ),
+        (&["ab", "abc"], false, Rule::Whole, "xabc", Some((1, 3))),
+        (&["abc", "ab"], false, Rule::Whole, "xabc", Some((1, 4))),
+        (&["ab", "a"], false, Rule::Exact, "ab", Some((0, 2))),
+    ]
+}
+
+/// Rule 0 takes up to 64 exact literals and aho-corasick the rest, and both
+/// find what the regex crate finds over a real sshd log.
+#[test]
+fn rule_0_takes_up_to_64_literals() {
+    use crate::sub::strmatch::shared_tests::corpus::{file_bytes, words};
+    use scan::{LiteralScan, Rule, rule};
+    let log = file_bytes("own-syslog", "3164/sshd.log");
+    let hay = &log[..log.len().min(64 * 1024)];
+    for (n, want) in [
+        (17, Rule::Whole),
+        (32, Rule::Whole),
+        (64, Rule::Whole),
+        (65, Rule::Exact),
+    ] {
+        let literals = words(&log, n);
+        assert_eq!(literals.len(), n);
+        assert_eq!(rule(&literals, false), want, "{n}");
+        let scan = LiteralScan::new(&literals, false).unwrap();
+        assert_eq!(scan.automaton_kind().is_none(), want == Rule::Whole, "{n}");
+        let pattern = literals.join("|");
+        let m = StrMatcher::new(&pattern).unwrap();
+        assert_eq!(m.tier(), Tier::LiteralSet, "{n}");
+        let re = regex::bytes::Regex::new(&pattern).unwrap();
+        let theirs: Vec<(usize, usize)> = re.find_iter(hay).map(|g| (g.start(), g.end())).collect();
+        assert!(!theirs.is_empty(), "{n}");
+        let ours: Vec<(usize, usize)> = scan.find_iter(hay).map(|g| (g.start(), g.end())).collect();
+        assert_eq!(ours, theirs, "{n} scan");
+        let found: Vec<(usize, usize)> = m.find_iter(hay).map(|g| (g.start, g.end)).collect();
+        assert_eq!(found, theirs, "{n} matcher");
+    }
+}
+
+/// [`scan::LiteralScan`] takes the first rule that holds, and finds the
+/// leftmost-first match inside a span as aho-corasick's own iterator does.
+#[test]
+fn literal_scan_takes_the_first_rule_that_holds() {
+    use scan::{LiteralScan, rule};
+    let rows = literal_scan_rows();
+    let long: &[u8] =
+        b"the controller_ ran con bundle_ AND controllers, abcab SECRXT sEcReT Failed OR fail pAsSwOrD";
+    for (literals, fold, want, hay, first) in rows {
+        assert_eq!(rule(literals, *fold), *want, "{literals:?}");
+        let scan = LiteralScan::new(literals, *fold).unwrap();
+        let hay = hay.as_bytes();
+        let found = scan
+            .find_in(hay, 0, hay.len())
+            .map(|m| (m.start(), m.end()));
+        assert_eq!(found, *first, "{literals:?}");
+        // A match lies wholly inside its span, and the walk finds Teddy's.
+        let walker = scan.walker();
+        for from in 0..=hay.len() {
+            for to in from..=hay.len() {
+                let inside = scan.find_in(hay, from, to);
+                assert!(
+                    inside.is_none_or(|m| from <= m.start() && m.end() <= to),
+                    "{literals:?} {from}..{to}"
+                );
+                if let Some(w) = walker {
+                    assert_eq!(
+                        w.find_in(hay, from, to),
+                        inside,
+                        "{literals:?} {from}..{to}"
+                    );
+                }
+            }
+        }
+        assert_eq!(scan.find_in(hay, 2, 1), None);
+        let ac = aho_corasick::AhoCorasick::builder()
+            .match_kind(aho_corasick::MatchKind::LeftmostFirst)
+            .ascii_case_insensitive(*fold)
+            .build(*literals)
+            .unwrap();
+        let alternation: Vec<String> = literals.iter().map(|l| regex::escape(l)).collect();
+        let re = regex::bytes::RegexBuilder::new(&alternation.join("|"))
+            .case_insensitive(*fold)
+            .unicode(false)
+            .build()
+            .unwrap();
+        // Every prefix of `long` crosses Teddy's minimum haystack lengths.
+        let fixed: [&[u8]; 3] = [hay, b"aab", b"bab ABC ab"];
+        for hay in fixed
+            .into_iter()
+            .chain((0..=long.len()).map(|n| &long[..n]))
+        {
+            let whole = scan.find_in(hay, 0, hay.len());
+            assert_eq!(
+                scan.is_match(hay),
+                whole.is_some(),
+                "{literals:?} on {hay:?}"
+            );
+            let ours: Vec<(usize, usize)> =
+                scan.find_iter(hay).map(|m| (m.start(), m.end())).collect();
+            let theirs: Vec<(usize, usize)> =
+                ac.find_iter(hay).map(|m| (m.start(), m.end())).collect();
+            assert_eq!(ours, theirs, "{literals:?} on {hay:?}");
+            // An empty literal follows aho-corasick's empty-match rule, not the regex crate's.
+            if literals.iter().all(|l| !l.is_empty()) {
+                let regex: Vec<(usize, usize)> =
+                    re.find_iter(hay).map(|m| (m.start(), m.end())).collect();
+                assert_eq!(
+                    ours, regex,
+                    "{literals:?} on {hay:?} against the regex crate"
+                );
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1006,14 +1467,14 @@ fn set_find_iter_merges_across_patterns_sorted_by_position() {
     // Sorted by start: "bar" (pattern 1) at 0, "foo" (pattern 0) at 6,
     // "baz" (pattern 2) at 12.
     assert_eq!(hits[0].start, 0);
-    assert_eq!(hits[0].pattern_idx, 1);
+    assert_eq!(hits[0].index, 1);
     assert_eq!(hits[1].start, 6);
-    assert_eq!(hits[1].pattern_idx, 0);
+    assert_eq!(hits[1].index, 0);
     assert_eq!(hits[2].start, 12);
-    assert_eq!(hits[2].pattern_idx, 2);
+    assert_eq!(hits[2].index, 2);
 }
 
-/// 50 literals merge into one AC. `pattern_idx` maps to input order.
+/// 50 literals merge into one AC. `index` maps to input order.
 #[test]
 fn set_merged_ac_pattern_indices_survive_across_merge_boundary() {
     let patterns: Vec<String> = (0..50).map(|i| format!("tok{i:03}")).collect();
@@ -1022,8 +1483,8 @@ fn set_merged_ac_pattern_indices_survive_across_merge_boundary() {
 
     let hits: Vec<SetMatch> = set.find_iter(b"tok042 ... tok007").collect();
     assert_eq!(hits.len(), 2);
-    assert_eq!(hits[0].pattern_idx, 42);
-    assert_eq!(hits[1].pattern_idx, 7);
+    assert_eq!(hits[0].index, 42);
+    assert_eq!(hits[1].index, 7);
 }
 
 /// One alternation pattern -> N literals, all mapping back to the
@@ -1033,9 +1494,9 @@ fn set_merged_ac_alternation_patterns_map_to_one_input_index() {
     let set = StrMatcherSet::new(["foo|bar|baz", "qux"]).unwrap();
     let hits: Vec<SetMatch> = set.find_iter(b"--foo-- --qux-- --baz--").collect();
     assert_eq!(hits.len(), 3);
-    assert_eq!(hits[0].pattern_idx, 0); // foo
-    assert_eq!(hits[1].pattern_idx, 1); // qux
-    assert_eq!(hits[2].pattern_idx, 0); // baz
+    assert_eq!(hits[0].index, 0); // foo
+    assert_eq!(hits[1].index, 1); // qux
+    assert_eq!(hits[2].index, 0); // baz
 }
 
 /// Anchored patterns stay individual. Unanchored fold into merged.
@@ -1043,15 +1504,14 @@ fn set_merged_ac_alternation_patterns_map_to_one_input_index() {
 fn set_merged_and_individual_partitions_both_yield_correct_matches() {
     let set = StrMatcherSet::new(["AKIA", "^/api/", "ghp_", "_END$"]).unwrap();
     let hits: Vec<SetMatch> = set.find_iter(b"/api/foo AKIA1234 ghp_xyz _END").collect();
-    let idxs: Vec<usize> = hits.iter().map(|h| h.pattern_idx).collect();
+    let idxs: Vec<usize> = hits.iter().map(|h| h.index).collect();
     assert!(idxs.contains(&0));
     assert!(idxs.contains(&1));
     assert!(idxs.contains(&2));
     assert!(idxs.contains(&3));
 
     assert!(
-        !set.find_iter(b"prefix /api/foo")
-            .any(|h| h.pattern_idx == 1),
+        !set.find_iter(b"prefix /api/foo").any(|h| h.index == 1),
         "^/api/ must not fire mid-string"
     );
 }
@@ -1062,8 +1522,61 @@ fn set_merged_ac_leftmost_longest_returns_the_longer_literal() {
     let set = StrMatcherSet::new(["AKIA", "AKIA1234"]).unwrap();
     let hits: Vec<SetMatch> = set.find_iter(b"prefix AKIA1234 suffix").collect();
     assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].pattern_idx, 1);
+    assert_eq!(hits[0].index, 1);
     assert_eq!(hits[0].end - hits[0].start, "AKIA1234".len());
+}
+
+/// An inline folded literal merges into a set that doesn't fold as its case
+/// variants, and one with too many variants, or folded by an option, stays
+/// on its own.
+#[test]
+fn set_merges_inline_folded_members_as_case_variants() {
+    // (set fold, dialect, patterns, merged literals, individual patterns)
+    let rows: &[(bool, Dialect, &[&str], usize, &[usize])] = &[
+        (false, Dialect::Rust, &["(?i)abc", "x"], 9, &[]),
+        (false, Dialect::Rust, &["(?i:mon|tue|wed)", "x"], 25, &[]),
+        (true, Dialect::Rust, &["(?i)abc", "x"], 2, &[]),
+        (false, Dialect::Rust, &["(?i)abcdefghijlm", "x"], 1, &[0]),
+        (false, Dialect::Java, &["(?i)hello", "WORLD"], 1, &[0]),
+    ];
+    let hays = [
+        "ABC abc x",
+        "Mon TUE wed x",
+        "ABCDEFGHIJLM abcdefghijlm x",
+        "HELLO world WORLD",
+    ];
+    for (fold, dialect, patterns, merged, individual) in rows {
+        let set = StrMatcher::builder()
+            .dialect(*dialect)
+            .ascii_case_insensitive(*fold)
+            .build_set(patterns.iter())
+            .unwrap();
+        let label = format!("{patterns:?} fold {fold}");
+        assert_eq!(
+            set.merged.as_ref().map_or(0, |m| m.pattern_indices.len()),
+            *merged,
+            "{label}"
+        );
+        let alone: Vec<usize> = set.individual.iter().map(|(i, _)| *i).collect();
+        assert_eq!(alone, *individual, "{label}");
+        for (i, p) in patterns.iter().enumerate() {
+            // No haystack holds a letter that folds past ASCII.
+            let flags = if *fold { "(?i)" } else { "" };
+            let re = regex::bytes::Regex::new(&format!("{flags}{p}")).unwrap();
+            for hay in hays {
+                let want: Vec<(usize, usize)> = re
+                    .find_iter(hay.as_bytes())
+                    .map(|g| (g.start(), g.end()))
+                    .collect();
+                let got: Vec<(usize, usize)> = set
+                    .find_iter(hay.as_bytes())
+                    .filter(|m| m.index == i)
+                    .map(|m| (m.start, m.end))
+                    .collect();
+                assert_eq!(got, want, "{label} pattern {p} on {hay:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -1083,7 +1596,7 @@ fn anchored_literal_sets_agree_with_the_regex() {
     // (pattern, tier)
     let rows = [
         ("^/api/(orders|users)$", Tier::LiteralSet),
-        ("^(?:a|b)c", Tier::LiteralSet),
+        ("^(?:ab|b)c", Tier::LiteralSet),
         ("(?:a|b)c$", Tier::LiteralSet),
         ("(?:a|ab)$", Tier::LiteralSet),
         ("^(a|ab)$", Tier::LiteralSet),
@@ -1191,7 +1704,7 @@ mod ops {
             .collect()
     }
 
-    fn oracle(re: &regex::bytes::Regex, hay: &[u8]) -> Spans {
+    fn regex_crate(re: &regex::bytes::Regex, hay: &[u8]) -> Spans {
         re.captures_iter(hay)
             .map(|c| c.iter().map(|g| g.map(|g| (g.start(), g.end()))).collect())
             .collect()
@@ -1206,7 +1719,7 @@ mod ops {
     /// Every op on `m` gives the regex crate's answer on `hay`.
     fn assert_ops_agree(m: &StrMatcher, re: &regex::bytes::Regex, hay: &[u8], template: &str) {
         let label = format!("{:?} ({}) on {hay:?}", m.pattern(), m.tier());
-        assert_eq!(ours(m, hay), oracle(re, hay), "captures_iter {label}");
+        assert_eq!(ours(m, hay), regex_crate(re, hay), "captures_iter {label}");
         assert_eq!(
             m.captures(hay).map(|c| first_groups(&c)),
             re.captures(hay)
@@ -1504,7 +2017,7 @@ mod ops {
         let m = StrMatcher::new("(a)(?<n>b)").unwrap();
         let named = |name: &str, at| NoGroupNamed {
             name: name.into(),
-            at,
+            offset: at,
         };
         let rows: &[(&str, Option<ReplaceError>)] = &[
             ("$1_x", None),
@@ -1513,17 +2026,23 @@ mod ops {
             (r"\$1", None),
             (r"\\", None),
             ("plain", None),
-            ("$3", Some(NoGroup { number: 3, at: 0 })),
-            ("$", Some(MissingGroup { at: 0 })),
-            ("x$", Some(MissingGroup { at: 1 })),
-            ("$$", Some(IllegalReference { at: 0 })),
-            ("$n", Some(IllegalReference { at: 0 })),
+            (
+                "$3",
+                Some(NoGroup {
+                    number: 3,
+                    offset: 0,
+                }),
+            ),
+            ("$", Some(MissingGroup { offset: 0 })),
+            ("x$", Some(MissingGroup { offset: 1 })),
+            ("$$", Some(IllegalReference { offset: 0 })),
+            ("$n", Some(IllegalReference { offset: 0 })),
             ("${m}", Some(named("m", 0))),
-            ("${1}", Some(BadName { at: 0 })),
-            ("${}", Some(BadName { at: 0 })),
-            ("${n", Some(BadName { at: 0 })),
-            ("${my_n}", Some(BadName { at: 0 })),
-            (r"a\", Some(TrailingBackslash { at: 1 })),
+            ("${1}", Some(BadName { offset: 0 })),
+            ("${}", Some(BadName { offset: 0 })),
+            ("${n", Some(BadName { offset: 0 })),
+            ("${my_n}", Some(BadName { offset: 0 })),
+            (r"a\", Some(TrailingBackslash { offset: 1 })),
         ];
         for (text, want) in rows {
             let got = m.try_replacement(text, ReplaceSyntax::Java);
@@ -1630,8 +2149,8 @@ mod ops {
             );
             if *syntax == Rust {
                 let re = regex::bytes::Regex::new(pattern).unwrap();
-                let oracle = re.replace_all(hay.as_bytes(), with.as_bytes());
-                assert_eq!(got.as_ref(), oracle.as_ref(), "{pattern} {with:?}");
+                let theirs = re.replace_all(hay.as_bytes(), with.as_bytes());
+                assert_eq!(got.as_ref(), theirs.as_ref(), "{pattern} {with:?}");
             }
             // The first match expanded in place reads as `replace` writes it.
             let hay = hay.as_bytes();
@@ -2025,6 +2544,9 @@ mod ops {
             "^(?:GET|POST|HEAD) ",
             "(?i)^(?:get|post|h) ",
             "^(?:1|12|127)",
+            "^[0-7]",
+            r"(?-u)^\d{4}-\d\d-",
+            "^[A-Z]{2,2}[a-z ]",
             r"^(\d)\.(\d)$",
             "^(GET|POST|HEAD)$",
             r"\.(jpg|jpeg|png|gif|ico)$",
@@ -2178,8 +2700,11 @@ mod ops {
             ("(?i:passw\u{f6}rt)=", Tier::Regex),
             ("(?i)\u{e4}", Tier::Regex),
             ("(?i)abc", Tier::LiteralSet),
+            ("(?i-u)secret", Tier::LiteralSet),
+            ("(?i:mon|tue|wed)", Tier::LiteralSet),
         ];
         let hays: &[&str] = &[
+            "MON tUe Wed thu",
             "PASSW\u{d6}RT=hunter2",
             "user passw\u{f6}rt=x Passw\u{f6}rt=y",
             "pa\u{17f}\u{17f}w\u{f6}rt=z",
@@ -2204,6 +2729,29 @@ mod ops {
             .unwrap();
         assert!(ascii.is_match("PASSW\u{f6}RT".as_bytes()));
         assert!(!ascii.is_match("PASSW\u{d6}RT".as_bytes()));
+        // An inline fold of ASCII letters plans as the builder's fold does.
+        // (inline, plain)
+        let pairs = [
+            ("(?i-u)secret", "secret"),
+            ("(?i)abc", "abc"),
+            ("(?i:mon|tue|wed)", "mon|tue|wed"),
+        ];
+        for (inline, plain) in pairs {
+            let m = StrMatcher::new(inline).unwrap();
+            let option = StrMatcher::builder()
+                .ascii_case_insensitive(true)
+                .build(plain)
+                .unwrap();
+            assert_eq!(m.tier(), option.tier(), "{inline}");
+            assert_eq!(m.reason(), option.reason(), "{inline}");
+            for hay in hays {
+                let hay = hay.as_bytes();
+                let got: Vec<(usize, usize)> = m.find_iter(hay).map(|g| (g.start, g.end)).collect();
+                let want: Vec<(usize, usize)> =
+                    option.find_iter(hay).map(|g| (g.start, g.end)).collect();
+                assert_eq!(got, want, "{inline} on {:?}", String::from_utf8_lossy(hay));
+            }
+        }
     }
 
     #[test]
@@ -2340,16 +2888,16 @@ mod ops {
         // (pattern, tier, haystack, Java's matches in order), read from the
         // Pattern docs and its `$` rules: none of these was run on a JVM.
         let rows: &[(&str, Tier, &str, &[(usize, usize)])] = &[
-            (r"\d+$", Regex, "12\n", &[(0, 2)]),
-            (r"\d+$", Regex, "12\r\n", &[(0, 2)]),
-            (r"\d+$", Regex, "12\r", &[(0, 2)]),
-            (r"\d+$", Regex, "12\n\n", &[]),
-            (r"\d+$", Regex, "12\r\r", &[]),
-            (r"\d+$", Regex, "12\u{2028}", &[(0, 2)]),
-            (r"\d+$", Regex, "12\u{2029}", &[(0, 2)]),
-            (r"\d+$", Regex, "12\u{85}", &[(0, 2)]),
-            (r"\d+$", Regex, "12", &[(0, 2)]),
-            (r"\d+$", Regex, "1\n2", &[(2, 3)]),
+            (r"\d+$", Byte, "12\n", &[(0, 2)]),
+            (r"\d+$", Byte, "12\r\n", &[(0, 2)]),
+            (r"\d+$", Byte, "12\r", &[(0, 2)]),
+            (r"\d+$", Byte, "12\n\n", &[]),
+            (r"\d+$", Byte, "12\r\r", &[]),
+            (r"\d+$", Byte, "12\u{2028}", &[(0, 2)]),
+            (r"\d+$", Byte, "12\u{2029}", &[(0, 2)]),
+            (r"\d+$", Byte, "12\u{85}", &[(0, 2)]),
+            (r"\d+$", Byte, "12", &[(0, 2)]),
+            (r"\d+$", Byte, "1\n2", &[(2, 3)]),
             ("$", Regex, "", &[(0, 0)]),
             ("$", Regex, "a", &[(1, 1)]),
             ("$", Regex, "a\n", &[(1, 1), (2, 2)]),
@@ -2363,11 +2911,11 @@ mod ops {
             ("a$|b", Regex, "ba\n", &[(0, 1), (1, 2)]),
             // Greedy takes the terminator and `$` holds at the end, lazy
             // stops where `$` first holds, which is never between \r and \n.
-            (r"\s+$", Regex, "a \n", &[(1, 3)]),
-            (r"\s+?$", Regex, "a \n", &[(1, 2), (2, 3)]),
-            (r"\s+?$", Regex, "a\r\n", &[(1, 3)]),
-            (r"\s+?$", Regex, "a \r\n", &[(1, 2), (2, 4)]),
-            (r"\s+$", Regex, "a \r\n", &[(1, 4)]),
+            (r"\s+$", Byte, "a \n", &[(1, 3)]),
+            (r"\s+?$", Byte, "a \n", &[(1, 2), (2, 3)]),
+            (r"\s+?$", Byte, "a\r\n", &[(1, 3)]),
+            (r"\s+?$", Byte, "a \r\n", &[(1, 2), (2, 4)]),
+            (r"\s+$", Byte, "a \r\n", &[(1, 4)]),
             (".*$", Regex, "ab\n", &[(0, 2), (2, 2), (3, 3)]),
             (r"\.log$", Literal, "x.log\n", &[(1, 5)]),
             (r"\.log$", Literal, "x.log\r\n", &[(1, 5)]),
@@ -2517,14 +3065,11 @@ mod ops {
             .unwrap();
         let hits: Vec<(usize, usize, usize)> = set
             .find_iter(b"foo 12\n")
-            .map(|m| (m.start, m.end, m.pattern_idx))
+            .map(|m| (m.start, m.end, m.index))
             .collect();
         assert_eq!(hits, [(0, 3, 1), (4, 6, 0)]);
         let first = set.find(b"x\r\n");
-        assert_eq!(
-            first.map(|m| (m.start, m.end, m.pattern_idx)),
-            Some((0, 1, 2))
-        );
+        assert_eq!(first.map(|m| (m.start, m.end, m.index)), Some((0, 1, 2)));
         assert!(!set.is_match(b"12\n\n"));
     }
 
@@ -2796,7 +3341,7 @@ mod ops {
             .unwrap();
         let hits: Vec<(usize, usize, usize)> = set
             .find_iter(b"ab")
-            .map(|m| (m.start, m.end, m.pattern_idx))
+            .map(|m| (m.start, m.end, m.index))
             .collect();
         assert_eq!(hits, [(0, 1, 0), (1, 1, 0), (1, 2, 1), (2, 2, 0)]);
     }
@@ -2809,13 +3354,10 @@ mod ops {
                 matches!(err, BuildError::Syntax { .. }),
                 "{pattern}: {err:?}"
             );
-            assert!(
-                err.to_string().contains("strmatch-backtracking"),
-                "{pattern}: {err}"
-            );
+            assert!(err.to_string().contains("backtracking"), "{pattern}: {err}");
         }
         let err = StrMatcher::new("(unclosed").unwrap_err();
-        assert!(!err.to_string().contains("strmatch-backtracking"), "{err}");
+        assert!(!err.to_string().contains("backtracking"), "{err}");
     }
 
     #[test]
@@ -3163,7 +3705,7 @@ mod ops {
                 .unwrap();
             let flags = if ci { "(?i)" } else { "" };
             let re = regex::bytes::Regex::new(&format!("{flags}{written}")).unwrap();
-            prop_assert_eq!(ours(&m, hay.as_bytes()), oracle(&re, hay.as_bytes()), "{} as {}", pattern, written);
+            prop_assert_eq!(ours(&m, hay.as_bytes()), regex_crate(&re, hay.as_bytes()), "{} as {}", pattern, written);
         }
 
         #[test]
@@ -3227,6 +3769,54 @@ mod ops {
             // With no Kelvin sign or long s in the haystack, Unicode folding is ASCII folding.
             let re = regex::bytes::Regex::new(&format!("(?i){pattern}")).unwrap();
             assert_ops_agree(&m, &re, hay.as_bytes(), template);
+        }
+
+        /// A folded literal, and a set of it and its first three bytes, by
+        /// the option and inline, over haystacks of its own prefixes in mixed case.
+        #[test]
+        fn folded_literals_agree_with_the_regex_crate(
+            needle in "[a-zA-Z0-9_]{3,12}",
+            pieces in prop::collection::vec(
+                (0..4usize, 0..3u8, prop::sample::select(vec!["", " ", "x", "_", "1"])),
+                0..10,
+            ),
+            prefix_first in any::<bool>(),
+        ) {
+            let mut hay: Vec<u8> = Vec::new();
+            for (cut, case, filler) in pieces {
+                let piece = &needle.as_bytes()[..needle.len().saturating_sub(cut)];
+                hay.extend(match case {
+                    0 => piece.to_ascii_lowercase(),
+                    1 => piece.to_ascii_uppercase(),
+                    _ => piece.to_vec(),
+                });
+                hay.extend_from_slice(filler.as_bytes());
+            }
+            let prefix = &needle[..3];
+            let set = if prefix_first {
+                format!("{prefix}|{needle}")
+            } else {
+                format!("{needle}|{prefix}")
+            };
+            for pattern in [needle.as_str(), set.as_str()] {
+                let re = regex::bytes::RegexBuilder::new(pattern)
+                    .case_insensitive(true)
+                    .unicode(false)
+                    .build()
+                    .unwrap();
+                let want: Vec<(usize, usize)> =
+                    re.find_iter(&hay).map(|g| (g.start(), g.end())).collect();
+                let option = StrMatcher::builder()
+                    .ascii_case_insensitive(true)
+                    .build(pattern)
+                    .unwrap();
+                let inline = StrMatcher::new(&format!("(?i-u:{pattern})")).unwrap();
+                for m in [&option, &inline] {
+                    let got: Vec<(usize, usize)> =
+                        m.find_iter(&hay).map(|g| (g.start, g.end)).collect();
+                    prop_assert_eq!(&got, &want, "{}", m.pattern());
+                }
+            }
         }
 
         #[test]
@@ -3305,10 +3895,10 @@ mod ops {
             let hay = format!("{}b", "a".repeat(40));
             let (bytes, text) = (hay.as_bytes(), hay.as_str());
 
-            assert_eq!(m.try_is_match(bytes), Err(BacktrackLimit));
-            assert_eq!(m.try_is_match_str(text), Err(BacktrackLimit));
-            assert_eq!(m.try_find(bytes), Err(BacktrackLimit));
-            assert_eq!(m.try_find_str(text), Err(BacktrackLimit));
+            assert_eq!(m.try_is_match(bytes), Err(BacktrackLimitError));
+            assert_eq!(m.try_is_match_str(text), Err(BacktrackLimitError));
+            assert_eq!(m.try_find(bytes), Err(BacktrackLimitError));
+            assert_eq!(m.try_find_str(text), Err(BacktrackLimitError));
             assert!(m.try_find_iter(bytes).is_err());
             assert!(m.try_find_iter_str(text).is_err());
             assert!(m.try_captures(bytes).is_err());
@@ -3320,7 +3910,7 @@ mod ops {
                 assert!(m.try_replacen(bytes, 0, rep).is_err());
                 assert!(m.try_replacen_str(text, 0, rep).is_err());
             }
-            assert_eq!(BacktrackLimit.class(), ErrorClass::Limit);
+            assert_eq!(BacktrackLimitError.class(), ErrorClass::Limit);
 
             assert!(!m.is_match(bytes));
             assert_eq!(m.find(bytes), None);
@@ -4090,7 +4680,7 @@ mod java_dialect {
             .unwrap();
         let hits: Vec<(usize, usize, usize)> = set
             .find_iter(b"HELLO world WORLD")
-            .map(|m| (m.start, m.end, m.pattern_idx))
+            .map(|m| (m.start, m.end, m.index))
             .collect();
         assert_eq!(hits, [(0, 5, 0), (12, 17, 1)]);
     }
@@ -4115,6 +4705,9 @@ mod java_dialect {
             (r"(a)\12", "aa2", &[(0, 3)]),
             (r"(a)\1", "aa", &[(0, 2)]),
             (r"(?<n>a)\k<n>", "aa", &[(0, 2)]),
+            // A backreference to a repeated group reads its last iteration.
+            (r"^(?:(\d+)+,)\1$", "12,2", &[(0, 4)]),
+            (r"^(a+)+\1$", "aaa", &[(0, 3)]),
             ("(?<=a)b", "ab", &[(1, 2)]),
             // A flag group's `)` never closes the group it sits in.
             ("(?:(?s).)(?=x)x", "\nx", &[(0, 2)]),
@@ -4146,12 +4739,12 @@ mod java_dialect {
     }
 }
 
-/// What a dialect did with the rows an engine's oracle wrote, and the checker
-/// each dialect's oracle tests share.
-mod oracle {
+/// What a dialect did with the rows a reference engine wrote, and the checker
+/// each dialect's tests against its engine share.
+mod engine_rows {
     use super::*;
 
-    /// What the dialect did with a set of oracle rows.
+    /// What the dialect did with a set of engine rows.
     #[derive(Default)]
     pub(super) struct Outcome {
         /// Rows the engine reads.
@@ -4424,7 +5017,7 @@ mod oracle {
 /// The Java dialect held to `java.util.regex` itself: the rows
 /// `scripts/dialect_oracle.py` writes from a pinned JDK.
 mod java_oracle {
-    use super::oracle::{Outcome, check};
+    use super::engine_rows::{Outcome, check};
     use super::*;
 
     fn build(pattern: &str) -> Result<StrMatcher, BuildError> {
@@ -4442,7 +5035,7 @@ mod java_oracle {
     /// dialect-run pattern holds `(?m:`, which the Java reader refuses.
     #[test]
     fn possessive_repeats_read_as_the_jdk_does() {
-        super::oracle::check_possessive(
+        super::engine_rows::check_possessive(
             include_str!("../../../../../../tests/fixtures/dialect/possessive_java.jsonl"),
             &|pattern, _| build(pattern),
             "Java",
@@ -4492,7 +5085,7 @@ mod java_oracle {
         );
     }
 
-    /// The answers for random patterns a run of the oracle wrote, when
+    /// The answers for random patterns a run of the engine wrote, when
     /// `GRIPPO_DIALECT_JAVA_FIXTURE` names the file. A short file, or one
     /// the dialect reads too little of to prove anything, fails.
     #[test]
@@ -4595,7 +5188,7 @@ mod java_oracle {
 /// The PCRE2 dialect held to pcre2test: the rows `scripts/dialect_oracle.py`
 /// writes from it in UTF mode.
 mod pcre2_oracle {
-    use super::oracle::{Outcome, check};
+    use super::engine_rows::{Outcome, check};
     use super::*;
 
     fn build(pattern: &str, flags: &str) -> Result<StrMatcher, BuildError> {
@@ -4633,7 +5226,7 @@ mod pcre2_oracle {
             out.read * CORPUS_HAYS,
             "each read row ran on every haystack"
         );
-        super::oracle::assert_hints(&out, CORPUS_REFUSED);
+        super::engine_rows::assert_hints(&out, CORPUS_REFUSED);
     }
 
     /// The corpus rows.
@@ -4670,17 +5263,29 @@ mod pcre2_oracle {
         ("a pattern that can match empty", 1),
     ];
 
-    /// The answers for random patterns a run of the oracle wrote, when
+    /// The answers for random patterns a run of the engine wrote, when
     /// `GRIPPO_DIALECT_PCRE2_FIXTURE` names the file.
     #[test]
     fn random_patterns_read_as_pcre2test_does() {
-        super::oracle::check_random("GRIPPO_DIALECT_PCRE2_FIXTURE", &build, "pcre2test", 30);
+        super::engine_rows::check_random("GRIPPO_DIALECT_PCRE2_FIXTURE", &build, "pcre2test", 30);
+    }
+
+    /// Start-anchored class patterns on lines opening on U+017F and U+212A,
+    /// which PCRE2's UTF mode folds to s and k under the i flag.
+    #[test]
+    fn start_classes_fold_case_as_pcre2test_does() {
+        let out = check_pcre2(include_str!(
+            "../../../../../../tests/fixtures/dialect/casefold_pcre2.jsonl"
+        ));
+        assert!(out.wrong.is_empty(), "{}", out.wrong.join("\n"));
+        assert_eq!((out.rows, out.read), (12, 12), "rows read");
+        assert_eq!(out.compared, 12 * 14, "each row ran on every haystack");
     }
 
     /// Possessive group repeats, which PCRE2 reads as one atomic group.
     #[test]
     fn possessive_group_repeats_read_as_pcre2test_does() {
-        super::oracle::check_possessive(
+        super::engine_rows::check_possessive(
             include_str!("../../../../../../tests/fixtures/dialect/possessive_pcre2.jsonl"),
             &build,
             "pcre2test",
@@ -4722,7 +5327,7 @@ mod pcre2_oracle {
 /// The JavaScript dialect held to node: the rows `scripts/dialect_oracle.py`
 /// writes from `RegExp`.
 mod js_oracle {
-    use super::oracle::{Outcome, check};
+    use super::engine_rows::{Outcome, check};
     use super::*;
 
     fn build(pattern: &str, _flags: &str) -> Result<StrMatcher, BuildError> {
@@ -4734,6 +5339,18 @@ mod js_oracle {
 
     fn check_js(text: &str) -> Outcome {
         check(text, &build, "node")
+    }
+
+    /// Start-anchored `/i` patterns on lines opening on U+017F and U+212A,
+    /// which `RegExp` without the u flag doesn't fold to s and k.
+    #[test]
+    fn start_classes_fold_case_as_node_does() {
+        let out = check_js(include_str!(
+            "../../../../../../tests/fixtures/dialect/casefold_js.jsonl"
+        ));
+        assert!(out.wrong.is_empty(), "{}", out.wrong.join("\n"));
+        assert_eq!((out.rows, out.read), (4, 4), "rows read");
+        assert_eq!(out.compared, 4 * 14, "each row ran on every haystack");
     }
 
     /// Regex literals from public MIT code, each read as `RegExp` reads it on
@@ -4754,7 +5371,7 @@ mod js_oracle {
             out.read * CORPUS_HAYS,
             "each read row ran on every haystack, or has none for one"
         );
-        super::oracle::assert_hints(&out, CORPUS_REFUSED);
+        super::engine_rows::assert_hints(&out, CORPUS_REFUSED);
     }
 
     /// The corpus rows.
@@ -4787,11 +5404,11 @@ mod js_oracle {
         ("lookaround, (?=...)", 12),
     ];
 
-    /// The answers for random patterns a run of the oracle wrote, when
+    /// The answers for random patterns a run of the engine wrote, when
     /// `GRIPPO_DIALECT_JS_FIXTURE` names the file.
     #[test]
     fn random_patterns_read_as_node_does() {
-        super::oracle::check_random("GRIPPO_DIALECT_JS_FIXTURE", &build, "node", 30);
+        super::engine_rows::check_random("GRIPPO_DIALECT_JS_FIXTURE", &build, "node", 30);
     }
 }
 
@@ -4922,7 +5539,7 @@ mod replace_oracle {
                 assert_eq!(out.refused.len(), $refused, "{}", out.refused.join("\n"));
             }
 
-            /// The rows of a random run of the oracle, when the environment
+            /// The rows of a random run of the engine, when the environment
             /// variable names the file.
             #[test]
             fn $random() {
@@ -5233,17 +5850,15 @@ mod pcre2_dialect {
     /// option says.
     #[test]
     fn crlf_reads_multi_line_anchors_at_each_terminator() {
-        let build = |p: &str| {
-            StrMatcher::builder()
-                .dialect(Dialect::Pcre)
-                .crlf(true)
-                .build(p)
-        };
-        for (pattern, hay, want) in [
-            ("(?m)^b$", "a\r\nb\r\nc", vec![(3, 4)]),
-            ("(?m)a$", "a\r\nb", vec![(0, 1)]),
+        let build =
+            |dialect: Dialect, p: &str| StrMatcher::builder().dialect(dialect).crlf(true).build(p);
+        for (dialect, pattern, hay, want) in [
+            (Dialect::Pcre, "(?m)^b$", "a\r\nb\r\nc", vec![(3, 4)]),
+            (Dialect::Pcre, "(?m)a$", "a\r\nb", vec![(0, 1)]),
+            (Dialect::Python, "(?m)^b$", "a\r\nb\r\nc", vec![(3, 4)]),
+            (Dialect::Python, "(?m)a$", "a\ra\r\nb", vec![(0, 1), (2, 3)]),
         ] {
-            let m = build(pattern).unwrap_or_else(|e| panic!("{pattern:?}: {e}"));
+            let m = build(dialect, pattern).unwrap_or_else(|e| panic!("{pattern:?}: {e}"));
             let got: Vec<(usize, usize)> = m
                 .find_iter(hay.as_bytes())
                 .map(|g| (g.start, g.end))
@@ -5554,7 +6169,7 @@ mod js_dialect {
 /// The Python dialect held to `CPython`'s `re`: the rows
 /// `scripts/dialect_oracle.py` writes from it for str patterns.
 mod python_oracle {
-    use super::oracle::{Outcome, check};
+    use super::engine_rows::{Outcome, check};
     use super::*;
 
     fn build(pattern: &str, flags: &str) -> Result<StrMatcher, BuildError> {
@@ -5577,7 +6192,7 @@ mod python_oracle {
     /// the patterns scheduled dialect run 48464610648 found.
     #[test]
     fn possessive_repeats_read_as_cpython_does() {
-        super::oracle::check_possessive(
+        super::engine_rows::check_possessive(
             include_str!("../../../../../../tests/fixtures/dialect/possessive_python.jsonl"),
             &build,
             "CPython",
@@ -5610,7 +6225,34 @@ mod python_oracle {
             out.read * CORPUS_HAYS,
             "each read row ran on every haystack"
         );
-        super::oracle::assert_hints(&out, CORPUS_REFUSED);
+        super::engine_rows::assert_hints(&out, CORPUS_REFUSED);
+    }
+
+    /// Real syslog lines joined by LF and by CRLF, with blank lines and
+    /// trailing blanks, read as `CPython` reads `$` with the m flag and without.
+    #[test]
+    fn multi_line_ends_read_as_cpython_does() {
+        let out = check_python(include_str!(
+            "../../../../../../tests/fixtures/dialect/python_multiline.jsonl"
+        ));
+        assert!(out.wrong.is_empty(), "{}", out.wrong.join("\n"));
+        assert_eq!(out.rows, 14, "rows CPython reads");
+        // Lookahead needs the backtracking tier, and nothing else here does.
+        let read = if cfg!(any(
+            feature = "backtracking",
+            feature = "format-kv-patterns"
+        )) {
+            14
+        } else {
+            13
+        };
+        assert_eq!(out.read, read, "rows read: {:?}", out.refused);
+        assert_eq!(out.skipped, 0, "every span has a UTF-8 offset");
+        assert_eq!(
+            out.compared,
+            out.read * 10,
+            "each read row ran on every haystack"
+        );
     }
 
     /// The corpus rows.
@@ -5623,7 +6265,7 @@ mod python_oracle {
     #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
     const CORPUS_READ: usize = 425;
     #[cfg(not(any(feature = "backtracking", feature = "format-kv-patterns")))]
-    const CORPUS_READ: usize = 360;
+    const CORPUS_READ: usize = 362;
 
     /// What the refusals name and how many rows each refused.
     #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
@@ -5638,17 +6280,16 @@ mod python_oracle {
         ("a pattern that can match empty", 2),
         ("a backreference under the i flag", 1),
         ("a backreference, \\1 or \\k<name>,", 3),
-        ("a multi-line $", 2),
         ("a possessive quantifier", 1),
         ("a Unicode \\b or \\B", 17),
         ("lookaround, (?=...)", 42),
     ];
 
-    /// The answers for random patterns a run of the oracle wrote, when
+    /// The answers for random patterns a run of the engine wrote, when
     /// `GRIPPO_DIALECT_PYTHON_FIXTURE` names the file.
     #[test]
     fn random_patterns_read_as_cpython_does() {
-        super::oracle::check_random("GRIPPO_DIALECT_PYTHON_FIXTURE", &build, "CPython", 30);
+        super::engine_rows::check_random("GRIPPO_DIALECT_PYTHON_FIXTURE", &build, "CPython", 30);
     }
 }
 
@@ -5833,15 +6474,14 @@ mod python_dialect {
     #[test]
     fn without_the_backtracking_tier_it_names_the_tier() {
         let build = |p: &str| StrMatcher::builder().dialect(Dialect::Python).build(p);
-        for pattern in [
-            "a++", "(?>a)", "(?<=a)b", "(a)\\1", "(?m)a$", "\\bfoo", "a(?=b)",
-        ] {
+        for pattern in ["a++", "(?>a)", "(?<=a)b", "(a)\\1", "\\bfoo", "a(?=b)"] {
             assert!(
                 matches!(build(pattern), Err(BuildError::Dialect { hint, .. }) if hint.contains("backtracking")),
                 "{pattern:?}"
             );
         }
         assert!(build("(?a)\\bfoo\\b").is_ok());
+        assert_eq!(build("(?m)a$").map(|m| m.tier()).ok(), Some(Tier::Regex));
     }
 }
 
@@ -5851,24 +6491,56 @@ mod python_dialect {
 mod line_end_cut {
     use super::*;
     use crate::sub::strmatch::strmatch::classify::WHOLE_OFF;
-    use crate::sub::strmatch::strmatch::plan::{JavaEnd, Plan};
+    use crate::sub::strmatch::strmatch::dialect::Terminators;
+    use crate::sub::strmatch::strmatch::endrun::EndRun;
+    use crate::sub::strmatch::strmatch::plan::{EndRule, JavaEnd, Plan, ShapeOp};
 
     /// Each haystack is tried ending in each of these.
     const ENDINGS: [&str; 8] = [
         "\n", "\r\n", "\r", "\u{85}", "\u{2028}", "\u{2029}", "\n\r", "",
     ];
 
-    fn cuts(m: &StrMatcher) -> bool {
-        matches!(&m.plan, Plan::LineEnd(le) if le.cut)
+    /// The rule of each kind of final terminator, as a letter: whole, cut,
+    /// ordered or marked.
+    fn rules(m: &StrMatcher) -> String {
+        let Plan::LineEnd(le) = &m.plan else {
+            return "WWWWWW".to_owned();
+        };
+        le.rules()
+            .iter()
+            .map(|rule| match rule {
+                EndRule::Whole => 'W',
+                EndRule::Cut => 'C',
+                EndRule::Ordered { .. } => 'O',
+                EndRule::Marked | EndRule::PerKind => 'M',
+            })
+            .collect()
     }
 
-    /// `m` with its cut turned off, so a haystack that ends in a terminator
-    /// runs the marked search.
-    fn uncut(mut m: StrMatcher) -> StrMatcher {
+    /// Whether every kind of final terminator is cut.
+    fn cuts(m: &StrMatcher) -> bool {
+        rules(m) == "CCCCCC"
+    }
+
+    fn orders(m: &StrMatcher) -> bool {
+        rules(m).contains('O')
+    }
+
+    /// Whether `m` answers a final terminator through the literals that end
+    /// every match, which no rule changes.
+    fn ends_in_literals(m: &StrMatcher) -> bool {
+        matches!(&m.plan, Plan::LineEnd(le) if matches!(le.java, JavaEnd::Literals { .. }))
+    }
+
+    /// `m` with its cut, whole and ordered rules turned off and any end run
+    /// replaced by its regex, so a haystack that ends in a terminator runs the
+    /// marked search.
+    fn unruled(mut m: StrMatcher) -> StrMatcher {
         if let Plan::LineEnd(le) = &mut m.plan {
-            le.cut = false;
+            le.rule = EndRule::Marked;
+            le.per_kind = None;
         }
-        m
+        by_regex(m)
     }
 
     /// `pattern` built with whole ends turned off: a [`Plan::LineEnd`] with
@@ -5906,28 +6578,29 @@ mod line_end_cut {
     }
 
     /// `find`, `find_from` at every offset, `find_iter`, `split` and the
-    /// count agree on `m` and `oracle`.
-    fn assert_same(m: &StrMatcher, oracle: &StrMatcher, hay: &[u8], label: &str) {
+    /// count agree on `m` and `reference`.
+    fn assert_same(m: &StrMatcher, reference: &StrMatcher, hay: &[u8], label: &str) {
         let first = |x: &StrMatcher| x.find(hay).map(|g| (g.start, g.end));
-        assert_eq!(first(m), first(oracle), "find {label}");
+        assert_eq!(first(m), first(reference), "find {label}");
+        assert_eq!(m.is_match(hay), reference.is_match(hay), "is_match {label}");
         for from in 0..=hay.len() + 1 {
             let at = |x: &StrMatcher| {
                 x.try_find_from(hay, from)
                     .unwrap()
                     .map(|g| (g.start, g.end))
             };
-            assert_eq!(at(m), at(oracle), "find_from {from} {label}");
+            assert_eq!(at(m), at(reference), "find_from {from} {label}");
         }
         assert_eq!(
             spans(m.find_iter(hay)),
-            spans(oracle.find_iter(hay)),
+            spans(reference.find_iter(hay)),
             "find_iter {label}"
         );
         let pieces = |x: &StrMatcher| x.split(hay).collect::<Vec<&[u8]>>();
-        assert_eq!(pieces(m), pieces(oracle), "split {label}");
+        assert_eq!(pieces(m), pieces(reference), "split {label}");
         assert_eq!(
             m.find_iter(hay).count(),
-            oracle.find_iter(hay).count(),
+            reference.find_iter(hay).count(),
             "count {label}"
         );
     }
@@ -5942,9 +6615,9 @@ mod line_end_cut {
         ENDINGS.iter().map(move |e| format!("{base}{e}"))
     }
 
-    /// A dialect's oracle fixture: each pattern written with no flags, and
+    /// A dialect's reference fixture: each pattern written with no flags, and
     /// the haystacks it runs on.
-    fn fixture(text: &str) -> (Vec<String>, Vec<String>) {
+    pub(super) fn fixture(text: &str) -> (Vec<String>, Vec<String>) {
         let rows: Vec<serde_json::Value> = text
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
@@ -5966,7 +6639,7 @@ mod line_end_cut {
 
     /// Real log lines of at most 96 bytes from every committed source: one
     /// ASCII line in 500 and one other line in 20, 16 lines in all.
-    fn corpus_lines() -> Vec<String> {
+    pub(super) fn corpus_lines() -> Vec<String> {
         use std::collections::BTreeSet;
 
         use crate::sub::strmatch::shared_tests::corpus::{
@@ -6001,7 +6674,7 @@ mod line_end_cut {
     }
 
     /// The dialects whose fixtures read `$` before a final terminator.
-    fn dialects() -> [(Dialect, &'static str); 3] {
+    pub(super) fn dialects() -> [(Dialect, &'static str); 3] {
         [
             (
                 Dialect::Java,
@@ -6026,7 +6699,8 @@ mod line_end_cut {
     fn the_cut_and_eol_find_what_the_marked_search_finds_over_the_corpus() {
         let lines = corpus_lines();
         let joined: Vec<String> = lines.chunks(3).map(|three| three.join("\n")).collect();
-        let (mut cut, mut whole, mut eol, mut kept, mut compared) = (0_usize, 0, 0, 0, 0_usize);
+        let (mut cut, mut whole, mut ordered, mut eol, mut kept, mut compared) =
+            (0_usize, 0, 0, 0, 0, 0_usize);
         for (dialect, text) in dialects() {
             let (patterns, hays) = fixture(text);
             let builder = StrMatcher::builder().dialect(dialect);
@@ -6039,15 +6713,16 @@ mod line_end_cut {
                     continue;
                 }
                 assert!(dialect != Dialect::Java || !has_eol(&m), "{pattern:?}");
-                let oracle = if wholes(&m, &line_end) {
+                let reference = if wholes(&m, &line_end) {
                     whole += 1;
-                    line_end
-                } else if cuts(&m) {
-                    cut += 1;
-                    uncut(builder.build(pattern).unwrap())
+                    by_regex(line_end)
+                } else if rules(&m) != "MMMMMM" {
+                    cut += usize::from(rules(&m).contains('C'));
+                    ordered += usize::from(orders(&m));
+                    unruled(builder.build(pattern).unwrap())
                 } else if has_eol(&m) {
                     eol += 1;
-                    no_eol(builder.build(pattern).unwrap())
+                    by_regex(no_eol(builder.build(pattern).unwrap()))
                 } else {
                     kept += 1;
                     continue;
@@ -6055,24 +6730,25 @@ mod line_end_cut {
                 for hay in hays.iter().chain(&lines).chain(&joined) {
                     for hay in endings(hay) {
                         let label = format!("{dialect:?} {pattern:?} on {hay:?}");
-                        assert_same(&m, &oracle, hay.as_bytes(), &label);
+                        assert_same(&m, &reference, hay.as_bytes(), &label);
                         compared += 1;
                     }
                 }
             }
         }
         println!(
-            "cut {cut} patterns, whole {whole}, eol on {eol}, kept the marked search on {kept}, {compared} haystacks"
+            "cut {cut} patterns, whole {whole}, ordered {ordered}, eol on {eol}, kept the marked search on {kept}, {compared} haystacks"
         );
         assert!(cut >= 100, "{cut} patterns cut");
         assert!(whole >= 5, "{whole} patterns whole");
         assert!(eol >= 15, "{eol} patterns with eol");
-        assert!(kept >= 12, "{kept} patterns kept");
+        assert!(kept >= 10, "{kept} patterns kept");
     }
 
-    /// Each `$` after a greedy, unbounded repeat of a class holding every
-    /// terminator: the last field, path segment or value of a line.
-    const WHOLE: [&str; 10] = [
+    /// Each `$` reached after a greedy, unbounded repeat of a class holding
+    /// every terminator stops, through groups, branches and skippable
+    /// repeats: the last field, path segment, value or list item of a line.
+    const WHOLE: [&str; 16] = [
         r"[^ ]+$",
         r"[^,]*$",
         r#"[^"]+$"#,
@@ -6083,19 +6759,18 @@ mod line_end_cut {
         r"(?s).*$",
         r"(?s)(.+)$",
         r"(?:x[^ ]+|[^,]*)$",
+        r"([^=]+)=([^;]+)(;|$)",
+        r"^[^,]+(?:,[^,]+)*$",
+        r"^[^:]+(?:::(?:[^:]+))?$",
+        r"[^ ]+($)",
+        r"a?[^ ]+(?:=[^=]*)?$",
+        r"[^ ]+(?:,|$|[^k]*$)",
     ];
 
-    /// Near misses that keep the marked search: lazy, bounded, a look between,
-    /// a branch without the repeat, a class missing a terminator, and text
-    /// after `$`, which the dialect refuses or hands to the backtracking tier.
-    const NOT_WHOLE: [&str; 6] = [
-        r"[^ ]+?$",
-        r"[^ ]{1,5}$",
-        r"[^ ]+\b$",
-        r"(?:foo|[^ ]+)$",
-        r"[^ \n]+$",
-        r"[^ ]*$\r\n",
-    ];
+    /// Near misses that keep the marked search: a look between, a branch
+    /// without the repeat, a class missing a terminator, and text after `$`,
+    /// which the dialect refuses or hands to the backtracking tier.
+    const NOT_WHOLE: [&str; 4] = [r"[^ ]+\b$", r"(?:foo|[^ ]+)$", r"[^ \n]+$", r"[^ ]*$\r\n"];
 
     /// In every dialect, each [`WHOLE`] pattern is built whole and finds what
     /// the marked search finds on real log lines, alone and joined three to a
@@ -6110,12 +6785,12 @@ mod line_end_cut {
             let builder = StrMatcher::builder().dialect(dialect);
             for pattern in WHOLE {
                 let m = builder.build(pattern).unwrap();
-                let oracle = marked(&builder, pattern).unwrap();
-                assert!(wholes(&m, &oracle), "{dialect:?} {pattern:?} is whole");
+                let reference = marked(&builder, pattern).unwrap();
+                assert!(wholes(&m, &reference), "{dialect:?} {pattern:?} is whole");
                 for hay in lines.iter().chain(&joined) {
                     for hay in endings(hay).chain([format!("{hay}\n\n")]) {
                         let label = format!("{dialect:?} {pattern:?} on {hay:?}");
-                        assert_same(&m, &oracle, hay.as_bytes(), &label);
+                        assert_same(&m, &reference, hay.as_bytes(), &label);
                     }
                 }
             }
@@ -6132,7 +6807,195 @@ mod line_end_cut {
                 near += 1;
             }
         }
-        assert!(near >= 10, "{near} near misses built");
+        assert!(near >= 7, "{near} near misses built");
+    }
+
+    /// Java patterns and the rule each kind of final terminator gets, in the
+    /// order `\n`, `\r`, `\r\n`, U+0085, U+2028, U+2029: whole, cut, ordered
+    /// or marked. ASCII `\s` holds `\n` and `\r` and `\S` the rest, so a class
+    /// reads some kinds and misses others, and `\r\n` with one of its two
+    /// characters held takes no rule but ordered or marked.
+    const PER_KIND: [(&str, &str); 11] = [
+        (r"\w+=\S+$", "CCCWWW"),
+        (r"[^\r\n]+$", "CCCWWW"),
+        (r"[^\n]+$", "CWOWWW"),
+        (r"[^\r]+$", "WCOWWW"),
+        (r"\s+$", "WWWCCC"),
+        (r"\s*$", "WWWMMM"),
+        (r"\w+$", "CCCCCC"),
+        (r"[^ ]+?$", "OOOOOO"),
+        (r"[^\r]+?$", "OCOOOO"),
+        (
+            r"(?i)^\s*(==|!=|[<>]=?|after|since|before|until)?\s*(.+?)\s*$",
+            "WWWCCC",
+        ),
+        (r"(?:[^,\n]+,)?\S+$", "CMMWWW"),
+    ];
+
+    /// Each [`PER_KIND`] pattern gets the rules it lists and finds what the
+    /// marked search finds on real log lines, alone and joined three to a
+    /// haystack, ending in every terminator, in none and in two `\n`.
+    #[test]
+    fn java_reads_each_kind_of_terminator_by_its_own_rule() {
+        let lines = corpus_lines();
+        let joined: Vec<String> = lines.chunks(3).map(|three| three.join("\n")).collect();
+        for java_empty in [false, true] {
+            let builder = StrMatcher::builder()
+                .dialect(Dialect::Java)
+                .java_empty_matches(java_empty);
+            for (pattern, want) in PER_KIND {
+                let m = builder.build(pattern).unwrap();
+                assert_eq!(rules(&m), want, "{pattern:?}");
+                let reference = unruled(marked(&builder, pattern).unwrap());
+                for hay in lines.iter().chain(&joined) {
+                    for hay in endings(hay).chain([format!("{hay}\n\n")]) {
+                        let label = format!("{pattern:?} java_empty={java_empty} on {hay:?}");
+                        assert_same(&m, &reference, hay.as_bytes(), &label);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The kind index of a haystack's final terminator is the one `ENDINGS`
+    /// lists it at: `\n`, `\r\n`, `\r`, U+0085, U+2028, U+2029, and `\r` for a
+    /// `\n\r` ending.
+    #[test]
+    fn the_kind_index_names_the_final_terminator() {
+        let kinds = [0, 2, 1, 3, 4, 5, 1];
+        for (ending, kind) in ENDINGS.iter().zip(kinds) {
+            let hay = format!("ab{ending}");
+            let t = Terminators::Java.final_in(hay.as_bytes()).unwrap();
+            assert_eq!(
+                Terminators::Java.kind(hay.as_bytes(), t),
+                kind,
+                "{ending:?}"
+            );
+        }
+        assert_eq!(Terminators::Java.final_in(b"ab"), None);
+        assert_eq!(Terminators::Lf.kind(b"ab\n", 2), 0);
+    }
+
+    /// d27, d37 and d47 of the d-set on its 27 real haystacks, each also
+    /// ending in every terminator, find what the marked search finds in the
+    /// dialects that read a `$` before one.
+    #[test]
+    fn the_d_set_finds_what_the_marked_search_finds() {
+        fn load(bytes: &[u8]) -> Vec<String> {
+            let (mut out, mut at) = (Vec::new(), 0);
+            while at < bytes.len() {
+                let len = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+                out.push(String::from_utf8(bytes[at + 4..at + 4 + len].to_vec()).unwrap());
+                at += 4 + len;
+            }
+            out
+        }
+        let pats = load(include_bytes!(
+            "../../../../examples/line-end-data/d-pats.bin"
+        ));
+        let hays = load(include_bytes!(
+            "../../../../examples/line-end-data/d-hays.bin"
+        ));
+        assert_eq!(hays.len(), 27);
+        for dialect in [Dialect::Java, Dialect::Pcre] {
+            let builder = StrMatcher::builder().dialect(dialect);
+            for at in [27, 37, 47] {
+                let pattern = &pats[at];
+                let m = builder.build(pattern).unwrap();
+                let reference = unruled(marked(&builder, pattern).unwrap());
+                for hay in &hays {
+                    for hay in endings(hay) {
+                        let label = format!("d{at} {dialect:?} on {hay:?}");
+                        assert_same(&m, &reference, hay.as_bytes(), &label);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A class loop after a prefix of one length that takes no terminator:
+    /// lazy, bounded, a single class or a short key before it.
+    const ORDERED: [&str; 10] = [
+        r"[^ ]+?$",
+        r"[^ ]{2,}?$",
+        r"[^ ]{1,5}$",
+        r"[^ ]{2,4}$",
+        r"\s$",
+        r"[^a]$",
+        r"k=[^ ]+?$",
+        r"k=[^ ]*?$",
+        r"[0-9]\s$",
+        r"[ab]k[^ ]{1,2}?$",
+    ];
+
+    /// Near misses that keep the marked search: a prefix of more than one
+    /// length, and a branch before `$`.
+    const NOT_ORDERED: [&str; 3] = [r"a*[^ ]+?$", r"\w+=[^ ]+?$", r"(?:k|[^ ]+)$"];
+
+    /// In every dialect, each [`ORDERED`] pattern is built ordered, or ends
+    /// in literals as Java's six-character `\s` does, and finds
+    /// what the marked search finds on real log lines, alone and joined three
+    /// to a haystack, ending in every terminator, in none and in two `\n`.
+    /// Each [`NOT_ORDERED`] pattern keeps the marked search, and
+    /// `a*[^ ]+?$` on `aaa\n` takes the `\n`.
+    #[test]
+    fn an_ordered_end_finds_what_the_marked_search_finds() {
+        let lines = corpus_lines();
+        let joined: Vec<String> = lines.chunks(3).map(|three| three.join("\n")).collect();
+        for (dialect, _) in dialects() {
+            let builder = StrMatcher::builder().dialect(dialect);
+            for pattern in ORDERED {
+                let m = builder.build(pattern).unwrap();
+                assert!(
+                    orders(&m) || ends_in_literals(&m),
+                    "{dialect:?} {pattern:?} is ordered"
+                );
+                let reference = unruled(builder.build(pattern).unwrap());
+                for hay in lines.iter().chain(&joined) {
+                    for hay in endings(hay).chain([format!("{hay}\n\n")]) {
+                        let label = format!("{dialect:?} {pattern:?} on {hay:?}");
+                        assert_same(&m, &reference, hay.as_bytes(), &label);
+                    }
+                }
+            }
+            for pattern in NOT_ORDERED {
+                let m = builder.build(pattern).unwrap();
+                assert!(!orders(&m), "{dialect:?} {pattern:?} isn't ordered");
+            }
+            let m = builder.build(r"a*[^ ]+?$").unwrap();
+            assert_eq!(
+                m.find(b"aaa\n").map(|g| (g.start, g.end)),
+                Some((0, 4)),
+                "{dialect:?}"
+            );
+        }
+    }
+
+    /// The lazy bench row's pattern on the firewall line with its `\n` finds
+    /// the two spans the marked search finds: the last field, then the `\n`.
+    #[test]
+    fn the_lazy_last_field_finds_two_spans() {
+        let line = "date=2024-01-01 action=deny src=10.0.0.1 dst=10.0.0.2\n";
+        let m = StrMatcher::builder()
+            .dialect(Dialect::Pcre)
+            .build(r"[^ ]+?$")
+            .unwrap();
+        let t = line.len() - 1;
+        let start = line.rfind(' ').unwrap() + 1;
+        assert_eq!(
+            spans(m.find_iter(line.as_bytes())),
+            [(start, t), (t, t + 1)]
+        );
+        let reference = unruled(
+            StrMatcher::builder()
+                .dialect(Dialect::Pcre)
+                .build(r"[^ ]+?$")
+                .unwrap(),
+        );
+        assert_eq!(
+            spans(m.find_iter(line.as_bytes())),
+            spans(reference.find_iter(line.as_bytes()))
+        );
     }
 
     #[test]
@@ -6171,11 +7034,11 @@ mod line_end_cut {
         for (builder, pattern, want) in rows {
             let m = builder.build(pattern).unwrap();
             assert_eq!(cuts(&m), *want, "{pattern:?}");
-            let oracle = uncut(builder.build(pattern).unwrap());
+            let reference = unruled(builder.build(pattern).unwrap());
             for hay in hays {
                 for hay in endings(hay) {
                     let label = format!("{pattern:?} on {hay:?}");
-                    assert_same(&m, &oracle, hay.as_bytes(), &label);
+                    assert_same(&m, &reference, hay.as_bytes(), &label);
                 }
             }
         }
@@ -6219,6 +7082,424 @@ mod line_end_cut {
         }
         println!("split: {checked} pattern and haystack pairs");
         assert!(checked >= 20_000, "{checked} pairs");
+    }
+
+    /// Chains of class runs that end the haystack, each inside its last class.
+    const RUNS: [&str; 24] = [
+        r"[^ ]+$",
+        r"[^ ]+?$",
+        r"[^ \n]+$",
+        r"[^\n]+$",
+        r"\w+=\S+$",
+        r"\w+=\S+?$",
+        r"key=\S+$",
+        r"\d+:\S+$",
+        r"\d+$",
+        r"\d{2,}$",
+        r"a\w+$",
+        r"\w{3}=\S+$",
+        r"\S\S+$",
+        r"[a-z]+$",
+        r"\w+$",
+        r"x+$",
+        r"[a-f0-9]{2}:[a-f0-9:]+$",
+        // A last class that takes the terminator, greedy and lazy: a start has
+        // two ends, at the haystack's end and before its final terminator.
+        r"\w+=[^ ]+$",
+        r"\w+=[^ ]+?$",
+        r"[^\n]+?$",
+        r"\s+$",
+        r"\s+?$",
+        r"[ \n]+$",
+        r"[ \n]+?$",
+    ];
+
+    /// How each dialect reads `$`.
+    fn run_builders() -> [(&'static str, StrMatcherBuilder); 6] {
+        [
+            ("plain", StrMatcher::builder()),
+            ("java_line_end", StrMatcher::builder().java_line_end(true)),
+            (
+                "ascii",
+                StrMatcher::builder()
+                    .java_line_end(true)
+                    .ascii_classes(true),
+            ),
+            ("pcre", StrMatcher::builder().dialect(Dialect::Pcre)),
+            ("java", StrMatcher::builder().dialect(Dialect::Java)),
+            ("python", StrMatcher::builder().dialect(Dialect::Python)),
+        ]
+    }
+
+    /// The plan `m` searches with, under any line-end wrapper.
+    fn core(m: &mut StrMatcher) -> &mut Plan {
+        match &mut m.plan {
+            Plan::LineEnd(le) => &mut le.inner,
+            plan => plan,
+        }
+    }
+
+    fn has_run(m: &mut StrMatcher) -> bool {
+        matches!(core(m), Plan::Shape(ShapeOp::EndRun(_)))
+    }
+
+    /// `m` with its end run, when it has one, replaced by what `f` makes of it.
+    fn rework(mut m: StrMatcher, f: impl FnOnce(EndRun) -> Plan) -> StrMatcher {
+        let slot = core(&mut m);
+        *slot = match std::mem::replace(slot, Plan::Shape(ShapeOp::ContainsByte(0))) {
+            Plan::Shape(ShapeOp::EndRun(run)) => f(*run),
+            other => other,
+        };
+        m
+    }
+
+    /// `m` searched by the regex behind its end run.
+    fn by_regex(m: StrMatcher) -> StrMatcher {
+        rework(m, |run| Plan::Meta(Box::new(run.into_regex())))
+    }
+
+    /// `m` with an end run whose regex finds nothing.
+    fn run_alone(m: StrMatcher) -> StrMatcher {
+        rework(m, |run| {
+            Plan::Shape(ShapeOp::EndRun(Box::new(run.with_failing_fallback())))
+        })
+    }
+
+    /// [`assert_same`], and `is_match` and `find_within` agree too.
+    fn assert_run_same(m: &StrMatcher, reference: &StrMatcher, hay: &[u8], label: &str) {
+        assert_same(m, reference, hay, label);
+        assert_eq!(m.is_match(hay), reference.is_match(hay), "is_match {label}");
+        for to in 0..=hay.len() {
+            let within = |x: &StrMatcher| x.find_within(hay, 0, to).map(|g| (g.start, g.end));
+            assert_eq!(within(m), within(reference), "find_within 0..{to} {label}");
+        }
+    }
+
+    /// Haystacks that end a chain at its edges: runs, the lead's byte, empty
+    /// and short ones, characters past ASCII at each end.
+    const RUN_HAYS: [&str; 33] = [
+        "",
+        "a",
+        " ",
+        "=",
+        "a=",
+        "=a",
+        "a=b",
+        "a=b c",
+        "x a=b",
+        "a=b a=b",
+        "a==b",
+        "k=v=w",
+        "key=value",
+        "ab cd=ef",
+        "1:2",
+        "12:3 4:5",
+        " a=b ",
+        "a  b",
+        "\u{e9}=x",
+        "x=\u{e9}",
+        "\u{e9}",
+        "a \u{e9}b=c",
+        "3f-a9",
+        "line one\nk=v",
+        "k=v\nk=w",
+        "k=v\r\nk=w",
+        "xx yy",
+        "\n",
+        " \n",
+        "a\n\n",
+        "k=\n",
+        "k=v \n",
+        "a \n b",
+    ];
+
+    /// Bytes that aren't UTF-8, inside and at the end of a run.
+    const RUN_BYTES: [&[u8]; 9] = [
+        b"a=b\xFF",
+        b"\xFFa=b",
+        b"a=\xFFb",
+        b"x \xC3",
+        b"k=v\xC3\xA9\xFF",
+        b"\x85",
+        b"a=b\xE2\x80",
+        b"a \xC3\xA9=b\xF0\x9F",
+        b"\xFF",
+    ];
+
+    fn ending_bytes(base: &[u8]) -> impl Iterator<Item = Vec<u8>> + '_ {
+        ENDINGS.iter().map(move |e| [base, e.as_bytes()].concat())
+    }
+
+    #[test]
+    fn a_chain_of_class_runs_that_ends_the_haystack_is_an_end_run() {
+        for pattern in RUNS {
+            let m = StrMatcher::new(pattern).unwrap();
+            assert_eq!(
+                (m.tier(), m.reason()),
+                (Tier::Byte, "byte:end-run"),
+                "{pattern:?}"
+            );
+        }
+        let not = [
+            r"\w+\S+$",
+            r"\d+\S+$",
+            r"a*\S+$",
+            r"(\S+)$",
+            r"\S{1,5}$",
+            r"\S*$",
+            r"\S+\b$",
+            r"(?m)\S+$",
+            r"^\S+$",
+            r"\S+$|x",
+            r"[a-z]\d+$",
+            r"\w+=\u{e9}+$",
+            r"\w+=\S$",
+            r"\S+",
+            r"\w{1,3}=\S+$",
+            r"\w+=\w+=\S+$",
+        ];
+        for pattern in not {
+            let m = StrMatcher::new(pattern).unwrap();
+            assert_ne!(m.reason(), "byte:end-run", "{pattern:?}");
+        }
+        let folded = StrMatcher::builder()
+            .ascii_case_insensitive(true)
+            .build(r"\w+=\S+$")
+            .unwrap();
+        assert_ne!(folded.reason(), "byte:end-run");
+    }
+
+    /// Each chain, under every reading of `$`, on real log lines, the fixtures'
+    /// haystacks and edge ones, each ending in every terminator, finds what
+    /// its regex finds. A second matcher whose regex finds nothing agrees on
+    /// ASCII haystacks, so the scan answered.
+    #[test]
+    fn an_end_run_finds_what_its_regex_finds_over_the_corpus() {
+        let lines = corpus_lines();
+        let joined: Vec<String> = lines.chunks(3).map(|three| three.join("\n")).collect();
+        let (mut plain, mut wrapped, mut compared) = (0_usize, 0_usize, 0_usize);
+        for (reading, builder) in run_builders() {
+            for pattern in RUNS {
+                let Ok(mut m) = builder.build(pattern) else {
+                    continue;
+                };
+                if !has_run(&mut m) {
+                    continue;
+                }
+                if matches!(m.plan, Plan::LineEnd(_)) {
+                    wrapped += 1;
+                } else {
+                    plain += 1;
+                }
+                let reference = by_regex(builder.build(pattern).unwrap());
+                let alone = run_alone(builder.build(pattern).unwrap());
+                let texts = RUN_HAYS.iter().map(|h| (*h).to_owned());
+                for hay in texts
+                    .chain(lines.iter().cloned())
+                    .chain(joined.iter().cloned())
+                {
+                    for hay in endings(&hay) {
+                        let label = format!("{reading} {pattern:?} on {hay:?}");
+                        assert_run_same(&m, &reference, hay.as_bytes(), &label);
+                        if hay.is_ascii() {
+                            assert_run_same(&alone, &reference, hay.as_bytes(), &label);
+                        }
+                        compared += 1;
+                    }
+                }
+                for base in RUN_BYTES {
+                    for hay in ending_bytes(base) {
+                        let label = format!("{reading} {pattern:?} on {hay:?}");
+                        assert_run_same(&m, &reference, &hay, &label);
+                        compared += 1;
+                    }
+                }
+            }
+        }
+        println!("end runs: {plain} plain, {wrapped} wrapped, {compared} haystacks");
+        assert!(plain >= 15, "{plain} plain end runs");
+        assert!(wrapped >= 60, "{wrapped} wrapped end runs");
+    }
+
+    /// A haystack with a byte past ASCII where the last class may hold one is
+    /// the regex's.
+    #[test]
+    fn a_wide_byte_in_the_run_goes_to_the_regex() {
+        let m = StrMatcher::new(r"[^ ]+$").unwrap();
+        let hay = "a \u{e9}\u{e9}".as_bytes();
+        assert_eq!(m.find(hay).map(|g| (g.start, g.end)), Some((2, 6)));
+        assert_eq!(m.find(b"a \xFF\xFF").map(|g| (g.start, g.end)), None);
+        assert_eq!(m.find(b"a b\xFFc").map(|g| (g.start, g.end)), Some((4, 5)));
+        let ascii = StrMatcher::builder()
+            .ascii_classes(true)
+            .build(r"\S+$")
+            .unwrap();
+        assert_eq!(
+            ascii.find("\u{e9} ab".as_bytes()).map(|g| (g.start, g.end)),
+            Some((3, 5))
+        );
+    }
+
+    mod random {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        /// Each chain under each reading of `$`, built once, with the same
+        /// built on its regex.
+        static PAIRS: std::sync::LazyLock<Vec<(String, StrMatcher, StrMatcher)>> =
+            std::sync::LazyLock::new(|| {
+                let mut pairs = Vec::new();
+                for (reading, builder) in run_builders() {
+                    for pattern in RUNS {
+                        let Ok(mut m) = builder.build(pattern) else {
+                            continue;
+                        };
+                        if has_run(&mut m) {
+                            let reference = by_regex(builder.build(pattern).unwrap());
+                            pairs.push((format!("{reading} {pattern:?}"), m, reference));
+                        }
+                    }
+                }
+                pairs
+            });
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(512))]
+
+            #[test]
+            fn an_end_run_agrees_with_its_regex_on_random_bytes(
+                hay in prop::collection::vec(
+                    prop::sample::select(vec![
+                        b'a', b'b', b'x', b'1', b'f', b'-', b':', b' ', b'=', b'\n', b'\r',
+                        0xC3, 0xA9, 0x85, 0xC2, 0xFF, 0xE2, 0x80, 0xA8,
+                    ]),
+                    0..14,
+                ),
+            ) {
+                for (label, m, reference) in PAIRS.iter() {
+                    assert_run_same(m, reference, &hay, label);
+                }
+            }
+        }
+    }
+}
+
+/// meta's dense DFA gate, raised by two states a capture group.
+mod dense_state_limit {
+    use regex_automata::nfa::thompson::{self, WhichCaptures};
+    use regex_syntax::hir::Hir;
+
+    use super::line_end_cut::{corpus_lines, dialects, fixture};
+    use super::*;
+    use crate::sub::strmatch::strmatch::classify::{DENSE_DEFAULT, dense_state_limit};
+
+    const KV: &str = r"([^=]+)=([^;]+)(;|$)";
+
+    fn nfa_states(hir: &Hir, which: WhichCaptures) -> usize {
+        thompson::Compiler::new()
+            .configure(thompson::Config::new().which_captures(which))
+            .build_from_hir(hir)
+            .unwrap()
+            .states()
+            .len()
+    }
+
+    /// A group adds exactly two forward NFA states over ASCII classes, and at
+    /// least two where a repeat copies it or a Unicode class compiles
+    /// apart. An upstream change to capture states fails here.
+    #[test]
+    fn a_group_adds_two_nfa_states() {
+        for (pattern, groups, exact) in [
+            (KV, 3, true),
+            (r"^[^,]+(?:,[^,]+)*$", 0, true),
+            (r"(?P<k>\w+)=(?P<v>\S*)", 2, false),
+            (r"(?P<k>[a-z]+)=(?P<v>[a-z0-9]*)", 2, true),
+            (r"(a|b)*c", 1, true),
+            (r"(ab){2,3}", 1, false),
+        ] {
+            let hir = regex_syntax::parse(pattern).unwrap();
+            assert_eq!(
+                hir.properties().explicit_captures_len(),
+                groups,
+                "{pattern}"
+            );
+            let extra =
+                nfa_states(&hir, WhichCaptures::All) - nfa_states(&hir, WhichCaptures::Implicit);
+            if exact {
+                assert_eq!(extra, 2 * groups, "{pattern}");
+            } else {
+                assert!(extra >= 2 * groups, "{pattern}: {extra}");
+            }
+        }
+    }
+
+    /// The kv pattern's limit is meta's default plus 6, and its forward NFA
+    /// fits under it. A pattern with no group keeps the default.
+    #[test]
+    fn the_kv_pattern_fits_the_raised_limit() {
+        let default = regex_automata::meta::Config::new()
+            .get_dfa_state_limit()
+            .unwrap();
+        let kv = regex_syntax::parse(KV).unwrap();
+        assert_eq!(dense_state_limit(&kv), Some(default + 6));
+        assert!(nfa_states(&kv, WhichCaptures::All) <= default + 6);
+        assert!(nfa_states(&kv, WhichCaptures::All) > default);
+        let none = regex_syntax::parse(r"[^=]+=[^;]+(?:;|$)").unwrap();
+        assert_eq!(dense_state_limit(&none), Some(default));
+    }
+
+    fn spans(m: &StrMatcher, hay: &[u8]) -> (Vec<Match>, Vec<Vec<Option<Match>>>) {
+        let found = m.find_iter(hay).collect();
+        let groups = m
+            .captures_iter(hay)
+            .map(|c| (0..c.group_len()).map(|i| c.get(i)).collect())
+            .collect();
+        (found, groups)
+    }
+
+    /// Every fixture pattern of every dialect, built with the raised limit
+    /// and with meta's default, finds the same spans and groups on the
+    /// fixture's haystacks, real log lines, invalid UTF-8 and the empty
+    /// haystack.
+    #[test]
+    fn the_raised_limit_finds_what_the_default_finds() {
+        let mut hays: Vec<Vec<u8>> = corpus_lines().into_iter().map(String::into_bytes).collect();
+        hays.extend([
+            Vec::new(),
+            b"a=\xff\xfe;b=\xc3".to_vec(),
+            b"\x80key=value\n".to_vec(),
+        ]);
+        let (mut patterns_run, mut compared) = (0_usize, 0_usize);
+        for (dialect, text) in dialects() {
+            let (patterns, fixture_hays) = fixture(text);
+            let builder = StrMatcher::builder().dialect(dialect);
+            for pattern in &patterns {
+                let Ok(raised) = builder.build(pattern) else {
+                    continue;
+                };
+                DENSE_DEFAULT.with(|on| on.set(true));
+                let default = builder.build(pattern);
+                DENSE_DEFAULT.with(|on| on.set(false));
+                let default = default.unwrap();
+                patterns_run += 1;
+                let all = fixture_hays
+                    .iter()
+                    .map(String::as_bytes)
+                    .chain(hays.iter().map(Vec::as_slice));
+                for hay in all {
+                    assert_eq!(
+                        spans(&raised, hay),
+                        spans(&default, hay),
+                        "{dialect:?} {pattern:?} on {:?}",
+                        String::from_utf8_lossy(hay)
+                    );
+                    compared += 1;
+                }
+            }
+        }
+        println!("{patterns_run} patterns, {compared} pattern and haystack pairs");
+        assert!(patterns_run >= 300, "{patterns_run} patterns");
     }
 }
 
@@ -6330,5 +7611,1154 @@ mod tier_snapshot {
             want.lines().count(),
             moved.join("\n")
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 13. The walk a dense literal scan switches to
+// ---------------------------------------------------------------------------
+
+mod walk {
+    use aho_corasick::{AhoCorasick, Match, MatchKind};
+    use proptest::prelude::*;
+
+    use super::scan::{Density, LiteralScan, Trace, Walker, dfa_bytes};
+    use super::{StrMatcher, StrMatcherSet};
+    use crate::sub::strmatch::shared_tests::corpus::{file_bytes, words};
+
+    /// Each match's start, end and pattern id.
+    type Found = Vec<(usize, usize, usize)>;
+
+    fn listed(it: impl Iterator<Item = Match>) -> Found {
+        it.map(|m| (m.start(), m.end(), m.pattern().as_usize()))
+            .collect()
+    }
+
+    /// The walker's matches alone, each search from the last match's end.
+    fn walked(w: &Walker, hay: &[u8]) -> Found {
+        let mut at = 0;
+        std::iter::from_fn(|| {
+            let m = w.find_in(hay, at, hay.len())?;
+            at = m.end();
+            Some(m)
+        })
+        .map(|m| (m.start(), m.end(), m.pattern().as_usize()))
+        .collect()
+    }
+
+    /// aho-corasick in the caller's order: leftmost-first under `fold`, and
+    /// leftmost-longest as a merged set builds it.
+    fn references(words: &[String], fold: bool) -> Vec<(LiteralScan, AhoCorasick)> {
+        let ac = |kind| {
+            AhoCorasick::builder()
+                .match_kind(kind)
+                .ascii_case_insensitive(fold)
+                .build(words)
+                .unwrap()
+        };
+        let mut out = Vec::new();
+        if let Some(scan) = LiteralScan::new(words, fold) {
+            out.push((scan, ac(MatchKind::LeftmostFirst)));
+        }
+        if !fold {
+            let scan = LiteralScan::longest(words, false).unwrap();
+            out.push((scan, ac(MatchKind::LeftmostLongest)));
+        }
+        out
+    }
+
+    /// The switching iterator, the walk from the first byte and the walker
+    /// alone against the references, as a pass flag and a message each.
+    fn agree(words: &[String], fold: bool, hay: &[u8]) -> Vec<(bool, String)> {
+        let mut out = Vec::new();
+        for (scan, ac) in references(words, fold) {
+            let want = listed(ac.find_iter(hay));
+            let Some(w) = scan.walker() else { continue };
+            let mut forced = scan.find_iter(hay);
+            forced.switch();
+            for (name, got) in [
+                ("switching", listed(scan.find_iter(hay))),
+                ("walked from 0", listed(forced)),
+                ("walker", walked(w, hay)),
+            ] {
+                let kind = ac.match_kind();
+                out.push((
+                    got == want,
+                    format!("{kind:?} fold {fold} {name}: {got:?} vs {want:?}"),
+                ));
+            }
+        }
+        out
+    }
+
+    /// The first `max` bytes of a corpus file cut at a line end, and its
+    /// lines each followed by 40 bytes no literal matches, so a scan of them
+    /// switches both ways.
+    fn heads(source: &str, path: &str, max: usize) -> [Vec<u8>; 2] {
+        let log = file_bytes(source, path);
+        let cut = log.len().min(max);
+        let end = log[..cut]
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(cut, |i| i + 1);
+        let head = log[..end].to_vec();
+        let spaced = head
+            .split_inclusive(|&b| b == b'\n')
+            .flat_map(|line| line.iter().copied().chain([b'~'; 40]))
+            .collect();
+        [head, spaced]
+    }
+
+    /// Words of the sshd, nginx and firewall logs, each searched on its own
+    /// log's heads and on sshd's.
+    fn corpus(max: usize) -> Vec<(Vec<String>, Vec<u8>)> {
+        let mut out = Vec::new();
+        for (source, path) in [
+            ("own-syslog", "3164/sshd.log"),
+            ("own-nginx", "access.log"),
+            ("logtriage", "samples/f5-asm/malicious/f5_asm_attacks.log"),
+        ] {
+            let log = file_bytes(source, path);
+            for n in [6, 17, 32, 64] {
+                let w = words(&log, n);
+                let sshd = heads("own-syslog", "3164/sshd.log", max);
+                for hay in heads(source, path, max).into_iter().chain(sshd) {
+                    out.push((w.clone(), hay));
+                }
+            }
+        }
+        out
+    }
+
+    /// Test 1 on the corpus: every engine agrees with the references.
+    #[test]
+    fn walk_agrees_on_the_corpus_heads() {
+        for (words, hay) in corpus(4096) {
+            for fold in [false, true] {
+                for (ok, msg) in agree(&words, fold, &hay) {
+                    assert!(ok, "{} words: {msg}", words.len());
+                }
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(1024))]
+
+        /// Test 1 on generated sets: words from a small alphabet, so many
+        /// start one another, with fillers short enough to switch and long
+        /// enough to hand back.
+        #[test]
+        fn walk_agrees_with_the_references(
+            words in prop::collection::vec("[aqbr1A]{1,6}", 2..48),
+            picks in prop::collection::vec(
+                (0..48usize, prop::sample::select(vec!["", " ", "q", "A1", "~~~~~~~~~~~~~~~~~~~~"])),
+                0..80,
+            ),
+            fold in any::<bool>(),
+        ) {
+            let mut hay: Vec<u8> = Vec::new();
+            for (i, filler) in picks {
+                hay.extend_from_slice(words[i % words.len()].as_bytes());
+                hay.extend_from_slice(filler.as_bytes());
+            }
+            for (ok, msg) in agree(&words, fold, &hay) {
+                prop_assert!(ok, "{}", msg);
+            }
+            let re = regex::bytes::RegexBuilder::new(
+                &words.iter().map(|w| regex::escape(w)).collect::<Vec<_>>().join("|"),
+            )
+            .case_insensitive(fold)
+            .unicode(false)
+            .build()
+            .unwrap();
+            let want: Vec<(usize, usize)> = re.find_iter(&hay).map(|g| (g.start(), g.end())).collect();
+            if let Some(scan) = LiteralScan::new(&words, fold) {
+                let got: Vec<(usize, usize)> = scan.find_iter(&hay).map(|m| (m.start(), m.end())).collect();
+                prop_assert_eq!(got, want);
+            }
+        }
+    }
+
+    /// Test 3: the walker finds Teddy's match in every span of short
+    /// haystacks, where the walk can end on either side of a match.
+    #[test]
+    fn walker_keeps_inside_every_span() {
+        let mut walked = 0;
+        for (words, hay) in corpus(160) {
+            for fold in [false, true] {
+                for (scan, _) in references(&words, fold) {
+                    let Some(w) = scan.walker() else { continue };
+                    walked += 1;
+                    for from in 0..=hay.len() {
+                        for to in from..=hay.len() {
+                            assert_eq!(
+                                w.find_in(&hay, from, to),
+                                scan.find_in(&hay, from, to),
+                                "{} words fold {fold} {from}..{to}",
+                                words.len()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(walked > 0);
+    }
+
+    /// Test 2: the walk forced at every match index, and the hand-back to
+    /// Teddy at every byte the walk is in its start state, leave the matches
+    /// as they were.
+    #[test]
+    fn every_switch_point_keeps_the_matches() {
+        for (words, hay) in corpus(1024) {
+            for fold in [false, true] {
+                for (scan, ac) in references(&words, fold) {
+                    let Some(w) = scan.walker() else { continue };
+                    let want = listed(ac.find_iter(&hay));
+                    let label = format!("{} words {:?} fold {fold}", words.len(), ac.match_kind());
+                    for k in 0..=want.len() {
+                        let mut it = scan.find_iter(&hay);
+                        let mut got = listed(it.by_ref().take(k));
+                        it.switch();
+                        got.extend(listed(it));
+                        assert_eq!(got, want, "{label} walk at match {k}");
+                    }
+                    for at in w.start_states(&hay) {
+                        let before = want.iter().take_while(|m| m.1 <= at).count();
+                        let mut it = scan.find_iter(&hay);
+                        let mut got = listed(it.by_ref().take(before));
+                        it.hand_back(at);
+                        got.extend(listed(it));
+                        assert_eq!(got, want, "{label} hand back at {at}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Test 5: 8 threads search one matcher, one merged set and one scan on
+    /// text that switches both ways, until the scan's last rung is planned
+    /// and 2 passes on, and each finds the references' matches every pass.
+    #[test]
+    fn threads_switch_on_one_matcher() {
+        let [_, hay] = heads("own-syslog", "3164/sshd.log", usize::MAX);
+        let log = file_bytes("own-syslog", "3164/sshd.log");
+        let words = words(&log, 32);
+        let re = regex::bytes::Regex::new(&words.join("|")).unwrap();
+        let spans: Vec<(usize, usize)> = re.find_iter(&hay).map(|g| (g.start(), g.end())).collect();
+        let longest = AhoCorasick::builder()
+            .match_kind(MatchKind::LeftmostLongest)
+            .build(&words)
+            .unwrap();
+        let merged = listed(longest.find_iter(&hay));
+        assert_ne!(spans, []);
+        let m = StrMatcher::new(&words.join("|")).unwrap();
+        let set = StrMatcherSet::new(&words).unwrap();
+        let scan = LiteralScan::new(&words, false).unwrap();
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    let mut after = 0;
+                    while after < 2 {
+                        if scan.rungs_planned() == Some(2) {
+                            after += 1;
+                        }
+                        let got: Vec<(usize, usize)> =
+                            m.find_iter(&hay).map(|g| (g.start, g.end)).collect();
+                        assert_eq!(got, spans);
+                        let got: Found = set
+                            .find_iter(&hay)
+                            .map(|g| (g.start, g.end, g.index))
+                            .collect();
+                        assert_eq!(got, merged);
+                        let got: Vec<(usize, usize)> =
+                            scan.find_iter(&hay).map(|g| (g.start(), g.end())).collect();
+                        assert_eq!(got, spans);
+                    }
+                });
+            }
+        });
+    }
+
+    fn triple(m: Match) -> (usize, usize, usize) {
+        (m.start(), m.end(), m.pattern().as_usize())
+    }
+
+    /// Rules from no walk to a walk on every near match, each held to the
+    /// references.
+    fn rules() -> Vec<Density> {
+        let mut out = Vec::new();
+        for gap in [1, 16, 64] {
+            for fill in [1, 24] {
+                for trial in [0, 4] {
+                    for step in [0, 4] {
+                        for quiet in [2, 32] {
+                            out.push(Density {
+                                gap,
+                                fill,
+                                trial,
+                                step,
+                                quiet,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Test 1 on the rule: no setting moves a match.
+    #[test]
+    fn every_rule_keeps_the_matches() {
+        for (words, hay) in corpus(1024) {
+            for fold in [false, true] {
+                for (scan, ac) in references(&words, fold) {
+                    if scan.walker().is_none() {
+                        continue;
+                    }
+                    let want = listed(ac.find_iter(&hay));
+                    for rule in rules() {
+                        let got = listed(scan.find_iter(&hay).with_rule(rule));
+                        assert_eq!(got, want, "{} words fold {fold} {rule:?}", words.len());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Test 2: `next`, `fold`, `count`, `each` and the matcher's own loop
+    /// agree, and so does `next` `k` times then `fold`, or `each` stopped
+    /// after `k`.
+    #[test]
+    fn entry_points_agree() {
+        for (words, hay) in corpus(1024) {
+            for fold in [false, true] {
+                for (scan, ac) in references(&words, fold) {
+                    let want = listed(ac.find_iter(&hay));
+                    let label = format!("{} words fold {fold} {:?}", words.len(), ac.match_kind());
+                    let mut it = scan.find_iter(&hay);
+                    let by_next: Found = std::iter::from_fn(|| it.next()).map(triple).collect();
+                    assert_eq!(by_next, want, "next {label}");
+                    assert_eq!(scan.find_iter(&hay).count(), want.len(), "count {label}");
+                    for k in 0..=want.len() {
+                        let mut it = scan.find_iter(&hay);
+                        let head: Found = (0..k).map_while(|_| it.next()).map(triple).collect();
+                        let got = it.fold(head, |mut v, m| {
+                            v.push(triple(m));
+                            v
+                        });
+                        assert_eq!(got, want, "next {k} then fold {label}");
+                        let mut got = Vec::new();
+                        scan.find_iter(&hay).each(|m| {
+                            got.push(triple(m));
+                            got.len() < k
+                        });
+                        assert_eq!(got, want[..k.max(1).min(want.len())], "each to {k} {label}");
+                    }
+                }
+                if fold
+                    || words
+                        .iter()
+                        .any(|w| w.bytes().any(|b| !b.is_ascii_alphanumeric()))
+                {
+                    continue;
+                }
+                let m = StrMatcher::new(&words.join("|")).unwrap();
+                let mut each = Vec::new();
+                m.each_match(&hay, |g| {
+                    each.push((g.start, g.end));
+                    true
+                });
+                let iter: Vec<(usize, usize)> =
+                    m.find_iter(&hay).map(|g| (g.start, g.end)).collect();
+                assert_eq!(each, iter, "{} words each_match", words.len());
+            }
+        }
+    }
+
+    /// Words of a web firewall log that the sshd head never holds.
+    fn firewall_words(n: usize) -> Vec<String> {
+        let [head, _] = heads("own-syslog", "3164/sshd.log", 4096);
+        let log = file_bytes("logtriage", "samples/f5-asm/malicious/f5_asm_attacks.log");
+        let words: Vec<String> = words(&log, usize::MAX)
+            .into_iter()
+            .filter(|w| !head.windows(w.len()).any(|h| h == w.as_bytes()))
+            .take(n)
+            .collect();
+        assert_eq!(words.len(), n);
+        words
+    }
+
+    /// `hits`, then firewall words that neither start nor are started by
+    /// one of them, 32 words in all.
+    fn with_misses(hits: &[&str]) -> Vec<String> {
+        let mut words: Vec<String> = hits.iter().map(|&w| w.to_owned()).collect();
+        for w in firewall_words(64) {
+            if words.len() == 32 {
+                break;
+            }
+            if !hits.iter().any(|h| h.starts_with(&*w) || w.starts_with(h)) {
+                words.push(w);
+            }
+        }
+        words
+    }
+
+    /// The longest line of a real key=value firewall log.
+    fn fortigate_line() -> Vec<u8> {
+        let log = file_bytes("logtriage", "samples/fortigate/benign/fortigate_normal.log");
+        log.split(|&b| b == b'\n')
+            .max_by_key(|l| l.len())
+            .unwrap()
+            .to_vec()
+    }
+
+    /// The matches and trace of one pass, the scan's walker built first.
+    fn traced(words: &[String], fold: bool, hay: &[u8]) -> (usize, Trace) {
+        let scan = LiteralScan::new(words, fold).unwrap();
+        let _ = scan.walker();
+        let mut it = scan.find_iter(hay);
+        let n = it.fold_on(0, |n, _| n + 1);
+        (n, it.trace())
+    }
+
+    /// Test 3: the rule walks a dense run, leaves sparse text and missing
+    /// sets on Teddy, and switches once a cluster.
+    #[test]
+    fn the_rule_walks_where_matches_are_dense() {
+        let [sshd, _] = heads("own-syslog", "3164/sshd.log", 4096);
+        let log = file_bytes("own-syslog", "3164/sshd.log");
+        let (n, trace) = traced(&words(&log, 32), false, &sshd);
+        assert!(trace.walked * 100 >= n * 95, "{n} matches {trace:?}");
+        let [nginx, _] = heads("own-nginx", "access.log", 4096);
+        let fortigate = fortigate_line();
+        let mut quiet = vec![
+            (with_misses(&["Dec", "port", "user"]), false, sshd.clone()),
+            (
+                vec!["and ".to_owned(), "or ".to_owned()],
+                true,
+                sshd.clone(),
+            ),
+        ];
+        for n in [17, 32, 64] {
+            quiet.push((firewall_words(n), false, nginx.clone()));
+            quiet.push((firewall_words(n), false, fortigate.clone()));
+        }
+        for (words, fold, hay) in quiet {
+            let (n, trace) = traced(&words, fold, &hay);
+            assert_eq!(
+                trace.switches,
+                0,
+                "{} words {n} matches {trace:?}",
+                words.len()
+            );
+        }
+        let clusters = sshd
+            .split(|&b| b == b'\n')
+            .filter(|l| l.windows(16).any(|w| w == b"example.com sshd"))
+            .count();
+        let (n, trace) = traced(
+            &with_misses(&["mail", "example", "com", "sshd"]),
+            false,
+            &sshd,
+        );
+        assert_eq!(trace.switches, clusters, "{n} matches {trace:?}");
+    }
+
+    /// Test 5: one pass over the sshd head doesn't pay for the walker, 8
+    /// threads searching it again build one between them, and a job dense
+    /// throughout builds it on its first pass.
+    #[test]
+    fn the_walker_waits_until_it_pays() {
+        let [hay, _] = heads("own-syslog", "3164/sshd.log", 4096);
+        let words = words(&file_bytes("own-syslog", "3164/sshd.log"), 32);
+        let scan = LiteralScan::new(&words, false).unwrap();
+        let want: Vec<(usize, usize)> =
+            scan.find_iter(&hay).map(|m| (m.start(), m.end())).collect();
+        assert!(!scan.walker_built());
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..1024 {
+                        let got: Vec<(usize, usize)> =
+                            scan.find_iter(&hay).map(|m| (m.start(), m.end())).collect();
+                        assert_eq!(got, want);
+                        if scan.walker_built() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        assert!(scan.walker_built());
+        let mut it = scan.find_iter(&hay);
+        assert_eq!(it.fold_on(0, |n, _| n + 1), want.len());
+        assert!(it.trace().switches > 0, "{:?}", it.trace());
+        let long = hay.repeat(16);
+        let scan = LiteralScan::new(&words, false).unwrap();
+        let mut it = scan.find_iter(&long);
+        assert_eq!(it.fold_on(0, |n, _| n + 1), want.len() * 16);
+        assert!(scan.walker_built());
+        assert!(it.trace().switches > 0, "{:?}", it.trace());
+    }
+
+    /// One dense line ahead of 64 KiB with no match buys no walker: the
+    /// text ahead counts only once an eighth of the build is owed.
+    #[test]
+    fn one_dense_line_buys_no_walker() {
+        let words = words(&file_bytes("own-syslog", "3164/sshd.log"), 64);
+        let [hay, _] = heads("own-syslog", "3164/sshd.log", 4096);
+        let line = hay.split_inclusive(|&b| b == b'\n').next().unwrap();
+        let text = [line, &vec![b'~'; 64 * 1024]].concat();
+        let scan = LiteralScan::new(&words, false).unwrap();
+        let mut it = scan.find_iter(&text);
+        let _ = it.fold_on(0, |n, _| n + 1);
+        assert!(!scan.walker_built());
+    }
+
+    /// Hostile sets search as aho-corasick does and never panic: a walker
+    /// past its budget or past Teddy's 64 patterns is never built, and 64
+    /// literals sharing a 4 KiB prefix price their walker past what a 64 KiB
+    /// job saves.
+    #[test]
+    fn hostile_sets_buy_no_walker_they_cannot_afford() {
+        let prefix = "p".repeat(4096);
+        let shared: Vec<String> = (0..64).map(|i| format!("{prefix}{i:02}")).collect();
+        let chain: Vec<String> = (1..=40).map(|n| "a".repeat(n)).collect();
+        let many: Vec<String> = (0..5000).map(|i| format!("w{i}x")).collect();
+        let cases: [(&str, Vec<String>); 8] = [
+            ("2", vec!["ab".into(), "cd".into()]),
+            (
+                "64 one byte",
+                (0..64u8)
+                    .map(|b| char::from(b'!' + b).to_string())
+                    .collect(),
+            ),
+            ("64", (0..64).map(|i| format!("k{i:02}")).collect()),
+            ("65", (0..65).map(|i| format!("k{i:02}")).collect()),
+            ("5000", many),
+            ("shared 4 KiB prefix", shared),
+            ("prefix chain", chain),
+            ("twice", vec!["dup".into(), "dup".into(), "other".into()]),
+        ];
+        for (name, set) in cases {
+            let mut text = Vec::new();
+            for w in set.iter().cycle().take(4096) {
+                text.extend_from_slice(w.as_bytes());
+                text.push(b' ');
+                if text.len() >= 64 * 1024 {
+                    break;
+                }
+            }
+            let ac = AhoCorasick::builder()
+                .match_kind(MatchKind::LeftmostFirst)
+                .build(&set)
+                .unwrap();
+            let spans = |it: &mut dyn Iterator<Item = Match>| -> Vec<(usize, usize)> {
+                it.map(|m| (m.start(), m.end())).collect()
+            };
+            let want = spans(&mut ac.find_iter(&text));
+            let Some(scan) = LiteralScan::new(&set, false) else {
+                continue;
+            };
+            assert_eq!(spans(&mut scan.find_iter(&text)), want, "{name}");
+            if matches!(name, "65" | "5000" | "shared 4 KiB prefix") {
+                assert!(!scan.walker_built(), "{name}");
+            }
+        }
+    }
+
+    /// Test 6: three matches close together then a long gap fill once, and
+    /// the failed trial doubles the fill the iterator needs, so it doesn't
+    /// try again. On the key=value firewall log's own words a line at a
+    /// time, no iterator fails more than once.
+    #[test]
+    fn a_failed_trial_is_not_repeated() {
+        let mut set: Vec<String> = ["aaa", "bbb", "ccc"].map(str::to_owned).into();
+        set.extend((0..14).map(|i| format!("q{i}z")));
+        let hay = [&[b'~'; 60][..], b"aaa bbb ccc"].concat().repeat(20);
+        let (n, trace) = traced(&set, false, &hay);
+        assert_eq!(n, 60);
+        assert_eq!((trace.switches, trace.failed), (1, 1), "{trace:?}");
+        let log = file_bytes("logtriage", "samples/fortigate/benign/fortigate_normal.log");
+        for n in [17, 32, 64] {
+            let words = words(&log, n);
+            let scan = LiteralScan::new(&words, false).unwrap();
+            let _ = scan.walker();
+            for line in log.split(|&b| b == b'\n') {
+                let mut it = scan.find_iter(line);
+                let _ = it.fold_on(0, |n, _| n + 1);
+                assert!(it.trace().failed <= 1, "{n} words {:?}", it.trace());
+            }
+        }
+    }
+
+    /// 64 literals of `len` bytes over the letters and digits, none a prefix
+    /// of another.
+    fn long_literals(len: usize) -> Vec<String> {
+        const SYMBOLS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        let mut state = 0x9e37_79b9_u32;
+        (0..64)
+            .map(|i| {
+                let mut l = format!("{i:02}");
+                while l.len() < len {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    let at = usize::try_from(state).unwrap() % SYMBOLS.len();
+                    l.push(char::from(SYMBOLS[at]));
+                }
+                l
+            })
+            .collect()
+    }
+
+    /// Test 8: a walker's table stays inside [`dfa_bytes`], a set past the
+    /// budget stays on Teddy, and only a Teddy of more than 16 patterns
+    /// walks, a folded literal counting once a case.
+    #[test]
+    fn the_walk_keeps_inside_its_budget() {
+        let log = file_bytes("own-syslog", "3164/sshd.log");
+        let folded = ["password", "secret", "authorization"].map(str::to_owned);
+        let mut sets = vec![(folded.to_vec(), true), (firewall_words(64), false)];
+        sets.extend([17, 32, 64].map(|n| (words(&log, n), false)));
+        sets.push((long_literals(16), false));
+        for (set, fold) in &sets {
+            let scan = LiteralScan::new(set, *fold).unwrap();
+            let used = scan.walker().unwrap().memory_usage();
+            let estimate = dfa_bytes(set, *fold);
+            assert!(used <= estimate, "{} words: {used} > {estimate}", set.len());
+        }
+        let hostile = long_literals(4096);
+        assert!(dfa_bytes(&hostile, false) > 64 << 20);
+        assert!(
+            LiteralScan::new(&hostile, false)
+                .unwrap()
+                .walker()
+                .is_none()
+        );
+        let and_or = ["and ", "or "].map(str::to_owned);
+        assert!(LiteralScan::new(&and_or, true).unwrap().walker().is_none());
+        for (n, walks) in [(8, false), (16, false), (17, true)] {
+            let scan = LiteralScan::new(&words(&log, n), false).unwrap();
+            assert_eq!(scan.walker().is_some(), walks, "{n} words");
+        }
+    }
+
+    /// Test 7: a set with an empty literal steps past an empty match where
+    /// the last one ended, as aho-corasick's iterator does.
+    #[test]
+    fn empty_literals_step_past_their_match() {
+        let mut words: Vec<String> = (0..12).map(|i| format!("w{i}x")).collect();
+        words.push(String::new());
+        let ac = AhoCorasick::builder()
+            .match_kind(MatchKind::LeftmostFirst)
+            .build(&words)
+            .unwrap();
+        let scan = LiteralScan::new(&words, false).unwrap();
+        for hay in [&b""[..], b"w1x", b"w1xw2x", b"a w3x  w11x b", b"w1"] {
+            let want = listed(ac.find_iter(hay));
+            assert_eq!(listed(scan.find_iter(hay)), want, "{hay:?}");
+            let mut it = scan.find_iter(hay);
+            let by_next: Found = std::iter::from_fn(|| it.next()).map(triple).collect();
+            assert_eq!(by_next, want, "{hay:?}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 14. A plain word list skips the regex parser
+// ---------------------------------------------------------------------------
+
+mod word_list {
+    use proptest::prelude::*;
+
+    use super::{StrMatcher, StrMatcherBuilder};
+    use crate::sub::strmatch::shared_tests::corpus::{file_bytes, words};
+    use crate::sub::strmatch::strmatch::classify::{Options, WORDS_OFF, word_list_taken};
+    use crate::sub::strmatch::strmatch::plan::Plan;
+    use crate::sub::strmatch::strmatch::{Dialect, Tier};
+
+    /// `pattern` built by `builder` on the parse route alone.
+    fn parsed(builder: &StrMatcherBuilder, pattern: &str) -> Option<StrMatcher> {
+        WORDS_OFF.with(|off| off.set(true));
+        let built = builder.build(pattern);
+        WORDS_OFF.with(|off| off.set(false));
+        built.ok()
+    }
+
+    fn literals(m: &StrMatcher) -> Option<Vec<Vec<u8>>> {
+        match &m.plan {
+            Plan::LiteralOnly { literals, .. } => {
+                Some(literals.iter().map(|l| l.to_vec()).collect())
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the fast route built `pattern`, and every difference between
+    /// it and the parse route on `hays`.
+    fn differences(builder: &StrMatcherBuilder, pattern: &str, hays: &[&[u8]]) -> Vec<String> {
+        let (fast, slow) = (builder.build(pattern).ok(), parsed(builder, pattern));
+        let (Some(fast), Some(slow)) = (fast, slow) else {
+            return vec![format!("{pattern:?}: one route refused")];
+        };
+        let mut out = Vec::new();
+        let mut differ = |what: &str, same: bool| {
+            if !same {
+                out.push(format!("{pattern:?}: {what}"));
+            }
+        };
+        differ("tier", fast.tier() == slow.tier());
+        differ("reason", fast.reason() == slow.reason());
+        differ("hint", fast.hint() == slow.hint());
+        differ("non_empty", fast.never_empty() == slow.never_empty());
+        differ("boundary_safe", fast.boundary_safe == slow.boundary_safe);
+        differ("java_empty", fast.java_empty == slow.java_empty);
+        differ(
+            "groups",
+            fast.group_count == slow.group_count && fast.slot_count == slow.slot_count,
+        );
+        differ("literals", literals(&fast) == literals(&slow));
+        for hay in hays {
+            let spans = |m: &StrMatcher| -> Vec<(usize, usize)> {
+                m.find_iter(hay).map(|f| (f.start, f.end)).collect()
+            };
+            differ("find_iter", spans(&fast) == spans(&slow));
+        }
+        out
+    }
+
+    fn heads() -> Vec<Vec<u8>> {
+        [
+            ("own-syslog", "3164/sshd.log"),
+            ("own-nginx", "access.log"),
+            ("logtriage", "samples/f5-asm/malicious/f5_asm_attacks.log"),
+        ]
+        .iter()
+        .map(|(source, path)| {
+            let log = file_bytes(source, path);
+            log[..log.len().min(16 * 1024)].to_vec()
+        })
+        .collect()
+    }
+
+    /// Every word list of the corpus logs, and hostile ones, classifies and
+    /// matches the same on both routes, under every dialect.
+    #[test]
+    fn the_fast_route_matches_the_parse_route() {
+        let heads = heads();
+        let hays: Vec<&[u8]> = heads.iter().map(Vec::as_slice).collect();
+        let mut lists: Vec<String> = Vec::new();
+        for (source, path) in [
+            ("own-syslog", "3164/sshd.log"),
+            ("own-nginx", "access.log"),
+            ("logtriage", "samples/f5-asm/malicious/f5_asm_attacks.log"),
+        ] {
+            let log = file_bytes(source, path);
+            for n in [2, 17, 32, 64, 65, 256] {
+                lists.push(words(&log, n).join("|"));
+            }
+        }
+        lists.extend([
+            "ab|cd".into(),
+            "a|bc".into(),
+            "a|b|cd".into(),
+            "cd|a|b".into(),
+            "a|cd|b|e|fg".into(),
+            format!(
+                "{}|cd",
+                ('a'..='q').map(String::from).collect::<Vec<_>>().join("|")
+            ),
+            "dup|dup|other".into(),
+            "a|aa|aaa|aaaa".into(),
+            "user=root|uid=0|GET /|<script>|a&b|x~y|50%|'q'|\"q\"|k:v,w;z@h!".into(),
+            (0..3000)
+                .map(|i| format!("w{i}x"))
+                .collect::<Vec<_>>()
+                .join("|"),
+            (0..64)
+                .map(|i| format!("{}{i:02}", "p".repeat(4096)))
+                .collect::<Vec<_>>()
+                .join("|"),
+        ]);
+        let builders = [
+            StrMatcher::builder(),
+            StrMatcher::builder().dialect(Dialect::Java),
+            StrMatcher::builder().dialect(Dialect::JavaScript),
+        ];
+        for builder in &builders {
+            for list in &lists {
+                let diffs = differences(builder, list, &hays);
+                assert!(diffs.is_empty(), "{diffs:?}");
+            }
+        }
+    }
+
+    /// Patterns the fast route has to leave to the parser.
+    #[test]
+    fn anything_else_takes_the_parse_route() {
+        let off = |builder: &StrMatcherBuilder, pattern: &str| {
+            let fast = builder.build(pattern);
+            let slow = parsed(builder, pattern);
+            match (fast, slow) {
+                (Ok(f), Some(s)) => f.tier() == s.tier() && f.reason() == s.reason(),
+                (Err(_), None) => true,
+                _ => false,
+            }
+        };
+        let plain = StrMatcher::builder();
+        for pattern in [
+            "a.c|def",
+            "abc|d+",
+            "abc|(def)",
+            "abc||def",
+            "|abc|def",
+            "abc|def|",
+            "abc|d\\ef",
+            "^abc|def",
+            "abc|def$",
+            "abc|d[e]f",
+            "abc|d#f",
+            "abc|d\u{e9}f",
+            "a|b|c",
+            "abc",
+            "abc|d?f",
+            "abc|d*f",
+            "abc|d{2}f",
+            "(?i)abc|def",
+        ] {
+            assert!(off(&plain, pattern), "{pattern:?}");
+            let p = word_list_taken(pattern, Options::default());
+            assert!(!p, "{pattern:?} took the fast route");
+        }
+        for builder in [
+            StrMatcher::builder().ascii_case_insensitive(true),
+            StrMatcher::builder().ascii_classes(true),
+            StrMatcher::builder().dialect(Dialect::Pcre),
+            StrMatcher::builder().dialect(Dialect::Python),
+        ] {
+            assert!(off(&builder, "abc|def"));
+        }
+        let taken = word_list_taken("abc|def", Options::default());
+        assert!(taken);
+        assert_eq!(plain.build("abc|def").unwrap().tier(), Tier::LiteralSet);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        /// Allow-list strings, `|` included, classify and match the same on
+        /// both routes, wherever both build.
+        #[test]
+        fn allow_list_strings_agree(
+            pattern in "[a-zA-Z0-9_:/=,;@%'\"<>!&~ |-]{1,40}",
+            hay in "[a-zA-Z0-9_:/=,;@%'\"<>!&~ -]{0,200}",
+        ) {
+            let builder = StrMatcher::builder();
+            if builder.build(&pattern).is_ok() || parsed(&builder, &pattern).is_some() {
+                let diffs = differences(&builder, &pattern, &[hay.as_bytes()]);
+                prop_assert!(diffs.is_empty(), "{:?}", diffs);
+            }
+        }
+    }
+}
+
+/// The regex tier's dense DFA, bought through `Payback` once the bytes
+/// searched repay its build.
+mod dense_upgrade {
+    use super::line_end_cut::{corpus_lines, dialects, fixture};
+    use super::*;
+    use crate::sub::strmatch::shared_tests::corpus::file_bytes;
+    use crate::sub::strmatch::strmatch::cached::CachedRegex;
+
+    const KV: &str = r"([^=]+)=([^;]+)(;|$)";
+
+    fn regex(m: &StrMatcher) -> &CachedRegex {
+        let Plan::Meta(regex) = &m.plan else {
+            panic!("{} isn't on the Regex tier", m.tier());
+        };
+        regex
+    }
+
+    fn spans(m: &StrMatcher, hay: &[u8]) -> (Vec<Match>, Vec<Vec<Option<Match>>>, bool) {
+        let found = m.find_iter(hay).collect();
+        let groups = m
+            .captures_iter(hay)
+            .map(|c| (0..c.group_len()).map(|i| c.get(i)).collect())
+            .collect();
+        (found, groups, m.is_match(hay))
+    }
+
+    /// Every fixture pattern with an upgrade finds the same spans, groups and
+    /// answer on the lazy regex and, forced, on the dense one, over the
+    /// fixture's haystacks, real log lines, invalid UTF-8 and the empty
+    /// haystack.
+    #[test]
+    fn the_dense_regex_finds_what_the_lazy_one_finds() {
+        let mut hays: Vec<Vec<u8>> = corpus_lines().into_iter().map(String::into_bytes).collect();
+        hays.extend([
+            Vec::new(),
+            b"a=\xff\xfe;b=\xc3".to_vec(),
+            b"\x80key=value\n".to_vec(),
+        ]);
+        let mut upgraded = 0_usize;
+        for (dialect, text) in dialects() {
+            let (patterns, fixture_hays) = fixture(text);
+            let builder = StrMatcher::builder().dialect(dialect);
+            for pattern in &patterns {
+                let Ok(m) = builder.build(pattern) else {
+                    continue;
+                };
+                let Plan::Meta(regex) = &m.plan else { continue };
+                let Some(upgrade) = regex.upgrade() else {
+                    continue;
+                };
+                let all: Vec<&[u8]> = fixture_hays
+                    .iter()
+                    .map(String::as_bytes)
+                    .chain(hays.iter().map(Vec::as_slice))
+                    .collect();
+                let lazy: Vec<_> = all.iter().map(|hay| spans(&m, hay)).collect();
+                assert!(
+                    upgrade.get().is_none(),
+                    "{dialect:?} {pattern:?} bought early"
+                );
+                if upgrade.force().is_none() {
+                    continue;
+                }
+                upgraded += 1;
+                for (hay, lazy) in all.iter().zip(lazy) {
+                    assert_eq!(
+                        spans(&m, hay),
+                        lazy,
+                        "{dialect:?} {pattern:?} on {:?}",
+                        String::from_utf8_lossy(hay)
+                    );
+                }
+            }
+        }
+        println!("{upgraded} patterns upgraded");
+        assert!(upgraded >= 100, "{upgraded} patterns upgraded");
+    }
+
+    /// The kv pattern stays lazy for its first lines of a firewall log and
+    /// buys the dense DFA within about 700 of them, after which every search
+    /// runs on it.
+    #[test]
+    fn the_kv_dense_dfa_waits_until_it_pays() {
+        let log = file_bytes("logtriage", "samples/fortigate/benign/fortigate_normal.log");
+        let line: Vec<u8> = log
+            .split(|&b| b == b'\n')
+            .max_by_key(|l| l.len())
+            .unwrap()
+            .to_vec();
+        let m = StrMatcher::builder()
+            .dialect(Dialect::Pcre)
+            .build(KV)
+            .unwrap();
+        let upgrade = regex(&m).upgrade().expect("the kv pattern has an upgrade");
+        // 33 NFA states.
+        assert_eq!(upgrade.terms().cost, 33 * 55_000 + 100_000);
+        let want = m.find_iter(&line).count();
+        let first = m.find(&line);
+        let mut lines = 0;
+        while upgrade.get().is_none() {
+            assert_eq!(m.find_iter(&line).count(), want);
+            assert_eq!(m.find(&line), first);
+            lines += 1;
+            assert!(lines < 2_000, "not bought after {lines} lines");
+        }
+        assert!(
+            (300..=1_000).contains(&lines),
+            "bought after {lines} lines: {upgrade:?}"
+        );
+        let bought: *const _ = upgrade.get().unwrap();
+        for _ in 0..lines {
+            assert_eq!(m.find_iter(&line).count(), want);
+            assert_eq!(m.find(&line), first);
+        }
+        assert!(std::ptr::eq(upgrade.get().unwrap(), bought), "bought twice");
+    }
+
+    /// A search counts towards the dense upgrade only the bytes it read, so
+    /// early matches in a large haystack buy nothing, and misses still do.
+    #[test]
+    fn an_early_match_in_a_large_haystack_buys_nothing() {
+        let build = || {
+            StrMatcher::builder()
+                .dialect(Dialect::Pcre)
+                .build(KV)
+                .unwrap()
+        };
+        let mut hay = b"a=1;".to_vec();
+        hay.resize(300 * 1024, b'x');
+        let m = build();
+        let r = regex(&m);
+        for _ in 0..100 {
+            assert_eq!(
+                r.search(&regex_automata::Input::new(&hay)).map(|f| f.end()),
+                Some(4)
+            );
+        }
+        assert!(
+            r.upgrade().unwrap().get().is_none(),
+            "bought on early matches"
+        );
+        // A `Plan` find counts the whole haystack before it searches, so its early matches buy.
+        let m = build();
+        for _ in 0..100 {
+            assert_eq!(m.find(&hay).map(|f| f.end), Some(4));
+        }
+        assert!(regex(&m).upgrade().unwrap().get().is_some());
+        let miss = vec![b'x'; 300 * 1024];
+        let searches: [fn(&StrMatcher, &[u8]) -> bool; 3] = [
+            |m: &StrMatcher, h: &[u8]| m.find(h).is_some(),
+            |m: &StrMatcher, h: &[u8]| regex(m).search(&regex_automata::Input::new(h)).is_some(),
+            |m: &StrMatcher, h: &[u8]| regex(m).is_match(h),
+        ];
+        for search in searches {
+            let m = build();
+            assert!(!search(&m, &miss));
+            assert!(
+                regex(&m).upgrade().unwrap().get().is_some(),
+                "a miss didn't count"
+            );
+        }
+    }
+
+    /// A search that found the upgrade unbuilt, settling after another thread
+    /// built it, leaves the bought regex to be picked.
+    #[test]
+    fn a_late_settle_keeps_the_bought_regex() {
+        let m = StrMatcher::builder()
+            .dialect(Dialect::Pcre)
+            .build(KV)
+            .unwrap();
+        let r = regex(&m);
+        let line = b"a=1;b=2;c=3";
+        let first = m.find(line);
+        assert!(r.upgrade().unwrap().force().is_some());
+        assert!(std::ptr::eq(r.settle_pick(None), r));
+        assert!(!std::ptr::eq(r.engine(0), r), "the bought regex is picked");
+        assert_eq!(m.find(line), first);
+        assert_eq!(m.find_iter(line).count(), 3);
+    }
+
+    /// A pattern whose NFA is past meta's dense state limit, a literal and a
+    /// pattern meta builds with no DFA get no upgrade, and a small one does.
+    #[test]
+    fn only_a_dense_dfa_meta_would_build_is_deferred() {
+        for (pattern, deferred) in [
+            (r"\w{50}", false),
+            (
+                r"(?:key|token|secret)\s*[:=]\s*([A-Za-z0-9_\-]{16,64})",
+                false,
+            ),
+            (r"[a-z]+@[a-z]+\.com", true),
+            (KV, true),
+        ] {
+            let m = StrMatcher::builder()
+                .dialect(Dialect::Pcre)
+                .build(pattern)
+                .unwrap();
+            let Plan::Meta(regex) = &m.plan else { continue };
+            assert_eq!(regex.upgrade().is_some(), deferred, "{pattern}");
+        }
+    }
+
+    /// Eight threads searching one matcher past its price build the dense
+    /// regex once, and each finds the same matches throughout.
+    #[test]
+    fn eight_threads_buy_one_dense_regex() {
+        let m = StrMatcher::builder()
+            .dialect(Dialect::Pcre)
+            .build(KV)
+            .unwrap();
+        let hay = b"a=1;b=2;c=3;dd=44;eee=555;".repeat(64);
+        let want = m.find_iter(&hay).count();
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..400 {
+                        assert_eq!(m.find_iter(&hay).count(), want);
+                    }
+                });
+            }
+        });
+        assert!(regex(&m).upgrade().unwrap().get().is_some());
+    }
+}
+
+mod verified_reads {
+    use super::*;
+
+    #[test]
+    fn line_end_find_within_keeps_the_span_match() {
+        let le = StrMatcher::builder()
+            .java_line_end(true)
+            .build("a+|b$")
+            .unwrap();
+        assert_eq!(
+            le.find_within(b"aaa", 0, 2),
+            StrMatcher::new("a+|b$").unwrap().find_within(b"aaa", 0, 2)
+        );
+    }
+
+    #[test]
+    fn line_end_find_within_reads_a_final_terminator_in_view() {
+        let le = StrMatcher::builder()
+            .java_line_end(true)
+            .build("a+|b$")
+            .unwrap();
+        let span = |from, to| le.find_within(b"aaa\n", from, to).map(|m| (m.start, m.end));
+        assert_eq!(span(0, 2), Some((0, 2)));
+        assert_eq!(span(0, 3), Some((0, 3)));
+        assert_eq!(span(1, 3), Some((1, 3)));
+    }
+
+    #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+    #[test]
+    fn js_backreference_after_a_later_quantifier_builds() {
+        for p in [r"(a)b*\1", r"(a)x?\1", r"(a)b{0,2}\1"] {
+            assert!(
+                StrMatcher::builder()
+                    .dialect(Dialect::JavaScript)
+                    .backtracking(true)
+                    .build(p)
+                    .is_ok(),
+                "{p}"
+            );
+        }
+    }
+
+    #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+    #[test]
+    fn python_reads_two_leading_flag_groups() {
+        let python = |p: &str| {
+            StrMatcher::builder()
+                .dialect(Dialect::Python)
+                .backtracking(true)
+                .build(p)
+        };
+        assert!(python("(?s)(?i)a").is_ok());
+        assert!(python("a(?i)b").is_err());
+    }
+
+    #[cfg(feature = "glob")]
+    #[test]
+    fn a_star_before_braces_keeps_the_leading_dot_rule() {
+        let g = GlobMatcher::builder()
+            .literal_separator(true)
+            .literal_leading_dot(true)
+            .build("*{?,a}")
+            .unwrap();
+        assert!(!g.is_match(b"."));
+        assert!(!g.is_match(b".a"));
+        assert!(g.is_match(b"a"));
+        assert!(g.is_match(b"xa"));
+        assert!(g.is_match(b"ab"));
     }
 }

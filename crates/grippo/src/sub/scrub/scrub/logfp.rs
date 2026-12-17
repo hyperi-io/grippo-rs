@@ -24,6 +24,7 @@
 //! the member, set apart by a blank, a quote, a bracket or a separator. A
 //! value joined to more text by a dash, a dot, a slash or a letter is none.
 
+use std::borrow::Borrow;
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::ops::Range;
@@ -85,7 +86,7 @@ pub enum LogFp {
 
 impl LogFp {
     /// Every member, epoch first.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: &'static [Self] = &[
         Self::Epoch,
         Self::EpochMs,
         Self::EpochUs,
@@ -140,7 +141,8 @@ impl FromStr for LogFp {
 
     fn from_str(name: &str) -> Result<Self, UnknownLogFp> {
         Self::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .find(|m| m.name() == name)
             .ok_or_else(|| UnknownLogFp(name.to_owned()))
     }
@@ -158,12 +160,20 @@ impl Default for LogFps {
 }
 
 impl LogFps {
-    pub(super) fn with(self, members: impl IntoIterator<Item = LogFp>) -> Self {
-        Self(members.into_iter().fold(self.0, |bits, m| bits | m.bit()))
+    pub(super) fn with<M: Borrow<LogFp>>(self, members: impl IntoIterator<Item = M>) -> Self {
+        Self(
+            members
+                .into_iter()
+                .fold(self.0, |bits, m| bits | m.borrow().bit()),
+        )
     }
 
-    pub(super) fn without(self, members: impl IntoIterator<Item = LogFp>) -> Self {
-        Self(members.into_iter().fold(self.0, |bits, m| bits & !m.bit()))
+    pub(super) fn without<M: Borrow<LogFp>>(self, members: impl IntoIterator<Item = M>) -> Self {
+        Self(
+            members
+                .into_iter()
+                .fold(self.0, |bits, m| bits & !m.borrow().bit()),
+        )
     }
 
     pub(super) const fn has(self, member: LogFp) -> bool {
@@ -218,8 +228,7 @@ impl<'f> RecordUnit<'f> {
     pub(super) fn take_held(&self) -> Vec<Held> {
         self.held
             .as_ref()
-            .map(|held| std::mem::take(&mut *held.borrow_mut()))
-            .unwrap_or_default()
+            .map_or_default(|held| std::mem::take(&mut *held.borrow_mut()))
     }
 }
 
@@ -308,6 +317,10 @@ impl<'u> Unit<'u> {
 /// as in `API key`, `Telegram API hash` or `client:key_hash`.
 const KEY_NAMES: usize = 4;
 
+/// The longest key [`names_credential`] reads. A longer one holds a
+/// credential's name, so no exemption reads it, and the read stays linear.
+const KEY_LIMIT: usize = 256;
+
 /// Whether a name in `text`, a run of [`pii::is_name_char`]s, holds a
 /// credential's name at any word. A name is read into its words by
 /// [`super::field::joined_words`] with the names after it on its line, up to
@@ -350,6 +363,9 @@ pub(super) fn names_credential(text: &str, credentials: &CredentialMatcher) -> b
         {
             key.push(' ');
             key.push_str(name);
+        }
+        if key.len() > KEY_LIMIT {
+            return true;
         }
         let words = super::field::joined_words(&key);
         let ends = words.match_indices('_').map(|(at, _)| at);

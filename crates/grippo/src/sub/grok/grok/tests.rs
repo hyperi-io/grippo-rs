@@ -146,13 +146,11 @@ fn a_bad_reference_says_why() {
 fn every_library_definition_expands_and_the_linear_engine_runs_all() {
     let lib = Library::default();
     let mut refused: Vec<&str> = lib
-        .defs
-        .keys()
+        .names()
         .filter(|name| {
             let e = expand_linear(&format!("%{{{name}}}"), &lib, Dialect::Rust).unwrap();
             regex_automata::meta::Regex::new(&e.regex).is_err()
         })
-        .map(String::as_str)
         .collect();
     refused.sort_unstable();
     assert!(refused.is_empty(), "{refused:?}");
@@ -1053,6 +1051,132 @@ fn a_shadowed_record_spends_the_backtrack_budget_once() {
     );
 }
 
+/// A pattern with a lookaround field that fancy-regex refuses fails the
+/// build, not the first record that needs fancy-regex. The linear engine takes
+/// `(?-u:\b)` and fancy-regex refuses the unicode switch.
+#[test]
+fn a_pattern_fancy_regex_refuses_fails_the_build() {
+    assert!(
+        Grok::builder("grok:test")
+            .pattern(r"%{WORD:w}(?-u:\b)")
+            .build()
+            .is_ok()
+    );
+    for patterns in [
+        &[r"%{WORD:w}-%{NUMBER:n}(?-u:\b)"][..],
+        &["%{WORD:w} %{INT:i}", r"%{WORD:w}-%{NUMBER:n}(?-u:\b)"],
+    ] {
+        let built = patterns
+            .iter()
+            .fold(Grok::builder("grok:test"), |b, p| b.pattern(*p))
+            .build();
+        assert!(
+            matches!(built, Err(GrokBuildError::Regex(_))),
+            "{patterns:?}: {built:?}"
+        );
+    }
+}
+
+/// Grok's exact reading of `line` as (field, value) pairs: each pattern's
+/// expansion with its lookarounds as written, on fancy-regex, the earliest
+/// match winning and a tie going to the pattern listed first.
+fn by_fancy(patterns: &[&str], line: &str) -> Option<Vec<(String, String)>> {
+    let lib = Library::default();
+    patterns
+        .iter()
+        .filter_map(|p| {
+            let e = expand(p, &lib, Dialect::Rust).unwrap();
+            let re = fancy_regex::Regex::new(&e.regex).unwrap();
+            let c = re.captures(line).unwrap()?;
+            let fields: Vec<(String, String)> = re
+                .capture_names()
+                .enumerate()
+                .filter_map(|(g, name)| {
+                    let i: usize = name?.strip_prefix('g')?.parse().ok()?;
+                    Some((e.captures[i].field.clone(), c.get(g)?.as_str().to_owned()))
+                })
+                .collect();
+            Some((c.get(0)?.start(), fields))
+        })
+        .min_by_key(|(start, _)| *start)
+        .map(|(_, fields)| fields)
+}
+
+/// Each pattern's own regex, for a list, builds on the first record the
+/// regex answers, and not at build, and a lone pattern never builds one. The
+/// answers are grok's exact reading on the first record and every later one,
+/// and four threads that reach them at once build them once and answer alike.
+#[test]
+fn each_patterns_regex_builds_on_the_first_record_that_needs_it() {
+    let builds = || super::parser::OWN_BUILDS.with(std::cell::Cell::get);
+    let fancy_searches = || super::backtrack::SEARCHES.with(std::cell::Cell::get);
+    // What a parse wrote, as (field, value) pairs.
+    let pairs = |written: Written| -> Option<Vec<(String, String)>> {
+        written.map(|f| f.into_iter().map(|(n, v, _)| (n, v)).collect())
+    };
+    let list = ["%{WORD:w}-%{NUMBER:n}", "%{WORD:w} %{INT:i}"];
+    let lines = [
+        "build-42 7",
+        "x 5",
+        "no-dash",
+        "ab -12",
+        "v-1.5 x",
+        "n 12-3",
+    ];
+    for patterns in [&list[..1], &list[..]] {
+        let (builds_before, fancy_before) = (builds(), fancy_searches());
+        let g = grok(patterns);
+        assert_eq!(
+            builds(),
+            builds_before,
+            "{patterns:?}: built with the parser"
+        );
+        for line in lines {
+            let want = by_fancy(patterns, line);
+            assert_eq!(
+                pairs(parse_by_regex(&g, line)),
+                want,
+                "{patterns:?} {line:?}"
+            );
+            assert_eq!(
+                pairs(parse_by_regex(&g, line)),
+                want,
+                "{patterns:?} {line:?}"
+            );
+            assert_eq!(pairs(parse(&g, line)), want, "{patterns:?} {line:?}");
+        }
+        let want_builds = usize::from(patterns.len() > 1);
+        assert_eq!(
+            builds() - builds_before,
+            want_builds,
+            "{patterns:?}: built once for a list"
+        );
+        assert!(
+            fancy_searches() > fancy_before,
+            "{patterns:?}: no line reached fancy-regex"
+        );
+    }
+    let g = grok(&list);
+    let start = std::sync::Barrier::new(4);
+    let (answers, built): (Vec<Written>, Vec<usize>) = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    let before = builds();
+                    let answer = parse_by_regex(&g, lines[0]);
+                    (answer, builds() - before)
+                })
+            })
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap()).unzip()
+    });
+    assert_eq!(built.iter().sum::<usize>(), 1, "{built:?}");
+    for answer in answers {
+        assert_eq!(pairs(answer), by_fancy(&list, lines[0]));
+    }
+}
+
 /// The shadow runs the regex first once the native-first latency, its
 /// fallback to the regex included, passes twice the regex-only latency. A
 /// sampled fallback books the regex's own time, read before the steps' whole
@@ -1094,42 +1218,155 @@ fn shadowed_fallbacks_switch_to_the_regex_first_past_twice_its_time() {
     }
 }
 
-/// The lenient engine's `SYSLOG5424PRI` takes up to five digits and its
-/// `PROG` takes a `:`. The stock definitions stop at 191 and before a `:`, and
-/// a caller that wants the other reading defines it.
+/// The stock `SYSLOG5424PRI`, `PROG` and `MONGO3_SEVERITY` read as the legacy
+/// files of logstash-patterns-core v4.3.4 (Apache-2.0,
+/// <https://github.com/logstash-plugins/logstash-patterns-core/tree/v4.3.4/patterns/legacy>)
+/// define them: `<%{NONNEGINT}>`, `[\x21-\x5a\x5c\x5e-\x7e]+` and `\w`.
+/// `SYSLOG5424SD` stays the RFC 5424 reading, as their `\[%{DATA}\]+` ends at
+/// an escaped `]` inside a value.
 #[test]
-fn stock_pri_and_prog_read_narrower_than_the_lenient_engine() {
-    let build = |p: &str, lib: Library| {
+fn four_stock_patterns_read_as_the_legacy_files_do() {
+    let build = |p: &str| {
         Grok::builder("grok:s")
             .pattern(p)
-            .library(lib)
+            .library(Library::default())
             .dialect(Dialect::Oniguruma)
             .build()
             .unwrap()
     };
-    let pri = "^%{SYSLOG5424PRI}%{GREEDYDATA:rest}$";
-    let stock = build(pri, Library::default());
-    assert_eq!(parse(&stock, "<999>x"), None);
+    let pri = build("^%{SYSLOG5424PRI}%{GREEDYDATA:rest}$");
+    for (line, value) in [("<999>x", "999"), ("<01>x", "01"), ("<123456>x", "123456")] {
+        assert_eq!(
+            parse(&pri, line),
+            text(&[("syslog5424_pri", value), ("rest", "x")]),
+            "{line}"
+        );
+    }
+    assert_eq!(parse(&pri, "<-1>x"), None);
+    let prog = build("^%{PROG:p}%{GREEDYDATA:r}$");
+    assert_eq!(parse(&prog, "a:b c"), text(&[("p", "a:b"), ("r", " c")]));
+    let severity = build("^%{MONGO3_SEVERITY:s} %{GREEDYDATA:r}$");
+    assert_eq!(parse(&severity, "x y"), text(&[("s", "x"), ("r", "y")]));
+    let field = |pattern: &str, line: &str, name: &str| {
+        parse(&build(pattern), line)
+            .unwrap()
+            .into_iter()
+            .find(|(n, _, _)| n == name)
+            .map(|(_, v, _)| v)
+    };
+    let syslog = "Oct 11 22:14:15 host a:b: msg";
     assert_eq!(
-        parse(&stock, "<165>x"),
-        text(&[("syslog5424_pri", "165"), ("rest", "x")])
+        field("^%{SYSLOGLINE}$", syslog, "program").as_deref(),
+        Some("a:b")
     );
-    let mut wide = Library::default();
-    wide.add("SYSLOG5424PRI", r"<(?P<syslog5424_pri>\d{1,5})>");
     assert_eq!(
-        parse(&build(pri, wide), "<999>x"),
-        text(&[("syslog5424_pri", "999"), ("rest", "x")])
+        field("^%{SYSLOGLINE}$", syslog, "message").as_deref(),
+        Some("msg")
     );
-    let prog = "^%{PROG:p}%{GREEDYDATA:r}$";
-    assert_eq!(
-        parse(&build(prog, Library::default()), "a:b c"),
-        text(&[("p", "a"), ("r", ":b c")])
-    );
-    let mut colon = Library::default();
-    colon.add("PROG", r"[\x21-\x5a\x5c\x5e-\x7e]+");
-    assert_eq!(
-        parse(&build(prog, colon), "a:b c"),
-        text(&[("p", "a:b"), ("r", " c")])
+    // (SD, the SD read when the line matches), each read by the steps and by
+    // the compiled code as the regex reads it. A value escapes `"`, `\` and
+    // `]`, and an unescaped `]` inside one is the pattern's reading too.
+    let compiled = grok(&["^%{SYSLOG5424LINE}$"]);
+    let steps = build("^%{SYSLOG5424LINE}$");
+    for (sd, read) in [
+        (r#"[a m="foo\] bar"]"#, Some(r#"[a m="foo\] bar"]"#)),
+        (r#"[a m="say \"hi\""]"#, Some(r#"[a m="say \"hi\""]"#)),
+        (r#"[a m="C:\\"]"#, Some(r#"[a m="C:\\"]"#)),
+        (r#"[a m="x\"] y"]"#, Some(r#"[a m="x\"] y"]"#)),
+        (r#"[a m="C:\\]x"]"#, Some(r#"[a m="C:\\]x"]"#)),
+        (r#"[a m=""]"#, Some(r#"[a m=""]"#)),
+        ("[x]", Some("[x]")),
+        (
+            r#"[x][a@1 m="1" n="2"][b@2 o="3"]"#,
+            Some(r#"[x][a@1 m="1" n="2"][b@2 o="3"]"#),
+        ),
+        (r#"[a m="v""#, None),
+        (r#"[a m="v" n="w""#, None),
+        (r#"[a m="a"b"]"#, None),
+        (r#"[a m="v\"]"#, None),
+        ("[a m=v]", None),
+        ("[a b]", None),
+        ("[]", None),
+        (r#"[a m="v"] [b n="w"]"#, Some(r#"[a m="v"]"#)),
+    ] {
+        let line = format!("<34>1 - host app proc msgid {sd} message");
+        let want = parse_by_regex(&compiled, &line);
+        let got = want.as_ref().and_then(|w| {
+            w.iter()
+                .find(|(n, _, _)| n == "syslog5424_sd")
+                .map(|(_, v, _)| v.as_str())
+        });
+        assert_eq!(got, read, "{line}");
+        assert_eq!(parse(&compiled, &line), want, "compiled on {line}");
+        assert_eq!(parse(&steps, &line), want, "steps on {line}");
+        assert!(
+            compiled
+                .stock_says(line.as_bytes())
+                .is_some_and(|s| s.is_some()),
+            "the compiled code leaves {line} to the regex"
+        );
+    }
+    // The steps run a held loop's passes in turn, so 200 elements, or a value
+    // of 360 characters, are theirs to settle.
+    for sd in [
+        r#"[a m="1"]"#.repeat(200),
+        format!(r#"[a m="{}"]"#, r#"x\"y"#.repeat(90)),
+    ] {
+        let line = format!("<34>1 - host app proc msgid {sd} message");
+        let want = parse_by_regex(&compiled, &line);
+        assert!(want.is_some(), "{line}");
+        assert_eq!(parse(&steps, &line), want, "steps on {line}");
+        assert_eq!(
+            steps.native_outcome(line.as_bytes()).map(|o| o.0),
+            Some(super::plan::Outcome::Matched),
+            "{line}"
+        );
+    }
+    // Every RFC 5424 line of the corpus: the compiled code settles each ASCII
+    // one, and it and the steps write what the regex does.
+    let files = [
+        ("own-syslog", "5424/dovecot.log"),
+        ("own-syslog", "5424/named.log"),
+        ("own-syslog", "5424/postfix.log"),
+        ("own-syslog", "5424/sshd.log"),
+        ("own-syslog", "5424/system.log"),
+        ("own-syslog", "5424/vsftpd.log"),
+        ("jc", "tests/fixtures/generic/syslog-5424.out"),
+        (
+            "jc",
+            "tests/fixtures/generic/syslog-5424-escaped-backslash.out",
+        ),
+        ("jc", "tests/fixtures/generic/syslog-5424-long-sd.out"),
+        ("logtriage", "samples/syslog/malicious/syslog_port_scan.log"),
+    ];
+    let (mut matched, mut with_sd) = (0, 0);
+    for (source, path) in files {
+        let bytes = crate::sub::grok::shared_tests::corpus::file_bytes(source, path);
+        for (_, line) in crate::sub::grok::shared_tests::corpus::lines(&bytes) {
+            let line = std::str::from_utf8(line).unwrap();
+            let want = parse_by_regex(&compiled, line);
+            assert_eq!(parse(&compiled, line), want, "{source} {path}: {line}");
+            assert_eq!(
+                parse(&steps, line),
+                want,
+                "steps on {source} {path}: {line}"
+            );
+            if line.is_ascii() {
+                assert!(
+                    compiled
+                        .stock_says(line.as_bytes())
+                        .is_some_and(|s| s.is_some()),
+                    "{source} {path}: {line}"
+                );
+            }
+            matched += usize::from(want.is_some());
+            with_sd +=
+                usize::from(want.is_some_and(|w| w.iter().any(|(n, _, _)| n == "syslog5424_sd")));
+        }
+    }
+    assert!(
+        matched > 400 && with_sd >= 14,
+        "{matched} lines, {with_sd} with SD"
     );
 }
 
@@ -1373,6 +1610,108 @@ fn the_oniguruma_line_break_is_one_break_whatever_the_platform() {
     assert_eq!(parse(&greedy, &lf), text(&[("name", "Administrator")]));
 }
 
+/// Code points apart by spaces or newlines in one `\x{...}` or `\o{...}` are
+/// those characters in turn, and `(?x)` skips comments but not a class's `#`,
+/// as Oniguruma reads them.
+#[test]
+fn oniguruma_code_points_and_flags_read_as_oniguruma_reads_them() {
+    let onig = |p: &str| {
+        Grok::builder("grok:x")
+            .pattern(p)
+            .dialect(Dialect::Oniguruma)
+            .build()
+    };
+    for (pattern, input, want) in [
+        (r"^(?<m>\x{41 42})$", "AB", Some("AB")),
+        (r"(?x)^(?<m>\x{41 42})$", "AB", Some("AB")),
+        (r"(?x)^(?<m>\x{41 42})$", "\u{4142}", None),
+        (r"^(?<m>\x{4142})$", "\u{4142}", Some("\u{4142}")),
+        (r"^(?<m>\x{00000041})$", "A", Some("A")),
+        ("^(?<m>\\x{41  0042\n43})$", "ABC", Some("ABC")),
+        (r"^(?<m>\x{41 42 })$", "AB", Some("AB")),
+        (r"^(?<m>\o{101 102})$", "AB", Some("AB")),
+        (r"^(?<m>\o{101})$", "A", Some("A")),
+        // A repeat takes the last code point.
+        (r"^(?<m>\x{41 42}+)$", "ABB", Some("ABB")),
+        (r"^(?<m>\x{41 42}+)$", "ABAB", None),
+        // In a class a `-` between two code points is a range.
+        (r"^(?<m>[\x{41 43-45}]+)$", "ADE", Some("ADE")),
+        (r"^(?<m>[\x{41 43-45}]+)$", "B", None),
+        (r"^(?<m>[\o{101 103-105}]+)$", "ADE", Some("ADE")),
+        (r"^(?<m>[-\x{43-45}]+)$", "-D", Some("-D")),
+        (r"^(?<m>[A-\x{43 45}]+)$", "BE", Some("BE")),
+        // `(?x)` skips a comment, and a `#` or space in a class is the character.
+        ("(?x)^(?<m>a+) # \\x{41 zz}\n$", "aa", Some("aa")),
+        ("(?ix)^(?<m>A+) # \\x{41 zz}\n$", "aa", Some("aa")),
+        (r"(?x)^(?<m>[#a ]+)$", "a# a", Some("a# a")),
+        (r"(?x)^(?<m>\#a)$", "#a", Some("#a")),
+        (r"^(?<m>a#b)$", "a#b", Some("a#b")),
+        // `\s` takes the space and `\S` leaves it out, in a class or not.
+        (r"(?x)^(?<m>a\sb)$", "a b", Some("a b")),
+        (r"(?x)^(?<m>a[\s]b)$", "a b", Some("a b")),
+        (r"(?x)^(?<m>\S)$", " ", None),
+        (r"(?x)^(?<m>[\S])$", " ", None),
+        (r"(?x)^(?<m>\S)$", "a", Some("a")),
+        // A final `$` allows one line terminator, past what `(?x)` skips after it.
+        (r"^(?<m>a)$", "a\r", Some("a")),
+        ("(?x)^(?<m>a)$ ", "a\r", Some("a")),
+        ("(?x)^(?<m>a)$ # end", "a\r\n", Some("a")),
+        ("^(?<m>a)$ ", "a\r", None),
+        // An escaped backslash leaves the `$` after it a final `$`, and an
+        // escaped `$` is the character.
+        (r"^(?<m>a\\)$", "a\\\r\n", Some("a\\")),
+        (r"^(?<m>a\$)$", "a$\n", Some("a$")),
+        // An `m` in any flag group lets `.` cross a newline.
+        (r"(?im)^(?<m>a.b)$", "A\nb", Some("A\nb")),
+    ] {
+        assert_eq!(
+            parse(&onig(pattern).unwrap(), input),
+            want.and_then(|m| text(&[("m", m)])),
+            "{pattern:?} on {input:?}"
+        );
+    }
+    // Each code point is 1 to 8 hex or 1 to 11 octal digits naming a
+    // character, and a range ends at one, or the build fails.
+    for pattern in [
+        r"\x{41 110000}",
+        r"\x{41 D800}",
+        r"\x{41 zz}",
+        r"\x{41 }",
+        r"\x{ 41}",
+        "\\x{41\t42}",
+        r"\x{41 123456789}",
+        r"\x{}",
+        r"\x{000000041}",
+        r"\x{D800}",
+        r"\x{110000}",
+        r"[\x{000000041}]",
+        r"\x{41-43}",
+        r"[\x{41-}]",
+        r"[\x{41-43-45}]",
+        r"[A-\x{43-45}]",
+        r"[\d-\x{43-45}]",
+        r"\o{101 8}",
+        r"\o{4200000}",
+        r"\o{101 154000}",
+        r"\o{101 777777777777}",
+        r"\o{101 }",
+        // Past the group `(?x)` scopes, or after `(?-x)`, `#` is the character.
+        r"(?x:a)# \x{41 zz}",
+        r"(?x)(?-x)# \x{41 zz}",
+    ] {
+        assert!(
+            matches!(
+                onig(pattern),
+                Err(GrokBuildError::Expand {
+                    source: GrokError::CodePoints(_),
+                    ..
+                })
+            ),
+            "{pattern:?}"
+        );
+    }
+}
+
 #[test]
 fn the_signature_comes_from_the_literals_every_match_starts_with() {
     let g = grok(&["CEF:%{INT:v}", "LEEF:%{INT:v}"]);
@@ -1415,26 +1754,78 @@ fn a_lone_pattern_stops_trying_first_on_a_run_of_misses() {
     assert!(g.tries_first());
 }
 
-/// Compiled code tries first under the same score: a run of misses, early
-/// or late, turns it off, and hits turn it back on.
+/// Where every pattern can only match at the start, a first try settles a
+/// miss with the regex's answer. A miss walks the line where the DFA rejects
+/// it for less, so a run of misses turns the first try off, for interpreted
+/// steps and compiled code alike, and a run of hits turns it back on.
 #[test]
-fn compiled_code_stops_trying_first_on_a_run_of_misses() {
-    let g = Grok::builder("grok:a")
-        .pattern("^%{COMBINEDAPACHELOG}$")
-        .build()
-        .unwrap();
-    let hit = r#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /a.gif HTTP/1.0" 200 2326 "-" "curl/8""#;
-    let late = r#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /a.gif HTTP/1.0" OK 2326"#;
-    assert!(g.explain().contains("compiled code"));
-    for miss in [r#"{"level":"info"}"#, late] {
+fn a_run_of_settled_misses_turns_the_first_try_off() {
+    let apache = r#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /a.gif HTTP/1.0" 200 2326 "-" "curl/8""#;
+    let apache_late =
+        r#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /a.gif HTTP/1.0" OK 2326"#;
+    let rows: [(&[&str], &[&str], &[&str]); 3] = [
+        (
+            &["^%{INT:n} %{WORD:w}$"],
+            &["no match here!", "7", "x=", "a b c"],
+            &["7 up", "7 \u{e9}t\u{e9}"],
+        ),
+        (
+            &[
+                "^%{INT:n} %{WORD:w}$",
+                "^x=%{INT:x}",
+                "^%{WORD:a} %{WORD:b}$",
+            ],
+            &["no match here!", "7", "x=", "a b c"],
+            &["7 up", "x=12 y", "a b", "7 \u{e9}t\u{e9}"],
+        ),
+        (
+            &["^%{COMBINEDAPACHELOG}$"],
+            &[r#"{"level":"info"}"#, apache_late],
+            &[apache],
+        ),
+    ];
+    for (patterns, misses, hits) in rows {
+        let g = grok(patterns);
+        assert!(g.tries_first(), "{patterns:?}");
         for _ in 0..40 {
-            assert_eq!(parse(&g, miss), None);
+            for line in misses {
+                assert_eq!(parse(&g, line), None, "{line}");
+                assert_eq!(parse_by_regex(&g, line), None, "{line}");
+            }
         }
-        assert!(!g.tries_first(), "{miss}");
+        assert!(!g.tries_first(), "{patterns:?}");
         for _ in 0..20 {
-            assert!(parse(&g, hit).is_some());
+            for line in hits {
+                assert_eq!(parse(&g, line), parse_by_regex(&g, line), "{line}");
+            }
         }
-        assert!(g.tries_first(), "{miss}");
+        assert!(g.tries_first(), "{patterns:?}");
+    }
+    assert!(
+        grok(&["^%{COMBINEDAPACHELOG}$"])
+            .explain()
+            .contains("compiled code")
+    );
+}
+
+/// A first try an earlier plan leaves open hasn't won the line, though a
+/// later plan matches it, so a run of such lines turns the first try off
+/// and keeps it off.
+#[test]
+fn an_open_first_try_loses_the_line_to_a_later_plan() {
+    use super::plan::First;
+    let g = grok(&[
+        "^%{IPORHOST:host} %{DATA:prog}: %{GREEDYDATA:msg}!$",
+        "^%{GREEDYDATA:rest}$",
+    ]);
+    let line = "10.1.2.3.4 p: m";
+    assert_eq!(g.first_and_located(line.as_bytes()).unwrap().0, First::Open);
+    for _ in 0..64 {
+        assert_eq!(parse(&g, line), parse_by_regex(&g, line));
+    }
+    for n in 0..64 {
+        assert!(!g.tries_first(), "line {n}");
+        assert_eq!(parse(&g, line), parse_by_regex(&g, line));
     }
 }
 
@@ -1585,7 +1976,7 @@ fn only_named_fields_are_capture_slots() {
     use regex_automata::meta::Regex;
     let lib = Library::default();
     let mut checked = 0;
-    for name in lib.defs.keys() {
+    for name in lib.names() {
         let e = expand_linear(&format!("%{{{name}:f}}"), &lib, Dialect::Rust).unwrap();
         let Ok(regex) = Regex::new(&e.regex) else {
             continue;
@@ -1731,7 +2122,7 @@ fn grippo_definitions_read_their_formats_examples() {
 /// outside the repo and named by `GRIPPO_ORACLE_DIR`. `None` when the
 /// variable or a file is missing, and the comparison with them is skipped.
 #[cfg(feature = "backtracking")]
-fn oracle(names: &[&str]) -> Option<Library> {
+fn third_party_library(names: &[&str]) -> Option<Library> {
     let dir = std::env::var_os("GRIPPO_ORACLE_DIR")?;
     let mut bundled = Library::default();
     for name in names {
@@ -1751,7 +2142,7 @@ fn oracle(names: &[&str]) -> Option<Library> {
 fn base_definitions_hold_their_lines_and_report_where_the_bundled_ones_differ() {
     use fancy_regex::Regex;
 
-    let bundled = oracle(&["grok-patterns"]);
+    let bundled = third_party_library(&["grok-patterns"]);
     let own = Library::default();
     let accepts = |lib: &Library, name: &str, line: &str| {
         let e = expand(&format!("^%{{{name}}}$"), lib, Dialect::Rust).unwrap();
@@ -1988,9 +2379,9 @@ fn base_definitions_hold_their_lines_and_report_where_the_bundled_ones_differ() 
         ),
         (
             "PROG",
-            &["sshd", "systemd-logind", "CRON", "a/b.c_d"],
-            &["", "a b", "a:b", "a[1]"],
-            &["sshd:"],
+            &["sshd", "systemd-logind", "CRON", "a/b.c_d", "a:b", "sshd:"],
+            &["", "a b", "a[1]"],
+            &[],
         ),
         (
             "SYSLOGPROG",
@@ -2062,7 +2453,7 @@ fn base_definitions_hold_their_lines_and_report_where_the_bundled_ones_differ() 
 fn own_file_definitions_hold_their_lines_and_report_where_the_bundled_ones_differ() {
     use fancy_regex::Regex;
 
-    let bundled = oracle(&["linux-syslog", "java", "httpd", "aws", "firewalls"]);
+    let bundled = third_party_library(&["linux-syslog", "java", "httpd", "aws", "firewalls"]);
     let own = Library::default();
     let accepts = |lib: &Library, name: &str, line: &str| {
         let e = expand(&format!("^%{{{name}}}$"), lib, Dialect::Rust).unwrap();
@@ -2178,9 +2569,11 @@ fn own_file_definitions_hold_their_lines_and_report_where_the_bundled_ones_diffe
         ),
         (
             "SYSLOG5424PRI",
-            vec!["<0>", "<34>", "<191>"],
-            vec!["<192>", "<>", "<034>", "<a>", "34"],
-            vec!["<999>"],
+            vec![
+                "<0>", "<34>", "<191>", "<192>", "<034>", "<999>", "<123456>",
+            ],
+            vec!["<>", "<a>", "34", "<-1>"],
+            vec![],
         ),
         (
             "SYSLOG5424SD",
@@ -2189,8 +2582,19 @@ fn own_file_definitions_hold_their_lines_and_report_where_the_bundled_ones_diffe
                 r#"[a@1 x="1"][b@2 y="2"]"#,
                 "[x]",
                 r#"[a@1 m="say \"hi\" \] ok"]"#,
+                r#"[a m="C:\\"][x]"#,
+                r#"[a m="x\"] y" n=""]"#,
             ],
-            vec!["-", "", "[a@1 x=1]", "[a b]"],
+            vec![
+                "-",
+                "",
+                "[a@1 x=1]",
+                "[a b]",
+                "[]",
+                r#"[a m="v""#,
+                r#"[a m="a"b"]"#,
+                r#"[a m="v\"]"#,
+            ],
             vec!["[a@1 x=\"1\"] trailing"],
         ),
         (
@@ -2864,7 +3268,7 @@ fn product_file_definitions_hold_their_lines_and_report_where_the_bundled_ones_d
         "ruby",
         "squid",
     ];
-    let bundled = oracle(&BUNDLED);
+    let bundled = third_party_library(&BUNDLED);
     let own = Library::default();
     let accepts = |lib: &Library, name: &str, line: &str| {
         let e = expand(&format!("^%{{{name}}}$"), lib, Dialect::Rust).unwrap();
@@ -3471,7 +3875,11 @@ fn product_file_definitions_hold_their_lines_and_report_where_the_bundled_ones_d
                 "query foo query: { a: 1 } ntoreturn:0 ntoskip:0 nscanned:10 nreturned:1 reslen:50 5ms",
             ],
         ),
-        r("MONGO3_SEVERITY", &["I", "F", "D"], &["X", "II", "i"]),
+        r(
+            "MONGO3_SEVERITY",
+            &["I", "F", "D", "X", "i", "_"],
+            &["II", "", "-"],
+        ),
         r(
             "MONGO3_COMPONENT",
             &["NETWORK", "-", "STORAGE"],
@@ -4420,23 +4828,64 @@ fn on_small_stack<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> 
 }
 
 /// A repeated group nests each pass in the one before it, so the steps give
-/// up past a fixed depth and leave a long record to the regex.
+/// up past a fixed depth and leave a long record to the regex. A held one
+/// with one end a pass runs its passes in turn, on any length.
 #[test]
-fn a_repeated_group_over_a_long_line_leaves_the_regex_to_decide() {
+fn a_long_line_of_passes_goes_to_the_regex_unless_the_loop_is_held() {
     use super::plan::Outcome;
-    let (outcome, parsed, by_regex) = on_small_stack(|| {
-        let g = grok(&["^(?:[a-z]+ )+$"]);
-        assert_eq!(g.blocked(), [None]);
-        let line = "a ".repeat(500_000);
+    for (pattern, tail, want) in [
+        ("^(?:[a-z]+ )+[a-z]+$", "a", Outcome::Unsure),
+        ("^(?:[a-z]+ )+$", "", Outcome::Matched),
+    ] {
+        let (outcome, parsed, by_regex) = on_small_stack(move || {
+            let g = grok(&[pattern]);
+            assert_eq!(g.blocked(), [None]);
+            let line = "a ".repeat(500_000) + tail;
+            (
+                g.native_outcome(line.as_bytes()).unwrap().0,
+                parse(&g, &line),
+                parse_by_regex(&g, &line),
+            )
+        });
+        assert_eq!(outcome, want, "{pattern}");
+        assert_eq!(parsed, by_regex, "{pattern}");
+        assert!(parsed.is_some(), "{pattern}");
+    }
+    // A check or an end after the loop that holds at an earlier pass only:
+    // the loop isn't held where it could, so the steps back off as the regex
+    // does. An end can't hold before a pass, so that loop stays held.
+    for (dialect, pattern, line, held) in [
         (
-            g.native_outcome(line.as_bytes()).unwrap().0,
-            parse(&g, &line),
-            parse_by_regex(&g, &line),
-        )
-    });
-    assert_eq!(outcome, Outcome::Unsure);
-    assert_eq!(parsed, by_regex);
-    assert!(parsed.is_some());
+            Dialect::Rust,
+            r"^(?<x>(?:a)+)\B",
+            "aa",
+            Err("an escape that isn't a literal"),
+        ),
+        (Dialect::Rust, r"^(?<x>(?:a)+)\b", "aa", Ok(false)),
+        (Dialect::Rust, r"^(?<x>(?:a )+)\b", "a a ", Ok(false)),
+        (Dialect::Rust, r"^(?<x>(?:a )+)\b", "a a b", Ok(false)),
+        (Dialect::Oniguruma, r"^(?<x>(?:a )+)\b", "a a ", Ok(false)),
+        (Dialect::Rust, r"^(?<x>(?:a)+)$", "aa", Ok(true)),
+        (Dialect::Rust, r"^(?<x>(?:a)+)$", "aab", Ok(true)),
+        (Dialect::Oniguruma, r"^(?<x>(?:a)+)$", "aa\n", Ok(true)),
+    ] {
+        let at = format!("{pattern} ({dialect:?}) on {line:?}");
+        let plan = super::plan::Plan::lower(pattern, &Library::default(), dialect, Span::Part)
+            .map(|p| format!("{p:?}").contains("held: true"));
+        assert_eq!(plan, held, "{at}");
+        let g = Grok::builder("grok:held")
+            .pattern(pattern)
+            .dialect(dialect)
+            .build()
+            .unwrap();
+        let want = parse_by_regex(&g, line);
+        assert_eq!(parse(&g, line), want, "{at}");
+        match g.native_outcome(line.as_bytes()).map(|o| o.0) {
+            Some(Outcome::Matched) => assert!(want.is_some(), "{at}: the steps match alone"),
+            Some(Outcome::NoMatch) => assert_eq!(want, None, "{at}: the steps miss alone"),
+            Some(Outcome::Unsure) | None => {}
+        }
+    }
 }
 
 /// A flag written inside a definition ends with the definition, as it does in
@@ -4589,34 +5038,31 @@ fn deeply_nested_groups_fail_the_build_and_not_the_stack() {
     assert_eq!(grok(&[&nested]).blocked(), [None]);
 }
 
-/// `strict` is a property of the parser that results: every pattern of an
-/// unanchored list lowers, and the list still runs on the regex.
+/// An unanchored list runs on the steps, strict or not: the match that starts
+/// earliest wins, and a tie goes to the pattern listed first, as on the regex.
 #[test]
-fn strict_refuses_a_list_that_runs_on_the_regex() {
-    let list = |strict| {
-        Grok::builder("grok:strict")
-            .pattern("foo")
-            .pattern("bar")
+fn an_unanchored_list_runs_on_the_steps_in_its_order() {
+    for strict in [false, true] {
+        let g = Grok::builder("grok:list")
+            .pattern("b=%{INT:b}")
+            .pattern("a=%{INT:a}")
+            .pattern("a=%{WORD:w}")
             .strict(strict)
             .build()
-    };
-    let g = list(false).unwrap();
-    assert_eq!(g.blocked(), [None, None]);
-    assert_eq!(g.tier(), crate::sub::grok::tier::Tier::Regex);
-    let refused = list(true).unwrap_err();
-    assert!(
-        matches!(refused, GrokBuildError::NotNative { index: 0, reason, .. }
-            if reason == "a list that can't keep its order"),
-        "{refused:?}"
-    );
-    // Anchored, the list keeps its order and runs on the steps.
-    let anchored = Grok::builder("grok:strict")
-        .pattern("^foo")
-        .pattern("^bar")
-        .strict(true)
-        .build()
-        .unwrap();
-    assert_eq!(anchored.tier(), crate::sub::grok::tier::Tier::Field);
+            .unwrap();
+        assert_eq!(g.blocked(), [None, None, None]);
+        assert_eq!(g.tier(), crate::sub::grok::tier::Tier::Field);
+        for (line, want) in [
+            ("x a=1 b=2", Some((1, "a", "1"))),
+            ("x b=2 a=1", Some((0, "b", "2"))),
+            ("x a=z b=2", Some((2, "w", "z"))),
+            ("x c=3", None),
+        ] {
+            let want = want.map(|(i, k, v)| (i, vec![(k.to_owned(), v.to_owned())]));
+            assert_eq!(won(&g, line), want, "{line}");
+            assert_eq!(parse(&g, line), parse_by_regex(&g, line), "{line}");
+        }
+    }
 }
 
 /// An `=` inside a suffix's parentheses belongs to the suffix. The first one
@@ -4630,6 +5076,22 @@ fn an_equals_sign_in_a_suffix_does_not_start_an_inline_definition() {
     assert_eq!(parse(&g, "123-="), text(&[("n", "123")]));
     let g = grok(&["^%{:ts:date(%Y=%m)}$"]);
     assert!(parse(&g, "2026=12").is_some());
+}
+
+/// A `%{` inside a class, or after a backslash, is text and starts no inline
+/// definition.
+#[test]
+fn a_reference_in_a_class_or_after_an_escape_is_text() {
+    let mut library = Library::default();
+    for pattern in [r"x[%{a=b}]", r"x\%{a=b}", r"[\]%{a=b}]", r"[]%{a=b}]"] {
+        assert_eq!(inline_definitions(pattern, &mut library), pattern);
+    }
+    assert_eq!(library.get("a"), None);
+    assert_eq!(inline_definitions("[a]%{a=b}", &mut library), "[a]%{a}");
+    let g = grok(&[r"^x[%{a=b}]$"]);
+    for (input, hit) in [("x=", true), ("xb", true), ("x%", true), ("xc", false)] {
+        assert_eq!(parse(&g, input).is_some(), hit, "{input}");
+    }
 }
 
 /// `expand` keeps a PCRE possessive repeat: greedy, `a++a` would match `aa`.
@@ -4658,4 +5120,39 @@ fn pcre_property_and_code_point_escapes_keep_their_braces() {
         .unwrap();
     assert_eq!(parse(&g, "ab-AAA-XYZ"), text(&[("w", "ab")]));
     assert_eq!(parse(&g, "ab-AAA-xyz"), None);
+}
+
+/// A flat pattern thousands of choices or runs long reads as the regex does
+/// on every call, the third on the located path included, on a 1 MiB stack.
+#[test]
+fn a_flat_pattern_thousands_long_reads_on_a_small_stack() {
+    let rows = [
+        (format!("^{}", "(?:a|b)".repeat(20_000)), "a".repeat(20_000)),
+        (format!("^{}", "a+b+".repeat(10_000)), "ab".repeat(10_000)),
+    ];
+    for (pattern, line) in rows {
+        let g = grok(&[pattern.as_str()]);
+        std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(move || {
+                for _ in 0..4 {
+                    assert_eq!(parse(&g, &line), parse_by_regex(&g, &line));
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+}
+
+/// A field whose rest is partly nullable, as a repeat's next pass is, ends
+/// where the regex ends it.
+#[test]
+fn a_field_before_a_partly_nullable_rest_reads_as_the_regex_does() {
+    let g = grok(&[r"^(?:!%{IPV6}){2}"]);
+    let line = "!::ffff:1.2.3.4!::1";
+    assert!(parse_by_regex(&g, line).is_some());
+    for _ in 0..3 {
+        assert_eq!(parse(&g, line), parse_by_regex(&g, line));
+    }
 }

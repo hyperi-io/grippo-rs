@@ -141,6 +141,9 @@ fn lines_read_by_the_stateless_parser() {
         ("up one", Err(3)),
         ("up 1 2 3", Err(7)),
         ("up 1 soon", Err(5)),
+        ("up 1 NaN", Err(5)),
+        ("up 1 +Inf", Err(5)),
+        ("up 1 -Inf", Err(5)),
         (r#"up{a="1"b="2"} 1"#, Err(8)),
         ("up{a=1} 1", Err(5)),
         (r#"up{a="1} 1"#, Err(5)),
@@ -155,6 +158,7 @@ fn lines_read_by_the_stateless_parser() {
         ),
         ("up 1 # trace", Err(7)),
         ("up 1 # {a=\"b\"}", Err(14)),
+        (r#"a_total 1 # {a="b"} 0.5 NaN"#, Err(24)),
     ];
     let p = Prometheus::new();
     assert_eq!(p.name(), "prometheus");
@@ -172,15 +176,58 @@ fn lines_read_by_the_stateless_parser() {
     }
 }
 
+/// Each sample line of the corpus's Prometheus and `OpenMetrics` files writes the metric
+/// name its first word spells.
+#[test]
+fn corpus_samples_write_the_metric_name_their_line_starts_with() {
+    let mut samples = 0;
+    grippo_testkit::corpus::for_each_record("prometheus", |r| {
+        for (_, line) in grippo_testkit::corpus::lines(r.bytes) {
+            let mut out = Fields::new();
+            if !matches!(Prometheus::new().parse(line, &mut out), Ok(Parsed::Done)) {
+                continue;
+            }
+            let Some(name) = out.get("name") else {
+                continue;
+            };
+            let start = line.trim_ascii_start();
+            if !start
+                .first()
+                .is_some_and(|&b| b.is_ascii_alphabetic() || b == b'_')
+            {
+                continue;
+            }
+            let end = start
+                .iter()
+                .position(|&b| !(b.is_ascii_alphanumeric() || matches!(b, b'_' | b':')))
+                .unwrap_or(start.len());
+            assert_eq!(
+                &*name.bytes,
+                &start[..end],
+                "{}",
+                String::from_utf8_lossy(line)
+            );
+            samples += 1;
+        }
+    });
+    assert!(samples > 100, "{samples} samples");
+}
+
 #[test]
 fn a_label_value_that_is_not_utf8_is_refused() {
-    let mut out = Fields::new();
-    let got = Prometheus::new().parse(b"up{a=\"\xff\"} 1", &mut out);
-    assert!(
-        matches!(got, Err(ParseError::Malformed { offset: 6, .. })),
-        "{got:?}"
-    );
-    assert!(out.is_empty());
+    for (line, offset) in [
+        (&b"up{a=\"\xff\"} 1"[..], 6),
+        (b"up{a=\"x\",b=\"\xff\"} 1", 12),
+        (b"up{a=\"\\n\xff\"} 1", 6),
+    ] {
+        let mut out = Fields::new();
+        let got = Prometheus::new().parse(line, &mut out);
+        assert!(
+            matches!(got, Err(ParseError::Malformed { offset: at, .. }) if at == offset),
+            "{got:?}"
+        );
+        assert!(out.is_empty());
+    }
 }
 
 #[test]

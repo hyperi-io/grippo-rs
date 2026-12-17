@@ -325,15 +325,18 @@ fn a_single_quoted_value_an_escape_leaves_open_masks_to_its_next_quote() {
 }
 
 fn wrapper(text: &str, from: usize) -> (Option<usize>, Option<usize>) {
-    Values::new(text).wrapper(from)
+    Values::new(text).wrapper(from, Enclosed::default())
 }
 
 #[test]
 fn a_wrapper_closes_at_its_own_parenthesis() {
     assert_eq!(wrapper("Some(\"a)b\") rest", 0), (Some(11), Some(11)));
     assert_eq!(wrapper("f(g(x), y) rest", 0), (Some(10), Some(10)));
-    assert_eq!(wrapper("(x)", 0), (None, None));
+    assert_eq!(wrapper("(x)", 0), (Some(3), Some(3)));
+    assert_eq!(wrapper("(abcdef, hunter2xyz) ok", 0), (Some(20), Some(20)));
     assert_eq!(wrapper("name (x)", 0), (None, None));
+    // A bare `(` that doesn't close is text.
+    assert_eq!(wrapper("(x y", 0), (None, None));
 }
 
 #[test]
@@ -376,6 +379,10 @@ fn a_wrapper_named_in_any_script_masks_its_whole_value() {
             "{name}"
         );
     }
+    assert_eq!(
+        mask_text("password: (abcdef, hunter2xyz) ok", defaults, "M"),
+        "password: M ok"
+    );
 }
 
 /// A count under a short term's plural reads as a number in any script's
@@ -443,9 +450,20 @@ fn reference_escaped_close(text: &str, at: usize) -> Option<usize> {
     let mut first = None;
     let mut last = '\0';
     let mut prev = '\0';
+    // Running out after a doubled or ticked quote ends the value there, short
+    // of the close, unless what lies between may start a pair or close a container.
+    let ran_out = |first: Option<usize>, end: usize| {
+        first.map(|first| {
+            if text[first..end].contains(['=', ':', ',', ';', '}', ']']) {
+                first
+            } else {
+                end - 1
+            }
+        })
+    };
     while let Some((i, c)) = chars.next() {
         if c == '\n' && first.is_some() {
-            return first;
+            return ran_out(first, at + 1 + i);
         }
         let blank_before = matches!(prev, ' ' | '\t');
         prev = c;
@@ -453,8 +471,19 @@ fn reference_escaped_close(text: &str, at: usize) -> Option<usize> {
         let ticked = c == '`' && quote == '"' && chars.peek().map(|&(_, n)| n) != Some('\\');
         if c == '\\' || ticked || doubled {
             let skipped = chars.next();
-            if first.is_some() && skipped.is_some_and(|(_, n)| n == '\n') {
-                return first;
+            if let Some((j, '\n')) = skipped
+                && first.is_some()
+            {
+                return ran_out(first, at + 1 + j);
+            }
+            if c == '\\'
+                && quote == '"'
+                && skipped.is_some_and(|(_, n)| n == '`')
+                && let Some((j, _)) = chars.next_if(|&(_, n)| n == quote)
+            {
+                first.get_or_insert(at + 1 + j);
+                (last, prev) = (quote, quote);
+                continue;
             }
             if c != '\\' && first.is_none() {
                 first = match (doubled, skipped) {
@@ -479,7 +508,7 @@ fn reference_escaped_close(text: &str, at: usize) -> Option<usize> {
             last = c;
         }
     }
-    first
+    ran_out(first, text.len())
 }
 
 /// Whether `c`, then `then`, may follow a value's closing quote.
@@ -500,47 +529,57 @@ fn reference_wrapper(text: &str, from: usize) -> (Option<usize>, Option<usize>) 
         .take_while(|c| c.is_alphanumeric() || *c == '_')
         .map(char::len_utf8)
         .sum();
-    if name_len == 0 || !text[from + name_len..].starts_with('(') {
+    if !text[from + name_len..].starts_with('(') {
         return (None, None);
     }
-    let never = (
-        None,
-        Some(text.strip_suffix('\n').map_or(text.len(), str::len)),
-    );
+    let never = if name_len == 0 {
+        (None, None)
+    } else {
+        (
+            None,
+            Some(text.strip_suffix('\n').map_or(text.len(), str::len)),
+        )
+    };
     let mut limit = text.len().min(from + MAX_WRAPPER_LEN);
     while !text.is_char_boundary(limit) {
         limit -= 1;
     }
-    let mut depth = 0;
-    let mut escaped = false;
-    let mut at = from + name_len;
-    while at < limit {
-        let c = text[at..].chars().next().unwrap_or_default();
-        match c {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    let digit = text[from..].chars().next().is_some_and(char::is_numeric);
-                    let replaced = !escaped && !digit;
-                    return (replaced.then_some(at + 1), Some(at + 1));
+    let walk = |apostrophes: bool| {
+        let mut depth = 0;
+        let mut escaped = false;
+        let mut at = from + name_len;
+        while at < limit {
+            let c = text[at..].chars().next().unwrap_or_default();
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((at + 1, escaped));
+                    }
                 }
-            }
-            '"' | '\'' => {
-                let close = reference_escaped_close(text, at).or_else(|| {
-                    escaped = true;
-                    text[at + 1..].find(c).map(|i| at + 1 + i)
-                });
-                match close {
-                    Some(close) if close < limit => at = close,
-                    _ => return never,
+                '\'' if apostrophes && text.as_bytes()[at - 1].is_ascii_alphanumeric() => {}
+                '"' | '\'' => {
+                    let close = reference_escaped_close(text, at).or_else(|| {
+                        escaped = true;
+                        text[at + 1..].find(c).map(|i| at + 1 + i)
+                    });
+                    match close {
+                        Some(close) if close < limit => at = close,
+                        _ => return None,
+                    }
                 }
+                _ => {}
             }
-            _ => {}
+            at += c.len_utf8();
         }
-        at += c.len_utf8();
-    }
-    never
+        None
+    };
+    let Some((end, escaped)) = walk(false).or_else(|| walk(true)) else {
+        return never;
+    };
+    let digit = text[from..].chars().next().is_some_and(char::is_numeric);
+    ((!escaped && !digit).then_some(end), Some(end))
 }
 
 const WRAPPER_ALPHABET: [&str; 20] = [
@@ -558,7 +597,7 @@ proptest::proptest! {
         let text = parts.concat();
         for (from, _) in text.char_indices() {
             proptest::prop_assert_eq!(
-                Values::new(&text).wrapper(from),
+                Values::new(&text).wrapper(from, Enclosed::default()),
                 reference_wrapper(&text, from),
                 "{:?} at {}", text, from
             );
@@ -591,6 +630,73 @@ proptest::proptest! {
         let pair = format!("x {name}: v");
         proptest::prop_assert!(matcher.may_name_in(&name, false), "{:?} from {:?}", name, term);
         proptest::prop_assert!(matcher.may_name_in(&pair, false), "{:?}", pair);
+    }
+}
+
+/// Separators and encodings that sit inside a name: `%5B` and `%5d` decode to a bracket, the
+/// backslash escapes to a control character.
+const ENCODED_SPLITS: [&str; 9] = ["", "_", "-", "%5B", "%5d", r"\t", r"\b", r"\f", r"\n"];
+
+/// Letters that spell the terms of the set a text is held to, and the bytes of an encoding.
+const NEAR_ALPHABET: &[u8] = b"pwastokbfnrdBD5_\\% ";
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(5_000))]
+
+    /// A term with an encoding between any two of its letters is never ruled out.
+    #[test]
+    fn an_encoding_inside_a_term_never_rules_it_out(
+        term in proptest::sample::select(SENSITIVE_FIELDS.to_vec()),
+        cuts in proptest::collection::vec(proptest::sample::select(ENCODED_SPLITS.to_vec()), 32),
+        around in "[a-z0-9_ ]{0,6}",
+    ) {
+        let matcher = CredentialMatcher::default_terms();
+        let mut name = around.clone();
+        for (i, c) in term.chars().filter(char::is_ascii_alphanumeric).enumerate() {
+            name.push_str(cuts[i % cuts.len()]);
+            name.push(c);
+        }
+        name.push_str(&around);
+        let pair = format!("x {name}=v");
+        proptest::prop_assert!(matcher.may_name_in_text(&name, false), "{:?} from {:?}", name, term);
+        proptest::prop_assert!(matcher.may_name_in_text(&pair, false), "{:?}", pair);
+    }
+
+    /// Where a text's letters as written hold no term start, the letters beside its encodings
+    /// answer as the whole text decoded does.
+    #[test]
+    fn the_letters_beside_an_encoding_answer_as_the_text_decoded_does(
+        literals in proptest::collection::vec(
+            proptest::collection::vec(proptest::sample::select(b"pwastok".to_vec()), 2..5), 1..6),
+        bytes in proptest::collection::vec(proptest::sample::select(NEAR_ALPHABET.to_vec()), 0..44),
+    ) {
+        let literals: Vec<&[u8]> = literals.iter().map(Vec::as_slice).collect();
+        let starts = Prefixes::new(literals.iter().copied());
+        let text = String::from_utf8(bytes).expect("ASCII");
+        if !starts.may_hold_folded(text.as_bytes(), Fold::Alnum) {
+            for reading in [Decoding::Brackets, Decoding::Escapes, Decoding::Both] {
+                let decoded = starts.may_hold(folded_letters(&without_encodings(&text, reading)).bytes());
+                proptest::prop_assert_eq!(
+                    near_encodings(&starts, text.as_bytes(), reading),
+                    decoded,
+                    "{:?} read {:?}", text, reading
+                );
+            }
+        }
+    }
+}
+
+/// Where the 48 bytes beside an encoding hold too few letters to say, the text isn't ruled out.
+#[test]
+fn an_encoding_far_from_its_letters_rules_nothing_out() {
+    let starts = Prefixes::new([&b"pw"[..]]);
+    let far = |gap: usize| format!("x{}\\t{}y", " ".repeat(gap), " ".repeat(gap));
+    for (gap, want) in [(10, false), (46, false), (60, true)] {
+        assert_eq!(
+            near_encodings(&starts, far(gap).as_bytes(), Decoding::Escapes),
+            want,
+            "gap {gap}"
+        );
     }
 }
 
@@ -985,6 +1091,23 @@ fn a_value_ends_where_its_pair_does() {
         ("password=ab,cd;ef next", "password=[REDACTED] next"),
         ("password=ab&cd&ef next", "password=[REDACTED] next"),
         ("password=ab) next", "password=[REDACTED] next"),
+        // A quote the value leaves open masks with it, and the string's close ends it.
+        (
+            "{\"msg\": \"password='hunter2\",\n \"other\": \"visible\"}",
+            "{\"msg\": \"password=[REDACTED]\",\n \"other\": \"visible\"}",
+        ),
+        (
+            "{\"msg\": \"password=hunter2\",\r\n \"other\": \"visible\"}",
+            "{\"msg\": \"password=[REDACTED]\",\r\n \"other\": \"visible\"}",
+        ),
+        (
+            "{\"msg\": \"password='hunter2\"}",
+            "{\"msg\": \"password=[REDACTED]\"}",
+        ),
+        (
+            "{\"a\": {\"msg\": \"password='hunter2\"},\n \"b\": 1}",
+            "{\"a\": {\"msg\": \"password=[REDACTED]\"},\n \"b\": 1}",
+        ),
     ] {
         assert_eq!(masked(text), want, "{text}");
         assert_eq!(masked(want), want, "{want}");
@@ -1273,6 +1396,41 @@ fn non_ascii_credential_names_read_the_same_in_fields_and_in_text() {
     assert!(is_credential_name("\u{e9}Password", ""));
     assert!(is_credential_name("db_PASSWORD", ""));
     assert!(!is_credential_name("caf\u{e9}", ""));
+    // Names products give credentials whole, in any case and with `-` or `_`.
+    for name in [
+        "SecretString",
+        "dbpass",
+        "DBPASS",
+        "rootpass",
+        "adminpwd",
+        "userpw",
+        "authtoken",
+        "x-csrftoken",
+        "X_CSRFTOKEN",
+        "PHPSESSID",
+        "laravel_session",
+        "SECRET_KEY_BASE",
+        "x-functions-key",
+        "x_functions_key",
+        "otp",
+        "recovery_code",
+    ] {
+        assert!(is_credential_name(name, ""), "{name}");
+        let text = format!("{name}=hunter2xyz next");
+        assert_eq!(masked(&text), format!("{name}={MASK} next"), "{name}");
+    }
+    for name in ["otp_enabled", "session", "functions", "string"] {
+        assert!(!is_credential_name(name, ""), "{name}");
+    }
+    // No shorter name abbreviates one, as a switch does a parameter.
+    for name in WHOLE {
+        assert!(SENSITIVE_FIELDS.contains(&name), "{name}");
+    }
+    let matcher = CredentialMatcher::default_terms();
+    for name in ["user", "root", "admin", "recovery", "laravel"] {
+        assert_eq!(matcher.parameter_term(name), None, "{name}");
+    }
+    assert!(matcher.parameter_term("Passw").is_some());
 }
 
 /// Every space the masking rules read, in the naughty strings' own list and
@@ -1954,6 +2112,87 @@ fn url_passwords_lists_each_password_in_order() {
     assert_eq!(url_passwords(&line), [secret.as_str(), "p@ss/x"]);
 }
 
+/// Each URL's userinfo as [`url_userinfos`] reads the grammar, a char at a time: after `://` the
+/// authority runs to the first `/`, `?` or `#`, and its userinfo to the last `@` in it.
+fn reference_userinfos(chars: &[char]) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i + 3 <= chars.len() {
+        if chars[i..i + 3] != [':', '/', '/'] {
+            i += 1;
+            continue;
+        }
+        let start = i + 3;
+        let end = (start..chars.len())
+            .find(|&k| "/?#".contains(chars[k]))
+            .unwrap_or(chars.len());
+        if let Some(at) = (start..end).rev().find(|&k| chars[k] == '@') {
+            found.push(chars[start..at].iter().collect());
+        }
+        i = end;
+    }
+    found
+}
+
+/// scalo-py's `_has_userinfo` (`src/scalo/config/managed.py`): the text after the first `://` has
+/// an `@` before its first `/`, `?` or `#`.
+fn has_userinfo(text: &str) -> bool {
+    let Some((_, rest)) = text.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    authority.contains('@')
+}
+
+/// The rows scalo-py's managed config decides on, then rows where a masker, a URL parser and the
+/// guard part.
+#[test]
+fn url_userinfos_lists_a_user_with_or_without_a_password() {
+    let rows: [(&str, &[&str]); 23] = [
+        ("https://u:p@h/x", &["u:p"]),
+        ("https://u@h/x", &["u"]),
+        ("postgres://svc@db:5432/app", &["svc"]),
+        ("https://h/x?a=b@c", &[]),
+        ("https://h/a@b", &[]),
+        ("https://h/#u@x", &[]),
+        ("u:p@h", &[]),
+        ("mailto:u@h", &[]),
+        ("ssh://git@host", &["git"]),
+        ("https://:p@h", &[":p"]),
+        ("https://@h", &[""]),
+        ("https://:@h", &[":"]),
+        ("https://host:8443/@scope/pkg", &[]),
+        ("https://u:p@ss/w@h/x", &["u:p"]),
+        (
+            "ftp://user@domain.com:pass@ftp.host/",
+            &["user@domain.com:pass"],
+        ),
+        ("a://u@h?next=b://v:w@x/", &["u", "v:w"]),
+        ("https://u%40x:p%2F@h", &["u%40x:p%2F"]),
+        ("https://\u{fc}:p@h", &["\u{fc}:p"]),
+        ("//u@h/", &[]),
+        ("https://h?x=a@b", &[]),
+        ("https://u @h", &["u "]),
+        ("https://user :password@host", &["user :password"]),
+        ("", &[]),
+    ];
+    for (text, want) in rows {
+        assert_eq!(url_userinfos(text), want, "{text}");
+    }
+    // The masker reads a password past `/`, so these two answer differently by design.
+    assert_eq!(url_passwords("https://u:p@ss/w@h/x"), ["p@ss/w"]);
+    assert_eq!(url_passwords("https://host:8443/@scope/pkg"), ["8443/"]);
+    // A user with no password is no password, so the masker and its list leave it as it is.
+    assert_eq!(
+        url_passwords("ssh://git@host https://u@h/x"),
+        Vec::<&str>::new()
+    );
+    assert_eq!(
+        mask_url_userinfo("ssh://git@host", "***", false),
+        "ssh://git@host"
+    );
+}
+
 const ALPHABET: [&str; 16] = [
     "a", "B", "1", ".", ",", ":", ":", "/", "/", "@", "@", "?", "#", " ", "\\", "://",
 ];
@@ -1970,6 +2209,107 @@ proptest! {
         prop_assert_eq!(mask_url_userinfo(&text, "***", false), reference_mask(&text, "***", false));
         prop_assert_eq!(url_passwords(&text), reference_passwords(&text));
     }
+
+    #[test]
+    fn the_userinfo_list_reads_random_text_as_the_grammar_does(
+        parts in proptest::collection::vec(proptest::sample::select(ALPHABET.to_vec()), 0..24)
+    ) {
+        let text = parts.concat();
+        let chars: Vec<char> = text.chars().collect();
+        let listed = url_userinfos(&text);
+        prop_assert_eq!(&listed, &reference_userinfos(&chars));
+        // scalo-py's guard reads the first `://` alone. The list refuses all it does, and the same
+        // text where there's one `://`.
+        prop_assert!(!has_userinfo(&text) || !listed.is_empty());
+        if text.matches("://").count() == 1 {
+            prop_assert_eq!(!listed.is_empty(), has_userinfo(&text));
+        }
+    }
+}
+
+/// Every URL userinfo the real corpus holds, the guard's refusals and the default masker's answers
+/// on the same lines.
+#[test]
+fn url_userinfos_read_the_corpus_as_the_grammar_does() {
+    use crate::sub::scrub::shared_tests::corpus::for_each_record_of;
+    // The URL parser's own cases, `uri`, have a test of their own below.
+    let tags = [
+        "syslog", "cef", "leef", "kv", "mixed", "access", "text", "csv", "tsv", "json", "ndjson",
+        "naughty", "xml", "http", "ua",
+    ];
+    let (mut records, mut with_scheme, mut urls) = (0_usize, 0_usize, 0_usize);
+    let mut listed: Vec<(String, Vec<String>)> = Vec::new();
+    for_each_record_of(&tags, |r| {
+        records += 1;
+        let text = String::from_utf8_lossy(r.bytes);
+        if !text.contains("://") {
+            assert!(url_userinfos(&text).is_empty(), "{}", r.at());
+            return;
+        }
+        with_scheme += 1;
+        urls += text.matches("://").count();
+        let chars: Vec<char> = text.chars().collect();
+        let found = url_userinfos(&text);
+        assert_eq!(found, reference_userinfos(&chars), "{}", r.at());
+        assert!(!has_userinfo(&text) || !found.is_empty(), "{}", r.at());
+        assert_eq!(
+            url_passwords(&text),
+            reference_passwords(&text),
+            "{}",
+            r.at()
+        );
+        if !found.is_empty() {
+            listed.push((r.at(), found.into_iter().map(str::to_owned).collect()));
+        }
+    });
+    println!(
+        "{records} records, {with_scheme} with a scheme, {urls} `://`, {} listed",
+        listed.len()
+    );
+    assert!(urls > 500, "{urls} `://` in {records} records");
+    // A committed user-agent string carries `mailto://webindexerv1@yahoo.com;`. Free text has no
+    // `/` to end the authority, so the span runs on over the space after it. The local tier adds
+    // Akka addresses, `akka.tcp://sparkExecutorActorSystem@host`, and an account name as a user.
+    let spans: Vec<&String> = listed.iter().flat_map(|(_, found)| found).collect();
+    assert!(
+        spans
+            .iter()
+            .any(|u| u.starts_with("webindexerv1@yahoo.com")),
+        "{:?}",
+        &spans[..spans.len().min(3)]
+    );
+}
+
+/// web-platform-tests' URL cases, read as scalo-py's guard reads them: the list refuses the same
+/// inputs `has_userinfo` does, and the credentials the URL parser reads that neither sees are the
+/// extra-slash form.
+#[test]
+fn url_userinfos_guard_the_url_parser_tests_as_scalo_py_does() {
+    let bytes =
+        crate::shared_tests::corpus::file_bytes("wpt-url", "url/resources/urltestdata.json");
+    let cases: Vec<Value> = serde_json::from_slice(&bytes).expect("parse urltestdata.json");
+    let (mut inputs, mut refused) = (0_usize, 0_usize);
+    let mut escaped: Vec<String> = Vec::new();
+    for case in cases.iter().filter(|c| c.is_object()) {
+        let input = case["input"].as_str().expect("input");
+        if !input.contains("://") {
+            continue;
+        }
+        let listed = !url_userinfos(input).is_empty();
+        assert_eq!(listed, has_userinfo(input), "{input}");
+        inputs += 1;
+        refused += usize::from(listed);
+        let reads = |key: &str| !case[key].as_str().unwrap_or_default().is_empty();
+        let credential =
+            case["failure"].as_bool() != Some(true) && (reads("username") || reads("password"));
+        if credential && !listed {
+            escaped.push(input.to_owned());
+        }
+    }
+    println!("{inputs} inputs, {refused} refused, credentials not listed: {escaped:#?}");
+    assert_eq!((inputs, refused), (568, 43));
+    // The parser skips extra slashes before an authority. Neither a text scan nor the guard does.
+    assert_eq!(escaped, ["http:////////user:@google.com:99?foo"]);
 }
 
 /// The end of the quoted value opening at `start`, past `\` escapes, a doubled
@@ -1982,6 +2322,20 @@ fn reference_escaped_end(value: &[char], start: usize, multiline: bool) -> Optio
     let quote = value[start];
     let mut at = start + 1;
     let mut first = None;
+    // Running out after a doubled or ticked quote ends the value there,
+    // unless what lies between may start a pair or close a container.
+    let ran_out = |first: Option<usize>, end: usize| {
+        first.map(|first| {
+            if value[first..end]
+                .iter()
+                .any(|c| matches!(c, '=' | ':' | ',' | ';' | '}' | ']'))
+            {
+                first
+            } else {
+                end
+            }
+        })
+    };
     while at < value.len() {
         let next = if at + 1 < value.len() {
             value[at + 1]
@@ -1994,7 +2348,11 @@ fn reference_escaped_end(value: &[char], start: usize, multiline: bool) -> Optio
                     && (at + 1 == value.len()
                         || ((!multiline || first.is_some()) && next == '\n')) =>
             {
-                return first;
+                return ran_out(first, at + 1);
+            }
+            '\\' if quote == '"' && next == '`' && value.get(at + 2) == Some(&quote) => {
+                first.get_or_insert(at + 3);
+                at += 3;
             }
             '\\' => at += 2,
             '`' if quote == '"' && next != '\\' => {
@@ -2003,7 +2361,7 @@ fn reference_escaped_end(value: &[char], start: usize, multiline: bool) -> Optio
                 }
                 at += 2;
             }
-            '\n' if !multiline || first.is_some() => return first,
+            '\n' if !multiline || first.is_some() => return ran_out(first, at),
             c if c == quote && at > start + 1 && next == quote => {
                 if first.is_none() {
                     first = Some(at + 1);
@@ -2038,7 +2396,7 @@ fn reference_escaped_end(value: &[char], start: usize, multiline: bool) -> Optio
             _ => at += 1,
         }
     }
-    first
+    ran_out(first, value.len())
 }
 
 /// The end of the quoted value opening at `start` at its next quote, escaped or not.
@@ -2064,7 +2422,9 @@ fn reference_never_closes(value: &[char], start: usize, multiline: bool) -> usiz
 /// first quote no `\` escapes, else at its next quote, else where
 /// [`reference_never_closes`] says. `mask` gives the replacement for an
 /// opening quote, given whether a quote closes it, and whether the value may
-/// cross a line. `None` when no quote opens the value.
+/// cross a line. `None` when no quote opens the value, or when a doubled quote
+/// opens it and text that ends no value follows, or another closes it, which
+/// `a_doubled_quote_value_is_masked_to_its_close` covers.
 fn reference_quoted(
     value: &str,
     skip: fn(char) -> bool,
@@ -2073,6 +2433,15 @@ fn reference_quoted(
     let chars: Vec<char> = value.chars().collect();
     let start = chars.iter().take_while(|&&c| skip(c)).count();
     let quote = *chars.get(start).filter(|c| matches!(c, '"' | '\''))?;
+    if quote == '"' && chars.get(start + 1) == Some(&'"') {
+        let rest = &chars[start + 2..];
+        let runs_on = rest
+            .first()
+            .is_some_and(|c| !c.is_whitespace() && !matches!(c, ',' | '"' | '\''));
+        if runs_on || rest.windows(2).any(|pair| pair == ['"', '"']) {
+            return None;
+        }
+    }
     let (_, multiline) = mask(quote, true);
     let closed = reference_escaped_end(&chars, start, multiline)
         .or_else(|| reference_plain_end(&chars, start, multiline));
@@ -2550,8 +2919,8 @@ fn key_unit(rest: &str) -> usize {
 const HEAD_ALPHABET: &[&str] = &[
     "a", "key", "b1", "_", "-", ".", ":", "::", "=", "==", "=>", " ", "\t", "\"", "'", "\u{a0}",
     "\u{1c}", "é", "\n", ",", "{", "\u{202f}", "\u{201d}", "\u{201c}", "\u{5bc6}", "\u{662}",
-    "\u{ff1a}", "\u{ff1d}", ":=", "%3D", "%3a", "\\u0061", "\\u00", "u0061", "\u{200b}", "\x1b[0m",
-    "\x1b[3", "m",
+    "\u{ff1a}", "\u{ff1d}", ":=", "::=", "%3D", "%3a", "%253D", "\\u0061", "\\u00", "u0061",
+    "\u{200b}", "\x1b[0m", "\x1b[3", "m",
 ];
 
 proptest::proptest! {
@@ -2576,6 +2945,105 @@ proptest::proptest! {
 
 /// A separator written full-width, small, URL-encoded, as `=>` or as `:=`
 /// holds a key and its value together as `:` and `=` do, and `==` still compares.
+/// A YAML block, tag or anchor after a credential key masks with its value.
+#[test]
+fn a_yaml_block_tag_or_anchor_masks_with_its_value() {
+    let wrong = [
+        (
+            "password: |\n  hunter2xyz\nnext: 1",
+            format!("password: {MASK}\nnext: 1"),
+        ),
+        (
+            "password: >-\n  hunter2xyz\n\n  more\nnext: 1",
+            format!("password: {MASK}\nnext: 1"),
+        ),
+        (
+            "  password: |2\r\n    hunter2xyz\r\n  next: 1",
+            format!("  password: {MASK}\r\n  next: 1"),
+        ),
+        (
+            "password: | # pem\n  hunter2xyz",
+            format!("password: {MASK}"),
+        ),
+        ("password: !!str hunter2xyz", format!("password: {MASK}")),
+        (
+            "password: &anchor hunter2xyz next",
+            format!("password: {MASK} next"),
+        ),
+        (
+            "password: &a !!str \"hunter2xyz\"",
+            format!("password: {MASK}"),
+        ),
+        ("password: &a |\n  hunter2xyz", format!("password: {MASK}")),
+        // A tab separates a property from its value as a space does.
+        (
+            "password: !!str\t\"hunter2xyz\"",
+            format!("password: {MASK}"),
+        ),
+        (
+            "password: &anchor\thunter2xyz next",
+            format!("password: {MASK} next"),
+        ),
+        (
+            "- password: |\n    hunter2xyz\n  username: alice",
+            format!("- password: {MASK}\n  username: alice"),
+        ),
+        (
+            "-   password: >\n      hunter2xyz\n    username: alice",
+            format!("-   password: {MASK}\n    username: alice"),
+        ),
+        (
+            "password: !!str\n  hunter2xyz\nnext: 1",
+            format!("password: {MASK}\nnext: 1"),
+        ),
+        (
+            "password: &db_pw\n  hunter2xyz\nnext: 1",
+            format!("password: {MASK}\nnext: 1"),
+        ),
+        (
+            "msg=\"password: |\n  hunter2xyz\" other=\"visible\"",
+            format!("msg=\"password: {MASK}\" other=\"visible\""),
+        ),
+        (
+            "msg=\"password: !!str\n  hunter2xyz\" other=\"visible\"",
+            format!("msg=\"password: {MASK}\" other=\"visible\""),
+        ),
+        (
+            "msg=\"password: !!str\" other=\"visible\"",
+            format!("msg=\"password: {MASK}\" other=\"visible\""),
+        ),
+        // A header with text after it, or no line indented under it, is a value.
+        ("password: | x", format!("password: {MASK} x")),
+        ("password: |\nnext: 1", format!("password: {MASK}\nnext: 1")),
+        ("password: & x", format!("password: {MASK} x")),
+        // A quote after a tag or anchor that never closes runs as it does with none.
+        ("password: !!str \"hunter2xyz", format!("password: {MASK}")),
+        (
+            "password: &anchor \"hunter2xyz",
+            format!("password: {MASK}"),
+        ),
+        (
+            "password: &a !!str 'hunter 2xyz",
+            format!("password: {MASK}"),
+        ),
+        (
+            "password: !!str \"hunter2xyz\nnext: 1",
+            format!("password: {MASK}"),
+        ),
+        (
+            "password: \"hunter2xyz\nnext: 1",
+            format!("password: \"{MASK}\""),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(text, want)| {
+        let got = masked(text);
+        (got != want).then(|| format!("{text:?}: {got:?}"))
+    })
+    .collect::<Vec<_>>();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn a_separator_in_another_form_holds_the_key_and_value_together() {
     let rows: Vec<(&str, String)> = vec![
@@ -2608,6 +3076,15 @@ fn a_separator_in_another_form_holds_the_key_and_value_together() {
             format!("password => {MASK} end"),
         ),
         ("password=>hunter2Zx9 end", format!("password=>{MASK} end")),
+        // A bare word after another `=>` is a key.
+        (
+            "x => passwd => hunter2Zx9 end",
+            format!("x => passwd => {MASK} end"),
+        ),
+        (
+            "i=> db_password => hunter2Zx9 end",
+            format!("i=> db_password => {MASK} end"),
+        ),
         (
             "{\"password\" => \"hunter2Zx9\"}",
             format!("{{\"password\" => \"{MASK}\"}}"),
@@ -2617,6 +3094,22 @@ fn a_separator_in_another_form_holds_the_key_and_value_together() {
             format!("password := {MASK} end"),
         ),
         ("password:=hunter2Zx9 end", format!("password:={MASK} end")),
+        (
+            "password ::= hunter2Zx9 end",
+            format!("password ::= {MASK} end"),
+        ),
+        (
+            "password::=hunter2Zx9 end",
+            format!("password::={MASK} end"),
+        ),
+        (
+            "password%253Dhunter2Zx9 end",
+            format!("password%253D{MASK} end"),
+        ),
+        (
+            "password%253ahunter2Zx9 end",
+            format!("password%253a{MASK} end"),
+        ),
         (
             "password%3Dhunter2Zx9&x=1",
             format!("password%3D{MASK}&x=1"),
@@ -2650,6 +3143,7 @@ fn a_separator_in_another_form_holds_the_key_and_value_together() {
         "password == hunter2Zx9",
         "password==hunter2Zx9",
         "100%3D done",
+        "100%253D done",
         "keep%3A going",
         "user\u{ff1a}alice",
     ] {
@@ -2859,6 +3353,151 @@ fn a_name_that_may_spell_a_term_reads_the_same_when_told_it_is_plain() {
             matcher.may_name_in(name, true),
             "{name}"
         );
+    }
+}
+
+/// A word that only starts like a term doesn't make a name, so text holding none whole is ruled out.
+#[test]
+fn text_with_a_word_that_starts_like_a_term_is_ruled_out() {
+    let matcher = CredentialMatcher::default_terms();
+    for (text, may) in [
+        ("user", false),
+        ("net user svc5 hunter2 /add", false),
+        ("dfe_receiver::sink", false),
+        ("the recovery of a room, an administrator", false),
+        ("rec", false),
+        ("userpw=x", true),
+        ("user_pw: x", true),
+        ("recovery_code=x", true),
+        ("RecoveryCode: x", true),
+        ("net user svc5 hunter2 /add && echo adminpwd=x", true),
+        (
+            "a very long line that goes on past the length read one byte at a time, then userpw=x",
+            true,
+        ),
+        (
+            "a very long line that goes on past the length read one byte at a time, then user=x",
+            false,
+        ),
+    ] {
+        for plain in [false, true] {
+            assert_eq!(
+                matcher.may_name_in(text, plain),
+                may,
+                "{text:?} plain={plain}"
+            );
+            assert_eq!(
+                matcher.may_name_in_text(text, plain),
+                may,
+                "{text:?} plain={plain}"
+            );
+        }
+    }
+}
+
+/// A key's `%5B` and `%5D` are read as the brackets they encode, so a term can be spelled from
+/// letters the encoding sits between, and the text layer's gate lets the text through.
+#[test]
+fn an_encoded_bracket_splits_a_term_the_text_layer_still_reads() {
+    let matcher = CredentialMatcher::default_terms();
+    for text in [
+        "api%5Bkey%5D=hunter2",
+        "a=1&session%5bid%5d=hunter2",
+        "a very long line that goes on past the length read one byte at a time, then api%5Bkey%5D=x",
+    ] {
+        assert!(!matcher.may_name_in(text, true), "{text:?}");
+        assert!(matcher.may_name_in_text(text, true), "{text:?}");
+    }
+    for text in ["x%5Bz%5D=y", "50%25 of 5B=x"] {
+        assert!(!matcher.may_name_in_text(text, true), "{text:?}");
+    }
+}
+
+/// A `%5B`, `%5D` or `\t` that splits a term inside its first two bytes leaves the term no prefix in
+/// the raw letters, so the gate reads the decoded name too and the value still masks.
+#[test]
+fn an_escape_inside_a_terms_first_bytes_still_masks_its_value() {
+    let matcher = CredentialMatcher::default_terms();
+    for (text, want) in [
+        (
+            "x%5Bfunctions_key%5D=hunter2",
+            "x%5Bfunctions_key%5D=[REDACTED]",
+        ),
+        ("pa%5Bssword%5D=hunter2", "pa%5Bssword%5D=[REDACTED]"),
+        ("a%5Bpi_key%5D=hunter2", "a%5Bpi_key%5D=[REDACTED]"),
+        ("p%5Bw%5D=hunter2", "p%5Bw%5D=[REDACTED]"),
+        ("pa%5bssword%5d=hunter2", "pa%5bssword%5d=[REDACTED]"),
+        (
+            r#"name="se\tcret"; value="hunter2""#,
+            r#"name="se\tcret"; value="[REDACTED]""#,
+        ),
+        (
+            r#"name="pa\tssword"; value="hunter2""#,
+            r#"name="pa\tssword"; value="[REDACTED]""#,
+        ),
+        (
+            r#"name="p\tw"; value="hunter2""#,
+            r#"name="p\tw"; value="[REDACTED]""#,
+        ),
+        ("x[functions_key]=hunter2", "x[functions_key]=[REDACTED]"),
+        ("p[w]=hunter2", "p[w]=[REDACTED]"),
+        (
+            "caf\u{e9} p%5Bw%5D=hunter2",
+            "caf\u{e9} p%5Bw%5D=[REDACTED]",
+        ),
+        (
+            "caf\u{e9} name=\"p\\tw\"; value=\"hunter2\"",
+            "caf\u{e9} name=\"p\\tw\"; value=\"[REDACTED]\"",
+        ),
+    ] {
+        assert_eq!(masked(text), want, "{text:?}");
+        assert!(matcher.may_name_in_text(text, false), "{text:?}");
+    }
+    assert!(matcher.may_name_in_text(r"p%5Ba\tssword%5D=x", false));
+    for text in [
+        "x%5Bz%5D=y",
+        r#"name="a\tb"; value="hunter2""#,
+        r#"{"a":"line one\nline two","b":"c\td"}"#,
+        r"C:\temp\new\bin\file.txt opened",
+    ] {
+        assert!(!matcher.may_name_in_text(text, false), "{text:?}");
+    }
+}
+
+/// ASCII text with a backslash and no `\u` reads as its skeleton's lower-cased letters and digits:
+/// as whole terms, or as a term's first three bytes where a `\b`, `\f`, `\n`, `\r` or `\t` splits a name.
+#[test]
+fn ascii_text_with_a_backslash_reads_as_its_skeleton_spells_it() {
+    let matcher = CredentialMatcher::default_terms();
+    for text in [
+        r"C:\Users\bob\AppData\Local\cache.db",
+        r"C:\ProgramData\Vault\PASSWORD.txt",
+        r"\\srv\share\api_token",
+        r"D:\logs\app\2026-12-13.log opened for read",
+        r"a\tb\nc\x41",
+        r"C:\secrets\",
+        r"C:\Users\Public\config\client.ini opened by user",
+        r"C:\temp\new name=x",
+        r#"{"msg":"user said \"hi\" in the account section, client config record header"}"#,
+        r#"{"msg":"name=\"sec\\tret\"; value=\"x\""}"#,
+    ] {
+        let spelt: String = skeleton(text)
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect();
+        let splits_a_name = ["\\b", "\\f", "\\n", "\\r", "\\t"]
+            .iter()
+            .any(|escape| text.contains(escape));
+        let want = if splits_a_name {
+            matcher.starts.may_hold(spelt.bytes())
+        } else {
+            matcher
+                .terms
+                .iter()
+                .any(|term| spelt.contains(term.as_str()))
+        };
+        assert_eq!(matcher.may_name_in(text, false), want, "{text}");
     }
 }
 
@@ -3184,7 +3823,7 @@ const NOT_AUTHORIZATION_WORD_NAMES: [&str; 12] = [
 /// authorization word in the text and field paths.
 #[test]
 fn authorization_words_mask_as_whole_words() {
-    let s = crate::sub::scrub::scrub::Scrubber::gitleaks().unwrap();
+    let s = crate::sub::scrub::scrub::Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let mut left = Vec::new();
     for name in AUTHORIZATION_WORD_NAMES {
@@ -3224,7 +3863,7 @@ fn authorization_words_mask_as_whole_words() {
 /// whole value. An outcome word after an `auth` key stays.
 #[test]
 fn a_scheme_and_credential_mask_after_any_header_key() {
-    let s = crate::sub::scrub::scrub::Scrubber::gitleaks().unwrap();
+    let s = crate::sub::scrub::scrub::Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let mut left = Vec::new();
     let mut text = |text: &str| {
@@ -3292,7 +3931,7 @@ fn a_scheme_and_credential_mask_after_any_header_key() {
 /// an invalid byte inside a key holds it together as a zero-width one does.
 #[test]
 fn text_masks_what_the_field_path_masks_under_the_same_key() {
-    let s = crate::sub::scrub::scrub::Scrubber::gitleaks().unwrap();
+    let s = crate::sub::scrub::scrub::Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let mut left = Vec::new();
     let named: Vec<(String, &str)> = PASSWORD_WORD_NAMES
@@ -3365,6 +4004,48 @@ fn headers_brackets_escaped_keys_spaced_names_and_flags_mask_their_value_only() 
         (
             "user%5Bpassword%5D=hunter2&x=1",
             format!("user%5Bpassword%5D={MASK}&x=1"),
+        ),
+        ("api[key]=hunter2&x=1", format!("api[key]={MASK}&x=1")),
+        (
+            "api%5Bkey%5D=hunter2&x=1",
+            format!("api%5Bkey%5D={MASK}&x=1"),
+        ),
+        (
+            "a=1&session%5bid%5d=hunter2",
+            format!("a=1&session%5bid%5d={MASK}"),
+        ),
+        (
+            r#"name="sec\tret"; value="hunter2""#,
+            format!(r#"name="sec\tret"; value="{MASK}""#),
+        ),
+        (
+            r#"name="tok\ren"; value="hunter2""#,
+            format!(r#"name="tok\ren"; value="{MASK}""#),
+        ),
+        (
+            r#"name="api\nkey"; value="hunter2""#,
+            format!(r#"name="api\nkey"; value="{MASK}""#),
+        ),
+        (
+            r#"{"msg":"name=\"sec\\tret\"; value=\"hunter2\""}"#,
+            format!(r#"{{"msg":"name=\"sec\\tret\"; value=\"{MASK}\""}}"#),
+        ),
+        (
+            r#"C:\temp\new name="sec\tret"; value="hunter2""#,
+            format!(r#"C:\temp\new name="sec\tret"; value="{MASK}""#),
+        ),
+        (
+            r#"D:\logs\app opened name="api\nkey"; value="hunter2""#,
+            format!(r#"D:\logs\app opened name="api\nkey"; value="{MASK}""#),
+        ),
+        (
+            r#"{"msg":"user said \"hi\" in the account section, client config record header"}"#,
+            r#"{"msg":"user said \"hi\" in the account section, client config record header"}"#
+                .to_owned(),
+        ),
+        (
+            r"C:\Users\Public\config\client.ini opened by user",
+            r"C:\Users\Public\config\client.ini opened by user".to_owned(),
         ),
         (
             "a[password][0]=hunter2 b=1",
@@ -3639,7 +4320,7 @@ fn outcomes_escaped_quotes_cookie_blanks_and_capitalised_words_read_exactly() {
             left.push(format!("not JSON: {out:?}"));
         }
     }
-    let s = crate::sub::scrub::scrub::Scrubber::gitleaks().unwrap();
+    let s = crate::sub::scrub::scrub::Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     for (name, value, kept) in [
         ("plan", "Basic Enterprise", true),
@@ -3741,7 +4422,7 @@ fn an_empty_value_and_a_literal_escaped_quote_keep_the_json_strings_around_them(
             format!(r#"{{"msg":"msg=\"x password: {MASK} tail\" end"}}"#),
         ),
     ];
-    let s = crate::sub::scrub::scrub::Scrubber::gitleaks().unwrap();
+    let s = crate::sub::scrub::scrub::Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let mut left = Vec::new();
     for (text, want) in &rows {
@@ -3820,7 +4501,7 @@ fn a_backslash_keeps_a_delimiter_in_the_value_in_text_and_in_a_json_string() {
             format!(r#"{{"msg":"password={MASK}&next=1"}}"#),
         ),
     ];
-    let s = crate::sub::scrub::scrub::Scrubber::gitleaks().unwrap();
+    let s = crate::sub::scrub::scrub::Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let mut left = Vec::new();
     for (text, want) in &rows {
@@ -3852,4 +4533,65 @@ fn a_backslash_keeps_a_delimiter_in_the_value_in_text_and_in_a_json_string() {
         }
     }
     assert!(left.is_empty(), "{}", left.join("\n"));
+}
+
+/// An empty quoted value keeps the pair after it, and a stray quote earlier
+/// on the line never makes a value's opening quote read as a close.
+#[test]
+fn an_empty_quoted_value_keeps_the_next_pair() {
+    let s = crate::sub::scrub::scrub::Scrubber::bundled().unwrap();
+    let out = |text: &str| {
+        s.scrub_text(text.as_bytes())
+            .map_or_else(|| text.to_owned(), |b| String::from_utf8(b).unwrap())
+    };
+    // The token is joined at run time, so the source holds nothing a scanner flags.
+    let token = format!(
+        r#"token_foo={}" password=" a='hunter2'""#,
+        ["Zq8Lm", "3Np7Rt2"].concat()
+    );
+    for text in [
+        r#"{"note":"'","m":"password: ' a=\"hunter2\"'"}"#,
+        r#"x=" ' " password: ' a="hunter2"'"#,
+        &token,
+        r#"{"m":"say \"hi password=\" a='hunter2'\""}"#,
+        r#"x='password: ' a="hunter2"'"#,
+    ] {
+        assert!(!out(text).contains("hunter2"), "{text}: {}", out(text));
+    }
+    // A quote with an even count after it closes the key's string, so the
+    // value is empty and the next pair stays.
+    for text in [
+        r#"msg="password: " other=visible"#,
+        r#"msg="password: " other="visible""#,
+    ] {
+        assert!(out(text).contains("other="), "{text}: {}", out(text));
+        assert!(out(text).contains("visible"), "{text}: {}", out(text));
+    }
+}
+
+/// The key's string is read as the text's strings read it: escapes, an
+/// apostrophe inside a word and a blank before the quote included.
+#[test]
+fn an_empty_quoted_value_reads_the_strings() {
+    let s = crate::sub::scrub::scrub::Scrubber::bundled().unwrap();
+    let out = |text: &str| {
+        s.scrub_text(text.as_bytes())
+            .map_or_else(|| text.to_owned(), |b| String::from_utf8(b).unwrap())
+    };
+    for text in [
+        r#"{"m":"msg=\"password: \" a=\"hunter2\"\""}"#,
+        r#"{"m":"say \"hi msg=\"password: \" a='hunter2' b=\"x\""}"#,
+    ] {
+        assert!(!out(text).contains("hunter2"), "{text}: {}", out(text));
+    }
+    for text in [
+        r#"msg='password: ' other="it's visible""#,
+        r#"msg="password: " a="x\\" other=visible"#,
+        r#"msg= "password: " other=visible"#,
+        r#"msg="password: " other=visible note='x"#,
+    ] {
+        assert!(out(text).contains("visible"), "{text}: {}", out(text));
+    }
+    // A string the key's own `\"` opens counts no quote before the key.
+    assert!(out(r#"msg=\"password: \" other=visible""#).contains("msg="));
 }

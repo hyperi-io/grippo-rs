@@ -10,8 +10,11 @@ CEL filter expressions run as grippo checks over a record, with no CEL interpret
 ```rust
 use grippo::expr::{Outcome, Program};
 
-let p = Program::compile(r#"event.dns.type == "query" || event.dns.type == "answer""#)?;
-assert_eq!(p.eval(br#"{"event":{"dns":{"type":"answer"}}}"#), Outcome::True);
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let p = Program::compile(r#"event.dns.type == "query" || event.dns.type == "answer""#)?;
+    assert_eq!(p.eval(br#"{"event":{"dns":{"type":"answer"}}}"#), Outcome::True);
+    Ok(())
+}
 ```
 
 ## Meaning
@@ -39,11 +42,11 @@ The result is the one cel 0.16.1 gives when each root field of the record is a v
 
 Literals are cel's: escapes decoded, raw (`r"..."`) and triple-quoted strings, ints, uints (`7u`), doubles and hex. Field paths are names joined by `.`, or `["key"]` for a key a name can't spell. `a["b.c"]` is one key, not two.
 
-`matches()` lowers only with `Program::compile_with(text, &Options::default().allow_regex(true))`, since a regex in a filter is a policy a caller opts into. `field.matches("re")` and `matches(field, "re")` both lower. It runs on strmatch, which picks literal, prefix and class-run checks where the pattern allows and the regex engine where it doesn't. The search is unanchored, as cel's is, and a pattern cel's string regex wouldn't compile is rejected.
+`matches()` lowers only with `Program::compile_with(text, &Options::default().with_allow_regex(true))`, since a regex in a filter is a policy a caller opts into. `field.matches("re")` and `matches(field, "re")` both lower. It runs on strmatch, which picks literal, prefix and class-run checks where the pattern allows and the regex engine where it doesn't. The search is unanchored, as cel's is, and a pattern cel's string regex wouldn't compile is rejected.
 
-Anything else is a `Refusal` with the byte range of the first form outside the subset, so the caller runs its interpreter for that expression, or grippo runs it on cel ([cel-fallback.md](cel-fallback.md)): arithmetic in a filter, ternaries, macros, `size()` or `int()` anywhere but one side of a comparison, other conversions such as `uint()`, other function calls, a `!` before a comparison, `in` or `size()`, as cel reads `!a == 1` as `(!a) == 1`, comparing two fields, bytes literals, an ordering against `true` or `null`, and operators nested deeper than cel compiles (a `+` chain of more than 96 operators). `has(_table)` on a bare name is rejected by default, as cel rejects it. With `Options::root_presence` set it's true when the record has that root field, an extension past cel. cel raises an error for `has(a.b)` when `a` is absent. With `Options::missing_parent_false` set it's false instead, and a parent that isn't an object reads the same way. A program reads at most `MAX_FIELDS` (16) field paths, prefixes included.
+Anything else is a `RefusalError` with the byte range of the first form outside the subset, so the caller runs its interpreter for that expression, or grippo runs it on cel ([cel-fallback.md](cel-fallback.md)): arithmetic in a filter, ternaries, macros, `size()` or `int()` anywhere but one side of a comparison, other conversions such as `uint()`, other function calls, a `!` before a comparison, `in` or `size()`, as cel reads `!a == 1` as `(!a) == 1`, comparing two fields, bytes literals, an ordering against `true` or `null`, and operators nested deeper than cel compiles (a `+` chain of more than 96 operators). `has(_table)` on a bare name is rejected by default, as cel rejects it. With `Options::root_presence` set it's true when the record has that root field, an extension past cel. cel raises an error for `has(a.b)` when `a` is absent. With `Options::missing_parent_false` set it's false instead. A parent that isn't an object is `TypeMismatch` either way. A program reads at most `MAX_FIELDS` (16) field paths, prefixes included.
 
-A refusal's `class()` is `Limit` past the nesting limit and `Malformed` for text that ends where a token is needed, such as `(a == 1` or `a ==`, or that cel's lexer rejects, with the fallback on or off. Any other refusal is `Refused` without the fallback, a `matches()` pattern the lowering can't build included. With it, a syntax error the lowering stopped short of, such as `(true true)`, is cel's `Malformed`.
+A refusal's `class()` is `Limit` past the nesting limit or the field paths a program holds, and `Malformed` for text cel's parser rejects, such as `(a == 1` or `(true true)`, with the fallback on or off. Without the `expr-cel` feature only text the lexer rejects or that ends where a token is needed is `Malformed`. Any other refusal is `Refused` without the fallback, a `matches()` pattern the lowering can't build included.
 
 `expr::names(text)` gives the field paths CEL text reads and each call with its byte span, or a `Malformed` refusal where the compilers' lexer rejects the text. A caller uses it to bind fields and allow calls. With `expr-cel`, text cel parses is read from the fallback's tree, and a call's `function` is the name cel resolves, `optional.of` for `optional.of(1)`. Other text is read from its tokens. A method's receiver is a field (`msg.contains("x")` reads `msg`), so is `.a`, a comprehension's variable isn't (`t` in `tags.exists(t, t == "x")`), and nothing in a literal or a comment counts.
 
@@ -70,18 +73,23 @@ Counting a map collects its keys, so it allocates.
 
 `first(json)` gives the position of the first filter true on the record, which is what `matching` lists first, for a table where the first match wins. It asks each field's lookup and each other filter in order of the lowest position it can give, and stops once nothing left can give a lower one. Stopping early saves filter work, not field reads: raw JSON has every field the set reads filled in the one pass `matching` makes, before the first filter runs, since reading each field alone searches the whole record for every field that's missing. A record read a field at a time, such as a parser's fields, reads only the fields up to the match. `first_record` takes any `record::Record`.
 
-A text that doesn't lower is left out of the set and listed by `refused()`, with its position, so the caller runs its interpreter for that one. A set reads at most `MAX_SET_FIELDS` (64) paths. The text that needs one more fails the build with a `SetError` naming its `index`. Any other refusal is listed.
+`outcomes(json, &mut out)` gives each filter's `Outcome` by position, the one `Program::eval` gives for that text alone, for a caller that acts on `Outcome::Error`. A refused filter is `None`, for the caller to run itself. `outcomes_record` takes any `record::Record`.
+
+A text that doesn't lower is left out of the set and listed by `refused()`, with its position, so the caller runs its interpreter for that one. A set reads at most `MAX_SET_FIELDS` (64) paths. The text that needs one more fails the build with a `SetError` naming its `index`, unless it's refused for something else on its own, and then it's listed as it would be in an empty set. Any other refusal is listed.
 
 ## Input
 
-`eval`, `matches`, `ProgramSet::matching` and `ValueProgram::eval` take raw JSON bytes. `eval_record`, `matches_record`, `matching_record` and `ValueProgram::eval_record` take any `record::Record`, and give the same answer on raw JSON:
+`eval`, `matches`, `ProgramSet::matching`, `ProgramSet::outcomes` and `ValueProgram::eval` take raw JSON bytes. `eval_record`, `matches_record`, `matching_record`, `outcomes_record` and `ValueProgram::eval_record` take any `record::Record`, and give the same answer on raw JSON:
 
 ```rust
 use grippo::expr::Program;
 use grippo::record::Line;
 
-let p = Program::compile(r#"message.contains("denied")"#)?;
-assert!(p.matches_record(Line::new(b"login denied for bob")));
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let p = Program::compile(r#"message.contains("denied")"#)?;
+    assert!(p.matches_record(Line::new(b"login denied for bob")));
+    Ok(())
+}
 ```
 
 A filter on a Windows command line misses `-Pass"word"` for `contains("-Password")`. Put `windows::normalized` values joined with a space in the field and filter on that ([windows.md](windows.md#masking-credentials-in-a-command-line)).
@@ -112,7 +120,7 @@ A program of one root key, such as `has(_table)` or `status == "poison"`, scans 
 - A value is `Malformed` when the record isn't UTF-8 up to its end. A path that finds nothing is `Malformed` when the record isn't UTF-8 at all.
 - Of two equal keys the first wins.
 - The byte entry points, `eval`, `matches` and `matching`, skip a byte order mark at the start.
-- A record that opens as an object must have `}` as its last byte but white space, or it is `Malformed`. That check reads the two ends only. It refuses a record cut short before a last `}` and text after the record that doesn't end in one. It passes a record cut short at an inner `}`, text that ends in `}`, two objects in a row, and a trailing comma, and a read stops at the value it finds. `Options::whole_record(true)` checks the whole record is one JSON value first, which refuses all of those. It costs 3 to 4 times a read: 13,981 instructions on a record of 15 fields, where a read of one key is 4,928.
+- A record that opens as an object must have `}` as its last byte but white space, or it is `Malformed`. That check reads the two ends only. It refuses a record cut short before a last `}` and text after the record that doesn't end in one. It passes a record cut short at an inner `}`, text that ends in `}`, two objects in a row, and a trailing comma, and a read stops at the value it finds. `Options::with_whole_record(true)` checks the whole record is one JSON value first, which refuses all of those. It costs 3 to 4 times a read: 13,981 instructions on a record of 15 fields, where a read of one key is 4,928.
 
 Another `Record` is read one path at a time as leaves need them.
 
@@ -128,4 +136,4 @@ Another `Record` is read one path at a time as leaves need them.
 or(not(and(Eq(a.b, Str("x")), memmem(c, "yz"))), prefix(d, "q"))
 ```
 
-`crates/grippo/src/sub/expr/expr/oracle_tests.rs` runs 4,096 generated filters, 2,048 value expressions and 1,024 sets over generated records through cel 0.16.1's interpreter on the same context, compact and pretty-printed. The two must give the same result every time, and the one-pass and lazy reads of the same bytes must agree. The named cases there are a pilot deployment's DNS filters, the type, presence and number edges, the `size()` and `int()` edges (multi-byte strings, empty values, missing fields, a string that isn't an int, and a double past `i64`), a NaN against each ordering, and how deep a `+` chain may go. Every line of the naughty-strings list runs through `size()` on both sides.
+`crates/grippo/src/sub/expr/expr/cel_interpreter_tests.rs` runs 4,096 generated filters, 2,048 value expressions and 1,024 sets over generated records through cel 0.16.1's interpreter on the same context, compact and pretty-printed. The two must give the same result every time, and the one-pass and lazy reads of the same bytes must agree. The named cases there are a pilot deployment's DNS filters, the type, presence and number edges, the `size()` and `int()` edges (multi-byte strings, empty values, missing fields, a string that isn't an int, and a double past `i64`), a NaN against each ordering, and how deep a `+` chain may go. Every line of the naughty-strings list runs through `size()` on both sides.

@@ -33,7 +33,7 @@ fn readout(plan: &ParsePlan, line: &[u8], rename: Option<(&str, &str)>) -> Reado
             (name, value.bytes.to_vec())
         })
         .collect();
-    (outcome.status, outcome.layers, fields)
+    (outcome.status(), outcome.layers(), fields)
 }
 
 /// Every record of the corpus files tagged both syslog and kv.
@@ -663,18 +663,123 @@ fn a_factory_over_a_candidate_must_build_it_under_its_name() {
         })
     });
     let renames: Factory = Arc::new(|_, settings| Formats::stock().resolve("leef", settings));
-    for (why, factory) in [("needs settings", refuses), ("builds leef", renames)] {
+    let hidden: Factory = Arc::new(|_, _| Ok(Arc::new(idle("cef")) as Arc<dyn Parser>));
+    for (why, factory) in [
+        ("needs settings", refuses),
+        ("builds leef", renames),
+        ("auto can't detect it", hidden),
+    ] {
         let mut formats = Formats::stock();
         let err = formats.register_factory("cef", factory).unwrap_err();
+        let hides = why.starts_with("auto");
         assert!(
-            matches!(err, ResolveError::Settings { .. }),
+            match &err {
+                ResolveError::Undetectable(name) => hides && name == "cef",
+                ResolveError::Settings { .. } => !hides,
+                _ => false,
+            },
             "{why}: {err:?}"
         );
         assert!(
-            formats.candidates().iter().any(|p| p.name() == "cef"),
+            formats
+                .candidates()
+                .iter()
+                .any(|p| p.name() == "cef" && p.detectable()),
             "{why}: stock cef stays a candidate"
         );
     }
+}
+
+/// `auto` never loses a format it detects to one it can't, from either
+/// registry, and a name it never detected takes any parser.
+#[test]
+fn a_parser_auto_cant_detect_never_replaces_one_it_does() {
+    let mut parsers = crate::parse::Parsers::new();
+    crate::sub::formats::format::register_stock(&mut parsers).unwrap();
+    let mut formats = Formats::stock();
+    let replace = [
+        parsers.register(Arc::new(idle("cef"))),
+        formats.register(Arc::new(idle("cef"))),
+    ];
+    for err in replace {
+        assert!(
+            matches!(&err, Err(ResolveError::Undetectable(n)) if n == "cef"),
+            "{err:?}"
+        );
+    }
+    for _ in 0..2 {
+        parsers.register(Arc::new(idle("idle"))).unwrap();
+        formats.register(Arc::new(idle("idle"))).unwrap();
+    }
+}
+
+/// Settings that build a candidate `auto` detects into one it can't fail the
+/// compile, as registering that parser would.
+#[test]
+fn settings_that_hide_a_candidate_fail_the_compile() {
+    let factory: Factory = Arc::new(|name, settings| match settings {
+        None => Formats::stock().resolve(name, None),
+        Some(_) => Ok(Arc::new(idle("cef")) as Arc<dyn Parser>),
+    });
+    let mut formats = Formats::stock();
+    formats.register_factory("cef", factory).unwrap();
+    for chain in ["cef > auto", "auto"] {
+        let mut config = ParseConfig::from_chain(chain).unwrap();
+        config.settings.insert("cef".into(), json!({}));
+        let err = ParsePlan::compile(&config, &formats).unwrap_err();
+        assert!(
+            matches!(&err, PlanError::Undetectable { name } if name == "cef"),
+            "{chain}: {err:?}"
+        );
+    }
+}
+
+/// A candidate a hop builds hidden from `auto` is detected as the variant the
+/// plan's settings or a later hop build, though the hidden one is first, with
+/// or without an explicit candidate list.
+#[test]
+fn a_detectable_variant_of_a_candidate_keeps_the_compile() {
+    let factory: Factory = Arc::new(|name, settings| match settings {
+        Some(s) if s["hidden"] == true => Ok(Arc::new(idle("cef")) as Arc<dyn Parser>),
+        _ => Formats::stock().resolve(name, None),
+    });
+    let mut formats = Formats::stock();
+    formats.register_factory("cef", factory).unwrap();
+    for (what, chain, hop) in [
+        ("plan", "cef > auto", None),
+        ("later hop", "cef > cef > auto", Some(1)),
+    ] {
+        let mut config = ParseConfig::from_chain(chain).unwrap();
+        config.chain[0]
+            .settings
+            .insert("cef".into(), json!({ "hidden": true }));
+        match hop {
+            Some(i) => {
+                config.chain[i].settings.insert("cef".into(), json!({}));
+                // Stock cef hands no body on, so `auto` reads a field.
+                config.chain[i + 1].field = Some("msg".into());
+            }
+            None => {
+                config.settings.insert("cef".into(), json!({}));
+            }
+        }
+        for list in [None, Some(vec!["cef".to_owned()])] {
+            config.candidates = list;
+            let compiled = ParsePlan::compile(&config, &formats);
+            assert!(
+                compiled.is_ok(),
+                "{what} {:?}: {:?}",
+                config.candidates,
+                compiled.err()
+            );
+        }
+    }
+}
+
+/// A parser named `name` whose signature has no literal, so `auto` can't
+/// detect it.
+fn idle(name: &'static str) -> Idle {
+    Idle(name, Signature::builder().build().unwrap())
 }
 
 #[cfg(feature = "format-xml")]
@@ -970,4 +1075,103 @@ fn formats_lists_a_registered_parser_and_factory() {
     );
     assert_eq!(after.len(), before + 2);
     assert!(formats.resolve("built", None).is_ok());
+}
+
+/// A parser registered under a name already held keeps that name's place in
+/// `auto`'s order, in both registries.
+#[test]
+fn a_replaced_parser_keeps_its_place_among_the_candidates() {
+    let (first, again) = (Formats::stock().candidates(), Formats::stock().candidates());
+    assert!(first.len() >= 2, "{} stock candidates", first.len());
+    let names = |held: &dyn Resolve| -> Vec<String> {
+        held.candidates()
+            .iter()
+            .map(|p| p.name().to_owned())
+            .collect()
+    };
+    let want = [first[0].name().to_owned(), first[1].name().to_owned()];
+
+    let mut parsers = crate::parse::Parsers::new();
+    let mut formats = Formats::empty();
+    for parser in [&first[0], &first[1], &again[0]] {
+        parsers.register(Arc::clone(parser)).unwrap();
+        formats.register(Arc::clone(parser)).unwrap();
+    }
+    for (registry, held) in [("Parsers", &parsers as &dyn Resolve), ("Formats", &formats)] {
+        assert_eq!(names(held), want, "{registry}");
+        assert!(Arc::ptr_eq(&held.candidates()[0], &again[0]), "{registry}");
+    }
+}
+
+/// One parser object a registry gives under two names is one candidate, under
+/// the name the config built it with.
+#[cfg(feature = "format-cef")]
+#[test]
+fn an_aliased_candidate_takes_the_name_the_config_gave_it() {
+    struct Aliased(Arc<dyn Parser>);
+
+    impl Resolve for Aliased {
+        fn resolve(
+            &self,
+            name: &str,
+            _: Option<&serde_json::Value>,
+        ) -> Result<Arc<dyn Parser>, ResolveError> {
+            match name {
+                "cef" | "arcsight" => Ok(Arc::clone(&self.0)),
+                _ => Err(ResolveError::Unknown(name.to_owned())),
+            }
+        }
+
+        fn candidates(&self) -> Vec<Arc<dyn Parser>> {
+            vec![Arc::clone(&self.0)]
+        }
+    }
+
+    /// Counts its calls and matches nothing, so `auto` tries every candidate.
+    struct Tally(Arc<dyn Parser>, AtomicUsize);
+
+    impl Parser for Tally {
+        fn name(&self) -> &str {
+            self.0.name()
+        }
+        fn tier(&self) -> Tier {
+            self.0.tier()
+        }
+        fn signature(&self) -> &Signature {
+            self.0.signature()
+        }
+        fn parse<'a>(&self, _: &'a [u8], _: &mut dyn FieldSink<'a>) -> Result<Parsed, ParseError> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            Ok(Parsed::NoMatch)
+        }
+    }
+
+    let cef = Formats::stock().resolve("cef", None).unwrap();
+    let registry = Aliased(cef);
+    let line = b"CEF:0|Acme|Wall|1|100|blocked|7|act=deny";
+    for (config, want) in [
+        ("chain: auto\n", "cef"),
+        ("chain: auto\nsettings:\n  arcsight: {}\n", "arcsight"),
+    ] {
+        let plan = ParsePlan::compile(&yaml(config), &registry).unwrap();
+        let mut trace = crate::parse::Trace::new();
+        let outcome = plan.parse_traced(line, &mut Fields::new(), &mut trace);
+        assert_eq!(outcome.status(), ParseStatus::Parsed, "{config}");
+        let named = (outcome.format(), outcome.instance(&plan));
+        assert_eq!(named, (Some("cef"), Some(want)), "{config}");
+        let ran: Vec<_> = trace
+            .steps()
+            .iter()
+            .filter_map(|s| s.parser.as_deref())
+            .collect();
+        assert_eq!(ran, [want], "{config}");
+    }
+    let tally = Arc::new(Tally(Arc::clone(&registry.0), AtomicUsize::new(0)));
+    let counted = Aliased(Arc::clone(&tally) as Arc<dyn Parser>);
+    let both = "chain: auto\nsettings:\n  cef: {}\n  arcsight: {}\n";
+    let plan = ParsePlan::compile(&yaml(both), &counted).unwrap();
+    // Settings for both names still try the object once a record.
+    let outcome = plan.parse(line, &mut Fields::new());
+    assert_ne!(outcome.status(), ParseStatus::Parsed);
+    assert_eq!(tally.1.load(Ordering::Relaxed), 1);
 }

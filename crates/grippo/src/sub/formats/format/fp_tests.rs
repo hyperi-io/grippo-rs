@@ -10,6 +10,8 @@
     feature = "format-syslog",
     feature = "format-ndjson",
     feature = "format-gelf",
+    feature = "format-hec",
+    feature = "format-beats",
     feature = "format-cef",
     feature = "format-leef",
     feature = "format-cri",
@@ -45,17 +47,21 @@ const FORMATS: &[&str] = &[
     "cri",
     "xml",
     "ndjson",
+    "hec",
+    "beats",
 ];
 
 /// The formats each stock parser names. A parser takes a line right when its
 /// format is one of these.
 const NAMES: &[(&str, &[&str])] = &[
+    ("beats", &["beats"]),
     ("cef", &["cef"]),
     ("cri", &["cri"]),
     ("gelf", &["gelf"]),
+    ("hec", &["hec"]),
     ("kv", &["kv"]),
     ("leef", &["leef"]),
-    ("ndjson", &["ndjson"]),
+    ("ndjson", &["ndjson", "hec", "beats"]),
     ("syslog", &["syslog"]),
     ("syslog_nopri", &["syslog"]),
     ("xml", &["xml"]),
@@ -728,10 +734,11 @@ fn a_configured_parser_has_no_estimate() {
     }))
     .expect("an xml config");
     let configured: Vec<Box<dyn Parser>> = vec![
-        Box::new(Kv::new(&kv).expect("kv")),
+        Box::new(Kv::from_config(&kv).expect("kv")),
         Box::new(Ndjson::new().arrays(Arrays::Json)),
         Box::new(Ndjson::new().nulls(Nulls::Keep)),
         Box::new(Syslog::new().levels(Levels::Names)),
+        Box::new(Syslog::new().cisco(true)),
         Box::new(Syslog::pri_optional().levels(Levels::Names)),
         Box::new(Xml::from_config("xml", &keyed).expect("xml")),
     ];
@@ -744,7 +751,7 @@ fn a_configured_parser_has_no_estimate() {
         assert_eq!(p.fp_estimate(), None, "{} with other settings", p.name());
     }
     let stock: Vec<Box<dyn Parser>> = vec![
-        Box::new(Kv::new(&KvConfig::default()).expect("kv")),
+        Box::new(Kv::from_config(&KvConfig::default()).expect("kv")),
         Box::new(Ndjson::new()),
         Box::new(Syslog::new()),
         Box::new(Syslog::pri_optional()),

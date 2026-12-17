@@ -14,7 +14,7 @@
 use serde_json::Value as Json;
 
 use crate::format::Formats;
-use crate::parse::{Fields, Hint, ParseConfig, ParsePlan, ParseStatus, Parser};
+use crate::parse::{Fields, Hint, ParseConfig, ParseError, ParsePlan, ParseStatus, Parsed, Parser};
 use crate::record::Record;
 use crate::sub::core::path::first_key;
 
@@ -143,8 +143,8 @@ fn arrays_read_the_same_through_every_tree_producer() {
         let input = case["input"].as_str().unwrap_or_default();
         let mut fields = Fields::new();
         let outcome = ndjson.parse(input.as_bytes(), &mut fields);
-        if outcome.status != ParseStatus::Parsed {
-            wrong.push(format!("ndjson {}: {:?}", case["name"], outcome.status));
+        if outcome.status() != ParseStatus::Parsed {
+            wrong.push(format!("ndjson {}: {:?}", case["name"], outcome.status()));
         }
         wrong.extend(check(case, "ndjson", &fields));
         // A key written twice is JSON that a YAML or msgpack map can't hold.
@@ -185,6 +185,66 @@ fn arrays_read_the_same_through_every_tree_producer() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// An empty map is a container for the depth bound as any other is: the 64th,
+/// the root counted, is written whole and the 65th is a limit with nothing
+/// written, whichever producer reads it.
+#[test]
+fn an_empty_map_counts_toward_the_depth_bound() {
+    /// `wraps` maps around an empty one, as JSON.
+    fn nested(wraps: usize) -> String {
+        format!("{}{{}}{}", r#"{"a":"#.repeat(wraps), "}".repeat(wraps))
+    }
+    /// A producer, and how it spells a document of that many wraps.
+    type Producer = (&'static str, Box<dyn Parser>, fn(usize) -> Vec<u8>);
+    let producers: Vec<Producer> = vec![
+        (
+            "ndjson",
+            Box::new(crate::format::ndjson::Ndjson::new()),
+            |wraps| nested(wraps).into_bytes(),
+        ),
+        (
+            "yaml",
+            Box::new(crate::format::yaml::Yaml::new()),
+            |wraps| nested(wraps).into_bytes(),
+        ),
+        (
+            "msgpack",
+            Box::new(crate::format::msgpack::Msgpack::new()),
+            |wraps| {
+                msgpack(&serde_json::from_str(&nested(wraps)).unwrap_or_else(|e| panic!("{e}")))
+            },
+        ),
+        (
+            "toml",
+            Box::new(crate::format::toml::Toml::new()),
+            |wraps| format!("[{}]\n", vec!["a"; wraps].join(".")).into_bytes(),
+        ),
+    ];
+    let written = [(vec!["a"; 63].join("."), b"{}".to_vec(), Hint::Json)];
+    let mut wrong = Vec::new();
+    for (producer, parser, document) in &producers {
+        let (at_64, at_65) = (document(63), document(64));
+        let mut fields = Fields::new();
+        let got = parser.parse(&at_64, &mut fields);
+        let rows: Vec<(String, Vec<u8>, Hint)> = fields
+            .iter()
+            .map(|(field, value)| (field.to_owned(), value.bytes.to_vec(), value.hint))
+            .collect();
+        if !matches!(got, Ok(Parsed::Done)) || rows != written {
+            wrong.push(format!("{producer} at 64: {got:?} {rows:?}"));
+        }
+        let mut fields = Fields::new();
+        let got = parser.parse(&at_65, &mut fields);
+        if !matches!(got, Err(ParseError::Limit { .. })) || !fields.is_empty() {
+            wrong.push(format!(
+                "{producer} at 65: {got:?}, {} fields",
+                fields.len()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// `json`, OTLP/JSON for the OTLP message `message`, as protobuf.
 #[cfg(feature = "format-otlp")]
 fn protobuf(message: &str, json: &str) -> Vec<u8> {
@@ -217,7 +277,7 @@ fn otlp_log_records_stay_apart() {
         .find(&["resourceLogs"])
         .and_then(|at| fields.text(at));
     let want = r#"[{"scopeLogs":[{"logRecords":[{"body":{"stringValue":"one"},"attributes":[{"key":"k","value":{"stringValue":"1"}}]},{"body":{"stringValue":"two"}}]}]}]"#;
-    assert_eq!(got.as_deref(), Ok(want), "{:?}", outcome.status);
+    assert_eq!(got.as_deref(), Ok(want), "{:?}", outcome.status());
     assert!(
         fields
             .find(&["resourceLogs", "scopeLogs", "logRecords", "body"])

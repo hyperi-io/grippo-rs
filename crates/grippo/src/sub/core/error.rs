@@ -13,7 +13,7 @@
 /// What kind of failure an error is.
 ///
 /// The class describes what the operation that failed was asked to do, which
-/// is not always what was wrong with the data. A [`crate::sub::core::Miss::WrongParentType`]
+/// is not always what was wrong with the data. A `Miss::WrongParentType`
 /// is [`Self::Type`] to a record read, where a step met a value of the wrong
 /// type, and missing to a cel expression, which sees no key there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -138,7 +138,10 @@ mod tests {
             (&Miss::Refused, ErrorClass::Refused),
             (&PathError::Empty, ErrorClass::Malformed),
             (
-                &PathError::Syntax { at: 0, why: "x" },
+                &PathError::Syntax {
+                    offset: 0,
+                    reason: "x",
+                },
                 ErrorClass::Malformed,
             ),
             (&PathError::TooManyParts { parts: 99 }, ErrorClass::Limit),

@@ -21,10 +21,15 @@ use std::fmt::Write as _;
 use serde_json::Value;
 
 use super::logfp::{RecordUnit, UnitOf};
-use super::walk::{Event, ValueKind, Values, unit_text};
+use super::walk::{Event, ValueKind, Values, recycle, surviving, unit_text};
 use super::{FindKind, Report, Scrub, ScrubScratch, Scrubber};
 
 impl Scrubber {
+    /// [`Scrubber::scrub_value_with`] on buffers from [`Scrubber::with_buffers`].
+    pub fn scrub_value(&self, value: &mut Value) -> bool {
+        self.with_buffers(|scratch, report| self.scrub_value_with(value, scratch, report))
+    }
+
     /// Scrub `value` in place. `true` when anything changed.
     ///
     /// A redacted number or boolean becomes its token, a string. A number or
@@ -86,7 +91,8 @@ impl Scrubber {
     /// Each value of `root` the rules replace, by its index in [`events`]'
     /// walk, with its new bytes, in document order, and whether a key is
     /// renamed. `None`, with nothing counted, when two keys of an object
-    /// would become one.
+    /// would become one. With a scope or an exception, keys are read once the
+    /// values are, so a key below a value replaced whole goes unread.
     fn value_edits(
         &self,
         root: &Value,
@@ -95,35 +101,85 @@ impl Scrubber {
     ) -> Option<(Vec<(usize, Vec<u8>)>, bool)> {
         self.counted(scratch, report, |scratch, report| {
             let mut edits: Vec<(usize, Vec<u8>)> = Vec::new();
+            let scoped = self.names_scoped();
             let mut names = self.take_names(scratch);
             let mut may_mask = false;
+            let mut events = recycle(std::mem::take(&mut scratch.value_events));
+            let mut todo = recycle(std::mem::take(&mut scratch.value_todo));
             let memo = &mut scratch.keys;
-            let mut events = events(root, |key| {
-                names.push(key.as_bytes());
-                may_mask = may_mask || self.key_may_mask(key.as_bytes(), memo);
+            fill_events(root, (&mut events, &mut todo), |key| {
+                if !scoped {
+                    names.push(key.as_bytes());
+                    may_mask = may_mask || self.key_may_mask(key.as_bytes(), memo);
+                }
             });
-            let held = self.names_hold_secret(names, scratch);
+            scratch.value_todo = recycle(todo);
+            let mut observed = Vec::new();
+            let mut held = self.names_hold_secret(names, scratch, &mut observed);
             let read =
                 self.scrub_events(&mut events, &ValueReads, scratch, report, |at, out, _| {
                     edits.push((at.0, out));
                 });
             // A Value's reads can't fail.
             debug_assert!(read.is_ok());
-            let rekey = (held || may_mask) && self.count_renames(root, &edits, scratch, report)?;
-            Ok::<_, Collide>((edits, rekey))
+            // Keys below a value replaced whole go with it, so an observed
+            // find is read again without them.
+            if scoped || (!observed.is_empty() && !edits.is_empty()) {
+                observed.clear();
+                (held, may_mask) = self.read_keys_mask(&events, &edits, scratch, &mut observed);
+            }
+            self.count_observed(observed, report);
+            let rekey = if held || may_mask {
+                self.count_renames(root, &edits, scratch, report)
+            } else {
+                Ok(false)
+            };
+            scratch.value_events = recycle(events);
+            Ok::<_, Collide>((edits, rekey?))
         })
         .ok()
     }
 
-    /// The key `key` becomes: the mask when it holds a secret, else what the
-    /// text and PII layers write, `None` when it stays. A secret's find is
-    /// counted malformed, the rest as a value's finds.
+    /// Whether a key of `events` read as a name, below no value `edits`
+    /// replaced whole, holds a secret, and whether the text or PII layers
+    /// may change one, each observed secret put in `observed`.
+    #[cold]
+    #[inline(never)]
+    fn read_keys_mask(
+        &self,
+        events: &[Event<'_, (usize, &Value)>],
+        edits: &[(usize, Vec<u8>)],
+        scratch: &mut ScrubScratch,
+        observed: &mut Vec<(usize, Vec<u8>)>,
+    ) -> (bool, bool) {
+        let left = surviving(events, edits.iter().map(|(at, _)| *at), Vec::new());
+        let mut names = self.take_names(scratch);
+        let mut may_mask = false;
+        for i in self.names_left(events, left) {
+            if let Some(key) = events[i].key() {
+                names.push(key.as_bytes());
+                may_mask = may_mask || self.key_may_mask(key.as_bytes(), &mut scratch.keys);
+            }
+        }
+        (self.names_hold_secret(names, scratch, observed), may_mask)
+    }
+
+    /// The key `key` of an object at `path` becomes: the mask when it holds a
+    /// secret, else what the text and PII layers write, `None` when it stays,
+    /// as it does where the scope or an exception leaves it unread. A
+    /// secret's find is counted malformed, the rest as a value's finds.
     fn renamed_key(
         &self,
-        key: &str,
+        (path, key): (&[Cow<'_, str>], &str),
         scratch: &mut ScrubScratch,
         report: &mut Report,
     ) -> Option<String> {
+        if self.names_scoped() {
+            let full: Vec<&str> = path.iter().map(|k| &**k).chain([key]).collect();
+            if !self.reads_name(&full) {
+                return None;
+            }
+        }
         if self.value_key_holds_secret(key, scratch) {
             report.add_n(self.compiled().rules.len(), FindKind::Malformed, 1);
             return Some(self.pair_token.clone());
@@ -145,19 +201,21 @@ impl Scrubber {
         let mut replaced = edits.iter().map(|(at, _)| *at).peekable();
         let mut index = 0;
         let mut renamed = false;
-        let mut todo = vec![root];
-        while let Some(node) = todo.pop() {
+        let mut at = Path::default();
+        let mut todo: Vec<(&Value, usize, Option<Cow<'_, str>>)> = vec![(root, 0, None)];
+        while let Some((node, depth, key)) = todo.pop() {
             if replaced.next_if_eq(&index).is_some() {
                 index += values_in(node);
                 continue;
             }
             index += 1;
+            let path = at.enter(depth, key);
             match node {
                 Value::Object(map) => {
                     // Each key as it will read, once one is renamed.
                     let mut finals: Option<Vec<Cow<'_, str>>> = None;
                     for (n, key) in map.keys().enumerate() {
-                        let new = self.renamed_key(key, scratch, report);
+                        let new = self.renamed_key((path, key), scratch, report);
                         if new.is_some() && finals.is_none() {
                             let before = map.keys().take(n).map(|k| Cow::Borrowed(k.as_str()));
                             finals = Some(before.collect());
@@ -173,9 +231,14 @@ impl Scrubber {
                             return Err(Collide);
                         }
                     }
-                    todo.extend(map.values().rev());
+                    let members = map.iter().rev();
+                    todo.extend(
+                        members.map(|(k, c)| (c, depth + 1, Some(Cow::Borrowed(k.as_str())))),
+                    );
                 }
-                Value::Array(items) => todo.extend(items.iter().rev()),
+                Value::Array(items) => {
+                    todo.extend(items.iter().rev().map(|c| (c, depth + 1, None)));
+                }
                 _ => {}
             }
         }
@@ -212,26 +275,43 @@ impl Scrubber {
         // The finds were counted with the edits.
         let mut probe = self.report();
         let mut renamed = false;
-        let mut todo = vec![root];
-        while let Some(node) = todo.pop() {
+        let mut at = Path::default();
+        let mut todo: Vec<(&mut Value, usize, Option<Cow<'_, str>>)> = vec![(root, 0, None)];
+        while let Some((node, depth, key)) = todo.pop() {
+            let path = at.enter(depth, key);
             match node {
                 Value::Object(map) => {
                     let mut keys: Vec<(String, String)> = Vec::new();
                     for key in map.keys() {
-                        if let Some(new) = self.renamed_key(key, scratch, &mut probe) {
+                        if let Some(new) = self.renamed_key((path, key), scratch, &mut probe) {
                             keys.push((key.clone(), new));
                         }
                     }
                     // Every old key goes before a new one comes, so none is overwritten.
-                    let moved: Vec<(String, Value)> = keys
+                    let moved: Vec<(String, Value, String)> = keys
                         .into_iter()
-                        .filter_map(|(old, new)| Some((new, map.remove(&old)?)))
+                        .filter_map(|(old, new)| Some((new, map.remove(&old)?, old)))
                         .collect();
                     renamed |= !moved.is_empty();
-                    map.extend(moved);
-                    todo.extend(map.values_mut());
+                    // A member's path keeps the key it had, as count_renames read it.
+                    let mut was: Vec<(String, String)> = Vec::new();
+                    for (new, value, old) in moved {
+                        if self.names_scoped() {
+                            was.push((new.clone(), old));
+                        }
+                        map.insert(new, value);
+                    }
+                    todo.extend(map.iter_mut().map(|(k, c)| {
+                        let old = was.iter().find(|(new, _)| new == k);
+                        let key = old.map_or(Cow::Borrowed(k.as_str()), |(_, old)| {
+                            Cow::Owned(old.clone())
+                        });
+                        (c, depth + 1, Some(key))
+                    }));
                 }
-                Value::Array(items) => todo.extend(items.iter_mut()),
+                Value::Array(items) => {
+                    todo.extend(items.iter_mut().map(|c| (c, depth + 1, None)));
+                }
                 _ => {}
             }
         }
@@ -242,6 +322,27 @@ impl Scrubber {
 /// Two keys of one object that would become one.
 #[derive(Debug)]
 struct Collide;
+
+/// The keys of the node a depth-first walk of a `Value` is at, a list's
+/// items adding none.
+#[derive(Debug, Default)]
+struct Path<'v> {
+    keys: Vec<Cow<'v, str>>,
+    /// The length of `keys` at each depth.
+    lens: Vec<usize>,
+}
+
+impl<'v> Path<'v> {
+    /// The path of the node at `depth` under `key`, the walk's last node one
+    /// above it or beside one of its ancestors.
+    fn enter(&mut self, depth: usize, key: Option<Cow<'v, str>>) -> &[Cow<'v, str>] {
+        self.lens.truncate(depth);
+        self.keys.truncate(self.lens.last().copied().unwrap_or(0));
+        self.keys.extend(key);
+        self.lens.push(self.keys.len());
+        &self.keys
+    }
+}
 
 impl Scrub for Value {
     type Error = Infallible;
@@ -276,11 +377,28 @@ impl Scrub for Value {
     }
 }
 
+/// The values of a `serde_json::Value`, each with its index in document order.
+type Events<'a> = Vec<Event<'a, (usize, &'a Value)>>;
+
+/// A value of a `serde_json::Value` still to read: the value, its depth and its key.
+pub(super) type Todo<'a> = (&'a Value, usize, Option<&'a str>);
+
 /// Every value in `root`, in document order with its index in that order,
 /// each object's keys handed to `key`.
-fn events(root: &Value, mut key: impl FnMut(&str)) -> Vec<Event<'_, (usize, &Value)>> {
-    let mut out = Vec::new();
-    let mut todo: Vec<(&Value, usize, Option<&str>)> = vec![(root, 0, None)];
+fn events(root: &Value, key: impl FnMut(&str)) -> Events<'_> {
+    let (mut out, mut todo) = (Vec::new(), Vec::new());
+    fill_events(root, (&mut out, &mut todo), key);
+    out
+}
+
+/// [`events`] into `out`, both it and the working space `todo` empty to start,
+/// `todo` empty at the end.
+fn fill_events<'a>(
+    root: &'a Value,
+    (out, todo): (&mut Events<'a>, &mut Vec<Todo<'a>>),
+    mut key: impl FnMut(&str),
+) {
+    todo.push((root, 0, None));
     while let Some((v, depth, at)) = todo.pop() {
         let kind = match v {
             Value::Null => ValueKind::Null,
@@ -303,7 +421,6 @@ fn events(root: &Value, mut key: impl FnMut(&str)) -> Vec<Event<'_, (usize, &Val
         let index = out.len();
         out.push(Event::new(depth, at.map(Cow::Borrowed), kind, (index, v)));
     }
-    out
 }
 
 /// Replaces the value at each index in `edits` with its string, the indices

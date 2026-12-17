@@ -22,7 +22,19 @@ type Written = Option<Vec<(String, Vec<u8>, Hint)>>;
 
 fn parse(p: &Grok, input: &[u8]) -> Written {
     let mut out = Fields::new();
-    match p.parse(input, &mut out).unwrap() {
+    let parsed = p.parse(input, &mut out).unwrap();
+    written(&parsed, &out)
+}
+
+/// The regex's own answer for a line, which the native steps are held to.
+fn by_regex(p: &Grok, input: &[u8]) -> Written {
+    let mut out = Fields::new();
+    let parsed = p.parse_regex(input, &mut out).unwrap();
+    written(&parsed, &out)
+}
+
+fn written(parsed: &Parsed, out: &Fields<'_>) -> Written {
+    match parsed {
         Parsed::NoMatch => None,
         _ => Some(
             out.iter()
@@ -75,8 +87,7 @@ fn access_log() -> Part {
 
 /// A syslog line, part for part as the library writes it.
 fn syslog_line() -> Part {
-    let prog = Chars::range('\x21', '\x39')
-        .or(&Chars::range('\x3b', '\x5a'))
+    let prog = Chars::range('\x21', '\x5a')
         .or(&Chars::of("\\"))
         .or(&Chars::range('\x5e', '\x7e'));
     let facility = literal("<")
@@ -129,18 +140,25 @@ const SYSLOG_LINES: &[&str] = &[
     "2003-10-11T22:14:15 host sshd: x",
     "Nov  1 03:00:00 host cron[9]: (alice) RELOAD (crontabs/alice)",
     "Nov 27 08:00:01 10.1.2.3 kernel: é ünïcode\nsecond line",
+    "Oct 11 22:14:15 host a:b: msg",
+    "Oct 11 22:14:15 host a:: msg",
+    "Oct 11 22:14:15 host a:b msg",
+    "Oct 11 22:14:15 host a:b[7]: msg",
+    "Oct 11 22:14:15 host :: msg",
     "Nov 27 08:00:01 host01",
     "Oct 11 22:14:15",
     "hello world",
     "",
 ];
 
-/// Every line of `lines` parses to the same fields both ways.
+/// Every line of `lines` parses to the same fields both ways, and as the
+/// regex reads it.
 fn same_fields(composed: &Grok, grok: &Grok, lines: &[&str]) -> usize {
     let mut hits = 0;
     for line in lines {
-        let want = parse(grok, line.as_bytes());
+        let want = by_regex(grok, line.as_bytes());
         hits += usize::from(want.is_some());
+        assert_eq!(parse(grok, line.as_bytes()), want, "{line:?}");
         assert_eq!(parse(composed, line.as_bytes()), want, "{line:?}");
     }
     hits
@@ -165,7 +183,7 @@ fn costs_no_more(composed: &Grok, grok: &Grok, case: &str) {
 fn a_composed_access_log_parses_as_the_library_pattern() {
     let composed = access_log().build("compose:access").unwrap();
     let grok = grok("%{COMBINEDAPACHELOG}");
-    assert_eq!(same_fields(&composed, &grok, ACCESS_LINES), 8);
+    assert_eq!(same_fields(&composed, &grok, ACCESS_LINES), 9);
     assert_eq!(composed.tier(), Tier::Field);
     assert_eq!(composed.tier(), grok.tier());
     costs_no_more(&composed, &grok, "access log");
@@ -175,10 +193,54 @@ fn a_composed_access_log_parses_as_the_library_pattern() {
 fn a_composed_syslog_line_parses_as_the_library_pattern() {
     let composed = syslog_line().build("compose:syslog").unwrap();
     let grok = grok("%{SYSLOGLINE}");
-    assert_eq!(same_fields(&composed, &grok, SYSLOG_LINES), 7);
+    assert_eq!(same_fields(&composed, &grok, SYSLOG_LINES), 12);
     assert_eq!(composed.tier(), Tier::Field);
     assert_eq!(composed.tier(), grok.tier());
     costs_no_more(&composed, &grok, "syslog line");
+}
+
+/// A run gives back the `:` the program may hold, as the regex does, and
+/// ends at the last one before the space.
+#[test]
+fn a_run_gives_back_the_colon_that_ends_the_program() {
+    let composed = syslog_line().build("compose:syslog").unwrap();
+    let rows: [(&str, Option<&str>, &str); 6] = [
+        ("Oct 11 22:14:15 host a:b: msg", Some("a:b"), "msg"),
+        ("Oct 11 22:14:15 host a:b:c: x: y", Some("a:b:c"), "x: y"),
+        ("Oct 11 22:14:15 host a:: msg", Some("a:"), "msg"),
+        ("Oct 11 22:14:15 host :: msg", Some(":"), "msg"),
+        ("Oct 11 22:14:15 host sshd: msg", Some("sshd"), "msg"),
+        ("Oct 11 22:14:15 host a:b msg", None, "a:b msg"),
+    ];
+    for (line, program, message) in rows {
+        let fields = parse(&composed, line.as_bytes()).expect(line);
+        let get = |name: &str| {
+            fields
+                .iter()
+                .find(|(n, _, _)| n == name)
+                .map(|(_, v, _)| String::from_utf8_lossy(v).into_owned())
+        };
+        assert_eq!(get("program").as_deref(), program, "{line:?}");
+        assert_eq!(get("message").as_deref(), Some(message), "{line:?}");
+    }
+}
+
+/// Every syslog line of the corpus parses as the regex reads it, composed and
+/// from the library alike.
+#[test]
+fn composed_and_library_syslog_lines_agree_over_the_corpus() {
+    use crate::sub::grok::shared_tests::corpus::for_each_record;
+    let composed = syslog_line().build("compose:syslog").unwrap();
+    let grok = grok("%{SYSLOGLINE}");
+    let mut hits = 0;
+    let records = for_each_record("syslog", |r| {
+        let want = by_regex(&grok, r.bytes);
+        hits += usize::from(want.is_some());
+        let at = format!("{}/{}:{}", r.source, r.file, r.line);
+        assert_eq!(parse(&grok, r.bytes), want, "{at}");
+        assert_eq!(parse(&composed, r.bytes), want, "{at}");
+    });
+    assert!(hits > 0, "{records} syslog records, none a hit");
 }
 
 /// A line from `lines` with a few bytes inserted, removed or replaced, some
@@ -260,7 +322,9 @@ proptest! {
             );
         }
         PAIR.with(|(composed, grok)| {
-            prop_assert_eq!(parse(composed, &line), parse(grok, &line));
+            let want = by_regex(grok, &line);
+            prop_assert_eq!(&parse(grok, &line), &want);
+            prop_assert_eq!(&parse(composed, &line), &want);
             Ok(())
         })?;
     }

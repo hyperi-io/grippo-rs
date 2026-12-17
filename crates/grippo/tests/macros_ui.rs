@@ -1,12 +1,12 @@
 // Project:   grippo
 // File:      crates/grippo/tests/macros_ui.rs
-// Purpose:   Compile-pass and compile-fail cases for pattern! and glob!
+// Purpose:   Compile-pass and compile-fail cases for pattern!, glob! and grok!
 // Language:  Rust
 //
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! `pattern!` and `glob!` compile where they should and fail, or warn, where they should.
+//! `pattern!`, `glob!` and `grok!` compile where they should and fail, or warn, where they should.
 
 #[test]
 fn ui() {

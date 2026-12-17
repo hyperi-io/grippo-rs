@@ -15,9 +15,12 @@ use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use crate::Tier;
-use crate::framing::*;
-use crate::parse::*;
-use crate::parse::{FieldSink, ParseConfig, ParsePlan, Parsed, Parser, Parsers};
+use crate::framing::{
+    CarriageReturns, ContainerConfig, ContainerFormat, FrameError, FrameState, FramingConfig,
+    FramingPlan, JsonPointer, JsonPointerConfig, MultiLineConfig, PointerError, StreamConfig,
+    StreamEncoding, StreamFrame, StreamSplit, frames,
+};
+use crate::parse::{FieldSink, ParseConfig, ParseError, ParsePlan, Parsed, Parser, Parsers};
 use crate::strmatch::Signature;
 
 /// What a run of inputs gave: each record, then each input's error.
@@ -727,6 +730,63 @@ fn an_open_json_array_at_the_end_of_a_stream_is_truncated() {
     ]);
 }
 
+#[cfg(feature = "format-msgpack")]
+#[test]
+fn a_msgpack_stream_splits_as_its_spec_says() {
+    use StreamSplit::Msgpack;
+    const MB: usize = 1 << 20;
+    check(&[
+        (
+            "values back to back",
+            stream(Msgpack, MB),
+            &[b"\x92\x01\x02\xc0\xa1x"],
+            &[b"\x92\x01\x02", b"\xc0", b"\xa1x"],
+            &[],
+        ),
+        (
+            "a value cut across inputs, in a length and in a body",
+            stream(Msgpack, MB),
+            &[b"\xd9", b"\x02a", b"b\xcd\x01", b"\x00\xc0"],
+            &[b"\xd9\x02ab", b"\xcd\x01\x00", b"\xc0"],
+            &[],
+        ),
+        (
+            "the reserved marker is malformed and the rest of the stream is dropped",
+            stream(Msgpack, MB),
+            &[b"\xc0\xc1\xc0", b"\xc0"],
+            &[b"\xc0"],
+            &["malformed"],
+        ),
+        (
+            "a value the stream ends inside is dropped and reported",
+            stream(Msgpack, MB),
+            &[b"\x92\x01"],
+            &[],
+            &["the stream ended inside a frame of 2 bytes"],
+        ),
+        (
+            "a value over the cap is reported at its end with its whole length",
+            stream(Msgpack, 8),
+            &[b"\xc0\xd9\x10", b"0123456789abcdef\xc0"],
+            &[b"\xc0", b"\xc0"],
+            &["too long 18"],
+        ),
+    ]);
+}
+
+#[cfg(feature = "format-msgpack")]
+#[test]
+fn a_msgpack_split_loads_from_config_and_needs_a_utf8_stream() {
+    use serde_json::json;
+    let framing = json!({"kind": "stream", "split": "msgpack"});
+    assert!(compile(&framing).is_ok());
+    assert!(build(&framing).is_ok());
+    let utf16 = json!({"kind": "stream", "split": "msgpack", "encoding": "utf16le"});
+    let want = "msgpack can't split a stream whose encoding isn't utf8";
+    assert!(compile(&utf16).map(|_| ()).unwrap_err().contains(want));
+    assert!(build(&utf16).map(|_| ()).unwrap_err().contains(want));
+}
+
 #[test]
 fn container_pieces_join_as_their_spec_says() {
     use ContainerFormat::{Cri, JsonFile};
@@ -1076,8 +1136,8 @@ fn a_json_pointer_is_read_as_rfc_6901_says() {
         ("/a/0", Ok(vec!["a", "0"])),
         ("/~01/~10", Ok(vec!["~1", "/0"])),
         ("items", Err(PointerError::NoSlash("items".to_owned()))),
-        ("/a~2", Err(PointerError::Tilde { at: 2 })),
-        ("/ab/c~", Err(PointerError::Tilde { at: 5 })),
+        ("/a~2", Err(PointerError::Tilde { offset: 2 })),
+        ("/ab/c~", Err(PointerError::Tilde { offset: 5 })),
     ] {
         let got = text.parse::<JsonPointer>().map(|p| p.tokens().to_vec());
         let want = want.map(|w| w.into_iter().map(str::to_owned).collect::<Vec<_>>());
@@ -1736,7 +1796,7 @@ fn a_joined_cri_line_keeps_the_tags_of_its_pieces() {
         (&got.records[0], Some("t1:t2:t2:t3:t3:t4"), "hello world"),
         (&got.records[1], Some("z"), "ab"),
     ] {
-        let mut out = Fields::new();
+        let mut out = crate::parse::Fields::new();
         let parsed = Cri::new().parse(record, &mut out).unwrap();
         assert!(matches!(parsed, Parsed::Body { .. }), "{parsed:?}");
         let text = |name: &str| {
@@ -2251,6 +2311,7 @@ proptest! {
 fn the_w3c_framer_and_the_w3c_reader_write_the_same_fields() {
     use crate::format::Formats;
     use crate::format::w3c::{W3c, W3cLine};
+    use crate::parse::Fields;
 
     let rows: &[(&str, &str)] = &[
         ("#Fields: date time cs-method", "2026-12-05 10:00:00 GET"),

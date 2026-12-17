@@ -138,8 +138,102 @@ def ex_json_array(data: bytes) -> list[str]:
     ]
 
 
+def valid_date(text: str) -> bool:
+    """Whether the YYYY-MM-DD at the head of `text` is a day of the proleptic
+    Gregorian calendar, a year before 1 and a leading `-` included."""
+    m = re.match(r"(-?\d+)-(\d\d)-(\d\d)", text)
+    year, month, day = (int(g) for g in m.groups())
+    leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+    days = [31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    return 1 <= month <= 12 and 1 <= day <= days[month - 1]
+
+
+def ex_dfdatetime_pairs(data: bytes) -> list[str]:
+    """`class<TAB>count<TAB>text`: each count a dfdatetime test pairs with a
+    date text, from the text to the count or the count to the text. A count
+    that isn't a plain number and a text with an offset are left out."""
+    plain = r"-?\d+(?:\.\d+)?"
+    when = re.compile(r"\d{4}-\d\d-\d\d(?: \d\d:\d\d:\d\d(?:\.\d+)?)?")
+    out = []
+    name = count = text = None
+    for line in data.decode("utf-8").splitlines():
+        if m := re.match(r"class (\w+)Test\(", line):
+            name = None if m.group(1).endswith("Epoch") else m.group(1)
+        elif re.match(r"\s*def test", line):
+            count = text = None
+        elif "timestamp=" in line and "_timestamp" not in line:
+            m = re.search(rf"(?<![\w.])timestamp=({plain})\)?\s*$", line)
+            count = m.group(1) if m and "time_zone_offset" not in line else None
+        elif m := re.search(r'assertEqual\(date_time_string, "([^"]+)"\)', line):
+            if name and count and when.fullmatch(m.group(1)):
+                out.append(f"{name}\t{count}\t{m.group(1)}")
+        elif m := re.search(r'CopyFromDateTimeString\("([^"]+)"\)', line):
+            text = m.group(1) if when.fullmatch(m.group(1)) else None
+        elif m := re.search(rf"assertEqual\(\w+\._timestamp, ({plain})\)", line):
+            if name and text:
+                out.append(f"{name}\t{m.group(1)}\t{text}")
+    return out
+
+
+def ex_xlrd_serials(data: bytes) -> list[str]:
+    """`system<TAB>serial<TAB>text`: an Excel serial taken from an Excel file,
+    the date system it is in (1900 or 1904) and the date xlrd's test expects."""
+    out = []
+    system = "1900"
+    for line in data.decode("utf-8").splitlines():
+        if re.match(r"\s*def test", line):
+            system = "1904" if "1904" in line else "1900"
+        elif m := re.match(
+            r"\s*\('(\d{4}-\d\d-\d\d(?:T[\d:.]+)?)',\s*(-?[\d.]+(?:[eE][-+]?\d+)?)\)",
+            line,
+        ):
+            out.append(f"{system}\t{m.group(2)}\t{m.group(1)}")
+    return out
+
+
+def ex_sqlite_julianday(data: bytes) -> list[str]:
+    """`text<TAB>julian day`: each `julianday('<date>')` check in SQLite's date
+    tests whose answer is a number and whose date is a real day."""
+    out = []
+    for line in data.decode("utf-8").splitlines():
+        m = re.match(
+            r"datetest \S+ \{?julianday\('(-?\d{4}-\d\d-\d\d(?: \d\d:\d\d:\d\d(?:\.\d+)?)?)'\)\}?"
+            r"\s+\{?(-?\d+(?:\.\d+)?)\}?\s*$",
+            line,
+        )
+        if m and valid_date(m.group(1)):
+            out.append(f"{m.group(1)}\t{m.group(2)}")
+    return out
+
+
+def ex_jdcal_gcal2jd(data: bytes) -> list[str]:
+    """`date<TAB>JD offset<TAB>MJD`: the day jdcal's test converts with
+    gcal2jd, the Julian day offset and the Modified Julian day it expects."""
+    pat = (
+        r"r = gcal2jd\((\d+), (\d+), (\d+)\)\s+"
+        r"assert round\(r\[0\], 12\) == ([\d.]+)\s+"
+        r"assert round\(r\[1\], 12\) == ([\d.]+)"
+    )
+    return [
+        f"{int(y):04d}-{int(m):02d}-{int(d):02d}\t{jd}\t{mjd}"
+        for y, m, d, jd, mjd in re.findall(pat, data.decode("utf-8"))
+    ]
+
+
+def ex_cldr_windows_zones(data: bytes) -> list[str]:
+    """`Windows name<TAB>IANA id`: each territory 001 row of CLDR's
+    windowsZones.xml, the zone a Windows name stands for everywhere else."""
+    pat = r'<mapZone other="([^"]+)" territory="001" type="([^"]+)"/>'
+    return [f"{a}\t{b}" for a, b in re.findall(pat, data.decode("utf-8"))]
+
+
 # The `keep = "extract NAME"` rules, one record a line.
 EXTRACT = {
+    "dfdatetime-pairs": ex_dfdatetime_pairs,
+    "xlrd-serials": ex_xlrd_serials,
+    "sqlite-julianday": ex_sqlite_julianday,
+    "jdcal-gcal2jd": ex_jdcal_gcal2jd,
+    "cldr-windows-zones": ex_cldr_windows_zones,
     "uap-ua-strings": ex_uap,
     "cri-strings": ex_cri,
     "go-string-list": ex_go_strings,

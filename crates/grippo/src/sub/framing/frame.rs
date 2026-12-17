@@ -15,6 +15,8 @@
 mod container;
 #[cfg(feature = "framing")]
 mod json;
+#[cfg(all(feature = "framing", feature = "format-msgpack"))]
+mod msgpack;
 #[cfg(feature = "format-otlp")]
 mod otlp_protobuf;
 #[cfg(feature = "format-otlp")]
@@ -38,7 +40,9 @@ pub use container::{ContainerConfig, ContainerFormat};
 #[cfg(feature = "framing")]
 pub use json::{JsonPointer, JsonPointerConfig, PointerError};
 #[cfg(feature = "framing")]
-pub use json::{RS, Scan, Step as JsonStep, space};
+pub use json::{RS, Scan, Step as JsonStep};
+#[cfg(all(feature = "framing", feature = "format-msgpack"))]
+pub(crate) use msgpack::{Pack, PackStep};
 #[cfg(feature = "framing")]
 pub use stream::{CarriageReturns, StreamConfig, StreamEncoding, StreamSplit};
 
@@ -95,7 +99,36 @@ pub struct Frame<'a> {
     /// of the same export as plain text, each present when it is set. Under
     /// `otlp_protobuf` the frames of one resource or scope share one buffer.
     /// Empty for every other framing.
-    pub context: Vec<(&'static str, Shared<'a>)>,
+    pub context: FrameContext<'a>,
+}
+
+/// What a frame sits inside, by name. Empty for every framing but OTLP's, and
+/// the records of one scope share one context, so a clone allocates nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FrameContext<'a>(Option<Arc<[(&'static str, Shared<'a>)]>>);
+
+impl<'a> std::ops::Deref for FrameContext<'a> {
+    type Target = [(&'static str, Shared<'a>)];
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_deref().unwrap_or(&[])
+    }
+}
+
+impl<'a> FromIterator<(&'static str, Shared<'a>)> for FrameContext<'a> {
+    fn from_iter<I: IntoIterator<Item = (&'static str, Shared<'a>)>>(items: I) -> Self {
+        let items: Arc<[_]> = items.into_iter().collect();
+        Self((!items.is_empty()).then_some(items))
+    }
+}
+
+impl<'s, 'a> IntoIterator for &'s FrameContext<'a> {
+    type Item = &'s (&'static str, Shared<'a>);
+    type IntoIter = std::slice::Iter<'s, (&'static str, Shared<'a>)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
 }
 
 impl<'a> Frame<'a> {
@@ -104,36 +137,74 @@ impl<'a> Frame<'a> {
     pub fn new(bytes: impl Into<Cow<'a, [u8]>>) -> Self {
         Self {
             bytes: bytes.into(),
-            context: Vec::new(),
+            context: FrameContext::default(),
         }
     }
 }
 
-/// What a framer keeps between inputs from one source: a record still being
-/// joined. After [`FramingPlan::finish`], failed or not, it starts a new
-/// stream.
+/// What a framer keeps between inputs from one source.
+///
+/// It holds a record still being joined. Keep one state for each source and
+/// plan. After [`FramingPlan::finish`], failed or not, it starts a new stream
+/// and can go to any plan. A state at rest is one tag, so a new one costs
+/// nothing to make or drop.
 #[derive(Debug, Default, Clone)]
-pub struct FrameState {
-    pending: Vec<u8>,
-    lines: usize,
-    /// When the held record's latest line arrived.
-    latest: Option<Instant>,
-    /// The W3C `#Fields:` names in force, `None` before the first.
-    names: Option<Vec<String>>,
-    /// A stream's record cut across inputs.
+pub struct FrameState(Held);
+
+/// What a source has in flight, by the framing that keeps it.
+#[derive(Debug, Default, Clone)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a boxed feed costs an allocation for every new state a source makes"
+)]
+enum Held {
+    /// Nothing seen: a stream's byte order mark may come.
+    #[default]
+    New,
+    /// A stream at rest, its byte order mark ruled out.
     #[cfg(feature = "framing")]
-    stream: stream::Joined,
+    Rest,
+    /// A stream's scanner and the bytes of a frame cut across inputs.
+    #[cfg(feature = "framing")]
+    Stream(crate::sub::framing::io::Feed),
+    /// A multi-line record being joined.
+    MultiLine(Joining),
+    /// The W3C `#Fields:` names in force.
+    W3c(Vec<String>),
     /// A container line's pieces, one run per stream.
     #[cfg(feature = "framing")]
-    joins: container::Joins,
+    Container(container::Joins),
+}
+
+/// A multi-line record and when its latest line arrived.
+#[derive(Debug, Clone)]
+struct Joining {
+    pending: Vec<u8>,
+    lines: usize,
+    latest: Instant,
 }
 
 impl FrameState {
     /// Bytes held of a stream frame cut across inputs.
     #[cfg(feature = "framing")]
     #[doc(hidden)]
-    pub fn stream_held(&self) -> usize {
-        self.stream.held()
+    pub const fn stream_held(&self) -> usize {
+        match &self.0 {
+            Held::Stream(feed) => feed.held(),
+            _ => 0,
+        }
+    }
+
+    /// The container joins, started new when the state holds another framing's.
+    #[cfg(feature = "framing")]
+    fn joins(&mut self) -> &mut container::Joins {
+        if !matches!(self.0, Held::Container(_)) {
+            self.0 = Held::Container(container::Joins::default());
+        }
+        let Held::Container(joins) = &mut self.0 else {
+            unreachable!("invariant: container joins were set above")
+        };
+        joins
     }
 }
 
@@ -159,6 +230,10 @@ pub enum FramingConfig {
     /// entry a record, with its `resource` and `scope` as context.
     #[cfg(feature = "format-ndjson")]
     OtlpJson,
+    /// Each input whose first key is `resourceLogs` is framed as `otlp_json`,
+    /// and any other input is one record, as it came.
+    #[cfg(feature = "format-ndjson")]
+    Auto,
     /// Each input is an OTLP logs export in protobuf, and each log record a
     /// record of its own protobuf bytes, with its `resource` and `scope` as
     /// context. `format::protobuf::Protobuf::otlp` reads them.
@@ -177,7 +252,8 @@ pub enum FramingConfig {
     MultiLine(MultiLineConfig),
     /// Each input is the next bytes of a stream, cut wherever a read ended.
     /// Records split at LF, at an RFC 6587 octet count, at NUL or at the end
-    /// of a JSON value, and one cut across inputs waits for the rest.
+    /// of a JSON or `MessagePack` value, and one cut across inputs waits for
+    /// the rest.
     #[cfg(feature = "framing")]
     Stream(StreamConfig),
     /// Each input holds whole lines of a container log. The pieces of a line
@@ -281,6 +357,11 @@ pub enum FramingConfigError {
     #[cfg(feature = "framing")]
     #[error("octet_counted can't split a stream whose encoding isn't utf8")]
     OctetCountedEncoding,
+    /// A `MessagePack` stream whose encoding isn't UTF-8. The stream is
+    /// decoded to UTF-8 before it is read, which would change its bytes.
+    #[cfg(all(feature = "framing", feature = "format-msgpack"))]
+    #[error("msgpack can't split a stream whose encoding isn't utf8")]
+    MsgpackEncoding,
 }
 
 /// A [`FramingConfig`] built once and shared: it splits or joins each
@@ -312,6 +393,9 @@ pub struct FramingPlan {
     max_records: NonZeroUsize,
     /// The most OTLP resources and scopes, together, one export holds.
     max_groups: NonZeroUsize,
+    /// A stream split's settings for a call at rest.
+    #[cfg(feature = "framing")]
+    fast: Option<stream::Fast>,
 }
 
 impl Default for FramingPlan {
@@ -321,7 +405,20 @@ impl Default for FramingPlan {
             start: None,
             max_records: Self::DEFAULT_MAX_RECORDS,
             max_groups: Self::DEFAULT_MAX_GROUPS,
+            #[cfg(feature = "framing")]
+            fast: None,
         }
+    }
+}
+
+/// A closure that takes each record a framer appends, in place of a `Vec`.
+#[cfg(feature = "framing")]
+struct Each<F>(F);
+
+#[cfg(feature = "framing")]
+impl<'a, F: FnMut(Frame<'a>)> Extend<Frame<'a>> for Each<F> {
+    fn extend<I: IntoIterator<Item = Frame<'a>>>(&mut self, frames: I) {
+        frames.into_iter().for_each(&mut self.0);
     }
 }
 
@@ -338,9 +435,10 @@ impl FramingPlan {
     /// # Errors
     ///
     /// [`FramingConfigError::Start`] for a `start` regex that doesn't build,
-    /// [`FramingConfigError::ZeroLimit`] for a bound set to 0, and
+    /// [`FramingConfigError::ZeroLimit`] for a bound set to 0,
     /// [`FramingConfigError::OctetCountedEncoding`] for octet counting over a
-    /// stream that isn't UTF-8.
+    /// stream that isn't UTF-8, and [`FramingConfigError::MsgpackEncoding`]
+    /// for a `MessagePack` one.
     pub fn new(config: FramingConfig) -> Result<Self, FramingConfigError> {
         if let Some((key, _)) = config.limits().into_iter().find(|&(_, value)| value == 0) {
             return Err(FramingConfigError::ZeroLimit { key });
@@ -352,6 +450,13 @@ impl FramingPlan {
         {
             return Err(FramingConfigError::OctetCountedEncoding);
         }
+        #[cfg(all(feature = "framing", feature = "format-msgpack"))]
+        if let FramingConfig::Stream(c) = &config
+            && c.split == StreamSplit::Msgpack
+            && c.encoding != StreamEncoding::Utf8
+        {
+            return Err(FramingConfigError::MsgpackEncoding);
+        }
         let start = match &config {
             FramingConfig::MultiLine(MultiLineConfig {
                 start: Some(start), ..
@@ -361,6 +466,11 @@ impl FramingPlan {
             _ => None,
         };
         Ok(Self {
+            #[cfg(feature = "framing")]
+            fast: match &config {
+                FramingConfig::Stream(c) => Some(stream::Fast::new(c)),
+                _ => None,
+            },
             config,
             start,
             max_records: Self::DEFAULT_MAX_RECORDS,
@@ -430,9 +540,109 @@ impl FramingPlan {
     /// an OTLP export of more than [`Self::max_groups`] resources and scopes.
     /// A stream framing skips the bad record
     /// and frames the rest of the input, so `out` still gets the records
-    /// after it, and the error is the input's first. A whole-document
-    /// framing that fails leaves `out` as it was.
+    /// after it, and the error is the input's first. A `MessagePack` stream
+    /// has no byte to start again at, so it drops the rest of the stream. A
+    /// whole-document framing that fails leaves `out` as it was.
+    #[inline]
     pub fn frame<'a>(
+        &self,
+        input: &'a [u8],
+        state: &mut FrameState,
+        now: Instant,
+        out: &mut Vec<Frame<'a>>,
+    ) -> Result<(), FrameError> {
+        #[cfg(feature = "framing")]
+        if let (Some(fast), FramingConfig::Stream(c)) = (self.fast, &self.config) {
+            return stream::frame(c, fast, input, &mut state.0, |frame| out.push(frame));
+        }
+        self.frame_whole(input, state, now, out)
+    }
+
+    /// [`Self::frame`], giving `each` every record in place of appending it to
+    /// a `Vec`, so a caller that reads each record as it comes keeps no batch.
+    /// `each` gets the records [`Self::frame`] would append, in order: a
+    /// stream framing's as each ends, and a whole-document framing's once the
+    /// input has framed whole.
+    ///
+    /// ```
+    /// # #[cfg(feature = "framing")] {
+    /// use std::time::Instant;
+    /// use grippo::framing::{FrameState, FramingConfig, FramingPlan};
+    ///
+    /// let config: FramingConfig = serde_json::from_str(r#"{"kind": "stream"}"#)?;
+    /// let plan = FramingPlan::new(config)?;
+    /// let mut state = FrameState::default();
+    /// let mut bytes = 0;
+    /// plan.frame_each(b"a=1\nb=22\n", &mut state, Instant::now(), |frame| {
+    ///     bytes += frame.bytes.len();
+    /// })?;
+    /// assert_eq!(bytes, 7);
+    /// # }
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::frame`].
+    #[inline]
+    pub fn frame_each<'a>(
+        &self,
+        input: &'a [u8],
+        state: &mut FrameState,
+        now: Instant,
+        mut each: impl FnMut(Frame<'a>),
+    ) -> Result<(), FrameError> {
+        #[cfg(feature = "framing")]
+        if let (Some(fast), FramingConfig::Stream(c)) = (self.fast, &self.config) {
+            return stream::frame(c, fast, input, &mut state.0, each);
+        }
+        if let Some(frame) = self.as_it_came(input) {
+            each(frame);
+            return Ok(());
+        }
+        self.frame_each_whole(input, state, now, each)
+    }
+
+    /// [`Self::frame_each`] for the framings that join or read a document, a call of its own so
+    /// a stream's caller saves no registers for them.
+    #[inline(never)]
+    fn frame_each_whole<'a>(
+        &self,
+        input: &'a [u8],
+        state: &mut FrameState,
+        now: Instant,
+        each: impl FnMut(Frame<'a>),
+    ) -> Result<(), FrameError> {
+        #[cfg(feature = "framing")]
+        if let FramingConfig::Container(c) = &self.config {
+            let mut each = each;
+            container::frame(c, input, state.joins(), now, &mut Each(&mut each));
+            return Ok(());
+        }
+        // W3C and multi-line records are built owned, and a document framing
+        // takes back its records on an error, so these fill a batch first.
+        let mut out = Vec::new();
+        let framed = self.frame_whole(input, state, now, &mut out);
+        out.into_iter().for_each(each);
+        framed
+    }
+
+    /// The one record `input` is under a framing that takes each input as it
+    /// came, or `None` when the framing reads it.
+    fn as_it_came<'a>(&self, input: &'a [u8]) -> Option<Frame<'a>> {
+        match &self.config {
+            FramingConfig::None { trim_cr: true } => Some(Frame::new(
+                crate::sub::parser::parse::without_trailing_cr(input),
+            )),
+            FramingConfig::None { trim_cr: false } => Some(Frame::new(input)),
+            #[cfg(feature = "format-ndjson")]
+            FramingConfig::Auto if !opens_otlp_json(input) => Some(Frame::new(input)),
+            _ => None,
+        }
+    }
+
+    /// [`Self::frame`] for every framing but a stream's.
+    fn frame_whole<'a>(
         &self,
         input: &'a [u8],
         state: &mut FrameState,
@@ -446,15 +656,16 @@ impl FramingPlan {
         ))]
         let max = self.max_records.get();
         match &self.config {
-            FramingConfig::None { trim_cr } => out.push(Frame::new(if *trim_cr {
-                crate::sub::parser::parse::without_trailing_cr(input)
-            } else {
-                input
-            })),
+            FramingConfig::None { .. } => out.extend(self.as_it_came(input)),
             #[cfg(feature = "format-ndjson")]
             FramingConfig::JsonArray => json_array(input, max, out)?,
             #[cfg(feature = "format-ndjson")]
             FramingConfig::OtlpJson => otlp_json(input, max, self.max_groups.get(), out)?,
+            #[cfg(feature = "format-ndjson")]
+            FramingConfig::Auto => match self.as_it_came(input) {
+                Some(frame) => out.push(frame),
+                None => otlp_json(input, max, self.max_groups.get(), out)?,
+            },
             #[cfg(feature = "format-otlp")]
             FramingConfig::OtlpProtobuf => {
                 otlp_protobuf::frame(input, max, self.max_groups.get(), out)?;
@@ -464,10 +675,14 @@ impl FramingPlan {
                 multi_line(c, self.start.as_ref(), input, state, now, out);
             }
             #[cfg(feature = "framing")]
-            FramingConfig::Stream(c) => return stream::frame(c, input, &mut state.stream, out),
+            FramingConfig::Stream(_) => {
+                unreachable!(
+                    "invariant: a stream plan frames through `frame` with its fast settings"
+                )
+            }
             #[cfg(feature = "framing")]
             FramingConfig::Container(c) => {
-                container::frame(c, input, &mut state.joins, now, out);
+                container::frame(c, input, state.joins(), now, out);
             }
             #[cfg(feature = "framing")]
             FramingConfig::JsonPointer(c) => return json::at_pointer(&c.pointer, input, max, out),
@@ -503,14 +718,22 @@ impl FramingPlan {
     ) -> Result<(), FrameError> {
         #[cfg(feature = "framing")]
         let result = if let FramingConfig::Stream(c) = &self.config {
-            stream::finish(c, &mut state.stream, out)
+            stream::finish(c, &mut state.0, out)
         } else {
             Ok(())
         };
         #[cfg(not(feature = "framing"))]
         let result = Ok(());
         self.release_due(state, None, out);
-        *state = FrameState::default();
+        // A container plan keeps its runs' buffers, and their lines were released.
+        #[cfg(feature = "framing")]
+        if matches!(
+            (&self.config, &state.0),
+            (FramingConfig::Container(_), Held::Container(_))
+        ) {
+            return result;
+        }
+        state.0 = Held::New;
         result
     }
 
@@ -523,18 +746,14 @@ impl FramingPlan {
         out: &mut Vec<Frame<'static>>,
     ) {
         #[cfg(feature = "framing")]
-        if let FramingConfig::Container(c) = &self.config {
-            container::flush(c, &mut state.joins, now, out);
+        if let (FramingConfig::Container(c), Held::Container(joins)) = (&self.config, &mut state.0)
+        {
+            container::flush(c, joins, now, out);
         }
-        let FramingConfig::MultiLine(c) = &self.config else {
+        let (FramingConfig::MultiLine(c), Held::MultiLine(held)) = (&self.config, &state.0) else {
             return;
         };
-        let due = match (now, state.latest) {
-            (_, None) => false,
-            (None, Some(_)) => true,
-            (Some(now), Some(_)) => waited_out(c, state, now),
-        };
-        if due {
+        if now.is_none_or(|now| waited_out(c, held.latest, now)) {
             out.push(release(state));
         }
     }
@@ -545,17 +764,18 @@ fn millis(ms: u64) -> usize {
     usize::try_from(ms).unwrap_or(usize::MAX)
 }
 
-/// Whether the held record has waited `timeout_ms` for its next line.
-fn waited_out(c: &MultiLineConfig, state: &FrameState, now: Instant) -> bool {
-    state
-        .latest
-        .is_some_and(|latest| now.duration_since(latest) >= Duration::from_millis(c.timeout_ms))
+/// Whether a record whose latest line arrived at `latest` has waited
+/// `timeout_ms` for its next line.
+fn waited_out(c: &MultiLineConfig, latest: Instant, now: Instant) -> bool {
+    now.duration_since(latest) >= Duration::from_millis(c.timeout_ms)
 }
 
+/// The multi-line record `state` holds, leaving it new.
 fn release(state: &mut FrameState) -> Frame<'static> {
-    state.lines = 0;
-    state.latest = None;
-    Frame::new(std::mem::take(&mut state.pending))
+    let Held::MultiLine(held) = std::mem::take(&mut state.0) else {
+        unreachable!("invariant: called only on a state holding a multi-line record")
+    };
+    Frame::new(held.pending)
 }
 
 /// A data line of a W3C extended log as a JSON object of its `#Fields:`
@@ -570,31 +790,32 @@ fn w3c(line: &[u8], state: &mut FrameState, out: &mut Vec<Frame<'_>>) -> Result<
     let line = &line[..end];
     if let Some(directive) = line.strip_prefix(b"#") {
         if let Some(fields) = directive.strip_prefix(b"Fields:") {
-            state.names = Some(names(fields));
+            state.0 = Held::W3c(names(fields));
         }
         return Ok(());
     }
     if line.trim_ascii().is_empty() {
         return Ok(());
     }
-    let Some(columns) = state.names.as_deref() else {
+    let Held::W3c(columns) = &state.0 else {
         return Err(malformed("a W3C record before any #Fields line"));
     };
-    let row = Row::new(line);
-    if row.clone().count() != columns.len() {
-        return Err(malformed(
-            "a W3C record with another number of values than #Fields has names",
-        ));
-    }
+    let wrong = || malformed("a W3C record with another number of values than #Fields has names");
     let mut json = Vec::with_capacity(line.len() + 8 * columns.len());
     json.push(b'{');
-    for (i, (name, value)) in columns.iter().zip(row).enumerate() {
-        if i > 0 {
+    let mut got = 0;
+    for value in Row::new(line) {
+        let name = columns.get(got).ok_or_else(wrong)?;
+        if got > 0 {
             json.push(b',');
         }
         json_string(&mut json, name);
         json.push(b':');
         json_string(&mut json, &String::from_utf8_lossy(&value));
+        got += 1;
+    }
+    if got != columns.len() {
+        return Err(wrong());
     }
     json.push(b'}');
     out.push(Frame::new(json));
@@ -623,18 +844,26 @@ fn multi_line(
         .iter()
         .any(|p| line.starts_with(p.as_bytes()))
         || start.is_some_and(|s| !s.is_match(line));
-    let full = state.lines >= c.max_lines || state.pending.len() + line.len() + 1 > c.max_bytes;
-    // A line that arrives after the timeout finds the record released, as
-    // it would had a flush run first, so the result doesn't turn on timers.
-    if state.latest.is_some() && (!continues || full || waited_out(c, state, now)) {
-        out.push(release(state));
+    if let Held::MultiLine(held) = &state.0 {
+        let full = held.lines >= c.max_lines || held.pending.len() + line.len() + 1 > c.max_bytes;
+        // A line that arrives after the timeout finds the record released, as
+        // it would had a flush run first, so the result doesn't turn on timers.
+        if !continues || full || waited_out(c, held.latest, now) {
+            out.push(release(state));
+        }
     }
-    if state.latest.is_some() {
-        state.pending.push(b'\n');
+    if let Held::MultiLine(held) = &mut state.0 {
+        held.pending.push(b'\n');
+        held.pending.extend_from_slice(line);
+        held.lines += 1;
+        held.latest = now;
+    } else {
+        state.0 = Held::MultiLine(Joining {
+            pending: line.to_vec(),
+            lines: 1,
+            latest: now,
+        });
     }
-    state.latest = Some(now);
-    state.pending.extend_from_slice(line);
-    state.lines += 1;
 }
 
 /// JSON read for its raw values: sonic-rs on `x86_64` and `aarch64`,
@@ -774,7 +1003,7 @@ impl<'a> serde::de::Visitor<'a> for Elements<'_, 'a> {
             n += 1;
             self.out.push(Frame {
                 bytes: bytes_of(read::text(&raw)),
-                context: Vec::new(),
+                context: FrameContext::default(),
             });
         }
         Ok(())
@@ -789,10 +1018,7 @@ fn json_array<'a>(input: &'a [u8], max: usize, out: &mut Vec<Frame<'a>>) -> Resu
         .strip_prefix(crate::sub::core::UTF8_BOM)
         .unwrap_or(input);
     let text = std::str::from_utf8(input).map_err(|_| malformed("JSON that isn't UTF-8"))?;
-    let start = input
-        .iter()
-        .position(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-        .unwrap_or(input.len());
+    let start = crate::sub::core::space::skip_space(input, 0);
     match input.get(start) {
         Some(b'[') => {
             let mark = out.len();
@@ -822,6 +1048,7 @@ fn json_array<'a>(input: &'a [u8], max: usize, out: &mut Vec<Frame<'a>>) -> Resu
 mod otlp {
     use std::cell::Cell;
     use std::marker::PhantomData;
+    use std::mem::DropGuard;
 
     use serde::Deserialize;
     use serde::de::{Deserializer, Error as _, SeqAccess, Visitor};
@@ -852,19 +1079,15 @@ mod otlp {
         groups: usize,
         parse: impl FnOnce() -> T,
     ) -> (T, Option<Over>) {
-        /// Puts the budgets back however `parse` ends.
-        struct Reset;
-        impl Drop for Reset {
-            fn drop(&mut self) {
-                RECORDS.set(usize::MAX);
-                GROUPS.set(usize::MAX);
-                OVER.set(None);
-            }
-        }
         RECORDS.set(records);
         GROUPS.set(groups);
         OVER.set(None);
-        let _reset = Reset;
+        // Puts the budgets back however `parse` ends.
+        let _reset = DropGuard::new((), |()| {
+            RECORDS.set(usize::MAX);
+            GROUPS.set(usize::MAX);
+            OVER.set(None);
+        });
         let got = parse();
         (got, OVER.get())
     }
@@ -950,6 +1173,15 @@ mod otlp {
     }
 }
 
+/// Whether `input` opens as an OTLP/JSON logs export, `{` then the key
+/// `resourceLogs`, its only key in every exporter's output.
+#[cfg(feature = "format-ndjson")]
+fn opens_otlp_json(input: &[u8]) -> bool {
+    let rest = input.trim_ascii_start();
+    rest.strip_prefix(b"{")
+        .is_some_and(|rest| rest.trim_ascii_start().starts_with(br#""resourceLogs""#))
+}
+
 #[cfg(feature = "format-ndjson")]
 fn otlp_json<'a>(
     input: &'a [u8],
@@ -972,8 +1204,7 @@ fn otlp_json<'a>(
         Cow::Owned(text) => Shared::Shared(Arc::from(text.into_bytes())),
     };
     let url = |url: &Option<read::Raw<'a>>| url.as_ref().and_then(schema_url);
-    // The resource's context is built once a resource and the scope's once a
-    // scope, and each record takes a handle to the same bytes.
+    // A context is built once a scope, and each of its records takes a handle to it.
     for r in &export.resource_logs {
         let mut resource = Vec::new();
         if let Some(v) = &r.resource {
@@ -990,60 +1221,19 @@ fn otlp_json<'a>(
             if let Some(v) = url(&s.schema_url) {
                 scope.push(("scope_schema_url", v));
             }
+            let context: FrameContext<'a> = resource.iter().chain(&scope).cloned().collect();
             for record in &s.log_records {
-                let context = resource.iter().chain(&scope).cloned().collect();
                 out.push(Frame {
                     bytes: match lowercase_ids(read::text(record)) {
                         Cow::Borrowed(text) => Cow::Borrowed(text.as_bytes()),
                         Cow::Owned(text) => Cow::Owned(text.into_bytes()),
                     },
-                    context,
+                    context: context.clone(),
                 });
             }
         }
     }
     Ok(())
-}
-
-/// A log record's own properties: each name as decoded, so an escaped
-/// spelling reads as the name, and its value's raw text, borrowed from the
-/// record whatever escapes it holds.
-#[cfg(feature = "format-ndjson")]
-struct Properties<'a>(Vec<(Cow<'a, str>, &'a serde_json::value::RawValue)>);
-
-/// A property name, borrowed when it holds no escape.
-#[cfg(feature = "format-ndjson")]
-#[derive(serde::Deserialize)]
-struct Name<'a>(#[serde(borrow)] Cow<'a, str>);
-
-#[cfg(feature = "format-ndjson")]
-impl<'de> serde::Deserialize<'de> for Properties<'de> {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Members;
-
-        impl<'de> serde::de::Visitor<'de> for Members {
-            type Value = Properties<'de>;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a JSON object")
-            }
-
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<Self::Value, A::Error> {
-                let mut all = Vec::new();
-                while let Some((Name(name), raw)) =
-                    map.next_entry::<Name<'de>, &'de serde_json::value::RawValue>()?
-                {
-                    all.push((name, raw));
-                }
-                Ok(Properties(all))
-            }
-        }
-
-        deserializer.deserialize_map(Members)
-    }
 }
 
 /// The log record `record` with its own `traceId` and `spanId` properties in
@@ -1055,35 +1245,37 @@ impl<'de> serde::Deserialize<'de> for Properties<'de> {
 /// as written. The record is borrowed unless an id changes.
 #[cfg(feature = "format-ndjson")]
 fn lowercase_ids(record: Cow<'_, str>) -> Cow<'_, str> {
-    let base = record.as_ptr().addr();
+    use crate::sub::json::json::{Kind, read_keys};
+
     let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
-    if let Ok(Properties(properties)) = serde_json::from_str::<Properties<'_>>(&record) {
-        for (name, raw) in &properties {
-            if !matches!(&**name, "traceId" | "spanId") {
+    // A record that doesn't index as an object keeps its ids as written.
+    let _ = read_keys(record.as_bytes(), |members| {
+        for member in members.iter() {
+            if !matches!(&*member.name(), "traceId" | "spanId") {
                 continue;
             }
-            let text = raw.get();
-            let Some(id) = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) else {
+            let Some(value) = member.value().filter(|v| v.kind() == Kind::Str) else {
                 continue;
             };
-            let Some(at) = text.as_ptr().addr().checked_sub(base) else {
+            let (span, text) = (value.span(), value.text());
+            let Some(id) = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) else {
                 continue;
             };
             if id.contains('\\') {
                 // Written with escapes: the id is the decoded text.
-                let decoded: Option<String> = serde_json::from_str(text).ok();
-                if let Some(decoded) = decoded.filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()))
+                if let Some(decoded) = value
+                    .to_str()
+                    .filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()))
                 {
-                    let plain = format!("\"{}\"", decoded.to_ascii_lowercase());
-                    edits.push((at..at + text.len(), plain));
+                    edits.push((span, format!("\"{}\"", decoded.to_ascii_lowercase())));
                 }
             } else if id.bytes().all(|b| b.is_ascii_hexdigit())
                 && id.bytes().any(|b| b.is_ascii_uppercase())
             {
-                edits.push((at + 1..at + 1 + id.len(), id.to_ascii_lowercase()));
+                edits.push((span.start + 1..span.end - 1, id.to_ascii_lowercase()));
             }
         }
-    }
+    });
     if edits.is_empty() {
         return record;
     }
@@ -1113,6 +1305,17 @@ mod tests {
         out.iter()
             .map(|f| String::from_utf8_lossy(&f.bytes).into_owned())
             .collect()
+    }
+
+    #[cfg(feature = "framing")]
+    #[test]
+    fn finish_under_another_framing_starts_a_held_container_new() {
+        let c = plan(FramingConfig::Stream(StreamConfig::default()));
+        let mut state = FrameState(Held::Container(container::Joins::default()));
+        c.frame(b"", &mut state, Instant::now(), &mut Vec::new())
+            .unwrap();
+        c.finish(&mut state, &mut Vec::new()).unwrap();
+        assert!(matches!(state.0, Held::New), "{:?}", state.0);
     }
 
     #[test]
@@ -1345,6 +1548,58 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "framing")]
+    #[test]
+    fn a_finished_state_frames_by_the_next_plans_settings() {
+        let mut lines = Vec::new();
+        crate::sub::framing::shared_tests::corpus::for_each_record("syslog", |r| {
+            if lines.len() < 64 && !r.bytes.iter().any(|b| b"\n\r\0".contains(b)) {
+                lines.push(r.bytes.to_vec());
+            }
+        });
+        assert_eq!(lines.len(), 64, "the corpus holds 64 syslog lines");
+        // Each line twice, ended once by LF and once by NUL, so the splits differ.
+        let input: Vec<u8> = lines
+            .iter()
+            .flat_map(|l| [&l[..], b"\n", l, b"\0"].concat())
+            .collect();
+        let stream = |split, max_bytes| {
+            plan(FramingConfig::Stream(StreamConfig {
+                split,
+                max_bytes,
+                ..StreamConfig::default()
+            }))
+        };
+        let short = lines.iter().map(Vec::len).min().unwrap_or(0) + 8;
+        let lf = stream(StreamSplit::Lf, 1 << 20);
+        let nul = stream(StreamSplit::Nul, 1 << 20);
+        let lf_short = stream(StreamSplit::Lf, short);
+        let run = |c: &FramingPlan, state: &mut FrameState| {
+            let (mut out, mut ended) = (Vec::new(), Vec::new());
+            let framed = c.frame(&input, state, Instant::now(), &mut out);
+            let finished = c.finish(state, &mut ended);
+            let records: Vec<Vec<u8>> =
+                out.iter().chain(&ended).map(|f| f.bytes.to_vec()).collect();
+            (records, framed, finished)
+        };
+        for (first, next) in [(&lf, &nul), (&nul, &lf), (&lf, &lf_short), (&lf_short, &lf)] {
+            let mut state = FrameState::default();
+            let _ended_with = run(first, &mut state);
+            assert_eq!(run(next, &mut state), run(next, &mut FrameState::default()));
+        }
+        // A second finish with another plan and no frame between restarts the
+        // stream it has, so the plan after it still frames by its own settings.
+        for (first, again, next) in [(&lf, &nul, &nul), (&lf, &nul, &lf_short)] {
+            let mut state = FrameState::default();
+            let _ended_with = run(first, &mut state);
+            again.finish(&mut state, &mut Vec::new()).unwrap();
+            assert_eq!(run(next, &mut state), run(next, &mut FrameState::default()));
+        }
+        let fresh = |c| run(c, &mut FrameState::default());
+        assert_ne!(fresh(&lf), fresh(&nul));
+        assert_ne!(fresh(&lf), fresh(&lf_short));
+    }
+
     #[cfg(feature = "format-ndjson")]
     #[test]
     fn a_json_array_splits_into_borrowed_records() {
@@ -1507,6 +1762,57 @@ mod tests {
             );
             assert_eq!(matches!(out[0].bytes, Cow::Owned(_)), copied, "{given}");
         }
+    }
+
+    /// `auto` frames an export as `otlp_json` does and passes any other input
+    /// through as one record, a malformed export still an error.
+    #[cfg(feature = "format-ndjson")]
+    #[test]
+    fn auto_framing_splits_an_otlp_export_and_passes_anything_else_through() {
+        let export = r#"{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"body":{"stringValue":"a"}},{"body":{"stringValue":"b"}}]}]}]}"#;
+        let auto = plan(FramingConfig::Auto);
+        let frame = |input: &str| {
+            let mut out = Vec::new();
+            auto.frame(
+                input.as_bytes(),
+                &mut FrameState::default(),
+                Instant::now(),
+                &mut out,
+            )
+            .map(|()| {
+                out.iter()
+                    .map(|f| String::from_utf8_lossy(&f.bytes).into_owned())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let split = vec![
+            r#"{"body":{"stringValue":"a"}}"#.to_owned(),
+            r#"{"body":{"stringValue":"b"}}"#.to_owned(),
+        ];
+        let spaced = format!(" \n{{ \t{}", &export[1..]);
+        for (input, want) in [
+            (export, split.clone()),
+            (spaced.as_str(), split),
+            (r#"{"a":1}"#, vec![r#"{"a":1}"#.to_owned()]),
+            (
+                r#"{"resourceLogsX":[]}"#,
+                vec![r#"{"resourceLogsX":[]}"#.to_owned()],
+            ),
+            (
+                r#"{"x":1,"resourceLogs":[]}"#,
+                vec![r#"{"x":1,"resourceLogs":[]}"#.to_owned()],
+            ),
+            (
+                "<134>Oct 30 16:05:54 fw01 up",
+                vec!["<134>Oct 30 16:05:54 fw01 up".to_owned()],
+            ),
+        ] {
+            assert_eq!(frame(input).unwrap(), want, "{input}");
+        }
+        assert!(matches!(
+            frame(r#"{"resourceLogs":[1,"#),
+            Err(FrameError::Malformed { .. })
+        ));
     }
 
     #[test]
@@ -1687,6 +1993,34 @@ mod tests {
             });
             assert!(FramingPlan::new(config).is_ok(), "{split:?} {encoding:?}");
         }
+    }
+
+    #[cfg(all(feature = "framing", feature = "format-msgpack"))]
+    #[test]
+    fn msgpack_over_a_decoded_stream_is_refused() {
+        for encoding in [
+            StreamEncoding::Utf16Le,
+            StreamEncoding::Utf16Be,
+            StreamEncoding::Bom,
+        ] {
+            let config = FramingConfig::Stream(StreamConfig {
+                split: StreamSplit::Msgpack,
+                encoding,
+                ..StreamConfig::default()
+            });
+            assert!(
+                matches!(
+                    FramingPlan::new(config),
+                    Err(FramingConfigError::MsgpackEncoding)
+                ),
+                "{encoding:?}"
+            );
+        }
+        let config = FramingConfig::Stream(StreamConfig {
+            split: StreamSplit::Msgpack,
+            ..StreamConfig::default()
+        });
+        assert!(FramingPlan::new(config).is_ok());
     }
 
     /// A lone object keeps its place whatever white space is before it, and a

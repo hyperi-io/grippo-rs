@@ -9,16 +9,20 @@
 //! [`Writer`] frames records for the split a [`Scanner`](super::Scanner)
 //! reads, and refuses any record that wouldn't read back as itself.
 
+use std::fmt::NumBuffer;
+
 use memchr::memchr;
 use thiserror::Error;
 
 use crate::sub::framing::frame::{CarriageReturns, JsonStep, RS, Scan, StreamConfig, StreamSplit};
+#[cfg(feature = "format-msgpack")]
+use crate::sub::framing::frame::{Pack, PackStep};
 
 /// Why [`Writer::frame`] refused a record. A [`Scanner`](super::Scanner)
 /// with the same config would have read it back as something else.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
-pub enum WriteRefused {
+pub enum WriteError {
     /// The record is empty, which a stream holds no record for.
     #[error("an empty record")]
     Empty,
@@ -34,8 +38,9 @@ pub enum WriteRefused {
     /// LF line.
     #[error("an octet-counted record that doesn't start with `<`")]
     NotCounted,
-    /// A JSON split's record isn't one JSON value with nothing around it.
-    #[error("a record that isn't one JSON value")]
+    /// A JSON or `MessagePack` split's record isn't one value with nothing
+    /// around it.
+    #[error("a record that isn't one JSON or MessagePack value")]
     NotOneValue,
     /// The stream's first record starts with a UTF-8 byte order mark, which
     /// a reader with `strip_bom` drops.
@@ -56,7 +61,7 @@ pub enum WriteRefused {
 /// An LF or a NUL after each record, `<len> ` before an octet-counted one,
 /// an RS before and an LF after a JSON sequence text, an LF after each JSON
 /// value back to back, and `[`, commas and `]` around a JSON array's
-/// elements.
+/// elements. A `MessagePack` value goes out as it is.
 ///
 /// ```
 /// use grippo::framing::Writer;
@@ -71,7 +76,7 @@ pub enum WriteRefused {
 /// writer.finish(&mut out);
 /// assert_eq!(out, br#"[{"a":1},2]"#);
 /// assert!(writer.frame(b"1 2", &mut out).is_err());
-/// # Ok::<(), grippo::framing::WriteRefused>(())
+/// # Ok::<(), grippo::framing::WriteError>(())
 /// ```
 #[derive(Debug, Clone)]
 pub struct Writer {
@@ -105,7 +110,7 @@ impl Writer {
             split: config.split,
             max: config.max_bytes,
             strip: config.carriage_returns == CarriageReturns::Strip,
-            bom: config.strip_bom,
+            bom: config.strip_bom && !config.split.binary(),
             started: false,
         }
     }
@@ -114,9 +119,9 @@ impl Writer {
     ///
     /// # Errors
     ///
-    /// [`WriteRefused`] when a scanner with the same config wouldn't read the
+    /// [`WriteError`] when a scanner with the same config wouldn't read the
     /// record back as itself. `out` is left as it was.
-    pub fn frame(&mut self, record: &[u8], out: &mut Vec<u8>) -> Result<(), WriteRefused> {
+    pub fn frame(&mut self, record: &[u8], out: &mut Vec<u8>) -> Result<(), WriteError> {
         let around = self.around(record)?;
         out.reserve(around.head_len + record.len() + around.tail.len());
         out.extend_from_slice(around.head());
@@ -142,18 +147,18 @@ impl Writer {
     }
 
     /// Check `record` and say what goes before and after it.
-    pub(super) fn around(&mut self, record: &[u8]) -> Result<Around, WriteRefused> {
+    pub(super) fn around(&mut self, record: &[u8]) -> Result<Around, WriteError> {
         if record.is_empty() {
-            return Err(WriteRefused::Empty);
+            return Err(WriteError::Empty);
         }
         if record.len() > self.max {
-            return Err(WriteRefused::TooLong {
+            return Err(WriteError::TooLong {
                 len: record.len(),
                 max: self.max,
             });
         }
         if self.bom && !self.started && record.starts_with(crate::sub::core::UTF8_BOM) {
-            return Err(WriteRefused::ByteOrderMark);
+            return Err(WriteError::ByteOrderMark);
         }
         let mut around = Around {
             head: [0; 24],
@@ -163,35 +168,25 @@ impl Writer {
         match self.split {
             StreamSplit::Lf => {
                 if memchr(b'\n', record).is_some() {
-                    return Err(WriteRefused::Delimiter);
+                    return Err(WriteError::Delimiter);
                 }
                 if self.strip && record.last() == Some(&b'\r') {
-                    return Err(WriteRefused::CarriageReturn);
+                    return Err(WriteError::CarriageReturn);
                 }
                 around.tail = b"\n";
             }
             StreamSplit::Nul => {
                 if memchr(0, record).is_some() {
-                    return Err(WriteRefused::Delimiter);
+                    return Err(WriteError::Delimiter);
                 }
                 around.tail = b"\0";
             }
             StreamSplit::OctetCounted => {
                 if record[0] != b'<' {
-                    return Err(WriteRefused::NotCounted);
+                    return Err(WriteError::NotCounted);
                 }
-                let mut n = record.len();
-                let mut digits = [0_u8; 20];
-                let mut at = digits.len();
-                loop {
-                    at -= 1;
-                    digits[at] = b"0123456789"[n % 10];
-                    n /= 10;
-                    if n == 0 {
-                        break;
-                    }
-                }
-                let count = &digits[at..];
+                let mut digits = NumBuffer::new();
+                let count = record.len().format_into(&mut digits).as_bytes();
                 around.head[..count.len()].copy_from_slice(count);
                 around.head[count.len()] = b' ';
                 around.head_len = count.len() + 1;
@@ -211,6 +206,8 @@ impl Writer {
                 around.head[0] = if self.started { b',' } else { b'[' };
                 around.head_len = 1;
             }
+            #[cfg(feature = "format-msgpack")]
+            StreamSplit::Msgpack => one_pack(record)?,
         }
         self.started = true;
         Ok(around)
@@ -219,15 +216,25 @@ impl Writer {
 
 /// Whether `record` is one JSON value as the scanner reads one, with nothing
 /// before or after it.
-fn one_value(record: &[u8], seq: bool) -> Result<(), WriteRefused> {
+fn one_value(record: &[u8], seq: bool) -> Result<(), WriteError> {
     let mut scan = record
         .first()
         .and_then(|&b| Scan::open(b))
-        .ok_or(WriteRefused::NotOneValue)?;
+        .ok_or(WriteError::NotOneValue)?;
     let scalar = scan.scalar();
     match scan.run(record, 1, seq) {
         JsonStep::End(end) if end == record.len() => Ok(()),
         JsonStep::More if scalar => Ok(()),
-        _ => Err(WriteRefused::NotOneValue),
+        _ => Err(WriteError::NotOneValue),
+    }
+}
+
+/// Whether `record` is one `MessagePack` value as the scanner reads one, with
+/// nothing after it.
+#[cfg(feature = "format-msgpack")]
+fn one_pack(record: &[u8]) -> Result<(), WriteError> {
+    match Pack::default().run(record, 0) {
+        PackStep::End(end) if end == record.len() => Ok(()),
+        _ => Err(WriteError::NotOneValue),
     }
 }

@@ -29,12 +29,21 @@ fn mutations(bytes: &[u8]) -> [Vec<u8>; 2] {
     [bad, bytes[..mid].to_vec()]
 }
 
+/// `copies` copies of `seed` as the elements of an array under `"a"`, after `head`'s members.
+fn json_grown(head: &str, seed: &[u8], copies: usize) -> Vec<u8> {
+    let mut out = format!("{{{head}\"a\":").into_bytes();
+    out.extend(Join::ARRAY.repeat(seed, copies));
+    out.push(b'}');
+    out
+}
+
 #[cfg(feature = "parse")]
 mod parsers {
     use std::ops::Range;
 
-    use super::{Join, Record, Tally, for_each_record_of, mutations};
+    use super::{Join, Record, Tally, for_each_record_of, json_grown, mutations};
     use crate::parse::{FieldBuffers, Fields, Parsed, Parser};
+    use crate::shared_tests::corpus::SCALE_SEED_CAP;
     use crate::shared_tests::corpus::Unit;
 
     /// What one parse wrote: whether it took the input, its body, and each
@@ -107,26 +116,58 @@ mod parsers {
         Ok(())
     }
 
-    /// One parser over every record of `tags`.
+    /// One parser over every record of `tags`, its cost grown from copies joined by a space, or
+    /// by a newline where the records are files.
     pub(super) fn check(check: &str, parser: &dyn Parser, tags: &[&str]) {
+        check_grown(check, parser, tags, None);
+    }
+
+    /// [`check`], its cost grown from inputs `grow` builds from copies of a record, where joined
+    /// copies wouldn't parse as one input.
+    pub(super) fn check_grown(
+        check: &str,
+        parser: &dyn Parser,
+        tags: &[&str],
+        grow: Option<&dyn Fn(&[u8], usize) -> Vec<u8>>,
+    ) {
         let mut tally = Tally::default();
         let mut join = Join::SPACE;
+        let mut seed = Vec::new();
         let n = for_each_record_of(tags, |r| {
             if r.unit == Unit::File {
                 join = Join::LINES;
             }
-            one(check, parser, r, &mut tally);
+            let fits = r.bytes.len() > seed.len() && r.bytes.len() <= SCALE_SEED_CAP;
+            if one(check, parser, r, &mut tally) && fits {
+                seed = r.bytes.to_vec();
+            }
         });
         assert!(n > 0, "{check}: no records tagged {tags:?}");
-        tally.scales_longest(check, join, |input| {
-            read(parser, input);
+        // With no record parsed there is no valid input to grow, and the hit floors catch that.
+        if seed.is_empty() {
+            eprintln!(
+                "{check}: no record of {SCALE_SEED_CAP} bytes or fewer parsed, so no cost check"
+            );
+            tally.finish(check);
+            return;
+        }
+        let build = |seed: &[u8], copies| {
+            grow.map_or_else(|| join.repeat(seed, copies), |g| g(seed, copies))
+        };
+        tally.scales_built(check, &seed, build, |input| {
+            assert!(
+                read(parser, input).parsed,
+                "{check}: {} bytes grown from a record don't parse",
+                input.len()
+            );
         });
         tally.finish(check);
     }
 
-    fn one(check: &str, parser: &dyn Parser, r: &Record<'_>, tally: &mut Tally) {
+    /// Whether `parser` parsed the record.
+    fn one(check: &str, parser: &dyn Parser, r: &Record<'_>, tally: &mut Tally) -> bool {
         let Some(seen) = tally.caught(check, r, || read(parser, r.bytes)) else {
-            return;
+            return false;
         };
         tally.count(check, r, seen.parsed);
         if seen.parsed && !parser.signature().may_match(r.bytes) {
@@ -147,6 +188,7 @@ mod parsers {
             let mutated = Record { bytes: &m, ..*r };
             tally.caught(check, &mutated, || read(parser, &m));
         }
+        seen.parsed
     }
 
     #[cfg(feature = "format-syslog")]
@@ -181,8 +223,8 @@ mod parsers {
     #[test]
     fn kv_reads_real_lines() {
         use crate::format::kv::Kv;
-        check("kv", &Kv::default(), &["kv", "syslog", "mixed"]);
-        check("logfmt", &Kv::logfmt(), &["kv", "mixed"]);
+        check("kv", &Kv::default(), &["kv", "logfmt", "syslog", "mixed"]);
+        check("logfmt", &Kv::logfmt(), &["kv", "logfmt", "mixed"]);
     }
 
     /// A quoted value followed by a comma, not a separator, keeps its quotes
@@ -211,12 +253,18 @@ mod parsers {
     #[test]
     fn csv_reads_real_lines() {
         use crate::format::csv::{Csv, CsvConfig};
-        check("csv", &Csv::new(CsvConfig::default()).unwrap(), &["csv"]);
+        let grow = |seed: &[u8], copies| Join::between(b",").repeat(seed, copies);
+        check_grown(
+            "csv",
+            &Csv::from_config(&CsvConfig::default()).unwrap(),
+            &["csv"],
+            Some(&grow),
+        );
         let tab = CsvConfig {
             delimiter: '\t',
             ..CsvConfig::default()
         };
-        check("tsv", &Csv::new(tab).unwrap(), &["tsv"]);
+        check("tsv", &Csv::from_config(&tab).unwrap(), &["tsv"]);
     }
 
     #[cfg(feature = "format-cri")]
@@ -229,23 +277,234 @@ mod parsers {
     #[test]
     fn ndjson_reads_real_records() {
         use crate::format::ndjson::Ndjson;
-        check("ndjson", &Ndjson::new(), &["json", "ndjson", "json-suite"]);
+        let grow = |seed: &[u8], copies| json_grown("", seed, copies);
+        check_grown(
+            "ndjson",
+            &Ndjson::new(),
+            &["json", "ndjson", "json-suite"],
+            Some(&grow),
+        );
     }
 
     #[cfg(feature = "format-gelf")]
     #[test]
     fn gelf_reads_real_records() {
         use crate::format::gelf::Gelf;
-        check("gelf", &Gelf::new(), &["json", "ndjson", "json-suite"]);
+        let head = r#""version":"1.1","host":"h","short_message":"x","#;
+        let grow = |seed: &[u8], copies| json_grown(head, seed, copies);
+        check_grown(
+            "gelf",
+            &Gelf::new(),
+            &["json", "ndjson", "json-suite"],
+            Some(&grow),
+        );
+    }
+
+    #[cfg(feature = "format-hec")]
+    #[test]
+    fn hec_reads_real_events() {
+        use crate::format::hec::Hec;
+        // Copies under `fields`, as HEC keeps no other key of its own beside `event`.
+        let grow = |seed: &[u8], copies| {
+            let mut out = json_grown(r#""event":"x","fields":{"#, seed, copies);
+            out.push(b'}');
+            out
+        };
+        check_grown("hec", &Hec::new(), &["hec"], Some(&grow));
+    }
+
+    /// The exporter's log event, as the receiver reads it: the envelope's
+    /// keys at the root, a dotted name in `fields` quoted, the string event
+    /// `message` and the body `auto*` reads next.
+    #[cfg(feature = "format-hec")]
+    #[test]
+    fn a_real_hec_event_is_written_as_the_record_it_carries() {
+        use crate::format::hec::Hec;
+        let bytes = crate::shared_tests::corpus::file_bytes(
+            "otel-hec-events",
+            "exporter/splunkhecexporter/testdata/hec_log_event.json",
+        );
+        let seen = read(&Hec::new(), &bytes);
+        assert!(seen.parsed);
+        let written: Vec<(&str, &[u8])> = seen
+            .fields
+            .iter()
+            .map(|(n, v, _)| (n.as_str(), v.as_slice()))
+            .collect();
+        let want: [(&str, &[u8]); 7] = [
+            ("host", b"myhost"),
+            ("source", b"myapp"),
+            ("sourcetype", b"myapp-type"),
+            ("index", b"myindex"),
+            ("message", b"mylog"),
+            (r#"["otel.log.name"]"#, b"0_0_0"),
+            ("custom", b"custom"),
+        ];
+        assert_eq!(written, want, "the record's keys in its order");
+        let body = seen.body.expect("a string event is the body");
+        assert_eq!(&bytes[body], b"mylog");
+    }
+
+    /// Every line the exporter posted, one event a request: the event first,
+    /// then the envelope as the record holds it with `fields` at the root,
+    /// and the event is the `message` the parser hands on.
+    #[cfg(feature = "format-hec")]
+    #[test]
+    fn every_real_hec_line_is_written_as_the_record_it_carries() {
+        use crate::format::hec::Hec;
+        use crate::shared_tests::corpus::{file_bytes, lines};
+        let quoted = |name: &str| format!(r#"["{name}"]"#);
+        let rows: [(&str, Vec<String>); 2] = [
+            (
+                "hec-a-bare-single.ndjson",
+                vec![
+                    "message".into(),
+                    quoted("log.file.name"),
+                    "host".into(),
+                    "time".into(),
+                ],
+            ),
+            (
+                "hec-b-fields-single.ndjson",
+                vec![
+                    "message".into(),
+                    quoted("lab.capture"),
+                    quoted("log.file.name"),
+                    "host".into(),
+                    "source".into(),
+                    "sourcetype".into(),
+                    "index".into(),
+                    "time".into(),
+                ],
+            ),
+        ];
+        for (file, names) in rows {
+            let bytes = file_bytes("lab-hec", file);
+            let mut events = 0;
+            let mut borrowed = 0;
+            for (at, line) in lines(&bytes) {
+                let seen = read(&Hec::new(), line);
+                assert!(seen.parsed, "{file}:{at}");
+                let got: Vec<&str> = seen.fields.iter().map(|(n, ..)| n.as_str()).collect();
+                assert_eq!(got, names, "{file}:{at}");
+                if let Some(body) = seen.body {
+                    assert_eq!(&line[body], seen.fields[0].1.as_slice(), "{file}:{at}");
+                    borrowed += 1;
+                }
+                events += 1;
+            }
+            assert_eq!(events, 385, "{file}");
+            assert!(
+                0 < borrowed && borrowed < events,
+                "{file}: {borrowed} of {events} events borrowed"
+            );
+        }
+    }
+
+    /// A batched body is one event a line, so the `lf` and `json_concat`
+    /// splits cut it into the events the exporter sent, and each is a `hec`
+    /// record. The body whole is several objects, which is not one record.
+    #[cfg(all(feature = "format-hec", feature = "framing"))]
+    #[test]
+    fn a_batched_hec_body_splits_into_hec_events() {
+        use crate::format::hec::Hec;
+        use crate::framing::{ScanStep, Scanner, StreamConfig, StreamSplit};
+
+        fn split(body: &[u8], split: StreamSplit) -> Vec<Vec<u8>> {
+            let config = StreamConfig {
+                split,
+                ..StreamConfig::default()
+            };
+            let mut scanner = Scanner::new(&config);
+            let mut buf = body.to_vec();
+            let mut records = Vec::new();
+            loop {
+                let step = scanner.next(&buf, true);
+                if let ScanStep::Record { record, .. } = &step {
+                    records.push(buf[record.clone()].to_vec());
+                }
+                let consumed = step.consume(&buf);
+                if consumed == 0 {
+                    break;
+                }
+                buf.drain(..consumed);
+            }
+            records
+        }
+
+        let mut events = 0;
+        let bodies = for_each_record_of(&["hec-batch"], |r| {
+            let by_line = split(r.bytes, StreamSplit::Lf);
+            assert_eq!(
+                by_line,
+                split(r.bytes, StreamSplit::JsonConcat),
+                "{}",
+                r.file
+            );
+            for event in &by_line {
+                assert!(read(&Hec::new(), event).parsed, "{}", r.file);
+            }
+            if by_line.len() > 1 {
+                assert!(!read(&Hec::new(), r.bytes).parsed, "{}", r.file);
+            }
+            events += by_line.len();
+        });
+        assert_eq!((bodies, events), (14, 770));
+    }
+
+    #[cfg(feature = "format-beats")]
+    #[test]
+    fn beats_reads_real_events() {
+        use crate::format::beats::Beats;
+        let grow = |seed: &[u8], copies| json_grown(r#""@metadata":{"beat":"b"},"#, seed, copies);
+        check_grown("beats", &Beats::new(), &["beats"], Some(&grow));
+    }
+
+    /// Every line Filebeat wrote as JSON is a beats event with `@metadata`
+    /// kept and a `message`, and none of the lines of the text codec's
+    /// output is one.
+    #[cfg(feature = "format-beats")]
+    #[test]
+    fn every_real_beats_line_reads_and_no_text_line_does() {
+        use crate::format::beats::Beats;
+        use crate::shared_tests::corpus::{file_bytes, lines};
+        for (file, want) in [
+            ("filebeat-run1-default.ndjson", 547),
+            ("filebeat-run2-multiline-fields.ndjson", 385),
+        ] {
+            let bytes = file_bytes("lab-beats", file);
+            let mut events = 0;
+            for (at, line) in lines(&bytes) {
+                let seen = read(&Beats::new(), line);
+                assert!(seen.parsed, "{file}:{at}");
+                let beat = seen.fields.iter().find(|(n, ..)| n == "@metadata.beat");
+                assert_eq!(beat.map(|(_, v, _)| v.as_slice()), Some(&b"filebeat"[..]));
+                assert!(
+                    seen.fields.iter().any(|(n, ..)| n == "message"),
+                    "{file}:{at}"
+                );
+                events += 1;
+            }
+            assert_eq!(events, want, "{file}");
+        }
+        let text = file_bytes("lab-beats", "filebeat-run3-codec-format.txt");
+        let mut text_lines = 0;
+        for (at, line) in lines(&text) {
+            assert!(!Beats::new().signature().may_match(line), "text line {at}");
+            assert!(!read(&Beats::new(), line).parsed, "text line {at}");
+            text_lines += 1;
+        }
+        assert_eq!(text_lines, 547);
     }
 
     #[cfg(feature = "format-xml")]
     #[test]
     fn xml_reads_real_documents() {
-        check(
+        check_grown(
             "xml",
             &crate::format::xml::Xml::new(),
             &["xml", "xml-lines"],
+            Some(&xml_grown),
         );
     }
 
@@ -270,10 +529,11 @@ mod parsers {
     fn access_formats_read_real_lines() {
         use crate::format::access::{apache, nginx};
         let combined = r#"%h %l %u %t "%r" %>s %b "%{Referer}i" "%{User-agent}i""#;
-        check(
+        check_grown(
             "apache-combined",
             &apache(combined).unwrap(),
             &["access", "mixed"],
+            Some(&quoted_grown),
         );
         check(
             "apache-common",
@@ -281,10 +541,11 @@ mod parsers {
             &["access"],
         );
         let nginx_combined = r#"$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent""#;
-        check(
+        check_grown(
             "nginx-combined",
             &nginx(nginx_combined).unwrap(),
             &["access", "mixed"],
+            Some(&quoted_grown),
         );
     }
 
@@ -296,17 +557,109 @@ mod parsers {
         check("dotenv", &Ini::new(IniSyntax::Dotenv), &["ini"]);
     }
 
+    /// `seed` with `copies - 1` more copies of itself inside its last quoted field, their own
+    /// quotes and backslashes swapped out so the field stays one value.
+    pub(super) fn quoted_grown(seed: &[u8], copies: usize) -> Vec<u8> {
+        let close = seed.iter().rposition(|&b| b == b'"').unwrap_or(seed.len());
+        let filler: Vec<u8> = seed
+            .iter()
+            .map(|&b| match b {
+                b'"' => b'\'',
+                b'\\' => b'/',
+                b => b,
+            })
+            .collect();
+        let mut out = seed[..close].to_vec();
+        for _ in 1..copies {
+            out.push(b' ');
+            out.extend(&filler);
+        }
+        out.extend(&seed[close..]);
+        out
+    }
+
+    /// `copies` copies of the document `seed` as the children of one root, its prolog dropped.
+    #[cfg(feature = "format-xml")]
+    fn xml_grown(seed: &[u8], copies: usize) -> Vec<u8> {
+        let mut body = seed;
+        while let Some(at) = body.iter().position(|&b| b == b'<')
+            && (body[at..].starts_with(b"<?") || body[at..].starts_with(b"<!DOCTYPE"))
+        {
+            let end = body[at..]
+                .iter()
+                .position(|&b| b == b'>')
+                .map_or(body.len(), |e| at + e + 1);
+            body = &body[end..];
+        }
+        let mut out = b"<r>".to_vec();
+        out.extend(Join::NONE.repeat(body, copies));
+        out.extend(b"</r>");
+        out
+    }
+
+    /// `copies` copies of the YAML document `seed`, each indented under its own key `cN`.
+    #[cfg(feature = "format-yaml")]
+    fn yaml_grown(seed: &[u8], copies: usize) -> Vec<u8> {
+        use std::fmt::Write as _;
+        let text = String::from_utf8_lossy(seed);
+        let mut out = String::new();
+        for i in 0..copies {
+            writeln!(out, "c{i}:").unwrap();
+            for line in text
+                .lines()
+                .filter(|l| !l.starts_with("---") && !l.starts_with('%'))
+            {
+                writeln!(out, "  {line}").unwrap();
+            }
+        }
+        out.into_bytes()
+    }
+
+    /// `copies` copies of the TOML document `seed`, each under its own table `cN`, its own table
+    /// headers moved below it.
+    #[cfg(feature = "format-toml")]
+    fn toml_grown(seed: &[u8], copies: usize) -> Vec<u8> {
+        use std::fmt::Write as _;
+        let text = String::from_utf8_lossy(seed);
+        let mut out = String::new();
+        for i in 0..copies {
+            writeln!(out, "[c{i}]").unwrap();
+            for line in text.lines() {
+                let header = line.trim();
+                let is_header = header.starts_with('[') && header.ends_with(']');
+                let line = match header.strip_prefix("[[") {
+                    Some(rest) if is_header => format!("[[c{i}.{rest}"),
+                    None if is_header => format!("[c{i}.{}", &header[1..]),
+                    _ => line.to_owned(),
+                };
+                out.push_str(&line);
+                out.push('\n');
+            }
+        }
+        out.into_bytes()
+    }
+
     #[cfg(feature = "format-toml")]
     #[test]
     fn toml_reads_real_files() {
         use crate::format::toml::Toml;
-        check("toml", &Toml::new(), &["toml-valid", "toml-invalid"]);
+        check_grown(
+            "toml",
+            &Toml::new(),
+            &["toml-valid", "toml-invalid"],
+            Some(&toml_grown),
+        );
     }
 
     #[cfg(feature = "format-yaml")]
     #[test]
     fn yaml_reads_real_files() {
-        check("yaml", &crate::format::yaml::Yaml::new(), &["yaml"]);
+        check_grown(
+            "yaml",
+            &crate::format::yaml::Yaml::new(),
+            &["yaml"],
+            Some(&yaml_grown),
+        );
     }
 
     #[cfg(feature = "format-http")]
@@ -323,6 +676,7 @@ mod parsers {
     fn msgpack_reads_the_test_suite() {
         let parser = crate::format::msgpack::Msgpack::new();
         let mut tally = Tally::default();
+        let mut seed = Vec::new();
         crate::shared_tests::corpus::for_each_record("msgpack", |r| {
             let suite: serde_json::Value = serde_json::from_slice(r.bytes).unwrap();
             let mut n = 0;
@@ -341,13 +695,28 @@ mod parsers {
                             bytes: &bytes,
                             ..*r
                         };
-                        one("msgpack", &parser, &at, &mut tally);
+                        let fits = bytes.len() > seed.len() && bytes.len() <= SCALE_SEED_CAP;
+                        if one("msgpack", &parser, &at, &mut tally) && fits {
+                            seed.clone_from(&bytes);
+                        }
                     }
                 }
             }
         });
-        tally.scales_longest("msgpack", Join::NONE, |input| {
-            read(&parser, input);
+        // Copies as the values of one map, so the grown input is one record.
+        let grow = |seed: &[u8], copies: usize| {
+            let mut out = vec![0xdf];
+            out.extend(u32::try_from(copies).unwrap().to_be_bytes());
+            for i in 0..copies {
+                let key = format!("k{i}");
+                out.extend([0xd9, u8::try_from(key.len()).unwrap()]);
+                out.extend(key.as_bytes());
+                out.extend(seed);
+            }
+            out
+        };
+        tally.scales_built("msgpack", &seed, grow, |input| {
+            assert!(read(&parser, input).parsed, "{} grown bytes", input.len());
         });
         tally.finish("msgpack");
     }
@@ -361,6 +730,7 @@ mod parsers {
         let mut tally = Tally::default();
         let mut file = String::new();
         let mut reader = W3c::new();
+        let mut seed = Vec::new();
         crate::shared_tests::corpus::for_each_record("w3c", |r| {
             if r.file != file {
                 file = r.file.to_owned();
@@ -371,7 +741,11 @@ mod parsers {
                 reader.line(r.bytes, &mut out).map(|l| (l, out.len()))
             });
             if let Some(got) = got {
-                tally.count("w3c", r, matches!(got, Ok((W3cLine::Record(_), _))));
+                let record = matches!(got, Ok((W3cLine::Record(_), _)));
+                tally.count("w3c", r, record);
+                if record && r.bytes.len() > seed.len() && r.bytes.len() <= SCALE_SEED_CAP {
+                    seed = r.bytes.to_vec();
+                }
                 if let Ok((W3cLine::Record(n), written)) = got
                     && n != written
                 {
@@ -379,8 +753,20 @@ mod parsers {
                 }
             }
         });
-        tally.scales_longest("w3c", Join::SPACE, |input| {
-            let _ = W3c::new().line(input, &mut Fields::new());
+        // A `#Fields:` line naming as many fields as the grown line holds, so it reads as a record.
+        tally.scales("w3c", &seed, Join::SPACE, |input| {
+            let names: Vec<String> = (0..input.split(|&b| b == b' ').count())
+                .map(|i| format!("f{i}"))
+                .collect();
+            let mut reader = W3c::new();
+            let header = format!("#Fields: {}", names.join(" "));
+            reader.line(header.as_bytes(), &mut Fields::new()).unwrap();
+            let got = reader.line(input, &mut Fields::new());
+            assert!(
+                matches!(got, Ok(W3cLine::Record(_))),
+                "{} grown bytes: {got:?}",
+                input.len()
+            );
         });
         tally.finish("w3c");
     }
@@ -464,8 +850,8 @@ mod parsers {
                         .collect()
                 };
                 (
-                    (a.status, a.layers, rows(&alone)),
-                    (m.status, m.layers, rows(&out)),
+                    (a.status(), a.layers(), rows(&alone)),
+                    (m.status(), m.layers(), rows(&out)),
                 )
             }) else {
                 return;
@@ -569,6 +955,24 @@ fn uri_split_reads_real_urls() {
             from = start + piece.len();
         }
     }
+    // An `href` is the URL as the standard serialises it, so its scheme is the entry's `protocol`.
+    let mut schemes = 0;
+    for_each_record("uri", |r| {
+        let cases: serde_json::Value = serde_json::from_slice(r.bytes).unwrap();
+        for case in cases.as_array().unwrap() {
+            let field = |key: &str| case.get(key).and_then(serde_json::Value::as_str);
+            let (Some(href), Some(protocol)) = (field("href"), field("protocol")) else {
+                continue;
+            };
+            let scheme = crate::uri::split(href).scheme.map(str::to_ascii_lowercase);
+            assert_eq!(scheme.map(|s| s + ":").as_deref(), Some(protocol), "{href}");
+            schemes += 1;
+        }
+    });
+    assert!(
+        schemes > 0,
+        "no URL test entry holds an href and a protocol"
+    );
     tally.scales_longest("uri::split", Join::between(b"/"), |input| {
         if let Ok(url) = std::str::from_utf8(input) {
             let _ = crate::uri::split(url);
@@ -716,7 +1120,7 @@ fn strmatch_finds_what_the_regex_crate_finds_on_its_test_data() {
 #[test]
 fn scrub_reads_real_lines_and_settles() {
     use crate::scrub::Scrubber;
-    let scrubber = Scrubber::gitleaks().unwrap();
+    let scrubber = Scrubber::bundled().unwrap();
     let mut scratch = scrubber.scratch();
     let mut report = scrubber.report();
     let mut tally = Tally::default();
@@ -776,7 +1180,7 @@ fn scrub_reads_real_lines_and_settles() {
 #[test]
 fn scrubbing_scrubbed_lines_changes_nothing() {
     use crate::scrub::Scrubber;
-    let scrubber = Scrubber::gitleaks().unwrap();
+    let scrubber = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
     let files = [
         ("logtriage", "samples/auth-log/benign/authlog_normal.log"),
@@ -809,7 +1213,7 @@ fn scrubbing_scrubbed_lines_changes_nothing() {
 #[test]
 fn scrub_keeps_sudos_working_directory_and_masks_a_pwd_password() {
     use crate::scrub::Scrubber;
-    let scrubber = Scrubber::gitleaks().unwrap();
+    let scrubber = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
     let mut sudo_lines = 0;
     for_each_record_of(&["syslog", "text", "mixed"], |r| {
@@ -846,12 +1250,18 @@ fn json_readers_agree_with_serde_json_on_real_records() {
     use crate::json::{MAX_DEPTH, Paths, Slot, Slots, depth_within};
     use crate::path::Path;
     use crate::record::{Json, Record as _};
+    use crate::shared_tests::corpus::SCALE_SEED_CAP;
     let mut tally = Tally::default();
     let mut slots = Slots::new();
     let root = Paths::new([Path::from_pointer("").unwrap()]);
     let mut roots = 0;
+    let mut seed = Vec::new();
     for_each_record_of(&["json", "ndjson", "json-suite"], |r| {
         let parsed: Option<serde_json::Value> = serde_json::from_slice(r.bytes).ok();
+        let fits = r.bytes.len() > seed.len() && r.bytes.len() <= SCALE_SEED_CAP;
+        if parsed.is_some() && fits {
+            seed = r.bytes.to_vec();
+        }
         let Some(within) = tally.caught("json", r, || depth_within(r.bytes, MAX_DEPTH)) else {
             return;
         };
@@ -920,9 +1330,18 @@ fn json_readers_agree_with_serde_json_on_real_records() {
     tally.scales_longest("json depth", Join::ARRAY, |input| {
         let _ = depth_within(input, MAX_DEPTH);
     });
-    tally.scales_longest("json record", Join::ARRAY, |input| {
-        let _ = Json::new(input).find(&["a"]);
-    });
+    tally.scales_built(
+        "json record",
+        &seed,
+        |seed, copies| json_grown("", seed, copies),
+        |input| {
+            assert!(
+                Json::new(input).find(&["a"]).is_ok(),
+                "{} bytes grown from a record",
+                input.len()
+            );
+        },
+    );
     tally.finish("json");
 }
 
@@ -1138,7 +1557,8 @@ fn convert_reads_real_tokens_as_std_does() {
 #[cfg(any(
     feature = "decode-base64",
     feature = "decode-hex",
-    feature = "decode-gzip"
+    feature = "decode-gzip",
+    feature = "decode-zlib"
 ))]
 #[test]
 fn decoders_give_back_real_lines() {
@@ -1184,11 +1604,22 @@ fn decoders_give_back_real_lines() {
             }
         }
     });
+    // Each input's encodings are made on its first, untimed run, so the timed runs decode alone.
+    let mut encoded: std::collections::HashMap<usize, [(&'static str, Vec<u8>); 5]> =
+        std::collections::HashMap::new();
     tally.scales_longest("decode", Join::SPACE, |plain| {
-        let encodings = encodings(plain);
+        let encodings = encoded
+            .entry(plain.len())
+            .or_insert_with(|| encodings(plain));
         for d in &decoders {
-            if let Some((_, encoded)) = encodings.iter().find(|(name, _)| *name == d.name()) {
-                let _ = d.parse(encoded, &mut Fields::new());
+            if let Some((_, bytes)) = encodings.iter().find(|(name, _)| *name == d.name()) {
+                let got = d.parse(bytes, &mut Fields::new());
+                assert!(
+                    matches!(&got, Ok(Parsed::Decoded(out)) if out.bytes() == plain),
+                    "{} didn't give back {} grown bytes",
+                    d.name(),
+                    plain.len()
+                );
             }
         }
     });
@@ -1348,6 +1779,9 @@ mod framing {
         }
     }
 }
+
+#[cfg(all(feature = "framing", feature = "format-msgpack"))]
+mod msgpack_framing;
 
 /// Every real line file framed as LF lines, and its lines written as LF, NUL
 /// and octet-counted streams, read back whole, a byte at a time, in 7 and

@@ -453,7 +453,7 @@ fn plain_forms_give_what_the_with_forms_give_on_every_thread() {
     assert!(p.user_agent(&long).is_some());
     let guard = p.pool.get(|| p.scratch());
     assert!(
-        guard.buf.capacity() <= SCRATCH_BUF_MAX,
+        guard.buf.capacity() <= crate::sub::core::lease::KEEP_BYTES,
         "{}",
         guard.buf.capacity()
     );

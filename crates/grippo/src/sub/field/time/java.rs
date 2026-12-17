@@ -10,7 +10,8 @@
 //!
 //! A pattern is translated when it is built into one step per letter or
 //! literal. A step reads the text the way jiff's strtime reads the directive
-//! for that letter, and the rest are pieces strtime has no directive for: a
+//! for that letter, except `yy`, which reads 2000 to 2099 as java.time does.
+//! The rest are pieces strtime has no directive for: a
 //! zone name or an offset that may be `Z`, digits read and dropped, and `n`'s
 //! nanosecond count. jiff then resolves the date and time. An optional section
 //! `[...]` is tried where it stands and skipped when the rest of the text
@@ -22,52 +23,27 @@ use jiff::civil::{Date, DateTime, Time};
 use jiff::fmt::strtime::{BrokenDownTime, Meridiem};
 use jiff::tz::{Offset, TimeZone};
 
+use super::kernel::{Digits, Elem, Kernel};
 use super::render::number as write_number;
-use super::{Stamp, TimeDefaults, TimeError, nanos, num, run, year_for};
+use super::zone::{JAVA_OFFSET_LIMIT, checked_offset, fixed_abbreviation};
+use super::{
+    FormatError, RangeError, Stamp, TextZone, TimeDefaults, TimeError, ZoneRead, check_date, nanos,
+    num, place, resolve_named, run, scope, today, year_for,
+};
 use crate::sub::field::field::{MONTHS, WEEKDAYS};
+use crate::sub::field::steps::{Field, Names, read_number, word};
+use crate::sub::tzdb::Spelling;
 
 #[cfg(test)]
-pub(super) mod oracle;
+pub(super) mod reference;
 
 /// The most readings a pattern's optional sections may give it: a miss can
 /// try every one.
 const MAX_READINGS: usize = 1024;
 
-/// Zone abbreviations with one offset, in minutes east of UTC.
-const FIXED_ZONES: &[(&str, i32)] = &[
-    ("ACDT", 630),
-    ("ACST", 570),
-    ("AEDT", 660),
-    ("AEST", 600),
-    ("AKDT", -480),
-    ("AKST", -540),
-    ("AWST", 480),
-    ("BST", 60),
-    ("CDT", -300),
-    ("CEST", 120),
-    ("CET", 60),
-    ("EDT", -240),
-    ("EEST", 180),
-    ("EET", 120),
-    ("EST", -300),
-    ("HKT", 480),
-    ("HST", -600),
-    ("JST", 540),
-    ("KST", 540),
-    ("MDT", -360),
-    ("MSK", 180),
-    ("MST", -420),
-    ("NZDT", 780),
-    ("NZST", 720),
-    ("PDT", -420),
-    ("PST", -480),
-    ("SGT", 480),
-    ("WEST", 60),
-    ("WET", 0),
-];
-
-/// The rest of Java's short zone ids, `ZoneId.SHORT_IDS`, each naming a zone
-/// rather than an offset. They need the `time-tz` feature's database.
+/// Java's short zone ids, `ZoneId.SHORT_IDS`, that name a zone rather than an offset.
+/// They need the `time-tz` feature's database, and they read ahead of the
+/// abbreviation table, so `CST` is `America/Chicago` here.
 const SHARED_ZONES: &[(&str, &str)] = &[
     ("ACT", "Australia/Darwin"),
     ("AET", "Australia/Sydney"),
@@ -107,6 +83,8 @@ pub struct JavaPattern {
     /// The letters outside every section.
     base: Facts,
     split: Option<Split>,
+    /// The fixed layout the pattern reads as, where it is one.
+    kernel: Option<Kernel>,
 }
 
 /// A letter whose presence changes how another letter reads, such as `h`
@@ -125,14 +103,18 @@ impl JavaPattern {
         &self.pattern
     }
 
+    pub(super) const fn kernel(&self) -> Option<Kernel> {
+        self.kernel
+    }
+
     #[cfg(test)]
     pub(super) fn readings_len(&self) -> usize {
-        oracle::build(&self.pattern).map_or(0, |readings| readings.len())
+        reference::build(&self.pattern).map_or(0, |readings| readings.len())
     }
 
     /// `exact` reads each `S` run as exactly that many digits.
-    pub(super) fn build(pattern: &str, exact: bool) -> Result<Self, TimeError> {
-        let refuse = |part: String| TimeError::Pattern {
+    pub(super) fn build(pattern: &str, exact: bool) -> Result<Self, FormatError> {
+        let refuse = |part: String| FormatError::Pattern {
             pattern: pattern.to_owned(),
             part,
         };
@@ -180,12 +162,14 @@ impl JavaPattern {
             .iter()
             .zip(&without)
             .any(|(op, other)| matches!(op, Op::Step(step) if step != other));
+        let split = differs.then_some(Split { letter, without });
         Ok(Self {
             pattern: pattern.to_owned(),
+            kernel: kernel_of(&ops, base, split.is_some()),
             ops,
             print: fullest,
             base,
-            split: differs.then_some(Split { letter, without }),
+            split,
         })
     }
 
@@ -208,7 +192,8 @@ impl JavaPattern {
     }
 
     /// The fullest reading that takes the whole of `input`.
-    pub(super) fn parse(&self, input: &[u8], d: &TimeDefaults) -> Result<Stamp, TimeError> {
+    #[inline(never)]
+    pub(super) fn general(&self, input: &[u8], d: &TimeDefaults) -> Result<Stamp, TimeError> {
         let start = Path::default();
         self.split.as_ref().map_or_else(
             || self.walk(input, d, 0, start, self.base),
@@ -228,8 +213,14 @@ impl JavaPattern {
         while let Some(op) = self.ops.get(i) {
             match op {
                 Op::Section { end, facts } => {
-                    if let Ok(ts) = self.walk(input, d, i + 1, path, seen.with(*facts)) {
-                        return Ok(ts);
+                    match self.walk(input, d, i + 1, path, seen.with(*facts)) {
+                        Ok(ts) => return Ok(ts),
+                        Err(e) if e.is_context() => {
+                            return self
+                                .walk(input, d, *end, path, seen)
+                                .map_err(|skipped| context_or(skipped, e));
+                        }
+                        Err(_) => {}
                     }
                     i = *end;
                 }
@@ -261,10 +252,16 @@ impl JavaPattern {
                     if inner.has(split.letter) {
                         taken[1] = None;
                     }
-                    if taken.iter().any(Option::is_some)
-                        && let Ok(ts) = self.walk_split(split, input, d, i + 1, taken, inner)
-                    {
-                        return Ok(ts);
+                    if taken.iter().any(Option::is_some) {
+                        match self.walk_split(split, input, d, i + 1, taken, inner) {
+                            Ok(ts) => return Ok(ts),
+                            Err(e) if e.is_context() => {
+                                return self
+                                    .walk_split(split, input, d, *end, paths, seen)
+                                    .map_err(|skipped| context_or(skipped, e));
+                            }
+                            Err(_) => {}
+                        }
                     }
                     i = *end;
                 }
@@ -292,6 +289,51 @@ impl JavaPattern {
     }
 }
 
+/// The kernel for a pattern whose whole reading is a fixed layout: no split letter, a year that
+/// is plain or absent and a clock that is kept. A section of white space after white space reads
+/// the same taken or skipped, so it is no part of the layout.
+fn kernel_of(ops: &[Op], base: Facts, split: bool) -> Option<Kernel> {
+    if split
+        || !matches!(base.year(), Year::Plain | Year::Wide | Year::Absent)
+        || !matches!(base.clock(), Clock::Kept)
+    {
+        return None;
+    }
+    let mut elems = Vec::with_capacity(ops.len());
+    let mut at = 0;
+    while let Some(op) = ops.get(at) {
+        at += 1;
+        let elem = match op {
+            Op::Step(Step::Year) => Elem::Year,
+            Op::Step(Step::Month) => Elem::Month,
+            Op::Step(Step::MonthAbbrev) => Elem::MonthName,
+            Op::Step(Step::Day) => Elem::Day,
+            Op::Step(Step::Hour) => Elem::Hour,
+            Op::Step(Step::Minute) => Elem::Minute,
+            Op::Step(Step::Second) => Elem::Second,
+            Op::Step(Step::Space) => Elem::Space,
+            Op::Step(Step::Byte(b)) => Elem::Lit(*b),
+            Op::Step(Step::Zone(ZoneText::Name)) => Elem::ZoneName,
+            Op::Step(Step::Fraction(digits)) => Elem::Fraction(
+                digits.map_or(Digits::Any, |n| Digits::Exact(u8::try_from(n).unwrap_or(0))),
+            ),
+            Op::Section { end, .. }
+                if elems.last() == Some(&Elem::Space)
+                    && ops
+                        .get(at..*end)?
+                        .iter()
+                        .all(|op| matches!(op, Op::Step(Step::Space))) =>
+            {
+                at = *end;
+                continue;
+            }
+            _ => return None,
+        };
+        elems.push(elem);
+    }
+    Kernel::for_elems(&elems)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Op {
     /// An optional section, whose steps run up to `end` or not at all, and
@@ -314,7 +356,7 @@ enum Step {
     Era,
     /// `%Y`: a sign, then up to 4 digits.
     Year,
-    /// `%y`: 69 to 99 are 19xx.
+    /// `yy`: 2000 to 2099, java.time's two-digit year with base 2000.
     Year2,
     Month,
     MonthAbbrev,
@@ -449,21 +491,25 @@ struct Ctx {
 struct Path<'i> {
     at: usize,
     fields: Fields,
-    zone: Option<TextZone<'i>>,
+    zone: Option<ZoneRead<'i>>,
 }
 
 /// What the steps have read, held as jiff's broken-down time holds it.
 #[derive(Debug, Clone, Copy, Default)]
 struct Fields {
     year: Option<i16>,
+    /// The digits the year was written with, which `yyyy` needs four of.
+    year_digits: u8,
     /// `G` read `BC`: the year read is the year of that era.
     bc: bool,
     month: Option<i8>,
     day: Option<i8>,
     day_of_year: Option<i16>,
     meridiem: Option<Meridiem>,
-    /// Moved to the meridiem's side of noon whichever is read first.
+    /// A 12-hour clock's hour is moved to the meridiem's side of noon whichever is read first.
     hour: Option<i8>,
+    /// `H` or `k` read the hour, which a meridiem must agree with rather than move.
+    hour_of_day: bool,
     minute: Option<i8>,
     second: Option<i8>,
     nanos: Option<i32>,
@@ -472,11 +518,28 @@ struct Fields {
 impl Fields {
     fn set_hour(&mut self, hour: i8) {
         self.hour = Some(self.meridiem.map_or(hour, |m| noon_side(m, hour)));
+        self.hour_of_day = false;
+    }
+
+    const fn set_hour_of_day(&mut self, hour: i8) {
+        self.hour = Some(hour);
+        self.hour_of_day = true;
     }
 
     fn set_meridiem(&mut self, m: Meridiem) {
-        self.hour = self.hour.map(|hour| noon_side(m, hour));
+        if !self.hour_of_day {
+            self.hour = self.hour.map(|hour| noon_side(m, hour));
+        }
         self.meridiem = Some(m);
+    }
+
+    /// Whether an hour of the day and a meridiem were both read and fall on different sides of
+    /// noon, as `14:30 AM` does, which java.time refuses.
+    const fn clock_conflicts(&self) -> bool {
+        match (self.hour_of_day, self.hour, self.meridiem) {
+            (true, Some(hour), Some(m)) => noon_side(m, hour) != hour,
+            _ => false,
+        }
     }
 
     fn broken_down(&self) -> Result<BrokenDownTime, jiff::Error> {
@@ -508,15 +571,26 @@ impl<'i> Path<'i> {
         if self.at != input.len() {
             return Err(miss());
         }
+        if self.fields.clock_conflicts() {
+            return Err(TimeError::Range(RangeError::Impossible));
+        }
         let mut tm = self.fields.broken_down().map_err(TimeError::read)?;
+        let named;
+        let zone = match self.zone {
+            None => None,
+            Some(ZoneRead::Fixed(off)) => Some(TextZone::Fixed(off)),
+            Some(ZoneRead::Named(name)) => {
+                named = resolve_named(name, Spelling::Exact)?;
+                Some(TextZone::Named(&named))
+            }
+        };
         let dt = civil(
             &mut tm,
-            input,
-            d,
-            (seen.year(), self.fields.bc),
+            (d, zone),
+            (seen.year(), self.fields.year_digits),
             seen.clock(),
         )?;
-        place(dt, self.zone, d)
+        place(dt, zone, d)
     }
 
     /// Read `step` from where this path is in `input`.
@@ -545,52 +619,49 @@ impl<'i> Path<'i> {
             Step::Year => {
                 let sign = usize::from(matches!(rest.first(), Some(b'+' | b'-')));
                 let (n, used) = number(&rest[sign..], 4)?;
-                let year: i16 = Unit::Year.bound(n, 0, 9999)?;
+                let year: i16 = bound(Field::Year, n)?;
                 f.year = Some(if rest.first() == Some(&b'-') {
                     -year
                 } else {
                     year
                 });
+                f.year_digits = year_digits(&rest[sign..sign + used]);
                 sign + used
             }
             Step::Year2 => {
                 let (n, used) = number(rest, 2)?;
-                f.year = Some(Unit::Year.bound(
-                    if n <= 68 { n + 2000 } else { n + 1900 },
-                    1969,
-                    2068,
-                )?);
+                f.year = Some(bound(Field::Year, n + 2000)?);
                 used
             }
             Step::Month => {
                 let (n, used) = number(rest, 2)?;
-                f.month = Some(Unit::Month.bound(n, 1, 12)?);
+                f.month = Some(bound(Field::Month, n)?);
                 used
             }
             Step::MonthAbbrev => {
-                f.month = Some(abbreviation(rest, &MONTHS).ok_or(Miss::Shape)?);
+                f.month = Some(name(rest, Names::Month { full: false })?.0);
                 3
             }
             Step::MonthName => {
-                let (i, used) = full_name(rest, &MONTHS).ok_or(Miss::Shape)?;
+                let (i, used) = name(rest, Names::Month { full: true })?;
                 f.month = Some(i);
                 used
             }
             Step::Day => {
                 let (n, used) = number(rest, 2)?;
-                f.day = Some(Unit::Day.bound(n, 1, 31)?);
+                f.day = Some(bound(Field::Day, n)?);
                 used
             }
             Step::DayOfYear => {
                 let (n, used) = number(rest, 3)?;
-                f.day_of_year = Some(Unit::DayOfYear.bound(n, 1, 366)?);
+                f.day_of_year = Some(bound(Field::DayOfYear, n)?);
                 used
             }
             Step::WeekdayAbbrev => {
-                abbreviation(rest, &WEEKDAYS).ok_or(Miss::Shape)?;
+                name(rest, Names::Weekday { full: false })?;
                 3
             }
-            Step::WeekdayName => full_name(rest, &WEEKDAYS).ok_or(Miss::Shape)?.1,
+            Step::WeekdayName => name(rest, Names::Weekday { full: true })?.1,
             Step::AmPm => {
                 let half = rest.get(..2).ok_or(Miss::Shape)?;
                 f.set_meridiem(if half.eq_ignore_ascii_case(b"am") {
@@ -604,30 +675,30 @@ impl<'i> Path<'i> {
             }
             Step::Hour => {
                 let (n, used) = number(rest, 2)?;
-                f.set_hour(Unit::Hour.bound(n, 0, 23)?);
+                f.set_hour_of_day(bound(Field::Hour, n)?);
                 used
             }
             Step::ClockHour => {
                 let (n, used) = number(rest, 2)?;
                 // The clock hour of the day runs 1 to 24, and 24 is hour 0.
-                let hour: i8 = Unit::Hour.bound(n, 1, 24)?;
-                f.set_hour(hour % 24);
+                let hour: i8 = bound(Field::ClockHour, n)?;
+                f.set_hour_of_day(hour % 24);
                 used
             }
             Step::Hour12 => {
                 let (n, used) = number(rest, 2)?;
-                f.set_hour(Unit::Hour.bound(n, 1, 12)?);
+                f.set_hour(bound(Field::Hour12, n)?);
                 used
             }
             Step::Minute => {
                 let (n, used) = number(rest, 2)?;
-                f.minute = Some(Unit::Minute.bound(n, 0, 59)?);
+                f.minute = Some(bound(Field::Minute, n)?);
                 used
             }
             Step::Second => {
                 let (n, used) = number(rest, 2)?;
                 // strtime reads a leap second as 59.
-                f.second = Some(Unit::Second.bound(if n == 60 { 59 } else { n }, 0, 59)?);
+                f.second = Some(bound::<i8>(Field::Second, n)?.min(59));
                 used
             }
             Step::Fraction(exact) => {
@@ -669,6 +740,12 @@ const fn miss() -> TimeError {
     TimeError::Shape("a timestamp in the Java pattern")
 }
 
+/// The error for a section that read to a context error and whose skip didn't read either:
+/// the skip's own context error, else the section's.
+const fn context_or(skipped: TimeError, taken: TimeError) -> TimeError {
+    if skipped.is_context() { skipped } else { taken }
+}
+
 /// Why a step didn't read, kept to a few bytes so a step's result needn't
 /// go through memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -676,7 +753,7 @@ enum Miss {
     Shape,
     Zone,
     /// A number outside the range strtime holds the unit to.
-    Range(Unit, i16),
+    Range(Field),
 }
 
 impl From<Miss> for TimeError {
@@ -684,83 +761,27 @@ impl From<Miss> for TimeError {
         match miss {
             Miss::Shape => Self::Shape("a timestamp in the Java pattern"),
             Miss::Zone => Self::Shape("a zone the Java pattern reads"),
-            Miss::Range(unit, n) => Self::range(jiff::Error::from_args(format_args!(
-                "{} {n} is out of range",
-                unit.name()
-            ))),
+            Miss::Range(field) => Self::Range(RangeError::of(field)),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Unit {
-    Year,
-    Month,
-    Day,
-    DayOfYear,
-    Hour,
-    Minute,
-    Second,
-}
-
-impl Unit {
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Year => "year",
-            Self::Month => "month",
-            Self::Day => "day",
-            Self::DayOfYear => "day of the year",
-            Self::Hour => "hour",
-            Self::Minute => "minute",
-            Self::Second => "second",
-        }
-    }
-
-    /// `n` where it lies in `lo..=hi`.
-    fn bound<T: TryFrom<i64>>(self, n: i64, lo: i64, hi: i64) -> Result<T, Miss> {
-        (lo..=hi)
-            .contains(&n)
-            .then(|| T::try_from(n).ok())
-            .flatten()
-            .ok_or_else(|| Miss::Range(self, i16::try_from(n).unwrap_or(i16::MAX)))
-    }
+/// `n` where it lies in the values of `field`.
+#[inline]
+fn bound<T: TryFrom<i64>>(field: Field, n: i64) -> Result<T, Miss> {
+    field.check(n).ok_or(Miss::Range(field))
 }
 
 /// Up to `width` digits after any ASCII whitespace, as strtime reads a number,
 /// and the bytes they took.
 fn number(rest: &[u8], width: usize) -> Result<(i64, usize), Miss> {
-    let lead = rest.iter().take_while(|b| b.is_ascii_whitespace()).count();
-    let mut n = 0;
-    let mut end = lead;
-    while let Some(&b) = rest.get(end)
-        && b.is_ascii_digit()
-        && end - lead < width
-    {
-        n = n * 10 + i64::from(b - b'0');
-        end += 1;
-    }
-    if end == lead {
-        return Err(Miss::Shape);
-    }
-    Ok((n, end))
+    read_number(rest, width).map_err(|_| Miss::Shape)
 }
 
-/// January or Sunday = 1, from the first three letters of a name in any case.
-fn abbreviation(rest: &[u8], names: &[&str]) -> Option<i8> {
-    let head = rest.get(..3)?;
-    let i = names
-        .iter()
-        .position(|name| head.eq_ignore_ascii_case(&name.as_bytes()[..3]))?;
-    i8::try_from(i + 1).ok()
-}
-
-/// January or Sunday = 1, from the first whole name in any case, and its length.
-fn full_name(rest: &[u8], names: &[&str]) -> Option<(i8, usize)> {
-    names.iter().zip(1..).find_map(|(name, i)| {
-        rest.get(..name.len())
-            .filter(|head| head.eq_ignore_ascii_case(name.as_bytes()))
-            .map(|_| (i, name.len()))
-    })
+/// January or Sunday = 1, from the name at the head of `rest` in any case, and its length.
+fn name(rest: &[u8], names: Names) -> Result<(i8, usize), Miss> {
+    let (i, len) = word(rest, names).ok_or(Miss::Shape)?;
+    Ok((i8::try_from(i + 1).map_err(|_| Miss::Shape)?, len))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -783,12 +804,29 @@ enum Clock {
     Dropped,
 }
 
-/// The date and time `tm` gives, as Java resolves a reading with these letters.
+/// `tm`'s date, its month and day checked against its year first.
+fn to_date(tm: &BrokenDownTime) -> Result<Date, TimeError> {
+    if let (Some(y), Some(mo), Some(d)) = (tm.year(), tm.month(), tm.day()) {
+        check_date(i64::from(y), i64::from(mo), i64::from(d))?;
+    }
+    tm.to_date().map_err(TimeError::read)
+}
+
+/// The digits in `number`, the text a year step read: all of it but the white space before them.
+fn year_digits(number: &[u8]) -> u8 {
+    let lead = number
+        .iter()
+        .take_while(|b| b.is_ascii_whitespace())
+        .count();
+    u8::try_from(number.len() - lead).unwrap_or(u8::MAX)
+}
+
+/// The date and time `tm` gives, as Java resolves a reading with these letters. `digits` is
+/// how many the year was written with.
 fn civil(
     tm: &mut BrokenDownTime,
-    input: &[u8],
-    d: &TimeDefaults,
-    (year, bc): (Year, bool),
+    (d, zone): (&TimeDefaults, Option<TextZone<'_>>),
+    (year, digits): (Year, u8),
     clock: Clock,
 ) -> Result<DateTime, TimeError> {
     // Java resolves the date from its numbers and ignores a day name that disagrees.
@@ -808,30 +846,36 @@ fn civil(
                 .map_err(TimeError::read)?
         }
         Year::Wide => {
-            let year = tm
-                .year()
-                .ok_or(TimeError::Shape("a timestamp in the Java pattern"))?;
-            // The year as the text writes it: a `BC` year counts back from 0.
-            let written = if bc { 1 - year } else { year };
-            if (0..1000).contains(&written) && !four_digits_in(input, written) {
+            if tm.year().is_none() {
+                return Err(TimeError::Shape("a timestamp in the Java pattern"));
+            }
+            if digits < 4 {
                 return Err(TimeError::Shape("a 4-digit year"));
             }
             first_of_year(tm).map_err(TimeError::read)?;
-            tm.to_date().map_err(TimeError::read)?
+            to_date(tm)?
         }
         Year::Plain => {
             first_of_year(tm).map_err(TimeError::read)?;
-            tm.to_date().map_err(TimeError::read)?
+            to_date(tm)?
         }
         Year::Absent => {
             if let Some(month) = tm.month() {
-                tm.set_year(Some(year_for(d, month, tm.day().unwrap_or(1))?))
+                tm.set_year(Some(year_for(d, zone, month, tm.day().unwrap_or(1))?))
                     .map_err(TimeError::read)?;
+            } else if let Some(date) = scope().date
+                && tm.day().is_none()
+                && tm.day_of_year().is_none()
+            {
+                tm.set_year(Some(date.year())).map_err(TimeError::read)?;
+                tm.set_month(Some(date.month())).map_err(TimeError::read)?;
+                tm.set_day(Some(date.day())).map_err(TimeError::read)?;
             } else {
-                tm.set_year(Some(this_year(d)?)).map_err(TimeError::read)?;
+                tm.set_year(Some(this_year(d, zone)?))
+                    .map_err(TimeError::read)?;
                 first_of_year(tm).map_err(TimeError::read)?;
             }
-            tm.to_date().map_err(TimeError::read)?
+            to_date(tm)?
         }
     };
     let time = match clock {
@@ -852,72 +896,68 @@ fn first_of_year(tm: &mut BrokenDownTime) -> Result<(), jiff::Error> {
     Ok(())
 }
 
-/// The year for a text with no date at all: Java's is 1 January this year.
-fn this_year(d: &TimeDefaults) -> Result<i16, TimeError> {
+/// The year for a text with no date at all: Java's is 1 January this year, in the zone that
+/// places the text.
+fn this_year(d: &TimeDefaults, zone: Option<TextZone<'_>>) -> Result<i16, TimeError> {
     match (d.year, d.now) {
         (Some(year), _) => Ok(year),
-        (None, Some(now)) => Ok(d.zone.to_datetime(now).year()),
+        (None, Some(now)) => Ok(today(d, zone, now).year()),
         (None, None) => Err(TimeError::NoYear),
     }
 }
 
-/// `year`, zero-padded to four digits, appears in `input`.
-fn four_digits_in(input: &[u8], year: i16) -> bool {
-    let mut digits = [b'0'; 4];
-    let mut y = year.unsigned_abs();
-    for slot in digits.iter_mut().rev() {
-        *slot = b'0' + u8::try_from(y % 10).unwrap_or(0);
-        y /= 10;
-    }
-    input.windows(4).any(|w| w == digits)
-}
-
-#[derive(Debug, Clone, Copy)]
-enum TextZone<'a> {
-    Fixed(Offset),
-    Named(&'a str),
-}
-
-/// `dt` in the zone the text named, else the default zone.
-fn place(dt: DateTime, zone: Option<TextZone<'_>>, d: &TimeDefaults) -> Result<Stamp, TimeError> {
-    Ok(match zone {
-        Some(TextZone::Fixed(off)) => {
-            Stamp::zoned(off.to_timestamp(dt).map_err(TimeError::read)?, off)
-        }
-        Some(TextZone::Named(name)) => {
-            let tz = TimeZone::get(name).map_err(TimeError::read)?;
-            let ts = tz.to_timestamp(dt).map_err(TimeError::read)?;
-            Stamp::zoned(ts, tz.to_offset(ts))
-        }
-        None => Stamp::zone_less(d.zone.to_timestamp(dt).map_err(TimeError::read)?),
-    })
-}
-
 /// The zone at the front of `rest`, after any whitespace, and the bytes it took.
-fn text_zone(rest: &[u8], kind: ZoneText) -> Option<(TextZone<'_>, usize)> {
+fn text_zone(rest: &[u8], kind: ZoneText) -> Option<(ZoneRead<'_>, usize)> {
     let text = std::str::from_utf8(rest).ok()?;
     let trimmed = text.trim_start();
     let lead = text.len() - trimmed.len();
     let b = trimmed.as_bytes();
     if matches!(b.first(), Some(b'+' | b'-')) {
         let (off, used) = numeric_offset(b)?;
-        return Some((TextZone::Fixed(off), lead + used));
+        return Some((ZoneRead::Fixed(off), lead + used));
     }
     match kind {
         ZoneText::Offset(Zulu::Accepted) if b.first() == Some(&b'Z') => {
-            return Some((TextZone::Fixed(Offset::UTC), lead + 1));
+            return Some((ZoneRead::Fixed(Offset::UTC), lead + 1));
         }
         ZoneText::Offset(_) => return None,
         ZoneText::Name => {}
     }
-    let len = zone_id_len(b);
-    let name = trimmed.get(..len).filter(|n| !n.is_empty())?;
-    if matches!(name, "UTC" | "GMT" | "UT") && matches!(b.get(len), Some(b'+' | b'-')) {
-        let (off, used) = numeric_offset(&b[len..])?;
-        return Some((TextZone::Fixed(off), lead + len + used));
+    // As Java reads them: `UTC`, `GMT` or `UT` takes an offset or nothing, so
+    // `GMT0` reads `GMT` and leaves `0`.
+    if let Some(prefix) = ["UTC", "GMT", "UT"]
+        .into_iter()
+        .find(|p| trimmed.starts_with(p))
+    {
+        let len = prefix.len();
+        if matches!(b.get(len), Some(b'+' | b'-')) {
+            let (off, used) = numeric_offset(&b[len..])?;
+            return Some((ZoneRead::Fixed(off), lead + len + used));
+        }
+        return Some((ZoneRead::Fixed(Offset::UTC), lead + len));
     }
+    let letters = zone_id_len(b);
+    let whole = letters
+        + b[letters..]
+            .iter()
+            .take(MAX_ZONE_TEXT)
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .count();
+    // The longest id the zone tables or database hold, cut where letters
+    // meet digits: `EST5EDT1200` reads `EST5EDT` and leaves `1200`.
+    let boundary = |i: usize| i == whole || b[i - 1].is_ascii_digit() != b[i].is_ascii_digit();
+    let len = (letters + 1..=whole)
+        .rev()
+        .filter(|&i| letters > 0 && boundary(i))
+        .find(|&i| trimmed.get(..i).and_then(named_zone).is_some())
+        .unwrap_or(letters);
+    let name = trimmed.get(..len).filter(|n| !n.is_empty())?;
     Some((named_zone(name)?, lead + len))
 }
+
+/// The most bytes of zone text read past its letters, so a long run of
+/// letters and digits costs a bounded number of lookups.
+const MAX_ZONE_TEXT: usize = 64;
 
 /// The length of a zone name or IANA id at the front of `b`.
 fn zone_id_len(b: &[u8]) -> usize {
@@ -936,40 +976,57 @@ fn zone_id_len(b: &[u8]) -> usize {
 }
 
 /// `+HH`, `+HHMM`, `+HH:MM`, and seconds after either, as an offset and its
-/// length. Java's offsets stop at 18 hours either way.
+/// length. Java's offsets stop at 18 hours either way, and minutes and
+/// seconds at 59.
 fn numeric_offset(b: &[u8]) -> Option<(Offset, usize)> {
     let neg = *b.first()? == b'-';
     let two = |at: usize| (run(b, at) >= 2).then(|| num(&b[at..at + 2]));
-    let mut secs = two(1)? * 3600;
+    let hours = two(1)?;
+    let mut rest = [0, 0];
     let mut end = 3;
-    for unit in [60, 1] {
+    for part in &mut rest {
         let at = if b.get(end) == Some(&b':') {
             end + 1
         } else {
             end
         };
         let Some(v) = two(at) else { break };
-        secs += v * unit;
+        *part = v;
         end = at + 2;
     }
-    if secs > 18 * 3600 {
-        return None;
-    }
-    let secs = i32::try_from(if neg { -secs } else { secs }).ok()?;
-    Some((Offset::from_seconds(secs).ok()?, end))
+    let [minutes, seconds] = rest;
+    Some((
+        checked_offset(neg, hours, minutes, seconds, JAVA_OFFSET_LIMIT)?,
+        end,
+    ))
 }
 
-fn named_zone(name: &str) -> Option<TextZone<'_>> {
-    if matches!(name, "UTC" | "GMT" | "UT" | "Z" | "Zulu") {
-        return Some(TextZone::Fixed(Offset::UTC));
+/// The offset of the zone `name` names, where it is one offset the whole year.
+pub(super) fn fixed_zone(name: &[u8]) -> Option<Offset> {
+    match named_zone(std::str::from_utf8(name).ok()?)? {
+        ZoneRead::Fixed(off) => Some(off),
+        ZoneRead::Named(_) => None,
     }
-    if let Some(&(_, minutes)) = FIXED_ZONES.iter().find(|(n, _)| *n == name) {
-        return Offset::from_seconds(minutes * 60).ok().map(TextZone::Fixed);
+}
+
+fn named_zone(name: &str) -> Option<ZoneRead<'_>> {
+    // No short id or abbreviation has a `/`, so a region id skips both tables.
+    if name.contains('/') {
+        return Some(ZoneRead::Named(name));
+    }
+    if matches!(name, "UTC" | "GMT" | "UT" | "Z" | "Zulu") {
+        return Some(ZoneRead::Fixed(Offset::UTC));
     }
     if let Some(&(_, zone)) = SHARED_ZONES.iter().find(|(n, _)| *n == name) {
-        return Some(TextZone::Named(zone));
+        return Some(ZoneRead::Named(zone));
     }
-    name.contains('/').then_some(TextZone::Named(name))
+    if let Some(offset) = fixed_abbreviation(name) {
+        return Some(ZoneRead::Fixed(offset));
+    }
+    // Java reads zone ids case-sensitively, and the database ignores case.
+    crate::sub::tzdb::zone(name)
+        .is_ok_and(|tz| tz.iana_name() == Some(name))
+        .then_some(ZoneRead::Named(name))
 }
 
 /// An instant in a zone, as the printer reads its fields.

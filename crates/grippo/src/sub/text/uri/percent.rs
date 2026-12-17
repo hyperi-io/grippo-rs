@@ -16,6 +16,8 @@ use std::borrow::Cow;
 use memchr::{memchr, memchr2};
 use thiserror::Error;
 
+use crate::sub::core::hex;
+
 /// What `+` decodes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Plus {
@@ -96,11 +98,11 @@ impl Mode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum PercentError {
-    /// A `%` at byte `at` of the text has fewer than two hex digits after it.
-    #[error("a % at byte {at} has no two hex digits after it")]
+    /// A `%` at byte `offset` of the text has fewer than two hex digits after it.
+    #[error("a % at byte {offset} has no two hex digits after it")]
     BadEscape {
         /// The byte offset of the `%` in the text.
-        at: usize,
+        offset: usize,
     },
     /// The decoded bytes stop being UTF-8 at byte `valid_up_to` of the decoded text.
     #[error("the decoded text is not UTF-8 from byte {valid_up_to}")]
@@ -120,50 +122,10 @@ pub enum PercentError {
 /// [`PercentError::BadEscape`] under [`BadEscape::Error`], and
 /// [`PercentError::Utf8`] under [`Utf8::Error`].
 pub fn decode(text: &str, mode: Mode) -> Result<Cow<'_, str>, PercentError> {
-    let bytes = text.as_bytes();
     let mut out: Vec<u8> = Vec::new();
-    let mut copied = 0;
-    let mut at = 0;
-    while at < bytes.len() {
-        let rest = &bytes[at..];
-        let found = match mode.plus {
-            Plus::Space => memchr2(b'%', b'+', rest),
-            Plus::Literal => memchr(b'%', rest),
-        };
-        let Some(offset) = found else { break };
-        let i = at + offset;
-        if bytes[i] == b'+' {
-            if out.capacity() == 0 {
-                out.reserve(bytes.len());
-            }
-            out.extend_from_slice(&bytes[copied..i]);
-            out.push(b' ');
-            copied = i + 1;
-            at = i + 1;
-            continue;
-        }
-        let high = bytes.get(i + 1).copied().and_then(hex);
-        let low = bytes.get(i + 2).copied().and_then(hex);
-        match (high, low) {
-            (Some(high), Some(low)) => {
-                if out.capacity() == 0 {
-                    out.reserve(bytes.len());
-                }
-                out.extend_from_slice(&bytes[copied..i]);
-                out.push(high << 4 | low);
-                copied = i + 3;
-                at = i + 3;
-            }
-            _ => match mode.bad_escape {
-                BadEscape::Error => return Err(PercentError::BadEscape { at: i }),
-                BadEscape::Keep => at = i + 1,
-            },
-        }
-    }
-    if copied == 0 {
+    if !unescape(text, mode, &mut out)? {
         return Ok(Cow::Borrowed(text));
     }
-    out.extend_from_slice(&bytes[copied..]);
     match String::from_utf8(out) {
         Ok(decoded) => Ok(Cow::Owned(decoded)),
         Err(bad) => match mode.utf8 {
@@ -177,12 +139,83 @@ pub fn decode(text: &str, mode: Mode) -> Result<Cow<'_, str>, PercentError> {
     }
 }
 
-/// The value of one ASCII hex digit.
-const fn hex(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
+/// [`decode`] appended to `out` in place of a new string, and whether `text`
+/// changed. `out` is left as it was when it didn't, and when this errors.
+///
+/// # Errors
+///
+/// As [`decode`].
+pub(crate) fn decode_into(text: &str, mode: Mode, out: &mut Vec<u8>) -> Result<bool, PercentError> {
+    let start = out.len();
+    if !unescape(text, mode, out)? {
+        return Ok(false);
     }
+    // Everything before `start` is the caller's, so only the new tail is read.
+    if let Err(bad) = std::str::from_utf8(&out[start..]) {
+        match mode.utf8 {
+            Utf8::Error => {
+                let valid_up_to = bad.valid_up_to();
+                out.truncate(start);
+                return Err(PercentError::Utf8 { valid_up_to });
+            }
+            Utf8::Replace => {
+                let raw = out.split_off(start);
+                out.extend_from_slice(String::from_utf8_lossy(&raw).as_bytes());
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Appends the decoded bytes of `text` to `out` and returns `true`, or leaves
+/// `out` alone and returns `false` where nothing changes.
+fn unescape(text: &str, mode: Mode, out: &mut Vec<u8>) -> Result<bool, PercentError> {
+    let bytes = text.as_bytes();
+    let start = out.len();
+    let mut copied = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        let rest = &bytes[at..];
+        let found = match mode.plus {
+            Plus::Space => memchr2(b'%', b'+', rest),
+            Plus::Literal => memchr(b'%', rest),
+        };
+        let Some(offset) = found else { break };
+        let i = at + offset;
+        if bytes[i] == b'+' {
+            if out.len() == start {
+                out.reserve(bytes.len());
+            }
+            out.extend_from_slice(&bytes[copied..i]);
+            out.push(b' ');
+            copied = i + 1;
+            at = i + 1;
+            continue;
+        }
+        let high = bytes.get(i + 1).copied().and_then(hex::digit);
+        let low = bytes.get(i + 2).copied().and_then(hex::digit);
+        match (high, low) {
+            (Some(high), Some(low)) => {
+                if out.len() == start {
+                    out.reserve(bytes.len());
+                }
+                out.extend_from_slice(&bytes[copied..i]);
+                out.push(high << 4 | low);
+                copied = i + 3;
+                at = i + 3;
+            }
+            _ => match mode.bad_escape {
+                BadEscape::Error => {
+                    out.truncate(start);
+                    return Err(PercentError::BadEscape { offset: i });
+                }
+                BadEscape::Keep => at = i + 1,
+            },
+        }
+    }
+    if copied == 0 {
+        return Ok(false);
+    }
+    out.extend_from_slice(&bytes[copied..]);
+    Ok(true)
 }

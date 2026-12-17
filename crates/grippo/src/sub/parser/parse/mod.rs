@@ -11,6 +11,8 @@
 //! [`Resolve`], which turns a name into a parser.
 
 #[doc(hidden)]
+pub mod columns;
+#[doc(hidden)]
 pub mod cri;
 #[doc(hidden)]
 pub mod edit;
@@ -35,7 +37,9 @@ use crate::sub::signature::signature::Signature;
 
 pub use edit::{EditSink, FieldEdits};
 pub use fields::{FieldBuffers, Fields};
-pub use sink::{FieldSink, PrefixStack, SinkMark};
+pub use sink::{FieldSink, PrefixStack, Scope, SinkMark};
+#[cfg(test)]
+pub(crate) use sink::{scoped_fields, walk_scopes};
 
 /// Format names a parser can't take: the chain's own words.
 #[doc(hidden)]
@@ -82,6 +86,7 @@ pub const fn counter(_: &'static str, _: &[(&'static str, String)]) -> Counter {
 /// [`Parser::parse_counted`] hands a parser one. What the parser adds here
 /// reaches its counters when the batch publishes. Only a batch makes one,
 /// so nothing a parser adds can be dropped unpublished.
+#[doc(hidden)]
 #[derive(Debug)]
 pub struct ParserCounts {
     /// By the parser's own slot number: the counter, and the adds it is owed.
@@ -124,6 +129,7 @@ pub use crate::sub::core::Hint;
 /// One field value: bytes from the input, or owned when the parser had to
 /// unescape them, plus how the parser saw them.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FieldValue<'a> {
     /// The value's bytes.
     pub bytes: Cow<'a, [u8]>,
@@ -132,6 +138,12 @@ pub struct FieldValue<'a> {
 }
 
 impl<'a> FieldValue<'a> {
+    /// A value of `bytes`, borrowed or owned.
+    #[must_use]
+    pub const fn new(bytes: Cow<'a, [u8]>, hint: Hint) -> Self {
+        Self { bytes, hint }
+    }
+
     /// A borrowed value.
     #[must_use]
     pub const fn borrowed(bytes: &'a [u8], hint: Hint) -> Self {
@@ -177,20 +189,23 @@ pub const DECODE_MAX_BYTES: usize = 16 << 20;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decoded {
     bytes: Vec<u8>,
-    hint: Option<&'static str>,
+    format: Option<&'static str>,
 }
 
 impl Decoded {
-    /// `bytes`, with no hint of their format.
+    /// `bytes`, with no format named for them.
     #[must_use]
     pub const fn new(bytes: Vec<u8>) -> Self {
-        Self { bytes, hint: None }
+        Self {
+            bytes,
+            format: None,
+        }
     }
 
     /// The same bytes, with the format they hold named.
     #[must_use]
-    pub const fn with_hint(mut self, hint: &'static str) -> Self {
-        self.hint = Some(hint);
+    pub const fn with_format(mut self, format: &'static str) -> Self {
+        self.format = Some(format);
         self
     }
 
@@ -202,8 +217,8 @@ impl Decoded {
 
     /// Their format, when the decoder knows it.
     #[must_use]
-    pub const fn hint(&self) -> Option<&'static str> {
-        self.hint
+    pub const fn format(&self) -> Option<&'static str> {
+        self.format
     }
 
     /// The decoded bytes, owned.
@@ -222,13 +237,13 @@ pub enum Parsed {
     /// Consumed it all. Nothing nested.
     Done,
     /// Read an envelope. `span` is the next hop's input, a range of the same
-    /// buffer. `hint` names its format when the envelope says, for a caller
+    /// buffer. `format` names its format when the envelope says, for a caller
     /// running the parser itself: the driver picks by the chain alone.
     Body {
         /// The body's range within this parser's input.
         span: Range<usize>,
         /// The body's format, when the envelope says.
-        hint: Option<&'static str>,
+        format: Option<&'static str>,
     },
     /// Decoded its input into bytes it owns, such as base64 text or a gzip
     /// stream: they are the next hop's input. It wrote no field.
@@ -283,7 +298,7 @@ pub enum FrameError {
     /// The input breaks the framing at `offset`.
     #[error("malformed at byte {offset}: {reason}")]
     Malformed {
-        /// Byte offset into the input.
+        /// Byte offset into the input, or for a stream framing into the stream.
         offset: usize,
         /// What is wrong there.
         reason: &'static str,
@@ -384,6 +399,7 @@ pub trait Parser: Send + Sync {
     /// # Errors
     ///
     /// As [`Parser::parse`].
+    #[doc(hidden)]
     fn parse_counted<'a>(
         &self,
         input: &'a [u8],
@@ -492,6 +508,12 @@ pub fn format_of(name: &str) -> &str {
     name.split_once(':').map_or(name, |(format, _)| format)
 }
 
+/// Whether `auto` can pick `parser`: it says it's detectable, and its
+/// signature has a literal to scan for.
+pub(crate) fn detects(parser: &dyn Parser) -> bool {
+    parser.detectable() && !parser.signature().is_literal_free()
+}
+
 /// `at` widened over its quotes, when a byte `quote` accepts sits on each
 /// side of it and both are the same.
 #[doc(hidden)]
@@ -529,6 +551,10 @@ pub enum ResolveError {
     /// prefixes.
     #[error("parser name {0:?}: an instance name has no `.`, as it prefixes field paths")]
     DottedInstance(String),
+    /// A parser `auto` can't detect, registered in place of one it detects,
+    /// so `auto` would drop the format without a word.
+    #[error("parser {0:?}: auto detects the one it replaces and can't detect this one")]
+    Undetectable(String),
     /// The settings do not fit the parser.
     #[error("parser {name:?}: {reason}")]
     Settings {
@@ -609,21 +635,55 @@ impl Parsers {
         Self::default()
     }
 
-    /// Add `parser` under its own name, replacing any parser of that name.
+    /// Add `parser` under its own name, replacing any parser of that name. A
+    /// new name joins the end of the candidates `auto` chooses from, and a
+    /// replaced one keeps its place, as [`Formats::register`] does.
+    ///
+    /// [`Formats::register`]: crate::format::Formats::register
     ///
     /// # Errors
     ///
     /// [`ResolveError::BadName`] or [`ResolveError::DottedInstance`] when the
-    /// name breaks [`valid_parser_name`].
+    /// name breaks [`valid_parser_name`]. [`ResolveError::Undetectable`] when
+    /// `auto` detects the parser it replaces and can't detect `parser`.
     pub fn register(&mut self, parser: Arc<dyn Parser>) -> Result<(), ResolveError> {
         let name = parser.name().to_owned();
         if !valid_parser_name(&name) {
             return Err(ResolveError::bad_name(&name));
         }
-        if let Some(old) = self.by_name.insert(name, Arc::clone(&parser)) {
-            self.order.retain(|p| !Arc::ptr_eq(p, &old));
+        if self
+            .by_name
+            .get(&name)
+            .is_some_and(|old| detects(old.as_ref()))
+            && !detects(parser.as_ref())
+        {
+            return Err(ResolveError::Undetectable(name));
         }
-        self.order.push(parser);
+        let old = self.by_name.insert(name, Arc::clone(&parser));
+        match old.and_then(|old| self.order.iter().position(|p| Arc::ptr_eq(p, &old))) {
+            Some(at) => self.order[at] = parser,
+            None => self.order.push(parser),
+        }
+        Ok(())
+    }
+
+    /// Add `parser` under its own name, left out of the candidates `auto`
+    /// chooses from, so a chain names it and a plan's `candidates` lists it.
+    ///
+    /// # Errors
+    ///
+    /// [`ResolveError::BadName`] or [`ResolveError::DottedInstance`] when the
+    /// name breaks [`valid_parser_name`].
+    #[cfg(test)]
+    pub(crate) fn register_unlisted(
+        &mut self,
+        parser: Arc<dyn Parser>,
+    ) -> Result<(), ResolveError> {
+        let name = parser.name().to_owned();
+        if !valid_parser_name(&name) {
+            return Err(ResolveError::bad_name(&name));
+        }
+        self.by_name.insert(name, parser);
         Ok(())
     }
 }

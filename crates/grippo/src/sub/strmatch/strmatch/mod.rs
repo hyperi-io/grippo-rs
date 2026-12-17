@@ -12,7 +12,8 @@
 //! time and dispatches to that tier's engine at match time:
 //!
 //! - **Byte** (<= 30 ns) -- direct byte ops: `memchr` / `memchr2` /
-//!   `memchr3` / single-byte `starts_with` / `ends_with` / `==`.
+//!   `memchr3` / single-byte `starts_with` / `ends_with` / `==`, and a table
+//!   scan for ASCII class runs at either end (`^\d\d`, `\w+=\S+$`).
 //! - **Literal** (<= 200 ns) -- single multi-byte literal:
 //!   `memmem::Finder` / multi-byte `starts_with` / `ends_with` / `==`.
 //! - **`LiteralSet`** (<= 500 ns) -- `aho-corasick` over >= 2 literals,
@@ -25,7 +26,7 @@
 //!   to search it, which the next thread takes once that one exits: 1,000 matchers each searched once by 64 threads at once
 //!   hold 397,568 KiB, against 410,132 KiB on the regex crate's own pool.
 //! - **Backtracking** (exponential) -- lookaround and backreferences on
-//!   fancy-regex, with the `strmatch-backtracking` feature and
+//!   fancy-regex, with the `backtracking` feature and
 //!   `StrMatcherBuilder::backtracking`.
 //!
 //! Captures, replace and split run on the same tier: see
@@ -85,8 +86,10 @@
 mod cached;
 mod charset;
 mod classify;
+pub(crate) mod dense;
 mod dialect;
 mod direct;
+mod endrun;
 #[cfg(feature = "glob")]
 mod glob;
 mod js;
@@ -96,6 +99,7 @@ mod plan;
 mod py;
 mod python_tables;
 mod replace;
+pub(crate) mod scan;
 
 use thiserror::Error;
 
@@ -103,10 +107,6 @@ use classify::{Classified, Groups, Options};
 #[doc(hidden)]
 pub use dialect::ascii_set;
 use plan::{Matches, Plan};
-/// The pool of scratch an engine holds for buffers sized to it, so a crate that
-/// doesn't depend on regex-automata takes the same one.
-#[doc(hidden)]
-pub use regex_automata::util::pool::Pool;
 
 pub use crate::sub::core::Dialect;
 pub use crate::sub::core::Tier;
@@ -115,18 +115,16 @@ pub use crate::sub::signature::signature::{
     MAX_ALL_OF, MAX_VERIFY, Signature, SignatureBuilder, SignatureError, SignatureMatch,
     SignatureScratch, SignatureSet, Specificity, Verify,
 };
-/// A regex with a search cache stack per core, for the crates whose own
-/// regex tiers search on the hot path.
-#[doc(hidden)]
-pub use cached::CachedRegex;
+#[cfg(test)]
+pub(crate) use direct::GaveUp;
 /// A regex's lazy DFA pair searched without meta's front door, for the crates
 /// whose regex tiers reject on the hot path.
 #[doc(hidden)]
-pub use direct::{Direct, DirectPlan, GaveUp};
+pub use direct::{Direct, DirectPlan};
 #[cfg(feature = "glob")]
 pub use glob::{GlobBuilder, GlobMatcher};
 pub use ops::{Captures, ReplaceError, ReplaceSyntax, Replacement};
-pub use plan::BacktrackLimit;
+pub use plan::BacktrackLimitError;
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -153,7 +151,28 @@ pub struct SetMatch {
     /// One past the last byte of the match.
     pub end: usize,
     /// Position of the matching pattern in the set's input order.
-    pub pattern_idx: usize,
+    pub index: usize,
+}
+
+/// [`StrMatcherSet::find_iter`]'s matches: one source's as it finds them, or
+/// several sources' merged and sorted.
+enum SetIter<M, O> {
+    Merged(M),
+    One(O),
+    Sorted(std::vec::IntoIter<SetMatch>),
+}
+
+impl<M: Iterator<Item = SetMatch>, O: Iterator<Item = SetMatch>> Iterator for SetIter<M, O> {
+    type Item = SetMatch;
+
+    #[inline]
+    fn next(&mut self) -> Option<SetMatch> {
+        match self {
+            Self::Merged(m) => m.next(),
+            Self::One(o) => o.next(),
+            Self::Sorted(s) => s.next(),
+        }
+    }
 }
 
 /// Failure modes during construction.
@@ -241,12 +260,12 @@ pub enum BuildError {
     /// A glob read with glob 0.3's options doesn't parse, or asks for
     /// options that don't combine.
     #[cfg(feature = "glob")]
-    #[error("glob {pattern:?} does not parse at byte {at}: {hint}")]
+    #[error("glob {pattern:?} does not parse at byte {offset}: {hint}")]
     GlobSyntax {
         /// The glob as given.
         pattern: String,
         /// The byte offset where reading stopped.
-        at: usize,
+        offset: usize,
         /// What to change.
         hint: &'static str,
     },
@@ -297,7 +316,7 @@ pub struct StrMatcher {
     groups: Groups,
     tier: Tier,
     pattern: String,
-    /// Short machine-readable reason (e.g. `"shape:starts-with"`,
+    /// Short machine-readable reason (e.g. `"literal:starts-with"`,
     /// `"literal-only:alternation"`, `"unbounded-quantifier"`).
     reason: &'static str,
     /// What to change to reach a faster tier. Empty on the fast tiers.
@@ -376,8 +395,8 @@ impl StrMatcher {
     ///
     /// # Errors
     ///
-    /// [`BacktrackLimit`] when the search didn't finish.
-    pub fn try_is_match(&self, hay: &[u8]) -> Result<bool, BacktrackLimit> {
+    /// [`BacktrackLimitError`] when the search didn't finish.
+    pub fn try_is_match(&self, hay: &[u8]) -> Result<bool, BacktrackLimitError> {
         self.plan.try_is_match(hay)
     }
 
@@ -386,8 +405,8 @@ impl StrMatcher {
     ///
     /// # Errors
     ///
-    /// [`BacktrackLimit`] when the search didn't finish.
-    pub fn try_find(&self, hay: &[u8]) -> Result<Option<Match>, BacktrackLimit> {
+    /// [`BacktrackLimitError`] when the search didn't finish.
+    pub fn try_find(&self, hay: &[u8]) -> Result<Option<Match>, BacktrackLimitError> {
         self.plan.try_find(hay)
     }
 
@@ -397,8 +416,12 @@ impl StrMatcher {
     ///
     /// # Errors
     ///
-    /// [`BacktrackLimit`] when the search didn't finish.
-    pub fn try_find_from(&self, hay: &[u8], from: usize) -> Result<Option<Match>, BacktrackLimit> {
+    /// [`BacktrackLimitError`] when the search didn't finish.
+    pub fn try_find_from(
+        &self,
+        hay: &[u8],
+        from: usize,
+    ) -> Result<Option<Match>, BacktrackLimitError> {
         self.plan.find_from(hay, from)
     }
 
@@ -429,9 +452,10 @@ impl StrMatcher {
     }
 
     /// Every non-overlapping match in order, each found as the iterator is
-    /// advanced. On the Regex tier an iterator holds a search cache from its
-    /// first `next` to its first `None`, so iterators part way through at once
-    /// each take one from the regex's pool. A count reads only match ends, so
+    /// advanced. On the Regex tier an iterator holds a search cache from when
+    /// it is made to its first `None` or its drop, so iterators alive at once
+    /// each take one from the regex's pool. Under Java's rule for empty matches
+    /// it takes the cache at its first `next`. A count reads only match ends, so
     /// the first span read after count-only searches may grow that cache once.
     /// A pattern anchored at the start or the end matches once at most, and
     /// on the Regex tier, under the regex crate's rule for empty matches, it is
@@ -474,8 +498,11 @@ impl StrMatcher {
     ///
     /// # Errors
     ///
-    /// [`BacktrackLimit`] when the search didn't finish.
-    pub fn try_find_iter(&self, hay: &[u8]) -> Result<impl Iterator<Item = Match>, BacktrackLimit> {
+    /// [`BacktrackLimitError`] when the search didn't finish.
+    pub fn try_find_iter(
+        &self,
+        hay: &[u8],
+    ) -> Result<impl Iterator<Item = Match>, BacktrackLimitError> {
         self.matches(hay, None, usize::MAX)
     }
 
@@ -502,7 +529,7 @@ impl StrMatcher {
         hay: &'h [u8],
         text: Option<&str>,
         cap: usize,
-    ) -> Result<Matches<'_, 'h>, BacktrackLimit> {
+    ) -> Result<Matches<'_, 'h>, BacktrackLimitError> {
         if cap == 0 {
             return Ok(Matches::none());
         }
@@ -518,7 +545,7 @@ impl StrMatcher {
             return if complete {
                 Ok(Matches::of(found))
             } else {
-                Err(BacktrackLimit)
+                Err(BacktrackLimitError)
             };
         }
         Ok(if self.java_empty {
@@ -563,8 +590,8 @@ impl StrMatcher {
     ///
     /// # Errors
     ///
-    /// [`BacktrackLimit`] when the search didn't finish.
-    pub fn try_is_match_str(&self, hay: &str) -> Result<bool, BacktrackLimit> {
+    /// [`BacktrackLimitError`] when the search didn't finish.
+    pub fn try_is_match_str(&self, hay: &str) -> Result<bool, BacktrackLimitError> {
         Ok(self.try_is_match(hay.as_bytes())?
             && (self.boundary_safe || hay.is_ascii() || self.try_find_str(hay)?.is_some()))
     }
@@ -574,8 +601,8 @@ impl StrMatcher {
     ///
     /// # Errors
     ///
-    /// [`BacktrackLimit`] when the search didn't finish.
-    pub fn try_find_str(&self, hay: &str) -> Result<Option<Match>, BacktrackLimit> {
+    /// [`BacktrackLimitError`] when the search didn't finish.
+    pub fn try_find_str(&self, hay: &str) -> Result<Option<Match>, BacktrackLimitError> {
         match self.plan.try_find(hay.as_bytes())? {
             Some(m) if !on_boundaries(hay, m) => {
                 let mut first = None;
@@ -585,7 +612,7 @@ impl StrMatcher {
                 }) {
                     Ok(first)
                 } else {
-                    Err(BacktrackLimit)
+                    Err(BacktrackLimitError)
                 }
             }
             found => Ok(found),
@@ -606,11 +633,11 @@ impl StrMatcher {
     ///
     /// # Errors
     ///
-    /// [`BacktrackLimit`] when the search didn't finish.
+    /// [`BacktrackLimitError`] when the search didn't finish.
     pub fn try_find_iter_str(
         &self,
         hay: &str,
-    ) -> Result<impl Iterator<Item = Match>, BacktrackLimit> {
+    ) -> Result<impl Iterator<Item = Match>, BacktrackLimitError> {
         let all = self.matches(hay.as_bytes(), Some(hay), usize::MAX)?;
         Ok(all.filter(move |m| on_boundaries(hay, *m)))
     }
@@ -642,18 +669,12 @@ impl StrMatcher {
     }
 
     /// What a match costs on the reference host: the measured row of the
-    /// engine that runs the search. `None` for a tier with no row.
+    /// engine that runs the search. `None` for a plan with no row.
     #[must_use]
     pub fn cost(&self) -> Option<crate::sub::strmatch::cost::Cost> {
-        let engine = match self.tier {
-            Tier::Byte => "memchr",
-            Tier::Literal => "memmem",
-            Tier::LiteralSet if self.plan.runs_regex() => "lazy_dfa_find",
-            Tier::LiteralSet => "aho_corasick",
-            Tier::Regex => "lazy_dfa_find",
-            _ => return None,
-        };
-        crate::sub::strmatch::cost::of(engine)
+        self.plan
+            .cost_row()
+            .and_then(crate::sub::strmatch::cost::of)
     }
 
     /// The original pattern string passed to [`Self::new`] (or the
@@ -665,7 +686,7 @@ impl StrMatcher {
 
     /// Short machine-readable reason for the tier choice. For the
     /// fast-path tiers this is a "success" reason (e.g.
-    /// `"shape:starts-with"`). For Regex fall-through it names the
+    /// `"literal:starts-with"`). For Regex fall-through it names the
     /// disqualifying feature (`"unbounded-quantifier"`,
     /// `"word-boundary"`, ...).
     #[must_use]
@@ -724,9 +745,10 @@ impl StrMatcherBuilder {
 
     /// Reject (or warn about) patterns that classify below this tier.
     ///
-    /// Tier ordering (highest -> lowest): `Byte > Literal > LiteralSet >
-    /// Regex`. Setting `min_tier(LiteralSet)` allows Byte/Literal/
-    /// `LiteralSet` but triggers `on_below_min` for Regex.
+    /// Tiers rank as [`Tier::rank`] orders them, fastest first:
+    /// `Fixed > Byte > Literal > LiteralSet > Field > Regex > Backtracking`. Setting
+    /// `min_tier(LiteralSet)` allows the first four and triggers
+    /// `on_below_min` for the last three.
     #[must_use]
     pub const fn min_tier(mut self, tier: Tier) -> Self {
         self.min_tier = Some(tier);
@@ -848,7 +870,7 @@ impl StrMatcherBuilder {
     /// and `Is` scripts, Java's group names, and a leading `(?i)` alone as
     /// ASCII case folding. Possessive quantifiers, atomic groups,
     /// lookaround and backreferences run on the backtracking tier when
-    /// `backtracking(true)` is set, with the strmatch-backtracking feature. Anything else, `(?U)`, `(?iu)` or a
+    /// `backtracking(true)` is set, with the backtracking feature. Anything else, `(?U)`, `(?iu)` or a
     /// `(?i)` after the start among them, fails with
     /// [`BuildError::Dialect`] naming the construct. A setter called after
     /// this one changes that setting alone, and the matcher then reads it
@@ -895,6 +917,12 @@ impl StrMatcherBuilder {
     /// Returns `Err` if the pattern fails to parse or violates the
     /// `min_tier` policy with `on_below_min = Reject`.
     pub fn build(&self, pattern: &str) -> Result<StrMatcher, BuildError> {
+        self.build_folding(pattern).map(|(m, _)| m)
+    }
+
+    /// [`Self::build`], and whether an option folds the pattern: the
+    /// builder's own, or the leading `(?i)` a dialect turns into it.
+    fn build_folding(&self, pattern: &str) -> Result<(StrMatcher, bool), BuildError> {
         let refuse = |hint| BuildError::Dialect {
             pattern: pattern.to_owned(),
             hint,
@@ -934,8 +962,9 @@ impl StrMatcherBuilder {
         if let Some(why) = backtrack {
             return Err(refuse(why));
         }
+        let folds = self.ascii_case_insensitive || fold;
         let opts = Options {
-            case_insensitive: self.ascii_case_insensitive || fold,
+            case_insensitive: folds,
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
             ascii_fold_only: self.dialect == Dialect::Java,
             ascii_classes: self.ascii_classes,
@@ -959,7 +988,9 @@ impl StrMatcherBuilder {
         if let Some(min) = self.min_tier
             && tier.rank() < min.rank()
         {
-            return self.apply_below_min(pattern, min, classified);
+            return self
+                .apply_below_min(pattern, min, classified)
+                .map(|m| (m, folds));
         }
 
         if is_fallback(tier) {
@@ -971,10 +1002,9 @@ impl StrMatcherBuilder {
             );
             metrics_inc_fallback();
         }
-        Ok(StrMatcher::from_classified(
-            pattern,
-            self.dialect,
-            classified,
+        Ok((
+            StrMatcher::from_classified(pattern, self.dialect, classified),
+            folds,
         ))
     }
 
@@ -1063,7 +1093,7 @@ impl StrMatcher {
 ///
 /// The merged AC runs `MatchKind::LeftmostLongest` -- overlapping
 /// literals like `AKIA` vs `AKIA1234` resolve to the longer match.
-/// Pattern indices survive the merge: `SetMatch.pattern_idx`
+/// Pattern indices survive the merge: `SetMatch.index`
 /// always matches the caller's input order.
 pub struct StrMatcherSet {
     merged: Option<MergedAc>,
@@ -1078,8 +1108,40 @@ pub struct StrMatcherSet {
 /// contribute multiple literals (alternation, byte-set), so indices
 /// repeat.
 struct MergedAc {
-    ac: aho_corasick::AhoCorasick,
+    scan: scan::LiteralScan,
     pattern_indices: Vec<usize>,
+}
+
+impl MergedAc {
+    fn find(&self, hay: &[u8]) -> Option<aho_corasick::Match> {
+        self.scan.find_in(hay, 0, hay.len())
+    }
+
+    const fn find_iter<'m, 'h>(&'m self, hay: &'h [u8]) -> scan::ScanIter<'m, 'h> {
+        self.scan.find_iter(hay)
+    }
+
+    /// Every match in `hay`, named by the caller's pattern index.
+    fn hits<'m, 'h>(&'m self, hay: &'h [u8]) -> impl Iterator<Item = SetMatch> + use<'m, 'h> {
+        self.find_iter(hay).map(|hit| SetMatch {
+            start: hit.start(),
+            end: hit.end(),
+            index: self.pattern_indices[hit.pattern().as_usize()],
+        })
+    }
+}
+
+/// Every match of `matcher` in `hay`, named by its pattern `index`.
+fn hits_of<'m, 'h>(
+    index: usize,
+    matcher: &'m StrMatcher,
+    hay: &'h [u8],
+) -> impl Iterator<Item = SetMatch> + use<'m, 'h> {
+    matcher.find_iter(hay).map(move |hit| SetMatch {
+        start: hit.start,
+        end: hit.end,
+        index,
+    })
 }
 
 impl StrMatcherSet {
@@ -1108,7 +1170,7 @@ impl StrMatcherSet {
     #[must_use]
     pub fn is_match(&self, hay: &[u8]) -> bool {
         if let Some(m) = &self.merged
-            && m.ac.find(hay).is_some()
+            && m.find(hay).is_some()
         {
             return true;
         }
@@ -1125,14 +1187,14 @@ impl StrMatcherSet {
     ///   `AKIA1234` over `AKIA`).
     /// - Across the merge boundary (merged-AC hit vs an individual
     ///   anchored / regex matcher at the same `start`), the
-    ///   lower `pattern_idx` wins -- input-order preserved.
+    ///   lower `index` wins -- input-order preserved.
     #[must_use]
     pub fn find(&self, hay: &[u8]) -> Option<SetMatch> {
         let mut best: Option<SetMatch> = self.merged.as_ref().and_then(|m| {
-            m.ac.find(hay).map(|hit| SetMatch {
+            m.find(hay).map(|hit| SetMatch {
                 start: hit.start(),
                 end: hit.end(),
-                pattern_idx: m.pattern_indices[hit.pattern().as_usize()],
+                index: m.pattern_indices[hit.pattern().as_usize()],
             })
         });
         for (idx, matcher) in &self.individual {
@@ -1140,14 +1202,12 @@ impl StrMatcherSet {
                 let cand = SetMatch {
                     start: found.start,
                     end: found.end,
-                    pattern_idx: *idx,
+                    index: *idx,
                 };
                 best = match best {
                     None => Some(cand),
                     Some(b) if cand.start < b.start => Some(cand),
-                    Some(b) if cand.start == b.start && cand.pattern_idx < b.pattern_idx => {
-                        Some(cand)
-                    }
+                    Some(b) if cand.start == b.start && cand.index < b.index => Some(cand),
                     Some(b) => Some(b),
                 };
             }
@@ -1156,7 +1216,7 @@ impl StrMatcherSet {
     }
 
     /// Collect every non-overlapping match across all patterns,
-    /// sorted by `(start, pattern_idx)`.
+    /// sorted by `(start, index)`.
     ///
     /// The merged AC runs `MatchKind::LeftmostLongest` internally,
     /// so when two literals overlap within the merged set, the
@@ -1167,27 +1227,21 @@ impl StrMatcherSet {
     /// lower-indexed pattern wins (consistent with the input order).
     /// Matches across different patterns may overlap.
     pub fn find_iter(&self, hay: &[u8]) -> impl Iterator<Item = SetMatch> {
-        let mut all: Vec<SetMatch> = Vec::new();
-        if let Some(m) = &self.merged {
-            for hit in m.ac.find_iter(hay) {
-                all.push(SetMatch {
-                    start: hit.start(),
-                    end: hit.end(),
-                    pattern_idx: m.pattern_indices[hit.pattern().as_usize()],
-                });
+        // One source alone yields in `(start, index)` order already.
+        match (&self.merged, self.individual.as_slice()) {
+            (Some(m), []) => SetIter::Merged(m.hits(hay)),
+            (None, [(index, lone)]) => SetIter::One(hits_of(*index, lone, hay)),
+            (m, individual) => {
+                let mut all: Vec<SetMatch> = m.iter().flat_map(|m| m.hits(hay)).collect();
+                all.extend(
+                    individual
+                        .iter()
+                        .flat_map(|(index, matcher)| hits_of(*index, matcher, hay)),
+                );
+                all.sort_by_key(|m| (m.start, m.index));
+                SetIter::Sorted(all.into_iter())
             }
         }
-        for (idx, matcher) in &self.individual {
-            for hit in matcher.find_iter(hay) {
-                all.push(SetMatch {
-                    start: hit.start,
-                    end: hit.end,
-                    pattern_idx: *idx,
-                });
-            }
-        }
-        all.sort_by_key(|m| (m.start, m.pattern_idx));
-        all.into_iter()
     }
 
     /// How many patterns landed in each tier: `set.tier_counts()[Tier::Regex]`.
@@ -1234,17 +1288,28 @@ impl StrMatcherBuilder {
         let mut tiers: Vec<Tier> = Vec::new();
 
         for (idx, pat) in patterns.into_iter().enumerate() {
-            let m = self.build(pat.as_ref())?;
+            let (m, option_folds) = self.build_folding(pat.as_ref())?;
             tiers.push(m.tier);
-            match m.plan.merge_literals() {
+            let merged = match m.plan.merge_literals() {
                 // The merged automaton follows the regex crate's iteration.
-                Some((lits, ci)) if ci == self.ascii_case_insensitive && !m.java_empty => {
+                Some(_) if m.java_empty => None,
+                Some((lits, ci)) if ci == self.ascii_case_insensitive => Some(lits),
+                // A fold read from the pattern's own classes merges as the
+                // case variants they stand for.
+                Some((lits, true)) if !option_folds => case_variants(&lits),
+                _ => None,
+            }
+            // The merged automaton takes the longest literal at a start, so a
+            // pattern whose own literals nest, as `a|ab` does, keeps its order alone.
+            .filter(|lits| !nested(lits));
+            match merged {
+                Some(lits) => {
                     for lit in lits {
                         pattern_indices.push(idx);
                         merge_lits.push(lit);
                     }
                 }
-                _ => individual.push((idx, m)),
+                None => individual.push((idx, m)),
             }
         }
 
@@ -1253,16 +1318,13 @@ impl StrMatcherBuilder {
         let merged = if merge_lits.is_empty() {
             None
         } else {
-            let ac = aho_corasick::AhoCorasickBuilder::new()
-                .ascii_case_insensitive(self.ascii_case_insensitive)
-                .match_kind(aho_corasick::MatchKind::LeftmostLongest)
-                .build(&merge_lits)
+            let scan = scan::LiteralScan::longest(&merge_lits, self.ascii_case_insensitive)
                 .map_err(|e| BuildError::Automaton {
                     source: Box::new(e),
                     hint: "split the set into smaller sets",
                 })?;
             Some(MergedAc {
-                ac,
+                scan,
                 pattern_indices,
             })
         };
@@ -1273,6 +1335,48 @@ impl StrMatcherBuilder {
             tiers,
         })
     }
+}
+
+/// Whether one of `literals` is a proper prefix of another.
+fn nested(literals: &[Vec<u8>]) -> bool {
+    let mut sorted: Vec<&[u8]> = literals.iter().map(Vec::as_slice).collect();
+    sorted.sort_unstable();
+    sorted
+        .windows(2)
+        .any(|pair| pair[0].len() < pair[1].len() && pair[1].starts_with(pair[0]))
+}
+
+/// Every ASCII case of each of `literals`, or `None` when they number more
+/// than [`classify::LITERAL_SET_CAP`].
+fn case_variants(literals: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
+    let letters = |lit: &[u8]| -> Vec<usize> {
+        lit.iter()
+            .enumerate()
+            .filter(|(_, b)| b.is_ascii_alphabetic())
+            .map(|(i, _)| i)
+            .collect()
+    };
+    let mut total: usize = 0;
+    for lit in literals {
+        let n = 1_usize.checked_shl(u32::try_from(letters(lit).len()).ok()?)?;
+        total = total
+            .checked_add(n)
+            .filter(|&t| t <= classify::LITERAL_SET_CAP)?;
+    }
+    let mut out: Vec<Vec<u8>> = Vec::with_capacity(total);
+    for lit in literals {
+        let at = letters(lit);
+        for mask in 0..1_usize << at.len() {
+            let mut variant = lit.to_ascii_lowercase();
+            for (bit, &i) in at.iter().enumerate() {
+                if (mask >> bit) & 1 == 1 {
+                    variant[i].make_ascii_uppercase();
+                }
+            }
+            out.push(variant);
+        }
+    }
+    Some(out)
 }
 
 // ---------------------------------------------------------------------------

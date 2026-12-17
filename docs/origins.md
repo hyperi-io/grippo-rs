@@ -1,6 +1,6 @@
 # Where grippo came from
 
-grippo is a consolidation and port of the parser optimisation code from several components of HyperI's [Data Fusion Engine](https://hyperi.io/data-fusion-engine/), most of it from dfe-transform-elastic, and of the lessons learned building it over three years. It is a standalone library with no dependency on that engine.
+grippo is a consolidation and port of the parser optimisation code from several components of HyperI's [Data Fusion Engine](https://hyperi.io/data-fusion-engine/), most of it from [dfe-transform-elastic](https://github.com/hyperi-io/dfe-transform-elastic), and of the lessons learned building it over three years. It is a standalone library with no dependency on that engine.
 
 ## The approach
 
@@ -13,4 +13,4 @@ The work started with the problem each rule needed to solve.
 5. The primitives sit at different levels of abstraction, combination and cost: a byte scan, a literal set, a field scanner, a composed parser, and the regex engine as the fallback.
 6. And every choice is CPU cost based. Each pattern reports the tier it runs on and what it costs, and a build can refuse anything slower than you allow.
 
-[architecture.md](architecture.md) has how the parts fit, and [performance.md](performance.md) the measurements behind each decision.
+[architecture.md](architecture.md) has how the parts fit, and [benchmarks.md](benchmarks.md) the measurements behind each decision.

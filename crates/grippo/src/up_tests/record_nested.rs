@@ -324,6 +324,21 @@ fn a_torn_first_layer_reads_nothing_through_open_or_over() {
     );
 }
 
+#[cfg(feature = "format-ndjson")]
+#[test]
+fn a_bom_first_record_reads_alike_through_open_and_over() {
+    use crate::record::{Json, LayerCache, Record};
+    let layers = LayerPlan::from_chain(r#"ndjson > field("doc"):ndjson"#, &stock()).unwrap();
+    let record = b"\xEF\xBB\xBF{\"a\":1}";
+    let cache = LayerCache::new();
+    let opened = layers
+        .open(record, &cache)
+        .and_then(|l| l.find(&["a"]).map(|_| ()));
+    let held = LayerCache::new();
+    let over = layers.over(Json::new(record), &held);
+    assert_eq!(over.find(&["a"]).map(|_| ()), opened);
+}
+
 #[cfg(all(
     feature = "expr",
     feature = "xml",
@@ -653,8 +668,10 @@ mod by_hand {
                 .unwrap_or(Duration::ZERO)
         };
         let (fast, slow) = (best(&record(64)), best(&record(64 * 32)));
+        // The short record takes about 400 us, so the floor only absorbs clock noise and a
+        // write-back that grew with the square of the edits, 1024 times the short, still fails.
         assert!(
-            slow < fast.max(Duration::from_millis(5)) * 256,
+            slow < fast.max(Duration::from_micros(100)) * 256,
             "32x the edits took {slow:?} against {fast:?}"
         );
     }
@@ -687,7 +704,7 @@ mod escapes {
     /// record after, or why it was refused.
     fn write(chain: &str, record: &str, path: &[&str], value: &str) -> Result<Vec<u8>, Miss> {
         let mut parsers = stock();
-        let csv = Csv::new(CsvConfig {
+        let csv = Csv::from_config(&CsvConfig {
             header: vec!["a".to_owned(), "b".to_owned(), "c".to_owned()],
             ..CsvConfig::default()
         })
@@ -711,7 +728,7 @@ mod escapes {
     /// The string at `path` of `record`, read through `chain`.
     fn read(chain: &str, record: &[u8], path: &[&str]) -> String {
         let mut parsers = stock();
-        let csv = Csv::new(CsvConfig {
+        let csv = Csv::from_config(&CsvConfig {
             header: vec!["a".to_owned(), "b".to_owned(), "c".to_owned()],
             ..CsvConfig::default()
         })
@@ -918,7 +935,7 @@ mod layer_roots {
 
     use super::stock;
     use crate::Value;
-    use crate::expr::{Engine, EvalError, Fallback, Options, ValueProgram};
+    use crate::expr::{Engine, EvalError, Fallback, Options, Program, ValueProgram};
     use crate::record::{Json, LayerCache, LayerPlan};
     use crate::shared_tests::corpus;
 
@@ -983,7 +1000,7 @@ mod layer_roots {
     /// Each text lowered, and the same text on cel's fallback: `.doc` is the
     /// absolute name the lowering refuses.
     fn programs() -> Vec<(ValueProgram, ValueProgram)> {
-        let cel = Options::default().fallback(Fallback::Cel);
+        let cel = Options::default().with_fallback(Fallback::Cel);
         [
             ("doc", ".doc"),
             (r#"x == 1 ? doc : "n""#, r#"x == 1 ? .doc : "n""#),
@@ -1052,7 +1069,7 @@ mod layer_roots {
         ];
         // A repeated key is outside what a record defines, and a lookup
         // takes the first, on both engines and one object down.
-        let cel = Options::default().fallback(Fallback::Cel);
+        let cel = Options::default().with_fallback(Fallback::Cel);
         for (lowered, forced, first) in [("doc.a", ".doc.a", 1), ("doc.b.c", ".doc.b.c", 3)] {
             let pair = (
                 ValueProgram::compile(lowered).unwrap(),
@@ -1111,6 +1128,88 @@ mod layer_roots {
             });
         }
         assert!(ran.iter().all(|&n| n > 40), "{ran:?}");
+    }
+
+    /// A predicate on a mounted root, the text lowered and the same text
+    /// with `.doc` on cel's fallback, over a mounted XML or kv document.
+    #[test]
+    fn a_predicate_on_a_mounted_root_answers_alike_on_both_engines() {
+        let cel = Options::default().with_fallback(Fallback::Cel);
+        let texts = [
+            "doc != null",
+            "doc == null",
+            r#"doc == "x""#,
+            r#"doc != "x""#,
+            r#"doc == "a=1""#,
+            "doc == 123",
+            "size(doc) > 0",
+            "size(doc) == 0",
+            "int(doc) == 1",
+            r#"doc in ["x", "y"]"#,
+            "has(doc.k)",
+            "has(doc.a)",
+            "doc.k == 1",
+            "doc.a.b == 1",
+        ];
+        let programs: Vec<(Program, Program)> = texts
+            .iter()
+            .map(|text| {
+                let forced = text.replace("doc", ".doc");
+                let pair = (
+                    Program::compile(text).unwrap_or_else(|e| panic!("{text}: {e}")),
+                    Program::compile_with(&forced, &cel)
+                        .unwrap_or_else(|e| panic!("{forced}: {e}")),
+                );
+                assert_eq!(
+                    (pair.0.engine(), pair.1.engine()),
+                    (Engine::Lowered, Engine::Cel)
+                );
+                pair
+            })
+            .collect();
+        let mut records = vec![
+            (r#"ndjson > field("doc"):xml"#, "<a><b>x</b></a>".to_owned()),
+            (r#"ndjson > field("doc"):kv"#, "k=1 b=2".to_owned()),
+            // Roots whose text is itself a JSON scalar, where a format opens one.
+            (r#"ndjson > field("doc"):kv"#, r#""a=1""#.to_owned()),
+            (r#"ndjson > field("doc"):kv"#, "123".to_owned()),
+            (r#"ndjson > field("doc"):xml"#, "123".to_owned()),
+        ];
+        corpus::for_each_record_of(&["xml-lines"], |r| {
+            if let Ok(doc) = std::str::from_utf8(r.bytes) {
+                records.push((r#"ndjson > field("doc"):xml"#, doc.to_owned()));
+            }
+        });
+        let corpus_rows = records.len() - 5;
+        assert!(corpus_rows > 40, "{corpus_rows} corpus records");
+        let mut differ = Vec::new();
+        for (chain, doc) in &records {
+            let layers = LayerPlan::from_chain(chain, &stock()).unwrap();
+            let record = json!({"doc": doc}).to_string();
+            for ((lowered, forced), text) in programs.iter().zip(texts) {
+                let read = |p: &Program| {
+                    let cache = LayerCache::new();
+                    p.eval_record(layers.over(Json::new(record.as_bytes()), &cache))
+                };
+                let (want, got) = (read(lowered), read(forced));
+                if want != got {
+                    differ.push(format!(
+                        "{chain}: {text} on {doc}: lowered {want:?}, cel {got:?}"
+                    ));
+                }
+            }
+        }
+        differ.dedup_by_key(|row| row.split(" on ").next().map(str::to_owned));
+        assert!(
+            differ.is_empty(),
+            "{}",
+            differ
+                .iter()
+                .take(30)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
     }
 }
 
@@ -1951,7 +2050,13 @@ fn a_find_a_decoded_layer_cant_write_back_counts_only_the_masks() {
     );
 }
 
-#[cfg(all(feature = "xml", feature = "scrub"))]
+#[cfg(all(
+    feature = "xml",
+    feature = "scrub",
+    feature = "format-ndjson",
+    feature = "format-cef",
+    feature = "decode-base64"
+))]
 mod mount_names {
     use super::stock;
     use crate::record::{LayerCache, LayerError, LayerPlan, Xml};
@@ -2074,7 +2179,7 @@ mod mount_names {
     }
 }
 
-#[cfg(all(feature = "xml", feature = "scrub"))]
+#[cfg(all(feature = "xml", feature = "scrub", feature = "decode-base64"))]
 mod mount_attributes {
     use std::collections::BTreeMap;
 
@@ -2369,7 +2474,7 @@ mod xml_text {
     fn an_instruction_named_xml_is_the_declaration_or_fails_closed() {
         let parsers = stock();
         let s = Scrubber::new(&RuleConfig::default()).unwrap();
-        let defaults = Scrubber::gitleaks().unwrap();
+        let defaults = Scrubber::bundled().unwrap();
         let first = LayerPlan::from_chain("xml", &parsers).unwrap();
         let mounted = LayerPlan::from_chain(r#"ndjson > field("doc"):xml"#, &parsers).unwrap();
         let pair = format!("password={SECRET}");
@@ -2556,7 +2661,7 @@ mod xml_text {
     fn a_secret_in_a_name_fails_closed() {
         const TOKEN: &str = "tok:abcdef";
         let parsers = stock();
-        let s = Scrubber::gitleaks().unwrap();
+        let s = Scrubber::bundled().unwrap();
         let config = "[[rules]]\nid = \"tok\"\nregex = '''tok:[a-z]{6}'''\n";
         let colon = Scrubber::new(&RuleConfig::from_toml(config).unwrap()).unwrap();
         let first = LayerPlan::from_chain("xml", &parsers).unwrap();
@@ -2805,7 +2910,7 @@ mod xml_text {
                 "pairs and PII",
                 Scrubber::new(&RuleConfig::default()).unwrap(),
             ),
-            ("secrets too", Scrubber::gitleaks().unwrap()),
+            ("secrets too", Scrubber::bundled().unwrap()),
         ];
         let mut kept: Vec<_> = scrubbers
             .iter()
@@ -2898,14 +3003,13 @@ mod xml_text {
     /// becomes the element's key, never a value, so the record fails closed
     /// and the key never comes back, as XML, under a layer, and with its
     /// `EventData` mounted as JSON, where the key is a member's name, alone
-    /// and under another plan. Read unkeyed, it's an attribute's value and
-    /// masked.
+    /// and under another plan. `scrub_xml_with` keys `Data` by `Name` itself.
     #[test]
     fn a_secret_a_keyed_rule_names_an_element_by_fails_closed() {
         use crate::record::Xml;
         use crate::xml::Keyed;
         let parsers = stock();
-        let s = Scrubber::gitleaks().unwrap();
+        let s = Scrubber::bundled().unwrap();
         let rules = [Keyed::new("Event.EventData.Data", "Name")];
         let plan = LayerPlan::from_chain(r#"xml > field("Event.System"):xml"#, &parsers).unwrap();
         let chain = r#"xml > field("Event.EventData"):ndjson"#;
@@ -2948,7 +3052,7 @@ mod xml_text {
             count("composed EventData unopened", inner.opened() == 0);
             let out = s.scrub_xml_with(doc.as_bytes(), &mut scratch, &mut report);
             count(
-                "unkeyed xml",
+                "scrub_xml_with",
                 holds_key(&out.unwrap_or_else(|| doc.as_bytes().to_vec())),
             );
         });
@@ -2971,7 +3075,7 @@ mod xml_text {
         use crate::xml::Keyed;
         const CHAIN: &str = r#"xml > field("Event.EventData"):ndjson"#;
         let parsers = stock();
-        let s = Scrubber::gitleaks().unwrap();
+        let s = Scrubber::bundled().unwrap();
         let rules = [Keyed::new("Event.EventData.Data", "Name")];
         let plan = LayerPlan::from_chain(CHAIN, &parsers).unwrap();
         let (mut scratch, mut report) = (s.scratch(), s.report());
@@ -3051,7 +3155,7 @@ mod xml_text {
         use crate::xml::Keyed;
         const ID: &str = "Zq7hunXter9Lm2PwB4vK";
         let parsers = stock();
-        let s = Scrubber::gitleaks().unwrap();
+        let s = Scrubber::bundled().unwrap();
         let rules = [Keyed::new("Event.EventData.Data", "Name")];
         let plan = LayerPlan::from_chain(r#"xml > field("Event.System"):xml"#, &parsers).unwrap();
         let (mut scratch, mut report) = (s.scratch(), s.report());
@@ -3389,7 +3493,7 @@ mod key_names {
     /// never comes back.
     #[test]
     fn a_key_holding_a_secret_never_comes_back() {
-        let s = Scrubber::gitleaks().unwrap();
+        let s = Scrubber::bundled().unwrap();
         let (mut scratch, mut report) = (s.scratch(), s.report());
         let mut kept: BTreeMap<String, usize> = BTreeMap::new();
         let mut ran: BTreeMap<&str, usize> = BTreeMap::new();
@@ -3457,8 +3561,8 @@ mod key_names {
         use serde_json::Value;
 
         use crate::scrub::{FIELD_RULE, FindKind, Redaction, ScrubRules};
-        let s = Scrubber::gitleaks().unwrap();
-        let observe = ScrubRules::gitleaks()
+        let s = Scrubber::bundled().unwrap();
+        let observe = ScrubRules::bundled()
             .and_then(|rules| rules.policy().redaction(Redaction::Observe).build())
             .unwrap();
         let (mut scratch, mut report) = (s.scratch(), s.report());
@@ -3604,7 +3708,7 @@ mod key_names {
     #[test]
     fn no_corpus_name_reads_as_a_secret() {
         let scrubbers = [
-            Scrubber::gitleaks().unwrap(),
+            Scrubber::bundled().unwrap(),
             Scrubber::new(&RuleConfig::default()).unwrap(),
         ];
         let mut scratch: Vec<_> = scrubbers.iter().map(Scrubber::scratch).collect();
@@ -3755,7 +3859,7 @@ mod key_names {
     #[test]
     fn a_key_holding_an_address_is_masked_in_place_or_fails_closed() {
         use crate::record::Xml;
-        let s = Scrubber::gitleaks().unwrap();
+        let s = Scrubber::bundled().unwrap();
         let rules = [Keyed::new("Event.EventData.Data", "Name")];
         let (mut scratch, mut report) = (s.scratch(), s.report());
         let mut wrong: BTreeMap<String, usize> = BTreeMap::new();
@@ -3859,8 +3963,8 @@ mod key_names {
     fn two_names_masked_alike_fail_the_record_closed() {
         use crate::record::Xml;
         use crate::scrub::{FIELD_RULE, FindKind, HashKey, Redaction, ScrubRules};
-        let s = Scrubber::gitleaks().unwrap();
-        let hashed = ScrubRules::gitleaks()
+        let s = Scrubber::bundled().unwrap();
+        let hashed = ScrubRules::bundled()
             .and_then(|rules| {
                 let key = HashKey::new(*b"two-names-hash-key").unwrap();
                 rules.policy().redaction(Redaction::Hash(key)).build()

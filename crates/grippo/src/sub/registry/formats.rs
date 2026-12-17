@@ -9,7 +9,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::sub::parser::parse::{Parser, Resolve, ResolveError, format_of, valid_parser_name};
+use crate::sub::parser::parse::{
+    Parser, Resolve, ResolveError, detects, format_of, valid_parser_name,
+};
 
 /// Builds a format's parser from its name and settings.
 ///
@@ -40,7 +42,8 @@ struct Entry {
 /// - A format that can't build without settings, such as `grok`, `dissect`
 ///   or `protobuf`, gives [`ResolveError::Settings`] when it has none.
 /// - A parser or factory registered under a name replaces what the name
-///   held, a stock one included.
+///   held, a stock one included, as long as `auto` can still detect a
+///   candidate it detected.
 #[derive(Clone, Default)]
 pub struct Formats {
     entries: HashMap<String, Entry>,
@@ -68,7 +71,9 @@ impl Formats {
 
     /// Every stock parser this build has, `auto` choosing from them in the
     /// order cef, cri, gelf, kv, leef, ndjson, syslog, syslog with optional
-    /// PRI, xml, then the decoders. A caller registers more.
+    /// PRI, xml, then the decoders. `hec` and `beats` are held too, and `auto`
+    /// takes them where a plan's `candidates` lists them. A caller registers
+    /// more.
     ///
     /// These build from settings where the build has them: `syslog`,
     /// `syslog_nopri`, `ndjson`, `gelf`, `kv`, `xml`, `csv`, `dissect`, `grok`,
@@ -80,7 +85,9 @@ impl Formats {
         let mut formats = Self::empty();
         for parser in crate::sub::formats::format::stock() {
             let name = parser.name().to_owned();
-            formats.order.push(name.clone());
+            if !crate::sub::formats::format::OPT_IN.contains(&name.as_str()) {
+                formats.order.push(name.clone());
+            }
             formats.entries.insert(
                 name,
                 Entry {
@@ -119,13 +126,16 @@ impl Formats {
     ///
     /// [`ResolveError::BadName`] when the name isn't `format` or
     /// `format:instance`, and [`ResolveError::DottedInstance`] when only the
-    /// instance's dot breaks it.
+    /// instance's dot breaks it. [`ResolveError::Undetectable`] when `auto`
+    /// detects the candidate it replaces and can't detect `parser`.
     pub fn register(&mut self, parser: Arc<dyn Parser>) -> Result<(), ResolveError> {
         let name = parser.name().to_owned();
         if !valid_parser_name(&name) {
             return Err(ResolveError::bad_name(&name));
         }
-        if !self.order.contains(&name) {
+        if self.order.contains(&name) {
+            self.keeps_detection(&name, parser.as_ref())?;
+        } else {
             self.order.push(name.clone());
         }
         self.entries.insert(
@@ -147,13 +157,17 @@ impl Formats {
     /// [`ResolveError::BadName`] when `format` isn't a format name, such as
     /// one with an instance, and [`ResolveError::DottedInstance`] when it is
     /// one with a dotted instance. For a format among the candidates, the error the
-    /// factory gives with no settings, so `auto` never loses it unseen.
+    /// factory gives with no settings, and [`ResolveError::Undetectable`] when
+    /// `auto` detects the format and can't detect what the factory builds, so
+    /// `auto` never loses it unseen.
     pub fn register_factory(&mut self, format: &str, factory: Factory) -> Result<(), ResolveError> {
         if format.contains(':') || !valid_parser_name(format) {
             return Err(ResolveError::bad_name(format));
         }
         let parser = if self.order.iter().any(|name| name == format) {
-            Some(built(format, format, &factory, None)?)
+            let parser = built(format, format, &factory, None)?;
+            self.keeps_detection(format, parser.as_ref())?;
+            Some(parser)
         } else {
             None
         };
@@ -164,6 +178,16 @@ impl Formats {
                 factory: Some(factory),
             },
         );
+        Ok(())
+    }
+
+    /// [`ResolveError::Undetectable`] when `auto` detects the candidate
+    /// `name` and can't detect `parser`.
+    fn keeps_detection(&self, name: &str, parser: &dyn Parser) -> Result<(), ResolveError> {
+        let held = self.resolve(name, None).is_ok_and(|p| detects(p.as_ref()));
+        if held && !detects(parser) {
+            return Err(ResolveError::Undetectable(name.to_owned()));
+        }
         Ok(())
     }
 }
@@ -329,7 +353,9 @@ fn stock_factories() -> Vec<(&'static str, Factory)> {
     #[cfg(feature = "format-kv")]
     all.push((
         "kv",
-        configured(None, |_, c| crate::sub::formats::format::kv::Kv::new(c)),
+        configured(None, |_, c| {
+            crate::sub::formats::format::kv::Kv::from_config(c)
+        }),
     ));
     #[cfg(feature = "format-xml")]
     all.push((
@@ -343,14 +369,14 @@ fn stock_factories() -> Vec<(&'static str, Factory)> {
     all.push((
         "csv",
         configured(Some(Default::default), |_, c| {
-            crate::sub::formats::format::csv::Csv::new(Clone::clone(c))
+            crate::sub::formats::format::csv::Csv::from_config(c)
         }),
     ));
     #[cfg(feature = "format-dissect")]
     all.push((
         "dissect",
         configured(None, |_, c| {
-            crate::sub::formats::format::dissect::Dissect::new(c)
+            crate::sub::formats::format::dissect::Dissect::from_config(c)
         }),
     ));
     #[cfg(feature = "grok")]

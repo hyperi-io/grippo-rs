@@ -12,9 +12,10 @@ grippo is sync. It takes bytes and a sink and returns, with no runtime, no I/O a
 
 Build an engine once and share it: an `Arc`, a `static`, or a borrow into scoped threads. Building is the slow part: the stock scrub rules build in about 130 ms. An engine never changes after it.
 
-The scratch is the other half. A `ScanScratch`, a `ScrubScratch` and a `Report` each belong to one task or thread and are reused from record to record. A `FrameState` belongs to one connection or stream. All four are `Send`, so a task that holds one across an `.await` still spawns on a multi-thread runtime.
+The scratch is the other half. A `ScanScratch`, a `ScrubScratch` and a `Report` each belong to one task or thread and are reused from record to record. A `FrameState` belongs to one connection or stream. All four are `Send`, so a task that holds one across an `.await` still spawns on a multi-thread runtime. The plain scrub calls (`scrub_text`, `scrub_json`, `scrub_value`) and a plain `parse` take theirs from a pool the engine holds and give it back before they return.
 
-```rust
+<!-- doctest: ignored, a fragment: `parsers` and `lines` are the caller's, and it needs a tokio runtime -->
+```rust,ignore
 let plan = Arc::new(ParsePlan::from_chain("syslog > auto", &parsers)?);
 
 tokio::spawn({
@@ -32,7 +33,7 @@ tokio::spawn({
 
 A thread pool's closure has nowhere to keep a scratch. `plan.parse(input, &mut sink)` takes none: the plan lends it a scan buffer from a pool, which a thread allocates once. A worker that keeps its own scratch skips the pool's lookup, and rayon's `map_init(|| plan.scratch(), ...)` gives it one.
 
-The JSON reads that take no scratch borrow the thread's. That is `Paths::read`, `read_keys`, `LiteralIndex::matching` and `first`, a record walk, and a grok parse. A thread holds one buffer of each of six kinds however many engines it runs: JSON path slots, the key index, the record walk, and grok's steps, capture slots and group starts. So no engine owns one and no thread waits on another for it. A worker loop that wants its own passes it in: `Paths::read_with` and `LiteralIndex::matching_with` take a `Slots`, and `KeyIndex::read` is the call on your own index.
+The JSON reads that take no scratch borrow the thread's. That is `Paths::read`, `read_keys`, `LiteralRowSet::matching` and `first`, a record walk, and a grok parse. A thread holds one buffer of each of six kinds however many engines it runs: JSON path slots, the key index, the record walk, and grok's steps, capture slots and group starts. So no engine owns one and no thread waits on another for it. A worker loop that wants its own passes it in: `Paths::read_with` and `LiteralRowSet::matching_with` take a `Slots`, and `KeyIndex::read` is the call on your own index.
 
 What a thread keeps is bounded. A buffer goes back to the thread only when its room is 64 KiB or less, so a thread holds at most 6 x 64 KiB, 384 KiB. A bigger one is freed as the call returns, the record reads the same, and the thread starts that kind again from empty. Room after one read of a generated record (6 Dec 2026, the buffer's capacity):
 
@@ -54,7 +55,7 @@ Dropping an engine frees none of it, because no engine owns it. It goes when the
 
 ## Where to run it
 
-A common rule for async code is 10 to 100 us of work between two `.await` points. Parsing one record is well under that, and scrubbing one sits at the bottom of it. Bench host, PGO and BOLT, parsing from 28 Nov 2026 and scrubbing from 29 Nov ([performance.md](performance.md) has each run):
+A common rule for async code is 10 to 100 us of work between two `.await` points. Parsing one record is well under that, and scrubbing one sits at the bottom of it. Bench host, PGO and BOLT, parsing from 28 Nov 2026 and scrubbing from 29 Nov ([benchmarks.md](benchmarks.md) has each run):
 
 | Work | A record |
 | --- | --- |
@@ -71,7 +72,7 @@ So parse or scrub a record inline, in the task that read it. A big record, an en
 | parse a big XML record | 34 us at 2.2 KiB, 1.1 ms at 64 KiB, 18 ms at 1 MiB | `sized(Work::Xml, ..)` |
 | parse a big NDJSON record | 193 us at 64 KiB, 3.4 ms at 1 MiB | `sized(Work::Json, ..)` |
 | decode, by output | gzip 99 us for 64 KiB, 25 ms for 15 MiB. zstd 4.3 ms and snappy 6.8 ms for 15 MiB | `sized(Work::Decode, ..)` on the input's length |
-| build an engine | `Scrubber::gitleaks()` 130 ms, `UaParser` on uap-core 236 ms, the 200 stock grok composites 664 ms, one grok 5.3 ms, 986 CEL filters as a `ProgramSet` 1.2 ms, a `ParsePlan` 11 us | `build` |
+| build an engine | `Scrubber::bundled()` 130 ms, `UaParser` on uap-core 236 ms, the 200 stock grok composites 664 ms, one grok 5.3 ms, 986 CEL filters as a `ProgramSet` 1.2 ms, a `ParsePlan` 11 us | `build` |
 | a batch, 1,000 real lines scrubbed | about 10 ms | your pool |
 | a loop over `frames()` | no yield between frames a read buffered | `consume_budget().await` a record |
 
@@ -94,7 +95,8 @@ On a multi-thread runtime's worker, the only worker of a 1-worker runtime includ
 
 A record, any size. The closure borrows the record, the scratch and the report, so nothing is copied. A big one takes a permit first:
 
-```rust
+<!-- doctest: ignored, a fragment: `record`, `scrubber` and `big_calls` are the caller's, and it needs a tokio runtime -->
+```rust,ignore
 use grippo::tokio::{Work, sized};
 
 let permit = if record.len() > Work::Scrub.inline_bytes() {
@@ -110,13 +112,15 @@ drop(permit);
 
 An engine, once at start:
 
-```rust
-let scrubber = Arc::new(grippo::tokio::build(Scrubber::gitleaks).await??);
+<!-- doctest: ignored, a fragment: it runs inside an async function -->
+```rust,ignore
+let scrubber = Arc::new(grippo::tokio::build(Scrubber::bundled).await??);
 ```
 
 A socket. tokio makes a task yield after 128 socket reads, and one 8 KiB read of 200-byte lines holds about 40 frames, so a loop can run 5,000 records between yields. One line a record gives the runtime its turn, at 9.3 ns:
 
-```rust
+<!-- doctest: ignored, a fragment: `socket` and `config` are the caller's, and it runs inside an async function -->
+```rust,ignore
 let mut frames = grippo::framing::tokio::frames(socket, &config);
 while let Some(frame) = frames.next().await {
     tokio::task::coop::consume_budget().await;
@@ -136,7 +140,8 @@ tokio can't tell which runtime owns a thread, so two cases go wrong. A current-t
 
 The plan never reads a clock. `frame` and `flush` take `now` from you, so one read serves a batch, and a test or a paused runtime clock sets the time:
 
-```rust
+<!-- doctest: ignored, a fragment: `plan`, `line`, `state` and `frames` are the caller's -->
+```rust,ignore
 let now = tokio::time::Instant::now().into_std();
 plan.frame(&line, &mut state, now, &mut frames)?;
 ```

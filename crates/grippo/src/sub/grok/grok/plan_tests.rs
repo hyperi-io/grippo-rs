@@ -553,8 +553,8 @@ fn every_lowered_definition_agrees_on_lines_drawn_from_its_regex() {
     use proptest::strategy::{Strategy, ValueTree};
     use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
     let lib = Library::default();
-    let mut names: Vec<&String> = lib.defs.keys().collect();
-    names.sort();
+    let mut names: Vec<&str> = lib.names().collect();
+    names.sort_unstable();
     let mut runner = TestRunner::new_with_rng(
         Config::default(),
         TestRng::from_seed(RngAlgorithm::ChaCha, &[7; 32]),
@@ -718,15 +718,18 @@ fn strict_refuses_a_pattern_on_the_regex_and_explain_says_why() {
     );
     let g = Grok::builder("grok:e")
         .pattern("%{IPV4:ip}")
-        .pattern("x %{INT:n}")
+        .pattern("(?x)%{INT:n}")
         .build()
         .unwrap();
     let text = g.explain();
     assert!(
-        text.starts_with("0: lowers, but the list runs on the regex"),
+        text.starts_with("0: lowers, but the list runs on the regex: another of its patterns does"),
         "{text}"
     );
-    assert!(text.contains("1: lowers"), "{text}");
+    assert!(
+        text.contains("1: regex: regex syntax outside a reference"),
+        "{text}"
+    );
     let g = grok("(?x)%{INT:n}");
     assert!(
         g.explain()
@@ -906,8 +909,8 @@ fn an_absent_optional_tail_is_decided_natively() {
 #[ignore = "a report, not a check"]
 fn by_hand_report_the_library_lowering_share() {
     let lib = Library::default();
-    let mut names: Vec<&String> = lib.defs.keys().collect();
-    names.sort();
+    let mut names: Vec<&str> = lib.names().collect();
+    names.sort_unstable();
     let mut blockers = std::collections::BTreeMap::<&str, usize>::new();
     let mut lowered = 0;
     for name in &names {
@@ -1329,7 +1332,7 @@ fn a_list_captures_as_the_combined_regex_does() {
                 .collect::<Vec<_>>(),
         )
         .unwrap();
-        let oracle = |input: &[u8]| {
+        let combined_answer = |input: &[u8]| {
             let mut caps = combined.create_captures();
             combined.search_captures(&regex_automata::Input::new(input), &mut caps);
             let pid = caps.pattern()?;
@@ -1361,7 +1364,7 @@ fn a_list_captures_as_the_combined_regex_does() {
                 for input in [format!("x {line}"), half, line] {
                     assert_eq!(
                         regex_fields(&g, input.as_bytes()),
-                        oracle(input.as_bytes()),
+                        combined_answer(input.as_bytes()),
                         "{list:?} on {input:?}"
                     );
                 }
@@ -1377,8 +1380,8 @@ fn a_first_try_budget_covers_matching_lines() {
     use proptest::strategy::{Strategy, ValueTree};
     use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
     let lib = Library::default();
-    let mut names: Vec<&String> = lib.defs.keys().collect();
-    names.sort();
+    let mut names: Vec<&str> = lib.names().collect();
+    names.sort_unstable();
     let mut runner = TestRunner::new_with_rng(
         Config::default(),
         TestRng::from_seed(RngAlgorithm::ChaCha, &[7; 32]),
@@ -1408,7 +1411,7 @@ fn a_first_try_budget_covers_matching_lines() {
                 if outcome == Outcome::Matched {
                     lines += 1;
                     if spent > budget {
-                        over.push(name.as_str());
+                        over.push(*name);
                     }
                 }
             }
@@ -1460,7 +1463,7 @@ fn the_budgets_take_the_lines_they_are_for() {
         );
     }
     // A plain miss decides inside a first try and is not the budget's doing.
-    assert_eq!(g.first_and_located(b"alpha").unwrap().0, First::Open);
+    assert_eq!(g.first_and_located(b"alpha").unwrap().0, First::Missed);
     // A short line under a long plan: both budgets have the plan's steps in them.
     let fields: Vec<String> = (0..24).map(|i| format!("%{{INT:n{i}}}")).collect();
     let long_plan = grok(&format!("^{}$", fields.join("-")));
@@ -1672,9 +1675,9 @@ static WHOLE_BUILT: std::sync::LazyLock<Vec<(Grok, Listed)>> = std::sync::LazyLo
 /// A field name and the bytes written under it.
 type Written = Vec<(String, Vec<u8>)>;
 
-/// The first pattern in list order that matches `input`, and the captures it
+/// The first pattern in list order that fancy-regex matches on `input`, and the captures it
 /// writes, empty ones left out.
-fn oracle_of(listed: &Listed, input: &[u8]) -> Option<(usize, Written)> {
+fn fancy_first_match(listed: &Listed, input: &[u8]) -> Option<(usize, Written)> {
     listed.iter().enumerate().find_map(|(i, (re, captures))| {
         let caps = re.captures(input).unwrap()?;
         let fields = re
@@ -1733,7 +1736,7 @@ proptest! {
     ) {
         let (g, listed) = &WHOLE_BUILT[which];
         let input = body.concat();
-        let want = oracle_of(listed, input.as_bytes());
+        let want = fancy_first_match(listed, input.as_bytes());
         prop_assert_eq!(&indexed(g, input.as_bytes()), &want, "{:?}", input);
         let regex = regex_fields(g, input.as_bytes())
             .map(|f| f.into_iter().filter(|(_, v)| !v.is_empty()).collect::<Vec<_>>());
@@ -1770,7 +1773,7 @@ fn whole_lists_agree_on_lines_drawn_from_their_regexes() {
                 let line = lines.new_tree(&mut runner).unwrap().current();
                 let half: String = line.chars().take(line.chars().count() / 2).collect();
                 for input in [format!("x {line}"), format!("{line}\nx"), half, line] {
-                    let want = oracle_of(listed, input.as_bytes());
+                    let want = fancy_first_match(listed, input.as_bytes());
                     hits += usize::from(want.is_some());
                     assert_eq!(indexed(g, input.as_bytes()), want, "{list:?} on {input:?}");
                 }
@@ -1877,8 +1880,8 @@ fn corpus_builder(var: &str, row: &Row, rows: &[Row], backtrack: bool) -> GrokBu
 /// library and unknown names an error: the build with no whole-line options.
 fn lowered_on_the_default_span(row: &Row, rows: &[Row]) -> bool {
     let mut lib = Library::default();
-    for (name, def) in &row.aliases(rows).defs {
-        lib.add(name.clone(), def.clone());
+    for (name, def) in row.aliases(rows).entries() {
+        lib.add(name, def);
     }
     Grok::builder("grok:b")
         .pattern(row.text.clone())
@@ -1993,7 +1996,7 @@ fn every_whole_corpus_call_takes_the_first_listed_match() {
                 let line = lines.new_tree(&mut runner).unwrap().current();
                 let half: String = line.chars().take(line.chars().count() / 2).collect();
                 for input in [format!("x\n{line}"), format!("{line}\n"), half, line] {
-                    let want = oracle_of(&listed, input.as_bytes());
+                    let want = fancy_first_match(&listed, input.as_bytes());
                     hits += usize::from(want.is_some());
                     assert_eq!(indexed(&g, input.as_bytes()), want, "{source} on {input:?}");
                 }
@@ -2345,9 +2348,12 @@ fn the_tables_go_off_on_a_stream_they_never_refuse_and_back_on_when_they_do() {
     assert!(needs.refuses(json));
 }
 
-/// The chain tries the literal that turned the last line away on its own, so
-/// a stream of lines it lacks costs one find a line, and a stream that holds
-/// the literal elsewhere pays that find once.
+/// The rare literal's find turns the first JSON line away and becomes the
+/// pivot, which the chain then tries on its own, so a stream of lines that
+/// lack it costs one find a line. A stream that holds the literal pays the
+/// lone find once. That stream turns the chain and the rare find off, and a
+/// JSON stream after it gets both back through their probes, inside 96 lines,
+/// at one find a line again.
 #[test]
 fn the_pivot_follows_the_stream() {
     let g = grok("%{COMBINEDAPACHELOG}");
@@ -2371,14 +2377,55 @@ fn the_pivot_follows_the_stream() {
         "{} lone finds on lines that hold it",
         held - first
     );
-    for _ in 0..64 {
+    for _ in 0..96 {
         std::hint::black_box(needs.rejects(json));
     }
-    assert_eq!(
-        needs.lone_finds(),
-        held,
-        "an unchanged place stays off the lone find"
-    );
+    let before = needs.finds();
+    for _ in 0..32 {
+        assert!(needs.rejects(json), "back on inside 96 lines");
+    }
+    assert_eq!(needs.finds() - before, 32, "one find a json line");
+}
+
+/// The chain looks for its rarest literal first, `] "` here, so a line of
+/// another format costs one find a line once the pivot settles, where the
+/// leading spaces of the pattern always hit. A line that holds the literal
+/// pays one find more until that find goes off, then one probe line in 32.
+/// Lines from `benches/grok.rs`: a JSON line, a syslog line that holds a `[`,
+/// the apache line cut short at its status, and the apache line.
+#[test]
+fn the_chain_looks_for_its_rarest_literal_first() {
+    const OTHER: &[u8] =
+        br#"{"ts":"2026-11-27T08:00:00Z","level":"info","msg":"cache warm","n":42}"#;
+    const SYSLOG: &[u8] = b"Nov 27 08:00:01 host01 sshd[1234]: Accepted publickey for alice from 10.0.0.5 port 50522 ssh2";
+    const LATE_MISS: &[u8] =
+        br#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif HTTP/1.0" OK 2326"#;
+    const HIT: &[u8] = br#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif HTTP/1.0" 200 2326 "http://www.example.com/start.html" "Mozilla/4.08 [en] (Win98; I ;Nav)""#;
+    let chain = u32::try_from(grok("%{COMBINEDAPACHELOG}").needs().unwrap().chain_len()).unwrap();
+    // (line, rejected, finds on each of calls 2 to 4, finds over calls 41 to 72).
+    // The late miss fails at the twelfth literal, a space, so its walk makes 12
+    // finds, and by call 33 the rare find is off but for one probe in 32.
+    let rows: [(&str, &[u8], bool, u32, Option<u32>); 4] = [
+        ("json", OTHER, true, 1, Some(32)),
+        ("syslog", SYSLOG, true, 1, Some(32)),
+        ("late miss", LATE_MISS, true, 13, Some(32 * 12 + 1)),
+        ("hit", HIT, false, chain + 1, None),
+    ];
+    for (name, line, rejects, early, late) in rows {
+        let g = grok("%{COMBINEDAPACHELOG}");
+        let needs = g.needs().unwrap();
+        assert_eq!(needs.holds(line), !rejects, "{name}");
+        let mut finds = Vec::new();
+        for _ in 0..72 {
+            let before = needs.finds();
+            assert_eq!(needs.rejects(line), rejects, "{name}");
+            finds.push(needs.finds() - before);
+        }
+        assert!(finds[1..4].iter().all(|&f| f == early), "{name}: {finds:?}");
+        if let Some(want) = late {
+            assert_eq!(finds[40..].iter().sum::<u32>(), want, "{name}: {finds:?}");
+        }
+    }
 }
 
 /// Every stock format on every real line: the compiled code and native
@@ -2637,7 +2684,7 @@ fn a_scanner_gives_the_same_answer_on_the_slice_it_is_charged_for() {
 /// read is recorded before it reads, so this holds the logical work and not
 /// only the answer. A vectorised search may load up to one vector width more,
 /// a constant per call that isn't recorded.
-#[cfg(feature = "meter")]
+#[cfg(feature = "grok-meter")]
 #[test]
 fn every_scanner_reads_within_the_run_it_is_charged_for() {
     use crate::sub::grok::field::{every, reach_high, reach_reset};
@@ -2778,24 +2825,25 @@ fn every_scanner_reads_within_the_run_it_is_charged_for() {
 }
 
 /// A stock parser on the common access-log format, with a real line its code
-/// settles and a real line of another format that it rejects.
+/// settles and a real line it can't settle.
 fn stock_stream() -> (Grok, Vec<u8>, Vec<u8>) {
     use crate::sub::grok::shared_tests::corpus::for_each_record_of;
     let g = grok("^%{COMMONAPACHELOG}$");
     let (mut hit, mut miss) = (None, None);
-    for_each_record_of(&["access", "syslog"], |r| match g.stock_says(r.bytes) {
+    let tags = ["access", "syslog", "mixed", "text", "cloud-alb", "cloud-s3"];
+    for_each_record_of(&tags, |r| match g.stock_says(r.bytes) {
         Some(Some(Parsed::Done)) if hit.is_none() => hit = Some(r.bytes.to_vec()),
-        Some(Some(Parsed::NoMatch)) if miss.is_none() => miss = Some(r.bytes.to_vec()),
+        Some(None) if miss.is_none() => miss = Some(r.bytes.to_vec()),
         _ => {}
     });
     (
         g,
         hit.expect("a line the stock code settles"),
-        miss.expect("a line the stock code rejects"),
+        miss.expect("a line the stock code can't settle"),
     )
 }
 
-/// Lines the stock code rejects turn the first try off.
+/// Lines the stock code can't settle turn the first try off.
 fn turn_off(g: &Grok, miss: &[u8]) {
     for _ in 0..64 {
         parse_fields(g, miss);

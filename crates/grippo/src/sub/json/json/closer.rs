@@ -10,9 +10,7 @@
 //! classes and resumable from where an earlier scan stopped, for a value cut
 //! across inputs.
 
-use wide::u8x32;
-
-use super::{BLOCK, Classes, ODD_BITS, prefix_xor};
+use super::{BLOCK, Classes, eq_mask, escapes, prefix_xor};
 
 /// The most containers a scan counts open. A framer counts in a `u32` that
 /// saturates, and this scan stops at the same bound.
@@ -90,6 +88,34 @@ impl Closer {
         Closed::Through(blocks.len() * BLOCK)
     }
 
+    /// Read the whole 64-byte blocks of `bytes`, inside a string, until its
+    /// closing quote or `cut` outside an escape. The depth is left alone, and
+    /// the bytes past the last whole block are left to the caller.
+    #[must_use]
+    pub fn string_end(&mut self, bytes: &[u8], cut: Option<u8>) -> Closed {
+        let (blocks, _) = bytes.as_chunks::<BLOCK>();
+        for (i, block) in blocks.iter().enumerate() {
+            let Classes {
+                quotes,
+                backslashes,
+                ..
+            } = Classes::of(block);
+            let (escaped, next_escaped) = escapes(backslashes, u64::from(self.escaped));
+            let shut = quotes & !escaped;
+            let cut_at = cut.map_or(0, |byte| eq_mask(block, byte) & !escaped);
+            if shut | cut_at != 0 {
+                let bit = (shut | cut_at).trailing_zeros() as usize;
+                return if shut >> bit & 1 != 0 {
+                    Closed::At(i * BLOCK + bit)
+                } else {
+                    Closed::Cut(i * BLOCK + bit)
+                };
+            }
+            self.escaped = next_escaped != 0;
+        }
+        Closed::Through(blocks.len() * BLOCK)
+    }
+
     /// One block. The scan changes only when the block is regular and doesn't
     /// stop.
     #[inline]
@@ -100,20 +126,12 @@ impl Closer {
             opens,
             closes,
         } = Classes::of(block);
-        let carried = u64::from(self.escaped);
-        // A byte is escaped when an odd run of backslashes precedes it.
-        let (escaped, next_escaped) = if backslashes == 0 {
-            (carried, 0)
-        } else {
-            let potential = backslashes & !carried;
-            let codes = ((potential << 1) | ODD_BITS).wrapping_sub(potential) ^ ODD_BITS;
-            (codes ^ (backslashes | carried), (codes & backslashes) >> 63)
-        };
+        let (escaped, next_escaped) = escapes(backslashes, u64::from(self.escaped));
         let before = 0_u64.wrapping_sub(u64::from(self.in_string));
         let strings = prefix_xor(quotes & !escaped) ^ before;
         let mut depth = self.depth;
         let shut = walk(&mut depth, opens & !strings, closes & !strings);
-        let cut_at = cut.map_or(0, |byte| mask(block, byte) & !escaped);
+        let cut_at = cut.map_or(0, |byte| eq_mask(block, byte) & !escaped);
         let cut_bit = (cut_at != 0).then(|| cut_at.trailing_zeros() as usize);
         let stop = match (shut, cut_bit) {
             (Some(shut), Some(cut)) if cut < shut => Some(Stop::Cut(cut)),
@@ -150,19 +168,6 @@ impl Stop {
             Self::Close(bit) | Self::Cut(bit) => bit,
         }
     }
-}
-
-/// The bytes of `block` equal to `byte`, one bit each.
-#[inline]
-fn mask(block: &[u8; BLOCK], byte: u8) -> u64 {
-    let wanted = u8x32::splat(byte);
-    let (halves, _) = block.as_chunks::<32>();
-    halves
-        .iter()
-        .zip([0_u32, 32])
-        .fold(0, |bits, (half, shift)| {
-            bits | u64::from(u8x32::new(*half).simd_eq(wanted).to_bitmask()) << shift
-        })
 }
 
 /// Apply one block's brackets in order to `depth`, and give the bit where it
@@ -259,6 +264,27 @@ mod tests {
         let mut closer = Closer::new(1, false, false);
         assert_eq!(closer.blocks(&block, None), Closed::At(0));
         assert_eq!(Closer::new(usize::MAX, false, false).depth(), CEILING);
+    }
+
+    /// A string ends at its first unescaped quote, whichever block a run of
+    /// backslashes before a quote ends in.
+    #[test]
+    fn a_string_ends_at_its_first_unescaped_quote() {
+        for run in 1..=4 {
+            for at in 60..68 {
+                let mut text = vec![b'a'; at];
+                text.extend(std::iter::repeat_n(b'\\', run));
+                text.extend(b"\"xx\"");
+                text.resize(192, b' ');
+                let close = at + run + if run % 2 == 1 { 3 } else { 0 };
+                let mut closer = Closer::new(1, true, false);
+                assert_eq!(
+                    closer.string_end(&text, None),
+                    Closed::At(close),
+                    "{run} at {at}"
+                );
+            }
+        }
     }
 
     #[test]

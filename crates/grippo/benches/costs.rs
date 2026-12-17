@@ -98,6 +98,11 @@ const SAMPLES: &[(&str, &str, bool)] = &[
 /// The start of a line each stock parser reads. The line grows after it.
 const LINES: &[(&str, &str, &str)] = &[
     (
+        "beats",
+        r#"{"@metadata":{"beat":"filebeat","version":"8.0.0"},"message":""#,
+        r#""}"#,
+    ),
+    (
         "cef",
         "CEF:0|Acme|Gate|1.0|100|Login|5|src=10.0.0.1 msg=",
         "",
@@ -106,6 +111,11 @@ const LINES: &[(&str, &str, &str)] = &[
     (
         "gelf",
         r#"{"version":"1.1","host":"web-01","level":6,"short_message":""#,
+        r#""}"#,
+    ),
+    (
+        "hec",
+        r#"{"host":"web-01","sourcetype":"app","event":""#,
         r#""}"#,
     ),
     ("kv", "src=10.0.0.1 dst=10.0.0.2 msg=", ""),
@@ -257,7 +267,7 @@ fn fields() -> Vec<Case> {
                 run: Box::new(move |h| match scan(h, 0) {
                     Scan::Match(end) => end,
                     Scan::NoMatch => 0,
-                    Scan::Defer => usize::MAX,
+                    _ => usize::MAX,
                 }),
                 hit: Box::new(hit),
                 miss: Box::new(|n| grown(" ", "lorem ipsum ", "", n)),
@@ -448,7 +458,7 @@ fn specs() -> Vec<Case> {
         move |n| grown(head, "lorem ipsum ", tail, n)
     };
     let access = |n| grown(ACCESS.0, "Mozilla ", ACCESS.1, n);
-    let combined = r#"%h %l %u [%t] "%r" %>s %b "%{Referer}i" "%{User-agent}i""#;
+    let combined = r#"%h %l %u %t "%r" %>s %b "%{Referer}i" "%{User-agent}i""#;
     let dissect: Box<dyn Parser> = Box::new(format::access::apache(combined).unwrap());
     let grok = |pattern: &str| -> Box<dyn Parser> {
         let g = Grok::builder("costs").pattern(pattern).build().unwrap();

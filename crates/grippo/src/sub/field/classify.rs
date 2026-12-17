@@ -1,6 +1,6 @@
 // Project:   grippo
 // File:      crates/grippo/src/sub/field/classify.rs
-// Purpose:   The error class of each timestamp failure
+// Purpose:   The error class of each timestamp and network failure
 // Language:  Rust
 //
 // License:   Apache-2.0
@@ -8,18 +8,74 @@
 
 use crate::sub::core::{Classify, ErrorClass};
 
-use crate::sub::field::time::TimeError;
+use crate::sub::field::ip::{IpNetworkError, IpSetError};
+#[cfg(feature = "time")]
+use crate::sub::field::time::{FormatError, RangeError, TimeError, ZoneError};
 
+#[cfg(feature = "time")]
+impl Classify for FormatError {
+    /// [`ErrorClass::Malformed`]: a format that doesn't build is the writer's error.
+    fn class(&self) -> ErrorClass {
+        ErrorClass::Malformed
+    }
+}
+
+#[cfg(feature = "time")]
 impl Classify for TimeError {
     /// [`ErrorClass::Missing`] for a year neither the text nor the defaults
-    /// give, and [`ErrorClass::Range`] for parts that make no instant.
+    /// give, [`ErrorClass::Range`] for parts that make no instant, and
+    /// [`ErrorClass::Refused`] for a local time the daylight saving rule won't place or
+    /// an ambiguous zone name. A zone name that names none is [`ErrorClass::Malformed`].
     fn class(&self) -> ErrorClass {
         match self {
-            Self::Shape(_) | Self::Syntax(_) | Self::Directive(_) | Self::Pattern { .. } => {
-                ErrorClass::Malformed
-            }
             Self::NoYear => ErrorClass::Missing,
             Self::Range(_) | Self::Never | Self::UnitNeeded => ErrorClass::Range,
+            Self::Dst(_) => ErrorClass::Refused,
+            Self::Zone(zone) => zone.class(),
+            Self::Shape(_) | Self::Syntax(_) => ErrorClass::Malformed,
+        }
+    }
+}
+
+#[cfg(feature = "time")]
+impl Classify for RangeError {
+    /// [`ErrorClass::Range`]: every variant is a value outside what its field holds.
+    fn class(&self) -> ErrorClass {
+        ErrorClass::Range
+    }
+}
+
+#[cfg(feature = "time")]
+impl Classify for ZoneError {
+    /// [`ErrorClass::Refused`] for an abbreviation that names more than one
+    /// zone, and [`ErrorClass::Malformed`] for a name that names none or a
+    /// host with no system zone.
+    fn class(&self) -> ErrorClass {
+        match self {
+            Self::Ambiguous { .. } => ErrorClass::Refused,
+            Self::Unknown | Self::NoSystemZone => ErrorClass::Malformed,
+        }
+    }
+}
+
+impl Classify for IpNetworkError {
+    /// [`ErrorClass::Malformed`] for text that isn't CIDR, and
+    /// [`ErrorClass::Range`] for a prefix length past the family's width.
+    fn class(&self) -> ErrorClass {
+        match self {
+            Self::Shape => ErrorClass::Malformed,
+            Self::Prefix { .. } => ErrorClass::Range,
+        }
+    }
+}
+
+impl Classify for IpSetError {
+    /// The entry's own class, or [`ErrorClass::Refused`] for a prefix length
+    /// on an IPv4-mapped IPv6 address, which grippo declines as Elasticsearch does.
+    fn class(&self) -> ErrorClass {
+        match self {
+            Self::Entry { cause, .. } => cause.class(),
+            Self::MappedPrefix { .. } => ErrorClass::Refused,
         }
     }
 }
@@ -28,40 +84,95 @@ impl Classify for TimeError {
 mod tests {
     use crate::sub::core::{Classify, ErrorClass};
 
-    use crate::sub::field::time::TimeError;
+    use crate::sub::field::ip::{IpNetwork, IpNetworkError, IpSet, IpSetError};
+    #[cfg(feature = "time")]
+    use crate::sub::field::time::{FormatError, RangeError, TimeError, ZoneError};
 
+    #[cfg(feature = "time")]
     #[test]
     fn each_time_failure_has_its_class() {
-        let range = jiff::civil::Date::new(2026, 2, 30).unwrap_err();
         let rows = [
             (TimeError::Shape("ISO 8601"), ErrorClass::Malformed),
             (TimeError::NoYear, ErrorClass::Missing),
-            (TimeError::Directive("%Q".into()), ErrorClass::Malformed),
-            (
-                TimeError::Pattern {
-                    pattern: "QQ".into(),
-                    part: "letter QQ".into(),
-                },
-                ErrorClass::Malformed,
-            ),
-            (
-                TimeError::Syntax(Box::new(jiff::fmt::rfc2822::parse("no date").unwrap_err())),
-                ErrorClass::Malformed,
-            ),
-            (TimeError::Range(Box::new(range)), ErrorClass::Range),
+            (TimeError::Syntax("no date"), ErrorClass::Malformed),
+            (TimeError::Range(RangeError::Day), ErrorClass::Range),
             (TimeError::Never, ErrorClass::Range),
             (TimeError::UnitNeeded, ErrorClass::Range),
+            (
+                TimeError::Dst(crate::sub::field::time::Resolution::Gap),
+                ErrorClass::Refused,
+            ),
+            (TimeError::Zone(ZoneError::Unknown), ErrorClass::Malformed),
+            (
+                TimeError::Zone(ZoneError::NoSystemZone),
+                ErrorClass::Malformed,
+            ),
+            (
+                TimeError::Zone(ZoneError::Ambiguous {
+                    name: "IST",
+                    meanings: &["Asia/Kolkata +05:30"],
+                }),
+                ErrorClass::Refused,
+            ),
         ];
         for (error, class) in rows {
             assert_eq!(error.class(), class, "{error}");
         }
-        let range = TimeError::Range(Box::new(jiff::civil::Date::new(2026, 2, 30).unwrap_err()));
-        let source = std::error::Error::source(&range).expect("the date's error");
-        assert!(source.is::<jiff::Error>(), "{source}");
+        let builds = [
+            FormatError::Directive("%Q".into()),
+            FormatError::Pattern {
+                pattern: "QQ".into(),
+                part: "letter QQ".into(),
+            },
+        ];
+        for error in builds {
+            assert_eq!(error.class(), ErrorClass::Malformed, "{error}");
+        }
     }
 
-    /// Text jiff can't read is malformed, and a date or time that can't be
-    /// is out of range, with jiff's error below both.
+    /// The zone and range errors a caller sees bare, apart from `TimeError`.
+    #[cfg(feature = "time")]
+    #[test]
+    fn a_zone_or_range_failure_has_its_class() {
+        let rows: [(&dyn Classify, ErrorClass); 4] = [
+            (&ZoneError::Unknown, ErrorClass::Malformed),
+            (&ZoneError::NoSystemZone, ErrorClass::Malformed),
+            (
+                &ZoneError::Ambiguous {
+                    name: "IST",
+                    meanings: &["Asia/Kolkata +05:30"],
+                },
+                ErrorClass::Refused,
+            ),
+            (&RangeError::Month, ErrorClass::Range),
+        ];
+        for (error, class) in rows {
+            assert_eq!(error.class(), class);
+        }
+    }
+
+    #[test]
+    fn a_network_failure_has_its_class() {
+        let rows: [(&dyn Classify, ErrorClass); 3] = [
+            (&IpNetworkError::Shape, ErrorClass::Malformed),
+            (
+                &IpNetworkError::Prefix { len: 40, max: 32 },
+                ErrorClass::Range,
+            ),
+            (&IpSetError::MappedPrefix { index: 0 }, ErrorClass::Refused),
+        ];
+        for (error, class) in rows {
+            assert_eq!(error.class(), class);
+        }
+        let net = IpNetwork::parse(b"10.0.0.0/33").unwrap_err();
+        assert_eq!(net.class(), ErrorClass::Range);
+        let set = IpSet::new(["10.0.0.0/8", "nope"]).unwrap_err();
+        assert!(matches!(set, IpSetError::Entry { index: 1, .. }), "{set}");
+        assert_eq!(set.class(), ErrorClass::Malformed);
+    }
+
+    /// Text jiff can't read is malformed and a date or time that can't be is out of range.
+    #[cfg(feature = "time")]
     #[test]
     fn a_jiff_failure_is_malformed_or_out_of_range() {
         use crate::sub::field::time::{StrptimeDialect, TimeDefaults, TimeFormat, parse};
@@ -102,12 +213,11 @@ mod tests {
         for (format, text, class) in rows {
             let error = parse(format, text.as_bytes(), &defaults).expect_err(text);
             assert_eq!(error.class(), class, "{text}: {error}");
-            let source = std::error::Error::source(&error).expect(text);
-            assert!(source.is::<jiff::Error>(), "{text}: {source}");
         }
     }
 
     /// The Java and chrono readers class their text failures the same way.
+    #[cfg(feature = "time")]
     #[test]
     fn a_java_or_chrono_failure_is_malformed_or_out_of_range() {
         use crate::sub::field::time::{StrptimeDialect, TimeDefaults, TimeFormat, parse};
@@ -152,6 +262,7 @@ mod tests {
 
     /// A strftime directive jiff can't write is malformed, and fails when the
     /// format is built.
+    #[cfg(feature = "time")]
     #[test]
     fn a_bad_render_directive_is_malformed() {
         use jiff::Timestamp;

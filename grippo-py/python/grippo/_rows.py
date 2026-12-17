@@ -6,7 +6,7 @@
 #  License:   Apache-2.0
 #  Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""The rows `Report.counts()`, `skipped()` and `rules()` return.
+"""The rows `Report.counts()`, `Report.stand_ins()`, `skipped()` and `rules()` return.
 
 Each is a named tuple, so it reads by name and still compares equal to the
 plain tuple it holds.
@@ -20,6 +20,13 @@ class Count(NamedTuple):
 
     rule: str
     layer: str
+    kind: str
+    count: int
+
+
+class StandIn(NamedTuple):
+    """How many placeholders of one kind `scrub_value` wrote in values' places."""
+
     kind: str
     count: int
 
@@ -42,5 +49,5 @@ class RuleId(NamedTuple):
     layer: str
 
 
-for _row in (Count, Skipped, RuleId):
+for _row in (Count, StandIn, Skipped, RuleId):
     _row.__module__ = "grippo"

@@ -16,11 +16,12 @@
 //! are held to.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
 use thiserror::Error;
 
 use crate::sub::grok::field::{Edge, FIELDS};
-use crate::sub::grok::parse::Hint;
+use crate::sub::grok::parse::{FieldSink, FieldValue, Hint};
 use crate::sub::grok::path::push_key;
 use crate::sub::grok::strmatch::ascii_set;
 
@@ -66,24 +67,31 @@ const ATOMIC: [&str; 2] = ["NUMBER", "BASE10NUM"];
 /// Named grok definitions.
 #[derive(Debug, Clone)]
 pub struct Library {
+    /// The stock definitions, shared and never copied, or `None`.
+    base: Option<&'static HashMap<String, String>>,
+    /// The definitions added, which shadow the base.
     defs: HashMap<String, String>,
 }
 
 impl Default for Library {
     /// grippo's definitions, then its field definitions.
     fn default() -> Self {
-        static STOCK: std::sync::LazyLock<Library> = std::sync::LazyLock::new(|| {
-            let mut lib = Library::empty();
-            for file in crate::sub::grok_patterns::FILES {
-                lib.add_file(file);
-            }
-            lib.add_file(FORMATS);
-            for f in FIELDS {
-                lib.add(f.name, f.regex);
-            }
-            lib
-        });
-        STOCK.clone()
+        static STOCK: std::sync::LazyLock<HashMap<String, String>> =
+            std::sync::LazyLock::new(|| {
+                let mut lib = Library::empty();
+                for file in crate::sub::grok_patterns::FILES {
+                    lib.add_file(file);
+                }
+                lib.add_file(FORMATS);
+                for f in FIELDS {
+                    lib.add(f.name, f.regex);
+                }
+                lib.defs
+            });
+        Self {
+            base: Some(&STOCK),
+            defs: HashMap::new(),
+        }
     }
 }
 
@@ -92,8 +100,23 @@ impl Library {
     #[must_use]
     pub fn empty() -> Self {
         Self {
+            base: None,
             defs: HashMap::new(),
         }
+    }
+
+    /// Whether the library has no definitions.
+    pub(super) fn is_empty(&self) -> bool {
+        self.defs.is_empty() && self.base.is_none_or(HashMap::is_empty)
+    }
+
+    /// Every definition, as `(name, definition)`, in no order.
+    pub(super) fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
+        let base = self.base.into_iter().flatten();
+        self.defs
+            .iter()
+            .chain(base.filter(|(name, _)| !self.defs.contains_key(*name)))
+            .map(|(name, def)| (name.as_str(), def.as_str()))
     }
 
     /// Define `name`, replacing any definition it had.
@@ -141,12 +164,15 @@ impl Library {
     /// The definition of `name`.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&str> {
-        self.defs.get(name).map(String::as_str)
+        self.defs
+            .get(name)
+            .or_else(|| self.base?.get(name))
+            .map(String::as_str)
     }
 
     /// Every definition's name, in no order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.defs.keys().map(String::as_str)
+        self.entries().map(|(name, _)| name)
     }
 }
 
@@ -170,6 +196,7 @@ pub enum Span {
 
 /// One capture: the field it writes and how its value is typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Capture {
     /// The field name, with a `[a][b]` reference written `a.b` and
     /// `[a.b][c]` written `["a.b"].c`.
@@ -195,17 +222,47 @@ pub enum Filter {
 }
 
 impl Capture {
+    /// A capture writing `field`, typed by `hint` and passed through `filter`.
+    #[must_use]
+    pub fn new(field: impl Into<String>, hint: Hint, filter: Option<Filter>) -> Self {
+        Self {
+            field: field.into(),
+            hint,
+            filter,
+        }
+    }
+
     /// The value to write for `bytes`, after the filter. `None` when the
     /// filter drops it.
     #[must_use]
-    pub fn value<'a>(&self, bytes: &'a [u8]) -> Option<crate::sub::grok::parse::FieldValue<'a>> {
-        use crate::sub::grok::parse::FieldValue;
+    pub fn value<'a>(&self, bytes: &'a [u8]) -> Option<FieldValue<'a>> {
         Some(match &self.filter {
             Some(Filter::NullIf(v)) if bytes == v.as_bytes() => return None,
             None | Some(Filter::NullIf(_)) => FieldValue::borrowed(bytes, self.hint),
             Some(Filter::Lowercase) => FieldValue::owned(bytes.to_ascii_lowercase(), self.hint),
             Some(Filter::Uppercase) => FieldValue::owned(bytes.to_ascii_uppercase(), self.hint),
         })
+    }
+
+    /// Write the field [`Self::value`] gives for `bytes`, a case change built
+    /// in the sink's own buffer.
+    pub(super) fn write<'a>(&self, bytes: &'a [u8], out: &mut dyn FieldSink<'a>) {
+        let upper = match &self.filter {
+            Some(Filter::NullIf(v)) if bytes == v.as_bytes() => return,
+            Some(Filter::Lowercase) => false,
+            Some(Filter::Uppercase) => true,
+            _ => return out.field(&self.field, FieldValue::borrowed(bytes, self.hint)),
+        };
+        out.field_with(&self.field, self.hint, bytes.len(), &mut |buf| {
+            let start = buf.len();
+            buf.extend_from_slice(bytes);
+            let text = &mut buf[start..];
+            if upper {
+                text.make_ascii_uppercase();
+            } else {
+                text.make_ascii_lowercase();
+            }
+        });
     }
 }
 
@@ -262,6 +319,11 @@ pub enum GrokError {
     /// A dialect grok doesn't read yet.
     #[error("grok doesn't read {0:?} patterns yet")]
     Dialect(Dialect),
+    /// An Oniguruma `\x{...}` or `\o{...}` whose code points aren't each 1 to
+    /// 8 hex or 1 to 11 octal digits naming a character, apart by spaces or
+    /// newlines, or whose `-` in a class follows a range's `-`.
+    #[error("{0:?} isn't a run of Oniguruma code points")]
+    CodePoints(String),
 }
 
 /// Expand `pattern` against `library`, then apply `dialect`.
@@ -273,8 +335,9 @@ pub enum GrokError {
 ///
 /// # Errors
 ///
-/// [`GrokError`] for an unknown or self-referring name, a broken `%{...}`, or
-/// a pattern that expands to more than 1 MiB.
+/// [`GrokError`] for an unknown or self-referring name, a broken `%{...}`, an
+/// Oniguruma `\x{...}` or `\o{...}` that isn't a run of code points, or a
+/// pattern that expands to more than 1 MiB.
 pub fn expand(pattern: &str, library: &Library, dialect: Dialect) -> Result<Expanded, GrokError> {
     expand_as(
         pattern,
@@ -352,7 +415,7 @@ pub(super) fn expand_as(
         Span::Whole => format!("(?s)\\A(?:{})\\z", e.out),
     };
     let regex = if dialect == Dialect::Oniguruma {
-        oniguruma(&out)
+        oniguruma(&out)?
     } else {
         out
     };
@@ -404,35 +467,11 @@ impl Expander<'_> {
                 rest = &rest[name.len() + 4..];
                 continue;
             }
-            if c == '\\' {
-                self.numbered |= matches!(rest.as_bytes().get(1), Some(b'1'..=b'9'));
-                let n = rest[1..].chars().next().map_or(0, char::len_utf8);
-                self.out.push_str(&rest[..w + n]);
-                rest = &rest[w + n..];
-                continue;
-            }
-            if class > 0 {
-                match c {
-                    '[' => class += 1,
-                    ']' => class -= 1,
-                    _ => {}
-                }
-                self.out.push(c);
-                rest = &rest[w..];
-                continue;
-            }
-            if c == '[' {
-                class = 1;
-                self.out.push('[');
-                rest = &rest[1..];
-                // A `]` first in a class, or after `^`, is the bracket itself.
-                for lead in ["^]", "^", "]"] {
-                    if let Some(after) = rest.strip_prefix(lead) {
-                        self.out.push_str(lead);
-                        rest = after;
-                        break;
-                    }
-                }
+            self.numbered |= c == '\\' && matches!(rest.as_bytes().get(1), Some(b'1'..=b'9'));
+            let copied = verbatim(rest, &mut class);
+            if copied > 0 {
+                self.out.push_str(&rest[..copied]);
+                rest = &rest[copied..];
                 continue;
             }
             if let Some(after) = rest.strip_prefix("%{") {
@@ -673,16 +712,65 @@ fn field_path(field: &str) -> String {
 /// LS or PS. Oniguruma holds the match whole once made, which the regex can't.
 const LINE_BREAK: &str = r"(?:\r\n|[\n\x0B\x0C\r\x{85}\x{2028}\x{2029}])";
 
+/// What a class read last, which decides what a `-` after it is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Member {
+    /// Nothing yet, so a `-` is the character.
+    Start,
+    /// A character or a set, which a `-` starts a range from.
+    One,
+    /// A `-` after one, so the next character ends a range.
+    Dash,
+    /// A whole range or class, so a `-` is the character.
+    Range,
+}
+
+impl Member {
+    /// After one more character or set.
+    const fn then_one(self) -> Self {
+        match self {
+            Self::Dash => Self::Range,
+            _ => Self::One,
+        }
+    }
+
+    /// After a `-`.
+    const fn then_dash(self) -> Self {
+        match self {
+            Self::One => Self::Dash,
+            Self::Dash => Self::Range,
+            Self::Start | Self::Range => Self::One,
+        }
+    }
+}
+
 /// Oniguruma's reading of a pattern, in Rust's syntax: the rewrites in
-/// [`Dialect::Oniguruma`], `\h` as a hex digit and `\R` as a line break.
-fn oniguruma(expanded: &str) -> String {
+/// [`Dialect::Oniguruma`], `\h` as a hex digit and `\R` as a line break, or
+/// [`GrokError::CodePoints`] for a `\x{...}` or `\o{...}` that isn't a run of
+/// code points.
+fn oniguruma(expanded: &str) -> Result<String, GrokError> {
     let mut out = String::with_capacity(expanded.len() + 24);
     out.push_str("(?m)");
     let mut rest = expanded;
     // Brackets open at the cursor: a class may hold another.
     let mut depth = 0_usize;
+    let mut member = Member::Start;
+    // Under `(?x)` Oniguruma skips spaces and `#` comments outside a class.
+    let mut extended = false;
+    // The `(?x)` setting each open group restores at its `)`.
+    let mut groups = Vec::new();
+    // Where in `out` the last `$` outside a class sits, if only what `(?x)`
+    // skips has followed it.
+    let mut last_dollar = None;
     while let Some(c) = rest.chars().next() {
         let mut len = c.len_utf8();
+        let was = member;
+        member = was.then_one();
+        let skipped =
+            extended && depth == 0 && matches!(c, '#' | ' ' | '\t' | '\n' | '\r' | '\x0C');
+        if !skipped {
+            last_dollar = (c == '$' && depth == 0).then_some(out.len());
+        }
         match c {
             '\\' => {
                 let next = rest[1..].chars().next();
@@ -712,10 +800,24 @@ fn oniguruma(expanded: &str) -> String {
                         });
                     }
                     (Some('H'), _) => out.push_str("[^0-9A-Fa-f]"),
-                    // A property or a code point keeps its braces.
-                    (Some('p' | 'P' | 'x'), _) if rest[len..].starts_with('{') => {
-                        len = rest.find('}').map_or(rest.len(), |end| end + 1);
-                        out.push_str(&rest[..len]);
+                    // A property or a hex code point keeps its braces, and an
+                    // octal one or a run of code points becomes an escape each.
+                    (Some(escape @ ('p' | 'P' | 'x' | 'o')), _) if rest[len..].starts_with('{') => {
+                        let end = rest.find('}');
+                        len = end.map_or(rest.len(), |end| end + 1);
+                        let radix = match escape {
+                            'x' => 16,
+                            'o' => 8,
+                            _ => 0,
+                        };
+                        match end.map(|end| &rest[3..end]) {
+                            Some(body) if radix == 8 || (radix == 16 && !one_code_point(body)) => {
+                                let class = (depth > 0).then_some(was);
+                                member = code_points(body, radix, class, &mut out)
+                                    .ok_or_else(|| GrokError::CodePoints(rest[..len].to_owned()))?;
+                            }
+                            _ => out.push_str(&rest[..len]),
+                        }
                     }
                     (Some(n), _) => {
                         out.push('\\');
@@ -736,12 +838,22 @@ fn oniguruma(expanded: &str) -> String {
                         .into_iter()
                         .find(|lead| rest[1..].starts_with(lead));
                     len += lead.map_or(0, str::len);
+                    member = if lead.is_some_and(|l| l.ends_with(']')) {
+                        Member::One
+                    } else {
+                        Member::Start
+                    };
                     out.push_str(&rest[..len]);
                 }
             }
             ']' if depth > 0 => {
                 depth -= 1;
+                member = Member::Range;
                 out.push(']');
+            }
+            '-' if depth > 0 => {
+                member = was.then_dash();
+                out.push('-');
             }
             // A `{` that opens no interval is the brace itself.
             '{' if depth == 0 => match interval(rest) {
@@ -752,20 +864,119 @@ fn oniguruma(expanded: &str) -> String {
                 }
                 None => out.push_str("\\{"),
             },
-            // Oniguruma's `m` flag is Rust's `s`: `.` crosses a newline.
-            '(' if depth == 0 && rest.starts_with("(?m)") => {
-                out.push_str("(?s)");
-                len = 4;
+            '(' if depth == 0 => {
+                let flags = inline_flags(rest, extended);
+                if flags.is_none_or(|(_, _, opens)| opens) {
+                    groups.push(extended);
+                }
+                if let Some((x, end, _)) = flags {
+                    extended = x;
+                    len = end;
+                }
+                // Oniguruma's `m` flag is Rust's `s`: `.` crosses a newline.
+                out.push_str(&rest[..len].replace('m', "s"));
+            }
+            ')' if depth == 0 => {
+                extended = groups.pop().unwrap_or(extended);
+                out.push(')');
+            }
+            // A comment, which the regex skips as it is.
+            '#' if depth == 0 && extended => {
+                len = rest.find('\n').map_or(rest.len(), |end| end + 1);
+                out.push_str(&rest[..len]);
+            }
+            // Under `(?x)` the regex skips these, where Oniguruma reads them.
+            c if extended
+                && (c == '#' || c.is_whitespace())
+                && (depth > 0 || !matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0C')) =>
+            {
+                let _ = write!(out, "\\x{{{:X}}}", u32::from(c));
             }
             _ => out.push(c),
         }
         rest = &rest[len..];
     }
-    if out.ends_with('$') && !out.ends_with("\\$") {
-        out.pop();
-        out.push_str("(?:\\r\\n|\\n|\\r)?$");
+    // A final `$` allows one line terminator.
+    if let Some(at) = last_dollar {
+        out.replace_range(at..=at, r"(?:\r\n|\n|\r)?$");
     }
-    out
+    Ok(out)
+}
+
+/// Whether a `\x{...}` body is 1 to 8 hex digits naming one character, which
+/// the regex crate reads as Oniguruma does.
+fn one_code_point(body: &str) -> bool {
+    (1..=8).contains(&body.len())
+        && body.bytes().all(|b| b.is_ascii_hexdigit())
+        && u32::from_str_radix(body, 16)
+            .ok()
+            .and_then(char::from_u32)
+            .is_some()
+}
+
+/// Writes the code points of an Oniguruma `\x{...}` or `\o{...}` body in
+/// `radix`, apart by spaces or newlines, each as its own escape so a repeat
+/// after it takes the last. In a class, given as what it read last, a `-`
+/// between two is a range. What the class has read after them, or `None` for
+/// a body Oniguruma reads no code points from.
+fn code_points(body: &str, radix: u32, class: Option<Member>, out: &mut String) -> Option<Member> {
+    let divider = [' ', '\n'];
+    let most = if radix == 8 { 11 } else { 8 };
+    let mut rest = body;
+    let mut count = 0_usize;
+    // After a `-`, the next code point ends a range, and no `-` may follow it.
+    let mut range = class == Some(Member::Dash);
+    loop {
+        let digits = rest
+            .find(|c: char| !c.is_digit(radix))
+            .unwrap_or(rest.len());
+        let named = u32::from_str_radix(&rest[..digits], radix)
+            .ok()
+            .and_then(char::from_u32)
+            .filter(|_| digits <= most)?;
+        let _ = write!(out, "\\x{{{:X}}}", u32::from(named));
+        count += 1;
+        let ended = std::mem::take(&mut range);
+        let after = rest[digits..].trim_start_matches(divider);
+        let spaced = after.len() < rest.len() - digits;
+        rest = after;
+        if rest.is_empty() {
+            // One code point stands alone only with nothing after it.
+            let last = if ended { Member::Range } else { Member::One };
+            return (count > 1 || !spaced).then_some(last);
+        }
+        if let Some(after) = rest.strip_prefix('-').filter(|_| class.is_some() && !ended) {
+            out.push('-');
+            range = true;
+            rest = after.trim_start_matches(divider);
+        } else if !spaced {
+            return None;
+        }
+    }
+}
+
+/// The flags at the start of `rest`, as `(?ix-m)` or `(?x:`, with the `(?x)`
+/// setting after them, their length, and whether they open a group.
+fn inline_flags(rest: &str, extended: bool) -> Option<(bool, usize, bool)> {
+    let body = rest.strip_prefix("(?")?;
+    let letters = body.find(|c: char| !c.is_ascii_alphabetic() && c != '-')?;
+    let opens = match body[letters..].chars().next() {
+        Some(')') => false,
+        Some(':') => true,
+        _ => return None,
+    };
+    if letters == 0 {
+        return None;
+    }
+    let (on, off) = body[..letters]
+        .split_once('-')
+        .unwrap_or((&body[..letters], ""));
+    let x = if off.contains('x') {
+        false
+    } else {
+        on.contains('x') || extended
+    };
+    Some((x, letters + 3, opens))
 }
 
 /// The `[:name:]` or `[:^name:]` at the start of `rest`, inside a class, as
@@ -928,9 +1139,15 @@ fn pcre(pattern: &str, possessive: Possessive) -> String {
 pub(super) fn inline_definitions(pattern: &str, library: &mut Library) -> String {
     let mut out = String::with_capacity(pattern.len());
     let mut rest = pattern;
-    while let Some(at) = rest.find("%{") {
-        out.push_str(&rest[..at]);
-        let body = &rest[at + 2..];
+    let mut class = 0_usize;
+    while let Some(c) = rest.chars().next() {
+        let copied = verbatim(rest, &mut class);
+        let Some(body) = rest.strip_prefix("%{").filter(|_| copied == 0) else {
+            let len = copied.max(c.len_utf8());
+            out.push_str(&rest[..len]);
+            rest = &rest[len..];
+            continue;
+        };
         // A definition may hold intervals such as `{3}`, so braces nest.
         let mut depth = 0_usize;
         let end = body.char_indices().find_map(|(k, c)| match c {
@@ -946,7 +1163,7 @@ pub(super) fn inline_definitions(pattern: &str, library: &mut Library) -> String
             _ => None,
         });
         let Some(end) = end else {
-            out.push_str(&rest[at..]);
+            out.push_str(rest);
             return out;
         };
         let inner = &body[..end];
@@ -961,8 +1178,36 @@ pub(super) fn inline_definitions(pattern: &str, library: &mut Library) -> String
         out.push('}');
         rest = &body[end + 1..];
     }
-    out.push_str(rest);
     out
+}
+
+/// The length of the escape or class text `rest` starts with, which a scan
+/// for references copies as it is, with `class` the depth of the class `rest`
+/// starts in, kept up to date. 0 where `rest` starts outside both.
+fn verbatim(rest: &str, class: &mut usize) -> usize {
+    let Some(c) = rest.chars().next() else {
+        return 0;
+    };
+    if c == '\\' {
+        return 1 + rest[1..].chars().next().map_or(0, char::len_utf8);
+    }
+    if *class > 0 {
+        match c {
+            '[' => *class += 1,
+            ']' => *class -= 1,
+            _ => {}
+        }
+        return c.len_utf8();
+    }
+    if c != '[' {
+        return 0;
+    }
+    *class = 1;
+    // A `]` first in a class, or after `^`, is the bracket itself.
+    1 + ["^]", "^", "]"]
+        .into_iter()
+        .find(|lead| rest[1..].starts_with(lead))
+        .map_or(0, str::len)
 }
 
 /// `NAME:field:type=regex` as its reference and its regex. An `=` inside a
@@ -1016,7 +1261,7 @@ pub(super) fn layer_aliases(
         out.push_str(&text[from..]);
         out
     };
-    for (name, def) in &aliases.defs {
+    for (name, def) in aliases.entries() {
         library.add(format!("{ALIAS_MARK}{name}"), point(def));
     }
     patterns.iter().map(|p| point(p)).collect()

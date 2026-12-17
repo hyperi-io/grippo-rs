@@ -1,10 +1,18 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/text/uri/tests.rs
+// Purpose:   Tests for splitting URI references
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use proptest::prelude::*;
 
 use super::java::{JavaParts, Reading, parts};
-use super::percent::{BadEscape, Mode, PercentError, Plus, Utf8, decode};
+use super::percent::{BadEscape, Mode, PercentError, Plus, Utf8, decode, decode_into};
 use super::{UriRef, extension, split};
 
 /// What a Java reading reports, path and query as their getters decode them.
@@ -785,52 +793,52 @@ fn percent_decode_by_mode() {
         ),
         (
             "100%",
-            Err(Bad { at: 3 }),
-            Err(Bad { at: 3 }),
+            Err(Bad { offset: 3 }),
+            Err(Bad { offset: 3 }),
             Ok("100%"),
-            Err(Bad { at: 3 }),
+            Err(Bad { offset: 3 }),
         ),
         (
             "%zz",
-            Err(Bad { at: 0 }),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
+            Err(Bad { offset: 0 }),
             Ok("%zz"),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
         ),
         (
             "%4",
-            Err(Bad { at: 0 }),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
+            Err(Bad { offset: 0 }),
             Ok("%4"),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
         ),
         (
             "%+5",
-            Err(Bad { at: 0 }),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
+            Err(Bad { offset: 0 }),
             Ok("%+5"),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
         ),
         (
             "%-5",
-            Err(Bad { at: 0 }),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
+            Err(Bad { offset: 0 }),
             Ok("%-5"),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
         ),
         (
             "%%41",
-            Err(Bad { at: 0 }),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
+            Err(Bad { offset: 0 }),
             Ok("%A"),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
         ),
         (
             "%\u{e9}1",
-            Err(Bad { at: 0 }),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
+            Err(Bad { offset: 0 }),
             Ok("%\u{e9}1"),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
         ),
         (
             "%FF",
@@ -913,7 +921,7 @@ fn reference(text: &str, mode: Mode) -> Result<String, PercentError> {
                     out.push(b'%');
                     i += 1;
                 }
-                None => return Err(PercentError::BadEscape { at: i }),
+                None => return Err(PercentError::BadEscape { offset: i }),
             }
         } else {
             out.push(b);
@@ -960,8 +968,7 @@ fn crate_lossy(text: &str) -> String {
 fn crate_form(text: &str) -> String {
     form_urlencoded::parse(text.as_bytes())
         .next()
-        .map(|(key, _)| key.into_owned())
-        .unwrap_or_default()
+        .map_or_default(|(key, _)| key.into_owned())
 }
 
 fn any_text() -> impl Strategy<Value = String> {
@@ -973,6 +980,26 @@ proptest! {
     fn percent_decode_matches_the_byte_walk(text in escapish(), mode in modes()) {
         let got = decode(&text, mode).map(Cow::into_owned);
         prop_assert_eq!(got, reference(&text, mode));
+    }
+
+    /// `decode_into` appends what `decode` returns, after what `out` held,
+    /// and leaves `out` alone where nothing changes or it errors.
+    #[test]
+    fn percent_decode_into_appends_what_decode_returns(
+        text in any_text(),
+        mode in modes(),
+    ) {
+        let mut out = b"kept".to_vec();
+        let wrote = decode_into(&text, mode, &mut out);
+        match (decode(&text, mode), wrote) {
+            (Ok(Cow::Borrowed(_)), Ok(false)) | (Err(_), Err(_)) => {
+                prop_assert_eq!(out, b"kept");
+            }
+            (Ok(Cow::Owned(decoded)), Ok(true)) => {
+                prop_assert_eq!(out, [b"kept".as_slice(), decoded.as_bytes()].concat());
+            }
+            (want, got) => prop_assert!(false, "{want:?} against {got:?}"),
+        }
     }
 
     #[test]

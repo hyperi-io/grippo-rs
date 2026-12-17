@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/xml/xml/paths/tests.rs
+// Purpose:   Tests for reading many XML paths in one pass
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 //! XML paths read from raw documents, against roxmltree reading the same
 //! document into a tree.
 
@@ -624,8 +632,7 @@ fn found_values_borrow_when_they_can() {
 
 #[test]
 fn path_text_is_checked() {
-    let syntax =
-        |at| move |e: &XmlPathError| matches!(e, XmlPathError::Syntax { at: a, .. } if *a == at);
+    let syntax = |at| move |e: &XmlPathError| matches!(e, XmlPathError::Syntax { offset: a, .. } if *a == at);
     let cases: &[(&str, &dyn Fn(&XmlPathError) -> bool)] = &[
         ("", &|e| *e == XmlPathError::Empty),
         ("a..b", &syntax(2)),

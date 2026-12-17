@@ -1,20 +1,23 @@
 # The cel fallback
 
-`expr` lowers part of CEL and refuses the rest. With the `expr-cel` feature and `Options::fallback` set to `Fallback::Cel`, grippo runs the refused text itself on cel-rust 0.16.1, the release `crates/grippo/src/sub/expr/expr/oracle_tests.rs` already holds the lowered forms to. A consumer then runs no CEL interpreter of its own, so `size()`, NaN ordering, `+` on a list and a map, and nesting limits come out the same wherever the filter runs.
+`expr` lowers part of CEL and refuses the rest. With the `expr-cel` feature and `Options::fallback` set to `Fallback::Cel`, grippo runs the refused text itself on cel-rust 0.16.1, the release `crates/grippo/src/sub/expr/expr/cel_interpreter_tests.rs` already holds the lowered forms to. A consumer then runs no CEL interpreter of its own, so `size()`, NaN ordering, `+` on a list and a map, and nesting limits come out the same wherever the filter runs.
 
 ```rust
 use grippo::expr::{Engine, Fallback, Options, Program};
 
-let mut options = Options::default();
-options.fallback = Fallback::Cel;
-let p = Program::compile_with(r#"tags.exists(t, t == "hot")"#, &options)?;
-assert_eq!(p.engine(), Engine::Cel);
-assert!(p.matches(br#"{"tags":["hot","cold"]}"#));
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut options = Options::default();
+    options.fallback = Fallback::Cel;
+    let p = Program::compile_with(r#"tags.exists(t, t == "hot")"#, &options)?;
+    assert_eq!(p.engine(), Engine::Cel);
+    assert!(p.matches(br#"{"tags":["hot","cold"]}"#));
+    Ok(())
+}
 ```
 
 Only a refusal classed `Refused` falls back, so text cel rejects too stays the lowering's refusal. A `matches()` pattern the lowering can't build is `Refused`: cel builds it only on a branch it takes, so `true || a.matches("(")` is true, and a branch it takes fails as `EvalError::Function`, because cel gives only its message.
 
-`Program`, `ValueProgram` and `ProgramSet` all take it. Text that lowers still runs lowered, and `engine()` says which ran. A cel program displays as `cel(<text>)`. The default, `Fallback::Refuse`, stays lowered only. `fallback` is a field in every build, so a config struct holding `Options` reads the same whatever the features. Without `expr-cel`, grippo doesn't depend on cel, and `Fallback::Cel` gives a `Refusal` naming the missing feature for text that doesn't lower. In Python, `Program.compile`, `ValueProgram.compile` and `ProgramSet.compile` take `fallback=True`.
+`Program`, `ValueProgram` and `ProgramSet` all take it. Text that lowers still runs lowered, and `engine()` says which ran. A cel program displays as `cel(<text>)`. The default, `Fallback::Refuse`, stays lowered only. `fallback` is a field in every build, so a config struct holding `Options` reads the same whatever the features. Without `expr-cel`, grippo doesn't depend on cel, and `Fallback::Cel` gives a `RefusalError` naming the missing feature for text that doesn't lower. In Python, `Program.compile`, `ValueProgram.compile` and `ProgramSet.compile` take `fallback=True`.
 
 ## What it binds
 
@@ -54,11 +57,33 @@ cel's errors map onto `EvalError` as the lowered path names the same failure. An
 - A list or object the record's reader takes and cel can't is `Malformed` wherever the fallback reads it: one holding a number past `f64`, a lone surrogate escape, or nesting past 128 levels. Lowered, a comparison with a literal, `size()` and a string method look only at its type and length, so `a != 1` on `{"a":[1e999]}` is true there.
 - A filter whose value isn't a bool is `TypeMismatch`. A value expression gives a list or map as compact JSON with its keys sorted. A value JSON can't hold is an error: bytes are `TypeMismatch`, a NaN or infinity inside a list or map `OutOfRange`, and a map whose keys spell one JSON key, such as `1` and `"1"`, `DuplicateKey`, as is a map cel itself holds two equal keys in.
 
-Text cel's parser rejects is a `Malformed` `Refusal` with cel's messages as `why`, one a line, and its span the character cel's first error is at: `severity == && x` gives "Syntax error: ..." at bytes 12..13. That holds on the fallback, and with `expr-cel` built for text the lowering finds malformed. In Python the span is in `str` indices.
+Text cel's parser rejects is a `Malformed` `RefusalError` with cel's messages as `why`, one a line, and its span the character cel's first error is at: `severity == && x` gives "Syntax error: ..." at bytes 12..13. That holds on the fallback, and with `expr-cel` built for text the lowering finds malformed. In Python the span is in `str` indices. `expr::check(text, &options)` gives every one of cel's errors as a `Diag` with a byte span, a line and a character column, and `Ok(Stats)`, cel's node count and deepest comprehension, where `compile_with` compiles.
+
+## Parsing
+
+cel has two parsers: ANTLR, which `Env::parser()` returns, and a Pratt parser behind cel's `parser_pratt` feature. The fallback reads each line with the Pratt parser where it gives ANTLR's tree, and with ANTLR otherwise:
+
+- A lex error, `0X`, a raw bytes literal written `rb`, or a NUL byte goes to ANTLR, which refuses what the Pratt parser reads.
+- So does text whose nesting and operators add up past 32, where the two parsers' limits on deep text differ.
+- cel's Pratt parser expands only the standard macros and keeps no offsets. Text calling `optMap`, `optFlatMap`, `existsOne`, a `transform` macro or a three-argument `all`, `exists` or `exists_one`, a name in backticks, and `names()` go to ANTLR.
+- Any Pratt error falls back to ANTLR, so a refusal's message and span are ANTLR's.
+
+With `expr-cel-pratt` the Pratt parser has the environment's macros and offsets, so only the first two rules apply. It needs a cel with `Env::pratt_parser`: the workspace's `[patch.crates-io]` line, or the same line in yours.
+
+A test holds the routed tree to ANTLR's on every CEL conformance line, and the starts of the selections and calls `names()` reads.
+
+`instr_cel_parse` compiles the 2,609 lines once an iteration (build host, 11 Dec 2026):
+
+| Build | Instructions | Against ANTLR |
+| --- | --- | --- |
+| ANTLR only | 516,655,125 | |
+| default | 106,964,363 | -79.3% |
+| `expr-cel-pratt` | 87,885,239 | -83.0% |
+| `cel::Program::compile` | 493,361,304 | -4.5% |
 
 ## Cost
 
-A lowered filter is unchanged. With `expr-cel` on, the expr arms of the instruction workloads moved by +0.61% (W2 `conditions`), +0.18% (W2 `all`), -0.18% (W3 `has`) and +0.06% (W4 `filters`) against main, inside the 2% gate ([performance.md](performance.md#whole-workloads-in-instructions), build host, 4 Dec 2026).
+A lowered filter is unchanged. With `expr-cel` on, the expr arms of the instruction workloads moved by +0.61% (W2 `conditions`), +0.18% (W2 `all`), -0.18% (W3 `has`) and +0.06% (W4 `filters`) against main, inside the 2% gate ([benchmarks.md](benchmarks.md#whole-workloads-in-instructions), build host, 4 Dec 2026).
 
 A fallback filter costs about a microsecond and up where a lowered one costs nanoseconds, so lower what you can. cel compiles a `matches()` regex on every record, which a lowered `field.matches("re")` or `matches(field, "re")` does once. `cargo bench --bench expr --features expr-cel -- expr_fallback` runs four filters `expr` refuses over the records the `expr` group uses. The `interp` arm models a consumer that runs an interpreter on every record: a fresh standard context a record, each root it names parsed and converted whole. Medians on the build host while it was shared with other builds, 4 Dec 2026, so read them to the nearest microsecond:
 
@@ -81,6 +106,6 @@ The feature builds for `wasm32-wasip2`. A release binary that compiles one filte
 
 ## Tests
 
-With the feature on, every filter and value the oracle tests generate, 4,096 and 2,048 of them, also runs through the fallback and has to give the lowered answer, error kind included. 4,096 more add `has()` of a bare name and root keys holding a dot, under all eight mixes of `root_presence`, `missing_parent_false` and `dotted_root_keys`. The same mixes run filters on each corpus JSON file's own fields over up to 20 of its records, JSONTestSuite's malformed documents included, and the raw JSON fault tables run on both engines. A rules engine's classifier rules run under its options, and each of its `has()` rules joined by `&&` and `||` to each rule only cel runs.
+With the feature on, every filter and value the tests against cel generate, 4,096 and 2,048 of them, also runs through the fallback and has to give the lowered answer, error kind included. 4,096 more add `has()` of a bare name and root keys holding a dot, under all eight mixes of `root_presence`, `missing_parent_false` and `dotted_root_keys`. The same mixes run filters on each corpus JSON file's own fields over up to 20 of its records, JSONTestSuite's malformed documents included, and the raw JSON fault tables run on both engines. A rules engine's classifier rules run under its options, and each of its `has()` rules joined by `&&` and `||` to each rule only cel runs.
 
 2,048 more mix refused forms (two fields compared, macros, arithmetic, conversions, ternaries, list and map literals, indexes) with lowered leaves, and the fallback has to give cel's answer on a context holding every root field, over compact JSON, pretty JSON, lookups one path at a time and a parser's fields.

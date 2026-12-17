@@ -57,7 +57,7 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.14.10"
+          python-version: "3.14.11"
       - name: Refresh the rules to the latest release
         run: python3 scripts/gitleaks_rules.py | tee "${RUNNER_TEMP}/report.txt"
       - name: Open the pull request
@@ -86,7 +86,7 @@ jobs:
             cat "${RUNNER_TEMP}/report.txt"
             echo '```'
             echo
-            echo "An agent reviews this pull request. It is never merged on green CI alone. The reviewer:"
+            echo "Review the rule changes before merging. Green CI alone isn't enough. The reviewer:"
             echo
             echo "- reads the rules diff above and \`git diff\` of \`gitleaks.toml\`"
             echo "- runs the scrub parity tests and the fp recount"

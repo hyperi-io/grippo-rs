@@ -8,7 +8,6 @@
 
 use regex_automata::dfa::{Automaton, StartKind, dense};
 use regex_automata::hybrid::dfa::{Cache, DFA};
-use regex_automata::util::pool::Pool;
 use regex_automata::util::primitives::StateID;
 use regex_automata::util::start;
 use regex_automata::{Anchored, Input, MatchKind};
@@ -19,8 +18,7 @@ use std::sync::{LazyLock, Mutex, OnceLock};
 
 use super::budget::Budget;
 use crate::sub::grok::field::{Edge, Edges, Field, every};
-
-type CachePool = Pool<Cache, Box<dyn Fn() -> Cache + Send + Sync>>;
+use crate::sub::kernel::kernel::pool::Pool;
 
 /// A field regex as a DFA that reports every end, not only the one the
 /// regex prefers. The DFA can't make the field's [`crate::sub::grok::field::Edge`]
@@ -31,7 +29,7 @@ pub(super) struct Ends {
     /// byte, with no cache to borrow.
     table: Option<dense::DFA<Vec<u32>>>,
     dfa: DFA,
-    pool: CachePool,
+    pool: Pool<Cache>,
     /// [`Ends::unique`] answers, by the follow set it was asked for.
     unique: Mutex<HashMap<(u128, bool, bool), bool>>,
     /// The work every proof of [`Ends::unique`] has spent, in transition
@@ -84,10 +82,6 @@ impl Ends {
             )
             .build(regex)
             .ok()?;
-        let make = dfa.clone();
-        let pool = Pool::new(
-            Box::new(move || make.create_cache()) as Box<dyn Fn() -> Cache + Send + Sync>
-        );
         let table = dense::DFA::builder()
             .configure(
                 dense::Config::new()
@@ -103,7 +97,7 @@ impl Ends {
             edges,
             table,
             dfa,
-            pool,
+            pool: Pool::new(),
             unique: Mutex::new(HashMap::new()),
             proof_work: AtomicUsize::new(0),
             proof_cap: FIELD_PROOF_WORK,
@@ -232,7 +226,7 @@ impl Ends {
         if let Some(table) = &self.table {
             return only_in(table, h, at, budget, viable);
         }
-        let mut cache = self.pool.get();
+        let mut cache = self.pool.get(|| self.dfa.create_cache());
         let input = Input::new(h).range(at..).anchored(Anchored::Yes);
         let Ok(mut sid) = self.dfa.start_state_forward(&mut cache, &input) else {
             return End::Unsure;

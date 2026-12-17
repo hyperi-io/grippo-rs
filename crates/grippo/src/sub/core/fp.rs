@@ -292,6 +292,10 @@ pub const fn definition_hash(text: &str) -> u64 {
 struct Row {
     name: &'static str,
     estimate: FpEstimate,
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "a test holds each row to its check's definition")
+    )]
     definition: Option<u64>,
 }
 
@@ -392,14 +396,14 @@ pub fn all() -> impl Iterator<Item = (&'static str, FpEstimate)> {
 
 /// The [`definition_hash`] the check `name` of kind `kind` was counted on.
 /// `None` where the table has no row or the row has no definition.
-#[doc(hidden)]
+#[cfg(test)]
 #[must_use]
 pub fn definition(kind: &str, name: &str) -> Option<u64> {
     find(kind, name)?.definition
 }
 
 /// How many lookups the table has served in this process.
-#[doc(hidden)]
+#[cfg(test)]
 #[must_use]
 pub fn lookups() -> u64 {
     LOOKUPS.load(Ordering::Relaxed)

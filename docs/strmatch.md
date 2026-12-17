@@ -9,42 +9,47 @@ You write a regex, and strmatch runs it on the cheapest engine that gives the sa
 ```rust
 use grippo::strmatch::{Tier, OnBelowMin, StrMatcher};
 
-// Byte tier -- anchored single byte, dispatches to hay.first() == Some(b)
-let m = StrMatcher::new(r"^/")?;
-assert_eq!(m.tier(), Tier::Byte);
-assert!(m.is_match(b"/api/v1/orders"));
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Byte tier -- anchored single byte, dispatches to hay.first() == Some(b)
+    let m = StrMatcher::new(r"^/")?;
+    assert_eq!(m.tier(), Tier::Byte);
+    assert!(m.is_match(b"/api/v1/orders"));
 
-// LiteralSet tier -- alternation, dispatches to AhoCorasick
-let m = StrMatcher::new(r"AKIA|ghp_|sk_live_")?;
-assert_eq!(m.tier(), Tier::LiteralSet);
-assert!(m.is_match(b"github token: ghp_abcdef"));
+    // LiteralSet tier -- alternation, dispatches to AhoCorasick
+    let m = StrMatcher::new(r"AKIA|ghp_|sk_live_")?;
+    assert_eq!(m.tier(), Tier::LiteralSet);
+    assert!(m.is_match(b"github token: ghp_abcdef"));
 
-// Regex tier -- would fall through to the regex engine, so refuse the build
-let err = StrMatcher::builder()
-    .min_tier(Tier::LiteralSet)
-    .on_below_min(OnBelowMin::Reject)
-    .build(r"\w+@\w+")
-    .unwrap_err();
-assert!(err.to_string().contains("tier"));
+    // Regex tier -- would fall through to the regex engine, so refuse the build
+    let err = StrMatcher::builder()
+        .min_tier(Tier::LiteralSet)
+        .on_below_min(OnBelowMin::Reject)
+        .build(r"\w+@\w+")
+        .unwrap_err();
+    assert!(err.to_string().contains("tier"));
+    Ok(())
+}
 ```
 
 ## Tiers
 
-strmatch uses four of the crate's seven [`Tier`](../crates/grippo/src/sub/core/tier.rs) variants, and a fifth, `Backtracking`, with the `backtracking` feature. `Tier::class()` groups all seven by worst case, and `rank()` orders them for a `min_tier` gate.
+strmatch uses four of the crate's seven [`Tier`](../crates/grippo/src/sub/core/tier.rs) variants, a fifth, `Backtracking`, with the `backtracking` feature, and `Fixed` for the glob `*`. `Tier::class()` groups all seven by worst case, and `rank()` orders them for a `min_tier` gate.
 
 | Tier | Engine | Budget (ns) | What lands here |
 | --- | --- | --- | --- |
-| `Byte` | `memchr`, `memchr2`, `memchr3`, a one-byte `starts_with`, `ends_with` or `==` | 30 | `x`, `[xy]`, `[xyz]`, `^/`, one byte before `$` |
+| `Byte` | `memchr`, `memchr2`, `memchr3`, a one-byte `starts_with`, `ends_with` or `==`, a class test on each leading byte, and one backward scan for a chain of ASCII class runs that ends the haystack | 30 | `x`, `[xy]`, `[xyz]`, `^/`, one byte before `$`, `^[0-7]`, `^[A-Z]{2}-`, `[^ ]+$`, `\w+=\S+$` |
 | `Literal` | `memmem::Finder`, a multi-byte `starts_with`, `ends_with` or `==` | 200 | `AKIA`, `^https:`, `error$`, `^GET /` |
-| `LiteralSet` | aho-corasick over two or more literals, one linear scan. A set anchored at the end runs on the `Regex` engine, which beat a reverse scan there | 500 | `AKIA\|ghp_\|sk_live_`, anchored alternation, literal sets the extractor finds |
-| `Regex` | `regex_automata::meta::Regex`, with its prefilters | none | word boundaries, multi-line anchors, variable-length quantifiers, large classes |
+| `LiteralSet` | Two or more literals in one linear scan. Up to 64 exact literals of 2 bytes or more, or up to 8 folded literals of 3 bytes or more, search on Teddy, as the regex crate does. Iterating a set whose Teddy holds more than 16 patterns, a folded literal counting once for each case of its first 3 or 4 bytes, over dense matches switches to a walk of aho-corasick's DFA and back ([benchmarks.md](benchmarks.md#a-dense-literal-set)). One folded literal with a rare byte searches for that byte's two cases. Larger sets start on aho-corasick's noncontiguous NFA, its quickest build, and switch to the automaton aho-corasick would pick once the bytes searched repay its build ([performance.md](performance.md#building-on-demand)). A set anchored at the end runs on the `Regex` engine, which beat a reverse scan there | 500 | `AKIA\|ghp_\|sk_live_`, anchored alternation, literal sets the extractor finds |
+| `Regex` | `regex_automata::meta::Regex`, with its prefilters. It starts on its lazy DFA and rebuilds with meta's dense DFA once the bytes searched repay the build ([performance.md](performance.md#building-on-demand)) | none | word boundaries, multi-line anchors, variable-length quantifiers, large classes |
 | `Backtracking` | fancy-regex, opt-in | none | lookaround and backreferences, which the other engines reject |
 
-The budgets are indicative ns a call on a haystack of about 200 bytes, from `crates/grippo/benches/strmatch.rs`. [performance.md](performance.md) has the bench figures, and `StrMatcher::cost()` returns the table row for a matcher's engine.
+The budgets are indicative ns a call on a haystack of about 200 bytes, from `crates/grippo/benches/strmatch.rs`. [benchmarks.md](benchmarks.md) has the bench figures, and `StrMatcher::cost()` returns the table row for a matcher's engine.
 
 A pattern with lookaround or a backreference, such as `(?<!\d)\d{4}(?!\d)`, fails by default with `BuildError::Syntax` and a hint that names the feature. With the `backtracking` feature and `backtracking(true)` on the builder, it runs on fancy-regex at `Tier::Backtracking`, below `Regex` for a `min_tier` gate. Only a pattern regex-syntax rejects goes there. It logs and counts like a regex fall-through.
 
-A search that passes fancy-regex's backtracking limit counts as no match: `is_match` is false, a replace borrows the input and a split gives it back as one piece. The `try_` calls, `try_is_match`, `try_find`, `try_find_iter`, `try_captures`, `try_replacen`, `try_splitn`, `try_is_match_str`, `try_find_str`, `try_find_iter_str` and `try_replacen_str`, return `Err(BacktrackLimit)` there instead, so a filter can tell a miss from a search that didn't finish. fancy-regex reads bytes as UTF-8, so its `.` and classes skip invalid bytes.
+A search that passes fancy-regex's backtracking limit counts as no match: `is_match` is false, a replace borrows the input and a split gives it back as one piece. The `try_` calls, `try_is_match`, `try_find`, `try_find_iter`, `try_captures`, `try_replacen`, `try_splitn`, `try_is_match_str`, `try_find_str`, `try_find_iter_str` and `try_replacen_str`, return `Err(BacktrackLimitError)` there instead, so a filter can tell a miss from a search that didn't finish. fancy-regex reads bytes as UTF-8, so its `.` and classes skip invalid bytes.
+
+The limit counts backtracks, not steps, and each backtrack into a backreference compares it again. `^(a+)+\1$` on a line of `a`s ending in `b` takes 1.9M instructions at 4,096 bytes and 31M at 32,768, about the square of the length, well inside the limit.
 
 ### Classification
 
@@ -135,7 +140,7 @@ flowchart LR
 | Question | Yes means | `reason()` |
 | --- | --- | --- |
 | Blocking feature? | A word boundary, a multi-line anchor, a quantifier of variable length, or a class too large to list as bytes | `word-boundary`, `multiline-anchor`, `unbounded-quantifier`, `unicode-class` |
-| One byte or one literal? | A byte, a set of up to three bytes, or one literal, anchored or not | `shape:...` |
+| One byte or one literal? | A byte, a set of up to three bytes, or one literal, anchored or not | `byte:...` on the byte tier, `literal:...` on the literal tier |
 | Exact literal set? | An alternation of exact literals, or a pattern regex-syntax's literal extractor reduces to one, such as `^/api/(orders\|users\|carts)$` | `literal-only:...` |
 
 A pattern that answers no to all three runs on the regex engine with the reason `complex-shape`. Each matcher has a `reason()`, and on the regex tier a `hint()` that says what to change.
@@ -240,6 +245,8 @@ A pattern that falls through to `Regex` logs one WARN per distinct pattern per p
 `StrMatcherSet` compiles many patterns at once, and each keeps its tier. Unanchored `Byte`, `Literal` and `LiteralSet` patterns fold into one shared leftmost-longest automaton, so one scan covers them all. Anchored and `Regex` patterns stay separate.
 
 ```rust
+use grippo::strmatch::{StrMatcherSet, Tier};
+
 let set = StrMatcherSet::new([
     r"^/api/",  // Literal (multi-byte starts_with)
     r"^/v2/",   // Literal (multi-byte starts_with)
@@ -256,23 +263,28 @@ assert_eq!(counts.total(), 4);
 
 `find` returns the leftmost match across the set, with ties going to input order. `find_iter` collects every non-overlapping match.
 
-`ascii_case_insensitive(true)` passes the flag to the automaton. `memchr` and `memmem` can't fold case, so a single literal goes to a one-element automaton. The pattern isn't wrapped in `(?i:...)`, because that expands each literal into per-byte case classes and loses the literal fast path. The regex tier and the capture engine run on a copy of the pattern with each ASCII letter folded, so every tier folds ASCII and nothing else: the Kelvin sign is never `k`. The fold is applied before a class is negated, as `(?i)` applies it, so `[^a]` matches neither `a` nor `A`. The backtracking tier folds Unicode.
+`ascii_case_insensitive(true)` passes the flag to the automaton. `memchr` and `memmem` can't fold case, so a single literal goes to a one-element automaton. An inline `(?i-u)` on a literal takes the same automaton, and so does `(?i)` unless a letter folds past ASCII (`s` to U+017F, `k` to the Kelvin sign), which keeps the pattern on the regex tier. The regex tier and the capture engine run on a copy of the pattern with each ASCII letter folded, so every tier folds ASCII and nothing else: the Kelvin sign is never `k`. The fold is applied before a class is negated, as `(?i)` applies it, so `[^a]` matches neither `a` nor `A`. The backtracking tier folds Unicode.
 
 ## Captures, replace and split
 
 The cheapest engine still decides whether there's a match. On a literal tier, a pattern with groups also builds a regex engine, and that runs only on a hit, anchored at the start the literal engine found.
 
 ```rust
-let m = StrMatcher::new(r"(\d+)-(\d+)")?;
-let caps = m.captures(b"10-20").unwrap();
-assert_eq!(caps.get(2).map(|g| (g.start, g.end)), Some((3, 5)));
+use grippo::strmatch::{ReplaceSyntax, StrMatcher};
 
-let swap = m.replacement("$2-$1", ReplaceSyntax::Rust);
-assert_eq!(m.replace_all(b"10-20", &swap).as_ref(), b"20-10");
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let m = StrMatcher::new(r"(\d+)-(\d+)")?;
+    let caps = m.captures(b"10-20").unwrap();
+    assert_eq!(caps.get(2).map(|g| (g.start, g.end)), Some((3, 5)));
 
-let gaps = StrMatcher::new(r"\s+")?;
-let pieces: Vec<&[u8]> = gaps.splitn(b"a  b c", 2).collect();
-assert_eq!(pieces, [&b"a"[..], b"b c"]);
+    let swap = m.replacement("$2-$1", ReplaceSyntax::Rust);
+    assert_eq!(m.replace_all(b"10-20", &swap).as_ref(), b"20-10");
+
+    let gaps = StrMatcher::new(r"\s+")?;
+    let pieces: Vec<&[u8]> = gaps.splitn(b"a  b c", 2).collect();
+    assert_eq!(pieces, [&b"a"[..], b"b c"]);
+    Ok(())
+}
 ```
 
 - `captures_into` writes into room from `create_captures`, so a search allocates nothing. `captures` and `captures_iter` allocate for you. Groups resolve by index or name, `group_names` and `group_index` list them.
@@ -291,8 +303,11 @@ Patterns and replacements written for Java's regex need readings the regex crate
 use grippo::Dialect;
 use grippo::strmatch::StrMatcher;
 
-let m = StrMatcher::builder().dialect(Dialect::Java).build(r"\p{Alpha}+\h*\Z")?;
-assert_eq!(m.dialect(), Dialect::Java);
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let m = StrMatcher::builder().dialect(Dialect::Java).build(r"\p{Alpha}+\h*\Z")?;
+    assert_eq!(m.dialect(), Dialect::Java);
+    Ok(())
+}
 ```
 
 The dialect reads a pattern through an allowlist of Java's grammar, rewriting it to the regex crate's syntax once at build time. Anything outside the list fails with `BuildError::Dialect`, its hint naming the construct, so a Java pattern is read as Java reads it or refused, never read another way.
@@ -410,7 +425,7 @@ An empty match may follow a match and the search after an empty match resumes on
 
 A search resumes where the last match ended, as `lastIndex` leaves it, so an empty match may sit right after a match and at the end of the haystack. After an empty match it moves on one character.
 
-Without `u`, JavaScript reads a character outside the BMP as two units, and strmatch reads it as one, as `u` does. `/^.$/` matches such a character here and not in JavaScript, and `/^..$/` the reverse. The two agree on a haystack with none, and no flag changes that here. The oracle leaves a haystack that has one out of the comparison for a pattern with no `u`.
+Without `u`, JavaScript reads a character outside the BMP as two units, and strmatch reads it as one, as `u` does. `/^.$/` matches such a character here and not in JavaScript, and `/^..$/` the reverse. The two agree on a haystack with none, and no flag changes that here. The comparison with node leaves a haystack that has one out for a pattern with no `u`.
 
 It refuses, by name: the legacy octal and identity escapes of the web-compatibility rules, `\k` with no named group, an interval with its bounds backwards or past 1000, a lone `{` under `u`, a group repeated more than once that can match empty (JavaScript rejects an iteration that matches nothing and backtracks into a longer one, which the regex engines don't), a quantifier after an anchor or lookaround, a class range ending in `\d`, a `-` after a class, the modifiers `(?i:...)` and a group name used twice. A backreference is read only when its group has always taken part by then, since JavaScript matches the empty string for one that hasn't and the backtracking tier fails. One inside a lookbehind, one under `i`, and a capture group inside a lookbehind are refused. `\b` under both `i` and `u` is refused, as JavaScript then counts U+017F and U+212A as word characters. `\u` surrogate escapes, and a character outside the BMP before a quantifier or in a class without `u`, are refused as well.
 
@@ -431,7 +446,7 @@ It refuses, by name: the legacy octal and identity escapes of the web-compatibil
 | `(?aiLmsux)` at the start, `(?i:...)`, `(?-i:...)` | flags for the whole pattern, and scoped to a group for `i m s x` |
 | `{,n}` | zero to n |
 | `\x41`, `\u00e9`, `\U0001f600`, `\101`, `\0` | the character each names |
-| `(?>...)`, `a++`, lookaround, `\1`, a Unicode `\b` or `\B`, `m` with `$` | the backtracking tier with `backtracking(true)`. A lookbehind must be one width, as CPython requires |
+| `(?>...)`, `a++`, lookaround, `\1`, a Unicode `\b` or `\B` | the backtracking tier with `backtracking(true)`. A lookbehind must be one width, as CPython requires |
 
 A search that finds an empty match looks for a non-empty one at the same place before moving on, as `finditer` and `sub` do since 3.7.
 
@@ -441,7 +456,7 @@ It refuses, by name:
 - what CPython reads and this doesn't: conditionals `(?(1)a|b)`, `\N{name}`, `a` or `u` inside a scoped group, a backreference under `i` (CPython compares by case folding, the backtracking tier as written) and a capture group in a lookbehind.
 - a pattern that can match empty, with a lazy repeat or an empty branch before another branch, for the empty-match retry above.
 
-`scripts/dialect_oracle.py python corpus` runs CPython 3.14.10 over 430 patterns from public MIT and BSD code, each named by source line and commit, on 29 haystacks. With the backtracking tier built, 425 read with CPython's matches and 5 refuse by name: two conditionals, two lazy repeats that can match empty and a backreference under `i`. Without it, 360 read. `scripts/dialect_oracle.py python random` writes the same for seeded random patterns, which the test reads from `GRIPPO_DIALECT_PYTHON_FIXTURE`.
+`scripts/dialect_oracle.py python corpus` runs CPython 3.14.10 over 430 patterns from public MIT and BSD code, each named by source line and commit, on 29 haystacks. With the backtracking tier built, 425 read with CPython's matches and 5 refuse by name: two conditionals, two lazy repeats that can match empty and a backreference under `i`. Without it, 362 read. `scripts/dialect_oracle.py python-multiline corpus` runs CPython over the multi-line `$` patterns of that corpus and our own, on real syslog lines joined by LF and by CRLF. `scripts/dialect_oracle.py python random` writes the same for seeded random patterns, which the test reads from `GRIPPO_DIALECT_PYTHON_FIXTURE`.
 
 ## Replacement syntaxes
 
@@ -492,11 +507,13 @@ A `Signature` is the cheapest test that says "definitely not this one". It fires
 
 ## Signature sets
 
-A `SignatureSet` tests a span's start against the anchored literals first, then runs every other literal in one overlapping aho-corasick pass. That pass runs only for the signatures still possible, and reads no further than they need: a span that starts none of them, in a set with no unbounded literal, costs the same at 64 bytes and at 1 KB ([performance.md](performance.md#detecting-a-format)). With 8 literals or fewer still possible, it searches for each on its own, at less cost than the automaton. Folded signatures' literals go into a second automaton that folds ASCII case, so no lower-cased copy is needed.
+A `SignatureSet` tests a span's start against the anchored literals first, then runs every other literal in one overlapping aho-corasick pass. That pass runs only for the signatures still possible, and reads no further than they need: a span that starts none of them, in a set with no unbounded literal, costs the same at 64 bytes and at 1 KB ([benchmarks.md](benchmarks.md#detecting-a-format)). With 8 literals or fewer still possible, it searches for each on its own, at less cost than the automaton. Folded signatures' literals go into a second automaton that folds ASCII case, so no lower-cased copy is needed.
 
 A literal shared by many signatures is found once. Its signatures are counted at its first hit, and a later hit visits just the `any_of` uses with a `verify`. On a 2,696-signature set from a user-agent rule table the pass went from about 23 us a string to 6 us (30 Nov 2026, one core, release build without PGO, host not recorded, indicative). Counting once cut the uses walked by 7%, and the rest is per-use work. Nested literals are both reported:
 
 ```rust
+use grippo::strmatch::{Signature, SignatureSet};
+
 let short = Signature::builder().any_of(["key"]).build().unwrap();
 let long = Signature::builder().any_of(["apikey"]).build().unwrap();
 let set = SignatureSet::new([&short, &long]).unwrap();
@@ -510,6 +527,8 @@ assert_eq!(hits, [0, 1]);
 A signature reports its first firing hit. With `every_hit(true)` a set reports each `any_of` hit that fires it, in span and offset order, for a caller that reads on from every hit, such as a header after each `CEF:`. A set with such a signature always runs the automaton.
 
 ```rust
+use grippo::strmatch::{Signature, SignatureSet};
+
 let opener = Signature::builder().any_of(["CEF:"]).every_hit(true).build().unwrap();
 let set = SignatureSet::new([&opener]).unwrap();
 let mut at = Vec::new();
@@ -520,6 +539,8 @@ assert_eq!(at, [0, 8]);
 `for_each_match_spans` and `best_spans` read a record's spans together, such as a body and its header fields. A signature reads every span, or those its anchor starts. `all_of` literals pool across them, while an `any_of` hit, `within` and the `verify` cap stay per span. `SignatureMatch::span` names the hit's span:
 
 ```rust
+use grippo::strmatch::{Signature, SignatureSet};
+
 let key_set = Signature::builder().all_of(["IN=", " SRC="]).build().unwrap();
 let tag = Signature::builder().any_of(["Tag:"]).build().unwrap();
 let set = SignatureSet::new([&key_set, &tag]).unwrap();
@@ -536,8 +557,8 @@ assert_eq!(hits, [(0, 0), (1, 1)]);
 | `StrMatcher::new(pattern)`, `StrMatcher::builder()` | compile with defaults, or with `min_tier`, `on_below_min`, case folding, `ascii_classes`, `java_line_end`, `java_dot`, `java_empty_matches` and `backtracking` |
 | `StrMatcher::is_match`, `find`, `find_iter` | match, first match, every non-overlapping match |
 | `StrMatcher::captures`, `captures_into`, `captures_iter`, `create_captures`, `group_len`, `group_names`, `group_index` | capture groups of one match or every match |
-| `StrMatcher::replacement`, `try_replacement`, `replace`, `replacen`, `replace_all`, `split`, `splitn` | replace and split. `try_replacement` returns a `ReplaceError` where Java throws |
-| `StrMatcher::try_is_match`, `try_find`, `try_find_iter`, `try_captures`, `try_replacen`, `try_splitn` | the same, `Err(BacktrackLimit)` where the backtracking tier gave up. The `_str` forms are `try_is_match_str`, `try_find_str`, `try_find_iter_str` and `try_replacen_str` |
+| `StrMatcher::replacement`, `try_replacement`, `replace`, `replacen`, `replace_all`, `split`, `splitn` | replace and split. `try_replacement` returns a `ReplaceError` where Java, Python or sed refuses the replacement |
+| `StrMatcher::try_is_match`, `try_find`, `try_find_iter`, `try_captures`, `try_replacen`, `try_splitn` | the same, `Err(BacktrackLimitError)` where the backtracking tier gave up. The `_str` forms are `try_is_match_str`, `try_find_str`, `try_find_iter_str` and `try_replacen_str` |
 | `StrMatcher::replace_str`, `replacen_str`, `replace_all_str` | replace over a `&str`, giving `Cow<str>` with no UTF-8 pass over the result |
 | `StrMatcher::is_match_str`, `find_str`, `find_iter_str`, `captures_str`, `captures_into_str`, `captures_iter_str`, `split_str`, `splitn_str` | match, find, capture and split over a `&str`, never at an offset inside a character. `split_str` gives `&str` pieces |
 | `Captures::get`, `name`, `is_match`, `group_len`, `expand` | one match's groups, and a replacement filled from them |
@@ -554,4 +575,4 @@ assert_eq!(hits, [(0, 0), (1, 1)]);
 | `SignatureSet::for_each_match_spans`, `best_spans`, `SignatureMatch { index, at, span }` | several spans of one record taken together |
 | `SignatureError::EmptyLiteral`, `TooManyAllOf`, `TooMany`, `Automaton` | signature build errors |
 
-`Match { start, end }` and `SetMatch { start, end, pattern_idx }` are end-exclusive byte offsets: `&hay[start..end]` is the match.
+`Match { start, end }` and `SetMatch { start, end, index }` are end-exclusive byte offsets: `&hay[start..end]` is the match.

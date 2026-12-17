@@ -17,20 +17,33 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::OnceLock;
+
+use wide::u8x16;
 
 use crate::sub::core::Value;
+use crate::sub::core::escape::{Spelling, push_quoted};
+use crate::sub::core::hex;
 use crate::sub::core::lease::{Lease, Scratch};
+use crate::sub::core::path::same_bytes;
+use crate::sub::core::space::{json_space, skip_space};
+use crate::sub::kernel::kernel::ByteClass;
+use crate::sub::kernel::kernel::route::{Pick, Routes, Way};
 
-use super::{Kind, Miss, Node, PlainLiteral, Reads as PathSet, Record, Walk, Wanted, number};
+use super::{
+    Kind, Miss, Node, PlainLiteral, Reads as PathSet, Record, Walk, Wanted, find_or_add, number,
+};
 use crate::sub::record::json::{
-    Path as JsonPath, Paths, Slot, Slots, Values, in_range, string_pieces,
+    MAX_DEPTH, Path as JsonPath, Paths, Slot, Slots, Values, in_range, string_pieces,
 };
 use crate::sub::record::number::NumberReading;
 use crate::sub::record::path::unescape;
 
 mod keyed;
+mod roots;
+
+use roots::{Absent, Roots};
 
 /// Raw JSON bytes, read as a record. A record with duplicate keys is outside
 /// what's defined.
@@ -93,8 +106,13 @@ impl<'a> Json<'a> {
         if path.is_empty() {
             return Err(Miss::MissingRoot);
         }
+        if path.len() > MAX_DEPTH {
+            return self.too_deep::<B, K>(path);
+        }
         let lookup = match B::lookup_class(self.bytes, path) {
-            Lookup::Fault => self.into_number::<B, K>(path).unwrap_or(Lookup::Fault),
+            Lookup::Fault => self
+                .into_number::<B, K>(path, named)
+                .unwrap_or(Lookup::Fault),
             lookup => lookup,
         };
         if let Lookup::Found(raw) = lookup {
@@ -128,22 +146,45 @@ impl<'a> Json<'a> {
 
     /// A lookup that faulted stepping into a number, read as the miss it
     /// gives on a number in a double's range: sonic-rs refuses one past that
-    /// range as it steps into it. The deepest parent that reads clean must be
-    /// that number. `None` for any other fault.
+    /// range as it steps into it. The compiled reader names the step that read
+    /// into a value that isn't an object, and one lookup checks that value is
+    /// a number. `None` for any other fault.
     #[cold]
-    fn into_number<B: Reads, K: AsRef<str>>(self, path: &[K]) -> Option<Lookup<'a>> {
-        for step in (1..path.len()).rev() {
-            match B::lookup_class(self.bytes, &path[..step]) {
-                Lookup::Fault => {}
-                Lookup::Found(raw)
-                    if matches!(raw.as_bytes().first(), Some(b'-' | b'0'..=b'9')) =>
-                {
-                    return span_in(self.bytes, raw).map(|s| Lookup::Missed(s.start + 1));
-                }
-                _ => return None,
+    fn into_number<B: Reads, K: AsRef<str>>(
+        self,
+        path: &[K],
+        named: Option<&NamedPaths>,
+    ) -> Option<Lookup<'a>> {
+        let local = NamedPaths::new();
+        let paths = named.unwrap_or(&local).get_or_init(|| one_path(path));
+        let step = paths
+            .as_ref()?
+            .read(self.bytes, |values| match values.get(0) {
+                Some(Slot::WrongParentType(step @ 1..)) => Some(step),
+                _ => None,
+            })?;
+        match B::lookup_class(self.bytes, &path[..step]) {
+            Lookup::Found(raw) if matches!(raw.as_bytes().first(), Some(b'-' | b'0'..=b'9')) => {
+                span_in(self.bytes, raw).map(|s| Lookup::Missed(s.start + 1))
             }
+            _ => None,
         }
-        None
+    }
+
+    /// A path of more than [`MAX_DEPTH`] keys, read no deeper than a record
+    /// grippo accepts nests: what its first [`MAX_DEPTH`] keys give when they
+    /// miss, a step into a list or a whole scalar there, and `Malformed` for an
+    /// object nested past that depth or a scalar cut short.
+    #[cold]
+    #[inline(never)]
+    fn too_deep<B: Reads, K: AsRef<str>>(self, path: &[K]) -> Result<&'a str, Miss> {
+        let raw = self.find_on_with::<B, K>(&path[..MAX_DEPTH], None)?;
+        Err(match raw.as_bytes().first() {
+            Some(b'[') => Miss::WrongParentType,
+            Some(b'{') => Miss::Malformed,
+            _ if scalar_whole(raw) => Miss::WrongParentType,
+            _ => Miss::Malformed,
+        })
     }
 
     /// Why a lookup of `path` found nothing, as the compiled path reader says
@@ -181,7 +222,7 @@ impl<'a> Json<'a> {
             if !head.is_ascii() && std::str::from_utf8(head).is_err() {
                 return Err(Miss::Malformed);
             }
-            from_slot(slot, path.len())
+            from_slot(slot)
         })
     }
 
@@ -231,10 +272,9 @@ impl<'a> Json<'a> {
     /// since a read of it finds no key.
     #[must_use]
     pub fn is_closed(bytes: &[u8]) -> bool {
-        let space = |b: &u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r');
         let bytes = Json::without_bom(bytes);
-        match bytes.iter().find(|b| !space(b)) {
-            Some(b'{') => bytes.iter().rev().find(|b| !space(b)) == Some(&b'}'),
+        match bytes.iter().find(|&&b| !json_space(b)) {
+            Some(b'{') => bytes.iter().rev().find(|&&b| !json_space(b)) == Some(&b'}'),
             _ => true,
         }
     }
@@ -266,8 +306,8 @@ impl<'a> Record<'a> for Json<'a> {
         reads: &PathSet,
         wanted: &Wanted,
         out: F,
-    ) {
-        self.find_some_leased(reads.plan(), wanted, out);
+    ) -> bool {
+        self.find_some_on(reads.plan(), wanted, true, out)
     }
 
     /// Through the set's compiled form, which holds each root key's finder.
@@ -305,19 +345,21 @@ impl<'a> Record<'a> for Json<'a> {
     }
 
     /// A string whose bytes between its quotes are `plain`'s is `plain`, and
-    /// one with other bytes and no backslash isn't. A string holding a
-    /// backslash may spell `plain` with an escape, so the caller decodes.
+    /// one with other bytes and no backslash or control byte isn't. A string
+    /// holding a backslash may spell `plain` with an escape, and one holding a
+    /// control byte is `Malformed`, so the caller reads both.
     fn is_plain_str(self, at: &'a str, plain: &PlainLiteral) -> Option<bool> {
         let inner = between_quotes(at)?.as_bytes();
         if same_bytes(inner, plain.as_str().as_bytes()) {
             return Some(true);
         }
-        (!has_backslash(inner)).then_some(false)
+        (!has_escape_or_control(inner)).then_some(false)
     }
 
-    /// With no backslash a string's text is the bytes between its quotes.
+    /// With no backslash or control byte a string's text is the bytes between
+    /// its quotes.
     fn plain_str(self, at: &'a str) -> Option<&'a str> {
-        between_quotes(at).filter(|inner| !has_backslash(inner.as_bytes()))
+        between_quotes(at).filter(|inner| !has_escape_or_control(inner.as_bytes()))
     }
 
     #[allow(clippy::type_complexity, reason = "the trait's signature")]
@@ -335,7 +377,7 @@ impl<'a> Walk<'a> for Json<'a> {
     fn walk_named<F: FnMut(Node<'a, &'a str>)>(
         self,
         visit: F,
-        _names: &dyn Fn(super::Name<'_>),
+        _names: &dyn Fn(super::Name<'_>, super::NameKeys<'_>),
     ) -> Result<(), Miss> {
         self.walk(visit)
     }
@@ -375,10 +417,20 @@ impl Scratch for WalkBufs {
 
 #[cfg(test)]
 thread_local! {
-    /// The nodes the last one-pass read of a set entered.
-    static VISITED: Cell<usize> = const { Cell::new(0) };
     /// The paths the last keyed scan settled, one bit each.
     static KEYED: Cell<u64> = const { Cell::new(0) };
+    /// The route a test sends each strict read down, `None` for the pick.
+    static ROUTE: Cell<Option<Way>> = const { Cell::new(None) };
+}
+
+/// The route `routes` picks for the next strict read.
+#[inline]
+fn route_pick(routes: &Routes) -> Pick {
+    #[cfg(test)]
+    if let Some(way) = ROUTE.get() {
+        return Pick { way, learn: false };
+    }
+    routes.pick()
 }
 
 thread_local! {
@@ -500,7 +552,10 @@ impl<'a> Json<'a> {
         mut out: impl FnMut(usize, Result<&'a str, Miss>),
     ) {
         let wanted = Wanted::all();
-        let Some(absent) = self.find_all_prefix::<B>(read, &wanted, &mut out) else {
+        if self.find_unread::<B>(read, &wanted, &mut out) {
+            return;
+        }
+        let Some(absent) = self.find_ruled_out(read, &wanted, &mut out) else {
             return;
         };
         if !batch && !self.batch_pays::<B>(read, &absent, &wanted) {
@@ -525,96 +580,160 @@ impl<'a> Json<'a> {
         self,
         read: &ReadPlan,
         wanted: &Wanted,
-        mut out: impl FnMut(usize, Result<&'a str, Miss>),
+        out: impl FnMut(usize, Result<&'a str, Miss>),
     ) {
-        let Some(absent) = self.find_all_prefix::<Active>(read, wanted, &mut out) else {
-            return;
-        };
-        if let Some(tree) = &read.keyed
-            && let Some((want, live)) = self.keyed_live(read, tree, &absent, wanted)
-        {
-            let left = self.find_keyed(tree, want, live, &mut out);
-            if left != 0 {
-                self.find_left(read, left, out);
-            }
-            return;
+        self.find_some_on(read, wanted, false, out);
+    }
+
+    /// [`Json::find_some_leased`], which with `skip` may give `out` no call
+    /// for a path that is `MissingRoot`, and then returns `true`.
+    fn find_some_on(
+        self,
+        read: &ReadPlan,
+        wanted: &Wanted,
+        skip: bool,
+        mut out: impl FnMut(usize, Result<&'a str, Miss>),
+    ) -> bool {
+        if self.find_unread::<Active>(read, wanted, &mut out) {
+            return false;
         }
+        if Active::STRICT
+            && let Some(tree) = read.keyed()
+            && let Some(live) = tree.live(0, wanted)
+        {
+            return self.find_routed(read, tree, wanted, live, skip, out);
+        }
+        // Ruling roots out only shrinks the live paths, so no scan pays now.
+        let Some(absent) = self.find_ruled_out(read, wanted, &mut out) else {
+            return false;
+        };
         if !self.batch_pays::<Active>(read, &absent, wanted) {
-            return self.find_all_alone::<Active>(read, &absent, wanted, out);
+            self.find_all_alone::<Active>(read, &absent, wanted, out);
+            return false;
         }
         read.paths
             .read_some(self.bytes, &read.slots_of(wanted), |values| {
-                #[cfg(test)]
-                VISITED.set(values.visited());
                 self.find_all_values::<Active>(read, &values, &absent, wanted, out);
             });
+        false
     }
 
-    /// The paths of `left`, one bit each, that a keyed scan gave nothing,
-    /// each found on its own. Their roots aren't ruled out.
-    // Not through `find_all_alone`: a second caller there costs the fill its
-    // inlined copy, where `wanted` is a constant.
+    /// Path `i` of `read` found on its own, as [`Record::find`] finds it.
     #[cold]
     #[inline(never)]
-    fn find_left(
-        self,
-        read: &ReadPlan,
-        left: u64,
-        mut out: impl FnMut(usize, Result<&'a str, Miss>),
-    ) {
-        let mut bits = left;
-        while bits != 0 {
-            let i = bits.trailing_zeros() as usize;
-            bits &= bits - 1;
-            let found = self.find_on_with::<Active, _>(&read.paths_keys[i], read.named.get(i));
-            out(i, self.broken(found));
-        }
+    fn find_left(self, read: &ReadPlan, i: usize) -> Result<&'a str, Miss> {
+        self.find_planned_on::<Active>(read, i)
     }
 
-    /// The paths `wanted` names and the ones of them a keyed scan reads, one
-    /// bit each, where the backend is strict, two or more have a root the
-    /// record may hold and no batched read pays more.
-    #[inline]
-    fn keyed_live(
+    /// The paths `wanted` names, `live` of them in the tree, read by the
+    /// route [`ReadPlan::routes`] picks: the keyed scan, or a search for each
+    /// root key and then a scan of the roots the record holds, which stops
+    /// once it has them, or a find of the one path left.
+    fn find_routed(
         self,
         read: &ReadPlan,
         tree: &keyed::KeyTree,
-        absent: &Absent,
         wanted: &Wanted,
-    ) -> Option<(u64, u64)> {
-        if !Active::STRICT || tree.one_left(absent.low) {
-            return None;
+        live: (u64, u64),
+        skip: bool,
+        mut out: impl FnMut(usize, Result<&'a str, Miss>),
+    ) -> bool {
+        let pick = route_pick(&read.routes);
+        let len = self.bytes.len();
+        if pick.way == SCAN {
+            let (skipped, walked) = self.find_keyed(read, tree, wanted, live, 0, skip, out);
+            if pick.learn {
+                read.routes.learn(SCAN, walk_cost(tree, walked), len);
+            }
+            return skipped;
         }
-        let n = read.keys.len();
-        let want = if wanted.is_all() {
-            u64::MAX >> (64 - n)
-        } else {
-            (0..n).filter(|&i| wanted.has(i)).fold(0, |m, i| m | 1 << i)
+        let searched = read.search_cost(len);
+        let Some(absent) = self.find_ruled_out(read, wanted, &mut out) else {
+            if pick.learn {
+                read.routes.learn(SEARCH, searched, len);
+            }
+            return false;
         };
-        let live = want & tree.paths() & !tree.under_roots(absent.low);
-        let count = live.count_ones() as usize;
-        let batched = count >= BATCH_PATHS && BATCH_BYTES.contains(&self.bytes.len());
-        (count >= 2 && !batched).then_some((want, live))
+        let Some(live) = tree.live(absent.low, wanted) else {
+            if pick.learn {
+                read.routes
+                    .learn(SEARCH, searched + key_search_cost(len), len);
+            }
+            return self.find_one_left(read, tree, wanted, &absent, skip, out);
+        };
+        let (skipped, walked) = self.find_keyed(read, tree, wanted, live, absent.low, skip, out);
+        if pick.learn {
+            read.routes
+                .learn(SEARCH, searched + walk_cost(tree, walked), len);
+        }
+        skipped
     }
 
-    /// The paths of `live` read in one strict pass with `tree`, and the rest
-    /// of `want` given `MissingRoot`. The paths the scan left come back.
+    /// The paths `wanted` names where the roots `absent` rules out leave a
+    /// keyed scan one tree path at most, so `tree` has no leaves: that path
+    /// found alone at its root's hit, and the rest `MissingRoot`, which with
+    /// `skip` `out` isn't given. Gives `skip`.
+    fn find_one_left(
+        self,
+        read: &ReadPlan,
+        tree: &keyed::KeyTree,
+        wanted: &Wanted,
+        absent: &Absent,
+        skip: bool,
+        mut out: impl FnMut(usize, Result<&'a str, Miss>),
+    ) -> bool {
+        let want = tree.want(wanted);
+        let gone = want & tree.ruled_out(absent.low);
+        for i in tree.plan_paths(want & !gone) {
+            out(
+                i,
+                self.find_planned_at::<Active>(read, i, absent.hit(read.root_of[i])),
+            );
+        }
+        if !skip {
+            tree.missing_roots(gone, wanted, &mut out);
+        }
+        skip
+    }
+
+    /// The paths `wanted` names read in one strict pass with `tree`: the tree
+    /// paths of `live` and the leaves, with the tree paths of `want` not in
+    /// `live`, the leaves of the roots `absent` rules out, one bit a root,
+    /// and every path with no keys given `MissingRoot`. What the scan leaves
+    /// is found alone. Gives what the scan walked.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the read, its tree and its sink, and the route's rule-out"
+    )]
     fn find_keyed(
         self,
+        read: &ReadPlan,
         tree: &keyed::KeyTree,
-        want: u64,
-        live: u64,
-        out: &mut impl FnMut(usize, Result<&'a str, Miss>),
-    ) -> u64 {
-        let left = tree.scan(self.bytes, live, out);
+        wanted: &Wanted,
+        (want, live): (u64, u64),
+        absent: u128,
+        skip: bool,
+        mut out: impl FnMut(usize, Result<&'a str, Miss>),
+    ) -> (bool, keyed::Walked) {
+        let mut hits = tree.hits(wanted, absent, |i| {
+            if !skip {
+                out(i, Err(Miss::MissingRoot));
+            }
+        });
+        let (left, walked) = tree.scan(self.bytes, live, &mut hits, &mut out);
         #[cfg(test)]
         KEYED.set(live & !left);
-        let mut ruled_out = want & !live;
-        while ruled_out != 0 {
-            out(ruled_out.trailing_zeros() as usize, Err(Miss::MissingRoot));
-            ruled_out &= ruled_out - 1;
+        if !skip {
+            tree.missing_roots(want & !live, wanted, &mut out);
         }
-        left
+        for i in tree.plan_paths(left) {
+            std::hint::cold_path();
+            out(i, self.find_left(read, i));
+        }
+        if hits.any_left() && !(skip && hits.closed()) {
+            tree.leaves_left(&hits, |i| self.find_left(read, i), out);
+        }
+        (skip, walked)
     }
 
     /// Whether one read of the paths beats a lookup of each. A strict backend
@@ -624,7 +743,7 @@ impl<'a> Json<'a> {
     fn batch_pays<B: Reads>(self, read: &ReadPlan, absent: &Absent, wanted: &Wanted) -> bool {
         !B::STRICT
             || (BATCH_BYTES.contains(&self.bytes.len())
-                && (0..read.keys.len())
+                && (0..read.paths_keys.len())
                     .filter(|&i| wanted.has(i) && !read.is_absent(i, absent))
                     .count()
                     >= BATCH_PATHS)
@@ -640,48 +759,52 @@ impl<'a> Json<'a> {
         wanted: &Wanted,
         mut out: impl FnMut(usize, Result<&'a str, Miss>),
     ) {
-        for i in (0..read.keys.len()).filter(|&i| wanted.has(i)) {
+        for i in (0..read.paths_keys.len()).filter(|&i| wanted.has(i)) {
             out(
                 i,
                 if read.is_absent(i, absent) {
                     Err(Miss::MissingRoot)
                 } else {
-                    self.broken(self.find_on_with::<B, _>(&read.paths_keys[i], read.named.get(i)))
+                    self.find_planned_at::<B>(read, i, absent.hit(read.root_of[i]))
                 },
             );
         }
     }
 
-    /// What [`Json::find_all_with`] answers with no read of the record: a lone
-    /// path, or every path ruled out by its root key. A record that isn't an
-    /// object has each path found with [`Record::find`]. `None` when it has
-    /// answered them all, else the roots ruled out, one bit each.
-    fn find_all_prefix<B: Reads>(
+    /// What [`Json::find_all_with`] answers with no read of the set: a lone
+    /// path, and each path of a record that isn't an object, found with
+    /// [`Record::find`]. `true` when it has answered them all.
+    fn find_unread<B: Reads>(
+        self,
+        read: &ReadPlan,
+        wanted: &Wanted,
+        out: &mut impl FnMut(usize, Result<&'a str, Miss>),
+    ) -> bool {
+        if read.single {
+            if wanted.has(0) {
+                out(0, self.find_planned_on::<B>(read, 0));
+            }
+            return true;
+        }
+        if !is_object_record(self.bytes) {
+            (0..read.paths_keys.len())
+                .filter(|&i| wanted.has(i))
+                .for_each(|i| out(i, self.find_filtered::<B, _>(&read.paths_keys[i])));
+            return true;
+        }
+        false
+    }
+
+    /// The roots the record rules out unread, one bit each, or `None` when
+    /// every path `wanted` names is ruled out and given `MissingRoot`.
+    fn find_ruled_out(
         self,
         read: &ReadPlan,
         wanted: &Wanted,
         out: &mut impl FnMut(usize, Result<&'a str, Miss>),
     ) -> Option<Absent> {
-        let n = read.keys.len();
-        if read.single {
-            if wanted.has(0) {
-                out(0, self.find_planned_on::<B>(read, 0));
-            }
-            return None;
-        }
-        if !is_object_record(self.bytes) {
-            (0..n)
-                .filter(|&i| wanted.has(i))
-                .for_each(|i| out(i, self.find_filtered::<B, _>(&read.paths_keys[i])));
-            return None;
-        }
-        let mut escape = None;
-        let mut absent = Absent::default();
-        for (r, root) in read.roots.iter().enumerate() {
-            if root.absent(self.bytes, &mut escape) {
-                absent.rule_out(r);
-            }
-        }
+        let n = read.paths_keys.len();
+        let absent = read.roots.absent(self.bytes);
         if (0..n)
             .filter(|&i| wanted.has(i))
             .all(|i| read.is_absent(i, &absent))
@@ -695,7 +818,7 @@ impl<'a> Json<'a> {
     }
 
     /// What [`Json::find_all_with`] answers from `values`, the read of the record,
-    /// where `absent` has the roots [`Json::find_all_prefix`] ruled out.
+    /// where `absent` has the roots [`Json::find_ruled_out`] ruled out.
     ///
     /// A path's answer is what `B`'s `find` gives it alone. The compiled reader
     /// skips what no path reads by its brackets and quotes, so a read of a
@@ -712,7 +835,7 @@ impl<'a> Json<'a> {
         wanted: &Wanted,
         mut out: impl FnMut(usize, Result<&'a str, Miss>),
     ) {
-        let n = read.keys.len();
+        let n = read.paths_keys.len();
         let paths = || (0..n).filter(|&i| wanted.has(i));
         let is_absent = |i: usize| read.is_absent(i, absent);
         let read_slot = |i: usize| read.slot_of[i].and_then(|at| values.get(at));
@@ -720,9 +843,28 @@ impl<'a> Json<'a> {
             slot.and_then(Slot::found)
                 .map_or(self.bytes.len(), |raw| raw.span().end)
         };
+        // What `slot` gives for path `i`, before the check that the record is
+        // UTF-8 as far as the value ends.
+        let settle = |slot: Slot<'a>| match from_slot(slot) {
+            Err(Miss::WrongParentType) if !Json::is_closed(self.bytes) => Err(Miss::Malformed),
+            got => got.and_then(|raw| finished(self.bytes, raw)),
+        };
         let mut limit = 0;
-        for i in paths().filter(|&i| !is_absent(i)) {
-            limit = limit.max(end_of(read_slot(i)));
+        // The value that ends last, as its end and path, and the furthest start
+        // of a value. They stand as `answer` gives them where the record is
+        // UTF-8 to the end of every value.
+        let (mut last_value, mut furthest_start) = (None, 0);
+        // A path with no slot is found alone, so its read bounds nothing here.
+        for i in paths().filter(|&i| !is_absent(i) && read.slot_of[i].is_some()) {
+            let slot = read_slot(i);
+            limit = limit.max(end_of(slot));
+            if let Some(slot) = slot
+                && let Ok(raw) = settle(slot)
+                && let Some(span) = span_in(self.bytes, raw)
+            {
+                last_value = last_value.max(Some((span.end, i)));
+                furthest_start = furthest_start.max(span.start);
+            }
         }
         let head = &self.bytes[..limit];
         let valid = if head.is_ascii() {
@@ -730,40 +872,43 @@ impl<'a> Json<'a> {
         } else {
             std::str::from_utf8(head).map_or_else(|e| e.valid_up_to(), str::len)
         };
-        let answer = |i: usize| match read_slot(i) {
-            Some(slot) if !is_absent(i) => {
-                if end_of(Some(slot)) > valid {
-                    Err(Miss::Malformed)
-                } else {
-                    match from_slot(slot, read.keys[i]) {
-                        Err(Miss::WrongParentType) if !Json::is_closed(self.bytes) => {
-                            Err(Miss::Malformed)
-                        }
-                        got => got.and_then(|raw| finished(self.bytes, raw)),
-                    }
-                }
+        // A root ruled out is `MissingRoot` with no slot read, so a set of many
+        // paths over a record that holds few of them reads only the slots it holds.
+        let answer = |i: usize| {
+            let Some(slot) = Some(i).filter(|&i| !is_absent(i)).and_then(read_slot) else {
+                return Err(Miss::MissingRoot);
+            };
+            if end_of(Some(slot)) > valid {
+                return Err(Miss::Malformed);
             }
-            _ => Err(Miss::MissingRoot),
+            settle(slot)
         };
-        let last = if B::STRICT {
+        let whole = valid == limit;
+        let last = if !B::STRICT {
+            None
+        } else if whole {
+            last_value
+        } else {
             paths()
                 .filter_map(|i| {
                     let raw = answer(i).ok()?;
                     Some((span_in(self.bytes, raw)?.end, i))
                 })
                 .max()
-        } else {
-            None
         };
         let sound =
             last.is_none_or(|(_, i)| self.find_filtered::<B, _>(&read.paths_keys[i]) == answer(i));
         // Neither backend reads a `\u` escape's digits, so each value taken from
         // the read needs the bytes before its own start free of a bad one.
         let first_bad = if sound {
-            let furthest = paths()
-                .filter_map(|i| span_in(self.bytes, answer(i).ok()?).map(|s| s.start))
-                .max()
-                .unwrap_or(0);
+            let furthest = if whole {
+                furthest_start
+            } else {
+                paths()
+                    .filter_map(|i| span_in(self.bytes, answer(i).ok()?).map(|s| s.start))
+                    .max()
+                    .unwrap_or(0)
+            };
             first_bad_unicode_escape(&self.bytes[..furthest])
         } else {
             None
@@ -795,14 +940,27 @@ impl<'a> Json<'a> {
 
     /// What [`Record::find`] gives for path `i` of `read`, its root key ruled
     /// out with the finder `read` built once. A path of plain keys whose root
-    /// key first matches near the record's start is read in one strict pass.
+    /// key first matches is read in one strict pass.
     #[doc(hidden)]
     pub fn find_planned(self, read: &ReadPlan, i: usize) -> Result<&'a str, Miss> {
         self.find_planned_on::<Active>(read, i)
     }
 
     /// [`Json::find_planned`] on the backend `B`.
+    #[inline]
     fn find_planned_on<B: Reads>(self, read: &ReadPlan, i: usize) -> Result<&'a str, Miss> {
+        self.find_planned_at::<B>(read, i, None)
+    }
+
+    /// [`Json::find_planned_on`], with `known` where the root key's quoted
+    /// spelling first sits when a search of this record has found it.
+    #[inline]
+    fn find_planned_at<B: Reads>(
+        self,
+        read: &ReadPlan,
+        i: usize,
+        known: Option<usize>,
+    ) -> Result<&'a str, Miss> {
         let Some(path) = read.paths_keys.get(i).filter(|p| !p.is_empty()) else {
             return Err(Miss::MissingRoot);
         };
@@ -811,51 +969,19 @@ impl<'a> Json<'a> {
         let Some(root) = root.filter(|r| r.plain) else {
             return self.broken(self.find_on_with::<B, _>(path, named));
         };
-        let hit = root.find(self.bytes);
+        let hit = known.or_else(|| root.find(self.bytes));
         if hit.is_none() && !has_unicode_escape(self.bytes, &mut None) {
             return Err(Miss::MissingRoot);
         }
         // The lone read only accepts: anything it can't settle goes to `find`.
         if let Some(h) = hit
             && read.lone[i]
-            && h <= keyed::LONE_BYTES
             && let Some(settled) = keyed::lone(path, self.bytes, h)
             && (B::STRICT || settled != Err(Miss::Malformed))
         {
             return settled;
         }
         self.broken(self.find_on_with::<B, _>(path, named))
-    }
-}
-
-/// The root keys ruled out unread, the first 128 as bits of a word and any
-/// more in a list, so a set of any size reads as `find` reads it.
-#[derive(Debug, Default)]
-struct Absent {
-    low: u128,
-    high: Vec<bool>,
-}
-
-impl Absent {
-    /// Notes that root `r` is ruled out.
-    fn rule_out(&mut self, r: usize) {
-        match r.checked_sub(128) {
-            None => self.low |= 1 << r,
-            Some(at) => {
-                if self.high.len() <= at {
-                    self.high.resize(at + 1, false);
-                }
-                self.high[at] = true;
-            }
-        }
-    }
-
-    /// Whether root `r` is ruled out, `false` for no root.
-    fn has(&self, r: usize) -> bool {
-        r.checked_sub(128).map_or_else(
-            || self.low >> r & 1 == 1,
-            |at| self.high.get(at).copied().unwrap_or(false),
-        )
     }
 }
 
@@ -888,9 +1014,7 @@ fn finished<'a>(json: &[u8], raw: &'a str) -> Result<&'a str, Miss> {
     if matches!(after.first(), Some(b',' | b'}' | b']')) {
         return Ok(raw);
     }
-    let next = after
-        .iter()
-        .find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'));
+    let next = after.iter().find(|&&b| !json_space(b));
     let ends_whole =
         !after.is_empty() || matches!(raw.as_bytes().first(), Some(b'"' | b'{' | b'['));
     match next {
@@ -909,41 +1033,87 @@ const BATCH_BYTES: std::ops::Range<usize> = 1024..4096;
 
 /// A compiled set of paths for [`Json::find_all_with`], with each root key's
 /// prefilter.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct ReadPlan {
     paths: Paths,
-    /// Each path's key count.
-    keys: Box<[usize]>,
     /// Each path's slot in `paths`, `None` for a path with no keys, which
-    /// [`Record::find`] reads as `MissingRoot`.
+    /// [`Record::find`] reads as `MissingRoot`, and for one of more than
+    /// [`MAX_DEPTH`] keys, which is found alone.
     slot_of: Box<[Option<usize>]>,
     /// Each path's root key, by position in `roots`, `usize::MAX` for none.
     root_of: Box<[usize]>,
-    roots: Box<[RootKey]>,
-    /// Each path's keys, for the lookup of a path on its own.
+    roots: Roots,
+    /// Each path's keys.
     paths_keys: Box<[Box<[String]>]>,
     /// The one-path set of each path, built when a lookup of it first fails.
     named: Box<[NamedPaths]>,
     /// There's only one path: a single lookup beats the walk.
     single: bool,
-    /// The paths as a tree of keys, for one strict read of them all.
-    keyed: Option<keyed::KeyTree>,
+    /// The paths as a tree of keys, for one strict read of them all, built
+    /// on the first such read.
+    keyed: OnceLock<Option<keyed::KeyTree>>,
     /// Whether each path is read alone by [`keyed::lone`].
     lone: Box<[bool]>,
+    /// Which route reads a record of a strict plan for less of late.
+    routes: Routes,
+}
+
+/// The instructions a member the keyed scan walks costs, and a byte it
+/// passes: least squares over `instr_find_agree`'s scans, within 13%.
+const WALK_MEMBER: u64 = 261;
+const WALK_BYTE: u64 = 2;
+
+/// What a scan to the root's close adds a byte, for the record's check, and
+/// a member, where the root's keys are hashed: callgrind of W7's filter sets.
+const WALK_CHECKED: u64 = 1;
+const WALK_HASHED: u64 = 75;
+
+/// The instructions a root key's search for its quoted spelling costs, and
+/// the bytes of record it searches an instruction: callgrind of W7's filter
+/// sets, 323 a root of a 591-byte record.
+const SEARCH_ROOT: u64 = 100;
+const SEARCHED_AN_INSTRUCTION: u64 = 3;
+
+/// The routes of a strict read: the keyed scan of every wanted root, or a
+/// search for each root key first, which lets the scan stop at the last
+/// root the record holds.
+const SCAN: Way = Way::First;
+const SEARCH: Way = Way::Second;
+
+/// What a search of a record of `len` bytes for one key costs, in
+/// instructions, which a lone find of one path costs too.
+fn key_search_cost(len: usize) -> u64 {
+    SEARCH_ROOT + u64::try_from(len).unwrap_or(u64::MAX) / SEARCHED_AN_INSTRUCTION
+}
+
+/// What a keyed scan of `tree` that walked `walked` costs, in instructions.
+fn walk_cost(tree: &keyed::KeyTree, walked: keyed::Walked) -> u64 {
+    let (members, bytes) = (u64::from(walked.members), u64::from(walked.bytes));
+    let per_member = WALK_MEMBER + if tree.hashed() { WALK_HASHED } else { 0 };
+    let per_byte = WALK_BYTE + if walked.closed { WALK_CHECKED } else { 0 };
+    per_member * members + per_byte * bytes
 }
 
 impl ReadPlan {
+    /// What a search for each root key of a record of `len` bytes costs, in
+    /// instructions.
+    fn search_cost(&self, len: usize) -> u64 {
+        let roots = u64::try_from(self.roots.len()).unwrap_or(u64::MAX);
+        roots.saturating_mul(key_search_cost(len))
+    }
+
     /// Whether path `i` is ruled out with no read: it has no keys, or its
     /// root is in `absent`.
+    #[inline]
     fn is_absent(&self, i: usize, absent: &Absent) -> bool {
-        self.slot_of[i].is_none() || absent.has(self.root_of[i])
+        self.root_of[i] == usize::MAX || absent.has(self.root_of[i])
     }
 
     /// `wanted`, a set of this plan's paths, as the set of compiled slots they
     /// read: a path with no keys has none, so each later path's slot is one
     /// lower.
     fn slots_of<'w>(&self, wanted: &'w Wanted) -> Cow<'w, Wanted> {
-        if wanted.is_all() || self.paths.len() == self.keys.len() {
+        if wanted.is_all() || self.paths.len() == self.paths_keys.len() {
             return Cow::Borrowed(wanted);
         }
         let mut slots = Wanted::default();
@@ -959,27 +1129,34 @@ impl ReadPlan {
 
     /// The plan for `paths`, each a list of keys, in order.
     pub fn new(paths: &[&[String]]) -> Self {
+        Self::owning(paths.iter().map(|&keys| Box::from(keys)).collect())
+    }
+
+    /// The plan for `paths`, each a list of keys, in order, kept by the plan.
+    pub(super) fn owning(paths: Box<[Box<[String]>]>) -> Self {
+        if paths.is_empty() {
+            return Self::default();
+        }
         let mut names: Vec<&str> = Vec::new();
-        let mut name_at: HashMap<&str, usize> = HashMap::new();
+        let mut sorted = Vec::new();
         let mut root_of = Vec::with_capacity(paths.len());
         let mut slot_of = Vec::with_capacity(paths.len());
         let mut compiled = Vec::with_capacity(paths.len());
-        for keys in paths {
-            let Ok(path) = JsonPath::from_keys(keys.iter().cloned()) else {
+        for keys in &paths {
+            let Some(first) = keys.first().map(String::as_str) else {
                 root_of.push(usize::MAX);
                 slot_of.push(None);
                 continue;
             };
-            let first = keys.first().map_or("", String::as_str);
-            let at = *name_at.entry(first).or_insert_with(|| {
-                names.push(first);
-                names.len() - 1
-            });
+            let at = find_or_add(&mut names, &mut sorted, |name| name.cmp(&first), || first);
             root_of.push(at);
-            slot_of.push(Some(compiled.len()));
-            compiled.push(path);
+            let path = (keys.len() <= MAX_DEPTH)
+                .then(|| JsonPath::from_keys(keys.iter().cloned()).ok())
+                .flatten();
+            slot_of.push(path.is_some().then_some(compiled.len()));
+            compiled.extend(path);
         }
-        let roots: Box<[RootKey]> = names.into_iter().map(RootKey::new).collect();
+        let roots = Roots::new(&names);
         let lone = paths
             .iter()
             .zip(&root_of)
@@ -991,21 +1168,35 @@ impl ReadPlan {
             })
             .collect();
         Self {
-            keyed: keyed::KeyTree::new(paths, &root_of),
+            keyed: OnceLock::new(),
             paths: Paths::new(compiled),
-            keys: paths.iter().map(|k| k.len()).collect(),
             slot_of: slot_of.into_boxed_slice(),
             root_of: root_of.into_boxed_slice(),
             roots,
             lone,
-            paths_keys: paths
-                .iter()
-                .map(|keys| keys.to_vec().into_boxed_slice())
-                .collect(),
+            routes: Routes::default(),
             named: paths.iter().map(|_| NamedPaths::new()).collect(),
             single: paths.len() == 1,
+            paths_keys: paths,
         }
     }
+
+    /// Each path's keys, in order.
+    pub(super) fn paths_keys(&self) -> &[Box<[String]>] {
+        &self.paths_keys
+    }
+
+    /// The paths as a tree of keys, built on the first call.
+    fn keyed(&self) -> Option<&keyed::KeyTree> {
+        self.keyed
+            .get_or_init(|| keyed::KeyTree::new(&self.paths_keys, &self.root_of))
+            .as_ref()
+    }
+}
+
+/// `key` between double quotes, as a record spells a key with no escape.
+fn quote(key: &str) -> Box<[u8]> {
+    [b"\"", key.as_bytes(), b"\""].concat().into()
 }
 
 /// Whether a key may be ruled out by its spelling: it isn't empty and holds
@@ -1055,11 +1246,7 @@ fn scalar_whole(raw: &str) -> bool {
 fn first_bad_unicode_escape(json: &[u8]) -> Option<usize> {
     static ESCAPE: std::sync::LazyLock<memchr::memmem::Finder<'static>> =
         std::sync::LazyLock::new(|| memchr::memmem::Finder::new(b"\\u"));
-    let hex4 = |at: usize| -> Option<u32> {
-        json.get(at..at + 4)?
-            .iter()
-            .try_fold(0, |code, &b| Some(code * 16 + char::from(b).to_digit(16)?))
-    };
+    let hex4 = |at: usize| json.get(at..at + 4).and_then(hex::value);
     // Most records hold no backslash, and one byte search shows it.
     let mut from = memchr::memchr(b'\\', json)?;
     while let Some(i) = json.get(from..).and_then(|rest| ESCAPE.find(rest)) {
@@ -1102,96 +1289,13 @@ fn has_unicode_escape(json: &[u8], escape: &mut Option<bool>) -> bool {
     })
 }
 
-/// `a == b`, by 8-byte words where a call to `memcmp` costs more than the
-/// compare on a key or a field value a few words long.
-fn same_bytes(a: &[u8], b: &[u8]) -> bool {
-    let n = a.len();
-    if n != b.len() {
-        return false;
-    }
-    // Under a word, two loads that overlap cover every length.
-    if n < 2 {
-        return n == 0 || a[0] == b[0];
-    }
-    if n < 4 {
-        let pair = |s: &[u8], at: usize| u16::from_ne_bytes([s[at], s[at + 1]]);
-        return pair(a, 0) == pair(b, 0) && pair(a, n - 2) == pair(b, n - 2);
-    }
-    if n < 8 {
-        let quad = |s: &[u8], at: usize| {
-            let mut w = [0; 4];
-            w.copy_from_slice(&s[at..at + 4]);
-            u32::from_ne_bytes(w)
-        };
-        return quad(a, 0) == quad(b, 0) && quad(a, n - 4) == quad(b, n - 4);
-    }
-    let word = |s: &[u8], at: usize| {
-        let mut w = [0; 8];
-        w.copy_from_slice(&s[at..at + 8]);
-        u64::from_ne_bytes(w)
-    };
-    let mut at = 0;
-    while at + 8 < n {
-        if word(a, at) != word(b, at) {
-            return false;
-        }
-        at += 8;
-    }
-    word(a, n - 8) == word(b, n - 8)
-}
-
-/// A root key with a finder for its quoted spelling built once.
-#[derive(Debug)]
-struct RootKey {
-    quoted: memchr::memmem::Finder<'static>,
-    plain: bool,
-}
-
-impl RootKey {
-    fn new(key: &str) -> Self {
-        let quoted = format!("\"{key}\"");
-        Self {
-            quoted: memchr::memmem::Finder::new(quoted.as_bytes()).into_owned(),
-            plain: plain(key.as_bytes()),
-        }
-    }
-
-    /// Where the key's quoted spelling first sits in `json`. A record that
-    /// opens `{"` has its first member's name at 1, so a name there that
-    /// matches is the first match, found with no search.
-    fn find(&self, json: &[u8]) -> Option<usize> {
-        let needle = self.quoted.needle();
-        if json.first() == Some(&b'{')
-            && json
-                .get(1..=needle.len())
-                .is_some_and(|head| same_bytes(head, needle))
-        {
-            return Some(1);
-        }
-        self.quoted.find(json)
-    }
-
-    /// As [`root_absent`], for this key.
-    fn absent(&self, json: &[u8], escape: &mut Option<bool>) -> bool {
-        self.plain && self.quoted.find(json).is_none() && !has_unicode_escape(json, escape)
-    }
-}
-
-/// What [`Record::find`] gives for a path of `keys` keys, from its slot in a
-/// [`Paths`] read of an object record.
-fn from_slot(slot: Slot<'_>, keys: usize) -> Result<&str, Miss> {
-    let missing = |step: usize| {
-        if step == 0 {
-            Miss::MissingRoot
-        } else {
-            Miss::MissingField
-        }
-    };
+/// What [`Record::find`] gives for a path, from its slot in a [`Paths`] read
+/// of an object record.
+const fn from_slot(slot: Slot<'_>) -> Result<&str, Miss> {
     match slot {
         Slot::Found(raw) => Ok(raw.text()),
-        Slot::MissingKey => Err(missing(keys.saturating_sub(1))),
-        Slot::MissingParent(step) => Err(missing(step)),
-        Slot::WrongParentType(0) => Err(Miss::MissingRoot),
+        Slot::MissingRoot | Slot::WrongParentType(0) => Err(Miss::MissingRoot),
+        Slot::MissingField(_) => Err(Miss::MissingField),
         Slot::WrongParentType(_) => Err(Miss::WrongParentType),
         // A fault, and a slot a later release adds: the read fails closed.
         _ => Err(Miss::Malformed),
@@ -1200,7 +1304,7 @@ fn from_slot(slot: Slot<'_>, keys: usize) -> Result<&str, Miss> {
 
 /// Whether the record's first byte past whitespace opens an object.
 fn is_object_record(json: &[u8]) -> bool {
-    json.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{')
+    json.get(skip_space(json, 0)) == Some(&b'{')
 }
 
 /// A member's key decoded, and its raw text with its quotes.
@@ -1224,25 +1328,34 @@ fn node<'a>(depth: usize, key: Option<Key<'a>>, kind: Kind, at: &'a str) -> Node
 
 /// Where `at` sits in `bytes`, `None` when it isn't inside them.
 pub(super) fn span_in(bytes: &[u8], at: &str) -> Option<Range<usize>> {
-    let start = at.as_ptr().addr().checked_sub(bytes.as_ptr().addr())?;
-    let end = start.checked_add(at.len())?;
-    (end <= bytes.len()).then_some(start..end)
+    bytes.subslice_range(at.as_bytes()).map(Range::from)
 }
 
 /// Appends `value` as a JSON string, invalid UTF-8 as U+FFFD.
 pub(super) fn push_string(out: &mut Vec<u8>, value: &[u8]) {
-    // Writing to a Vec can't fail.
-    string_pieces(&String::from_utf8_lossy(value), |piece| {
-        out.extend_from_slice(piece.as_bytes());
-    });
+    let len = out.len();
+    if push_quoted(out, value, Spelling::Named) && std::str::from_utf8(value).is_err() {
+        out.truncate(len);
+        string_pieces(&String::from_utf8_lossy(value), |piece| {
+            out.extend_from_slice(piece.as_bytes());
+        });
+    }
 }
 
-/// JSON whitespace from `at` on, skipped.
+/// JSON whitespace.
+static SPACE: ByteClass = ByteClass::new(1 << b' ' | 1 << b'\t' | 1 << b'\n' | 1 << b'\r');
+
+/// JSON whitespace from `at` on, skipped. A run of two bytes or more, such as
+/// an indent, goes to the vector run of [`ByteClass`].
+#[inline]
 fn space(bytes: &[u8], mut at: usize) -> usize {
-    while matches!(bytes.get(at), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+    for _ in 0..2 {
+        if !bytes.get(at).copied().is_some_and(json_space) {
+            return at;
+        }
         at += 1;
     }
-    at
+    at + SPACE.run(&bytes[at..])
 }
 
 /// Calls `visit` with each value in the JSON text `text`: its nesting level,
@@ -1259,13 +1372,21 @@ pub(super) fn values<'a>(
 /// Whether `text` is one JSON value, [`values`]' check without its visit, with
 /// each number one `serde_json` reads.
 pub(super) fn valid(text: &str) -> bool {
+    valid_within(text, 0)
+}
+
+/// As [`valid`], for text written inside `outer` containers of other JSON.
+pub(super) fn valid_within(text: &str, outer: usize) -> bool {
+    let Some(depth) = VALID_DEPTH.checked_sub(outer) else {
+        return false;
+    };
     let mut lease = Lease::take(&WALK);
     let bufs: &mut WalkBufs = &mut lease;
     scan(
         text,
         &mut bufs.ends,
         &mut bufs.open,
-        Pass::Valid,
+        Pass::Valid(depth),
         &mut |_| {},
     )
     .is_ok()
@@ -1301,8 +1422,8 @@ enum Pass {
     /// opens.
     Visit,
     /// As `Check`, and a number must also read as a finite double and the
-    /// containers nest no deeper than [`VALID_DEPTH`], as `serde_json` reads it.
-    Valid,
+    /// containers nest no deeper than this, as `serde_json` reads it.
+    Valid(usize),
     /// Check and visit together: a container's text is empty when it opens,
     /// and given whole as it closes.
     Once,
@@ -1326,7 +1447,7 @@ fn scan<'a, F: FnMut(Step<'a>)>(
     step: &mut F,
 ) -> Result<(), Miss> {
     let b = text.as_bytes();
-    let emit = !matches!(pass, Pass::Check | Pass::Valid);
+    let emit = !matches!(pass, Pass::Check | Pass::Valid(_));
     // Each open container: whether it is an object, and its slot in `ends`.
     open.clear();
     let mut opened = 0;
@@ -1344,13 +1465,15 @@ fn scan<'a, F: FnMut(Step<'a>)>(
             _ => return Err(Miss::Malformed),
         };
         if let Kind::Map | Kind::List = kind {
-            if pass == Pass::Valid && open.len() >= VALID_DEPTH {
+            if let Pass::Valid(depth) = pass
+                && open.len() >= depth
+            {
                 return Err(Miss::Malformed);
             }
             let slot = opened;
             opened += 1;
             let raw = match pass {
-                Pass::Check | Pass::Valid => {
+                Pass::Check | Pass::Valid(_) => {
                     ends.push(0);
                     None
                 }
@@ -1378,13 +1501,8 @@ fn scan<'a, F: FnMut(Step<'a>)>(
                 continue;
             }
         } else {
-            let mut escaped = false;
             let end = match kind {
-                Kind::Str => {
-                    let (end, backslash) = string_end(b, at)?;
-                    escaped = backslash;
-                    end
-                }
+                Kind::Str => string_end(b, at)?.0,
                 Kind::Number => number_end(b, at)?,
                 _ => {
                     let word: &[u8] = match b[at] {
@@ -1399,10 +1517,7 @@ fn scan<'a, F: FnMut(Step<'a>)>(
                 }
             };
             let raw = &text[start..end];
-            if escaped && pass != Pass::Visit {
-                string(raw)?;
-            }
-            if pass == Pass::Valid && kind == Kind::Number && !in_range(raw.as_bytes()) {
+            if matches!(pass, Pass::Valid(_)) && kind == Kind::Number && !in_range(raw.as_bytes()) {
                 return Err(Miss::Malformed);
             }
             if emit {
@@ -1432,7 +1547,7 @@ fn scan<'a, F: FnMut(Step<'a>)>(
                 _ => return Err(Miss::Malformed),
             }
             match pass {
-                Pass::Check | Pass::Valid => ends[slot] = at + 1,
+                Pass::Check | Pass::Valid(_) => ends[slot] = at + 1,
                 Pass::Visit => {}
                 Pass::Once => step(Step::Closed(&text[ends[slot]..=at])),
             }
@@ -1451,12 +1566,10 @@ fn member_key<'a>(text: &'a str, at: &mut usize, emit: bool) -> Result<Key<'a>, 
     }
     let (end, escaped) = string_end(b, *at)?;
     let raw = &text[*at..end];
-    let key = if escaped {
-        string(raw)?
-    } else if emit {
-        Cow::Borrowed(&text[*at + 1..end - 1])
-    } else {
-        Cow::Borrowed("")
+    let key = match (emit, escaped) {
+        (false, _) => Cow::Borrowed(""),
+        (true, true) => string(raw)?,
+        (true, false) => Cow::Borrowed(&text[*at + 1..end - 1]),
     };
     *at = space(b, end);
     if b.get(*at) != Some(&b':') {
@@ -1466,8 +1579,9 @@ fn member_key<'a>(text: &'a str, at: &mut usize, emit: bool) -> Result<Key<'a>, 
     Ok((key, raw))
 }
 
-/// The end of the JSON string opening at `at`, its escapes checked, and
-/// whether it holds one.
+/// The end of the JSON string opening at `at`, its escapes checked as the
+/// decoder checks them, and whether it holds one. A `\u` high surrogate must
+/// be followed by a `\u` low surrogate, and a low surrogate can't stand alone.
 fn string_end(b: &[u8], at: usize) -> Result<(usize, bool), Miss> {
     let mut i = at + 1;
     let mut escaped = false;
@@ -1479,12 +1593,19 @@ fn string_end(b: &[u8], at: usize) -> Result<(usize, bool), Miss> {
         escaped = true;
         i += match b.get(i + 1) {
             Some(b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => 2,
-            Some(b'u')
-                if b.get(i + 2..i + 6)
-                    .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit)) =>
-            {
-                6
-            }
+            Some(b'u') => match b.get(i + 2..i + 6).and_then(hex::value) {
+                Some(0xD800..=0xDBFF)
+                    if b.get(i + 6..i + 8) == Some(b"\\u")
+                        && matches!(
+                            b.get(i + 8..i + 12).and_then(hex::value),
+                            Some(0xDC00..=0xDFFF)
+                        ) =>
+                {
+                    12
+                }
+                Some(0xD800..=0xDFFF) | None => return Err(Miss::Malformed),
+                Some(_) => 6,
+            },
             _ => return Err(Miss::Malformed),
         };
     }
@@ -1530,6 +1651,44 @@ pub(super) fn number_end(b: &[u8], at: usize) -> Result<usize, Miss> {
         i = after;
     }
     Ok(i)
+}
+
+/// Whether `text` is one JSON number, and one that reads as a finite double,
+/// as `serde_json` reads it.
+pub(super) fn is_number(text: &str) -> bool {
+    number_end(text.as_bytes(), 0) == Ok(text.len()) && in_range(text.as_bytes())
+}
+
+/// A list's or an object's text under [`NumberReading::Exact`]: as written
+/// when it is valid JSON, else with each number past `f64` written as a string
+/// of its text, as the exact reading reads that number alone.
+fn exact_text(raw: &str) -> Result<Cow<'_, str>, Miss> {
+    if valid(raw) {
+        return Ok(Cow::Borrowed(raw));
+    }
+    let mut out = String::with_capacity(raw.len() + 8);
+    let mut from = 0;
+    {
+        let mut lease = Lease::take(&WALK);
+        values_in(raw, &mut lease, |_, _, kind, value| {
+            if kind == Kind::Number
+                && !in_range(value.as_bytes())
+                && let Some(span) = raw.substr_range(value)
+            {
+                out.push_str(&raw[from..span.start]);
+                out.push('"');
+                out.push_str(value);
+                out.push('"');
+                from = span.end;
+            }
+        })?;
+    }
+    out.push_str(&raw[from..]);
+    if valid(&out) {
+        Ok(Cow::Owned(out))
+    } else {
+        Err(Miss::Malformed)
+    }
 }
 
 /// Whether raw JSON text is an object.
@@ -1582,17 +1741,22 @@ pub(super) const fn kind_of(first: Option<&u8>) -> Result<Kind, Miss> {
 }
 
 /// The raw JSON text of a value as a [`Value`], a list or an object as that
-/// text once it checks as JSON, and a number under `reading`.
+/// text once it checks as JSON, and a number under `reading`. Under
+/// [`NumberReading::Exact`] a list or an object holding a number past `f64`
+/// holds it as a string, as [`exact_text`] writes it.
 pub(super) fn value(raw: &str, reading: NumberReading) -> Result<Value<'_>, Miss> {
     let kind = kind(raw)?;
-    if matches!(kind, Kind::List | Kind::Map) && !valid(raw) {
-        return Err(Miss::Malformed);
-    }
-    match kind {
-        Kind::List => Ok(Value::List(Cow::Borrowed(raw))),
-        Kind::Map => Ok(Value::Map(Cow::Borrowed(raw))),
-        _ => scalar(raw, reading)?.ok_or(Miss::Malformed),
-    }
+    let text = match kind {
+        Kind::List | Kind::Map if reading == NumberReading::Exact => exact_text(raw)?,
+        Kind::List | Kind::Map if valid(raw) => Cow::Borrowed(raw),
+        Kind::List | Kind::Map => return Err(Miss::Malformed),
+        _ => return scalar(raw, reading)?.ok_or(Miss::Malformed),
+    };
+    Ok(if kind == Kind::List {
+        Value::List(text)
+    } else {
+        Value::Map(text)
+    })
 }
 
 /// The raw JSON text of a value as a [`Value`] when it isn't a list or an
@@ -1619,16 +1783,24 @@ pub(super) fn text(raw: &str) -> Result<Cow<'_, str>, Miss> {
     }
 }
 
-/// A JSON string's text decoded, borrowed when it holds no escape.
+/// A JSON string's text decoded, borrowed when it holds no escape. A raw
+/// control byte is `Malformed` with or without an escape: `decode` refuses it.
 fn string(raw: &str) -> Result<Cow<'_, str>, Miss> {
-    let inner = raw
-        .get(1..raw.len().saturating_sub(1))
-        .ok_or(Miss::Malformed)?;
-    if has_backslash(inner.as_bytes()) {
-        backend::decode(raw).map(Cow::Owned)
+    let inner = between_quotes(raw).ok_or(Miss::Malformed)?;
+    if has_escape_or_control(inner.as_bytes()) {
+        decode(inner).map(Cow::Owned)
     } else {
         Ok(Cow::Borrowed(inner))
     }
+}
+
+/// A JSON string's text between its quotes, holding an escape, decoded into
+/// one allocation: decoding never makes the text longer.
+fn decode(inner: &str) -> Result<String, Miss> {
+    let mut out = Vec::with_capacity(inner.len());
+    crate::sub::core::path::unescape(inner.as_bytes(), |piece| out.extend_from_slice(piece))
+        .map_err(|_| Miss::Malformed)?;
+    String::from_utf8(out).map_err(|_| Miss::Malformed)
 }
 
 /// The text between a JSON string's quotes, `None` for any other value.
@@ -1641,18 +1813,84 @@ fn between_quotes(raw: &str) -> Option<&str> {
     raw.get(1..raw.len() - 1)
 }
 
-/// Whether `bytes` holds a `\`, tested eight bytes at a time: a field value
-/// is short, where memchr's dispatch and core's search cost more.
+/// Whether `bytes` holds a `\` or a byte below 0x20, the two a string's text
+/// is not lent for. A field value is short, where memchr's dispatch and
+/// core's search cost more: under 16 bytes it is read as words of 8, a pair
+/// of loads that overlap, and from 16 as blocks of 16 bytes.
 #[inline]
-fn has_backslash(bytes: &[u8]) -> bool {
-    const ONES: u64 = u64::from_le_bytes([1; 8]);
-    const HIGH: u64 = ONES << 7;
-    let (words, rest) = bytes.as_chunks::<8>();
-    let found = words.iter().any(|&word| {
-        let x = u64::from_le_bytes(word) ^ (ONES * u64::from(b'\\'));
-        x.wrapping_sub(ONES) & !x & HIGH != 0
-    });
-    found || rest.contains(&b'\\')
+fn has_escape_or_control(bytes: &[u8]) -> bool {
+    match bytes {
+        [] => false,
+        &[b] => b == b'\\' || b < 0x20,
+        _ => has_stop(bytes),
+    }
+}
+
+/// [`has_escape_or_control`] for two bytes or more, out of line: inlined, it
+/// added 16 instructions to an `==` that matched, where it never runs.
+#[inline(never)]
+fn has_stop(bytes: &[u8]) -> bool {
+    let Some(last) = bytes.last_chunk::<16>() else {
+        return words_stop(bytes, may_stop) && words_stop(bytes, stops);
+    };
+    let (blocks, _) = bytes.as_chunks::<16>();
+    blocks
+        .iter()
+        .fold(block_stops(last), |found, block| found | block_stops(block))
+        .any()
+}
+
+/// The lanes of `block` that are a `\` or below 0x20.
+#[inline]
+fn block_stops(block: &[u8; 16]) -> u8x16 {
+    let v = u8x16::from(*block);
+    v.simd_eq(u8x16::splat(b'\\')) | v.min(u8x16::splat(0x1f)).simd_eq(v)
+}
+
+const ONES: u64 = u64::from_le_bytes([1; 8]);
+const HIGH: u64 = ONES << 7;
+
+/// The high bit of each byte of `w` is set where it is a `\` or below 0x20,
+/// or from 0x80 up, and the other bits mean nothing.
+#[inline]
+const fn may_stop(w: u64) -> u64 {
+    (w ^ (ONES * b'\\' as u64)).wrapping_sub(ONES) | w.wrapping_sub(ONES * 0x20)
+}
+
+/// As [`may_stop`], and set only where the byte is a `\` or below 0x20.
+#[inline]
+const fn stops(w: u64) -> u64 {
+    let slash = w ^ (ONES * b'\\' as u64);
+    slash.wrapping_sub(ONES) & !slash | w.wrapping_sub(ONES * 0x20) & !w
+}
+
+/// Whether `hits` sets a high bit for `bytes`, of 2 to 15 bytes, read as two
+/// loads that overlap: the first and the last 2, 4 or 8 bytes.
+#[inline]
+fn words_stop(bytes: &[u8], hits: impl Fn(u64) -> u64) -> bool {
+    let n = bytes.len();
+    let found = match n {
+        2..=3 => {
+            let pair = |at: usize| u64::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+            hits((pair(0) | pair(n - 2) << 16) * 0x0000_0001_0000_0001)
+        }
+        4..=7 => {
+            let quad = |at: usize| {
+                let four = [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]];
+                u64::from(u32::from_le_bytes(four))
+            };
+            hits(quad(0) | quad(n - 4) << 32)
+        }
+        _ => {
+            let word = |at: usize| {
+                let mut w = [0; 8];
+                w.copy_from_slice(&bytes[at..at + 8]);
+                u64::from_le_bytes(w)
+            };
+            hits(word(0)) | hits(word(n - 8))
+        }
+    };
+    found & HIGH != 0
 }
 
 /// A JSON object's keys, decoded, in document order where sonic-rs builds
@@ -1777,11 +2015,6 @@ mod simd {
         }
     }
 
-    /// A JSON string with an escape, decoded.
-    pub(super) fn decode(raw: &str) -> Result<String, Miss> {
-        sonic_rs::from_str(raw).map_err(|_| Miss::Malformed)
-    }
-
     pub(super) fn object_keys(obj: &str) -> Result<Vec<String>, Miss> {
         sonic_rs::to_object_iter(obj)
             .map(|pair| {
@@ -1887,14 +2120,9 @@ mod portable {
         let mut slots = Slots::new();
         match paths.read_with(json, &mut slots).get(0) {
             Some(Slot::Found(raw)) => Ok(Some(raw.text())),
-            Some(Slot::MissingKey) => Ok(None),
+            Some(Slot::MissingRoot) => Ok(None),
             _ => Err(Miss::Malformed),
         }
-    }
-
-    /// A JSON string with an escape, decoded.
-    pub(super) fn decode(raw: &str) -> Result<String, Miss> {
-        serde_json::from_str(raw).map_err(|_| Miss::Malformed)
     }
 
     pub(super) fn object_keys(obj: &str) -> Result<Vec<String>, Miss> {
@@ -1935,18 +2163,35 @@ mod planned_tests {
     /// plan hands the path to it: `None` where `find` answers.
     fn lone_of<'a>(plan: &ReadPlan, i: usize, bytes: &'a [u8]) -> Option<Result<&'a str, Miss>> {
         let hit = plan.roots.get(plan.root_of[i])?.find(bytes)?;
-        (plan.lone[i] && hit <= super::keyed::LONE_BYTES)
+        plan.lone[i]
             .then(|| super::keyed::lone(&plan.paths_keys[i], bytes, hit))
             .flatten()
     }
 
     /// A planned read of `path` gives what `find` gives on `bytes`, on the
-    /// active backend and on each one.
+    /// active backend and on each one, and so does the lone read where it
+    /// settles the path.
     fn agrees_on_both_backends(bytes: &[u8], path: &[&str]) {
         let keys: Vec<String> = path.iter().map(|k| (*k).to_owned()).collect();
         let plan = ReadPlan::new(&[&keys]);
         let json = Json::new(bytes);
         let on = String::from_utf8_lossy(bytes);
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        if let Some(settled) = lone_of(&plan, 0, bytes) {
+            use super::{portable, simd};
+            assert_eq!(
+                settled,
+                json.find_filtered::<simd::Sonic, _>(&keys),
+                "lone {path:?} on {on}"
+            );
+            if settled != Err(Miss::Malformed) {
+                assert_eq!(
+                    settled,
+                    json.find_filtered::<portable::Serde, _>(&keys),
+                    "lone, portable {path:?} on {on}"
+                );
+            }
+        }
         assert_eq!(
             json.find_planned(&plan, 0),
             json.find(&keys),
@@ -2025,9 +2270,250 @@ mod planned_tests {
         assert!(misses > 50, "{misses} misses the lone read named");
     }
 
+    /// A set read gives what `find` gives each path alone whichever route
+    /// each record takes: the keyed scan, or the root keys ruled out first.
+    /// One plan reads each record cut at 16 places, its route flipped from
+    /// read to read, so a wrong pick costs only time. A read that may skip a
+    /// missing root gives the same answers once the skipped are filled in.
+    #[test]
+    fn a_route_flip_between_records_changes_no_answer() {
+        use super::{ROUTE, SCAN, SEARCH, Wanted};
+
+        let mut reads = 0;
+        grippo_testkit::corpus::for_each_record_of(&["json", "ndjson", "json-suite"], |r| {
+            let mut paths = paths_of(r.bytes);
+            let mut roots: Vec<String> = Vec::new();
+            paths.retain(|p| {
+                if !roots.contains(&p[0]) && roots.len() < 6 {
+                    roots.push(p[0].clone());
+                }
+                roots.contains(&p[0])
+            });
+            let absent = vec!["no_such_key".to_owned()];
+            if !paths.contains(&absent) {
+                paths.push(absent);
+            }
+            if paths.len() < 2 {
+                return;
+            }
+            let keys: Vec<&[String]> = paths.iter().map(Vec::as_slice).collect();
+            let plan = ReadPlan::new(&keys);
+            let step = r.bytes.len().div_ceil(16).max(1);
+            for cut in (0..=r.bytes.len()).step_by(step) {
+                let json = Json::new(&r.bytes[..cut]);
+                let mut by_route = Vec::new();
+                // (the route, whether the read may skip a missing root)
+                let routes = [
+                    (Some(SCAN), false),
+                    (Some(SEARCH), true),
+                    (None, true),
+                    (Some(SEARCH), false),
+                    (Some(SCAN), true),
+                ];
+                for (route, skip) in routes {
+                    ROUTE.set(route);
+                    let mut got = vec![None; paths.len()];
+                    let skipped = json.find_some_on(&plan, &Wanted::all(), skip, |i, found| {
+                        assert!(got[i].is_none(), "slot {i} given twice");
+                        got[i] = Some(found);
+                    });
+                    assert!(skip || !skipped, "a read that may not skip skipped");
+                    if skipped {
+                        got.iter_mut()
+                            .filter(|g| g.is_none())
+                            .for_each(|g| *g = Some(Err(Miss::MissingRoot)));
+                    }
+                    by_route.push(got);
+                }
+                ROUTE.set(None);
+                for (i, path) in paths.iter().enumerate() {
+                    let want = json.find(path);
+                    for got in &by_route {
+                        assert_eq!(
+                            got[i],
+                            Some(want),
+                            "{path:?} on {}",
+                            String::from_utf8_lossy(&r.bytes[..cut])
+                        );
+                    }
+                    reads += 1;
+                }
+            }
+        });
+        assert!(reads > 10_000, "{reads} reads");
+    }
+
+    /// A search that rules out all roots but one finds the path left as
+    /// `find` does where its key repeats, or is spelt with an escape, or
+    /// shows up quoted inside another key or a value.
+    #[test]
+    fn a_search_leaving_one_root_reads_repeated_and_escaped_keys_as_find_does() {
+        use super::{ROUTE, SEARCH, Wanted};
+
+        let plans: [&[&[&str]]; 2] = [
+            &[&["a"], &["zz1"], &["zz2"], &["zz3"]],
+            &[&["a", "k"], &["zz1"], &["zz2"], &["zz3"]],
+        ];
+        let records = [
+            r#"{"a":1,"a":2}"#,
+            r#"{"b":0,"a":"x","a":"y","a":3}"#,
+            r#"{"a":{"k":1},"a":{"k":2}}"#,
+            r#"{"a":{"j":0},"a":{"k":2}}"#,
+            r#"{"\u0061":1,"a":2}"#,
+            r#"{"\u0061":{"k":1},"a":{"\u006b":2,"k":3}}"#,
+            r#"{"a":{"k":1},"a":{"k":2,"k":3}}"#,
+            r#"{"x\"a":1,"a":2}"#,
+            r#"{"x\"a":{"k":1},"a":{"k":2,"k":3}}"#,
+            r#"{"b":"\"a\"","a":{"k":"\"k\""}}"#,
+            r#"{"b":"\"zz1\"","a":{"k":4}}"#,
+        ];
+        let mut one_left = 0;
+        for paths in plans {
+            let paths: Vec<Vec<String>> = paths
+                .iter()
+                .map(|p| p.iter().map(|&k| k.to_owned()).collect())
+                .collect();
+            let keys: Vec<&[String]> = paths.iter().map(Vec::as_slice).collect();
+            let plan = ReadPlan::new(&keys);
+            let tree = plan.keyed().expect("a keyed plan");
+            for record in records {
+                let json = Json::new(record.as_bytes());
+                one_left += usize::from(tree.one_left(plan.roots.absent(json.bytes).low));
+                for skip in [false, true] {
+                    ROUTE.set(Some(SEARCH));
+                    let mut got = vec![None; paths.len()];
+                    let skipped = json.find_some_on(&plan, &Wanted::all(), skip, |i, found| {
+                        assert!(got[i].is_none(), "slot {i} given twice");
+                        got[i] = Some(found);
+                    });
+                    ROUTE.set(None);
+                    for (i, path) in paths.iter().enumerate() {
+                        let want = json.find(path);
+                        let got = got[i].or_else(|| skipped.then_some(Err(Miss::MissingRoot)));
+                        assert_eq!(got, Some(want), "{path:?} on {record}, skip {skip}");
+                    }
+                }
+            }
+        }
+        assert!(one_left >= 16, "{one_left} reads left one root");
+    }
+
+    /// A plan's reads settle on the route that walks less, and give `find`'s
+    /// answers whichever it is: a search where all the roots or all but one
+    /// are missing, a scan where they come first in a narrow record.
+    #[test]
+    fn reads_settle_on_the_cheaper_route_and_no_answer_changes() {
+        use crate::sub::kernel::kernel::route::SAMPLE;
+
+        use super::{SCAN, SEARCH, Wanted};
+
+        /// A record of the first `present` of the plan's keys, then `pads`
+        /// other members.
+        fn record(present: usize, pads: usize) -> Vec<u8> {
+            let keys = (0..present).map(|i| format!(r#""k{i}":{i}"#));
+            let pads = (0..pads).map(|i| format!(r#""p{i}":0"#));
+            format!("{{{}}}", keys.chain(pads).collect::<Vec<_>>().join(",")).into_bytes()
+        }
+
+        // (root keys the plan wants, how many the record holds, other
+        // members, the route reads settle on)
+        let cases = [
+            (2, 0, 300, SEARCH),
+            (8, 0, 300, SEARCH),
+            (16, 0, 50, SEARCH),
+            (12, 1, 14, SEARCH),
+            (12, 1, 300, SEARCH),
+            (2, 2, 400, SCAN),
+            (8, 8, 2, SCAN),
+            (16, 16, 2, SCAN),
+        ];
+        for (roots, present, pads, settled) in cases {
+            let paths: Vec<Vec<String>> = (0..roots).map(|i| vec![format!("k{i}")]).collect();
+            let keys: Vec<&[String]> = paths.iter().map(Vec::as_slice).collect();
+            let plan = ReadPlan::new(&keys);
+            let bytes = record(present, pads);
+            let json = Json::new(&bytes);
+            for read in 0..SAMPLE * 3 {
+                let mut got = vec![None; roots];
+                // A read that may skip a missing root gives it no answer.
+                let skip = read % 2 == 1;
+                if json.find_some_on(&plan, &Wanted::all(), skip, |i, found| got[i] = Some(found)) {
+                    got.iter_mut()
+                        .filter(|g| g.is_none())
+                        .for_each(|g| *g = Some(Err(Miss::MissingRoot)));
+                }
+                for (i, path) in paths.iter().enumerate() {
+                    assert_eq!(got[i], Some(json.find(path)), "{path:?} of {roots}");
+                }
+            }
+            assert_eq!(
+                plan.routes.on(),
+                settled,
+                "{roots} roots, present {present}, {pads} other members"
+            );
+        }
+    }
+
+    /// A plan too wide for the tree, root keys in a table beside paths below
+    /// a root, reads as `find` reads each path: a repeated key, an escaped
+    /// spelling, a record cut inside a container it passes over, bytes after
+    /// the root, bytes that aren't UTF-8 past the last value, and containers
+    /// nested either side of the cap.
+    #[test]
+    fn a_wide_plan_reads_as_find_on_each_edge() {
+        use crate::sub::record::record::Reads;
+
+        let mut paths: Vec<Vec<String>> = (0..70).map(|i| vec![format!("r{i}")]).collect();
+        paths.extend([
+            vec!["a".to_owned(), "b".to_owned()],
+            vec!["r3".into(), "x".into()],
+        ]);
+        let nest = |n: usize| format!("{}1{}", "[".repeat(n), "]".repeat(n));
+        let mut records: Vec<Vec<u8>> = [
+            r#"{"r1":1,"r1":2,"a":{"b":3},"r2":4}"#.to_owned(),
+            r#"{"r2":4,"r1":1,"r1":2}"#.to_owned(),
+            r#"{"r\u0031":5,"r2":6}"#.to_owned(),
+            r#"{"r\u00":5,"r2":6}"#.to_owned(),
+            r#"{"r1":1,"r2":"#.to_owned(),
+            r#"{"r1":[1,{"x":"#.to_owned(),
+            r#"{"r1":1} x"#.to_owned(),
+            r#"{"r1":1}  "#.to_owned(),
+            r#"{"r3":{"x":1},"r3":{"x":2},"r4":3}"#.to_owned(),
+            r#"{"r3":2,"r4":3}"#.to_owned(),
+            r#"{"a":{"c":1},"r69":[]}"#.to_owned(),
+            "{}".to_owned(),
+        ]
+        .map(String::into_bytes)
+        .to_vec();
+        records.push(b"{\"r1\":1,\"r2\":\"\xff\"}".to_vec());
+        records.push(b"{\"r1\":1,\"r2\":2}\xff".to_vec());
+        records.push(b"{\"r1\":\"\x01\",\"r2\":2}".to_vec());
+        for n in [118, 119, 120, 121, 122] {
+            records.push(format!(r#"{{"r1":1,"zz":{},"r2":2}}"#, nest(n)).into_bytes());
+        }
+        let mut builder = Reads::builder();
+        let slots: Vec<_> = paths.iter().map(|p| builder.path(p)).collect();
+        let reads = builder.build();
+        assert!(reads.plan().keyed().is_some(), "the plan keeps a tree");
+        for bytes in &records {
+            let json = Json::new(bytes);
+            let mut frame = vec![None; paths.len()];
+            let mut stage = reads.stage(json, &mut frame);
+            stage.fill();
+            for (path, slot) in paths.iter().zip(&slots) {
+                assert_eq!(
+                    stage.at(*slot),
+                    json.find(path),
+                    "{path:?} on {}",
+                    String::from_utf8_lossy(bytes)
+                );
+            }
+        }
+    }
+
     /// The lone read gives what `find` gives at each rule's edge: repeated and
     /// escaped keys, a match of the key's spelling that isn't its member,
-    /// empty objects, the nesting cap, the 256-byte bounds and white space at
+    /// empty objects, the nesting cap, members of every length and white space at
     /// every separator.
     #[test]
     fn a_lone_read_gives_what_find_gives_at_each_rule() {
@@ -2062,8 +2548,7 @@ mod planned_tests {
         ]
         .map(str::to_owned)
         .to_vec();
-        // The root key's first match at 256 and 257, and a value or a passed
-        // member ending either side of 256 bytes past it.
+        // The root key's first match, a value and a passed member of 240 to 262 bytes.
         for n in 244..=248 {
             texts.push(format!(r#"{{"pad":"{}","a":{{"b":1}}}}"#, pad(n)));
         }
@@ -2080,6 +2565,53 @@ mod planned_tests {
             texts.push(format!(r#"{{"a":{{"b":{open}1{close}}}}}"#));
             texts.push(format!(r#"{{"a":{{"c":1}},"x":{open}1{close}}}"#));
         }
+        // The same read starting past 4,096 bytes and 65,536, and running across them.
+        for n in [4_090, 4_100, 65_530, 65_540] {
+            texts.push(format!(r#"{{"pad":"{}","a":{{"b":1}}}}"#, pad(n)));
+            texts.push(format!(r#"{{"pad":"{}","a":{{"x":1}}}}"#, pad(n)));
+            texts.push(format!(r#"{{"a":{{"x":"{}","b":1}}}}"#, pad(n)));
+            texts.push(format!(r#"{{"a":{{"b":["{}"]}},"c":1}}"#, pad(n)));
+            texts.push(format!(r#"{{"a":{{"x":["{}"],"b":2}}}}"#, pad(n)));
+            // A repeated key after the pad, where the first member lacks the key below it.
+            texts.push(format!(
+                r#"{{"a":{{"x":1}},"pad":"{}","a":{{"b":2}}}}"#,
+                pad(n)
+            ));
+            texts.push(format!(
+                r#"{{"pad":"{}","a":{{"x":1}},"a":{{"b":2}}}}"#,
+                pad(n)
+            ));
+            texts.push(format!(
+                r#"{{"a":{{"b":1}},"pad":"{}","a":{{"b":2}}}}"#,
+                pad(n)
+            ));
+            texts.push(format!(r#"{{"pad":"{}","a":{{"b":1,"b":2}}}}"#, pad(n)));
+            // The key's text in a string, an escaped spelling of it and a byte order mark.
+            texts.push(format!(r#"{{"pad":"{} \"a\" ","a":{{"b":1}}}}"#, pad(n)));
+            texts.push(format!(
+                r#"{{"pad":"{}","a":{{"b":1}},"a":{{"b":2}}}}"#,
+                pad(n)
+            ));
+            texts.push(format!(
+                "\u{feff}{{\"pad\":\"{}\",\"a\":{{\"b\":1}}}}",
+                pad(n)
+            ));
+        }
+        for depth in 119..=121 {
+            let (open, close) = ("[".repeat(depth), "]".repeat(depth));
+            let wide = pad(5_000);
+            texts.push(format!(r#"{{"pad":"{wide}","x":{open}1{close},"a":1}}"#));
+            texts.push(format!(
+                r#"{{"pad":"{wide}","a":{{"x":{open}1{close},"b":2}}}}"#
+            ));
+            texts.push(format!(
+                r#"{{"a":{{"c":1}},"pad":"{wide}","x":{open}1{close}}}"#
+            ));
+        }
+        // A container that never closes, 1 MB long, before and after the key.
+        let open = "1,".repeat(500_000);
+        texts.push(format!(r#"{{"a":{{"x":[{open}"#));
+        texts.push(format!(r#"{{"pad":"{}","a":{{"x":[{open}"#, pad(5_000)));
         for text in &texts {
             for path in paths {
                 agrees_on_both_backends(text.as_bytes(), path);
@@ -2087,12 +2619,115 @@ mod planned_tests {
         }
     }
 
+    /// Past 4,096 bytes the lone read settles a hit and a miss, and leaves a miss below a
+    /// repeated parent key to `find`, which reads the first member of the key.
+    #[test]
+    fn a_lone_read_settles_a_wide_record_and_leaves_a_repeated_parent() {
+        fn settle<'a>(
+            text: &'a str,
+            path: &[&str],
+        ) -> (Option<Result<&'a str, Miss>>, Result<&'a str, Miss>) {
+            let keys: Vec<String> = path.iter().map(|k| (*k).to_owned()).collect();
+            let plan = ReadPlan::new(&[&keys]);
+            (
+                lone_of(&plan, 0, text.as_bytes()),
+                Json::new(text.as_bytes()).find(&keys),
+            )
+        }
+        let pad = "x".repeat(5_000);
+        let hit: [(String, &[&str], &str); 4] = [
+            (
+                format!(r#"{{"pad":"{pad}","a":{{"b":1}}}}"#),
+                &["a", "b"],
+                "1",
+            ),
+            (
+                format!(r#"{{"a":{{"x":"{pad}","b":2}}}}"#),
+                &["a", "b"],
+                "2",
+            ),
+            (
+                format!(r#"{{"a":{{"b":3}},"pad":"{pad}","c":4}}"#),
+                &["a", "b"],
+                "3",
+            ),
+            (
+                format!(r#"{{"pad":"{pad}","a":{{"b":5,"b":6}}}}"#),
+                &["a", "b"],
+                "5",
+            ),
+        ];
+        let miss: [(String, &[&str]); 3] = [
+            (format!(r#"{{"pad":"{pad}","a":{{"x":1}}}}"#), &["a", "b"]),
+            (
+                format!(r#"{{"a":{{"x":1}},"pad":"{pad}","c":2}}"#),
+                &["a", "b"],
+            ),
+            (format!(r#"{{"a":{{"x":"{pad}"}}}}"#), &["a", "b"]),
+        ];
+        // A repeated parent key reads as its first member, so a later one that holds the key
+        // changes nothing, and the lone read leaves the miss to `find` where one repeats.
+        let repeated: [(String, bool, Result<&str, Miss>); 6] = [
+            (
+                format!(r#"{{"a":{{"x":1}},"pad":"{pad}","a":{{"b":2}}}}"#),
+                false,
+                Err(Miss::MissingField),
+            ),
+            (
+                format!(r#"{{"pad":"{pad}","a":{{"x":1}},"a":{{"b":2}}}}"#),
+                false,
+                Err(Miss::MissingField),
+            ),
+            (
+                format!(r#"{{"a":{{"x":1}},"pad":"{pad}","a":1}}"#),
+                false,
+                Err(Miss::MissingField),
+            ),
+            (
+                format!(r#"{{"a":1,"pad":"{pad}","a":{{"b":2}}}}"#),
+                false,
+                Err(Miss::WrongParentType),
+            ),
+            (
+                format!(r#"{{"a":{{"x":1}},"pad":"{pad}","a":{{"x":2}}}}"#),
+                false,
+                Err(Miss::MissingField),
+            ),
+            (
+                format!(r#"{{"a":{{"b":1}},"pad":"{pad}","a":{{"b":2}}}}"#),
+                true,
+                Ok("1"),
+            ),
+        ];
+        for (text, path, want) in &hit {
+            let (lone, found) = settle(text, path);
+            assert_eq!(lone, Some(Ok(*want)), "lone {path:?} on {}", &text[..40]);
+            assert_eq!(found, Ok(*want), "find {path:?} on {}", &text[..40]);
+        }
+        for (text, path) in &miss {
+            let (lone, found) = settle(text, path);
+            assert!(
+                matches!(lone, Some(Err(_))),
+                "lone {path:?} on {}",
+                &text[..40]
+            );
+            assert_eq!(lone, Some(found), "{path:?} on {}", &text[..40]);
+        }
+        for (text, settled, want) in &repeated {
+            let (lone, found) = settle(text, &["a", "b"]);
+            assert_eq!(lone.is_some(), *settled, "lone on {}", &text[..40]);
+            assert_eq!(found, *want, "find on {}", &text[..40]);
+        }
+    }
+
     /// The lone read gives what `find` gives with a fault before the value, in
     /// it, after it and after a miss, on a torn record, and with bytes after
-    /// the root.
+    /// the root, each with the key and the fault near the front and past 4,096
+    /// bytes. A byte where a key, a colon or a separator belongs fails closed
+    /// in a member it passes over, and is read on past after an opening brace.
     #[test]
     fn a_lone_read_fails_closed_as_find_does() {
-        let faults: [&[u8]; 16] = [
+        let faults: [&[u8]; 20] = [
             b"\"\x01\"",
             br#""\q""#,
             br#""\u12""#,
@@ -2103,30 +2738,67 @@ mod planned_tests {
             b"1.",
             b"-",
             b"1e",
+            b"1e999",
             b"[1,]",
             br#"{"k" 1}"#,
             br#"{"k":1,}"#,
             b"tru",
             b"\"\xff\"",
             b"\"\xc3\"",
+            br#"{,"k":1}"#,
+            b"{\x01\"k\":1}",
+            b"[,1]",
         ];
-        let shapes: [(&[u8], &[u8]); 5] = [
+        let near: [(&[u8], &[u8]); 5] = [
             (br#"{"p":"#, br#","a":{"b":1}}"#),
             (br#"{"a":{"p":"#, br#","b":1}}"#),
             (br#"{"a":{"b":"#, b"}}"),
             (br#"{"a":{"b":1},"q":"#, b"}"),
             (br#"{"a":{"c":1},"q":"#, b"}"),
         ];
+        // The same shapes with 5 KB of string ahead of them, and with the key's
+        // value or the fault 5 KB on from it.
+        let pad = "x".repeat(5_000);
+        let ahead = format!(r#"{{"pad":"{pad}","#);
+        let mut shapes: Vec<(Vec<u8>, &[u8])> = near
+            .iter()
+            .map(|&(head, tail)| (head.to_vec(), tail))
+            .collect();
+        shapes.extend(
+            near.iter()
+                .map(|&(head, tail)| ([ahead.as_bytes(), &head[1..]].concat(), tail)),
+        );
+        let far: [(Vec<u8>, &[u8]); 3] = [
+            (format!(r#"{{"a":{{"pad":"{pad}","b":"#).into_bytes(), b"}}"),
+            (
+                format!(r#"{{"a":{{"b":1}},"pad":"{pad}","q":"#).into_bytes(),
+                b"}",
+            ),
+            (
+                format!(r#"{{"a":{{"c":1}},"pad":"{pad}","q":"#).into_bytes(),
+                b"}",
+            ),
+        ];
+        shapes.extend(far);
         let paths: &[&[&str]] = &[&["a"], &["a", "b"], &["a", "c"], &["q"]];
-        for (head, tail) in shapes {
+        for (head, tail) in &shapes {
             for fault in faults {
-                let bytes = [head, fault, tail].concat();
+                let bytes = [head.as_slice(), fault, tail].concat();
                 for path in paths {
                     agrees_on_both_backends(&bytes, path);
                 }
             }
-            let whole = [head, b"1".as_slice(), tail].concat();
+            let whole = [head.as_slice(), b"1".as_slice(), tail].concat();
+            // Every cut of a short record, and of a long one every 97th and each
+            // byte around the head and the end.
+            let step = if whole.len() > 256 { 97 } else { 1 };
             for cut in 0..whole.len() {
+                if !cut.is_multiple_of(step)
+                    && cut.abs_diff(head.len()) > 3
+                    && cut + 40 < whole.len()
+                {
+                    continue;
+                }
                 for path in paths {
                     agrees_on_both_backends(&whole[..cut], path);
                 }
@@ -2136,6 +2808,53 @@ mod planned_tests {
                 for path in paths {
                     agrees_on_both_backends(&bytes, path);
                 }
+            }
+        }
+        // A byte where a key belongs, in the root and in the wanted object, past a comma and
+        // past the opening brace, then a key with no colon, a value with no separator and a
+        // passed container that opens on a comma. The path is the one read on past the fault.
+        let junk: [&[u8]; 5] = [b"\x01", b",", b"}", b"x", b"1"];
+        let slots: [(&[u8], &[u8], &[&str], bool); 4] = [
+            (br#"{"p":1,"#, br#""a":{"b":1}}"#, &["a"], true),
+            (br#"{"a":{"p":1,"#, br#""b":1}}"#, &["a", "b"], true),
+            (b"{", br#""a":{"b":1}}"#, &["a"], false),
+            (br#"{"a":{"#, br#""b":1}}"#, &["a", "b"], false),
+        ];
+        let torn: [(&[u8], &[&str]); 7] = [
+            (br#"{"p":{,"k":1},"a":{"b":1}}"#, &["a"]),
+            (br#"{"p":[,1],"a":{"b":1}}"#, &["a"]),
+            (br#"{"p" 1,"a":{"b":1}}"#, &["a"]),
+            (br#"{"a" {"b":1}}"#, &["a"]),
+            (br#"{"a":{"b" 1}}"#, &["a", "b"]),
+            (br#"{"p":1 "a":{"b":1}}"#, &["a"]),
+            (br#"{"a":{"p":1 "b":1}}"#, &["a", "b"]),
+        ];
+        let mut records: Vec<(Vec<u8>, &[&str], bool)> = Vec::new();
+        for (head, tail, path, fails) in slots {
+            records.extend(
+                junk.iter()
+                    .map(|bad| ([head, bad, tail].concat(), path, fails)),
+            );
+        }
+        records.extend(torn.iter().map(|&(text, path)| (text.to_vec(), path, true)));
+        for (record, read, fails) in &records {
+            // Past a comma the byte after the root's brace is one more to refuse.
+            let widened = [ahead.as_bytes(), &record[1..]].concat();
+            let mut texts = vec![record.as_slice()];
+            if record[1] == b'"' {
+                texts.push(&widened);
+            }
+            for bytes in texts {
+                for path in paths {
+                    agrees_on_both_backends(bytes, path);
+                }
+                let keys: Vec<String> = read.iter().map(|k| (*k).to_owned()).collect();
+                assert_eq!(
+                    lone_of(&ReadPlan::new(&[&keys]), 0, bytes),
+                    fails.then_some(Err(Miss::Malformed)),
+                    "{read:?} on {}",
+                    String::from_utf8_lossy(&bytes[..bytes.len().min(60)])
+                );
             }
         }
     }
@@ -2264,11 +2983,12 @@ mod planned_tests {
         }
     }
 
-    /// The word compare agrees with `==`, and the word backslash test with
-    /// core's, on spans of corpus records, as they are and with one byte
-    /// changed at each place.
+    /// The word compare agrees with `==`, and the word test for a backslash or
+    /// a control byte with core's, on spans of corpus records, as they are and
+    /// with one byte changed at each place.
     #[test]
     fn word_tests_agree_with_core() {
+        let by_byte = |s: &[u8]| s.iter().any(|&b| b == b'\\' || b < 0x20);
         let mut checked = 0;
         grippo_testkit::corpus::for_each_record("json", |r| {
             let bytes = &r.bytes[..r.bytes.len().min(48)];
@@ -2276,29 +2996,139 @@ mod planned_tests {
                 let a = &bytes[..len];
                 let mut b = a.to_vec();
                 assert!(same_bytes(a, &b), "{a:?}");
-                assert_eq!(super::has_backslash(a), a.contains(&b'\\'), "{a:?}");
+                assert_eq!(super::has_escape_or_control(a), by_byte(a), "{a:?}");
                 for at in 0..len {
                     b[at] ^= 0x20;
                     assert!(!same_bytes(a, &b), "{a:?} at {at}");
-                    b[at] = b'\\';
-                    assert!(super::has_backslash(&b), "{b:?} at {at}");
+                    assert_eq!(
+                        super::has_escape_or_control(&b),
+                        by_byte(&b),
+                        "{b:?} at {at}"
+                    );
+                    for stop in [b'\\', 0x00, 0x1f] {
+                        b[at] = stop;
+                        assert!(super::has_escape_or_control(&b), "{b:?} at {at}");
+                    }
+                    for pass in [0x20, 0x7f, 0x80, 0x9f, 0xa0, 0xc3, 0xdc, 0xff, b'[', b']'] {
+                        b[at] = pass;
+                        let others = a.iter().enumerate().any(|(i, &x)| i != at && by_byte(&[x]));
+                        assert_eq!(super::has_escape_or_control(&b), others, "{b:?} at {at}");
+                    }
                     b[at] = a[at];
                     checked += 1;
                 }
-                assert_eq!(
-                    same_bytes(a, &bytes[..len.saturating_sub(1)]),
-                    len == 0,
-                    "{a:?}"
-                );
             }
         });
-        assert!(checked > 1_000, "{checked} compares");
+        assert!(checked > 1_000, "{checked} checks");
+    }
+
+    /// A key repeated in an object reads as its first member at every step
+    /// of a path, through every read of a `Json` and through a `Paths` read,
+    /// so no two routes disagree on which copy a record holds.
+    #[test]
+    fn a_repeated_key_reads_as_its_first_member_through_every_read() {
+        use crate::sub::record::json::{Path as JsonPath, Paths, Slot, Slots};
+        use crate::sub::record::record::Reads;
+
+        let found = |v: &'static str| Ok::<&str, Miss>(v);
+        let cases: [(&str, &[&str], Result<&str, Miss>); 9] = [
+            (
+                r#"{"user":"guest","user":"admin"}"#,
+                &["user"],
+                found(r#""guest""#),
+            ),
+            (r#"{"a":{"x":1,"x":2}}"#, &["a", "x"], found("1")),
+            (r#"{"a":{"x":1},"a":{"x":2}}"#, &["a", "x"], found("1")),
+            (
+                r#"{"msg":"\"user\" set","user":"a"}"#,
+                &["user"],
+                found(r#""a""#),
+            ),
+            (
+                r#"{"user":"a","\u0075ser":"b"}"#,
+                &["user"],
+                found(r#""a""#),
+            ),
+            (r#"{"k":1,"k":2,"k":3}"#, &["k"], found("1")),
+            (r#"{"k":1,"z":{"k":9},"k":3}"#, &["k"], found("1")),
+            (r#"{"a":{"x":1},"a":{"y":2}}"#, &["a", "x"], found("1")),
+            (
+                r#"{"a":1,"a":{"x":2}}"#,
+                &["a", "x"],
+                Err(Miss::WrongParentType),
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (record, path, want) in cases {
+            let bytes = record.as_bytes();
+            let json = Json::new(bytes);
+            let keys: Vec<String> = path.iter().map(|k| (*k).to_owned()).collect();
+            let mut check = |how: &str, got: Option<Result<&str, Miss>>| {
+                if got != Some(want) {
+                    wrong.push(format!("{how} {path:?} on {record}: {got:?}, not {want:?}"));
+                }
+            };
+            check("find", Some(json.find(&keys)));
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+            {
+                use super::{portable, simd};
+                check("sonic", Some(json.find_filtered::<simd::Sonic, _>(&keys)));
+                check(
+                    "portable",
+                    Some(json.find_filtered::<portable::Serde, _>(&keys)),
+                );
+            }
+            let plan = ReadPlan::new(&[&keys]);
+            check("planned", Some(json.find_planned(&plan, 0)));
+            // A set of several paths takes the keyed scan, the batched read and
+            // the lone read.
+            let many: Vec<Vec<String>> = (0..9)
+                .map(|n| vec![format!("pad{n}")])
+                .chain([keys.clone(), vec!["no_such_key".to_owned()]])
+                .collect();
+            let refs: Vec<&[String]> = many.iter().map(Vec::as_slice).collect();
+            let plan = ReadPlan::new(&refs);
+            let at = refs.len() - 2;
+            let mut got = None;
+            json.find_all_with(&plan, &mut Slots::new(), |i, r| {
+                if i == at {
+                    got = Some(r);
+                }
+            });
+            check("find_all_with", got);
+            let mut builder = Reads::builder();
+            let slot = builder.path(&keys);
+            builder.path(&["no_such_key"]);
+            let reads = builder.build();
+            let mut got = None;
+            json.find_all(&reads, |i, r| {
+                if i == slot.index() {
+                    got = Some(r);
+                }
+            });
+            check("find_all", got);
+            let paths = Paths::new([JsonPath::from_keys(keys.iter().cloned()).unwrap()]);
+            let got = match paths.read_with(bytes, &mut Slots::new()).get(0) {
+                Some(Slot::Found(raw)) => Ok(raw.text()),
+                Some(Slot::MissingRoot) => Err(Miss::MissingRoot),
+                Some(Slot::MissingField(_)) => Err(Miss::MissingField),
+                Some(Slot::WrongParentType(_)) => Err(Miss::WrongParentType),
+                _ => Err(Miss::Malformed),
+            };
+            check("paths", Some(got));
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} wrong:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
     }
 }
 
 #[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod tests {
-    use super::{Json, Miss, ReadPlan, VISITED, Wanted, portable, simd};
+    use super::{Json, KEYED, MAX_DEPTH, Miss, ReadPlan, Slots, Wanted, portable, simd};
 
     /// The first `"` or `\` at or after `from` with no control byte before
     /// it, read a word of 8 bytes at a time, then by memchr past 64 bytes.
@@ -2356,8 +3186,8 @@ mod tests {
         assert!(strings > 10_000, "{strings} strings");
     }
 
-    /// A fill after one slot is resolved reads the one pass over the nine slots
-    /// left, and its walk enters the keys on their branches alone.
+    /// A fill after one slot is resolved reads the nine slots left in one
+    /// keyed scan.
     #[test]
     fn a_fill_after_a_slot_is_resolved_walks_only_the_branches_left() {
         use std::fmt::Write as _;
@@ -2380,21 +3210,21 @@ mod tests {
 
         let mut frame = [None; 10];
         let mut stage = reads.stage(json, &mut frame);
+        KEYED.set(0);
         stage.fill();
-        // The record, ten keys and their `v`.
-        assert_eq!(VISITED.get(), 21);
+        assert_eq!(KEYED.get().count_ones(), 10);
 
         let mut frame = [None; 10];
         let mut stage = reads.stage(json, &mut frame);
         assert_eq!(stage.at(slots[0]), Ok("0"));
-        VISITED.set(0);
+        KEYED.set(0);
         stage.fill();
-        assert_eq!(VISITED.get(), 19);
+        assert_eq!(KEYED.get().count_ones(), 9);
         assert_eq!(stage.at(slots[9]), Ok("9"));
     }
 
-    /// Paths with no keys, before and between the others, leave the read of
-    /// the wanted paths walking each of their branches and no other.
+    /// Paths with no keys, before and between the others, leave the keyed scan
+    /// reading each wanted path and no other.
     #[test]
     fn empty_paths_in_a_set_leave_the_wanted_branches_walked() {
         use std::fmt::Write as _;
@@ -2433,12 +3263,11 @@ mod tests {
         }
 
         let mut found = vec![None; order.len()];
-        VISITED.set(0);
+        KEYED.set(0);
         Json::new(text.as_bytes()).find_some_leased(&plan, &wanted, |i, got| {
             found[i] = Some(got);
         });
-        // The record, eight keys and their `v`.
-        assert_eq!(VISITED.get(), 17);
+        assert_eq!(KEYED.get().count_ones(), 8);
         for (i, branch) in order.iter().enumerate() {
             let want: Option<Result<&str, Miss>> = branch.map(|b| Ok(DIGITS[b]));
             assert_eq!(found[i], want, "path {i}");
@@ -2471,6 +3300,7 @@ mod tests {
             r#"{"a":}"#,
             r#"{"a":1"#,
             "[1]",
+            r#"{"a":1,"b":2,"a":3}"#,
         ];
         for obj in objects {
             for key in ["a", "b", "d", "e", "z"] {
@@ -2487,12 +3317,50 @@ mod tests {
                 let mut want = simd::object_keys(obj);
                 if let Ok(keys) = want.as_mut() {
                     keys.sort();
+                    keys.dedup();
                 }
                 assert_eq!(portable::object_keys(obj), want, "{obj}");
             }
         }
-        for raw in [r#""a\nb""#, r#""\u00e9""#, r#""\q""#] {
-            assert_eq!(portable::decode(raw), simd::decode(raw), "{raw}");
+        for raw in [
+            r#""a\nb""#,
+            r#""\u00e9""#,
+            r#""\q""#,
+            r#""\ud83d\ude00""#,
+            r#""\ud83d\ude00x""#,
+            r#""\udbff\udfff""#,
+            r#""\ud800""#,
+            r#""\ud800x""#,
+            r#""\ud800A""#,
+            r#""\ud800\ud800""#,
+            r#""\ud800\n""#,
+            r#""\udc00""#,
+            r#""a\udfffb""#,
+            r#""\ud7ff\ue000""#,
+            r#""\u12g4""#,
+            r#""\u12""#,
+            r#""\ud800\udc0""#,
+        ] {
+            let decoded = super::text(raw);
+            let checked = super::string_end(raw.as_bytes(), 0).map(|(end, _)| end);
+            assert_eq!(checked.is_ok(), decoded.is_ok(), "{raw}");
+            assert!(checked.is_err() || checked == Ok(raw.len()), "{raw}");
+        }
+        for raw in [
+            r#""\ud83d\ude00 \/ \"\\""#,
+            r#""\ud83d""#,
+            r#""\ude00x""#,
+            "\"a\\tb\u{1}\"",
+            r#""\u12""#,
+            r#""\""#,
+            r#""\tat com.example.billing.Invoice.verify(Invoice.java:88)""#,
+        ] {
+            let want = serde_json::from_str::<String>(raw).ok();
+            assert_eq!(
+                super::text(raw).ok().map(std::borrow::Cow::into_owned),
+                want,
+                "{raw}"
+            );
         }
         assert_eq!(portable::lookup(b"{}", &["a"]), None);
         assert_eq!(portable::lookup_str("{}", &["a"]), None);
@@ -2722,8 +3590,7 @@ mod tests {
                     .collect();
                 let hashed = reads
                     .plan()
-                    .keyed
-                    .as_ref()
+                    .keyed()
                     .is_some_and(super::keyed::KeyTree::hashes);
                 let mut found = Vec::new();
                 for k in 1..=8 {
@@ -2963,6 +3830,11 @@ mod tests {
             (br#"{"a":1e5}"#, &["a", "x"], Err(Miss::WrongParentType)),
             (br#"{"a":1e999}"#, &["a", "x"], Err(Miss::WrongParentType)),
             (br#"{"a":-1e999,"b":1}"#, &["a", "x"], Err(Miss::WrongParentType)),
+            (
+                br#"{"o":{"a":1e999}}"#,
+                &["o", "a", "x", "y"],
+                Err(Miss::WrongParentType),
+            ),
             (br#"{"a":1e999}"#, &["a"], Ok("1e999")),
             (
                 b"{\r\n    \"when\":  \"\\/Date(1796176984567)\\/\",\r\n    \"lastLogon\":  1344061e999505845670000\r\n}\r\n",
@@ -3352,6 +4224,52 @@ mod tests {
             );
         }
     }
+
+    /// A path of more than `MAX_DEPTH` keys is read no deeper than that, alone
+    /// or in a set, so a long one costs no read of its own length.
+    #[test]
+    fn a_path_past_the_depth_limit_is_read_to_the_limit_alone() {
+        use grippo_testkit::alloc::requested_by;
+
+        let deep = format!("{}1{}", r#"{"a":"#.repeat(1_000), "}".repeat(1_000));
+        let long = vec!["a".to_owned(); 100_001];
+        let plan = ReadPlan::new(&[&long, &["b".to_owned()]]);
+        let rows: [(&[u8], Result<&str, Miss>); 3] = [
+            (deep.as_bytes(), Err(Miss::Malformed)),
+            (br#"{"a":{"a":1}}"#, Err(Miss::WrongParentType)),
+            (br#"{"b":1}"#, Err(Miss::MissingRoot)),
+        ];
+        for (bytes, want) in rows {
+            let json = Json::new(bytes);
+            let (alone, asked) = requested_by(|| json.find_filtered::<simd::Sonic, _>(&long));
+            assert_eq!(alone, want);
+            assert!(asked < 64 << 10, "alone asked {asked} bytes");
+            json.find_all_with(&plan, &mut Slots::new(), |_, _| {});
+            let mut set = [None; 2];
+            let ((), asked) = requested_by(|| {
+                json.find_all_with(&plan, &mut Slots::new(), |i, got| set[i] = Some(got));
+            });
+            assert_eq!(set[0], Some(want));
+            assert!(asked < 64 << 10, "set asked {asked} bytes");
+        }
+    }
+
+    /// A chain 100,000 objects deep that never closes is read a few times for a
+    /// path into it, however long the path: each read that skips the chain
+    /// holds a stack as deep as it.
+    #[test]
+    fn a_never_closed_record_is_read_a_few_times_for_a_path_into_it() {
+        use grippo_testkit::alloc::requested_by;
+
+        let record = r#"{"a":"#.repeat(100_000);
+        let json = Json::new(record.as_bytes());
+        for keys in [8, MAX_DEPTH, 1_000] {
+            let path = vec!["a".to_owned(); keys];
+            let (got, asked) = requested_by(|| json.find_filtered::<simd::Sonic, _>(&path));
+            assert_eq!(got, Err(Miss::Malformed), "{keys} keys");
+            assert!(asked < 4 << 20, "{keys} keys asked {asked} bytes");
+        }
+    }
 }
 
 /// Every way to read a path of a raw JSON record gives what `find` gives for
@@ -3470,6 +4388,16 @@ mod differential {
         NestFirst(usize),
         /// A member `n` levels deep, last in the root.
         NestLast(usize),
+        /// A string member `n` bytes long, first in the root, which pushes the rest of the
+        /// record past the 4,096 and 65,536 bytes a read once stopped at.
+        PadFirst(usize),
+        /// A string member `n` bytes long, last in the root.
+        PadLast(usize),
+    }
+
+    /// A pad length either side of 4,096 and of 65,536.
+    fn pad_len() -> impl Strategy<Value = usize> {
+        prop_oneof![4_090usize..4_106, 65_530usize..65_545]
     }
 
     fn op() -> impl Strategy<Value = Op> {
@@ -3483,6 +4411,8 @@ mod differential {
             (any::<usize>(), 0..SNIPPETS.len()).prop_map(|(at, k)| Op::Late(at, k)),
             (120usize..140).prop_map(Op::NestFirst),
             (120usize..140).prop_map(Op::NestLast),
+            pad_len().prop_map(Op::PadFirst),
+            pad_len().prop_map(Op::PadLast),
         ]
     }
 
@@ -3529,6 +4459,23 @@ mod differential {
                     member.extend(std::iter::repeat_n(b'[', n));
                     member.push(b'1');
                     member.extend(std::iter::repeat_n(b']', n));
+                    bytes.splice(close..close, member);
+                }
+            }
+            Op::PadFirst(n) => {
+                if let Some(open) = bytes.iter().position(|&b| b == b'{') {
+                    let mut member = br#""pad":""#.to_vec();
+                    member.extend(std::iter::repeat_n(b'x', n));
+                    member.extend_from_slice(br#"","#);
+                    let at = open + 1;
+                    bytes.splice(at..at, member);
+                }
+            }
+            Op::PadLast(n) => {
+                if let Some(close) = bytes.iter().rposition(|&b| b == b'}') {
+                    let mut member = br#","pad":""#.to_vec();
+                    member.extend(std::iter::repeat_n(b'x', n));
+                    member.push(b'"');
                     bytes.splice(close..close, member);
                 }
             }
@@ -3639,8 +4586,7 @@ mod differential {
         let mut de = serde_json::Deserializer::from_slice(bytes);
         let got = Seek { path, out: &out }.deserialize(&mut de);
         let walked = out.into_inner();
-        walked
-            .unwrap_or_else(|| Walked::Fault(got.err().map(|e| e.to_string()).unwrap_or_default()))
+        walked.unwrap_or_else(|| Walked::Fault(got.err().map_or_default(|e| e.to_string())))
     }
 
     /// Whether a fault is stray punctuation sonic-rs reads past: a comma where
@@ -3836,6 +4782,35 @@ mod differential {
                     "stage {}, {:?} on {:?}",
                     if alone { "at_alone" } else { "at" },
                     path,
+                    String::from_utf8_lossy(&bytes)
+                );
+            }
+        }
+
+        /// A set of the record's paths widened with absent root keys to 8, 65,
+        /// 129 or 513 paths fills each slot with what `find` gives it alone.
+        #[test]
+        fn a_wide_fill_gives_what_find_gives_for_each_path(
+            (bytes, mut paths, _, _) in case(),
+            width in prop::sample::select(vec![8_usize, 65, 129, 513]),
+        ) {
+            for i in 0..width.saturating_sub(paths.len()) {
+                paths.push(vec![format!("zz_absent_{i}")]);
+            }
+            let json = Json::new(&bytes);
+            let mut builder = Reads::builder();
+            let slots: Vec<_> = paths.iter().map(|p| builder.path(p)).collect();
+            let reads = builder.build();
+            let mut frame = vec![None; reads.len()];
+            let mut stage = reads.stage(json, &mut frame);
+            stage.fill();
+            for (path, slot) in paths.iter().zip(&slots) {
+                prop_assert_eq!(
+                    stage.at(*slot),
+                    json.find(path),
+                    "{:?} of {} on {:?}",
+                    path,
+                    width,
                     String::from_utf8_lossy(&bytes)
                 );
             }
@@ -4105,6 +5080,209 @@ mod differential {
                         String::from_utf8_lossy(&bytes)
                     );
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod decode_tests {
+    use std::borrow::Cow;
+
+    use proptest::prelude::*;
+
+    use super::{Json, Miss, PlainLiteral, Record, Walk, WalkBufs};
+    use crate::sub::record::number::NumberReading;
+
+    /// The decoded text of `raw`, `None` where it's malformed.
+    fn ours(raw: &str) -> Option<String> {
+        super::text(raw).ok().map(Cow::into_owned)
+    }
+
+    /// Every escaped string in the JSON corpora decodes as `serde_json` decodes it.
+    #[test]
+    fn escaped_corpus_strings_decode_as_serde_json_does() {
+        let mut checked = 0;
+        grippo_testkit::corpus::for_each_record_of(&["json", "ndjson", "json-suite"], |record| {
+            let bytes = record.bytes;
+            let mut at = 0;
+            while let Some(i) = memchr::memchr(b'"', &bytes[at..]) {
+                let start = at + i;
+                let Ok((end, escaped)) = crate::sub::core::path::string_end(bytes, start + 1)
+                else {
+                    break;
+                };
+                at = end + 1;
+                let Ok(raw) = std::str::from_utf8(&bytes[start..=end]) else {
+                    continue;
+                };
+                if escaped {
+                    let want = serde_json::from_str::<String>(raw).ok();
+                    assert_eq!(ours(raw), want, "{raw}");
+                    checked += 1;
+                }
+            }
+        });
+        assert!(checked > 100, "{checked} escaped strings in the corpora");
+    }
+
+    proptest! {
+        #[test]
+        fn any_string_decodes_back(s in any::<String>()) {
+            let raw = serde_json::to_string(&s).unwrap();
+            prop_assert_eq!(ours(&raw), Some(s));
+        }
+
+        /// Text with or without an escape, and with a raw control byte put in
+        /// at a random place half the time, reads as `serde_json` reads it.
+        #[test]
+        fn text_decodes_as_serde_json_does(
+            inner in r#"(\\(["\\/bfnrtq]|u[0-9a-fA-FdD]{0,4})|[^"\\])*"#,
+            control in prop::option::of(0u8..0x20),
+            place in any::<prop::sample::Index>(),
+        ) {
+            let mut inner = inner;
+            if let Some(byte) = control {
+                let at: Vec<usize> = inner.char_indices().map(|(i, _)| i).chain([inner.len()]).collect();
+                inner.insert(at[place.index(at.len())], char::from(byte));
+            }
+            let raw = format!("\"{inner}\"");
+            prop_assert_eq!(ours(&raw), serde_json::from_str::<String>(&raw).ok());
+        }
+    }
+
+    /// A string with no closing quote is malformed, with or without an escape.
+    #[test]
+    fn an_unclosed_string_is_malformed() {
+        for raw in ["\"", "\"abc", "\"a\u{1}", "\"\\na", "\"\\n\u{1}", "\"\\\""] {
+            assert_eq!(ours(raw), None, "{raw:?}");
+            assert!(serde_json::from_str::<String>(raw).is_err(), "{raw:?}");
+        }
+    }
+
+    /// `JSONTestSuite`'s strings that hold a raw control byte and no escape are
+    /// refused as a document, in a walk and as the text of the string.
+    #[test]
+    fn a_raw_control_byte_in_a_suite_string_is_malformed() {
+        for name in [
+            "n_string_unescaped_tab",
+            "n_string_unescaped_ctrl_char",
+            "n_string_unescaped_newline",
+        ] {
+            let path = format!("test_parsing/{name}.json");
+            let bytes = grippo_testkit::corpus::file_bytes("jsontestsuite", &path);
+            assert!(serde_json::from_slice::<serde_json::Value>(&bytes).is_err());
+            assert!(!Json::is_valid(&bytes), "{name}");
+            assert_eq!(
+                Json::new(&bytes).walk(|_| {}),
+                Err(Miss::Malformed),
+                "{name}"
+            );
+            let from = bytes.iter().position(|&b| b == b'"').unwrap();
+            let to = bytes.iter().rposition(|&b| b == b'"').unwrap();
+            assert_refused(std::str::from_utf8(&bytes[from..=to]).unwrap());
+        }
+    }
+
+    /// Every read that hands out or checks a string's text refuses `raw`.
+    fn assert_refused(raw: &str) {
+        let json = Json::new(raw.as_bytes());
+        let lit = PlainLiteral::new("xy").unwrap();
+        let on = raw.escape_debug();
+        assert_eq!(super::text(raw).err(), Some(Miss::Malformed), "text {on}");
+        assert_eq!(
+            super::scalar(raw, NumberReading::Cel).err(),
+            Some(Miss::Malformed),
+            "scalar {on}"
+        );
+        assert_eq!(
+            json.text(raw).err(),
+            Some(Miss::Malformed),
+            "Record::text {on}"
+        );
+        assert_eq!(
+            json.value(raw).err(),
+            Some(Miss::Malformed),
+            "Record::value {on}"
+        );
+        assert_eq!(json.plain_str(raw), None, "plain_str {on}");
+        assert_eq!(json.is_plain_str(raw, &lit), None, "is_plain_str {on}");
+    }
+
+    /// A raw control byte in a value or a key is `Malformed` to every read of
+    /// the record, with an escape before it, after it or none in the string.
+    #[test]
+    fn a_raw_control_byte_is_malformed_with_or_without_an_escape() {
+        let mut strings: Vec<String> = [
+            "x\u{1}y",
+            "x\ty",
+            "x\ny",
+            "\u{0}",
+            "x\u{1f}",
+            "\u{1}\\n",
+            "\\nx\u{1f}y",
+            "\\u00e9\t",
+            "a\\\"\u{1}b\\\\",
+            "\u{e9}\u{1}",
+        ]
+        .map(String::from)
+        .into();
+        // A control byte at each place in strings that run past one word, so a
+        // word and the bytes left after the last word are both read.
+        for len in 1..=26 {
+            for at in 0..len {
+                let mut s = "a".repeat(len);
+                s.replace_range(at..=at, "\u{1}");
+                strings.push(s);
+            }
+        }
+        for text in &strings {
+            let value = format!("\"{text}\"");
+            let record = format!("{{\"a\":{value}}}");
+            let key = format!("{{{value}:1}}");
+            for (record, is_value) in [(&key, false), (&record, true)] {
+                let on = record.escape_debug();
+                let json = Json::new(record.as_bytes());
+                assert!(!Json::is_valid(record.as_bytes()), "is_valid {on}");
+                assert_eq!(json.walk(|_| {}), Err(Miss::Malformed), "walk {on}");
+                let mut bufs = WalkBufs::default();
+                let once = json.walk_once_in(&mut bufs, |_| {});
+                assert_eq!(once, Err(Miss::Malformed), "walk_once_in {on}");
+                assert!(serde_json::from_str::<serde_json::Value>(record).is_err());
+                if is_value {
+                    assert_refused(&value);
+                    let read = json.find(&["a"]).and_then(|at| json.text(at));
+                    assert_eq!(read.err(), Some(Miss::Malformed), "find, text {on}");
+                } else {
+                    let keys = super::object_keys(record);
+                    assert_eq!(keys.err(), Some(Miss::Malformed), "object_keys {on}");
+                }
+            }
+        }
+    }
+
+    /// What a string may hold stays readable: a delete, an escaped control
+    /// byte, and every byte from the space up.
+    #[test]
+    fn text_with_no_raw_control_byte_reads_as_serde_json_does() {
+        let all: String = (0x20u8..0x7f)
+            .filter(|b| !matches!(b, b'"' | b'\\'))
+            .map(char::from)
+            .collect();
+        for inner in [
+            "x\u{7f}y",
+            "x\\u0001y",
+            "x\\u001fy\\n",
+            "\u{e9}\u{1f600}",
+            "",
+            &all,
+        ] {
+            let raw = format!("\"{inner}\"");
+            let want = serde_json::from_str::<String>(&raw).ok();
+            assert!(want.is_some(), "{inner}");
+            assert_eq!(ours(&raw), want, "{inner}");
+            if !inner.contains('\\') {
+                assert_eq!(Json::new(raw.as_bytes()).plain_str(&raw), Some(inner));
             }
         }
     }

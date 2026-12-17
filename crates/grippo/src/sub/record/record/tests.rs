@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/record/record/tests.rs
+// Purpose:   Tests for reading records by field path
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -95,6 +103,9 @@ fn json_reads_each_type_and_names_each_miss() {
         let got = Json::new(bytes).find(&[key]).map(|_| ());
         assert_eq!(got, *want, "{key} in {}", String::from_utf8_lossy(bytes));
     }
+    // Form feed isn't JSON whitespace, so a record that opens with one is no object.
+    let form_feed = Json::new(b"\x0c{\"b\":1}").find(&["b"]).map(|_| ());
+    assert_eq!(form_feed, Err(Miss::MissingRoot));
     let m = json.find(&["m"]).expect("m is there");
     let x = json.find_below(m, &["k", "x"]).expect("below m");
     assert_eq!(json.value(x), Ok(string("v")));
@@ -1361,14 +1372,23 @@ impl<'a, R: Record<'a>, const EAGER: usize, const ONE: bool> Record<'a> for Spy<
         reads: &super::Reads,
         wanted: &super::Wanted,
         mut out: F,
-    ) {
+    ) -> bool {
         if ONE {
             self.asked.passes.set(self.asked.passes.get() + 1);
-            Record::find_some(self.record, reads, wanted, |i, found| {
+            let mut given = vec![false; reads.len()];
+            let skipped = Record::find_some(self.record, reads, wanted, |i, found| {
                 assert!(wanted.has(i), "path {i} was not wanted");
+                given[i] = true;
                 self.asked.answer(reads, i);
                 out(i, found);
             });
+            // A path the source skipped as missing counts as answered.
+            if skipped {
+                for i in (0..reads.len()).filter(|&i| wanted.has(i) && !given[i]) {
+                    self.asked.answer(reads, i);
+                    out(i, Err(Miss::MissingRoot));
+                }
+            }
         } else if wanted.is_all() {
             self.find_all(reads, out);
         } else {
@@ -1376,6 +1396,7 @@ impl<'a, R: Record<'a>, const EAGER: usize, const ONE: bool> Record<'a> for Spy<
                 out(i, self.find(path));
             }
         }
+        false
     }
 
     fn find_below<K: AsRef<str>>(self, at: R::At, path: &[K]) -> Result<R::At, Miss> {
@@ -1597,9 +1618,10 @@ fn fill_reads_the_set_once_and_the_asks_come_from_the_frame() {
 }
 
 /// `is_plain_str` says `Some(true)` only where the string's text is the literal,
-/// and `Some(false)` only where it holds no escape. A JSON string holding an
-/// escape spells other text than its bytes: the encoded `"\u00e9"` isn't the
-/// six characters `\u00e9`, and no literal holding a `\` or `"` is plain.
+/// and `Some(false)` only where it holds no escape and no raw control byte. A
+/// JSON string holding an escape spells other text than its bytes: the encoded
+/// `"\u00e9"` isn't the six characters `\u00e9`, and no literal holding a `\`,
+/// a `"` or a byte below 0x20 is plain.
 #[test]
 fn is_plain_str_never_takes_an_escape_for_its_spelling() {
     let json = Json::new(b"");
@@ -1611,8 +1633,11 @@ fn is_plain_str_never_takes_an_escape_for_its_spelling() {
         (r#""abc""#, "ab", Some(false)),
         (r#""""#, "a", Some(false)),
         (r#""\u00e9""#, "\u{e9}", None),
-        (r#""a\nb""#, "a\nb", None),
         (r#""a\\b""#, "ab", None),
+        ("\"a\x01b\"", "ab", None),
+        ("\"a\tb\"", "a", None),
+        ("\"abcdefgh\x1f\"", "abcdefgh", None),
+        ("\"a\x7fb\"", "a\x7fb", Some(true)),
         ("123", "123", None),
         ("null", "null", None),
         (r#"{"a":"abc"}"#, "abc", None),
@@ -1620,13 +1645,15 @@ fn is_plain_str_never_takes_an_escape_for_its_spelling() {
         let lit = PlainLiteral::new(plain).expect("plain");
         assert_eq!(json.is_plain_str(at, &lit), want, "{at} against {plain}");
     }
-    for spelt in [r"\u00e9", r"a\nb", r#"a\"b"#, r"a\b", "\""] {
-        assert_eq!(PlainLiteral::new(spelt), None, "{spelt}");
+    for spelt in [
+        r"\u00e9", r"a\nb", r#"a\"b"#, r"a\b", "\"", "a\tb", "\x01", "a\nb",
+    ] {
+        assert_eq!(PlainLiteral::new(spelt), None, "{spelt:?}");
     }
 }
 
-/// `plain_str` gives a string's text only where it holds no escape, and is
-/// the text `text` decodes.
+/// `plain_str` gives a string's text only where it holds no escape and no raw
+/// control byte, and is the text `text` decodes.
 #[test]
 fn plain_str_is_the_text_of_a_string_with_no_escape() {
     let json = Json::new(b"");
@@ -1636,6 +1663,10 @@ fn plain_str_is_the_text_of_a_string_with_no_escape() {
         ("\"\u{e9}t\u{e9}\"", Some("\u{e9}t\u{e9}")),
         (r#""a\nb""#, None),
         (r#""abcdefgh\tA""#, None),
+        ("\"a\x01\"", None),
+        ("\"a\tb\"", None),
+        ("\"abcdefgh\x1f\"", None),
+        ("\"a\x7f\"", Some("a\x7f")),
         ("123", None),
         ("true", None),
         ("[\"a\"]", None),
@@ -2053,10 +2084,11 @@ impl<'a> Record<'a> for Split {
         reads: &super::Reads,
         wanted: &super::Wanted,
         mut out: F,
-    ) {
+    ) -> bool {
         (0..reads.len())
             .filter(|&i| wanted.has(i))
             .for_each(|i| out(i, Ok(3)));
+        false
     }
 
     fn find_below<K: AsRef<str>>(self, _: u8, _: &[K]) -> Result<u8, Miss> {

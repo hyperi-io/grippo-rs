@@ -12,9 +12,12 @@
 //! nothing checked or normalized. [`java`] reads a reference the way
 //! `java.net.URI` does, with `java.net.URL` as the fallback, and
 //! [`percent`] decodes escapes in the form, URI and lenient readings.
+//! With `uri-whatwg`, `whatwg` reads a URL as browsers do.
 
 pub mod java;
 pub mod percent;
+#[cfg(feature = "uri-whatwg")]
+pub mod whatwg;
 
 /// A URI reference split into its parts, each a span of the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

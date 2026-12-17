@@ -9,6 +9,8 @@
 //! [`PolicyBuilder`] makes a [`Scrubber`] over [`ScrubRules`] without
 //! compiling a regex.
 
+use std::borrow::Borrow;
+
 use super::config::AllowlistConfig;
 use super::field::{CredentialMatcher, is_plain};
 use super::logfp::{LogFp, LogFps};
@@ -107,7 +109,7 @@ impl Spec {
                 .collect()
         };
         let rule_allow = c.meta[..c.rules.len()].iter().map(|m| own(&m.id)).collect();
-        let pii_allow = c.pii.iter().map(|p| own(p.id)).collect();
+        let pii_allow = c.pii.iter().map(|p| own(p.id())).collect();
         let global: Vec<Allow> = self
             .allow
             .iter()
@@ -163,6 +165,7 @@ impl Spec {
             pair_keyed,
             tokens_plain,
             skipped,
+            policy: super::rules::next_id(),
         })
     }
 }
@@ -261,7 +264,7 @@ impl PolicyBuilder {
     }
 
     /// Count these rules' finds as [`super::FindKind::Observed`] and leave their
-    /// bytes alone, by id: a config rule, one of [`super::PII_RULES`], or
+    /// bytes alone, by id: a config rule, a PII check, or
     /// [`FIELD_RULE`], while the other rules redact. A rule the rules didn't
     /// compile is a known id that counts nothing.
     pub fn observe_rules<I, S>(mut self, ids: I) -> Self
@@ -282,7 +285,8 @@ impl PolicyBuilder {
     /// number written with spaces, dashes or dots is checked either way.
     pub fn log_fp<I>(mut self, members: I) -> Self
     where
-        I: IntoIterator<Item = LogFp>,
+        I: IntoIterator,
+        I::Item: Borrow<LogFp>,
     {
         self.spec.log_fp = self.spec.log_fp.with(members);
         self
@@ -294,7 +298,8 @@ impl PolicyBuilder {
     /// unless this names it. Of two calls naming a member, the later wins.
     pub fn skip_log_fp<I>(mut self, members: I) -> Self
     where
-        I: IntoIterator<Item = LogFp>,
+        I: IntoIterator,
+        I::Item: Borrow<LogFp>,
     {
         self.spec.log_fp = self.spec.log_fp.without(members);
         self
@@ -308,7 +313,7 @@ impl PolicyBuilder {
     }
 
     /// An allowlist of the caller's for these rules only, by id: a config
-    /// rule or one of [`super::PII_RULES`]. [`FIELD_RULE`] takes none, so
+    /// rule or a PII check. [`FIELD_RULE`] takes none, so
     /// naming it fails the build with [`ScrubError::FieldRuleAllowlist`].
     pub fn allow_rules<I, S>(mut self, ids: I, allowlist: AllowlistConfig) -> Self
     where

@@ -46,6 +46,35 @@ impl<T: 'static> Scratch for Vec<T> {
     }
 }
 
+impl Scratch for String {
+    fn clear(&mut self) {
+        self.clear();
+    }
+
+    fn room(&self) -> usize {
+        self.capacity()
+    }
+}
+
+/// Drops `buf`'s room once it has grown past [`KEEP_BYTES`], so a pooled
+/// buffer keeps no more than a lent one.
+pub fn trim<B: Scratch>(buf: &mut B) {
+    if buf.room() > KEEP_BYTES {
+        *buf = B::default();
+    }
+}
+
+/// Empties `buf` after a write and gives its room back down to `ceiling`
+/// items when the write used under a quarter of it, so a run of wide writes
+/// keeps its room and a wide write followed by narrow ones doesn't.
+pub fn settle<T>(buf: &mut Vec<T>, ceiling: usize) {
+    let used = buf.len();
+    buf.clear();
+    if used < buf.capacity() / 4 {
+        buf.shrink_to(ceiling);
+    }
+}
+
 /// A thread's buffer, taken out for one call and put back when this drops.
 #[derive(Debug)]
 pub struct Lease<B: Scratch> {

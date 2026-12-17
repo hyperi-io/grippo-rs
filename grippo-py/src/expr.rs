@@ -15,13 +15,13 @@ use std::fmt;
 
 use grippo::expr::{
     Engine, EvalError, Fallback, Options, Outcome as RustOutcome, Program as RustProgram,
-    ProgramSet as RustProgramSet, Refusal as RustRefusal, Value, ValueProgram as RustValueProgram,
+    ProgramSet as RustProgramSet, RefusalError as RustRefusal, Value, ValueProgram as RustValueProgram,
     names as rust_names,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::types::{
     PyAnyMethods, PyBool, PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyFloat, PyList,
-    PyListMethods, PyModule, PyModuleMethods, PyString, PyTypeMethods,
+    PyListMethods, PyModule, PyModuleMethods, PyString, PyTuple, PyTypeMethods,
 };
 use pyo3::{
     Bound, IntoPyObject, PyAny, PyErr, PyResult, Python, pyclass, pyfunction, pymethods,
@@ -31,6 +31,7 @@ use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visit
 
 use crate::errors::{Refusal, guarded};
 use crate::fields::readable;
+use crate::gil::{detached, detached_over};
 
 /// Add `Program`, `ValueProgram`, `ProgramSet` and `Outcome` to the module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -41,6 +42,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Names>()?;
     m.add_class::<Call>()?;
     m.add_function(wrap_pyfunction!(names, m)?)?;
+    let names: Vec<&str> = ERROR_NAMES.iter().map(|&(_, name)| name).collect();
+    m.add("_ERROR_NAMES", PyTuple::new(m.py(), names)?)?;
     Ok(())
 }
 
@@ -61,6 +64,8 @@ struct ValueProgram {
 #[pyclass(frozen, module = "grippo")]
 struct ProgramSet {
     inner: RustProgramSet,
+    /// Compiled with `fallback`, so a filter may run on cel, whose work the record's length doesn't bound.
+    unbounded: bool,
     /// Each refused filter's place in the texts, and its `Refusal`'s parts.
     refused: Vec<(usize, RefusalParts)>,
 }
@@ -101,9 +106,9 @@ type RefusalParts = (String, (usize, usize), &'static str, Option<usize>);
 /// The parts of `refusal`, a refusal of `text`, the text at `index` of a set.
 fn refusal_parts(text: &str, refusal: &RustRefusal, index: Option<usize>) -> RefusalParts {
     (
-        refusal.why.to_string(),
-        char_span(text, &refusal.span),
-        refusal.class.as_str(),
+        refusal.why().to_owned(),
+        char_span(text, &refusal.span()),
+        refusal.class().as_str(),
         index,
     )
 }
@@ -132,6 +137,21 @@ fn options(
         Fallback::Refuse
     };
     options
+}
+
+/// `f` with the GIL released: always when `unbounded`, as a run on cel is, else once `len`
+/// bytes repay it.
+fn released<T: Send>(
+    py: Python<'_>,
+    unbounded: bool,
+    len: usize,
+    f: impl FnOnce() -> T + Send,
+) -> T {
+    if unbounded {
+        detached(py, f)
+    } else {
+        detached_over(py, len, f)
+    }
 }
 
 /// `"lowered"` or `"cel"`.
@@ -172,9 +192,10 @@ struct Call {
 /// rejects, which neither engine compiles, raises `Refusal`, its span in
 /// `str` indices.
 #[pyfunction]
-fn names(text: &str) -> PyResult<Names> {
+fn names(py: Python<'_>, text: &str) -> PyResult<Names> {
     guarded(|| {
-        let found = rust_names(text).map_err(|refusal| refusal_error(text, &refusal, None))?;
+        let found = detached(py, || rust_names(text))
+            .map_err(|refusal| refusal_error(text, &refusal, None))?;
         Ok(Names {
             fields: found.fields.iter().map(ToString::to_string).collect(),
             calls: found
@@ -219,7 +240,7 @@ impl Program {
                 dotted_root_keys,
                 fallback,
             );
-            py.detach(|| RustProgram::compile_with(text, &options))
+            detached(py, || RustProgram::compile_with(text, &options))
                 .map(|inner| Self { inner })
                 .map_err(|refusal| refusal_error(text, &refusal, None))
         })
@@ -229,7 +250,11 @@ impl Program {
     fn eval(&self, record: &Bound<'_, PyAny>) -> PyResult<Outcome> {
         guarded(|| {
             let bytes = json_bytes(record)?;
-            Ok(record.py().detach(|| self.inner.eval(&bytes)).into())
+            let unbounded = self.inner.engine() != Engine::Lowered;
+            Ok(released(record.py(), unbounded, bytes.len(), || {
+                self.inner.eval(&bytes)
+            })
+            .into())
         })
     }
 
@@ -237,7 +262,10 @@ impl Program {
     fn matches(&self, record: &Bound<'_, PyAny>) -> PyResult<bool> {
         guarded(|| {
             let bytes = json_bytes(record)?;
-            Ok(record.py().detach(|| self.inner.matches(&bytes)))
+            let unbounded = self.inner.engine() != Engine::Lowered;
+            Ok(released(record.py(), unbounded, bytes.len(), || {
+                self.inner.matches(&bytes)
+            }))
         })
     }
 
@@ -252,6 +280,12 @@ impl Program {
     #[getter]
     const fn engine(&self) -> &'static str {
         engine_name(self.inner.engine())
+    }
+
+    /// Each field path the expression reads, as its keys, once, in the order
+    /// the text first reads it.
+    fn reads(&self) -> Vec<Vec<String>> {
+        self.inner.reads().map(<[String]>::to_vec).collect()
     }
 
     fn __repr__(&self) -> PyResult<String> {
@@ -284,7 +318,7 @@ impl ValueProgram {
                 dotted_root_keys,
                 fallback,
             );
-            py.detach(|| RustValueProgram::compile_with(text, &options))
+            detached(py, || RustValueProgram::compile_with(text, &options))
                 .map(|inner| Self { inner })
                 .map_err(|refusal| refusal_error(text, &refusal, None))
         })
@@ -300,7 +334,8 @@ impl ValueProgram {
         guarded(|| {
             let py = record.py();
             let bytes = json_bytes(record)?;
-            match py.detach(|| self.inner.eval(&bytes)) {
+            let unbounded = self.inner.engine() != Engine::Lowered;
+            match released(py, unbounded, bytes.len(), || self.inner.eval(&bytes)) {
                 Ok(value) => to_python(py, value),
                 Err(kind) => Err(PyValueError::new_err(error_name(kind))),
             }
@@ -311,6 +346,12 @@ impl ValueProgram {
     #[getter]
     const fn engine(&self) -> &'static str {
         engine_name(self.inner.engine())
+    }
+
+    /// Each field path the expression reads, as its keys, once, in the order
+    /// the text first reads it.
+    fn reads(&self) -> Vec<Vec<String>> {
+        self.inner.reads().map(<[String]>::to_vec).collect()
     }
 
     fn __repr__(&self) -> String {
@@ -343,7 +384,7 @@ impl ProgramSet {
                 dotted_root_keys,
                 fallback,
             );
-            let compiled = py.detach(|| RustProgramSet::compile(&texts, &options));
+            let compiled = detached(py, || RustProgramSet::compile(&texts, &options));
             let inner = compiled.map_err(|error| {
                 let text = texts.get(error.index).map_or("", String::as_str);
                 refusal_error(text, &error.refusal, Some(error.index))
@@ -353,7 +394,11 @@ impl ProgramSet {
                 .iter()
                 .map(|(at, refusal)| (*at, refusal_parts(&texts[*at], refusal, Some(*at))))
                 .collect();
-            Ok(Self { inner, refused })
+            Ok(Self {
+                inner,
+                unbounded: fallback,
+                refused,
+            })
         })
     }
 
@@ -374,7 +419,9 @@ impl ProgramSet {
         guarded(|| {
             let bytes = json_bytes(record)?;
             let mut out = Vec::new();
-            record.py().detach(|| self.inner.matching(&bytes, &mut out));
+            released(record.py(), self.unbounded, bytes.len(), || {
+                self.inner.matching(&bytes, &mut out);
+            });
             Ok(out)
         })
     }
@@ -495,7 +542,7 @@ impl<'de, 'py> Visitor<'de> for PyJson<'py> {
 }
 
 /// The record's bytes: `bytes` as given, a `str` as UTF-8.
-fn json_bytes<'a>(record: &'a Bound<'_, PyAny>) -> PyResult<Cow<'a, [u8]>> {
+pub fn json_bytes<'a>(record: &'a Bound<'_, PyAny>) -> PyResult<Cow<'a, [u8]>> {
     if let Ok(bytes) = record.cast::<PyBytes>() {
         return Ok(Cow::Borrowed(bytes.as_bytes()));
     }
@@ -511,21 +558,27 @@ fn json_bytes<'a>(record: &'a Bound<'_, PyAny>) -> PyResult<Cow<'a, [u8]>> {
     )))
 }
 
-/// The name Python sees for an error cel would raise.
-const fn error_name(kind: EvalError) -> &'static str {
-    match kind {
-        EvalError::MissingRoot => "missing_root",
-        EvalError::MissingField => "missing_field",
-        EvalError::TypeMismatch => "type_mismatch",
-        EvalError::Malformed => "malformed",
-        EvalError::Overflow => "overflow",
-        EvalError::Conversion => "conversion",
-        EvalError::OutOfRange => "out_of_range",
-        EvalError::DuplicateKey => "duplicate_key",
-        EvalError::Undeclared => "undeclared",
-        EvalError::Function => "function",
-        _ => "other",
-    }
+/// Each error a filter can give, by the name Python sees, in the order the docs list them.
+const ERROR_NAMES: [(EvalError, &str); 11] = [
+    (EvalError::MissingRoot, "missing_root"),
+    (EvalError::MissingField, "missing_field"),
+    (EvalError::TypeMismatch, "type_mismatch"),
+    (EvalError::Malformed, "malformed"),
+    (EvalError::Overflow, "overflow"),
+    (EvalError::Conversion, "conversion"),
+    (EvalError::OutOfRange, "out_of_range"),
+    (EvalError::DuplicateKey, "duplicate_key"),
+    (EvalError::Undeclared, "undeclared"),
+    (EvalError::Function, "function"),
+    (EvalError::Other, "other"),
+];
+
+/// The name Python sees for an error cel would raise, `other` for one grippo adds later.
+fn error_name(kind: EvalError) -> &'static str {
+    ERROR_NAMES
+        .iter()
+        .find(|(each, _)| *each == kind)
+        .map_or("other", |&(_, name)| name)
 }
 
 /// Which way a byte offset inside a character moves to reach its edge.

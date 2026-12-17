@@ -31,7 +31,7 @@ use std::borrow::Cow;
 
 use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
-use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser};
+use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, Scope};
 use crate::sub::signature::signature::Signature;
 
 pub use settings::IniConfig;
@@ -153,6 +153,7 @@ impl Parser for Ini {
             offset: e.valid_up_to(),
             reason: "text that isn't UTF-8",
         })?;
+        out.input_text(text);
         let mark = out.mark();
         let read = match self.dialect {
             IniSyntax::Ini => ini(text, out),
@@ -178,8 +179,7 @@ fn ini(text: &str, out: &mut dyn FieldSink<'_>) -> Result<(), ParseError> {
     for (section, pairs) in sections {
         let prefix = (section != NO_SECTION).then(|| key_part(Cow::Borrowed(&section)));
         if let Some(prefix) = &prefix {
-            out.push_prefix(prefix);
-            out.push_prefix(".");
+            out.push_scope(prefix, Scope::First);
         }
         for (key, value) in pairs {
             if let Some(value) = value {
@@ -188,8 +188,7 @@ fn ini(text: &str, out: &mut dyn FieldSink<'_>) -> Result<(), ParseError> {
             }
         }
         if prefix.is_some() {
-            out.pop_prefix();
-            out.pop_prefix();
+            out.pop_scope();
         }
     }
     Ok(())
@@ -322,15 +321,9 @@ fn unescape_java<'a>(
             Some('f') => text.push('\x0c'),
             Some('u') => {
                 let hex: String = chars.by_ref().take(4).collect();
-                let unit = (hex.len() == 4)
-                    .then(|| u32::from_str_radix(&hex, 16).ok())
-                    .flatten()
-                    .ok_or_else(bad)?;
+                let unit = four_hex(&hex).ok_or_else(bad)?;
                 if (0xd800..0xdc00).contains(&unit) && chars.as_str().starts_with("\\u") {
-                    let low = chars
-                        .as_str()
-                        .get(2..6)
-                        .and_then(|h| u32::from_str_radix(h, 16).ok());
+                    let low = chars.as_str().get(2..6).and_then(four_hex);
                     if let Some(low @ 0xdc00..0xe000) = low {
                         chars.nth(5);
                         let pair = 0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00);
@@ -345,6 +338,14 @@ fn unescape_java<'a>(
         }
     }
     Ok(Cow::Owned(text))
+}
+
+/// Four hex digits as a number. `from_str_radix` alone also takes a leading `+`.
+fn four_hex(hex: &str) -> Option<u32> {
+    if hex.len() != 4 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok()
 }
 
 fn value_bytes(value: Cow<'_, str>) -> Cow<'_, [u8]> {
@@ -392,10 +393,11 @@ fn dotenv<'a>(text: &'a str, out: &mut dyn FieldSink<'a>) -> Result<(), ParseErr
         let (value, after) = if let Some(&quote @ (b'\'' | b'"')) = value.as_bytes().first() {
             quoted(text, value_at, quote)?
         } else {
-            let bare = value
-                .find(" #")
-                .or_else(|| value.find("\t#"))
-                .map_or(value, |end| &value[..end]);
+            let comment = value
+                .as_bytes()
+                .windows(2)
+                .position(|pair| matches!(pair, [b' ' | b'\t', b'#']));
+            let bare = comment.map_or(value, |end| &value[..end]);
             (Cow::Borrowed(bare.trim_end()), next)
         };
         out.field(
@@ -546,6 +548,13 @@ mod tests {
             ),
             (IniSyntax::Properties, "a=\\u00zz\n", Err("\\u")),
             (IniSyntax::Properties, "a=\\u12\n", Err("\\u")),
+            (IniSyntax::Properties, "k=\\u+041\n", Err("\\u")),
+            (IniSyntax::Properties, "k=\\uD83D\\u+E00\n", Err("\\u")),
+            (
+                IniSyntax::Dotenv,
+                "KEY=foo\t# comment # more\n",
+                Ok(&[("outer.KEY", "foo")]),
+            ),
             (
                 IniSyntax::Dotenv,
                 "# c\nexport HOST=web01\nPORT = 8080 # comment\nQ='$HOME \\n'\nD=\"a\\nb \\$X \\q\"\nM=\"one\ntwo\" # c\nE=\nexporter=1\nA.B=x#y\n",

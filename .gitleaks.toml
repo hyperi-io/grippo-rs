@@ -1,4 +1,10 @@
-# Project gitleaks allowlist: https://github.com/gitleaks/gitleaks#configuration
+# Project:   grippo
+# File:      .gitleaks.toml
+# Purpose:   gitleaks allowlist: https://github.com/gitleaks/gitleaks#configuration
+# Language:  TOML
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
 
 [extend]
 useDefault = true
@@ -7,12 +13,30 @@ useDefault = true
 description = "Test data made of fake secrets"
 paths = [
     '''tests/fixtures/scrub/gitleaks_vectors\.json''', # gitleaks' own true and false positive vectors
-    '''tests/corpus/''', # third-party sample data, kept as published
-    '''src/decode/text_tests\.rs''', # gitleaks' own aws-access-token true positive, hidden in an -EncodedCommand
-    '''crates/grippo/src/up_tests/decode_scrub\.rs''', # the same key, where the test lives in the workspace
+    '''crates/grippo/src/up_tests/decode_scrub\.rs''', # gitleaks' own aws-access-token true positive, hidden in an -EncodedCommand
 ]
 regexes = [
     '''q8f3k2l9m1n4b7v6''', # the fake quoted cookie token in the scrub field tests
+    '''0123456789abcdef''', # the fake hex value in the grippo-py duplicate-key tests
+    '''SEDOR9BP00L23C6YUH5|tok00\.Gl0fBWnrJ7DcEU-tN|tok00\.GltABOXd_gtG-XVvYX''', # sample tokens in the uri parity tables, copied from published consumer fixtures with their prefix renamed
+]
+
+# Each value a default rule finds in the corpus, all public samples: a Kubernetes docs bootstrap token,
+# SSH public keys, digests and a host key fingerprint. A new credential in the corpus is still caught.
+[[allowlists]]
+description = "Public sample values in the third-party corpus"
+regexes = [
+    '''9q2FlxRdyn8UOpufqUGrELM8r7PtGiUW6a/1f9yfCRs''',
+    '''AAAAB3NzaC1yc2EAAAADAQABAAABAQDg0BAJ5uRurdBc7//UY1w4p7cuc8wb9u8Rx1RgPHJOSnTPi50enG''',
+    '''AAAAF2V4YW1wbGUta2V5QGV4YW1wbGUuY29tAAAAIFlOUZrkmTErKUM7fdipf/Bo3vy6l1W21dAOhMUk1nsG''',
+    '''AAAAInNrLWVjZHNhLXNoYTItbmlzdHAyNTZAb3BlbnNzaC5jb20AAAAIbmlzdHAyNTYAAABBBC1x''',
+    '''Vb/C17P2fk35hguiD/pdLoXJk2j2NlmWmUmnOPsLtfA=''',
+    '''a3E0Z2lodnN6emduMXAwcg==''',
+    '''ae712b99a7d20f5a0dfa95d408f583d7354ce0668709b2716ebcd6e90d2dde12''',
+    '''auth-extra-groups: c3lzdGVtOmJvb3RzdHJhcHBlcnM6a3ViZWFkbTpkZWZhdWx0LW5vZGUtdG9rZW4=''',
+    '''c3lzdGVtOmJvb3RzdHJhcHBlcnM6a3ViZWFkbTpkZWZhdWx0LW5vZGUtdG9rZW4=''',
+    '''kq4gihvszzgn1p0r''',
+    '''system:bootstrappers''',
 ]
 
 [[allowlists]]

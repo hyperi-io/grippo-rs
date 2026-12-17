@@ -27,6 +27,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::sub::core::TierCounts;
+use crate::sub::core::lease;
 use crate::sub::kernel::kernel::pool::Pool;
 use serde::Deserialize;
 use thiserror::Error;
@@ -40,12 +41,10 @@ use literals::Required;
 /// The id the next parser takes, so a scratch can tell which parser built it.
 static NEXT_PARSER: AtomicU64 = AtomicU64::new(0);
 
-/// The largest template buffer a pooled scratch keeps, in bytes.
-const SCRATCH_BUF_MAX: usize = 64 << 10;
-
 /// A rule table laid out as `regexes.yaml` is. Keys the reader doesn't know are
 /// ignored, and a missing list is empty.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[non_exhaustive]
 pub struct Rules {
     /// Browser rules, tried in order.
     #[serde(default)]
@@ -60,6 +59,7 @@ pub struct Rules {
 
 /// One browser rule.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[non_exhaustive]
 pub struct UserAgentRule {
     /// The pattern, in the regex crate's syntax.
     pub regex: String,
@@ -75,9 +75,21 @@ pub struct UserAgentRule {
     pub v4_replacement: Option<String>,
 }
 
+impl UserAgentRule {
+    /// A browser rule for `regex` with no replacements.
+    #[must_use]
+    pub fn new(regex: impl Into<String>) -> Self {
+        Self {
+            regex: regex.into(),
+            ..Self::default()
+        }
+    }
+}
+
 /// One operating system rule. A replacement holding `$N` is a template,
 /// expanded from the groups and trimmed.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[non_exhaustive]
 pub struct OsRule {
     /// The pattern, in the regex crate's syntax.
     pub regex: String,
@@ -93,9 +105,21 @@ pub struct OsRule {
     pub os_v4_replacement: Option<String>,
 }
 
+impl OsRule {
+    /// An operating system rule for `regex` with no replacements.
+    #[must_use]
+    pub fn new(regex: impl Into<String>) -> Self {
+        Self {
+            regex: regex.into(),
+            ..Self::default()
+        }
+    }
+}
+
 /// One device rule. A replacement holding `$N` is a template, expanded from
 /// the groups and trimmed.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[non_exhaustive]
 pub struct DeviceRule {
     /// The pattern, in the regex crate's syntax.
     pub regex: String,
@@ -109,8 +133,20 @@ pub struct DeviceRule {
     pub model_replacement: Option<String>,
 }
 
+impl DeviceRule {
+    /// A device rule for `regex` with no replacements.
+    #[must_use]
+    pub fn new(regex: impl Into<String>) -> Self {
+        Self {
+            regex: regex.into(),
+            ..Self::default()
+        }
+    }
+}
+
 /// A device rule's flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
 pub enum RegexFlag {
     /// Written `i`: the rule folds ASCII case.
     #[serde(rename = "i")]
@@ -186,6 +222,7 @@ pub enum UaError {
 
 /// The browser a rule named.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct UserAgent<'a> {
     /// The browser family, empty when the rule gives none.
     pub family: Cow<'a, str>,
@@ -201,6 +238,7 @@ pub struct UserAgent<'a> {
 
 /// The operating system a rule named.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Os<'a> {
     /// The family, empty when the rule gives none.
     pub family: Cow<'a, str>,
@@ -216,6 +254,7 @@ pub struct Os<'a> {
 
 /// The device a rule named.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Device<'a> {
     /// The family, empty when the rule gives none.
     pub family: Cow<'a, str>,
@@ -228,6 +267,7 @@ pub struct Device<'a> {
 /// All three answers for one string. `None` where no rule matched, which
 /// uap-core reports as the family `Other`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Client<'a> {
     /// The browser.
     pub user_agent: Option<UserAgent<'a>>,
@@ -606,15 +646,6 @@ struct TableScratch {
     caps: Vec<Captures>,
 }
 
-impl UaScratch {
-    /// Drop a template buffer a string grew past [`SCRATCH_BUF_MAX`].
-    fn trim(&mut self) {
-        if self.buf.capacity() > SCRATCH_BUF_MAX {
-            self.buf = Vec::new();
-        }
-    }
-}
-
 /// Per-thread buffers, reused across strings so a lookup allocates only for
 /// a template's text. One from another parser is rebuilt on first use.
 #[derive(Debug, Clone)]
@@ -631,13 +662,8 @@ pub struct UaScratch {
 /// ```
 /// use grippo::ua::{Rules, UaParser, UserAgentRule};
 ///
-/// let rules = Rules {
-///     user_agent_parsers: vec![UserAgentRule {
-///         regex: r"(Firefox)/(\d+)\.(\d+)".into(),
-///         ..UserAgentRule::default()
-///     }],
-///     ..Rules::default()
-/// };
+/// let mut rules = Rules::default();
+/// rules.user_agent_parsers.push(UserAgentRule::new(r"(Firefox)/(\d+)\.(\d+)"));
 /// let parser = UaParser::new(&rules)?;
 /// let mut scratch = parser.scratch();
 /// let ua = parser.user_agent_with("Mozilla/5.0 Firefox/133.0", &mut scratch).unwrap();
@@ -744,12 +770,12 @@ impl UaParser {
     }
 
     /// `f` on a scratch from the parser's pool, built when the pool has none.
-    /// A template buffer grown past [`SCRATCH_BUF_MAX`] is dropped before the
-    /// scratch goes back.
+    /// A template buffer grown past [`lease::KEEP_BYTES`] is dropped before
+    /// the scratch goes back.
     fn pooled<R>(&self, f: impl FnOnce(&mut UaScratch) -> R) -> R {
         let mut scratch = self.pool.get(|| self.scratch());
         let out = f(&mut scratch);
-        scratch.trim();
+        lease::trim(&mut scratch.buf);
         out
     }
 
