@@ -6,17 +6,17 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! A meta regex built on its cheapest engines, and a ladder of faster builds
-//! of the same patterns, each bought through [`Payback`] once the bytes
-//! searched would have repaid it.
+//! A meta regex built on its cheapest engines, and a faster build of the
+//! same patterns bought through [`Payback`] once the bytes searched would
+//! have repaid it.
 //!
 //! The floor is meta with neither DFA: no reverse NFA and no DFA cache, its
-//! searches run by onepass, the bounded backtracker or the `PikeVM`. The next
-//! rung is meta's lazy DFA, with its reverse searches and their prefilters,
-//! and the top is its dense DFA where meta would build one. A short job never
-//! pays for the engines a long one needs. Every rung is built from the same
-//! patterns with the same settings, so the rungs find the same matches. A
-//! bought rung stays for every search holding the one below.
+//! searches run by onepass, the bounded backtracker or the `PikeVM`. The rung
+//! above is meta with its dense DFA where its NFA fits the dense state limit,
+//! else with its lazy DFA, so a regex makes one purchase and allocates for
+//! one. A caller that starts on the lazy DFA buys the dense DFA the same way.
+//! A short job never pays for the engines a long one needs. Both builds use
+//! the same patterns and settings, so they find the same matches.
 
 use std::fmt;
 use std::panic::{RefUnwindSafe, UnwindSafe};
@@ -58,6 +58,10 @@ const DENSE_SAVING: u32 = 9;
 /// Bytes of NFA a state at most, past which counting stops.
 const NFA_BYTES_A_STATE: usize = 256;
 
+/// Bytes of the floor's heap a state of its NFA, to price the rung above
+/// before the count: the kv regex's floor holds 6,852 for 33 states.
+const FLOOR_BYTES_A_STATE: usize = 200;
+
 /// The engine a regex's first build runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Floor {
@@ -68,14 +72,32 @@ pub(crate) enum Floor {
     Lazy,
 }
 
-/// A rung above the floor.
+/// The rung above the floor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Rung {
-    Lazy,
+    /// Over the NFA floor: the dense DFA where the NFA fits meta's dense
+    /// state limit, counted at the purchase, else the lazy DFA. `dense` is
+    /// whether the syntax tree lets it fit.
+    Top { dense: bool },
+    /// Over the lazy floor: the dense DFA.
     Dense,
 }
 
 impl Rung {
+    /// What the top rung costs to build over `below`, priced as the dense
+    /// DFA where `dense` and the floor's heap put its NFA within `limit`, and
+    /// saves a byte searched. The NFA count at the purchase decides what is
+    /// built, so a wrong estimate moves only when it is bought.
+    fn top_terms(below: &meta::Regex, dense: bool, limit: usize) -> (Terms, Savings) {
+        let (terms, savings) = Self::lazy_terms(below);
+        let states = below.memory_usage() / FLOOR_BYTES_A_STATE;
+        if !dense || states > limit {
+            return (terms, savings);
+        }
+        let cost = Self::dense_terms(states).0.cost.max(terms.cost);
+        (Terms { cost, ..terms }, savings)
+    }
+
     /// What the lazy rung costs to build over `below`, and saves a byte
     /// searched.
     fn lazy_terms(below: &meta::Regex) -> (Terms, Savings) {
@@ -111,13 +133,6 @@ impl Rung {
             saving: DENSE_SAVING,
         };
         (terms, Savings::flat(DENSE_SAVING))
-    }
-
-    fn config(self, config: &meta::Config) -> meta::Config {
-        match self {
-            Self::Lazy => config.clone().dfa(false),
-            Self::Dense => config.clone(),
-        }
     }
 }
 
@@ -246,20 +261,23 @@ impl<R> Upgrade<R> {
 thread_local! {
     /// Keeps every rung waiting where it stands, counting nothing.
     pub(crate) static HOLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the last rung this thread built asked meta for a dense DFA.
+    pub(crate) static BUILT_DENSE: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
 }
 
-/// `build` with `config` on its `floor`, wrapped by `wrap` with the ladder
-/// of rungs above it. `own` gives what builds them from owned patterns: a
-/// meta build, and the NFA meta would compile, counted before the dense rung
-/// is offered. `states` is at most the NFA's states, from [`fewest_states`],
-/// so the count runs only where it may fit `config`'s dense state limit. A
-/// `config` with no lazy DFA starts without its dense DFA, and one with a
-/// dense DFA but no state limit builds as given.
+/// `build` with `config` on its `floor`, wrapped by `wrap` with the rung
+/// above it. `own` gives what builds the rung from owned patterns: a meta
+/// build, and the NFA meta would compile, counted before a dense DFA is
+/// built or offered. `states` is at most the NFA's states, from
+/// [`fewest_states`], so the count runs only where it may fit `config`'s
+/// dense state limit. A `config` with no lazy DFA starts without its dense
+/// DFA, and one with a dense DFA but no state limit builds as given.
 ///
 /// # Errors
 ///
-/// The floor's build error. A rung whose build fails, or that holds no more
-/// than the rung below it, is never bought.
+/// The floor's build error. A rung whose build fails is never bought, nor a
+/// dense rung over the lazy floor that holds no more than it.
 pub(crate) fn lazy_first<R, E, B, N>(
     config: &meta::Config,
     floor: Floor,
@@ -296,17 +314,18 @@ where
     }
     let nfa_floor = floor == Floor::Nfa && config.get_hybrid();
     let dense = config.get_dfa() && limit.is_some_and(|limit| states <= limit);
-    let rungs: Vec<Rung> = [(nfa_floor, Rung::Lazy), (dense, Rung::Dense)]
-        .into_iter()
-        .filter_map(|(on, rung)| on.then_some(rung))
-        .collect();
+    let rung = if nfa_floor {
+        Rung::Top { dense }
+    } else {
+        Rung::Dense
+    };
     let floor_config = if nfa_floor {
         config.clone().dfa(false).hybrid(false)
     } else {
         config.clone().dfa(false)
     };
     let regex = build(floor_config)?;
-    if rungs.is_empty() {
+    if rung == Rung::Dense && !dense {
         return Ok(wrap(regex, None));
     }
     let (own, nfa) = own();
@@ -316,7 +335,7 @@ where
         nfa: Arc::new(nfa),
         wrap,
     };
-    let next = ladder.rung(&rungs, &regex);
+    let next = ladder.rung(rung, &regex);
     Ok((ladder.wrap)(regex, next))
 }
 
@@ -359,9 +378,8 @@ impl<B, N, W> Ladder<B, N, W> {
         (states <= limit).then_some(states)
     }
 
-    /// The first of `rungs`, over the regex `below`, carrying the rest above
-    /// it.
-    fn rung<R, E>(&self, rungs: &[Rung], below: &meta::Regex) -> Option<Box<Upgrade<R>>>
+    /// `rung`, over the regex `below`.
+    fn rung<R, E>(&self, rung: Rung, below: &meta::Regex) -> Option<Box<Upgrade<R>>>
     where
         R: 'static,
         E: 'static,
@@ -385,25 +403,34 @@ impl<B, N, W> Ladder<B, N, W> {
             + UnwindSafe
             + 'static,
     {
-        let (&rung, above) = rungs.split_first()?;
         let (terms, savings) = match rung {
-            Rung::Lazy => Rung::lazy_terms(below),
+            Rung::Top { dense } => {
+                let limit = self.config.get_dfa_state_limit().unwrap_or(0);
+                Rung::top_terms(below, dense, limit)
+            }
             Rung::Dense => Rung::dense_terms(self.dense_states()?),
         };
-        let above: Box<[Rung]> = above.into();
         let ladder = self.clone();
         let heap = below.memory_usage();
         Some(Box::new(Upgrade {
             terms,
             savings,
             build: Box::new(move || {
-                let regex = (ladder.own)(rung.config(&ladder.config)).ok()?;
+                let config = match rung {
+                    Rung::Top { dense } if dense && ladder.dense_states().is_some() => {
+                        ladder.config.clone()
+                    }
+                    Rung::Top { .. } => ladder.config.clone().dfa(false),
+                    Rung::Dense => ladder.config.clone(),
+                };
+                #[cfg(test)]
+                BUILT_DENSE.with(|built| built.set(Some(config.get_dfa())));
+                let regex = (ladder.own)(config).ok()?;
                 // meta builds no dense DFA past its state limit.
                 if rung == Rung::Dense && regex.memory_usage() <= heap {
                     return None;
                 }
-                let next = ladder.rung(&above, &regex);
-                Some((ladder.wrap)(regex, next))
+                Some((ladder.wrap)(regex, None))
             }),
             built: Payback::default(),
         }))

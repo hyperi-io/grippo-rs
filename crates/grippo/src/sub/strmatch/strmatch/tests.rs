@@ -8523,14 +8523,15 @@ mod word_list {
     }
 }
 
-/// The regex tier's ladder: the lazy DFA and then the dense one, each bought
-/// through `Payback` once the bytes searched repay its build.
+/// The regex tier's rung above its floor, the dense DFA where meta would
+/// build one and else the lazy DFA, bought through `Payback` once the bytes
+/// searched repay its build.
 mod dense_upgrade {
     use super::line_end_cut::{corpus_lines, dialects, fixture};
     use super::*;
     use crate::sub::strmatch::shared_tests::corpus::file_bytes;
     use crate::sub::strmatch::strmatch::cached::CachedRegex;
-    use crate::sub::strmatch::strmatch::dense::{Found, HOLD, Upgrade};
+    use crate::sub::strmatch::strmatch::dense::{BUILT_DENSE, Found, HOLD, Upgrade};
 
     const KV: &str = r"([^=]+)=([^;]+)(;|$)";
 
@@ -8541,9 +8542,15 @@ mod dense_upgrade {
         regex
     }
 
-    /// The lazy rung.
-    fn lazy(r: &CachedRegex) -> &Upgrade<CachedRegex> {
-        r.upgrade().expect("a regex on the floor has a lazy rung")
+    /// The rung above the floor.
+    fn rung(r: &CachedRegex) -> &Upgrade<CachedRegex> {
+        r.upgrade()
+            .expect("a regex on the floor has a rung above it")
+    }
+
+    /// Whether the rung this thread built last is the dense DFA.
+    fn built_dense() -> Option<bool> {
+        BUILT_DENSE.with(std::cell::Cell::take)
     }
 
     fn spans(m: &StrMatcher, hay: &[u8]) -> (Vec<Match>, Vec<Vec<Option<Match>>>, bool) {
@@ -8575,11 +8582,12 @@ mod dense_upgrade {
     }
 
     /// Every fixture pattern on the regex tier starts on the floor, and finds
-    /// the same spans, groups and answer on each rung, forced in turn with
-    /// the ladder held, over the fixture's haystacks, real log lines, invalid
-    /// UTF-8, line ends and the empty haystack.
+    /// the same spans, groups and answer on the rung above, forced with the
+    /// purchase held, over the fixture's haystacks, real log lines, invalid
+    /// UTF-8, line ends and the empty haystack. The rung is one build, with
+    /// nothing above it.
     #[test]
-    fn every_rung_finds_what_the_floor_finds() {
+    fn the_rung_finds_what_the_floor_finds() {
         let mut hays: Vec<Vec<u8>> = corpus_lines().into_iter().map(String::into_bytes).collect();
         hays.extend([
             Vec::new(),
@@ -8604,85 +8612,67 @@ mod dense_upgrade {
                     .chain(hays.iter().map(Vec::as_slice))
                     .collect();
                 let floor: Vec<_> = all.iter().map(|hay| spans(&m, hay)).collect();
-                let rung = lazy(regex);
-                assert!(rung.get().is_none(), "{dialect:?} {pattern:?} bought early");
-                let Some(built) = rung.force() else {
+                let up = rung(regex);
+                assert!(up.get().is_none(), "{dialect:?} {pattern:?} bought early");
+                let Some(built) = up.force() else {
                     continue;
                 };
-                let check = |name: &str| {
-                    for (hay, floor) in all.iter().zip(&floor) {
-                        assert_eq!(
-                            &spans(&m, hay),
-                            floor,
-                            "{dialect:?} {pattern:?} on the {name} rung, on {:?}",
-                            String::from_utf8_lossy(hay)
-                        );
-                    }
-                };
-                on_lazy += 1;
-                check("lazy");
-                if let Some(dense) = built.upgrade()
-                    && dense.force().is_some()
-                {
-                    on_dense += 1;
-                    check("dense");
+                assert!(built.upgrade().is_none(), "{dialect:?} {pattern:?}");
+                let dense = built_dense() == Some(true);
+                *if dense { &mut on_dense } else { &mut on_lazy } += 1;
+                for (hay, floor) in all.iter().zip(&floor) {
+                    assert_eq!(
+                        &spans(&m, hay),
+                        floor,
+                        "{dialect:?} {pattern:?} on the {} rung, on {:?}",
+                        if dense { "dense" } else { "lazy" },
+                        String::from_utf8_lossy(hay)
+                    );
                 }
             }
         }
         HOLD.with(|on| on.set(false));
         println!("{on_lazy} patterns on the lazy rung, {on_dense} on the dense one");
-        assert!(on_lazy >= 300, "{on_lazy} patterns on the lazy rung");
+        assert!(on_lazy >= 20, "{on_lazy} patterns on the lazy rung");
         assert!(on_dense >= 100, "{on_dense} patterns on the dense rung");
     }
 
-    /// The kv pattern answers its first firewall lines on the floor, buys the
-    /// lazy DFA within a few, and the dense DFA after hundreds more, after
-    /// which every search runs on it.
+    /// The kv pattern answers its first firewall lines on the floor and buys
+    /// its dense DFA within tens of them, after which every search runs on it.
     #[test]
-    fn the_kv_ladder_climbs_as_it_pays() {
+    fn the_kv_regex_buys_its_dense_dfa_once_it_pays() {
         let line = firewall_line();
         let m = pcre(KV);
-        let rung = lazy(regex(&m));
+        let up = rung(regex(&m));
+        let cost = up.terms().cost;
+        assert!(
+            (1_600_000..=2_400_000).contains(&cost),
+            "the rung costs {cost}, the dense build about 2M"
+        );
         let want = m.find_iter(&line).count();
         let first = m.find(&line);
         let value = m.captures(&line).and_then(|c| c.get(2));
-        assert!(rung.get().is_none(), "one line bought the lazy DFA");
-        let climb = |bought: &dyn Fn() -> bool, most: usize| {
-            let mut lines = 0;
-            while !bought() {
-                assert_eq!(m.find_iter(&line).count(), want);
-                assert_eq!(m.find(&line), first);
-                assert_eq!(m.captures(&line).and_then(|c| c.get(2)), value);
-                lines += 1;
-                assert!(lines < most, "not bought after {lines} lines");
-            }
-            lines
-        };
-        let to_lazy = climb(&|| rung.get().is_some(), 50);
-        assert!(to_lazy >= 1, "bought on the first line");
-        let dense = rung
-            .get()
-            .and_then(CachedRegex::upgrade)
-            .expect("kv has a dense rung");
-        let cost = dense.terms().cost;
-        assert!(
-            (1_600_000..=2_400_000).contains(&cost),
-            "the dense rung costs {cost}, its build about 2M"
-        );
-        let to_dense = climb(&|| dense.get().is_some(), 2_000);
-        assert!(
-            (100..=1_000).contains(&to_dense),
-            "bought after {to_dense} lines: {dense:?}"
-        );
-        let bought: *const _ = dense.get().unwrap();
-        for _ in 0..to_dense {
+        assert!(up.get().is_none(), "one line bought the rung");
+        let mut lines = 0;
+        while up.get().is_none() {
+            assert_eq!(m.find_iter(&line).count(), want);
+            assert_eq!(m.find(&line), first);
+            assert_eq!(m.captures(&line).and_then(|c| c.get(2)), value);
+            lines += 1;
+            assert!(lines < 100, "not bought after {lines} lines");
+        }
+        assert!(lines >= 5, "bought after {lines} lines");
+        assert_eq!(built_dense(), Some(true));
+        assert!(up.get().and_then(CachedRegex::upgrade).is_none());
+        let bought: *const _ = up.get().unwrap();
+        for _ in 0..lines {
             assert_eq!(m.find_iter(&line).count(), want);
             assert_eq!(m.find(&line), first);
         }
-        assert!(std::ptr::eq(dense.get().unwrap(), bought), "bought twice");
+        assert!(std::ptr::eq(up.get().unwrap(), bought), "bought twice");
     }
 
-    /// A search counts towards the lazy rung only the bytes it read, so early
+    /// A search counts towards the rung only the bytes it read, so early
     /// matches in a large haystack buy nothing, and misses still do.
     #[test]
     fn an_early_match_in_a_large_haystack_buys_nothing() {
@@ -8696,13 +8686,13 @@ mod dense_upgrade {
                 Some(4)
             );
         }
-        assert!(lazy(r).get().is_none(), "bought on early matches");
+        assert!(rung(r).get().is_none(), "bought on early matches");
         // A `Plan` find counts the whole haystack before it searches, so its early matches buy.
         let m = pcre(KV);
         for _ in 0..100 {
             assert_eq!(m.find(&hay).map(|f| f.end), Some(4));
         }
-        assert!(lazy(regex(&m)).get().is_some());
+        assert!(rung(regex(&m)).get().is_some());
         let miss = vec![b'x'; 64 * 1024];
         let searches: [fn(&StrMatcher, &[u8]) -> bool; 3] = [
             |m: &StrMatcher, h: &[u8]| m.find(h).is_some(),
@@ -8712,21 +8702,21 @@ mod dense_upgrade {
         for search in searches {
             let m = pcre(KV);
             assert!(!search(&m, &miss));
-            assert!(lazy(regex(&m)).get().is_some(), "a miss didn't count");
+            assert!(rung(regex(&m)).get().is_some(), "a miss didn't count");
         }
     }
 
-    /// A miss counts at the floor's cost of a miss, so misses buy the lazy
-    /// DFA in fewer lines than matches of the same length.
+    /// A miss counts at the floor's cost of a miss, so misses buy the rung
+    /// in fewer lines than matches of the same length.
     #[test]
-    fn misses_buy_the_lazy_rung_sooner_than_matches() {
+    fn misses_buy_the_rung_sooner_than_matches() {
         let line = firewall_line();
         let miss = vec![b'x'; line.len()];
         let lines_to_buy = |hay: &[u8]| {
             let m = pcre(KV);
             let r = regex(&m);
             let mut lines = 0;
-            while lazy(r).get().is_none() {
+            while rung(r).get().is_none() {
                 let _ = r.search(&regex_automata::Input::new(hay));
                 lines += 1;
                 assert!(lines < 1_000, "not bought after {lines} lines");
@@ -8740,7 +8730,7 @@ mod dense_upgrade {
         );
     }
 
-    /// A search that found a rung unbuilt, settling after another thread
+    /// A search that found the rung unbuilt, settling after another thread
     /// built it, leaves the bought rung to be picked.
     #[test]
     fn a_late_settle_keeps_the_bought_regex() {
@@ -8748,49 +8738,44 @@ mod dense_upgrade {
         let r = regex(&m);
         let line = b"a=1;b=2;c=3";
         let first = m.find(line);
-        assert!(lazy(r).force().is_some());
+        assert!(rung(r).force().is_some());
         assert!(std::ptr::eq(r.settle_pick(None, 0, Found::Unknown), r));
         assert!(!std::ptr::eq(r.engine(0), r), "the bought regex is picked");
         assert_eq!(m.find(line), first);
         assert_eq!(m.find_iter(line).count(), 3);
     }
 
-    /// A pattern whose NFA is past meta's dense state limit gets no dense
-    /// rung, whether its syntax tree shows it or only its NFA count does,
-    /// and a small one gets one that builds.
+    /// A pattern whose NFA is past meta's dense state limit buys its lazy
+    /// DFA, whether its syntax tree shows it or only its NFA count does, and
+    /// a small one buys its dense DFA.
     #[test]
-    fn only_a_dense_dfa_meta_would_build_is_offered() {
-        for (pattern, offered, built) in [
-            (r"\w{50}", false, false),
+    fn the_rung_is_dense_only_where_meta_would_build_it() {
+        for (pattern, dense) in [
+            (r"\w{50}", false),
             (
                 r"(?:key|token|secret)\s*[:=]\s*([A-Za-z0-9_\-]{16,64})",
                 false,
-                false,
             ),
-            (r"[a-z]+@[a-z]+\.com", true, true),
-            (KV, true, true),
-            (r"\p{L}+=\p{N}+", false, false),
+            (r"[a-z]+@[a-z]+\.com", true),
+            (KV, true),
+            (r"\p{L}+=\p{N}+", false),
         ] {
             let m = pcre(pattern);
             let Plan::Meta(regex) = &m.plan else { continue };
-            let on_lazy = lazy(regex).force().expect("the lazy rung builds");
-            let dense = on_lazy.upgrade();
-            assert_eq!(dense.is_some(), offered, "{pattern}");
-            if let Some(dense) = dense {
-                assert_eq!(dense.force().is_some(), built, "{pattern}");
-                assert_eq!(dense.declined(), !built, "{pattern}");
-            }
+            built_dense();
+            assert!(rung(regex).force().is_some(), "{pattern}");
+            assert_eq!(built_dense(), Some(dense), "{pattern}");
         }
     }
 
-    /// Eight threads searching one matcher past both prices buy each rung
-    /// once, and each finds the same matches throughout.
+    /// Eight threads searching one matcher past its price buy the rung once,
+    /// and each finds the same matches throughout.
     #[test]
-    fn eight_threads_buy_each_rung_once() {
+    fn eight_threads_buy_the_rung_once() {
         let m = pcre(KV);
         let hay = b"a=1;b=2;c=3;dd=44;eee=555;".repeat(64);
         let want = m.find_iter(&hay).count();
-        let rung = lazy(regex(&m));
+        let up = rung(regex(&m));
         std::thread::scope(|s| {
             for _ in 0..8 {
                 s.spawn(|| {
@@ -8800,10 +8785,8 @@ mod dense_upgrade {
                 });
             }
         });
-        let on_lazy = rung.get().expect("the lazy rung is bought");
-        let dense = on_lazy.upgrade().expect("kv has a dense rung");
-        assert!(dense.get().is_some(), "the dense rung is bought");
-        assert!(std::ptr::eq(rung.get().unwrap(), on_lazy));
+        let bought = up.get().expect("the rung is bought");
+        assert!(bought.upgrade().is_none());
         assert!(!std::ptr::eq(regex(&m).engine(0), regex(&m)));
         assert_eq!(m.find_iter(&hay).count(), want);
     }

@@ -90,8 +90,9 @@ fn find_iter_and_split_allocate_nothing_on_real_lines() {
     assert!(matched >= 1000, "{matched} matches");
 }
 
-/// A count reads only match ends, so the first span read after a count-only
-/// warm-up fills the rest of the regex's cache, and the next allocates nothing.
+/// On the rung above the floor a count reads only match ends, so the first
+/// span read after a count-only warm-up fills the rest of the regex's cache,
+/// and the next allocates nothing.
 #[test]
 fn a_span_read_after_a_count_warm_up_allocates_once() {
     let log = corpus::file_bytes("logtriage", "samples/fortigate/benign/fortigate_normal.log");
@@ -104,6 +105,8 @@ fn a_span_read_after_a_count_warm_up_allocates_once() {
             (Tier::Regex, non_empty),
             "{pattern}"
         );
+        // A search of 64 KiB pays for the rung above the floor a regex starts on.
+        let _ = m.find(&vec![b'x'; 64 << 10]);
         let count = |m: &StrMatcher| lines.iter().map(|l| m.find_iter(l).count()).sum::<usize>();
         let spans = |m: &StrMatcher| {
             for line in &lines {
