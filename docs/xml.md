@@ -4,7 +4,7 @@ XML documents to JSON records, mechanically: the same input always gives the sam
 
 | Module | Feature | Source | Entry point |
 | --- | --- | --- | --- |
-| `grippo::xml` | `xml` | `crates/grippo/src/sub/xml/xml/` | `XmlRecords`, configured by `XmlConfig` |
+| `grippo::xml` | `xml` | `crates/grippo/src/sub/xml/xml/` | `XmlRecords` |
 
 Call it directly and hand the records to whatever reads JSON. To read one XML document as fields through the parse driver, in a chain such as `syslog > xml`, use [the `xml` parser](formats.md#xml-documents).
 
@@ -18,7 +18,7 @@ These calls read a document:
 | [`Paths::read_with`](#paths) | A document in memory | Each path's value as sent, or why there's none |
 | [`record::Xml`](#as-a-record) | A document in memory | A record CEL and scrub read like JSON |
 
-`XmlRecords` holds one record. Under `record: auto` it holds the document until it knows the split, as far as `detect_bytes`. What else it holds is bounded by `max_record_bytes` ([Limits and errors](#limits-and-errors)).
+`XmlRecords` holds one record. Under `record: auto` it holds the document until it knows the split, or until the held bytes reach `detect_bytes`. What else it holds is bounded by `max_record_bytes` ([Limits and errors](#limits-and-errors)).
 
 Feed bytes as they arrive and call `finish` once. Never collect a large document into one buffer to call `to_records`.
 
@@ -72,20 +72,23 @@ A SOAP 1.1 or 1.2 envelope is unwrapped:
 
 ## Limits and errors
 
-A `<!DOCTYPE>` is rejected, so no declared entity is ever expanded. The predefined entities and character references decode. Malformed XML inside the root is an error, never a partial record. Text outside the root element is ignored.
+A `<!DOCTYPE>` is rejected, so no declared entity is ever expanded. The predefined entities and character references decode. Malformed XML is an error, never a partial record. Plain text and CDATA outside the root element are ignored.
+
+These caps hold by default:
 
 | Cap | Default | Unit |
 | --- | ---: | --- |
-| `max_depth` | 64 | levels |
+| `max_depth` | 64 | Levels |
 | `max_record_bytes` | 16 | MiB |
-| `max_attributes` | 256 | attributes |
+| `max_attributes` | 256 | Attributes |
 | `detect_bytes` | 16 | MiB |
 
-- `max_record_bytes` bounds what the reader holds: the open record, a SOAP header or fault being read, the context carried into each record, and text or an event a chunk cut short. The chunk being read is the caller's.
-- Until `record: auto` knows the split, the reader holds the document up to `detect_bytes`, which can exceed `max_record_bytes`.
-- An element in a record's tree, a SOAP header or fault, or the context carried counts 128 bytes beyond its name, attributes and text.
+- `max_record_bytes` bounds what the reader holds: the open record, a SOAP header or fault, the context carried into each record, and text or an event a chunk cut short. It also bounds the bytes an open record spans, comments included.
+- A chunk is copied into the reader's buffer before either cap is checked, so feed chunks well under `max_record_bytes`.
+- Until `record: auto` knows the split, the reader holds the document. It settles on what it has read once the held bytes reach `detect_bytes`, checked on whole chunks, so chunk boundaries can move the split, and `detect_bytes` can exceed `max_record_bytes`.
+- An element in a record's tree, a SOAP header or fault, or the context carried counts 128 bytes plus its names, an attribute 48 bytes plus its name and value, and text as held.
 - Text still waiting for its end counts as it is held, and so do the names and namespace declarations of the elements still open.
-- `detect_bytes` is the look-ahead for the split.
+- `detect_bytes` is where `record: auto` stops waiting for the split.
 
 A UTF-16 byte order mark or a declared encoding is decoded with `charset::Transcoder`, on encoding_rs. Bytes that don't decode are an error, never replaced.
 
@@ -146,10 +149,10 @@ These path forms read a document:
 
 | Path | Reads |
 | --- | --- |
-| `a.b.c` | the first `c` in the first `b` in the root `a` |
-| `a.b@id` | the attribute `id` of `b` |
-| `a.b[2]` | the third `b`, counted from 0 as `json::Path` counts |
-| `a.b[@Name="x"]` | the first `b` whose `Name` is `x` |
+| `a.b.c` | The first `c` in the first `b` in the root `a` |
+| `a.b@id` | The attribute `id` of `b` |
+| `a.b[2]` | The third `b`, counted from 0 as `json::Path` counts |
+| `a.b[@Name="x"]` | The first `b` whose `Name` is `x` |
 | `e:a.e:b` | `a` and `b` in the namespace bound to `e` |
 
 - In `[@Name="x"]` the value is in `"` or `'` and compared decoded.
@@ -163,11 +166,11 @@ A read gives one of these slots for each path:
 
 | Slot | Means | On `<a><b>1</b><c/></a>` |
 | --- | --- | --- |
-| `Found(raw)` | the value's bytes and its `XmlKind` | `a.b` is `Text` `1`, `a.c` is `Empty` |
-| `MissingRoot` | the root element isn't the path's first step | `x.b` |
-| `MissingField(i)` | step `i` isn't in its parent | `a.d`, `a.b@id` gives 2 |
-| `WrongParentType(i)` | the element that should hold step `i` is text | `a.b.x` gives 2 |
-| `Malformed` | the document is malformed where the path was read | `a.b` on `<a><b>1</c></a>` |
+| `Found(raw)` | The value's bytes and its `XmlKind` | `a.b` is `Text` `1`, `a.c` is `Empty` |
+| `MissingRoot` | The root element isn't the path's first step | `x.b` |
+| `MissingField(i)` | Step `i` isn't in its parent | `a.d`, `a.b@id` gives 2 |
+| `WrongParentType(i)` | The element that should hold step `i` is text | `a.b.x` gives 2 |
+| `Malformed` | The document is malformed where the path was read | `a.b` on `<a><b>1</c></a>` |
 
 - `XmlKind` is `Text`, `Element` (has a child element) or `Empty` (no child element, only whitespace). An attribute is always `Text`.
 - An attribute counts as a step for `MissingField(i)`.
@@ -220,7 +223,7 @@ The step `Password` then reaches the element, and `Data[@Name="Password"]` still
 
 A path reads as `Paths` reads it, steps by local name, `[n]` and `[@attr="v"]` alike, with two differences:
 
-- An element with no child elements is a string, so a step below it is `WrongParentType`, empty or not.
+- An element with no child elements is a string, so an element step below it is `WrongParentType`, empty or not.
 - A walk checks the whole document, where `Paths` reads only as far as its last answer.
 
 See [the record page](record.md#xml-records) for the XML mapping CEL and scrub use.

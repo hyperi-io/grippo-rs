@@ -5,7 +5,7 @@ Read field paths from a raw JSON record in one pass with no value tree. Find, st
 | Module | Feature | Source | Entry point |
 | --- | --- | --- | --- |
 | `grippo::json` | `json` | `crates/grippo/src/sub/json/` | `Paths`, `LiteralRowSet`, `KeyIndex`, `depth_within` |
-| `grippo::path` | `json`, `parse`, `record`, `scrub` or `xml` | `crates/grippo/src/sub/core/path.rs` | `Path::parse` and the other `Path` constructors |
+| `grippo::path` | `json`, `parse`, `record`, `scrub` or `xml` | `crates/grippo/src/sub/core/path.rs` | `Path` |
 
 `json::Path` is the same type as `grippo::path::Path`. A path from `Path::parse` or `Path::from_keys` displays as `Path::parse` reads it back. A pointer's step that reads as a key or an index displays as the key, a whole-key-first path displays as its text, and the root displays as empty text, which `Path::parse` rejects.
 
@@ -40,10 +40,10 @@ These constructors build a path:
 
 | Constructor | Reads `a.b` as | For |
 | --- | --- | --- |
-| `Path::parse("a.b")` | key `a`, then key `b` | paths in config |
-| `Path::from_keys(["a", "b"])` | the keys given, dots and brackets left alone | a caller that splits its own paths |
-| `Path::from_pointer("/a/b")` | a JSON Pointer (RFC 6901) | paths written as pointers |
-| `Path::whole_key_first("a.b")` | the key `a.b`, else key `a` then key `b` | records mixing nested objects and dotted keys |
+| `Path::parse("a.b")` | Key `a`, then key `b` | Paths in config |
+| `Path::from_keys(["a", "b"])` | The keys given, dots and brackets left alone | A caller that splits its own paths |
+| `Path::from_pointer("/a/b")` | A JSON Pointer (RFC 6901) | Paths written as pointers |
+| `Path::whole_key_first("a.b")` | The key `a.b`, else key `a` then key `b` | Records mixing nested objects and dotted keys |
 
 - In `Path::parse`, `["a.b"]` is one key with a dot in it, as a JSON string. `a["b.c"].d` mixes the two.
 - In a pointer, `~1` reads as `/` and `~0` as `~`. A segment like `0` or `12` is a key in an object and a position in an array. `""` is the root, the whole record.
@@ -62,11 +62,11 @@ A read gives one of these slots for each path:
 
 | Slot | Means | On `{"a":{"b":[1]}}` |
 | --- | --- | --- |
-| `Found(raw)` | the value's exact text and its `Kind` | `a.b` gives `[1]`, an array |
-| `MissingRoot` | the path's first key isn't in the record | `x.y` |
-| `MissingField(i)` | step `i`, after the first, isn't there | `a.c` gives 1, `a.b[1]` gives 2 |
-| `WrongParentType(i)` | the value holding step `i` has the wrong type | `a.b.c` gives 2 |
-| `Malformed` | the record is malformed where the path was read | `a` on `{"a":tru}` |
+| `Found(raw)` | The value's exact text and its `Kind` | `a.b` gives `[1]`, an array |
+| `MissingRoot` | The path's first key isn't in the record | `x.y` |
+| `MissingField(i)` | Step `i`, after the first, isn't there | `a.c` gives 1, `a.b[1]` gives 2 |
+| `WrongParentType(i)` | The value holding step `i` has the wrong type | `a.b.c` gives 2 |
+| `Malformed` | The record is malformed where the path was read | `a` on `{"a":tru}` |
 
 - `MissingField(i)` covers an absent last key, an index past the array's end and an absent earlier step. `i` counts the path's steps from 0 at the record.
 - `WrongParentType(i)` means the value that should hold step `i` isn't an object for a key or an array for an index.
@@ -100,6 +100,8 @@ When a field's value comes from somewhere other than the record's bytes, such as
 
 ## Compare modes
 
+A row compares a value with its literal in one of three modes:
+
 - `Compare::Text` matches the value's text as the record writes it: a string decoded, a number or `true` and `false` as written. So `"123"` matches `123` and `"123"`, and `"1.50"` matches `1.50` but not `1.5`.
 - `Compare::Str` matches a string only, as CEL's `==` with a string literal does.
 - `Compare::Number` reads a number as `serde_json` prints it, the way a rules engine reads one from raw bytes and from a `serde_json::Value` alike.
@@ -128,14 +130,16 @@ Under `Compare::Number`:
 
 ## What a read checks
 
+A read checks the objects on its paths and the values it finds, and skips the rest:
+
 - Each object on a wanted path has its colons, commas and braces checked, and each escaped key decoded in full. Keys compare decoded, so `"\u0061"` is `a`.
 - A found value is checked when its slot is read: its UTF-8, a number's grammar, a literal's spelling, a string's escapes and control characters. A number isn't parsed, so `1.50` stays `1.50`.
 - A value nothing wants, and the inside of a found object or array, is read by its brackets and quotes only. Bracket types aren't matched there, so validate first where that matters.
 - The read stops once every wanted key has been seen. What was decided before a malformed byte keeps its answer and the rest is `Malformed`, so a record cut short never gives a shortened value.
 - The first of two equal keys wins, as sonic-rs lookups take it.
-- The walk recurses only as deep as the longest path, so it's stack-safe at any nesting.
+- The walk recurses only as deep as the longest path, and no deeper than 128 containers. A path that reaches deeper reads `Malformed`, so the walk is stack-safe at any nesting.
 
-On a record with no repeated key, every slot agrees with `serde_json` reading the same text into a tree, on value, type and miss kind. `Paths` keeps a number as spelled, so `1.50` stays `1.50` where a tree prints `1.5`. With a repeated key `Paths` takes the first copy and `serde_json` the last. The speed against sonic-rs and a `serde_json::Value` is in [the JSON benchmarks](benchmarks.md#json-read-once).
+On a record with no repeated key, every slot agrees with `serde_json` reading the same text into a tree, on value, type and miss kind. `Paths` keeps a number as spelled and checks its grammar only, so `1.50` stays `1.50` where a tree prints `1.5`, and `1e400` is found where a tree rejects the record. With a repeated key `Paths` takes the first copy and `serde_json` the last. The speed against sonic-rs and a `serde_json::Value` is in [the JSON benchmarks](benchmarks.md#json-read-once).
 
 ## Top-level keys
 
@@ -174,11 +178,11 @@ These edits change a record:
 
 | Call | Does |
 | --- | --- |
-| `Edit::strip(name)` | removes every member named `name`, and its comma |
-| `Edit::set(name, value, park)` | puts `value` in the first member named `name` |
+| `Edit::strip(name)` | Removes every member named `name`, and its comma |
+| `Edit::set(name, value, park)` | Puts `value` in the first member named `name` |
 | `Text::string(s)` | `s` as a JSON string, escaped as `serde_json` escapes it |
-| `Text::json(text)` | one JSON value as written, checked as a found value is |
-| `Text::from(raw)` | a found value, moved to another record |
+| `Text::json(text)` | One JSON value as written, checked as a found value is |
+| `Text::from(raw)` | A found value, moved to another record |
 
 `Edit::set` keeps the first member's key as spelled and removes the other members of that name. With no member named `name`, it adds one before the closing brace.
 
@@ -186,9 +190,9 @@ A set parks the value it replaces or removes like this:
 
 | Park | Replaced value |
 | --- | --- |
-| `Park::Never` | is dropped |
-| `Park::Always(suffix)` | is kept as `<name><suffix>` |
-| `Park::IfChanged(suffix)` | is kept unless it equals the new value |
+| `Park::Never` | Dropped |
+| `Park::Always(suffix)` | Kept as `<name><suffix>` |
+| `Park::IfChanged(suffix)` | Kept unless it equals the new value |
 
 - `IfChanged` counts the same text, or the same string however escaped, as equal.
 - A parked name skips any the record holds, the edits name or an earlier park took: `<name><suffix>`, then `_2`, `_3` and on.
@@ -207,6 +211,8 @@ A member below the top level is stripped through its parent:
 The rest of the record keeps its bytes, so `1.50` stays `1.50`.
 
 ## What a key read checks
+
+A key read checks the top-level object and, when asked, its values:
 
 - The braces, colons and commas of the top-level object, each key in full (its escapes, no raw control character, UTF-8), and nothing but whitespace after the closing brace. A byte-order mark isn't JSON, so strip it first.
 - A record that isn't an object is `KeyError::NotAnObject`, by its first byte. Anything else is `KeyError::Malformed` with the offset of the token being read.

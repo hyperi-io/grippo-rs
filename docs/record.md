@@ -111,9 +111,9 @@ To add a source, implement `Record` on a `Copy` handle, with `kind`, `value` and
 - `Data[1]` is the second `Data`, counted from 0 as `xml::Paths` counts, and `Data` alone is `Data[0]`. `Data[@Name="TargetUserName"]` is the first `Data` whose `Name` decodes to that, in `"` or `'`.
 - An element with no child elements is its text, a string, entities decoded, CDATA kept and comments dropped, even when it has attributes. Its attributes are still read below it, and an element step below it is `WrongParentType`. A self-closed element is the empty string.
 - An element with child elements is a map. Text beside child elements isn't a value. Its `text` is JSON: attributes as `@name`, children by local name, a repeated name as a list, and a child with attributes and text as an object with `#text`. An element nested more than 128 deep below it makes that text `Malformed`.
-- Every value is a string. CEL compares them as it does any text-only format: `EventID == "4624"` is true and `EventID == 4624` false.
+- Every scalar value is a string. CEL compares them as it does any text-only format: `EventID == "4624"` is true and `EventID == 4624` false.
 - A read stops at the value it needs, so a fault past it isn't seen, and a `<!DOCTYPE>` is `Malformed`.
-- `.with_keyed(&rules)` takes the `xml` parser's `xml::Keyed` rules. `<Data Name="User">bob</Data>` is then the member `User`, with no `@Name`, and `Data` still reaches it. A blank value keeps the local name.
+- `.with_keyed(&rules)` takes the `xml` parser's `xml::Keyed` rules. `<Data Name="User">bob</Data>` is then the member `User`. A walk and `text` show no `@Name`, though a direct lookup of `@Name` still finds it, and `Data` still reaches the element. A blank value keeps the local name.
 
 `At` is an `XmlAt`: an element's `<` and content offset, or an attribute value's span.
 
@@ -150,7 +150,7 @@ A layer opens lazily and reads in place:
 - A layer's whole record, at its mount, is a `Map` to `kind`, and its `text` is the value as written.
 - A value its format doesn't read stays the value it is: `doc == "plain"` where `doc` isn't a document.
 - A key missing at a layer's root is `MissingField`, since the layer sits below the record's root.
-- `plan.over(base, &cache)` takes the first layer as a source the caller already holds, so a `Json` base keeps JSON's own reads for every path that stays in it. Reads inside a layer are that source's own, so the only dispatch is at a layer's edge. A JSON base that opens with a byte order mark, or doesn't end as it began, answers every read with `Malformed`. A body the first hop hands on isn't known this way, so a body hop after it reads nothing.
+- `plan.over(base, &cache)` takes the first layer as a source the caller already holds, so a `Json` base keeps JSON's own reads for every path that stays in it. Reads inside a layer are that source's own, so the only dispatch is at a layer's edge. A JSON base answers every read with `Malformed` when it opens with a byte order mark, when it opens as an object and doesn't end in `}`, or, under `LayerCache::checked`, when it isn't one whole JSON value. A body the first hop hands on isn't known this way, so a body hop after it reads nothing.
 - `plan.open(bytes, &cache)` reads the first hop's format itself, a parser's included, and is the one `splice` writes back.
 
 ## Decoders and rejected hops

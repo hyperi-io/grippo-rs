@@ -4,7 +4,7 @@ The parsers grippo ships, each a [`Parser`](parse.md#a-parser) to name in a chai
 
 | Module | Feature | Source | Entry point |
 | --- | --- | --- | --- |
-| `grippo::format` | one `format-*` feature a format | `crates/grippo/src/sub/formats/format/` | `Formats::stock()` |
+| `grippo::format` | one `format-*` feature a format | `crates/grippo/src/sub/formats/format/` | `Formats` |
 
 ## The parsers
 
@@ -114,15 +114,17 @@ The origin id, the second counter, the time of day, the XR node and a router wit
 
 ## CEF, LEEF and CRI
 
+Each of the three has its own escapes and header:
+
 - CEF reads the header and its `key=value` extension, escapes undone. In an extension value `\\`, `\=`, `\n` and `\r` are the spec's escapes. So a Windows path or `DOMAIN\user` sent with one backslash reads its `\n` and `\r` as line ends, and the sender writes `\\`.
 - LEEF 1.0 is tab-separated. LEEF 2.0 uses the separator its header gives: one character, or its code point as `xH` to `xHHHH`. A 2.0 header whose sixth field holds `=` has left the separator out, and a tab separates the attributes.
-- CRI is a container runtime log line. `auto` takes it on ` stdout F ` or one of its three siblings in the first 64 bytes, with `:` allowed after the flag, as in `F:tag`. It sets `partial` for a `P` line and `tags` for any `:` tags after the first, and `partial` set for a `P` line and `tags` holding any `:` tags after the first, as in `F:tag`. The message goes on as a body.
+- CRI is a container runtime log line. `auto` takes it on ` stdout F `, ` stdout P `, ` stderr F ` or ` stderr P ` in the first 64 bytes, with `:` allowed after the flag, as in `F:tag`. It sets `partial` for a `P` line and `tags` for any `:` tags after the first. The message goes on as a body.
 
 ## GELF, HEC and Beats
 
 GELF 1.1 makes `version`, `host` and `short_message` mandatory.
 
-- `host` must be a string with something in it, however its key is spelled. `auto` goes on to `ndjson` for a message without one, and `allow_missing_host: true` takes a message with no usable `host`.
+- `host` must be a string with something in it, however its key is spelled. `auto` goes on to the next candidate for a message without one, and `allow_missing_host: true` takes a message with no usable `host`.
 - A message with two `host` keys is judged on the first, which is the one a lookup finds.
 - Additional fields are written without their leading `_`, except one named for a GELF field: `_host` stays beside `host`.
 - It reads as `ndjson` reads a record, 64 levels deep.
@@ -139,7 +141,7 @@ A Splunk HEC event has `event` and at least one more key, every key one of `time
 
 An Elastic Beats event has an `@metadata` object that holds a `beat` key.
 
-- `auto` goes on to `ndjson` for an object whose `@metadata` has none.
+- `auto` goes on to the next candidate for an object whose `@metadata` has none.
 - It is written as `ndjson` writes it, names unchanged and `@metadata` kept, and a string `message` goes on as the body.
 - `auto` finds an event whose `@metadata` key is spelt with a JSON escape too.
 
@@ -244,7 +246,7 @@ For a custom VPC flow format, `CloudLog::aws_vpc_flow_format(format)` takes the 
 
 In config the name picks the layout, and `aws_vpc_flow`'s settings take the custom format as `format`, as `CloudLog::from_config(name, &CloudLogConfig)` does.
 
-AWS adds fields at the end of these lines and says to ignore what you don't expect. So a line shorter than the current layout writes the fields it has, and fields past the last name are dropped. A dissect pattern can't do that, because it has to consume the whole line. AWS's own ALB log examples hold fewer fields than the layout documents. CloudFront's standard logs are W3C extended logs, which `format::w3c` reads.
+AWS adds fields at the end of these lines and says to ignore what you don't expect. So a line shorter than the layout writes the fields it has, and fields past the last name are dropped. A dissect pattern can't do that, because it has to consume the whole line. AWS's own ALB log examples hold fewer fields than the layout documents. CloudFront's standard logs are W3C extended logs, which `format::w3c` reads.
 
 ## Numbers
 
@@ -295,7 +297,7 @@ sonic-rs reads the record on x86_64 and aarch64, and serde_json on every other t
 
 ## XML documents
 
-`xml` reads one document in one pass over quick-xml's events. `auto` takes a document that opens with `<` then a name, `?` or `!`, after an optional byte order mark. `<Event><System><EventID Qualifiers="0">4624</EventID>` writes `Event.System.EventID.@Qualifiers` and `Event.System.EventID`.
+`xml` reads one document in one pass over quick-xml's events. `auto` takes a document that opens with `<` then a name, `?` or `!`, after an optional byte order mark. `<Event><System><EventID Qualifiers="0">4624</EventID></System></Event>` writes `Event.System.EventID.@Qualifiers` and `Event.System.EventID`.
 
 - An element's own text is one value, written when the element closes and never trimmed. White space between child elements writes nothing. A repeated name is written again.
 - A value is borrowed from the input unless it was put together: a reference resolved, or text either side of a child joined.
