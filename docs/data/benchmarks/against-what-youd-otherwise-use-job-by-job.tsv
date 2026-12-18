@@ -12,13 +12,13 @@ Match a regex	regex 1.13.2	1.75	ratio	patterns	yes
 Find any of a word list	regex 1.13.2	2.28	ratio	lookups	
 Find any of a word list	aho-corasick 1.1.5, default match kind	1.90	ratio	lookups	yes
 Find any of a word list	aho-corasick 1.1.5, leftmost-first	2.17	ratio	lookups	
-Parse a timestamp	jiff 1.1.1	2.33	ratio	timestamps	yes
-Parse a timestamp	chrono 0.4.46	3.49	ratio	timestamps	
+Parse a timestamp	jiff 1.1.1	2.33	ratio	timestamps	
+Parse a timestamp	chrono 0.4.46	3.49	ratio	timestamps	yes
 Parse a timestamp	time 0.3.55	2.61	ratio	timestamps	
 Parse a timestamp	speedate 0.19.0	2.27	ratio	timestamps	
 Parse a timestamp	a hand-written reader	30.5	ratio	timestamps	
-Parse a timestamp	chrono 0.4.46 (items)	5.46	ratio	timestamps	
-Parse a timestamp	chrono 0.4.46 (items+chrono-tz-0.10.4)	3.66	ratio	timestamps	
+Parse a timestamp	chrono 0.4.46 (items)	5.46	ratio	timestamps	yes
+Parse a timestamp	chrono 0.4.46 (items+chrono-tz-0.10.4)	3.66	ratio	timestamps	yes
 Parse a timestamp	httpdate 1.0.4	2.48	ratio	timestamps	
 Read CSV	csv 1.4.0	5.26	ratio	formats	yes
 Read W3C log lines	a hand-written split loop	1.04	ratio	formats	

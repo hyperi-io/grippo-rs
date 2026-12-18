@@ -8,10 +8,10 @@ Split a stream into records	serde_json	6.0	ratio	streams	yes
 Read CSV	the csv crate	5.3	ratio	formats	yes
 Run a stock grok pattern (^%{NAME}$)	regex captures	3.7	ratio	patterns	yes
 Write parsed fields as JSON	serde_json Value built by hand	3.5	ratio	formats	yes
-Parse a timestamp	chrono	3.5	ratio	timestamps	
+Parse a timestamp	chrono	3.5	ratio	timestamps	yes
 Split a stream into records	rmp-serde	2.8	ratio	streams	yes
 Run a grok pattern	regex captures	2.6	ratio	patterns	yes
-Parse a timestamp	jiff	2.3	ratio	timestamps	yes
+Parse a timestamp	jiff	2.3	ratio	timestamps	
 Run a list of grok patterns	one regex a pattern	2.3	ratio	patterns	yes
 Find any of a word list	a regex alternation	2.3	ratio	lookups	
 Filter JSON records with a CEL expression	hand-written sonic-rs reads	2.0	ratio	filters	yes
