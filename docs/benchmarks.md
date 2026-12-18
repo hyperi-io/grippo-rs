@@ -891,6 +891,20 @@ Raw JSON is now read in one pass for every path a filter reads, and a root key a
 
 Reading fields through the `record` trait costs nothing this bench can see. Against the same filters read straight from JSON, the lowered rows moved by a median of +2%, and the interpreter rows, whose code didn't change, moved by a median of -2.6% between the same two builds.
 
+On a transport filter's 195-byte record, with PGO and BOLT builds pinned to one core of the bench host, medians of rounds 2 to 5 of 5 alternating (1 Dec 2026, per-round spread under 1.11), a raw JSON root scan against a lookup:
+
+| Filter, record | Lookup [ns] | Root scan [ns] |
+| --- | ---: | ---: |
+| `has(_table)`, first key | 45.4 | 28.9 |
+| `status == "poison"`, second key, 48 B | 80.4 | 50.3 |
+| The third of five `has()` rules to hold | 97.3 | 74.8 |
+| `has(status)`, absent | 25.6 | 22.6 |
+| `host == "h1"` after 60 strings, 2.6 KB | 1,024 | 997 |
+
+`cargo bench --bench expr --all-features -- expr_tier1` runs them. The lookup wins past 256 bytes because sonic-rs's SIMD skip costs less than the scan.
+
+`Options::with_whole_record(true)` costs 13,981 instructions on a record of 15 fields, where a read of one key is 4,928 (2.8x).
+
 ## First match and one `==`, in instructions
 
 One lowered `==` on a string costs 1.34 times the hand-written sonic-rs read and compare: 1,134 instructions against 849 on a 64-byte record, down from 1,458 (`eq/lowered` and `eq/hand` below).
@@ -904,6 +918,32 @@ The 986 rows above on three 55 to 64 byte records, in instructions a record, cyc
 | no row matches | 2,217 (910) | 2,136 (937) | 2,685 (1,045) |
 
 The set now beats the hand-written loop: `matching` takes 0.90 to 0.94 times its instructions and `first` 0.80 to 0.87 times. On 6 Dec `matching` took 4,524 to 4,848 and lost by 1.7 to 1.9 times. The CEL changes in #74 to #80 closed the gap. Cycles vary by up to 53% over the repeats on this host, so read them as a rough guide. `first` reads raw JSON in the one pass `matching` reads, so it gives the same row on a broken record.
+
+## The CEL fallback
+
+`instr_cel_parse` compiles the 2,609 lines once an iteration (build host, 11 Dec 2026):
+
+| Build | Instructions | Against ANTLR [%] |
+| --- | ---: | ---: |
+| ANTLR only | 516,655,125 | - |
+| default | 106,964,363 | -79.3 |
+| `expr-cel-pratt` | 87,885,239 | -83.0 |
+| `cel::Program::compile` | 493,361,304 | -4.5 |
+
+With `expr-cel` on, the expr arms of the instruction workloads moved by +0.61% (W2 `conditions`), +0.18% (W2 `all`), -0.18% (W3 `has`) and +0.06% (W4 `filters`) against main, inside the 2% gate (build host, 4 Dec 2026).
+
+`cargo bench --bench expr --features expr-cel -- expr_fallback` runs four filters `expr` refuses over the records the `expr` group uses. The `interp` arm models a consumer that runs an interpreter on every record: a fresh standard context a record, each root it names parsed and converted whole. Medians on the build host while it was shared with other builds (4 Dec 2026), so read them to the nearest microsecond:
+
+| Filter | Small hit [us] | Small miss [us] | Large, late keys [us] | Interpreter a record [us] |
+| --- | ---: | ---: | ---: | --- |
+| `event.network.bytes < event.system.event_id` | 1.1 | 1.3 | 3.1 | 46 to 55 |
+| `[event.dns.type, host].exists(t, t == "query")` | 2.6 | 2.7 | 5.0 | 43 to 65 |
+| `event.network.bytes * 2 > 1000` | 0.8 | 0.8 | 2.6 | 37 to 58 |
+| `event.dns.type == "query" ? event.network.bytes > 100 : host == "h2"` | 1.5 | 1.8 | 4.1 | 45 to 53 |
+
+Binding each path's value, read in one pass, is 1.6 to 3.5 times faster on every cell than binding each root as a map of the keys the text selects, which took 2.3 to 8.6 us in back-to-back runs.
+
+cel's parser takes up to 170 KiB of stack a bracket level in a debug build and under 11 KiB in a release one. The deepest text cel accepts, 95 levels, takes up to about 640 KiB of stack in a release build on x86_64. A release binary that compiles one filter from its arguments grows from 1,744,044 to 3,112,441 bytes with `expr-cel` on.
 
 ## A literal set in any order
 
@@ -1489,6 +1529,35 @@ Main at 00fc73c, on the quiet desktop, 2 Dec 2026:
 | fields-clone | 997 | 68.8 |
 
 `fields-clone` moved between -2.1% and +6.7% in elapsed time across builds of identical code, so elapsed differences of a few points between trees are layout. Gate on instructions.
+
+The bench's `json_log_line` group, unpinned on the build host, median of three runs (1 Dec 2026): a clean 200-byte line takes 2.5 us in place and 2.4 us through `scrub_json_with`, a clean 1 KB line 9.7 us and 10.3 us, and a 200-byte line with a token 4.8 us and 4.6 us. Before the clean path was cut, in place, they took 5.1 us, 30.5 us and 7.9 us.
+
+Each layer rules a value out before its real work:
+
+- The walk reads raw JSON once, checking it as it goes.
+- A value runs the keyword pass only when it holds the first three bytes of some keyword, looked up a byte pair at a time in a table.
+- The text layer reads a value only when it holds `:`, `=`, `?` or `&`, a `b` or `v` with room after it for a bearer token or a refused header, or a `-` or PowerShell dash that opens a command-line flag. A key there, and a field name with no parent, is spelled only when its letters and digits hold a whole term, so `user` and `receiver` don't pass for `userpw` and `recovery_code`. Text holding a `\b`, `\f`, `\n`, `\r` or `\t` is held only to a term's first three letters and digits (all of `pw`), because that escape decodes to a separator inside a quoted name.
+- A PII check runs its pattern only on a value with as many digits and bytes as its shortest match, and the email check only on one with an `@` or `%`.
+
+What's left on a clean line is the walk, each value's bookkeeping and the keyword table, which reads every byte of every value.
+
+The LogFP census counts come from a Python reading of the checks over 91,518 log lines (committed corpus and loghub). "Pass" means the value passes the check's checksum with no anchor near.
+
+| Member | Census |
+| --- | --- |
+| `Epoch` | 6,715 seen, 0 pass a check |
+| `EpochMs` | 1,112 seen, 74 pass |
+| `EpochUs` | 7 seen |
+| `EpochNs` | 103 seen |
+| `Digest` | 31 of 32 `generic-api-key` finds |
+| `SshAlgo` | 22 of 957 email finds |
+| `DigitColumns` | the one card find in 91,518 lines, 722 pass |
+| `UuidTail` | 158 pass |
+| `Int64` | 132 bare runs pass, before the name test |
+| `WinSid` | - |
+| `Date8` | 0 pass a check |
+
+A Rust test confirms the Luhn rate and each regional-id random-pass rate. `tests/fixtures/scrub/narrowing_fixtures.toml` holds the JSON-number narrowing cases.
 
 ## Baselines for the foundation placements
 
