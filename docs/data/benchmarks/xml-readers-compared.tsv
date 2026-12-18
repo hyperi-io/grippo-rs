@@ -1,0 +1,38 @@
+# source: benchmarks.md, hand-recorded run 30 Nov 2026
+subject	baseline	value	unit
+500 B	memchr scanner	36.4	us
+1 KB	memchr scanner	82.1	us
+4 KB	memchr scanner	339.1	us
+42 real event documents	memchr scanner	24.6	us
+500 B	quick-xml 0.42.0 events	96.0	us
+1 KB	quick-xml 0.42.0 events	187.0	us
+4 KB	quick-xml 0.42.0 events	740.2	us
+42 real event documents	quick-xml 0.42.0 events	58.7	us
+500 B	xmlparser 0.13.6	98.3	us
+1 KB	xmlparser 0.13.6	210.7	us
+4 KB	xmlparser 0.13.6	869.2	us
+42 real event documents	xmlparser 0.13.6	65.1	us
+500 B	grippo xml parser, fields written	129.6	us
+1 KB	grippo xml parser, fields written	252.0	us
+4 KB	grippo xml parser, fields written	982.6	us
+42 real event documents	grippo xml parser, fields written	77.8	us
+500 B	simdxml 0.2.1	139.2	us
+1 KB	simdxml 0.2.1	224.2	us
+4 KB	simdxml 0.2.1	642.9	us
+42 real event documents	simdxml 0.2.1	79.5	us
+500 B	roxmltree 0.21.2	178.8	us
+1 KB	roxmltree 0.21.2	355.0	us
+4 KB	roxmltree 0.21.2	1,419.1	us
+42 real event documents	roxmltree 0.21.2	102.4	us
+500 B	xmloxide 0.6.0	427.4	us
+1 KB	xmloxide 0.6.0	935.4	us
+4 KB	xmloxide 0.6.0	3,738.9	us
+42 real event documents	xmloxide 0.6.0	250.8	us
+500 B	rxml 0.14.0	753.6	us
+1 KB	rxml 0.14.0	1,589.9	us
+4 KB	rxml 0.14.0	6,811.9	us
+42 real event documents	rxml 0.14.0	473.5	us
+500 B	xml-rs (crate xml 1.4.0)	866.1	us
+1 KB	xml-rs (crate xml 1.4.0)	1,617.2	us
+4 KB	xml-rs (crate xml 1.4.0)	6,156.1	us
+42 real event documents	xml-rs (crate xml 1.4.0)	534.2	us

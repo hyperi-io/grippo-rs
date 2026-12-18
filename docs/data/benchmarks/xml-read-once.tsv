@@ -1,0 +1,11 @@
+# source: crates/grippo/benches/xml_walk.rs
+subject	baseline	value	unit
+500 B	to_json, then the JSON parser	651	us
+500 B	xml parser	120	us
+500 B	quick-xml's events alone	92	us
+1 KB	to_json, then the JSON parser	1,293	us
+1 KB	xml parser	233	us
+1 KB	quick-xml's events alone	187	us
+4 KB	to_json, then the JSON parser	5,041	us
+4 KB	xml parser	918	us
+4 KB	quick-xml's events alone	769	us

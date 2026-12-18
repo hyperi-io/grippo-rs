@@ -1,0 +1,14 @@
+# source: crates/grippo/benches/xml_paths.rs
+subject	baseline	value	unit
+500 B	Three paths, early	55.4	us
+500 B	Three paths, last at the end	90.8	us
+500 B	xml parser	129.0	us
+500 B	quick-xml's events alone	106.1	us
+1 KB	Three paths, early	53.7	us
+1 KB	Three paths, last at the end	159.5	us
+1 KB	xml parser	255.9	us
+1 KB	quick-xml's events alone	207.0	us
+4 KB	Three paths, early	53.9	us
+4 KB	Three paths, last at the end	604.8	us
+4 KB	xml parser	1,018.4	us
+4 KB	quick-xml's events alone	834.7	us

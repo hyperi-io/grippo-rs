@@ -1,0 +1,74 @@
+# source: crates/grippo/examples/instr_json_frame.rs
+subject	baseline	value	unit
+lf	Before	558.3	instructions
+lf	Through frame	351.7	instructions
+lf	Through frame_each	259.5	instructions
+lf	Hand loop	136.4	instructions
+lf	frame / hand	2.58	ratio
+lf	frame_each / hand	1.90	ratio
+lf-reuse	Before	416.3	instructions
+lf-reuse	Through frame	303.7	instructions
+lf-reuse	Through frame_each	206.5	instructions
+lf-reuse	Hand loop	136.4	instructions
+lf-reuse	frame / hand	2.23	ratio
+lf-reuse	frame_each / hand	1.51	ratio
+lf-chunk	Before	135.9	instructions
+lf-chunk	Through frame	118.2	instructions
+lf-chunk	Through frame_each	63.4	instructions
+lf-chunk	Hand loop	70.9	instructions
+lf-chunk	frame / hand	1.67	ratio
+lf-chunk	frame_each / hand	0.89	ratio
+nul	Before	545.3	instructions
+nul	Through frame	351.8	instructions
+nul	Through frame_each	252.3	instructions
+nul	Hand loop	137.4	instructions
+nul	frame / hand	2.56	ratio
+nul	frame_each / hand	1.84	ratio
+nul-reuse	Before	406.3	instructions
+nul-reuse	Through frame	303.8	instructions
+nul-reuse	Through frame_each	199.3	instructions
+nul-reuse	Hand loop	137.4	instructions
+nul-reuse	frame / hand	2.21	ratio
+nul-reuse	frame_each / hand	1.45	ratio
+nul-chunk	Before	131.9	instructions
+nul-chunk	Through frame	118.2	instructions
+nul-chunk	Through frame_each	55.2	instructions
+nul-chunk	Hand loop	70.9	instructions
+nul-chunk	frame / hand	1.67	ratio
+nul-chunk	frame_each / hand	0.78	ratio
+counted	Before	564.0	instructions
+counted	Through frame	293.4	instructions
+counted	Through frame_each	232.4	instructions
+counted	Hand loop	112.4	instructions
+counted	frame / hand	2.61	ratio
+counted	frame_each / hand	2.07	ratio
+counted-reuse	Before	425.0	instructions
+counted-reuse	Through frame	245.4	instructions
+counted-reuse	Through frame_each	179.4	instructions
+counted-reuse	Hand loop	112.4	instructions
+counted-reuse	frame / hand	2.18	ratio
+counted-reuse	frame_each / hand	1.60	ratio
+counted-chunk	Before	159.2	instructions
+counted-chunk	Through frame	87.2	instructions
+counted-chunk	Through frame_each	81.6	instructions
+counted-chunk	Hand loop	73.4	instructions
+counted-chunk	frame / hand	1.19	ratio
+counted-chunk	frame_each / hand	1.11	ratio
+concat-chunk	Before	1,031.5	instructions
+concat-chunk	Through frame	1,034.4	instructions
+concat-chunk	Through frame_each	1,022.0	instructions
+concat-chunk	Hand loop	5,543.7	instructions
+concat-chunk	frame / hand	0.19	ratio
+concat-chunk	frame_each / hand	0.18	ratio
+seq-chunk	Before	1,124.4	instructions
+seq-chunk	Through frame	1,127.4	instructions
+seq-chunk	Through frame_each	1,114.0	instructions
+seq-chunk	Hand loop	148.4	instructions
+seq-chunk	frame / hand	7.60	ratio
+seq-chunk	frame_each / hand	7.51	ratio
+array-chunk	Before	1,066.9	instructions
+array-chunk	Through frame	1,070.9	instructions
+array-chunk	Through frame_each	1,076.6	instructions
+array-chunk	Hand loop	11,809.4	instructions
+array-chunk	frame / hand	0.09	ratio
+array-chunk	frame_each / hand	0.09	ratio

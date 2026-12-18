@@ -1,0 +1,14 @@
+# source: crates/grippo/benches/scrub.rs
+subject	baseline	value	unit
+every layer	first	15.8	us
+every layer	email from at signs	14.4	us
+every layer	PII search past ASCII	12.6	us
+every layer	rule DFA cache 8 MiB	10.0	us
+without the PII checks	first	8.25	us
+without the PII checks	email from at signs	8.23	us
+without the PII checks	PII search past ASCII	8.24	us
+without the PII checks	rule DFA cache 8 MiB	5.62	us
+the secret rules alone	first	5.62	us
+the secret rules alone	email from at signs	5.65	us
+the secret rules alone	PII search past ASCII	5.88	us
+the secret rules alone	rule DFA cache 8 MiB	3.13	us

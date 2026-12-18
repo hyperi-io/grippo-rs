@@ -1,0 +1,26 @@
+# source: benchmarks.md, hand-recorded run 29 Nov 2026
+subject	baseline	value	unit	size
+a miss, first try off	steps	0.36	us	256 B
+a miss, first try off	steps	1.43	us	1 KB
+a miss, first try off	steps	5.73	us	4 KB
+a miss, first try off miss among hits, first try on	steps	0.79	us	256 B
+a miss, first try off miss among hits, first try on	steps	2.44	us	1 KB
+a miss, first try off miss among hits, first try on	steps	9.02	us	4 KB
+one hit then four misses, steps / regex	steps	1.55	us	256 B
+one hit then four misses, steps / regex	regex	1.74	us	256 B
+one hit then four misses, steps / regex	steps	5.84	us	1 KB
+one hit then four misses, steps / regex	regex	6.04	us	1 KB
+one hit then four misses, steps / regex	steps	23.0	us	4 KB
+one hit then four misses, steps / regex	regex	23.2	us	4 KB
+a matching line of words, steps / regex	steps	2.72	us	256 B
+a matching line of words, steps / regex	regex	5.21	us	256 B
+a matching line of words, steps / regex	steps	10.8	us	1 KB
+a matching line of words, steps / regex	regex	20.3	us	1 KB
+a matching line of words, steps / regex	steps	43.1	us	4 KB
+a matching line of words, steps / regex	regex	81.4	us	4 KB
+a line that matches by a second branch, steps / regex	steps	20.6	us	256 B
+a line that matches by a second branch, steps / regex	regex	13.8	us	256 B
+a line that matches by a second branch, steps / regex	steps	81.2	us	1 KB
+a line that matches by a second branch, steps / regex	regex	55.0	us	1 KB
+a line that matches by a second branch, steps / regex	steps	324	us	4 KB
+a line that matches by a second branch, steps / regex	regex	220	us	4 KB

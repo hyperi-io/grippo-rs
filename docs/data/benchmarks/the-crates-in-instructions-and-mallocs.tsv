@@ -1,0 +1,98 @@
+# source: crates/grippo/benches/vs_crates.rs, scripts/bench_vs_crates.py
+subject	baseline	value	unit
+syslog, hit	grippo	10,178	instructions
+syslog, hit	regex	24,207	instructions
+syslog, hit	regex, locations reused	24,022	instructions
+syslog, hit	grok crate	16,047	instructions
+syslog, hit	grippo	1.00	mallocs
+syslog, hit	regex	1.00	mallocs
+syslog, hit	regex, locations reused	0.00	mallocs
+syslog, hit	grok crate	4.20	mallocs
+syslog, late miss	grippo	4,236	instructions
+syslog, late miss	regex	4,304	instructions
+syslog, late miss	regex, locations reused	4,116	instructions
+syslog, late miss	grok crate	159,193	instructions
+syslog, late miss	grippo	0.00	mallocs
+syslog, late miss	regex	1.00	mallocs
+syslog, late miss	regex, locations reused	0.00	mallocs
+syslog, late miss	grok crate	4.00	mallocs
+syslog, early miss	grippo	3,525	instructions
+syslog, early miss	regex	3,593	instructions
+syslog, early miss	regex, locations reused	3,405	instructions
+syslog, early miss	grok crate	59,075	instructions
+syslog, early miss	grippo	0.00	mallocs
+syslog, early miss	regex	1.00	mallocs
+syslog, early miss	regex, locations reused	0.00	mallocs
+syslog, early miss	grok crate	4.00	mallocs
+access, hit	grippo	10,443	instructions
+access, hit	regex	29,856	instructions
+access, hit	regex, locations reused	29,668	instructions
+access, hit	grok crate	18,571	instructions
+access, hit	grippo	1.32	mallocs
+access, hit	regex	1.00	mallocs
+access, hit	regex, locations reused	0.00	mallocs
+access, hit	grok crate	4.01	mallocs
+access, late miss	grippo	3,174	instructions
+access, late miss	regex	3,225	instructions
+access, late miss	regex, locations reused	3,037	instructions
+access, late miss	grok crate	352,626	instructions
+access, late miss	grippo	0.00	mallocs
+access, late miss	regex	1.00	mallocs
+access, late miss	regex, locations reused	0.00	mallocs
+access, late miss	grok crate	4.00	mallocs
+access, early miss	grippo	472	instructions
+access, early miss	regex	526	instructions
+access, early miss	regex, locations reused	338	instructions
+access, early miss	grok crate	461,949	instructions
+access, early miss	grippo	0.00	mallocs
+access, early miss	regex	1.00	mallocs
+access, early miss	regex, locations reused	0.00	mallocs
+access, early miss	grok crate	4.00	mallocs
+firewall, hit	grippo	9,167	instructions
+firewall, hit	regex	30,335	instructions
+firewall, hit	regex, locations reused	30,152	instructions
+firewall, hit	grok crate	16,180	instructions
+firewall, hit	grippo	1.00	mallocs
+firewall, hit	regex	1.00	mallocs
+firewall, hit	regex, locations reused	0.00	mallocs
+firewall, hit	grok crate	4.00	mallocs
+firewall, late miss	grippo	1,014	instructions
+firewall, late miss	regex	1,076	instructions
+firewall, late miss	regex, locations reused	888	instructions
+firewall, late miss	grok crate	25,740	instructions
+firewall, late miss	grippo	0.00	mallocs
+firewall, late miss	regex	1.00	mallocs
+firewall, late miss	regex, locations reused	0.00	mallocs
+firewall, late miss	grok crate	4.00	mallocs
+firewall, early miss	grippo	1,763	instructions
+firewall, early miss	regex	1,831	instructions
+firewall, early miss	regex, locations reused	1,643	instructions
+firewall, early miss	grok crate	45,314	instructions
+firewall, early miss	grippo	0.00	mallocs
+firewall, early miss	regex	1.00	mallocs
+firewall, early miss	regex, locations reused	0.00	mallocs
+firewall, early miss	grok crate	4.00	mallocs
+key=value, hit	grippo	6,764	instructions
+key=value, hit	regex	19,345	instructions
+key=value, hit	regex, locations reused	19,162	instructions
+key=value, hit	grok crate	11,609	instructions
+key=value, hit	grippo	0.00	mallocs
+key=value, hit	regex	1.00	mallocs
+key=value, hit	regex, locations reused	0.00	mallocs
+key=value, hit	grok crate	4.00	mallocs
+key=value, late miss	grippo	1,050	instructions
+key=value, late miss	regex	1,106	instructions
+key=value, late miss	regex, locations reused	925	instructions
+key=value, late miss	grok crate	7,477	instructions
+key=value, late miss	grippo	0.00	mallocs
+key=value, late miss	regex	1.00	mallocs
+key=value, late miss	regex, locations reused	0.00	mallocs
+key=value, late miss	grok crate	3.80	mallocs
+key=value, early miss	grippo	606	instructions
+key=value, early miss	regex	668	instructions
+key=value, early miss	regex, locations reused	486	instructions
+key=value, early miss	grok crate	1,178	instructions
+key=value, early miss	grippo	0.00	mallocs
+key=value, early miss	regex	1.00	mallocs
+key=value, early miss	regex, locations reused	0.00	mallocs
+key=value, early miss	grok crate	3.00	mallocs

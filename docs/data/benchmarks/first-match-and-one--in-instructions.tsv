@@ -1,0 +1,20 @@
+# source: crates/grippo/examples/instr_set.rs
+subject	baseline	value	unit
+row 0 matches	matching	2,258	instructions
+row 0 matches	matching	983	cycles
+row 0 matches	first	1,963	instructions
+row 0 matches	first	925	cycles
+row 0 matches	Hand-written: two sonic-rs reads, two HashMap lookups	2,413	instructions
+row 0 matches	Hand-written: two sonic-rs reads, two HashMap lookups	1,012	cycles
+the last row matches	matching	2,325	instructions
+the last row matches	matching	989	cycles
+the last row matches	first	2,260	instructions
+the last row matches	first	1,050	cycles
+the last row matches	Hand-written: two sonic-rs reads, two HashMap lookups	2,583	instructions
+the last row matches	Hand-written: two sonic-rs reads, two HashMap lookups	1,089	cycles
+no row matches	matching	2,217	instructions
+no row matches	matching	910	cycles
+no row matches	first	2,136	instructions
+no row matches	first	937	cycles
+no row matches	Hand-written: two sonic-rs reads, two HashMap lookups	2,685	instructions
+no row matches	Hand-written: two sonic-rs reads, two HashMap lookups	1,045	cycles

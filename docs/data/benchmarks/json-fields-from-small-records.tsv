@@ -1,0 +1,110 @@
+# source: crates/grippo/examples/instr_paths_small.rs
+subject	baseline	value	unit	pick
+small	sonic get	4,702	instructions	get4
+small	sonic get_many	3,667	instructions	get4
+small	sonic Value	3,214	instructions	get4
+small	Before	4,608	instructions	get4
+small	String once	3,196	instructions	get4
+small	Member loop	2,261	instructions	get4
+small	sonic get	5,923	instructions	first4
+small	sonic get_many	3,897	instructions	first4
+small	sonic Value	3,356	instructions	first4
+small	Before	4,976	instructions	first4
+small	String once	3,493	instructions	first4
+small	Member loop	2,448	instructions	first4
+small	sonic get	6,089	instructions	last4
+small	sonic get_many	3,968	instructions	last4
+small	sonic Value	3,371	instructions	last4
+small	Before	5,008	instructions	last4
+small	String once	3,529	instructions	last4
+small	Member loop	2,480	instructions	last4
+small	sonic get	920	instructions	get1f
+small	sonic get_many	1,413	instructions	get1f
+small	sonic Value	2,764	instructions	get1f
+small	Before	2,222	instructions	get1f
+small	String once	1,144	instructions	get1f
+small	Member loop	893	instructions	get1f
+small	sonic get	2,297	instructions	get1l
+small	sonic get_many	3,318	instructions	get1l
+small	sonic Value	2,900	instructions	get1l
+small	Before	2,302	instructions	get1l
+small	String once	2,218	instructions	get1l
+small	Member loop	1,762	instructions	get1l
+small	sonic get	4,572	instructions	get0
+small	sonic get_many	3,144	instructions	get0
+small	sonic Value	2,838	instructions	get0
+small	Before	1,889	instructions	get0
+small	String once	1,890	instructions	get0
+small	Member loop	1,553	instructions	get0
+mid	sonic get	5,422	instructions	get4
+mid	sonic get_many	6,030	instructions	get4
+mid	sonic Value	6,983	instructions	get4
+mid	Before	4,043	instructions	get4
+mid	String once	2,907	instructions	get4
+mid	Member loop	2,475	instructions	get4
+mid	sonic get	7,852	instructions	first4
+mid	sonic get_many	5,137	instructions	first4
+mid	sonic Value	7,245	instructions	first4
+mid	Before	3,875	instructions	first4
+mid	String once	3,151	instructions	first4
+mid	Member loop	2,338	instructions	first4
+mid	sonic get	19,894	instructions	last4
+mid	sonic get_many	9,012	instructions	last4
+mid	sonic Value	7,853	instructions	last4
+mid	Before	5,524	instructions	last4
+mid	String once	4,921	instructions	last4
+mid	Member loop	3,888	instructions	last4
+mid	sonic get	767	instructions	get1f
+mid	sonic get_many	1,282	instructions	get1f
+mid	sonic Value	6,677	instructions	get1f
+mid	Before	1,044	instructions	get1f
+mid	String once	736	instructions	get1f
+mid	Member loop	639	instructions	get1f
+mid	sonic get	6,472	instructions	get1l
+mid	sonic get_many	8,358	instructions	get1l
+mid	sonic Value	6,936	instructions	get1l
+mid	Before	3,559	instructions	get1l
+mid	String once	3,396	instructions	get1l
+mid	Member loop	3,096	instructions	get1l
+mid	sonic get	10,258	instructions	get0
+mid	sonic get_many	8,190	instructions	get0
+mid	sonic Value	6,880	instructions	get0
+mid	Before	3,135	instructions	get0
+mid	String once	3,136	instructions	get0
+mid	Member loop	3,011	instructions	get0
+wide	sonic get	28,116	instructions	get4
+wide	sonic get_many	12,759	instructions	get4
+wide	sonic Value	62,848	instructions	get4
+wide	Before	8,010	instructions	get4
+wide	String once	7,884	instructions	get4
+wide	Member loop	6,776	instructions	get4
+wide	sonic get	39,306	instructions	first4
+wide	sonic get_many	39,683	instructions	first4
+wide	sonic Value	59,738	instructions	first4
+wide	Before	9,228	instructions	first4
+wide	String once	7,689	instructions	first4
+wide	Member loop	6,807	instructions	first4
+wide	sonic get	66,953	instructions	last4
+wide	sonic get_many	52,009	instructions	last4
+wide	sonic Value	62,913	instructions	last4
+wide	Before	16,748	instructions	last4
+wide	String once	15,206	instructions	last4
+wide	Member loop	13,264	instructions	last4
+wide	sonic get	38,889	instructions	get1f
+wide	sonic get_many	39,430	instructions	get1f
+wide	sonic Value	59,667	instructions	get1f
+wide	Before	8,959	instructions	get1f
+wide	String once	7,479	instructions	get1f
+wide	Member loop	6,648	instructions	get1f
+wide	sonic get	45,894	instructions	get1l
+wide	sonic get_many	51,912	instructions	get1l
+wide	sonic Value	60,545	instructions	get1l
+wide	Before	15,734	instructions	get1l
+wide	String once	14,283	instructions	get1l
+wide	Member loop	12,356	instructions	get1l
+wide	sonic get	69,949	instructions	get0
+wide	sonic get_many	51,747	instructions	get0
+wide	sonic Value	60,564	instructions	get0
+wide	Before	13,230	instructions	get0
+wide	String once	13,231	instructions	get0
+wide	Member loop	12,101	instructions	get0

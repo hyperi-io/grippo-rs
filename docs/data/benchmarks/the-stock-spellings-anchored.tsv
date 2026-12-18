@@ -1,0 +1,92 @@
+# source: crates/grippo/benches/vs_crates.rs, scripts/bench_vs_crates.py
+subject	baseline	value	unit	build
+syslog, hit	grippo	237	ns	tuned
+syslog, hit	regex	1,869	ns	tuned
+syslog, hit	regex, locations reused	1,815	ns	tuned
+syslog, hit	grok crate	1,272	ns	tuned
+syslog, hit	Best other over grippo	5.36	ratio	tuned
+syslog, hit	grippo	250	ns	portable
+syslog, hit	regex	2,025	ns	portable
+syslog, hit	regex, locations reused	1,907	ns	portable
+syslog, hit	grok crate	1,348	ns	portable
+syslog, hit	Best other over grippo	5.40	ratio	portable
+syslog, late miss	grippo	35.2	ns	tuned
+syslog, late miss	regex	44.5	ns	tuned
+syslog, late miss	regex, locations reused	26.7	ns	tuned
+syslog, late miss	grok crate	5,926	ns	tuned
+syslog, late miss	Best other over grippo	0.76	ratio	tuned
+syslog, late miss	grippo	33.7	ns	portable
+syslog, late miss	regex	50.4	ns	portable
+syslog, late miss	regex, locations reused	32.5	ns	portable
+syslog, late miss	grok crate	5,377	ns	portable
+syslog, late miss	Best other over grippo	0.96	ratio	portable
+syslog, early miss	grippo	31.4	ns	tuned
+syslog, early miss	regex	45.1	ns	tuned
+syslog, early miss	regex, locations reused	23.0	ns	tuned
+syslog, early miss	grok crate	2,612	ns	tuned
+syslog, early miss	Best other over grippo	0.73	ratio	tuned
+syslog, early miss	grippo	29.7	ns	portable
+syslog, early miss	regex	43.0	ns	portable
+syslog, early miss	regex, locations reused	23.0	ns	portable
+syslog, early miss	grok crate	2,806	ns	portable
+syslog, early miss	Best other over grippo	0.77	ratio	portable
+access, hit	grippo	464	ns	tuned
+access, hit	regex	2,524	ns	tuned
+access, hit	regex, locations reused	2,731	ns	tuned
+access, hit	grok crate	1,652	ns	tuned
+access, hit	Best other over grippo	3.56	ratio	tuned
+access, hit	grippo	442	ns	portable
+access, hit	regex	2,770	ns	portable
+access, hit	regex, locations reused	2,785	ns	portable
+access, hit	grok crate	1,920	ns	portable
+access, hit	Best other over grippo	4.34	ratio	portable
+access, late miss	grippo	65.3	ns	tuned
+access, late miss	regex	69.5	ns	tuned
+access, late miss	regex, locations reused	55.7	ns	tuned
+access, late miss	grok crate	5,925	ns	tuned
+access, late miss	Best other over grippo	0.85	ratio	tuned
+access, late miss	grippo	61.0	ns	portable
+access, late miss	regex	81.4	ns	portable
+access, late miss	regex, locations reused	52.6	ns	portable
+access, late miss	grok crate	7,073	ns	portable
+access, late miss	Best other over grippo	0.86	ratio	portable
+access, early miss	grippo	33.0	ns	tuned
+access, early miss	regex	45.0	ns	tuned
+access, early miss	regex, locations reused	28.0	ns	tuned
+access, early miss	grok crate	5,152	ns	tuned
+access, early miss	Best other over grippo	0.85	ratio	tuned
+access, early miss	grippo	30.1	ns	portable
+access, early miss	regex	43.0	ns	portable
+access, early miss	regex, locations reused	24.3	ns	portable
+access, early miss	grok crate	5,414	ns	portable
+access, early miss	Best other over grippo	0.81	ratio	portable
+firewall, hit	grippo	732	ns	tuned
+firewall, hit	regex	2,102	ns	tuned
+firewall, hit	regex, locations reused	2,121	ns	tuned
+firewall, hit	grok crate	1,558	ns	tuned
+firewall, hit	Best other over grippo	2.13	ratio	tuned
+firewall, hit	grippo	697	ns	portable
+firewall, hit	regex	2,258	ns	portable
+firewall, hit	regex, locations reused	2,192	ns	portable
+firewall, hit	grok crate	1,555	ns	portable
+firewall, hit	Best other over grippo	2.23	ratio	portable
+firewall, late miss	grippo	37.5	ns	tuned
+firewall, late miss	regex	45.0	ns	tuned
+firewall, late miss	regex, locations reused	26.0	ns	tuned
+firewall, late miss	grok crate	894	ns	tuned
+firewall, late miss	Best other over grippo	0.69	ratio	tuned
+firewall, late miss	grippo	34.1	ns	portable
+firewall, late miss	regex	51.4	ns	portable
+firewall, late miss	regex, locations reused	25.7	ns	portable
+firewall, late miss	grok crate	818	ns	portable
+firewall, late miss	Best other over grippo	0.75	ratio	portable
+firewall, early miss	grippo	29.4	ns	tuned
+firewall, early miss	regex	43.2	ns	tuned
+firewall, early miss	regex, locations reused	24.3	ns	tuned
+firewall, early miss	grok crate	1,103	ns	tuned
+firewall, early miss	Best other over grippo	0.83	ratio	tuned
+firewall, early miss	grippo	34.7	ns	portable
+firewall, early miss	regex	42.9	ns	portable
+firewall, early miss	regex, locations reused	24.5	ns	portable
+firewall, early miss	grok crate	1,043	ns	portable
+firewall, early miss	Best other over grippo	0.71	ratio	portable

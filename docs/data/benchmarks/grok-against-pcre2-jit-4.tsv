@@ -1,0 +1,12 @@
+# source: benchmarks.md, hand-recorded run 28 Nov 2026
+subject	baseline	value	unit
+combined access log	Hit	452	ns
+combined access log	The same pattern on the regex	2,937	ns
+timestamp, level, message	Hit	129	ns
+timestamp, level, message	The same pattern on the regex	859	ns
+firewall deny line	Hit	399	ns
+firewall deny line	The same pattern on the regex	1,699	ns
+flow pair	Hit	253	ns
+flow pair	The same pattern on the regex	970	ns
+syslog line	Hit	173	ns
+syslog line	The same pattern on the regex	1,494	ns

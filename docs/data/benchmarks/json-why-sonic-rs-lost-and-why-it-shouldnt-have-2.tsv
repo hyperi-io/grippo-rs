@@ -1,0 +1,14 @@
+# source: benchmarks.md, hand-recorded run (date not recorded)
+subject	baseline	value	unit
+631 KB document to a value tree	serde_json	1,718	us
+631 KB document to a value tree	sonic-rs	298	us
+631 KB document to a value tree	ratio, sonic-rs over serde_json	0.17	ratio
+a value tree per line	serde_json	1,340	us
+a value tree per line	sonic-rs	252	us
+a value tree per line	ratio, sonic-rs over serde_json	0.19	ratio
+top-level walk per line	serde_json	400	us
+top-level walk per line	sonic-rs	231	us
+top-level walk per line	ratio, sonic-rs over serde_json	0.58	ratio
+our walk, nested values parsed again	serde_json	870	us
+our walk, nested values parsed again	sonic-rs	749	us
+our walk, nested values parsed again	ratio, sonic-rs over serde_json	0.86	ratio

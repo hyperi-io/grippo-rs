@@ -1,0 +1,11 @@
+# source: crates/grippo/examples/instr_json_frame.rs
+subject	baseline	value	unit
+json_concat	byte scan	9,228.5	instructions
+json_concat	block scan	2,840.0	instructions
+json_concat	change	-69	percent
+json_seq	byte scan	9,609.7	instructions
+json_seq	block scan	3,128.5	instructions
+json_seq	change	-67	percent
+json_array	byte scan	9,341.3	instructions
+json_array	block scan	2,943.8	instructions
+json_array	change	-68	percent

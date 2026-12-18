@@ -1,0 +1,12 @@
+# source: crates/grippo/benches/framing.rs
+subject	baseline	value	unit
+lf	Framer	13.7	GiB/s
+lf	memchr	21.7	GiB/s
+json_concat	Framer	4.1	GiB/s
+json_concat	memchr	22.0	GiB/s
+json_seq	Framer	3.5	GiB/s
+json_seq	memchr	21.7	GiB/s
+json_pointer	Framer	5.5	GiB/s
+json_pointer	memchr	22.2	GiB/s
+json-file	Framer	1.8	GiB/s
+json-file	memchr	22.7	GiB/s

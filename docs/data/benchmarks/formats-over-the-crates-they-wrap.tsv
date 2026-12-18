@@ -1,0 +1,35 @@
+# source: scripts/how_fast.py
+subject	baseline	value	unit
+W3C, 2 IIS files of 8 lines	grippo	39,750	instructions
+W3C, 2 IIS files of 8 lines	grippo	9,650	cycles
+W3C, 2 IIS files of 8 lines	hand split	41,509	instructions
+W3C, 2 IIS files of 8 lines	hand split	9,586	cycles
+W3C, 2 IIS files of 8 lines	grippo over the alternative	0.96	ratio
+W3C, 2 IIS files of 8 lines	csv crate	571,073	instructions
+W3C, 2 IIS files of 8 lines	csv crate	99,536	cycles
+W3C, 2 IIS files of 8 lines	grippo over the alternative	0.07	ratio
+HTTP, 3 corpus header blocks, no body	grippo	12,212	instructions
+HTTP, 3 corpus header blocks, no body	grippo	2,368	cycles
+HTTP, 3 corpus header blocks, no body	httparse	14,453	instructions
+HTTP, 3 corpus header blocks, no body	httparse	3,368	cycles
+HTTP, 3 corpus header blocks, no body	grippo over the alternative	-15.5	percent
+INI, 4 corpus files	grippo	1,310,721	instructions
+INI, 4 corpus files	grippo	375,997	cycles
+INI, 4 corpus files	configparser	1,316,596	instructions
+INI, 4 corpus files	configparser	376,998	cycles
+INI, 4 corpus files	grippo over the alternative	-0.4	percent
+TOML, 266 toml-test valid files	grippo	4,127,080	instructions
+TOML, 266 toml-test valid files	grippo	2,070,739	cycles
+TOML, 266 toml-test valid files	toml	4,128,656	instructions
+TOML, 266 toml-test valid files	toml	2,092,372	cycles
+TOML, 266 toml-test valid files	grippo over the alternative	-0.04	percent
+MessagePack, 162 maps	grippo	3,687,441	instructions
+MessagePack, 162 maps	grippo	1,413,771	cycles
+MessagePack, 162 maps	rmpv	3,855,846	instructions
+MessagePack, 162 maps	rmpv	1,462,153	cycles
+MessagePack, 162 maps	grippo over the alternative	-4.4	percent
+OTLP protobuf, 226 LogRecords from 178 files	grippo	17,152,305	instructions
+OTLP protobuf, 226 LogRecords from 178 files	grippo	6,789,915	cycles
+OTLP protobuf, 226 LogRecords from 178 files	prost-reflect	17,296,906	instructions
+OTLP protobuf, 226 LogRecords from 178 files	prost-reflect	6,717,199	cycles
+OTLP protobuf, 226 LogRecords from 178 files	grippo over the alternative	-0.8	percent

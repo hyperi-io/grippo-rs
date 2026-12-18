@@ -1,0 +1,20 @@
+# source: crates/grippo/benches/macros_compiled.rs
+subject	baseline	value	unit	bytes
+CRI container log	grok!	85	ns	64
+CRI container log	Built at run time	202	ns	64
+CRI container log	Hand-written	40	ns	64
+CRI container log	grok!	108	ns	256
+CRI container log	Built at run time	224	ns	256
+CRI container log	Hand-written	40	ns	256
+CRI container log	grok!	125	ns	1,024
+CRI container log	Built at run time	237	ns	1,024
+CRI container log	Hand-written	40	ns	1,024
+syslog, RFC 5424	grok!	132	ns	64
+syslog, RFC 5424	Built at run time	244	ns	64
+syslog, RFC 5424	Hand-written	90	ns	64
+syslog, RFC 5424	grok!	133	ns	256
+syslog, RFC 5424	Built at run time	234	ns	256
+syslog, RFC 5424	Hand-written	94	ns	256
+syslog, RFC 5424	grok!	150	ns	1,024
+syslog, RFC 5424	Built at run time	253	ns	1,024
+syslog, RFC 5424	Hand-written	93	ns	1,024

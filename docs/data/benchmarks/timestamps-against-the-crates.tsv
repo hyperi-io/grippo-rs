@@ -1,0 +1,397 @@
+# source: crates/grippo/examples/instr_time.rs, crates/grippo/benches/time_vs_crates.rs
+subject	baseline	value	unit	measure
+iso_offset	grippo-iso-grok	345	instructions	Instructions
+iso_offset	grippo-iso-grok	24	ns	ns, first run
+iso_offset	grippo-iso-grok	23	ns	ns, second run
+iso_offset	jiff-1.1.1-timestamp	753	instructions	Instructions
+iso_offset	jiff-1.1.1-timestamp	42	ns	ns, first run
+iso_offset	jiff-1.1.1-timestamp	42	ns	ns, second run
+iso_offset	chrono-0.4.46-rfc3339	544	instructions	Instructions
+iso_offset	chrono-0.4.46-rfc3339	33	ns	ns, first run
+iso_offset	chrono-0.4.46-rfc3339	33	ns	ns, second run
+iso_offset	time-0.3.55-rfc3339	446	instructions	Instructions
+iso_offset	time-0.3.55-rfc3339	22	ns	ns, first run
+iso_offset	time-0.3.55-rfc3339	22	ns	ns, second run
+iso_offset	speedate-0.19.0	528	instructions	Instructions
+iso_offset	speedate-0.19.0	28	ns	ns, first run
+iso_offset	speedate-0.19.0	28	ns	ns, second run
+iso_z	grippo-iso-grok	324	instructions	Instructions
+iso_z	grippo-iso-grok	23	ns	ns, first run
+iso_z	grippo-iso-grok	23	ns	ns, second run
+iso_z	jiff-1.1.1-timestamp	708	instructions	Instructions
+iso_z	jiff-1.1.1-timestamp	42	ns	ns, first run
+iso_z	jiff-1.1.1-timestamp	42	ns	ns, second run
+iso_z	chrono-0.4.46-rfc3339	495	instructions	Instructions
+iso_z	chrono-0.4.46-rfc3339	32	ns	ns, first run
+iso_z	chrono-0.4.46-rfc3339	32	ns	ns, second run
+iso_z	time-0.3.55-rfc3339	404	instructions	Instructions
+iso_z	time-0.3.55-rfc3339	20	ns	ns, first run
+iso_z	time-0.3.55-rfc3339	20	ns	ns, second run
+iso_z	speedate-0.19.0	465	instructions	Instructions
+iso_z	speedate-0.19.0	27	ns	ns, first run
+iso_z	speedate-0.19.0	27	ns	ns, second run
+ymd_hms_utc	grippo-java	245	instructions	Instructions
+ymd_hms_utc	grippo-java	23	ns	ns, first run
+ymd_hms_utc	grippo-java	23	ns	ns, second run
+ymd_hms_utc	grippo-strptime-jiff	245	instructions	Instructions
+ymd_hms_utc	grippo-strptime-jiff	23	ns	ns, first run
+ymd_hms_utc	grippo-strptime-jiff	23	ns	ns, second run
+ymd_hms_utc	jiff-1.1.1-strtime	1,301	instructions	Instructions
+ymd_hms_utc	jiff-1.1.1-strtime	75	ns	ns, first run
+ymd_hms_utc	jiff-1.1.1-strtime	75	ns	ns, second run
+ymd_hms_utc	chrono-0.4.46-parse_from_str	2,452	instructions	Instructions
+ymd_hms_utc	chrono-0.4.46-parse_from_str	204	ns	ns, first run
+ymd_hms_utc	chrono-0.4.46-parse_from_str	197	ns	ns, second run
+ymd_hms_utc	chrono-0.4.46-items	1,368	instructions	Instructions
+ymd_hms_utc	chrono-0.4.46-items	91	ns	ns, first run
+ymd_hms_utc	chrono-0.4.46-items	90	ns	ns, second run
+ymd_hms_utc	time-0.3.55-description	1,280	instructions	Instructions
+ymd_hms_utc	time-0.3.55-description	79	ns	ns, first run
+ymd_hms_utc	time-0.3.55-description	79	ns	ns, second run
+ymd_hms_utc	speedate-0.19.0	373	instructions	Instructions
+ymd_hms_utc	speedate-0.19.0	23	ns	ns, first run
+ymd_hms_utc	speedate-0.19.0	23	ns	ns, second run
+ymd_hms_sydney	grippo-java	506	instructions	Instructions
+ymd_hms_sydney	grippo-java	44	ns	ns, first run
+ymd_hms_sydney	grippo-java	44	ns	ns, second run
+ymd_hms_sydney	grippo-strptime-jiff	506	instructions	Instructions
+ymd_hms_sydney	grippo-strptime-jiff	45	ns	ns, first run
+ymd_hms_sydney	grippo-strptime-jiff	45	ns	ns, second run
+ymd_hms_sydney	jiff-1.1.1-strtime	1,456	instructions	Instructions
+ymd_hms_sydney	jiff-1.1.1-strtime	96	ns	ns, first run
+ymd_hms_sydney	jiff-1.1.1-strtime	96	ns	ns, second run
+ymd_hms_sydney	chrono-0.4.46-parse_from_str+chrono-tz-0.10.4	2,932	instructions	Instructions
+ymd_hms_sydney	chrono-0.4.46-parse_from_str+chrono-tz-0.10.4	235	ns	ns, first run
+ymd_hms_sydney	chrono-0.4.46-parse_from_str+chrono-tz-0.10.4	236	ns	ns, second run
+ymd_hms_sydney	chrono-0.4.46-items+chrono-tz-0.10.4	1,848	instructions	Instructions
+ymd_hms_sydney	chrono-0.4.46-items+chrono-tz-0.10.4	134	ns	ns, first run
+ymd_hms_sydney	chrono-0.4.46-items+chrono-tz-0.10.4	134	ns	ns, second run
+syslog_noyear	grippo-syslog	224	instructions	Instructions
+syslog_noyear	grippo-syslog	22	ns	ns, first run
+syslog_noyear	grippo-syslog	22	ns	ns, second run
+syslog_noyear	grippo-java	238	instructions	Instructions
+syslog_noyear	grippo-java	25	ns	ns, first run
+syslog_noyear	grippo-java	25	ns	ns, second run
+syslog_noyear	jiff-1.1.1-strtime	1,060	instructions	Instructions
+syslog_noyear	jiff-1.1.1-strtime	67	ns	ns, first run
+syslog_noyear	jiff-1.1.1-strtime	62	ns	ns, second run
+syslog_noyear	chrono-0.4.46-items	1,185	instructions	Instructions
+syslog_noyear	chrono-0.4.46-items	77	ns	ns, first run
+syslog_noyear	chrono-0.4.46-items	79	ns	ns, second run
+clf	grippo-clf	254	instructions	Instructions
+clf	grippo-clf	23	ns	ns, first run
+clf	grippo-clf	22	ns	ns, second run
+clf	grippo-strptime-jiff	268	instructions	Instructions
+clf	grippo-strptime-jiff	25	ns	ns, first run
+clf	grippo-strptime-jiff	25	ns	ns, second run
+clf	jiff-1.1.1-strtime	1,490	instructions	Instructions
+clf	jiff-1.1.1-strtime	87	ns	ns, first run
+clf	jiff-1.1.1-strtime	87	ns	ns, second run
+clf	chrono-0.4.46-parse_from_str	2,933	instructions	Instructions
+clf	chrono-0.4.46-parse_from_str	245	ns	ns, first run
+clf	chrono-0.4.46-parse_from_str	246	ns	ns, second run
+clf	chrono-0.4.46-items	1,649	instructions	Instructions
+clf	chrono-0.4.46-items	118	ns	ns, first run
+clf	chrono-0.4.46-items	118	ns	ns, second run
+clf	time-0.3.55-description	1,675	instructions	Instructions
+clf	time-0.3.55-description	111	ns	ns, first run
+clf	time-0.3.55-description	111	ns	ns, second run
+http_date	grippo-rfc2822	305	instructions	Instructions
+http_date	grippo-rfc2822	23	ns	ns, first run
+http_date	grippo-rfc2822	23	ns	ns, second run
+http_date	jiff-1.1.1-rfc2822	761	instructions	Instructions
+http_date	jiff-1.1.1-rfc2822	38	ns	ns, first run
+http_date	jiff-1.1.1-rfc2822	38	ns	ns, second run
+http_date	chrono-0.4.46-rfc2822	1,588	instructions	Instructions
+http_date	chrono-0.4.46-rfc2822	103	ns	ns, first run
+http_date	chrono-0.4.46-rfc2822	103	ns	ns, second run
+http_date	time-0.3.55-rfc2822	603	instructions	Instructions
+http_date	time-0.3.55-rfc2822	30	ns	ns, first run
+http_date	time-0.3.55-rfc2822	30	ns	ns, second run
+http_date	httpdate-1.0.4	755	instructions	Instructions
+http_date	httpdate-1.0.4	42	ns	ns, first run
+http_date	httpdate-1.0.4	42	ns	ns, second run
+epoch_s	grippo-epoch	154	instructions	Instructions
+epoch_s	grippo-epoch	16	ns	ns, first run
+epoch_s	grippo-epoch	16	ns	ns, second run
+epoch_s	jiff-1.1.1-epoch	181	instructions	Instructions
+epoch_s	jiff-1.1.1-epoch	10	ns	ns, first run
+epoch_s	jiff-1.1.1-epoch	10	ns	ns, second run
+epoch_s	chrono-0.4.46-from_timestamp	289	instructions	Instructions
+epoch_s	chrono-0.4.46-from_timestamp	19	ns	ns, first run
+epoch_s	chrono-0.4.46-from_timestamp	20	ns	ns, second run
+epoch_s	time-0.3.55-epoch	303	instructions	Instructions
+epoch_s	time-0.3.55-epoch	20	ns	ns, first run
+epoch_s	time-0.3.55-epoch	20	ns	ns, second run
+epoch_s	speedate-0.19.0	483	instructions	Instructions
+epoch_s	speedate-0.19.0	28	ns	ns, first run
+epoch_s	speedate-0.19.0	28	ns	ns, second run
+epoch_ms	grippo-epoch	163	instructions	Instructions
+epoch_ms	grippo-epoch	22	ns	ns, first run
+epoch_ms	grippo-epoch	22	ns	ns, second run
+epoch_ms	jiff-1.1.1-epoch	224	instructions	Instructions
+epoch_ms	jiff-1.1.1-epoch	13	ns	ns, first run
+epoch_ms	jiff-1.1.1-epoch	13	ns	ns, second run
+epoch_ms	chrono-0.4.46-from_timestamp	338	instructions	Instructions
+epoch_ms	chrono-0.4.46-from_timestamp	23	ns	ns, first run
+epoch_ms	chrono-0.4.46-from_timestamp	23	ns	ns, second run
+epoch_ms	time-0.3.55-epoch	395	instructions	Instructions
+epoch_ms	time-0.3.55-epoch	30	ns	ns, first run
+epoch_ms	time-0.3.55-epoch	30	ns	ns, second run
+epoch_ms	speedate-0.19.0	528	instructions	Instructions
+epoch_ms	speedate-0.19.0	33	ns	ns, first run
+epoch_ms	speedate-0.19.0	33	ns	ns, second run
+splunk_n	grippo-percent-n	334	instructions	Instructions
+splunk_n	grippo-percent-n	27	ns	ns, first run
+splunk_n	grippo-percent-n	27	ns	ns, second run
+splunk_n	jiff-1.1.1-strtime	1,694	instructions	Instructions
+splunk_n	jiff-1.1.1-strtime	95	ns	ns, first run
+splunk_n	jiff-1.1.1-strtime	95	ns	ns, second run
+splunk_n	chrono-0.4.46-parse_from_str	2,796	instructions	Instructions
+splunk_n	chrono-0.4.46-parse_from_str	225	ns	ns, first run
+splunk_n	chrono-0.4.46-parse_from_str	235	ns	ns, second run
+splunk_n	chrono-0.4.46-items	1,506	instructions	Instructions
+splunk_n	chrono-0.4.46-items	98	ns	ns, first run
+splunk_n	chrono-0.4.46-items	98	ns	ns, second run
+splunk_n	time-0.3.55-description	1,486	instructions	Instructions
+splunk_n	time-0.3.55-description	93	ns	ns, first run
+splunk_n	time-0.3.55-description	93	ns	ns, second run
+splunk_n	speedate-0.19.0	460	instructions	Instructions
+splunk_n	speedate-0.19.0	26	ns	ns, first run
+splunk_n	speedate-0.19.0	26	ns	ns, second run
+java_z	grippo-java	418	instructions	Instructions
+java_z	grippo-java	33	ns	ns, first run
+java_z	grippo-java	32	ns	ns, second run
+zone_rotating	grippo-java	737	instructions	Instructions
+zone_rotating	grippo-java	75	ns	ns, first run
+zone_rotating	grippo-java	75	ns	ns, second run
+zone_rotating	jiff-1.1.1-strtime	1,712	instructions	Instructions
+zone_rotating	jiff-1.1.1-strtime	115	ns	ns, first run
+zone_rotating	jiff-1.1.1-strtime	115	ns	ns, second run
+zone_rotating	chrono-0.4.46-parse_from_str+chrono-tz-0.10.4	3,035	instructions	Instructions
+zone_rotating	chrono-0.4.46-parse_from_str+chrono-tz-0.10.4	237	ns	ns, first run
+zone_rotating	chrono-0.4.46-parse_from_str+chrono-tz-0.10.4	237	ns	ns, second run
+zone_ignored	grippo-iso-grok	658	instructions	Instructions
+zone_ignored	grippo-iso-grok	53	ns	ns, first run
+zone_ignored	grippo-iso-grok	53	ns	ns, second run
+zone_ignored	jiff-1.1.1-timestamp	1,066	instructions	Instructions
+zone_ignored	jiff-1.1.1-timestamp	69	ns	ns, first run
+zone_ignored	jiff-1.1.1-timestamp	71	ns	ns, second run
+zone_ignored	chrono-0.4.46-rfc3339+chrono-tz-0.10.4	804	instructions	Instructions
+zone_ignored	chrono-0.4.46-rfc3339+chrono-tz-0.10.4	47	ns	ns, first run
+zone_ignored	chrono-0.4.46-rfc3339+chrono-tz-0.10.4	47	ns	ns, second run
+any_after_3	grippo-parse_any	1,330	instructions	Instructions
+any_after_3	grippo-parse_any	84	ns	ns, first run
+any_after_3	grippo-parse_any	85	ns	ns, second run
+any_after_3	jiff-1.1.1-strtime	3,420	instructions	Instructions
+any_after_3	jiff-1.1.1-strtime	375	ns	ns, first run
+any_after_3	jiff-1.1.1-strtime	374	ns	ns, second run
+any_after_3	chrono-0.4.46-parse_from_str	4,198	instructions	Instructions
+any_after_3	chrono-0.4.46-parse_from_str	356	ns	ns, first run
+any_after_3	chrono-0.4.46-parse_from_str	356	ns	ns, second run
+any_after_3	time-0.3.55-description	2,352	instructions	Instructions
+any_after_3	time-0.3.55-description	153	ns	ns, first run
+any_after_3	time-0.3.55-description	154	ns	ns, second run
+epoch_int	grippo-parse_value	74.0	instructions	Instructions
+epoch_int	grippo-reader_value	72.0	instructions	Instructions
+epoch_int	jiff-1.1.1-epoch	69.0	instructions	Instructions
+epoch_int	chrono-0.4.46-from_timestamp	176	instructions	Instructions
+epoch_int	time-0.3.55-epoch	190	instructions	Instructions
+epoch_int	speedate-0.19.0	313	instructions	Instructions
+epoch_float	grippo-parse_value	92.0	instructions	Instructions
+epoch_float	grippo-reader_value	91.0	instructions	Instructions
+epoch_float	jiff-1.1.1-epoch	91.0	instructions	Instructions
+epoch_float	chrono-0.4.46-from_timestamp	200	instructions	Instructions
+epoch_float	time-0.3.55-epoch	240	instructions	Instructions
+epoch_float	speedate-0.19.0	341	instructions	Instructions
+epoch_s_frac	grippo-epoch	249	instructions	Instructions
+epoch_s_frac	jiff-1.1.1-epoch	257	instructions	Instructions
+epoch_s_frac	chrono-0.4.46-from_timestamp	365	instructions	Instructions
+epoch_s_frac	time-0.3.55-epoch	405	instructions	Instructions
+epoch_int_ms	grippo-parse_value	87.0	instructions	Instructions
+epoch_int_ms	grippo-reader_value	83.0	instructions	Instructions
+epoch_int_ms	jiff-1.1.1-epoch	82.0	instructions	Instructions
+epoch_int_ms	chrono-0.4.46-from_timestamp	193	instructions	Instructions
+epoch_int_ms	time-0.3.55-epoch	253	instructions	Instructions
+epoch_int_ms	speedate-0.19.0	331	instructions	Instructions
+epoch_int_us	grippo-parse_value	89.0	instructions	Instructions
+epoch_int_us	grippo-reader_value	82.0	instructions	Instructions
+epoch_int_us	jiff-1.1.1-epoch	84.0	instructions	Instructions
+epoch_int_us	chrono-0.4.46-from_timestamp	189	instructions	Instructions
+epoch_int_us	time-0.3.55-epoch	256	instructions	Instructions
+epoch_int_us	speedate-0.19.0	332	instructions	Instructions
+epoch_int_ns	grippo-parse_value	90.0	instructions	Instructions
+epoch_int_ns	grippo-reader_value	79.0	instructions	Instructions
+epoch_int_ns	jiff-1.1.1-epoch	78.0	instructions	Instructions
+epoch_int_ns	chrono-0.4.46-from_timestamp	187	instructions	Instructions
+epoch_int_ns	time-0.3.55-epoch	205	instructions	Instructions
+epoch_int_ns	speedate-0.19.0	333	instructions	Instructions
+epoch_int_auto	grippo-parse_value	104	instructions	Instructions
+epoch_int_auto	grippo-reader_value	93.0	instructions	Instructions
+epoch_int_auto	jiff-1.1.1-epoch	93.0	instructions	Instructions
+epoch_int_auto	chrono-0.4.46-from_timestamp	204	instructions	Instructions
+epoch_int_auto	time-0.3.55-epoch	265	instructions	Instructions
+epoch_int_auto	speedate-0.19.0	342	instructions	Instructions
+epoch_uint_s	grippo-parse_value	73.0	instructions	Instructions
+epoch_uint_s	grippo-reader_value	74.0	instructions	Instructions
+epoch_uint_s	jiff-1.1.1-epoch	69.0	instructions	Instructions
+epoch_uint_s	chrono-0.4.46-from_timestamp	176	instructions	Instructions
+epoch_uint_s	time-0.3.55-epoch	190	instructions	Instructions
+epoch_uint_s	speedate-0.19.0	313	instructions	Instructions
+epoch_uint_ms	grippo-parse_value	84.0	instructions	Instructions
+epoch_uint_ms	grippo-reader_value	84.0	instructions	Instructions
+epoch_uint_ms	jiff-1.1.1-epoch	82.0	instructions	Instructions
+epoch_uint_ms	chrono-0.4.46-from_timestamp	193	instructions	Instructions
+epoch_uint_ms	time-0.3.55-epoch	253	instructions	Instructions
+epoch_uint_ms	speedate-0.19.0	331	instructions	Instructions
+epoch_float_ms	grippo-parse_value	94.0	instructions	Instructions
+epoch_float_ms	grippo-reader_value	93.0	instructions	Instructions
+epoch_float_ms	jiff-1.1.1-epoch	94.0	instructions	Instructions
+epoch_float_ms	chrono-0.4.46-from_timestamp	203	instructions	Instructions
+epoch_float_ms	time-0.3.55-epoch	243	instructions	Instructions
+epoch_float_ms	speedate-0.19.0	344	instructions	Instructions
+epoch_float_neg	grippo-parse_value	92.0	instructions	Instructions
+epoch_float_neg	grippo-reader_value	91.0	instructions	Instructions
+epoch_float_neg	jiff-1.1.1-epoch	91.0	instructions	Instructions
+epoch_float_neg	chrono-0.4.46-from_timestamp	202	instructions	Instructions
+epoch_float_neg	time-0.3.55-epoch	248	instructions	Instructions
+epoch_float_neg	speedate-0.19.0	351	instructions	Instructions
+value_iso	grippo-parse_value	384	instructions	Instructions
+value_iso	jiff-1.1.1-timestamp	753	instructions	Instructions
+value_iso	chrono-0.4.46-rfc3339	544	instructions	Instructions
+value_iso	time-0.3.55-rfc3339	446	instructions	Instructions
+value_iso	speedate-0.19.0	528	instructions	Instructions
+value_epoch	grippo-parse_value	131	instructions	Instructions
+value_epoch	grippo-reader_value	133	instructions	Instructions
+value_epoch	jiff-1.1.1-epoch	181	instructions	Instructions
+value_epoch	chrono-0.4.46-from_timestamp	289	instructions	Instructions
+value_epoch	time-0.3.55-epoch	303	instructions	Instructions
+value_epoch	speedate-0.19.0	483	instructions	Instructions
+held_int	grippo-parse_value	85.0	instructions	Instructions
+held_int	grippo-reader_value	84.0	instructions	Instructions
+held_int	jiff-1.1.1-epoch	72.0	instructions	Instructions
+held_int	chrono-0.4.46-from_timestamp	180	instructions	Instructions
+held_int	time-0.3.55-epoch	192	instructions	Instructions
+held_int	speedate-0.19.0	323	instructions	Instructions
+held_int_ms	grippo-parse_value	98.0	instructions	Instructions
+held_int_ms	grippo-reader_value	95.0	instructions	Instructions
+held_int_ms	jiff-1.1.1-epoch	85.0	instructions	Instructions
+held_int_ms	chrono-0.4.46-from_timestamp	200	instructions	Instructions
+held_int_ms	time-0.3.55-epoch	258	instructions	Instructions
+held_int_ms	speedate-0.19.0	338	instructions	Instructions
+held_int_us	grippo-parse_value	100	instructions	Instructions
+held_int_us	grippo-reader_value	94.0	instructions	Instructions
+held_int_us	jiff-1.1.1-epoch	87.0	instructions	Instructions
+held_int_us	chrono-0.4.46-from_timestamp	196	instructions	Instructions
+held_int_us	time-0.3.55-epoch	261	instructions	Instructions
+held_int_us	speedate-0.19.0	334	instructions	Instructions
+held_int_ns	grippo-parse_value	101	instructions	Instructions
+held_int_ns	grippo-reader_value	91.0	instructions	Instructions
+held_int_ns	jiff-1.1.1-epoch	81.0	instructions	Instructions
+held_int_ns	chrono-0.4.46-from_timestamp	191	instructions	Instructions
+held_int_ns	time-0.3.55-epoch	207	instructions	Instructions
+held_int_ns	speedate-0.19.0	345	instructions	Instructions
+held_int_auto	grippo-parse_value	116	instructions	Instructions
+held_int_auto	grippo-reader_value	105	instructions	Instructions
+held_int_auto	jiff-1.1.1-epoch	97.0	instructions	Instructions
+held_int_auto	chrono-0.4.46-from_timestamp	212	instructions	Instructions
+held_int_auto	time-0.3.55-epoch	270	instructions	Instructions
+held_int_auto	speedate-0.19.0	350	instructions	Instructions
+held_float	grippo-parse_value	109	instructions	Instructions
+held_float	grippo-reader_value	105	instructions	Instructions
+held_float	jiff-1.1.1-epoch	94.0	instructions	Instructions
+held_float	chrono-0.4.46-from_timestamp	203	instructions	Instructions
+held_float	time-0.3.55-epoch	242	instructions	Instructions
+held_float	speedate-0.19.0	346	instructions	Instructions
+held_mixed	grippo-parse_value	97.0	instructions	Instructions
+held_mixed	grippo-reader_value	94.5	instructions	Instructions
+held_mixed	jiff-1.1.1-epoch	85.5	instructions	Instructions
+held_mixed	chrono-0.4.46-from_timestamp	195	instructions	Instructions
+held_mixed	time-0.3.55-epoch	220	instructions	Instructions
+held_mixed	speedate-0.19.0	330	instructions	Instructions
+invalid_iso	grippo-iso-grok	134	instructions	Instructions
+invalid_iso	grippo-iso-grok	15	ns	ns, first run
+invalid_iso	grippo-iso-grok	15	ns	ns, second run
+invalid_iso	jiff-1.1.1-timestamp	505	instructions	Instructions
+invalid_iso	jiff-1.1.1-timestamp	59	ns	ns, first run
+invalid_iso	jiff-1.1.1-timestamp	60	ns	ns, second run
+invalid_iso	chrono-0.4.46-rfc3339	180	instructions	Instructions
+invalid_iso	chrono-0.4.46-rfc3339	8	ns	ns, first run
+invalid_iso	chrono-0.4.46-rfc3339	8	ns	ns, second run
+invalid_iso	time-0.3.55-rfc3339	342	instructions	Instructions
+invalid_iso	time-0.3.55-rfc3339	17	ns	ns, first run
+invalid_iso	time-0.3.55-rfc3339	17	ns	ns, second run
+invalid_iso	speedate-0.19.0	232	instructions	Instructions
+invalid_iso	speedate-0.19.0	10	ns	ns, first run
+invalid_iso	speedate-0.19.0	10	ns	ns, second run
+invalid_form_iso	grippo-iso-grok	65.0	instructions	Instructions
+invalid_form_iso	jiff-1.1.1-timestamp	413	instructions	Instructions
+invalid_form_iso	chrono-0.4.46-rfc3339	89.0	instructions	Instructions
+invalid_form_iso	time-0.3.55-rfc3339	104	instructions	Instructions
+invalid_form_iso	speedate-0.19.0	140	instructions	Instructions
+invalid_ymd_hms	grippo-java	180	instructions	Instructions
+invalid_ymd_hms	grippo-java	34	ns	ns, first run
+invalid_ymd_hms	grippo-java	33	ns	ns, second run
+invalid_ymd_hms	grippo-strptime-jiff	180	instructions	Instructions
+invalid_ymd_hms	grippo-strptime-jiff	34	ns	ns, first run
+invalid_ymd_hms	grippo-strptime-jiff	34	ns	ns, second run
+invalid_ymd_hms	jiff-1.1.1-strtime	1,664	instructions	Instructions
+invalid_ymd_hms	jiff-1.1.1-strtime	161	ns	ns, first run
+invalid_ymd_hms	jiff-1.1.1-strtime	161	ns	ns, second run
+invalid_ymd_hms	chrono-0.4.46-parse_from_str	2,248	instructions	Instructions
+invalid_ymd_hms	chrono-0.4.46-parse_from_str	177	ns	ns, first run
+invalid_ymd_hms	chrono-0.4.46-parse_from_str	176	ns	ns, second run
+invalid_ymd_hms	chrono-0.4.46-items	1,164	instructions	Instructions
+invalid_ymd_hms	chrono-0.4.46-items	83	ns	ns, first run
+invalid_ymd_hms	chrono-0.4.46-items	83	ns	ns, second run
+invalid_ymd_hms	time-0.3.55-description	1,230	instructions	Instructions
+invalid_ymd_hms	time-0.3.55-description	75	ns	ns, first run
+invalid_ymd_hms	time-0.3.55-description	75	ns	ns, second run
+invalid_ymd_hms	speedate-0.19.0	232	instructions	Instructions
+invalid_ymd_hms	speedate-0.19.0	10	ns	ns, first run
+invalid_ymd_hms	speedate-0.19.0	10	ns	ns, second run
+invalid_syslog	grippo-syslog	174	instructions	Instructions
+invalid_syslog	grippo-syslog	34	ns	ns, first run
+invalid_syslog	grippo-syslog	32	ns	ns, second run
+invalid_syslog	grippo-java	188	instructions	Instructions
+invalid_syslog	grippo-java	36	ns	ns, first run
+invalid_syslog	grippo-java	36	ns	ns, second run
+invalid_syslog	jiff-1.1.1-strtime	1,457	instructions	Instructions
+invalid_syslog	jiff-1.1.1-strtime	152	ns	ns, first run
+invalid_syslog	jiff-1.1.1-strtime	150	ns	ns, second run
+invalid_syslog	chrono-0.4.46-items	987	instructions	Instructions
+invalid_syslog	chrono-0.4.46-items	66	ns	ns, first run
+invalid_syslog	chrono-0.4.46-items	66	ns	ns, second run
+invalid_clf	grippo-clf	203	instructions	Instructions
+invalid_clf	grippo-clf	32	ns	ns, first run
+invalid_clf	grippo-clf	31	ns	ns, second run
+invalid_clf	grippo-strptime-jiff	217	instructions	Instructions
+invalid_clf	grippo-strptime-jiff	35	ns	ns, first run
+invalid_clf	grippo-strptime-jiff	34	ns	ns, second run
+invalid_clf	jiff-1.1.1-strtime	2,057	instructions	Instructions
+invalid_clf	jiff-1.1.1-strtime	210	ns	ns, first run
+invalid_clf	jiff-1.1.1-strtime	208	ns	ns, second run
+invalid_clf	chrono-0.4.46-parse_from_str	2,667	instructions	Instructions
+invalid_clf	chrono-0.4.46-parse_from_str	209	ns	ns, first run
+invalid_clf	chrono-0.4.46-parse_from_str	209	ns	ns, second run
+invalid_clf	chrono-0.4.46-items	1,379	instructions	Instructions
+invalid_clf	chrono-0.4.46-items	98	ns	ns, first run
+invalid_clf	chrono-0.4.46-items	98	ns	ns, second run
+invalid_clf	time-0.3.55-description	1,558	instructions	Instructions
+invalid_clf	time-0.3.55-description	98	ns	ns, first run
+invalid_clf	time-0.3.55-description	98	ns	ns, second run
+invalid_http_date	grippo-rfc2822	221	instructions	Instructions
+invalid_http_date	grippo-rfc2822	33	ns	ns, first run
+invalid_http_date	grippo-rfc2822	33	ns	ns, second run
+invalid_http_date	jiff-1.1.1-rfc2822	1,032	instructions	Instructions
+invalid_http_date	jiff-1.1.1-rfc2822	103	ns	ns, first run
+invalid_http_date	jiff-1.1.1-rfc2822	105	ns	ns, second run
+invalid_http_date	chrono-0.4.46-rfc2822	1,323	instructions	Instructions
+invalid_http_date	chrono-0.4.46-rfc2822	87	ns	ns, first run
+invalid_http_date	chrono-0.4.46-rfc2822	86	ns	ns, second run
+invalid_http_date	time-0.3.55-rfc2822	500	instructions	Instructions
+invalid_http_date	time-0.3.55-rfc2822	25	ns	ns, first run
+invalid_http_date	time-0.3.55-rfc2822	25	ns	ns, second run
+invalid_http_date	httpdate-1.0.4	626	instructions	Instructions
+invalid_http_date	httpdate-1.0.4	36	ns	ns, first run
+invalid_http_date	httpdate-1.0.4	36	ns	ns, second run

@@ -1,0 +1,18 @@
+# source: crates/grippo/examples/instr_strmatch.rs, scripts/success_table.py
+subject	baseline	value	unit
+17 words, 64 KiB	grippo	2.01M	instructions
+17 words, 64 KiB	aho-corasick	2.20M	instructions
+17 words, 256 KiB	grippo	7.30M	instructions
+17 words, 256 KiB	aho-corasick	7.40M	instructions
+32 words, 16 KiB	grippo	0.97M	instructions
+32 words, 16 KiB	aho-corasick	1.25M	instructions
+32 words, 64 KiB	grippo	2.22M	instructions
+32 words, 64 KiB	aho-corasick	2.68M	instructions
+64 words, 64 KiB	grippo	3.40M	instructions
+64 words, 64 KiB	aho-corasick	3.80M	instructions
+256 words, one line	grippo	1.52M	instructions
+256 words, one line	aho-corasick	1.57M	instructions
+PCRE kv regex, one firewall line	grippo	763K	instructions
+PCRE kv regex, one firewall line	aho-corasick	regex crate: 443K	instructions
+PCRE list regex, one line	grippo	575K	instructions
+PCRE list regex, one line	aho-corasick	regex crate: 879K	instructions
