@@ -14,7 +14,7 @@ This table lists each part of the engine and its place in grippo.
 | Regex wrapper | not carried: the `strmatch` Regex tier is the same engine |
 | Grok dispatch, dialect rules, both-paths tests | grok and the planner |
 | Grok bench | `crates/grippo/benches/grok.rs` |
-| Regex cache | undecided |
+| Regex cache | carried: `strmatch`'s `CachedRegex` |
 | Detect scan: driver, signature types, verifiers | signature sets, mechanism only |
 | Detect tables: generated source labels and markers | never: generated from the internal schema catalogue |
 
