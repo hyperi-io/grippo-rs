@@ -15,9 +15,9 @@ The README summary rounds those ratios into CPU savings by job:
 
 | Job | grippo uses |
 | --- | --- |
-| Grok patterns | about 3x less CPU than regex, 20x+ less than the grok crate |
+| Grok patterns | about 3x less CPU than regex, over 20x less than the grok crate |
 | Regex and word lists | about 2x less CPU than regex and aho-corasick |
-| Timestamps | 2-3x less CPU than jiff and chrono |
+| Timestamps | 2x to 3x less CPU than jiff and chrono |
 | Log formats and streams | up to 14x less CPU than csv and serde_json |
 | CEL filters | about 2x less CPU than hand-written filter code |
 
