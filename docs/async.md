@@ -2,12 +2,8 @@
 
 grippo is sync. It takes bytes and a sink and returns, with no runtime, no I/O and no task. So it runs inside tokio, rayon or a plain thread as a function call.
 
-Share the types in the first row. Keep one of the second row's types a task or thread.
-
-| What | Which |
-| --- | --- |
-| Built once and shared | `ParsePlan`, `FramingPlan`, `Grok`, `Scrubber`, `StrMatcher`, every stock parser |
-| One a task or thread | `ScanScratch`, `FrameState`, `ScrubScratch`, `Report`, your sink |
+- Build once and share: `ParsePlan`, `FramingPlan`, `Grok`, `Scrubber`, `StrMatcher` and every stock parser.
+- Keep one a task or thread: `ScanScratch`, `FrameState`, `ScrubScratch`, `Report` and your sink.
 
 ## What to share
 

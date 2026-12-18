@@ -56,18 +56,20 @@ OTLP resources and scopes make no frames, so `max_records` doesn't count them. `
 
 | `split` | A record ends | At the end |
 | --- | --- | --- |
-| `lf` (default) | At `\n`, with every `\r` before it dropped | The held line is a record, as if an `\n` followed it. None if nothing is left |
-| `octet_counted` | RFC 6587 `<length> <record>`, as RFC 5425 sends syslog over TLS, mixed with LF lines | A counted frame is dropped. A line is a record as `lf` reads one |
-| `nul` | At a NUL, as GELF goes over TCP | The held bytes are a record, as if a NUL followed it |
-| `json_concat` | Where a JSON value closes, found by brackets and quotes with no parse | A number or literal is a record. Anything else is dropped |
-| `json_seq` | RFC 7464: RS (0x1E) before each value, `\n` after | Dropped, as RFC 7464 asks |
-| `msgpack` | `MessagePack` values back to back, as the Fluent forward protocol sends them | A value cut short is dropped and `finish` returns `FrameError::Truncated` with the bytes it had |
-| `json_array` | One top-level JSON array, each element a record as soon as it is complete | An open array's last element is dropped, the ones before it already out |
+| `lf` (default) | At `\n`, with each `\r` before it dropped | The held line is a record |
+| `octet_counted` | RFC 6587 `<length> <record>`, mixed with LF lines | A counted frame is dropped |
+| `nul` | At a NUL, as GELF goes over TCP | The held bytes are a record |
+| `json_concat` | Where a JSON value closes, with no parse | A number or literal is a record |
+| `json_seq` | RFC 7464: RS (0x1E) before each value | Dropped, as RFC 7464 asks |
+| `msgpack` | `MessagePack` values back to back | A value cut short is dropped |
+| `json_array` | One top-level JSON array, an element a record | The open element is dropped |
 
-- `lf`: `carriage_returns: keep` leaves the `\r` before an `\n`. An empty line is no record, and a NUL is a byte of the line.
-- `octet_counted`: only a count of 1 to 9 digits, a space and `<` is counted, so `200 OK` is an LF line.
-- `nul`: `\n` is a byte of the frame.
-- `json_array`: the `[`, `]`, whitespace and commas are consumed. `Scanner` reports a `Cut` for the missing `]`, sized as the `Cut` row below says. So `[123456` at a cap of 4 is an `Oversize` of 6 with `cut: true`, then a `Cut` of 0. A stream with no `[`, empty or white space only, opened no array, so `finish` is `Ok`.
+- `lf`: the end of the stream ends the held line as if an `\n` followed it, and none is left if nothing is. `carriage_returns: keep` leaves the `\r` before an `\n`. An empty line is no record, and a NUL is a byte of the line.
+- `octet_counted` is RFC 6587, as RFC 5425 sends syslog over TLS. Only a count of 1 to 9 digits, a space and `<` is counted, so `200 OK` is an LF line. At the end a line is a record as `lf` reads one.
+- `nul`: the end of the stream ends the held bytes as if a NUL followed. `\n` is a byte of the frame.
+- `json_concat` finds where a value closes by brackets and quotes. At the end anything but a number or literal is dropped.
+- `msgpack` is what the Fluent forward protocol sends. A value cut short makes `finish` return `FrameError::Truncated`, as the line above says.
+- `json_array`: the `[`, `]`, whitespace and commas are consumed. The elements before an open array's last one are already out. `Scanner` reports a `Cut` for the missing `]`, sized as the `Cut` row below says. So `[123456` at a cap of 4 is an `Oversize` of 6 with `cut: true`, then a `Cut` of 0. A stream with no `[`, empty or white space only, opened no array, so `finish` is `Ok`.
 
 ## Record size
 
@@ -108,11 +110,13 @@ The JSON splits read structure only, 64 bytes a step inside a container, so the 
 
 | Item | What it is |
 | --- | --- |
-| `Scanner` | Sans-IO over a buffer the app owns. `each(&buf, eof, f)` gives `f` every frame and returns the bytes to drop. `next` takes one `ScanStep` a call |
-| `Writer` | The mirror: `frame(record, &mut out)` appends a record framed for the split, `finish(&mut out)` closes a JSON array |
-| `StreamFrame<B>` | One item of a framed stream: `Record(B)`, `Oversize { len, cut, head }`, `Malformed { offset, reason }` or `Cut { len }` |
-| `frames(reader, &config)` | An iterator of `io::Result<StreamFrame<Vec<u8>>>` over any `BufRead`. A read error is an item, and a second of the same kind in a row ends the stream |
-| `write_frames(writer, &config, records)` | Frames each record, closes the stream and flushes, over any `Write` |
+| `Scanner` | Sans-IO over a buffer the app owns |
+| `Writer` | The mirror: frames a record for the split |
+| `StreamFrame<B>` | One item of a framed stream |
+| `frames(reader, &config)` | An iterator of frames over any `BufRead` |
+| `write_frames(writer, &config, records)` | Frames each record over any `Write` |
+
+`Scanner::each(&buf, eof, f)` gives `f` every frame the buffer holds and returns the bytes to drop, and `next` takes one `ScanStep` a call. `Writer::frame(record, &mut out)` appends a record framed for the split, and `finish(&mut out)` closes a JSON array. A `StreamFrame` is `Record(B)`, `Oversize { len, cut, head }`, `Malformed { offset, reason }` or `Cut { len }`. `frames` yields `io::Result<StreamFrame<Vec<u8>>>`, where a read error is an item and a second of the same kind in a row ends the stream. `write_frames` also closes the stream and flushes.
 
 Use `each` unless you need a step at a time. It runs LF and NUL lines through one memchr loop with the scanner's state in locals, which costs less per frame than a call to `next` each. Drop the bytes it returns, read more onto the end of the buffer, and call again. Pass `eof` once the input has ended.
 
@@ -140,11 +144,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | --- | --- |
 | `Record { consume, record }` | One record at `record`, a range of the buffer |
 | `Oversize { consume, len, cut, head }` | A frame over `max_bytes`, reported once, where it ends |
-| `Malformed { consume, offset, reason }` | What a JSON or `MessagePack` split couldn't read, `offset` a stream offset |
-| `Skip { consume }` | Bytes with nothing to report: blank lines, whitespace, junk already reported, the rest of an oversize frame |
-| `Cut { len }` | The end of input inside a counted frame, a JSON or `MessagePack` value, a sequence text or an open array. The last step: drop the buffer |
+| `Malformed { consume, offset, reason }` | What a JSON or `MessagePack` split couldn't read |
+| `Skip { consume }` | Bytes with nothing to report |
+| `Cut { len }` | The end of input cut a frame short. The last step |
 | `Need` | No frame ends in the buffer yet |
 
+- `Malformed`: `offset` is a stream offset.
+- `Skip` is blank lines, whitespace, junk already reported and the rest of an oversize frame.
+- `Cut` is the end of input inside a counted frame, a JSON or `MessagePack` value, a sequence text or an open array. Drop the buffer after it.
 - `Oversize`: `len` is as `FrameError::TooLong` gives it. `cut` says the end of input truncated the frame too, because it came before the frame's own end, and only an open array's `Cut` follows it. The frame's bytes are dropped as they arrive. `head` is the first `keep_head` of them, or `None` with the default 0.
 - An open array always gets a `Cut`, and a stream with no `[` gets none. Its `len` is the bytes of the unfinished element that no earlier event reported. The array's own `[`, commas and the white space between elements never count. The unfinished element's bytes count in full, nested punctuation included.
 
@@ -168,8 +175,8 @@ Parse or scrub each record as it comes, because grippo's parsers are sync and ta
 
 | `format` | A piece | The joined line |
 | --- | --- | --- |
-| `cri` (default) | `<time> <stream> P[:tag...] <message>` | The first piece's time and stream, `F`, every piece's tags in order, and the messages joined |
-| `json_file` | An object whose `log` has no trailing `\n` | The first piece's object, its `log` holding every piece's text |
+| `cri` (default) | `<time> <stream> P[:tag...] <message>` | The first time and stream, `F`, all tags, messages joined |
+| `json_file` | An object whose `log` has no trailing `\n` | The first piece's object, its `log` joined |
 
 - A `cri` line has the tags of every piece as they wrote them, empty ones and repeats included. A line released before its `F`, by a timeout, a bound or the end of the stream, keeps `P` and the tags it holds. A line released alone is the line that came in.
 - stdout and stderr join apart. A line names its stream apart from whether it can join: a `cri` line by its second word, a `json-file` record by its `stream` string.

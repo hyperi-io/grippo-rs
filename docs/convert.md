@@ -4,7 +4,7 @@ Field text turned into a typed value: an integer, a float at single or double pr
 
 | Module | Feature | Source | Entry points |
 | --- | --- | --- | --- |
-| `grippo::convert` | `convert` | `crates/grippo/src/sub/text/convert.rs` | `parse_int`, `parse_float`, `parse_bool`, `parse_ip`, `narrow`, `truncate` |
+| `grippo::convert` | `convert` | `crates/grippo/src/sub/text/convert.rs` | `parse_*`, `narrow`, `truncate` |
 | `grippo::convert::java` | `convert` | `crates/grippo/src/sub/text/convert/java.rs` | `parse_int`, `parse_float`, `parse_ip` |
 | `grippo::number` | `parse` or `record` | `crates/grippo/src/sub/core/number.rs` | `NumberReading::read`, [`Number`](#number-readings) |
 
@@ -19,14 +19,14 @@ assert_eq!(truncate(2.7), Ok(2));
 
 | Call | Trims whitespace | Reads | Rejects |
 | --- | --- | --- | --- |
-| `parse_int(text)` | yes | `0x` then hex digits in either case, else an optional `+` or `-` and decimal digits | `0X`, `-0x1F`, `0x-1F`, a fraction, an exponent, `_`, a number past `i64` |
-| `parse_float(text, width)` | yes | what Rust's `f64` and `f32` parsers read: `1e3`, `.5`, `5.`, `inf`, `NaN` | hex, a `f` suffix, a decimal comma |
+| `parse_int(text)` | yes | `0x` then hex digits, else a signed decimal | a fraction, an exponent, `_`, a number past `i64` |
+| `parse_float(text, width)` | yes | what Rust's `f64` and `f32` parsers read | hex, a `f` suffix, a decimal comma |
 | `parse_bool(text)` | yes | `true` or `false` in any ASCII case | everything else, `1` and `t` included |
-| `parse_ip(text)` | yes | dotted IPv4 and IPv6, as Rust's `IpAddr` parser reads them | leading zeros in an IPv4 octet, an IPv6 zone, brackets, a port |
+| `parse_ip(text)` | yes | dotted IPv4 and IPv6, as Rust's `IpAddr` parser reads them | zeros in an IPv4 octet, an IPv6 zone, brackets, a port |
 | `narrow(value, width)` | - | an `f64` held at `width` | never fails |
 | `truncate(value)` | - | an `f64` cut toward zero to an `i64` | `NaN`, an infinity, anything outside `i64` |
 
-Integers never read a leading `0` as octal, so a port written `0080` is 80 and `010` is 10.
+Integers never read a leading `0` as octal, so a port written `0080` is 80 and `010` is 10. Hex digits are either case, and `0X`, `-0x1F` and `0x-1F` are rejected. A float reads `1e3`, `.5`, `5.`, `inf` and `NaN`.
 
 `Width::Single` holds a float to the digits an `f32` carries, then gives back the `f64` nearest the `f32`'s shortest decimal. `0.1` stays `0.1`, where widening the `f32`'s bits would give `0.10000000149011612`. Text is rounded to an `f32` once, never to an `f64` first.
 
@@ -44,10 +44,16 @@ Each error is a `ConvertError` variant: `NotInteger`, `OutOfRange`, `NotFloat`, 
 
 | Call | Trims whitespace | Differs |
 | --- | --- | --- |
-| `java::parse_int(text)` | no, so `443` with a space either side is refused | `-0x1F` is -31. `0X1F` and `+0x1F` are refused. `1.9` is refused, as a JSON double sent to `long` is |
-| `java::parse_float(text, width)` | characters up to U+0020, as Java's `String.trim` does, so a no-break space stays | `NaN` and `Infinity` only in that case, so `inf` is refused. One `f`, `F`, `d` or `D` may end a decimal |
-| `java::parse_bool(text)` | no, so `true` with a space either side is refused | none beyond the trim. It reads `true` and `false` as `String.equalsIgnoreCase` does |
-| `java::parse_ip(text)` | no, so `10.0.0.1` after a space is refused | an IPv6 zone such as `fe80::1%eth0` is read and kept in `text`. An IPv4 zone is refused |
+| `java::parse_int(text)` | no | `-0x1F` is -31 |
+| `java::parse_float(text, width)` | up to U+0020 | `NaN` and `Infinity` only |
+| `java::parse_bool(text)` | no | - |
+| `java::parse_ip(text)` | no | an IPv6 zone is kept |
+
+- A call that doesn't trim refuses a space either side: `443`, `true` and `10.0.0.1` each fail with one.
+- `java::parse_int` refuses `0X1F`, `+0x1F` and `1.9`, as a JSON double sent to `long` is refused.
+- `java::parse_float` trims as Java's `String.trim` does, so a no-break space stays. `inf` is refused because only `NaN` and `Infinity` read, and one `f`, `F`, `d` or `D` may end a decimal.
+- `java::parse_bool` reads `true` and `false` as `String.equalsIgnoreCase` does.
+- `java::parse_ip` reads an IPv6 zone such as `fe80::1%eth0` and keeps it in `text`. An IPv4 zone is refused.
 
 Two Java readings aren't taken: a hex float such as `0x1p3` is refused, and only ASCII digits are read, where Java takes any Unicode decimal digit. A JSON number reaches these calls as its text, so a double sent to `long` fails as Java's does, and `truncate` is for the default reading only.
 

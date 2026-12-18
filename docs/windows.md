@@ -124,8 +124,9 @@ PowerShell isn't the C runtime. `powershell::args(text)` gives the spans of the 
 | Single-quote strings | - | `'`, U+2018, U+2019, U+201A, U+201B |
 | Double-quote strings | `"` | `"`, U+201C, U+201D, U+201E |
 | Escape in a bare word | - | `` ` `` |
-| White space | space, tab | space, tab, VT, FF, NEL, NBSP and the Unicode separators, and a line break ends a word |
+| White space | space, tab | space, tab, VT, FF, NEL, NBSP and the Unicode separators |
 
+- A line break ends a word.
 - A string closes on any quote of its own set, so U+201C can open one and `"` close it. A doubled quote is one quote.
 - A leading dash character reads as `-`, so an en dash before `Password` still names the parameter. A dash inside a word or a string stays.
 - `-Password “hunter 2”` is the words `-Password` and `“hunter 2”`, where the C runtime reads three arguments, `-Password`, `“hunter` and `2”`. Scrub masks both halves on either reading, as [Masking credentials](#masking-credentials-in-a-command-line) says.

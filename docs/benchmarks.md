@@ -828,6 +828,18 @@ Instructions a record (build host, 13 Dec 2026, 2 repeats, spread under 0.1%):
 
 Bad strings are in the same tables as good ones. A control byte, a bad escape, a lone surrogate and a byte that isn't UTF-8 are put at each place of strings from 0 to 300 bytes in `paths/tests.rs`, and `Paths` must say `Malformed` where `serde_json` refuses the string. The plain-escape scan is held to a byte loop on every byte value at every place of a string, and a table adds `\u` with a surrogate digit, a bad escape and a string cut inside an escape.
 
+A reader that asks one record for many paths builds a `Reads` once and a `Stage` for each record. The figures below are for those reads on raw JSON and sonic-rs.
+
+A stage reads the whole set with its first ask only where the source reads it in one pass (`Record::ONE_PASS`) and sets `Record::EAGER_MIN`. Raw JSON doesn't set it: asked for 1 of 2 to 512 paths, a pass costs 1.4 to 2,700 times a stage's own lookup, and asked for every path it takes from 32 percent less to 12 percent more.
+
+`Stage::at_alone(slot)` finds one slot with no one-pass read of the set. Raw JSON reads it through the set's compiled form: each root key's finder is built once with the set, and a path whose first member is the root key's starts its lookup inside that member's object. A path below a scalar is named by a one-path set the compiled form builds once and keeps. That costs 7,712 instructions on a record of 15 fields where a bare `find` takes 13,999.
+
+The compiled path reader passes over a bad escape, a control character or stray punctuation in a value no path reads, and sonic-rs refuses most of it. So on sonic-rs the one-pass read stands only when `find` of the path whose value ends last gives the same value, and each path is found alone when it doesn't. One pass beats a lookup of each only for 8 paths or more in 1,024 to 4,095 bytes, so any other set is read with a lookup each.
+
+A shortcut only accepts: the lone read and the batch return a value they have shown whole, the lone read names a miss only once it has read the record to its end, and anything else goes to `find`. A fault sonic-rs meets is `Malformed`, and the compiled reader names a miss only after a clean lookup, so bad bytes never read as a missing field. sonic-rs skips the digits of a `\u` escape unread, so `find` checks the bytes before the value it found, and the bytes it read on a miss. It reads past a stray comma, as in `{,"k":1}`, and only `Json::is_valid` sees it. A value's own text is checked when it is read, so `find` of a string with a bad escape is `Ok`.
+
+From `instr_find_agree` on 6 Dec 2026: a hit costs 5,331 instructions on 15 fields and 45,198 on over 100. A miss on a key only a nested object holds costs 22,464 against 27,866 and 83,684 against 134,258. A path below a scalar costs 15,352 against 7,941, since a one-path set is built to name it. A one-pass read of 3 root keys costs 6,276 to 34,014 instructions from under 256 to over 8,192 bytes, against 7,427 to 35,173 for a `find` each.
+
 ## XML, read once
 
 The `xml` parser walks a document's events once and writes each field as it reaches it. The other way to get fields from XML was `xml::to_json` and then the JSON parser over those bytes, which builds a tree and copies every value. Event documents made the same way every run, us per pass of 100, built with PGO and BOLT trained on the bench (28 Nov 2026, bench host, 3 runs, medians of runs 2 and 3, widest spread 0.13, `cargo bench --bench xml_walk`):
@@ -1289,6 +1301,34 @@ W3C runs 14.4x under the csv crate and 4% under the split, because it finds wher
 TOML, MessagePack and protobuf write through one tree walker, which passes each field name down the walk rather than keeping a copy of every key. That put MessagePack and protobuf under the crates they wrap. In the 11 Dec build-host run prost-reflect's decode alone took 13,086,874. That leaves grippo's walk at 4,317,996 to prost-reflect's 4,439,819. With glibc's malloc cache off (`--tcache 0`) the walker's cut over the copying one grows: TOML -15.8%, MessagePack -31.7%, protobuf -23.8%, where the default cache gives -7.4%, -19.4% and -15.1%.
 
 Every parser writes a number as the text it read, and `value.number()` reads it when the sink asks. Reading costs 2 ns for `42` and 31 ns for a fraction of 17 digits. A sink that reads every value adds about 1% to a JSON record with one or two numbers, 28% to one that is mostly numbers, and 4% across our real lines (29 Nov 2026, bench host, PGO and BOLT, `crates/grippo/benches/lines.rs`).
+
+## User agents
+
+`UaParser` reads a user agent string the uap-core way, with the rules passed in. Each rule's regex is rewritten before it builds, as ua-parser does: `\d`, `\D`, `\w` and `\W` become their ASCII sets, and a `{0,N}` or `{1,N}` outside a class, with N of 100 or more, reads as `*` or `+`. The second changes an answer only on a run longer than N, and it keeps the build small: uap-core's text has 416 such repeats, and kept as written they cost 3.2x the memory (30 Nov 2026, the rules ua-parser 0.2.2 bundles).
+
+Each rule's regex is walked for the literals any match must contain: exact strings while there are 16 or fewer, classes of 4 characters or fewer spelled out, and atoms of at least 3 bytes for browsers and operating systems and 2 for devices (ua-parser's lengths). The condition becomes one signature per AND clause, up to 64 a rule, in one `SignatureSet` per domain. The literals are read from the pattern as written, and a folded rule's signatures fold ASCII case in the set. A clause keeps only its rarest literals: one that more than 9 clauses of the table list is dropped from a clause that holds a rarer one, and a rule's repeated clauses are dropped. A rule past 64 clauses gets one signature of its literals that are always required and one set of which any will do.
+
+A string's candidates are the rules whose signatures fire, plus the rules with no literal worth searching for, tried in rule order until one matches. The regex still runs on each candidate, so the answer is always the regex's.
+
+Over uap-core's test files (the rules and test files ua-parser 0.2.2 bundles):
+
+| | Browser | OS | Device |
+| --- | ---: | ---: | ---: |
+| Rules | 362 | 201 | 633 |
+| On the `Regex` tier | 304 | 143 | 597 |
+| Always tried | 2 | 0 | 1 |
+| Signatures, before to after pruning | 841 to 841 | 327 to 327 | 2,698 to 1,885 |
+| Test strings | 14,551 | 491 | 16,124 |
+| Candidates a string, before to after | 4.68 to 5.16 | 2.96 to 2.96 | 11.70 to 13.46 |
+| Regexes run a string, before to after | 2.36 to 2.61 | 0.94 to 0.94 | 4.55 to 6.15 |
+
+The three rows with a pair of figures were counted on the committed lists of `tests/corpus/uap-core`, every list against each domain's rules, with the clauses as they were before pruning and after. Pruning leaves a few more candidates, and each costs one regex run, where a visit of a signature cost more.
+
+Instructions a string against ua-parser 0.2.2, from `crates/grippo/examples/instr_ua.rs` on the build host (6 Dec 2026): browser 12,241 against 16,746, operating system 6,688 against 12,187, device 32,494 against 34,234, where the device row was 57,097 before pruning. Elapsed time a string: browser 3,478 ns against 5,479, operating system 2,387 against 3,794, device 14,915 against 16,305, with spreads of 4% to 20% over five repeats. `crates/grippo/benches/ua.rs` times each domain and all three against ua-parser 0.2.2 on the same strings, from the same directory.
+
+87% of the rules run on the meta regex engine, nearly all for an unbounded repeat. The always-tried browser rules are `(UC? ?Browser|U3)[ /]?(\d+)\.(\d+)\.(\d+)` and `([MS]?IE) (\d+)\.(\d+)`, whose `U3` and `IE` are under 3 bytes. `UaParser::tier_counts` gives the tier split for any table.
+
+The 17 Dec 2026 run behind [Against what you'd otherwise use](#against-what-youd-otherwise-use-job-by-job) has `grippo/device` taking about 5% more instructions than `ua_parser/device`, the other way from the device row above. The two runs differ in host and date, and what moved the device row wasn't isolated.
 
 ## Against ripgrep
 

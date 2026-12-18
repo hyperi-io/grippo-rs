@@ -211,6 +211,12 @@ Each of these runs over generated input beside the corpus, and compares with a r
 - Prometheus: generated scrapes are read back and each sample is compared with what was written.
 - CSV: lenient quoting and the byte order mark are checked against csv-core over generated input, split every way.
 
+## User agent and read tests
+
+`crates/grippo/src/sub/ua/ua/tests.rs` reads uap-core from the directory `GRIPPO_UAP_CORE` names. That test is ignored by default and prints a message when the variable is unset. Generated strings are checked against ua-parser's answer. Hand-written tables cover a bad pattern, a family template with no group and an empty table. `benches/ua.rs` times each domain against ua-parser from the same directory.
+
+The reads differential test mutates the corpus's records and holds every read to `find`. A second check holds `find` to serde_json. `PROPTEST_CASES` sets its case count.
+
 ## Gaps
 
 Where the corpus is thin, and what we tried:
