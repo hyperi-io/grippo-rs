@@ -4,12 +4,12 @@ Run a stock grok pattern (^%{NAME}$)	the grok crate	38.3	ratio	patterns
 Run a grok pattern	the grok crate	20.3	ratio	patterns	
 Read W3C log lines	the csv crate	14.4	ratio	formats	yes
 Test an address against a list of networks	a hand-written matcher that parses CIDRs per call	12.0	ratio	lookups	yes
-Split a stream into records	serde_json	6.0	ratio	streams	yes
+Split a JSON stream into records	serde_json	6.0	ratio	streams	yes
 Read CSV	the csv crate	5.3	ratio	formats	yes
 Run a stock grok pattern (^%{NAME}$)	regex captures	3.7	ratio	patterns	yes
 Write parsed fields as JSON	serde_json Value built by hand	3.5	ratio	formats	yes
 Parse a timestamp	chrono	3.5	ratio	timestamps	yes
-Split a stream into records	rmp-serde	2.8	ratio	streams	yes
+Split a MessagePack stream into records	rmp-serde	2.8	ratio	streams	yes
 Run a grok pattern	regex captures	2.6	ratio	patterns	yes
 Parse a timestamp	jiff	2.3	ratio	timestamps	
 Run a list of grok patterns	one regex a pattern	2.3	ratio	patterns	yes
