@@ -18,7 +18,7 @@ These calls read a document:
 | [`Paths::read_with`](#paths) | A document in memory | Each path's value as sent, or why there's none |
 | [`record::Xml`](#as-a-record) | A document in memory | A record CEL and scrub read like JSON |
 
-`XmlRecords` holds one record. Under `record: auto` it holds the document until it knows the split, as far as `detect_bytes`. It checks `max_record_bytes` after each chunk ([Limits and errors](#limits-and-errors)), so it can hold up to a chunk beyond the limit.
+`XmlRecords` holds one record. Under `record: auto` it holds the document until it knows the split, as far as `detect_bytes`. What else it holds is bounded by `max_record_bytes` ([Limits and errors](#limits-and-errors)).
 
 Feed bytes as they arrive and call `finish` once. Never collect a large document into one buffer to call `to_records`.
 
@@ -72,7 +72,7 @@ A SOAP 1.1 or 1.2 envelope is unwrapped:
 
 ## Limits and errors
 
-A `<!DOCTYPE>` is rejected, so no declared entity is ever expanded. The predefined entities and character references decode. Malformed XML is an error, never a partial record.
+A `<!DOCTYPE>` is rejected, so no declared entity is ever expanded. The predefined entities and character references decode. Malformed XML inside the root is an error, never a partial record. Text outside the root element is ignored.
 
 | Cap | Default | Unit |
 | --- | ---: | --- |
@@ -81,7 +81,8 @@ A `<!DOCTYPE>` is rejected, so no declared entity is ever expanded. The predefin
 | `max_attributes` | 256 | attributes |
 | `detect_bytes` | 16 | MiB |
 
-- `max_record_bytes` is the bytes a record spans. A reader checks it after each chunk, so it can hold up to a chunk more.
+- `max_record_bytes` bounds what the reader holds: the open record, a SOAP header or fault being read, the context carried into each record, and text or an event a chunk cut short. The chunk being read is the caller's.
+- Until `record: auto` knows the split, the reader holds the document up to `detect_bytes`, which can exceed `max_record_bytes`.
 - An element in a record's tree, a SOAP header or fault, or the context carried counts 128 bytes beyond its name, attributes and text.
 - Text still waiting for its end counts as it is held, and so do the names and namespace declarations of the elements still open.
 - `detect_bytes` is the look-ahead for the split.
@@ -98,7 +99,7 @@ A character reference is digits alone and names a character XML 1.1 allows: `&#x
 | --- | --- |
 | every child is an array | `arrays: auto`, or `single` for chosen paths |
 | local names, prefixes dropped | `namespaces: keep`, or `expand` for `{uri}local` |
-| records found by the spine walk | `record: /a/b/c` |
+| records found by `record: auto` | `record: /a/b/c` |
 | attributes as `@name`, text as `#text` | `attr_prefix`, `text_key` |
 | text trimmed at both ends | `trim_text: false` |
 | SOAP 1.1 and 1.2 envelopes unwrapped | `dialects: off`, or `envelopes` for another list |
@@ -171,7 +172,7 @@ A read gives one of these slots for each path:
 - `XmlKind` is `Text`, `Element` (has a child element) or `Empty` (no child element, only whitespace). An attribute is always `Text`.
 - An attribute counts as a step for `MissingField(i)`.
 
-An element's text is its content between its tags, comments and CDATA included. `Raw::to_str` gives it with entities decoded, CDATA kept and comments dropped, borrowed when there's nothing to decode. A character reference counts as text unless it spells whitespace.
+An element's text is its content between its tags, comments and CDATA included. `Raw::to_str` gives it with entities decoded, CDATA kept and comments dropped, borrowed when there's nothing to decode. It is `None` for an element with child elements. A character reference counts as text unless it spells whitespace.
 
 ## What a path read checks
 

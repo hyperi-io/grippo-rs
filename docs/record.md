@@ -26,14 +26,14 @@ A path is a slice of keys from the record's root, one key a step. A key is never
 | --- | --- |
 | `find(path)` | Where the value at `path` sits, an `At` |
 | `find_below(at, path)` | Where the value at `path` below `at` sits |
-| `kind(at)` | What the source holds there, a `grippo::Kind`, with no allocation |
-| `value(at)` | The value as a `grippo::Value`, a number read as CEL reads it |
+| `kind(at)` | The `grippo::Kind` at `at`, with no allocation |
+| `value(at)` | The `grippo::Value` at `at`, numbers read as CEL reads them |
 | `value_exact(at)` | As `value`, but a whole number is never rounded |
-| `text(at)` | The value as text: a string decoded, a number or bool as written |
+| `text(at)` | The value as text, a number or bool as written |
 
 - `value` gives null, bool, int, uint, float or string. A list or object is its JSON text.
 - `value_exact` gives a whole number past `u64`, or a float past `f64`, as a `Value::Str` holding its text. A decimal that fits `f64` is still read as the nearest `f64`.
-- `text` gives a list or map as JSON.
+- `text` gives a string decoded, and a list or map as JSON.
 - `kind` builds no list or object text.
 - Where `value` reads, its kind is `kind`'s. `value_exact`'s is too, but for a number it keeps as text.
 - A list's or an object's JSON has no fixed spacing or key order. A record read keeps the record's.
@@ -44,13 +44,13 @@ A read that finds nothing says why:
 
 | `Miss` | When |
 | --- | --- |
-| `MissingRoot` | The first key isn't in the record, or the record isn't an object |
+| `MissingRoot` | The first key isn't there, or the record isn't an object |
 | `MissingField` | A key below the first isn't in its parent |
 | `WrongParentType` | A step reads into a string, number, list or null |
-| `Malformed` | The record is broken where the path was read, or the bytes aren't UTF-8 |
-| `Refused` | `value` or `value_exact` at a layer's whole record, which has no value |
+| `Malformed` | The record is broken there, or the bytes aren't UTF-8 |
+| `Refused` | `value` or `value_exact` at a layer's whole record |
 
-`value` follows a CEL context built from JSON: a number is an int when it fits `i64`, then a uint, then a double. That is `NumberReading::Cel`, and a filter compared against CEL reads it. A typed-column sink calls `value_exact`, the `NumberReading::Exact` reading: an int, then a uint, and past `u64` the text as a string, so no integer is rounded. A `&Fields` value reads under its hint there, as `number_from_hint` does. [The number readings](convert.md#number-readings) list what each makes of each text. A source whose values are all strings, `Line` and `Xml`, has one answer for both.
+`value` follows a CEL context built from JSON: a number is an int when it fits `i64`, then a uint, then a double, and `-0` is the double `-0.0`. That is `NumberReading::Cel`, and a filter compared against CEL reads it. A typed-column sink calls `value_exact`, the `NumberReading::Exact` reading: an int, then a uint, and past `u64` the text as a string, so no integer is rounded. A `&Fields` value reads under its hint there, as `number_from_hint` does. What each reading makes of each text is in [the number readings](convert.md#number-readings). A source whose values are all strings, `Line` and `Xml`, has one answer for both.
 
 grippo reads a float correctly rounded, as Rust's parser does. Default `serde_json` reading the JSON that `value` and `value_exact` hand on can read a neighbouring value near `f64::MAX`, or overflow. `17976931348623158e292` is a finite `f64` to grippo and to `serde_json` built with `float_roundtrip`, and an overflow to default `serde_json`.
 
@@ -69,7 +69,7 @@ Each source is a handle over borrowed data. A reader generic over `Record` is mo
 A CEL filter checks a record before it reads it:
 
 - `Json::is_closed(bytes)` checks from its two ends that a record that opens as an object has `}` last but white space. A CEL filter runs it first. It passes a record cut short at an inner `}`, two objects in a row and a trailing comma.
-- `Json::is_valid(bytes)` checks the whole record is one JSON value whose numbers each read as a finite double, as `serde_json` reads them. A filter runs it first under `Options::whole_record`.
+- `Json::is_valid(bytes)` checks the whole record is one JSON value whose numbers each read as a finite double, as `serde_json` reads them. It and `is_closed` skip a leading byte order mark, which `Json::new` treats as a fault. A filter runs it first under `Options::whole_record`.
 - A repeated key reads as its first copy at every step of a path, on every route, as sonic-rs reads it.
 - A root key whose quoted spelling, `"key"`, is nowhere in a record with no `\u` escape is `MissingRoot` with no lookup, even in a broken record. An empty key, or one holding `"`, `\`, `/` or a control character, is always looked up.
 - `At` is the value's JSON text.
@@ -78,7 +78,7 @@ A pipeline that filters a record and then stores it where the store keeps the la
 
 ## Sources
 
-`Json` reads raw bytes as the section above says. `Line::new(bytes)` is a line with no parse, read as `{"message": line}`. `Line::named(bytes, "raw")` names the field. Any other root is `MissingRoot`, and a path below the field is `WrongParentType`.
+`Line::new(bytes)` is a line with no parse, read as `{"message": line}`. `Line::named(bytes, "raw")` names the field. Any other root is `MissingRoot`, and a path below the field is `WrongParentType`.
 
 To add a source, implement `Record` on a `Copy` handle, with `kind`, `value` and `value_exact` all. A source with no numbers returns `value` from `value_exact`. `At` is whatever finds the value again cheaply: a byte span, an index, or an enum of those. A format held inside another's field is read with [layers](#layers), and needs no source of its own.
 
@@ -150,14 +150,14 @@ A layer opens lazily and reads in place:
 - A layer's whole record, at its mount, is a `Map` to `kind`, and its `text` is the value as written.
 - A value its format doesn't read stays the value it is: `doc == "plain"` where `doc` isn't a document.
 - A key missing at a layer's root is `MissingField`, since the layer sits below the record's root.
-- `plan.over(base, &cache)` takes the first layer as a source the caller already holds, so a `Json` base keeps JSON's own reads for every path that stays in it. Reads inside a layer are that source's own, so the only dispatch is at a layer's edge.
+- `plan.over(base, &cache)` takes the first layer as a source the caller already holds, so a `Json` base keeps JSON's own reads for every path that stays in it. Reads inside a layer are that source's own, so the only dispatch is at a layer's edge. A JSON base that opens with a byte order mark, or doesn't end as it began, answers every read with `Malformed`. A body the first hop hands on isn't known this way, so a body hop after it reads nothing.
 - `plan.open(bytes, &cache)` reads the first hop's format itself, a parser's included, and is the one `splice` writes back.
 
 ## Decoders and rejected hops
 
 - A body hop after a decoder (`field("payload"):base64 > gzip > ndjson`) sits where the decoder does, with no key of its own. So `payload.user` is the decoded JSON's `user` and a walk visits it there.
 - The layers reject these hops when they compile, because each has no one place in the record:
-  - `each`, `auto`, and a fallback other than `raw`
+  - `each`, a list or glob of fields, `auto`, and a fallback other than `raw`
   - a prefix on the first hop or a field hop
   - a body hop after formats that hand none on, such as `syslog > cef > kv`, as CEF has no body (`Parser::hands_on_body`)
   - more than `MAX_LAYERS` (8) hops
@@ -201,7 +201,7 @@ A parser escapes a value through `Parser::escape_value`, which returns `None` wh
 | `depth` | Containers above it below the root: 0 for a root member |
 | `key` | Its key in an object, `None` for a list element |
 | `kind` | `Str`, `Number`, `Bool`, `Null`, `List` or `Map` |
-| `at` | The same `At` `find` gives, for `text`, `value` and a write-back |
+| `at` | The `At` from `find`, for reads and write-back |
 
 A node gives its depth and key rather than its whole path, so a caller can hold nodes and look ahead, as scrub does to spot a `[name, value]` pair. A node's path is the keys of the nodes above it, then its own. A list element adds no key.
 

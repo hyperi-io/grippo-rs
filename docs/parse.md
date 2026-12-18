@@ -16,9 +16,9 @@ A stock parser, or a `Parser` you write from field scanners and literal tests, i
 2. A format of yours: implement `Parser`, register it and name it. Give its `Signature` a literal if `auto` should find it.
 3. A value inside a record: `field("name"):` or `each:` runs a parser over it.
 
-Reach for a stock parser or a field scanner before writing a pattern. [The feature list](feature-flags.md) shows what exists.
+Reach for a stock parser or a field scanner before writing a pattern. Find what exists in [the feature flags](feature-flags.md).
 
-Regex and grok are the porting shortcut, for when you have a pattern that works and want it running today. [The grok page](grok.md) says how a pattern lowers onto the same scanners where it can, and where it runs the linear regex engine instead. When you must use a regex, build it through `strmatch` or `Grok`, never `regex::Regex::new` on a hot path. Set `min_tier` or `strict` where a fall-through to the regex isn't acceptable.
+Regex and grok are the porting shortcut, for when you have a pattern that works and want it running today. [Grok](grok.md) lowers a pattern onto the same scanners where it can, and runs the linear regex engine where it can't. When you must use a regex, build it through `strmatch` or `Grok`, never `regex::Regex::new` on a hot path. Set `min_tier` or `strict` where a fall-through to the regex isn't acceptable.
 
 ## A parser
 
@@ -53,7 +53,7 @@ A signature with no literal can't be detected, so such a parser is always named.
 ## The contract
 
 - `NoMatch` wrote nothing.
-- A span the parser accepts is never one its signature rules out.
+- A span the parser accepts is never one its signature rules out, unless the parser sets `gated_by_signature` to `false`, as `gelf` does for escaped keys.
 - A `Body` span lies inside the input. A `Decoded` body is bytes the parser owns.
 - Every prefix pushed is popped before returning, on an error too.
 - The work is at most proportional to the input, or for a decoder to its output, which its cap bounds.
@@ -117,7 +117,7 @@ The `ndjson` and `gelf` parsers give one answer for a record that fails, the fir
 
 `ParsePlan::from_chain("syslog > cef", &resolver)` builds a plan once per source. `plan.parse(input, &mut sink)` runs one record, and `ParsePlan::compile(&config, &resolver)` takes the whole config.
 
-- A chain that names every parser and ends on one that hands on no body scans nothing.
+- A chain that names every parser and ends on one that hands on no body runs no detection scan.
 - One with `auto` takes its scan buffers from a pool the plan holds, so a thread allocates them once.
 - To skip the pool's lookup, keep a `ScanScratch` from `plan.scratch()` per thread or task and call `plan.parse_with(input, &mut scratch, &mut sink)`. Do it when the lookup shows in a profile.
 - `plan.batch()` holds a scratch of its own.
@@ -131,16 +131,18 @@ A chain names what to parse, outermost first. Those parsers run, and a last pars
 
 | Chain | What runs |
 | --- | --- |
-| `syslog` | The syslog parser, then its message as whatever it is: a CEF or JSON message is parsed, any other stays a field |
+| `syslog` | syslog, then its message, parsed if it is CEF or JSON |
 | `syslog > cef` | syslog, then its message as CEF. `->` reads the same |
 | `syslog > (cef, leef, kv)` | syslog, then the first of the three that takes the message |
-| `syslog > auto` | syslog, then the parser the message's content names, then the body that one hands on |
-| `auto` | Detect the record, then the body that parser hands on, one level |
+| `syslog > auto` | syslog, then the parser the message's content names |
+| `auto` | Detect the record, then its body, one level |
 | `auto*` | Detect the record, then every body and value below it |
 | `ndjson > field("event"):cef` | JSON, then the value it wrote as `event`, as CEF |
 | `ndjson > each:(cef, leef)` | JSON, then each value one of the two takes |
-| `ndjson > field("a", "b.c"):kv` | JSON, then the values written as `a` or `b.c`, each as key=value |
-| `ndjson > field("*.payload"):xml` | JSON, then every value whose full name matches the glob, as XML |
+| `ndjson > field("a", "b.c"):kv` | JSON, then values written as `a` or `b.c`, as key=value |
+| `ndjson > field("*.payload"):xml` | JSON, then each value with a matching full name, as XML |
+
+A bare `syslog` leaves a message that is neither CEF nor JSON as a field. After `syslog > auto`, the parser detected for the message has its own body detected too.
 
 ```mermaid
 ---
@@ -234,7 +236,7 @@ Name the parsers in the chain. Write `auto` only where the input's format isn't 
 
 ## Detection
 
-- A chain whose last parser hands on a body, as `syslog` does its message, detects that body as if the chain ended `> auto`. A last `auto` hop counts: the parser it picks, or its fallback, has its body detected the same way.
+- A chain whose last parser hands on a body, as `syslog` does its message, detects that body as if the chain ended `> auto`, unless the chain is already `max_depth` hops long. A last `auto` hop counts: the parser it picks, or its fallback, has its body detected the same way.
 - Only a format that opens with a marker of its own takes a body this way (`CEF:`, `{`, `<`), and syslog only with a `<PRI>`, since a month opens plain text too.
 - Text that opens with no marker costs one table lookup.
 - A body nothing takes, or one a parser errors on, is left as written and its message field stays.
@@ -246,7 +248,7 @@ Name the parsers in the chain. Write `auto` only where the input's format isn't 
 
 - Detection costs little over a named chain on a hit, and little on a line none takes ([the detection figures](benchmarks.md#detecting-a-format)).
 - NDJSON pays most. Every JSON line opens with `{`, so it passes GELF's anchor, and GELF's `"short_message"` is then searched for across the whole line.
-- A `candidates` list without `gelf` skips that scan, but then NDJSON takes every JSON line and GELF is never detected. That suits a stream known to carry plain JSON.
+- A `candidates` list without `gelf` skips that scan, but then GELF is never detected and a JSON line goes to the next candidate that takes it. That suits a stream known to carry plain JSON.
 - A transport that knows its format should name it. One that doesn't loses little to `auto`.
 
 ## How a chain parses
@@ -255,7 +257,7 @@ Name the parsers in the chain. Write `auto` only where the input's format isn't 
 - `auto*` ends its chain. It skips the field a parser writes as a copy of its body, so a body isn't parsed twice.
 - The first hop writes plain names. Every other parser writes under its name and a dot (`cef.act`), and `prefix` sets either.
 - A value its parser had to unescape is parsed where it sits, and the fields below it are copied out once.
-- A named parser's signature runs first unless the cost table says the parser rejects a line more cheaply. The table is the `x86_64` one, so off `x86_64` every signature runs first. `gelf`, `hec` and `beats` never run a signature ahead of themselves, on any architecture. `gelf`, `hec` and `beats` never run a signature ahead of themselves, on any architecture.
+- A named parser's signature runs first unless the cost table says the parser rejects a line more cheaply. The table is the `x86_64` one, so off `x86_64` every signature runs first. `gelf`, `hec` and `beats` never run a signature ahead of themselves, on any architecture.
 
 ## Decoding layers
 
@@ -263,20 +265,22 @@ A decoder is a parser that writes no field and hands on bytes it decoded: base64
 
 | Chain | What runs |
 | --- | --- |
-| `ndjson > field("payload"):base64 > gzip > ndjson` | JSON, then `payload` as base64, the bytes as gzip, and those as JSON |
+| `ndjson > field("payload"):base64 > gzip > ndjson` | JSON, then `payload` as base64, then gzip, then JSON |
 | `ndjson > field("blob"):hex > ndjson` | JSON, then `blob`'s hex digits as JSON |
-| `auto*` | Detects gzip, zstd and framed snappy by their magic bytes, then what they decode to |
+| `auto*` | Detects gzip, zstd and framed snappy, then their output |
 
 `decode::Decoder` is the parser, built from a `decode::Codec`. Each codec sits behind its own feature, off by default ([the decoding features](feature-flags.md)), and `Formats::stock()` registers the ones a build has:
 
 | Name | Reads | Found by `auto` |
 | --- | --- | --- |
-| `base64`, `base64url` | RFC 4648 base64, standard or URL alphabet. Padding optional, bits left over in the last symbol refused | no |
+| `base64`, `base64url` | RFC 4648 base64, standard or URL alphabet | no |
 | `hex` | Hex digits, either case, two to a byte | no |
 | `gzip` | RFC 1952. Members back to back decode as one | yes |
 | `zlib` | RFC 1950 | no: its two-byte header can be plain text (`x^`) |
 | `zstd` | RFC 8878 frames, back to back | yes |
 | `snappy`, `snappy_raw` | The snappy framing format, or one raw block | `snappy` only |
+
+`base64` and `base64url` take padding as optional and refuse bits left over in the last symbol.
 
 base64 refuses whitespace. `Codec::Base64 { skip_whitespace: true, .. }` reads line-wrapped text, registered under a name of its own: `Decoder::new(codec).named("base64:wrapped")`, or settings `base64:wrapped: { skip_whitespace: true }`. It reads a byte at a time, where text with no whitespace goes a vector at a time.
 
@@ -296,10 +300,11 @@ Text in UTF-16 or a legacy code page reads as UTF-8 through `decode::Codec::Text
 
 | Name | Reads |
 | --- | --- |
-| `utf8`, `utf16le`, `utf16be` | The charset, written as UTF-8. A byte order mark that names it is dropped |
+| `utf8`, `utf16le`, `utf16be` | The charset, written as UTF-8 |
 | `charset:windows-1252`, `charset:<label>` | A WHATWG code page, by its lower-case name |
-| `rsyslog` | A prefix and three octal digits back to their byte: `#011` is a tab |
+| `rsyslog` | A prefix and three octal digits back to a byte |
 
+- A byte order mark that names the charset is dropped, and `rsyslog` reads `#011` as a tab.
 - A bad byte reads as U+FFFD and the text around it still decodes, so a lone UTF-16 surrogate can't hide what follows it from a scrubber.
 - `charset::Charset::for_label` finds a charset by its WHATWG label.
 - `charset::Transcoder` reads a stream a chunk at a time, holding half a character across reads. `charset::OnMalformed::Reject` stops at the first bad sequence and names where it starts.
@@ -403,7 +408,7 @@ An `each:` value, and every level below the first under `auto*`, is tried and le
 `ParseOutcome` reports how the record ended:
 
 - `status()` is `Parsed`, `Fallback`, `DepthLimit`, `Truncated` or `Rejected`, the later one when branches differ.
-- `layers()` lists the parsers that kept their fields, `rest()` is the unparsed range, and `error()` is the parser error behind the status.
+- `layers()` counts the parsers that kept their fields, `rest()` is the unparsed range, and `error()` is the parser error behind the status.
 - `outcome.missed()` is a record no parser took and `fallback: raw` left as written.
 - `outcome.format()` is the stock name of the parser that took the first hop (`cef` however it was configured).
 - `outcome.instance(&plan)` is the name the plan configured it under (`arcsight`), or `None` for a plan that didn't parse the record.
@@ -428,7 +433,7 @@ That holds the driver's work proportional to the record, for parsers and signatu
 
 ## Formats
 
-`format::Formats::stock()` holds the stock parsers a build has, so a chain builds from config with no constructor of yours. [The parser list](formats.md#the-parsers) says which ones `stock()` builds from settings, and what `auto` picks each on.
+`format::Formats::stock()` holds the stock parsers a build has, so a chain builds from config with no constructor of yours. Which ones `stock()` builds from settings, and what `auto` picks each on, are in [the parser list](formats.md#the-parsers).
 
 - A name is `format` or `format:instance`. The format picks the parser, and the whole name prefixes its fields and labels its counters, so `kv:fw` and `kv:vpn` count apart.
 - An instance is lower case letters, digits, `_` and `-`, with no dot, because the name prefixes field paths. A registry and a config reject `grok:fw.prod` with an error that names it.
@@ -452,25 +457,24 @@ Each format's settings are a serde type in its module of `grippo::format`, `grip
 | `csv` | `csv::CsvConfig` | [the CSV options](formats.md#csv-options) |
 | `dissect` | `dissect::DissectConfig` | `pattern`, `append_separator`, `trim_line_end` |
 | `xml` | `xml::XmlParserConfig` | `keyed` ([XML documents](formats.md#xml-documents)) |
-| `grok` | `grok::GrokConfig` | `patterns`, `library`, `dialect`, `strict`, `validate`, `span`, `drop_empty` |
+| `grok` | `grok::GrokConfig` | `patterns`, `library`, `dialect` |
 | `gelf` | `gelf::GelfConfig` | `allow_missing_host` |
 | `ini`, `properties`, `dotenv` | `ini::IniConfig` | - |
 | `http`, `headers` | `http::HttpConfig` | `incomplete_body` |
 | `aws_alb`, `aws_nlb`, `aws_elb`, `aws_s3`, `aws_vpc_flow` | `cloud::CloudLogConfig` | `format` |
 | `protobuf`, `otlp` | `protobuf::ProtobufConfig` | `message`, `descriptors` |
-| every decoder | `decode::DecoderConfig` | `max_bytes`, `skip_whitespace`, `charset`, `prefix`, `escaped` |
+| every decoder | `decode::DecoderConfig` | `max_bytes`, `skip_whitespace`, `charset`, `prefix` |
 
 - `syslog` takes `levels`, `numbers` or `names`. `cisco` reads [Cisco's header forms](formats.md#cisco-headers) and is off by default. A `%FAC-SEV-MNEMONIC` code isn't a tag, as RFC 3164 4.1.3 has a TAG alphanumeric, so it stays in the message. The name `syslog_nopri` sets `pri_optional`, and `syslog` refuses it.
 - `ndjson` takes `arrays` as `each`, `json` or `json_compact`, `objects` as `flatten`, `json` or `json_compact`, and `nulls` as `skip` or `keep`.
 - `dissect` needs `pattern`. `trim_line_end` is true by default, and false matches the input as given.
-- `grok` needs `patterns`.
-- `ini`, `properties` and `dotenv` take no keys, because the name picks the syntax.
-- `http` and `headers` take `incomplete_body`, which hands on a body shorter than its `Content-Length`. The name picks what it reads.
+- `grok` needs `patterns` and also takes `strict`, `validate`, `span` and `drop_empty`.
+- `ini`, `properties` and `dotenv` take no keys, because the name picks the syntax. `http` and `headers` take `incomplete_body`, which hands on a body shorter than its `Content-Length`. The name picks what it reads.
 - `aws_vpc_flow` alone takes `format`, the flow log's `${field}` format string.
 - `protobuf` and `otlp` need `message`. `descriptors` is for `protobuf` alone, the `FileDescriptorSet` in base64.
 - `skip_whitespace` is for `base64` and `base64url`. `charset` is for `charset`, its label, else the instance's, so `charset:latin1` reads Latin-1. `prefix` and `escaped` are for `rsyslog`.
 
-The name picks the variant where one type covers several, and a key for another variant is refused, even at its default. `logfmt` is `kv` with a preset. Register `Kv::logfmt()` and name it, or set `kv` to `KvConfig::logfmt()`. `cef`, `leef` and `cri` take no settings. `gelf::GelfConfig` has `allow_missing_host`, which reads a message whose `host` is missing, empty or not a string. `w3c::W3cConfig` sets the names a `w3c::W3c` reader starts from. That reader keeps a file's `#Fields:` line between records, so it is no parser and no format builds it.
+The name picks the variant where one type covers several. A key for another variant is refused when it is set: `pri_optional: true` on `syslog`, or `descriptors` on `otlp`. `headers` accepts `incomplete_body` and ignores it. `logfmt` is `kv` with a preset. Register `Kv::logfmt()` and name it, or set `kv` to `KvConfig::logfmt()`. `cef`, `leef` and `cri` take no settings. `gelf::GelfConfig` has `allow_missing_host`, which reads a message whose `host` is missing, empty or not a string. `w3c::W3cConfig` sets the names a `w3c::W3c` reader starts from. That reader keeps a file's `#Fields:` line between records, so it is no parser and no format builds it.
 
 ## Framing
 
@@ -481,6 +485,8 @@ The name picks the variant where one type covers several, and a key for another 
 - The plan builds a `framing::FramingPlan` from the key, and `plan.framing()` returns it.
 - A consumer with no parse chain builds one with `FramingPlan::new(config)` and calls the same three methods ([the framing page](framing.md)).
 
+The `kind` key picks how inputs become records:
+
 | `kind` | Needs | Reads |
 | --- | --- | --- |
 | `none` | - | Each input as one record, the default |
@@ -490,9 +496,11 @@ The name picks the variant where one type covers several, and a key for another 
 | `auto` | `format-ndjson` | An OTLP/JSON export, or any other input as one record |
 | `otlp_protobuf` | `format-otlp` | Each log record of an OTLP logs export in protobuf |
 | `w3c` | - | A W3C extended log, as JSON objects for `ndjson` |
-| `stream` | `framing` | A byte stream fed a read at a time ([streams](framing.md#streams)) |
-| `container` | `framing` | The pieces of a container log line ([container lines](framing.md#container-log-lines)) |
-| `json_pointer` | `framing` | The records at a JSON Pointer in each document ([the framing page](framing.md)) |
+| `stream` | `framing` | A byte stream fed a read at a time |
+| `container` | `framing` | The pieces of a container log line |
+| `json_pointer` | `framing` | The records at a JSON Pointer in each document |
+
+Streams, container lines and JSON Pointer framing are in [the framing guide](framing.md).
 
 ## Framing details
 
@@ -532,10 +540,9 @@ max_invocations: 256
 framing: { kind: none }
 settings:                   # per parser, keyed by its exact name
   "grok:fw": { patterns: ["..."] }
-candidates: [cef, leef]     # what auto detects, in order
 ```
 
-The list form says the same and takes a setting a hop:
+`candidates: [cef, leef]` limits what `auto` detects to those two. The list form takes a setting a hop:
 
 ```yaml
 chain:
@@ -575,6 +582,6 @@ With the `metrics` feature the plan registers its counters at compile, so a reco
 | `grippo_parse_error_total{plan,format}` | A parser error |
 | `grippo_parse_detection_dropped_total{plan}` | A body detection dropped for passing its limit or budget |
 
-Each parse adds to them as it goes. Threads that share a plan add to the same counters, which slows each parse once two or more threads share it ([the async figures](async.md)). `plan.batch()` gives a scope that parses the same way and adds once, when it's dropped or on `publish()`, so the counters are late by the length of the batch and no more. A parser of yours counts as it always did, and grok keeps its tier counts with the batch.
+Each parse adds to them as it goes. Threads that share a plan add to the same counters, which slows each parse once two or more threads share it ([the async figures](async.md)). `plan.batch()` gives a scope that parses the same way and adds once, when it's dropped or on `publish()`, so the counters are late by the length of the batch and no more. Grok keeps its tier counts with the batch.
 
 See [the stock formats](formats.md) for what each parser reads.

@@ -18,11 +18,11 @@ Each row gives the feature, what `auto` detects it on, and what it reads.
 
 | Name | Feature | Detected on | What it reads |
 | --- | --- | --- | --- |
-| `syslog` | `format-syslog` | `<PRI>` at the start, or a file's header whole: `Mmm dd hh:mm:ss host tag:` | RFC 5424 and BSD RFC 3164 ([Syslog](#syslog)) |
+| `syslog` | `format-syslog` | `<PRI>` at the start, or a file's header | RFC 5424 and BSD RFC 3164 ([Syslog](#syslog)) |
 | `syslog_nopri` | `format-syslog` | never | The same, for a line with no `<PRI>` |
 | `cef` | `format-cef` | `CEF:` and seven pipes | The header and its `key=value` extension, escapes undone |
 | `leef` | `format-leef` | `LEEF:` and five pipes | LEEF 1.0 and 2.0 ([CEF, LEEF and CRI](#cef-leef-and-cri)) |
-| `cri` | `format-cri` | ` stdout F ` or one of its three siblings, in the first 64 bytes | A container runtime log line |
+| `cri` | `format-cri` | ` stdout F ` or a sibling, in the first 64 bytes | A container runtime log line |
 | `ndjson` | `format-ndjson` | `{` at the start | One JSON object a record ([JSON records](#json-records)) |
 | `gelf` | `format-gelf` | `{`, `"version"` and `"short_message"` | GELF 1.1 ([GELF, HEC and Beats](#gelf-hec-and-beats)) |
 | `hec` | `format-hec` | `{` and `"event"`, where `candidates` lists `hec` | A Splunk HEC event |
@@ -34,15 +34,17 @@ These are named in a chain, except `xml` and `dissect`, which `auto` can find.
 
 | Name | Feature | Detected on | What it reads |
 | --- | --- | --- | --- |
-| `xml` | `format-xml` | `<` then a name, `?` or `!`, after an optional byte order mark | One XML document ([XML documents](#xml-documents)) |
+| `xml` | `format-xml` | `<` and a name, `?` or `!` | One XML document ([XML documents](#xml-documents)) |
 | `kv` | `format-kv` | never | `key=value` pairs ([Key=value lines](#keyvalue-lines)) |
-| `logfmt` | `format-kv` | never | `kv` under the line reading, with logfmt's quoting ([logfmt](#logfmt)) |
+| `logfmt` | `format-kv` | never | `kv` under the line reading ([logfmt](#logfmt)) |
 | `csv` | `format-csv` | never | One RFC 4180 record an input ([CSV options](#csv-options)) |
 | `dissect` | `format-dissect` | the literal its pattern starts with, when it has one | Fields between fixed delimiters ([Dissect](#dissect)) |
 | `dissect`, from an access log format | `format-access` | as `dissect` | A web server's log format string, as a dissect parser |
-| `uri` | `format-uri` | never | A URI reference's `scheme`, `user_info`, `host`, `port`, `path`, `query` and `fragment` |
-| `query` | `format-query` | never | A query string or form body, percent-decoded ([Query strings](#query-strings)) |
-| `prometheus` | `format-prometheus` | never | A Prometheus or OpenMetrics text line ([Prometheus text](#prometheus-text)) |
+| `uri` | `format-uri` | never | A URI reference's parts, as written |
+| `query` | `format-query` | never | A query string or form body |
+| `prometheus` | `format-prometheus` | never | A Prometheus or OpenMetrics text line |
+
+`uri` writes a URI reference's `scheme`, `user_info`, `host`, `port`, `path`, `query` and `fragment`, as written.
 
 ### Cloud, config and binary formats
 
@@ -50,16 +52,16 @@ None of these is detected, so each is named in a chain.
 
 | Name | Feature | Detected on | What it reads |
 | --- | --- | --- | --- |
-| `aws_alb`, `aws_nlb`, `aws_elb`, `aws_s3`, `aws_vpc_flow` | `format-cloud` | never | AWS load balancer, S3 server access and VPC flow log lines ([Cloud logs](#cloud-logs)) |
-| `otlp` | `format-otlp` | never | One OTLP logs protobuf message an input ([OTLP protobuf](#otlp-protobuf)) |
+| `aws_alb`, `aws_nlb`, `aws_elb`, `aws_s3`, `aws_vpc_flow` | `format-cloud` | never | AWS load balancer, S3 and VPC flow log lines |
+| `otlp` | `format-otlp` | never | One OTLP logs message an input |
 | `ini`, `properties`, `dotenv` | `format-ini` | never | One config file an input: INI, Java `.properties` or `.env` |
 | `yaml` | `format-yaml` | never | One YAML document an input |
 | `toml` | `format-toml` | never | One TOML document an input |
 | `http`, `headers` | `format-http` | never | An HTTP/1.x request or response, or an RFC 822 header block |
 | `msgpack` | `format-msgpack` | never | One MessagePack map an input |
-| `protobuf` | `format-protobuf` | never | One protobuf message an input, read by a descriptor set from config |
+| `protobuf` | `format-protobuf` | never | One protobuf message an input |
 
-The `yaml`, `toml`, `msgpack` and `protobuf` parsers name fields as `ndjson` names them. The config and binary formats are in [their own section](#config-and-binary-layers).
+The `yaml`, `toml`, `msgpack` and `protobuf` parsers name fields as `ndjson` names them, and `protobuf` reads its message by a descriptor set from config. The config and binary formats are in [their own section](#config-and-binary-layers).
 
 `Formats::stock()` also builds `csv`, `dissect`, the cloud log parsers, `ini`, `properties`, `dotenv`, `http`, `headers`, `protobuf` and `otlp` from their settings ([the settings table](parse.md#format-settings)). The access log parsers, `logfmt`, `uri`, `query`, `prometheus`, `yaml`, `toml` and `msgpack` are built and registered by the caller.
 
@@ -76,7 +78,7 @@ The `yaml`, `toml`, `msgpack` and `protobuf` parsers name fields as `ndjson` nam
 - Cisco's origin id before the header, as the `hostname`, when `cisco` is on.
 - The shorter header some senders write after the version.
 
-The message goes on as a body. `syslog_nopri` reads the same, and any line with no `<PRI>` that starts with a timestamp the BSD reader knows and has a space, or `:` and a space, after it.
+`auto` takes syslog on a `<PRI>` at the start, or on a file's header whole: `Mmm dd hh:mm:ss host tag:`. The message goes on as a body. `syslog_nopri` reads the same, and any line with no `<PRI>` that starts with a timestamp the BSD reader knows and has a space, or `:` and a space, after it.
 
 A hostname is read only after a timestamp. `<14>Application started successfully` has none: the first word is the message's, as Python's `SysLogHandler` sends a line. A zone name after the timestamp is the `timezone` field, and the tag after it is the app name. `UTC` in `Mar  1 00:04:11.123 UTC: %SYS-5-CONFIG_I: ...` is one, as Cisco IOS writes it under `show-timezone`. The names read are `UTC`, `GMT` and the common zone abbreviations.
 
@@ -114,7 +116,7 @@ The origin id, the second counter, the time of day, the XR node and a router wit
 
 - CEF reads the header and its `key=value` extension, escapes undone. In an extension value `\\`, `\=`, `\n` and `\r` are the spec's escapes. So a Windows path or `DOMAIN\user` sent with one backslash reads its `\n` and `\r` as line ends, and the sender writes `\\`.
 - LEEF 1.0 is tab-separated. LEEF 2.0 uses the separator its header gives: one character, or its code point as `xH` to `xHHHH`. A 2.0 header whose sixth field holds `=` has left the separator out, and a tab separates the attributes.
-- CRI is a container runtime log line, with `partial` set for a `P` line and `tags` holding any `:` tags after the first, as in `F:tag`. The message goes on as a body.
+- CRI is a container runtime log line. `auto` takes it on ` stdout F ` or one of its three siblings in the first 64 bytes, with `:` allowed after the flag, as in `F:tag`. It sets `partial` for a `P` line and `tags` for any `:` tags after the first, and `partial` set for a `P` line and `tags` holding any `:` tags after the first, as in `F:tag`. The message goes on as a body.
 
 ## GELF, HEC and Beats
 
@@ -128,7 +130,7 @@ GELF 1.1 makes `version`, `host` and `short_message` mandatory.
 
 A Splunk HEC event has `event` and at least one more key, every key one of `time`, `host`, `source`, `sourcetype`, `index`, `fields` and `event`.
 
-- `auto` goes on to `ndjson` for any other object. A plain log whose keys are a subset of those with `event` and one more is read as HEC, so a transport that knows its input names the parser.
+- `auto` leaves any other object to the next candidate, `ndjson` among them. A plain log whose keys are a subset of those with `event` and one more is read as HEC, so a transport that knows its input names the parser.
 - An object `event` has its keys at the root with no `event.` in front. A string or number `event` is `message` and goes on as the body, so a syslog or CEF line inside it is read next. Any other kind of `event` is written under `event` as `ndjson` writes it.
 - `host`, `source`, `sourcetype`, `index` and `time` are written at the root, `time` under HEC's own name. `fields` is flattened to the root with no `fields.` in front. An app that wants `timestamp` for `time` renames it.
 - Fields come out in the order the record holds its keys. A name already written is not written again: a key of the event wins over the envelope's, and between the envelope's own keys the first in the record wins.
@@ -155,16 +157,16 @@ An Elastic Beats event has an `@metadata` object that holds a `beat` key.
 | --- | --- | --- |
 | `extra_quotes` | - | More quote characters, each closed by itself: `'` beside `"` |
 | `reading` | `pairs` | `line` reads the line whole as pairs |
-| `whitespace` | `lenient` | Under `line`, `strict` starts a value straight after the separator |
+| `whitespace` | `lenient` | `strict` starts a value straight after the separator |
 | `escapes` | `basic` | Under `line`, the backslash escapes quoted text undoes |
 | `trim_cr` | `false` | Drops the `\r`s that end the record before it reads |
 | `pair_pattern` | - | A linear-time regex between pairs in place of `pair` |
-| `separator_pattern` | - | A linear-time regex between key and value in place of `separator` |
-| `next_key` | `false` | A pair delimiter counts only where a key and its separator follow it |
+| `separator_pattern` | - | A linear-time regex for the key-value separator |
+| `next_key` | `false` | A delimiter counts only before a key and separator |
 | `escape` | - | A delimiter after an odd run of this byte doesn't count |
 
-- Under `reading: line`, a line that isn't pairs is `ParseError::Malformed` with nothing written.
-- With `whitespace: strict`, `a= 1` gives `a` empty and `1` is the next key.
+- `KvConfig` also sets the quotes and the delimiters, one byte or several such as `::`, and `standalone` reads a bare key as `true`.
+- Under `reading: line`, a line that isn't pairs is `ParseError::Malformed` with nothing written. With `whitespace: strict`, `a= 1` gives `a` empty and `1` is the next key.
 - `escapes` is `basic` for `\n`, `\\` and `\"`, or `go` for what Go's `strconv.Quote` writes, as [logfmt](#logfmt) reads it. `go` under `pairs` fails `Kv::from_config` with `KvConfigError::EscapesReading`.
 - `trim_cr` suits a line split at `\n` that leaves the `\r`s: `user=svc result=ok\r` gives `result` = `ok`, and `a="x"\r` reads the quoted value. The whitespace pair takes every `\r` as a delimiter already, and plain text under `line` loses it as `str::trim` does.
 - `pair_pattern` takes a pattern such as `,\s*`. Lookaround and backreferences are refused. It works under `pairs` only, with `format-kv-patterns`.
@@ -214,7 +216,6 @@ Delimiters match between quote bytes on the linear-time regex tiers, and one tha
 - A name written twice is a list: `tag=a&tag=b`. A pair with an empty name writes nothing, and an input with no pair is `NoMatch`.
 - A value with nothing to decode is borrowed from the input.
 
-
 ## Prometheus text
 
 `prometheus` reads one line of the Prometheus text exposition format, or of OpenMetrics text where that is a superset of it.
@@ -226,7 +227,6 @@ Delimiters match between quote bytes on the linear-time regex tiers, and one tha
 - A value or timestamp that isn't a number, a `# TYPE` naming no type the formats define, or text after a sample is `ParseError::Malformed`, with nothing written.
 
 `PrometheusReader` reads a stream a line at a time and keeps what its directives said about the last family named, as `W3c` keeps `#Fields:`. A sample of that family, by its name or one of its type's suffixes (`_bucket`, `_sum`, `_count` for a histogram), also gets `type`. The help and unit stay on `reader.family()`, so a sample copies nothing.
-
 
 ## Cloud logs
 
@@ -248,7 +248,7 @@ AWS adds fields at the end of these lines and says to ignore what you don't expe
 
 ## Numbers
 
-Most parsers write a number as the text it read, with an `Int` or `Float` hint. It is text until the sink asks. `yaml`, `msgpack`, `toml` for integers in another base, `protobuf` and the `http` status write native numbers instead. `value.number()` reads the text under an `Int` or `Float` hint as `grippo::number::Number::Int(i64)`, `Number::UInt(u64)` or `Number::Float(f64)`, and gives `None` where it won't, so the sink keeps the text. It is the `Exact` reading under a hint. [The number readings](convert.md#number-readings) show both readings beside every conversion:
+Most parsers write a number as the text it read, with an `Int` or `Float` hint. It is text until the sink asks. `yaml`, `msgpack`, `toml` for integers in another base, `protobuf` and the `http` status write native numbers instead. `value.number()` reads the text under an `Int` or `Float` hint as `grippo::number::Number::Int(i64)`, `Number::UInt(u64)` or `Number::Float(f64)`, and gives `None` where it won't, so the sink keeps the text. It is the `Exact` reading under a hint. Both readings are set beside every conversion in [the number readings](convert.md#number-readings):
 
 - An `Int` hint reads a sign and digits as `Int`. `007` is 7 and `-0` is 0. Past `i64::MAX` it is `UInt`, which a signed column has to handle. Past `u64` it is `None`: a 20-digit id is never rounded.
 - A `Float` hint reads any decimal as the nearest `f64`, so a grok `%{NUMBER:took:float}` is a float for `3` and for `3.5`. A value that rounds to an infinity is `None`.
@@ -256,7 +256,7 @@ Most parsers write a number as the text it read, with an `Int` or `Float` hint. 
 
 The hint says whole or float, never the spelling. A store that must be exact keeps the bytes.
 
-Reading a number is cheap, and a sink that reads every value pays most on a record that is mostly numbers.
+A sink that reads every value pays for each number it reads, so a record that is mostly numbers costs it most.
 
 ## JSON records
 
@@ -295,7 +295,7 @@ sonic-rs reads the record on x86_64 and aarch64, and serde_json on every other t
 
 ## XML documents
 
-`xml` reads one document in one pass over quick-xml's events. `<Event><System><EventID Qualifiers="0">4624</EventID>` writes `Event.System.EventID.@Qualifiers` and `Event.System.EventID`.
+`xml` reads one document in one pass over quick-xml's events. `auto` takes a document that opens with `<` then a name, `?` or `!`, after an optional byte order mark. `<Event><System><EventID Qualifiers="0">4624</EventID>` writes `Event.System.EventID.@Qualifiers` and `Event.System.EventID`.
 
 - An element's own text is one value, written when the element closes and never trimmed. White space between child elements writes nothing. A repeated name is written again.
 - A value is borrowed from the input unless it was put together: a reference resolved, or text either side of a child joined.
@@ -315,18 +315,19 @@ By default `CsvConfig` reads RFC 4180 strictly and drops a byte order mark. Thes
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `quoting` | `strict` | `lenient` reads a broken quote as csv-core does |
-| `ragged` | `kept` | `error` makes a record with a different field count from the header a `CsvError` |
+| `ragged` | `kept` | `error` fails a record whose field count differs |
 | `strip_bom` | `true` | Drops a UTF-8 byte order mark at the start of an input |
 | `strip_nul` | `false` | Drops every NUL byte before the record splits |
-| `trim` | `none` | `headers`, `fields` or `all` drops the whitespace around names, values or both |
-| `skip_initial_space` | `false` | Drops the spaces that start each field, as Python's `skipinitialspace` does |
+| `trim` | `none` | `headers`, `fields` or `all` drops whitespace |
+| `skip_initial_space` | `false` | Drops the spaces that start each field |
 
 - `quoting: lenient` reads `"a"b,c` as `ab` and `c`, and a quote still open at the end runs the field to there. Under `strict` both are a `CsvError`.
-- `ragged: error` needs a header, or `header_row` in a reader.
+- `ragged: error` fails a record with more or fewer fields than the header. It needs a header, or `header_row` in a reader.
+- `CsvConfig` also sets the delimiter, the quote and the header, and `columns` names a column past the header: `column_<n>` from 1 (the default) or `col_<n>` from 0.
 - `strip_bom` drops the mark at the start of a reader's stream too, split across chunks or not. One later in the stream is text.
 - `strip_nul` is rejected by a `CsvReader`, as it frames records before they split.
 - `trim` drops the whitespace after unquoting, as `str::trim` drops it. `headers` is a header row's names, `fields` is other records' values.
-- `skip_initial_space` lets a quote after the spaces open the field: `1970,  73, "Hi, Mom!"` is `1970`, `73` and `Hi, Mom!`. RFC 4180 counts the spaces as text, so by default the last two are ` "Hi` and ` Mom!"`. A reader splits records the same way.
+- `skip_initial_space` reads as Python's `skipinitialspace` does, so a quote after the spaces opens the field: `1970,  73, "Hi, Mom!"` is `1970`, `73` and `Hi, Mom!`. RFC 4180 counts the spaces as text, so by default the last two are ` "Hi` and ` Mom!"`. A reader splits records the same way.
 - Python's `csv` module is the reference for every delimiter: under a space one, a run of spaces is one delimiter. A space quote with `skip_initial_space` is rejected at build.
 
 `Csv::record` reads one input as one record and returns its field count, or a `CsvError`:
@@ -388,11 +389,11 @@ The names belong to one file, so keep a reader per file. `names()` and `W3c::wit
 
 ## Config and binary layers
 
-These formats run once a file or a message, or they're binary, so they don't need grippo's speed. Each is behind its own feature, off by default, and is named in a chain like any parser. [The parsers](#the-parsers) says which of them `Formats::stock()` builds.
+These formats run once a file or a message, or they're binary. Each is behind its own feature, off by default, and is named in a chain like any parser. Which of them `Formats::stock()` builds is in [the parser tables](#the-parsers).
 
 | Parser | Built with | Crate |
 | --- | --- | --- |
-| `ini`, `properties`, `dotenv` | `Ini::new(IniSyntax::Ini)`, `IniSyntax::Properties`, `IniSyntax::Dotenv` | configparser for INI. `.properties` and `.env` are a short line scan each |
+| `ini`, `properties`, `dotenv` | `Ini::new(IniSyntax)` | configparser for INI, a line scan for the rest |
 | `yaml` | `Yaml::new()` | noyalib |
 | `toml` | `Toml::new()` | toml |
 | `http`, `headers` | `Http::new(HttpKind::Message)`, `HttpKind::Headers` | httparse |
@@ -400,6 +401,7 @@ These formats run once a file or a message, or they're binary, so they don't nee
 | `protobuf` | `Protobuf::new(descriptor_set, "acme.v1.Event")?` | prost-reflect |
 | `otlp` | `Protobuf::otlp("opentelemetry.proto.logs.v1.LogRecord")?` | prost-reflect, with the OTLP logs schema built in |
 
+- Pass `IniSyntax::Ini`, `IniSyntax::Properties` or `IniSyntax::Dotenv` to `Ini::new`.
 - `ini` writes a key under `[section]` as `section.key`, and one before any section as `key`. Keys keep their case, `=` or `:` splits a pair, a key with no value writes nothing, and the last of a repeated key wins. Values are copied.
 - `properties` follows Java's reading. `=`, `:` or white space ends a key, `#` or `!` opens a comment line, a trailing `\` joins the next line, and `\t`, `\n`, `\r`, `\f` and `\uXXXX` are undone. `server.port` writes `["server.port"]`.
 - `dotenv` reads `KEY=value` lines, with `export` allowed in front. Single quotes keep the text as written, double quotes undo `\n`, `\r`, `\t`, `\\`, `\"` and `\$`, and a bare value runs to a `#` comment that follows a space. `$NAME` stays as written, because nothing reads the host's environment.
@@ -408,7 +410,7 @@ These formats run once a file or a message, or they're binary, so they don't nee
 
 The tree formats, YAML, TOML, MessagePack and protobuf, name fields as `ndjson` does: a nested key joins its parents with `.`, a list is written as `ndjson` writes an array, an empty map below the root is `{}`, a null value writes nothing, and an empty key, or one holding `.`, `[`, `]` or `"`, is quoted. They hold `ndjson`'s bounds: 64 containers deep, the root counted, and the name bytes a document may write. A document that fails anywhere writes nothing.
 
-- `yaml` reads YAML 1.2. An alias expands up to 1,024 times, and noyalib bounds its node and event counts, past which the document is `ParseError::Limit`. An integer is written in decimal and a float in its shortest form. It takes one document an input: split a stream with `multi_line` framing and `start: "---"`. A second document in one input is `Limit`, and a document that isn't a map is no match.
+- `yaml` reads YAML 1.2. An alias expands up to 1,024 times, and noyalib bounds its node and event counts, past which the document is `ParseError::Limit`. An integer is written in decimal and a float in its shortest form. It takes one document an input: split a stream with `multi_line` framing and `start: "---"`. A second document in one input is `Limit`, and a document that is neither a map nor null is no match. A null or empty document is `Done` with no fields.
 - `toml` writes a table's keys in key order. `[[server]]` tables are one field, `server`, the tables' JSON text. Hex, octal and binary integers are written in decimal, a date or time is hinted `Timestamp`, and `inf` and `nan` are text.
 - `msgpack` borrows strings and binary values. A number or boolean key is written as its text, and an extension value as its data bytes. Bytes after the map are `Malformed`, and nesting past 64 containers, the root counted, is `ParseError::Limit`.
 - `protobuf` reads the descriptor set `protoc --descriptor_set_out` writes, in base64 as `descriptors` in settings, with the full name of the message as `message`. An enum writes its value's name, a map field `<field>.<key>` in key order, and bytes their raw bytes. A field left at its default writes nothing. In a field of JSON text an `int64` or `uint64` is a string, as protobuf's JSON mapping writes one.
@@ -422,7 +424,7 @@ The tree formats, YAML, TOML, MessagePack and protobuf, name fields as `ndjson` 
 - A response to `HEAD`, or a capture cut short, reads under `incomplete_body`, which hands on what is there.
 - A chunked body writes `chunked` = `true` and the parser returns `Done`, because chunks aren't one span.
 - More than 128 headers is `Limit`.
-- `headers` checks no body. It reads a block alone, closed by a blank line or the end of the input, and a folded header line is `Malformed`.
+- `headers` reads a block closed by a blank line or the end of the input, and enforces no `Content-Length`. Bytes after the blank line go on as the body. A folded header line is `Malformed`.
 
 ## OTLP protobuf
 

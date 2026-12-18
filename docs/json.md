@@ -5,7 +5,7 @@ Read field paths from a raw JSON record in one pass with no value tree. Find, st
 | Module | Feature | Source | Entry point |
 | --- | --- | --- | --- |
 | `grippo::json` | `json` | `crates/grippo/src/sub/json/` | `Paths`, `LiteralRowSet`, `KeyIndex`, `depth_within` |
-| `grippo::path` | `json`, `parse`, `scrub` or `xml` | `crates/grippo/src/sub/core/path.rs` | `Path::parse` and its three siblings |
+| `grippo::path` | `json`, `parse`, `record`, `scrub` or `xml` | `crates/grippo/src/sub/core/path.rs` | `Path::parse` and the other `Path` constructors |
 
 `json::Path` is the same type as `grippo::path::Path`. A path from `Path::parse` or `Path::from_keys` displays as `Path::parse` reads it back. A pointer's step that reads as a key or an index displays as the key, a whole-key-first path displays as its text, and the root displays as empty text, which `Path::parse` rejects.
 
@@ -50,14 +50,13 @@ These constructors build a path:
 
 Whole key first tries each grouping of the dotted parts, and the first that finds a value wins. The whole text as one key comes first. Then each dot from the left is a step, and the rest reads the same way inside that key's object. So `a.b.c` tries `a.b.c`, then `a` > `b.c`, then `a` > `b` > `c`, then `a.b` > `c`. On `{"a":{"b.c":1},"a.b":{"c":2}}` that gives 1, where splitting on every dot finds nothing. A path of `n` parts has `2^(n-1)` groupings, so it takes at most `MAX_DOTTED_PARTS` (8) parts.
 
-`Path::parse("data[0].x")` reads element 0 of the array at `data`, then its key `x`.
+`Path::parse("data[0].x")` reads element 0 of the array at `data`, then its key `x`. The record itself may be an array, as in `[0].message`.
 
-- An index past the array's end is `MissingField`.
+- An index past the array's end is `MissingField`, or `MissingRoot` when it is the path's first step on a root array.
 - An index step on an object, or a key step on an array, is `WrongParentType`.
-- The record itself may be an array, as in `[0].message`.
 - `Raw::span` gives a found value's offsets in the record, for a caller that slices it or splices around it.
 
-The root path reads the record's first value to its end, whatever its type. It is `Found` for the whole value and `Malformed` when the value is cut short. Only `from_pointer("")` makes one. It displays as empty text, which `Path::parse` and `from_keys` still reject.
+The root path reads the record's first value to its end, whatever its type. It is `Found` for the whole value and `Malformed` when the value is cut short. Only `from_pointer("")` makes one.
 
 A read gives one of these slots for each path:
 
@@ -113,7 +112,7 @@ Under `Compare::Number`:
 - The literal is read the same way when the index is built. So `"1.50"` matches `1.5`, `1.50` and `15e-1`, but `"1e2"` doesn't match `100`.
 - A literal that isn't a JSON number, such as `"abc"` or `"1e400"`, stays as written.
 - A string or a bool matches the literal as written, as `Compare::Text` reads it. So `"1.50"` matches the string `"1.50"` but not `"1.5"`.
-- An integer of up to 18 digits is compared as written with no parse. Any other number on a path with a `Compare::Number` row is parsed and printed, which allocates.
+- An integer of up to 18 digits, other than `-0`, is compared as written with no parse. Any other number on a path with a `Compare::Number` row is parsed and printed, which allocates.
 - `json::number_form(text)` is that print for one number: `1.50` is `1.5`, `1e2` is `100.0` and `-0` is `-0.0`.
 
 `Compare::Number` needs the `json-compare-number` feature, because it prints with `serde_json`. It agrees with a rules engine under whatever `serde_json` features the build turns on.
@@ -136,7 +135,7 @@ Under `Compare::Number`:
 - The first of two equal keys wins, as sonic-rs lookups take it.
 - The walk recurses only as deep as the longest path, so it's stack-safe at any nesting.
 
-On a record with no repeated key, every slot agrees with `serde_json` reading the same text into a tree, on value text, type and miss kind. With a repeated key `Paths` takes the first copy and `serde_json` the last. The speed against sonic-rs and a `serde_json::Value` is in [the JSON benchmarks](benchmarks.md#json-read-once).
+On a record with no repeated key, every slot agrees with `serde_json` reading the same text into a tree, on value, type and miss kind. `Paths` keeps a number as spelled, so `1.50` stays `1.50` where a tree prints `1.5`. With a repeated key `Paths` takes the first copy and `serde_json` the last. The speed against sonic-rs and a `serde_json::Value` is in [the JSON benchmarks](benchmarks.md#json-read-once).
 
 ## Top-level keys
 
@@ -173,22 +172,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 These edits change a record:
 
-| Edit | Does |
+| Call | Does |
 | --- | --- |
 | `Edit::strip(name)` | removes every member named `name`, and its comma |
-| `Edit::set(name, value, park)` | puts `value` in the first member named `name` and removes the rest |
+| `Edit::set(name, value, park)` | puts `value` in the first member named `name` |
 | `Text::string(s)` | `s` as a JSON string, escaped as `serde_json` escapes it |
 | `Text::json(text)` | one JSON value as written, checked as a found value is |
 | `Text::from(raw)` | a found value, moved to another record |
 
-`Edit::set` keeps the first member's key as spelled. With no member named `name`, it adds one before the closing brace.
+`Edit::set` keeps the first member's key as spelled and removes the other members of that name. With no member named `name`, it adds one before the closing brace.
+
+A set parks the value it replaces or removes like this:
 
 | Park | Replaced value |
 | --- | --- |
 | `Park::Never` | is dropped |
 | `Park::Always(suffix)` | is kept as `<name><suffix>` |
-| `Park::IfChanged(suffix)` | is kept unless it equals the new value: the same text, or the same string however escaped |
+| `Park::IfChanged(suffix)` | is kept unless it equals the new value |
 
+- `IfChanged` counts the same text, or the same string however escaped, as equal.
 - A parked name skips any the record holds, the edits name or an earlier park took: `<name><suffix>`, then `_2`, `_3` and on.
 - Added and parked members go before the closing brace edit by edit, each set's parked values in record order.
 - Two edits naming one key is `KeyError::SameKey`.
@@ -221,7 +223,5 @@ A member it doesn't want, a container value, or anything else sends it to the fo
 - `last(name)` gives the forward read's answer either way, for a name asked for.
 - In a tail read, `count` and `first` speak only of the members read, and a splice is `KeyError::Tail`.
 - A fault before the members read goes unseen.
-
-A splice is held to a model of these rules: `serde_json` reads the result as the same object, and every other member's bytes come through in order.
 
 See [the record page](record.md) for reading the same paths on any source.
