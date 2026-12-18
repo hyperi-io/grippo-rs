@@ -21,7 +21,7 @@ mod cel_fallback_page {}
 #[doc = include_str!("../../../docs/compose.md")]
 mod compose_page {}
 
-#[cfg(all(doctest, feature = "convert"))]
+#[cfg(all(doctest, feature = "convert", feature = "parse"))]
 #[doc = include_str!("../../../docs/convert.md")]
 mod convert_page {}
 
