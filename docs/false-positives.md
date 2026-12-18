@@ -1,47 +1,61 @@
 # False-positive estimates
 
-These are estimates from our corpus and experience. Your data will differ, so measure on yours. The number runs the other way from a confidence score: higher is worse.
+Each grok field, parser and scrub rule has an estimate of how often its match is wrong. The estimates come from our corpus, so measure on yours. The number runs the other way from a confidence score: higher is worse.
 
-| Module | Feature | Source | Entry point |
-| --- | --- | --- | --- |
-| `grippo::fp` | none | `crates/grippo/src/sub/core/fp.rs` | `of(name)`, `of_in(kind, name)`, `all()` |
+| Module | Source | Entry point |
+| --- | --- | --- |
+| `grippo::fp` | `crates/grippo/src/sub/core/fp.rs` | `of(name)`, `of_in(kind, name)`, `all()` |
 
 <!-- fp:summary:begin -->
 27 of 69 figures are counted, 0 worked, 42 judged.
 <!-- fp:summary:end -->
 
-`fp::of("field.IPV4")` gives the estimate of a check by name, and `None` where there is none: a pattern of your own, a rule of yours, or a parser built from settings. `Display` prints the one line the tables below use.
+`fp::of("field.IPV4")` gives the estimate of a check by name. It gives `None` for a pattern or rule of your own and for a parser built from settings. `Display` prints the one line the tables below use.
 
 ## Reading a figure
 
-Of 100 things a check accepts on our reference mix, about N aren't the thing it names. It belongs to the check and was fixed when the check was counted. It isn't a confidence in one match.
+Of 100 things a check accepts on our reference mix, about N aren't the thing it names. The figure belongs to the check and was fixed when the check was counted. It's no confidence in one match.
 
-It is a share of matches, so it moves with how common the true thing is. Three conventions pin that:
+A figure is a share of matches, so it moves with how common the true thing is. Three conventions pin that:
 
-- Fields and formats: an even mix. Every labelled kind weighs the same, however many items the corpus holds of it.
-- Scrub rules for secrets, personal data and credential names: one true instance per 1,000 records, unless the corpus holds 30 or more reviewed true finds of the rule's own.
-- A check gated by a keyword: one wrong candidate behind the keyword for each true one. A checksum that passes a share p of wrong numbers reads `100 x p / (1 + p)`. Its `/no-keyword` row is the same check without the keyword, which shows what the keyword buys.
+- Fields and formats use an even mix. Every labelled kind weighs the same, however many items the corpus holds of it.
+- Scrub rules for secrets, personal data and credential names assume one true instance per 1,000 records, unless the corpus holds 30 or more reviewed true finds of the rule's own.
+- A check gated by a keyword assumes one wrong candidate behind the keyword for each true one. A checksum that passes a share p of wrong numbers reads `100 x p / (1 + p)`. Its `/no-keyword` row is the same check without the keyword, which shows what the keyword buys.
 
 A figure is found one of four ways:
 
-- Labelled: counted over values the corpus labels with what they are, such as a Zeek `#types` row. A take of another label is wrong.
-- Reviewed: a reviewer, named in the note, judges every match in up to 50 records, reading each record whole.
-- Worked: set from the check's own arithmetic, such as the chance a wrong number passes a checksum.
-- Judged: set by judgement, with the reason in the note. A scanner that names a character class, such as `GREEDYDATA`, is 100.
+- A labelled figure is counted over values the corpus labels with what they are, such as a Zeek `#types` row. A take of another label is wrong.
+- A reviewed figure comes from a named reviewer who judges every match in up to 50 records, reading each record whole.
+- A worked figure is set from the check's own arithmetic, such as the chance a wrong number passes a checksum.
+- A judged figure is set by judgement, with the reason in the note. A scanner that names a character class, such as `GREEDYDATA`, is 100.
 
-What a check relies on is its basis, any of four: checksum (a check digit, as Luhn), format (a form other text rarely takes, as a dotted quad or the prefix `sk-ant-api03`), keyword (a word near the value, as `card`), and entropy (how random the value reads). A character class relies on none.
+A check relies on one or more of four bases:
 
-## Bounds and freshness
+- Checksum: a check digit, as Luhn.
+- Format: a form other text rarely takes, as a dotted quad or the prefix `sk-ant-api03`.
+- Keyword: a word near the value, as `card`.
+- Entropy: how random the value reads.
 
-A counted figure is an exact one-sided 95% upper bound (Clopper-Pearson), rounded up, and the note gives the point. Each bound sits past the root its float search finds by 1e-9 of the nearer of p and 1 - p, and one float more, which outruns the search's float error and moves no printed figure. A worked or judged row has no count, and a label with fewer than 30 values is left out. Counts read the committed corpus only.
+A character class relies on none.
 
-The even-mix score bounds each of its k labels at 5%/k and sums them, so all hold together and a field with 0 wrong reads 26 to 45, not near 0. A tighter bound on the mix as a whole is 0.5.0 work.
+## Bounds
 
-Each lane's test counts the committed corpus again, rebuilds every published row from that count, and fails when a row, a count, or the digest of what a check does has moved. That digest covers what it takes of the corpus and what it matches of a fixed probe set: random strings, corpus values cut short, and values set in context, a field's probes scanned from their start and after a space, `=`, a quote, a letter and a digit. A judged row carries evidence on both sides of each claim, inputs it must take and inputs it must not, which the test runs. A sampled record with a match no one has judged stops the count. A write stopped between a table and its counts fails the test: the counts file names a hash of both files, and the recount checks the counts.
+A counted figure is an exact one-sided 95% upper bound (Clopper-Pearson), rounded up, and the note gives the point. A worked or judged row has no count, and a label with fewer than 30 values is left out. Counts read the committed corpus only.
+
+The even-mix score bounds each of its k labels at 5%/k and sums them, so all hold together. A field with no wrong values still reads 26 to 45.
+
+A test recounts the committed corpus and fails when a row has moved, so the tables can't go stale. A judged row carries inputs it must take and inputs it must not, and the test runs them.
 
 ## The tables
 
-Field scanners:
+The corpus a count ran on has an id. It's the tiers counted and a sha256 of every file in them, and the tables show its first 8 hex digits. A count rejects a tier the cache holds only part of.
+
+### Field scanners
+
+The estimate for each grok field, on a scale of 0 to 100.
+
+<details>
+<summary>All rows</summary>
 
 <!-- fp:field:begin -->
 | Check | Estimate | Method | Basis | Wrong of counted | Corpus | Date | Note |
@@ -88,7 +102,14 @@ Field scanners:
 | `field.EMAILADDRESS` | 5 | judged | format | | | 2026-12-15 | an EMAILLOCALPART, an at sign and a HOSTNAME |
 <!-- fp:field:end -->
 
-Parsers:
+</details>
+
+### Parsers
+
+The estimate for each parser, on a scale of 0 to 100.
+
+<details>
+<summary>All rows</summary>
 
 <!-- fp:parser:begin -->
 | Check | Estimate | Method | Basis | Wrong of counted | Corpus | Date | Note |
@@ -119,7 +140,11 @@ Parsers:
 | `parser.rsyslog` | 100 | judged | format | | | 2026-12-11 | unescapes any text up to a cap on the decoded output |
 <!-- fp:parser:end -->
 
-What `auto` picks, counted whole:
+</details>
+
+### What auto picks
+
+The estimate for the parser `auto` picks, counted whole.
 
 <!-- fp:auto:begin -->
 | Check | Estimate | Method | Basis | Wrong of counted | Corpus | Date | Note |
@@ -131,7 +156,9 @@ What `auto` picks, counted whole:
 | `auto.xml` | 34 | labelled | format | 0 of 4,022 | t1@d55e72d9 | 2026-12-11 | point 0 |
 <!-- fp:auto:end -->
 
-What each stock parser accepts of each labelled format, as a share of that format's lines, with its signature's claim in brackets:
+### What each parser accepts
+
+The share of each labelled format's lines that each stock parser accepts, with its signature's claim in brackets.
 
 <!-- fp:confusion:begin -->
 | Parser | access | alb | beats | cef | cri | csv | hec | kv | ndjson | prometheus | s3 | syslog | text | vpc-flow | w3c | xml | zeek |
@@ -149,17 +176,23 @@ What each stock parser accepts of each labelled format, as a share of that forma
 | `xml` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | 0 (0) | 0 (0) | 0 (0) | 0 (0) | 0 (0) | 0 (0) | 0 (0) | 0 (0) | 0 (2) | 0 (0) | 0 (0) | 97 (97) | 0 (0) |
 <!-- fp:confusion:end -->
 
-Scrub rules:
+### Scrub rules
+
+The estimate for each scrub rule, on a scale of 0 to 100.
 
 <!-- fp:scrub:begin -->
 | Check | Estimate | Method | Basis | Wrong of counted | Corpus | Date | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 <!-- fp:scrub:end -->
 
-The corpora the counts ran on. An id is the tiers counted and the sha256 of every file of those tiers: its path, unit, format, tags, header lines and bytes. So a count names the exact data it ran on, and the tables show the first 8 hex digits. A count refuses a tier the cache holds only part of.
+### Corpora
+
+The data each count ran on, by id and record count.
 
 <!-- fp:corpora:begin -->
 | Corpus | Records | Note |
 | --- | --- | --- |
 | `t1@d55e72d9e4aed6c36b29d54ab728aeba0bb8d72412eeb628090db6e44f37fe16` | 90,378 | the committed tier |
 <!-- fp:corpora:end -->
+
+See [scrub](scrub.md) for the rules these estimates measure.
