@@ -242,6 +242,8 @@ Two things to read from it. The lazy DFA costs about 1.4 ns for every byte it re
 
 The first run of this table found the field scanners decoding every ASCII byte as UTF-8: `NOTSPACE` cost 5.7 ns a byte and `WORD` 6.2. Reading ASCII bytes directly took `NOTSPACE` to 0.93.
 
+The tier budgets are indicative ns a call on a haystack of about 200 bytes, from `crates/grippo/benches/strmatch.rs`: 30 for `Byte`, 200 for `Literal` and 500 for `LiteralSet`. `Regex` and `Backtracking` have none. `StrMatcher::cost()` returns the table row for a matcher's engine.
+
 ## Grok against PCRE2-JIT
 
 PCRE2 with its JIT is the fastest regex engine we know of for capture-heavy patterns, so it's the bar for grok. The arm here runs the regex's lazy DFA to reject, then PCRE2-JIT anchored to capture. The harness lives outside the repo: PCRE2 isn't a grippo dependency.
@@ -560,6 +562,8 @@ Three changes followed, in order:
 With all three, 100, 1,000 and 2,418 patterns take 66, 74 and 74 ns a line. Every reference line matches the first corpus pattern, which flatters a list, so read these as the cost of the search, not of a typical miss.
 
 A list paid for those per-pattern regexes at build, though a line the native steps settle never reads them, and parsed each pattern again for each reader. They now build on the first record that needs them, and each pattern is parsed once. `instr_grok_list`'s `cold-list` builds three sshd patterns that lower to native steps and parses a line. It fell from 57.2M to 30.1M instructions under Callgrind (16 Dec 2026), against 11.9M for the regex crate doing the same.
+
+Each pattern in a list builds its own compiled regex, so building costs memory in step with the list's length: `%{WORD:a} %{INT:b}` peaks at about 500 KB a pattern, 630 MB for 1,000 of them.
 
 ## Compiled at build time
 
@@ -1509,6 +1513,80 @@ These settings were tried on `parse`, pinned to one core with address randomisat
 Address randomisation off changed nothing (`has` ranged 0.679% either way), and neither did moving the start of the stack by 0 to 128 bytes. Only turning off glibc's per-thread malloc cache stopped it. Then ten runs of `has` counted 1,117,647,995 to 1,117,648,249, and W3's instruction arms ranged at most 0.015% over five runs, except `scrub`, which still ranges 0.11%.
 
 The cost is the slow malloc path. `parse` takes 10,472 instructions a line with the cache off against 7,600 to 7,800 with it on. What differs between processes inside the cache wasn't found. For an A/B of allocation-heavy code, run `env GLIBC_TUNABLES=glibc.malloc.tcache_count=0 python3 scripts/bench_optimised.py ...`, or read many runs of each build.
+
+## Threads and async on a tokio worker
+
+Each thread keeps its scratch buffers between calls, but only when a buffer's room after a read is 64 KiB or less, so a thread holds 6 kinds and 384 KiB at most. Room after one read, in bytes (6 Dec 2026, the buffer's capacity, generated record):
+
+| Buffer | The read | Room, bytes |
+| --- | --- | --- |
+| Key index, `read_keys` | 20 keys, 811 bytes | 1,280 |
+| | 300 keys, 15 KB | 20,480 |
+| | 1,700 keys, 89 KB | 81,920, freed |
+| Path slots, `Paths::read` | 10 paths | 504 |
+| | 500 paths | 24,024 |
+| | 2,000 paths | 96,024, freed |
+| Record walk | 40 values | 320 |
+| | 4,004 values | 16,512 |
+| | 40,004 values | 262,272, freed |
+| Grok steps | a 5-field line pattern | 192 |
+| Grok capture slots | a repeated group, 2 captures | 48 |
+
+One record against tokio's 10 to 100 us between awaits. Bench host, PGO and BOLT, parsing from 28 Nov 2026 and scrubbing from 29 Nov:
+
+| Work | A record |
+| --- | --- |
+| `syslog` | 85 ns |
+| `syslog > ndjson`, a 240-byte JSON message | 417 ns |
+| scrub a generated 256-byte line with nothing to redact, stock rules | 1.8 to 3.3 us, by the keywords it names |
+| scrub a real log line, 623 bytes on average, stock rules | about 10 us |
+
+The calls past that rule, on a shared build host, release build, fastest of N runs, so read each within 2x (7 Dec 2026):
+
+| Work | Cost | Run it with |
+| --- | --- | --- |
+| scrub a big record, generated log lines | 31 us at 4 KiB, 577 us at 64 KiB, 9.9 ms at 1 MiB, 175 ms at 16 MiB | `sized(Work::Scrub, ..)` |
+| parse a big XML record | 34 us at 2.2 KiB, 1.1 ms at 64 KiB, 18 ms at 1 MiB | `sized(Work::Xml, ..)` |
+| parse a big NDJSON record | 193 us at 64 KiB, 3.4 ms at 1 MiB | `sized(Work::Json, ..)` |
+| decode, by output | gzip 99 us for 64 KiB, 25 ms for 15 MiB. zstd 4.3 ms and snappy 6.8 ms for 15 MiB | `sized(Work::Decode, ..)` on the input's length |
+| build an engine | `Scrubber::bundled()` 130 ms, `UaParser` on uap-core 236 ms, the 200 stock grok composites 664 ms, one grok 5.3 ms, 986 CEL filters as a `ProgramSet` 1.2 ms, a `ParsePlan` 11 us | `build` |
+| a batch, 1,000 real lines scrubbed | about 10 ms | your pool |
+| a loop over `frames()` | no yield between frames a read buffered | `consume_budget().await` a record |
+
+`block_in_place` against `spawn_blocking`, the loop yield and the lateness run:
+
+- `off_worker` as `block_in_place` hands the worker's other tasks to a new thread for 0.02 to 0.2 us, against 15 to 30 us for a `spawn_blocking` round trip.
+- One line a record (`consume_budget().await`) gives the runtime its turn at 9.3 ns.
+- One run beside four 1 MiB scrubs, 4 cores of a loaded host (7 Dec 2026): a 1 ms ticker's median lateness fell from 28 ms to 4.6 ms with `sized`, its p99 rose from 119 ms to 453 ms, and the scrubs fell from 168 to 66.
+- The stock scrub rules build in about 130 ms (also in the `grippo::tokio::build` rustdoc).
+
+What sharing costs, from `crates/grippo/benches/threads.rs`:
+
+Every case runs with one engine for all threads and with an engine a thread. The figure is the first time over the second, so 1.00 is free (29 Nov 2026, bench host, PGO and BOLT, pinned to its 8 like cores, medians of 3 rounds).
+
+| Shared by | 1 thread | 2 | 4 | 8 |
+| --- | --- | --- | --- | --- |
+| a plan, `syslog > cef` | 1.00 | 1.00 | 1.10 | 1.04 |
+| a plan, `syslog > auto` | 1.00 | 1.00 | 1.02 | 1.11 |
+| a `Scrubber`, clean line | 1.01 | 1.00 | 1.00 | 1.02 |
+| a `Scrubber`, a secret found | 1.05 | 1.12 | 1.07 | 1.08 |
+| `syslog > cef`, counters recorded | 1.00 | 1.20 | 1.33 | 1.30 |
+| the same through `plan.batch()` | 1.00 | 1.00 | 1.08 | 1.04 |
+| `syslog > auto`, counters recorded | 1.00 | 1.22 | 1.23 | 1.42 |
+| the same through `plan.batch()` | 0.99 | 1.00 | 1.12 | 1.10 |
+| a `Grok` on native steps, a short line | 1.02 | 1.03 | 1.02 | 1.04 |
+| the same, first parsed on a worker | 1.00 | 1.00 | 0.98 | 1.01 |
+| a `Grok` on native steps, an access-log line | 1.02 | 1.02 | 1.00 | 0.94 |
+| a `Grok` on the regex, a repeated group | 1.02 | 1.03 | 1.02 | 1.05 |
+| the same, first parsed on a worker | 1.00 | 1.18 | 1.09 | 1.10 |
+| a `Grok` on native steps, counters recorded | 1.00 | 1.23 | 1.24 | 1.91 |
+| a plan of that `Grok`, counters recorded | 0.99 | 1.40 | 1.43 | 1.56 |
+| the same through `plan.batch()` | 1.00 | 1.00 | 1.00 | 1.01 |
+
+- A plan and a scrubber are shared for nothing. A figure up to 1.1 at 4 and 8 threads is this bench's spread.
+- Counters cost 20 to 40% from two threads up, with a recorder that keeps each as one atomic, and a short grok line up to 90% at 8. `plan.batch()` takes that back.
+- A grok pattern on native steps is shared for nothing too. A pool inside the parser had cost a short line 7 to 12%, and 35 to 64% once a worker had parsed first. A pattern on the regex still borrows the regex's own cache from a pool, 9 to 18% in that case.
+- A thread's time with an engine to itself still rises with the count, 323 ns to 727 ns for `syslog > cef` from 1 thread to 8, whatever is shared. That is why the figure is a ratio.
 
 ## The scrub hot path
 
