@@ -17,7 +17,7 @@
 
 ## To 0.5
 
-0.5.0 (the Gunrain grind, after how Gungraun is said) ground the hot paths down on Gungraun's instruction counts. These API changes came with it.
+0.5.0 (gunrain grind) ground the hot paths down on Gungraun's instruction counts. These API changes came with it.
 
 ### Errors and results
 

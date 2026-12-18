@@ -1,6 +1,6 @@
 # 0.5.0 against 0.4.0, row by row
 
-Every row of the success table that has a figure on both 0.5.0 (the Gunrain grind) and 0.4.0. The verdict comes first, then every row by source. [performance.md](performance.md#where-alternatives-win) has where an alternative still wins.
+Every row of the success table that has a figure on both 0.5.0 (gunrain grind) and 0.4.0. The verdict comes first, then every row by source. [performance.md](performance.md#where-alternatives-win) has where an alternative still wins.
 
 Both trees were built the same way in one directory on the bench host: release profile, fat LTO, `-C target-cpu=x86-64-v3` with PCLMULQDQ, glibc malloc with `tcache_count=4096`, one fast core pinned. A figure is `instructions:u` an iteration, the count at N less the count at a warm N a fifth the size, so a one-time lazy build drops out. The 0.4.0 side is the `v0.4.0` tag with the 0.5.0 bench sources ported onto it. A [tier](strmatch.md#tiers) is the engine a row ran on, where the bench reports one.
 
@@ -9,7 +9,7 @@ Before is 0.4.0 and after is 0.5.0. A row is `faster` or `slower` past 2% and `s
 
 ## 0.5.0 against 0.4.0
 
-**0.5.0 (the Gunrain grind) takes fewer instructions than 0.4.0 on 809 of 1,782 rows, within 2% of them on 902 and more than 2% more on 71. 52 rows still cost more instructions than the alternative a developer would use.**
+**0.5.0 takes fewer instructions than 0.4.0 on 809 of 1,782 rows, within 2% of them on 902 and more than 2% more on 71. 52 rows still cost more instructions than the alternative a developer would use.**
 
 406 rows have no 0.4.0 figure (new in 0.5.0, or the 0.4.0 arm can't run) and 115 `instr_time` arms have no 0.5.0 one because their crate versions changed. The d set bench isn't in the 0.5.0 tree so it has no rows. [Slower than 0.4.0](#slower-than-040) lists the 71 rows that cost more.
 
