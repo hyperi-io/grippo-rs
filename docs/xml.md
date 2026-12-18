@@ -2,11 +2,13 @@
 
 XML documents to JSON records, mechanically: the same input always gives the same output, with no branch per source. It is the XML box in [the architecture diagram](architecture.md).
 
-| Module | Feature | Source | Config type |
+| Module | Feature | Source | Entry point |
 | --- | --- | --- | --- |
-| `grippo::xml` | `xml` | `crates/grippo/src/sub/xml/xml/` | `XmlConfig` |
+| `grippo::xml` | `xml` | `crates/grippo/src/sub/xml/xml/` | `XmlRecords`, configured by `XmlConfig` |
 
 Call it directly and hand the records to whatever reads JSON. To read one XML document as fields through the parse driver, in a chain such as `syslog > xml`, use [the `xml` parser](formats.md#xml-documents).
+
+These calls read a document:
 
 | Call | Takes | Gives |
 | --- | --- | --- |
@@ -16,7 +18,7 @@ Call it directly and hand the records to whatever reads JSON. To read one XML do
 | [`Paths::read_with`](#paths) | A document in memory | Each path's value as sent, or why there's none |
 | [`record::Xml`](#as-a-record) | A document in memory | A record CEL and scrub read like JSON |
 
-`XmlRecords` holds one record. Under `record: auto` it holds up to `detect_bytes` of the document until it knows the split. Anything else it holds is within `max_record_bytes` ([Limits and errors](#limits-and-errors)).
+`XmlRecords` holds one record. Under `record: auto` it holds the document until it knows the split, as far as `detect_bytes`. It checks `max_record_bytes` after each chunk ([Limits and errors](#limits-and-errors)), so it can hold up to a chunk beyond the limit.
 
 Feed bytes as they arrive and call `finish` once. Never collect a large document into one buffer to call `to_records`.
 
@@ -48,7 +50,7 @@ An Atom feed with two `entry` elements gives two records. The first:
 
 Use `record` and `carry` to pick and fill a record. Don't post-process the whole document.
 
-With `record: auto` the records are the children of the first element down the spine that holds a repeated name. An Atom feed gives its `entry` elements, and a `<rows><row/>...</rows>` export gives its rows. A root with children that all differ is one record. `record: /a/b/c` picks the elements by their local names.
+With `record: auto` the records are the elements named by the most frequent repeated child name, found by walking down from the root through elements with one child name. An Atom feed gives its `entry` elements, and a `<rows><row/>...</rows>` export gives its rows. A root with children that all differ is one record. `record: /a/b/c` picks the elements by their local names.
 
 `carry` copies context that closed before a record into its `_xml.context`, in config order.
 
@@ -70,16 +72,16 @@ A SOAP 1.1 or 1.2 envelope is unwrapped:
 
 ## Limits and errors
 
-A `<!DOCTYPE>` is rejected, so no entity is ever expanded. Malformed XML is an error, never a partial record.
+A `<!DOCTYPE>` is rejected, so no declared entity is ever expanded. The predefined entities and character references decode. Malformed XML is an error, never a partial record.
 
-| Cap | Default |
-| --- | --- |
-| `max_depth` | 64 |
-| `max_record_bytes` | 16 MiB |
-| `max_attributes` | 256 |
-| `detect_bytes` | 16 MiB |
+| Cap | Default | Unit |
+| --- | ---: | --- |
+| `max_depth` | 64 | levels |
+| `max_record_bytes` | 16 | MiB |
+| `max_attributes` | 256 | attributes |
+| `detect_bytes` | 16 | MiB |
 
-- `max_record_bytes` is the bytes a record spans and the most a reader holds at once.
+- `max_record_bytes` is the bytes a record spans. A reader checks it after each chunk, so it can hold up to a chunk more.
 - An element in a record's tree, a SOAP header or fault, or the context carried counts 128 bytes beyond its name, attributes and text.
 - Text still waiting for its end counts as it is held, and so do the names and namespace declarations of the elements still open.
 - `detect_bytes` is the look-ahead for the split.
@@ -139,6 +141,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 The read walks the document once. An element no path wants is skipped by counting its tags, with no name, attribute or text read, and the walk stops once every path has its answer. `Paths` is `Send + Sync` and `Slots` is per-worker scratch. A read allocates nothing once `Slots` has grown to the set and to the most attributes and namespace declarations one tag of a document holds.
 
+These path forms read a document:
+
 | Path | Reads |
 | --- | --- |
 | `a.b.c` | the first `c` in the first `b` in the root `a` |
@@ -154,6 +158,8 @@ The read walks the document once. An element no path wants is skipped by countin
 - An attribute with no prefix is in no namespace, and `xmlns` declarations are never attributes.
 - A name can't hold a `.`.
 
+A read gives one of these slots for each path:
+
 | Slot | Means | On `<a><b>1</b><c/></a>` |
 | --- | --- | --- |
 | `Found(raw)` | the value's bytes and its `XmlKind` | `a.b` is `Text` `1`, `a.c` is `Empty` |
@@ -167,13 +173,15 @@ The read walks the document once. An element no path wants is skipped by countin
 
 An element's text is its content between its tags, comments and CDATA included. `Raw::to_str` gives it with entities decoded, CDATA kept and comments dropped, borrowed when there's nothing to decode. A character reference counts as text unless it spells whitespace.
 
+## What a path read checks
+
 A read checks:
 
-- that each element on a wanted path closes with its own name
+- that an element on a wanted path closes with its own name, where the read reaches its close
 - the attributes of any tag it reads an attribute or a namespace from
 - on a found value, its UTF-8 and its entity references
 
-The five XML entities and character references decode, and a `<!DOCTYPE>` is malformed, so no declared entity is ever read. A skipped element is checked for its tag brackets and quotes only, and the rest of the document past the last answer isn't read at all. Run a full parser over a document when it has to be well-formed throughout.
+The five XML entities and character references decode, and a `<!DOCTYPE>` is malformed, so no declared entity is ever read. A read that has every answer stops there, so an attribute can be read before its element closes. A skipped element is checked for its tag brackets and quotes only, and the rest of the document past the last answer isn't read at all. Run a full parser over a document when it has to be well-formed throughout.
 
 ## As a record
 
@@ -213,3 +221,5 @@ A path reads as `Paths` reads it, steps by local name, `[n]` and `[@attr="v"]` a
 
 - An element with no child elements is a string, so a step below it is `WrongParentType`, empty or not.
 - A walk checks the whole document, where `Paths` reads only as far as its last answer.
+
+See [the record page](record.md#xml-records) for the XML mapping CEL and scrub use.

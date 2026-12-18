@@ -2,15 +2,15 @@
 
 The parsers grippo ships, each a [`Parser`](parse.md#a-parser) to name in a chain. It is the Formats box drawn in [the architecture diagram](architecture.md).
 
-| Module | Features | Source |
-| --- | --- | --- |
-| `grippo::format` | one `format-*` feature a format | `crates/grippo/src/sub/formats/format/` |
+| Module | Feature | Source | Entry point |
+| --- | --- | --- | --- |
+| `grippo::format` | one `format-*` feature a format | `crates/grippo/src/sub/formats/format/` | `Formats::stock()` |
 
 ## The parsers
 
 Each stock parser sits behind a feature. `format::Formats::stock()` holds `syslog`, `syslog_nopri`, `cef`, `leef`, `ndjson`, `gelf`, `hec`, `beats`, `cri`, `xml` and `kv` where a build has them, with [the decoders](parse.md#decoding-layers).
 
-`auto` chooses from all of them but `hec` and `beats`. A plan's `candidates` lists those two to have `auto` take them. Their signatures read the whole of each JSON record, which a plan that wants neither shouldn't pay for.
+`auto` chooses among the parsers the tables below mark with a detection rule. `hec` and `beats` have one, but `auto` takes them only where a plan's `candidates` lists them, because their signatures read the whole of each JSON record, which a plan that wants neither shouldn't pay for.
 
 ### Log and event formats
 
@@ -51,6 +51,7 @@ None of these is detected, so each is named in a chain.
 | Name | Feature | Detected on | What it reads |
 | --- | --- | --- | --- |
 | `aws_alb`, `aws_nlb`, `aws_elb`, `aws_s3`, `aws_vpc_flow` | `format-cloud` | never | AWS load balancer, S3 server access and VPC flow log lines ([Cloud logs](#cloud-logs)) |
+| `otlp` | `format-otlp` | never | One OTLP logs protobuf message an input ([OTLP protobuf](#otlp-protobuf)) |
 | `ini`, `properties`, `dotenv` | `format-ini` | never | One config file an input: INI, Java `.properties` or `.env` |
 | `yaml` | `format-yaml` | never | One YAML document an input |
 | `toml` | `format-toml` | never | One TOML document an input |
@@ -58,9 +59,9 @@ None of these is detected, so each is named in a chain.
 | `msgpack` | `format-msgpack` | never | One MessagePack map an input |
 | `protobuf` | `format-protobuf` | never | One protobuf message an input, read by a descriptor set from config |
 
-The `yaml`, `toml`, `msgpack` and `protobuf` parsers name fields as `ndjson` names them. [Config and binary layers](#config-and-binary-layers) covers the config and binary formats.
+The `yaml`, `toml`, `msgpack` and `protobuf` parsers name fields as `ndjson` names them. The config and binary formats are in [their own section](#config-and-binary-layers).
 
-`Formats::stock()` also builds `csv`, `dissect`, the cloud log parsers, `ini`, `properties`, `dotenv`, `http`, `headers`, `protobuf` and `otlp` from their settings ([the settings table](parse.md#formats)). The access log parsers, `logfmt`, `uri`, `query`, `prometheus`, `yaml`, `toml` and `msgpack` are built and registered by the caller.
+`Formats::stock()` also builds `csv`, `dissect`, the cloud log parsers, `ini`, `properties`, `dotenv`, `http`, `headers`, `protobuf` and `otlp` from their settings ([the settings table](parse.md#format-settings)). The access log parsers, `logfmt`, `uri`, `query`, `prometheus`, `yaml`, `toml` and `msgpack` are built and registered by the caller.
 
 `syslog` and `ndjson` are Generic, so a Specific parser that fires on the same line wins: a GELF message under syslog parses as `gelf`.
 
@@ -86,7 +87,7 @@ A hostname is read only after a timestamp. `<14>Application started successfully
 - `split_pri(pri)` gives a PRI's `(facility, severity)` and `join_pri(facility, severity)` goes back, both as `facility * 8 + severity`.
 - A PRI over 191, a facility over 23 or a severity over 7 is a `PriError`, never masked into range.
 
-A file's header line parses in about 140 ns under `auto`. Detecting it costs about 4 ns a line for text that starts with a month's letters, and 1 to 4 ns for a line with a `<PRI>`, which checks its hostname.
+Detecting a file's header or a line with a `<PRI>`, which checks its hostname, adds little to a line ([the detection figures](benchmarks.md#detecting-a-format)).
 
 ## Syslog without a PRI
 
@@ -173,7 +174,7 @@ An Elastic Beats event has an `@metadata` object that holds a `beat` key.
 
 ## The key=value line reading
 
-Under `line`:
+Under the `kv` line reading:
 
 - Keys quote as values do. A closing quote counts only before the next delimiter or spaces and tabs to the end, else the text reads plain, quotes kept: `a="open` gives `"open`.
 - Inside quotes the `escapes` set is undone. Any other backslash stays.
@@ -182,7 +183,7 @@ Under `line`:
 - A bare key is `true` only where the line gives it no value, written once after the values: `Cc Cc:"bob"` gives `Cc` = `bob`.
 - Input that isn't UTF-8 reads with U+FFFD for each broken sequence, every value copied.
 
-A `KvConfig` with `reading: KvReading::Line`, `extra_quotes: "'"` and `standalone: true` reads `a='x y' b=2 flag` as `a` = `x y`, `b` = `2`, `flag` = `true`. Tests hold it to the reading it follows on fixed cases and on generated lines.
+A `KvConfig` with `reading: KvReading::Line`, `extra_quotes: "'"` and `standalone: true` reads `a='x y' b=2 flag` as `a` = `x y`, `b` = `2`, `flag` = `true`.
 
 `Kv::write_into(fields, &mut out)` is the reader's inverse. It appends `name=value` pairs, joined by the pair delimiter, using the same `KvConfig`.
 
@@ -213,33 +214,31 @@ Delimiters match between quote bytes on the linear-time regex tiers, and one tha
 - A name written twice is a list: `tag=a&tag=b`. A pair with an empty name writes nothing, and an input with no pair is `NoMatch`.
 - A value with nothing to decode is borrowed from the input.
 
-Tests compare it with the `form_urlencoded` crate, on a fixed table and on generated input.
 
 ## Prometheus text
 
 `prometheus` reads one line of the Prometheus text exposition format, or of OpenMetrics text where that is a superset of it.
 
 - A sample writes `name`, `labels.<label>`, `value` (hinted `Float`) and `timestamp` (`Int` in milliseconds, or `Float` for OpenMetrics seconds): `http_requests_total{code="200"} 1027 1395066363000`.
-- A label value has `\\`, `\"` and `\n` undone, and is borrowed when it has none. A metric or label name may be quoted, as Prometheus 3 writes a UTF-8 name: `{"my.metric", "my.label"="x"} 1`.
+- A label value has `\\`, `\"` and `\n` undone, and is borrowed when it has none. A metric or label name may be quoted, as for a UTF-8 name: `{"my.metric", "my.label"="x"} 1`.
 - An OpenMetrics exemplar after ` # ` writes `exemplar.labels.<label>`, `exemplar.value` and `exemplar.timestamp`.
 - `# HELP`, `# TYPE` and `# UNIT` write `name` and `help`, `type` or `unit`. A blank line, `# EOF` and any other comment are `NoMatch`.
 - A value or timestamp that isn't a number, a `# TYPE` naming no type the formats define, or text after a sample is `ParseError::Malformed`, with nothing written.
 
 `PrometheusReader` reads a stream a line at a time and keeps what its directives said about the last family named, as `W3c` keeps `#Fields:`. A sample of that family, by its name or one of its type's suffixes (`_bucket`, `_sum`, `_count` for a histogram), also gets `type`. The help and unit stay on `reader.family()`, so a sample copies nothing.
 
-Tests read generated scrapes back and compare each sample with what was written.
 
 ## Cloud logs
 
 `format::cloud::CloudLog` names the space-separated fields of AWS's log lines by position. A value is quoted or bracketed where AWS writes it so, and is written without them. `-` is written as it is. A quoted value ends at a `"` followed by a space or the line's end.
 
-| Parser | Constructor | Reads | Fewest fields |
+| Parser | Constructor | Reads | Required through |
 | --- | --- | --- | --- |
-| `aws_alb` | `CloudLog::aws_alb()` | Application Load Balancer access log | 16, through `ssl_protocol` |
-| `aws_nlb` | `CloudLog::aws_nlb()` | Network Load Balancer TLS access log | 16, through `tls_protocol_version` |
-| `aws_elb` | `CloudLog::aws_elb()` | Classic Load Balancer access log | 15 |
-| `aws_s3` | `CloudLog::aws_s3()` | S3 server access log | 18, through `version_id` |
-| `aws_vpc_flow` | `CloudLog::aws_vpc_flow()` | VPC flow log, the default fields | 14 |
+| `aws_alb` | `CloudLog::aws_alb()` | Application Load Balancer access log | `ssl_protocol` |
+| `aws_nlb` | `CloudLog::aws_nlb()` | Network Load Balancer TLS access log | `tls_protocol_version` |
+| `aws_elb` | `CloudLog::aws_elb()` | Classic Load Balancer access log | every field |
+| `aws_s3` | `CloudLog::aws_s3()` | S3 server access log | `version_id` |
+| `aws_vpc_flow` | `CloudLog::aws_vpc_flow()` | VPC flow log, the default fields | every field |
 
 For a custom VPC flow format, `CloudLog::aws_vpc_flow_format(format)` takes the `${field}` names, writes `-` as `_` and wants every field a line holds.
 
@@ -249,7 +248,7 @@ AWS adds fields at the end of these lines and says to ignore what you don't expe
 
 ## Numbers
 
-Every parser writes a number as the text it read, with an `Int` or `Float` hint. It is text until the sink asks. `value.number()` reads the text under an `Int` or `Float` hint as `grippo::number::Number::Int(i64)`, `Number::UInt(u64)` or `Number::Float(f64)`, and gives `None` where it won't, so the sink keeps the text. It is the `Exact` reading under a hint. [The number readings](convert.md#number-readings) show both readings beside every conversion:
+Most parsers write a number as the text it read, with an `Int` or `Float` hint. It is text until the sink asks. `yaml`, `msgpack`, `toml` for integers in another base, `protobuf` and the `http` status write native numbers instead. `value.number()` reads the text under an `Int` or `Float` hint as `grippo::number::Number::Int(i64)`, `Number::UInt(u64)` or `Number::Float(f64)`, and gives `None` where it won't, so the sink keeps the text. It is the `Exact` reading under a hint. [The number readings](convert.md#number-readings) show both readings beside every conversion:
 
 - An `Int` hint reads a sign and digits as `Int`. `007` is 7 and `-0` is 0. Past `i64::MAX` it is `UInt`, which a signed column has to handle. Past `u64` it is `None`: a 20-digit id is never rounded.
 - A `Float` hint reads any decimal as the nearest `f64`, so a grok `%{NUMBER:took:float}` is a float for `3` and for `3.5`. A value that rounds to an infinity is `None`.
@@ -257,7 +256,7 @@ Every parser writes a number as the text it read, with an `Int` or `Float` hint.
 
 The hint says whole or float, never the spelling. A store that must be exact keeps the bytes.
 
-Reading takes about 2 ns for a short integer and about 30 ns for a 17-digit fraction. A sink that reads every value adds about 1% to a JSON record with one or two numbers, about 30% to one that is mostly numbers, and about 4% across real log lines.
+Reading a number is cheap, and a sink that reads every value pays most on a record that is mostly numbers.
 
 ## JSON records
 
@@ -268,7 +267,7 @@ Reading takes about 2 ns for a short integer and about 30 ns for a 17-digit frac
 - `null` writes nothing.
 - Any other array is one field of its text, hinted `Json`: one element or none, or an object, array or `null` among them, since names alone can't keep those elements apart. So `{"a":[{"x":1},{"y":2}]}` gives `a` = `[{"x":1},{"y":2}]`, and `a.x` is no match.
 - An empty object below the root is one field of its text, such as `{}`, hinted `Json`.
-- A key holding `.`, `[`, `]` or `"` is quoted, `["a.b"]` ([field names](parse.md#field-names)).
+- An empty key, or one holding `.`, `[`, `]` or `"`, is quoted, `["a.b"]` ([field names](parse.md#field-names)).
 
 Reading it:
 
@@ -340,7 +339,7 @@ A delimiter or quote that is `\n` or `\r` is `CsvConfigError::Separators` for `C
 
 `Csv::first_record` reads the first record of a longer input and leaves the rest. Blank lines before it are skipped, and a quoted field in it may hold line ends, so `a,b\nc,d` gives `a` and `b`.
 
-`parse` and `CsvReader::parse` give the same answers, with a `CsvError` as `ParseError::Malformed`. The tests check `lenient` and the byte order mark against csv-core over generated input, split every way.
+`parse` and `CsvReader::parse` give the same answers, with a `CsvError` as `ParseError::Malformed`.
 
 ## CSV streams
 
@@ -407,7 +406,7 @@ These formats run once a file or a message, or they're binary, so they don't nee
 
 ## YAML, TOML, MessagePack and protobuf
 
-The tree formats, YAML, TOML, MessagePack and protobuf, name fields as `ndjson` does: a nested key joins its parents with `.`, a list is written as `ndjson` writes an array, an empty map below the root is `{}`, a null value writes nothing, and a key holding `.`, `[`, `]` or `"` is quoted. They hold `ndjson`'s bounds: 64 containers deep, the root counted, and the name bytes a document may write. A document that fails anywhere writes nothing.
+The tree formats, YAML, TOML, MessagePack and protobuf, name fields as `ndjson` does: a nested key joins its parents with `.`, a list is written as `ndjson` writes an array, an empty map below the root is `{}`, a null value writes nothing, and an empty key, or one holding `.`, `[`, `]` or `"`, is quoted. They hold `ndjson`'s bounds: 64 containers deep, the root counted, and the name bytes a document may write. A document that fails anywhere writes nothing.
 
 - `yaml` reads YAML 1.2. An alias expands up to 1,024 times, and noyalib bounds its node and event counts, past which the document is `ParseError::Limit`. An integer is written in decimal and a float in its shortest form. It takes one document an input: split a stream with `multi_line` framing and `start: "---"`. A second document in one input is `Limit`, and a document that isn't a map is no match.
 - `toml` writes a table's keys in key order. `[[server]]` tables are one field, `server`, the tables' JSON text. Hex, octal and binary integers are written in decimal, a date or time is hinted `Timestamp`, and `inf` and `nan` are text.
@@ -430,6 +429,8 @@ The tree formats, YAML, TOML, MessagePack and protobuf, name fields as `ndjson` 
 `otlp_protobuf` framing is the protobuf twin of [`otlp_json`](parse.md#framing). With `format-otlp`, `Protobuf::otlp(message)` reads an OTLP logs message, a `LogRecord`, `Resource` or `InstrumentationScope`, by the schema built in. The schema is the opentelemetry-proto common, resource and logs files, compiled by protox into a set checked into the crate.
 
 - It writes OTLP/JSON's names and values, so a record reads as `ndjson` reads its JSON form.
-- `body.stringValue`, `traceId`, `spanId` and `parentSpanId` are in lower-case hex, every other bytes value such as `bytesValue` is in base64, and `severityNumber` is its number.
+- `traceId`, `spanId` and `parentSpanId` are in lower-case hex, every other bytes value such as `bytesValue` is in base64, `body.stringValue` is text, and `severityNumber` is its number.
 - Every value is copied, the body too, because prost-reflect decodes into owned values.
 - A protobuf field has no presence, so a zero one writes nothing.
+
+See [the parse driver](parse.md) for chains, framing and settings.

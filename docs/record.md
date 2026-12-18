@@ -20,19 +20,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-A path is a slice of keys from the record's root, one key a step. A key is never split at a dot, so `["a.b"]` is one key.
+A path is a slice of keys from the record's root, one key a step. A key is never split at a dot, so `["a.b"]` is one key. These methods read it:
 
 | Method | Gives |
 | --- | --- |
 | `find(path)` | Where the value at `path` sits, an `At` |
 | `find_below(at, path)` | Where the value at `path` below `at` sits |
 | `kind(at)` | What the source holds there, a `grippo::Kind`, with no allocation |
-| `value(at)` | The value as a `grippo::Value`, a number read as cel reads it |
-| `value_exact(at)` | As `value`, but a number is never rounded |
+| `value(at)` | The value as a `grippo::Value`, a number read as CEL reads it |
+| `value_exact(at)` | As `value`, but a whole number is never rounded |
 | `text(at)` | The value as text: a string decoded, a number or bool as written |
 
 - `value` gives null, bool, int, uint, float or string. A list or object is its JSON text.
-- `value_exact` gives a whole number past `u64`, or a float past `f64`, as a `Value::Str` holding its text.
+- `value_exact` gives a whole number past `u64`, or a float past `f64`, as a `Value::Str` holding its text. A decimal that fits `f64` is still read as the nearest `f64`.
 - `text` gives a list or map as JSON.
 - `kind` builds no list or object text.
 - Where `value` reads, its kind is `kind`'s. `value_exact`'s is too, but for a number it keeps as text.
@@ -50,9 +50,9 @@ A read that finds nothing says why:
 | `Malformed` | The record is broken where the path was read, or the bytes aren't UTF-8 |
 | `Refused` | `value` or `value_exact` at a layer's whole record, which has no value |
 
-`value` follows a cel context built from JSON: a number is an int when it fits `i64`, then a uint, then a double. That is `NumberReading::Cel`, and a filter compared against cel reads it. A typed-column sink calls `value_exact`, the `NumberReading::Exact` reading: an int, then a uint, and past `u64` the text as a string, so no integer is rounded. A `&Fields` value reads under its hint there, as `number_from_hint` does. [The number readings](convert.md#number-readings) list what each makes of each text. A source whose values are all strings, `Line` and `Xml`, has one answer for both.
+`value` follows a CEL context built from JSON: a number is an int when it fits `i64`, then a uint, then a double. That is `NumberReading::Cel`, and a filter compared against CEL reads it. A typed-column sink calls `value_exact`, the `NumberReading::Exact` reading: an int, then a uint, and past `u64` the text as a string, so no integer is rounded. A `&Fields` value reads under its hint there, as `number_from_hint` does. [The number readings](convert.md#number-readings) list what each makes of each text. A source whose values are all strings, `Line` and `Xml`, has one answer for both.
 
-grippo reads a float correctly rounded, as Rust's parser does. Default `serde_json` reading the JSON that `value` and `value_exact` hand on can land a few ULPs off near `f64::MAX` or overflow. `17976931348623158e292` is a finite `f64` to grippo and to `serde_json` built with `float_roundtrip`, and an overflow to default `serde_json`.
+grippo reads a float correctly rounded, as Rust's parser does. Default `serde_json` reading the JSON that `value` and `value_exact` hand on can read a neighbouring value near `f64::MAX`, or overflow. `17976931348623158e292` is a finite `f64` to grippo and to `serde_json` built with `float_roundtrip`, and an overflow to default `serde_json`.
 
 Each source is a handle over borrowed data. A reader generic over `Record` is monomorphised per source, so no read goes through dynamic dispatch.
 
@@ -60,7 +60,7 @@ Each source is a handle over borrowed data. A reader generic over `Record` is mo
 
 `Json::new(bytes)` reads raw JSON.
 
-- On x86-64 and aarch64 each read is one sonic-rs lookup on the bytes, with no value tree, and UTF-8 is checked only up to the value read.
+- On x86_64 and aarch64 each read is one sonic-rs lookup on the bytes, with no value tree, and UTF-8 is checked only up to the value read.
 - sonic-rs builds nowhere else. There the lookup is the compiled path reader, which stops at the value in the same way, and `serde_json` reads each object on the path only to name a miss.
 - A record cut short after the value, or with a stray comma or a fault past the next `,`, `}` or `]`, reads in part.
 - A value with any other byte after it, past white space, is `Malformed`. So is a number or literal that ends the record, since it may be cut.
@@ -119,7 +119,7 @@ To add a source, implement `Record` on a `Copy` handle, with `kind`, `value` and
 
 ## Layers
 
-`LayerPlan` (with `parse`) reads a field, or a body a parser hands on, as another format, to any depth. The chain grammar names the layers, the same string a parse plan takes, so one config names them for parsing, CEL and scrub alike.
+`LayerPlan` (with `parse`) reads a field, or a body a parser hands on, as another format, up to `MAX_LAYERS` (8) hops deep. The chain grammar names the layers, the same string a parse plan takes, so one config names them for parsing, CEL and scrub alike.
 
 ```rust
 use grippo::Value;
@@ -230,3 +230,5 @@ A node gives its depth and key rather than its whole path, so a caller can hold 
 - Invalid UTF-8 and characters XML can't hold become U+FFFD.
 - A self-closed element gets a close tag.
 - An element with child elements keeps its name and namespace declarations and loses its other attributes and its children, so the text is its only content.
+
+See [the scrub page](scrub.md) for masking values on these records.

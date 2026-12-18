@@ -2,14 +2,16 @@
 
 Read field paths from a raw JSON record in one pass with no value tree. Find, strip and set a record's top-level keys on its raw bytes. Check the nesting depth of untrusted JSON before a recursive parse: `depth_within(payload, max)` says whether a payload nests no deeper than `max`, without recursion. It isn't a validator, and `MAX_DEPTH` is 64.
 
-| Module | Feature | Entry points |
-| --- | --- | --- |
-| `grippo::json` | `json` | `Paths`, `LiteralRowSet`, `KeyIndex`, `Members`, `depth_within` |
-| `grippo::path` | `json`, `parse`, `scrub` or `xml` | `Path::parse`, `Path::from_keys`, `Path::from_pointer`, `Path::whole_key_first` |
+| Module | Feature | Source | Entry point |
+| --- | --- | --- | --- |
+| `grippo::json` | `json` | `crates/grippo/src/sub/json/` | `Paths`, `LiteralRowSet`, `KeyIndex`, `depth_within` |
+| `grippo::path` | `json`, `parse`, `scrub` or `xml` | `crates/grippo/src/sub/core/path.rs` | `Path::parse` and its three siblings |
 
-`json::Path` is the same type as `grippo::path::Path`. It displays as `Path::parse` reads it back, and a whole-key-first path displays as its text.
+`json::Path` is the same type as `grippo::path::Path`. A path from `Path::parse` or `Path::from_keys` displays as `Path::parse` reads it back. A pointer's step that reads as a key or an index displays as the key, a whole-key-first path displays as its text, and the root displays as empty text, which `Path::parse` rejects.
 
 ## Field paths
+
+Read named fields from a record in one pass:
 
 ```rust
 use grippo::json::{Path, Paths, Slot, Slots};
@@ -34,6 +36,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `Paths` compiles once and is `Send + Sync`, so one set serves every worker. `Slots` is each worker's scratch: once it has grown to the set's size, a read allocates nothing. A value's text borrows from the record. `Raw::to_str` decodes a string and copies only when it holds an escape.
 
+These constructors build a path:
+
 | Constructor | Reads `a.b` as | For |
 | --- | --- | --- |
 | `Path::parse("a.b")` | key `a`, then key `b` | paths in config |
@@ -55,6 +59,8 @@ Whole key first tries each grouping of the dotted parts, and the first that find
 
 The root path reads the record's first value to its end, whatever its type. It is `Found` for the whole value and `Malformed` when the value is cut short. Only `from_pointer("")` makes one. It displays as empty text, which `Path::parse` and `from_keys` still reject.
 
+A read gives one of these slots for each path:
+
 | Slot | Means | On `{"a":{"b":[1]}}` |
 | --- | --- | --- |
 | `Found(raw)` | the value's exact text and its `Kind` | `a.b` gives `[1]`, an array |
@@ -69,6 +75,8 @@ The root path reads the record's first value to its end, whatever its type. It i
 - A whole-key-first path that finds nothing gives the miss of its plain reading, every dot a step.
 
 ## Many equals rows
+
+Check many `field equals literal` rows against one record:
 
 ```rust
 use grippo::json::{Compare, LiteralRowSet, Path, Slots};
@@ -87,9 +95,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-`LiteralRowSet` answers a rules table's `field equals literal` rows together. Each path is read once with `Paths`, and its rows are one hash lookup on the value found. A thousand rows on one path cost one read and one lookup. `matching` gives every row true on the record, by its position in the rows. `first` gives the lowest, for a table that stops at its first match.
+`LiteralRowSet` answers a rules table's `field equals literal` rows together. Each path is read once with `Paths`, and its rows are a hash lookup on the value found. A thousand rows on one path cost one read and one lookup when they share a comparison mode, and one lookup a mode when they don't. `matching` gives every row true on the record, by its position in the rows. `first` gives the lowest, for a table that stops at its first match.
 
-When a field's value comes from somewhere other than the record's bytes, such as an override, `matching_values` and `first_value` take the values you've read. They want one `Scalar` per path of `paths()`, in order, and `None` where there's none. Each compares as the record's own value would. `rows_for(path, value, f)` hands `f` the matching rows on one path as borrowed slices in row order, with nothing allocated, for a loop that reads them in place.
+When a field's value comes from somewhere other than the record's bytes, such as an override, `matching_values` and `first_value` take the values you've read. They want one `Scalar` per path of `paths()`, in order, and `None` where there's none. Each compares as the record's own value would. `rows_for(path, value, f)` hands `f` the matching rows on one path as borrowed slices, for a loop that reads them in place. Rows that share a mode come as one slice, and a path with mixed modes gives a slice a mode, each in row order. It allocates only to read a `Compare::Number` value that isn't a plain integer.
 
 ## Compare modes
 
@@ -128,9 +136,11 @@ Under `Compare::Number`:
 - The first of two equal keys wins, as sonic-rs lookups take it.
 - The walk recurses only as deep as the longest path, so it's stack-safe at any nesting.
 
-Every slot agrees with `serde_json` reading the same text into a tree, on value text, type and miss kind. The tests write each generated record compact, spaced and with escaped keys and strings, and cut it at every byte. The speed against sonic-rs and a `serde_json::Value` is in [the JSON benchmarks](benchmarks.md#json-read-once).
+On a record with no repeated key, every slot agrees with `serde_json` reading the same text into a tree, on value text, type and miss kind. With a repeated key `Paths` takes the first copy and `serde_json` the last. The speed against sonic-rs and a `serde_json::Value` is in [the JSON benchmarks](benchmarks.md#json-read-once).
 
 ## Top-level keys
+
+Find, strip and set the top-level members of a record without parsing it:
 
 ```rust
 use grippo::json::{Edit, KeyIndex, Park, Spliced, Text};
@@ -160,6 +170,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 `KeyIndex` is each worker's scratch. Once it has grown to the widest record, a read allocates nothing. A splice allocates only past the caller's buffer, to park a value or to compare two strings that both hold escapes. A read walks the top level once with `Paths`' skipping. `Member::name` decodes the key, so `{"\u0074enant":1}` is `tenant`. `Member::value` checks the value as `Values::get` checks a found one, and `Member::value_span` gives its offsets.
+
+These edits change a record:
 
 | Edit | Does |
 | --- | --- |
@@ -196,7 +208,8 @@ The rest of the record keeps its bytes, so `1.50` stays `1.50`.
 
 - The braces, colons and commas of the top-level object, each key in full (its escapes, no raw control character, UTF-8), and nothing but whitespace after the closing brace. A byte-order mark isn't JSON, so strip it first.
 - A record that isn't an object is `KeyError::NotAnObject`, by its first byte. Anything else is `KeyError::Malformed` with the offset of the token being read.
-- A value is read by its extent only, as `Paths` passes over one, and checked only when `Member::value` asks. So a splice of valid JSON writes valid JSON, and a fault inside a value no edit touches is copied through as it was.
+- A value is read by its extent only, as `Paths` passes over one, and checked only when `Member::value` asks. So a fault inside a value no edit touches is copied through as it was.
+- `Text::json` checks an object or array by its brackets and quotes only, so a replacement such as `[tru]` can make a valid record invalid. A splice of valid JSON with `Text::string`, or `Text::json` of a valid value, writes valid JSON.
 - `Members::check` reads every value in full, for a stage that must reject what `serde_json` rejects. It checks each string's escapes (a lone surrogate included) and UTF-8, that each number is finite as an f64, and nesting within `serde_json`'s 128 levels. Call it after the read and before the splice. It returns `KeyError::Tail` for members from a tail read.
 
 ## Keys appended at the end
@@ -209,4 +222,6 @@ A member it doesn't want, a container value, or anything else sends it to the fo
 - In a tail read, `count` and `first` speak only of the members read, and a splice is `KeyError::Tail`.
 - A fault before the members read goes unseen.
 
-The tests hold a splice of random strips and sets to a model of these rules. `serde_json` reads the result as the same object, and every other member's bytes come through in order. The speed against `serde_json` is in [the key benchmarks](benchmarks.md#json-fields-below-the-top-level).
+A splice is held to a model of these rules: `serde_json` reads the result as the same object, and every other member's bytes come through in order.
+
+See [the record page](record.md) for reading the same paths on any source.
