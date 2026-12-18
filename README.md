@@ -119,6 +119,6 @@ grippo is [Apache-2.0](https://github.com/hyperi-io/grippo-rs/blob/main/LICENSE)
 
 ---
 
-"If you want to spot an at scale amateur, look for a grok or regex on the hot path" - this crate helps you solve that problem.
+"If you want to spot an at-scale amateur, look for a grok or regex on the hot path" - this crate helps you solve that problem.
 
 You need your grippo in the wet.
