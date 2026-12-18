@@ -288,6 +288,12 @@ The budget counts a byte scanned as 1 and a step run or an end tried as 16. A fi
 
 Two costs are left. A matching line with an end to try at every space spends more than a first try gets, so it runs after the DFA and takes 14% longer than it did (2.39, 9.34 and 37.4 us). A line the steps give up on after the DFA located it costs about 1.5 times the regex, where it cost 6.7 times.
 
+A vectorised search may load up to one vector width past the bytes a scan asks to read, never past the line. That is a constant per call and isn't counted against the budget.
+
+On the regex path the steps get 64 for each byte of the line instead of 2. A line that spends it, or that the steps leave in doubt, takes the regex's captures too.
+
+A lone pattern's required literals turn a line away before any regex pass when one of them is missing. The literal with the rarest byte, by regex-syntax's byte frequency ranks, is looked for first, because it's the likeliest to be missing. Lines of another format take 31% fewer instructions on the grok bench's `combined_apache` case and 20% fewer on `cisco_fw_106023` (16 Dec 2026). A line that holds the rare literal and misses later pays for one more search, so `flow_pair` late misses take 35.8% more instructions. Each check keeps a score and switches off once its misses outweigh the lines it turns away, then tries one line in 32 to come back on.
+
 On the tuned build with PGO and BOLT the hits come down again (28 Nov 2026, 3 rounds, medians of rounds 2 and 3, the flow pair's 28% apart). The bar wasn't rebuilt that way, so these sit beside the table above, not against it:
 
 | Pattern | Hit, ns | The same pattern on the regex, ns |
@@ -537,6 +543,8 @@ env GRIPPO_GROK_CORPUS_FILE=rows.tsv cargo nextest run -p grippo --features back
 
 That prints `TALLY rows=2445 native=2415 regex=7 backtracking=20 failed=3`. `GRIPPO_GROK_CORPUS` and `GRIPPO_GROK_WHOLE_CORPUS` hold the rows in the variable itself, and an environment string stops at 128 KiB, under this corpus's 621 KB. The test they feed also fails on a row that doesn't build.
 
+grippo's `EMAILLOCALPART` is the grok library's ECS definition: dot-separated runs of RFC 5322 `atext`, the first at most 64 characters and each after at most 62. It leaves out ECS's cap of 64 runs, because the cap multiplies the NFA states of an access-log pattern eightfold.
+
 ## Long grok lists
 
 A long list was where grok fell over. One parser holding the first 1, 10 and 100 corpus patterns, on the 382 reference lines (27 Nov 2026, bench host), took 32, 63 and 56,948 ns a line. A list of 1,000 didn't build: its combined regex passed the 10 MB limit regex-automata sets on an NFA.
@@ -680,6 +688,8 @@ The vector steps are in `crates/grippo/src/sub/kernel/kernel.rs`, one of the eig
 - `java_line_end` was the whole Java cost: the backtracking tier read every `$` through a lookahead for a final line terminator. It builds the pattern a second time without the rewrite and runs that on a line that ends in no terminator, where Java's `$` is the end.
 - The validators read each octet or port as a byte loop, where they built a `&str` and parsed it.
 - `\d+$` to `X` on `connection 12345` stays within the spread with or without the Java options (114 to 138 ns), against 105 to 123 for the regex crate's own `replace_all`.
+
+`replace_str`, `replacen_str` and `replace_all_str` take a `&str` and give a `Cow<str>`: each piece is cut from the text at a character boundary and the replacement's text is checked once when it's read, so the result needs no `from_utf8`. On `connection 12345` that's 111 ns against 135 for `replace_all` then `from_utf8`.
 
 ## Profile-guided builds
 
@@ -1061,6 +1071,8 @@ A grok pattern with no `^` is still searched for across the line.
 Two builds disagreed on one case, measured on the layered driver. Without PGO the change cost a steady syslog source 26 ns a record (141 to 167), because the smaller search automaton turns on a prefilter that stops at every space. With PGO the cost was gone (110.6 before, 109.8 after). Turning the prefilter off gave back the mixed-stream gain on the PGO build (1,081 against 926), so it stays on.
 
 Before it runs a named parser, the driver checks the parser's signature, unless the cost table says the parser rejects a line more cheaply on its own. The GELF parser is the case: its signature searches the line for two keys, about 28 ns at 256 bytes, where the parser refuses a line that doesn't start with `{` in about 8 ns. That saves about 23 ns per GELF attempt by the table. It's too small to see on its own under this host's run-to-run noise.
+
+A literal shared by many signatures is found once. Its signatures are counted at its first hit, and a later hit visits just the `any_of` uses with a `verify`. On a 2,696-signature set from a user-agent rule table the pass went from about 23 us a string to 6 us (30 Nov 2026, one core, release build without PGO, host not recorded, indicative). Counting once cut the uses walked by 7%, and the rest is per-use work.
 
 ## Framing JSON
 
