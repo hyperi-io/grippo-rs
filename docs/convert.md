@@ -2,6 +2,8 @@
 
 Field text turned into a typed value: an integer, a float at single or double precision, a boolean or an IP address. Each call borrows the text and allocates nothing.
 
+The calls sit in these modules:
+
 | Module | Feature | Source | Entry points |
 | --- | --- | --- | --- |
 | `grippo::convert` | `convert` | `crates/grippo/src/sub/text/convert.rs` | `parse_*`, the `Value` calls, `narrow`, `truncate` |
@@ -29,7 +31,11 @@ Each call reads and rejects as follows:
 | `narrow(value, width)` | - | an `f64` held at `width` | never fails |
 | `truncate(value)` | - | an `f64` cut toward zero to an `i64` | `NaN`, an infinity, anything outside `i64` |
 
-`parse_int` never reads a leading `0` as octal, so a port written `0080` is 80 and `010` is 10. `parse_int_as(text, syntax)` trims nothing and reads the form an `IntSyntax` names. `HexOrDecimal` is `parse_int`'s own, and `DecimalOnly` is a sign and decimal digits. `AutoRadix` takes the base from the prefix: `0b`, `0o` and `0x` read base 2, 8 and 16, and another leading `0` reads base 8, so `010` is 8. Under it a sign may only lead the digits read, so `0x-1F` is -31 and `-0x1F` is refused. Hex digits are either case, and `0X`, `-0x1F` and `0x-1F` are rejected. A float reads `1e3`, `.5`, `5.`, `inf` and `NaN`.
+`parse_int` never reads a leading `0` as octal, so a port written `0080` is 80 and `010` is 10. It reads hex digits of either case and rejects `0X`, `-0x1F` and `0x-1F`.
+
+`parse_int_as(text, syntax)` trims nothing and reads the form an `IntSyntax` names. `HexOrDecimal` is `parse_int`'s own, and `DecimalOnly` is a sign and decimal digits. `AutoRadix` takes the base from the prefix: `0b`, `0o` and `0x` read base 2, 8 and 16, and another leading `0` reads base 8, so `010` is 8. Under it a sign may only lead the digits read, so `0x-1F` is -31 and `-0x1F` is refused.
+
+`parse_float` reads `1e3`, `.5`, `5.`, `inf` and `NaN`.
 
 `Width::Single` holds a float to the digits an `f32` carries, then gives back the `f64` nearest the `f32`'s shortest decimal. `0.1` stays `0.1`, where widening the `f32`'s bits would give `0.10000000149011612`. Text is rounded to an `f32` once, never to an `f64` first.
 
@@ -64,7 +70,7 @@ Two Java readings aren't taken: a hex float such as `0x1p3` is refused, and only
 
 ## Number readings
 
-A reading turns number text into a `grippo::number::Number`, and the conversions above aren't readings. `NumberReading` comes with `parse`, `record` or `time`:
+A reading turns number text into a `grippo::number::Number`, and the calls in the first half of this page aren't readings. `NumberReading` comes with `parse`, `record` or `time`:
 
 - `Exact` never rounds an integer. A whole number is `Int` when it fits `i64`, `UInt` past that when it fits `u64`, and past that it has no value, so the caller keeps the text. A typed column reads this, and so does `Record::value_exact`, which keeps the text as a string.
 - `Cel` reads a JSON number as the cel crate does, so a whole number past `u64` is the nearest double. A filter that has to agree with cel reads this, and so does `Record::value`.

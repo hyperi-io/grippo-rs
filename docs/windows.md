@@ -2,10 +2,12 @@
 
 A Windows command line is one string, and each program splits it for itself. grippo reads it the way the Microsoft C runtime does, and PowerShell command text the way PowerShell does. Each argument comes back as a span of the line and as the value the program receives, so quoting doesn't hide a flag or its value from a mask.
 
+The readings sit in these modules:
+
 | Module | Feature | Source | Entry points |
 | --- | --- | --- | --- |
 | `grippo::windows` | `windows` | `crates/grippo/src/sub/text/windows/mod.rs` | `argv`, `normalized`, `argv_as`, `normalized_as` |
-| `grippo::windows::powershell` | `windows` | `crates/grippo/src/sub/text/windows/powershell.rs` | `args(text)`, `normalized(text)` |
+| `grippo::windows::powershell` | `windows` | `crates/grippo/src/sub/text/windows/powershell.rs` | `args`, `normalized` |
 
 The feature has no dependencies and builds on every target.
 
@@ -31,7 +33,7 @@ assert_eq!(line, r#""C:\Tools\db.exe" -Pass"word" [REDACTED] --verbose"#);
 - 2n backslashes before a `"` give n backslashes and the quote toggles. 2n + 1 give n backslashes and a literal `"`. Backslashes anywhere else are literal.
 - A pair of quotes inside a quoted run is one literal quote, and the run stays open.
 - A run still open at the end of the line takes the rest of it.
-- The program name is read first and by a simpler rule: a `"` toggles, a backslash is never an escape, and the name ends at the first space or tab outside quotes. The span is empty when the line is empty or starts with white space, as the runtime reads it.
+- The program name is read first and by a simpler rule: a `"` toggles, a backslash is never an escape, and the name ends at the first space or tab outside quotes. The span is empty when the line is empty or starts with a space or tab, as the runtime reads it.
 
 Microsoft's table is a test, with a program name in front of each input:
 
@@ -108,9 +110,9 @@ for (span, text) in edits {
 A credential in typographic quotes, as a word processor writes `“hunter 2”`, is one word to PowerShell and two arguments to the C runtime.
 
 - A PowerShell image reads it through `powershell::normalized`, so it masks whole.
-- For a C runtime program, an argument that closes a typographic quote the argument before it opened and left open is masked too, whatever flag came first, so `-Name “foo bar”` loses `bar”`. That over-mask is the price of never leaving half a password.
+- For a C runtime program, an argument that closes a typographic quote the argument before it opened and left open is masked too, whatever flag came first, so `-Name “foo bar”` loses `bar”`. That over-masks on purpose, to leave less of a password in view.
 - On the text and record paths a typographic quote spans lines, as a PowerShell string does, and one that never closes masks to the end of the text.
-- The loop in the section above sees one argument back, so a value split into three arguments or more, as `“alpha beta gamma”` is, masks only its first. A record's argument list is walked whole, so there every item through the closer masks.
+- The loop in [Masking credentials in a command line](#masking-credentials-in-a-command-line) sees one argument back, so a value split into three arguments or more, as `“alpha beta gamma”` is, masks only its first. A record's argument list is walked whole, so there every item through the closer masks.
 
 An argument that isn't a flag's value goes to the text layer, which masks the plain text given to `ConvertTo-SecureString`: the value of `-String`, every argument bound by position after any switches, and the value of a parameter it can't bind to one name. Only a plain variable such as `$pw` or `$env:PW` is left, and an expression such as `$("a"+"b")` is masked whole. A backtick escapes a bare argument's next character and continues the command past a line break.
 
@@ -128,7 +130,7 @@ PowerShell isn't the C runtime. `powershell::args(text)` gives the spans of the 
 | Single-quote strings | - | `'`, U+2018, U+2019, U+201A, U+201B |
 | Double-quote strings | `"` | `"`, U+201C, U+201D, U+201E |
 | Escape | `\` before a quote | `` ` `` in a bare word or a double-quoted run |
-| White space | space, tab | space, tab, VT, FF, NEL, NBSP and the Unicode separators |
+| Whitespace | space, tab | space, tab, VT, FF, NEL, NBSP and the Unicode separators |
 
 - A line break ends a word.
 - A string closes on any quote of its own set, so U+201C can open one and `"` close it. A doubled quote is one quote.

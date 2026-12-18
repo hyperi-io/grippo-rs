@@ -30,15 +30,15 @@ tokio::spawn({
 
 A thread pool's closure has nowhere to keep a scratch. `plan.parse(input, &mut sink)` takes none: the plan lends it a scan buffer from a pool, which a thread allocates once. A worker that keeps its own scratch skips the pool's lookup, and rayon's `map_init(|| plan.scratch(), ...)` gives it one.
 
-The JSON reads that take no scratch borrow the thread's. Those are `Paths::read`, `read_keys`, `LiteralRowSet::matching` and `first`, a record walk and a grok parse. A thread holds one buffer of each kind however many engines it runs: JSON path slots, the key index, the record walk, and grok's steps, capture slots and group starts. So no engine owns one and no thread waits on another for it. A worker loop that wants its own passes it in. `Paths::read_with` and `LiteralRowSet::matching_with` take a `Slots`, and `KeyIndex::read` is the call on your own index.
+Reads that take no scratch borrow the thread's: `Paths::read`, `read_keys`, `LiteralRowSet::matching` and `first`, a record walk and a grok parse. A thread holds one buffer of each kind however many engines it runs: JSON path slots, the key index, the record walk, and grok's steps, capture slots and group starts. So no engine owns one and no thread waits on another for it. A worker loop that wants its own passes it in. `Paths::read_with` and `LiteralRowSet::matching_with` take a `Slots`, and `KeyIndex::read` is the call on your own index.
 
 What a thread keeps is bounded. A buffer goes back to the thread only when its room is 64 KiB or less, so a thread holds at most 64 KiB of each kind. A bigger one is freed as the call returns. The record reads the same, and the thread starts that kind again from empty.
 
-Dropping an engine frees none of it, because no engine owns it. It goes when the thread ends, so a pool's workers keep theirs for the life of the pool. The CEL entry points that take bytes read through the same thread slots, and the expr module keeps each time zone it has read on the thread.
+Dropping an engine frees none of it, because no engine owns it. It goes when the thread ends, so a pool's workers keep theirs for the life of the pool. The CEL entry points that take bytes read through the same thread slots, and the expr module keeps each time zone it has read on the thread, outside this budget.
 
 ## Where to run it
 
-Parse or scrub a record inline, in the task that read it. tokio's rule of thumb for async code is 10 to 100 us of work between two `.await` points, and one record parsed or scrubbed fits inside it. A big record, an engine build and a batch don't, so each goes off the worker:
+Parse or scrub a record inline, in the task that read it. tokio's rule of thumb for async code is 10 to 100 us of work between two `.await` points. A record under the `Work` sizes below parses or scrubs inside it. A big record, an engine build and a batch don't, so each goes off the worker:
 
 | Work | Run it with |
 | --- | --- |
@@ -52,7 +52,7 @@ Parse or scrub a record inline, in the task that read it. tokio's rule of thumb 
 
 ## On a tokio worker
 
-The `tokio` feature adds `grippo::tokio` for the scrub, XML, JSON, decode and build rows of the table above. `sized(kind, bytes, work)` calls `work` in place up to `kind.inline_bytes()` and through `off_worker` past it. Each size is a heuristic, the input size where that work took under 100 us on one host. A dense record costs more a byte.
+The `tokio` feature adds `grippo::tokio` for the scrub, XML, JSON, decode and build rows of the table in [Where to run it](#where-to-run-it). `sized(kind, bytes, work)` calls `work` in place up to `kind.inline_bytes()` and through `off_worker` past it. Each size is a heuristic, the input size where that work took under 100 us on one host. A dense record costs more a byte.
 
 On a multi-thread runtime's worker, the only worker of a 1-worker runtime included, `off_worker` is `block_in_place`. It hands the worker's other tasks to a new thread, which costs far less than a `spawn_blocking` round trip. tokio starts that thread on the blocking pool, so with the pool full the tasks wait as if the call ran in place. Bound the big calls with a semaphore.
 

@@ -56,7 +56,7 @@ Every committed source's licence text goes under `LICENSES/<project>-<licence>.t
 
 ## Adding a source
 
-Find it first. Other parser projects' test fixtures and published sample sets are the usual places. The manifest's rows show what's worked. Read its licence as the section above says, then add the row.
+Find it first. Other parser projects' test fixtures and published sample sets are the usual places. The manifest's rows show what's worked. Read its licence as [Reading the licence](#reading-the-licence) says, then add the row.
 
 Gzip a sample over about 100 KB: `gzip = true` on the row. The fetch script writes only the local tier, so a committed file is copied into `tests/corpus/<id>/` as the row builds it, gzipped where the row says.
 
@@ -161,7 +161,7 @@ Every engine except Java runs from the PATH and writes its own version into the 
 
 The tests hold the dialect to every match on every haystack of each corpus row it reads. A pattern it can't read is refused by name, and the test lists the refusals and prints how many it read and refused. Without the backtracking tier fewer patterns read, because the ones that need it are refused as well. Java rows of ours also check flag groups inside groups on the backtracking tier, and `\R` giving back its `\n`.
 
-A random fixture fails the test when it holds fewer than 500 patterns, or when the dialect reads too small a share of what the engine reads. The floor is 30% for PCRE2, JavaScript and Python and a fifth for Java, a twentieth where the build has neither the backtracking tier nor `format-kv-patterns`.
+A random fixture fails the test when it holds fewer than 500 patterns, or when the dialect reads too small a share of what the engine reads. The floor is 30% for PCRE2, JavaScript and Python, 20% for Java and 5% where the build has neither the backtracking tier nor `format-kv-patterns`.
 
 The replacement fixtures hold templates from the public code each row names, and rows of ours for each syntax. sed reads a pattern as an extended expression, so the rows keep only patterns that sed and the regex crate both read.
 
@@ -200,13 +200,13 @@ Each lane's test counts the committed corpus again, rebuilds every published row
 
 ## Time zones and CEL conformance
 
-The time tests compare every zone's offsets, from year 1 to 2099, with the bundled chrono-tz database and list each zone that differs with its years in `crates/grippo/src/sub/expr/expr/time/tests.rs`. Most are rule changes made after that database, such as Vancouver and Casablanca. The rest are corrected history before 1976, and `EST5EDT` and its three kin before 1967, which the database makes links to a city.
+The time tests compare every zone's offsets with the bundled chrono-tz database, at CEL's first instant, in 1800 and every few days from 1850 to the end of 2099, and list each zone that differs with its years in `crates/grippo/src/sub/expr/expr/time/tests.rs`. Most are rule changes made after that database, such as Vancouver and Casablanca. The rest are corrected history before 1976, and `EST5EDT` and its three kin before 1967, which the database makes links to a city.
 
 Every timestamp and duration case of cel-spec's conformance suite passes.
 
 ## Reader and parser tests
 
-Each of these runs over generated input beside the corpus, and compares with a reference where the row names one.
+Each of these runs over generated input beside the corpus, and compares with a reference where the bullet names one.
 
 - JSON `Paths`: generated records written compact, spaced and with escaped keys and strings. Every slot is compared with serde_json reading the text into a tree: the value's text, its type and the kind of miss. A record cut at a random byte keeps each answer or says malformed, and a string cut at every byte is whole or malformed.
 - JSON `KeyIndex`: generated objects with repeated keys. The index must give each member's decoded name and exact span. A splice of random strips and sets is held to a model. serde_json reads the result as the same object, every other member's bytes are kept, and a tail read equals the forward read's last member for every name.
@@ -217,7 +217,7 @@ Each of these runs over generated input beside the corpus, and compares with a r
 
 ## User agent and read tests
 
-`crates/grippo/src/sub/ua/ua/tests.rs` reads uap-core's test files from the directory `GRIPPO_UAP_CORE` names. That test is ignored by default and prints a message when the variable is unset. Each string gets the file's expected answer and ua-parser's answer, on the string and on its upper- and lower-cased forms. Generated strings are checked against ua-parser's answer on hand-written rules. Hand-written tables cover a bad pattern, a family template with no group (rejected with `MissingGroup`) and an empty table. `crates/grippo/benches/ua.rs` times each domain against ua-parser from the same directory.
+`crates/grippo/src/sub/ua/ua/tests.rs` reads uap-core's test files from the directory `GRIPPO_UAP_CORE` names. That test is ignored by default and prints a message when the variable is unset. Each string gets the file's expected answer, and ua-parser's answer on the string and on its upper- and lower-cased forms. Generated strings are checked against ua-parser's answer on hand-written rules. Hand-written tables cover a bad pattern, a family template with no group (rejected with `MissingGroup`) and an empty table. `crates/grippo/benches/ua.rs` times each domain against ua-parser from the same directory.
 
 The reads differential test mutates the corpus's JSON records (cut, flipped bytes, bad escapes, control characters, stray punctuation, bytes that aren't UTF-8 and deep nesting) and holds every way of reading a path to what `find` gives for it alone. A second check holds `find` to serde_json. The differential test runs on x86_64 and aarch64, and `PROPTEST_CASES` sets its case count.
 
