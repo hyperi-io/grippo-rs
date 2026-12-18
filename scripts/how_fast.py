@@ -19,9 +19,9 @@ cross-check and never set against instructions.
     hyperi-ai remote run --quiet -- python3 scripts/how_fast.py \\
         --out how_fast.tsv --revision "$(git rev-parse --short=9 HEAD)"
     scripts/how_fast.py --dry        # build, list arms and check equality only
-    scripts/how_fast.py --readme how_fast.tsv   # the How fast table in docs/performance.md, from a run's TSV
-    scripts/how_fast.py --readme how_fast.tsv --chart docs/img   # and the chart beside it, light and dark
-    scripts/how_fast.py --table how_fast.tsv    # every average, with its rows and losses
+    scripts/how_fast.py --readme docs/data/how-fast.tsv   # the How fast table in docs/performance.md, from a run's TSV
+    scripts/how_fast.py --readme docs/data/how-fast.tsv --chart docs/img   # and the chart beside it, light and dark
+    scripts/how_fast.py --table docs/data/how-fast.tsv    # every average, with its rows and losses
 
 A pair counts only when both arms give the same result: the example asserts it
 in setup, the two arms print equal checksums at one run length, or
@@ -417,7 +417,7 @@ DIGITS = Group(
     (
         *versus(
             "Read a decimal number",
-            "std str::parse::<u64>",
+            "std `str::parse::<u64>`",
             Equal.ASSERTED,
             [(f"kernel/{n}", f"std/{n}") for n in (1, 2, 3, 4, 8, 13, 18, 19)],
         ),
@@ -1246,7 +1246,7 @@ README_ROWS = (
         "Read a decimal number",
         "`str::parse`",
         "Read a decimal number",
-        "std str::parse::<u64>",
+        "std `str::parse::<u64>`",
     ),
     *(
         (

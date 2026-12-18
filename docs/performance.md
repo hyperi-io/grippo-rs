@@ -25,12 +25,12 @@ The README summary rounds those ratios into CPU savings by job:
 <summary>Instruction savings by job and alternative, largest first</summary>
 
 | Job | Against | Fewer instructions |
-| --- | --- | --- |
+| --- | --- | ---: |
 | Run a stock grok pattern (`^%{NAME}$`) | the `grok` crate | 38.3x |
 | Run a grok pattern | the `grok` crate | 20.3x |
 | Read W3C log lines | the csv crate | 14.4x |
-| Test an address against a list of networks | a hand-written matcher that parses CIDRs per call | 12.0x |
-| Split a stream into records | serde_json | 6.0x |
+| Test an address against a list of networks | a hand-written matcher that parses CIDRs per call | 11.9x |
+| Split a stream into records | serde_json | 5.4x |
 | Read CSV | the csv crate | 5.3x |
 | Run a stock grok pattern (`^%{NAME}$`) | regex `captures` | 3.7x |
 | Write parsed fields as JSON | serde_json `Value` built by hand | 3.5x |
