@@ -135,7 +135,7 @@ Counted on a bench host (an Intel Core i7-1255U, one core pinned), release build
 | Pick the first of 986 CEL rules that matches | two sonic-rs 0.5.12 reads and a HashMap lookup, hand-written | 1.68 | 24 | set/swapped_miss vs hand/swapped_miss (1.14) |
 | Filter JSON records with a CEL expression | sonic-rs 0.5.12 reads, hand-written | 1.96 | 23 | num/lowered vs num/hand (1.12) |
 | Test an address against a list of networks | a hand-written matcher (std predicates, CIDR parsed each call) | 12.0 | 2 | set/typical vs hand/typical (1.72) |
-| Read a decimal number | std str::parse::<u64> | 1.73 | 8 | kernel/4 vs std/4 (1.22) |
+| Read a decimal number | std `str::parse::<u64>` | 1.73 | 8 | kernel/4 vs std/4 (1.22) |
 | Read a decimal number | std parse of a trimmed Content-Length | 1.75 | 4 | http/4 vs http-std/4 (1.71) |
 
 `scripts/how_fast.py --table how_fast.tsv` prints this table, the cycles cross-check and every loss from the TSV a run writes.

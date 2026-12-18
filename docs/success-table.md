@@ -6,7 +6,6 @@ Both trees were built the same way in one directory on the bench host: release p
 
 Before is 0.4.0 and after is 0.5.0. A row is `faster` or `slower` past 2% and `same` inside it. Rows from the `vs_crates` bench include the alternatives' own arms, and the `W*/control` rows are the harness with no work in it. Where grippo loses to the alternative the verdict names it.
 
-
 ## 0.5.0 against 0.4.0
 
 **0.5.0 takes fewer instructions than 0.4.0 on 809 of 1,782 rows, within 2% of them on 902 and more than 2% more on 71. 52 rows still cost more instructions than the alternative a developer would use.**
@@ -78,38 +77,38 @@ W1 to W7 CPU time is a second pass, pinned after a 45 s warm-up, on the median o
 
 | Row | Before | After | Delta | Note |
 | --- | ---: | ---: | ---: | --- |
-| instr_cel_parse/refuse-span | 15,949,570 | 96,056,288 | +502.2% |  |
-| instr_json_frame/lf-ndjson-scanner-chunk | 82,576 | 162,195 | +96.4% |  |
-| instr_json_frame/lf-ndjson-chunk | 99,832 | 149,954 | +50.2% |  |
-| vs_crates/syslog_anchored.grippo.early_miss | 148.3 | 206.7 | +39.4% |  |
+| instr_cel_parse/refuse-span | 15,949,570 | 96,056,288 | +502.2% | |
+| instr_json_frame/lf-ndjson-scanner-chunk | 82,576 | 162,195 | +96.4% | |
+| instr_json_frame/lf-ndjson-chunk | 99,832 | 149,954 | +50.2% | |
+| vs_crates/syslog_anchored.grippo.early_miss | 148.3 | 206.7 | +39.4% | |
 | instr_grok_list/cold-5424-regex | 2,124,945 | 2,709,456 | +27.5% | the alternative's own arm |
 | instr_grok_list/cold-5424-regex-first | 2,125,159 | 2,708,726 | +27.5% | the alternative's own arm |
-| instr_set/first/absent | 753.0 | 897.1 | +19.1% |  |
-| instr_set/set/absent | 752.0 | 881.1 | +17.2% |  |
-| instr_scrub/text-url | 40,567 | 45,421 | +12.0% |  |
-| vs_crates/kv.grippo.late_miss | 381.6 | 415.8 | +9.0% |  |
-| instr_scrub/cold-scrub-clean-first | 485,966,616 | 527,456,462 | +8.5% |  |
-| instr_scrub/json1k-clean | 100,282 | 108,656 | +8.4% |  |
-| instr_scrub/cold-scrub-first | 487,421,810 | 527,445,264 | +8.2% |  |
-| instr_scrub/cold-scrub | 483,151,825 | 522,281,345 | +8.1% |  |
-| instr_strmatch/x-byte-count | 275.0 | 297.0 | +8.0% |  |
-| instr_xml_fields/docs-parse | 420,998 | 453,941 | +7.8% |  |
-| instr_scrub/cold-scrub-clean | 484,605,347 | 520,922,748 | +7.5% |  |
-| instr_paths_small/json-small-get1f-walk | 698.1 | 745.8 | +6.8% |  |
+| instr_set/first/absent | 753.0 | 897.1 | +19.1% | |
+| instr_set/set/absent | 752.0 | 881.1 | +17.2% | |
+| instr_scrub/text-url | 40,567 | 45,421 | +12.0% | |
+| vs_crates/kv.grippo.late_miss | 381.6 | 415.8 | +9.0% | |
+| instr_scrub/cold-scrub-clean-first | 485,966,616 | 527,456,462 | +8.5% | |
+| instr_scrub/json1k-clean | 100,282 | 108,656 | +8.4% | |
+| instr_scrub/cold-scrub-first | 487,421,810 | 527,445,264 | +8.2% | |
+| instr_scrub/cold-scrub | 483,151,825 | 522,281,345 | +8.1% | |
+| instr_strmatch/x-byte-count | 275.0 | 297.0 | +8.0% | |
+| instr_xml_fields/docs-parse | 420,998 | 453,941 | +7.8% | |
+| instr_scrub/cold-scrub-clean | 484,605,347 | 520,922,748 | +7.5% | |
+| instr_paths_small/json-small-get1f-walk | 698.1 | 745.8 | +6.8% | |
 | instr_scrub/cold-scrub-hand-first | 224,666,754 | 239,634,089 | +6.7% | the alternative's own arm |
 | instr_scrub/cold-scrub-hand | 224,786,489 | 239,712,357 | +6.6% | the alternative's own arm |
-| instr_detect/xml-auto | 435,720 | 464,323 | +6.6% |  |
-| instr_detect/xml-named | 434,984 | 463,281 | +6.5% |  |
-| instr_strmatch/s0-secret-sshd-window | 257.0 | 273.0 | +6.2% |  |
-| vs_crates/access_anchored.grippo.late_miss | 194.2 | 206.2 | +6.2% |  |
-| instr_scrub/net-user-regex047-cold | 81,988 | 86,502 | +5.5% |  |
-| instr_scrub/net-user-none-cold | 63,312 | 66,499 | +5.0% |  |
-| instr_strmatch/s0-password-sshd-window | 418.0 | 439.0 | +5.0% |  |
-| instr_scrub/net-user-regexmain-cold | 83,341 | 87,510 | +5.0% |  |
-| vs_crates/access.grippo.early_miss | 284.6 | 298.6 | +4.9% |  |
-| W7/compile-routing | 17,599,399 | 18,370,742 | +4.4% |  |
-| instr_grok_list/each | 2,096 | 2,187 | +4.3% |  |
-| vs_crates/firewall.grippo.hit | 9,399 | 9,799 | +4.3% |  |
+| instr_detect/xml-auto | 435,720 | 464,323 | +6.6% | |
+| instr_detect/xml-named | 434,984 | 463,281 | +6.5% | |
+| instr_strmatch/s0-secret-sshd-window | 257.0 | 273.0 | +6.2% | |
+| vs_crates/access_anchored.grippo.late_miss | 194.2 | 206.2 | +6.2% | |
+| instr_scrub/net-user-regex047-cold | 81,988 | 86,502 | +5.5% | |
+| instr_scrub/net-user-none-cold | 63,312 | 66,499 | +5.0% | |
+| instr_strmatch/s0-password-sshd-window | 418.0 | 439.0 | +5.0% | |
+| instr_scrub/net-user-regexmain-cold | 83,341 | 87,510 | +5.0% | |
+| vs_crates/access.grippo.early_miss | 284.6 | 298.6 | +4.9% | |
+| W7/compile-routing | 17,599,399 | 18,370,742 | +4.4% | |
+| instr_grok_list/each | 2,096 | 2,187 | +4.3% | |
+| vs_crates/firewall.grippo.hit | 9,399 | 9,799 | +4.3% | |
 | instr_time/invalid_syslog/hand | 26,669 | 27,671 | +3.8% | the alternative's own arm |
 | W1/control | 654.0 | 677.0 | +3.5% | harness control, no work in it |
 | W2/control | 654.0 | 677.0 | +3.5% | harness control, no work in it |
@@ -118,36 +117,36 @@ W1 to W7 CPU time is a second pass, pinned after a 45 s warm-up, on the median o
 | W5/control | 654.0 | 677.0 | +3.5% | harness control, no work in it |
 | W6/control | 654.0 | 677.0 | +3.5% | harness control, no work in it |
 | W7/control | 654.0 | 677.0 | +3.5% | harness control, no work in it |
-| instr_scrub/json200-clean | 24,630 | 25,486 | +3.5% |  |
-| instr_scrub/fields-clone | 663.0 | 686.0 | +3.5% |  |
-| instr_scrub/text-url-password | 41,081 | 42,467 | +3.4% |  |
-| instr_xml_fields/events-parse | 72,683 | 75,121 | +3.4% |  |
-| instr_scrub/net-user-regex047-warm | 45,415 | 46,887 | +3.2% |  |
-| instr_xml_repeats/events-parse | 71,311 | 73,595 | +3.2% |  |
-| instr_strmatch/s0-password-long-window | 502.0 | 518.0 | +3.2% |  |
-| instr_strmatch/s0-secret-long-window | 502.0 | 518.0 | +3.2% |  |
-| vs_crates/access.grippo.late_miss | 884.7 | 912.1 | +3.1% |  |
-| instr_scrub/net-user-regexmain-warm | 46,529 | 47,954 | +3.1% |  |
-| instr_ua/grippo/device | 47,984 | 49,358 | +2.9% |  |
+| instr_scrub/json200-clean | 24,630 | 25,486 | +3.5% | |
+| instr_scrub/fields-clone | 663.0 | 686.0 | +3.5% | |
+| instr_scrub/text-url-password | 41,081 | 42,467 | +3.4% | |
+| instr_xml_fields/events-parse | 72,683 | 75,121 | +3.4% | |
+| instr_scrub/net-user-regex047-warm | 45,415 | 46,887 | +3.2% | |
+| instr_xml_repeats/events-parse | 71,311 | 73,595 | +3.2% | |
+| instr_strmatch/s0-password-long-window | 502.0 | 518.0 | +3.2% | |
+| instr_strmatch/s0-secret-long-window | 502.0 | 518.0 | +3.2% | |
+| vs_crates/access.grippo.late_miss | 884.7 | 912.1 | +3.1% | |
+| instr_scrub/net-user-regexmain-warm | 46,529 | 47,954 | +3.1% | |
+| instr_ua/grippo/device | 47,984 | 49,358 | +2.9% | |
 | vs_crates/kv.grok_crate.late_miss | 6,914 | 7,105 | +2.8% | the alternative's own arm |
-| instr_set/first/ecs_fault | 30,532 | 31,317 | +2.6% |  |
-| instr_scrub/text-many-tokens | 646,445 | 663,012 | +2.6% |  |
-| instr_set/set/ecs_fault | 30,525 | 31,300 | +2.5% |  |
-| instr_strmatch/s0-password-short-window | 238.0 | 244.0 | +2.5% |  |
-| instr_strmatch/s0-secret-short-window | 238.0 | 244.0 | +2.5% |  |
+| instr_set/first/ecs_fault | 30,532 | 31,317 | +2.6% | |
+| instr_scrub/text-many-tokens | 646,445 | 663,012 | +2.6% | |
+| instr_set/set/ecs_fault | 30,525 | 31,300 | +2.5% | |
+| instr_strmatch/s0-password-short-window | 238.0 | 244.0 | +2.5% | |
+| instr_strmatch/s0-secret-short-window | 238.0 | 244.0 | +2.5% | |
 | vs_crates/access_anchored.regex_reuse.hit | 22,149 | 22,703 | +2.5% | the alternative's own arm |
 | vs_crates/access_anchored.regex.hit | 22,335 | 22,888 | +2.5% | the alternative's own arm |
-| instr_syslog/nopri-lines | 2,329 | 2,385 | +2.4% |  |
-| vs_crates/access.grippo.hit | 9,496 | 9,720 | +2.4% |  |
+| instr_syslog/nopri-lines | 2,329 | 2,385 | +2.4% | |
+| vs_crates/access.grippo.hit | 9,496 | 9,720 | +2.4% | |
 | vs_crates/access.regex_reuse.hit | 27,600 | 28,248 | +2.3% | the alternative's own arm |
 | vs_crates/access.regex.hit | 27,772 | 28,420 | +2.3% | the alternative's own arm |
 | instr_set/hand/swapped_miss | 2,222 | 2,271 | +2.2% | the alternative's own arm |
 | vs_crates/kv.grok_crate.hit | 10,902 | 11,140 | +2.2% | the alternative's own arm |
-| instr_syslog/shaped-no-evidence | 3,356 | 3,426 | +2.1% |  |
-| instr_strmatch/x-once-start-for | 479.0 | 489.0 | +2.1% |  |
-| instr_syslog/no-timestamp | 3,328 | 3,397 | +2.1% |  |
-| instr_syslog/plain-through-nopri | 3,548 | 3,621 | +2.1% |  |
-| instr_syslog/plain3164 | 3,631 | 3,705 | +2.0% |  |
+| instr_syslog/shaped-no-evidence | 3,356 | 3,426 | +2.1% | |
+| instr_strmatch/x-once-start-for | 479.0 | 489.0 | +2.1% | |
+| instr_syslog/no-timestamp | 3,328 | 3,397 | +2.1% | |
+| instr_syslog/plain-through-nopri | 3,548 | 3,621 | +2.1% | |
+| instr_syslog/plain3164 | 3,631 | 3,705 | +2.0% | |
 | instr_grok_list/regex-5424-sd | 17,388 | 17,742 | +2.0% | the alternative's own arm |
 
 - The `instr_scrub` rows move with their hand-written arms (cold-scrub-hand +6.6%, cold-scrub +8.1%). The committed corpus differs between the two trees, so those rows move with the data as well as the code.
