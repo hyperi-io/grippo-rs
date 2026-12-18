@@ -6,6 +6,11 @@ How fast grippo is on each job against what you'd use without it, and the condit
 
 The README's five jobs are below, and the 22 rows behind them give fewer instructions as the geometric mean (the fair average for ratios) of the other code's instructions over grippo's across a job's rows, on the tuned build without PGO or BOLT.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/how-fast-dark.svg">
+  <img alt="Dot plot of grippo's gain on 22 rows on a log axis: grippo takes fewer instructions than the alternative on every job shown, from level on the wrapped INI, TOML, MessagePack and protobuf crates to about 38x on the grok crate" src="img/how-fast-light.svg">
+</picture>
+
 | Job | grippo uses |
 | --- | --- |
 | Grok patterns | about 3x less CPU than regex, 20x+ less than the grok crate |
@@ -261,7 +266,7 @@ python3 scripts/bench_optimised.py instr_strmatch --instructions --side --pin 0 
 python3 scripts/bench_optimised.py instr_strmatch --instructions --base SHA --features strmatch   # your tree against a revision
 cargo bench --bench vs_crates --features grok --no-run         # then scripts/bench_vs_crates.py --exe ./vs_crates --pin 0 --warmup 45
 python3 scripts/how_fast.py --out how_fast.tsv                 # the How fast table's run
-python3 scripts/how_fast.py --readme how_fast.tsv              # print the table
+python3 scripts/how_fast.py --readme how_fast.tsv --chart docs/img   # print the table, write the chart
 ```
 
 `--base REV` builds REV and your tree in one worktree, because the same code built in another directory doesn't count the same. On a hybrid CPU pin it with `--pin`.

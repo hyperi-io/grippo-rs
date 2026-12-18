@@ -20,6 +20,7 @@ cross-check and never set against instructions.
         --out how_fast.tsv --revision "$(git rev-parse --short=9 HEAD)"
     scripts/how_fast.py --dry        # build, list arms and check equality only
     scripts/how_fast.py --readme how_fast.tsv   # the How fast table in docs/performance.md, from a run's TSV
+    scripts/how_fast.py --readme how_fast.tsv --chart docs/img   # and the chart beside it, light and dark
     scripts/how_fast.py --table how_fast.tsv    # every average, with its rows and losses
 
 A pair counts only when both arms give the same result: the example asserts it
@@ -44,6 +45,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 import bench_optimised
 import bench_vs_crates
@@ -1271,8 +1273,42 @@ def ratio_x(ratio: float) -> str:
     return f"{ratio:.1f}x"
 
 
-def readme_table(rows: list[Row]) -> list[str]:
-    """The How fast table in docs/performance.md: a row a job, largest first, against what a developer would use."""
+@dataclass(frozen=True, slots=True)
+class Figure:
+    """One How fast row: a job against an alternative and the means it shows.
+
+    Attributes:
+        job: What the code does.
+        alternative: What a developer would use instead.
+        found: The geometric means the row shows, one for each source it joins.
+    """
+
+    job: str
+    alternative: str
+    found: tuple[float, ...]
+
+    @property
+    def label(self) -> str:
+        """The figure as the docs table prints it."""
+        low, high = ratio_x(min(self.found)), ratio_x(max(self.found))
+        if low == high and len(self.found) > 1:
+            return f"about {low.removesuffix('.0x')}x"
+        return low if low == high else f"{low} to {high}"
+
+    @property
+    def position(self) -> float:
+        """Where the chart puts the dot: the middle of the figure's range."""
+        return math.sqrt(min(self.found) * max(self.found))
+
+
+def largest_first(shown: dict[tuple[str, str], list[float]]) -> list[Figure]:
+    """Order the rows the docs show, the largest figure first."""
+    ordered = sorted(shown.items(), key=lambda kv: -max(kv[1]))
+    return [Figure(job, alt, tuple(found)) for (job, alt), found in ordered]
+
+
+def readme_figures(rows: list[Row]) -> list[Figure]:
+    """The rows behind the How fast table and chart, the largest figure first."""
     means: dict[tuple[str, str], float] = {}
     for (job, alternative), found in grouped(rows).items():
         key = (job, unversioned(alternative))
@@ -1285,18 +1321,143 @@ def readme_table(rows: list[Row]) -> list[str]:
         if key not in means:
             raise SystemExit(f"no counted rows for {source_job} / {key[1]}")
         shown.setdefault((job, alternative), []).append(means[key])
+    return largest_first(shown)
+
+
+def table_lines(figures: list[Figure]) -> list[str]:
+    """The How fast table in docs/performance.md, a row a job, largest first."""
     lines = [
         "| Job | Against | Fewer instructions |",
         "| --- | --- | ---: |",
     ]
-    for (job, alternative), found in sorted(shown.items(), key=lambda kv: -max(kv[1])):
-        low, high = ratio_x(min(found)), ratio_x(max(found))
-        if low == high and len(found) > 1:
-            figure = f"about {low.removesuffix('.0x')}x"
-        else:
-            figure = low if low == high else f"{low} to {high}"
-        lines.append(f"| {job} | {alternative} | {figure} |")
+    lines.extend(f"| {f.job} | {f.alternative} | {f.label} |" for f in figures)
     return lines
+
+
+def readme_table(rows: list[Row]) -> list[str]:
+    """The How fast table in docs/performance.md, from a run's rows."""
+    return table_lines(readme_figures(rows))
+
+
+@dataclass(frozen=True, slots=True)
+class Theme:
+    """The chart palette for one canvas, from the docs chart standard.
+
+    Attributes:
+        canvas: The background.
+        ink: Labels and the 1x rule.
+        muted: Axis text and the alternative's name.
+        grid: Tick lines.
+        dot: The dots and their stems.
+    """
+
+    canvas: str
+    ink: str
+    muted: str
+    grid: str
+    dot: str
+
+
+# Ink meets 4.5:1 and the grid 3:1 on their canvas, which the tests check.
+THEMES = {
+    "light": Theme("#FFFFFF", "#000647", "#767676", "#949494", "#0072B2"),
+    "dark": Theme("#0D1117", "#E6EDF3", "#8B949E", "#6E7681", "#56B4E9"),
+}
+
+AXIS_MIN = 1.0
+AXIS_MAX = 40.0
+AXIS_TICKS = (1, 2, 5, 10, 20, 40)
+CHART_FONT = "-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif"
+LABEL_WIDTH = 350
+PLOT_WIDTH = 440
+VALUE_WIDTH = 110
+ROW_HEIGHT = 38
+TOP = 16
+FOOT = 64
+
+
+def axis_x(ratio: float) -> float:
+    """Return the x of a ratio on the log axis, clamped to its ends."""
+    clamped = min(max(ratio, AXIS_MIN), AXIS_MAX)
+    return LABEL_WIDTH + PLOT_WIDTH * math.log(clamped) / math.log(AXIS_MAX)
+
+
+def chart_text(text: str) -> str:
+    """Return a label as SVG text: no backticks and the XML characters escaped."""
+    return escape(text.replace("`", ""))
+
+
+def chart_svg(figures: list[Figure], theme: Theme) -> str:
+    """Draw the figures as a dot plot on a log axis, a row a job in the order given."""
+    width = LABEL_WIDTH + PLOT_WIDTH + VALUE_WIDTH
+    bottom = TOP + ROW_HEIGHT * len(figures)
+    height = bottom + FOOT
+    title = "grippo against the alternative, fewer instructions"
+    out = [
+        (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"'
+            f' viewBox="0 0 {width} {height}" role="img" font-family="{CHART_FONT}">'
+        ),
+        f"<title>{title}</title>",
+        f'<rect width="{width}" height="{height}" fill="{theme.canvas}"/>',
+    ]
+    for tick in AXIS_TICKS:
+        x = axis_x(tick)
+        out.append(
+            f'<line x1="{x:.1f}" y1="{TOP}" x2="{x:.1f}" y2="{bottom}"'
+            f' stroke="{theme.grid}" stroke-width="1"/>'
+        )
+        out.append(
+            f'<text x="{x:.1f}" y="{bottom + 18}" text-anchor="middle" font-size="12"'
+            f' fill="{theme.muted}">{tick}x</text>'
+        )
+    x_one = axis_x(1)
+    out.append(
+        f'<line x1="{x_one:.1f}" y1="{TOP}" x2="{x_one:.1f}" y2="{bottom}"'
+        f' stroke="{theme.ink}" stroke-width="1.5"/>'
+    )
+    caption_x = LABEL_WIDTH + PLOT_WIDTH / 2
+    out.append(
+        f'<text x="{caption_x:.1f}" y="{bottom + 42}" text-anchor="middle"'
+        f' font-size="12" fill="{theme.muted}">'
+        "Fewer instructions than the alternative (log scale, 1x is equal)</text>"
+    )
+    for row, figure in enumerate(figures):
+        y = TOP + ROW_HEIGHT * row + ROW_HEIGHT / 2
+        x = axis_x(figure.position)
+        out.append(
+            f'<text x="{LABEL_WIDTH - 14}" y="{y - 3:.1f}" text-anchor="end"'
+            f' font-size="13" fill="{theme.ink}">{chart_text(figure.job)}</text>'
+        )
+        out.append(
+            f'<text x="{LABEL_WIDTH - 14}" y="{y + 12:.1f}" text-anchor="end"'
+            f' font-size="11.5" fill="{theme.muted}">'
+            f"against {chart_text(figure.alternative)}</text>"
+        )
+        out.append(
+            f'<line x1="{x_one:.1f}" y1="{y:.1f}" x2="{x:.1f}" y2="{y:.1f}"'
+            f' stroke="{theme.dot}" stroke-width="2"/>'
+        )
+        out.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5" fill="{theme.dot}"/>')
+        out.append(
+            f'<text x="{x + 11:.1f}" y="{y + 4:.1f}" font-size="13"'
+            f' font-weight="600" fill="{theme.ink}" stroke="{theme.canvas}"'
+            f' stroke-width="4" stroke-linejoin="round" paint-order="stroke">'
+            f"{figure.label}</text>"
+        )
+    out.append("</svg>")
+    return "\n".join(out) + "\n"
+
+
+def write_charts(figures: list[Figure], directory: Path) -> list[Path]:
+    """Write how-fast-light.svg and how-fast-dark.svg and return their paths."""
+    directory.mkdir(parents=True, exist_ok=True)
+    written = []
+    for name, theme in THEMES.items():
+        path = directory / f"how-fast-{name}.svg"
+        path.write_text(chart_svg(figures, theme), encoding="utf-8", newline="\n")
+        written.append(path)
+    return written
 
 
 def cycle_agreement(rows: list[Row]) -> tuple[int, list[str], int]:
@@ -1397,7 +1558,16 @@ def main() -> None:
         help="build, list arms and check equality, measure nothing",
     )
     parser.add_argument(
-        "--readme", type=Path, metavar="TSV", help="print the How fast table (docs/performance.md) from a TSV"
+        "--readme",
+        type=Path,
+        metavar="TSV",
+        help="print the How fast table (docs/performance.md) from a TSV",
+    )
+    parser.add_argument(
+        "--chart",
+        type=Path,
+        metavar="DIR",
+        help="with --readme, write how-fast-light.svg and how-fast-dark.svg to DIR",
     )
     parser.add_argument(
         "--table",
@@ -1406,8 +1576,13 @@ def main() -> None:
         help="print every average, the cycles cross-check and the losses from a TSV",
     )
     opts = parser.parse_args()
+    if opts.chart and not opts.readme:
+        parser.error("--chart needs --readme TSV, the run it draws")
     if opts.readme:
-        print("\n".join(readme_table(load_tsv(opts.readme))))
+        figures = readme_figures(load_tsv(opts.readme))
+        print("\n".join(table_lines(figures)))
+        if opts.chart:
+            write_charts(figures, opts.chart)
         return
     if opts.table:
         report(load_tsv(opts.table))
