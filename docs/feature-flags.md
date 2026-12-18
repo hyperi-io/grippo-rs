@@ -18,7 +18,7 @@ The default features are `strmatch` and `parse`, and they build for `wasm32-wasi
 | `decode-zstd` | `false` | `Codec::Zstd`, as `zstd`, with no wasm32 build |
 | [`domain`](domain.md) | `false` | `domain::split`, a host name at its public suffix |
 | [`expr`](expr.md) | `false` | `expr::Program`: CEL filters with no interpreter |
-| [`expr-cel`](cel-fallback.md) | `false` | CEL that `expr` can't lower, run on cel-rust |
+| [`expr-cel`](cel-fallback.md) | `false` | CEL that `expr` can't [lower](grok.md), run on cel-rust |
 | [`expr-cel-pratt`](cel-fallback.md#parsing) | `false` | Pratt parsing with the environment's macros and offsets |
 | [`field`](field.md) | `false` | `field::FIELDS`, `field::Edge` and `grippo::ip` |
 | `format-access` | `false` | `format::access::{nginx, apache}`, from a format string |

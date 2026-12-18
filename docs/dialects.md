@@ -43,7 +43,7 @@ Groups, flags and the backtracking cases:
 - `(?<name>...)` - a group named by an ASCII letter then letters and digits
 - `(?s)`, `(?-s)`, `(?s:...)` - the dot matching every character
 - a leading `(?i)` on its own - ASCII case folding for that pattern alone, in a set too
-- possessive `*+ ++ ?+ {n,m}+`, atomic `(?>...)`, lookaround, `\1`, `\k<name>` - the backtracking tier with `backtracking(true)`
+- possessive `*+ ++ ?+ {n,m}+`, atomic `(?>...)`, lookaround, `\1`, `\k<name>` - the backtracking [tier](strmatch.md#tiers) with `backtracking(true)`
 
 It refuses, by name:
 
@@ -197,4 +197,4 @@ Each dialect is checked against the engine it reads: `java.util.regex` for Java,
 - The Python character tables are written from CPython itself.
 - Fewer patterns read without the backtracking tier, because the ones that need it are refused as well.
 
-See [strmatch](strmatch.md) for the tiers a dialect pattern lands on.
+See [`strmatch`](strmatch.md#tiers) for the tiers a dialect pattern lands on.

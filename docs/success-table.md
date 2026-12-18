@@ -2,7 +2,7 @@
 
 Every row of the success table that has a figure on both 0.5.0 (the Gunrain grind) and 0.4.0. The verdict comes first, then every row by source. [performance.md](performance.md#where-alternatives-win) has where an alternative still wins.
 
-Both trees were built the same way in one directory on the bench host: release profile, fat LTO, `-C target-cpu=x86-64-v3` with PCLMULQDQ, glibc malloc with `tcache_count=4096`, one fast core pinned. A figure is `instructions:u` an iteration, the count at N less the count at a warm N a fifth the size, so a one-time lazy build drops out. The 0.4.0 side is the `v0.4.0` tag with the 0.5.0 bench sources ported onto it. A tier is the engine a row ran on, where the bench reports one.
+Both trees were built the same way in one directory on the bench host: release profile, fat LTO, `-C target-cpu=x86-64-v3` with PCLMULQDQ, glibc malloc with `tcache_count=4096`, one fast core pinned. A figure is `instructions:u` an iteration, the count at N less the count at a warm N a fifth the size, so a one-time lazy build drops out. The 0.4.0 side is the `v0.4.0` tag with the 0.5.0 bench sources ported onto it. A [tier](strmatch.md#tiers) is the engine a row ran on, where the bench reports one.
 
 Before is 0.4.0 and after is 0.5.0. A row is `faster` or `slower` past 2% and `same` inside it. Rows from the `vs_crates` bench include the alternatives' own arms, and the `W*/control` rows are the harness with no work in it. Where grippo loses to the alternative the verdict names it.
 
@@ -2132,3 +2132,4 @@ W1 to W7 CPU time is a second pass, pinned after a 45 s warm-up, on the median o
 | No 0.4.0 figure: the arm calls scrub_text, which v0.4.0 does not have | 1 |
 | No 0.5.0 figure: the arm was renamed or removed (all `instr_time`, where the jiff and chrono arms carry their crate version) | 115 |
 
+See [the benchmarks](benchmarks.md) for how each figure is measured.

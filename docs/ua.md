@@ -45,7 +45,7 @@ An empty regex is rejected, where ua-parser would match every string with it.
 
 A lookup doesn't run every regex. grippo walks each rule's regex for the literals any match must contain and tries the rules whose literals appear in the string. It also tries the rules with no literal worth searching for, in rule order, until one matches. The regex still runs on each candidate, so the answer is always the regex's.
 
-`UaParser::tier_counts(domain)` says how many of a domain's rules run on each `strmatch` tier. See [how a lookup compares with ua-parser](performance.md) for the cost.
+`UaParser::tier_counts(domain)` says how many of a domain's rules run on each `strmatch` [tier](strmatch.md#tiers). See [how a lookup compares with ua-parser](performance.md) for the cost.
 
 Every string in uap-core's test files gets ua-parser's answer, as written, upper-cased and lower-cased.
 

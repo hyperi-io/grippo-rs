@@ -4,7 +4,7 @@ A test here counts when its area runs on real data someone else wrote. Hand-writ
 
 Hand-written strings test what the author imagined. Real logs carry what nobody imagined: a Windows-1252 byte inside a firewall message, a CEF value with `\=` in it, a 20 KB structured-data block, a scanner's `\x16\x03` where the request line should be.
 
-So every area runs a `for_each_record` loop over at least one real source: each parser, framing, grok and its stock formats, the field scanners, `strmatch`, scrub, CEL, JSON, XML, time, convert, uri, ua, domain and the decoders. Hand-written cases are still welcome. They're fast, they pin one specific case, and they say exactly what broke. They're never the primary or only data for an area.
+So every area runs a `for_each_record` loop over at least one real source: each parser, framing, grok and its stock formats, the [field scanners](field.md), `strmatch`, scrub, CEL, JSON, XML, time, convert, uri, ua, domain and the decoders. Hand-written cases are still welcome. They're fast, they pin one specific case, and they say exactly what broke. They're never the primary or only data for an area.
 
 A change to an area that has no real source isn't done. Find one, or say in the PR which sources you tried and why none fit.
 
@@ -177,7 +177,7 @@ The CEL filter tests in `crates/grippo/src/sub/expr/expr/cel_interpreter_tests.r
 
 The named cases are a pilot deployment's DNS filters, the type, presence and number edges, the `size()` and `int()` edges, a NaN against each ordering, and how deep a `+` chain may go. The `size()` and `int()` edges cover multi-byte strings, empty values, missing fields, a string that isn't an int and a double past `i64`. Every line of the naughty-strings list runs through `size()` on both sides.
 
-With the `expr-cel` feature on, every filter and value those tests generate also runs through the fallback and has to give the lowered answer, error kind included. More tests add:
+With the `expr-cel` feature on, every filter and value those tests generate also runs through the fallback and has to give the [lowered](grok.md#what-lowers-to-native-steps) answer, error kind included. More tests add:
 
 - `has()` of a bare name and root keys holding a dot, under all eight mixes of `root_presence`, `missing_parent_false` and `dotted_root_keys`.
 - The same mixes over each corpus JSON file's own fields on up to 20 of its records, JSONTestSuite's malformed documents included, and the raw JSON fault tables on both engines.
@@ -226,7 +226,7 @@ Where the corpus is thin, and what we tried:
 - GELF. No GELF messages under a licence we can ship. go-gelf holds its samples inside Go code, and a log shipper's GELF test builds its own. The gelf parser runs over the corpus JSON records instead, which checks it doesn't fall over and nothing more.
 - W3C with quoted values. IIS writes `+` for a space, so the IIS logs in the corpus hold no quote, and a proxy's quoted `cs(User-Agent)` is read from hand-written rows only.
 - CRI. A handful of lines, lifted from the container parser tests of the OpenTelemetry Collector and a log shipper. The search found no published raw CRI log file.
-- Protobuf. One OTLP logs export. The protobuf conformance suite is binary and lives in a large repo, so it's not in yet.
+- Protobuf. One [OTLP](formats.md#otlp-protobuf) logs export. The protobuf conformance suite is binary and lives in a large repo, so it's not in yet.
 - compose. It has no input format of its own. Its parts are the field scanners, which the corpus does cover.
 - Java and strftime date patterns. Those corpora are patterns, not data, and still come in through `GRIPPO_JAVA_DATE_FORMATS` and `GRIPPO_STRFTIME_DATE_FORMATS`.
 

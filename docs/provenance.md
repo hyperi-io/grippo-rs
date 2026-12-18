@@ -20,7 +20,7 @@ This table lists each part of the engine and where it goes in grippo.
 
 ## Where each grippo module came from
 
-The crate scaffold and the tier enum are written new. This table covers the parser, format, grok, `strmatch`, scrub and time modules, grouped by how each arrived.
+The crate scaffold and the [tier](strmatch.md#tiers) enum are written new. This table covers the parser, format, grok, `strmatch`, scrub and time modules, grouped by how each arrived.
 
 | Module | Origin |
 | --- | --- |
@@ -48,7 +48,7 @@ Credits behind those rows:
 - Cisco's ESM guide (<https://www.cisco.com/c/en/us/td/docs/ios/netmgmt/configuration/guide/12_2sr/nm_12_2sr_book/nm_esm_syslog.html>) and IOS XR logging guide (<https://www.cisco.com/c/en/us/td/docs/routers/xr12000/software/xr12k_r4-3/system_monitoring/configuration/guide/b_sysmon_cg43xxr12k/b_sysmon_cg43xr12k_chapter_0101.pdf>) supply the Cisco header lines the syslog tests quote.
 - The strptime reader in the time module is ported from chrono (MIT or Apache-2.0), and the grok date matcher follows chrono's grammar. `crates/grippo/LICENSES` holds the MIT notice. The timestamp tests take their forms from dateparser (MIT).
 - The scrub rules are gitleaks's rule config (MIT), and `NOTICE` holds its notice. The scrub tests are checked against its answers.
-- The PCRE2 dialect copies one table from PCRE2 (BSD-3-Clause). The Windows zone names come from CLDR (Unicode License v3). The OTLP schema comes from the OpenTelemetry protocol files (Apache-2.0). Each licence is in `crates/grippo/LICENSES`.
+- The PCRE2 dialect copies one table from PCRE2 (BSD-3-Clause). The Windows zone names come from CLDR (Unicode License v3). The [OTLP](formats.md#otlp-protobuf) schema comes from the OpenTelemetry protocol files (Apache-2.0). Each licence is in `crates/grippo/LICENSES`.
 - Credential names and text masking keep the corpus tests they had in scalo-rs, and samples of scalo-py's output check the PII layer.
 
 See [where grippo came from](origins.md) for the design story.

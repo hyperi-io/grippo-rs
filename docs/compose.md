@@ -32,7 +32,7 @@ Each part matches as follows, and mirrors the grok shown:
 | Part | Matches | Grok it mirrors |
 | --- | --- | --- |
 | `literal("GET ")` | Those bytes | `"GET "` |
-| `field("IPV4")` | A field scanner from `grippo::field::FIELDS` | `%{IPV4}` |
+| `field("IPV4")` | A [field scanner](field.md) from `grippo::field::FIELDS` | `%{IPV4}` |
 | `run(chars)` | The longest run of `chars` that lets the next part match | `[...]+` |
 | `until(" ")` | The shortest run of anything but a newline, then the literal | `"%{DATA} "` |
 | `until_next()` | The shortest non-newline run that lets the next part match | `%{DATA}` |
@@ -59,7 +59,7 @@ A part with no `start()` matches anywhere in the line, and the earliest match wi
 
 ## How it runs
 
-A composed parser gets everything grok has: the native steps over the field scanners, the regex behind them for a line the steps can't settle, `tier()`, `cost()`, `explain()` and the `grippo_parse_tier_total` counters. `build` writes the parts as the grok pattern they mean and builds it as a `Grok`, with no `GrokBuilder` option set, so a composed parser runs with no [`shadow` sampling](grok.md#what-lowers-to-native-steps). Build once at startup and share the parser. `build` takes `&self`, so one part builds many.
+A composed parser gets everything grok has: the native steps over the field scanners, the regex behind them for a line the steps can't settle, [`tier()`](strmatch.md#tiers), `cost()`, `explain()` and the `grippo_parse_tier_total` counters. `build` writes the parts as the grok pattern they mean and builds it as a `Grok`, with no `GrokBuilder` option set, so a composed parser runs with no [`shadow` sampling](grok.md#what-lowers-to-native-steps). Build once at startup and share the parser. `build` takes `&self`, so one part builds many.
 
 A composed parser and its grok form give the same fields, and cost the same or less. The cost model prices both from their steps. A stock format (`syslog`, `cef`, access logs) costs less than either, so compose the lines no stock parser reads.
 

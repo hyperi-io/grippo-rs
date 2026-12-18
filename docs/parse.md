@@ -10,7 +10,7 @@ Formats nest: syslog holds CEF, a container log line holds JSON. So one record p
 
 ## Start from a parser, not a pattern
 
-A stock parser, or a `Parser` you write from field scanners and literal tests, is native code with a known cost. The `Tier` it reports says what it runs on.
+A stock parser, or a `Parser` you write from [field scanners](field.md) and literal tests, is native code with a known cost. The [`Tier`](strmatch.md#tiers) it reports says what it runs on.
 
 1. A stock format: name it in the chain (`syslog > cef`).
 2. A format of yours: implement `Parser`, register it and name it. Give its `Signature` a literal if `auto` should find it.
@@ -18,7 +18,7 @@ A stock parser, or a `Parser` you write from field scanners and literal tests, i
 
 Reach for a stock parser or a field scanner before writing a pattern. Find what exists in [the feature flags](feature-flags.md).
 
-Regex and grok are the porting shortcut, for when you have a pattern that works and want it running today. [Grok](grok.md) lowers a pattern onto the same scanners where it can, and runs the linear regex engine where it can't. When you must use a regex, build it through `strmatch` or `Grok`, never `regex::Regex::new` on a hot path. Set `min_tier` or `strict` where a fall-through to the regex isn't acceptable.
+Regex and grok are the porting shortcut, for when you have a pattern that works and want it running today. Grok [lowers](grok.md#what-lowers-to-native-steps) a pattern onto the same scanners where it can, and runs the linear regex engine where it can't. When you must use a regex, build it through `strmatch` or `Grok`, never `regex::Regex::new` on a hot path. Set `min_tier` or `strict` where a fall-through to the regex isn't acceptable.
 
 ## A parser
 
@@ -242,7 +242,7 @@ Name the parsers in the chain. Write `auto` only where the input's format isn't 
 - A body nothing takes, or one a parser errors on, is left as written and its message field stays.
 - `detect_bodies: false` turns it off, and `candidates` limits what it detects.
 - A value is detected only where a hop says so: `each`, `field` or `auto*`.
-- `auto` tries the parsers whose signature fires: Specific before Generic, then priority, then registration order. One with no literal in its signature, such as `kv`, is never detected. Name it.
+- `auto` tries the parsers whose signature fires: Specific before Generic, then priority, then registration order. A Specific signature names one source, such as one firewall product, and a Generic one is a catch-all, such as plain syslog. One with no literal in its signature, such as `kv`, is never detected. Name it.
 
 ## Detection cost
 
@@ -509,7 +509,7 @@ Streams, container lines and JSON Pointer framing are in [the framing guide](fra
   - `continuation: []` turns the prefixes off, so only `start` decides.
   - It stops at `max_lines` (500) or `max_bytes` (1 MiB). A line longer than `max_bytes` is a record alone.
 - `otlp_json` gives each record its `resource` and `scope` as the frame's `context`, and their `schemaUrl`s as `resource_schema_url` and `scope_schema_url`, plain text. The spec's ids are case-insensitive hex, so a record's `traceId` and `spanId` are written lower case, as `otlp_protobuf` writes them.
-- `auto` frames an input whose first key is `resourceLogs` as `otlp_json`. Any other input is one record, so one transport can take OTLP/JSON exports beside single records for `auto` to parse.
+- `auto` frames an input whose first key is `resourceLogs` as `otlp_json`. Any other input is one record, so one transport can take [OTLP](formats.md#otlp-protobuf)/JSON exports beside single records for `auto` to parse.
   - Each record keeps OTLP's own field names. An app that stores another schema maps it.
   - An export with another key before `resourceLogs` is one record.
 - `otlp_protobuf` makes each log record a record of its own protobuf bytes, with its `resource` and `scope` as protobuf context and the same two schema URLs.

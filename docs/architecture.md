@@ -97,14 +97,14 @@ flowchart TB
 
 *Figure 1. L3 Components -- grippo. Caller and Sink belong to the application, and the regex engine is the `regex-automata` crate.* Up: [top of grippo-rs](../README.md). Down: [L4 Detail -- Where a pattern runs](grok.md#what-lowers-to-native-steps), [L4 Detail -- Module dependencies](#components), [L4 Detail -- Regex engine callers](#how-data-flows), [L4 Detail -- Chain parse](parse.md#the-driver), [L4 Detail -- Hop fallback](parse.md#misses-and-bounds), [L4 Detail -- Grok routes](grok.md), [L4 Detail -- Grok match, one pattern](grok.md#how-a-line-is-matched), [L4 Detail -- Grok match, regex path](grok.md#the-regex-path), [L4 Detail -- Scrub layers](scrub.md#layers), [L4 Detail -- Scrub secret rule](scrub.md#how-a-find-is-confirmed), [L4 Detail -- Strmatch classification](strmatch.md#classification), [L4 Detail -- Strmatch tier gate](strmatch.md#quality-gates-and-fall-through).
 
-The field scanners and `strmatch` are the primitives, and everything above them is built from the two and the regex engine. One use isn't drawn: every parser's signature is a `Signature`, which `grippo::strmatch` re-exports from the signature module. The formats and the parse driver read it from that module, and the formats use `strmatch` only with the `format-kv-patterns` feature. The `patterns` arrow is three separate callers, drawn in Figure 2.
+The [field scanners](field.md) and `strmatch` are the primitives, and everything above them is built from the two and the regex engine. One use isn't drawn: every parser's signature is a `Signature`, which `grippo::strmatch` re-exports from the signature module. The formats and the parse driver read it from that module, and the formats use `strmatch` only with the `format-kv-patterns` feature. The `patterns` arrow is three separate callers, drawn in Figure 2.
 
 ## How data flows
 
 1. The caller hands a record's bytes to the Parse driver, text to Scrub, or a document to XML.
 2. The Parse driver picks a parser for the record: the one the source's chain names, or, where the chain says `auto`, the candidates with a signature that fires.
 3. A format parser or a grok parser reads the record and writes fields to the Sink. One that reads an envelope returns the body's span, and the driver runs the chain's next hop on it, or on a value the parser wrote. A decoder returns the bytes it decoded, and the next hop reads those.
-4. Format and grok parsers read typed values with the field scanners. A grok pattern list that doesn't all lower, or a line its native steps can't settle, goes to the regex engine on `regex-automata`. A match that fails a lookaround check goes to `fancy-regex`. grok takes its signatures from `strmatch`.
+4. Format and grok parsers read typed values with the field scanners. A grok pattern list that doesn't all [lower](grok.md#what-lowers-to-native-steps), or a line its native steps can't settle, goes to the regex engine on `regex-automata`. A match that fails a lookaround check goes to `fancy-regex`. grok takes its signatures from `strmatch`.
 5. Scrub picks its rules with one `strmatch` signature pass, runs each rule's regex on `regex-automata`, and returns a masked copy and a report by rule.
 6. XML is called directly and returns JSON records.
 
@@ -360,7 +360,7 @@ Every dependency except `memchr`, `serde`, `thiserror` and `xxhash-rust` is an o
 | `globset` | Globs |
 | `hmac`, `iban_validate`, `sha2`, `zeroize` | Scrub's hashed tokens, key wiping and IBAN checks |
 | `jiff`, `jiff-core`, `jiff-tzdb` | Timestamps, and the tz database zone names use |
-| `prost`, `prost-reflect`, `base64` | The protobuf format, OTLP's schema and base64 bytes |
+| `prost`, `prost-reflect`, `base64` | Protobuf, [OTLP](formats.md)'s schema and base64 bytes |
 | `psl` | The public suffix list |
 | `quick-xml`, `encoding_rs` | XML reading, and UTF-16 and code page text to UTF-8 |
 | `regex-syntax`, `regex-automata` | Parse patterns, and the linear-time regex engine |
@@ -371,7 +371,7 @@ Every dependency except `memchr`, `serde`, `thiserror` and `xxhash-rust` is an o
 | `tokio` and its helper crates | The async framing helpers and `grippo::tokio` |
 | `toml` | Scrub's rule config, and the TOML format |
 | `tracing`, `metrics` | The log and counter facades |
-| `unicode-security` | Scrub's match of credential names by skeleton |
+| `unicode-security` | Scrub's match of credential names by [skeleton](scrub.md) |
 | `url` | WHATWG URLs |
 | `wide` | SIMD lanes for the JSON scans |
 | `xxhash-rust` | Hashes a check's definition for its false-positive row |
@@ -404,7 +404,7 @@ For privacy, a scrub report counts by rule and never holds a value. For performa
 - grok and regex are how a pattern is written. Existing patterns port as they are, lookaround and backreferences with `backtracking`, and a list whose patterns all lower runs as native steps or compiled code.
 - The regex stays as the exact fallback. Native steps must give the regex's answer, so a pattern doesn't change meaning when it lowers.
 - Input is bytes, and output goes to a sink the caller holds, so the log parsers build no map per record and a format that doesn't need UTF-8 doesn't check for it. INI is an exception, because it reads its sections into maps first.
-- A tier is the worst case a hostile line can force. `GrokBuilder::strict` refuses a grok pattern that can't run on native steps, and `StrMatcherBuilder::min_tier` with `OnBelowMin::Reject` refuses a pattern below a tier. The default policy allows it.
+- A build can refuse a pattern by its [tier](strmatch.md#tiers). `GrokBuilder::strict` refuses a grok pattern that can't run on native steps, and `StrMatcherBuilder::min_tier` with `OnBelowMin::Reject` refuses a pattern below a tier. The default policy allows it.
 - `cost::of` gives a primitive's nanoseconds, fixed and per byte, on a hit and on a miss. The table was measured on one x86_64 desktop, so on any other target `cost::of` gives `None`. Data moves the figures, so costs compare in 2x bands.
 - Scrub is off by default, because most parsing builds don't need it.
 

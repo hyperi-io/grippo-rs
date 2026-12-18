@@ -123,7 +123,7 @@ Under `Compare::Number`:
 
 - `matching_record(record, &mut out)` lists every row true.
 - `first_record(record)` reads the paths lowest row first and stops once no path left can give a lower row.
-- `matching_in(&mut stage, &mut out)` reads through a `Stage` shared with other consumers, after `new_in(rows, &mut builder)`.
+- `matching_in(&mut stage, &mut out)` reads through a [`Stage`](reads.md) shared with other consumers, after `new_in(rows, &mut builder)`.
 - On raw JSON bytes, `json().matching_with` reads every path in one pass.
 
 ## What a read checks

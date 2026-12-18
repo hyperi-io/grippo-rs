@@ -8,11 +8,11 @@ The Python binding matches patterns with `StrMatcher` and filters records with `
 - Lookaround or a backreference doesn't build.
 - An empty pattern raises `ValueError`, since it would match everywhere.
 
-`is_match(text)` runs the cheapest check that gives the regex's answer. `tier` names that check (`Byte`, `Literal`, `LiteralSet` or `Regex`) and `hint` says what would reach a faster one.
+`is_match(text)` runs the cheapest check that gives the regex's answer. [`tier`](strmatch.md#tiers) names that check (`Byte`, `Literal`, `LiteralSet` or `Regex`) and `hint` says what would reach a faster one.
 
 ## Compiling and evaluating
 
-- `Program.compile(text, *, allow_regex=False, root_presence=False, missing_parent_false=False, dotted_root_keys=False, fallback=False)` lowers a CEL filter to grippo's checks over raw JSON. It has cel's meaning and no interpreter.
+- `Program.compile(text, *, allow_regex=False, root_presence=False, missing_parent_false=False, dotted_root_keys=False, fallback=False)` [lowers](grok.md#what-lowers-to-native-steps) a CEL filter to grippo's checks over raw JSON. It has cel's meaning and no interpreter.
 - A form grippo doesn't lower raises `Refusal`. A macro or a comparison of two fields is one. `why` says what the form is and `span` where it sits, in `str` indices. `error_class` is `refused`, `malformed` (the text isn't an expression) or `limit` (nesting past the limit).
 - `matches()` lowers only with `allow_regex=True`.
 - `fallback=True` runs a form grippo doesn't lower on cel-rust inside grippo. It reads only the root fields the form names, and `engine` says `"lowered"` or `"cel"`. A `Refusal` then means cel can't compile the form either, or it calls `matches()` without `allow_regex`.

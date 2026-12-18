@@ -2,7 +2,7 @@
 
 A CEL filter runs as grippo checks over a record, with no CEL interpreter. The record is raw JSON, a raw text line or the fields a parser chain wrote ([record.md](record.md)). A string compare is a length check and a byte compare, `contains` is `memchr` or a prebuilt `memmem` finder, and a number compare reads the field's text once.
 
-Filters live in `grippo::expr`. The cel fallback runs the forms the lowering doesn't take.
+Filters live in `grippo::expr`. The cel fallback runs the forms the [lowering](grok.md#what-lowers-to-native-steps) doesn't take.
 
 | Module | Feature | Source | Entry point |
 | --- | --- | --- | --- |
@@ -159,7 +159,7 @@ A program of one root key, such as `has(_table)` or `status == "poison"`, scans 
 
 Another `Record` is read one path at a time as leaves need them.
 
-`Program::compile_in`, `ValueProgram::compile_in` and `ProgramSet::compile_in` add the paths they read to one `record::ReadsBuilder`. `eval_in` and `matching_in` take a `record::Stage` of the set it builds. Every consumer then shares each read from the record's root. On raw JSON the first consumer reads the whole set in one pass with `Stage::fill`, and on any other record each path is read on its first use. A value below a field is still read by each consumer that asks for it. Under `dotted_root_keys`, a root key holding a dot that the record has clears only the reads it outranks.
+`Program::compile_in`, `ValueProgram::compile_in` and `ProgramSet::compile_in` add the paths they read to one `record::ReadsBuilder`. `eval_in` and `matching_in` take a [`record::Stage`](reads.md) of the set it builds. Every consumer then shares each read from the record's root. On raw JSON the first consumer reads the whole set in one pass with `Stage::fill`, and on any other record each path is read on its first use. A value below a field is still read by each consumer that asks for it. Under `dotted_root_keys`, a root key holding a dot that the record has clears only the reads it outranks.
 
 ## Malformed and partial records
 

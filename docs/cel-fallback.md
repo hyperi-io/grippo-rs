@@ -1,6 +1,6 @@
 # The cel fallback
 
-`expr` lowers part of CEL and rejects the rest. With the `expr-cel` feature and `Options::fallback` set to `Fallback::Cel`, grippo runs the rejected text on cel-rust, the engine the lowered forms are tested against. A consumer then runs no CEL interpreter, so `size()`, NaN ordering, `+` on a list and a map, and nesting limits come out the same wherever the filter runs.
+`expr` [lowers](grok.md#what-lowers-to-native-steps) part of CEL and rejects the rest. With the `expr-cel` feature and `Options::fallback` set to `Fallback::Cel`, grippo runs the rejected text on cel-rust, the engine the lowered forms are tested against. A consumer then runs no CEL interpreter, so `size()`, NaN ordering, `+` on a list and a map, and nesting limits come out the same wherever the filter runs.
 
 ```rust
 use grippo::expr::{Engine, Fallback, Options, Program};

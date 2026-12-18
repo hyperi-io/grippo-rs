@@ -1,6 +1,6 @@
 # `strmatch`
 
-You write a regex, and `strmatch` runs it on the cheapest engine that gives the same answer. A test for one byte, one literal or a fixed list of literals finds its match without the regex engine. On those tiers a regex runs on a hit only when you ask for its groups. A set of literals anchored at the end is the exception, because it searches on the regex engine. A regex written for Java, PCRE2, JavaScript or Python reads as that engine reads it, with the differences [the dialects page](dialects.md) lists. It is the `strmatch` box in [grippo architecture](architecture.md).
+You write a regex, and `strmatch` runs it on the cheapest engine that gives the same answer. A test for one byte, one literal or a fixed list of literals finds its match without the regex engine. On those [tiers](#tiers) a regex runs on a hit only when you ask for its groups. A set of literals anchored at the end is the exception, because it searches on the regex engine. A regex written for Java, PCRE2, JavaScript or Python reads as that engine reads it, with the differences [the dialects page](dialects.md) lists. It is the `strmatch` box in [grippo architecture](architecture.md).
 
 | Module | Features | Source | Reports |
 | --- | --- | --- | --- |
@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Tiers
 
-Every pattern lands on the cheapest tier that gives the regex's answer, and `StrMatcher::tier()` says which. A matcher uses `Byte`, `Literal`, `LiteralSet` and `Regex` from the crate's `Tier`. `Backtracking` is a fifth, with the `backtracking` feature, and `Fixed` is the glob `*`. `Tier::class()` groups the tiers by worst case and `rank()` orders them for a `min_tier` gate. Cheapest first they are `Fixed`, `Byte`, `Literal`, `LiteralSet`, `Field`, `Regex` and `Backtracking`.
+A tier is the kind of engine a pattern runs on, ranked by the worst case a hostile line can force. Every pattern lands on the cheapest tier that gives the regex's answer, and `StrMatcher::tier()` says which. A matcher uses `Byte`, `Literal`, `LiteralSet` and `Regex` from the crate's `Tier`. `Backtracking` is a fifth, with the `backtracking` feature, and `Fixed` is the glob `*`. `Tier::class()` groups the tiers by worst case and `rank()` orders them for a `min_tier` gate. Cheapest first they are `Fixed`, `Byte`, `Literal`, `LiteralSet`, `Field`, `Regex` and `Backtracking`.
 
 Each tier runs one family of engines:
 
@@ -358,7 +358,7 @@ set.for_each_match(b"my apikey=1", &mut set.scratch(), |m| hits.push(m.index));
 assert_eq!(hits, [0, 1]);
 ```
 
-`best` picks Specific over Generic, then the higher priority, then the earlier index. A reused `SignatureScratch` means a scan allocates nothing. `is_literal_free` flags a signature with no literal. It never fires in a set. Alone it passes every span, unless it was built with `checked`, which rules out a span its function refuses.
+`best` picks [Specific](parse.md#detection) over Generic, then the higher priority, then the earlier index. A reused `SignatureScratch` means a scan allocates nothing. `is_literal_free` flags a signature with no literal. It never fires in a set. Alone it passes every span, unless it was built with `checked`, which rules out a span its function refuses.
 
 A signature reports its first firing hit. With `every_hit(true)` a set reports each `any_of` hit that fires it, in span and offset order, for a caller that reads on from every hit, such as a header after each `CEF:`. A set with such a signature always runs the automaton.
 

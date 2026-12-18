@@ -134,7 +134,7 @@ One clock read is left. A `Grok` in shadow mode, which compares its two paths on
 
 Given a scratch of your own, a plan, a scrubber and a grok pattern on native steps cost nothing to share. A stock parser and a chain of them share data nobody writes. Three things are written to by every thread that uses a shared engine:
 
-- Regex scratch. A `Grok` pattern that runs on the regex, a `StrMatcher` on its regex tier and a scrub rule's regex each borrow a cache from a pool inside the regex. The thread that used it first keeps a slot, and every other thread takes a short lock for each borrow.
+- Regex scratch. A `Grok` pattern that runs on the regex, a `StrMatcher` on its regex [tier](strmatch.md#tiers) and a scrub rule's regex each borrow a cache from a pool inside the regex. The thread that used it first keeps a slot, and every other thread takes a short lock for each borrow.
 - A `Grok`'s first-try score: one number, written when it changes, so a steady source writes nothing.
 - Counters, with the `metrics` feature and a recorder installed. Each parser that takes a record adds one to a counter all threads share.
 

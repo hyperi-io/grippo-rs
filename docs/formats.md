@@ -53,7 +53,7 @@ None of these is detected, so each is named in a chain.
 | Name | Feature | Detected on | What it reads |
 | --- | --- | --- | --- |
 | `aws_alb`, `aws_nlb`, `aws_elb`, `aws_s3`, `aws_vpc_flow` | `format-cloud` | never | AWS load balancer, S3 and VPC flow log lines |
-| `otlp` | `format-otlp` | never | One OTLP logs message an input |
+| `otlp` | `format-otlp` | never | One [OTLP](#otlp-protobuf) logs message an input |
 | `ini`, `properties`, `dotenv` | `format-ini` | never | One config file an input: INI, Java `.properties` or `.env` |
 | `yaml` | `format-yaml` | never | One YAML document an input |
 | `toml` | `format-toml` | never | One TOML document an input |
@@ -65,7 +65,7 @@ The `yaml`, `toml`, `msgpack` and `protobuf` parsers name fields as `ndjson` nam
 
 `Formats::stock()` also builds `csv`, `dissect`, the cloud log parsers, `ini`, `properties`, `dotenv`, `http`, `headers`, `protobuf` and `otlp` from their settings ([the settings table](parse.md#format-settings)). The access log parsers, `logfmt`, `uri`, `query`, `prometheus`, `yaml`, `toml` and `msgpack` are built and registered by the caller.
 
-`syslog` and `ndjson` are Generic, so a Specific parser that fires on the same line wins: a GELF message under syslog parses as `gelf`.
+`syslog` and `ndjson` are [Generic](parse.md#detection), so a Specific parser that fires on the same line wins: a GELF message under syslog parses as `gelf`.
 
 `kv` is never picked by `auto`. Pairs of `name=value` have no marker that prose, a URL's query string and a shell command don't share, so a rule of thumb would parse lines that only look like pairs. Name it where a source sends them: `syslog > (cef, kv)` tries CEF on the message and then key=value.
 
@@ -194,7 +194,7 @@ A `KvConfig` with `reading: KvReading::Line`, `extra_quotes: "'"` and `standalon
 - Its `field` is one that doesn't read back, the first the check reached, and an earlier field can differ too.
 - A bare key is never written: a flag goes out as `flag=true`.
 
-Delimiters match between quote bytes on the linear-time regex tiers, and one that is escaped or fails `next_key` is tried again a byte on, as a lookaround regex would. A record's searches may do 64 times its length in logical work, plus a constant per search for vectorised read-ahead, and past that it fails with `ParseError::Limit`. Lookaround or a backreference is `KvConfigError::Backtracking`, and a pattern that can match no bytes is `KvConfigError::EmptyMatch`. `grippo::parse::EditSink` trims, unbrackets, filters and prefixes the fields any parser writes.
+Delimiters match between quote bytes on the linear-time regex [tiers](strmatch.md#tiers), and one that is escaped or fails `next_key` is tried again a byte on, as a lookaround regex would. A record's searches may do 64 times its length in logical work, plus a constant per search for vectorised read-ahead, and past that it fails with `ParseError::Limit`. Lookaround or a backreference is `KvConfigError::Backtracking`, and a pattern that can match no bytes is `KvConfigError::EmptyMatch`. `grippo::parse::EditSink` trims, unbrackets, filters and prefixes the fields any parser writes.
 
 ## logfmt
 
@@ -428,7 +428,7 @@ The tree formats, YAML, TOML, MessagePack and protobuf, name fields as `ndjson` 
 
 ## OTLP protobuf
 
-`otlp_protobuf` framing is the protobuf twin of [`otlp_json`](parse.md#framing). With `format-otlp`, `Protobuf::otlp(message)` reads an OTLP logs message, a `LogRecord`, `Resource` or `InstrumentationScope`, by the schema built in. The schema is the opentelemetry-proto common, resource and logs files, compiled by protox into a set checked into the crate.
+OTLP is the OpenTelemetry protocol for sending logs, metrics and traces, and grippo reads its logs. `otlp_protobuf` framing is the protobuf twin of [`otlp_json`](parse.md#framing). With `format-otlp`, `Protobuf::otlp(message)` reads an OTLP logs message, a `LogRecord`, `Resource` or `InstrumentationScope`, by the schema built in. The schema is the opentelemetry-proto common, resource and logs files, compiled by protox into a set checked into the crate.
 
 - It writes OTLP/JSON's names and values, so a record reads as `ndjson` reads its JSON form.
 - `traceId`, `spanId` and `parentSpanId` are in lower-case hex, every other bytes value such as `bytesValue` is in base64, `body.stringValue` is text, and `severityNumber` is its number.

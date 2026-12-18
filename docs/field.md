@@ -1,6 +1,6 @@
 # Field scanners
 
-A field scanner reads one typed value at a known position: an IPv4 address, a number, a timestamp. Each one is exact to the grok regex of the same name, so [Grok](grok.md) can swap a capture's regex for it. Reading timestamps into instants, and writing them back, is covered in [timestamps](time.md). The scanners are the Field scanners box in [grippo architecture](architecture.md).
+A field scanner reads one typed value at a known position: an IPv4 address, a number, a timestamp. Each one is exact to the grok regex of the same name, so [grok](grok.md) can swap a capture's regex for it. Reading timestamps into instants, and writing them back, is covered in [timestamps](time.md). The scanners are the Field scanners box in [grippo architecture](architecture.md).
 
 | Module | Features | Source | Full list |
 | --- | --- | --- | --- |
@@ -27,7 +27,7 @@ assert!(check(b"192.168.1.255"));
 
 On valid UTF-8, `Defer` happens in one place. A `UNIXPATH` segment with a non-ASCII byte is in the path only if the byte is a Unicode letter, mark or digit, so the caller runs the regex for that span. On ASCII input a field never defers. Every numeric field reads `[0-9]`, so a Unicode digit is no digit and never defers. `\w`, `\b` and `\s` use the regex engine's Unicode tables, so a non-ASCII letter or space is answered natively.
 
-A field's answer is the regex's first one, leftmost-first. Inside a longer pattern the regex can back into a field to try another length. The grok planner lowers a capture where it can't, so one answer is enough.
+A field's answer is the regex's first one, leftmost-first. Inside a longer pattern the regex can back into a field to try another length. The grok planner [lowers](grok.md#what-lowers-to-native-steps) a capture where it can't, so one answer is enough.
 
 Property tests hold every answer that isn't `Defer` to the regex's, on lines with a byte that isn't UTF-8 too. The regex reads whole characters only, so a text field stops at such a byte and the checked IPv6 fields defer beside one.
 

@@ -43,7 +43,7 @@ See [the full benchmarks and how we ran them](https://github.com/hyperi-io/gripp
 
 ## Optimised Primitives
 
-grippo is built from optimised tuned typed primitives, one per sub-pattern: a literal, an IPv4 address, a timestamp. Each does one job and carries none of a general engine's baggage. Every matcher reports its tier and cost. You can set a floor so a rule below it warns or fails when it loads.
+grippo is built from optimised tuned typed primitives, one per sub-pattern: a literal, an IPv4 address, a timestamp. Each does one job and carries none of a general engine's baggage. Every matcher reports its [tier](https://github.com/hyperi-io/grippo-rs/blob/main/docs/strmatch.md#tiers) and cost. You can set a floor so a rule below it warns or fails when it loads.
 
 [Compose](https://github.com/hyperi-io/grippo-rs/blob/main/docs/compose.md) joins the [field scanners](https://github.com/hyperi-io/grippo-rs/blob/main/docs/field.md) into a parser with no pattern text.
 
@@ -100,7 +100,7 @@ Grok, the formats, CEL filters and scrub are all built from the same two primiti
 
 ![L3 Components -- How grippo's parts build on each other. Strmatch and the field scanners are the primitives. Grok lowers its patterns onto both, and the formats read values with the scanners. Both parsers fill the record that CEL filters and scrub read.](https://raw.githubusercontent.com/hyperi-io/grippo-rs/main/docs/img/grippo-parts-light.svg)
 
-*Figure 1. L3 Components -- How grippo's parts build on each other. CEL filters and scrub call strmatch too.* Up: top of grippo-rs.
+*Figure 1. L3 Components -- How grippo's parts build on each other. CEL filters and scrub call `strmatch` too.* Up: top of grippo-rs.
 
 - [The API reference](https://docs.rs/grippo).
 - [How the parts and crates fit together](https://github.com/hyperi-io/grippo-rs/blob/main/docs/architecture.md) and how a record moves through them.

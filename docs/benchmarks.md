@@ -17,12 +17,12 @@ Every grind round does the same few jobs, so each one is a script. They run wher
 | `scripts/w_ab.py callgrind` | Where does an arm's cost sit, and where did it move? Self cost by function and line an operation, base against working tree. Callgrind's counts never go beside perf's. | `hyperi-ai remote run -- scripts/w_ab.py callgrind --base SHA --filter 'instr::app::receiver::frame'` |
 | `scripts/bench_optimised.py` | The same A/B for the `instr_*` examples, which aren't Gungraun benches yet: instructions an iteration by slope, base against working tree. `--callgrind` counts under Callgrind in place of perf, for a host with no counters. | `hyperi-ai remote run --quiet -- scripts/bench_optimised.py instr_scrub --instructions --base SHA --pin 0` |
 | `scripts/how_fast.py` | grippo against the alternative a developer would use, one row a job. | `hyperi-ai remote run --quiet -- python3 scripts/how_fast.py --out how_fast.tsv --revision SHA`, then `--readme how_fast.tsv --chart docs/img` for the [How fast](performance.md#how-fast) table and chart in performance.md and `--table how_fast.tsv` for [the per-job table](#against-what-youd-otherwise-use-job-by-job) |
-| `instr_cel_time` | How many instructions a record costs through CEL timestamp and duration filters on the cel fallback, beside other fallback and lowered filters that the timestamp work must leave alone. | `hyperi-ai remote run --quiet -- scripts/bench_optimised.py instr_cel_time --instructions --features expr-cel` |
+| `instr_cel_time` | How many instructions a record costs through CEL timestamp and duration filters on the cel fallback, beside other fallback and [lowered](grok.md#what-lowers-to-native-steps) filters that the timestamp work must leave alone. | `hyperi-ai remote run --quiet -- scripts/bench_optimised.py instr_cel_time --instructions --features expr-cel` |
 | `instr_int` | What `int(v) > 5` costs over 64 records whose `v` is 1 to 18 digits, with a string compare on the same records as the floor every arm pays. | `hyperi-ai remote run --quiet -- scripts/bench_optimised.py instr_int --instructions --features expr` |
 | `instr_line_end_d` | What three Java-dialect `$` patterns cost on 27 real log lines, each beside its fancy-regex spelling. | `hyperi-ai remote run --quiet -- scripts/bench_optimised.py instr_line_end_d --instructions --features backtracking` |
 | `instr_pairs` | What reading a line's `key=value` pairs costs for syslog structured data, query strings and a FortiGate line, each beside the loop a developer writes. | `hyperi-ai remote run --quiet -- scripts/bench_optimised.py instr_pairs --instructions --features format-kv,format-query,format-syslog,grok` |
 | `instr_tokio` | What W3's parse and scrub steps cost bare and through `grippo::tokio::sized`, where a sized arm within 2% of its bare arm is the gate. | `hyperi-ai remote run --quiet -- scripts/bench_optimised.py instr_tokio --instructions --features tokio,scrub,format-syslog` |
-| `instr_xml_reads` | What ten Sysmon paths of an XML record cost read in one `find_all` against a `find` each, and a stage's reads on demand. | `hyperi-ai remote run --quiet -- scripts/bench_optimised.py instr_xml_reads --instructions --features xml,record` |
+| `instr_xml_reads` | What ten Sysmon paths of an XML record cost read in one `find_all` against a `find` each, and a [stage](reads.md)'s reads on demand. | `hyperi-ai remote run --quiet -- scripts/bench_optimised.py instr_xml_reads --instructions --features xml,record` |
 | `instr_xml_repeats` | What writing repeated XML elements from `Fields` costs with and without the repeats renamed out, beside the copy a developer makes as a `Vec` of cloned pairs. | `hyperi-ai remote run --quiet -- scripts/bench_optimised.py instr_xml_repeats --instructions --features format-xml,record` |
 
 `--base` takes a SHA, never a remote branch name, because a build host has no such ref. `w_ab.py` builds both sides in one worktree path, as a build in another directory moves a count. Without `--base` the `callgrind` verb reads the working tree alone.
@@ -120,7 +120,7 @@ Counted on a bench host (an Intel Core i7-1255U, one core pinned), release build
 | Read an INI file | configparser 3.3.1 | 1.00 | 1 | grippo vs configparser (1.00) |
 | Read a TOML file | toml 1.2.3 | 1.01 | 1 | grippo vs toml (1.01) |
 | Read MessagePack | rmpv 1.3.1 | 1.03 | 1 | grippo vs rmpv (1.03) |
-| Read protobuf (OTLP logs) | prost-reflect 0.16.5 | 1.01 | 1 | grippo vs prost-reflect (1.01) |
+| Read protobuf ([OTLP](formats.md#otlp-protobuf) logs) | prost-reflect 0.16.5 | 1.01 | 1 | grippo vs prost-reflect (1.01) |
 | Read a user agent | ua-parser 0.2.2 | 1.19 | 3 | grippo/device vs ua_parser/device (0.95) |
 | Write parsed fields as JSON | serde_json 1.0.157 Value built by hand | 3.51 | 3 | mid-grippo vs mid-hand (3.01) |
 | Split a stream into records | a hand-written memchr loop | 0.98 (grippo does more) | 4 | lf-each-reuse vs lf-memchr (0.73) |
@@ -148,7 +148,7 @@ These are the techniques that have won on a bench, and each grind round carries 
 | Teddy for small literal sets | Searches a set of up to 64 literals with Teddy's SIMD buckets, chosen in one place. | PR 115, `strmatch/strmatch/scan.rs` | `find-ascii-ci-set` 981 to 354 and `find-set-2byte` 1,251 to 239 instructions | A literal set of up to 64 patterns searched with Aho-Corasick alone |
 | Pick Teddy's buckets by first-byte frequency | Orders a literal set so aho-corasick's Teddy shares a bucket among patterns whose first bytes are alike, scored as Hyperscan's Teddy compiler scores buckets. | `strmatch/strmatch/scan.rs` (`teddy_order`) | 32-word miss 26,831-44,421 to 10,969 instructions in every order, 64-word miss 74,955-93,112 to 19,262 | A literal set handed to Teddy in the caller's order |
 | A byte-by-byte test for an anchored ASCII class | Tests one class or literal byte at a time and skips the regex engine. | PR 92, `strmatch/strmatch/classify.rs` | `^[0-7]`: 235 to 82. `^\d\d`: 253 to 89. `^[A-Z]{2}-`: 254 to 77 (instructions a find) | `^` followed by up to 16 ASCII class or literal bytes |
-| Take the cache when the iterator is made | Leases the Regex tier's search cache at `find_iter` and holds it to the last match. | PR 98, `strmatch/strmatch/plan.rs` | All 276 Regex rows drop 2 to 52 instructions an iteration. Rows losing to fancy-regex by over 2% fall from 115 to 23 | A per-call lease taken inside a loop the caller drives |
+| Take the cache when the iterator is made | Leases the Regex [tier](strmatch.md#tiers)'s search cache at `find_iter` and holds it to the last match. | PR 98, `strmatch/strmatch/plan.rs` | All 276 Regex rows drop 2 to 52 instructions an iteration. Rows losing to fancy-regex by over 2% fall from 115 to 23 | A per-call lease taken inside a loop the caller drives |
 | Read a JSON string 64 bytes a step | Finds the closing quote with block masks in place of stopping at every quote or escape. | PR 90, `json/json/closer.rs` | json-file framing: 14,413.9 to 3,547.5 instructions a record (-75.4%) | A scan that stops at every quote or escape |
 | Pass field names down the walk as `&str` | Borrows each name for the walk in place of owning or cloning a key per value. | PR 105, `formats/format/tree.rs` | TOML -7.4%, MessagePack -19.4%, protobuf -15.1% in instructions. With glibc's malloc cache off: -15.8%, -31.7%, -23.8% | A walker that owns or clones a key per value |
 | Quote header names once | Builds the quoted field names when the header is read and reuses them for every record. | PR 108, `parser/parse/columns.rs` | W3C -27.4% and CSV -52.2% in instructions a record | Names fixed for a stream and quoted per record |
@@ -240,7 +240,7 @@ One row went the other way on the tuned build: `WINPATH` read its path a byte at
 
 Two things to read from it. The lazy DFA costs about 1.4 ns for every byte it reads, so anything that reads a whole line before deciding pays that. And a typed field such as a timestamp or an IP address costs a flat 11 to 192 ns, because it stops at the field's end.
 
-The first run of this table found the field scanners decoding every ASCII byte as UTF-8: `NOTSPACE` cost 5.7 ns a byte and `WORD` 6.2. Reading ASCII bytes directly took `NOTSPACE` to 0.93.
+The first run of this table found the [field scanners](field.md) decoding every ASCII byte as UTF-8: `NOTSPACE` cost 5.7 ns a byte and `WORD` 6.2. Reading ASCII bytes directly took `NOTSPACE` to 0.93.
 
 The tier budgets are indicative ns a call on a haystack of about 200 bytes, from `crates/grippo/benches/strmatch.rs`: 30 for `Byte`, 200 for `Literal` and 500 for `LiteralSet`. `Regex` and `Backtracking` have none. `StrMatcher::cost()` returns the table row for a matcher's engine.
 
@@ -1677,7 +1677,7 @@ The LogFP census counts come from a Python reading of the checks over 91,518 log
 | `WinSid` | - |
 | `Date8` | 0 pass a check |
 
-A Rust test confirms the Luhn rate and each regional-id random-pass rate. `tests/fixtures/scrub/narrowing_fixtures.toml` holds the JSON-number narrowing cases.
+A Rust test confirms the [Luhn](scrub.md#how-a-find-is-confirmed) rate and each regional-id random-pass rate. `tests/fixtures/scrub/narrowing_fixtures.toml` holds the JSON-number narrowing cases.
 
 With `scrub-phone` on, the phone parser allocates twice on a clean 128-byte line with every feature on.
 
@@ -2130,4 +2130,4 @@ With the `metrics` feature, `grippo_parse_tier_total{parser, tier}` counts each 
 
 `GrokBuilder::shadow(n)` runs every `n`th line on the regex as well as the steps. `grippo_parse_shadow_disagree_total{parser}` counts a line where they disagree, which should never happen. Each sampled line is also timed both ways, and while the steps take more than twice the regex's time, averaged over 16 samples or more, the parser runs the regex first. The price can't see a line that hands over to the regex, and the shadow can.
 
-[parse.md](parse.md) lists the driver's counters, and [strmatch.md](strmatch.md) the matcher's.
+See [the parse driver](parse.md) for its counters and [`strmatch`](strmatch.md) for the matcher's.

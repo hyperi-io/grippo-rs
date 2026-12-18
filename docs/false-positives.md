@@ -31,7 +31,7 @@ A figure is found one of four ways:
 
 A check relies on one or more of four bases:
 
-- Checksum: a check digit, as Luhn.
+- Checksum: a check digit, as [Luhn](scrub.md#how-a-find-is-confirmed).
 - Format: a form other text rarely takes, as a dotted quad or the prefix `sk-ant-api03`.
 - Keyword: a word near the value, as `card`.
 - Entropy: how random the value reads.

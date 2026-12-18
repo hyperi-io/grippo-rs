@@ -316,7 +316,7 @@ A field name splits into words on separators and case changes. It's a credential
 - A bare `key` or `value` is a credential under a parent with a credential name, as under `client_auth`.
 - A term of six letters or more may end a word part-way or take a plural `s`: `PGPASSWORD`, `passwords`. A shorter term's plural can be a count, so `tokens` masks a string but `max_tokens=4096` keeps its number.
 
-A Luhn-valid number counts as a card in one of two cases.
+A Luhn-valid number, one whose last digit is the Luhn check digit of the rest, counts as a card in one of two cases.
 
 - It's grouped as cards are printed (4-4-4-4, 4-6-5 or 4-6-4).
 - A card word sits as a whole word or its plural in the 30 characters before it: `card`, `cc`, `visa`, `ccnum` or `cardno`. A card word in Chinese, Japanese, Korean or Russian counts anywhere in them.
@@ -325,7 +325,7 @@ An IBAN needs mod 97 and its country's format. The national check some countries
 
 The PII checks' patterns build into one search that reads a text once and says which checks have a candidate in it. Those checks run and the rest don't, so a line with no candidate costs that one pass.
 
-In the PII patterns `\w` follows regex-syntax, which counts combining marks as word characters where Python's `re` doesn't. Text in NFC form is unaffected.
+In the PII patterns `\w` follows regex-syntax, which counts combining marks as word characters where Python's `re` doesn't. Text in NFC form (Unicode's composed normal form) is unaffected.
 
 `scrub_value_with` reads a JSON number for a pattern only under a key that anchors a PII check, such as `card` or `pan`. So `"ts": 1764116553123` keeps its type and `"card": 4111111111111111` becomes `"[CREDIT_CARD_REDACTED]"`. A credential field name redacts any number or bool.
 
@@ -403,7 +403,7 @@ The four epoch members are bare digit runs:
 | `Epoch` | 10 | 1,000,000,000 to 1,999,999,999 |
 | `EpochMs` | 13 | 1e12 to 2e12 |
 | `EpochUs` | 16 | 1e15 to 2e15 |
-| `EpochNs` | 19 | 1e18 to 2e18, as OTLP's `timeUnixNano` |
+| `EpochNs` | 19 | 1e18 to 2e18, as [OTLP](formats.md)'s `timeUnixNano` |
 
 The others:
 
@@ -561,7 +561,7 @@ To scrub one layer of a nested record, scope it with `only_fields` at the layer'
 - A keyed element's key a layer walked past has no path of its own, so it's read whatever the scope.
 - `scrub_field_with` honours the scope. `scrub_text_with` has no path, so a scope doesn't reach it.
 - A malformed scope path is skipped and listed in `skipped()`, or fails a `Strict` build, as a malformed exception does.
-- Where a key or a scoped key is past ASCII, they match when their skeletons do, so a key in another Unicode normal form or with look-alike letters is in scope. An exception matches a key only as written, so it never hides a field it doesn't name.
+- Where a key or a scoped key is past ASCII, they match when their [skeletons](#text-names-and-repeat-scrubs) do, so a key in another Unicode normal form or with look-alike letters is in scope. An exception matches a key only as written, so it never hides a field it doesn't name.
 
 ## Rules and policies
 
@@ -762,7 +762,7 @@ Escapes and characters:
 - A JSON `\u` escape in a key reads as the character it writes, in text and in a field name alike. An ANSI colour sequence, `ESC [` and `m`, inside a key or between a key, its separator and its value is skipped and stays in the text. Other terminal sequences are no gap.
 - The 30 characters searched for a keyword count neither a combining mark nor a character that prints nothing, and at most 120 are read. A token another layer wrote counts as one, whatever its rule id, so `creditcard: seen, 4111111111111111` keeps its anchor once `seen` is masked.
 - A field's key counts as a word before its value, split at `_`, `-` and case. `{"pan": "4111111111111111"}` and `{"ccNum": ...}` are anchored.
-- An address's domain parts at any dot IDNA reads as one (U+3002, U+FF0E, U+FF61), and its last part holds a letter.
+- An address's domain parts at any dot [IDNA](uri.md) reads as one (U+3002, U+FF0E, U+FF61), and its last part holds a letter.
 - A value wrapped as `Name(...)` is masked whole when the name is letters and digits of any script. So is a bare `(...)` that closes, as in `password: (abcdef, hunter2xyz)`.
 - After a colon, a YAML `!tag` or `&anchor` masks with the value after it on its line, or as far as a quote after it left open runs. A `|` or `>` block header masks the lines indented under it.
 - A secret takes the combining marks after it, so none is left to sit on the token.

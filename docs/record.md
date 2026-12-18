@@ -38,7 +38,7 @@ A path is a slice of keys from the record's root, one key a step. A key is never
 - Where `value` reads, its kind is `kind`'s. `value_exact`'s is too, but for a number it keeps as text.
 - A list's or an object's JSON has no fixed spacing or key order. A record read keeps the record's.
 
-`At` is a small `Copy` handle, so a reader finds a parent once and reads every path below it from there. That's how `expr` reads `event` once for `event.network.direction` and `event.dns.type`. A reader that asks one record for many paths builds a `Reads` once and a `Stage` for each record ([how reads work](reads.md)).
+`At` is a small `Copy` handle, so a reader finds a parent once and reads every path below it from there. That's how `expr` reads `event` once for `event.network.direction` and `event.dns.type`. A reader that asks one record for many paths builds a `Reads` once and a [`Stage`](reads.md) for each record.
 
 A read that finds nothing says why:
 

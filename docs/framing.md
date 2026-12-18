@@ -44,7 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `json_pointer`, and the `json_array`, `otlp_json` and `otlp_protobuf` kinds a [parse plan](parse.md#framing) adds, frame a whole document. Each element makes a 48-byte frame on a 64-bit target, so `[0,0,...]` grows to about 24 times its size. A plan takes at most `max_records` records from one input: 1,000,000 by default, or what `FramingPlan::with_max_records` sets. A parse plan takes the cap from its config's `framing_max_records`. A document with more is `FrameError::TooMany` at the first record past the cap, and none of it is out.
 
-OTLP resources and scopes make no frames, so `max_records` doesn't count them. `max_groups` bounds them together at 1,000,000 an export by default, set by `FramingPlan::with_max_groups` or a config's `framing_max_groups`. An export with more is `FrameError::TooManyGroups`.
+[OTLP](formats.md#otlp-protobuf) resources and scopes make no frames, so `max_records` doesn't count them. `max_groups` bounds them together at 1,000,000 an export by default, set by `FramingPlan::with_max_groups` or a config's `framing_max_groups`. An export with more is `FrameError::TooManyGroups`.
 
 `otlp_protobuf` counts records, resources and scopes from the wire with prost's own key and varint readers before it decodes anything, skipping unknown fields and well-formed groups. An export the count can't read whole is `FrameError::Malformed` and is never decoded. That covers a group whose end tag doesn't match and a schema field of the wrong wire type. Unknown groups in the envelope (`LogsData`, `ResourceLogs`, `ScopeLogs`) nest at most 64 deep. Inside a resource, scope or record, prost's recursion limit of 100 governs.
 

@@ -79,7 +79,7 @@ grippo delays building its faster engine on a short search, and a long input can
 
 ## CEL filters
 
-A filter on a CEL expression takes about 2 times fewer instructions than hand-written sonic-rs reads, and a lowered string `==` about 1.5 times fewer than a hand-written read and compare. A `ProgramSet` of 986 rules picks a match with about 1.7 times fewer instructions than a hand-written loop of two sonic-rs reads and two `HashMap` lookups, for `first` (stop at the first match) and `matching` (collect every match) alike. More in [CEL filters](benchmarks.md#cel-filters).
+A filter on a CEL expression takes about 2 times fewer instructions than hand-written sonic-rs reads, and a [lowered](grok.md#what-lowers-to-native-steps) string `==` about 1.5 times fewer than a hand-written read and compare. A `ProgramSet` of 986 rules picks a match with about 1.7 times fewer instructions than a hand-written loop of two sonic-rs reads and two `HashMap` lookups, for `first` (stop at the first match) and `matching` (collect every match) alike. More in [CEL filters](benchmarks.md#cel-filters).
 
 ## The driver and format detection
 

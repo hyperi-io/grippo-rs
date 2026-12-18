@@ -12,7 +12,7 @@ A pattern takes the fastest of four routes it qualifies for:
 | --- | --- | --- |
 | Code generated ahead | A stock format written `^%{NAME}$` | Rust checked in to grippo |
 | `grok!` | A pattern fixed in your code | Rust written when your crate compiles |
-| Native steps | A run-time pattern that lowers | Steps over the field scanners |
+| Native steps | A run-time pattern that lowers | Steps over the [field scanners](field.md) |
 | Regex | Anything the steps can't take | The linear regex engine |
 
 `grok!` is the one you pick in code, so it isn't drawn. See [what lowers to native steps](#what-lowers-to-native-steps).
@@ -149,7 +149,7 @@ A name nothing defines fails the build with `GrokBuildError::Expand`, holding `G
 - Each form of address takes its longest match, and no word character may sit beside it. So those three give no match, no match and `::ffff:1.2.3.4`.
 - An address that a `:` or `.` beside it would extend is refused. `1::2::3`, nine groups and `2001:db8::1.5` give no match. A `:` that extends nothing and a sentence's closing `.` are fine, so `2001:db8::1.` matches.
 - A zone ends the address, so what follows it isn't tested. `^%{IPV6:a}:%{INT:p}$` on `fe80::1%eth0:80` gives `fe80::1%eth0`.
-- A refused address leaves the next branch its turn at the same start, because the check is in the definition. `IPORHOST` on `1::2::3 web-01` gives the host name `1`, and `from 1::2::3 to 2001:db8::7` finds the second address. That holds inside `URIHOST`'s brackets and on the backtracking tier too.
+- A refused address leaves the next branch its turn at the same start, because the check is in the definition. `IPORHOST` on `1::2::3 web-01` gives the host name `1`, and `from 1::2::3 to 2001:db8::7` finds the second address. That holds inside `URIHOST`'s brackets and on the backtracking [tier](strmatch.md#tiers) too.
 
 ### Numbers
 
@@ -353,7 +353,7 @@ On this path the steps run once, from the start the DFA found. A line whose firs
 
 ## What lowers to native steps
 
-A pattern lowers when it holds these and nothing else:
+To lower a pattern is to run it as native steps over the field scanners instead of the regex engine. A pattern lowers when it holds these and nothing else:
 
 - literal text and `%{NAME}` references
 - raw classes (`[a-z]`, `.`, `\d`, `\s`, `\w`) with `+`, `*`, `?` or `{m,n}`
