@@ -93,7 +93,7 @@ A refusal's `class()` is one of three:
 
 ## Syntax tree
 
-With `expr-cel`, `expr::parse(text, &options)` gives the tree of a text as `Node`s that hold no cel type. It reads with ANTLR, because only ANTLR gives every node's offset. Use it to lower CEL to something else, such as SQL. `options.fallback` is ignored. A form the lowering refuses has a tree all the same, and a text `Program::compile_with` refuses with `Fallback::Cel` is refused here the same way.
+With `expr-cel`, `expr::parse(text, &options)` gives the tree of a text as `Node`s that hold no cel type. It always reads with ANTLR. Use it to lower CEL to something else, such as SQL. `options.fallback` is ignored. A form the lowering refuses has a tree all the same, and a text `Program::compile_with` refuses with `Fallback::Cel` is refused here the same way.
 
 - A `Node` has a `kind` (`Ident`, `Select`, `Index`, `Call`, `Literal`, `List`, `Map`, `Struct`, `Unary`, `Binary`, `Ternary`, `Comprehension` or `Has`), a byte `span` of the text, and `children`. Every enum is `#[non_exhaustive]`.
 - The tree is cel's after its macros expand. `xs.all(x, x > 0)` is one `Comprehension` with the range, the accumulator's start, the loop condition, the step and the result as children. The last four span the whole call. `!!a` and `--a` read as `a`, as cel's parser reads them.
@@ -107,7 +107,7 @@ With `expr-cel`, `expr::parse(text, &options)` gives the tree of a text as `Node
 
 `size()` and `int()` give what cel gives. They read the field through the same one-pass read as every other leaf.
 
-- `size()` of a string is its count of code points, as the CEL spec has it. A field holding one two-byte character has size 1 and a letter with a combining accent has size 2. A list's size is its elements and a map's its distinct keys. Any other type is `TypeMismatch`. Counting a map collects its keys, so it allocates.
+- `size()` of a string is its count of code points, as cel-spec has it. A field holding one two-byte character has size 1 and a letter with a combining accent has size 2. A list's size is its elements and a map's its distinct keys. Any other type is `TypeMismatch`. Counting a map collects its keys, so it allocates.
 - `int()` of a string reads it as Rust's `i64` parse does: an optional sign and digits, with no spaces and no fraction. Anything else is `Conversion`.
 - `int()` of a double truncates toward zero when the double is strictly inside `i64`'s range. Otherwise it's `Overflow`, `-2^63` included. A uint past `i64::MAX` is `Overflow`. A bool, null, list or map is `TypeMismatch`.
 
@@ -121,17 +121,17 @@ With `expr-cel`, `expr::parse(text, &options)` gives the tree of a text as `Node
 
 ## Sets
 
-`ProgramSet::compile(&texts, &options)` lowers many filters over one table of field reads, for a routing table or a per-event rule list. `matching(json, &mut out)` writes the position of every filter true on the record, in order, so the caller decides which one wins. A field the set lowers is read once a record. A filter that runs on cel reads its own paths. Every filter that is exactly `field == "literal"` joins one hash lookup per field, so any number of such rows on two fields cost two lookups.
+`ProgramSet::compile(&texts, &options)` lowers many filters over one table of field reads, for a routing table or a per-event rule list. `matching(json, &mut out)` writes the position of every filter true on the record, in order, so the caller decides which one wins. A field the set lowers is read once a record. A filter that runs on cel reads its own paths. Every filter that is exactly `field == "literal"` joins one hash lookup per field, so any number of such rows on two fields cost two lookups. Under `dotted_root_keys`, a second spelling of a path runs as an ordinary filter.
 
 `first(json)` gives the position of the first filter true on the record, which is what `matching` lists first. Use it for a table where the first match wins. It stops once no filter left can give a lower position. That saves filter work and no field reads, since raw JSON has every field the set reads filled in the one pass `matching` makes, before the first filter runs. A record read a field at a time, such as a parser's fields, reads only the fields up to the match. `first_record` takes any `record::Record`.
 
 `outcomes(json, &mut out)` gives each filter's `Outcome` by position, the one `Program::eval` gives for that text alone. Use it where the caller acts on `Outcome::Error`. A refused filter is `None`, for the caller to run itself. `outcomes_record` takes any `record::Record`.
 
-With `Fallback::Refuse`, a text that doesn't lower is left out of the set and listed by `refused()` with its position, so the caller runs its interpreter for that one. With `Fallback::Cel` and `expr-cel` the set runs it on cel, and `refused()` lists the texts neither engine runs. The lowered filters of a set read at most `MAX_SET_FIELDS` (64) paths. A text that lowers alone but takes the set past that fails the build with a `SetError` naming its `index`. A text that doesn't lower alone is listed or runs on cel, as above.
+With `Fallback::Refuse`, a text that doesn't lower is left out of the set and listed by `refused()` with its position, so the caller runs its interpreter for that one. With `Fallback::Cel` and `expr-cel` the set runs it on cel, and `refused()` lists the texts neither engine runs. The lowered filters of a set read at most `MAX_SET_FIELDS` (64) paths, prefixes included, so a filter can lower in a set that `Program::compile` rejects for more than `MAX_FIELDS`. A text that is otherwise accepted but takes the set past 64 fails the build with a `SetError` naming its `index`. A text refused for any other reason is listed by `refused()`, or runs on cel under `Fallback::Cel`.
 
 ## Input
 
-`eval`, `matches`, `ProgramSet::matching`, `ProgramSet::outcomes` and `ValueProgram::eval` take raw JSON bytes. `eval_record`, `matches_record`, `matching_record`, `outcomes_record` and `ValueProgram::eval_record` take any `record::Record` and give the same answer as the byte entry points on raw JSON with no byte order mark:
+`eval`, `matches`, `ProgramSet::matching`, `ProgramSet::outcomes`, `ProgramSet::first` and `ValueProgram::eval` take raw JSON bytes. `eval_record`, `matches_record`, `matching_record`, `outcomes_record`, `first_record` and `ValueProgram::eval_record` take any `record::Record` and give the same answer as the byte entry points on raw JSON with no byte order mark:
 
 ```rust
 use grippo::expr::Program;
@@ -153,9 +153,9 @@ A filter on a Windows command line misses `-Pass"word"` for `contains("-Password
 
 ## Raw JSON
 
-`eval` and `eval_record` on a `record::Json` read raw JSON the same way, so they give the same answer on any bytes except a leading byte order mark, which `eval` skips and `record::Json::new` doesn't. Every path a program reads, and every root key `has()` asks about, joins one `json::Paths` set ([json.md](json.md)) that's walked once a record until it has them all. `host == "h1" && event.dns.type == "query"` walks the record once. A program of one path takes one `record::Json::find`, which costs less than the walk on a small record. The walk's scratch is one per thread, so nothing is allocated for it.
+`eval` and `eval_record` on a `record::Json` read raw JSON the same way, so they give the same answer on any bytes except a leading byte order mark, which `eval` skips and `record::Json::new` doesn't. A program reads every path it needs, and every root key `has()` asks about, together ([json.md](json.md)). `host == "h1" && event.dns.type == "query"` walks the record once.
 
-A program of one path reads it with one forward scan of the record. The scan descends into the objects the path runs through and passes over every other value, checked to JSON's grammar. A path the scan can't settle as `record::Json::find` would is left to `find`. The lookup checks every value it passes, so a bad escape before a late key is `Malformed`.
+A program of one path reads it with one forward scan of the record. The scan descends into the objects the path runs through and passes over every other value. On x86_64 and aarch64 it checks each passed value to JSON's grammar. Elsewhere it reads them by their brackets and quotes. A path the scan can't settle as `record::Json::find` would is left to `find`. The lookup checks every value it passes, so a bad escape before a late key is `Malformed`.
 
 Another `Record` is read one path at a time as leaves need them.
 
@@ -164,7 +164,7 @@ Another `Record` is read one path at a time as leaves need them.
 ## Malformed and partial records
 
 - A root key whose quoted spelling, `"key"`, is nowhere in a record with no `\u` escape is `MissingRoot` with no read, even in a record broken in the middle. A record cut short is `Malformed` first. An empty key, or one holding `"`, `\`, `/` or a control character, is always read. `record::Json::find` keeps the same rule.
-- A value read is checked in full. A value passed over is checked to JSON's grammar on x86_64 and aarch64, and read by its brackets and quotes elsewhere. A bad `\u` escape before the value read is `Malformed` on every target.
+- A value read is checked in full. A value passed over is checked as the scan above does. A bad `\u` escape before the value read is `Malformed` on every target.
 - A value is `Malformed` when the record isn't UTF-8 up to its end. A path that finds nothing is `Malformed` when the record isn't UTF-8 at all.
 - Of two equal keys the first wins.
 - The byte entry points skip a byte order mark at the start. They are `eval`, `matches`, `matching`, `outcomes`, `first` and `ValueProgram::eval`.
@@ -175,9 +175,9 @@ Another `Record` is read one path at a time as leaves need them.
 
 ## Threads and display
 
-`Program` is `Send + Sync`. A lowered `eval` allocates only to decode a string value that holds an escape, to count a map's keys, and on targets other than x86_64 and aarch64 to count a list. A program that runs on cel allocates inside cel.
+`Program` is `Send + Sync`.
 
-`Program` displays as one line naming each leaf's check, for a startup log:
+`Program` displays as one line naming each leaf's check, for a startup log. A program that runs on cel displays as `cel(<text>)`, keeping the text's line breaks:
 
 ```text
 or(not(and(Eq(a.b, Str("x")), memmem(c, "yz"))), prefix(d, "q"))

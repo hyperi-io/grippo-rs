@@ -1,6 +1,6 @@
 # False-positive estimates
 
-Each grok field and each stock parser has an estimate of how often its match is wrong. The estimates come from our corpus, so measure on yours. The number runs the other way from a confidence score: higher is worse.
+Each grok field and each parser `format::stock()` returns has an estimate of how often its match is wrong. The estimates come from our corpus, so measure on yours. The number runs the other way from a confidence score: higher is worse.
 
 | Module | Source | Entry point |
 | --- | --- | --- |
@@ -10,7 +10,7 @@ Each grok field and each stock parser has an estimate of how often its match is 
 27 of 69 figures are counted, 0 worked, 42 judged.
 <!-- fp:summary:end -->
 
-`fp::of("field.IPV4")` gives the estimate of a check by name, and `None` for a name with no row. `Parser::fp_estimate` gives `None` for a parser built from settings. `Display` prints an estimate as one line.
+`fp::of("field.IPV4")` gives the estimate of a check by name, and `None` for a name with no row. `Parser::fp_estimate` gives `None` for a parser whose settings aren't the stock ones. `Display` prints an estimate as one line.
 
 ## Reading a figure
 
@@ -20,7 +20,7 @@ A figure is a share of matches, so it moves with how common the true thing is. T
 
 - Fields and formats use an even mix. Every labelled kind weighs the same, however many items the corpus holds of it.
 - Scrub rules for secrets, personal data and credential names assume one true instance per 1,000 records, unless the corpus holds 30 or more reviewed true finds of the rule's own.
-- A check gated by a keyword assumes one wrong candidate behind the keyword for each true one. A checksum that passes a share p of wrong numbers reads `100 x p / (1 + p)`. Its `/no-keyword` row is the same check without the keyword, which shows what the keyword buys.
+- A check gated by a keyword assumes one wrong candidate behind the keyword for each true one. A checksum that passes a share p of wrong numbers reads `100 x p / (1 + p)`.
 
 A figure is found one of four ways:
 
@@ -44,7 +44,7 @@ A counted figure is an exact one-sided 95% upper bound (Clopper-Pearson), rounde
 
 The even-mix figure bounds each of its k labels at 5%/k. It takes the wrong labels from above and the named labels from below, then combines them by the mix, so all hold together.
 
-A test recounts the committed corpus and fails when a row has moved, so the tables can't go stale. A judged row carries inputs it must take and inputs it must not, and the test runs them.
+A judged row carries inputs it must take and inputs it must not, and the test runs them.
 
 ## The tables
 

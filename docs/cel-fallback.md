@@ -1,6 +1,6 @@
 # The cel fallback
 
-`expr` [lowers](grok.md#what-lowers-to-native-steps) part of CEL and rejects the rest. With the `expr-cel` feature and `Options::fallback` set to `Fallback::Cel`, grippo runs the rejected text on cel-rust, the engine the lowered forms are tested against. A consumer then runs no CEL interpreter, so `size()`, NaN ordering, `+` on a list and a map, and nesting limits come out the same wherever the filter runs.
+`expr` [lowers](grok.md#what-lowers-to-native-steps) part of CEL and rejects the rest. With the `expr-cel` feature and `Options::fallback` set to `Fallback::Cel`, grippo runs the rejected text on cel-rust, the engine the lowered forms are tested against. A consumer then needs no CEL interpreter, so `size()`, NaN ordering, `+` on a list and a map, and nesting limits come out the same wherever the filter runs.
 
 ```rust
 use grippo::expr::{Engine, Fallback, Options, Program};
@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Only a refusal classed `Refused`, or a `Limit` for more field paths than a program holds, falls back. Text cel rejects too is refused with cel's own messages and span. A `matches()` pattern the lowering can't build is `Refused`. cel builds it only on a branch it takes, so `true || a.matches("(")` is true. A branch it takes fails as `EvalError::Function`, because cel gives only its message.
+Only a refusal classed `Refused`, or a `Limit` for more field paths than a program holds, falls back. Text cel rejects too is refused. A syntax error carries cel's messages and span, and any other rejection carries grippo's reason. A `matches()` pattern the lowering can't build is `Refused`. cel builds it only on a branch it takes, so `true || a.matches("(")` is true. A branch it takes fails as `EvalError::Function`, because cel gives only its message.
 
 `Program`, `ValueProgram` and `ProgramSet` all take it. Text that lowers still runs lowered. `engine()` on a `Program` or `ValueProgram` says which ran. A `ProgramSet` can mix engines, one filter lowered and the next on cel. A cel program displays as `cel(<text>)`. The default, `Fallback::Refuse`, stays lowered only.
 
@@ -51,7 +51,7 @@ The answers are cel's with chrono, checked by a differential test, but in these 
 - A named zone keeps its daylight saving rule past 2099, where chrono-tz's table ends in one offset.
 - Some zones' offsets differ from chrono-tz's database, where the bundled tz database has newer rules or corrected history.
 
-Duration text reads as cel's reader reads it, though cel-spec differs: `1h-30m` is 30 minutes, an exponent counts, and text after the last unit is ignored. Every timestamp and duration case of cel-spec's conformance suite passes.
+Duration text reads as cel's reader reads it, though cel-spec differs: `1h-30m` is 30 minutes, an exponent counts, and text after the last unit is ignored unless it starts a malformed number. Every timestamp and duration case of cel-spec's conformance suite passes.
 
 cel's chrono feature is in its default features. A crate that depends on cel with them on turns chrono on in a consumer's whole build, since Cargo builds one cel. The fallback then rejects every text, naming that feature, rather than answer with cel's timestamps. Turn off cel's default features in that crate.
 
@@ -63,9 +63,9 @@ cel's errors map onto `EvalError` as the lowered path names the same failure. An
 - A field that's absent or malformed is an error only where cel uses it, as lowered. On `{"g":2,"f":tru}`, `g == 2 || f == 1` and `g == 2 ? true : f == 1` are both true, and `f + 1 == 2` is `Malformed`.
 - A list or object the record's reader takes and cel can't is `Malformed` wherever the fallback reads it. That's one holding a number past `f64`, a lone surrogate escape, or nesting past 128 levels. Lowered, a comparison with a literal, `size()` and a string method look only at its type and length, so `a != 1` on `{"a":[1e999]}` is true there.
 - A filter whose value isn't a bool is `TypeMismatch`.
-- A value expression gives a list or map as compact JSON with its keys sorted. A value JSON can't hold is an error. Bytes are `TypeMismatch` and a NaN or infinity inside a list or map is `OutOfRange`. A map whose keys spell one JSON key, such as `1` and `"1"`, is `DuplicateKey`, as is a map cel holds two equal keys in.
+- A value expression gives a list or map as compact JSON with its keys sorted. A value JSON can't hold is an error. Bytes are `TypeMismatch`, an optional is `Malformed`, and a NaN or infinity inside a list or map is `OutOfRange`. A map whose keys spell one JSON key, such as `1` and `"1"`, is `DuplicateKey`, as is a map cel holds two equal keys in.
 
-Text cel's parser rejects is a `Malformed` `RefusalError` with cel's messages as `why`, one a line. Its span is the character cel's first error is at: `severity == && x` gives "Syntax error: ..." at bytes 12..13. That holds on the fallback, and with `expr-cel` built for text the lowering finds malformed. In Python the span is in `str` indices. `expr::check(text, &options)` gives every one of cel's errors as a `Diag` with a byte span, a line and a character column. Where `compile_with` compiles, it gives `Ok(Stats)`, cel's node count and deepest comprehension.
+Text cel's parser rejects is a `Malformed` `RefusalError`, or a `Limit` where cel reports its recursion limit. cel's messages are its `why`, one a line. Its span is the character cel's first error is at: `severity == && x` gives "Syntax error: ..." at bytes 12..13. That holds on the fallback, and with `expr-cel` built for text the lowering finds malformed. In Python the span is in `str` indices. `expr::check(text, &options)` gives every one of cel's errors as a `Diag` with a byte span, a line and a character column. Where `compile_with` compiles, it gives `Ok(Stats)`, cel's node count and deepest comprehension.
 
 ## Parsing
 
@@ -78,15 +78,13 @@ cel has two parsers: ANTLR, which `Env::parser()` returns, and a Pratt parser be
 
 With `expr-cel-pratt` the Pratt parser has the environment's macros and offsets, so only the first two rules apply. A Pratt error still falls back to ANTLR. It needs a cel with `Env::pratt_parser`: the workspace's `[patch.crates-io]` line, or the same line in yours.
 
-The Pratt route compiles cel's conformance lines in far fewer instructions than ANTLR alone, and `expr-cel-pratt` in fewer again.
-
 ## Cost
 
 A lowered filter is unchanged by the feature. A fallback filter costs far more than a lowered one, so lower what you can. An interpreter that parses and converts each root whole for every record costs more again. cel compiles a `matches()` regex on every record, which a lowered `field.matches("re")` or `matches(field, "re")` does once.
 
 cel's parser and interpreter recurse. The parser takes far more stack a bracket level in a debug build than in a release one. A ternary's else arm opens an `expr` level with no bracket, so grippo counts each `?` with its else arm still open as a level as well.
 
-Where the thread has less stack left than the text's depth needs, grippo runs the parser on a stack sized for that depth, so compiling holds on any thread in either build. With `expr-cel` built, a refusal of text the lowering stopped in runs cel's parser the first time its span, reason or class is read, so a compile that refuses pays nothing for it. That holds under `Fallback::Refuse` too. A lowered program never runs it.
+Where the thread has less stack left than the text's depth needs, grippo runs the parser on a stack sized for that depth, so compiling holds on any thread in either build. With `expr-cel` built, under `Fallback::Refuse`, a refusal of text the lowering stopped in runs cel's parser the first time its span, reason or class is read, so a compile that refuses pays nothing for it. A lowered program never runs it.
 
 Running a fallback program recurses on the caller's thread. In a release build on x86_64, the deepest text cel accepts, 95 levels, fits a thread's 2 MiB default. A Windows thread's 1 MiB is close, so run there on a thread with more.
 

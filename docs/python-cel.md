@@ -1,6 +1,6 @@
 # Python patterns and CEL filters
 
-The Python binding matches patterns with `StrMatcher` and filters records with `Program`, `ValueProgram`, `names` and `grippo.expr`. The [binding README](../grippo-py/README.md) has a working example.
+The Python binding matches patterns with `StrMatcher` and filters records with `Program`, `ValueProgram` and `ProgramSet`, and reads CEL text with `names` and `grippo.expr`. The [binding README](../grippo-py/README.md) has a working example.
 
 `StrMatcher(pattern)` reads a regex as Rust's regex does.
 
@@ -20,6 +20,13 @@ The Python binding matches patterns with `StrMatcher` and filters records with `
 - `eval(record)` gives an `Outcome`. It's true only for a match, so an error reads as no match in an `if`. `matches(record)` is `bool(eval(record))`.
 - `ValueProgram.eval` and `ProgramSet.matching` take the same records as `eval`.
 
+## Sets
+
+`ProgramSet.compile(texts, ...)` lowers many filters together with the keywords `Program.compile` takes, so each field they read is found once a record. `matching(record)` gives the place of every filter true on the record, in order. A refused filter is never listed, and an error counts as false.
+
+- `refused()` gives `(index, refusal)` for each text left out. With `fallback=True`, cel runs a text instead and only a text cel can't compile is listed.
+- A text that needs a field path past the 64 a set holds, prefixes included, raises `Refusal`. Its `index` is the text's place.
+
 ## Records and errors
 
 A record is `bytes`, `str` or a parsed `Mapping`. A `Mapping` is written as JSON and read as `PathSet.read_mapping` reads it.
@@ -27,7 +34,7 @@ A record is `bytes`, `str` or a parsed `Mapping`. A `Mapping` is written as JSON
 - Keys are `str`. A value is a `str`, `bool`, `int`, `float`, `None`, list, tuple or `Mapping`. A value of any other type is an object with no members.
 - An `int` past 64 bits is the number `read_path` gives for its digits.
 - A `float` that isn't finite is written as the string `read_mapping` reads it as (`"nan"`, `"inf"` or `"-inf"`), since JSON has no number for it. An ordering of that field with a number errors, `==` with a number is false and `!=` is true. Every other field still reads.
-- Nesting stops at 64 levels, as JSON's does.
+- A `Mapping` stops at 64 levels. Raw `bytes` or `str` stops at 128, and deeper is `malformed`.
 - The whole `Mapping` is written first, so a field no filter reads is still checked. A key that isn't a `str` raises `TypeError`. A deeper record or an `int` with more digits than Python converts raises `ValueError`.
 
 `Outcome.error` is `None` for true or false. Otherwise it names the error cel would raise:
@@ -35,12 +42,12 @@ A record is `bytes`, `str` or a parsed `Mapping`. A `Mapping` is written as JSON
 - `missing_root`, `missing_field`, `type_mismatch`, `malformed`, `overflow` and `conversion`.
 - `out_of_range` is a division by zero or an index past the end.
 - `undeclared` is a function cel doesn't declare, and `function` is a function's own failure.
-- `duplicate_key` is a map with two keys that are one key.
+- `duplicate_key` is a map whose keys spell one JSON key, such as `1` and `"1"`, or hold two equal keys.
 - `other` is the rest of cel's errors.
 
 ## Explaining, presence and names
 
-- `explain()` gives one line naming each check the filter runs. Use it for a startup log or a UI that shows what the runtime does.
+- `explain()` gives one line naming each check the filter runs, or `cel(<text>)` where cel runs the filter. Use it for a startup log or a UI that shows what the runtime does.
 - `has()` takes a member, `has(a.b)`, as cel does. `has(a)` on a bare name is rejected unless `root_presence=True`, which reads it as "the record has this root field".
 - `missing_parent_false=True` reads `has(a.b)` as `False` when `a` is absent. Otherwise it's `missing_root`.
 - `dotted_root_keys=True` reads `a.b` as the root key `a.b` when the record has one, before the field `b` of `a`, as cel does. It costs more a record on a filter that reads several paths, so it's off by default.
@@ -51,9 +58,9 @@ A record is `bytes`, `str` or a parsed `Mapping`. A `Mapping` is written as JSON
 
 ## Syntax trees
 
-- `grippo.expr.parse(text, *, allow_regex=False, dotted_root_keys=False)` gives the tree of a CEL text as frozen `Node`s, with no cel type in them. A form grippo doesn't lower has a tree all the same. A text `Program.compile(text, fallback=True)` rejects raises `Refusal` here as well.
+- `grippo.expr.parse(text, *, allow_regex=False, dotted_root_keys=False)` gives the tree of a CEL text as frozen `Node`s, with no cel type in them. A form grippo doesn't lower has a tree all the same. A text `Program.compile(text, fallback=True)` rejects raises `Refusal` here as well. `parse` has no `root_presence`, so a bare `has(a)` is rejected.
 - A `Node` has `kind` (`ident`, `select`, `index`, `call`, `literal`, `list`, `map`, `struct`, `unary`, `binary`, `ternary`, `comprehension` or `has`), `op`, `name`, `method`, `value`, `literal_type`, `path_segments`, `path`, `children` and `span`. `walk()` visits each node before its children.
-- `name` is the ident, the selected field, the called function, the struct's type or the loop variable. A backtick-quoted name is its text as written.
+- `name` is the ident, the selected field, the called function, the struct's type or the loop variable. A backtick-quoted name is its text without the backticks, and `span` includes them. For a two-variable comprehension `name` is the first variable.
 - `span` is `(start, end)` in `str` indices. The nodes cel makes for a macro's expansion span the whole call.
 - `path_segments` is the keys of an ident or a chain of selects on one, `("a", "b.c")` for ``a.`b.c` ``. `path` is the same in `PathSet`'s grammar, `a["b.c"]`. A path is syntactic: a comprehension's variable reads as one, and the caller decides what it binds.
 - `xs.all(x, x > 0)` is one `comprehension`. Its children are the range, the accumulator's start, the loop condition, the step and the result.
