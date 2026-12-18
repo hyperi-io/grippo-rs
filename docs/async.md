@@ -1,6 +1,6 @@
 # Threads and async
 
-Parsing and scrubbing are sync. A call takes bytes and a sink and returns, with no runtime, no I/O and no task. So it runs inside tokio, rayon or a plain thread as a function call. Only the framing readers over a `BufRead` or a socket and the `tokio` feature touch I/O or spawn a task.
+Parsing and scrubbing are sync. A call takes bytes and a sink and returns, with no runtime, no I/O and no task. So it runs inside tokio, rayon or a plain thread as a function call. Only the framing readers and writers over a `BufRead`, a `Write` or a socket and the `tokio` feature touch I/O or spawn a task.
 
 - Build once and share: `ParsePlan`, `FramingPlan`, `Grok`, `Scrubber`, `StrMatcher` and every stock parser.
 - Keep one a task or thread: `ScanScratch`, `FrameState`, `ScrubScratch`, `Report` and your sink.
@@ -34,7 +34,7 @@ The JSON reads that take no scratch borrow the thread's. Those are `Paths::read`
 
 What a thread keeps is bounded. A buffer goes back to the thread only when its room is 64 KiB or less, so a thread holds at most 64 KiB of each kind. A bigger one is freed as the call returns. The record reads the same, and the thread starts that kind again from empty.
 
-Dropping an engine frees none of it, because no engine owns it. It goes when the thread ends, so a pool's workers keep theirs for the life of the pool. The CEL entry points that take bytes keep one more `Slots` a thread in the expr module, outside this budget.
+Dropping an engine frees none of it, because no engine owns it. It goes when the thread ends, so a pool's workers keep theirs for the life of the pool. The CEL entry points that take bytes read through the same thread slots, and the expr module keeps each time zone it has read on the thread.
 
 ## Where to run it
 
@@ -139,7 +139,5 @@ Given a scratch of your own, a plan, a scrubber and a grok pattern on native ste
 - Counters, with the `metrics` feature and a recorder installed. Each parser that takes a record adds one to a counter all threads share.
 
 Counters are the cost that shows, from two threads up. `plan.batch()` takes it back: it parses as the plan does, adds to the counters once when the batch ends, and reads as a plan with no counters does. A plan's batch holds a `Grok`'s tier counts with its own. A `Grok` you call directly adds at once, and so does shadow mode's disagreement counter.
-
-A grok pattern on native steps shares for nothing because its steps and capture slots are a buffer each thread keeps. A pattern on the regex still borrows the regex's own cache from a pool, so it costs a little when several threads share it.
 
 See [framing on tokio](framing.md#tokio) for the socket side.

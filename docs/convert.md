@@ -4,7 +4,7 @@ Field text turned into a typed value: an integer, a float at single or double pr
 
 | Module | Feature | Source | Entry points |
 | --- | --- | --- | --- |
-| `grippo::convert` | `convert` | `crates/grippo/src/sub/text/convert.rs` | `parse_*`, `narrow`, `truncate` |
+| `grippo::convert` | `convert` | `crates/grippo/src/sub/text/convert.rs` | `parse_*`, the `Value` calls, `narrow`, `truncate` |
 | `grippo::convert::java` | `convert` | `crates/grippo/src/sub/text/convert/java.rs` | `parse_int`, `parse_float`, `parse_bool`, `parse_ip` |
 | `grippo::number` | `parse`, `record` or `time` | `crates/grippo/src/sub/core/number.rs` | `NumberReading::read`, [`Number`](#number-readings) |
 
@@ -22,13 +22,14 @@ Each call reads and rejects as follows:
 | Call | Trims whitespace | Reads | Rejects |
 | --- | --- | --- | --- |
 | `parse_int(text)` | yes | `0x` then hex digits, else a signed decimal | a fraction, an exponent, `_`, a number past `i64` |
+| `parse_int_as(text, syntax)` | no | the form `syntax` names | what that form doesn't read, a number past `i64` |
 | `parse_float(text, width)` | yes | what Rust's `f64` and `f32` parsers read | hex, a `f` suffix, a decimal comma |
 | `parse_bool(text)` | yes | `true` or `false` in any ASCII case | everything else, `1` and `t` included |
-| `parse_ip(text)` | yes | dotted IPv4 and IPv6, as Rust's `IpAddr` parser reads them | zeros in an IPv4 octet, an IPv6 zone, brackets, a port |
+| `parse_ip(text)` | yes | dotted IPv4 and IPv6, as Rust's `IpAddr` parser reads them | leading zeros in IPv4, an IPv6 zone, brackets, a port |
 | `narrow(value, width)` | - | an `f64` held at `width` | never fails |
 | `truncate(value)` | - | an `f64` cut toward zero to an `i64` | `NaN`, an infinity, anything outside `i64` |
 
-Integers never read a leading `0` as octal, so a port written `0080` is 80 and `010` is 10. Hex digits are either case, and `0X`, `-0x1F` and `0x-1F` are rejected. A float reads `1e3`, `.5`, `5.`, `inf` and `NaN`.
+`parse_int` never reads a leading `0` as octal, so a port written `0080` is 80 and `010` is 10. `parse_int_as(text, syntax)` trims nothing and reads the form an `IntSyntax` names. `HexOrDecimal` is `parse_int`'s own, and `DecimalOnly` is a sign and decimal digits. `AutoRadix` takes the base from the prefix: `0b`, `0o` and `0x` read base 2, 8 and 16, and another leading `0` reads base 8, so `010` is 8. Under it a sign may only lead the digits read, so `0x-1F` is -31 and `-0x1F` is refused. Hex digits are either case, and `0X`, `-0x1F` and `0x-1F` are rejected. A float reads `1e3`, `.5`, `5.`, `inf` and `NaN`.
 
 `Width::Single` holds a float to the digits an `f32` carries, then gives back the `f64` nearest the `f32`'s shortest decimal. `0.1` stays `0.1`, where widening the `f32`'s bits would give `0.10000000149011612`. Text is rounded to an `f32` once, never to an `f64` first.
 
@@ -82,7 +83,7 @@ Both take the same text: an optional `+` or `-`, digits with an optional point, 
 
 `number::number_from_hint`, which `FieldValue::number` calls, is `Exact` under the field's hint. `Int` reads whole text, so `1e5` is `None`, and `Float` reads any decimal as a float, so `3` is `Float(3.0)`. The hint says whole or float, never the spelling. `Cel` takes the spelling and ignores a hint.
 
-Every reading and conversion run on the same text is in the table below. `Exact, Int hint` and `Exact, Float hint` are `FieldValue::number`, and the two `cel` columns are cel's `int(s)` and `double(s)` on a string. A test holds each cell to the code, then runs the same checks on generated text and on the records in the corpus.
+Every reading and conversion run on the same text is in the table below, and both float columns read at `Width::Double`. `Exact, Int hint` and `Exact, Float hint` are `FieldValue::number`, and the two `cel` columns are cel's `int(s)` and `double(s)` on a string. A test holds each cell to the code, then runs the same checks on generated text and on the records in the corpus.
 
 <details>
 <summary>All rows</summary>

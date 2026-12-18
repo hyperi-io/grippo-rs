@@ -2,9 +2,9 @@
 
 A Windows command line is one string, and each program splits it for itself. grippo reads it the way the Microsoft C runtime does, and PowerShell command text the way PowerShell does. Each argument comes back as a span of the line and as the value the program receives, so quoting doesn't hide a flag or its value from a mask.
 
-| Module | Feature | Source | Entry point |
+| Module | Feature | Source | Entry points |
 | --- | --- | --- | --- |
-| `grippo::windows` | `windows` | `crates/grippo/src/sub/text/windows/mod.rs` | `argv(line)`, `normalized(line)` |
+| `grippo::windows` | `windows` | `crates/grippo/src/sub/text/windows/mod.rs` | `argv`, `normalized`, `argv_as`, `normalized_as` |
 | `grippo::windows::powershell` | `windows` | `crates/grippo/src/sub/text/windows/powershell.rs` | `args(text)`, `normalized(text)` |
 
 The feature has no dependencies and builds on every target.
@@ -64,7 +64,7 @@ The reading is held to Microsoft's table, to Sysmon and Security logs from real 
 
 ## The older pair rule
 
-`argv_as::<PairCloses>(line)` and `normalized_as::<PairCloses>(line)` read a pair of quotes inside a quoted run as one literal quote that closes the run. That's the rule of C runtimes before Visual C++ 2008, and the one Go's `os` package reads in `readNextArg`. `"a""b c" d` reads as `a"b` and `c d` under it, and as `a"b c` and `d` by default.
+`argv_as::<PairCloses>(line)` and `normalized_as::<PairCloses>(line)` read a pair of quotes inside a quoted run as one literal quote that closes the run. That's the rule of C runtimes before Visual C++ 2008, and the one Go's `os` package reads in `readNextArg`. After a program name, `prog "a""b c" d` reads as `a"b` and `c d` under it, and as `a"b c` and `d` by default.
 
 The program name keeps the C runtime's own rule under both, as Microsoft's page gives it. Go reads it as any other argument, so `a\"b c -Password secret` is one program name to the C runtime and four words to Go: `a"b`, `c`, `-Password` and `secret`. The rule is a type, `Crt` or `PairCloses`, so `argv` and `normalized` carry no check for it.
 

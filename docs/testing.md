@@ -23,7 +23,7 @@ There are two tiers.
 python3 scripts/corpus_fetch.py                # every local source
 python3 scripts/corpus_fetch.py --tag access   # just the ones feeding a tag
 python3 scripts/corpus_fetch.py --only loghub-2k
-env GRIPPO_CORPUS=/data/corpus cargo nextest run --all-features
+cargo nextest run --all-features
 ```
 
 The cache is `$GRIPPO_CORPUS`, else `~/.cache/grippo-corpus`. loghub asks anyone who uses its logs to cite it: Jieming Zhu, Shilin He, Pinjia He, Jinyang Liu and Michael R. Lyu, 'Loghub: A Large Collection of System Log Datasets for AI-driven Log Analytics', ISSRE 2023. Its notice stays with the cache, never in git. `python3 fuzz/seed_from_corpus.py` seeds the `parsers`, `factory` and `framers` fuzz targets from the committed tier.
@@ -68,9 +68,11 @@ Add the row. Pin `ref` to a commit, never a branch. Tag each file with the forma
 - `extract NAME` for an extract rule in the fetch script, which turns something like a Go test file into one record a line
 - `extract lines grep TEXT` to keep the lines holding TEXT
 
-Leave `sha256` as 64 zeros, run `python3 scripts/corpus_fetch.py --only <id> --check`, and copy the real hash out of the error. `--check` re-downloads each committed source and fails when upstream moved or the copy drifted.
+Leave `sha256` as 64 zeros, run `python3 scripts/corpus_fetch.py --only <id> --check`, and copy the real hash out of the error. `--check` rebuilds each committed source from its upstream copy, downloaded when the cache holds none with the row's hash, and fails when the committed copy isn't what the row builds.
 
 ## A test over the corpus
+
+A test loops over the records of the tags it covers and tallies what each check found:
 
 <!-- doctest: ignored, a fragment of the crate's test helpers, which an outside crate can't reach -->
 ```rust,ignore
@@ -93,13 +95,13 @@ tally.finish("cef");
 
 Cost is held by `Tally::scales`:
 
-- It joins copies of the longest record into an input of about 1 KB and one 32 times longer, and runs each 5 times alternately. A long run over a quarter second is timed twice.
+- It joins copies of the longest record into an input of about 1 KB, at least four copies, and one 32 times longer, and runs each 5 times alternately. A record over 4 KiB isn't grown. A long run over a quarter second is timed twice.
 - It fails when the fastest long run costs 256 times the fastest short one or more, the short one counted as at least a microsecond. Linear work costs 32 times, and work that rereads the input from each position 1,024.
 - `Join` says how copies go together: on one line, on their own lines, as a JSON array, or in whatever wrapper the format needs. A format that stops reading at the first record costs the same at both lengths and passes.
 - Where the code counts work units, as grok's steps do, `Tally::scales_work` takes the units instead of the time. It fails when the long input changes the outcome or spends 40 times the units or more. Time can't fail it, so a stalled host doesn't.
 - Where the code has a work budget, a test asserts the budget wasn't spent instead.
 
-`Tally::finish` fails on any problem, and on a file whose hit count fell more than 5 percent below its floor in `tests/corpus/hits.toml`. A new file with no floor fails too, and prints the row to add.
+`Tally::finish` fails on any problem, and on a file whose hit count fell more than 5% below its floor in `tests/corpus/hits.toml`. A new file with no floor fails too, and prints the row to add.
 
 ## What a test may assert
 
@@ -124,7 +126,7 @@ Fix the parser, and add the line as a hand-written case beside the fix so the re
 
 ## Hostile input
 
-`crates/grippo/tests/hostile_input.rs` runs every format the build has, and an instance of each one that builds only from settings, over hostile rows on a worker's stack with its bytes counted. A corpus record over its bound on a chain that reaches grok is parsed again, and passes when that warm parse is in bound, because grok's lazy DFA cache grows on a thread up to 2 MiB as records reach new states.
+`crates/grippo/tests/hostile_input.rs` runs every format the build has, and an instance of each one that builds only from settings, over hostile rows on a worker's stack with its bytes counted. A corpus record over its bound on a chain that reaches grok is parsed again, and passes when that warm parse is in bound, because grok's lazy DFA cache grows on a thread as records reach new states, up to 2 MiB, or 64 KiB a regex past 32.
 
 Its growth checks count user-space instructions. A host that gives no count (a VM with no PMU, or `perf_event_paranoid` above 2) skips each one with a `SKIPPED` line and a running total. With `GRIPPO_REQUIRE_PMU` set a skip is a failure, so the bench host can't pass a growth check it never ran. The local gate sets it, because the build hosts have a PMU. Hosted CI runners have none, so CI skips every growth check and the local gate is where they run.
 
@@ -175,7 +177,7 @@ The `dialect-oracle` workflow runs each engine on every push to main and beta, o
 
 The CEL filter tests in `crates/grippo/src/sub/expr/expr/cel_interpreter_tests.rs` run generated filters, value expressions and sets over generated records through the cel crate's interpreter on the same context, compact and pretty-printed. The two must give the same result every time, and the one-pass and lazy reads of the same bytes must agree.
 
-The named cases are a pilot deployment's DNS filters, the type, presence and number edges, the `size()` and `int()` edges, a NaN against each ordering, and how deep a `+` chain may go. The `size()` and `int()` edges cover multi-byte strings, empty values, missing fields, a string that isn't an int and a double past `i64`. Every line of the naughty-strings list runs through `size()` on both sides.
+The named cases are the DNS filters of a consuming project, the type, presence and number edges, the `size()` and `int()` edges, a NaN against each ordering, and how deep a `+` chain may go. The `size()` and `int()` edges cover multi-byte strings, empty values, missing fields, a string that isn't an int and a double past `i64`. Every line of the naughty-strings list runs through `size()` on both sides.
 
 With the `expr-cel` feature on, every filter and value those tests generate also runs through the fallback and has to give the [lowered](grok.md#what-lowers-to-native-steps) answer, error kind included. More tests add:
 
@@ -198,7 +200,7 @@ Each lane's test counts the committed corpus again, rebuilds every published row
 
 ## Time zones and CEL conformance
 
-The time tests compare every zone's offsets, from year 1 to 2099, with the bundled chrono-tz database and list each zone that differs with its years in `time/tests.rs`. Most are rule changes made after that database, such as Vancouver and Casablanca. The rest are corrected history before 1976, and `EST5EDT` and its three kin before 1967, which the database makes links to a city.
+The time tests compare every zone's offsets, from year 1 to 2099, with the bundled chrono-tz database and list each zone that differs with its years in `crates/grippo/src/sub/expr/expr/time/tests.rs`. Most are rule changes made after that database, such as Vancouver and Casablanca. The rest are corrected history before 1976, and `EST5EDT` and its three kin before 1967, which the database makes links to a city.
 
 Every timestamp and duration case of cel-spec's conformance suite passes.
 
@@ -215,7 +217,7 @@ Each of these runs over generated input beside the corpus, and compares with a r
 
 ## User agent and read tests
 
-`crates/grippo/src/sub/ua/ua/tests.rs` reads uap-core's test files from the directory `GRIPPO_UAP_CORE` names. That test is ignored by default and prints a message when the variable is unset. Each string gets the file's expected answer and ua-parser's answer, on the string and on its upper- and lower-cased forms. Generated strings are checked against ua-parser's answer on hand-written rules. Hand-written tables cover a bad pattern, a family template with no group (rejected with `MissingGroup`) and an empty table. `benches/ua.rs` times each domain against ua-parser from the same directory.
+`crates/grippo/src/sub/ua/ua/tests.rs` reads uap-core's test files from the directory `GRIPPO_UAP_CORE` names. That test is ignored by default and prints a message when the variable is unset. Each string gets the file's expected answer and ua-parser's answer, on the string and on its upper- and lower-cased forms. Generated strings are checked against ua-parser's answer on hand-written rules. Hand-written tables cover a bad pattern, a family template with no group (rejected with `MissingGroup`) and an empty table. `crates/grippo/benches/ua.rs` times each domain against ua-parser from the same directory.
 
 The reads differential test mutates the corpus's JSON records (cut, flipped bytes, bad escapes, control characters, stray punctuation, bytes that aren't UTF-8 and deep nesting) and holds every way of reading a path to what `find` gives for it alone. A second check holds `find` to serde_json. The differential test runs on x86_64 and aarch64, and `PROPTEST_CASES` sets its case count.
 
@@ -226,7 +228,7 @@ Where the corpus is thin, and what we tried:
 - GELF. No GELF messages under a licence we can ship. go-gelf holds its samples inside Go code, and a log shipper's GELF test builds its own. The gelf parser runs over the corpus JSON records instead, which checks it doesn't fall over and nothing more.
 - W3C with quoted values. IIS writes `+` for a space, so the IIS logs in the corpus hold no quote, and a proxy's quoted `cs(User-Agent)` is read from hand-written rows only.
 - CRI. A handful of lines, lifted from the container parser tests of the OpenTelemetry Collector and a log shipper. The search found no published raw CRI log file.
-- Protobuf. One [OTLP](formats.md#otlp-protobuf) logs export. The protobuf conformance suite is binary and lives in a large repo, so it's not in yet.
+- Protobuf. One [OTLP](formats.md#otlp-protobuf) logs export. The protobuf conformance suite is binary and lives in a large repo, so it isn't in the corpus.
 - compose. It has no input format of its own. Its parts are the field scanners, which the corpus does cover.
 - Java and strftime date patterns. Those corpora are patterns, not data, and still come in through `GRIPPO_JAVA_DATE_FORMATS` and `GRIPPO_STRFTIME_DATE_FORMATS`.
 
