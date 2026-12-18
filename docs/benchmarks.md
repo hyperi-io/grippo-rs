@@ -1074,6 +1074,23 @@ Before it runs a named parser, the driver checks the parser's signature, unless 
 
 A literal shared by many signatures is found once. Its signatures are counted at its first hit, and a later hit visits just the `any_of` uses with a `verify`. On a 2,696-signature set from a user-agent rule table the pass went from about 23 us a string to 6 us (30 Nov 2026, one core, release build without PGO, host not recorded, indicative). Counting once cut the uses walked by 7%, and the rest is per-use work.
 
+A line none takes costs a few hundred instructions, and a hit about as much over naming the format. Instructions a record over the corpus, `auto` over syslog, cef, leef, gelf, ndjson and xml (`instr_detect`, 11 Dec 2026):
+
+| Record | `auto` | Named chain | Detection |
+| --- | ---: | ---: | ---: |
+| A line none takes | 554 | | 554 |
+| syslog | 4,808 | 4,368 | +440 (+10.1%) |
+| CEF | 14,748 | 14,424 | +323 (+2.2%) |
+| LEEF | 10,484 | 10,194 | +289 (+2.8%) |
+| NDJSON | 40,217 | 38,777 | +1,440 (+3.7%) |
+| XML | 436,409 | 436,006 | +403 (+0.1%) |
+
+NDJSON pays most: every JSON line opens with `{`, so it passes GELF's anchor, and GELF's `"short_message"` is then searched for across the whole line (1,020 of the 1,440, Callgrind). `candidates` with `ndjson` before `gelf` skips the scan, but then NDJSON takes every JSON line and GELF is never detected, so that order suits a stream known to carry plain JSON.
+
+Text that opens with no marker of its own costs one table lookup. On the corpus syslog lines with a plain message, detection off takes 4,125.2 instructions a record and on takes 4,211.9 (+2.1%, `instr_detect`, 11 Dec 2026).
+
+A file's header line parses in 136 ns under `auto`. Detecting it costs text that starts with a month's letters 4 ns a line, and a line with a `<PRI>` 1 to 4 ns for a check on its hostname (29 Nov 2026, bench host, `crates/grippo/benches/driver.rs`, PGO and BOLT).
+
 ## Framing JSON
 
 The JSON splits find where a value closes by its brackets and quotes. They read a container 64 bytes a step on the masks `depth_within` uses, and only a block with a backslash outside a string, and the bytes after the last whole block, are read a byte at a time. A proptest over random bytes, cut anywhere, checks the two give the same record ends and the same state.
@@ -1174,6 +1191,8 @@ W3's `receiver.frame` falls 30.5%, from 76.4m instructions to 53.1m, and no othe
 
 Checking each byte for a multi-byte delimiter made the parser 1.3 to 1.7 times slower. A 256-entry table of the bytes a delimiter can start with means most bytes cost one lookup. One-byte delimiters, which nearly every source uses, get a scan of their own on the same tables. Misses ended up 28-31% faster than before, and hits within 7%.
 
+A kv reading is held to the one it follows by 59 fixed cases. Out of tree, 2,000,000 generated lines across 10 delimiter pairs, both whitespace modes and `standalone` on and off gave that reading's output (30 Nov 2026).
+
 ## CSV and logfmt against what a developer would write
 
 `instr_csv` reads the 16 corpus CSV files, each as its own stream with a header row. `instr_logfmt` reads the 25 corpus logfmt lines, one a call, and its `query` and `prometheus` arms read the WPT URL query strings with the corpus access logs' query strings, and the corpus Prometheus and OpenMetrics lines. Every arm sums the bytes of the values it reads.
@@ -1224,6 +1243,8 @@ INI costs what configparser costs. The protobuf row reads the OpenTelemetry logs
 W3C runs 14.4x under the csv crate and 4% under the split, because it finds where each value ends eight bytes at a time. HTTP runs 15.5% under httparse since it lowercases each header name and the content type on the stack (the Techniques table above). It made new strings before and ran 10.3% over. TOML is level with the toml crate it wraps, at 0.04% under.
 
 TOML, MessagePack and protobuf write through one tree walker, which passes each field name down the walk rather than keeping a copy of every key. That put MessagePack and protobuf under the crates they wrap. In the 11 Dec build-host run prost-reflect's decode alone took 13,086,874. That leaves grippo's walk at 4,317,996 to prost-reflect's 4,439,819. With glibc's malloc cache off (`--tcache 0`) the walker's cut over the copying one grows: TOML -15.8%, MessagePack -31.7%, protobuf -23.8%, where the default cache gives -7.4%, -19.4% and -15.1%.
+
+Every parser writes a number as the text it read, and `value.number()` reads it when the sink asks. Reading costs 2 ns for `42` and 31 ns for a fraction of 17 digits. A sink that reads every value adds about 1% to a JSON record with one or two numbers, 28% to one that is mostly numbers, and 4% across our real lines (29 Nov 2026, bench host, PGO and BOLT, `crates/grippo/benches/lines.rs`).
 
 ## Against ripgrep
 
