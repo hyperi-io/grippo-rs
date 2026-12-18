@@ -2,6 +2,8 @@
 
 A field scanner reads one typed value at a known position: an IPv4 address, a number, a timestamp. Each one is exact to the grok regex of the same name, so [grok](grok.md) can swap a capture's regex for it. Reading timestamps into instants, and writing them back, is covered in [timestamps](time.md). The scanners are the Field scanners box in [grippo architecture](architecture.md).
 
+The module, its features and where it lives:
+
 | Module | Features | Source | Full list |
 | --- | --- | --- | --- |
 | `grippo::field`, `grippo::ip` | `field` | `crates/grippo/src/sub/field/` | `field::FIELDS`, printed on [the replaces page](replaces.md) |
@@ -38,7 +40,7 @@ The definitions are the ones grok patterns have long used under these names, and
 - `BASE16NUM` drops its lookbehind.
 - `WINPATH` drops an atomic group that its first byte decides.
 - The timestamps inline `MONTH` and `TIME`.
-- The numeric fields and the timestamps read digits as `[0-9]`, where `\d` also takes Unicode digits, so a field matches only ASCII digits. A number past `i64` is a conversion error.
+- The numeric fields and the timestamps read digits as `[0-9]`, where `\d` also takes Unicode digits, so a field matches only ASCII digits. `number_from_hint` reads one as `i64`, then as `u64`, and gives `None` past that, so the caller keeps the text.
 - `UNIXPATH` takes a Unicode letter, mark or digit in a segment, where the regex crate reads `[[:alnum:]]` as ASCII.
 
 Two definitions match more than upstream. `TIMESTAMP_ISO8601` takes an offset of hours alone (`+10`) and `+HHMM` or `+HH:MM` after a space (`2026-11-30 10:00:00 +1000`), and `LOGLEVEL` adds `fatal`, `severe` and `panic`.
@@ -47,7 +49,7 @@ Two definitions match more than upstream. `TIMESTAMP_ISO8601` takes an offset of
 
 `EMAILLOCALPART` is the grok library's ECS (Elastic Common Schema) definition and not the legacy one: dot-separated runs of RFC 5322 `atext` (letters, digits and ``!#$%&'*+-/=?^_`{|}~``), the first at most 64 characters and each after at most 62. grippo leaves out ECS's cap of 64 on the runs. So `a@b.co` and `o'brien@example.ie` match whole, and `;`, `<` and `,` end the local part.
 
-`EMAILADDRESS` is that local part, an `@` and a `HOSTNAME`, and not all of RFC 5322: a quoted local part and an `[address]` domain don't match. To mask addresses, use [scrub's email rule](scrub.md) and not this field.
+`EMAILADDRESS` is that local part, an `@` and a `HOSTNAME`. A quoted local part and an `[address]` domain don't match, so it is less than RFC 5322. To mask addresses, use [scrub's email rule](scrub.md).
 
 Grok's `wide_ipv6_zone(true)` replaces `IPV6`, `IP` and `IPORHOST` with ones whose zone id runs to the end of the line, and `atomic_number(true)` reads `NUMBER` and `BASE10NUM` as atomic groups. See [IP addresses](grok.md#ip-addresses) and [numbers](grok.md#numbers) on the grok page.
 

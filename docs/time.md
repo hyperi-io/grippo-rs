@@ -2,6 +2,8 @@
 
 `grippo::time` reads a timestamp into an instant and writes an instant back as text. It reads ISO 8601, syslog, HTTP and RFC 2822 dates, epoch counts, .NET JSON dates, TAI64N, and strptime, Java and chrono patterns. It keeps the offset the text named and places text with none in a zone you choose.
 
+The module, its features and where it lives:
+
 | Module | Features | Source |
 | --- | --- | --- |
 | `grippo::time` | `time`, and `time-tz` for zone names and the tz database | `crates/grippo/src/sub/field/time/` |
@@ -27,22 +29,25 @@ Counts and labels:
 - `Epoch(unit)` reads seconds, milliseconds, microseconds or nanoseconds, with an optional fraction, a leading `+` and an exponent (`1.7e9`). `Auto` picks the unit by size. `FileTime` and `DotNetTicks` read Windows tick counts, 100 ns from 1601 and from year 1. Other units count from other epochs. See [Counts from other epochs](#counts-from-other-epochs).
 - `MsJsonDate` reads `/Date(ms)/` or `/Date(ms+hhmm)/`, as .NET and Windows PowerShell 5.1 write a JSON date, each `/` with or without its `\`.
 - `Tai64n` reads a TAI64N label, 24 hex digits after the `@` that daemontools and runit write, which may be left off.
+
+Text formats:
+
 - `Rfc2822` reads the date form mail and HTTP headers write. A zone name reads through `ZoneNames::abbreviation`. See [Zone names](#zone-names).
 - `Strptime(format)` reads a strptime format in jiff's dialect (`StrptimeDialect::Jiff`), from `TimeFormat::strptime`.
 - `Java(pattern)` reads a Java date pattern such as `yyyy-MM-dd'T'HH:mm:ss.SSSXXX` the way java.time does.
 - `Chrono(format)` reads a strptime format the way chrono does, `%f` and `%s` and all. See [chrono's format strings](#chronos-format-strings).
 
-`TimeFormat::strptime(dialect, format)` translates a format written in another strptime dialect (`PercentL`, `Ctime` or `PercentN`), such as `%L` or `%3N`. It rejects a directive jiff can't read, such as a zone abbreviation (`%Z`), a locale form (`%c`) or `%?`, when the format is built, in jiff's own dialect as in the others, so a bad config fails at load and never per record. It is the only way to build a `StrptimeFormat`, which holds the text it reads by (`as_str()`).
+`TimeFormat::strptime(dialect, format)` translates a format written in another strptime dialect (`PercentL`, `Ctime` or `PercentN`), such as `%L` or `%3N`. It rejects a directive jiff can't read when the format is built, so a bad config fails at load. In jiff's own dialect that is a zone abbreviation (`%Z`), a locale form (`%c`) and `%?`. `Ctime` reads `%c`, `%x` and `%X`, and `Chrono` reads `%Z` and `%c`. It is the only way to build a `StrptimeFormat`, which holds the text it reads by (`as_str()`).
 
 ### ISO profiles
 
-`IsoProfile` has switches over one ISO 8601 reader: `loose_separator` (`t` or a space for `T`), `seconds_optional` (seconds left out, or the colon before them missing), `leap_second` (`:60` as `:59`, or refused), `any_fraction_mark` (`,` and `:` as well as `.`), `lower_z`, `spaced_offset` and `one_digit_second` (one digit of seconds with or without the colon, `10:00:5` or `10:005`, as grok's `TIMESTAMP_ISO8601` matches and only `GROK` takes) and `time_optional` (a date alone as midnight, which only `JAVA_STRICT` takes). Every profile reads `YYYY-MM-DDTHH:MM`, then `:SS` unless it sets `seconds_optional`, a `.` fraction cut to 9 digits, and `Z`, `+HH`, `+HHMM` or `+HH:MM` up to 23:59. A text with no offset takes the defaults' zone.
+`IsoProfile` has switches over one ISO 8601 reader: `loose_separator` (`t` or a space for `T`), `seconds_optional` (seconds left out, or the colon before them missing), `leap_second` (`:60` as `:59`, or refused), `any_fraction_mark` (`,` and `:` as well as `.`), `lower_z`, `spaced_offset` and `one_digit_second` (one digit of seconds with or without the colon, `10:00:5` or `10:005`, the latter only with `seconds_optional`, as grok's `TIMESTAMP_ISO8601` matches and only `GROK` takes) and `time_optional` (a date alone as midnight, which only `JAVA_STRICT` takes). Every profile reads `YYYY-MM-DDTHH:MM`, then `:SS` unless it sets `seconds_optional`, a `.` fraction cut to 9 digits, and `Z`, `+HH`, `+HHMM` or `+HH:MM` up to 23:59. A text with no offset takes the defaults' zone.
 
 Take `GROK`, `JAVA_STRICT` or `STRICT`, or start from one and set the fields. `STRICT` is tested against a regex of its rules.
 
 Text a format doesn't read is `TimeError::Shape`, or `TimeError::Syntax` where jiff reads it, as for `Rfc2822` and `Strptime`. A date or time that can't be, such as 30 February, is `TimeError::Range`. The ISO reader holds the date to its range before it reads the rest, so text with a date that can't be and an ending it can't read is `Range`.
 
-`time::parse_any(&formats, bytes, &defaults)` tries a list of formats in order, and the first that reads the text wins. Use it for a config that accepts ISO 8601, then epoch milliseconds, then a pattern. A text a format doesn't fit, or whose field is out of range, passes to the next, so `13/02/2026` fails `%m/%d/%Y` and reads as `%d/%m/%Y`. A text that fit and then met a rule stops the list with that error: `TimeError::Zone` for a zone name that is unknown or ambiguous, `TimeError::Dst` for a gap or fold under `DstRule::Reject`, and `TimeError::NoYear`. With none read, the error is the last format's.
+`time::parse_any(&formats, bytes, &defaults)` tries a list of formats in order, and the first that reads the text wins. Use it for a config that accepts ISO 8601, then epoch milliseconds, then a pattern. A text a format doesn't fit, or whose field is out of range, passes to the next, so `13/02/2026` fails `%m/%d/%Y` and reads as `%d/%m/%Y`. A text that fit and then met a rule stops the list with that error: `TimeError::Zone` for a zone name that is unknown or ambiguous, `TimeError::Dst` for a gap or fold under `DstRule::Reject` (a `Chrono` format ignores the rule and fails with `TimeError::Range`), and `TimeError::NoYear`. With none read, the error is the last format's.
 
 `time::parse_value(&format, &value, &defaults)` takes a `grippo::Value` from a record read. A string is read as `parse` reads its text, and a number as the digits it prints, so `1700000000` under `EpochUnit::Seconds` is an instant and under a date pattern is refused. A bool, a null, a list or a map is `TimeError::Shape`.
 
@@ -53,7 +58,7 @@ Text a format doesn't read is `TimeError::Shape`, or `TimeError::Syntax` where j
 - `zone(text)` reads a setting or a record field as `ZoneId.of` does: an alias, `Z`, `UTC`, `GMT`, `UT` or an offset (`+h`, `+hh`, `+hhmm`, `+hh:mm`, `+hhmmss`, `+hh:mm:ss`, up to 18:00, after an optional `UTC`, `GMT` or `UT`), a tz database id or link such as `CET`, `EST` or `US/Eastern`, then a POSIX TZ string. `CET` is the zone with its daylight saving. `EDT`, `PST` and `AEST` fail.
 - `abbreviation(text)` reads zone text inside a stamp: an alias, then the abbreviation table as a fixed offset, then the same `Z`, offset and id forms. `CET` is +01:00 and `EDT` is -04:00. `EST`, `EDT`, `CST`, `CDT`, `MST`, `MDT`, `PST` and `PDT` keep the US offsets RFC 5322 gives them. `IST` and `AST` are `ZoneError::Ambiguous`, naming India, Israel and Ireland, and Atlantic and Arabia.
 - `alias(name, zone)` wins over every built-in name in both lookups, whatever its ASCII case. `PST` as `America/Los_Angeles` is one.
-- `with_windows_names()` makes `zone(text)` also read a Windows zone name such as `AUS Eastern Standard Time`, in any ASCII case, as the tz database zone CLDR's windowsZones table gives it for territory 001, ahead of a POSIX string. An alias, an id and an offset win over it. `abbreviation(text)` never reads one.
+- `with_windows_names()` makes `zone(text)` also read a Windows zone name such as `AUS Eastern Standard Time`, in any ASCII case, as the tz database zone Unicode CLDR's windowsZones table gives it for territory 001, ahead of a POSIX string. An alias, an id and an offset win over it. `abbreviation(text)` never reads one.
 - Ids come from the tz database jiff bundles with `time-tz`, so every host reads them the same, and match exactly, as Java reads them, so `cet` is unknown. Text over 64 bytes is `ZoneError::Unknown`.
 
 `Rfc2822` reads a name of three or more letters through `abbreviation`, and a `TimeReader` with an alias reads any name through it first, `EST`, `GMT` and `UT` included. `CET` and `AEDT` give their offsets, `IST` is `TimeError::Zone`, and a name the table lacks stays UTC. RFC 5322 section 4.3 reads an alphabetic zone as `-0000` unless something outside the text says what it means, and the table is that.
@@ -94,7 +99,7 @@ Three more fields say how the zone placed it:
 | up to 10^18 | microseconds |
 | above | nanoseconds |
 
-`1764460800000` is milliseconds and `1764460800` seconds. Seconds cover 1970 to year 9999, and each finer unit starts at 2001-09-09, where its count passes the bound below it. A finer count from before then reads one unit too coarse. From before 1978 it lands in the wrong year, and from 1978 on it's an error. Name the unit where the data goes back that far.
+`1764460800000` is milliseconds and `1764460800` seconds. Seconds cover 1970 to year 9999, and each finer unit starts at 2001-09-09, where its count passes the bound below it. A finer count from before then reads one unit too coarse. From before 1978 it lands in the wrong year, and from 1978 on it's an error, except the 18-digit count below. Name the unit where the data goes back that far.
 
 A positive 18-digit count is `TimeError::UnitNeeded`. As microseconds it lands in year 5138 or later, and it is the size of a Windows tick count, which `Auto` never picks. `FileTime` counts 100 ns ticks from 1601 in UTC. `DotNetTicks` counts from year 1 on the writer's clock, which `TimeDefaults::zone` places. 0 and 9223372036854775807 are `TimeError::Never` in both.
 
@@ -104,15 +109,15 @@ A count is read as decimal digits and never passes through a float, so `43044.48
 
 | Unit | Counts | From | Rules |
 | --- | --- | --- | --- |
-| `WebKit` | microseconds | 1601-01-01 | whole units, a sign allowed. Chrome's visit and cookie times |
-| `Cocoa` | seconds | 2001-01-01 | sign and fraction. `NSDate` and Core Data |
+| `WebKit` | microseconds | 1601-01-01 | whole units, sign allowed (Chrome times) |
+| `Cocoa` | seconds | 2001-01-01 | sign and fraction (`NSDate`) |
 | `HfsPlus` | seconds | 1904-01-01 | whole units, a sign allowed |
 | `Excel1904` | days | 1904-01-01 | fraction of a day, no negative serial |
 | `JulianDay` | days | -4713-11-24T12:00 | sign and fraction |
 | `ModifiedJulianDay` | days | 1858-11-17 | sign and fraction |
 | `OleDate` | days | 1899-12-30 | the fraction is the time of day, whatever the sign |
 
-An `OleDate` of `-1.25` is 1899-12-29T06:00. Excel's 1900 date system is an `OleDate` from serial 61 (1900-03-01). Below that Excel counts a 1900-02-29 that never was, so serial 59 is 1900-02-28 in Excel and 1900-02-27 as an `OleDate`. A count past what `Timestamp` holds, such as a Julian day over 5373484, is an error.
+An `OleDate` of `-1.25` is 1899-12-29T06:00. Excel's 1900 date system is an `OleDate` from serial 61 (1900-03-01). Below that Excel counts a 1900-02-29 that never was, so serial 59 is 1900-02-28 in Excel and 1900-02-27 as an `OleDate`. A count past what `Timestamp` holds, such as a Julian day of 5373484.5 or more, is an error.
 
 ### TAI64N
 
@@ -132,14 +137,14 @@ The time:
 - `H`, `h` with `a` - The 24-hour or 12-hour clock hour. An `a` beside `H` or `k` must agree: `14:30 AM` and `02:30 PM` fail under `HH:mm a`, as in java.time
 - `k` - The clock hour, 1 to 24, where 24 is hour 0
 - `m`, `s` - The minute and second
-- `S` to `SSSSSSSSS` - Fraction digits. Any count reads, so `.SSS` takes `.25`
+- `S` to `SSSSSSSSS` - Fraction digits. Any count from 1 to 9 reads, so `.SSS` takes `.25`
 - `S` to `SSSSSSSSS` under `StrptimeDialect::JavaStrict` - Exactly as many digits as letters, as java.time does, so `.SSS` takes `.250` and refuses `.25` and `.2500`
 - `n`, `N` - Nanoseconds as a count: `.9196243` is 9,196,243 ns
 
 Zones, era and week year:
 
 - `X`, `x`, `Z` - A numeric offset up to 18 hours, its minutes and seconds up to 59: `+11`, `+1100` or `+11:00`. `X` and `ZZZZZ` take `Z` for zero
-- `z`, `v`, `VV`, `ZZZZ` - A zone name: `UTC`, `GMT+01:00`, an abbreviation with one offset such as `AEST` or `PST`, an IANA id, or an offset
+- `z`, `v`, `VV`, `ZZZZ` - A zone name: `UTC`, `GMT+01:00`, an abbreviation with one offset such as `AEST` or `PST`, an IANA tz database id, or an offset
 - `G` - The era, `AD` or `BC`, where `BC` counts the year back from year 0
 - `Y` - A week-based year. Its month and day digits are read and dropped, and the date is the Sunday on or before 1 January
 
@@ -147,17 +152,19 @@ Zones, era and week year:
 
 Java resolves some patterns to less than they spell, and so does this:
 
-- `h` with no `a`, or a fraction with no second, reads the date at midnight.
+- `h` with no `a`, or an hour with a fraction or seconds but no minute and second, reads the date at midnight.
 - A pattern with a month and no year takes `TimeDefaults::year`, else the year `year_rule` gives. Java takes the year it is read in, which is `YearRule::ThisYear`. One with no date at all reads 1 January of `year`, else of the year `now` is in, and a year with no month or day is 1 January of it.
 
-An abbreviation with one offset, such as `CET` or `PST`, is that offset. Java's other short ids name zones with daylight saving, such as `CST` for `America/Chicago` and `IST` for `Asia/Kolkata`, and they and IANA ids need `time-tz`. Other abbreviations are misses. A region id the database doesn't spell exactly, such as `Mars/Olympus_Mons` or `australia/sydney`, is `TimeError::Zone`, with a year in the text or without one. A letter grippo doesn't read, such as `Q` or `K`, a letter beside `Y` that isn't a number, an unclosed quote or a `]` with no `[` is a `FormatError::Pattern` when the format is built.
+An abbreviation with one offset, such as `CET` or `PST`, is that offset. Java's other short ids name zones with daylight saving, such as `CST` for `America/Chicago` and `IST` for `Asia/Kolkata`, and they and IANA ids need `time-tz`. Other abbreviations are misses. A region id the database doesn't spell exactly, such as `Mars/Olympus_Mons` or `australia/sydney`, is `TimeError::Zone`, with a year in the text or without one. A letter grippo doesn't read, such as `Q` or `K`, a letter beside `Y` other than `M L d D w W F H k m s S`, an unclosed quote or a `]` with no `[` is a `FormatError::Pattern` when the format is built.
 
-`TimeDefaults` fills in what a timestamp leaves out:
+### Defaults for what a timestamp leaves out
+
+`TimeDefaults` fills in what a timestamp leaves out, for the syslog, ISO, strptime and Java formats alike:
 
 - `zone`, for a text with no offset: UTC, a fixed offset, or with `time-tz` a zone such as `Europe/Berlin` that follows its daylight saving rules.
 - `year`, for a syslog timestamp or a strptime format with a month and no year.
 - `now`, used when `year` is unset, with `year_rule`. `YearRule::Nearest`, the default, takes the year that puts the month and day nearest `now`: a December line read in early January lands in the year before, and a November line read on 1 March is last year's. A March line read on 6 December is next year's, so a backfill sets `year` or `YearRule::ThisYear`. `YearRule::ThisYear` takes the year `now` is in.
-- Both read `now` in the zone that places the stamp, which is the one the text names, else `zone`. `Jan 01 00:30:00 +1100` read at 18:00 UTC on 31 December takes the new year, because it is already 1 January at +11:00. Elasticsearch takes the year in UTC, so it differs for the hours either side of new year where the zone and UTC disagree.
+- `year_rule` reads `now` in the zone that places the stamp, which is the one the text names, else `zone`. `Jan 01 00:30:00 +1100` read at 18:00 UTC on 31 December takes the new year, because it is already 1 January at +11:00. Elasticsearch takes the year in UTC, so it differs for the hours either side of new year where the zone and UTC disagree.
 
 Day 31 of November is an error.
 
@@ -189,11 +196,11 @@ Dates are chrono's proleptic Gregorian ones, but an instant has to be one jiff h
 - `Strftime(format)` - A strftime format in jiff's dialect, from `RenderFormat::strftime`
 - `Java(pattern)` - A Java-style date pattern, printed as Java prints it
 
-`Fraction` picks the digits of a second. `Digits(3)` writes exactly three, cut not rounded, and `Digits(0)` none. `Trimmed(3)` drops trailing zeros but keeps three, so `.000`, `.120` and `.1951498`. `Groups(3)` writes the fewest of 3, 6 or 9 digits that hold it, so `.120` and `.123400`, and `Groups(0)` writes none for a whole second.
+`Fraction` picks the digits of a second. `Digits(3)` writes exactly three, truncated, and `Digits(0)` none. `Trimmed(3)` drops trailing zeros but keeps three, so `.000`, `.120` and `.1951498`. `Groups(3)` writes the fewest of 3, 6 or 9 digits that hold it, so `.120` and `.123400`, and `Groups(0)` writes none for a whole second.
 
 A stamp from `parse` writes in its own offset with `stamp.zone_or(&zone)`, and a stamp with no offset in `zone`.
 
-`RenderFormat::strftime(dialect, format)` builds a format from text as `TimeFormat::strptime` does, and writes one instant so a directive jiff can't write fails then, not per record. It is the only way to build a `StrftimeFormat`. jiff has no `%+`.
+`RenderFormat::strftime(dialect, format)` builds a format from text as `TimeFormat::strptime` does, and writes one instant so a directive jiff can't write fails then. It refuses `StrptimeDialect::Chrono`, which only reads. It is the only way to build a `StrftimeFormat`. jiff has no `%+`.
 
 ### Java-style patterns printed
 

@@ -2,6 +2,8 @@
 
 Build a parser from optimised tuned typed primitives, with no pattern text. Take this route for a new format. Regex and grok are the shortcut for porting patterns you already have.
 
+The module, its features and where it lives:
+
 | Module | Features | Source | Reports |
 | --- | --- | --- | --- |
 | `grippo::compose` | `compose` | `crates/grippo/src/sub/grok/compose.rs` | `Tier::Field`, or `Regex` |
@@ -59,7 +61,7 @@ A part with no `start()` matches anywhere in the line, and the earliest match wi
 
 ## How it runs
 
-A composed parser gets everything grok has: the native steps over the field scanners, the regex behind them for a line the steps can't settle, [`tier()`](strmatch.md#tiers), `cost()`, `explain()` and the `grippo_parse_tier_total` counters. `build` writes the parts as the grok pattern they mean and builds it as a `Grok`, with no `GrokBuilder` option set, so a composed parser runs with no [`shadow` sampling](grok.md#what-lowers-to-native-steps). Build once at startup and share the parser. `build` takes `&self`, so one part builds many.
+A composed parser gets everything grok has: the native steps over the field scanners, the regex behind them for a line the steps can't settle, [`tier()`](strmatch.md#tiers), `cost()`, `explain()` and, with the `metrics` feature, the `grippo_parse_tier_total` counters. `build` writes the parts as the grok pattern they mean and builds it as a `Grok`, with no `GrokBuilder` option set beyond the aliases the parts need, so a composed parser runs with no [`shadow` sampling](grok.md#what-lowers-to-native-steps). Build once at startup and share the parser. `build` takes `&self`, so one part builds many.
 
 A composed parser and its grok form give the same fields, and cost the same or less. The cost model prices both from their steps. A stock format (`syslog`, `cef`, access logs) costs less than either, so compose the lines no stock parser reads.
 
@@ -71,7 +73,7 @@ When the parts can't make a parser, `build` returns a `ComposeError`:
 - `Name` means an empty field name, or one holding `:`, `{`, `}`, `=`, `%` or a control character.
 - `Build` means the pattern didn't build as grok, such as a count too large for the regex.
 - `Shape` means a part that can't mean anything:
-  - a hint with no name, or a hint other than the four
+  - a hint other than `Text` with no name, or a hint other than the four
   - an empty set, a run of at most 0, or a run with its counts crossed
   - `until("")`, `one_of` with no literals, or a part that matches nothing
   - a name on an anchor, or `at_least` or `at_most` on a part that isn't a run

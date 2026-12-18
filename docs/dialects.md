@@ -2,13 +2,15 @@
 
 `strmatch` reads a regex written for Java, PCRE2, JavaScript or Python the way that engine reads it, or refuses it by name. Where a dialect reads a pattern differently from its engine, the section on it says so. grippo uses none of these engines. Its own readers rewrite a pattern for the regex engines, and the real engines only check the readers. Replacement templates read the same way, for those engines and for sed.
 
+The module, its features and where it lives:
+
 | Module | Features | Source |
 | --- | --- | --- |
 | `grippo::strmatch` | `strmatch`, `backtracking` for lookaround | `crates/grippo/src/sub/strmatch/` |
 
 ## Java regexes
 
-Patterns and replacements written for Java's regex need readings the regex crate doesn't give. `StrMatcherBuilder::dialect(Dialect::Java)` reads Java's own syntax and turns on `ascii_classes`, `java_line_end`, `java_dot` and `java_empty_matches` together. Replacements are read with `ReplaceSyntax::Java` (see [replacement syntaxes](#replacement-syntaxes)).
+`StrMatcherBuilder::dialect(Dialect::Java)` reads a regex the way Java does, which the regex crate doesn't. It reads Java's own syntax and turns on `ascii_classes`, `java_line_end`, `java_dot` and `java_empty_matches` together. Replacements are read with `ReplaceSyntax::Java` (see [replacement syntaxes](#replacement-syntaxes)).
 
 ```rust
 use grippo::Dialect;
@@ -21,7 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The dialect reads a pattern through an allowlist of Java's grammar and rewrites it to the regex crate's syntax once at build time. Anything outside the list fails with `BuildError::Dialect`, its hint naming the construct. A Java pattern is read as Java reads it or refused, never read another way.
+The dialect reads a pattern through an allowlist of Java's grammar and rewrites it to the regex crate's syntax once at build time. Anything outside the list fails with `BuildError::Dialect`, its hint naming the construct. A Java pattern is read as Java reads it, or refused, apart from the differences listed after the options.
 
 - `\Q...\E`, or to the end - each character as itself, in a class or out, and a quantifier after `\E` repeats the last one
 - `\h` `\H` `\v` `\V` - Java's horizontal and vertical whitespace sets, as a class that `&&` takes whole
@@ -34,7 +36,7 @@ The dialect reads a pattern through an allowlist of Java's grammar and rewrites 
 Properties and classes:
 
 - `\p{Alpha}` and the other bare POSIX names - ASCII, as Java reads them
-- `\p{Lu}`, `\pL`, `\p{IsLu}`, `\p{gc=Lu}`, `\p{IsLatin}`, `\p{sc=Latin}` - Unicode general categories, and the scripts by name
+- `\p{Lu}`, `\pL`, `\p{IsLu}`, `\p{gc=Lu}`, `\p{IsLatin}`, `\p{sc=Latin}` - Unicode general categories, and the scripts on a fixed list
 - `\p{javaLowerCase}` `\p{javaUpperCase}` - Unicode `Lowercase` and `Uppercase`
 - classes, ranges, nested union `[a[b]]`, intersection `[a-z&&[^aeiou]]` - as Java reads them
 
@@ -71,7 +73,7 @@ The four options each work alone too:
 
 `StrMatcherBuilder::crlf(true)` isn't Java's. It reads `\r\n`, `\n` and a lone `\r` as line ends, as `(?R)` does. `.` leaves out `\r` and `\n`, and `(?m)^` and `(?m)$` hold at each end and never inside a `\r\n`, so a CRLF file reads as its LF twin. `$` without `(?m)` stays the end.
 
-An ASCII class is small enough for the literal tiers, so `\d` alone runs on the literal-set automaton.
+A class of up to 16 bytes is small enough for the literal tiers, so `\d` and `\s` alone run on the literal-set automaton. ASCII `\w` has 63 bytes and runs on the regex engine.
 
 `java_line_end` leaves a pattern with no `$` as it was. One with a `$` keeps its tier and runs unchanged on a haystack that ends in no terminator. On one that does, a literal such as `\.log$` is tested at both places `$` holds. Any other pattern runs a regex with `$` rewritten to an optional terminator then the end. The terminator sits in a hidden group, so the match and its groups end where Java's `$` stood, at the cost of a capture search.
 
@@ -82,14 +84,14 @@ The rewrite holds while nothing after a `$` reads the haystack. `a$\n`, `\d+$\s*
 With all four options set, Java still differs in two places:
 
 - `split` gives the pieces between the matches. Java's `split` also drops the leading empty piece an empty match at the start makes, and with no limit the trailing empty pieces.
-- Java counts UTF-16 units, so after an empty match before a character outside the BMP it may search between the character's two halves. Here the search steps over the whole character.
+- Java counts UTF-16 units, so after an empty match before a character outside the Basic Multilingual Plane (BMP) it may search between the character's two halves. Here the search steps over the whole character.
 
 ## PCRE2 regexes
 
-`StrMatcherBuilder::dialect(Dialect::Pcre)` reads a pattern as PCRE2 reads it in UTF mode without UCP, with the default newline (LF) and `\R` as every Unicode line break. It is the same variant grok reads as a lenient PCRE, and here it is strict: a construct outside the allowlist fails with `BuildError::Dialect`, its hint naming it. A modifier such as `/i` goes in as a leading `(?i)`.
+`StrMatcherBuilder::dialect(Dialect::Pcre)` reads a pattern as PCRE2 reads it in UTF mode without UCP (Unicode character properties), with the default newline (LF) and `\R` as every Unicode line break. It is the same variant grok reads as a lenient PCRE, and here it is strict: a construct outside the allowlist fails with `BuildError::Dialect`, its hint naming it. A modifier such as `/i` goes in as a leading `(?i)`.
 
 - `\d` `\w` `\s` `\h` `\v` and their negations, `\b` `\B`, POSIX `[[:alpha:]]` - ASCII sets, with `\h` and `\v` as PCRE2's own lists. `\s` includes U+000B
-- `\p{Lu}`, `\pL`, `\p{L&}`, `\p{Any}`, `\p{Greek}` - general categories and the scripts. A bare script name is PCRE2's script extension, as in version 10.40 and later
+- `\p{Lu}`, `\pL`, `\p{L&}`, `\p{Any}`, `\p{Greek}` - general categories and the scripts on a fixed list. A bare script name is PCRE2's script extension, as in version 10.40 and later
 - `\a \e \f \n \r \t`, `\0nn`, `\xhh`, `\x{h...h}`, `\o{...}`, `\cX`, `\Q...\E`, `\N` - the character or characters each names
 - `$`, `\Z` - the end, or before a final `\n`. `\z` is the end, `\A` the start
 - `^` and `$` under `(?m)` - the start and after each `\n` but a final one, and the end and before each `\n`
@@ -120,7 +122,7 @@ An empty match may follow a match and the search after an empty match resumes on
 
 `StrMatcherBuilder::dialect(Dialect::JavaScript)` reads a `/source/flags` literal, or a bare source with no flags when the text doesn't start with `/`. A text that starts with `/` is a literal, so write `\/` first for a source that begins with a slash. The flags `d` and `g` change nothing a search for every match sees and are read. `i`, `m`, `s` and `u` are read as below. `y` and `v` fail by name.
 
-- `\d` `\w`, `\s` - ASCII digits and word characters, and JavaScript's own white space, which includes U+FEFF and leaves out U+0085
+- `\d` `\w`, `\s` - ASCII digits and word characters, and JavaScript's own white space, which includes U+FEFF and leaves out U+0085. `\w` under both `i` and `u` also takes U+017F and U+212A
 - `.` - any character but `\n`, `\r`, U+2028 and U+2029, or any character under `s`
 - `$`, `^` - the end and the start. Under `m` they also hold at `\r`, U+2028 and U+2029, on the backtracking tier
 - `i` without `u` - `Canonicalize` as JavaScript runs it: a character folds with those that share its upper case, and `k` doesn't match the Kelvin sign
@@ -154,20 +156,20 @@ It refuses, by name:
 - `\A`, `\Z`, `\z` - the start, and the end. `\z` is read as the end as 3.14 does
 - `$` - the end, or before a final `\n`. Under `m` it also holds before every `\n`
 
-Flags, groups and the backtracking cases:
+Flags, escapes and the backtracking cases:
 
 - `(?aimsux)` at the start, `(?i:...)`, `(?-i:...)` - flags for the whole pattern, and scoped to a group for `i m s x`
 - `{,n}` - zero to n
 - `\x41`, `\u00e9`, `\U0001f600`, `\101`, `\0` - the character each names
 - `(?>...)`, `a++`, lookaround, `\1`, a Unicode `\b` or `\B` - the backtracking tier with `backtracking(true)`. A lookbehind must be one width, as CPython requires
 
-A search that finds an empty match looks for a non-empty one at the same place before moving on, as `finditer` and `sub` do.
+After an empty match the search moves on one character. CPython first looks for a non-empty match at the same place, so grippo refuses the patterns where the two differ, as listed below.
 
 It refuses, by name:
 
-- what CPython rejects: the `L` flag on a str pattern, a flag group in the middle of the pattern or one that turns a flag off with no colon, `a` and `u` together, a lookbehind of more than one width, a backreference in a lookbehind or to a group that isn't closed, a name used twice, a repeat of a repeat, `\8` and `\9` in a class, an octal past `\377` and a range backwards.
-- what CPython reads and this doesn't: conditionals `(?(1)a|b)`, `\N{name}`, `a` or `u` inside a scoped group, a backreference under `i` (CPython compares by case folding, the backtracking tier as written) and a capture group in a lookbehind.
-- a pattern that can match empty, with a lazy repeat or an empty branch before another branch, for the empty-match retry above.
+- what CPython rejects: the `L` flag on a str pattern, a flag group in the middle of the pattern or one that turns a flag off with no colon, `a` and `u` together, a lookbehind of more than one width, a backreference to a group that isn't closed, a name used twice, a repeat of a repeat, `\8` and `\9` in a class, an octal past `\377` and a range backwards.
+- what CPython reads and this doesn't: a backreference in a lookbehind, conditionals `(?(1)a|b)`, `\N{name}`, `a` or `u` inside a scoped group, a backreference under `i` (CPython compares by case folding, the backtracking tier as written) and a capture group in a lookbehind.
+- a pattern that can match empty, with a lazy repeat or an empty branch before another branch, where CPython's retry at the same place would find a longer match.
 
 ## Replacement syntaxes
 
@@ -186,7 +188,7 @@ A replacement template reads `$` and `\` by one of six syntaxes, chosen with `Re
 - For sed it's a group past the last, a trailing `\`, an unescaped newline, a malformed `\c` escape, and the case conversions `\L \U \l \u \E`, which aren't read.
 - For Java it's where Java throws: a `$` at the end or before neither a digit nor `{`, `$N` past the last group, `${1}`, `${name}` with no such group, and a `\` at the end.
 
-`replacement` never fails. For Python and sed it falls back to the text as written where `try_replacement` would fail. For Java a missing group writes nothing, and anything Java throws on is kept as written.
+`replacement` never fails. For Python and sed it falls back to the text as written where `try_replacement` would fail. For Java a missing group writes nothing, and text Java throws on is kept as written. The exception is `${1}` and `${a_b}`, which read as group references although `try_replacement` refuses them.
 
 ## How the dialects are checked
 
