@@ -1,6 +1,6 @@
 # What grippo replaces
 
-Each grok pattern below has native grippo code that gives the same answer as its regex. A row is here once a test holds that code to the pattern's regex.
+Each grok pattern below has native grippo code that gives the same answer as its regex, and a test holds each row to that regex.
 
 `field("IPV4")` and its siblings are `grippo::field::field`, which gives the scanner for a pattern's name. Each scans at a position and gives what the regex would. The Field tier is an anchored parser that never backtracks. One case defers to the regex: a non-ASCII byte inside a `UNIXPATH` segment. More in [how the field scanners work](field.md).
 
@@ -49,6 +49,8 @@ Each grok pattern below has native grippo code that gives the same answer as its
 | `EMAILADDRESS` | grok | `field("EMAILADDRESS")` | Field |
 <!-- replaces:end -->
 
-A whole pattern built from these rows can run natively too. [Grok lowering](grok.md) puts a grok pattern onto them where it can, and the regex takes over when a pattern doesn't lower or a line spends its work budget. [Strmatch](strmatch.md) does the same for a regex or glob that is bytes and literals underneath. That's the shortcut for porting patterns you have. A parser written on the primitives directly is the faster road, and [the parse guide](parse.md) starts there.
+A whole pattern built from these rows can run natively too. [Grok lowering](grok.md) puts a grok pattern onto them where it can, and the regex takes over when a pattern doesn't lower or a line spends its work budget. [`strmatch`](strmatch.md) does the same for a regex or glob that is bytes and literals underneath. That's the shortcut for porting patterns you have. A parser written on the primitives directly needs no pattern at all, and [the parse guide](parse.md) starts there.
 
-A timestamp a grok field matched converts to an instant with `time::parse`, which also reads epoch numbers, RFC 2822 and strptime formats. It returns an error where the text isn't a real instant, such as a timestamp with no year.
+A timestamp a grok field matched converts to an instant with `time::parse`, which also reads epoch numbers, RFC 2822 and strptime formats. It returns an error where the text isn't a real instant, such as a date out of range.
+
+See [what each field scanner reads](field.md).
