@@ -31,7 +31,7 @@ classifiers = [
 Repository = "https://github.com/hyperi-io/grippo-rs"
 
 [dependency-groups]
-test = ["hypothesis==6.177.0", "mypy==2.4.1"]
+test = ["hypothesis==6.173.0", "mypy==2.4.1"]
 
 [tool.maturin]
 module-name = "grippo._grippo"
@@ -39,6 +39,7 @@ python-source = "python"
 features = ["pyo3/extension-module"]
 
 [tool.uv]
+exclude-newer = "7 days"
 # Without these keys a Rust-only edit kept the previous build, so each Rust input is listed.
 cache-keys = [
     { file = "pyproject.toml" },
