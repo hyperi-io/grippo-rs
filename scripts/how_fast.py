@@ -1219,7 +1219,7 @@ README_ROWS = (
     (TIME_JOB, "chrono", TIME_JOB, "chrono"),
     ("Read CSV", "the csv crate", "Read CSV", "csv"),
     ("Read W3C log lines", "the csv crate", "Read W3C log lines", "csv"),
-    ("Read an HTTP message", "httparse", "Read an HTTP message", "httparse"),
+    ("Read HTTP headers (no body)", "httparse", "Read an HTTP message", "httparse"),
     ("Read a user agent", "ua-parser", "Read a user agent", "ua-parser"),
     (
         "Write parsed fields as JSON",
@@ -1232,7 +1232,7 @@ README_ROWS = (
     (CEL, "hand-written sonic-rs reads", CEL, SONIC),
     (
         "Pick a matching CEL rule (`first` and `matching`)",
-        "hand-written sonic-rs reads and a `HashMap`",
+        "hand-written sonic-rs reads and `HashMap` lookups",
         CEL_SET,
         "two sonic-rs reads and a HashMap lookup, hand-written",
     ),
