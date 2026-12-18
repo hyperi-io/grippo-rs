@@ -1,12 +1,12 @@
 # Provenance
 
-Some of grippo's code is carried forward from HYPERI PTY LIMITED's internal data-plane engine (BUSL-1.1). HYPERI PTY LIMITED owns that code and contributes it here under Apache-2.0. Everything else is moved from scalo-rs, derived from the open-source code credited below or written new for grippo.
+Some of grippo's code is carried forward from HYPERI PTY LIMITED's internal data-plane engine (BUSL-1.1). HYPERI PTY LIMITED owns that code and contributes it here under Apache-2.0. Everything else is moved from scalo-rs (HyperI's Rust runtime library, with scalo-py its Python twin), derived from the open-source code credited below or written new for grippo.
 
-One HYPERI PTY LIMITED author wrote the carried-forward code. Its dialect rules and their tests matter most, because each rule fixed a failure seen on a production corpus and its test pins that case.
+One HYPERI PTY LIMITED author wrote the carried-forward code. Each of its dialect rules fixed a failure seen on a production corpus, and each test pins that case.
 
-This table lists each part of the engine and where it goes in grippo.
+This table lists each part of the engine and its place in grippo.
 
-| Source module | Where it goes |
+| Source module | In grippo |
 | --- | --- |
 | Field parsers: IP, network, numeric, string, timestamp | field parsers |
 | Parser crate root, errors, manifest, bench | field parsers and the benches |
@@ -18,7 +18,7 @@ This table lists each part of the engine and where it goes in grippo.
 | Detect scan: driver, signature types, verifiers | signature sets, mechanism only |
 | Detect tables: generated source labels and markers | never: generated from the internal schema catalogue |
 
-## Where each grippo module came from
+## Where the parsing and scrubbing code came from
 
 The crate scaffold and the [tier](strmatch.md#tiers) enum are written new. This table covers the parser, format, grok, `strmatch`, scrub and time modules, grouped by how each arrived.
 

@@ -20,11 +20,11 @@ assert_eq!(p.decoded_path().as_deref().and_then(extension), Some("php"));
 assert!(parts("89.160.20.156:8080/maf.html").is_none());
 ```
 
-`split` is RFC 3986's generic split with nothing checked: scheme, user info, host, port, path, query and fragment. Any text splits. A bare host or a relative reference without `//` comes back as a path. `host` is `Some` whenever there's a `//` authority, even an empty one. A colon starts the port only after a bracketed host's closing bracket.
+`split` is RFC 3986's generic split with nothing checked: scheme, user info, host, port, path, query and fragment. Any text splits. A bare host or a relative reference without `//` comes back as a path. `host` is `Some` whenever there's a `//` authority, even an empty one. The port starts at the authority's last colon. After a bracketed host a colon counts only past the closing bracket.
 
 `extension` is the text after the last dot of a path's last segment. A path with no `/` has none, so `subdomain.domain.tld` has no extension.
 
-`WhatwgUri::parse` (feature `uri-whatwg`) reads an absolute URL as browsers and the `url` crate do. It lower-cases the scheme and writes an IDNA host in ASCII. IDNA is the standard that spells a non-ASCII domain name with `xn--` labels. For the special schemes (`http`, `https`, `ws`, `wss`, `ftp` and `file`) it also lower-cases the host, reads an empty path as `/` and drops the default port. A relative reference is `None`.
+`WhatwgUri::parse` (feature `uri-whatwg`) reads an absolute URL as browsers and the `url` crate do. It lower-cases the scheme. For the special schemes (`http`, `https`, `ws`, `wss`, `ftp` and `file`) it also lower-cases the host, writes an IDNA host in ASCII, reads an empty path as `/` and drops any default port. IDNA is the standard that spells a non-ASCII domain name with `xn--` labels. Any other scheme keeps its host's case. A relative reference is `None`.
 
 ## The Java reading
 
@@ -52,7 +52,7 @@ The table shows the reading and the parts each input gives. A `-` in the Reading
 
 A quoted input ends in a space. The quotes aren't part of it.
 
-The `URI` rules:
+The `URI` reading follows these rules:
 
 - Every character is in RFC 2396's legal set or is non-ASCII and neither a control nor a space. A `%` needs two hex digits. The path takes no bracket but the query does.
 - The first colon before any `/`, `?` or `#` has a scheme name in front of it.

@@ -1,12 +1,12 @@
 # User agents
 
-`ua` reads a user agent string the uap-core way (uap-core is the ua-parser project's rule set): the first rule whose regex matches names the browser, the operating system or the device, and the rule's replacement fields fill in the answer. The answers are ua-parser 0.2.2's, field for field.
+`ua` names the browser, the operating system and the device in a user agent string. The first rule whose regex matches wins, and the rule's replacement fields fill in the answer. The rules are uap-core's, the ua-parser project's rule set, and the answers are ua-parser 0.2.2's, field for field.
 
 | Module | Feature | Source | Entry point |
 | --- | --- | --- | --- |
 | `grippo::ua` | `ua` | `crates/grippo/src/sub/ua/ua/mod.rs` | `UaParser::new(&rules)` |
 
-grippo ships no rules. You pass the table in, laid out as `regexes.yaml` is (`user_agent_parsers`, `os_parsers` and `device_parsers`, each rule with its `regex` and replacement fields), and read it with whatever YAML or JSON reader your app has. `Rules` derives serde's `Deserialize`, ignores keys it doesn't know and takes a missing list as empty. You pick the uap-core release and grippo carries none of its data.
+grippo ships no rules. You pass the table in, laid out as `regexes.yaml` is (`user_agent_parsers`, `os_parsers` and `device_parsers`, each rule with its `regex` and replacement fields), and read it with whatever YAML or JSON reader your app has. `Rules` derives serde's `Deserialize`, ignores keys it doesn't know and takes a missing list as empty. You pick the uap-core release.
 
 <!-- doctest: ignored, it reads `regexes.yaml`, which uap-core ships and the crate doesn't -->
 ```rust,ignore
@@ -23,7 +23,7 @@ let family = client.user_agent.map_or("Other".into(), |ua| ua.family);
 
 Each lookup takes a buffer from the parser's pool. The `_with` forms (`parse_with`) take your own `UaScratch`, which a hot loop keeps per thread. A `UaScratch` holds the per-rule capture slots and the candidate list, so a lookup on a warm scratch allocates only when a family or `$N` template builds new text or the candidate list outgrows its capacity. A scratch from another parser is rebuilt on first use, and a pooled lookup builds one when the pool is empty.
 
-The table shows how each answer field fills, with and without a replacement in the rule. It follows ua-parser's resolvers.
+The table shows how each answer field fills, with and without a replacement in the rule. It follows ua-parser's resolvers. A `-` is `None`.
 
 | Field | Replacement given | No replacement |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ The table shows how each answer field fills, with and without a replacement in t
 | Device family, model | text as written, or a `$N` template expanded and trimmed | group 1 |
 | Device brand | text as written, or a `$N` template expanded and trimmed | - |
 
-A `-` is none. A template that expands to nothing gives none, and a replacement that is only spaces counts as absent for the OS and device fields. A group that took no part or matched nothing gives none. A family with no answer is empty text. `UaParser::new` fails with `UaError::MissingGroup` for a browser family template that names `$1` with no group to take it from. Fields borrow from the input string and the parser. Only a template's text is owned.
+A template that expands to nothing gives none, and a replacement that is only spaces counts as absent for the OS and device fields. A group that took no part or matched nothing gives none. A family with no answer is empty text. `UaParser::new` fails with `UaError::MissingGroup` for a browser family template that names `$1` with no group to take it from. Fields borrow from the input string and the parser. Only a template's text is owned.
 
 ## How a string is read
 
@@ -43,7 +43,7 @@ A device rule with `regex_flag: 'i'` folds Unicode simple case, as ua-parser's r
 
 An empty regex on a rule with no `regex_flag` is rejected, where ua-parser would match every string with it.
 
-A lookup doesn't run every regex. grippo walks each rule's regex for the literals any match must contain and tries the rules whose literals appear in the string. It also tries the rules with no literal worth searching for, in rule order, until one matches. The regex still runs on each candidate, so the answer is always the regex's.
+A lookup runs the regexes of candidate rules only. grippo walks each rule's regex for the literals any match must contain and makes a rule a candidate when its literals appear in the string. Rules with no literal worth searching for are always candidates, and a non-ASCII string adds every rule that folds case. Candidates run in rule order until one matches, so a string that matches nothing runs them all. The regex still runs on each candidate, so the answer is always the regex's.
 
 `UaParser::tier_counts(domain)` says how many of one domain's rules (`Domain::UserAgent`, `Domain::Os` or `Domain::Device`) run on each `strmatch` [tier](strmatch.md#tiers). See [how a lookup compares with ua-parser](performance.md) for the cost.
 
