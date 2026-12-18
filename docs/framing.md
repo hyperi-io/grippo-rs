@@ -42,7 +42,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Caps
 
-`json_pointer`, and the `json_array`, `otlp_json` and `otlp_protobuf` kinds a [parse plan](parse.md#framing) adds, frame a whole document. Each element makes a 48-byte frame, so `[0,0,...]` grows to about 24 times its size. A plan takes at most `max_records` records from one input: 1,000,000 by default, or what `FramingPlan::with_max_records` sets. A parse plan takes the cap from its config's `framing_max_records`. A document with more is `FrameError::TooMany` at the first record past the cap, and none of it is out.
+`json_pointer`, and the `json_array`, `otlp_json` and `otlp_protobuf` kinds a [parse plan](parse.md#framing) adds, frame a whole document. Each element makes a 48-byte frame on a 64-bit target, so `[0,0,...]` grows to about 24 times its size. A plan takes at most `max_records` records from one input: 1,000,000 by default, or what `FramingPlan::with_max_records` sets. A parse plan takes the cap from its config's `framing_max_records`. A document with more is `FrameError::TooMany` at the first record past the cap, and none of it is out.
 
 OTLP resources and scopes make no frames, so `max_records` doesn't count them. `max_groups` bounds them together at 1,000,000 an export by default, set by `FramingPlan::with_max_groups` or a config's `framing_max_groups`. An export with more is `FrameError::TooManyGroups`.
 
@@ -65,15 +65,15 @@ OTLP resources and scopes make no frames, so `max_records` doesn't count them. `
 | `json_array` | One top-level JSON array, an element a record | The open element is dropped |
 
 - `lf`: the end of the stream ends the held line as if an `\n` followed it, and none is left if nothing is. `carriage_returns: keep` leaves the `\r` before an `\n`. An empty line is no record, and a NUL is a byte of the line.
-- `octet_counted` is RFC 6587, as RFC 5425 sends syslog over TLS. Only a count of 1 to 9 digits, a space and `<` is counted, so `200 OK` is an LF line. At the end a line is a record as `lf` reads one.
+- `octet_counted` is RFC 6587, as RFC 5425 sends syslog over TLS. Only a count that starts with 1 to 9 and has no leading zero, then digits, a space and `<` is counted, so `200 OK` is an LF line. At the end a line is a record as `lf` reads one.
 - `nul`: the end of the stream ends the held bytes as if a NUL followed. `\n` is a byte of the frame.
 - `json_concat` finds where a value closes by brackets and quotes. At the end anything but a number or literal is dropped.
-- `msgpack` is what the Fluent forward protocol sends. A value cut short makes `finish` return `FrameError::Truncated`, as the line above says.
+- `msgpack` needs the `format-msgpack` feature as well as `framing`. It is what the Fluent forward protocol sends. A value cut short makes `finish` return `FrameError::Truncated`, as the line above says.
 - `json_array`: the `[`, `]`, whitespace and commas are consumed. The elements before an open array's last one are already out. `Scanner` reports a `Cut` for the missing `]`, sized as the `Cut` row below says. So `[123456` at a cap of 4 is an `Oversize` of 6 with `cut: true`, then a `Cut` of 0. A stream with no `[`, empty or white space only, opened no array, so `finish` is `Ok`.
 
 ## Record size
 
-A record over `max_bytes` (at least 1) is a `FrameError::TooLong` naming its length in the stream, a counted frame's header and a line's `\n` included. It is reported once, where it ends: at its `\n` or other delimiter, at the end of its count or JSON value, or at the end of the stream. The length is every byte the frame took, counted as it is dropped with none held, and a counted frame's is its count.
+A record over `max_bytes` (at least 1) is a `FrameError::TooLong` naming its length in the stream, a counted frame's header and a line's `\n` included. It is reported once, where it ends: at its `\n` or other delimiter, at the end of its count or JSON value, or at the end of the stream. The length is every byte the frame took, counted as it is dropped with none held, and a counted frame's is its header and its count.
 
 Neither the length nor any other part of an error depends on how the stream is read. A `FrameError::Malformed` offset counts from the start of the stream. The framer frames the records on both sides, and the call returns the input's first error. `plan.finish` returns the end's.
 
@@ -110,7 +110,7 @@ The JSON splits read structure only, 64 bytes a step inside a container, so the 
 
 | Item | What it is |
 | --- | --- |
-| `Scanner` | Sans-IO over a buffer the app owns |
+| `Scanner` | Sans-IO (never reads a socket) over the app's buffer |
 | `Writer` | The mirror: frames a record for the split |
 | `StreamFrame<B>` | One item of a framed stream |
 | `frames(reader, &config)` | An iterator of frames over any `BufRead` |
@@ -118,7 +118,7 @@ The JSON splits read structure only, 64 bytes a step inside a container, so the 
 
 `Scanner::each(&buf, eof, f)` gives `f` every frame the buffer holds and returns the bytes to drop, and `next` takes one `ScanStep` a call. `Writer::frame(record, &mut out)` appends a record framed for the split, and `finish(&mut out)` closes a JSON array. A `StreamFrame` is `Record(B)`, `Oversize { len, cut, head }`, `Malformed { offset, reason }` or `Cut { len }`. `frames` yields `io::Result<StreamFrame<Vec<u8>>>`, where a read error is an item and a second of the same kind in a row ends the stream. `write_frames` also closes the stream and flushes.
 
-Use `each` unless you need a step at a time. It runs LF and NUL lines through one memchr loop with the scanner's state in locals, which costs less per frame than a call to `next` each. Drop the bytes it returns, read more onto the end of the buffer, and call again. Pass `eof` once the input has ended.
+Use `each` unless you need a step at a time. It runs LF and NUL lines through one scan of the buffer in 64-byte blocks with the scanner's state in locals, which costs less per frame than a call to `next` each. Drop the bytes it returns, read more onto the end of the buffer, and call again. Pass `eof` once the input has ended.
 
 ```rust
 use grippo::framing::{Scanner, StreamConfig, StreamFrame};
@@ -153,7 +153,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - `Skip` is blank lines, whitespace, junk already reported and the rest of an oversize frame.
 - `Cut` is the end of input inside a counted frame, a JSON or `MessagePack` value, a sequence text or an open array. Drop the buffer after it.
 - `Oversize`: `len` is as `FrameError::TooLong` gives it. `cut` says the end of input truncated the frame too, because it came before the frame's own end, and only an open array's `Cut` follows it. The frame's bytes are dropped as they arrive. `head` is the first `keep_head` of them, or `None` with the default 0.
-- An open array always gets a `Cut`, and a stream with no `[` gets none. Its `len` is the bytes of the unfinished element that no earlier event reported. The array's own `[`, commas and the white space between elements never count. The unfinished element's bytes count in full, nested punctuation included.
+- An open array always gets a `Cut`, and a stream with no `[` gets none. Its `len` is the bytes of the unfinished element that no earlier event reported. The array's own `[`, commas and the whitespace between elements never count. The unfinished element's bytes count in full, nested punctuation included.
 
 The buffer never holds more than one frame's start: `max_bytes` and a counted frame's header. `consumed()` is the stream offset of the buffer's front, `partial_len()` the bytes the last `Need` left, and `discarding()` is true while an oversize frame, reported when it ends, is dropped.
 
@@ -161,7 +161,7 @@ The buffer never holds more than one frame's start: `max_bytes` and a counted fr
 
 ## tokio
 
-`grippo::framing::tokio::frames(socket, &config)`, or `FramedRead::new(socket, StreamCodec::new(&config))`, is a `Stream` of `StreamFrame<Bytes>`. `decode` finds every frame a read holds in one pass and hands them out one a call, each a `Bytes` slice of the read with no copy. tokio-util gives backpressure and a frame that survives a cancelled `select!` branch.
+`grippo::framing::tokio::frames(socket, &config)`, or `FramedRead::new(socket, StreamCodec::new(&config))`, is a `Stream` of `io::Result<StreamFrame<Bytes>>`. `decode` finds every frame a read holds in one pass and hands them out one a call, each a `Bytes` slice of the read with no copy. tokio-util gives backpressure and a frame that survives a cancelled `select!` branch.
 
 An oversize, malformed or cut frame is an item, never an error, because one decoder error ends a `FramedRead`. tokio-util's own `LinesCodec` and `LengthDelimitedCodec` return an error for an oversize frame, which is wrong for a receiver that runs for months. The only error the stream yields is the socket's.
 
@@ -179,7 +179,7 @@ Parse or scrub each record as it comes, because grippo's parsers are sync and ta
 | `json_file` | An object whose `log` has no trailing `\n` | The first piece's object, its `log` joined |
 
 - A `cri` line has the tags of every piece as they wrote them, empty ones and repeats included. A line released before its `F`, by a timeout, a bound or the end of the stream, keeps `P` and the tags it holds. A line released alone is the line that came in.
-- stdout and stderr join apart. A line names its stream apart from whether it can join: a `cri` line by its second word, a `json-file` record by its `stream` string.
+- stdout and stderr join apart. A line names its stream apart from whether it can join: a `cri` line by its second word, a `json_file` record by its `stream` string.
 - The tag field is read as the `cri` parser reads it. A line with no space after it, or in neither format, isn't a piece. It goes on as it came, after the lines held on its stream, or on both when it names none, which it releases first, earliest first.
 - A line that would pass `max_bytes` with its tags, or 64 tags, is released as it stands and is still a piece, so `cri` gives it `partial` true. The piece that didn't fit starts the next line. A first piece with more than 64 tags goes on alone, so what a stream holds is bounded by `max_bytes` whatever the tags are. A piece longer than `max_bytes` is a line alone. Both bounds are at least 1.
 - No byte is dropped and no line moves ahead of another on its stream. Order holds per stream, not across stdout and stderr: a line held on one stream can come out after later lines of the other.

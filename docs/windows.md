@@ -1,6 +1,6 @@
 # Windows command lines
 
-A Windows command line is one string, and each program splits it for itself. grippo reads it the way the Microsoft C runtime does, and PowerShell command text the way PowerShell does. Each argument comes back as a span of the line and as the value the program receives, so a mask can't be dodged by quoting.
+A Windows command line is one string, and each program splits it for itself. grippo reads it the way the Microsoft C runtime does, and PowerShell command text the way PowerShell does. Each argument comes back as a span of the line and as the value the program receives, so quoting doesn't hide a flag or its value from a mask.
 
 | Module | Feature | Source | Entry point |
 | --- | --- | --- | --- |
@@ -66,7 +66,7 @@ The reading is held to Microsoft's table, to Sysmon and Security logs from real 
 
 `argv_as::<PairCloses>(line)` and `normalized_as::<PairCloses>(line)` read a pair of quotes inside a quoted run as one literal quote that closes the run. That's the rule of C runtimes before Visual C++ 2008, and the one Go's `os` package reads in `readNextArg`. `"a""b c" d` reads as `a"b` and `c d` under it, and as `a"b c` and `d` by default.
 
-The program name keeps the C runtime's own rule under both, as Microsoft's page gives it. Go reads it as any other argument, so `a\"b c -Password secret` is one program name to the C runtime and three arguments to Go. The rule is a type, `Crt` or `PairCloses`, so `argv` and `normalized` carry no check for it.
+The program name keeps the C runtime's own rule under both, as Microsoft's page gives it. Go reads it as any other argument, so `a\"b c -Password secret` is one program name to the C runtime and four words to Go: `a"b`, `c`, `-Password` and `secret`. The rule is a type, `Crt` or `PairCloses`, so `argv` and `normalized` carry no check for it.
 
 Use it when the program that read the line was built on the older runtime. The arguments after the program name are held to a port of Go's own splitter.
 
@@ -83,13 +83,17 @@ With scrub, `scrub_argument_with` reads the flag before an argument as a field n
 ```rust,ignore
 let scrubber = Scrubber::bundled()?;
 let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+let mut edits = Vec::new();
 let args: Vec<_> = normalized(&line).collect();
 for i in (1..args.len()).rev() {
     let flag = (i > 1).then(|| &*args[i - 1].value);
     let value = args[i].value.as_bytes();
     if let Some(edit) = scrubber.scrub_argument_with(flag, value, &mut scratch, &mut report) {
-        line.replace_range(args[i].span.clone(), &String::from_utf8_lossy(&edit));
+        edits.push((args[i].span.clone(), String::from_utf8_lossy(&edit).into_owned()));
     }
+}
+for (span, text) in edits {
+    line.replace_range(span, &text);
 }
 ```
 
@@ -106,9 +110,9 @@ A credential in typographic quotes, as a word processor writes `“hunter 2”`,
 - A PowerShell image reads it through `powershell::normalized`, so it masks whole.
 - For a C runtime program, an argument that closes a typographic quote the argument before it opened and left open is masked too, whatever flag came first, so `-Name “foo bar”` loses `bar”`. That over-mask is the price of never leaving half a password.
 - On the text and record paths a typographic quote spans lines, as a PowerShell string does, and one that never closes masks to the end of the text.
-- The loop above sees one argument back, so a value split into three arguments or more, as `“alpha beta gamma”` is, masks only its first. A record's argument list is walked whole, so there every item through the closer masks.
+- The loop in the section above sees one argument back, so a value split into three arguments or more, as `“alpha beta gamma”` is, masks only its first. A record's argument list is walked whole, so there every item through the closer masks.
 
-Any other argument goes to the text layer, which masks the plain text given to `ConvertTo-SecureString`: the value of `-String`, every argument bound by position after any switches, and the value of a parameter it can't bind to one name. Only a plain variable such as `$pw` or `$env:PW` is left, and an expression such as `$("a"+"b")` is masked whole. A backtick escapes a bare argument's next character and continues the command past a line break.
+An argument that isn't a flag's value goes to the text layer, which masks the plain text given to `ConvertTo-SecureString`: the value of `-String`, every argument bound by position after any switches, and the value of a parameter it can't bind to one name. Only a plain variable such as `$pw` or `$env:PW` is left, and an expression such as `$("a"+"b")` is masked whole. A backtick escapes a bare argument's next character and continues the command past a line break.
 
 For PowerShell, run the same over `powershell::normalized` words, then the whole text through `scrub_text_with` for an assignment such as `$env:PGPASSWORD = 'x'` or `$cred.Password = 'x'`.
 
@@ -123,15 +127,15 @@ PowerShell isn't the C runtime. `powershell::args(text)` gives the spans of the 
 | Parameter dash | `-` | `-`, U+2013, U+2014, U+2015 |
 | Single-quote strings | - | `'`, U+2018, U+2019, U+201A, U+201B |
 | Double-quote strings | `"` | `"`, U+201C, U+201D, U+201E |
-| Escape in a bare word | - | `` ` `` |
+| Escape | `\` before a quote | `` ` `` in a bare word or a double-quoted run |
 | White space | space, tab | space, tab, VT, FF, NEL, NBSP and the Unicode separators |
 
 - A line break ends a word.
 - A string closes on any quote of its own set, so U+201C can open one and `"` close it. A doubled quote is one quote.
 - A leading dash character reads as `-`, so an en dash before `Password` still names the parameter. A dash inside a word or a string stays.
-- `-Password “hunter 2”` is the words `-Password` and `“hunter 2”`, where the C runtime reads three arguments, `-Password`, `“hunter` and `2”`. Scrub masks both halves on either reading, as [Masking credentials](#masking-credentials-in-a-command-line) says.
+- `-Password “hunter 2”` is the words `-Password` and `“hunter 2”`, where the C runtime reads three arguments, `-Password`, `“hunter` and `2”`. Scrub masks both halves on either reading, as [the typographic quotes section](#typographic-quotes-and-powershell-text) says.
 - `` -Pass`word `` reads as `-Password`. A tick before `a`, `b`, `e`, `f`, `n`, `r`, `t`, `v` or `0` makes a control character, as in PowerShell.
 
-This reads words and not the language. `;`, `|`, `&`, `,` and brackets stay inside a word, so a mask that takes a whole word hides more than the secret and never less. Variables, sub-expressions, here-strings and `` `u{...} `` escapes aren't read.
+This reads words and not the language. `;`, `|`, `&`, `,` and brackets stay inside a word, so a mask that takes a whole word hides more than the secret. Variables, sub-expressions, here-strings and `` `u{...} `` escapes aren't read.
 
 See [scrub](scrub.md) for the credential terms it masks and the other layers it reads.

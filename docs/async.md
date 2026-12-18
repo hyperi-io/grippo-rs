@@ -1,6 +1,6 @@
 # Threads and async
 
-grippo is sync. It takes bytes and a sink and returns, with no runtime, no I/O and no task. So it runs inside tokio, rayon or a plain thread as a function call.
+Parsing and scrubbing are sync. A call takes bytes and a sink and returns, with no runtime, no I/O and no task. So it runs inside tokio, rayon or a plain thread as a function call. Only the framing readers over a `BufRead` or a socket and the `tokio` feature touch I/O or spawn a task.
 
 - Build once and share: `ParsePlan`, `FramingPlan`, `Grok`, `Scrubber`, `StrMatcher` and every stock parser.
 - Keep one a task or thread: `ScanScratch`, `FrameState`, `ScrubScratch`, `Report` and your sink.
@@ -52,7 +52,7 @@ Parse or scrub a record inline, in the task that read it. tokio's rule of thumb 
 
 ## On a tokio worker
 
-The `tokio` feature adds `grippo::tokio` for the first five rows above. `sized(kind, bytes, work)` calls `work` in place up to `kind.inline_bytes()` and through `off_worker` past it. Each size is a heuristic, the input size where that work took under 100 us on one host. A dense record costs more a byte.
+The `tokio` feature adds `grippo::tokio` for the scrub, XML, JSON, decode and build rows of the table above. `sized(kind, bytes, work)` calls `work` in place up to `kind.inline_bytes()` and through `off_worker` past it. Each size is a heuristic, the input size where that work took under 100 us on one host. A dense record costs more a byte.
 
 On a multi-thread runtime's worker, the only worker of a 1-worker runtime included, `off_worker` is `block_in_place`. It hands the worker's other tasks to a new thread, which costs far less than a `spawn_blocking` round trip. tokio starts that thread on the blocking pool, so with the pool full the tasks wait as if the call ran in place. Bound the big calls with a semaphore.
 
@@ -62,25 +62,27 @@ On a multi-thread runtime's worker, the only worker of a 1-worker runtime includ
 
 `Decode` sizes by its input at 10x compression. Its output is unbounded, so call `off_worker` for each decode, or size a bounded output over 10.
 
-| `Work` | Largest in place |
-| --- | --- |
-| `Scrub` | 4 KiB |
-| `Xml` | 8 KiB |
-| `Decode` | 8 KiB |
-| `Json` | 32 KiB |
+`sized` runs a call in place up to these sizes:
+
+| `Work` | Up to [KiB] |
+| --- | ---: |
+| `Scrub` | 4 |
+| `Xml` | 8 |
+| `Decode` | 8 |
+| `Json` | 32 |
 
 A record, any size. The closure borrows the record, the scratch and the report, so nothing is copied. A big one takes a permit first:
 
-<!-- doctest: ignored, a fragment: `record`, `scrubber` and `big_calls` are the caller's, and it needs a tokio runtime -->
+<!-- doctest: ignored, a fragment: `record` is a `TextBytes`, `scrubber` and `big_calls` are the caller's, and it needs a tokio runtime -->
 ```rust,ignore
 use grippo::tokio::{Work, sized};
 
-let permit = if record.len() > Work::Scrub.inline_bytes() {
+let permit = if record.0.len() > Work::Scrub.inline_bytes() {
     Some(big_calls.acquire().await?)
 } else {
     None
 };
-let changed = sized(Work::Scrub, record.len(), || {
+let changed = sized(Work::Scrub, record.0.len(), || {
     scrubber.scrub_in_place_with(&mut record, &mut scratch, &mut report)
 });
 drop(permit);
@@ -114,7 +116,7 @@ tokio can't tell which runtime owns a thread, so two cases go wrong. A current-t
 
 ## The clock
 
-The plan never reads a clock. `frame` and `flush` take `now` from you, so one read serves a batch, and a test or a paused runtime clock sets the time:
+A `FramingPlan` never reads a clock. `frame` and `flush` take `now` from you, so one read serves a batch, and a test or a paused runtime clock sets the time:
 
 <!-- doctest: ignored, a fragment: `plan`, `line`, `state` and `frames` are the caller's -->
 ```rust,ignore
@@ -126,11 +128,11 @@ plan.frame(&line, &mut state, now, &mut frames)?;
 - Call `flush` on an interval to release a joined record that has waited its `timeout_ms`.
 - Call `finish` before the task ends, and handle the `FrameError` it can return. A task dropped mid-record drops the lines it had joined.
 
-One clock read is left. A `Grok` in shadow mode times the lines it samples, to compare its two paths. Shadow mode is off unless you turn it on.
+One clock read is left. A `Grok` in shadow mode, which compares its two paths on a sample of lines, times those lines. Shadow mode is off unless you turn it on.
 
 ## What sharing costs
 
-A plan, a scrubber and a grok pattern on native steps cost nothing to share. A stock parser and a chain of them share data nobody writes. Three things are written to by every thread that uses a shared engine:
+Given a scratch of your own, a plan, a scrubber and a grok pattern on native steps cost nothing to share. A stock parser and a chain of them share data nobody writes. Three things are written to by every thread that uses a shared engine:
 
 - Regex scratch. A `Grok` pattern that runs on the regex, a `StrMatcher` on its regex tier and a scrub rule's regex each borrow a cache from a pool inside the regex. The thread that used it first keeps a slot, and every other thread takes a short lock for each borrow.
 - A `Grok`'s first-try score: one number, written when it changes, so a steady source writes nothing.

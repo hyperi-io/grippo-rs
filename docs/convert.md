@@ -5,8 +5,8 @@ Field text turned into a typed value: an integer, a float at single or double pr
 | Module | Feature | Source | Entry points |
 | --- | --- | --- | --- |
 | `grippo::convert` | `convert` | `crates/grippo/src/sub/text/convert.rs` | `parse_*`, `narrow`, `truncate` |
-| `grippo::convert::java` | `convert` | `crates/grippo/src/sub/text/convert/java.rs` | `parse_int`, `parse_float`, `parse_ip` |
-| `grippo::number` | `parse` or `record` | `crates/grippo/src/sub/core/number.rs` | `NumberReading::read`, [`Number`](#number-readings) |
+| `grippo::convert::java` | `convert` | `crates/grippo/src/sub/text/convert/java.rs` | `parse_int`, `parse_float`, `parse_bool`, `parse_ip` |
+| `grippo::number` | `parse`, `record` or `time` | `crates/grippo/src/sub/core/number.rs` | `NumberReading::read`, [`Number`](#number-readings) |
 
 ```rust
 use grippo::convert::{Width, parse_float, parse_int, truncate};
@@ -16,6 +16,8 @@ assert_eq!(parse_int("0080"), Ok(80));
 assert_eq!(parse_float("0.1", Width::Single), Ok(0.1));
 assert_eq!(truncate(2.7), Ok(2));
 ```
+
+Each call reads and rejects as follows:
 
 | Call | Trims whitespace | Reads | Rejects |
 | --- | --- | --- | --- |
@@ -34,7 +36,7 @@ Integers never read a leading `0` as octal, so a port written `0080` is 80 and `
 
 `parse_ip` returns the trimmed text beside the address, so a caller that writes the value back keeps it as written.
 
-`int(&Value)`, `float(&Value, width)`, `bool(&Value)` and `ip(&Value)` take a `grippo::Value` from a record read. A number or a bool of the right kind passes as it is, and a string is read as the text calls above read it. `int` takes a `UInt` that fits `i64` and refuses a float, as `1.0` is refused, so `truncate` is the call that cuts one. `ip` takes a string alone.
+`int(&Value)`, `float(&Value, width)`, `bool(&Value)` and `ip(&Value)` take a `grippo::Value` from a record read. A bool or an integer of the right kind passes as it is, `float` rounds a number to `width`, and a string is read as the text calls above read it. `int` takes a `UInt` that fits `i64` and refuses a float, as `1.0` is refused, so `truncate` is the call that cuts one. `ip` takes a string alone.
 
 Each error is a `ConvertError` variant: `NotInteger`, `OutOfRange`, `NotFloat`, `NotBoolean` or `NotIp`. The caller adds the field name.
 
@@ -61,7 +63,7 @@ Two Java readings aren't taken: a hex float such as `0x1p3` is refused, and only
 
 ## Number readings
 
-A reading turns number text into a `grippo::number::Number`, and the conversions above aren't readings. `NumberReading` comes with `parse` or `record`:
+A reading turns number text into a `grippo::number::Number`, and the conversions above aren't readings. `NumberReading` comes with `parse`, `record` or `time`:
 
 - `Exact` never rounds an integer. A whole number is `Int` when it fits `i64`, `UInt` past that when it fits `u64`, and past that it has no value, so the caller keeps the text. A typed column reads this, and so does `Record::value_exact`, which keeps the text as a string.
 - `Cel` reads a JSON number as the cel crate does, so a whole number past `u64` is the nearest double. A filter that has to agree with cel reads this, and so does `Record::value`.
@@ -76,7 +78,7 @@ assert_eq!(
 );
 ```
 
-Both take the same text: an optional `+` or `-`, digits with an optional point, and an optional `e` or `E` exponent. A point or exponent makes it a float and anything else is whole. `007` is 7. Spaces, `inf`, `nan`, hex and a digit separator give `None`. The readings differ in one place, a whole number below `i64::MIN` or past `u64`.
+Both take the same text: an optional `+` or `-`, digits with an optional point, and an optional `e` or `E` exponent. A point or exponent makes it a float and anything else is whole. `007` is 7. Spaces, `inf`, `nan`, hex and a digit separator give `None`. The readings differ in two places. One is a whole number below `i64::MIN` or past `u64`. The other is `-0`, which `Exact` reads as `Int(0)` and `Cel` as `Float(-0.0)`.
 
 `number::number_from_hint`, which `FieldValue::number` calls, is `Exact` under the field's hint. `Int` reads whole text, so `1e5` is `None`, and `Float` reads any decimal as a float, so `3` is `Float(3.0)`. The hint says whole or float, never the spelling. `Cel` takes the spelling and ignores a hint.
 
@@ -136,6 +138,6 @@ Every reading and conversion run on the same text is in the table below. `Exact,
 
 </details>
 
-`parse_float` and cel's `double()` read `inf` and `NaN`, and neither reading does: a typed column has no use for them, and JSON has none. `java::parse_float` reads `NaN` and `Infinity` in that spelling. An `Ok(inf)` is a decimal past `f64`, which a reading gives as `None`.
+`parse_float` and cel's `double()` read `inf` and `NaN`, and neither reading does: a typed column has no use for them, and JSON has none. `java::parse_float` reads `NaN` and `Infinity` in that spelling. An `Ok(inf)` from a decimal past `f64` is `None` to a reading.
 
 See [records and values](record.md) for how a record hands these calls its text.
