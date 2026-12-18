@@ -1,6 +1,6 @@
 # URIs
 
-`uri` splits a URI reference into its parts, reads it the way Java does and percent-decodes it. `split` and `java::parts` return spans of the text and allocate nothing. `percent::decode` allocates only where an escape, or a `+` under `Mode::FORM`, changes the text. `whatwg::WhatwgUri` is the exception: it owns the normalized URL.
+`uri` splits a URI reference into its parts, reads it the way Java does and percent-decodes it. `split` and `java::parts` return spans of the text and allocate nothing. `percent::decode` allocates only where an escape, or a `+` read as a space, changes the text. `whatwg::WhatwgUri` is the exception: it owns the normalized URL.
 
 | Module | Feature | Source | Entry point |
 | --- | --- | --- | --- |
@@ -24,7 +24,7 @@ assert!(parts("89.160.20.156:8080/maf.html").is_none());
 
 `extension` is the text after the last dot of a path's last segment. A path with no `/` has none, so `subdomain.domain.tld` has no extension.
 
-`WhatwgUri::parse` (feature `uri-whatwg`) reads an absolute URL as browsers and the `url` crate do. It lower-cases the scheme and host, reads a special scheme's empty path as `/`, drops a default port and writes an IDNA host in ASCII. IDNA is the standard that spells a non-ASCII domain name with `xn--` labels. A relative reference is `None`.
+`WhatwgUri::parse` (feature `uri-whatwg`) reads an absolute URL as browsers and the `url` crate do. It lower-cases the scheme and writes an IDNA host in ASCII. IDNA is the standard that spells a non-ASCII domain name with `xn--` labels. For the special schemes (`http`, `https`, `ws`, `wss`, `ftp` and `file`) it also lower-cases the host, reads an empty path as `/` and drops the default port. A relative reference is `None`.
 
 ## The Java reading
 

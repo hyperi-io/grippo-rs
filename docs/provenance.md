@@ -38,7 +38,7 @@ The crate scaffold and the [tier](strmatch.md#tiers) enum are written new. This 
 | Timestamps to instants | written new on jiff, strptime from chrono |
 | Parser trait, chain driver, stock parsers, framing, config | written new |
 | Secret scrubbing layer | written new on gitleaks's rule config |
-| Scrub PII layer | written new to scalo-py's L3 semantics |
+| Scrub PII layer | written new to scalo-py's PII behaviour |
 
 Credits behind those rows:
 
@@ -47,7 +47,7 @@ Credits behind those rows:
 - KLOG, GLOG, NGINX_ERROR, INGRESS_NGINX, VPC_FLOW_V2 and ALB_ACCESS_LOG (`crates/grippo/src/sub/grok/grok/patterns/formats`) come from each format's documentation. That means the klog and glog header comments, nginx's `ngx_log.c` line prefix, ingress-nginx's default `upstreaminfo` log_format and the cloud provider's flow log and load balancer access log field tables.
 - Cisco's ESM guide (<https://www.cisco.com/c/en/us/td/docs/ios/netmgmt/configuration/guide/12_2sr/nm_12_2sr_book/nm_esm_syslog.html>) and IOS XR logging guide (<https://www.cisco.com/c/en/us/td/docs/routers/xr12000/software/xr12k_r4-3/system_monitoring/configuration/guide/b_sysmon_cg43xxr12k/b_sysmon_cg43xr12k_chapter_0101.pdf>) supply the Cisco header lines the syslog tests quote.
 - The strptime reader in the time module is ported from chrono (MIT or Apache-2.0), and the grok date matcher follows chrono's grammar. `crates/grippo/LICENSES` holds the MIT notice. The timestamp tests take their forms from dateparser (MIT).
-- The scrub rules are gitleaks's rule config (MIT), and `NOTICE` holds its notice. The scrub tests are checked against its answers.
+- The secret rules are gitleaks's rule config (MIT) with grippo's own added, and `NOTICE` holds its notice. The scrub tests are checked against its answers.
 - The PCRE2 dialect copies one table from PCRE2 (BSD-3-Clause). The Windows zone names come from CLDR (Unicode License v3). The [OTLP](formats.md#otlp-protobuf) schema comes from the OpenTelemetry protocol files (Apache-2.0). Each licence is in `crates/grippo/LICENSES`.
 - Credential names and text masking keep the corpus tests they had in scalo-rs, and samples of scalo-py's output check the PII layer.
 
