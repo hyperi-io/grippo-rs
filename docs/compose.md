@@ -4,7 +4,7 @@ Build a parser from optimised tuned typed primitives, with no pattern text. Take
 
 | Module | Features | Source | Reports |
 | --- | --- | --- | --- |
-| `grippo::compose` | `compose` | `crates/grippo/src/sub/grok/compose.rs` | `Tier::Field`, or `Regex` where the parts can't run as native steps |
+| `grippo::compose` | `compose` | `crates/grippo/src/sub/grok/compose.rs` | `Tier::Field`, or `Regex` |
 
 ```rust
 use grippo::compose::{Chars, field, literal, run};
@@ -33,9 +33,9 @@ Each part matches as follows, and mirrors the grok shown:
 | --- | --- | --- |
 | `literal("GET ")` | Those bytes | `"GET "` |
 | `field("IPV4")` | A field scanner from `grippo::field::FIELDS` | `%{IPV4}` |
-| `run(chars)` | The longest run of `chars`, one or more, that lets the next part match | `[...]+` |
+| `run(chars)` | The longest run of `chars` that lets the next part match | `[...]+` |
 | `until(" ")` | The shortest run of anything but a newline, then the literal | `"%{DATA} "` |
-| `until_next()` | The shortest run of anything but a newline that lets the next part match | `%{DATA}` |
+| `until_next()` | The shortest non-newline run that lets the next part match | `%{DATA}` |
 | `one_of(["GET", "POST"])` | The first literal that matches, in the order given | An alternation of the same literals |
 | `start()`, `end()` | The start or end of the input | `^`, `$` |
 
@@ -61,7 +61,7 @@ A part with no `start()` matches anywhere in the line, and the earliest match wi
 
 A composed parser gets everything grok has: the native steps over the field scanners, the regex behind them for a line the steps can't settle, `tier()`, `cost()`, `explain()` and the `grippo_parse_tier_total` counters. `build` writes the parts as the grok pattern they mean and builds it as a `Grok`, with no `GrokBuilder` option set, so a composed parser runs with no [`shadow` sampling](grok.md#what-lowers-to-native-steps). Build once at startup and share the parser. `build` takes `&self`, so one part builds many.
 
-A composed parser and its grok form give the same fields, and cost the same or less. The cost model prices both from their steps. They come out equal for a combined access log. A composed syslog line prices a little lower, because it joins `>` and the space after it into one literal. A stock format (`syslog`, `cef`, access logs) costs less than either, so compose the lines no stock parser reads.
+A composed parser and its grok form give the same fields, and cost the same or less. The cost model prices both from their steps. A stock format (`syslog`, `cef`, access logs) costs less than either, so compose the lines no stock parser reads.
 
 A run gives back what the next part needs, as the regex does. With the stock `PROG` (colon allowed), `host a:b: msg` reads as program `a:b` and message `msg`. The run takes `a:b:`, stops at the space, and steps back to the last `:` the rest can follow.
 

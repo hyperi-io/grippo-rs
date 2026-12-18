@@ -12,10 +12,10 @@ A pattern takes the fastest of four routes it qualifies for:
 | --- | --- | --- |
 | Code generated ahead | A stock format written `^%{NAME}$` | Rust checked in to grippo |
 | `grok!` | A pattern fixed in your code | Rust written when your crate compiles |
-| Native steps | A run-time pattern that [lowers](#what-lowers-to-native-steps) | Steps over the field scanners |
+| Native steps | A run-time pattern that lowers | Steps over the field scanners |
 | Regex | Anything the steps can't take | The linear regex engine |
 
-`grok!` is the one you pick in code, so it isn't drawn.
+`grok!` is the one you pick in code, so it isn't drawn. See [what lowers to native steps](#what-lowers-to-native-steps).
 
 ```mermaid
 ---
@@ -98,7 +98,7 @@ flowchart LR
 
 *Figure 1. L4 Detail -- Grok routes. The first branch takes a lone `^%{NAME}$` on the stock library in the Rust dialect. Generated code and native steps hand a line they can't settle to the regex.* Up: [L3 Components -- grippo](architecture.md).
 
-`Grok::explain` says which route each pattern took, and what a lone pattern costs. Read it after any change to a pattern. A pattern that lands on the regex is one to rewrite, or to accept on purpose. A stock format parser such as `syslog` or `cef` costs less than a grok pattern for the same line, so use grok for the lines no stock parser reads. Build a `Grok` once at startup and share it. Each thread keeps its own buffers for steps and captures, shared by every `Grok`.
+`Grok::explain` says which route each pattern took. For a lone regex or native pattern on `x86_64` it also says what the pattern costs. Read it after any change to a pattern. A pattern that lands on the regex is one to rewrite, or to accept on purpose. A stock format parser such as `syslog` or `cef` costs less than a grok pattern for the same line, so use grok for the lines no stock parser reads. Build a `Grok` once at startup and share it. Each thread keeps its own buffers for steps and captures, shared by every `Grok`.
 
 ```rust
 use grippo::grok::Grok;
@@ -161,7 +161,7 @@ With or without the option, a number never starts just after a digit, `.`, `+` o
 
 The IPv4 and number checks are lookarounds, which the linear engine can't run. Each field's `regex` keeps them as written, and `expand` returns the regex with them. The regex tier keeps the linear engine's match where it passes them. Where the match fails one, fancy-regex reads the record from that match's start with the lookarounds as written, so the next branch there still gets its turn.
 
-Each pattern searches once a record. Every fancy-regex search a record runs, on this tier and the backtracking one, shares 1,000,000 backtracks, which is fancy-regex's default for one search. A record past its share returns `ParseError::Limit`. The budget counts backtracks and not every step, so a search's time also grows with the line.
+Each pattern searches once a record. The fancy-regex searches a record runs, on this tier and the backtracking one, share 1,000,000 backtracks, which is fancy-regex's default for one search. The budget is split evenly among the patterns that can run a search, and a search past its share returns `ParseError::Limit`. The budget counts backtracks and not every step, so a search's time also grows with the line.
 
 ## How a line is matched
 
@@ -246,7 +246,7 @@ flowchart LR
 
 *Figure 2. L4 Detail -- Grok match, one pattern. The `no` branch continues in Figure 3.* Up: [L3 Components -- grippo](architecture.md).
 
-The first try runs on a small work budget, because steps that fail can backtrack where the regex's lazy DFA (a one-pass matcher) rejects in one pass. Where every pattern starts with `^`, a miss the steps settle is the answer and no DFA pass follows it. Each parser keeps a score of recent lines. A run of misses turns the first try off, and two first tries in a row that ran out of budget do the same. Lines the steps match from the start inside the budget turn it back on. Start a pattern with `^` when the line starts there, because an anchored pattern rejects a miss at its first step.
+The first try runs on a small work budget, because steps that fail can backtrack where the regex's lazy DFA (a one-pass matcher) rejects in one pass. Where every pattern starts with `^`, a miss the steps settle is the answer and no DFA pass follows it. Each parser keeps a score of recent lines. A run of misses turns the first try off, and repeated first tries that ran out of budget do the same. Lines the steps match from the start inside the budget turn it back on. Start a pattern with `^` when the line starts there, because an anchored pattern rejects a miss at its first step.
 
 A stock pattern on the stock library takes its first try in compiled code, under the same score. A line the code can't settle counts once against it. While the try is off the code doesn't run, and lines the steps match from the start turn the try back on, as for the steps.
 
@@ -347,9 +347,9 @@ flowchart TB
 
 A line that lacks a literal every match must hold is turned away before any regex pass. A lone pattern gets this check. The literal likeliest to be missing is looked for first, chosen by the rarity of its bytes.
 
-A line that holds that literal and misses later pays for one more search. Each check keeps a score and switches off once its misses outweigh the lines it turns away. It then tries one line in 32 to come back on.
+A line that holds that literal and misses later pays for one more search. Each check keeps a score and switches off once its misses outweigh the lines it turns away. It then retries now and then to come back on.
 
-The steps run once a record. A line whose first try ran out of budget skips them here and takes the regex's captures. On this path the steps get a larger budget, and a line that spends it, or that the steps leave in doubt, takes the regex's captures too. See [what each case costs](benchmarks.md#grok-against-pcre2-jit).
+On this path the steps run once, from the start the DFA found. A line whose first try ran out of budget skips them and takes the regex's captures. On this path the steps get a larger budget, and a line that spends it, or that the steps leave in doubt, takes the regex's captures too. See [what each case costs](benchmarks.md#grok-against-pcre2-jit).
 
 ## What lowers to native steps
 
@@ -449,7 +449,7 @@ flowchart LR
 Two things keep a pattern on the regex, and `Grok::blocked()` names which:
 
 - Syntax outside that list, such as a repeated group that holds a capture.
-- An unanchored pattern that starts with a counted run of more than 16 characters. A leading unbounded run lowers.
+- An unanchored pattern that starts with a counted run of more than 16 characters. A leading unbounded run lowers when nothing but `^` or an open group comes before it, so `\b\d+` stays on the regex.
 
 `GrokBuilder::strict(true)` fails the build on one instead. The limits are:
 
@@ -460,7 +460,7 @@ Two things keep a pattern on the regex, and `Grok::blocked()` names which:
 
 A field that is one class repeated (`%{DATA}`, `%{NOTSPACE}`, `%{GREEDYDATA}`) tries its ends in the regex's order, and a choice tries its branches in order. Any other field settles its end per record. The field regex's DFA lists every end it can reach, and when one of those alone lets the rest of the pattern start, the regex has to end the field there as well.
 
-`GrokBuilder::shadow(n)` runs every `n`th line on the regex beside the steps. It counts a disagreement, and switches to regex-first when the steps take more than twice the regex's time. See [the counters](benchmarks.md#metrics).
+`GrokBuilder::shadow(n)` takes a `NonZeroU32` and runs every `n`th line on the regex beside the steps. It counts a disagreement. When the steps take more than twice the regex's time it runs the regex first, and it switches back when they don't. See [the counters](benchmarks.md#metrics).
 
 ## Lists and dialects
 
@@ -518,13 +518,13 @@ Three dialects read a pattern:
 
 In both the Oniguruma and PCRE dialects a `{` that opens no interval is the brace, and `{,n}` is `{0,n}`. Oniguruma names a group `(?'name'...)` or `(?<NAME:field:type>...)`.
 
-`INT`, `NUMBER`, `PORT` and the other numeric stock patterns read `[0-9]` in every dialect, so a captured number always converts. `UNIXPATH` takes a Unicode letter, mark or digit in every dialect. Under Oniguruma a pattern with `\d`, `\w`, `\s` or a POSIX bracket, written or inside a definition such as `%{WORD}` or `%{NOTSPACE}`, runs its native steps on an ASCII line only. A line with a byte past ASCII takes the regex, which reads the classes as Oniguruma does. `[[:alpha:]]` in the Rust dialect stays ASCII, as Rust's syntax has it.
+`INT`, `NUMBER`, `PORT` and the other numeric stock patterns read `[0-9]` in every dialect, so a captured number is ASCII digits. One past `i64` is a conversion error. `UNIXPATH` takes a Unicode letter, mark or digit in every dialect. Under Oniguruma a pattern with `\d`, `\w`, `\s` or a POSIX bracket, written or inside a definition such as `%{WORD}` or `%{NOTSPACE}`, runs its native steps on an ASCII line only. A line with a byte past ASCII takes the regex, which reads the classes as Oniguruma does. `[[:alpha:]]` in the Rust dialect stays ASCII, as Rust's syntax has it.
 
 Oniguruma's `\R` is `\r\n`, else one of LF, VT, FF, CR, NEL (U+0085), LS (U+2028) or PS (U+2029), so a pattern ending `%{DATA:msg}\R` reads Windows text as its LF twin: GREEDYDATA still takes the `\r`, as the upstream grok pattern library's does. `\R` runs on the regex, not the native steps, and a class like `[\R]` doesn't build. Oniguruma holds the pair whole once matched, and the regex can give back the `\n`, so `\R\n` finds `\r\n` here and not there.
 
 A PCRE possessive repeat of one class, such as `[^"]*+`, builds where it equals the greedy repeat. Elsewhere the build fails with `GrokBuildError::Possessive`, because the greedy repeat would match lines PCRE doesn't. `expand` keeps a possessive repeat as written. Two PCRE readings aren't applied: `$` doesn't match before a final newline, and `\d`, `\w` and `\s` stay Unicode.
 
-With `backtracking`, `GrokBuilder::backtracking_pattern` adds a pattern that runs on fancy-regex when the linear engine rejects it: lookaround, a backreference, an atomic group. Each such pattern opts in by itself, because a backtracking search has no worst-case bound. One that opts in but needs none stays on the linear engine. The parser reports `Tier::Backtracking`, and a record that passes its share of the record's backtrack budget, above, returns `ParseError::Limit`. A backtracking pattern isn't searched once an earlier-listed pattern has matched at the start of the line.
+With `backtracking`, `GrokBuilder::backtracking_pattern` adds a pattern that runs on fancy-regex when the linear engine rejects it: lookaround, a backreference, an atomic group. Each such pattern opts in by itself, because a backtracking search has no worst-case bound. One that opts in but needs none stays on the linear engine. The parser reports `Tier::Backtracking`, and a search that passes its share of the [backtrack budget](#lookarounds-and-the-backtrack-budget) returns `ParseError::Limit`. A backtracking pattern isn't searched once an earlier-listed pattern has matched at the start of the line.
 
 ## Compiled at build time
 
@@ -542,7 +542,7 @@ let cri = grippo_macros::grok!(
 - A lazy run inside a repeated group, such as `(?:x.*?,%{INT})+`, settles a pass at the first literal it reaches. A pass that then misses goes to the regex, which tries the run up to its next one.
 - Keep `grippo` and `grippo-macros` on the same version, and turn on `grippo`'s `grok` feature.
 
-The stock formats come compiled. A lone `^%{NAME}$` on the stock library in the Rust dialect runs code generated ahead, and `explain` says so. A format stays on the steps or the regex when it has a repeated group that writes a field, a `(?<name>...)` group around a repeated one, more than 64 fields, or a `\b`.
+The stock formats come compiled. A lone `^%{NAME}$` on the stock library in the Rust dialect, with the default span and no aliases, `validate`, `wide_ipv6_zone` or `atomic_number`, runs code generated ahead, and `explain` says so. A format stays on the steps or the regex when it has a repeated group that writes a field, a repeated group in a `(?<name>...)` group that isn't held (what follows can start where a pass starts), more than 64 fields, or a zero-width check such as `\b`.
 
 grippo adds definitions for formats the usual grok names don't cover: `KLOG` and `GLOG`, `NGINX_ERROR`, `INGRESS_NGINX`, `VPC_FLOW_V2` and `ALB_ACCESS_LOG`. See [what compiled code costs](benchmarks.md#compiled-at-build-time) against the run-time path and hand-written parsers.
 

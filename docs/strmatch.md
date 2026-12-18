@@ -1,10 +1,10 @@
 # `strmatch`
 
-You write a regex, and `strmatch` runs it on the cheapest engine that gives the same answer. A test for one byte, one literal or a fixed list of literals finds its match without the regex engine. On those tiers a regex runs on a hit only when you ask for its groups. A regex written for Java, PCRE2, JavaScript or Python reads as that engine reads it, as [the dialects page](dialects.md) sets out. It is the `strmatch` box in [grippo architecture](architecture.md).
+You write a regex, and `strmatch` runs it on the cheapest engine that gives the same answer. A test for one byte, one literal or a fixed list of literals finds its match without the regex engine. On those tiers a regex runs on a hit only when you ask for its groups. A set of literals anchored at the end is the exception, because it searches on the regex engine. A regex written for Java, PCRE2, JavaScript or Python reads as that engine reads it, with the differences [the dialects page](dialects.md) lists. It is the `strmatch` box in [grippo architecture](architecture.md).
 
 | Module | Features | Source | Reports |
 | --- | --- | --- | --- |
-| `grippo::strmatch` | `strmatch` (default), `glob` for globs, `backtracking` for lookaround | `crates/grippo/src/sub/strmatch/strmatch/`, `crates/grippo/src/sub/signature/signature.rs` | `Tier::Byte`, `Literal`, `LiteralSet`, `Regex` or `Backtracking` |
+| `grippo::strmatch` | `strmatch` (default), `glob`, `backtracking` | `crates/grippo/src/sub/strmatch/` | `Tier::Byte` to `Tier::Backtracking` |
 
 ```rust
 use grippo::strmatch::{Tier, OnBelowMin, StrMatcher};
@@ -47,13 +47,13 @@ Each tier runs one family of engines:
 
 - `Byte` runs `memchr`, `memchr2` or `memchr3`, a one-byte `starts_with`, `ends_with` or `==`, a class test on each leading byte, or one backward scan for ASCII class runs that end the haystack. It takes `x`, `[xy]`, `[xyz]`, `^/`, one byte before `$`, `^[0-7]`, `^[A-Z]{2}-`, `[^ ]+$` and `\w+=\S+$`.
 - `Literal` runs `memmem::Finder`, or a multi-byte `starts_with`, `ends_with` or `==`. It takes `AKIA`, `^https:`, `error$` and `^GET /`.
-- `LiteralSet` scans two or more literals in one linear pass, on Teddy for small sets and aho-corasick for larger ones. A set anchored at the end runs on the `Regex` engine. It takes `AKIA|ghp_|sk_live_`, an anchored alternation and the literal sets the extractor finds.
+- `LiteralSet` scans two or more literals in one linear pass, on Teddy for small sets and aho-corasick for larger ones. A set anchored at the end keeps this tier but searches on the regex engine. It takes `AKIA|ghp_|sk_live_`, an anchored alternation and the literal sets the extractor finds.
 - `Regex` runs `regex_automata::meta::Regex` with its prefilters. It starts on a lazy DFA and moves to meta's dense DFA once the bytes searched repay the build. It takes word boundaries, multi-line anchors, variable-length quantifiers and large classes.
 - `Backtracking` runs fancy-regex, opt-in. It takes lookaround and backreferences, which the other engines reject.
 
 `StrMatcher::cost()` returns the measured cost of the engine that runs the search, or `None` where the engine has no row, as for `Backtracking` and a chain of class runs that ends the haystack. A literal set picks its engine by size and by the bytes searched, as [building on demand](performance.md#building-on-demand) sets out. Measured figures are in [the benchmarks](benchmarks.md).
 
-A pattern with lookaround or a backreference, such as `(?<!\d)\d{4}(?!\d)`, fails by default with `BuildError::Syntax` and a hint that names the feature. With the `backtracking` feature and `backtracking(true)` on the builder, it runs on fancy-regex at `Tier::Backtracking`, below `Regex` for a `min_tier` gate. Only a pattern regex-syntax rejects goes there. It logs and counts like a regex fall-through.
+A pattern with lookaround or a backreference, such as `(?<!\d)\d{4}(?!\d)`, fails by default with `BuildError::Syntax` and a hint that names the feature. With the `backtracking` feature and `backtracking(true)` on the builder, it runs on fancy-regex at `Tier::Backtracking`, below `Regex` for a `min_tier` gate. A pattern goes there when regex-syntax rejects it, or when a [dialect](dialects.md) reads a construct the linear engines can't run. It logs and counts like a regex fall-through.
 
 A search that passes fancy-regex's backtracking limit counts as no match: `is_match` is false, a replace borrows the input and a split gives it back as one piece. `try_is_match`, `try_find`, `try_find_from`, `try_find_iter`, `try_captures`, `try_replacen` and `try_splitn`, and the `_str` forms `try_is_match_str`, `try_find_str`, `try_find_iter_str` and `try_replacen_str`, return `Err(BacktrackLimitError)` there instead, so a filter can tell a miss from a search that didn't finish. fancy-regex reads bytes as UTF-8, so its `.` and classes skip invalid bytes.
 
@@ -145,13 +145,11 @@ flowchart LR
 
 *Figure 1. L4 Detail -- Strmatch classification.* Up: [L3 Components -- grippo](architecture.md).
 
-| Question | Yes means | `reason()` |
-| --- | --- | --- |
-| Blocking feature? | A word boundary, a multi-line anchor, a quantifier of variable length, or a class too large to list as bytes | `word-boundary`, `multiline-anchor`, `unbounded-quantifier`, `unicode-class` |
-| One byte or one literal? | A byte, a set of up to three bytes, or one literal, anchored or not | `byte:...` on the byte tier, `literal:...` on the literal tier |
-| Exact literal set? | An alternation of exact literals, or a pattern regex-syntax's literal extractor reduces to one, such as `^/api/(orders\|users\|carts)$` | `literal-only:...` |
+- A blocking feature sends the pattern to the regex engine: a word boundary, a multi-line anchor, a quantifier of variable length, or a class too large to list as bytes. The `reason()` is `word-boundary`, `multiline-anchor`, `unbounded-quantifier` or `unicode-class`.
+- One byte or one literal, anchored or not, runs as a byte or literal test, and a set of up to three bytes counts as one byte. The `reason()` is `byte:...` on the byte tier and `literal:...` on the literal tier.
+- An alternation of exact literals runs as a literal set, and so does a pattern that regex-syntax's literal extractor reduces to one, such as `^/api/(orders|users|carts)$`. The `reason()` is `literal-only:...`.
 
-Two forms are read before these questions, so they take variable-length quantifiers: a start-anchored run of ASCII classes such as `^[A-Z]{2}-`, and a chain of class runs that ends the haystack such as `[^ ]+$`. A pattern that answers no to all three runs on the regex engine with the reason `complex-shape`. Each matcher has a `reason()`, and on the regex tier a `hint()` that says what to change.
+Two forms are read before these questions. One is a start-anchored, fixed-length run of ASCII classes such as `^[A-Z]{2}-`. The other is a chain of class runs that ends the haystack, such as `[^ ]+$`, whose last run may be unbounded. A pattern that answers no to all three runs on the regex engine with the reason `complex-shape`. Each matcher has a `reason()`, and on the regex tier a `hint()` that says what to change.
 
 ### Quality gates and fall-through
 
@@ -345,7 +343,7 @@ A `Signature` is the cheapest test that says "definitely not this one". It fires
 
 ## Signature sets
 
-A `SignatureSet` tests a span's start against the anchored literals first, then runs every other literal in one overlapping aho-corasick pass. That pass runs only for the signatures still possible and reads no further than they need. A span that starts none of them, in a set with no unbounded literal, costs the same at 64 bytes and at 1 KB (see [detecting a format](benchmarks.md#detecting-a-format)). With 8 literals or fewer still possible, it searches for each on its own, at less cost than the automaton. Folded signatures' literals go into a second automaton that folds ASCII case, so no lower-cased copy is needed.
+A `SignatureSet` tests a span's start against the anchored literals first, then runs every other literal in one overlapping aho-corasick pass. That pass runs only for the signatures still possible and reads no further than they need. A span that starts none of them, in a set with no unbounded literal, costs the same however long the span is (see [detecting a format](benchmarks.md#detecting-a-format)). With 8 literals or fewer still possible, it searches for each on its own, at less cost than the automaton. Folded signatures' literals go into a second automaton that folds ASCII case, so no lower-cased copy is needed.
 
 A literal shared by many signatures is found once. Its signatures are counted at its first hit, and a later hit visits just the `any_of` uses with a `verify`. Nested literals are both reported:
 
@@ -360,7 +358,7 @@ set.for_each_match(b"my apikey=1", &mut set.scratch(), |m| hits.push(m.index));
 assert_eq!(hits, [0, 1]);
 ```
 
-`best` picks Specific over Generic, then the higher priority, then the earlier index. A reused `SignatureScratch` means a scan allocates nothing. `is_literal_free` flags a signature with no literal: it passes alone and never fires in a set.
+`best` picks Specific over Generic, then the higher priority, then the earlier index. A reused `SignatureScratch` means a scan allocates nothing. `is_literal_free` flags a signature with no literal. It never fires in a set. Alone it passes every span, unless it was built with `checked`, which rules out a span its function refuses.
 
 A signature reports its first firing hit. With `every_hit(true)` a set reports each `any_of` hit that fires it, in span and offset order, for a caller that reads on from every hit, such as a header after each `CEF:`. A set with such a signature always runs the automaton.
 
@@ -403,29 +401,44 @@ The API has five groups. The full list is folded below.
 <details>
 <summary>All rows</summary>
 
-| Item | Purpose |
-| --- | --- |
-| `StrMatcher::new(pattern)`, `StrMatcher::builder()` | compile with defaults, or with the builder's options |
-| `StrMatcher::is_match`, `find`, `find_iter` | match, first match, every non-overlapping match |
-| `StrMatcher::captures`, `captures_into`, `captures_iter`, `create_captures`, `group_len`, `group_names`, `group_index` | capture groups of one match or every match |
-| `StrMatcher::replacement`, `try_replacement`, `replace`, `replacen`, `replace_all`, `split`, `splitn` | replace and split. `try_replacement` returns a `ReplaceError` where Java, Python or sed refuses the replacement |
-| `StrMatcher::try_is_match`, `try_find`, `try_find_from`, `try_find_iter`, `try_captures`, `try_replacen`, `try_splitn` | the same, `Err(BacktrackLimitError)` where the backtracking tier gave up |
-| `StrMatcher::try_is_match_str`, `try_find_str`, `try_find_iter_str`, `try_replacen_str` | the `&str` forms of the same |
-| `StrMatcher::replace_str`, `replacen_str`, `replace_all_str` | replace over a `&str`, giving `Cow<str>` with no UTF-8 pass over the result |
-| `StrMatcher::is_match_str`, `find_str`, `find_iter_str`, `captures_str`, `captures_into_str`, `captures_iter_str`, `split_str`, `splitn_str` | match, find, capture and split over a `&str`, never at an offset inside a character. `split_str` gives `&str` pieces |
-| `Captures::get`, `name`, `is_match`, `group_len`, `expand` | one match's groups, and a replacement filled from them |
-| `ReplaceSyntax::Rust`, `Java`, `JavaScript`, `Python`, `Sed`, `Literal` | how a replacement reads `$` and `\` |
-| `StrMatcher::tier`, `cost`, `pattern`, `reason`, `hint` | what it runs on, what that costs, and why |
-| `StrMatcherSet::new`, `builder().build_set` | compile a set |
-| `StrMatcherSet::is_match`, `find`, `find_iter`, `tier_counts`, `len`, `is_empty` | set-level dispatch |
-| `GlobMatcher::new`, `builder()`, `is_match`, `tier`, `pattern`, `reason`, `hint` | globs, with `literal_separator`, `ascii_case_insensitive`, `literal_leading_dot`, `backslash_literal` and `either_separator` on the builder |
-| `Tier::rank`, `class`, `index`, `ALL` | ordering, complexity class, count-array index |
-| `OnBelowMin::Allow`, `Warn`, `Reject` | quality-gate policy |
-| `BuildError::Empty`, `Syntax`, `Compile`, `Dialect`, `Groups`, `Automaton`, `Glob`, `GlobSyntax`, `TierTooLow` | construction errors, each with a hint |
-| `Signature::builder`, `may_match`, `is_literal_free`, `specificity`, `priority`, `cost` | one declarative signature, set up with `anchored`, `all_of`, `any_of`, `verify`, `verify_cap`, `every_hit`, `within` and `ascii_case_insensitive` |
-| `SignatureSet::new`, `scratch`, `for_each_match`, `best`, `len`, `is_empty` | many signatures in one pass |
-| `SignatureSet::for_each_match_spans`, `best_spans`, `SignatureMatch { index, at, span }` | several spans of one record taken together |
-| `SignatureError::EmptyLiteral`, `TooManyAllOf`, `VerifyWithoutLiteral`, `TooMany`, `Automaton` | signature build errors |
+Build and match:
+
+- `StrMatcher::new(pattern)`, `StrMatcher::builder()` - compile with defaults, or with the builder's options
+- `StrMatcher::is_match`, `find`, `find_iter` - match, first match, every non-overlapping match
+- `StrMatcher::captures`, `captures_into`, `captures_iter`, `create_captures`, `group_len`, `group_names`, `group_index` - capture groups of one match or every match
+
+Replace, split and the `try_` forms:
+
+- `StrMatcher::replacement`, `try_replacement`, `replace`, `replacen`, `replace_all`, `split`, `splitn` - replace and split. `try_replacement` returns a `ReplaceError` where Java, Python or sed refuses the replacement
+- `StrMatcher::try_is_match`, `try_find`, `try_find_from`, `try_find_iter`, `try_captures`, `try_replacen`, `try_splitn` - the same, `Err(BacktrackLimitError)` where the backtracking tier gave up
+- `StrMatcher::try_is_match_str`, `try_find_str`, `try_find_iter_str`, `try_replacen_str` - the `&str` forms of the same
+- `StrMatcher::replace_str`, `replacen_str`, `replace_all_str` - replace over a `&str`, giving `Cow<str>` with no UTF-8 pass over the result
+
+The `&str` forms, captures and syntax:
+
+- `StrMatcher::is_match_str`, `find_str`, `find_iter_str`, `captures_str`, `captures_into_str`, `captures_iter_str`, `split_str`, `splitn_str` - match, find, capture and split over a `&str`, never at an offset inside a character. `split_str` gives `&str` pieces
+- `Captures::get`, `name`, `is_match`, `group_len`, `expand` - one match's groups, and a replacement filled from them
+- `ReplaceSyntax::Rust`, `Java`, `JavaScript`, `Python`, `Sed`, `Literal` - how a replacement reads `$` and `\`
+
+What a matcher runs on, and sets:
+
+- `StrMatcher::tier`, `cost`, `pattern`, `reason`, `hint` - what it runs on, what that costs, and why
+- `StrMatcherSet::new`, `builder().build_set` - compile a set
+- `StrMatcherSet::is_match`, `find`, `find_iter`, `tier_counts`, `len`, `is_empty` - set-level dispatch
+
+Globs, tiers and errors:
+
+- `GlobMatcher::new`, `builder()`, `is_match`, `tier`, `pattern`, `reason`, `hint` - globs, with `literal_separator`, `ascii_case_insensitive`, `literal_leading_dot`, `backslash_literal` and `either_separator` on the builder
+- `Tier::rank`, `class`, `index`, `ALL` - ordering, complexity class, count-array index
+- `OnBelowMin::Allow`, `Warn`, `Reject` - quality-gate policy
+- `BuildError::Empty`, `Syntax`, `Compile`, `Dialect`, `Groups`, `Automaton`, `Glob`, `GlobSyntax`, `TierTooLow` - construction errors, each with a hint
+
+Signatures:
+
+- `Signature::builder`, `may_match`, `is_literal_free`, `specificity`, `priority`, `cost` - one declarative signature, set up with `anchored`, `all_of`, `any_of`, `verify`, `verify_cap`, `every_hit`, `within` and `ascii_case_insensitive`
+- `SignatureSet::new`, `scratch`, `for_each_match`, `best`, `len`, `is_empty` - many signatures in one pass
+- `SignatureSet::for_each_match_spans`, `best_spans`, `SignatureMatch { index, at, span }` - several spans of one record taken together
+- `SignatureError::EmptyLiteral`, `TooManyAllOf`, `VerifyWithoutLiteral`, `TooMany`, `Automaton` - signature build errors
 
 </details>
 

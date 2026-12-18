@@ -4,7 +4,7 @@ A field scanner reads one typed value at a known position: an IPv4 address, a nu
 
 | Module | Features | Source | Full list |
 | --- | --- | --- | --- |
-| `grippo::field`, `grippo::ip` | `field` | `crates/grippo/src/sub/field/field/`, `crates/grippo/src/sub/field/ip.rs` | `field::FIELDS`, printed on [the replaces page](replaces.md) |
+| `grippo::field`, `grippo::ip` | `field` | `crates/grippo/src/sub/field/` | `field::FIELDS`, printed on [the replaces page](replaces.md) |
 
 ```rust
 use grippo::field::{Scan, field, validator};
@@ -38,10 +38,10 @@ The definitions are the ones grok patterns have long used under these names, and
 - `BASE16NUM` drops its lookbehind.
 - `WINPATH` drops an atomic group that its first byte decides.
 - The timestamps inline `MONTH` and `TIME`.
-- The numeric fields and the timestamps read digits as `[0-9]`, where `\d` also takes Unicode digits, so a field matches only text that converts.
+- The numeric fields and the timestamps read digits as `[0-9]`, where `\d` also takes Unicode digits, so a field matches only ASCII digits. A number past `i64` is a conversion error.
 - `UNIXPATH` takes a Unicode letter, mark or digit in a segment, where the regex crate reads `[[:alnum:]]` as ASCII.
 
-Two definitions match more than upstream. `TIMESTAMP_ISO8601` takes an offset of hours alone (`+10`) and `+HH:MM` after a space (`2026-11-30 10:00:00 +1000`), and `LOGLEVEL` adds `fatal`, `severe` and `panic`.
+Two definitions match more than upstream. `TIMESTAMP_ISO8601` takes an offset of hours alone (`+10`) and `+HHMM` or `+HH:MM` after a space (`2026-11-30 10:00:00 +1000`), and `LOGLEVEL` adds `fatal`, `severe` and `panic`.
 
 `NUMBER` and `BASE10NUM` read `1.234,56` as `1.234`, `1,234.56` as `1` and `1e5` as `1`, and `IPV6` reads `::ffff:192.168.1.1` as `::ffff:192`, as upstream does. `validate(true)` reads the address whole.
 

@@ -12,18 +12,23 @@ With the `time` feature, `time::parse(&format, bytes, &defaults)` turns a timest
 
 A `TimeFormat` reads ISO 8601 text through four forms:
 
-- `Iso(IsoProfile::GROK)` reads what grok's `TIMESTAMP_ISO8601` matches, comma fractions and `+1100` offsets included, with `+1100` allowed after a space. It also reads RFC 3339's lowercase `t` and `z` and an offset of hours alone, `+10`. An offset past 23:59 is an error. A leap second, `:60`, reads as `:59`, as it does in `HttpDate`, `Syslog`, `Strptime` and `Java`. The `Chrono` dialect keeps chrono's own reading, and `JAVA_STRICT` and `STRICT` refuse it.
-- `Iso(IsoProfile::JAVA_STRICT)` reads `GROK` with `T` and `Z` upper case and no space for the `T`, as the Java reference's `ISO8601` date format does. A date alone, `2025-03-01`, is midnight in `TimeDefaults::zone`.
+- `Iso(IsoProfile::GROK)` reads what grok's `TIMESTAMP_ISO8601` matches, comma fractions and `+1100` offsets included, with `+1100` or `+11:00` allowed after a space. It also reads RFC 3339's lowercase `t` and `z` and an offset of hours alone, `+10`. An offset past 23:59 is an error. A leap second, `:60`, reads as `:59`, as it does in `HttpDate`, `Syslog`, `Strptime` and `Java`. The `Chrono` dialect keeps chrono's own reading, and `JAVA_STRICT` and `STRICT` refuse it.
+- `Iso(IsoProfile::JAVA_STRICT)` reads `GROK` with `T` and `Z` upper case, no space for the `T` and no spaced offset, as Java's `ISO8601` date format does. A date alone, `2025-03-01`, is midnight in `TimeDefaults::zone`.
 - `Iso(IsoProfile::STRICT)` reads `T`, `t` or a space, requires `:SS`, takes a `.` fraction only, and takes no offset, `Z`, `z`, `+HH`, `+HHMM` or `+HH:MM`.
 - `Iso(profile)` reads any other mix of those rules. See [ISO profiles](#iso-profiles).
+
 The other formats read these:
 
-- `HttpDate` and `Syslog` read what the grok field of that name matched.
+- `HttpDate` reads what grok's `HTTPDATE` matches, with a four-digit offset such as `+1100`.
+- `Syslog` reads what grok's `SYSLOGTIMESTAMP` matches. It has no year, so set `TimeDefaults::year` or `now`, or the read fails with `TimeError::NoYear`.
+
+Counts and labels:
+
 - `Epoch(unit)` reads seconds, milliseconds, microseconds or nanoseconds, with an optional fraction, a leading `+` and an exponent (`1.7e9`). `Auto` picks the unit by size. `FileTime` and `DotNetTicks` read Windows tick counts, 100 ns from 1601 and from year 1. Other units count from other epochs. See [Counts from other epochs](#counts-from-other-epochs).
 - `MsJsonDate` reads `/Date(ms)/` or `/Date(ms+hhmm)/`, as .NET and Windows PowerShell 5.1 write a JSON date, each `/` with or without its `\`.
 - `Tai64n` reads a TAI64N label, 24 hex digits after the `@` that daemontools and runit write, which may be left off.
 - `Rfc2822` reads the date form mail and HTTP headers write. A zone name reads through `ZoneNames::abbreviation`. See [Zone names](#zone-names).
-- `Strptime(format)` reads a strptime format in jiff's dialect, from `TimeFormat::strptime`.
+- `Strptime(format)` reads a strptime format in jiff's dialect (`StrptimeDialect::Jiff`), from `TimeFormat::strptime`.
 - `Java(pattern)` reads a Java date pattern such as `yyyy-MM-dd'T'HH:mm:ss.SSSXXX` the way java.time does.
 - `Chrono(format)` reads a strptime format the way chrono does, `%f` and `%s` and all. See [chrono's format strings](#chronos-format-strings).
 
@@ -105,34 +110,38 @@ A count is read as decimal digits and never passes through a float, so `43044.48
 | `Excel1904` | days | 1904-01-01 | fraction of a day, no negative serial |
 | `JulianDay` | days | -4713-11-24T12:00 | sign and fraction |
 | `ModifiedJulianDay` | days | 1858-11-17 | sign and fraction |
-| `OleDate` | days | 1899-12-30 | the digits after the point are the time of day whatever the sign: `-1.25` is 1899-12-29T06:00 |
+| `OleDate` | days | 1899-12-30 | the fraction is the time of day, whatever the sign |
 
-Excel's 1900 date system is an `OleDate` from serial 61 (1900-03-01). Below that Excel counts a 1900-02-29 that never was, so serial 59 is 1900-02-28 in Excel and 1900-02-27 as an `OleDate`. A count past what `Timestamp` holds, such as a Julian day over 5373484, is an error.
+An `OleDate` of `-1.25` is 1899-12-29T06:00. Excel's 1900 date system is an `OleDate` from serial 61 (1900-03-01). Below that Excel counts a 1900-02-29 that never was, so serial 59 is 1900-02-28 in Excel and 1900-02-27 as an `OleDate`. A count past what `Timestamp` holds, such as a Julian day over 5373484, is an error.
 
 ### TAI64N
 
-A label is 16 hex digits of seconds and 8 of nanoseconds, with or without the `@`. The seconds count from 2^62 plus 10, the 10 seconds TAI was ahead of UTC in 1970. daemontools and runit write the label from the system clock, so the leap seconds since 1972 aren't in it, and none are taken out. A writer that adds them reads the label late by the leap seconds since 1972, which is 27 seconds for a label written in 2026. Nanoseconds past 999,999,999 are an error.
+A label is 16 hex digits of seconds and 8 of nanoseconds, with or without the `@`. The seconds count from 2^62 plus 10, the 10 seconds TAI was ahead of UTC in 1970. daemontools and runit write the label from the system clock, so the leap seconds since 1972 aren't in it, and none are taken out. A writer that adds them reads the label late by the leap seconds since 1972. Nanoseconds past 999,999,999 are an error.
 
 ### Java-style date patterns
 
 grippo doesn't use java.time. `TimeFormat::strptime(StrptimeDialect::Java, pattern)` builds a `TimeFormat::Java` that reads a pattern the way java.time's `DateTimeFormatter` does, so a pattern written for Java keeps working when you move to grippo. Each letter becomes a step, built once, that reads the text as jiff's strtime directive for it would, and jiff resolves the result into an instant.
 
-| Letters | Reads |
-| --- | --- |
-| `yyyy`, `uuuu`, `yy` | The year. Four letters need four digits of the year's own, so `23` and `-023` fail and fall through to a `yy` format. `yy` reads 2000 to 2099 |
-| `M`, `MM`, `MMM`, `MMMM`, and `L` the same | The month as digits, `Nov` or `November` |
-| `d`, `dd`, `D` | The day of the month, or of the year |
-| `E` to `EEE`, `EEEE` | `Mon` or `Monday`, read and ignored: the date comes from the numbers |
-| `H`, `h` with `a` | The 24-hour or 12-hour clock hour. An `a` beside `H` or `k` must agree: `14:30 AM` and `02:30 PM` fail under `HH:mm a`, as in java.time |
-| `k` | The clock hour, 1 to 24, where 24 is hour 0 |
-| `m`, `s` | The minute and second |
-| `S` to `SSSSSSSSS` | Fraction digits. Any count reads, so `.SSS` takes `.25` |
-| `S` to `SSSSSSSSS` under `StrptimeDialect::JavaStrict` | Exactly as many digits as letters, as java.time does, so `.SSS` takes `.250` and refuses `.25` and `.2500` |
-| `n`, `N` | Nanoseconds as a count: `.9196243` is 9,196,243 ns |
-| `X`, `x`, `Z` | A numeric offset up to 18 hours, its minutes and seconds up to 59: `+11`, `+1100` or `+11:00`. `X` and `ZZZZZ` take `Z` for zero |
-| `z`, `v`, `VV`, `ZZZZ` | A zone name: `UTC`, `GMT+01:00`, an abbreviation with one offset such as `AEST` or `PST`, an IANA id, or an offset |
-| `G` | The era, `AD` or `BC`, where `BC` counts the year back from year 0 |
-| `Y` | A week-based year. Its month and day digits are read and dropped, and the date is the Sunday on or before 1 January |
+- `yyyy`, `uuuu`, `yy` - The year. Four letters need four digits of the year's own, so `23` and `-023` fail and fall through to a `yy` format. `yy` reads 2000 to 2099
+- `M`, `MM`, `MMM`, `MMMM`, and `L` the same - The month as digits, `Nov` or `November`
+- `d`, `dd`, `D` - The day of the month, or of the year
+- `E` to `EEE`, `EEEE` - `Mon` or `Monday`, read and ignored: the date comes from the numbers
+
+The time:
+
+- `H`, `h` with `a` - The 24-hour or 12-hour clock hour. An `a` beside `H` or `k` must agree: `14:30 AM` and `02:30 PM` fail under `HH:mm a`, as in java.time
+- `k` - The clock hour, 1 to 24, where 24 is hour 0
+- `m`, `s` - The minute and second
+- `S` to `SSSSSSSSS` - Fraction digits. Any count reads, so `.SSS` takes `.25`
+- `S` to `SSSSSSSSS` under `StrptimeDialect::JavaStrict` - Exactly as many digits as letters, as java.time does, so `.SSS` takes `.250` and refuses `.25` and `.2500`
+- `n`, `N` - Nanoseconds as a count: `.9196243` is 9,196,243 ns
+
+Zones, era and week year:
+
+- `X`, `x`, `Z` - A numeric offset up to 18 hours, its minutes and seconds up to 59: `+11`, `+1100` or `+11:00`. `X` and `ZZZZZ` take `Z` for zero
+- `z`, `v`, `VV`, `ZZZZ` - A zone name: `UTC`, `GMT+01:00`, an abbreviation with one offset such as `AEST` or `PST`, an IANA id, or an offset
+- `G` - The era, `AD` or `BC`, where `BC` counts the year back from year 0
+- `Y` - A week-based year. Its month and day digits are read and dropped, and the date is the Sunday on or before 1 January
 
 `'T'` is literal text and `''` a quote. `[...]` is an optional section, nested or not, read where it stands and skipped when the rest then doesn't read, so the fullest reading wins. Past 1,024 readings the pattern is an error. Joda's `YYYY` was the year, so write `yyyy`.
 
@@ -173,14 +182,12 @@ Dates are chrono's proleptic Gregorian ones, but an instant has to be one jiff h
 
 `time::render(ts, &format, &zone)` writes an instant in a zone, and `render_into` appends to a `String` you keep.
 
-| `RenderFormat` | Writes |
-| --- | --- |
-| `Rfc3339(fraction)` | `2026-11-30T10:00:00.000+10:00`, with `Z` for a zero offset. An offset's seconds are cut, and the time is the one at the cut offset |
-| `EpochSeconds` | `1764496800`, and the fraction where the instant has one, sign on the whole: `-0.5` is half a second before 1970 |
-| `EpochMillis`, `EpochMicros`, `EpochNanos` | A whole count, rounded down |
-| `Date` | The date in the zone, `2026-11-30` |
-| `Strftime(format)` | A strftime format in jiff's dialect, from `RenderFormat::strftime` |
-| `Java(pattern)` | A Java-style date pattern, printed as Java prints it |
+- `Rfc3339(fraction)` - `2026-11-30T10:00:00.000+10:00`, with `Z` for a zero offset. An offset's seconds are cut, and the time is the one at the cut offset
+- `EpochSeconds` - `1764496800`, and the fraction where the instant has one, sign on the whole: `-0.5` is half a second before 1970
+- `EpochMillis`, `EpochMicros`, `EpochNanos` - A whole count, rounded down
+- `Date` - The date in the zone, `2026-11-30`
+- `Strftime(format)` - A strftime format in jiff's dialect, from `RenderFormat::strftime`
+- `Java(pattern)` - A Java-style date pattern, printed as Java prints it
 
 `Fraction` picks the digits of a second. `Digits(3)` writes exactly three, cut not rounded, and `Digits(0)` none. `Trimmed(3)` drops trailing zeros but keeps three, so `.000`, `.120` and `.1951498`. `Groups(3)` writes the fewest of 3, 6 or 9 digits that hold it, so `.120` and `.123400`, and `Groups(0)` writes none for a whole second.
 

@@ -1,10 +1,10 @@
 # Dialects
 
-`strmatch` reads a regex written for Java, PCRE2, JavaScript or Python the way that engine reads it, or refuses it by name. A dialect never reads a pattern differently from its engine. grippo uses none of these engines. Its own readers rewrite a pattern for the regex engines, and the real engines only check the readers. Replacement templates read the same way, for those engines and for sed.
+`strmatch` reads a regex written for Java, PCRE2, JavaScript or Python the way that engine reads it, or refuses it by name. Where a dialect reads a pattern differently from its engine, the section on it says so. grippo uses none of these engines. Its own readers rewrite a pattern for the regex engines, and the real engines only check the readers. Replacement templates read the same way, for those engines and for sed.
 
 | Module | Features | Source |
 | --- | --- | --- |
-| `grippo::strmatch` | `strmatch`, and `backtracking` for lookaround and backreferences | `crates/grippo/src/sub/strmatch/strmatch/` |
+| `grippo::strmatch` | `strmatch`, `backtracking` for lookaround | `crates/grippo/src/sub/strmatch/` |
 
 ## Java regexes
 
@@ -23,23 +23,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 The dialect reads a pattern through an allowlist of Java's grammar and rewrites it to the regex crate's syntax once at build time. Anything outside the list fails with `BuildError::Dialect`, its hint naming the construct. A Java pattern is read as Java reads it or refused, never read another way.
 
-| Java | Read as |
-| --- | --- |
-| `\Q...\E`, or to the end | each character as itself, in a class or out, and a quantifier after `\E` repeats the last one |
-| `\h` `\H` `\v` `\V` | Java's horizontal and vertical whitespace sets, as a class that `&&` takes whole |
-| `\R` | `\r\n`, else one character of `\v`, tried in that order |
-| `\Z`, `$` | before a final line terminator, or at the end. `\z` is the end |
-| `\b` `\B` | ASCII word boundaries, as Java 19 and later read them |
-| `\d` `\w` `\s` and their negations | ASCII sets |
-| `\t \n \r \f \a \e`, `\xhh`, `\x{h...h}`, `\uhhhh` and a surrogate pair of them, `\0n` to `\0377`, `\cX`, `\` before punctuation | the one character each names |
-| `\p{Alpha}` and the other bare POSIX names | ASCII, as Java reads them |
-| `\p{Lu}`, `\pL`, `\p{IsLu}`, `\p{gc=Lu}`, `\p{IsLatin}`, `\p{sc=Latin}` | Unicode general categories, and 35 scripts by name |
-| `\p{javaLowerCase}` `\p{javaUpperCase}` | Unicode `Lowercase` and `Uppercase` |
-| classes, ranges, nested union `[a[b]]`, intersection `[a-z&&[^aeiou]]` | as Java reads them |
-| `(?<name>...)` | a group named by an ASCII letter then letters and digits |
-| `(?s)`, `(?-s)`, `(?s:...)` | the dot matching every character |
-| a leading `(?i)` on its own | ASCII case folding for that pattern alone, in a set too |
-| possessive `*+ ++ ?+ {n,m}+`, atomic `(?>...)`, lookaround, `\1`, `\k<name>` | the backtracking tier with `backtracking(true)` |
+- `\Q...\E`, or to the end - each character as itself, in a class or out, and a quantifier after `\E` repeats the last one
+- `\h` `\H` `\v` `\V` - Java's horizontal and vertical whitespace sets, as a class that `&&` takes whole
+- `\R` - `\r\n`, else one character of `\v`, tried in that order
+- `\Z`, `$` - before a final line terminator, or at the end. `\z` is the end
+- `\b` `\B` - ASCII word boundaries, as Java 19 and later read them
+- `\d` `\w` `\s` and their negations - ASCII sets
+- `\t \n \r \f \a \e`, `\xhh`, `\x{h...h}`, `\uhhhh` and a surrogate pair of them, `\0n` to `\0377`, `\cX`, `\` before punctuation - the one character each names
+
+Properties and classes:
+
+- `\p{Alpha}` and the other bare POSIX names - ASCII, as Java reads them
+- `\p{Lu}`, `\pL`, `\p{IsLu}`, `\p{gc=Lu}`, `\p{IsLatin}`, `\p{sc=Latin}` - Unicode general categories, and the scripts by name
+- `\p{javaLowerCase}` `\p{javaUpperCase}` - Unicode `Lowercase` and `Uppercase`
+- classes, ranges, nested union `[a[b]]`, intersection `[a-z&&[^aeiou]]` - as Java reads them
+
+Groups, flags and the backtracking cases:
+
+- `(?<name>...)` - a group named by an ASCII letter then letters and digits
+- `(?s)`, `(?-s)`, `(?s:...)` - the dot matching every character
+- a leading `(?i)` on its own - ASCII case folding for that pattern alone, in a set too
+- possessive `*+ ++ ?+ {n,m}+`, atomic `(?>...)`, lookaround, `\1`, `\k<name>` - the backtracking tier with `backtracking(true)`
 
 It refuses, by name:
 
@@ -84,18 +88,19 @@ With all four options set, Java still differs in two places:
 
 `StrMatcherBuilder::dialect(Dialect::Pcre)` reads a pattern as PCRE2 reads it in UTF mode without UCP, with the default newline (LF) and `\R` as every Unicode line break. It is the same variant grok reads as a lenient PCRE, and here it is strict: a construct outside the allowlist fails with `BuildError::Dialect`, its hint naming it. A modifier such as `/i` goes in as a leading `(?i)`.
 
-| PCRE2 | Read as |
-| --- | --- |
-| `\d` `\w` `\s` `\h` `\v` and their negations, `\b` `\B`, POSIX `[[:alpha:]]` | ASCII sets, with `\h` and `\v` as PCRE2's own lists. `\s` includes U+000B |
-| `\p{Lu}`, `\pL`, `\p{L&}`, `\p{Any}`, `\p{Greek}` | general categories and 35 scripts. A bare script name is PCRE2's script extension, as in version 10.40 and later |
-| `\a \e \f \n \r \t`, `\0nn`, `\xhh`, `\x{h...h}`, `\o{...}`, `\cX`, `\Q...\E`, `\N` | the character or characters each names |
-| `$`, `\Z` | the end, or before a final `\n`. `\z` is the end, `\A` the start |
-| `^` and `$` under `(?m)` | the start and after each `\n` but a final one, and the end and before each `\n` |
-| `.` | any character but `\n` |
-| `(?i)`, `(?s)`, `(?m)`, `(?x)`, `(?i:...)`, `(?-i)` | flags, scoped to the group. The x flag skips white space and `#` comments here |
-| `{` that opens no interval | the brace |
-| a `^` under `(?m)` that may end a match, as in `\n^`, `\R`, possessive repeats, atomic groups, lookaround, `\1`, `\k<name>`, `\g{n}` | the backtracking tier with `backtracking(true)` |
-| `.+\R`, `\R?\s`, `\S+\h`, `\h?\S` | possessive on the backtracking tier, as PCRE2 makes it, where a repeat of `.`, `\R`, `\S`, `\h` or `\v` shares a character with what follows |
+- `\d` `\w` `\s` `\h` `\v` and their negations, `\b` `\B`, POSIX `[[:alpha:]]` - ASCII sets, with `\h` and `\v` as PCRE2's own lists. `\s` includes U+000B
+- `\p{Lu}`, `\pL`, `\p{L&}`, `\p{Any}`, `\p{Greek}` - general categories and the scripts. A bare script name is PCRE2's script extension, as in version 10.40 and later
+- `\a \e \f \n \r \t`, `\0nn`, `\xhh`, `\x{h...h}`, `\o{...}`, `\cX`, `\Q...\E`, `\N` - the character or characters each names
+- `$`, `\Z` - the end, or before a final `\n`. `\z` is the end, `\A` the start
+- `^` and `$` under `(?m)` - the start and after each `\n` but a final one, and the end and before each `\n`
+- `.` - any character but `\n`
+
+Flags, braces and the backtracking cases:
+
+- `(?i)`, `(?s)`, `(?m)`, `(?x)`, `(?i:...)`, `(?-i)` - flags, scoped to the group. The x flag skips white space and `#` comments here
+- `{` that opens no interval - the brace
+- a `^` under `(?m)` that may end a match, as in `\n^`, `\R`, possessive repeats, atomic groups, lookaround, `\1`, `\k<name>`, `\g{n}` - the backtracking tier with `backtracking(true)`
+- `.+\R`, `\R?\s`, `\S+\h`, `\h?\S` - possessive on the backtracking tier, as PCRE2 makes it, where a repeat of `.`, `\R`, `\S`, `\h` or `\v` shares a character with what follows
 
 A class is built as a set of characters and written out whole, so `(?i)` folds its literals and ranges and leaves `\w` alone, as PCRE2 does. A `\p{Lu}`, `\p{Ll}` or `\p{Lt}` under `(?i)` is `\p{L&}`.
 
@@ -115,16 +120,14 @@ An empty match may follow a match and the search after an empty match resumes on
 
 `StrMatcherBuilder::dialect(Dialect::JavaScript)` reads a `/source/flags` literal, or a bare source with no flags when the text doesn't start with `/`. A text that starts with `/` is a literal, so write `\/` first for a source that begins with a slash. The flags `d` and `g` change nothing a search for every match sees and are read. `i`, `m`, `s` and `u` are read as below. `y` and `v` fail by name.
 
-| JavaScript | Read as |
-| --- | --- |
-| `\d` `\w`, `\s` | ASCII digits and word characters, and JavaScript's own white space, which includes U+FEFF and leaves out U+0085 |
-| `.` | any character but `\n`, `\r`, U+2028 and U+2029, or any character under `s` |
-| `$`, `^` | the end and the start. Under `m` they also hold at `\r`, U+2028 and U+2029, on the backtracking tier |
-| `i` without `u` | `Canonicalize` as JavaScript runs it: a character folds with those that share its upper case, and `k` doesn't match the Kelvin sign |
-| `i` with `u` | Unicode simple case folding |
-| `\u{...}`, `\p{Lu}`, `\p{Script=Greek}`, `\p{ASCII}` | with `u` only, as general categories (short and long names), 35 scripts, and a few binary properties |
-| `[^]`, `[]` | any character, and none |
-| lookaround, `\1`, `\k<name>`, `m` | the backtracking tier with `backtracking(true)` |
+- `\d` `\w`, `\s` - ASCII digits and word characters, and JavaScript's own white space, which includes U+FEFF and leaves out U+0085
+- `.` - any character but `\n`, `\r`, U+2028 and U+2029, or any character under `s`
+- `$`, `^` - the end and the start. Under `m` they also hold at `\r`, U+2028 and U+2029, on the backtracking tier
+- `i` without `u` - `Canonicalize` as JavaScript runs it: a character folds with those that share its upper case, and `k` doesn't match the Kelvin sign
+- `i` with `u` - Unicode simple case folding
+- `\u{...}`, `\p{Lu}`, `\p{Script=Greek}`, `\p{ASCII}` - with `u` only, as general categories (short and long names), scripts, and a few binary properties
+- `[^]`, `[]` - any character, and none
+- lookaround, `\1`, `\k<name>`, `m` - the backtracking tier with `backtracking(true)`
 
 A search resumes where the last match ended, as `lastIndex` leaves it, so an empty match may sit right after a match and at the end of the haystack. After an empty match it moves on one character.
 
@@ -144,20 +147,21 @@ It refuses, by name:
 
 `StrMatcherBuilder::dialect(Dialect::Python)` reads a pattern as CPython 3.14's `re` reads a str pattern. Flags go in as leading groups, so `re.I | re.A` is `(?ai)`. A construct outside the list below fails with `BuildError::Dialect`, its hint naming it.
 
-| Python | Read as |
-| --- | --- |
-| `\w`, `\d`, `\s` | Unicode. `\w` is what `str.isalnum` accepts and `_`, `\d` is Nd, and `\s` adds U+001C to U+001F, U+0085 and U+00A0 |
-| `(?a)` | ASCII `\w \d \s \b` and ASCII-only case folding |
-| `(?i)` | CPython's folding, written out per character, including `i` matching U+0131 and U+0130, `s` matching U+017F and `k` matching the Kelvin sign |
-| `(?P<name>...)`, `(?P=name)`, `(?#...)`, `\1` | named and numbered groups, backreferences and comments |
-| `\A`, `\Z`, `\z` | the start, and the end. `\z` is read as the end as 3.14 does |
-| `$` | the end, or before a final `\n`. Under `m` it also holds before every `\n` |
-| `(?aimsux)` at the start, `(?i:...)`, `(?-i:...)` | flags for the whole pattern, and scoped to a group for `i m s x` |
-| `{,n}` | zero to n |
-| `\x41`, `\u00e9`, `\U0001f600`, `\101`, `\0` | the character each names |
-| `(?>...)`, `a++`, lookaround, `\1`, a Unicode `\b` or `\B` | the backtracking tier with `backtracking(true)`. A lookbehind must be one width, as CPython requires |
+- `\w`, `\d`, `\s` - Unicode. `\w` is what `str.isalnum` accepts and `_`, `\d` is Nd, and `\s` adds U+001C to U+001F, U+0085 and U+00A0
+- `(?a)` - ASCII `\w \d \s \b` and ASCII-only case folding
+- `(?i)` - CPython's folding, written out per character, including `i` matching U+0131 and U+0130, `s` matching U+017F and `k` matching the Kelvin sign
+- `(?P<name>...)`, `(?P=name)`, `(?#...)`, `\1` - named and numbered groups, backreferences and comments
+- `\A`, `\Z`, `\z` - the start, and the end. `\z` is read as the end as 3.14 does
+- `$` - the end, or before a final `\n`. Under `m` it also holds before every `\n`
 
-A search that finds an empty match looks for a non-empty one at the same place before moving on, as `finditer` and `sub` do since 3.7.
+Flags, groups and the backtracking cases:
+
+- `(?aimsux)` at the start, `(?i:...)`, `(?-i:...)` - flags for the whole pattern, and scoped to a group for `i m s x`
+- `{,n}` - zero to n
+- `\x41`, `\u00e9`, `\U0001f600`, `\101`, `\0` - the character each names
+- `(?>...)`, `a++`, lookaround, `\1`, a Unicode `\b` or `\B` - the backtracking tier with `backtracking(true)`. A lookbehind must be one width, as CPython requires
+
+A search that finds an empty match looks for a non-empty one at the same place before moving on, as `finditer` and `sub` do.
 
 It refuses, by name:
 
@@ -179,7 +183,7 @@ A replacement template reads `$` and `\` by one of six syntaxes, chosen with `Re
 `try_replacement` fails where the engine does, and the `ReplaceError` says which.
 
 - For Python that's a group number or name the pattern lacks, a malformed `\g<...>`, a bad escape such as `\q` or `\u`, an octal escape past `\377`, and a trailing `\`.
-- For sed it's a group past the last, a trailing `\`, and the case conversions `\L \U \l \u \E`, which aren't read.
+- For sed it's a group past the last, a trailing `\`, an unescaped newline, a malformed `\c` escape, and the case conversions `\L \U \l \u \E`, which aren't read.
 - For Java it's where Java throws: a `$` at the end or before neither a digit nor `{`, `$N` past the last group, `${1}`, `${name}` with no such group, and a `\` at the end.
 
 `replacement` never fails. For Python and sed it falls back to the text as written where `try_replacement` would fail. For Java a missing group writes nothing, and anything Java throws on is kept as written.
