@@ -89,7 +89,7 @@ Under 2% slower, it ships. From 2% to 5%, it has to pay for itself. Over 5%, rew
 
 `scripts/how_fast.py` runs each job on grippo and on what a developer would otherwise write or pull in, as `instructions:u` an iteration. A row is one rule, format or input run both ways and it counts when both return the same result. The figure is the geometric mean, the fair average for ratios, of the other code's instructions over grippo's across a job's rows. A ratio over 1 means grippo takes fewer instructions.
 
-Counted on a bench host (an Intel Core i7-1255U, one core pinned), release build with fat LTO, `x86-64-v3` and PCLMULQDQ, no PGO or BOLT, 5 repeats, 17 Dec 2026, revision 937ba5777. 327 of 332 pairs count. The five left out are the four logfmt pairs, because the `instr_logfmt` example fails its own setup check at this revision (its pairs, query and prometheus counts moved), and the address list's `names` row, where the hand matcher counts 255.255.255.255 as unicast and the `network_direction` docs exclude it. [Gates, and where grippo still loses](performance.md#gates-and-where-grippo-still-loses) has the rows where grippo takes more instructions and the cycles cross-check.
+Counted on a bench host (an Intel Core i7-1255U, one core pinned), release build with fat LTO, `x86-64-v3` and PCLMULQDQ, no PGO or BOLT, 5 repeats, 17 Dec 2026, revision 937ba5777. 327 of 332 pairs count. The five left out are the four logfmt pairs, because the `instr_logfmt` example fails its own setup check at this revision (its pairs, query and prometheus counts moved), and the address list's `names` row, where the hand matcher counts 255.255.255.255 as unicast and the `network_direction` docs exclude it. [Where alternatives win](performance.md#where-alternatives-win) has the rows where grippo takes more instructions and the cycles cross-check.
 
 | Job | What you'd use | grippo, N times fewer instructions on average | Rows | Slowest row |
 | --- | --- | --- | --- | --- |
@@ -963,7 +963,7 @@ Base beta before the walk, in instructions an iteration (`scripts/bench_optimise
 
 ## Building on demand
 
-Three engines wait to build, priced as [performance.md](performance.md#building-on-demand) sets out. A cold job builds the set and searches once. Against aho-corasick at its defaults, sshd heads, in instructions (the `instr_strmatch` rows of `scripts/success_table.py`, bench host, 17 Dec 2026, revision 937ba5777):
+Three engines wait to build, each priced as the table below sets out. A cold job builds the set and searches once. Against aho-corasick at its defaults, sshd heads, in instructions (the `instr_strmatch` rows of `scripts/success_table.py`, bench host, 17 Dec 2026, revision 937ba5777):
 
 | Cold job | grippo | aho-corasick |
 | --- | --- | --- |
@@ -980,6 +980,16 @@ Three engines wait to build, priced as [performance.md](performance.md#building-
 - 17 words at 64 KiB takes 8.5% fewer instructions than aho-corasick. The PCRE kv regex takes 72.5% more than the regex crate (0.4.0: 184.2% more).
 - A plain word list skips regex-syntax's parse.
 - Counting from a sixteenth of the build rather than an eighth moved no cold row more than 3.6%.
+
+The prices, fitted to the sshd words and the PCRE kv regex:
+
+| Engine | Starts on | Build priced at | Saves |
+| --- | --- | --- | --- |
+| The walk of a dense literal set | Teddy | 4,400 instructions a literal byte, plus 40K | 10 a dense byte at 17 patterns, 33 at 32, 51 at 64 |
+| More than 64 literals | aho-corasick's noncontiguous NFA | 4 a byte of the NFA's heap | 2 a byte searched |
+| A regex meta would give a dense DFA | meta's lazy DFA | 55,000 an NFA state, plus 100K | 9 a byte searched |
+
+A dense build that holds no more heap than the lazy regex is never bought.
 
 ## The driver
 
@@ -1855,7 +1865,7 @@ Every count is from the build of 17 Dec 2026.
 
 - Instructions are perf `instructions:u` on the build host, pinned to one core and read as the slope over iterations, with a spread over 3 repeats of 0.03% or less. The ns columns are two Criterion runs on the bench host (12 Dec 2026, one P-core after a 45 s warm-up). The runs agree within 2 ns on every row under 100 ns bar one (5 ns), and within 4.5% on the rest so read a gap under 5% as a tie.
 - grippo's quickest reader takes the fewest instructions on 24 of the 39 sets with an alternative and ties on 3. The widest leads are `invalid_clf` (203 against 1,379), `clf` (254 against 1,490) and `invalid_syslog` (174 against 987). The narrowest is `epoch_float_ms` (93 against 94).
-- jiff takes fewer on the other 12: `epoch_int` (72 against 69), `epoch_uint_s` (73 against 69), `epoch_int_ms` (83 against 82), `epoch_uint_ms` (84 against 82), `epoch_int_ns` (79 against 78), and the seven held sets, 7 to 12 behind. The cause is under [gates](performance.md#gates-and-where-grippo-still-loses).
+- jiff takes fewer on the other 12: `epoch_int` (72 against 69), `epoch_uint_s` (73 against 69), `epoch_int_ms` (83 against 82), `epoch_uint_ms` (84 against 82), `epoch_int_ns` (79 against 78), and the seven held sets, 7 to 12 behind. The cause is under [where alternatives win](performance.md#where-alternatives-win).
 - A count row's reader arm is 3 over jiff's on `epoch_int`. Two are the stores of the `Value` the arm builds, which stay because the cold call can unwind and a `Value` has drop glue. The jump on the count unit costs 5 where jiff's test costs 3, and the window test on the count saves 1. `parse_value` takes 2 more, with its test that the format is a count.
 - `grippo-reader_typed` builds no `Value` so those two stores go: 1 to 4 fewer than `grippo-reader_value` on every count row. It ties jiff on `epoch_int_ms` and `epoch_int_ns` and takes fewer on every other count row but `epoch_int` and `epoch_uint_s` (71 against 69).
 - `epoch_float`'s `parse_value` arm is 1 over jiff's and its reader arm level, and the reader arm has the same extras less the 12 instructions jiff spends rounding. `epoch_s_frac` reads the text as digit words in 114 instructions (`epoch_fraction`) behind the 45 of `read_epoch` that test its head, and 14 in jiff's `Timestamp::constant`, where jiff's arm is one `f64` parse. `invalid_form_iso` decodes the format's tag in 8 instructions because the entry tests for ISO and for a count, where a test for ISO alone is 3. A refused stamp has nothing to drop, which took 24 instructions off `invalid_form_iso` and 35 off each of `invalid_iso` and `invalid_ymd_hms` (Callgrind).

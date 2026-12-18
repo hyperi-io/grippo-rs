@@ -1229,12 +1229,17 @@ README_ROWS = (
     (SPLIT, "rmp-serde", SPLIT, "rmp-serde"),
     (CEL, "hand-written sonic-rs reads", CEL, SONIC),
     (
-        CEL_SET,
+        "Pick a matching CEL rule (`first` and `matching`)",
         "hand-written sonic-rs reads and a `HashMap`",
         CEL_SET,
         "two sonic-rs reads and a HashMap lookup, hand-written",
     ),
-    (IPSET_JOB, "a hand-written matcher", IPSET_JOB, IPSET_ALT),
+    (
+        IPSET_JOB,
+        "a hand-written matcher that parses CIDRs per call",
+        IPSET_JOB,
+        IPSET_ALT,
+    ),
     (
         "Read a decimal number",
         "`str::parse`",
@@ -1261,8 +1266,13 @@ def unversioned(alternative: str) -> str:
     return VERSION.sub("", alternative)
 
 
+def ratio_x(ratio: float) -> str:
+    """A ratio as the docs table prints it: one decimal and an x."""
+    return f"{ratio:.1f}x"
+
+
 def readme_table(rows: list[Row]) -> list[str]:
-    """The How fast table in docs/performance.md: a row a job, against what a developer would use."""
+    """The How fast table in docs/performance.md: a row a job, largest first, against what a developer would use."""
     means: dict[tuple[str, str], float] = {}
     for (job, alternative), found in grouped(rows).items():
         key = (job, unversioned(alternative))
@@ -1276,12 +1286,15 @@ def readme_table(rows: list[Row]) -> list[str]:
             raise SystemExit(f"no counted rows for {source_job} / {key[1]}")
         shown.setdefault((job, alternative), []).append(means[key])
     lines = [
-        "| Job | What you'd use | grippo, N times fewer instructions on average |",
-        "| --- | --- | --- |",
+        "| Job | Against | Fewer instructions |",
+        "| --- | --- | ---: |",
     ]
-    for (job, alternative), found in shown.items():
-        low, high = times(min(found)), times(max(found))
-        figure = low if low == high else f"{low} to {high}"
+    for (job, alternative), found in sorted(shown.items(), key=lambda kv: -max(kv[1])):
+        low, high = ratio_x(min(found)), ratio_x(max(found))
+        if low == high and len(found) > 1:
+            figure = f"about {low.removesuffix('.0x')}x"
+        else:
+            figure = low if low == high else f"{low} to {high}"
         lines.append(f"| {job} | {alternative} | {figure} |")
     return lines
 
