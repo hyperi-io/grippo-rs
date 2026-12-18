@@ -1,6 +1,6 @@
 # User agents
 
-`ua` names the browser, the operating system and the device in a user agent string. The first rule whose regex matches wins, and the rule's replacement fields fill in the answer. The rules are uap-core's, the ua-parser project's rule set, and the answers are ua-parser 0.2.2's, field for field.
+`ua` names the browser, the operating system and the device in a user agent string. The first rule whose regex matches wins, and the rule's replacement fields fill in the answer. The rules are uap-core's, the ua-parser project's rule set, and the answers are ua-parser 0.2.2's, field for field. <!-- doclint-disable-line DOC-AGE-2 -->
 
 | Module | Feature | Source | Entry point |
 | --- | --- | --- | --- |
@@ -41,7 +41,7 @@ grippo rewrites each regex before it builds, as ua-parser does. `\d`, `\D`, `\w`
 
 A device rule with `regex_flag: 'i'` folds Unicode simple case, as ua-parser's regex does, so a string that spells `k` as KELVIN SIGN matches in both.
 
-An empty regex on a rule with no `regex_flag` is rejected, where ua-parser would match every string with it.
+An empty regex is rejected whatever the rule's `regex_flag`, where ua-parser would match every string with it.
 
 A lookup runs the regexes of candidate rules only. grippo walks each rule's regex for the literals any match must contain and makes a rule a candidate when its literals appear in the string. Rules with no literal worth searching for are always candidates, and a non-ASCII string adds every rule that folds case. Candidates run in rule order until one matches, so a string that matches nothing runs them all. The regex still runs on each candidate, so the answer is always the regex's.
 

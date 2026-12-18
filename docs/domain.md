@@ -30,4 +30,13 @@ Every entry on the list is lower case. `Case::Fold` folds ASCII letters before t
 
 The subdomain is the part of the name before the registrable domain, by length, so a name that repeats its registrable domain keeps the repeat in the subdomain.
 
-See [URIs](uri.md) to take the host out of a URL first.
+A URL goes to its base domain in two steps: `uri::split` takes the host out and `domain::split` gives that host's registrable domain. See [URIs](uri.md) for the URL side.
+
+```rust
+use grippo::domain::{Case, split};
+use grippo::uri;
+
+let host = uri::split("https://openbao.devex.hyperi.io/login").host.unwrap();
+let d = split(host, Case::Fold).unwrap();
+assert_eq!(d.registrable, Some("hyperi.io"));
+```

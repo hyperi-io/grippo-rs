@@ -598,6 +598,21 @@ fn bad_rules_name_the_rule() {
     );
     let e = bad(one_ua(ua_rule("", [None; 5])));
     assert!(matches!(e, UaError::Pattern { index: 1, .. }), "{e}");
+    for folded in [false, true] {
+        let rules = Rules {
+            device_parsers: vec![device_rule("", folded, [None; 3])],
+            ..Rules::default()
+        };
+        let e = UaParser::new(&rules).expect_err(&format!("folded {folded}: built"));
+        assert!(
+            matches!(
+                &e,
+                UaError::Pattern { domain: Domain::Device, index: 0, source }
+                    if matches!(**source, BuildError::Empty)
+            ),
+            "folded {folded}: {e}"
+        );
+    }
     let e = bad(one_ua(ua_rule(
         "NoGroup",
         [Some("$1 x"), None, None, None, None],

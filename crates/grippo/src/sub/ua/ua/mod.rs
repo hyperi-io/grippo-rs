@@ -431,7 +431,9 @@ impl Table {
             // case folding, so `K` also matches the Kelvin sign. The required
             // literals come from the pattern as written, and fold ASCII.
             let plain = literals::rewrite(src.regex);
-            let pattern = if src.folded {
+            // An empty regex stays empty so the builder rejects it: a `(?i)`
+            // prefix would turn it into a pattern that matches every string.
+            let pattern = if src.folded && !plain.is_empty() {
                 format!("(?i){plain}")
             } else {
                 plain

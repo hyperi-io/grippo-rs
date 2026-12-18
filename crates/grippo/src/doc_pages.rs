@@ -29,7 +29,7 @@ mod convert_page {}
 #[doc = include_str!("../../../docs/dialects.md")]
 mod dialects_page {}
 
-#[cfg(all(doctest, feature = "domain"))]
+#[cfg(all(doctest, feature = "domain", feature = "uri"))]
 #[doc = include_str!("../../../docs/domain.md")]
 mod domain_page {}
 
