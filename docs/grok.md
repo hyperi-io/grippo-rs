@@ -98,7 +98,7 @@ flowchart LR
 
 *Figure 1. L4 Detail -- Grok routes. The first branch takes a lone `^%{NAME}$` on the stock library in the Rust dialect. Generated code and native steps hand a line they can't settle to the regex.* Up: [L3 Components -- grippo](architecture.md).
 
-`Grok::explain` says which route each pattern took and what it costs. A stock format parser such as `syslog` or `cef` costs less than a grok pattern for the same line. Use grok for the lines no stock parser reads.
+`Grok::explain` says which route each pattern took and what it costs. Read it after any change to a pattern. A pattern that lands on the regex is one to rewrite, or to accept on purpose. A stock format parser such as `syslog` or `cef` costs less than a grok pattern for the same line, so use grok for the lines no stock parser reads. Build a `Grok` once at startup and share it. Each thread keeps its own buffers for steps and captures, shared by every `Grok`.
 
 ```rust
 use grippo::grok::Grok;
@@ -246,7 +246,7 @@ flowchart LR
 
 *Figure 2. L4 Detail -- Grok match, one pattern. The `no` branch continues in Figure 3.* Up: [L3 Components -- grippo](architecture.md).
 
-The first try runs on a small work budget, because steps that fail can backtrack where the regex's DFA rejects in one pass. Where every pattern starts with `^`, a miss the steps settle is the answer and no DFA pass follows it. Each parser keeps a score of recent lines. A run of misses turns the first try off, and two first tries in a row that ran out of budget do the same. Lines the steps match from the start inside the budget turn it back on.
+The first try runs on a small work budget, because steps that fail can backtrack where the regex's DFA rejects in one pass. Where every pattern starts with `^`, a miss the steps settle is the answer and no DFA pass follows it. Each parser keeps a score of recent lines. A run of misses turns the first try off, and two first tries in a row that ran out of budget do the same. Lines the steps match from the start inside the budget turn it back on. Start a pattern with `^` when the line starts there, because an anchored pattern rejects a miss at its first step.
 
 A stock pattern on the stock library takes its first try in compiled code, under the same score. A line the code can't settle counts once against it. While the try is off the code doesn't run, and lines the steps match from the start turn the try back on, as above.
 
@@ -464,7 +464,7 @@ A field that is one class repeated (`%{DATA}`, `%{NOTSPACE}`, `%{GREEDYDATA}`) t
 
 ## Lists and dialects
 
-`Grok::builder("grok:firewall").pattern(a).pattern(b)` runs the patterns as one search. The match that starts earliest wins, and a tie goes to the pattern listed first. The parser's signature is the literals every match starts with, when there are 64 or fewer, so a list skips a line on one scan. When every pattern in the list starts with `^`, those literals are tested at the start of the line and nothing is searched.
+`Grok::builder("grok:firewall").pattern(a).pattern(b)` runs the patterns as one search. The match that starts earliest wins, and a tie goes to the pattern listed first. The parser's signature is the literals every match starts with, when there are 64 or fewer, so a list skips a line on one scan. When every pattern in the list starts with `^`, those literals are tested at the start of the line and nothing is searched. Put every pattern for one source in one `Grok` and not one parser each, so the line is searched once.
 
 `Grok::parse_indexed` parses as `parse` does and returns the winning pattern's place in the list, `None` for no match.
 
@@ -496,6 +496,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - In the Oniguruma dialect, `^` and `$` inside the pattern still match at lines. A final `$` takes no line terminator: `%{WORD}$` doesn't match `a\n`.
 - `.*?P.*` is how such patterns search for `P` anywhere. It keeps its place in the list, where the default span would let a later pattern that starts earlier win.
+
+To port a grok function that matches whole lines and tries its patterns in order, use `Dialect::Oniguruma`, `Span::Whole`, `drop_empty(true)` and `aliases`, and read the winner from `parse_indexed`.
 
 Three dialects read a pattern:
 
@@ -542,12 +544,4 @@ The stock formats come compiled. A lone `^%{NAME}$` on the stock library in the 
 
 grippo adds definitions for formats the usual grok names don't cover: `KLOG` and `GLOG`, `NGINX_ERROR`, `INGRESS_NGINX`, `VPC_FLOW_V2` and `ALB_ACCESS_LOG`. See [what compiled code costs](benchmarks.md#compiled-at-build-time) against the run-time path and hand-written parsers.
 
-## For AI agents
-
-- Build a `Grok` once at startup and share it. Each thread keeps its own buffers for steps and captures, shared by every `Grok`.
-- Put every pattern for one source in one `Grok`, not one parser each, so the line is searched once.
-- Prefer a stock format (`syslog`, `cef`, access logs) to a grok pattern for the same line.
-- Start a pattern with `^` when the line starts there. An anchored pattern rejects a miss at its first step.
-- Porting a grok function that matches whole lines and tries its patterns in order: use `Dialect::Oniguruma`, `Span::Whole`, `drop_empty(true)` and `aliases`, and read the winner from `parse_indexed`.
-- For a pattern fixed at build time, use `grippo_macros::grok!`. Its compile error names the part that keeps it on the run-time path.
-- Read `Grok::explain` after any change to a pattern. One that lands on the regex is one to rewrite, or to accept on purpose.
+*Agent: use `grippo_macros::grok!` for a pattern fixed at build time. Its compile error names the part that keeps it on the run-time path.*

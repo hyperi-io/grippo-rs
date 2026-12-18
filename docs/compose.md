@@ -51,15 +51,15 @@ Four methods change a part:
 - `.typed(Hint::Int)` hints the value: `Text`, `Int`, `Float` or `Bool`, as grok's `:int`, `:float` and `:boolean` do.
 - `.at_least(n)` and `.at_most(n)` set a run's counts. `run(c).at_least(0)` is `[...]*`, and `.at_most(1)` on top is `[...]?`.
 
-`until(lit)` covers most runs that end at a literal. Use `until_next()` where the literal follows a choice: `request.or(until_next().named("raw")).then(literal("\""))`.
+`until(lit)` covers most runs that end at a literal. Use `until_next()` where the literal follows a choice: `request.or(until_next().named("raw")).then(literal("\""))`. Prefer a field scanner to a run where one fits: `field("NOTSPACE")` over `run(Chars::but(" "))` keeps the scanner's exact definition.
 
 A part with no `start()` matches anywhere in the line, and the earliest match wins, as an unanchored grok pattern does. Put `start()` first when the record starts there: a miss then fails at the first part.
 
 ## How it runs
 
-A composed parser gets everything grok has: the native steps over the field scanners, the regex behind them for a line the steps can't settle, `tier()`, `cost()`, `explain()` and the `grippo_parse_tier_total` counters. `build` writes the parts as the grok pattern they mean and builds it as a `Grok`, with no `GrokBuilder` option set, so a composed parser runs with no `shadow` sampling.
+A composed parser gets everything grok has: the native steps over the field scanners, the regex behind them for a line the steps can't settle, `tier()`, `cost()`, `explain()` and the `grippo_parse_tier_total` counters. `build` writes the parts as the grok pattern they mean and builds it as a `Grok`, with no `GrokBuilder` option set, so a composed parser runs with no `shadow` sampling. Build once at startup and share the parser. `build` takes `&self`, so one part builds many.
 
-A composed parser and its grok form give the same fields, and cost the same or less. The cost model prices both from their steps. They come out equal for a combined access log. A composed syslog line prices a little lower, because it joins `>` and the space after it into one literal.
+A composed parser and its grok form give the same fields, and cost the same or less. The cost model prices both from their steps. They come out equal for a combined access log. A composed syslog line prices a little lower, because it joins `>` and the space after it into one literal. A stock format (`syslog`, `cef`, access logs) costs less than either, so compose the lines no stock parser reads.
 
 A run gives back what the next part needs, as the regex does. With the stock `PROG` (colon allowed), `host a:b: msg` reads as program `a:b` and message `msg`. The run takes `a:b:`, stops at the space, and steps back to the last `:` the rest can follow.
 
@@ -74,12 +74,4 @@ When the parts can't make a parser, `build` returns a `ComposeError`:
   - `until("")`, `one_of` with no literals, or a part that matches nothing
   - a name on an anchor, or `at_least` or `at_most` on a part that isn't a run
 
-A part that builds but can't run as native steps reports `Tier::Regex`, and `explain()` says why. A long counted run first in an unanchored part is one: put `start()` before it.
-
-## For AI agents
-
-- New format: compose it. Existing grok or regex: build it with `grok` and keep it.
-- Build once at startup and share the parser. `build` takes `&self`, so one part builds many.
-- Check `tier()` is `Field` after a change, and read `explain()` when it isn't.
-- Prefer a field scanner to a run where one fits: `field("NOTSPACE")` over `run(Chars::but(" "))` keeps the scanner's exact definition.
-- A stock format (`syslog`, `cef`, access logs) costs less than either. Compose the lines no stock parser reads.
+A part that builds but can't run as native steps reports `Tier::Regex`, and `explain()` says why. A long counted run first in an unanchored part is one: put `start()` before it. Check that `tier()` is `Field` after a change, and read `explain()` when it isn't.
