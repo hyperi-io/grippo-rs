@@ -29,7 +29,7 @@ The dialect reads a pattern through an allowlist of Java's grammar and rewrites 
 - `\h` `\H` `\v` `\V` - Java's horizontal and vertical whitespace sets, as a class that `&&` takes whole
 - `\R` - `\r\n`, else one character of `\v`, tried in that order
 - `\Z`, `$` - before a final line terminator, or at the end. `\z` is the end
-- `\b` `\B` - ASCII word boundaries, as Java 19 and later read them
+- `\b` `\B` - ASCII word boundaries, as Java 19 and later read them <!-- doclint-disable-line DOC-AGE-2 -->
 - `\d` `\w` `\s` and their negations - ASCII sets
 - `\t \n \r \f \a \e`, `\xhh`, `\x{h...h}`, `\uhhhh` and a surrogate pair of them, `\0n` to `\0377`, `\cX`, `\` before punctuation - the one character each names
 
@@ -91,7 +91,7 @@ With all four options set, Java still differs in two places:
 `StrMatcherBuilder::dialect(Dialect::Pcre)` reads a pattern as PCRE2 reads it in UTF mode without UCP (Unicode character properties), with the default newline (LF) and `\R` as every Unicode line break. It is the same variant grok reads as a lenient PCRE, and here it is strict: a construct outside the allowlist fails with `BuildError::Dialect`, its hint naming it. A modifier such as `/i` goes in as a leading `(?i)`.
 
 - `\d` `\w` `\s` `\h` `\v` and their negations, `\b` `\B`, POSIX `[[:alpha:]]` - ASCII sets, with `\h` and `\v` as PCRE2's own lists. `\s` includes U+000B
-- `\p{Lu}`, `\pL`, `\p{L&}`, `\p{Any}`, `\p{Greek}` - general categories and the scripts on a fixed list. A bare script name is PCRE2's script extension, as in version 10.40 and later
+- `\p{Lu}`, `\pL`, `\p{L&}`, `\p{Any}`, `\p{Greek}` - general categories and the scripts on a fixed list. A bare script name is PCRE2's script extension, as in version 10.40 and later <!-- doclint-disable-line DOC-AGE-1 -->
 - `\a \e \f \n \r \t`, `\0nn`, `\xhh`, `\x{h...h}`, `\o{...}`, `\cX`, `\Q...\E`, `\N` - the character or characters each names
 - `$`, `\Z` - the end, or before a final `\n`. `\z` is the end, `\A` the start
 - `^` and `$` under `(?m)` - the start and after each `\n` but a final one, and the end and before each `\n`
@@ -109,7 +109,7 @@ A class is built as a set of characters and written out whole, so `(?i)` folds i
 It refuses, by name:
 
 - `\G`, `\K`, `\X`, `\C`, `\N{...}`, `(*VERB)`, recursion and subroutine calls, conditionals, branch reset `(?|`, the flags `(?J)`, `(?U)`, `(?n)` and `(?xx)`, and `\u`, `\L` and friends that PCRE2 rejects.
-- `{,m}` and `{ n }`, which PCRE2 reads as an interval only from version 10.43, and a `\x` with no digits.
+- `{,m}` and `{ n }`, which PCRE2 reads as an interval only from version 10.43, and a `\x` with no digits. <!-- doclint-disable-line DOC-AGE-1 -->
 - a class range whose end is `\d` or `[:alpha:]`, a `-` after a class, a range backwards, and `[[.a.]]`.
 - `\1` to `\9` before their group closes, and two or more digits, which PCRE2 reads as a backreference or an octal character by how many groups follow.
 - a backreference under `(?i)`, which the backtracking tier compares as written.

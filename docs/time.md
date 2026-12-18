@@ -99,7 +99,7 @@ Three more fields say how the zone placed it:
 | up to 10^18 | microseconds |
 | above | nanoseconds |
 
-`1764460800000` is milliseconds and `1764460800` seconds. Seconds cover 1970 to year 9999, and each finer unit starts at 2001-09-09, where its count passes the bound below it. A finer count from before then reads one unit too coarse. From before 1978 it lands in the wrong year, and from 1978 on it's an error, except the 18-digit count below. Name the unit where the data goes back that far.
+`1764460800000` is milliseconds and `1764460800` seconds. Seconds cover 1970 to year 9999, and each finer unit starts at 2001-09-09, where its count passes the bound below it. A finer count from before then reads one unit too coarse. From before 1978 it lands in the wrong year, and from 1978 on it's an error, except the 18-digit count below. Name the unit where the data goes back that far. <!-- doclint-disable-line DOC-AGE-4 -->
 
 A positive 18-digit count is `TimeError::UnitNeeded`. As microseconds it lands in year 5138 or later, and it is the size of a Windows tick count, which `Auto` never picks. `FileTime` counts 100 ns ticks from 1601 in UTC. `DotNetTicks` counts from year 1 on the writer's clock, which `TimeDefaults::zone` places. 0 and 9223372036854775807 are `TimeError::Never` in both.
 
@@ -110,14 +110,14 @@ A count is read as decimal digits and never passes through a float, so `43044.48
 | Unit | Counts | From | Rules |
 | --- | --- | --- | --- |
 | `WebKit` | microseconds | 1601-01-01 | whole units, sign allowed (Chrome times) |
-| `Cocoa` | seconds | 2001-01-01 | sign and fraction (`NSDate`) |
-| `HfsPlus` | seconds | 1904-01-01 | whole units, a sign allowed |
-| `Excel1904` | days | 1904-01-01 | fraction of a day, no negative serial |
+| `Cocoa` | seconds | 2001-01-01 | sign and fraction (`NSDate`) | <!-- doclint-disable-line DOC-AGE-4 -->
+| `HfsPlus` | seconds | 1904-01-01 | whole units, a sign allowed | <!-- doclint-disable-line DOC-AGE-4 -->
+| `Excel1904` | days | 1904-01-01 | fraction of a day, no negative serial | <!-- doclint-disable-line DOC-AGE-4 -->
 | `JulianDay` | days | -4713-11-24T12:00 | sign and fraction |
 | `ModifiedJulianDay` | days | 1858-11-17 | sign and fraction |
 | `OleDate` | days | 1899-12-30 | the fraction is the time of day, whatever the sign |
 
-An `OleDate` of `-1.25` is 1899-12-29T06:00. Excel's 1900 date system is an `OleDate` from serial 61 (1900-03-01). Below that Excel counts a 1900-02-29 that never was, so serial 59 is 1900-02-28 in Excel and 1900-02-27 as an `OleDate`. A count past what `Timestamp` holds, such as a Julian day of 5373484.5 or more, is an error.
+An `OleDate` of `-1.25` is 1899-12-29T06:00. Excel's 1900 date system is an `OleDate` from serial 61 (1900-03-01). Below that Excel counts a 1900-02-29 that never was, so serial 59 is 1900-02-28 in Excel and 1900-02-27 as an `OleDate`. A count past what `Timestamp` holds, such as a Julian day of 5373484.5 or more, is an error. <!-- doclint-disable-line DOC-AGE-4 -->
 
 ### TAI64N
 
@@ -207,7 +207,7 @@ A stamp from `parse` writes in its own offset with `stamp.zone_or(&zone)`, and a
 Every optional section prints, since an instant in a zone has every field. Each letter prints at Java's widths:
 
 - `yyyy` pads to four digits, so year 23 is `0023`, `yy` is the last two, and `y` is unpadded.
-- `Y` is the week-based year the reader takes: from the Sunday on or before 1 January, so 29 December 2019 is in 2020. `w` is the week of it, `W` the week of the month and `F` the week of the month counted from day 1.
+- `Y` is the week-based year the reader takes: from the Sunday on or before 1 January, so 29 December 2019 is in 2020. `w` is the week of it, `W` the week of the month and `F` the week of the month counted from day 1. <!-- doclint-disable-line DOC-AGE-4 -->
 - `S` to `SSSSSSSSS` cut the fraction, `n` is the nanosecond count and `N` the nanoseconds since midnight.
 - `X` writes `Z` for zero, and `+10`, `+1000` or `+10:00` at one, two or three letters, with the minutes at one letter where they aren't zero. `x` writes `+00`, `+0000` or `+00:00` for zero. Four and five letters add the seconds where they aren't zero. `Z` to `ZZZ` are `+1000`, `ZZZZ` is `GMT+10:00`, and `ZZZZZ` is `+10:00` or `Z`.
 - `z` and `v` write the zone's abbreviation, such as `AEDT`, or a fixed zone's offset. `VV` writes the IANA id, or the offset. Java's long zone names aren't written: `zzzz` writes the abbreviation too.
