@@ -80,7 +80,7 @@ A program reads at most `MAX_FIELDS` (16) field paths, prefixes included. More i
 
 A refusal's `class()` is one of three:
 
-- `Limit` past the nesting limit or the field paths a program holds.
+- `Limit` past the nesting limit, past the field paths a program holds, and for text of more than 100,000 code points. The fallback adds a limit of 1,296 variables for bare `has()` tests of a root and backtick-quoted root names.
 - `Malformed` for text cel's parser rejects, such as `(a == 1` or `(true true)`, with the fallback on or off. Without the `expr-cel` feature, only text the lexer rejects or that ends where a token is needed is `Malformed`.
 - `Refused` for any other refusal without the fallback, a `matches()` pattern the lowering can't build included.
 
@@ -93,7 +93,7 @@ A refusal's `class()` is one of three:
 
 ## Syntax tree
 
-With `expr-cel`, `expr::parse(text, &options)` gives the tree of a text as `Node`s that hold no cel type. Use it to lower CEL to something else, such as SQL. `options.fallback` is ignored. A form the lowering refuses has a tree all the same, and a text `Program::compile_with` refuses with `Fallback::Cel` is refused here the same way.
+With `expr-cel`, `expr::parse(text, &options)` gives the tree of a text as `Node`s that hold no cel type. It reads with ANTLR, because only ANTLR gives every node's offset. Use it to lower CEL to something else, such as SQL. `options.fallback` is ignored. A form the lowering refuses has a tree all the same, and a text `Program::compile_with` refuses with `Fallback::Cel` is refused here the same way.
 
 - A `Node` has a `kind` (`Ident`, `Select`, `Index`, `Call`, `Literal`, `List`, `Map`, `Struct`, `Unary`, `Binary`, `Ternary`, `Comprehension` or `Has`), a byte `span` of the text, and `children`. Every enum is `#[non_exhaustive]`.
 - The tree is cel's after its macros expand. `xs.all(x, x > 0)` is one `Comprehension` with the range, the accumulator's start, the loop condition, the step and the result as children. The last four span the whole call. `!!a` and `--a` read as `a`, as cel's parser reads them.
@@ -121,17 +121,17 @@ With `expr-cel`, `expr::parse(text, &options)` gives the tree of a text as `Node
 
 ## Sets
 
-`ProgramSet::compile(&texts, &options)` lowers many filters over one table of field reads, for a routing table or a per-event rule list. `matching(json, &mut out)` writes the position of every filter true on the record, in order, so the caller decides which one wins. A field the set reads is read once a record. Every filter that is exactly `field == "literal"` joins one hash lookup per field, so any number of such rows on two fields cost two lookups.
+`ProgramSet::compile(&texts, &options)` lowers many filters over one table of field reads, for a routing table or a per-event rule list. `matching(json, &mut out)` writes the position of every filter true on the record, in order, so the caller decides which one wins. A field the set lowers is read once a record. A filter that runs on cel reads its own paths. Every filter that is exactly `field == "literal"` joins one hash lookup per field, so any number of such rows on two fields cost two lookups.
 
 `first(json)` gives the position of the first filter true on the record, which is what `matching` lists first. Use it for a table where the first match wins. It stops once no filter left can give a lower position. That saves filter work and no field reads, since raw JSON has every field the set reads filled in the one pass `matching` makes, before the first filter runs. A record read a field at a time, such as a parser's fields, reads only the fields up to the match. `first_record` takes any `record::Record`.
 
 `outcomes(json, &mut out)` gives each filter's `Outcome` by position, the one `Program::eval` gives for that text alone. Use it where the caller acts on `Outcome::Error`. A refused filter is `None`, for the caller to run itself. `outcomes_record` takes any `record::Record`.
 
-With `Fallback::Refuse`, a text that doesn't lower is left out of the set and listed by `refused()` with its position, so the caller runs its interpreter for that one. With `Fallback::Cel` the set runs it on cel, and `refused()` lists only the texts cel rejects too. A set reads at most `MAX_SET_FIELDS` (64) paths. The text that needs one more fails the build with a `SetError` naming its `index`, unless it's refused for something else on its own. Then it's listed as it would be in an empty set.
+With `Fallback::Refuse`, a text that doesn't lower is left out of the set and listed by `refused()` with its position, so the caller runs its interpreter for that one. With `Fallback::Cel` and `expr-cel` the set runs it on cel, and `refused()` lists the texts neither engine runs. The lowered filters of a set read at most `MAX_SET_FIELDS` (64) paths. A text that lowers alone but takes the set past that fails the build with a `SetError` naming its `index`. A text that doesn't lower alone is listed or runs on cel, as above.
 
 ## Input
 
-`eval`, `matches`, `ProgramSet::matching`, `ProgramSet::outcomes` and `ValueProgram::eval` take raw JSON bytes. `eval_record`, `matches_record`, `matching_record`, `outcomes_record` and `ValueProgram::eval_record` take any `record::Record` and give the same answer on raw JSON:
+`eval`, `matches`, `ProgramSet::matching`, `ProgramSet::outcomes` and `ValueProgram::eval` take raw JSON bytes. `eval_record`, `matches_record`, `matching_record`, `outcomes_record` and `ValueProgram::eval_record` take any `record::Record` and give the same answer as the byte entry points on raw JSON with no byte order mark:
 
 ```rust
 use grippo::expr::Program;
@@ -147,7 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 A filter on a Windows command line misses `-Pass"word"` for `contains("-Password")`. Put `windows::normalized` values joined with a space in the field and filter on that ([masking credentials in a command line](windows.md#masking-credentials-in-a-command-line)).
 
 - A raw line is the record `{"message": line}`, or another name through `Line::named`. `msg == "x"` on it is `MissingRoot` and `message.x == "y"` is `MissingField`, the errors cel raises on that record.
-- `&Fields` after a chain such as `syslog > cef` reads each full name split at its dots, so `cef.src` is the field the chain wrote as `cef.src` and `cef` is an object. A filter there gives what it gives on the JSON record those fields stand for, errors included. A key holding a dot, `cef["a.b"]`, never matches a name.
+- `&Fields` after a chain such as `syslog > cef` reads each full name split at its dots, so `cef.src` is the field the chain wrote as `cef.src` and `cef` is an object. A filter there gives what it gives on the JSON record those fields stand for, errors included. A key holding a dot, `cef["a.b"]`, matches only a field name that quotes it so, as a parser writes it.
 - A record read through `record::LayerPlan` reads each layer's paths from where the layer sits. After `ndjson > field("doc"):xml`, `doc.Event.ID` is an element of the document held in `doc`. The layer opens once a record, when a path first reaches it ([record.md](record.md#layers)).
 - A value keeps the type its source gives it. A field a parser wrote as text, and anything from a text-only format such as syslog or XML, is a string. `cef.severity == "5"` is true and `cef.severity == 5` is false, as cel gives on a JSON string. A field with an `Int`, `Float` or `Bool` hint is that type.
 
@@ -155,16 +155,16 @@ A filter on a Windows command line misses `-Pass"word"` for `contains("-Password
 
 `eval` and `eval_record` on a `record::Json` read raw JSON the same way, so they give the same answer on any bytes except a leading byte order mark, which `eval` skips and `record::Json::new` doesn't. Every path a program reads, and every root key `has()` asks about, joins one `json::Paths` set ([json.md](json.md)) that's walked once a record until it has them all. `host == "h1" && event.dns.type == "query"` walks the record once. A program of one path takes one `record::Json::find`, which costs less than the walk on a small record. The walk's scratch is one per thread, so nothing is allocated for it.
 
-A program of one root key, such as `has(_table)` or `status == "poison"`, scans the record's root members up to the key instead. On a small record that beats the lookup, and the two are level where the key sits late in a long record. The program takes the `record::Json::find` lookup where a container, an escaped name or a fault comes first, where the key holds a container, or where the key starts past the record's first 256 bytes. The lookup checks every value it passes, so a bad escape before a late key is `Malformed`.
+A program of one path reads it with one forward scan of the record. The scan descends into the objects the path runs through and passes over every other value, checked to JSON's grammar. A path the scan can't settle as `record::Json::find` would is left to `find`. The lookup checks every value it passes, so a bad escape before a late key is `Malformed`.
 
 Another `Record` is read one path at a time as leaves need them.
 
-`Program::compile_in`, `ValueProgram::compile_in` and `ProgramSet::compile_in` add the paths they read to one `record::ReadsBuilder`. `eval_in` and `matching_in` take a [`record::Stage`](reads.md) of the set it builds. Every consumer then shares each read from the record's root. On raw JSON the first consumer reads the whole set in one pass with `Stage::fill`, and on any other record each path is read on its first use. A value below a field is still read by each consumer that asks for it. Under `dotted_root_keys`, a root key holding a dot that the record has clears only the reads it outranks.
+`Program::compile_in`, `ValueProgram::compile_in` and `ProgramSet::compile_in` add the paths they read to one `record::ReadsBuilder`. `eval_in` and `matching_in` take a [`record::Stage`](reads.md) of the set it builds. Every lowered consumer then shares each read from the record's root. A program cel runs reads the record as `eval_record` does. On raw JSON the first consumer reads the whole set in one pass with `Stage::fill`, and on any other record each path is read on its first use. A value below a field is still read by each consumer that asks for it. Under `dotted_root_keys`, a root key holding a dot that the record has clears only the reads it outranks.
 
 ## Malformed and partial records
 
 - A root key whose quoted spelling, `"key"`, is nowhere in a record with no `\u` escape is `MissingRoot` with no read, even in a record broken in the middle. A record cut short is `Malformed` first. An empty key, or one holding `"`, `\`, `/` or a control character, is always read. `record::Json::find` keeps the same rule.
-- A value read is checked in full. A value passed over is read by its brackets and quotes only.
+- A value read is checked in full. A value passed over is checked to JSON's grammar on x86_64 and aarch64, and read by its brackets and quotes elsewhere. A bad `\u` escape before the value read is `Malformed` on every target.
 - A value is `Malformed` when the record isn't UTF-8 up to its end. A path that finds nothing is `Malformed` when the record isn't UTF-8 at all.
 - Of two equal keys the first wins.
 - The byte entry points skip a byte order mark at the start. They are `eval`, `matches`, `matching`, `outcomes`, `first` and `ValueProgram::eval`.

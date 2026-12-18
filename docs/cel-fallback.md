@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Only a refusal classed `Refused`, or a `Limit` for more field paths than a program holds, falls back. Text cel rejects stays the lowering's refusal. A `matches()` pattern the lowering can't build is `Refused`. cel builds it only on a branch it takes, so `true || a.matches("(")` is true. A branch it takes fails as `EvalError::Function`, because cel gives only its message.
+Only a refusal classed `Refused`, or a `Limit` for more field paths than a program holds, falls back. Text cel rejects too is refused with cel's own messages and span. A `matches()` pattern the lowering can't build is `Refused`. cel builds it only on a branch it takes, so `true || a.matches("(")` is true. A branch it takes fails as `EvalError::Function`, because cel gives only its message.
 
 `Program`, `ValueProgram` and `ProgramSet` all take it. Text that lowers still runs lowered. `engine()` on a `Program` or `ValueProgram` says which ran. A `ProgramSet` can mix engines, one filter lowered and the next on cel. A cel program displays as `cel(<text>)`. The default, `Fallback::Refuse`, stays lowered only.
 
@@ -43,13 +43,13 @@ The lowering reads every field path the text reads, such as `a.b.c` or `tags`, a
 
 cel's chrono feature is off, so neither chrono nor chrono-tz is a dependency. grippo gives cel both types, their functions, accessors and operators. A timestamp is seconds and nanoseconds over CEL's whole range, 0001-01-01T00:00:00Z to 9999-12-31T23:59:59.999999999Z, which runs past jiff's last instant. jiff reads its calendar fields and zone offsets. Zone names resolve, case and all, in the tz database jiff-tzdb bundles, the same on every host.
 
-The answers are cel's with chrono, checked by a differential test, but in five places. The first two change the result of an expression that used cel's answer:
+The answers are cel's with chrono, checked by a differential test, but in these places. The first two change the result of an expression that used cel's answer:
 
 - An accessor with no zone reads UTC, as cel-spec has it. `timestamp('2026-01-01T23:30:00+05:00').getHours()` is 18, where cel read the offset written and gave 23. Pass the zone, `getHours('+05:00')`, to get 23.
 - A duration's `getMilliseconds()` is its part below a second, as cel-spec has it. `duration('2s').getMilliseconds()` is 0, where cel gave 2000. `duration('123.321456789s').getMilliseconds()` is 321, where cel gave 123321.
 - A leap second, `23:59:60`, is a `Function` error, as in cel-spec. chrono read it.
 - A named zone keeps its daylight saving rule past 2099, where chrono-tz's table ends in one offset.
-- Some zones' offsets differ from chrono-tz's database somewhere from year 1 to 2099. Most are rule changes its database predates, such as Vancouver and Casablanca. The rest are corrected history before 1976, and before 1967 for `EST5EDT` and its three kin, which the older database made links to a city.
+- Some zones' offsets differ from chrono-tz's database, where the bundled tz database has newer rules or corrected history.
 
 Duration text reads as cel's reader reads it, though cel-spec differs: `1h-30m` is 30 minutes, an exponent counts, and text after the last unit is ignored. Every timestamp and duration case of cel-spec's conformance suite passes.
 
@@ -57,7 +57,7 @@ cel's chrono feature is in its default features. A crate that depends on cel wit
 
 ## Errors
 
-cel's errors map onto `EvalError` as the lowered path names the same failure. An undeclared root is `MissingRoot`. A missing key, or a field or string key read below a value that isn't a map, is `MissingField`. An operator or function on the wrong type is `TypeMismatch`, an int past its range `Overflow`, and `int()` of a string that isn't an int `Conversion`. A division by zero or an index past a list's end is `OutOfRange`, an undeclared function `Undeclared`, and any other function failure, such as a bad regex, `Function`. Any other cel error is `EvalError::Other`.
+cel's errors map onto `EvalError` as the lowered path names the same failure. An undeclared root is `MissingRoot`. A missing key, or a field or string key read below a value that isn't a map, is `MissingField`. An operator or function on the wrong type is `TypeMismatch`, an int past its range `Overflow`, and `int()`, `uint()` or `double()` of a string that doesn't parse `Conversion`. A division by zero or an index past a list's end is `OutOfRange`, an undeclared function `Undeclared`, and any other function failure, such as a bad regex, `Function`. Any other cel error is `EvalError::Other`.
 
 - Of two errors under `&&` or `||` the later one is the result, on both paths, since cel raises the right-hand one.
 - A field that's absent or malformed is an error only where cel uses it, as lowered. On `{"g":2,"f":tru}`, `g == 2 || f == 1` and `g == 2 ? true : f == 1` are both true, and `f + 1 == 2` is `Malformed`.
@@ -84,7 +84,9 @@ The Pratt route compiles cel's conformance lines in far fewer instructions than 
 
 A lowered filter is unchanged by the feature. A fallback filter costs far more than a lowered one, so lower what you can. An interpreter that parses and converts each root whole for every record costs more again. cel compiles a `matches()` regex on every record, which a lowered `field.matches("re")` or `matches(field, "re")` does once.
 
-cel's parser and interpreter recurse. The parser takes far more stack a bracket level in a debug build than in a release one. A ternary's else arm opens an `expr` level with no bracket, so grippo counts each `?` with its else arm still open as a level as well. Where the thread has less stack left than the text's depth needs, grippo runs the parser on a stack sized for that depth, so compiling holds on any thread in either build. With `expr-cel` built, compiling text the lowering finds malformed runs cel's parser as well, to class the refusal, even under `Fallback::Refuse`. A lowered program never runs it.
+cel's parser and interpreter recurse. The parser takes far more stack a bracket level in a debug build than in a release one. A ternary's else arm opens an `expr` level with no bracket, so grippo counts each `?` with its else arm still open as a level as well.
+
+Where the thread has less stack left than the text's depth needs, grippo runs the parser on a stack sized for that depth, so compiling holds on any thread in either build. With `expr-cel` built, a refusal of text the lowering stopped in runs cel's parser the first time its span, reason or class is read, so a compile that refuses pays nothing for it. That holds under `Fallback::Refuse` too. A lowered program never runs it.
 
 Running a fallback program recurses on the caller's thread. In a release build on x86_64, the deepest text cel accepts, 95 levels, fits a thread's 2 MiB default. A Windows thread's 1 MiB is close, so run there on a thread with more.
 

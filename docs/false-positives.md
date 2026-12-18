@@ -1,6 +1,6 @@
 # False-positive estimates
 
-Each grok field and parser has an estimate of how often its match is wrong. The estimates come from our corpus, so measure on yours. The number runs the other way from a confidence score: higher is worse.
+Each grok field and each stock parser has an estimate of how often its match is wrong. The estimates come from our corpus, so measure on yours. The number runs the other way from a confidence score: higher is worse.
 
 | Module | Source | Entry point |
 | --- | --- | --- |
@@ -10,11 +10,11 @@ Each grok field and parser has an estimate of how often its match is wrong. The 
 27 of 69 figures are counted, 0 worked, 42 judged.
 <!-- fp:summary:end -->
 
-`fp::of("field.IPV4")` gives the estimate of a check by name. It gives `None` for a pattern or rule of your own and for a parser built from settings. `Display` prints the one line the tables below use.
+`fp::of("field.IPV4")` gives the estimate of a check by name, and `None` for a name with no row. `Parser::fp_estimate` gives `None` for a parser built from settings. `Display` prints an estimate as one line.
 
 ## Reading a figure
 
-A figure N says that of 100 things a check accepts on our reference mix, at most about N aren't the thing it names. It's an upper bound, so a check with no wrong values counted still reads above 0. The figure belongs to the check and was fixed when the check was counted. It's no confidence in one match.
+A figure N says that of 100 things a check accepts on our reference mix, at most about N aren't the thing it names. A counted figure is an upper bound, so a check with no wrong values counted still reads above 0. The figure belongs to the check and was fixed when the check was counted. It's no confidence in one match.
 
 A figure is a share of matches, so it moves with how common the true thing is. Three conventions pin that:
 
@@ -25,7 +25,7 @@ A figure is a share of matches, so it moves with how common the true thing is. T
 A figure is found one of four ways:
 
 - A labelled figure is counted over values the corpus labels with what they are, such as a Zeek `#types` row. A take of another label is wrong.
-- A reviewed figure comes from a named reviewer who judges every match in up to 50 records, reading each record whole.
+- A reviewed figure comes from a reviewer who judges every match in up to 50 records, reading each record whole.
 - A worked figure is set from the check's own arithmetic, such as the chance a wrong number passes a checksum.
 - A judged figure is set by judgement, with the reason in the note. A scanner that names a character class, such as `GREEDYDATA`, is 100.
 
@@ -48,7 +48,7 @@ A test recounts the committed corpus and fails when a row has moved, so the tabl
 
 ## The tables
 
-The corpus a count ran on has an id. It's the tiers counted and a sha256 of every file in them, and the tables show its first 8 hex digits.
+The corpus a count ran on has an id. It's the tiers counted and a sha256 of every file in them, and the estimate tables show its first 8 hex digits where Corpora shows the whole id.
 
 ### Field scanners
 
@@ -148,7 +148,7 @@ The estimate for the parser `auto` picks, counted whole.
 
 ### What each parser accepts
 
-The share of each labelled format's lines that each stock parser accepts, with its signature's claim in brackets.
+The share of each labelled format's lines that each stock format parser accepts, decoders left out, with its signature's claim in brackets.
 
 <!-- fp:confusion:begin -->
 | Parser | access | alb | beats | cef | cri | csv | hec | kv | ndjson | prometheus | s3 | syslog | text | vpc-flow | w3c | xml | zeek |

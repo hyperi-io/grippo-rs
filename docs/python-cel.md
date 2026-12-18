@@ -1,6 +1,6 @@
 # Python patterns and CEL filters
 
-The Python binding matches patterns with `StrMatcher` and filters records with `Program`, `ValueProgram`, `names` and `grippo.expr`. The [binding README](../grippo-py/README.md) has a working example, and this page is the reference.
+The Python binding matches patterns with `StrMatcher` and filters records with `Program`, `ValueProgram`, `names` and `grippo.expr`. The [binding README](../grippo-py/README.md) has a working example.
 
 `StrMatcher(pattern)` reads a regex as Rust's regex does.
 
@@ -13,10 +13,10 @@ The Python binding matches patterns with `StrMatcher` and filters records with `
 ## Compiling and evaluating
 
 - `Program.compile(text, *, allow_regex=False, root_presence=False, missing_parent_false=False, dotted_root_keys=False, fallback=False)` [lowers](grok.md#what-lowers-to-native-steps) a CEL filter to grippo's checks over raw JSON. It has cel's meaning and no interpreter.
-- A form grippo doesn't lower raises `Refusal`. A macro or a comparison of two fields is one. `why` says what the form is and `span` where it sits, in `str` indices. `error_class` is `refused`, `malformed` (the text isn't an expression) or `limit` (nesting past the limit).
+- A form grippo doesn't lower raises `Refusal`. A macro or a comparison of two fields is one. `why` says what the form is and `span` where it sits, in `str` indices. `error_class` is `refused`, `malformed` (the text isn't an expression) or `limit` (text past a size, nesting or field-path limit).
 - `matches()` lowers only with `allow_regex=True`.
-- `fallback=True` runs a form grippo doesn't lower on cel-rust inside grippo. It reads only the root fields the form names, and `engine` says `"lowered"` or `"cel"`. A `Refusal` then means cel can't compile the form either, or it calls `matches()` without `allow_regex`.
-- `ValueProgram.compile` takes the same keywords, for an expression that gives a value. Its `eval` returns a `str`, `int` (including a uint past 2**63), `float` (including NaN and infinities), `bool`, `None`, `list` or `dict`. It raises `ValueError` with the error's name.
+- `fallback=True` runs a form grippo doesn't lower on cel-rust inside grippo. It reads only the field paths the form names, and `engine` says `"lowered"` or `"cel"`. A `Refusal` then means cel can't compile the form either, it calls `matches()` without `allow_regex`, or it passes a limit.
+- `ValueProgram.compile` takes the same keywords, for an expression that gives a value. Its `eval` returns a `str`, `int` (including a uint past 2**63), `float` (including a scalar NaN or infinity), `bool`, `None`, `list` or `dict`. It raises `ValueError` with the error's name.
 - `eval(record)` gives an `Outcome`. It's true only for a match, so an error reads as no match in an `if`. `matches(record)` is `bool(eval(record))`.
 - `ValueProgram.eval` and `ProgramSet.matching` take the same records as `eval`.
 
@@ -26,7 +26,7 @@ A record is `bytes`, `str` or a parsed `Mapping`. A `Mapping` is written as JSON
 
 - Keys are `str`. A value is a `str`, `bool`, `int`, `float`, `None`, list, tuple or `Mapping`. A value of any other type is an object with no members.
 - An `int` past 64 bits is the number `read_path` gives for its digits.
-- A `float` that isn't finite is written as the string `read_mapping` reads it as (`"nan"`, `"inf"` or `"-inf"`), since JSON has no number for it. An expression that compares that field with a number errors or is false. Every other field still reads.
+- A `float` that isn't finite is written as the string `read_mapping` reads it as (`"nan"`, `"inf"` or `"-inf"`), since JSON has no number for it. An ordering of that field with a number errors, `==` with a number is false and `!=` is true. Every other field still reads.
 - Nesting stops at 64 levels, as JSON's does.
 - The whole `Mapping` is written first, so a field no filter reads is still checked. A key that isn't a `str` raises `TypeError`. A deeper record or an `int` with more digits than Python converts raises `ValueError`.
 
@@ -58,6 +58,6 @@ A record is `bytes`, `str` or a parsed `Mapping`. A `Mapping` is written as JSON
 - `path_segments` is the keys of an ident or a chain of selects on one, `("a", "b.c")` for ``a.`b.c` ``. `path` is the same in `PathSet`'s grammar, `a["b.c"]`. A path is syntactic: a comprehension's variable reads as one, and the caller decides what it binds.
 - `xs.all(x, x > 0)` is one `comprehension`. Its children are the range, the accumulator's start, the loop condition, the step and the result.
 - A `map`'s entries are children in key, value order. `Type{field: v}` is a `struct` with each field's name as a `string` literal child before its value.
-- `grippo.expr.check(text, **keywords)` takes `Program.compile`'s keywords. It gives `Stats(nodes, max_comprehension_depth)` when `Program.compile` takes the text. Otherwise it raises `Refusal` with a `Diag(span, line, col, msg)` for each error cel made, on `Refusal.diags`. `line` and `col` count from 1.
+- `grippo.expr.check(text, **keywords)` takes `Program.compile`'s keywords. It gives `Stats(nodes, max_comprehension_depth)` when `Program.compile` takes the text. Otherwise it raises `Refusal`, and `Refusal.diags` holds a `Diag(span, line, col, msg)` for each error cel made. For text cel parses that `Program.compile` still rejects, or text over 100,000 code points, it holds one `Diag` for grippo's refusal. `line` and `col` count from 1, and are 0 where `span` is `None`.
 
 See [CEL filters](expr.md) for the subset these calls lower and how errors read.
