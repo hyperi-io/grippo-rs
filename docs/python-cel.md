@@ -1,6 +1,6 @@
 # Python patterns and CEL filters
 
-The Python binding matches patterns with `StrMatcher` and filters records with `Program`, `ValueProgram`, `names` and `grippo.expr`. This page is the reference. The example is in the [binding README](../grippo-py/README.md).
+The Python binding matches patterns with `StrMatcher` and filters records with `Program`, `ValueProgram`, `names` and `grippo.expr`. The [binding README](../grippo-py/README.md) has a working example, and this page is the reference.
 
 `StrMatcher(pattern)` reads a regex as Rust's regex does.
 
@@ -26,7 +26,7 @@ A record is `bytes`, `str` or a parsed `Mapping`. A `Mapping` is written as JSON
 
 - Keys are `str`. A value is a `str`, `bool`, `int`, `float`, `None`, list, tuple or `Mapping`. A value of any other type is an object with no members.
 - An `int` past 64 bits is the number `read_path` gives for its digits.
-- A `float` that isn't finite is written as the string `read_mapping` reads it as (`"nan"`, `"inf"` or `"-inf"`), since JSON has no number for it. An expression that compares that field errors or is false. Every other field still reads.
+- A `float` that isn't finite is written as the string `read_mapping` reads it as (`"nan"`, `"inf"` or `"-inf"`), since JSON has no number for it. An expression that compares that field with a number errors or is false. Every other field still reads.
 - Nesting stops at 64 levels, as JSON's does.
 - The whole `Mapping` is written first, so a field no filter reads is still checked. A key that isn't a `str` raises `TypeError`. A deeper record or an `int` with more digits than Python converts raises `ValueError`.
 
@@ -40,7 +40,7 @@ A record is `bytes`, `str` or a parsed `Mapping`. A `Mapping` is written as JSON
 
 ## Explaining, presence and names
 
-- `explain()` names each check the filter runs, one line each. Use it for a startup log or a UI that shows what the runtime does.
+- `explain()` gives one line naming each check the filter runs. Use it for a startup log or a UI that shows what the runtime does.
 - `has()` takes a member, `has(a.b)`, as cel does. `has(a)` on a bare name is rejected unless `root_presence=True`, which reads it as "the record has this root field".
 - `missing_parent_false=True` reads `has(a.b)` as `False` when `a` is absent. Otherwise it's `missing_root`.
 - `dotted_root_keys=True` reads `a.b` as the root key `a.b` when the record has one, before the field `b` of `a`, as cel does. It costs more a record on a filter that reads several paths, so it's off by default.

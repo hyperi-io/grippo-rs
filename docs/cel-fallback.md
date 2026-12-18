@@ -15,11 +15,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Only a refusal classed `Refused` falls back, so text cel rejects stays the lowering's refusal. A `matches()` pattern the lowering can't build is `Refused`. cel builds it only on a branch it takes, so `true || a.matches("(")` is true. A branch it takes fails as `EvalError::Function`, because cel gives only its message.
+Only a refusal classed `Refused`, or a `Limit` for more field paths than a program holds, falls back. Text cel rejects stays the lowering's refusal. A `matches()` pattern the lowering can't build is `Refused`. cel builds it only on a branch it takes, so `true || a.matches("(")` is true. A branch it takes fails as `EvalError::Function`, because cel gives only its message.
 
-`Program`, `ValueProgram` and `ProgramSet` all take it. Text that lowers still runs lowered, and `engine()` says which ran. A cel program displays as `cel(<text>)`. The default, `Fallback::Refuse`, stays lowered only.
+`Program`, `ValueProgram` and `ProgramSet` all take it. Text that lowers still runs lowered. `engine()` on a `Program` or `ValueProgram` says which ran. A `ProgramSet` can mix engines, one filter lowered and the next on cel. A cel program displays as `cel(<text>)`. The default, `Fallback::Refuse`, stays lowered only.
 
-`fallback` is a field in every build, so a config struct holding `Options` reads the same whatever the features. Without `expr-cel`, grippo doesn't depend on cel. `Fallback::Cel` then gives a `RefusalError` naming the missing feature for text that doesn't lower. In Python, `Program.compile`, `ValueProgram.compile` and `ProgramSet.compile` take `fallback=True`.
+`fallback` is a field in every build, so a config struct holding `Options` reads the same whatever the features. Without `expr-cel`, grippo doesn't depend on cel. `Fallback::Cel` then gives a `RefusalError` naming the missing feature for text outside the subset. Text with too many field paths keeps its `Limit` refusal. In Python, `Program.compile`, `ValueProgram.compile` and `ProgramSet.compile` take `fallback=True`.
 
 ## What it binds
 
@@ -43,7 +43,7 @@ The lowering reads every field path the text reads, such as `a.b.c` or `tags`, a
 
 cel's chrono feature is off, so neither chrono nor chrono-tz is a dependency. grippo gives cel both types, their functions, accessors and operators. A timestamp is seconds and nanoseconds over CEL's whole range, 0001-01-01T00:00:00Z to 9999-12-31T23:59:59.999999999Z, which runs past jiff's last instant. jiff reads its calendar fields and zone offsets. Zone names resolve, case and all, in the tz database jiff-tzdb bundles, the same on every host.
 
-The answers are cel's with chrono, held by a differential test over generated text and the corpus's timestamps, but in five places. The first two change the result of an expression that used cel's answer:
+The answers are cel's with chrono, checked by a differential test, but in five places. The first two change the result of an expression that used cel's answer:
 
 - An accessor with no zone reads UTC, as cel-spec has it. `timestamp('2026-01-01T23:30:00+05:00').getHours()` is 18, where cel read the offset written and gave 23. Pass the zone, `getHours('+05:00')`, to get 23.
 - A duration's `getMilliseconds()` is its part below a second, as cel-spec has it. `duration('2s').getMilliseconds()` is 0, where cel gave 2000. `duration('123.321456789s').getMilliseconds()` is 321, where cel gave 123321.
@@ -76,7 +76,7 @@ cel has two parsers: ANTLR, which `Env::parser()` returns, and a Pratt parser be
 - cel's Pratt parser expands only the standard macros and keeps no offsets. Text calling `optMap`, `optFlatMap`, `existsOne`, a `transform` macro or a three-argument `all`, `exists` or `exists_one`, a name in backticks, and `names()` go to ANTLR.
 - Any Pratt error falls back to ANTLR, so a refusal's message and span are ANTLR's.
 
-With `expr-cel-pratt` the Pratt parser has the environment's macros and offsets, so only the first two rules apply. It needs a cel with `Env::pratt_parser`: the workspace's `[patch.crates-io]` line, or the same line in yours.
+With `expr-cel-pratt` the Pratt parser has the environment's macros and offsets, so only the first two rules apply. A Pratt error still falls back to ANTLR. It needs a cel with `Env::pratt_parser`: the workspace's `[patch.crates-io]` line, or the same line in yours.
 
 The Pratt route compiles cel's conformance lines in far fewer instructions than ANTLR alone, and `expr-cel-pratt` in fewer again.
 
@@ -88,7 +88,7 @@ cel's parser and interpreter recurse. The parser takes far more stack a bracket 
 
 Running a fallback program recurses on the caller's thread. In a release build on x86_64, the deepest text cel accepts, 95 levels, fits a thread's 2 MiB default. A Windows thread's 1 MiB is close, so run there on a thread with more.
 
-cel's parser recurses a level a bracket before it counts its limit, so text it rejects could still overflow a thread. Text opening more than 96 brackets inside one another is a `Limit` refusal before cel runs. That's every bracket cel takes, since each opens an `expr` level, so no text cel compiles is rejected. A list, map, call, macro or index 100,000 deep is rejected on a 2 MiB thread.
+cel's parser recurses a level a bracket before it counts its limit, so text it rejects could still overflow a thread. Text opening more than 96 brackets inside one another is a `Limit` refusal before cel runs. That's every bracket cel takes, since each opens an `expr` level, so no text cel compiles is rejected.
 
 The feature builds for `wasm32-wasip2`.
 

@@ -2,17 +2,17 @@
 
 Scrub finds secrets, credentials and personal data in a record's text and replaces each with a token. Its report counts what it found by rule and never holds a value. It is the Scrub box in [grippo architecture](architecture.md).
 
-Scrub lives in `grippo::scrub`, in `crates/grippo/src/sub/scrub/scrub/`. The bundled rules are `gitleaks.toml` and `grippo.toml` in that directory. These features switch on what it reads:
+Scrub lives in `grippo::scrub`, in `crates/grippo/src/sub/scrub/scrub/`. The bundled rules are `gitleaks.toml` and `grippo.toml` in that directory. These features switch on what it reads. `scrub` includes `record`:
 
 | Feature | Adds |
 | --- | --- |
-| `scrub` | Text |
+| `scrub` | Text, raw JSON and any record that walks |
 | `scrub-json` | A `serde_json::Value` |
-| `record` | Raw JSON, parser fields and any record that walks |
-| `xml` | Raw XML, with `record` |
+| `parse` | Parser fields and layered records, with `scrub` |
+| `xml` | Raw XML, with `scrub` |
 | `scrub-phone` | Phone numbers |
 
-Build one `Scrubber` and share it across threads, never one a record. `scrub_text`, `scrub_json` and `scrub_value` take their buffers from a pool the rules hold, one pair a calling thread. A thread that reads the counts, or scrubs in a hot loop, keeps a `ScrubScratch` and a `Report` and calls the `_with` form, as below. `with_buffers` lends the pooled pair to any `_with` call. Clear the `Report` between records.
+Build one `Scrubber` and share it across threads, never one a record. `scrub_text`, `scrub_json` and `scrub_value` take their buffers from a pool the rules hold, one pair a calling thread. A thread that reads the counts, or scrubs in a hot loop, keeps a `ScrubScratch` and a `Report` and calls the `_with` form, as below. `with_buffers` lends the pooled pair to any `_with` call. Clear the `Report` between records. Every `_with` call takes the `ScrubScratch` and `Report` after the record, and this page writes them as `...` in a signature. `scrub_record_with` takes its `masked` callback after them.
 
 ```rust
 use grippo::scrub::{FindKind, RuleConfig, Scrubber};
@@ -53,8 +53,8 @@ Two calls take any record scrub reads whole. Both count into the `Report` you pa
 
 | Call | Returns |
 | --- | --- |
-| `scrub_in_place_with(&mut record, &mut scratch, &mut report)` | `true` when it rewrote the record, else `false` |
-| `scrub_with(&record, &mut scratch, &mut report)` | `Cow::Borrowed` if unchanged, else a new `Cow::Owned` |
+| `scrub_in_place_with(&mut record, ...)` | `true` when it rewrote the record, else `false` |
+| `scrub_with(&record, ...)` | `Cow::Borrowed` if unchanged, else a new `Cow::Owned` |
 
 Use the record's own type, not a serialised copy. Raw bytes don't say what format they are, so the newtype says it:
 
@@ -85,13 +85,13 @@ for event in events {
 }
 ```
 
-- A clean line stays where it is, with no copy. The walk keeps its buffers in `ScrubScratch`, so a clean line allocates nothing. With `scrub-phone` the phone parser allocates twice on it. A string holding a JSON escape is still decoded into a new `String`.
+- A clean line stays where it is, with no copy. The walk keeps its buffers in `ScrubScratch`, so the walk itself allocates nothing. A string holding a JSON escape is still decoded into a new `String`.
 - With a find, the line is spliced into the scratch and copied back over your buffer, which keeps its allocation where it's big enough.
 - Neither call can fail. A record that doesn't read comes back masked ([A record that doesn't read](#a-record-that-doesnt-read)). A record of your own whose `Scrub::Error` isn't `Infallible` goes through `try_scrub_in_place_with` and `try_scrub_with`.
 
 ## What a clean line costs
 
-Most lines hold nothing to mask, so each layer rules a value out before its real work. A clean line costs little, in place or through `scrub_json_with`. The walk reads raw JSON once. The keyword pass runs only on a value holding the start of a keyword. The text and PII layers read a value only when it holds a byte one of their checks could match.
+Most lines hold nothing to mask, so each layer rules a value out before its real work, in place or through `scrub_json_with`. The walk reads raw JSON once. The keyword pass runs only on a value holding the start of a keyword. The text and PII layers read a value only when it holds a byte one of their checks could match.
 
 ## Layers
 
@@ -189,19 +189,19 @@ Each layer finds one kind of thing:
 
 | Layer | `Layers` flag | What it finds |
 | --- | --- | --- |
-| Field | `FIELD` | A credential field name, so the whole value becomes `credential-field` |
-| Secret | `SECRET` | gitleaks' rules, run ASCII-only as RE2 does |
+| Field | `FIELD` | A credential field name, so the whole value is masked |
+| Secret | `SECRET` | The config's rules, gitleaks' by default |
 | Text | `TEXT` | Credentials in free text, such as `password=x` |
-| PII | `PII` | Card numbers, IBANs, email addresses, phone numbers and regional ids |
+| PII | `PII` | Cards, IBANs, emails, phone numbers and regional ids |
 
 - The Field layer reads a field name as a credential when it ends in a credential term (`db_password`, `passcode`, `secretAccessKey` or `x-api-key`), or holds `password`, `passwd`, `passphrase`, `pw` or `authorization` as a whole word, as `password_confirmation` does.
-- The Secret layer runs one keyword pass over the lower-cased text and picks the rules worth running.
+- The Secret layer runs one keyword pass over the lower-cased text and picks the rules worth running. A masked field value becomes `credential-field`. Each rule's regex is ASCII-only, as RE2's is, except that `\s` also reads a space of another script ([Where it differs from gitleaks](#where-it-differs-from-gitleaks)).
 - The Text layer finds the value after a credential key (`password=x`, `--password x`, `Authorization: Basic ...`), URL passwords, bearer tokens, signed URL parameters and a header value an HTTP client's error quotes as refused (`Illegal header value b'...'`).
-- The PII layer confirms each find with its check. An email's apostrophe counts, as in `o'brien@example.ie`. A systemd unit such as `user@1000.service` is no email. A region's ids run once it's named ([Regional ids](#regional-ids)).
+- The PII layer confirms each find with its check. Phone numbers need `scrub-phone`. An email's apostrophe counts, as in `o'brien@example.ie`. A systemd unit such as `user@1000.service` is no email. A region's ids run once it's named ([Regional ids](#regional-ids)).
 
 ## Calling the layers
 
-- `scrub_field_with(path, value)` runs all four layers. Use it with the key path when the record has structure, since a credential field name masks the whole value with no regex run. `scrub_text_with` skips the Field layer, because it has no name to test.
+- `scrub_field_with(path, value, ...)` runs all four layers. Use it with the key path when the record has structure, since a credential field name masks the whole value with no regex run. `scrub_text_with` skips the Field layer, because it has no name to test.
 - `except_fields(["event_data.TokenElevationType", "audit.*"])` leaves a path alone, exact or everything below a `.*`. A key holding a dot is quoted, `labels["app.kind"]`, as [the parser docs](parse.md#field-names) write it. An exception wins over a credential field name, and what it hides is still counted. Put a field that legitimately holds credential-like data there, and never filter the output afterwards.
 - Turn the Text layer off where it over-masks prose: `auth=basic user=bob` loses `user=bob`.
 - With `scrub-json`, `scrub_value_with` scrubs a `serde_json::Value` in place, each scalar with its key path. An array element takes its array's key as its name. With `record`, the same rules run over any record ([Structured records](#structured-records)).
@@ -351,7 +351,7 @@ Each check, on the digits:
 - `au-tfn`: weights 1,4,3,7,5,8,6,9,10 with sum mod 11 = 0. An 8-digit TFN passes with any of the weights 1,4,3,7,5,8,6,9 or 4,3,7,5,8,6,9,10 or 10,7,8,4,6,3,5,1.
 - `au-medicare`: first digit 2 to 6, weights 1,3,7,9,1,3,7,9 on digits 1-8, sum mod 10 = digit 9, and the issue digit (10) and person digit (11) not 0.
 
-The ATO and Services Australia publish no TFN or Medicare algorithm, so those two follow python-stdnum's. The ATO publishes no 8-digit TFN weights and public sources give three, so an 8-digit TFN passes by any of them. No LogFP member exempts a regional id, since every id it confirms had its keyword.
+The ATO and Services Australia publish no TFN or Medicare algorithm, so those two follow python-stdnum's. The ATO publishes no 8-digit TFN weights and public sources give three, so an 8-digit TFN passes by any of them. No [LogFP](#logfp-log-false-positives) member exempts a regional id, since every id it confirms had its keyword.
 
 ## LogFP: log false positives
 
@@ -361,7 +361,7 @@ LogFP lists values common in logs that a check would take for PII or a secret. A
 
 Sensitive context beats every member, Epoch included. `card=1748503543012` masks, though a bare `1748503543012` reads as `epoch_ms`.
 
-A key or a word that anchors the check is that context, and a value under or after one is checked whatever it looks like. The card check takes a bare or ungrouped digit run only with such an anchor. So for it the bare-number members, `UuidTail` and `WinSid`, apply only once a check to come takes a value without one. `Digest`, `SshAlgo` and `DigitColumns` apply now.
+A key or a word that anchors the check is that context, and a value under or after one is checked whatever it looks like. The card check takes a bare or ungrouped digit run only with such an anchor, so the bare-number members, `UuidTail` and `WinSid` change nothing for it. `Digest`, `SshAlgo` and `DigitColumns` do change what it takes.
 
 An exemption also needs no sensitive word anywhere in its unit. A sensitive word is a word or name that anchors the check, or a credential's name at any word of any name or of up to 4 names on one line, as in `password_sha256` and `client:key_hash`. A key past 256 bytes counts as holding one. The unit is one of these:
 
@@ -378,21 +378,21 @@ The tokens a call writes are in its unit too. A value left is held until the cal
 
 Epoch numbers come first. A timestamp passes a weak checksum often, so 1 in 10 millisecond timestamps passes Luhn. A number written with spaces, dashes or dots is checked either way.
 
-The estimate is the share of the member's values a check takes once the member is checked. It's 0 while the member is left. Each estimate is the rate an anchored value pays by default. A value counts as taken when it clears the check's checksum with no anchor near, so it fires once one is.
+The estimate is the share of the member's values a check takes once the member is checked. It's 0 while the member is left. `-` means no check reads that member's values, so its estimate is 0. `Digest` is gated by entropy, and `EpochMs` and the card members by Luhn. Each estimate is the rate an anchored value pays by default. A value counts as taken when it clears the check's checksum with no anchor near, so it fires once one is.
 
-| Member | Name | Default | Check | Estimate if checked |
+| Member | Name | Default | Check | Estimate |
 | --- | --- | --- | --- | --- |
-| `Epoch` | `epoch` | left | none today | 0 |
-| `EpochMs` | `epoch_ms` | left | card | 0.100 (Luhn) |
+| `Epoch` | `epoch` | left | - | 0 |
+| `EpochMs` | `epoch_ms` | left | card | 0.100 |
 | `EpochUs` | `epoch_us` | left | card | 0.100 |
 | `EpochNs` | `epoch_ns` | left | card | 0.100 |
-| `Digest` | `digest` | left | the rule that opts in | 0.817 to 1.000 (entropy gate) |
+| `Digest` | `digest` | left | the rule that opts in | 0.817 to 1.000 |
 | `SshAlgo` | `ssh_algo` | left | email | 1 |
 | `DigitColumns` | `digit_columns` | checked | card | 0.100 |
 | `UuidTail` | `uuid_tail` | left | card | 0.100 |
 | `Int64` | `int64` | left | card | 0.100 |
 | `WinSid` | `win_sid` | left | card | 0.100 |
-| `Date8` | `date8` | left | none today | 0 |
+| `Date8` | `date8` | left | - | 0 |
 
 ## What each LogFP member matches
 
@@ -447,12 +447,12 @@ Each call scrubs one kind of record by those rules.
 
 | Call | Feature | Record |
 | --- | --- | --- |
-| `scrub_value_with(&mut value)` | `scrub-json` | `serde_json::Value` |
-| `scrub_json_with(bytes)` | `record` | Raw JSON |
-| `scrub_fields_with(&mut fields)` | `record`, `parse` | `parse::Fields` |
-| `scrub_xml_with(bytes)` | `record`, `xml` | Raw XML |
-| `scrub_layered_with(plan, bytes)` | `record`, `parse` | Raw bytes read through `record::LayerPlan` |
-| `scrub_record_with(record, masked)` | `record` | Any `record::Walk` |
+| `scrub_value_with(&mut value, ...)` | `scrub-json` | `serde_json::Value` |
+| `scrub_json_with(bytes, ...)` | `record` | Raw JSON |
+| `scrub_fields_with(&mut fields, ...)` | `record`, `parse` | `parse::Fields` |
+| `scrub_xml_with(bytes, ...)` | `record`, `xml` | Raw XML |
+| `scrub_layered_with(plan, bytes, ...)` | `record`, `parse` | Raw bytes read through `record::LayerPlan` |
+| `scrub_record_with(record, ..., masked)` | `record` | Any `record::Walk` |
 
 What each call gives back:
 
@@ -511,7 +511,7 @@ In a list running curl, the `user:password` after `-u`, `--user`, `-U` or `--pro
 
 ## A record that doesn't read
 
-A record a scrub can't read, or can't write back, fails closed. It comes back masked and never as it came. Each mask counts as `malformed` on the credential-field row, at least one for every rejected record. Under `Redaction::Observe` the count is made and the record is left alone.
+A record a scrub can't read, or can't write back, fails closed. Every call but `scrub_record_with` gives it back masked and never as it came. `scrub_record_with` returns `Miss::Malformed` with nothing masked or counted, so mask the record yourself rather than pass it on. Each mask counts as `malformed` on the credential-field row, at least one for every rejected record. Under `Redaction::Observe` the count is made and the record is left alone.
 
 - Raw JSON that doesn't parse has every string, number and bare word the bytes let the scan delimit masked, keys included, because a failed parse has established no key or nesting and a colon after a token doesn't make it a field name. Only the delimiters and white space stay.
 - Raw XML a walk doesn't read, UTF-8 well-formed XML, has every name, attribute value and run of text masked. Markup's `<`, `>`, `/` and `=`, a value's quotes and white space stay. `<r><password>x</password><a></r>` comes back as `<M><M>M</M><M></M>`, with `M` the mask.
@@ -654,7 +654,7 @@ The two `net` rules read the command's words instead of matching a regex, throug
 - `glued` masks the rest of each argument starting with one of its flags, and `next` the argument after each one. Each flag is written with its dashes and compared with case.
 - A rule with flags may leave `subcommand` empty and reads them anywhere after the program. A rule takes one of `argument`, `afterUnc` and flags.
 
-A `\\host\share` after the switch is skipped when host and share are ASCII letters, digits, `.`, `-` and `_`, with a `$` ending the share. The password is the argument after it, so `net use /user:bob \\srv\share p4ss` masks `p4ss`. Any other UNC there may be the password, so `net use /user:bob \\P@ss\w0rd! extra` masks both words.
+A `\\host\share` after the switch is skipped when host and share are ASCII letters, digits, `.`, `-` and `_`, with an optional `$` ending the share. The password is the argument after it, so `net use /user:bob \\srv\share p4ss` masks `p4ss`. Any other UNC there may be the password, so `net use /user:bob \\P@ss\w0rd! extra` masks both words.
 
 A switch, `*`, an empty `""` or `''`, `&&` and a redirect such as `2>nul` are no password. A `*` or `""` after a share reads on to the password after it.
 
@@ -662,9 +662,9 @@ A switch, `*`, an empty `""` or `''`, `&&` and a redirect such as `2>nul` are no
 
 - A digit, or an `n`, `r` or `t` in either case, escaped or not, before a program name doesn't hide it. That covers the `00035net use` a script cuts its command from, a JSON string's `\r\nnet use` and the `p4ssinternet use` of a password run into the next command. So `internet use` and `dotnet use` start a command too, and a word after a share that follows one masks. Masking a word costs less than leaking a password.
 - Inside a JSON string a blank between the program and `subcommand` may be an escape.
-- A line is read for JSON strings in two cases. One is a line opening on `"`. The other is a line opening on `{` or `[` when a quote, a bracket, `-`, a digit, `true`, `false` or `null` comes next, so a `[INFO]` prefix reads as text.
-- A `{` or `[` a quote follows starts JSON anywhere on the line, so a syslog prefix doesn't hide the record after it. Only a line opening on `{` or `[` and then a quote, a bracket, `true`, `false` or `null` is taken as JSON.
-- Any other line read for JSON strings may be text, so what either reading takes masks. That includes a string a `{`, `[`, `,` or `:` opens and a `,`, `}`, `]` or the line's end follows, read both ways to its close. So `app: "cmd": "net user bob\tp4ss",` masks `p4ss`.
+- A line is read for JSON strings when it opens on `"`, or on `{` or `[` followed by a quote, a bracket, `-`, a digit, `true`, `false` or `null`. A `[INFO]` prefix reads as text.
+- A line is taken as JSON, and not read both ways, only when it opens on `{` or `[` followed by a quote, a bracket, `true`, `false` or `null`. Any other line read for JSON strings may be text, so what either reading takes masks. That includes a string a `{`, `[`, `,` or `:` opens and a `,`, `}`, `]` or the line's end follows, read both ways to its close. So `app: "cmd": "net user bob\tp4ss",` masks `p4ss`.
+- A `{` or `[` a quote follows starts JSON anywhere on the line, so a syslog prefix doesn't hide the record after it.
 - A `:` opens a string only after a quoted key or before a blank, so a switch such as `/user:"bob` opens none.
 - The text reading stops where the next command starts, since that command reads its own secret.
 
@@ -745,7 +745,7 @@ Pairs, quotes and plain text:
 
 ## Credentials it doesn't find
 
-These pass through the default policy. Issue [#21](https://github.com/hyperi-io/grippo-rs/issues/21) tracks them.
+These pass through the default policy.
 
 - Text named by an XML attribute outside a Windows event's `Data`, through `scrub_xml_with`.
 - Names that don't end in a credential term past the default list, which holds `dbpass`, `adminpwd`, `authtoken`, `PHPSESSID`, `SECRET_KEY_BASE` and others products use. Add the ones you see through `credential_terms`.
@@ -798,11 +798,11 @@ The gitleaks rules are the release named in the header of `gitleaks.toml`, and g
 | --- | --- |
 | `Mask`, the default | `[<RULE>_REDACTED]`, as in `[AWS_ACCESS_TOKEN_REDACTED]` |
 | `Hash(key)` | `[<RULE>_<32 hex>]`, a keyed hash of the secret |
-| `Observe` | Nothing. It counts and leaves the bytes alone |
+| `Observe` | Nothing, only the count |
 
 `<RULE>` is the rule id upper-cased with `-` as `_`. A `Hash` token is the first 16 bytes of HMAC-SHA384 over the secret, so one value hashes the same on every host that shares the key. A value written exactly as a token is left as it is, so a second scrub changes nothing.
 
-Overlapping secrets become one token, for the one that starts first. Under `Hash`, a credential the text layer finds gets the token the field layer writes for the same value, read without its quotes and with a double-quoted value's JSON escapes undone. So `password='x'` in a line and `{"password":"x"}` in a record match. A scheme and a credential hash by the credential alone in both layers, so `Authorization: Basic dXNl...` in a line and `{"auth":"Basic dXNl..."}` in a record match. `rule_token(id)` gives a rule's `<RULE>` stem. `HASH_ALGORITHM` names the hash, for a parity manifest to compare.
+Overlapping secrets become one token, for the one that starts first. Under `Hash`, a credential the text layer finds gets the token the field layer writes for the same value, read without its quotes and with a double-quoted value's JSON escapes undone. So `password='x'` in a line and `{"password":"x"}` in a record match. A scheme and a credential hash by the credential alone in both layers, so `Authorization: Basic dXNl...` in a line and `{"auth":"Basic dXNl..."}` in a record match. `rule_token(id)` gives a rule's `<RULE>` stem. `HASH_ALGORITHM` names the hash.
 
 `HashKey::new` takes a key of `MIN_HASH_KEY`, 16 bytes, or more. A shorter key can be found by trying keys against one token, and with it a hashed card number or short id found by trying every value. `HashKey::new_short` takes one, to match tokens an older short key wrote. Neither takes an empty key.
 

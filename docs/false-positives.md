@@ -1,6 +1,6 @@
 # False-positive estimates
 
-Each grok field, parser and scrub rule has an estimate of how often its match is wrong. The estimates come from our corpus, so measure on yours. The number runs the other way from a confidence score: higher is worse.
+Each grok field and parser has an estimate of how often its match is wrong. The estimates come from our corpus, so measure on yours. The number runs the other way from a confidence score: higher is worse.
 
 | Module | Source | Entry point |
 | --- | --- | --- |
@@ -14,7 +14,7 @@ Each grok field, parser and scrub rule has an estimate of how often its match is
 
 ## Reading a figure
 
-Of 100 things a check accepts on our reference mix, about N aren't the thing it names. The figure belongs to the check and was fixed when the check was counted. It's no confidence in one match.
+A figure N says that of 100 things a check accepts on our reference mix, at most about N aren't the thing it names. It's an upper bound, so a check with no wrong values counted still reads above 0. The figure belongs to the check and was fixed when the check was counted. It's no confidence in one match.
 
 A figure is a share of matches, so it moves with how common the true thing is. Three conventions pin that:
 
@@ -42,20 +42,17 @@ A character class relies on none.
 
 A counted figure is an exact one-sided 95% upper bound (Clopper-Pearson), rounded up, and the note gives the point. A worked or judged row has no count, and a label with fewer than 30 values is left out. Counts read the committed corpus only.
 
-The even-mix score bounds each of its k labels at 5%/k and sums them, so all hold together. A field with no wrong values still reads 26 to 45.
+The even-mix figure bounds each of its k labels at 5%/k. It takes the wrong labels from above and the named labels from below, then combines them by the mix, so all hold together.
 
 A test recounts the committed corpus and fails when a row has moved, so the tables can't go stale. A judged row carries inputs it must take and inputs it must not, and the test runs them.
 
 ## The tables
 
-The corpus a count ran on has an id. It's the tiers counted and a sha256 of every file in them, and the tables show its first 8 hex digits. A count rejects a tier the cache holds only part of.
+The corpus a count ran on has an id. It's the tiers counted and a sha256 of every file in them, and the tables show its first 8 hex digits.
 
 ### Field scanners
 
 The estimate for each grok field, on a scale of 0 to 100.
-
-<details>
-<summary>All rows</summary>
 
 <!-- fp:field:begin -->
 | Check | Estimate | Method | Basis | Wrong of counted | Corpus | Date | Note |
@@ -102,14 +99,9 @@ The estimate for each grok field, on a scale of 0 to 100.
 | `field.EMAILADDRESS` | 5 | judged | format | | | 2026-12-15 | an EMAILLOCALPART, an at sign and a HOSTNAME |
 <!-- fp:field:end -->
 
-</details>
-
 ### Parsers
 
 The estimate for each parser, on a scale of 0 to 100.
-
-<details>
-<summary>All rows</summary>
 
 <!-- fp:parser:begin -->
 | Check | Estimate | Method | Basis | Wrong of counted | Corpus | Date | Note |
@@ -139,8 +131,6 @@ The estimate for each parser, on a scale of 0 to 100.
 | `parser.charset:windows-1252` | 100 | judged | format | | | 2026-12-11 | takes any bytes of the code page up to a cap on the decoded output |
 | `parser.rsyslog` | 100 | judged | format | | | 2026-12-11 | unescapes any text up to a cap on the decoded output |
 <!-- fp:parser:end -->
-
-</details>
 
 ### What auto picks
 
@@ -178,7 +168,7 @@ The share of each labelled format's lines that each stock parser accepts, with i
 
 ### Scrub rules
 
-The estimate for each scrub rule, on a scale of 0 to 100.
+No scrub rule has an estimate, so the table below is empty.
 
 <!-- fp:scrub:begin -->
 | Check | Estimate | Method | Basis | Wrong of counted | Corpus | Date | Note |
@@ -195,4 +185,4 @@ The data each count ran on, by id and record count.
 | `t1@d55e72d9e4aed6c36b29d54ab728aeba0bb8d72412eeb628090db6e44f37fe16` | 90,378 | the committed tier |
 <!-- fp:corpora:end -->
 
-See [scrub](scrub.md) for the rules these estimates measure.
+See [scrub](scrub.md) for what the scrub layers find.

@@ -50,8 +50,9 @@ These forms lower to native checks:
 | `in` over a list of literals | `t in ["query", "answer"]` |
 | String methods with a string literal | `host.startsWith("prod-")`, `.endsWith`, `.contains` |
 | `size()` or `int()` of a field, compared with a literal | `size(host) > 3`, `host.size() == 0`, `int(port) < 1024` |
-| Presence of a member | `has(event.dns)`, and `has(_table)` for a root field with `Options::root_presence` |
-| `&&`, `\|\|`, `!`, parentheses, `true`, `false` | `!(a == "x" && b == "y")` |
+| Presence of a member | `has(event.dns)` |
+
+`&&`, `||`, `!`, parentheses, `true` and `false` combine them, as in `!(a == "x" && b == "y")`. `has(_table)` on a root field needs `Options::root_presence`.
 
 Literals are cel's: escapes decoded, raw (`r"..."`) and triple-quoted strings, ints, uints (`7u`), doubles and hex. A field path is names joined by `.`, or `["key"]` for a key a name can't spell. `a["b.c"]` is one key.
 
@@ -75,7 +76,7 @@ Presence follows cel with two opt-ins:
 - `has(_table)` on a bare name is rejected by default, as cel rejects it. With `Options::root_presence` set it's true when the record has that root field, which is an extension past cel.
 - cel raises an error for `has(a.b)` when `a` is absent. With `Options::missing_parent_false` set it's false instead. A parent that isn't an object is `TypeMismatch` either way.
 
-A program reads at most `MAX_FIELDS` (16) field paths, prefixes included.
+A program reads at most `MAX_FIELDS` (16) field paths, prefixes included. More is a `Limit` refusal, which `Fallback::Cel` runs on cel.
 
 A refusal's `class()` is one of three:
 
@@ -126,7 +127,7 @@ With `expr-cel`, `expr::parse(text, &options)` gives the tree of a text as `Node
 
 `outcomes(json, &mut out)` gives each filter's `Outcome` by position, the one `Program::eval` gives for that text alone. Use it where the caller acts on `Outcome::Error`. A refused filter is `None`, for the caller to run itself. `outcomes_record` takes any `record::Record`.
 
-A text that doesn't lower is left out of the set and listed by `refused()` with its position, so the caller runs its interpreter for that one. A set reads at most `MAX_SET_FIELDS` (64) paths. The text that needs one more fails the build with a `SetError` naming its `index`, unless it's refused for something else on its own. Then it's listed as it would be in an empty set.
+With `Fallback::Refuse`, a text that doesn't lower is left out of the set and listed by `refused()` with its position, so the caller runs its interpreter for that one. With `Fallback::Cel` the set runs it on cel, and `refused()` lists only the texts cel rejects too. A set reads at most `MAX_SET_FIELDS` (64) paths. The text that needs one more fails the build with a `SetError` naming its `index`, unless it's refused for something else on its own. Then it's listed as it would be in an empty set.
 
 ## Input
 
@@ -152,7 +153,7 @@ A filter on a Windows command line misses `-Pass"word"` for `contains("-Password
 
 ## Raw JSON
 
-`eval` and `eval_record` on a `record::Json` read raw JSON the same way, so they give the same answer on any bytes. Every path a program reads, and every root key `has()` asks about, joins one `json::Paths` set ([json.md](json.md)) that's walked once a record until it has them all. `host == "h1" && event.dns.type == "query"` walks the record once. A program of one path takes one `record::Json::find`, which costs less than the walk on a small record. The walk's scratch is one per thread, so nothing is allocated for it.
+`eval` and `eval_record` on a `record::Json` read raw JSON the same way, so they give the same answer on any bytes except a leading byte order mark, which `eval` skips and `record::Json::new` doesn't. Every path a program reads, and every root key `has()` asks about, joins one `json::Paths` set ([json.md](json.md)) that's walked once a record until it has them all. `host == "h1" && event.dns.type == "query"` walks the record once. A program of one path takes one `record::Json::find`, which costs less than the walk on a small record. The walk's scratch is one per thread, so nothing is allocated for it.
 
 A program of one root key, such as `has(_table)` or `status == "poison"`, scans the record's root members up to the key instead. On a small record that beats the lookup, and the two are level where the key sits late in a long record. The program takes the `record::Json::find` lookup where a container, an escaped name or a fault comes first, where the key holds a container, or where the key starts past the record's first 256 bytes. The lookup checks every value it passes, so a bad escape before a late key is `Malformed`.
 
@@ -166,7 +167,7 @@ Another `Record` is read one path at a time as leaves need them.
 - A value read is checked in full. A value passed over is read by its brackets and quotes only.
 - A value is `Malformed` when the record isn't UTF-8 up to its end. A path that finds nothing is `Malformed` when the record isn't UTF-8 at all.
 - Of two equal keys the first wins.
-- The byte entry points, `eval`, `matches` and `matching`, skip a byte order mark at the start.
+- The byte entry points skip a byte order mark at the start. They are `eval`, `matches`, `matching`, `outcomes`, `first` and `ValueProgram::eval`.
 - A record that opens as an object must have `}` as its last byte but white space, or it is `Malformed`. That check reads the two ends only.
   - It refuses a record cut short before a last `}`, and text after the record that doesn't end in one.
   - It passes a record cut short at an inner `}`, text that ends in `}`, two objects in a row and a trailing comma, and a read stops at the value it finds.
@@ -174,7 +175,7 @@ Another `Record` is read one path at a time as leaves need them.
 
 ## Threads and display
 
-`Program` is `Send + Sync`. `eval` allocates only to decode a string value that holds an escape.
+`Program` is `Send + Sync`. A lowered `eval` allocates only to decode a string value that holds an escape, to count a map's keys, and on targets other than x86_64 and aarch64 to count a list. A program that runs on cel allocates inside cel.
 
 `Program` displays as one line naming each leaf's check, for a startup log:
 
