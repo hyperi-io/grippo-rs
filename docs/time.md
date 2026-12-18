@@ -110,9 +110,9 @@ A count is read as decimal digits and never passes through a float, so `43044.48
 | Unit | Counts | From | Rules |
 | --- | --- | --- | --- |
 | `WebKit` | microseconds | 1601-01-01 | whole units, sign allowed (Chrome times) |
-| `Cocoa` | seconds | 2001-01-01 | sign and fraction (`NSDate`) | <!-- doclint-disable-line DOC-AGE-4 -->
-| `HfsPlus` | seconds | 1904-01-01 | whole units, a sign allowed | <!-- doclint-disable-line DOC-AGE-4 -->
-| `Excel1904` | days | 1904-01-01 | fraction of a day, no negative serial | <!-- doclint-disable-line DOC-AGE-4 -->
+| `Cocoa` | seconds | 2001-01-01 | sign and fraction (`NSDate`) <!-- doclint-disable-line DOC-AGE-4 --> |
+| `HfsPlus` | seconds | 1904-01-01 | whole units, a sign allowed <!-- doclint-disable-line DOC-AGE-4 --> |
+| `Excel1904` | days | 1904-01-01 | fraction of a day, no negative serial <!-- doclint-disable-line DOC-AGE-4 --> |
 | `JulianDay` | days | -4713-11-24T12:00 | sign and fraction |
 | `ModifiedJulianDay` | days | 1858-11-17 | sign and fraction |
 | `OleDate` | days | 1899-12-30 | the fraction is the time of day, whatever the sign |
