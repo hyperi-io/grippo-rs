@@ -1,6 +1,6 @@
 # URIs
 
-`uri` splits a URI reference into its parts, reads it the way Java does and percent-decodes it. Every part is a span of the text and nothing allocates unless an escape is decoded.
+`uri` splits a URI reference into its parts, reads it the way Java does and percent-decodes it. `split` and `java::parts` return spans of the text and allocate nothing. `percent::decode` allocates only where an escape, or a `+` under `Mode::FORM`, changes the text. `whatwg::WhatwgUri` is the exception: it owns the normalized URL.
 
 | Module | Feature | Source | Entry point |
 | --- | --- | --- | --- |
@@ -20,9 +20,11 @@ assert_eq!(p.decoded_path().as_deref().and_then(extension), Some("php"));
 assert!(parts("89.160.20.156:8080/maf.html").is_none());
 ```
 
-`split` is RFC 3986's generic split with nothing checked: scheme, user info, host, port, path, query and fragment. Any text splits. A bare host or a relative reference comes back as a path. `host` is `Some` whenever there's a `//` authority, even an empty one. A colon starts the port only after a bracketed host's closing bracket.
+`split` is RFC 3986's generic split with nothing checked: scheme, user info, host, port, path, query and fragment. Any text splits. A bare host or a relative reference without `//` comes back as a path. `host` is `Some` whenever there's a `//` authority, even an empty one. A colon starts the port only after a bracketed host's closing bracket.
 
 `extension` is the text after the last dot of a path's last segment. A path with no `/` has none, so `subdomain.domain.tld` has no extension.
+
+`WhatwgUri::parse` (feature `uri-whatwg`) reads an absolute URL as browsers and the `url` crate do. It lower-cases the scheme and host, reads a special scheme's empty path as `/`, drops a default port and writes an IDNA host in ASCII. A relative reference is `None`.
 
 ## The Java reading
 
@@ -55,12 +57,12 @@ The `URI` rules:
 - Every character is in RFC 2396's legal set or is non-ASCII and neither a control nor a space. A `%` needs two hex digits. The path takes no bracket but the query does.
 - The first colon before any `/`, `?` or `#` has a scheme name in front of it.
 - A bracket in the authority is legal only as a host's IPv6 literal.
-- The authority is server-based when its host is a hostname, a dotted IPv4 address (leading zeros allowed) or a bracketed IPv6 literal and its port is digits only. Otherwise it's a registry authority, which has no host or port. User info is reported either way.
-- A scheme whose remainder doesn't start with `/` is opaque: only the scheme and fragment are set.
+- The authority is server-based when its host is a hostname, a dotted IPv4 address (leading zeros allowed) or a bracketed IPv6 literal and its port is empty or digits no greater than `i32::MAX`, as Java's port is an `int`. Otherwise it's a registry authority, which has no host or port. User info is reported either way. A bracketed host with a port past `i32::MAX` fails both readings.
+- A scheme with a non-empty remainder that doesn't start with `/` is opaque: only the scheme and fragment are set.
 
-The `URL` fallback trims characters at or below a space off both ends. It needs one of the schemes `http`, `https`, `file`, `ftp`, `jar` or `mailto`. A bracketed host must be an IPv6 address and a port must be empty or digits. Any other non-empty host is taken as written.
+The `URL` fallback trims characters at or below a space off both ends. It needs one of the schemes `http`, `https`, `file`, `ftp`, `jar` or `mailto`. A bracketed host must be an IPv6 address and a port must be empty or digits no greater than `i32::MAX`. Any other non-empty host is taken as written.
 
-The path is `Some("")` where an authority has no path and `None` where neither is there. `port` is set only where it reads as a `u32`.
+The path is `Some("")` where an authority has no path and `None` where neither is there.
 
 `decoded_path` and `decoded_query` return what `getPath` and `getQuery` return. Under `Reading::Uri` that is decoded once, with bad UTF-8 as U+FFFD. Under `Reading::Url` it is as written. Both borrow when there's no escape. The raw spans are `path` and `query`.
 
@@ -80,6 +82,6 @@ The table shows what each preset mode returns for one input.
 | `%FF` | U+FFFD | U+FFFD | U+FFFD |
 | `abc` | borrowed | borrowed | borrowed |
 
-`FORM` is `java.net.URLDecoder` with UTF-8 as JDK 25 reads it. JDK 17 and 21 parse the two digits with `Integer.parseInt`, which takes `%+5` as U+0005. `URI` is `java.net.URI`'s decoding getters. `LENIENT` never fails and leaves a bad escape as written. Any other mix is a `Mode` literal, where `Utf8::Error` returns `PercentError::Utf8` with how many decoded bytes were UTF-8.
+`FORM` is `java.net.URLDecoder` with UTF-8 as JDK 25 reads it. JDK 17 and 21 parse the two digits with `Integer.parseInt`, which takes `%+5` as U+0005. `URI` is `java.net.URI`'s decoding getters. `LENIENT` never fails and leaves a bad escape as written. `Mode::new(plus, bad_escape, utf8)` builds any other mix, where `Utf8::Error` returns `PercentError::Utf8` with how many decoded bytes were UTF-8.
 
 See [domains](domain.md) to split a URI's host at its public suffix.

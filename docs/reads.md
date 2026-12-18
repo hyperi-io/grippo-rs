@@ -1,6 +1,6 @@
 # Reading many paths
 
-`Reads` is a set of paths you build once and share across workers. A `Stage` reads that set from one record and finds each path the first time you ask for it:
+`Reads` is a set of paths you build once and share across workers. It lives in `grippo::record`, behind the `record` feature. A `Stage` reads that set from one record and finds each path the first time you ask for it:
 
 ```rust
 use grippo::Value;
@@ -27,9 +27,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## When a stage reads the whole set
 
-A stage reads the whole set with its first ask only where the source reads it in one pass (`Record::ONE_PASS`) and sets `Record::EAGER_MIN`. It reads once for a record and answers every slot as `find_all` does. Raw JSON doesn't set it, because a pass costs more than a lookup of each path when a caller asks for few.
+A stage reads its set with the first ask only where the source reads it in one pass (`Record::ONE_PASS`) and the set holds at least `Record::EAGER_MIN` paths. It reads once for a record, fills the slots the frame has room for and answers the slot asked as `find_all` does. Raw JSON keeps the default `EAGER_MIN`, which never reads eagerly, because a pass costs more than a lookup of each path when a caller asks for few.
 
-A caller that will ask for every path calls `Stage::fill` first. It reads the slots with no answer yet in one pass where the source has one and otherwise finds each. An answer the frame holds is final: nothing reads that path again or writes the cell. A pass reads only the slots with no answer, and none where the frame holds them all.
+A caller that will ask for every path calls `Stage::fill` first. It reads the slots with no answer yet and room in the frame in one pass where the source has one, and otherwise finds each. An answer the frame holds is final: nothing reads that path again or writes the cell. A pass reads only the slots with no answer, and none where the frame holds them all.
 
 `Stage::at_alone(slot)` finds one slot as `find` does, with no one-pass read of the set, and keeps it in the frame. On raw JSON it reads through the set's compiled form, which is built once with the set. `Stage::reads()` is the set the stage reads.
 
@@ -37,11 +37,11 @@ A stage borrows the record, so a write to it ends the stage.
 
 ## Agreeing with find
 
-`find_all` gives each path what `find` gives for it alone. That holds on both JSON backends and whatever else the record holds, whole or broken. A miss on a record that isn't UTF-8 is `Malformed` from both. So is a path below a value of the wrong type in a record that doesn't end as an object does.
+`find_all` gives each path what `find` gives for it alone. That holds on both JSON backends (sonic-rs and `serde_json`) and whatever else the record holds, whole or broken. A root key that no byte of the record spells is `MissingRoot` without a read. Any other miss on an object record that isn't UTF-8 is `Malformed` from both. So is a path below a value of the wrong type in a record that doesn't end as an object does.
 
-The compiled path reader passes over a bad escape, a control character or stray punctuation in a value no path reads, and sonic-rs rejects most of it. So on sonic-rs the one-pass read stands only when `find` of the path whose value ends last gives the same value. Each path is found alone when it doesn't. A set that a single pass wouldn't speed up is read with a lookup each.
+The compiled path reader passes over a bad escape, a control character or stray punctuation in a value no path reads, and sonic-rs rejects most of it. So on sonic-rs the compiled batch read is checked against `find` of the path whose value ends last, and each path is found alone when they differ. A set that a single pass wouldn't speed up is read with a lookup each.
 
-A fault sonic-rs meets is `Malformed`. The compiled reader names a miss only after a clean lookup, so bad bytes never read as a missing field. sonic-rs skips the digits of a `\u` escape unread, so `find` checks the bytes before the value it found and the bytes it read on a miss. It reads past a stray comma, as in `{,"k":1}`, and only `Json::is_valid` sees it. A value's own text is checked when it is read, so `find` of a string with a bad escape is `Ok`.
+A fault sonic-rs meets is `Malformed`, and the compiled reader names a miss only after a clean lookup. sonic-rs skips the digits of a `\u` escape unread, so `find` checks the bytes before the value it found and the bytes it read on a miss. It reads past a stray comma, as in `{,"k":1}`, and only `Json::is_valid` sees it. A value's own text is checked when it is read, so `find` of a string with a bad escape is `Ok`.
 
 The corpus's records, mutated, hold every read to `find`, and `find` is held to `serde_json`. Where `serde_json` refuses what the walk reads, `find` is `Malformed`, or `MissingRoot` for a key no byte spells.
 

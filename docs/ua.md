@@ -1,6 +1,6 @@
 # User agents
 
-`ua` reads a user agent string the uap-core way: the first rule whose regex matches names the browser, the operating system or the device, and the rule's replacement fields fill in the answer. The answers are ua-parser 0.2.2's, field for field.
+`ua` reads a user agent string the uap-core way (uap-core is the ua-parser project's rule set): the first rule whose regex matches names the browser, the operating system or the device, and the rule's replacement fields fill in the answer. The answers are ua-parser 0.2.2's, field for field.
 
 | Module | Feature | Source | Entry point |
 | --- | --- | --- | --- |
@@ -21,23 +21,23 @@ let family = client.user_agent.map_or("Other".into(), |ua| ua.family);
 
 `UaParser` is built once and is `Send + Sync`. It has four lookups: `user_agent`, `os`, `device` and `parse` for all three. `None` means no rule matched, which uap-core reports as the family `Other`.
 
-Each lookup takes a buffer from the parser's pool. The `_with` forms (`parse_with`) take your own `UaScratch`, which a hot loop keeps per thread. A `UaScratch` holds the per-rule capture slots and the candidate list, so a lookup on a ready scratch allocates only when a `$N` template builds new text. A scratch from another parser is rebuilt on first use, and a pooled lookup builds one when the pool is empty.
+Each lookup takes a buffer from the parser's pool. The `_with` forms (`parse_with`) take your own `UaScratch`, which a hot loop keeps per thread. A `UaScratch` holds the per-rule capture slots and the candidate list, so a lookup on a scratch that earlier lookups have warmed allocates only when a family or `$N` template builds new text. A scratch from another parser is rebuilt on first use, and a pooled lookup builds one when the pool is empty.
 
 The table shows how each answer field fills, with and without a replacement in the rule. It follows ua-parser's resolvers.
 
 | Field | Replacement given | No replacement |
 | --- | --- | --- |
 | Browser family | text, every `$1` replaced by group 1 | group 1, else empty |
-| Browser versions | the text as written, never a template | groups 2 to 5 |
-| OS family and versions | text, or a `$N` template expanded, trimmed, empty to none | groups 1 to 5 |
-| Device family, model | the same | group 1 |
-| Device brand | the same | - |
+| Browser versions | the text as written if not empty, never a template | groups 2 to 5 |
+| OS family and versions | text as written, or a `$N` template expanded and trimmed | groups 1 to 5 |
+| Device family, model | text as written, or a `$N` template expanded and trimmed | group 1 |
+| Device brand | text as written, or a `$N` template expanded and trimmed | - |
 
-A replacement that is only spaces counts as absent for the OS and device fields. A group that took no part or matched nothing gives none. Fields borrow from the input string and the parser. Only a template's text is owned.
+A `-` is none. A template that expands to nothing gives none, and a replacement that is only spaces counts as absent for the OS and device fields. A group that took no part or matched nothing gives none. A family with no answer is empty text. `UaParser::new` fails with `UaError::MissingGroup` for a browser family template that names `$1` with no group to take it from. Fields borrow from the input string and the parser. Only a template's text is owned.
 
 ## How a string is read
 
-grippo rewrites each regex before it builds, as ua-parser does. `\d`, `\D`, `\w` and `\W` become their ASCII sets, and a `{0,N}` or `{1,N}` outside a class with N of 100 or more reads as `*` or `+`. The second changes an answer only on a run longer than N and keeps the build small. Everything else reads in the regex crate's syntax, Unicode classes included.
+grippo rewrites each regex before it builds, as ua-parser does. `\d`, `\D`, `\w` and `\W` become their ASCII sets, and a `{0,N}` or `{1,N}` outside a class with N of three digits or more reads as `*` or `+`. The second changes an answer only on a run longer than N and keeps the build small. Everything else reads in the regex crate's syntax, Unicode classes included.
 
 A device rule with `regex_flag: 'i'` folds Unicode simple case, as ua-parser's regex does, so a string that spells `k` as KELVIN SIGN matches in both.
 
@@ -45,8 +45,8 @@ An empty regex is rejected, where ua-parser would match every string with it.
 
 A lookup doesn't run every regex. grippo walks each rule's regex for the literals any match must contain and tries the rules whose literals appear in the string. It also tries the rules with no literal worth searching for, in rule order, until one matches. The regex still runs on each candidate, so the answer is always the regex's.
 
-`UaParser::tier_counts` gives the split of rules across the matching tiers for any table. See [how a lookup compares with ua-parser](performance.md) for the cost.
+`UaParser::tier_counts(domain)` says how many of a domain's rules run on each `strmatch` tier. See [how a lookup compares with ua-parser](performance.md) for the cost.
 
-Every string in uap-core's test files gets ua-parser's answer, as written, upper-cased and lower-cased. Hand-written rule tables cover every resolver path.
+Every string in uap-core's test files gets ua-parser's answer, as written, upper-cased and lower-cased.
 
 See [`strmatch`](strmatch.md) for the signature sets that pick a lookup's candidates.

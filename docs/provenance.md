@@ -1,6 +1,6 @@
 # Provenance
 
-Some of grippo's code is carried forward from HYPERI PTY LIMITED's internal data-plane engine (BUSL-1.1). HYPERI PTY LIMITED owns that code and contributes it here under Apache-2.0. Everything else is moved from scalo-rs, derived from the upstream grok pattern library or written new for grippo.
+Some of grippo's code is carried forward from HYPERI PTY LIMITED's internal data-plane engine (BUSL-1.1). HYPERI PTY LIMITED owns that code and contributes it here under Apache-2.0. Everything else is moved from scalo-rs, derived from the open-source code credited below or written new for grippo.
 
 One HYPERI PTY LIMITED author wrote the carried-forward code. Its dialect rules and their tests matter most, because each rule fixed a failure seen on a production corpus and its test pins that case.
 
@@ -20,7 +20,7 @@ This table lists each part of the engine and where it goes in grippo.
 
 ## Where each grippo module came from
 
-The crate scaffold and the tier enum are written new. This table gives every other module's origin, grouped by how it arrived.
+The crate scaffold and the tier enum are written new. This table covers the parser, format, grok, `strmatch`, scrub and time modules, grouped by how each arrived.
 
 | Module | Origin |
 | --- | --- |
@@ -35,18 +35,20 @@ The crate scaffold and the tier enum are written new. This table gives every oth
 | `strmatch` signature sets | written new on the detect scan's mechanism |
 | `strmatch` glob and the `grippo-macros` macros | written new |
 | Grok expander, dialects, parser, native steps | written new |
-| Timestamps to instants | written new on jiff |
+| Timestamps to instants | written new on jiff, strptime from chrono |
 | Parser trait, chain driver, stock parsers, framing, config | written new |
-| Secret scrubbing layer | written new, tested against gitleaks's answers |
+| Secret scrubbing layer | written new on gitleaks's rule config |
 | Scrub PII layer | written new to scalo-py's L3 semantics |
 
 Credits behind those rows:
 
 - Each stock grok pattern file says in its first line that it derives from the upstream grok pattern library (Apache-2.0), with corrections. `crates/grippo/LICENSES` holds the upstream licence and NOTICE.
-- Grok field parsers take their definitions from the upstream grok library (see `NOTICE`) and the internal engine's corrected set.
+- Grok field parsers take their definitions from the upstream grok library (see `crates/grippo/LICENSES`) and the internal engine's corrected set.
 - KLOG, GLOG, NGINX_ERROR, INGRESS_NGINX, VPC_FLOW_V2 and ALB_ACCESS_LOG (`crates/grippo/src/sub/grok/grok/patterns/formats`) come from each format's documentation. That means the klog and glog header comments, nginx's `ngx_log.c` line prefix, ingress-nginx's default `upstreaminfo` log_format and the cloud provider's flow log and load balancer access log field tables.
 - Cisco's ESM guide (<https://www.cisco.com/c/en/us/td/docs/ios/netmgmt/configuration/guide/12_2sr/nm_12_2sr_book/nm_esm_syslog.html>) and IOS XR logging guide (<https://www.cisco.com/c/en/us/td/docs/routers/xr12000/software/xr12k_r4-3/system_monitoring/configuration/guide/b_sysmon_cg43xxr12k/b_sysmon_cg43xr12k_chapter_0101.pdf>) supply the Cisco header lines the syslog tests quote.
-- The timestamp tests take their forms from dateparser (MIT).
+- The strptime reader in the time module is ported from chrono (MIT or Apache-2.0), and the grok date matcher follows chrono's grammar. `crates/grippo/LICENSES` holds the MIT notice. The timestamp tests take their forms from dateparser (MIT).
+- The scrub rules are gitleaks's rule config (MIT), and `NOTICE` holds its notice. The scrub tests are checked against its answers.
+- The PCRE2 dialect copies one table from PCRE2 (BSD-3-Clause). The Windows zone names come from CLDR (Unicode License v3). The OTLP schema comes from the OpenTelemetry protocol files (Apache-2.0). Each licence is in `crates/grippo/LICENSES`.
 - Credential names and text masking keep the corpus tests they had in scalo-rs, and samples of scalo-py's output check the PII layer.
 
 See [where grippo came from](origins.md) for the design story.

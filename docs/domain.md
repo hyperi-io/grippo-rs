@@ -2,6 +2,8 @@
 
 `domain::split` cuts a host name at its public suffix, from the list the psl crate compiles in. Each part comes back as a span of the name as written, so nothing is allocated and you build what you need from the spans.
 
+The suffix list is compiled into the crate when it's built, so a split is best effort. The list updates when the psl crate is bumped. A suffix added after the build reads as `Unlisted`, and the name's last label counts as the suffix.
+
 | Module | Feature | Source | Entry point |
 | --- | --- | --- | --- |
 | `grippo::domain` | `domain` | `crates/grippo/src/sub/text/domain.rs` | `split(name, case)` |
@@ -14,7 +16,7 @@ assert_eq!((d.suffix, d.registrable, d.subdomain), ("co.uk", Some("example.co.uk
 assert_eq!(d.kind, SuffixKind::Icann);
 ```
 
-A `-` is `None`. Each row is one name split under `Case::Fold`.
+The registrable domain is the suffix and one label above it. `Kind` says which part of the list the suffix comes from: `Icann`, `Private` or `Unlisted`. A `-` is `None`. Each row is one name split under `Case::Fold`.
 
 | Name | Suffix | Registrable | Subdomain | Kind |
 | --- | --- | --- | --- | --- |
@@ -24,10 +26,8 @@ A `-` is `None`. Each row is one name split under `Case::Fold`.
 | `domain.tld` | `tld` | `domain.tld` | - | `Unlisted` |
 | `a.example.com.example.com` | `com` | `example.com` | `a.example.com` | `Icann` |
 
-Every entry on the list is lower case. `Case::Fold` folds ASCII letters before the lookup and keeps the spans in the case written, where `Case::AsGiven` reads `WWW.EXAMPLE.CO.UK` as an unlisted `UK`. `split` drops one trailing dot and leaves it out of every span. An empty name, a name over 253 bytes, or one that starts with a dot gives `None`.
+Every entry on the list is lower case. `Case::Fold` folds ASCII letters before the lookup and keeps the spans in the case written, where `Case::AsGiven` reads `WWW.EXAMPLE.CO.UK` as an unlisted `UK`. `split` drops one trailing dot and leaves it out of every span. An empty name, a name over 253 bytes, or one that starts with a dot gives `None`. `split_with` takes a `DomainRules` for the two cases `split` fixes: a name that is itself a suffix and a trailing dot.
 
 The subdomain is the part of the name before the registrable domain, by length, so a name that repeats its registrable domain keeps the repeat in the subdomain.
-
-The list comes from the psl release your lockfile resolves, so you decide how fresh it is.
 
 See [URIs](uri.md) to take the host out of a URL first.
