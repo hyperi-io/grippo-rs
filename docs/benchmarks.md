@@ -699,6 +699,8 @@ The vector steps are in `crates/grippo/src/sub/kernel/kernel.rs`, one of the eig
 
 To do the same on your binary: build with `RUSTFLAGS=-Cprofile-generate=<dir>` (or `cargo pgo build`), feed it a few minutes of real lines, merge with `llvm-profdata merge -o merged.profdata <dir>/*.profraw`, and build again with `-Cprofile-use=merged.profdata`. Stop the instrumented binary so it exits normally, or it writes no profile.
 
+Link a build for BOLT with lld or GNU ld, never mold. BOLT reads the PLT as 16-byte slots and mold's PLT header is 32 bytes, so BOLT decodes the middle of it. We hit it with LLVM 23.1.6 and mold 2.40.4: `BOLT-ERROR: unable to disassemble instruction in PLT section .plt at offset 0x10` on some binaries and nothing on others, by what those bytes happened to be. `-C link-arg=-fuse-ld=lld` on the BOLT build fixes it, and `scripts/bench_optimised.py` passes it.
+
 ## JSON: why sonic-rs lost, and why it shouldn't have
 
 Dropped into the NDJSON parser in place of serde_json, sonic-rs came out slower on every build we tried. The table shows sonic-rs time over serde_json time (28 Nov 2026, bench host, 5 alternating rounds, per-round spread under 0.15):
