@@ -1,5 +1,7 @@
 # Benchmarks
 
+<!-- doc-age: history -->
+
 Every bench row grippo has, how each was run, and the decision it drove. This is the deep end. [performance.md](performance.md) has the short version, and the README the headline.
 
 A row cites its kind, as the suite's bench standard names them: a W bench (Gungraun, `instructions:u` an operation), a micro bench (an `instr_*` example, `instructions:u` by slope) or Criterion (ns). Rows of different kinds, tools or builds aren't read against each other. Each section dates its run and names its build: default release, tuned (the CPU flags and fat LTO in [build-optimisation.md](build-optimisation.md)), or tuned with PGO and BOLT. Criterion times are medians, so treat them as 2x bands. There's no arm64 bench host, so there's no arm64 column.
