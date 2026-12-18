@@ -445,14 +445,20 @@ def test_a_policy_over_shared_rules_scrubs_as_a_one_step_scrubber_does(
 
 
 def test_rules_are_compiled_once_and_policies_over_them_are_cheap() -> None:
-    start = perf_counter()
-    rules = grippo.ScrubRules()
-    compile_time = perf_counter() - start
-    runs = 50
-    start = perf_counter()
-    for _ in range(runs):
+    # The fastest of several runs each, so one slow run on a shared host can't
+    # decide the comparison.
+    compile_times = []
+    for _ in range(3):
+        start = perf_counter()
+        rules = grippo.ScrubRules()
+        compile_times.append(perf_counter() - start)
+    policy_times = []
+    for _ in range(50):
+        start = perf_counter()
         rules.policy(credential_terms=["tenant"], except_fields=["event.user"])
-    policy_time = (perf_counter() - start) / runs
+        policy_times.append(perf_counter() - start)
+    compile_time = min(compile_times)
+    policy_time = min(policy_times)
     assert policy_time * 20 < compile_time, (compile_time, policy_time)
     assert len(rules) == len(rules.rules())
     assert len([rule for rule, layer in rules.rules() if layer == "secret"]) == 223

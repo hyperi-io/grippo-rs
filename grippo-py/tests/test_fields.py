@@ -373,7 +373,7 @@ def test_a_rejected_port_consumes_its_digits() -> None:
     assert port.find_all("port 8080") == [(5, 9)]
 
 
-def _best_of(field: Field, text: str, runs: int = 3) -> float:
+def _best_of(field: Field, text: str, runs: int = 5) -> float:
     timings = []
     for _ in range(runs):
         start = time.perf_counter()
@@ -385,8 +385,10 @@ def _best_of(field: Field, text: str, runs: int = 3) -> float:
 def test_find_all_scans_a_long_miss_in_linear_time() -> None:
     field = Field("WINPATH")
     field.find_all("a" * 1000)  # the first call builds the regex
-    ratio = _best_of(field, "a" * 32_000) / _best_of(field, "a" * 8_000)
-    assert ratio < 8, ratio
+    # 16x the input: linear time costs about 16x and quadratic about 256x, so the
+    # bound sits at their geometric midpoint with 4x of host noise either side.
+    ratio = _best_of(field, "a" * 128_000) / _best_of(field, "a" * 8_000)
+    assert ratio < 64, ratio
 
 
 def test_a_lookaround_field_finds_one_match_past_a_long_run_of_misses() -> None:
