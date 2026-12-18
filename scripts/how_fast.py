@@ -17,7 +17,8 @@ means grippo runs fewer instructions. Cycles are read beside each pair as a
 cross-check and never set against instructions.
 
     hyperi-ai remote run --quiet -- python3 scripts/how_fast.py \\
-        --out how_fast.tsv --revision "$(git rev-parse --short=9 HEAD)"
+        --revision "$(git rev-parse --short=9 HEAD)" > how-fast.log
+    rg '^TSV\\t' how-fast.log | sed 's/^TSV\\t//' > docs/data/how-fast.tsv
     scripts/how_fast.py --dry        # build, list arms and check equality only
     scripts/how_fast.py --readme docs/data/how-fast.tsv   # the How fast table in docs/performance.md, from a run's TSV
     scripts/how_fast.py --readme docs/data/how-fast.tsv --chart docs/img   # and the chart beside it, light and dark

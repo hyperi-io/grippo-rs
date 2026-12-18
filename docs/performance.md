@@ -87,7 +87,7 @@ Name the parsers in `ParsePlan` when you know the input formats. `auto` checks e
 
 ## Timestamps
 
-On CLF log timestamps grippo takes about 6 times fewer instructions than jiff, and across the formats tested about 2.3 times fewer than jiff and 3.5 times fewer than chrono. jiff takes fewer on numeric epochs, where `parse_value` takes about 9% more instructions on an integer and 4% more on a float. See [timestamps against the crates](benchmarks.md#timestamps-against-the-crates).
+On CLF log timestamps grippo takes about 6 times fewer instructions than jiff, and across the formats tested about 2.3 times fewer than jiff and 3.5 times fewer than chrono. jiff takes fewer on numeric epochs, where `parse_value` takes about 7% more instructions on an integer and 1% more on a float. See [timestamps against the crates](benchmarks.md#timestamps-against-the-crates).
 
 ## Formats
 
@@ -95,7 +95,7 @@ CSV takes about 5 times fewer instructions than the csv crate, W3C log lines abo
 
 ## Stream splits against hand-written code
 
-In chunks of 320 records, `frame_each` (which hands each record to a closure rather than filling a `Vec`) takes 1.2 to 1.35 times fewer instructions than a hand-written loop for LF, NUL and checked octet-counted framing, and 3% fewer than a MessagePack marker walk. MessagePack through `frame`, which fills a `Vec`, takes more than the marker walk. The JSON splits take about 6 times fewer instructions than serde_json, and MessagePack about 2.8 times fewer than rmp-serde. One record at a time a hand loop does less, [under where alternatives win](#where-alternatives-win). See [stream splits against hand-written code](benchmarks.md#stream-splits-against-hand-written-code).
+In chunks of 320 records, `frame_each` (which hands each record to a closure rather than filling a `Vec`) takes 1.2 to 1.35 times fewer instructions than a hand-written loop for LF, NUL and checked octet-counted framing, and 3% fewer than a MessagePack marker walk. MessagePack through `frame`, which fills a `Vec`, takes more than the marker walk. The JSON splits take about 5.4 times fewer instructions than serde_json, and MessagePack about 2.8 times fewer than rmp-serde. One record at a time a hand loop does less, [under where alternatives win](#where-alternatives-win). See [stream splits against hand-written code](benchmarks.md#stream-splits-against-hand-written-code).
 
 ## Against ripgrep
 
@@ -129,12 +129,12 @@ Regexes and word lists
 Formats and streams
 
 - One record at a time through `frame_each`, grippo takes about 1.3 to 1.4 times the instructions of a hand-written LF, NUL or checked octet-counting loop, and about 1.7 times a MessagePack marker walk. The LF and NUL loops skip grippo's cap, `\r` and byte order mark checks, and the marker walk checks nothing.
-- A device read takes about 5% more instructions than ua-parser.
-- W3C against a hand-written split takes about 5% more cycles and 4% fewer instructions. Protobuf against prost-reflect takes about 4% more cycles and 1% fewer instructions.
+- A device read takes about 4% more instructions than ua-parser.
+- Protobuf against prost-reflect takes about 6% more cycles and 1% fewer instructions.
 
 Timestamps
 
-- `parse_value` takes about 9% more instructions than jiff on an integer epoch and 4% more on a float.
+- `parse_value` takes about 7% more instructions than jiff on an integer epoch and 1% more on a float.
 
 Elapsed time can rank differently from instructions on short inputs. See [elapsed time on a quiet host](benchmarks.md#elapsed-time-on-a-quiet-host).
 
