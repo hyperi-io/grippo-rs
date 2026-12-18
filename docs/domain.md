@@ -36,7 +36,7 @@ A URL goes to its base domain in two steps: `uri::split` takes the host out and 
 use grippo::domain::{Case, split};
 use grippo::uri;
 
-let host = uri::split("https://openbao.devex.hyperi.io/login").host.unwrap();
+let host = uri::split("https://www.hyperi.io/resources/").host.unwrap();
 let d = split(host, Case::Fold).unwrap();
 assert_eq!(d.registrable, Some("hyperi.io"));
 ```
