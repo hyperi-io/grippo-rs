@@ -117,6 +117,28 @@ Three files are generated. A test fails when either of the first two is stale:
 - The table in `docs/replaces.md`, from `field::FIELDS`.
 - `crates/grippo/src/sub/core/cost/x86_64.tsv`, written by the costs bench when `GRIPPO_COSTS_OUT` is set. A test fails when a field or a stock parser has no row in it.
 
+### Invariants
+
+The compiler doesn't check the module rules below, so a review does.
+
+- `core` and `kernel` use only each other (`core::escape` reads the kernel's JSON string steps, and `kernel::lower` reads `core::path`), and `text` uses `core` alone.
+- Only `registry` and the crate root use `formats`.
+- `formats` uses `strmatch` only with `format-kv-patterns`, and never uses `grok`: a format's signature needs no regex engine.
+- `parser` uses `core`, `kernel` and `signature` alone, so a parser written outside grippo pulls no engine.
+- `grippo` never depends on `grippo-macros`. With the `macros` feature its `pattern!`, `glob!` and `grok!` forward to `grippo-macros`, which the caller adds beside `grippo`.
+- `grippo-testkit` is never a normal dependency and is never published.
+
+The code holds four more:
+
+- Every public error type implements `Classify`, in the module that defines it.
+- Only `kernel` has `unsafe`. The crate root is `#![deny(unsafe_code)]`, every other module is `#![forbid(unsafe_code)]`, and `grippo-macros` takes the workspace's `unsafe_code = "deny"` lint.
+- The code the macros write names `::grippo::__private` alone. The crate root defines `__private`, and re-exports into it from the grok module's own `__private`, `strmatch` and `field`.
+- The crate root re-exports items by name, never `*`.
+
+### Build graph
+
+grippo compiles as one unit, and a build that leaves out `grok` drops the generated `stock.rs`. `grippo-macros` is a proc-macro crate, so a crate that adds it compiles `grippo` a second time for the host, with `grok` and `glob`.
+
 ### Commands that test a change
 
 ```bash
