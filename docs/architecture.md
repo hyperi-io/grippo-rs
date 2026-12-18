@@ -60,7 +60,7 @@ flowchart TB
     parse[["<b>Parse driver</b>"]]
     scrub[["<b>Scrub</b>"]]
     xml("<b>XML</b>")
-    format("<b>Formats</b>")
+    format("<b>Stock formats</b>")
     grok[["<b>Grok</b>"]]
     field("<b>Field scanners</b>")
     strmatch[["<b>strmatch</b>"]]
@@ -95,7 +95,7 @@ flowchart TB
   %% merrow:end
 ```
 
-*Figure 1. L3 Components -- grippo. Caller and Sink belong to the application, and the regex engine is the regex-automata crate.* Up: [top of grippo-rs](../README.md). Down: [L4 Detail -- Where a pattern runs](grok.md#what-lowers-to-native-steps), [L4 Detail -- Module dependencies](#components), [L4 Detail -- Regex engine callers](#how-data-flows), [L4 Detail -- Chain parse](parse.md#the-driver), [L4 Detail -- Hop fallback](parse.md#misses-and-bounds), [L4 Detail -- Grok routes](grok.md), [L4 Detail -- Grok match, one pattern](grok.md#how-a-line-is-matched), [L4 Detail -- Grok match, regex path](grok.md#the-regex-path), [L4 Detail -- Scrub layers](scrub.md#layers), [L4 Detail -- Scrub secret rule](scrub.md#how-a-find-is-confirmed), [L4 Detail -- Strmatch classification](strmatch.md#classification), [L4 Detail -- Strmatch tier gate](strmatch.md#quality-gates-and-fall-through).
+*Figure 1. L3 Components -- grippo. Caller and Sink belong to the application, and the regex engine is the `regex-automata` crate.* Up: [top of grippo-rs](../README.md). Down: [L4 Detail -- Where a pattern runs](grok.md#what-lowers-to-native-steps), [L4 Detail -- Module dependencies](#components), [L4 Detail -- Regex engine callers](#how-data-flows), [L4 Detail -- Chain parse](parse.md#the-driver), [L4 Detail -- Hop fallback](parse.md#misses-and-bounds), [L4 Detail -- Grok routes](grok.md), [L4 Detail -- Grok match, one pattern](grok.md#how-a-line-is-matched), [L4 Detail -- Grok match, regex path](grok.md#the-regex-path), [L4 Detail -- Scrub layers](scrub.md#layers), [L4 Detail -- Scrub secret rule](scrub.md#how-a-find-is-confirmed), [L4 Detail -- Strmatch classification](strmatch.md#classification), [L4 Detail -- Strmatch tier gate](strmatch.md#quality-gates-and-fall-through).
 
 The field scanners and `strmatch` are the primitives, and everything above them is built from the two and the regex engine. One use isn't drawn: every parser's signature is a `Signature`, which `grippo::strmatch` re-exports from the signature module. The formats and the parse driver read it from that module, and the formats use `strmatch` only with the `format-kv-patterns` feature. The `patterns` arrow is three separate callers, drawn in Figure 2.
 
@@ -104,8 +104,8 @@ The field scanners and `strmatch` are the primitives, and everything above them 
 1. The caller hands a record's bytes to the Parse driver, text to Scrub, or a document to XML.
 2. The Parse driver picks a parser for the record: the one the source's chain names, or, where the chain says `auto`, the candidates with a signature that fires.
 3. A format parser or a grok parser reads the record and writes fields to the Sink. One that reads an envelope returns the body's span, and the driver runs the chain's next hop on it, or on a value the parser wrote. A decoder returns the bytes it decoded, and the next hop reads those.
-4. Format and grok parsers read typed values with the field scanners. A grok pattern that doesn't lower, or a line its native steps can't settle, goes to the regex engine. grok builds that regex with `strmatch`'s engine helpers on regex-automata, and takes its signatures from `strmatch`.
-5. Scrub picks its rules with one `strmatch` signature pass, runs each rule's regex on regex-automata through `strmatch`'s engine helpers, and returns a masked copy and a report by rule.
+4. Format and grok parsers read typed values with the field scanners. A grok pattern list that doesn't all lower, or a line its native steps can't settle, goes to the regex engine on `regex-automata`. A match that fails a lookaround check goes to `fancy-regex`. grok takes its signatures from `strmatch`.
+5. Scrub picks its rules with one `strmatch` signature pass, runs each rule's regex on `regex-automata`, and returns a masked copy and a report by rule.
 6. XML is called directly and returns JSON records.
 
 ```mermaid
@@ -159,7 +159,7 @@ config:
 ---
 flowchart LR
   accTitle: L4 Detail -- Regex engine callers
-  accDescr: Three parts of grippo call the regex engine, each directly. strmatch runs a pattern no cheaper tier can take, grok runs a pattern or line its native steps can't settle, and scrub runs its rules and PII patterns.
+  accDescr: Three parts of grippo run the regex engine. strmatch runs a pattern no cheaper tier can take, grok runs a pattern or line its native steps can't settle, and scrub runs its rules and PII patterns.
   strmatch("<b>strmatch</b><br/><span>Regex tier</span>")
   grok("<b>Grok</b><br/><span>exact fallback</span>")
   scrub("<b>Scrub</b><br/><span>rules and PII checks</span>")
@@ -193,7 +193,7 @@ The parts in Figure 1, each linked to its page.
 | Part | Role |
 | --- | --- |
 | [Parse driver](parse.md) | Runs a source's chain of parsers and decoders |
-| [Formats](formats.md) | Stock parsers for log, config and binary formats |
+| [Stock formats](formats.md) | Parsers for log, config and binary formats |
 | [Grok](grok.md) | Runs a grok pattern as native steps or compiled code |
 | [Scrub](scrub.md) | Masks secrets, credential fields and personal data |
 | [XML](xml.md) | Turns XML documents into JSON records |
@@ -290,7 +290,7 @@ flowchart LR
   %% merrow:end
 ```
 
-*Figure 3. L4 Detail -- Module dependencies. Signature is its own module, which `grippo::strmatch` re-exports. Grok's fallback and scrub's rules run on the regex engine, built with helpers from `strmatch`. XML builds on text, and json builds on core and kernel alone.* Up: [L3 Components -- grippo](architecture.md).
+*Figure 3. L4 Detail -- Module dependencies. Signature is its own module, which `grippo::strmatch` re-exports. Grok's fallback and scrub's rules run on the regex engine. XML builds on text, and `json` builds on core and kernel alone.* Up: [L3 Components -- grippo](architecture.md).
 
 ## Modules
 
@@ -306,7 +306,7 @@ grippo publishes as one crate, `grippo`, with `grippo-macros` beside it for the 
 | `field` | Field scanners and timestamps | `field`, `format-cri` or `format-syslog` |
 | `formats` | The stock format parsers and decoders | `parse` |
 | `framing` | One input to many records and back | `parse` |
-| `grok` | grok lowered to native steps, the stock library, compose | `grok` |
+| `grok` | Grok lowered to native steps, the stock library, compose | `grok` |
 | `grok_patterns` | The common grok pattern definitions, as text | `grok` |
 | `json` | Raw JSON: depth guard, paths, key edits, literal index | `json`, `record`, `framing` or `format-ndjson` |
 | `kernel` | SIMD byte scans, base64 and hex steps, JSON string writing | `field`, `json`, `record`, `strmatch` or `xml` |
@@ -326,15 +326,15 @@ grippo publishes as one crate, `grippo`, with `grippo-macros` beside it for the 
 
 The upstream licence for `grok_patterns` is in `crates/grippo/LICENSES/`. A hook one module calls in another is `#[doc(hidden)] pub`, outside the contract.
 
-The workspace has these crates.
+The repository has these crates.
 
-| Crate | What it is |
-| --- | --- |
-| `grippo` | The library. Published |
-| `grippo-bench` | The benchmarks. Never published |
-| `grippo-macros` | `pattern!`, `glob!` and `grok!`. Published |
-| `grippo-py` | The Python binding. Published to PyPI as `grippo` |
-| `grippo-testkit` | Test corpus and Windows lab helpers. Never published |
+| Crate | What it is | Published |
+| --- | --- | --- |
+| `grippo` | The library | yes |
+| `grippo-bench` | The benchmarks | no |
+| `grippo-macros` | `pattern!`, `glob!` and `grok!` | yes |
+| `grippo-py` | The Python binding, as `grippo` on PyPI | yes |
+| `grippo-testkit` | Test corpus and Windows lab helpers | no |
 
 `grippo-macros` depends on `grippo` with `grok` and `glob`. `grippo-py` is built by maturin outside the cargo workspace.
 
@@ -351,11 +351,11 @@ Every dependency except `memchr`, `serde`, `thiserror` and `xxhash-rust` is an o
 
 | Crates | Use |
 | --- | --- |
-| `aho-corasick`, `memchr` | Literal-set and byte scans |
 | `ahash`, `hashbrown` | Hash maps for parse, record, XML and JSON paths |
+| `aho-corasick`, `memchr` | Literal-set and byte scans |
 | `cel`, `stacker` | The CEL fallback, and stack growth for its parser |
 | `configparser`, `noyalib`, `httparse`, `rmp`, `rmpv` | The INI, YAML, HTTP and MessagePack formats |
-| `fancy-regex` | The opt-in backtracking engine |
+| `fancy-regex` | The backtracking engine, and grok's lookaround checks |
 | `flate2`, `snap`, `zstd` | The gzip, zlib, snappy and zstd decoders |
 | `globset` | Globs |
 | `hmac`, `iban_validate`, `sha2`, `zeroize` | Scrub's hashed tokens, key wiping and IBAN checks |
@@ -368,7 +368,7 @@ Every dependency except `memchr`, `serde`, `thiserror` and `xxhash-rust` is an o
 | `schemars` | JSON Schema for the parse config types |
 | `serde`, `serde_json`, `sonic-rs` | Config types and JSON |
 | `thiserror` | Derives for the error types |
-| `tokio`, `tokio-util`, `bytes`, `futures-core`, `futures-sink` | The async framing helpers and `grippo::tokio` |
+| `tokio` and its helper crates | The async framing helpers and `grippo::tokio` |
 | `toml` | Scrub's rule config, and the TOML format |
 | `tracing`, `metrics` | The log and counter facades |
 | `unicode-security` | Scrub's match of credential names by skeleton |
@@ -378,7 +378,7 @@ Every dependency except `memchr`, `serde`, `thiserror` and `xxhash-rust` is an o
 
 </details>
 
-`sonic-rs` reads NDJSON and records on x86_64 and aarch64, and `serde_json` does elsewhere. `zstd` is the C libzstd. [The feature list](feature-flags.md) names the feature behind each crate, and `Cargo.toml` has the versions. None can be swapped by config.
+`sonic-rs` reads NDJSON and records on x86_64 and aarch64, and `serde_json` does elsewhere. The `tokio` row covers `tokio-util`, `bytes`, `futures-core` and `futures-sink`. `zstd` is the C libzstd. `crates/grippo/Cargo.toml` names the feature behind each crate and has the versions. None can be swapped by config.
 
 ## Deployment variants
 
@@ -391,21 +391,21 @@ Every dependency except `memchr`, `serde`, `thiserror` and `xxhash-rust` is an o
 
 ## Design considerations
 
-Security comes from linear engines. Every engine is linear in the input by default, and a decoder stops at 16 MiB of output unless `max_bytes` says otherwise. A backtracking pattern needs the `backtracking` feature (`format-kv-patterns` turns it on for key=value patterns) and is switched on one pattern at a time. Native grok steps run on a work budget that grows with the line's length and the plan's size, and hand the record to the regex when it is spent. JSON nesting stops at 64, and XML rejects a `<!DOCTYPE>`. Only the `kernel` module has `unsafe`.
+Security comes from linear engines. Every engine is linear in the input by default, and a decoder stops at 16 MiB of output unless `max_bytes` says otherwise. A backtracking pattern needs the `backtracking` feature and is switched on one pattern at a time, and key=value patterns refuse one. Native grok steps run on a work budget that grows with the line's length and the plan's size, and hand the record to the regex when it is spent. JSON nesting stops at 64, and XML rejects a `<!DOCTYPE>`. Only the `kernel` module has `unsafe`.
 
 Reliability rests on tests that hold the native steps and the compiled stock formats to the regex's answer on every library definition that lowers, and scrub to gitleaks' test strings. A pattern of yours gets the same check at run time from `GrokBuilder::shadow`. A parser that fails midway leaves no partial fields.
 
-For operations, `Grok::explain` and `Grok::blocked` say why a pattern stayed on the regex, and with the `tracing` feature a parser build warns about one. With `metrics`, `grippo_parse_tier_total{parser, tier}` counts the records a grok parser settled on its field steps and the records the regex settled. A parser that holds a backtracking pattern labels the regex count `backtracking`.
+For operations, `Grok::explain` says why a pattern stayed on the regex, `Grok::blocked` says what kept it from lowering, and with the `tracing` feature a parser build warns about one. With `metrics`, `grippo_parse_tier_total{parser, tier}` counts the records a grok parser settled on its field steps and the records the regex settled. A parser that holds a backtracking pattern labels the regex count `backtracking`.
 
 For privacy, a scrub report counts by rule and never holds a value. For performance, see [the benchmarks](benchmarks.md).
 
 ## Why it's built this way
 
-- grok and regex are how a pattern is written. Existing patterns port as they are, lookaround and backreferences with `backtracking`, and those that lower run as native steps or compiled code.
+- grok and regex are how a pattern is written. Existing patterns port as they are, lookaround and backreferences with `backtracking`, and a list whose patterns all lower runs as native steps or compiled code.
 - The regex stays as the exact fallback. Native steps must give the regex's answer, so a pattern doesn't change meaning when it lowers.
 - Input is bytes, and output goes to a sink the caller holds, so the log parsers build no map per record and a format that doesn't need UTF-8 doesn't check for it. INI is an exception, because it reads its sections into maps first.
 - A tier is the worst case a hostile line can force. `GrokBuilder::strict` refuses a grok pattern that can't run on native steps, and `StrMatcherBuilder::min_tier` with `OnBelowMin::Reject` refuses a pattern below a tier. The default policy allows it.
-- `cost::of` gives a primitive's ns, fixed and per byte, on a hit and on a miss. The table was measured on one x86_64 desktop, so on any other target `cost::of` gives `None`. Data moves the figures, so costs compare in 2x bands.
+- `cost::of` gives a primitive's nanoseconds, fixed and per byte, on a hit and on a miss. The table was measured on one x86_64 desktop, so on any other target `cost::of` gives `None`. Data moves the figures, so costs compare in 2x bands.
 - Scrub is off by default, because most parsing builds don't need it.
 
 ## Diagram map

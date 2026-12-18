@@ -4,7 +4,7 @@ The default features are `strmatch` and `parse`, and they build for `wasm32-wasi
 
 | Feature | Default | Gives you |
 | --- | --- | --- |
-| [`backtracking`](strmatch.md#tiers) | `false` | Lookaround and backreferences, on fancy-regex |
+| [`backtracking`](strmatch.md#tiers) | `false` | Lookaround and backreferences, on `fancy-regex` |
 | `charset` | `false` | `charset::Transcoder`: UTF-16 and code pages to UTF-8 |
 | [`compose`](compose.md) | `false` | Parsers joined from field scanners, with no pattern text |
 | [`convert`](convert.md) | `false` | Field text to a typed integer, float, boolean or IP address |
@@ -19,7 +19,7 @@ The default features are `strmatch` and `parse`, and they build for `wasm32-wasi
 | [`domain`](domain.md) | `false` | `domain::split`, a host name at its public suffix |
 | [`expr`](expr.md) | `false` | `expr::Program`: CEL filters with no interpreter |
 | [`expr-cel`](cel-fallback.md) | `false` | CEL that `expr` can't lower, run on cel-rust |
-| [`expr-cel-pratt`](cel-fallback.md#parsing) | `false` | cel's Pratt parser, where it gives ANTLR's tree |
+| [`expr-cel-pratt`](cel-fallback.md#parsing) | `false` | Pratt parsing with the environment's macros and offsets |
 | [`field`](field.md) | `false` | `field::FIELDS`, `field::Edge` and `grippo::ip` |
 | `format-access` | `false` | `format::access::{nginx, apache}`, from a format string |
 | `format-beats` | `false` | `format::beats::Beats`, as `beats` |
@@ -47,12 +47,12 @@ The default features are `strmatch` and `parse`, and they build for `wasm32-wasi
 | `format-w3c` | `false` | `format::w3c::W3c`, W3C extended logs |
 | `format-xml` | `false` | `format::xml::Xml`, as `xml` |
 | `format-yaml` | `false` | `format::yaml::Yaml`, as `yaml` |
-| `formats-common` | `false` | The formats a log pipeline reads most |
+| `formats-common` | `false` | CEF, CRI, GELF, KV, LEEF, NDJSON, syslog and XML |
 | `formats-native` | `false` | Every format that pulls in no crate |
 | [`framing`](framing.md) | `false` | The `stream`, `container` and `json_pointer` framers |
-| `full` | `false` | Every format and decoder |
-| `glob` | `false` | `strmatch::GlobMatcher`, globs on byte operations |
-| [`grok`](grok.md) | `false` | grok patterns run as a `Parser` |
+| `full` | `false` | Every format and decoder, `grok` and `backtracking` |
+| `glob` | `false` | `strmatch::GlobMatcher`: globs on the cheapest engine |
+| [`grok`](grok.md) | `false` | Grok patterns run as a `Parser` |
 | `grok-meter` | `false` | For tests: bytes charged to missed field scans |
 | `html` | `false` | `html::strip_html`, an HTML fragment's text |
 | [`json`](json.md) | `false` | `json::depth_within`, `Paths`, `LiteralRowSet`, `KeyIndex` |
@@ -60,7 +60,7 @@ The default features are `strmatch` and `parse`, and they build for `wasm32-wasi
 | `macros` | `false` | `grippo::pattern!`, `glob!` and `grok!` |
 | `metrics` | `false` | Counters, such as `grippo_strmatch_regex_fallback_total` |
 | [`parse`](parse.md) | `true` | The `Parser` trait, chain driver and config types |
-| `parse-both-paths` | `false` | `parse::both_paths::check`, a corpus gate |
+| `parse-both-paths` | `false` | `parse::both_paths::check`, a parser against its regex |
 | [`record`](record.md) | `false` | `record::Record`, a value by field path |
 | `schemars` | `false` | JSON Schema for the parse config types |
 | [`scrub`](scrub.md) | `false` | `scrub::Scrubber`, with secret, field, text and PII layers |
@@ -77,12 +77,12 @@ The default features are `strmatch` and `parse`, and they build for `wasm32-wasi
 | [`windows`](windows.md) | `false` | `windows::argv` and `windows::powershell::args` |
 | [`xml`](xml.md) | `false` | `xml::XmlRecords`, `to_records`, `to_json` and `Paths` |
 
-A feature turns on the features and crates its entry in `crates/grippo/Cargo.toml` lists. The format and decoder features turn on `parse`, and `format-gelf`, `format-hec` and `format-beats` turn on `format-ndjson`. `formats-native` turns on every format that pulls in no crate, `formats-common` the formats a log pipeline reads most, and `full` every format and decoder with `grok` and `backtracking`. `scrub` turns on `strmatch`, `record` and `windows`, and `tokio` turns on `framing`. [The external dependencies](architecture.md#external-dependencies) name the crate behind each. memchr, serde, thiserror and xxhash-rust are always built.
+A feature turns on the features and crates its entry in `crates/grippo/Cargo.toml` lists. The format and decoder features turn on `parse`, and `format-gelf`, `format-hec` and `format-beats` turn on `format-ndjson`. `formats-native` turns on every format that pulls in no crate, `formats-common` the formats in its row, and `full` every format and decoder with `grok` and `backtracking`. `scrub` turns on `strmatch`, `record` and `windows`, and `tokio` turns on `framing`. `crates/grippo/Cargo.toml` names the crate behind each. `memchr`, `serde`, `thiserror` and `xxhash-rust` are always built.
 
 - `StrMatcherBuilder::backtracking` comes with `backtracking`, and `format-kv-patterns` turns it on too. `GrokBuilder::backtracking_pattern` needs `backtracking` with `grok`.
 - Without `expr-cel`, `Fallback::Cel` is a refusal naming the feature. `expr-cel` also gives `expr::parse` and `expr::check`. `expr-cel-pratt` builds only against a cel with `Env::pratt_parser`, which grippo's `[patch.crates-io]` line takes from the hyperi-io/cel-rust fork. Features are additive, so once any crate in a workspace turns it on, that workspace's root `Cargo.toml` needs the same line.
-- A `KvConfig` that sets a pattern is `KvConfigError::PatternReading` under line reading. Otherwise it needs `format-kv-patterns`, which pulls in fancy-regex so the `strmatch` backtracking tier can name a pattern that needs it, and without it the error is `PatternsOff`.
-- `format-http`, `format-ini`, `format-msgpack`, `format-otlp`, `format-protobuf`, `format-toml` and `format-yaml` read config files and binary records through a maintained crate, because they don't need grippo's speed. See [what each reads](formats.md#config-and-binary-layers).
+- A `KvConfig` that sets a pattern is `KvConfigError::PatternReading` under line reading. Otherwise it needs `format-kv-patterns`, and without it the error is `PatternsOff`. With it, the patterns run on the linear tiers, and one that needs backtracking is `KvConfigError::Backtracking`. The feature turns on `StrMatcherBuilder::backtracking` only to tell a refused pattern from a broken one.
+- `format-http`, `format-ini`, `format-msgpack`, `format-otlp`, `format-protobuf`, `format-toml` and `format-yaml` read config files and binary records through a maintained crate. See [what each reads](formats.md#config-and-binary-layers).
 - `time` reads the timestamp forms that [the field scanners](field.md) list. `time::TimeDefaults::zone` is a jiff `TimeZone`, UTC by default, and `TimeZone::get("Europe/Berlin")` needs `time-tz`. `time::ZoneNames` resolves zone ids through the tz database jiff bundles, so every host reads them the same, and with only `time` it is empty.
 - `tokio` turns on tokio's `rt-multi-thread` and changes no sync item. [`grippo::tokio`](async.md#on-a-tokio-worker) holds `sized`, `off_worker` and `build`.
 - `pattern!` needs `strmatch`, `glob!` needs `glob` and `grok!` needs `grok`. The macros expand through the `grippo-macros` crate, so add `grippo-macros` beside `grippo` at the same version. See [compile-time checks for patterns and globs](strmatch.md#globs-and-compile-time-checks) and [compiling a grok pattern at build time](grok.md#compiled-at-build-time).
