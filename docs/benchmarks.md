@@ -961,6 +961,8 @@ Binding each path's value, read in one pass, is 1.6 to 3.5 times faster on every
 
 cel's parser takes up to 170 KiB of stack a bracket level in a debug build and under 11 KiB in a release one. The deepest text cel accepts, 95 levels, takes up to about 640 KiB of stack in a release build on x86_64. A release binary that compiles one filter from its arguments grows from 1,744,044 to 3,112,441 bytes with `expr-cel` on.
 
+A list, map, call, macro or index 100,000 deep is rejected on a 2 MiB thread in a test build.
+
 ## A literal set in any order
 
 aho-corasick's Teddy puts each pattern in a bucket by the order it was added, so the order a caller writes `a|b|c` in decided how many false candidates a scan raised. grippo picks the order instead, once a set has searched enough bytes to pay for the plan: a greedy order after 32 KiB and two passes of moves and swaps after 1 MiB. Until then it searches in the caller's order. A search asked to cover a threshold plans first, unless its match lies in the first 4 KiB. Patterns that can match at one start keep their order, so matches don't change.
@@ -1676,6 +1678,8 @@ The LogFP census counts come from a Python reading of the checks over 91,518 log
 | `Date8` | 0 pass a check |
 
 A Rust test confirms the Luhn rate and each regional-id random-pass rate. `tests/fixtures/scrub/narrowing_fixtures.toml` holds the JSON-number narrowing cases.
+
+With `scrub-phone` on, the phone parser allocates twice on a clean 128-byte line with every feature on.
 
 ## Baselines for the foundation placements
 
