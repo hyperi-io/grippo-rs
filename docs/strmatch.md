@@ -1,10 +1,10 @@
-# Strmatch
+# `strmatch`
 
-You write a regex, and strmatch runs it on the cheapest engine that gives the same answer. A test for one byte, one literal or a fixed list of literals finds its match without the regex engine. On those tiers a regex runs on a hit only when you ask for its groups. It is the Strmatch box in [grippo architecture](architecture.md).
+You write a regex, and `strmatch` runs it on the cheapest engine that gives the same answer. A test for one byte, one literal or a fixed list of literals finds its match without the regex engine. On those tiers a regex runs on a hit only when you ask for its groups. A regex written for Java, PCRE2, JavaScript or Python reads as that engine reads it, as [the dialects page](dialects.md) sets out. It is the `strmatch` box in [grippo architecture](architecture.md).
 
-| Module | Features | Source |
-| --- | --- | --- |
-| `grippo::strmatch` | `strmatch` (default), `glob` for globs | `crates/grippo/src/sub/strmatch/strmatch/`, `crates/grippo/src/sub/signature/signature/` |
+| Module | Features | Source | Reports |
+| --- | --- | --- | --- |
+| `grippo::strmatch` | `strmatch` (default), `glob` for globs, `backtracking` for lookaround | `crates/grippo/src/sub/strmatch/strmatch/`, `crates/grippo/src/sub/signature/signature.rs` | `Tier::Byte`, `Literal`, `LiteralSet`, `Regex` or `Backtracking` |
 
 ```rust
 use grippo::strmatch::{Tier, OnBelowMin, StrMatcher};
@@ -33,17 +33,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Tiers
 
-Every pattern lands on the cheapest tier that gives the regex's answer, and `StrMatcher::tier()` says which. A matcher uses four of the crate's seven `Tier` variants: `Byte`, `Literal`, `LiteralSet` and `Regex`. `Backtracking` is a fifth, with the `backtracking` feature, and `Fixed` is the glob `*`. `Tier::class()` groups all seven by worst case and `rank()` orders them for a `min_tier` gate. Cheapest first they are `Fixed`, `Byte`, `Literal`, `LiteralSet`, `Field`, `Regex` and `Backtracking`.
+Every pattern lands on the cheapest tier that gives the regex's answer, and `StrMatcher::tier()` says which. A matcher uses `Byte`, `Literal`, `LiteralSet` and `Regex` from the crate's `Tier`. `Backtracking` is a fifth, with the `backtracking` feature, and `Fixed` is the glob `*`. `Tier::class()` groups the tiers by worst case and `rank()` orders them for a `min_tier` gate. Cheapest first they are `Fixed`, `Byte`, `Literal`, `LiteralSet`, `Field`, `Regex` and `Backtracking`.
 
-Each tier has an engine and a budget in nanoseconds a call:
+Each tier runs one family of engines:
 
-| Tier | Engine | Budget [ns] |
-| --- | --- | ---: |
-| `Byte` | `memchr` and byte tests | 30 |
-| `Literal` | `memmem` and literal tests | 200 |
-| `LiteralSet` | Teddy or aho-corasick | 500 |
-| `Regex` | the regex-automata meta engine | - |
-| `Backtracking` | fancy-regex, opt-in | - |
+| Tier | Engine |
+| --- | --- |
+| `Byte` | `memchr` and byte tests |
+| `Literal` | `memmem` and literal tests |
+| `LiteralSet` | Teddy or aho-corasick |
+| `Regex` | the regex-automata meta engine |
+| `Backtracking` | fancy-regex, opt-in |
 
 - `Byte` runs `memchr`, `memchr2` or `memchr3`, a one-byte `starts_with`, `ends_with` or `==`, a class test on each leading byte, or one backward scan for ASCII class runs that end the haystack. It takes `x`, `[xy]`, `[xyz]`, `^/`, one byte before `$`, `^[0-7]`, `^[A-Z]{2}-`, `[^ ]+$` and `\w+=\S+$`.
 - `Literal` runs `memmem::Finder`, or a multi-byte `starts_with`, `ends_with` or `==`. It takes `AKIA`, `^https:`, `error$` and `^GET /`.
@@ -51,13 +51,13 @@ Each tier has an engine and a budget in nanoseconds a call:
 - `Regex` runs `regex_automata::meta::Regex` with its prefilters. It starts on a lazy DFA and moves to meta's dense DFA once the bytes searched repay the build. It takes word boundaries, multi-line anchors, variable-length quantifiers and large classes.
 - `Backtracking` runs fancy-regex, opt-in. It takes lookaround and backreferences, which the other engines reject.
 
-The budgets are indicative figures on a haystack of about 200 bytes. `StrMatcher::cost()` returns the table row for a matcher's engine. A literal set picks its engine by size and by the bytes searched, as [building on demand](performance.md#building-on-demand) sets out. Measured figures are in [the benchmarks](benchmarks.md).
+`StrMatcher::cost()` returns the measured cost of the engine that runs the search, or `None` where the engine has no row, as for `Backtracking` and a chain of class runs that ends the haystack. A literal set picks its engine by size and by the bytes searched, as [building on demand](performance.md#building-on-demand) sets out. Measured figures are in [the benchmarks](benchmarks.md).
 
 A pattern with lookaround or a backreference, such as `(?<!\d)\d{4}(?!\d)`, fails by default with `BuildError::Syntax` and a hint that names the feature. With the `backtracking` feature and `backtracking(true)` on the builder, it runs on fancy-regex at `Tier::Backtracking`, below `Regex` for a `min_tier` gate. Only a pattern regex-syntax rejects goes there. It logs and counts like a regex fall-through.
 
-A search that passes fancy-regex's backtracking limit counts as no match: `is_match` is false, a replace borrows the input and a split gives it back as one piece. The `try_` form of each call, such as `try_is_match` and `try_find`, returns `Err(BacktrackLimitError)` there instead, so a filter can tell a miss from a search that didn't finish. fancy-regex reads bytes as UTF-8, so its `.` and classes skip invalid bytes.
+A search that passes fancy-regex's backtracking limit counts as no match: `is_match` is false, a replace borrows the input and a split gives it back as one piece. `try_is_match`, `try_find`, `try_find_from`, `try_find_iter`, `try_captures`, `try_replacen` and `try_splitn`, and the `_str` forms `try_is_match_str`, `try_find_str`, `try_find_iter_str` and `try_replacen_str`, return `Err(BacktrackLimitError)` there instead, so a filter can tell a miss from a search that didn't finish. fancy-regex reads bytes as UTF-8, so its `.` and classes skip invalid bytes.
 
-The limit counts backtracks and not steps, and each backtrack into a backreference compares it again. A pattern such as `^(a+)+\1$` on a long line of `a`s ending in `b` costs far more than its length suggests without reaching the limit: about 2M instructions at 4,096 bytes and 31M at 32,768.
+The limit counts backtracks and not steps, and each backtrack into a backreference compares it again. A pattern such as `^(a+)+\1$` on a long line of `a`s ending in `b` costs far more than its length suggests and stays well inside the limit.
 
 ### Classification
 
@@ -151,14 +151,14 @@ flowchart LR
 | One byte or one literal? | A byte, a set of up to three bytes, or one literal, anchored or not | `byte:...` on the byte tier, `literal:...` on the literal tier |
 | Exact literal set? | An alternation of exact literals, or a pattern regex-syntax's literal extractor reduces to one, such as `^/api/(orders\|users\|carts)$` | `literal-only:...` |
 
-A pattern that answers no to all three runs on the regex engine with the reason `complex-shape`. Each matcher has a `reason()`, and on the regex tier a `hint()` that says what to change.
+Two forms are read before these questions, so they take variable-length quantifiers: a start-anchored run of ASCII classes such as `^[A-Z]{2}-`, and a chain of class runs that ends the haystack such as `[^ ]+$`. A pattern that answers no to all three runs on the regex engine with the reason `complex-shape`. Each matcher has a `reason()`, and on the regex tier a `hint()` that says what to change.
 
 ### Quality gates and fall-through
 
 `StrMatcherBuilder::min_tier` sets the slowest tier a pattern may land on, for a hot-path config where the regex engine isn't acceptable. `on_below_min` says what happens to a pattern below it:
 
 - `OnBelowMin::Allow`, the default, builds.
-- `Warn` builds and always logs.
+- `Warn` builds and always logs, with the `tracing` feature.
 - `Reject` fails with `BuildError::TierTooLow { pattern, wanted, got, reason, hint }`, so a bad pattern stops at config load.
 
 The gate runs once, when the matcher builds, and never per call.
@@ -250,7 +250,7 @@ A pattern that falls through to `Regex` logs one WARN per distinct pattern per p
 
 ## Sets and case folding
 
-`StrMatcherSet` compiles many patterns at once, and each keeps its tier. Unanchored `Byte`, `Literal` and `LiteralSet` patterns fold into one shared leftmost-longest automaton, so one scan covers them all. Anchored and `Regex` patterns stay separate.
+`StrMatcherSet` compiles many patterns at once, and each keeps its tier. Unanchored `Byte`, `Literal` and `LiteralSet` patterns fold into one shared leftmost-longest automaton, so one scan covers them all. Anchored and `Regex` patterns stay separate, and so does a pattern whose own literals nest, as `a|ab` does.
 
 ```rust
 use grippo::strmatch::{StrMatcherSet, Tier};
@@ -269,9 +269,9 @@ assert_eq!(counts[Tier::Regex], 1);
 assert_eq!(counts.total(), 4);
 ```
 
-`find` returns the leftmost match across the set, with ties going to input order. `find_iter` collects every non-overlapping match.
+`find` returns the leftmost match across the set. At one start the longer literal wins inside the shared automaton, and across the automaton and the separate patterns the lower input index wins. `find_iter` collects non-overlapping matches within one automaton, sorted by start then index, so matches from different patterns may overlap.
 
-`ascii_case_insensitive(true)` folds ASCII case on every tier and nothing else, so the Kelvin sign is never `k`. The fold applies before a class is negated, as `(?i)` applies it, so `[^a]` matches neither `a` nor `A`. The backtracking tier folds Unicode.
+`ascii_case_insensitive(true)` folds ASCII case and nothing else on every tier but `Backtracking`, so the Kelvin sign is never `k`. The fold applies before a class is negated, as `(?i)` applies it, so `[^a]` matches neither `a` nor `A`. The backtracking tier folds Unicode.
 
 - A literal set passes the flag to its automaton. `memchr` and `memmem` can't fold case, so a single literal goes to a one-element automaton.
 - An inline `(?i-u)` on a literal takes the same automaton. So does `(?i)`, unless a letter folds past ASCII (`s` to U+017F, `k` to the Kelvin sign), which keeps the pattern on the regex tier.
@@ -279,7 +279,7 @@ assert_eq!(counts.total(), 4);
 
 ## Captures, replace and split
 
-The cheapest engine still decides whether there's a match. On a literal tier, a pattern with groups also builds a regex engine, and that runs only on a hit, anchored at the start the literal engine found.
+Groups, replace and split work on every tier, and the cheapest engine still decides whether there's a match. On a literal tier, a pattern with groups also builds a regex engine, and that runs only on a hit, anchored at the start the literal engine found.
 
 ```rust
 use grippo::strmatch::{ReplaceSyntax, StrMatcher};
@@ -312,193 +312,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 Every result is held to the regex crate's on generated patterns and haystacks, empty matches included, and to fancy-regex's on the backtracking tier.
 
-## Java regexes
-
-Patterns and replacements written for Java's regex need readings the regex crate doesn't give. `StrMatcherBuilder::dialect(Dialect::Java)` reads Java's own syntax and turns on `ascii_classes`, `java_line_end`, `java_dot` and `java_empty_matches` together. Replacements are read with `ReplaceSyntax::Java` (see [replacement syntaxes](#replacement-syntaxes)).
-
-```rust
-use grippo::Dialect;
-use grippo::strmatch::StrMatcher;
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let m = StrMatcher::builder().dialect(Dialect::Java).build(r"\p{Alpha}+\h*\Z")?;
-    assert_eq!(m.dialect(), Dialect::Java);
-    Ok(())
-}
-```
-
-The dialect reads a pattern through an allowlist of Java's grammar and rewrites it to the regex crate's syntax once at build time. Anything outside the list fails with `BuildError::Dialect`, its hint naming the construct. A Java pattern is read as Java reads it or refused, never read another way.
-
-| Java | Read as |
-| --- | --- |
-| `\Q...\E`, or to the end | each character as itself, in a class or out, and a quantifier after `\E` repeats the last one |
-| `\h` `\H` `\v` `\V` | Java's horizontal and vertical whitespace sets, as a class that `&&` takes whole |
-| `\R` | `\r\n`, else one character of `\v`, tried in that order |
-| `\Z`, `$` | before a final line terminator, or at the end. `\z` is the end |
-| `\b` `\B` | ASCII word boundaries, as Java 19 and later read them |
-| `\d` `\w` `\s` and their negations | ASCII sets |
-| `\t \n \r \f \a \e`, `\xhh`, `\x{h...h}`, `\uhhhh` and a surrogate pair of them, `\0n` to `\0377`, `\cX`, `\` before punctuation | the one character each names |
-| `\p{Alpha}` and the other bare POSIX names | ASCII, as Java reads them |
-| `\p{Lu}`, `\pL`, `\p{IsLu}`, `\p{gc=Lu}`, `\p{IsLatin}`, `\p{sc=Latin}` | Unicode general categories, and 35 scripts by name |
-| `\p{javaLowerCase}` `\p{javaUpperCase}` | Unicode `Lowercase` and `Uppercase` |
-| classes, ranges, nested union `[a[b]]`, intersection `[a-z&&[^aeiou]]` | as Java reads them |
-| `(?<name>...)` | a group named by an ASCII letter then letters and digits |
-| `(?s)`, `(?-s)`, `(?s:...)` | the dot matching every character |
-| a leading `(?i)` on its own | ASCII case folding for that pattern alone, in a set too |
-| possessive `*+ ++ ?+ {n,m}+`, atomic `(?>...)`, lookaround, `\1`, `\k<name>` | the backtracking tier with `backtracking(true)` |
-
-It refuses, by name:
-
-- the flags `(?U)`, `(?d)`, `(?m)`, `(?x)`, `(?c)` and `(?u)`, `(?iu)`, and an `i` anywhere but a leading `(?i)`.
-- a property under `(?i)`, an `\p{Is...}` POSIX name, binary properties, blocks `\p{In...}`, other `java` names and `\p{Cs}`.
-- `\G`, `\X`, `\N{...}`, `\b{g}`, `\u{...}`, a lone surrogate, and an escape letter Java has no meaning for.
-- the regex crate's `--` and `~~` in a class, a `-` after a range or a class, `\v` or `\h` as a range end, a class nested in a negated class, `&&` with nothing on one side or in a negated class, and `\R`, `\Z`, `\b` or a backreference in a class.
-- a quantifier with nothing to repeat, one after another, and a `{` that isn't an interval.
-
-It also refuses:
-
-- groups and classes nested more than 128 deep.
-- a repeated `\R`, alone or in a group, as Java repeats it without giving back the `\n` of a `\r\n`.
-- `(?P<...>`, a group name used twice, and one that isn't a Java name.
-- a construct needing the backtracking tier without `backtracking(true)`, and with a `(?i)`, as that tier folds case by Unicode.
-
-`StrMatcher::dialect` says which dialect read a pattern. A setter called after `dialect()` changes that setting alone, and the matcher then reads it the Rust way. Empty matches fall between characters, as in Java, and never inside a UTF-8 sequence.
-
-The four options each work alone too:
-
-- `StrMatcherBuilder::ascii_classes(true)` reads `\d`, `\w` and `\s`, and their negations, as `[0-9]`, `[0-9A-Za-z_]` and `[\t\n\x0B\x0C\r ]`, inside a class or out. `\b` stays Unicode. A pattern that turns on verbose mode fails with `BuildError::Dialect`.
-- `StrMatcherBuilder::java_line_end(true)` reads `$` as the end, or just before a line terminator that ends the haystack (`\n`, `\r\n`, `\r`, U+0085, U+2028, U+2029), never between `\r` and `\n`. `\d+$` finds `12` in `12\n`. `\z` stays the end.
-- `StrMatcherBuilder::java_dot(true)` reads `.` as any character but a line terminator, so `a.b` misses `a\rb` and `.*$` stops at `ab` in `ab\r`. Under the s flag, `(?s)` or `(?s:...)`, `.` matches anything as before. A byte-level `.` under `(?-u)` leaves out `\n` and `\r`.
-- `StrMatcherBuilder::java_empty_matches(true)` iterates as `Matcher.find` does. A match may be empty where the last one ended, and the search after an empty match resumes one character on. Replacing `.*` with `X` gives `XX\nX` for `ab\n`, and `\s*` gives `XaXX1X` for `a 1`. A pattern that can't match empty iterates as before.
-
-`StrMatcherBuilder::crlf(true)` isn't Java's. It reads `\r\n`, `\n` and a lone `\r` as line ends, as `(?R)` does. `.` leaves out `\r` and `\n`, and `(?m)^` and `(?m)$` hold at each end and never inside a `\r\n`, so a CRLF file reads as its LF twin. `$` without `(?m)` stays the end.
-
-An ASCII class is small enough for the literal tiers, so `\d` alone runs on the literal-set automaton.
-
-`java_line_end` leaves a pattern with no `$` as it was. One with a `$` keeps its tier and runs unchanged on a haystack that ends in no terminator. On one that does, a literal such as `\.log$` is tested at both places `$` holds. Any other pattern runs a regex with `$` rewritten to an optional terminator then the end. The terminator sits in a hidden group, so the match and its groups end where Java's `$` stood, at the cost of a capture search.
-
-The rewrite holds while nothing after a `$` reads the haystack. `a$\n`, `\d+$\s*` and `a$\b` fail with `BuildError::Dialect`, or run on the backtracking tier with `backtracking(true)`, which reads `$` with a lookahead, as in `(..)(?!$)`. That tier builds the pattern twice and runs the lookahead form only on a haystack that ends in a terminator. So `(..)(?!$)` costs the same as the plain pattern on a line without one. A multi-line `$` always fails, because Java's also holds before `\r`, U+0085, U+2028 and U+2029.
-
-`java_dot` rewrites each `.` in the parsed pattern once at build time, and a `.` sends a pattern to the regex tier with or without it. The regex tiers read the flags it sits under from the parser. The backtracking tier reads them from the pattern's text, which fails with `BuildError::Dialect` in verbose mode. `java_empty_matches` runs each search from where Java's would start, and covers `find_iter`, `captures_iter`, the replaces and the splits. A `StrMatcherSet` keeps a pattern that can match empty out of its shared automaton.
-
-With all four options set, Java still differs in two places:
-
-- `split` gives the pieces between the matches. Java's `split` also drops the leading empty piece an empty match at the start makes, and with no limit the trailing empty pieces.
-- Java counts UTF-16 units, so after an empty match before a character outside the BMP it may search between the character's two halves. Here the search steps over the whole character.
-
-## PCRE2 regexes
-
-`StrMatcherBuilder::dialect(Dialect::Pcre)` reads a pattern as PCRE2 reads it in UTF mode without UCP, with the default newline (LF) and `\R` as every Unicode line break. It is the same variant grok reads as a lenient PCRE, and here it is strict: a construct outside the allowlist fails with `BuildError::Dialect`, its hint naming it. A modifier such as `/i` goes in as a leading `(?i)`.
-
-| PCRE2 | Read as |
-| --- | --- |
-| `\d` `\w` `\s` `\h` `\v` and their negations, `\b` `\B`, POSIX `[[:alpha:]]` | ASCII sets, with `\h` and `\v` as PCRE2's own lists. `\s` includes U+000B |
-| `\p{Lu}`, `\pL`, `\p{L&}`, `\p{Any}`, `\p{Greek}` | general categories and 35 scripts. A bare script name is PCRE2's script extension, as in version 10.40 and later |
-| `\a \e \f \n \r \t`, `\0nn`, `\xhh`, `\x{h...h}`, `\o{...}`, `\cX`, `\Q...\E`, `\N` | the character or characters each names |
-| `$`, `\Z` | the end, or before a final `\n`. `\z` is the end, `\A` the start |
-| `^` and `$` under `(?m)` | the start and after each `\n` but a final one, and the end and before each `\n` |
-| `.` | any character but `\n` |
-| `(?i)`, `(?s)`, `(?m)`, `(?x)`, `(?i:...)`, `(?-i)` | flags, scoped to the group. The x flag skips white space and `#` comments here |
-| `{` that opens no interval | the brace |
-| a `^` under `(?m)` that may end a match, as in `\n^`, `\R`, possessive repeats, atomic groups, lookaround, `\1`, `\k<name>`, `\g{n}` | the backtracking tier with `backtracking(true)` |
-| `.+\R`, `\R?\s`, `\S+\h`, `\h?\S` | possessive on the backtracking tier, as PCRE2 makes it, where a repeat of `.`, `\R`, `\S`, `\h` or `\v` shares a character with what follows |
-
-A class is built as a set of characters and written out whole, so `(?i)` folds its literals and ranges and leaves `\w` and `\p{Lu}` alone, as PCRE2 does. A `\p{Lu}`, `\p{Ll}` or `\p{Lt}` under `(?i)` is `\p{L&}`.
-
-It refuses, by name:
-
-- `\G`, `\K`, `\X`, `\C`, `\N{...}`, `(*VERB)`, recursion and subroutine calls, conditionals, branch reset `(?|`, the flags `(?J)`, `(?U)`, `(?n)` and `(?xx)`, and `\u`, `\L` and friends that PCRE2 rejects.
-- `{,m}` and `{ n }`, which PCRE2 reads as an interval only from version 10.43, and a `\x` with no digits.
-- a class range whose end is `\d` or `[:alpha:]`, a `-` after a class, a range backwards, and `[[.a.]]`.
-- `\1` to `\9` before their group closes, and two or more digits, which PCRE2 reads as a backreference or an octal character by how many groups follow.
-- a backreference under `(?i)`, which the backtracking tier compares as written.
-- one of those repeats before a lookbehind's end or a possessive group, or ending a group PCRE2 copies for a count such as `{2}` or `{1,3}`, where PCRE2 reads each copy apart. A repeat before such a group reads as PCRE2's does.
-- a pattern that can match empty, with a lazy repeat or an empty branch before another branch. PCRE2 retries at the same place for a longer match after an empty one, and the search here moves on a character.
-
-An empty match may follow a match and the search after an empty match resumes one character on, as `Dialect::Java` iterates. `(?m)^` skips the end of a haystack that ends in a newline, as PCRE2's does.
-
-## JavaScript regexes
-
-`StrMatcherBuilder::dialect(Dialect::JavaScript)` reads a `/source/flags` literal, or a bare source with no flags when the text doesn't start with `/`. A text that starts with `/` is a literal, so write `\/` first for a source that begins with a slash. The flags `d` and `g` change nothing a search for every match sees and are read. `i`, `m`, `s` and `u` are read as below. `y` and `v` fail by name.
-
-| JavaScript | Read as |
-| --- | --- |
-| `\d` `\w`, `\s` | ASCII digits and word characters, and JavaScript's own white space, which includes U+FEFF and leaves out U+0085 |
-| `.` | any character but `\n`, `\r`, U+2028 and U+2029, or any character under `s` |
-| `$`, `^` | the end and the start. Under `m` they also hold at `\r`, U+2028 and U+2029, on the backtracking tier |
-| `i` without `u` | `Canonicalize` as JavaScript runs it: a character folds with those that share its upper case, and `k` doesn't match the Kelvin sign |
-| `i` with `u` | Unicode simple case folding |
-| `\u{...}`, `\p{Lu}`, `\p{Script=Greek}`, `\p{ASCII}` | with `u` only, as general categories (short and long names), 35 scripts, and a few binary properties |
-| `[^]`, `[]` | any character, and none |
-| lookaround, `\1`, `\k<name>`, `m` | the backtracking tier with `backtracking(true)` |
-
-A search resumes where the last match ended, as `lastIndex` leaves it, so an empty match may sit right after a match and at the end of the haystack. After an empty match it moves on one character.
-
-Without `u`, JavaScript reads a character outside the BMP as two units, and strmatch reads it as one, as `u` does. `/^.$/` matches such a character here and not in JavaScript, and `/^..$/` the reverse. The two agree on a haystack with none, and no flag changes that here.
-
-It refuses, by name:
-
-- the legacy octal and identity escapes of the web-compatibility rules, and `\k` with no named group.
-- an interval with its bounds backwards or past 1000, and a lone `{` under `u`.
-- a group repeated more than once that can match empty. JavaScript rejects an iteration that matches nothing and backtracks into a longer one, which the regex engines don't.
-- a quantifier after an anchor or lookaround, a class range ending in `\d`, a `-` after a class, the modifiers `(?i:...)` and a group name used twice.
-- a backreference inside a lookbehind, one under `i`, and a capture group inside a lookbehind. Any other backreference is read only when its group has always taken part by then, since JavaScript matches the empty string for one that hasn't and the backtracking tier fails.
-- `\b` under both `i` and `u`, as JavaScript then counts U+017F and U+212A as word characters.
-- `\u` surrogate escapes, and a character outside the BMP before a quantifier or in a class without `u`.
-
-## Python regexes
-
-`StrMatcherBuilder::dialect(Dialect::Python)` reads a pattern as CPython 3.14's `re` reads a str pattern. Flags go in as leading groups, so `re.I | re.A` is `(?ai)`. A construct outside the list below fails with `BuildError::Dialect`, its hint naming it.
-
-| Python | Read as |
-| --- | --- |
-| `\w`, `\d`, `\s` | Unicode. `\w` is what `str.isalnum` accepts and `_`, `\d` is Nd, and `\s` adds U+001C to U+001F, U+0085 and U+00A0 |
-| `(?a)` | ASCII `\w \d \s \b` and ASCII-only case folding |
-| `(?i)` | CPython's folding, written out per character, including `i` matching U+0131 and U+0130, `s` matching U+017F and `k` matching the Kelvin sign |
-| `(?P<name>...)`, `(?P=name)`, `(?#...)`, `\1` | named and numbered groups, backreferences and comments |
-| `\A`, `\Z`, `\z` | the start, and the end. `\z` is read as the end as 3.14 does |
-| `$` | the end, or before a final `\n`. Under `m` it also holds before every `\n` |
-| `(?aiLmsux)` at the start, `(?i:...)`, `(?-i:...)` | flags for the whole pattern, and scoped to a group for `i m s x` |
-| `{,n}` | zero to n |
-| `\x41`, `\u00e9`, `\U0001f600`, `\101`, `\0` | the character each names |
-| `(?>...)`, `a++`, lookaround, `\1`, a Unicode `\b` or `\B` | the backtracking tier with `backtracking(true)`. A lookbehind must be one width, as CPython requires |
-
-A search that finds an empty match looks for a non-empty one at the same place before moving on, as `finditer` and `sub` do since 3.7.
-
-It refuses, by name:
-
-- what CPython rejects: a flag group in the middle of the pattern or one that turns a flag off with no colon, `a` and `u` together, a lookbehind of more than one width, a backreference in a lookbehind or to a group that isn't closed, a name used twice, a repeat of a repeat, `\8` and `\9` in a class, an octal past `\377` and a range backwards.
-- what CPython reads and this doesn't: conditionals `(?(1)a|b)`, `\N{name}`, `a` or `u` inside a scoped group, a backreference under `i` (CPython compares by case folding, the backtracking tier as written) and a capture group in a lookbehind.
-- a pattern that can match empty, with a lazy repeat or an empty branch before another branch, for the empty-match retry above.
-
-## Replacement syntaxes
-
-A replacement template reads `$` and `\` by one of six syntaxes, chosen with `ReplaceSyntax`. They need no dialect on the pattern: the matcher reads a template against its own groups. `JavaScript`, `Python` and `Sed` read a replacement the way `String.prototype.replace`, `re.sub` and GNU sed's `s` do.
-
-- `Rust` reads `$N`, `$name`, `${N}`, `${name}` and `$$`. A name runs as far as letters, digits and `_` go, so `$1_x` is the group named `1_x`.
-- `Java` reads `$N` taking another digit only while the number still names a group. So `$1_x` is group 1 then `_x`, and `$10` over three groups is group 1 then `0`. `${name}` is a named group, and `\` writes the next character as text. A missing group writes nothing, and anything else Java throws on is kept as written.
-- `JavaScript` reads `$&` as the match, `` $` `` and `$'` as the haystack before and after it, `$$` as a dollar, `$1` to `$99` (two digits when they name a group, else one) and `$<name>` for a pattern with named groups. Every other `$` is text, and a template never fails.
-- `Python` reads `\1` to `\99`, `\g<1>`, `\g<name>`, `\g<0>`, the escapes `\a \b \f \n \r \t \v \\`, `\0` with up to two octal digits and `\ddd` as an octal character. A `\` before a character that isn't an ASCII letter stays as written, and `$` is text.
-- `Sed` reads `&` and `\0` as the match, `\1` to `\9`, `\&` as an ampersand, `\n \t \a \f \v \r`, `\cX`, `\dNNN`, `\oNNN` and `\xHH`. A `\` before any other character writes it. A character from `\d`, `\o` or `\x` is never a reference.
-- `Literal` writes the text as given.
-
-`try_replacement` fails where the engine does. For Python that's a group number or name the pattern lacks, a malformed `\g<...>`, a bad escape such as `\q` or `\u`, an octal escape past `\377`, and a trailing `\`. For sed it's a group past the last, a trailing `\`, and the case conversions `\L \U \l \u \E`, which aren't read. For Java it fails where Java throws: a `$` at the end or before neither a digit nor `{`, `$N` past the last group, `${1}`, `${name}` with no such group, and a `\` at the end. A `ReplaceError` says which. `replacement` falls back to the text as written where `try_replacement` would fail.
-
-## How the dialects are checked
-
-Each dialect is checked against the engine it reads: `java.util.regex` for Java, `pcre2test` for PCRE2, node for JavaScript and CPython for Python. The replacement syntaxes are checked against node, CPython and GNU sed.
-
-- The checks run over patterns taken from public code under permissive licences, each on a set of haystacks, and over seeded random patterns.
-- A pattern the dialect can't read is refused by name and never read another way.
-- The Python character tables are written from CPython itself, and CI checks them.
-- Fewer patterns read without the backtracking tier, because the ones that need it are refused as well.
-- CI reruns every check on each push to main and every night. It fails when an engine no longer gives the committed answers.
-
 ## Globs and compile-time checks
 
 With the `glob` feature, `GlobMatcher` matches a glob against the whole haystack. `X`, `*X`, `X*`, `*X*`, `X*Y` and `*` run as byte operations. Any other glob runs on its regex translation through `StrMatcher`, with the same warning and counter.
 
-The builder reads globs the way glob 0.3 does when asked. `literal_leading_dot(true)` keeps `*`, `?` and `[...]` off a `.` that starts a path component, and needs `literal_separator`. `backslash_literal(true)` reads `\` as a character, and `either_separator(true)` makes `/` and `\` one separator, as glob 0.3 reads a Windows path. `case_insensitive` folds ASCII letters only. Braces and `**.log`, which glob 0.3 rejects or reads literally, are read as alternatives and `*`. The tests hold every option to the glob crate itself.
+The builder reads globs the way the glob crate does when asked. `literal_leading_dot(true)` keeps `*`, `?` and `[...]` off a `.` that starts a path component, and needs `literal_separator`. `backslash_literal(true)` reads `\` as a character, and `either_separator(true)` makes `/` and `\` one separator, as the glob crate reads a Windows path. `ascii_case_insensitive` folds ASCII letters only. Braces and `**.log`, which the glob crate rejects or reads literally, are read as alternatives and `*`. Every option is tested against the glob crate itself.
 
 For a pattern fixed in your code, the `grippo-macros` crate checks it when your crate compiles:
 
@@ -521,7 +339,7 @@ A `Signature` is the cheapest test that says "definitely not this one". It fires
 
 - the span starts with one of its `anchored` literals, when it has any
 - every `all_of` literal appears somewhere
-- one `any_of` literal appears where `verify` accepts it. With no `any_of` literals, `verify` is called at position 0. `verify` runs at most 8 times a span (`MAX_VERIFY`), and a signature with more hits fires without asking again. `verify_cap(Some(n))` sets another cap, and `verify_cap(None)` asks at every hit
+- one `any_of` literal appears where `verify` accepts it. With literals in `anchored` or `all_of` but none in `any_of`, `verify` is called at position 0. A `verify` with no literal at all fails the build with `SignatureError::VerifyWithoutLiteral`, unless it is set with `checked`. `verify` runs at most 8 times a span (`MAX_VERIFY`), and a signature with more hits fires without asking again. `verify_cap(Some(n))` sets another cap, and `verify_cap(None)` asks at every hit
 - with `within(n)` set, an `all_of` or `any_of` literal has to lie in the first `n` bytes, for a marker that sits in a header
 - with `ascii_case_insensitive(true)`, every literal, anchored ones included, matches with ASCII case folded and other bytes as given, so the Kelvin sign is never `k`. `verify` sees the span as given
 
@@ -572,7 +390,18 @@ assert_eq!(hits, [(0, 0), (1, 1)]);
 
 ## API
 
-The items by job, with what each does:
+The API has five groups. The full list is folded below.
+
+| Group | Covers |
+| --- | --- |
+| `StrMatcher` | build, match, capture, replace and split |
+| `StrMatcherSet` | many patterns in one scan |
+| `GlobMatcher` | globs |
+| `Signature` and `SignatureSet` | declarative literal tests |
+| Errors and tiers | `Tier`, `OnBelowMin` and the build errors |
+
+<details>
+<summary>All rows</summary>
 
 | Item | Purpose |
 | --- | --- |
@@ -580,7 +409,8 @@ The items by job, with what each does:
 | `StrMatcher::is_match`, `find`, `find_iter` | match, first match, every non-overlapping match |
 | `StrMatcher::captures`, `captures_into`, `captures_iter`, `create_captures`, `group_len`, `group_names`, `group_index` | capture groups of one match or every match |
 | `StrMatcher::replacement`, `try_replacement`, `replace`, `replacen`, `replace_all`, `split`, `splitn` | replace and split. `try_replacement` returns a `ReplaceError` where Java, Python or sed refuses the replacement |
-| `StrMatcher::try_is_match`, `try_find`, `try_find_iter`, `try_captures`, `try_replacen`, `try_splitn` | the same, `Err(BacktrackLimitError)` where the backtracking tier gave up. The `_str` forms follow |
+| `StrMatcher::try_is_match`, `try_find`, `try_find_from`, `try_find_iter`, `try_captures`, `try_replacen`, `try_splitn` | the same, `Err(BacktrackLimitError)` where the backtracking tier gave up |
+| `StrMatcher::try_is_match_str`, `try_find_str`, `try_find_iter_str`, `try_replacen_str` | the `&str` forms of the same |
 | `StrMatcher::replace_str`, `replacen_str`, `replace_all_str` | replace over a `&str`, giving `Cow<str>` with no UTF-8 pass over the result |
 | `StrMatcher::is_match_str`, `find_str`, `find_iter_str`, `captures_str`, `captures_into_str`, `captures_iter_str`, `split_str`, `splitn_str` | match, find, capture and split over a `&str`, never at an offset inside a character. `split_str` gives `&str` pieces |
 | `Captures::get`, `name`, `is_match`, `group_len`, `expand` | one match's groups, and a replacement filled from them |
@@ -588,13 +418,17 @@ The items by job, with what each does:
 | `StrMatcher::tier`, `cost`, `pattern`, `reason`, `hint` | what it runs on, what that costs, and why |
 | `StrMatcherSet::new`, `builder().build_set` | compile a set |
 | `StrMatcherSet::is_match`, `find`, `find_iter`, `tier_counts`, `len`, `is_empty` | set-level dispatch |
-| `GlobMatcher::new`, `builder()`, `is_match`, `tier`, `pattern`, `reason`, `hint` | globs, with `literal_separator`, `case_insensitive`, `literal_leading_dot`, `backslash_literal` and `either_separator` on the builder |
+| `GlobMatcher::new`, `builder()`, `is_match`, `tier`, `pattern`, `reason`, `hint` | globs, with `literal_separator`, `ascii_case_insensitive`, `literal_leading_dot`, `backslash_literal` and `either_separator` on the builder |
 | `Tier::rank`, `class`, `index`, `ALL` | ordering, complexity class, count-array index |
 | `OnBelowMin::Allow`, `Warn`, `Reject` | quality-gate policy |
 | `BuildError::Empty`, `Syntax`, `Compile`, `Dialect`, `Groups`, `Automaton`, `Glob`, `GlobSyntax`, `TierTooLow` | construction errors, each with a hint |
 | `Signature::builder`, `may_match`, `is_literal_free`, `specificity`, `priority`, `cost` | one declarative signature, set up with `anchored`, `all_of`, `any_of`, `verify`, `verify_cap`, `every_hit`, `within` and `ascii_case_insensitive` |
 | `SignatureSet::new`, `scratch`, `for_each_match`, `best`, `len`, `is_empty` | many signatures in one pass |
 | `SignatureSet::for_each_match_spans`, `best_spans`, `SignatureMatch { index, at, span }` | several spans of one record taken together |
-| `SignatureError::EmptyLiteral`, `TooManyAllOf`, `TooMany`, `Automaton` | signature build errors |
+| `SignatureError::EmptyLiteral`, `TooManyAllOf`, `VerifyWithoutLiteral`, `TooMany`, `Automaton` | signature build errors |
+
+</details>
 
 `Match { start, end }` and `SetMatch { start, end, index }` are end-exclusive byte offsets: `&hay[start..end]` is the match.
+
+See [grok](grok.md) for patterns that name their fields.

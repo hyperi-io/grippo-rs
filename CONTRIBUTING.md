@@ -139,6 +139,12 @@ The code holds four more:
 
 grippo compiles as one unit, and a build that leaves out `grok` drops the generated `stock.rs`. `grippo-macros` is a proc-macro crate, so a crate that adds it compiles `grippo` a second time for the host, with `grok` and `glob`.
 
+### Gitleaks rules
+
+The scrub default rules follow the gitleaks release named in the header of `gitleaks.toml`, and a test runs every test string of that release with `AllowMarker::Honour`. `scripts/gitleaks_rules.py` fetches a release (the latest, or `--tag`), applies the differences the scrub page lists and prints the rules added, removed and changed. `.github/workflows/gitleaks-rules.yml` runs it each week and opens a pull request when the file changes.
+
+Review that pull request and never merge it on green CI alone. Read the rules diff, run the scrub parity tests and read the false-positive recount and the corpus tables, then hold back any rule that raises false positives. Each release cut refreshes the rules first.
+
 ### Commands that test a change
 
 ```bash
@@ -149,6 +155,8 @@ cargo build --target wasm32-wasip2    # the no-runtime-dependency gate
 ```
 
 CI decides. Read the result of each CI job, never a local summary. A push that touches `docs/` or `*.md` alone starts no run, and a pull request always does.
+
+The `dialect-oracle` workflow holds each regex dialect and replacement syntax to its engine run live. It runs on every push to `main` and `beta`, on a pull request that touches a dialect reader, `scripts/dialect_oracle.py`, `scripts/python_tables.py` or `tests/fixtures/dialect/`, and every night. It fails when an engine no longer gives the committed answers, and it checks the Python character tables against CPython.
 
 ### What tends to bite
 

@@ -12,7 +12,7 @@ A pattern takes the fastest of four routes it qualifies for:
 | --- | --- | --- |
 | Code generated ahead | A stock format written `^%{NAME}$` | Rust checked in to grippo |
 | `grok!` | A pattern fixed in your code | Rust written when your crate compiles |
-| Native steps | A run-time pattern that lowers | Steps over the field scanners |
+| Native steps | A run-time pattern that [lowers](#what-lowers-to-native-steps) | Steps over the field scanners |
 | Regex | Anything the steps can't take | The linear regex engine |
 
 `grok!` is the one you pick in code, so it isn't drawn.
@@ -98,7 +98,7 @@ flowchart LR
 
 *Figure 1. L4 Detail -- Grok routes. The first branch takes a lone `^%{NAME}$` on the stock library in the Rust dialect. Generated code and native steps hand a line they can't settle to the regex.* Up: [L3 Components -- grippo](architecture.md).
 
-`Grok::explain` says which route each pattern took and what it costs. Read it after any change to a pattern. A pattern that lands on the regex is one to rewrite, or to accept on purpose. A stock format parser such as `syslog` or `cef` costs less than a grok pattern for the same line, so use grok for the lines no stock parser reads. Build a `Grok` once at startup and share it. Each thread keeps its own buffers for steps and captures, shared by every `Grok`.
+`Grok::explain` says which route each pattern took, and what a lone pattern costs. Read it after any change to a pattern. A pattern that lands on the regex is one to rewrite, or to accept on purpose. A stock format parser such as `syslog` or `cef` costs less than a grok pattern for the same line, so use grok for the lines no stock parser reads. Build a `Grok` once at startup and share it. Each thread keeps its own buffers for steps and captures, shared by every `Grok`.
 
 ```rust
 use grippo::grok::Grok;
@@ -119,9 +119,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## Captures
 
 - `%{NAME:field}` writes `field`, and `%{NAME:[a][b]}` writes `a.b`. A dot inside a bracket is part of the key: `%{NAME:[a.b][c]}` writes `["a.b"].c` (see [field names](parse.md#field-names)). `%{NAME}` writes nothing.
-- `:int`, `:long` and `:integer` hint `Int`, `:float`, `:double` and `:number` `Float`, `:boolean` `Bool`. The sink decides what to store.
+- `:int`, `:long` and `:integer` hint `Int`, `:float`, `:double` and `:number` `Float`, `:boolean` `Bool`. The `FieldSink` decides what to store.
 - `:lowercase` and `:uppercase` change an ASCII value's case, and `:nullif(-)` writes nothing when the value is `-`.
-- `%{:ts:date(%d/%b/%Y:%H:%M:%S %z)}` builds the matcher from a strptime format in jiff's dialect and hints `Timestamp`. `%{NAME:ts:date(...)}` keeps `NAME`'s matcher and takes the hint. `%{:ts:chrono(FORMAT)}` does the same for a chrono-dialect format, with the `time` feature (see [chrono formats](field.md#chrono-formats)).
+- `%{:ts:date(%d/%b/%Y:%H:%M:%S %z)}` builds the matcher from a strptime format in jiff's dialect and hints `Timestamp`. `%{NAME:ts:date(...)}` keeps `NAME`'s matcher and takes the hint. `%{:ts:chrono(FORMAT)}` does the same for a chrono-dialect format, with the `time` feature (see [chrono's format strings](time.md#chronos-format-strings)).
 - `%{NAME:field=regex}` defines `NAME` inside the pattern, at the first `=` outside a suffix's parentheses, so `%{NOTSPACE:v:nullif(=)}` is a filter. An inline `(?<name>...)` captures as well.
 - A name captured twice collects both values. A name in two branches of an alternation writes the branch that matched.
 - A group that took no part writes nothing. One that matched nothing writes the empty string, unless `GrokBuilder::drop_empty(true)` is set: then it writes nothing too.
@@ -134,9 +134,9 @@ The library is built into the `grok` feature. Most of it is derived from the ups
 
 Where a format's documentation and an older definition of the same name disagree, the documentation wins. `SYSLOG5424SD` follows RFC 5424. `SYSLOG5424PRI` and `PROG` keep the upstream library's wider reading. `SYSLOG5424PRI` takes any number and `PROG` takes a tag that runs through a `:`. Define the name yourself for a narrower one.
 
-`GrokBuilder::aliases(library)` gives a parser definitions of its own. A name in its patterns, or in another alias, finds the alias before the library. A library definition's own references still find the library, so an alias `PORT` changes `%{PORT}` in a pattern and leaves `%{HOSTPORT}` as it was. An alias that reaches itself fails the build with `GrokError::Cycle`.
+`GrokBuilder::aliases(library)` gives a parser definitions of its own. A name in its patterns, or in another alias, finds the alias before the library. A library definition's own references still find the library, so an alias `PORT` changes `%{PORT}` in a pattern and leaves `%{HOSTPORT}` as it was. An alias that reaches itself fails the build with `GrokBuildError::Expand`, holding `GrokError::Cycle`.
 
-A name nothing defines fails the build with `GrokError::Unknown`. `GrokBuilder::unknown(".+?")` expands it to that definition instead, for an engine that reads unknown names that way.
+A name nothing defines fails the build with `GrokBuildError::Expand`, holding `GrokError::Unknown`. `GrokBuilder::unknown(".+?")` expands it to that definition instead, for an engine that reads unknown names that way.
 
 ### IP addresses
 
@@ -153,7 +153,7 @@ A name nothing defines fails the build with `GrokError::Unknown`. `GrokBuilder::
 
 ### Numbers
 
-`NUMBER` and `BASE10NUM` give digits back to what follows, so `^%{NUMBER:a}%{INT:b}$` takes `1234` and `5` from `12345`. `GrokBuilder::atomic_number(true)` reads both as atomic groups, as the upstream library does. A number then keeps its longest match, and that pattern matches nothing. A pattern builds when its steps show that what follows can't start with a character a number holds, as after a space, a word or the end of the line. Any other fails with `GrokBuildError::Atomic`, unless it is added with `backtracking_pattern`, where the atomic group runs as written.
+`NUMBER` and `BASE10NUM` give digits back to what follows, so `^%{NUMBER:a}%{INT:b}$` takes `1234` and `5` from `12345`. `GrokBuilder::atomic_number(true)` reads both as atomic groups, as the upstream library does. A number then keeps its longest match, so `^%{NUMBER:a}%{INT:b}$` would match nothing on `12345`. A pattern builds when its steps show that what follows can't start with a character a number holds, as after a space, a word or the end of the line. Any other fails with `GrokBuildError::Atomic`. Add it with `backtracking_pattern` instead, and the atomic group runs as written, so that pattern matches nothing on `12345`.
 
 With or without the option, a number never starts just after a digit, `.`, `+` or `-`, as upstream. `%{NUMBER:n}` on `+-1e3` gives `3`, and `%{WORD:w}-%{NUMBER:n}` doesn't match `build-42`.
 
@@ -246,15 +246,11 @@ flowchart LR
 
 *Figure 2. L4 Detail -- Grok match, one pattern. The `no` branch continues in Figure 3.* Up: [L3 Components -- grippo](architecture.md).
 
-The first try runs on a small work budget, because steps that fail can backtrack where the regex's DFA rejects in one pass. Where every pattern starts with `^`, a miss the steps settle is the answer and no DFA pass follows it. Each parser keeps a score of recent lines. A run of misses turns the first try off, and two first tries in a row that ran out of budget do the same. Lines the steps match from the start inside the budget turn it back on. Start a pattern with `^` when the line starts there, because an anchored pattern rejects a miss at its first step.
+The first try runs on a small work budget, because steps that fail can backtrack where the regex's lazy DFA (a one-pass matcher) rejects in one pass. Where every pattern starts with `^`, a miss the steps settle is the answer and no DFA pass follows it. Each parser keeps a score of recent lines. A run of misses turns the first try off, and two first tries in a row that ran out of budget do the same. Lines the steps match from the start inside the budget turn it back on. Start a pattern with `^` when the line starts there, because an anchored pattern rejects a miss at its first step.
 
-A stock pattern on the stock library takes its first try in compiled code, under the same score. A line the code can't settle counts once against it. While the try is off the code doesn't run, and lines the steps match from the start turn the try back on, as above.
+A stock pattern on the stock library takes its first try in compiled code, under the same score. A line the code can't settle counts once against it. While the try is off the code doesn't run, and lines the steps match from the start turn the try back on, as for the steps.
 
 ## The regex path
-
-A line that lacks a literal every match must hold is turned away before any regex pass. A lone pattern gets this check. The literal likeliest to be missing is looked for first, chosen by the rarity of its bytes.
-
-A line that holds that literal and misses later pays for one more search. Each check keeps a score and switches off once its misses outweigh the lines it turns away. It then tries one line in 32 to come back on.
 
 A list of patterns, and a lone pattern its steps couldn't settle, asks the regex's lazy DFA. One pass rejects the line, or picks the pattern and where it starts.
 
@@ -349,6 +345,10 @@ flowchart TB
 
 *Figure 3. L4 Detail -- Grok match, regex path. The `no` branches are the paths that leave the native steps.* Up: [L3 Components -- grippo](architecture.md).
 
+A line that lacks a literal every match must hold is turned away before any regex pass. A lone pattern gets this check. The literal likeliest to be missing is looked for first, chosen by the rarity of its bytes.
+
+A line that holds that literal and misses later pays for one more search. Each check keeps a score and switches off once its misses outweigh the lines it turns away. It then tries one line in 32 to come back on.
+
 The steps run once a record. A line whose first try ran out of budget skips them here and takes the regex's captures. On this path the steps get a larger budget, and a line that spends it, or that the steps leave in doubt, takes the regex's captures too. See [what each case costs](benchmarks.md#grok-against-pcre2-jit).
 
 ## What lowers to native steps
@@ -359,7 +359,7 @@ A pattern lowers when it holds these and nothing else:
 - raw classes (`[a-z]`, `.`, `\d`, `\s`, `\w`) with `+`, `*`, `?` or `{m,n}`
 - `(?:a|b)` choices, `(?:...)?` optional groups, `(...)` groups and `(?<name>...)` captures
 - `\b`, `^` and `$`
-- the flags `(?i)` and dotall, inline or as a `(?i:...)` group
+- the flags `(?i)` and dotall `(?s)`, inline or as a `(?i:...)` group
 
 A list lowers when every pattern does, anchored or not. The lazy DFA picks the pattern and where it starts, and that pattern's steps read the fields from there. A lowered parser reports `Tier::Field`.
 
@@ -449,12 +449,12 @@ flowchart LR
 Two things keep a pattern on the regex, and `Grok::blocked()` names which:
 
 - Syntax outside that list, such as a repeated group that holds a capture.
-- An unanchored pattern that starts with a run of more than 16 characters.
+- An unanchored pattern that starts with a counted run of more than 16 characters. A leading unbounded run lowers.
 
 `GrokBuilder::strict(true)` fails the build on one instead. The limits are:
 
-- A pattern expands to at most 1 MiB, and definitions nest 64 deep. Each is a `Limit` error.
-- Each pattern in a list builds its own compiled regex, so building costs memory in step with the list's length. `%{WORD:a} %{INT:b}` peaks at about 500 KB a pattern, so a list of 1,000 peaks over half a gigabyte.
+- A pattern expands to at most 1 MiB (`GrokError::TooLarge`), and definitions nest 64 deep (`GrokError::TooDeep`). Both are `ErrorClass::Limit` errors, held in `GrokBuildError::Expand`.
+- Each pattern in a list builds its own compiled regex, so building costs memory in step with the list's length.
 - A pattern of more than 8,192 references, or groups and definitions nested past 250, stays on the regex.
 - A repeated group runs 128 passes on the steps and leaves a longer record to the regex. The exception is a group where nothing after it can start where a pass starts and each pass has one end. Its passes then run in turn with no limit, as RFC 5424's structured data does.
 
@@ -499,6 +499,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 To port a grok function that matches whole lines and tries its patterns in order, use `Dialect::Oniguruma`, `Span::Whole`, `drop_empty(true)` and `aliases`, and read the winner from `parse_indexed`.
 
+### Dialects
+
 Three dialects read a pattern:
 
 - `Dialect::Rust` reads it as written. It is the default, and what every library definition builds in.
@@ -512,7 +514,7 @@ Three dialects read a pattern:
   - A `[` inside a class is the bracket unless it opens `[:name:]`.
   - A branch-reset group `(?|...)` is a plain group.
 
-`Dialect` is the crate-wide `grippo::Dialect`, and `grippo::grok::Dialect` names the same type. grok reads the Rust, Oniguruma and PCRE dialects. `Dialect::Java`, `Dialect::JavaScript` and `Dialect::Python` fail the build with `GrokError::Dialect`, because grok's native steps don't read their meanings. strmatch reads [Java, PCRE2, JavaScript and Python](strmatch.md#java-regexes). Its `Dialect::Pcre` is PCRE2 as pcre2test reads it, strict where grok's reading is lenient.
+`Dialect` is the crate-wide `grippo::Dialect`, and `grippo::grok::Dialect` names the same type. grok reads the Rust, Oniguruma and PCRE dialects. `Dialect::Java`, `Dialect::JavaScript` and `Dialect::Python` fail the build with `GrokBuildError::Expand`, holding `GrokError::Dialect`, because grok's native steps don't read their meanings. `strmatch` reads [Java, PCRE2, JavaScript and Python](dialects.md#java-regexes). Its `Dialect::Pcre` is PCRE2 as pcre2test reads it, strict where grok's reading is lenient.
 
 In both the Oniguruma and PCRE dialects a `{` that opens no interval is the brace, and `{,n}` is `{0,n}`. Oniguruma names a group `(?'name'...)` or `(?<NAME:field:type>...)`.
 
@@ -522,7 +524,7 @@ Oniguruma's `\R` is `\r\n`, else one of LF, VT, FF, CR, NEL (U+0085), LS (U+2028
 
 A PCRE possessive repeat of one class, such as `[^"]*+`, builds where it equals the greedy repeat. Elsewhere the build fails with `GrokBuildError::Possessive`, because the greedy repeat would match lines PCRE doesn't. `expand` keeps a possessive repeat as written. Two PCRE readings aren't applied: `$` doesn't match before a final newline, and `\d`, `\w` and `\s` stay Unicode.
 
-With `backtracking`, `GrokBuilder::backtracking_pattern` adds a pattern that runs on fancy-regex when the linear engine rejects it: lookaround, a backreference, an atomic group. Each such pattern opts in by itself, because a backtracking search has no worst-case bound. One that opts in but needs none stays on the linear engine. The parser reports `Tier::Backtracking`, and a record that passes its share of the record's backtrack budget, above, returns `ParseError::Limit`. A backtracking pattern that can't start before the linear engine's match isn't searched.
+With `backtracking`, `GrokBuilder::backtracking_pattern` adds a pattern that runs on fancy-regex when the linear engine rejects it: lookaround, a backreference, an atomic group. Each such pattern opts in by itself, because a backtracking search has no worst-case bound. One that opts in but needs none stays on the linear engine. The parser reports `Tier::Backtracking`, and a record that passes its share of the record's backtrack budget, above, returns `ParseError::Limit`. A backtracking pattern isn't searched once an earlier-listed pattern has matched at the start of the line.
 
 ## Compiled at build time
 
@@ -544,4 +546,6 @@ The stock formats come compiled. A lone `^%{NAME}$` on the stock library in the 
 
 grippo adds definitions for formats the usual grok names don't cover: `KLOG` and `GLOG`, `NGINX_ERROR`, `INGRESS_NGINX`, `VPC_FLOW_V2` and `ALB_ACCESS_LOG`. See [what compiled code costs](benchmarks.md#compiled-at-build-time) against the run-time path and hand-written parsers.
 
-*Agent: use `grippo_macros::grok!` for a pattern fixed at build time. Its compile error names the part that keeps it on the run-time path.*
+Use `grippo_macros::grok!` for a pattern known at compile time. Its compile error names the part that keeps it on the run-time path.
+
+See [compose](compose.md) to build a parser from the primitives with no pattern text.

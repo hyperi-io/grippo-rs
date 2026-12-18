@@ -25,6 +25,10 @@ mod compose_page {}
 #[doc = include_str!("../../../docs/convert.md")]
 mod convert_page {}
 
+#[cfg(all(doctest, feature = "strmatch"))]
+#[doc = include_str!("../../../docs/dialects.md")]
+mod dialects_page {}
+
 #[cfg(all(doctest, feature = "domain"))]
 #[doc = include_str!("../../../docs/domain.md")]
 mod domain_page {}
