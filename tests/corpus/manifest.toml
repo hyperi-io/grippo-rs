@@ -3243,7 +3243,7 @@ licence_file = "LICENSES/Azure-Sentinel-MIT.txt"
 needs_notice = false
 mode = "committed"
 fetch = "git"
-changes = "Raw-log text files from Sample Data/CEF and Sample Data/Syslog, the long ones cut to their first 40 to 150 lines. From the Trend Micro Vision One process events, the records holding a shared access token, one compact JSON record a line."
+changes = "Raw-log text files from Sample Data/CEF and Sample Data/Syslog, the long ones cut to their first 40 to 150 lines, and the Meraki syslog sample from Tools/Syslog-cef-data-replicator copied unchanged. From the Trend Micro Vision One process events, the records holding a shared access token, one compact JSON record a line."
 
 [[source.file]]
 path = "Sample Data/CEF/CitrixADC.txt"
@@ -3321,6 +3321,13 @@ sha256 = "ffdd371ca735cb3f822ae30d66446314da5a52b34e119af084158ca332d0a68b"
 tags = ["mixed"]
 unit = "line"
 keep = "head 60"
+
+[[source.file]]
+path = "Tools/Syslog-cef-data-replicator/Sample Data/syslog_meraki_raw.log"
+sha256 = "a98f693eb51b36dfcc1973d3c70a6023f08f8fa2404a39bb53b8d39d797a2b62"
+tags = ["meraki"]
+unit = "line"
+keep = "all"
 
 [[source.file]]
 path = "Sample Data/ASIM/TrendMicroVisionOne_ASimProcessEvent_RawLogs.json"

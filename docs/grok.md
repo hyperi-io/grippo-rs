@@ -157,7 +157,7 @@ A name nothing defines fails the build with `GrokBuildError::Expand`, holding `G
 
 ### Numbers
 
-`NUMBER` and `BASE10NUM` give digits back to what follows, so `^%{NUMBER:a}%{INT:b}$` takes `1234` and `5` from `12345`. `GrokBuilder::atomic_number(true)` reads both as atomic groups, as the upstream library does. A number then keeps its longest match, so `^%{NUMBER:a}%{INT:b}$` would match nothing on `12345`. A pattern builds when its steps show that what follows can't start with a digit or a `.`, as after a space or the end of the line. Any other fails with `GrokBuildError::Atomic`. Add it with `backtracking_pattern` instead, and the atomic group runs as written, so that pattern matches nothing on `12345`.
+`NUMBER` and `BASE10NUM` give digits back to what follows, so `^%{NUMBER:a}%{INT:b}$` takes `1234` and `5` from `12345`. `GrokBuilder::atomic_number(true)` reads both as atomic groups, as the upstream library does. A number then keeps its longest match, so `^%{NUMBER:a}%{INT:b}$` would match nothing on `12345`. A pattern builds when its steps show that what follows can't start with a character a number holds, as after a space, a word or the end of the line. It builds too when what follows can't start on a shorter end, as `%{SPACE}%{WORD}` can't after a digit, or would match from the longest end as well, as `.*` does at the end of a whole line. Any other fails with `GrokBuildError::Atomic`. Add it with `backtracking_pattern` instead, and the atomic group runs as written, so that pattern matches nothing on `12345`.
 
 With or without the option, a number never starts just after a digit, `.`, `+` or `-`, as upstream. `%{NUMBER:n}` on `+-1e3` gives `3`, and `%{WORD:w}-%{NUMBER:n}` doesn't match `build-42`.
 
@@ -503,18 +503,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - In the Oniguruma dialect, `^` and `$` inside the pattern still match at lines. A final `$` takes no line terminator: `%{WORD}$` doesn't match `a\n`.
 - `.*?P.*` is how such patterns search for `P` anywhere. It keeps its place in the list, where the default span would let a later pattern that starts earlier win.
 
-To port a grok function that matches whole lines and tries its patterns in order, use `Dialect::Oniguruma`, `Span::Whole`, `drop_empty(true)` and `aliases`, and read the winner from `parse_indexed`.
+To port a grok function that matches whole lines and tries its patterns in order, use `Dialect::Oniguruma`, `Span::Whole`, `drop_empty(true)` and `aliases`, and read the winner from `parse_indexed`. From VRL, add `ascii_classes(false)` and `atomic_number(true)`.
 
 ### Dialects
 
 Three dialects read a pattern:
 
 - `Dialect::Rust` reads it as written. It is the default, and what every library definition builds in.
-- `Dialect::Oniguruma` reads it as Oniguruma-based grok engines do:
+- `Dialect::Oniguruma` reads it as Oniguruma's Ruby syntax does, as joni and Onigmo run it (Elasticsearch, Logstash, Fluent Bit):
   - `^` and `$` match at lines, and a final `$` allows one line terminator.
   - `(?m)` lets `.` cross a newline.
   - `\<` and `\>` are the brackets, `\h` is a hex digit and `\R` is one line break.
-  - `\d`, `\w` and `\s` are ASCII. `\b` and the POSIX brackets such as `[[:alpha:]]` are Unicode.
+  - `\d`, `\w` and `\s` are ASCII. `ascii_classes(false)` reads them as Oniguruma's default syntax does, in VRL and the `grok` crate.
+  - `\b` and the POSIX brackets such as `[[:alpha:]]` are Unicode.
 - `Dialect::Pcre` reads it as a PCRE engine does:
   - `\<` and `\>` are the brackets.
   - A `[` inside a class is the bracket unless it opens `[:name:]`.
@@ -525,6 +526,8 @@ Three dialects read a pattern:
 In both the Oniguruma and PCRE dialects a `{` that opens no interval is the brace, and `{,n}` is `{0,n}`. Oniguruma names a group `(?'name'...)` or `(?<NAME:field:type>...)`.
 
 `INT`, `NUMBER`, `PORT` and the other numeric stock patterns read `[0-9]` in every dialect, so a captured number is ASCII digits. `number_from_hint` reads one as `i64`, then as `u64`, and gives `None` past that, so the caller keeps the text. `UNIXPATH` takes a Unicode letter, mark or digit in every dialect. Under Oniguruma a pattern with `\d`, `\w`, `\s` or a POSIX bracket, written or inside a definition such as `%{WORD}` or `%{NOTSPACE}`, runs its native steps on an ASCII line only. A line with a byte past ASCII takes the regex, which reads the classes as Oniguruma does. `[[:alpha:]]` in the Rust dialect stays ASCII, as Rust's syntax has it.
+
+Oniguruma has two readings of `\d`, `\w` and `\s`. Its Ruby syntax, which joni runs in Elasticsearch and Logstash and Onigmo in Fluent Bit, reads them ASCII, so `\w` leaves out U+00E9. Its default syntax, which VRL's `parse_groks` and the `grok` crate run, reads them Unicode, so `\w` takes it. `Dialect::Oniguruma` is the first. `GrokBuilder::ascii_classes(false)` is the second, with `\w` the set C Oniguruma has. Rust's lacks U+00B2, U+00B3, U+00B9 and U+00BC to U+00BE, which `\w` takes outside a class only, and has U+200C and U+200D, which neither takes. `\d` and `\s` are Rust's own sets, which match C Oniguruma's. The later of `dialect` and `ascii_classes` sets the reading, and the setter does nothing under another dialect. Native steps still answer an ASCII line only, so the option costs nothing on a line the steps take. `\b` is Rust's on the 8 code points where `\w` differs, so it differs from both engines there.
 
 Oniguruma's `\R` is `\r\n`, else one of LF, VT, FF, CR, NEL (U+0085), LS (U+2028) or PS (U+2029), so a pattern ending `%{DATA:msg}\R` reads Windows text as its LF twin: GREEDYDATA still takes the `\r`, as the upstream grok pattern library's does. `\R` runs on the regex, not the native steps, and a class like `[\R]` doesn't build. Oniguruma holds the pair whole once matched, and the regex can give back the `\n`, so `\R\n` finds `\r\n` under Oniguruma and not under the regex engine.
 
