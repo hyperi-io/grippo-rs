@@ -1292,7 +1292,7 @@ class Figure:
         """The figure as the docs table prints it."""
         low, high = ratio_x(min(self.found)), ratio_x(max(self.found))
         if low == high and len(self.found) > 1:
-            return f"about {low.removesuffix('.0x')}x"
+            return f"about {low.removesuffix('x').removesuffix('.0')}x"
         return low if low == high else f"{low} to {high}"
 
     @property
