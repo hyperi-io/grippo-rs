@@ -1,0 +1,77 @@
+# source: crates/grippo-bench/benches/instr/w3.rs, crates/grippo-bench/benches/instr/w4.rs, crates/grippo-bench/benches/instr/w5.rs
+subject	baseline	value	unit	measure
+W3 frame		449	instructions	Instructions
+W3 frame		286	cycles	Cycles
+W3 frame		8.50	percent	Cycles spread
+W3 frame		0.8	branch misses	Branch misses
+W3 frame		0.638	cycles an instruction	Cycles an instruction
+W3 parse		5,799	instructions	Instructions
+W3 parse		3,365	cycles	Cycles
+W3 parse		5.99	percent	Cycles spread
+W3 parse		2.6	branch misses	Branch misses
+W3 parse		0.580	cycles an instruction	Cycles an instruction
+W3 literals		8,962	instructions	Instructions
+W3 literals		5,707	cycles	Cycles
+W3 literals		3.93	percent	Cycles spread
+W3 literals		21.4	branch misses	Branch misses
+W3 literals		0.637	cycles an instruction	Cycles an instruction
+W3 has		18,140	instructions	Instructions
+W3 has		8,925	cycles	Cycles
+W3 has		1.68	percent	Cycles spread
+W3 has		31.6	branch misses	Branch misses
+W3 has		0.492	cycles an instruction	Cycles an instruction
+W3 scrub		62,785	instructions	Instructions
+W3 scrub		39,470	cycles	Cycles
+W3 scrub		10.12	percent	Cycles spread
+W3 scrub		142.5	branch misses	Branch misses
+W3 scrub		0.629	cycles an instruction	Cycles an instruction
+W4 copy		258	instructions	Instructions
+W4 copy		221	cycles	Cycles
+W4 copy		2.67	percent	Cycles spread
+W4 copy		0.3	branch misses	Branch misses
+W4 copy		0.858	cycles an instruction	Cycles an instruction
+W4 filters		101,535	instructions	Instructions
+W4 filters		46,562	cycles	Cycles
+W4 filters		0.64	percent	Cycles spread
+W4 filters		100.2	branch misses	Branch misses
+W4 filters		0.459	cycles an instruction	Cycles an instruction
+W4 mask		320,964	instructions	Instructions
+W4 mask		171,287	cycles	Cycles
+W4 mask		3.37	percent	Cycles spread
+W4 mask		593.7	branch misses	Branch misses
+W4 mask		0.534	cycles an instruction	Cycles an instruction
+W4 scrub		325,889	instructions	Instructions
+W4 scrub		169,961	cycles	Cycles
+W4 scrub		7.13	percent	Cycles spread
+W4 scrub		540.9	branch misses	Branch misses
+W4 scrub		0.522	cycles an instruction	Cycles an instruction
+W4 all		747,149	instructions	Instructions
+W4 all		395,908	cycles	Cycles
+W4 all		2.33	percent	Cycles spread
+W4 all		1,665.4	branch misses	Branch misses
+W4 all		0.530	cycles an instruction	Cycles an instruction
+W5 numbers-count		4,832	instructions	Instructions
+W5 numbers-count		1,936	cycles	Cycles
+W5 numbers-count		9.98	percent	Cycles spread
+W5 numbers-count		2.7	branch misses	Branch misses
+W5 numbers-count		0.401	cycles an instruction	Cycles an instruction
+W5 numbers-typed		16,084	instructions	Instructions
+W5 numbers-typed		8,895	cycles	Cycles
+W5 numbers-typed		5.01	percent	Cycles spread
+W5 numbers-typed		11.2	branch misses	Branch misses
+W5 numbers-typed		0.553	cycles an instruction	Cycles an instruction
+W5 wide-fields		165,673	instructions	Instructions
+W5 wide-fields		68,970	cycles	Cycles
+W5 wide-fields		1.99	percent	Cycles spread
+W5 wide-fields		165.1	branch misses	Branch misses
+W5 wide-fields		0.416	cycles an instruction	Cycles an instruction
+W5 wide-json		44,791	instructions	Instructions
+W5 wide-json		14,358	cycles	Cycles
+W5 wide-json		6.88	percent	Cycles spread
+W5 wide-json		30.1	branch misses	Branch misses
+W5 wide-json		0.321	cycles an instruction	Cycles an instruction
+W5 held-store		181,822	instructions	Instructions
+W5 held-store		88,771	cycles	Cycles
+W5 held-store		6.02	percent	Cycles spread
+W5 held-store		219.4	branch misses	Branch misses
+W5 held-store		0.488	cycles an instruction	Cycles an instruction

@@ -1,0 +1,8 @@
+# source: benchmarks.md, hand-recorded run 27 Nov 2026
+subject	baseline	value	unit
+^%{TIMESTAMP_ISO8601} %{LOGLEVEL} %{GREEDYDATA}	grippo	0.010	s
+^%{TIMESTAMP_ISO8601} %{LOGLEVEL} %{GREEDYDATA}	grippo, a line	30	ns
+^%{TIMESTAMP_ISO8601} %{LOGLEVEL} %{GREEDYDATA}	rg -c	0.28	s
+%{SYSLOGTIMESTAMP} %{SYSLOGHOST} %{DATA}...: %{GREEDYDATA}, unanchored	grippo	0.097	s
+%{SYSLOGTIMESTAMP} %{SYSLOGHOST} %{DATA}...: %{GREEDYDATA}, unanchored	grippo, a line	291	ns
+%{SYSLOGTIMESTAMP} %{SYSLOGHOST} %{DATA}...: %{GREEDYDATA}, unanchored	rg -c	0.09-0.11 s	s

@@ -1,0 +1,16 @@
+# source: benchmarks.md, hand-recorded run (date not recorded)
+subject	baseline	value	unit
+combined access log	Hit	489	ns
+combined access log	Bar	620	ns
+combined access log	Real lines per line	622	ns
+combined access log	Bar per line	853	ns
+timestamp, level, message	Hit	178	ns
+timestamp, level, message	Bar	306	ns
+timestamp, level, message	Real lines per line	168	ns
+timestamp, level, message	Bar per line	421	ns
+firewall deny line	Hit	491	ns
+firewall deny line	Bar	678	ns
+firewall deny line	Real lines per line	1,303	ns
+firewall deny line	Bar per line	853	ns
+flow pair	Hit	371	ns
+flow pair	Bar	303	ns

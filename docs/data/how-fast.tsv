@@ -1,0 +1,24 @@
+# source: scripts/how_fast.py
+subject	baseline	value	unit	family	default_choice
+Run a stock grok pattern (^%{NAME}$)	the grok crate	38.3	ratio	patterns	
+Run a grok pattern	the grok crate	20.3	ratio	patterns	
+Read W3C log lines	the csv crate	14.4	ratio	formats	yes
+Test an address against a list of networks	a hand-written matcher that parses CIDRs per call	12.0	ratio	lookups	yes
+Split a JSON stream into records	serde_json	6.0	ratio	streams	yes
+Read CSV	the csv crate	5.3	ratio	formats	yes
+Run a stock grok pattern (^%{NAME}$)	regex captures	3.7	ratio	patterns	yes
+Write parsed fields as JSON	serde_json Value built by hand	3.5	ratio	formats	yes
+Parse a timestamp	chrono	3.5	ratio	timestamps	yes
+Split a MessagePack stream into records	rmp-serde	2.8	ratio	streams	yes
+Run a grok pattern	regex captures	2.6	ratio	patterns	yes
+Parse a timestamp	jiff	2.3	ratio	timestamps	
+Run a list of grok patterns	one regex a pattern	2.3	ratio	patterns	yes
+Find any of a word list	a regex alternation	2.3	ratio	lookups	
+Filter JSON records with a CEL expression	hand-written sonic-rs reads	2.0	ratio	filters	yes
+Find any of a word list	aho-corasick	1.9	ratio	lookups	yes
+Match a regex	the regex crate	1.7	ratio	patterns	yes
+Read a decimal number	str::parse	1.7	ratio	formats	yes
+Pick a matching CEL rule (first and matching)	hand-written sonic-rs reads and HashMap lookups	1.7	ratio	filters	yes
+Read a user agent	ua-parser	1.2	ratio	formats	yes
+Read HTTP headers (no body)	httparse	1.2	ratio	formats	yes
+Read INI, TOML, MessagePack or protobuf	the crate grippo wraps for each	about 1	ratio	formats	yes

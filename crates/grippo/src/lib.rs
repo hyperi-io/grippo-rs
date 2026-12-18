@@ -6,8 +6,8 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! Grok, regex, CEL and scrubbing on optimised tuned typed primitives.
-//! Up to 5 times faster than the stock Rust regex.
+//! Drop-in grok and regex, plus CEL and scrubbing, on optimised tuned typed primitives.
+//! Up to 5x faster on 8x less CPU than the stock Rust regex.
 //!
 //! Grok and regex are how a pattern is written, not how it runs. Every
 //! matcher and parser reports the [`Tier`] it runs on, and the regex

@@ -1,16 +1,9 @@
 # Where grippo came from
 
-grippo is a consolidation and port of the parser optimisation code from several components of HyperI's [Data Fusion Engine](https://hyperi.io/data-fusion-engine/), most of it from [dfe-transform-elastic](https://github.com/hyperi-io/dfe-transform-elastic), and of the lessons learned building it over three years. It is a standalone library with no dependency on that engine.
+grippo is built from a small set of typed primitives that each do one job: a byte scan, a literal set, a [field scanner](field.md) and a composed parser, with the regex engine as the fallback. The primitives are the parser optimisation code from several components of HyperI's [Data Fusion Engine](https://hyperi.io/data-fusion-engine/), most of it from [dfe-transform-elastic](https://github.com/hyperi-io/dfe-transform-elastic), consolidated and ported. grippo stands alone and has no dependency on that engine.
 
-## The approach
+grippo starts from what a rule pulls out: an address, a timestamp, a number or a run of text between two delimiters. Primitives lined up with those jobs beat a general engine, because each one does one job and carries none of the engine's baggage. grippo breaks a regex or grok pattern down into primitives, which is called [lowering](grok.md#what-lowers-to-native-steps) it, so existing rules run on them with no rewrite. A pattern that doesn't lower runs on the regex engine.
 
-The work started with the problem each rule needed to solve.
+A regex or glob reports its [tier](strmatch.md#tiers), from a fixed-offset check up to the backtracking engine, and `Grok::explain` says why a grok pattern stayed on the regex. A build can refuse a pattern on a slower tier than you allow, with `GrokBuilder::strict` or `StrMatcherBuilder::min_tier` and `OnBelowMin::Reject`. On x86_64, `cost::of` also gives a primitive's measured cost in nanoseconds.
 
-1. What is a rule trying to do? Look at the outcome. Almost every grok or regex, whatever the data, pulls out an address, a timestamp, a number or a run of text between two delimiters.
-2. That's where the performance is. A small set of primitives lined up with those common patterns beats a general engine, because each primitive does one job and carries none of the engine's baggage.
-3. So we built those primitives in native Rust and optimised them hard.
-4. Then a regex and grok extractor that breaks a pattern down into those primitives, so existing rules run on them with no rewrite.
-5. The primitives sit at different levels of abstraction, combination and cost: a byte scan, a literal set, a field scanner, a composed parser, and the regex engine as the fallback.
-6. And every choice is CPU cost based. Each pattern reports the tier it runs on and what it costs, and a build can refuse anything slower than you allow.
-
-[architecture.md](architecture.md) has how the parts fit, and [benchmarks.md](benchmarks.md) the measurements behind each decision.
+See [how the parts fit](architecture.md).

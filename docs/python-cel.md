@@ -1,37 +1,70 @@
 # Python patterns and CEL filters
 
-The reference for `StrMatcher`, `Program`, `ValueProgram`, `names` and `grippo.expr` in the Python binding. The [binding README](../grippo-py/README.md) has the example.
+The Python binding matches patterns with `StrMatcher` and filters records with `Program`, `ValueProgram` and `ProgramSet`, and reads CEL text with `names` and `grippo.expr`. The [binding README](../grippo-py/README.md) has a working example.
 
-`StrMatcher(pattern)` reads a regex as Rust's regex does. Without the `m` flag, `$` matches only at the very end, never before a final newline. Lookaround or a backreference doesn't build, and an empty pattern raises `ValueError`, since it would match everywhere. `is_match(text)` runs the cheapest check that gives the regex's answer, and `tier` names it: `Byte`, `Literal`, `LiteralSet` or `Regex`. `hint` says what would reach a faster one.
+`StrMatcher(pattern)` reads a regex as Rust's regex does.
+
+- Without the `m` flag, `$` matches only at the very end of the text, so a final newline stops it matching.
+- Lookaround or a backreference doesn't build.
+- An empty pattern raises `ValueError`, since it would match everywhere.
+
+`is_match(text)` runs the cheapest check that gives the regex's answer. [`tier`](strmatch.md#tiers) names that check (`Byte`, `Literal`, `LiteralSet` or `Regex`) and `hint` says what would reach a faster one.
 
 ## Compiling and evaluating
 
-- `Program.compile(text, *, allow_regex=False, root_presence=False, missing_parent_false=False, dotted_root_keys=False, fallback=False)` lowers a CEL filter to grippo's checks over raw JSON, with cel's meaning and no interpreter.
-- A form outside what grippo lowers, such as a macro or a comparison of two fields, raises `Refusal`. `why` says what the form is, `span` where it sits, in `str` indices, and `error_class` is `refused`, `malformed` for text that isn't an expression, or `limit` for nesting too deep.
+- `Program.compile(text, *, allow_regex=False, root_presence=False, missing_parent_false=False, dotted_root_keys=False, fallback=False)` [lowers](grok.md#what-lowers-to-native-steps) a CEL filter to grippo's checks over raw JSON. It has cel's meaning and no interpreter.
+- A form grippo doesn't lower raises `Refusal`. A macro or a comparison of two fields is one. `why` says what the form is and `span` where it sits, in `str` indices. `error_class` is `refused`, `malformed` (the text isn't an expression) or `limit` (text past a size, nesting or field-path limit).
 - `matches()` lowers only with `allow_regex=True`.
-- `fallback=True` runs a form grippo doesn't lower on cel-rust 0.16.1 inside grippo, reading only the root fields it names, and `engine` says `"lowered"` or `"cel"`. A `Refusal` then means cel can't compile it either, or it calls `matches()` without `allow_regex`.
-- `ValueProgram.compile` takes the same keywords, for an expression that gives a value. Its `eval` returns a `str`, `int` (a uint past 2**63 too), `float` (NaN and infinities too), `bool`, `None`, `list` or `dict`, and raises `ValueError` with the error's name.
-- `eval(record)` takes the record as `bytes` or `str`, or a parsed `Mapping`, and gives an `Outcome`. It's true only for a match, so an error reads as no match in an `if`, and `matches(record)` is `bool(eval(record))`. `ValueProgram.eval` and `ProgramSet.matching` take the same records.
-- A `Mapping` is written as JSON and read as `PathSet.read_mapping` reads it: keys are `str`, a value is a `str`, `bool`, `int`, `float`, `None`, list, tuple or `Mapping`, and a value of any other type is an object with no members. An `int` past 64 bits is the number `read_path` gives for its digits. A `float` that isn't finite is written as the string `read_mapping` reads it as (`"nan"`, `"inf"`, `"-inf"`), since JSON has no number for it, so an expression that compares that field errors or is false and every other field still reads. Nesting stops at 64 levels as JSON's does. The whole `Mapping` is written first, so a field no filter reads is still checked: a key that isn't a `str` raises `TypeError`, and a deeper record or an `int` of more digits than Python converts `ValueError`.
-- `Outcome.error` is `None` for true or false, else the name of the error cel would raise: `missing_root`, `missing_field`, `type_mismatch`, `malformed`, `overflow`, `conversion`, `out_of_range`, `duplicate_key`, `undeclared`, `function` or `other`.
-- The rest of the names: `out_of_range` for a division by zero or an index past the end, `undeclared` for a function cel doesn't declare, `function` for a function's own failure, `duplicate_key` for a map with two keys that are one key, or `other` for the rest of cel's errors.
+- `fallback=True` runs a form grippo doesn't lower on cel-rust inside grippo. It reads only the field paths the form names, and `engine` says `"lowered"` or `"cel"`. A `Refusal` then means cel can't compile the form either, it calls `matches()` without `allow_regex`, or it passes a limit.
+- `ValueProgram.compile` takes the same keywords, for an expression that gives a value. Its `eval` returns a `str`, `int` (including a uint past 2**63), `float` (including a scalar NaN or infinity), `bool`, `None`, `list` or `dict`. It raises `ValueError` with the error's name.
+- `eval(record)` gives an `Outcome`. It's true only for a match, so an error reads as no match in an `if`. `matches(record)` is `bool(eval(record))`.
+- `ValueProgram.eval` and `ProgramSet.matching` take the same records as `eval`.
+
+## Sets
+
+`ProgramSet.compile(texts, ...)` lowers many filters together with the keywords `Program.compile` takes, so each field they read is found once a record. `matching(record)` gives the place of every filter true on the record, in order. A refused filter is never listed, and an error counts as false.
+
+- `refused()` gives `(index, refusal)` for each text left out. With `fallback=True`, cel runs a text instead and only a text cel can't compile is listed.
+- A text that needs a field path past the 64 a set holds, prefixes included, raises `Refusal`. Its `index` is the text's place.
+
+## Records and errors
+
+A record is `bytes`, `str` or a parsed `Mapping`. A `Mapping` is written as JSON and read as `PathSet.read_mapping` reads it.
+
+- Keys are `str`. A value is a `str`, `bool`, `int`, `float`, `None`, list, tuple or `Mapping`. A value of any other type is an object with no members.
+- An `int` past 64 bits is the number `read_path` gives for its digits.
+- A `float` that isn't finite is written as the string `read_mapping` reads it as (`"nan"`, `"inf"` or `"-inf"`), since JSON has no number for it. An ordering of that field with a number errors, `==` with a number is false and `!=` is true. Every other field still reads.
+- A `Mapping` stops at 64 levels. Raw `bytes` or `str` stops at 128, and deeper is `malformed`.
+- The whole `Mapping` is written first, so a field no filter reads is still checked. A key that isn't a `str` raises `TypeError`. A deeper record or an `int` with more digits than Python converts raises `ValueError`.
+
+`Outcome.error` is `None` for true or false. Otherwise it names the error cel would raise:
+
+- `missing_root`, `missing_field`, `type_mismatch`, `malformed`, `overflow` and `conversion`.
+- `out_of_range` is a division by zero or an index past the end.
+- `undeclared` is a function cel doesn't declare, and `function` is a function's own failure.
+- `duplicate_key` is a map whose keys spell one JSON key, such as `1` and `"1"`, or hold two equal keys.
+- `other` is the rest of cel's errors.
 
 ## Explaining, presence and names
 
-- `explain()` names each check the filter runs, one line, for a startup log or a UI that shows what the runtime does.
+- `explain()` gives one line naming each check the filter runs, or `cel(<text>)` where cel runs the filter. Use it for a startup log or a UI that shows what the runtime does.
 - `has()` takes a member, `has(a.b)`, as cel does. `has(a)` on a bare name is rejected unless `root_presence=True`, which reads it as "the record has this root field".
-- `missing_parent_false=True` reads `has(a.b)` as `False`, not `missing_root`, when `a` is absent.
-- `dotted_root_keys=True` reads `a.b` as the root key `a.b` when the record has one, before the field `b` of `a`, as cel does. It costs up to 65% more a record on a filter that reads several paths, so it's off by default.
-- `Program.reads()` and `ValueProgram.reads()` give each field path the expression reads, as a list of its keys, once each, in the order the text first reads them. `has(a.b)` reads `["a", "b"]`, and a computed index ends the path before it, so `a[x]` reads `["a"]` and `["x"]`. Keys stay apart because a key can hold a dot.
-- `names(text)` gives a `Names` with `fields`, each path read once in the order first read as a string like `a.b` or `tags.k`, and `calls`, each a `Call` with `name`, `function` (what it resolves to, `optional.of` for `optional.of(1)`), `span` and `method`, in text order.
-- Text cel parses is read from the fallback's tree, other text from its tokens, so a form `Program` refuses reads too. A variable a comprehension binds is no field: `names('tags.exists(t, t == "hot")').fields` is `["tags"]`.
-- Text cel's lexer rejects, such as a vertical tab, a character outside a literal that isn't ASCII, or an unclosed string, raises `Refusal`, since neither engine compiles it.
+- `missing_parent_false=True` reads `has(a.b)` as `False` when `a` is absent. Otherwise it's `missing_root`.
+- `dotted_root_keys=True` reads `a.b` as the root key `a.b` when the record has one, before the field `b` of `a`, as cel does. It costs more a record on a filter that reads several paths, so it's off by default.
+- `Program.reads()` and `ValueProgram.reads()` give each field path the expression reads. A path is a list of its keys, listed once in the order the text first reads it. `has(a.b)` reads `["a", "b"]`. A computed index ends the path before it, so `a[x]` reads `["a"]` and `["x"]`. Keys stay apart because a key can hold a dot.
+- `names(text)` gives a `Names` with `fields` and `calls`. Each path in `fields` is a string such as `a.b` or `tags.k`, read once in the order first read. Each `Call` in `calls` has `name`, `function` (what it resolves to, `optional.of` for `optional.of(1)`), `span` and `method`, in text order.
+- `names` reads text cel parses from the fallback's tree and other text from its tokens, so it reads a form `Program` rejects as well. A variable a comprehension binds is no field: `names('tags.exists(t, t == "hot")').fields` is `["tags"]`.
+- Text cel's lexer rejects raises `Refusal`, since neither engine compiles it. A vertical tab, a character outside a literal that isn't ASCII and an unclosed string are examples.
 
 ## Syntax trees
 
-- `grippo.expr.parse(text, *, allow_regex=False, dotted_root_keys=False)` gives the tree of a CEL text as frozen `Node`s, with no cel type in them. A text `Program.compile(text, fallback=True)` refuses raises `Refusal` the same way, and a form grippo doesn't lower has a tree all the same.
+- `grippo.expr.parse(text, *, allow_regex=False, dotted_root_keys=False)` gives the tree of a CEL text as frozen `Node`s, with no cel type in them. A form grippo doesn't lower has a tree all the same. A text `Program.compile(text, fallback=True)` rejects raises `Refusal` here as well. `parse` has no `root_presence`, so a bare `has(a)` is rejected.
 - A `Node` has `kind` (`ident`, `select`, `index`, `call`, `literal`, `list`, `map`, `struct`, `unary`, `binary`, `ternary`, `comprehension` or `has`), `op`, `name`, `method`, `value`, `literal_type`, `path_segments`, `path`, `children` and `span`. `walk()` visits each node before its children.
-- `name` is the ident, the selected field, the called function, the struct's type or the loop variable, and a backtick-quoted name is its text as written. `span` is `(start, end)` in `str` indices, and the nodes cel makes for a macro's expansion span the whole call.
-- `path_segments` is the keys of an ident or a chain of selects on one, `("a", "b.c")` for ``a.`b.c` ``, and `path` the same in `PathSet`'s grammar, `a["b.c"]`. A path is syntactic: a comprehension's variable reads as one, and the caller decides what it binds.
-- `xs.all(x, x > 0)` is one `comprehension`, its children the range, the accumulator's start, the loop condition, the step and the result. A `map`'s entries are children in key, value order, and `Type{field: v}` is a `struct` with each field's name as a `string` literal child before its value.
-- `grippo.expr.check(text, **keywords)` takes `Program.compile`'s keywords and gives `Stats(nodes, max_comprehension_depth)` when `Program.compile` takes the text. Otherwise it raises `Refusal` with a `Diag(span, line, col, msg)` for each error cel made on `Refusal.diags`, `line` and `col` counted from 1.
+- `name` is the ident, the selected field, the called function, the struct's type or the loop variable. A backtick-quoted name is its text without the backticks, and `span` includes them. For a two-variable comprehension `name` is the first variable.
+- `span` is `(start, end)` in `str` indices. The nodes cel makes for a macro's expansion span the whole call.
+- `path_segments` is the keys of an ident or a chain of selects on one, `("a", "b.c")` for ``a.`b.c` ``. `path` is the same in `PathSet`'s grammar, `a["b.c"]`. A path is syntactic: a comprehension's variable reads as one, and the caller decides what it binds.
+- `xs.all(x, x > 0)` is one `comprehension`. Its children are the range, the accumulator's start, the loop condition, the step and the result.
+- A `map`'s entries are children in key, value order. `Type{field: v}` is a `struct` with each field's name as a `string` literal child before its value.
+- `grippo.expr.check(text, **keywords)` takes `Program.compile`'s keywords. It gives `Stats(nodes, max_comprehension_depth)` when `Program.compile` takes the text. Otherwise it raises `Refusal`, and `Refusal.diags` holds a `Diag(span, line, col, msg)` for each error cel made. For text cel parses that `Program.compile` still rejects, or text over 100,000 code points, it holds one `Diag` for grippo's refusal. `line` and `col` count from 1, and are 0 where `span` is `None`.
+
+See [CEL filters](expr.md) for the subset these calls lower and how errors read.

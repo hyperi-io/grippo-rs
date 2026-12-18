@@ -1,0 +1,14 @@
+# source: benchmarks.md, hand-recorded run 13 Dec 2026
+subject	baseline	value	unit	records
+nest	sonic get	1,261	instructions	128
+nest	sonic get_many	2,254	instructions	128
+nest	sonic Value	7,986	instructions	128
+nest	Paths	1,195	instructions	128
+idx	sonic get	5,900	instructions	128
+idx	sonic get_many	7,856	instructions	128
+idx	sonic Value	12,913	instructions	128
+idx	Paths	2,994	instructions	128
+mask	sonic get	26,476	instructions	22
+mask	sonic get_many	21,060	instructions	22
+mask	sonic Value	34,679	instructions	22
+mask	Paths	6,492	instructions	22

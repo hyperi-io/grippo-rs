@@ -1,0 +1,66 @@
+# source: crates/grippo/benches/threads.rs
+subject	baseline	value	unit	threads
+a plan, syslog > cef	an engine a thread	1.00	ratio	1
+a plan, syslog > cef	an engine a thread	1.00	ratio	2
+a plan, syslog > cef	an engine a thread	1.10	ratio	4
+a plan, syslog > cef	an engine a thread	1.04	ratio	8
+a plan, syslog > auto	an engine a thread	1.00	ratio	1
+a plan, syslog > auto	an engine a thread	1.00	ratio	2
+a plan, syslog > auto	an engine a thread	1.02	ratio	4
+a plan, syslog > auto	an engine a thread	1.11	ratio	8
+a Scrubber, clean line	an engine a thread	1.01	ratio	1
+a Scrubber, clean line	an engine a thread	1.00	ratio	2
+a Scrubber, clean line	an engine a thread	1.00	ratio	4
+a Scrubber, clean line	an engine a thread	1.02	ratio	8
+a Scrubber, a secret found	an engine a thread	1.05	ratio	1
+a Scrubber, a secret found	an engine a thread	1.12	ratio	2
+a Scrubber, a secret found	an engine a thread	1.07	ratio	4
+a Scrubber, a secret found	an engine a thread	1.08	ratio	8
+syslog > cef, counters recorded	an engine a thread	1.00	ratio	1
+syslog > cef, counters recorded	an engine a thread	1.20	ratio	2
+syslog > cef, counters recorded	an engine a thread	1.33	ratio	4
+syslog > cef, counters recorded	an engine a thread	1.30	ratio	8
+syslog > cef, counters recorded through plan.batch()	an engine a thread	1.00	ratio	1
+syslog > cef, counters recorded through plan.batch()	an engine a thread	1.00	ratio	2
+syslog > cef, counters recorded through plan.batch()	an engine a thread	1.08	ratio	4
+syslog > cef, counters recorded through plan.batch()	an engine a thread	1.04	ratio	8
+syslog > auto, counters recorded	an engine a thread	1.00	ratio	1
+syslog > auto, counters recorded	an engine a thread	1.22	ratio	2
+syslog > auto, counters recorded	an engine a thread	1.23	ratio	4
+syslog > auto, counters recorded	an engine a thread	1.42	ratio	8
+syslog > auto, counters recorded through plan.batch()	an engine a thread	0.99	ratio	1
+syslog > auto, counters recorded through plan.batch()	an engine a thread	1.00	ratio	2
+syslog > auto, counters recorded through plan.batch()	an engine a thread	1.12	ratio	4
+syslog > auto, counters recorded through plan.batch()	an engine a thread	1.10	ratio	8
+a Grok on native steps, a short line	an engine a thread	1.02	ratio	1
+a Grok on native steps, a short line	an engine a thread	1.03	ratio	2
+a Grok on native steps, a short line	an engine a thread	1.02	ratio	4
+a Grok on native steps, a short line	an engine a thread	1.04	ratio	8
+a Grok on native steps, a short line, first parsed on a worker	an engine a thread	1.00	ratio	1
+a Grok on native steps, a short line, first parsed on a worker	an engine a thread	1.00	ratio	2
+a Grok on native steps, a short line, first parsed on a worker	an engine a thread	0.98	ratio	4
+a Grok on native steps, a short line, first parsed on a worker	an engine a thread	1.01	ratio	8
+a Grok on native steps, an access-log line	an engine a thread	1.02	ratio	1
+a Grok on native steps, an access-log line	an engine a thread	1.02	ratio	2
+a Grok on native steps, an access-log line	an engine a thread	1.00	ratio	4
+a Grok on native steps, an access-log line	an engine a thread	0.94	ratio	8
+a Grok on the regex, a repeated group	an engine a thread	1.02	ratio	1
+a Grok on the regex, a repeated group	an engine a thread	1.03	ratio	2
+a Grok on the regex, a repeated group	an engine a thread	1.02	ratio	4
+a Grok on the regex, a repeated group	an engine a thread	1.05	ratio	8
+a Grok on the regex, a repeated group, first parsed on a worker	an engine a thread	1.00	ratio	1
+a Grok on the regex, a repeated group, first parsed on a worker	an engine a thread	1.18	ratio	2
+a Grok on the regex, a repeated group, first parsed on a worker	an engine a thread	1.09	ratio	4
+a Grok on the regex, a repeated group, first parsed on a worker	an engine a thread	1.10	ratio	8
+a Grok on native steps, counters recorded	an engine a thread	1.00	ratio	1
+a Grok on native steps, counters recorded	an engine a thread	1.23	ratio	2
+a Grok on native steps, counters recorded	an engine a thread	1.24	ratio	4
+a Grok on native steps, counters recorded	an engine a thread	1.91	ratio	8
+a plan of that Grok, counters recorded	an engine a thread	0.99	ratio	1
+a plan of that Grok, counters recorded	an engine a thread	1.40	ratio	2
+a plan of that Grok, counters recorded	an engine a thread	1.43	ratio	4
+a plan of that Grok, counters recorded	an engine a thread	1.56	ratio	8
+a plan of that Grok, counters recorded through plan.batch()	an engine a thread	1.00	ratio	1
+a plan of that Grok, counters recorded through plan.batch()	an engine a thread	1.00	ratio	2
+a plan of that Grok, counters recorded through plan.batch()	an engine a thread	1.00	ratio	4
+a plan of that Grok, counters recorded through plan.batch()	an engine a thread	1.01	ratio	8

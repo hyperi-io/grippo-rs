@@ -1,0 +1,37 @@
+# source: crates/grippo/examples/instr_scrub.rs
+subject	baseline	value	unit	measure
+json200-clean		19,279	instructions	Instructions
+json200-clean		7,297	cycles	Cycles
+json200-clean		1.53	percent	Cycles spread
+json200-clean		2.5	branch misses	Branch misses
+json200-clean		0.379	cycles an instruction	Cycles an instruction
+json1k-clean		90,817	instructions	Instructions
+json1k-clean		30,750	cycles	Cycles
+json1k-clean		2.49	percent	Cycles spread
+json1k-clean		24.2	branch misses	Branch misses
+json1k-clean		0.339	cycles an instruction	Cycles an instruction
+json200-secret		32,375	instructions	Instructions
+json200-secret		15,479	cycles	Cycles
+json200-secret		3.24	percent	Cycles spread
+json200-secret		13.6	branch misses	Branch misses
+json200-secret		0.478	cycles an instruction	Cycles an instruction
+text-plain		23,494	instructions	Instructions
+text-plain		8,642	cycles	Cycles
+text-plain		7.38	percent	Cycles spread
+text-plain		5.5	branch misses	Branch misses
+text-plain		0.368	cycles an instruction	Cycles an instruction
+fields-clean		24,277	instructions	Instructions
+fields-clean		11,823	cycles	Cycles
+fields-clean		3.53	percent	Cycles spread
+fields-clean		6.1	branch misses	Branch misses
+fields-clean		0.487	cycles an instruction	Cycles an instruction
+fields-secret		38,754	instructions	Instructions
+fields-secret		21,970	cycles	Cycles
+fields-secret		7.52	percent	Cycles spread
+fields-secret		16.3	branch misses	Branch misses
+fields-secret		0.567	cycles an instruction	Cycles an instruction
+fields-clone		995	instructions	Instructions
+fields-clone		404	cycles	Cycles
+fields-clone		1.46	percent	Cycles spread
+fields-clone		0.0	branch misses	Branch misses
+fields-clone		0.406	cycles an instruction	Cycles an instruction

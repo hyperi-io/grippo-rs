@@ -1,0 +1,17 @@
+# source: crates/grippo/benches/scrub.rs
+subject	baseline	value	unit
+no rule's keyword	before	3.66	us
+no rule's keyword	keys from separators	2.12	us
+no rule's keyword	keywords on a DFA	1.83	us
+a token rule's prefix with no token after it	before	3.74	us
+a token rule's prefix with no token after it	keys from separators	2.24	us
+a token rule's prefix with no token after it	keywords on a DFA	2.00	us
+a word the generic key rule looks for	before	4.13	us
+a word the generic key rule looks for	keys from separators	2.59	us
+a word the generic key rule looks for	keywords on a DFA	2.36	us
+that word with a value, which the rule's entropy floor drops	before	4.85	us
+that word with a value, which the rule's entropy floor drops	keys from separators	3.50	us
+that word with a value, which the rule's entropy floor drops	keywords on a DFA	3.32	us
+a token to redact	before	4.40	us
+a token to redact	keys from separators	3.09	us
+a token to redact	keywords on a DFA	2.86	us

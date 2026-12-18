@@ -21,11 +21,15 @@ mod cel_fallback_page {}
 #[doc = include_str!("../../../docs/compose.md")]
 mod compose_page {}
 
-#[cfg(all(doctest, feature = "convert"))]
+#[cfg(all(doctest, feature = "convert", feature = "parse"))]
 #[doc = include_str!("../../../docs/convert.md")]
 mod convert_page {}
 
-#[cfg(all(doctest, feature = "domain"))]
+#[cfg(all(doctest, feature = "strmatch"))]
+#[doc = include_str!("../../../docs/dialects.md")]
+mod dialects_page {}
+
+#[cfg(all(doctest, feature = "domain", feature = "uri"))]
 #[doc = include_str!("../../../docs/domain.md")]
 mod domain_page {}
 

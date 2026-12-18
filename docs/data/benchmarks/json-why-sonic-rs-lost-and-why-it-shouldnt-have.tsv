@@ -1,0 +1,14 @@
+# source: benchmarks.md, hand-recorded run 28 Nov 2026
+subject	baseline	value	unit
+300 real lines, mean 885 B	Default build	1.16	ratio
+300 real lines, mean 885 B	x86-64-v3 + pclmulqdq, fat LTO	1.07	ratio
+300 real lines, mean 885 B	Plus PGO and BOLT	1.18	ratio
+2,000 records as one array	Default build	1.27	ratio
+2,000 records as one array	x86-64-v3 + pclmulqdq, fat LTO	1.20	ratio
+2,000 records as one array	Plus PGO and BOLT	1.34	ratio
+nested, 256 B	Default build	1.38	ratio
+nested, 256 B	x86-64-v3 + pclmulqdq, fat LTO	1.24	ratio
+nested, 256 B	Plus PGO and BOLT	1.60	ratio
+flat, 4 KB	Default build	0.95	ratio
+flat, 4 KB	x86-64-v3 + pclmulqdq, fat LTO	0.83	ratio
+flat, 4 KB	Plus PGO and BOLT	0.75	ratio

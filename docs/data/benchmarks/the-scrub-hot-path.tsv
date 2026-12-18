@@ -1,0 +1,16 @@
+# source: crates/grippo/examples/instr_scrub.rs, crates/grippo/examples/instr_syslog.rs
+subject	baseline	value	unit	measure
+json200-clean		19,550	instructions	Instructions a call
+json200-clean		1,166	ns	Elapsed, ns a call
+json1k-clean		89,309	instructions	Instructions a call
+json1k-clean		4,890	ns	Elapsed, ns a call
+json200-secret		32,595	instructions	Instructions a call
+json200-secret		2,557	ns	Elapsed, ns a call
+text-plain		28,022	instructions	Instructions a call
+text-plain		1,743	ns	Elapsed, ns a call
+fields-clean		25,305	instructions	Instructions a call
+fields-clean		1,676	ns	Elapsed, ns a call
+fields-secret		39,835	instructions	Instructions a call
+fields-secret		3,207	ns	Elapsed, ns a call
+fields-clone		997	instructions	Instructions a call
+fields-clone		68.8	ns	Elapsed, ns a call

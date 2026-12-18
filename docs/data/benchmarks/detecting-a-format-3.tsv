@@ -1,0 +1,24 @@
+# source: crates/grippo/examples/instr_detect.rs
+subject	baseline	value	unit
+A line none takes	auto	554	instructions
+A line none takes	Detection	554	instructions
+syslog	auto	4,808	instructions
+syslog	Named chain	4,368	instructions
+syslog	Detection	+440	instructions
+syslog	Detection	+10.1	percent
+CEF	auto	14,748	instructions
+CEF	Named chain	14,424	instructions
+CEF	Detection	+323	instructions
+CEF	Detection	+2.2	percent
+LEEF	auto	10,484	instructions
+LEEF	Named chain	10,194	instructions
+LEEF	Detection	+289	instructions
+LEEF	Detection	+2.8	percent
+NDJSON	auto	40,217	instructions
+NDJSON	Named chain	38,777	instructions
+NDJSON	Detection	+1,440	instructions
+NDJSON	Detection	+3.7	percent
+XML	auto	436,409	instructions
+XML	Named chain	436,006	instructions
+XML	Detection	+403	instructions
+XML	Detection	+0.1	percent

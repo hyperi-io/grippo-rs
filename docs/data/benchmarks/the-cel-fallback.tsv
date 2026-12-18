@@ -1,0 +1,9 @@
+# source: crates/grippo/examples/instr_cel_parse.rs
+subject	baseline	value	unit	measure
+ANTLR only		516,655,125	instructions	Instructions
+default	ANTLR only	106,964,363	instructions	Instructions
+default	ANTLR only	-79.3	percent	Against ANTLR [%]
+expr-cel-pratt	ANTLR only	87,885,239	instructions	Instructions
+expr-cel-pratt	ANTLR only	-83.0	percent	Against ANTLR [%]
+cel::Program::compile	ANTLR only	493,361,304	instructions	Instructions
+cel::Program::compile	ANTLR only	-4.5	percent	Against ANTLR [%]

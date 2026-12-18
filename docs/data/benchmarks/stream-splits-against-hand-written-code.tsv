@@ -1,0 +1,24 @@
+# source: crates/grippo/examples/instr_msgpack_frame.rs
+subject	baseline	value	unit	measure
+split		992.0	instructions	Instructions before
+split		818.0	instructions	Instructions
+split		229.8	cycles	Cycles
+split-reuse		717.0	instructions	Instructions before
+split-reuse		642.0	instructions	Instructions
+split-reuse		143.1	cycles	Cycles
+split-chunk		468.3	instructions	Instructions before
+split-chunk		358.4	instructions	Instructions
+split-chunk		89.0	cycles	Cycles
+split-cut		483.8	instructions	Instructions before
+split-cut		378.6	instructions	Instructions
+split-cut		96.4	cycles	Cycles
+rmp-serde		1,053.7	instructions	Instructions
+rmp-serde		242.9	cycles	Cycles
+rmp-serde-chunk		1,000.8	instructions	Instructions
+rmp-serde-chunk		230.7	cycles	Cycles
+rmp-serde-cut		1,034.2	instructions	Instructions
+rmp-serde-cut		238.8	cycles	Cycles
+marker		287.0	instructions	Instructions
+marker		74.7	cycles	Cycles
+marker-chunk		243.1	instructions	Instructions
+marker-chunk		68.3	cycles	Cycles

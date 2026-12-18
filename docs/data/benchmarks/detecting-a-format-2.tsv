@@ -1,0 +1,8 @@
+# source: crates/grippo/benches/driver.rs
+subject	baseline	value	unit
+text, 1 KB, 16 grok formats registered	before	2,532	ns
+text, 1 KB, 16 grok formats registered	after	95.7	ns
+text, 1 KB, 64 grok formats registered	before	2,596	ns
+text, 1 KB, 64 grok formats registered	after	95.7	ns
+text under a syslog header, 1 KB, 64 grok formats registered	before	2,633	ns
+text under a syslog header, 1 KB, 64 grok formats registered	after	187.5	ns

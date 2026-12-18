@@ -1,0 +1,18 @@
+# source: crates/grippo/benches/costs.rs
+subject	baseline	value	unit
+Hit, 256 B	one-byte delimiters, before	169	ns
+Hit, 1 KB	one-byte delimiters, before	580	ns
+Miss, 256 B	one-byte delimiters, before	254	ns
+Miss, 1 KB	one-byte delimiters, before	969	ns
+Hit, 256 B	starts_with at each byte	275	ns
+Hit, 1 KB	starts_with at each byte	965	ns
+Miss, 256 B	starts_with at each byte	320	ns
+Miss, 1 KB	starts_with at each byte	1,236	ns
+Hit, 256 B	a table of bytes that can start a delimiter	234	ns
+Hit, 1 KB	a table of bytes that can start a delimiter	814	ns
+Miss, 256 B	a table of bytes that can start a delimiter	226	ns
+Miss, 1 KB	a table of bytes that can start a delimiter	873	ns
+Hit, 256 B	a scan of its own for one-byte delimiters	180	ns
+Hit, 1 KB	a scan of its own for one-byte delimiters	594	ns
+Miss, 256 B	a scan of its own for one-byte delimiters	184	ns
+Miss, 1 KB	a scan of its own for one-byte delimiters	666	ns

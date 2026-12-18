@@ -14,7 +14,7 @@ The target flags come from .cargo/config.toml and fat LTO from
 the result from a second run. Needs cargo-pgo, the llvm-tools-preview
 component, and llvm-bolt with merge-fdata for --bolt.
 
-    scripts/bench_optimised.py lines --features format-ndjson --bolt --run
+    scripts/bench_optimised.py lines --features format-ndjson,format-csv --bolt --run
 
 With --instructions it runs an instruction example (examples/instr_*.rs)
 instead: each arm under `perf stat -e instructions:u` at N and at 0,

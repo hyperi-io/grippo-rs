@@ -1,0 +1,12 @@
+# source: benchmarks.md, hand-recorded run (date not recorded)
+subject	baseline	value	unit
+syslog, text message	before	533	ns
+syslog, text message	after	239	ns
+syslog, JSON message	before	1,398	ns
+syslog, JSON message	after	857	ns
+JSON with a CEF event in one of twelve values	before	1,411	ns
+JSON with a CEF event in one of twelve values	after	827	ns
+the four formats in turn	before	2,110	ns
+the four formats in turn	after	1,177	ns
+ndjson > each:cef	before	736	ns
+ndjson > each:cef	after	639	ns

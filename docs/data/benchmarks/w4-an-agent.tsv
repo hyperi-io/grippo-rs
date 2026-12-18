@@ -1,0 +1,22 @@
+# source: crates/grippo-bench/benches/instr/w4.rs
+subject	baseline	value	unit	measure
+copy		259	instructions	Instructions an event, build host
+copy		0.08	percent	Spread
+copy		46.6	ns	Elapsed an event, quiet desktop
+copy		1.91	percent	Spread
+filters		100,700	instructions	Instructions an event, build host
+filters		0.00	percent	Spread
+filters		7,395.0	ns	Elapsed an event, quiet desktop
+filters		0.71	percent	Spread
+mask		244,648	instructions	Instructions an event, build host
+mask		0.00	percent	Spread
+mask		18,020.1	ns	Elapsed an event, quiet desktop
+mask		0.66	percent	Spread
+scrub		253,405	instructions	Instructions an event, build host
+scrub		0.06	percent	Spread
+scrub		18,277.1	ns	Elapsed an event, quiet desktop
+scrub		0.51	percent	Spread
+all		596,946	instructions	Instructions an event, build host
+all		0.06	percent	Spread
+all		45,561.5	ns	Elapsed an event, quiet desktop
+all		0.66	percent	Spread

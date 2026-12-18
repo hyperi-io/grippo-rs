@@ -1,0 +1,8 @@
+# source: benchmarks.md, hand-recorded run 27 Nov 2026
+subject	baseline	value	unit
+timestamp, level, message	grippo	175	ns
+timestamp, level, message	regexr	11,650	ns
+firewall deny line	grippo	584	ns
+firewall deny line	regexr	78,489	ns
+flow pair	grippo	284	ns
+flow pair	regexr	65,810	ns
