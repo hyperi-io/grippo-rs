@@ -40,9 +40,9 @@ Each error is a `ConvertError` variant: `NotInteger`, `OutOfRange`, `NotFloat`, 
 
 ## Java's readings
 
-`convert::java` reads text as Java does, through `Long.parseLong`, `Long.decode`, `Double.parseDouble` and `Float.parseFloat`. A pipeline that must give a Java ingest processor's answers uses it. Each row below was run on a Java ingest processor, version 9.2.2.
+`convert::java` reads text as Java does, through `Long.parseLong`, `Long.decode`, `Double.parseDouble` and `Float.parseFloat`. A pipeline that must give a Java ingest processor's answers uses it. Each row below was checked against a Java ingest processor.
 
-| Call | Trims whitespace | Differs from the default |
+| Call | Trims whitespace | Differs |
 | --- | --- | --- |
 | `java::parse_int(text)` | no, so `443` with a space either side is refused | `-0x1F` is -31. `0X1F` and `+0x1F` are refused. `1.9` is refused, as a JSON double sent to `long` is |
 | `java::parse_float(text, width)` | characters up to U+0020, as Java's `String.trim` does, so a no-break space stays | `NaN` and `Infinity` only in that case, so `inf` is refused. One `f`, `F`, `d` or `D` may end a decimal |
@@ -58,7 +58,7 @@ Two Java readings aren't taken: a hex float such as `0x1p3` is refused, and only
 A reading turns number text into a `grippo::number::Number`, and the conversions above aren't readings. `NumberReading` comes with `parse` or `record`:
 
 - `Exact` never rounds an integer. A whole number is `Int` when it fits `i64`, `UInt` past that when it fits `u64`, and past that it has no value, so the caller keeps the text. A typed column reads this, and so does `Record::value_exact`, which keeps the text as a string.
-- `Cel` reads a JSON number as cel 0.16.1 does, so a whole number past `u64` is the nearest double. A filter that has to agree with cel reads this, and so does `Record::value`.
+- `Cel` reads a JSON number as the cel crate does, so a whole number past `u64` is the nearest double. A filter that has to agree with cel reads this, and so does `Record::value`.
 
 ```rust
 use grippo::number::{Number, NumberReading};
@@ -74,7 +74,10 @@ Both take the same text: an optional `+` or `-`, digits with an optional point, 
 
 `number::number_from_hint`, which `FieldValue::number` calls, is `Exact` under the field's hint. `Int` reads whole text, so `1e5` is `None`, and `Float` reads any decimal as a float, so `3` is `Float(3.0)`. The hint says whole or float, never the spelling. `Cel` takes the spelling and ignores a hint.
 
-The table is every reading and conversion run on the same text. `Exact, Int hint` and `Exact, Float hint` are `FieldValue::number`, and the two `cel` columns are cel's `int(s)` and `double(s)` on a string. A test reads this table and holds each cell to the code, then runs the same checks on generated text and on the records in the corpus.
+Every reading and conversion run on the same text is in the table below. `Exact, Int hint` and `Exact, Float hint` are `FieldValue::number`, and the two `cel` columns are cel's `int(s)` and `double(s)` on a string. A test holds each cell to the code, then runs the same checks on generated text and on the records in the corpus.
+
+<details>
+<summary>All rows</summary>
 
 | Text | Exact | Cel | Exact, Int hint | Exact, Float hint | parse_int | java::parse_int | parse_float | java::parse_float | cel int() | cel double() |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -125,4 +128,8 @@ The table is every reading and conversion run on the same text. `Exact, Int hint
 | `""` | `None` | `None` | `None` | `None` | `NotInteger` | `NotInteger` | `NotFloat` | `NotFloat` | `error` | `error` |
 | `"-"` | `None` | `None` | `None` | `None` | `NotInteger` | `NotInteger` | `NotFloat` | `NotFloat` | `error` | `error` |
 
+</details>
+
 `parse_float` and cel's `double()` read `inf` and `NaN`, and neither reading does: a typed column has no use for them, and JSON has none. `java::parse_float` reads `NaN` and `Infinity` in that spelling. An `Ok(inf)` is a decimal past `f64`, which a reading gives as `None`.
+
+See [records and values](record.md) for how a record hands these calls its text.
