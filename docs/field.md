@@ -4,7 +4,7 @@ A field scanner reads one typed value at a known position: an IPv4 address, a nu
 
 | Modules | Features | Source | Full list |
 | --- | --- | --- | --- |
-| `grippo::field`, `grippo::time` | `field`, `time`, `time-tz` | `crates/grippo/src/sub/field/field/`, `crates/grippo/src/sub/field/time/` | `field::FIELDS`, printed in [replaces.md](replaces.md) |
+| `grippo::field`, `grippo::time` | `field`, `time`, `time-tz` | `crates/grippo/src/sub/field/field/`, `crates/grippo/src/sub/field/time/` | `field::FIELDS`, printed on [the replaces page](replaces.md) |
 
 ```rust
 use grippo::field::{Scan, field, validator};
@@ -25,15 +25,15 @@ assert!(check(b"192.168.1.255"));
 
 `scan(hay, at)` answers what the regex, anchored at `at`, would: `Match(end)`, `NoMatch` or `Defer`. Bytes before `at` are context, so a `\b` sees the character before the field. A lookaround the upstream definition has, such as `IPV4`'s `(?<![0-9])`, stays in `regex` as written. Each is an `Edge`, and the scan makes the check. The input must be valid UTF-8, which grok checks once per record.
 
-`Defer` happens in one place. A `UNIXPATH` segment holds a non-ASCII byte, which is in the path only if it is a Unicode letter, mark or digit, so the caller runs the regex for that span. On ASCII input a field never defers. Every numeric field reads `[0-9]`, so a Unicode digit is no digit and never defers. `\w`, `\b` and `\s` use the regex engine's Unicode tables, so a non-ASCII letter or space is answered natively.
+`Defer` happens in one place. A `UNIXPATH` segment with a non-ASCII byte is in the path only if the byte is a Unicode letter, mark or digit, so the caller runs the regex for that span. On ASCII input a field never defers. Every numeric field reads `[0-9]`, so a Unicode digit is no digit and never defers. `\w`, `\b` and `\s` use the regex engine's Unicode tables, so a non-ASCII letter or space is answered natively.
 
 A field's answer is the regex's first one, leftmost-first. Inside a longer pattern the regex can back into a field to try another length. The grok planner lowers a capture where it can't, so one answer is enough.
 
-A property test holds every answer that isn't `Defer` to the regex's, and a second does so on lines with a byte that isn't UTF-8 in them. The regex reads whole characters only, so a text field stops at such a byte, and the checked IPv6 fields defer beside one.
+A property test holds every answer that isn't `Defer` to the regex's. A second does so on lines with a byte that isn't UTF-8. The regex reads whole characters only, so a text field stops at such a byte and the checked IPv6 fields defer beside one.
 
 ## Where the definitions differ
 
-The definitions are the ones grok patterns have long used under these names. [provenance.md](provenance.md) and `NOTICE` credit their source. Five kinds of change, three to stay on the linear engine and two to read characters as a value converts them, each still exact in its field:
+The definitions are the ones grok patterns have long used under these names, and [provenance](provenance.md) and `NOTICE` credit their source. Some changes keep a definition on the linear engine, and the last two read characters as a value converts them. Each is still exact in its field:
 
 - `BASE16NUM` drops its lookbehind.
 - `WINPATH` drops an atomic group that its first byte decides.
@@ -45,15 +45,15 @@ Two definitions match more than upstream. `TIMESTAMP_ISO8601` takes an offset of
 
 `NUMBER` and `BASE10NUM` read `1.234,56` as `1.234`, `1,234.56` as `1` and `1e5` as `1`, and `IPV6` reads `::ffff:192.168.1.1` as `::ffff:192`, as upstream does. `validate(true)` reads the address whole.
 
-`EMAILLOCALPART` is the grok library's ECS definition, not the legacy one: dot-separated runs of RFC 5322 `atext` (letters, digits and ``!#$%&'*+-/=?^_`{|}~``), the first at most 64 characters and each after at most 62. ECS also caps the runs at 64, which grippo leaves out because it multiplies the NFA states of an access-log pattern eightfold. So `a@b.co` and `o'brien@example.ie` match whole, and `;`, `<` and `,` end the local part.
+`EMAILLOCALPART` is the grok library's ECS definition and not the legacy one: dot-separated runs of RFC 5322 `atext` (letters, digits and ``!#$%&'*+-/=?^_`{|}~``), the first at most 64 characters and each after at most 62. grippo leaves out ECS's cap of 64 on the runs. So `a@b.co` and `o'brien@example.ie` match whole, and `;`, `<` and `,` end the local part.
 
-`EMAILADDRESS` is that local part, an `@` and a `HOSTNAME`, not all of RFC 5322: a quoted local part and an `[address]` domain don't match. To mask addresses, use scrub's email rule ([scrub.md](scrub.md)), not this field.
+`EMAILADDRESS` is that local part, an `@` and a `HOSTNAME`, and not all of RFC 5322: a quoted local part and an `[address]` domain don't match. To mask addresses, use [scrub's email rule](scrub.md) and not this field.
 
-Grok's `wide_ipv6_zone(true)` replaces `IPV6`, `IP` and `IPORHOST` with ones whose zone id runs to the end of the line, and `atomic_number(true)` reads `NUMBER` and `BASE10NUM` as atomic groups. [grok.md](grok.md) has both.
+Grok's `wide_ipv6_zone(true)` replaces `IPV6`, `IP` and `IPORHOST` with ones whose zone id runs to the end of the line, and `atomic_number(true)` reads `NUMBER` and `BASE10NUM` as atomic groups. See [IP addresses](grok.md#ip-addresses) and [numbers](grok.md#numbers) on the grok page.
 
-`validator(name)` gives a stricter check for `IPV4`, `IPV6`, `IP`, `IPORHOST` and `PORT`: octets up to 255, an address `std::net::Ipv6Addr` reads (then an optional `%zone`), ports up to 65535. A value with a `:` is IPv6 for `IP` and `IPORHOST`, and `IPORHOST` lets any other value through as a host name. `IPV4`, and the IPv4 half of `IP` and `IPORHOST`, range-check their octets in the regex, as upstream does, so the validator adds nothing there. For IPv6 and ports it steps away from the regex on purpose. Call it on a matched value where a sender's addresses must be real ones, or build grok with `validate(true)` to read IPv6 addresses whole in `IPV6`, `IP` and `IPORHOST`.
+`validator(name)` gives a stricter check for `IPV4`, `IPV6`, `IP`, `IPORHOST` and `PORT`: octets up to 255, an address `std::net::Ipv6Addr` reads (then an optional `%zone`), and ports up to 65535. A value with a `:` is IPv6 for `IP` and `IPORHOST`, and `IPORHOST` lets any other value through as a host name. `IPV4` and the IPv4 half of `IP` and `IPORHOST` range-check their octets in the regex, as upstream does, so the validator adds nothing there. For IPv6 and ports it steps away from the regex on purpose. Call it on a matched value where a sender's addresses must be real ones. Or build grok with `validate(true)` to read IPv6 addresses whole in `IPV6`, `IP` and `IPORHOST`.
 
-The validator sees the matched text only, so `2001:db8::1x` still scans as `2001:db8::1` and passes. `checked(name)` gives the field that grok's `validate(true)` reads in place of `field(name)`, for `IPV6`, `IP` and `IPORHOST`: it takes an IPv6 address in its longest form with no word character beside it, and refuses one that a `:` or `.` beside it would extend (`Edge::Ipv6Before` and `Edge::Ipv6After`). grippo-py's `Field(..., validate=True)` reads it.
+The validator sees the matched text only, so `2001:db8::1x` still scans as `2001:db8::1` and passes. `checked(name)` gives the field that grok's `validate(true)` reads in place of `field(name)`, for `IPV6`, `IP` and `IPORHOST`. It takes an IPv6 address in its longest form with no word character beside it. It refuses one that a `:` or `.` beside it would extend (`Edge::Ipv6Before` and `Edge::Ipv6After`). grippo-py's `Field(..., validate=True)` reads it.
 
 ## IP networks
 
@@ -75,7 +75,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - An address of the other family is never inside, and an IPv4-mapped IPv6 address against an IPv4 network is the other family. A mapped network such as `::ffff:0:0/96` is IPv6. CEL refuses it, and IANA's special-purpose registry lists it.
 - `contains_network(&other)` says whether every address of `other` is inside.
 
-The tests hold every `cidr` row of the CEL conformance suite, and every address in the corpus against each IANA special-purpose row, read bit by bit.
+The tests hold `IpNetwork` to every `cidr` row of the CEL conformance suite, and to each IANA special-purpose row on every address in the corpus.
 
 ### Sets of networks
 
@@ -96,41 +96,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - An IPv4 address and its IPv4-mapped IPv6 form are one address, unlike in `IpNetwork::contains`. `IpSet::with_families(entries, Families::Apart)` reads them as two, as `IpNetwork::contains` does: `::/0` holds no IPv4 address, and `::ffff:10.0.0.0/104` is an IPv6 network.
 - The rustdoc lists each range name's blocks. IPv6 `private` is `fd00::/8`, so add `fc00::/7` for all of RFC 4193.
 - A bad entry fails the build with its place in the list, a prefix on an IPv4-mapped address included unless the families are apart.
-
 - `network_direction` drops a `%zone` suffix and `IpAddr` refuses one, so strip it before the lookup.
 
-The tests check each corpus address `IpAddr` reads against every name using answers from `network_direction`'s code, plus the 49 directions in the upstream integration tests.
+The tests check each corpus address `IpAddr` reads against every name, using answers from `network_direction`'s code and the directions in the upstream integration tests.
 
 ## Timestamps to instants
 
 With the `time` feature, `time::parse(&format, bytes, &defaults)` turns a timestamp into a `Stamp`, whose `timestamp` is the `jiff::Timestamp`.
 
-| `TimeFormat` | Reads |
-| --- | --- |
-| `Iso(IsoProfile::GROK)` | What grok's `TIMESTAMP_ISO8601` matches, comma fractions, `+1100` offsets and `+1100` after a space included, and RFC 3339's lowercase `t` and `z` and an offset of hours alone, `+10`. An offset past 23:59 is an error. A leap second, `:60`, reads as `:59`, as it does in `HttpDate`, `Syslog`, `Strptime` and `Java`. The `Chrono` dialect keeps chrono's own reading, and `JAVA_STRICT` and `STRICT` refuse it |
-| `Iso(IsoProfile::JAVA_STRICT)` | `GROK` with `T` and `Z` upper case and no space for the `T`, as the Java reference's `ISO8601` date format reads it. A date alone, `2025-03-01`, is midnight in `TimeDefaults::zone` |
-| `Iso(IsoProfile::STRICT)` | `T`, `t` or a space, `:SS` required, a `.` fraction only, and no offset, `Z`, `z`, `+HH`, `+HHMM` or `+HH:MM` |
-| `Iso(profile)` | Any other mix of those rules. See [ISO profiles](#iso-profiles) |
-| `HttpDate`, `Syslog` | What the grok field of that name matched |
-| `Epoch(unit)` | Seconds, milliseconds, microseconds or nanoseconds, with an optional fraction, a leading `+` and an exponent (`1.7e9`). `Auto` picks the unit by size. `FileTime` and `DotNetTicks` read Windows tick counts: 100 ns from 1601 and from year 1. Other units count from other epochs. See [Counts from other epochs](#counts-from-other-epochs) |
-| `MsJsonDate` | `/Date(ms)/` or `/Date(ms+hhmm)/`, as .NET and Windows PowerShell 5.1 write a JSON date, each `/` with or without its `\` |
-| `Tai64n` | A TAI64N label, 24 hex digits after the `@` daemontools and runit write, which may be left off |
-| `Rfc2822` | The date form mail and HTTP headers write. A zone name reads through `ZoneNames::abbreviation`. See [Zone names](#zone-names) |
-| `Strptime(format)` | A strptime format in jiff's dialect, from `TimeFormat::strptime` |
-| `Java(pattern)` | A Java-style date pattern such as `yyyy-MM-dd'T'HH:mm:ss.SSSXXX` |
-| `Chrono(format)` | A strptime format read exactly as chrono 0.4.45 reads it, `%f` and `%s` and all. See [Chrono formats](#chrono-formats) |
+A `TimeFormat` reads ISO 8601 text through four forms:
+
+- `Iso(IsoProfile::GROK)` reads what grok's `TIMESTAMP_ISO8601` matches, comma fractions and `+1100` offsets included, with `+1100` allowed after a space. It also reads RFC 3339's lowercase `t` and `z` and an offset of hours alone, `+10`. An offset past 23:59 is an error. A leap second, `:60`, reads as `:59`, as it does in `HttpDate`, `Syslog`, `Strptime` and `Java`. The `Chrono` dialect keeps chrono's own reading, and `JAVA_STRICT` and `STRICT` refuse it.
+- `Iso(IsoProfile::JAVA_STRICT)` reads `GROK` with `T` and `Z` upper case and no space for the `T`, as the Java reference's `ISO8601` date format does. A date alone, `2025-03-01`, is midnight in `TimeDefaults::zone`.
+- `Iso(IsoProfile::STRICT)` reads `T`, `t` or a space, requires `:SS`, takes a `.` fraction only, and takes no offset, `Z`, `z`, `+HH`, `+HHMM` or `+HH:MM`.
+- `Iso(profile)` reads any other mix of those rules. See [ISO profiles](#iso-profiles).
+The other formats read these:
+
+- `HttpDate` and `Syslog` read what the grok field of that name matched.
+- `Epoch(unit)` reads seconds, milliseconds, microseconds or nanoseconds, with an optional fraction, a leading `+` and an exponent (`1.7e9`). `Auto` picks the unit by size. `FileTime` and `DotNetTicks` read Windows tick counts, 100 ns from 1601 and from year 1. Other units count from other epochs. See [Counts from other epochs](#counts-from-other-epochs).
+- `MsJsonDate` reads `/Date(ms)/` or `/Date(ms+hhmm)/`, as .NET and Windows PowerShell 5.1 write a JSON date, each `/` with or without its `\`.
+- `Tai64n` reads a TAI64N label, 24 hex digits after the `@` that daemontools and runit write, which may be left off.
+- `Rfc2822` reads the date form mail and HTTP headers write. A zone name reads through `ZoneNames::abbreviation`. See [Zone names](#zone-names).
+- `Strptime(format)` reads a strptime format in jiff's dialect, from `TimeFormat::strptime`.
+- `Java(pattern)` reads a Java-style date pattern such as `yyyy-MM-dd'T'HH:mm:ss.SSSXXX`.
+- `Chrono(format)` reads a strptime format exactly as chrono 0.4 does, `%f` and `%s` and all. See [Chrono formats](#chrono-formats).
 
 `TimeFormat::strptime(dialect, format)` translates a format written in another strptime dialect (`PercentL`, `Ctime` or `PercentN`), such as `%L` or `%3N`. It rejects a directive jiff can't read, such as a zone abbreviation (`%Z`), a locale form (`%c`) or `%?`, when the format is built, in jiff's own dialect as in the others, so a bad config fails at load and never per record. It is the only way to build a `StrptimeFormat`, which holds the text it reads by (`as_str()`).
 
 ### ISO profiles
 
-`IsoProfile` has eight switches over one ISO 8601 reader: `loose_separator` (`t` or a space for `T`), `seconds_optional` (seconds left out, or the colon before them missing), `leap_second` (`:60` as `:59`, or refused), `any_fraction_mark` (`,` and `:` as well as `.`), `lower_z`, `spaced_offset` and `one_digit_second` (one digit of seconds with or without the colon, `10:00:5` or `10:005`, as grok's `TIMESTAMP_ISO8601` matches and only `GROK` takes) and `time_optional` (a date alone as midnight, which only `JAVA_STRICT` takes). Every profile reads `YYYY-MM-DDTHH:MM`, a `.` fraction cut to 9 digits, and `Z`, `+HH`, `+HHMM` or `+HH:MM` up to 23:59. A text with no offset takes the defaults' zone.
+`IsoProfile` has switches over one ISO 8601 reader: `loose_separator` (`t` or a space for `T`), `seconds_optional` (seconds left out, or the colon before them missing), `leap_second` (`:60` as `:59`, or refused), `any_fraction_mark` (`,` and `:` as well as `.`), `lower_z`, `spaced_offset` and `one_digit_second` (one digit of seconds with or without the colon, `10:00:5` or `10:005`, as grok's `TIMESTAMP_ISO8601` matches and only `GROK` takes) and `time_optional` (a date alone as midnight, which only `JAVA_STRICT` takes). Every profile reads `YYYY-MM-DDTHH:MM`, a `.` fraction cut to 9 digits, and `Z`, `+HH`, `+HHMM` or `+HH:MM` up to 23:59. A text with no offset takes the defaults' zone.
 
 Take `GROK`, `JAVA_STRICT` or `STRICT`, or start from one and set the fields. The tests hold `STRICT` to a regex of its rules on every ISO-like text in the corpus.
 
 Text a format doesn't read is `TimeError::Shape`, or `TimeError::Syntax` where jiff reads it, as for `Rfc2822` and `Strptime`. A date or time that can't be, such as 30 February, is `TimeError::Range`. The ISO reader holds the date to its range before it reads the rest, so text with a date that can't be and an ending it can't read is `Range`.
 
-`time::parse_any(&formats, bytes, &defaults)` tries a list of formats in order and the first that reads the text wins, as a config that accepts ISO 8601, then epoch milliseconds, then a pattern does. A text a format doesn't fit, or whose field is out of range, passes to the next, so `13/02/2026` fails `%m/%d` and reads as `%d/%m`. A text that fit and then met a rule stops the list with that error: `TimeError::Zone` for a zone name that is unknown or ambiguous, `TimeError::Dst` for a gap or fold under `DstRule::Reject`, and `TimeError::NoYear`. With none read, the error is the last format's.
+`time::parse_any(&formats, bytes, &defaults)` tries a list of formats in order, and the first that reads the text wins. Use it for a config that accepts ISO 8601, then epoch milliseconds, then a pattern. A text a format doesn't fit, or whose field is out of range, passes to the next, so `13/02/2026` fails `%m/%d` and reads as `%d/%m`. A text that fit and then met a rule stops the list with that error: `TimeError::Zone` for a zone name that is unknown or ambiguous, `TimeError::Dst` for a gap or fold under `DstRule::Reject`, and `TimeError::NoYear`. With none read, the error is the last format's.
 
 `time::parse_value(&format, &value, &defaults)` takes a `grippo::Value` from a record read. A string is read as `parse` reads its text, and a number as the digits it prints, so `1700000000` under `EpochUnit::Seconds` is an instant and under a date pattern is refused. A bool, a null, a list or a map is `TimeError::Shape`.
 
@@ -210,21 +211,22 @@ A label is 16 hex digits of seconds and 8 of nanoseconds, with or without the `@
 
 | Letters | Reads |
 | --- | --- |
-| `yyyy`, `uuuu`, `yy` | The year. Four letters need four digits of the year's own, so `23` and `-023` fail and fall through to a `yy` format. `yy` reads 2000 to 2099, as java.time's base 2000 does |
+| `yyyy`, `uuuu`, `yy` | The year. Four letters need four digits of the year's own, so `23` and `-023` fail and fall through to a `yy` format. `yy` reads 2000 to 2099 |
 | `M`, `MM`, `MMM`, `MMMM`, and `L` the same | The month as digits, `Nov` or `November` |
 | `d`, `dd`, `D` | The day of the month, or of the year |
 | `E` to `EEE`, `EEEE` | `Mon` or `Monday`, read and ignored: the date comes from the numbers |
-| `H`, `h` with `a` | The hour, 24-hour or 12-hour with `AM` or `PM`. An `a` beside `H` or `k` must agree with it, so `14:30 AM` and `02:30 PM` under `HH:mm a` fail, as java.time refuses them |
+| `H`, `h` with `a` | The 24-hour or 12-hour clock hour. An `a` beside `H` or `k` must agree: `14:30 AM` and `02:30 PM` fail under `HH:mm a`, as in java.time |
 | `k` | The clock hour, 1 to 24, where 24 is hour 0 |
 | `m`, `s` | The minute and second |
-| `S` to `SSSSSSSSS` | Fraction digits. Any count reads, so `.SSS` takes `.25`. `StrptimeDialect::JavaStrict` reads exactly as many as there are letters, as java.time does, so `.SSS` takes `.250` and refuses `.25` and `.2500` |
+| `S` to `SSSSSSSSS` | Fraction digits. Any count reads, so `.SSS` takes `.25` |
+| `S` to `SSSSSSSSS` under `StrptimeDialect::JavaStrict` | Exactly as many digits as letters, as java.time does, so `.SSS` takes `.250` and refuses `.25` and `.2500` |
 | `n`, `N` | Nanoseconds as a count: `.9196243` is 9,196,243 ns |
 | `X`, `x`, `Z` | A numeric offset up to 18 hours, its minutes and seconds up to 59: `+11`, `+1100` or `+11:00`. `X` and `ZZZZZ` take `Z` for zero |
 | `z`, `v`, `VV`, `ZZZZ` | A zone name: `UTC`, `GMT+01:00`, an abbreviation with one offset such as `AEST` or `PST`, an IANA id, or an offset |
 | `G` | The era, `AD` or `BC`, where `BC` counts the year back from year 0 |
-| `Y` | A week-based year. Its month and day digits are read and dropped, and the date is the Sunday on or before 1 January, as Java resolves it. Joda's `YYYY` was the year, so write `yyyy` |
+| `Y` | A week-based year. Its month and day digits are read and dropped, and the date is the Sunday on or before 1 January |
 
-`'T'` is literal text and `''` a quote. `[...]` is an optional section, nested or not, read where it stands and skipped when the rest then doesn't read, so the fullest reading wins. Past 1,024 readings the pattern is an error.
+`'T'` is literal text and `''` a quote. `[...]` is an optional section, nested or not, read where it stands and skipped when the rest then doesn't read, so the fullest reading wins. Past 1,024 readings the pattern is an error. Joda's `YYYY` was the year, so write `yyyy`.
 
 Java resolves some patterns to less than they spell, and so does this:
 
@@ -244,7 +246,7 @@ Day 31 of November is an error.
 
 ## Chrono formats
 
-`TimeFormat::strptime(StrptimeDialect::Chrono, format)` reads a format as chrono 0.4.45 does, for text a consumer reads today with `NaiveDateTime::parse_from_str` or a pipeline language's `parse_timestamp`. The jiff dialect reads some of the same letters differently, and stays as it is.
+`TimeFormat::strptime(StrptimeDialect::Chrono, format)` reads a format as chrono 0.4 does, for text a consumer reads today with `NaiveDateTime::parse_from_str` or a pipeline language's `parse_timestamp`. The jiff dialect reads some of the same letters differently, and stays as it is.
 
 - `%f` counts nanoseconds, so `%S.%f` reads `01.5` as 5 ns. `%.f` reads it as half a second.
 - `%3f`, `%6f`, `%9f`, `%.3f`, `%.6f` and `%.9f` read exactly that many digits.
@@ -263,7 +265,7 @@ Dates are chrono's proleptic Gregorian ones, but an instant has to be one jiff h
 
 | `RenderFormat` | Writes |
 | --- | --- |
-| `Rfc3339(fraction)` | `2026-11-30T10:00:00.000+10:00`, with `Z` where the offset is zero. An offset's seconds are cut and the time is the one at the cut offset, so the text is the instant |
+| `Rfc3339(fraction)` | `2026-11-30T10:00:00.000+10:00`, with `Z` for a zero offset. An offset's seconds are cut, and the time is the one at the cut offset |
 | `EpochSeconds` | `1764496800`, and the fraction where the instant has one, sign on the whole: `-0.5` is half a second before 1970 |
 | `EpochMillis`, `EpochMicros`, `EpochNanos` | A whole count, rounded down |
 | `Date` | The date in the zone, `2026-11-30` |

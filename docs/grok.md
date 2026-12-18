@@ -118,29 +118,50 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Captures
 
-- `%{NAME:field}` writes `field`, and `%{NAME:[a][b]}` writes `a.b`. A dot inside a bracket is part of the key: `%{NAME:[a.b][c]}` writes `["a.b"].c` ([parse.md](parse.md#field-names)). `%{NAME}` writes nothing.
+- `%{NAME:field}` writes `field`, and `%{NAME:[a][b]}` writes `a.b`. A dot inside a bracket is part of the key: `%{NAME:[a.b][c]}` writes `["a.b"].c` (see [field names](parse.md#field-names)). `%{NAME}` writes nothing.
 - `:int`, `:long` and `:integer` hint `Int`, `:float`, `:double` and `:number` `Float`, `:boolean` `Bool`. The sink decides what to store.
 - `:lowercase` and `:uppercase` change an ASCII value's case, and `:nullif(-)` writes nothing when the value is `-`.
-- `%{:ts:date(%d/%b/%Y:%H:%M:%S %z)}` builds the matcher from a strptime format in jiff's dialect and hints `Timestamp`. `%{NAME:ts:date(...)}` keeps `NAME`'s matcher and takes the hint. `%{:ts:chrono(FORMAT)}` does the same for a chrono-dialect format ([field.md](field.md#chrono-formats)), with the `time` feature.
+- `%{:ts:date(%d/%b/%Y:%H:%M:%S %z)}` builds the matcher from a strptime format in jiff's dialect and hints `Timestamp`. `%{NAME:ts:date(...)}` keeps `NAME`'s matcher and takes the hint. `%{:ts:chrono(FORMAT)}` does the same for a chrono-dialect format, with the `time` feature (see [chrono formats](field.md#chrono-formats)).
 - `%{NAME:field=regex}` defines `NAME` inside the pattern, at the first `=` outside a suffix's parentheses, so `%{NOTSPACE:v:nullif(=)}` is a filter. An inline `(?<name>...)` captures as well.
 - A name captured twice collects both values. A name in two branches of an alternation writes the branch that matched.
 - A group that took no part writes nothing. One that matched nothing writes the empty string, unless `GrokBuilder::drop_empty(true)` is set: then it writes nothing too.
 
-The library has two sources. The pattern files are built into the `grok` feature, beside the field definitions and grippo's own formats. The files are derived from the upstream grok pattern library, with corrections, and `formats` is grippo's own, each definition written from its format's documentation. The names with a native scanner, such as `IPV4` and `NUMBER`, take the definition grok patterns have long used, as [field.md](field.md#where-the-definitions-differ) and [provenance.md](provenance.md) say. `Library::add` and `add_file` add or replace definitions, and `add_json` reads a JSON object of `"NAME": "definition"` pairs. Where a format's documentation and an older definition of the same name disagree, the documentation wins. `SYSLOG5424SD` follows RFC 5424. `SYSLOG5424PRI` and `PROG` keep the upstream library's wider reading: any number, and a tag that runs through a `:`. A caller that wants either narrower defines the name itself.
+## The pattern library
 
-`IPV4`, and the IPv4 half of `IP` and `IPORHOST`, take each octet 0 to 255 with leading zeros allowed, as the upstream library does, so `999.1.1.1` doesn't match. The check is in the definition, so a later alternative still gets its turn, and `IPORHOST` takes `999.1.1.1` as a host name. As upstream, `IPV4` refuses only a digit on either side: `10.0.0.1host` and `abc10.0.0.1` give `10.0.0.1`, and `1.2.3.4567` gives no match.
+The library is built into the `grok` feature. Most of it is derived from the upstream grok pattern library, with corrections. The `formats` set is grippo's own, each definition written from its format's documentation. A name with a native scanner, such as `IPV4` or `NUMBER`, takes the definition grok patterns have long used (see [where the definitions differ](field.md#where-the-definitions-differ) and [provenance](provenance.md)).
 
-`IPV6` ends its zone, the `%name` after an address, at the first character RFC 6874 leaves reserved, so `fe80::1%eth0 up` ends before the space. `GrokBuilder::wide_ipv6_zone(true)` reads the zone of `IPV6`, of the IPv6 half of `IP` and of `IPORHOST` as a `%` and every character to the end of the line, as the upstream library does. What follows the zone can still take the end of the line back, so `^%{IPV6:a} up$` on `fe80::1%eth0 up` gives `fe80::1%eth0`. It runs on native steps. With `validate(true)` as well, the address is read whole as below, with its zone still running to the end of the line.
+`Library::add` and `add_file` add or replace definitions. `add_json` reads a JSON object of `"NAME": "definition"` pairs.
 
-`NUMBER` and `BASE10NUM` give digits back to what follows, so `^%{NUMBER:a}%{INT:b}$` takes `1234` and `5` from `12345`. `GrokBuilder::atomic_number(true)` reads both as atomic groups, as the upstream library does: a number keeps its longest match, and that pattern matches nothing. A pattern builds when its steps show that what follows can't start with a character a number holds, as after a space, a word or the end of the line. Any other fails with `GrokBuildError::Atomic`, unless it is added with `backtracking_pattern`, where the atomic group runs as written. With or without the option, a number never starts just after a digit, `.`, `+` or `-`, as upstream: `%{NUMBER:n}` on `+-1e3` gives `3`, and `%{WORD:w}-%{NUMBER:n}` doesn't match `build-42`.
-
-These checks are lookarounds, kept as written in each field's `regex`, which the linear engine can't run. `expand` returns the regex with them as written. The regex tier keeps the linear engine's match where it passes them. Where it fails one, fancy-regex reads the record from that match's start with the lookarounds as written, so the next branch there still gets its turn. Each pattern searches once a record, and every fancy-regex search a record runs, on this tier and the backtracking one, shares 1,000,000 backtracks: fancy-regex's default for one search. A record past its share returns `ParseError::Limit`. The budget counts backtracks, not every step, so a search's time also grows with the line.
-
-`GrokBuilder::validate(true)` reads `IPV6`, and the IPv6 half of `IP` and `IPORHOST`, as one whole address. The default regex is the upstream alternation, which cuts `2001:db8::1x` to `2001:db8::1`, `from 12345::1` to `2345::1` and `::ffff:1.2.3.4` to `::ffff:1`. With validate each form of address takes its longest match and no word character may sit beside the address, so those give no match, no match and `::ffff:1.2.3.4`. An address that a `:` or `.` beside it would extend is refused too: `1::2::3`, nine groups and `2001:db8::1.5` give no match. A `:` that extends nothing and a sentence's closing `.` are fine, so `2001:db8::1.` matches. A zone ends the address, so what follows the zone isn't tested: `^%{IPV6:a}:%{INT:p}$` on `fe80::1%eth0:80` gives `fe80::1%eth0`. The check is in the definition, so a refused address leaves the next branch its turn at the same start: `IPORHOST` on `1::2::3 web-01` gives the host name `1`, and `from 1::2::3 to 2001:db8::7` finds the second address. It holds wherever the definition is used, inside `URIHOST`'s brackets and on the backtracking tier too.
+Where a format's documentation and an older definition of the same name disagree, the documentation wins. `SYSLOG5424SD` follows RFC 5424. `SYSLOG5424PRI` and `PROG` keep the upstream library's wider reading. `SYSLOG5424PRI` takes any number and `PROG` takes a tag that runs through a `:`. Define the name yourself for a narrower one.
 
 `GrokBuilder::aliases(library)` gives a parser definitions of its own. A name in its patterns, or in another alias, finds the alias before the library. A library definition's own references still find the library, so an alias `PORT` changes `%{PORT}` in a pattern and leaves `%{HOSTPORT}` as it was. An alias that reaches itself fails the build with `GrokError::Cycle`.
 
 A name nothing defines fails the build with `GrokError::Unknown`. `GrokBuilder::unknown(".+?")` expands it to that definition instead, for an engine that reads unknown names that way.
+
+### IP addresses
+
+`IPV4` and the IPv4 half of `IP` and `IPORHOST` take each octet 0 to 255, leading zeros allowed, as the upstream library does. So `999.1.1.1` doesn't match as an address. The check is in the definition, so a later alternative still gets its turn and `IPORHOST` takes `999.1.1.1` as a host name. `IPV4` refuses only a digit on either side, as upstream does. `10.0.0.1host` and `abc10.0.0.1` give `10.0.0.1`, and `1.2.3.4567` gives no match.
+
+`IPV6` ends its zone (the `%name` after an address) at the first character RFC 6874 leaves reserved. So `fe80::1%eth0 up` ends before the space. `GrokBuilder::wide_ipv6_zone(true)` reads the zone as a `%` and every character to the end of the line, as the upstream library does. It covers `IPV6` and the IPv6 half of `IP` and `IPORHOST`, and it runs on native steps. What follows the zone can still take the end of the line back, so `^%{IPV6:a} up$` on `fe80::1%eth0 up` gives `fe80::1%eth0`. With `validate(true)` as well, the address is read whole as below and its zone still runs to the end of the line.
+
+`GrokBuilder::validate(true)` reads `IPV6` and the IPv6 half of `IP` and `IPORHOST` as one whole address. The default regex is the upstream alternation, which cuts `2001:db8::1x` to `2001:db8::1`, `from 12345::1` to `2345::1` and `::ffff:1.2.3.4` to `::ffff:1`. With validate on:
+
+- Each form of address takes its longest match, and no word character may sit beside it. So those three give no match, no match and `::ffff:1.2.3.4`.
+- An address that a `:` or `.` beside it would extend is refused. `1::2::3`, nine groups and `2001:db8::1.5` give no match. A `:` that extends nothing and a sentence's closing `.` are fine, so `2001:db8::1.` matches.
+- A zone ends the address, so what follows it isn't tested. `^%{IPV6:a}:%{INT:p}$` on `fe80::1%eth0:80` gives `fe80::1%eth0`.
+- A refused address leaves the next branch its turn at the same start, because the check is in the definition. `IPORHOST` on `1::2::3 web-01` gives the host name `1`, and `from 1::2::3 to 2001:db8::7` finds the second address. That holds inside `URIHOST`'s brackets and on the backtracking tier too.
+
+### Numbers
+
+`NUMBER` and `BASE10NUM` give digits back to what follows, so `^%{NUMBER:a}%{INT:b}$` takes `1234` and `5` from `12345`. `GrokBuilder::atomic_number(true)` reads both as atomic groups, as the upstream library does. A number then keeps its longest match, and that pattern matches nothing. A pattern builds when its steps show that what follows can't start with a character a number holds, as after a space, a word or the end of the line. Any other fails with `GrokBuildError::Atomic`, unless it is added with `backtracking_pattern`, where the atomic group runs as written.
+
+With or without the option, a number never starts just after a digit, `.`, `+` or `-`, as upstream. `%{NUMBER:n}` on `+-1e3` gives `3`, and `%{WORD:w}-%{NUMBER:n}` doesn't match `build-42`.
+
+### Lookarounds and the backtrack budget
+
+The IPv4 and number checks are lookarounds, which the linear engine can't run. Each field's `regex` keeps them as written, and `expand` returns the regex with them. The regex tier keeps the linear engine's match where it passes them. Where the match fails one, fancy-regex reads the record from that match's start with the lookarounds as written, so the next branch there still gets its turn.
+
+Each pattern searches once a record. Every fancy-regex search a record runs, on this tier and the backtracking one, shares 1,000,000 backtracks, which is fancy-regex's default for one search. A record past its share returns `ParseError::Limit`. The budget counts backtracks and not every step, so a search's time also grows with the line.
 
 ## How a line is matched
 
@@ -225,15 +246,15 @@ flowchart LR
 
 *Figure 2. L4 Detail -- Grok match, one pattern. The `no` branch continues in Figure 3.* Up: [L3 Components -- grippo](architecture.md).
 
-The first try runs on a small work budget, because steps that fail can backtrack where the regex's DFA rejects in one pass. A byte scanned costs 1 and a step run or an end tried costs 16. The bytes counted are the ones a scan asks to read, and a vectorised search may load up to one vector width past that, never past the line, a constant per call that isn't counted. The budget is 2 for each byte of the line plus a fixed part for the pattern's steps. Where every pattern starts with `^`, a miss the steps settle is the answer, and no DFA pass follows it. Each parser keeps a score of recent lines. A run of misses turns the first try off, two first tries in a row that ran out of budget do the same, and lines the steps match from the start inside that budget turn it back on.
+The first try runs on a small work budget, because steps that fail can backtrack where the regex's DFA rejects in one pass. Where every pattern starts with `^`, a miss the steps settle is the answer and no DFA pass follows it. Each parser keeps a score of recent lines. A run of misses turns the first try off, and two first tries in a row that ran out of budget do the same. Lines the steps match from the start inside the budget turn it back on.
 
 A stock pattern on the stock library takes its first try in compiled code, under the same score. A line the code can't settle counts once against it. While the try is off the code doesn't run, and lines the steps match from the start turn the try back on, as above.
 
 ## The regex path
 
-A lone pattern's required literals turn a line away before any regex pass when one of them is missing. The literal with the rarest byte, by regex-syntax's byte frequency ranks, is looked for first, because it's the likeliest to be missing. Lines of another format take 31% fewer instructions on the grok bench's `combined_apache` case and 20% fewer on `cisco_fw_106023` (16 Dec 2026).
+A line that lacks a literal every match must hold is turned away before any regex pass. A lone pattern gets this check. The literal likeliest to be missing is looked for first, chosen by the rarity of its bytes.
 
-A line that holds the rare literal and misses later pays for one more search, so `flow_pair` late misses take 35.8% more instructions. Each check keeps a score and switches off once its misses outweigh the lines it turns away, then tries one line in 32 to come back on.
+A line that holds that literal and misses later pays for one more search. Each check keeps a score and switches off once its misses outweigh the lines it turns away. It then tries one line in 32 to come back on.
 
 A list of patterns, and a lone pattern its steps couldn't settle, asks the regex's lazy DFA. One pass rejects the line, or picks the pattern and where it starts.
 
@@ -328,7 +349,7 @@ flowchart TB
 
 *Figure 3. L4 Detail -- Grok match, regex path. The `no` branches are the paths that leave the native steps.* Up: [L3 Components -- grippo](architecture.md).
 
-The steps run once a record. A line whose first try ran out of budget skips them here and takes the regex's captures. On this path the steps get 64 for each byte of the line, and a line that spends it, or that the steps leave in doubt, takes the regex's captures too. [benchmarks.md](benchmarks.md#grok-against-pcre2-jit) has what each case costs.
+The steps run once a record. A line whose first try ran out of budget skips them here and takes the regex's captures. On this path the steps get a larger budget, and a line that spends it, or that the steps leave in doubt, takes the regex's captures too. See [what each case costs](benchmarks.md#grok-against-pcre2-jit).
 
 ## What lowers to native steps
 
@@ -425,11 +446,21 @@ flowchart LR
 
 *Figure 4. L4 Detail -- Where a pattern runs. A pattern runs on the first tier that can answer it. One byte or a set of literals is a scan, a pattern that lowers runs on the field scanners, and only a pattern neither can take falls back to the regex engine.* Up: [L3 Components -- grippo](architecture.md).
 
-Two things keep a pattern on the regex, and `Grok::blocked()` names which: syntax outside that list, such as a repeated group that holds a capture, and an unanchored pattern that starts with a run of more than 16 characters. `GrokBuilder::strict(true)` fails the build on one instead. A pattern expands to at most 1 MiB and definitions nest 64 deep, each a `Limit` error. Each pattern in a list builds its own compiled regex, so building costs memory in step with the list's length: `%{WORD:a} %{INT:b}` peaks at about 500 KB a pattern, 630 MB for 1,000 of them. A pattern of more than 8,192 references, or groups and definitions nested past 250, stays on the regex. A repeated group runs 128 passes on the steps and leaves a longer record to the regex, unless nothing after it can start where a pass starts and each pass has one end. Then its passes run in turn with no limit, as RFC 5424's structured data does.
+Two things keep a pattern on the regex, and `Grok::blocked()` names which:
 
-A field that is one class repeated (`%{DATA}`, `%{NOTSPACE}`, `%{GREEDYDATA}`) tries its ends in the regex's order, and a choice tries its branches in order. Any other field settles its end per record: the field regex's DFA lists every end it can reach, and when one of those alone lets the rest of the pattern start, the regex has to end the field there as well.
+- Syntax outside that list, such as a repeated group that holds a capture.
+- An unanchored pattern that starts with a run of more than 16 characters.
 
-`GrokBuilder::shadow(n)` runs every `n`th line on the regex beside the steps. It counts a disagreement, and switches to regex-first when the steps take more than twice the regex's time. [benchmarks.md](benchmarks.md#metrics) has the counters.
+`GrokBuilder::strict(true)` fails the build on one instead. The limits are:
+
+- A pattern expands to at most 1 MiB, and definitions nest 64 deep. Each is a `Limit` error.
+- Each pattern in a list builds its own compiled regex, so building costs memory in step with the list's length. `%{WORD:a} %{INT:b}` peaks at about 500 KB a pattern, so a list of 1,000 peaks over half a gigabyte.
+- A pattern of more than 8,192 references, or groups and definitions nested past 250, stays on the regex.
+- A repeated group runs 128 passes on the steps and leaves a longer record to the regex. The exception is a group where nothing after it can start where a pass starts and each pass has one end. Its passes then run in turn with no limit, as RFC 5424's structured data does.
+
+A field that is one class repeated (`%{DATA}`, `%{NOTSPACE}`, `%{GREEDYDATA}`) tries its ends in the regex's order, and a choice tries its branches in order. Any other field settles its end per record. The field regex's DFA lists every end it can reach, and when one of those alone lets the rest of the pattern start, the regex has to end the field there as well.
+
+`GrokBuilder::shadow(n)` runs every `n`th line on the regex beside the steps. It counts a disagreement, and switches to regex-first when the steps take more than twice the regex's time. See [the counters](benchmarks.md#metrics).
 
 ## Lists and dialects
 
@@ -466,13 +497,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - In the Oniguruma dialect, `^` and `$` inside the pattern still match at lines. A final `$` takes no line terminator: `%{WORD}$` doesn't match `a\n`.
 - `.*?P.*` is how such patterns search for `P` anywhere. It keeps its place in the list, where the default span would let a later pattern that starts earlier win.
 
-| Dialect | Reads a pattern as |
-| --- | --- |
-| `Dialect::Rust` | As written. The default, and what every library definition builds in |
-| `Dialect::Oniguruma` | Oniguruma-based grok engines do: `^` and `$` match at lines, `(?m)` lets `.` cross a newline, `\<` and `\>` are the brackets, `\h` is a hex digit, `\R` is one line break, `\d`, `\w` and `\s` are ASCII, `\b` and the POSIX brackets such as `[[:alpha:]]` are Unicode, and a final `$` allows one line terminator |
-| `Dialect::Pcre` | A PCRE engine does: `\<` and `\>` are the brackets, a `[` inside a class is the bracket unless it opens `[:name:]`, and a branch-reset group `(?\|...)` is a plain group |
+Three dialects read a pattern:
 
-`Dialect` is the crate-wide `grippo::Dialect`, and `grippo::grok::Dialect` names the same type. grok reads the Rust, Oniguruma and PCRE dialects. `Dialect::Java`, `Dialect::JavaScript` and `Dialect::Python` fail the build with `GrokError::Dialect`, as grok's native steps don't read their meanings yet. strmatch reads Java, PCRE2, JavaScript and Python: see [strmatch](strmatch.md#java-regexes). Its `Dialect::Pcre` is PCRE2 as pcre2test reads it, strict where grok's reading is lenient.
+- `Dialect::Rust` reads it as written. It is the default, and what every library definition builds in.
+- `Dialect::Oniguruma` reads it as Oniguruma-based grok engines do:
+  - `^` and `$` match at lines, and a final `$` allows one line terminator.
+  - `(?m)` lets `.` cross a newline.
+  - `\<` and `\>` are the brackets, `\h` is a hex digit and `\R` is one line break.
+  - `\d`, `\w` and `\s` are ASCII. `\b` and the POSIX brackets such as `[[:alpha:]]` are Unicode.
+- `Dialect::Pcre` reads it as a PCRE engine does:
+  - `\<` and `\>` are the brackets.
+  - A `[` inside a class is the bracket unless it opens `[:name:]`.
+  - A branch-reset group `(?|...)` is a plain group.
+
+`Dialect` is the crate-wide `grippo::Dialect`, and `grippo::grok::Dialect` names the same type. grok reads the Rust, Oniguruma and PCRE dialects. `Dialect::Java`, `Dialect::JavaScript` and `Dialect::Python` fail the build with `GrokError::Dialect`, because grok's native steps don't read their meanings. strmatch reads [Java, PCRE2, JavaScript and Python](strmatch.md#java-regexes). Its `Dialect::Pcre` is PCRE2 as pcre2test reads it, strict where grok's reading is lenient.
 
 In both the Oniguruma and PCRE dialects a `{` that opens no interval is the brace, and `{,n}` is `{0,n}`. Oniguruma names a group `(?'name'...)` or `(?<NAME:field:type>...)`.
 
@@ -500,9 +538,9 @@ let cri = grippo_macros::grok!(
 - A lazy run inside a repeated group, such as `(?:x.*?,%{INT})+`, settles a pass at the first literal it reaches. A pass that then misses goes to the regex, which tries the run up to its next one.
 - Keep `grippo` and `grippo-macros` on the same version, and turn on `grippo`'s `grok` feature.
 
-The stock formats come compiled. A lone `^%{NAME}$` on the stock library in the Rust dialect runs code generated ahead into `crates/grippo/src/sub/grok/grok/stock.rs`, and `explain` says so. A format stays on the steps or the regex when it has a repeated group that writes a field, a `(?<name>...)` group around a repeated one, more than 64 fields, or a `\b`.
+The stock formats come compiled. A lone `^%{NAME}$` on the stock library in the Rust dialect runs code generated ahead, and `explain` says so. A format stays on the steps or the regex when it has a repeated group that writes a field, a `(?<name>...)` group around a repeated one, more than 64 fields, or a `\b`.
 
-grippo adds definitions for formats the usual grok names don't cover: `KLOG` and `GLOG`, `NGINX_ERROR`, `INGRESS_NGINX`, `VPC_FLOW_V2` and `ALB_ACCESS_LOG`. [benchmarks.md](benchmarks.md#compiled-at-build-time) has what compiled code costs against the run-time path and hand-written parsers.
+grippo adds definitions for formats the usual grok names don't cover: `KLOG` and `GLOG`, `NGINX_ERROR`, `INGRESS_NGINX`, `VPC_FLOW_V2` and `ALB_ACCESS_LOG`. See [what compiled code costs](benchmarks.md#compiled-at-build-time) against the run-time path and hand-written parsers.
 
 ## For AI agents
 
