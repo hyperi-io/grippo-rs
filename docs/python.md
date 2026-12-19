@@ -17,8 +17,8 @@ Each row times one call on real corpus records against the call a Python develop
 
 | Job | Case | grippo ns | stdlib ns | grippo takes |
 | --- | --- | ---: | ---: | --- |
-| Grok patterns | access log | 1,837 | 1,959 | 1.1x less time |
-| | syslog line | 1,163 | 1,726 | 1.5x less time |
+| Grok patterns | access log | 1,052 | 1,697 | 1.6x less time |
+| | syslog line | 718 | 1,426 | 2.0x less time |
 | Regex | literal, access | 81 | 137 | 1.7x less time |
 | | literal list, access | 176 | 414 | 2.4x less time |
 | | IPv4 address, access | 230 | 1,105 | 4.8x less time |
