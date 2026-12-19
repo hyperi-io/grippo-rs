@@ -1392,14 +1392,7 @@ fn pwd_is_a_directory_in_a_sudo_entry_and_a_password_elsewhere() {
         "sudo: alice : TTY=pts/0 ; CHROOT=/srv/jail ; PWD=/home/alice ; USER=root ; COMMAND=/bin/ls",
         "sudo[9]: alice : 3 incorrect password attempts ; TTY=pts/0 ; PWD=/tmp/my dir ; USER=root ; COMMAND=/bin/ls",
         "sudo: alice : failed ; HOST=h ; TTY=pts/0 ; CHROOT=/j ; PWD=/ ; USER=root ; TSID=00 ; COMMAND=/bin/ls",
-        // With no TTY sudo leaves the field out, so PWD opens the entry or follows the reason or HOST.
-        "<85>Dec  2 02:37:40 mail.example.com sudo:    alice : PWD=/ ; USER=root ; COMMAND=/usr/bin/true",
-        "<85>1 2026-12-02T02:37:40.174594+00:00 mail.example.com sudo - - -     alice : PWD=/ ; USER=root ; COMMAND=/usr/bin/true",
-        "Dec  2 02:37:40 mail.example.com sudo:    alice : PWD=/ ; USER=root ; COMMAND=/usr/bin/true",
-        "Dec  2 02:37:40 ci sudo[812]: jenkins : a password is required ; PWD=/var/lib/jenkins ; USER=root ; COMMAND=/bin/ls",
-        "<85>1 2026-12-02T02:37:40Z ci sudo 812 - - jenkins : PWD=/srv ; USER=root ; GROUP=adm ; COMMAND=/bin/ls",
-        "sudo: alice : HOST=web-01 ; PWD=/srv ; USER=root ; COMMAND=/bin/ls",
-        "first\nsudo: alice : PWD=/ ; USER=root ; COMMAND=/bin/ls",
+        "first\nsudo: alice : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/ls",
     ];
     for line in sudo {
         assert_eq!(masked(line), line);
@@ -1409,8 +1402,60 @@ fn pwd_is_a_directory_in_a_sudo_entry_and_a_password_elsewhere() {
         masked(odbc),
         "Driver={ODBC Driver 18 for SQL Server};Server=tcp:<server>;Database=<database>;UID=<user_id>;PWD=[REDACTED];Encrypt=yes;TrustServerCertificate=no;MARS_Connection=Yes;WSID=app-node-01;"
     );
-    // Only sudo's layout is a directory: a password in a look-alike line, a
-    // lower-case `pwd`, or a PWD not set off by sudo's separators is masked.
+}
+
+/// A `PWD` in any layout but sudo's TTY one is masked, sudo's entry with no
+/// TTY included, and no input panics, multi-byte white space among them.
+#[test]
+fn pwd_outside_sudos_tty_layout_is_a_password() {
+    let leaks: Vec<&str> = [
+        "<85>Dec  2 02:37:40 mail.example.com sudo:    alice : PWD=/secret ; USER=root ; COMMAND=/usr/bin/true",
+        "<85>1 2026-12-02T02:37:40.174594+00:00 mail.example.com sudo - - -     alice : PWD=/secret ; USER=root ; COMMAND=/usr/bin/true",
+        "Dec  2 02:37:40 ci sudo[812]: jenkins : a password is required ; PWD=/secret ; USER=root ; COMMAND=/bin/ls",
+        "sudo: alice : HOST=web-01 ; PWD=/secret ; USER=root ; COMMAND=/bin/ls",
+        "sudo 812 - alice : PWD=secret ; USER=root ; COMMAND=/bin/ls",
+        " sudo: alice : PWD=secret ; USER=root ; COMMAND=/bin/ls",
+        " sudo - - alice : PWD=secret ; USER=root ; COMMAND=/bin/ls",
+        "hello\u{a0}world : PWD=secret",
+        "sudo:\u{a0}alice : TTY=pts/0 ; PWD=secret ; USER=root ; COMMAND=/bin/ls",
+        "sudo:\u{3000}alice : TTY=pts/0 ; PWD=secret ; USER=root",
+        "\u{3000}TTY=x ; PWD=/secret ; USER=root",
+        "TTY=\u{a0} ; PWD=secret\u{3000} ; USER=\u{202f}root",
+        "{\"a\":\"x sudo: alice : failed\",\"b\":\" ; PWD=secret ; USER=root ; COMMAND=/bin/ls\"}",
+        "{\"a\":\"x sudo: alice : TTY=1\",\"b\":\" ; PWD=secret\",\"c\":\" ; USER=root\",\"d\":\" ; COMMAND=/bin/ls\"}",
+        "{\"msg\":\"x sudo: alice : line1\\n ; PWD=secret\\n ; USER=root ; COMMAND=/bin/ls\"}",
+        "{\"a\":\"x TTY=1\",\"b\":\" ; PWD=/secret ; USER=root\"}",
+        "{\"a\":\"x TTY=1 ; PWD=/secret\",\"c\":\" ; USER=root\"}",
+        "{\"msg\":\"TTY=1 ; PWD=/secret ; USER=root\\\"\"}",
+        "msg=\" TTY=x ; PWD=/secret ; USER=r\"",
+        "msg=\"TTY=x ; PWD=/secret ; USER=r\"",
+        "TTY=x ; PWD=/secret\n ; USER=root",
+        "TTY=x\n ; PWD=/secret ; USER=root",
+        "sudo: alice : \"PWD\"=secret ; USER=root ; COMMAND=/bin/ls",
+        "sudo: alice : PWD = secret ; USER=root ; COMMAND=/bin/ls",
+        "sudo: alice : PWD=>secret ; USER=root ; COMMAND=/bin/ls",
+        "sudo: alice : PWD%3Dsecret ; USER=root ; COMMAND=/bin/ls",
+        "sudo: alice : PWD=\"secret\" ; USER=root ; COMMAND=/bin/ls",
+        "alice : TTY=x ; \"PWD\"=/secret ; USER=root",
+        "alice : TTY=x ; PWD = /secret ; USER=root",
+        "alice : TTY=x ; PWD=>/secret ; USER=root",
+        "alice : TTY=x ; PWD%3D/secret ; USER=root",
+        "alice : TTY=x ; PWD\u{ff1d}/secret ; USER=root",
+        "alice : TTY=x ; PWD=\"/secret\" ; USER=root",
+        "alice : TTY=x ; PWD='/secret' ; USER=root",
+        "alice : TTY=x ; PWD=/secret\\x ; USER=root",
+        "alice : TTY=x ; PWD=/secret ; USER=ro'ot",
+    ]
+    .into_iter()
+    .filter(|line| masked(line).contains("secret"))
+    .collect();
+    assert!(leaks.is_empty(), "{leaks:#?}");
+}
+
+/// A password in a look-alike of sudo's line, a lower-case `pwd` or a PWD not
+/// set off by sudo's separators masks to the same text with its value covered.
+#[test]
+fn pwd_in_a_sudo_look_alike_masks_its_value() {
     for (line, want) in [
         (
             "TTY=pts/0 ; PWD=hunter2 ; COMMAND=/bin/ls",
@@ -2871,6 +2916,11 @@ fn long_lines(k: usize) -> Vec<String> {
         "u : x:y ; PWD=a ".repeat(10_000 * k),
         "sudo: u : PWD=a ; USER=r ; GROUP=g ; ".repeat(5_000 * k),
         "sudo: u : HOST=h ; TTY=t ; CHROOT=c ; PWD=a ; USER=r ; ".repeat(3_000 * k),
+        " sudo: u : PWD=a".repeat(7_000 * k),
+        " sudo: u : PWD=a ; USER=r".repeat(5_000 * k),
+        "TTY=x ; PWD=/a".repeat(8_000 * k),
+        "TTY=x ; PWD=/a ; USER=r".repeat(5_000 * k),
+        "TTY=x ; PWD=/a b".repeat(8_000 * k),
         "sudo[1]: u : x ; PWD=a ; USER=r ; ENV=e ; ".repeat(5_000 * k),
     ]
 }
