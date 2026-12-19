@@ -1010,3 +1010,8 @@ fn grippo_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("PII_REGIONS", PyTuple::new(m.py(), PII_REGIONS)?)?;
     Ok(())
 }
+
+// Python allocates objects 16-byte aligned, so a pyclass can't need more.
+const _: () = assert!(std::mem::align_of::<Report>() <= 16);
+const _: () = assert!(std::mem::align_of::<Scrubber>() <= 16);
+const _: () = assert!(std::mem::align_of::<ScrubRules>() <= 16);

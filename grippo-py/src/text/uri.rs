@@ -271,3 +271,6 @@ impl WhatwgUri {
 fn whatwg_parse(text: &Bound<'_, PyString>) -> PyResult<Option<WhatwgUri>> {
     guarded(|| Ok(RustWhatwg::parse(&readable(text)?).map(|inner| WhatwgUri { inner })))
 }
+
+// Python allocates objects 16-byte aligned, so a pyclass can't need more.
+const _: () = assert!(std::mem::align_of::<WhatwgUri>() <= 16);

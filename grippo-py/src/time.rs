@@ -997,3 +997,9 @@ fn record_of<'a>(
     }
     record
 }
+
+// Python allocates objects 16-byte aligned, so a pyclass can't need more.
+const _: () = assert!(std::mem::align_of::<TimeFormat>() <= 16);
+const _: () = assert!(std::mem::align_of::<RenderFormat>() <= 16);
+const _: () = assert!(std::mem::align_of::<Stamp>() <= 16);
+const _: () = assert!(std::mem::align_of::<TimeReader>() <= 16);

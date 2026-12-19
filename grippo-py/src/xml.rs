@@ -369,3 +369,8 @@ impl XmlPathSet {
         format!("XmlPathSet(len={})", self.paths.len())
     }
 }
+
+// Python allocates objects 16-byte aligned, so a pyclass can't need more.
+const _: () = assert!(std::mem::align_of::<XmlConfig>() <= 16);
+const _: () = assert!(std::mem::align_of::<XmlRecords>() <= 16);
+const _: () = assert!(std::mem::align_of::<XmlPathSet>() <= 16);

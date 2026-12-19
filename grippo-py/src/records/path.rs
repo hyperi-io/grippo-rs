@@ -225,3 +225,6 @@ fn path_push_key(name: &str, key: &str) -> String {
     push_key(&mut out, key);
     out
 }
+
+// Python allocates objects 16-byte aligned, so a pyclass can't need more.
+const _: () = assert!(std::mem::align_of::<Path>() <= 16);

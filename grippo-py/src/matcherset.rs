@@ -27,7 +27,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 /// Patterns searched in one pass where they allow it.
 #[pyclass(frozen, module = "grippo")]
 struct StrMatcherSet {
-    inner: RustSet,
+    // The set holds 32-byte aligned scanners, past the 16 bytes Python gives an object.
+    inner: Box<RustSet>,
 }
 
 #[pymethods]
@@ -82,7 +83,9 @@ impl StrMatcherSet {
                 on_below_min,
             )?;
             detached(py, || options.builder().build_set(&all))
-                .map(|inner| Self { inner })
+                .map(|inner| Self {
+                    inner: Box::new(inner),
+                })
                 .map_err(|e| PyValueError::new_err(e.to_string()))
         })
     }
@@ -216,3 +219,7 @@ impl GlobMatcher {
         Ok(format!("GlobMatcher({glob})"))
     }
 }
+
+// Python allocates objects 16-byte aligned, so a pyclass can't need more.
+const _: () = assert!(std::mem::align_of::<StrMatcherSet>() <= 16);
+const _: () = assert!(std::mem::align_of::<GlobMatcher>() <= 16);

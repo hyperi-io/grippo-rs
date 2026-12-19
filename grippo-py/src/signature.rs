@@ -130,7 +130,8 @@ impl Signature {
 /// Many signatures, searched together.
 #[pyclass(frozen, module = "grippo")]
 struct SignatureSet {
-    inner: RustSet,
+    // The set holds 32-byte aligned scanners, past the 16 bytes Python gives an object.
+    inner: Box<RustSet>,
 }
 
 #[pymethods]
@@ -144,7 +145,9 @@ impl SignatureSet {
                 .collect::<PyResult<Vec<_>>>()?;
             let all: Vec<&RustSignature> = held.iter().map(|s| &s.get().inner).collect();
             detached(py, || RustSet::new(all))
-                .map(|inner| Self { inner })
+                .map(|inner| Self {
+                    inner: Box::new(inner),
+                })
                 .map_err(|e| PyValueError::new_err(e.to_string()))
         })
     }
@@ -176,3 +179,7 @@ impl SignatureSet {
         })
     }
 }
+
+// Python allocates objects 16-byte aligned, so a pyclass can't need more.
+const _: () = assert!(std::mem::align_of::<Signature>() <= 16);
+const _: () = assert!(std::mem::align_of::<SignatureSet>() <= 16);

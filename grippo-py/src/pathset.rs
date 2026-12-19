@@ -450,3 +450,6 @@ impl PathSet {
         format!("PathSet({} paths)", self.steps.len())
     }
 }
+
+// Python allocates objects 16-byte aligned, so a pyclass can't need more.
+const _: () = assert!(std::mem::align_of::<PathSet>() <= 16);

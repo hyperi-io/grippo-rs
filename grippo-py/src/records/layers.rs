@@ -242,3 +242,7 @@ impl LayerPlan {
         format!("LayerPlan({:?})", self.chain)
     }
 }
+
+// Python allocates objects 16-byte aligned, so a pyclass can't need more.
+const _: () = assert!(std::mem::align_of::<Line>() <= 16);
+const _: () = assert!(std::mem::align_of::<LayerPlan>() <= 16);

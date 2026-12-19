@@ -138,3 +138,6 @@ impl Decoder {
         Ok(format!("Decoder({name})"))
     }
 }
+
+// Python allocates objects 16-byte aligned, so a pyclass can't need more.
+const _: () = assert!(std::mem::align_of::<Decoder>() <= 16);

@@ -205,3 +205,7 @@ fn set_error(error: &RustSetError) -> PyErr {
     };
     classed(IpSetError::new_err((error.to_string(), index)), error)
 }
+
+// Python allocates objects 16-byte aligned, so a pyclass can't need more.
+const _: () = assert!(std::mem::align_of::<IpNetwork>() <= 16);
+const _: () = assert!(std::mem::align_of::<IpSet>() <= 16);

@@ -213,3 +213,7 @@ const fn compose_start() -> Part {
 const fn compose_end() -> Part {
     part(rust::end())
 }
+
+// Python allocates objects 16-byte aligned, so a pyclass can't need more.
+const _: () = assert!(std::mem::align_of::<Chars>() <= 16);
+const _: () = assert!(std::mem::align_of::<Part>() <= 16);

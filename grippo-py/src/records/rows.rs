@@ -293,3 +293,6 @@ impl LiteralRowSet {
         format!("LiteralRowSet({} rows)", self.inner.json().len())
     }
 }
+
+// Python allocates objects 16-byte aligned, so a pyclass can't need more.
+const _: () = assert!(std::mem::align_of::<LiteralRowSet>() <= 16);

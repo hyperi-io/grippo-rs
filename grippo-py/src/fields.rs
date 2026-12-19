@@ -292,7 +292,8 @@ const CANDIDATE_BUDGET: usize = 128;
 /// Literal strings found in one pass over a text.
 #[pyclass(frozen, module = "grippo")]
 struct LiteralSet {
-    inner: RustLiteralSet,
+    // The scanner is 32-byte aligned, past the 16 bytes Python gives an object.
+    inner: Box<RustLiteralSet>,
     boundary: bool,
 }
 
@@ -323,7 +324,10 @@ impl LiteralSet {
                 .boundary(boundary)
                 .ascii_case_insensitive(ascii_case_insensitive);
             detached(py, || builder.build(&all))
-                .map(|inner| Self { inner, boundary })
+                .map(|inner| Self {
+                    inner: Box::new(inner),
+                    boundary,
+                })
                 .map_err(|e| PyValueError::new_err(e.to_string()))
         })
     }
@@ -433,3 +437,7 @@ pub fn readable<'a>(text: &'a Bound<'_, PyString>) -> PyResult<Cow<'a, str>> {
         Handover::Encoded(bytes) => Ok(Cow::Owned(resolve(None, bytes.as_bytes())?.into_owned())),
     }
 }
+
+// Python allocates objects 16-byte aligned, so a pyclass can't need more.
+const _: () = assert!(std::mem::align_of::<Field>() <= 16);
+const _: () = assert!(std::mem::align_of::<LiteralSet>() <= 16);

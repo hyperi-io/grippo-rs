@@ -33,7 +33,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 /// A rule table built once, safe to share between threads.
 #[pyclass(frozen, module = "grippo.ua")]
 struct UaParser {
-    inner: RustParser,
+    // The parser holds 32-byte aligned scanners, past the 16 bytes Python gives an object.
+    inner: Box<RustParser>,
 }
 
 /// The rules `table` holds: JSON text as `str` or `bytes`, or a `Mapping` laid out as
@@ -84,7 +85,9 @@ impl UaParser {
         guarded(|| {
             let rules = rules_of(rules)?;
             detached(py, || RustParser::new(&rules))
-                .map(|inner| Self { inner })
+                .map(|inner| Self {
+                    inner: Box::new(inner),
+                })
                 .map_err(|e: RustError| classed(UaError::new_err(e.to_string()), &e))
         })
     }
@@ -177,3 +180,6 @@ impl UaParser {
         "UaParser(...)"
     }
 }
+
+// Python allocates objects 16-byte aligned, so a pyclass can't need more.
+const _: () = assert!(std::mem::align_of::<UaParser>() <= 16);

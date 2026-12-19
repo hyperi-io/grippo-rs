@@ -183,3 +183,7 @@ impl Transcoder {
         })
     }
 }
+
+// Python allocates objects 16-byte aligned, so a pyclass can't need more.
+const _: () = assert!(std::mem::align_of::<Charset>() <= 16);
+const _: () = assert!(std::mem::align_of::<Transcoder>() <= 16);

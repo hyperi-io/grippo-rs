@@ -769,7 +769,8 @@ fn build_parser(
 /// A chain of parsers compiled once, such as `syslog > cef > field("msg"):xml`.
 #[pyclass(frozen, module = "grippo")]
 struct ParsePlan {
-    plan: RustPlan,
+    // The plan holds 32-byte aligned scanners, past the 16 bytes Python gives an object.
+    plan: Box<RustPlan>,
 }
 
 /// One record's parse: the fields it wrote and how it ended.
@@ -1082,7 +1083,9 @@ fn compile(
     let held: Option<RustFormats> = formats.map(|f| locked(&f.get().inner).clone());
     let resolver = held.as_ref().unwrap_or(&*STOCK);
     detached(py, || RustPlan::compile(config, resolver))
-        .map(|plan| ParsePlan { plan })
+        .map(|plan| ParsePlan {
+            plan: Box::new(plan),
+        })
         .map_err(plan_error)
 }
 
@@ -1420,3 +1423,12 @@ fn http_body_format(content_type: &Bound<'_, PyAny>) -> PyResult<Option<&'static
     let input = Input::of(content_type)?;
     Ok(http::body_format(input.bytes()))
 }
+
+// Python allocates objects 16-byte aligned, so a pyclass can't need more.
+const _: () = assert!(std::mem::align_of::<ParseResult>() <= 16);
+const _: () = assert!(std::mem::align_of::<Formats>() <= 16);
+const _: () = assert!(std::mem::align_of::<ParsePlan>() <= 16);
+const _: () = assert!(std::mem::align_of::<FormatParser>() <= 16);
+const _: () = assert!(std::mem::align_of::<CsvReader>() <= 16);
+const _: () = assert!(std::mem::align_of::<PrometheusReader>() <= 16);
+const _: () = assert!(std::mem::align_of::<W3cReader>() <= 16);

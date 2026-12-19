@@ -1100,3 +1100,14 @@ impl FramingPlan {
         guarded(|| released(py, state, |held, out| self.plan.finish(held, out)))
     }
 }
+
+// Python allocates objects 16-byte aligned, so a pyclass can't need more.
+const _: () = assert!(std::mem::align_of::<OversizeFrame>() <= 16);
+const _: () = assert!(std::mem::align_of::<MalformedFrame>() <= 16);
+const _: () = assert!(std::mem::align_of::<CutFrame>() <= 16);
+const _: () = assert!(std::mem::align_of::<Scanner>() <= 16);
+const _: () = assert!(std::mem::align_of::<Writer>() <= 16);
+const _: () = assert!(std::mem::align_of::<Frames>() <= 16);
+const _: () = assert!(std::mem::align_of::<Frame>() <= 16);
+const _: () = assert!(std::mem::align_of::<FrameState>() <= 16);
+const _: () = assert!(std::mem::align_of::<FramingPlan>() <= 16);

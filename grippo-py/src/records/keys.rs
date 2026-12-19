@@ -386,3 +386,6 @@ fn splice(record: &[u8], edits: &[&Edit]) -> Result<Option<Vec<u8>>, KeyError> {
     })??;
     Ok(changed.then_some(out))
 }
+
+// Python allocates objects 16-byte aligned, so a pyclass can't need more.
+const _: () = assert!(std::mem::align_of::<Edit>() <= 16);

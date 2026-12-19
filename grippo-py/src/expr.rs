@@ -689,3 +689,11 @@ fn char_index(text: &str, byte: usize, round: Round) -> usize {
     }
     text[..at].chars().count()
 }
+
+// Python allocates objects 16-byte aligned, so a pyclass can't need more.
+const _: () = assert!(std::mem::align_of::<Program>() <= 16);
+const _: () = assert!(std::mem::align_of::<ValueProgram>() <= 16);
+const _: () = assert!(std::mem::align_of::<ProgramSet>() <= 16);
+const _: () = assert!(std::mem::align_of::<Outcome>() <= 16);
+const _: () = assert!(std::mem::align_of::<Names>() <= 16);
+const _: () = assert!(std::mem::align_of::<Call>() <= 16);

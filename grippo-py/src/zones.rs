@@ -344,3 +344,7 @@ pub fn is_datetime(value: &Bound<'_, PyAny>) -> PyResult<bool> {
 fn range(_: std::num::TryFromIntError) -> PyErr {
     PyValueError::new_err("a date or time field out of range")
 }
+
+// Python allocates objects 16-byte aligned, so a pyclass can't need more.
+const _: () = assert!(std::mem::align_of::<Zone>() <= 16);
+const _: () = assert!(std::mem::align_of::<ZoneNames>() <= 16);

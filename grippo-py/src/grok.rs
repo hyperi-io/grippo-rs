@@ -582,3 +582,7 @@ fn date_pattern(format: &str) -> PyResult<String> {
 fn chrono_date_pattern(format: &str) -> PyResult<String> {
     guarded(|| chrono_pattern(format).map_err(|e| grok_error(&e)))
 }
+
+// Python allocates objects 16-byte aligned, so a pyclass can't need more.
+const _: () = assert!(std::mem::align_of::<Library>() <= 16);
+const _: () = assert!(std::mem::align_of::<Grok>() <= 16);
