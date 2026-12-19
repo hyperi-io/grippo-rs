@@ -21,8 +21,20 @@
 //! lazy read that recurses into nested values. grippo's own NDJSON parser
 //! counts depth as it reads and doesn't need it.
 
+#[cfg(not(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+)))]
+use wide::u8x32;
+
 use crate::sub::core::escape::{Spelling, escape_pieces};
-use crate::sub::kernel::kernel::block::{BLOCK, masks};
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
+use crate::sub::kernel::kernel::block::masks;
 
 mod closer;
 mod keys;
@@ -58,11 +70,37 @@ pub fn string_pieces(text: &str, mut put: impl FnMut(&str)) {
     put("\"");
 }
 
+/// Bytes classified per step, one bit each in a `u64` mask.
+const BLOCK: usize = 64;
+
 /// The bytes of `block` equal to `byte`, one bit each.
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 #[inline]
 pub(crate) fn eq_mask(block: &[u8; BLOCK], byte: u8) -> u64 {
     let [bits] = masks(block, [byte], [0]);
     bits
+}
+
+/// The bytes of `block` equal to `byte`, one bit each.
+#[cfg(not(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+)))]
+#[inline]
+pub(crate) fn eq_mask(block: &[u8; BLOCK], byte: u8) -> u64 {
+    let wanted = u8x32::splat(byte);
+    let (halves, _) = block.as_chunks::<32>();
+    halves
+        .iter()
+        .zip([0_u32, 32])
+        .fold(0, |bits, (half, shift)| {
+            bits | u64::from(u8x32::from(*half).simd_eq(wanted).to_bitmask()) << shift
+        })
 }
 
 /// Every odd bit position, which tells an odd run of backslashes from an even one.
@@ -174,6 +212,11 @@ struct Classes {
 }
 
 impl Classes {
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))]
     #[inline]
     fn of(block: &[u8; BLOCK]) -> Self {
         // `[` and `{` differ only in bit 5, as do `]` and `}`.
@@ -184,6 +227,37 @@ impl Classes {
             opens,
             closes,
         }
+    }
+
+    #[cfg(not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )))]
+    #[inline]
+    fn of(block: &[u8; BLOCK]) -> Self {
+        let quote = u8x32::splat(b'"');
+        let backslash = u8x32::splat(b'\\');
+        // `[` and `{` differ only in bit 5, as do `]` and `}`.
+        let fold = u8x32::splat(0x20);
+        let open = u8x32::splat(b'{');
+        let close = u8x32::splat(b'}');
+        let mut classes = Self {
+            quotes: 0,
+            backslashes: 0,
+            opens: 0,
+            closes: 0,
+        };
+        let (halves, _) = block.as_chunks::<32>();
+        for (half, shift) in halves.iter().zip([0_u32, 32]) {
+            let bytes = u8x32::from(*half);
+            let folded = bytes | fold;
+            classes.quotes |= u64::from(bytes.simd_eq(quote).to_bitmask()) << shift;
+            classes.backslashes |= u64::from(bytes.simd_eq(backslash).to_bitmask()) << shift;
+            classes.opens |= u64::from(folded.simd_eq(open).to_bitmask()) << shift;
+            classes.closes |= u64::from(folded.simd_eq(close).to_bitmask()) << shift;
+        }
+        classes
     }
 
     /// Drops the first `seen` bytes, which an earlier block already scanned.
