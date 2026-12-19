@@ -525,7 +525,7 @@ Three dialects read a pattern:
 
 `Dialect` is the crate-wide `grippo::Dialect`, and `grippo::grok::Dialect` names the same type. grok reads the Rust, Oniguruma and PCRE dialects. `Dialect::Java`, `Dialect::JavaScript` and `Dialect::Python` fail the build with `GrokBuildError::Expand`, holding `GrokError::Dialect`, because grok's native steps don't read their meanings. `strmatch` reads [Java, PCRE2, JavaScript and Python](dialects.md#java-regexes). Its `Dialect::Pcre` is PCRE2 as pcre2test reads it, strict where grok's reading is lenient.
 
-In both the Oniguruma and PCRE dialects a `{` that opens no interval is the brace, and `{,n}` is `{0,n}`. Oniguruma names a group `(?'name'...)` or `(?<NAME:field:type>...)`.
+In both the Oniguruma and PCRE dialects a `{` that opens no interval is the brace, and `{,n}` is `{0,n}`. Oniguruma names a group `(?'name'...)` or `(?<NAME:field:type>...)`. A name may hold dots: `(?<user.name>...)` writes the field `user.name`, and `\k<user.name>` reads it back where the pattern backtracks.
 
 `INT`, `NUMBER`, `PORT` and the other numeric stock patterns read `[0-9]` in every dialect, so a captured number is ASCII digits. `number_from_hint` reads one as `i64`, then as `u64`, and gives `None` past that, so the caller keeps the text. `UNIXPATH` takes a Unicode letter, mark or digit in every dialect. Under Oniguruma a pattern with `\d`, `\w`, `\s` or a POSIX bracket, written or inside a definition such as `%{WORD}` or `%{NOTSPACE}`, runs its native steps on an ASCII line only. A line with a byte past ASCII takes the regex, which reads the classes as Oniguruma does. `[[:alpha:]]` in the Rust dialect stays ASCII, as Rust's syntax has it.
 
