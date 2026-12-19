@@ -2,164 +2,105 @@
 
 Bring the fastest Rust Grok, regex, CEL and scrubbing to Python.
 
-Python bindings for [grippo](https://github.com/hyperi-io/grippo-rs) Rust. Calls run grippo's Rust code, so Python gets that speed and not a port. `LiteralSet` is the exception: it wraps the aho-corasick crate.
+<!-- BADGES:START -->
+[![Build Status](https://github.com/hyperi-io/grippo-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/hyperi-io/grippo-rs/actions)
+[![PyPI](https://img.shields.io/pypi/v/grippo?logo=python)](https://pypi.org/project/grippo/)
+[![Python Version](https://img.shields.io/pypi/pyversions/grippo?logo=python)](https://pypi.org/project/grippo/)
+[![License](https://img.shields.io/badge/license-Apache--2.0-green)](https://www.apache.org/licenses/LICENSE-2.0)
+<!-- BADGES:END -->
 
-## Optimised Primitives
+grippo parses, filters and scrubs logs and events. Every call runs grippo's Rust code.
 
-grippo is built from optimised tuned typed primitives, one per sub-pattern: a literal, an IPv4 address, a timestamp. Each matches one thing and nothing else. `Field` and `LiteralSet` give Python those primitives ([below](#fields-and-literal-sets)).
-
-## Grok and regex
-
-`Field("IPV4")` runs grippo's scanner for that grok pattern. `StrMatcher` reads a regex as Rust's regex does and runs the cheapest check that gives the answer ([below](#patterns-and-cel-filters)). Whole grok patterns and composed parsers are in the Rust crate.
-
-## Formats and nesting
-
-`read_path` reads a field from a raw JSON record, `str` or `bytes`, with no `json.loads`, and `PathSet` reads many in one parse ([below](#field-paths)). The other formats and parser chains are in the Rust crate.
-
-## CEL filters
-
-`Program` lowers a CEL filter to grippo's checks over raw JSON, with cel's meaning and no interpreter. `ProgramSet` runs many filters and reads each field once a record ([below](#filter-sets)).
-
-## Scrub
-
-`Scrubber` replaces secrets, credential fields and personal data in log text or any Python value with tokens ([below](#scrubbing)).
-
-## Quick look
-
-```python
-from datetime import UTC, datetime
-
-from grippo import Field, LiteralSet, Scrubber
-
-scrubber = Scrubber()  # the bundled rules, every layer, mask redaction
-text, report = scrubber.scrub_text("login password=hunter2 from alice@example.com")
-record, report = scrubber.scrub_value(
-    {"user": {"password": "hunter2"}, "at": datetime.now(UTC)}
-)
-Field("MAC").fullmatch("00:1a:2b:3c:4d:5e")  # True
-LiteralSet(["db-1", "alice"], boundary=True).find_all(
-    "alice on db-1"
-)  # [(0, 5, 1), (9, 13, 0)]
+```sh
+pip install grippo
 ```
-
-PyPI has one abi3 wheel a platform, for CPython 3.11 and later. It has no wheel or source package for free-threaded Python (3.14t). A call over text or a record of 4096 bytes or more lets go of the GIL while it runs, and so does every scrub, every compile and a filter that runs on cel, so threads share the work.
-
-The Linux x86_64 wheel is built for x86-64-v3 with PCLMULQDQ. It needs an Intel Haswell (2013) or newer CPU, or an AMD Excavator (2015) or newer one. An older CPU, or a VM whose CPU model lacks AVX2, can't run it. The aarch64 Linux, Apple Silicon macOS and Windows x86_64 builds use no target CPU flags.
-
-## Scrubbing
-
-Build one `Scrubber` and share it across threads.
-
-- `scrub_text_or_none(text)` gives the scrubbed text, or `None` when there's no change, so a caller that just wants to know skips the copy.
-- A value runs on through a lone surrogate in `scrub_text` and is masked whole. A surrogate outside a masked value comes back as it went in.
-- `scrub_value(value, *, default=None, max_depth=32, max_strings=64, max_nodes=100_000)` reads any Python value the way a log record's fields are read. A dict's own keys and string values are always read. A list or dict that `max_strings` or `max_nodes` cuts partway reads as `["<elided: N more items>"]` or `{"<elided>": "N more entries"}` with N its length, and so does each holding it below the record, so a value never goes out without the keys beside it, as `{"value": ..., "name": "password"}` needs. A container `max_depth` deep reads `<depth limit>`, and one inside itself `<cycle>`. NaN and the infinities read by name. Anything else, such as `bytes`, `datetime`, `Decimal` or a `set`, goes through `default`, `str` when `None`, and one that raises reads `<unprintable TYPE>`. Keys are scrubbed too, and their order is kept.
-- In `scrub_value`, a tuple, or a two-item list inside a list, whose first item names a credential keeps the name and masks the value, as a header list holds them. An int past 64 bits reads as its decimal text. `None` or an empty string under a credential name is kept, as there is nothing in it.
-- `Scrubber(only_rules=[...])` builds just those config rules. `without_rules=[...]` leaves rules out by id, a PII check or the credential-field rule included.
-- `Scrubber(redaction="hash", hash_key=...)` writes `[<RULE>_<32 hex>]`, the first 16 bytes of HMAC-SHA384 over the secret, keyed as [below](#keys-and-hash-keys).
-- The PII layer checks card numbers, IBANs, email addresses and phone numbers.
-
-The module functions need no `Scrubber`:
-
-- `is_credential_name(name, parent=None, *, extra=None)` says whether a field name holds a credential, and `mask_text(text, mask=MASK_VALUE, *, extra=None)` masks every credential value in a text. `extra` adds terms to `SENSITIVE_FIELDS`, a `frozenset`, for that call.
-- The text layer and `mask_text` mask a header value an HTTP client's error quotes as refused, whole and past `\` escapes: `Illegal header value b'Basic dXNlcg=='` keeps its head and quotes and loses the value. One that never closes is masked to the end of its line.
-- `mask_url_userinfo(text, mask=MASK_VALUE, *, keep_user=True)` masks every URL password, and the user too with `keep_user=False`. `MASK_VALUE` is `***REDACTED***`.
-- `url_passwords(text)` lists every URL password in a text, as written.
-- `url_userinfos(text)` lists every URL userinfo in a text, as written: `user:password`, or `user` alone for `ssh://git@host`. The authority ends at the first `/`, `?` or `#`, so `https://h/a@b` has none, and not at white space, so a guard on one value refuses it when the list isn't empty. An empty userinfo is listed as `""`. `url_passwords` reads further so a password holding `/`, `?` or `#` is masked whole.
-- `rule_token(rule)` gives the stem of the token a rule writes: `rule_token("credit-card")` is `CREDIT_CARD`, written as `[CREDIT_CARD_REDACTED]`.
-
-## Keys and hash keys
-
-- Every layer reads every key in `scrub_value` and counts what it finds once. A key holding a secret becomes the mask, and any other key a layer changes becomes what it writes: `{"bob@example.com": 1}` comes back as `{"[EMAIL_REDACTED]": 1}`.
-- Two keys of one dict that would read the same, two addresses under `redaction="mask"`, would lose a value, so the whole value comes back as the mask, counted once as `malformed`. `redaction="hash"` keeps them apart.
-- `hash_key` is at least 16 bytes. A shorter key can be found by trying keys against one token, and with it a hashed card number or short id found by trying every value. `short_hash_key=True` takes one, to match tokens an older short key wrote. An empty key is a `ValueError` either way.
-
-## Rules and policies
-
-`Scrubber(...)` compiles every regex, so build it once and reuse it. To scrub under several settings, compile the rules once and build a policy for each.
-
-- `ScrubRules(config=None, *, layers=None, strict=True, only_rules=None, without_rules=None)` compiles the rules. `rules.policy(*, ...)` takes `Scrubber`'s keywords and gives a `Scrubber` over them that compiles nothing. Its `strict=None` keeps the rules' strictness.
-- A policy's `layers` are a subset of those compiled. Every policy over the same rules shares the buffers of a call.
-- `rules.skipped()`, `rules.rules()` and `len(rules)` list what the compile left out, what it holds and how many checks that is.
-
-## Rule ids
-
-- An id in `only_rules` or `without_rules` that no rule has is a `ValueError` naming it and the argument it came from.
-- `known_rules(config=None)` gives a `RuleId(rule, layer)` for every id a `Scrubber` built from that config accepts, grippo's bundled rules by default. It builds nothing.
-- `PII_RULES` is the id of every PII check, in the order they run, and `FIELD_RULE` is `credential-field`, the id of a value redacted for its field name.
-- `Scrubber.rules()` gives `(rule, layer)` for each rule that scrubber runs.
-- `Scrubber.skipped()` gives `(name, kind, reason)` for each rule or `except_fields` path the build left out. `kind` is `rule` or `field_path`.
-
-## Fields and literal sets
-
-- `Field(name)` is one of grippo's field parsers, named for the grok pattern it reads: `IPV4`, `IPV6`, `MAC`, `UUID`, `HOSTNAME`, `EMAILADDRESS`, `TIMESTAMP_ISO8601`, `UNIXPATH` and the rest in `FIELD_NAMES`. Each reads exactly as its `regex`, leftmost first, with no regex run unless a non-ASCII digit needs one.
-- `fullmatch(text)` says whether the field, read from the start, takes all of the text. `scan(text, at=0)` gives where it ends from an index, and `find_all(text)` the `(start, end)` of each match. Indices are `str` indices.
-- `Field("IPV6", validate=True)` takes an address whole with no `:` or `.` beside it that would extend it, and `Field("PORT", validate=True)` holds a port to 16 bits. `IPV4` holds each octet to 255 or less with or without it.
-- `LiteralSet(literals, *, boundary=False)` finds every literal in one pass. `find_all(text)` gives `(start, end, index)`: leftmost first, the longest at one start, none overlapping. With `boundary`, a match has no ASCII letter or digit beside it, and a literal that fails that gives way to a shorter one at the same start, as `(?<![A-Za-z0-9])(?:...)(?![A-Za-z0-9])` does with its alternatives longest first.
-
-## Grok parsers
-
-`grippo.grok.Grok` builds a list of grok patterns once and parses each line into a `dict`. The match that starts earliest wins, and a tie goes to the pattern listed first. A line is `str` or `bytes`, and a long one releases the GIL.
 
 ```python
 from grippo.grok import Grok
 
-parser = Grok("grok:web", "%{IPORHOST:client} %{WORD:verb} %{NUMBER:bytes:int}")
-parser.parse("10.0.0.7 GET 512")  # {"client": "10.0.0.7", "verb": "GET", "bytes": 512}
-parser.parse("nothing here")  # None
+grok = Grok("sshd", "from %{IPV4:ip} port %{INT:port:int}")
+grok.parse("Accepted password for root from 10.1.2.3 port 22")
+# {'ip': '10.1.2.3', 'port': 22}
 ```
 
-- A capture typed `:int`, `:float` or `:boolean` is an `int`, `float` or `bool` where its text reads as one, and any other is a `str`. A name captured twice is a `list`. `[a][b]` is the key `"a.b"`.
-- `span="whole"` matches all of the line, `dialect="oniguruma"` reads Oniguruma's syntax, and `drop_empty=True` writes no field for a capture that matched nothing. `Grok.from_config(name, config)` takes the keys of grippo's grok config as a `dict`.
-- `lossy_utf8=True` reads each invalid UTF-8 sequence of a line as one U+FFFD, as VRL's lossy decode does, so `.` and `GREEDYDATA` match it and the capture holds the U+FFFD. Without it a line with an invalid byte reads as bytes and no `.` takes the byte.
-- `parse_indexed(line)` adds the place of the pattern that matched, `parse_many(lines)` reads a list, and `tier`, `blocked` and `explain()` say which patterns run on native steps.
-- `Library` holds the definitions, `expand(pattern)` writes a grok pattern as a regex and its captures, and `date_pattern(strptime_format)` writes a date layout as the regex that matches it.
-- `grippo.compose` has `literal`, `field`, `run`, `until`, `until_next`, `one_of`, `start` and `end`. `Part.then`, `Part.or_` and `Part.optional` join them, and `Part.build(name)` returns a `Grok`.
+## How fast
 
-## Field paths
+Time a call takes against Python's standard library doing the same job, on real logs.
 
-- `read_path(record, segments)` gives what a JSON record, `str` or `bytes`, holds at a path of keys, one key a step, into objects only and never an array. A string is its decoded text, a bool `true` or `false`, and a number a `NumberText`, a `str` printed as `serde_json` prints it: `1.50` reads `1.5`, `1e2` reads `100.0` and `-0` reads `-0.0`.
-- A field with no text is a marker: `MISSING` for an absent key or a step into a value that isn't an object, `NULL`, and `COMPOSITE` for an object or an array. A marker comes back from `pickle` and `copy` as itself, so `is MISSING` still holds. A record nested past 64 levels, malformed where the path reads, or holding a key on the path twice in one object, is a `ValueError`, because `json.loads` keeps the last of two keys and grippo's lookups the first.
-- `PathSet(paths, *, dots_only=False)` parses many paths once and reads them all from one record: `read(record)` for JSON as `str` or `bytes` in one parse, and `read_mapping(record)` for a parsed `Mapping`, with no `json.dumps`. Each result is what `read_path` gives for that path, in the order given. A path is `a.b`, `a["b.c"]` for a key holding a dot, or `a[0]` for an array element, which `read_path` never reads. `dots_only=True` splits at each `.` as `parse_path` does, so `c[0]` is one key. `steps(i)` gives path `i` as a tuple of `str` keys and `int` positions.
-- `read_mapping` looks each key up with its `Mapping`'s `get`, so a `dict`, `MappingProxyType` and `ChainMap` read alike, a `defaultdict` gains no key and a `ChainMap` is read layer by layer. What another `Mapping`'s own `get` does for an absent key is its own. An absent key, a parent that isn't a `Mapping` or a list, and a position past the end are `MISSING`. A `str` is its text and a `bool` `true` or `false`. An `int` and a finite `float` are the `NumberText` that `read` gives for the same JSON number: an `int` is its digits to 64 bits and `normalised_number`'s text past that, so `2**70` is `1.1805916207174113e+21`. A `float` that isn't finite is `inf`, `-inf` or `nan`. `None` is `NULL`, and a list, tuple, `Mapping` or value of any other type is `COMPOSITE`. An `int` of more digits than Python converts (4300 by default) raises `ValueError`. A decoded JSON text has lost what `read` keeps: `-0` is `0` and `1e400` is `inf`.
-- `parse_path("a.b")` gives `("a", "b")`, and `None` for empty text or an empty key. `present_text(found)` is the text when it is non-empty, else `None`. `normalised_number(text)` prints JSON number text as `read_path` does, and leaves text that is no JSON number as it is.
+| Job | grippo takes |
+| --- | --- |
+| Grok patterns | 1.1x to 1.5x less time than `re` running the same regex |
+| Regex | 1.2x to 56x less time than `re` |
+| Word lists | 7x to 11x less time than a `re` alternation |
+| Web and syslog timestamps | 20x to 46x less time than `strptime` |
+| JSON field reads | about 2x less time than `json.loads` |
+| CEL filters | about 5x less time than `json.loads` and Python code |
 
-## Patterns and CEL filters
+See [the full table, the losses and how we ran it](https://github.com/hyperi-io/grippo-rs/blob/main/docs/python.md#how-fast).
+
+## Optimised Primitives
+
+grippo is built from optimised tuned typed primitives, one per sub-pattern: a literal, an IPv4 address, a timestamp. Each does one job and carries none of a general engine's baggage. Each regex reports its [tier](https://github.com/hyperi-io/grippo-rs/blob/main/docs/strmatch.md#tiers) and cost.
+
+`grippo.compose` joins the field scanners into a parser with no pattern text.
+
+## Grok and regex
+
+Your grok and regex rules run on grippo with no rewrite. `StrMatcher` takes `re`'s calls (`search`, `match`, `fullmatch`, `finditer`, `findall`, `sub`, `split`) and runs each on [the cheapest tier](https://github.com/hyperi-io/grippo-rs/blob/main/docs/strmatch.md) that gives the same answer. `dialect="python"` reads a pattern as `re` does.
 
 ```python
-from grippo import Program, Refusal, StrMatcher
+from grippo import StrMatcher
 
-StrMatcher("^web-[0-9]+$").is_match("web-12")  # True
-program = Program.compile('host.startsWith("prod-") && severity > 3')
-program.matches(b'{"host":"prod-1","severity":5}')  # True
-program.eval(b'{"host":"prod-1"}')  # Outcome(error='missing_root'), false in an if
-program.explain()  # 'and(prefix(host, "prod-"), Gt(severity, Int(3)))'
-try:
-    Program.compile('tags.exists(t, t == "hot")')
-except Refusal as refused:
-    refused.why, refused.span  # ('a method outside the lowered subset', (5, 11))
-Program.compile('tags.exists(t, t == "hot")', fallback=True).engine  # 'cel'
+m = StrMatcher(r"user=(?P<user>\w+)", dialect="python")
+m.search("login user=alice ok").group("user")  # 'alice'
 ```
 
-- `StrMatcher(pattern)` reads a regex as Rust's regex does, and runs the cheapest check that gives its answer.
-- `Program.compile` lowers a CEL filter to grippo's checks over raw JSON, with cel's meaning and no interpreter. A form it can't lower raises `Refusal`, or runs on cel-rust 0.16.1 with `fallback=True`.
-- `eval(record)` gives an `Outcome`, true only for a match, with the name of any error cel would raise. `ValueProgram` gives a value, and `names(text)` lists the fields and calls a filter reads.
-- Every keyword, error name and presence rule: [docs/python-cel.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/python-cel.md).
+## Formats and nesting
 
-## Filter sets
+grippo reads [syslog, CEF, LEEF, NDJSON, XML, CSV, key=value, container, web access and AWS logs](https://github.com/hyperi-io/grippo-rs/blob/main/docs/formats.md). A chain reads a log wrapped inside another in one pass, outermost first. Here a CEF event arrives inside a syslog line:
 
 ```python
-from grippo import ProgramSet
+from grippo import ParsePlan
 
-filters = ProgramSet.compile(['host == "a"', 'host == "b"', "severity > 3"])
-filters.matching(b'{"host":"b","severity":5}')  # [1, 2]
+plan = ParsePlan("syslog > cef")
+fields = plan.parse(
+    b"<134>Oct 30 16:05:55 fw01 CEF:0|Acme|Gate|1.0|100|login ok|5|src=10.0.0.1 suser=bob"
+).fields
+fields["hostname"], fields["cef.suser"]  # ('fw01', 'bob')
 ```
 
-- `ProgramSet.compile(texts, ...)` takes `Program.compile`'s keywords and lowers many filters together. Each field they read is found once a record, and every `field == "literal"` on one field is one hash lookup.
-- `matching(record)` gives the place of every filter that holds, in order.
-- A text that refuses is left out, and `refused()` gives `(index, Refusal)` for each. The text that needs a 65th field path raises `Refusal`, its `index` that text's place.
+`grippo.framing` splits a stream into records, `grippo.time` reads timestamps, and `grippo.json` and `grippo.path` read fields from raw JSON with no `json.loads`.
 
-## Errors and version
+## CEL filters
 
-- `GrippoError` is an `Exception` and the base of `Refusal` and `PanicError`. An argument grippo can't take is still a `ValueError` or `TypeError`.
-- A panic in grippo raises `PanicError`, so `except Exception` takes it. It's a bug in grippo, whatever the input.
-- `__version__` is the installed wheel's version. It's left out of `__all__`, so `from grippo import *` keeps the importer's own.
+`Program` runs [CEL filters](https://github.com/hyperi-io/grippo-rs/blob/main/docs/python-cel.md) on your records, with the cel crate's answers. `ProgramSet` runs many and reads each field once a record.
+
+```python
+from grippo import Program
+
+Program.compile('event.dns.type == "answer"').matches(
+    b'{"event":{"dns":{"type":"answer"}}}'
+)  # True
+```
+
+## Scrub
+
+`Scrubber` finds [secrets, credentials and PII](https://github.com/hyperi-io/grippo-rs/blob/main/docs/scrub.md) in text, JSON or any Python value and masks or hashes each. It returns the record rewritten and a report of finds by rule that never holds a value.
+
+```python
+from grippo import Scrubber
+
+text, report = Scrubber().scrub_text("login password=hunter2 from alice@example.com")
+```
+
+## Docs and help
+
+- [The Python reference](https://github.com/hyperi-io/grippo-rs/blob/main/docs/python.md): every module, class and keyword.
+- [How the parts fit together](https://github.com/hyperi-io/grippo-rs/blob/main/docs/architecture.md), in the Rust crate the binding runs.
+- [What changed between releases](https://github.com/hyperi-io/grippo-rs/blob/main/docs/upgrading.md).
+
+One abi3 wheel a platform runs on CPython 3.11 and later. A long call lets go of the GIL, so threads share the work.
+
+A bug or a question goes in an [issue](https://github.com/hyperi-io/grippo-rs/issues). Report a security problem through [the security policy](https://github.com/hyperi-io/grippo-rs/blob/main/SECURITY.md).
+
+grippo is [Apache-2.0](https://github.com/hyperi-io/grippo-rs/blob/main/LICENSE).
