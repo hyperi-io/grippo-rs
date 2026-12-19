@@ -37,7 +37,7 @@ mod target;
 mod walk;
 mod written;
 
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 use std::ops::{ControlFlow, Range};
 
 use crate::sub::core::ErrorClass;
@@ -2091,10 +2091,12 @@ impl Scrubber {
         // The tokens each layer writes, which the PII layer reads as one
         // character each.
         let mut written = Written::default();
+        // Plain text has no ESC and no `\`, so its shadow is itself.
+        written.coded = !scratch.spellings.plain() && field::shadows(text);
         let secret = match secrets {
-            Secrets::Read(name) => {
-                self.scrub_secrets(text, name, scratch, report, &mut written, &mut unit)
-            }
+            Secrets::Read(name) => through_shadow(text, &mut written, |read, written| {
+                self.scrub_secrets(read, name, scratch, report, written, &mut unit)
+            }),
             Secrets::Skip => None,
         };
         let current = secret.as_deref().unwrap_or(text);
@@ -2309,15 +2311,17 @@ impl Scrubber {
         };
         let current = pairs.as_deref().unwrap_or(text);
         let c = self.compiled();
-        if !self.layers.runs(Layer::Pii)
-            || c.pii.is_empty()
-            || !c.pii_gate.may_find(current.as_bytes())
-        {
+        if !self.layers.runs(Layer::Pii) || c.pii.is_empty() {
             return pairs;
         }
         let (seen, memo) = (&mut scratch.pii_seen, &mut scratch.keys);
-        self.scrub_pii_str(current, (seen, memo), key, report, written, unit)
-            .or(pairs)
+        through_shadow(current, written, |read, written| {
+            c.pii_gate
+                .may_find(read.as_bytes())
+                .then(|| self.scrub_pii_str(read, (seen, memo), key, report, written, unit))
+                .flatten()
+        })
+        .or(pairs)
     }
 
     /// The text layer: values after credential keys, URL passwords, bearer
@@ -3892,6 +3896,28 @@ fn shift_back<'s>(
     for span in spans {
         *span = moved(span.start)..moved(span.end);
     }
+}
+
+/// `layer` over `text`, or over its shadow when `written` says the text may
+/// hold a terminal code: each code blanked to spaces so a value beside it
+/// reads as it would with none, and put back where the layer's edits leave
+/// it. A code inside a value the layer masks goes with the value.
+fn through_shadow<T: field::Shadowed + ?Sized>(
+    text: &T,
+    written: &mut Written,
+    layer: impl FnOnce(&T, &mut Written) -> Option<T::Owned>,
+) -> Option<T::Owned> {
+    let shadow = if written.coded { text.shadow() } else { None };
+    let Some((read, codes)) = shadow else {
+        return layer(text, written);
+    };
+    written.codes = codes;
+    let out = layer(read.borrow(), written);
+    let codes = std::mem::take(&mut written.codes);
+    out.map(|mut out| {
+        text.restore(&mut out, &codes);
+        out
+    })
 }
 
 #[cfg(test)]

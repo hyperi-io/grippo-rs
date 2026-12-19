@@ -867,7 +867,7 @@ def test_a_scrubbed_line_scrubbed_again_changes_nothing() -> None:
     assert changed > 5
 
 
-def test_pwd_is_a_directory_in_a_sudo_entry_and_a_password_elsewhere() -> None:
+def test_every_pwd_value_in_free_text_masks_sudos_included() -> None:
     scrubber = grippo.Scrubber()
     sudo = [
         line
@@ -875,7 +875,11 @@ def test_pwd_is_a_directory_in_a_sudo_entry_and_a_password_elsewhere() -> None:
         if " sudo[" in line and " ; PWD=" in line
     ]
     assert len(sudo) >= 4
-    assert all(scrubber.scrub_text_or_none(line) is None for line in sudo)
+    for line in sudo:
+        out, _ = scrubber.scrub_text(line)
+        assert f" ; PWD={FIELD_MASK}" in out, out
+    out, _ = scrubber.scrub_text("TTY=db ; PWD=/secret ; USER=sa")
+    assert "/secret" not in out, out
     # Microsoft's ODBC Driver for SQL Server documents this connection string.
     odbc = (
         "Driver={ODBC Driver 18 for SQL Server};Server=tcp:<server>;"

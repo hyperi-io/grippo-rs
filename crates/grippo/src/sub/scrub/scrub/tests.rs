@@ -10766,3 +10766,119 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
         assert_eq!(json(text), None, "{text:?}");
     }
 }
+
+/// Through every layer, a value a terminal code sits next to masks as it does
+/// with none: the secret and PII layers read a shadow of the text with each
+/// code blanked to spaces, and each code outside a value stays where it was.
+/// A code inside a value goes with the mask, and a second pass changes nothing.
+#[test]
+fn a_value_beside_a_terminal_code_masks_and_the_code_stays() {
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let card = "[CREDIT_CARD_REDACTED]";
+    let aws = "[AWS_ACCESS_TOKEN_REDACTED]";
+    let email = "[EMAIL_REDACTED]";
+    let field = "[CREDENTIAL_FIELD_REDACTED]";
+    for (text, want) in [
+        (
+            "\x1b[3mcard\x1b[0m\x1b[2m=\x1b[0m4111111111111111".to_owned(),
+            format!("\x1b[3mcard\x1b[0m\x1b[2m=\x1b[0m{card}"),
+        ),
+        (
+            "x \x1b[32mBearer abcdef0123456789abcdef\x1b[0m y".to_owned(),
+            format!("x \x1b[32mbearer {field}\x1b[0m y"),
+        ),
+        (
+            "x \x1b[31mAKIAZ7Q2XW4RT6YP3MNB\x1b[0m y".to_owned(),
+            format!("x \x1b[31m{aws}\x1b[0m y"),
+        ),
+        (
+            "x \x1b[31malice@example.com\x1b[0m y".to_owned(),
+            format!("x \x1b[31m{email}\x1b[0m y"),
+        ),
+        // grep's colour, and an erase that is no colour.
+        (
+            "x \x1b[01;31m\x1b[KAKIAZ7Q2XW4RT6YP3MNB\x1b[m\x1b[K y".to_owned(),
+            format!("x \x1b[01;31m\x1b[K{aws}\x1b[m\x1b[K y"),
+        ),
+        (
+            "x \x1b[2Kalice@example.com y".to_owned(),
+            format!("x \x1b[2K{email} y"),
+        ),
+        // Past ASCII next to a code.
+        (
+            "\u{e9}\u{a0}\x1b[31malice@example.com\x1b[0m\u{a0}\u{fc}".to_owned(),
+            format!("\u{e9}\u{a0}\x1b[31m{email}\x1b[0m\u{a0}\u{fc}"),
+        ),
+        // An ESC with no complete sequence after it is no code, and stays.
+        (
+            "x alice@example.com \x1b[31".to_owned(),
+            format!("x {email} \x1b[31"),
+        ),
+        // JSON-escaped codes, as a JSON log line holds them.
+        (
+            r#"{"msg":"\u001b[31mAKIAZ7Q2XW4RT6YP3MNB\u001b[0m"}"#.to_owned(),
+            format!(r#"{{"msg":"\u001b[31m{aws}\u001b[0m"}}"#),
+        ),
+        (
+            r#"{"msg":"Bearer\u001b[0m secret123"}"#.to_owned(),
+            format!(r#"{{"msg":"bearer\u001b[0m {field}"}}"#),
+        ),
+        (
+            r#"{"msg":"X-Upstream: \u001b[31mBasic dXNlcjpwYXNz\u001b[0m"}"#.to_owned(),
+            format!(r#"{{"msg":"X-Upstream: \u001b[31mBasic {field}\u001b[0m"}}"#),
+        ),
+        (
+            r#"{"msg":"X-Upstream: Basic\u001b[0m dXNlcjpwYXNz"}"#.to_owned(),
+            format!(r#"{{"msg":"X-Upstream: Basic\u001b[0m {field}"}}"#),
+        ),
+    ] {
+        let out = s
+            .scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
+            .map(String::from_utf8)
+            .transpose()
+            .unwrap();
+        assert_eq!(out.as_deref(), Some(want.as_str()), "{text:?}");
+        let again = s.scrub_text_with(want.as_bytes(), &mut scratch, &mut report);
+        assert_eq!(again, None, "{want:?}");
+    }
+    // A code inside a key splits it in the shadow, so no rule reads the key,
+    // and the text stays as it was.
+    let inside = "x AKIA\x1b[1mZ7Q2XW4RT6YP3MNB y";
+    assert_eq!(
+        s.scrub_text_with(inside.as_bytes(), &mut scratch, &mut report),
+        None
+    );
+}
+
+/// A JSON line scrubbed as text masks what its decoded string masks, a `\b`
+/// rule's match straight after a `\n`, `\r` or `\t` escape included, and the
+/// escape stays. An escaped `\` before the letter is no escape of it, and a
+/// line holding no JSON keeps the `\t` of `C:\temp` as it reads.
+#[test]
+fn a_json_escape_before_a_value_reads_as_a_word_boundary() {
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let mut text = |text: &str| {
+        s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
+            .map_or_else(|| text.to_owned(), |b| String::from_utf8(b).unwrap())
+    };
+    let aws = "[AWS_ACCESS_TOKEN_REDACTED]";
+    for escape in ["\\r\\n", "\\n", "\\t", "\\r"] {
+        let line = format!(r#"{{"msg":"x{escape}AKIAZ7Q2XW4RT6YP3MNB y"}}"#);
+        let decoded: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let msg = decoded["msg"].as_str().unwrap();
+        assert!(text(msg).contains(aws), "{msg:?}");
+        assert_eq!(
+            text(&line),
+            format!(r#"{{"msg":"x{escape}{aws} y"}}"#),
+            "{line}"
+        );
+    }
+    for line in [
+        r#"{"msg":"C:\\nAKIAZ7Q2XW4RT6YP3MNB y"}"#,
+        r"x C:\tAKIAZ7Q2XW4RT6YP3MNB y",
+    ] {
+        assert_eq!(text(line), line, "{line}");
+    }
+}
