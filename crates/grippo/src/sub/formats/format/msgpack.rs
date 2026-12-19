@@ -19,8 +19,8 @@
 //! isn't UTF-8 is copied as its bytes. A key
 //! that is a number or a boolean is written as its text, and an extension
 //! value as its data bytes. An input that isn't a map or an array is no match,
-//! and bytes after it are `Malformed`. Nesting past 64 containers, the root
-//! counted, is `ParseError::Limit`.
+//! and bytes after it are `Malformed`, as is the reserved marker `0xc1`.
+//! Nesting past 64 containers, the root counted, is `ParseError::Limit`.
 //!
 //! `auto` never picks it: [`Msgpack::looks_like`] is the sniff for a transport
 //! that chooses a decoder before it has a chain.
@@ -31,6 +31,7 @@ use std::fmt::NumBuffer;
 use rmpv::decode::{Error, read_value_ref_with_max_depth};
 use rmpv::{Integer, ValueRef};
 
+use super::msgpack_head::{HEADS, Kind, RESERVED};
 use super::msgpack_looks_like;
 use super::tree::{MAX_DEPTH, Tree, each_scalar};
 use crate::sub::core::number::Number;
@@ -144,6 +145,27 @@ fn by_index<'a>(tree: &mut Tree<'_, 'a>, items: Vec<ValueRef<'a>>) -> Result<(),
     })
 }
 
+/// Where the reserved marker 0xc1 stands in `input`, which holds one value
+/// rmpv read whole and read that marker as nil.
+fn reserved_marker(input: &[u8]) -> Option<usize> {
+    let (mut at, mut left) = (0_usize, 1_u64);
+    while left > 0 {
+        let rest = input.get(at..)?;
+        let head = HEADS[usize::from(*rest.first()?)];
+        let len = head.length(rest);
+        left -= 1;
+        at += usize::from(head.len);
+        match head.kind {
+            Kind::Reserved => return Some(at - 1),
+            Kind::Whole => {}
+            Kind::Body => at = at.checked_add(usize::try_from(len).ok()?)?,
+            Kind::Items => left = left.saturating_add(len),
+            Kind::Pairs => left = left.saturating_add(len.saturating_mul(2)),
+        }
+    }
+    None
+}
+
 fn walk<'a>(
     tree: &mut Tree<'_, 'a>,
     name: Option<&str>,
@@ -227,13 +249,20 @@ impl Parser for Msgpack {
             },
             _ => ParseError::Malformed {
                 offset: input.len() - rest.len(),
-                reason: "`MessagePack` that ends early or holds a reserved byte",
+                reason: "`MessagePack` that ends early",
             },
         })?;
         if !rest.is_empty() {
             return Err(ParseError::Malformed {
                 offset: input.len() - rest.len(),
                 reason: "bytes after the `MessagePack` map or array",
+            });
+        }
+        // rmpv reads the reserved marker as nil, so it is looked for where a byte of it stands.
+        if let Some(at) = memchr::memchr(0xc1, input).and_then(|_| reserved_marker(input)) {
+            return Err(ParseError::Malformed {
+                offset: at,
+                reason: RESERVED,
             });
         }
         let mut tree = Tree::new(out, input.len());
@@ -391,6 +420,21 @@ mod tests {
             ),
             (trailing, Err("malformed")),
             (vec![0x81, 0xc1, 0x01], Err("malformed")),
+            // The reserved marker as a value, which rmpv reads as nil, and as a byte of a body or a number.
+            (vec![0x81, 0xa1, b'a', 0xc1], Err("malformed")),
+            (vec![0x81, 0xa1, b'a', 0x91, 0xc1], Err("malformed")),
+            (
+                vec![0x81, 0xa1, b'a', 0xa1, 0xc1],
+                Ok(vec![("a", &[0xc1], Text)]),
+            ),
+            (
+                vec![0x81, 0xa1, b'a', 0xc4, 0x01, 0xc1],
+                Ok(vec![("a", &[0xc1], Text)]),
+            ),
+            (
+                vec![0x81, 0xa1, b'a', 0xcc, 0xc1],
+                Ok(vec![("a", b"193", Int)]),
+            ),
             (
                 encode(&Value::Map(vec![(Value::Array(vec![]), 1.into())])),
                 Err("malformed"),
@@ -552,6 +596,12 @@ mod tests {
             (encode(&one(maps(64))), Err("limit")),
             (truncated, Err("malformed")),
             (trailing, Err("malformed")),
+            (vec![0x92, 0x01, 0xc1], Err("malformed")),
+            (vec![0x92, 0x01, 0x81, 0xc1, 0x01], Err("malformed")),
+            (
+                vec![0x92, 0x01, 0xa1, 0xc1],
+                Ok(vec![row("[0]", b"1", Int), row("[1]", &[0xc1], Text)]),
+            ),
             (
                 // A 32-bit length of 4 billion elements, and none of them there.
                 vec![0xdd, 0xff, 0xff, 0xff, 0xff, 0x01],

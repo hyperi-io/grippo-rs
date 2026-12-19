@@ -38,6 +38,8 @@ pub mod kv;
 pub mod leef;
 #[cfg(feature = "format-msgpack")]
 pub mod msgpack;
+#[cfg(feature = "format-msgpack")]
+pub(crate) mod msgpack_head;
 #[cfg(feature = "format-ndjson")]
 pub mod ndjson;
 #[cfg(feature = "format-prometheus")]
