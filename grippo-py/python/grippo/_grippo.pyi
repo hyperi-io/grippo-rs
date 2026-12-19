@@ -175,6 +175,7 @@ __all__ = [
     "json_repeated_key",
     "json_without_bom",
     "known_rules",
+    "kv_pairs",
     "mask_text",
     "mask_url_userinfo",
     "missing_feature",
@@ -4078,6 +4079,20 @@ class PrometheusReader:
         Raises:
             ParseError: For a broken line.
         """
+
+def kv_pairs(
+    line: str, settings: Mapping[str, object] | None = None
+) -> list[tuple[str, str]]:
+    """Return the pairs of `line` as `kv` reads it, each a key and a value.
+
+    The quotes and escapes are undone, and a bare key under `standalone` has the
+    value `true`. `settings` is grippo's `KvConfig` as a `dict`, `None` for the
+    defaults.
+
+    Raises:
+        ValueError: For settings that don't build.
+        ParseError: For a line that doesn't read.
+    """
 
 def http_body_format(content_type: bytes | str) -> str | None:
     """Return the stock format that reads a body of media type `content_type`, or `None`.

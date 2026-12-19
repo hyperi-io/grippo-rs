@@ -657,6 +657,33 @@ def test_a_csv_dialect_reads_padding_around_quotes_as_elasticsearch_does() -> No
         formats.CsvReader({"dialect": "oracle"})
 
 
+@pytest.mark.parametrize(
+    ("line", "settings", "pairs"),
+    [
+        ("a=1 b=2", None, [("a", "1"), ("b", "2")]),
+        ('msg="say \\"hi\\" now" n=3', None, [("msg", 'say "hi" now'), ("n", "3")]),
+        ("a.b=1 a=2", None, [("a.b", "1"), ("a", "2")]),
+        ("flag a=1", None, [("a", "1")]),
+        ("flag a=1", {"standalone": True}, [("flag", "true"), ("a", "1")]),
+        ("a=1;b=2", {"pair": ";"}, [("a", "1"), ("b", "2")]),
+        ("", None, []),
+    ],
+)
+def test_kv_pairs_are_the_keys_and_values_a_line_reads_as(
+    line: str, settings: dict[str, object] | None, pairs: list[tuple[str, str]]
+) -> None:
+    assert formats.kv_pairs(line, settings) == pairs
+
+
+def test_kv_pairs_refuse_a_broken_line_and_bad_settings() -> None:
+    with pytest.raises(ParseError):
+        formats.kv_pairs('a="open')
+    with pytest.raises(ValueError):
+        formats.kv_pairs("a=1", {"pair": "="})
+    with pytest.raises(ValueError):
+        formats.kv_pairs("a=1", {"nosuchkey": 1})
+
+
 # --- the GIL and threads --------------------------------------------------
 
 

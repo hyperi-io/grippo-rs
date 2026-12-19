@@ -190,6 +190,8 @@ Under the `kv` line reading:
 
 A `KvConfig` with `reading: KvReading::Line`, `extra_quotes: "'"` and `standalone: true` reads `a='x y' b=2 flag` as `a` = `x y`, `b` = `2`, `flag` = `true`.
 
+`Kv::pairs(line)` returns the pairs of a line in order as a key and a value, with the quotes and escapes undone, for a caller with no sink. It reads as `parse` does under the same settings, and a bare key under `standalone` has the value `true`.
+
 `Kv::write_into(fields, &mut out)` is the reader's inverse. It appends `name=value` pairs, joined by the pair delimiter, using the same `KvConfig`.
 
 - A value is quoted where it would otherwise split or trim: it holds a delimiter, the separator, a quote, whitespace or a backslash, or it is empty.
@@ -231,9 +233,9 @@ Delimiters match between quote bytes on the linear-time regex [tiers](strmatch.m
 
 `PrometheusReader` reads a stream a line at a time and keeps what its directives said about the last family named, as `W3c` keeps `#Fields:`. A sample of that family, by its name or one of its type's suffixes (`_bucket`, `_sum`, `_count` for a histogram), also gets `type`. The help and unit stay on `reader.family()`, so a sample copies nothing.
 
-## Cloud logs
-
 `reader.sample(line)` is `line` for a caller with no sink. It returns a `PrometheusSample`: the `name`, the `labels` in order, the `value` and `timestamp` as `f64`, and the family's `kind`. A directive updates `family()` and returns `None`, and an exemplar is read and left out.
+
+## Cloud logs
 
 `format::cloud::CloudLog` names the space-separated fields of AWS's log lines by position. A value is quoted or bracketed where AWS writes it so, and is written without them. `-` is written as it is. A quoted value ends at a `"` followed by a space or the line's end.
 
@@ -325,20 +327,20 @@ By default `CsvConfig` reads RFC 4180 strictly and drops a byte order mark. Thes
 | `strip_nul` | `false` | Drops every NUL byte before the record splits |
 | `trim` | `none` | `headers`, `fields` or `all` drops whitespace |
 | `skip_initial_space` | `false` | Drops the spaces that start each field |
+| `dialect` | `standard` | `elasticsearch` reads padding and trim as Elasticsearch's `csv` processor does |
 
 - `quoting: lenient` reads `"a"b,c` as `ab` and `c`, and a quote still open at the end runs the field to there. Under `strict` both are a `CsvError`.
 - `ragged: error` fails a record with more or fewer fields than the header. It needs a header, or `header_row` in a reader.
 - `CsvConfig` also sets the delimiter, the quote and the header, and `columns` names a column past the header: `column_<n>` from 1 (the default) or `col_<n>` from 0.
-| `dialect` | `standard` | `elasticsearch` reads padding and trim as Elasticsearch's `csv` processor does |
 - `strip_bom` drops the mark at the start of a reader's stream too, split across chunks or not. One later in the stream is text.
 - `strip_nul` is rejected by a `CsvReader`, as it frames records before they split.
 - `trim` drops the whitespace after unquoting, as `str::trim` drops it. `headers` is a header row's names, `fields` is other records' values.
 - `skip_initial_space` reads as Python's `skipinitialspace` does, so a quote after the spaces opens the field: `1970,  73, "Hi, Mom!"` is `1970`, `73` and `Hi, Mom!`. RFC 4180 counts the spaces as text, so by default the last two are ` "Hi` and ` Mom!"`. A reader splits records the same way.
+- `dialect: elasticsearch` drops a space or tab before an opening quote and between a closing quote and the delimiter, so `a, "b,c" ,d` is `a`, `b,c` and `d`. `trim` then drops the spaces and tabs around an unquoted value, and a quoted value keeps what is inside its quotes. Without `trim` an unquoted value keeps its padding. The delimiter is never padding, so a tab-separated `a\t\tb` has an empty middle field. It can't be set with `skip_initial_space`.
 - Python's `csv` module is the reference for every delimiter: under a space one, a run of spaces is one delimiter. A space quote with `skip_initial_space` is rejected at build.
 
 `Csv::record` reads one input as one record and returns its field count, or a `CsvError`:
 
-- `dialect: elasticsearch` drops a space or tab before an opening quote and between a closing quote and the delimiter, so `a, "b,c" ,d` is `a`, `b,c` and `d`. `trim` then drops the spaces and tabs around an unquoted value, and a quoted value keeps what is inside its quotes. Without `trim` an unquoted value keeps its padding. The delimiter is never padding, so a tab-separated `a\t\tb` has an empty middle field. It can't be set with `skip_initial_space`.
 - `Unclosed` and `AfterQuote` hold the byte offset in the input as given, NUL bytes and the mark counted. `Columns` holds both counts.
 - The messages are "a quoted field is not closed", "text follows a closing quote" and "expected 3 fields, got 2".
 - A record that fails writes no field. Line ends after the record outside quotes are dropped, and an empty input is no record, 0.
@@ -379,11 +381,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - A record a chunk holds whole is borrowed from it. Only the record still open at a chunk's end is held, copied into one buffer that becomes the record.
 - `max_bytes` (1 MiB) bounds every record, held or not. Past it `frame` returns `ParseError::Limit`, so the reader never holds more. The same input gives the same records and errors however it's split.
 - With `header_row` the first record names the columns. It can't be set beside `header`, and `Csv::from_config` rejects it, because one input can't say whether it's the first. A name is the header as RFC 4180 reads it, written as [the field names](parse.md#field-names) have it, so `say "hi"` is `["say \"hi\""]` and `grippo::path::keys` gives the header back.
+- `read_all(input, |fields| ...)` reads a stream held whole in memory in one call: the same as `frame`, `finish` and `parse` of every record, with the header row read first. Nothing is handed on from a stream that doesn't frame, and the reader is ready for the next stream either way.
 - A column past the header gets its `columns` name, counted from the row's start, and a short row writes fewer fields.
 - A broken record, text after a closing quote or a quote still open at the end of the stream, still comes out as a record, and `parse` returns the one-record parser's `ParseError::Malformed` for it. A broken header row is `frame`'s or `finish`'s error. Under `lenient` neither is broken: both read as csv-core reads them.
 - An error ends the stream and drops what the reader held. After `finish` the next chunk starts a new stream, its first record the header again, and the records `finish` released still parse under the old names.
 
-- `read_all(input, |fields| ...)` reads a stream held whole in memory in one call: the same as `frame`, `finish` and `parse` of every record, with the header row read first. Nothing is handed on from a stream that doesn't frame, and the reader is ready for the next stream either way.
 ## W3C extended logs
 
 With `format-w3c`, `format::w3c::W3c` reads a web or proxy server's extended log one line at a time.
