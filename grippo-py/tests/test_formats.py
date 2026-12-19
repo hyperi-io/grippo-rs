@@ -15,6 +15,7 @@
 import base64
 import hashlib
 import json
+import math
 import pickle
 import struct
 import threading
@@ -619,6 +620,75 @@ def test_prometheus_keeps_the_family_its_directives_named() -> None:
         reader.line("# TYPE x nosuchtype")
     with pytest.raises(ParseError):
         reader.line("metric{unterminated 1")
+
+
+def test_prometheus_sample_is_a_named_row_with_the_labels_in_order() -> None:
+    reader = formats.PrometheusReader()
+    assert reader.sample("# TYPE http_requests_total counter") is None
+    sample = reader.sample(PROMETHEUS[2].encode())
+    assert sample == (
+        "http_requests_total",
+        [("method", "post"), ("code", "200")],
+        1027.0,
+        1395066363000.0,
+        "counter",
+    )
+    assert isinstance(sample, formats.PrometheusSample)
+    assert (sample.name, sample.value, sample.kind) == (
+        "http_requests_total",
+        1027.0,
+        "counter",
+    )
+    bare = reader.sample("http_requests_total 3")
+    assert (bare.labels, bare.timestamp) == ([], None)
+    repeated = formats.PrometheusReader().sample('m{a="1",b="x",a="2"} NaN')
+    assert repeated.labels == [("a", "1"), ("b", "x"), ("a", "2")]
+    assert math.isnan(repeated.value)
+    assert repeated.kind is None
+    for comment in ("# a plain comment", "# HELP m help", ""):
+        assert formats.PrometheusReader().sample(comment) is None
+
+
+def test_prometheus_sample_refuses_what_line_refuses() -> None:
+    for broken in ("metric{unterminated 1", 'up{a="1" 1', "up", "# TYPE x nosuchtype"):
+        with pytest.raises(ParseError):
+            formats.PrometheusReader().sample(broken)
+        with pytest.raises(ParseError):
+            formats.PrometheusReader().line(broken)
+
+
+def test_prometheus_sample_reads_real_exposition_lines_as_line_does() -> None:
+    compared = broken = 0
+    for file in committed_files(["prometheus"]):
+        by_line, by_sample = formats.PrometheusReader(), formats.PrometheusReader()
+        for text in file.read().split(b"\n"):
+            try:
+                fields = by_line.line(text)
+            except ParseError:
+                with pytest.raises(ParseError):
+                    by_sample.sample(text)
+                broken += 1
+                continue
+            sample = by_sample.sample(text)
+            if fields is None:
+                assert sample is None, (file.key, text)
+                continue
+            assert sample is not None, (file.key, text)
+            assert sample.name == fields["name"], (file.key, text)
+            assert sample.kind == fields.get("type"), (file.key, text)
+            assert sample.timestamp == fields.get("timestamp"), (file.key, text)
+            value = float(fields["value"])
+            assert sample.value == value or (
+                math.isnan(sample.value) and math.isnan(value)
+            ), (file.key, text)
+            names = [name for name, _ in sample.labels]
+            if len(set(names)) == len(names):
+                got = {f"labels.{name}": value for name, value in sample.labels}
+                want = {k: v for k, v in fields.items() if k.startswith("labels.")}
+                assert got == want, (file.key, text)
+            compared += 1
+    assert compared > 20
+    assert broken > 0
 
 
 def test_hec_takes_any_object_with_an_event_only_when_lenient() -> None:

@@ -23,6 +23,7 @@ from grippo._rows import (
     Count,
     Finding,
     Member,
+    PrometheusSample,
     RepeatedKey,
     RuleId,
     Skipped,
@@ -4111,6 +4112,15 @@ class PrometheusReader:
 
     def line(self, line: bytes | str) -> dict[str, _FieldValue] | None:
         """Return a sample's fields, or `None` for a comment or a directive.
+
+        Raises:
+            ParseError: For a broken line.
+        """
+
+    def sample(self, line: bytes | str) -> PrometheusSample | None:
+        """Return a sample as a `PrometheusSample`, or `None` for a comment or a directive.
+
+        The labels keep the line's order and a repeated label repeats.
 
         Raises:
             ParseError: For a broken line.

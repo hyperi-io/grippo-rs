@@ -260,6 +260,7 @@ mod tests {
             (CsvConfigError::Ragged, ErrorClass::Malformed),
             (CsvConfigError::StripNul, ErrorClass::Malformed),
             (CsvConfigError::SpaceQuote, ErrorClass::Malformed),
+            (CsvConfigError::Dialect, ErrorClass::Malformed),
         ];
         for (error, class) in config {
             assert_eq!(error.class(), class, "{error}");
