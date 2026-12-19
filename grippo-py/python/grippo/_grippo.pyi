@@ -176,6 +176,7 @@ __all__ = [
     "json_is_valid",
     "json_read_keys",
     "json_repeated_key",
+    "json_unwrap_strings",
     "json_without_bom",
     "known_rules",
     "kv_pairs",
@@ -2719,6 +2720,21 @@ def json_edit_keys(record: _R, edits: Iterable[Edit]) -> _R:
             was read, and for two edits that name one key.
     """
 
+def json_unwrap_strings(record: _R, depth: int) -> _R:
+    """Return `record` with each string that holds a JSON object or array written as that value.
+
+    A string qualifies when it is a member's value or an array's element and
+    its text, decoded and less the white space around it, is one object or
+    array read in full. A key, a scalar's text and an unfinished value stay
+    strings. `depth` counts the containers a string may sit in, and an
+    unwrapped value's own strings are unwrapped in turn to the same depth. Every
+    other byte is copied as it came, so a number keeps its digits. A record with
+    no such string returns `record` itself.
+
+    Raises:
+        ValueError: For a record that isn't JSON where it was read.
+    """
+
 @final
 class Edit:
     """One change to the top-level members of a JSON object that a decoded name names."""
@@ -3581,7 +3597,8 @@ class FramingPlan:
     `otlp_json`, `auto`, `otlp_protobuf`, `w3c`, `multi_line` (`continuation`,
     `start`, `max_lines`, `max_bytes`, `timeout_ms`), `stream` (the `Scanner`
     settings, `encoding` included), `container` (`format`, `max_bytes`,
-    `timeout_ms`) or `json_pointer` (`pointer`).
+    `timeout_ms`) or `json_pointer` (`pointer`, and `require_array` to raise for a
+    document with nothing at the pointer or a value there that isn't an array).
     """
 
     def __new__(

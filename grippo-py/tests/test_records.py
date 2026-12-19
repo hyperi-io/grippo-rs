@@ -307,6 +307,83 @@ def test_edit_keys_keeps_the_bytes_it_was_not_asked_to_change() -> None:
     assert gjson.edit_keys(record, [same]) == record
 
 
+def unwrap_oracle(value: Any, level: int, levels: int) -> Any:
+    """Replace each string within `levels` containers that holds an object or array."""
+    if level >= levels or not isinstance(value, (dict, list)):
+        return value
+    keys = list(value) if isinstance(value, dict) else range(len(value))
+    for key in keys:
+        child = value[key]
+        if isinstance(child, str):
+            try:
+                inner = json.loads(child)
+            except ValueError:
+                inner = None
+            if isinstance(inner, (dict, list)):
+                value[key] = child = inner
+        unwrap_oracle(child, level + 1, levels)
+    return value
+
+
+def test_unwrap_strings_gives_the_record_a_dict_walk_gives() -> None:
+    changed = 0
+    real = [
+        (f.key, raw)
+        for f in committed_files(["json"])
+        if f.key.startswith("logtriage/")
+        for raw in f.records()
+    ]
+    for key, raw, *_ in [*SAMPLES, *real]:
+        text = raw.decode("utf-8")
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            continue
+        out = gjson.unwrap_strings(raw, 4)
+        assert type(out) is bytes, key
+        assert json.loads(out) == unwrap_oracle(parsed, 0, 4), key
+        as_text = gjson.unwrap_strings(text, 4)
+        assert as_text == out.decode("utf-8"), key
+        if out is not raw:
+            changed += 1
+    assert changed >= 2
+
+
+@pytest.mark.parametrize(
+    ("record", "depth", "want"),
+    [
+        (b'{"a":"{\\"x\\":1}"}', 1, b'{"a":{"x":1}}'),
+        (b'["[1]","text"]', 1, b'[[1],"text"]'),
+        (
+            b'{"id":123456789012345678901234,"e":"{\\"n\\":1.50}"}',
+            2,
+            b'{"id":123456789012345678901234,"e":{"n":1.50}}',
+        ),
+        (b'{"o":{"a":"[1]"}}', 1, None),
+        (b'{"o":{"a":"[1]"}}', 2, b'{"o":{"a":[1]}}'),
+        (b'{"a":"{x:1}","b":"[1,]","c":"1","{}":2}', 3, None),
+        (b'{"a":"{} x"}', 3, None),
+        (b'{"a":"[1]"}', 0, None),
+        (b'{"a":1}', 3, None),
+        (b"1", 3, None),
+    ],
+)
+def test_unwrap_strings_rows(record: bytes, depth: int, want: bytes | None) -> None:
+    out = gjson.unwrap_strings(record, depth)
+    assert out == (record if want is None else want)
+    if want is None:
+        assert out is record
+    assert gjson.unwrap_strings(record.decode(), depth) == out.decode()
+
+
+def test_unwrap_strings_refuses_a_record_that_is_not_json_where_it_reads() -> None:
+    for record in (b'{"a":"{}",}', b'{"a":"[1]"} x', b'{"a":"{}" "b":1}'):
+        with pytest.raises(ValueError, match="malformed JSON at byte"):
+            gjson.unwrap_strings(record, 3)
+    with pytest.raises(OverflowError):
+        gjson.unwrap_strings(b"{}", -1)
+
+
 @pytest.mark.parametrize(
     ("edit", "want"),
     [

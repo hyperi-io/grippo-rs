@@ -12,7 +12,7 @@
 //! `Paths` reads many field paths from a raw record in one pass, and
 //! `LiteralRowSet` answers many `path equals literal` rows over those reads.
 //! `KeyIndex` finds a record's top-level keys, and strips and sets them on its
-//! raw bytes.
+//! raw bytes, and `unwrap_strings` writes the strings that hold JSON as that JSON.
 //!
 //! A recursive JSON parser uses stack for every level of nesting, so a
 //! payload of nothing but open brackets can exhaust it. [`depth_within`]
@@ -29,6 +29,7 @@ mod closer;
 mod keys;
 mod literals;
 mod paths;
+mod unwrap;
 pub use crate::sub::json::path::{MAX_DOTTED_PARTS, Path, PathError};
 pub use closer::{Closed, Closer};
 pub use keys::{
@@ -41,6 +42,7 @@ pub use literals::{Compare, LiteralRowSet, Scalar};
 #[doc(hidden)]
 pub use paths::in_range;
 pub use paths::{Kind, Paths, Raw, Slot, Slots, Values, Wanted};
+pub use unwrap::unwrap_strings;
 
 /// The nesting depth grippo accepts. Log records are shallow: 64 is well above
 /// real data and well under a stack hazard.

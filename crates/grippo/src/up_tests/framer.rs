@@ -106,6 +106,13 @@ fn pointer(text: &str) -> FramingConfig {
     })
 }
 
+fn pointer_array(text: &str) -> FramingConfig {
+    FramingConfig::JsonPointer(JsonPointerConfig {
+        pointer: text.parse().unwrap(),
+        require_array: true,
+    })
+}
+
 type Case<'c> = (
     &'c str,
     FramingConfig,
@@ -1126,6 +1133,96 @@ fn a_json_pointer_finds_the_records_in_a_document() {
         .frame(DOC, &mut FrameState::default(), Instant::now(), &mut out)
         .unwrap();
     assert!(out.iter().all(|f| matches!(f.bytes, Cow::Borrowed(_))));
+}
+
+#[test]
+fn a_json_pointer_that_requires_an_array_fails_what_is_not_one() {
+    const DOC: &[u8] = br#" {"items": [{"id":"a"} , {"id":"b"}], "next": "k", "none": null, "empty": [], "obj": {"a": 1}} "#;
+    check(&[
+        (
+            "an array's elements and an empty array are as they were",
+            pointer_array("/items"),
+            &[DOC],
+            &[br#"{"id":"a"}"#, br#"{"id":"b"}"#],
+            &[],
+        ),
+        ("an empty array", pointer_array("/empty"), &[DOC], &[], &[]),
+        (
+            "the whole document when it is an array",
+            pointer_array(""),
+            &[b"[1, \"two\"]"],
+            &[b"1", b"\"two\""],
+            &[],
+        ),
+        (
+            "nothing at the pointer, in a member, past the end, through a string or a scalar",
+            pointer_array("/missing"),
+            &[DOC, br#"{"items":null}"#, b"[1]", b"1", b"\"s\""],
+            &[],
+            &["malformed"; 5],
+        ),
+        (
+            "an index with a leading zero reaches nothing",
+            pointer_array("/items/01"),
+            &[DOC],
+            &[],
+            &["malformed"],
+        ),
+        (
+            "an element that isn't an array",
+            pointer_array("/items/1"),
+            &[DOC],
+            &[],
+            &["malformed"],
+        ),
+        (
+            "a string where an array should be",
+            pointer_array("/next"),
+            &[DOC],
+            &[],
+            &["malformed"],
+        ),
+        ("null", pointer_array("/none"), &[DOC], &[], &["malformed"]),
+        (
+            "an object",
+            pointer_array("/obj"),
+            &[DOC, br#"{"a":1}"#],
+            &[],
+            &["malformed", "malformed"],
+        ),
+        (
+            "a document that is broken is still malformed",
+            pointer_array("/items"),
+            &[br#"{"items":[1,"#, br#"{"items":[1]} x"#, b""],
+            &[],
+            &["malformed"; 3],
+        ),
+    ]);
+    for (pointer, doc, want) in [
+        ("/missing", DOC, "the JSON pointer reaches nothing"),
+        ("/next", DOC, "the value at the JSON pointer isn't an array"),
+    ] {
+        let mut out = Vec::new();
+        let got = framer(&pointer_array(pointer)).frame(
+            doc,
+            &mut FrameState::default(),
+            Instant::now(),
+            &mut out,
+        );
+        let Err(FrameError::Malformed { reason, .. }) = got else {
+            panic!("{pointer}: {got:?}");
+        };
+        assert_eq!(reason, want, "{pointer}");
+        assert_eq!(out.len(), 0, "{pointer}");
+    }
+    let config: serde_json::Value = serde_json::to_value(pointer_array("/items")).unwrap();
+    assert_eq!(config["require_array"], true);
+    let plain = serde_json::to_string(&pointer("/items")).unwrap();
+    assert_eq!(plain, r#"{"kind":"json_pointer","pointer":"/items"}"#);
+    let loaded: FramingConfig =
+        serde_json::from_str(r#"{"kind":"json_pointer","pointer":"/items","require_array":true}"#)
+            .unwrap();
+    assert_eq!(loaded, pointer_array("/items"));
 }
 
 #[test]
