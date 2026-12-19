@@ -264,6 +264,37 @@ def test_parse_indexed_names_the_pattern_and_parse_many_keeps_order() -> None:
     assert parser.parse_many([]) == []
 
 
+def test_a_result_is_its_own_dict_whichever_field_list_it_has() -> None:
+    # Six field lists, past the four a parser keeps a ready-made dict for.
+    parser = Grok(
+        "grok:lists",
+        "^%{WORD:a}(?: %{INT:b:int})?(?: %{WORD:c})?(?: %{WORD:d})?$",
+        span="whole",
+    )
+    cases = {
+        "x": {"a": "x"},
+        "x 1": {"a": "x", "b": 1},
+        "x y": {"a": "x", "c": "y"},
+        "x 1 y": {"a": "x", "b": 1, "c": "y"},
+        "x y z": {"a": "x", "c": "y", "d": "z"},
+        "x 1 y z": {"a": "x", "b": 1, "c": "y", "d": "z"},
+    }
+    for _ in range(3):
+        for line, expected in cases.items():
+            got = parser.parse(line)
+            assert got == expected
+            assert list(got) == list(expected)
+            assert parser.parse(line.encode()) == expected
+            got["a"] = "changed"
+            got["extra"] = None
+    lines = list(cases) * 2
+    assert parser.parse_many(lines) == [cases[line] for line in lines]
+    first, second = parser.parse_many(["x 1", "x 1"])
+    assert first is not second
+    first["b"] = 2
+    assert second == {"a": "x", "b": 1}
+
+
 @pytest.mark.parametrize("line", [None, 1, 1.5, [], ["a"], bytearray(b"a"), {"a": 1}])
 def test_a_line_that_isnt_bytes_or_str_is_a_type_error(line: object) -> None:
     parser = Grok("grok:w", "%{WORD:w}")
