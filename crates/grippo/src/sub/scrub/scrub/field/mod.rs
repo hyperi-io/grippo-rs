@@ -505,13 +505,15 @@ impl CredentialMatcher {
     /// key's `%5B` and `%5D` as the brackets they encode, so the bytes of
     /// `api%5Bkey%5D` spell `api_key` from letters that don't sit together in
     /// the text's. Text with one is read as a term's first three bytes, as
-    /// it is where it is no plain ASCII.
+    /// it is where it is no plain ASCII. Text with a `%XX` escape of a letter
+    /// is also read decoded, so `%70assword` spells `password`.
     fn may_name_in_text(&self, text: &str, plain: bool) -> bool {
         let bytes = text.as_bytes();
         self.may_name_in(text, plain)
             || (has_encoded_bracket(bytes)
                 && (self.starts.may_hold_folded(bytes, Fold::Alnum)
                     || self.may_hold_decoded(text, true, has_letter_escape(bytes))))
+            || (has_key_percent(bytes) && self.may_name_in(&decoded_key(text), false))
     }
 
     /// The terms that end in the last letter or digit of `name`.
@@ -3087,7 +3089,7 @@ fn has_letter_escape(bytes: &[u8]) -> bool {
         .any(|at| matches!(bytes.get(at + 1), Some(b'b' | b'f' | b'n' | b'r' | b't')))
 }
 
-/// Whether `bytes` holds a `%5B` or `%5D`, which [`percent_brackets`] reads as a bracket.
+/// Whether `bytes` holds a `%5B` or `%5D`, which [`decoded_key`] reads as a bracket.
 fn has_encoded_bracket(bytes: &[u8]) -> bool {
     memchr::memchr_iter(b'%', bytes).any(|at| {
         matches!(
@@ -3097,32 +3099,98 @@ fn has_encoded_bracket(bytes: &[u8]) -> bool {
     })
 }
 
-/// `key` with each `%5B` and `%5D` read as the bracket it encodes, so its words
-/// split as `user[password][confirm]`'s do.
-fn percent_brackets(key: &str) -> Cow<'_, str> {
-    if !key.contains('%') {
+/// The byte the `%XX` URL escape at the start of `bytes` encodes.
+fn percent_byte(bytes: &[u8]) -> Option<u8> {
+    let [b'%', hi, lo, ..] = *bytes else {
+        return None;
+    };
+    let hex = |d: u8| char::from(d).to_digit(16);
+    let (hi, lo) = (hex(hi)?, hex(lo)?);
+    u8::try_from(hi * 16 + lo).ok()
+}
+
+/// The control character a JSON escape letter stands for, as `t` does a tab.
+const fn escaped_control(letter: u8) -> Option<u8> {
+    match letter {
+        b'b' => Some(0x08),
+        b'f' => Some(0x0c),
+        b'n' => Some(b'\n'),
+        b'r' => Some(b'\r'),
+        b't' => Some(b'\t'),
+        _ => None,
+    }
+}
+
+/// A key name as its escapes spell it: each `%XX` URL escape as the byte it encodes, and each
+/// `\b`, `\f`, `\n`, `\r` or `\t` as its control character, after the run of backslashes a JSON
+/// string inside another doubles. So `user%5Bpassword%5D` splits as `user[password]` does,
+/// `%70assword` reads `password` and `sec\\tret` reads `sec` and `ret`.
+fn decoded_key(key: &str) -> Cow<'_, str> {
+    let bytes = key.as_bytes();
+    if memchr::memchr2(b'%', b'\\', bytes).is_none() {
         return Cow::Borrowed(key);
     }
-    let mut out = String::with_capacity(key.len());
-    let mut rest = key;
-    while let Some(at) = rest.find('%') {
-        out.push_str(&rest[..at]);
-        let code = rest.as_bytes().get(at + 1..at + 3);
-        let bracket = match code {
-            Some(c) if c.eq_ignore_ascii_case(b"5b") => Some('['),
-            Some(c) if c.eq_ignore_ascii_case(b"5d") => Some(']'),
-            _ => None,
-        };
-        if let Some(bracket) = bracket {
-            out.push(bracket);
-            rest = &rest[at + 3..];
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if let Some(byte) = percent_byte(&bytes[at..]) {
+            out.push(byte);
+            at += 3;
+            continue;
+        }
+        let run = bytes[at..].iter().take_while(|&&b| b == b'\\').count();
+        if run == 0 {
+            out.push(bytes[at]);
+            at += 1;
+        } else if let Some(control) = bytes.get(at + run).and_then(|&b| escaped_control(b)) {
+            out.push(control);
+            at += run + 1;
         } else {
-            out.push('%');
-            rest = &rest[at + 1..];
+            out.extend_from_slice(&bytes[at..at + run]);
+            at += run;
         }
     }
-    out.push_str(rest);
-    Cow::Owned(out)
+    Cow::Owned(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Whether `bytes` holds a `%XX` escape of a byte a key name may hold: an ASCII letter, digit,
+/// `_`, `.` or `-`, or a byte of a character past ASCII.
+fn has_key_percent(bytes: &[u8]) -> bool {
+    memchr::memchr_iter(b'%', bytes).any(|at| {
+        percent_byte(&bytes[at..]).is_some_and(|b| {
+            b >= 0x80 || b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')
+        })
+    })
+}
+
+/// Where the key whose name starts at `start` starts once the `%XX` escapes and `\t`-style
+/// escapes [`key_len`] stops at are read as part of it, read back no further than `from`.
+fn escaped_key_start(text: &str, from: usize, mut start: usize) -> usize {
+    let bytes = text.as_bytes();
+    loop {
+        let lead = if start <= from {
+            0
+        } else if bytes[start - 1] == b'%' && percent_byte(&bytes[start - 1..]).is_some() {
+            1
+        } else if bytes[start - 1] == b'\\'
+            && bytes
+                .get(start)
+                .is_some_and(|&b| escaped_control(b).is_some())
+        {
+            bytes[from..start]
+                .iter()
+                .rev()
+                .take_while(|&&b| b == b'\\')
+                .count()
+        } else {
+            0
+        };
+        if lead == 0 {
+            return start;
+        }
+        let at = start - lead;
+        start = at - key_len(text, from, at);
+    }
 }
 
 /// The key ending in brackets at `key_end`, read back no further than `from`:
@@ -5249,8 +5317,19 @@ fn key_names(
         found = matcher.name_match(&text[spaced..name_end], "", spellings);
     }
     if found == NameMatch::None && head.name != (head.start, head.key_end) {
-        let key = percent_brackets(&text[head.start..head.key_end]);
-        found = matcher.name_match(&key, "", spellings);
+        let key = &text[head.start..head.key_end];
+        found = if key.contains(['%', '\\']) {
+            decoded_name_match(matcher, key, spellings)
+        } else {
+            matcher.name_match(key, "", spellings)
+        };
+    }
+    // A name `key_len` cut at an escape, as `%70assword` and `sec\\tret` are, reads decoded.
+    if found == NameMatch::None {
+        let start = escaped_key_start(text, copied, name_start);
+        if start < name_start {
+            found = decoded_name_match(matcher, &text[start..name_end], spellings);
+        }
     }
     found
 }
@@ -5330,6 +5409,63 @@ fn paired<'t>(
     Some(without_quotes(&text[name.end..end]))
 }
 
+/// The `value=` just before the `name=` at `head`, its value's span and cover, and the name the
+/// `name=` gives it, as `value="x"; name="AdminPassword"` writes a credential's name last.
+fn paired_after<'t>(
+    text: &'t str,
+    head: &Head,
+    before: Option<Head>,
+    separator: Separator,
+    values: &mut Values<'_>,
+    enclosure: &mut Enclosure,
+) -> Option<(Span, Cow<'t, str>)> {
+    let value = before.filter(|value| {
+        separator == Separator::Equals
+            && has_role(text, head, Role::Name)
+            && has_role(text, value, Role::Value)
+    })?;
+    let enclosed = enclosure.at(text, key_open(text, &value));
+    let read = values.equals(value.end, Header::Plain, enclosed);
+    let end = read
+        .end
+        .filter(|&end| end <= head.start && pairs_across(&text[end..head.start]))?;
+    let name_end = values.equals(head.end, Header::Plain, enclosed).end?;
+    let span = Span {
+        start: value.end,
+        end,
+        cover: read.cover.inside(enclosed.quote),
+    };
+    Some((span, without_quotes(&text[head.end..name_end])))
+}
+
+/// What `matcher` reads in a pair's `name`, as written, else with its escapes decoded.
+fn quoted_name_match(
+    matcher: &CredentialMatcher,
+    name: &str,
+    spellings: &mut Spellings,
+) -> NameMatch {
+    let found = matcher.name_match(name, "", spellings);
+    // A single-quoted name keeps its escapes, as `name='sec\tret'` does.
+    if found == NameMatch::None && name.contains(['%', '\\']) {
+        return decoded_name_match(matcher, name, spellings);
+    }
+    found
+}
+
+/// What `matcher` reads in `name` with its escapes decoded. A decoded name may hold what plain
+/// text can't, a byte past ASCII, so it is never read as plain.
+fn decoded_name_match(
+    matcher: &CredentialMatcher,
+    name: &str,
+    spellings: &mut Spellings,
+) -> NameMatch {
+    let plain = spellings.plain();
+    spellings.set_plain(false);
+    let found = matcher.name_match(&decoded_key(name), "", spellings);
+    spellings.set_plain(plain);
+    found
+}
+
 /// What a quote straight after a quoted key's separator says of its value.
 enum KeyQuote {
     /// Nothing: the value reads as any does.
@@ -5344,6 +5480,10 @@ enum KeyQuote {
 ///
 /// Only a credential key's value is consumed, so a key inside another pair's
 /// value, as in `config:password:x`, is still checked.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass over the keys, each step a guard on the value it reads"
+)]
 fn pair_spans(
     text: &str,
     separator: Separator,
@@ -5370,7 +5510,25 @@ fn pair_spans(
         if found == NameMatch::None
             && let Some(name) = paired(text, &head, before, separator, &mut values, &mut enclosure)
         {
-            found = matcher.name_match(&name, "", spellings);
+            found = quoted_name_match(matcher, &name, spellings);
+        }
+        if found == NameMatch::None
+            && let Some((span, name)) =
+                paired_after(text, &head, before, separator, &mut values, &mut enclosure)
+        {
+            let value = &text[span.start..span.end];
+            let named = quoted_name_match(matcher, &name, spellings);
+            // As after a name first: a boolean, or a number named by a plural, holds no secret.
+            if named != NameMatch::None
+                && !(named == NameMatch::Plural && is_number(value.as_bytes()))
+                && !is_boolean(value)
+                && span.start >= copied
+                && !masked_already(value, mask)
+            {
+                spans.push(span);
+                copied = span.end;
+            }
+            continue;
         }
         if found == NameMatch::None
             || (separator == Separator::Colon && in_prose(text, &head, matcher))

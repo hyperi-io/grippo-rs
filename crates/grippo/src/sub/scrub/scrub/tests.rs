@@ -10669,3 +10669,71 @@ fn a_coloured_pair_masks_its_value_and_keeps_its_colour() {
         assert_eq!(again, None, "{want:?}");
     }
 }
+
+/// A credential name spelled with a `%XX` escape or a backslash escape masks as its plain spelling
+/// does, in a `key=value`, a quoted name and value pair in either order or quote, and a JSON
+/// string inside another, and a second scrub changes nothing. `%70` in a URL path, a Windows path
+/// and an escape that spells no term keep their text.
+#[test]
+fn a_name_spelled_with_escapes_masks_as_written_plain() {
+    const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let rows: Vec<(&str, String)> = vec![
+        ("%70assword=hunter2Xy9", format!("%70assword={M}")),
+        ("pass%77ord=hunter2Xy9", format!("pass%77ord={M}")),
+        (r#"%70assword="hunter2Xy9""#, format!(r#"%70assword="{M}""#)),
+        ("api%5Fkey=hunter2Xy9", format!("api%5Fkey={M}")),
+        ("p%D0%B0ssword=hunter2Xy9", format!("p%D0%B0ssword={M}")),
+        ("a=1 %00password=hunter2Xy9", format!("a=1 %00password={M}")),
+        ("pass%3Dword=hunter2Xy9", format!("pass%3D{M}")),
+        (
+            r#"value="hunter2Xy9"; name="sec\tret""#,
+            format!(r#"value="{M}"; name="sec\tret""#),
+        ),
+        (
+            r#"value="hunter2Xy9"; name="password""#,
+            format!(r#"value="{M}"; name="password""#),
+        ),
+        (
+            r"name='sec\tret'; value='hunter2Xy9'",
+            format!(r"name='sec\tret'; value='{M}'"),
+        ),
+        (
+            r#"name="pa\tssword"; value="hunter2Xy9""#,
+            format!(r#"name="pa\tssword"; value="{M}""#),
+        ),
+        (
+            r#"{"msg":"{\"sec\\tret\":\"hunter2Xy9\"}"}"#,
+            format!(r#"{{"msg":"{{\"sec\\tret\":\"{M}\"}}"}}"#),
+        ),
+    ];
+    let kept = [
+        "GET /a/%70assword/b?x=1",
+        r"path=C:\temp\token.txt user=bob",
+        r"C:\temp\secrets\new=abc",
+        r#"value="bob"; name="user""#,
+        r#"value="true"; name="password""#,
+        "value=3; name=max_tokens",
+        "pass%7word=hunter2Xy9",
+        "%7assword=hunter2Xy9",
+    ];
+    let mut scrub = |text: &str| {
+        s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    for (text, want) in &rows {
+        assert_eq!(scrub(text).as_deref(), Some(want.as_str()), "{text:?}");
+        assert_eq!(scrub(want), None, "{want:?}");
+    }
+    for text in kept {
+        assert_eq!(scrub(text), None, "{text:?}");
+    }
+    let json = r#"{"msg":"{\"sec\\tret\":\"hunter2Xy9\"}"}"#;
+    let want = format!(r#"{{"msg":"{{\"sec\\tret\":\"{M}\"}}"}}"#);
+    let out = s
+        .scrub_json(json.as_bytes())
+        .map(|b| String::from_utf8(b).unwrap());
+    assert_eq!(out.as_deref(), Some(want.as_str()));
+    assert_eq!(s.scrub_json(want.as_bytes()), None);
+}
