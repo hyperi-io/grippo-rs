@@ -227,6 +227,7 @@ fn the_stock_parsers_are_shared() {
         shared::<crate::format::csv::CsvReader>();
         shared::<crate::format::csv::ColumnNames>();
         shared::<crate::format::csv::CsvError>();
+        shared::<crate::format::csv::Dialect>();
         shared::<crate::format::csv::Quoting>();
         shared::<crate::format::csv::Ragged>();
     }

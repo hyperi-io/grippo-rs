@@ -636,6 +636,27 @@ def test_hec_takes_any_object_with_an_event_only_when_lenient() -> None:
         formats.parse("hec", record, {"nosuchkey": True})
 
 
+def test_a_csv_dialect_reads_padding_around_quotes_as_elasticsearch_does() -> None:
+    line = b'a, "b,c" ,  d  \n'
+    plain = formats.CsvReader().feed(line, last=True)
+    assert plain == [
+        {"column_1": "a", "column_2": ' "b', "column_3": 'c" ', "column_4": "  d  "}
+    ]
+    es = formats.CsvReader({"dialect": "elasticsearch"}).feed(line, last=True)
+    assert es == [{"column_1": "a", "column_2": "b,c", "column_3": "  d  "}]
+    trimmed = {"dialect": "elasticsearch", "trim": "fields"}
+    quoted = b'a,  " x "  ,  y  \n'
+    assert formats.CsvReader(trimmed).feed(quoted, last=True) == [
+        {"column_1": "a", "column_2": " x ", "column_3": "y"}
+    ]
+    with pytest.raises(ValueError, match="dialect"):
+        formats.CsvReader({"dialect": "elasticsearch", "skip_initial_space": True})
+    with pytest.raises(ValueError, match="space"):
+        formats.CsvReader({"dialect": "elasticsearch", "quote": "\t"})
+    with pytest.raises(ValueError):
+        formats.CsvReader({"dialect": "oracle"})
+
+
 # --- the GIL and threads --------------------------------------------------
 
 

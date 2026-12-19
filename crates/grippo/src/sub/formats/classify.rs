@@ -103,7 +103,8 @@ impl Classify for crate::sub::formats::format::csv::CsvConfigError {
             | Self::HeaderRow
             | Self::Ragged
             | Self::StripNul
-            | Self::SpaceQuote => ErrorClass::Malformed,
+            | Self::SpaceQuote
+            | Self::Dialect => ErrorClass::Malformed,
             Self::MaxBytes => ErrorClass::Range,
         }
     }

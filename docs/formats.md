@@ -327,6 +327,7 @@ By default `CsvConfig` reads RFC 4180 strictly and drops a byte order mark. Thes
 - `quoting: lenient` reads `"a"b,c` as `ab` and `c`, and a quote still open at the end runs the field to there. Under `strict` both are a `CsvError`.
 - `ragged: error` fails a record with more or fewer fields than the header. It needs a header, or `header_row` in a reader.
 - `CsvConfig` also sets the delimiter, the quote and the header, and `columns` names a column past the header: `column_<n>` from 1 (the default) or `col_<n>` from 0.
+| `dialect` | `standard` | `elasticsearch` reads padding and trim as Elasticsearch's `csv` processor does |
 - `strip_bom` drops the mark at the start of a reader's stream too, split across chunks or not. One later in the stream is text.
 - `strip_nul` is rejected by a `CsvReader`, as it frames records before they split.
 - `trim` drops the whitespace after unquoting, as `str::trim` drops it. `headers` is a header row's names, `fields` is other records' values.
@@ -335,6 +336,7 @@ By default `CsvConfig` reads RFC 4180 strictly and drops a byte order mark. Thes
 
 `Csv::record` reads one input as one record and returns its field count, or a `CsvError`:
 
+- `dialect: elasticsearch` drops a space or tab before an opening quote and between a closing quote and the delimiter, so `a, "b,c" ,d` is `a`, `b,c` and `d`. `trim` then drops the spaces and tabs around an unquoted value, and a quoted value keeps what is inside its quotes. Without `trim` an unquoted value keeps its padding. The delimiter is never padding, so a tab-separated `a\t\tb` has an empty middle field. It can't be set with `skip_initial_space`.
 - `Unclosed` and `AfterQuote` hold the byte offset in the input as given, NUL bytes and the mark counted. `Columns` holds both counts.
 - The messages are "a quoted field is not closed", "text follows a closing quote" and "expected 3 fields, got 2".
 - A record that fails writes no field. Line ends after the record outside quotes are dropped, and an empty input is no record, 0.
@@ -379,6 +381,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - A broken record, text after a closing quote or a quote still open at the end of the stream, still comes out as a record, and `parse` returns the one-record parser's `ParseError::Malformed` for it. A broken header row is `frame`'s or `finish`'s error. Under `lenient` neither is broken: both read as csv-core reads them.
 - An error ends the stream and drops what the reader held. After `finish` the next chunk starts a new stream, its first record the header again, and the records `finish` released still parse under the old names.
 
+- `read_all(input, |fields| ...)` reads a stream held whole in memory in one call: the same as `frame`, `finish` and `parse` of every record, with the header row read first. Nothing is handed on from a stream that doesn't frame, and the reader is ready for the next stream either way.
 ## W3C extended logs
 
 With `format-w3c`, `format::w3c::W3c` reads a web or proxy server's extended log one line at a time.
