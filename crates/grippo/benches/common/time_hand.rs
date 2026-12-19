@@ -274,10 +274,11 @@ fn parse_iso8601(input: &str) -> Option<DateTime<FixedOffset>> {
 
 /// Parse against a Java pattern, expanding its optional sections first.
 ///
-/// `[EEE ]MMM [ ]d[ yyyy] HH:mm:ss` is one pattern to Java and sixteen to
-/// chrono, which has no optional syntax -- so the brackets used to reach the
-/// format string as literal characters and the pattern matched nothing at all.
-/// A yearless Cisco date fell back to whatever `@timestamp` already held,
+/// `[EEE, ]MMM [ ]d[, yyyy] HH:mm:ss[.SSS][ z]` is one pattern to Java and
+/// thirty-two to chrono, which has no optional syntax -- so the brackets used
+/// to reach the format string as literal characters and the pattern matched
+/// nothing at all.
+/// A yearless date fell back to whatever `@timestamp` already held,
 /// which the comparison skips, so only `event.start` and `event.end` showed it.
 fn parse_java(input: &str, java: &str, timezone: Option<&str>) -> Option<DateTime<FixedOffset>> {
     // Almost every vendor pattern carries no optional section at all, and
