@@ -15,58 +15,59 @@ use super::tests::{crate_fields, fields, parse, parse_by_regex};
 use super::*;
 use crate::shared_tests::corpus::{file_bytes, lines};
 
-/// The aliases filebeat's Meraki pipeline passes with its patterns.
-const MERAKI_ALIASES: [(&str, &str); 6] = [
-    ("SYSLOGHDR", "%{SYSLOGPRI}%{SYSLOGVER}"),
-    ("SYSLOGPRI", "<%{NONNEGINT:log.syslog.priority}>"),
-    ("SYSLOGVER", r"\b(?:\d{1,2})\b"),
-    ("WORDORHOST", "(?:%{WORD}|%{HOSTNAME})"),
-    ("BLOCKEDARP", "Blocked ARP Packet"),
-    ("PORTACTION", "(?:changed stp role|status changed)"),
+/// Aliases for a framed audit line: a priority, a revision and a node name.
+const ALIASES: [(&str, &str); 6] = [
+    ("FRAME", "%{FRAMEPRI}%{FRAMEREV}"),
+    ("FRAMEPRI", "<%{NONNEGINT:frame.priority}>"),
+    ("FRAMEREV", r"\b[0-9]{1,3}\b"),
+    ("NODE", "(?:%{WORD}|%{HOSTNAME})"),
+    ("DENIEDARP", "Denied ARP Packet"),
+    ("LINKEVENT", "(?:link went down|link came up)"),
 ];
 
-/// The six filebeat patterns whose `NUMBER` is followed by more than a character
-/// that can't be a digit: five by `%{SPACE}%{WORDORHOST}`, and one by `.*`.
-const FILEBEAT: [&str; 6] = [
-    ".*?%{SYSLOGHDR}%{SPACE}%{NUMBER}%{SPACE}%{WORDORHOST}%{SPACE}events%{SPACE}(?i)Site-to-Site VPN:%{GREEDYDATA:cisco_meraki.site_to_site_vpn.raw}.*",
-    ".*?^%{SYSLOGHDR}%{SPACE}%{NUMBER}%{SPACE}%{WORDORHOST}%{SPACE}events%{SPACE}(?<message>%{BLOCKEDARP:_temp.blocked_arp} from %{MAC:source.mac} with IP %{IP:source.ip} on %{NOTSPACE} %{GREEDYDATA:observer.ingress.vlan.id})$.*",
-    ".*?^(?i)%{SYSLOGHDR}%{SPACE}%{NUMBER}%{SPACE}%{WORDORHOST}%{SPACE}events%{SPACE}(?<message>port %{NOTSPACE:cisco_meraki.port} %{PORTACTION:_temp.port_action}(?: from %{NOTSPACE:cisco_meraki.old_port_status} to %{NOTSPACE:cisco_meraki.new_port_status}|.*))$.*",
-    ".*?^(?i)%{SYSLOGHDR}%{SPACE}%{NUMBER}%{SPACE}%{WORDORHOST}%{SPACE}events carrier_change device%{SPACE}%{NOTSPACE:cisco_meraki.mxport} up %{NOTSPACE:_temp.up}.*$.*",
-    ".*?%{SYSLOGHDR}%{SPACE}%{NUMBER}%{SPACE}%{WORDORHOST}%{SPACE}events%{SPACE}%{GREEDYDATA:_temp.rest}.*",
-    ".*?^Dropping %{WORD} %{WORD} from %{NOTSPACE:cisco.ios.interface.name} %{IP:source.ip}:%{NUMBER:source.port} ?=> ?%{IP:destination.ip}:%{NUMBER:destination.port}.*",
+/// Six patterns whose `NUMBER` is followed by more than a character that can't be
+/// a digit: five by `%{SPACE}%{NODE}`, and one by an arrow and then by `.*`.
+const NUMBER_PATTERNS: [&str; 6] = [
+    ".*?%{FRAME}%{SPACE}%{NUMBER}%{SPACE}%{NODE}%{SPACE}audit%{SPACE}(?i)Session Closed:%{GREEDYDATA:session.raw}.*",
+    ".*?^%{FRAME}%{SPACE}%{NUMBER}%{SPACE}%{NODE}%{SPACE}audit%{SPACE}(?<message>%{DENIEDARP:_temp.what} sent by %{MAC:source.mac} claiming %{IP:source.ip} via %{NOTSPACE} tag %{GREEDYDATA:vlan.id})$.*",
+    ".*?^(?i)%{FRAME}%{SPACE}%{NUMBER}%{SPACE}%{NODE}%{SPACE}audit%{SPACE}(?<message>%{LINKEVENT:_temp.event} on %{NOTSPACE:link.name}(?: after %{NUMBER:link.secs}s|.*))$.*",
+    ".*?^(?i)%{FRAME}%{SPACE}%{NUMBER}%{SPACE}%{NODE}%{SPACE}audit fan_speed unit%{SPACE}%{NOTSPACE:fan.unit} at %{NOTSPACE:_temp.rpm}.*$.*",
+    ".*?%{FRAME}%{SPACE}%{NUMBER}%{SPACE}%{NODE}%{SPACE}audit%{SPACE}%{GREEDYDATA:_temp.rest}.*",
+    ".*?^Rejected %{WORD} %{WORD} from %{NOTSPACE:iface.name} %{IP:source.ip}:%{NUMBER:source.port} ?-> ?%{IP:destination.ip}:%{NUMBER:destination.port}.*",
 ];
 
-/// The two shapes a number meets in the Azure-Sentinel Meraki sample: the rest of
-/// the line taken by `.*`, and a host, a word and the rest.
+/// The two shapes a number meets in the Azure-Sentinel sample: the rest of the
+/// line taken by `.*`, and a node, a word and the rest.
 const SENTINEL: [&str; 2] = [
     "%{NUMBER:ts}.*",
-    "%{NUMBER:ts}%{SPACE}%{WORDORHOST:host}%{SPACE}events%{SPACE}%{GREEDYDATA:rest}",
+    "%{NUMBER:ts}%{SPACE}%{NODE:host}%{SPACE}events%{SPACE}%{GREEDYDATA:rest}",
 ];
 
 const SENTINEL_FILE: &str = "Tools/Syslog-cef-data-replicator/Sample Data/syslog_meraki_raw.log";
 
-/// Lines for each filebeat pattern to hit, as its input reads, with a syslog
-/// header where the pattern starts with one.
-const MERAKI_LINES: [&str; 12] = [
-    "<134>1 1380664994.337961231 MX84 events Site-to-Site VPN: type=vpn_connectivity_change",
-    "<134>1 1380664994.337961231 MX84 events site-to-site vpn: connectivity='true'",
-    "<134>1 1380664994.337961231 MX84 events Blocked ARP Packet from 00:11:22:33:44:55 with IP 192.168.1.5 on port3 vlan 7",
-    "<134>1 1380664994.337961231 MX84 events port 3 status changed from 100fdx to down",
-    "<134>1 1380664994.337961231 MX84 events port 5 changed stp role",
-    "<134>1 1380664994.337961231 MX84 events carrier_change device wan1 up 12.5",
-    "<134>1 1380664994.337961231.5 MX84 events x",
-    "<134>1 1380664994. MX84 events x",
-    "Dropping tcp packet from LAN 10.0.0.1:1234 => 10.0.0.2:80",
-    "Dropping udp pkt from eth0 1.2.3.4:5=>6.7.8.9:10.5x more",
-    "Dropping udp pkt from eth0 1.2.3.4:5 => 6.7.8.9:1.5.7",
-    "1.5.7 MX84 events x",
+/// Lines for each of `NUMBER_PATTERNS` to hit, with a frame header where the
+/// pattern starts with one, then numbers that run on into a fraction, a dot, a
+/// letter or more dots.
+const FRAME_LINES: [&str; 12] = [
+    "<14>2 1700000123.456789 gw07 audit Session Closed: user=ops reason='idle'",
+    "<14>2 1700000123.456789 gw07 audit session closed: id=77",
+    "<14>2 1700000123.456789 gw07 audit Denied ARP Packet sent by 00:1a:2b:3c:4d:5e claiming 10.1.2.3 via eth2 tag 40",
+    "<14>2 1700000123.456789 gw07 audit link went down on eth3",
+    "<14>2 1700000123.456789 gw07 audit link came up on eth3 after 12s",
+    "<14>2 1700000123.456789 gw07 audit fan_speed unit f2 at 5400rpm",
+    "<14>2 1700000123.456789.5 gw07 audit x",
+    "<14>2 1700000123. gw07 audit x",
+    "Rejected tcp conn from LAN 10.0.0.1:1234 -> 10.0.0.2:80",
+    "Rejected udp pkt from eth0 1.2.3.4:5->6.7.8.9:10.5x more",
+    "Rejected udp pkt from eth0 1.2.3.4:5 -> 6.7.8.9:1.5.7",
+    "1.5.7 gw07 audit x",
 ];
 
-/// `pattern` as the pipeline runs it: whole lines, Oniguruma's default syntax
-/// and the Meraki aliases.
+/// `pattern` as a pipeline runs it: whole lines, Oniguruma's default syntax
+/// and the framed-line aliases.
 fn builder(pattern: &str) -> GrokBuilder {
     let mut aliases = Library::empty();
-    for (name, definition) in MERAKI_ALIASES {
+    for (name, definition) in ALIASES {
         aliases.add(name, definition);
     }
     Grok::builder("grok:atomic")
@@ -81,7 +82,7 @@ fn builder(pattern: &str) -> GrokBuilder {
 /// The same pattern on the `grok` crate, wrapped as vrl wraps it: `(?m)\A...\z`.
 fn on_crate(pattern: &str) -> grok_crate::Pattern {
     let mut crate_grok = grok_crate::Grok::with_default_patterns();
-    for (name, definition) in MERAKI_ALIASES {
+    for (name, definition) in ALIASES {
         crate_grok.add_pattern(name, definition);
     }
     crate_grok
@@ -114,19 +115,19 @@ fn agrees_with_crate(pattern: &str, lines: &[String]) -> usize {
     matched
 }
 
-/// Each filebeat pattern lowers to native steps with no option, so the number is
-/// all `atomic_number` can refuse in it.
+/// Each of `NUMBER_PATTERNS` lowers to native steps with no option, so the number
+/// is all `atomic_number` can refuse in it.
 #[test]
-fn the_filebeat_meraki_patterns_lower_to_native_steps() {
-    for pattern in FILEBEAT {
+fn the_number_patterns_lower_to_native_steps() {
+    for pattern in NUMBER_PATTERNS {
         if let Err(e) = builder(pattern).build() {
             panic!("{pattern}: {e}");
         }
     }
 }
 
-/// The lines of the Azure-Sentinel sample, as they are and under the syslog
-/// header the pipeline's patterns start with.
+/// The lines of the Azure-Sentinel sample, as they are and under the frame
+/// header the patterns start with.
 fn sentinel_lines() -> Vec<String> {
     let bytes = file_bytes("azure-sentinel", SENTINEL_FILE);
     let raw: Vec<String> = lines(&bytes)
@@ -136,13 +137,13 @@ fn sentinel_lines() -> Vec<String> {
     raw.into_iter().chain(headed).collect()
 }
 
-/// The pipeline's patterns with an atomic number give the grok crate's fields and
-/// the greedy reading's, over the Meraki sample and a line for each pattern.
+/// The number patterns with an atomic number give the grok crate's fields and the
+/// greedy reading's, over the Azure-Sentinel sample and a line for each pattern.
 #[test]
-fn atomic_number_reads_the_meraki_patterns_as_the_grok_crate_does() {
+fn atomic_number_reads_the_number_patterns_as_the_grok_crate_does() {
     let mut all = sentinel_lines();
-    all.extend(MERAKI_LINES.iter().map(|l| (*l).to_owned()));
-    let hits: Vec<usize> = FILEBEAT
+    all.extend(FRAME_LINES.iter().map(|l| (*l).to_owned()));
+    let hits: Vec<usize> = NUMBER_PATTERNS
         .iter()
         .chain(&SENTINEL)
         .map(|p| agrees_with_crate(p, &all))
@@ -175,11 +176,8 @@ fn atomic_number_reads_every_short_string_as_the_grok_crate_does() {
         ("%{NUMBER:n}.*", true),
         ("%{NUMBER:n}.*?", true),
         ("%{NUMBER:n}[a-z0-9.]{0,3}", true),
-        ("%{NUMBER:n}%{SPACE}%{WORDORHOST:h}", true),
-        (
-            "%{NUMBER:n}%{SPACE}%{WORDORHOST:h}%{SPACE}%{GREEDYDATA:r}",
-            true,
-        ),
+        ("%{NUMBER:n}%{SPACE}%{NODE:h}", true),
+        ("%{NUMBER:n}%{SPACE}%{NODE:h}%{SPACE}%{GREEDYDATA:r}", true),
         ("%{NUMBER:n}\\b\\w+", false),
     ] {
         let matched = agrees_with_crate(pattern, &all);

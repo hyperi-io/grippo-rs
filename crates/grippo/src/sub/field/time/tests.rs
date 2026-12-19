@@ -1021,7 +1021,7 @@ fn v4_java_unknown_zone_with_no_year_is_a_zone_error() {
 
 const FRACTIONS: &str =
     "yyyy-MM-dd HH:mm:ss[.SSSSSSSSS][.SSSSSSSS][.SSSSSSS][.SSSSSS][.SSSSS][.SSSS][.SSS][.SS][.S]X";
-const CISCO: &str = "[EEE ]MMM [ ]d[ yyyy] HH:mm:ss[.SSS][ z]";
+const OPTIONAL_PARTS: &str = "[EEE, ]MMM [ ]d[, yyyy] HH:mm:ss[.SSS][ z]";
 
 /// Java-style patterns and inputs from a consumer's date processor tests, each
 /// to its UTC instant. `None` is a miss. The zone is the default for a text
@@ -1147,18 +1147,23 @@ const JAVA_ROWS: &[(&str, &str, i8, Option<&str>)] = &[
         0,
         Some("2019-01-01T01:01:02Z"),
     ),
-    (CISCO, "May  5 17:51:17", 0, Some("2026-05-05T17:51:17Z")),
     (
-        CISCO,
-        "Oct 10 2018 12:34:56",
+        OPTIONAL_PARTS,
+        "Jul  9 04:05:06",
         0,
-        Some("2018-10-10T12:34:56Z"),
+        Some("2026-07-09T04:05:06Z"),
     ),
     (
-        CISCO,
-        "Wed Oct 10 2018 12:34:56.5 AEST",
+        OPTIONAL_PARTS,
+        "Mar 14, 2021 09:26:53",
         0,
-        Some("2018-10-10T02:34:56.5Z"),
+        Some("2021-03-14T09:26:53Z"),
+    ),
+    (
+        OPTIONAL_PARTS,
+        "Sun, Mar 14, 2021 19:26:53.5 AEST",
+        0,
+        Some("2021-03-14T09:26:53.5Z"),
     ),
     // `X` reads zero as `Z`, and only where the pattern names an offset.
     (
@@ -2875,18 +2880,18 @@ fn the_consumer_date_tests_read_and_write_the_same() {
             Some("2019-01-01T00:00:00.000Z"),
         ),
         (
-            "Oct 10 2018 12:34:56",
-            [iso(), vec![java(CISCO)]].concat(),
+            "Mar 14, 2021 09:26:53",
+            [iso(), vec![java(OPTIONAL_PARTS)]].concat(),
             Some(0),
             None,
-            Some("2018-10-10T12:34:56.000Z"),
+            Some("2021-03-14T09:26:53.000Z"),
         ),
         (
-            "May  5 17:51:17",
-            [iso(), vec![java(CISCO)]].concat(),
+            "Jul  9 04:05:06",
+            [iso(), vec![java(OPTIONAL_PARTS)]].concat(),
             Some(0),
             None,
-            Some("2026-05-05T17:51:17.000Z"),
+            Some("2026-07-09T04:05:06.000Z"),
         ),
         (
             "20250116",
