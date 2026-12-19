@@ -2,6 +2,10 @@
 
 <!-- doc-age: history -->
 
+## To 0.5.5
+
+- `GrokBuilder::lossy_utf8(true)` reads each invalid UTF-8 sequence of a line as one U+FFFD, as VRL's lossy decode does, so `.` and `GREEDYDATA` match it. The default reads a line with an invalid byte as bytes, as before.
+
 ## To 0.5.3
 
 - `GrokBuilder::atomic_number(true)` builds a pattern that ends the number in `.*` on a whole line, or follows it with `%{SPACE}%{WORD}` or another rest that can't start on the digits and point a shorter number leaves. Each failed with `GrokBuildError::Atomic` before.

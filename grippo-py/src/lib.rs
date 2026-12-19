@@ -8,10 +8,12 @@
 
 //! `grippo._grippo`, re-exported by the `grippo` Python package.
 
+mod compose;
 mod errors;
 mod expr;
 mod fields;
 mod gil;
+mod grok;
 mod mapping;
 mod paths;
 mod pathset;
@@ -840,6 +842,8 @@ fn grippo_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     time::register(m)?;
     zones::register(m)?;
     tables::register(m)?;
+    grok::register(m)?;
+    compose::register(m)?;
     #[cfg(debug_assertions)]
     errors::register(m)?;
     m.add_function(wrap_pyfunction!(gil::detached_calls, m)?)?;

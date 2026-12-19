@@ -96,6 +96,25 @@ The module functions need no `Scrubber`:
 - `Field("IPV6", validate=True)` takes an address whole with no `:` or `.` beside it that would extend it, and `Field("PORT", validate=True)` holds a port to 16 bits. `IPV4` holds each octet to 255 or less with or without it.
 - `LiteralSet(literals, *, boundary=False)` finds every literal in one pass. `find_all(text)` gives `(start, end, index)`: leftmost first, the longest at one start, none overlapping. With `boundary`, a match has no ASCII letter or digit beside it, and a literal that fails that gives way to a shorter one at the same start, as `(?<![A-Za-z0-9])(?:...)(?![A-Za-z0-9])` does with its alternatives longest first.
 
+## Grok parsers
+
+`grippo.grok.Grok` builds a list of grok patterns once and parses each line into a `dict`. The match that starts earliest wins, and a tie goes to the pattern listed first. A line is `str` or `bytes`, and a long one releases the GIL.
+
+```python
+from grippo.grok import Grok
+
+parser = Grok("grok:web", "%{IPORHOST:client} %{WORD:verb} %{NUMBER:bytes:int}")
+parser.parse("10.0.0.7 GET 512")  # {"client": "10.0.0.7", "verb": "GET", "bytes": 512}
+parser.parse("nothing here")  # None
+```
+
+- A capture typed `:int`, `:float` or `:boolean` is an `int`, `float` or `bool` where its text reads as one, and any other is a `str`. A name captured twice is a `list`. `[a][b]` is the key `"a.b"`.
+- `span="whole"` matches all of the line, `dialect="oniguruma"` reads Oniguruma's syntax, and `drop_empty=True` writes no field for a capture that matched nothing. `Grok.from_config(name, config)` takes the keys of grippo's grok config as a `dict`.
+- `lossy_utf8=True` reads each invalid UTF-8 sequence of a line as one U+FFFD, as VRL's lossy decode does, so `.` and `GREEDYDATA` match it and the capture holds the U+FFFD. Without it a line with an invalid byte reads as bytes and no `.` takes the byte.
+- `parse_indexed(line)` adds the place of the pattern that matched, `parse_many(lines)` reads a list, and `tier`, `blocked` and `explain()` say which patterns run on native steps.
+- `Library` holds the definitions, `expand(pattern)` writes a grok pattern as a regex and its captures, and `date_pattern(strptime_format)` writes a date layout as the regex that matches it.
+- `grippo.compose` has `literal`, `field`, `run`, `until`, `until_next`, `one_of`, `start` and `end`. `Part.then`, `Part.or_` and `Part.optional` join them, and `Part.build(name)` returns a `Grok`.
+
 ## Field paths
 
 - `read_path(record, segments)` gives what a JSON record, `str` or `bytes`, holds at a path of keys, one key a step, into objects only and never an array. A string is its decoded text, a bool `true` or `false`, and a number a `NumberText`, a `str` printed as `serde_json` prints it: `1.50` reads `1.5`, `1e2` reads `100.0` and `-0` reads `-0.0`.

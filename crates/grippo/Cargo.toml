@@ -646,6 +646,11 @@ required-features = ["scrub", "field", "strmatch", "expr"]
 name = "py_parity_records"
 required-features = ["json", "json-compare-number", "record"]
 
+# The golden for the Python grok binding: tests/fixtures/py_parity_grok.json.
+[[test]]
+name = "py_parity_grok"
+required-features = ["grok"]
+
 # Each grippo::tokio::Work size against the time a real record of it takes. Ignored: a timing test.
 [[test]]
 name = "tokio_sizes"

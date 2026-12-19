@@ -15,6 +15,7 @@ from ipaddress import IPv4Address, IPv6Address
 from typing import Literal, Self, TypeAlias, final
 
 from grippo._errors import Refusal
+from grippo._grok import Expanded
 from grippo._paths import Found
 from grippo._rows import Count, RuleId, Skipped, StandIn, Stats
 from grippo._text_types import (
@@ -37,6 +38,7 @@ from grippo._rows import Count, Member, RepeatedKey, RuleId, Skipped, StandIn, S
 __all__ = [
     "FIELD_NAMES",
     "FIELD_RULE",
+    "GROK_MAX_CAPTURES",
     "HASH_ALGORITHM",
     "JSON_MAX_DEPTH",
     "MASK_VALUE",
@@ -51,11 +53,15 @@ __all__ = [
     "LayerPlan",
     "Line",
     "LiteralRowSet",
+    "Chars",
+    "Grok",
+    "Library",
     "LiteralSet",
     "Names",
     "Node",
     "Outcome",
     "Path",
+    "Part",
     "PathSet",
     "Program",
     "ProgramSet",
@@ -65,6 +71,17 @@ __all__ = [
     "StrMatcher",
     "ValueProgram",
     "check",
+    "chrono_date_pattern",
+    "compose_end",
+    "compose_field",
+    "compose_literal",
+    "compose_one_of",
+    "compose_run",
+    "compose_start",
+    "compose_until",
+    "compose_until_next",
+    "date_pattern",
+    "expand",
     "is_credential_name",
     "json_depth_within",
     "json_edit_keys",
@@ -1670,6 +1687,49 @@ class TimeReader:
     A stamp takes the zone its text names, else the record's, the batch's, the
     reader's and last the fallback's. A count, a TAI64N label and a FILETIME are
     UTC and skip the chain.
+GROK_MAX_CAPTURES: int
+
+_GrokDialect: TypeAlias = Literal[
+    "rust", "java", "oniguruma", "javascript", "python", "pcre"
+]
+
+@final
+class Library:
+    """Named grok definitions: the stock ones, or only what is added."""
+
+    def __new__(cls) -> Self:
+        """Return a library of the stock definitions, which `add` and `add_file` shadow."""
+
+    @staticmethod
+    def empty() -> Library:
+        """Return a library with no definitions."""
+
+    def add(self, name: str, definition: str) -> None:
+        """Define `name`, replacing any definition it had."""
+
+    def add_file(self, text: str) -> None:
+        """Add every `NAME definition` line of a pattern file, skipping blank lines and `#` comments."""
+
+    def add_json(self, text: str) -> None:
+        """Add every `"NAME": "definition"` pair of a JSON object, a later pair of a name winning.
+
+        Raises:
+            GrokError: When `text` isn't an object of strings. Nothing is added then.
+        """
+
+    def get(self, name: str) -> str | None:
+        """Return the definition of `name`, or None."""
+
+    def names(self) -> list[str]:
+        """Return every definition's name, in order."""
+
+@final
+class Grok:
+    """A list of grok patterns run as one, built once.
+
+    The match that starts earliest wins and a tie goes to the pattern listed
+    first. Over `span="whole"` every match starts at the line's start, so the
+    first pattern that matches wins.
     """
 
     def __new__(
@@ -2256,3 +2316,214 @@ def fp_definition_hash(text: str) -> int:
         checked: bool = False,
     ) -> list[Found]:
         """Return what `record` holds at each of `paths`, with the layers opened once for all of them."""
+        name: str,
+        patterns: str | Iterable[str],
+        *,
+        library: Library | None = None,
+        aliases: Library | Mapping[str, str] | None = None,
+        unknown: str | None = None,
+        dialect: _GrokDialect = "rust",
+        span: Literal["part", "whole"] = "part",
+        strict: bool = False,
+        validate: bool = False,
+        wide_ipv6_zone: bool = False,
+        atomic_number: bool = False,
+        ascii_classes: bool | None = None,
+        drop_empty: bool = False,
+        lossy_utf8: bool = False,
+        backtracking: Iterable[int] | None = None,
+    ) -> Self:
+        """Build the parser registered as `name`, such as `grok:firewall`.
+
+        `library` replaces the stock definitions, and `aliases` adds definitions
+        for these patterns alone. `unknown` is what a name nothing defines
+        expands to, such as `.+?`, in place of a build error. `strict` refuses
+        a pattern that can't run on native steps. `validate` reads an IPv6
+        address whole, `wide_ipv6_zone` reads a zone as `%` and the rest of the
+        line, and `atomic_number` reads `NUMBER` as an atomic group. Under
+        `dialect="oniguruma"`, `ascii_classes=False` reads the digit, word and
+        space classes as Oniguruma's default syntax does, as VRL's
+        `parse_groks` does. `drop_empty` writes no field for a capture that
+        matched nothing. `lossy_utf8` reads each invalid UTF-8 sequence of a
+        line as one U+FFFD, as VRL's lossy decode does, so `.` and `GREEDYDATA`
+        match it and a capture holds the U+FFFD. `backtracking` is the places
+        in `patterns` of those that may run on fancy-regex where the linear
+        engine refuses them, for lookaround and backreferences.
+
+        Raises:
+            ValueError: For a `dialect` or `span` grippo has no name for.
+            TypeError: For `patterns` or `aliases` of the wrong type.
+            GrokBuildError: For no pattern, a pattern that doesn't expand or
+                one the engines can't run. The cause is a `GrokError` where a
+                pattern didn't expand.
+        """
+
+    @staticmethod
+    def from_config(name: str, config: Mapping[str, object]) -> Grok:
+        """Build the parser a `dict` of grippo's grok config describes.
+
+        The keys are `patterns`, `library` (definitions for these patterns
+        alone), `dialect`, `strict`, `validate`, `span` and `drop_empty`, and
+        a key it doesn't have is an error.
+
+        Raises:
+            ValueError: For a key or value the config doesn't take.
+            GrokBuildError: As the constructor.
+        """
+
+    @property
+    def name(self) -> str:
+        """Return the registered name."""
+
+    @property
+    def tier(self) -> str:
+        """Return the slowest tier any pattern runs on: `Field`, `Regex` or `Backtracking`."""
+
+    @property
+    def blocked(self) -> list[str | None]:
+        """Return per pattern what kept it on the regex, None for one that lowered."""
+
+    def explain(self) -> str:
+        """Return each pattern's plan, one line apiece, then its expanded regex."""
+
+    def parse(self, line: bytes | str) -> dict[str, object] | None:
+        """Return the fields `line` holds, or None when no pattern matches.
+
+        A capture typed `:int`, `:float` or `:boolean` is an `int`, `float` or
+        `bool` where its text reads as one, and any other is a `str` with each
+        invalid UTF-8 sequence as U+FFFD. A name captured twice is a `list` of
+        its values. A nested name is written `a.b`, as grok's `[a][b]` is.
+
+        Raises:
+            TypeError: For a line that isn't `bytes` or `str`.
+            GrokParseError: When a backtracking search passes its budget.
+        """
+
+    def parse_indexed(self, line: bytes | str) -> tuple[int, dict[str, object]] | None:
+        """Return `(index, fields)` for the pattern that matched, or None."""
+
+    def parse_many(
+        self, lines: Iterable[bytes | str]
+    ) -> list[dict[str, object] | None]:
+        """Return `parse` of each line, in order."""
+
+def expand(
+    pattern: str,
+    *,
+    library: Library | None = None,
+    dialect: _GrokDialect = "rust",
+) -> Expanded:
+    """Return `pattern` as a regex with one numbered group a capture.
+
+    The regex is grok's exact reading: a field's lookarounds and a PCRE
+    possessive repeat stay as written, so it runs on an engine that has them.
+    Capture `i` is the group named `g{i}`.
+
+    Raises:
+        GrokError: For an unknown or self-referring name, a broken `%{...}`, or
+            a pattern that expands past 1 MiB.
+    """
+
+def date_pattern(format: str) -> str:
+    """Return the regex that matches the text a `strptime` layout reads.
+
+    Raises:
+        GrokError: For a directive with no matcher, such as `%c` or `%Z`.
+    """
+
+def chrono_date_pattern(format: str) -> str:
+    """Return the regex that matches the text a chrono layout reads.
+
+    Raises:
+        GrokError: For a specifier chrono has no item for.
+    """
+
+@final
+class Chars:
+    """A set of characters for `run`."""
+
+    @staticmethod
+    def of(chars: str) -> Chars:
+        """Return these characters."""
+
+    @staticmethod
+    def range(first: str, last: str) -> Chars:
+        """Return every character from `first` to `last`, both included, each one character.
+
+        Raises:
+            ValueError: For a `first` or `last` that isn't one character.
+        """
+
+    @staticmethod
+    def but(chars: str) -> Chars:
+        """Return every character but these, a newline included unless it is listed."""
+
+    def or_(self, other: Chars) -> Chars:
+        """Return the characters in either set."""
+
+@final
+class Part:
+    """One primitive, or primitives joined. `build` makes them a `Grok`."""
+
+    def then(self, next: Part) -> Part:
+        """Return this part, then `next`."""
+
+    def or_(self, other: Part) -> Part:
+        """Return this part, or else `other` where this one doesn't match."""
+
+    def optional(self) -> Part:
+        """Return this part where it matches, else nothing."""
+
+    def named(self, name: str) -> Part:
+        """Return this part writing what it matched as the field `name`.
+
+        `a.b` is a nested name, as grok's `[a][b]` is.
+        """
+
+    def typed(self, hint: Literal["text", "int", "float", "bool"]) -> Part:
+        """Return this part with its named field's value hinted as `hint`.
+
+        Raises:
+            ValueError: For a hint grippo has no name for. `ip`, `timestamp`
+                and `json` name a hint too, and `build` refuses them.
+        """
+
+    def at_least(self, count: int) -> Part:
+        """Return this `run` needing at least `count` characters."""
+
+    def at_most(self, count: int) -> Part:
+        """Return this `run` taking at most `count` characters."""
+
+    def build(self, name: str) -> Grok:
+        """Return the parser for these parts, registered as `name`, such as `compose:access`.
+
+        Raises:
+            ComposeError: For an unknown field scanner, a field name grok can't
+                write, a part that matches nothing, or a method on a part it
+                doesn't apply to.
+            GrokBuildError: When the pattern the parts spell doesn't build.
+        """
+
+def compose_literal(text: str) -> Part:
+    """Return the part that matches this text, exactly."""
+
+def compose_field(name: str) -> Part:
+    """Return the part that reads the field scanner `name`, such as `IPV4`."""
+
+def compose_run(chars: Chars) -> Part:
+    """Return the longest run of `chars`, one or more, after which the rest matches."""
+
+def compose_until(literal: str) -> Part:
+    """Return the shortest run of anything but a newline that ends at `literal`, then `literal`."""
+
+def compose_until_next() -> Part:
+    """Return the shortest run of anything but a newline after which the rest matches."""
+
+def compose_one_of(literals: Iterable[str]) -> Part:
+    """Return the part that matches the first of these literals that does, in order."""
+
+def compose_start() -> Part:
+    """Return the start of the input."""
+
+def compose_end() -> Part:
+    """Return the end of the input."""

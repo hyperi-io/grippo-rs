@@ -5230,3 +5230,132 @@ fn a_field_before_a_partly_nullable_rest_reads_as_the_regex_does() {
         assert_eq!(parse(&g, line), parse_by_regex(&g, line));
     }
 }
+
+fn parse_bytes(g: &Grok, input: &[u8]) -> Written {
+    let mut out = Fields::new();
+    let parsed = g.parse(input, &mut out).unwrap();
+    written(&parsed, &out)
+}
+
+fn lossy_list(patterns: &[&str], span: Span, lossy: bool) -> Grok {
+    patterns
+        .iter()
+        .fold(Grok::builder("grok:lossy"), |b, p| b.pattern(*p))
+        .span(span)
+        .lossy_utf8(lossy)
+        .build()
+        .unwrap()
+}
+
+/// With `lossy_utf8`, `.` and `GREEDYDATA` take an invalid UTF-8 sequence as
+/// one U+FFFD and a capture holds it. Without, the line reads as it did.
+#[test]
+fn lossy_utf8_reads_an_invalid_sequence_as_one_replacement_character() {
+    const WHOLE: &[&str] = &["^%{WORD:verb} %{GREEDYDATA:rest}$"];
+    let rows: [(&[&str], Span, &[u8], Written, Written); 8] = [
+        // A lone invalid byte: no match without the option, a match with it.
+        (
+            WHOLE,
+            Span::Whole,
+            b"GET /a\xffb",
+            None,
+            text(&[("verb", "GET"), ("rest", "/a\u{fffd}b")]),
+        ),
+        // Two invalid bytes in a row are two sequences.
+        (
+            WHOLE,
+            Span::Whole,
+            b"GET /a\xff\xfeb",
+            None,
+            text(&[("verb", "GET"), ("rest", "/a\u{fffd}\u{fffd}b")]),
+        ),
+        // A truncated multi-byte character is one sequence, at the end of the line too.
+        (
+            WHOLE,
+            Span::Whole,
+            b"GET /\xe2\x82",
+            None,
+            text(&[("verb", "GET"), ("rest", "/\u{fffd}")]),
+        ),
+        // A valid line, multi-byte characters included, reads the same either way.
+        (
+            WHOLE,
+            Span::Whole,
+            "GET /caf\u{e9}".as_bytes(),
+            text(&[("verb", "GET"), ("rest", "/caf\u{e9}")]),
+            text(&[("verb", "GET"), ("rest", "/caf\u{e9}")]),
+        ),
+        // A line the pattern refuses stays refused.
+        (WHOLE, Span::Whole, b"\xff", None, None),
+        // Without a whole span the capture stops at the byte, so only the option reads past it.
+        (
+            &["%{WORD:verb} %{GREEDYDATA:rest}"],
+            Span::Part,
+            b"GET /a\xffb",
+            text(&[("verb", "GET"), ("rest", "/a")]),
+            text(&[("verb", "GET"), ("rest", "/a\u{fffd}b")]),
+        ),
+        // A typed capture keeps its hint.
+        (
+            &["^%{INT:n:int} %{GREEDYDATA:rest}$"],
+            Span::Whole,
+            b"7 \xff",
+            None,
+            Some(vec![
+                ("n".into(), "7".into(), Hint::Int),
+                ("rest".into(), "\u{fffd}".into(), Hint::Text),
+            ]),
+        ),
+        // A list takes the first pattern that matches the repaired line.
+        (
+            &["^%{INT:n} .*$", "^%{WORD:w} .*\u{fffd}$"],
+            Span::Whole,
+            b"abc \xff",
+            None,
+            text(&[("w", "abc")]),
+        ),
+    ];
+    for (patterns, span, line, plain, lossy) in rows {
+        let name = String::from_utf8_lossy(line);
+        assert_eq!(
+            parse_bytes(&lossy_list(patterns, span, false), line),
+            plain,
+            "off: {name:?}"
+        );
+        assert_eq!(
+            parse_bytes(&lossy_list(patterns, span, true), line),
+            lossy,
+            "on: {name:?}"
+        );
+    }
+}
+
+#[test]
+fn lossy_utf8_names_the_pattern_that_matched_and_drops_empty_captures() {
+    let g = Grok::builder("grok:lossy")
+        .pattern("^%{INT:n} .*$")
+        .pattern("^%{WORD:w}(?<tail>.*)$")
+        .span(Span::Whole)
+        .drop_empty(true)
+        .lossy_utf8(true)
+        .build()
+        .unwrap();
+    let mut out = Fields::new();
+    assert_eq!(g.parse_indexed(b"abc\xff", &mut out).unwrap(), Some(1));
+    let fields: Vec<(&str, Vec<u8>)> = out.iter().map(|(n, v)| (n, v.bytes.to_vec())).collect();
+    assert_eq!(
+        fields,
+        [
+            ("w", b"abc".to_vec()),
+            ("tail", "\u{fffd}".as_bytes().to_vec())
+        ]
+    );
+    let mut out = Fields::new();
+    assert_eq!(g.parse_indexed(b"abc", &mut out).unwrap(), Some(1));
+    assert_eq!(
+        out.len(),
+        1,
+        "an empty tail writes no field: {:?}",
+        out.names().collect::<Vec<_>>()
+    );
+}

@@ -56,6 +56,8 @@ pub struct Grok {
     name: String,
     /// Write no field for a capture that matched nothing.
     drop_empty: bool,
+    /// Read each invalid UTF-8 byte of a line as U+FFFD.
+    lossy_utf8: bool,
     /// The list's regex, its dense DFA bought once the bytes searched repay
     /// it.
     regex: Deferred,
@@ -266,6 +268,7 @@ pub struct GrokBuilder {
     dialect: Dialect,
     span: Span,
     drop_empty: bool,
+    lossy_utf8: bool,
     strict: bool,
     /// The definitions the options read in place of the stock ones.
     readings: Readings,
@@ -349,6 +352,7 @@ impl Grok {
             dialect: Dialect::Rust,
             span: Span::Part,
             drop_empty: false,
+            lossy_utf8: false,
             strict: false,
             readings: Readings::default(),
             shadow: None,
@@ -500,6 +504,17 @@ impl GrokBuilder {
         self
     }
 
+    /// Read each invalid UTF-8 byte sequence of a line as one U+FFFD, as
+    /// VRL's lossy decode does, so `.` and `GREEDYDATA` match it and a
+    /// capture that holds it holds the U+FFFD. Off by default, where no `.`
+    /// takes an invalid byte. A valid line is read as it is and costs one
+    /// UTF-8 check.
+    #[must_use]
+    pub const fn lossy_utf8(mut self, lossy: bool) -> Self {
+        self.lossy_utf8 = lossy;
+        self
+    }
+
     /// Build the parser.
     ///
     /// # Errors
@@ -639,6 +654,7 @@ impl GrokBuilder {
         Ok(Grok {
             name: self.name,
             drop_empty: self.drop_empty,
+            lossy_utf8: self.lossy_utf8,
             regex,
             groups,
             checks,
@@ -1100,6 +1116,54 @@ impl<'a> FieldSink<'a> for NonEmpty<'_, 'a> {
     }
 }
 
+/// A sink for a record read from a repaired copy of its line: every value lies
+/// in the copy, so each is copied out to `out`, which holds the original.
+struct Repaired<'s, 'a>(&'s mut dyn FieldSink<'a>);
+
+impl<'r> FieldSink<'r> for Repaired<'_, '_> {
+    fn field(&mut self, name: &str, value: FieldValue<'r>) {
+        self.0.field_copy(name, &value.bytes, value.hint);
+    }
+
+    fn number(&mut self, name: &str, number: Number) {
+        self.0.number(name, number);
+    }
+
+    fn field_copy(&mut self, name: &str, bytes: &[u8], hint: Hint) {
+        self.0.field_copy(name, bytes, hint);
+    }
+
+    fn field_with(
+        &mut self,
+        name: &str,
+        hint: Hint,
+        len_hint: usize,
+        fill: &mut dyn FnMut(&mut Vec<u8>),
+    ) {
+        self.0.field_with(name, hint, len_hint, fill);
+    }
+
+    fn push_prefix(&mut self, prefix: &str) {
+        self.0.push_prefix(prefix);
+    }
+
+    fn pop_prefix(&mut self) {
+        self.0.pop_prefix();
+    }
+
+    fn repeat(&mut self) {
+        self.0.repeat();
+    }
+
+    fn mark(&self) -> SinkMark {
+        self.0.mark()
+    }
+
+    fn rollback(&mut self, mark: SinkMark) {
+        self.0.rollback(mark);
+    }
+}
+
 /// Which of a parser's two tier counters a record adds to.
 #[derive(Clone, Copy)]
 enum Engine {
@@ -1138,6 +1202,36 @@ impl Grok {
         reason = "with #[inline] a miss paid run_into's call and frame, 70 instructions"
     )]
     fn run<'a>(
+        &self,
+        input: &'a [u8],
+        out: &mut dyn FieldSink<'a>,
+        tally: &mut Tally<'_>,
+    ) -> Result<Option<usize>, ParseError> {
+        if self.lossy_utf8 && std::str::from_utf8(input).is_err() {
+            return self.run_repaired(input, out, tally);
+        }
+        self.run_valid(input, out, tally)
+    }
+
+    /// [`Grok::run`] over `input` with each invalid UTF-8 byte read as U+FFFD,
+    /// out of line so a valid line holds none of its frame. The fields are
+    /// copied out, since they lie in the repaired copy.
+    #[cold]
+    #[inline(never)]
+    fn run_repaired(
+        &self,
+        input: &[u8],
+        out: &mut dyn FieldSink<'_>,
+        tally: &mut Tally<'_>,
+    ) -> Result<Option<usize>, ParseError> {
+        let repaired = String::from_utf8_lossy(input);
+        self.run_valid(repaired.as_bytes(), &mut Repaired(out), tally)
+    }
+
+    /// One record whose bytes are as the parser reads them.
+    #[inline(always)]
+    #[allow(clippy::inline_always, reason = "inlined into `run`, as `run` is")]
+    fn run_valid<'a>(
         &self,
         input: &'a [u8],
         out: &mut dyn FieldSink<'a>,
