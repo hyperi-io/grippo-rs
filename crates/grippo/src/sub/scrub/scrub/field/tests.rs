@@ -3555,6 +3555,75 @@ fn ansi_colour_sequences_around_a_key_and_value_do_not_hide_the_value() {
     assert!(is_credential_name("pass\x1b[0mword", ""));
 }
 
+/// An ANSI colour sequence around a scheme with no key before it, or inside
+/// its credential, leaves the credential masked, and a sequence outside the
+/// credential stays in the text.
+#[test]
+fn ansi_colour_sequences_around_a_scheme_with_no_key_do_not_hide_its_credential() {
+    for (text, want) in [
+        (
+            "Bearer\x1b[0m secret123 next".to_owned(),
+            format!("bearer\x1b[0m {MASK} next"),
+        ),
+        (
+            "\x1b[1mBearer\x1b[0m secret123 next".to_owned(),
+            format!("\x1b[1mbearer\x1b[0m {MASK} next"),
+        ),
+        (
+            "sent bearer \x1b[31msecret123\x1b[0m next".to_owned(),
+            format!("sent bearer \x1b[31m{MASK}\x1b[0m next"),
+        ),
+        (
+            "Bearer  \x1b[0m\t\x1b[2msec\x1b[1mret123\x1b[0m".to_owned(),
+            format!("bearer  \x1b[0m\t\x1b[2m{MASK}\x1b[0m"),
+        ),
+        (
+            "Bearer\x1b[0m\u{3000}secret123".to_owned(),
+            format!("bearer\x1b[0m\u{3000}{MASK}"),
+        ),
+        (
+            "X-Upstream: \x1b[31mBasic dXNlcjpwYXNz\x1b[0m".to_owned(),
+            format!("X-Upstream: \x1b[31mBasic {MASK}\x1b[0m"),
+        ),
+        (
+            "X-Upstream: Basic\x1b[0m dXNlcjpwYXNz".to_owned(),
+            format!("X-Upstream: Basic\x1b[0m {MASK}"),
+        ),
+        (
+            "X-Upstream: Digest\x1b[0m dXNlcjpwYXNz, next: 1".to_owned(),
+            format!("X-Upstream: Digest\x1b[0m {MASK}, next: 1"),
+        ),
+        (
+            "X-Upstream:\x1b[1mBasic\x1b[0m \x1b[32mdXNlcjpwYXNz\x1b[0m".to_owned(),
+            format!("X-Upstream:\x1b[1mBasic\x1b[0m \x1b[32m{MASK}\x1b[0m"),
+        ),
+        (
+            "X-Upstream: \u{a0}\x1b[1mNegotiate\x1b[0m\u{a0}YIIBhwYGKwYBBQUCoIIBezCC".to_owned(),
+            format!("X-Upstream: \u{a0}\x1b[1mNegotiate\x1b[0m\u{a0}{MASK}"),
+        ),
+        (
+            "X-Upstream: Basic dXNlcjpw\x1b[1mYXNz\x1b[0m end".to_owned(),
+            format!("X-Upstream: Basic {MASK}\x1b[0m end"),
+        ),
+    ] {
+        let out = masked(&text);
+        assert_eq!(out, want, "{text:?}");
+        assert_eq!(masked(&out), out, "a second pass: {text:?}");
+    }
+    // A scheme a colour sequence alone sets apart from the next word prints as one word with it.
+    for text in [
+        "Bearer\x1b[0msecret123",
+        "X-Upstream: Basic\x1b[0mdXNlcjpwYXNz",
+        "Plan: \x1b[1mBasic\x1b[0m tier",
+        "Bearer\x1b[2K secret123",
+        "Bearer\x1b[0",
+        "X-Upstream: \x1b[31mBasic",
+        "X-Upstream: \x1b[",
+    ] {
+        assert_eq!(masked(text), text, "{text:?}");
+    }
+}
+
 /// A term with no letter or digit can't be spelt by any name, so it is an error.
 #[test]
 fn a_term_no_name_could_spell_is_a_build_error() {
@@ -4184,6 +4253,12 @@ fn a_scheme_and_credential_mask_after_any_header_key() {
         ),
         ("Authentication: hunter2Zx9 :: User", "hunter2Zx9"),
         ("password=failed", "failed"),
+        ("Bearer\x1b[0m secret123", "secret123"),
+        (
+            "X-Upstream: \x1b[31mBasic dXNlcjpwYXNz\x1b[0m",
+            "dXNlcjpwYXNz",
+        ),
+        ("X-Upstream: Basic\x1b[0m dXNlcjpwYXNz", "dXNlcjpwYXNz"),
     ] {
         let out = text(line);
         if out.contains(secret) {

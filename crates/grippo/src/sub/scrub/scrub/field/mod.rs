@@ -1953,9 +1953,13 @@ fn mask_bearer<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> Cow<'a, st
     let mut from = 0;
     let mut writes = Writes::default();
     while let Some(found) = find_bearer(text, from) {
-        let gap_end = scan_until(text, found + 6, |c| !is_space(c));
-        let token_end = bare_value_end(text, gap_end, writes.quote(text, gap_end), is_space);
-        if gap_end == found + 6 || token_end == gap_end {
+        let Some(gap_end) = spaced_gap(text, found + 6, is_space) else {
+            from = found + 1;
+            continue;
+        };
+        let value_end = bare_value_end(text, gap_end, writes.quote(text, gap_end), is_space);
+        let token_end = before_sgr(text, gap_end, value_end);
+        if token_end == gap_end {
             from = found + 1;
             continue;
         }
@@ -1967,7 +1971,10 @@ fn mask_bearer<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> Cow<'a, st
         }
         let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
         buf.push_str(&text[copied..found]);
-        buf.push_str("bearer ");
+        buf.push_str("bearer");
+        // A gap holding a colour sequence is kept whole, so the colours around the token stay.
+        let gap = &text[found + 6..gap_end];
+        buf.push_str(if gap.contains('\x1b') { gap } else { " " });
         let to = buf.len();
         cover.write(buf, mask, token);
         n.wrote(found..token_end, to..buf.len());
@@ -1995,8 +2002,8 @@ fn mask_header_schemes<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> Co
             from += 1;
         }
         match bytes.get(from) {
-            // A blank past ASCII, such as U+00A0, sets the scheme apart too.
-            Some(&b) if !b.is_ascii() => from = scan_until(text, from, |c| !is_blank(c)),
+            // A blank past ASCII, such as U+00A0, and a colour sequence may come before the scheme too.
+            Some(&b) if !b.is_ascii() || b == 0x1b => from = skip_gap(text, from, is_blank),
             Some(&b) if opens_scheme(b) => {}
             _ => continue,
         }
@@ -2021,9 +2028,10 @@ fn mask_header_schemes<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> Co
 /// and ends, on the scheme's line.
 ///
 /// The credential is a token68 of 8 bytes or more, ended by white space,
-/// punctuation or the text's end, with two of lower case, upper case and
-/// digits in it after its first byte, so `Basic tier`, `Token required` and
-/// `Basic Enterprise` hold none.
+/// punctuation, an ANSI colour sequence or the text's end, with two of lower
+/// case, upper case and digits in it after its first byte, so `Basic tier`,
+/// `Token required` and `Basic Enterprise` hold none. Colour sequences may
+/// sit among the blanks before it and inside it, but don't count towards it.
 fn scheme_credential(text: &str, from: usize) -> Option<(usize, usize)> {
     let bytes = text.as_bytes();
     let word = |b: &u8| b.is_ascii_alphanumeric() || *b == b'-';
@@ -2031,26 +2039,38 @@ fn scheme_credential(text: &str, from: usize) -> Option<(usize, usize)> {
     if scheme_end == from || !is_auth_scheme(&text[from..scheme_end]) {
         return None;
     }
-    let start = scan_until(text, scheme_end, |c| !is_blank(c));
+    let start = spaced_gap(text, scheme_end, is_blank)?;
     let token68 = |b: &u8| b.is_ascii_alphanumeric() || b"-._~+/".contains(b);
-    let token = &bytes[start..start + bytes[start..].iter().take_while(|b| token68(b)).count()];
-    let mut end = start + token.len();
+    let run_end = |at: usize| at + bytes[at..].iter().take_while(|b| token68(b)).count();
+    let classes = |run: &[u8]| {
+        run.iter().fold(0_u8, |held, b| match b {
+            b'a'..=b'z' => held | 1,
+            b'A'..=b'Z' => held | 2,
+            b'0'..=b'9' => held | 4,
+            _ => held,
+        })
+    };
+    let mut end = run_end(start);
+    let mut len = end - start;
+    let mut held = classes(bytes.get(start + 1..end).unwrap_or_default());
+    while let sgr @ 1.. = sgr_len(&text[end..])
+        && let next = run_end(end + sgr)
+        && next > end + sgr
+    {
+        held |= classes(&bytes[end + sgr..next]);
+        len += next - end - sgr;
+        end = next;
+    }
     while bytes.get(end) == Some(&b'=') {
         end += 1;
     }
     // A `\"` closes a string held inside a JSON string.
     let ended = text[end..].starts_with("\\\"")
+        || sgr_len(&text[end..]) > 0
         || text[end..].chars().next().is_none_or(|c| {
             c.is_whitespace() || matches!(c, ',' | ';' | '"' | '\'' | ')' | ']' | '}')
         });
-    let tail = token.get(1..).unwrap_or_default();
-    let classes = [
-        tail.iter().any(u8::is_ascii_lowercase),
-        tail.iter().any(u8::is_ascii_uppercase),
-        tail.iter().any(u8::is_ascii_digit),
-    ];
-    let mixed = classes.iter().filter(|&&held| held).count() >= 2;
-    (start > scheme_end && ended && token.len() >= 8 && mixed).then_some((start, end))
+    (ended && len >= 8 && held.count_ones() >= 2).then_some((start, end))
 }
 
 /// Whether `value`, less the ASCII space around it, is one of the
@@ -2091,7 +2111,8 @@ pub(crate) fn scheme_secret_bytes(value: &[u8]) -> &[u8] {
     std::str::from_utf8(value).map_or(value, |text| scheme_secret(text).as_bytes())
 }
 
-/// The next `bearer`, in any case, at or after `from` with no word character before it.
+/// The next `bearer`, in any case, at or after `from` with no word character
+/// before it or before the ANSI colour sequences that open it.
 fn find_bearer(text: &str, from: usize) -> Option<usize> {
     let bytes = text.as_bytes();
     memchr::memchr2_iter(b'b', b'B', bytes.get(from..)?)
@@ -2099,7 +2120,7 @@ fn find_bearer(text: &str, from: usize) -> Option<usize> {
         .find(|&i| {
             text.get(i..i + 6)
                 .is_some_and(|w| w.eq_ignore_ascii_case("bearer"))
-                && text[..i]
+                && text[..before_sgr(text, 0, i)]
                     .chars()
                     .next_back()
                     .is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
@@ -3346,6 +3367,17 @@ fn skip_gap(text: &str, from: usize, gap: fn(char) -> bool) -> usize {
         }
         at += sgr;
     }
+}
+
+/// As [`skip_gap`], `None` when the gap holds nothing but ANSI colour
+/// sequences, which print no space between the words either side of it.
+fn spaced_gap(text: &str, from: usize, gap: fn(char) -> bool) -> Option<usize> {
+    let end = skip_gap(text, from, gap);
+    let mut colour = from;
+    while let sgr @ 1.. = sgr_len(&text[colour..]) {
+        colour += sgr;
+    }
+    (end > colour).then_some(end)
 }
 
 /// The bytes of the key that ends `text[from..end]`: key characters, `\uXXXX`
