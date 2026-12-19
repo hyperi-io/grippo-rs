@@ -2633,63 +2633,135 @@ fn key_cover(text: &str, head: &Head, open: usize) -> Cover {
 /// Whether the `PWD=` at `head` is the working directory in a `sudo` log entry.
 ///
 /// sudo writes `user : TTY=pts/0 ; PWD=/var/www/app ; USER=root ; COMMAND=...`,
-/// each field set off by ` ; ` and `PWD` straight before `USER`. Before `PWD`
-/// sit, each only when set, the reason the entry was logged, a message with no
-/// `=`, then `HOST`, `TTY` and `CHROOT`, so with none of them `PWD` opens the entry as in
-/// `alice : PWD=/ ; USER=root`. Only that layout is read, so a connection
-/// string's `Uid=sa;PWD=secret;` and a lower-case `pwd=` stay credentials.
+/// each field set off by ` ; ` and `PWD` straight before `USER`. A `PWD` after
+/// `TTY`, `CHROOT` or `HOST` is read as sudo's. With none of those, `PWD`
+/// opens the entry or follows the reason it was logged, as in
+/// `sudo: alice : PWD=/ ; USER=root ; COMMAND=/usr/bin/true`, and is read as
+/// sudo's only after sudo's syslog tag and a user name, with `COMMAND` after
+/// `USER`. A connection string's `Uid=sa;PWD=secret;`, a lower-case `pwd=`
+/// and a look-alike such as `conn : PWD=secret ; USER=sa` stay credentials.
 fn is_sudo_cwd(text: &str, head: &Head) -> bool {
     if &text[head.start..head.key_end] != "PWD" {
         return false;
     }
     let before = &text[..head.start];
-    let follows_sudo_field = if let Some(user) = before.strip_suffix(" : ") {
-        ends_user_name(user)
+    // After a named field, or opening the entry or after its reason.
+    let (named, opens) = if let Some(entry) = before.strip_suffix(" : ") {
+        (false, opens_sudo_entry(entry))
     } else if let Some(prior) = before.strip_suffix(" ; ") {
-        let (field, after_user) = sudo_field(prior);
+        let (field, entry) = sudo_field(prior);
         let last = field.rsplit(' ').next().unwrap_or_default();
         let named = ["TTY=", "CHROOT=", "HOST="]
             .iter()
             .any(|k| last.starts_with(k));
-        named || (after_user && !field.contains('='))
+        let opens = entry.is_some_and(opens_sudo_entry) && !field.contains('=');
+        (named, opens)
     } else {
-        false
+        (false, false)
     };
-    if !follows_sudo_field {
+    if !(named || opens) {
         return false;
     }
-    // Only as far as the next ` ; ` on the line, so a line of many is read once.
-    let rest = &text.as_bytes()[head.end..];
-    for at in memchr::memchr2_iter(b';', b'\n', rest) {
-        if rest[at] == b'\n' {
+    let bytes = text.as_bytes();
+    let Some(mut at) = next_sudo_field(bytes, head.end) else {
+        return false;
+    };
+    if !bytes[at..].starts_with(b"USER=") {
+        return false;
+    }
+    if named {
+        return true;
+    }
+    // The fields sudo may write between `USER` and `COMMAND`.
+    for _ in 0..4 {
+        let Some(field) = next_sudo_field(bytes, at) else {
+            return false;
+        };
+        let rest = &bytes[field..];
+        if rest.starts_with(b"COMMAND=") {
+            return true;
+        }
+        if ![&b"GROUP="[..], b"TSID=", b"ENV="]
+            .iter()
+            .any(|k| rest.starts_with(k))
+        {
             return false;
         }
-        if at > 0 && rest[at - 1] == b' ' && rest.get(at + 1) == Some(&b' ') {
-            return rest[at + 2..].starts_with(b"USER=");
-        }
+        at = field;
     }
     false
 }
 
-/// Whether `text` ends with the user name sudo writes before ` : `.
-fn ends_user_name(text: &str) -> bool {
-    text.ends_with(|c: char| !c.is_whitespace())
+/// Where the field after the next ` ; ` past `from` on its line starts.
+fn next_sudo_field(bytes: &[u8], from: usize) -> Option<usize> {
+    let rest = &bytes[from..];
+    for at in memchr::memchr2_iter(b';', b'\n', rest) {
+        if rest[at] == b'\n' {
+            return None;
+        }
+        if at > 0 && rest[at - 1] == b' ' && rest.get(at + 1) == Some(&b' ') {
+            return Some(from + at + 2);
+        }
+    }
+    None
 }
 
 /// The sudo field ending `prior`, back to the ` ; ` or ` : ` before it or the
-/// line's start, and whether the ` : ` after a user name opens it.
-fn sudo_field(prior: &str) -> (&str, bool) {
+/// line's start, and the text before that ` : ` when one opens the field.
+fn sudo_field(prior: &str) -> (&str, Option<&str>) {
     let bytes = prior.as_bytes();
     for at in memchr::memrchr3_iter(b';', b':', b'\n', bytes) {
         if bytes[at] == b'\n' {
-            return (&prior[at + 1..], false);
+            return (&prior[at + 1..], None);
         }
         if at > 0 && bytes[at - 1] == b' ' && bytes.get(at + 1) == Some(&b' ') {
-            let after_user = bytes[at] == b':' && ends_user_name(&prior[..at - 1]);
-            return (&prior[at + 2..], after_user);
+            let entry = (bytes[at] == b':').then(|| &prior[..at - 1]);
+            return (&prior[at + 2..], entry);
         }
     }
-    (prior, false)
+    (prior, None)
+}
+
+/// Whether `entry`, the text before the ` : ` opening a sudo entry, ends with
+/// sudo's syslog tag, white space and a user name: `sudo: alice`,
+/// `sudo[812]: alice`, or RFC 5424's `sudo - - - alice`.
+fn opens_sudo_entry(entry: &str) -> bool {
+    let user_start = entry.rfind(char::is_whitespace).map_or(0, |at| at + 1);
+    let user = &entry[user_start..];
+    if user.is_empty() || user.contains(['=', ';', ':', '"', '\'', '`']) {
+        return false;
+    }
+    let tag = entry[..user_start].trim_end_matches([' ', '\t']);
+    tag.len() < user_start && ends_with_sudo_tag(tag)
+}
+
+/// Whether `text` ends with sudo's syslog tag, its name starting a word.
+fn ends_with_sudo_tag(text: &str) -> bool {
+    let name = if let Some(tag) = text.strip_suffix(':') {
+        match tag.strip_suffix(']') {
+            Some(pid) => {
+                let digits = pid.trim_end_matches(|c: char| c.is_ascii_digit());
+                match digits.strip_suffix('[') {
+                    Some(name) if digits.len() < pid.len() => name,
+                    _ => return false,
+                }
+            }
+            None => tag,
+        }
+    } else if let Some(procid) = text.strip_suffix(" - -") {
+        // RFC 5424: PROCID, then a nil MSGID and STRUCTURED-DATA.
+        let Some((name, procid)) = procid.rsplit_once(' ') else {
+            return false;
+        };
+        if !(procid == "-" || (!procid.is_empty() && procid.bytes().all(|b| b.is_ascii_digit()))) {
+            return false;
+        }
+        name
+    } else {
+        return false;
+    };
+    name.strip_suffix("sudo")
+        .is_some_and(|head| head.is_empty() || head.ends_with(char::is_whitespace))
 }
 
 /// A character that can be part of a key in text: a letter or digit of any
@@ -3342,6 +3414,17 @@ fn trim_gap_end(text: &str, gap: fn(char) -> bool) -> &str {
         }
         rest = &trimmed[..trimmed.len() - sgr];
     }
+}
+
+/// Where `text[from..end]` ends without the ANSI colour sequences at its end.
+fn before_sgr(text: &str, from: usize, mut end: usize) -> usize {
+    while end > from && text.as_bytes()[end - 1] == b'm' {
+        let sgr @ 1.. = sgr_before(&text[from..end]) else {
+            break;
+        };
+        end -= sgr;
+    }
+    end
 }
 
 /// The first byte at or after `from` that is no blank, character that prints nothing or ANSI colour sequence.
@@ -4686,7 +4769,8 @@ impl<'a> Values<'a> {
                 let cookie = cookie_end(self.text, from, limit);
                 end = if cookie > from { Some(cookie) } else { end };
             } else if let Some(scheme_end) = end.filter(|&scheme_end| scheme_end > from)
-                && (header == Header::Authorization || is_auth_scheme(&self.text[from..scheme_end]))
+                && (header == Header::Authorization
+                    || is_auth_scheme(&self.text[from..before_sgr(self.text, from, scheme_end)]))
             {
                 end = Some(self.credentials(scheme_end, separator));
             }
@@ -4696,15 +4780,7 @@ impl<'a> Values<'a> {
             }
         }
         // A colour sequence closing the value stays in the text, as in `x=\x1b[31my\x1b[0m`.
-        let end = end.map(|mut end| {
-            while end > from && self.text.as_bytes()[end - 1] == b'm' {
-                let sgr @ 1.. = sgr_before(&self.text[from..end]) else {
-                    break;
-                };
-                end -= sgr;
-            }
-            end
-        });
+        let end = end.map(|end| before_sgr(self.text, from, end));
         let low = end.unwrap_or(from);
         Read {
             end,
