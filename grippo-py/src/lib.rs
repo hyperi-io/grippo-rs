@@ -15,6 +15,7 @@ mod errors;
 mod expr;
 mod fields;
 mod framing;
+mod formats;
 mod gil;
 mod grok;
 mod mapping;
@@ -951,6 +952,7 @@ fn grippo_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     charset::register(m)?;
     decode::register(m)?;
 
+    formats::register(m)?;
     expr::register(m)?;
     tree::register(m)?;
     text::register(m)?;

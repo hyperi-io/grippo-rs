@@ -16,6 +16,7 @@ from typing import Literal, Protocol, Self, TypeAlias, TypeVar, final, overload
 
 from grippo._errors import Refusal
 from grippo._grok import Expanded
+from grippo._formats import ParseError, TraceStep
 from grippo._paths import Found
 from grippo._rows import Count, Finding, Member, RepeatedKey, RuleId, Skipped, StandIn, Stats
 from grippo._text_types import (
@@ -3306,3 +3307,352 @@ class Decoder:
     def codec(self) -> str: ...
     @property
     def max_bytes(self) -> int: ...
+
+DECODE_MAX_BYTES: int
+SYSLOG_FACILITIES: tuple[str, ...]
+SYSLOG_SEVERITIES: tuple[str, ...]
+SYSLOG_MAX_PRI: int
+
+_ParseStatus: TypeAlias = Literal[
+    "parsed", "fallback", "depth_limit", "truncated", "rejected"
+]
+_FieldValue: TypeAlias = (
+    str | bytes | int | float | bool | list[object] | dict[str, object]
+)
+
+def missing_feature(name: str) -> str | None:
+    """Return the grippo feature a build left out that format `name` needs, or `None`."""
+
+def valid_parser_name(name: str) -> bool:
+    """Return `True` for `format` or `format:instance`, each in lower case."""
+
+def syslog_facility_name(code: int) -> str | None:
+    """Return the facility name for a code, or `None` past 23."""
+
+def syslog_severity_name(code: int) -> str | None:
+    """Return the severity name for a code, or `None` past 7."""
+
+def syslog_severity_word(code: int) -> str | None:
+    """Return the long severity word for a code, such as `informational`, or `None`."""
+
+def syslog_facility_code(name: str) -> int | None:
+    """Return the code for a facility name, exact and lower case, or `None`."""
+
+def syslog_severity_code(name: str) -> int | None:
+    """Return the code for a severity name, exact and lower case, or `None`."""
+
+def syslog_split_pri(pri: int) -> tuple[int, int]:
+    """Return the `(facility, severity)` a PRI holds.
+
+    Raises:
+        ValueError: For a PRI past 191.
+        OverflowError: For a value that isn't a 16-bit unsigned integer.
+    """
+
+def syslog_join_pri(facility: int, severity: int) -> int:
+    """Return the PRI for a facility and a severity.
+
+    Raises:
+        ValueError: For a facility past 23 or a severity past 7.
+    """
+
+def access_nginx(format: str) -> FormatParser:
+    """Return a parser for an nginx `log_format`.
+
+    Raises:
+        ValueError: For a format that doesn't translate.
+    """
+
+def access_apache(format: str) -> FormatParser:
+    """Return a parser for an Apache `LogFormat`.
+
+    Raises:
+        ValueError: For a directive grippo doesn't read.
+    """
+
+def format_parser(
+    name: str,
+    settings: Mapping[str, object] | None = None,
+    *,
+    formats: Formats | None = None,
+) -> FormatParser:
+    """Return the parser `name` from `formats`, or the stock ones, built with `settings`.
+
+    Raises:
+        ResolveError: For a name the registry lacks or settings it rejects.
+    """
+
+@final
+class Formats:
+    """The parsers a `ParsePlan` resolves a chain's names to."""
+
+    @staticmethod
+    def stock() -> Formats:
+        """Return every parser this build has, `auto` choosing from them in grippo's order."""
+
+    @staticmethod
+    def empty() -> Formats:
+        """Return a registry with no parser."""
+
+    def formats(self) -> list[str]:
+        """Return every format name held, sorted."""
+
+    def parser(
+        self, name: str, settings: Mapping[str, object] | None = None
+    ) -> FormatParser:
+        """Return the parser `name`, built with `settings` when it takes any.
+
+        Raises:
+            ResolveError: For a name this registry lacks or settings it rejects.
+        """
+
+    def register(
+        self,
+        name: str,
+        parse: Callable[[bytes], Mapping[str, object] | None],
+        *,
+        detect: Iterable[str | bytes] | None = None,
+    ) -> None:
+        """Add a parser written in Python under `name`, replacing what the name held.
+
+        `parse` takes the record as `bytes` and returns a mapping of field name
+        to `str`, `bytes`, `int`, `float`, `bool`, `list` or `dict`, or `None`
+        where the record isn't its format. A `None` value writes no field, and
+        an exception becomes a `ParseError` of kind `other`. `detect` lists the
+        literals a record starts with: a record that opens with none is skipped
+        without calling `parse`, and `auto` picks the parser by them. With none
+        the parser runs only where a chain names it.
+
+        Every call takes the GIL, so a chain that runs it is as slow as the
+        callable and runs one record at a time. That cost is the caller's choice.
+
+        Raises:
+            ResolveError: For a bad name, or one `auto` detects that this parser
+                can't replace.
+            TypeError: For a `parse` that isn't callable.
+        """
+
+    def register_factory(
+        self,
+        format: str,
+        factory: Callable[
+            [dict[str, object] | None], Callable[[bytes], Mapping[str, object] | None]
+        ],
+    ) -> None:
+        """Build every parser of `format` with `factory`, replacing what it held.
+
+        `factory` takes the settings as a `dict`, or `None` for a name with no
+        settings, and returns a callable as `register` takes. Every call of the
+        parsers it builds takes the GIL.
+
+        Raises:
+            ResolveError: For a name that isn't a format.
+            TypeError: For a `factory` that isn't callable.
+        """
+
+    def __contains__(self, name: str, /) -> bool: ...
+    def __len__(self) -> int: ...
+
+@final
+class ParseResult:
+    """What one record parsed to.
+
+    A record no parser took is `status == "fallback"` with no `fields`, so a
+    miss is a result and never an exception.
+    """
+
+    @property
+    def status(self) -> _ParseStatus:
+        """How the parse ended."""
+
+    @property
+    def fields(self) -> dict[str, _FieldValue]:
+        """Every field by its full name, the first value of a name written twice.
+
+        A value is typed by what the parser read it as: `int`, `float` and
+        `bool` as such, a JSON value as the `list` or `dict` it is, and
+        anything else `str`. A number out of range for its kind, a bool that
+        isn't `true` or `false` and text that isn't UTF-8 stay as written
+        (`str` or `bytes`).
+        """
+
+    @property
+    def error(self) -> ParseError | None:
+        """The parser error behind the status, or `None`."""
+
+    @property
+    def layers(self) -> int:
+        """How many parsers took an input and kept their fields."""
+
+    @property
+    def rest(self) -> tuple[int, int] | None:
+        """`(start, end)` in the record, as `str` indices for a `str`, of the input left unparsed."""
+
+    @property
+    def format(self) -> str | None:
+        """The stock name of the parser that took the record, `cef` for one named `arcsight`."""
+
+    @property
+    def instance(self) -> str | None:
+        """The name that parser was configured under in the plan."""
+
+    @property
+    def missed(self) -> bool:
+        """`True` when no parser took the record and it was left as written."""
+
+    def items(self) -> list[tuple[str, _FieldValue]]:
+        """Return every field in write order, a repeated name once for each value."""
+
+@final
+class ParsePlan:
+    """A chain of parsers compiled once, such as `syslog > cef > field("msg"):xml`."""
+
+    def __new__(
+        cls,
+        chain: str,
+        settings: Mapping[str, Mapping[str, object]] | None = None,
+        *,
+        formats: Formats | None = None,
+        fallback: str | None = None,
+        max_depth: int | None = None,
+        max_invocations: int | None = None,
+        detect_bodies: bool | None = None,
+        name: str | None = None,
+        candidates: Sequence[str] | None = None,
+    ) -> Self:
+        """Compile `chain`, with `settings` keyed by each parser's exact name.
+
+        The keywords are grippo's `ParseConfig` keys, `None` leaving a key at
+        its default: `fallback` is `raw`, `reject` or a parser name,
+        `max_depth` is 1 to 64, `max_invocations` 1 to 65536 and `candidates`
+        what `auto` detects.
+
+        Raises:
+            ChainError: For a string that isn't a chain.
+            ResolveError: For a name `formats` lacks or settings it rejects.
+            PlanError: For a chain that can't run as written.
+        """
+
+    @staticmethod
+    def from_config(
+        config: Mapping[str, object], *, formats: Formats | None = None
+    ) -> ParsePlan:
+        """Compile a `ParseConfig` held as a `dict`, framing keys included.
+
+        Raises:
+            PlanError: As the constructor, and for a key grippo doesn't know.
+        """
+
+    @property
+    def detects(self) -> bool:
+        """`True` when a hop detects its parser with `auto` or `auto*`."""
+
+    def parse(self, data: bytes | str) -> ParseResult:
+        """Parse one record.
+
+        Releases the GIL for a record of 4 KiB or more.
+
+        Raises:
+            TypeError: For a record that is neither `bytes` nor `str`.
+        """
+
+    def parse_many(self, records: Iterable[bytes | str]) -> list[ParseResult]:
+        """Parse each record, in order."""
+
+    def parse_traced(self, data: bytes | str) -> tuple[ParseResult, list[TraceStep]]:
+        """Parse one record and say what each hop did with it."""
+
+    def parse_json(
+        self, data: bytes | str, *, reading: Literal["exact", "cel"] = "exact"
+    ) -> str:
+        """Parse one record and return its fields as nested JSON text.
+
+        A name with dots nests and a name written twice is a list. With
+        `exact` a long integer keeps its digits and `-0` its spelling, and
+        with `cel` a number is the double CEL reads.
+
+        Raises:
+            ValueError: For names that can't make one JSON record, or a bad `reading`.
+        """
+
+@final
+class FormatParser:
+    """One format parser, run on its own with no chain."""
+
+    @property
+    def name(self) -> str:
+        """The parser's registry name, such as `syslog` or `kv:app`."""
+
+    @property
+    def tier(self) -> str:
+        """The slowest tier anything in this parser runs on."""
+
+    def parse(self, data: bytes | str) -> dict[str, _FieldValue] | None:
+        """Return the fields of `data`, or `None` where it isn't this format.
+
+        Raises:
+            ParseError: For a record that is this format and broken.
+            ValueError: For a decoder, which hands on bytes and writes no field.
+        """
+
+@final
+class CsvReader:
+    """One CSV stream fed in chunks, a record held across a chunk end."""
+
+    def __new__(cls, config: Mapping[str, object] | None = None) -> Self:
+        """Build a reader from grippo's `CsvConfig` as a `dict`, `None` for the defaults.
+
+        Raises:
+            ValueError: For a config that doesn't build.
+        """
+
+    def feed(self, chunk: bytes, *, last: bool = False) -> list[dict[str, _FieldValue]]:
+        """Return the records `chunk` finishes, each named by the header.
+
+        With `last` the record held at the stream's end is read too and the
+        next chunk starts a new stream.
+
+        Raises:
+            ParseError: For a record over `max_bytes` or one that doesn't read.
+                The records read before it are dropped.
+        """
+
+@final
+class PrometheusReader:
+    """One Prometheus text stream, which keeps the family its directives named."""
+
+    def __new__(cls) -> Self: ...
+    @property
+    def family(self) -> dict[str, str | None] | None:
+        """The family the last directive named, as `name`, `type`, `help` and `unit`."""
+
+    def line(self, line: bytes | str) -> dict[str, _FieldValue] | None:
+        """Return a sample's fields, or `None` for a comment or a directive.
+
+        Raises:
+            ParseError: For a broken line.
+        """
+
+def http_body_format(content_type: bytes | str) -> str | None:
+    """Return the stock format that reads a body of media type `content_type`, or `None`.
+
+    `application/json; charset=utf-8` is `ndjson`, and `+json` and `+xml` types read as JSON and XML.
+    """
+
+@final
+class W3cReader:
+    """One W3C extended log file, which keeps the names of its last `#Fields:` line."""
+
+    def __new__(cls, names: Sequence[str] | None = None) -> Self:
+        """Build a reader that reads by `names` until a `#Fields:` line replaces them."""
+
+    @property
+    def names(self) -> list[str] | None:
+        """The names the last `#Fields:` line gave, or `None` before one."""
+
+    def line(self, line: bytes | str) -> dict[str, _FieldValue] | None:
+        """Return a record's fields, or `None` for a directive.
+
+        Raises:
+            ParseError: For a record before any names or with the wrong number of values.
+        """

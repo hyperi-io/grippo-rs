@@ -72,8 +72,9 @@ impl Formats {
     /// Every stock parser this build has, `auto` choosing from them in the
     /// order cef, cri, gelf, kv, leef, ndjson, syslog, syslog with optional
     /// PRI, xml, then the decoders. `hec` and `beats` are held too, and `auto`
-    /// takes them where a plan's `candidates` lists them. A caller registers
-    /// more.
+    /// takes them where a plan's `candidates` lists them. `uri` and `query`
+    /// are held for a chain that names them, and `auto` never detects them.
+    /// A caller registers more.
     ///
     /// These build from settings where the build has them: `syslog`,
     /// `syslog_nopri`, `ndjson`, `gelf`, `kv`, `xml`, `csv`, `dissect`, `grok`,
@@ -253,6 +254,19 @@ fn built(
     }
 }
 
+/// The settings of a format that takes none: an object with no key.
+#[cfg(any(feature = "format-uri", feature = "format-query"))]
+type Empty = serde_json::Map<String, serde_json::Value>;
+
+#[cfg(any(feature = "format-uri", feature = "format-query"))]
+fn no_settings(settings: &Empty) -> Result<(), &'static str> {
+    if settings.is_empty() {
+        Ok(())
+    } else {
+        Err("this parser takes no settings")
+    }
+}
+
 /// The stock factories this build has, by format.
 #[allow(
     unused_mut,
@@ -320,6 +334,18 @@ fn stock_factories() -> Vec<(&'static str, Factory)> {
         for format in ["aws_alb", "aws_nlb", "aws_elb", "aws_s3", "aws_vpc_flow"] {
             all.push((format, Arc::clone(&cloud)));
         }
+    }
+    #[cfg(feature = "format-uri")]
+    {
+        use crate::sub::formats::format::uri::Uri;
+        let uri = |_: &str, c: &Empty| no_settings(c).map(|()| Uri::new());
+        all.push(("uri", configured(Some(Default::default), uri)));
+    }
+    #[cfg(feature = "format-query")]
+    {
+        use crate::sub::formats::format::query::Query;
+        let query = |_: &str, c: &Empty| no_settings(c).map(|()| Query::new());
+        all.push(("query", configured(Some(Default::default), query)));
     }
     #[cfg(feature = "format-protobuf")]
     {
@@ -404,6 +430,8 @@ fn stock_factories() -> Vec<(&'static str, Factory)> {
     feature = "format-xml",
     feature = "format-csv",
     feature = "format-dissect",
+    feature = "format-uri",
+    feature = "format-query",
     feature = "grok",
     feature = "decode-base64",
     feature = "decode-hex",

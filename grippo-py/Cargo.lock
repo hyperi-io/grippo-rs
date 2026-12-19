@@ -216,6 +216,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
+name = "configparser"
+version = "3.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40f747c3de33d741432bfc02fcdf4ab8f7cf790fac607621c0231a5e00716b61"
+dependencies = [
+ "indexmap",
+]
+
+[[package]]
 name = "core_detect"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -450,16 +459,19 @@ dependencies = [
  "aho-corasick",
  "base64",
  "cel",
+ "configparser",
  "encoding_rs",
  "fancy-regex",
  "flate2",
  "hashbrown 0.17.2",
  "hmac",
+ "httparse",
  "iban_validate",
  "jiff",
  "jiff-core",
  "jiff-tzdb",
  "memchr",
+ "noyalib",
  "prost",
  "prost-reflect",
  "psl",
@@ -530,6 +542,12 @@ checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
 dependencies = [
  "digest",
 ]
+
+[[package]]
+name = "httparse"
+version = "1.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "hybrid-array"
@@ -661,6 +679,8 @@ checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.2",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -832,6 +852,20 @@ checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
 dependencies = [
  "memchr",
  "minimal-lexical",
+]
+
+[[package]]
+name = "noyalib"
+version = "0.0.65"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed30659ad0dfec75af515cee2927caf08038ba330d5a39ca89de64e57453a39"
+dependencies = [
+ "hashbrown 0.17.2",
+ "indexmap",
+ "memchr",
+ "rustc-hash",
+ "serde_core",
+ "smallvec",
 ]
 
 [[package]]
