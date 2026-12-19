@@ -768,6 +768,52 @@ fn set_is_match_short_circuits_on_first_hit() {
     assert!(set.is_match(b"contains foo"));
 }
 
+/// A pattern with no literal to open or close it and one in the middle is read as one meta may
+/// search by that literal, any other is not, and `is_match` answers as `find` does on all of them.
+#[test]
+fn is_match_takes_an_earliest_search_only_for_a_pattern_with_an_inner_literal() {
+    let inner = [r"\d{1,3}(?:\.\d{1,3}){3}", r"\w+=\w+"];
+    let others = [
+        r"\w+@\w+\.com",
+        r"[a-z]+/\d+ HTTP",
+        r"\w+\.gif",
+        r"\d+$",
+        r"GET /\w+ HTTP",
+        r"(?i)select\b.+\bfrom",
+        r"^\S+ \S+ \S+ \[\d\d/\w{3}/\d{4}",
+        r"\d{3} \d+$",
+        r"\.\w+ HTTP/1\.0",
+        r"/images/\w+\.gif HTTP/\d\.\d",
+        r"\d+",
+        r"user=\w+ action=(login|logout)",
+    ];
+    let hays = [
+        "",
+        "199.72.81.55 - - [01/Jul/1995:00:00:01 -0400] \"GET /a.gif HTTP/1.0\" 200 6245",
+        "unicomp6.unicomp.net - - [01/Jul/1995:00:00:06 -0400] \"GET /b HTTP/1.0\" 304 0",
+        "1.2.3",
+        "a=b",
+        "x@y.com user=bob action=login",
+        "select 1 from t 12 34",
+    ];
+    for (pattern, expected) in inner
+        .iter()
+        .map(|p| (p, true))
+        .chain(others.iter().map(|p| (p, false)))
+    {
+        let m = StrMatcher::new(pattern).unwrap();
+        let by_inner = matches!(&m.plan, Plan::Meta(r) if r.is_by_inner());
+        assert_eq!(by_inner, expected, "{pattern:?}");
+        for hay in hays {
+            assert_eq!(
+                m.is_match(hay.as_bytes()),
+                m.find(hay.as_bytes()).is_some(),
+                "{pattern:?} on {hay:?}"
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 5. Case-insensitive
 // ---------------------------------------------------------------------------

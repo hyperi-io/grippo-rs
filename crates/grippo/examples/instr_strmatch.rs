@@ -94,6 +94,8 @@
 //!   the firewall line.
 //! - `next-past-end`: a literal matched once at the start of a real 21 KB
 //!   sshd log, then `next` called on past its last match.
+//! - `is-match-dotted-quad-lines`, `find-dotted-quad-lines`: a dotted-quad pattern over the
+//!   first 1,000 lines of a real web access log, counting the lines it matches.
 //! - `is-match-short`: the `is-match` pattern on a field of the line shorter
 //!   than any match.
 //! - `captures-regex-tier`: the `is-match` pattern's group 1, into a kept
@@ -725,6 +727,52 @@ fn long_line_crlf() -> &'static [u8] {
 /// A key, `=` and a value up to the next space: a Regex-tier pattern that
 /// matches many times on a key=value line.
 const KEY_VALUE: &str = r"(\w+)=(\S+)";
+
+/// A dotted quad, a pattern meta searches by its inner `.`.
+const DOTTED_QUAD: &str = r"\d{1,3}(?:\.\d{1,3}){3}";
+
+/// The first 1,000 lines of a real web access log. Their many distinct bytes are what a pattern
+/// with a large Unicode class is slow on, which one line repeated never shows.
+fn access_lines() -> &'static [&'static [u8]] {
+    static LINES: std::sync::OnceLock<Vec<&'static [u8]>> = std::sync::OnceLock::new();
+    LINES.get_or_init(|| {
+        let log: &'static [u8] =
+            Vec::leak(corpus::file_bytes("nasa-http", "NASA_access_log_Jul95.gz"));
+        corpus::lines(log).map(|(_, l)| l).take(1000).collect()
+    })
+}
+
+/// `is_match` and `find` of [`DOTTED_QUAD`] over [`access_lines`], each beside the regex crate's,
+/// counting the lines that match.
+fn push_dotted_quad_arms(arms: &mut Vec<Arm>) {
+    for find in [false, true] {
+        let op = if find { "find" } else { "is-match" };
+        arms.push(Arm::new(
+            format!("{op}-dotted-quad-lines"),
+            move || -> Iteration {
+                let m = StrMatcher::new(DOTTED_QUAD).unwrap();
+                let lines = access_lines();
+                if find {
+                    Box::new(move |_| lines.iter().filter(|l| m.find(l).is_some()).count() as u64)
+                } else {
+                    Box::new(move |_| lines.iter().filter(|l| m.is_match(l)).count() as u64)
+                }
+            },
+        ));
+        arms.push(Arm::new(
+            format!("{op}-dotted-quad-lines-regex"),
+            move || -> Iteration {
+                let re = regex::bytes::Regex::new(DOTTED_QUAD).unwrap();
+                let lines = access_lines();
+                if find {
+                    Box::new(move |_| lines.iter().filter(|l| re.find(l).is_some()).count() as u64)
+                } else {
+                    Box::new(move |_| lines.iter().filter(|l| re.is_match(l)).count() as u64)
+                }
+            },
+        ));
+    }
+}
 
 /// The `user=` field of the short line, shorter than `REGEX` can match.
 fn too_short() -> &'static [u8] {
@@ -1847,6 +1895,7 @@ fn arms(mode: Option<&str>) -> Vec<Arm> {
         ));
     }
     push_set_arms(&mut arms);
+    push_dotted_quad_arms(&mut arms);
     line_end_arms(&mut arms);
     arms.push(Arm::new("x-floor", || -> Iteration {
         let hay = short();
