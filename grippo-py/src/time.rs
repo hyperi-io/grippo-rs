@@ -383,6 +383,17 @@ impl RenderFormat {
         })
     }
 
+    /// A Java-style date pattern such as `yyyy-MM-dd'T'HH:mm:ss.SSSXXX`, printed as Java
+    /// prints it.
+    #[staticmethod]
+    fn java(pattern: &str) -> PyResult<Self> {
+        guarded(|| {
+            RustRender::strftime(StrptimeDialect::Java, pattern)
+                .map(|inner| Self { inner })
+                .map_err(|e| format_error(&e))
+        })
+    }
+
     /// `rfc3339`, `epoch_seconds`, `epoch_millis`, `epoch_micros`, `epoch_nanos`, `date`,
     /// `strftime` or `java`.
     #[getter]

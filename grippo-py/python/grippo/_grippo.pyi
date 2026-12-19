@@ -34,6 +34,7 @@ from grippo._text_types import (
 
 __all__ = [
     "BUNDLED_CONFIG",
+    "DECODE_MAX_BYTES",
     "FIELDS",
     "FIELD_NAMES",
     "FIELD_RULE",
@@ -52,15 +53,21 @@ __all__ = [
     "RECORD_MAX_LAYERS",
     "REFERENCE_BYTES",
     "SENSITIVE_FIELDS",
+    "SYSLOG_FACILITIES",
+    "SYSLOG_MAX_PRI",
+    "SYSLOG_SEVERITIES",
     "Call",
     "Chars",
     "Charset",
     "Cost",
     "CredentialMatcher",
+    "CsvReader",
     "CutFrame",
     "Decoder",
     "Edit",
     "Field",
+    "FormatParser",
+    "Formats",
     "FpEstimate",
     "Frame",
     "FrameState",
@@ -82,11 +89,14 @@ __all__ = [
     "Node",
     "Outcome",
     "OversizeFrame",
+    "ParsePlan",
+    "ParseResult",
     "Part",
     "Path",
     "PathSet",
     "Program",
     "ProgramSet",
+    "PrometheusReader",
     "RenderFormat",
     "Report",
     "Scanner",
@@ -102,6 +112,7 @@ __all__ = [
     "Transcoder",
     "UaParser",
     "ValueProgram",
+    "W3cReader",
     "WhatwgUri",
     "Writer",
     "XmlConfig",
@@ -109,6 +120,8 @@ __all__ = [
     "XmlRecords",
     "Zone",
     "ZoneNames",
+    "access_apache",
+    "access_nginx",
     "check",
     "chrono_date_pattern",
     "compose_end",
@@ -135,12 +148,14 @@ __all__ = [
     "domain_split",
     "domain_split_with",
     "expand",
+    "format_parser",
     "fp_all",
     "fp_definition_hash",
     "fp_of",
     "fp_of_in",
     "frames",
     "html_strip_html",
+    "http_body_format",
     "is_credential_name",
     "is_xml_media_type",
     "json_depth_within",
@@ -153,6 +168,7 @@ __all__ = [
     "known_rules",
     "mask_text",
     "mask_url_userinfo",
+    "missing_feature",
     "names",
     "normalised_number",
     "number_from_hint",
@@ -169,6 +185,13 @@ __all__ = [
     "path_push_key",
     "read_path",
     "rule_token",
+    "syslog_facility_code",
+    "syslog_facility_name",
+    "syslog_join_pri",
+    "syslog_severity_code",
+    "syslog_severity_name",
+    "syslog_severity_word",
+    "syslog_split_pri",
     "time_parse",
     "time_parse_any",
     "time_parse_value",
@@ -180,6 +203,7 @@ __all__ = [
     "uri_whatwg_parse",
     "url_passwords",
     "url_userinfos",
+    "valid_parser_name",
     "windows_argv",
     "windows_normalized",
     "windows_powershell_args",
@@ -2167,6 +2191,14 @@ class RenderFormat:
         Raises:
             FormatError: For a directive that can't be written, and for the
                 `chrono` dialect, which only reads.
+        """
+
+    @staticmethod
+    def java(pattern: str) -> RenderFormat:
+        """Return a Java-style date pattern such as `yyyy-MM-dd'T'HH:mm:ss.SSSXXX`, printed as Java prints it.
+
+        Raises:
+            FormatError: For a pattern that doesn't build.
         """
 
     @property

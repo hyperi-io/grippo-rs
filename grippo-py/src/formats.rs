@@ -471,13 +471,17 @@ pub struct Formats {
     inner: Mutex<RustFormats>,
 }
 
-/// `run` over `formats`, or over the stock registry for `None`.
+/// `run` over a copy of `formats`, or over the stock registry for `None`. The lock is
+/// released before `run`, which may call back into Python.
 pub fn with_formats<T>(
     formats: Option<&Bound<'_, Formats>>,
     run: impl FnOnce(&RustFormats) -> T,
 ) -> T {
     match formats {
-        Some(formats) => run(&locked(&formats.get().inner)),
+        Some(formats) => {
+            let held: RustFormats = locked(&formats.get().inner).clone();
+            run(&held)
+        }
         None => run(&STOCK),
     }
 }
@@ -512,7 +516,10 @@ impl Formats {
     /// The parser named `name`, built with `settings` when it takes any.
     #[pyo3(signature = (name, settings=None))]
     fn parser(&self, name: &str, settings: Option<&Bound<'_, PyAny>>) -> PyResult<FormatParser> {
-        guarded(|| build_parser(&locked(&self.inner), name, settings))
+        guarded(|| {
+            let held: RustFormats = locked(&self.inner).clone();
+            build_parser(&held, name, settings)
+        })
     }
 
     /// Add a parser written in Python under `name`, replacing what the name held.

@@ -690,6 +690,7 @@ RENDERS = [
     (gt.RenderFormat.date(), "2026-11-30"),
     (gt.RenderFormat.strftime("%d/%b/%Y:%H:%M:%S %z"), "30/Nov/2026:10:00:00 +1000"),
     (gt.RenderFormat.strftime("yyyy-MM-dd HH:mm", "java"), "2026-11-30 10:00"),
+    (gt.RenderFormat.java("yyyy-MM-dd HH:mm"), "2026-11-30 10:00"),
 ]
 
 

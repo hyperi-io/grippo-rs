@@ -17,7 +17,7 @@ use std::collections::VecDeque;
 use std::io::{BufReader, Write};
 use std::num::NonZeroUsize;
 use std::ops::Range;
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use grippo::framing::{
@@ -25,7 +25,7 @@ use grippo::framing::{
     Frames as RustFrames, FramingConfig, FramingPlan as RustPlan, Scanner as RustScanner,
     StreamConfig, StreamEncoding, StreamFrame, WriteError as RustWriteError, Writer as RustWriter,
 };
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::types::{
     PyAnyMethods, PyByteArray, PyByteArrayMethods, PyBytes, PyBytesMethods, PyDict, PyDictMethods,
     PyList, PyModule, PyModuleMethods, PyString, PyTypeMethods,
@@ -92,6 +92,18 @@ pub fn bytes_of<'a>(obj: &'a Bound<'_, PyAny>) -> PyResult<Cow<'a, [u8]>> {
 /// A held lock, taken whether or not an earlier panic poisoned it.
 pub fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The lock of a stream a `read()` call is already running on, or `RuntimeError` when a
+/// `read()` of the source re-enters the stream. Blocking there would hang the thread.
+fn reader_locked<T>(mutex: &Mutex<T>) -> PyResult<MutexGuard<'_, T>> {
+    match mutex.try_lock() {
+        Ok(guard) => Ok(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => Err(PyRuntimeError::new_err(
+            "the frames are already being read, a source's read() can't iterate them",
+        )),
+    }
 }
 
 /// The stream settings a caller gave, each `None` for grippo's own default.
@@ -596,7 +608,7 @@ impl Frames {
         source: &Py<PyAny>,
         pull: &Mutex<Pull>,
     ) -> PyResult<Option<Bound<'py, PyAny>>> {
-        let mut guard = locked(pull);
+        let mut guard = reader_locked(pull)?;
         let pull = &mut *guard;
         loop {
             if let Some(item) = pull.ready.pop_front() {
@@ -620,7 +632,7 @@ impl Frames {
         source: &Py<PyAny>,
         pull: &Mutex<Pull>,
     ) -> PyResult<Bound<'py, PyList>> {
-        let mut guard = locked(pull);
+        let mut guard = reader_locked(pull)?;
         let pull = &mut *guard;
         let mut items: Vec<Bound<'py, PyAny>> = pull
             .ready
@@ -662,7 +674,7 @@ impl Frames {
         py: Python<'py>,
         inner: &Mutex<RustFrames<BufReader<PyFileLikeObject>>>,
     ) -> PyResult<Option<Bound<'py, PyAny>>> {
-        let next = locked(inner).next();
+        let next = reader_locked(inner)?.next();
         let Some(frame) = next.transpose().map_err(PyErr::from)? else {
             return Ok(None);
         };
@@ -699,7 +711,8 @@ impl Frames {
     /// The next record's bytes, or the oversize, malformed or cut frame that stands in for one.
     fn __next__<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
         if let Reading::Here { pull, .. } = &self.reading
-            && let Some(item) = locked(pull).ready.pop_front()
+            && let Ok(mut held) = reader_locked(pull)
+            && let Some(item) = held.ready.pop_front()
         {
             return Ok(Some(item.into_bound(py)));
         }

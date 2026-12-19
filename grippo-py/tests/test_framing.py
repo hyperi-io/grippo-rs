@@ -16,7 +16,8 @@ import io
 import json
 import pickle
 import struct
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
 
 import pytest
 from _corpus import FIXTURES, committed_files
@@ -457,3 +458,34 @@ def test_a_scanner_is_safe_to_share_between_threads() -> None:
     for t in threads:
         t.join()
     assert sum(out) == 2000
+
+
+class Reentrant:
+    """A source whose `read()` iterates the frames it feeds."""
+
+    frames: Iterator[object]
+
+    def read(self, size: int) -> bytes:
+        next(self.frames)
+        return b""
+
+
+@pytest.mark.parametrize("encoding", [None, "utf16le"])
+def test_a_read_that_iterates_its_own_frames_raises_and_never_hangs(
+    encoding: str | None,
+) -> None:
+    source = Reentrant()
+    source.frames = iter(frames(source, encoding=encoding))
+    caught: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            next(source.frames)
+        except Exception as error:  # noqa: BLE001
+            caught.append(error)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(timeout=10)
+    assert not worker.is_alive(), "re-entering the frames deadlocked"
+    assert caught

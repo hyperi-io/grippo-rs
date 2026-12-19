@@ -18,6 +18,7 @@ import json
 import pickle
 import struct
 import threading
+from collections.abc import Callable
 
 import grippo
 import pytest
@@ -843,6 +844,31 @@ def test_a_factory_builds_a_python_parser_from_each_name_settings() -> None:
         registry.register_factory("Bad", lambda settings: mine)
     with pytest.raises(TypeError):
         registry.register_factory("x", 5)  # type: ignore[arg-type]
+
+
+def finishes(call: Callable[[], object], seconds: float = 10) -> bool:
+    worker = threading.Thread(target=call, daemon=True)
+    worker.start()
+    worker.join(timeout=seconds)
+    return not worker.is_alive()
+
+
+def test_a_factory_that_calls_back_into_its_registry_does_not_deadlock() -> None:
+    registry = Formats.stock()
+    seen: list[int] = []
+
+    def factory(settings: object) -> Callable[[bytes], dict[str, object] | None]:
+        seen.append(len(registry))
+        registry.parser("syslog")
+        registry.register("again", mine)
+        return mine
+
+    registry.register_factory("fac", factory)
+    assert finishes(lambda: registry.parser("fac"))
+    assert finishes(lambda: ParsePlan("fac", formats=registry))
+    assert finishes(lambda: grippo._grippo.format_parser("fac", formats=registry))
+    assert len(seen) == 3
+    assert "again" in registry
 
 
 def test_a_python_parser_takes_the_gil_per_call_from_many_threads() -> None:
