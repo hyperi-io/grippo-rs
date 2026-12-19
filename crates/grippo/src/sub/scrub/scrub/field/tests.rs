@@ -4523,10 +4523,23 @@ fn values_end_at_their_string_and_bracketed_keys_read_whole() {
             "it's --password abc ok",
             format!("it's --password {MASK} ok"),
         ),
+        (
+            r#"{"msg":"password: 'abc"}"#,
+            format!(r#"{{"msg":"password: {MASK}"}}"#),
+        ),
+        (
+            r#"{"msg":"password: 'abc","x":1}"#,
+            format!(r#"{{"msg":"password: {MASK}","x":1}}"#),
+        ),
+        (
+            r#"{"msg":"password='abc"}"#,
+            format!(r#"{{"msg":"password={MASK}"}}"#),
+        ),
     ];
     for (text, want) in rows {
         let out = masked(text);
         assert_eq!(out, want, "{text:?}");
+        assert_eq!(masked(&out), out, "a second pass over {out:?}");
         if text.starts_with('{') {
             let parsed = serde_json::from_str::<serde_json::Value>(&out);
             assert!(parsed.is_ok(), "{out:?}");
