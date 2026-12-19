@@ -372,23 +372,14 @@ fn add_stream_text(stack: &mut [Level], piece: &str, plain: bool) {
 
 /// An element's value as `xml::to_json` writes it, by the differences
 /// `agrees_with_to_json` in `format/xml.rs` lists: text alone goes under
-/// `#text`, an empty `#text` is left out, and of two attributes of one local
-/// name the last is kept.
+/// `#text`, and an empty `#text` is left out.
 pub fn as_to_json(value: Value) -> Value {
     fn walk(value: &mut Value) {
         if let Value::Object(object) = value {
             if object.get("#text").and_then(Value::as_str) == Some("") {
                 object.remove("#text");
             }
-            for (key, value) in object.iter_mut() {
-                if key.starts_with('@')
-                    && let Value::Array(values) = value
-                    && let Some(last) = values.pop()
-                {
-                    *value = last;
-                }
-                walk(value);
-            }
+            object.values_mut().for_each(walk);
         } else if let Value::Array(values) = value {
             values.iter_mut().for_each(walk);
         }
