@@ -6,22 +6,27 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! One `MessagePack` map an input, its fields named as `ndjson` names a JSON
-//! record's: a nested key joins its parents with `.`, an array is written as
-//! `ndjson` writes one, and a `nil` value writes nothing.
+//! One `MessagePack` map or array an input, its fields named as `ndjson` names a
+//! JSON record's.
+//!
+//! A nested key joins its parents with `.`, an array is written as `ndjson`
+//! writes one, and a `nil` value writes nothing. Each element of a top-level
+//! array goes under its index as a path reads it, so Fluent Bit's
+//! `[time, {"log": ..}]` is `[0]` and `[1].log`.
 //!
 //! `MessagePack` is binary, so it goes through rmpv rather than a walker of
 //! grippo's own. A string or binary value is borrowed from the input, and a string that
 //! isn't UTF-8 is copied as its bytes. A key
 //! that is a number or a boolean is written as its text, and an extension
-//! value as its data bytes. An input that isn't a map is no match, and bytes
-//! after the map are `Malformed`. Nesting past 64 containers, the root
+//! value as its data bytes. An input that isn't a map or an array is no match,
+//! and bytes after it are `Malformed`. Nesting past 64 containers, the root
 //! counted, is `ParseError::Limit`.
 //!
 //! `auto` never picks it: [`Msgpack::looks_like`] is the sniff for a transport
 //! that chooses a decoder before it has a chain.
 
 use std::borrow::Cow;
+use std::fmt::NumBuffer;
 
 use rmpv::decode::{Error, read_value_ref_with_max_depth};
 use rmpv::{Integer, ValueRef};
@@ -64,8 +69,6 @@ impl Msgpack {
     /// 16 or 32 marker (0xdc to 0xdf). A 0x80 to 0xbf byte can't start UTF-8, so
     /// those leads need no scan. A 0xdc to 0xdf byte also starts a two-byte
     /// character, so those leads are text unless the bytes fail UTF-8 later.
-    /// The parser reads a map, and an array such as a Fluent Bit record passes
-    /// here and is no match there.
     #[must_use]
     pub const fn looks_like(payload: &[u8]) -> bool {
         match payload.first() {
@@ -120,6 +123,33 @@ fn key<'a>(k: &ValueRef<'a>) -> Result<Cow<'a, str>, ParseError> {
         }
     };
     Ok(Cow::Owned(text))
+}
+
+/// The bytes of `[`, the digits of the largest `usize`, and `]`.
+const INDEX_NAME: usize = 22;
+
+/// `[index]`, the name of that element of a top-level array.
+fn index_name(index: usize, buf: &mut [u8; INDEX_NAME]) -> &str {
+    let mut digits = NumBuffer::new();
+    let digits = index.format_into(&mut digits).as_bytes();
+    let end = digits.len() + 2;
+    buf[0] = b'[';
+    buf[1..=digits.len()].copy_from_slice(digits);
+    buf[end - 1] = b']';
+    std::str::from_utf8(&buf[..end]).unwrap_or_else(|_| unreachable!("invariant: ASCII"))
+}
+
+/// A top-level array, each element under its index. Out of line, so a map's
+/// parse doesn't carry the array's frame.
+#[inline(never)]
+fn by_index<'a>(tree: &mut Tree<'_, 'a>, items: Vec<ValueRef<'a>>) -> Result<(), ParseError> {
+    tree.list(None, false, |tree| {
+        let mut buf = [0; INDEX_NAME];
+        items
+            .into_iter()
+            .enumerate()
+            .try_for_each(|(i, item)| walk(tree, Some(index_name(i, &mut buf)), item))
+    })
 }
 
 fn walk<'a>(
@@ -191,8 +221,8 @@ impl Parser for Msgpack {
         input: &'a [u8],
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Parsed, ParseError> {
-        // fixmap, map 16 and map 32.
-        if !matches!(input.first(), Some(0x80..=0x8f | 0xde | 0xdf)) {
+        // fixmap, fixarray, and array and map 16 and 32.
+        if !matches!(input.first(), Some(0x80..=0x9f | 0xdc..=0xdf)) {
             return Ok(Parsed::NoMatch);
         }
         let mut rest = input;
@@ -211,11 +241,14 @@ impl Parser for Msgpack {
         if !rest.is_empty() {
             return Err(ParseError::Malformed {
                 offset: input.len() - rest.len(),
-                reason: "bytes after the `MessagePack` map",
+                reason: "bytes after the `MessagePack` map or array",
             });
         }
         let mut tree = Tree::new(out, input.len());
-        let walked = walk(&mut tree, None, value);
+        let walked = match value {
+            ValueRef::Array(items) => by_index(&mut tree, items),
+            value => walk(&mut tree, None, value),
+        };
         tree.finish(walked)?;
         Ok(Parsed::Done)
     }
@@ -358,7 +391,6 @@ mod tests {
                 Ok(vec![("1", b"one", Text), ("true", b"t", Text)]),
             ),
             (encode(&Value::Map(vec![])), Ok(vec![])),
-            (encode(&Value::Array(vec![1.into()])), Err("no match")),
             (encode(&Value::from("text")), Err("no match")),
             (Vec::new(), Err("no match")),
             (
@@ -412,6 +444,215 @@ mod tests {
                 (got, want) => panic!("{input:x?}: {got:?}, want {want:?}"),
             }
         }
+    }
+
+    /// What `input` writes, or the kind of failure it gives, with the sink as
+    /// it was before it when it fails.
+    fn read(input: &[u8]) -> Result<Vec<Row>, &'static str> {
+        let mut out = Fields::new();
+        out.field("kept", FieldValue::borrowed(b"1", Hint::Int));
+        let got = Msgpack::new().parse(input, &mut out);
+        let mut written = rows(&out);
+        assert_eq!(written.remove(0).0, "kept");
+        let kind = match got {
+            Ok(Parsed::Done) => return Ok(written),
+            Ok(Parsed::NoMatch) => "no match",
+            Err(ParseError::Malformed { .. }) => "malformed",
+            Err(ParseError::Limit { .. }) => "limit",
+            other => panic!("{input:x?}: {other:?}"),
+        };
+        assert!(written.is_empty(), "{input:x?} wrote {written:?}");
+        Err(kind)
+    }
+
+    fn row(name: &str, bytes: &[u8], hint: Hint) -> Row {
+        (name.to_owned(), bytes.to_vec(), hint)
+    }
+
+    /// A top-level array writes each element under its index, as a path reads
+    /// one: `[0]`, and `[1].k` for a key of a map element.
+    #[test]
+    fn a_top_level_array_is_read_by_index() {
+        use Hint::{Bool, Int, Json, Text};
+        let pair = Value::Array(vec![
+            7.into(),
+            map(vec![("k", "v".into()), ("n", map(vec![("x", 1.into())]))]),
+        ]);
+        let forward = Value::Array(vec![
+            "tag".into(),
+            Value::Array(vec![
+                Value::Array(vec![1.into(), map(vec![("a", 1.into())])]),
+                Value::Array(vec![2.into(), map(vec![("a", 2.into())])]),
+            ]),
+        ]);
+        let tagged = Value::Array(vec!["tag".into(), 1.into(), map(vec![("a", 1.into())])]);
+        let wrapped = |n: usize| (0..n).fold(Value::from("x"), |v, _| Value::Array(vec![v]));
+        let maps = |n: usize| (0..n).fold(Value::from("x"), |v, _| map(vec![("a", v)]));
+        let nested_lists = format!("{}\"x\"{}", "[".repeat(63), "]".repeat(63));
+        let deepest = format!("[0]{}", ".a".repeat(63));
+        let mut truncated = encode(&Value::Array(vec![1.into(), 2.into(), 3.into()]));
+        truncated.pop();
+        let mut trailing = encode(&Value::Array(vec![1.into()]));
+        trailing.push(0xc0);
+        let one = |v: Value| Value::Array(vec![v]);
+        let cases: Vec<(Vec<u8>, Result<Vec<Row>, &str>)> = vec![
+            (encode(&Value::Array(vec![])), Ok(vec![])),
+            (
+                encode(&Value::Array(vec![1.into()])),
+                Ok(vec![row("[0]", b"1", Int)]),
+            ),
+            (
+                encode(&Value::Array(vec!["a".into(), 2.into(), true.into()])),
+                Ok(vec![
+                    row("[0]", b"a", Text),
+                    row("[1]", b"2", Int),
+                    row("[2]", b"true", Bool),
+                ]),
+            ),
+            (
+                encode(&Value::Array(vec![Value::Nil, 1.into()])),
+                Ok(vec![row("[1]", b"1", Int)]),
+            ),
+            (
+                encode(&pair),
+                Ok(vec![
+                    row("[0]", b"7", Int),
+                    row("[1].k", b"v", Text),
+                    row("[1].n.x", b"1", Int),
+                ]),
+            ),
+            (
+                encode(&tagged),
+                Ok(vec![
+                    row("[0]", b"tag", Text),
+                    row("[1]", b"1", Int),
+                    row("[2].a", b"1", Int),
+                ]),
+            ),
+            (
+                encode(&forward),
+                Ok(vec![
+                    row("[0]", b"tag", Text),
+                    row("[1]", br#"[[1,{"a":1}],[2,{"a":2}]]"#, Json),
+                ]),
+            ),
+            (
+                encode(&Value::Array(vec![
+                    Value::Array(vec![1.into(), 2.into()]),
+                    Value::Array(vec!["a".into()]),
+                ])),
+                Ok(vec![
+                    row("[0]", b"1", Int),
+                    row("[0]", b"2", Int),
+                    row("[1]", br#"["a"]"#, Json),
+                ]),
+            ),
+            (
+                encode(&Value::Array(vec![map(vec![]), Value::Array(vec![])])),
+                Ok(vec![row("[0]", b"{}", Json), row("[1]", b"[]", Json)]),
+            ),
+            (
+                encode(&one(wrapped(63))),
+                Ok(vec![row("[0]", nested_lists.as_bytes(), Json)]),
+            ),
+            (encode(&one(wrapped(64))), Err("limit")),
+            (encode(&one(maps(63))), Ok(vec![row(&deepest, b"x", Text)])),
+            (encode(&one(maps(64))), Err("limit")),
+            (truncated, Err("malformed")),
+            (trailing, Err("malformed")),
+            (
+                // A 32-bit length of 4 billion elements, and none of them there.
+                vec![0xdd, 0xff, 0xff, 0xff, 0xff, 0x01],
+                Err("malformed"),
+            ),
+        ];
+        for (input, want) in cases {
+            assert_eq!(read(&input), want, "{input:x?}");
+        }
+    }
+
+    /// Every array in the test suite, in each of its fixarray, array 16 and
+    /// array 32 encodings, reads as the JSON array it stands for does.
+    #[test]
+    fn the_test_suites_arrays_read_by_index() {
+        let suite = grippo_testkit::corpus::file_bytes(
+            "msgpack-test-suite",
+            "dist/msgpack-test-suite.json",
+        );
+        let suite: serde_json::Value = serde_json::from_slice(&suite).unwrap();
+        let mut encodings = 0_usize;
+        for case in ["40.array.yaml", "42.nested.yaml"]
+            .into_iter()
+            .flat_map(|file| suite[file].as_array().unwrap())
+            .filter(|case| case.get("array").is_some())
+        {
+            let want: Vec<Row> = case["array"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .map(|(i, item)| {
+                    let name = format!("[{i}]");
+                    match item {
+                        serde_json::Value::Number(n) => {
+                            row(&name, n.to_string().as_bytes(), Hint::Int)
+                        }
+                        serde_json::Value::String(s) => row(&name, s.as_bytes(), Hint::Text),
+                        serde_json::Value::Array(_) => {
+                            row(&name, item.to_string().as_bytes(), Hint::Json)
+                        }
+                        serde_json::Value::Object(o) if o.is_empty() => {
+                            row(&name, b"{}", Hint::Json)
+                        }
+                        other => panic!("{other} isn't in the suite's arrays"),
+                    }
+                })
+                .collect();
+            for hex in case["msgpack"].as_array().unwrap() {
+                let encoding: Vec<u8> = hex
+                    .as_str()
+                    .unwrap()
+                    .split('-')
+                    .map(|byte| u8::from_str_radix(byte, 16).unwrap())
+                    .collect();
+                assert_eq!(read(&encoding).unwrap(), want, "{encoding:x?}");
+                encodings += 1;
+            }
+        }
+        assert_eq!(encodings, 20);
+    }
+
+    /// Fluent Bit's 10,000 records are each an `[EventTime, {"log": ..}]`
+    /// array, which reads as the time at `[0]` and the line at `[1].log`.
+    #[test]
+    fn fluent_bit_records_read_by_index() {
+        let stream = grippo_testkit::corpus::file_bytes(
+            "fluent-bit-msgpack",
+            "tests/internal/data/mp/apache_10k.mp",
+        );
+        let mut rest = stream.as_slice();
+        let mut records = 0_usize;
+        while !rest.is_empty() {
+            let whole = rest;
+            let value = rmpv::decode::read_value_ref(&mut rest).unwrap();
+            let record = &whole[..whole.len() - rest.len()];
+            let ValueRef::Array(pair) = value else {
+                panic!("record {records} isn't an array");
+            };
+            let (ValueRef::Ext(0, time), ValueRef::Map(entries)) = (&pair[0], &pair[1]) else {
+                panic!("record {records} isn't [EventTime, map]");
+            };
+            let ValueRef::String(line) = &entries[0].1 else {
+                panic!("record {records} has no log line");
+            };
+            let want = vec![
+                row("[0]", time, Hint::Text),
+                row("[1].log", line.as_bytes(), Hint::Text),
+            ];
+            assert_eq!(read(record).unwrap(), want, "record {records}");
+            records += 1;
+        }
+        assert_eq!(records, 10_000);
     }
 
     /// A map or array marker opens `MessagePack` unless the bytes are UTF-8

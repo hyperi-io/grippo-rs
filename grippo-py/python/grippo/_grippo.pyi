@@ -4174,8 +4174,8 @@ def msgpack_looks_like(data: bytes) -> bool:
     """Return whether `data` opens as a MessagePack map or array and isn't UTF-8 text.
 
     It is a sniff for choosing a decoder, and `auto` never picks `msgpack`. The first byte is 0x80
-    to 0x9f or 0xdc to 0xdf, and a 0xdc to 0xdf lead is text when the bytes are UTF-8. An array,
-    as a Fluent Bit record is, passes, and the `msgpack` parser reads only a map.
+    to 0x9f or 0xdc to 0xdf, and a 0xdc to 0xdf lead is text when the bytes are UTF-8. The
+    `msgpack` parser reads a map or an array, and an array's elements by index: `[0]`, `[1].k`.
     """
 
 @final

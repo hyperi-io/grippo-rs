@@ -815,6 +815,11 @@ DESCRIPTORS = bytes.fromhex(
             {"method": "GET", "path": "/x", "version": "1.1", "headers.host": "h"},
         ),
         ("msgpack", bytes([0x81, 0xA1, 0x61, 0x01]), {"a": 1}),
+        (
+            "msgpack",
+            bytes([0x92, 0x07, 0x81, 0xA1, 0x6B, 0x02]),
+            {"[0]": 7, "[1].k": 2},
+        ),
         ("query", "a=1&b=two", {"a": "1", "b": "two"}),
         ("yaml", "a: 1\nb: [1, 2]\n", {"a": 1, "b": 1}),
         ("toml", "a = 1\n[t]\nb = 'x'\n", {"a": 1, "t.b": "x"}),
