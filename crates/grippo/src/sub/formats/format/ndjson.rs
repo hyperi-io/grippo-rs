@@ -135,12 +135,13 @@ enum Dialect {
     )]
     Gelf { host_required: bool },
     /// A Splunk HEC event: `event` and at least one more key, every key one
-    /// of the envelope's.
+    /// of the envelope's. When `lenient`, `event` alone is enough and any
+    /// other key is read past without writing it.
     #[cfg_attr(
         not(feature = "format-hec"),
         allow(dead_code, reason = "built by `Ndjson::hec`")
     )]
-    Hec,
+    Hec { lenient: bool },
     /// A Beats event: an `@metadata` object holding `beat`.
     #[cfg_attr(
         not(feature = "format-beats"),
@@ -155,7 +156,7 @@ impl Dialect {
         match self {
             Self::Plain => Walk::Plain,
             Self::Gelf { .. } => Walk::Gelf,
-            Self::Hec => Walk::Hec,
+            Self::Hec { .. } => Walk::Hec,
             Self::Beats => Walk::Beats,
         }
     }
@@ -169,8 +170,9 @@ impl Dialect {
                     SEEN_VERSION | SEEN_SHORT_MESSAGE | if host_required { SEEN_HOST } else { 0 };
                 seen & need == need
             }
-            Self::Hec => {
-                seen & HEC_FOREIGN == 0 && seen & HEC_EVENT != 0 && seen & HEC_ENVELOPE != 0
+            Self::Hec { lenient } => {
+                seen & HEC_EVENT != 0
+                    && (lenient || (seen & HEC_FOREIGN == 0 && seen & HEC_ENVELOPE != 0))
             }
             Self::Beats => seen & SEEN_BEAT != 0,
         }
@@ -372,11 +374,12 @@ impl Ndjson {
     }
 
     /// A reader of Splunk HEC events, which [`crate::sub::formats::format::hec::Hec`]
-    /// drives through [`Ndjson::read_dialect`].
+    /// drives through [`Ndjson::read_dialect`]. `lenient` takes any object
+    /// with an `event`, and reads past a key outside the envelope.
     #[cfg(feature = "format-hec")]
-    pub(super) fn hec() -> Self {
+    pub(super) fn hec(lenient: bool) -> Self {
         Self {
-            dialect: Dialect::Hec,
+            dialect: Dialect::Hec { lenient },
             ..Self::new()
         }
     }

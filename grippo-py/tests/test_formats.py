@@ -621,6 +621,21 @@ def test_prometheus_keeps_the_family_its_directives_named() -> None:
         reader.line("metric{unterminated 1")
 
 
+def test_hec_takes_any_object_with_an_event_only_when_lenient() -> None:
+    record = '{"event":"x","channel":"c","host":"h"}'
+    assert formats.parse("hec", record) is None
+    lenient = {"lenient": True}
+    assert formats.parse("hec", record, lenient) == {"message": "x", "host": "h"}
+    assert formats.parse("hec", '{"event":"x"}', lenient) == {"message": "x"}
+    assert formats.parse("hec", '{"channel":"c"}', lenient) is None
+    assert formats.parse("hec", '["event"]', lenient) is None
+    with pytest.raises(ResolveError) as caught:
+        formats.parse("hec", record, {"lenient": 1})
+    assert caught.value.kind == "settings"
+    with pytest.raises(ResolveError):
+        formats.parse("hec", record, {"nosuchkey": True})
+
+
 # --- the GIL and threads --------------------------------------------------
 
 

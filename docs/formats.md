@@ -138,6 +138,7 @@ A Splunk HEC event has `event` and at least one more key, every key one of `time
 - Fields come out in the order the record holds its keys. A name already written is not written again: a key of the event wins over the envelope's, and between the envelope's own keys the first in the record wins.
 - It reads as `ndjson` reads a record, 64 levels deep, in one pass. A record whose names one pass can't settle, such as `fields` beside an event that is an object, is read again with the event first.
 - `auto` finds an event whose `event` key is spelt with a JSON escape too.
+- A transport that knows its input is HEC sets `lenient: true` ([`hec::HecConfig`](parse.md#format-settings)). Any object with an `event` is then HEC, `event` alone is enough, and a key outside the envelope, such as `channel`, is read past and writes nothing. `auto` never takes a lenient parser.
 
 An Elastic Beats event has an `@metadata` object that holds a `beat` key.
 

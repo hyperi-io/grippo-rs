@@ -43,6 +43,7 @@ fn table() -> Vec<(&'static str, Option<Value>)> {
             Some(json!({"arrays": "json", "objects": "json_compact", "nulls": "keep"})),
         ),
         ("gelf:loose", Some(json!({"allow_missing_host": true}))),
+        ("hec:loose", Some(json!({"lenient": true}))),
         ("ini", None),
         ("properties", None),
         ("dotenv", None),

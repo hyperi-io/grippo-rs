@@ -11,6 +11,9 @@
 //! Every key is one of the envelope's: `time`, `host`, `source`, `sourcetype`,
 //! `index`, `fields` or `event`. A key outside it makes the object plain JSON,
 //! so a log that happens to hold an `event` is left to [`super::ndjson`].
+//! A source that knows it sends HEC names the parser with
+//! [`HecConfig::lenient`], and any object with an `event` is HEC: a key
+//! outside the envelope is read past and writes nothing.
 //!
 //! The record is written as the event it carries:
 //!
@@ -30,17 +33,38 @@
 //! one pass and in the order it holds its keys. A record whose names that
 //! pass can't settle is read again with the event first.
 
+use serde::{Deserialize, Serialize};
+
 use super::ndjson::Ndjson;
 use crate::sub::core::space::json_space;
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, ParseError, Parsed, Parser};
 use crate::sub::signature::signature::Signature;
 
+/// A HEC parser's settings, as a chain's `settings` holds them:
+///
+/// ```yaml
+/// hec:
+///   lenient: true
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct HecConfig {
+    /// Take any object with an `event` as HEC, for a source known to send
+    /// it. A key outside the envelope, such as a `channel`, is skipped and
+    /// writes nothing, and an `event` with no other key is HEC. Default
+    /// false: the envelope's keys alone, and `event` with one more.
+    pub lenient: bool,
+}
+
 /// The HEC parser, registered as `hec`.
 #[derive(Debug, Clone)]
 pub struct Hec {
     signature: Signature,
     reader: Ndjson,
+    lenient: bool,
 }
 
 impl Default for Hec {
@@ -59,6 +83,17 @@ impl Hec {
     /// Never: the signature's literals are fixed and non-empty.
     #[must_use]
     pub fn new() -> Self {
+        Self::from_config(&HecConfig::default())
+    }
+
+    /// The parser `config` describes. Its signature needs the key `event`
+    /// under every setting.
+    ///
+    /// # Panics
+    ///
+    /// Never: the signature's literals are fixed and non-empty.
+    #[must_use]
+    pub fn from_config(config: &HecConfig) -> Self {
         let signature = Signature::builder()
             .anchored(["{", "\u{feff}{"])
             .json_keys(["event"])
@@ -66,7 +101,8 @@ impl Hec {
             .unwrap_or_else(|_| unreachable!("invariant: the HEC literals are non-empty"));
         Self {
             signature,
-            reader: Ndjson::hec(),
+            reader: Ndjson::hec(config.lenient),
+            lenient: config.lenient,
         }
     }
 }
@@ -76,8 +112,9 @@ impl Parser for Hec {
         "hec"
     }
 
+    /// The stock settings: the envelope's keys alone.
     fn is_stock(&self) -> bool {
-        true
+        !self.lenient
     }
 
     fn tier(&self) -> Tier {
@@ -114,8 +151,19 @@ mod tests {
     /// What a read made of `record`, and each field it wrote as a name and
     /// its text.
     fn read(record: &str) -> (Result<Parsed, ParseError>, Vec<(String, String)>) {
+        read_with(&Hec::new(), record)
+    }
+
+    fn lenient() -> Hec {
+        Hec::from_config(&HecConfig { lenient: true })
+    }
+
+    fn read_with(
+        parser: &Hec,
+        record: &str,
+    ) -> (Result<Parsed, ParseError>, Vec<(String, String)>) {
         let mut out = Fields::new();
-        let got = Hec::new().parse(record.as_bytes(), &mut out);
+        let got = parser.parse(record.as_bytes(), &mut out);
         let written = out
             .iter()
             .map(|(n, v)| (n.to_owned(), String::from_utf8_lossy(&v.bytes).into_owned()))
@@ -296,6 +344,129 @@ mod tests {
         }
     }
 
+    /// A lenient parser takes any object with an `event`: a key outside the
+    /// envelope is read past, `event` alone is enough, and the envelope's own
+    /// keys write as they do for the default. Each row is a record, what the
+    /// default parser makes of it, and what the lenient one writes.
+    #[test]
+    fn a_lenient_parser_takes_any_object_with_an_event() {
+        // The default's fields, or `None` for no match.
+        type Want = Option<&'static [(&'static str, &'static str)]>;
+        let rows: &[(&str, Want, Want)] = &[
+            (
+                r#"{"event":"x","channel":"c"}"#,
+                None,
+                Some(&[("message", "x")]),
+            ),
+            (r#"{"event":"x"}"#, None, Some(&[("message", "x")])),
+            (
+                r#"{"channel":{"a":1},"event":{"b":2},"host":"h"}"#,
+                None,
+                Some(&[("b", "2"), ("host", "h")]),
+            ),
+            (
+                r#"{"event":"x","host":"h","foo":[1,{"event":"y"}],"fields":{"k":1}}"#,
+                None,
+                Some(&[("message", "x"), ("host", "h"), ("k", "1")]),
+            ),
+            // Rows the default takes read the same.
+            (
+                r#"{"host":"h","event":{"a":1},"fields":{"f":"v"}}"#,
+                Some(&[("a", "1"), ("host", "h"), ("f", "v")]),
+                Some(&[("a", "1"), ("host", "h"), ("f", "v")]),
+            ),
+            // No `event` at the root is no match under either.
+            (r#"{"host":"h","foo":1}"#, None, None),
+            (r#"{"foo":{"event":"x"},"host":"h"}"#, None, None),
+            (r"{}", None, None),
+        ];
+        let owned = |rows: Want| {
+            rows.map(|r| {
+                r.iter()
+                    .map(|&(n, v)| (n.to_owned(), v.to_owned()))
+                    .collect::<Vec<_>>()
+            })
+        };
+        for &(record, strict, loose) in rows {
+            for (parser, want) in [(Hec::new(), strict), (lenient(), loose)] {
+                let (got, written) = read_with(&parser, record);
+                if let Some(want) = owned(want) {
+                    assert!(got.is_ok_and(|p| p != Parsed::NoMatch), "{record}");
+                    assert_eq!(written, want, "{record}");
+                } else {
+                    assert_eq!(got.unwrap(), Parsed::NoMatch, "{record}");
+                    assert!(written.is_empty(), "{record}");
+                }
+            }
+        }
+    }
+
+    /// The lenient parser still refuses what isn't a JSON object, and still
+    /// stops at the nesting bound.
+    #[test]
+    fn a_lenient_parser_keeps_the_limits() {
+        for record in [r#"{"event":"x","host":"#, r#"["event"]"#, "", "event"] {
+            let (got, written) = read_with(&lenient(), record);
+            assert_eq!(got.unwrap(), Parsed::NoMatch, "{record}");
+            assert!(written.is_empty(), "{record}");
+        }
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let deep = "[".repeat(100_000);
+                let record = format!(r#"{{"event":"x","channel":{{"a":{deep}1}}}}"#);
+                let (got, written) = read_with(&lenient(), &record);
+                assert!(matches!(got, Err(ParseError::Limit { .. })), "{got:?}");
+                assert!(written.is_empty(), "{written:?}");
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// Real events, from the exporter's own test data, read the same under
+    /// either parser, and with a key outside the envelope added the lenient
+    /// one writes what it wrote before.
+    #[test]
+    fn real_events_read_the_same_with_a_foreign_key_added() {
+        let bytes = grippo_testkit::corpus::file_bytes(
+            "otel-hec-events",
+            "exporter/splunkhecexporter/testdata/hec_log_event.json",
+        );
+        let event = std::str::from_utf8(&bytes).unwrap();
+        let (got, strict) = read(event);
+        assert!(got.is_ok_and(|p| p != Parsed::NoMatch));
+        assert_eq!(
+            format!("{:?}", read_with(&lenient(), event)),
+            format!("{:?}", read(event))
+        );
+        let (_, with_channel) = read(&event.replacen('{', r#"{"channel":"c","#, 1));
+        assert!(with_channel.is_empty(), "the default refuses the key");
+        let added = event.replacen('{', r#"{"channel":"c","#, 1);
+        let (got, loose) = read_with(&lenient(), &added);
+        assert!(got.is_ok_and(|p| p != Parsed::NoMatch));
+        assert_eq!(loose, strict);
+
+        // Every event of two real captures reads the same under both.
+        let mut events = 0;
+        for file in ["hec-a-bare-single.ndjson", "hec-b-fields-single.ndjson"] {
+            let bytes = grippo_testkit::corpus::file_bytes("lab-hec", file);
+            for (at, line) in grippo_testkit::corpus::lines(&bytes) {
+                let line = std::str::from_utf8(line).unwrap();
+                let (got, written) = read(line);
+                assert!(got.is_ok_and(|p| p != Parsed::NoMatch), "{file}:{at}");
+                assert_eq!(
+                    format!("{:?}", read_with(&lenient(), line)),
+                    format!("{:?}", read(line)),
+                    "{file}:{at}"
+                );
+                assert!(!written.is_empty(), "{file}:{at}");
+                events += 1;
+            }
+        }
+        assert_eq!(events, 770);
+    }
+
     /// The reader decodes an escaped `event` key, and the signature matches it.
     #[test]
     fn an_escaped_event_key_is_read_and_matched() {
@@ -329,9 +500,12 @@ mod tests {
     }
 
     /// What the two-walk read makes of `record`.
-    fn read_exact(record: &str) -> (Result<Parsed, ParseError>, Vec<(String, String)>) {
+    fn read_exact(
+        record: &str,
+        lenient: bool,
+    ) -> (Result<Parsed, ParseError>, Vec<(String, String)>) {
         let mut out = Fields::new();
-        let got = Ndjson::hec().read_hec_exact(record.as_bytes(), &mut out);
+        let got = Ndjson::hec(lenient).read_hec_exact(record.as_bytes(), &mut out);
         let written = out
             .iter()
             .map(|(n, v)| (n.to_owned(), String::from_utf8_lossy(&v.bytes).into_owned()))
@@ -341,9 +515,10 @@ mod tests {
 
     /// The one pass and the two-walk read write the same fields, the one pass
     /// in the record's order, and hand on the same body.
-    fn agree(record: &str) -> Result<(), String> {
-        let (one, mut one_fields) = read(record);
-        let (two, mut two_fields) = read_exact(record);
+    fn agree(record: &str, lenient: bool) -> Result<(), String> {
+        let parser = Hec::from_config(&HecConfig { lenient });
+        let (one, mut one_fields) = read_with(&parser, record);
+        let (two, mut two_fields) = read_exact(record, lenient);
         one_fields.sort();
         two_fields.sort();
         if format!("{one:?}") != format!("{two:?}") || one_fields != two_fields {
@@ -386,7 +561,8 @@ mod tests {
     fn the_one_pass_and_the_two_walk_reads_agree() {
         let wrong: Vec<String> = SETTLED_AND_HANDED_ON
             .iter()
-            .filter_map(|record| agree(record).err())
+            .flat_map(|record| [false, true].map(|lenient| agree(record, lenient)))
+            .filter_map(Result::err)
             .collect();
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
@@ -401,6 +577,7 @@ mod tests {
                 1..=9,
             ).prop_shuffle(),
             values in proptest::collection::vec(value(), 9),
+            lenient in proptest::bool::ANY,
         ) {
             let members: Vec<String> = keys
                 .iter()
@@ -408,7 +585,11 @@ mod tests {
                 .map(|(key, value)| format!(r#""{key}":{value}"#))
                 .collect();
             let record = format!("{{{}}}", members.join(","));
-            proptest::prop_assert!(agree(&record).is_ok(), "{:?}", agree(&record));
+            proptest::prop_assert!(
+                agree(&record, lenient).is_ok(),
+                "{:?}",
+                agree(&record, lenient)
+            );
         }
     }
 

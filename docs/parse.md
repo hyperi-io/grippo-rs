@@ -473,6 +473,7 @@ Each format's settings are a serde type in its module of `grippo::format`, `grip
 | `xml` | `xml::XmlParserConfig` | `keyed` ([XML documents](formats.md#xml-documents)) |
 | `grok` | `grok::GrokConfig` | `patterns`, `library`, `dialect` and the keys below |
 | `gelf` | `gelf::GelfConfig` | `allow_missing_host` |
+| `hec` | `hec::HecConfig` | `lenient` |
 | `ini`, `properties`, `dotenv` | `ini::IniConfig` | - |
 | `http`, `headers` | `http::HttpConfig` | `incomplete_body` |
 | `aws_alb`, `aws_nlb`, `aws_elb`, `aws_s3`, `aws_vpc_flow` | `cloud::CloudLogConfig` | `format` |
@@ -488,7 +489,7 @@ Each format's settings are a serde type in its module of `grippo::format`, `grip
 - `protobuf` and `otlp` need `message`. `descriptors` is for `protobuf` alone, the `FileDescriptorSet` in base64.
 - `skip_whitespace` is for `base64` and `base64url`. `charset` is for `charset`, its label, else the instance's, so `charset:latin1` reads Latin-1. `prefix` and `escaped` are for `rsyslog`.
 
-The name picks the variant where one type covers several. A key for another variant is refused when it is set: `pri_optional: true` on `syslog`, or `descriptors` on `otlp`. `headers` accepts `incomplete_body` and ignores it. `logfmt` is `kv` with a preset. Register `Kv::logfmt()` and name it, or set `kv` to `KvConfig::logfmt()`. `cef`, `leef` and `cri` take no settings. `gelf::GelfConfig` has `allow_missing_host`, which reads a message whose `host` is missing, empty or not a string. `w3c::W3cConfig` sets the names a `w3c::W3c` reader starts from. That reader keeps a file's `#Fields:` line between records, so it is no parser and no format builds it.
+The name picks the variant where one type covers several. A key for another variant is refused when it is set: `pri_optional: true` on `syslog`, or `descriptors` on `otlp`. `headers` accepts `incomplete_body` and ignores it. `logfmt` is `kv` with a preset. Register `Kv::logfmt()` and name it, or set `kv` to `KvConfig::logfmt()`. `cef`, `leef` and `cri` take no settings. `gelf::GelfConfig` has `allow_missing_host`, which reads a message whose `host` is missing, empty or not a string. `hec::HecConfig` has `lenient`, which takes any object with an `event` as HEC and reads past a key outside the envelope. `w3c::W3cConfig` sets the names a `w3c::W3c` reader starts from. That reader keeps a file's `#Fields:` line between records, so it is no parser and no format builds it.
 
 ## Framing
 
