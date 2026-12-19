@@ -12,7 +12,7 @@
 
 use std::borrow::Cow;
 
-use grippo::json::{MAX_DEPTH, depth_within, number_form, read_keys};
+use grippo::json::{MAX_DEPTH, Raw, depth_within, number_form, read_keys};
 use grippo::record::{Json, Kind, Miss, Record};
 use memchr::{memchr, memmem};
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -174,8 +174,23 @@ pub(crate) fn found(py: Python<'_>) -> PyResult<&'static Found> {
     })
 }
 
+/// What the raw value `raw` reads as: text, a number's text, or a marker.
+pub(crate) fn read_raw(raw: Raw<'_>) -> Result<Read, Fault> {
+    match raw.kind() {
+        Kind::Null => Ok(Read::Null),
+        Kind::List | Kind::Map => Ok(Read::Composite),
+        Kind::Str => raw
+            .to_str()
+            .map(|text| Read::Text(text.into_owned()))
+            .ok_or(Fault::Malformed),
+        Kind::Bool => Ok(Read::Text(raw.text().to_owned())),
+        Kind::Number => Ok(Read::Number(number_form(raw.text()).into_owned())),
+        _ => Err(Fault::Kind),
+    }
+}
+
 /// The keys of `segments`, a sequence of `str`.
-fn keys(segments: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
+pub(crate) fn keys(segments: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
     // One `str` would read as its characters, each a key.
     if segments.is_instance_of::<PyString>() {
         return Err(PyTypeError::new_err(

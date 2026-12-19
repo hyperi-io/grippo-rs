@@ -28,21 +28,34 @@ from grippo._text_types import (
     UriRef,
     UserAgent,
 )
+from typing import Literal, Self, TypeAlias, TypeVar, final
+
+from grippo._errors import Refusal
+from grippo._paths import Found
+from grippo._rows import Count, Member, RepeatedKey, RuleId, Skipped, StandIn, Stats
 
 __all__ = [
     "FIELD_NAMES",
     "FIELD_RULE",
     "HASH_ALGORITHM",
+    "JSON_MAX_DEPTH",
     "MASK_VALUE",
+    "PATH_MAX_DOTTED_PARTS",
     "PII_REGIONS",
     "PII_RULES",
+    "RECORD_MAX_LAYERS",
     "SENSITIVE_FIELDS",
     "Call",
+    "Edit",
     "Field",
+    "LayerPlan",
+    "Line",
+    "LiteralRowSet",
     "LiteralSet",
     "Names",
     "Node",
     "Outcome",
+    "Path",
     "PathSet",
     "Program",
     "ProgramSet",
@@ -53,12 +66,27 @@ __all__ = [
     "ValueProgram",
     "check",
     "is_credential_name",
+    "json_depth_within",
+    "json_edit_keys",
+    "json_is_closed",
+    "json_is_valid",
+    "json_read_keys",
+    "json_repeated_key",
+    "json_without_bom",
     "known_rules",
     "mask_text",
     "mask_url_userinfo",
     "names",
     "normalised_number",
     "parse",
+    "path_after_key",
+    "path_below",
+    "path_canonical",
+    "path_first_key",
+    "path_key_part",
+    "path_keys",
+    "path_needs_quotes",
+    "path_push_key",
     "read_path",
     "rule_token",
     "url_passwords",
@@ -931,8 +959,10 @@ class PathSet:
     a `NumberText`, `NULL`, `COMPOSITE` or `MISSING`.
     """
 
-    def __new__(cls, paths: Iterable[str], *, dots_only: bool = False) -> Self:
+    def __new__(cls, paths: Iterable[str | Path], *, dots_only: bool = False) -> Self:
         """Parse `paths`, in the order given and with repeats kept.
+
+        A `grippo.path.Path` is taken as it is, when it has one list of steps.
 
         With `dots_only` a path is split at each `.` and an empty segment is
         refused, exactly as `parse_path` does, so `c[0]` is one key.
@@ -961,6 +991,20 @@ class PathSet:
             ValueError: As `read_path` does: a record nested past 64 levels, one
                 malformed where a path was read, or a key on a path that its
                 object holds more than once.
+        """
+
+    def read_some(
+        self, record: bytes | str, wanted: Iterable[int]
+    ) -> list[Found | None]:
+        """Return what the JSON `record` holds at the paths `wanted` names, and `None` elsewhere.
+
+        The read enters no key that leads to no wanted path, and a key a wanted
+        path repeats in its object is looked for on those paths alone.
+
+        Raises:
+            IndexError: For a position outside the paths.
+            TypeError: For one `str` in place of a sequence of positions.
+            ValueError: As `read` does.
         """
 
     def read_mapping(self, record: Mapping[str, object]) -> list[Found]:
@@ -1672,6 +1716,335 @@ class TimeReader:
                 zone, daylight saving or year error where its reading fit and
                 a rule then rejected it.
             TypeError: For a value that isn't a `str`, `bytes`, `int` or `float`.
+JSON_MAX_DEPTH: int
+PATH_MAX_DOTTED_PARTS: int
+RECORD_MAX_LAYERS: int
+
+_Segments: TypeAlias = Iterable[str]
+_Compare: TypeAlias = Literal["text", "str", "number"]
+_Scalar: TypeAlias = str | bool | int | float | None
+
+@final
+class Path:
+    """One field path in grippo's grammar."""
+
+    @staticmethod
+    def parse(text: str) -> Path:
+        """Return the path `text` spells.
+
+        `a.b.c` is three keys, `["a.b"]` one key with a dot in it, `a[0]` the
+        first element of the array at `a`, and `a["b.c"][2].d` mixes them.
+
+        Raises:
+            ValueError: For empty text, an empty name, a bracket that holds
+                neither one JSON string nor an index, and text after a `]`
+                that isn't `.` or `[`.
+        """
+
+    @staticmethod
+    def from_keys(keys: Iterable[str]) -> Path:
+        """Return the path of `keys`, one step each, with no reading of dots or brackets.
+
+        Raises:
+            TypeError: For one `str` in place of a sequence.
+            ValueError: For no keys.
+        """
+
+    @staticmethod
+    def from_pointer(text: str) -> Path:
+        """Return the path of a JSON Pointer (RFC 6901).
+
+        `/data/0/message` steps through `data`, `0` and `message`, with `~1`
+        read as `/` and `~0` as `~`. A segment that is an index reads as a key
+        of an object and as a position in an array, so such a path has no
+        `steps`. `""` is the root.
+
+        Raises:
+            ValueError: For text that doesn't start with `/`, or a `~` not
+                followed by `0` or `1`.
+        """
+
+    @staticmethod
+    def whole_key_first(text: str) -> Path:
+        """Return dotted text read whole key first.
+
+        `a.b.c` is tried as the one key `a.b.c`, then with each dot from the
+        left as a step. The first reading that finds a value wins. Such a path
+        has no `steps`.
+
+        Raises:
+            ValueError: Past `MAX_DOTTED_PARTS` parts.
+        """
+
+    def steps(self) -> tuple[str | int, ...] | None:
+        """Return the steps in order, a key as a `str` and a position as an `int`, or `None` with no one list."""
+
+    def __str__(self) -> str:  # noqa: PYI029 -- documents the text
+        """Return the path as `Path.parse` reads it: keys joined by `.`, a key that needs it quoted, an index as `[n]`."""
+
+    def __eq__(self, value: object, /) -> bool:
+        """Return True for a path of the same steps."""
+
+    def __hash__(self) -> int:
+        """Return a hash that agrees with `==`."""
+
+def path_canonical(name: str) -> str:
+    """Return `name` with every quoted key that needs no quotes written plain."""
+
+def path_keys(name: str) -> list[str]:
+    """Return every key of a field name a parser wrote, decoded."""
+
+def path_first_key(name: str) -> tuple[str, str]:
+    """Return the first key of a field name, decoded, and what follows it."""
+
+def path_after_key(rest: str) -> str | None:
+    """Return the text after a key's separator, or `None` when the name ends there."""
+
+def path_below(rest: str) -> str | None:
+    """Return the text of a key below a name's prefix, or `None` when `rest` starts no key."""
+
+def path_needs_quotes(key: str) -> bool:
+    """Return True when `key` is empty or holds `.`, `[`, `]` or `"`."""
+
+def path_key_part(key: str) -> str:
+    """Return `key` as one part of a field name: as it is, or `["..."]` when it needs quotes."""
+
+def path_push_key(name: str, key: str) -> str:
+    """Return the field name `name` with `key` added, after a `.` or quoted."""
+
+def json_depth_within(record: bytes | str, limit: int = ...) -> bool:
+    """Return True when `record` nests no deeper than `limit` levels, 64 by default.
+
+    A hostile record is refused after the first blocks of `limit` levels,
+    whatever its length.
+
+    Raises:
+        TypeError: For a record that is neither `bytes` nor `str`.
+    """
+
+def json_is_valid(record: bytes | str) -> bool:
+    """Return True when `record` is one JSON value in UTF-8 after an optional byte order mark.
+
+    Nothing but white space may follow it, and each number reads as a finite
+    double, so `1e999` is refused.
+    """
+
+def json_is_closed(record: bytes | str) -> bool:
+    """Return True when a record that opens as an object has the `}` last, ignoring white space.
+
+    A record that doesn't open as an object is closed.
+    """
+
+_R = TypeVar("_R", bytes, str)
+
+def json_without_bom(record: _R) -> _R:
+    """Return `record` less a byte order mark at the start, or `record` itself."""
+
+def json_repeated_key(record: bytes | str) -> RepeatedKey | None:
+    """Return the first key an object of `record` holds twice, at any depth.
+
+    Keys compare decoded, so a key and an escaped spelling of it are one key.
+    The offset is where the second copy's opening quote sits, in bytes for
+    `bytes` and as a `str` index for `str`. A path read takes a repeated key's
+    first copy.
+
+    Raises:
+        ValueError: For a record that isn't JSON where it was read.
+    """
+
+def json_read_keys(record: bytes | str, *, check: bool = False) -> list[Member]:
+    """Return each top-level member of the JSON object `record`, in record order.
+
+    `Member.value` is what `read_path` returns. With `check` every value is
+    checked in full, so the record reads with `json.loads` when the call
+    returns.
+
+    Raises:
+        ValueError: For a record that isn't an object, malformed where a
+            member was read, or holding a member whose value is.
+    """
+
+def json_edit_keys(record: _R, edits: Iterable[Edit]) -> _R:
+    """Return `record` with `edits` made to its top-level members, on its bytes with no parse.
+
+    Every member no edit names keeps its bytes, in order, and the white space
+    around them. A stripped member goes with the comma before it, or after it
+    when it was first. Edits that change nothing return `record` itself.
+
+    Raises:
+        TypeError: For an edit that isn't an `Edit`.
+        ValueError: For a record that isn't an object or is malformed where it
+            was read, and for two edits that name one key.
+    """
+
+@final
+class Edit:
+    """One change to the top-level members of a JSON object that a decoded name names."""
+
+    @staticmethod
+    def strip(name: str) -> Edit:
+        """Return an edit that removes every member named `name`."""
+
+    @staticmethod
+    def set(
+        name: str,
+        value: str,
+        *,
+        raw: bool = False,
+        park: str | None = None,
+        if_changed: bool = False,
+    ) -> Edit:
+        """Return an edit that gives `name` the value `value`.
+
+        The value takes the place of the first member of that name, every
+        later one is removed, and it is added at the end when there is none.
+        `value` is written as a JSON string, or with `raw` as one JSON value
+        with no white space around it. With `park` each value replaced or
+        removed is kept as a member named `name` and the suffix, or the first
+        of `name`, the suffix, `_2`, `_3` and so on that the record and the
+        edit don't hold. With `if_changed` a value equal to the new one is
+        dropped instead.
+
+        Raises:
+            ValueError: For `raw` text that isn't one JSON value, and for
+                `if_changed` with no `park`.
+        """
+
+    @property
+    def name(self) -> str:
+        """The decoded name of the members the edit changes."""
+
+@final
+class LiteralRowSet:
+    """Rows of `path equals literal`, answered together on one record."""
+
+    def __new__(
+        cls,
+        rows: Iterable[tuple[str | Path, str, _Compare]],
+        *,
+        dots_only: bool = False,
+    ) -> Self:
+        """Index `rows`, each `(path, literal, compare)`.
+
+        A row's id is its position in `rows`, and rows with equal paths share
+        one read. `compare` is `text` for the value's text as the record
+        writes it (`"123"` matches `123` and `"123"`), `str` for a JSON string
+        only, as CEL's `==` reads it, and `number` for a number read as
+        `normalised_number` prints it (`"1.50"` matches `1.5` and `1.50`). With
+        `dots_only` a `str` path is split at each `.` as `parse_path` does.
+
+        Raises:
+            TypeError: For a row that isn't three items.
+            ValueError: For a path that doesn't parse, and a `compare` that
+                isn't one of the three.
+        """
+
+    def __len__(self) -> int:
+        """Return the number of rows."""
+
+    def paths(self) -> list[Path]:
+        """Return the distinct paths the rows read, in the order `matching_values` takes their values."""
+
+    def matching(self, record: bytes | str | Mapping[str, object] | Line) -> list[int]:
+        """Return the id of every row that holds on `record`, in order.
+
+        A path that is missing, null, an object or an array, or malformed
+        where it was read, matches no row, and a repeated key reads as its
+        first copy. A `Mapping` is read as `Program.eval` reads one, and a
+        `Line` has one field.
+
+        Raises:
+            TypeError: For a record of another type.
+            ValueError: For a record nested past 64 levels.
+        """
+
+    def first(self, record: bytes | str | Mapping[str, object] | Line) -> int | None:
+        """Return the first row that `matching` lists, or `None`."""
+
+    def matching_values(self, values: Iterable[_Scalar]) -> list[int]:
+        """Return `matching` on values the caller has read, one for each path of `paths()`.
+
+        A `str` is a string, a `bool` a bool, and an `int` or `float` a number.
+        `None`, and a value of any other type, is a path with no scalar and
+        matches no row.
+        """
+
+    def first_value(self, values: Iterable[_Scalar]) -> int | None:
+        """Return the first row that `matching_values` lists, or `None`."""
+
+    def rows_for(self, path: int, value: _Scalar) -> list[int]:
+        """Return the rows on path `path` of `paths()` that `value` matches, in row order.
+
+        Raises:
+            IndexError: For a `path` outside `paths()`.
+        """
+
+@final
+class Line:
+    """A text line, read as the record `{name: text}`."""
+
+    def __new__(cls, text: bytes | str, name: str = "message") -> Self:
+        """Return the line `text` as the record `{name: text}`."""
+
+    @property
+    def name(self) -> str:
+        """The name of the line's one field."""
+
+    @property
+    def text(self) -> str:
+        """The line as `str`.
+
+        Raises:
+            ValueError: For a line that isn't UTF-8.
+        """
+
+    def read(self, segments: _Segments) -> Found:
+        """Return what the line holds at the path `segments`, a sequence of keys.
+
+        The text is at `[name]` and every other path is `MISSING`.
+
+        Raises:
+            ValueError: For a line that isn't UTF-8.
+        """
+
+@final
+class LayerPlan:
+    """The layers a chain names, compiled once and shared across records."""
+
+    def __new__(cls, chain: str) -> Self:
+        """Compile `chain`, as a parse chain reads it.
+
+        `ndjson > field("doc"):ndjson` reads the record as JSON and its field
+        `doc` as JSON, so `doc.a` is the key `a` of that document. A hop with
+        no selector reads the body the parser before it handed on. The formats
+        are grippo's stock formats of the features the build has.
+
+        Raises:
+            ValueError: For a chain that doesn't read, a format the build
+                lacks, or a hop a record can't be read through.
+        """
+
+    @property
+    def chain(self) -> str:
+        """The chain as given."""
+
+    def __len__(self) -> int:
+        """Return how many layers there are, the record's own included."""
+
+    def read(
+        self, record: bytes | str, segments: _Segments, *, checked: bool = False
+    ) -> Found:
+        """Return what `record` holds at the path `segments`, a sequence of keys through its layers.
+
+        A layer opens when a path reaches into it, and a value that isn't the
+        layer's format reads as the plain value it is. With `checked` each JSON
+        layer must also be one whole document, which costs a scan of it when it
+        opens.
+
+        Raises:
+            TypeError: For a record that is neither `bytes` nor `str`.
+            ValueError: For a record the first layer's format can't read, or
+                one malformed where the path was read.
         """
 
     def read_many(
@@ -1877,3 +2250,9 @@ def fp_all() -> list[tuple[str, FpEstimate]]:
 
 def fp_definition_hash(text: str) -> int:
     """Return the hash a table row keeps of the definition it was counted on."""
+        record: bytes | str,
+        paths: Iterable[_Segments],
+        *,
+        checked: bool = False,
+    ) -> list[Found]:
+        """Return what `record` holds at each of `paths`, with the layers opened once for all of them."""

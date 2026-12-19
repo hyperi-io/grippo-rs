@@ -10,7 +10,7 @@
 
 import importlib.metadata as _metadata
 
-from grippo import convert, cost, domain, expr, fp, html, ip, number, time, ua, uri, windows
+from grippo import convert, cost, domain, expr, fp, html, ip, json, number, path, record, time, ua, uri, windows
 from grippo._errors import GrippoError, PanicError, Refusal
 from grippo._grippo import (
     FIELD_NAMES,
@@ -103,6 +103,7 @@ __all__ = [
     "cost",
     "fp",
     "is_credential_name",
+    "json",
     "known_rules",
     "mask_text",
     "mask_url_userinfo",
@@ -110,8 +111,10 @@ __all__ = [
     "normalised_number",
     "number",
     "parse_path",
+    "path",
     "present_text",
     "read_path",
+    "record",
     "rule_token",
     "ua",
     "uri",

@@ -641,6 +641,11 @@ required-features = ["strmatch", "glob"]
 name = "py_parity"
 required-features = ["scrub", "field", "strmatch", "expr"]
 
+# The golden for the raw JSON reads: tests/fixtures/py_parity_records.json.
+[[test]]
+name = "py_parity_records"
+required-features = ["json", "json-compare-number", "record"]
+
 # Each grippo::tokio::Work size against the time a real record of it takes. Ignored: a timing test.
 [[test]]
 name = "tokio_sizes"

@@ -15,6 +15,7 @@ mod gil;
 mod mapping;
 mod paths;
 mod pathset;
+mod records;
 mod strmatch;
 mod text;
 mod tables;
@@ -831,6 +832,7 @@ fn grippo_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     fields::register(m)?;
     paths::register(m)?;
     pathset::register(m)?;
+    records::register(m)?;
     strmatch::register(m)?;
     expr::register(m)?;
     tree::register(m)?;

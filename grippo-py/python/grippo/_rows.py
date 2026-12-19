@@ -14,6 +14,8 @@ plain tuple it holds. `Diag` and `Stats` are the rows of `grippo.expr`.
 
 from typing import NamedTuple
 
+from grippo._paths import Found
+
 
 class Count(NamedTuple):
     """How many finds of one kind one rule made, on one layer."""
@@ -70,8 +72,37 @@ class Stats(NamedTuple):
     max_comprehension_depth: int
 
 
+class Member(NamedTuple):
+    """One top-level member of a JSON object, read by `grippo.json.read_keys`.
+
+    `value` is what `read_path` returns, `kind` is `string`, `number`, `bool`,
+    `null`, `array` or `object`, and `span` and `value_span` are `(start,
+    end)` offsets into the record, in bytes for `bytes` and `str` indices for
+    `str`.
+    """
+
+    name: str
+    kind: str
+    value: Found
+    span: tuple[int, int]
+    value_span: tuple[int, int]
+
+
+class RepeatedKey(NamedTuple):
+    """A key an object holds twice, found by `grippo.json.repeated_key`.
+
+    `offset` is where the second copy's opening quote sits in the record.
+    """
+
+    name: str
+    offset: int
+
+
 for _row in (Count, StandIn, Skipped, RuleId):
     _row.__module__ = "grippo"
 
 for _row in (Diag, Stats):
     _row.__module__ = "grippo.expr"
+
+for _row in (Member, RepeatedKey):
+    _row.__module__ = "grippo.json"

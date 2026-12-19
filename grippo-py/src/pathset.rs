@@ -11,19 +11,20 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use grippo::json::{Kind, MAX_DEPTH, Paths, Slot, depth_within, number_form, read_keys};
+use grippo::json::{MAX_DEPTH, Paths, Slot, Wanted, depth_within, read_keys};
 use grippo::path::{Path, PathStep, push_key};
 use memchr::{memchr, memmem};
 use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
 use pyo3::types::{PyAnyMethods, PyModule, PyModuleMethods, PyString, PyTuple};
-use pyo3::{Bound, IntoPyObject, PyAny, PyResult, Python, pyclass, pymethods};
+use pyo3::{Bound, IntoPyObject, PyAny, PyErr, PyResult, Python, pyclass, pymethods};
 
 use crate::errors::guarded;
 use crate::expr::json_bytes;
 use crate::fields::readable;
 use crate::gil::detached_over;
 use crate::mapping::{Step, found_leaf, mapping_root, walk};
-use crate::paths::{Fault, Read, into_found};
+use crate::paths::{Fault, Read, into_found, read_raw};
+use crate::records::Path as PyPath;
 
 /// Add `PathSet` to the module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -154,7 +155,7 @@ impl Guard {
     ///
     /// A record with no backslash and none of the keys spelled twice repeats none, and so does
     /// an object that way. An object that doesn't read is left to the read of the paths.
-    fn repeated(&self, bytes: &[u8]) -> Option<(usize, usize)> {
+    fn repeated(&self, bytes: &[u8], wanted: Option<&[bool]>) -> Option<(usize, usize)> {
         if memchr(b'\\', bytes).is_none() && !self.keys.iter().any(|key| key.twice(bytes)) {
             return None;
         }
@@ -185,6 +186,9 @@ impl Guard {
                 .collect()
         });
         self.places.iter().enumerate().find_map(|(i, at)| {
+            if wanted.is_some_and(|keep| !keep[i]) {
+                return None;
+            }
             at.iter()
                 .position(|place| place.is_some_and(|(level, key)| found[level][key]))
                 .map(|step| (i, step))
@@ -219,8 +223,13 @@ fn parse(text: &str, dots_only: bool) -> PyResult<(Path, Vec<Step>)> {
     } else {
         Path::parse(text).map_err(|e| bad(e.to_string()))?
     };
-    let steps = path
-        .to_steps()
+    let steps = steps_of(&path, &bad)?;
+    Ok((path, steps))
+}
+
+/// The steps of `path`, `bad` raising where it has no one list of them.
+fn steps_of(path: &Path, bad: &dyn Fn(String) -> PyErr) -> PyResult<Vec<Step>> {
+    path.to_steps()
         .ok_or_else(|| bad("no one list of steps".to_owned()))?
         .into_iter()
         .map(|step| match step {
@@ -228,24 +237,13 @@ fn parse(text: &str, dots_only: bool) -> PyResult<(Path, Vec<Step>)> {
             PathStep::Index(at) => Ok(Step::Index(at)),
             _ => Err(bad("a step this binding can't read".to_owned())),
         })
-        .collect::<PyResult<Vec<Step>>>()?;
-    Ok((path, steps))
+        .collect()
 }
 
 /// What one slot of a read holds, as `read_path` reads it.
 fn read_slot(slot: Slot<'_>) -> Result<Read, Fault> {
     match slot {
-        Slot::Found(raw) => match raw.kind() {
-            Kind::Null => Ok(Read::Null),
-            Kind::List | Kind::Map => Ok(Read::Composite),
-            Kind::Str => raw
-                .to_str()
-                .map(|text| Read::Text(text.into_owned()))
-                .ok_or(Fault::Malformed),
-            Kind::Bool => Ok(Read::Text(raw.text().to_owned())),
-            Kind::Number => Ok(Read::Number(number_form(raw.text()).into_owned())),
-            _ => Err(Fault::Kind),
-        },
+        Slot::Found(raw) => read_raw(raw),
         Slot::MissingRoot | Slot::MissingField(_) | Slot::WrongParentType(_) => Ok(Read::Missing),
         Slot::Malformed => Err(Fault::Malformed),
         _ => Err(Fault::Kind),
@@ -258,11 +256,34 @@ impl PathSet {
         if !depth_within(bytes, MAX_DEPTH) {
             return Err(Fault::TooDeep);
         }
-        if let Some((i, at)) = self.guard.repeated(bytes) {
+        if let Some((i, at)) = self.guard.repeated(bytes, None) {
             return Err(Fault::Repeated(spelled(&self.steps[i][..=at])));
         }
         self.paths
             .read(bytes, |values| values.iter().map(read_slot).collect())
+    }
+
+    /// The paths flagged in `keep` read from the JSON record `bytes`, the rest `None`.
+    fn read_some_bytes(&self, bytes: &[u8], keep: &[bool]) -> Result<Vec<Option<Read>>, Fault> {
+        if !depth_within(bytes, MAX_DEPTH) {
+            return Err(Fault::TooDeep);
+        }
+        if let Some((i, at)) = self.guard.repeated(bytes, Some(keep)) {
+            return Err(Fault::Repeated(spelled(&self.steps[i][..=at])));
+        }
+        let mut wanted = Wanted::default();
+        for (i, _) in keep.iter().enumerate().filter(|&(_, &kept)| kept) {
+            wanted.insert(i);
+        }
+        self.paths.read_some(bytes, &wanted, |values| {
+            keep.iter()
+                .enumerate()
+                .map(|(i, &kept)| match values.get(i) {
+                    Some(slot) if kept => read_slot(slot).map(Some),
+                    _ => Ok(None),
+                })
+                .collect()
+        })
     }
 }
 
@@ -273,8 +294,11 @@ impl PathSet {
     /// key. Otherwise a path is grippo's grammar: `a.b`, `a["b.c"]` for a key
     /// with a dot, and `a[0]` for a position in an array.
     ///
+    /// A `grippo.path.Path` is taken as it is, when it has one list of steps.
+    ///
     /// Raises `ValueError` for a path that doesn't parse and `TypeError` for
-    /// one `str` in place of a sequence, or a path that isn't a `str`.
+    /// one `str` in place of a sequence, or a path that is neither a `str` nor
+    /// a `Path`.
     #[new]
     #[pyo3(signature = (paths, *, dots_only=false))]
     fn new(paths: &Bound<'_, PyAny>, dots_only: bool) -> PyResult<Self> {
@@ -286,8 +310,15 @@ impl PathSet {
                 ));
             }
             let mut parsed: Vec<(Path, Vec<Step>)> = Vec::new();
-            for text in paths.try_iter()? {
-                parsed.push(parse(&readable(text?.cast::<PyString>()?)?, dots_only)?);
+            for item in paths.try_iter()? {
+                let item = item?;
+                if let Ok(path) = item.cast::<PyPath>() {
+                    let path = path.get().inner();
+                    let bad = |why: String| PyValueError::new_err(format!("path {path}: {why}"));
+                    parsed.push((path.clone(), steps_of(path, &bad)?));
+                } else {
+                    parsed.push(parse(&readable(item.cast::<PyString>()?)?, dots_only)?);
+                }
             }
             let steps: Vec<Vec<Step>> = parsed.iter().map(|(_, steps)| steps.clone()).collect();
             let guard = Guard::new(&steps)?;
@@ -318,6 +349,45 @@ impl PathSet {
             let reads = detached_over(py, bytes.len(), || self.read_bytes(&bytes))
                 .map_err(|fault| PyValueError::new_err(fault.message().into_owned()))?;
             reads.into_iter().map(|read| into_found(py, read)).collect()
+        })
+    }
+
+    /// What the JSON `record` holds at the paths `wanted` names, as `read`
+    /// returns them, and `None` at each other position. The read enters no key
+    /// that leads to no wanted path, and a repeated key is looked for on the
+    /// wanted paths alone.
+    ///
+    /// Raises `IndexError` for a position outside the paths, and what `read`
+    /// raises.
+    fn read_some<'py>(
+        &self,
+        record: &Bound<'py, PyAny>,
+        wanted: &Bound<'py, PyAny>,
+    ) -> PyResult<Vec<Option<Bound<'py, PyAny>>>> {
+        guarded(|| {
+            let py = record.py();
+            let mut keep = vec![false; self.steps.len()];
+            // One `str` would read as its characters.
+            if wanted.is_instance_of::<PyString>() {
+                return Err(PyTypeError::new_err(
+                    "wanted is a sequence of int, not a str",
+                ));
+            }
+            for at in wanted.try_iter()? {
+                let at: isize = at?.extract()?;
+                let slot = usize::try_from(at)
+                    .ok()
+                    .and_then(|i| keep.get_mut(i))
+                    .ok_or_else(|| PyIndexError::new_err("path index out of range"))?;
+                *slot = true;
+            }
+            let bytes = json_bytes(record)?;
+            let reads = detached_over(py, bytes.len(), || self.read_some_bytes(&bytes, &keep))
+                .map_err(|fault| PyValueError::new_err(fault.message().into_owned()))?;
+            reads
+                .into_iter()
+                .map(|read| read.map(|read| into_found(py, read)).transpose())
+                .collect()
         })
     }
 
