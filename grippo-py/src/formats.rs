@@ -47,6 +47,7 @@ use crate::framing::locked;
 use crate::framing::{FrameState, framed, frames_or_error, instant, released};
 use crate::gil::{detached, detached_over};
 use crate::mapping::mapping_json;
+use crate::row_type;
 use crate::walk::to_python;
 
 pyo3::import_exception!(grippo._formats, PlanError);
@@ -1367,6 +1368,29 @@ impl PrometheusReader {
             };
             give_back(fields);
             out
+        })
+    }
+
+    /// Read one line, without its line end, as a `PrometheusSample`. A comment
+    /// or directive is `None`, and a directive updates `family`. The labels
+    /// keep the line's order and a repeated label repeats.
+    ///
+    /// Raises `ParseError` for a broken line.
+    fn sample<'py>(
+        &self,
+        py: Python<'py>,
+        line: &Bound<'py, PyAny>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        guarded(|| {
+            let input = Input::of(line)?;
+            let read = locked(&self.inner).sample(input.bytes());
+            match read {
+                Ok(Some(s)) => row_type(py, "PrometheusSample")?
+                    .call1((s.name, s.labels, s.value, s.timestamp, s.kind))
+                    .map(Some),
+                Ok(None) => Ok(None),
+                Err(e) => Err(raised(py, &e)),
+            }
         })
     }
 
