@@ -22,6 +22,7 @@ use pyo3::types::{
     PyModuleMethods, PySlice, PyString, PyStringMethods, PyTuple, PyTupleMethods,
 };
 use pyo3::{Bound, Py, PyAny, PyErr, PyResult, Python, pyclass, pymethods};
+use smallvec::{SmallVec, smallvec};
 
 use crate::errors::{BacktrackLimitError, classed, guarded};
 use crate::fields::{hand_over, resolve};
@@ -70,7 +71,7 @@ pub fn with_hay<T: Send>(
 }
 
 /// Each group's `(start, end)`, group 0 first, `None` for a group that took no part.
-type Spans = Vec<Option<(usize, usize)>>;
+type Spans = SmallVec<[Option<(usize, usize)>; 2]>;
 
 fn spans_of(caps: &Captures) -> Spans {
     (0..caps.group_len())
@@ -79,7 +80,7 @@ fn spans_of(caps: &Captures) -> Spans {
 }
 
 fn whole(m: grippo::strmatch::Match) -> Spans {
-    vec![Some((m.start, m.end))]
+    smallvec![Some((m.start, m.end))]
 }
 
 /// The first match's spans in byte offsets.
@@ -133,7 +134,14 @@ fn each(m: &RustMatcher, hay: &Hay<'_>, limit: usize) -> Result<Vec<Spans>, Rust
 /// `all` in the haystack's own indices: characters for a `str`, bytes for `bytes`.
 fn in_text_indices(hay: &Hay<'_>, all: &mut [Spans]) {
     if let Hay::Str(s) = hay {
-        let mut index = Indices::new(s);
+        let furthest = all
+            .iter()
+            .flatten()
+            .flatten()
+            .map(|&(_, end)| end)
+            .max()
+            .unwrap_or(0);
+        let mut index = Indices::upto(s, furthest);
         for (start, end) in all.iter_mut().flatten().flatten() {
             *start = index.of(*start);
             *end = index.of(*end);
@@ -160,6 +168,12 @@ impl Window {
 
     /// The text as far as `endpos`, and the byte offset `pos` names in it.
     fn apply<'a>(self, hay: &'a Hay<'_>) -> (Hay<'a>, usize) {
+        if self.is_whole() {
+            return match hay {
+                Hay::Str(s) => (Hay::Str(Cow::Borrowed(&**s)), 0),
+                Hay::Bytes(b) => (Hay::Bytes(b), 0),
+            };
+        }
         let clamp = |at: isize| usize::try_from(at).unwrap_or(0);
         let place = |text: &str, at: usize| {
             if text.is_ascii() {

@@ -33,6 +33,17 @@ impl<'a> Indices<'a> {
         }
     }
 
+    /// A cursor for offsets no further than `limit`, which checks only the bytes up to it for ASCII.
+    pub fn upto(text: &'a str, limit: usize) -> Self {
+        let head = text.as_bytes().get(..limit).unwrap_or(text.as_bytes());
+        Self {
+            text,
+            ascii: head.is_ascii(),
+            byte: 0,
+            char: 0,
+        }
+    }
+
     /// The cursor over `bytes` when `is_str` and they are UTF-8, else `None`, where an offset is
     /// its own index.
     pub fn over(bytes: &'a [u8], is_str: bool) -> Option<Self> {

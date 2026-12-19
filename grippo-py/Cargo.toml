@@ -39,6 +39,8 @@ pyo3-file = ">=0.19.0, <0.20"
 memchr = ">=2.8.4, <3"
 # The instants a time read gives and the zones it reads them in.
 jiff = { version = ">=1.1.1, <2", default-features = false, features = ["std"] }
+# A match's group spans stay inline, so a search that matches allocates no Vec.
+smallvec = ">=1.16.6, <2"
 # Runs a deep scrub on a grown stack: Windows gives a thread 1 MB.
 stacker = ">=0.1.25, <0.2"
 
