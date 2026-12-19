@@ -26,6 +26,8 @@ from grippo import (
     StrMatcherSet,
     Tier,
 )
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 PATTERNS = [
     r"\d+",
@@ -309,7 +311,23 @@ def test_a_glob_that_does_not_parse_is_a_value_error() -> None:
 
 
 @pytest.mark.parametrize("pattern", [*PATTERNS, r"^\S+", r"\bGET", r"(?<=[ =])\w+"])
-@pytest.mark.parametrize("window", [(0, None), (3, None), (10, 40), (0, 25), (7, 7), (-5, 12), (500, None)])
+@pytest.mark.parametrize(
+    "window",
+    [
+        (0, None),
+        (3, None),
+        (10, 40),
+        (0, 25),
+        (7, 7),
+        (-5, 12),
+        (500, None),
+        (9, 4),
+        (12, -3),
+        (0, -1),
+        (-4, -1),
+        (30, 500),
+    ],
+)
 def test_pos_and_endpos_read_as_re_reads_them(
     pattern: str, window: tuple[int, int | None]
 ) -> None:
@@ -331,6 +349,104 @@ def test_pos_and_endpos_read_as_re_reads_them(
             assert view(ours.search(data, *args)) == view(
                 re.compile(pattern.encode()).search(data, *args)
             )
+
+
+WINDOW_PATTERNS = [r"a", r"x?", r"a*", r"(a)|b", r"\b", r"\w+"]
+WINDOW_TEXTS = st.text(alphabet="ab \u00e9\U0001f600", max_size=12)
+WINDOW_AT = st.integers(-15, 15)
+
+
+@given(
+    pattern=st.sampled_from(WINDOW_PATTERNS),
+    text=WINDOW_TEXTS,
+    pos=WINDOW_AT,
+    endpos=st.none() | WINDOW_AT,
+    count=WINDOW_AT,
+)
+@settings(max_examples=400, deadline=None)
+def test_windows_and_counts_read_as_re_reads_them(
+    pattern: str, text: str, pos: int, endpos: int | None, count: int
+) -> None:
+    ours = StrMatcher(pattern, dialect="python", backtracking=True)
+    theirs = re.compile(pattern)
+    args = (pos,) if endpos is None else (pos, endpos)
+    assert view(ours.search(text, *args)) == view(theirs.search(text, *args)), args
+    assert [view(m) for m in ours.finditer(text, *args)] == [
+        view(m) for m in theirs.finditer(text, *args)
+    ], args
+    assert ours.subn("-", text, count) == theirs.subn("-", text, count)
+    assert ours.sub("-", text, count) == theirs.sub("-", text, count)
+    assert ours.subn(lambda m: "-", text, count) == theirs.subn(lambda m: "-", text, count)
+    assert ours.split(text, count) == theirs.split(text, count)
+
+
+@pytest.mark.parametrize("pattern", [r"a", r"a*", r"(a)|b", r"\s*", r"x?"])
+@pytest.mark.parametrize("text", ["", "aaa", "ab ba", "caf\u00e9 a\U0001f600a"])
+@pytest.mark.parametrize("count", [0, 1, 2, 100])
+def test_subn_counts_what_the_one_pass_replaced(
+    pattern: str, text: str, count: int
+) -> None:
+    ours = StrMatcher(pattern, dialect="python")
+    theirs = re.compile(pattern)
+    assert ours.subn("-", text, count) == theirs.subn("-", text, count)
+    if text.isascii():
+        data = text.encode()
+        assert ours.subn(b"-", data, count) == re.compile(pattern.encode()).subn(
+            b"-", data, count
+        )
+
+
+@pytest.mark.parametrize(
+    ("pattern", "text"),
+    [
+        ("(?#note)(?i)abc", "ABC"),
+        ("(?#note)(?i)abc", "ABCD"),
+        ("(?#a)(?#b)(?x) a b # c\n", "ab"),
+        ("(?i)(?#note)abc", "xABC"),
+        ("(?#note)abc", "abc"),
+    ],
+)
+def test_a_comment_ahead_of_the_flags_stays_in_front(pattern: str, text: str) -> None:
+    ours = StrMatcher(pattern, dialect="python")
+    theirs = re.compile(pattern)
+    assert view(ours.match(text)) == view(theirs.match(text))
+    assert view(ours.fullmatch(text)) == view(theirs.fullmatch(text))
+
+
+@pytest.mark.parametrize(
+    ("pattern", "text", "match", "fullmatch"),
+    [
+        ("/ab+c/i", "ABBC", True, True),
+        ("/ab+c/i", "ABBCD", True, False),
+        ("/ab+c/i", "xABBC", False, False),
+        ("/a|ab/", "ab", True, True),
+        ("/a/gi", "AB", True, False),
+        ("/\\d+/", "12x", True, False),
+        ("a|ab", "ab", True, True),
+        ("a|ab", "xa", False, False),
+    ],
+)
+def test_a_javascript_literal_is_held_inside_its_slashes(
+    pattern: str, text: str, match: bool, fullmatch: bool
+) -> None:
+    matcher = StrMatcher(pattern, dialect="javascript")
+    assert (matcher.match(text) is not None) is match
+    assert (matcher.fullmatch(text) is not None) is fullmatch
+
+
+def test_a_javascript_multiline_literal_is_held_to_the_text_not_the_line() -> None:
+    matcher = StrMatcher("/^b$/m", dialect="javascript", backtracking=True)
+    assert matcher.search("a\nb\nc") is not None
+    assert matcher.match("a\nb") is None
+    assert matcher.fullmatch("a\nb") is None
+    assert matcher.fullmatch("b") is not None
+    assert matcher.match("b\nc") is not None
+    assert matcher.fullmatch("b\nc") is None
+
+
+def test_an_unclosed_javascript_literal_reports_its_own_error() -> None:
+    with pytest.raises(ValueError, match="slash"):
+        StrMatcher("/abc", dialect="javascript").match("abc")
 
 
 def test_an_explicit_flag_wins_over_the_dialects() -> None:

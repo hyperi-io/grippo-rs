@@ -166,13 +166,14 @@ impl Window {
         self.pos <= 0 && self.endpos.is_none()
     }
 
-    /// The text as far as `endpos`, and the byte offset `pos` names in it.
-    fn apply<'a>(self, hay: &'a Hay<'_>) -> (Hay<'a>, usize) {
+    /// The text as far as `endpos`, and the byte offset `pos` names in it. `None` when `pos`
+    /// is past `endpos`, as `re` clamps both to the text and then finds nothing.
+    fn apply<'a>(self, hay: &'a Hay<'_>) -> Option<(Hay<'a>, usize)> {
         if self.is_whole() {
-            return match hay {
+            return Some(match hay {
                 Hay::Str(s) => (Hay::Str(Cow::Borrowed(&**s)), 0),
                 Hay::Bytes(b) => (Hay::Bytes(b), 0),
-            };
+            });
         }
         let clamp = |at: isize| usize::try_from(at).unwrap_or(0);
         let place = |text: &str, at: usize| {
@@ -184,13 +185,14 @@ impl Window {
         };
         match hay {
             Hay::Str(s) => {
+                let start = place(s, clamp(self.pos));
                 let end = self.endpos.map_or(s.len(), |e| place(s, clamp(e)));
-                let cut = &s[..end];
-                (Hay::Str(Cow::Borrowed(cut)), place(cut, clamp(self.pos)))
+                (start <= end).then(|| (Hay::Str(Cow::Borrowed(&s[..end])), start))
             }
             Hay::Bytes(b) => {
+                let start = clamp(self.pos).min(b.len());
                 let end = self.endpos.map_or(b.len(), |e| clamp(e).min(b.len()));
-                (Hay::Bytes(&b[..end]), clamp(self.pos).min(end))
+                (start <= end).then(|| (Hay::Bytes(&b[..end]), start))
             }
         }
     }
@@ -335,8 +337,10 @@ impl Options {
 
     /// `pattern` held to the whole text (`tail`) or to its start alone.
     fn anchored(&self, pattern: &str, tail: bool) -> Result<RustMatcher, String> {
+        if self.dialect == Dialect::JavaScript {
+            return self.anchored_js(pattern, tail);
+        }
         let (open, close_start, close_end) = match self.dialect {
-            Dialect::JavaScript => ("^(?:", ")", "$"),
             Dialect::Python => (r"\A(?:", ")", r"\Z"),
             _ => (r"\A(?:", ")", r"\z"),
         };
@@ -349,12 +353,46 @@ impl Options {
         let text = format!("{flags}{open}{body}{eol}{close_start}{end}");
         self.builder.build(&text).map_err(|e| e.to_string())
     }
+
+    /// A JavaScript `pattern`, a `/source/flags` literal or a bare source, held to the start of
+    /// the text (`tail` false) or to all of it. The wrapper goes round the source, inside the
+    /// slashes. Under `m`, `^` and `$` match at every line, so the text's own ends are named
+    /// with lookaround, which the backtracking tier reads.
+    fn anchored_js(&self, pattern: &str, tail: bool) -> Result<RustMatcher, String> {
+        let literal = pattern
+            .strip_prefix('/')
+            .and_then(|rest| rest.rfind('/').map(|close| rest.split_at(close)));
+        let (slashes, source, flags) = match literal {
+            Some((source, closing)) => ("/", source, &closing[1..]),
+            None if pattern.starts_with('/') => {
+                return self.builder.build(pattern).map_err(|e| e.to_string());
+            }
+            None => ("", pattern, ""),
+        };
+        let (head, foot) = if flags.contains('m') {
+            (r"(?<![\s\S])", r"(?![\s\S])")
+        } else {
+            ("^", "$")
+        };
+        let foot = if tail { foot } else { "" };
+        let text = format!("{slashes}{head}(?:{source}){foot}{slashes}{flags}");
+        self.builder.build(&text).map_err(|e| e.to_string())
+    }
 }
 
-/// `pattern` split into its leading flag groups, such as `(?ix)`, and the rest.
+/// `pattern` split into its leading flag groups, such as `(?ix)`, and comments among them, and the rest.
 fn split_flags(pattern: &str) -> (&str, &str) {
     let mut at = 0;
-    while let Some(group) = pattern[at..].strip_prefix("(?") {
+    loop {
+        // A comment may come ahead of the flags: `(?#note)(?i)`.
+        if let Some(comment) = pattern[at..].strip_prefix("(?#") {
+            let Some(close) = comment.find(')') else { break };
+            at += 3 + close + 1;
+            continue;
+        }
+        let Some(group) = pattern[at..].strip_prefix("(?") else {
+            break;
+        };
         let flags = group
             .chars()
             .take_while(|c| c.is_ascii_alphabetic() || *c == '-');
@@ -530,6 +568,7 @@ impl StrMatcher {
     }
 
     /// `text` with each match, the first `count` of them where `count` is not 0, replaced.
+    /// A negative `count` replaces none, as in `re`.
     ///
     /// `repl` is a template read in `syntax`, or a callable that takes a `Match`.
     #[pyo3(signature = (repl, text, count=0, *, syntax="python"))]
@@ -537,7 +576,7 @@ impl StrMatcher {
         &self,
         repl: &Bound<'_, PyAny>,
         text: &Bound<'_, PyAny>,
-        count: usize,
+        count: isize,
         syntax: &str,
     ) -> PyResult<Py<PyAny>> {
         guarded(|| Ok(self.replaced(repl, text, count, syntax)?.0))
@@ -549,7 +588,7 @@ impl StrMatcher {
         &self,
         repl: &Bound<'_, PyAny>,
         text: &Bound<'_, PyAny>,
-        count: usize,
+        count: isize,
         syntax: &str,
     ) -> PyResult<(Py<PyAny>, usize)> {
         guarded(|| self.replaced(repl, text, count, syntax))
@@ -560,10 +599,14 @@ impl StrMatcher {
     fn split<'py>(
         &self,
         text: &Bound<'py, PyAny>,
-        maxsplit: usize,
+        maxsplit: isize,
     ) -> PyResult<Bound<'py, PyList>> {
         guarded(|| {
             let py = text.py();
+            // `re` splits nowhere for a negative `maxsplit`.
+            let Ok(maxsplit) = usize::try_from(maxsplit) else {
+                return PyList::new(py, [text.clone()]);
+            };
             let mut out: Vec<Option<Bound<'py, PyAny>>> = Vec::new();
             let mut from = 0;
             for spans in self.all(text, maxsplit, Window::WHOLE)? {
@@ -685,7 +728,9 @@ impl StrMatcher {
         window: Window,
     ) -> PyResult<Option<Match>> {
         let found = with_hay(text, |hay| {
-            let (view, start) = window.apply(&hay);
+            let Some((view, start)) = window.apply(&hay) else {
+                return Ok(None);
+            };
             let spans = if window.is_whole() {
                 first(matcher, &view)
             } else {
@@ -705,7 +750,9 @@ impl StrMatcher {
     /// The spans of the first `limit` matches within `window`, in `text`'s indices.
     fn all(&self, text: &Bound<'_, PyAny>, limit: usize, window: Window) -> PyResult<Vec<Spans>> {
         with_hay(text, |hay| {
-            let (view, start) = window.apply(&hay);
+            let Some((view, start)) = window.apply(&hay) else {
+                return Ok(Vec::new());
+            };
             let spans = if window.is_whole() {
                 each(&self.inner, &view, limit)
             } else {
@@ -732,7 +779,7 @@ impl StrMatcher {
         &self,
         repl: &Bound<'_, PyAny>,
         text: &Bound<'_, PyAny>,
-        count: usize,
+        count: isize,
         syntax: &str,
     ) -> PyResult<(Py<PyAny>, usize)> {
         let py = text.py();
@@ -770,27 +817,23 @@ impl StrMatcher {
             .inner
             .try_replacement(template.as_ref(), syntax)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let cap = if count == 0 { usize::MAX } else { count };
+        let Ok(count) = usize::try_from(count) else {
+            return Ok((text.clone().unbind(), 0));
+        };
         let done = with_hay(text, |hay| -> Result<(Out, usize), RustLimit> {
             match hay {
                 Hay::Str(s) => {
-                    let out = self.inner.try_replacen_str(&s, count, &rep)?;
+                    let (out, replaced) = self.inner.try_replacen_str_counted(&s, count, &rep)?;
                     Ok(match out {
                         Cow::Borrowed(_) => (Out::Same, 0),
-                        Cow::Owned(o) => (
-                            Out::Str(o),
-                            self.inner.try_find_iter_str(&s)?.take(cap).count(),
-                        ),
+                        Cow::Owned(o) => (Out::Str(o), replaced),
                     })
                 }
                 Hay::Bytes(b) => {
-                    let out = self.inner.try_replacen(b, count, &rep)?;
+                    let (out, replaced) = self.inner.try_replacen_counted(b, count, &rep)?;
                     Ok(match out {
                         Cow::Borrowed(_) => (Out::Same, 0),
-                        Cow::Owned(o) => (
-                            Out::Bytes(o),
-                            self.inner.try_find_iter(b)?.take(cap).count(),
-                        ),
+                        Cow::Owned(o) => (Out::Bytes(o), replaced),
                     })
                 }
             }
@@ -810,9 +853,12 @@ impl StrMatcher {
         &self,
         repl: &Bound<'_, PyAny>,
         text: &Bound<'_, PyAny>,
-        count: usize,
+        count: isize,
     ) -> PyResult<(Py<PyAny>, usize)> {
         let py = text.py();
+        let Ok(count) = usize::try_from(count) else {
+            return Ok((text.clone().unbind(), 0));
+        };
         let all = self.all(text, count, Window::WHOLE)?;
         let replaced = all.len();
         let mut pieces: Vec<Bound<'_, PyAny>> = Vec::with_capacity(replaced * 2 + 1);

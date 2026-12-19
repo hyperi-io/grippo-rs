@@ -954,6 +954,8 @@ class StrMatcher:
     ) -> _Text:
         """Return `text` with each match, or the first `count` where `count` isn't 0, replaced.
 
+        A negative `count` replaces none, as in `re`.
+
         `repl` is a template read in `syntax` (`literal`, `rust`, `java`,
         `javascript`, `python` or `sed`), or a callable that takes a `Match`.
 
@@ -973,7 +975,10 @@ class StrMatcher:
         """Return `sub`'s text and how many matches it replaced."""
 
     def split(self, text: _Text, maxsplit: int = 0) -> list[Any]:
-        """Return the pieces of `text` between matches, with each group's text after a match."""
+        """Return the pieces of `text` between matches, with each group's text after a match.
+
+        A negative `maxsplit` splits nowhere, as in `re`.
+        """
 
 @final
 class StrMatcherSet:
