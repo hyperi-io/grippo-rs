@@ -550,7 +550,18 @@ impl CredentialMatcher {
     /// As [`CredentialMatcher::matches`], spelling the name into `buf`, so a
     /// caller that keeps one allocates nothing once it has grown.
     pub fn matches_with(&self, name: &str, parent: &str, buf: &mut Spellings) -> bool {
-        self.name_match(name, parent, buf) != NameMatch::None
+        self.field_name_match(name, parent, buf) != NameMatch::None
+    }
+
+    /// [`CredentialMatcher::name_match`] for a field's name, which reads a name
+    /// holding a `%` decoded where it matches nothing as written, so the member
+    /// `%70assword` is `password`.
+    fn field_name_match(&self, name: &str, parent: &str, buf: &mut Spellings) -> NameMatch {
+        let found = self.name_match(name, parent, buf);
+        if found == NameMatch::None && memchr::memchr(b'%', name.as_bytes()).is_some() {
+            return decoded_name_match(self, name, buf);
+        }
+        found
     }
 
     /// As [`CredentialMatcher::matches_with`], given the value too: a name that
@@ -563,7 +574,7 @@ impl CredentialMatcher {
         value: &[u8],
         buf: &mut Spellings,
     ) -> bool {
-        match self.name_match(name, parent, buf) {
+        match self.field_name_match(name, parent, buf) {
             NameMatch::None => false,
             NameMatch::Term => true,
             NameMatch::Plural => !is_number(value),
@@ -3165,12 +3176,16 @@ fn has_key_percent(bytes: &[u8]) -> bool {
 
 /// Where the key whose name starts at `start` starts once the `%XX` escapes and `\t`-style
 /// escapes [`key_len`] stops at are read as part of it, read back no further than `from`.
-fn escaped_key_start(text: &str, from: usize, mut start: usize) -> usize {
+/// In a `quoted` key a tab, backspace or form feed is part of it too, as a JSON string decoded
+/// once writes `"sec<TAB>ret":`.
+fn escaped_key_start(text: &str, from: usize, mut start: usize, quoted: bool) -> usize {
     let bytes = text.as_bytes();
     loop {
         let lead = if start <= from {
             0
-        } else if bytes[start - 1] == b'%' && percent_byte(&bytes[start - 1..]).is_some() {
+        } else if (bytes[start - 1] == b'%' && percent_byte(&bytes[start - 1..]).is_some())
+            || (quoted && matches!(bytes[start - 1], 0x08 | b'\t' | 0x0c))
+        {
             1
         } else if bytes[start - 1] == b'\\'
             && bytes
@@ -5326,7 +5341,8 @@ fn key_names(
     }
     // A name `key_len` cut at an escape, as `%70assword` and `sec\\tret` are, reads decoded.
     if found == NameMatch::None {
-        let start = escaped_key_start(text, copied, name_start);
+        let quoted = head.escaped || text[head.key_end..].starts_with(is_closing_quote);
+        let start = escaped_key_start(text, copied, name_start, quoted);
         if start < name_start {
             found = decoded_name_match(matcher, &text[start..name_end], spellings);
         }
