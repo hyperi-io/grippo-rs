@@ -412,6 +412,157 @@ fn java_reads_as_elasticsearch_convert_does() {
     }
 }
 
+/// `Long.decode` from `OpenJDK`'s `test/jdk/java/lang/Long/Decode.java` and the method's source:
+/// a sign before the prefix, `#`, a leading `0` as octal, the minimum, and no trim.
+#[test]
+fn java_decode_reads_long_decode() {
+    use super::java::decode;
+    use ConvertError::{NotInteger, OutOfRange};
+    let rows: &[(&str, Result<i64, ConvertError>)] = &[
+        ("10", Ok(10)),
+        ("0x10", Ok(16)),
+        ("0X10", Ok(16)),
+        ("010", Ok(8)),
+        ("#10", Ok(16)),
+        ("+10", Ok(10)),
+        ("+0x10", Ok(16)),
+        ("+0X10", Ok(16)),
+        ("+010", Ok(8)),
+        ("+#10", Ok(16)),
+        ("-10", Ok(-10)),
+        ("-0x10", Ok(-16)),
+        ("-0X10", Ok(-16)),
+        ("-010", Ok(-8)),
+        ("-#10", Ok(-16)),
+        ("-9223372036854775808", Ok(i64::MIN)),
+        ("9223372036854775807", Ok(i64::MAX)),
+        ("-0x8000000000000000", Ok(i64::MIN)),
+        ("0x7FFFFFFFFFFFFFFF", Ok(i64::MAX)),
+        ("-01000000000000000000000", Ok(i64::MIN)),
+        ("0", Ok(0)),
+        ("-0", Ok(0)),
+        ("00", Ok(0)),
+        ("0x0", Ok(0)),
+        ("#ff", Ok(255)),
+        ("#FF", Ok(255)),
+        ("0x-10", Err(NotInteger)),
+        ("0x+10", Err(NotInteger)),
+        ("--5", Err(NotInteger)),
+        ("+-5", Err(NotInteger)),
+        ("#-1", Err(NotInteger)),
+        ("+", Err(NotInteger)),
+        ("-", Err(NotInteger)),
+        ("", Err(NotInteger)),
+        ("0x", Err(NotInteger)),
+        ("#", Err(NotInteger)),
+        ("-#", Err(NotInteger)),
+        ("08", Err(NotInteger)),
+        ("0x1g", Err(NotInteger)),
+        ("1.5", Err(NotInteger)),
+        (" 10", Err(NotInteger)),
+        ("10 ", Err(NotInteger)),
+        ("1_000", Err(NotInteger)),
+        ("9223372036854775808", Err(OutOfRange)),
+        ("-9223372036854775809", Err(OutOfRange)),
+        ("0x8000000000000000", Err(OutOfRange)),
+        ("-0x8000000000000001", Err(OutOfRange)),
+        ("0xFFFFFFFFFFFFFFFFF", Err(OutOfRange)),
+        ("99999999999999999999999", Err(OutOfRange)),
+    ];
+    for (text, want) in rows {
+        assert_eq!(decode(text), *want, "{text:?}");
+    }
+}
+
+/// `Double.toString` from its Javadoc and the checker in `OpenJDK`'s
+/// `test/jdk/jdk/internal/math/ToDecimal/java.base/jdk/internal/math/DoubleToDecimalChecker.java`.
+#[test]
+fn java_format_double_writes_double_to_string() {
+    use super::java::format_double;
+    let rows: &[(f64, &str)] = &[
+        (0.0, "0.0"),
+        (-0.0, "-0.0"),
+        (1.0, "1.0"),
+        (-1.5, "-1.5"),
+        (100.0, "100.0"),
+        (f64::NAN, "NaN"),
+        (f64::INFINITY, "Infinity"),
+        (f64::NEG_INFINITY, "-Infinity"),
+        // Plain from 10^-3 up to 10^7, scientific outside it.
+        (0.001, "0.001"),
+        (0.002, "0.002"),
+        (0.000_999, "9.99E-4"),
+        (0.0001, "1.0E-4"),
+        (123e-4, "0.0123"),
+        (123e-1, "12.3"),
+        (123e2, "12300.0"),
+        (9_999_999.0, "9999999.0"),
+        (9_999_999.5, "9999999.5"),
+        (10_000_000.0, "1.0E7"),
+        (12_345_678.0, "1.2345678E7"),
+        (123e-21, "1.23E-19"),
+        (1e23, "1.0E23"),
+        // Shortest digits, not a fixed count.
+        (0.1 + 0.2, "0.30000000000000004"),
+        (1.0 / 3.0, "0.3333333333333333"),
+        (100.0 / 3.0, "33.333333333333336"),
+        (9_007_199_254_740_992.0, "9.007199254740992E15"),
+        (f64::MAX, "1.7976931348623157E308"),
+        (f64::MIN_POSITIVE, "2.2250738585072014E-308"),
+        (-f64::MAX, "-1.7976931348623157E308"),
+        // A one-digit shortest decimal takes the closest of one or two digits.
+        (5e-324, "4.9E-324"),
+        (1e-323, "9.9E-324"),
+        (1.5e-323, "1.5E-323"),
+    ];
+    for (value, want) in rows {
+        assert_eq!(format_double(*value), *want, "{value:e}");
+    }
+    // The renderings an older JDK got wrong, which the checker pins as `Anomalies`.
+    for text in [
+        "2.82879384806159E17",
+        "1.387364135037754E18",
+        "1.45800632428665E17",
+        "1.6E-322",
+        "6.3E-322",
+        "7.3879E20",
+        "2.0E23",
+        "7.0E22",
+        "9.2E22",
+        "9.5E21",
+        "3.1E22",
+        "5.63E21",
+        "8.41E21",
+        "9.9E-324",
+        "9.9E-323",
+        "1.9400994884341945E25",
+        "3.6131332396758635E25",
+        "2.5138990223946153E25",
+    ] {
+        let value: f64 = text.parse().unwrap();
+        assert_eq!(format_double(value), text, "{value:e}");
+    }
+}
+
+/// `String.trim` takes every character up to U+0020 and nothing past it.
+#[test]
+fn java_trim_removes_characters_up_to_a_space() {
+    use super::java::trim;
+    for (text, want) in [
+        ("a", "a"),
+        ("  a b  ", "a b"),
+        ("\t\n\r a \u{1f}\u{0}", "a"),
+        ("", ""),
+        ("   ", ""),
+        ("\u{21}", "!"),
+        ("\u{a0}a\u{a0}", "\u{a0}a\u{a0}"),
+        ("\u{2003}a", "\u{2003}a"),
+        ("\u{85}a", "\u{85}a"),
+    ] {
+        assert_eq!(trim(text), want, "{text:?}");
+    }
+}
+
 /// A typed value converts as the text it prints would, where that text is a
 /// whole number, a float or a boolean, and a string is read as text.
 #[test]

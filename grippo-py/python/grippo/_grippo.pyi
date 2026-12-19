@@ -141,6 +141,8 @@ __all__ = [
     "compose_start",
     "compose_until",
     "compose_until_next",
+    "convert_java_format_double",
+    "convert_java_trim",
     "convert_narrow",
     "convert_parse_bool",
     "convert_parse_float",
@@ -1612,7 +1614,7 @@ def convert_parse_int(
     text: str,
     *,
     syntax: Literal[
-        "hex_or_decimal", "auto_radix", "decimal", "java"
+        "hex_or_decimal", "auto_radix", "decimal", "java", "java_decode"
     ] = "hex_or_decimal",
 ) -> int:
     """Return `text` as an `int`.
@@ -1620,7 +1622,10 @@ def convert_parse_int(
     `hex_or_decimal` reads `0x` hex or decimal after trimming white space.
     `auto_radix` reads the base from a `0b`, `0o` or `0x` prefix, or a leading
     `0` as octal. `decimal` reads an optional sign and decimal digits. `java`
-    reads `Long.decode` and `Long.parseLong`. Only `hex_or_decimal` trims.
+    reads the `0x` and `-0x` forms of `Long.decode` and the rest as
+    `Long.parseLong`. `java_decode` reads `Long.decode` whole: a sign before
+    `0x`, `0X` or `#` for hex or a leading `0` for octal. Only
+    `hex_or_decimal` trims.
 
     Raises:
         ConvertError: `out_of_range` for a number past 64 bits, `not_integer`
@@ -1704,6 +1709,20 @@ def convert_truncate(value: float) -> int:
     Raises:
         ConvertError: `out_of_range` outside 64 bits, an infinity included,
             and `not_integer` for `nan`.
+    """
+
+def convert_java_format_double(value: float) -> str:
+    """Return `value` as Java's `Double.toString` writes it.
+
+    The shortest decimal that reads back as `value`, plain from `0.001` up to
+    `10000000.0` and as `1.0E7` or `1.234E-5` outside it. `nan` is `NaN` and
+    the infinities are `Infinity` and `-Infinity`.
+    """
+
+def convert_java_trim(text: str) -> str:
+    """Return `text` without the characters up to U+0020 at both ends, as Java's `String.trim` does.
+
+    A no-break space stays, where `str.strip` drops it.
     """
 
 def convert_narrow(value: float, *, width: int = 64) -> float:

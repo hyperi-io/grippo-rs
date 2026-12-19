@@ -36,6 +36,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(to_bool, m)?)?;
     m.add_function(wrap_pyfunction!(to_ip, m)?)?;
     m.add_function(wrap_pyfunction!(truncate, m)?)?;
+    m.add_function(wrap_pyfunction!(java_format_double, m)?)?;
+    m.add_function(wrap_pyfunction!(java_trim, m)?)?;
     m.add_function(wrap_pyfunction!(narrow, m)?)
 }
 
@@ -68,12 +70,19 @@ fn ip_row<'py>(py: Python<'py>, found: &IpText<'_>) -> PyResult<Bound<'py, PyAny
     row(py, "IpText")?.call1((found.text, found.addr.to_string()))
 }
 
-const SYNTAX_INT: &[&str] = &["hex_or_decimal", "auto_radix", "decimal", "java"];
+const SYNTAX_INT: &[&str] = &[
+    "hex_or_decimal",
+    "auto_radix",
+    "decimal",
+    "java",
+    "java_decode",
+];
 const SYNTAX_PLAIN: &[&str] = &["rust", "java"];
 
 /// `text` as an `int`: `hex_or_decimal` reads `0x` hex or decimal after trimming, `auto_radix`
-/// reads the base from its prefix, `decimal` reads decimal only, and `java` reads
-/// `Long.decode` and `Long.parseLong`. Only `hex_or_decimal` trims.
+/// reads the base from its prefix, `decimal` reads decimal only, `java` reads the
+/// `0x` and `-0x` forms of `Long.decode` and the rest as `Long.parseLong`, and `java_decode`
+/// reads `Long.decode` whole. Only `hex_or_decimal` trims.
 #[pyfunction(name = "convert_parse_int")]
 #[pyo3(signature = (text, *, syntax="hex_or_decimal"))]
 fn parse_int(text: &Bound<'_, PyString>, syntax: &str) -> PyResult<i64> {
@@ -84,10 +93,23 @@ fn parse_int(text: &Bound<'_, PyString>, syntax: &str) -> PyResult<i64> {
             0 => convert::parse_int(&text),
             1 => convert::parse_int_as(&text, IntSyntax::AutoRadix),
             2 => convert::parse_int_as(&text, IntSyntax::DecimalOnly),
-            _ => java_convert::parse_int(&text),
+            3 => java_convert::parse_int(&text),
+            _ => java_convert::decode(&text),
         }
         .map_err(convert_error)
     })
+}
+
+/// `value` as Java's `Double.toString` writes it.
+#[pyfunction(name = "convert_java_format_double")]
+fn java_format_double(value: f64) -> String {
+    java_convert::format_double(value)
+}
+
+/// `text` without the characters up to U+0020 at both ends, as Java's `String.trim` removes them.
+#[pyfunction(name = "convert_java_trim")]
+fn java_trim(text: &Bound<'_, PyString>) -> PyResult<String> {
+    guarded(|| Ok(java_convert::trim(&readable(text)?).to_owned()))
 }
 
 /// `text` as a `float` held at `width` bits, 32 or 64, in `rust` or `java` syntax.
