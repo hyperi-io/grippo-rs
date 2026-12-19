@@ -2632,148 +2632,44 @@ fn key_cover(text: &str, head: &Head, open: usize) -> Cover {
 
 /// Whether the `PWD=` at `head` is the working directory in a `sudo` log entry.
 ///
-/// sudo's syslog line reads
-/// `sudo: user : TTY=pts/0 ; PWD=/var/www/app ; USER=root ; COMMAND=...`,
-/// each field set off by ` ; `. Between the user and `PWD` sit, each only when
-/// set, the reason the entry was logged, `HOST`, `TTY` and `CHROOT`, and
-/// `COMMAND` follows `USER`. Only that line is read, so a connection string's
-/// `Uid=sa;PWD=secret;`, a lower-case `pwd=`, a look-alike such as
-/// `TTY=x ; PWD=secret ; USER=sa` and an entry with no syslog tag, as sudo's
-/// own log file writes it, stay credentials.
+/// sudo writes `user : TTY=pts/0 ; PWD=/var/www/app ; USER=root ; COMMAND=...`.
+/// Only that layout is read: a bare `=` and an absolute path after a `TTY` or
+/// `CHROOT` field, then `USER`, on one line with no quote or backslash from
+/// that field through `USER`'s. A connection string's `Uid=sa;PWD=secret;`, a
+/// lower-case `pwd=` and `TTY=x ; PWD=secret ; USER=sa` stay credentials.
 fn is_sudo_cwd(text: &str, head: &Head) -> bool {
-    if &text[head.start..head.key_end] != "PWD" || !opens_sudo_fields(&text[..head.start]) {
-        return false;
-    }
     let bytes = text.as_bytes();
-    let Some(mut at) = next_sudo_field(bytes, head.end) else {
+    if &bytes[head.start..head.key_end] != b"PWD"
+        || &bytes[head.key_end..head.end] != b"="
+        || bytes.get(head.end) != Some(&b'/')
+    {
+        return false;
+    }
+    let Some(prior) = bytes[..head.start].strip_suffix(b" ; ") else {
         return false;
     };
-    if !bytes[at..].starts_with(b"USER=") {
+    // The field before `PWD`, back to the space or line break before it.
+    let field = memchr::memrchr2(b' ', b'\n', prior).map_or(0, |at| at + 1);
+    if !(prior[field..].starts_with(b"TTY=") || prior[field..].starts_with(b"CHROOT=")) {
         return false;
     }
-    // The fields sudo may write between `USER` and `COMMAND`.
-    for _ in 0..4 {
-        let Some(field) = next_sudo_field(bytes, at) else {
-            return false;
-        };
-        let rest = &bytes[field..];
-        if rest.starts_with(b"COMMAND=") {
-            return true;
-        }
-        if ![&b"GROUP="[..], b"TSID=", b"ENV="]
-            .iter()
-            .any(|k| rest.starts_with(k))
-        {
-            return false;
-        }
-        at = field;
-    }
-    false
-}
-
-/// Whether `before`, the text before a `PWD` field, is sudo's entry up to it:
-/// its tag and user, ` : `, then any of the reason, `HOST`, `TTY` and `CHROOT`,
-/// each ending ` ; `.
-fn opens_sudo_fields(mut before: &str) -> bool {
-    for _ in 0..4 {
-        if let Some(entry) = before.strip_suffix(" : ") {
-            return opens_sudo_entry(entry);
-        }
-        let Some(prior) = before.strip_suffix(" ; ") else {
-            return false;
-        };
-        let (field, entry) = sudo_field(prior);
-        let named = ["HOST=", "TTY=", "CHROOT="]
-            .iter()
-            .any(|k| field.starts_with(k));
-        match entry {
-            // The field after ` : ` is a named one or the reason, which holds no `=`.
-            Some(entry) => return (named || !field.contains('=')) && opens_sudo_entry(entry),
-            None if named => before = &prior[..prior.len() - field.len()],
-            None => return false,
-        }
-    }
-    false
-}
-
-/// Where the field after the next ` ; ` past `from` on its line starts.
-fn next_sudo_field(bytes: &[u8], from: usize) -> Option<usize> {
-    let rest = &bytes[from..];
-    for at in memchr::memchr2_iter(b';', b'\n', rest) {
-        if rest[at] == b'\n' {
-            return None;
-        }
-        if at > 0 && rest[at - 1] == b' ' && rest.get(at + 1) == Some(&b' ') {
-            return Some(from + at + 2);
-        }
-    }
-    None
-}
-
-/// The sudo field ending `prior`, back to the ` ; ` or ` : ` before it or the
-/// line's start, and the text before that ` : ` when one opens the field.
-fn sudo_field(prior: &str) -> (&str, Option<&str>) {
-    let bytes = prior.as_bytes();
-    for at in memchr::memrchr3_iter(b';', b':', b'\n', bytes) {
+    // Only as far as the next ` ; ` on the line, so a line of many is read once.
+    let mut user = None;
+    for at in memchr::memchr2_iter(b';', b'\n', &bytes[head.end..]) {
+        let at = head.end + at;
         if bytes[at] == b'\n' {
-            return (&prior[at + 1..], None);
+            return false;
         }
-        if at > 0 && bytes[at - 1] == b' ' && bytes.get(at + 1) == Some(&b' ') {
-            let entry = (bytes[at] == b':').then(|| &prior[..at - 1]);
-            return (&prior[at + 2..], entry);
+        if bytes[at - 1] == b' ' && bytes.get(at + 1) == Some(&b' ') {
+            user = Some(at + 2);
+            break;
         }
     }
-    (prior, None)
-}
-
-/// Whether `entry`, the text before the ` : ` opening a sudo entry, ends with
-/// sudo's syslog tag, white space and a user name: `sudo: alice`,
-/// `sudo[812]: alice`, or RFC 5424's `sudo - - - alice` or `sudo 812 - alice`.
-fn opens_sudo_entry(entry: &str) -> bool {
-    let user_start = entry.rfind(char::is_whitespace).map_or(0, |at| at + 1);
-    let user = &entry[user_start..];
-    if user.is_empty() || user.contains(['=', ';', ':', '"', '\'', '`']) {
-        return false;
-    }
-    let tag = entry[..user_start].trim_end_matches([' ', '\t']);
-    tag.len() < user_start && ends_with_sudo_tag(tag)
-}
-
-/// Whether `text` ends with sudo's syslog tag, its name starting a word.
-fn ends_with_sudo_tag(text: &str) -> bool {
-    let name = if let Some(tag) = text.strip_suffix(':') {
-        match tag.strip_suffix(']') {
-            Some(pid) => {
-                let digits = pid.trim_end_matches(|c: char| c.is_ascii_digit());
-                match digits.strip_suffix('[') {
-                    Some(name) if digits.len() < pid.len() => name,
-                    _ => return false,
-                }
-            }
-            None => tag,
-        }
-    } else if let Some(header) = text.strip_suffix(" -") {
-        // RFC 5424: PROCID, a nil MSGID, then a nil STRUCTURED-DATA some writers leave out.
-        return ends_with_5424_sudo(header)
-            || header.strip_suffix(" -").is_some_and(ends_with_5424_sudo);
-    } else {
+    let Some(user) = user.filter(|&user| bytes[user..].starts_with(b"USER=")) else {
         return false;
     };
-    ends_with_sudo_name(name)
-}
-
-/// Whether `header` ends with RFC 5424's APP-NAME `sudo` and a PROCID.
-fn ends_with_5424_sudo(header: &str) -> bool {
-    header.rsplit_once(' ').is_some_and(|(name, procid)| {
-        (procid == "-" || (!procid.is_empty() && procid.bytes().all(|b| b.is_ascii_digit())))
-            && ends_with_sudo_name(name)
-    })
-}
-
-/// Whether `text` ends with the word `sudo`.
-fn ends_with_sudo_name(text: &str) -> bool {
-    text.strip_suffix("sudo")
-        .is_some_and(|head| head.is_empty() || head.ends_with(char::is_whitespace))
+    let user_end = memchr::memchr2(b' ', b'\n', &bytes[user..]).map_or(bytes.len(), |at| user + at);
+    memchr::memchr3(b'"', b'\'', b'\\', &bytes[field..user_end]).is_none()
 }
 
 /// A character that can be part of a key in text: a letter or digit of any
