@@ -37,6 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - Any value at the pointer other than an array or `null` is one record.
 - A pointer that reaches nothing, or `null`, gives no records, as a paged API's last page often does.
+- `require_array: true` fails both with `FrameError::Malformed`, along with any value that isn't an array, for a document that must hold its records there.
 - A document cut short, with text after it, or broken on the pointer's path, is `FrameError::Malformed`.
 - A pointer that isn't RFC 6901 fails when the config loads.
 

@@ -3553,7 +3553,8 @@ class FramingPlan:
     `otlp_json`, `auto`, `otlp_protobuf`, `w3c`, `multi_line` (`continuation`,
     `start`, `max_lines`, `max_bytes`, `timeout_ms`), `stream` (the `Scanner`
     settings, `encoding` included), `container` (`format`, `max_bytes`,
-    `timeout_ms`) or `json_pointer` (`pointer`).
+    `timeout_ms`) or `json_pointer` (`pointer`, and `require_array` to raise for a
+    document with nothing at the pointer or a value there that isn't an array).
     """
 
     def __new__(

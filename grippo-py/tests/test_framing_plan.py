@@ -88,6 +88,12 @@ ROWS = [
         [b'{"a":1}', b'{"a":2}'],
     ),
     (
+        "json_pointer with require_array frames an array as it does without",
+        {"kind": "json_pointer", "pointer": "/items", "require_array": True},
+        [b'{"items":[{"a":1},{"a":2}]}', b'{"items":[]}'],
+        [b'{"a":1}', b'{"a":2}'],
+    ),
+    (
         "multi_line joins a stack trace",
         {"kind": "multi_line"},
         [b"ERROR boom", b"\tat a.B.c(B.java:1)", b"INFO next"],
@@ -204,6 +210,20 @@ FAILURES = [
         {"length": 9, "limit": 4},
     ),
     (
+        "json_pointer with require_array and nothing at the pointer",
+        {"kind": "json_pointer", "pointer": "/items", "require_array": True},
+        b'{"x":1}',
+        "malformed",
+        {},
+    ),
+    (
+        "json_pointer with require_array and a string at the pointer",
+        {"kind": "json_pointer", "pointer": "/items", "require_array": True},
+        b'{"items":"k"}',
+        "malformed",
+        {},
+    ),
+    (
         "w3c without fields",
         {"kind": "w3c"},
         b"2024-01-15 09:00:01 1.2.3.4",
@@ -257,6 +277,7 @@ INVALID = [
     {"kind": "stream", "bogus": 1},
     {"kind": "stream", "max_bytes": 0},
     {"kind": "stream", "split": "octet_counted", "encoding": "utf16le"},
+    {"kind": "json_pointer", "pointer": "/a", "require_array": "yes"},
     {"kind": "multi_line", "max_lines": 0},
     {"kind": "multi_line", "start": "("},
     {"kind": "json_pointer", "pointer": "data"},

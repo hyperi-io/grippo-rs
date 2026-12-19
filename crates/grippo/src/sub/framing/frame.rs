@@ -685,7 +685,7 @@ impl FramingPlan {
                 container::frame(c, input, state.joins(), now, out);
             }
             #[cfg(feature = "framing")]
-            FramingConfig::JsonPointer(c) => return json::at_pointer(&c.pointer, input, max, out),
+            FramingConfig::JsonPointer(c) => return json::at_pointer(c, input, max, out),
         }
         Ok(())
     }
