@@ -173,6 +173,7 @@ __all__ = [
     "json_is_valid",
     "json_read_keys",
     "json_repeated_key",
+    "json_unwrap_strings",
     "json_without_bom",
     "known_rules",
     "mask_text",
@@ -2673,6 +2674,21 @@ def json_edit_keys(record: _R, edits: Iterable[Edit]) -> _R:
         TypeError: For an edit that isn't an `Edit`.
         ValueError: For a record that isn't an object or is malformed where it
             was read, and for two edits that name one key.
+    """
+
+def json_unwrap_strings(record: _R, depth: int) -> _R:
+    """Return `record` with each string that holds a JSON object or array written as that value.
+
+    A string qualifies when it is a member's value or an array's element and
+    its text, decoded and less the white space around it, is one object or
+    array read in full. A key, a scalar's text and an unfinished value stay
+    strings. `depth` counts the containers a string may sit in, and an
+    unwrapped value's own strings are unwrapped in turn to the same depth. Every
+    other byte is copied as it came, so a number keeps its digits. A record with
+    no such string returns `record` itself.
+
+    Raises:
+        ValueError: For a record that isn't JSON where it was read.
     """
 
 @final
