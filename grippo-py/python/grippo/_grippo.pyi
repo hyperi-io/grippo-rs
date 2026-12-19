@@ -2337,15 +2337,21 @@ class TimeReader:
         while a batch of 4096 bytes or more is read.
         """
 
+@overload
 def text_escape_line_breaks(line: str) -> str:
     """Return `line` with each C1 control and each U+2028 or U+2029 as a `\\uXXXX` escape.
 
     JSON allows these characters raw in a string, but a terminal, a log viewer
     or a JavaScript parser can end a line on them. Inside a JSON string the
-    escape reads back as the same character. Returns `line` itself where it
-    holds none.
+    escape reads back as the same character. A `bytes` line is answered as
+    `bytes`. Returns `line` itself where it holds none.
+
+    Raises:
+        TypeError: For a line that is neither `str` nor `bytes`.
     """
 
+@overload
+def text_escape_line_breaks(line: bytes) -> bytes: ...
 def time_parse(
     format: TimeFormat,
     text: _TimeValue,

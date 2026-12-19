@@ -70,7 +70,7 @@ impl<'py> Text<'py> {
     }
 
     /// `out` as this text's own type, or the text itself when nothing changed.
-    fn answer(&self, out: Option<Vec<u8>>) -> PyResult<Bound<'py, PyAny>> {
+    pub fn answer(&self, out: Option<Vec<u8>>) -> PyResult<Bound<'py, PyAny>> {
         match (self, out) {
             (Self::Str(text), None) => Ok(text.clone().into_any()),
             (Self::Bytes(bytes), None) => Ok(bytes.clone().into_any()),

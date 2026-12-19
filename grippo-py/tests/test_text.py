@@ -438,14 +438,24 @@ LINE_BREAK_ROWS = [
     ("\x80\x9f", "\\u0080\\u009f"),
     ("x\u2028y\u2029z", "x\\u2028y\\u2029z"),
     ("\xa0\u2027\u202a\n\t", "\xa0\u2027\u202a\n\t"),
+    ("\ud800\x85", "\ud800\\u0085"),
+    (b"a\xc2\x85b", b"a\\u0085b"),
+    (b"\xff\xe2\x80\xa8", b"\xff\\u2028"),
+    (b"plain", b"plain"),
 ]
 
 
 @pytest.mark.parametrize(("line", "want"), LINE_BREAK_ROWS)
-def test_escape_line_breaks(line: str, want: str) -> None:
+def test_escape_line_breaks(line: str | bytes, want: str | bytes) -> None:
     have = escape_line_breaks(line)
     assert have == want
+    assert type(have) is type(line)
     assert (have is line) == (line == want)
+
+
+def test_escape_line_breaks_takes_only_text() -> None:
+    with pytest.raises(TypeError, match="str or bytes"):
+        escape_line_breaks(5)  # type: ignore[call-overload]
 
 
 def test_escaped_naughty_strings_read_back_as_json() -> None:
