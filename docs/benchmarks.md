@@ -1195,7 +1195,7 @@ A JSON split runs at a fifth of the floor. The byte scan ran near 1 GB/s, unpinn
 
 ## Stream splits against hand-written code
 
-A stream plan that holds nothing between inputs runs a stateless kernel over the next one. LF and NUL find their delimiters 64 bytes a step and octet counting reads each count in place. A frame over the cap, cut short, malformed or not yet ended goes to the step machine, and so does every JSON and MessagePack split and every stream not in UTF-8.
+A stream plan that holds nothing between inputs runs a stateless kernel over the next one. LF and NUL find their delimiters 64 bytes a step, or on x86_64 256 bytes a test when the first line is 256 bytes or more, and octet counting reads each count in place. A frame over the cap, cut short, malformed or not yet ended goes to the step machine, and so does every JSON and MessagePack split and every stream not in UTF-8.
 
 `instr_msgpack_frame` splits Fluent Bit's 10,000 records (`apache_10k.mp`, 993,663 bytes). `rmp-serde` reads each value into serde's `IgnoredAny`. `marker` walks `rmp::decode::read_marker` by hand and checks nothing else. A `-chunk` arm reads 320 records a call, and a `-cut` arm the stream in 4,096-byte reads, rmp-serde holding a cut record and reading it again from its start. Per record: instructions in Callgrind against a580f9ee2, cycles pinned on the bench host, 3 repeats, 12 Dec 2026:
 

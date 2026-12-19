@@ -350,6 +350,22 @@ def test_alternatives_pairs_arms_by_the_path_they_share() -> None:
     }
 
 
+def test_a_paired_row_is_held_against_its_hand_loop() -> None:
+    rows = {
+        "instr_json_frame/lf-ndjson-chunk": st.Reading(warm=84.0),
+        "instr_json_frame/lf-ndjson-each-chunk": st.Reading(warm=73.0),
+        "instr_json_frame/lf-ndjson-memchr-chunk": st.Reading(warm=80.0),
+        "instr_json_frame/lf-ndjson-memchr-vec-chunk": st.Reading(warm=85.0),
+    }
+
+    found = st.alternatives(rows)
+
+    assert found == {
+        "instr_json_frame/lf-ndjson-chunk": ("lf-ndjson-memchr-chunk", 80.0),
+        "instr_json_frame/lf-ndjson-each-chunk": ("lf-ndjson-memchr-chunk", 80.0),
+    }
+
+
 def test_hybrid_pin_takes_the_first_performance_core(tmp_path: Path) -> None:
     cpus = tmp_path / "cpus"
 

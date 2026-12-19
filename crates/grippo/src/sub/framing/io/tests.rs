@@ -2728,3 +2728,97 @@ fn a_count_past_the_input_stops_the_run_under_the_widest_cap() {
         assert_eq!((at, records), (0, 0), "{}", String::from_utf8_lossy(buf));
     }
 }
+
+/// The lines of `buf` a byte-at-a-time loop ends at `delimiter`, and where it
+/// stops: a line over `max` stops the run at its start.
+fn lines_by_hand(buf: &[u8], delimiter: u8, strip: bool, max: usize) -> (Vec<&[u8]>, split::Stop) {
+    let mut records = Vec::new();
+    let mut start = 0;
+    for end in (0..buf.len()).filter(|&at| buf[at] == delimiter) {
+        let line = &buf[start..end];
+        if line.len() > max {
+            return (records, (start, 0));
+        }
+        start = end + 1;
+        let kept = if strip {
+            line.len() - line.iter().rev().take_while(|&&b| b == b'\r').count()
+        } else {
+            line.len()
+        };
+        if kept > 0 {
+            records.push(&line[..kept]);
+        }
+    }
+    (records, (start, buf.len() - start))
+}
+
+/// `split::delimited` over `buf`, with the lines it gives.
+fn lines_split(buf: &[u8], delimiter: u8, strip: bool, max: usize) -> (Vec<&[u8]>, split::Stop) {
+    let mut records = Vec::new();
+    let stop = split::delimited(buf, delimiter, strip, max, |line| records.push(line));
+    (records, stop)
+}
+
+/// Line lengths at the edges of a 64-byte block, of the first line a long run
+/// takes, and of the 256-byte step it reads.
+const EDGE_LENS: [usize; 18] = [
+    0, 1, 2, 63, 64, 65, 127, 128, 255, 256, 257, 300, 511, 512, 513, 700, 1500, 2100,
+];
+
+#[test]
+fn the_delimiter_split_ends_long_and_short_lines_as_a_byte_loop_does() {
+    let line = |len: usize, end: &[u8]| [&"x".repeat(len).into_bytes()[..], end].concat();
+    for delimiter in [b'\n', 0] {
+        let ends: [&[u8]; 4] = [
+            &[delimiter],
+            &[b'\r', delimiter],
+            &[delimiter, delimiter],
+            &[b'\r', b'\r', delimiter],
+        ];
+        let mut bodies: Vec<Vec<u8>> = Vec::new();
+        for len in EDGE_LENS {
+            for end in ends {
+                bodies.push(line(len, end));
+                // A long line, then short ones, then another long one.
+                bodies.push([line(len, end), line(5, end), line(0, end), line(len, end)].concat());
+            }
+        }
+        // A long line, a run of short lines that hands the rest to masks, and long lines again.
+        for shorts in 1..8 {
+            let mut body = line(300, ends[1]);
+            for n in 0..shorts {
+                body.extend(line(n * 40, ends[0]));
+            }
+            body.extend(line(900, ends[1]));
+            body.extend(line(700, ends[0]));
+            bodies.push(body);
+        }
+        // Delimiters at the edges of the 256-byte step and of the blocks inside it.
+        for at in [255, 256, 287, 288, 319, 320, 511, 512, 1023, 1024] {
+            let mut body = vec![b'y'; 1100];
+            body[at] = delimiter;
+            bodies.push(body.clone());
+            body[1099] = delimiter;
+            bodies.push(body);
+        }
+        // Every long body, cut at offsets 37 bytes apart in its first 600.
+        let cuts: Vec<Vec<u8>> = bodies
+            .iter()
+            .filter(|b| b.len() > 256)
+            .flat_map(|b| (0..600.min(b.len())).step_by(37).map(|n| b[..n].to_vec()))
+            .collect();
+        bodies.extend(cuts);
+        for body in &bodies {
+            for strip in [true, false] {
+                for max in [1, 64, 255, 256, 300, 700, 1 << 20] {
+                    assert_eq!(
+                        lines_split(body, delimiter, strip, max),
+                        lines_by_hand(body, delimiter, strip, max),
+                        "{} bytes, delimiter {delimiter}, strip {strip}, cap {max}",
+                        body.len()
+                    );
+                }
+            }
+        }
+    }
+}

@@ -129,7 +129,7 @@ Regexes and word lists
 Formats and streams
 
 - One record at a time through `frame_each`, grippo takes about 1.3 to 1.4 times the instructions of a hand-written LF, NUL or checked octet-counting loop, and about 1.7 times a MessagePack marker walk. The LF and NUL loops skip grippo's cap, `\r` and byte order mark checks, and the marker walk checks nothing.
-- NDJSON lines averaging about 1,900 bytes, 320 a call, take about 1.9 times the instructions of a hand-written `memchr` loop. The LF split tests every 64-byte block, which costs more than `memchr`'s skip once lines pass about 280 bytes. Shorter lines, such as syslog's, come out ahead.
+- NDJSON lines averaging about 1,900 bytes, 320 a call, take about 1.05 times the instructions of a hand-written `memchr` loop that sums their lengths through `frame`, which fills a `Vec`, and the same as a `memchr` loop that fills a `Vec` too. Through `frame_each` they take 0.91 times. On x86_64 a buffer whose first line is 256 bytes or more is searched 256 bytes a test, and shorter lines such as syslog's are masked 64 bytes a block. aarch64 masks every line 64 bytes a block.
 - A device read takes about 4% more instructions than ua-parser.
 - Protobuf against prost-reflect takes about 6% more cycles and 1% fewer instructions.
 - `Fields::write_json` takes about 1.1 to 2.2 times the instructions of `serde_json::to_string` over a tree (0.9 on small JSON records) and 1.2 to 2.3 times sonic-rs's. Reading NDJSON and writing it takes about 1.9 to 2.1 times a sonic-rs round trip and 0.8 to 0.9 times serde_json's.
