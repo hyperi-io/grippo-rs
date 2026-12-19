@@ -8912,6 +8912,65 @@ fn captures_at_reads_the_bytes_before_its_start() {
     );
 }
 
+/// The matches `captures_iter_at` finds from `from`, as spans of group 0.
+fn spans_from(m: &StrMatcher, hay: &[u8], from: usize) -> Vec<(usize, usize)> {
+    m.try_captures_iter_at(hay, from)
+        .unwrap()
+        .iter()
+        .filter_map(|c| c.get(0))
+        .map(|g| (g.start, g.end))
+        .collect()
+}
+
+#[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+#[test]
+fn captures_iter_at_finds_the_match_a_leftmost_one_overlaps_on_the_backtracking_tier() {
+    use crate::sub::strmatch::strmatch::plan::Plan;
+    let m = StrMatcher::builder()
+        .backtracking(true)
+        .build(r"(a+)(?=b)")
+        .unwrap();
+    assert!(matches!(
+        m.plan,
+        crate::sub::strmatch::strmatch::plan::Plan::Backtrack(_)
+    ));
+    let hay = b"aaab aab";
+    assert_eq!(spans_from(&m, hay, 0), vec![(0, 3), (5, 7)]);
+    assert_eq!(spans_from(&m, hay, 1), vec![(1, 3), (5, 7)]);
+    assert_eq!(spans_from(&m, hay, 3), vec![(5, 7)]);
+    // Empty matches follow the regex crate: none is taken at the last match's end.
+    let empty = StrMatcher::builder()
+        .backtracking(true)
+        .build(r"(x*)(?=y|$)")
+        .unwrap();
+    assert_eq!(spans_from(&empty, b"xxy", 0), vec![(0, 2), (3, 3)]);
+    assert_eq!(spans_from(&empty, b"xxy", 1), vec![(1, 2), (3, 3)]);
+    assert_eq!(spans_from(&empty, b"xxy", 3), vec![(3, 3)]);
+}
+
+#[test]
+fn captures_iter_at_finds_the_match_a_leftmost_one_overlaps_on_the_java_end_literals() {
+    use crate::sub::strmatch::strmatch::plan::{JavaEnd, Plan};
+    let m = StrMatcher::builder()
+        .dialect(Dialect::Java)
+        .build(r"(aa)$")
+        .unwrap();
+    assert!(matches!(
+        &m.plan,
+        Plan::LineEnd(le) if matches!(le.java, JavaEnd::Literals { .. })
+    ));
+    for hay in [&b"aaa\n"[..], b"aaa"] {
+        assert_eq!(spans_from(&m, hay, 0).len(), 1, "{hay:?}");
+        assert_eq!(spans_from(&m, hay, 1), vec![(1, 3)], "{hay:?}");
+        assert_eq!(
+            m.captures_at(hay, 1)
+                .and_then(|c| c.get(0))
+                .map(|g| (g.start, g.end)),
+            Some((1, 3))
+        );
+    }
+}
+
 #[test]
 fn captures_iter_at_starts_at_its_start_on_the_literal_tiers() {
     let pair = StrMatcher::new("(a)|(b)").unwrap();

@@ -530,7 +530,7 @@ impl Plan {
             }
             Self::LineEnd(le) => match le.terminators.final_in(hay) {
                 None => return le.inner.for_each_match(hay, f),
-                Some(t) => le.each_at(hay, t, &mut f),
+                Some(t) => le.each_at(hay, t, 0, &mut f),
             },
         }
         true
@@ -1360,8 +1360,14 @@ impl LineEnd {
     }
 
     /// Every non-overlapping match in `hay`, whose final line terminator
-    /// starts at `t`, with the regex crate's rule for empty matches.
-    pub(super) fn each_at(&self, hay: &[u8], t: usize, f: &mut impl FnMut(Match) -> bool) {
+    /// starts at `t`, from `from` on, with the regex crate's rule for empty matches.
+    pub(super) fn each_at(
+        &self,
+        hay: &[u8],
+        t: usize,
+        from: usize,
+        f: &mut impl FnMut(Match) -> bool,
+    ) {
         let (mut lease, mut eol) = match &self.java {
             JavaEnd::Regex { .. }
                 if matches!(
@@ -1377,7 +1383,7 @@ impl LineEnd {
             ),
             JavaEnd::Literals { .. } => (None, None),
         };
-        let mut it = Searcher::new(Input::new(hay));
+        let mut it = Searcher::new(Input::new(hay).span(from.min(hay.len())..hay.len()));
         while let Some(m) = it.advance(|input| {
             let answer = eol.as_mut().map(|eol| settled(eol.search(input), hay, t));
             let found = match answer {
