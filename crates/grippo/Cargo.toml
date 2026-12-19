@@ -335,6 +335,13 @@ required-features = [
 ]
 
 [[example]]
+name = "instr_msgpack_detect"
+required-features = [
+    "format-msgpack", "format-syslog", "format-cef", "format-leef", "format-ndjson", "format-gelf",
+    "format-xml",
+]
+
+[[example]]
 name = "instr_lines"
 required-features = ["format-ndjson", "json"]
 

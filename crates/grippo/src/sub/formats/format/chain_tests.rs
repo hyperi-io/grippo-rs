@@ -94,10 +94,10 @@ fn run<'a>(plan: &ParsePlan, input: &'a str) -> (ParseOutcome, Fields<'a>) {
 }
 
 /// Each step as `hop input parser event`, for a readable assert.
-fn traced(plan: &ParsePlan, input: &str) -> (ParseOutcome, Vec<String>) {
+fn traced(plan: &ParsePlan, input: impl AsRef<[u8]>) -> (ParseOutcome, Vec<String>) {
     let mut trace = Trace::new();
     let mut out = Fields::new();
-    let outcome = plan.parse_traced(input.as_bytes(), &mut out, &mut trace);
+    let outcome = plan.parse_traced(input.as_ref(), &mut out, &mut trace);
     let steps = trace
         .steps()
         .iter()
@@ -426,6 +426,66 @@ fn auto_picks_each_stock_parser_on_its_own_line() {
     for line in [HEC, BEATS] {
         let (_, steps) = traced(&chain("auto"), line);
         assert_eq!(steps, ["0 record ndjson Parsed"], "{line}");
+    }
+}
+
+/// With `msgpack` registered, `auto` takes a map as `msgpack`. It offers it an
+/// array, as Fluent Bit's records are, and `msgpack` declines. UTF-8 text that
+/// opens with a 0xdc to 0xdf byte isn't offered, so every other record reads as
+/// it does without `msgpack`.
+#[cfg(feature = "format-msgpack")]
+#[test]
+fn auto_picks_msgpack_on_a_map_and_leaves_arrays_and_text_alone() {
+    use crate::sub::formats::format::msgpack::Msgpack;
+
+    let mut with = registry();
+    with.register(Arc::new(Msgpack::new())).unwrap();
+    let auto = ParsePlan::from_chain("auto", &with).unwrap();
+    let without = chain("auto");
+    let map: &[u8] = &[
+        0x82, 0xa4, b'u', b's', b'e', b'r', 0xa3, b'b', b'o', b'b', 0xa1, b'n', 0x01,
+    ];
+    let (o, steps) = traced(&auto, map);
+    assert_eq!(steps, ["0 record msgpack Parsed"]);
+    assert_eq!(
+        (o.status(), o.format(), o.missed()),
+        (ParseStatus::Parsed, Some("msgpack"), false)
+    );
+    let mut out = Fields::new();
+    auto.parse(map, &mut out);
+    assert_eq!(text(&out, "user"), "bob");
+    assert_eq!(out.get("n").unwrap().hint, Hint::Int);
+
+    // Fluent Bit's first record, `[EventTime, {..}]`, and a bare array.
+    let stream = grippo_testkit::corpus::file_bytes(
+        "fluent-bit-msgpack",
+        "tests/internal/data/mp/apache_10k.mp",
+    );
+    let mut rest = stream.as_slice();
+    rmpv::decode::read_value_ref(&mut rest).unwrap();
+    let first = &stream[..stream.len() - rest.len()];
+    assert_eq!(first[0], 0x92);
+    for array in [first, &[0x92, 0x01, 0x02][..]] {
+        let (o, steps) = traced(&auto, array);
+        assert_eq!(steps, ["0 record - Unparsed"], "{array:x?}");
+        assert_eq!((o.status(), o.missed()), (ParseStatus::Fallback, true));
+    }
+
+    // The same trace and format as without `msgpack`.
+    let lines = [
+        "\u{710}\u{720}\u{717} link up",
+        "\u{78b}\u{7a8}",
+        CEF,
+        GELF,
+        CRI_JSON,
+        BSD_TEXT,
+        r#"{"user":"bob","n":1}"#,
+    ];
+    for line in lines {
+        let got = traced(&auto, line);
+        let want = traced(&without, line);
+        assert_eq!(got.1, want.1, "{line}");
+        assert_eq!(got.0.format(), want.0.format(), "{line}");
     }
 }
 

@@ -668,17 +668,22 @@ fn every_stock_parser_has_an_estimate() {
 }
 
 /// A zlib stream and a raw snappy block have no marker, so their signatures
-/// ask the format's header. None of the labelled corpus lines opens as either,
-/// and a line compressed into either still does.
+/// ask the format's header, and a `MessagePack` map or array opens with a
+/// marker byte that UTF-8 text can share. None of the labelled corpus lines
+/// opens as any of them, and a line compressed into either of the first two,
+/// or packed as `MessagePack`, still does. Nor does any other record of the
+/// committed corpus open as `MessagePack`.
 #[cfg(all(feature = "decode-zlib", feature = "decode-snappy"))]
 #[test]
-fn no_corpus_line_opens_as_a_zlib_stream_or_a_snappy_block() {
+fn no_corpus_line_opens_as_a_zlib_stream_a_snappy_block_or_messagepack() {
     use std::io::Write;
 
     use crate::sub::formats::decode::{Codec, Decoder};
 
     let zlib = Decoder::new(Codec::Zlib);
     let snappy = Decoder::new(Codec::SnappyRaw);
+    #[cfg(feature = "format-msgpack")]
+    let msgpack = crate::sub::formats::format::msgpack::Msgpack::new();
     let mut claimed: Vec<String> = Vec::new();
     let mut lines = 0_usize;
     let mut unclaimed: Vec<String> = Vec::new();
@@ -704,8 +709,57 @@ fn no_corpus_line_opens_as_a_zlib_stream_or_a_snappy_block() {
             if !snappy.signature().may_match(&block) {
                 unclaimed.push(format!("snappy_raw, a {format} line"));
             }
+            #[cfg(feature = "format-msgpack")]
+            {
+                let record = rmpv::Value::Map(vec![(
+                    "line".into(),
+                    rmpv::Value::Binary(record.bytes.to_vec()),
+                )]);
+                let mut packed = Vec::new();
+                rmpv::encode::write_value(&mut packed, &record).unwrap();
+                if !msgpack.signature().may_match(&packed) {
+                    unclaimed.push(format!("msgpack, a {format} line"));
+                }
+            }
         }
     });
+    #[cfg(feature = "format-msgpack")]
+    {
+        use grippo_testkit::corpus::{self, Mode, Unit};
+
+        let mut records = 0_usize;
+        for source in corpus::MANIFEST
+            .iter()
+            .filter(|s| s.mode == Mode::Committed)
+        {
+            // Fluent Bit's records are the one file the signature should claim.
+            for file in source
+                .files
+                .iter()
+                .filter(|f| !f.tags.iter().any(|t| t == "msgpack-stream"))
+            {
+                let bytes = corpus::load(source, file).unwrap();
+                let whole = [(0, bytes.as_slice())];
+                let each: Vec<(usize, &[u8])> = corpus::lines(&bytes).collect();
+                let chosen: &[(usize, &[u8])] = match file.unit {
+                    Unit::File => &whole,
+                    Unit::Line => &each,
+                };
+                for &(line, record) in chosen {
+                    records += 1;
+                    if msgpack.signature().may_match(record) {
+                        claimed.push(format!(
+                            "msgpack claims {}/{}:{line}: {:x?}",
+                            source.id,
+                            file.path,
+                            &record[..record.len().min(16)]
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(records > 50_000, "{records} records");
+    }
     assert!(total > 10_000, "{total} lines");
     assert!(
         claimed.is_empty(),

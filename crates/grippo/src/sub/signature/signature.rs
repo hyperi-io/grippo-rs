@@ -206,6 +206,16 @@ fn starts_with(span: &[u8], literal: &[u8], folded: bool) -> bool {
     }
 }
 
+/// What settles whether a span may match.
+#[derive(Debug, Clone, Copy)]
+enum Settle {
+    /// No literal to search for and every anchor one byte: the first byte and
+    /// `verify`.
+    FirstByte,
+    /// A literal to search for, or an anchor longer than one byte.
+    Literals,
+}
+
 /// One declarative signature. It fires on a span when every rule holds:
 ///
 /// - the span starts with one of the `anchored` literals, when there are any
@@ -228,6 +238,12 @@ fn starts_with(span: &[u8], literal: &[u8], folded: bool) -> bool {
 #[derive(Debug, Clone)]
 pub struct Signature {
     anchored: Vec<Box<[u8]>>,
+    /// The bytes an anchored literal opens with, and those that are a whole
+    /// literal, one bit each, so a span that opens with neither needs no
+    /// compare against the literals.
+    opens: [u64; 4],
+    lone: [u64; 4],
+    settle: Settle,
     all_of: Vec<Needle>,
     any_of: Vec<Needle>,
     verify: Option<Verify>,
@@ -475,8 +491,39 @@ impl SignatureBuilder {
             (true, false) => self.escapes,
             (true, true) => self.escapes | case,
         };
+        let anchored = lower(self.anchored);
+        let (mut opens, mut lone) = ([0_u64; 4], [0_u64; 4]);
+        for literal in &anchored {
+            let Some(&first) = literal.first() else {
+                continue;
+            };
+            // A folded literal is held in lower case and opens a span in either.
+            let upper = first.to_ascii_uppercase();
+            let other = (folded && upper != first).then_some(upper);
+            for b in std::iter::once(first).chain(other) {
+                let bit = 1 << (b & 63);
+                opens[usize::from(b >> 6)] |= bit;
+                if literal.len() == 1 {
+                    lone[usize::from(b >> 6)] |= bit;
+                }
+            }
+        }
+        let bare =
+            self.all_of.is_empty() && any_of.is_empty() && anchored.iter().all(|a| a.len() == 1);
+        let settle = if bare {
+            Settle::FirstByte
+        } else {
+            Settle::Literals
+        };
+        // With no anchor every first byte opens, so `may_match` asks only the span's length.
+        if bare && anchored.is_empty() {
+            lone = [u64::MAX; 4];
+        }
         Ok(Signature {
-            anchored: lower(self.anchored),
+            anchored,
+            opens,
+            lone,
+            settle,
             all_of: needles(self.all_of),
             escapes,
             any_of: needles(any_of),
@@ -560,20 +607,44 @@ impl Signature {
     /// marker a format such as CEF opens with, whatever follows it.
     #[must_use]
     pub fn marks(&self, span: &[u8]) -> bool {
-        self.anchored
-            .iter()
-            .any(|a| starts_with(span, a, self.folded))
+        let Some(&first) = span.first() else {
+            return false;
+        };
+        let has = |bits: &[u64; 4]| bits[usize::from(first >> 6)] >> (first & 63) & 1 == 1;
+        has(&self.opens)
+            && (has(&self.lone)
+                || self
+                    .anchored
+                    .iter()
+                    .any(|a| starts_with(span, a, self.folded)))
     }
 
     /// `false` only when `span` can't be this signature's.
     #[must_use]
+    #[inline]
     pub fn may_match(&self, span: &[u8]) -> bool {
-        (self.anchored.is_empty()
-            || self
-                .anchored
-                .iter()
-                .any(|a| starts_with(span, a, self.folded)))
-            && self.searched(span, &mut KeyEscape::default()).is_some()
+        match self.settle {
+            Settle::FirstByte => {
+                let opens = match span.first() {
+                    Some(&b) => self.lone[usize::from(b >> 6)] >> (b & 63) & 1 == 1,
+                    None => self.anchored.is_empty(),
+                };
+                opens && self.verify.is_none_or(|v| v(span, self.limit))
+            }
+            Settle::Literals => self.may_match_literals(span),
+        }
+    }
+
+    /// [`Self::may_match`] for [`Settle::Literals`].
+    fn may_match_literals(&self, span: &[u8]) -> bool {
+        if !(self.anchored.is_empty() || self.marks(span)) {
+            return false;
+        }
+        // With no literal to look for, `verify` alone is what `searched` asks.
+        if self.all_of.is_empty() && self.any_of.is_empty() {
+            return self.verify.is_none_or(|v| v(span, self.limit));
+        }
+        self.searched(span, &mut KeyEscape::default()).is_some()
     }
 
     /// Every rule but the anchor: the start of the `any_of` hit that fires
