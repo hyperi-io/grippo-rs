@@ -10,7 +10,7 @@
 //! match a `dict` of the fields it captured.
 
 use std::borrow::Cow;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
 use grippo::Hint;
 use grippo::grok::{
@@ -216,6 +216,14 @@ fn fields_dict<'py>(py: Python<'py>, fields: &Fields<'_>) -> PyResult<Bound<'py,
 /// The most field lists a `Grok` keeps a ready-made dict for.
 const LAYOUTS: usize = 4;
 
+/// The field lists a `Grok` keeps, and how many it turned down.
+struct Kept {
+    lists: Vec<Layout>,
+    /// Lists with a repeated name, which a [`Layout`] can't hold. Past [`LAYOUTS`] of them the
+    /// parser stops asking, so a pattern that repeats a name pays nothing per line.
+    declined: usize,
+}
+
 /// The names of one field list, kept with their key objects and a dict sized for them.
 ///
 /// A line whose fields have these names, in this order, builds its dict by copying `template`
@@ -345,7 +353,7 @@ impl Library {
 pub struct Grok {
     inner: RustGrok,
     /// The first field lists a line gave, up to [`LAYOUTS`] of them.
-    layouts: Mutex<Vec<Layout>>,
+    layouts: Mutex<Kept>,
 }
 
 impl Grok {
@@ -353,22 +361,35 @@ impl Grok {
     pub const fn of(inner: RustGrok) -> Self {
         Self {
             inner,
-            layouts: Mutex::new(Vec::new()),
+            layouts: Mutex::new(Kept {
+                lists: Vec::new(),
+                declined: 0,
+            }),
         }
     }
 
     /// The fields of a record as a `dict`, built from a kept layout where one fits.
     fn dict_of<'py>(&self, py: Python<'py>, fields: &Fields<'_>) -> PyResult<Bound<'py, PyDict>> {
-        if let Ok(mut layouts) = self.layouts.try_lock() {
-            if let Some(layout) = layouts.iter().find(|layout| layout.fits(fields)) {
+        // A busy lock means another thread is filling a dict, so this line takes the plain path.
+        // A poisoned one still holds whole layouts, since a layout is pushed only once it is built.
+        let kept = match self.layouts.try_lock() {
+            Ok(kept) => Some(kept),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        };
+        if let Some(mut kept) = kept {
+            if let Some(layout) = kept.lists.iter().find(|layout| layout.fits(fields)) {
                 return layout.fill(py, fields);
             }
-            if layouts.len() < LAYOUTS
-                && let Some(layout) = Layout::of(py, fields)?
-            {
-                let dict = layout.fill(py, fields)?;
-                layouts.push(layout);
-                return Ok(dict);
+            if kept.lists.len() < LAYOUTS && kept.declined < LAYOUTS {
+                match Layout::of(py, fields)? {
+                    Some(layout) => {
+                        let dict = layout.fill(py, fields)?;
+                        kept.lists.push(layout);
+                        return Ok(dict);
+                    }
+                    None => kept.declined += 1,
+                }
             }
         }
         fields_dict(py, fields)
