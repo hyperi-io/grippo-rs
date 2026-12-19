@@ -124,7 +124,7 @@ def test_scrub_json_reads_a_record_as_scrub_value_does(
     ("raw", "marker"),
     [
         (b'{"password": "hunter2", "a": "ok"}', b"hunter2"),
-        (b'{"a": {"token": "abc123def456"}}', b"abc123def456"),
+        (b'{"a": {"token": "abc123def456"}}', b"abc123def456"),  # gitleaks:allow
         (b'{"a": "pw=hunter2 end', b"hunter2"),
         (b"", None),
         (b"{", None),
@@ -680,7 +680,8 @@ def test_scrub_fields_takes_a_mapping_or_pairs_and_answers_in_kind() -> None:
         "gone": None,
     }
     assert report.changed
-    pairs, _ = scrubber.scrub_fields([("k", "x"), ("k", "token=abc123def456abc")])
+    leaked = ("k", "token=abc123def456abc")  # gitleaks:allow
+    pairs, _ = scrubber.scrub_fields([("k", "x"), leaked])
     assert pairs[0] == ("k", "x")
     assert "abc123def456abc" not in pairs[1][1]
     same, quiet = scrubber.scrub_fields({"a": "b"})
