@@ -4,7 +4,6 @@ grippo's Python package runs grippo's Rust code through one native module. This 
 
 ## Install and threads
 
-
 PyPI has one abi3 wheel a platform, for CPython 3.11 and later. It has no wheel or source package for free-threaded Python (3.14t). A call over text or a record of 4096 bytes or more lets go of the GIL while it runs, and so does every scrub, every compile and a filter that runs on cel, so threads share the work.
 
 The Linux x86_64 wheel is built for x86-64-v3 with PCLMULQDQ. It needs an Intel Haswell (2013) or newer CPU, or an AMD Excavator (2015) or newer one. An older CPU, or a VM whose CPU model lacks AVX2, can't run it. The aarch64 Linux, Apple Silicon macOS and Windows x86_64 builds use no target CPU flags.
@@ -19,32 +18,32 @@ Each row times one call on real corpus records against the call a Python develop
 | Job | Case | grippo ns | stdlib ns | grippo takes |
 | --- | --- | ---: | ---: | --- |
 | Grok patterns | access log | 1,837 | 1,959 | 1.1x less time |
-|  | syslog line | 1,163 | 1,726 | 1.5x less time |
+| | syslog line | 1,163 | 1,726 | 1.5x less time |
 | Regex | literal, access | 81 | 137 | 1.7x less time |
-|  | literal list, access | 176 | 414 | 2.4x less time |
-|  | IPv4 address, access | 230 | 1,105 | 4.8x less time |
-|  | anchored pattern, access | 216 | 248 | 1.1x less time |
-|  | case-insensitive, access | 100 | 1,426 | 14.2x less time |
-|  | literal list, syslog | 84 | 403 | 4.8x less time |
-|  | process and pid, syslog | 138 | 7,669 | 55.8x less time |
-|  | key=value, syslog | 120 | 2,087 | 17.3x less time |
+| | literal list, access | 176 | 414 | 2.4x less time |
+| | IPv4 address, access | 230 | 1,105 | 4.8x less time |
+| | anchored pattern, access | 216 | 248 | 1.1x less time |
+| | case-insensitive, access | 100 | 1,426 | 14.2x less time |
+| | literal list, syslog | 84 | 403 | 4.8x less time |
+| | process and pid, syslog | 138 | 7,669 | 55.8x less time |
+| | key=value, syslog | 120 | 2,087 | 17.3x less time |
 | Word lists | syslog lines, boundary off | 211 | 2,284 | 10.8x less time |
-|  | syslog lines, boundary on | 438 | 3,347 | 7.6x less time |
-|  | book chapters, boundary off | 3,801 | 27,892 | 7.3x less time |
-|  | book chapters, boundary on | 18,378 | 127,079 | 6.9x less time |
+| | syslog lines, boundary on | 438 | 3,347 | 7.6x less time |
+| | book chapters, boundary off | 3,801 | 27,892 | 7.3x less time |
+| | book chapters, boundary on | 18,378 | 127,079 | 6.9x less time |
 | Timestamps | web server log time | 118 | 5,364 | 45.6x less time |
-|  | syslog time | 216 | 4,255 | 19.7x less time |
-|  | ISO 8601 time | 127 | 67 | 1.9x more time |
-|  | ISO 8601 time, a batch | 131 | 92 | 1.4x more time |
-|  | ISO 8601 time, strptime | 123 | 5,081 | 41.3x less time |
+| | syslog time | 216 | 4,255 | 19.7x less time |
+| | ISO 8601 time | 127 | 67 | 1.9x more time |
+| | ISO 8601 time, a batch | 131 | 92 | 1.4x more time |
+| | ISO 8601 time, strptime | 123 | 5,081 | 41.3x less time |
 | CSV logs | CSV lines | 969 | 945 | 1.0x more time |
 | Stream splitting | split a stream, bytes.split | 86 | 99 | 1.2x less time |
-|  | split a stream, readlines | 86 | 49 | 1.8x more time |
-|  | split a stream to a list, readlines | 68 | 49 | 1.4x more time |
+| | split a stream, readlines | 86 | 49 | 1.8x more time |
+| | split a stream to a list, readlines | 68 | 49 | 1.4x more time |
 | JSON field reads | read 4 fields, beats records | 2,074 | 4,233 | 2.0x less time |
-|  | read 4 fields, endpoint records | 2,995 | 6,898 | 2.3x less time |
+| | read 4 fields, endpoint records | 2,995 | 6,898 | 2.3x less time |
 | CEL filters | beats records | 720 | 4,050 | 5.6x less time |
-|  | endpoint records | 1,388 | 6,634 | 4.8x less time |
+| | endpoint records | 1,388 | 6,634 | 4.8x less time |
 
 </details>
 
@@ -64,7 +63,6 @@ The ISO 8601 rows and the `readlines` rows are the losses. [Where alternatives w
 | `grippo.expr` | CEL text read as a tree | [python-cel](python-cel.md) |
 | `grippo.convert`, `grippo.domain`, `grippo.html`, `grippo.uri`, `grippo.windows`, `grippo.ua`, `grippo.ip` | text conversions, domains, HTML, URIs, Windows command lines, user agents, IP sets | [convert](convert.md), [domain](domain.md), [uri](uri.md), [windows](windows.md), [ua](ua.md) |
 | `grippo.cost`, `grippo.fp` | each primitive's cost and false-positive estimate | [performance](performance.md), [false-positives](false-positives.md) |
-
 
 ## Scrubbing
 
