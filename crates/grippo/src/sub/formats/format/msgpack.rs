@@ -41,6 +41,12 @@ pub struct Msgpack {
     signature: Signature,
 }
 
+/// Whether `span` isn't UTF-8. No UTF-8 starts with a byte from 0x80 to 0xc1,
+/// which settles a fixmap or fixarray without a scan.
+const fn not_text(span: &[u8]) -> bool {
+    matches!(span.first(), Some(0x80..=0xc1)) || std::str::from_utf8(span).is_err()
+}
+
 impl Default for Msgpack {
     fn default() -> Self {
         Self::new()
@@ -57,7 +63,7 @@ impl Msgpack {
     pub fn new() -> Self {
         let signature = Signature::builder()
             .anchored((0x80..=0x9f_u8).chain(0xdc..=0xdf).map(|marker| [marker]))
-            .verify(|span, _| std::str::from_utf8(span).is_err())
+            .verify(|span, _| not_text(span))
             .build()
             .unwrap_or_else(|_| unreachable!("invariant: the marker literals are non-empty"));
         Self { signature }
