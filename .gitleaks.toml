@@ -20,7 +20,7 @@ regexes = [
     '''0123456789abcdef''', # the fake hex value in the grippo-py duplicate-key tests
     '''aL8ei2iereuzee7cuJ6Cahjah1ixee2ah''', # the fake secret in the scrub JSON-list layer tests
     '''abc123def456''', # the fake token in the grippo-py scrub layer and field tests
-    '''AKIAZ7Q2XW4RT6YP3MNB''', # the fake AWS key in the scrub terminal code and escape tests
+    '''AKIAZ7Q2XW4RT6YP3MNB''', # the fake AWS key in the scrub terminal code and escape tests # nosemgrep
     '''SEDOR9BP00L23C6YUH5|tok00\.Gl0fBWnrJ7DcEU-tN|tok00\.GltABOXd_gtG-XVvYX''', # sample tokens in the uri parity tables, copied from published consumer fixtures with their prefix renamed
 ]
 

@@ -10789,7 +10789,7 @@ fn a_value_beside_a_terminal_code_masks_and_the_code_stays() {
             format!("x \x1b[32mbearer {field}\x1b[0m y"),
         ),
         (
-            "x \x1b[31mAKIAZ7Q2XW4RT6YP3MNB\x1b[0m y".to_owned(),
+            "x \x1b[31mAKIAZ7Q2XW4RT6YP3MNB\x1b[0m y".to_owned(), // nosemgrep gitleaks:allow
             format!("x \x1b[31m{aws}\x1b[0m y"),
         ),
         (
@@ -10798,7 +10798,7 @@ fn a_value_beside_a_terminal_code_masks_and_the_code_stays() {
         ),
         // grep's colour, and an erase that is no colour.
         (
-            "x \x1b[01;31m\x1b[KAKIAZ7Q2XW4RT6YP3MNB\x1b[m\x1b[K y".to_owned(),
+            "x \x1b[01;31m\x1b[KAKIAZ7Q2XW4RT6YP3MNB\x1b[m\x1b[K y".to_owned(), // nosemgrep gitleaks:allow
             format!("x \x1b[01;31m\x1b[K{aws}\x1b[m\x1b[K y"),
         ),
         (
@@ -10817,7 +10817,7 @@ fn a_value_beside_a_terminal_code_masks_and_the_code_stays() {
         ),
         // JSON-escaped codes, as a JSON log line holds them.
         (
-            r#"{"msg":"\u001b[31mAKIAZ7Q2XW4RT6YP3MNB\u001b[0m"}"#.to_owned(),
+            r#"{"msg":"\u001b[31mAKIAZ7Q2XW4RT6YP3MNB\u001b[0m"}"#.to_owned(), // nosemgrep gitleaks:allow
             format!(r#"{{"msg":"\u001b[31m{aws}\u001b[0m"}}"#),
         ),
         (
@@ -10865,7 +10865,7 @@ fn a_json_escape_before_a_value_reads_as_a_word_boundary() {
     };
     let aws = "[AWS_ACCESS_TOKEN_REDACTED]";
     for escape in ["\\r\\n", "\\n", "\\t", "\\r"] {
-        let line = format!(r#"{{"msg":"x{escape}AKIAZ7Q2XW4RT6YP3MNB y"}}"#);
+        let line = format!(r#"{{"msg":"x{escape}AKIAZ7Q2XW4RT6YP3MNB y"}}"#); // nosemgrep gitleaks:allow
         let decoded: serde_json::Value = serde_json::from_str(&line).unwrap();
         let msg = decoded["msg"].as_str().unwrap();
         assert!(text(msg).contains(aws), "{msg:?}");
@@ -10876,8 +10876,8 @@ fn a_json_escape_before_a_value_reads_as_a_word_boundary() {
         );
     }
     for line in [
-        r#"{"msg":"C:\\nAKIAZ7Q2XW4RT6YP3MNB y"}"#,
-        r"x C:\tAKIAZ7Q2XW4RT6YP3MNB y",
+        r#"{"msg":"C:\\nAKIAZ7Q2XW4RT6YP3MNB y"}"#, // nosemgrep gitleaks:allow
+        r"x C:\tAKIAZ7Q2XW4RT6YP3MNB y",            // nosemgrep gitleaks:allow
     ] {
         assert_eq!(text(line), line, "{line}");
     }
