@@ -723,6 +723,49 @@ def test_render_takes_a_datetime_and_refuses_a_naive_one() -> None:
         gt.render(dt.datetime(2026, 11, 30), gt.RenderFormat.date())
 
 
+# 2016-12-31T23:59:59Z, the second before the leap second that ended that year.
+BEFORE_LEAP = 1_483_228_799
+
+
+@pytest.mark.parametrize(
+    ("secs", "nanos", "fmt", "zone", "want"),
+    [
+        (BEFORE_LEAP, 1_000_000_000, "digits:0", None, "2016-12-31T23:59:60Z"),
+        (BEFORE_LEAP, 1_500_000_000, "digits:3", None, "2016-12-31T23:59:60.500Z"),
+        (
+            BEFORE_LEAP,
+            1_500_000_000,
+            "trimmed:0",
+            "+11:00",
+            "2017-01-01T10:59:60.5+11:00",
+        ),
+        (-1, 1_250_000_000, "digits:2", None, "1969-12-31T23:59:60.25Z"),
+        (BEFORE_LEAP, 999_999_999, "digits:3", None, "2016-12-31T23:59:59.999Z"),
+        (BEFORE_LEAP + 1, 0, "digits:0", None, "2017-01-01T00:00:00Z"),
+    ],
+)
+def test_render_parts_writes_a_leap_second_as_second_60(
+    secs: int, nanos: int, fmt: str, zone: str | None, want: str
+) -> None:
+    assert gt.render_parts(secs, nanos, gt.RenderFormat.rfc3339(fmt), zone) == want
+
+
+@pytest.mark.parametrize(
+    ("secs", "nanos", "fmt"),
+    [
+        (BEFORE_LEAP - 1, 1_000_000_000, gt.RenderFormat.rfc3339()),
+        (BEFORE_LEAP, 2_000_000_000, gt.RenderFormat.rfc3339()),
+        (BEFORE_LEAP, 1_000_000_000, gt.RenderFormat.epoch_seconds()),
+        (2**62, 0, gt.RenderFormat.rfc3339()),
+    ],
+)
+def test_render_parts_refuses_what_is_not_a_leap_second(
+    secs: int, nanos: int, fmt: gt.RenderFormat
+) -> None:
+    with pytest.raises(gt.TimeError):
+        gt.render_parts(secs, nanos, fmt)
+
+
 # ---- the GIL ----
 
 

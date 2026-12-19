@@ -11,8 +11,12 @@
 `parse_int`, `parse_float`, `parse_bool` and `parse_ip` read text. `to_int`,
 `to_float`, `to_bool` and `to_ip` read a Python value (`grippo::convert::int`,
 `float`, `bool` and `ip`). They raise `ConvertError`, a `ValueError`.
+`java_format_double` and `java_trim` write and trim as Java's `Double.toString` and
+`String.trim` do.
 """
 
+from grippo._grippo import convert_java_format_double as java_format_double
+from grippo._grippo import convert_java_trim as java_trim
 from grippo._grippo import convert_narrow as narrow
 from grippo._grippo import convert_parse_bool as parse_bool
 from grippo._grippo import convert_parse_float as parse_float
@@ -28,6 +32,8 @@ from grippo._text_types import ConvertError, IpText
 __all__ = [
     "ConvertError",
     "IpText",
+    "java_format_double",
+    "java_trim",
     "narrow",
     "parse_bool",
     "parse_float",

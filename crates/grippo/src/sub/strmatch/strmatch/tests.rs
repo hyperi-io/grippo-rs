@@ -4518,6 +4518,63 @@ mod java_dialect {
         }
     }
 
+    /// Java's `Matcher.matches()` is `^(?:p)\z`: the whole text or no match, the group
+    /// leaves p's own group numbers and names alone, and `.`, `\h` and a class read as
+    /// Java reads them.
+    #[test]
+    fn java_matches_is_an_anchored_non_capturing_group() {
+        let whole = |p: &str| java(&format!(r"^(?:{p})\z"));
+        let rows: &[(&str, &str, bool)] = &[
+            ("a", "a", true),
+            ("a", "a\n", false),
+            ("a", "ba", false),
+            ("a|ab", "ab", true),
+            ("a|ab", "abc", false),
+            (r"\d+", "123", true),
+            (r"\d+", "123\n", false),
+            (r"\d+", "12 3", false),
+            (r"\d+", "\u{663}", false),
+            ("a.c", "abc", true),
+            ("a.c", "a\nc", false),
+            ("a.c", "a\u{2028}c", false),
+            (r"\p{Alpha}+\h*", "ab \t", true),
+            (r"\p{Alpha}+\h*", "ab \n", false),
+            ("[a-c&&[^b]]+", "acca", true),
+            ("[a-c&&[^b]]+", "abc", false),
+            ("", "", true),
+            ("", "a", false),
+        ];
+        for (pattern, hay, want) in rows {
+            let m = whole(pattern).unwrap_or_else(|e| panic!("{pattern}: {e}"));
+            assert_eq!(m.is_match(hay.as_bytes()), *want, "{pattern} on {hay:?}");
+            assert_eq!(
+                spans(&m, hay).len(),
+                usize::from(*want),
+                "{pattern} on {hay:?}"
+            );
+        }
+        for broken in ["(?:a", "a)", "[a", r"(?<1x>a)", "a{2,1}"] {
+            assert!(whole(broken).is_err(), "{broken} built");
+        }
+
+        let m = whole(r"(?<year>\d{4})-(?<month>\d\d)(?:-(\d\d))?").unwrap();
+        assert_eq!(m.group_len(), 4);
+        assert_eq!(
+            m.group_names().collect::<Vec<_>>(),
+            [None, Some("year"), Some("month"), None]
+        );
+        let caps = m.captures(b"2026-12-19").unwrap();
+        let text = |i| caps.get(i).map(|g| &"2026-12-19"[g.start..g.end]);
+        assert_eq!(
+            (text(0), text(1), text(2), text(3)),
+            (Some("2026-12-19"), Some("2026"), Some("12"), Some("19"))
+        );
+        assert_eq!(caps.name("month").map(|g| (g.start, g.end)), Some((5, 7)));
+        let short = m.captures(b"2026-12").unwrap();
+        assert_eq!((short.get(3), short.get(0).map(|g| g.end)), (None, Some(7)));
+        assert!(m.captures(b"2026-12-19\n").is_none());
+    }
+
     /// Each construct the dialect can't read the Java way fails by name,
     /// never with another meaning.
     #[test]

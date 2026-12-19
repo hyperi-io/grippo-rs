@@ -141,6 +141,8 @@ __all__ = [
     "compose_start",
     "compose_until",
     "compose_until_next",
+    "convert_java_format_double",
+    "convert_java_trim",
     "convert_narrow",
     "convert_parse_bool",
     "convert_parse_float",
@@ -206,6 +208,7 @@ __all__ = [
     "time_parse_any",
     "time_parse_value",
     "time_render",
+    "time_render_parts",
     "uri_extension",
     "uri_java_parts",
     "uri_percent_decode",
@@ -1611,7 +1614,7 @@ def convert_parse_int(
     text: str,
     *,
     syntax: Literal[
-        "hex_or_decimal", "auto_radix", "decimal", "java"
+        "hex_or_decimal", "auto_radix", "decimal", "java", "java_decode"
     ] = "hex_or_decimal",
 ) -> int:
     """Return `text` as an `int`.
@@ -1619,7 +1622,10 @@ def convert_parse_int(
     `hex_or_decimal` reads `0x` hex or decimal after trimming white space.
     `auto_radix` reads the base from a `0b`, `0o` or `0x` prefix, or a leading
     `0` as octal. `decimal` reads an optional sign and decimal digits. `java`
-    reads `Long.decode` and `Long.parseLong`. Only `hex_or_decimal` trims.
+    reads the `0x` and `-0x` forms of `Long.decode` and the rest as
+    `Long.parseLong`. `java_decode` reads `Long.decode` whole: a sign before
+    `0x`, `0X` or `#` for hex or a leading `0` for octal. Only
+    `hex_or_decimal` trims.
 
     Raises:
         ConvertError: `out_of_range` for a number past 64 bits, `not_integer`
@@ -1703,6 +1709,20 @@ def convert_truncate(value: float) -> int:
     Raises:
         ConvertError: `out_of_range` outside 64 bits, an infinity included,
             and `not_integer` for `nan`.
+    """
+
+def convert_java_format_double(value: float) -> str:
+    """Return `value` as Java's `Double.toString` writes it.
+
+    The shortest decimal that reads back as `value`, plain from `0.001` up to
+    `10000000.0` and as `1.0E7` or `1.234E-5` outside it. `nan` is `NaN` and
+    the infinities are `Infinity` and `-Infinity`.
+    """
+
+def convert_java_trim(text: str) -> str:
+    """Return `text` without the characters up to U+0020 at both ends, as Java's `String.trim` does.
+
+    A no-break space stays, where `str.strip` drops it.
     """
 
 def convert_narrow(value: float, *, width: int = 64) -> float:
@@ -2380,6 +2400,22 @@ def time_render(
 
     Raises:
         TimeError: For an instant a strftime directive can't write.
+    """
+
+def time_render_parts(
+    secs: int, nanos: int, format: RenderFormat, zone: _ZoneLike | None = None
+) -> str:
+    """Return `secs` seconds and `nanos` nanoseconds after 1970 written as `format` writes it.
+
+    A `nanos` of a second to under two, on the last second of a minute, is a
+    leap second: `RenderFormat.rfc3339` writes it as second 60, such as
+    `2016-12-31T23:59:60.5Z`. `zone` defaults to UTC.
+
+    Raises:
+        TimeError: For a `nanos` of a second or more that is not a leap second
+            in an RFC 3339 format, and for a `secs` outside the instants
+            grippo holds.
+        OverflowError: For a `secs` past 64 bits or a `nanos` past 32.
     """
 
 def number_read(

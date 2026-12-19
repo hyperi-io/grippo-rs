@@ -62,6 +62,17 @@ INT_ROWS = [
     ("java", " 443 ", "not_integer"),
     ("java", "1.9", "not_integer"),
     ("java", "0x8000000000000000", "out_of_range"),
+    ("java_decode", "-0x1F", -31),
+    ("java_decode", "+0X1F", 31),
+    ("java_decode", "#ff", 255),
+    ("java_decode", "-#10", -16),
+    ("java_decode", "010", 8),
+    ("java_decode", "-9223372036854775808", -(2**63)),
+    ("java_decode", "-0x8000000000000000", -(2**63)),
+    ("java_decode", "0x-1F", "not_integer"),
+    ("java_decode", " 10", "not_integer"),
+    ("java_decode", "", "not_integer"),
+    ("java_decode", "0x8000000000000000", "out_of_range"),
 ]
 
 
@@ -103,6 +114,43 @@ def test_parse_float(syntax: str, text: str, width: int, want: float | str) -> N
     assert convert.parse_float(text, width=width, syntax=syntax) == want
     assert math.isnan(convert.parse_float("NaN"))
     assert math.isnan(convert.parse_float("NaN", syntax="java"))
+
+
+JAVA_DOUBLE_ROWS: list[tuple[float, str]] = [
+    (0.0, "0.0"),
+    (-0.0, "-0.0"),
+    (100.0, "100.0"),
+    (0.001, "0.001"),
+    (0.0001, "1.0E-4"),
+    (9_999_999.0, "9999999.0"),
+    (10_000_000.0, "1.0E7"),
+    (1e23, "1.0E23"),
+    (0.1 + 0.2, "0.30000000000000004"),
+    (5e-324, "4.9E-324"),
+    (1.7976931348623157e308, "1.7976931348623157E308"),
+    (math.inf, "Infinity"),
+    (-math.inf, "-Infinity"),
+    (math.nan, "NaN"),
+]
+
+
+@pytest.mark.parametrize(("value", "want"), JAVA_DOUBLE_ROWS)
+def test_java_format_double(value: float, want: str) -> None:
+    assert convert.java_format_double(value) == want
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("  a b\t\n", "a b"),
+        ("\x00\x1f a \x1f", "a"),
+        ("\u00a0a\u00a0", "\u00a0a\u00a0"),
+        ("", ""),
+        ("   ", ""),
+    ],
+)
+def test_java_trim(text: str, want: str) -> None:
+    assert convert.java_trim(text) == want
 
 
 BOOL_ROWS = [

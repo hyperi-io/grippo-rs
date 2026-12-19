@@ -7,7 +7,7 @@ The calls sit in these modules:
 | Module | Feature | Source | Entry points |
 | --- | --- | --- | --- |
 | `grippo::convert` | `convert` | `crates/grippo/src/sub/text/convert.rs` | `parse_*`, the `Value` calls, `narrow`, `truncate` |
-| `grippo::convert::java` | `convert` | `crates/grippo/src/sub/text/convert/java.rs` | `parse_int`, `parse_float`, `parse_bool`, `parse_ip` |
+| `grippo::convert::java` | `convert` | `crates/grippo/src/sub/text/convert/java.rs` | `parse_*`, `decode`, `format_double`, `trim` |
 | `grippo::number` | `parse`, `record` or `time` | `crates/grippo/src/sub/core/number.rs` | `NumberReading::read`, [`Number`](#number-readings) |
 
 ```rust
@@ -54,15 +54,19 @@ Each error is a `ConvertError` variant: `NotInteger`, `OutOfRange`, `NotFloat`, 
 | Call | Trims whitespace | Differs |
 | --- | --- | --- |
 | `java::parse_int(text)` | no | `-0x1F` is -31 |
+| `java::decode(text)` | no | `Long.decode` whole: `#ff`, a leading `0` is octal |
 | `java::parse_float(text, width)` | up to U+0020 | `NaN` and `Infinity` only |
 | `java::parse_bool(text)` | no | - |
 | `java::parse_ip(text)` | no | an IPv6 zone is kept |
 
 - A call that doesn't trim refuses a space either side: `443`, `true` and `10.0.0.1` each fail with one.
 - `java::parse_int` refuses `0X1F`, `+0x1F` and `1.9`, as a JSON double sent to `long` is refused.
+- `java::decode` reads a sign, then `0x`, `0X` or `#` for hex, a `0` with more digits for octal, else decimal. `-0x1F` is -31, `-010` is -8, and `-9223372036854775808` and `-0x8000000000000000` are `i64::MIN`. A sign after the prefix, as in `0x-1F`, is refused.
 - `java::parse_float` trims as Java's `String.trim` does, so a no-break space stays. `inf` is refused because only `NaN` and `Infinity` read, and one `f`, `F`, `d` or `D` may end a decimal.
 - `java::parse_bool` reads `true` and `false` as `String.equalsIgnoreCase` does.
 - `java::parse_ip` reads an IPv6 zone such as `fe80::1%eth0` and keeps it in `text`. An IPv4 zone is refused.
+- `java::format_double(value)` writes `Double.toString`: the shortest decimal that reads back, plain from `0.001` to under `10000000.0` and as `1.0E7` or `1.234E-5` outside it, with a digit after the point. The smallest subnormal is `4.9E-324`, where Rust writes `5e-324`.
+- `java::trim(text)` is `String.trim`: it drops every character up to U+0020 at both ends and keeps a no-break space.
 
 Two Java readings aren't taken: a hex float such as `0x1p3` is refused, and only ASCII digits are read, where Java takes any Unicode decimal digit. A JSON number reaches these calls as its text, so a double sent to `long` fails as Java's does, and `truncate` is for the default reading only.
 
