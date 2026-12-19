@@ -2267,6 +2267,7 @@ fn a_reader_that_keeps_failing_ends_the_stream() {
 #[cfg(feature = "format-msgpack")]
 mod msgpack {
     use super::*;
+    use crate::sub::json::json::MAX_DEPTH;
 
     const PACK: StreamSplit = StreamSplit::Msgpack;
 
@@ -2285,6 +2286,15 @@ mod msgpack {
         let mut bytes = vec![0x91; depth];
         bytes.push(0xc0);
         bytes
+    }
+
+    /// The split under a depth limit and a value budget.
+    fn conf_limits(max_depth: usize, max_values: usize) -> StreamConfig {
+        StreamConfig {
+            max_depth,
+            max_values,
+            ..conf(PACK, MB)
+        }
     }
 
     #[test]
@@ -2358,6 +2368,66 @@ mod msgpack {
                 conf(PACK, MB),
                 [a.clone(), nested(65), a.clone()].concat(),
                 vec![rec(&a), Ev::Bad(18 + 64)],
+            ),
+            (
+                "a depth limit of 3 frames 3 containers deep",
+                conf_limits(3, usize::MAX),
+                [nested(3), a.clone()].concat(),
+                vec![rec(&nested(3)), rec(&a)],
+            ),
+            (
+                "a depth limit of 3 drops the rest of the stream at the 4th container",
+                conf_limits(3, usize::MAX),
+                [a.clone(), nested(4), a.clone()].concat(),
+                vec![rec(&a), Ev::Bad(18 + 3)],
+            ),
+            (
+                "a depth limit past 64 frames what the default drops",
+                conf_limits(200, usize::MAX),
+                [nested(200), a.clone()].concat(),
+                vec![rec(&nested(200)), rec(&a)],
+            ),
+            (
+                "a depth limit of 200 drops the rest of the stream at the 201st container",
+                conf_limits(200, usize::MAX),
+                [a.clone(), nested(201), a.clone()].concat(),
+                vec![rec(&a), Ev::Bad(18 + 200)],
+            ),
+            (
+                "a budget of 5 values frames a Forward entry, which holds 5",
+                conf_limits(MAX_DEPTH, 5),
+                [a.clone(), b.clone(), nil.clone()].concat(),
+                vec![rec(&a), rec(&b), rec(&nil)],
+            ),
+            (
+                "a budget of 4 drops the rest of the stream at the entry's map",
+                conf_limits(MAX_DEPTH, 4),
+                [nil.clone(), a.clone(), b.clone()].concat(),
+                vec![rec(&nil), Ev::Bad(12)],
+            ),
+            (
+                "a header that declares more than the budget is malformed before its items arrive",
+                conf_limits(MAX_DEPTH, 1_000),
+                vec![0xdd, 0xff, 0xff, 0xff, 0xff],
+                vec![Ev::Bad(0)],
+            ),
+            (
+                "a value over the cap that is past the budget is malformed, not oversize",
+                StreamConfig {
+                    max_values: 3,
+                    ..conf(PACK, 8)
+                },
+                [nil.clone(), a.clone(), nil.clone()].concat(),
+                vec![rec(&nil), Ev::Bad(1 + 11)],
+            ),
+            (
+                "a value over the cap that holds its budget is oversize",
+                StreamConfig {
+                    max_values: 5,
+                    ..conf(PACK, 8)
+                },
+                [a.clone(), nil.clone()].concat(),
+                vec![over(18), rec(&nil)],
             ),
             (
                 "a value over the cap is reported at its end with its whole length",
@@ -2517,6 +2587,24 @@ mod msgpack {
             Writer::new(&conf(PACK, MB)).frame(&nested(65), &mut Vec::new()),
             Err(WriteError::NotOneValue)
         );
+        // The writer rejects what a scanner with the same limits would drop,
+        // and a rejected record leaves the budget whole for the next.
+        let mut budget = Writer::new(&conf_limits(MAX_DEPTH, 5));
+        // The 6 values, the 3rd past the budget, after 2 of them spent it.
+        let six = [0x92, 0x93, 1, 2, 3, 4];
+        for (record, ok) in [(&a[..], true), (&six, false), (&a[..], true), (&six, false)] {
+            assert_eq!(budget.frame(record, &mut Vec::new()).is_ok(), ok);
+        }
+        for (c, record, ok) in [
+            (conf_limits(3, usize::MAX), nested(3), true),
+            (conf_limits(3, usize::MAX), nested(4), false),
+            (conf_limits(200, usize::MAX), nested(200), true),
+            (conf_limits(MAX_DEPTH, 5), a.clone(), true),
+            (conf_limits(MAX_DEPTH, 4), a.clone(), false),
+        ] {
+            let got = Writer::new(&c).frame(&record, &mut Vec::new());
+            assert_eq!(got.is_ok(), ok, "{} bytes under {c:?}", record.len());
+        }
     }
 
     /// Bytes that start every kind of value, and the reserved marker.
@@ -2566,6 +2654,31 @@ mod msgpack {
                 prop_assert_eq!(got.mid_frame, whole.mid_frame);
             }
             prop_assert_eq!(whole.consumed_at_end, bytes.len() as u64);
+        }
+
+        /// Limits no value in the stream reaches change nothing: the events are
+        /// the default scan's, at any read size.
+        #[test]
+        fn msgpack_limits_that_cannot_bite_frame_as_the_default_does(
+            bytes in prop::collection::vec(prop::sample::select(BYTES.to_vec()), 0..64),
+            max_bytes in 1_usize..24,
+            keep_head in 0_usize..12,
+            seed in any::<u64>(),
+        ) {
+            let plain = conf_head(PACK, max_bytes, keep_head);
+            let wide = StreamConfig {
+                max_depth: 1_000,
+                max_values: 1_000_000,
+                ..plain
+            };
+            let want = scan(&plain, &[&bytes]);
+            let singles: Vec<&[u8]> = bytes.chunks(1).collect();
+            for pieces in [vec![&bytes[..]], singles, random_cuts(&bytes, seed)] {
+                let got = scan(&wide, &pieces);
+                prop_assert_eq!(&got.events, &want.events, "{:?}", pieces);
+                prop_assert_eq!(got.consumed, want.consumed);
+                prop_assert_eq!(got.mid_frame, want.mid_frame);
+            }
         }
 
         /// Values end where rmpv's reader ends them, and a tail rmpv can't

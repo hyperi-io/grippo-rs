@@ -3437,8 +3437,12 @@ class Scanner:
     LF lines), `nul`, `json_concat`, `json_seq` (RFC 7464), `json_array` or
     `msgpack`. Every other setting is grippo's own default when None:
     `max_bytes` 1 MiB, `carriage_returns` `strip` or `keep`, `max_frame_bytes`
-    16 MiB (octet counting), `strip_bom` True, `keep_head` 0. A scanner reads
-    UTF-8 only, so `encoding` other than `utf8` raises ValueError.
+    16 MiB (octet counting), `strip_bom` True, `keep_head` 0. `max_depth` (64
+    by default) and `max_values` (no bound) apply to `msgpack` alone: the most
+    arrays and maps a value nests, and the most values it holds, itself and every
+    item of every array and map in it, counted as each array or map opens. A
+    value past either is malformed and the rest of the stream is dropped. A
+    scanner reads UTF-8 only, so `encoding` other than `utf8` raises ValueError.
     """
 
     def __new__(
@@ -3451,6 +3455,8 @@ class Scanner:
         strip_bom: bool | None = None,
         encoding: Literal["utf8"] | None = None,
         keep_head: int | None = None,
+        max_depth: int | None = None,
+        max_values: int | None = None,
     ) -> Self:
         """Build a scanner for one stream.
 
@@ -3500,6 +3506,8 @@ class Writer:
         strip_bom: bool | None = None,
         encoding: Literal["utf8"] | None = None,
         keep_head: int | None = None,
+        max_depth: int | None = None,
+        max_values: int | None = None,
     ) -> Self:
         """Build a writer.
 
@@ -3536,6 +3544,8 @@ def frames(
     strip_bom: bool | None = None,
     encoding: Literal["utf8", "utf16le", "utf16be", "bom"] | None = None,
     keep_head: int | None = None,
+    max_depth: int | None = None,
+    max_values: int | None = None,
 ) -> Frames:
     """Return the frames of `source`, a file object read in 64 KiB chunks.
 
@@ -3560,6 +3570,8 @@ def write_frames(
     strip_bom: bool | None = None,
     encoding: Literal["utf8"] | None = None,
     keep_head: int | None = None,
+    max_depth: int | None = None,
+    max_values: int | None = None,
 ) -> None:
     """Write `records` to `file`, each framed for the split, then end the stream and flush.
 

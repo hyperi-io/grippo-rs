@@ -103,7 +103,8 @@ The JSON splits read structure only, so the parser that runs next rejects a malf
 
 `msgpack` reads structure, as the JSON splits do. A value ends where its markers and lengths say, read through the `rmp` crate with the bodies skipped. A string isn't checked as UTF-8, an extension of any type is a value, and the parser that runs next judges what each holds. A Fluent forward message, in Message, Forward or PackedForward mode, is one top-level value, so each is a record.
 
-- The reserved marker 0xc1 and nesting past 64 containers, the root counted, are `FrameError::Malformed`. No byte says where the next value starts, so the rest of the stream is dropped, and the receiver should close the connection.
+- The reserved marker 0xc1, nesting past `max_depth` containers (64 by default, the root counted) and a value of more than `max_values` values are `FrameError::Malformed`. No byte says where the next value starts, so the rest of the stream is dropped, and the receiver should close the connection.
+- `max_values` counts the value itself and every item of every array and map in it, each array or map counting its items as its header is read. A header that declares 4 billion items is rejected before they arrive. It is off by default, so `max_bytes` bounds a value. Past 64 levels the scanner holds 8 bytes for each level a stream has opened, and the `msgpack` parser still reads 64, so a deeper record the framer lets through is a `Limit` there. The default walk checks neither, so a stream that sets either is scanned by a second walk.
 - A UTF-8 byte order mark isn't looked for, because 0xef is a value.
 - A value over `max_bytes` is `FrameError::TooLong` and passes unheld, its length every byte it took, whatever the read size.
 

@@ -94,6 +94,12 @@ ROWS = [
         [b'{"a":1}', b'{"a":2}'],
     ),
     (
+        "stream msgpack with limits frames a value inside them",
+        {"kind": "stream", "split": "msgpack", "max_depth": 2, "max_values": 3},
+        [b"\x92\x01", b"\x02\xc0\x91\x01"],
+        [b"\x92\x01\x02", b"\xc0", b"\x91\x01"],
+    ),
+    (
         "multi_line joins a stack trace",
         {"kind": "multi_line"},
         [b"ERROR boom", b"\tat a.B.c(B.java:1)", b"INFO next"],
@@ -277,6 +283,8 @@ INVALID = [
     {"kind": "stream", "bogus": 1},
     {"kind": "stream", "max_bytes": 0},
     {"kind": "stream", "split": "octet_counted", "encoding": "utf16le"},
+    {"kind": "stream", "split": "msgpack", "max_depth": 0},
+    {"kind": "stream", "split": "msgpack", "max_values": 0},
     {"kind": "json_pointer", "pointer": "/a", "require_array": "yes"},
     {"kind": "multi_line", "max_lines": 0},
     {"kind": "multi_line", "start": "("},

@@ -20,7 +20,7 @@ use super::{StreamFrame, frame_of, split};
 use crate::sub::core::space::json_space;
 use crate::sub::framing::frame::{CarriageReturns, JsonStep, RS, Scan, StreamConfig, StreamSplit};
 #[cfg(feature = "format-msgpack")]
-use crate::sub::framing::frame::{Pack, PackStep};
+use crate::sub::framing::frame::{Limits, Pack, PackStep};
 
 /// What [`Scanner::next`] found at the front of the buffer.
 ///
@@ -180,6 +180,10 @@ pub struct Scanner {
     /// dropped unread.
     #[cfg(feature = "format-msgpack")]
     pack: Pack,
+    /// The `MessagePack` depth limit and value budget, when either isn't the
+    /// default.
+    #[cfg(feature = "format-msgpack")]
+    limits: Option<Box<Limits>>,
     /// Whether the last bytes read were a run of junk already reported.
     junk: bool,
 }
@@ -328,6 +332,8 @@ impl Scanner {
             array: ArrayAt::Open,
             #[cfg(feature = "format-msgpack")]
             pack: Pack::default(),
+            #[cfg(feature = "format-msgpack")]
+            limits: Limits::of(config.max_depth, config.max_values),
             junk: false,
         }
     }
@@ -450,6 +456,10 @@ impl Scanner {
             }
             StreamSplit::JsonSeq => self.run(buf, mark, each, |s, rest| s.json_front(true, rest)),
             StreamSplit::JsonArray => self.run(buf, mark, each, Self::array_front),
+            #[cfg(feature = "format-msgpack")]
+            StreamSplit::Msgpack if self.limits.is_some() => {
+                self.run(buf, mark, each, Self::limited_front)
+            }
             #[cfg(feature = "format-msgpack")]
             StreamSplit::Msgpack => self.run(buf, mark, each, Self::pack_front),
         };
@@ -610,6 +620,43 @@ impl Scanner {
             }
         }
     }
+
+    /// [`pack_front`](Self::pack_front) under the stream's limits.
+    #[cfg(feature = "format-msgpack")]
+    fn limited_front<'b>(&mut self, rest: &'b [u8]) -> Front<'b> {
+        match self.pack_run(rest, 0) {
+            PackStep::End(end) if end <= self.max => Front::Record(&rest[..end], end),
+            PackStep::End(_) => Front::Stop(0),
+            PackStep::More(at) => {
+                self.seen = at;
+                Front::Stop(0)
+            }
+            PackStep::Bad { .. } => {
+                self.forget_pack();
+                Front::Stop(0)
+            }
+        }
+    }
+
+    /// Scan `buf` from `at` for the end of the `MessagePack` value in progress,
+    /// under the stream's limits.
+    #[cfg(feature = "format-msgpack")]
+    fn pack_run(&mut self, buf: &[u8], at: usize) -> PackStep {
+        match &mut self.limits {
+            None => self.pack.run(buf, at),
+            Some(limits) => self.pack.run_within(limits, buf, at),
+        }
+    }
+
+    /// Forget the `MessagePack` value in progress, and the budget it spent.
+    #[cfg(feature = "format-msgpack")]
+    fn forget_pack(&mut self) {
+        self.pack.reset();
+        if let Some(limits) = &mut self.limits {
+            limits.rewind();
+        }
+    }
+
     /// Every step the inlined path in [`next`](Self::next) doesn't take.
     #[inline(never)]
     fn slow(&mut self, buf: &[u8], eof: bool) -> ScanStep {
@@ -681,7 +728,7 @@ impl Scanner {
         self.value = None;
         self.array = ArrayAt::Open;
         #[cfg(feature = "format-msgpack")]
-        self.pack.reset();
+        self.forget_pack();
         self.junk = false;
     }
 
@@ -786,7 +833,7 @@ impl Scanner {
                     }
                 }
                 #[cfg(feature = "format-msgpack")]
-                Skip::Pack => match self.pack.run(buf, 0) {
+                Skip::Pack => match self.pack_run(buf, 0) {
                     PackStep::End(end) => {
                         self.skip = Skip::Off;
                         (end, true)
@@ -1264,7 +1311,7 @@ impl Scanner {
             self.seen = 0;
             return ScanStep::Skip { consume: buf.len() };
         }
-        match self.pack.run(buf, self.seen.min(buf.len())) {
+        match self.pack_run(buf, self.seen.min(buf.len())) {
             PackStep::End(end) => {
                 self.seen = 0;
                 if end > self.max {
@@ -1281,7 +1328,7 @@ impl Scanner {
                 // that value's oversize event, a header cut at `at` included.
                 if eof && buf.len() > self.max {
                     self.seen = 0;
-                    self.pack.reset();
+                    self.forget_pack();
                     return ScanStep::Oversize {
                         consume: buf.len(),
                         len: wide(buf.len()),

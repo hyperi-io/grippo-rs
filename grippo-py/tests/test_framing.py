@@ -256,6 +256,46 @@ def test_malformed_json_and_a_cut_array_are_items() -> None:
     assert cut == [CutFrame(5)]
 
 
+def test_msgpack_limits_drop_the_rest_of_the_stream_at_the_value_past_them() -> None:
+    """A value with more containers or values than the limits allow is malformed."""
+    nested = b"\x91\x91\xc0"
+    # The third container opens at offset 5, after the 3 bytes of the first value.
+    items = Scanner("msgpack", max_depth=2).feed(nested + b"\x91\x91\x91\xc0" + b"\xc0")
+    assert items[0] == nested
+    assert isinstance(items[1], MalformedFrame) and items[1].offset == 5
+    assert len(items) == 2
+    # Past the default 64 only a higher limit frames it.
+    deep = b"\x91" * 100 + b"\xc0"
+    assert Scanner("msgpack", max_depth=100).feed(deep) == [deep]
+    (bad,) = Scanner("msgpack").feed(deep)
+    assert isinstance(bad, MalformedFrame) and bad.offset == 64
+    # A value is its own count and every item of every array and map in it.
+    items = Scanner("msgpack", max_values=3).feed(b"\x92\x01\x02\x93\x01\x02\x03\xc0")
+    assert items[0] == b"\x92\x01\x02"
+    assert isinstance(items[1], MalformedFrame) and items[1].offset == 3
+    assert len(items) == 2
+    # A header that declares more is refused before its items arrive.
+    (bad,) = Scanner("msgpack", max_values=1000).feed(b"\xdd\xff\xff\xff\xff")
+    assert isinstance(bad, MalformedFrame) and bad.offset == 0
+
+
+def test_msgpack_limits_reach_the_writer_and_the_file_readers() -> None:
+    writer = Writer("msgpack", max_values=3)
+    assert writer.frame(b"\x92\x01\x02") == b"\x92\x01\x02"
+    with pytest.raises(WriteError):
+        writer.frame(b"\x93\x01\x02\x03")
+    out = io.BytesIO()
+    with pytest.raises(WriteError):
+        write_frames([b"\x91\x91\xc0"], out, "msgpack", max_depth=1)
+    stream = b"\x92\x01\x02\x91\x01"
+    assert list(frames(io.BytesIO(stream), "msgpack", max_values=3)) == [
+        b"\x92\x01\x02",
+        b"\x91\x01",
+    ]
+    (bad,) = frames(io.BytesIO(b"\x93\x01\x02\x03"), "msgpack", max_values=3)
+    assert isinstance(bad, MalformedFrame)
+
+
 @pytest.mark.parametrize(
     ("call", "error"),
     [

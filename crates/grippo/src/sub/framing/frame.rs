@@ -42,7 +42,7 @@ pub use json::{JsonPointer, JsonPointerConfig, PointerError};
 #[cfg(feature = "framing")]
 pub use json::{RS, Scan, Step as JsonStep};
 #[cfg(all(feature = "framing", feature = "format-msgpack"))]
-pub(crate) use msgpack::{Pack, PackStep};
+pub(crate) use msgpack::{Limits, Pack, PackStep};
 #[cfg(feature = "framing")]
 pub use stream::{CarriageReturns, StreamConfig, StreamEncoding, StreamSplit};
 
@@ -324,6 +324,12 @@ impl FramingConfig {
                 ("framing.max_lines", c.max_lines),
                 ("framing.max_bytes", c.max_bytes),
                 ("framing.timeout_ms", millis(c.timeout_ms)),
+            ],
+            #[cfg(all(feature = "framing", feature = "format-msgpack"))]
+            Self::Stream(c) if c.split == StreamSplit::Msgpack => vec![
+                ("framing.max_bytes", c.max_bytes),
+                ("framing.max_depth", c.max_depth),
+                ("framing.max_values", c.max_values),
             ],
             #[cfg(feature = "framing")]
             Self::Stream(c) => vec![("framing.max_bytes", c.max_bytes)],

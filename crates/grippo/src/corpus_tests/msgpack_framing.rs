@@ -318,3 +318,189 @@ fn msgpack_splits_real_fluent_bit_records_where_rmpv_ends_them() {
     });
     tally.finish("msgpack-framing");
 }
+
+/// What rmpv reads of a value: how many values it holds, itself and every
+/// item of every array and map in it, and how many containers nest.
+fn rmpv_shape(value: &rmpv::ValueRef<'_>) -> (usize, usize) {
+    use rmpv::ValueRef::{Array, Map};
+    let (items, below): (usize, usize) = match value {
+        Array(items) => items
+            .iter()
+            .map(rmpv_shape)
+            .fold((0, 0), |(n, d), (m, e)| (n + m, d.max(e))),
+        Map(pairs) => pairs
+            .iter()
+            .flat_map(|(k, v)| [k, v])
+            .map(rmpv_shape)
+            .fold((0, 0), |(n, d), (m, e)| (n + m, d.max(e))),
+        _ => return (1, 0),
+    };
+    (1 + items, 1 + below)
+}
+
+/// A budget of exactly the values the richest of Fluent Bit's records holds,
+/// and a depth of exactly its deepest, frame every record as the defaults do.
+/// One value less of either drops the stream at the first record that holds
+/// it, at every read size, and the records before it are out.
+#[test]
+fn msgpack_limits_stop_at_the_record_rmpv_counts_past_them() {
+    let mut tally = Tally::default();
+    for_each_record("msgpack-stream", |r| {
+        let stream = r.bytes;
+        let ends = rmpv_ends(stream);
+        let records = values(stream, &ends);
+        let shapes: Vec<(usize, usize)> = records
+            .iter()
+            .map(|record| {
+                let mut rest = *record;
+                rmpv_shape(&rmpv::decode::read_value_ref(&mut rest).unwrap())
+            })
+            .collect();
+        let most = shapes.iter().map(|s| s.0).max().unwrap();
+        let deepest = shapes.iter().map(|s| s.1).max().unwrap();
+        assert!(
+            most > 3 && deepest > 1,
+            "records of {most} values, {deepest} deep"
+        );
+        let want: Vec<StreamFrame<Vec<u8>>> = records
+            .iter()
+            .map(|record| StreamFrame::Record(record.to_vec()))
+            .collect();
+        let at = |limit: &dyn Fn(&(usize, usize)) -> bool| shapes.iter().position(limit).unwrap();
+        let rows = [
+            ("the exact limits", most, deepest, None),
+            (
+                "one value fewer",
+                most - 1,
+                deepest,
+                Some(at(&|s| s.0 == most)),
+            ),
+            (
+                "one level fewer",
+                most,
+                deepest - 1,
+                Some(at(&|s| s.1 == deepest)),
+            ),
+        ];
+        for (name, max_values, max_depth, stops) in rows {
+            let c = StreamConfig {
+                max_depth,
+                max_values,
+                ..config(MB)
+            };
+            for size in SIZES {
+                let Some(got) = tally.caught("msgpack-limits", r, || read(&c, stream, size)) else {
+                    continue;
+                };
+                let ok = stops.map_or_else(
+                    || got == want,
+                    |n| {
+                        let start = ends[n] - records[n].len();
+                        got.len() == n + 1
+                            && got[..n] == want[..n]
+                            && matches!(
+                                got[n],
+                                StreamFrame::Malformed { offset, .. }
+                                    if (start..ends[n]).contains(&usize::try_from(offset).unwrap())
+                            )
+                    },
+                );
+                if !ok {
+                    let why = apart(&got, &want);
+                    tally.problem("msgpack-limits", r, &format!("{name}, read {size}: {why}"));
+                }
+            }
+        }
+    });
+    tally.finish("msgpack-limits");
+}
+
+/// Each encoding of the test suite, alone and under 1,000 one-item arrays,
+/// frames under the exact values and depth rmpv counts in it and is dropped
+/// under one fewer of either, at every read size.
+#[test]
+fn msgpack_limits_hold_each_encoding_of_the_test_suite_to_its_size() {
+    const WRAP: usize = 1_000;
+    let mut tally = Tally::default();
+    for_each_record("msgpack", |r| {
+        let mut tried = 0;
+        for (n, encoding) in encodings(r.bytes).iter().enumerate() {
+            let at = Record {
+                line: n + 1,
+                bytes: encoding,
+                ..*r
+            };
+            let mut rest = encoding.as_slice();
+            let Ok(value) = rmpv::decode::read_value_ref(&mut rest) else {
+                continue;
+            };
+            let (values, depth) = rmpv_shape(&value);
+            tried += 1;
+            let wrapped = [vec![0x91; WRAP], encoding.clone()].concat();
+            // The stream, the limits and whether they frame it.
+            let mut rows = vec![
+                ("exact", encoding, depth, values, true),
+                (
+                    "wrapped, exact",
+                    &wrapped,
+                    WRAP + depth,
+                    WRAP + values,
+                    true,
+                ),
+                (
+                    "wrapped, a level fewer",
+                    &wrapped,
+                    WRAP + depth - 1,
+                    WRAP + values,
+                    false,
+                ),
+                (
+                    "wrapped, a value fewer",
+                    &wrapped,
+                    WRAP + depth,
+                    WRAP + values - 1,
+                    false,
+                ),
+            ];
+            if depth > 1 {
+                rows.push(("one level fewer", encoding, depth - 1, values, false));
+            }
+            if values > 1 {
+                rows.push(("one value fewer", encoding, depth, values - 1, false));
+            }
+            for (name, stream, max_depth, max_values, frames) in rows {
+                let c = StreamConfig {
+                    max_depth,
+                    max_values,
+                    ..config(MB)
+                };
+                let want = if frames {
+                    vec![StreamFrame::Record(stream.clone())]
+                } else {
+                    Vec::new()
+                };
+                for size in SIZES {
+                    let Some(got) = tally.caught("msgpack-limits", &at, || read(&c, stream, size))
+                    else {
+                        continue;
+                    };
+                    let ok = if frames {
+                        got == want
+                    } else {
+                        matches!(got.as_slice(), [StreamFrame::Malformed { offset, .. }]
+                            if usize::try_from(*offset).unwrap() < stream.len())
+                    };
+                    if !ok {
+                        tally.problem(
+                            "msgpack-limits",
+                            &at,
+                            &format!("{name}, read {size}: {got:?}"),
+                        );
+                    }
+                }
+            }
+        }
+        assert!(tried > 200, "{tried} encodings read by rmpv");
+    });
+    tally.finish("msgpack-limits");
+}
