@@ -22,11 +22,11 @@ use grippo::format::{
 };
 use grippo::number::{Number, NumberReading};
 use grippo::parse::{
-    ChainError as RustChainError, DECODE_MAX_BYTES, FallbackConfig, FieldBuffers, FieldSink, FieldValue, Fields, Hint,
-    ParseConfig, ParseError, ParseOutcome, ParsePlan as RustPlan, ParseStatus, Parsed, Parser,
-    PlanError as RustPlanError, Resolve, ResolveError as RustResolveError, Settings, Trace,
-    TraceEvent, TraceFailure, TraceInput, TraceStep as RustStep,
-    valid_parser_name as rust_valid_parser_name,
+    ChainError as RustChainError, DECODE_MAX_BYTES, FallbackConfig, FieldBuffers, FieldSink,
+    FieldValue, Fields, Hint, ParseConfig, ParseError, ParseOutcome, ParsePlan as RustPlan,
+    ParseStatus, Parsed, Parser, PlanError as RustPlanError, Resolve,
+    ResolveError as RustResolveError, Settings, Trace, TraceEvent, TraceFailure, TraceInput,
+    TraceStep as RustStep, valid_parser_name as rust_valid_parser_name,
 };
 use grippo::strmatch::Signature;
 use grippo::{Classify, ErrorClass, Tier};
@@ -44,7 +44,7 @@ use serde_json::Value;
 use crate::errors::{classed, guarded, set_class};
 use crate::fields::readable;
 use crate::framing::locked;
-use crate::framing::{FrameState, frames_or_error, framed, instant, released};
+use crate::framing::{FrameState, framed, frames_or_error, instant, released};
 use crate::gil::{detached, detached_over};
 use crate::mapping::mapping_json;
 use crate::walk::to_python;
@@ -880,8 +880,7 @@ impl ParsePlan {
         candidates: Option<Vec<String>>,
     ) -> PyResult<Self> {
         guarded(|| {
-            let mut config = ParseConfig::from_chain(chain)
-                .map_err(|e| chain_error(&e))?;
+            let mut config = ParseConfig::from_chain(chain).map_err(|e| chain_error(&e))?;
             if let Some(settings) = settings {
                 let map: Settings = serde_json::from_value(json_object(settings)?)
                     .map_err(|e| PyValueError::new_err(e.to_string()))?;

@@ -8,14 +8,14 @@
 
 //! `grippo._grippo`, re-exported by the `grippo` Python package.
 
-mod compose;
 mod charset;
+mod compose;
 mod decode;
 mod errors;
 mod expr;
 mod fields;
-mod framing;
 mod formats;
+mod framing;
 mod gil;
 mod grok;
 mod indices;
@@ -27,14 +27,14 @@ mod records;
 mod scrub_more;
 mod signature;
 mod strmatch;
-mod text;
 mod tables;
+mod text;
 mod time;
 mod timeerrors;
 mod tree;
 mod walk;
-mod zones;
 mod xml;
+mod zones;
 
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};

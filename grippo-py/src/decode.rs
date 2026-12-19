@@ -32,7 +32,10 @@ fn decode_error(e: &ParseError) -> PyErr {
         ParseError::Limit { what } => ("limit", None, Some(*what)),
         _ => ("other", None, None),
     };
-    classed(DecodeError::new_err((e.to_string(), kind, offset, reason)), e)
+    classed(
+        DecodeError::new_err((e.to_string(), kind, offset, reason)),
+        e,
+    )
 }
 
 /// A decoding layer, built once and shared.

@@ -20,8 +20,8 @@ use grippo::scrub::{
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::types::{
-    PyAnyMethods, PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyList, PyListMethods,
-    PyMapping, PyModule, PyModuleMethods, PyString, PyTuple, PyTypeMethods,
+    PyAnyMethods, PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyList, PyListMethods, PyMapping,
+    PyModule, PyModuleMethods, PyString, PyTuple, PyTypeMethods,
 };
 use pyo3::{Bound, PyAny, PyResult, Python, pyclass, pymethods};
 

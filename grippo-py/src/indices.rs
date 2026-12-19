@@ -113,7 +113,10 @@ impl Marks {
     }
 
     fn find(&self, byte: usize) -> Option<&(usize, usize, usize)> {
-        let at = self.marks.binary_search_by_key(&byte, |&(at, ..)| at).ok()?;
+        let at = self
+            .marks
+            .binary_search_by_key(&byte, |&(at, ..)| at)
+            .ok()?;
         self.marks.get(at)
     }
 

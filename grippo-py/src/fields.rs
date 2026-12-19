@@ -12,8 +12,8 @@
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
-use grippo::LiteralSet as RustLiteralSet;
 use grippo::Hint;
+use grippo::LiteralSet as RustLiteralSet;
 use grippo::field::{Edge, FIELDS, Field as GrokField, Scan, checked, field, validator};
 use grippo::strmatch::StrMatcher as RustMatcher;
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -124,7 +124,11 @@ impl Field {
     /// in the order they appear: `(?<![0-9])` for `IPV4`'s start.
     #[getter]
     fn edges(&self) -> Vec<&'static str> {
-        self.grok.edges().into_iter().map(Edge::lookaround).collect()
+        self.grok
+            .edges()
+            .into_iter()
+            .map(Edge::lookaround)
+            .collect()
     }
 
     /// How often the field is wrong when it takes a value, on grippo's

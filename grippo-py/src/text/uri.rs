@@ -21,10 +21,10 @@ use pyo3::{
 };
 
 use super::{PercentError, choice, row};
-use crate::indices::Indices;
 use crate::errors::{classed, guarded};
 use crate::fields::readable;
 use crate::gil::detached_over;
+use crate::indices::Indices;
 
 /// Add the URI functions and `WhatwgUri` to the module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

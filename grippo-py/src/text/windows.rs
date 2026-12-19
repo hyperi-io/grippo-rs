@@ -15,10 +15,10 @@ use pyo3::types::{PyAnyMethods, PyModule, PyModuleMethods, PyString};
 use pyo3::{Bound, PyAny, PyResult, Python, pyfunction, wrap_pyfunction};
 
 use super::{choice, row};
-use crate::indices::Indices;
 use crate::errors::guarded;
 use crate::fields::readable;
 use crate::gil::detached_over;
+use crate::indices::Indices;
 
 /// Add the command-line readers to the module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

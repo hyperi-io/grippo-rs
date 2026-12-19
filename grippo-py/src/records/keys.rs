@@ -17,10 +17,10 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::types::{PyAnyMethods, PyBytes, PyModule, PyModuleMethods, PyString};
 use pyo3::{Bound, PyAny, PyErr, PyResult, pyclass, pyfunction, pymethods, wrap_pyfunction};
 
-use crate::indices::Indices;
 use crate::errors::guarded;
 use crate::expr::json_bytes;
 use crate::gil::detached_over;
+use crate::indices::Indices;
 use crate::paths::{Fault, Read, into_found, read_raw};
 use crate::row_type;
 

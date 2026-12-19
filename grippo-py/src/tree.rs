@@ -166,19 +166,11 @@ fn node_offsets(node: &RustNode, out: &mut Vec<usize>) {
 }
 
 /// `node` and everything below it as `Node`s.
-fn build<'py>(
-    py: Python<'py>,
-    node: &RustNode,
-    index: &Marks,
-) -> PyResult<Bound<'py, Node>> {
+fn build<'py>(py: Python<'py>, node: &RustNode, index: &Marks) -> PyResult<Bound<'py, Node>> {
     stacker::maybe_grow(RED_ZONE, SEGMENT, || build_level(py, node, index))
 }
 
-fn build_level<'py>(
-    py: Python<'py>,
-    node: &RustNode,
-    index: &Marks,
-) -> PyResult<Bound<'py, Node>> {
+fn build_level<'py>(py: Python<'py>, node: &RustNode, index: &Marks) -> PyResult<Bound<'py, Node>> {
     let children = node
         .children
         .iter()

@@ -14,9 +14,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use grippo::Classify;
 use pyo3::types::PyAnyMethods;
-use pyo3::{Bound, PyAny, PyErr, PyResult, Python};
 #[cfg(debug_assertions)]
 use pyo3::types::{PyModule, PyModuleMethods};
+use pyo3::{Bound, PyAny, PyErr, PyResult, Python};
 #[cfg(debug_assertions)]
 use pyo3::{pyfunction, wrap_pyfunction};
 
