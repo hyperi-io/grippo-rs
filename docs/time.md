@@ -217,6 +217,6 @@ Every optional section prints, since an instant in a zone has every field. Each 
 
 ### Formats built at run time
 
-`FormatCache` holds formats a caller gets as text per record, such as a format argument. `cache.time_format(dialect, text)` and `cache.render_format(dialect, text)` build a text the first time it is asked for and share it after, as an `Arc`. It keeps up to `limit` texts each, 1,024 by default. Past that a text is built each time and not kept, so a stream of distinct formats can't grow it. A format that doesn't build isn't kept.
+`FormatCache` holds formats a caller gets as text per record, such as a format argument. `cache.time_format(dialect, text)` and `cache.render_format(dialect, text)` build a text the first time it is asked for and share it after, as an `Arc`. It keeps up to `limit` texts each, 1,024 by default. Past that a text is built each time and not kept, so a stream of distinct formats can't grow it. A format that doesn't build isn't kept. A pattern that comes with each document, such as `yyyy-MM-dd'T'HH:mm[:ss[.SSSSSSSSS]]XXXXX['['VV']']` (java.time's `ISO_ZONED_DATE_TIME`) or the same without the offset (`ISO_LOCAL_DATE_TIME`), is built once and shared.
 
 See [grok](grok.md) for `%{:ts:date(...)}` and `%{:ts:chrono(...)}`, which read timestamps inside a pattern.

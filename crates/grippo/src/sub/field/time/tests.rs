@@ -1388,7 +1388,87 @@ const JAVA_ROWS: &[(&str, &str, i8, Option<&str>)] = &[
         0,
         Some("2026-01-16T08:00:00Z"),
     ),
+    // `ZonedDateTime.parse` reads `ISO_ZONED_DATE_TIME`, written here as the pattern
+    // `ISO_ZONED`: the offset is required, the seconds, the fraction and `[zone]` are not.
+    (
+        ISO_ZONED,
+        "2011-12-03T10:15:30+01:00",
+        5,
+        Some("2011-12-03T09:15:30Z"),
+    ),
+    (
+        ISO_ZONED,
+        "2011-12-03T10:15:30Z",
+        5,
+        Some("2011-12-03T10:15:30Z"),
+    ),
+    (
+        ISO_ZONED,
+        "2011-12-03T10:15:30.123456789-05:30",
+        0,
+        Some("2011-12-03T15:45:30.123456789Z"),
+    ),
+    (
+        ISO_ZONED,
+        "2011-12-03T10:15+01:00",
+        0,
+        Some("2011-12-03T09:15:00Z"),
+    ),
+    (
+        ISO_ZONED,
+        "2011-12-03T10:15:30+01:00:30",
+        0,
+        Some("2011-12-03T09:15:00Z"),
+    ),
+    (
+        ISO_ZONED,
+        "2011-12-03T10:15:30Z[UTC]",
+        5,
+        Some("2011-12-03T10:15:30Z"),
+    ),
+    (ISO_ZONED, "2011-12-03T10:15:30", 0, None),
+    (ISO_ZONED, "2011-12-03 10:15:30+01:00", 0, None),
+    (ISO_ZONED, "2011-12-03T10:15:30+01:00[", 0, None),
+    (ISO_ZONED, "2011-12-03T10:15:30+01:00 ", 0, None),
+    (ISO_ZONED, "2011-12-03T25:15:30+01:00", 0, None),
+    // `LocalDateTime.parse` reads `ISO_LOCAL_DATE_TIME`, which has no offset, so the default
+    // zone places it.
+    (
+        ISO_LOCAL,
+        "2011-12-03T10:15:30",
+        5,
+        Some("2011-12-03T05:15:30Z"),
+    ),
+    (
+        ISO_LOCAL,
+        "2011-12-03T10:15",
+        0,
+        Some("2011-12-03T10:15:00Z"),
+    ),
+    (
+        ISO_LOCAL,
+        "2011-12-03T10:15:30.5",
+        0,
+        Some("2011-12-03T10:15:30.5Z"),
+    ),
+    (
+        ISO_LOCAL,
+        "2011-12-03T10:15:30.123456789",
+        0,
+        Some("2011-12-03T10:15:30.123456789Z"),
+    ),
+    (ISO_LOCAL, "2011-12-03T10:15:30+01:00", 0, None),
+    (ISO_LOCAL, "2011-12-03T24:00:00", 0, None),
+    (ISO_LOCAL, "2011-02-30T10:15:30", 0, None),
+    (ISO_LOCAL, "2011-12-03", 0, None),
 ];
+
+/// `DateTimeFormatter.ISO_ZONED_DATE_TIME` as a pattern: the offset as `appendOffsetId` writes
+/// it, and an optional zone id after it.
+const ISO_ZONED: &str = "yyyy-MM-dd'T'HH:mm[:ss[.SSSSSSSSS]]XXXXX['['VV']']";
+
+/// `DateTimeFormatter.ISO_LOCAL_DATE_TIME` as a pattern.
+const ISO_LOCAL: &str = "yyyy-MM-dd'T'HH:mm[:ss[.SSSSSSSSS]]";
 
 #[test]
 fn java_patterns_read_to_the_right_instant() {
@@ -3152,6 +3232,81 @@ fn a_format_cache_builds_each_text_once() {
         }
     });
     assert_eq!(shared.len(), (10, 0));
+}
+
+/// `ZonedDateTime.parse` with a region id after an offset that the zone has at that time.
+#[cfg(feature = "time-tz")]
+#[test]
+fn a_java_pattern_reads_a_zone_id_after_the_offset() {
+    let d = TimeDefaults::default();
+    for (input, want) in [
+        (
+            "2011-12-03T10:15:30+01:00[Europe/Paris]",
+            Some("2011-12-03T09:15:30Z"),
+        ),
+        (
+            "2011-07-03T10:15:30+02:00[Europe/Paris]",
+            Some("2011-07-03T08:15:30Z"),
+        ),
+        ("2011-12-03T10:15:30Z[UTC]", Some("2011-12-03T10:15:30Z")),
+        ("2011-12-03T10:15:30+01:00[Mars/Olympus_Mons]", None),
+        ("2011-12-03T10:15:30+01:00[europe/paris]", None),
+        ("2011-12-03T10:15:30+01:00[]", None),
+    ] {
+        let got = parse_time(&java(ISO_ZONED), input.as_bytes(), &d);
+        assert_eq!(got.ok(), want.map(utc), "{input}");
+    }
+}
+
+/// A pattern that arrives with each document is built once and kept up to the limit, and a stream
+/// of patterns seen once can't grow the cache past it.
+#[test]
+fn a_format_cache_bounds_the_patterns_a_stream_of_documents_brings() {
+    use std::sync::Arc;
+    const LIMIT: usize = 8;
+    let cache = FormatCache::new(LIMIT);
+    let d = TimeDefaults::default();
+    let mut kept: Vec<Arc<TimeFormat>> = Vec::new();
+    for i in 0..400_u32 {
+        let (pattern, input, want) = match i % 4 {
+            0 => (
+                ISO_ZONED.to_owned(),
+                "2011-12-03T10:15:30+01:00".to_owned(),
+                "2011-12-03T09:15:30Z",
+            ),
+            1 => (
+                ISO_LOCAL.to_owned(),
+                "2011-12-03T10:15:30".to_owned(),
+                "2011-12-03T10:15:30Z",
+            ),
+            2 => (
+                "dd/MM/yyyy".to_owned(),
+                "03/12/2011".to_owned(),
+                "2011-12-03T00:00:00Z",
+            ),
+            _ => (
+                format!("yyyy-MM-dd'x{i}'"),
+                format!("2011-12-03x{i}"),
+                "2011-12-03T00:00:00Z",
+            ),
+        };
+        let format = cache.time_format(StrptimeDialect::Java, &pattern).unwrap();
+        assert_eq!(
+            parse_time(&format, input.as_bytes(), &d),
+            Ok(utc(want)),
+            "{pattern}"
+        );
+        if i < 3 {
+            kept.push(format);
+        } else if i % 4 != 3 {
+            assert!(
+                Arc::ptr_eq(&format, &kept[usize::try_from(i % 4).unwrap()]),
+                "{pattern}"
+            );
+        }
+        assert!(cache.len().0 <= LIMIT, "{} patterns held", cache.len().0);
+    }
+    assert_eq!(cache.len(), (LIMIT, 0));
 }
 
 /// Formats from a consumer's corpus, one per line before a tab, in the file
