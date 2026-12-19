@@ -697,7 +697,7 @@ Where a command ends:
 - A quote right after a credential key that closes the quote the key opened, with another pair after it, ends an empty value, so `msg="password: " other=visible` keeps `other=visible`. Where the quote is left open on the rest of the line it opens the value instead, so `x='password: ' a="hunter2"'` masks `hunter2`. Inside a JSON string a `\"` string left open after it masks to the close of that string.
 - A closed `"` or `'` stays around the mask: `password="x"` becomes `password="[MASK]"`. A custom mask is escaped for the quotes it sits in.
 - A credential pair's value that is exactly a boolean literal holds one bit and stays. The literals are `true`, `false`, `yes`, `no`, `on`, `off`, `0` and `1`, in any case, quoted or bare, so `TrustServerCertificate=no` and `password=yes` are left. A structured field under a credential name is still masked.
-- `PWD=` in a sudo entry, `TTY=pts/0 ; PWD=/var/www/app ; USER=root`, is the working directory and is left alone. A `PWD=` anywhere else, a connection string's `Uid=sa;PWD=...;` included, is a password.
+- `PWD=` in a sudo entry, `alice : PWD=/ ; USER=root` with or without `TTY=pts/0 ; ` first, is the working directory. A `PWD=` anywhere else, a connection string's `Uid=sa;PWD=...;` included, is a password.
 
 ## Text, names and repeat scrubs
 
@@ -763,7 +763,7 @@ These pass through the default policy.
 
 Escapes and characters:
 
-- A JSON `\u` escape in a key reads as the character it writes, in text and in a field name alike. An ANSI colour sequence, `ESC [` and `m`, inside a key or between a key, its separator and its value is skipped and stays in the text. Other terminal sequences are no gap.
+- A JSON `\u` escape in a key reads as the character it writes, in text and in a field name alike. An ANSI colour sequence, `ESC [` and `m`, inside a key, between a key, its separator and its value, or closing an unquoted value is skipped and stays in the text, so `password=ESC[31mhunter2ESC[0m` masks to `password=ESC[31m[MASK]ESC[0m` and the colour still resets. Other terminal sequences are no gap.
 - The 30 characters searched for a keyword count neither a combining mark nor a character that prints nothing, and at most 120 are read. A token another layer wrote counts as one, whatever its rule id, so `creditcard: seen, 4111111111111111` keeps its anchor once `seen` is masked.
 - A field's key counts as a word before its value, split at `_`, `-` and case. `{"pan": "4111111111111111"}` and `{"ccNum": ...}` are anchored.
 - An address's domain parts at any dot [IDNA](uri.md) reads as one (U+3002, U+FF0E, U+FF61), and its last part holds a letter.

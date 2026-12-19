@@ -10637,3 +10637,35 @@ fn a_torn_json_list_layer_fails_closed() {
         assert!(report.count(FIELD_RULE, FindKind::Malformed) > 0, "{doc}");
     }
 }
+
+/// Through every layer, a coloured pair's value is masked, the colour
+/// sequences around it stay, and a second pass changes nothing. The first row
+/// is structlog's coloured console pair, cited in the field layer's test.
+#[test]
+fn a_coloured_pair_masks_its_value_and_keeps_its_colour() {
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    for (text, want) in [
+        (
+            "\x1b[36mpassword\x1b[0m=\x1b[35mhunter2Zx9\x1b[0m \x1b[36muser\x1b[0m=\x1b[35malice\x1b[0m",
+            "\x1b[36mpassword\x1b[0m=\x1b[35m[CREDENTIAL_FIELD_REDACTED]\x1b[0m \x1b[36muser\x1b[0m=\x1b[35malice\x1b[0m",
+        ),
+        (
+            "token=\x1b[31mghp_abcdefghijklmnopqrstuvwxyz0123456789\x1b[0m",
+            "token=\x1b[31m[CREDENTIAL_FIELD_REDACTED]\x1b[0m",
+        ),
+        (
+            "\x1b[1;31mpassword\x1b[0m: \x1b[33mhunter2Zx9\x1b[0m, user: bob",
+            "\x1b[1;31mpassword\x1b[0m: \x1b[33m[CREDENTIAL_FIELD_REDACTED]\x1b[0m, user: bob",
+        ),
+    ] {
+        let out = s
+            .scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
+            .map(String::from_utf8)
+            .transpose()
+            .unwrap();
+        assert_eq!(out.as_deref(), Some(want), "{text:?}");
+        let again = s.scrub_text_with(want.as_bytes(), &mut scratch, &mut report);
+        assert_eq!(again, None, "{want:?}");
+    }
+}
