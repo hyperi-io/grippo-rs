@@ -10569,6 +10569,7 @@ fn a_json_list_in_a_layer_masks_as_the_list_alone() {
     let field = LayerPlan::from_chain(r#"ndjson > field("doc"):ndjson"#, &registry).unwrap();
     let first = LayerPlan::from_chain("ndjson", &registry).unwrap();
     let debconf = corpus::file_bytes("jc", "tests/fixtures/generic/debconf-show.json");
+    // nosemgrep: generic.secrets.security.detected-generic-secret.detected-generic-secret
     let secret = "aL8ei2iereuzee7cuJ6Cahjah1ixee2ah"; // gitleaks:allow
     let docs = [
         String::from_utf8(debconf).unwrap(),
