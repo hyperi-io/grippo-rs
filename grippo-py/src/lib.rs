@@ -16,6 +16,7 @@ mod mapping;
 mod paths;
 mod pathset;
 mod strmatch;
+mod text;
 mod tree;
 mod walk;
 
@@ -829,6 +830,7 @@ fn grippo_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     strmatch::register(m)?;
     expr::register(m)?;
     tree::register(m)?;
+    text::register(m)?;
     #[cfg(debug_assertions)]
     errors::register(m)?;
     m.add_function(wrap_pyfunction!(gil::detached_calls, m)?)?;

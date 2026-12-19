@@ -9,11 +9,23 @@
 """Types for the compiled binding."""
 
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from ipaddress import IPv4Address, IPv6Address
 from typing import Literal, Self, TypeAlias, final
 
 from grippo._errors import Refusal
 from grippo._paths import Found
 from grippo._rows import Count, RuleId, Skipped, StandIn, Stats
+from grippo._text_types import (
+    Arg,
+    Client,
+    Device,
+    DomainSplit,
+    IpText,
+    JavaParts,
+    Os,
+    UriRef,
+    UserAgent,
+)
 
 __all__ = [
     "FIELD_NAMES",
@@ -49,6 +61,32 @@ __all__ = [
     "rule_token",
     "url_passwords",
     "url_userinfos",
+    "IpNetwork",
+    "IpSet",
+    "UaParser",
+    "WhatwgUri",
+    "convert_narrow",
+    "convert_parse_bool",
+    "convert_parse_float",
+    "convert_parse_int",
+    "convert_parse_ip",
+    "convert_to_bool",
+    "convert_to_float",
+    "convert_to_int",
+    "convert_to_ip",
+    "convert_truncate",
+    "domain_split",
+    "domain_split_with",
+    "html_strip_html",
+    "uri_extension",
+    "uri_java_parts",
+    "uri_percent_decode",
+    "uri_split",
+    "uri_whatwg_parse",
+    "windows_argv",
+    "windows_normalized",
+    "windows_powershell_args",
+    "windows_powershell_normalized",
 ]
 
 FIELD_NAMES: tuple[str, ...]
@@ -922,3 +960,381 @@ class PathSet:
             TypeError: For a record that isn't a `Mapping`.
             ValueError: For an `int` of more digits than Python converts.
         """
+
+def convert_parse_int(
+    text: str,
+    *,
+    syntax: Literal[
+        "hex_or_decimal", "auto_radix", "decimal", "java"
+    ] = "hex_or_decimal",
+) -> int:
+    """Return `text` as an `int`.
+
+    `hex_or_decimal` reads `0x` hex or decimal after trimming white space.
+    `auto_radix` reads the base from a `0b`, `0o` or `0x` prefix, or a leading
+    `0` as octal. `decimal` reads an optional sign and decimal digits. `java`
+    reads `Long.decode` and `Long.parseLong`. Only `hex_or_decimal` trims.
+
+    Raises:
+        ConvertError: `out_of_range` for a number past 64 bits, `not_integer`
+            for any other text.
+        ValueError: For a `syntax` that isn't listed.
+    """
+
+def convert_parse_float(
+    text: str, *, width: int = 64, syntax: Literal["rust", "java"] = "rust"
+) -> float:
+    """Return `text` as a `float` held at `width` bits, 32 or 64.
+
+    The Rust reading trims white space and takes `1e3`, `.5`, `inf` and `NaN`.
+    The Java reading takes `NaN` and `Infinity`, and an `f`, `F`, `d` or `D` suffix.
+
+    Raises:
+        ConvertError: `not_float` for text that isn't a number.
+        ValueError: For a `width` other than 32 or 64, or an unlisted `syntax`.
+    """
+
+def convert_parse_bool(text: str, *, syntax: Literal["rust", "java"] = "rust") -> bool:
+    """Return `text` as a `bool`: `true` or `false` in any ASCII case.
+
+    The Rust reading trims white space and the Java reading doesn't.
+
+    Raises:
+        ConvertError: `not_boolean` for any other text.
+    """
+
+def convert_parse_ip(text: str, *, syntax: Literal["rust", "java"] = "rust") -> IpText:
+    """Return `text` as an IP address, with the text it was read from.
+
+    The Rust reading trims white space. The Java reading keeps a zone after
+    an IPv6 address's `%` in `text` and leaves it out of `addr`.
+
+    Raises:
+        ConvertError: `not_ip` for text that isn't an address.
+    """
+
+def convert_to_int(value: object) -> int:
+    """Return `value` as an `int`: an `int`, or a `str` read as `parse_int` reads it.
+
+    A `float` is never whole here, so use `truncate`.
+
+    Raises:
+        ConvertError: `not_integer` for a `float`, `bool`, `None`, list, tuple,
+            dict or `str` that isn't an integer, and `out_of_range` for an
+            `int` past 64 bits.
+        TypeError: For a value of any other type.
+    """
+
+def convert_to_float(value: object, *, width: int = 64) -> float:
+    """Return `value` as a `float` held at `width` bits: a number, or a `str` read as `parse_float` reads it.
+
+    Raises:
+        ConvertError: `not_float` for a `bool`, `None`, list, tuple, dict or
+            `str` that isn't a number.
+        TypeError: For a value of any other type.
+    """
+
+def convert_to_bool(value: object) -> bool:
+    """Return `value` as a `bool`: a `bool`, or a `str` read as `parse_bool` reads it.
+
+    Raises:
+        ConvertError: `not_boolean` for anything else, a number included.
+        TypeError: For a value of any other type.
+    """
+
+def convert_to_ip(value: object) -> IpText:
+    """Return `value`, a `str`, as an IP address.
+
+    Raises:
+        ConvertError: `not_ip` for anything else.
+        TypeError: For a value of a type that isn't `None`, `bool`, `int`,
+            `float`, `str`, list, tuple or dict.
+    """
+
+def convert_truncate(value: float) -> int:
+    """Return `value` cut toward zero to an `int`.
+
+    Raises:
+        ConvertError: `out_of_range` outside 64 bits, an infinity included,
+            and `not_integer` for `nan`.
+    """
+
+def convert_narrow(value: float, *, width: int = 64) -> float:
+    """Return `value` held at `width` bits.
+
+    At 32, the `float` nearest the shortest decimal of the nearest single, so
+    `0.1` stays `0.1`.
+    """
+
+def domain_split(
+    name: str, *, case: Literal["fold", "as_given"] = "fold"
+) -> DomainSplit | None:
+    """Return `name` split at its public suffix, or None.
+
+    `fold` folds ASCII letters for the lookup, so the spans keep the case written.
+    `as_given` looks the bytes up as written, so `UK` reads as an unlisted suffix.
+    None for an empty name, one past 253 bytes or one that starts with a dot.
+    One trailing dot is dropped and left out of every part.
+    """
+
+def domain_split_with(
+    name: str,
+    *,
+    name_is_suffix: Literal["suffix_only", "whole", "error"] = "suffix_only",
+    trailing_dot: Literal["strip", "keep", "error"] = "strip",
+) -> DomainSplit | None:
+    """Return `name` split under rules, ASCII letters folded for the lookup, or None.
+
+    `name_is_suffix` is what a name that is itself a suffix gives: the suffix
+    alone, the whole name as both parts, or None. `trailing_dot` is what one
+    trailing dot does: dropped, kept on the suffix and registrable domain, or
+    None.
+    """
+
+def html_strip_html(text: str) -> str:
+    """Return `text` with its markup removed and its character references decoded.
+
+    Read as a search index's HTML character filter reads it: a newline for each
+    block element tag, nothing for an inline one, and `script` and `style`
+    dropped. Text with no `<` or no `>` keeps its markup.
+    """
+
+def uri_split(uri: str) -> UriRef:
+    """Return `uri` split into its parts per RFC 3986's generic syntax.
+
+    Any text splits, and nothing is checked or normalised.
+    """
+
+def uri_extension(path: str) -> str | None:
+    """Return the text after the last `.` of `path`'s last segment, or None."""
+
+def uri_percent_decode(
+    text: str,
+    mode: Literal["form", "uri", "lenient"] = "lenient",
+    *,
+    plus: Literal["space", "literal"] | None = None,
+    bad_escape: Literal["error", "keep"] | None = None,
+    utf8: Literal["error", "replace"] | None = None,
+) -> str:
+    """Return `text` with its `%XX` escapes decoded.
+
+    `form` reads `+` as a space and raises on a bad escape. `uri` leaves `+`
+    and raises. `lenient` leaves `+`, keeps a bad escape and never raises.
+    Bad UTF-8 becomes U+FFFD. `plus`, `bad_escape` and `utf8` each override one
+    part of the mode.
+
+    Raises:
+        PercentError: For a `%` without two hex digits after it under
+            `bad_escape="error"`, and for decoded bytes that aren't UTF-8 under
+            `utf8="error"`.
+    """
+
+def uri_java_parts(text: str) -> JavaParts | None:
+    """Return `text`'s parts as `java.net.URI` reads them, or `java.net.URL` where `URI` throws.
+
+    None where both throw or the text is empty.
+    """
+
+@final
+class WhatwgUri:
+    """An absolute URL parsed and normalised per the WHATWG URL Standard."""
+
+    @property
+    def href(self) -> str:
+        """Return the normalised URL."""
+
+    @property
+    def scheme(self) -> str:
+        """Return the scheme, lower-cased, without its `:`."""
+
+    @property
+    def username(self) -> str:
+        """Return the username, still percent-encoded, empty where there's none."""
+
+    @property
+    def password(self) -> str:
+        """Return the password, still percent-encoded, empty where there's none."""
+
+    @property
+    def host(self) -> str | None:
+        """Return the host as serialised: ASCII, dotted decimal or bracketed IPv6."""
+
+    @property
+    def port(self) -> int | None:
+        """Return the written port, None where omitted or the scheme's default."""
+
+    @property
+    def port_or_known(self) -> int | None:
+        """Return the written port, else the default of a scheme the standard knows one for."""
+
+    @property
+    def path(self) -> str:
+        """Return the path, still percent-encoded."""
+
+    @property
+    def query(self) -> str | None:
+        """Return the text after the `?`, still percent-encoded."""
+
+    @property
+    def fragment(self) -> str | None:
+        """Return the text after the `#`, still percent-encoded."""
+
+    def query_pairs(self) -> list[tuple[str, str]]:
+        """Return the query as decoded `application/x-www-form-urlencoded` pairs.
+
+        In written order, with repeated names kept.
+        """
+
+def uri_whatwg_parse(text: str) -> WhatwgUri | None:
+    """Return `text` parsed as an absolute URL, or None where the standard fails it.
+
+    A relative reference fails.
+    """
+
+def windows_argv(
+    line: str, *, rule: Literal["crt", "pair_closes"] = "crt"
+) -> list[tuple[int, int]]:
+    """Return the `(start, end)` span of each argument of `line`, the program name first.
+
+    Read as the Microsoft C runtime reads them, spans in `str` indices. `rule`
+    is what `""` inside a quoted run reads as: `crt` is one literal quote with
+    the run staying open, `pair_closes` is one literal quote and the run closing.
+    """
+
+def windows_normalized(
+    line: str, *, rule: Literal["crt", "pair_closes"] = "crt"
+) -> list[Arg]:
+    """Return an `Arg(span, value)` for each argument of `line`, read by `rule`.
+
+    The value is the text the program receives. Case isn't folded.
+    """
+
+def windows_powershell_args(text: str) -> list[tuple[int, int]]:
+    """Return the `(start, end)` span of each word of the PowerShell command `text`."""
+
+def windows_powershell_normalized(text: str) -> list[Arg]:
+    """Return an `Arg(span, value)` for each word of `text`, with PowerShell's reading.
+
+    A Unicode dash starts a parameter as `-` does, smart quotes quote, and a
+    backtick escapes.
+    """
+
+@final
+class UaParser:
+    """A user agent rule table built once, safe to share between threads."""
+
+    def __new__(cls, rules: Mapping[str, object] | str | bytes) -> Self:
+        """Build every rule of `rules`.
+
+        `rules` is a `dict` laid out as uap-core's `regexes.yaml`
+        (`user_agent_parsers`, `os_parsers` and `device_parsers` lists), or its
+        JSON text.
+
+        Raises:
+            UaError: For a rule whose regex doesn't build.
+            ValueError: For `rules` that isn't a rule table.
+        """
+
+    def parse(self, ua: str) -> Client:
+        """Return the browser, operating system and device `ua` names, each None where no rule matched."""
+
+    def user_agent(self, ua: str) -> UserAgent | None:
+        """Return the browser `ua` names, or None."""
+
+    def os(self, ua: str) -> Os | None:
+        """Return the operating system `ua` names, or None."""
+
+    def device(self, ua: str) -> Device | None:
+        """Return the device `ua` names, or None."""
+
+    def tier_counts(
+        self, domain: Literal["user_agent", "os", "device"]
+    ) -> dict[str, int]:
+        """Return how many of a rule list's rules run on each tier, as `{tier: count}`."""
+
+@final
+class IpNetwork:
+    """An IPv4 or IPv6 network: an address and a prefix length.
+
+    The address keeps its host bits as written, so `192.168.0.1/24` and
+    `192.168.0.0/24` are two values that hold the same addresses. `masked`
+    clears them.
+    """
+
+    def __new__(cls, addr: str | IPv4Address | IPv6Address, prefix_len: int) -> Self:
+        """Build the network of `addr` and its first `prefix_len` bits.
+
+        Raises:
+            IpNetworkError: For a prefix past the family's width.
+            ValueError: For text that isn't an address, or a prefix outside 0 to 255.
+        """
+
+    @staticmethod
+    def parse(text: str | bytes) -> IpNetwork:
+        """Return the network `text` writes: an address, a `/` and a length.
+
+        Raises:
+            IpNetworkError: For text that isn't a network in CIDR notation.
+        """
+
+    @property
+    def addr(self) -> str:
+        """Return the address as written, host bits and all."""
+
+    @property
+    def prefix_len(self) -> int:
+        """Return the prefix length."""
+
+    def masked(self) -> IpNetwork:
+        """Return the network with its host bits cleared."""
+
+    def contains(self, ip: str | IPv4Address | IPv6Address) -> bool:
+        """Return True when `ip` is in the network.
+
+        An address of the other family never is, an IPv4-mapped IPv6 address
+        against an IPv4 network included.
+
+        Raises:
+            ValueError: For text that isn't an address.
+        """
+
+    def contains_network(self, other: IpNetwork) -> bool:
+        """Return True when every address of `other` is in this network."""
+
+    def __contains__(self, ip: str | IPv4Address | IPv6Address, /) -> bool: ...
+    def __hash__(self) -> int: ...
+
+@final
+class IpSet:
+    """The addresses a list of networks, addresses and range names holds.
+
+    Compiled once, so `contains` is one binary search. The range names are
+    `loopback`, `unspecified`, `multicast`, `link_local_unicast`,
+    `link_local_multicast`, `interface_local_multicast`, `private`, `unicast`,
+    `global_unicast` and `public`.
+    """
+
+    def __new__(
+        cls, entries: Iterable[str], *, families: Literal["mapped", "apart"] = "mapped"
+    ) -> Self:
+        """Build the set `entries` hold.
+
+        With `mapped`, an IPv4 address and its IPv4-mapped IPv6 form are one
+        address, as Elasticsearch reads them. With `apart`, they are two
+        address spaces.
+
+        Raises:
+            IpSetError: For the first entry that is none of a range name, an
+                address or a network, and for a prefix length on an IPv4-mapped
+                address under `mapped`.
+            TypeError: For one `str` in place of an iterable.
+        """
+
+    def contains(self, ip: str | IPv4Address | IPv6Address) -> bool:
+        """Return True when any entry holds `ip`.
+
+        Raises:
+            ValueError: For text that isn't an address.
+        """
+
+    def __contains__(self, ip: str | IPv4Address | IPv6Address, /) -> bool: ...

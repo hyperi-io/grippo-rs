@@ -10,7 +10,7 @@
 
 import importlib.metadata as _metadata
 
-from grippo import expr
+from grippo import convert, domain, expr, html, ip, ua, uri, windows
 from grippo._errors import GrippoError, PanicError, Refusal
 from grippo._grippo import (
     FIELD_NAMES,
@@ -95,7 +95,11 @@ __all__ = [
     "StandIn",
     "StrMatcher",
     "ValueProgram",
+    "convert",
+    "domain",
     "expr",
+    "html",
+    "ip",
     "is_credential_name",
     "known_rules",
     "mask_text",
@@ -106,6 +110,9 @@ __all__ = [
     "present_text",
     "read_path",
     "rule_token",
+    "ua",
+    "uri",
     "url_passwords",
     "url_userinfos",
+    "windows",
 ]
