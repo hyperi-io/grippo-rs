@@ -54,8 +54,8 @@ use super::written::Written;
 use super::{Role, ScrubError};
 use crate::sub::core::space::{json_space, skip_space};
 use crate::sub::kernel::kernel::lower::{FOLD_BYTES, lower_part};
-use skeleton::{escape_before, escape_len, is_joiner, may_escape, sgr_before, sgr_len, skeleton};
-pub(super) use skeleton::{is_mark, skeleton as key_skeleton};
+pub(super) use skeleton::{Shadowed, is_mark, shadows, skeleton as key_skeleton};
+use skeleton::{code_before, code_len, escape_before, escape_len, is_joiner, may_escape, skeleton};
 
 mod skeleton;
 
@@ -456,8 +456,8 @@ impl CredentialMatcher {
         self.may_name_in_unplain(text)
     }
 
-    /// [`CredentialMatcher::may_name_in`] for text with an escape, a colour
-    /// sequence or a character past ASCII in it.
+    /// [`CredentialMatcher::may_name_in`] for text with an escape, a terminal
+    /// code or a character past ASCII in it.
     fn may_name_in_unplain(&self, text: &str) -> bool {
         if may_escape(text) {
             return true;
@@ -1331,12 +1331,12 @@ fn key_follows(after: &str) -> bool {
 }
 
 /// Where the key starting at `from` ends, read forward as [`key_len`] reads
-/// one back: key characters, `\uXXXX` escapes and ANSI colour sequences.
+/// one back: key characters, `\uXXXX` escapes and terminal codes.
 fn key_end_from(text: &str, from: usize) -> usize {
     let mut at = from;
     loop {
         let rest = &text[at..];
-        let escape = escape_len(rest).max(sgr_len(rest));
+        let escape = escape_len(rest).max(code_len(rest.as_bytes()));
         if escape > 0 {
             at += escape;
         } else if let Some(c) = rest.chars().next().filter(|&c| is_key_char(c)) {
@@ -1958,7 +1958,7 @@ fn mask_bearer<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> Cow<'a, st
             continue;
         };
         let value_end = bare_value_end(text, gap_end, writes.quote(text, gap_end), is_space);
-        let token_end = before_sgr(text, gap_end, value_end);
+        let token_end = before_codes(text, gap_end, value_end);
         if token_end == gap_end {
             from = found + 1;
             continue;
@@ -1972,9 +1972,10 @@ fn mask_bearer<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> Cow<'a, st
         let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
         buf.push_str(&text[copied..found]);
         buf.push_str("bearer");
-        // A gap holding a colour sequence is kept whole, so the colours around the token stay.
+        // A gap holding a terminal code is kept whole, so the colours around the token stay.
         let gap = &text[found + 6..gap_end];
-        buf.push_str(if gap.contains('\x1b') { gap } else { " " });
+        let coded = gap.contains(['\x1b', '\\']);
+        buf.push_str(if coded { gap } else { " " });
         let to = buf.len();
         cover.write(buf, mask, token);
         n.wrote(found..token_end, to..buf.len());
@@ -2002,8 +2003,10 @@ fn mask_header_schemes<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> Co
             from += 1;
         }
         match bytes.get(from) {
-            // A blank past ASCII, such as U+00A0, and a colour sequence may come before the scheme too.
-            Some(&b) if !b.is_ascii() || b == 0x1b => from = skip_gap(text, from, is_blank),
+            // A blank past ASCII, such as U+00A0, and a terminal code may come before the scheme too.
+            Some(&b) if !b.is_ascii() || matches!(b, 0x1b | b'\\') => {
+                from = skip_gap(text, from, is_blank);
+            }
             Some(&b) if opens_scheme(b) => {}
             _ => continue,
         }
@@ -2028,7 +2031,7 @@ fn mask_header_schemes<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> Co
 /// and ends, on the scheme's line.
 ///
 /// The credential is a token68 of 8 bytes or more, ended by white space,
-/// punctuation, an ANSI colour sequence or the text's end, with two of lower
+/// punctuation, a terminal code or the text's end, with two of lower
 /// case, upper case and digits in it after its first byte, so `Basic tier`,
 /// `Token required` and `Basic Enterprise` hold none. Colour sequences may
 /// sit among the blanks before it and inside it, but don't count towards it.
@@ -2053,12 +2056,12 @@ fn scheme_credential(text: &str, from: usize) -> Option<(usize, usize)> {
     let mut end = run_end(start);
     let mut len = end - start;
     let mut held = classes(bytes.get(start + 1..end).unwrap_or_default());
-    while let sgr @ 1.. = sgr_len(&text[end..])
-        && let next = run_end(end + sgr)
-        && next > end + sgr
+    while let code @ 1.. = code_len(&bytes[end..])
+        && let next = run_end(end + code)
+        && next > end + code
     {
-        held |= classes(&bytes[end + sgr..next]);
-        len += next - end - sgr;
+        held |= classes(&bytes[end + code..next]);
+        len += next - end - code;
         end = next;
     }
     while bytes.get(end) == Some(&b'=') {
@@ -2066,7 +2069,7 @@ fn scheme_credential(text: &str, from: usize) -> Option<(usize, usize)> {
     }
     // A `\"` closes a string held inside a JSON string.
     let ended = text[end..].starts_with("\\\"")
-        || sgr_len(&text[end..]) > 0
+        || code_len(&bytes[end..]) > 0
         || text[end..].chars().next().is_none_or(|c| {
             c.is_whitespace() || matches!(c, ',' | ';' | '"' | '\'' | ')' | ']' | '}')
         });
@@ -2112,7 +2115,7 @@ pub(crate) fn scheme_secret_bytes(value: &[u8]) -> &[u8] {
 }
 
 /// The next `bearer`, in any case, at or after `from` with no word character
-/// before it or before the ANSI colour sequences that open it.
+/// before it or before the terminal codes that open it.
 fn find_bearer(text: &str, from: usize) -> Option<usize> {
     let bytes = text.as_bytes();
     memchr::memchr2_iter(b'b', b'B', bytes.get(from..)?)
@@ -2120,7 +2123,7 @@ fn find_bearer(text: &str, from: usize) -> Option<usize> {
         .find(|&i| {
             text.get(i..i + 6)
                 .is_some_and(|w| w.eq_ignore_ascii_case("bearer"))
-                && text[..before_sgr(text, 0, i)]
+                && text[..before_codes(text, 0, i)]
                     .chars()
                     .next_back()
                     .is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
@@ -3332,12 +3335,12 @@ fn separator_len(bytes: &[u8], at: usize, separator: Separator) -> Option<usize>
     }
 }
 
-/// `text` without the blanks, characters that print nothing and ANSI colour sequences at its end.
+/// `text` without the blanks, characters that print nothing and terminal codes at its end.
 fn trim_gap_end(text: &str, gap: fn(char) -> bool) -> &str {
     let mut rest = text;
     loop {
         let trimmed = rest.trim_end_matches(gap);
-        let sgr = sgr_before(trimmed);
+        let sgr = code_before(trimmed.as_bytes());
         if sgr == 0 {
             return trimmed;
         }
@@ -3345,43 +3348,40 @@ fn trim_gap_end(text: &str, gap: fn(char) -> bool) -> &str {
     }
 }
 
-/// Where `text[from..end]` ends without the ANSI colour sequences at its end.
-fn before_sgr(text: &str, from: usize, mut end: usize) -> usize {
-    while end > from && text.as_bytes()[end - 1] == b'm' {
-        let sgr @ 1.. = sgr_before(&text[from..end]) else {
-            break;
-        };
-        end -= sgr;
+/// Where `text[from..end]` ends without the terminal codes at its end.
+fn before_codes(text: &str, from: usize, mut end: usize) -> usize {
+    while let code @ 1.. = code_before(&text.as_bytes()[from..end]) {
+        end -= code;
     }
     end
 }
 
-/// The first byte at or after `from` that is no blank, character that prints nothing or ANSI colour sequence.
+/// The first byte at or after `from` that is no blank, character that prints nothing or terminal code.
 fn skip_gap(text: &str, from: usize, gap: fn(char) -> bool) -> usize {
     let mut at = from;
     loop {
         at = scan_until(text, at, |c| !gap(c));
-        let sgr = sgr_len(&text[at..]);
-        if sgr == 0 {
+        let code = code_len(&text.as_bytes()[at..]);
+        if code == 0 {
             return at;
         }
-        at += sgr;
+        at += code;
     }
 }
 
-/// As [`skip_gap`], `None` when the gap holds nothing but ANSI colour
-/// sequences, which print no space between the words either side of it.
+/// As [`skip_gap`], `None` when the gap holds nothing but terminal codes,
+/// which print no space between the words either side of it.
 fn spaced_gap(text: &str, from: usize, gap: fn(char) -> bool) -> Option<usize> {
     let end = skip_gap(text, from, gap);
-    let mut colour = from;
-    while let sgr @ 1.. = sgr_len(&text[colour..]) {
-        colour += sgr;
+    let mut coded = from;
+    while let code @ 1.. = code_len(&text.as_bytes()[coded..]) {
+        coded += code;
     }
-    (end > colour).then_some(end)
+    (end > coded).then_some(end)
 }
 
 /// The bytes of the key that ends `text[from..end]`: key characters, `\uXXXX`
-/// escapes and ANSI colour sequences, read from the end, stopping after a
+/// escapes and terminal codes, read from the end, stopping after a
 /// URL escape of a character no key holds, wherever it starts.
 fn key_len(text: &str, from: usize, end: usize) -> usize {
     let before = &text[from..end];
@@ -3390,7 +3390,7 @@ fn key_len(text: &str, from: usize, end: usize) -> usize {
         if url_break_before(&text[..from + rest.len()]) {
             return before.len() - rest.len();
         }
-        let escape = escape_before(rest).max(sgr_before(rest));
+        let escape = escape_before(rest).max(code_before(rest.as_bytes()));
         if escape > 0 {
             rest = &rest[..rest.len() - escape];
         } else if let Some(c) = rest.chars().next_back().filter(|&c| is_key_char(c)) {
@@ -4710,7 +4710,7 @@ impl<'a> Values<'a> {
                 end = if cookie > from { Some(cookie) } else { end };
             } else if let Some(scheme_end) = end.filter(|&scheme_end| scheme_end > from)
                 && (header == Header::Authorization
-                    || is_auth_scheme(&self.text[from..before_sgr(self.text, from, scheme_end)]))
+                    || is_auth_scheme(&self.text[from..before_codes(self.text, from, scheme_end)]))
             {
                 end = Some(self.credentials(scheme_end, separator));
             }
@@ -4719,8 +4719,8 @@ impl<'a> Values<'a> {
                 end = (limit > from).then_some(limit);
             }
         }
-        // A colour sequence closing the value stays in the text, as in `x=\x1b[31my\x1b[0m`.
-        let end = end.map(|end| before_sgr(self.text, from, end));
+        // A terminal code closing the value stays in the text, as in `x=\x1b[31my\x1b[0m`.
+        let end = end.map(|end| before_codes(self.text, from, end));
         let low = end.unwrap_or(from);
         Read {
             end,
@@ -5828,7 +5828,7 @@ impl TinyBytes {
 }
 
 /// Whether `text` is plain: ASCII with no `\` and no ESC byte, so no escape,
-/// colour sequence or character of another script can read in it. Plain text
+/// terminal code or character of another script can read in it. Plain text
 /// takes none of the paths those need.
 pub(crate) fn is_plain(text: &[u8]) -> bool {
     #[cfg(test)]

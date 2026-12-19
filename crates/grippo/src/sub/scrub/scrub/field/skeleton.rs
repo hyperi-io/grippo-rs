@@ -19,6 +19,7 @@
 //! before are dropped.
 
 use std::borrow::Cow;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use unicode_security::confusable_detection::skeleton as confusable;
@@ -70,41 +71,163 @@ pub(super) fn escape_len(text: &str) -> usize {
     usize::from(code_unit(text).is_some()) * 6
 }
 
-/// Whether `b` may sit in the parameters of an SGR sequence.
-const fn is_sgr_param(b: u8) -> bool {
-    b.is_ascii_digit() || b == b';'
+/// The length of the opening of a terminal code at the start of `bytes`:
+/// `ESC [`, or that ESC as a JSON escape, `\u001b[` or `\u001B[`. 0 for none.
+const fn code_open(bytes: &[u8]) -> usize {
+    match bytes {
+        [0x1b, b'[', ..] => 2,
+        [b'\\', b'u', b'0', b'0', b'1', b'b' | b'B', b'[', ..] => 7,
+        _ => 0,
+    }
 }
 
-/// The length of the ANSI colour sequence, `ESC [` parameters `m`, at the start of `text`, or 0.
-pub(super) fn sgr_len(text: &str) -> usize {
-    let bytes = text.as_bytes();
-    if !bytes.starts_with(b"\x1b[") {
+/// Whether `b` ends a control sequence. `\`, which no terminal uses, is left
+/// out, so it never reads the start of a JSON-escaped ESC into the code before it.
+const fn is_final(b: u8) -> bool {
+    matches!(b, 0x40..=0x5b | 0x5d..=0x7e)
+}
+
+/// The length of the terminal code at the start of `bytes`, or 0: a complete
+/// control sequence, which draws no text, as a colour `ESC [ 31 m` or an
+/// erase `ESC [ K` is, its ESC raw or JSON-escaped.
+pub(in crate::sub::scrub::scrub) fn code_len(bytes: &[u8]) -> usize {
+    let open = code_open(bytes);
+    if open == 0 {
         return 0;
     }
-    let params = bytes[2..].iter().take_while(|&&b| is_sgr_param(b)).count();
-    if bytes.get(2 + params) == Some(&b'm') {
-        3 + params
-    } else {
-        0
+    let mut at = open;
+    for held in [is_param, is_intermediate] {
+        at += bytes[at..].iter().take_while(|&&b| held(b)).count();
+    }
+    match bytes.get(at) {
+        Some(&b) if is_final(b) => at + 1,
+        _ => 0,
     }
 }
 
-/// The length of the ANSI colour sequence ending `text`, or 0.
-pub(super) fn sgr_before(text: &str) -> usize {
-    let bytes = text.as_bytes();
-    let Some((&b'm', head)) = bytes.split_last() else {
+/// Whether `b` is a parameter byte of a control sequence, which come before
+/// its intermediate bytes. `:` and `=` are left out, so a separator is never
+/// read into a code.
+const fn is_param(b: u8) -> bool {
+    matches!(b, b'0'..=b'9' | b';' | b'<' | b'>' | b'?')
+}
+
+/// Whether `b` is an intermediate byte of a control sequence, which come before its final byte.
+const fn is_intermediate(b: u8) -> bool {
+    matches!(b, 0x20..=0x2f)
+}
+
+/// The length of the terminal code, as [`code_len`] reads one, ending `bytes`, or 0.
+#[inline]
+pub(super) fn code_before(bytes: &[u8]) -> usize {
+    // A code's last two bytes are a `[`, parameter or intermediate byte, all
+    // under 0x40 but `[`, and a final byte: a letter before a letter settles it.
+    match *bytes {
+        [.., before, last] if (before < 0x40 || before == b'[') && is_final(last) => {
+            code_ending(bytes)
+        }
+        _ => 0,
+    }
+}
+
+/// [`code_before`] once its last two bytes may end a code.
+#[inline(never)]
+fn code_ending(bytes: &[u8]) -> usize {
+    let mut head = &bytes[..bytes.len() - 1];
+    for held in [is_intermediate, is_param] {
+        let run = head.iter().rev().take_while(|&&b| held(b)).count();
+        head = &head[..head.len() - run];
+    }
+    let open = if head.ends_with(b"\x1b[") {
+        2
+    } else if head.ends_with(b"\\u001b[") || head.ends_with(b"\\u001B[") {
+        7
+    } else {
         return 0;
     };
-    let params = head.iter().rev().take_while(|&&b| is_sgr_param(b)).count();
-    let open = head.len() - params;
-    if head[..open].ends_with(b"\x1b[") {
-        params + 3
-    } else {
-        0
+    open + bytes.len() - head.len()
+}
+
+/// What a shadow blanks in `bytes`, in order: each terminal code, as
+/// [`code_len`] reads one.
+fn blanks(bytes: &[u8]) -> impl Iterator<Item = Range<usize>> {
+    let mut hits = memchr::memchr2_iter(0x1b, b'\\', bytes);
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        // One search over the text, so a path full of `\` costs no restart at each.
+        for i in hits.by_ref() {
+            if i < at {
+                continue;
+            }
+            let len = code_len(&bytes[i..]);
+            if len > 0 {
+                at = i + len;
+                return Some(i..at);
+            }
+        }
+        None
+    })
+}
+
+/// The start of a JSON-escaped ESC.
+static ESCAPED_ESC: LazyLock<memchr::memmem::Finder<'static>> =
+    LazyLock::new(|| memchr::memmem::Finder::new(b"\\u001"));
+
+/// Whether a shadow of `bytes` differs from them: they hold what [`blanks`]
+/// reads. Whole-text searches settle most texts, a Windows path's `\` among them.
+pub(in crate::sub::scrub::scrub) fn shadows(bytes: &[u8]) -> bool {
+    let may = memchr::memchr(0x1b, bytes).is_some() || ESCAPED_ESC.find(bytes).is_some();
+    may && blanks(bytes).next().is_some()
+}
+
+/// A text a layer reads through its shadow: the text with each terminal code
+/// blanked to as many spaces, so a value next to one reads as it would with
+/// none, at the same offsets.
+pub(in crate::sub::scrub::scrub) trait Shadowed: ToOwned {
+    /// The shadow, and each blank as its place in it and in `self`. `None` when there is none.
+    fn shadow(&self) -> Option<(Self::Owned, Vec<(Range<usize>, usize)>)>;
+
+    /// Put each blanked run of `self` back into `out` where `codes` says it sits.
+    fn restore(&self, out: &mut Self::Owned, codes: &[(Range<usize>, usize)]);
+}
+
+impl Shadowed for [u8] {
+    fn shadow(&self) -> Option<(Vec<u8>, Vec<(Range<usize>, usize)>)> {
+        let codes: Vec<_> = blanks(self)
+            .map(|span| (span.clone(), span.start))
+            .collect();
+        if codes.is_empty() {
+            return None;
+        }
+        let mut shadow = self.to_vec();
+        for (span, _) in &codes {
+            shadow[span.clone()].fill(b' ');
+        }
+        Some((shadow, codes))
+    }
+
+    fn restore(&self, out: &mut Vec<u8>, codes: &[(Range<usize>, usize)]) {
+        for (span, at) in codes {
+            out[span.clone()].copy_from_slice(&self[*at..*at + span.len()]);
+        }
     }
 }
 
-/// Whether `text` holds a byte that may start an escape or a colour sequence, a `\u` or an ESC.
+impl Shadowed for str {
+    fn shadow(&self) -> Option<(String, Vec<(Range<usize>, usize)>)> {
+        let (shadow, codes) = self.as_bytes().shadow()?;
+        // A blank replaces ASCII, so the shadow is as valid as the text.
+        Some((String::from_utf8(shadow).ok()?, codes))
+    }
+
+    fn restore(&self, out: &mut String, codes: &[(Range<usize>, usize)]) {
+        for (span, at) in codes {
+            out.replace_range(span.clone(), &self[*at..*at + span.len()]);
+        }
+    }
+}
+
+/// Whether `text` holds a byte that may start an escape or a terminal code, a `\u` or an ESC.
 pub(super) fn may_escape(text: &str) -> bool {
     let bytes = text.as_bytes();
     let mut at = 0;
@@ -120,7 +243,7 @@ pub(super) fn may_escape(text: &str) -> bool {
 
 /// `name` with each JSON `\uXXXX` escape read as the character it writes, a
 /// surrogate pair as one character and a lone surrogate as U+FFFD, and each
-/// ANSI colour sequence dropped.
+/// terminal code dropped.
 fn unescape(name: &str) -> Cow<'_, str> {
     if !may_escape(name) {
         return Cow::Borrowed(name);
@@ -128,9 +251,9 @@ fn unescape(name: &str) -> Cow<'_, str> {
     let mut out = String::with_capacity(name.len());
     let mut rest = name;
     while let Some(c) = rest.chars().next() {
-        let sgr = sgr_len(rest);
-        if sgr > 0 {
-            rest = &rest[sgr..];
+        let code = code_len(rest.as_bytes());
+        if code > 0 {
+            rest = &rest[code..];
             continue;
         }
         let Some(unit) = code_unit(rest) else {

@@ -2883,6 +2883,10 @@ fn long_lines(k: usize) -> Vec<String> {
         "password: \"".repeat(10_000 * k),
         "token=".repeat(20_000 * k),
         "bearer ".repeat(15_000 * k),
+        "Bearer\x1b[0m ".repeat(10_000 * k),
+        "x=\x1b[".repeat(20_000 * k),
+        "token=\\u001b[1".repeat(10_000 * k),
+        "X-Upstream: \x1b[1mBasic ".repeat(5_000 * k),
         "password: \"".to_string() + &"\\".repeat(100_000 * k),
         "password: \"".to_string() + &"\\\"".repeat(50_000 * k),
         "password=\"".to_string() + &"\\\"".repeat(50_000 * k),
@@ -3102,7 +3106,9 @@ fn next_head_by_words(text: &str, from: usize, separator: Separator) -> Option<H
             start += 2;
             continue;
         }
-        let after_key = text[..start].chars().next_back().is_some_and(is_key_char)
+        // A terminal code read from `from` on is a unit of the key it sits in, whatever its last byte.
+        let after_key = (text[..start].chars().next_back().is_some_and(is_key_char)
+            || code_before(&text.as_bytes()[from..start]) > 0)
             && !url_break_before(&text[..start]);
         let unit = key_unit(&text[start..]);
         if unit == 0 {
@@ -3150,18 +3156,18 @@ fn next_head_by_words(text: &str, from: usize, separator: Separator) -> Option<H
     None
 }
 
-/// The bytes of the key character, `\uXXXX` escape or ANSI colour sequence at the start of `rest`, or 0.
+/// The bytes of the key character, `\uXXXX` escape or terminal code at the start of `rest`, or 0.
 fn key_unit(rest: &str) -> usize {
+    let code = code_len(rest.as_bytes());
+    if code > 0 {
+        return code;
+    }
     let escaped = rest.starts_with("\\u")
         && rest
             .get(2..6)
             .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()));
     if escaped {
         return 6;
-    }
-    let sgr = sgr_len(rest);
-    if sgr > 0 {
-        return sgr;
     }
     rest.chars()
         .next()
@@ -3170,10 +3176,48 @@ fn key_unit(rest: &str) -> usize {
 }
 
 const HEAD_ALPHABET: &[&str] = &[
-    "a", "key", "b1", "_", "-", ".", ":", "::", "=", "==", "=>", " ", "\t", "\"", "'", "\u{a0}",
-    "\u{1c}", "é", "\n", ",", "{", "\u{202f}", "\u{201d}", "\u{201c}", "\u{5bc6}", "\u{662}",
-    "\u{ff1a}", "\u{ff1d}", ":=", "::=", "%3D", "%3a", "%253D", "\\u0061", "\\u00", "u0061",
-    "\u{200b}", "\x1b[0m", "\x1b[3", "m",
+    "a",
+    "key",
+    "b1",
+    "_",
+    "-",
+    ".",
+    ":",
+    "::",
+    "=",
+    "==",
+    "=>",
+    " ",
+    "\t",
+    "\"",
+    "'",
+    "\u{a0}",
+    "\u{1c}",
+    "é",
+    "\n",
+    ",",
+    "{",
+    "\u{202f}",
+    "\u{201d}",
+    "\u{201c}",
+    "\u{5bc6}",
+    "\u{662}",
+    "\u{ff1a}",
+    "\u{ff1d}",
+    ":=",
+    "::=",
+    "%3D",
+    "%3a",
+    "%253D",
+    "\\u0061",
+    "\\u00",
+    "u0061",
+    "\u{200b}",
+    "\x1b[0m",
+    "\x1b[3",
+    "m",
+    "\x1b[K",
+    "\\u001b[1m",
 ];
 
 proptest::proptest! {
@@ -3549,14 +3593,33 @@ fn ansi_colour_sequences_around_a_key_and_value_do_not_hide_the_value() {
     ] {
         assert_eq!(masked(&text), want, "{text:?}");
     }
-    // Only a colour sequence is skipped: a cursor movement is no gap.
-    assert_eq!(masked("password\x1b[2K=hunter2"), "password\x1b[2K=hunter2");
+    // Any complete control sequence is skipped as a colour is: an erase, and a JSON-escaped one.
+    for (text, want) in [
+        (
+            "password\x1b[2K=hunter2".to_owned(),
+            format!("password\x1b[2K={MASK}"),
+        ),
+        (
+            "password=\x1b[01;31m\x1b[Khunter2\x1b[m\x1b[K next".to_owned(),
+            format!("password=\x1b[01;31m\x1b[K{MASK}\x1b[m\x1b[K next"),
+        ),
+        (
+            r#"{"msg":"\u001b[36mpassword\u001b[0m=\u001b[35mhunter2\u001b[0m"}"#.to_owned(),
+            format!(r#"{{"msg":"\u001b[36mpassword\u001b[0m=\u001b[35m{MASK}\u001b[0m"}}"#),
+        ),
+    ] {
+        assert_eq!(masked(&text), want, "{text:?}");
+    }
+    // An ESC with no complete sequence after it is no gap.
+    for text in ["password\x1b=hunter2", "password\x1b[2\u{e9}=hunter2"] {
+        assert_eq!(masked(text), text, "{text:?}");
+    }
     assert_eq!(joined_words("pass\x1b[1;32mword"), "password");
     assert!(is_credential_name("pass\x1b[0mword", ""));
 }
 
-/// An ANSI colour sequence around a scheme with no key before it, or inside
-/// its credential, leaves the credential masked, and a sequence outside the
+/// A terminal code around a scheme with no key before it, or inside its
+/// credential, leaves the credential masked, and a code outside the
 /// credential stays in the text.
 #[test]
 fn ansi_colour_sequences_around_a_scheme_with_no_key_do_not_hide_its_credential() {
@@ -3605,17 +3668,43 @@ fn ansi_colour_sequences_around_a_scheme_with_no_key_do_not_hide_its_credential(
             "X-Upstream: Basic dXNlcjpw\x1b[1mYXNz\x1b[0m end".to_owned(),
             format!("X-Upstream: Basic {MASK}\x1b[0m end"),
         ),
+        // An erase is a code as a colour is, and grep's reset stays outside the mask.
+        (
+            "Bearer\x1b[2K secret123".to_owned(),
+            format!("bearer\x1b[2K {MASK}"),
+        ),
+        (
+            "Bearer \x1b[01;31m\x1b[Ksecret123\x1b[m\x1b[K next".to_owned(),
+            format!("bearer \x1b[01;31m\x1b[K{MASK}\x1b[m\x1b[K next"),
+        ),
+        (
+            "X-Upstream: Basic \x1b[01;31m\x1b[KdXNlcjpwYXNz\x1b[m\x1b[K".to_owned(),
+            format!("X-Upstream: Basic \x1b[01;31m\x1b[K{MASK}\x1b[m\x1b[K"),
+        ),
+        // A JSON-escaped ESC opens a code as a raw one does.
+        (
+            r#"{"msg":"Bearer\u001b[0m secret123"}"#.to_owned(),
+            format!(r#"{{"msg":"bearer\u001b[0m {MASK}"}}"#),
+        ),
+        (
+            r#"{"msg":"X-Upstream: Basic\u001B[0m dXNlcjpwYXNz"}"#.to_owned(),
+            format!(r#"{{"msg":"X-Upstream: Basic\u001B[0m {MASK}"}}"#),
+        ),
+        (
+            r#"{"msg":"X-Upstream: \u001b[31mBasic dXNlcjpwYXNz\u001b[0m"}"#.to_owned(),
+            format!(r#"{{"msg":"X-Upstream: \u001b[31mBasic {MASK}\u001b[0m"}}"#),
+        ),
     ] {
         let out = masked(&text);
         assert_eq!(out, want, "{text:?}");
         assert_eq!(masked(&out), out, "a second pass: {text:?}");
     }
-    // A scheme a colour sequence alone sets apart from the next word prints as one word with it.
+    // A scheme a terminal code alone sets apart from the next word prints as one word with it.
     for text in [
         "Bearer\x1b[0msecret123",
         "X-Upstream: Basic\x1b[0mdXNlcjpwYXNz",
         "Plan: \x1b[1mBasic\x1b[0m tier",
-        "Bearer\x1b[2K secret123",
+        r#"{"msg":"Bearer\u001b[0msecret123"}"#,
         "Bearer\x1b[0",
         "X-Upstream: \x1b[31mBasic",
         "X-Upstream: \x1b[",
