@@ -1378,11 +1378,11 @@ fn a_boolean_value_holds_one_bit_and_stays() {
     }
 }
 
-/// `PWD` in sudo's log entry is the working directory. These are sudo's own
-/// lines from the corpus, and a `PWD=` that is a password in a connection
-/// string from Microsoft's ODBC Driver for SQL Server documentation.
+/// Every `PWD=` value in free text masks: sudo's working directory, in
+/// sudo's own lines from the corpus, as the password in a connection string
+/// from Microsoft's ODBC Driver for SQL Server documentation does.
 #[test]
-fn pwd_is_a_directory_in_a_sudo_entry_and_a_password_elsewhere() {
+fn every_pwd_value_in_free_text_masks_sudos_included() {
     let sudo = [
         "Mar 15 08:01:00 web-01 sudo[2001]: deploy : TTY=pts/0 ; PWD=/var/www/app ; USER=root ; COMMAND=/usr/bin/systemctl restart nginx",
         "<30>1 2024-03-15T10:30:10.000Z web-01 sudo 4412 - admin : TTY=pts/1 ; PWD=/home/admin ; USER=root ; COMMAND=/usr/bin/apt-get update",
@@ -1395,7 +1395,7 @@ fn pwd_is_a_directory_in_a_sudo_entry_and_a_password_elsewhere() {
         "first\nsudo: alice : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/ls",
     ];
     for line in sudo {
-        assert_eq!(masked(line), line);
+        assert!(masked(line).contains(" ; PWD=[REDACTED]"), "{line}");
     }
     let odbc = "Driver={ODBC Driver 18 for SQL Server};Server=tcp:<server>;Database=<database>;UID=<user_id>;PWD=<password>;Encrypt=yes;TrustServerCertificate=no;MARS_Connection=Yes;WSID=app-node-01;";
     assert_eq!(
@@ -1404,11 +1404,18 @@ fn pwd_is_a_directory_in_a_sudo_entry_and_a_password_elsewhere() {
     );
 }
 
-/// A `PWD` in any layout but sudo's TTY one is masked, sudo's entry with no
-/// TTY included, and no input panics, multi-byte white space among them.
+/// A `PWD` in any layout is masked, each a way a password once survived a
+/// rule that read sudo's working directory from free text, and no input
+/// panics, multi-byte white space among them.
 #[test]
-fn pwd_outside_sudos_tty_layout_is_a_password() {
+fn pwd_in_any_layout_is_a_password() {
     let leaks: Vec<&str> = [
+        "sudo:    alice : (command continued) connect ; PWD=/secret ; USER=sa",
+        "<85>1 - sudo: connection : failed - ; PWD=/secret ; USER=sa",
+        "sudo: connection : PWD=/secret;SERVER=db ; USER=sa ; DATABASE=payroll",
+        "TTY=db ; PWD=/secret ; USER=sa",
+        "Dec  2 02:37:40 : alice : TTY=pts/0 ; PWD=/secret ; USER=root ; COMMAND=/bin/ls",
+        "sudo: alice : TTY=pts/0 ; CHROOT=/srv/jail ; PWD=/secret ; USER=root",
         "<85>Dec  2 02:37:40 mail.example.com sudo:    alice : PWD=/secret ; USER=root ; COMMAND=/usr/bin/true",
         "<85>1 2026-12-02T02:37:40.174594+00:00 mail.example.com sudo - - -     alice : PWD=/secret ; USER=root ; COMMAND=/usr/bin/true",
         "Dec  2 02:37:40 ci sudo[812]: jenkins : a password is required ; PWD=/secret ; USER=root ; COMMAND=/bin/ls",

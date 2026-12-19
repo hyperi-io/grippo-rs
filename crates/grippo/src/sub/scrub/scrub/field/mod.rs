@@ -2654,48 +2654,6 @@ fn key_cover(text: &str, head: &Head, open: usize) -> Cover {
     }
 }
 
-/// Whether the `PWD=` at `head` is the working directory in a `sudo` log entry.
-///
-/// sudo writes `user : TTY=pts/0 ; PWD=/var/www/app ; USER=root ; COMMAND=...`.
-/// Only that layout is read: a bare `=` and an absolute path after a `TTY` or
-/// `CHROOT` field, then `USER`, on one line with no quote or backslash from
-/// that field through `USER`'s. A connection string's `Uid=sa;PWD=secret;`, a
-/// lower-case `pwd=` and `TTY=x ; PWD=secret ; USER=sa` stay credentials.
-fn is_sudo_cwd(text: &str, head: &Head) -> bool {
-    let bytes = text.as_bytes();
-    if &bytes[head.start..head.key_end] != b"PWD"
-        || &bytes[head.key_end..head.end] != b"="
-        || bytes.get(head.end) != Some(&b'/')
-    {
-        return false;
-    }
-    let Some(prior) = bytes[..head.start].strip_suffix(b" ; ") else {
-        return false;
-    };
-    // The field before `PWD`, back to the space or line break before it.
-    let field = memchr::memrchr2(b' ', b'\n', prior).map_or(0, |at| at + 1);
-    if !(prior[field..].starts_with(b"TTY=") || prior[field..].starts_with(b"CHROOT=")) {
-        return false;
-    }
-    // Only as far as the next ` ; ` on the line, so a line of many is read once.
-    let mut user = None;
-    for at in memchr::memchr2_iter(b';', b'\n', &bytes[head.end..]) {
-        let at = head.end + at;
-        if bytes[at] == b'\n' {
-            return false;
-        }
-        if bytes[at - 1] == b' ' && bytes.get(at + 1) == Some(&b' ') {
-            user = Some(at + 2);
-            break;
-        }
-    }
-    let Some(user) = user.filter(|&user| bytes[user..].starts_with(b"USER=")) else {
-        return false;
-    };
-    let user_end = memchr::memchr2(b' ', b'\n', &bytes[user..]).map_or(bytes.len(), |at| user + at);
-    memchr::memchr3(b'"', b'\'', b'\\', &bytes[field..user_end]).is_none()
-}
-
 /// A character that can be part of a key in text: a letter or digit of any
 /// script, a combining mark or a character that prints nothing, which the
 /// skeleton of a name drops, one of `_`, `.` and `-` or a dash or connector
@@ -5413,9 +5371,6 @@ fn pair_spans(
         let enclosed = enclosure.at(text, open);
         if let Some(end) = bare_mask_end(text, head.end, mask, separator, enclosed) {
             from = end;
-            continue;
-        }
-        if separator == Separator::Equals && is_sudo_cwd(text, &head) {
             continue;
         }
         // Inside a JSON string, a bare `"` after the key ends that string, so no value follows.
