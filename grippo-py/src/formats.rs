@@ -11,7 +11,6 @@
 //! own, and `CsvReader` and `PrometheusReader` hold the state one stream needs.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use grippo::format::prometheus::{PrometheusLine, PrometheusReader as RustPrometheus};
@@ -22,11 +21,11 @@ use grippo::format::{
 };
 use grippo::number::{Number, NumberReading};
 use grippo::parse::{
-    ChainError as RustChainError, DECODE_MAX_BYTES, FallbackConfig, FieldBuffers, FieldSink,
-    FieldValue, Fields, Hint, ParseConfig, ParseError, ParseOutcome, ParsePlan as RustPlan,
-    ParseStatus, Parsed, Parser, PlanError as RustPlanError, Resolve,
-    ResolveError as RustResolveError, Settings, Trace, TraceEvent, TraceFailure, TraceInput,
-    TraceStep as RustStep, valid_parser_name as rust_valid_parser_name,
+    ChainError as RustChainError, DECODE_MAX_BYTES, FallbackConfig, FieldSink, FieldValue, Fields,
+    Hint, ParseConfig, ParseError, ParseOutcome, ParsePlan as RustPlan, ParseStatus, Parsed,
+    Parser, PlanError as RustPlanError, Resolve, ResolveError as RustResolveError, Settings, Trace,
+    TraceEvent, TraceFailure, TraceInput, TraceStep as RustStep,
+    valid_parser_name as rust_valid_parser_name,
 };
 use grippo::strmatch::Signature;
 use grippo::{Classify, ErrorClass, Tier};
@@ -41,6 +40,7 @@ use pyo3::{
 };
 use serde_json::Value;
 
+use crate::buffers::{give_back, take_buffers};
 use crate::errors::{classed, guarded, set_class};
 use crate::fields::readable;
 use crate::framing::locked;
@@ -238,23 +238,6 @@ impl<'a> Input<'a> {
             _ => at,
         }
     }
-}
-
-thread_local! {
-    /// The field buffers this thread parsed its last record in, so the next
-    /// parse allocates none once they have grown.
-    static BUFFERS: RefCell<Option<FieldBuffers>> = const { RefCell::new(None) };
-}
-
-fn take_buffers() -> FieldBuffers {
-    BUFFERS
-        .with(|slot| slot.borrow_mut().take())
-        .unwrap_or_default()
-}
-
-fn give_back(fields: Fields<'_>) {
-    let buffers = fields.close();
-    BUFFERS.with(|slot| *slot.borrow_mut() = Some(buffers));
 }
 
 /// The buffers opened over the input.

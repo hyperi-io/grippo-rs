@@ -32,6 +32,7 @@ use pyo3::{
     wrap_pyfunction,
 };
 
+use crate::buffers::{give_back, take_buffers};
 use crate::errors::{classed, guarded};
 use crate::fields::readable;
 use crate::gil::{detached, detached_over};
@@ -455,8 +456,10 @@ impl Grok {
         guarded(|| {
             let py = line.py();
             let bytes = line_bytes(line)?;
-            let (won, fields) = self.run(py, &bytes, FieldBuffers::new())?;
-            won.map(|_| fields_dict(py, &fields)).transpose()
+            let (won, fields) = self.run(py, &bytes, take_buffers())?;
+            let dict = won.map(|_| fields_dict(py, &fields)).transpose();
+            give_back(fields);
+            dict
         })
     }
 
@@ -468,9 +471,12 @@ impl Grok {
         guarded(|| {
             let py = line.py();
             let bytes = line_bytes(line)?;
-            let (won, fields) = self.run(py, &bytes, FieldBuffers::new())?;
-            won.map(|at| Ok((at, fields_dict(py, &fields)?)))
-                .transpose()
+            let (won, fields) = self.run(py, &bytes, take_buffers())?;
+            let dict = won
+                .map(|at| fields_dict(py, &fields).map(|d| (at, d)))
+                .transpose();
+            give_back(fields);
+            dict
         })
     }
 
