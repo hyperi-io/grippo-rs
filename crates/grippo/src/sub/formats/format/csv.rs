@@ -24,7 +24,6 @@
 //! and can take its header from the first record.
 
 use std::borrow::Cow;
-use std::fmt::Write;
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
@@ -941,33 +940,32 @@ fn nul_offset(input: &[u8], kept: usize) -> usize {
 #[derive(Default)]
 struct Namer {
     buf: [u8; 32],
-    len: usize,
 }
 
 impl Namer {
     /// Column `column`'s generated name, which never needs quoting.
     fn name(&mut self, columns: ColumnNames, column: usize) -> &str {
-        self.len = 0;
-        let written = match columns {
-            ColumnNames::Column1 => write!(self, "column_{}", column + 1),
-            ColumnNames::Col0 => write!(self, "col_{column}"),
+        let (prefix, mut number) = match columns {
+            ColumnNames::Column1 => ("column_", column.saturating_add(1)),
+            ColumnNames::Col0 => ("col_", column),
         };
-        written
-            .ok()
-            .and_then(|()| std::str::from_utf8(&self.buf[..self.len]).ok())
-            .unwrap_or_else(|| unreachable!("invariant: 32 bytes hold `column_` and any usize"))
-    }
-}
-
-impl Write for Namer {
-    fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        let end = self.len + s.len();
-        self.buf
-            .get_mut(self.len..end)
-            .ok_or(std::fmt::Error)?
-            .copy_from_slice(s.as_bytes());
-        self.len = end;
-        Ok(())
+        // Digits are written back to front into 20 bytes, which hold any `usize`.
+        let mut digits = [0u8; 20];
+        let mut at = digits.len();
+        loop {
+            at -= 1;
+            digits[at] = b"0123456789"[number % 10];
+            number /= 10;
+            if number == 0 {
+                break;
+            }
+        }
+        let tail = &digits[at..];
+        let end = prefix.len() + tail.len();
+        self.buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
+        self.buf[prefix.len()..end].copy_from_slice(tail);
+        std::str::from_utf8(&self.buf[..end])
+            .unwrap_or_else(|_| unreachable!("invariant: a prefix and ASCII digits are UTF-8"))
     }
 }
 

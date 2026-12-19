@@ -6775,6 +6775,36 @@ fn a_container_hashes_the_same_from_every_source() {
     assert!(tokens.iter().all(|t| *t == tokens[0]), "{tokens:?}");
 }
 
+/// A string a caller took out of a container and left a null for hashes into
+/// the container as the string itself would, and only there.
+#[cfg(feature = "scrub-json")]
+#[test]
+fn a_string_held_out_of_a_container_hashes_into_it() {
+    let key = HashKey::new(b"container-key-16".to_vec()).unwrap();
+    let s = ScrubRules::new(&RuleConfig::default())
+        .and_then(|rules| rules.policy().redaction(Redaction::Hash(key)).build())
+        .unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let mut whole = |record: serde_json::Value,
+                     held: &dyn Fn(&serde_json::Value) -> Option<Vec<u8>>| {
+        let mut record = record;
+        s.scrub_value_held_with(&mut record, held, &mut scratch, &mut report);
+        record["r"]["password"].as_str().map(str::to_owned)
+    };
+    let with = serde_json::json!({"r": {"password": {"b": "y", "a": "x"}}});
+    let gap = || serde_json::json!({"r": {"password": {"b": null, "a": "x"}}});
+    let want = whole(with, &|_| None);
+    assert!(
+        want.as_deref()
+            .is_some_and(|t| t.starts_with("[CREDENTIAL_FIELD_"))
+    );
+    let held_y = |slot: &serde_json::Value| slot.is_null().then(|| b"y".to_vec());
+    assert_eq!(whole(gap(), &held_y), want);
+    let held_z = |slot: &serde_json::Value| slot.is_null().then(|| b"z".to_vec());
+    assert_ne!(whole(gap(), &held_z), want);
+    assert_ne!(whole(gap(), &|_| None), want);
+}
+
 /// An exception names a key holding a dot by its quoted name, as NDJSON
 /// writes it.
 #[cfg(all(feature = "parse", feature = "format-ndjson"))]
@@ -7630,7 +7660,7 @@ fn a_document_that_breaks_after_a_find_comes_back_masked() {
 }
 
 /// A JSON record that doesn't parse, with a lone surrogate escape, a byte
-/// that isn't UTF-8, a byte order mark or secrets placed where a colon makes a
+/// that isn't UTF-8 or secrets placed where a colon makes a
 /// token look like a key. Every token is masked, keys included, and only the
 /// delimiters and white space stay. `~` in an expected output is one mask.
 #[test]
@@ -7660,11 +7690,6 @@ fn a_json_record_that_does_not_parse_fails_closed_and_masks_every_token() {
             "truncated UTF-8 at the end of a value",
             b"{\"msg\":\"caf\xC3\",\"password\":\"hunter2secret\"}".to_vec(),
             masked_as("{~:~,~:~}"),
-        ),
-        (
-            "byte order mark first",
-            b"\xEF\xBB\xBF{\"password\":\"hunter2secret\"}".to_vec(),
-            [&b"\xEF\xBB\xBF"[..], &masked_as("{~:~}")].concat(),
         ),
         (
             "a number, a bare key and bare words",
@@ -10523,4 +10548,92 @@ fn a_value_stops_at_the_close_of_its_enclosing_string() {
             &[],
         ),
     ]);
+}
+
+/// A JSON list read through a layer masks as the list alone does, in a
+/// field, as a body and as the first layer, and every byte outside a masked
+/// value is written back as it was: the real debconf-show list, and secrets
+/// a pair, a `[name, value]` list, a flag and a key name, in lists and
+/// objects, with spacing a writer wouldn't give.
+#[cfg(feature = "parse")]
+#[test]
+fn a_json_list_in_a_layer_masks_as_the_list_alone() {
+    use crate::sub::scrub::parse::Parsers;
+    use crate::sub::scrub::record::LayerPlan;
+    use crate::sub::scrub::shared_tests::corpus;
+
+    let s = Scrubber::new(&RuleConfig::default()).unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let mut registry = Parsers::new();
+    crate::sub::scrub::format::register_stock(&mut registry).unwrap();
+    let field = LayerPlan::from_chain(r#"ndjson > field("doc"):ndjson"#, &registry).unwrap();
+    let first = LayerPlan::from_chain("ndjson", &registry).unwrap();
+    let debconf = corpus::file_bytes("jc", "tests/fixtures/generic/debconf-show.json");
+    // nosemgrep: generic.secrets.security.detected-generic-secret.detected-generic-secret
+    let secret = "aL8ei2iereuzee7cuJ6Cahjah1ixee2ah"; // gitleaks:allow
+    let docs = [
+        String::from_utf8(debconf).unwrap(),
+        format!(r#"[{{"name":"jwt_secret","value":"{secret}"}}]"#),
+        format!(r#" [ [ {{"name" : "jwt_secret", "value" : "{secret}"}} ] ] "#),
+        format!(r#"{{"env":[{{"name":"jwt_secret","value":"{secret}"}}]}}"#),
+        format!(r#"{{"name":"jwt_secret","value":"{secret}"}}"#),
+        format!(r#"[{{"asked":true,"name":"jwt_secret","value":"{secret}","n":1}}]"#),
+        format!(r#"[{{"key":"jwt_secret","val":"{secret}"}}]"#),
+        format!(r#"[{{"name":"password","value":"{secret}"}}]"#),
+        format!(r#"["--password","{secret}"]"#),
+        format!(r#"[{{"password":"{secret}"}}]"#),
+        format!(r#"[["password","{secret}"]]"#),
+    ];
+    let record = |doc: &str| serde_json::json!({"id": 7, "doc": doc}).to_string();
+    for doc in &docs {
+        let alone = s
+            .scrub_json_with(doc.as_bytes(), &mut scratch, &mut report)
+            .unwrap_or_else(|| panic!("{doc}: alone, nothing masked"));
+        let alone = String::from_utf8(alone).unwrap();
+        assert!(!alone.contains(secret), "{doc}");
+
+        let got = s.scrub_layered_with(&field, record(doc).as_bytes(), &mut scratch, &mut report);
+        let got = String::from_utf8(got.unwrap_or_default()).unwrap();
+        assert_eq!(got, record(&alone), "field {doc}");
+
+        let got = s.scrub_layered_with(&first, doc.as_bytes(), &mut scratch, &mut report);
+        let got = String::from_utf8(got.unwrap_or_default()).unwrap();
+        assert_eq!(got, alone, "first layer {doc}");
+
+        #[cfg(feature = "format-syslog")]
+        {
+            let body = LayerPlan::from_chain("syslog > ndjson", &registry).unwrap();
+            let line = |doc: &str| format!("<34>1 2026-12-06T01:02:03Z h a p m - {doc}");
+            let got = s.scrub_layered_with(&body, line(doc).as_bytes(), &mut scratch, &mut report);
+            let got = String::from_utf8(got.unwrap_or_default()).unwrap();
+            assert_eq!(got, line(&alone), "body {doc}");
+        }
+    }
+}
+
+/// A JSON list layer cut short, with text after its `]`, or behind a byte
+/// order mark, fails closed: none of it comes back.
+#[cfg(feature = "parse")]
+#[test]
+fn a_torn_json_list_layer_fails_closed() {
+    use crate::sub::scrub::parse::Parsers;
+    use crate::sub::scrub::record::LayerPlan;
+
+    let s = Scrubber::new(&RuleConfig::default()).unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let field = LayerPlan::from_chain(r#"ndjson > field("doc"):ndjson"#, &Parsers::new()).unwrap();
+    for doc in [
+        r#"[{"name":"jwt_secret","value":"hunter2hunter2"}"#,
+        r#"[{"name":"jwt_secret","value":"hunter2hunter2"}] tail"#,
+        "\u{feff}[{\"name\":\"jwt_secret\",\"value\":\"hunter2hunter2\"}]",
+        "\u{feff}{\"password\":\"hunter2hunter2\"}",
+    ] {
+        let record = serde_json::json!({"doc": doc}).to_string();
+        report.clear();
+        let got = s
+            .scrub_layered_with(&field, record.as_bytes(), &mut scratch, &mut report)
+            .unwrap_or_else(|| panic!("{doc}: came back as it was"));
+        assert!(only_masks(&got, "[CREDENTIAL_FIELD_REDACTED]"), "{doc}");
+        assert!(report.count(FIELD_RULE, FindKind::Malformed) > 0, "{doc}");
+    }
 }

@@ -503,7 +503,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - In the Oniguruma dialect, `^` and `$` inside the pattern still match at lines. A final `$` takes no line terminator: `%{WORD}$` doesn't match `a\n`.
 - `.*?P.*` is how such patterns search for `P` anywhere. It keeps its place in the list, where the default span would let a later pattern that starts earlier win.
 
-To port a grok function that matches whole lines and tries its patterns in order, use `Dialect::Oniguruma`, `Span::Whole`, `drop_empty(true)` and `aliases`, and read the winner from `parse_indexed`. From VRL, add `ascii_classes(false)` and `atomic_number(true)`.
+To port a grok function that matches whole lines and tries its patterns in order, use `Dialect::Oniguruma`, `Span::Whole`, `drop_empty(true)` and `aliases`, and read the winner from `parse_indexed`. From VRL, add `ascii_classes(false)`, `atomic_number(true)` and `lossy_utf8(true)`.
+
+`lossy_utf8(true)` reads each invalid UTF-8 sequence of a line as one U+FFFD, as VRL's lossy decode does, so `.` and `GREEDYDATA` match it and a capture that holds one holds the U+FFFD. The default leaves a line with an invalid byte as bytes, where no `.` takes the byte. A valid line costs one UTF-8 check and is read as it is. A repaired line copies its fields out, since they lie in the repaired copy.
 
 ### Dialects
 

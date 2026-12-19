@@ -24,16 +24,27 @@ name = "_grippo"
 crate-type = ["cdylib"]
 
 [dependencies]
-grippo = { path = "../crates/grippo", default-features = false, features = ["parse", "field", "scrub", "scrub-json", "scrub-phone", "expr", "expr-cel", "json-compare-number"] }
+grippo = { path = "../crates/grippo", default-features = false, features = ["parse", "field", "scrub", "scrub-json", "scrub-phone", "expr", "expr-cel", "json-compare-number", "convert", "domain", "html", "uri", "uri-whatwg", "ua", "time", "time-tz", "formats-common", "grok", "compose", "backtracking", "xml", "framing", "format-ndjson", "format-msgpack", "format-otlp", "charset", "decode-base64", "decode-hex", "decode-gzip", "decode-zlib", "decode-snappy", "decode-text", "decode-rsyslog", "formats-native", "format-ini", "format-yaml", "format-toml", "format-http", "format-protobuf", "format-hec", "format-beats", "format-uri", "format-query", "glob"] }
 # One abi3 wheel for 3.11, the oldest CPython still supported, and every later one.
 pyo3 = { version = ">=0.30.1, <0.31", features = ["abi3-py311"] }
 # A walked record keeps its keys in the order Python gave them.
 serde_json = { version = ">=1.0.157, <2", features = ["preserve_order"] }
 # Reads a value's JSON into Python objects, the first of two equal keys kept.
 serde = ">=1.0.230, <2"
-aho-corasick = ">=1.1.5, <2"
+# Reads a Python dict into a grippo config type.
+pythonize = ">=0.30.0, <0.31"
+# A Python file object as `Read` and `Write`.
+pyo3-file = ">=0.19.0, <0.20"
 # Rules a level out of holding a repeated key before `read_path` indexes it.
 memchr = ">=2.8.4, <3"
-regex-automata = ">=0.4.19, <0.5"
+# The instants a time read gives and the zones it reads them in.
+jiff = { version = ">=1.1.1, <2", default-features = false, features = ["std"] }
+# A match's group spans stay inline, so a search that matches allocates no Vec.
+smallvec = ">=1.16.6, <2"
 # Runs a deep scrub on a grown stack: Windows gives a thread 1 MB.
 stacker = ">=0.1.25, <0.2"
+
+# This crate is its own workspace, so the root workspace's release profile doesn't reach the wheel.
+[profile.release]
+lto = "fat"
+codegen-units = 1

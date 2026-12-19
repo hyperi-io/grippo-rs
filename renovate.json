@@ -14,7 +14,8 @@
       "description": "metrics stays below 0.25 and moves with scalo-rs and hyperi-agent, which share its global recorder.",
       "matchManagers": ["cargo"],
       "matchPackageNames": ["metrics"],
-      "allowedVersions": "<0.25"
+      "allowedVersions": "<0.25",
+      "minimumReleaseAge": "7 days"
     }
   ]
 }

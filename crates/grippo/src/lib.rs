@@ -120,14 +120,18 @@ pub use crate::sub::core::{Classify, Dialect, ErrorClass, Hint, Kind, Tier, Tier
 #[cfg(feature = "strmatch")]
 pub mod strmatch {
     pub use crate::sub::strmatch::strmatch::{
-        BacktrackLimitError, BuildError, Captures, Dialect, MAX_ALL_OF, MAX_VERIFY, Match,
-        OnBelowMin, ReplaceError, ReplaceSyntax, Replacement, SetMatch, Signature,
-        SignatureBuilder, SignatureError, SignatureMatch, SignatureScratch, SignatureSet,
-        Specificity, StrMatcher, StrMatcherBuilder, StrMatcherSet, Tier, Verify,
+        BacktrackLimitError, BuildError, Captures, Dialect, FindIter, LiteralSet,
+        LiteralSetBuilder, MAX_ALL_OF, MAX_VERIFY, Match, OnBelowMin, ReplaceError, ReplaceSyntax,
+        Replacement, SetMatch, Signature, SignatureBuilder, SignatureError, SignatureMatch,
+        SignatureScratch, SignatureSet, Specificity, StrMatcher, StrMatcherBuilder, StrMatcherSet,
+        Tier, Verify,
     };
     #[cfg(feature = "glob")]
     pub use crate::sub::strmatch::strmatch::{GlobBuilder, GlobMatcher};
 }
+
+#[cfg(feature = "strmatch")]
+pub use crate::strmatch::LiteralSet;
 
 #[cfg(feature = "parse")]
 pub mod parse;

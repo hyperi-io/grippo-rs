@@ -84,10 +84,11 @@ def test_a_matcher_names_the_check_it_runs(pattern: str, tier: str) -> None:
     assert repr(matcher) == f"StrMatcher({pattern!r})"
 
 
-def test_a_matcher_takes_str_only() -> None:
+def test_a_matcher_takes_a_str_pattern_and_a_str_or_bytes_text() -> None:
     matcher = StrMatcher("x")
+    assert matcher.is_match(b"x")
     with pytest.raises(TypeError):
-        matcher.is_match(b"x")
+        matcher.is_match(1)
     with pytest.raises(TypeError):
         StrMatcher(b"x")
     assert matcher.is_match("a\ud800x")

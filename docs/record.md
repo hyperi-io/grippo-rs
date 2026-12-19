@@ -147,7 +147,7 @@ A layer opens lazily and reads in place:
 
 - A layer opens the first time a path reaches into it, once a record, into the `LayerCache` the caller holds for that record. A path that stays in the record never opens it. `LayerCache::opened` counts the opens.
 - A layer's bytes are borrowed when the value holds no escape. They are decoded once into the cache when it does, as XML in a JSON string is.
-- A layer's whole record, at its mount, is a `Map` to `kind`, and its `text` is the value as written.
+- A layer's whole record, at its mount, is a `List` to `kind` for a JSON list, else a `Map`, and its `text` is the value as written.
 - A value its format doesn't read stays the value it is: `doc == "plain"` where `doc` isn't a document.
 - A key missing at a layer's root is `MissingField`, since the layer sits below the record's root.
 - `plan.over(base, &cache)` takes the first layer as a source the caller already holds, so a `Json` base keeps JSON's own reads for every path that stays in it. Reads inside a layer are that source's own, so the only dispatch is at a layer's edge. A JSON base answers every read with `Malformed` when it opens with a byte order mark, when it opens as an object and doesn't end in `}`, or, under `LayerCache::checked`, when it isn't one whole JSON value. A body the first hop hands on isn't known this way, so a body hop after it reads nothing.

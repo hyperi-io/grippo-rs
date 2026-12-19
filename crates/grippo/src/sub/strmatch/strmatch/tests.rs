@@ -8863,3 +8863,123 @@ mod verified_reads {
         assert!(g.is_match(b"ab"));
     }
 }
+
+#[test]
+fn an_explicit_flag_wins_whichever_side_of_dialect_it_is_set() {
+    let count = |b: StrMatcherBuilder| b.build("x*").unwrap().find_iter(b"abxd").count();
+    // Python's iteration rule gives (3, 3) after the x, the default rule skips it.
+    assert_eq!(count(StrMatcher::builder().dialect(Dialect::Python)), 5);
+    for explicit in [true, false] {
+        let after = StrMatcher::builder()
+            .dialect(Dialect::Python)
+            .java_empty_matches(explicit);
+        let before = StrMatcher::builder()
+            .java_empty_matches(explicit)
+            .dialect(Dialect::Python);
+        assert_eq!(count(after), count(before.clone()));
+        assert_eq!(count(before), if explicit { 5 } else { 4 });
+    }
+}
+
+#[test]
+fn captures_at_reads_the_bytes_before_its_start() {
+    let word = StrMatcher::new(r"\b(b)").unwrap();
+    let at = word.captures_at(b"ab b", 1).unwrap();
+    assert_eq!(at.get(1).map(|m| (m.start, m.end)), Some((3, 4)));
+    assert!(
+        StrMatcher::new("^a")
+            .unwrap()
+            .captures_at(b"aa", 1)
+            .is_none()
+    );
+    assert!(word.captures_at(b"ab", 9).is_none());
+    let all = word.try_captures_iter_at(b"b b b", 1).unwrap();
+    let starts: Vec<usize> = all
+        .iter()
+        .filter_map(|c| c.get(0))
+        .map(|m| m.start)
+        .collect();
+    assert_eq!(starts, vec![2, 4]);
+    let multi = StrMatcher::new("a+").unwrap();
+    let found = multi.try_captures_at_str("\u{e9}aa a", 2).unwrap().unwrap();
+    assert_eq!(found.get(0).map(|m| (m.start, m.end)), Some((2, 4)));
+    assert_eq!(
+        multi
+            .try_captures_iter_at_str("\u{e9}aa a", 2)
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+/// The matches `captures_iter_at` finds from `from`, as spans of group 0.
+fn spans_from(m: &StrMatcher, hay: &[u8], from: usize) -> Vec<(usize, usize)> {
+    m.try_captures_iter_at(hay, from)
+        .unwrap()
+        .iter()
+        .filter_map(|c| c.get(0))
+        .map(|g| (g.start, g.end))
+        .collect()
+}
+
+#[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+#[test]
+fn captures_iter_at_finds_the_match_a_leftmost_one_overlaps_on_the_backtracking_tier() {
+    use crate::sub::strmatch::strmatch::plan::Plan;
+    let m = StrMatcher::builder()
+        .backtracking(true)
+        .build(r"(a+)(?=b)")
+        .unwrap();
+    assert!(matches!(m.plan, Plan::Backtrack(_)));
+    let hay = b"aaab aab";
+    assert_eq!(spans_from(&m, hay, 0), vec![(0, 3), (5, 7)]);
+    assert_eq!(spans_from(&m, hay, 1), vec![(1, 3), (5, 7)]);
+    assert_eq!(spans_from(&m, hay, 3), vec![(5, 7)]);
+    // Empty matches follow the regex crate: none is taken at the last match's end.
+    let empty = StrMatcher::builder()
+        .backtracking(true)
+        .build(r"(x*)(?=y|$)")
+        .unwrap();
+    assert_eq!(spans_from(&empty, b"xxy", 0), vec![(0, 2), (3, 3)]);
+    assert_eq!(spans_from(&empty, b"xxy", 1), vec![(1, 2), (3, 3)]);
+    assert_eq!(spans_from(&empty, b"xxy", 3), vec![(3, 3)]);
+}
+
+#[test]
+fn captures_iter_at_finds_the_match_a_leftmost_one_overlaps_on_the_java_end_literals() {
+    use crate::sub::strmatch::strmatch::plan::{JavaEnd, Plan};
+    let m = StrMatcher::builder()
+        .dialect(Dialect::Java)
+        .build(r"(aa)$")
+        .unwrap();
+    assert!(matches!(
+        &m.plan,
+        Plan::LineEnd(le) if matches!(le.java, JavaEnd::Literals { .. })
+    ));
+    for hay in [&b"aaa\n"[..], b"aaa"] {
+        assert_eq!(spans_from(&m, hay, 0).len(), 1, "{hay:?}");
+        assert_eq!(spans_from(&m, hay, 1), vec![(1, 3)], "{hay:?}");
+        assert_eq!(
+            m.captures_at(hay, 1)
+                .and_then(|c| c.get(0))
+                .map(|g| (g.start, g.end)),
+            Some((1, 3))
+        );
+    }
+}
+
+#[test]
+fn captures_iter_at_starts_at_its_start_on_the_literal_tiers() {
+    let pair = StrMatcher::new("(a)|(b)").unwrap();
+    let starts = |from| -> Vec<usize> {
+        pair.try_captures_iter_at(b"Stack trace:", from)
+            .unwrap()
+            .iter()
+            .filter_map(|c| c.get(0))
+            .map(|m| m.start)
+            .collect()
+    };
+    assert_eq!(starts(0), vec![2, 8]);
+    assert_eq!(starts(3), vec![8]);
+    assert_eq!(starts(9), Vec::<usize>::new());
+}

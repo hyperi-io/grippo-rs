@@ -451,13 +451,20 @@ fn open_bytes<'a>(
     hint: Option<&str>,
     whole: bool,
 ) -> Result<Opened<'a>, Unopened> {
-    let first = bytes.iter().find(|b| !b.is_ascii_whitespace()).copied();
+    // A byte order mark ahead of JSON opens the layer torn, as a first layer with one is.
+    let bom = bytes.starts_with(b"\xEF\xBB\xBF");
+    let first = Json::without_bom(bytes)
+        .iter()
+        .find(|b| !b.is_ascii_whitespace())
+        .copied();
     let mut named = false;
     for (format, f) in formats.iter().enumerate() {
         let read = match &f.read {
-            Read::Json => {
-                (first == Some(b'{')).then_some((Src::Json(Json::new(bytes)), None, None))
-            }
+            Read::Json => matches!(first, Some(b'{' | b'[')).then_some((
+                Src::Json(Json::new(bytes)),
+                None,
+                None,
+            )),
             #[cfg(feature = "xml")]
             Read::Xml => (first == Some(b'<')).then_some((Src::Xml(Xml::new(bytes)), None, None)),
             Read::Parser(parser) => {
@@ -489,11 +496,12 @@ fn open_bytes<'a>(
             body,
             hint: body_hint,
             torn: matches!(source, Src::Json(_))
-                && !if whole {
-                    Json::is_valid(bytes)
-                } else {
-                    Json::is_closed(bytes)
-                },
+                && (bom
+                    || !if whole {
+                        Json::is_valid(bytes)
+                    } else {
+                        Json::is_closed(bytes) && (first != Some(b'[') || list_closed(bytes))
+                    }),
         });
     }
     Err(if named {
@@ -501,6 +509,29 @@ fn open_bytes<'a>(
     } else {
         Unopened::Plain
     })
+}
+
+/// Whether a JSON list ends with its `]`, ignoring white space.
+fn list_closed(bytes: &[u8]) -> bool {
+    let last = bytes
+        .iter()
+        .rev()
+        .find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'));
+    last == Some(&b']')
+}
+
+impl Opened<'_> {
+    /// What the layer's whole record is: a JSON list, or an object.
+    fn root_kind(&self) -> Kind {
+        let first = Json::without_bom(self.bytes)
+            .iter()
+            .find(|b| !b.is_ascii_whitespace());
+        if matches!(self.source, Src::Json(_)) && first == Some(&b'[') {
+            Kind::List
+        } else {
+            Kind::Map
+        }
+    }
 }
 
 /// One layer's record: JSON, XML or a parser's fields.
@@ -792,6 +823,14 @@ where
             .ok_or(Miss::Malformed)
     }
 
+    /// What layer `k`'s whole record is, when it opened whole.
+    fn root_kind(self, k: u8) -> Result<Kind, Miss> {
+        self.opened(usize::from(k))
+            .filter(|o| !o.torn)
+            .map(|o| o.root_kind())
+            .ok_or(Miss::Malformed)
+    }
+
     /// The value layer `k` was read from, `None` for a body layer.
     fn anchor(self, k: u8) -> Option<LayeredAt<'a, R::At>> {
         let k = usize::from(k);
@@ -987,11 +1026,11 @@ where
         self.descend(Start::At(at.place), at.toward, path)
     }
 
-    /// A layer's whole record is an object.
+    /// A layer's whole record is a list when it is a JSON list, else an object.
     fn kind(self, at: Self::At) -> Result<Kind, Miss> {
         match at.place {
             Place::Base(at) => self.base.kind(at),
-            Place::Root(k) => self.source(k).map(|_| Kind::Map),
+            Place::Root(k) => self.root_kind(k),
             Place::Inner(k, at) => self.source(k)?.kind(at),
         }
     }
@@ -1047,8 +1086,9 @@ where
     R::At: PartialEq,
 {
     /// The first layer's values, with a layer that opens at a field visited
-    /// as an object in the field's place and its values below it, then any
-    /// attributes of an element whose text it read, and any comment or
+    /// as an object, or a list for a JSON list, in the field's place and its
+    /// values below it, then any attributes of an element whose text it
+    /// read, and any comment or
     /// processing instruction in an element it read as JSON. A body's
     /// layer comes after the values of the layer that handed it on, under
     /// its key, and the field that copied the body is left out. A value its
@@ -1382,8 +1422,18 @@ where
         let Some(opened) = self.opened(j).filter(|o| !o.torn) else {
             return false;
         };
-        let mut root = Some(root);
+        let kind = opened.root_kind();
+        // A list's walk visits the list itself at its depth 0, which `root` stands for.
+        let offset = if kind == Kind::List {
+            offset.saturating_sub(1)
+        } else {
+            offset
+        };
+        let mut root = Some(Node { kind, ..root });
         let mut first = |n: Node<'a, LayeredAt<'a, R::At>>| {
+            if kind == Kind::List && n.depth == offset {
+                return;
+            }
             if let Some(root) = root.take() {
                 visit(root);
             }

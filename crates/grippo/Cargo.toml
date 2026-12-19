@@ -641,6 +641,26 @@ required-features = ["strmatch", "glob"]
 name = "py_parity"
 required-features = ["scrub", "field", "strmatch", "expr"]
 
+# The golden for the raw JSON reads: tests/fixtures/py_parity_records.json.
+[[test]]
+name = "py_parity_records"
+required-features = ["json", "json-compare-number", "record"]
+
+# The golden for the Python grok binding: tests/fixtures/py_parity_grok.json.
+[[test]]
+name = "py_parity_grok"
+required-features = ["grok"]
+
+# The golden the Python binding's framing test reads: tests/fixtures/py_parity_framing.json.
+[[test]]
+name = "py_parity_framing"
+required-features = ["framing", "format-ndjson", "format-msgpack"]
+
+# The golden the Python binding's format parity test reads: tests/fixtures/py_formats_parity.json.
+[[test]]
+name = "py_formats_parity"
+required-features = ["formats-common", "formats-native", "record"]
+
 # Each grippo::tokio::Work size against the time a real record of it takes. Ignored: a timing test.
 [[test]]
 name = "tokio_sizes"

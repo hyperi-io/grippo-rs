@@ -445,14 +445,20 @@ def test_a_policy_over_shared_rules_scrubs_as_a_one_step_scrubber_does(
 
 
 def test_rules_are_compiled_once_and_policies_over_them_are_cheap() -> None:
-    start = perf_counter()
-    rules = grippo.ScrubRules()
-    compile_time = perf_counter() - start
-    runs = 50
-    start = perf_counter()
-    for _ in range(runs):
+    # The fastest of several runs each, so one slow run on a shared host can't
+    # decide the comparison.
+    compile_times = []
+    for _ in range(3):
+        start = perf_counter()
+        rules = grippo.ScrubRules()
+        compile_times.append(perf_counter() - start)
+    policy_times = []
+    for _ in range(50):
+        start = perf_counter()
         rules.policy(credential_terms=["tenant"], except_fields=["event.user"])
-    policy_time = (perf_counter() - start) / runs
+        policy_times.append(perf_counter() - start)
+    compile_time = min(compile_times)
+    policy_time = min(policy_times)
     assert policy_time * 20 < compile_time, (compile_time, policy_time)
     assert len(rules) == len(rules.rules())
     assert len([rule for rule, layer in rules.rules() if layer == "secret"]) == 223
@@ -995,7 +1001,7 @@ def test_scrub_text_or_none_says_none_when_nothing_changes(
     observe = grippo.Scrubber(redaction="observe")
     assert observe.scrub_text_or_none(text) is None
     with pytest.raises(TypeError):
-        scrubber.scrub_text_or_none(b"password=x")
+        scrubber.scrub_text_or_none(7)  # type: ignore[call-overload]
 
 
 class Shown:
@@ -1685,22 +1691,33 @@ def test_a_pair_in_a_container_a_rule_replaces_whole_takes_the_mode_on_the_conta
     assert out == want
 
 
-def test_a_hash_of_a_pair_in_a_container_replaced_whole_is_deterministic() -> None:
-    # The container is hashed with the pair's settled token in it, so the hash
-    # is fixed by the key and the token, and the secret itself never appears.
-    record = {"kind": "Secret", "data": {"creds": [("password", "hunter2")]}}
+@pytest.mark.parametrize(
+    ("member", "digest"),
+    [
+        (lambda secret: [("password", secret)], "9e4429620eb85c3ffd67671ce17fbea0"),
+        (lambda secret: {"x": ("password", secret)}, None),
+        (
+            lambda secret: {"x": {"password": secret}},
+            "0c72fb1d3df47afc4746cac928d60da5",
+        ),
+    ],
+    ids=["pair-in-list", "bare-pair", "dict-entry"],
+)
+def test_a_hash_of_a_container_replaced_whole_follows_the_secret_it_holds(
+    member: Callable[[str], object], digest: str | None
+) -> None:
+    scrubber = grippo.Scrubber(redaction="hash", hash_key=b"fleet-key-sixteen")
 
-    def scrub() -> dict[str, Any]:
-        scrubber = grippo.Scrubber(redaction="hash", hash_key=b"fleet-key-sixteen")
+    def hashed(secret: str) -> object:
+        record = {"kind": "Secret", "data": {"dump": member(secret)}}
         out, _ = scrubber.scrub_value(record)
-        return out
+        return out["data"]["dump"]
 
-    first = scrub()
-    assert first == {
-        "kind": "Secret",
-        "data": {"creds": "[CREDENTIAL_FIELD_9e4429620eb85c3ffd67671ce17fbea0]"},
-    }
-    assert scrub() == first
+    first = hashed("hunter2")
+    assert hashed("hunter2") == first
+    assert hashed("other") != first
+    if digest is not None:
+        assert first == f"[CREDENTIAL_FIELD_{digest}]"
 
 
 @pytest.mark.parametrize(

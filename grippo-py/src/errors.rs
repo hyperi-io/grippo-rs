@@ -12,14 +12,17 @@
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use pyo3::PyResult;
+use grippo::Classify;
+use pyo3::types::PyAnyMethods;
 #[cfg(debug_assertions)]
 use pyo3::types::{PyModule, PyModuleMethods};
+use pyo3::{Bound, PyAny, PyErr, PyResult, Python};
 #[cfg(debug_assertions)]
-use pyo3::{Bound, pyfunction, wrap_pyfunction};
+use pyo3::{pyfunction, wrap_pyfunction};
 
 pyo3::import_exception!(grippo._errors, PanicError);
 pyo3::import_exception!(grippo._errors, Refusal);
+pyo3::import_exception!(grippo._errors, BacktrackLimitError);
 
 /// Add `_panic`, the debug build's test hook, to the module.
 #[cfg(debug_assertions)]
@@ -33,6 +36,19 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 pub fn guarded<T>(f: impl FnOnce() -> PyResult<T>) -> PyResult<T> {
     catch_unwind(AssertUnwindSafe(f))
         .unwrap_or_else(|payload| Err(PanicError::new_err(message(payload.as_ref()))))
+}
+
+/// `object` with its `error_class` set to the class grippo gives `source`.
+pub fn set_class(object: &Bound<'_, PyAny>, source: &dyn Classify) -> PyResult<()> {
+    object.setattr("error_class", source.class().as_str())
+}
+
+/// `error` with its `error_class` set to the class grippo gives `source`.
+pub fn classed(error: PyErr, source: &dyn Classify) -> PyErr {
+    Python::attach(|py| match set_class(error.value(py).as_any(), source) {
+        Ok(()) => error,
+        Err(failed) => failed,
+    })
 }
 
 /// The panic's message, read as pyo3 reads it.

@@ -1,6 +1,6 @@
 # Python patterns and CEL filters
 
-The Python binding matches patterns with `StrMatcher` and filters records with `Program`, `ValueProgram` and `ProgramSet`, and reads CEL text with `names` and `grippo.expr`. The [binding README](../grippo-py/README.md) has a working example.
+The Python binding matches patterns with `StrMatcher` and filters records with `Program`, `ValueProgram` and `ProgramSet`, and reads CEL text with `names` and `grippo.expr`. The [README](../grippo-py/README.md) has a working example.
 
 `StrMatcher(pattern)` reads a regex as Rust's regex does.
 

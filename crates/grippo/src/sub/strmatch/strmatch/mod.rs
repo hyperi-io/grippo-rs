@@ -93,6 +93,7 @@ mod endrun;
 #[cfg(feature = "glob")]
 mod glob;
 mod js;
+mod literals;
 mod ops;
 mod pcre;
 mod plan;
@@ -123,6 +124,7 @@ pub(crate) use direct::GaveUp;
 pub use direct::{Direct, DirectPlan};
 #[cfg(feature = "glob")]
 pub use glob::{GlobBuilder, GlobMatcher};
+pub use literals::{FindIter, LiteralSet, LiteralSetBuilder};
 pub use ops::{Captures, ReplaceError, ReplaceSyntax, Replacement};
 pub use plan::BacktrackLimitError;
 
@@ -725,10 +727,10 @@ pub struct StrMatcherBuilder {
     min_tier: Option<Tier>,
     on_below_min: OnBelowMin,
     ascii_case_insensitive: bool,
-    ascii_classes: bool,
-    java_line_end: bool,
-    java_dot: bool,
-    java_empty_matches: bool,
+    ascii_classes: Option<bool>,
+    java_line_end: Option<bool>,
+    java_dot: Option<bool>,
+    java_empty_matches: Option<bool>,
     dialect: Dialect,
     crlf: bool,
     #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
@@ -782,7 +784,7 @@ impl StrMatcherBuilder {
     /// fails with [`BuildError::Dialect`].
     #[must_use]
     pub const fn ascii_classes(mut self, enabled: bool) -> Self {
-        self.ascii_classes = enabled;
+        self.ascii_classes = Some(enabled);
         self
     }
 
@@ -800,7 +802,7 @@ impl StrMatcherBuilder {
     /// `backtracking` on, the first runs on that tier.
     #[must_use]
     pub const fn java_line_end(mut self, enabled: bool) -> Self {
-        self.java_line_end = enabled;
+        self.java_line_end = Some(enabled);
         self
     }
 
@@ -812,7 +814,7 @@ impl StrMatcherBuilder {
     /// no `.` builds as it would without the option.
     #[must_use]
     pub const fn java_dot(mut self, enabled: bool) -> Self {
-        self.java_dot = enabled;
+        self.java_dot = Some(enabled);
         self
     }
 
@@ -826,7 +828,7 @@ impl StrMatcherBuilder {
     /// between the matches, where Java's drops some empty ones.
     #[must_use]
     pub const fn java_empty_matches(mut self, enabled: bool) -> Self {
-        self.java_empty_matches = enabled;
+        self.java_empty_matches = Some(enabled);
         self
     }
 
@@ -893,21 +895,33 @@ impl StrMatcherBuilder {
     #[must_use]
     pub const fn dialect(mut self, dialect: Dialect) -> Self {
         self.dialect = dialect;
-        match dialect {
-            Dialect::Java => {
-                self.ascii_classes = true;
-                self.java_line_end = true;
-                self.java_dot = true;
-                self.java_empty_matches = true;
-            }
-            Dialect::Pcre | Dialect::Python => {
-                self.java_line_end = true;
-                self.java_empty_matches = true;
-            }
-            Dialect::JavaScript => self.java_empty_matches = true,
-            _ => {}
-        }
         self
+    }
+
+    /// The class, line-end, dot and empty-match settings in force: each
+    /// the builder's own where one was set, else the dialect's.
+    const fn effective(&self) -> (bool, bool, bool, bool) {
+        let java = matches!(self.dialect, Dialect::Java);
+        let line_end = java || matches!(self.dialect, Dialect::Pcre | Dialect::Python);
+        let empty = line_end || matches!(self.dialect, Dialect::JavaScript);
+        (
+            match self.ascii_classes {
+                Some(on) => on,
+                None => java,
+            },
+            match self.java_line_end {
+                Some(on) => on,
+                None => line_end,
+            },
+            match self.java_dot {
+                Some(on) => on,
+                None => java,
+            },
+            match self.java_empty_matches {
+                Some(on) => on,
+                None => empty,
+            },
+        )
     }
 
     /// Build the matcher.
@@ -964,19 +978,20 @@ impl StrMatcherBuilder {
         }
         // An ASCII class rewrite comes ahead of the engine's parse, so the
         // empty-retry refusal can't wait for it.
-        if empty_retry && self.ascii_classes {
+        if empty_retry && self.effective().0 {
             pcre::refuse_empty_retry(text).map_err(refuse)?;
         }
+        let (ascii_classes, java_line_end, java_dot, java_empty_matches) = self.effective();
         let folds = self.ascii_case_insensitive || fold;
         let opts = Options {
-            empty_retry: empty_retry && !self.ascii_classes,
+            empty_retry: empty_retry && !ascii_classes,
             case_insensitive: folds,
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
             ascii_fold_only: self.dialect == Dialect::Java,
-            ascii_classes: self.ascii_classes,
-            java_line_end: self.java_line_end,
-            java_dot: self.java_dot,
-            java_empty_matches: self.java_empty_matches,
+            ascii_classes,
+            java_line_end,
+            java_dot,
+            java_empty_matches,
             terminators: match self.dialect {
                 Dialect::Pcre | Dialect::Python => dialect::Terminators::Lf,
                 _ => dialect::Terminators::Java,

@@ -177,6 +177,11 @@ pub(super) trait Values<'a, P> {
     fn bytes(&self, pos: P) -> Option<Cow<'a, [u8]>>;
     /// A number's or bool's text as `serde_json` writes it, into `out`.
     fn scalar(&self, pos: P, out: &mut String) -> Option<()>;
+    /// The text a null stands for where a list or object holding it is
+    /// hashed, `None` for a null that is one.
+    fn held(&self, _pos: P) -> Option<Cow<'a, [u8]>> {
+        None
+    }
 }
 
 /// The list or object at `events[at]` as canonical JSON, so it hashes the
@@ -246,7 +251,13 @@ fn canonical<'a, P: Copy>(
                     out.push_str("null");
                 }
             }
-            ValueKind::Null => out.push_str("null"),
+            ValueKind::Null => match values.held(e.pos) {
+                Some(bytes) => {
+                    let text = String::from_utf8_lossy(&bytes);
+                    out.push_str(&serde_json::to_string(&*text).unwrap_or_default());
+                }
+                None => out.push_str("null"),
+            },
             ValueKind::List | ValueKind::Map => {
                 out.push(if e.kind == ValueKind::Map { '{' } else { '[' });
                 open.push((k, members(k), true));
@@ -1826,6 +1837,10 @@ impl<'a, P: Copy, V: Values<'a, P>> Values<'a, (usize, P)> for Indexed<V> {
 
     fn scalar(&self, (_, at): (usize, P), out: &mut String) -> Option<()> {
         self.0.scalar(at, out)
+    }
+
+    fn held(&self, (_, at): (usize, P)) -> Option<Cow<'a, [u8]>> {
+        self.0.held(at)
     }
 }
 

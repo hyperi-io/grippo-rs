@@ -140,6 +140,8 @@ unused_dependencies = "deny"
 # Tests spend far longer running unoptimised than opt-level 1 adds to the build.
 [profile.test]
 opt-level = 1
+# Full debug info took the grippo test build to 11.2 GB, past a free 16 GB runner. Line tables peak at 6.7 GB and keep file and line in backtraces.
+debug = "line-tables-only"
 
 # The release path every bench and example builds on, and bench inherits it.
 # docs/build-optimisation.md covers the target flags and PGO on top.

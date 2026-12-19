@@ -21,9 +21,9 @@ fn ports_read_written_and_known() {
         ("ftp://h/", None, Some(21)),
         ("ftp://h:21/", None, Some(21)),
         ("ftp://h:2121/", Some(2121), Some(2121)),
-        ("ws://h/", None, Some(80)),
-        ("ws://h:80/", None, Some(80)),
-        ("ws://h:81/", Some(81), Some(81)),
+        ("ws://h/", None, Some(80)), // nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket
+        ("ws://h:80/", None, Some(80)), // nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket
+        ("ws://h:81/", Some(81), Some(81)), // nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket
         ("wss://h/", None, Some(443)),
         ("wss://h:443/", None, Some(443)),
         ("wss://h:444/", Some(444), Some(444)),

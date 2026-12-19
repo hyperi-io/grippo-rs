@@ -159,6 +159,52 @@ mod tests {
         }
     }
 
+    /// A plan that names a dialect or a field format reads a real record, so a
+    /// name the table lists never resolves to nothing.
+    #[test]
+    fn a_plan_reads_a_record_of_each_named_dialect_and_field_format() {
+        use crate::sub::parser::parse::Fields;
+        use crate::sub::plan::plan::{ParsePlan, ParseStatus};
+
+        let rows: &[(&str, &str, &str, &str)] = &[
+            #[cfg(feature = "format-hec")]
+            (
+                "hec",
+                r#"{"event":"login","host":"web-1"}"#,
+                "host",
+                "web-1",
+            ),
+            #[cfg(feature = "format-beats")]
+            (
+                "beats",
+                r#"{"@metadata":{"beat":"filebeat"},"message":"up"}"#,
+                "@metadata.beat",
+                "filebeat",
+            ),
+            #[cfg(feature = "format-uri")]
+            (
+                "uri",
+                "https://example.com:8080/a/b?q=1#top",
+                "host",
+                "example.com",
+            ),
+            #[cfg(feature = "format-query")]
+            ("query", "a=1&b=two", "b", "two"),
+        ];
+        let formats = Formats::stock();
+        for &(name, record, field, want) in rows {
+            let plan =
+                ParsePlan::from_chain(name, &formats).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let mut out = Fields::new();
+            let outcome = plan.parse(record.as_bytes(), &mut out);
+            assert_eq!(outcome.status(), ParseStatus::Parsed, "{name}");
+            let got = out
+                .get(field)
+                .map(|v| String::from_utf8_lossy(&v.bytes).into_owned());
+            assert_eq!(got.as_deref(), Some(want), "{name}: {field}");
+        }
+    }
+
     #[test]
     fn a_format_left_out_names_its_feature() {
         assert_eq!(

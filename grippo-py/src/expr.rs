@@ -14,8 +14,8 @@ use std::borrow::Cow;
 use std::fmt;
 
 use grippo::expr::{
-    Engine, EvalError, Fallback, Options, Outcome as RustOutcome, Program as RustProgram,
-    ProgramSet as RustProgramSet, RefusalError as RustRefusal, Value,
+    Engine, EvalError, Fallback, MAX_FIELDS, MAX_SET_FIELDS, Options, Outcome as RustOutcome,
+    Program as RustProgram, ProgramSet as RustProgramSet, RefusalError as RustRefusal, Value,
     ValueProgram as RustValueProgram, names as rust_names,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -43,6 +43,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Names>()?;
     m.add_class::<Call>()?;
     m.add_function(wrap_pyfunction!(names, m)?)?;
+    m.add("MAX_FIELDS", MAX_FIELDS)?;
+    m.add("MAX_SET_FIELDS", MAX_SET_FIELDS)?;
     let names: Vec<&str> = ERROR_NAMES.iter().map(|&(_, name)| name).collect();
     m.add("_ERROR_NAMES", PyTuple::new(m.py(), names)?)?;
     Ok(())
@@ -227,7 +229,11 @@ impl Program {
     /// cel-rust instead of refusing it. Raises `Refusal` naming the first
     /// form it can't run.
     #[staticmethod]
-    #[pyo3(signature = (text, *, allow_regex=false, root_presence=false, missing_parent_false=false, dotted_root_keys=false, fallback=false))]
+    #[pyo3(signature = (text, *, allow_regex=false, root_presence=false, missing_parent_false=false, dotted_root_keys=false, fallback=false, whole_record=false))]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one keyword argument a setting, as Python callers write them"
+    )]
     fn compile(
         py: Python<'_>,
         text: &str,
@@ -236,6 +242,7 @@ impl Program {
         missing_parent_false: bool,
         dotted_root_keys: bool,
         fallback: bool,
+        whole_record: bool,
     ) -> PyResult<Self> {
         guarded(|| {
             let options = options(
@@ -244,7 +251,8 @@ impl Program {
                 missing_parent_false,
                 dotted_root_keys,
                 fallback,
-            );
+            )
+            .with_whole_record(whole_record);
             detached(py, || RustProgram::compile_with(text, &options))
                 .map(|inner| Self { inner })
                 .map_err(|refusal| refusal_error(text, &refusal, None))
@@ -308,7 +316,11 @@ impl ValueProgram {
     /// literals, a field or a literal. `fallback` runs any other text on
     /// cel-rust. Raises `Refusal` naming the first form it can't run.
     #[staticmethod]
-    #[pyo3(signature = (text, *, allow_regex=false, root_presence=false, missing_parent_false=false, dotted_root_keys=false, fallback=false))]
+    #[pyo3(signature = (text, *, allow_regex=false, root_presence=false, missing_parent_false=false, dotted_root_keys=false, fallback=false, whole_record=false))]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one keyword argument a setting, as Python callers write them"
+    )]
     fn compile(
         py: Python<'_>,
         text: &str,
@@ -317,6 +329,7 @@ impl ValueProgram {
         missing_parent_false: bool,
         dotted_root_keys: bool,
         fallback: bool,
+        whole_record: bool,
     ) -> PyResult<Self> {
         guarded(|| {
             let options = options(
@@ -325,7 +338,8 @@ impl ValueProgram {
                 missing_parent_false,
                 dotted_root_keys,
                 fallback,
-            );
+            )
+            .with_whole_record(whole_record);
             detached(py, || RustValueProgram::compile_with(text, &options))
                 .map(|inner| Self { inner })
                 .map_err(|refusal| refusal_error(text, &refusal, None))
@@ -375,7 +389,11 @@ impl ProgramSet {
     /// by `refused()`. Raises `Refusal`, its `index` the text's place, for
     /// the text that needs a field path past the 64 one set holds.
     #[staticmethod]
-    #[pyo3(signature = (texts, *, allow_regex=false, root_presence=false, missing_parent_false=false, dotted_root_keys=false, fallback=false))]
+    #[pyo3(signature = (texts, *, allow_regex=false, root_presence=false, missing_parent_false=false, dotted_root_keys=false, fallback=false, whole_record=false))]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one keyword argument a setting, as Python callers write them"
+    )]
     fn compile(
         py: Python<'_>,
         texts: Vec<String>,
@@ -384,6 +402,7 @@ impl ProgramSet {
         missing_parent_false: bool,
         dotted_root_keys: bool,
         fallback: bool,
+        whole_record: bool,
     ) -> PyResult<Self> {
         guarded(|| {
             let options = options(
@@ -392,7 +411,8 @@ impl ProgramSet {
                 missing_parent_false,
                 dotted_root_keys,
                 fallback,
-            );
+            )
+            .with_whole_record(whole_record);
             let compiled = detached(py, || RustProgramSet::compile(&texts, &options));
             let inner = compiled.map_err(|error| {
                 let text = texts.get(error.index).map_or("", String::as_str);
@@ -419,6 +439,35 @@ impl ProgramSet {
                 .iter()
                 .map(|(at, parts)| Ok((*at, class.call1(parts.clone())?)))
                 .collect()
+        })
+    }
+
+    /// Each filter's `Outcome` on the record, by place, as `Program.eval`
+    /// takes it. `None` stands for a refused filter, which the caller runs
+    /// itself.
+    fn outcomes<'py>(
+        &self,
+        py: Python<'py>,
+        record: &Bound<'py, PyAny>,
+    ) -> PyResult<Vec<Option<Outcome>>> {
+        guarded(|| {
+            let bytes = record_bytes(record)?;
+            let mut out = Vec::new();
+            released(py, self.unbounded, bytes.len(), || {
+                self.inner.outcomes(&bytes, &mut out);
+            });
+            Ok(out.into_iter().map(|o| o.map(Outcome::from)).collect())
+        })
+    }
+
+    /// The place of the first filter true on the record, `None` when none is.
+    /// A refused filter is never first.
+    fn first(&self, record: &Bound<'_, PyAny>) -> PyResult<Option<usize>> {
+        guarded(|| {
+            let bytes = record_bytes(record)?;
+            Ok(released(record.py(), self.unbounded, bytes.len(), || {
+                self.inner.first(&bytes)
+            }))
         })
     }
 
@@ -640,3 +689,11 @@ fn char_index(text: &str, byte: usize, round: Round) -> usize {
     }
     text[..at].chars().count()
 }
+
+// Python allocates objects 16-byte aligned, so a pyclass can't need more.
+const _: () = assert!(std::mem::align_of::<Program>() <= 16);
+const _: () = assert!(std::mem::align_of::<ValueProgram>() <= 16);
+const _: () = assert!(std::mem::align_of::<ProgramSet>() <= 16);
+const _: () = assert!(std::mem::align_of::<Outcome>() <= 16);
+const _: () = assert!(std::mem::align_of::<Names>() <= 16);
+const _: () = assert!(std::mem::align_of::<Call>() <= 16);

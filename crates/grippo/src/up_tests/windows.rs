@@ -68,6 +68,41 @@ mod scrubbed {
         );
     }
 
+    /// PowerShell's own `ConvertTo-Json` output starts with a byte order mark.
+    /// A secret added to it is masked and the rest of the record is read, not masked.
+    #[test]
+    fn a_json_record_with_a_byte_order_mark_scrubs_as_the_same_record_without_one() {
+        const BOM: &[u8] = b"\xEF\xBB\xBF";
+        let scrubber = Scrubber::bundled().unwrap();
+        for (image, bytes) in crate::shared_tests::windows_text::lab("ps_process.json") {
+            let body = bytes
+                .strip_prefix(BOM)
+                .unwrap_or_else(|| panic!("{image}: no BOM"));
+            let at = body.iter().position(|&b| b == b'{').unwrap() + 1;
+            let mut record = body[..at].to_vec();
+            record.extend_from_slice(br#""password":"hunter2hunter2","#);
+            record.extend_from_slice(&body[at..]);
+            let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+            let plain = scrubber
+                .scrub_json_with(&record, &mut scratch, &mut report)
+                .expect("the secret is masked");
+            let marked = [BOM, &record].concat();
+            let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+            let got = scrubber
+                .scrub_json_with(&marked, &mut scratch, &mut report)
+                .expect("the secret is masked");
+            assert_eq!(got, [BOM, &plain].concat(), "{image}");
+            assert!(
+                !String::from_utf8_lossy(&got).contains("hunter2"),
+                "{image}"
+            );
+            assert!(
+                got.windows(6).any(|w| w == b"\"Name\""),
+                "{image}: keys masked"
+            );
+        }
+    }
+
     /// `text`, PowerShell command text, with each word scrubbed as
     /// [`scrub_line`] scrubs an argument, and the whole text through the text
     /// layer after, for an assignment such as `$env:PGPASSWORD = 'x'`.

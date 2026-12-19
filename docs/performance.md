@@ -25,12 +25,12 @@ The README summary rounds those ratios into CPU savings by job:
 <summary>Instruction savings by job and alternative, largest first</summary>
 
 | Job | Against | Fewer instructions |
-| --- | --- | --- |
+| --- | --- | ---: |
 | Run a stock grok pattern (`^%{NAME}$`) | the `grok` crate | 38.3x |
 | Run a grok pattern | the `grok` crate | 20.3x |
 | Read W3C log lines | the csv crate | 14.4x |
-| Test an address against a list of networks | a hand-written matcher that parses CIDRs per call | 12.0x |
-| Split a stream into records | serde_json | 6.0x |
+| Test an address against a list of networks | a hand-written matcher that parses CIDRs per call | 11.9x |
+| Split a stream into records | serde_json | 5.4x |
 | Read CSV | the csv crate | 5.3x |
 | Run a stock grok pattern (`^%{NAME}$`) | regex `captures` | 3.7x |
 | Write parsed fields as JSON | serde_json `Value` built by hand | 3.5x |
@@ -87,7 +87,7 @@ Name the parsers in `ParsePlan` when you know the input formats. `auto` checks e
 
 ## Timestamps
 
-On CLF log timestamps grippo takes about 6 times fewer instructions than jiff, and across the formats tested about 2.3 times fewer than jiff and 3.5 times fewer than chrono. jiff takes fewer on numeric epochs, where `parse_value` takes about 9% more instructions on an integer and 4% more on a float. See [timestamps against the crates](benchmarks.md#timestamps-against-the-crates).
+On CLF log timestamps grippo takes about 6 times fewer instructions than jiff, and across the formats tested about 2.3 times fewer than jiff and 3.5 times fewer than chrono. jiff takes fewer on numeric epochs, where `parse_value` takes about 7% more instructions on an integer and 1% more on a float. See [timestamps against the crates](benchmarks.md#timestamps-against-the-crates).
 
 ## Formats
 
@@ -95,7 +95,7 @@ CSV takes about 5 times fewer instructions than the csv crate, W3C log lines abo
 
 ## Stream splits against hand-written code
 
-In chunks of 320 records, `frame_each` (which hands each record to a closure rather than filling a `Vec`) takes 1.2 to 1.35 times fewer instructions than a hand-written loop for LF, NUL and checked octet-counted framing, and 3% fewer than a MessagePack marker walk. MessagePack through `frame`, which fills a `Vec`, takes more than the marker walk. The JSON splits take about 6 times fewer instructions than serde_json, and MessagePack about 2.8 times fewer than rmp-serde. One record at a time a hand loop does less, [under where alternatives win](#where-alternatives-win). See [stream splits against hand-written code](benchmarks.md#stream-splits-against-hand-written-code).
+In chunks of 320 records, `frame_each` (which hands each record to a closure rather than filling a `Vec`) takes 1.2 to 1.35 times fewer instructions than a hand-written loop for LF, NUL and checked octet-counted framing, and 3% fewer than a MessagePack marker walk. MessagePack through `frame`, which fills a `Vec`, takes more than the marker walk. The JSON splits take about 5.4 times fewer instructions than serde_json, and MessagePack about 2.8 times fewer than rmp-serde. One record at a time a hand loop does less, [under where alternatives win](#where-alternatives-win). See [stream splits against hand-written code](benchmarks.md#stream-splits-against-hand-written-code).
 
 ## Against ripgrep
 
@@ -129,12 +129,18 @@ Regexes and word lists
 Formats and streams
 
 - One record at a time through `frame_each`, grippo takes about 1.3 to 1.4 times the instructions of a hand-written LF, NUL or checked octet-counting loop, and about 1.7 times a MessagePack marker walk. The LF and NUL loops skip grippo's cap, `\r` and byte order mark checks, and the marker walk checks nothing.
-- A device read takes about 5% more instructions than ua-parser.
-- W3C against a hand-written split takes about 5% more cycles and 4% fewer instructions. Protobuf against prost-reflect takes about 4% more cycles and 1% fewer instructions.
+- NDJSON lines averaging about 1,900 bytes, 320 a call, take about 1.9 times the instructions of a hand-written `memchr` loop. The LF split tests every 64-byte block, which costs more than `memchr`'s skip once lines pass about 280 bytes. Shorter lines, such as syslog's, come out ahead.
+- A device read takes about 4% more instructions than ua-parser.
+- Protobuf against prost-reflect takes about 6% more cycles and 1% fewer instructions.
 
 Timestamps
 
-- `parse_value` takes about 9% more instructions than jiff on an integer epoch and 4% more on a float.
+- `parse_value` takes about 7% more instructions than jiff on an integer epoch and 1% more on a float.
+
+The Python binding
+
+- `LiteralSet` takes 2% to 8% more instructions than the aho-corasick build it replaced when it folds case or checks word boundaries, and 3.5% more at 300 literals. Plain sets of 4 and 64 literals take 4% and 15% fewer. The cost is in the iterator around the scan, not the scan.
+- Against Python's standard library, an ISO 8601 time takes about 1.9 times as long as `datetime.fromisoformat`, and splitting a stream about 1.8 times as long as `readlines`. Both are the call into Rust and the result object, not the work. The full table is on [the Python page](python.md#how-fast).
 
 Elapsed time can rank differently from instructions on short inputs. See [elapsed time on a quiet host](benchmarks.md#elapsed-time-on-a-quiet-host).
 
@@ -157,7 +163,7 @@ Every figure on this page is from one run of `scripts/how_fast.py`: each pair of
 
 We count instructions because a count repeats from run to run where elapsed time moves with the CPU. See [the job-by-job table](benchmarks.md#against-what-youd-otherwise-use-job-by-job) for elapsed times, other builds, the revision and date of the run, the history of each result and the commands to rerun them.
 
-The W benches run on [bench-harness](https://github.com/hyperi-io/bench-harness-rs), our public bench harness for Rust on Gungraun. It grew out of Derek's own benches over the years into a generic harness any Rust project can use. A run fails unless every iteration did its work, setup stayed out of the count and the CPU stayed pinned and quiet.
+The W benches run on [bench-harness](https://github.com/hyperi-io/bench-harness-rs), our public bench harness for Rust on Gungraun. It grew out of Derek's own benches over the years into a generic harness any Rust project can use. A run fails unless every iteration did its work and setup stayed out of the count. Each row records how noisy the CPU was.
 
 Gungraun (iai-callgrind before its rename) has been Derek's go-to bench tool for years. A big thank you to [its maintainers](https://github.com/gungraun/gungraun).
 
