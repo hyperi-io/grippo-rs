@@ -119,6 +119,24 @@ impl Field {
     pub fn fp_estimate(&self) -> Option<crate::sub::core::fp::FpEstimate> {
         crate::sub::core::fp::of_in("field", self.name)
     }
+
+    /// The lookarounds the field's regex writes beside a match, in the order
+    /// they appear, which its scan checks as [`Edge`]s.
+    #[must_use]
+    pub fn edges(&self) -> Vec<Edge> {
+        let (mut found, mut rest) = (Vec::new(), self.regex);
+        while let Some(i) = rest.find("(?") {
+            rest = &rest[i..];
+            match Edge::at_start(rest) {
+                Some((edge, len)) => {
+                    found.push(edge);
+                    rest = &rest[len..];
+                }
+                None => rest = &rest[2..],
+            }
+        }
+        found
+    }
 }
 
 /// The field named `name`.

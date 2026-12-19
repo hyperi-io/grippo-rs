@@ -196,4 +196,18 @@ mod tests {
         let ip = Edges::of(super::super::field("IP").unwrap().regex);
         assert_eq!(ip.inner, [Edge::NoDigitBefore, Edge::NoDigitAfter]);
     }
+
+    #[test]
+    fn a_field_lists_its_edges_in_the_order_its_regex_writes_them() {
+        let field = |name| super::super::field(name).unwrap();
+        assert_eq!(
+            field("IPV4").edges(),
+            [Edge::NoDigitBefore, Edge::NoDigitAfter]
+        );
+        assert_eq!(
+            field("IP").edges(),
+            [Edge::NoDigitBefore, Edge::NoDigitAfter]
+        );
+        assert_eq!(field("GREEDYDATA").edges(), []);
+    }
 }
