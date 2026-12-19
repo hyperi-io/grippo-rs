@@ -2632,34 +2632,16 @@ fn key_cover(text: &str, head: &Head, open: usize) -> Cover {
 
 /// Whether the `PWD=` at `head` is the working directory in a `sudo` log entry.
 ///
-/// sudo writes `user : TTY=pts/0 ; PWD=/var/www/app ; USER=root ; COMMAND=...`,
-/// each field set off by ` ; ` and `PWD` straight before `USER`. A `PWD` after
-/// `TTY`, `CHROOT` or `HOST` is read as sudo's. With none of those, `PWD`
-/// opens the entry or follows the reason it was logged, as in
-/// `sudo: alice : PWD=/ ; USER=root ; COMMAND=/usr/bin/true`, and is read as
-/// sudo's only after sudo's syslog tag and a user name, with `COMMAND` after
-/// `USER`. A connection string's `Uid=sa;PWD=secret;`, a lower-case `pwd=`
-/// and a look-alike such as `conn : PWD=secret ; USER=sa` stay credentials.
+/// sudo's syslog line reads
+/// `sudo: user : TTY=pts/0 ; PWD=/var/www/app ; USER=root ; COMMAND=...`,
+/// each field set off by ` ; `. Between the user and `PWD` sit, each only when
+/// set, the reason the entry was logged, `HOST`, `TTY` and `CHROOT`, and
+/// `COMMAND` follows `USER`. Only that line is read, so a connection string's
+/// `Uid=sa;PWD=secret;`, a lower-case `pwd=`, a look-alike such as
+/// `TTY=x ; PWD=secret ; USER=sa` and an entry with no syslog tag, as sudo's
+/// own log file writes it, stay credentials.
 fn is_sudo_cwd(text: &str, head: &Head) -> bool {
-    if &text[head.start..head.key_end] != "PWD" {
-        return false;
-    }
-    let before = &text[..head.start];
-    // After a named field, or opening the entry or after its reason.
-    let (named, opens) = if let Some(entry) = before.strip_suffix(" : ") {
-        (false, opens_sudo_entry(entry))
-    } else if let Some(prior) = before.strip_suffix(" ; ") {
-        let (field, entry) = sudo_field(prior);
-        let last = field.rsplit(' ').next().unwrap_or_default();
-        let named = ["TTY=", "CHROOT=", "HOST="]
-            .iter()
-            .any(|k| last.starts_with(k));
-        let opens = entry.is_some_and(opens_sudo_entry) && !field.contains('=');
-        (named, opens)
-    } else {
-        (false, false)
-    };
-    if !(named || opens) {
+    if &text[head.start..head.key_end] != "PWD" || !opens_sudo_fields(&text[..head.start]) {
         return false;
     }
     let bytes = text.as_bytes();
@@ -2668,9 +2650,6 @@ fn is_sudo_cwd(text: &str, head: &Head) -> bool {
     };
     if !bytes[at..].starts_with(b"USER=") {
         return false;
-    }
-    if named {
-        return true;
     }
     // The fields sudo may write between `USER` and `COMMAND`.
     for _ in 0..4 {
@@ -2688,6 +2667,31 @@ fn is_sudo_cwd(text: &str, head: &Head) -> bool {
             return false;
         }
         at = field;
+    }
+    false
+}
+
+/// Whether `before`, the text before a `PWD` field, is sudo's entry up to it:
+/// its tag and user, ` : `, then any of the reason, `HOST`, `TTY` and `CHROOT`,
+/// each ending ` ; `.
+fn opens_sudo_fields(mut before: &str) -> bool {
+    for _ in 0..4 {
+        if let Some(entry) = before.strip_suffix(" : ") {
+            return opens_sudo_entry(entry);
+        }
+        let Some(prior) = before.strip_suffix(" ; ") else {
+            return false;
+        };
+        let (field, entry) = sudo_field(prior);
+        let named = ["HOST=", "TTY=", "CHROOT="]
+            .iter()
+            .any(|k| field.starts_with(k));
+        match entry {
+            // The field after ` : ` is a named one or the reason, which holds no `=`.
+            Some(entry) => return (named || !field.contains('=')) && opens_sudo_entry(entry),
+            None if named => before = &prior[..prior.len() - field.len()],
+            None => return false,
+        }
     }
     false
 }
@@ -2724,7 +2728,7 @@ fn sudo_field(prior: &str) -> (&str, Option<&str>) {
 
 /// Whether `entry`, the text before the ` : ` opening a sudo entry, ends with
 /// sudo's syslog tag, white space and a user name: `sudo: alice`,
-/// `sudo[812]: alice`, or RFC 5424's `sudo - - - alice`.
+/// `sudo[812]: alice`, or RFC 5424's `sudo - - - alice` or `sudo 812 - alice`.
 fn opens_sudo_entry(entry: &str) -> bool {
     let user_start = entry.rfind(char::is_whitespace).map_or(0, |at| at + 1);
     let user = &entry[user_start..];
@@ -2748,19 +2752,27 @@ fn ends_with_sudo_tag(text: &str) -> bool {
             }
             None => tag,
         }
-    } else if let Some(procid) = text.strip_suffix(" - -") {
-        // RFC 5424: PROCID, then a nil MSGID and STRUCTURED-DATA.
-        let Some((name, procid)) = procid.rsplit_once(' ') else {
-            return false;
-        };
-        if !(procid == "-" || (!procid.is_empty() && procid.bytes().all(|b| b.is_ascii_digit()))) {
-            return false;
-        }
-        name
+    } else if let Some(header) = text.strip_suffix(" -") {
+        // RFC 5424: PROCID, a nil MSGID, then a nil STRUCTURED-DATA some writers leave out.
+        return ends_with_5424_sudo(header)
+            || header.strip_suffix(" -").is_some_and(ends_with_5424_sudo);
     } else {
         return false;
     };
-    name.strip_suffix("sudo")
+    ends_with_sudo_name(name)
+}
+
+/// Whether `header` ends with RFC 5424's APP-NAME `sudo` and a PROCID.
+fn ends_with_5424_sudo(header: &str) -> bool {
+    header.rsplit_once(' ').is_some_and(|(name, procid)| {
+        (procid == "-" || (!procid.is_empty() && procid.bytes().all(|b| b.is_ascii_digit())))
+            && ends_with_sudo_name(name)
+    })
+}
+
+/// Whether `text` ends with the word `sudo`.
+fn ends_with_sudo_name(text: &str) -> bool {
+    text.strip_suffix("sudo")
         .is_some_and(|head| head.is_empty() || head.ends_with(char::is_whitespace))
 }
 
