@@ -922,7 +922,7 @@ mod opens {
 
 /// A layer's whole record read inside a value expression, lowered and on
 /// cel's fallback: a JSON layer is its object, and any other layer is
-/// `Malformed`, as the fallback reads one.
+/// `Malformed` as a value, with the keys its format reads for `size()` and `in`.
 #[cfg(all(
     feature = "expr-cel",
     feature = "xml",
@@ -935,7 +935,7 @@ mod layer_roots {
 
     use super::stock;
     use crate::Value;
-    use crate::expr::{Engine, EvalError, Fallback, Options, Program, ValueProgram};
+    use crate::expr::{Engine, EvalError, Fallback, Options, Outcome, Program, ValueProgram};
     use crate::record::{Json, LayerCache, LayerPlan};
     use crate::shared_tests::corpus;
 
@@ -1079,8 +1079,10 @@ mod layer_roots {
             assert_eq!(got, vec![both(json!(first))], "{lowered}");
         }
         for (chain, doc, read) in rows {
+            // A layer's whole record has no value in a format that isn't JSON,
+            // but it has keys to count.
             let want = read.map_or_else(
-                || vec![malformed(), malformed(), malformed()],
+                || vec![malformed(), malformed(), both(json!("y"))],
                 |v| vec![both(v.clone()), both(v), both(json!("y"))],
             );
             assert_eq!(reads(&programs, chain, doc), want, "{chain}: {doc}");
@@ -1121,9 +1123,8 @@ mod layer_roots {
                 if got[0][0] == Ok(json!(doc)) {
                     return;
                 }
-                for pair in got {
-                    assert_eq!(pair, malformed(), "{chain}: {doc}");
-                }
+                assert_eq!(got[..2], [malformed(), malformed()], "{chain}: {doc}");
+                assert_eq!(got[2], both(json!("y")), "{chain}: {doc}");
                 ran[k] += 1;
             });
         }
@@ -1210,6 +1211,189 @@ mod layer_roots {
                 .collect::<Vec<_>>()
                 .join("\n")
         );
+    }
+
+    /// What `program` makes of the record `doc` mounted by `chain` holds.
+    fn outcome(program: &Program, chain: &str, doc: &str) -> Outcome {
+        let layers = LayerPlan::from_chain(chain, &stock()).unwrap();
+        let record = json!({"doc": doc}).to_string();
+        let cache = LayerCache::new();
+        program.eval_record(layers.over(Json::new(record.as_bytes()), &cache))
+    }
+
+    const fn verdict(held: bool) -> Outcome {
+        if held { Outcome::True } else { Outcome::False }
+    }
+
+    /// `size(doc) == n`, lowered and on cel's fallback, which reads `.doc`.
+    fn sized(n: usize) -> [Program; 2] {
+        let cel = Options::default().with_fallback(Fallback::Cel);
+        let pair = [
+            Program::compile(&format!("size(doc) == {n}")).unwrap(),
+            Program::compile_with(&format!("size(.doc) == {n}"), &cel).unwrap(),
+        ];
+        assert_eq!(
+            pair.each_ref().map(Program::engine),
+            [Engine::Lowered, Engine::Cel]
+        );
+        pair
+    }
+
+    /// `"key" in doc`, which only the fallback runs.
+    fn holds(key: &str) -> Program {
+        let cel = Options::default().with_fallback(Fallback::Cel);
+        let program = Program::compile_with(&format!(r#""{key}" in doc"#), &cel).unwrap();
+        assert_eq!(program.engine(), Engine::Cel);
+        program
+    }
+
+    /// `size(doc)` and `"k" in doc` of a mounted XML or kv root read as the
+    /// same data mounted as JSON reads them, on both engines.
+    #[test]
+    fn a_mounted_root_counts_and_holds_its_keys_as_json_does() {
+        let json = r#"ndjson > field("doc"):ndjson"#;
+        let xml = r#"ndjson > field("doc"):xml"#;
+        let kv = r#"ndjson > field("doc"):kv"#;
+        // A document, and its data as JSON.
+        let rows = [
+            (kv, "k=1 b=2", r#"{"k":1,"b":2}"#),
+            // A dotted key is the key as written.
+            (kv, "a.b=1 a.c=2 d=3", r#"{"a.b":1,"a.c":2,"d":3}"#),
+            (kv, "k=1 k=2", r#"{"k":[1,2]}"#),
+            (xml, "<a><b>x</b></a>", r#"{"a":{"b":"x"}}"#),
+            (xml, "<a/>", r#"{"a":""}"#),
+            (
+                xml,
+                r#"<?xml version="1.0"?><!-- n --><x:a xmlns:x="u"><b>x</b></x:a>"#,
+                r#"{"a":{"b":"x"}}"#,
+            ),
+        ];
+        for (chain, doc, as_json) in rows {
+            let keys: Vec<String> =
+                serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(as_json)
+                    .unwrap()
+                    .keys()
+                    .cloned()
+                    .collect();
+            for n in 0..=3 {
+                let want = verdict(n == keys.len());
+                for program in sized(n) {
+                    for (chain, doc) in [(chain, doc), (json, as_json)] {
+                        assert_eq!(outcome(&program, chain, doc), want, "{program}: {doc}");
+                    }
+                }
+            }
+            // A key below the root is no member of it.
+            for key in keys.iter().map(String::as_str).chain(["zz", "b"]) {
+                let want = verdict(keys.iter().any(|k| k == key));
+                let program = holds(key);
+                for (chain, doc) in [(chain, doc), (json, as_json)] {
+                    assert_eq!(outcome(&program, chain, doc), want, "{program}: {doc}");
+                }
+            }
+        }
+    }
+
+    /// The first key of a field name, as a name with no quoting spells it.
+    fn first_key(name: &str) -> Option<&str> {
+        (!name.contains(['[', '"'])).then(|| name.split('.').next().unwrap_or(name))
+    }
+
+    /// The name of the root element of `doc`, past its declaration, comments
+    /// and doctype, without its namespace prefix.
+    fn xml_root(doc: &str) -> Option<&str> {
+        let mut rest = doc.trim_start();
+        loop {
+            rest = rest.strip_prefix('<')?;
+            rest = match rest.as_bytes().first()? {
+                b'?' => &rest[rest.find("?>")? + 2..],
+                b'!' if rest.starts_with("!--") => &rest[rest.find("-->")? + 3..],
+                b'!' => &rest[rest.find('>')? + 1..],
+                _ => {
+                    let end = rest.find(|c: char| c.is_whitespace() || matches!(c, '>' | '/'))?;
+                    return rest[..end].rsplit(':').next();
+                }
+            };
+            rest = rest.trim_start();
+        }
+    }
+
+    /// Real XML, key=value and CEF documents mounted whole: `size(doc)` is
+    /// the count of keys at the root and `"key" in doc` holds for each, with
+    /// the keys read apart from the record, by the format's own parse or a scan
+    /// of the root element.
+    #[test]
+    fn a_mounted_root_of_real_documents_has_the_keys_its_format_reads() {
+        use crate::format::cef::Cef;
+        use crate::format::kv::Kv;
+        use crate::parse::{Fields, Parsed, Parser};
+
+        /// The distinct first keys of the fields `parser` writes for `doc`,
+        /// `None` where it doesn't open a layer or a name has quoting.
+        fn parsed(parser: &dyn Parser, doc: &str) -> Option<Vec<String>> {
+            let mut fields = Fields::new();
+            if !matches!(parser.parse(doc.as_bytes(), &mut fields), Ok(Parsed::Done)) {
+                return None;
+            }
+            let mut keys: Vec<String> = Vec::new();
+            for name in fields.names() {
+                let key = first_key(name)?;
+                if !keys.iter().any(|k| k == key) {
+                    keys.push(key.to_owned());
+                }
+            }
+            Some(keys)
+        }
+
+        let mut ran = [0_usize; 3];
+        let mut check = |k: usize, chain: &str, doc: &str, keys: &[String]| {
+            for n in [keys.len(), keys.len() + 1] {
+                let want = verdict(n == keys.len());
+                for program in sized(n) {
+                    assert_eq!(outcome(&program, chain, doc), want, "{chain}: {doc}");
+                }
+            }
+            for key in keys {
+                assert_eq!(
+                    outcome(&holds(key), chain, doc),
+                    Outcome::True,
+                    "{chain}: {key} in {doc}"
+                );
+            }
+            assert_eq!(
+                outcome(&holds("no such key"), chain, doc),
+                Outcome::False,
+                "{chain}: {doc}"
+            );
+            ran[k] += 1;
+        };
+        corpus::for_each_record_of(&["xml-lines"], |r| {
+            let Ok(doc) = std::str::from_utf8(r.bytes) else {
+                return;
+            };
+            if let Some(root) = xml_root(doc) {
+                check(0, r#"ndjson > field("doc"):xml"#, doc, &[root.to_owned()]);
+            }
+        });
+        let parsers: [(&str, &dyn Parser, &[&str]); 2] = [
+            (r#"ndjson > field("doc"):kv"#, &Kv::default(), &["kv"]),
+            (
+                r#"ndjson > field("doc"):cef"#,
+                &Cef::new(),
+                &["syslog", "cef"],
+            ),
+        ];
+        for (k, (chain, parser, tags)) in parsers.into_iter().enumerate() {
+            corpus::for_each_record_of(tags, |r| {
+                let Ok(doc) = std::str::from_utf8(r.bytes) else {
+                    return;
+                };
+                if let Some(keys) = parsed(parser, doc) {
+                    check(k + 1, chain, doc, &keys);
+                }
+            });
+        }
+        assert!(ran.iter().all(|&n| n > 40), "{ran:?}");
     }
 }
 

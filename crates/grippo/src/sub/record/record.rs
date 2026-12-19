@@ -255,6 +255,21 @@ pub trait Record<'a>: Copy {
     /// [`Miss::Malformed`] when the value can't be read.
     fn text(self, at: Self::At) -> Result<Cow<'a, str>, Miss>;
 
+    /// Calls `visit` once with each distinct key of the object at `at`, in no
+    /// set order. `at` is an object: [`Record::kind`] says [`Kind::Map`].
+    ///
+    /// The default reads the keys of [`Record::text`] as JSON, the text of an
+    /// object in every source but a layer's whole record in a format that
+    /// isn't JSON. That record reads its keys from its own format, the ones
+    /// [`Record::find`] reaches below it.
+    ///
+    /// # Errors
+    ///
+    /// [`Miss::Malformed`] when the keys can't be read.
+    fn visit_keys(self, at: Self::At, visit: &mut dyn FnMut(&str)) -> Result<(), Miss> {
+        json_keys(&self.text(at)?, visit)
+    }
+
     /// Whether [`Record::find_some`] and [`Record::find_all`] read the set
     /// together for less than a [`Record::find`] of each path. A [`Stage`]
     /// calls `find_some` only then, and else finds each slot it fills or is
@@ -531,10 +546,15 @@ fn text_bytes(text: Cow<'_, str>) -> Cow<'_, [u8]> {
     }
 }
 
-/// A JSON object's keys, decoded, for a value expression's list `+` map.
-#[doc(hidden)]
-pub fn object_keys(obj: &str) -> Result<Vec<String>, Miss> {
-    json::object_keys(obj)
+/// [`Record::visit_keys`] over a JSON object's text: each distinct key, once.
+fn json_keys(obj: &str, visit: &mut dyn FnMut(&str)) -> Result<(), Miss> {
+    let mut keys = json::object_keys(obj)?;
+    keys.sort_unstable();
+    keys.dedup();
+    for key in &keys {
+        visit(key);
+    }
+    Ok(())
 }
 
 /// Whether `raw` is one JSON number, held to JSON's grammar.
