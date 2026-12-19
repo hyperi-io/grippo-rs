@@ -2,6 +2,10 @@
 
 <!-- doc-age: history -->
 
+## To 0.5.7
+
+- `KvReading::Elasticsearch` (`reading: elasticsearch`) splits a line as the Elasticsearch `kv` processor does, with literal `pair` and `separator` and no quotes. `KvConfigError::ElasticsearchReading` refuses the settings it can't take. `KvReading` is `#[non_exhaustive]`, so a `match` on it already has a `_` arm. `KvConfig::strip_brackets` is the processor's `strip_brackets` and reads under that reading only. `pair_pattern` and `separator_pattern` take the processor's Java regexes there, with lookbehind at the start and lookahead at the end, and `KvConfigError::ElasticsearchPattern` refuses one that can't run exactly. Python takes the same settings in `kv_pairs` and `format.parse`.
+
 ## To 0.5.5
 
 - `GrokBuilder::lossy_utf8(true)` reads each invalid UTF-8 sequence of a line as one U+FFFD, as VRL's lossy decode does, so `.` and `GREEDYDATA` match it. The default reads a line with an invalid byte as bytes, as before.

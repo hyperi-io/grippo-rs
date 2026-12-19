@@ -24,7 +24,7 @@ name = "_grippo"
 crate-type = ["cdylib"]
 
 [dependencies]
-grippo = { path = "../crates/grippo", default-features = false, features = ["parse", "field", "scrub", "scrub-json", "scrub-phone", "expr", "expr-cel", "json-compare-number", "convert", "domain", "html", "uri", "uri-whatwg", "ua", "time", "time-tz", "formats-common", "grok", "compose", "backtracking", "xml", "framing", "format-ndjson", "format-msgpack", "format-otlp", "charset", "decode-base64", "decode-hex", "decode-gzip", "decode-zlib", "decode-snappy", "decode-text", "decode-rsyslog", "formats-native", "format-ini", "format-yaml", "format-toml", "format-http", "format-protobuf", "format-hec", "format-beats", "format-uri", "format-query", "glob"] }
+grippo = { path = "../crates/grippo", default-features = false, features = ["parse", "field", "scrub", "scrub-json", "scrub-phone", "expr", "expr-cel", "json-compare-number", "convert", "domain", "html", "uri", "uri-whatwg", "ua", "time", "time-tz", "formats-common", "format-kv-patterns", "grok", "compose", "backtracking", "xml", "framing", "format-ndjson", "format-msgpack", "format-otlp", "charset", "decode-base64", "decode-hex", "decode-gzip", "decode-zlib", "decode-snappy", "decode-text", "decode-rsyslog", "formats-native", "format-ini", "format-yaml", "format-toml", "format-http", "format-protobuf", "format-hec", "format-beats", "format-uri", "format-query", "glob"] }
 # One abi3 wheel for 3.11, the oldest CPython still supported, and every later one.
 pyo3 = { version = ">=0.30.1, <0.31", features = ["abi3-py311"] }
 # A walked record keeps its keys in the order Python gave them.

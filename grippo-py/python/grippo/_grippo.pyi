@@ -4169,7 +4169,10 @@ def kv_pairs(
 
     The quotes and escapes are undone, and a bare key under `standalone` has the
     value `true`. `settings` is grippo's `KvConfig` as a `dict`, `None` for the
-    defaults.
+    defaults. `{"reading": "elasticsearch", "pair": ",", "separator": "="}` reads
+    as the Elasticsearch `kv` processor does, with no quotes. There `strip_brackets`
+    takes brackets and quotes off a value's ends, and `pair_pattern` and
+    `separator_pattern` take its Java regexes.
 
     Raises:
         ValueError: For settings that don't build.

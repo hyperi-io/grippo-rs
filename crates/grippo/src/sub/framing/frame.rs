@@ -442,9 +442,10 @@ impl FramingPlan {
     ///
     /// [`FramingConfigError::Start`] for a `start` regex that doesn't build,
     /// [`FramingConfigError::ZeroLimit`] for a bound set to 0,
-    /// [`FramingConfigError::OctetCountedEncoding`] for octet counting over a
-    /// stream that isn't UTF-8, and [`FramingConfigError::MsgpackEncoding`]
-    /// for a `MessagePack` one.
+    /// `FramingConfigError::OctetCountedEncoding` for octet counting over a
+    /// stream that isn't UTF-8, and `FramingConfigError::MsgpackEncoding` for
+    /// a `MessagePack` one. Both variants need the `framing` feature, and the
+    /// second `format-msgpack` too.
     pub fn new(config: FramingConfig) -> Result<Self, FramingConfigError> {
         if let Some((key, _)) = config.limits().into_iter().find(|&(_, value)| value == 0) {
             return Err(FramingConfigError::ZeroLimit { key });

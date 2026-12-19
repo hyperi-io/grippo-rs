@@ -80,7 +80,10 @@ impl Classify for crate::sub::formats::format::kv::KvConfigError {
             | Self::EscapesReading
             | Self::PatternsOff
             | Self::Backtracking { .. }
-            | Self::NextKey { .. } => ErrorClass::Refused,
+            | Self::NextKey { .. }
+            | Self::StripBracketsReading
+            | Self::ElasticsearchReading { .. }
+            | Self::ElasticsearchPattern { .. } => ErrorClass::Refused,
             Self::WhitespaceReading => ErrorClass::Refused,
         }
     }
