@@ -38,6 +38,8 @@ pub mod kv;
 pub mod leef;
 #[cfg(feature = "format-msgpack")]
 pub mod msgpack;
+#[cfg(feature = "format-msgpack")]
+pub(crate) mod msgpack_head;
 #[cfg(feature = "format-ndjson")]
 pub mod ndjson;
 #[cfg(feature = "format-prometheus")]
@@ -46,6 +48,7 @@ pub mod prometheus;
 pub mod protobuf;
 #[cfg(feature = "format-query")]
 pub mod query;
+mod sniff;
 #[cfg(feature = "format-syslog")]
 pub mod syslog;
 #[cfg(feature = "format-toml")]
@@ -67,6 +70,8 @@ pub mod xml;
 pub mod yaml;
 
 use std::sync::Arc;
+
+pub use sniff::msgpack_looks_like;
 
 use crate::sub::parser::parse::Parser;
 #[cfg(test)]
