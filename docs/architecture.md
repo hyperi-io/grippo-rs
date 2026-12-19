@@ -317,7 +317,7 @@ grippo publishes as one crate, `grippo`, with `grippo-macros` beside it for the 
 | `scrub` | Secret, credential and PII redaction | `scrub` |
 | `signature` | Literal signatures and signature sets | `strmatch` |
 | `strmatch` | Regex, glob and replace on the cheapest engine | `strmatch` |
-| `text` | Charsets, HTML text, URIs, domains, Windows command lines | `charset`, `convert`, `domain`, `html`, `uri` or `windows` |
+| `text` | Charsets, HTML text, URIs, domains, Windows command lines, log-line escapes | `charset`, `convert`, `domain`, `html`, `uri` or `windows`, none for `text::escape_line_breaks` |
 | `tzdb` | The tz database jiff bundles | `time` or `expr-cel` |
 | `ua` | User agents, operating systems and devices | `ua` |
 | `xml` | XML to JSON records, many paths in one pass | `xml` |

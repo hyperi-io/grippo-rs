@@ -6,13 +6,21 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! Text primitives that need no other grippo module, one feature each:
-//! charsets, conversions, HTML text, URIs, domains and Windows command lines.
+//! Text primitives that need no other grippo module: charsets, conversions, HTML text, URIs,
+//! domains and Windows command lines, one feature each, and the log-line escape, which needs none.
 
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "charset")]
 pub mod charset;
+#[cfg(any(
+    feature = "charset",
+    feature = "convert",
+    feature = "domain",
+    feature = "html",
+    feature = "uri",
+    feature = "windows"
+))]
 mod classify;
 #[cfg(feature = "convert")]
 pub mod convert;
@@ -20,6 +28,7 @@ pub mod convert;
 pub mod domain;
 #[cfg(feature = "html")]
 pub mod html;
+pub mod line;
 #[cfg(feature = "uri")]
 pub mod uri;
 #[cfg(feature = "windows")]

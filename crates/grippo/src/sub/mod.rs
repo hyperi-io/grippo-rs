@@ -53,14 +53,6 @@ pub mod scrub;
 pub mod signature;
 #[cfg(feature = "strmatch")]
 pub mod strmatch;
-#[cfg(any(
-    feature = "charset",
-    feature = "convert",
-    feature = "domain",
-    feature = "html",
-    feature = "uri",
-    feature = "windows"
-))]
 pub mod text;
 #[cfg(any(feature = "time", feature = "expr-cel"))]
 pub(crate) mod tzdb;

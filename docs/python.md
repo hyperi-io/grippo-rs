@@ -61,7 +61,7 @@ The ISO 8601 rows and the `readlines` rows are the losses. [Where alternatives w
 | `grippo.json`, `grippo.path`, `grippo.record` | raw JSON reads and edits, paths, layered records | [json](json.md), [reads](reads.md), [record](record.md) |
 | `grippo.xml` | XML to JSON and records, path reads | [xml](xml.md) |
 | `grippo.expr` | CEL text read as a tree | [python-cel](python-cel.md) |
-| `grippo.convert`, `grippo.domain`, `grippo.html`, `grippo.uri`, `grippo.windows`, `grippo.ua`, `grippo.ip` | text conversions, domains, HTML, URIs, Windows command lines, user agents, IP sets | [convert](convert.md), [domain](domain.md), [uri](uri.md), [windows](windows.md), [ua](ua.md) |
+| `grippo.convert`, `grippo.domain`, `grippo.html`, `grippo.text`, `grippo.uri`, `grippo.windows`, `grippo.ua`, `grippo.ip` | text conversions, domains, HTML, log-line escapes, URIs, Windows command lines, user agents, IP sets | [convert](convert.md), [domain](domain.md), [uri](uri.md), [windows](windows.md), [ua](ua.md) |
 | `grippo.cost`, `grippo.fp` | each primitive's cost and false-positive estimate | [performance](performance.md), [false-positives](false-positives.md) |
 
 ## Scrubbing

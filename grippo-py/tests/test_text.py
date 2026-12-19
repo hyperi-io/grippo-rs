@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 from _corpus import CORPUS, committed_files
 from grippo import _detached_calls, convert, domain, html, ip, ua, uri, windows
+from grippo.text import escape_line_breaks
 from grippo.uri import java, percent, whatwg
 from grippo.windows import powershell
 from hypothesis import given, settings
@@ -378,6 +379,37 @@ def test_strip_html_gives_back_text_it_does_not_change_and_lets_go_of_the_gil() 
     before = _detached_calls()
     assert html.strip_html(big) == "\nx & y\n" * 1000
     assert _detached_calls() > before
+
+
+# -------------------------------------------------------------------- text
+
+LINE_BREAK_ROWS = [
+    ("", ""),
+    ("plain", "plain"),
+    ("a\x85b", "a\\u0085b"),
+    ("\x80\x9f", "\\u0080\\u009f"),
+    ("x\u2028y\u2029z", "x\\u2028y\\u2029z"),
+    ("\xa0\u2027\u202a\n\t", "\xa0\u2027\u202a\n\t"),
+]
+
+
+@pytest.mark.parametrize(("line", "want"), LINE_BREAK_ROWS)
+def test_escape_line_breaks(line: str, want: str) -> None:
+    have = escape_line_breaks(line)
+    assert have == want
+    assert (have is line) == (line == want)
+
+
+def test_escaped_naughty_strings_read_back_as_json() -> None:
+    corpus = (CORPUS / "naughty-strings" / "blns.txt").read_text(encoding="utf-8")
+    breaks = re.compile("[\x80-\x9f\u2028\u2029]")
+    held = 0
+    for line in corpus.split("\n"):
+        escaped = escape_line_breaks(json.dumps(line, ensure_ascii=False))
+        assert not breaks.search(escaped), line
+        assert json.loads(escaped) == line
+        held += bool(breaks.search(line))
+    assert held == 3
 
 
 # -------------------------------------------------------------------- uri

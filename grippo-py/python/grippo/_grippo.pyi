@@ -201,6 +201,7 @@ __all__ = [
     "syslog_severity_name",
     "syslog_severity_word",
     "syslog_split_pri",
+    "text_escape_line_breaks",
     "time_parse",
     "time_parse_any",
     "time_parse_value",
@@ -2314,6 +2315,15 @@ class TimeReader:
         The batch shares `zone`, `now`, `year` and `date`. The GIL is released
         while a batch of 4096 bytes or more is read.
         """
+
+def text_escape_line_breaks(line: str) -> str:
+    """Return `line` with each C1 control and each U+2028 or U+2029 as a `\\uXXXX` escape.
+
+    JSON allows these characters raw in a string, but a terminal, a log viewer
+    or a JavaScript parser can end a line on them. Inside a JSON string the
+    escape reads back as the same character. Returns `line` itself where it
+    holds none.
+    """
 
 def time_parse(
     format: TimeFormat,

@@ -439,6 +439,10 @@ pub mod domain {
         Case, DomainRules, DomainSplit, NameIsSuffix, SuffixKind, TrailingDot, split, split_with,
     };
 }
+/// A log line made safe to print as one line.
+pub mod text {
+    pub use crate::sub::text::line::escape_line_breaks;
+}
 /// The text of an HTML fragment with its markup removed.
 #[cfg(feature = "html")]
 pub mod html {
