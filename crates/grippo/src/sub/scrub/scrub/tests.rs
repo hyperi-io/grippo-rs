@@ -10729,11 +10729,40 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
     for text in kept {
         assert_eq!(scrub(text), None, "{text:?}");
     }
-    let json = r#"{"msg":"{\"sec\\tret\":\"hunter2Xy9\"}"}"#;
-    let want = format!(r#"{{"msg":"{{\"sec\\tret\":\"{M}\"}}"}}"#);
-    let out = s
-        .scrub_json(json.as_bytes())
-        .map(|b| String::from_utf8(b).unwrap());
-    assert_eq!(out.as_deref(), Some(want.as_str()));
-    assert_eq!(s.scrub_json(want.as_bytes()), None);
+    let json_rows: Vec<(&str, String)> = vec![
+        (
+            r#"{"msg":"{\"sec\\tret\":\"hunter2Xy9\"}"}"#,
+            format!(r#"{{"msg":"{{\"sec\\tret\":\"{M}\"}}"}}"#),
+        ),
+        (
+            r#"{"%70assword":"hunter2Xy9"}"#,
+            format!(r#"{{"%70assword":"{M}"}}"#),
+        ),
+        (
+            r#"{"pass%77ord":"hunter2Xy9","user":"bob"}"#,
+            format!(r#"{{"pass%77ord":"{M}","user":"bob"}}"#),
+        ),
+        (
+            r#"{"msg":"{\"sec\tret\":\"hunter2Xy9\"}"}"#,
+            format!(r#"{{"msg":"{{\"sec\tret\":\"{M}\"}}"}}"#),
+        ),
+    ];
+    let json_kept = [
+        r#"{"%70ath":"/srv/app"}"#,
+        r#"{"url":"/a/%70assword/b"}"#,
+        r#"{"100%":"hunter2Xy9"}"#,
+        r#"{"a\tb":"hunter2Xy9"}"#,
+        r#"{"msg":"{\"a\tb\":\"hunter2Xy9\"}"}"#,
+    ];
+    let json = |text: &str| {
+        s.scrub_json(text.as_bytes())
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    for (text, want) in &json_rows {
+        assert_eq!(json(text).as_deref(), Some(want.as_str()), "{text:?}");
+        assert_eq!(json(want), None, "{want:?}");
+    }
+    for text in json_kept {
+        assert_eq!(json(text), None, "{text:?}");
+    }
 }
