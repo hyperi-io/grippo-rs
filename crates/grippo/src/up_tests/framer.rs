@@ -778,6 +778,37 @@ fn a_msgpack_stream_splits_as_its_spec_says() {
             &[b"\xc0", b"\xc0"],
             &["too long 18"],
         ),
+        (
+            "values inside the limits are framed, cut across inputs or not",
+            FramingConfig::Stream(StreamConfig {
+                max_depth: 2,
+                max_values: 3,
+                ..conf(Msgpack, MB)
+            }),
+            &[b"\x92\x01", b"\x02\xc0\x91\x01"],
+            &[b"\x92\x01\x02", b"\xc0", b"\x91\x01"],
+            &[],
+        ),
+        (
+            "a value past the budget is malformed and the rest of the stream is dropped",
+            FramingConfig::Stream(StreamConfig {
+                max_values: 3,
+                ..conf(Msgpack, MB)
+            }),
+            &[b"\x92\x01\x02\x93\x01\x02\x03\xc0", b"\xc0"],
+            &[b"\x92\x01\x02"],
+            &["malformed"],
+        ),
+        (
+            "a value past the depth limit is malformed and the rest of the stream is dropped",
+            FramingConfig::Stream(StreamConfig {
+                max_depth: 2,
+                ..conf(Msgpack, MB)
+            }),
+            &[b"\xc0\x91\x91\x91\xc0", b"\xc0"],
+            &[b"\xc0"],
+            &["malformed"],
+        ),
     ]);
 }
 
@@ -1355,6 +1386,70 @@ fn framing_config_loads_and_its_bounds_are_checked() {
     );
     let back: FramingConfig = serde_json::from_str(&text).unwrap();
     assert_eq!(back, FramingConfig::Stream(config));
+}
+
+/// The `MessagePack` depth limit and value budget load, are checked for the
+/// split that reads them, and are written out only when they aren't the default.
+#[cfg(feature = "format-msgpack")]
+#[test]
+fn msgpack_limits_load_are_checked_and_round_trip() {
+    use serde_json::json;
+    let msgpack = |extra: serde_json::Value| {
+        let mut framing = json!({"kind": "stream", "split": "msgpack"});
+        framing
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        framing
+    };
+    for framing in [
+        msgpack(json!({})),
+        msgpack(json!({"max_depth": 200, "max_values": 1_000_000})),
+        msgpack(json!({"max_depth": 1})),
+        json!({"kind": "stream", "split": "lf", "max_depth": 0, "max_values": 0}),
+    ] {
+        assert!(compile(&framing).is_ok(), "{framing}");
+        assert!(build(&framing).is_ok(), "{framing}");
+    }
+    for (framing, want) in [
+        (
+            msgpack(json!({"max_depth": 0})),
+            "framing.max_depth must be at least 1",
+        ),
+        (
+            msgpack(json!({"max_values": 0})),
+            "framing.max_values must be at least 1",
+        ),
+        (
+            msgpack(json!({"max_values": -1})),
+            "invalid value: integer `-1`",
+        ),
+    ] {
+        let err = compile(&framing).map(|_| ()).unwrap_err();
+        assert!(err.contains(want), "{framing}: {err}");
+        let alone = build(&framing).map(|_| ()).unwrap_err();
+        assert!(alone.contains(want), "{framing}: {alone}");
+    }
+    let plain = FramingConfig::Stream(conf(StreamSplit::Msgpack, 9));
+    let text = serde_json::to_string(&plain).unwrap();
+    assert!(
+        !text.contains("max_depth") && !text.contains("max_values"),
+        "{text}"
+    );
+    let limited = FramingConfig::Stream(StreamConfig {
+        max_depth: 200,
+        max_values: 1_000_000,
+        ..conf(StreamSplit::Msgpack, 9)
+    });
+    let text = serde_json::to_string(&limited).unwrap();
+    assert!(
+        text.ends_with(r#""max_depth":200,"max_values":1000000}"#),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<FramingConfig>(&text).unwrap(),
+        limited
+    );
 }
 
 /// A framing loaded from YAML frames real syslog and NDJSON files as the

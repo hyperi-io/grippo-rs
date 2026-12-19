@@ -116,6 +116,8 @@ struct StreamKw<'a> {
     strip_bom: Option<bool>,
     encoding: Option<&'a str>,
     keep_head: Option<usize>,
+    max_depth: Option<usize>,
+    max_values: Option<usize>,
 }
 
 impl StreamKw<'_> {
@@ -144,6 +146,12 @@ impl StreamKw<'_> {
         }
         if let Some(v) = self.keep_head {
             put("keep_head", v.into());
+        }
+        if let Some(v) = self.max_depth {
+            put("max_depth", v.into());
+        }
+        if let Some(v) = self.max_values {
+            put("max_values", v.into());
         }
         serde_json::from_value(Value::Object(map)).map_err(|e| PyValueError::new_err(e.to_string()))
     }
@@ -388,8 +396,12 @@ impl Scanner {
     #[new]
     #[pyo3(signature = (
         split=None, *, max_bytes=None, carriage_returns=None, max_frame_bytes=None,
-        strip_bom=None, encoding=None, keep_head=None,
+        strip_bom=None, encoding=None, keep_head=None, max_depth=None, max_values=None,
     ))]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one keyword argument a setting, as Python callers write them"
+    )]
     fn new(
         split: Option<&str>,
         max_bytes: Option<usize>,
@@ -398,6 +410,8 @@ impl Scanner {
         strip_bom: Option<bool>,
         encoding: Option<&str>,
         keep_head: Option<usize>,
+        max_depth: Option<usize>,
+        max_values: Option<usize>,
     ) -> PyResult<Self> {
         guarded(|| {
             let config = StreamKw {
@@ -408,6 +422,8 @@ impl Scanner {
                 strip_bom,
                 encoding,
                 keep_head,
+                max_depth,
+                max_values,
             }
             .utf8_config()?;
             Ok(Self {
@@ -472,8 +488,12 @@ impl Writer {
     #[new]
     #[pyo3(signature = (
         split=None, *, max_bytes=None, carriage_returns=None, max_frame_bytes=None,
-        strip_bom=None, encoding=None, keep_head=None,
+        strip_bom=None, encoding=None, keep_head=None, max_depth=None, max_values=None,
     ))]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one keyword argument a setting, as Python callers write them"
+    )]
     fn new(
         split: Option<&str>,
         max_bytes: Option<usize>,
@@ -482,6 +502,8 @@ impl Writer {
         strip_bom: Option<bool>,
         encoding: Option<&str>,
         keep_head: Option<usize>,
+        max_depth: Option<usize>,
+        max_values: Option<usize>,
     ) -> PyResult<Self> {
         guarded(|| {
             let config = StreamKw {
@@ -492,6 +514,8 @@ impl Writer {
                 strip_bom,
                 encoding,
                 keep_head,
+                max_depth,
+                max_values,
             }
             .utf8_config()?;
             Ok(Self {
@@ -530,7 +554,7 @@ impl Writer {
 #[pyfunction]
 #[pyo3(signature = (
     records, file, split=None, *, max_bytes=None, carriage_returns=None, max_frame_bytes=None,
-    strip_bom=None, encoding=None, keep_head=None,
+    strip_bom=None, encoding=None, keep_head=None, max_depth=None, max_values=None,
 ))]
 #[allow(
     clippy::too_many_arguments,
@@ -546,6 +570,8 @@ fn write_frames(
     strip_bom: Option<bool>,
     encoding: Option<&str>,
     keep_head: Option<usize>,
+    max_depth: Option<usize>,
+    max_values: Option<usize>,
 ) -> PyResult<()> {
     guarded(|| {
         let config = StreamKw {
@@ -556,6 +582,8 @@ fn write_frames(
             strip_bom,
             encoding,
             keep_head,
+            max_depth,
+            max_values,
         }
         .utf8_config()?;
         let mut sink =
@@ -729,7 +757,7 @@ impl Frames {
 #[pyfunction]
 #[pyo3(signature = (
     source, split=None, *, max_bytes=None, carriage_returns=None, max_frame_bytes=None,
-    strip_bom=None, encoding=None, keep_head=None,
+    strip_bom=None, encoding=None, keep_head=None, max_depth=None, max_values=None,
 ))]
 #[allow(
     clippy::too_many_arguments,
@@ -744,6 +772,8 @@ fn frames(
     strip_bom: Option<bool>,
     encoding: Option<&str>,
     keep_head: Option<usize>,
+    max_depth: Option<usize>,
+    max_values: Option<usize>,
 ) -> PyResult<Frames> {
     guarded(|| {
         let config = StreamKw {
@@ -754,6 +784,8 @@ fn frames(
             strip_bom,
             encoding,
             keep_head,
+            max_depth,
+            max_values,
         }
         .config()?;
         if !source.hasattr("read")? {

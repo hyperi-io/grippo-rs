@@ -16,7 +16,7 @@ use thiserror::Error;
 
 use crate::sub::framing::frame::{CarriageReturns, JsonStep, RS, Scan, StreamConfig, StreamSplit};
 #[cfg(feature = "format-msgpack")]
-use crate::sub::framing::frame::{Pack, PackStep};
+use crate::sub::framing::frame::{Limits, Pack, PackStep};
 
 /// Why [`Writer::frame`] refused a record. A [`Scanner`](super::Scanner)
 /// with the same config would have read it back as something else.
@@ -87,6 +87,10 @@ pub struct Writer {
     bom: bool,
     /// Whether a record of this stream is out, and so a JSON array's `[`.
     started: bool,
+    /// The depth limit and value budget a `MessagePack` record must hold to,
+    /// when either isn't the default.
+    #[cfg(feature = "format-msgpack")]
+    limits: Option<Box<Limits>>,
 }
 
 /// The bytes around one framed record.
@@ -112,6 +116,8 @@ impl Writer {
             strip: config.carriage_returns == CarriageReturns::Strip,
             bom: config.strip_bom && !config.split.binary(),
             started: false,
+            #[cfg(feature = "format-msgpack")]
+            limits: Limits::of(config.max_depth, config.max_values),
         }
     }
 
@@ -207,7 +213,7 @@ impl Writer {
                 around.head_len = 1;
             }
             #[cfg(feature = "format-msgpack")]
-            StreamSplit::Msgpack => one_pack(record)?,
+            StreamSplit::Msgpack => one_pack(record, self.limits.as_deref_mut())?,
         }
         self.started = true;
         Ok(around)
@@ -229,11 +235,19 @@ fn one_value(record: &[u8], seq: bool) -> Result<(), WriteError> {
     }
 }
 
-/// Whether `record` is one `MessagePack` value as the scanner reads one, with
-/// nothing after it.
+/// Whether `record` is one `MessagePack` value as the scanner reads one under
+/// `limits`, with nothing after it.
 #[cfg(feature = "format-msgpack")]
-fn one_pack(record: &[u8]) -> Result<(), WriteError> {
-    match Pack::default().run(record, 0) {
+fn one_pack(record: &[u8], limits: Option<&mut Limits>) -> Result<(), WriteError> {
+    let mut pack = Pack::default();
+    let step = match limits {
+        None => pack.run(record, 0),
+        Some(limits) => {
+            limits.rewind();
+            pack.run_within(limits, record, 0)
+        }
+    };
+    match step {
         PackStep::End(end) if end == record.len() => Ok(()),
         _ => Err(WriteError::NotOneValue),
     }
