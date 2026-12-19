@@ -27,6 +27,7 @@ use pyo3::{
 use crate::errors::{Refusal, guarded};
 use crate::expr::{options, refusal_error, refusal_parts};
 use crate::gil::detached;
+use crate::indices::Marks;
 use crate::row_type;
 
 /// The stack each level of a tree's build keeps clear, and the size of one it grows by when
@@ -151,46 +152,16 @@ impl Node {
     }
 }
 
-/// `str` indices for the byte offsets of a text.
-struct CharIndex<'t> {
-    text: &'t str,
-    /// The index of the character each byte falls in, and the count at the
-    /// end. `None` for ASCII, where a byte is a character.
-    chars: Option<Vec<usize>>,
+/// The span of `bytes` in `str` indices, a start inside a character rounded down and an end up.
+fn span_of(index: &Marks, bytes: &Range<usize>) -> (usize, usize) {
+    (index.down(bytes.start), index.up(bytes.end))
 }
 
-impl<'t> CharIndex<'t> {
-    fn new(text: &'t str) -> Self {
-        if text.is_ascii() {
-            return Self { text, chars: None };
-        }
-        let mut chars = Vec::with_capacity(text.len() + 1);
-        for (at, c) in text.chars().enumerate() {
-            chars.extend(std::iter::repeat_n(at, c.len_utf8()));
-        }
-        chars.push(text.chars().count());
-        Self {
-            text,
-            chars: Some(chars),
-        }
-    }
-
-    /// The index of byte `byte`, moved down to its character's edge.
-    fn start(&self, byte: usize) -> usize {
-        let byte = byte.min(self.text.len());
-        self.chars.as_ref().map_or(byte, |chars| chars[byte])
-    }
-
-    /// The index of byte `byte`, moved up to its character's edge.
-    fn end(&self, byte: usize) -> usize {
-        let byte = byte.min(self.text.len());
-        self.chars.as_ref().map_or(byte, |chars| {
-            chars[byte] + usize::from(!self.text.is_char_boundary(byte))
-        })
-    }
-
-    fn span(&self, bytes: &Range<usize>) -> (usize, usize) {
-        (self.start(bytes.start), self.end(bytes.end))
+/// The start and end of `node` and of everything below it.
+fn node_offsets(node: &RustNode, out: &mut Vec<usize>) {
+    out.extend([node.span.start, node.span.end]);
+    for child in &node.children {
+        node_offsets(child, out);
     }
 }
 
@@ -198,7 +169,7 @@ impl<'t> CharIndex<'t> {
 fn build<'py>(
     py: Python<'py>,
     node: &RustNode,
-    index: &CharIndex<'_>,
+    index: &Marks,
 ) -> PyResult<Bound<'py, Node>> {
     stacker::maybe_grow(RED_ZONE, SEGMENT, || build_level(py, node, index))
 }
@@ -206,7 +177,7 @@ fn build<'py>(
 fn build_level<'py>(
     py: Python<'py>,
     node: &RustNode,
-    index: &CharIndex<'_>,
+    index: &Marks,
 ) -> PyResult<Bound<'py, Node>> {
     let children = node
         .children
@@ -231,7 +202,7 @@ fn build_level<'py>(
                 .map(|keys| keys.into_iter().map(str::to_owned).collect()),
             path: node.path(),
             children: PyTuple::new(py, children)?.unbind(),
-            span: index.span(&node.span),
+            span: span_of(index, &node.span),
         },
     )
 }
@@ -253,7 +224,9 @@ fn parse<'py>(
         let options = options(allow_regex, false, false, dotted_root_keys, true);
         let tree = detached(py, || parse_text(text, &options))
             .map_err(|refusal| refusal_error(text, &refusal, None))?;
-        let index = CharIndex::new(text);
+        let mut offsets = Vec::new();
+        node_offsets(&tree, &mut offsets);
+        let index = Marks::new(text.as_bytes(), offsets);
         build(py, &tree, &index)
     })
 }
@@ -262,13 +235,13 @@ fn parse<'py>(
 fn diag_rows<'py>(
     py: Python<'py>,
     diags: &[RustDiag],
-    index: &CharIndex<'_>,
+    index: &Marks,
 ) -> PyResult<Bound<'py, PyList>> {
     let row = row_type(py, "Diag")?;
     let rows = diags
         .iter()
         .map(|diag| {
-            let span = diag.span.as_ref().map(|bytes| index.span(bytes));
+            let span = diag.span.as_ref().map(|bytes| span_of(index, bytes));
             row.call1((span, diag.line, diag.col, diag.msg.as_str()))
         })
         .collect::<PyResult<Vec<_>>>()?;
@@ -283,7 +256,11 @@ fn check_refusal(
     refusal: Option<&RustRefusal>,
     diags: &[RustDiag],
 ) -> PyResult<PyErr> {
-    let index = CharIndex::new(text);
+    let spans = diags.iter().filter_map(|d| d.span.as_ref());
+    let index = Marks::new(
+        text.as_bytes(),
+        spans.flat_map(|span| [span.start, span.end]),
+    );
     let (why, span, class, at) = match refusal {
         Some(refusal) => refusal_parts(text, refusal, None),
         None => {
@@ -294,7 +271,7 @@ fn check_refusal(
                     .to_owned(),
                 first
                     .and_then(|d| d.span.as_ref())
-                    .map_or((0, 0), |bytes| index.span(bytes)),
+                    .map_or((0, 0), |bytes| span_of(&index, bytes)),
                 "malformed",
                 None,
             )

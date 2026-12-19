@@ -23,7 +23,7 @@ use pyo3::types::{
 use pyo3::{Bound, Py, PyAny, PyErr, PyResult, Python, pyclass, pymethods};
 
 use super::{IpNetworkError, IpSetError, choice};
-use crate::errors::guarded;
+use crate::errors::{classed, guarded};
 use crate::gil::detached;
 
 /// Add `IpNetwork` and `IpSet` to the module.
@@ -61,7 +61,7 @@ fn address(value: &Bound<'_, PyAny>) -> PyResult<IpAddr> {
 
 /// The exception for a network that didn't build.
 fn network_error(error: &RustNetworkError) -> PyErr {
-    IpNetworkError::new_err(error.to_string())
+    classed(IpNetworkError::new_err(error.to_string()), error)
 }
 
 /// An IPv4 or IPv6 network: an address and a prefix length.
@@ -203,5 +203,5 @@ fn set_error(error: &RustSetError) -> PyErr {
         RustSetError::Entry { index, .. } | RustSetError::MappedPrefix { index } => Some(index),
         _ => None,
     };
-    IpSetError::new_err((error.to_string(), index))
+    classed(IpSetError::new_err((error.to_string(), index)), error)
 }

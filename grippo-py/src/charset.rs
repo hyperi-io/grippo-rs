@@ -19,7 +19,7 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::types::{PyAnyMethods, PyModule, PyModuleMethods, PyString, PyStringMethods};
 use pyo3::{Bound, PyAny, PyErr, PyResult, Python, pyclass, pymethods};
 
-use crate::errors::guarded;
+use crate::errors::{classed, guarded};
 use crate::framing::{bytes_of, locked};
 use crate::gil::detached_over;
 
@@ -99,7 +99,10 @@ fn transcode_error(e: &RustTranscodeError, partial: String) -> PyErr {
         RustTranscodeError::Finished => ("finished", None, None),
         _ => ("other", None, None),
     };
-    TranscodeError::new_err((e.to_string(), kind, charset, offset, partial))
+    classed(
+        TranscodeError::new_err((e.to_string(), kind, charset, offset, partial)),
+        e,
+    )
 }
 
 /// A decoder fed one chunk at a time.

@@ -9,6 +9,7 @@
 """The dialects `StrMatcher` reads and the tiers it runs on."""
 
 from enum import StrEnum
+from typing import TypeAlias
 
 
 class Dialect(StrEnum):
@@ -63,5 +64,5 @@ _CLASS = {
     "Backtracking": 4,
 }
 
-type TierCounts = dict[str, int]
+TierCounts: TypeAlias = dict[str, int]
 """How many matchers run on each tier, as `StrMatcherSet.tier_counts` returns."""

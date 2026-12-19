@@ -32,10 +32,12 @@ use pyo3::{
     wrap_pyfunction,
 };
 
-use crate::errors::guarded;
+use crate::errors::{classed, guarded};
 use crate::fields::readable;
 use crate::gil::{detached, detached_over};
 use crate::mapping::mapping_json;
+use crate::signature::Signature;
+use crate::tables::Cost;
 
 pyo3::import_exception!(grippo._grok, GrokError);
 pyo3::import_exception!(grippo._grok, GrokBuildError);
@@ -130,12 +132,12 @@ fn span_of(name: &str) -> PyResult<Span> {
 }
 
 fn grok_error(e: &RustGrokError) -> PyErr {
-    GrokError::new_err(e.to_string())
+    classed(GrokError::new_err(e.to_string()), e)
 }
 
 /// A build error, with the `GrokError` of a pattern that didn't expand as its cause.
 pub fn build_error(py: Python<'_>, e: &RustBuildError) -> PyErr {
-    let err = GrokBuildError::new_err(e.to_string());
+    let err = classed(GrokBuildError::new_err(e.to_string()), e);
     if let RustBuildError::Expand { source, .. } = e {
         err.set_cause(py, Some(grok_error(source)));
     }
@@ -143,7 +145,7 @@ pub fn build_error(py: Python<'_>, e: &RustBuildError) -> PyErr {
 }
 
 fn parse_error(e: &ParseError) -> PyErr {
-    GrokParseError::new_err(e.to_string())
+    classed(GrokParseError::new_err(e.to_string()), e)
 }
 
 /// A `Capture(field, hint, filter)` row.
@@ -514,6 +516,19 @@ impl Grok {
     #[getter]
     fn blocked(&self) -> Vec<Option<&'static str>> {
         self.inner.blocked().to_vec()
+    }
+
+    /// What a line costs the parser, as a `Cost`, or `None` for a list of
+    /// patterns or one on the backtracking engine.
+    fn cost(&self) -> Option<Cost> {
+        self.inner.cost().map(|inner| Cost { inner })
+    }
+
+    /// The literals a line must meet for the parser to take it.
+    fn signature(&self) -> Signature {
+        Signature {
+            inner: self.inner.signature().clone(),
+        }
     }
 
     /// Each pattern's plan, one line apiece: lowered, or what kept it on the regex with a rewrite

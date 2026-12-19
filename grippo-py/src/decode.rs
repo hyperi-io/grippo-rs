@@ -14,7 +14,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::types::{PyAnyMethods, PyBytes, PyModule, PyModuleMethods, PyString};
 use pyo3::{Bound, PyAny, PyErr, PyResult, Python, pyclass, pymethods};
 
-use crate::errors::guarded;
+use crate::errors::{classed, guarded};
 use crate::framing::bytes_of;
 use crate::gil::detached;
 
@@ -32,7 +32,7 @@ fn decode_error(e: &ParseError) -> PyErr {
         ParseError::Limit { what } => ("limit", None, Some(*what)),
         _ => ("other", None, None),
     };
-    DecodeError::new_err((e.to_string(), kind, offset, reason))
+    classed(DecodeError::new_err((e.to_string(), kind, offset, reason)), e)
 }
 
 /// A decoding layer, built once and shared.

@@ -34,6 +34,7 @@ from grippo import (
     _detached_calls,
 )
 from grippo import format as formats
+from grippo.framing import FrameError, FrameState, FramingPlan
 
 GOLDEN = json.loads((FIXTURES / "py_formats_parity.json").read_text(encoding="utf-8"))
 
@@ -311,12 +312,13 @@ def test_a_name_the_registry_cannot_build_raises_resolve_error(
 
 def test_a_format_this_build_lacks_names_its_feature() -> None:
     assert grippo.missing_feature("syslog") is None
-    assert grippo.missing_feature("base64") == "decode-base64"
+    assert grippo.missing_feature("base64") is None
+    assert grippo.missing_feature("zstd") == "decode-zstd"
     assert grippo.missing_feature("nosuchformat") is None
     with pytest.raises(ResolveError) as caught:
-        ParsePlan("base64")
+        ParsePlan("zstd")
     assert caught.value.kind == "feature_off"
-    assert "decode-base64" in str(caught.value)
+    assert "decode-zstd" in str(caught.value)
 
 
 @pytest.mark.parametrize(
@@ -390,16 +392,18 @@ def test_the_stock_registry_holds_the_formats_this_wheel_builds() -> None:
     names = stock.formats()
     assert names == sorted(names)
     assert set(names) == {
-        "aws_alb", "aws_elb", "aws_nlb", "aws_s3", "aws_vpc_flow", "beats", "cef", "cri",
-        "csv", "dissect", "dotenv", "gelf", "headers", "hec", "http", "ini", "kv", "leef",
-        "msgpack", "ndjson", "otlp", "properties", "protobuf", "query", "syslog",
-        "syslog_nopri", "toml", "uri", "xml", "yaml",
+        "aws_alb", "aws_elb", "aws_nlb", "aws_s3", "aws_vpc_flow", "base64", "base64url",
+        "beats", "cef", "charset", "charset:windows-1252", "cri", "csv", "dissect",
+        "dotenv", "gelf", "grok", "gzip", "headers", "hec", "hex", "http", "ini", "kv",
+        "leef", "msgpack", "ndjson", "otlp", "properties", "protobuf", "query", "rsyslog",
+        "snappy", "snappy_raw", "syslog", "syslog_nopri", "toml", "uri", "utf16be",
+        "utf16le", "utf8", "xml", "yaml", "zlib",
     }  # fmt: skip
     assert "syslog" in stock
     assert "nosuchformat" not in stock
     assert len(stock) == len(names)
-    for decoder in ("gzip", "zstd"):
-        assert decoder not in stock
+    assert "gzip" in stock
+    assert "zstd" not in stock
 
 
 @pytest.mark.parametrize(
@@ -881,3 +885,73 @@ def test_the_dialects_and_uri_read_a_record_through_a_plan(
     assert ParsePlan(name).parse(record).fields[field] == want
     assert formats.parse(name, record)[field] == want  # type: ignore[index]
     assert ParsePlan(name).parse("").status == "fallback"
+
+
+# --- framing through a plan -----------------------------------------------
+
+FRAMINGS = [
+    ("stream", {"kind": "stream"}, [b"ab", b"c\nd", b"e\n"]),
+    (
+        "multi_line",
+        {"kind": "multi_line"},
+        [b"ERROR boom", b"\tat a.B.c(B.java:1)", b"INFO next"],
+    ),
+    ("none", {"kind": "none", "trim_cr": True}, [b"a=1\r", b"b=2\r"]),
+    ("json_array", {"kind": "json_array"}, [b'[1,{"a":2},"x"]']),
+]
+
+
+def feed_all(framer: object, inputs: list[bytes]) -> tuple[list[bytes], list[bytes]]:
+    state = FrameState()
+    made = [f.bytes for chunk in inputs for f in framer.frame(chunk, state)]  # type: ignore[attr-defined]
+    return made, [f.bytes for f in framer.finish(state)]  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    ("config", "inputs"),
+    [row[1:] for row in FRAMINGS],
+    ids=[row[0] for row in FRAMINGS],
+)
+def test_a_plan_frames_as_the_framing_plan_of_its_config_does(
+    config: dict[str, object], inputs: list[bytes]
+) -> None:
+    plan = ParsePlan.from_config({"chain": "kv", "framing": config})
+    assert feed_all(plan, inputs) == feed_all(FramingPlan(config), inputs)
+    assert sum(len(part) for part in feed_all(plan, inputs)) > 0
+
+
+def test_a_plan_frames_a_syslog_file_into_the_records_it_then_parses() -> None:
+    lines = [r for f in committed_files(["syslog"]) for r in f.records()][:500]
+    plan = ParsePlan.from_config({"chain": "syslog", "framing": {"kind": "stream"}})
+    state = FrameState()
+    made = [f.bytes for f in plan.frame(b"\n".join(lines) + b"\n", state)]
+    made += [f.bytes for f in plan.finish(state)]
+    assert made == lines
+    assert [plan.parse(record).status for record in made] == [
+        plan.parse(line).status for line in lines
+    ]
+
+
+def test_a_plan_releases_a_held_record_on_flush_and_finish_and_frames_alone_without_state() -> (
+    None
+):
+    plan = ParsePlan.from_config(
+        {"chain": "kv", "framing": {"kind": "multi_line", "timeout_ms": 1000}}
+    )
+    state = FrameState()
+    assert plan.frame(b"ERROR boom", state, now=10.0) == []
+    assert plan.flush(state, now=10.5) == []
+    assert [f.bytes for f in plan.flush(state, now=11.0)] == [b"ERROR boom"]
+    held = ParsePlan.from_config({"chain": "kv", "framing": {"kind": "stream"}})
+    assert [f.bytes for f in held.frame(b"x\ny")] == [b"x"]
+    state = FrameState()
+    assert held.frame(b"x\ny", state)[0].bytes == b"x"
+    assert [f.bytes for f in held.finish(state)] == [b"y"]
+    for bad in (5, None):
+        with pytest.raises(TypeError):
+            held.frame(bad)  # type: ignore[arg-type]
+    with pytest.raises(FrameError) as caught:
+        ParsePlan.from_config(
+            {"chain": "kv", "framing": {"kind": "stream", "max_bytes": 4}}
+        ).frame(b"abcdefgh\nok\n")
+    assert caught.value.kind == "too_long"

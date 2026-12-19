@@ -13,6 +13,8 @@ use grippo::time::{FormatError as RustFormat, RangeError as RustRange, TimeError
 use grippo::time::{Resolution, ZoneError as RustZone};
 use pyo3::PyErr;
 
+use crate::errors::classed;
+
 pyo3::import_exception!(grippo._errors, TimeError);
 pyo3::import_exception!(grippo._errors, RangeError);
 pyo3::import_exception!(grippo._errors, ZoneError);
@@ -20,6 +22,10 @@ pyo3::import_exception!(grippo._errors, FormatError);
 
 /// `error` as the exception of its kind, with `kind` and a `detail` where it has one.
 pub fn time_error(error: &RustTime) -> PyErr {
+    classed(time_raised(error), error)
+}
+
+fn time_raised(error: &RustTime) -> PyErr {
     let message = error.to_string();
     match error {
         RustTime::Shape(_) => TimeError::new_err((message, "shape", None::<&str>)),
@@ -41,7 +47,7 @@ pub fn format_error(error: &RustFormat) -> PyErr {
         RustFormat::Pattern { .. } => "pattern",
         _ => "other",
     };
-    FormatError::new_err((error.to_string(), kind))
+    classed(FormatError::new_err((error.to_string(), kind)), error)
 }
 
 const fn range_name(range: RustRange) -> &'static str {

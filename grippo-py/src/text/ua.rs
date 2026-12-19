@@ -20,7 +20,7 @@ use pyo3::types::{
 use pyo3::{Bound, PyAny, PyResult, Python, pyclass, pymethods};
 
 use super::{UaError, choice, row};
-use crate::errors::guarded;
+use crate::errors::{classed, guarded};
 use crate::fields::readable;
 use crate::gil::{detached, detached_over};
 use crate::mapping::mapping_json;
@@ -85,7 +85,7 @@ impl UaParser {
             let rules = rules_of(rules)?;
             detached(py, || RustParser::new(&rules))
                 .map(|inner| Self { inner })
-                .map_err(|e: RustError| UaError::new_err(e.to_string()))
+                .map_err(|e: RustError| classed(UaError::new_err(e.to_string()), &e))
         })
     }
 

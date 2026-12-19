@@ -18,6 +18,7 @@ from grippo._errors import Refusal
 from grippo._grok import Expanded
 from grippo._formats import ParseError, TraceStep
 from grippo._paths import Found
+from grippo._regex import TierCounts
 from grippo._rows import Count, Finding, Member, RepeatedKey, RuleId, Skipped, StandIn, Stats
 from grippo._text_types import (
     Arg,
@@ -36,63 +37,78 @@ __all__ = [
     "FIELDS",
     "FIELD_NAMES",
     "FIELD_RULE",
-    "GROK_MAX_CAPTURES",
     "GITLEAKS_CONFIG",
+    "GROK_MAX_CAPTURES",
     "HASH_ALGORITHM",
     "JSON_MAX_DEPTH",
     "MASK_VALUE",
-    "PATH_MAX_DOTTED_PARTS",
     "MAX_FIELDS",
     "MAX_SET_FIELDS",
     "MIN_HASH_KEY",
+    "NO_THRESHOLD",
+    "PATH_MAX_DOTTED_PARTS",
     "PII_REGIONS",
     "PII_RULES",
     "RECORD_MAX_LAYERS",
+    "REFERENCE_BYTES",
     "SENSITIVE_FIELDS",
     "Call",
-    "Edit",
     "Chars",
-    "CredentialMatcher",
     "Charset",
+    "Cost",
+    "CredentialMatcher",
     "CutFrame",
     "Decoder",
+    "Edit",
     "Field",
-    "LayerPlan",
-    "Line",
-    "LiteralRowSet",
-    "Grok",
-    "Library",
+    "FpEstimate",
     "Frame",
     "FrameState",
     "Frames",
     "FramingPlan",
     "GlobMatcher",
+    "Grok",
+    "IpNetwork",
+    "IpSet",
+    "LayerPlan",
+    "Library",
+    "Line",
+    "Linear",
+    "LiteralRowSet",
     "LiteralSet",
     "MalformedFrame",
     "Match",
     "Names",
     "Node",
     "Outcome",
-    "Path",
-    "Part",
     "OversizeFrame",
+    "Part",
+    "Path",
     "PathSet",
     "Program",
     "ProgramSet",
+    "RenderFormat",
     "Report",
-    "ScrubRules",
     "Scanner",
+    "ScrubRules",
     "Scrubber",
     "Signature",
     "SignatureSet",
+    "Stamp",
     "StrMatcher",
-    "Transcoder",
     "StrMatcherSet",
+    "TimeFormat",
+    "TimeReader",
+    "Transcoder",
+    "UaParser",
     "ValueProgram",
+    "WhatwgUri",
+    "Writer",
     "XmlConfig",
     "XmlPathSet",
     "XmlRecords",
-    "Writer",
+    "Zone",
+    "ZoneNames",
     "check",
     "chrono_date_pattern",
     "compose_end",
@@ -103,9 +119,30 @@ __all__ = [
     "compose_start",
     "compose_until",
     "compose_until_next",
+    "convert_narrow",
+    "convert_parse_bool",
+    "convert_parse_float",
+    "convert_parse_int",
+    "convert_parse_ip",
+    "convert_to_bool",
+    "convert_to_float",
+    "convert_to_int",
+    "convert_to_ip",
+    "convert_truncate",
+    "cost_of",
+    "cost_primitives",
     "date_pattern",
+    "domain_split",
+    "domain_split_with",
     "expand",
+    "fp_all",
+    "fp_definition_hash",
+    "fp_of",
+    "fp_of_in",
+    "frames",
+    "html_strip_html",
     "is_credential_name",
+    "is_xml_media_type",
     "json_depth_within",
     "json_edit_keys",
     "json_is_closed",
@@ -113,12 +150,14 @@ __all__ = [
     "json_read_keys",
     "json_repeated_key",
     "json_without_bom",
-    "is_xml_media_type",
     "known_rules",
     "mask_text",
     "mask_url_userinfo",
     "names",
     "normalised_number",
+    "number_from_hint",
+    "number_read",
+    "number_value",
     "parse",
     "path_after_key",
     "path_below",
@@ -130,62 +169,24 @@ __all__ = [
     "path_push_key",
     "read_path",
     "rule_token",
-    "url_passwords",
-    "frames",
-    "url_userinfos",
-    "IpNetwork",
-    "IpSet",
-    "UaParser",
-    "WhatwgUri",
-    "convert_narrow",
-    "convert_parse_bool",
-    "convert_parse_float",
-    "convert_parse_int",
-    "convert_parse_ip",
-    "convert_to_bool",
-    "convert_to_float",
-    "convert_to_int",
-    "convert_to_ip",
-    "convert_truncate",
-    "domain_split",
-    "domain_split_with",
-    "html_strip_html",
+    "time_parse",
+    "time_parse_any",
+    "time_parse_value",
+    "time_render",
     "uri_extension",
     "uri_java_parts",
     "uri_percent_decode",
     "uri_split",
     "uri_whatwg_parse",
+    "url_passwords",
+    "url_userinfos",
     "windows_argv",
     "windows_normalized",
     "windows_powershell_args",
     "windows_powershell_normalized",
-    "Cost",
-    "FpEstimate",
-    "Linear",
-    "NO_THRESHOLD",
-    "REFERENCE_BYTES",
-    "RenderFormat",
-    "Stamp",
-    "TimeFormat",
-    "TimeReader",
-    "Zone",
-    "ZoneNames",
-    "cost_of",
-    "cost_primitives",
-    "fp_all",
-    "fp_definition_hash",
-    "fp_of",
-    "fp_of_in",
-    "number_from_hint",
-    "number_read",
-    "number_value",
-    "time_parse",
-    "time_parse_any",
-    "time_parse_value",
-    "time_render",
+    "write_frames",
     "xml_to_json",
     "xml_to_records",
-    "write_frames",
 ]
 
 BUNDLED_CONFIG: str
@@ -369,6 +370,41 @@ class Scrubber:
         """
     @overload
     def scrub_xml(self, xml: bytes) -> tuple[bytes, Report]: ...
+    @overload
+    def scrub_layered(
+        self, plan: LayerPlan, record: str
+    ) -> tuple[str, Report]:
+        """Return a record read through the layers of `plan` with every finding replaced, and what was found.
+
+        Each replaced value is written back into the layer that holds it,
+        innermost first, and its path from the record's root names it to the
+        field rules. A value a layer can't hold with a token's brackets, such as
+        a syslog hostname, is written without them. A record that doesn't read
+        fails closed as `scrub_json` does.
+
+        Raises:
+            TypeError: For a record that is neither `str` nor `bytes`.
+        """
+    @overload
+    def scrub_layered(
+        self, plan: LayerPlan, record: bytes
+    ) -> tuple[bytes, Report]: ...
+    def scrub_fields(
+        self, fields: Mapping[str, object] | Iterable[tuple[str, object]]
+    ) -> tuple[dict[str, object] | list[tuple[str, object]], Report]:
+        """Return the fields a parser chain wrote with every finding replaced, and what was found.
+
+        `fields` is a `Mapping`, answered as a `dict`, or an iterable of
+        `(name, value)` pairs such as `ParseResult.items()`, answered as a list
+        of pairs, which a name written twice needs. A replaced value becomes a
+        `str`. A list or dict under a credential name becomes one `str` under
+        that name, and a value inside a dict or list is replaced in place. A
+        name holding a secret, or fields that can't be written back, are masked
+        as `scrub_json` masks a record that doesn't read. A `None` value stays.
+
+        Raises:
+            TypeError: For fields that are neither a `Mapping` nor an iterable of pairs.
+        """
     @overload
     def scrub_field(self, path: Sequence[str], value: str) -> tuple[str, Report]:
         """Return one field's `value` scrubbed as the field `path` names, and what was found.
@@ -673,15 +709,19 @@ class Field:
     def hint(self) -> str:
         """Return how a captured value reads: `text`, `int`, `float`, `bool`, `ip`, `timestamp` or `json`."""
 
-    def fp_estimate(self) -> dict[str, object] | None:
+    @property
+    def edges(self) -> list[str]:
+        """Return the lookarounds the regex writes beside a match, in the order they appear.
+
+        Each is regex text such as `(?<![0-9])`. The field's scan checks them
+        itself, so a linear engine can run the regex with them left out.
+        """
+
+    def fp_estimate(self) -> FpEstimate | None:
         """Return how often the field is wrong when it takes a value, on grippo's corpus.
 
-        The dict holds `value` (0 to 100, of 100 values the field takes, about
-        that many aren't the thing it names), `method`, `basis` (a tuple of
-        what the check relies on), `wrong` and `counted` (what was counted),
-        `corpus`, `date` and `note`. None when the table has no figure for
-        the field. A `validate` variant takes its default's figure, which
-        overstates it.
+        None when the table has no figure for the field. A `validate` variant
+        takes its default's figure, which overstates it.
         """
 
     def fullmatch(self, text: str) -> bool:
@@ -949,7 +989,7 @@ class StrMatcherSet:
     def findall(self, text: _Text) -> list[tuple[int, int, int]]:
         """Return `(start, end, index)` of each match, leftmost first, none overlapping."""
 
-    def tier_counts(self) -> dict[str, int]:
+    def tier_counts(self) -> TierCounts:
         """Return how many patterns run on each tier, fastest first."""
 
 @final
@@ -1820,7 +1860,7 @@ class UaParser:
 
     def tier_counts(
         self, domain: Literal["user_agent", "os", "device"]
-    ) -> dict[str, int]:
+    ) -> TierCounts:
         """Return how many of a rule list's rules run on each tier, as `{tier: count}`."""
 
 @final
@@ -2719,13 +2759,14 @@ class Line:
 class LayerPlan:
     """The layers a chain names, compiled once and shared across records."""
 
-    def __new__(cls, chain: str) -> Self:
+    def __new__(cls, chain: str, *, formats: Formats | None = None) -> Self:
         """Compile `chain`, as a parse chain reads it.
 
         `ndjson > field("doc"):ndjson` reads the record as JSON and its field
         `doc` as JSON, so `doc.a` is the key `a` of that document. A hop with
-        no selector reads the body the parser before it handed on. The formats
-        are grippo's stock formats of the features the build has.
+        no selector reads the body the parser before it handed on. `formats`
+        is the registry the names resolve in, the stock formats of the
+        features the build has by default.
 
         Raises:
             ValueError: For a chain that doesn't read, a format the build
@@ -2880,6 +2921,12 @@ class Grok:
 
     def explain(self) -> str:
         """Return each pattern's plan, one line apiece, then its expanded regex."""
+
+    def cost(self) -> Cost | None:
+        """Return what a line costs the parser, None for a list of patterns or one on the backtracking engine."""
+
+    def signature(self) -> Signature:
+        """Return the literals a line must meet for the parser to take it."""
 
     def parse(self, line: bytes | str) -> dict[str, object] | None:
         """Return the fields `line` holds, or None when no pattern matches.
@@ -3865,6 +3912,37 @@ class ParsePlan:
 
     def parse_traced(self, data: bytes | str) -> tuple[ParseResult, list[TraceStep]]:
         """Parse one record and say what each hop did with it."""
+
+    def frame(
+        self,
+        input: bytes | bytearray | str,
+        state: FrameState | None = None,
+        *,
+        now: float | None = None,
+    ) -> list[Frame]:
+        """Return the records `input` finishes under the plan's framing, to hand to `parse`.
+
+        `state` is what the framing keeps between one source's inputs, and None
+        frames the input alone. `now` is when the input arrived, in seconds on a
+        clock that never goes back, None for the real time.
+
+        Raises:
+            FrameError: For input the framing can't split, with the records made
+                before it on `frames`.
+        """
+
+    def flush(self, state: FrameState, *, now: float | None = None) -> list[Frame]:
+        """Return the records held past their wait, when `now` is `timeout_ms` after their last line."""
+
+    def finish(self, state: FrameState) -> list[Frame]:
+        """Return every record the framing holds, at the end of a stream.
+
+        `state` then starts a new stream.
+
+        Raises:
+            FrameError: For a stream that ended inside a frame, with the records
+                released on `frames`.
+        """
 
     def parse_json(
         self, data: bytes | str, *, reading: Literal["exact", "cel"] = "exact"

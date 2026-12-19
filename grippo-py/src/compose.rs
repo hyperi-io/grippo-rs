@@ -18,7 +18,7 @@ use pyo3::{
     Bound, Py, PyAny, PyErr, PyResult, Python, pyclass, pyfunction, pymethods, wrap_pyfunction,
 };
 
-use crate::errors::guarded;
+use crate::errors::{classed, guarded};
 use crate::gil::detached;
 use crate::grok::{Grok, build_error, hint_of};
 
@@ -102,7 +102,7 @@ const fn part(inner: RustPart) -> Part {
 fn compose_error(py: Python<'_>, e: &RustComposeError) -> PyErr {
     match e {
         RustComposeError::Build(source) => build_error(py, source),
-        other => ComposeError::new_err(other.to_string()),
+        other => classed(ComposeError::new_err(other.to_string()), other),
     }
 }
 

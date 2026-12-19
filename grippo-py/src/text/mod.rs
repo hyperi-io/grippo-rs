@@ -50,35 +50,6 @@ pub fn row<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
         .getattr(name)
 }
 
-/// `str` indices for ascending byte offsets into one text.
-pub struct Indices<'a> {
-    text: &'a str,
-    ascii: bool,
-    byte: usize,
-    char: usize,
-}
-
-impl<'a> Indices<'a> {
-    pub const fn new(text: &'a str) -> Self {
-        Self {
-            text,
-            ascii: text.is_ascii(),
-            byte: 0,
-            char: 0,
-        }
-    }
-
-    /// The index of `byte`, which must not be before the last one asked for.
-    pub fn of(&mut self, byte: usize) -> usize {
-        if self.ascii {
-            return byte;
-        }
-        self.char += self.text[self.byte..byte].chars().count();
-        self.byte = byte;
-        self.char
-    }
-}
-
 /// The index of `word` among `allowed`, or a `ValueError` naming the choices.
 pub fn choice(name: &str, word: &str, allowed: &[&str]) -> PyResult<usize> {
     allowed.iter().position(|&a| a == word).ok_or_else(|| {

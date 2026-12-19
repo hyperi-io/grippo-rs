@@ -37,7 +37,7 @@ use pyo3::{
 use pyo3_file::PyFileLikeObject;
 use serde_json::{Map, Value};
 
-use crate::errors::guarded;
+use crate::errors::{classed, guarded};
 use crate::fields::{Handover, hand_over};
 use crate::gil::detached_over;
 
@@ -446,7 +446,7 @@ fn write_error(e: &RustWriteError) -> PyErr {
         RustWriteError::TooLong { .. } => "too_long",
         _ => "other",
     };
-    WriteError::new_err((e.to_string(), kind))
+    classed(WriteError::new_err((e.to_string(), kind)), e)
 }
 
 /// Frames records for one stream's split.
@@ -786,7 +786,7 @@ impl Frame {
 
 /// What a framing plan keeps between one source's inputs.
 #[pyclass(frozen, module = "grippo.framing")]
-struct FrameState {
+pub struct FrameState {
     inner: Mutex<RustFrameState>,
 }
 
@@ -805,7 +805,7 @@ impl FrameState {
 }
 
 /// When an input arrived: now, or `seconds` on a clock the caller reads, which never goes back.
-fn instant(seconds: Option<f64>) -> PyResult<Instant> {
+pub fn instant(seconds: Option<f64>) -> PyResult<Instant> {
     static ANCHOR: OnceLock<Instant> = OnceLock::new();
     let Some(seconds) = seconds else {
         return Ok(Instant::now());
@@ -828,11 +828,14 @@ fn frame_error(e: &RustFrameError, frames: Py<PyList>) -> PyErr {
         RustFrameError::TooManyGroups { max } => ("too_many_groups", None, None, Some(max)),
         _ => ("other", None, None, None),
     };
-    FrameError::new_err((e.to_string(), kind, offset, length, limit, frames))
+    classed(
+        FrameError::new_err((e.to_string(), kind, offset, length, limit, frames)),
+        e,
+    )
 }
 
 /// The frames as a list, or the error that came with them.
-fn frames_or_error<'py>(
+pub fn frames_or_error<'py>(
     py: Python<'py>,
     frames: &[RustFrame<'_>],
     result: Result<(), RustFrameError>,
@@ -859,6 +862,50 @@ fn bytes_or_error<'py>(
         Ok(()) => Ok(list),
         Err(e) => Err(frame_error(&e, list.unbind())),
     }
+}
+
+/// The records `run` frames `input` into, over `state` or one used once, as the list `list` makes.
+pub fn framed<'py>(
+    input: &Bound<'py, PyAny>,
+    state: Option<&Bound<'py, FrameState>>,
+    now: Option<f64>,
+    run: impl for<'a> FnOnce(
+        &'a [u8],
+        &mut RustFrameState,
+        Instant,
+        &mut Vec<RustFrame<'a>>,
+    ) -> Result<(), RustFrameError>
+    + Send,
+    list: fn(
+        Python<'py>,
+        &[RustFrame<'_>],
+        Result<(), RustFrameError>,
+    ) -> PyResult<Bound<'py, PyList>>,
+) -> PyResult<Bound<'py, PyList>> {
+    let py = input.py();
+    let data = bytes_of(input)?;
+    let at = instant(now)?;
+    let state = state.map(|s| &s.get().inner);
+    let (out, result) = detached_over(py, data.len(), || {
+        let mut out = Vec::new();
+        let result = match state {
+            Some(shared) => run(&data, &mut locked(shared), at, &mut out),
+            None => run(&data, &mut RustFrameState::default(), at, &mut out),
+        };
+        (out, result)
+    });
+    list(py, &out, result)
+}
+
+/// The records `run` releases from `state`, as `Frame`s.
+pub fn released<'py>(
+    py: Python<'py>,
+    state: &Bound<'py, FrameState>,
+    run: impl FnOnce(&mut RustFrameState, &mut Vec<RustFrame<'static>>) -> Result<(), RustFrameError>,
+) -> PyResult<Bound<'py, PyList>> {
+    let mut out = Vec::new();
+    let result = run(&mut locked(&state.get().inner), &mut out);
+    frames_or_error(py, &out, result)
 }
 
 /// A framing config built once and shared, with a `FrameState` for each source it frames.
@@ -926,21 +973,14 @@ impl FramingPlan {
         now: Option<f64>,
     ) -> PyResult<Bound<'py, PyList>> {
         guarded(|| {
-            let py = input.py();
-            let data = bytes_of(input)?;
-            let at = instant(now)?;
-            let state = state.map(|s| &s.get().inner);
-            let (out, result) = detached_over(py, data.len(), || {
-                let mut out = Vec::new();
-                let result = match state {
-                    Some(shared) => self.plan.frame(&data, &mut locked(shared), at, &mut out),
-                    None => self
-                        .plan
-                        .frame(&data, &mut RustFrameState::default(), at, &mut out),
-                };
-                (out, result)
-            });
-            frames_or_error(py, &out, result)
+            let plan = &self.plan;
+            framed(
+                input,
+                state,
+                now,
+                |data, state, at, out| plan.frame(data, state, at, out),
+                frames_or_error,
+            )
         })
     }
 
@@ -953,21 +993,14 @@ impl FramingPlan {
         now: Option<f64>,
     ) -> PyResult<Bound<'py, PyList>> {
         guarded(|| {
-            let py = input.py();
-            let data = bytes_of(input)?;
-            let at = instant(now)?;
-            let state = state.map(|s| &s.get().inner);
-            let (out, result) = detached_over(py, data.len(), || {
-                let mut out = Vec::new();
-                let result = match state {
-                    Some(shared) => self.plan.frame(&data, &mut locked(shared), at, &mut out),
-                    None => self
-                        .plan
-                        .frame(&data, &mut RustFrameState::default(), at, &mut out),
-                };
-                (out, result)
-            });
-            bytes_or_error(py, &out, result)
+            let plan = &self.plan;
+            framed(
+                input,
+                state,
+                now,
+                |data, state, at, out| plan.frame(data, state, at, out),
+                bytes_or_error,
+            )
         })
     }
 
@@ -981,10 +1014,10 @@ impl FramingPlan {
     ) -> PyResult<Bound<'py, PyList>> {
         guarded(|| {
             let at = instant(now)?;
-            let mut out = Vec::new();
-            self.plan
-                .flush(&mut locked(&state.get().inner), at, &mut out);
-            frames_or_error(py, &out, Ok(()))
+            released(py, state, |held, out| {
+                self.plan.flush(held, at, out);
+                Ok(())
+            })
         })
     }
 
@@ -996,10 +1029,6 @@ impl FramingPlan {
         py: Python<'py>,
         state: &Bound<'py, FrameState>,
     ) -> PyResult<Bound<'py, PyList>> {
-        guarded(|| {
-            let mut out = Vec::new();
-            let result = self.plan.finish(&mut locked(&state.get().inner), &mut out);
-            frames_or_error(py, &out, result)
-        })
+        guarded(|| released(py, state, |held, out| self.plan.finish(held, out)))
     }
 }

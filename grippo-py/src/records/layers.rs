@@ -9,7 +9,6 @@
 //! `grippo.record`: `Line`, a text line read as the record `{"message": line}`,
 //! and `LayerPlan`, the layers a chain names read as one record.
 
-use grippo::format::Formats;
 use grippo::json::number_form;
 use grippo::record::{
     Kind, LayerCache, LayerPlan as RustPlan, Line as RustLine, MAX_LAYERS, Miss, Record,
@@ -20,6 +19,7 @@ use pyo3::{Bound, PyAny, PyResult, pyclass, pymethods};
 
 use crate::errors::guarded;
 use crate::expr::json_bytes;
+use crate::formats::{Formats, with_formats};
 use crate::gil::detached_over;
 use crate::paths::{Fault, Read, into_found, keys};
 
@@ -117,8 +117,8 @@ impl Line {
 
 /// The layers a chain names, compiled once and shared across records.
 #[pyclass(frozen, module = "grippo.record")]
-struct LayerPlan {
-    inner: RustPlan,
+pub struct LayerPlan {
+    pub(crate) inner: RustPlan,
     chain: String,
 }
 
@@ -148,15 +148,16 @@ impl LayerPlan {
     /// The layers `chain` names, as a parse chain does: `ndjson > field("doc"):ndjson`
     /// reads the record as JSON and its field `doc` as JSON, so `doc.a` is the
     /// key `a` of that document. A hop with no selector reads the body the
-    /// parser before it handed on. The formats are grippo's stock formats of
-    /// the features the build has.
+    /// parser before it handed on. `formats` is the registry the names resolve
+    /// in, the stock formats of the features the build has by default.
     ///
     /// Raises `ValueError` for a chain that doesn't read, a format the build
     /// lacks, or a hop that a record can't be read through.
     #[new]
-    fn new(chain: &str) -> PyResult<Self> {
+    #[pyo3(signature = (chain, *, formats=None))]
+    fn new(chain: &str, formats: Option<&Bound<'_, Formats>>) -> PyResult<Self> {
         guarded(|| {
-            let inner = RustPlan::from_chain(chain, &Formats::stock())
+            let inner = with_formats(formats, |formats| RustPlan::from_chain(chain, formats))
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
             Ok(Self {
                 inner,

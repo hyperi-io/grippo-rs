@@ -20,8 +20,9 @@ use pyo3::{
     Bound, PyAny, PyErr, PyResult, Python, pyclass, pyfunction, pymethods, wrap_pyfunction,
 };
 
-use super::{Indices, PercentError, choice, row};
-use crate::errors::guarded;
+use super::{PercentError, choice, row};
+use crate::indices::Indices;
+use crate::errors::{classed, guarded};
 use crate::fields::readable;
 use crate::gil::detached_over;
 
@@ -111,6 +112,10 @@ fn percent_decode<'py>(
 
 /// The `PercentError(message, kind, offset, valid_up_to)` for `error`, `offset` in `str` indices.
 fn percent_error(text: &str, error: &RustPercentError) -> PyErr {
+    classed(percent_raised(text, error), error)
+}
+
+fn percent_raised(text: &str, error: &RustPercentError) -> PyErr {
     match *error {
         RustPercentError::BadEscape { offset } => {
             let at = Indices::new(text).of(offset);

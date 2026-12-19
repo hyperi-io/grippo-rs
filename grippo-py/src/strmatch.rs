@@ -23,9 +23,10 @@ use pyo3::types::{
 };
 use pyo3::{Bound, Py, PyAny, PyErr, PyResult, Python, pyclass, pymethods};
 
-use crate::errors::{BacktrackLimitError, guarded};
+use crate::errors::{BacktrackLimitError, classed, guarded};
 use crate::fields::{hand_over, resolve};
 use crate::gil::detached_over;
+use crate::indices::Indices;
 
 /// Add `StrMatcher` and `Match` to the module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -66,41 +67,6 @@ pub fn with_hay<T: Send>(
         return Ok(detached_over(py, bytes.len(), move || f(Hay::Bytes(bytes))));
     }
     Err(PyTypeError::new_err("text is str or bytes"))
-}
-
-/// Python string indices for byte offsets into one text, in any order.
-pub struct CharIndex<'a> {
-    bytes: &'a [u8],
-    ascii: bool,
-    byte: usize,
-    char: usize,
-}
-
-impl<'a> CharIndex<'a> {
-    pub fn new(text: &'a str) -> Self {
-        Self {
-            bytes: text.as_bytes(),
-            ascii: text.is_ascii(),
-            byte: 0,
-            char: 0,
-        }
-    }
-
-    /// The index of the character that holds `byte`, counted from where the last call stopped.
-    pub fn of(&mut self, byte: usize) -> usize {
-        if self.ascii {
-            return byte;
-        }
-        // Counting the bytes that start a character never slices inside one.
-        let starts = |range: &[u8]| range.iter().filter(|&&b| (b as i8) >= -0x40).count();
-        if byte >= self.byte {
-            self.char += starts(&self.bytes[self.byte..byte]);
-        } else {
-            self.char -= starts(&self.bytes[byte..self.byte]);
-        }
-        self.byte = byte;
-        self.char
-    }
 }
 
 /// Each group's `(start, end)`, group 0 first, `None` for a group that took no part.
@@ -167,7 +133,7 @@ fn each(m: &RustMatcher, hay: &Hay<'_>, limit: usize) -> Result<Vec<Spans>, Rust
 /// `all` in the haystack's own indices: characters for a `str`, bytes for `bytes`.
 fn in_text_indices(hay: &Hay<'_>, all: &mut [Spans]) {
     if let Hay::Str(s) = hay {
-        let mut index = CharIndex::new(s);
+        let mut index = Indices::new(s);
         for (start, end) in all.iter_mut().flatten().flatten() {
             *start = index.of(*start);
             *end = index.of(*end);
@@ -240,8 +206,11 @@ fn each_at(
     Ok(all.iter().take(cap).map(spans_of).collect())
 }
 
-fn limit_error(_: RustLimit) -> PyErr {
-    BacktrackLimitError::new_err("the backtracking search passed its step limit")
+fn limit_error(limit: RustLimit) -> PyErr {
+    classed(
+        BacktrackLimitError::new_err("the backtracking search passed its step limit"),
+        &limit,
+    )
 }
 
 /// `text[start:end]`.

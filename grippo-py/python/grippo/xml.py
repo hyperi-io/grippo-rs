@@ -54,6 +54,14 @@ class XmlError(GrippoError):
         self.limit = limit
         self.label = label
 
+    def __reduce__(self) -> tuple[object, ...]:
+        """Return what `pickle` rebuilds the error from."""
+        return (
+            type(self),
+            (self.kind, str(self), self.offset, self.limit, self.label),
+            self.__dict__,
+        )
+
 
 class SoapFault(XmlError):
     """A document that is a SOAP Fault, its codes as local names.
@@ -91,6 +99,24 @@ class SoapFault(XmlError):
         self.role = role
         self.detail = detail
         self._json = fault_json
+
+    def __reduce__(self) -> tuple[object, ...]:
+        """Return what `pickle` rebuilds the error from."""
+        return (
+            type(self),
+            (
+                self.version,
+                self.code,
+                self.subcode,
+                self.reason,
+                self.node,
+                self.role,
+                self.detail,
+                self._json,
+                str(self),
+            ),
+            self.__dict__,
+        )
 
     def to_json(self) -> bytes:
         """Return the fault as one JSON object."""

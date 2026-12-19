@@ -12,7 +12,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use grippo::format::prometheus::{PrometheusLine, PrometheusReader as RustPrometheus};
 use grippo::format::w3c::{W3c, W3cConfig, W3cLine};
@@ -22,14 +22,14 @@ use grippo::format::{
 };
 use grippo::number::{Number, NumberReading};
 use grippo::parse::{
-    DECODE_MAX_BYTES, FallbackConfig, FieldBuffers, FieldSink, FieldValue, Fields, Hint,
+    ChainError as RustChainError, DECODE_MAX_BYTES, FallbackConfig, FieldBuffers, FieldSink, FieldValue, Fields, Hint,
     ParseConfig, ParseError, ParseOutcome, ParsePlan as RustPlan, ParseStatus, Parsed, Parser,
     PlanError as RustPlanError, Resolve, ResolveError as RustResolveError, Settings, Trace,
     TraceEvent, TraceFailure, TraceInput, TraceStep as RustStep,
     valid_parser_name as rust_valid_parser_name,
 };
 use grippo::strmatch::Signature;
-use grippo::{ErrorClass, Tier};
+use grippo::{Classify, ErrorClass, Tier};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::types::{
     PyAnyMethods, PyBool, PyBoolMethods, PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyFloat,
@@ -41,8 +41,10 @@ use pyo3::{
 };
 use serde_json::Value;
 
-use crate::errors::guarded;
+use crate::errors::{classed, guarded, set_class};
 use crate::fields::readable;
+use crate::framing::locked;
+use crate::framing::{FrameState, frames_or_error, framed, instant, released};
 use crate::gil::{detached, detached_over};
 use crate::mapping::mapping_json;
 use crate::walk::to_python;
@@ -111,10 +113,17 @@ fn stock_formats() -> RustFormats {
 /// A plan error as the exception that carries what it names.
 fn plan_error(error: RustPlanError) -> PyErr {
     match error {
-        RustPlanError::Chain(chain) => ChainError::new_err((chain.to_string(), chain.offset)),
+        RustPlanError::Chain(chain) => chain_error(&chain),
         RustPlanError::Resolve(resolve) => resolve_error(&resolve),
-        other => PlanError::new_err(other.to_string()),
+        other => classed(PlanError::new_err(other.to_string()), &other),
     }
+}
+
+fn chain_error(chain: &RustChainError) -> PyErr {
+    classed(
+        ChainError::new_err((chain.to_string(), chain.offset)),
+        chain,
+    )
 }
 
 /// A registry error as `ResolveError(message, name, kind)`.
@@ -129,7 +138,10 @@ fn resolve_error(error: &RustResolveError) -> PyErr {
         RustResolveError::Settings { name, .. } => ("settings", name.as_str()),
         _ => ("other", ""),
     };
-    ResolveError::new_err((error.to_string(), name.to_owned(), kind))
+    classed(
+        ResolveError::new_err((error.to_string(), name.to_owned(), kind)),
+        error,
+    )
 }
 
 /// The three parts of a parse error: its kind, the byte offset into the
@@ -150,18 +162,22 @@ fn error_parts(error: &ParseError) -> (&'static str, Option<usize>, String) {
     }
 }
 
-/// A Python `ParseError` object for the parts, to hold or to raise.
+/// A Python `ParseError` object for the parts, to hold or to raise, classed as `source` is.
 fn parse_error_from<'py>(
     py: Python<'py>,
     (kind, offset, reason): (&str, Option<usize>, String),
+    source: &dyn Classify,
 ) -> PyResult<Bound<'py, PyAny>> {
-    py.import("grippo._formats")?
+    let error = py
+        .import("grippo._formats")?
         .getattr("ParseError")?
-        .call1((kind, offset, reason))
+        .call1((kind, offset, reason))?;
+    set_class(&error, source)?;
+    Ok(error)
 }
 
 fn parse_error_object<'py>(py: Python<'py>, error: &ParseError) -> PyResult<Bound<'py, PyAny>> {
-    parse_error_from(py, error_parts(error))
+    parse_error_from(py, error_parts(error), error)
 }
 
 /// `error` as the exception to raise.
@@ -249,7 +265,7 @@ fn open<'a>(input: &'a Input<'_>) -> Fields<'a> {
 /// Field `i` as the Python value its hint names. A number that doesn't fit
 /// its kind, text that isn't UTF-8 and a bool or JSON value that doesn't read
 /// stay as written, so nothing is lost.
-fn value<'py>(py: Python<'py>, fields: &Fields<'_>, i: usize) -> PyResult<Bound<'py, PyAny>> {
+pub fn value<'py>(py: Python<'py>, fields: &Fields<'_>, i: usize) -> PyResult<Bound<'py, PyAny>> {
     let Some(field) = fields.value_at(i) else {
         return Ok(py.None().into_bound(py));
     };
@@ -449,8 +465,19 @@ fn result_of(
 
 /// The parsers a plan resolves a chain's names to.
 #[pyclass(frozen, module = "grippo")]
-struct Formats {
+pub struct Formats {
     inner: Mutex<RustFormats>,
+}
+
+/// `run` over `formats`, or over the stock registry for `None`.
+pub fn with_formats<T>(
+    formats: Option<&Bound<'_, Formats>>,
+    run: impl FnOnce(&RustFormats) -> T,
+) -> T {
+    match formats {
+        Some(formats) => run(&locked(&formats.get().inner)),
+        None => run(&STOCK),
+    }
 }
 
 #[pymethods]
@@ -616,7 +643,7 @@ impl PyParser {
 }
 
 /// A Python value as the bytes and hint a field holds, or `None` for none.
-fn field_value(value: &Bound<'_, PyAny>) -> PyResult<Option<(Vec<u8>, Hint)>> {
+pub fn field_value(value: &Bound<'_, PyAny>) -> PyResult<Option<(Vec<u8>, Hint)>> {
     if value.is_none() {
         return Ok(None);
     }
@@ -798,7 +825,7 @@ fn step_row<'py>(py: Python<'py>, step: &RustStep) -> PyResult<Bound<'py, PyAny>
                 TraceFailure::Limit { what } => ("limit", None, what.to_owned()),
                 other => ("other", None, format!("{other:?}")),
             };
-            Some(parse_error_from(py, parts)?)
+            Some(parse_error_from(py, parts, &failure)?)
         }
         _ => None,
     };
@@ -852,7 +879,7 @@ impl ParsePlan {
     ) -> PyResult<Self> {
         guarded(|| {
             let mut config = ParseConfig::from_chain(chain)
-                .map_err(|e| ChainError::new_err((e.to_string(), e.offset)))?;
+                .map_err(|e| chain_error(&e))?;
             if let Some(settings) = settings {
                 let map: Settings = serde_json::from_value(json_object(settings)?)
                     .map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -913,6 +940,58 @@ impl ParsePlan {
             }
             Ok(out)
         })
+    }
+
+    /// The records `input` finishes under the plan's framing, as `Frame`s to hand to `parse`.
+    ///
+    /// `state` is what the framing keeps between one source's inputs, and `None` frames the
+    /// input alone. `now` is when the input arrived, in seconds on a clock that never goes back.
+    ///
+    /// Raises `FrameError` for input the framing can't split, with the records made before it.
+    #[pyo3(signature = (input, state=None, *, now=None))]
+    fn frame<'py>(
+        &self,
+        input: &Bound<'py, PyAny>,
+        state: Option<&Bound<'py, FrameState>>,
+        now: Option<f64>,
+    ) -> PyResult<Bound<'py, PyList>> {
+        guarded(|| {
+            framed(
+                input,
+                state,
+                now,
+                |data, held, at, out| self.plan.frame(data, held, at, out),
+                frames_or_error,
+            )
+        })
+    }
+
+    /// The records held past their wait, when `now` is `timeout_ms` after their last line.
+    #[pyo3(signature = (state, *, now=None))]
+    fn flush<'py>(
+        &self,
+        py: Python<'py>,
+        state: &Bound<'py, FrameState>,
+        now: Option<f64>,
+    ) -> PyResult<Bound<'py, PyList>> {
+        guarded(|| {
+            let at = instant(now)?;
+            released(py, state, |held, out| {
+                self.plan.flush(held, at, out);
+                Ok(())
+            })
+        })
+    }
+
+    /// Every record the framing holds, at the end of a stream, and `state` ready for a new one.
+    ///
+    /// Raises `FrameError` for a stream that ended inside a frame, with the records released.
+    fn finish<'py>(
+        &self,
+        py: Python<'py>,
+        state: &Bound<'py, FrameState>,
+    ) -> PyResult<Bound<'py, PyList>> {
+        guarded(|| released(py, state, |held, out| self.plan.finish(held, out)))
     }
 
     /// Parse one record and say what each hop did with it.
@@ -1144,9 +1223,6 @@ fn syslog_join_pri(facility: u8, severity: u8) -> PyResult<u16> {
 // Streams
 // ---------------------------------------------------------------------------
 
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// One stream of CSV fed in chunks, a record held across a chunk end.
 #[pyclass(frozen, module = "grippo")]
@@ -1321,6 +1397,7 @@ impl W3cReader {
                 Err(e) => Err(PyErr::from_value(parse_error_from(
                     py,
                     ("malformed", None, e.to_string()),
+                    &e,
                 )?)),
             };
             give_back(fields);

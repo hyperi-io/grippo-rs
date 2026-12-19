@@ -18,6 +18,7 @@ mod framing;
 mod formats;
 mod gil;
 mod grok;
+mod indices;
 mod mapping;
 mod matcherset;
 mod paths;
@@ -50,6 +51,7 @@ use pyo3::types::{PyBytes, PyDict, PyFrozenSet, PyString, PyTuple};
 
 use crate::errors::guarded;
 use crate::fields::{Handover, hand_over};
+use crate::records::LayerPlan;
 
 /// What the masking functions write when the caller names no mask.
 const MASK_VALUE: &str = "***REDACTED***";
@@ -495,6 +497,28 @@ impl Scrubber {
                 self.inner.scrub_xml_with(bytes, scratch, report)
             })
         })
+    }
+
+    /// A record, a `str` or `bytes`, read through the layers of `plan`, with every finding
+    /// replaced in the layer that holds it, and what was found. A record that doesn't read
+    /// fails closed as `scrub_json` does.
+    fn scrub_layered<'py>(
+        &self,
+        plan: &Bound<'py, LayerPlan>,
+        record: &Bound<'py, PyAny>,
+    ) -> PyResult<(Bound<'py, PyAny>, Report)> {
+        guarded(|| scrub_more::scrub_layered(&self.inner, plan.get(), record))
+    }
+
+    /// The fields a parser chain wrote, a `Mapping` or an iterable of `(name, value)` pairs,
+    /// with every finding replaced, as the same kind, and what was found. A repeated name needs
+    /// the pairs, as `ParseResult.items()` gives them.
+    fn scrub_fields<'py>(
+        &self,
+        py: Python<'py>,
+        fields: &Bound<'py, PyAny>,
+    ) -> PyResult<(Bound<'py, PyAny>, Report)> {
+        guarded(|| scrub_more::scrub_fields(py, &self.inner, fields))
     }
 
     /// One field's value, a `str` or `bytes`, scrubbed as the field `path`

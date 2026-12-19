@@ -545,3 +545,45 @@ def test_the_exceptions_are_grippo_errors_and_survive_pickle() -> None:
     assert issubclass(GrokParseError, grippo.GrippoError)
     assert not issubclass(GrokParseError, ValueError)
     assert grippo.grok.GrokError is GrokError
+
+
+@pytest.mark.parametrize("name", SPECS)
+def test_a_parsers_signature_passes_every_line_it_parses(name: str) -> None:
+    spec = SPECS[name]
+    parser = build(spec)
+    signature = parser.signature()
+    assert isinstance(signature, grippo.Signature)
+    checked = 0
+    for file in spec_files(spec):
+        records: list[bytes] | list[str] = (
+            file.records() if spec["raw"] else file.texts()
+        )
+        for record in records[:2000]:
+            if parser.parse(record) is not None:
+                assert signature.may_match(record), (file.key, record[:80])
+                checked += 1
+    assert checked > 0
+
+
+@pytest.mark.parametrize("name", SPECS)
+def test_a_parser_prices_itself_as_the_cost_table_does(name: str) -> None:
+    cost = build(SPECS[name]).cost()
+    if cost is None:
+        return
+    assert isinstance(cost, grippo.cost.Cost)
+    assert cost.label() > 0
+    assert cost.hit.ns(100) > 0
+    assert cost.band() >= 0
+
+
+def test_a_list_of_patterns_and_a_backtracking_one_have_no_single_price() -> None:
+    assert Grok("g", "%{IP:ip} %{WORD:w}").cost() is not None
+    assert Grok("g", ["%{IP:ip}", "%{WORD:w}"]).cost() is None
+    assert Grok("g", ["^%{INT:n}$", "%{WORD:w}(?=!)"], backtracking=[1]).cost() is None
+
+
+def test_a_pattern_with_a_literal_needs_it_and_one_without_needs_none() -> None:
+    assert not Grok("g", "fw: %{IP:ip}").signature().literal_free
+    assert Grok("g", "fw: %{IP:ip}").signature().may_match("fw: 10.0.0.1")
+    assert not Grok("g", "fw: %{IP:ip}").signature().may_match("no match 10.0.0.1")
+    assert Grok("g", "%{GREEDYDATA:all}").signature().literal_free

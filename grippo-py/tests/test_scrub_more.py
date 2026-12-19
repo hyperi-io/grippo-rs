@@ -15,10 +15,11 @@ that already existed gives on the same input, so a mismatch names the file.
 import json
 import xml.etree.ElementTree as ET
 from itertools import islice
+from pathlib import Path
 
 import grippo
 import pytest
-from _corpus import CorpusFile, committed_files
+from _corpus import CORPUS, CorpusFile, committed_files
 
 TEXT_TAGS = ["text", "syslog", "kv", "access", "cef", "w3c", "csv"]
 TEXT = list(committed_files(TEXT_TAGS))
@@ -94,8 +95,8 @@ def test_scrub_json_reads_a_record_as_scrub_value_does(
     scrubber: grippo.Scrubber, file: CorpusFile
 ) -> None:
     for raw in records(file):
-        # The scan reads UTF-8 and no byte-order mark, as a reader of raw JSON does not.
-        if raw.startswith((b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")):
+        # The scan reads UTF-8, so a UTF-16 record is no JSON to it.
+        if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
             continue
         try:
             value = json.loads(raw)
@@ -535,20 +536,180 @@ def test_fields_is_every_field_by_name_with_its_hint_and_estimate() -> None:
         assert grippo.Field(name, validate=True).hint == field.hint
         estimate = field.fp_estimate()
         if estimate is not None:
-            assert set(estimate) == {
-                "value",
-                "method",
-                "basis",
-                "wrong",
-                "counted",
-                "corpus",
-                "date",
-                "note",
-            }
-            assert 0 <= estimate["value"] <= 100  # type: ignore[operator]
-            assert estimate["method"] in {"labelled", "reviewed", "worked", "judged"}
-            assert isinstance(estimate["basis"], tuple)
+            assert isinstance(estimate, grippo.fp.FpEstimate)
+            assert estimate == grippo.fp.of_in("field", name)
+            assert 0 <= estimate.value <= 100
+            assert estimate.method in {"labelled", "reviewed", "worked", "judged"}
+            assert isinstance(estimate.basis, tuple)
     assert grippo.FIELDS["IPV4"].hint == "ip"
     assert grippo.FIELDS["INT"].hint == "int"
     assert grippo.FIELDS["GREEDYDATA"].hint == "text"
     assert sum(f.fp_estimate() is not None for f in grippo.FIELDS.values()) > 20
+
+
+LAB = sorted((CORPUS / "windows-lab").glob("*/ps_process.json"))
+BOM = b"\xef\xbb\xbf"
+
+
+@pytest.mark.parametrize("path", LAB, ids=[p.parent.name for p in LAB])
+def test_scrub_json_scrubs_a_record_with_a_byte_order_mark_as_it_does_without(
+    scrubber: grippo.Scrubber, path: Path
+) -> None:
+    body = path.read_bytes().removeprefix(BOM)
+    assert body != path.read_bytes()
+    at = body.index(b"{") + 1
+    record = body[:at] + b'"password":"hunter2hunter2",' + body[at:]
+    plain, plain_report = scrubber.scrub_json(record)
+    marked, marked_report = scrubber.scrub_json(BOM + record)
+    assert marked == BOM + plain
+    assert b"hunter2" not in marked
+    assert marked_report.counts() == plain_report.counts()
+    assert not any(row.kind == "malformed" for row in marked_report.counts())
+    assert json.loads(marked)[0]["Name"] == json.loads(plain)[0]["Name"]
+    text, _ = scrubber.scrub_json((BOM + record).decode("utf-8"))
+    assert text.encode("utf-8") == marked
+    # A record with nothing to scrub comes back as it went in, mark included.
+    quiet, report = scrubber.scrub_json(BOM + body)
+    assert quiet == BOM + body
+    assert not report.changed
+
+
+NESTED = 'ndjson > field("doc"):ndjson'
+
+
+# A name and value pair inside a list is masked as a record alone and left whole in a layer.
+LAYERED_PAIR_LEAK = {"jc/tests/fixtures/generic/debconf-show.json"}
+
+
+@pytest.mark.parametrize(
+    "file",
+    [
+        pytest.param(
+            f,
+            id=f.key,
+            marks=pytest.mark.xfail(
+                f.key in LAYERED_PAIR_LEAK,
+                reason="scrub_layered leaves the value of a name and value pair in a list",
+                strict=True,
+            ),
+        )
+        for f in JSON
+    ],
+)
+def test_scrub_layered_scrubs_a_record_written_into_a_field_as_the_record_alone(
+    scrubber: grippo.Scrubber, file: CorpusFile
+) -> None:
+    plan = grippo.record.LayerPlan(NESTED)
+    seen = 0
+    for text in file.texts()[:PER_FILE]:
+        try:
+            doc = json.loads(text)
+        except ValueError:
+            continue
+        alone, _ = scrubber.scrub_json(text)
+        outer = json.dumps({"id": 7, "doc": text})
+        out, _ = scrubber.scrub_layered(plan, outer)
+        written = json.loads(out)
+        assert written["id"] == 7
+        # The same values are scrubbed, in the layer that holds them.
+        want, _ = scrubber.scrub_value(doc, max_strings=None, max_nodes=None)
+        assert json.loads(written["doc"]) == want, file.key
+        if alone == text:
+            assert written["doc"] == text
+        seen += 1
+    if not seen:
+        pytest.skip("no record of this file reads as JSON")
+
+
+def test_scrub_layered_masks_in_the_layer_and_fails_closed_on_a_record_that_does_not_read() -> (
+    None
+):
+    scrubber = grippo.Scrubber()
+    plan = grippo.record.LayerPlan(NESTED)
+    outer = json.dumps({"id": 1, "doc": '{"user": "a", "password": "hunter2hunter2"}'})
+    out, report = scrubber.scrub_layered(plan, outer)
+    assert isinstance(out, str)
+    assert "hunter2" not in out
+    assert json.loads(json.loads(out)["doc"])["user"] == "a"
+    assert report.changed
+    as_bytes, _ = scrubber.scrub_layered(plan, outer.encode())
+    assert as_bytes == out.encode()
+    clean = json.dumps({"id": 1, "doc": '{"user": "a"}'})
+    same, quiet = scrubber.scrub_layered(plan, clean)
+    assert same is clean
+    assert not quiet.changed
+    broken, broken_report = scrubber.scrub_layered(plan, "not json password=hunter2")
+    assert "hunter2" not in broken
+    assert broken_report.changed
+    with pytest.raises(TypeError):
+        scrubber.scrub_layered(plan, 5)  # type: ignore[call-overload]
+    observed, seen = grippo.Scrubber(redaction="observe").scrub_layered(plan, outer)
+    assert observed == outer
+    assert not seen.changed
+
+
+def test_a_layer_plan_resolves_its_chain_in_the_registry_it_is_given() -> None:
+    plan = grippo.record.LayerPlan("kv", formats=grippo.Formats.stock())
+    line = b"type=USER_AUTH pid=1 res=success"
+    assert plan.read(line, ["res"]) == "success"
+    assert grippo.record.LayerPlan("kv").read(line, ["res"]) == "success"
+    with pytest.raises(ValueError, match="kv"):
+        grippo.record.LayerPlan("kv", formats=grippo.Formats.empty())
+
+
+SYSLOG = list(committed_files(["syslog"]))
+KV = list(committed_files(["kv"]))
+
+
+@pytest.mark.parametrize("file", KV, ids=ids(KV))
+def test_scrub_fields_scrubs_each_field_as_scrub_field_does(
+    scrubber: grippo.Scrubber, file: CorpusFile
+) -> None:
+    plan = grippo.ParsePlan("kv")
+    checked = 0
+    for raw in records(file)[:300]:
+        parsed = plan.parse(raw)
+        pairs = [(n, v) for n, v in parsed.items() if "." not in n and "[" not in n]
+        if not pairs or len(pairs) != len(parsed.items()):
+            continue
+        out, report = scrubber.scrub_fields(pairs)
+        assert isinstance(out, list)
+        assert len(out) == len(pairs)
+        for (name, value), (got_name, got) in zip(pairs, out, strict=True):
+            assert got_name == name or not report.changed
+            if isinstance(value, str) and got_name == name:
+                want, _ = scrubber.scrub_field([name], value)
+                assert got == want, (file.key, name)
+        by_name, _ = scrubber.scrub_fields(dict(pairs))
+        assert isinstance(by_name, dict)
+        checked += 1
+    if not checked:
+        pytest.skip("the kv parser reads no record of this file into plain names")
+
+
+def test_scrub_fields_takes_a_mapping_or_pairs_and_answers_in_kind() -> None:
+    scrubber = grippo.Scrubber()
+    fields = {"user": "a", "password": "hunter2hunter2", "n": 3, "gone": None}
+    out, report = scrubber.scrub_fields(fields)
+    assert out == {
+        "user": "a",
+        "password": "[CREDENTIAL_FIELD_REDACTED]",
+        "n": 3,
+        "gone": None,
+    }
+    assert report.changed
+    pairs, _ = scrubber.scrub_fields([("k", "x"), ("k", "token=abc123def456abc")])
+    assert pairs[0] == ("k", "x")
+    assert "abc123def456abc" not in pairs[1][1]
+    same, quiet = scrubber.scrub_fields({"a": "b"})
+    assert same == {"a": "b"}
+    assert not quiet.changed
+    nested, _ = scrubber.scrub_fields({"doc": {"password": "hunter2hunter2", "a": 1}})
+    assert "hunter2" not in json.dumps(nested)
+    assert nested["doc"]["a"] == 1  # type: ignore[index]
+    for bad in ("text", b"bytes", 5, [1], [("a", 1, 2)]):
+        with pytest.raises(TypeError):
+            scrubber.scrub_fields(bad)  # type: ignore[arg-type]
+    observed, seen = grippo.Scrubber(redaction="observe").scrub_fields(fields)
+    assert observed == fields
+    assert not seen.changed

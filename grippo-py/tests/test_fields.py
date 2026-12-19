@@ -294,6 +294,20 @@ def test_fields_are_named_as_grok_names_them() -> None:
         Field("MAC").find_all(b"00:1a:2b:3c:4d:5e")
 
 
+def test_a_field_lists_the_lookarounds_its_regex_writes_in_order() -> None:
+    assert Field("IPV4").edges == ["(?<![0-9])", "(?![0-9])"]
+    assert Field("IPV4", validate=True).edges == Field("IPV4").edges
+    assert Field("GREEDYDATA").edges == []
+    with_edges = 0
+    for name in FIELD_NAMES:
+        field = Field(name)
+        at = 0
+        for edge in field.edges:
+            at = field.regex.index(edge, at) + len(edge)
+        with_edges += bool(field.edges)
+    assert with_edges > 3
+
+
 LEXICON_PIECES = [
     "host",
     "host1",

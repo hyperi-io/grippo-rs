@@ -89,8 +89,8 @@ impl Linear {
 /// What a primitive costs on an input it matches and on one it doesn't.
 #[pyclass(frozen, eq, module = "grippo.cost")]
 #[derive(PartialEq)]
-struct Cost {
-    inner: RustCost,
+pub struct Cost {
+    pub(crate) inner: RustCost,
 }
 
 #[pymethods]
@@ -161,8 +161,8 @@ fn cost_primitives() -> Vec<&'static str> {
 /// How often one check is wrong when it accepts.
 #[pyclass(frozen, eq, module = "grippo.fp")]
 #[derive(PartialEq)]
-struct FpEstimate {
-    inner: RustFp,
+pub struct FpEstimate {
+    pub(crate) inner: RustFp,
 }
 
 #[pymethods]

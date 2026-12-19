@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 
 use grippo::LiteralSet as RustLiteralSet;
 use grippo::Hint;
-use grippo::field::{FIELDS, Field as GrokField, Scan, checked, field, validator};
+use grippo::field::{Edge, FIELDS, Field as GrokField, Scan, checked, field, validator};
 use grippo::strmatch::StrMatcher as RustMatcher;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::types::{
@@ -25,6 +25,8 @@ use pyo3::{Bound, PyAny, PyResult, Python, pyclass, pymethods};
 
 use crate::errors::guarded;
 use crate::gil::{DETACH_MIN, detached, detached_over};
+use crate::indices::Indices;
+use crate::tables::FpEstimate;
 
 /// Add `Field`, `LiteralSet` and `FIELD_NAMES` to the module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -118,29 +120,17 @@ impl Field {
         hint_name(self.grok.hint)
     }
 
+    /// The lookarounds the field's regex writes beside a match, as regex text
+    /// in the order they appear: `(?<![0-9])` for `IPV4`'s start.
+    #[getter]
+    fn edges(&self) -> Vec<&'static str> {
+        self.grok.edges().into_iter().map(Edge::lookaround).collect()
+    }
+
     /// How often the field is wrong when it takes a value, on grippo's
-    /// corpus, as a dict of `value` (0 to 100), `method`, `basis` (a tuple
-    /// of what the check relies on), `wrong`, `counted`, `corpus`, `date` and
-    /// `note`. `None` when the table has no figure for the field.
-    fn fp_estimate<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
-        guarded(|| {
-            let Some(estimate) = self.grok.fp_estimate() else {
-                return Ok(None);
-            };
-            let out = PyDict::new(py);
-            out.set_item("value", estimate.value)?;
-            out.set_item("method", estimate.method.name())?;
-            out.set_item(
-                "basis",
-                PyTuple::new(py, estimate.basis.names().collect::<Vec<_>>())?,
-            )?;
-            out.set_item("wrong", estimate.wrong)?;
-            out.set_item("counted", estimate.counted)?;
-            out.set_item("corpus", estimate.corpus)?;
-            out.set_item("date", estimate.date)?;
-            out.set_item("note", estimate.note)?;
-            Ok(Some(out))
-        })
+    /// corpus, as an `FpEstimate`. `None` when the table has no figure for it.
+    fn fp_estimate(&self) -> Option<FpEstimate> {
+        self.grok.fp_estimate().map(|inner| FpEstimate { inner })
     }
 
     /// `True` when the field, read from the start of `text`, takes all of it.
@@ -437,33 +427,5 @@ pub fn readable<'a>(text: &'a Bound<'_, PyString>) -> PyResult<Cow<'a, str>> {
     match hand_over(text)? {
         Handover::Utf8(s) => Ok(Cow::Borrowed(s)),
         Handover::Encoded(bytes) => Ok(Cow::Owned(resolve(None, bytes.as_bytes())?.into_owned())),
-    }
-}
-
-/// Python string indices for ascending byte offsets into one text.
-struct Indices<'a> {
-    text: &'a str,
-    ascii: bool,
-    byte: usize,
-    char: usize,
-}
-
-impl<'a> Indices<'a> {
-    const fn new(text: &'a str) -> Self {
-        Self {
-            text,
-            ascii: text.is_ascii(),
-            byte: 0,
-            char: 0,
-        }
-    }
-
-    fn of(&mut self, byte: usize) -> usize {
-        if self.ascii {
-            return byte;
-        }
-        self.char += self.text[self.byte..byte].chars().count();
-        self.byte = byte;
-        self.char
     }
 }

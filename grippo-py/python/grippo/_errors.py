@@ -19,8 +19,10 @@ class GrippoError(Exception):
     An argument grippo can't take is still a `ValueError` or `TypeError`.
 
     Attributes:
-        error_class: `refused`, `malformed` or `limit` where grippo classes
-            the error, None where it doesn't.
+        error_class: The word grippo classes the error as: `malformed`,
+            `missing`, `limit`, `type`, `range`, `refused`, `state` or
+            `external`. None where grippo gives it no class: a panic, or a
+            config the JSON reader rejects.
     """
 
     __module__ = "grippo"

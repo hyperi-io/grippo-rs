@@ -15,7 +15,8 @@ use pyo3::{Bound, Py, PyAny, PyResult, Python, pyclass, pymethods};
 
 use crate::errors::guarded;
 use crate::gil::detached;
-use crate::strmatch::{CharIndex, Hay, with_hay};
+use crate::indices::Indices;
+use crate::strmatch::{Hay, with_hay};
 
 /// Add `Signature` and `SignatureSet` to the module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -44,8 +45,8 @@ fn literals(arg: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<Vec<u8>>> {
 
 /// The literals a text must meet.
 #[pyclass(frozen, module = "grippo")]
-struct Signature {
-    inner: RustSignature,
+pub struct Signature {
+    pub(crate) inner: RustSignature,
 }
 
 #[pymethods]
@@ -167,7 +168,7 @@ impl SignatureSet {
                 let mut scratch = self.inner.scratch();
                 let found = self.inner.best(hay.bytes(), &mut scratch)?;
                 let at = match &hay {
-                    Hay::Str(s) => CharIndex::new(s).of(found.at),
+                    Hay::Str(s) => Indices::new(s).of(found.at),
                     Hay::Bytes(_) => found.at,
                 };
                 Some((found.index, at))

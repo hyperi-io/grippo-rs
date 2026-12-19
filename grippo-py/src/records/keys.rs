@@ -17,7 +17,7 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::types::{PyAnyMethods, PyBytes, PyModule, PyModuleMethods, PyString};
 use pyo3::{Bound, PyAny, PyErr, PyResult, pyclass, pyfunction, pymethods, wrap_pyfunction};
 
-use super::Offsets;
+use crate::indices::Indices;
 use crate::errors::guarded;
 use crate::expr::json_bytes;
 use crate::gil::detached_over;
@@ -125,8 +125,10 @@ fn json_repeated_key<'py>(record: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'
         let Some(repeated) = found else {
             return Ok(None);
         };
-        let mut offsets = Offsets::new(&bytes, record.is_instance_of::<PyString>());
-        let at = offsets.of(repeated.offset);
+        let mut offsets = Indices::over(&bytes, record.is_instance_of::<PyString>());
+        let at = offsets
+            .as_mut()
+            .map_or(repeated.offset, |o| o.of(repeated.offset));
         row_type(py, "RepeatedKey")?
             .call1((repeated.name, at))
             .map(Some)
@@ -205,13 +207,14 @@ fn json_read_keys<'py>(
         let bytes = json_bytes(record)?;
         let found = detached_over(py, bytes.len(), || members(&bytes, check))?;
         let row = row_type(py, "Member")?;
-        let mut offsets = Offsets::new(&bytes, record.is_instance_of::<PyString>());
+        let mut offsets = Indices::over(&bytes, record.is_instance_of::<PyString>());
+        let mut index = |at: usize| offsets.as_mut().map_or(at, |o| o.of(at));
         found
             .into_iter()
             .map(|member| {
-                let key_start = offsets.of(member.key_start);
-                let value_start = offsets.of(member.value_start);
-                let end = offsets.of(member.end);
+                let key_start = index(member.key_start);
+                let value_start = index(member.value_start);
+                let end = index(member.end);
                 row.call1((
                     member.name,
                     member.kind,

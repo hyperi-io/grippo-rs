@@ -12,6 +12,7 @@
 
 use std::borrow::Cow;
 
+use grippo::parse::{FieldSink, Fields};
 use grippo::scrub::field::{self, CredentialMatcher as RustMatcher, Spellings};
 use grippo::scrub::{
     BUNDLED, GITLEAKS, Layer, MIN_HASH_KEY, Report as RustReport, ScrubScratch,
@@ -19,12 +20,16 @@ use grippo::scrub::{
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::types::{
-    PyAnyMethods, PyBytes, PyBytesMethods, PyModule, PyModuleMethods, PyString, PyTypeMethods,
+    PyAnyMethods, PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyList, PyListMethods,
+    PyMapping, PyModule, PyModuleMethods, PyString, PyTuple, PyTypeMethods,
 };
 use pyo3::{Bound, PyAny, PyResult, Python, pyclass, pymethods};
 
 use crate::errors::guarded;
 use crate::fields::readable;
+use crate::formats::{field_value, value};
+use crate::indices::Marks;
+use crate::records::LayerPlan;
 use crate::{MASK_VALUE, Report, gil, row_type, text_bytes, text_from_bytes};
 
 /// Add the credential matcher and the config constants to the module.
@@ -100,6 +105,93 @@ pub fn scrub_with<'py>(
     Ok((text.answer(out)?, report))
 }
 
+/// A record read through the layers of `plan`, scrubbed in the layer that holds each value.
+pub fn scrub_layered<'py>(
+    scrubber: &RustScrubber,
+    plan: &LayerPlan,
+    record: &Bound<'py, PyAny>,
+) -> PyResult<(Bound<'py, PyAny>, Report)> {
+    let record = Text::of(record)?;
+    scrub_with(scrubber, &record, |bytes, scratch, report| {
+        scrubber.scrub_layered_with(&plan.inner, bytes, scratch, report)
+    })
+}
+
+/// The `(name, value)` pairs of `fields`: a `Mapping`'s items, or an iterable of pairs.
+fn field_pairs<'py>(
+    fields: &Bound<'py, PyAny>,
+) -> PyResult<(bool, Vec<(String, Bound<'py, PyAny>)>)> {
+    if fields.is_instance_of::<PyString>() || fields.is_instance_of::<PyBytes>() {
+        return Err(PyTypeError::new_err(
+            "fields is a Mapping or an iterable of (name, value) pairs",
+        ));
+    }
+    let mapped = fields.cast::<PyMapping>().is_ok();
+    let items = if mapped {
+        fields.call_method0("items")?
+    } else {
+        fields.clone()
+    };
+    let mut pairs = Vec::new();
+    for item in items.try_iter()? {
+        let (name, value): (Bound<'py, PyString>, Bound<'py, PyAny>) = item?
+            .extract()
+            .map_err(|_| PyTypeError::new_err("each field is a (name, value) pair"))?;
+        pairs.push((readable(&name)?.into_owned(), value));
+    }
+    Ok((mapped, pairs))
+}
+
+/// The fields of `fields`, a `Mapping` or an iterable of `(name, value)` pairs, scrubbed as a
+/// parser chain's fields are, and returned as the same kind.
+pub fn scrub_fields<'py>(
+    py: Python<'py>,
+    scrubber: &RustScrubber,
+    fields: &Bound<'py, PyAny>,
+) -> PyResult<(Bound<'py, PyAny>, Report)> {
+    let (mapped, pairs) = field_pairs(fields)?;
+    let mut held = Fields::new();
+    let mut written = Vec::with_capacity(pairs.len());
+    for (name, item) in &pairs {
+        let kept = field_value(item)?;
+        if let Some((bytes, hint)) = &kept {
+            held.field_copy(name, bytes, *hint);
+        }
+        written.push(kept.is_some());
+    }
+    let report = gil::detached(py, || {
+        scrubber.with_buffers(|scratch, report| {
+            scrubber.scrub_fields_with(&mut held, scratch, report);
+            Report::from(report)
+        })
+    });
+    let mut at = 0;
+    let mut rows: Vec<(Bound<'py, PyAny>, Bound<'py, PyAny>)> = Vec::with_capacity(pairs.len());
+    for ((name, _), present) in pairs.iter().zip(written) {
+        if !present {
+            rows.push((PyString::new(py, name).into_any(), py.None().into_bound(py)));
+            continue;
+        }
+        let renamed = held.name_at(at).unwrap_or(name);
+        rows.push((PyString::new(py, renamed).into_any(), value(py, &held, at)?));
+        at += 1;
+    }
+    let out: Bound<'py, PyAny> = if mapped {
+        let dict = PyDict::new(py);
+        for (name, item) in rows {
+            dict.set_item(name, item)?;
+        }
+        dict.into_any()
+    } else {
+        let list = PyList::empty(py);
+        for (name, item) in rows {
+            list.append(PyTuple::new(py, [name, item])?)?;
+        }
+        list.into_any()
+    };
+    Ok((out, report))
+}
+
 /// Every secret in `text`, as `Finding(rule, matched, secret)`, spans in the
 /// text's own units: `str` indices, or byte offsets for `bytes`.
 pub fn find<'py>(
@@ -125,11 +217,11 @@ pub fn find<'py>(
     });
     let places = if text.is_str() {
         let marks = found.iter().flat_map(|(_, m, s)| [m.0, m.1, s.0, s.1]);
-        Some(Places::new(&bytes, marks))
+        Some(Marks::new(&bytes, marks))
     } else {
         None
     };
-    let at = |offset: usize| places.as_ref().map_or(offset, |p| p.of(offset));
+    let at = |offset: usize| places.as_ref().map_or(offset, |p| p.up(offset));
     let row = row_type(py, "Finding")?;
     found
         .iter()
@@ -141,37 +233,6 @@ pub fn find<'py>(
             ))
         })
         .collect()
-}
-
-/// The `str` index of each byte offset asked for, counted in one pass.
-struct Places {
-    marks: Vec<(usize, usize)>,
-}
-
-impl Places {
-    fn new(bytes: &[u8], offsets: impl Iterator<Item = usize>) -> Self {
-        let mut offsets: Vec<usize> = offsets.collect();
-        offsets.sort_unstable();
-        offsets.dedup();
-        let mut marks = Vec::with_capacity(offsets.len());
-        let (mut seen, mut chars) = (0, 0);
-        for offset in offsets {
-            let end = offset.min(bytes.len());
-            chars += bytes[seen..end]
-                .iter()
-                .filter(|&&b| b & 0xC0 != 0x80)
-                .count();
-            seen = end;
-            marks.push((offset, chars));
-        }
-        Self { marks }
-    }
-
-    fn of(&self, offset: usize) -> usize {
-        self.marks
-            .binary_search_by_key(&offset, |&(at, _)| at)
-            .map_or(offset, |i| self.marks[i].1)
-    }
 }
 
 /// The names of the layers `scrubber` runs, in the order `secret`, `field`,

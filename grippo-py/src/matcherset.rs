@@ -15,7 +15,8 @@ use pyo3::{Bound, PyAny, PyResult, Python, pyclass, pymethods};
 
 use crate::errors::guarded;
 use crate::gil::detached;
-use crate::strmatch::{CharIndex, Hay, Options, with_hay};
+use crate::indices::Indices;
+use crate::strmatch::{Hay, Options, with_hay};
 
 /// Add `StrMatcherSet` and `GlobMatcher` to the module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -137,7 +138,7 @@ impl StrMatcherSet {
 fn indices(hay: &Hay<'_>, offsets: &[usize]) -> Vec<usize> {
     match hay {
         Hay::Str(s) => {
-            let mut index = CharIndex::new(s);
+            let mut index = Indices::new(s);
             offsets.iter().map(|&byte| index.of(byte)).collect()
         }
         Hay::Bytes(_) => offsets.to_vec(),

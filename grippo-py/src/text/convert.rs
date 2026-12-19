@@ -22,7 +22,7 @@ use pyo3::types::{
 use pyo3::{Bound, PyAny, PyErr, PyResult, Python, pyfunction, wrap_pyfunction};
 
 use super::{ConvertError, choice, row};
-use crate::errors::guarded;
+use crate::errors::{classed, guarded};
 use crate::fields::readable;
 
 /// Add the conversions to the module.
@@ -49,7 +49,7 @@ fn convert_error(error: RustError) -> PyErr {
         RustError::NotIp => "not_ip",
         _ => "other",
     };
-    ConvertError::new_err((error.to_string(), kind))
+    classed(ConvertError::new_err((error.to_string(), kind)), &error)
 }
 
 /// `width` bits as a [`Width`].

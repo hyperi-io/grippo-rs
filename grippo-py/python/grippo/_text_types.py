@@ -30,6 +30,10 @@ class ConvertError(GrippoError, ValueError):
         super().__init__(message)
         self.kind = kind
 
+    def __reduce__(self) -> tuple[object, ...]:
+        """Return what `pickle` rebuilds the error from."""
+        return (type(self), (str(self), self.kind), self.__dict__)
+
 
 class PercentError(GrippoError, ValueError):
     """Text that `grippo.uri.percent.decode` refuses.
@@ -53,6 +57,14 @@ class PercentError(GrippoError, ValueError):
         self.kind = kind
         self.offset = offset
         self.valid_up_to = valid_up_to
+
+    def __reduce__(self) -> tuple[object, ...]:
+        """Return what `pickle` rebuilds the error from."""
+        return (
+            type(self),
+            (str(self), self.kind, self.offset, self.valid_up_to),
+            self.__dict__,
+        )
 
 
 class UaError(GrippoError, ValueError):

@@ -14,7 +14,8 @@ use grippo::windows::{self, Arg, Crt, PairCloses, powershell};
 use pyo3::types::{PyAnyMethods, PyModule, PyModuleMethods, PyString};
 use pyo3::{Bound, PyAny, PyResult, Python, pyfunction, wrap_pyfunction};
 
-use super::{Indices, choice, row};
+use super::{choice, row};
+use crate::indices::Indices;
 use crate::errors::guarded;
 use crate::fields::readable;
 use crate::gil::detached_over;

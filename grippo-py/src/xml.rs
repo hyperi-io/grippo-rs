@@ -26,7 +26,7 @@ use pyo3::{
     Bound, PyAny, PyErr, PyResult, Python, pyclass, pyfunction, pymethods, wrap_pyfunction,
 };
 
-use crate::errors::guarded;
+use crate::errors::{guarded, set_class};
 use crate::expr::json_bytes;
 use crate::fields::readable;
 use crate::gil::{DETACH_MIN, detached, detached_over};
@@ -73,6 +73,7 @@ fn xml_error(py: Python<'_>, error: &RustError) -> PyErr {
             RustError::Encoding { label } => plain(None, None, Some(label.as_str()))?,
             _ => plain(None, None, None)?,
         };
+        set_class(&instance, error)?;
         Ok(PyErr::from_value(instance))
     })();
     raised.unwrap_or_else(|e| e)

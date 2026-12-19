@@ -12,8 +12,12 @@ pyo3 raises a bare panic as `PanicException`, a `BaseException` that
 `except Exception` misses. The binding catches it and raises `PanicError`.
 """
 
+import base64
 import inspect
+import io
 import itertools
+import pickle
+from collections.abc import Callable
 
 import grippo
 import pytest
@@ -175,3 +179,264 @@ def test_no_junk_argument_panics_or_escapes_as_a_base_exception() -> None:
                     pass
                 calls += 1
     assert calls > 5_000
+
+
+SOAP_FAULT = (
+    b'<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>'
+    b"<s:Fault><faultcode>s:Client</faultcode><faultstring>bad</faultstring>"
+    b"</s:Fault></s:Body></s:Envelope>"
+)
+
+
+def _after_the_last_chunk() -> None:
+    decoder = grippo.charset.Transcoder("utf-16le")
+    decoder.push(b"", last=True)
+    decoder.push(b"a")
+
+
+def _to_records(doc: bytes) -> Callable[[], object]:
+    return lambda: grippo.xml.to_records(doc)
+
+
+# The class is the one grippo's own Rust error gives, as `Classify` reads it.
+ERROR_CLASSES: list[tuple[str, Callable[[], object], type[Exception], str]] = [
+    (
+        "convert not an integer",
+        lambda: grippo.convert.parse_int("x"),
+        grippo.convert.ConvertError,
+        "malformed",
+    ),
+    (
+        "convert out of range",
+        lambda: grippo.convert.parse_int("9" * 30),
+        grippo.convert.ConvertError,
+        "range",
+    ),
+    (
+        "percent bad escape",
+        lambda: grippo.uri.percent.decode("%zz", "uri"),
+        grippo.uri.percent.PercentError,
+        "malformed",
+    ),
+    (
+        "ua rule that doesn't build",
+        lambda: grippo.ua.UaParser({"user_agent_parsers": [{"regex": "("}]}),
+        grippo.ua.UaError,
+        "malformed",
+    ),
+    (
+        "ip network shape",
+        lambda: grippo.ip.IpNetwork.parse("nonsense"),
+        grippo.ip.IpNetworkError,
+        "malformed",
+    ),
+    (
+        "ip network prefix",
+        lambda: grippo.ip.IpNetwork("10.0.0.0", 33),
+        grippo.ip.IpNetworkError,
+        "range",
+    ),
+    (
+        "ip set entry",
+        lambda: grippo.ip.IpSet(["10.0.0.0/8", "nonsense"]),
+        grippo.ip.IpSetError,
+        "malformed",
+    ),
+    (
+        "ip set mapped prefix",
+        lambda: grippo.ip.IpSet(["::ffff:10.0.0.0/104"]),
+        grippo.ip.IpSetError,
+        "refused",
+    ),
+    (
+        "plan chain",
+        lambda: grippo.ParsePlan("syslog >"),
+        grippo.ChainError,
+        "malformed",
+    ),
+    (
+        "plan limit of zero",
+        lambda: grippo.ParsePlan("kv", max_depth=0),
+        grippo.PlanError,
+        "range",
+    ),
+    (
+        "plan unknown format",
+        lambda: grippo.ParsePlan("nosuchformat"),
+        grippo.ResolveError,
+        "missing",
+    ),
+    (
+        "plan format the build lacks",
+        lambda: grippo.ParsePlan("zstd"),
+        grippo.ResolveError,
+        "refused",
+    ),
+    (
+        "parser input",
+        lambda: grippo.format.parse("ndjson", '{"a": 1'),
+        grippo.ParseError,
+        "malformed",
+    ),
+    (
+        "grok definitions",
+        lambda: grippo.grok.Library().add_json("nope"),
+        grippo.grok.GrokError,
+        "malformed",
+    ),
+    (
+        "grok build of an unknown name",
+        lambda: grippo.grok.Grok("g", "%{NOPE:n}!"),
+        grippo.grok.GrokBuildError,
+        "missing",
+    ),
+    (
+        "grok backtracking budget",
+        lambda: grippo.grok.Grok(
+            "g", r"^(?:a|aa)+(?=b)$", backtracking=[0], span="whole"
+        ).parse("a" * 30 + "c"),
+        grippo.grok.GrokParseError,
+        "limit",
+    ),
+    (
+        "compose shape",
+        lambda: (
+            grippo.compose.run(grippo.compose.Chars.of("a"))
+            .at_least(3)
+            .at_most(2)
+            .build("compose:bad")
+        ),
+        grippo.compose.ComposeError,
+        "malformed",
+    ),
+    (
+        "frame over its cap",
+        lambda: grippo.framing.FramingPlan({"kind": "stream", "max_bytes": 4}).frame(
+            b"abcdefgh\nok\n"
+        ),
+        grippo.framing.FrameError,
+        "limit",
+    ),
+    (
+        "frame that doesn't read",
+        lambda: grippo.framing.FramingPlan({"kind": "w3c"}).frame(
+            b"2024-01-15 09:00:01 1.2.3.4"
+        ),
+        grippo.framing.FrameError,
+        "malformed",
+    ),
+    (
+        "write of a record that wouldn't read back",
+        lambda: grippo.framing.write_frames([b"b\nc"], io.BytesIO()),
+        grippo.framing.WriteError,
+        "refused",
+    ),
+    (
+        "transcode of a bad sequence",
+        lambda: grippo.charset.Transcoder("utf-16le", on_malformed="reject").push(
+            b"\x00\xd8", last=True
+        ),
+        grippo.charset.TranscodeError,
+        "malformed",
+    ),
+    (
+        "transcode after the last chunk",
+        _after_the_last_chunk,
+        grippo.charset.TranscodeError,
+        "state",
+    ),
+    (
+        "decode of input that isn't the codec's",
+        lambda: grippo.decode.Decoder("base64").decode(base64.encodebytes(b"x" * 99)),
+        grippo.decode.DecodeError,
+        "malformed",
+    ),
+    (
+        "time text of the wrong shape",
+        lambda: grippo.time.parse(grippo.time.TimeFormat.iso(), "not a time"),
+        grippo.time.TimeError,
+        "malformed",
+    ),
+    (
+        "time parts that make no instant",
+        lambda: grippo.time.parse(grippo.time.TimeFormat.iso(), "2026-13-01T00:00:00Z"),
+        grippo.time.RangeError,
+        "range",
+    ),
+    (
+        "time zone that names none",
+        lambda: grippo.time.parse(
+            grippo.time.TimeFormat.iso(), "2026-01-01T00:00:00", zone="Mars/Olympus"
+        ),
+        grippo.time.ZoneError,
+        "malformed",
+    ),
+    (
+        "time format that doesn't build",
+        lambda: grippo.time.TimeFormat.strptime("%Y %?"),
+        grippo.time.FormatError,
+        "malformed",
+    ),
+    (
+        "regex search past its step limit",
+        lambda: grippo.StrMatcher(r"^(a+)+\1b", backtracking=True).search(
+            "a" * 60 + "c"
+        ),
+        grippo.BacktrackLimitError,
+        "limit",
+    ),
+    (
+        "xml that isn't well formed",
+        _to_records(b"<a><b>1</c></a>"),
+        grippo.xml.XmlError,
+        "malformed",
+    ),
+    (
+        "xml with a doctype",
+        _to_records(b"<!DOCTYPE a><a/>"),
+        grippo.xml.XmlError,
+        "refused",
+    ),
+    (
+        "soap fault",
+        _to_records(SOAP_FAULT),
+        grippo.xml.SoapFault,
+        "external",
+    ),
+    (
+        "cel that isn't an expression",
+        lambda: Program.compile("1 +"),
+        Refusal,
+        "malformed",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("trigger", "error", "want"),
+    [row[1:] for row in ERROR_CLASSES],
+    ids=[row[0] for row in ERROR_CLASSES],
+)
+def test_every_error_reports_the_class_grippo_gives_it(
+    trigger: Callable[[], object], error: type[Exception], want: str
+) -> None:
+    with pytest.raises(error) as caught:
+        trigger()
+    assert type(caught.value) is error
+    assert isinstance(caught.value, GrippoError)
+    assert caught.value.error_class == want
+    copy = pickle.loads(pickle.dumps(caught.value))  # noqa: S301
+    assert copy.error_class == want
+
+
+def test_an_error_grippo_gives_no_class_has_none() -> None:
+    assert PanicError("boom").error_class is None
+    with pytest.raises(grippo.PlanError) as caught:
+        grippo.ParsePlan.from_config({"chain": "kv", "nosuchkey": 1})
+    assert caught.value.error_class is None
+
+
+def test_a_parse_error_held_on_a_result_is_classed_too() -> None:
+    result = grippo.ParsePlan("ndjson", fallback="reject").parse('{"a": 1')
+    assert result.error is not None
+    assert result.error.error_class == "malformed"

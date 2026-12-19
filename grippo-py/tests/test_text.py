@@ -950,6 +950,19 @@ def test_ua_parser_reads_a_rule_table() -> None:
         parser.tier_counts("browser")
 
 
+def test_tier_counts_are_one_shape_wherever_they_are_returned() -> None:
+    from grippo import StrMatcherSet, Tier
+
+    tiers = [t.value for t in Tier]
+    parser = ua.UaParser(RULES)
+    counts = [parser.tier_counts(d) for d in ("user_agent", "os", "device")]
+    counts.append(StrMatcherSet(["password", r"\d+-\d+", "^start"]).tier_counts())
+    for found in counts:
+        assert type(found) is dict
+        assert list(found) == tiers
+        assert all(type(n) is int for n in found.values())
+
+
 def test_ua_bad_tables() -> None:
     with pytest.raises(ua.UaError):
         ua.UaParser({"user_agent_parsers": [{"regex": "("}]})
