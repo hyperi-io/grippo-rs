@@ -105,7 +105,9 @@ def test_empty_and_unicode_matches_agree_with_re(pattern: str, text: str) -> Non
         return
     ours = StrMatcher(pattern, dialect="python")
     theirs = re.compile(pattern)
-    assert [view(m) for m in ours.finditer(text)] == [view(m) for m in theirs.finditer(text)]
+    assert [view(m) for m in ours.finditer(text)] == [
+        view(m) for m in theirs.finditer(text)
+    ]
     assert view(ours.fullmatch(text)) == view(theirs.fullmatch(text))
     assert ours.sub("-", text) == theirs.sub("-", text)
     assert ours.split(text) == theirs.split(text)
@@ -376,7 +378,9 @@ def test_windows_and_counts_read_as_re_reads_them(
     ], args
     assert ours.subn("-", text, count) == theirs.subn("-", text, count)
     assert ours.sub("-", text, count) == theirs.sub("-", text, count)
-    assert ours.subn(lambda m: "-", text, count) == theirs.subn(lambda m: "-", text, count)
+    assert ours.subn(lambda m: "-", text, count) == theirs.subn(
+        lambda m: "-", text, count
+    )
     assert ours.split(text, count) == theirs.split(text, count)
 
 

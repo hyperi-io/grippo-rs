@@ -107,7 +107,9 @@ def test_at_is_a_character_index_of_an_any_of_hit() -> None:
         ({"priority": 256}, OverflowError),
     ],
 )
-def test_a_bad_signature_is_refused(keywords: dict[str, object], error: type[Exception]) -> None:
+def test_a_bad_signature_is_refused(
+    keywords: dict[str, object], error: type[Exception]
+) -> None:
     with pytest.raises(error):
         Signature(**keywords)  # type: ignore[arg-type]
 

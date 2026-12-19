@@ -390,7 +390,9 @@ def test_frames_reads_a_file_object_and_surfaces_its_errors() -> None:
         ("é\n".encode("utf-16-le"), {"encoding": "utf16le"}),
     ],
 )
-def test_rest_gives_what_iterating_gives(data: bytes, kwargs: dict[str, object]) -> None:
+def test_rest_gives_what_iterating_gives(
+    data: bytes, kwargs: dict[str, object]
+) -> None:
     assert frames(io.BytesIO(data), **kwargs).rest() == list(  # type: ignore[arg-type]
         frames(io.BytesIO(data), **kwargs)  # type: ignore[arg-type]
     )

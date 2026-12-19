@@ -19,7 +19,16 @@ from grippo._grok import Expanded
 from grippo._formats import ParseError, TraceStep
 from grippo._paths import Found
 from grippo._regex import TierCounts
-from grippo._rows import Count, Finding, Member, RepeatedKey, RuleId, Skipped, StandIn, Stats
+from grippo._rows import (
+    Count,
+    Finding,
+    Member,
+    RepeatedKey,
+    RuleId,
+    Skipped,
+    StandIn,
+    Stats,
+)
 from grippo._text_types import (
     Arg,
     Client,
@@ -395,9 +404,7 @@ class Scrubber:
     @overload
     def scrub_xml(self, xml: bytes) -> tuple[bytes, Report]: ...
     @overload
-    def scrub_layered(
-        self, plan: LayerPlan, record: str
-    ) -> tuple[str, Report]:
+    def scrub_layered(self, plan: LayerPlan, record: str) -> tuple[str, Report]:
         """Return a record read through the layers of `plan` with every finding replaced, and what was found.
 
         Each replaced value is written back into the layer that holds it,
@@ -410,9 +417,7 @@ class Scrubber:
             TypeError: For a record that is neither `str` nor `bytes`.
         """
     @overload
-    def scrub_layered(
-        self, plan: LayerPlan, record: bytes
-    ) -> tuple[bytes, Report]: ...
+    def scrub_layered(self, plan: LayerPlan, record: bytes) -> tuple[bytes, Report]: ...
     def scrub_fields(
         self, fields: Mapping[str, object] | Iterable[tuple[str, object]]
     ) -> tuple[dict[str, object] | list[tuple[str, object]], Report]:
@@ -1887,9 +1892,7 @@ class UaParser:
     def device(self, ua: str) -> Device | None:
         """Return the device `ua` names, or None."""
 
-    def tier_counts(
-        self, domain: Literal["user_agent", "os", "device"]
-    ) -> TierCounts:
+    def tier_counts(self, domain: Literal["user_agent", "os", "device"]) -> TierCounts:
         """Return how many of a rule list's rules run on each tier, as `{tier: count}`."""
 
 @final
@@ -3552,7 +3555,11 @@ class FramingPlan:
     @property
     def max_groups(self) -> int: ...
     def frame(
-        self, input: _Bytes, state: FrameState | None = None, *, now: float | None = None
+        self,
+        input: _Bytes,
+        state: FrameState | None = None,
+        *,
+        now: float | None = None,
     ) -> list[Frame]:
         """Return the records `input` finishes.
 
@@ -3569,7 +3576,11 @@ class FramingPlan:
         """
 
     def frame_bytes(
-        self, input: _Bytes, state: FrameState | None = None, *, now: float | None = None
+        self,
+        input: _Bytes,
+        state: FrameState | None = None,
+        *,
+        now: float | None = None,
     ) -> list[bytes]:
         """Return `frame`'s records as `bytes`, with no context and no `Frame` for each.
 
@@ -3621,7 +3632,10 @@ class Transcoder:
     """A decoder fed one chunk at a time, holding what a chunk end cuts."""
 
     def __new__(
-        cls, charset: Charset | str, *, on_malformed: Literal["replace", "reject"] = "replace"
+        cls,
+        charset: Charset | str,
+        *,
+        on_malformed: Literal["replace", "reject"] = "replace",
     ) -> Self:
         """Build a transcoder for `charset`, a `Charset` or a label such as `windows-1252`.
 
@@ -3633,7 +3647,9 @@ class Transcoder:
         """
 
     @staticmethod
-    def sniffing(*, on_malformed: Literal["replace", "reject"] = "replace") -> Transcoder:
+    def sniffing(
+        *, on_malformed: Literal["replace", "reject"] = "replace"
+    ) -> Transcoder:
         """Return a transcoder that reads UTF-8, or the charset a byte order mark names."""
 
     @property

@@ -296,7 +296,9 @@ def test_a_bad_clock_or_input_raises() -> None:
         plan.frame(5)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize(("name", "config", "inputs", "records"), ROWS, ids=[r[0] for r in ROWS])
+@pytest.mark.parametrize(
+    ("name", "config", "inputs", "records"), ROWS, ids=[r[0] for r in ROWS]
+)
 def test_frame_bytes_gives_the_bytes_frame_gives(
     name: str, config: dict[str, object], inputs: list[bytes], records: list[bytes]
 ) -> None:

@@ -78,6 +78,9 @@ def test_a_literal_set_agrees_with_the_alternation_over_the_corpus(
     ],
 )
 def test_ascii_folding_and_non_ascii_indices(
-    literals: list[str], text: str, kwargs: dict[str, bool], found: list[tuple[int, int, int]]
+    literals: list[str],
+    text: str,
+    kwargs: dict[str, bool],
+    found: list[tuple[int, int, int]],
 ) -> None:
     assert LiteralSet(literals, **kwargs).find_all(text) == found
