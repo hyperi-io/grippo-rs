@@ -896,7 +896,7 @@ impl Kv {
     pub fn pairs<'a>(
         &self,
         line: &'a str,
-    ) -> Result<std::vec::IntoIter<(String, Cow<'a, str>)>, ParseError> {
+    ) -> Result<impl ExactSizeIterator<Item = (String, Cow<'a, str>)> + use<'a>, ParseError> {
         let mut fields = FieldBuffers::new().open_str(line);
         self.parse(line.as_bytes(), &mut fields)?;
         let mut pairs = Vec::with_capacity(fields.len());
