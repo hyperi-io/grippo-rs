@@ -17,6 +17,9 @@
 //! value as its data bytes. An input that isn't a map is no match, and bytes
 //! after the map are `Malformed`. Nesting past 64 containers, the root
 //! counted, is `ParseError::Limit`.
+//!
+//! `auto` never picks it: [`Msgpack::looks_like`] is the sniff for a transport
+//! that chooses a decoder before it has a chain.
 
 use std::borrow::Cow;
 
@@ -52,6 +55,24 @@ impl Msgpack {
     pub fn new() -> Self {
         let signature = super::empty_signature();
         Self { signature }
+    }
+
+    /// Whether `payload` opens as a `MessagePack` map or array and isn't UTF-8
+    /// text: the sniff for a transport that chooses a decoder, not detection.
+    ///
+    /// The first byte is a fixmap or fixarray (0x80 to 0x9f), or an array or map
+    /// 16 or 32 marker (0xdc to 0xdf). A 0x80 to 0xbf byte can't start UTF-8, so
+    /// those leads need no scan. A 0xdc to 0xdf byte also starts a two-byte
+    /// character, so those leads are text unless the bytes fail UTF-8 later.
+    /// The parser reads a map, and an array such as a Fluent Bit record passes
+    /// here and is no match there.
+    #[must_use]
+    pub const fn looks_like(payload: &[u8]) -> bool {
+        match payload.first() {
+            Some(0x80..=0x9f) => true,
+            Some(0xdc..=0xdf) => std::str::from_utf8(payload).is_err(),
+            _ => false,
+        }
     }
 }
 
@@ -391,6 +412,98 @@ mod tests {
                 (got, want) => panic!("{input:x?}: {got:?}, want {want:?}"),
             }
         }
+    }
+
+    /// A map or array marker opens `MessagePack` unless the bytes are UTF-8
+    /// text, which a 0xdc to 0xdf marker can also open.
+    #[test]
+    fn looks_like_takes_a_map_or_array_marker_on_bytes_that_arent_text() {
+        for first in 0..=u8::MAX {
+            assert_eq!(
+                Msgpack::looks_like(&[first, 0xff]),
+                matches!(first, 0x80..=0x9f | 0xdc..=0xdf),
+                "{first:#04x}"
+            );
+        }
+        let cases: &[(&[u8], bool)] = &[
+            (b"", false),
+            (br#"{"a":1}"#, false),
+            (b"[", false),
+            (&[0x81, 0xa1, b'a', 0x01], true),
+            (&[0x90], true),
+            (&[0x92, 0x01, 0x02], true),
+            (&[0xde, 0x00, 0x01, 0xa1, b'a', 0x01], true),
+            (&[0xdc, 0x00, 0x01, 0x01], true),
+            (&[0xdf, 0, 0, 0, 1, 0xa1, b'a', 0x01], true),
+            (&[0xdd, 0, 0, 0, 1, 0x01], true),
+            (&[0xc0], false),
+            (&[0xa1, b'a'], false),
+            (&[0x01], false),
+            // Syriac, Arabic supplement, Thaana and N'Ko, one for each of 0xdc to 0xdf.
+            ("\u{710}\u{720}\u{717}".as_bytes(), false),
+            ("\u{750}\u{751}".as_bytes(), false),
+            ("\u{78b}\u{7a8}".as_bytes(), false),
+            ("\u{7ca}\u{7cb}".as_bytes(), false),
+            // Opens as 0xdc text does, then holds a byte that no UTF-8 does.
+            (&[0xdc, 0x90, b'a', 0xff], true),
+        ];
+        for &(bytes, want) in cases {
+            assert_eq!(Msgpack::looks_like(bytes), want, "{bytes:x?}");
+        }
+    }
+
+    /// Fluent Bit's 10,000 records, each an `[EventTime, {..}]` array, and
+    /// every encoding in the `MessagePack` test suite: a map or an array
+    /// looks like `MessagePack`, and a number, string or nil doesn't.
+    #[test]
+    fn real_messagepack_looks_like_it_by_its_marker() {
+        let stream = grippo_testkit::corpus::file_bytes(
+            "fluent-bit-msgpack",
+            "tests/internal/data/mp/apache_10k.mp",
+        );
+        let mut rest = stream.as_slice();
+        let mut records = 0_usize;
+        while !rest.is_empty() {
+            let whole = rest;
+            rmpv::decode::read_value_ref(&mut rest).unwrap();
+            let record = &whole[..whole.len() - rest.len()];
+            assert!(Msgpack::looks_like(record), "record {records}: {record:x?}");
+            records += 1;
+        }
+        assert_eq!(records, 10_000);
+
+        let suite = grippo_testkit::corpus::file_bytes(
+            "msgpack-test-suite",
+            "dist/msgpack-test-suite.json",
+        );
+        let suite: serde_json::Value = serde_json::from_slice(&suite).unwrap();
+        let (mut sniffed, mut refused) = (0_usize, 0_usize);
+        for case in suite
+            .as_object()
+            .unwrap()
+            .values()
+            .flat_map(|c| c.as_array().unwrap())
+        {
+            for hex in case["msgpack"].as_array().unwrap() {
+                let encoding: Vec<u8> = hex
+                    .as_str()
+                    .unwrap()
+                    .split('-')
+                    .map(|byte| u8::from_str_radix(byte, 16).unwrap())
+                    .collect();
+                let opens_one = matches!(encoding[0], 0x80..=0x9f | 0xdc..=0xdf);
+                assert_eq!(Msgpack::looks_like(&encoding), opens_one, "{encoding:x?}");
+                if opens_one {
+                    sniffed += 1;
+                } else {
+                    refused += 1;
+                }
+            }
+        }
+        assert!(
+            sniffed > 20 && refused > 100,
+            "{sniffed} sniffed, {refused} not"
+        );
     }
 
     #[test]

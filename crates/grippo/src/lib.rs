@@ -157,8 +157,10 @@ pub mod time {
         Fraction, IsoProfile, JavaPattern, RangeError, ReadOptions, RecordContext, RenderFormat,
         Resolution, Stamp, StrftimeFormat, StrptimeDialect, StrptimeFormat, TimeDefaults,
         TimeError, TimeFormat, TimeReader, YearRule, ZoneError, ZoneFallback, ZoneFrom, ZoneNames,
-        parse, parse_any, parse_value, render, render_into,
+        parse, parse_any, parse_value, render, render_into, render_parts, render_parts_into,
     };
+    pub use jiff::Timestamp;
+    pub use jiff::tz::TimeZone;
 }
 
 /// Grok: a regex written with named sub-patterns.
@@ -400,7 +402,7 @@ pub mod json {
     pub use crate::sub::json::json::{
         Compare, Edit, KeyError, KeyIndex, Kind, LiteralRowSet, MAX_DEPTH, MAX_DOTTED_PARTS,
         Member, Members, Park, Path, PathError, Paths, Raw, RepeatedKey, Scalar, Slot, Slots,
-        Spliced, Text, Values, Wanted, depth_within, read_keys, repeated_key,
+        Spliced, Text, Values, Wanted, depth_within, read_keys, repeated_key, unwrap_strings,
     };
 }
 /// A record read by field path, whatever holds it: raw JSON bytes, a raw text
@@ -438,6 +440,10 @@ pub mod domain {
     pub use crate::sub::text::domain::{
         Case, DomainRules, DomainSplit, NameIsSuffix, SuffixKind, TrailingDot, split, split_with,
     };
+}
+/// A log line made safe to print as one line.
+pub mod text {
+    pub use crate::sub::text::line::escape_line_breaks;
 }
 /// The text of an HTML fragment with its markup removed.
 #[cfg(feature = "html")]

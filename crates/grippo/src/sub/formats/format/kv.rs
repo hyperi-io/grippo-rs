@@ -29,7 +29,7 @@ use memchr::memmem;
 use serde::{Deserialize, Serialize};
 
 use crate::sub::core::hex;
-use crate::sub::core::path::{KeyRun, key_part, key_part_flagged};
+use crate::sub::core::path::{KeyRun, first_key, key_part, key_part_flagged};
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{
     FieldBuffers, FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, quoted_span,
@@ -881,6 +881,40 @@ impl Kv {
             name: "logfmt",
             ..kv
         }
+    }
+
+    /// The pairs of `line` in order, each a key and its value with the quotes
+    /// and escapes undone, for a caller with no [`FieldSink`] of its own. The
+    /// line reads as [`Parser::parse`] reads it, so the same settings give the
+    /// same pairs, a key that stands alone under `standalone` has the value
+    /// `true`, and a line with no pair gives none. A value borrows from `line`
+    /// unless unquoting or an escape built it.
+    ///
+    /// # Errors
+    ///
+    /// The [`ParseError`] that [`Parser::parse`] gives for the line.
+    pub fn pairs<'a>(
+        &self,
+        line: &'a str,
+    ) -> Result<impl ExactSizeIterator<Item = (String, Cow<'a, str>)> + use<'a>, ParseError> {
+        let mut fields = FieldBuffers::new().open_str(line);
+        self.parse(line.as_bytes(), &mut fields)?;
+        let mut pairs = Vec::with_capacity(fields.len());
+        for i in 0..fields.len() {
+            let (Some(name), Some(bytes)) = (fields.name_at(i), fields.bytes_at(i)) else {
+                continue;
+            };
+            let key = first_key(name).0.into_owned();
+            let value = fields
+                .span_at(i)
+                .and_then(|span| line.get(span))
+                .map_or_else(
+                    || Cow::Owned(String::from_utf8_lossy(bytes).into_owned()),
+                    Cow::Borrowed,
+                );
+            pairs.push((key, value));
+        }
+        Ok(pairs.into_iter())
     }
 
     /// Appends `fields`, a name and a value each, to `out` as one record:
@@ -5099,5 +5133,247 @@ mod patterns {
         );
         let session = got.iter().find(|(n, _)| *n == "imap.session").unwrap();
         assert!(!session.1.starts_with('<'), "{session:?}");
+    }
+}
+
+#[cfg(test)]
+mod pairs {
+    use std::borrow::Cow;
+
+    use super::{Kv, KvConfig, KvReading};
+    use crate::sub::core::path::first_key;
+    use crate::sub::parser::parse::{Fields, ParseError, Parser};
+    use grippo_testkit::corpus::{files, for_each_record, lines};
+
+    type Want = Result<&'static [(&'static str, &'static str)], usize>;
+
+    fn kv(config: &KvConfig) -> Kv {
+        Kv::from_config(config).unwrap()
+    }
+
+    /// The pairs of `line`, each an owned key and value.
+    fn read(kv: &Kv, line: &str) -> Result<Vec<(String, String)>, ParseError> {
+        kv.pairs(line)
+            .map(|pairs| pairs.map(|(k, v)| (k, v.into_owned())).collect())
+    }
+
+    fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|&(k, v)| (k.to_owned(), v.to_owned()))
+            .collect()
+    }
+
+    /// The same line through `parse`, as the fields it writes with each key
+    /// read back out of its field name.
+    fn fields(kv: &Kv, line: &str) -> Result<Vec<(String, String)>, ParseError> {
+        let mut out = Fields::new();
+        kv.parse(line.as_bytes(), &mut out)?;
+        Ok(out
+            .iter()
+            .map(|(name, v)| {
+                (
+                    first_key(name).0.into_owned(),
+                    String::from_utf8_lossy(&v.bytes).into_owned(),
+                )
+            })
+            .collect())
+    }
+
+    /// Each row is a reader's settings, a line, and the pairs it reads or the
+    /// offset it fails at.
+    #[test]
+    fn pairs_are_the_keys_and_values_a_line_reads_as() {
+        let line_reading = KvConfig {
+            pair: Some(" ".to_owned()),
+            reading: KvReading::Line,
+            ..KvConfig::default()
+        };
+        let standalone = KvConfig {
+            standalone: true,
+            ..KvConfig::default()
+        };
+        let other = KvConfig {
+            pair: Some(" | ".to_owned()),
+            separator: "::".to_owned(),
+            ..KvConfig::default()
+        };
+        let rows: Vec<(&str, KvConfig, &str, Want)> = vec![
+            (
+                "plain pairs",
+                KvConfig::default(),
+                "a=1 b=2",
+                Ok(&[("a", "1"), ("b", "2")]),
+            ),
+            (
+                "a quoted value holds a delimiter, an escape is undone",
+                KvConfig::default(),
+                r#"msg="say \"hi\" now" n=3"#,
+                Ok(&[("msg", r#"say "hi" now"#), ("n", "3")]),
+            ),
+            (
+                "a dotted key is the key as written",
+                KvConfig::default(),
+                "a.b=1 a=2 [c]=3",
+                Ok(&[("a.b", "1"), ("a", "2"), ("[c]", "3")]),
+            ),
+            (
+                "a repeated key repeats",
+                KvConfig::default(),
+                "a=1 a=2",
+                Ok(&[("a", "1"), ("a", "2")]),
+            ),
+            (
+                "a bare key writes nothing",
+                KvConfig::default(),
+                "flag a=1",
+                Ok(&[("a", "1")]),
+            ),
+            (
+                "a bare key is true when standalone",
+                standalone,
+                "flag a=1",
+                Ok(&[("flag", "true"), ("a", "1")]),
+            ),
+            (
+                "delimiters of several bytes",
+                other,
+                "a::1 | b::x y | c::3",
+                Ok(&[("a", "1"), ("b", "x y"), ("c", "3")]),
+            ),
+            (
+                "the line reading trims plain text and quotes a key",
+                line_reading.clone(),
+                r#""a b"=1 c =  two "#,
+                Ok(&[("a b", "1"), ("c", "two")]),
+            ),
+            ("a line with no pair", KvConfig::default(), "", Ok(&[])),
+            (
+                "a quote still open",
+                KvConfig::default(),
+                r#"a=1 b="open"#,
+                Err(6),
+            ),
+            (
+                "a line that isn't whole pairs under the line reading",
+                line_reading,
+                "a=1 junk",
+                Err(4),
+            ),
+        ];
+        for (what, config, line, want) in rows {
+            let parser = kv(&config);
+            match (read(&parser, line), want) {
+                (Ok(got), Ok(want)) => assert_eq!(got, owned(want), "{what}: {line:?}"),
+                (Err(ParseError::Malformed { offset, .. }), Err(at)) => {
+                    assert_eq!(offset, at, "{what}: {line:?}");
+                }
+                (got, want) => panic!("{what}: {line:?}: {got:?} against {want:?}"),
+            }
+        }
+    }
+
+    /// A value borrows from the line unless unquoting built it.
+    #[test]
+    fn a_value_borrows_unless_an_escape_built_it() {
+        let parser = Kv::default();
+        let line = r#"a=plain b="quoted" c="esc\"aped""#;
+        let pairs: Vec<_> = parser.pairs(line).unwrap().collect();
+        let kinds: Vec<(&str, bool)> = pairs
+            .iter()
+            .map(|(k, v)| (k.as_str(), matches!(v, Cow::Borrowed(_))))
+            .collect();
+        assert_eq!(kinds, [("a", true), ("b", true), ("c", false)]);
+    }
+
+    /// Every real logfmt and key=value record reads through `pairs` as it
+    /// reads through `parse`, under each reading: the same keys and values in
+    /// order, or the same error.
+    #[test]
+    fn real_records_read_as_parse_reads_them() {
+        let readers = [
+            Kv::default(),
+            Kv::logfmt(),
+            kv(&KvConfig {
+                standalone: true,
+                ..KvConfig::default()
+            }),
+            kv(&KvConfig {
+                pair: Some(" ".to_owned()),
+                reading: KvReading::Line,
+                ..KvConfig::default()
+            }),
+        ];
+        let (mut compared, mut broken) = (0, 0);
+        let mut check = |record: &[u8], at: &str| {
+            let Ok(line) = std::str::from_utf8(record) else {
+                return;
+            };
+            for (n, parser) in readers.iter().enumerate() {
+                match (read(parser, line), fields(parser, line)) {
+                    (Ok(got), Ok(want)) => {
+                        assert_eq!(got, want, "reader {n} {at}");
+                        compared += 1;
+                    }
+                    (Err(a), Err(b)) => {
+                        assert_eq!(format!("{a:?}"), format!("{b:?}"), "reader {n} {at}");
+                        broken += 1;
+                    }
+                    (a, b) => panic!("reader {n} {at}: {a:?} against {b:?}"),
+                }
+            }
+        };
+        for_each_record("logfmt", |r| check(r.bytes, r.file));
+        for (source, file, bytes) in files("kv") {
+            for (n, record) in lines(&bytes) {
+                check(record, &format!("{}/{}:{n}", source.id, file.path));
+            }
+        }
+        assert!(compared > 100, "{compared} records compared");
+        assert!(broken > 0, "no real record was broken");
+    }
+
+    /// A quote closes a value only before the pair delimiter or the end of
+    /// the line, the rule a firewall's `key="value"` log lines are cut by.
+    /// Any other quote is text.
+    #[test]
+    fn a_quote_closes_a_value_only_before_the_pair_delimiter() {
+        let parser = kv(&KvConfig {
+            pair: Some(" ".to_owned()),
+            reading: KvReading::Line,
+            ..KvConfig::default()
+        });
+        let rows: &[(&str, Want)] = &[
+            (
+                r#"duration="10" sent_bytes="150" rcvd_bytes="1000""#,
+                Ok(&[
+                    ("duration", "10"),
+                    ("sent_bytes", "150"),
+                    ("rcvd_bytes", "1000"),
+                ]),
+            ),
+            (
+                r#"src_user="bob@Firebox-DB" dst_ip=8.8.8.8 geo_dst="USA""#,
+                Ok(&[
+                    ("src_user", "bob@Firebox-DB"),
+                    ("dst_ip", "8.8.8.8"),
+                    ("geo_dst", "USA"),
+                ]),
+            ),
+            (r#"a="" b=2"#, Ok(&[("a", ""), ("b", "2")])),
+            (r#"a="x" b="y""#, Ok(&[("a", "x"), ("b", "y")])),
+            (r#"a="tail""#, Ok(&[("a", "tail")])),
+            (r#"a="x"b c=1"#, Ok(&[("a", r#""x"b"#), ("c", "1")])),
+            (r#"a="b "c d""#, Err(5)),
+        ];
+        for (line, want) in rows {
+            match (read(&parser, line), want) {
+                (Ok(got), Ok(want)) => assert_eq!(got, owned(want), "{line:?}"),
+                (Err(ParseError::Malformed { offset, .. }), Err(at)) => {
+                    assert_eq!(offset, *at, "{line:?}");
+                }
+                (got, want) => panic!("{line:?}: {got:?} against {want:?}"),
+            }
+        }
     }
 }

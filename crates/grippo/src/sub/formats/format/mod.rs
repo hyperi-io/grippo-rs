@@ -389,6 +389,8 @@ mod tests {
             ("NdjsonConfig", row::<ndjson::NdjsonConfig>),
             #[cfg(feature = "format-gelf")]
             ("GelfConfig", row::<gelf::GelfConfig>),
+            #[cfg(feature = "format-hec")]
+            ("HecConfig", row::<hec::HecConfig>),
             #[cfg(feature = "format-ini")]
             ("IniConfig", row::<ini::IniConfig>),
             #[cfg(feature = "format-http")]

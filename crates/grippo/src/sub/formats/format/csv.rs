@@ -33,7 +33,7 @@ use crate::sub::core::tier::Tier;
 use crate::sub::framing::Frame;
 use crate::sub::parser::parse::columns::Columns;
 use crate::sub::parser::parse::{
-    FieldSink, FieldValue, Fields, Hint, ParseError, Parsed, Parser, quoted_span,
+    FieldBuffers, FieldSink, FieldValue, Fields, Hint, ParseError, Parsed, Parser, quoted_span,
 };
 use crate::sub::signature::signature::Signature;
 
@@ -82,6 +82,9 @@ pub struct CsvConfig {
     /// every delimiter, so under a space one a run of spaces is one
     /// delimiter. Default false.
     pub skip_initial_space: bool,
+    /// Whose rules the padding and the trim follow. Default
+    /// [`Dialect::Standard`].
+    pub dialect: Dialect,
 }
 
 impl Default for CsvConfig {
@@ -99,8 +102,28 @@ impl Default for CsvConfig {
             strip_nul: false,
             trim: Trim::None,
             skip_initial_space: false,
+            dialect: Dialect::Standard,
         }
     }
+}
+
+/// Whose rules a record's padding and trim follow.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub enum Dialect {
+    /// As RFC 4180 has it, with `skip_initial_space` and [`Trim`] as set.
+    #[default]
+    Standard,
+    /// As Elasticsearch's `csv` processor reads a line. A space or tab
+    /// before an opening quote, and one between a closing quote and the
+    /// delimiter, is padding and not text. [`Trim`] drops the spaces and tabs
+    /// around an unquoted value only, so a quoted value keeps its whitespace.
+    /// Without [`Trim`] an unquoted value keeps the whitespace around it. A
+    /// quote inside an unquoted value is text, where the processor refuses
+    /// it. Not with `skip_initial_space`.
+    Elasticsearch,
 }
 
 /// Which values lose their surrounding whitespace once unquoted, as
@@ -133,11 +156,8 @@ impl Trim {
     }
 }
 
-/// `value` without its surrounding whitespace: `str::trim`'s on UTF-8, ASCII
-/// whitespace on other bytes.
-/// A field's value as text, trimmed when `trim`, borrowed when it can be.
-fn text_of(value: FieldValue<'_>, trim: bool) -> Cow<'_, str> {
-    let value = if trim { trimmed(value) } else { value };
+/// A field's value as text, borrowed when it can be.
+fn text_of(value: FieldValue<'_>) -> Cow<'_, str> {
     match value.bytes {
         Cow::Borrowed(bytes) => String::from_utf8_lossy(bytes),
         Cow::Owned(bytes) => Cow::Owned(String::from_utf8_lossy(&bytes).into_owned()),
@@ -159,9 +179,32 @@ fn trim_bounds(bytes: &[u8]) -> (usize, usize) {
     )
 }
 
+/// `value` without its surrounding whitespace: `str::trim`'s on UTF-8, ASCII
+/// whitespace on other bytes.
 fn trimmed(value: FieldValue<'_>) -> FieldValue<'_> {
+    cut(value, trim_bounds)
+}
+
+/// `value` without the spaces and tabs around it.
+fn trimmed_blanks(value: FieldValue<'_>) -> FieldValue<'_> {
+    cut(value, blank_bounds)
+}
+
+/// Where `bytes` lies once the spaces and tabs around it are cut.
+fn blank_bounds(bytes: &[u8]) -> (usize, usize) {
+    let blank = |&b: &u8| matches!(b, b' ' | b'\t');
+    let from = bytes.iter().take_while(|b| blank(b)).count();
+    let to = bytes
+        .iter()
+        .rposition(|b| !blank(b))
+        .map_or(from, |at| at + 1);
+    (from, to)
+}
+
+/// `value` cut to the bounds `bounds` gives for its bytes.
+fn cut(value: FieldValue<'_>, bounds: fn(&[u8]) -> (usize, usize)) -> FieldValue<'_> {
     let bytes: &[u8] = &value.bytes;
-    let (from, to) = trim_bounds(bytes);
+    let (from, to) = bounds(bytes);
     if (from, to) == (0, bytes.len()) {
         return value;
     }
@@ -240,9 +283,14 @@ pub enum CsvConfigError {
     /// `strip_nul` given to a reader, or beside a NUL delimiter or quote.
     #[error("strip_nul is the one-record parser's, and can't drop the delimiter or quote")]
     StripNul,
-    /// `skip_initial_space` with a space as the quote, which it would drop.
+    /// `skip_initial_space`, or a dialect's padding, with a space as the
+    /// quote, or a tab under [`Dialect::Elasticsearch`], which it would drop.
     #[error("skip_initial_space can't drop spaces when the quote is a space")]
     SpaceQuote,
+    /// [`Dialect::Elasticsearch`] with `skip_initial_space`, which is
+    /// another rule for the same padding.
+    #[error("dialect elasticsearch pads as it does and can't take skip_initial_space")]
+    Dialect,
 }
 
 /// Why one CSV record doesn't read. The messages stay as they are, for
@@ -329,7 +377,9 @@ pub struct Csv {
     strip_bom: bool,
     strip_nul: bool,
     trim: Trim,
-    skip_initial_space: bool,
+    /// Padding before a field is dropped: `skip_initial_space` or a dialect.
+    pads: bool,
+    dialect: Dialect,
     signature: Signature,
 }
 
@@ -343,8 +393,9 @@ impl Csv {
     /// [`CsvConfigError::HeaderRow`] when
     /// `header_row` is set, [`CsvConfigError::Ragged`] for [`Ragged::Error`]
     /// with no header, [`CsvConfigError::StripNul`] for `strip_nul` with
-    /// a NUL delimiter or quote, and [`CsvConfigError::SpaceQuote`] for
-    /// `skip_initial_space` with a space quote.
+    /// a NUL delimiter or quote, [`CsvConfigError::SpaceQuote`] for
+    /// `skip_initial_space` with a space quote, and [`CsvConfigError::Dialect`]
+    /// for [`Dialect::Elasticsearch`] with `skip_initial_space`.
     pub fn from_config(config: &CsvConfig) -> Result<Self, CsvConfigError> {
         if config.header_row {
             return Err(CsvConfigError::HeaderRow);
@@ -370,7 +421,11 @@ impl Csv {
         if config.strip_nul && (delimiter == 0 || quote == 0) {
             return Err(CsvConfigError::StripNul);
         }
-        if config.skip_initial_space && Self::is_space(quote) {
+        let es = config.dialect == Dialect::Elasticsearch;
+        if es && config.skip_initial_space {
+            return Err(CsvConfigError::Dialect);
+        }
+        if (config.skip_initial_space || es) && (quote == b' ' || (es && quote == b'\t')) {
             return Err(CsvConfigError::SpaceQuote);
         }
         let signature = super::empty_signature();
@@ -384,7 +439,8 @@ impl Csv {
             strip_bom: config.strip_bom,
             strip_nul: config.strip_nul,
             trim: config.trim,
-            skip_initial_space: config.skip_initial_space,
+            pads: config.skip_initial_space || es,
+            dialect: config.dialect,
             signature,
         })
     }
@@ -430,12 +486,20 @@ impl Csv {
             let kept: Vec<u8> = input.iter().copied().filter(|&b| b != 0).collect();
             self.split(
                 &kept,
-                each(|_, value| values.push(Cow::Owned(text_of(value, trim).into_owned()))),
+                each(|_, value, quoted| {
+                    let value = self.trim_value(value, trim, quoted);
+                    values.push(Cow::Owned(text_of(value).into_owned()));
+                }),
             )
             .map_err(|e| e.moved(|at| nul_offset(input, at) + skip))?;
         } else {
-            self.split(input, each(|_, value| values.push(text_of(value, trim))))
-                .map_err(|e| e.moved(|at| at + skip))?;
+            self.split(
+                input,
+                each(|_, value, quoted| {
+                    values.push(text_of(self.trim_value(value, trim, quoted)));
+                }),
+            )
+            .map_err(|e| e.moved(|at| at + skip))?;
         }
         Ok(values)
     }
@@ -457,6 +521,22 @@ impl Csv {
             .map_err(|e| e.moved(|at| at + skip))
     }
 
+    /// Whether the dialect is [`Dialect::Elasticsearch`].
+    const fn es(&self) -> bool {
+        matches!(self.dialect, Dialect::Elasticsearch)
+    }
+
+    /// `value` trimmed when `trim` says so: as `str::trim` trims, or under
+    /// [`Dialect::Elasticsearch`] the spaces and tabs around an unquoted
+    /// value, and never a quoted one.
+    fn trim_value<'v>(&self, value: FieldValue<'v>, trim: bool, quoted: bool) -> FieldValue<'v> {
+        match (trim, self.es(), quoted) {
+            (false, _, _) | (true, true, true) => value,
+            (true, true, false) => trimmed_blanks(value),
+            (true, false, _) => trimmed(value),
+        }
+    }
+
     fn bom_len(&self, input: &[u8]) -> usize {
         if self.strip_bom && input.starts_with(BOM) {
             BOM.len()
@@ -474,7 +554,7 @@ impl Csv {
         take: Take,
         out: &mut dyn FieldSink<'a>,
     ) -> Result<usize, CsvError> {
-        if self.skip_initial_space {
+        if self.pads {
             return self.read_skipping(input, take, out);
         }
         self.read_as::<false>(input, take, out)
@@ -535,9 +615,17 @@ impl Csv {
             namer: Namer::default(),
             write,
         };
-        let got = self
-            .split_as::<SKIP_SPACE, _>(&input[span], named)
-            .map_err(|e| e.moved(|at| at + start))?;
+        let split = if SKIP_SPACE && self.es() {
+            let trim = named.trim;
+            let named = Named {
+                trim: false,
+                ..named
+            };
+            self.split_as::<SKIP_SPACE, _>(&input[span], EsNamed { named, trim })
+        } else {
+            self.split_as::<SKIP_SPACE, _>(&input[span], named)
+        };
+        let got = split.map_err(|e| e.moved(|at| at + start))?;
         match expected {
             Some(expected) if got > 0 && got != expected => {
                 Err(CsvError::Columns { expected, got })
@@ -563,7 +651,7 @@ impl Csv {
     /// return how many. Line ends after the record outside quotes are left
     /// out, and an empty record gives 0.
     fn split<'b>(&self, line: &'b [u8], emit: impl Cells<'b>) -> Result<usize, CsvError> {
-        if self.skip_initial_space {
+        if self.pads {
             return self.split_skipping(line, emit);
         }
         self.split_as::<false, _>(line, emit)
@@ -595,15 +683,18 @@ impl Csv {
         let mut i = 0;
         let mut column = 0;
         loop {
+            let lead = i;
             if SKIP_SPACE {
-                i = Self::content_start(&line[..content], i);
+                i = self.content_start(&line[..content], i);
             }
             let next = if line[i..content].first() == Some(&self.quote) {
-                self.quoted(line, content, i, column, &mut emit)?
+                self.quoted::<SKIP_SPACE, _>(line, content, i, column, &mut emit)?
             } else {
-                let end =
-                    memchr::memchr(self.delimiter, &line[i..content]).map_or(content, |n| i + n);
-                emit.cell(column, FieldValue::borrowed(&line[i..end], Hint::Text));
+                // A dialect's padding stays in the text of an unquoted field.
+                let from = if SKIP_SPACE && self.es() { lead } else { i };
+                let end = memchr::memchr(self.delimiter, &line[from..content])
+                    .map_or(content, |n| from + n);
+                emit.cell(column, FieldValue::borrowed(&line[from..end], Hint::Text));
                 end
             };
             column += 1;
@@ -616,7 +707,7 @@ impl Csv {
 
     /// The quoted field opening at `start`, handed to `emit` as column
     /// `column`, and where it ends: at a delimiter or at `content` or past it.
-    fn quoted<'b, E: Cells<'b>>(
+    fn quoted<'b, const SKIP_SPACE: bool, E: Cells<'b>>(
         &self,
         line: &'b [u8],
         content: usize,
@@ -650,9 +741,15 @@ impl Csv {
         };
         let inner = &line[start + 1..close];
         let after = close + 1;
-        if after >= content || line[after] == self.delimiter {
+        let mut padded = after;
+        if SKIP_SPACE && self.es() {
+            while padded < content && self.blank(line[padded]) {
+                padded += 1;
+            }
+        }
+        if padded >= content || line[padded] == self.delimiter {
             Self::inner(emit, column, inner, quote, doubled);
-            return Ok(after);
+            return Ok(padded);
         }
         if self.quoting == Quoting::Strict {
             return Err(CsvError::AfterQuote { offset: after });
@@ -661,7 +758,7 @@ impl Csv {
             memchr::memchr(self.delimiter, &line[after..content]).map_or(content, |n| after + n);
         let mut joined = unquoted(inner, quote, doubled).bytes.into_owned();
         joined.extend_from_slice(&line[after..end]);
-        emit.cell(column, FieldValue::owned(joined, Hint::Text));
+        emit.quoted(column, FieldValue::owned(joined, Hint::Text));
         Ok(end)
     }
 
@@ -678,7 +775,7 @@ impl Csv {
         if doubled {
             emit.doubled(column, inner, quote);
         } else {
-            emit.cell(column, FieldValue::borrowed(inner, Hint::Text));
+            emit.quoted(column, FieldValue::borrowed(inner, Hint::Text));
         }
     }
 
@@ -754,20 +851,22 @@ impl Csv {
 
     /// A space `skip_initial_space` drops at a field's start. Under a space
     /// delimiter the spaces after the one that ends a field go too, as
-    /// Python reads them.
-    const fn is_space(b: u8) -> bool {
-        b == b' '
+    /// Python reads them. [`Dialect::Elasticsearch`] drops tabs as well, and
+    /// never the delimiter.
+    const fn blank(&self, b: u8) -> bool {
+        if self.es() {
+            matches!(b, b' ' | b'\t') && b != self.delimiter
+        } else {
+            b == b' '
+        }
     }
 
     /// Where the text of a field that starts at `from` begins, past the
     /// spaces `skip_initial_space` drops. The field reader and the record
     /// scanner both read a field's start through it, so they can't disagree
     /// on where a quote opens.
-    fn content_start(bytes: &[u8], from: usize) -> usize {
-        from + bytes[from..]
-            .iter()
-            .take_while(|&&b| Self::is_space(b))
-            .count()
+    fn content_start(&self, bytes: &[u8], from: usize) -> usize {
+        from + bytes[from..].iter().take_while(|&&b| self.blank(b)).count()
     }
 
     /// Under `skip_initial_space`, where the field holding `chunk[..end]`
@@ -787,7 +886,7 @@ impl Csv {
     fn end_past_space(&self, scan: &mut Scan, chunk: &[u8], from: usize) {
         let open = self
             .field_start(*scan, chunk, from, chunk.len())
-            .is_some_and(|field| Self::content_start(chunk, field) == chunk.len());
+            .is_some_and(|field| self.content_start(chunk, field) == chunk.len());
         *scan = if open { Scan::FieldStart } else { Scan::Plain };
     }
 
@@ -795,7 +894,7 @@ impl Csv {
     /// the field's text, as `content_start` finds it, starts there.
     fn opens_past_space(&self, scan: Scan, chunk: &[u8], from: usize, at: usize) -> bool {
         self.field_start(scan, chunk, from, at)
-            .is_some_and(|field| Self::content_start(&chunk[..at], field) == at)
+            .is_some_and(|field| self.content_start(&chunk[..at], field) == at)
     }
 }
 
@@ -822,30 +921,40 @@ fn unquote_into(inner: &[u8], quote: u8, out: &mut Vec<u8>) {
 
 /// Takes the columns of a record as `Csv::split_as` reads them.
 trait Cells<'b> {
-    /// A column's value.
+    /// An unquoted column's value.
     fn cell(&mut self, column: usize, value: FieldValue<'b>);
+
+    /// A quoted column's value, which a dialect may read differently.
+    fn quoted(&mut self, column: usize, value: FieldValue<'b>) {
+        self.cell(column, value);
+    }
 
     /// A quoted column whose `inner` bytes hold doubled quotes, each to be
     /// read as one.
     fn doubled(&mut self, column: usize, inner: &'b [u8], quote: u8);
 }
 
-/// A closure that takes each column's value, a doubled quote made one.
+/// A closure that takes each column's value, a doubled quote made one, and
+/// whether the column was quoted.
 struct Each<F>(F);
 
 /// `each` as [`Each`], so the compiler reads the closure's arguments from the
 /// bound.
-const fn each<'b, F: FnMut(usize, FieldValue<'b>)>(each: F) -> Each<F> {
+const fn each<'b, F: FnMut(usize, FieldValue<'b>, bool)>(each: F) -> Each<F> {
     Each(each)
 }
 
-impl<'b, F: FnMut(usize, FieldValue<'b>)> Cells<'b> for Each<F> {
+impl<'b, F: FnMut(usize, FieldValue<'b>, bool)> Cells<'b> for Each<F> {
     fn cell(&mut self, column: usize, value: FieldValue<'b>) {
-        (self.0)(column, value);
+        (self.0)(column, value, false);
+    }
+
+    fn quoted(&mut self, column: usize, value: FieldValue<'b>) {
+        (self.0)(column, value, true);
     }
 
     fn doubled(&mut self, column: usize, inner: &'b [u8], quote: u8) {
-        (self.0)(column, unquoted(inner, quote, true));
+        (self.0)(column, unquoted(inner, quote, true), true);
     }
 }
 
@@ -925,6 +1034,32 @@ impl<'b, W: Writes<'b>> Cells<'b> for Named<'_, W> {
     }
 }
 
+/// [`Named`] under [`Dialect::Elasticsearch`], which trims the spaces and tabs
+/// around an unquoted value and never a quoted one.
+struct EsNamed<'c, W> {
+    named: Named<'c, W>,
+    trim: bool,
+}
+
+impl<'b, W: Writes<'b>> Cells<'b> for EsNamed<'_, W> {
+    fn cell(&mut self, column: usize, value: FieldValue<'b>) {
+        let value = if self.trim {
+            trimmed_blanks(value)
+        } else {
+            value
+        };
+        self.named.cell(column, value);
+    }
+
+    fn quoted(&mut self, column: usize, value: FieldValue<'b>) {
+        self.named.cell(column, value);
+    }
+
+    fn doubled(&mut self, column: usize, inner: &'b [u8], quote: u8) {
+        self.named.doubled(column, inner, quote);
+    }
+}
+
 /// Where the byte `kept` bytes into `input`, NUL bytes not counted, lies.
 fn nul_offset(input: &[u8], kept: usize) -> usize {
     input
@@ -989,7 +1124,8 @@ impl Parser for Csv {
     /// As RFC 4180 writes a field: quoted, each quote doubled, when it
     /// holds the delimiter, the quote or a line end, is empty or starts with
     /// a byte order mark, or under `skip_initial_space` starts with a space.
-    /// A quoted field replaced takes its quotes with it.
+    /// Under [`Dialect::Elasticsearch`] a value with a space or tab at either
+    /// end is quoted too. A quoted field replaced takes its quotes with it.
     /// Refused where the reader would change the value: whitespace around it
     /// under [`Trim::Fields`], a NUL under `strip_nul`.
     fn escape_value(
@@ -1001,14 +1137,20 @@ impl Parser for Csv {
         out: &mut Vec<u8>,
     ) -> Option<Range<usize>> {
         let span = quoted_span(input, &at, |b| b == self.quote).unwrap_or(at);
-        let trims = self.trim.applies(false)
+        let padded = self.es()
+            && [value.first(), value.last()]
+                .iter()
+                .any(|b| matches!(b, Some(b' ' | b'\t')));
+        let trims = !self.es()
+            && self.trim.applies(false)
             && trimmed(FieldValue::borrowed(value, Hint::Text)).bytes.len() != value.len();
         if trims || (self.strip_nul && value.contains(&0)) {
             return None;
         }
         let quoted = value.is_empty()
             || value.starts_with(BOM)
-            || (self.skip_initial_space && value.first().is_some_and(|&b| Self::is_space(b)))
+            || padded
+            || (self.pads && !self.es() && value.first() == Some(&b' '))
             || value
                 .iter()
                 .any(|&b| b == self.delimiter || b == self.quote || matches!(b, b'\n' | b'\r'));
@@ -1190,6 +1332,38 @@ impl CsvReader {
         parsed(self.csv.read(record, Take::Record, out), record.len())
     }
 
+    /// Read `input`, a stream held whole in memory, and hand each record's
+    /// fields to `each` in order. It is [`Self::frame`], [`Self::finish`] and
+    /// [`Self::parse`] of every record in one call: the header row is read
+    /// first under `header_row`, a record with no line end after it is the
+    /// last, and the next call starts a new stream. A blank line is no record.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::frame`], [`Self::finish`] and [`Self::parse`]. A stream
+    /// that doesn't frame hands nothing to `each`, and one with a record that
+    /// doesn't parse hands on the records before it. The reader is ready for
+    /// the next stream either way.
+    pub fn read_all(
+        &mut self,
+        input: &[u8],
+        mut each: impl FnMut(&Fields<'_>),
+    ) -> Result<(), ParseError> {
+        let mut frames = Vec::new();
+        let cut = self.frame(input, &mut frames);
+        let ended = self.finish(&mut frames);
+        cut?;
+        ended?;
+        let mut buffers = FieldBuffers::new();
+        for frame in &frames {
+            let mut fields = buffers.open(&frame.bytes);
+            self.parse(&frame.bytes, &mut fields)?;
+            each(&fields);
+            buffers = fields.close();
+        }
+        Ok(())
+    }
+
     /// Bytes of the open record held right now.
     #[must_use]
     pub const fn held(&self) -> usize {
@@ -1199,7 +1373,7 @@ impl CsvReader {
     /// Frame `chunk`, the record scan picked once a chunk by
     /// `skip_initial_space`, so the default one runs no test of it.
     fn read<'a>(&mut self, chunk: &'a [u8], out: &mut Vec<Frame<'a>>) -> Result<(), ParseError> {
-        if self.csv.skip_initial_space {
+        if self.csv.pads {
             return self.read_skipping(chunk, out);
         }
         self.read_as::<false>(chunk, out)
@@ -2020,6 +2194,247 @@ mod tests {
         ]);
     }
 
+    fn elasticsearch(delimiter: char, trim: Trim) -> Csv {
+        Csv::from_config(&CsvConfig {
+            delimiter,
+            trim,
+            dialect: Dialect::Elasticsearch,
+            ..CsvConfig::default()
+        })
+        .unwrap()
+    }
+
+    /// The Elasticsearch dialect pads and trims as its `csv` processor does,
+    /// apart from trimming the last unquoted value's end too. Each row is the
+    /// delimiter, the trim, an input, and its values or its error.
+    #[test]
+    fn the_elasticsearch_dialect_drops_padding_around_quotes_and_trims_unquoted_values() {
+        type Row<'a> = (char, Trim, &'a str, Result<&'a [&'a str], CsvError>);
+        let rows: &[Row<'_>] = &[
+            // Without a trim an unquoted value keeps its whitespace.
+            (',', Trim::None, " 1 , 2 ,3", Ok(&[" 1 ", " 2 ", "3"])),
+            (',', Trim::Fields, " 1 , 2 ,3 ", Ok(&["1", "2", "3"])),
+            // Padding around a quote is no text, with a trim or not.
+            (',', Trim::None, "a, \"b,c\" ,d", Ok(&["a", "b,c", "d"])),
+            (',', Trim::None, "1,\t\"x\"\t,3", Ok(&["1", "x", "3"])),
+            (',', Trim::Fields, "a ,\"b \" ", Ok(&["a", "b "])),
+            // A quoted value keeps what is inside its quotes, trimmed or not.
+            (',', Trim::Fields, "\"  x  \",  y  ", Ok(&["  x  ", "y"])),
+            (
+                ',',
+                Trim::None,
+                "\"a \"\"q\"\" b\",\" z \"",
+                Ok(&["a \"q\" b", " z "]),
+            ),
+            (',', Trim::Fields, "\"\",x", Ok(&["", "x"])),
+            // A trim empties a value of blanks, and takes no other character.
+            (',', Trim::Fields, "   ,x", Ok(&["", "x"])),
+            (
+                ',',
+                Trim::Fields,
+                "\u{a0}a\u{a0},b",
+                Ok(&["\u{a0}a\u{a0}", "b"]),
+            ),
+            // A quote inside an unquoted value is text.
+            (',', Trim::Fields, " a\"b ,c", Ok(&["a\"b", "c"])),
+            // The delimiter is never padding, a tab included.
+            ('\t', Trim::None, "a\t\tb", Ok(&["a", "", "b"])),
+            ('\t', Trim::None, "a\t \"x y\"\tb", Ok(&["a", "x y", "b"])),
+            // Text after a closing quote is an error, padding or not.
+            (
+                ',',
+                Trim::None,
+                "\"x\"y,2",
+                Err(CsvError::AfterQuote { offset: 3 }),
+            ),
+            (
+                ',',
+                Trim::None,
+                "\"x\" y,2",
+                Err(CsvError::AfterQuote { offset: 3 }),
+            ),
+            (
+                ',',
+                Trim::None,
+                "a,\"open",
+                Err(CsvError::Unclosed { offset: 2 }),
+            ),
+            (',', Trim::None, "", Ok(&[])),
+        ];
+        for &(delimiter, trim, input, ref want) in rows {
+            let got: Result<Vec<String>, CsvError> = elasticsearch(delimiter, trim)
+                .split_values(input.as_bytes())
+                .map(|v| v.into_iter().map(Cow::into_owned).collect());
+            let want: Result<Vec<String>, CsvError> = match want {
+                Ok(w) => Ok(w.iter().map(|&v| v.to_owned()).collect()),
+                Err(e) => Err(*e),
+            };
+            assert_eq!(got, want, "{input:?}");
+        }
+        // The standard reading keeps the padding and the quote after it.
+        assert_eq!(
+            csv(&[]).split_values(b"a, \"b,c\"").unwrap(),
+            ["a", " \"b", "c\""]
+        );
+    }
+
+    /// Settings the dialect refuses: the other padding rule, and a quote it
+    /// would drop.
+    #[test]
+    fn the_elasticsearch_dialect_refuses_what_it_would_pad_away() {
+        let es = CsvConfig {
+            dialect: Dialect::Elasticsearch,
+            ..CsvConfig::default()
+        };
+        for (config, want) in [
+            (
+                CsvConfig {
+                    skip_initial_space: true,
+                    ..es.clone()
+                },
+                "dialect",
+            ),
+            (
+                CsvConfig {
+                    quote: ' ',
+                    ..es.clone()
+                },
+                "space",
+            ),
+            (
+                CsvConfig {
+                    quote: '\t',
+                    ..es.clone()
+                },
+                "space",
+            ),
+            (
+                CsvConfig {
+                    quote: '\t',
+                    delimiter: ';',
+                    ..CsvConfig::default()
+                },
+                "built",
+            ),
+            (es, "built"),
+        ] {
+            for built in [
+                Csv::from_config(&config).map(drop),
+                CsvReader::from_config(&config).map(drop),
+            ] {
+                match (built, want) {
+                    (Err(CsvConfigError::Dialect), "dialect")
+                    | (Err(CsvConfigError::SpaceQuote), "space")
+                    | (Ok(()), "built") => {}
+                    (got, _) => panic!("{config:?}: {got:?}"),
+                }
+            }
+        }
+    }
+
+    /// A reader frames a quote that opens after the padding, however the
+    /// stream is cut, and reads the values as the one-record parser does.
+    #[test]
+    fn a_reader_in_the_elasticsearch_dialect_finds_a_quote_after_padding() {
+        let es = |trim| CsvConfig {
+            dialect: Dialect::Elasticsearch,
+            trim,
+            ..CsvConfig::default()
+        };
+        check(&[
+            (
+                "padding before the quote, a line end inside it",
+                es(Trim::None),
+                &["a, \"x\n", "y\" ,b\nc,d,e\n"],
+                &[
+                    Ok(&[("column_1", "a"), ("column_2", "x\ny"), ("column_3", "b")]),
+                    Ok(&[("column_1", "c"), ("column_2", "d"), ("column_3", "e")]),
+                ],
+                None,
+            ),
+            (
+                "a tab before the quote and padding after, cut inside the padding",
+                es(Trim::Fields),
+                &["a,\t", "\"x\ny\"\t", " ,b \n"],
+                &[Ok(&[
+                    ("column_1", "a"),
+                    ("column_2", "x\ny"),
+                    ("column_3", "b"),
+                ])],
+                None,
+            ),
+            (
+                "a quote after text and padding is text",
+                es(Trim::None),
+                &["a b \"c\nd\n"],
+                &[Ok(&[("column_1", "a b \"c")]), Ok(&[("column_1", "d")])],
+                None,
+            ),
+            (
+                "padding the quote's end can't take is the record's error",
+                es(Trim::None),
+                &["\"x\" y,2\n"],
+                &[Err("malformed")],
+                None,
+            ),
+        ]);
+    }
+
+    /// A real file padded after each comma, as the Python reading takes it,
+    /// reads the same under the dialect with a trim, header row included,
+    /// however the stream is cut. Without one the unquoted values keep their
+    /// padding.
+    #[test]
+    fn the_elasticsearch_dialect_reads_a_real_padded_file_as_python_does() {
+        let file =
+            grippo_testkit::corpus::file_bytes("jc", "tests/fixtures/generic/csv-deniro.csv");
+        let python = CsvConfig {
+            skip_initial_space: true,
+            header_row: true,
+            ..CsvConfig::default()
+        };
+        let es = |trim| CsvConfig {
+            dialect: Dialect::Elasticsearch,
+            header_row: true,
+            trim,
+            ..CsvConfig::default()
+        };
+        let want = stream(&mut CsvReader::from_config(&python).unwrap(), &[&file]);
+        assert_eq!((want.0.len(), want.1), (87, None));
+        for chunks in splits(&file) {
+            let got = stream(
+                &mut CsvReader::from_config(&es(Trim::All)).unwrap(),
+                &chunks,
+            );
+            assert_eq!(got, want, "cut at {}", chunks[0].len());
+        }
+        let (rows, failed) = stream(
+            &mut CsvReader::from_config(&es(Trim::None)).unwrap(),
+            &[&file],
+        );
+        assert_eq!((rows.len(), failed), (87, None));
+        // An unquoted score keeps its padding, a quoted title and header name lose theirs.
+        let mom = owned(&[("Year", "1970"), ("Score", "  73"), ("Title", "Hi, Mom!")]);
+        assert!(rows.contains(&Ok(mom)));
+    }
+
+    /// A value written for the dialect reads back as it was, blanks and all.
+    #[test]
+    fn a_value_written_for_the_elasticsearch_dialect_reads_back() {
+        for trim in [Trim::None, Trim::Fields] {
+            let es = elasticsearch(',', trim);
+            for value in [" x ", "\tx", "x\t", " ", "a, b", "q\"q", "", "plain"] {
+                let mut written = Vec::new();
+                let span = es
+                    .escape_value(b"1,2", 0, 2..3, value.as_bytes(), &mut written)
+                    .unwrap();
+                let line = [&b"1,"[..], &written, &b"1,2"[span.end..]].concat();
+                let got = es.split_values(&line).unwrap();
+                assert_eq!(got[1], value, "{value:?} under {trim:?}");
+            }
+        }
+    }
+
     /// Python's `csv` module under `skipinitialspace` is the reference, for
     /// every delimiter. Each generated line and each line of the corpus's
     /// CSV files reads as it does, one at a time and as one stream cut every
@@ -2558,6 +2973,125 @@ mod tests {
         assert_eq!(rows, vec![Ok(owned(&[("column_1", "\u{fffd}x")]))]);
         let mut reader = CsvReader::from_config(&config(false, ColumnNames::Column1, 1)).unwrap();
         assert_eq!(stream(&mut reader, &[b"\xef\xbb"]), (vec![], Some("limit")));
+    }
+
+    /// What `read_all` handed on, and the kind of its error.
+    fn read_all_rows(
+        reader: &mut CsvReader,
+        input: &[u8],
+    ) -> (Vec<Vec<(String, String)>>, Option<&'static str>) {
+        let mut rows = Vec::new();
+        let failed = reader.read_all(input, |fields| rows.push(pairs(fields)));
+        (rows, failed.err().map(|e| kind(&e)))
+    }
+
+    /// A whole stream in one call reads as `frame`, `finish` and `parse` of
+    /// each record do, and leaves the reader ready for the next stream.
+    #[test]
+    fn read_all_reads_a_whole_stream_in_one_call() {
+        use ColumnNames::{Col0, Column1};
+        type Want = (
+            &'static [&'static [(&'static str, &'static str)]],
+            Option<&'static str>,
+        );
+        let rows: &[(&str, CsvConfig, &[u8], Want)] = &[
+            (
+                "a header row and no final line end",
+                config(true, Col0, MIB),
+                b"a,b\n1,2\n3,4",
+                (
+                    &[&[("a", "1"), ("b", "2")], &[("a", "3"), ("b", "4")]],
+                    None,
+                ),
+            ),
+            (
+                "CRLF, a blank line and a quoted line end",
+                config(true, Col0, MIB),
+                b"a,b\r\n1,2\r\n\r\n3,\"x\ny\"\r\n",
+                (
+                    &[&[("a", "1"), ("b", "2")], &[("a", "3"), ("b", "x\ny")]],
+                    None,
+                ),
+            ),
+            (
+                "no header names a column by its place",
+                config(false, Column1, MIB),
+                b"1,2\n",
+                (&[&[("column_1", "1"), ("column_2", "2")]], None),
+            ),
+            ("an empty stream", config(true, Col0, MIB), b"", (&[], None)),
+            (
+                "a header and no record",
+                config(true, Col0, MIB),
+                b"a,b\n",
+                (&[], None),
+            ),
+            (
+                "a byte order mark before the header",
+                config(true, Col0, MIB),
+                b"\xef\xbb\xbfa\n1\n",
+                (&[&[("a", "1")]], None),
+            ),
+            (
+                "a record that doesn't parse follows the ones that do",
+                config(true, Col0, MIB),
+                b"a\n1\n\"x\"y\n3\n",
+                (&[&[("a", "1")]], Some("malformed")),
+            ),
+            (
+                "a quote still open at the end of the stream",
+                config(true, Col0, MIB),
+                b"a\n1\n\"x",
+                (&[&[("a", "1")]], Some("malformed")),
+            ),
+            (
+                "a record past max_bytes hands on nothing",
+                config(true, Col0, 4),
+                b"a,b\n1,2\n123456789\n",
+                (&[], Some("limit")),
+            ),
+        ];
+        for (name, config, input, (want, failed)) in rows {
+            // Run each twice on one reader: the second call is a new stream.
+            let mut reader = CsvReader::from_config(config).unwrap();
+            for round in 0..2 {
+                let want: Vec<Vec<(String, String)>> = want.iter().map(|r| owned(r)).collect();
+                let got = read_all_rows(&mut reader, input);
+                assert_eq!(got, (want, *failed), "{name}, round {round}");
+            }
+        }
+    }
+
+    /// Every real CSV file, under both quoting rules, reads through `read_all`
+    /// as the same stream through `frame`, `finish` and `parse`.
+    #[test]
+    fn read_all_reads_real_csv_files_as_the_chunked_reader_does() {
+        use grippo_testkit::corpus::files;
+        let mut compared = 0;
+        for quoting in [Quoting::Strict, Quoting::Lenient] {
+            for (source, file, bytes) in files("csv") {
+                let at = format!("{}/{} {quoting:?}", source.id, file.path);
+                let config = CsvConfig {
+                    quoting,
+                    ..fetcher(true)
+                };
+                let (rows, failed) =
+                    stream(&mut CsvReader::from_config(&config).unwrap(), &[&bytes]);
+                let want = failed.map_or_else(
+                    || {
+                        let ok = rows.iter().take_while(|r| r.is_ok()).count();
+                        let cut = rows.get(ok).and_then(|r| r.as_ref().err().copied());
+                        let good = rows.into_iter().take(ok).map(Result::unwrap).collect();
+                        (good, cut)
+                    },
+                    |kind| (Vec::new(), Some(kind)),
+                );
+                let got = read_all_rows(&mut CsvReader::from_config(&config).unwrap(), &bytes);
+                assert_eq!(got, want, "{at}");
+                compared += usize::from(!got.0.is_empty());
+            }
+        }
+        assert!(compared > 0, "no real CSV file read");
     }
 
     /// A row written as CSV, quoting what has to be and, by `quoted`, some

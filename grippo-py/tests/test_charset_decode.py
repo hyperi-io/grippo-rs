@@ -176,8 +176,8 @@ ENCODED = [
     ("base64url", base64.urlsafe_b64encode(RAW)),
     ("hex", RAW.hex().encode()),
     ("hex", RAW.hex().upper().encode()),
-    ("gzip", gzip.compress(RAW)),
-    ("gzip", gzip.compress(RAW[:100]) + gzip.compress(RAW[100:])),
+    ("gzip", gzip.compress(RAW, mtime=0)),
+    ("gzip", gzip.compress(RAW[:100], mtime=0) + gzip.compress(RAW[100:], mtime=0)),
     ("zlib", zlib.compress(RAW)),
     ("snappy", snappy_framed(RAW[:2000])),
     ("utf16le", TEXT.encode("utf-16-le")),
@@ -223,7 +223,7 @@ FAILURES = [
     ("hex", b"zz", "malformed"),
     ("hex", b"abc", "malformed"),
     ("gzip", b"not gzip", "malformed"),
-    ("gzip", gzip.compress(b"abcdef")[:-4], "malformed"),
+    ("gzip", gzip.compress(b"abcdef", mtime=0)[:-4], "malformed"),
     ("zlib", b"not zlib", "malformed"),
     ("zlib", zlib.compress(b"abc") + b"x", "malformed"),
     ("snappy_raw", b"\xff\xff\xff\xff\xff\xffx", "malformed"),
@@ -251,7 +251,7 @@ def test_input_that_is_not_the_codecs_raises_decode_error(
 @pytest.mark.parametrize(
     ("name", "data"),
     [
-        ("gzip", gzip.compress(bytes(1 << 20))),
+        ("gzip", gzip.compress(bytes(1 << 20), mtime=0)),
         ("zlib", zlib.compress(bytes(1 << 20))),
         ("hex", b"00" * 2000),
         ("base64", base64.b64encode(bytes(2000))),

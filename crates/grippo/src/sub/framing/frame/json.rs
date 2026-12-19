@@ -151,6 +151,11 @@ impl fmt::Display for JsonPointer {
 pub struct JsonPointerConfig {
     /// Where the records sit in each document.
     pub pointer: JsonPointer,
+    /// Fail a document whose pointer reaches nothing, or a value that isn't an
+    /// array, with [`FrameError::Malformed`], where by default the first gives
+    /// no records and the second is one record.
+    #[serde(skip_serializing_if = "super::is_false")]
+    pub require_array: bool,
 }
 
 /// Where a scan stands inside one value, so a value cut across inputs is
@@ -471,18 +476,19 @@ fn index(token: &str) -> Option<usize> {
     token.parse().ok()
 }
 
-/// The records at `pointer` in the document `input`: each element of an
-/// array, or the value alone. A pointer that reaches nothing, or `null`,
-/// gives no records. An array of more than `max` elements is
+/// The records at the pointer of `config` in the document `input`: each
+/// element of an array, or the value alone. A pointer that reaches nothing,
+/// or `null`, gives no records, and with `require_array` is an error, as is
+/// any value that isn't an array. An array of more than `max` elements is
 /// [`FrameError::TooMany`]. On an error `out` is as it was.
 pub(super) fn at_pointer<'a>(
-    pointer: &JsonPointer,
+    config: &JsonPointerConfig,
     input: &'a [u8],
     max: usize,
     out: &mut Vec<Frame<'a>>,
 ) -> Result<(), FrameError> {
     let mark = out.len();
-    let read = walk(pointer, input, max, out);
+    let read = walk(config, input, max, out);
     if read.is_err() {
         out.truncate(mark);
     }
@@ -493,11 +499,12 @@ pub(super) fn at_pointer<'a>(
 /// that value, then read the rest of the document to check it's whole: one
 /// pass over the bytes. The element past `max` is refused.
 fn walk<'a>(
-    pointer: &JsonPointer,
+    config: &JsonPointerConfig,
     input: &'a [u8],
     max: usize,
     out: &mut Vec<Frame<'a>>,
 ) -> Result<(), FrameError> {
+    let pointer = &config.pointer;
     let full = out.len().saturating_add(max);
     let broken = |offset| FrameError::Malformed {
         offset,
@@ -542,6 +549,16 @@ fn walk<'a>(
         };
         parents.push((at, entries));
         at = value;
+    }
+    if config.require_array && (missed.is_some() || input.get(at) != Some(&b'[')) {
+        return Err(FrameError::Malformed {
+            offset: at,
+            reason: if missed.is_some() {
+                "the JSON pointer reaches nothing"
+            } else {
+                "the value at the JSON pointer isn't an array"
+            },
+        });
     }
     let mut end = if let Some(end) = missed {
         end
@@ -663,7 +680,10 @@ mod tests {
 
     #[test]
     fn a_pointer_that_misses_refuses_a_malformed_parent() {
-        let pointer: JsonPointer = "/a/b".parse().unwrap();
+        let pointer = JsonPointerConfig {
+            pointer: "/a/b".parse().unwrap(),
+            ..JsonPointerConfig::default()
+        };
         for doc in [&br#"{"a": {"b": 1} garbage}"#[..], br#"{"a": 1 garbage}"#] {
             let mut out = Vec::new();
             let got = at_pointer(&pointer, doc, 10, &mut out);

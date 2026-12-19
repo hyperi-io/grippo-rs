@@ -15,6 +15,7 @@
 import base64
 import hashlib
 import json
+import math
 import pickle
 import struct
 import threading
@@ -621,6 +622,145 @@ def test_prometheus_keeps_the_family_its_directives_named() -> None:
         reader.line("metric{unterminated 1")
 
 
+def test_prometheus_sample_is_a_named_row_with_the_labels_in_order() -> None:
+    reader = formats.PrometheusReader()
+    assert reader.sample("# TYPE http_requests_total counter") is None
+    sample = reader.sample(PROMETHEUS[2].encode())
+    assert sample == (
+        "http_requests_total",
+        [("method", "post"), ("code", "200")],
+        1027.0,
+        1395066363000.0,
+        "counter",
+    )
+    assert isinstance(sample, formats.PrometheusSample)
+    assert (sample.name, sample.value, sample.kind) == (
+        "http_requests_total",
+        1027.0,
+        "counter",
+    )
+    bare = reader.sample("http_requests_total 3")
+    assert (bare.labels, bare.timestamp) == ([], None)
+    repeated = formats.PrometheusReader().sample('m{a="1",b="x",a="2"} NaN')
+    assert repeated.labels == [("a", "1"), ("b", "x"), ("a", "2")]
+    assert math.isnan(repeated.value)
+    assert repeated.kind is None
+    for comment in ("# a plain comment", "# HELP m help", ""):
+        assert formats.PrometheusReader().sample(comment) is None
+
+
+def test_prometheus_sample_refuses_what_line_refuses() -> None:
+    for broken in ("metric{unterminated 1", 'up{a="1" 1', "up", "# TYPE x nosuchtype"):
+        with pytest.raises(ParseError):
+            formats.PrometheusReader().sample(broken)
+        with pytest.raises(ParseError):
+            formats.PrometheusReader().line(broken)
+
+
+def test_prometheus_sample_reads_real_exposition_lines_as_line_does() -> None:
+    compared = broken = 0
+    for file in committed_files(["prometheus"]):
+        by_line, by_sample = formats.PrometheusReader(), formats.PrometheusReader()
+        for text in file.read().split(b"\n"):
+            try:
+                fields = by_line.line(text)
+            except ParseError:
+                with pytest.raises(ParseError):
+                    by_sample.sample(text)
+                broken += 1
+                continue
+            sample = by_sample.sample(text)
+            if fields is None:
+                assert sample is None, (file.key, text)
+                continue
+            assert sample is not None, (file.key, text)
+            assert sample.name == fields["name"], (file.key, text)
+            assert sample.kind == fields.get("type"), (file.key, text)
+            assert sample.timestamp == fields.get("timestamp"), (file.key, text)
+            value = float(fields["value"])
+            assert sample.value == value or (
+                math.isnan(sample.value) and math.isnan(value)
+            ), (file.key, text)
+            names = [name for name, _ in sample.labels]
+            if len(set(names)) == len(names):
+                got = {f"labels.{name}": value for name, value in sample.labels}
+                want = {k: v for k, v in fields.items() if k.startswith("labels.")}
+                assert got == want, (file.key, text)
+            compared += 1
+    assert compared > 20
+    assert broken > 0
+
+
+def test_hec_takes_any_object_with_an_event_only_when_lenient() -> None:
+    record = '{"event":"x","channel":"c","host":"h"}'
+    assert formats.parse("hec", record) is None
+    lenient = {"lenient": True}
+    assert formats.parse("hec", record, lenient) == {"message": "x", "host": "h"}
+    assert formats.parse("hec", '{"event":"x"}', lenient) == {"message": "x"}
+    assert formats.parse("hec", '{"channel":"c"}', lenient) is None
+    assert formats.parse("hec", '["event"]', lenient) is None
+    with pytest.raises(ResolveError) as caught:
+        formats.parse("hec", record, {"lenient": 1})
+    assert caught.value.kind == "settings"
+    with pytest.raises(ResolveError):
+        formats.parse("hec", record, {"nosuchkey": True})
+
+
+def test_a_csv_dialect_reads_padding_around_quotes_as_elasticsearch_does() -> None:
+    line = b'a, "b,c" ,  d  \n'
+    plain = formats.CsvReader().feed(line, last=True)
+    assert plain == [
+        {"column_1": "a", "column_2": ' "b', "column_3": 'c" ', "column_4": "  d  "}
+    ]
+    es = formats.CsvReader({"dialect": "elasticsearch"}).feed(line, last=True)
+    assert es == [{"column_1": "a", "column_2": "b,c", "column_3": "  d  "}]
+    trimmed = {"dialect": "elasticsearch", "trim": "fields"}
+    quoted = b'a,  " x "  ,  y  \n'
+    assert formats.CsvReader(trimmed).feed(quoted, last=True) == [
+        {"column_1": "a", "column_2": " x ", "column_3": "y"}
+    ]
+    with pytest.raises(ValueError, match="dialect"):
+        formats.CsvReader({"dialect": "elasticsearch", "skip_initial_space": True})
+    with pytest.raises(ValueError, match="space"):
+        formats.CsvReader({"dialect": "elasticsearch", "quote": "\t"})
+    with pytest.raises(ValueError):
+        formats.CsvReader({"dialect": "oracle"})
+
+
+def test_dissect_keeps_a_trailing_line_break_when_asked() -> None:
+    settings = {"pattern": "%{a} %{b}"}
+    assert formats.parse("dissect", b"1 2\r\n", settings) == {"a": "1", "b": "2"}
+    kept = {**settings, "trim_line_end": False}
+    assert formats.parse("dissect", b"1 2\r\n", kept) == {"a": "1", "b": "2\r\n"}
+
+
+@pytest.mark.parametrize(
+    ("line", "settings", "pairs"),
+    [
+        ("a=1 b=2", None, [("a", "1"), ("b", "2")]),
+        ('msg="say \\"hi\\" now" n=3', None, [("msg", 'say "hi" now'), ("n", "3")]),
+        ("a.b=1 a=2", None, [("a.b", "1"), ("a", "2")]),
+        ("flag a=1", None, [("a", "1")]),
+        ("flag a=1", {"standalone": True}, [("flag", "true"), ("a", "1")]),
+        ("a=1;b=2", {"pair": ";"}, [("a", "1"), ("b", "2")]),
+        ("", None, []),
+    ],
+)
+def test_kv_pairs_are_the_keys_and_values_a_line_reads_as(
+    line: str, settings: dict[str, object] | None, pairs: list[tuple[str, str]]
+) -> None:
+    assert formats.kv_pairs(line, settings) == pairs
+
+
+def test_kv_pairs_refuse_a_broken_line_and_bad_settings() -> None:
+    with pytest.raises(ParseError):
+        formats.kv_pairs('a="open')
+    with pytest.raises(ValueError):
+        formats.kv_pairs("a=1", {"pair": "="})
+    with pytest.raises(ValueError):
+        formats.kv_pairs("a=1", {"nosuchkey": 1})
+
+
 # --- the GIL and threads --------------------------------------------------
 
 
@@ -723,6 +863,33 @@ def test_http_body_format_names_the_stock_parser(
     assert formats.http.body_format(content_type) == want
     with pytest.raises(TypeError):
         formats.http.body_format(5)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("data", "want"),
+    [
+        (bytes([0x81, 0xA1, 0x61, 0x01]), True),
+        (bytes([0x92, 0x01, 0x02]), True),
+        (bytes([0xDE, 0x00, 0x01, 0xA1, 0x61, 0x01]), True),
+        (bytes([0xDC, 0x90, 0x61, 0xFF]), True),
+        ("\u0710\u0720\u0717".encode(), False),
+        (b'{"a":1}', False),
+        (bytes([0xC0]), False),
+        (b"", False),
+    ],
+)
+def test_msgpack_looks_like_takes_a_map_or_array_marker_on_bytes_that_arent_text(
+    data: bytes, want: bool
+) -> None:
+    assert formats.msgpack_looks_like(data) is want
+    with pytest.raises(TypeError):
+        formats.msgpack_looks_like("text")  # type: ignore[arg-type]
+
+
+def test_auto_never_picks_msgpack() -> None:
+    plan = ParsePlan("auto")
+    for data in (bytes([0x81, 0xA1, 0x61, 0x01]), bytes([0x80]), b"\x80 caf\xe9"):
+        assert plan.parse(data).format != "msgpack"
 
 
 def test_a_w3c_file_reads_by_its_fields_line() -> None:

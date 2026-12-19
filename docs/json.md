@@ -4,7 +4,7 @@ Read field paths from a raw JSON record in one pass with no value tree. Find, st
 
 | Module | Feature | Source | Entry point |
 | --- | --- | --- | --- |
-| `grippo::json` | `json` | `crates/grippo/src/sub/json/` | `Paths`, `LiteralRowSet`, `KeyIndex`, `depth_within` |
+| `grippo::json` | `json` | `crates/grippo/src/sub/json/` | `Paths`, `LiteralRowSet`, `KeyIndex`, `unwrap_strings`, `depth_within` |
 | `grippo::path` | `json`, `parse`, `record`, `scrub` or `xml` | `crates/grippo/src/sub/core/path.rs` | `Path` |
 
 `json::Path` is the same type as `grippo::path::Path`. A path from `Path::parse` or `Path::from_keys` displays as `Path::parse` reads it back. A pointer's step that reads as a key or an index displays as the key, a whole-key-first path displays as its text, and the root displays as empty text, which `Path::parse` rejects.
@@ -229,5 +229,13 @@ A member it doesn't want, a container value, or anything else sends it to the fo
 - `last(name)` gives the forward read's answer either way, for a name asked for.
 - In a tail read, `count` and `first` speak only of the members read, and a splice is `KeyError::Tail`.
 - A fault before the members read goes unseen.
+
+## Strings that hold JSON
+
+`unwrap_strings(record, depth, &mut out)` writes each string that holds a JSON object or array as that value, in place. An API that sends `{"event":"{\"user\":\"a\"}"}` comes out as `{"event":{"user":"a"}}`. Every other byte is copied as it came, so a number past 64 bits keeps its digits and a member keeps its spelling.
+
+- A string qualifies when it is a member's value or an array's element, and its text, decoded and less the white space around it, is one object or array read in full. A key, a scalar's text, an unfinished value and `[::1]` stay strings.
+- `depth` counts the containers a string may sit in, and an unwrapped value's strings are unwrapped in turn, down to the same depth. A value that would nest the record past `MAX_DEPTH` stays a string.
+- It returns `Spliced::Unchanged` and writes nothing when no string qualifies. A record with no string that may hold JSON isn't read at all, so a fault in one is `KeyError::Malformed` only once a string might hold some.
 
 See [the record page](record.md) for reading the same paths on any source.

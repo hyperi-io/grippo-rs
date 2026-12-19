@@ -17,7 +17,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use grippo::format::prometheus::{PrometheusLine, PrometheusReader as RustPrometheus};
 use grippo::format::w3c::{W3c, W3cConfig, W3cLine};
 use grippo::format::{
-    Factory, Formats as RustFormats, access, csv, http, missing_feature, msgpack, syslog, toml,
+    Factory, Formats as RustFormats, access, csv, http, kv, missing_feature, msgpack, syslog, toml,
     yaml,
 };
 use grippo::number::{Number, NumberReading};
@@ -47,6 +47,7 @@ use crate::framing::locked;
 use crate::framing::{FrameState, framed, frames_or_error, instant, released};
 use crate::gil::{detached, detached_over};
 use crate::mapping::mapping_json;
+use crate::row_type;
 use crate::walk::to_python;
 
 pyo3::import_exception!(grippo._formats, PlanError);
@@ -85,6 +86,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(access_apache, m)?)?;
     m.add_function(wrap_pyfunction!(format_parser, m)?)?;
     m.add_function(wrap_pyfunction!(http_body_format, m)?)?;
+    m.add_function(wrap_pyfunction!(kv_pairs, m)?)?;
+    m.add_function(wrap_pyfunction!(msgpack_looks_like, m)?)?;
     Ok(())
 }
 
@@ -1162,6 +1165,33 @@ fn format_parser(
     })
 }
 
+/// The pairs of `line` as `kv` reads it under `settings`, grippo's `KvConfig`
+/// as a `dict`, each a key and a value with the quotes and escapes undone.
+///
+/// Raises `ValueError` for settings that don't build, and `ParseError` for a
+/// line that doesn't read.
+#[pyfunction]
+#[pyo3(signature = (line, settings=None))]
+fn kv_pairs(
+    py: Python<'_>,
+    line: &str,
+    settings: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Vec<(String, String)>> {
+    guarded(|| {
+        let config: kv::KvConfig = match settings {
+            Some(settings) => serde_json::from_value(json_object(settings)?)
+                .map_err(|e| PyValueError::new_err(e.to_string()))?,
+            None => kv::KvConfig::default(),
+        };
+        let parser =
+            kv::Kv::from_config(&config).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let pairs = parser.pairs(line).map_err(|e| raised(py, &e))?;
+        Ok(pairs
+            .map(|(key, value)| (key, value.into_owned()))
+            .collect())
+    })
+}
+
 /// A parser for an nginx `log_format` such as `$remote_addr [$time_local] "$request"`.
 #[pyfunction]
 fn access_nginx(format: &str) -> PyResult<FormatParser> {
@@ -1342,6 +1372,29 @@ impl PrometheusReader {
         })
     }
 
+    /// Read one line, without its line end, as a `PrometheusSample`. A comment
+    /// or directive is `None`, and a directive updates `family`. The labels
+    /// keep the line's order and a repeated label repeats.
+    ///
+    /// Raises `ParseError` for a broken line.
+    fn sample<'py>(
+        &self,
+        py: Python<'py>,
+        line: &Bound<'py, PyAny>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        guarded(|| {
+            let input = Input::of(line)?;
+            let read = locked(&self.inner).sample(input.bytes());
+            match read {
+                Ok(Some(s)) => row_type(py, "PrometheusSample")?
+                    .call1((s.name, s.labels, s.value, s.timestamp, s.kind))
+                    .map(Some),
+                Ok(None) => Ok(None),
+                Err(e) => Err(raised(py, &e)),
+            }
+        })
+    }
+
     /// The family the last directive named, as `name`, `type`, `help` and
     /// `unit`, or `None` before any.
     #[getter]
@@ -1422,6 +1475,12 @@ impl W3cReader {
 fn http_body_format(content_type: &Bound<'_, PyAny>) -> PyResult<Option<&'static str>> {
     let input = Input::of(content_type)?;
     Ok(http::body_format(input.bytes()))
+}
+
+/// Whether `data` opens as a `MessagePack` map or array and isn't UTF-8 text.
+#[pyfunction]
+fn msgpack_looks_like(data: &[u8]) -> bool {
+    msgpack::Msgpack::looks_like(data)
 }
 
 // Python allocates objects 16-byte aligned, so a pyclass can't need more.

@@ -62,6 +62,8 @@ It also refuses:
 - `(?P<...>`, a group name used twice, and one that isn't a Java name.
 - a construct needing the backtracking tier without `backtracking(true)`, and with a `(?i)`, as that tier folds case by Unicode.
 
+Java's `Matcher.matches()` is `^(?:p)\z` under `Dialect::Java`: the whole text or no match, so `a` misses `a\n`. The group is non-capturing, so the groups and names of `p` keep their numbers and `captures` reads them as `Matcher.group(n)` and `group(name)` do, with `None` for a group that took no part.
+
 `StrMatcher::dialect` says which dialect read a pattern. A setter called after `dialect()` changes that setting alone, and the matcher then reads it the Rust way. Empty matches fall between characters, as in Java, and never inside a UTF-8 sequence.
 
 The four options each work alone too:

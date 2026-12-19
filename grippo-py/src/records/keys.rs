@@ -10,7 +10,7 @@
 
 use grippo::json::{
     Edit as RustEdit, KeyError, Kind, MAX_DEPTH, Park, Spliced, Text, depth_within, read_keys,
-    repeated_key,
+    repeated_key, unwrap_strings,
 };
 use grippo::record::Json;
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -34,7 +34,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(json_without_bom, m)?)?;
     m.add_function(wrap_pyfunction!(json_repeated_key, m)?)?;
     m.add_function(wrap_pyfunction!(json_read_keys, m)?)?;
-    m.add_function(wrap_pyfunction!(json_edit_keys, m)?)
+    m.add_function(wrap_pyfunction!(json_edit_keys, m)?)?;
+    m.add_function(wrap_pyfunction!(json_unwrap_strings, m)?)
 }
 
 fn key_error(error: &KeyError) -> PyErr {
@@ -360,16 +361,53 @@ fn json_edit_keys<'py>(
         let bytes = json_bytes(record)?;
         let spliced =
             detached_over(py, bytes.len(), || splice(&bytes, &edits)).map_err(|e| key_error(&e))?;
-        let Some(out) = spliced else {
-            return Ok(record.clone());
-        };
-        if record.is_instance_of::<PyString>() {
-            let text =
-                std::str::from_utf8(&out).map_err(|e| PyValueError::new_err(e.to_string()))?;
-            return Ok(PyString::new(py, text).into_any());
-        }
-        Ok(PyBytes::new(py, &out).into_any())
+        reply(record, spliced)
     })
+}
+
+/// `record`, or the bytes written when an edit changed it, as the type it came in.
+fn reply<'py>(record: &Bound<'py, PyAny>, written: Option<Vec<u8>>) -> PyResult<Bound<'py, PyAny>> {
+    let py = record.py();
+    let Some(out) = written else {
+        return Ok(record.clone());
+    };
+    if record.is_instance_of::<PyString>() {
+        let text = std::str::from_utf8(&out).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        return Ok(PyString::new(py, text).into_any());
+    }
+    Ok(PyBytes::new(py, &out).into_any())
+}
+
+/// The record with each string that holds a JSON object or array written as
+/// that value, on its bytes with no parse, as a `bytes` or `str` of the type it
+/// came in.
+///
+/// `depth` counts the containers a string may sit in. Every other byte is
+/// copied as it came, so a number keeps its digits. A record with no such
+/// string gives `record` itself.
+///
+/// Raises `ValueError` for a record that isn't JSON where it was read.
+#[pyfunction]
+fn json_unwrap_strings<'py>(
+    record: &Bound<'py, PyAny>,
+    depth: usize,
+) -> PyResult<Bound<'py, PyAny>> {
+    guarded(|| {
+        let bytes = json_bytes(record)?;
+        let written = detached_over(record.py(), bytes.len(), || unwrapped(&bytes, depth))
+            .map_err(|e| key_error(&e))?;
+        reply(record, written)
+    })
+}
+
+/// The bytes of `record` with its strings that hold JSON unwrapped, `None` when none does.
+fn unwrapped(record: &[u8], depth: usize) -> Result<Option<Vec<u8>>, KeyError> {
+    let mut out: Vec<u8> = Vec::new();
+    let changed = !matches!(
+        unwrap_strings(record, depth, &mut out)?,
+        Spliced::Unchanged(_)
+    );
+    Ok(changed.then_some(out))
 }
 
 /// The bytes of `record` with `edits` made, `None` when they change nothing.

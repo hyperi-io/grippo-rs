@@ -18,7 +18,7 @@ use grippo::time::{
     RecordContext, RenderFormat as RustRender, Resolution, Stamp as RustStamp, StrptimeDialect,
     TimeDefaults, TimeError as RustError, TimeFormat as RustFormat, TimeReader as RustReader,
     YearRule, ZoneFallback, ZoneFrom, ZoneNames as RustNames, parse, parse_any, parse_value,
-    render,
+    render, render_parts,
 };
 use jiff::Timestamp;
 use jiff::tz::{Offset, TimeZone};
@@ -49,7 +49,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(time_parse, m)?)?;
     m.add_function(wrap_pyfunction!(time_parse_any, m)?)?;
     m.add_function(wrap_pyfunction!(time_parse_value, m)?)?;
-    m.add_function(wrap_pyfunction!(time_render, m)?)
+    m.add_function(wrap_pyfunction!(time_render, m)?)?;
+    m.add_function(wrap_pyfunction!(time_render_parts, m)?)
 }
 
 /// How a timestamp is written.
@@ -772,6 +773,26 @@ fn time_render(
             None => TimeZone::UTC,
         };
         render(ts, &format.get().inner, &zone).map_err(|e| time_error(&e))
+    })
+}
+
+/// The instant `secs` seconds and `nanos` nanoseconds after 1970-01-01 UTC written as `format`
+/// writes it, in `zone` (UTC by default). A `nanos` of a second to under two is a leap second,
+/// which `RenderFormat.rfc3339` writes as second 60.
+#[pyfunction]
+#[pyo3(name = "time_render_parts", signature = (secs, nanos, format, zone=None))]
+fn time_render_parts(
+    secs: i64,
+    nanos: u32,
+    format: &Bound<'_, RenderFormat>,
+    zone: Option<&Bound<'_, PyAny>>,
+) -> PyResult<String> {
+    guarded(|| {
+        let zone = match zone {
+            Some(zone) => zone_of(zone, &RustNames::new())?,
+            None => TimeZone::UTC,
+        };
+        render_parts(secs, nanos, &format.get().inner, &zone).map_err(|e| time_error(&e))
     })
 }
 

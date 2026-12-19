@@ -23,6 +23,7 @@ from grippo._rows import (
     Count,
     Finding,
     Member,
+    PrometheusSample,
     RepeatedKey,
     RuleId,
     Skipped,
@@ -141,6 +142,8 @@ __all__ = [
     "compose_start",
     "compose_until",
     "compose_until_next",
+    "convert_java_format_double",
+    "convert_java_trim",
     "convert_narrow",
     "convert_parse_bool",
     "convert_parse_float",
@@ -173,11 +176,14 @@ __all__ = [
     "json_is_valid",
     "json_read_keys",
     "json_repeated_key",
+    "json_unwrap_strings",
     "json_without_bom",
     "known_rules",
+    "kv_pairs",
     "mask_text",
     "mask_url_userinfo",
     "missing_feature",
+    "msgpack_looks_like",
     "names",
     "normalised_number",
     "number_from_hint",
@@ -201,10 +207,12 @@ __all__ = [
     "syslog_severity_name",
     "syslog_severity_word",
     "syslog_split_pri",
+    "text_escape_line_breaks",
     "time_parse",
     "time_parse_any",
     "time_parse_value",
     "time_render",
+    "time_render_parts",
     "uri_extension",
     "uri_java_parts",
     "uri_percent_decode",
@@ -1610,7 +1618,7 @@ def convert_parse_int(
     text: str,
     *,
     syntax: Literal[
-        "hex_or_decimal", "auto_radix", "decimal", "java"
+        "hex_or_decimal", "auto_radix", "decimal", "java", "java_decode"
     ] = "hex_or_decimal",
 ) -> int:
     """Return `text` as an `int`.
@@ -1618,7 +1626,10 @@ def convert_parse_int(
     `hex_or_decimal` reads `0x` hex or decimal after trimming white space.
     `auto_radix` reads the base from a `0b`, `0o` or `0x` prefix, or a leading
     `0` as octal. `decimal` reads an optional sign and decimal digits. `java`
-    reads `Long.decode` and `Long.parseLong`. Only `hex_or_decimal` trims.
+    reads the `0x` and `-0x` forms of `Long.decode` and the rest as
+    `Long.parseLong`. `java_decode` reads `Long.decode` whole: a sign before
+    `0x`, `0X` or `#` for hex or a leading `0` for octal. Only
+    `hex_or_decimal` trims.
 
     Raises:
         ConvertError: `out_of_range` for a number past 64 bits, `not_integer`
@@ -1702,6 +1713,20 @@ def convert_truncate(value: float) -> int:
     Raises:
         ConvertError: `out_of_range` outside 64 bits, an infinity included,
             and `not_integer` for `nan`.
+    """
+
+def convert_java_format_double(value: float) -> str:
+    """Return `value` as Java's `Double.toString` writes it.
+
+    The shortest decimal that reads back as `value`, plain from `0.001` up to
+    `10000000.0` and as `1.0E7` or `1.234E-5` outside it. `nan` is `NaN` and
+    the infinities are `Infinity` and `-Infinity`.
+    """
+
+def convert_java_trim(text: str) -> str:
+    """Return `text` without the characters up to U+0020 at both ends, as Java's `String.trim` does.
+
+    A no-break space stays, where `str.strip` drops it.
     """
 
 def convert_narrow(value: float, *, width: int = 64) -> float:
@@ -2315,6 +2340,21 @@ class TimeReader:
         while a batch of 4096 bytes or more is read.
         """
 
+@overload
+def text_escape_line_breaks(line: str) -> str:
+    """Return `line` with each C1 control and each U+2028 or U+2029 as a `\\uXXXX` escape.
+
+    JSON allows these characters raw in a string, but a terminal, a log viewer
+    or a JavaScript parser can end a line on them. Inside a JSON string the
+    escape reads back as the same character. A `bytes` line is answered as
+    `bytes`. Returns `line` itself where it holds none.
+
+    Raises:
+        TypeError: For a line that is neither `str` nor `bytes`.
+    """
+
+@overload
+def text_escape_line_breaks(line: bytes) -> bytes: ...
 def time_parse(
     format: TimeFormat,
     text: _TimeValue,
@@ -2370,6 +2410,22 @@ def time_render(
 
     Raises:
         TimeError: For an instant a strftime directive can't write.
+    """
+
+def time_render_parts(
+    secs: int, nanos: int, format: RenderFormat, zone: _ZoneLike | None = None
+) -> str:
+    """Return `secs` seconds and `nanos` nanoseconds after 1970 written as `format` writes it.
+
+    A `nanos` of a second to under two, on the last second of a minute, is a
+    leap second: `RenderFormat.rfc3339` writes it as second 60, such as
+    `2016-12-31T23:59:60.5Z`. `zone` defaults to UTC.
+
+    Raises:
+        TimeError: For a `nanos` of a second or more that is not a leap second
+            in an RFC 3339 format, and for a `secs` outside the instants
+            grippo holds.
+        OverflowError: For a `secs` past 64 bits or a `nanos` past 32.
     """
 
 def number_read(
@@ -2663,6 +2719,21 @@ def json_edit_keys(record: _R, edits: Iterable[Edit]) -> _R:
         TypeError: For an edit that isn't an `Edit`.
         ValueError: For a record that isn't an object or is malformed where it
             was read, and for two edits that name one key.
+    """
+
+def json_unwrap_strings(record: _R, depth: int) -> _R:
+    """Return `record` with each string that holds a JSON object or array written as that value.
+
+    A string qualifies when it is a member's value or an array's element and
+    its text, decoded and less the white space around it, is one object or
+    array read in full. A key, a scalar's text and an unfinished value stay
+    strings. `depth` counts the containers a string may sit in, and an
+    unwrapped value's own strings are unwrapped in turn to the same depth. Every
+    other byte is copied as it came, so a number keeps its digits. A record with
+    no such string returns `record` itself.
+
+    Raises:
+        ValueError: For a record that isn't JSON where it was read.
     """
 
 @final
@@ -3527,7 +3598,8 @@ class FramingPlan:
     `otlp_json`, `auto`, `otlp_protobuf`, `w3c`, `multi_line` (`continuation`,
     `start`, `max_lines`, `max_bytes`, `timeout_ms`), `stream` (the `Scanner`
     settings, `encoding` included), `container` (`format`, `max_bytes`,
-    `timeout_ms`) or `json_pointer` (`pointer`).
+    `timeout_ms`) or `json_pointer` (`pointer`, and `require_array` to raise for a
+    document with nothing at the pointer or a value there that isn't an array).
     """
 
     def __new__(
@@ -4069,10 +4141,41 @@ class PrometheusReader:
             ParseError: For a broken line.
         """
 
+    def sample(self, line: bytes | str) -> PrometheusSample | None:
+        """Return a sample as a `PrometheusSample`, or `None` for a comment or a directive.
+
+        The labels keep the line's order and a repeated label repeats.
+
+        Raises:
+            ParseError: For a broken line.
+        """
+
+def kv_pairs(
+    line: str, settings: Mapping[str, object] | None = None
+) -> list[tuple[str, str]]:
+    """Return the pairs of `line` as `kv` reads it, each a key and a value.
+
+    The quotes and escapes are undone, and a bare key under `standalone` has the
+    value `true`. `settings` is grippo's `KvConfig` as a `dict`, `None` for the
+    defaults.
+
+    Raises:
+        ValueError: For settings that don't build.
+        ParseError: For a line that doesn't read.
+    """
+
 def http_body_format(content_type: bytes | str) -> str | None:
     """Return the stock format that reads a body of media type `content_type`, or `None`.
 
     `application/json; charset=utf-8` is `ndjson`, and `+json` and `+xml` types read as JSON and XML.
+    """
+
+def msgpack_looks_like(data: bytes) -> bool:
+    """Return whether `data` opens as a MessagePack map or array and isn't UTF-8 text.
+
+    It is a sniff for choosing a decoder, and `auto` never picks `msgpack`. The first byte is 0x80
+    to 0x9f or 0xdc to 0xdf, and a 0xdc to 0xdf lead is text when the bytes are UTF-8. An array,
+    as a Fluent Bit record is, passes, and the `msgpack` parser reads only a map.
     """
 
 @final

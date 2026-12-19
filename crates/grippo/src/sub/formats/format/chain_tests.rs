@@ -94,10 +94,10 @@ fn run<'a>(plan: &ParsePlan, input: &'a str) -> (ParseOutcome, Fields<'a>) {
 }
 
 /// Each step as `hop input parser event`, for a readable assert.
-fn traced(plan: &ParsePlan, input: &str) -> (ParseOutcome, Vec<String>) {
+fn traced(plan: &ParsePlan, input: impl AsRef<[u8]>) -> (ParseOutcome, Vec<String>) {
     let mut trace = Trace::new();
     let mut out = Fields::new();
-    let outcome = plan.parse_traced(input.as_bytes(), &mut out, &mut trace);
+    let outcome = plan.parse_traced(input.as_ref(), &mut out, &mut trace);
     let steps = trace
         .steps()
         .iter()
@@ -426,6 +426,62 @@ fn auto_picks_each_stock_parser_on_its_own_line() {
     for line in [HEC, BEATS] {
         let (_, steps) = traced(&chain("auto"), line);
         assert_eq!(steps, ["0 record ndjson Parsed"], "{line}");
+    }
+}
+
+/// `auto` never picks `msgpack`, in a registry that holds it: a map, an array,
+/// a Windows-1252 line that opens with a 0x80 byte, and every other line read
+/// as they do without it.
+#[cfg(feature = "format-msgpack")]
+#[test]
+fn auto_never_picks_msgpack_in_a_registry_that_holds_it() {
+    use crate::sub::formats::format::msgpack::Msgpack;
+
+    let mut with = registry();
+    with.register(Arc::new(Msgpack::new())).unwrap();
+    let auto = ParsePlan::from_chain("auto", &with).unwrap();
+    let without = chain("auto");
+    let map: &[u8] = &[
+        0x82, 0xa4, b'u', b's', b'e', b'r', 0xa3, b'b', b'o', b'b', 0xa1, b'n', 0x01,
+    ];
+    let (o, steps) = traced(&auto, map);
+    assert_eq!(steps, ["0 record - Unparsed"]);
+    assert_eq!(
+        (o.status(), o.format(), o.missed()),
+        (ParseStatus::Fallback, None, true)
+    );
+
+    // Fluent Bit's first record, `[EventTime, {..}]`.
+    let stream = grippo_testkit::corpus::file_bytes(
+        "fluent-bit-msgpack",
+        "tests/internal/data/mp/apache_10k.mp",
+    );
+    let mut rest = stream.as_slice();
+    rmpv::decode::read_value_ref(&mut rest).unwrap();
+    let first = &stream[..stream.len() - rest.len()];
+    assert_eq!(first[0], 0x92);
+
+    let inputs: Vec<&[u8]> = vec![
+        map,
+        first,
+        &[0x92, 0x01, 0x02],
+        // An empty fixmap, and a Windows-1252 line that opens with 0x80.
+        &[0x80],
+        b"\x80 caf\xe9 link up",
+        "\u{710}\u{720}\u{717} link up".as_bytes(),
+        "\u{78b}\u{7a8}".as_bytes(),
+        CEF.as_bytes(),
+        GELF.as_bytes(),
+        CRI_JSON.as_bytes(),
+        BSD_TEXT.as_bytes(),
+        br#"{"user":"bob","n":1}"#,
+    ];
+    for input in inputs {
+        let got = traced(&auto, input);
+        let want = traced(&without, input);
+        assert_eq!(got.1, want.1, "{input:x?}");
+        assert_eq!(got.0.format(), want.0.format(), "{input:x?}");
+        assert_ne!(got.0.format(), Some("msgpack"), "{input:x?}");
     }
 }
 

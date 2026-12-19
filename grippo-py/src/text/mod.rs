@@ -1,6 +1,6 @@
 // Project:   grippo
 // File:      grippo-py/src/text/mod.rs
-// Purpose:   The text modules: conversions, domains, HTML, URIs, Windows command lines, user agents and IP sets
+// Purpose:   The text modules: conversions, domains, HTML, URIs, Windows command lines, user agents, IP sets and log-line escapes
 // Language:  Rust
 //
 // License:   Apache-2.0
@@ -14,6 +14,7 @@ mod convert;
 mod domain;
 mod html;
 mod ip;
+mod line;
 mod ua;
 mod uri;
 mod windows;
@@ -34,6 +35,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     domain::register(m)?;
     html::register(m)?;
     ip::register(m)?;
+    line::register(m)?;
     ua::register(m)?;
     uri::register(m)?;
     windows::register(m)

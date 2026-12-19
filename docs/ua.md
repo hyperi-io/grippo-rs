@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | `grippo::ua` | `ua` | `crates/grippo/src/sub/ua/ua/mod.rs` | `UaParser::new(&rules)` |
 
-grippo ships no rules. You pass the table in, laid out as `regexes.yaml` is (`user_agent_parsers`, `os_parsers` and `device_parsers`, each rule with its `regex` and replacement fields), and read it with whatever YAML or JSON reader your app has. `Rules` derives serde's `Deserialize`, ignores keys it doesn't know and takes a missing list as empty. You pick the uap-core release.
+grippo ships no rules. You pass the table in, laid out as `regexes.yaml` is (`user_agent_parsers`, `os_parsers` and `device_parsers`, each rule with its `regex` and replacement fields), and read it with whatever YAML or JSON reader your app has. `Rules` derives serde's `Deserialize`, ignores keys it doesn't know and takes a missing list as empty. You pick the uap-core release. To read as Elasticsearch 9.2.2's `user_agent` processor does, bundle uap-core v0.10.0's `regexes.yaml`: the `regexes.yml` Elasticsearch ships, <https://github.com/elastic/elasticsearch/blob/v9.2.2/modules/ingest-user-agent/src/main/resources/regexes.yml>, matches that release's file apart from the licence header and two whitespace-only lines. Elasticsearch's device type comes from its own `device_type_regexes.yml`, which grippo doesn't read. <!-- doclint-disable-line DOC-AGE-1 -->
 
 <!-- doctest: ignored, it reads `regexes.yaml`, which uap-core ships and the crate doesn't -->
 ```rust,ignore

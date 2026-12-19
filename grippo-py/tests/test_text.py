@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 from _corpus import CORPUS, committed_files
 from grippo import _detached_calls, convert, domain, html, ip, ua, uri, windows
+from grippo.text import escape_line_breaks
 from grippo.uri import java, percent, whatwg
 from grippo.windows import powershell
 from hypothesis import given, settings
@@ -61,6 +62,17 @@ INT_ROWS = [
     ("java", " 443 ", "not_integer"),
     ("java", "1.9", "not_integer"),
     ("java", "0x8000000000000000", "out_of_range"),
+    ("java_decode", "-0x1F", -31),
+    ("java_decode", "+0X1F", 31),
+    ("java_decode", "#ff", 255),
+    ("java_decode", "-#10", -16),
+    ("java_decode", "010", 8),
+    ("java_decode", "-9223372036854775808", -(2**63)),
+    ("java_decode", "-0x8000000000000000", -(2**63)),
+    ("java_decode", "0x-1F", "not_integer"),
+    ("java_decode", " 10", "not_integer"),
+    ("java_decode", "", "not_integer"),
+    ("java_decode", "0x8000000000000000", "out_of_range"),
 ]
 
 
@@ -102,6 +114,43 @@ def test_parse_float(syntax: str, text: str, width: int, want: float | str) -> N
     assert convert.parse_float(text, width=width, syntax=syntax) == want
     assert math.isnan(convert.parse_float("NaN"))
     assert math.isnan(convert.parse_float("NaN", syntax="java"))
+
+
+JAVA_DOUBLE_ROWS: list[tuple[float, str]] = [
+    (0.0, "0.0"),
+    (-0.0, "-0.0"),
+    (100.0, "100.0"),
+    (0.001, "0.001"),
+    (0.0001, "1.0E-4"),
+    (9_999_999.0, "9999999.0"),
+    (10_000_000.0, "1.0E7"),
+    (1e23, "1.0E23"),
+    (0.1 + 0.2, "0.30000000000000004"),
+    (5e-324, "4.9E-324"),
+    (1.7976931348623157e308, "1.7976931348623157E308"),
+    (math.inf, "Infinity"),
+    (-math.inf, "-Infinity"),
+    (math.nan, "NaN"),
+]
+
+
+@pytest.mark.parametrize(("value", "want"), JAVA_DOUBLE_ROWS)
+def test_java_format_double(value: float, want: str) -> None:
+    assert convert.java_format_double(value) == want
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("  a b\t\n", "a b"),
+        ("\x00\x1f a \x1f", "a"),
+        ("\u00a0a\u00a0", "\u00a0a\u00a0"),
+        ("", ""),
+        ("   ", ""),
+    ],
+)
+def test_java_trim(text: str, want: str) -> None:
+    assert convert.java_trim(text) == want
 
 
 BOOL_ROWS = [
@@ -380,6 +429,47 @@ def test_strip_html_gives_back_text_it_does_not_change_and_lets_go_of_the_gil() 
     assert _detached_calls() > before
 
 
+# -------------------------------------------------------------------- text
+
+LINE_BREAK_ROWS = [
+    ("", ""),
+    ("plain", "plain"),
+    ("a\x85b", "a\\u0085b"),
+    ("\x80\x9f", "\\u0080\\u009f"),
+    ("x\u2028y\u2029z", "x\\u2028y\\u2029z"),
+    ("\xa0\u2027\u202a\n\t", "\xa0\u2027\u202a\n\t"),
+    ("\ud800\x85", "\ud800\\u0085"),
+    (b"a\xc2\x85b", b"a\\u0085b"),
+    (b"\xff\xe2\x80\xa8", b"\xff\\u2028"),
+    (b"plain", b"plain"),
+]
+
+
+@pytest.mark.parametrize(("line", "want"), LINE_BREAK_ROWS)
+def test_escape_line_breaks(line: str | bytes, want: str | bytes) -> None:
+    have = escape_line_breaks(line)
+    assert have == want
+    assert type(have) is type(line)
+    assert (have is line) == (line == want)
+
+
+def test_escape_line_breaks_takes_only_text() -> None:
+    with pytest.raises(TypeError, match="str or bytes"):
+        escape_line_breaks(5)  # type: ignore[call-overload]
+
+
+def test_escaped_naughty_strings_read_back_as_json() -> None:
+    corpus = (CORPUS / "naughty-strings" / "blns.txt").read_text(encoding="utf-8")
+    breaks = re.compile("[\x80-\x9f\u2028\u2029]")
+    held = 0
+    for line in corpus.split("\n"):
+        escaped = escape_line_breaks(json.dumps(line, ensure_ascii=False))
+        assert not breaks.search(escaped), line
+        assert json.loads(escaped) == line
+        held += bool(breaks.search(line))
+    assert held == 3
+
+
 # -------------------------------------------------------------------- uri
 
 SPLIT_ROWS = [
@@ -597,7 +687,7 @@ def test_whatwg_accessors_and_value_semantics() -> None:
     assert url.query_pairs() == [("x", "1"), ("x", "2")]
     assert url == whatwg.parse("http://example.com/b?x=1&x=2#f")
     assert len({url, whatwg.parse("http://example.com/b?x=1&x=2#f")}) == 1
-    assert "example.com" in repr(url)
+    assert repr(url) == "WhatwgUri('http://example.com/b?x=1&x=2#f')"
     assert whatwg.parse("/relative") is None
     assert whatwg.parse("") is None
 

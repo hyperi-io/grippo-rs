@@ -43,6 +43,7 @@ fn table() -> Vec<(&'static str, Option<Value>)> {
             Some(json!({"arrays": "json", "objects": "json_compact", "nulls": "keep"})),
         ),
         ("gelf:loose", Some(json!({"allow_missing_host": true}))),
+        ("hec:loose", Some(json!({"lenient": true}))),
         ("ini", None),
         ("properties", None),
         ("dotenv", None),
@@ -105,6 +106,10 @@ fn table() -> Vec<(&'static str, Option<Value>)> {
             Some(
                 json!({"quoting": "lenient", "ragged": "kept", "trim": "all", "skip_initial_space": true}),
             ),
+        ),
+        (
+            "csv:elasticsearch",
+            Some(json!({"dialect": "elasticsearch", "trim": "fields", "ragged": "kept"})),
         ),
         (
             "csv:tabs",

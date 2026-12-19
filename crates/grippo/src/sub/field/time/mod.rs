@@ -59,7 +59,7 @@ pub use iso::IsoProfile;
 pub use java::JavaPattern;
 pub use layout::{StrftimeFormat, StrptimeFormat};
 pub use reader::{BatchContext, BatchReader, ReadOptions, RecordContext, TimeReader, ZoneFallback};
-pub use render::{Fraction, RenderFormat, render, render_into};
+pub use render::{Fraction, RenderFormat, render, render_into, render_parts, render_parts_into};
 pub use zone::{ZoneError, ZoneNames};
 
 /// How a timestamp is written.

@@ -2370,6 +2370,12 @@ fn base_definitions_hold_their_lines_and_report_where_the_bundled_ones_differ() 
             &["32/12/2023"],
         ),
         (
+            "ISO8601_HOUR",
+            &["0", "00", "7", "07", "19", "23"],
+            &["24", "99", "123", "", "-1", "a"],
+            &[],
+        ),
+        (
             "ISO8601_SECOND",
             &["00", "59", "60", "05.123", "30,5"],
             &["5", "61", "70", ""],
@@ -2490,7 +2496,7 @@ fn base_definitions_hold_their_lines_and_report_where_the_bundled_ones_differ() 
             &[],
         ),
     ];
-    assert_eq!(rows.len(), 32);
+    assert_eq!(rows.len(), 33);
     let mut differences = Vec::new();
     let mut wrong = Vec::new();
     for (name, hits, misses, probes) in rows {
@@ -5358,4 +5364,66 @@ fn lossy_utf8_names_the_pattern_that_matched_and_drops_empty_captures() {
         "an empty tail writes no field: {:?}",
         out.names().collect::<Vec<_>>()
     );
+}
+
+/// A group named with dots, `(?<user.name>...)`, writes the field `user.name` in every spelling of
+/// a named group, and a backreference by that name reads the group.
+#[test]
+fn oniguruma_group_names_may_hold_dots() {
+    let rows: &[(&str, &str, Option<&[(&str, &str)]>)] = &[
+        (
+            r"^(?<user.name>\w+)@(?<host.name>[\w.]+)$",
+            "bob@a.example",
+            Some(&[("user.name", "bob"), ("host.name", "a.example")]),
+        ),
+        (r"^(?'e.f'\w+)$", "ab", Some(&[("e.f", "ab")])),
+        (r"^(?P<g.h>\w+)$", "ab", Some(&[("g.h", "ab")])),
+        (
+            r"^(?<a.b.c>\w+)-(?<a.b.d>\w+)$",
+            "x-y",
+            Some(&[("a.b.c", "x"), ("a.b.d", "y")]),
+        ),
+        (
+            r"^%{WORD:a.b} (?<c.d>\w+)$",
+            "x y",
+            Some(&[("a.b", "x"), ("c.d", "y")]),
+        ),
+        (r"^(?<[a][b.c]>\w+)$", "ab", Some(&[("a[\"b.c\"]", "ab")])),
+        (r"^(?:(?<m.n>x)|(?<m.n>y))$", "y", Some(&[("m.n", "y")])),
+        (r"^(?<m.n>x)|(?<o.p>y)$", "y", Some(&[("o.p", "y")])),
+        (r"^(?<m.n>x", "x", None),
+    ];
+    let mut failed = Vec::new();
+    for (pattern, line, want) in rows {
+        let built = Grok::builder("grok:dots")
+            .pattern(*pattern)
+            .library(Library::default())
+            .dialect(Dialect::Oniguruma)
+            .build();
+        match (built, want) {
+            (Ok(g), Some(_)) => {
+                let got = parse(&g, line);
+                if got != (*want).and_then(text) {
+                    failed.push(format!("{pattern} on {line:?}: {got:?}"));
+                }
+            }
+            (Err(_), None) => {}
+            (Ok(_), None) => failed.push(format!("{pattern} built")),
+            (Err(e), Some(_)) => failed.push(format!("{pattern}: {e}")),
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// A backreference by a dotted name, which the backtracking engine reads.
+#[cfg(feature = "backtracking")]
+#[test]
+fn a_backreference_by_a_dotted_name_reads_its_group() {
+    let g = Grok::builder("grok:dots")
+        .backtracking_pattern(r"^(?<x.y>\w+) \k<x.y>$")
+        .dialect(Dialect::Oniguruma)
+        .build()
+        .unwrap();
+    assert_eq!(parse(&g, "ab ab"), text(&[("x.y", "ab")]));
+    assert_eq!(parse(&g, "ab cd"), None);
 }

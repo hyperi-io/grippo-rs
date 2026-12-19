@@ -16,7 +16,15 @@ have.
 from collections.abc import Mapping
 
 from grippo import _grippo
-from grippo._grippo import CsvReader, FormatParser, PrometheusReader, W3cReader
+from grippo._grippo import (
+    CsvReader,
+    FormatParser,
+    PrometheusReader,
+    W3cReader,
+    kv_pairs,
+    msgpack_looks_like,
+)
+from grippo._rows import PrometheusSample
 from grippo.format import access, http, syslog
 
 
@@ -49,9 +57,12 @@ __all__ = [
     "CsvReader",
     "FormatParser",
     "PrometheusReader",
+    "PrometheusSample",
     "W3cReader",
     "access",
     "http",
+    "kv_pairs",
+    "msgpack_looks_like",
     "parse",
     "parser",
     "syslog",

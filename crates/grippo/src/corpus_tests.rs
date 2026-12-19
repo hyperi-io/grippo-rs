@@ -1218,7 +1218,8 @@ fn scrub_keeps_sudos_working_directory_and_masks_a_pwd_password() {
     let mut sudo_lines = 0;
     for_each_record_of(&["syslog", "text", "mixed"], |r| {
         let line = String::from_utf8_lossy(r.bytes);
-        if !(line.contains(" sudo") && line.contains(" ; PWD=")) {
+        let tty_layout = line.contains("TTY=") || line.contains("CHROOT=");
+        if !(line.contains(" sudo") && line.contains(" ; PWD=/") && tty_layout) {
             return;
         }
         sudo_lines += 1;
@@ -1343,6 +1344,85 @@ fn json_readers_agree_with_serde_json_on_real_records() {
         },
     );
     tally.finish("json");
+}
+
+/// `unwrap_strings` over real JSON: the record it gives reads as `serde_json`
+/// reads the same walk over a parsed value, and a record with no string that
+/// holds JSON comes back as it was.
+#[cfg(feature = "json")]
+#[test]
+fn json_unwrap_agrees_with_a_serde_json_walk_on_real_records() {
+    use crate::json::{Spliced, unwrap_strings};
+    use serde_json::Value;
+
+    /// Replaces each string within `levels` containers that holds an object
+    /// or array with it, as a parsed tree is walked.
+    fn unwrap(value: &mut Value, level: usize, levels: usize) {
+        let children: Vec<&mut Value> = match value {
+            Value::Object(map) => map.values_mut().collect(),
+            Value::Array(items) => items.iter_mut().collect(),
+            _ => return,
+        };
+        if level >= levels {
+            return;
+        }
+        for child in children {
+            if let Value::String(text) = child
+                && let Ok(inner @ (Value::Object(_) | Value::Array(_))) =
+                    serde_json::from_str::<Value>(text)
+            {
+                *child = inner;
+            }
+            unwrap(child, level + 1, levels);
+        }
+    }
+
+    let mut tally = Tally::default();
+    let mut changed = 0;
+    let mut out = Vec::new();
+    for_each_record_of(&["json", "ndjson", "json-suite"], |r| {
+        let Ok(parsed) = serde_json::from_slice::<Value>(r.bytes) else {
+            return;
+        };
+        let Some(got) = tally.caught("json-unwrap", r, || {
+            out.clear();
+            unwrap_strings(r.bytes, 4, &mut out)
+                .map(|spliced| matches!(spliced, Spliced::Written(_)))
+        }) else {
+            return;
+        };
+        let wrote = match got {
+            Ok(wrote) => wrote,
+            Err(e) => {
+                tally.problem("json-unwrap", r, &format!("a valid record refused: {e}"));
+                return;
+            }
+        };
+        let mut want = parsed.clone();
+        unwrap(&mut want, 0, 4);
+        let read = if wrote {
+            changed += 1;
+            serde_json::from_slice::<Value>(&out)
+        } else {
+            Ok(parsed.clone())
+        };
+        let agrees = read.as_ref().is_ok_and(|read| *read == want);
+        if !agrees {
+            tally.problem(
+                "json-unwrap",
+                r,
+                "the unwrapped record differs from serde_json's",
+            );
+        }
+        if !wrote && want != parsed {
+            tally.problem("json-unwrap", r, "a string that holds JSON was left");
+        }
+    });
+    assert!(
+        changed >= 2,
+        "real records that hold a string with JSON in it: {changed}"
+    );
+    tally.finish("json-unwrap");
 }
 
 /// Every value a walk reaches on a real record reads as the one value type:

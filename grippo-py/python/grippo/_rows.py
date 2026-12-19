@@ -9,7 +9,8 @@
 """The rows `Report.counts()`, `Report.stand_ins()`, `skipped()` and `rules()` return.
 
 Each is a named tuple, so it reads by name and still compares equal to the
-plain tuple it holds. `Diag` and `Stats` are the rows of `grippo.expr`.
+plain tuple it holds. `Diag` and `Stats` are the rows of `grippo.expr`, and
+`PrometheusSample` is the row of `grippo.format.PrometheusReader.sample`.
 """
 
 from typing import NamedTuple
@@ -110,6 +111,22 @@ class Finding(NamedTuple):
     secret: tuple[int, int]
 
 
+class PrometheusSample(NamedTuple):
+    """One Prometheus sample line.
+
+    `labels` are the line's `(name, value)` pairs in its order, a repeated name
+    repeated. `timestamp` is as written (milliseconds in the Prometheus text
+    format, seconds in OpenMetrics), and `kind` is the type the last `# TYPE`
+    named for the sample's family.
+    """
+
+    name: str
+    labels: list[tuple[str, str]]
+    value: float
+    timestamp: float | None
+    kind: str | None
+
+
 for _row in (Count, StandIn, Skipped, RuleId, Finding):
     _row.__module__ = "grippo"
 
@@ -118,3 +135,5 @@ for _row in (Diag, Stats):
 
 for _row in (Member, RepeatedKey):
     _row.__module__ = "grippo.json"
+
+PrometheusSample.__module__ = "grippo.format"
