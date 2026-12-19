@@ -181,6 +181,7 @@ __all__ = [
     "mask_text",
     "mask_url_userinfo",
     "missing_feature",
+    "msgpack_looks_like",
     "names",
     "normalised_number",
     "number_from_hint",
@@ -4134,6 +4135,14 @@ def http_body_format(content_type: bytes | str) -> str | None:
     """Return the stock format that reads a body of media type `content_type`, or `None`.
 
     `application/json; charset=utf-8` is `ndjson`, and `+json` and `+xml` types read as JSON and XML.
+    """
+
+def msgpack_looks_like(data: bytes) -> bool:
+    """Return whether `data` opens as a MessagePack map or array and isn't UTF-8 text.
+
+    It is a sniff for choosing a decoder, and `auto` never picks `msgpack`. The first byte is 0x80
+    to 0x9f or 0xdc to 0xdf, and a 0xdc to 0xdf lead is text when the bytes are UTF-8. An array,
+    as a Fluent Bit record is, passes, and the `msgpack` parser reads only a map.
     """
 
 @final

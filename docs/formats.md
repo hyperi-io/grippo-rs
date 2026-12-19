@@ -48,7 +48,7 @@ These are named in a chain, except `xml` and `dissect`, which `auto` can find.
 
 ### Cloud, config and binary formats
 
-`auto` detects only `msgpack`, and only in a registry a caller put it in. The rest are named in a chain.
+None of these is detected, so each is named in a chain.
 
 | Name | Feature | Detected on | What it reads |
 | --- | --- | --- | --- |
@@ -58,12 +58,12 @@ These are named in a chain, except `xml` and `dissect`, which `auto` can find.
 | `yaml` | `format-yaml` | never | One YAML document an input |
 | `toml` | `format-toml` | never | One TOML document an input |
 | `http`, `headers` | `format-http` | never | An HTTP/1.x request or response, or an RFC 822 header block |
-| `msgpack` | `format-msgpack` | a map or array marker byte and bytes that aren't UTF-8 | One MessagePack map an input |
+| `msgpack` | `format-msgpack` | never | One MessagePack map an input |
 | `protobuf` | `format-protobuf` | never | One protobuf message an input |
 
 The `yaml`, `toml`, `msgpack` and `protobuf` parsers name fields as `ndjson` names them, and `protobuf` reads its message by a descriptor set from config. The config and binary formats are in [their own section](#config-and-binary-layers).
 
-`Formats::stock()` also builds `csv`, `dissect`, the cloud log parsers, `ini`, `properties`, `dotenv`, `http`, `headers`, `protobuf` and `otlp` from their settings ([the settings table](parse.md#format-settings)). The access log parsers, `logfmt`, `uri`, `query`, `prometheus`, `yaml`, `toml` and `msgpack` are built and registered by the caller. `auto` offers `msgpack` once it is registered, and a map is all it reads: an array, as Fluent Bit's records and Fluent forward messages are, is offered and declined.
+`Formats::stock()` also builds `csv`, `dissect`, the cloud log parsers, `ini`, `properties`, `dotenv`, `http`, `headers`, `protobuf` and `otlp` from their settings ([the settings table](parse.md#format-settings)). The access log parsers, `logfmt`, `uri`, `query`, `prometheus`, `yaml`, `toml` and `msgpack` are built and registered by the caller.
 
 `syslog` and `ndjson` are [Generic](parse.md#detection), so a Specific parser that fires on the same line wins: a GELF message under syslog parses as `gelf`.
 
@@ -422,7 +422,7 @@ The tree formats, YAML, TOML, MessagePack and protobuf, name fields as `ndjson` 
 
 - `yaml` reads YAML 1.2. An alias expands up to 1,024 times, and noyalib bounds its node and event counts, past which the document is `ParseError::Limit`. An integer is written in decimal and a float in its shortest form. It takes one document an input: split a stream with `multi_line` framing and `start: "---"`. A second document in one input is `Limit`, and a document that is neither a map nor null is no match. A null or empty document is `Done` with no fields.
 - `toml` writes a table's keys in key order. `[[server]]` tables are one field, `server`, the tables' JSON text. Hex, octal and binary integers are written in decimal, a date or time is hinted `Timestamp`, and `inf` and `nan` are text.
-- `msgpack` borrows strings and binary values. A number or boolean key is written as its text, and an extension value as its data bytes. Bytes after the map are `Malformed`, and nesting past 64 containers, the root counted, is `ParseError::Limit`.
+- `msgpack` borrows strings and binary values. A number or boolean key is written as its text, and an extension value as its data bytes. Bytes after the map are `Malformed`, and nesting past 64 containers, the root counted, is `ParseError::Limit`. `auto` never picks it. A transport that chooses a decoder before it has a chain asks `Msgpack::looks_like(payload)` (`grippo.format.msgpack_looks_like` in Python): a map or array marker byte (0x80 to 0x9f, 0xdc to 0xdf) on bytes that aren't UTF-8. An array, as Fluent Bit's records and Fluent forward messages are, passes it, and the parser reads only a map.
 - `protobuf` reads the descriptor set `protoc --descriptor_set_out` writes, in base64 as `descriptors` in settings, with the full name of the message as `message`. An enum writes its value's name, a map field `<field>.<key>` in key order, and bytes their raw bytes. A field left at its default writes nothing. In a field of JSON text an `int64` or `uint64` is a string, as protobuf's JSON mapping writes one.
 
 ## HTTP messages

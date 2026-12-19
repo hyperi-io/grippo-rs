@@ -669,21 +669,22 @@ fn every_stock_parser_has_an_estimate() {
 
 /// A zlib stream and a raw snappy block have no marker, so their signatures
 /// ask the format's header, and a `MessagePack` map or array opens with a
-/// marker byte that UTF-8 text can share. None of the labelled corpus lines
-/// opens as any of them, and a line compressed into either of the first two,
-/// or packed as `MessagePack`, still does. Nor does any other record of the
-/// committed corpus open as `MessagePack`.
+/// marker byte that UTF-8 text can share, so `Msgpack::looks_like` asks the
+/// bytes too. None of the labelled corpus lines opens as any of them, and a
+/// line compressed into either of the first two, or packed as `MessagePack`,
+/// still does. Nor does any other record of the committed corpus look like
+/// `MessagePack`.
 #[cfg(all(feature = "decode-zlib", feature = "decode-snappy"))]
 #[test]
 fn no_corpus_line_opens_as_a_zlib_stream_a_snappy_block_or_messagepack() {
     use std::io::Write;
 
     use crate::sub::formats::decode::{Codec, Decoder};
+    #[cfg(feature = "format-msgpack")]
+    use crate::sub::formats::format::msgpack::Msgpack;
 
     let zlib = Decoder::new(Codec::Zlib);
     let snappy = Decoder::new(Codec::SnappyRaw);
-    #[cfg(feature = "format-msgpack")]
-    let msgpack = crate::sub::formats::format::msgpack::Msgpack::new();
     let mut claimed: Vec<String> = Vec::new();
     let mut lines = 0_usize;
     let mut unclaimed: Vec<String> = Vec::new();
@@ -717,7 +718,7 @@ fn no_corpus_line_opens_as_a_zlib_stream_a_snappy_block_or_messagepack() {
                 )]);
                 let mut packed = Vec::new();
                 rmpv::encode::write_value(&mut packed, &record).unwrap();
-                if !msgpack.signature().may_match(&packed) {
+                if !Msgpack::looks_like(&packed) {
                     unclaimed.push(format!("msgpack, a {format} line"));
                 }
             }
@@ -732,7 +733,7 @@ fn no_corpus_line_opens_as_a_zlib_stream_a_snappy_block_or_messagepack() {
             .iter()
             .filter(|s| s.mode == Mode::Committed)
         {
-            // Fluent Bit's records are the one file the signature should claim.
+            // Fluent Bit's records are the one file that looks like `MessagePack`.
             for file in source
                 .files
                 .iter()
@@ -747,9 +748,9 @@ fn no_corpus_line_opens_as_a_zlib_stream_a_snappy_block_or_messagepack() {
                 };
                 for &(line, record) in chosen {
                     records += 1;
-                    if msgpack.signature().may_match(record) {
+                    if Msgpack::looks_like(record) {
                         claimed.push(format!(
-                            "msgpack claims {}/{}:{line}: {:x?}",
+                            "msgpack takes {}/{}:{line}: {:x?}",
                             source.id,
                             file.path,
                             &record[..record.len().min(16)]
