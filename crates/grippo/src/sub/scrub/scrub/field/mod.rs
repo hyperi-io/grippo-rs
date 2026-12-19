@@ -2633,18 +2633,29 @@ fn key_cover(text: &str, head: &Head, open: usize) -> Cover {
 /// Whether the `PWD=` at `head` is the working directory in a `sudo` log entry.
 ///
 /// sudo writes `user : TTY=pts/0 ; PWD=/var/www/app ; USER=root ; COMMAND=...`,
-/// the `PWD` field after `TTY` (or `CHROOT` when set) and before `USER`, each
-/// field set off by ` ; `. Only that layout is read, so a connection string's
-/// `Uid=sa;PWD=secret;` and a lower-case `pwd=` stay credentials.
+/// each field set off by ` ; ` and `PWD` straight before `USER`. Before `PWD`
+/// sit, each only when set, the reason the entry was logged, a message with no
+/// `=`, then `HOST`, `TTY` and `CHROOT`, so with none of them `PWD` opens the entry as in
+/// `alice : PWD=/ ; USER=root`. Only that layout is read, so a connection
+/// string's `Uid=sa;PWD=secret;` and a lower-case `pwd=` stay credentials.
 fn is_sudo_cwd(text: &str, head: &Head) -> bool {
     if &text[head.start..head.key_end] != "PWD" {
         return false;
     }
-    let Some(before) = text[..head.start].strip_suffix(" ; ") else {
-        return false;
+    let before = &text[..head.start];
+    let follows_sudo_field = if let Some(user) = before.strip_suffix(" : ") {
+        ends_user_name(user)
+    } else if let Some(prior) = before.strip_suffix(" ; ") {
+        let (field, after_user) = sudo_field(prior);
+        let last = field.rsplit(' ').next().unwrap_or_default();
+        let named = ["TTY=", "CHROOT=", "HOST="]
+            .iter()
+            .any(|k| last.starts_with(k));
+        named || (after_user && !field.contains('='))
+    } else {
+        false
     };
-    let field = before.rsplit(' ').next().unwrap_or_default();
-    if !(field.starts_with("TTY=") || field.starts_with("CHROOT=")) {
+    if !follows_sudo_field {
         return false;
     }
     // Only as far as the next ` ; ` on the line, so a line of many is read once.
@@ -2658,6 +2669,27 @@ fn is_sudo_cwd(text: &str, head: &Head) -> bool {
         }
     }
     false
+}
+
+/// Whether `text` ends with the user name sudo writes before ` : `.
+fn ends_user_name(text: &str) -> bool {
+    text.ends_with(|c: char| !c.is_whitespace())
+}
+
+/// The sudo field ending `prior`, back to the ` ; ` or ` : ` before it or the
+/// line's start, and whether the ` : ` after a user name opens it.
+fn sudo_field(prior: &str) -> (&str, bool) {
+    let bytes = prior.as_bytes();
+    for at in memchr::memrchr3_iter(b';', b':', b'\n', bytes) {
+        if bytes[at] == b'\n' {
+            return (&prior[at + 1..], false);
+        }
+        if at > 0 && bytes[at - 1] == b' ' && bytes.get(at + 1) == Some(&b' ') {
+            let after_user = bytes[at] == b':' && ends_user_name(&prior[..at - 1]);
+            return (&prior[at + 2..], after_user);
+        }
+    }
+    (prior, false)
 }
 
 /// A character that can be part of a key in text: a letter or digit of any

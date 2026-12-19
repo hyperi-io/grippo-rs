@@ -1218,7 +1218,7 @@ fn scrub_keeps_sudos_working_directory_and_masks_a_pwd_password() {
     let mut sudo_lines = 0;
     for_each_record_of(&["syslog", "text", "mixed"], |r| {
         let line = String::from_utf8_lossy(r.bytes);
-        if !(line.contains(" sudo") && line.contains(" ; PWD=")) {
+        if !(line.contains(" sudo") && (line.contains(" ; PWD=") || line.contains(" : PWD="))) {
             return;
         }
         sudo_lines += 1;

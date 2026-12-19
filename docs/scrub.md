@@ -697,7 +697,7 @@ Where a command ends:
 - A quote right after a credential key that closes the quote the key opened, with another pair after it, ends an empty value, so `msg="password: " other=visible` keeps `other=visible`. Where the quote is left open on the rest of the line it opens the value instead, so `x='password: ' a="hunter2"'` masks `hunter2`. Inside a JSON string a `\"` string left open after it masks to the close of that string.
 - A closed `"` or `'` stays around the mask: `password="x"` becomes `password="[MASK]"`. A custom mask is escaped for the quotes it sits in.
 - A credential pair's value that is exactly a boolean literal holds one bit and stays. The literals are `true`, `false`, `yes`, `no`, `on`, `off`, `0` and `1`, in any case, quoted or bare, so `TrustServerCertificate=no` and `password=yes` are left. A structured field under a credential name is still masked.
-- `PWD=` in a sudo entry, `TTY=pts/0 ; PWD=/var/www/app ; USER=root`, is the working directory and is left alone. A `PWD=` anywhere else, a connection string's `Uid=sa;PWD=...;` included, is a password.
+- `PWD=` in a sudo entry, `alice : PWD=/ ; USER=root` with or without `TTY=pts/0 ; ` first, is the working directory. A `PWD=` anywhere else, a connection string's `Uid=sa;PWD=...;` included, is a password.
 
 ## Text, names and repeat scrubs
 
