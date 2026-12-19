@@ -597,7 +597,7 @@ def test_whatwg_accessors_and_value_semantics() -> None:
     assert url.query_pairs() == [("x", "1"), ("x", "2")]
     assert url == whatwg.parse("http://example.com/b?x=1&x=2#f")
     assert len({url, whatwg.parse("http://example.com/b?x=1&x=2#f")}) == 1
-    assert "example.com" in repr(url)
+    assert repr(url) == "WhatwgUri('http://example.com/b?x=1&x=2#f')"
     assert whatwg.parse("/relative") is None
     assert whatwg.parse("") is None
 
