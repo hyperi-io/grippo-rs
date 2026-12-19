@@ -865,6 +865,33 @@ def test_http_body_format_names_the_stock_parser(
         formats.http.body_format(5)  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize(
+    ("data", "want"),
+    [
+        (bytes([0x81, 0xA1, 0x61, 0x01]), True),
+        (bytes([0x92, 0x01, 0x02]), True),
+        (bytes([0xDE, 0x00, 0x01, 0xA1, 0x61, 0x01]), True),
+        (bytes([0xDC, 0x90, 0x61, 0xFF]), True),
+        ("\u0710\u0720\u0717".encode(), False),
+        (b'{"a":1}', False),
+        (bytes([0xC0]), False),
+        (b"", False),
+    ],
+)
+def test_msgpack_looks_like_takes_a_map_or_array_marker_on_bytes_that_arent_text(
+    data: bytes, want: bool
+) -> None:
+    assert formats.msgpack_looks_like(data) is want
+    with pytest.raises(TypeError):
+        formats.msgpack_looks_like("text")  # type: ignore[arg-type]
+
+
+def test_auto_never_picks_msgpack() -> None:
+    plan = ParsePlan("auto")
+    for data in (bytes([0x81, 0xA1, 0x61, 0x01]), bytes([0x80]), b"\x80 caf\xe9"):
+        assert plan.parse(data).format != "msgpack"
+
+
 def test_a_w3c_file_reads_by_its_fields_line() -> None:
     reader = formats.W3cReader()
     assert reader.names is None

@@ -18,10 +18,8 @@
 //! after the map are `Malformed`. Nesting past 64 containers, the root
 //! counted, is `ParseError::Limit`.
 //!
-//! `auto` offers it, in a registry that holds it, on a map or array marker
-//! byte and bytes that aren't UTF-8, so `signature().may_match(payload)`
-//! answers whether a payload is `MessagePack`. It reads only a map: an array is
-//! offered and declined.
+//! `auto` never picks it: [`Msgpack::looks_like`] is the sniff for a transport
+//! that chooses a decoder before it has a chain.
 
 use std::borrow::Cow;
 
@@ -41,12 +39,6 @@ pub struct Msgpack {
     signature: Signature,
 }
 
-/// Whether `span` isn't UTF-8. No UTF-8 starts with a byte from 0x80 to 0xc1,
-/// which settles a fixmap or fixarray without a scan.
-const fn not_text(span: &[u8]) -> bool {
-    matches!(span.first(), Some(0x80..=0xc1)) || std::str::from_utf8(span).is_err()
-}
-
 impl Default for Msgpack {
     fn default() -> Self {
         Self::new()
@@ -58,15 +50,29 @@ impl Msgpack {
     ///
     /// # Panics
     ///
-    /// Never: the signature's literals are fixed and non-empty.
+    /// Never: an empty signature always builds.
     #[must_use]
     pub fn new() -> Self {
-        let signature = Signature::builder()
-            .anchored((0x80..=0x9f_u8).chain(0xdc..=0xdf).map(|marker| [marker]))
-            .verify(|span, _| not_text(span))
-            .build()
-            .unwrap_or_else(|_| unreachable!("invariant: the marker literals are non-empty"));
+        let signature = super::empty_signature();
         Self { signature }
+    }
+
+    /// Whether `payload` opens as a `MessagePack` map or array and isn't UTF-8
+    /// text: the sniff for a transport that chooses a decoder, not detection.
+    ///
+    /// The first byte is a fixmap or fixarray (0x80 to 0x9f), or an array or map
+    /// 16 or 32 marker (0xdc to 0xdf). A 0x80 to 0xbf byte can't start UTF-8, so
+    /// those leads need no scan. A 0xdc to 0xdf byte also starts a two-byte
+    /// character, so those leads are text unless the bytes fail UTF-8 later.
+    /// The parser reads a map, and an array such as a Fluent Bit record passes
+    /// here and is no match there.
+    #[must_use]
+    pub const fn looks_like(payload: &[u8]) -> bool {
+        match payload.first() {
+            Some(0x80..=0x9f) => true,
+            Some(0xdc..=0xdf) => std::str::from_utf8(payload).is_err(),
+            _ => false,
+        }
     }
 }
 
@@ -178,12 +184,6 @@ impl Parser for Msgpack {
 
     fn signature(&self) -> &Signature {
         &self.signature
-    }
-
-    /// A map of 32K entries or more can hold bytes that read as UTF-8, which
-    /// the signature rules out for `auto`.
-    fn gated_by_signature(&self) -> bool {
-        false
     }
 
     fn parse<'a>(
@@ -414,18 +414,13 @@ mod tests {
         }
     }
 
-    /// Whether the signature claims `bytes`.
-    fn claims(bytes: &[u8]) -> bool {
-        Msgpack::new().signature().may_match(bytes)
-    }
-
     /// A map or array marker opens `MessagePack` unless the bytes are UTF-8
     /// text, which a 0xdc to 0xdf marker can also open.
     #[test]
-    fn the_signature_claims_a_map_or_array_marker_on_bytes_that_arent_text() {
+    fn looks_like_takes_a_map_or_array_marker_on_bytes_that_arent_text() {
         for first in 0..=u8::MAX {
             assert_eq!(
-                claims(&[first, 0xff]),
+                Msgpack::looks_like(&[first, 0xff]),
                 matches!(first, 0x80..=0x9f | 0xdc..=0xdf),
                 "{first:#04x}"
             );
@@ -453,15 +448,15 @@ mod tests {
             (&[0xdc, 0x90, b'a', 0xff], true),
         ];
         for &(bytes, want) in cases {
-            assert_eq!(claims(bytes), want, "{bytes:x?}");
+            assert_eq!(Msgpack::looks_like(bytes), want, "{bytes:x?}");
         }
     }
 
     /// Fluent Bit's 10,000 records, each an `[EventTime, {..}]` array, and
-    /// every encoding in the `MessagePack` test suite: a map or an array is
-    /// claimed, and a number, string or nil is not.
+    /// every encoding in the `MessagePack` test suite: a map or an array
+    /// looks like `MessagePack`, and a number, string or nil doesn't.
     #[test]
-    fn real_messagepack_is_claimed_by_its_marker() {
+    fn real_messagepack_looks_like_it_by_its_marker() {
         let stream = grippo_testkit::corpus::file_bytes(
             "fluent-bit-msgpack",
             "tests/internal/data/mp/apache_10k.mp",
@@ -472,7 +467,7 @@ mod tests {
             let whole = rest;
             rmpv::decode::read_value_ref(&mut rest).unwrap();
             let record = &whole[..whole.len() - rest.len()];
-            assert!(claims(record), "record {records}: {record:x?}");
+            assert!(Msgpack::looks_like(record), "record {records}: {record:x?}");
             records += 1;
         }
         assert_eq!(records, 10_000);
@@ -482,7 +477,7 @@ mod tests {
             "dist/msgpack-test-suite.json",
         );
         let suite: serde_json::Value = serde_json::from_slice(&suite).unwrap();
-        let (mut claimed, mut refused) = (0_usize, 0_usize);
+        let (mut sniffed, mut refused) = (0_usize, 0_usize);
         for case in suite
             .as_object()
             .unwrap()
@@ -497,17 +492,17 @@ mod tests {
                     .map(|byte| u8::from_str_radix(byte, 16).unwrap())
                     .collect();
                 let opens_one = matches!(encoding[0], 0x80..=0x9f | 0xdc..=0xdf);
-                assert_eq!(claims(&encoding), opens_one, "{encoding:x?}");
+                assert_eq!(Msgpack::looks_like(&encoding), opens_one, "{encoding:x?}");
                 if opens_one {
-                    claimed += 1;
+                    sniffed += 1;
                 } else {
                     refused += 1;
                 }
             }
         }
         assert!(
-            claimed > 20 && refused > 100,
-            "{claimed} claimed, {refused} not"
+            sniffed > 20 && refused > 100,
+            "{sniffed} sniffed, {refused} not"
         );
     }
 

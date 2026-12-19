@@ -22,6 +22,7 @@ from grippo._grippo import (
     PrometheusReader,
     W3cReader,
     kv_pairs,
+    msgpack_looks_like,
 )
 from grippo._rows import PrometheusSample
 from grippo.format import access, http, syslog
@@ -61,6 +62,7 @@ __all__ = [
     "access",
     "http",
     "kv_pairs",
+    "msgpack_looks_like",
     "parse",
     "parser",
     "syslog",

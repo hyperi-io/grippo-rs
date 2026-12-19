@@ -87,6 +87,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(format_parser, m)?)?;
     m.add_function(wrap_pyfunction!(http_body_format, m)?)?;
     m.add_function(wrap_pyfunction!(kv_pairs, m)?)?;
+    m.add_function(wrap_pyfunction!(msgpack_looks_like, m)?)?;
     Ok(())
 }
 
@@ -1474,6 +1475,12 @@ impl W3cReader {
 fn http_body_format(content_type: &Bound<'_, PyAny>) -> PyResult<Option<&'static str>> {
     let input = Input::of(content_type)?;
     Ok(http::body_format(input.bytes()))
+}
+
+/// Whether `data` opens as a `MessagePack` map or array and isn't UTF-8 text.
+#[pyfunction]
+fn msgpack_looks_like(data: &[u8]) -> bool {
+    msgpack::Msgpack::looks_like(data)
 }
 
 // Python allocates objects 16-byte aligned, so a pyclass can't need more.

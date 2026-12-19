@@ -412,6 +412,44 @@ fn a_checked_signature_gives_its_function_the_limit_and_has_no_price() {
     }
 }
 
+/// Accepts a span of two or more bytes.
+fn longer_than_one(span: &[u8], _: usize) -> bool {
+    span.len() > 1
+}
+
+/// A signature of one-byte anchors and no literal to search for is settled on
+/// the span's first byte and its verify, as the anchors compared one by one
+/// settle it, folded or not.
+#[test]
+fn one_byte_anchors_are_settled_by_the_first_byte_and_the_verify() {
+    let anchors: [&[u8]; 4] = [b"a", b"Z", &[0x80], &[0xff]];
+    for folded in [false, true] {
+        for checked in [false, true] {
+            let mut builder = Signature::builder()
+                .anchored(anchors)
+                .ascii_case_insensitive(folded);
+            if checked {
+                builder = builder.verify(longer_than_one);
+            }
+            let sig = builder.build().unwrap();
+            assert!(!sig.may_match(b""), "folded {folded}, checked {checked}");
+            for first in 0..=u8::MAX {
+                let opens = anchors
+                    .iter()
+                    .any(|a| a[0] == first || (folded && a[0].eq_ignore_ascii_case(&first)));
+                for span in [&[first][..], &[first, 0]] {
+                    let want = opens && (!checked || span.len() > 1);
+                    assert_eq!(
+                        sig.may_match(span),
+                        want,
+                        "{span:x?}, folded {folded}, checked {checked}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Accepts a hit at offset 4 and nowhere else.
 fn only_at_four(_: &[u8], at: usize) -> bool {
     at == 4
