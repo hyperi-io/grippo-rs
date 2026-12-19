@@ -34,9 +34,9 @@ const SHORT_RUN: u32 = 4;
 /// before the delimiter dropped when `strip`, an empty one skipped. A line over
 /// `max`, before its `\r`s are dropped, stops the run at its start.
 ///
-/// On `x86_64` a buffer whose first line is long, its first 256 bytes holding no
-/// delimiter, is read by `skipped`. Any other buffer, and every buffer on another
-/// architecture, is read by [`masked`].
+/// A buffer whose first line is long, its first 256 bytes holding no delimiter,
+/// is read by `skipped`, and any other by [`masked`].
+#[cfg(target_arch = "x86_64")]
 #[inline]
 pub(crate) fn delimited<'b>(
     buf: &'b [u8],
@@ -45,20 +45,80 @@ pub(crate) fn delimited<'b>(
     max: usize,
     each: impl FnMut(&'b [u8]),
 ) -> Stop {
-    #[cfg(target_arch = "x86_64")]
+    if buf
+        .first_chunk::<LONG>()
+        .is_some_and(|head| !any_equal(head, u8x32::splat(delimiter)))
     {
-        if buf
-            .first_chunk::<LONG>()
-            .is_some_and(|head| !any_equal(head, u8x32::splat(delimiter)))
-        {
-            return skipped(buf, delimiter, strip, max, each);
-        }
+        return skipped(buf, delimiter, strip, max, each);
     }
     masked(buf, delimiter, strip, max, each)
 }
 
+/// The records between `delimiter`s at the front of `buf`, each with its `\r`s
+/// before the delimiter dropped when `strip`, an empty one skipped. A line over
+/// `max`, before its `\r`s are dropped, stops the run at its start.
+#[cfg(not(target_arch = "x86_64"))]
+#[inline]
+pub(crate) fn delimited<'b>(
+    buf: &'b [u8],
+    delimiter: u8,
+    strip: bool,
+    max: usize,
+    mut each: impl FnMut(&'b [u8]),
+) -> Stop {
+    let mut start = 0;
+    // One line from `start` to `end`, `false` when it is over the cap.
+    let mut line = |start: &mut usize, end: usize| {
+        let line = &buf[*start..end];
+        if line.len() > max {
+            return false;
+        }
+        *start = end + 1;
+        let line = match line {
+            [line @ .., b'\r'] if strip => trim_crs(line),
+            _ => line,
+        };
+        if !line.is_empty() {
+            each(line);
+        }
+        true
+    };
+    let (blocks, tail) = buf.as_chunks::<64>();
+    for block in blocks {
+        // The block's offset from its address, so the loop carries no counter.
+        let base = block.as_ptr().addr() - buf.as_ptr().addr();
+        let mut bits = eq_mask(block, delimiter);
+        while let Some(bit) = bits.lowest_one() {
+            if !line(&mut start, base + bit as usize) {
+                return (start, 0);
+            }
+            bits &= bits - 1;
+        }
+    }
+    if !tail.is_empty() {
+        let base = buf.len() - tail.len();
+        let mut bits = buf.last_chunk::<64>().map_or_else(
+            || {
+                // No byte of the padding is the delimiter.
+                let mut padded = [!delimiter; 64];
+                padded[..tail.len()].copy_from_slice(tail);
+                eq_mask(&padded, delimiter)
+            },
+            |last| eq_mask(last, delimiter) >> (64 - tail.len()),
+        );
+        while let Some(bit) = bits.lowest_one() {
+            if !line(&mut start, base + bit as usize) {
+                return (start, 0);
+            }
+            bits &= bits - 1;
+        }
+    }
+    (start, buf.len() - start)
+}
+
 /// One line, its `\r`s dropped when `strip`, given to `each` unless it is
 /// empty.
+#[cfg(target_arch = "x86_64")]
 #[allow(
     clippy::inline_always,
     reason = "the mask loop gives every line, so a call a line adds its own instructions"
@@ -76,6 +136,7 @@ fn give<'b>(line: &'b [u8], strip: bool, each: &mut impl FnMut(&'b [u8])) {
 
 /// [`delimited`] a 64-byte block at a time, every delimiter in a block from one
 /// mask.
+#[cfg(target_arch = "x86_64")]
 #[allow(
     clippy::inline_always,
     reason = "out of line, a buffer of one line would pay a call for the mask loop"
@@ -129,6 +190,7 @@ fn masked<'b>(
 
 /// The mask of `tail`, a buffer under 64 bytes, read as a block that no byte of
 /// the padding after it matches.
+#[cfg(target_arch = "x86_64")]
 #[cold]
 #[inline(never)]
 fn padded_mask(tail: &[u8], delimiter: u8) -> u64 {
