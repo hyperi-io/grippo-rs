@@ -58,6 +58,7 @@
 - `scrub::LogFp::ALL` is a `&'static [LogFp]`. `log_fp` and `skip_log_fp` take any iterator of `LogFp` or `&LogFp`, so `log_fp(LogFp::ALL)` still reads.
 - `grippo::parse` exports `EditSink`, `FieldEdits` and `Scope`.
 - `Parser::parse_counted` is `#[doc(hidden)]`, outside the API a release keeps stable. A custom parser implements `parse` and keeps the default.
+- `record::KeyPath`, which `Walk::walk_named` passes with each name, is `#[doc(hidden)]` too. It takes a `KeyVisit`, `&mut dyn FnMut(&str) -> ControlFlow<()>`, and returns a `ControlFlow<()>`, where the 0.5 prereleases' took `&mut dyn FnMut(&str)` and returned nothing. A `walk_named` that builds one writes `|visit: KeyVisit<'_>| keys.try_for_each(|key| visit(key))`, and the visit returns `Break` once it needs no more keys.
 
 ### Values and frames
 
