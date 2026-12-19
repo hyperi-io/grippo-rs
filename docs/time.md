@@ -187,7 +187,9 @@ Dates are chrono's proleptic Gregorian ones, but an instant has to be one jiff h
 
 ## Instants to text
 
-`time::render(ts, &format, &zone)` writes an instant in a zone, and `render_into` appends to a `String` you keep.
+`time::render(ts, &format, &zone)` writes an instant in a zone, and `render_into` appends to a `String` you keep. `Timestamp` and `TimeZone` are re-exported from `grippo::time`, so a caller needs no `jiff` dependency of its own.
+
+An instant that comes as seconds and nanoseconds goes through `render_parts(secs, nanos, &format, &zone)`, which takes a nanosecond count of a second to under two as a leap second. On the last second of a minute `Rfc3339` writes it as second 60 (`2016-12-31T23:59:60.5Z`), where an instant can't hold it. Any other format, second or count is `TimeError::Range`. Reading stays as it was: `:60` reads as `:59`.
 
 - `Rfc3339(fraction)` - `2026-11-30T10:00:00.000+10:00`, with `Z` for a zero offset. An offset's seconds are cut, and the time is the one at the cut offset
 - `EpochSeconds` - `1764496800`, and the fraction where the instant has one, sign on the whole: `-0.5` is half a second before 1970

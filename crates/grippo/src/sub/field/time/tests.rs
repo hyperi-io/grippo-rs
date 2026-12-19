@@ -2975,6 +2975,120 @@ fn the_consumer_date_tests_read_and_write_the_same() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
+/// 2016-12-31T23:59:59Z, the second before the leap second that ended that year.
+const BEFORE_LEAP: i64 = 1_483_228_799;
+
+/// A leap second is the last second of a minute with a count of a second or more past it.
+#[test]
+fn render_parts_writes_a_leap_second_as_second_60() {
+    use Fraction::{Digits, Groups, Trimmed};
+    use RangeError::{Instant, Second};
+    let rfc = RenderFormat::Rfc3339;
+    let rows: &[(i64, u32, RenderFormat, i32, Result<&str, RangeError>)] = &[
+        (
+            BEFORE_LEAP,
+            1_000_000_000,
+            rfc(Digits(0)),
+            0,
+            Ok("2016-12-31T23:59:60Z"),
+        ),
+        (
+            BEFORE_LEAP,
+            1_500_000_000,
+            rfc(Digits(3)),
+            0,
+            Ok("2016-12-31T23:59:60.500Z"),
+        ),
+        (
+            BEFORE_LEAP,
+            1_999_999_999,
+            rfc(Digits(9)),
+            0,
+            Ok("2016-12-31T23:59:60.999999999Z"),
+        ),
+        (
+            BEFORE_LEAP,
+            1_500_000_000,
+            rfc(Trimmed(0)),
+            39_600,
+            Ok("2017-01-01T10:59:60.5+11:00"),
+        ),
+        (
+            BEFORE_LEAP,
+            1_500_000_000,
+            rfc(Groups(0)),
+            -19_800,
+            Ok("2016-12-31T18:29:60.500-05:30"),
+        ),
+        // The offset's seconds are cut, as for any instant.
+        (
+            BEFORE_LEAP,
+            1_000_000_000,
+            rfc(Digits(0)),
+            30,
+            Ok("2016-12-31T23:59:60Z"),
+        ),
+        // Before 1970 the last second of a minute is still second 59.
+        (
+            -1,
+            1_250_000_000,
+            rfc(Digits(2)),
+            0,
+            Ok("1969-12-31T23:59:60.25Z"),
+        ),
+        // Under a second it is an instant like any other.
+        (
+            BEFORE_LEAP,
+            999_999_999,
+            rfc(Digits(3)),
+            0,
+            Ok("2016-12-31T23:59:59.999Z"),
+        ),
+        (
+            BEFORE_LEAP + 1,
+            0,
+            rfc(Digits(0)),
+            0,
+            Ok("2017-01-01T00:00:00Z"),
+        ),
+        // Not a leap second: another second of the minute, two seconds or more, a form with no second 60.
+        (
+            BEFORE_LEAP - 1,
+            1_000_000_000,
+            rfc(Digits(0)),
+            0,
+            Err(Second),
+        ),
+        (BEFORE_LEAP, 2_000_000_000, rfc(Digits(0)), 0, Err(Second)),
+        (BEFORE_LEAP, u32::MAX, rfc(Digits(0)), 0, Err(Second)),
+        (
+            BEFORE_LEAP,
+            1_000_000_000,
+            RenderFormat::EpochSeconds,
+            0,
+            Err(Second),
+        ),
+        (
+            BEFORE_LEAP,
+            1_000_000_000,
+            RenderFormat::Date,
+            0,
+            Err(Second),
+        ),
+        (i64::MAX, 0, rfc(Digits(0)), 0, Err(Instant)),
+        (i64::MIN, 0, rfc(Digits(0)), 0, Err(Instant)),
+    ];
+    for (secs, nanos, format, offset, want) in rows {
+        let zone = zone_at(*offset);
+        let want = (*want).map(str::to_owned).map_err(TimeError::Range);
+        assert_eq!(
+            render_parts(*secs, *nanos, format, &zone),
+            want,
+            "{secs} + {nanos} ns in {format:?} at {offset}"
+        );
+    }
+}
+
 #[test]
 fn a_render_format_built_from_text_fails_at_build() {
     use StrptimeDialect::{Java, Jiff, PercentL};

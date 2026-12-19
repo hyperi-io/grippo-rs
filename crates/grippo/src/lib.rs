@@ -157,8 +157,10 @@ pub mod time {
         Fraction, IsoProfile, JavaPattern, RangeError, ReadOptions, RecordContext, RenderFormat,
         Resolution, Stamp, StrftimeFormat, StrptimeDialect, StrptimeFormat, TimeDefaults,
         TimeError, TimeFormat, TimeReader, YearRule, ZoneError, ZoneFallback, ZoneFrom, ZoneNames,
-        parse, parse_any, parse_value, render, render_into,
+        parse, parse_any, parse_value, render, render_into, render_parts, render_parts_into,
     };
+    pub use jiff::Timestamp;
+    pub use jiff::tz::TimeZone;
 }
 
 /// Grok: a regex written with named sub-patterns.

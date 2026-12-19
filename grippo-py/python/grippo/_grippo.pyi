@@ -206,6 +206,7 @@ __all__ = [
     "time_parse_any",
     "time_parse_value",
     "time_render",
+    "time_render_parts",
     "uri_extension",
     "uri_java_parts",
     "uri_percent_decode",
@@ -2380,6 +2381,22 @@ def time_render(
 
     Raises:
         TimeError: For an instant a strftime directive can't write.
+    """
+
+def time_render_parts(
+    secs: int, nanos: int, format: RenderFormat, zone: _ZoneLike | None = None
+) -> str:
+    """Return `secs` seconds and `nanos` nanoseconds after 1970 written as `format` writes it.
+
+    A `nanos` of a second to under two, on the last second of a minute, is a
+    leap second: `RenderFormat.rfc3339` writes it as second 60, such as
+    `2016-12-31T23:59:60.5Z`. `zone` defaults to UTC.
+
+    Raises:
+        TimeError: For a `nanos` of a second or more that is not a leap second
+            in an RFC 3339 format, and for a `secs` outside the instants
+            grippo holds.
+        OverflowError: For a `secs` past 64 bits or a `nanos` past 32.
     """
 
 def number_read(
