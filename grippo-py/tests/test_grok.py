@@ -577,7 +577,9 @@ def test_a_parser_prices_itself_as_the_cost_table_does(name: str) -> None:
 
 
 def test_a_list_of_patterns_and_a_backtracking_one_have_no_single_price() -> None:
-    assert Grok("g", "%{IP:ip} %{WORD:w}").cost() is not None
+    # The cost table holds x86_64 rows only, so no grok has a price elsewhere.
+    priced = any(grippo.cost.of(name) is not None for name in grippo.cost.primitives())
+    assert (Grok("g", "%{IP:ip} %{WORD:w}").cost() is not None) == priced
     assert Grok("g", ["%{IP:ip}", "%{WORD:w}"]).cost() is None
     assert Grok("g", ["^%{INT:n}$", "%{WORD:w}(?=!)"], backtracking=[1]).cost() is None
 
