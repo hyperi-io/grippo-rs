@@ -4329,6 +4329,20 @@ fn headers_brackets_escaped_keys_spaced_names_and_flags_mask_their_value_only() 
             r#"C:\temp\new name="sec\tret"; value="hunter2""#,
             format!(r#"C:\temp\new name="sec\tret"; value="{MASK}""#),
         ),
+        ("%70assword=x", format!("%70assword={MASK}")),
+        ("api%5Fkey=x", format!("api%5Fkey={MASK}")),
+        (
+            r#"value="hunter2"; name="sec\tret""#,
+            format!(r#"value="{MASK}"; name="sec\tret""#),
+        ),
+        (
+            r"name='sec\tret'; value='hunter2'",
+            format!(r"name='sec\tret'; value='{MASK}'"),
+        ),
+        (
+            r#"{"msg":"{\"sec\\tret\":\"hunter2\"}"}"#,
+            format!(r#"{{"msg":"{{\"sec\\tret\":\"{MASK}\"}}"}}"#),
+        ),
         (
             r#"D:\logs\app opened name="api\nkey"; value="hunter2""#,
             format!(r#"D:\logs\app opened name="api\nkey"; value="{MASK}""#),
