@@ -8,6 +8,8 @@
 
 """Types for the compiled binding."""
 
+import datetime
+import zoneinfo
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from ipaddress import IPv4Address, IPv6Address
 from typing import Literal, Self, TypeAlias, final
@@ -87,6 +89,30 @@ __all__ = [
     "windows_normalized",
     "windows_powershell_args",
     "windows_powershell_normalized",
+    "Cost",
+    "FpEstimate",
+    "Linear",
+    "NO_THRESHOLD",
+    "REFERENCE_BYTES",
+    "RenderFormat",
+    "Stamp",
+    "TimeFormat",
+    "TimeReader",
+    "Zone",
+    "ZoneNames",
+    "cost_of",
+    "cost_primitives",
+    "fp_all",
+    "fp_definition_hash",
+    "fp_of",
+    "fp_of_in",
+    "number_from_hint",
+    "number_read",
+    "number_value",
+    "time_parse",
+    "time_parse_any",
+    "time_parse_value",
+    "time_render",
 ]
 
 FIELD_NAMES: tuple[str, ...]
@@ -1338,3 +1364,516 @@ class IpSet:
         """
 
     def __contains__(self, ip: str | IPv4Address | IPv6Address, /) -> bool: ...
+REFERENCE_BYTES: int
+NO_THRESHOLD: int
+
+_IsoProfileName: TypeAlias = Literal["grok", "java_strict", "strict"]
+_EpochUnitName: TypeAlias = Literal[
+    "seconds",
+    "millis",
+    "micros",
+    "nanos",
+    "auto",
+    "filetime",
+    "dotnet_ticks",
+    "webkit",
+    "cocoa",
+    "hfs_plus",
+    "excel1904",
+    "julian_day",
+    "modified_julian_day",
+    "ole_date",
+]
+_DialectName: TypeAlias = Literal[
+    "jiff", "percent_l", "ctime", "percent_n", "java", "java_strict", "chrono"
+]
+_ZoneLike: TypeAlias = str | bytes | Zone | zoneinfo.ZoneInfo | datetime.timezone
+_InstantLike: TypeAlias = Stamp | datetime.datetime | int
+_TimeValue: TypeAlias = str | bytes | int | float
+_YearRuleName: TypeAlias = Literal["nearest", "this_year"]
+
+@final
+class Zone:
+    """A time zone: a database zone, a fixed offset or a POSIX rule."""
+
+    def __new__(cls, text: _ZoneLike, *, names: ZoneNames | None = None) -> Self:
+        """Read `text` as `names` reads a zone setting.
+
+        An alias comes first, then `UTC` or an offset such as `+10:00`, a
+        database id such as `Australia/Sydney`, and a POSIX TZ string. The
+        database is the one bundled with grippo, so every host reads the same.
+
+        Raises:
+            ZoneError: For text that names no zone.
+            TypeError: For an object that isn't a zone.
+        """
+
+    @property
+    def name(self) -> str | None:
+        """Return the database id, or None for a fixed offset or a POSIX rule."""
+
+    def offset_at(self, at: _InstantLike) -> datetime.timedelta:
+        """Return the offset in force at `at`.
+
+        Raises:
+            ValueError: For a naive `datetime`.
+        """
+
+@final
+class ZoneNames:
+    """How zone text reads: aliases ahead of the built-in names, and Windows zone names."""
+
+    def __new__(
+        cls, *, aliases: Mapping[str, _ZoneLike] | None = None, windows: bool = False
+    ) -> Self:
+        """Build the names, `aliases` read in any ASCII case.
+
+        With `windows`, a Windows zone name such as `AUS Eastern Standard Time`
+        reads as the zone CLDR gives it.
+        """
+
+    def zone(self, text: _ZoneLike) -> Zone:
+        """Return the zone a setting or a record field names.
+
+        `EDT` and `PST` fail unless an alias names them.
+
+        Raises:
+            ZoneError: For text that names no zone.
+        """
+
+    def abbreviation(self, text: _ZoneLike) -> Zone:
+        """Return the zone text inside a stamp names.
+
+        `CET` is the fixed +01:00 that was in force when the stamp was written.
+
+        Raises:
+            ZoneError: For an unknown name, or an ambiguous one such as `IST`.
+        """
+
+@final
+class TimeFormat:
+    """How a timestamp is written."""
+
+    @staticmethod
+    def iso(
+        profile: _IsoProfileName = "grok",
+        *,
+        loose_separator: bool | None = None,
+        seconds_optional: bool | None = None,
+        leap_second: bool | None = None,
+        any_fraction_mark: bool | None = None,
+        lower_z: bool | None = None,
+        spaced_offset: bool | None = None,
+        one_digit_second: bool | None = None,
+        time_optional: bool | None = None,
+    ) -> TimeFormat:
+        """Return an ISO 8601 date and time, read as `profile` says.
+
+        `grok` reads what grok's `TIMESTAMP_ISO8601` matches, `java_strict`
+        what the Java reference's `ISO8601` reads, and `strict` seconds and a
+        `.` fraction only. A keyword turns one rule of the profile on or off.
+        """
+
+    @staticmethod
+    def http_date() -> TimeFormat:
+        """Return what grok's `HTTPDATE` matches: `26/Nov/2026:11:22:33 +1100`."""
+
+    @staticmethod
+    def syslog() -> TimeFormat:
+        """Return what grok's `SYSLOGTIMESTAMP` matches, the year from `year` or `now`."""
+
+    @staticmethod
+    def epoch(unit: _EpochUnitName = "auto") -> TimeFormat:
+        """Return a number since 1970-01-01 UTC, or a Windows tick count, in `unit`.
+
+        Raises:
+            ValueError: For a unit that isn't one of the names.
+        """
+
+    @staticmethod
+    def ms_json_date() -> TimeFormat:
+        """Return the JSON date of .NET's `JavaScriptSerializer`: `/Date(ms)/`."""
+
+    @staticmethod
+    def rfc2822() -> TimeFormat:
+        """Return RFC 2822, as mail and HTTP headers write it."""
+
+    @staticmethod
+    def tai64n() -> TimeFormat:
+        """Return a TAI64N label, `@` and 24 hex digits."""
+
+    @staticmethod
+    def strptime(format: str, dialect: _DialectName = "jiff") -> TimeFormat:
+        """Return a strptime-style `format` written in `dialect`.
+
+        Raises:
+            FormatError: For a directive jiff can't read, or a Java-style
+                pattern that doesn't build.
+            ValueError: For a dialect that isn't one of the names.
+        """
+
+    @staticmethod
+    def java(pattern: str, *, strict: bool = False) -> TimeFormat:
+        """Return a Java-style date pattern such as `yyyy-MM-dd'T'HH:mm:ss.SSSXXX`.
+
+        With `strict`, each `S` run reads exactly that many digits.
+
+        Raises:
+            FormatError: For a pattern that doesn't build.
+        """
+
+    @staticmethod
+    def chrono(format: str) -> TimeFormat:
+        """Return a strftime `format` read as chrono reads it, quirks included.
+
+        Raises:
+            FormatError: For a specifier chrono has no item for.
+        """
+
+    @property
+    def kind(self) -> str:
+        """Return `iso`, `http_date`, `syslog`, `epoch`, `ms_json_date`, `rfc2822`, `strptime`, `java`, `chrono` or `tai64n`."""
+
+    @property
+    def text(self) -> str | None:
+        """Return the format text of a `strptime`, `java` or `chrono` format, else None."""
+
+@final
+class RenderFormat:
+    """How an instant is written."""
+
+    @staticmethod
+    def rfc3339(fraction: str = "trimmed:0") -> RenderFormat:
+        """Return RFC 3339 in the zone's offset, `Z` where it is zero.
+
+        `fraction` is `digits:N` (exactly N digits, cut), `trimmed:N`
+        (trailing zeros dropped, N kept at least) or `groups:N` (0, 3, 6 or 9
+        digits, N at least), N from 0 to 9.
+
+        Raises:
+            ValueError: For a fraction that isn't one of the three forms.
+        """
+
+    @staticmethod
+    def epoch_seconds() -> RenderFormat:
+        """Return seconds since 1970-01-01 UTC with the fraction the instant has."""
+
+    @staticmethod
+    def epoch_millis() -> RenderFormat:
+        """Return whole milliseconds since 1970, rounded down."""
+
+    @staticmethod
+    def epoch_micros() -> RenderFormat:
+        """Return whole microseconds since 1970, rounded down."""
+
+    @staticmethod
+    def epoch_nanos() -> RenderFormat:
+        """Return nanoseconds since 1970."""
+
+    @staticmethod
+    def date() -> RenderFormat:
+        """Return the date in the zone: `2026-11-30`."""
+
+    @staticmethod
+    def strftime(format: str, dialect: _DialectName = "jiff") -> RenderFormat:
+        """Return a strftime `format` written in `dialect`.
+
+        Raises:
+            FormatError: For a directive that can't be written, and for the
+                `chrono` dialect, which only reads.
+        """
+
+    @property
+    def kind(self) -> str:
+        """Return `rfc3339`, `epoch_seconds`, `epoch_millis`, `epoch_micros`, `epoch_nanos`, `date`, `strftime` or `java`."""
+
+@final
+class Stamp:
+    """An instant read from a timestamp, the offset its text named, and the offset that placed it."""
+
+    @property
+    def ns(self) -> int:
+        """Return the instant as nanoseconds since 1970-01-01 UTC."""
+
+    @property
+    def timestamp(self) -> datetime.datetime:
+        """Return the instant as an aware UTC `datetime`, its microseconds cut.
+
+        Raises:
+            ValueError: For an instant outside the years 1 to 9999 Python holds.
+        """
+
+    @property
+    def offset(self) -> datetime.timedelta | None:
+        """Return the offset the text gave, None where the zone placed it."""
+
+    @property
+    def effective(self) -> datetime.timedelta:
+        """Return the offset in force at the instant, whichever zone placed it."""
+
+    @property
+    def zone_from(self) -> str:
+        """Return where the zone came from: `text`, `format`, `record`, `batch`, `reader` or `fallback`."""
+
+    @property
+    def resolution(self) -> str:
+        """Return how a local time in a daylight saving gap or fold resolved: `unique`, `fold` or `gap`."""
+
+@final
+class TimeReader:
+    """A list of formats read under one chain of zones.
+
+    A stamp takes the zone its text names, else the record's, the batch's, the
+    reader's and last the fallback's. A count, a TAI64N label and a FILETIME are
+    UTC and skip the chain.
+    """
+
+    def __new__(
+        cls,
+        formats: Iterable[TimeFormat],
+        *,
+        zone: _ZoneLike | None = None,
+        fallback: Literal["utc", "system"] = "utc",
+        now: _InstantLike | None = None,
+        year_rule: _YearRuleName = "nearest",
+        dst: Literal["compatible", "earlier", "later", "reject"] = "compatible",
+        names: ZoneNames | None = None,
+    ) -> Self:
+        """Build a reader of `formats`, the first that reads a text winning.
+
+        `now` and `year_rule` give a year to a stamp with none. `dst` says how a
+        local time in a gap or fold picks its instant: `compatible` is the
+        earlier instant of a fold and the clock run on past a gap, and `reject`
+        raises.
+
+        Raises:
+            ZoneError: For a zone that names none, or `system` with no host zone.
+            ValueError: For an option that isn't one of its names.
+        """
+
+    def read(
+        self,
+        value: _TimeValue,
+        *,
+        zone: _ZoneLike | None = None,
+        year: int | None = None,
+        date: datetime.date | None = None,
+    ) -> Stamp:
+        """Return `value` read under the record's own context.
+
+        An `int` or `float` is a count for an epoch format, and under any other
+        format it is read as the digits it prints. `zone` places a text that
+        names none, ahead of the reader's, and text that names no zone is an
+        error. `year` and `date` fill a stamp with no year and a time of day
+        with no date.
+
+        Raises:
+            TimeError: For a value no format reads, with the first format's
+                zone, daylight saving or year error where its reading fit and
+                a rule then rejected it.
+            TypeError: For a value that isn't a `str`, `bytes`, `int` or `float`.
+        """
+
+    def read_many(
+        self,
+        values: Iterable[_TimeValue],
+        *,
+        zone: _ZoneLike | None = None,
+        now: _InstantLike | None = None,
+        year: int | None = None,
+        date: datetime.date | None = None,
+    ) -> list[Stamp | None]:
+        """Return each of `values` read in one batch, None for one no format reads.
+
+        The batch shares `zone`, `now`, `year` and `date`. The GIL is released
+        while a batch of 4096 bytes or more is read.
+        """
+
+def time_parse(
+    format: TimeFormat,
+    text: _TimeValue,
+    *,
+    zone: _ZoneLike | None = None,
+    year: int | None = None,
+    now: _InstantLike | None = None,
+    year_rule: _YearRuleName = "nearest",
+) -> Stamp:
+    """Return `text` read in `format`, with the offset it named.
+
+    `zone` places a text with no offset, UTC by default. `year` and `now` give
+    the year of one with none, as `year_rule` says.
+
+    Raises:
+        TimeError: For a text the format doesn't read, with `kind` and `detail`.
+    """
+
+def time_parse_any(
+    formats: Iterable[TimeFormat],
+    text: _TimeValue,
+    *,
+    zone: _ZoneLike | None = None,
+    year: int | None = None,
+    now: _InstantLike | None = None,
+    year_rule: _YearRuleName = "nearest",
+) -> Stamp:
+    """Return `text` read with the first of `formats` that reads it.
+
+    A format the text doesn't fit passes to the next. A zone, daylight saving
+    or year error stops the list, and with no format reading it the last
+    format's error is raised.
+
+    Raises:
+        TimeError: For a text no format reads, and for an empty list.
+    """
+
+def time_parse_value(
+    format: TimeFormat,
+    value: _TimeValue,
+    *,
+    zone: _ZoneLike | None = None,
+    year: int | None = None,
+    now: _InstantLike | None = None,
+    year_rule: _YearRuleName = "nearest",
+) -> Stamp:
+    """Return `value` read in `format`, an `int` or `float` as the digits it prints."""
+
+def time_render(
+    at: _InstantLike, format: RenderFormat, zone: _ZoneLike | None = None
+) -> str:
+    """Return `at` written as `format` writes it, in `zone` (UTC by default).
+
+    Raises:
+        TimeError: For an instant a strftime directive can't write.
+    """
+
+def number_read(
+    text: str, reading: Literal["exact", "cel"] = "exact"
+) -> int | float | None:
+    """Return `text` as an `int` or `float`, None when it isn't a number in the form read.
+
+    `exact` gives None for a whole number past 64 bits. `cel` reads it as the
+    nearest double, as cel reads a JSON number.
+
+    Raises:
+        ValueError: For a reading that isn't `exact` or `cel`.
+    """
+
+def number_value(
+    text: str, reading: Literal["exact", "cel"] = "exact"
+) -> int | float | str | None:
+    """Return `text` as `number_read` reads it, or `text` itself where `exact` has no value.
+
+    Under `exact`, a whole number past 64 bits or a float past `f64` comes
+    back as the `str` given, so the digits are kept. None when `text` isn't a
+    number.
+    """
+
+def number_from_hint(
+    text: str | bytes,
+    hint: Literal["text", "int", "float", "bool", "ip", "timestamp", "json"],
+) -> int | float | None:
+    """Return the `int` or `float` a parser hint says `text` holds, read exactly.
+
+    `int` reads a sign and digits, `float` digits with an optional point and
+    exponent. None past either end, for text that isn't that number, and under
+    any other hint, so the caller keeps the text.
+    """
+
+@final
+class Linear:
+    """A cost that grows with the input: ns fixed, and ns per byte."""
+
+    def __new__(cls, fixed_ns: float, ns_per_byte: float) -> Self:
+        """Build a cost of `fixed_ns` and `ns_per_byte`, held as 32-bit floats."""
+
+    @property
+    def fixed_ns(self) -> float:
+        """Return what is paid whatever the length."""
+
+    @property
+    def ns_per_byte(self) -> float:
+        """Return what is paid per byte of input."""
+
+    def ns(self, bytes: int) -> float:
+        """Return the cost of an input `bytes` long, in ns."""
+
+@final
+class Cost:
+    """What a primitive costs on an input it matches and on one it doesn't."""
+
+    def __new__(cls, hit: Linear, miss: Linear) -> Self:
+        """Build the cost `hit` on a match and `miss` on none."""
+
+    @property
+    def hit(self) -> Linear:
+        """Return the cost on an input it matches."""
+
+    @property
+    def miss(self) -> Linear:
+        """Return the cost on an input it doesn't."""
+
+    def label(self) -> float:
+        """Return the cost in ns of a `REFERENCE_BYTES` line that matches."""
+
+    def ns(self, bytes: int, hit_rate: float) -> float:
+        """Return the cost in ns of a `bytes` line when `hit_rate` (0.0 to 1.0) of lines match."""
+
+    def band(self) -> int:
+        """Return the label's 2x band: 0 under 2 ns, 1 from 2 ns, 2 from 4 ns, and so on."""
+
+def cost_of(name: str) -> Cost | None:
+    """Return the measured cost of the primitive `name`, None for a name the table lacks."""
+
+def cost_primitives() -> list[str]:
+    """Return every primitive the cost table holds, sorted."""
+
+@final
+class FpEstimate:
+    """How often one check is wrong when it accepts."""
+
+    @property
+    def value(self) -> int:
+        """Return, from 0 to 100, how many of 100 accepted things aren't what the check names."""
+
+    @property
+    def method(self) -> str:
+        """Return how the figure was found: `labelled`, `reviewed`, `worked` or `judged`."""
+
+    @property
+    def basis(self) -> tuple[str, ...]:
+        """Return what the check relies on, from `checksum`, `format`, `keyword` and `entropy`."""
+
+    @property
+    def wrong(self) -> int:
+        """Return how many of `counted` were wrong."""
+
+    @property
+    def counted(self) -> int:
+        """Return how many were counted."""
+
+    @property
+    def corpus(self) -> str:
+        """Return the corpus it was counted on, empty for a worked or judged figure."""
+
+    @property
+    def date(self) -> str:
+        """Return the date of the count, as `2026-12-06`."""
+
+    @property
+    def note(self) -> str:
+        """Return the worst confusion, or the reason for a worked or judged figure."""
+
+    def over_estimate(self, threshold: int) -> bool:
+        """Return True when the estimate is higher than `threshold`."""
+
+def fp_of(name: str) -> FpEstimate | None:
+    """Return the estimate of the check `name`, a kind and a name such as `field.IPV4`."""
+
+def fp_of_in(kind: str, name: str) -> FpEstimate | None:
+    """Return the estimate of the check `name` of the kind `kind`."""
+
+def fp_all() -> list[tuple[str, FpEstimate]]:
+    """Return every check with its estimate: fields, then parsers, then scrub rules."""
+
+def fp_definition_hash(text: str) -> int:
+    """Return the hash a table row keeps of the definition it was counted on."""

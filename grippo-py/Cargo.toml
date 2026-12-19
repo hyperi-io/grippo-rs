@@ -24,7 +24,7 @@ name = "_grippo"
 crate-type = ["cdylib"]
 
 [dependencies]
-grippo = { path = "../crates/grippo", default-features = false, features = ["parse", "field", "scrub", "scrub-json", "scrub-phone", "expr", "expr-cel", "json-compare-number", "convert", "domain", "html", "uri", "uri-whatwg", "ua"] }
+grippo = { path = "../crates/grippo", default-features = false, features = ["parse", "field", "scrub", "scrub-json", "scrub-phone", "expr", "expr-cel", "json-compare-number", "convert", "domain", "html", "uri", "uri-whatwg", "ua", "time", "time-tz"] }
 # One abi3 wheel for 3.11, the oldest CPython still supported, and every later one.
 pyo3 = { version = ">=0.30.1, <0.31", features = ["abi3-py311"] }
 # A walked record keeps its keys in the order Python gave them.
@@ -35,5 +35,7 @@ aho-corasick = ">=1.1.5, <2"
 # Rules a level out of holding a repeated key before `read_path` indexes it.
 memchr = ">=2.8.4, <3"
 regex-automata = ">=0.4.19, <0.5"
+# The instants a time read gives and the zones it reads them in.
+jiff = { version = ">=1.1.1, <2", default-features = false, features = ["std"] }
 # Runs a deep scrub on a grown stack: Windows gives a thread 1 MB.
 stacker = ">=0.1.25, <0.2"

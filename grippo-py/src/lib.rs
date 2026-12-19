@@ -17,8 +17,12 @@ mod paths;
 mod pathset;
 mod strmatch;
 mod text;
+mod tables;
+mod time;
+mod timeerrors;
 mod tree;
 mod walk;
+mod zones;
 
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
@@ -831,6 +835,9 @@ fn grippo_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     expr::register(m)?;
     tree::register(m)?;
     text::register(m)?;
+    time::register(m)?;
+    zones::register(m)?;
+    tables::register(m)?;
     #[cfg(debug_assertions)]
     errors::register(m)?;
     m.add_function(wrap_pyfunction!(gil::detached_calls, m)?)?;

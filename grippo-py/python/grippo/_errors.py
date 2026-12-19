@@ -67,3 +67,59 @@ class Refusal(GrippoError):
         """Return the form and where it sits, as `why at start..end`."""
         start, end = self.span
         return f"{self.why} at {start}..{end}"
+
+
+class TimeError(GrippoError, ValueError):
+    """A timestamp grippo couldn't read, or couldn't write.
+
+    Attributes:
+        kind: `shape` (the text isn't in the format), `no_year`, `syntax`,
+            `range`, `never`, `unit_needed`, `dst`, `zone` or `other`.
+        detail: What `kind` found: the field out of range for `range`
+            (`year`, `month`, `day`, `hour`, `minute`, `second`, `offset`,
+            `instant`, `field`, `impossible` or `incomplete`), `gap` or `fold`
+            for `dst`, and `unknown`, `no_system_zone` or `ambiguous` for
+            `zone`. `None` for any other kind.
+    """
+
+    __module__ = "grippo.time"
+
+    def __init__(self, message: str, kind: str, detail: str | None = None) -> None:
+        super().__init__(message, kind, detail)
+        self.kind = kind
+        self.detail = detail
+
+    def __str__(self) -> str:
+        """Return the reason."""
+        return str(self.args[0])
+
+
+class RangeError(TimeError):
+    """The parts of a timestamp don't make a real instant."""
+
+    __module__ = "grippo.time"
+
+
+class ZoneError(TimeError):
+    """Zone text that names no zone, or an ambiguous one."""
+
+    __module__ = "grippo.time"
+
+
+class FormatError(GrippoError, ValueError):
+    """A time format that doesn't build.
+
+    Attributes:
+        kind: `directive` for a strptime directive with no reader, or
+            `pattern` for a Java-style pattern that doesn't build.
+    """
+
+    __module__ = "grippo.time"
+
+    def __init__(self, message: str, kind: str) -> None:
+        super().__init__(message, kind)
+        self.kind = kind
+
+    def __str__(self) -> str:
+        """Return the reason."""
+        return str(self.args[0])

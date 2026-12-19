@@ -413,6 +413,7 @@ version = "0.1.0"
 dependencies = [
  "aho-corasick",
  "grippo",
+ "jiff",
  "memchr",
  "pyo3",
  "regex-automata",
@@ -611,6 +612,7 @@ dependencies = [
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "windows-link",
 ]
 
 [[package]]
