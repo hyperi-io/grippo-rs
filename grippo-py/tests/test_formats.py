@@ -657,6 +657,13 @@ def test_a_csv_dialect_reads_padding_around_quotes_as_elasticsearch_does() -> No
         formats.CsvReader({"dialect": "oracle"})
 
 
+def test_dissect_keeps_a_trailing_line_break_when_asked() -> None:
+    settings = {"pattern": "%{a} %{b}"}
+    assert formats.parse("dissect", b"1 2\r\n", settings) == {"a": "1", "b": "2"}
+    kept = {**settings, "trim_line_end": False}
+    assert formats.parse("dissect", b"1 2\r\n", kept) == {"a": "1", "b": "2\r\n"}
+
+
 @pytest.mark.parametrize(
     ("line", "settings", "pairs"),
     [
