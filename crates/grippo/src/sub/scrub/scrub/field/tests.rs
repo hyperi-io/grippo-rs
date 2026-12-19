@@ -839,6 +839,88 @@ fn a_short_terms_plural_keeps_a_number_and_masks_anything_else() {
     }
 }
 
+#[test]
+fn an_english_term_in_a_sentence_keeps_its_value_and_masks_as_a_key() {
+    let m = MASK;
+    let cases: [(&str, String); 44] = [
+        // `pin` and `otp` mask after any word, prose included.
+        ("Your OTP: 482913", format!("Your OTP: {m}")),
+        ("Your PIN: 4829", format!("Your PIN: {m}")),
+        ("Admin Pin: 4829", format!("Admin Pin: {m}")),
+        ("the pin: 4 is bent", format!("the pin: {m} is bent")),
+        ("send your otp: soon", format!("send your otp: {m}")),
+        // Prose: the term after an ordinary word.
+        ("Did not pass: quality", "Did not pass: quality".into()),
+        ("Tests pass: 12", "Tests pass: 12".into()),
+        ("our email: is down", "our email: is down".into()),
+        ("call the phone: now", "call the phone: now".into()),
+        (
+            "methods auth: publickey and pam",
+            "methods auth: publickey and pam".into(),
+        ),
+        ("spent tokens: many", "spent tokens: many".into()),
+        (
+            "Error: Did not pass: quality",
+            "Error: Did not pass: quality".into(),
+        ),
+        ("user pass: hunter2", "user pass: hunter2".into()),
+        // Keys: at a line start, after a delimiter or another pair.
+        ("pass: hunter2", format!("pass: {m}")),
+        ("  token: abc", format!("  token: {m}")),
+        ("ok\npass: hunter2", format!("ok\npass: {m}")),
+        ("ok\tpin: 1234", format!("ok\tpin: {m}")),
+        ("a, pass: hunter2", format!("a, pass: {m}")),
+        ("a;pass: hunter2", format!("a;pass: {m}")),
+        ("a | pass: hunter2", format!("a | pass: {m}")),
+        ("{pass: hunter2}", format!("{{pass: {m}}}")),
+        ("f(pass: hunter2)", format!("f(pass: {m})")),
+        ("[otp: 123456]", format!("[otp: {m}]")),
+        (r#"{"pass": "hunter2"}"#, format!(r#"{{"pass": "{m}"}}"#)),
+        ("x 'token': abc", format!("x 'token': {m}")),
+        ("a=1 pass: hunter2", format!("a=1 pass: {m}")),
+        ("user: bob pass: hunter2", format!("user: bob pass: {m}")),
+        ("cfg:pass: hunter2", format!("cfg:pass: {m}")),
+        ("Error: pass: hunter2", format!("Error: pass: {m}")),
+        (
+            "Login failed. pass: hunter2",
+            format!("Login failed. pass: {m}"),
+        ),
+        ("  - token: abc", format!("  - token: {m}")),
+        ("<td>pin: 1234", format!("<td>pin: {m}")),
+        ("got CSRF token: abc", format!("got CSRF token: {m}")),
+        // Keys: a joined prefix or suffix, or a longer term with the word before.
+        ("login db_pass: hunter2", format!("login db_pass: {m}")),
+        ("login user.pass: hunter2", format!("login user.pass: {m}")),
+        ("login pass_hash: abc", format!("login pass_hash: {m}")),
+        ("got X-Auth: abc", format!("got X-Auth: {m}")),
+        ("got API token: abc", format!("got API token: {m}")),
+        ("set root pass: hunter2", format!("set root pass: {m}")),
+        ("got auth token: abc", format!("got auth token: {m}")),
+        // Other terms, and `=`, as before.
+        ("we use password: hunter2", format!("we use password: {m}")),
+        ("the secret: abc", format!("the secret: {m}")),
+        ("Did not pass=hunter2", format!("Did not pass={m}")),
+        ("the token=abc", format!("the token={m}")),
+    ];
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|(text, want)| {
+            let out = masked(text);
+            (out != *want).then(|| format!("{text:?} -> {out:?}, want {want:?}"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // A word longer than the lookback reads as a key's, at any character boundary.
+    for word in [
+        "x".repeat(200),
+        "\u{e9}".repeat(100),
+        "\u{e9}".repeat(64) + "x",
+    ] {
+        let text = format!("{word} pass: hunter2");
+        assert_eq!(masked(&text), format!("{word} pass: {m}"));
+    }
+}
+
 /// A record's fields walked as JSON: a credential name masks its value whole,
 /// a container included.
 #[cfg(feature = "scrub-json")]
@@ -4087,10 +4169,6 @@ fn headers_brackets_escaped_keys_spaced_names_and_flags_mask_their_value_only() 
         (
             "ehlo=1 auth=0/1 quit=1",
             format!("ehlo=1 auth={MASK} quit=1"),
-        ),
-        (
-            "methods auth: publickey and pam",
-            format!("methods auth: {MASK} and pam"),
         ),
         (
             r#"{"error":"bind: \"Invalid Credentials\": ","level":"error"}"#,

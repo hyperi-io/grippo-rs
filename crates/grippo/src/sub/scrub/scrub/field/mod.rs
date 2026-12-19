@@ -26,7 +26,10 @@
 //! after every `key: value`, `key=value` or `--key value` whose key names a
 //! credential. A key is read as the field path reads a name: `user[password]`
 //! and its `%5B`-encoded form compare `password`, `\"password\"` inside a JSON
-//! string compares `password`, and `API Key:` compares `api_key`. After a key
+//! string compares `password`, and `API Key:` compares `api_key`. A `key:`
+//! that is an everyday English word, `pass`, `auth`, `token`, `email` or
+//! `phone`, is prose after an ordinary word, so `Did not pass:
+//! quality` keeps its value. After a key
 //! naming an authorization header, an unquoted value is the scheme and the
 //! credentials after it, so `Authorization: Basic ...` masks whole, and after
 //! any other credential key so is one opening with an authentication scheme,
@@ -517,6 +520,12 @@ impl CredentialMatcher {
         last.map_or(&[][..], |&b| &self.by_last[usize::from(b)])
             .iter()
             .map(|&i| self.terms[i].as_bytes())
+    }
+
+    /// Whether `spelled`, a name's words joined by `_`, ends in a term longer than `len` bytes.
+    fn ends_in_term_over(&self, spelled: &[u8], len: usize) -> bool {
+        self.ending_like(spelled)
+            .any(|term| term.len() > len && ends_with_term(spelled, term, false))
     }
 
     /// The matcher over the default terms.
@@ -5220,6 +5229,58 @@ fn key_names(
     found
 }
 
+/// Terms that are everyday English words, so a `term:` set in a sentence is
+/// prose. `pin` and `otp` stay out: a short code after them has no other layer.
+const PROSE_TERMS: [&str; 5] = ["pass", "auth", "token", "email", "phone"];
+
+/// How far back from a key [`in_prose`] reads for the word before it, in bytes.
+const PROSE_LOOKBACK: usize = 128;
+
+/// Whether the `key:` at `head` is one of [`PROSE_TERMS`] set in a sentence,
+/// as in `Did not pass: quality`, so its value stays.
+///
+/// The key is the term alone, or with a plural `s`, after a word and spaces.
+/// It still reads as a key, and masks, where that word holds `=` or `:`,
+/// follows a `key:`, names a credential, or spells a longer term with it, as
+/// `API token:` does. After anything but a word, such as a line start, a
+/// delimiter, a quote or a `- ` list item, it is a key.
+fn in_prose(text: &str, head: &Head, matcher: &CredentialMatcher) -> bool {
+    let key = &text.as_bytes()[head.start..head.key_end];
+    let Some(term) = PROSE_TERMS.iter().find(|term| {
+        key.len() >= term.len()
+            && key[..term.len()].eq_ignore_ascii_case(term.as_bytes())
+            && matches!(&key[term.len()..], b"" | b"s" | b"S")
+    }) else {
+        return false;
+    };
+    if head.name != (head.start, head.key_end) {
+        return false;
+    }
+    let from = text.floor_char_boundary(head.start.saturating_sub(PROSE_LOOKBACK));
+    let before = text[from..head.start].trim_end_matches(' ');
+    if before.len() == head.start - from || !before.ends_with(char::is_alphanumeric) {
+        return false;
+    }
+    // A word running past the lookback is read as a key's, so its value masks.
+    let Some(space) = before.rfind([' ', '\t', '\n', '\r']) else {
+        return from == 0 && ordinary(before, term, matcher);
+    };
+    ordinary(&before[space + 1..], term, matcher)
+        && !before[..space].trim_end_matches(' ').ends_with(':')
+}
+
+/// Whether `word`, before `term` in a sentence, leaves `term` an ordinary word:
+/// it holds no `=` or `:`, names no credential, and spells no longer term with
+/// `term`, as `API token` spells `api_token`.
+fn ordinary(word: &str, term: &str, matcher: &CredentialMatcher) -> bool {
+    if word.contains(['=', ':']) || matcher.matches(word, "") {
+        return false;
+    }
+    let mut spelled = String::new();
+    joined_words_into(&format!("{word} {term}"), &mut spelled);
+    !matcher.ends_in_term_over(spelled.as_bytes(), term.len())
+}
+
 /// The value of the `name=` just before the `value=` at `head`, as
 /// `name="AdminPassword"; value="x"` writes a credential's value.
 fn paired<'t>(
@@ -5285,7 +5346,9 @@ fn pair_spans(
         {
             found = matcher.name_match(&name, "", spellings);
         }
-        if found == NameMatch::None {
+        if found == NameMatch::None
+            || (separator == Separator::Colon && in_prose(text, &head, matcher))
+        {
             continue;
         }
         let open = key_open(text, &head);
