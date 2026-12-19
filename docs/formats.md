@@ -48,7 +48,7 @@ These are named in a chain, except `xml` and `dissect`, which `auto` can find.
 
 ### Cloud, config and binary formats
 
-None of these is detected, so each is named in a chain.
+`auto` detects only `msgpack`, and only in a registry a caller put it in. The rest are named in a chain.
 
 | Name | Feature | Detected on | What it reads |
 | --- | --- | --- | --- |
@@ -58,12 +58,12 @@ None of these is detected, so each is named in a chain.
 | `yaml` | `format-yaml` | never | One YAML document an input |
 | `toml` | `format-toml` | never | One TOML document an input |
 | `http`, `headers` | `format-http` | never | An HTTP/1.x request or response, or an RFC 822 header block |
-| `msgpack` | `format-msgpack` | never | One MessagePack map an input |
+| `msgpack` | `format-msgpack` | a map or array marker byte and bytes that aren't UTF-8 | One MessagePack map an input |
 | `protobuf` | `format-protobuf` | never | One protobuf message an input |
 
 The `yaml`, `toml`, `msgpack` and `protobuf` parsers name fields as `ndjson` names them, and `protobuf` reads its message by a descriptor set from config. The config and binary formats are in [their own section](#config-and-binary-layers).
 
-`Formats::stock()` also builds `csv`, `dissect`, the cloud log parsers, `ini`, `properties`, `dotenv`, `http`, `headers`, `protobuf` and `otlp` from their settings ([the settings table](parse.md#format-settings)). The access log parsers, `logfmt`, `uri`, `query`, `prometheus`, `yaml`, `toml` and `msgpack` are built and registered by the caller.
+`Formats::stock()` also builds `csv`, `dissect`, the cloud log parsers, `ini`, `properties`, `dotenv`, `http`, `headers`, `protobuf` and `otlp` from their settings ([the settings table](parse.md#format-settings)). The access log parsers, `logfmt`, `uri`, `query`, `prometheus`, `yaml`, `toml` and `msgpack` are built and registered by the caller. `auto` offers `msgpack` once it is registered, and a map is all it reads: an array, as Fluent Bit's records and Fluent forward messages are, is offered and declined.
 
 `syslog` and `ndjson` are [Generic](parse.md#detection), so a Specific parser that fires on the same line wins: a GELF message under syslog parses as `gelf`.
 

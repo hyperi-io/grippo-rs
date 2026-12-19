@@ -17,6 +17,11 @@
 //! value as its data bytes. An input that isn't a map is no match, and bytes
 //! after the map are `Malformed`. Nesting past 64 containers, the root
 //! counted, is `ParseError::Limit`.
+//!
+//! `auto` offers it, in a registry that holds it, on a map or array marker
+//! byte and bytes that aren't UTF-8, so `signature().may_match(payload)`
+//! answers whether a payload is `MessagePack`. It reads only a map: an array is
+//! offered and declined.
 
 use std::borrow::Cow;
 
@@ -47,10 +52,14 @@ impl Msgpack {
     ///
     /// # Panics
     ///
-    /// Never: an empty signature always builds.
+    /// Never: the signature's literals are fixed and non-empty.
     #[must_use]
     pub fn new() -> Self {
-        let signature = super::empty_signature();
+        let signature = Signature::builder()
+            .anchored((0x80..=0x9f_u8).chain(0xdc..=0xdf).map(|marker| [marker]))
+            .verify(|span, _| std::str::from_utf8(span).is_err())
+            .build()
+            .unwrap_or_else(|_| unreachable!("invariant: the marker literals are non-empty"));
         Self { signature }
     }
 }
@@ -163,6 +172,12 @@ impl Parser for Msgpack {
 
     fn signature(&self) -> &Signature {
         &self.signature
+    }
+
+    /// A map of 32K entries or more can hold bytes that read as UTF-8, which
+    /// the signature rules out for `auto`.
+    fn gated_by_signature(&self) -> bool {
+        false
     }
 
     fn parse<'a>(
@@ -391,6 +406,103 @@ mod tests {
                 (got, want) => panic!("{input:x?}: {got:?}, want {want:?}"),
             }
         }
+    }
+
+    /// Whether the signature claims `bytes`.
+    fn claims(bytes: &[u8]) -> bool {
+        Msgpack::new().signature().may_match(bytes)
+    }
+
+    /// A map or array marker opens `MessagePack` unless the bytes are UTF-8
+    /// text, which a 0xdc to 0xdf marker can also open.
+    #[test]
+    fn the_signature_claims_a_map_or_array_marker_on_bytes_that_arent_text() {
+        for first in 0..=u8::MAX {
+            assert_eq!(
+                claims(&[first, 0xff]),
+                matches!(first, 0x80..=0x9f | 0xdc..=0xdf),
+                "{first:#04x}"
+            );
+        }
+        let cases: &[(&[u8], bool)] = &[
+            (b"", false),
+            (br#"{"a":1}"#, false),
+            (b"[", false),
+            (&[0x81, 0xa1, b'a', 0x01], true),
+            (&[0x90], true),
+            (&[0x92, 0x01, 0x02], true),
+            (&[0xde, 0x00, 0x01, 0xa1, b'a', 0x01], true),
+            (&[0xdc, 0x00, 0x01, 0x01], true),
+            (&[0xdf, 0, 0, 0, 1, 0xa1, b'a', 0x01], true),
+            (&[0xdd, 0, 0, 0, 1, 0x01], true),
+            (&[0xc0], false),
+            (&[0xa1, b'a'], false),
+            (&[0x01], false),
+            // Syriac, Arabic supplement, Thaana and N'Ko, one for each of 0xdc to 0xdf.
+            ("\u{710}\u{720}\u{717}".as_bytes(), false),
+            ("\u{750}\u{751}".as_bytes(), false),
+            ("\u{78b}\u{7a8}".as_bytes(), false),
+            ("\u{7ca}\u{7cb}".as_bytes(), false),
+            // Opens as 0xdc text does, then holds a byte that no UTF-8 does.
+            (&[0xdc, 0x90, b'a', 0xff], true),
+        ];
+        for &(bytes, want) in cases {
+            assert_eq!(claims(bytes), want, "{bytes:x?}");
+        }
+    }
+
+    /// Fluent Bit's 10,000 records, each an `[EventTime, {..}]` array, and
+    /// every encoding in the `MessagePack` test suite: a map or an array is
+    /// claimed, and a number, string or nil is not.
+    #[test]
+    fn real_messagepack_is_claimed_by_its_marker() {
+        let stream = grippo_testkit::corpus::file_bytes(
+            "fluent-bit-msgpack",
+            "tests/internal/data/mp/apache_10k.mp",
+        );
+        let mut rest = stream.as_slice();
+        let mut records = 0_usize;
+        while !rest.is_empty() {
+            let whole = rest;
+            rmpv::decode::read_value_ref(&mut rest).unwrap();
+            let record = &whole[..whole.len() - rest.len()];
+            assert!(claims(record), "record {records}: {record:x?}");
+            records += 1;
+        }
+        assert_eq!(records, 10_000);
+
+        let suite = grippo_testkit::corpus::file_bytes(
+            "msgpack-test-suite",
+            "dist/msgpack-test-suite.json",
+        );
+        let suite: serde_json::Value = serde_json::from_slice(&suite).unwrap();
+        let (mut claimed, mut refused) = (0_usize, 0_usize);
+        for case in suite
+            .as_object()
+            .unwrap()
+            .values()
+            .flat_map(|c| c.as_array().unwrap())
+        {
+            for hex in case["msgpack"].as_array().unwrap() {
+                let encoding: Vec<u8> = hex
+                    .as_str()
+                    .unwrap()
+                    .split('-')
+                    .map(|byte| u8::from_str_radix(byte, 16).unwrap())
+                    .collect();
+                let opens_one = matches!(encoding[0], 0x80..=0x9f | 0xdc..=0xdf);
+                assert_eq!(claims(&encoding), opens_one, "{encoding:x?}");
+                if opens_one {
+                    claimed += 1;
+                } else {
+                    refused += 1;
+                }
+            }
+        }
+        assert!(
+            claimed > 20 && refused > 100,
+            "{claimed} claimed, {refused} not"
+        );
     }
 
     #[test]
