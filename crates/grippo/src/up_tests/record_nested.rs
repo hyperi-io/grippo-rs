@@ -1048,7 +1048,7 @@ mod layer_roots {
         let both = |v: serde_json::Value| [Ok(v.clone()), Ok(v)];
         let ndjson = r#"ndjson > field("doc"):ndjson"#;
         // What `doc` reads, `None` for `Malformed`: a JSON layer is its
-        // object, and a value the format doesn't open is the string it is.
+        // object or list, and a value the format doesn't open is the string it is.
         let rows = [
             (
                 ndjson,
@@ -1062,7 +1062,7 @@ mod layer_roots {
                 Some(json!({"a": 1, "b": {"c": 3}})),
             ),
             (ndjson, "5", Some(json!("5"))),
-            (ndjson, "[1,2]", Some(json!("[1,2]"))),
+            (ndjson, "[1,2]", Some(json!([1, 2]))),
             (r#"ndjson > field("doc"):xml"#, "<a><b>x</b></a>", None),
             (r#"ndjson > field("doc"):kv"#, "a=1 b=2", None),
             (r#"ndjson > field("doc"):kv"#, "{a=1}", None),

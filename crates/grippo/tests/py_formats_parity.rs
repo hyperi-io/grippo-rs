@@ -131,7 +131,10 @@ fn golden() -> Value {
             for text in texts {
                 feed_record(&mut feed, &plan, text);
             }
-            rows.insert(key.clone(), json!({"records": texts.len(), "sha256": hex(feed)}));
+            rows.insert(
+                key.clone(),
+                json!({"records": texts.len(), "sha256": hex(feed)}),
+            );
         }
         digests.insert(chain.to_owned(), json!(rows));
     }

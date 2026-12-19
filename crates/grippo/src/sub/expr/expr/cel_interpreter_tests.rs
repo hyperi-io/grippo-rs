@@ -5195,3 +5195,45 @@ fn too_many_root_has_tests_are_a_limit() {
     assert_eq!(refused.class(), ErrorClass::Limit);
     assert!(super::check(&tests(1_200), &options).is_ok());
 }
+
+/// A JSON list in a field read through an `ndjson` layer answers as cel
+/// answers the record with the list in place: `size(doc)` counts its items,
+/// and string tests on it are type errors, not tests of its text.
+#[cfg(feature = "parse")]
+#[test]
+fn a_json_list_in_a_layer_answers_as_the_list_in_place() {
+    use crate::parse::Parsers;
+    use crate::record::{LayerCache, LayerPlan};
+
+    let list = json!([{"name": "a", "value": "x"}, {"name": "b", "value": "y"}]);
+    let text = list.to_string();
+    let flat = json!({"id": 7, "doc": list});
+    let record = json!({"id": 7, "doc": text}).to_string();
+    let layers = LayerPlan::from_chain(r#"ndjson > field("doc"):ndjson"#, &Parsers::new()).unwrap();
+    let cache = LayerCache::new();
+    let layered = layers.open(record.as_bytes(), &cache).unwrap();
+    let doc = layered.find(&["doc"]).unwrap();
+    assert_eq!(layered.kind(doc), Ok(Kind::List));
+    assert_eq!(layered.text(doc).as_deref(), Ok(text.as_str()));
+    let flat_bytes = flat.to_string().into_bytes();
+    for expr in [
+        "size(doc) == 2".to_owned(),
+        format!("size(doc) == {}", text.chars().count()),
+        format!("doc == {}", serde_json::to_string(&text).unwrap()),
+        r#"doc.startsWith("[")"#.to_owned(),
+        "id == 7 && size(doc) > 1".to_owned(),
+    ] {
+        let program = Program::compile(&expr).unwrap();
+        let ours = match program.eval_record(layered) {
+            Outcome::True => Some(true),
+            Outcome::False => Some(false),
+            Outcome::Error(_) => None,
+        };
+        assert_eq!(ours, cel_says(&expr, &flat), "{expr}");
+        assert_eq!(
+            program.eval_record(layered),
+            program.eval(&flat_bytes),
+            "{expr}"
+        );
+    }
+}

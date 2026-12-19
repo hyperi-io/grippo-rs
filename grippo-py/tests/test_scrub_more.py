@@ -577,25 +577,7 @@ def test_scrub_json_scrubs_a_record_with_a_byte_order_mark_as_it_does_without(
 NESTED = 'ndjson > field("doc"):ndjson'
 
 
-# A name and value pair inside a list is masked as a record alone and left whole in a layer.
-LAYERED_PAIR_LEAK = {"jc/tests/fixtures/generic/debconf-show.json"}
-
-
-@pytest.mark.parametrize(
-    "file",
-    [
-        pytest.param(
-            f,
-            id=f.key,
-            marks=pytest.mark.xfail(
-                f.key in LAYERED_PAIR_LEAK,
-                reason="scrub_layered leaves the value of a name and value pair in a list",
-                strict=True,
-            ),
-        )
-        for f in JSON
-    ],
-)
+@pytest.mark.parametrize("file", JSON, ids=[f.key for f in JSON])
 def test_scrub_layered_scrubs_a_record_written_into_a_field_as_the_record_alone(
     scrubber: grippo.Scrubber, file: CorpusFile
 ) -> None:

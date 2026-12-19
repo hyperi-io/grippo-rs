@@ -75,7 +75,9 @@ mod scrubbed {
         const BOM: &[u8] = b"\xEF\xBB\xBF";
         let scrubber = Scrubber::bundled().unwrap();
         for (image, bytes) in crate::shared_tests::windows_text::lab("ps_process.json") {
-            let body = bytes.strip_prefix(BOM).unwrap_or_else(|| panic!("{image}: no BOM"));
+            let body = bytes
+                .strip_prefix(BOM)
+                .unwrap_or_else(|| panic!("{image}: no BOM"));
             let at = body.iter().position(|&b| b == b'{').unwrap() + 1;
             let mut record = body[..at].to_vec();
             record.extend_from_slice(br#""password":"hunter2hunter2","#);
@@ -90,8 +92,14 @@ mod scrubbed {
                 .scrub_json_with(&marked, &mut scratch, &mut report)
                 .expect("the secret is masked");
             assert_eq!(got, [BOM, &plain].concat(), "{image}");
-            assert!(!String::from_utf8_lossy(&got).contains("hunter2"), "{image}");
-            assert!(got.windows(6).any(|w| w == b"\"Name\""), "{image}: keys masked");
+            assert!(
+                !String::from_utf8_lossy(&got).contains("hunter2"),
+                "{image}"
+            );
+            assert!(
+                got.windows(6).any(|w| w == b"\"Name\""),
+                "{image}: keys masked"
+            );
         }
     }
 
