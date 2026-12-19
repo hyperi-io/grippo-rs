@@ -8,6 +8,7 @@
 
 //! `grippo._grippo`, re-exported by the `grippo` Python package.
 
+mod buffers;
 mod charset;
 mod compose;
 mod decode;

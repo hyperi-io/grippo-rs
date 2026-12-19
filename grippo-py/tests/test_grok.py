@@ -250,7 +250,8 @@ def test_a_float_that_isnt_a_number_stays_text() -> None:
 
 def test_a_name_captured_twice_is_a_list_and_a_nested_name_is_dotted() -> None:
     parser = Grok("grok:twice", "%{WORD:w} %{WORD:w} %{WORD:w} %{WORD:[a][b]}")
-    assert parser.parse("x y z q") == {"w": ["x", "y", "z"], "a.b": "q"}
+    for _ in range(10):
+        assert parser.parse("x y z q") == {"w": ["x", "y", "z"], "a.b": "q"}
 
 
 def test_parse_indexed_names_the_pattern_and_parse_many_keeps_order() -> None:
@@ -262,6 +263,49 @@ def test_parse_indexed_names_the_pattern_and_parse_many_keeps_order() -> None:
     assert parser.parse_many(lines) == [{"n": "42"}, {"w": "abc"}, None, None]
     assert parser.parse_many(iter(lines)) == parser.parse_many(lines)
     assert parser.parse_many([]) == []
+
+
+def test_a_result_is_its_own_dict_whichever_field_list_it_has() -> None:
+    # Six field lists, past the four a parser keeps a ready-made dict for.
+    parser = Grok(
+        "grok:lists",
+        "^%{WORD:a}(?: %{INT:b:int})?(?: %{WORD:c})?(?: %{WORD:d})?$",
+        span="whole",
+    )
+    cases = {
+        "x": {"a": "x"},
+        "x 1": {"a": "x", "b": 1},
+        "x y": {"a": "x", "c": "y"},
+        "x 1 y": {"a": "x", "b": 1, "c": "y"},
+        "x y z": {"a": "x", "c": "y", "d": "z"},
+        "x 1 y z": {"a": "x", "b": 1, "c": "y", "d": "z"},
+    }
+    for _ in range(3):
+        for line, expected in cases.items():
+            got = parser.parse(line)
+            assert got == expected
+            assert list(got) == list(expected)
+            assert parser.parse(line.encode()) == expected
+            got["a"] = "changed"
+            got["extra"] = None
+    lines = list(cases) * 2
+    assert parser.parse_many(lines) == [cases[line] for line in lines]
+    first, second = parser.parse_many(["x 1", "x 1"])
+    assert first is not second
+    first["b"] = 2
+    assert second == {"a": "x", "b": 1}
+
+
+def test_a_layout_is_by_name_so_each_line_keeps_its_own_types() -> None:
+    parser = Grok("grok:same", ["^%{INT:n:int}$", "^%{WORD:n}$"], span="whole")
+    for _ in range(3):
+        assert parser.parse("42") == {"n": 42}
+        assert parser.parse("abc") == {"n": "abc"}
+        assert type(parser.parse("7")["n"]) is int  # type: ignore[index]
+    dropped = Grok("grok:drop", "^%{WORD:a} %{DATA:b}$", span="whole", drop_empty=True)
+    for _ in range(3):
+        assert dropped.parse("x y") == {"a": "x", "b": "y"}
+        assert dropped.parse("x ") == {"a": "x"}
 
 
 @pytest.mark.parametrize("line", [None, 1, 1.5, [], ["a"], bytearray(b"a"), {"a": 1}])
