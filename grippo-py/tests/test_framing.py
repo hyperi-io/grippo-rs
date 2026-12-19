@@ -380,6 +380,33 @@ def test_frames_reads_a_file_object_and_surfaces_its_errors() -> None:
 
 
 @pytest.mark.parametrize(
+    ("data", "kwargs"),
+    [
+        (b"a\nb\nc", {}),
+        (b"", {}),
+        (b"abcdef\nok\n", {"max_bytes": 4}),
+        (b"{}  x", {"split": "json_concat"}),
+        ("é\n".encode("utf-16-le"), {"encoding": "utf16le"}),
+    ],
+)
+def test_rest_gives_what_iterating_gives(data: bytes, kwargs: dict[str, object]) -> None:
+    assert frames(io.BytesIO(data), **kwargs).rest() == list(  # type: ignore[arg-type]
+        frames(io.BytesIO(data), **kwargs)  # type: ignore[arg-type]
+    )
+
+
+def test_rest_takes_up_after_next_and_keeps_frames_when_the_source_fails() -> None:
+    it = frames(io.BytesIO(b"a\nb\nc\n"))
+    assert next(it) == b"a"
+    assert it.rest() == [b"b", b"c"]
+    assert it.rest() == []
+    flaky = frames(Flaky(b"a\nb\n"))
+    with pytest.raises(OSError, match="disk went away"):
+        flaky.rest()
+    assert flaky.rest() == [b"a", b"b"]
+
+
+@pytest.mark.parametrize(
     ("encoding", "bom"),
     [("utf16le", b"\xff\xfe"), ("utf16be", b"\xfe\xff"), ("bom", b"\xff\xfe")],
 )

@@ -614,6 +614,50 @@ impl Frames {
         }
     }
 
+    /// Every frame still to come, made without an `__next__` call for each.
+    fn rest_here<'py>(
+        py: Python<'py>,
+        source: &Py<PyAny>,
+        pull: &Mutex<Pull>,
+    ) -> PyResult<Bound<'py, PyList>> {
+        let mut guard = locked(pull);
+        let pull = &mut *guard;
+        let mut items: Vec<Bound<'py, PyAny>> = pull
+            .ready
+            .drain(..)
+            .map(|item| item.into_bound(py))
+            .collect();
+        let read = (|| -> PyResult<()> {
+            while !pull.done {
+                let got = source.bind(py).call_method1("read", (READ_SIZE,))?;
+                let data = bytes_of(&got)?;
+                let eof = data.is_empty();
+                items.extend(pull.state.feed(py, &data, eof)?);
+                pull.done = eof;
+            }
+            Ok(())
+        })();
+        match read {
+            Ok(()) => PyList::new(py, items),
+            Err(error) => {
+                // The frames made so far wait for the next call, as `__next__` leaves them.
+                pull.ready.extend(items.into_iter().map(Bound::unbind));
+                Err(error)
+            }
+        }
+    }
+
+    fn rest_decoded<'py>(
+        py: Python<'py>,
+        inner: &Mutex<RustFrames<BufReader<PyFileLikeObject>>>,
+    ) -> PyResult<Bound<'py, PyList>> {
+        let mut items = Vec::new();
+        while let Some(item) = Self::next_decoded(py, inner)? {
+            items.push(item);
+        }
+        PyList::new(py, items)
+    }
+
     fn next_decoded<'py>(
         py: Python<'py>,
         inner: &Mutex<RustFrames<BufReader<PyFileLikeObject>>>,
@@ -639,6 +683,17 @@ impl Frames {
 impl Frames {
     const fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
         slf
+    }
+
+    /// Every frame still to come, as a list: what `list(frames)` gives, in one call.
+    ///
+    /// A source that raises from `read()` raises here and the frames made before it stay for
+    /// the next call. A source decoded from another encoding raises with none of them.
+    fn rest<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        guarded(|| match &self.reading {
+            Reading::Here { source, pull } => Self::rest_here(py, source, pull),
+            Reading::Decoded(inner) => Self::rest_decoded(py, inner),
+        })
     }
 
     /// The next record's bytes, or the oversize, malformed or cut frame that stands in for one.
