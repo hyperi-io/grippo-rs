@@ -214,6 +214,7 @@ pub mod format {
     pub use crate::sub::formats::format::leef;
     #[cfg(feature = "format-msgpack")]
     pub use crate::sub::formats::format::msgpack;
+    pub use crate::sub::formats::format::msgpack_looks_like;
     #[cfg(feature = "format-ndjson")]
     pub use crate::sub::formats::format::ndjson;
     #[cfg(feature = "format-prometheus")]

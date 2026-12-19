@@ -46,6 +46,7 @@ pub mod prometheus;
 pub mod protobuf;
 #[cfg(feature = "format-query")]
 pub mod query;
+mod sniff;
 #[cfg(feature = "format-syslog")]
 pub mod syslog;
 #[cfg(feature = "format-toml")]
@@ -67,6 +68,8 @@ pub mod xml;
 pub mod yaml;
 
 use std::sync::Arc;
+
+pub use sniff::msgpack_looks_like;
 
 use crate::sub::parser::parse::Parser;
 #[cfg(test)]
