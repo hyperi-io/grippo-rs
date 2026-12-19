@@ -811,7 +811,8 @@ impl<'py> Walk<'_, 'py> {
         if self.tokens.is_empty() {
             return Settled::default();
         }
-        let mut done: Vec<(usize, Option<Value>)> = Vec::with_capacity(self.tokens.len());
+        let mut done: Vec<(usize, Option<(Value, Vec<u8>)>)> =
+            Vec::with_capacity(self.tokens.len());
         for token in std::mem::take(&mut self.tokens) {
             let path: Vec<&str> = token.path.iter().map(String::as_str).collect();
             let out = self.scrubber.scrub_record_field_with(
@@ -824,11 +825,12 @@ impl<'py> Walk<'_, 'py> {
             let value = out.map_or(token.held, |out| {
                 Value::String(String::from_utf8_lossy_owned(out))
             });
-            done.push((token.at, Some(value)));
+            done.push((token.at, Some((value, token.bytes))));
         }
         // Stable, so of two tokens at one freed address the later is last.
         done.sort_by_key(|&(at, _)| at);
         let mut held = Vec::with_capacity(done.len());
+        let mut raw = Vec::with_capacity(done.len());
         let mut todo = vec![json];
         while let Some(node) = todo.pop() {
             match node {
@@ -838,8 +840,9 @@ impl<'py> Walk<'_, 'py> {
                         [_, Value::String(s)] => Some(s.as_ptr().addr()),
                         _ => None,
                     };
-                    if let Some(value) = at.and_then(|at| take_at(&mut done, at)) {
+                    if let Some((value, bytes)) = at.and_then(|at| take_at(&mut done, at)) {
                         items[1] = Value::Null;
+                        raw.push((std::ptr::from_ref(&items[1]).addr(), bytes));
                         held.push((items.as_ptr().addr(), Some(value)));
                     }
                     todo.extend(items.iter_mut());
@@ -849,12 +852,13 @@ impl<'py> Walk<'_, 'py> {
             }
         }
         held.sort_by_key(|&(at, _)| at);
-        Settled { held }
+        raw.sort_by_key(|&(at, _)| at);
+        Settled { held, raw }
     }
 }
 
 /// The value `done` holds for a token at `at`, taken.
-fn take_at(done: &mut [(usize, Option<Value>)], at: usize) -> Option<Value> {
+fn take_at(done: &mut [(usize, Option<(Value, Vec<u8>)>)], at: usize) -> Option<(Value, Vec<u8>)> {
     let end = done.partition_point(|&(token, _)| token <= at);
     let (token, value) = done.get_mut(end.checked_sub(1)?)?;
     (*token == at).then(|| value.take()).flatten()
@@ -866,6 +870,8 @@ fn take_at(done: &mut [(usize, Option<Value>)], at: usize) -> Option<Value> {
 #[derive(Default)]
 pub struct Settled {
     held: Vec<(usize, Option<Value>)>,
+    /// The string each held-out value was, by the address of the null in its place.
+    raw: Vec<(usize, Vec<u8>)>,
 }
 
 impl Settled {
@@ -876,6 +882,13 @@ impl Settled {
         };
         let at = items.as_ptr().addr();
         self.held.binary_search_by_key(&at, |&(held, _)| held).ok()
+    }
+
+    /// The string held out of `slot`, a null of the record.
+    pub fn raw_of(&self, slot: &Value) -> Option<Vec<u8>> {
+        let at = std::ptr::from_ref(slot).addr();
+        let i = self.raw.binary_search_by_key(&at, |&(held, _)| held).ok()?;
+        self.raw.get(i).map(|(_, bytes)| bytes.clone())
     }
 
     /// The scrubbed value of the pair `items`.

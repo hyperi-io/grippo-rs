@@ -14,11 +14,12 @@ use std::cmp::Reverse;
 use std::sync::OnceLock;
 
 use aho_corasick::{AhoCorasick, MatchKind};
+use grippo::Hint;
 use grippo::field::{FIELDS, Field as GrokField, Scan, checked, field, validator};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::types::{
-    PyAnyMethods, PyBytes, PyBytesMethods, PyModule, PyModuleMethods, PyString, PyStringMethods,
-    PyTuple,
+    PyAnyMethods, PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyModule, PyModuleMethods,
+    PyString, PyStringMethods, PyTuple,
 };
 use pyo3::{Bound, PyAny, PyResult, Python, pyclass, pymethods};
 use regex_automata::meta::Regex;
@@ -33,6 +34,11 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<LiteralSet>()?;
     let names: Vec<&str> = FIELDS.iter().map(|f| f.name).collect();
     m.add("FIELD_NAMES", PyTuple::new(m.py(), names)?)?;
+    let table = PyDict::new(m.py());
+    for grok in FIELDS {
+        table.set_item(grok.name, Field::plain(grok))?;
+    }
+    m.add("FIELDS", table)?;
     Ok(())
 }
 
@@ -45,6 +51,31 @@ struct Field {
     check: Option<fn(&[u8]) -> bool>,
     /// Built the first time a scan needs the regex's own answer.
     regex: OnceLock<Result<Regex, String>>,
+}
+
+impl Field {
+    /// The field as `FIELDS` holds it, with no `validate`.
+    fn plain(grok: &'static GrokField) -> Self {
+        Self {
+            grok,
+            check: None,
+            regex: OnceLock::new(),
+        }
+    }
+}
+
+/// How a captured value reads: `text`, `int`, `float`, `bool`, `ip`, `timestamp` or `json`.
+const fn hint_name(hint: Hint) -> &'static str {
+    match hint {
+        Hint::Text => "text",
+        Hint::Int => "int",
+        Hint::Float => "float",
+        Hint::Bool => "bool",
+        Hint::Ip => "ip",
+        Hint::Timestamp => "timestamp",
+        Hint::Json => "json",
+        _ => "other",
+    }
 }
 
 #[pymethods]
@@ -80,6 +111,38 @@ impl Field {
     #[getter]
     const fn regex(&self) -> &'static str {
         self.grok.regex
+    }
+
+    /// How a captured value reads: `text`, `int`, `float`, `bool`, `ip`,
+    /// `timestamp` or `json`.
+    #[getter]
+    const fn hint(&self) -> &'static str {
+        hint_name(self.grok.hint)
+    }
+
+    /// How often the field is wrong when it takes a value, on grippo's
+    /// corpus, as a dict of `value` (0 to 100), `method`, `basis` (a tuple
+    /// of what the check relies on), `wrong`, `counted`, `corpus`, `date` and
+    /// `note`. `None` when the table has no figure for the field.
+    fn fp_estimate<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        guarded(|| {
+            let Some(estimate) = self.grok.fp_estimate() else {
+                return Ok(None);
+            };
+            let out = PyDict::new(py);
+            out.set_item("value", estimate.value)?;
+            out.set_item("method", estimate.method.name())?;
+            out.set_item(
+                "basis",
+                PyTuple::new(py, estimate.basis.names().collect::<Vec<_>>())?,
+            )?;
+            out.set_item("wrong", estimate.wrong)?;
+            out.set_item("counted", estimate.counted)?;
+            out.set_item("corpus", estimate.corpus)?;
+            out.set_item("date", estimate.date)?;
+            out.set_item("note", estimate.note)?;
+            Ok(Some(out))
+        })
     }
 
     /// `True` when the field, read from the start of `text`, takes all of it.

@@ -49,7 +49,34 @@ impl Scrubber {
         scratch: &mut ScrubScratch,
         report: &mut Report,
     ) -> bool {
-        let Some((edits, rekey)) = self.value_edits(value, scratch, report) else {
+        self.scrub_value_read(value, &ValueReads::NONE, scratch, report)
+    }
+
+    /// [`Scrubber::scrub_value_with`] for a caller that took a string out of
+    /// `value` and left a null in its place, to scrub it as the field it is
+    /// once the record is whole. `held` gives that string for each null of
+    /// `value` it is called with, `None` for a null that is one. A list or
+    /// object a rule replaces whole is hashed with the string in the null's
+    /// place, so the hash follows the secret the container holds. Nothing
+    /// else reads it.
+    pub fn scrub_value_held_with(
+        &self,
+        value: &mut Value,
+        held: &dyn Fn(&Value) -> Option<Vec<u8>>,
+        scratch: &mut ScrubScratch,
+        report: &mut Report,
+    ) -> bool {
+        self.scrub_value_read(value, &ValueReads(Some(held)), scratch, report)
+    }
+
+    fn scrub_value_read(
+        &self,
+        value: &mut Value,
+        reads: &ValueReads<'_>,
+        scratch: &mut ScrubScratch,
+        report: &mut Report,
+    ) -> bool {
+        let Some((edits, rekey)) = self.value_edits(value, reads, scratch, report) else {
             return self
                 .value_closed(report)
                 .map(|mask| *value = mask)
@@ -77,7 +104,7 @@ impl Scrubber {
         report: &mut Report,
     ) -> Option<Vec<u8>> {
         let fill = |out: &mut String| {
-            unit_text(&events(record, |_| {}), &ValueReads, out);
+            unit_text(&events(record, |_| {}), &ValueReads::NONE, out);
             for key in path {
                 out.push_str(key);
                 out.push('\n');
@@ -96,6 +123,7 @@ impl Scrubber {
     fn value_edits(
         &self,
         root: &Value,
+        reads: &ValueReads<'_>,
         scratch: &mut ScrubScratch,
         report: &mut Report,
     ) -> Option<(Vec<(usize, Vec<u8>)>, bool)> {
@@ -116,10 +144,9 @@ impl Scrubber {
             scratch.value_todo = recycle(todo);
             let mut observed = Vec::new();
             let mut held = self.names_hold_secret(names, scratch, &mut observed);
-            let read =
-                self.scrub_events(&mut events, &ValueReads, scratch, report, |at, out, _| {
-                    edits.push((at.0, out));
-                });
+            let read = self.scrub_events(&mut events, reads, scratch, report, |at, out, _| {
+                edits.push((at.0, out));
+            });
             // A Value's reads can't fail.
             debug_assert!(read.is_ok());
             // Keys below a value replaced whole go with it, so an observed
@@ -362,7 +389,8 @@ impl Scrub for Value {
         scratch: &mut ScrubScratch,
         report: &mut Report,
     ) -> Result<Option<Self>, Infallible> {
-        let Some((edits, rekey)) = scrubber.value_edits(self, scratch, report) else {
+        let Some((edits, rekey)) = scrubber.value_edits(self, &ValueReads::NONE, scratch, report)
+        else {
             return Ok(scrubber.value_closed(report));
         };
         if edits.is_empty() && !rekey {
@@ -463,10 +491,19 @@ fn values_in(root: &Value) -> usize {
     n
 }
 
-/// The rules' reads over a `Value` and its walk index.
-struct ValueReads;
+/// The rules' reads over a `Value` and its walk index, and the strings held
+/// out of its nulls.
+struct ValueReads<'h>(Option<&'h dyn Fn(&Value) -> Option<Vec<u8>>>);
 
-impl<'a> Values<'a, (usize, &'a Value)> for ValueReads {
+impl ValueReads<'_> {
+    const NONE: Self = Self(None);
+}
+
+impl<'a> Values<'a, (usize, &'a Value)> for ValueReads<'_> {
+    fn held(&self, (_, at): (usize, &'a Value)) -> Option<Cow<'a, [u8]>> {
+        self.0?(at).map(Cow::Owned)
+    }
+
     fn bytes(&self, (_, at): (usize, &'a Value)) -> Option<Cow<'a, [u8]>> {
         match at {
             Value::String(s) => Some(Cow::Borrowed(s.as_bytes())),

@@ -98,7 +98,19 @@ class RepeatedKey(NamedTuple):
     offset: int
 
 
-for _row in (Count, StandIn, Skipped, RuleId):
+class Finding(NamedTuple):
+    """One secret `Scrubber.find` found: the rule, the whole match and the secret in it.
+
+    Each span is `(start, end)` as `str` indices for a `str`, and as byte
+    offsets for `bytes`.
+    """
+
+    rule: str
+    matched: tuple[int, int]
+    secret: tuple[int, int]
+
+
+for _row in (Count, StandIn, Skipped, RuleId, Finding):
     _row.__module__ = "grippo"
 
 for _row in (Diag, Stats):

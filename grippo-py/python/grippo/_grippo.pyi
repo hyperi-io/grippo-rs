@@ -12,12 +12,12 @@ import datetime
 import zoneinfo
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from ipaddress import IPv4Address, IPv6Address
-from typing import Literal, Self, TypeAlias, TypeVar, final
+from typing import Literal, Self, TypeAlias, TypeVar, final, overload
 
 from grippo._errors import Refusal
 from grippo._grok import Expanded
 from grippo._paths import Found
-from grippo._rows import Count, Member, RepeatedKey, RuleId, Skipped, StandIn, Stats
+from grippo._rows import Count, Finding, Member, RepeatedKey, RuleId, Skipped, StandIn, Stats
 from grippo._text_types import (
     Arg,
     Client,
@@ -31,13 +31,19 @@ from grippo._text_types import (
 )
 
 __all__ = [
+    "BUNDLED_CONFIG",
+    "FIELDS",
     "FIELD_NAMES",
     "FIELD_RULE",
     "GROK_MAX_CAPTURES",
+    "GITLEAKS_CONFIG",
     "HASH_ALGORITHM",
     "JSON_MAX_DEPTH",
     "MASK_VALUE",
     "PATH_MAX_DOTTED_PARTS",
+    "MAX_FIELDS",
+    "MAX_SET_FIELDS",
+    "MIN_HASH_KEY",
     "PII_REGIONS",
     "PII_RULES",
     "RECORD_MAX_LAYERS",
@@ -45,6 +51,7 @@ __all__ = [
     "Call",
     "Edit",
     "Chars",
+    "CredentialMatcher",
     "Field",
     "LayerPlan",
     "Line",
@@ -65,6 +72,9 @@ __all__ = [
     "Scrubber",
     "StrMatcher",
     "ValueProgram",
+    "XmlConfig",
+    "XmlPathSet",
+    "XmlRecords",
     "check",
     "chrono_date_pattern",
     "compose_end",
@@ -85,6 +95,7 @@ __all__ = [
     "json_read_keys",
     "json_repeated_key",
     "json_without_bom",
+    "is_xml_media_type",
     "known_rules",
     "mask_text",
     "mask_url_userinfo",
@@ -153,12 +164,26 @@ __all__ = [
     "time_parse_any",
     "time_parse_value",
     "time_render",
+    "xml_to_json",
+    "xml_to_records",
 ]
 
+BUNDLED_CONFIG: str
+"""grippo's bundled rules, the gitleaks TOML `Scrubber` reads when given no config."""
+FIELDS: dict[str, Field]
+"""Each field by its grok name, as `Field(name)` builds it."""
 FIELD_NAMES: tuple[str, ...]
 FIELD_RULE: str
+GITLEAKS_CONFIG: str
+"""The gitleaks rules the bundled config extends, as TOML."""
 HASH_ALGORITHM: str
 MASK_VALUE: str
+MAX_FIELDS: int
+"""The most field paths one `Program` reads."""
+MAX_SET_FIELDS: int
+"""The most field paths one `ProgramSet` reads, prefixes included."""
+MIN_HASH_KEY: int
+"""The shortest `hash_key` a `Scrubber` takes without `short_hash_key`."""
 PII_REGIONS: tuple[str, ...]
 PII_RULES: tuple[str, ...]
 SENSITIVE_FIELDS: frozenset[str]
@@ -274,15 +299,114 @@ class Scrubber:
                 `log_fp` or `skip_log_fp` name no member has.
         """
 
+    @overload
     def scrub_text(self, text: str) -> tuple[str, Report]:
         """Return `text` with every finding replaced, and what was found.
 
-        A value runs on through a lone surrogate and is masked whole. A
-        surrogate outside a masked value comes back as it went in.
-        """
+        A `bytes` text is read as UTF-8 and answered as `bytes`. A value runs
+        on through a lone surrogate and is masked whole. A surrogate outside a
+        masked value comes back as it went in.
 
+        Raises:
+            TypeError: For text that is neither `str` nor `bytes`.
+        """
+    @overload
+    def scrub_text(self, text: bytes) -> tuple[bytes, Report]: ...
+    @overload
     def scrub_text_or_none(self, text: str) -> str | None:
         """Return `text` with every finding replaced, or None when nothing changes."""
+    @overload
+    def scrub_text_or_none(self, text: bytes) -> bytes | None: ...
+    @overload
+    def scrub_json(self, json: str) -> tuple[str, Report]:
+        """Return a raw JSON record with every finding replaced, and what was found.
+
+        Each replaced value is written as a JSON string at its place and every
+        other byte stays as it was, so the record keeps its layout. The record
+        itself comes back when nothing changed. A record that doesn't parse,
+        has a key that holds a secret, or has two keys that would read the same
+        once masked fails closed: every string, number and bare word the bytes
+        let the scan delimit becomes the mask, keys included, and each mask is
+        counted as `malformed` on the credential-field rule. Under `observe`
+        the count is made and the bytes are left alone.
+
+        Raises:
+            TypeError: For a record that is neither `str` nor `bytes`.
+        """
+    @overload
+    def scrub_json(self, json: bytes) -> tuple[bytes, Report]: ...
+    @overload
+    def scrub_xml(self, xml: str) -> tuple[str, Report]:
+        """Return a raw XML document with every finding replaced, and what was found.
+
+        Each replaced value is written as escaped text at its place and every
+        other byte stays as it was. A document that isn't UTF-8 well-formed XML
+        fails closed as `scrub_json` does, with only markup's `<`, `>`, `/` and
+        `=`, a value's quotes and the white space between them left.
+
+        Raises:
+            TypeError: For a document that is neither `str` nor `bytes`.
+        """
+    @overload
+    def scrub_xml(self, xml: bytes) -> tuple[bytes, Report]: ...
+    @overload
+    def scrub_field(self, path: Sequence[str], value: str) -> tuple[str, Report]:
+        """Return one field's `value` scrubbed as the field `path` names, and what was found.
+
+        `path` holds the keys from the record's root. A path outside
+        `only_fields` is left alone and not counted. An excepted path is left
+        alone with its findings counted as `excepted_field`. A credential name,
+        the last key or any key above it, redacts the whole value as the
+        credential-field rule. Anything else is scrubbed as text.
+
+        Raises:
+            TypeError: For a value that is neither `str` nor `bytes`.
+        """
+    @overload
+    def scrub_field(
+        self, path: Sequence[str], value: bytes
+    ) -> tuple[bytes, Report]: ...
+    @overload
+    def scrub_argument(self, flag: str | None, value: str) -> tuple[str, Report]:
+        """Return one command-line argument scrubbed as the value of `flag`, and what was found.
+
+        `flag` is the argument before it, or None. `--key=value` and
+        `-key:value` read as that pair, so a credential name masks the whole
+        value. After `-u`, `--user`, `-U` or `--proxy-user`, as curl takes
+        them, a `user:password` has its password masked alone. Anything else is
+        scrubbed as text.
+
+        Raises:
+            TypeError: For a value that is neither `str` nor `bytes`.
+        """
+    @overload
+    def scrub_argument(
+        self, flag: str | None, value: bytes
+    ) -> tuple[bytes, Report]: ...
+    @overload
+    def find(self, text: str) -> list[Finding]:
+        """Return a `Finding(rule, matched, secret)` for every secret the rules find in `text`.
+
+        Rule by rule, so one value can appear under two rules. Spans are `str`
+        indices for a `str` and byte offsets for `bytes`. Nothing is counted and
+        nothing changes.
+
+        Raises:
+            TypeError: For text that is neither `str` nor `bytes`.
+        """
+    @overload
+    def find(self, text: bytes) -> list[Finding]: ...
+    def layers(self) -> list[str]:
+        """Return the layers the scrubber runs: `secret`, `field`, `pii` and `text`, in that order."""
+
+    def __len__(self) -> int:
+        """Return the number of checks the scrubber runs, a row each in `rules()`."""
+
+    def memory_usage(self) -> int:
+        """Return the heap bytes held by the compiled regexes and this policy's allowlists.
+
+        The regexes are shared with every policy over the same rules.
+        """
 
     def scrub_value(
         self,
@@ -525,6 +649,21 @@ class Field:
     def regex(self) -> str:
         """Return the regex the field reads exactly as."""
 
+    @property
+    def hint(self) -> str:
+        """Return how a captured value reads: `text`, `int`, `float`, `bool`, `ip`, `timestamp` or `json`."""
+
+    def fp_estimate(self) -> dict[str, object] | None:
+        """Return how often the field is wrong when it takes a value, on grippo's corpus.
+
+        The dict holds `value` (0 to 100, of 100 values the field takes, about
+        that many aren't the thing it names), `method`, `basis` (a tuple of
+        what the check relies on), `wrong` and `counted` (what was counted),
+        `corpus`, `date` and `note`. None when the table has no figure for
+        the field. A `validate` variant takes its default's figure, which
+        overstates it.
+        """
+
     def fullmatch(self, text: str) -> bool:
         """Return True when the field, read from the start of `text`, takes all of it."""
 
@@ -639,6 +778,7 @@ class Program:
         missing_parent_false: bool = False,
         dotted_root_keys: bool = False,
         fallback: bool = False,
+        whole_record: bool = False,
     ) -> Program:
         """Return the lowered filter.
 
@@ -649,6 +789,11 @@ class Program:
         where cel raises `missing_root`. `dotted_root_keys` reads `a.b` as
         the root key `a.b` when the record has one, as cel does. `fallback`
         runs text outside the lowered subset on cel-rust 0.16.1.
+        `whole_record` checks that a raw JSON record is one whole JSON value
+        before it is read, so a stray comma or any fault after the value is
+        the error `malformed`. It costs 3 to 4 times a read of one key, so it
+        is off by default and a record cut short that ends in an inner `}`
+        reads as it is.
 
         Raises:
             Refusal: Naming the first form grippo doesn't lower. With
@@ -708,6 +853,7 @@ class ValueProgram:
         missing_parent_false: bool = False,
         dotted_root_keys: bool = False,
         fallback: bool = False,
+        whole_record: bool = False,
     ) -> ValueProgram:
         """Return the compiled expression.
 
@@ -766,6 +912,7 @@ class ProgramSet:
         missing_parent_false: bool = False,
         dotted_root_keys: bool = False,
         fallback: bool = False,
+        whole_record: bool = False,
     ) -> ProgramSet:
         """Return `texts` lowered into one set, with the keywords `Program.compile` takes.
 
@@ -783,6 +930,29 @@ class ProgramSet:
 
     def refused(self) -> list[tuple[int, Refusal]]:
         """Return `(index, refusal)` for each text left out, by its place in the texts."""
+
+    def outcomes(self, record: _Record) -> list[Outcome | None]:
+        """Return each filter's `Outcome` on the record, by place.
+
+        The record is as `Program.eval` takes it. A filter the set runs gives
+        what `Program.eval` gives for its text alone. A refused filter gives
+        None, for the caller to run itself.
+
+        Raises:
+            TypeError: For a record `Program.eval` doesn't take.
+            ValueError: For a `Mapping` `Program.eval` raises it for.
+        """
+
+    def first(self, record: _Record) -> int | None:
+        """Return the place of the first filter true on the record, None when none is.
+
+        It is what `matching` lists first, and stops once no later filter can
+        come first. A refused filter is never first.
+
+        Raises:
+            TypeError: For a record `Program.eval` doesn't take.
+            ValueError: For a `Mapping` `Program.eval` raises it for.
+        """
 
     def matching(self, record: _Record) -> list[int]:
         """Return the place of every filter true on the record, in order.
@@ -2533,3 +2703,185 @@ def compose_start() -> Part:
 
 def compose_end() -> Part:
     """Return the end of the input."""
+
+@final
+class CredentialMatcher:
+    """Credential terms built once, to decide whether a field name holds a credential."""
+
+    def __new__(cls, terms: Iterable[str] | None = None) -> Self:
+        """Build a matcher over `terms` alone, or the default terms for None.
+
+        Each term is read word by word, so `api_key`, `apikey` and `api-key`
+        are one term.
+
+        Raises:
+            ValueError: For a term with no letter or digit in it.
+            TypeError: For one `str` in place of an iterable.
+        """
+
+    def matches(self, name: str, parent: str | None = None) -> bool:
+        """Return True when a field called `name`, held under `parent`, holds a credential.
+
+        `parent` counts only for a bare `key`, `keys`, `value` or `values`.
+        """
+
+    def matches_value(
+        self, name: str, value: str | bytes, parent: str | None = None
+    ) -> bool:
+        """Return `matches(name, parent)`, except that a name that is only a short term's plural doesn't match a number.
+
+        `max_tokens` can be a count, so `max_tokens` with `5` is False.
+
+        Raises:
+            TypeError: For a value that is neither `str` nor `bytes`.
+        """
+
+    def parameter_term(self, name: str) -> str | None:
+        """Return the term `name`, a command's parameter less its dashes, starts when it isn't one itself.
+
+        PowerShell reads a parameter's unique prefix, so `Passw` is `password`.
+        None when `name` is a term or starts none.
+        """
+
+    def mask_text(self, text: str, mask: str = ...) -> str:
+        """Return `text` with every credential value masked as `mask`.
+
+        `mask` is `MASK_VALUE` by default. A lone surrogate reads as U+FFFD.
+        """
+
+@final
+class XmlConfig:
+    """How an XML document becomes records, validated once.
+
+    A `Mapping` of the settings, each key set over the defaults. The keys are
+    `record` (`"auto"` or a slash path of local names such as `/feed/entry`),
+    `arrays` (`"always"` or `"auto"`), `single` (a list of paths written as a
+    value when the element occurs once), `namespaces` (`"strip"`, `"keep"` or
+    `"expand"`), `carry` (a mapping of output key to the path it is copied
+    from), `attr_prefix`, `text_key`, `trim_text`, `meta_key` (None leaves
+    `_xml` out), `limits` (`max_record_bytes`, `max_depth`, `detect_bytes`
+    and `max_attributes`), `dialects` (`"auto"` or `"off"`) and `envelopes`
+    (a list of envelope specs, SOAP 1.1 and 1.2 by default).
+    """
+
+    def __new__(cls, config: Mapping[str, object] | None = None) -> Self:
+        """Return the config `config` gives.
+
+        Raises:
+            ValueError: For a key the config has no field for, a value of the
+                wrong type, or a setting `check` rejects: an empty
+                `attr_prefix`, two `carry` entries where one is at or inside
+                the other's element, two envelopes for one root, or an envelope
+                path that is empty or has an empty step.
+            TypeError: For a config that is not a `Mapping`.
+        """
+
+@final
+class XmlRecords:
+    """A document fed in chunks, its records taken out as JSON."""
+
+    def __new__(cls, config: XmlConfig | Mapping[str, object] | None = None) -> Self:
+        """Start a stream of records as `config` says, the defaults for None.
+
+        Raises:
+            ValueError: As `XmlConfig` does.
+        """
+
+    def feed(self, chunk: bytes | str) -> list[bytes]:
+        """Read `chunk` and return each record it completes, as JSON `bytes`.
+
+        The stream is unusable after an error, and every later call raises it
+        again.
+
+        Raises:
+            XmlError: When the document is malformed or breaks a cap.
+            SoapFault: For a SOAP Fault document.
+            TypeError: For a chunk that is neither `bytes` nor `str`.
+        """
+
+    def finish(self) -> list[bytes]:
+        """Say the document has ended and return the records still held.
+
+        Raises:
+            XmlError: As `feed` does, and when the document ends inside an
+                element or holds none.
+        """
+
+@final
+class XmlPathSet:
+    """Many paths of an XML document, parsed once and read in one pass.
+
+    `a.b.c` steps through three elements, each the first child of its parent
+    with that name. `a.b@id` is the attribute `id` of `b`. `a.b[2]` is the
+    third `b`, counted from 0, and `a.b[@Name="x"]` the first `b` whose
+    attribute `Name` is `x`. A name with no prefix matches the local name in
+    any namespace, and `e:b` matches `b` only in the namespace `prefixes` binds
+    to `e`. The `xml` prefix is always bound.
+    """
+
+    def __new__(
+        cls,
+        paths: Iterable[str],
+        *,
+        prefixes: Mapping[str, str] | None = None,
+        check_names: bool = False,
+    ) -> Self:
+        """Parse `paths`, in the order given, one slot each.
+
+        `check_names` checks each skipped element's close tag names it and
+        refuses a name holding a quote, so a fault is `XmlError` for every
+        path read past it.
+
+        Raises:
+            ValueError: For a path that doesn't parse, or a prefix no
+                namespace is bound to.
+            TypeError: For one `str` in place of an iterable.
+        """
+
+    def __len__(self) -> int:
+        """Return the number of paths."""
+
+    def read(self, xml: bytes | str) -> list[Found]:
+        """Return what the document holds at each path, from one pass over it.
+
+        The text of an element or attribute is its entities decoded. An element
+        with child elements is `COMPOSITE`, and a path with nothing at it
+        `MISSING`.
+
+        Raises:
+            XmlError: When the document is malformed where a path was read.
+            TypeError: For a document that is neither `bytes` nor `str`.
+        """
+
+def xml_to_json(
+    fragment: bytes | str, config: XmlConfig | Mapping[str, object] | None = None
+) -> bytes:
+    """Return one element or fragment as one JSON object, never split.
+
+    Raises:
+        XmlError: When the fragment isn't one well-formed element or breaks a cap.
+        SoapFault: For a SOAP Fault document.
+        ValueError: As `XmlConfig` does.
+        TypeError: For a fragment that is neither `bytes` nor `str`.
+    """
+
+def xml_to_records(
+    doc: bytes | str, config: XmlConfig | Mapping[str, object] | None = None
+) -> list[bytes]:
+    """Return one whole document's records, each a JSON object as `bytes`.
+
+    Every attribute is `"@name": "value"`, every child element a key whose
+    value is an array of that child's values, and text `"#text"`. A document
+    splits on its own at the children of the first element down the spine that
+    holds a repeated name, and `record` overrides it. Each record carries
+    `_xml`: its element, path and index.
+
+    Raises:
+        XmlError: When the document isn't well-formed or breaks a cap.
+        SoapFault: For a SOAP Fault document.
+        ValueError: As `XmlConfig` does.
+        TypeError: For a document that is neither `bytes` nor `str`.
+    """
+
+def is_xml_media_type(content_type: str) -> bool:
+    """Return True for `application/xml`, `text/xml` and any `+xml` type, parameters ignored."""

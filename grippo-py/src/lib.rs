@@ -18,6 +18,7 @@ mod mapping;
 mod paths;
 mod pathset;
 mod records;
+mod scrub_more;
 mod strmatch;
 mod text;
 mod tables;
@@ -26,6 +27,7 @@ mod timeerrors;
 mod tree;
 mod walk;
 mod zones;
+mod xml;
 
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
@@ -429,24 +431,122 @@ impl Scrubber {
         })
     }
 
-    /// `text` with every finding replaced, and what was found.
-    fn scrub_text<'py>(
-        &self,
-        text: &Bound<'py, PyString>,
-    ) -> PyResult<(Bound<'py, PyString>, Report)> {
+    /// `text`, a `str` or `bytes`, with every finding replaced, and what was
+    /// found. The result is the same type as `text`.
+    fn scrub_text<'py>(&self, text: &Bound<'py, PyAny>) -> PyResult<(Bound<'py, PyAny>, Report)> {
         guarded(|| {
-            let (out, report) = self.scrub_str(text, Report::from)?;
-            Ok((out.unwrap_or_else(|| text.clone()), report))
+            if let Ok(text) = text.cast::<PyString>() {
+                let (out, report) = self.scrub_str(text, Report::from)?;
+                return Ok((out.unwrap_or_else(|| text.clone()).into_any(), report));
+            }
+            let text = scrub_more::Text::of(text)?;
+            scrub_more::scrub_with(&self.inner, &text, |bytes, scratch, report| {
+                self.inner.scrub_text_with(bytes, scratch, report)
+            })
         })
     }
 
-    /// `text` with every finding replaced, or `None` when the scrub changes
-    /// nothing.
+    /// `text`, a `str` or `bytes`, with every finding replaced, or `None`
+    /// when the scrub changes nothing.
     fn scrub_text_or_none<'py>(
         &self,
-        text: &Bound<'py, PyString>,
-    ) -> PyResult<Option<Bound<'py, PyString>>> {
-        guarded(|| Ok(self.scrub_str(text, |_| ())?.0))
+        text: &Bound<'py, PyAny>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        guarded(|| {
+            if let Ok(text) = text.cast::<PyString>() {
+                return Ok(self.scrub_str(text, |_| ())?.0.map(Bound::into_any));
+            }
+            let text = scrub_more::Text::of(text)?;
+            let (out, report) =
+                scrub_more::scrub_with(&self.inner, &text, |bytes, scratch, report| {
+                    self.inner.scrub_text_with(bytes, scratch, report)
+                })?;
+            Ok(report.changed.then_some(out))
+        })
+    }
+
+    /// A raw JSON record, a `str` or `bytes`, with each replaced value
+    /// written as a JSON string at its place and every other byte as it was,
+    /// and what was found. A record that doesn't parse fails closed: every
+    /// string, number and bare word becomes the mask.
+    fn scrub_json<'py>(&self, json: &Bound<'py, PyAny>) -> PyResult<(Bound<'py, PyAny>, Report)> {
+        guarded(|| {
+            let json = scrub_more::Text::of(json)?;
+            scrub_more::scrub_with(&self.inner, &json, |bytes, scratch, report| {
+                self.inner.scrub_json_with(bytes, scratch, report)
+            })
+        })
+    }
+
+    /// A raw XML document, a `str` or `bytes`, with each replaced value
+    /// written as escaped text at its place and every other byte as it was,
+    /// and what was found. A document that isn't UTF-8 well-formed XML fails
+    /// closed as `scrub_json` does.
+    fn scrub_xml<'py>(&self, xml: &Bound<'py, PyAny>) -> PyResult<(Bound<'py, PyAny>, Report)> {
+        guarded(|| {
+            let xml = scrub_more::Text::of(xml)?;
+            scrub_more::scrub_with(&self.inner, &xml, |bytes, scratch, report| {
+                self.inner.scrub_xml_with(bytes, scratch, report)
+            })
+        })
+    }
+
+    /// One field's value, a `str` or `bytes`, scrubbed as the field `path`
+    /// names, its keys from the record's root, and what was found.
+    fn scrub_field<'py>(
+        &self,
+        path: Vec<String>,
+        value: &Bound<'py, PyAny>,
+    ) -> PyResult<(Bound<'py, PyAny>, Report)> {
+        guarded(|| {
+            let value = scrub_more::Text::of(value)?;
+            let keys: Vec<&str> = path.iter().map(String::as_str).collect();
+            scrub_more::scrub_with(&self.inner, &value, |bytes, scratch, report| {
+                self.inner.scrub_field_with(&keys, bytes, scratch, report)
+            })
+        })
+    }
+
+    /// One command-line argument, a `str` or `bytes`, scrubbed as the value
+    /// of `flag`, the argument before it or `None`, and what was found.
+    #[pyo3(signature = (flag, value))]
+    fn scrub_argument<'py>(
+        &self,
+        flag: Option<&str>,
+        value: &Bound<'py, PyAny>,
+    ) -> PyResult<(Bound<'py, PyAny>, Report)> {
+        guarded(|| {
+            let value = scrub_more::Text::of(value)?;
+            scrub_more::scrub_with(&self.inner, &value, |bytes, scratch, report| {
+                self.inner.scrub_argument_with(flag, bytes, scratch, report)
+            })
+        })
+    }
+
+    /// A `Finding(rule, matched, secret)` for every secret the rules find in
+    /// `text`, a `str` or `bytes`, rule by rule, spans in `str` indices or
+    /// byte offsets as `text` is. Counts nothing and changes nothing.
+    fn find<'py>(
+        &self,
+        py: Python<'py>,
+        text: &Bound<'py, PyAny>,
+    ) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        guarded(|| scrub_more::find(py, &self.inner, &scrub_more::Text::of(text)?))
+    }
+
+    /// The layers the scrubber runs, as `secret`, `field`, `pii` and `text`.
+    fn layers(&self) -> Vec<&'static str> {
+        scrub_more::layers(&self.inner)
+    }
+
+    /// The number of checks the scrubber runs, a row each in `rules()`.
+    fn __len__(&self) -> usize {
+        self.inner.len()
+    }
+
+    /// Heap bytes held by the compiled regexes and this policy's allowlists.
+    fn memory_usage(&self) -> usize {
+        self.inner.memory_usage()
     }
 
     /// A Python value with every finding replaced, walked as a log record's
@@ -485,7 +585,12 @@ impl Scrubber {
                 )?;
                 stand_ins.locate(&record, &settled);
                 gil::detached(py, || {
-                    self.inner.scrub_value_with(&mut record, scratch, report);
+                    self.inner.scrub_value_held_with(
+                        &mut record,
+                        &|slot| settled.raw_of(slot),
+                        scratch,
+                        report,
+                    );
                     settled.restore(&mut record);
                 });
                 let stand_ins = stand_ins.rows(&record);
@@ -832,6 +937,8 @@ fn grippo_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ScrubRules>()?;
     m.add_class::<Report>()?;
     fields::register(m)?;
+    scrub_more::register(m)?;
+    xml::register(m)?;
     paths::register(m)?;
     pathset::register(m)?;
     records::register(m)?;

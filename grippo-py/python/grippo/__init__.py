@@ -10,17 +10,24 @@
 
 import importlib.metadata as _metadata
 
-from grippo import compose, convert, cost, domain, expr, fp, grok, html, ip, json, number, path, record, time, ua, uri, windows
+from grippo import compose, convert, cost, domain, expr, fp, grok, html, ip, json, number, path, record, time, ua, uri, windows, xml
 from grippo._errors import GrippoError, PanicError, Refusal
 from grippo._grippo import (
+    BUNDLED_CONFIG,
     FIELD_NAMES,
     FIELD_RULE,
+    FIELDS,
+    GITLEAKS_CONFIG,
     HASH_ALGORITHM,
     MASK_VALUE,
+    MAX_FIELDS,
+    MAX_SET_FIELDS,
+    MIN_HASH_KEY,
     PII_REGIONS,
     PII_RULES,
     SENSITIVE_FIELDS,
     Call,
+    CredentialMatcher,
     Field,
     LiteralSet,
     Names,
@@ -55,18 +62,24 @@ from grippo._paths import (
     parse_path,
     present_text,
 )
-from grippo._rows import Count, RuleId, Skipped, StandIn
+from grippo._rows import Count, Finding, RuleId, Skipped, StandIn
 
 # Left out of `__all__`, so `from grippo import *` doesn't replace the
 # importer's own.
 __version__ = _metadata.version("grippo")
 
 __all__ = [
+    "BUNDLED_CONFIG",
     "COMPOSITE",
+    "FIELDS",
     "FIELD_NAMES",
     "FIELD_RULE",
+    "GITLEAKS_CONFIG",
     "HASH_ALGORITHM",
     "MASK_VALUE",
+    "MAX_FIELDS",
+    "MAX_SET_FIELDS",
+    "MIN_HASH_KEY",
     "MISSING",
     "NULL",
     "PII_REGIONS",
@@ -74,7 +87,9 @@ __all__ = [
     "SENSITIVE_FIELDS",
     "Call",
     "Count",
+    "CredentialMatcher",
     "Field",
+    "Finding",
     "Found",
     "GrippoError",
     "LiteralSet",
@@ -124,4 +139,5 @@ __all__ = [
     "url_passwords",
     "url_userinfos",
     "windows",
+    "xml",
 ]

@@ -6775,6 +6775,36 @@ fn a_container_hashes_the_same_from_every_source() {
     assert!(tokens.iter().all(|t| *t == tokens[0]), "{tokens:?}");
 }
 
+/// A string a caller took out of a container and left a null for hashes into
+/// the container as the string itself would, and only there.
+#[cfg(feature = "scrub-json")]
+#[test]
+fn a_string_held_out_of_a_container_hashes_into_it() {
+    let key = HashKey::new(b"container-key-16".to_vec()).unwrap();
+    let s = ScrubRules::new(&RuleConfig::default())
+        .and_then(|rules| rules.policy().redaction(Redaction::Hash(key)).build())
+        .unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let mut whole = |record: serde_json::Value,
+                     held: &dyn Fn(&serde_json::Value) -> Option<Vec<u8>>| {
+        let mut record = record;
+        s.scrub_value_held_with(&mut record, held, &mut scratch, &mut report);
+        record["r"]["password"].as_str().map(str::to_owned)
+    };
+    let with = serde_json::json!({"r": {"password": {"b": "y", "a": "x"}}});
+    let gap = || serde_json::json!({"r": {"password": {"b": null, "a": "x"}}});
+    let want = whole(with, &|_| None);
+    assert!(
+        want.as_deref()
+            .is_some_and(|t| t.starts_with("[CREDENTIAL_FIELD_"))
+    );
+    let held_y = |slot: &serde_json::Value| slot.is_null().then(|| b"y".to_vec());
+    assert_eq!(whole(gap(), &held_y), want);
+    let held_z = |slot: &serde_json::Value| slot.is_null().then(|| b"z".to_vec());
+    assert_ne!(whole(gap(), &held_z), want);
+    assert_ne!(whole(gap(), &|_| None), want);
+}
+
 /// An exception names a key holding a dot by its quoted name, as NDJSON
 /// writes it.
 #[cfg(all(feature = "parse", feature = "format-ndjson"))]
