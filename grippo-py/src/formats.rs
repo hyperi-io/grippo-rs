@@ -310,28 +310,30 @@ fn field_rows<'py>(
     fields: &Fields<'_>,
 ) -> PyResult<(Bound<'py, PyDict>, Option<Bound<'py, PyList>>)> {
     let dict = PyDict::new(py);
-    let mut all: Vec<(&str, Bound<'py, PyAny>)> = Vec::with_capacity(fields.len());
     let mut repeats = false;
     for i in 0..fields.len() {
         let Some(name) = fields.name_at(i) else {
             continue;
         };
-        let item = value(py, fields, i)?;
-        if dict.contains(name)? {
+        // One key object, so the name is built and hashed once.
+        let key = PyString::new(py, name);
+        if dict.contains(&key)? {
             repeats = true;
         } else {
-            dict.set_item(name, &item)?;
+            dict.set_item(&key, value(py, fields, i)?)?;
         }
-        all.push((name, item));
     }
     if !repeats {
         return Ok((dict, None));
     }
     let list = PyList::empty(py);
-    for (name, item) in all {
+    for i in 0..fields.len() {
+        let Some(name) = fields.name_at(i) else {
+            continue;
+        };
         list.append(PyTuple::new(
             py,
-            [PyString::new(py, name).into_any(), item],
+            [PyString::new(py, name).into_any(), value(py, fields, i)?],
         )?)?;
     }
     Ok((dict, Some(list)))
@@ -1222,7 +1224,6 @@ fn syslog_join_pri(facility: u8, severity: u8) -> PyResult<u16> {
 // ---------------------------------------------------------------------------
 // Streams
 // ---------------------------------------------------------------------------
-
 
 /// One stream of CSV fed in chunks, a record held across a chunk end.
 #[pyclass(frozen, module = "grippo")]
