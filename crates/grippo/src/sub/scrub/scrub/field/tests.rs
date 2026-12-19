@@ -1392,9 +1392,11 @@ fn pwd_is_a_directory_in_a_sudo_entry_and_a_password_elsewhere() {
         // With no TTY sudo leaves the field out, so PWD opens the entry or follows the reason or HOST.
         "<85>Dec  2 02:37:40 mail.example.com sudo:    alice : PWD=/ ; USER=root ; COMMAND=/usr/bin/true",
         "<85>1 2026-12-02T02:37:40.174594+00:00 mail.example.com sudo - - -     alice : PWD=/ ; USER=root ; COMMAND=/usr/bin/true",
-        "jenkins : a password is required ; PWD=/var/lib/jenkins ; USER=root ; COMMAND=/bin/ls",
+        "Dec  2 02:37:40 mail.example.com sudo:    alice : PWD=/ ; USER=root ; COMMAND=/usr/bin/true",
+        "Dec  2 02:37:40 ci sudo[812]: jenkins : a password is required ; PWD=/var/lib/jenkins ; USER=root ; COMMAND=/bin/ls",
+        "<85>1 2026-12-02T02:37:40Z ci sudo 812 - - jenkins : PWD=/srv ; USER=root ; GROUP=adm ; COMMAND=/bin/ls",
         "alice : HOST=web-01 ; PWD=/srv ; USER=root ; COMMAND=/bin/ls",
-        "first\nalice : PWD=/ ; USER=root ; COMMAND=/bin/ls",
+        "first\nsudo: alice : PWD=/ ; USER=root ; COMMAND=/bin/ls",
     ];
     for line in sudo {
         assert_eq!(masked(line), line);
@@ -1447,6 +1449,55 @@ fn pwd_is_a_directory_in_a_sudo_entry_and_a_password_elsewhere() {
         (
             "conn : Server=db ; PWD=hunter2 ; USER=sa",
             "conn : Server=db ; PWD=[REDACTED] ; USER=sa",
+        ),
+        // Without sudo's tag, a user name and COMMAND, a PWD opening the entry is a password.
+        (
+            "connection : PWD=secret ; USER=alice",
+            "connection : PWD=[REDACTED] ; USER=alice",
+        ),
+        (
+            "Server=db : PWD=hunter2 ; USER=root",
+            "Server=db : PWD=[REDACTED] ; USER=root",
+        ),
+        (
+            "Uid=sa : PWD=hunter2 ; USER=root",
+            "Uid=sa : PWD=[REDACTED] ; USER=root",
+        ),
+        (
+            "conn : failed ; PWD=hunter2 ; USER=sa",
+            "conn : failed ; PWD=[REDACTED] ; USER=sa",
+        ),
+        (
+            "connection : PWD=hunter2 ; USER=alice ; COMMAND=/bin/ls",
+            "connection : PWD=[REDACTED] ; USER=alice ; COMMAND=/bin/ls",
+        ),
+        (
+            "sudo: alice : PWD=hunter2 ; USER=root",
+            "sudo: alice : PWD=[REDACTED] ; USER=root",
+        ),
+        (
+            "sudo: alice : PWD=hunter2 ; USER=root ; TTY=x ; COMMAND=/bin/ls",
+            "sudo: alice : PWD=[REDACTED] ; USER=root ; TTY=x ; COMMAND=/bin/ls",
+        ),
+        (
+            "pseudo: alice : PWD=hunter2 ; USER=root ; COMMAND=/bin/ls",
+            "pseudo: alice : PWD=[REDACTED] ; USER=root ; COMMAND=/bin/ls",
+        ),
+        (
+            "sudo: Uid=sa : PWD=hunter2 ; USER=root ; COMMAND=/bin/ls",
+            "sudo: Uid=sa : PWD=[REDACTED] ; USER=root ; COMMAND=/bin/ls",
+        ),
+        (
+            "sudo:alice : PWD=hunter2 ; USER=root ; COMMAND=/bin/ls",
+            "sudo:alice : PWD=[REDACTED] ; USER=root ; COMMAND=/bin/ls",
+        ),
+        (
+            "sudo[]: alice : PWD=hunter2 ; USER=root ; COMMAND=/bin/ls",
+            "sudo[]: alice : PWD=[REDACTED] ; USER=root ; COMMAND=/bin/ls",
+        ),
+        (
+            "sudo: conn : failed=1 ; PWD=hunter2 ; USER=sa ; COMMAND=/bin/ls",
+            "sudo: conn : failed=1 ; PWD=[REDACTED] ; USER=sa ; COMMAND=/bin/ls",
         ),
     ] {
         assert_eq!(masked(line), want, "{line}");
@@ -2782,6 +2833,8 @@ fn long_lines(k: usize) -> Vec<String> {
         "password: \u{201e}a ".repeat(15_000 * k),
         "TTY=x ; PWD=a ".repeat(15_000 * k),
         "u : x:y ; PWD=a ".repeat(10_000 * k),
+        "sudo: u : PWD=a ; USER=r ; GROUP=g ; ".repeat(5_000 * k),
+        "sudo[1]: u : x ; PWD=a ; USER=r ; ENV=e ; ".repeat(5_000 * k),
     ]
 }
 
@@ -3371,6 +3424,15 @@ fn ansi_colour_sequences_around_a_key_and_value_do_not_hide_the_value() {
         (
             "password: \x1b[31mhunter2\x1b[0m\x1b[1m, user: bob".to_owned(),
             format!("password: \x1b[31m{MASK}\x1b[0m\x1b[1m, user: bob"),
+        ),
+        // A coloured scheme still reads as one, so the credentials after it are masked.
+        (
+            "token=Bearer\x1b[0m secret123 next".to_owned(),
+            format!("token={MASK} next"),
+        ),
+        (
+            "token=\x1b[1mBearer\x1b[0m secret123\x1b[0m next".to_owned(),
+            format!("token=\x1b[1m{MASK}\x1b[0m next"),
         ),
         // A colour sequence inside the value is part of it.
         (
