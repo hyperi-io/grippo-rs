@@ -8930,10 +8930,7 @@ fn captures_iter_at_finds_the_match_a_leftmost_one_overlaps_on_the_backtracking_
         .backtracking(true)
         .build(r"(a+)(?=b)")
         .unwrap();
-    assert!(matches!(
-        m.plan,
-        crate::sub::strmatch::strmatch::plan::Plan::Backtrack(_)
-    ));
+    assert!(matches!(m.plan, Plan::Backtrack(_)));
     let hay = b"aaab aab";
     assert_eq!(spans_from(&m, hay, 0), vec![(0, 3), (5, 7)]);
     assert_eq!(spans_from(&m, hay, 1), vec![(1, 3), (5, 7)]);
