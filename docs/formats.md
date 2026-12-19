@@ -138,6 +138,7 @@ A Splunk HEC event has `event` and at least one more key, every key one of `time
 - Fields come out in the order the record holds its keys. A name already written is not written again: a key of the event wins over the envelope's, and between the envelope's own keys the first in the record wins.
 - It reads as `ndjson` reads a record, 64 levels deep, in one pass. A record whose names one pass can't settle, such as `fields` beside an event that is an object, is read again with the event first.
 - `auto` finds an event whose `event` key is spelt with a JSON escape too.
+- A transport that knows its input is HEC sets `lenient: true` ([`hec::HecConfig`](parse.md#format-settings)). Any object with an `event` is then HEC, `event` alone is enough, and a key outside the envelope, such as `channel`, is read past and writes nothing. `auto` never takes a lenient parser.
 
 An Elastic Beats event has an `@metadata` object that holds a `beat` key.
 
@@ -189,6 +190,8 @@ Under the `kv` line reading:
 
 A `KvConfig` with `reading: KvReading::Line`, `extra_quotes: "'"` and `standalone: true` reads `a='x y' b=2 flag` as `a` = `x y`, `b` = `2`, `flag` = `true`.
 
+`Kv::pairs(line)` returns the pairs of a line in order as a key and a value, with the quotes and escapes undone, for a caller with no sink. It reads as `parse` does under the same settings, and a bare key under `standalone` has the value `true`.
+
 `Kv::write_into(fields, &mut out)` is the reader's inverse. It appends `name=value` pairs, joined by the pair delimiter, using the same `KvConfig`.
 
 - A value is quoted where it would otherwise split or trim: it holds a delimiter, the separator, a quote, whitespace or a backslash, or it is empty.
@@ -229,6 +232,8 @@ Delimiters match between quote bytes on the linear-time regex [tiers](strmatch.m
 - A value or timestamp that isn't a number, a `# TYPE` naming no type the formats define, or text after a sample is `ParseError::Malformed`, with nothing written.
 
 `PrometheusReader` reads a stream a line at a time and keeps what its directives said about the last family named, as `W3c` keeps `#Fields:`. A sample of that family, by its name or one of its type's suffixes (`_bucket`, `_sum`, `_count` for a histogram), also gets `type`. The help and unit stay on `reader.family()`, so a sample copies nothing.
+
+`reader.sample(line)` is `line` for a caller with no sink. It returns a `PrometheusSample`: the `name`, the `labels` in order, the `value` and `timestamp` as `f64`, and the family's `kind`. A directive updates `family()` and returns `None`, and an exemplar is read and left out.
 
 ## Cloud logs
 
@@ -322,6 +327,7 @@ By default `CsvConfig` reads RFC 4180 strictly and drops a byte order mark. Thes
 | `strip_nul` | `false` | Drops every NUL byte before the record splits |
 | `trim` | `none` | `headers`, `fields` or `all` drops whitespace |
 | `skip_initial_space` | `false` | Drops the spaces that start each field |
+| `dialect` | `standard` | `elasticsearch` reads padding and trim as Elasticsearch's `csv` processor does |
 
 - `quoting: lenient` reads `"a"b,c` as `ab` and `c`, and a quote still open at the end runs the field to there. Under `strict` both are a `CsvError`.
 - `ragged: error` fails a record with more or fewer fields than the header. It needs a header, or `header_row` in a reader.
@@ -330,6 +336,7 @@ By default `CsvConfig` reads RFC 4180 strictly and drops a byte order mark. Thes
 - `strip_nul` is rejected by a `CsvReader`, as it frames records before they split.
 - `trim` drops the whitespace after unquoting, as `str::trim` drops it. `headers` is a header row's names, `fields` is other records' values.
 - `skip_initial_space` reads as Python's `skipinitialspace` does, so a quote after the spaces opens the field: `1970,  73, "Hi, Mom!"` is `1970`, `73` and `Hi, Mom!`. RFC 4180 counts the spaces as text, so by default the last two are ` "Hi` and ` Mom!"`. A reader splits records the same way.
+- `dialect: elasticsearch` drops a space or tab before an opening quote and between a closing quote and the delimiter, so `a, "b,c" ,d` is `a`, `b,c` and `d`. `trim` then drops the spaces and tabs around an unquoted value, and a quoted value keeps what is inside its quotes. Without `trim` an unquoted value keeps its padding. The delimiter is never padding, so a tab-separated `a\t\tb` has an empty middle field. It can't be set with `skip_initial_space`.
 - Python's `csv` module is the reference for every delimiter: under a space one, a run of spaces is one delimiter. A space quote with `skip_initial_space` is rejected at build.
 
 `Csv::record` reads one input as one record and returns its field count, or a `CsvError`:
@@ -374,6 +381,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - A record a chunk holds whole is borrowed from it. Only the record still open at a chunk's end is held, copied into one buffer that becomes the record.
 - `max_bytes` (1 MiB) bounds every record, held or not. Past it `frame` returns `ParseError::Limit`, so the reader never holds more. The same input gives the same records and errors however it's split.
 - With `header_row` the first record names the columns. It can't be set beside `header`, and `Csv::from_config` rejects it, because one input can't say whether it's the first. A name is the header as RFC 4180 reads it, written as [the field names](parse.md#field-names) have it, so `say "hi"` is `["say \"hi\""]` and `grippo::path::keys` gives the header back.
+- `read_all(input, |fields| ...)` reads a stream held whole in memory in one call: the same as `frame`, `finish` and `parse` of every record, with the header row read first. Nothing is handed on from a stream that doesn't frame, and the reader is ready for the next stream either way.
 - A column past the header gets its `columns` name, counted from the row's start, and a short row writes fewer fields.
 - A broken record, text after a closing quote or a quote still open at the end of the stream, still comes out as a record, and `parse` returns the one-record parser's `ParseError::Malformed` for it. A broken header row is `frame`'s or `finish`'s error. Under `lenient` neither is broken: both read as csv-core reads them.
 - An error ends the stream and drops what the reader held. After `finish` the next chunk starts a new stream, its first record the header again, and the records `finish` released still parse under the old names.

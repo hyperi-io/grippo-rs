@@ -77,7 +77,7 @@ impl Formats {
     /// A caller registers more.
     ///
     /// These build from settings where the build has them: `syslog`,
-    /// `syslog_nopri`, `ndjson`, `gelf`, `kv`, `xml`, `csv`, `dissect`, `grok`,
+    /// `syslog_nopri`, `ndjson`, `gelf`, `hec`, `kv`, `xml`, `csv`, `dissect`, `grok`,
     /// `ini`, `properties`, `dotenv`, `http`, `headers`, the cloud logs
     /// (`aws_alb`, `aws_nlb`, `aws_elb`, `aws_s3`, `aws_vpc_flow`),
     /// `protobuf`, `otlp` and every decoder, a code page's under `charset`.
@@ -304,6 +304,12 @@ fn stock_factories() -> Vec<(&'static str, Factory)> {
         let gelf =
             |_: &str, c: &GelfConfig| Ok::<_, std::convert::Infallible>(Gelf::from_config(c));
         all.push(("gelf", configured(Some(Default::default), gelf)));
+    }
+    #[cfg(feature = "format-hec")]
+    {
+        use crate::sub::formats::format::hec::{Hec, HecConfig};
+        let hec = |_: &str, c: &HecConfig| Ok::<_, std::convert::Infallible>(Hec::from_config(c));
+        all.push(("hec", configured(Some(Default::default), hec)));
     }
     #[cfg(feature = "format-ini")]
     {

@@ -17,7 +17,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use grippo::format::prometheus::{PrometheusLine, PrometheusReader as RustPrometheus};
 use grippo::format::w3c::{W3c, W3cConfig, W3cLine};
 use grippo::format::{
-    Factory, Formats as RustFormats, access, csv, http, missing_feature, msgpack, syslog, toml,
+    Factory, Formats as RustFormats, access, csv, http, kv, missing_feature, msgpack, syslog, toml,
     yaml,
 };
 use grippo::number::{Number, NumberReading};
@@ -85,6 +85,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(access_apache, m)?)?;
     m.add_function(wrap_pyfunction!(format_parser, m)?)?;
     m.add_function(wrap_pyfunction!(http_body_format, m)?)?;
+    m.add_function(wrap_pyfunction!(kv_pairs, m)?)?;
     Ok(())
 }
 
@@ -1159,6 +1160,33 @@ fn format_parser(
     guarded(|| {
         let held: Option<RustFormats> = formats.map(|f| locked(&f.get().inner).clone());
         build_parser(held.as_ref().unwrap_or(&*STOCK), name, settings)
+    })
+}
+
+/// The pairs of `line` as `kv` reads it under `settings`, grippo's `KvConfig`
+/// as a `dict`, each a key and a value with the quotes and escapes undone.
+///
+/// Raises `ValueError` for settings that don't build, and `ParseError` for a
+/// line that doesn't read.
+#[pyfunction]
+#[pyo3(signature = (line, settings=None))]
+fn kv_pairs(
+    py: Python<'_>,
+    line: &str,
+    settings: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Vec<(String, String)>> {
+    guarded(|| {
+        let config: kv::KvConfig = match settings {
+            Some(settings) => serde_json::from_value(json_object(settings)?)
+                .map_err(|e| PyValueError::new_err(e.to_string()))?,
+            None => kv::KvConfig::default(),
+        };
+        let parser =
+            kv::Kv::from_config(&config).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let pairs = parser.pairs(line).map_err(|e| raised(py, &e))?;
+        Ok(pairs
+            .map(|(key, value)| (key, value.into_owned()))
+            .collect())
     })
 }
 

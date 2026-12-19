@@ -312,6 +312,178 @@ fn a_broken_line_leaves_the_reader_as_it_was() {
     }
 }
 
+/// A sample read owned: the name, labels in order, value, timestamp and type.
+fn owned_sample(
+    name: &str,
+    labels: &[(&str, &str)],
+    value: f64,
+    timestamp: Option<f64>,
+    kind: Option<&'static str>,
+) -> PrometheusSample {
+    PrometheusSample {
+        name: name.to_owned(),
+        labels: labels
+            .iter()
+            .map(|&(k, v)| (k.to_owned(), v.to_owned()))
+            .collect(),
+        value,
+        timestamp,
+        kind,
+    }
+}
+
+/// `sample` hands each line back owned, with no sink: a directive updates the
+/// family and gives `None`, a sample takes its family's type, and a broken
+/// line is the error `line` gives, with the reader as it was.
+#[test]
+fn a_sample_is_read_owned_with_no_sink() {
+    let mut reader = PrometheusReader::new();
+    let table: &[(&str, Result<Option<PrometheusSample>, usize>)] = &[
+        ("# TYPE http_requests_total counter", Ok(None)),
+        (
+            r#"http_requests_total{method="post",code="200"} 1027 1395066363000"#,
+            Ok(Some(owned_sample(
+                "http_requests_total",
+                &[("method", "post"), ("code", "200")],
+                1027.0,
+                Some(1_395_066_363_000.0),
+                Some("counter"),
+            ))),
+        ),
+        (
+            r#"http_requests_total{method="a\"b\n"} 3"#,
+            Ok(Some(owned_sample(
+                "http_requests_total",
+                &[("method", "a\"b\n")],
+                3.0,
+                None,
+                Some("counter"),
+            ))),
+        ),
+        // A dotted label, a quoted metric name, and a family it isn't in.
+        (
+            r#"{"my.metric", "my.label"="x"} 1.5e3"#,
+            Ok(Some(owned_sample(
+                "my.metric",
+                &[("my.label", "x")],
+                1500.0,
+                None,
+                None,
+            ))),
+        ),
+        // An exemplar is read and left out.
+        (
+            r#"foo_bucket{le="0.5"} 3 1520879607.789 # {trace_id="o"} 9.8"#,
+            Ok(Some(owned_sample(
+                "foo_bucket",
+                &[("le", "0.5")],
+                3.0,
+                Some(1_520_879_607.789),
+                None,
+            ))),
+        ),
+        ("# HELP up Whether it's up.", Ok(None)),
+        ("", Ok(None)),
+        ("# EOF", Ok(None)),
+        ("up", Err(2)),
+        (r#"up{a="1" 1"#, Err(9)),
+    ];
+    for (line, want) in table {
+        let before = reader.clone();
+        match (reader.sample(line.as_bytes()), want) {
+            (Ok(got), Ok(want)) => assert_eq!(&got, want, "{line}"),
+            (Err(ParseError::Malformed { offset, .. }), Err(at)) => {
+                assert_eq!(offset, *at, "{line}");
+                assert_eq!(reader, before, "{line}");
+            }
+            (got, want) => panic!("{line}: {got:?} against {want:?}"),
+        }
+    }
+    // The values `line` can't write as numbers come back as numbers.
+    for (line, check) in [
+        ("x NaN", f64::is_nan as fn(f64) -> bool),
+        ("x +Inf", f64::is_infinite),
+        ("x -Inf", |v| v == f64::NEG_INFINITY),
+    ] {
+        let got = PrometheusReader::new().sample(line.as_bytes()).unwrap();
+        assert!(check(got.unwrap().value), "{line}");
+    }
+}
+
+/// Every line of the real exposition files reads through `sample` as it
+/// reads through `line`: the same name, labels, value and timestamp, or the
+/// same error.
+#[test]
+fn sample_reads_real_exposition_lines_as_line_does() {
+    let (mut samples, mut broken) = (0, 0);
+    grippo_testkit::corpus::for_each_record("prometheus", |r| {
+        let (mut by_line, mut by_sample) = (PrometheusReader::new(), PrometheusReader::new());
+        for (at, line) in grippo_testkit::corpus::lines(r.bytes) {
+            let mut out = Fields::new();
+            let read = by_line.line(line, &mut out);
+            let got = by_sample.sample(line);
+            match (read, got) {
+                (Ok(PrometheusLine::Sample(_)), Ok(Some(sample))) => {
+                    let text = |n: &str| {
+                        out.get(n)
+                            .map(|v| String::from_utf8_lossy(&v.bytes).into_owned())
+                    };
+                    assert_eq!(Some(&sample.name), text("name").as_ref(), "{}:{at}", r.file);
+                    assert_eq!(
+                        sample.value.to_bits(),
+                        text("value")
+                            .unwrap()
+                            .to_lowercase()
+                            .parse::<f64>()
+                            .unwrap()
+                            .to_bits(),
+                        "{}:{at}",
+                        r.file
+                    );
+                    assert_eq!(
+                        sample.timestamp,
+                        text("timestamp").map(|t| t.parse::<f64>().unwrap()),
+                        "{}:{at}",
+                        r.file
+                    );
+                    assert_eq!(
+                        sample.kind.map(str::to_owned),
+                        text("type"),
+                        "{}:{at}",
+                        r.file
+                    );
+                    let labels: Vec<(String, String)> = out
+                        .iter()
+                        .filter_map(|(k, v)| {
+                            let label = k.strip_prefix("labels.")?;
+                            Some((
+                                label.to_owned(),
+                                String::from_utf8_lossy(&v.bytes).into_owned(),
+                            ))
+                        })
+                        .collect();
+                    let plain: Vec<_> = sample
+                        .labels
+                        .iter()
+                        .filter(|(k, _)| !k.contains(['.', '[', ']', '"']))
+                        .cloned()
+                        .collect();
+                    assert_eq!(plain, labels, "{}:{at}", r.file);
+                    samples += 1;
+                }
+                (Ok(_), Ok(None)) => {}
+                (Err(a), Err(b)) => {
+                    assert_eq!(format!("{a:?}"), format!("{b:?}"), "{}:{at}", r.file);
+                    broken += 1;
+                }
+                (a, b) => panic!("{}:{at}: {a:?} against {b:?}", r.file),
+            }
+        }
+    });
+    assert!(samples > 100, "{samples} samples");
+    assert!(broken > 0, "no real line was broken");
+}
+
 /// A sample's name, labels, value and timestamp in milliseconds.
 type Sample = (String, HashMap<String, String>, f64, Option<i64>);
 

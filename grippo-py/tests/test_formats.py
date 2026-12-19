@@ -621,6 +621,76 @@ def test_prometheus_keeps_the_family_its_directives_named() -> None:
         reader.line("metric{unterminated 1")
 
 
+def test_hec_takes_any_object_with_an_event_only_when_lenient() -> None:
+    record = '{"event":"x","channel":"c","host":"h"}'
+    assert formats.parse("hec", record) is None
+    lenient = {"lenient": True}
+    assert formats.parse("hec", record, lenient) == {"message": "x", "host": "h"}
+    assert formats.parse("hec", '{"event":"x"}', lenient) == {"message": "x"}
+    assert formats.parse("hec", '{"channel":"c"}', lenient) is None
+    assert formats.parse("hec", '["event"]', lenient) is None
+    with pytest.raises(ResolveError) as caught:
+        formats.parse("hec", record, {"lenient": 1})
+    assert caught.value.kind == "settings"
+    with pytest.raises(ResolveError):
+        formats.parse("hec", record, {"nosuchkey": True})
+
+
+def test_a_csv_dialect_reads_padding_around_quotes_as_elasticsearch_does() -> None:
+    line = b'a, "b,c" ,  d  \n'
+    plain = formats.CsvReader().feed(line, last=True)
+    assert plain == [
+        {"column_1": "a", "column_2": ' "b', "column_3": 'c" ', "column_4": "  d  "}
+    ]
+    es = formats.CsvReader({"dialect": "elasticsearch"}).feed(line, last=True)
+    assert es == [{"column_1": "a", "column_2": "b,c", "column_3": "  d  "}]
+    trimmed = {"dialect": "elasticsearch", "trim": "fields"}
+    quoted = b'a,  " x "  ,  y  \n'
+    assert formats.CsvReader(trimmed).feed(quoted, last=True) == [
+        {"column_1": "a", "column_2": " x ", "column_3": "y"}
+    ]
+    with pytest.raises(ValueError, match="dialect"):
+        formats.CsvReader({"dialect": "elasticsearch", "skip_initial_space": True})
+    with pytest.raises(ValueError, match="space"):
+        formats.CsvReader({"dialect": "elasticsearch", "quote": "\t"})
+    with pytest.raises(ValueError):
+        formats.CsvReader({"dialect": "oracle"})
+
+
+def test_dissect_keeps_a_trailing_line_break_when_asked() -> None:
+    settings = {"pattern": "%{a} %{b}"}
+    assert formats.parse("dissect", b"1 2\r\n", settings) == {"a": "1", "b": "2"}
+    kept = {**settings, "trim_line_end": False}
+    assert formats.parse("dissect", b"1 2\r\n", kept) == {"a": "1", "b": "2\r\n"}
+
+
+@pytest.mark.parametrize(
+    ("line", "settings", "pairs"),
+    [
+        ("a=1 b=2", None, [("a", "1"), ("b", "2")]),
+        ('msg="say \\"hi\\" now" n=3', None, [("msg", 'say "hi" now'), ("n", "3")]),
+        ("a.b=1 a=2", None, [("a.b", "1"), ("a", "2")]),
+        ("flag a=1", None, [("a", "1")]),
+        ("flag a=1", {"standalone": True}, [("flag", "true"), ("a", "1")]),
+        ("a=1;b=2", {"pair": ";"}, [("a", "1"), ("b", "2")]),
+        ("", None, []),
+    ],
+)
+def test_kv_pairs_are_the_keys_and_values_a_line_reads_as(
+    line: str, settings: dict[str, object] | None, pairs: list[tuple[str, str]]
+) -> None:
+    assert formats.kv_pairs(line, settings) == pairs
+
+
+def test_kv_pairs_refuse_a_broken_line_and_bad_settings() -> None:
+    with pytest.raises(ParseError):
+        formats.kv_pairs('a="open')
+    with pytest.raises(ValueError):
+        formats.kv_pairs("a=1", {"pair": "="})
+    with pytest.raises(ValueError):
+        formats.kv_pairs("a=1", {"nosuchkey": 1})
+
+
 # --- the GIL and threads --------------------------------------------------
 
 
