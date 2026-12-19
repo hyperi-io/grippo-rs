@@ -12,8 +12,9 @@
 //! below 0x20 too, which JSON bars from a string, in the same pass: the three
 //! tests make one mask a step, after sonic-rs's `skip_string`. A step is 32
 //! bytes where AVX2 is compiled in, and past the first step a long string is
-//! read 128 bytes to a test, as memchr does. Any other x86-64 steps 16. Every other
-//! target reads a word of 8. The bytes after the last whole step are read one
+//! read 128 bytes to a test, as memchr does. Any other x86-64 steps 16. NEON steps
+//! 16 and reads 64 bytes to a test past the first step. Every other target reads a
+//! word of 8. The bytes after the last whole step are read one
 //! at a time, so no read passes the end of the slice.
 
 /// The first `"` or `\` in `h`.
@@ -140,10 +141,13 @@ enum Steps {
 
 #[inline]
 fn scan<const CONTROL: bool>(h: &[u8]) -> Option<usize> {
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    let steps = x86::steps::<CONTROL>(h);
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
-    let steps = words::<CONTROL>(h);
+    let steps = cfg_select! {
+        all(target_arch = "x86_64", target_feature = "sse2") => x86::steps::<CONTROL>(h),
+        all(target_arch = "aarch64", target_endian = "little", target_feature = "neon") => {
+            neon::steps::<CONTROL>(h)
+        }
+        _ => words::<CONTROL>(h),
+    };
     match steps {
         Steps::Stop(at) => Some(at),
         Steps::Through(at) => by_byte::<CONTROL>(h, at),
@@ -160,7 +164,14 @@ fn by_byte<const CONTROL: bool>(h: &[u8], at: usize) -> Option<usize> {
 }
 
 /// Whole words of 8 bytes, tested with word arithmetic.
-#[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
+#[cfg(not(any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+)))]
 #[inline]
 fn words<const CONTROL: bool>(h: &[u8]) -> Steps {
     const ONES: u64 = u64::from_le_bytes([1; 8]);
@@ -368,6 +379,93 @@ mod x86 {
             let mask = _mm_movemask_epi8(stops).cast_unsigned();
             if mask != 0 {
                 return Steps::Stop(at + mask.trailing_zeros() as usize);
+            }
+            at += 16;
+        }
+        Steps::Through(at)
+    }
+}
+
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
+mod neon {
+    use std::arch::aarch64::{
+        uint8x16_t, vceqq_u8, vcltq_u8, vdupq_n_u8, vget_lane_u64, vminq_u8, vorrq_u8,
+        vreinterpret_u64_u8, vreinterpretq_u16_u8, vshrn_n_u16,
+    };
+
+    use super::Steps;
+    use crate::sub::kernel::kernel::neon::load16;
+
+    /// [`whole_steps`], from a caller that has NEON only by this build's `cfg`.
+    #[allow(
+        unsafe_code,
+        reason = "a #[target_feature] function is called only where its feature is compiled in"
+    )]
+    #[inline]
+    pub(super) fn steps<const CONTROL: bool>(h: &[u8]) -> Steps {
+        // SAFETY: this module builds only with `target_feature = "neon"`, so
+        // every CPU this binary runs on has NEON.
+        unsafe { whole_steps::<CONTROL>(h) }
+    }
+
+    /// Four bits a lane, as memchr's aarch64 code does in place of a movemask.
+    #[inline]
+    #[target_feature(enable = "neon")]
+    fn nibbles(lanes: uint8x16_t) -> u64 {
+        vget_lane_u64::<0>(vreinterpret_u64_u8(vshrn_n_u16::<4>(vreinterpretq_u16_u8(
+            lanes,
+        ))))
+    }
+
+    /// One step of 16 bytes, blocks of 64 while none holds a stop, then steps
+    /// of 16 to place one.
+    #[inline]
+    #[target_feature(enable = "neon")]
+    fn whole_steps<const CONTROL: bool>(h: &[u8]) -> Steps {
+        let quote = vdupq_n_u8(b'"');
+        let backslash = vdupq_n_u8(b'\\');
+        let space = vdupq_n_u8(0x20);
+        let either = |bytes| vorrq_u8(vceqq_u8(bytes, quote), vceqq_u8(bytes, backslash));
+        let step = |at: usize| -> Option<u64> {
+            let bytes = load16(h.get(at..)?.first_chunk::<16>()?);
+            let mut stops = either(bytes);
+            if CONTROL {
+                stops = vorrq_u8(stops, vcltq_u8(bytes, space));
+            }
+            Some(nibbles(stops))
+        };
+        let mut at = 0;
+        // Most strings are short, so the first step runs before any block.
+        match step(at) {
+            Some(0) => at += 16,
+            Some(mask) => return Steps::Stop((mask.trailing_zeros() / 4) as usize),
+            None => return Steps::Through(0),
+        }
+        while let Some(block) = h.get(at..).and_then(<[u8]>::first_chunk::<64>) {
+            let (vectors, _) = block.as_chunks::<16>();
+            let lanes: [uint8x16_t; 4] = std::array::from_fn(|i| load16(&vectors[i]));
+            let mut any = vorrq_u8(
+                vorrq_u8(either(lanes[0]), either(lanes[1])),
+                vorrq_u8(either(lanes[2]), either(lanes[3])),
+            );
+            if CONTROL {
+                // The least of the four bytes at a place is a control byte only
+                // where one of them is.
+                let least = vminq_u8(vminq_u8(lanes[0], lanes[1]), vminq_u8(lanes[2], lanes[3]));
+                any = vorrq_u8(any, vcltq_u8(least, space));
+            }
+            if nibbles(any) != 0 {
+                break;
+            }
+            at += 64;
+        }
+        while let Some(mask) = step(at) {
+            if mask != 0 {
+                return Steps::Stop(at + (mask.trailing_zeros() / 4) as usize);
             }
             at += 16;
         }

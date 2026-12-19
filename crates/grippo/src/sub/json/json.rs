@@ -21,9 +21,20 @@
 //! lazy read that recurses into nested values. grippo's own NDJSON parser
 //! counts depth as it reads and doesn't need it.
 
+#[cfg(not(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+)))]
 use wide::u8x32;
 
 use crate::sub::core::escape::{Spelling, escape_pieces};
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
+use crate::sub::kernel::kernel::block::masks;
 
 mod closer;
 mod keys;
@@ -63,6 +74,23 @@ pub fn string_pieces(text: &str, mut put: impl FnMut(&str)) {
 const BLOCK: usize = 64;
 
 /// The bytes of `block` equal to `byte`, one bit each.
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
+#[inline]
+pub(crate) fn eq_mask(block: &[u8; BLOCK], byte: u8) -> u64 {
+    let [bits] = masks(block, [byte], [0]);
+    bits
+}
+
+/// The bytes of `block` equal to `byte`, one bit each.
+#[cfg(not(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+)))]
 #[inline]
 pub(crate) fn eq_mask(block: &[u8; BLOCK], byte: u8) -> u64 {
     let wanted = u8x32::splat(byte);
@@ -184,6 +212,28 @@ struct Classes {
 }
 
 impl Classes {
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))]
+    #[inline]
+    fn of(block: &[u8; BLOCK]) -> Self {
+        // `[` and `{` differ only in bit 5, as do `]` and `}`.
+        let [quotes, backslashes, opens, closes] = masks(block, *b"\"\\{}", [0, 0, 0x20, 0x20]);
+        Self {
+            quotes,
+            backslashes,
+            opens,
+            closes,
+        }
+    }
+
+    #[cfg(not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )))]
     #[inline]
     fn of(block: &[u8; BLOCK]) -> Self {
         let quote = u8x32::splat(b'"');

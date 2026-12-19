@@ -16,7 +16,8 @@
 //! `crates/grippo/benches/class_run.rs` measures one against the other by run length.
 //!
 //! The base64 and hex decoders' vector steps live here too, in [`base64`]
-//! and [`hex`], the bounded pool of search caches and scratch in [`pool`], when
+//! and [`hex`], a 64-byte block's byte masks on aarch64 in `block`, the
+//! bounded pool of search caches and scratch in [`pool`], when
 //! an engine upgrade pays for its build in [`payback`], and
 //! where a quoted string's text stops in [`quoted`], where a value ends by
 //! words of eight bytes in [`word`], a short name in lower case on the
@@ -25,6 +26,18 @@
 //! which of two ways to do a job costs less of late in [`route`].
 
 pub mod base64;
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon",
+    any(
+        feature = "format-ndjson",
+        feature = "framing",
+        feature = "json",
+        feature = "record"
+    )
+))]
+pub mod block;
 pub mod digits;
 #[cfg(feature = "time")]
 pub mod float;
