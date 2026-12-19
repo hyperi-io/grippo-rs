@@ -770,6 +770,116 @@ impl StrMatcher {
         }
     }
 
+    /// The groups of the leftmost match that starts at `start` or later, as
+    /// the regex crate's `captures_at` reads it: `^`, `\b` and lookbehind
+    /// still see the bytes before `start`. `None` past the end, and where the
+    /// backtracking tier passed its limit.
+    #[must_use]
+    pub fn captures_at(&self, hay: &[u8], start: usize) -> Option<Captures> {
+        self.try_captures_at(hay, start).ok().flatten()
+    }
+
+    /// [`Self::captures_at`], `Err` where the backtracking tier passed its
+    /// limit before the search finished.
+    ///
+    /// # Errors
+    ///
+    /// [`BacktrackLimitError`] when the search didn't finish.
+    pub fn try_captures_at(
+        &self,
+        hay: &[u8],
+        start: usize,
+    ) -> Result<Option<Captures>, BacktrackLimitError> {
+        let mut caps = self.create_captures();
+        if !self.captures_from(&self.plan, hay, start, &mut caps) {
+            return Err(BacktrackLimitError);
+        }
+        Ok(caps.slots.is_match().then_some(caps))
+    }
+
+    /// [`Self::try_captures_at`] over UTF-8 text, for the first match from
+    /// `start` that starts and ends on a character boundary.
+    ///
+    /// # Errors
+    ///
+    /// [`BacktrackLimitError`] when the search didn't finish.
+    pub fn try_captures_at_str(
+        &self,
+        hay: &str,
+        start: usize,
+    ) -> Result<Option<Captures>, BacktrackLimitError> {
+        let Some(first) = self.try_captures_at(hay.as_bytes(), start)? else {
+            return Ok(None);
+        };
+        if first.get(0).is_some_and(|m| on_boundaries(hay, m)) {
+            return Ok(Some(first));
+        }
+        let mut caps = self.create_captures();
+        let mut found = false;
+        let done = self.each_captures(hay.as_bytes(), start, &mut caps, |c| {
+            if c.get(0).is_none_or(|m| !on_boundaries(hay, m)) {
+                return true;
+            }
+            found = true;
+            false
+        });
+        if done {
+            Ok(found.then_some(caps))
+        } else {
+            Err(BacktrackLimitError)
+        }
+    }
+
+    /// The groups of every non-overlapping match that starts at `start` or
+    /// later, by the iteration rule the builder chose, found up front.
+    ///
+    /// # Errors
+    ///
+    /// [`BacktrackLimitError`] when the search didn't finish.
+    pub fn try_captures_iter_at(
+        &self,
+        hay: &[u8],
+        start: usize,
+    ) -> Result<Vec<Captures>, BacktrackLimitError> {
+        let mut out: Vec<Captures> = Vec::new();
+        let mut caps = self.create_captures();
+        let done = self.each_captures(hay, start, &mut caps, |c| {
+            out.push(c.clone());
+            true
+        });
+        if done {
+            Ok(out)
+        } else {
+            Err(BacktrackLimitError)
+        }
+    }
+
+    /// [`Self::try_captures_iter_at`] over UTF-8 text, for the matches that
+    /// start and end on a character boundary.
+    ///
+    /// # Errors
+    ///
+    /// [`BacktrackLimitError`] when the search didn't finish.
+    pub fn try_captures_iter_at_str(
+        &self,
+        hay: &str,
+        start: usize,
+    ) -> Result<Vec<Captures>, BacktrackLimitError> {
+        let mut out: Vec<Captures> = Vec::new();
+        let mut caps = self.create_captures();
+        let done = self.each_captures(hay.as_bytes(), start, &mut caps, |c| {
+            if c.get(0).is_some_and(|m| on_boundaries(hay, m)) {
+                out.push(c.clone());
+            }
+            true
+        });
+        if done {
+            Ok(out)
+        } else {
+            Err(BacktrackLimitError)
+        }
+    }
+
     /// [`Self::captures`] over UTF-8 text, for the first match
     /// [`Self::find_str`] keeps.
     #[must_use]
@@ -1292,6 +1402,9 @@ impl StrMatcher {
                 for found in r.on(hay).captures_iter(hay) {
                     let Ok(found) = found else { return false };
                     fill_backtrack(&found, &self.groups.info, caps);
+                    if caps.get(0).is_some_and(|m| m.start < from) {
+                        continue;
+                    }
                     if !f(caps) {
                         break;
                     }
@@ -1317,16 +1430,37 @@ impl StrMatcher {
                 }
                 (Some(t), JavaEnd::Literals { .. }) => {
                     le.each_at(hay, t, &mut |m| {
+                        if m.start < from {
+                            return true;
+                        }
                         self.read_groups(&hay[..m.end], m, caps);
                         f(caps)
                     });
                     true
                 }
             },
-            plan => plan.for_each_match(hay, |m| {
+            plan if from == 0 => plan.for_each_match(hay, |m| {
                 self.read_groups(hay, m, caps);
                 f(caps)
             }),
+            plan => {
+                // A literal or shape tier finds no empty match, so each search resumes at the last one's end.
+                let mut at = from;
+                while at <= hay.len() {
+                    match plan.find_from(hay, at) {
+                        Ok(Some(m)) => {
+                            self.read_groups(hay, m, caps);
+                            if !f(caps) {
+                                break;
+                            }
+                            at = m.end.max(m.start + 1);
+                        }
+                        Ok(None) => break,
+                        Err(_) => return false,
+                    }
+                }
+                true
+            }
         }
     }
 }

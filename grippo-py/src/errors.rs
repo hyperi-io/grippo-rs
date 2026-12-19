@@ -20,6 +20,7 @@ use pyo3::{Bound, pyfunction, wrap_pyfunction};
 
 pyo3::import_exception!(grippo._errors, PanicError);
 pyo3::import_exception!(grippo._errors, Refusal);
+pyo3::import_exception!(grippo._errors, BacktrackLimitError);
 
 /// Add `_panic`, the debug build's test hook, to the module.
 #[cfg(debug_assertions)]

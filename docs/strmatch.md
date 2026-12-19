@@ -240,6 +240,8 @@ A pattern that falls through to `Regex` logs one WARN per distinct pattern per p
 
 ## Sets and case folding
 
+`LiteralSet` is the literal half of a set on its own: literals found in one pass on the same tuned scan, with `ascii_case_insensitive` folding `A-Z` and `a-z` and nothing else, and a `boundary` that wants no ASCII letter or digit beside a match. A match is the leftmost and the longest at its start, and a literal that fails the boundary gives way to a shorter one at the same start. `grippo::LiteralSet::new(["db", "db-1"])` builds one, `find_iter` gives `SetMatch` offsets, and the Python `LiteralSet` is bound on it.
+
 `StrMatcherSet` compiles many patterns at once, and each keeps its tier. Unanchored `Byte`, `Literal` and `LiteralSet` patterns fold into one shared leftmost-longest automaton, so one scan covers them all. Anchored and `Regex` patterns stay separate, and so does a pattern whose own literals nest, as `a|ab` does.
 
 ```rust

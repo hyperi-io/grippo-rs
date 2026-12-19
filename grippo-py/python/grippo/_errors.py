@@ -17,15 +17,27 @@ class GrippoError(Exception):
     """An error grippo raises.
 
     An argument grippo can't take is still a `ValueError` or `TypeError`.
+
+    Attributes:
+        error_class: `refused`, `malformed` or `limit` where grippo classes
+            the error, None where it doesn't.
     """
 
     __module__ = "grippo"
+    error_class: str | None = None
 
 
 class PanicError(GrippoError):
     """grippo panicked, which is a bug in grippo whatever the input."""
 
     __module__ = "grippo"
+
+
+class BacktrackLimitError(GrippoError):
+    """A backtracking search passed its step limit before it finished."""
+
+    __module__ = "grippo"
+    error_class = "limit"
 
 
 class Refusal(GrippoError):

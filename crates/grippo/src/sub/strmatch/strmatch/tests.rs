@@ -8863,3 +8863,67 @@ mod verified_reads {
         assert!(g.is_match(b"ab"));
     }
 }
+
+#[test]
+fn an_explicit_flag_wins_whichever_side_of_dialect_it_is_set() {
+    let count = |b: StrMatcherBuilder| b.build("x*").unwrap().find_iter(b"abxd").count();
+    // Python's iteration rule gives (3, 3) after the x, the default rule skips it.
+    assert_eq!(count(StrMatcher::builder().dialect(Dialect::Python)), 5);
+    for explicit in [true, false] {
+        let after = StrMatcher::builder()
+            .dialect(Dialect::Python)
+            .java_empty_matches(explicit);
+        let before = StrMatcher::builder()
+            .java_empty_matches(explicit)
+            .dialect(Dialect::Python);
+        assert_eq!(count(after), count(before.clone()));
+        assert_eq!(count(before), if explicit { 5 } else { 4 });
+    }
+}
+
+#[test]
+fn captures_at_reads_the_bytes_before_its_start() {
+    let word = StrMatcher::new(r"\b(b)").unwrap();
+    let at = word.captures_at(b"ab b", 1).unwrap();
+    assert_eq!(at.get(1).map(|m| (m.start, m.end)), Some((3, 4)));
+    assert!(
+        StrMatcher::new("^a")
+            .unwrap()
+            .captures_at(b"aa", 1)
+            .is_none()
+    );
+    assert!(word.captures_at(b"ab", 9).is_none());
+    let all = word.try_captures_iter_at(b"b b b", 1).unwrap();
+    let starts: Vec<usize> = all
+        .iter()
+        .filter_map(|c| c.get(0))
+        .map(|m| m.start)
+        .collect();
+    assert_eq!(starts, vec![2, 4]);
+    let multi = StrMatcher::new("a+").unwrap();
+    let found = multi.try_captures_at_str("\u{e9}aa a", 2).unwrap().unwrap();
+    assert_eq!(found.get(0).map(|m| (m.start, m.end)), Some((2, 4)));
+    assert_eq!(
+        multi
+            .try_captures_iter_at_str("\u{e9}aa a", 2)
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn captures_iter_at_starts_at_its_start_on_the_literal_tiers() {
+    let pair = StrMatcher::new("(a)|(b)").unwrap();
+    let starts = |from| -> Vec<usize> {
+        pair.try_captures_iter_at(b"Stack trace:", from)
+            .unwrap()
+            .iter()
+            .filter_map(|c| c.get(0))
+            .map(|m| m.start)
+            .collect()
+    };
+    assert_eq!(starts(0), vec![2, 8]);
+    assert_eq!(starts(3), vec![8]);
+    assert_eq!(starts(9), Vec::<usize>::new());
+}

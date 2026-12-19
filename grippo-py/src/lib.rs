@@ -19,10 +19,12 @@ mod formats;
 mod gil;
 mod grok;
 mod mapping;
+mod matcherset;
 mod paths;
 mod pathset;
 mod records;
 mod scrub_more;
+mod signature;
 mod strmatch;
 mod text;
 mod tables;
@@ -953,6 +955,8 @@ fn grippo_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     decode::register(m)?;
 
     formats::register(m)?;
+    matcherset::register(m)?;
+    signature::register(m)?;
     expr::register(m)?;
     tree::register(m)?;
     text::register(m)?;

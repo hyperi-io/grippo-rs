@@ -12,7 +12,7 @@ Every release in the binding goes through one helper that counts it, and
 `grippo._detached_calls()` reads the count. A test reads it before a call and
 after, and the difference says whether that call let go of the GIL. A call keeps
 the GIL while its work is cheap. Text of 4096 bytes or more releases it, and so
-does a short text that gives `LiteralSet.find_all` more than 128 candidate matches, rejected ones included.
+does a short text that gives a boundary `LiteralSet.find_all` a candidate bound past 128.
 A compile, a scrub and a call that runs on cel release it at any length. The tail
 holds a smoke test for four threads and a memory test over repeated calls.
 """
@@ -60,7 +60,7 @@ CUTOFF = 4096
 
 
 QUIET = "2026-12-06T10:00:00Z web-1 kernel: link up, queue depth nominal, no errors\n"
-# Candidate matches, accepted or not, a short text may give `LiteralSet.find_all` before it releases the GIL.
+# Candidates, accepted or not, a short text may give a boundary `LiteralSet.find_all` before it releases the GIL.
 CANDIDATE_BUDGET = 128
 
 
@@ -119,20 +119,22 @@ def test_a_scrubber_always_releases_the_gil(name: str, length: int) -> None:
     assert released(lambda: ALWAYS[name](text(length))) == 1
 
 
-@pytest.mark.parametrize("length", [0, 1, 15, 16, 64, 65, CUTOFF - 1, CUTOFF])
+@pytest.mark.parametrize("length", [0, 1, 11, 12, 64, 65, CUTOFF - 1, CUTOFF])
 @pytest.mark.parametrize("boundary", [False, True])
-def test_a_short_text_releases_the_gil_once_its_candidates_pass_the_budget(
+def test_a_short_text_releases_the_gil_once_its_candidate_bound_passes_the_budget(
     boundary: bool, length: int
 ) -> None:
-    """Dense overlap: with `boundary` every overlapping hit is a candidate, so 120 hits at
-    15 letters keep the GIL and 136 at 16 release it once. Without it the candidates are
-    the answer, one for each 64 letters, so the GIL is held below the cutoff.
+    """With `boundary` every overlapping hit is a candidate, at most one a literal length at each start.
+
+    The bound is the text's length times the lesser of that and the literal count, so 64
+    literals keep the GIL at 11 letters (121) and release it at 12 (144). Without a boundary
+    the answer is the candidates, so the GIL is held below the cutoff.
 
     With `boundary` only a match of the whole text has no letter beside it.
     """
     literals = LiteralSet(DENSE_LITERALS, boundary=boundary)
-    candidates = dense_hits(length) if boundary else -(-length // 64)
-    expected = int(candidates > CANDIDATE_BUDGET or length >= CUTOFF)
+    bound = length * min(len(DENSE_LITERALS), length) if boundary else 0
+    expected = int(bound > CANDIDATE_BUDGET or length >= CUTOFF)
     found: list[tuple[int, int, int]] = []
     assert released(lambda: found.extend(literals.find_all("a" * length))) == expected
     if boundary:
@@ -144,19 +146,18 @@ def test_a_short_text_releases_the_gil_once_its_candidates_pass_the_budget(
 
 
 @pytest.mark.parametrize(
-    ("copies", "releases"), [(0, 0), (1, 0), (50, 0), (64, 0), (65, 1), (200, 1)]
+    ("copies", "releases"), [(0, 0), (1, 0), (2, 1), (3, 1), (200, 1)]
 )
-def test_rejected_candidates_count_toward_the_budget(
+def test_the_literal_count_raises_the_candidate_bound(
     copies: int, releases: int
 ) -> None:
-    """Each copy of a literal matches `aa` at 2 starts, and the boundary rejects every match.
+    """The bound for 100 letters is 100 for one literal, which holds the GIL, and 200 for two.
 
-    64 copies give 128 candidates and keep the GIL, 65 give 130 and release it once.
-    Every candidate is rejected, so the result is empty either way.
+    Every candidate is rejected, since a letter sits beside each, so the result is empty either way.
     """
     rejecting = LiteralSet(["a"] * copies, boundary=True)
     found: list[tuple[int, int, int]] = []
-    assert released(lambda: found.extend(rejecting.find_all("aa"))) == releases
+    assert released(lambda: found.extend(rejecting.find_all("a" * 100))) == releases
     assert found == []
 
 

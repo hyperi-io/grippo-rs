@@ -12,7 +12,7 @@ import datetime
 import zoneinfo
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from ipaddress import IPv4Address, IPv6Address
-from typing import Literal, Protocol, Self, TypeAlias, TypeVar, final, overload
+from typing import Any, Literal, Protocol, Self, TypeAlias, TypeVar, final, overload
 
 from grippo._errors import Refusal
 from grippo._grok import Expanded
@@ -66,8 +66,10 @@ __all__ = [
     "FrameState",
     "Frames",
     "FramingPlan",
+    "GlobMatcher",
     "LiteralSet",
     "MalformedFrame",
+    "Match",
     "Names",
     "Node",
     "Outcome",
@@ -81,8 +83,11 @@ __all__ = [
     "ScrubRules",
     "Scanner",
     "Scrubber",
+    "Signature",
+    "SignatureSet",
     "StrMatcher",
     "Transcoder",
+    "StrMatcherSet",
     "ValueProgram",
     "XmlConfig",
     "XmlPathSet",
@@ -728,20 +733,82 @@ class LiteralSet:
         proportion to the number of matches.
         """
 
-@final
-class StrMatcher:
-    """A regex read as Rust's regex reads it, run on the cheapest check that agrees.
+_Text: TypeAlias = str | bytes
 
-    `$` matches only at the very end, never before a final newline, and
-    lookaround and backreferences don't build. A lone surrogate reads as U+FFFD.
+@final
+class Match:
+    """One match of a pattern: where it and its groups sit, and the text they sit in.
+
+    Offsets are `str` indices for a `str` text and byte offsets for `bytes`.
     """
 
-    def __new__(cls, pattern: str) -> Self:
-        """Build the matcher.
+    @property
+    def string(self) -> _Text:
+        """Return the text searched."""
+
+    def group(self, *groups: int | str) -> Any:
+        """Return the text of each group named, group 0 where none is.
+
+        One group gives its text, several give a tuple, and a group that
+        took no part gives None.
 
         Raises:
-            ValueError: For an empty pattern, which would match everywhere, or
-                one the regex parser rejects.
+            IndexError: For a group the pattern lacks.
+        """
+
+    def __getitem__(self, key: int | str, /) -> Any:
+        """Return the text of group `key`."""
+
+    def groups(self, default: Any = None) -> tuple[Any, ...]:
+        """Return the text of each group after group 0, `default` for one that took no part."""
+
+    def groupdict(self, default: Any = None) -> dict[str, Any]:
+        """Return each named group's text by its name."""
+
+    def start(self, group: int | str | None = None) -> int:
+        """Return where group `group` starts, -1 where it took no part."""
+
+    def end(self, group: int | str | None = None) -> int:
+        """Return where group `group` ends, -1 where it took no part."""
+
+    def span(self, group: int | str | None = None) -> tuple[int, int]:
+        """Return `(start, end)` of group `group`, `(-1, -1)` where it took no part."""
+
+@final
+class StrMatcher:
+    """A regex read in a dialect, run on the cheapest check that agrees.
+
+    Names follow `re`. The default dialect reads the pattern as Rust's regex
+    does: `$` matches only at the very end, never before a final newline, and
+    lookaround and backreferences build only with `backtracking`.
+    `dialect="python"` reads it as CPython does. A lone surrogate reads as U+FFFD.
+    """
+
+    def __new__(
+        cls,
+        pattern: str,
+        *,
+        dialect: str = "rust",
+        ignore_case: bool = False,
+        ascii_classes: bool | None = None,
+        java_line_end: bool | None = None,
+        java_dot: bool | None = None,
+        java_empty_matches: bool | None = None,
+        crlf: bool = False,
+        backtracking: bool = False,
+        min_tier: str | None = None,
+        on_below_min: str = "allow",
+    ) -> Self:
+        """Build the matcher.
+
+        `dialect` is `rust`, `java`, `oniguruma`, `javascript`, `python` or
+        `pcre`. `ignore_case` folds `A-Z` and `a-z` and nothing else.
+        `min_tier` names a tier, and `on_below_min` (`allow`, `warn` or
+        `reject`) says what a pattern below it does.
+
+        Raises:
+            ValueError: For an empty pattern, which would match everywhere, one
+                the regex parser rejects, or an option that isn't one of its names.
         """
 
     @property
@@ -750,14 +817,251 @@ class StrMatcher:
 
     @property
     def tier(self) -> str:
-        """Return the check a match runs: `Byte`, `Literal`, `LiteralSet` or `Regex`."""
+        """Return the check a match runs: `Byte`, `Literal`, `LiteralSet`, `Regex` or `Backtracking`."""
 
     @property
     def hint(self) -> str:
         """Return what to change to reach a faster tier, empty when nothing would."""
 
-    def is_match(self, text: str) -> bool:
+    @property
+    def reason(self) -> str:
+        """Return why the pattern landed on its tier."""
+
+    @property
+    def dialect(self) -> str:
+        """Return the dialect the pattern was read in."""
+
+    @property
+    def groups(self) -> int:
+        """Return the number of groups, not counting group 0."""
+
+    @property
+    def groupindex(self) -> dict[str, int]:
+        """Return each named group's number."""
+
+    @property
+    def never_empty(self) -> bool:
+        """Return True when every match is at least one byte long."""
+
+    @property
+    def match_overhead(self) -> int | None:
+        """Return the most bytes past a match a literal search may read, None for a regex engine."""
+
+    @property
+    def cost(self) -> dict[str, tuple[float, float]] | None:
+        """Return `{"hit": (fixed_ns, ns_per_byte), "miss": ...}`, or None where no row is measured."""
+
+    def is_match(self, text: _Text) -> bool:
         """Return True when the pattern matches anywhere in `text`."""
+
+    def search(
+        self, text: _Text, pos: int = 0, endpos: int | None = None
+    ) -> Match | None:
+        """Return the first match in `text` from index `pos`, or None.
+
+        As `re` reads them, `^` and `\\b` still see the text before `pos`, and
+        `endpos` makes the text end there.
+
+        Raises:
+            BacktrackLimitError: Where a backtracking search passes its limit.
+        """
+
+    def match(self, text: _Text) -> Match | None:
+        """Return the match that starts at the start of `text`, or None."""
+
+    def fullmatch(self, text: _Text) -> Match | None:
+        """Return the match that spans all of `text`, or None."""
+
+    def finditer(
+        self, text: _Text, pos: int = 0, endpos: int | None = None
+    ) -> Iterator[Match]:
+        """Return each match from `pos` to `endpos`, leftmost first, none overlapping."""
+
+    def findall(self, text: _Text) -> list[Any]:
+        """Return the text of each match, or of its group or groups where the pattern has any."""
+
+    def sub(
+        self,
+        repl: _Text | Callable[[Match], _Text],
+        text: _Text,
+        count: int = 0,
+        *,
+        syntax: str = "python",
+    ) -> _Text:
+        """Return `text` with each match, or the first `count` where `count` isn't 0, replaced.
+
+        `repl` is a template read in `syntax` (`literal`, `rust`, `java`,
+        `javascript`, `python` or `sed`), or a callable that takes a `Match`.
+
+        Raises:
+            ValueError: For a template the syntax rejects.
+            TypeError: For a template whose type isn't the text's.
+        """
+
+    def subn(
+        self,
+        repl: _Text | Callable[[Match], _Text],
+        text: _Text,
+        count: int = 0,
+        *,
+        syntax: str = "python",
+    ) -> tuple[_Text, int]:
+        """Return `sub`'s text and how many matches it replaced."""
+
+    def split(self, text: _Text, maxsplit: int = 0) -> list[Any]:
+        """Return the pieces of `text` between matches, with each group's text after a match."""
+
+@final
+class StrMatcherSet:
+    """Patterns searched together, in one pass where they allow it."""
+
+    def __new__(
+        cls,
+        patterns: Iterable[str],
+        *,
+        dialect: str = "rust",
+        ignore_case: bool = False,
+        ascii_classes: bool | None = None,
+        java_line_end: bool | None = None,
+        java_dot: bool | None = None,
+        java_empty_matches: bool | None = None,
+        crlf: bool = False,
+        backtracking: bool = False,
+        min_tier: str | None = None,
+        on_below_min: str = "allow",
+    ) -> Self:
+        """Build each pattern as `StrMatcher` does.
+
+        Raises:
+            TypeError: For one `str` in place of an iterable.
+            ValueError: For a pattern `StrMatcher` rejects.
+        """
+
+    def __len__(self) -> int:
+        """Return the number of patterns."""
+
+    def is_match(self, text: _Text) -> bool:
+        """Return True when any pattern matches anywhere in `text`."""
+
+    def find(self, text: _Text) -> tuple[int, int, int] | None:
+        """Return `(start, end, index)` of the earliest match, `index` the pattern's place."""
+
+    def findall(self, text: _Text) -> list[tuple[int, int, int]]:
+        """Return `(start, end, index)` of each match, leftmost first, none overlapping."""
+
+    def tier_counts(self) -> dict[str, int]:
+        """Return how many patterns run on each tier, fastest first."""
+
+@final
+class GlobMatcher:
+    """A glob that matches a whole text."""
+
+    def __new__(
+        cls,
+        glob: str,
+        *,
+        literal_separator: bool = False,
+        ignore_case: bool = False,
+        literal_leading_dot: bool = False,
+        backslash_literal: bool = False,
+        either_separator: bool = False,
+    ) -> Self:
+        """Build the matcher.
+
+        `literal_separator` stops `*` and `?` at `/`. `ignore_case` folds
+        `A-Z` and `a-z`.
+
+        Raises:
+            ValueError: For a glob that doesn't parse.
+        """
+
+    @property
+    def pattern(self) -> str:
+        """Return the glob as given."""
+
+    @property
+    def tier(self) -> str:
+        """Return the check a match runs."""
+
+    @property
+    def reason(self) -> str:
+        """Return why the glob landed on its tier."""
+
+    @property
+    def hint(self) -> str:
+        """Return what to change to reach a faster tier, empty when nothing would."""
+
+    def is_match(self, text: _Text) -> bool:
+        """Return True when the whole of `text` matches the glob."""
+
+@final
+class Signature:
+    """The literals a text must meet, as one parser's test."""
+
+    def __new__(
+        cls,
+        *,
+        anchored: Iterable[_Text] | None = None,
+        all_of: Iterable[_Text] | None = None,
+        json_keys: Iterable[_Text] | None = None,
+        any_of: Iterable[_Text] | None = None,
+        within: int | None = None,
+        ignore_case: bool = False,
+        specificity: str = "specific",
+        priority: int = 0,
+    ) -> Self:
+        """Build the signature.
+
+        `anchored`: one of these starts the text. `all_of`: all appear.
+        `json_keys`: each is an object key somewhere in it. `any_of`: one
+        appears. `within` bounds where `all_of` and `any_of` look, in bytes.
+        `specificity` (`specific` or `generic`) and `priority` pick the winner
+        between signatures that fire.
+
+        Raises:
+            TypeError: For one `str` in place of an iterable.
+            ValueError: For an empty literal, more than 64 `all_of` literals, or
+                a specificity that isn't one of its two names.
+        """
+
+    @property
+    def literal_free(self) -> bool:
+        """Return True when the signature needs no literal and fires on any text."""
+
+    @property
+    def anchored(self) -> bool:
+        """Return True when the signature has an anchored literal."""
+
+    @property
+    def priority(self) -> int:
+        """Return the signature's priority."""
+
+    def may_match(self, text: _Text) -> bool:
+        """Return True when `text` meets the signature's literals."""
+
+@final
+class SignatureSet:
+    """Many signatures, searched together in one pass."""
+
+    def __new__(cls, signatures: Iterable[Signature]) -> Self:
+        """Build the set, indexed in the order given.
+
+        Raises:
+            ValueError: Where the literals are over the automaton's size limit.
+        """
+
+    def __len__(self) -> int:
+        """Return the number of signatures."""
+
+    def could_fire(self, text: _Text) -> bool:
+        """Return False only when no signature can fire on `text`."""
+
+    def best(self, text: _Text) -> tuple[int, int] | None:
+        """Return `(index, at)` of the winning signature, or None.
+
+        `at` is where its triggering `any_of` literal starts, 0 with none.
+        Specific beats generic, then the higher priority, then the earlier index.
+        """
 
 @final
 class Outcome:

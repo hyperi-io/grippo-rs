@@ -10,20 +10,18 @@
 //! Python string indices.
 
 use std::borrow::Cow;
-use std::cmp::Reverse;
 use std::sync::OnceLock;
 
-use aho_corasick::{AhoCorasick, MatchKind};
+use grippo::LiteralSet as RustLiteralSet;
 use grippo::Hint;
 use grippo::field::{FIELDS, Field as GrokField, Scan, checked, field, validator};
+use grippo::strmatch::StrMatcher as RustMatcher;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::types::{
     PyAnyMethods, PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyModule, PyModuleMethods,
     PyString, PyStringMethods, PyTuple,
 };
 use pyo3::{Bound, PyAny, PyResult, Python, pyclass, pymethods};
-use regex_automata::meta::Regex;
-use regex_automata::{Anchored, Input};
 
 use crate::errors::guarded;
 use crate::gil::{DETACH_MIN, detached, detached_over};
@@ -50,7 +48,7 @@ struct Field {
     /// field that has no checked form of its own.
     check: Option<fn(&[u8]) -> bool>,
     /// Built the first time a scan needs the regex's own answer.
-    regex: OnceLock<Result<Regex, String>>,
+    regex: OnceLock<Result<RustMatcher, String>>,
 }
 
 impl Field {
@@ -237,9 +235,14 @@ impl Field {
     /// The regex the field reads exactly as, built the first time it is needed,
     /// or the error that stopped it compiling. The error is borrowed, so a scan
     /// that asks at every position builds no exception for it.
-    fn compiled(&self) -> Result<&Regex, &str> {
+    fn compiled(&self) -> Result<&RustMatcher, &str> {
         self.regex
-            .get_or_init(|| Regex::new(self.grok.regex).map_err(|e| e.to_string()))
+            .get_or_init(|| {
+                RustMatcher::builder()
+                    .backtracking(true)
+                    .build(self.grok.regex)
+                    .map_err(|e| e.to_string())
+            })
             .as_ref()
             .map_err(String::as_str)
     }
@@ -251,11 +254,13 @@ impl Field {
             Scan::NoMatch => Ok(None),
             // Defer, or an answer a later grippo adds: the regex says.
             _ => {
-                let input = Input::new(hay).range(at..).anchored(Anchored::Yes);
                 let regex = self
                     .compiled()
                     .map_err(|e| PyValueError::new_err(e.to_owned()))?;
-                Ok(regex.find(input).map(|m| m.end()))
+                let found = regex
+                    .try_find_from(hay.as_bytes(), at)
+                    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+                Ok(found.filter(|m| m.start == at).map(|m| m.end))
             }
         }
     }
@@ -278,21 +283,22 @@ impl Field {
     /// scan needs.
     fn next_start(&self, hay: &str, from: usize) -> Option<usize> {
         match self.compiled() {
-            Ok(regex) => regex.find(Input::new(hay).range(from..)).map(|m| m.start()),
+            Ok(regex) => match regex.try_find_from(hay.as_bytes(), from) {
+                Ok(found) => found.map(|m| m.start),
+                Err(_) => Some(from),
+            },
             Err(_) => Some(from),
         }
     }
 }
 
-/// Candidate matches, accepted or not, a short text may give with the GIL held: about the cost of a 4 KiB scan.
+/// Candidates a short text may give a boundary set with the GIL held: about the cost of a 4 KiB scan.
 const CANDIDATE_BUDGET: usize = 128;
 
 /// Literal strings found in one pass over a text.
 #[pyclass(frozen, module = "grippo")]
 struct LiteralSet {
-    search: AhoCorasick,
-    count: usize,
-    /// A match needs no ASCII letter or digit on either side.
+    inner: RustLiteralSet,
     boundary: bool,
 }
 
@@ -315,40 +321,21 @@ impl LiteralSet {
                     "literals is an iterable of str, not one str",
                 ));
             }
-            let mut all: Vec<String> = Vec::new();
-            for literal in literals.try_iter()? {
-                let literal: String = literal?.extract()?;
-                if literal.is_empty() {
-                    return Err(PyValueError::new_err(
-                        "a literal is empty, so it would match everywhere",
-                    ));
-                }
-                all.push(literal);
-            }
-            // Without `boundary` no match is rejected, so the leftmost-longest walk is the
-            // answer. A boundary can reject the longest, so every overlapping candidate is read.
-            let kind = if boundary {
-                MatchKind::Standard
-            } else {
-                MatchKind::LeftmostLongest
-            };
-            let search = detached(py, || {
-                AhoCorasick::builder()
-                    .match_kind(kind)
-                    .ascii_case_insensitive(ascii_case_insensitive)
-                    .build(&all)
-            })
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-            Ok(Self {
-                search,
-                count: all.len(),
-                boundary,
-            })
+            let all = literals
+                .try_iter()?
+                .map(|literal| literal?.extract::<String>())
+                .collect::<PyResult<Vec<_>>>()?;
+            let builder = RustLiteralSet::builder()
+                .boundary(boundary)
+                .ascii_case_insensitive(ascii_case_insensitive);
+            detached(py, || builder.build(&all))
+                .map(|inner| Self { inner, boundary })
+                .map_err(|e| PyValueError::new_err(e.to_string()))
         })
     }
 
     const fn __len__(&self) -> usize {
-        self.count
+        self.inner.len()
     }
 
     /// `(start, end, index)` of each literal in `text`, `index` its place in
@@ -356,92 +343,34 @@ impl LiteralSet {
     /// two literals that match the same text, the first in the set.
     ///
     /// The GIL stays held while the work is cheap. A text of `DETACH_MIN` bytes
-    /// or more releases it at once. With `boundary`, a short text releases it once the
-    /// candidates the scan yields pass `CANDIDATE_BUDGET`, then finishes the scan released.
+    /// or more releases it at once. A boundary reads every overlapping
+    /// candidate, so a short text releases it too once its most candidates
+    /// pass `CANDIDATE_BUDGET`.
     /// Turning the result into Python objects holds the GIL for time in
     /// proportion to the number of matches.
     fn find_all(&self, text: &Bound<'_, PyString>) -> PyResult<Vec<(usize, usize, usize)>> {
         guarded(|| {
             let raw = hand_over(text)?;
             let (valid, bytes) = (raw.valid(), raw.bytes());
-            let py = text.py();
-            if !self.boundary {
-                return detached_over(py, bytes.len(), || self.leftmost(valid, bytes));
+            let work = || {
+                let hay = resolve(valid, bytes)?;
+                let mut index = Indices::new(&hay);
+                Ok(self
+                    .inner
+                    .find_iter(hay.as_bytes())
+                    .map(|m| (index.of(m.start), index.of(m.end), m.index))
+                    .collect())
+            };
+            // A start holds a candidate for each distinct literal length at most.
+            let candidates = bytes
+                .len()
+                .saturating_mul(self.inner.len().min(bytes.len()));
+            if bytes.len() >= DETACH_MIN || (self.boundary && candidates > CANDIDATE_BUDGET) {
+                detached(text.py(), work)
+            } else {
+                work()
             }
-            if bytes.len() >= DETACH_MIN {
-                return detached(py, || {
-                    let hay = resolve(valid, bytes)?;
-                    let rest = self.search.find_overlapping_iter(hay.as_bytes());
-                    Ok(self.assemble(&hay, rest, Vec::new()))
-                });
-            }
-            let hay = resolve(valid, bytes)?;
-            let mut rest = self.search.find_overlapping_iter(hay.as_bytes());
-            let mut hits = Vec::new();
-            let mut candidates = 0_usize;
-            while let Some(m) = rest.next() {
-                if self.keeps(hay.as_bytes(), &m) {
-                    hits.push((m.start(), m.end(), m.pattern().as_usize()));
-                }
-                candidates += 1;
-                if candidates > CANDIDATE_BUDGET {
-                    let held = &hay;
-                    return Ok(detached(py, move || self.assemble(held, rest, hits)));
-                }
-            }
-            Ok(self.assemble(&hay, rest, hits))
         })
-    }
-}
-
-impl LiteralSet {
-    /// The leftmost-longest matches, the answer when no boundary rejects one. They number
-    /// at most the text's bytes, so the text's length bounds the work.
-    fn leftmost(&self, valid: Option<&str>, bytes: &[u8]) -> PyResult<Vec<(usize, usize, usize)>> {
-        let hay = resolve(valid, bytes)?;
-        let mut index = Indices::new(&hay);
-        Ok(self
-            .search
-            .find_iter(hay.as_bytes())
-            .map(|m| {
-                (
-                    index.of(m.start()),
-                    index.of(m.end()),
-                    m.pattern().as_usize(),
-                )
-            })
-            .collect())
-    }
-
-    /// Whether `m` passes the boundary check: no ASCII letter or digit beside it.
-    fn keeps(&self, bytes: &[u8], m: &aho_corasick::Match) -> bool {
-        let alnum = |i: usize| bytes.get(i).is_some_and(u8::is_ascii_alphanumeric);
-        !self.boundary || !(m.start().checked_sub(1).is_some_and(alnum) || alnum(m.end()))
-    }
-
-    /// `hits` and what `rest` still finds, read as `find_all` returns them.
-    fn assemble(
-        &self,
-        hay: &str,
-        rest: impl Iterator<Item = aho_corasick::Match>,
-        mut hits: Vec<(usize, usize, usize)>,
-    ) -> Vec<(usize, usize, usize)> {
-        let bytes = hay.as_bytes();
-        hits.extend(
-            rest.filter(|m| self.keeps(bytes, m))
-                .map(|m| (m.start(), m.end(), m.pattern().as_usize())),
-        );
-        hits.sort_unstable_by_key(|&(start, end, index)| (start, Reverse(end), index));
-        let mut index = Indices::new(hay);
-        let mut found = Vec::new();
-        let mut from = 0;
-        for (start, end, literal) in hits {
-            if start >= from {
-                found.push((index.of(start), index.of(end), literal));
-                from = end;
-            }
-        }
-        found
     }
 }
 

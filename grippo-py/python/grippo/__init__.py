@@ -11,7 +11,7 @@
 import importlib.metadata as _metadata
 
 from grippo import charset, compose, convert, cost, decode, domain, expr, format, fp, framing, grok, html, ip, json, number, path, record, time, ua, uri, windows, xml
-from grippo._errors import GrippoError, PanicError, Refusal
+from grippo._errors import BacktrackLimitError, GrippoError, PanicError, Refusal
 from grippo._formats import (
     ChainError,
     ParseError,
@@ -39,7 +39,9 @@ from grippo._grippo import (
     Field,
     FormatParser,
     Formats,
+    GlobMatcher,
     LiteralSet,
+    Match,
     Names,
     Outcome,
     ParsePlan,
@@ -50,7 +52,10 @@ from grippo._grippo import (
     Report,
     Scrubber,
     ScrubRules,
+    Signature,
+    SignatureSet,
     StrMatcher,
+    StrMatcherSet,
     ValueProgram,
     _detached_calls,  # noqa: F401 -- private, read by the tests
     is_credential_name,
@@ -76,6 +81,7 @@ from grippo._paths import (
     parse_path,
     present_text,
 )
+from grippo._regex import Dialect, Tier, TierCounts
 from grippo._rows import Count, Finding, RuleId, Skipped, StandIn
 
 # Left out of `__all__`, so `from grippo import *` doesn't replace the
@@ -102,15 +108,19 @@ __all__ = [
     "SENSITIVE_FIELDS",
     "Call",
     "ChainError",
+    "BacktrackLimitError",
     "Count",
     "CredentialMatcher",
+    "Dialect",
     "Field",
     "Finding",
     "FormatParser",
     "Formats",
     "Found",
+    "GlobMatcher",
     "GrippoError",
     "LiteralSet",
+    "Match",
     "Marker",
     "Names",
     "NumberText",
@@ -129,10 +139,15 @@ __all__ = [
     "RuleId",
     "ScrubRules",
     "Scrubber",
+    "Signature",
+    "SignatureSet",
     "Skipped",
     "StandIn",
     "StrMatcher",
     "TraceStep",
+    "StrMatcherSet",
+    "Tier",
+    "TierCounts",
     "ValueProgram",
     "convert",
     "domain",
