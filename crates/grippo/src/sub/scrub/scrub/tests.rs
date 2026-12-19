@@ -10753,3 +10753,35 @@ fn a_value_beside_a_terminal_code_masks_and_the_code_stays() {
         None
     );
 }
+
+/// A JSON line scrubbed as text masks what its decoded string masks, a `\b`
+/// rule's match straight after a `\n`, `\r` or `\t` escape included, and the
+/// escape stays. An escaped `\` before the letter is no escape of it, and a
+/// line holding no JSON keeps the `\t` of `C:\temp` as it reads.
+#[test]
+fn a_json_escape_before_a_value_reads_as_a_word_boundary() {
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let mut text = |text: &str| {
+        s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
+            .map_or_else(|| text.to_owned(), |b| String::from_utf8(b).unwrap())
+    };
+    let aws = "[AWS_ACCESS_TOKEN_REDACTED]";
+    for escape in ["\\r\\n", "\\n", "\\t", "\\r"] {
+        let line = format!(r#"{{"msg":"x{escape}AKIAZ7Q2XW4RT6YP3MNB y"}}"#);
+        let decoded: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let msg = decoded["msg"].as_str().unwrap();
+        assert!(text(msg).contains(aws), "{msg:?}");
+        assert_eq!(
+            text(&line),
+            format!(r#"{{"msg":"x{escape}{aws} y"}}"#),
+            "{line}"
+        );
+    }
+    for line in [
+        r#"{"msg":"C:\\nAKIAZ7Q2XW4RT6YP3MNB y"}"#,
+        r"x C:\tAKIAZ7Q2XW4RT6YP3MNB y",
+    ] {
+        assert_eq!(text(line), line, "{line}");
+    }
+}

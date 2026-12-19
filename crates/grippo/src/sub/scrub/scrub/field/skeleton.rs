@@ -149,24 +149,53 @@ fn code_ending(bytes: &[u8]) -> usize {
 }
 
 /// What a shadow blanks in `bytes`, in order: each terminal code, as
-/// [`code_len`] reads one.
+/// [`code_len`] reads one, and in a text holding JSON each `\n`, `\r` or `\t`
+/// escape, whose letter would sit against the word after it. A plain-text
+/// `C:\temp` keeps its `\t`, so no word after a `\` loses its first letter.
 fn blanks(bytes: &[u8]) -> impl Iterator<Item = Range<usize>> {
     let mut hits = memchr::memchr2_iter(0x1b, b'\\', bytes);
     let mut at = 0;
+    let mut json = None;
     std::iter::from_fn(move || {
         // One search over the text, so a path full of `\` costs no restart at each.
         for i in hits.by_ref() {
             if i < at {
                 continue;
             }
-            let len = code_len(&bytes[i..]);
+            if bytes[i] == 0x1b {
+                let len = code_len(&bytes[i..]);
+                at = i + len.max(1);
+                if len > 0 {
+                    return Some(i..i + len);
+                }
+                continue;
+            }
+            // Of a run of `\`, the last escapes what follows only when the run is odd.
+            let run = bytes[i..].iter().take_while(|&&b| b == b'\\').count();
+            let last = i + run - 1;
+            at = i + run;
+            if run.is_multiple_of(2) {
+                continue;
+            }
+            let len = code_len(&bytes[last..]);
             if len > 0 {
-                at = i + len;
-                return Some(i..at);
+                at = last + len;
+                return Some(last..at);
+            }
+            if matches!(bytes.get(at), Some(b'n' | b'r' | b't'))
+                && *json.get_or_insert_with(|| holds_json(bytes))
+            {
+                at += 1;
+                return Some(last..at);
             }
         }
         None
     })
+}
+
+/// Whether `bytes` holds a JSON object or array with a string in it, as `{"` or `["` opens.
+fn holds_json(bytes: &[u8]) -> bool {
+    memchr::memchr2_iter(b'{', b'[', bytes).any(|i| bytes.get(i + 1) == Some(&b'"'))
 }
 
 /// The start of a JSON-escaped ESC.
@@ -174,15 +203,22 @@ static ESCAPED_ESC: LazyLock<memchr::memmem::Finder<'static>> =
     LazyLock::new(|| memchr::memmem::Finder::new(b"\\u001"));
 
 /// Whether a shadow of `bytes` differs from them: they hold what [`blanks`]
-/// reads. Whole-text searches settle most texts, a Windows path's `\` among them.
+/// reads. One search settles a text with no ESC or `\`, and whole-text
+/// searches most others, a Windows path's `\` among them.
 pub(in crate::sub::scrub::scrub) fn shadows(bytes: &[u8]) -> bool {
-    let may = memchr::memchr(0x1b, bytes).is_some() || ESCAPED_ESC.find(bytes).is_some();
+    let Some(first) = memchr::memchr2(0x1b, b'\\', bytes) else {
+        return false;
+    };
+    let rest = &bytes[first..];
+    let may = memchr::memchr(0x1b, rest).is_some()
+        || ESCAPED_ESC.find(rest).is_some()
+        || holds_json(bytes);
     may && blanks(bytes).next().is_some()
 }
 
 /// A text a layer reads through its shadow: the text with each terminal code
-/// blanked to as many spaces, so a value next to one reads as it would with
-/// none, at the same offsets.
+/// and, in JSON, each `\n`, `\r` or `\t` escape blanked to as many spaces, so
+/// a value next to one reads as it would with none, at the same offsets.
 pub(in crate::sub::scrub::scrub) trait Shadowed: ToOwned {
     /// The shadow, and each blank as its place in it and in `self`. `None` when there is none.
     fn shadow(&self) -> Option<(Self::Owned, Vec<(Range<usize>, usize)>)>;
