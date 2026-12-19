@@ -922,3 +922,41 @@ fn only_a_colon_outside_the_values_reads_the_names_again() {
         assert_eq!(colon_outside_values(raw.as_bytes()), want, "{raw}");
     }
 }
+
+/// Attributes of one local name under different prefixes keep their prefixes, so
+/// neither is lost, and `xml::to_json` writes the same keys.
+#[cfg(feature = "record")]
+#[test]
+fn attributes_of_one_local_name_keep_their_prefixes() {
+    use crate::number::NumberReading;
+    let xml = Xml::new();
+    let cases = [
+        (
+            r#"<e xmlns:p="urn:p" xmlns:q="urn:q" p:name="a" q:name="b"/>"#,
+            r##"{"e":{"@p:name":"a","@q:name":"b","#text":""}}"##,
+        ),
+        (
+            r#"<e xmlns:p="urn:p" p:name="a" name="b"/>"#,
+            r##"{"e":{"@p:name":"a","@name":"b","#text":""}}"##,
+        ),
+        (
+            r#"<e xmlns:p="urn:p" p:id="1" id="2" p:x="3"/>"#,
+            r##"{"e":{"@p:id":"1","@id":"2","@x":"3","#text":""}}"##,
+        ),
+    ];
+    for (doc, want) in cases {
+        let mut fields = Fields::new();
+        assert!(
+            matches!(xml.parse(doc.as_bytes(), &mut fields), Ok(Parsed::Done)),
+            "{doc}"
+        );
+        let mut json = String::new();
+        fields.write_json(NumberReading::Exact, &mut json).unwrap();
+        assert_eq!(json, want, "{doc}");
+        assert_eq!(
+            super::agrees_with_to_json(doc.as_bytes(), &json),
+            Ok(()),
+            "{doc}"
+        );
+    }
+}
