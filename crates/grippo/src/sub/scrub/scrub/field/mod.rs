@@ -4695,6 +4695,16 @@ impl<'a> Values<'a> {
                 end = (limit > from).then_some(limit);
             }
         }
+        // A colour sequence closing the value stays in the text, as in `x=\x1b[31my\x1b[0m`.
+        let end = end.map(|mut end| {
+            while end > from && self.text.as_bytes()[end - 1] == b'm' {
+                let sgr @ 1.. = sgr_before(&self.text[from..end]) else {
+                    break;
+                };
+                end -= sgr;
+            }
+            end
+        });
         let low = end.unwrap_or(from);
         Read {
             end,

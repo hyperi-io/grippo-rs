@@ -3339,14 +3339,47 @@ fn zero_width_and_bidi_characters_inside_a_key_or_a_value_do_not_split_it() {
     }
 }
 
-/// An ANSI colour sequence between a key and its value or inside the key
-/// leaves the value masked, and the sequence stays in the text.
+/// An ANSI colour sequence between a key and its value, inside the key or
+/// closing the value leaves the value masked, and the sequence stays in the
+/// text. The first two rows are the pairs structlog's `ConsoleRenderer` and
+/// tracing-subscriber's default format write with colour on: structlog's
+/// `KeyValueColumnFormatter` in
+/// <https://github.com/hynek/structlog/blob/main/src/structlog/dev.py> and
+/// `DefaultVisitor::record_debug` in
+/// <https://github.com/tokio-rs/tracing/blob/master/tracing-subscriber/src/fmt/format/mod.rs>.
 #[test]
 fn ansi_colour_sequences_around_a_key_and_value_do_not_hide_the_value() {
     for (text, want) in [
         (
+            "\x1b[36mpassword\x1b[0m=\x1b[35mhunter2\x1b[0m \x1b[36muser\x1b[0m=\x1b[35malice\x1b[0m"
+                .to_owned(),
+            format!(
+                "\x1b[36mpassword\x1b[0m=\x1b[35m{MASK}\x1b[0m \x1b[36muser\x1b[0m=\x1b[35malice\x1b[0m"
+            ),
+        ),
+        (
+            "\x1b[3mpassword\x1b[0m\x1b[2m=\x1b[0m\"hunter2\" \x1b[3muser\x1b[0m\x1b[2m=\x1b[0m\"alice\""
+                .to_owned(),
+            format!(
+                "\x1b[3mpassword\x1b[0m\x1b[2m=\x1b[0m\"{MASK}\" \x1b[3muser\x1b[0m\x1b[2m=\x1b[0m\"alice\""
+            ),
+        ),
+        (
+            "password=\x1b[31mhunter2\x1b[0m".to_owned(),
+            format!("password=\x1b[31m{MASK}\x1b[0m"),
+        ),
+        (
+            "password: \x1b[31mhunter2\x1b[0m\x1b[1m, user: bob".to_owned(),
+            format!("password: \x1b[31m{MASK}\x1b[0m\x1b[1m, user: bob"),
+        ),
+        // A colour sequence inside the value is part of it.
+        (
+            "password=hun\x1b[1mter2\x1b[0m next".to_owned(),
+            format!("password={MASK}\x1b[0m next"),
+        ),
+        (
             "password\x1b[0m=\x1b[31mhunter2\x1b[0m next".to_owned(),
-            format!("password\x1b[0m=\x1b[31m{MASK} next"),
+            format!("password\x1b[0m=\x1b[31m{MASK}\x1b[0m next"),
         ),
         (
             "pass\x1b[1mword=hunter2 next".to_owned(),
@@ -3354,7 +3387,7 @@ fn ansi_colour_sequences_around_a_key_and_value_do_not_hide_the_value() {
         ),
         (
             "\x1b[1;31mpassword\x1b[0m: \x1b[33mhunter2\x1b[0m".to_owned(),
-            format!("\x1b[1;31mpassword\x1b[0m: \x1b[33m{MASK}"),
+            format!("\x1b[1;31mpassword\x1b[0m: \x1b[33m{MASK}\x1b[0m"),
         ),
         (
             "password\x1b[0m\x1b[1m = \x1b[0m\x1b[32mhunter2 next".to_owned(),
