@@ -164,6 +164,8 @@ def test_stream_splits_pair_frame_each_with_the_matched_hand_loop() -> None:
     assert matched == {
         ("lf-each-reuse", "lf-memchr"),
         ("lf-each-chunk", "lf-memchr-chunk"),
+        ("lf-ndjson-each-reuse", "lf-ndjson-memchr"),
+        ("lf-ndjson-each-chunk", "lf-ndjson-memchr-chunk"),
         ("nul-each-reuse", "nul-memchr"),
         ("nul-each-chunk", "nul-memchr-chunk"),
         ("counted-each-reuse", "counted-hand-checked"),
