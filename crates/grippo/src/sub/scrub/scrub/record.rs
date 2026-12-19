@@ -350,10 +350,18 @@ impl Scrubber {
         report: &mut Report,
         out: &mut Vec<u8>,
     ) -> bool {
+        let body = Json::without_bom(json);
         let done = self.counted(scratch, report, |scratch, report| {
-            self.splice_parsed_json(json, scratch, report, out)
+            self.splice_parsed_json(body, scratch, report, out)
         });
-        done.unwrap_or_else(|_| self.fail_closed(Unread::Json, json, report, out))
+        match done {
+            Ok(true) => {
+                out.splice(0..0, json[..json.len() - body.len()].iter().copied());
+                true
+            }
+            Ok(false) => false,
+            Err(_) => self.fail_closed(Unread::Json, json, report, out),
+        }
     }
 
     /// A record that didn't read, or couldn't be written back, masked by the
