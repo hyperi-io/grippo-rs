@@ -451,7 +451,12 @@ fn open_bytes<'a>(
     hint: Option<&str>,
     whole: bool,
 ) -> Result<Opened<'a>, Unopened> {
-    let first = bytes.iter().find(|b| !b.is_ascii_whitespace()).copied();
+    // A byte order mark ahead of JSON opens the layer torn, as a first layer with one is.
+    let bom = bytes.starts_with(b"\xEF\xBB\xBF");
+    let first = Json::without_bom(bytes)
+        .iter()
+        .find(|b| !b.is_ascii_whitespace())
+        .copied();
     let mut named = false;
     for (format, f) in formats.iter().enumerate() {
         let read = match &f.read {
@@ -491,11 +496,12 @@ fn open_bytes<'a>(
             body,
             hint: body_hint,
             torn: matches!(source, Src::Json(_))
-                && !if whole {
-                    Json::is_valid(bytes)
-                } else {
-                    Json::is_closed(bytes) && (first != Some(b'[') || list_closed(bytes))
-                },
+                && (bom
+                    || !if whole {
+                        Json::is_valid(bytes)
+                    } else {
+                        Json::is_closed(bytes) && (first != Some(b'[') || list_closed(bytes))
+                    }),
         });
     }
     Err(if named {
@@ -517,7 +523,9 @@ fn list_closed(bytes: &[u8]) -> bool {
 impl Opened<'_> {
     /// What the layer's whole record is: a JSON list, or an object.
     fn root_kind(&self) -> Kind {
-        let first = self.bytes.iter().find(|b| !b.is_ascii_whitespace());
+        let first = Json::without_bom(self.bytes)
+            .iter()
+            .find(|b| !b.is_ascii_whitespace());
         if matches!(self.source, Src::Json(_)) && first == Some(&b'[') {
             Kind::List
         } else {

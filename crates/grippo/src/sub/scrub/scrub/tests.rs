@@ -10610,8 +10610,8 @@ fn a_json_list_in_a_layer_masks_as_the_list_alone() {
     }
 }
 
-/// A JSON list layer cut short, or with text after its `]`, fails closed:
-/// none of it comes back.
+/// A JSON list layer cut short, with text after its `]`, or behind a byte
+/// order mark, fails closed: none of it comes back.
 #[cfg(feature = "parse")]
 #[test]
 fn a_torn_json_list_layer_fails_closed() {
@@ -10624,6 +10624,8 @@ fn a_torn_json_list_layer_fails_closed() {
     for doc in [
         r#"[{"name":"jwt_secret","value":"hunter2hunter2"}"#,
         r#"[{"name":"jwt_secret","value":"hunter2hunter2"}] tail"#,
+        "\u{feff}[{\"name\":\"jwt_secret\",\"value\":\"hunter2hunter2\"}]",
+        "\u{feff}{\"password\":\"hunter2hunter2\"}",
     ] {
         let record = serde_json::json!({"doc": doc}).to_string();
         report.clear();
