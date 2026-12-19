@@ -108,6 +108,10 @@ fn table() -> Vec<(&'static str, Option<Value>)> {
             ),
         ),
         (
+            "csv:elasticsearch",
+            Some(json!({"dialect": "elasticsearch", "trim": "fields", "ragged": "kept"})),
+        ),
+        (
             "csv:tabs",
             Some(json!({"delimiter": "\t", "quote": "'", "header_row": false})),
         ),
