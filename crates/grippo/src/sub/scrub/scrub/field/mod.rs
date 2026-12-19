@@ -54,7 +54,9 @@ use super::written::Written;
 use super::{Role, ScrubError};
 use crate::sub::core::space::{json_space, skip_space};
 use crate::sub::kernel::kernel::lower::{FOLD_BYTES, lower_part};
-pub(super) use skeleton::{Shadowed, is_mark, shadows, skeleton as key_skeleton};
+pub(super) use skeleton::{
+    Shadowed, into_shadow, is_mark, out_of_shadow, shadows, skeleton as key_skeleton,
+};
 use skeleton::{code_before, code_len, escape_before, escape_len, is_joiner, may_escape, skeleton};
 
 mod skeleton;

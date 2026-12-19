@@ -10769,8 +10769,8 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
 
 /// Through every layer, a value a terminal code sits next to masks as it does
 /// with none: the secret and PII layers read a shadow of the text with each
-/// code blanked to spaces, and each code outside a value stays where it was.
-/// A code inside a value goes with the mask, and a second pass changes nothing.
+/// code dropped, and each code outside a value stays where it was. A second
+/// pass changes nothing.
 #[test]
 fn a_value_beside_a_terminal_code_masks_and_the_code_stays() {
     let s = Scrubber::bundled().unwrap();
@@ -10842,13 +10842,75 @@ fn a_value_beside_a_terminal_code_masks_and_the_code_stays() {
         let again = s.scrub_text_with(want.as_bytes(), &mut scratch, &mut report);
         assert_eq!(again, None, "{want:?}");
     }
-    // A code inside a key splits it in the shadow, so no rule reads the key,
-    // and the text stays as it was.
-    let inside = "x AKIA\x1b[1mZ7Q2XW4RT6YP3MNB y";
-    assert_eq!(
-        s.scrub_text_with(inside.as_bytes(), &mut scratch, &mut report),
-        None
-    );
+}
+
+/// A terminal code inside a value draws nothing, so the secret and PII rules
+/// read the value whole, as a terminal shows it, and the mask takes the code
+/// with it. A code outside the value stays where it was, and a code that
+/// alone sets a word apart from a key leaves them one word, as on a terminal.
+#[test]
+fn a_terminal_code_inside_a_value_goes_with_its_mask() {
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let card = "[CREDIT_CARD_REDACTED]";
+    let aws = "[AWS_ACCESS_TOKEN_REDACTED]";
+    let email = "[EMAIL_REDACTED]";
+    let field = "[CREDENTIAL_FIELD_REDACTED]";
+    for (text, want) in [
+        (
+            "x AKIA\x1b[1mZ7Q2XW4RT6YP3MNB y".to_owned(), // nosemgrep gitleaks:allow
+            format!("x {aws} y"),
+        ),
+        (
+            "x \x1b[31mAKIA\x1b[1mZ7Q2\x1b[0mXW4RT6YP3MNB\x1b[0m y".to_owned(), // nosemgrep gitleaks:allow
+            format!("x \x1b[31m{aws}\x1b[0m y"),
+        ),
+        (
+            "x AKIA\x1b[01;31m\x1b[KZ7Q2XW4RT6YP3MNB y".to_owned(), // nosemgrep gitleaks:allow
+            format!("x {aws} y"),
+        ),
+        (
+            r#"{"msg":"x AKIA\u001b[1mZ7Q2XW4RT6YP3MNB y"}"#.to_owned(), // nosemgrep gitleaks:allow
+            format!(r#"{{"msg":"x {aws} y"}}"#),
+        ),
+        (
+            r#"{"msg":"x\nAKIA\u001B[1mZ7Q2XW4RT6YP3MNB y"}"#.to_owned(), // nosemgrep gitleaks:allow
+            format!(r#"{{"msg":"x\n{aws} y"}}"#),
+        ),
+        (
+            "x ali\x1b[1mce@exam\x1b[0mple.com y".to_owned(),
+            format!("x {email} y"),
+        ),
+        (
+            "card 4111\x1b[1m1111\x1b[0m11111111".to_owned(),
+            format!("card {card}"),
+        ),
+        // The key path: a code inside the key and inside its value.
+        (
+            "pass\x1b[1mword=hun\x1b[0mter2Zx9 end".to_owned(),
+            format!("pass\x1b[1mword={field} end"),
+        ),
+    ] {
+        let out = s
+            .scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
+            .map(String::from_utf8)
+            .transpose()
+            .unwrap();
+        assert_eq!(out.as_deref(), Some(want.as_str()), "{text:?}");
+        let again = s.scrub_text_with(want.as_bytes(), &mut scratch, &mut report);
+        assert_eq!(again, None, "{want:?}");
+    }
+    // A code alone between a word and a key prints them as one word.
+    for text in [
+        "x\x1b[0mAKIAZ7Q2XW4RT6YP3MNB y", // nosemgrep gitleaks:allow
+        r#"{"msg":"x\u001b[0mAKIAZ7Q2XW4RT6YP3MNB y"}"#, // nosemgrep gitleaks:allow
+    ] {
+        assert_eq!(
+            s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report),
+            None,
+            "{text:?}"
+        );
+    }
 }
 
 /// A JSON line scrubbed as text masks what its decoded string masks, a `\b`

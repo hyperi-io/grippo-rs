@@ -216,50 +216,134 @@ pub(in crate::sub::scrub::scrub) fn shadows(bytes: &[u8]) -> bool {
     may && blanks(bytes).next().is_some()
 }
 
-/// A text a layer reads through its shadow: the text with each terminal code
-/// and, in JSON, each `\n`, `\r` or `\t` escape blanked to as many spaces, so
-/// a value next to one reads as it would with none, at the same offsets.
-pub(in crate::sub::scrub::scrub) trait Shadowed: ToOwned {
-    /// The shadow, and each blank as its place in it and in `self`. `None` when there is none.
-    fn shadow(&self) -> Option<(Self::Owned, Vec<(Range<usize>, usize)>)>;
+/// What a shadow stands in for, in order: each code or escape as its place in
+/// the latest text, empty for a dropped code, and its bytes in the text read.
+pub(in crate::sub::scrub::scrub) type Codes = Vec<(Range<usize>, Range<usize>)>;
 
-    /// Put each blanked run of `self` back into `out` where `codes` says it sits.
-    fn restore(&self, out: &mut Self::Owned, codes: &[(Range<usize>, usize)]);
+/// A text a layer reads through its shadow: the text with each terminal code
+/// dropped, as a terminal shows it, so a word a code splits reads whole, and
+/// in JSON each `\n`, `\r` or `\t` escape blanked to two spaces, so a value
+/// next to one reads as it would after a blank.
+pub(in crate::sub::scrub::scrub) trait Shadowed: ToOwned {
+    /// The shadow and what it stands in for. `None` when there is none.
+    fn shadow(&self) -> Option<(Self::Owned, Codes)>;
+
+    /// Put each code and escape of `self` back into `out` where `codes` says it sits.
+    fn restore(&self, out: &mut Self::Owned, codes: &Codes);
 }
 
 impl Shadowed for [u8] {
-    fn shadow(&self) -> Option<(Vec<u8>, Vec<(Range<usize>, usize)>)> {
-        let codes: Vec<_> = blanks(self)
-            .map(|span| (span.clone(), span.start))
-            .collect();
+    fn shadow(&self) -> Option<(Vec<u8>, Codes)> {
+        let mut codes = Codes::new();
+        let mut shadow = Vec::with_capacity(self.len());
+        let mut copied = 0;
+        for span in blanks(self) {
+            shadow.extend_from_slice(&self[copied..span.start]);
+            let at = shadow.len();
+            if code_len(&self[span.start..]) == 0 {
+                shadow.resize(at + span.len(), b' ');
+            }
+            codes.push((at..shadow.len(), span.clone()));
+            copied = span.end;
+        }
         if codes.is_empty() {
             return None;
         }
-        let mut shadow = self.to_vec();
-        for (span, _) in &codes {
-            shadow[span.clone()].fill(b' ');
-        }
+        shadow.extend_from_slice(&self[copied..]);
         Some((shadow, codes))
     }
 
-    fn restore(&self, out: &mut Vec<u8>, codes: &[(Range<usize>, usize)]) {
-        for (span, at) in codes {
-            out[span.clone()].copy_from_slice(&self[*at..*at + span.len()]);
+    fn restore(&self, out: &mut Vec<u8>, codes: &Codes) {
+        let mut built = Vec::with_capacity(out.len() + self.len());
+        let mut copied = 0;
+        for (place, from) in codes {
+            built.extend_from_slice(&out[copied..place.start]);
+            built.extend_from_slice(&self[from.clone()]);
+            copied = place.end;
         }
+        built.extend_from_slice(&out[copied..]);
+        *out = built;
     }
 }
 
 impl Shadowed for str {
-    fn shadow(&self) -> Option<(String, Vec<(Range<usize>, usize)>)> {
+    fn shadow(&self) -> Option<(String, Codes)> {
         let (shadow, codes) = self.as_bytes().shadow()?;
-        // A blank replaces ASCII, so the shadow is as valid as the text.
+        // A code and a blank are ASCII, so the shadow is as valid as the text.
         Some((String::from_utf8(shadow).ok()?, codes))
     }
 
-    fn restore(&self, out: &mut String, codes: &[(Range<usize>, usize)]) {
-        for (span, at) in codes {
-            out.replace_range(span.clone(), &self[*at..*at + span.len()]);
+    fn restore(&self, out: &mut String, codes: &Codes) {
+        let mut built = String::with_capacity(out.len() + self.len());
+        let mut copied = 0;
+        for (place, from) in codes {
+            built.push_str(&out[copied..place.start]);
+            built.push_str(&self[from.clone()]);
+            copied = place.end;
         }
+        built.push_str(&out[copied..]);
+        *out = built;
+    }
+}
+
+/// The codes a shadow dropped, each with the bytes dropped before it.
+fn dropped(codes: &Codes) -> Vec<(&Range<usize>, &Range<usize>, usize)> {
+    let mut before = 0;
+    codes
+        .iter()
+        .filter(|(place, _)| place.is_empty())
+        .map(|(place, from)| {
+            before += from.len();
+            (place, from, before - from.len())
+        })
+        .collect()
+}
+
+/// Moves `spans`, places in a text, to where they sit in its shadow, `codes`
+/// as [`Shadowed::shadow`] gave them. A place inside a dropped code lands where it was.
+pub(in crate::sub::scrub::scrub) fn into_shadow<'s>(
+    codes: &Codes,
+    spans: impl IntoIterator<Item = &'s mut Range<usize>>,
+) {
+    let dropped = dropped(codes);
+    if dropped.is_empty() {
+        return;
+    }
+    let moved = |p: usize| {
+        let i = dropped.partition_point(|(_, from, _)| from.end <= p);
+        let total = dropped
+            .last()
+            .map_or(0, |(_, from, before)| before + from.len());
+        match dropped.get(i) {
+            Some((_, from, before)) => p - before - p.saturating_sub(from.start),
+            None => p - total,
+        }
+    };
+    for span in spans {
+        *span = moved(span.start)..moved(span.end);
+    }
+}
+
+/// Moves `spans`, places in a shadow's latest text, to where they sit once
+/// [`Shadowed::restore`] puts `codes` back: a code at a span's start goes
+/// before it, and one at its end after it.
+pub(in crate::sub::scrub::scrub) fn out_of_shadow<'s>(
+    codes: &Codes,
+    spans: impl IntoIterator<Item = &'s mut Range<usize>>,
+) {
+    let dropped = dropped(codes);
+    if dropped.is_empty() {
+        return;
+    }
+    let put = |n: usize| {
+        n.checked_sub(1)
+            .map_or(0, |i| dropped[i].2 + dropped[i].1.len())
+    };
+    for span in spans {
+        let start =
+            span.start + put(dropped.partition_point(|(place, ..)| place.start <= span.start));
+        let end = span.end + put(dropped.partition_point(|(place, ..)| place.start < span.end));
+        *span = start..end.max(start);
     }
 }
 

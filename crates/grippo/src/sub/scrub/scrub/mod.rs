@@ -3899,9 +3899,9 @@ fn shift_back<'s>(
 }
 
 /// `layer` over `text`, or over its shadow when `written` says the text may
-/// hold a terminal code: each code blanked to spaces so a value beside it
-/// reads as it would with none, and put back where the layer's edits leave
-/// it. A code inside a value the layer masks goes with the value.
+/// hold a terminal code: each code dropped, so a value it splits or sits
+/// beside reads as a terminal shows it, and put back where the layer's edits
+/// leave it. A code inside a value the layer masks goes with the value.
 fn through_shadow<T: field::Shadowed + ?Sized>(
     text: &T,
     written: &mut Written,
@@ -3911,9 +3911,11 @@ fn through_shadow<T: field::Shadowed + ?Sized>(
     let Some((read, codes)) = shadow else {
         return layer(text, written);
     };
+    field::into_shadow(&codes, written.places());
     written.codes = codes;
     let out = layer(read.borrow(), written);
     let codes = std::mem::take(&mut written.codes);
+    field::out_of_shadow(&codes, written.places());
     out.map(|mut out| {
         text.restore(&mut out, &codes);
         out
