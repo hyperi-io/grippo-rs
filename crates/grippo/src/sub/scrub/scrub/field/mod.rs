@@ -4116,6 +4116,10 @@ impl<'a> Values<'a> {
             } else {
                 memchr::memrchr(b'\n', &bytes[..at]).map_or(0, |n| n + 1)
             };
+            // Quotes count on one line or in one string, so a key quote before it closes nothing.
+            if open < start {
+                return KeyQuote::Value;
+            }
             let close = held.unwrap_or_else(|| self.line(at));
             // The key's `\"` opens a string only after an even count of them in the JSON string.
             let total = match self.inner_total {

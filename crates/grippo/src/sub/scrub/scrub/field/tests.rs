@@ -1404,6 +1404,14 @@ fn every_pwd_value_in_free_text_masks_sudos_included() {
     );
 }
 
+/// A `\"` key quote whose JSON string runs on past a line break counts its
+/// quotes on one line, so the pair on the next line still masks.
+#[test]
+fn an_escaped_key_quote_before_a_line_break_counts_quotes_on_one_line() {
+    let out = masked("msg=\\\"PWD:\n\\\" PWD=/a");
+    assert!(!out.contains("/a"), "{out}");
+}
+
 /// A `PWD` in any layout is masked, each a way a password once survived a
 /// rule that read sudo's working directory from free text, and no input
 /// panics, multi-byte white space among them.
