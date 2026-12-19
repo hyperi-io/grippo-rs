@@ -18,15 +18,17 @@
 //! `# TYPE` or `# UNIT` line as `name` and `help`, `type` or `unit`.
 //! [`PrometheusReader`] keeps the last of those for one stream, as a scrape
 //! or a file is read, and writes each sample's `type` from it.
+//! [`PrometheusReader::sample`] hands a sample back as a
+//! [`PrometheusSample`], for a caller with no sink of its own.
 
 use std::borrow::Cow;
 use std::ops::Range;
 
 use memchr::memchr2;
 
-use crate::sub::core::path::{KeyRun, key_part};
+use crate::sub::core::path::{KeyRun, key_part, keys};
 use crate::sub::core::tier::Tier;
-use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser};
+use crate::sub::parser::parse::{FieldSink, FieldValue, Fields, Hint, ParseError, Parsed, Parser};
 use crate::sub::signature::signature::Signature;
 
 /// The metric types the two formats name, Prometheus's and `OpenMetrics`.
@@ -64,6 +66,61 @@ pub enum PrometheusLine {
     Comment,
     /// A sample, and the number of fields it wrote.
     Sample(usize),
+}
+
+/// One sample line, owned, as [`PrometheusReader::sample`] reads it.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct PrometheusSample {
+    /// The metric's name.
+    pub name: String,
+    /// Its labels, in the order the line writes them. A repeated label
+    /// repeats here.
+    pub labels: Vec<(String, String)>,
+    /// The value. `NaN` and the infinities are as written.
+    pub value: f64,
+    /// The timestamp as written: milliseconds in the Prometheus text format,
+    /// seconds in `OpenMetrics`.
+    pub timestamp: Option<f64>,
+    /// The type of the family the last `# TYPE` named, when the sample
+    /// belongs to it.
+    pub kind: Option<&'static str>,
+}
+
+impl PrometheusSample {
+    /// The sample in `out`, the fields of one sample line.
+    fn read(out: &Fields<'_>) -> Result<Self, ParseError> {
+        let mut sample = Self {
+            name: String::new(),
+            labels: Vec::new(),
+            value: f64::NAN,
+            timestamp: None,
+            kind: None,
+        };
+        let number = |text: &str| text.parse::<f64>().ok();
+        for (field, value) in out.iter() {
+            let text = String::from_utf8_lossy(&value.bytes);
+            match field {
+                "name" => sample.name = text.into_owned(),
+                "value" => {
+                    sample.value = number(&text)
+                        .ok_or_else(|| malformed(0, "a sample value that isn't a number"))?;
+                }
+                "timestamp" => sample.timestamp = number(&text),
+                "type" => sample.kind = TYPES.iter().copied().find(|t| *t == text),
+                _ => {
+                    let mut parts = keys(field);
+                    if let (Some(first), Some(label), None) =
+                        (parts.next(), parts.next(), parts.next())
+                        && first == "labels"
+                    {
+                        sample.labels.push((label.into_owned(), text.into_owned()));
+                    }
+                }
+            }
+        }
+        Ok(sample)
+    }
 }
 
 /// The Prometheus parser, registered as `prometheus`. It keeps nothing
@@ -206,6 +263,22 @@ impl PrometheusReader {
             written += 1;
         }
         Ok(PrometheusLine::Sample(written))
+    }
+
+    /// Reads one line as [`Self::line`] does and hands a sample back owned,
+    /// for a caller with no [`FieldSink`] of its own. A directive updates
+    /// [`Self::family`], and it and a comment give `None`. An exemplar after
+    /// `#` is read for its syntax and not returned.
+    ///
+    /// # Errors
+    ///
+    /// [`ParseError::Malformed`] as [`Self::line`] gives it.
+    pub fn sample(&mut self, line: &[u8]) -> Result<Option<PrometheusSample>, ParseError> {
+        let mut out = Fields::new();
+        match self.line(line, &mut out)? {
+            PrometheusLine::Sample(_) => PrometheusSample::read(&out).map(Some),
+            _ => Ok(None),
+        }
     }
 
     fn directive(&mut self, d: &Directive<'_>) {

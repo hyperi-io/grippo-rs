@@ -233,6 +233,8 @@ Delimiters match between quote bytes on the linear-time regex [tiers](strmatch.m
 
 ## Cloud logs
 
+`reader.sample(line)` is `line` for a caller with no sink. It returns a `PrometheusSample`: the `name`, the `labels` in order, the `value` and `timestamp` as `f64`, and the family's `kind`. A directive updates `family()` and returns `None`, and an exemplar is read and left out.
+
 `format::cloud::CloudLog` names the space-separated fields of AWS's log lines by position. A value is quoted or bracketed where AWS writes it so, and is written without them. `-` is written as it is. A quoted value ends at a `"` followed by a space or the line's end.
 
 | Parser | Constructor | Reads | Required through |
