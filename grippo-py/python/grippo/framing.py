@@ -1,0 +1,45 @@
+#  Project:   grippo
+#  File:      grippo-py/python/grippo/framing.py
+#  Purpose:   Records cut from a byte stream, and records written back as one
+#  Language:  Python
+#
+#  License:   Apache-2.0
+#  Copyright: (c) 2026 HYPERI PTY LIMITED
+
+"""Records cut from a byte stream, and records written back as one.
+
+`Scanner` frames the chunks you feed it, `frames` reads a file object, and
+`FramingPlan` splits or joins inputs by a config dict: multi-line records,
+container logs, JSON arrays and OTLP exports. A frame over `max_bytes`, bytes
+that don't frame and the end of input inside a frame are items of the stream,
+so one bad frame never ends a long-running reader.
+"""
+
+from grippo._framing_types import FrameError, WriteError
+from grippo._grippo import (
+    CutFrame,
+    Frame,
+    FrameState,
+    FramingPlan,
+    MalformedFrame,
+    OversizeFrame,
+    Scanner,
+    Writer,
+    frames,
+    write_frames,
+)
+
+__all__ = [
+    "CutFrame",
+    "Frame",
+    "FrameError",
+    "FrameState",
+    "FramingPlan",
+    "MalformedFrame",
+    "OversizeFrame",
+    "Scanner",
+    "WriteError",
+    "Writer",
+    "frames",
+    "write_frames",
+]

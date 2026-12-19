@@ -10,7 +10,7 @@
 
 import importlib.metadata as _metadata
 
-from grippo import compose, convert, cost, domain, expr, fp, grok, html, ip, json, number, path, record, time, ua, uri, windows, xml
+from grippo import charset, compose, convert, cost, decode, domain, expr, fp, framing, grok, html, ip, json, number, path, record, time, ua, uri, windows, xml
 from grippo._errors import GrippoError, PanicError, Refusal
 from grippo._grippo import (
     BUNDLED_CONFIG,
@@ -114,11 +114,14 @@ __all__ = [
     "domain",
     "cost",
     "compose",
+    "charset",
+    "decode",
     "expr",
     "html",
     "ip",
     "fp",
     "grok",
+    "framing",
     "is_credential_name",
     "json",
     "known_rules",

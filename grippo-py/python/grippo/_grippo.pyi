@@ -12,7 +12,7 @@ import datetime
 import zoneinfo
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from ipaddress import IPv4Address, IPv6Address
-from typing import Literal, Self, TypeAlias, TypeVar, final, overload
+from typing import Literal, Protocol, Self, TypeAlias, TypeVar, final, overload
 
 from grippo._errors import Refusal
 from grippo._grok import Expanded
@@ -52,29 +52,41 @@ __all__ = [
     "Edit",
     "Chars",
     "CredentialMatcher",
+    "Charset",
+    "CutFrame",
+    "Decoder",
     "Field",
     "LayerPlan",
     "Line",
     "LiteralRowSet",
     "Grok",
     "Library",
+    "Frame",
+    "FrameState",
+    "Frames",
+    "FramingPlan",
     "LiteralSet",
+    "MalformedFrame",
     "Names",
     "Node",
     "Outcome",
     "Path",
     "Part",
+    "OversizeFrame",
     "PathSet",
     "Program",
     "ProgramSet",
     "Report",
     "ScrubRules",
+    "Scanner",
     "Scrubber",
     "StrMatcher",
+    "Transcoder",
     "ValueProgram",
     "XmlConfig",
     "XmlPathSet",
     "XmlRecords",
+    "Writer",
     "check",
     "chrono_date_pattern",
     "compose_end",
@@ -113,6 +125,7 @@ __all__ = [
     "read_path",
     "rule_token",
     "url_passwords",
+    "frames",
     "url_userinfos",
     "IpNetwork",
     "IpSet",
@@ -166,6 +179,7 @@ __all__ = [
     "time_render",
     "xml_to_json",
     "xml_to_records",
+    "write_frames",
 ]
 
 BUNDLED_CONFIG: str
@@ -2885,3 +2899,410 @@ def xml_to_records(
 
 def is_xml_media_type(content_type: str) -> bool:
     """Return True for `application/xml`, `text/xml` and any `+xml` type, parameters ignored."""
+
+_Split: TypeAlias = Literal[
+    "lf", "octet_counted", "nul", "json_concat", "json_seq", "json_array", "msgpack"
+]
+_Bytes: TypeAlias = bytes | bytearray | str
+_Raw: TypeAlias = bytes
+_StreamItem: TypeAlias = bytes | OversizeFrame | MalformedFrame | CutFrame
+
+class _Reader(Protocol):
+    def read(self, size: int, /) -> bytes | str: ...
+
+class _Writer(Protocol):
+    def write(self, data: bytes, /) -> int | None: ...
+    def flush(self) -> object: ...
+
+@final
+class OversizeFrame:
+    """A frame over `max_bytes`, left out and reported where it ends.
+
+    Attributes:
+        len: Its length in the stream, a counted frame's header and a line's
+            delimiter included.
+        cut: Whether the end of input came before the frame's own end.
+        head: Its first `keep_head` bytes, None with `keep_head` at 0.
+    """
+
+    def __new__(cls, len: int, cut: bool, head: bytes | None = None) -> Self: ...
+    @property
+    def len(self) -> int: ...
+    @property
+    def cut(self) -> bool: ...
+    @property
+    def head(self) -> bytes | None: ...
+    def __eq__(self, other: object, /) -> bool: ...
+    def __hash__(self) -> int: ...
+
+@final
+class MalformedFrame:
+    """Bytes a JSON or MessagePack split couldn't read.
+
+    Attributes:
+        offset: Where, as a stream offset.
+        reason: What is wrong there.
+    """
+
+    def __new__(cls, offset: int, reason: str) -> Self: ...
+    @property
+    def offset(self) -> int: ...
+    @property
+    def reason(self) -> str: ...
+    def __eq__(self, other: object, /) -> bool: ...
+    def __hash__(self) -> int: ...
+
+@final
+class CutFrame:
+    """The end of input inside a frame or an open JSON array.
+
+    Attributes:
+        len: The bytes seen of the frame that no earlier item reported.
+    """
+
+    def __new__(cls, len: int) -> Self: ...
+    @property
+    def len(self) -> int: ...
+    def __eq__(self, other: object, /) -> bool: ...
+    def __hash__(self) -> int: ...
+
+@final
+class Scanner:
+    """Finds the frames of one stream in the chunks it is fed.
+
+    `split` is `lf` (the default), `octet_counted` (RFC 6587 frames mixed with
+    LF lines), `nul`, `json_concat`, `json_seq` (RFC 7464), `json_array` or
+    `msgpack`. Every other setting is grippo's own default when None:
+    `max_bytes` 1 MiB, `carriage_returns` `strip` or `keep`, `max_frame_bytes`
+    16 MiB (octet counting), `strip_bom` True, `keep_head` 0. A scanner reads
+    UTF-8 only, so `encoding` other than `utf8` raises ValueError.
+    """
+
+    def __new__(
+        cls,
+        split: _Split | None = None,
+        *,
+        max_bytes: int | None = None,
+        carriage_returns: Literal["strip", "keep"] | None = None,
+        max_frame_bytes: int | None = None,
+        strip_bom: bool | None = None,
+        encoding: Literal["utf8"] | None = None,
+        keep_head: int | None = None,
+    ) -> Self:
+        """Build a scanner for one stream.
+
+        Raises:
+            ValueError: For a split, a setting or an encoding grippo lacks.
+        """
+
+    def feed(self, chunk: _Bytes, eof: bool = False) -> list[_StreamItem]:
+        """Return the items `chunk`, the next bytes of the stream, finishes.
+
+        A record is `bytes`. A frame over `max_bytes`, bytes that don't frame and
+        the end of input inside a frame are an `OversizeFrame`, `MalformedFrame`
+        and `CutFrame`. `eof` says no bytes follow, so a last record with no
+        delimiter is returned.
+
+        Raises:
+            TypeError: For a chunk that is not bytes, bytearray or str.
+        """
+
+    @property
+    def consumed(self) -> int:
+        """Return the stream bytes dropped so far."""
+
+    @property
+    def held(self) -> int:
+        """Return the bytes held of a frame whose end hasn't arrived."""
+
+    @property
+    def discarding(self) -> bool:
+        """Return True while the scanner drops an oversize frame."""
+
+@final
+class Writer:
+    """Frames records for one stream's split, the scanner's mirror.
+
+    The settings are the scanner's. A record a scanner with the same settings
+    wouldn't read back as itself is refused.
+    """
+
+    def __new__(
+        cls,
+        split: _Split | None = None,
+        *,
+        max_bytes: int | None = None,
+        carriage_returns: Literal["strip", "keep"] | None = None,
+        max_frame_bytes: int | None = None,
+        strip_bom: bool | None = None,
+        encoding: Literal["utf8"] | None = None,
+        keep_head: int | None = None,
+    ) -> Self:
+        """Build a writer.
+
+        Raises:
+            ValueError: For a split, a setting or an encoding grippo lacks.
+        """
+
+    def frame(self, record: _Bytes) -> bytes:
+        """Return `record` framed, as the bytes to write.
+
+        Raises:
+            WriteError: For a record that wouldn't read back as itself.
+            TypeError: For a record that is not bytes, bytearray or str.
+        """
+
+    def finish(self) -> bytes:
+        """Return the bytes that end the stream, and ready the writer for a new one."""
+
+@final
+class Frames:
+    """The frames of a file object, one at a time."""
+
+    def __iter__(self) -> Self: ...
+    def __next__(self) -> _StreamItem: ...
+
+def frames(
+    source: _Reader,
+    split: _Split | None = None,
+    *,
+    max_bytes: int | None = None,
+    carriage_returns: Literal["strip", "keep"] | None = None,
+    max_frame_bytes: int | None = None,
+    strip_bom: bool | None = None,
+    encoding: Literal["utf8", "utf16le", "utf16be", "bom"] | None = None,
+    keep_head: int | None = None,
+) -> Frames:
+    """Return the frames of `source`, a file object read in 64 KiB chunks.
+
+    The items are those of `Scanner.feed`. A non-UTF-8 `encoding` is decoded
+    before the split, so offsets and lengths count the UTF-8 text. A source that
+    raises from `read()` raises from the next item, and the next item reads again.
+
+    Raises:
+        ValueError: For a split or a setting grippo lacks.
+        TypeError: For a source with no `read` method, or one that returns
+            something other than bytes.
+    """
+
+def write_frames(
+    records: Iterable[_Bytes],
+    file: _Writer,
+    split: _Split | None = None,
+    *,
+    max_bytes: int | None = None,
+    carriage_returns: Literal["strip", "keep"] | None = None,
+    max_frame_bytes: int | None = None,
+    strip_bom: bool | None = None,
+    encoding: Literal["utf8"] | None = None,
+    keep_head: int | None = None,
+) -> None:
+    """Write `records` to `file`, each framed for the split, then end the stream and flush.
+
+    Raises:
+        WriteError: For a record the split can't hold, with the records before it written.
+    """
+
+@final
+class Frame:
+    """One record a framer made, with what it sits inside.
+
+    Attributes:
+        bytes: The record's bytes.
+        context: What the record sits inside, by name: an OTLP record's
+            `resource` and `scope` as the bytes the framing read them as.
+            Empty for every other framing.
+    """
+
+    def __new__(cls, bytes: _Raw, context: dict[str, _Raw] | None = None) -> Self: ...
+    @property
+    def bytes(self) -> _Raw: ...
+    @property
+    def context(self) -> dict[str, _Raw]: ...
+
+@final
+class FrameState:
+    """What a framing plan keeps between one source's inputs."""
+
+    def __new__(cls) -> Self: ...
+
+@final
+class FramingPlan:
+    """A framing config built once and shared, with a `FrameState` for each source.
+
+    `config` is a dict with a `kind`: `none` (with `trim_cr`), `json_array`,
+    `otlp_json`, `auto`, `otlp_protobuf`, `w3c`, `multi_line` (`continuation`,
+    `start`, `max_lines`, `max_bytes`, `timeout_ms`), `stream` (the `Scanner`
+    settings, `encoding` included), `container` (`format`, `max_bytes`,
+    `timeout_ms`) or `json_pointer` (`pointer`).
+    """
+
+    def __new__(
+        cls,
+        config: Mapping[str, object],
+        *,
+        max_records: int | None = None,
+        max_groups: int | None = None,
+    ) -> Self:
+        """Build a plan.
+
+        `max_records` bounds the records one input of a whole-document framing makes, and
+        `max_groups` the OTLP resources and scopes one export holds.
+
+        Raises:
+            ValueError: For a config with an unknown key or kind, a bound set to 0, a
+                multi-line `start` regex that doesn't build, or octet counting or
+                MessagePack over an encoding other than `utf8`.
+        """
+
+    @property
+    def config(self) -> dict[str, object]: ...
+    @property
+    def max_records(self) -> int: ...
+    @property
+    def max_groups(self) -> int: ...
+    def frame(
+        self, input: _Bytes, state: FrameState | None = None, *, now: float | None = None
+    ) -> list[Frame]:
+        """Return the records `input` finishes.
+
+        `state` is what the framing keeps between one source's inputs, and None
+        frames the input alone. `now` is when the input arrived, in seconds on a
+        clock that never goes back, such as `time.monotonic()`, None for the
+        real time. Use one or the other for a state.
+
+        Raises:
+            FrameError: For input that doesn't fit the framing, a record over its
+                cap, or a document of too many records. Its `frames` holds the
+                records made, and a stream framing still frames the input past a
+                bad record.
+        """
+
+    def frame_bytes(
+        self, input: _Bytes, state: FrameState | None = None, *, now: float | None = None
+    ) -> list[bytes]:
+        """Return `frame`'s records as `bytes`, with no context and no `Frame` for each.
+
+        The error is the same `FrameError`, with `bytes` in its `frames`.
+        """
+
+    def flush(self, state: FrameState, *, now: float | None = None) -> list[Frame]:
+        """Return the records held past their wait, when `now` is `timeout_ms` after their last line."""
+
+    def finish(self, state: FrameState) -> list[Frame]:
+        """Return every record the framing holds, at the end of a stream.
+
+        `state` then starts a new stream.
+
+        Raises:
+            FrameError: For a stream that ended inside a frame, or a last record
+                over `max_bytes`, with the records released on `frames`.
+        """
+
+@final
+class Charset:
+    """An encoding text can be read in, by the WHATWG Encoding Standard's name."""
+
+    UTF_8: Charset
+    UTF_16LE: Charset
+    UTF_16BE: Charset
+
+    @staticmethod
+    def for_label(label: str) -> Charset | None:
+        """Return the charset the standard gives `label`, or None.
+
+        Case and surrounding ASCII whitespace are ignored, so `latin1` and
+        `iso-8859-1` are `windows-1252`.
+        """
+
+    @staticmethod
+    def for_bom(data: _Bytes) -> tuple[Charset, int] | None:
+        """Return the charset a byte order mark names and the bytes it takes, or None."""
+
+    @property
+    def name(self) -> str:
+        """Return the standard's name for it, such as `windows-1252` or `UTF-16LE`."""
+
+    def __eq__(self, other: object, /) -> bool: ...
+    def __hash__(self) -> int: ...
+
+@final
+class Transcoder:
+    """A decoder fed one chunk at a time, holding what a chunk end cuts."""
+
+    def __new__(
+        cls, charset: Charset | str, *, on_malformed: Literal["replace", "reject"] = "replace"
+    ) -> Self:
+        """Build a transcoder for `charset`, a `Charset` or a label such as `windows-1252`.
+
+        A byte order mark at the start that names `charset` is dropped. With
+        `on_malformed="replace"` each bad sequence is U+FFFD, with `reject` it raises.
+
+        Raises:
+            ValueError: For a label the standard doesn't list.
+        """
+
+    @staticmethod
+    def sniffing(*, on_malformed: Literal["replace", "reject"] = "replace") -> Transcoder:
+        """Return a transcoder that reads UTF-8, or the charset a byte order mark names."""
+
+    @property
+    def charset(self) -> Charset:
+        """Return the charset in use."""
+
+    def push(self, chunk: _Bytes, last: bool = False) -> str:
+        """Return `chunk` decoded to text, `last` marking the final chunk.
+
+        Raises:
+            TranscodeError: Under `reject` for bytes that aren't valid in the charset,
+                and for a chunk pushed after the last or after an error. Its `partial`
+                holds the text decoded before the bad bytes.
+        """
+
+@final
+class Decoder:
+    """A decoding layer, built once and shared."""
+
+    def __new__(
+        cls,
+        name: str,
+        *,
+        max_bytes: int | None = None,
+        skip_whitespace: bool | None = None,
+        charset: str | None = None,
+        prefix: str | None = None,
+        escaped: Literal["controls", "controls_and_high"] | None = None,
+    ) -> Self:
+        """Build the decoder `name` registers.
+
+        The names are `base64`, `base64url`, `hex`, `gzip`, `zlib`, `snappy`,
+        `snappy_raw`, `utf8`, `utf16le`, `utf16be`, `rsyslog` and
+        `charset:<label>`, such as `charset:windows-1252`. A name after a colon,
+        such as `gzip:big`, labels the decoder. `max_bytes` caps the output
+        (16 MiB when None). `skip_whitespace` is for base64 and `charset` for
+        `charset`, and `prefix` (one ASCII character, `#` when None) and
+        `escaped` for rsyslog.
+
+        Raises:
+            ValueError: For a name this build lacks, a setting for another codec, a
+                charset label the standard doesn't list, or a `max_bytes` of 0.
+        """
+
+    @staticmethod
+    def stock() -> list[Decoder]:
+        """Return a decoder for each codec this build has, under its stock name."""
+
+    def decode(self, data: _Bytes) -> bytes:
+        """Return `data` decoded.
+
+        Raises:
+            DecodeError: For bytes that aren't the codec's, or that decode to more
+                than `max_bytes`.
+        """
+
+    @property
+    def name(self) -> str: ...
+    @property
+    def codec(self) -> str: ...
+    @property
+    def max_bytes(self) -> int: ...

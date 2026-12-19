@@ -9,9 +9,12 @@
 //! `grippo._grippo`, re-exported by the `grippo` Python package.
 
 mod compose;
+mod charset;
+mod decode;
 mod errors;
 mod expr;
 mod fields;
+mod framing;
 mod gil;
 mod grok;
 mod mapping;
@@ -943,6 +946,11 @@ fn grippo_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     pathset::register(m)?;
     records::register(m)?;
     strmatch::register(m)?;
+
+    framing::register(m)?;
+    charset::register(m)?;
+    decode::register(m)?;
+
     expr::register(m)?;
     tree::register(m)?;
     text::register(m)?;

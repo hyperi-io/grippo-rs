@@ -651,6 +651,11 @@ required-features = ["json", "json-compare-number", "record"]
 name = "py_parity_grok"
 required-features = ["grok"]
 
+# The golden the Python binding's framing test reads: tests/fixtures/py_parity_framing.json.
+[[test]]
+name = "py_parity_framing"
+required-features = ["framing", "format-ndjson", "format-msgpack"]
+
 # Each grippo::tokio::Work size against the time a real record of it takes. Ignored: a timing test.
 [[test]]
 name = "tokio_sizes"
