@@ -2894,6 +2894,7 @@ fn long_lines(k: usize) -> Vec<String> {
         "x=\x1b[".repeat(20_000 * k),
         "token=\\u001b[1".repeat(10_000 * k),
         "X-Upstream: \x1b[1mBasic ".repeat(5_000 * k),
+        "msg=\"PWD=\" PWD=/a ".repeat(5_000 * k),
         "password: \"".to_string() + &"\\".repeat(100_000 * k),
         "password: \"".to_string() + &"\\\"".repeat(50_000 * k),
         "password=\"".to_string() + &"\\\"".repeat(50_000 * k),

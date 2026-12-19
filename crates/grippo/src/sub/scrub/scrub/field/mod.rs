@@ -3997,8 +3997,8 @@ struct Values<'a> {
     /// Whether `text` is shaped as a JSON record, so a string it opens can
     /// end a value left open inside it.
     json: bool,
-    /// A line's end and the quote of the string open there.
-    line_open: Option<(usize, Option<u8>)>,
+    /// A place, the end of its line and the quote of the string open there.
+    line_open: Option<(usize, usize, Option<u8>)>,
     /// A JSON string's close, a start in it, and the `\"` strings' quotes from there to the close.
     inner: Option<(usize, usize, usize)>,
     /// A JSON string's close and every `\"` string quote in it.
@@ -4169,17 +4169,18 @@ impl<'a> Values<'a> {
 
     /// The quote of the string open at the end of the line holding `at`.
     fn open_at_line_end(&mut self, at: usize) -> Option<u8> {
-        let text = self.text;
-        let end = memchr::memchr(b'\n', &text.as_bytes()[at..]).map_or(text.len(), |n| at + n);
-        if let Some((e, open)) = self.line_open
-            && e == end
+        // No line break sits between the place last asked about and its line's end.
+        if let Some((from, end, open)) = self.line_open
+            && (from..=end).contains(&at)
         {
             return open;
         }
+        let text = self.text;
+        let end = memchr::memchr(b'\n', &text.as_bytes()[at..]).map_or(text.len(), |n| at + n);
         let mut ahead = self.strings.clone();
         ahead.close_after(end);
         let open = ahead.quote;
-        self.line_open = Some((end, open));
+        self.line_open = Some((at, end, open));
         open
     }
 
