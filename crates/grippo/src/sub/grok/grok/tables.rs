@@ -10,10 +10,18 @@
 //! its first or last few bytes. A table is the first states of the regex's
 //! anchored DFA as a dense array, so that refusal costs a few instructions a
 //! byte instead of a call into the regex.
+//!
+//! The first row is read from the DFA when the table is built and every other
+//! entry by the first line that reaches it, so a table costs what the lines it
+//! has seen need, where reading every state a line could reach costs 4M to 35M
+//! instructions on the stock formats.
 
 use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, Ordering};
 
-use regex_automata::hybrid::dfa::DFA;
+use regex_automata::hybrid::LazyStateID;
+use regex_automata::hybrid::dfa::{Cache, DFA};
 use regex_automata::nfa::thompson;
 use regex_automata::util::alphabet::Unit;
 use regex_automata::{Anchored, Input, MatchKind};
@@ -34,6 +42,12 @@ const MIN_REFUSED: usize = 64;
 
 /// The most memory the DFA may use while a table is read from it.
 const CACHE: usize = 16 << 20;
+
+/// The cache a table's DFA gets is [`CACHE_PER_NFA_BYTE`] bytes for each byte of its NFA, from
+/// [`CACHE_FLOOR`] up to [`CACHE`]. The stock formats' tables hold 20 KB to 90 KB of cache beside
+/// NFAs of 27 KB to 157 KB, so the floor is over ten times what they read.
+const CACHE_FLOOR: usize = 1 << 20;
+const CACHE_PER_NFA_BYTE: usize = 8;
 
 /// The most memory the NFA a table is read from may use. A list over it gets
 /// no table, and its lines go to the parser's own engines.
@@ -58,43 +72,142 @@ const DEAD: u8 = u8::MAX;
 /// doesn't say.
 const OPEN: u8 = u8::MAX - 1;
 
-/// The first states of one anchored DFA.
+/// An entry no line has read from the DFA yet.
+const UNKNOWN: u8 = u8::MAX - 2;
+
+/// The first states of one anchored DFA, each entry read from the DFA by the
+/// first line that reaches it.
 struct Table {
-    /// A row a state, an entry a byte class: the next state, [`DEAD`] or
-    /// [`OPEN`].
-    rows: Box<[u8]>,
+    /// A row a state, an entry a byte class: the next state, [`DEAD`],
+    /// [`OPEN`], or [`UNKNOWN`] until a line reads it.
+    rows: Box<[AtomicU8]>,
     /// The DFA's class of each byte.
     classes: [u8; 256],
     /// Entries in a row.
     stride: usize,
+    /// The DFA the unknown entries are read from, dropped with its cache once
+    /// every entry of every row is known or the work has run out.
+    grow: Mutex<Option<Box<Grow>>>,
+}
+
+/// What reads the entries of one table from its DFA.
+struct Grow {
+    dfa: DFA,
+    cache: Cache,
+    /// A byte of each class.
+    reps: Box<[u8]>,
+    /// The DFA state of each row.
+    states: Vec<LazyStateID>,
+    /// The fewest bytes in which each row is reached.
+    depths: Vec<usize>,
+    /// The row of each DFA state a row leads to.
+    ids: HashMap<LazyStateID, u8>,
+    /// Entries in a row.
+    stride: usize,
+    /// Entries of the rows made so far that no line has read yet.
+    unread: usize,
+    /// Units one transition costs: the NFA's states.
+    per_transition: usize,
+    work: Budget,
+    /// Set once the work runs out or the cache clears, which invalidates
+    /// the state ids held. An entry read after is [`OPEN`].
+    spent: bool,
+    /// Entries read from the DFA, for a test.
+    #[cfg(test)]
+    reads: usize,
+}
+
+impl Grow {
+    /// The entry for class `class` of row `state`, read from the DFA.
+    fn read(&mut self, state: usize, class: usize) -> u8 {
+        if self.spent {
+            return OPEN;
+        }
+        let (Some(&from), Some(&byte), Some(&depth)) = (
+            self.states.get(state),
+            self.reps.get(class),
+            self.depths.get(state),
+        ) else {
+            return OPEN;
+        };
+        if !self.work.spend(self.per_transition) {
+            self.spent = true;
+            return OPEN;
+        }
+        #[cfg(test)]
+        {
+            self.reads += 1;
+        }
+        self.unread = self.unread.saturating_sub(1);
+        let Ok(to) = self.dfa.next_state(&mut self.cache, from, byte) else {
+            self.spent = true;
+            return OPEN;
+        };
+        if self.cache.clear_count() > 0 {
+            self.spent = true;
+            return OPEN;
+        }
+        if to.is_dead() {
+            DEAD
+        } else if to.is_quit() || to.is_match() || depth + 1 >= DEPTH {
+            // A walk reads no byte after its DEPTH-th, so a state that far in is never left.
+            OPEN
+        } else if let Some(&id) = self.ids.get(&to) {
+            if let Some(shallowest) = self.depths.get_mut(usize::from(id)) {
+                *shallowest = (*shallowest).min(depth + 1);
+            }
+            id
+        } else if let Some(id) = u8::try_from(self.ids.len())
+            .ok()
+            .filter(|_| self.ids.len() < STATES)
+        {
+            self.ids.insert(to, id);
+            self.states.push(to);
+            self.depths.push(depth + 1);
+            self.unread += self.stride;
+            id
+        } else {
+            OPEN
+        }
+    }
+
+    /// Whether nothing more can be read: the work is spent, or every entry of every row is known.
+    const fn finished(&self) -> bool {
+        self.spent || self.unread == 0
+    }
 }
 
 impl Table {
     /// The table of `nfa`, read from the first byte of what it matches (or
-    /// the last, for a reverse NFA), with `cache` bytes for the DFA and the
-    /// units of `work` to build in. `None` when the DFA gives no useful table,
-    /// its cache fills or the work runs out: a lazy DFA that clears its cache
-    /// invalidates the state ids read so far, so the build gives up at the
+    /// the last, for a reverse NFA), with `cache` bytes for the DFA and
+    /// `work` to read entries with. Only the first row is read here, and the
+    /// rest as lines reach it. `None` when the DFA gives no useful table, its
+    /// cache fills or the work runs out: a lazy DFA that clears its cache
+    /// invalidates the state ids read so far, so a table stops reading at the
     /// first clear.
-    fn build(nfa: &thompson::NFA, reverse: bool, cache: usize, work: &mut Budget) -> Option<Self> {
+    fn build(nfa: &thompson::NFA, reverse: bool, cache: usize, work: Budget) -> Option<Self> {
+        let capacity = cache.min(
+            nfa.memory_usage()
+                .saturating_mul(CACHE_PER_NFA_BYTE)
+                .max(CACHE_FLOOR),
+        );
         let dfa = DFA::builder()
             .configure(
                 DFA::config()
                     .match_kind(MatchKind::All)
                     .unicode_word_boundary(true)
-                    .cache_capacity(cache)
+                    .cache_capacity(capacity)
                     .minimum_cache_clear_count(Some(0))
                     .minimum_bytes_per_state(Some(usize::MAX)),
             )
             .build_from_nfa(nfa.clone())
             .ok()?;
-        let per_transition = nfa.states().len().max(1);
-        let mut scratch = dfa.create_cache();
+        let mut cache = dfa.create_cache();
         let empty = Input::new(b"").anchored(Anchored::Yes);
         let start = if reverse {
-            dfa.start_state_reverse(&mut scratch, &empty)
+            dfa.start_state_reverse(&mut cache, &empty)
         } else {
-            dfa.start_state_forward(&mut scratch, &empty)
+            dfa.start_state_forward(&mut cache, &empty)
         }
         .ok()?;
         if start.is_dead() || start.is_quit() || start.is_match() {
@@ -103,67 +216,81 @@ impl Table {
         let classes = dfa.byte_classes();
         let stride = classes.alphabet_len() - 1;
         let mut by_class = [0_u8; 256];
+        let mut reps = vec![0_u8; stride];
         for b in 0..=u8::MAX {
             by_class[usize::from(b)] = classes.get(b);
         }
-        let reps: Vec<u8> = classes
-            .representatives(..)
-            .filter_map(Unit::as_u8)
-            .collect();
-        let mut ids = HashMap::from([(start, 0_u8)]);
-        let mut level = vec![start];
-        let mut rows: Vec<u8> = Vec::new();
-        for depth in 0..DEPTH {
-            let mut next_level = Vec::new();
-            for state in std::mem::take(&mut level) {
-                let mut row = vec![OPEN; stride];
-                for &b in &reps {
-                    if !work.spend(per_transition) {
-                        return None;
-                    }
-                    let to = dfa.next_state(&mut scratch, state, b).ok()?;
-                    if scratch.clear_count() > 0 {
-                        return None;
-                    }
-                    let entry = if to.is_dead() {
-                        DEAD
-                    } else if to.is_quit() || to.is_match() || depth + 1 == DEPTH {
-                        OPEN
-                    } else if let Some(&id) = ids.get(&to) {
-                        id
-                    } else if ids.len() < STATES {
-                        let id = u8::try_from(ids.len()).ok()?;
-                        ids.insert(to, id);
-                        next_level.push(to);
-                        id
-                    } else {
-                        OPEN
-                    };
-                    row[usize::from(classes.get(b))] = entry;
-                }
-                rows.extend_from_slice(&row);
-            }
-            level = next_level;
-            if level.is_empty() {
-                break;
-            }
+        for b in classes.representatives(..).filter_map(Unit::as_u8) {
+            *reps.get_mut(usize::from(by_class[usize::from(b)]))? = b;
         }
-        // A state of the last level that was never expanded reads as open.
-        rows.resize(ids.len() * stride, OPEN);
+        let mut grow = Grow {
+            per_transition: nfa.states().len().max(1),
+            dfa,
+            cache,
+            reps: reps.into_boxed_slice(),
+            states: vec![start],
+            depths: vec![0],
+            ids: HashMap::from([(start, 0_u8)]),
+            stride,
+            unread: stride,
+            work,
+            spent: false,
+            #[cfg(test)]
+            reads: 0,
+        };
+        let rows: Box<[AtomicU8]> = (0..STATES * stride)
+            .map(|_| AtomicU8::new(UNKNOWN))
+            .collect();
+        for class in 0..stride {
+            rows[class].store(grow.read(0, class), Ordering::Relaxed);
+        }
         let refused = (0..=u8::MAX)
-            .filter(|&b| rows[usize::from(by_class[usize::from(b)])] == DEAD)
+            .filter(|&b| {
+                rows[usize::from(by_class[usize::from(b)])].load(Ordering::Relaxed) == DEAD
+            })
             .count();
-        (refused >= MIN_REFUSED).then(|| Self {
-            rows: rows.into_boxed_slice(),
+        (!grow.spent && refused >= MIN_REFUSED).then(|| Self {
+            rows,
             classes: by_class,
             stride,
+            grow: Mutex::new((!grow.finished()).then(|| Box::new(grow))),
         })
     }
 
     /// The state after `b` from `state`: [`DEAD`], [`OPEN`] or the next row.
+    /// An entry no line has reached is read from the DFA now.
     #[inline]
     fn step(&self, state: usize, b: u8) -> u8 {
-        self.rows[state * self.stride + usize::from(self.classes[usize::from(b)])]
+        let class = usize::from(self.classes[usize::from(b)]);
+        match self.rows[state * self.stride + class].load(Ordering::Relaxed) {
+            UNKNOWN => self.read(state, class),
+            entry => entry,
+        }
+    }
+
+    /// Reads the entry of `class` at row `state` from the DFA and keeps it,
+    /// before another thread can take the lock and read it again. A line that
+    /// finds another thread reading takes [`OPEN`] and leaves the entry for a
+    /// later line. Once the DFA is dropped every entry left is [`OPEN`].
+    #[cold]
+    #[inline(never)]
+    fn read(&self, state: usize, class: usize) -> u8 {
+        let Ok(mut held) = self.grow.try_lock() else {
+            return OPEN;
+        };
+        let slot = &self.rows[state * self.stride + class];
+        let known = slot.load(Ordering::Relaxed);
+        if known != UNKNOWN {
+            return known;
+        }
+        let (entry, finished) = held.as_mut().map_or((OPEN, false), |grow| {
+            (grow.read(state, class), grow.finished())
+        });
+        slot.store(entry, Ordering::Relaxed);
+        if finished {
+            *held = None;
+        }
+        entry
     }
 
     /// Whether `bytes`, read in order, end in a dead state within [`DEPTH`],
@@ -230,11 +357,11 @@ impl Tables {
         let open = starts
             .then(|| compile(false))
             .flatten()
-            .and_then(|n| Table::build(&n, false, cache, &mut work));
+            .and_then(|n| Table::build(&n, false, cache, work.grant(work.left() / 2)));
         let close = ends
             .then(|| compile(true))
             .flatten()
-            .and_then(|n| Table::build(&n, true, cache, &mut work));
+            .and_then(|n| Table::build(&n, true, cache, work.grant(work.left())));
         (open.is_some() || close.is_some()).then_some(Self { open, close })
     }
 
@@ -250,6 +377,37 @@ impl Tables {
     #[cfg(test)]
     pub(super) fn refuses_line(&self, h: &[u8]) -> bool {
         self.refuses(h).0
+    }
+
+    /// Entries read from the DFA so far, for a test.
+    #[cfg(test)]
+    fn known(&self) -> usize {
+        [&self.open, &self.close]
+            .into_iter()
+            .flatten()
+            .map(|t| {
+                t.rows
+                    .iter()
+                    .filter(|e| e.load(Ordering::Relaxed) != UNKNOWN)
+                    .count()
+            })
+            .sum()
+    }
+
+    /// Each table that still holds its DFA: the entries it has read from it,
+    /// and the most bytes in which a row is reached. For a test.
+    #[cfg(test)]
+    fn holding(&self) -> Vec<(usize, usize)> {
+        [&self.open, &self.close]
+            .into_iter()
+            .flatten()
+            .filter_map(|t| {
+                t.grow.lock().ok().and_then(|held| {
+                    let grow = held.as_ref()?;
+                    Some((grow.reads, grow.depths.iter().copied().max().unwrap_or(0)))
+                })
+            })
+            .collect()
     }
 
     /// Whether there is a table read from the first byte.
@@ -326,6 +484,109 @@ mod tests {
         let field =
             crate::sub::grok::field::field("TIMESTAMP_ISO8601").unwrap_or_else(|| unreachable!());
         format!("^(?:{0}) [a-z]+ (?:{0})$", field.regex)
+    }
+
+    /// A table is built from its first row, and a line reads only the entries
+    /// it walks: a line refused at its first byte reads none past it.
+    #[test]
+    fn a_line_reads_only_the_entries_it_walks() {
+        let regex = list();
+        let tables = Tables::build(&[regex.as_str()]).unwrap();
+        let first_rows: usize = [&tables.open, &tables.close]
+            .into_iter()
+            .flatten()
+            .map(|t| t.stride)
+            .sum();
+        assert_eq!(tables.known(), first_rows, "the first row of each table");
+        assert!(tables.refuses_line(br#"{"time":"2016-12-22"}"#));
+        assert_eq!(tables.known(), first_rows, "a refusal at the first byte");
+        let line = b"2016-12-22T16:30:52.123Z word 2016-12-22T16:30:52.123Z";
+        assert!(!tables.refuses_line(line));
+        let walked = tables.known() - first_rows;
+        assert!(
+            (1..=2 * DEPTH).contains(&walked),
+            "{walked} entries read for one line"
+        );
+        assert!(
+            tables.holding().iter().all(|&(_, deepest)| deepest < DEPTH),
+            "a row made for a state the walk never leaves"
+        );
+        assert!(!tables.refuses_line(line));
+        assert_eq!(
+            tables.known() - first_rows,
+            walked,
+            "a second walk reads none"
+        );
+    }
+
+    /// Threads that read a table's entries at once, a line that finds another
+    /// thread reading taking the engines, leave the table giving the answers
+    /// one thread's table gives.
+    #[test]
+    fn threads_filling_a_table_leave_it_as_one_thread_does() {
+        let regex = list();
+        let regexes = [regex.as_str()];
+        let lines: Vec<&[u8]> = vec![
+            b"2016-12-22T16:30:52.123Z word 2016-12-22T16:30:52.123Z",
+            b"2016-12-22T16:30:52.123Z word 2016-12-22T16:30:52.123",
+            b"2016-12-22T16:30:52.123Z 12 2016-12-22T16:30:52.123Z",
+            b"2016-12-22T16:30:5",
+            b"2016-12-22 16:30:52 word 2016-12-22 16:30:52",
+            br#"{"time":"2016-12-22","level":"info"}"#,
+            b"Nov 27 08:00:01 host01 sshd[1234]: Accepted publickey",
+            b"x",
+            b"",
+        ];
+        let shared = Tables::build(&regexes).unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..50 {
+                        for line in &lines {
+                            std::hint::black_box(shared.refuses(line));
+                        }
+                    }
+                });
+            }
+        });
+        let reads: usize = shared.holding().iter().map(|&(reads, _)| reads).sum();
+        assert_eq!(
+            reads,
+            shared.known(),
+            "each entry is read from its DFA once"
+        );
+        let alone = Tables::build(&regexes).unwrap();
+        for _ in 0..2 {
+            for line in &lines {
+                assert_eq!(
+                    shared.refuses(line).0,
+                    alone.refuses(line).0,
+                    "{}",
+                    String::from_utf8_lossy(line)
+                );
+            }
+        }
+    }
+
+    /// A table drops its DFA and cache once its work is spent, and keeps them
+    /// while there is work left, so a parser holds no more than the lines it
+    /// has read need.
+    #[test]
+    fn a_table_drops_its_dfa_once_its_work_is_spent() {
+        let regex = list();
+        let regexes = [regex.as_str()];
+        let line = b"2016-12-22T16:30:52.123Z word 2016-12-22T16:30:52.123Z";
+        let held = |work: usize| {
+            let tables = Tables::build_within(&regexes, CACHE, NFA, work)?;
+            assert!(!tables.refuses_line(line));
+            Some(tables.holding().len())
+        };
+        assert_eq!(held(BUILD_WORK), Some(2), "both tables keep their DFAs");
+        let sweep: Vec<Option<usize>> = (4_000..16_000).step_by(100).map(held).collect();
+        assert!(
+            sweep.contains(&Some(0)),
+            "no work budget spent the tables out: {sweep:?}"
+        );
     }
 
     /// A DFA whose cache is too small to hold the states read gives no table

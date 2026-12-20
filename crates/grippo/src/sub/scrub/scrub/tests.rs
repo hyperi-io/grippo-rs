@@ -10811,6 +10811,279 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
     }
 }
 
+/// A credential name in JSON held in a JSON string, its `\u` escape, a `\!` at its end or a
+/// terminal code doubled by the outer string, masks through the text layer as through the JSON
+/// layer, and a second scrub changes nothing. A doubled escape that spells no term, and a
+/// doubled terminal code outside such a string, keep their text.
+#[test]
+fn a_name_in_json_held_in_a_string_reads_its_doubled_escapes() {
+    const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let mut text = |t: &str| {
+        s.scrub_text_with(t.as_bytes(), &mut scratch, &mut report)
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    let json = |t: &str| {
+        s.scrub_json(t.as_bytes())
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    for name in [
+        r"\\u0070assword",
+        r"pa\\u0073sword",
+        r"password\\!",
+        r"pass\\u001b[1mword",
+        r"password\\u001b[0m",
+    ] {
+        let line = format!(r#"{{"msg":"{{\"{name}\":\"S3cretValue123\"}}"}}"#);
+        let want = format!(r#"{{"msg":"{{\"{name}\":\"{M}\"}}"}}"#);
+        assert_eq!(text(&line).as_deref(), Some(want.as_str()), "{line:?}");
+        assert_eq!(json(&line).as_deref(), Some(want.as_str()), "{line:?}");
+        assert_eq!(text(&want), None, "{want:?}");
+        assert_eq!(json(&want), None, "{want:?}");
+    }
+    let user = r#"{"msg":"{\"user\\u0041\":\"S3cretValue123\"}"}"#;
+    assert_eq!(text(user), None);
+    assert_eq!(json(user), None);
+    // Outside a string, `\\u001b[1m` opens no code.
+    assert_eq!(text(r"pass\\u001b[1mword=S3cretValue123"), None);
+}
+
+/// A quoted credential name holding a character no bare key holds, at its end or inside it,
+/// masks as JSON reads the name, to its opening quote: through the text layer in either quote
+/// and in JSON held in a string, and through the JSON layer. A second scrub changes nothing. Such
+/// a name that spells no term keeps its text.
+#[test]
+fn a_quoted_name_reads_to_its_opening_quote() {
+    const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
+    let v = "S3cretValue123"; // nosemgrep gitleaks:allow
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let mut text = |t: &str| {
+        s.scrub_text_with(t.as_bytes(), &mut scratch, &mut report)
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    let json = |t: &str| {
+        s.scrub_json(t.as_bytes())
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    for name in [
+        "password!",
+        r"password\\!",
+        "password?",
+        "password ",
+        "password\u{ff01}",
+        "my password!",
+        "pass!word",
+        r"pass\\word",
+        "p%61ssword!",
+    ] {
+        let json_rows = [
+            (
+                format!(r#"{{"{name}":"{v}"}}"#),
+                format!(r#"{{"{name}":"{M}"}}"#),
+            ),
+            (
+                format!(r#"{{"{name}":["{v}"]}}"#),
+                format!(r#"{{"{name}":"{M}"}}"#),
+            ),
+            (
+                format!(r#"{{"msg":"{{\"{name}\":\"{v}\"}}"}}"#),
+                format!(r#"{{"msg":"{{\"{name}\":\"{M}\"}}"}}"#),
+            ),
+        ];
+        for (line, want) in &json_rows {
+            assert_eq!(text(line).as_deref(), Some(want.as_str()), "{line:?}");
+            assert_eq!(json(line).as_deref(), Some(want.as_str()), "{line:?}");
+            assert_eq!(text(want), None, "{want:?}");
+            assert_eq!(json(want), None, "{want:?}");
+        }
+        for (line, want) in [
+            (format!("'{name}'='{v}'"), format!("'{name}'='{M}'")),
+            (format!(r#""{name}": {v}"#), format!(r#""{name}": {M}"#)),
+        ] {
+            assert_eq!(text(&line).as_deref(), Some(want.as_str()), "{line:?}");
+            assert_eq!(text(&want), None, "{want:?}");
+        }
+    }
+    for line in [
+        format!(r#"{{"user!":"{v}"}}"#),
+        format!(r#"{{"msg":"{{\"user!\":\"{v}\"}}"}}"#),
+        format!("'user name!'='{v}'"),
+    ] {
+        assert_eq!(text(&line), None, "{line:?}");
+    }
+}
+
+/// A bare credential name ending in punctuation masks the value after its separator, a
+/// comparison's `!=` included, as a credential in a comparison is still one. A second scrub
+/// changes nothing. Prose before a colon, a name that spells no term, a comparison of no
+/// credential, and a PAM module's `(service:auth):` keep their text.
+#[test]
+fn a_bare_name_ending_in_punctuation_masks_its_value() {
+    const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
+    let v = "S3cretValue123"; // nosemgrep gitleaks:allow
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let mut text = |t: &str| {
+        s.scrub_text_with(t.as_bytes(), &mut scratch, &mut report)
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    for key in [
+        "password#=",
+        "password?: ",
+        "password@: ",
+        "password!=",
+        "password!!=",
+        "x password~=",
+        r"password\\!=",
+        "password != ",
+    ] {
+        let line = format!("{key}{v}");
+        let want = format!("{key}{M}");
+        assert_eq!(text(&line).as_deref(), Some(want.as_str()), "{line:?}");
+        assert_eq!(text(&want), None, "{want:?}");
+    }
+    for line in [
+        format!("Did not pass: {v}"),
+        format!("Forgot password? Click here: {v}"),
+        format!("user!={v}"),
+        "status!=200".to_owned(),
+        "sshd[331]: pam_unix(sshd:auth): authentication failure; logname= uid=0".to_owned(),
+        "sshd[331]: pam_unix(sshd:auth): check pass; user unknown".to_owned(),
+        "vsftpd[463]: pam_listfile(vsftpd:auth): Refused user root".to_owned(),
+        // A path ending in a term is no key, nor a term in a sentence ending in a mark.
+        "GET /api/token/: 401".to_owned(),
+        r"C:\Users\admin\secret\: denied".to_owned(),
+        "Did you pass?: maybe".to_owned(),
+        "Missing token!: retrying".to_owned(),
+    ] {
+        assert_eq!(text(&line), None, "{line:?}");
+    }
+}
+
+/// A quoted credential name holding `:` or `=` takes the separator after its closing quote,
+/// never one inside it, through the text layer in either quote and in JSON held in a string,
+/// and through the JSON layer. A second scrub changes nothing. A pair inside a quoted value,
+/// and a separator inside a value, read as before.
+#[test]
+fn a_separator_inside_a_quoted_name_is_part_of_it() {
+    const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
+    let v = "S3cretValue123"; // nosemgrep gitleaks:allow
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let mut text = |t: &str| {
+        s.scrub_text_with(t.as_bytes(), &mut scratch, &mut report)
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    let json = |t: &str| {
+        s.scrub_json(t.as_bytes())
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    for (line, want) in [
+        (
+            format!(r#"{{"password:":"{v}"}}"#),
+            format!(r#"{{"password:":"{M}"}}"#),
+        ),
+        (
+            format!(r#"{{"my password:":"{v}"}}"#),
+            format!(r#"{{"my password:":"{M}"}}"#),
+        ),
+        (
+            format!(r#"{{"a:b":"c","password:":"{v}"}}"#),
+            format!(r#"{{"a:b":"c","password:":"{M}"}}"#),
+        ),
+        (
+            format!(r#"{{"msg":"{{\"password:\":\"{v}\"}}"}}"#),
+            format!(r#"{{"msg":"{{\"password:\":\"{M}\"}}"}}"#),
+        ),
+        // Blanks between the separator and the closing quote.
+        (
+            format!(r#"{{"password: ": "{v}"}}"#),
+            format!(r#"{{"password: ": "{M}"}}"#),
+        ),
+    ] {
+        assert_eq!(text(&line).as_deref(), Some(want.as_str()), "{line:?}");
+        assert_eq!(json(&line).as_deref(), Some(want.as_str()), "{line:?}");
+        assert_eq!(text(&want), None, "{want:?}");
+        assert_eq!(json(&want), None, "{want:?}");
+    }
+    for (line, want) in [
+        (
+            format!(r#""password="="{v}""#),
+            format!(r#""password="="{M}""#),
+        ),
+        (
+            format!(r#""password:"="{v}""#),
+            format!(r#""password:"="{M}""#),
+        ),
+        (format!("'password:'='{v}'"), format!("'password:'='{M}'")),
+        (
+            format!("'password: ' = '{v}'"),
+            format!("'password: ' = '{M}'"),
+        ),
+        (
+            format!(r#"{{"password=  ":"{v}"}}"#),
+            format!(r#"{{"password=  ":"{M}"}}"#),
+        ),
+        (
+            format!(r#"{{"msg":"password: {v}"}}"#),
+            format!(r#"{{"msg":"password: {M}"}}"#),
+        ),
+        (
+            format!(r#"msg="Note: password: {v}""#),
+            format!(r#"msg="Note: password: {M}""#),
+        ),
+    ] {
+        assert_eq!(text(&line).as_deref(), Some(want.as_str()), "{line:?}");
+        assert_eq!(text(&want), None, "{want:?}");
+    }
+    for line in [
+        format!(r#"{{"user:":"{v}"}}"#),
+        r#"{"time":"12:30","user":"bob"}"#.to_owned(),
+    ] {
+        assert_eq!(text(&line), None, "{line:?}");
+    }
+}
+
+/// A credential name in typographic quotes reads to its opening quote as one in `"` does, in each
+/// pairing languages write, with a `:` inside it taking the separator after the closing quote. A
+/// second scrub changes nothing. Such a name that spells no term keeps its text.
+#[test]
+fn a_name_in_typographic_quotes_reads_as_a_quoted_name() {
+    const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
+    let v = "S3cretValue123"; // nosemgrep gitleaks:allow
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let mut text = |t: &str| {
+        s.scrub_text_with(t.as_bytes(), &mut scratch, &mut report)
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    for (open, close) in [
+        ('\u{201c}', '\u{201d}'),
+        ('\u{2018}', '\u{2019}'),
+        ('\u{201e}', '\u{201c}'),
+        ('\u{ab}', '\u{bb}'),
+        ('\u{bb}', '\u{ab}'),
+        ('\u{300c}', '\u{300d}'),
+    ] {
+        for name in [
+            "password",
+            "password!",
+            "my password!",
+            "password:",
+            "password: ",
+        ] {
+            let line = format!("{open}{name}{close}: {v}");
+            let want = format!("{open}{name}{close}: {M}");
+            assert_eq!(text(&line).as_deref(), Some(want.as_str()), "{line:?}");
+            assert_eq!(text(&want), None, "{want:?}");
+        }
+        let user = format!("{open}user!{close}: {v}");
+        assert_eq!(text(&user), None, "{user:?}");
+    }
+}
+
 /// Through every layer, a value a terminal code sits next to masks as it does
 /// with none: the secret and PII layers read a shadow of the text with each
 /// code dropped, and each code outside a value stays where it was. A second
@@ -11017,7 +11290,8 @@ fn a_json_escape_before_a_value_reads_as_a_word_boundary() {
 /// A JSON object or array opens with `{` or `[` and a string, blanks between
 /// them or not, or `[` and numbers, literals or arrays of them before the
 /// string, so its `\n`, `\r` and `\t` escapes read as blanks either way. One
-/// outside the JSON on the line stays as written.
+/// outside the JSON on the line stays as written. In JSON held in a string the
+/// escapes and codes its outer string doubles read as blanks too.
 #[test]
 fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
     let s = Scrubber::bundled().unwrap();
@@ -11026,6 +11300,7 @@ fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
     let stripe = "[STRIPE_ACCESS_TOKEN_REDACTED]";
     // Joined at run time: GitHub push protection refuses the literal fake key.
     let rk = ["rk", "live", "abcdefghijklmnopqrstuvwx"].join("_");
+    let akia = ["AKIA", "Z7Q2XW4RT6YP3MNB"].concat();
     for (text, want) in [
         (
             r#"{ "msg": "x\nAKIAZ7Q2XW4RT6YP3MNB y" }"#.to_owned(), // nosemgrep gitleaks:allow
@@ -11074,6 +11349,28 @@ fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
             format!(r#"{{"m":"x\tAKIAZ7Q2XW4RT6YP3MNB y"}} C:\{rk} y"#), // nosemgrep gitleaks:allow
             format!(r#"{{"m":"x\t{aws} y"}} C:{stripe} y"#),
         ),
+        // In JSON held in a string, an escape or code its outer string doubles.
+        (
+            format!(r#"{{"msg":"{{\"m\":\"x\\t{akia} y\"}}"}}"#),
+            format!(r#"{{"msg":"{{\"m\":\"x\\t{aws} y\"}}"}}"#),
+        ),
+        (
+            format!(r#"{{"msg":"{{\"m\":\"x\\u001b[1m{akia} y\"}}"}}"#),
+            format!(r#"{{"msg":"{{\"m\":\"x\\u001b[1m{aws} y\"}}"}}"#),
+        ),
+        // Brackets with no string after them inside the held JSON close only themselves.
+        (
+            format!(r#"{{"msg":"{{\"a\":[1,2],\"m\":\"x\\t{akia} y\"}}"}}"#),
+            format!(r#"{{"msg":"{{\"a\":[1,2],\"m\":\"x\\t{aws} y\"}}"}}"#),
+        ),
+        (
+            format!(r#"{{"msg":"{{\"a\":{{}},\"m\":\"x\\t{akia} y\"}}"}}"#),
+            format!(r#"{{"msg":"{{\"a\":{{}},\"m\":\"x\\t{aws} y\"}}"}}"#),
+        ),
+        (
+            format!(r#"{{"msg":"{{\"a\":[[1],[]],\"m\":\"x\\n{akia} y\"}}"}}"#),
+            format!(r#"{{"msg":"{{\"a\":[[1],[]],\"m\":\"x\\n{aws} y\"}}"}}"#),
+        ),
     ] {
         let out = s
             .scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
@@ -11091,6 +11388,17 @@ fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
         r"[1] C:\tAKIAZ7Q2XW4RT6YP3MNB y",      // nosemgrep gitleaks:allow
         r"[1, x] C:\tAKIAZ7Q2XW4RT6YP3MNB y",   // nosemgrep gitleaks:allow
         r"[[1], x] C:\tAKIAZ7Q2XW4RT6YP3MNB y", // nosemgrep gitleaks:allow
+    ] {
+        assert_eq!(
+            s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report),
+            None,
+            "{text:?}"
+        );
+    }
+    // A `\\t` in a JSON string is a `\` and a `t`, as is a `\\\\t` in JSON held in a string.
+    for text in [
+        format!(r#"{{"p":"C:\\t{akia} y"}}"#),
+        format!(r#"{{"msg":"{{\"p\":\"C:\\\\t{akia} y\"}}"}}"#),
     ] {
         assert_eq!(
             s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report),

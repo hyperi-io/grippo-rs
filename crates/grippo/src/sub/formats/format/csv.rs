@@ -25,6 +25,7 @@
 
 use std::borrow::Cow;
 use std::ops::Range;
+use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -230,6 +231,28 @@ pub enum ColumnNames {
     /// `col_0`, `col_1` and on, counting from 0.
     #[serde(rename = "col_0")]
     Col0,
+}
+
+/// How many generated names each [`ColumnNames`] holds ready. A column past
+/// them is named by [`Namer`].
+const GENERATED: usize = 256;
+
+/// `column_1` to `column_256`, built when the first record needs one.
+static COLUMN_1: LazyLock<Vec<String>> =
+    LazyLock::new(|| (1..=GENERATED).map(|n| format!("column_{n}")).collect());
+
+/// `col_0` to `col_255`, built when the first record needs one.
+static COL_0: LazyLock<Vec<String>> =
+    LazyLock::new(|| (0..GENERATED).map(|n| format!("col_{n}")).collect());
+
+impl ColumnNames {
+    /// The generated names of this scheme, in column order.
+    fn generated(self) -> &'static [String] {
+        match self {
+            Self::Column1 => &COLUMN_1,
+            Self::Col0 => &COL_0,
+        }
+    }
 }
 
 /// What a quote out of place does to a record.
@@ -1013,8 +1036,7 @@ impl<'b, W: Writes<'b>> Cells<'b> for Named<'_, W> {
     fn cell(&mut self, column: usize, value: FieldValue<'b>) {
         if self.expected.is_none_or(|n| column < n) {
             let value = if self.trim { trimmed(value) } else { value };
-            let name = self.csv.header.part(column);
-            let name = name.map_or_else(|| self.namer.name(self.csv.columns, column), |part| part);
+            let name = column_name(self.csv, &mut self.namer, column);
             self.write.value(name, value);
         }
     }
@@ -1027,8 +1049,7 @@ impl<'b, W: Writes<'b>> Cells<'b> for Named<'_, W> {
             } else {
                 inner
             };
-            let name = self.csv.header.part(column);
-            let name = name.map_or_else(|| self.namer.name(self.csv.columns, column), |part| part);
+            let name = column_name(self.csv, &mut self.namer, column);
             self.write.doubled(name, inner, quote);
         }
     }
@@ -1070,8 +1091,22 @@ fn nul_offset(input: &[u8], kept: usize) -> usize {
         .map_or(input.len(), |(at, _)| at)
 }
 
-/// Names columns: by the header, else by `columns`, written on the stack so
-/// a record with no header allocates nothing for its names.
+/// Column `column`'s name: the header's, else the generated name from the
+/// table, else one `namer` spells out.
+#[allow(
+    clippy::inline_always,
+    reason = "a call a column costs the header path about 5% more instructions"
+)]
+#[inline(always)]
+fn column_name<'n>(csv: &'n Csv, namer: &'n mut Namer, column: usize) -> &'n str {
+    csv.header
+        .part(column)
+        .or_else(|| csv.columns.generated().get(column).map(String::as_str))
+        .unwrap_or_else(|| namer.name(csv.columns, column))
+}
+
+/// Names the columns past the generated table, written on the stack so a
+/// record allocates nothing for its names.
 #[derive(Default)]
 struct Namer {
     buf: [u8; 32],
@@ -1645,6 +1680,48 @@ mod tests {
         .unwrap();
         let got = fields(&p, "a,b").unwrap();
         assert_eq!(got, owned(&[("col_0", "a"), ("col_1", "b")]));
+    }
+
+    #[test]
+    fn generated_names_run_on_past_the_table() {
+        let columns = GENERATED + 44;
+        let line = (0..columns)
+            .map(|n| format!("v{n}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        for (scheme, name, header) in [
+            (ColumnNames::Column1, "column_", vec![]),
+            (ColumnNames::Col0, "col_", vec![]),
+            (
+                ColumnNames::Column1,
+                "column_",
+                vec!["a".to_owned(), "b".to_owned()],
+            ),
+            (
+                ColumnNames::Col0,
+                "col_",
+                vec!["a".to_owned(), "b".to_owned()],
+            ),
+        ] {
+            let named = header.len();
+            let p = Csv::from_config(&CsvConfig {
+                columns: scheme,
+                header,
+                ..CsvConfig::default()
+            })
+            .unwrap();
+            let got = fields(&p, &line).unwrap();
+            assert_eq!(got.len(), columns);
+            let first = usize::from(scheme == ColumnNames::Column1);
+            for (n, (field, value)) in got.iter().enumerate() {
+                let want = match (n < named, n) {
+                    (true, 0) => "a".to_owned(),
+                    (true, _) => "b".to_owned(),
+                    (false, _) => format!("{name}{}", n + first),
+                };
+                assert_eq!((field, value), (&want, &format!("v{n}")), "{scheme:?} {n}");
+            }
+        }
     }
 
     #[test]

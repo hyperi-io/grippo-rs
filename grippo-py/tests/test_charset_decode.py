@@ -145,7 +145,7 @@ def test_a_transcoder_holds_what_a_chunk_end_cuts() -> None:
     ],
 )
 def test_a_bad_transcoder_argument_raises_value_error(call: object) -> None:
-    with pytest.raises(ValueError):  # noqa: PT011
+    with pytest.raises(ValueError):
         call()  # type: ignore[operator]
 
 
@@ -308,5 +308,5 @@ BAD_DECODERS = [
 def test_a_bad_decoder_raises_value_error(
     name: str, settings: dict[str, object]
 ) -> None:
-    with pytest.raises(ValueError):  # noqa: PT011
+    with pytest.raises(ValueError):
         Decoder(name, **settings)  # type: ignore[arg-type]

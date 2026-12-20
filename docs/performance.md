@@ -126,6 +126,11 @@ Regexes and word lists
 - A single-use PCRE-style key=value regex on one line costs more to build and search than the regex crate does ([building on demand](benchmarks.md#building-on-demand)).
 - Two word-list rows trail the regex crate by under 1%.
 
+Grok
+
+- A short job over lines only the regex can read takes more instructions than the regex crate. `cold-5424-stray` builds `^%{SYSLOG5424LINE}$` and reads 64 lines that end in a byte that isn't UTF-8. It takes 7.21M instructions against 5.45M for the regex crate, down from 40.4M when the needs tables built on the 33rd line.
+- The rest is the regex's own DFA. The count jumps 4.1M between 16 and 32 lines where it buys it, and each line before that takes about 56K against about 35K after. The same lines in a loop (`rfc5424-stray`) take 34,733 instructions a line against 34,595. Buying the lazy DFA before the dense one left the count within 0.1% from 8 to 20,000 lines.
+
 Formats and streams
 
 - One record at a time through `frame_each`, grippo takes about 1.3 to 1.4 times the instructions of a hand-written LF, NUL or checked octet-counting loop, and about 1.7 times a MessagePack marker walk. The LF and NUL loops skip grippo's cap, `\r` and byte order mark checks, and the marker walk checks nothing.

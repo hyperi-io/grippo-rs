@@ -15,8 +15,8 @@ from ipaddress import IPv4Address, IPv6Address
 from typing import Any, Literal, Protocol, Self, TypeAlias, TypeVar, final, overload
 
 from grippo._errors import Refusal
-from grippo._grok import Expanded
 from grippo._formats import ParseError, TraceStep
+from grippo._grok import Expanded
 from grippo._paths import Found
 from grippo._regex import TierCounts
 from grippo._rows import (

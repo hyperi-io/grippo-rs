@@ -36,7 +36,6 @@ use crate::buffers::{give_back, take_buffers};
 use crate::errors::{classed, guarded};
 use crate::fields::readable;
 use crate::gil::{detached, detached_over};
-use crate::layout::Layouts;
 use crate::mapping::mapping_json;
 use crate::signature::Signature;
 use crate::tables::Cost;
@@ -285,6 +284,8 @@ impl Library {
 /// The most field lists a `Grok` keeps a ready-made dict for.
 const LAYOUTS: usize = 4;
 
+type Layouts = crate::layout::Layouts<LAYOUTS>;
+
 /// A list of grok patterns run as one, built once.
 #[pyclass(frozen, module = "grippo.grok")]
 pub struct Grok {
@@ -298,7 +299,7 @@ impl Grok {
     pub const fn of(inner: RustGrok) -> Self {
         Self {
             inner,
-            layouts: Layouts::new(LAYOUTS),
+            layouts: Layouts::new(),
         }
     }
 
@@ -617,3 +618,8 @@ fn chrono_date_pattern(format: &str) -> PyResult<String> {
 // Python allocates objects 16-byte aligned, so a pyclass can't need more.
 const _: () = assert!(std::mem::align_of::<Library>() <= 16);
 const _: () = assert!(std::mem::align_of::<Grok>() <= 16);
+
+// A `Grok` whose slots grow back to their old 2.2 KiB fails here. The bounds leave room for the
+// size of std's sync types on each platform: twice `Layouts` and the Linux size plus 512 bytes.
+const _: () = assert!(std::mem::size_of::<Layouts>() <= 256);
+const _: () = assert!(std::mem::size_of::<Grok>() <= 6032);

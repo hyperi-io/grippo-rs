@@ -27,6 +27,7 @@ import pytest
 from grippo import (
     Field,
     LiteralSet,
+    ParsePlan,
     Program,
     ProgramSet,
     Scrubber,
@@ -40,6 +41,7 @@ from grippo import (
     url_passwords,
     url_userinfos,
 )
+from grippo.grok import Grok
 
 GIL_BUILD = not sysconfig.get_config_var("Py_GIL_DISABLED")
 
@@ -221,7 +223,7 @@ def test_a_lone_surrogate_gives_the_replacement_answer_and_the_same_release(
     text, twin, at = surrogate_text(encoded_length)
     for each in (text, twin):
         answer: list[object] = []
-        releases = released(lambda: answer.append(call(each)))
+        releases = released(lambda a=answer, e=each: a.append(call(e)))
         assert releases == int(encoded_length >= CUTOFF)
         assert answer == [expected_at(at)]
 
@@ -358,6 +360,39 @@ def test_one_scrubber_in_four_threads_gives_one_answer() -> None:
     assert len(seen) == 200
     assert set(seen) == {expected}
     assert "hunter2hunter2" not in expected
+
+
+def test_threads_sharing_one_parser_all_get_dicts_from_its_kept_layout() -> None:
+    """A dict from the kept layout holds its key objects, a plain build makes new ones."""
+    grok = Grok(
+        "grok:shared", "^%{WORD:first} %{WORD:second} %{INT:n:int}$", span="whole"
+    )
+    plan = ParsePlan("kv")
+    lines = [f"w{i} x{i} {i}" for i in range(400)]
+    kv_lines = [f"alpha={i} beta=x{i} gamma={i}" for i in range(400)]
+    start = threading.Barrier(8)
+    plain: list[int] = []
+
+    def work() -> None:
+        # The first record of each parser fixes the key objects this thread's dicts should hold.
+        grok_keys = tuple(grok.parse(lines[0]) or ())
+        kv_keys = tuple(plan.parse(kv_lines[0]).fields)
+        start.wait()
+        for line, kv_line in zip(lines * 5, kv_lines * 5, strict=True):
+            got = grok.parse(line)
+            assert got is not None
+            if any(a is not b for a, b in zip(got, grok_keys, strict=True)):
+                plain.append(1)
+            fields = plan.parse(kv_line).fields
+            if any(a is not b for a, b in zip(fields, kv_keys, strict=True)):
+                plain.append(1)
+
+    pool = [threading.Thread(target=work) for _ in range(8)]
+    for thread in pool:
+        thread.start()
+    for thread in pool:
+        thread.join()
+    assert plain == []
 
 
 @pytest.mark.skipif(GIL_BUILD, reason="only a free-threaded build can drop the GIL")

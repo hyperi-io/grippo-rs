@@ -22,10 +22,13 @@ use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use memchr::memmem;
 use regex_syntax::hir::{Hir, HirKind, Look};
 
+#[cfg(test)]
+use super::ondemand::AT_ONCE;
 use super::ondemand::OnDemand;
 use super::parser::{SCORE_HIT, SCORE_MAX};
 use super::tables::Tables;
 use crate::sub::core::rare::{Case, rarest};
+use crate::sub::kernel::kernel::payback::Terms;
 
 /// While the chain is off, one line in this many runs it, so it comes back on
 /// once it rejects again.
@@ -34,6 +37,22 @@ const PROBE_EVERY: u32 = 32;
 /// What a table's refusal earns, in bytes of walk: about what the engine it
 /// spares costs.
 const TABLE_SAVES: i32 = 12;
+
+/// What a line the tables refuse spares the engines, in instructions: a JSON
+/// line against `^%{TIMESTAMP_ISO8601}` takes 461 on the regex and 180 on the
+/// table.
+const TABLE_SAVING: u32 = 280;
+
+/// What the lines that ask must owe before the tables are built: 40 lines.
+/// The parse, the two NFAs and the first rows cost 0.6M to 3M instructions, which
+/// a short job over lines the tables can't refuse never repays, and the first
+/// try runs 32 lines before the tables are asked. The wait stays short because
+/// the lines that wait run the regex, and about 60 of them buy its DFA, which a
+/// table then leaves idle.
+const TABLES: Terms = Terms {
+    cost: 40 * 280,
+    saving: TABLE_SAVING,
+};
 
 /// Set in [`Needs::pivot`] while the literal that last turned a line away is
 /// tried alone, ahead of the chain.
@@ -176,7 +195,7 @@ pub(super) struct Needs {
     /// The parser's own regex text, when every pattern is anchored at an end
     /// the tables may read and the list is small enough to parse for them.
     anchored: Option<Arc<[String]>>,
-    /// The tables of `anchored`, built when first asked for.
+    /// The tables of `anchored`, built once the lines that ask have repaid them.
     tables: OnDemand<Tables>,
     table_score: Score,
 }
@@ -193,8 +212,8 @@ impl Needs {
     /// The needs of the pattern list `regexes`, `hirs` each one parsed, `None`
     /// where it doesn't parse. A lone pattern has literals and a suffix. Given
     /// the parser's `source` text of the same list, patterns that all start `^`
-    /// or end `$` have tables, built when first asked for. `None` when there's
-    /// nothing.
+    /// or end `$` have tables, built once enough lines have asked. `None` when
+    /// there's nothing.
     pub(super) fn of(
         regexes: &[&str],
         hirs: &[Option<&Hir>],
@@ -257,10 +276,16 @@ impl Needs {
         self.tables.count_down_from(lines, threads)
     }
 
-    /// The tables once built, by the first line that asks. A line that gets
-    /// `None` takes the parser's engines.
+    /// The tables once built, by the line whose ask brings what the lines
+    /// that asked owe to [`TABLES`]. A line that gets `None` takes the
+    /// parser's engines.
     fn ready(&self) -> Option<&Tables> {
-        self.tables.get_or_build(|| {
+        self.ready_on(TABLES)
+    }
+
+    /// [`Needs::ready`] on the `terms` given.
+    fn ready_on(&self, terms: Terms) -> Option<&Tables> {
+        self.tables.get_or_build(terms, || {
             let regexes: Vec<&str> = self
                 .anchored
                 .iter()
@@ -271,8 +296,8 @@ impl Needs {
     }
 
     /// Whether the first or last bytes of `h` rule out every pattern. The
-    /// tables are built on the first line that asks, so a stream that never
-    /// asks pays nothing for them.
+    /// tables are built after the first 40 lines that ask, so a stream that
+    /// never asks, or a short one, pays nothing for them.
     #[inline]
     pub(super) fn refuses(&self, h: &[u8]) -> bool {
         self.anchored.is_some() && self.tables_refuse(h)
@@ -323,7 +348,7 @@ impl Needs {
     #[cfg(test)]
     pub(super) fn tables(&self) -> Option<&Tables> {
         self.anchored.as_ref()?;
-        self.ready()
+        self.ready_on(AT_ONCE)
     }
 
     /// Whether `h` holds every literal in order and ends as a match does.

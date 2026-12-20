@@ -25,7 +25,7 @@ use super::Expanded;
 use super::backtrack::Backtracking;
 use super::backtrack::{Hit, Pattern};
 use super::needs::Needs;
-use super::ondemand::OnDemand;
+use super::ondemand::{AT_ONCE, OnDemand};
 use super::plan::{First, Outcome, Plan, Tail, Terms};
 use super::shadow::{Clock, Shadow, agree};
 use super::spec::{Steps, Undecided, run_steps};
@@ -1372,7 +1372,7 @@ impl Grok {
     #[inline]
     fn direct(&self) -> Option<&Direct> {
         let pair = self.direct.as_ref()?;
-        pair.built.get_or_build(|| pair.plan.build())
+        pair.built.get_or_build(AT_ONCE, || pair.plan.build())
     }
 
     /// The leftmost match's pattern and start on the regex. The DFA rejects a

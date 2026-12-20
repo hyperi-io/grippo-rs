@@ -365,6 +365,16 @@ pub fn require_local() {
     STRICT.store(true, Ordering::Relaxed);
 }
 
+static COMMITTED_ONLY: AtomicBool = AtomicBool::new(false);
+
+/// Make [`files`] hold the committed tier alone, though the cache holds local files.
+///
+/// A test that checks a digest of the committed records calls this, so a developer's cache can't
+/// add records to it.
+pub fn committed_only() {
+    COMMITTED_ONLY.store(true, Ordering::Relaxed);
+}
+
 /// Each of `tagged` that is a local file the `tier` directory lacks, as `source/path`.
 fn lacking(tagged: &[(&Source, &File)], tier: Option<&Path>) -> Vec<String> {
     let here = |source: &Source, file: &File| {
@@ -388,7 +398,10 @@ pub fn files(tag: &str) -> impl Iterator<Item = (&'static Source, &'static File,
     let tagged: Vec<(&'static Source, &'static File)> = MANIFEST
         .iter()
         .flat_map(|s| s.files.iter().map(move |f| (s, f)))
-        .filter(|(_, f)| f.tags.iter().any(|t| t == tag))
+        .filter(|(s, f)| {
+            f.tags.iter().any(|t| t == tag)
+                && (s.mode == Mode::Committed || !COMMITTED_ONLY.load(Ordering::Relaxed))
+        })
         .collect();
     let missing = lacking(&tagged, cache().as_deref());
     if !missing.is_empty() {

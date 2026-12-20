@@ -26,8 +26,8 @@ from grippo.framing import (
     CutFrame,
     Frame,
     FrameError,
-    FramingPlan,
     FrameState,
+    FramingPlan,
     MalformedFrame,
     OversizeFrame,
     Scanner,
@@ -189,8 +189,8 @@ def test_the_plan_digests_as_rust_does(name: str) -> None:
         else:
             inputs = [raw]
         for chunk in inputs:
-            run_plan(lambda c=chunk: plan.frame(c, state), feed)
-        run_plan(lambda: plan.finish(state), feed)
+            run_plan(lambda c=chunk, s=state: plan.frame(c, s), feed)
+        run_plan(lambda s=state: plan.finish(s), feed)
         assert feed.hexdigest() == want, key
 
 

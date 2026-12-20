@@ -47,7 +47,7 @@ fn plan(framed: bool) -> ParsePlan {
 }
 
 /// The level and target tracing-subscriber writes in colour before a message.
-const COLOURED: &[u8] = b"\x1b[32m INFO\x1b[0m \x1b[2mapp::serve\x1b[0m\x1b[2m:\x1b[0m ";
+pub const COLOURED: &[u8] = b"\x1b[32m INFO\x1b[0m \x1b[2mapp::serve\x1b[0m\x1b[2m:\x1b[0m ";
 
 /// The corpus's syslog lines the parser reads whole, each ending in the LF a
 /// stream holds between records. A `coloured` line's message, where it ends the
@@ -78,7 +78,7 @@ fn lines(coloured: bool) -> &'static [Vec<u8>] {
 
 /// `LITERALS` words from corpus sources that aren't syslog, spread evenly over
 /// the sorted distinct words.
-fn literals() -> Vec<String> {
+pub fn literals() -> Vec<String> {
     let mut words = BTreeSet::new();
     corpus::for_each_record("mixed", |r| {
         let text = String::from_utf8_lossy(r.bytes);

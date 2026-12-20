@@ -67,7 +67,7 @@ fn worst(score: impl Fn(&Rec) -> usize, keep: impl Fn(&Rec) -> bool) -> Vec<(Vec
 }
 
 /// Records with the most numbers for their bytes.
-fn numbers() -> Vec<(Vec<u8>, String)> {
+pub fn numbers() -> Vec<(Vec<u8>, String)> {
     worst(
         |r| r.numbers * 100_000 / r.bytes.len().max(1),
         |r| r.numbers > 0,
@@ -76,7 +76,7 @@ fn numbers() -> Vec<(Vec<u8>, String)> {
 
 /// Records with the most fields. Each key read holds an object, so a read
 /// asks its kind and builds no text.
-fn wide() -> Vec<(Vec<u8>, String)> {
+pub fn wide() -> Vec<(Vec<u8>, String)> {
     worst(|r| r.fields, |r| r.fields >= 100)
 }
 
