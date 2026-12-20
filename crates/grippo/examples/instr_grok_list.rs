@@ -22,6 +22,10 @@
 //! - `rfc5424-sd` and `regex-5424-sd`: the corpus lines with structured data,
 //!   escapes in values among them.
 //!
+//! And `rfc5424-stray` and `regex-5424-stray`: the own-syslog lines with a byte on the end
+//! that isn't UTF-8, as a log written in a legacy code page leaves them. The steps answer only
+//! for text the regex reads the same way, so every one of these lines goes to the regex.
+//!
 //! And `held`: stock formats with a repeated group, on the tests' sample
 //! lines, as no corpus holds them.
 //!
@@ -36,6 +40,8 @@
 //! built from the expanded text with no expansion in the count. Setup holds each `-regex`
 //! arm to grok's field names, bytes and winning pattern. `cold-*-first` is the first call of a
 //! fresh process, the stock library's one-time load included: read it at `N` of 1.
+//! `cold-5424-stray` builds the RFC 5424 pattern and reads 64 stray lines, a short job over
+//! text that only the regex can answer, and `-regex` is the regex crate on the same lines.
 //!
 //! Run `instr_grok_list grippo 200000` under `perf stat -e instructions:u`, or
 //! `scripts/bench_optimised.py --instructions instr_grok_list`.
@@ -213,8 +219,12 @@ fn rfc5424_lines(sd: bool) -> &'static [Vec<u8>] {
 }
 
 fn rfc5424(sd: bool) -> Iteration {
+    rfc5424_on(rfc5424_lines(sd))
+}
+
+/// `^%{SYSLOG5424LINE}$` over `lines`, one a call.
+fn rfc5424_on(lines: &'static [Vec<u8>]) -> Iteration {
     let grok = Grok::builder("rfc5424").pattern(RFC5424).build().unwrap();
-    let lines = rfc5424_lines(sd);
     Box::new(move |i| {
         let mut out = Count::default();
         let won = grok
@@ -225,10 +235,14 @@ fn rfc5424(sd: bool) -> Iteration {
 }
 
 fn regex_5424(sd: bool) -> Iteration {
+    regex_5424_on(rfc5424_lines(sd))
+}
+
+/// The regex crate on the same pattern, over `lines`.
+fn regex_5424_on(lines: &'static [Vec<u8>]) -> Iteration {
     let expanded = expand(RFC5424, &Library::default(), Dialect::Rust).unwrap();
     let regex = Regex::new(&Edge::relaxed(&expanded.regex)).unwrap();
     let mut caps = regex.create_captures();
-    let lines = rfc5424_lines(sd);
     Box::new(move |i| {
         regex.search_captures(&Input::new(&lines[i % lines.len()]), &mut caps);
         let bytes: usize = (1..caps.group_len())
@@ -237,6 +251,30 @@ fn regex_5424(sd: bool) -> Iteration {
             .sum();
         bytes as u64 + u64::from(caps.is_match())
     })
+}
+
+/// The own-syslog RFC 5424 lines with one byte on the end that isn't UTF-8. Setup holds the
+/// parser to the regex crate on each: neither matches, so what grok and the regex read agree.
+fn stray_lines() -> &'static [Vec<u8>] {
+    let grok = Grok::builder("rfc5424").pattern(RFC5424).build().unwrap();
+    let expanded = expand(RFC5424, &Library::default(), Dialect::Rust).unwrap();
+    let regex = Regex::new(&Edge::relaxed(&expanded.regex)).unwrap();
+    let lines: Vec<Vec<u8>> = rfc5424_lines(false)
+        .iter()
+        .map(|line| {
+            let mut stray = line.clone();
+            stray.push(0xE9);
+            stray
+        })
+        .inspect(|line| {
+            let ours = grok
+                .parse_indexed(line, &mut Count::default())
+                .unwrap()
+                .is_some();
+            assert_eq!(ours, regex.is_match(line.as_slice()), "a stray line");
+        })
+        .collect();
+    Vec::leak(lines)
 }
 
 /// Stock formats with a repeated group, each beside a line it matches.
@@ -497,6 +535,40 @@ fn cold_arms(arms: &mut Vec<Arm>) {
     });
 }
 
+/// How many stray lines a short job reads in `cold-5424-stray`.
+const COLD_STRAY: usize = 64;
+
+/// `cold-5424-stray`: the RFC 5424 pattern built, then [`COLD_STRAY`] lines that only the
+/// regex can answer, one job's worth, and the regex crate on the same text and lines.
+fn cold_stray_arms(arms: &mut Vec<Arm>) {
+    let lines = &stray_lines()[..COLD_STRAY];
+    cold::push(arms, "cold-5424-stray", None, move || {
+        let grok = Grok::builder("rfc5424").pattern(RFC5424).build().unwrap();
+        lines
+            .iter()
+            .map(|line| {
+                let mut out = Count::default();
+                let won = grok.parse_indexed(line, &mut out).unwrap();
+                out.0 + won.map_or(0, |w| w as u64 + 1) + 1
+            })
+            .sum::<u64>()
+    });
+    cold::push_with(arms, "cold-5424-stray-regex", None, move || {
+        let texts = expanded(&[RFC5424]);
+        Box::new(move || {
+            let regex = Regex::new(texts[0]).unwrap();
+            let mut caps = regex.create_captures();
+            lines
+                .iter()
+                .map(|line| {
+                    regex.search_captures(&Input::new(line), &mut caps);
+                    u64::from(caps.is_match()) + 1
+                })
+                .sum::<u64>()
+        })
+    });
+}
+
 fn main() -> ExitCode {
     let mut arms = vec![
         Arm::new("grippo", || grippo(false)),
@@ -509,9 +581,12 @@ fn main() -> ExitCode {
         Arm::new("regex-5424", || regex_5424(false)),
         Arm::new("rfc5424-sd", || rfc5424(true)),
         Arm::new("regex-5424-sd", || regex_5424(true)),
+        Arm::new("rfc5424-stray", || rfc5424_on(stray_lines())),
+        Arm::new("regex-5424-stray", || regex_5424_on(stray_lines())),
         Arm::new("held", held),
     ];
     cold_arms(&mut arms);
+    cold_stray_arms(&mut arms);
     single_arms(&mut arms);
     instr::run("instr_grok_list", &arms)
 }

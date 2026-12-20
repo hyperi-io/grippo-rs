@@ -46,7 +46,6 @@ use crate::fields::readable;
 use crate::framing::locked;
 use crate::framing::{FrameState, framed, frames_or_error, instant, released};
 use crate::gil::{detached, detached_over};
-use crate::layout::Layouts;
 use crate::mapping::mapping_json;
 use crate::row_type;
 use crate::walk::to_python;
@@ -95,6 +94,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 /// The field lists a parser keeps a ready-made dict for. A CSV stream with no header names its
 /// columns by count, so its field lists differ by length and one record in a dozen has a new one.
 const LAYOUTS: usize = 16;
+
+type Layouts = crate::layout::Layouts<LAYOUTS>;
 
 /// The stock registry, built once: a plan built with no `formats` shares it.
 static STOCK: LazyLock<RustFormats> = LazyLock::new(stock_formats);
@@ -757,7 +758,7 @@ fn build_parser(
         .map_err(|e| resolve_error(&e))?;
     Ok(FormatParser {
         parser,
-        layouts: Layouts::new(LAYOUTS),
+        layouts: Layouts::new(),
     })
 }
 
@@ -1085,7 +1086,7 @@ fn compile(
     detached(py, || RustPlan::compile(config, resolver))
         .map(|plan| ParsePlan {
             plan: Box::new(plan),
-            layouts: Layouts::new(LAYOUTS),
+            layouts: Layouts::new(),
         })
         .map_err(plan_error)
 }
@@ -1198,7 +1199,7 @@ fn access_nginx(format: &str) -> PyResult<FormatParser> {
         let parser = access::nginx(format).map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(FormatParser {
             parser: Arc::new(parser),
-            layouts: Layouts::new(LAYOUTS),
+            layouts: Layouts::new(),
         })
     })
 }
@@ -1210,7 +1211,7 @@ fn access_apache(format: &str) -> PyResult<FormatParser> {
         let parser = access::apache(format).map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(FormatParser {
             parser: Arc::new(parser),
-            layouts: Layouts::new(LAYOUTS),
+            layouts: Layouts::new(),
         })
     })
 }
@@ -1291,7 +1292,7 @@ impl CsvReader {
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
             Ok(Self {
                 inner: Mutex::new(reader),
-                layouts: Layouts::new(LAYOUTS),
+                layouts: Layouts::new(),
             })
         })
     }
@@ -1349,7 +1350,7 @@ impl PrometheusReader {
     fn new() -> Self {
         Self {
             inner: Mutex::new(RustPrometheus::new()),
-            layouts: Layouts::new(LAYOUTS),
+            layouts: Layouts::new(),
         }
     }
 
@@ -1438,7 +1439,7 @@ impl W3cReader {
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
             Ok(Self {
                 inner: Mutex::new(W3c::from_config(&config)),
-                layouts: Layouts::new(LAYOUTS),
+                layouts: Layouts::new(),
             })
         })
     }
