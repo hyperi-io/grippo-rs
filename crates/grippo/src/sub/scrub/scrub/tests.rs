@@ -10952,6 +10952,11 @@ fn a_bare_name_ending_in_punctuation_masks_its_value() {
         "sshd[331]: pam_unix(sshd:auth): authentication failure; logname= uid=0".to_owned(),
         "sshd[331]: pam_unix(sshd:auth): check pass; user unknown".to_owned(),
         "vsftpd[463]: pam_listfile(vsftpd:auth): Refused user root".to_owned(),
+        // A path ending in a term is no key, nor a term in a sentence ending in a mark.
+        "GET /api/token/: 401".to_owned(),
+        r"C:\Users\admin\secret\: denied".to_owned(),
+        "Did you pass?: maybe".to_owned(),
+        "Missing token!: retrying".to_owned(),
     ] {
         assert_eq!(text(&line), None, "{line:?}");
     }
@@ -10992,6 +10997,11 @@ fn a_separator_inside_a_quoted_name_is_part_of_it() {
             format!(r#"{{"msg":"{{\"password:\":\"{v}\"}}"}}"#),
             format!(r#"{{"msg":"{{\"password:\":\"{M}\"}}"}}"#),
         ),
+        // Blanks between the separator and the closing quote.
+        (
+            format!(r#"{{"password: ": "{v}"}}"#),
+            format!(r#"{{"password: ": "{M}"}}"#),
+        ),
     ] {
         assert_eq!(text(&line).as_deref(), Some(want.as_str()), "{line:?}");
         assert_eq!(json(&line).as_deref(), Some(want.as_str()), "{line:?}");
@@ -11008,6 +11018,14 @@ fn a_separator_inside_a_quoted_name_is_part_of_it() {
             format!(r#""password:"="{M}""#),
         ),
         (format!("'password:'='{v}'"), format!("'password:'='{M}'")),
+        (
+            format!("'password: ' = '{v}'"),
+            format!("'password: ' = '{M}'"),
+        ),
+        (
+            format!(r#"{{"password=  ":"{v}"}}"#),
+            format!(r#"{{"password=  ":"{M}"}}"#),
+        ),
         (
             format!(r#"{{"msg":"password: {v}"}}"#),
             format!(r#"{{"msg":"password: {M}"}}"#),
@@ -11049,7 +11067,13 @@ fn a_name_in_typographic_quotes_reads_as_a_quoted_name() {
         ('\u{bb}', '\u{ab}'),
         ('\u{300c}', '\u{300d}'),
     ] {
-        for name in ["password", "password!", "my password!", "password:"] {
+        for name in [
+            "password",
+            "password!",
+            "my password!",
+            "password:",
+            "password: ",
+        ] {
             let line = format!("{open}{name}{close}: {v}");
             let want = format!("{open}{name}{close}: {M}");
             assert_eq!(text(&line).as_deref(), Some(want.as_str()), "{line:?}");
@@ -11333,6 +11357,19 @@ fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
         (
             format!(r#"{{"msg":"{{\"m\":\"x\\u001b[1m{akia} y\"}}"}}"#),
             format!(r#"{{"msg":"{{\"m\":\"x\\u001b[1m{aws} y\"}}"}}"#),
+        ),
+        // Brackets with no string after them inside the held JSON close only themselves.
+        (
+            format!(r#"{{"msg":"{{\"a\":[1,2],\"m\":\"x\\t{akia} y\"}}"}}"#),
+            format!(r#"{{"msg":"{{\"a\":[1,2],\"m\":\"x\\t{aws} y\"}}"}}"#),
+        ),
+        (
+            format!(r#"{{"msg":"{{\"a\":{{}},\"m\":\"x\\t{akia} y\"}}"}}"#),
+            format!(r#"{{"msg":"{{\"a\":{{}},\"m\":\"x\\t{aws} y\"}}"}}"#),
+        ),
+        (
+            format!(r#"{{"msg":"{{\"a\":[[1],[]],\"m\":\"x\\n{akia} y\"}}"}}"#),
+            format!(r#"{{"msg":"{{\"a\":[[1],[]],\"m\":\"x\\n{aws} y\"}}"}}"#),
         ),
     ] {
         let out = s
