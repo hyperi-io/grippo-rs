@@ -38,7 +38,7 @@ const SIZES: [(&str, usize); 10] = [
 
 /// Row id, iterations, records a pass and the pass's digest of every batch arm. An iteration is one
 /// ordered pass over the arm's fixture.
-const PASSES: [(&str, usize, usize, u64); 61] = [
+const PASSES: [(&str, usize, usize, u64); 62] = [
     ("W1/flat15_count", 980_000, 5, 1_626),
     ("W1/flat15_fields", 600_000, 5, 85),
     ("W1/flat15_typed", 158_000, 5, 85),
@@ -62,6 +62,7 @@ const PASSES: [(&str, usize, usize, u64); 61] = [
     ("W3/literals", 6_590, 1_123, 10_810),
     ("W3/has", 4_364, 1_123, 15_128),
     ("W3/scrub", 437, 1_123, 15_206),
+    ("W3/scrub_coloured", 437, 1_123, 15_150),
     ("W4/copy", 27_350, 4_022, 7_195_112),
     ("W4/filters", 142, 4_022, 7_208_192),
     ("W4/mask", 50, 4_022, 7_199_134),
