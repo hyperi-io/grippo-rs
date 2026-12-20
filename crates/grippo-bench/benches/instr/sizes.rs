@@ -13,8 +13,9 @@
 //! A batch arm runs one ordered pass over its fixture an iteration, so its count is the records it
 //! ran before over the records in the pass, rounded up. `PASSES` commits the pass's size and its
 //! digest, the sum of what each record returns: the field and cell counts and value bytes of the JSON
-//! arms from the JSON itself, the access-log arms from a regex and jiff, and the rest as
-//! the bench returned them before the arms were reshaped.
+//! arms from the JSON itself, the access-log arms from a regex and jiff, the numeric filter arms
+//! (`numeric12` and `sepN`) from the filters each record's column value clears, counted outside
+//! the bench, and the rest as the bench returned them before the arms were reshaped.
 
 use bench_harness::{Arm, BatchIteration, Iteration, row_id};
 
@@ -46,7 +47,7 @@ const PASSES: [(&str, usize, usize, u64); 61] = [
     ("W1/flat30_fields", 340_000, 5, 160),
     ("W1/flat30_typed", 100_000, 5, 160),
     ("W1/flat30_store", 240_000, 5, 2_355),
-    ("W1/nested15_count", 4_065, 935, 374_454),
+    ("W1/nested15_count", 4_065, 935, 373_241),
     ("W1/nested15_fields", 2_460, 935, 17_609),
     ("W1/nested15_typed", 642, 935, 17_564),
     ("W1/nested15_store", 1_498, 935, 373_241),
@@ -73,25 +74,25 @@ const PASSES: [(&str, usize, usize, u64); 61] = [
     ("W5/wide_json", 1_800_000, 1, 1),
     ("W5/held_store", 250_000, 1, 3_266),
     ("W6/msgpack_typed", 128_000, 5, 85),
-    ("W6/msgpack_fields", 500_000, 5, 85),
+    ("W6/msgpack_fields", 500_000, 5, 86),
     ("W6/otlp_typed", 260_000, 2, 15),
     ("W6/otlp_fields", 325_000, 2, 15),
     ("W7/firstset_xml", 1_801, 211, 799),
-    ("W7/numeric12_json", 2_450_000, 4, 0),
+    ("W7/numeric12_json", 283_500, 15, 89),
     ("W7/numeric12_xml", 20_380, 211, 211),
-    ("W7/numeric12_fields", 1_950_000, 4, 0),
-    ("W7/sep1_json", 9_250_000, 4, 0),
+    ("W7/numeric12_fields", 378_000, 15, 89),
+    ("W7/sep1_json", 511_000, 15, 14),
     ("W7/sep1_xml", 85_309, 211, 211),
-    ("W7/sep1_fields", 7_500_000, 4, 0),
-    ("W7/sep2_json", 4_750_000, 4, 0),
+    ("W7/sep1_fields", 2_073_000, 15, 14),
+    ("W7/sep2_json", 256_000, 15, 27),
     ("W7/sep2_xml", 42_655, 211, 211),
-    ("W7/sep2_fields", 4_000_000, 4, 0),
-    ("W7/sep4_json", 2_175_000, 4, 0),
+    ("W7/sep2_fields", 1_026_000, 15, 27),
+    ("W7/sep4_json", 130_000, 15, 48),
     ("W7/sep4_xml", 26_067, 211, 211),
-    ("W7/sep4_fields", 2_000_000, 4, 0),
-    ("W7/sep8_json", 1_375_000, 4, 0),
+    ("W7/sep4_fields", 514_000, 15, 48),
+    ("W7/sep8_json", 65_000, 15, 79),
     ("W7/sep8_xml", 12_323, 211, 211),
-    ("W7/sep8_fields", 975_000, 4, 0),
+    ("W7/sep8_fields", 252_000, 15, 79),
     ("W7/rowsfirst_json", 3_750_000, 4, 4),
     ("W7/rowsfirst_fields", 3_000_000, 4, 4),
     ("W7/rowslast_json", 1_325_000, 4, 1),

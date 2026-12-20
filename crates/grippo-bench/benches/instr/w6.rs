@@ -19,9 +19,9 @@
 //! - `typed`: a typed row as dfe-loader holds one, from a schema read off the
 //!   records.
 //! - `fields`: a fresh `Fields` a record, then one numeric filter over it, `int(column) >`
-//!   the column's median, on the first integer column that reads as a CEL path.
+//!   the column's median, on the integer column of most distinct values that reads as a CEL path.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use base64::Engine;
@@ -139,25 +139,30 @@ fn is_path(name: &str) -> bool {
         })
 }
 
-/// The numeric filter: `int(column) >` the column's median, on the first column
-/// of the records that reads as a path and holds an integer in every value.
+/// The numeric filter: `int(column) >` the column's median, on the column of the records that
+/// reads as a path, holds an integer in every value and has the most distinct values, the first by
+/// name of those that tie. A column of one value would take no record, and a broken filter would
+/// leave the arm's digest as it was.
 /// Values are read by [`int_text`], not by the crate's `convert`.
 fn numeric_filter(parsed: &[Fields<'_>]) -> Program {
-    let mut integer: BTreeMap<&str, bool> = BTreeMap::new();
+    let mut integer: BTreeMap<&str, (bool, BTreeSet<i64>)> = BTreeMap::new();
     for fields in parsed {
         for (name, value) in fields.iter() {
-            let reads = std::str::from_utf8(&value.bytes)
-                .ok()
-                .and_then(int_text)
-                .is_some();
-            *integer.entry(name).or_insert(true) &= reads;
+            let read = std::str::from_utf8(&value.bytes).ok().and_then(int_text);
+            let (all, seen) = integer.entry(name).or_insert((true, BTreeSet::new()));
+            *all &= read.is_some();
+            seen.extend(read);
         }
     }
-    let column = integer
+    let (column, distinct) = integer
         .iter()
-        .find(|&(name, &all)| all && is_path(name))
-        .map(|(name, _)| *name)
+        .filter(|&(name, (all, _))| *all && is_path(name))
+        .fold(None::<(&str, usize)>, |best, (name, (_, seen))| {
+            best.filter(|&(_, most)| most >= seen.len())
+                .or(Some((*name, seen.len())))
+        })
         .expect("the records have an integer column");
+    assert!(distinct > 1, "the records hold one value of {column}");
     let mut values: Vec<i64> = parsed
         .iter()
         .filter_map(|f| f.get(column))

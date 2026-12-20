@@ -29,10 +29,13 @@ impl<'a> FieldSink<'a> for Count {
     }
     fn push_prefix(&mut self, _prefix: &str) {}
     fn pop_prefix(&mut self) {}
+    /// The count so far, since a count only grows.
     fn mark(&self) -> SinkMark {
-        SinkMark(0)
+        SinkMark(usize::try_from(self.0).unwrap_or(usize::MAX))
     }
-    fn rollback(&mut self, _mark: SinkMark) {}
+    fn rollback(&mut self, mark: SinkMark) {
+        self.0 = mark.0 as u64;
+    }
 }
 
 /// Records a [`Store`] holds, and rows a [`RowSink`] batches before it flushes.

@@ -14,7 +14,9 @@
 //! - `firstset-X`: a twelve-filter set whose first filter is true, run as one `ProgramSet`.
 //! - `firstcall-X`: the same set's `first`, which stops at the first filter true.
 //! - `firstloop-X`: the same twelve as separate programs, run in order until one takes the record.
-//! - `numeric12-X`: twelve `int(column) >` filters on one integer column, as one set.
+//! - `numeric12-X`: twelve `int(column) >` filters on one integer column, as one set. On raw JSON
+//!   and `Fields` the records are every flat record of the first field's group, at the column of
+//!   most distinct values, and each filter takes some of them and not all.
 //! - `sepN-X`: N of those filters, 1, 2, 4 and 8, each its own program, so each
 //!   reads the column for itself.
 //! - `rowsfirst-X`: eight `==` rows on the first field, then two filters on the
@@ -68,15 +70,17 @@ fn is_ident(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// The flat records sharing the most common first field, picked and read from their JSON so every
-/// build picks the same ones.
-fn flat() -> Flat {
+/// The flat records of the corpus with an identifier for a first field, grouped by that field, that
+/// `keep` takes. Picked and read from their JSON so every build picks the same ones.
+fn flat_by_first(
+    keep: impl Fn(&[Field]) -> bool,
+) -> BTreeMap<String, Vec<(&'static [u8], Vec<Field>)>> {
     let mut by_first: BTreeMap<String, Vec<(&'static [u8], Vec<Field>)>> = BTreeMap::new();
     corpus::for_each_record_of(&["json", "ndjson"], |r| {
         let Some(fields) = json_fields::fields(r.bytes) else {
             return;
         };
-        if !json_fields::is_flat(&fields) || !(12..=20).contains(&fields.len()) {
+        if !json_fields::is_flat(&fields) || !keep(&fields) {
             return;
         }
         let first = fields[0].path();
@@ -85,27 +89,62 @@ fn flat() -> Flat {
             by_first.entry(first).or_default().push((bytes, fields));
         }
     });
-    let (first, records) = by_first
+    by_first
+}
+
+/// The flat records sharing the most common first field of 12 to 20 fields.
+///
+/// With `spread`, the records are every flat record that holds that first field, of any length, and
+/// the column is the integer one they share with the most distinct values, so a numeric filter
+/// takes some of the records and not the rest. Without it the column is the first integer one
+/// they share, which the records of 12 to 20 fields all hold at one value.
+fn flat(spread: bool) -> Flat {
+    let (first, mut records) = flat_by_first(|fields| (12..=20).contains(&fields.len()))
         .into_iter()
         .max_by_key(|(_, records)| records.len())
         .expect("the corpus has flat JSON records");
+    if spread {
+        records = flat_by_first(|fields| fields[0].path() == first)
+            .remove(&first)
+            .expect("the first field's records");
+    }
     let int_of = |fields: &[Field], name: &str| {
         let field = fields.iter().find(|f| f.path() == name)?;
         matches!(field.kind, JsonKind::Number | JsonKind::String).then(|| int_text(&field.text))?
     };
     let head = records[0].1.clone();
-    let column = head
+    let shared = |name: &String| records.iter().all(|(_, f)| int_of(f, name).is_some());
+    let distinct = |name: &String| -> BTreeSet<i64> {
+        records
+            .iter()
+            .filter_map(|(_, f)| int_of(f, name))
+            .collect()
+    };
+    let mut columns = head
         .iter()
         .map(Field::path)
-        .filter(|name| is_ident(name))
-        .find(|name| records.iter().all(|(_, f)| int_of(f, name).is_some()))
-        .expect("the records share an integer column");
-    let mut values: Vec<i64> = records
-        .iter()
-        .filter_map(|(_, f)| int_of(f, &column))
+        .filter(|name| is_ident(name) && shared(name));
+    let column = if spread {
+        // The first of those with the most values, so a tie keeps the record's own order.
+        columns
+            .fold(None::<(usize, String)>, |best, name| {
+                let count = distinct(&name).len();
+                best.filter(|(most, _)| *most >= count)
+                    .or(Some((count, name)))
+            })
+            .map(|(_, name)| name)
+    } else {
+        columns.next()
+    }
+    .expect("the records share an integer column");
+    let values: Vec<i64> = distinct(&column).into_iter().collect();
+    assert!(
+        !spread || values.len() > 1,
+        "the records hold one value of {column}"
+    );
+    let thresholds = (1..=12)
+        .map(|i| values[(values.len() - 1) * i / 13])
         .collect();
-    values.sort_unstable();
-    let thresholds = (1..=12).map(|i| values[values.len() * i / 13]).collect();
     let raw: Vec<&'static [u8]> = records.into_iter().map(|(bytes, _)| bytes).collect();
     select_all(&raw);
     let ndjson = Ndjson::new();
@@ -209,10 +248,10 @@ struct Source {
 }
 
 impl Source {
-    fn new(kind: Kindof) -> Self {
+    fn new(kind: Kindof, spread: bool) -> Self {
         Self {
             kind,
-            flat: flat(),
+            flat: flat(spread),
             xml: (kind == Kindof::Xml).then(xml_events),
         }
     }
@@ -255,7 +294,8 @@ impl Source {
 
 /// The records a filter arm reads, and the work it does on record `i`.
 fn filter_work(family: &'static str, kind: Kindof) -> (usize, impl FnMut(usize) -> u64 + 'static) {
-    let source = Source::new(kind);
+    let numeric = family == "numeric12" || family.starts_with("sep");
+    let source = Source::new(kind, numeric);
     let texts = texts(family, kind, &source.flat);
     let first = family.starts_with("first");
     let mut options = Options::default();
@@ -295,6 +335,30 @@ fn filter_work(family: &'static str, kind: Kindof) -> (usize, impl FnMut(usize) 
                 takes,
                 "{family}-{}: the first filter misses record {i}",
                 kind.name()
+            );
+        }
+    }
+    if numeric && kind != Kindof::Xml {
+        // A filter that takes every record or none can break and leave the digest as it was.
+        let mut taken = vec![0_usize; texts.len()];
+        for i in 0..source.len() {
+            if let Some(set) = &set {
+                source.set(set, i, &mut matched);
+                for &at in &matched {
+                    taken[at] += 1;
+                }
+            } else {
+                for (at, program) in programs.iter().enumerate() {
+                    taken[at] += usize::from(source.program(program, i));
+                }
+            }
+        }
+        for (at, count) in taken.iter().enumerate() {
+            assert!(
+                (1..source.len()).contains(count),
+                "{family}-{}: filter {at} takes {count} of {} records",
+                kind.name(),
+                source.len()
             );
         }
     }
@@ -373,7 +437,7 @@ fn rows_then_programs<'a, R: Record<'a>>(
 /// rows on the first record's last field.
 fn rows_first_arm(family: &'static str, kind: Kindof) -> Arm {
     sizes::batch("W7", format!("{family}-{}", kind.name()), move || {
-        let source = Source::new(kind);
+        let source = Source::new(kind, false);
         let flat = &source.flat;
         let at = if family == "rowslast" {
             flat.head.len() - 1
