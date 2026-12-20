@@ -2983,16 +2983,11 @@ fn next_head(text: &str, from: usize, separator: Separator) -> Option<Head> {
             continue;
         }
         if let Some(end) = separator_end(text, start, key_end, separator) {
-            // Only a quote after the separator and its blanks can close a string the key sits in.
-            let after = at + separator_bytes;
-            let after = after
-                + bytes[after..]
-                    .iter()
-                    .take_while(|&&b| matches!(b, b' ' | b'\t'))
-                    .count();
-            if quote.is_none()
-                && may_be_quote(bytes.get(after))
-                && in_quoted_key(text, from, start, after)
+            // Only a quote after the separator and its gap can close a string the key sits in. A
+            // key in quotes of its own sits in a string opening before them.
+            let after = skip_gap(text, at + separator_bytes, is_gap);
+            if may_be_quote(bytes.get(after))
+                && in_quoted_key(text, from, own_open(text, start, quoted, quote), after)
             {
                 continue;
             }
@@ -3025,6 +3020,17 @@ fn in_quoted_key(text: &str, from: usize, start: usize, after: usize) -> bool {
     quoted_key_open(text, from, start, after).is_some()
 }
 
+/// Where a key read back to `start` opens the quotes `quote` closes it with,
+/// `quoted` past them, else `start`.
+fn own_open(text: &str, start: usize, quoted: usize, quote: Option<char>) -> usize {
+    match (quote, text[..quoted].chars().next_back()) {
+        (Some(quote), Some(open)) if quoted != start || pairs(open, quote) => {
+            quoted - open.len_utf8()
+        }
+        _ => start,
+    }
+}
+
 /// Where the string [`in_quoted_key`] finds starts, past its opening quote. An
 /// opening `\"` has as many backslashes as the closing one, else an opening
 /// quote has an even run.
@@ -3038,7 +3044,7 @@ fn quoted_key_open(text: &str, from: usize, start: usize, after: usize) -> Optio
     let next = skip_gap(text, close + quote.len_utf8(), is_gap);
     separator_len(bytes, next, Separator::Colon)
         .or_else(|| separator_len(bytes, next, Separator::Equals))?;
-    let floor = from.max(close.saturating_sub(QUOTED_KEY_MAX));
+    let floor = quote_floor(bytes, from, close);
     if !quote.is_ascii() {
         let floor = text.ceil_char_boundary(floor);
         let (i, c) = text
@@ -3983,6 +3989,16 @@ fn marked_key_start(text: &str, from: usize, end: usize, quote: InQuote, sep: u8
 /// The longest quoted key [`quoted_key_start`] reads back, in bytes.
 const QUOTED_KEY_MAX: usize = 256;
 
+/// Where a read back from `at` for the quote opening a key stops: [`QUOTED_KEY_MAX`] bytes
+/// back, or before a run of `\` that holds no quote and that bound would cut, not before `from`.
+fn quote_floor(bytes: &[u8], from: usize, at: usize) -> usize {
+    let floor = from.max(at.saturating_sub(QUOTED_KEY_MAX));
+    match backslash_run(&bytes[from..floor]) {
+        0 => floor,
+        run => (floor - run).saturating_sub(1).max(from),
+    }
+}
+
 /// Where the string holding a key that `quote` closes at `key_end` starts,
 /// past its opening quote, when that sits before `start`, where the key's own
 /// characters stop: as JSON reads a key, any character but the quote ends it.
@@ -4020,7 +4036,7 @@ fn quoted_key_start(
     if start > from && bytes[start - 1] == quote && opens(start - 1) {
         return None;
     }
-    let floor = from.max(key_end.saturating_sub(QUOTED_KEY_MAX));
+    let floor = quote_floor(bytes, from, key_end);
     let mut end = start;
     while end > floor
         && let Some(found) = memchr::memrchr3(quote, b'\n', b'\r', &bytes[floor..end])
@@ -6250,7 +6266,16 @@ fn pair_spans(
             continue;
         }
         // Inside a JSON string, a bare `"` after the key ends that string, so no value follows.
-        if head.escaped && text.as_bytes().get(head.end) == Some(&b'"') {
+        // So does the close of a JSON member name the key sits in.
+        if text.as_bytes().get(head.end) == Some(&b'"')
+            && (head.escaped
+                || (values.json
+                    && text
+                        .as_bytes()
+                        .get(skip_space(text.as_bytes(), head.end + 1))
+                        == Some(&b':')
+                    && values.strings.close_after(head.start) == Some(head.end)))
+        {
             continue;
         }
         let mut header = header_of(spellings.spelled());

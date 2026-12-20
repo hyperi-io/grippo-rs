@@ -3115,16 +3115,19 @@ fn in_key_string(text: &str, from: usize, start: usize, key_end: usize, sep: Sep
         Separator::Colon => is_colon_gap,
         Separator::Equals => is_gap,
     };
-    let at = skip_gap(text, key_end, gap);
+    let quote = text[key_end..]
+        .chars()
+        .next()
+        .filter(|&c| is_closing_quote(c));
+    let at = skip_gap(text, key_end + quote.map_or(0, char::len_utf8), gap);
+    let quoted = quote
+        .and_then(|q| quoted_key_start(text, from, start, key_end, q, false))
+        .unwrap_or(start);
     let bytes = text.as_bytes();
     separator_len(bytes, at, sep).is_some_and(|len| {
-        let after = at
-            + len
-            + bytes[at + len..]
-                .iter()
-                .take_while(|&&b| matches!(b, b' ' | b'\t'))
-                .count();
-        may_be_quote(bytes.get(after)) && in_quoted_key(text, from, start, after)
+        let after = skip_gap(text, at + len, is_gap);
+        may_be_quote(bytes.get(after))
+            && in_quoted_key(text, from, own_open(text, start, quoted, quote), after)
     })
 }
 
@@ -3179,7 +3182,7 @@ fn next_head_by_words(text: &str, from: usize, separator: Separator) -> Option<H
             continue;
         }
         if let Some(end) = separator_end(text, start, key_end, separator)
-            && (quoted || !in_key_string(text, from, start, key_end, separator))
+            && !in_key_string(text, from, start, key_end, separator)
         {
             return Some(Head {
                 start,

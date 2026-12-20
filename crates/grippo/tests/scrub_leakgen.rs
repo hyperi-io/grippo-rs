@@ -1149,7 +1149,6 @@ fn class_0_a_backslash_run_after_an_encoded_separator_never_panics() {
 /// backslash run past the quoted-key bound, a quote or blanks of another
 /// script too.
 #[test]
-#[ignore = "leak class 10, fixed by the scrub builder"]
 fn class_10_a_member_name_ending_in_a_separator_keeps_json() {
     for key in [
         format!("{}password=", "\\".repeat(257)),
@@ -1182,22 +1181,6 @@ fn class_11_a_mask_never_splits_an_escaped_quote() {
 
 /// The open leak class a hostile record hits, held as `wrap` says.
 fn hostile_class(junk: &str, wrap: u8) -> Option<u8> {
-    // Blanks, a zero-width space and a terminal code after a separator print
-    // nothing, so the name still ends in it.
-    let mut name = junk;
-    loop {
-        let trimmed = name
-            .trim_end_matches(|c: char| c.is_whitespace() || c == '\u{200b}')
-            .trim_end_matches("\x1b[31m");
-        if trimmed.len() == name.len() {
-            break;
-        }
-        name = trimmed;
-    }
-    let separator = ["=", "%3D", ":", "=>"].iter().any(|s| name.ends_with(s));
-    if wrap == 2 && separator {
-        return Some(10);
-    }
     let scheme = ["Basic ", "%3D", "authorization", "authorisation"]
         .iter()
         .any(|s| junk.contains(s));
