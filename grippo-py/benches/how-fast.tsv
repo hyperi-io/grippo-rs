@@ -16,9 +16,9 @@ Word lists	book chapters, boundary on	LiteralSet(words, boundary=True).find_all(
 Timestamps	web server log time	time.parse(TimeFormat.http_date(), text)	datetime.strptime(text, "%d/%b/%Y:%H:%M:%S %z")	20000	0	93.1	4307.9	46.29	yes
 Timestamps	syslog time	time.parse(TimeFormat.syslog(), text, year=2026)	datetime.strptime("2026 " + text, "%Y %b %d %H:%M:%S")	5313	0	169.0	3263.9	19.32	yes
 Timestamps	ISO 8601 time	time.parse(TimeFormat.iso(), text)	datetime.fromisoformat(text)	5470	0	93.9	48.2	0.51	yes
-Timestamps	ISO 8601 time, a batch	TimeReader([TimeFormat.iso()]).read_many(texts)	[datetime.fromisoformat(t) for t in texts]	5470	0	98.0	67.6	0.69	yes
+Timestamps	ISO 8601 time, a batch	TimeReader([TimeFormat.iso()]).read_many(texts)	[datetime.fromisoformat(t) for t in texts]	5470	0	72.5	66.3	0.91	yes
 Timestamps	ISO 8601 time, strptime	time.parse(TimeFormat.iso(), text)	datetime.strptime(text, "%Y-%m-%dT%H:%M:%S.%f%z")	5470	0	94.3	3883.2	41.17	yes
-CSV logs	CSV lines	ParsePlan("csv").parse(line)	next(csv.reader([line]))	5157	45	583.7	720.4	1.23	yes
+CSV logs	CSV lines	ParsePlan("csv").parse(line)	next(csv.reader([line]))	5157	45	520.2	726.5	1.40	yes
 Stream splitting	split a stream, bytes.split	list(framing.frames(io.BytesIO(data)))	io.BytesIO(data).read().split(b"\n")	37850	0	65.7	76.9	1.17	yes
 Stream splitting	split a stream, readlines	list(framing.frames(io.BytesIO(data)))	io.BytesIO(data).readlines()	37850	0	66.1	39.4	0.60	yes
 Stream splitting	split a stream to a list, readlines	framing.frames(io.BytesIO(data)).rest()	io.BytesIO(data).readlines()	37850	0	55.0	40.9	0.74	yes
