@@ -6,10 +6,10 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! `tests/corpus/manifest.toml` names every source of real data the tests
-//! read.
+//! `crates/grippo-bench/benches/instr/fixtures/manifest.toml` names every source of real data the
+//! tests read.
 //!
-//! Committed sources sit under `tests/corpus/<id>/`. Local ones sit in
+//! Committed sources sit under `crates/grippo-bench/benches/instr/fixtures/<id>/`. Local ones sit in
 //! the cache `scripts/corpus_fetch.py` fills, and are read only when present.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -216,9 +216,9 @@ pub fn set_root(dir: &Path) {
     );
 }
 
-/// The committed tier's directory: [`set_root`]'s, else the checkout's `tests/corpus`, fixed at the first read.
+/// The committed tier's directory: [`set_root`]'s, else the checkout's `crates/grippo-bench/benches/instr/fixtures`, fixed at the first read.
 pub fn root() -> PathBuf {
-    ROOT.get_or_init(|| crate::repo().join("tests/corpus"))
+    ROOT.get_or_init(|| crate::repo().join("crates/grippo-bench/benches/instr/fixtures"))
         .clone()
 }
 
@@ -716,7 +716,7 @@ impl Tally {
     }
 
     /// Fails on any problem, or on a committed file whose hits fell below its
-    /// floor in `tests/corpus/hits.toml`. A missing floor fails too, printing
+    /// floor in `hits.toml` beside the manifest. A missing floor fails too, printing
     /// the rows to add, and so does a floor for a file and a check this test
     /// ran that never ran together.
     pub fn finish(self, what: &str) {
@@ -759,7 +759,7 @@ impl Tally {
         let shown: Vec<&String> = self.problems.iter().take(20).collect();
         if !absent.is_empty() {
             println!(
-                "{what}: no floor in tests/corpus/hits.toml for:\n{}",
+                "{what}: no floor in crates/grippo-bench/benches/instr/fixtures/hits.toml for:\n{}",
                 absent.join("\n")
             );
         }
@@ -775,7 +775,7 @@ impl Tally {
         );
         assert!(
             absent.is_empty(),
-            "{what}: no floor in tests/corpus/hits.toml for:\n{}",
+            "{what}: no floor in crates/grippo-bench/benches/instr/fixtures/hits.toml for:\n{}",
             absent.join("\n")
         );
     }

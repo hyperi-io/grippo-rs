@@ -6,7 +6,7 @@
 # License:   Apache-2.0
 # Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""Copy the output of scripts/windows_lab_gen.ps1 into tests/corpus/windows-lab/,
+"""Copy the output of scripts/windows_lab_gen.ps1 into the corpus's windows-lab/,
 swapping what names the lab for stand-ins.
 
     python3 scripts/windows_lab.py --raw <a directory of one directory per image> --rows rows.toml
@@ -28,7 +28,9 @@ from collections.abc import Sequence
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "tests" / "corpus" / "windows-lab"
+OUT = (
+    ROOT / "crates" / "grippo-bench" / "benches" / "instr" / "fixtures" / "windows-lab"
+)
 
 log = logging.getLogger("windows_lab")
 

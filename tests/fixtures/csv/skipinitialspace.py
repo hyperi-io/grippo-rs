@@ -20,7 +20,9 @@ import pathlib
 import random
 
 DELIMITERS = [",", ";", "\t", " ", "|"]
-CORPUS = pathlib.Path("tests/corpus/jc/tests/fixtures/generic")
+CORPUS = pathlib.Path(
+    "crates/grippo-bench/benches/instr/fixtures/jc/tests/fixtures/generic"
+)
 CORPUS_FILES = ["csv-deniro.csv", "csv-cities.csv", "csv-homes.csv", "csv-doublequoted.csv"]
 OUT = pathlib.Path(__file__).with_suffix(".jsonl")
 

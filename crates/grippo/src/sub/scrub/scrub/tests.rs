@@ -6010,7 +6010,7 @@ fn a_pair_keeps_its_record_path() {
     }
     // A real WAF record's header pairs, scoped to and excepting the value's own path.
     let waf = include_str!(
-        "../../../../../../tests/corpus/logtriage/samples/aws-waf/benign/aws_waf_normal.json"
+        "../../../../../../crates/grippo-bench/benches/instr/fixtures/logtriage/samples/aws-waf/benign/aws_waf_normal.json"
     );
     let line = waf.lines().nth(1).unwrap();
     let auth = "/httpRequest/headers/3/value";
@@ -6163,7 +6163,7 @@ fn a_credential_container_keeps_its_name_and_its_exceptions() {
     // A real WAF record's headers: a header the record names `value` under
     // `headers` stays a credential whatever its sibling names it.
     let waf = include_str!(
-        "../../../../../../tests/corpus/logtriage/samples/aws-waf/benign/aws_waf_normal.json"
+        "../../../../../../crates/grippo-bench/benches/instr/fixtures/logtriage/samples/aws-waf/benign/aws_waf_normal.json"
     );
     let s = policy_of(Layers::ALL, &[], &[]);
     let checks: Vec<(String, serde_json::Value)> = (0..4)
@@ -6500,7 +6500,7 @@ fn an_exception_on_a_headers_name_keeps_its_value() {
     use serde_json::{Value, json};
 
     let waf = include_str!(
-        "../../../../../../tests/corpus/logtriage/samples/aws-waf/benign/aws_waf_normal.json"
+        "../../../../../../crates/grippo-bench/benches/instr/fixtures/logtriage/samples/aws-waf/benign/aws_waf_normal.json"
     );
     let line = waf.lines().next().unwrap();
     let record: Value = serde_json::from_str(line).unwrap();

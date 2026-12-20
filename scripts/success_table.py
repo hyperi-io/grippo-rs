@@ -66,6 +66,8 @@ from collections.abc import Sequence
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
+# The committed corpus, from a checkout's root.
+CORPUS = Path("crates/grippo-bench/benches/instr/fixtures")
 sys.path.insert(0, str(SCRIPTS))
 import bench_optimised as bo
 import bench_vs_crates as bv
@@ -420,7 +422,7 @@ def run_gungraun(
     )
     shutil.copy2(executable(built, name), bin_dir / group)
     shutil.rmtree(bin_dir / "corpus", ignore_errors=True)
-    shutil.copytree(tree / "tests" / "corpus", bin_dir / "corpus")
+    shutil.copytree(tree / CORPUS, bin_dir / "corpus")
     run = [*cmd, "--", *GUNGRAUN_ARGS, "--home", str(home)]
     if args.pin:
         run = ["taskset", "-c", args.pin, *run]
@@ -842,7 +844,7 @@ def toolchain(src: Path) -> dict[str, str]:
 def corpora(src: Path) -> dict[str, str]:
     """Return digests of the tree's committed corpus and of the local corpus tier."""
     return {
-        "corpus": tree_digest(src / "tests" / "corpus"),
+        "corpus": tree_digest(src / CORPUS),
         "local_corpus": tree_digest(Path(os.environ["GRIPPO_CORPUS"])),
     }
 

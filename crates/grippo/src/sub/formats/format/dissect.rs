@@ -483,7 +483,7 @@ mod tests {
         // Trim the line end, pattern, line, the fields or `None` for no match.
         type Row<'a> = (bool, &'a str, &'a str, Option<&'a [(&'a str, &'a str)]>);
         let log = include_str!(
-            "../../../../../../tests/corpus/logtriage/samples/f5-asm/benign/f5_asm_normal.log"
+            "../../../../../../crates/grippo-bench/benches/instr/fixtures/logtriage/samples/f5-asm/benign/f5_asm_normal.log"
         );
         let (_, tail) = log.split_once(r#"request=""#).unwrap();
         let (request, _) = tail.split_once('"').unwrap();

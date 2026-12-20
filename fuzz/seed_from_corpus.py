@@ -54,7 +54,7 @@ def stored(source: Path, row: dict) -> Path:
 
 
 def main() -> int:
-    corpus = ROOT / "tests" / "corpus"
+    corpus = ROOT / "crates" / "grippo-bench" / "benches" / "instr" / "fixtures"
     manifest = tomllib.loads((corpus / "manifest.toml").read_text(encoding="utf-8"))
     dirs = {t: ROOT / "fuzz" / "corpus" / t for t in ("parsers", "factory", "framers")}
     for d in dirs.values():

@@ -33,7 +33,7 @@ pub mod json_fields;
 pub mod windows_text;
 pub mod xml_docs;
 
-/// The repository root, which holds `tests/corpus`, `tests/fixtures` and `docs`.
+/// The repository root, which holds `crates/grippo-bench` (the corpus), `tests/fixtures` and `docs`.
 ///
 /// The workspace holding the crate cargo is running wins over the one this
 /// crate was built in, because a shared build directory can reuse a build

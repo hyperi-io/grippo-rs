@@ -6,7 +6,7 @@
 #  License:   Apache-2.0
 #  Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""The committed sources of `tests/corpus/manifest.toml`, one record at a time."""
+"""The committed sources of the corpus manifest, one record at a time."""
 
 import gzip
 import tomllib
@@ -14,9 +14,9 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2] / "tests"
-CORPUS = ROOT / "corpus"
-FIXTURES = ROOT / "fixtures"
+REPO = Path(__file__).resolve().parents[2]
+CORPUS = REPO / "crates" / "grippo-bench" / "benches" / "instr" / "fixtures"
+FIXTURES = REPO / "tests" / "fixtures"
 
 
 @dataclass(frozen=True, slots=True)

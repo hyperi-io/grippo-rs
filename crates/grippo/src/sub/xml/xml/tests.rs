@@ -597,10 +597,10 @@ fn corpus_documents() -> [&'static str; 2] {
     let strip = |doc: &'static str| doc.split_once("?>").map_or(doc, |(_, rest)| rest).trim();
     [
         strip(include_str!(
-            "../../../../../../tests/corpus/jc/tests/fixtures/generic/xml-cd_catalog.xml"
+            "../../../../../../crates/grippo-bench/benches/instr/fixtures/jc/tests/fixtures/generic/xml-cd_catalog.xml"
         )),
         strip(include_str!(
-            "../../../../../../tests/corpus/jc/tests/fixtures/generic/xml-foodmenu.xml"
+            "../../../../../../crates/grippo-bench/benches/instr/fixtures/jc/tests/fixtures/generic/xml-foodmenu.xml"
         )),
     ]
 }
@@ -926,14 +926,14 @@ fn bad_end_tags_and_truncation_fail_in_any_chunks() {
     let docs = [
         (
             strip(include_str!(
-                "../../../../../../tests/corpus/jc/tests/fixtures/generic/xml-cd_catalog.xml"
+                "../../../../../../crates/grippo-bench/benches/instr/fixtures/jc/tests/fixtures/generic/xml-cd_catalog.xml"
             )),
             "CD",
             "CATALOG",
         ),
         (
             strip(include_str!(
-                "../../../../../../tests/corpus/jc/tests/fixtures/generic/xml-foodmenu.xml"
+                "../../../../../../crates/grippo-bench/benches/instr/fixtures/jc/tests/fixtures/generic/xml-foodmenu.xml"
             )),
             "food",
             "breakfast_menu",
@@ -1579,7 +1579,7 @@ fn attributes_sharing_a_local_name_both_survive() {
     }
 
     let sample = include_str!(
-        "../../../../../../tests/corpus/quick-xml-documents/tests/documents/sample_ns.xml"
+        "../../../../../../crates/grippo-bench/benches/instr/fixtures/quick-xml-documents/tests/documents/sample_ns.xml"
     );
     for namespaces in [Namespaces::Strip, Namespaces::Keep, Namespaces::Expand] {
         for record in records(sample, &mode(namespaces)) {

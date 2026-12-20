@@ -8,7 +8,7 @@
 
 """`grippo.path`, `grippo.json` and `grippo.record` over the real corpus.
 
-Real data: the committed JSON and NDJSON sources of `tests/corpus/manifest.toml`.
+Real data: the committed JSON and NDJSON sources of the corpus manifest.
 Each record is read as `json.loads` reads it, and the answer must agree:
 
 - `read_keys` lists the members `json.loads` builds, with spans that slice each

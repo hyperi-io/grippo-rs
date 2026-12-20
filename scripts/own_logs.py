@@ -23,7 +23,7 @@ Run it against a docker daemon, for example the build host's:
 The raw logs stay in --work, and --reuse checks and writes them again without
 running a container. The traffic is the same every run. Timestamps, process
 ids, session ids and host keys change, so a run gives new bytes, and the
-committed files are one run's output, held by sha256 in tests/corpus/manifest.toml.
+committed files are one run's output, held by sha256 in the corpus manifest.
 """
 
 import argparse
@@ -43,7 +43,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 HERE = ROOT / "scripts" / "own_logs"
-CORPUS = ROOT / "tests" / "corpus"
+CORPUS = ROOT / "crates" / "grippo-bench" / "benches" / "instr" / "fixtures"
 
 log = logging.getLogger("own_logs")
 

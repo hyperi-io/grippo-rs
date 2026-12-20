@@ -991,7 +991,7 @@ impl Judgement {
     }
 }
 
-/// The reviewer's verdicts, `tests/corpus/fp_review.toml`.
+/// The reviewer's verdicts, `fp_review.toml` in the corpus root.
 ///
 /// Each sampled match is keyed as [`Review::key`] writes it, `= true` when it is the thing the rule
 /// names, `false` when it isn't, `"unsure"` when the record can't settle it.
