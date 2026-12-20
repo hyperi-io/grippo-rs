@@ -2968,9 +2968,14 @@ fn next_head(text: &str, from: usize, separator: Separator) -> Option<Head> {
                 let quoted = quote
                     .and_then(|q| quoted_key_start(text, from, start, key_end, q, escaped))
                     .unwrap_or(start);
-                if key == 0 && quoted == start {
-                    continue;
-                }
+                let (start, quoted) = if key == 0 && quoted == start {
+                    let Some(start) = marked_key_start(text, from, start, in_quote) else {
+                        continue;
+                    };
+                    (start, start)
+                } else {
+                    (start, quoted)
+                };
                 (start, (start, key_end), quoted)
             };
         // A key cut off at `from` is the tail of a word, which is no key.
@@ -3620,6 +3625,56 @@ fn key_len(text: &str, from: usize, end: usize, quote: InQuote) -> usize {
             return before.len() - rest.len();
         }
     }
+}
+
+/// The most ASCII marks [`marked_key_start`] reads at the end of a bare key.
+const KEY_MARKS_MAX: usize = 4;
+
+/// Where a key starts that ends at `end` in ASCII punctuation, as `password!`
+/// of `password!=` and `password !` of `password != x` do, or `None` when no
+/// key character comes before the marks. A quote, `,`, `;`, `&`, an opening
+/// bracket and a separator are no marks. A closing bracket is one only with its
+/// opening bracket just before the key, as in `(password)=`, so the argument
+/// `auth` of `pam_unix(sshd:auth):` is no key.
+fn marked_key_start(text: &str, from: usize, end: usize, quote: InQuote) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let marks = bytes[from..end]
+        .iter()
+        .rev()
+        .take(KEY_MARKS_MAX)
+        .take_while(|&&b| {
+            b.is_ascii_punctuation()
+                && !matches!(
+                    b,
+                    b'"' | b'\''
+                        | b'`'
+                        | b','
+                        | b';'
+                        | b'&'
+                        | b'('
+                        | b'['
+                        | b'{'
+                        | b'<'
+                        | b':'
+                        | b'='
+                )
+        })
+        .count();
+    if marks == 0 {
+        return None;
+    }
+    let word_end = from + trim_gap_end(&text[from..end - marks], is_gap).len();
+    let word = key_len(text, from, word_end, quote);
+    let start = word_end - word;
+    let opener = bytes[end - marks..end].iter().find_map(|&b| match b {
+        b')' => Some(b'('),
+        b']' => Some(b'['),
+        b'}' => Some(b'{'),
+        b'>' => Some(b'<'),
+        _ => None,
+    });
+    let wrapped = opener.is_none_or(|open| start > from && bytes[start - 1] == open);
+    (word > 0 && wrapped).then_some(start)
 }
 
 /// The longest quoted key [`quoted_key_start`] reads back, in bytes.
