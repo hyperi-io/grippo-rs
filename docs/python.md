@@ -18,32 +18,32 @@ Each row times one call on real corpus records against the call a Python develop
 | Job | Case | grippo ns | stdlib ns | grippo takes |
 | --- | --- | ---: | ---: | --- |
 | Grok patterns | access log | 1,058 | 1,548 | 1.5x less time |
-|  | syslog line | 675 | 1,304 | 1.9x less time |
+| | syslog line | 675 | 1,304 | 1.9x less time |
 | Regex | literal, access | 68 | 106 | 1.6x less time |
-|  | literal list, access | 139 | 331 | 2.4x less time |
-|  | IPv4 address, access | 176 | 866 | 4.9x less time |
-|  | anchored pattern, access | 174 | 203 | 1.2x less time |
-|  | case-insensitive, access | 79 | 1,029 | 13.1x less time |
-|  | literal list, syslog | 66 | 306 | 4.6x less time |
-|  | process and pid, syslog | 106 | 6,122 | 57.7x less time |
-|  | key=value, syslog | 91 | 1,621 | 17.8x less time |
+| | literal list, access | 139 | 331 | 2.4x less time |
+| | IPv4 address, access | 176 | 866 | 4.9x less time |
+| | anchored pattern, access | 174 | 203 | 1.2x less time |
+| | case-insensitive, access | 79 | 1,029 | 13.1x less time |
+| | literal list, syslog | 66 | 306 | 4.6x less time |
+| | process and pid, syslog | 106 | 6,122 | 57.7x less time |
+| | key=value, syslog | 91 | 1,621 | 17.8x less time |
 | Word lists | syslog lines, boundary off | 163 | 1,756 | 10.8x less time |
-|  | syslog lines, boundary on | 341 | 2,523 | 7.4x less time |
-|  | book chapters, boundary off | 2,923 | 21,310 | 7.3x less time |
-|  | book chapters, boundary on | 14,010 | 94,941 | 6.8x less time |
+| | syslog lines, boundary on | 341 | 2,523 | 7.4x less time |
+| | book chapters, boundary off | 2,923 | 21,310 | 7.3x less time |
+| | book chapters, boundary on | 14,010 | 94,941 | 6.8x less time |
 | Timestamps | web server log time | 93 | 4,308 | 46.3x less time |
-|  | syslog time | 169 | 3,264 | 19.3x less time |
-|  | ISO 8601 time | 94 | 48 | 2.0x more time |
-|  | ISO 8601 time, a batch | 98 | 68 | 1.4x more time |
-|  | ISO 8601 time, strptime | 94 | 3,883 | 41.2x less time |
+| | syslog time | 169 | 3,264 | 19.3x less time |
+| | ISO 8601 time | 94 | 48 | 2.0x more time |
+| | ISO 8601 time, a batch | 98 | 68 | 1.4x more time |
+| | ISO 8601 time, strptime | 94 | 3,883 | 41.2x less time |
 | CSV logs | CSV lines | 584 | 720 | 1.2x less time |
 | Stream splitting | split a stream, bytes.split | 66 | 77 | 1.2x less time |
-|  | split a stream, readlines | 66 | 39 | 1.7x more time |
-|  | split a stream to a list, readlines | 55 | 41 | 1.4x more time |
+| | split a stream, readlines | 66 | 39 | 1.7x more time |
+| | split a stream to a list, readlines | 55 | 41 | 1.4x more time |
 | JSON field reads | read 4 fields, beats records | 1,526 | 3,151 | 2.1x less time |
-|  | read 4 fields, endpoint records | 2,343 | 5,229 | 2.2x less time |
+| | read 4 fields, endpoint records | 2,343 | 5,229 | 2.2x less time |
 | CEL filters | beats records | 572 | 3,084 | 5.4x less time |
-|  | endpoint records | 1,083 | 5,188 | 4.8x less time |
+| | endpoint records | 1,083 | 5,188 | 4.8x less time |
 
 </details>
 
