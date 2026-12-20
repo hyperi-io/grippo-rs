@@ -1095,10 +1095,6 @@ fn open_class(case: &Case, broken: &Broken) -> Option<u8> {
     let coloured_key = case.ansi == Ansi::Key || case.form == Form::Ansi;
     let inner_sep = case.key.written.contains(['=', ':']);
     let line_twice = matches!(case.container, Container::LineInString { .. }) && held >= 2;
-    let colon = case.sep.text().contains([':', '\u{ff1a}']) || case.key.written.contains(':');
-    if leak && case.value_quote == ValueQuote::Bare && colon && case.value.contains(',') {
-        return Some(2);
-    }
     let colon_sep = case.sep.text().contains([':', '\u{ff1a}']);
     let tab_head = matches!(
         case.container,
@@ -1261,7 +1257,6 @@ fn class_1_a_value_in_doubly_escaped_quotes_masks_whole() {
 
 /// After a `:` separator a `,` with no key after it carries a bare value on.
 #[test]
-#[ignore = "leak class 2, fixed by the scrub builder"]
 fn class_2_a_comma_after_a_colon_separator_carries_the_value_on() {
     let [a, b] = SECRETS;
     for input in [

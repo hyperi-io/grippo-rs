@@ -4275,7 +4275,11 @@ fn unquoted_colon_end(text: &str, from: usize, enclosed: Enclosed) -> Option<usi
             Within::Escaped => escaped_close(text, from + i, enclosed),
             _ if escaped_in_string(text, from + i, enclosed) => false,
             _ if is_space(c) || closes_string(c) => true,
-            Within::Bare => matches!(c, ',' | '}') || enclosed.closes(c),
+            // A `,` ends a pair inside brackets, else only before the next key.
+            Within::Bare if c == ',' => {
+                enclosed.paren || enclosed.bracket || key_follows(&text[from + i + 1..])
+            }
+            Within::Bare => c == '}' || enclosed.closes(c),
             Within::Nested => false,
         })
         .map_or(text.len(), |(i, _)| from + i);
@@ -5622,7 +5626,8 @@ impl Writes {
 impl Enclosure {
     /// What is open at `to`, a place at or past the last one asked about.
     fn at(&mut self, text: &str, to: usize) -> Enclosed {
-        for &b in &text.as_bytes()[self.at.min(to)..to] {
+        let bytes = text.as_bytes();
+        for (i, &b) in bytes.iter().enumerate().take(to).skip(self.at.min(to)) {
             let run = std::mem::take(&mut self.run);
             let escaped = run % 2 == 1;
             match b {
@@ -5638,6 +5643,10 @@ impl Enclosure {
                 }
                 _ if escaped => {}
                 b'"' => (self.quoted, self.inside, self.inner) = (!self.quoted, [0; 2], false),
+                // The `[` opening a terminal code opens no bracket.
+                b'[' if [&b"\x1b"[..], b"u001b", b"u001B"]
+                    .iter()
+                    .any(|code| bytes[..i].ends_with(code)) => {}
                 b'(' | b')' | b'[' | b']' => {
                     let open = if self.quoted {
                         &mut self.inside
@@ -6070,7 +6079,15 @@ fn pair_spans(
         }
         let (name_start, name_end) = head.name;
         let open = key_open(text, &head);
-        let enclosed = enclosure.at(text, open);
+        // A key in brackets of its own, as `(password):`, sits in what is open before them.
+        let wrapped = open == head.start
+            && head.start > 0
+            && match text.as_bytes()[head.start - 1] {
+                b'(' => text[head.start..head.end].contains(')'),
+                b'[' => text[head.start..head.end].contains(']'),
+                _ => false,
+            };
+        let enclosed = enclosure.at(text, open - usize::from(wrapped));
         // A value in `\\"` quotes reads from past them, as any other value does after its key.
         let doubled = doubled_quoted_value(text, head.end);
         if let Some(value) = &doubled {
