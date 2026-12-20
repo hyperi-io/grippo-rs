@@ -1669,6 +1669,22 @@ Each layer rules a value out before its real work:
 
 What's left on a clean line is the walk, each value's bookkeeping and the keyword table, which reads every byte of every value.
 
+### Lines with terminal codes
+
+A text holding a terminal code, or a `\n`, `\r` or `\t` escape inside JSON, reads through a shadow with each code dropped, then again with each code blanked. `text-coloured` (a line as tracing-subscriber writes it in colour) and `text-grep-colour` (a `grep --color=always -H` line) count that, and so does W3's `scrub-coloured`, its `scrub` arm with a coloured level and target opening each message. Whether a text needs a shadow is settled from its first `\` or ESC, which the plain check finds, by one Teddy search for the pairs a blank opens with. Before that, a text with a `\` searched itself three more times and walked every `\`, which Callgrind put at about 950 of the 1,040 instructions `text-json-escaped` had gained since 84d7f0f7.
+
+Bench host, release build, instructions a call (20 Dec 2026):
+
+| Arm | 84d7f0f7 | bb2eaf01 |
+| --- | --- | --- |
+| text-plain | 25,573 | 25,669 (+0.38%) |
+| text-json-escaped | 27,116 | 27,331 (+0.80%) |
+| text-winpath | 28,989 | 29,130 (+0.49%) |
+| text-coloured | - | 102,587 |
+| text-grep-colour | - | 82,260 |
+
+A coloured line costs about 4 times a plain one. Callgrind puts most of it in building the two shadows, the second pass of the secret rules, and the text layer reading each code-wrapped key.
+
 The LogFP census counts come from a Python reading of the checks over 91,518 log lines (committed corpus and loghub). "Pass" means the value passes the check's checksum with no anchor near.
 
 | Member | Census |
