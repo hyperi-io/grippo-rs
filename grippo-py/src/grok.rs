@@ -618,3 +618,8 @@ fn chrono_date_pattern(format: &str) -> PyResult<String> {
 // Python allocates objects 16-byte aligned, so a pyclass can't need more.
 const _: () = assert!(std::mem::align_of::<Library>() <= 16);
 const _: () = assert!(std::mem::align_of::<Grok>() <= 16);
+
+// A `Grok` holds its layout slots inline, so a bigger slot or a bigger `Layouts` shows here.
+// The bounds are the 64-bit sizes, which another target meets or beats.
+const _: () = assert!(std::mem::size_of::<Layouts>() <= 128);
+const _: () = assert!(std::mem::size_of::<Grok>() <= 5520);
