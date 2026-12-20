@@ -42,6 +42,9 @@
 //! fresh process, the stock library's one-time load included: read it at `N` of 1.
 //! `cold-5424-stray` builds the RFC 5424 pattern and reads 64 stray lines, a short job over
 //! text that only the regex can answer, and `-regex` is the regex crate on the same lines.
+//! `cold-foreign-syslogline`, `cold-foreign-combinedapache` and `cold-foreign-httpderrorlog`,
+//! with an anchored form of the last two, build one big stock pattern and read 128 real lines
+//! of other products' logs, none of which it matches, with `-regex` as above.
 //!
 //! Run `instr_grok_list grippo 200000` under `perf stat -e instructions:u`, or
 //! `scripts/bench_optimised.py --instructions instr_grok_list`.
@@ -569,6 +572,108 @@ fn cold_stray_arms(arms: &mut Vec<Arm>) {
     });
 }
 
+/// A corpus file and how many of its first lines a `cold-foreign-*` arm reads.
+type Feed = (&'static str, &'static str, usize);
+
+const ACCESS: Feed = ("own-httpd", "access.log", 32);
+const COMMON: Feed = ("own-httpd", "access-common.log", 32);
+const ERROR: Feed = ("own-httpd", "error.log", 32);
+const SSHD: Feed = ("own-syslog", "file/sshd.log", 32);
+const NAMED: Feed = ("own-syslog", "file/named.log", 32);
+const JSON: Feed = ("own-nginx", "access.json", 32);
+
+/// Big stock patterns, each over 128 real lines of other products' logs, none of which it
+/// matches. The first try runs for the first 32 misses, the 33rd line is the first its regex is
+/// asked about, and the needs tables are built once 40 lines have asked, at the 73rd.
+const FOREIGN: [(&str, &str, [Feed; 4]); 5] = [
+    (
+        "cold-foreign-syslogline",
+        "^%{SYSLOGLINE}$",
+        [ACCESS, ERROR, JSON, COMMON],
+    ),
+    (
+        "cold-foreign-combinedapache",
+        "%{COMBINEDAPACHELOG}",
+        [ERROR, SSHD, JSON, NAMED],
+    ),
+    (
+        "cold-foreign-combinedapache-anchored",
+        "^%{COMBINEDAPACHELOG}$",
+        [ERROR, SSHD, JSON, NAMED],
+    ),
+    (
+        "cold-foreign-httpderrorlog",
+        "%{HTTPD_ERRORLOG}",
+        [ACCESS, SSHD, JSON, NAMED],
+    ),
+    (
+        "cold-foreign-httpderrorlog-anchored",
+        "^%{HTTPD_ERRORLOG}$",
+        [ACCESS, SSHD, JSON, NAMED],
+    ),
+];
+
+/// The first lines of each of `feeds`, in order.
+fn foreign_lines(feeds: &[Feed]) -> &'static [Vec<u8>] {
+    let lines: Vec<Vec<u8>> = feeds
+        .iter()
+        .flat_map(|&(id, path, take)| {
+            let bytes = corpus::file_bytes(id, path);
+            let lines: Vec<Vec<u8>> = corpus::lines(&bytes)
+                .map(|(_, l)| l.to_vec())
+                .take(take)
+                .collect();
+            assert_eq!(lines.len(), take, "{path} holds fewer than {take} lines");
+            lines
+        })
+        .collect();
+    Vec::leak(lines)
+}
+
+/// The `cold-foreign-*` arms: each pattern of [`FOREIGN`] built from its text and run over its
+/// lines, as a job that reads a log of other products once runs it, and the regex crate on
+/// the expanded text and the same lines. A line's number is the bytes of its fields, and one
+/// for a match, so setup holds each side to the other's.
+fn foreign_arms(arms: &mut Vec<Arm>) {
+    for (name, pattern, feeds) in FOREIGN {
+        let lines = foreign_lines(&feeds);
+        let ours = move || {
+            let grok = Grok::builder("foreign").pattern(pattern).build().unwrap();
+            lines
+                .iter()
+                .map(|line| {
+                    let mut out = Count::default();
+                    let won = grok.parse_indexed(line, &mut out).unwrap();
+                    out.0 + won.map_or(0, |w| w as u64 + 1)
+                })
+                .sum::<u64>()
+        };
+        let theirs = move || {
+            let text = expanded(&[pattern])[0];
+            let regex = Regex::new(text).unwrap();
+            let mut caps = regex.create_captures();
+            let info = caps.group_info().clone();
+            let named: Vec<usize> = (1..info.group_len(PatternID::ZERO))
+                .filter(|&g| info.to_name(PatternID::ZERO, g).is_some())
+                .collect();
+            lines
+                .iter()
+                .map(|line| {
+                    let (matched, bytes) = named_bytes(&regex, &named, &mut caps, line);
+                    bytes + u64::from(matched)
+                })
+                .sum::<u64>()
+        };
+        cold::push(arms, name, Some(cold::want(theirs)), ours);
+        cold::push(
+            arms,
+            &format!("{name}-regex"),
+            Some(cold::want(ours)),
+            theirs,
+        );
+    }
+}
+
 fn main() -> ExitCode {
     let mut arms = vec![
         Arm::new("grippo", || grippo(false)),
@@ -587,6 +692,7 @@ fn main() -> ExitCode {
     ];
     cold_arms(&mut arms);
     cold_stray_arms(&mut arms);
+    foreign_arms(&mut arms);
     single_arms(&mut arms);
     instr::run("instr_grok_list", &arms)
 }
