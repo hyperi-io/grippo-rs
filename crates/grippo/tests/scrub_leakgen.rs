@@ -1095,11 +1095,6 @@ fn open_class(case: &Case, broken: &Broken) -> Option<u8> {
     let coloured_key = case.ansi == Ansi::Key || case.form == Form::Ansi;
     let inner_sep = case.key.written.contains(['=', ':']);
     let line_twice = matches!(case.container, Container::LineInString { .. }) && held >= 2;
-    let quoted = matches!(case.value_quote, ValueQuote::Double | ValueQuote::Open)
-        || case.key_quote != KeyQuote::Bare;
-    if held >= 2 && (case.container.member() || quoted || broken.prop == Prop::Break) {
-        return Some(1);
-    }
     let colon = case.sep.text().contains([':', '\u{ff1a}']) || case.key.written.contains(':');
     if leak && case.value_quote == ValueQuote::Bare && colon && case.value.contains(',') {
         return Some(2);
@@ -1251,7 +1246,6 @@ fn hostile_class(junk: &str, wrap: u8) -> Option<u8> {
 
 /// A value quoted for JSON held in a string twice, `\\\"`, is quoted.
 #[test]
-#[ignore = "leak class 1, fixed by the scrub builder"]
 fn class_1_a_value_in_doubly_escaped_quotes_masks_whole() {
     let [a, b] = SECRETS;
     for text in [

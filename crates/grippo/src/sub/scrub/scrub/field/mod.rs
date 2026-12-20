@@ -3090,19 +3090,23 @@ fn whole_quoted_key(text: &str, head: &Head, separator: Separator) -> Option<(He
         '"' | '\'' => {
             let quote = u8::try_from(opener).ok()?;
             let opening = backslash_run(&bytes[floor..open]);
+            // A `\\\"` string, in JSON held in a string twice, closes with its own run.
             let closes = |run: usize| match (quote, opening) {
                 (b'\'', _) | (_, 0) => run.is_multiple_of(2),
-                (_, odd) if !odd.is_multiple_of(2) => closes_inner_string(run),
+                (_, 1) => closes_inner_string(run),
+                (_, odd) if !odd.is_multiple_of(2) => run == odd,
                 (_, even) => run >= even && (run - even).is_multiple_of(2 * even),
             };
             let close = memchr::memchr_iter(quote, window.as_bytes())
                 .map(|i| head.end + i)
                 .find(|&at| closes(backslash_run(&bytes[head.end..at])))?;
             let run = backslash_run(&bytes[head.end..close]);
-            (
-                close,
-                close - usize::from(quote == b'"' && !run.is_multiple_of(2)),
-            )
+            let quoted = match run {
+                _ if quote != b'"' || run.is_multiple_of(2) => 0,
+                _ if opening > 1 && run == opening => run,
+                _ => 1,
+            };
+            (close, close - quoted)
         }
         _ => {
             let (i, _) = window.char_indices().find(|&(_, c)| pairs(opener, c))?;
@@ -3167,8 +3171,9 @@ const fn opens_quote(c: char) -> bool {
     )
 }
 
-/// The text of a value at `at` that opens with an even run of `\` and a `"`, as
-/// `\\"x\\"` does in text that escapes JSON held in a string twice: from past
+/// The text of a value at `at` that opens with a run of two or more `\` and a
+/// `"`, as `\\"x\\"` does in text that escapes JSON held in a string twice and
+/// `\\\"x\\\"` does in JSON held in a string held in another: from past
 /// that `"` to the run that closes it on its line, the opening's run after any
 /// escaped `\`. Where a quote with a shorter run comes first, it closes a
 /// string around this one, and an unclosed value runs to it. `None` for any
@@ -3178,19 +3183,24 @@ const fn opens_quote(c: char) -> bool {
 fn doubled_quoted_value(text: &str, at: usize) -> Option<Range<usize>> {
     let bytes = text.as_bytes();
     let run = bytes[at..].iter().take_while(|&&b| b == b'\\').count();
-    if run < 2 || !run.is_multiple_of(2) || bytes.get(at + run) != Some(&b'"') {
+    if run < 2 || bytes.get(at + run) != Some(&b'"') {
         return None;
     }
+    // Past an even run an escaped `\` adds `\\` per level. Past an odd run, the quote of JSON held
+    // a level deeper, a longer odd run may be an escaped quote, so only the same run closes, and an
+    // even run closes the outer JSON string.
+    let odd = !run.is_multiple_of(2);
+    let escaped = if odd { usize::MAX } else { 2 * run };
     let open = at + run + 1;
     let line_end = memchr::memchr2(b'\n', b'\r', &bytes[open..]).map_or(bytes.len(), |i| open + i);
     for quote in memchr::memchr_iter(b'"', &bytes[open..line_end]).map(|i| open + i) {
         let closing = backslash_run(&bytes[open..quote]);
-        if closing < run {
+        if closing < run || (odd && closing.is_multiple_of(2)) {
             let follows = bytes[skip_space(bytes, open).min(line_end)..line_end].first();
             return (!matches!(follows, None | Some(b',' | b'}' | b']' | b':')))
                 .then(|| open..quote - closing);
         }
-        if (closing - run).is_multiple_of(2 * run) {
+        if (closing - run).is_multiple_of(escaped) {
             return Some(open..quote - run);
         }
     }
@@ -3607,8 +3617,10 @@ fn cookie_end(text: &str, from: usize, limit: usize) -> usize {
 fn separator_end(text: &str, start: usize, key_end: usize, separator: Separator) -> Option<usize> {
     let bytes = text.as_bytes();
     let mut at = key_end;
-    if text[at..].starts_with("\\\"") {
-        at += 2;
+    // `\"` closes a key in a JSON string, and `\\\"` one in JSON held in a string twice.
+    let run = bytes[at..].iter().take_while(|&&b| b == b'\\').count();
+    if !run.is_multiple_of(2) && bytes.get(at + run) == Some(&b'"') {
+        at += run + 1;
     } else if let Some(quote) = text[at..].chars().next().filter(|&c| is_closing_quote(c)) {
         at += quote.len_utf8();
     }
