@@ -600,6 +600,9 @@ pub struct ScrubScratch {
     found: Vec<Hit>,
     number: String,
     spellings: field::Spellings,
+    /// Whether the text [`Scrubber::plainly`] hands on may hold a terminal
+    /// code or an escaped line break, so its layers read it through a shadow.
+    coded: bool,
     pii_seen: regex_automata::PatternSet,
     keys: KeyMemo,
     /// A record walk's index stack.
@@ -676,6 +679,7 @@ impl ScrubScratch {
             found: Vec::new(),
             number: String::new(),
             spellings: field::Spellings::default(),
+            coded: false,
             pii_seen: c.pii_gate.scratch(),
             keys: KeyMemo::default(),
             stack: Vec::new(),
@@ -2056,9 +2060,10 @@ impl Scrubber {
         })
     }
 
-    /// `read` with `scratch` saying whether `text` is plain. A record walk
-    /// says its texts are. Any other text is read once here, and what the
-    /// passes write into it keeps it so while every token is.
+    /// `read` with `scratch` saying whether `text` is plain and whether it
+    /// reads through a shadow. A record walk says its texts are plain. Any
+    /// other text is read once here, and what the passes write into it keeps
+    /// it so while every token is.
     fn plainly<T>(
         &self,
         text: &[u8],
@@ -2066,9 +2071,15 @@ impl Scrubber {
         read: impl FnOnce(&mut ScrubScratch) -> T,
     ) -> T {
         let walked = scratch.spellings.plain();
-        scratch
-            .spellings
-            .set_plain(walked || (self.tokens_plain && field::is_plain(text)));
+        let (plain, escape) = if walked {
+            (true, None)
+        } else {
+            field::plain_and_escape(text)
+        };
+        let plain = walked || (self.tokens_plain && plain);
+        scratch.spellings.set_plain(plain);
+        // Plain text has no ESC and no `\`, so its shadow is itself.
+        scratch.coded = !plain && escape.is_some_and(|first| field::shadows(text, first));
         let out = read(scratch);
         scratch.spellings.set_plain(walked);
         out
@@ -2091,8 +2102,7 @@ impl Scrubber {
         // The tokens each layer writes, which the PII layer reads as one
         // character each.
         let mut written = Written::default();
-        // Plain text has no ESC and no `\`, so its shadow is itself.
-        written.coded = !scratch.spellings.plain() && field::shadows(text);
+        written.coded = scratch.coded;
         let secret = match secrets {
             Secrets::Read(name) => {
                 through_shadow(text, &mut written, report, |read, written, report| {
@@ -2317,7 +2327,16 @@ impl Scrubber {
             return pairs;
         }
         let (seen, memo) = (&mut scratch.pii_seen, &mut scratch.keys);
-        through_shadow(current, written, report, |read, written, report| {
+        // Most text holds no code, and its gate is read here rather than in a closure.
+        if !written.coded {
+            return c
+                .pii_gate
+                .may_find(current.as_bytes())
+                .then(|| self.scrub_pii_str(current, (seen, memo), key, report, written, unit))
+                .flatten()
+                .or(pairs);
+        }
+        through_coded(current, written, report, &mut |read, written, report| {
             c.pii_gate
                 .may_find(read.as_bytes())
                 .then(|| {
@@ -3909,18 +3928,29 @@ fn shift_back<'s>(
 /// code is read twice: with each code dropped, so a value it splits reads as a
 /// terminal shows it, then what that left with each blanked, so a code that
 /// alone sets a value apart still bounds it. Each read masks what it finds.
+#[inline]
 fn through_shadow<T: field::Shadowed + ?Sized>(
     text: &T,
     written: &mut Written,
     report: &mut Report,
     mut layer: impl FnMut(&T, &mut Written, &mut Report) -> Option<T::Owned>,
 ) -> Option<T::Owned> {
-    let shadow = if written.coded {
-        text.shadow(field::Form::Dropped)
-    } else {
-        None
-    };
-    let Some((read, codes)) = shadow else {
+    if !written.coded {
+        return layer(text, written, report);
+    }
+    through_coded(text, written, report, &mut layer)
+}
+
+/// [`through_shadow`] for a text that may hold a code. Out of line, so a text
+/// with none calls its layer in place.
+#[inline(never)]
+fn through_coded<T: field::Shadowed + ?Sized>(
+    text: &T,
+    written: &mut Written,
+    report: &mut Report,
+    layer: &mut dyn FnMut(&T, &mut Written, &mut Report) -> Option<T::Owned>,
+) -> Option<T::Owned> {
+    let Some((read, codes)) = text.shadow(field::Form::Dropped) else {
         return layer(text, written, report);
     };
     if !codes.iter().any(|(place, _)| place.is_empty()) {

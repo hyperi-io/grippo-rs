@@ -511,11 +511,18 @@ impl CredentialMatcher {
     /// is also read decoded, so `%70assword` spells `password`.
     fn may_name_in_text(&self, text: &str, plain: bool) -> bool {
         let bytes = text.as_bytes();
-        self.may_name_in(text, plain)
-            || (has_encoded_bracket(bytes)
-                && (self.starts.may_hold_folded(bytes, Fold::Alnum)
-                    || self.may_hold_decoded(text, true, has_letter_escape(bytes))))
-            || (has_key_percent(bytes) && self.may_name_in(&decoded_key(text), false))
+        if self.may_name_in(text, plain) {
+            return true;
+        }
+        // Both readings below need a `%`, so one search rules both out.
+        let Some(first) = memchr::memchr(b'%', bytes) else {
+            return false;
+        };
+        let escaped = &bytes[first..];
+        (has_encoded_bracket(escaped)
+            && (self.starts.may_hold_folded(bytes, Fold::Alnum)
+                || self.may_hold_decoded(text, true, has_letter_escape(bytes))))
+            || (has_key_percent(escaped) && self.may_name_in(&decoded_key(text), false))
     }
 
     /// The terms that end in the last letter or digit of `name`.
@@ -2019,7 +2026,9 @@ fn mask_header_schemes<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> Co
         }
         match bytes.get(from) {
             // A blank past ASCII, such as U+00A0, and a terminal code may come before the scheme too.
-            Some(&b) if !b.is_ascii() || matches!(b, 0x1b | b'\\') => {
+            Some(&b)
+                if !b.is_ascii() || (matches!(b, 0x1b | b'\\') && code_len(&bytes[from..]) > 0) =>
+            {
                 from = skip_gap(text, from, is_blank);
             }
             Some(&b) if opens_scheme(b) => {}
@@ -5988,6 +5997,26 @@ pub(crate) fn is_plain(text: &[u8]) -> bool {
     let mut tail = [b' '; 8];
     tail[..rest.len()].copy_from_slice(rest);
     whole && plain_word(u64::from_le_bytes(tail))
+}
+
+/// [`is_plain`], and where the first `\` or ESC of a text that isn't sits, from
+/// one search, so a text with one is never searched for it again.
+pub(crate) fn plain_and_escape(text: &[u8]) -> (bool, Option<usize>) {
+    if text.len() < SHORT {
+        let plain = is_plain(text);
+        let escape = if plain {
+            None
+        } else {
+            memchr::memchr2(b'\\', 0x1b, text)
+        };
+        return (plain, escape);
+    }
+    let escape = memchr::memchr2(b'\\', 0x1b, text);
+    #[cfg(test)]
+    if plain_forced_off() {
+        return (false, escape);
+    }
+    (escape.is_none() && text.is_ascii(), escape)
 }
 
 /// Whether none of the eight bytes of `word` is past ASCII, `\` or ESC.
