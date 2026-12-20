@@ -391,6 +391,8 @@ fn string_after(bytes: &[u8], open: usize, quote: &[u8]) -> Result<(), usize> {
         let after = match bytes.get(at) {
             _ if bytes[at..].starts_with(quote) => return Ok(()),
             _ if bytes[open] == b'{' => return Err(at),
+            // An object in the array opens with its first key, a string.
+            Some(b'{') if bytes[skip_space(bytes, at + 1)..].starts_with(quote) => return Ok(()),
             Some(b'[') => {
                 depth += 1;
                 at = skip_space(bytes, at + 1);
@@ -486,17 +488,27 @@ pub(in crate::sub::scrub::scrub) trait Shadowed: ToOwned {
 
 /// What [`blanks`] read of the last text a shadow was built from: the text, and
 /// each blank in it with whether it is a terminal code, which the dropped form drops.
-#[derive(Debug, Default, Clone)]
+/// The text and its blanks are only ever kept or dropped together.
+#[derive(Debug, Default)]
 pub(in crate::sub::scrub::scrub) struct BlankCache {
     text: Vec<u8>,
     spans: Vec<(Range<usize>, bool)>,
 }
 
+impl Clone for BlankCache {
+    /// An empty cache: a copy of the state it sits in reads its texts afresh.
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
 impl BlankCache {
-    /// Drops each buffer grown past [`crate::sub::core::lease::KEEP_BYTES`].
+    /// Drops both buffers once either has grown past [`crate::sub::core::lease::KEEP_BYTES`].
     pub(in crate::sub::scrub::scrub) fn trim(&mut self) {
-        crate::sub::core::lease::trim(&mut self.text);
-        crate::sub::core::lease::trim(&mut self.spans);
+        let room = self.text.capacity() + self.spans.capacity() * size_of::<(Range<usize>, bool)>();
+        if room > crate::sub::core::lease::KEEP_BYTES {
+            *self = Self::default();
+        }
     }
 
     /// The blanks of `bytes`, read once for as long as the cache holds those bytes.

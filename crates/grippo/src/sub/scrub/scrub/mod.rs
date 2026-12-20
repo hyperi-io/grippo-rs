@@ -3966,18 +3966,17 @@ fn through_coded<T: field::Shadowed + ?Sized>(
     if !codes.iter().any(|(place, _)| place.is_empty()) {
         return read_shadow(text, &read, codes, written, |r, w| layer(r, w, report));
     }
-    let [mut first, mut second] = report.take_rereads();
-    let joined = read_shadow(text, &read, codes, written, |r, w| layer(r, w, &mut first));
+    let mut rereads = report.take_rereads();
+    let [first, second] = &mut *rereads;
+    let joined = read_shadow(text, &read, codes, written, |r, w| layer(r, w, first));
     let current = joined.as_ref().map_or(text, Borrow::borrow);
     let bounded = current
         .shadow(field::Form::Blanked, &mut written.blanks)
         .and_then(|(read, codes)| {
-            read_shadow(current, &read, codes, written, |r, w| {
-                layer(r, w, &mut second)
-            })
+            read_shadow(current, &read, codes, written, |r, w| layer(r, w, second))
         });
-    report.absorb_reread(&first, &second);
-    report.put_rereads([first, second]);
+    report.absorb_reread(first, second);
+    report.put_rereads(rereads);
     bounded.or(joined)
 }
 

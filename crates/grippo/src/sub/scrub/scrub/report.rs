@@ -182,17 +182,16 @@ impl Report {
 
     /// Two cleared reports for the two reads of one text, those
     /// [`Report::put_rereads`] gave back when there are any.
-    pub(super) fn take_rereads(&mut self) -> [Self; 2] {
-        self.rereads.take().map_or_else(
-            || [0, 1].map(|_| Self::new(Arc::clone(&self.rules), self.owner)),
-            |pair| *pair,
-        )
+    pub(super) fn take_rereads(&mut self) -> Box<[Self; 2]> {
+        self.rereads.take().unwrap_or_else(|| {
+            Box::new([0, 1].map(|_| Self::new(Arc::clone(&self.rules), self.owner)))
+        })
     }
 
     /// Keeps `pair`, cleared, for the next [`Report::take_rereads`].
-    pub(super) fn put_rereads(&mut self, mut pair: [Self; 2]) {
+    pub(super) fn put_rereads(&mut self, mut pair: Box<[Self; 2]>) {
         pair.iter_mut().for_each(Self::clear);
-        self.rereads = Some(Box::new(pair));
+        self.rereads = Some(pair);
     }
 
     /// Zero every count.
