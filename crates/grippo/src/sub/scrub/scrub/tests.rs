@@ -10811,10 +10811,10 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
     }
 }
 
-/// A credential name in JSON held in a JSON string, its `\u` escape or a `\!` at its end doubled
-/// by the outer string, masks through the text layer as through the JSON layer, and a second
-/// scrub changes nothing. A doubled escape that spells no term, and one outside such a string,
-/// keep their text.
+/// A credential name in JSON held in a JSON string, its `\u` escape, a `\!` at its end or a
+/// terminal code doubled by the outer string, masks through the text layer as through the JSON
+/// layer, and a second scrub changes nothing. A doubled escape that spells no term, and one
+/// outside such a string, keep their text.
 #[test]
 fn a_name_in_json_held_in_a_string_reads_its_doubled_escapes() {
     const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
@@ -10828,7 +10828,13 @@ fn a_name_in_json_held_in_a_string_reads_its_doubled_escapes() {
         s.scrub_json(t.as_bytes())
             .map(|b| String::from_utf8(b).unwrap())
     };
-    for name in [r"\\u0070assword", r"pa\\u0073sword", r"password\\!"] {
+    for name in [
+        r"\\u0070assword",
+        r"pa\\u0073sword",
+        r"password\\!",
+        r"pass\\u001b[1mword",
+        r"password\\u001b[0m",
+    ] {
         let line = format!(r#"{{"msg":"{{\"{name}\":\"S3cretValue123\"}}"}}"#);
         let want = format!(r#"{{"msg":"{{\"{name}\":\"{M}\"}}"}}"#);
         assert_eq!(text(&line).as_deref(), Some(want.as_str()), "{line:?}");
@@ -10839,8 +10845,9 @@ fn a_name_in_json_held_in_a_string_reads_its_doubled_escapes() {
     let user = r#"{"msg":"{\"user\\u0041\":\"S3cretValue123\"}"}"#;
     assert_eq!(text(user), None);
     assert_eq!(json(user), None);
-    // Outside a string, `\\!` is an escaped `\` and a bare `!`.
+    // Outside a string, `\\!` is an escaped `\` and a bare `!`, and `\\u001b[1m` opens no code.
     assert_eq!(text(r"password\\!=S3cretValue123"), None);
+    assert_eq!(text(r"pass\\u001b[1mword=S3cretValue123"), None);
 }
 
 /// Through every layer, a value a terminal code sits next to masks as it does

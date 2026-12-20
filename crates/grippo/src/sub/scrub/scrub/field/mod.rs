@@ -2921,7 +2921,7 @@ fn next_head(text: &str, from: usize, separator: Separator) -> Option<Head> {
                 InQuote::Outside
             };
             let tail = escaped_tail(&bytes[from..key_end], quote);
-            let key = key_len(text, from, key_end - tail);
+            let key = key_len(text, from, key_end - tail, quote);
             if key == 0 {
                 continue;
             }
@@ -3241,7 +3241,7 @@ fn escaped_key_start(text: &str, from: usize, mut start: usize, quote: InQuote) 
             return start;
         }
         let at = start - lead;
-        start = at - key_len(text, from, at);
+        start = at - key_len(text, from, at, quote);
     }
 }
 
@@ -3276,7 +3276,7 @@ fn bracketed(
             .next_back()
             .filter(|&c| matches!(c, '\'' | '"'));
         let name_end = inner_end - quote.map_or(0, char::len_utf8);
-        let mut name_start = name_end - key_len(text, from, name_end);
+        let mut name_start = name_end - key_len(text, from, name_end, InQuote::Outside);
         // An encoded `%5B` reads back as a name starting `5B`.
         if text[name_start..name_end].len() >= 2
             && text.as_bytes()[name_start..name_start + 2].eq_ignore_ascii_case(b"5b")
@@ -3306,7 +3306,7 @@ fn bracketed(
     if end == key_end || (name.is_none() && separator == Separator::Colon) {
         return None;
     }
-    let start = end - key_len(text, from, end);
+    let start = end - key_len(text, from, end, InQuote::Outside);
     let name = name.or_else(|| (start < end).then_some((start, end)))?;
     Some((start, name))
 }
@@ -3436,7 +3436,7 @@ fn trim_gap_end(text: &str, gap: fn(char) -> bool) -> &str {
     let mut rest = text;
     loop {
         let trimmed = rest.trim_end_matches(gap);
-        let sgr = code_before(trimmed.as_bytes());
+        let sgr = code_before(trimmed.as_bytes(), InQuote::Outside);
         if sgr == 0 {
             return trimmed;
         }
@@ -3446,7 +3446,7 @@ fn trim_gap_end(text: &str, gap: fn(char) -> bool) -> &str {
 
 /// Where `text[from..end]` ends without the terminal codes at its end.
 fn before_codes(text: &str, from: usize, mut end: usize) -> usize {
-    while let code @ 1.. = code_before(&text.as_bytes()[from..end]) {
+    while let code @ 1.. = code_before(&text.as_bytes()[from..end], InQuote::Outside) {
         end -= code;
     }
     end
@@ -3477,16 +3477,17 @@ fn spaced_gap(text: &str, from: usize, gap: fn(char) -> bool) -> Option<usize> {
 }
 
 /// The bytes of the key that ends `text[from..end]`: key characters, `\uXXXX`
-/// escapes and terminal codes, read from the end, stopping after a
-/// URL escape of a character no key holds, wherever it starts.
-fn key_len(text: &str, from: usize, end: usize) -> usize {
+/// escapes and terminal codes, as [`code_before`] reads them in the string
+/// `quote` names, read from the end, stopping after a URL escape of a
+/// character no key holds, wherever it starts.
+fn key_len(text: &str, from: usize, end: usize, quote: InQuote) -> usize {
     let before = &text[from..end];
     let mut rest = before;
     loop {
         if url_break_before(&text[..from + rest.len()]) {
             return before.len() - rest.len();
         }
-        let escape = escape_before(rest).max(code_before(rest.as_bytes()));
+        let escape = escape_before(rest).max(code_before(rest.as_bytes(), quote));
         if escape > 0 {
             rest = &rest[..rest.len() - escape];
         } else if let Some(c) = rest.chars().next_back().filter(|&c| is_key_char(c)) {
@@ -5094,7 +5095,7 @@ fn spaced_start(text: &str, floor: usize, start: usize) -> Option<usize> {
         else {
             break;
         };
-        let word = key_len(text, floor, space);
+        let word = key_len(text, floor, space, InQuote::Outside);
         let word_start = space - word;
         // A word cut off at `floor` is no word of the name.
         let cut = word_start == floor && text[..floor].chars().next_back().is_some_and(is_key_char);

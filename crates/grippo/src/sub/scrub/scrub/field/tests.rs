@@ -3124,7 +3124,7 @@ fn next_head_by_words(text: &str, from: usize, separator: Separator) -> Option<H
         }
         // A terminal code read from `from` on is a unit of the key it sits in, whatever its last byte.
         let after_key = (text[..start].chars().next_back().is_some_and(is_key_char)
-            || code_before(&text.as_bytes()[from..start]) > 0)
+            || code_before(&text.as_bytes()[from..start], InQuote::Outside) > 0)
             && !url_break_before(&text[..start]);
         let unit = key_unit(&text[start..]);
         if unit == 0 {

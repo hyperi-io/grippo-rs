@@ -25,7 +25,7 @@ use std::sync::LazyLock;
 use aho_corasick::packed;
 use unicode_security::confusable_detection::skeleton as confusable;
 
-use super::is_ignorable;
+use super::{InQuote, is_ignorable};
 use crate::sub::core::space::skip_space;
 use crate::sub::scrub::scrub::classes::{class_ranges, range_of};
 
@@ -128,14 +128,16 @@ const fn is_intermediate(b: u8) -> bool {
     matches!(b, 0x20..=0x2f)
 }
 
-/// The length of the terminal code, as [`code_len`] reads one, ending `bytes`, or 0.
+/// The length of the terminal code, as [`code_len`] reads one, ending `bytes`, or 0. In a `\"`
+/// string inside another, as `quote` says, a `\\u001b[` the outer string doubles opens one too,
+/// and the length counts from its last `\`.
 #[inline]
-pub(super) fn code_before(bytes: &[u8]) -> usize {
+pub(super) fn code_before(bytes: &[u8], quote: InQuote) -> usize {
     // A code's last two bytes are a `[`, parameter or intermediate byte, all
     // under 0x40 but `[`, and a final byte: a letter before a letter settles it.
     match *bytes {
         [.., before, last] if (before < 0x40 || before == b'[') && is_final(last) => {
-            code_ending(bytes)
+            code_ending(bytes, quote)
         }
         _ => 0,
     }
@@ -143,7 +145,7 @@ pub(super) fn code_before(bytes: &[u8]) -> usize {
 
 /// [`code_before`] once its last two bytes may end a code.
 #[inline(never)]
-fn code_ending(bytes: &[u8]) -> usize {
+fn code_ending(bytes: &[u8], quote: InQuote) -> usize {
     let mut head = &bytes[..bytes.len() - 1];
     for held in [is_intermediate, is_param] {
         let run = head.iter().rev().take_while(|&&b| held(b)).count();
@@ -152,7 +154,9 @@ fn code_ending(bytes: &[u8]) -> usize {
     let open = if head.ends_with(b"\x1b[") {
         2
     } else if head.ends_with(b"\\u001b[") || head.ends_with(b"\\u001B[") {
-        if !escapes(&head[..head.len() - 6]) {
+        let run = super::backslash_run(&head[..head.len() - 6]);
+        let doubled = quote == InQuote::Escaped && super::escaped_when_decoded(run);
+        if run.is_multiple_of(2) && !doubled {
             return 0;
         }
         7
