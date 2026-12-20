@@ -648,8 +648,7 @@ fn foreign_arms(arms: &mut Vec<Arm>) {
                 })
                 .sum::<u64>()
         };
-        let theirs = move || {
-            let text = expanded(&[pattern])[0];
+        let search = move |text: &'static str| {
             let regex = Regex::new(text).unwrap();
             let mut caps = regex.create_captures();
             let info = caps.group_info().clone();
@@ -664,12 +663,16 @@ fn foreign_arms(arms: &mut Vec<Arm>) {
                 })
                 .sum::<u64>()
         };
+        let theirs = move || search(expanded(&[pattern])[0]);
         cold::push(arms, name, Some(cold::want(theirs)), ours);
-        cold::push(
+        cold::push_with(
             arms,
             &format!("{name}-regex"),
             Some(cold::want(ours)),
-            theirs,
+            move || {
+                let text = expanded(&[pattern])[0];
+                Box::new(move || search(text))
+            },
         );
     }
 }

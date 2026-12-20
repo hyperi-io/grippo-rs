@@ -2966,11 +2966,11 @@ fn a_line_the_stock_code_cant_settle_never_fits_a_first_try() {
     assert!(fits.is_empty(), "{fits:#?}");
 }
 
-/// Each stock field's regex is parsed once for the process, and every read of it gets that
-/// tree, equal to a fresh parse.
+/// Each stock field's regex, the option variants' too, is parsed once for the process, and every
+/// read of it gets that tree, equal to a fresh parse.
 #[test]
 fn a_field_regex_is_parsed_once_for_the_process() {
-    for field in crate::sub::grok::field::FIELDS {
+    for field in crate::sub::grok::field::every() {
         let fresh = regex_syntax::parse(&crate::sub::grok::field::Edge::relaxed(field.regex)).ok();
         let first = super::plan::field_hir(field.regex).ok();
         let again = super::plan::field_hir(field.regex).ok();
