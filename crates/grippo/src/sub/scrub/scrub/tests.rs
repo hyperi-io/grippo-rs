@@ -10988,6 +10988,38 @@ fn a_separator_inside_a_quoted_name_is_part_of_it() {
     }
 }
 
+/// A credential name in typographic quotes reads to its opening quote as one in `"` does, in each
+/// pairing languages write, with a `:` inside it taking the separator after the closing quote. A
+/// second scrub changes nothing. Such a name that spells no term keeps its text.
+#[test]
+fn a_name_in_typographic_quotes_reads_as_a_quoted_name() {
+    const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
+    let v = "S3cretValue123"; // nosemgrep gitleaks:allow
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let mut text = |t: &str| {
+        s.scrub_text_with(t.as_bytes(), &mut scratch, &mut report)
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    for (open, close) in [
+        ('\u{201c}', '\u{201d}'),
+        ('\u{2018}', '\u{2019}'),
+        ('\u{201e}', '\u{201c}'),
+        ('\u{ab}', '\u{bb}'),
+        ('\u{bb}', '\u{ab}'),
+        ('\u{300c}', '\u{300d}'),
+    ] {
+        for name in ["password", "password!", "my password!", "password:"] {
+            let line = format!("{open}{name}{close}: {v}");
+            let want = format!("{open}{name}{close}: {M}");
+            assert_eq!(text(&line).as_deref(), Some(want.as_str()), "{line:?}");
+            assert_eq!(text(&want), None, "{want:?}");
+        }
+        let user = format!("{open}user!{close}: {v}");
+        assert_eq!(text(&user), None, "{user:?}");
+    }
+}
+
 /// Through every layer, a value a terminal code sits next to masks as it does
 /// with none: the secret and PII layers read a shadow of the text with each
 /// code dropped, and each code outside a value stays where it was. A second

@@ -3254,7 +3254,11 @@ proptest::proptest! {
                 let head = next_head(&text, from, separator);
                 if let Some(h) = head.filter(|h| h.start == h.key_end) {
                     proptest::prop_assert!(
-                        h.quoted < h.start && text[..h.quoted].ends_with(['"', '\'']),
+                        h.quoted < h.start
+                            && text[..h.quoted]
+                                .chars()
+                                .next_back()
+                                .is_some_and(|c| matches!(c, '"' | '\'') || opens_typographic(c)),
                         "{:?} from {} {:?}", text, from, separator
                     );
                     continue;

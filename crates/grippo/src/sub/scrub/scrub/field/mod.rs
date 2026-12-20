@@ -2704,6 +2704,43 @@ fn is_key_char(c: char) -> bool {
                 || matches!(c, '\u{fffd}' | '\u{f0000}'..='\u{ffffd}')))
 }
 
+/// Whether `open` opens a string that `close` closes: the same ASCII quote, or
+/// typographic quotes in an order a language writes them, as U+201C and
+/// U+201D, U+201E and U+201C, guillemets either way round, and corner brackets.
+const fn pairs(open: char, close: char) -> bool {
+    matches!(
+        (open, close),
+        ('"', '"')
+            | ('\'', '\'')
+            | ('\u{201c}' | '\u{201d}' | '\u{201e}', '\u{201d}')
+            | ('\u{201c}' | '\u{201e}', '\u{201c}')
+            | ('\u{2018}' | '\u{2019}' | '\u{201a}', '\u{2019}')
+            | ('\u{ab}' | '\u{bb}', '\u{ab}' | '\u{bb}')
+            | ('\u{2039}' | '\u{203a}', '\u{2039}' | '\u{203a}')
+            | ('\u{300c}', '\u{300d}')
+            | ('\u{300e}', '\u{300f}')
+    )
+}
+
+/// A typographic quote that may open a string [`pairs`] closes.
+const fn opens_typographic(c: char) -> bool {
+    matches!(
+        c,
+        '\u{201c}'
+            | '\u{201d}'
+            | '\u{201e}'
+            | '\u{2018}'
+            | '\u{2019}'
+            | '\u{201a}'
+            | '\u{ab}'
+            | '\u{bb}'
+            | '\u{2039}'
+            | '\u{203a}'
+            | '\u{300c}'
+            | '\u{300e}'
+    )
+}
+
 /// A quote that may close a key or a value.
 const fn is_closing_quote(c: char) -> bool {
     matches!(
@@ -2929,8 +2966,7 @@ fn next_head(text: &str, from: usize, separator: Separator) -> Option<Head> {
                 let key = key_len(text, from, key_end - tail, in_quote);
                 let start = key_end - tail - key;
                 let quoted = quote
-                    .and_then(|q| u8::try_from(q).ok())
-                    .and_then(|q| quoted_key_start(bytes, from, start, key_end, q, escaped))
+                    .and_then(|q| quoted_key_start(text, from, start, key_end, q, escaped))
                     .unwrap_or(start);
                 if key == 0 && quoted == start {
                     continue;
@@ -2961,20 +2997,56 @@ fn next_head(text: &str, from: usize, separator: Separator) -> Option<Head> {
 }
 
 /// Whether the key read back to `start` and ending at `key_end` with no quote
-/// of its own sits in a `"` or `'` string that closes after it and before
-/// another separator, as `password` of `"password:":` does. That string is
-/// the key, and the separator after the key read is part of it.
+/// of its own sits in a quoted string that closes after it and before another
+/// separator, as `password` of `"password:":` does. That string is the key,
+/// and the separator after the key read is part of it.
 fn in_quoted_key(text: &str, from: usize, start: usize, key_end: usize) -> bool {
     let bytes = text.as_bytes();
     let floor = from.max(start.saturating_sub(QUOTED_KEY_MAX));
-    let Some(found) = memchr::memrchr3(b'"', b'\'', b'\n', &bytes[floor..start]) else {
-        return false;
-    };
-    let open = floor + found;
-    let quote = bytes[open];
-    if quote == b'\n' {
-        return false;
+    let mut end = start;
+    while end > floor {
+        let ascii = memchr::memrchr3(b'"', b'\'', b'\n', &bytes[floor..end]);
+        // The lead bytes of the typographic quotes.
+        let wide = memchr::memrchr3(0xC2, 0xE2, 0xE3, &bytes[floor..end]);
+        let Some(found) = ascii.max(wide) else {
+            return false;
+        };
+        let open = floor + found;
+        match bytes[open] {
+            b'\n' => return false,
+            b'"' | b'\'' => return ascii_key_closes(text, from, open, key_end),
+            _ => match text[open..].chars().next() {
+                Some(quote) if opens_typographic(quote) => {
+                    let ceiling =
+                        text.floor_char_boundary(bytes.len().min(key_end + QUOTED_KEY_MAX));
+                    return text[key_end..ceiling]
+                        .char_indices()
+                        .find(|&(_, c)| c == '\n' || pairs(quote, c))
+                        .is_some_and(|(i, c)| {
+                            c != '\n' && separator_follows(text, key_end + i + c.len_utf8())
+                        });
+                }
+                _ => end = open,
+            },
+        }
     }
+    false
+}
+
+/// Whether a separator follows the blanks at `at`.
+fn separator_follows(text: &str, at: usize) -> bool {
+    let bytes = text.as_bytes();
+    let after = skip_gap(text, at, is_gap);
+    separator_len(bytes, after, Separator::Colon).is_some()
+        || separator_len(bytes, after, Separator::Equals).is_some()
+}
+
+/// As [`in_quoted_key`] for the `"` or `'` at `open`: whether the string it
+/// opens closes after `key_end`, with an even run of backslashes, or for a
+/// `\"` as many as it has, and a separator follows the close.
+fn ascii_key_closes(text: &str, from: usize, open: usize, key_end: usize) -> bool {
+    let bytes = text.as_bytes();
+    let quote = bytes[open];
     let run = backslash_run(&bytes[from..open]);
     let ceiling = bytes.len().min(key_end + QUOTED_KEY_MAX);
     let mut search = key_end;
@@ -2992,9 +3064,7 @@ fn in_quoted_key(text: &str, from: usize, start: usize, key_end: usize) -> bool 
             close_run == run
         };
         if closes {
-            let after = skip_gap(text, close + 1, is_gap);
-            return separator_len(bytes, after, Separator::Colon).is_some()
-                || separator_len(bytes, after, Separator::Equals).is_some();
+            return separator_follows(text, close + 1);
         }
         search = close + 1;
     }
@@ -3561,19 +3631,29 @@ const QUOTED_KEY_MAX: usize = 256;
 ///
 /// An opening `\"` has as many backslashes as the closing one when `escaped`,
 /// else an opening quote has an even run, so `\"` inside the key is skipped.
-/// `None` for a quote other than `"` or `'`, or when a line break or
-/// [`QUOTED_KEY_MAX`] bytes come first.
+/// A typographic quote opens with one [`pairs`] closes with it. `None` for any
+/// other quote, or when a line break or [`QUOTED_KEY_MAX`] bytes come first.
 fn quoted_key_start(
-    bytes: &[u8],
+    text: &str,
     from: usize,
     start: usize,
     key_end: usize,
-    quote: u8,
+    quote: char,
     escaped: bool,
 ) -> Option<usize> {
-    if !matches!(quote, b'"' | b'\'') {
-        return None;
+    if !quote.is_ascii() {
+        let floor = text.ceil_char_boundary(from.max(key_end.saturating_sub(QUOTED_KEY_MAX)));
+        let (i, c) = text
+            .get(floor..start)?
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| matches!(c, '\n' | '\r') || pairs(c, quote))?;
+        return pairs(c, quote).then_some(floor + i + c.len_utf8());
     }
+    let bytes = text.as_bytes();
+    let Ok(quote @ (b'"' | b'\'')) = u8::try_from(quote) else {
+        return None;
+    };
     let close = escaped.then(|| backslash_run(&bytes[from..=key_end]));
     let opens = |at: usize| {
         let run = backslash_run(&bytes[from..at]);
