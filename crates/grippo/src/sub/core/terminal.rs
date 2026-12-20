@@ -11,8 +11,10 @@
 //! text, so a line that was coloured or highlighted on its way here reads as
 //! the line without them.
 
-#[cfg(feature = "format-leef")]
+#[cfg(any(feature = "format-leef", feature = "format-cef"))]
 use memchr::memchr_iter;
+#[cfg(feature = "format-syslog")]
+use memchr::memrchr;
 
 /// The byte that opens a control sequence.
 pub(crate) const ESC: u8 = 0x1b;
@@ -63,7 +65,7 @@ pub(crate) fn after_codes(mut bytes: &[u8]) -> &[u8] {
 }
 
 /// `bytes` with every control sequence taken out, or `None` when it holds none.
-#[cfg(feature = "format-leef")]
+#[cfg(any(feature = "format-leef", feature = "format-cef"))]
 pub(crate) fn stripped(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut out: Option<Vec<u8>> = None;
     let mut copied = 0;
@@ -84,7 +86,7 @@ pub(crate) fn stripped(bytes: &[u8]) -> Option<Vec<u8>> {
 
 /// Where byte `at` of the bytes [`stripped`] gives for `bytes` sits in `bytes`,
 /// past any codes in front of it.
-#[cfg(feature = "format-leef")]
+#[cfg(any(feature = "format-leef", feature = "format-cef"))]
 pub(crate) fn unstripped_offset(bytes: &[u8], at: usize) -> usize {
     let (mut from, mut kept) = (0, 0);
     loop {
@@ -97,6 +99,28 @@ pub(crate) fn unstripped_offset(bytes: &[u8], at: usize) -> usize {
             n => from += n,
         }
     }
+}
+
+/// `bytes` less the control sequences it ends with, and the line ends and NULs
+/// around them. `bytes` itself when it ends with no control sequence.
+#[cfg(feature = "format-syslog")]
+pub(crate) fn trim_end_codes(bytes: &[u8]) -> &[u8] {
+    let mut end = bytes.len();
+    let mut removed = false;
+    loop {
+        while end > 0 && matches!(bytes[end - 1], b'\n' | b'\r' | 0) {
+            end -= 1;
+        }
+        let Some(at) = memrchr(ESC, &bytes[..end]) else {
+            break;
+        };
+        if code_len(&bytes[at..end]) != end - at {
+            break;
+        }
+        end = at;
+        removed = true;
+    }
+    if removed { &bytes[..end] } else { bytes }
 }
 
 #[cfg(test)]
@@ -143,7 +167,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "format-leef")]
+    #[cfg(any(feature = "format-leef", feature = "format-cef"))]
     #[test]
     fn stripping_takes_each_complete_code_and_maps_offsets_back() {
         let cases: &[(&[u8], Option<&[u8]>)] = &[
@@ -165,6 +189,26 @@ mod tests {
                 assert_eq!(bytes[from], byte, "{at:?} at {kept}");
             }
             assert_eq!(unstripped_offset(bytes, clean.len()), bytes.len());
+        }
+    }
+
+    #[cfg(feature = "format-syslog")]
+    #[test]
+    fn trailing_codes_are_trimmed_with_the_line_ends_between_them() {
+        let cases: &[(&[u8], &[u8])] = &[
+            (b"text\x1b[0m", b"text"),
+            (b"text\x1b[m\x1b[K\n", b"text"),
+            (b"text\n\x1b[0m\r\n", b"text"),
+            (b"text\x1b[0m more", b"text\x1b[0m more"),
+            (b"text\x1b[0", b"text\x1b[0"),
+            (b"text\n", b"text\n"),
+            (b"text", b"text"),
+            (b"\x1b[0m", b""),
+            (b"", b""),
+        ];
+        for &(bytes, want) in cases {
+            let at = String::from_utf8_lossy(bytes);
+            assert_eq!(trim_end_codes(bytes), want, "{at:?}");
         }
     }
 }

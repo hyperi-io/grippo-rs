@@ -117,8 +117,10 @@ The origin id, the second counter, the time of day, the XR node and a router wit
 Each of the three has its own escapes and header:
 
 - CEF reads the header and its `key=value` extension, escapes undone. In an extension value `\\`, `\=`, `\n` and `\r` are the spec's escapes. So a Windows path or `DOMAIN\user` sent with one backslash reads its `\n` and `\r` as line ends, and the sender writes `\\`.
-- LEEF 1.0 is tab-separated. LEEF 2.0 uses the separator its header gives: one character, or its code point as `xH` to `xHHHH`. A 2.0 header whose sixth field holds `=` has left the separator out, and a tab separates the attributes. A line with terminal colour codes, as `grep --color` or a log viewer writes them, reads as the line without them, and `auto` and `syslog` take it on a `LEEF:` that follows some.
+- LEEF 1.0 is tab-separated. LEEF 2.0 uses the separator its header gives: one character, or its code point as `xH` to `xHHHH`. A 2.0 header whose sixth field holds `=` has left the separator out, and a tab separates the attributes.
 - CRI is a container runtime log line. `auto` takes it on ` stdout F `, ` stdout P `, ` stderr F ` or ` stderr P ` in the first 64 bytes, with `:` allowed after the flag, as in `F:tag`. It sets `partial` for a `P` line and `tags` for any `:` tags after the first. The message goes on as a body.
+
+A CEF or LEEF line with terminal colour codes, as `grep --color` or a log viewer writes them, reads as the line without them, and `auto` and `syslog` take it on a marker that follows some. Syslog reads a header that follows some too.
 
 ## GELF, HEC and Beats
 

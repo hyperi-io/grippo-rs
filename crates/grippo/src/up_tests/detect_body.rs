@@ -251,17 +251,18 @@ fn candidates_limit_what_a_body_is_detected_as() {
     assert_eq!(read(&only_json, JSON).1, 2);
 }
 
-/// Real LEEF from the corpus, with terminal colour codes round the whole
-/// record and round each header and attribute field, is taken as LEEF and read
-/// as the plain record is, on its own and behind a syslog header.
-#[cfg(feature = "format-leef")]
-#[test]
-fn coloured_leef_is_detected_and_read_as_plain_leef() {
+/// Real records of the corpus format `tag`, which open `marker`, with
+/// terminal colour codes before the marker, round the whole record, round each
+/// header and attribute field and before a syslog header, are taken as `tag`
+/// and read as the plain record is, on their own and behind a syslog header.
+/// The LEEF lines keep their own header, and any other record gets
+/// `<134>Oct 30 16:05:55 fw01 `.
+fn assert_coloured_records_read_as_plain(tag: &str, marker: &[u8]) {
     use grippo_testkit::corpus;
     use memchr::memmem;
 
     type Colouring = fn(&[u8]) -> Vec<u8>;
-    let colourings: [(&str, Colouring); 2] = [
+    let colourings: [(&str, Colouring); 3] = [
         ("whole record", |rec| {
             [&b"\x1b[32m"[..], rec, b"\x1b[0m"].concat()
         }),
@@ -270,18 +271,49 @@ fn coloured_leef_is_detected_and_read_as_plain_leef() {
             let fields: Vec<&[u8]> = rec.split(|&b| b == b'|').collect();
             [&b"\x1b[34m"[..], &fields.join(&between[..]), b"\x1b[0m"].concat()
         }),
+        ("highlighted match", |rec| {
+            let at = rec.len() / 2;
+            [
+                &rec[..at],
+                b"\x1b[01;31m\x1b[K",
+                &rec[at..=at],
+                b"\x1b[m\x1b[K",
+                &rec[at + 1..],
+            ]
+            .concat()
+        }),
     ];
-    let leef = |readout: &Readout| -> Vec<(String, Vec<u8>)> {
-        let own = readout.2.iter().filter(|(n, _)| n.starts_with("leef."));
-        own.cloned().collect()
+    let own = |readout: &Readout| -> Vec<(String, Vec<u8>)> {
+        let prefix = format!("{tag}.");
+        let fields = readout.2.iter().filter(|(n, _)| n.starts_with(&prefix));
+        fields.cloned().collect()
     };
+    let bare_chains = [tag, "auto", "auto*"];
+    let wrapped_chains = [
+        "syslog",
+        &format!("syslog > {tag}"),
+        "syslog > auto",
+        "auto",
+        "auto*",
+    ];
     let (mut bare, mut behind_syslog) = (0, 0);
-    corpus::for_each_record("leef", |r| {
-        let at = memmem::find(r.bytes, b"LEEF:").expect("a LEEF record holds LEEF:");
-        let (header, rec) = r.bytes.split_at(at);
+    corpus::for_each_record(tag, |r| {
+        let Some(at) = memmem::find(r.bytes, marker) else {
+            return;
+        };
+        let (corpus_header, rec) = r.bytes.split_at(at);
+        let header = if tag == "leef" {
+            corpus_header
+        } else {
+            &b"<134>Oct 30 16:05:55 fw01 "[..]
+        };
+        let plain_line = [header, rec].concat();
+        if read_record(&plan(tag, true), rec).0.0 != ParseStatus::Parsed {
+            return;
+        }
         for (how, colour) in colourings {
             let coloured = colour(rec);
-            for chain in ["leef", "auto", "auto*"] {
+            for chain in bare_chains {
                 let compiled = plan(chain, true);
                 let want = read_record(&compiled, rec).0;
                 let got = read_record(&compiled, &coloured).0;
@@ -290,9 +322,14 @@ fn coloured_leef_is_detected_and_read_as_plain_leef() {
                 bare += 1;
             }
             let line = [header, &coloured].concat();
-            for chain in ["syslog", "syslog > leef", "syslog > auto", "auto", "auto*"] {
+            for chain in wrapped_chains {
                 let compiled = plan(chain, true);
-                let want = read_record(&compiled, r.bytes).0;
+                let want = read_record(&compiled, &plain_line).0;
+                // A syslog tag swallows a marker that follows it with a colon,
+                // as in `Barracuda CEF: 0|`, which a colour code in front stops.
+                if want.1 != 2 {
+                    continue;
+                }
                 let got = read_record(&compiled, &line).0;
                 assert_eq!(
                     (got.0, got.1),
@@ -300,17 +337,37 @@ fn coloured_leef_is_detected_and_read_as_plain_leef() {
                     "{how}, {chain}: {}",
                     r.at()
                 );
-                assert_eq!(want.1, 2, "{chain}: {}", r.at());
-                assert!(leef(&want).len() > 5, "{chain}: {want:?}");
-                assert_eq!(leef(&got), leef(&want), "{how}, {chain}: {}", r.at());
+                assert!(own(&want).len() > 5, "{chain}: {want:?}");
+                assert_eq!(own(&got), own(&want), "{how}, {chain}: {}", r.at());
                 behind_syslog += 1;
             }
+        }
+        // The colour code runs on in front of the syslog header, and the
+        // whole line is the colour's.
+        let before_header = [&b"\x1b[32m"[..], &plain_line, b"\x1b[0m"].concat();
+        for chain in ["syslog", "auto", "auto*"] {
+            let compiled = plan(chain, true);
+            let want = read_record(&compiled, &plain_line).0;
+            let got = read_record(&compiled, &before_header).0;
+            assert_eq!(got, want, "before the header, {chain}: {}", r.at());
         }
     });
     assert!(
         bare > 0 && behind_syslog > 0,
-        "no LEEF record in the corpus"
+        "no {tag} record in the corpus"
     );
+}
+
+#[cfg(feature = "format-leef")]
+#[test]
+fn coloured_leef_is_detected_and_read_as_plain_leef() {
+    assert_coloured_records_read_as_plain("leef", b"LEEF:");
+}
+
+#[cfg(feature = "format-cef")]
+#[test]
+fn coloured_cef_is_detected_and_read_as_plain_cef() {
+    assert_coloured_records_read_as_plain("cef", b"CEF:");
 }
 
 #[test]

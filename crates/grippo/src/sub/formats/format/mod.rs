@@ -18,6 +18,8 @@ pub mod beats;
 pub mod cef;
 #[cfg(feature = "format-cloud")]
 pub mod cloud;
+#[cfg(any(feature = "format-cef", feature = "format-leef"))]
+mod coloured;
 #[cfg(feature = "format-cri")]
 pub mod cri;
 #[cfg(feature = "format-csv")]

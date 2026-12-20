@@ -17,11 +17,11 @@ use std::ops::Range;
 
 use memchr::memchr2;
 
+use super::coloured::{self, Coloured, Lend};
 use crate::sub::core::path::{KeyRun, key_part_flagged};
+use crate::sub::core::terminal::after_codes;
 use crate::sub::core::tier::Tier;
-use crate::sub::parser::parse::{
-    FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, trim_end_by,
-};
+use crate::sub::parser::parse::{FieldSink, Hint, ParseError, Parsed, Parser, trim_end_by};
 use crate::sub::signature::signature::Signature;
 
 /// The header field names, in order.
@@ -57,7 +57,8 @@ impl Cef {
     pub fn new() -> Self {
         let signature = Signature::builder()
             .anchored(["CEF:"])
-            .verify(|span, _| header_ends(span).is_some())
+            .after_codes(true)
+            .verify(|span, _| header_ends(after_codes(span)).is_some())
             .build()
             .unwrap_or_else(|_| unreachable!("invariant: `CEF:` is a non-empty literal"));
         Self { signature }
@@ -65,20 +66,20 @@ impl Cef {
 }
 
 /// The end of each header field, the seventh being the start of the extension
-/// less one. `None` with fewer than seven unescaped `|`.
+/// less one. `None` with fewer than seven unescaped `|`. Each is found by a
+/// search for `|` or `\`, which crosses a field in one call.
 fn header_ends(span: &[u8]) -> Option<[usize; 7]> {
     let mut ends = [0; 7];
     let mut n = 0;
     let mut i = 4;
     while n < 7 {
-        match span.get(i)? {
-            b'\\' => i += 2,
-            b'|' => {
-                ends[n] = i;
-                n += 1;
-                i += 1;
-            }
-            _ => i += 1,
+        let at = i + memchr2(b'|', b'\\', span.get(i..)?)?;
+        if span[at] == b'|' {
+            ends[n] = at;
+            n += 1;
+            i = at + 1;
+        } else {
+            i = at + 2;
         }
     }
     Some(ends)
@@ -109,17 +110,17 @@ fn write_escaped(out: &mut dyn FieldSink<'_>, name: &str, bytes: &[u8], map: fn(
     });
 }
 
-/// Writes `bytes` under `name`, borrowed when it holds no backslash.
-fn write_unescaped<'a>(
+/// Writes `bytes` under `name` as `L` says when it holds no backslash.
+fn write_unescaped<'a, 'b, L: Lend<'a, 'b>>(
     out: &mut dyn FieldSink<'a>,
     name: &str,
-    bytes: &'a [u8],
+    bytes: &'b [u8],
     map: fn(u8) -> Option<u8>,
 ) {
     if bytes.contains(&b'\\') {
         write_escaped(out, name, bytes, map);
     } else {
-        out.field(name, FieldValue::borrowed(bytes, Hint::Text));
+        L::put(out, name, bytes);
     }
 }
 
@@ -315,15 +316,26 @@ impl Parser for Cef {
         input: &'a [u8],
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Parsed, ParseError> {
-        if !input.starts_with(b"CEF:") {
-            return Ok(Parsed::NoMatch);
-        }
+        coloured::parse::<Record>(input, out)
+    }
+}
+
+/// The CEF reader [`coloured::parse`] runs.
+struct Record;
+
+impl Coloured for Record {
+    const MARKER: &'static [u8] = b"CEF:";
+
+    fn read<'a, 'b, L: Lend<'a, 'b>>(
+        input: &'b [u8],
+        out: &mut dyn FieldSink<'a>,
+    ) -> Result<Parsed, ParseError> {
         let Some(ends) = header_ends(input) else {
             return Ok(Parsed::NoMatch);
         };
         let mut start = 4;
         for (name, end) in HEADER.iter().zip(ends) {
-            write_unescaped(out, name, &input[start..end], header_escape);
+            write_unescaped::<L>(out, name, &input[start..end], header_escape);
             start = end + 1;
         }
         let (from, tail) = extension(input, &ends);
@@ -336,7 +348,7 @@ impl Parser for Cef {
             if pair.escaped {
                 write_escaped(out, &name, value, value_escape);
             } else {
-                out.field(&name, FieldValue::borrowed(value, Hint::Text));
+                L::put(out, &name, value);
             }
         }
         Ok(Parsed::Done)
@@ -348,6 +360,7 @@ mod tests {
     use std::borrow::Cow;
 
     use super::*;
+    use crate::sub::parser::parse::FieldValue;
 
     /// `bytes` unescaped, borrowed when it holds no backslash.
     fn unescape(bytes: &[u8], map: fn(u8) -> Option<u8>) -> FieldValue<'_> {
@@ -625,6 +638,62 @@ mod tests {
         Some(fields)
     }
 
+    /// Real CEF from the corpus, wrapped in colour codes anywhere a terminal
+    /// writes them, reads as the same record without them.
+    #[test]
+    fn coloured_corpus_records_read_as_the_plain_ones() {
+        let by_name = |line: &[u8]| {
+            read(line).map(|fields| {
+                fields
+                    .into_iter()
+                    .map(|(name, value, _)| (name, value))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let mut records = 0;
+        grippo_testkit::corpus::for_each_record("cef", |r| {
+            let Some(at) = memchr::memmem::find(r.bytes, b"CEF:") else {
+                return;
+            };
+            let rec = &r.bytes[at..];
+            let Some(plain) = by_name(rec) else { return };
+            let attrs_at = header_ends(rec).map_or(rec.len(), |ends| ends[6] + 1);
+            for (place, line) in super::super::coloured::colourings(rec, attrs_at) {
+                assert_eq!(by_name(&line).as_ref(), Some(&plain), "{place}: {}", r.at());
+            }
+            records += 1;
+        });
+        assert!(records > 0, "no CEF record in the corpus");
+    }
+
+    /// What a colour code does to a record that holds one: nothing a reader
+    /// sees, and no code the reader can't tell is one.
+    #[test]
+    fn colour_codes_change_a_read_only_where_they_are_codes() {
+        // (line, a field it reads, when it reads)
+        let cases: &[(&str, Option<(&str, &str)>)] = &[
+            ("\x1b[32mCEF:0|V|P|1|E|n|5|a=1", Some(("a", "1"))),
+            ("CEF:0|V|P|1|E|n|5|a=1\x1b[0m", Some(("a", "1"))),
+            ("CEF:0|V|P|1|E|n|5|a=x\x1b[31", Some(("a", "x\x1b[31"))),
+            (
+                "CEF:\x1b[1m0\x1b[0m|V|P|1|E|n|5|a=1",
+                Some(("version", "0")),
+            ),
+            ("CE\x1b[0mF:0|V|P|1|E|n|5|a=1", None),
+            ("\x1b[0mLEEF:1.0|V|P|1|E|a=1", None),
+            ("\x1b[0m", None),
+            ("\x1b[32mCEF:0|V|P|1", None),
+        ];
+        for &(line, field) in cases {
+            let (parsed, fields) = parse(line);
+            let at = line.escape_debug().to_string();
+            assert_eq!(parsed == Parsed::Done, field.is_some(), "{at}");
+            if let Some((name, value)) = field {
+                assert_eq!(get(&fields, name), value, "{at}");
+            }
+        }
+    }
+
     #[test]
     fn every_corpus_line_reads_as_the_byte_walk_read_it() {
         let lines = grippo_testkit::corpus::for_each_record("cef", |r| {
@@ -644,7 +713,38 @@ mod tests {
         });
     }
 
+    /// [`header_ends`] one byte at a time.
+    fn header_ends_by_byte(span: &[u8]) -> Option<[usize; 7]> {
+        let mut ends = [0; 7];
+        let mut n = 0;
+        let mut i = 4;
+        while n < 7 {
+            match span.get(i)? {
+                b'\\' => i += 2,
+                b'|' => {
+                    ends[n] = i;
+                    n += 1;
+                    i += 1;
+                }
+                _ => i += 1,
+            }
+        }
+        Some(ends)
+    }
+
     proptest::proptest! {
+        /// The header's pipes are where a walk of one byte at a time finds
+        /// them, past escapes, and a backslash at the end ends the search.
+        #[test]
+        fn the_header_pipes_are_where_a_byte_walk_finds_them(
+            span in proptest::collection::vec(
+                proptest::sample::select(vec![b'|', b'|', b'|', b'\\', b'a', b'=', 0xFF]),
+                0..40,
+            ),
+        ) {
+            proptest::prop_assert_eq!(header_ends(&span), header_ends_by_byte(&span));
+        }
+
         /// An extension built from keys, `=`, `\=`, `\\`, spaces inside values
         /// and trailing spaces reads as the byte walk read it.
         #[test]

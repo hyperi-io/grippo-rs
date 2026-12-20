@@ -24,12 +24,11 @@ use std::ops::Range;
 
 use memchr::{memchr, memchr2, memmem};
 
+use super::coloured::{self, Coloured, Lend};
 use crate::sub::core::path::key_part_flagged;
-use crate::sub::core::terminal::{ESC, after_codes, stripped, unstripped_offset};
+use crate::sub::core::terminal::after_codes;
 use crate::sub::core::tier::Tier;
-use crate::sub::parser::parse::{
-    FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, trim_end_by,
-};
+use crate::sub::parser::parse::{FieldSink, ParseError, Parsed, Parser, trim_end_by};
 use crate::sub::signature::signature::Signature;
 
 /// The header field names, in order.
@@ -252,63 +251,22 @@ impl Parser for Leef {
         input: &'a [u8],
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Parsed, ParseError> {
-        if !input.starts_with(b"LEEF:") {
-            return if input.first() == Some(&ESC) {
-                coloured(input, out)
-            } else {
-                Ok(Parsed::NoMatch)
-            };
-        }
-        if memchr(ESC, input).is_some() {
-            return coloured(input, out);
-        }
-        read::<Lent>(input, out)
+        coloured::parse::<Record>(input, out)
     }
 }
 
-/// How a field's value reaches the sink: lent from the record, or copied from
-/// a line the control sequences were taken out of.
-trait Lend<'a, 'b> {
-    fn put(out: &mut dyn FieldSink<'a>, name: &str, value: &'b [u8]);
-}
+/// The LEEF reader [`coloured::parse`] runs.
+struct Record;
 
-/// Values lent from the record itself.
-struct Lent;
+impl Coloured for Record {
+    const MARKER: &'static [u8] = b"LEEF:";
 
-impl<'a> Lend<'a, 'a> for Lent {
-    #[inline]
-    fn put(out: &mut dyn FieldSink<'a>, name: &str, value: &'a [u8]) {
-        out.field(name, FieldValue::borrowed(value, Hint::Text));
+    fn read<'a, 'b, L: Lend<'a, 'b>>(
+        input: &'b [u8],
+        out: &mut dyn FieldSink<'a>,
+    ) -> Result<Parsed, ParseError> {
+        read::<L>(input, out)
     }
-}
-
-/// Values copied out of a line that lives for this call alone.
-struct Copied;
-
-impl<'a, 'b> Lend<'a, 'b> for Copied {
-    fn put(out: &mut dyn FieldSink<'a>, name: &str, value: &'b [u8]) {
-        out.field_copy(name, value, Hint::Text);
-    }
-}
-
-/// A record that holds a control sequence, read as the record without them.
-/// The `LEEF:` may follow some, which is what its signature says too.
-#[cold]
-#[inline(never)]
-fn coloured<'a>(input: &'a [u8], out: &mut dyn FieldSink<'a>) -> Result<Parsed, ParseError> {
-    if !after_codes(input).starts_with(b"LEEF:") {
-        return Ok(Parsed::NoMatch);
-    }
-    let Some(clean) = stripped(input) else {
-        return read::<Lent>(input, out);
-    };
-    read::<Copied>(&clean, out).map_err(|e| match e {
-        ParseError::Malformed { offset, reason } => ParseError::Malformed {
-            offset: unstripped_offset(input, offset),
-            reason,
-        },
-        other => other,
-    })
 }
 
 /// Reads `input`, which starts `LEEF:`, writing its fields as `L` says.
@@ -367,7 +325,7 @@ fn read<'a, 'b, L: Lend<'a, 'b>>(
 mod tests {
     use super::*;
     use crate::sub::core::path::key_part;
-    use crate::sub::parser::parse::Fields;
+    use crate::sub::parser::parse::{FieldValue, Fields, Hint};
 
     fn parse(line: &str) -> (Result<Parsed, ParseError>, Vec<(String, String)>) {
         let mut out = Fields::new();
@@ -569,55 +527,6 @@ mod tests {
         assert!(records > 0, "no LEEF record in the corpus");
     }
 
-    /// `rec` with each of `|`, `=` and a tab in a colour of its own, as a log
-    /// colouriser writes a line: every field's text sits between two codes.
-    fn token_coloured(rec: &[u8]) -> Vec<u8> {
-        let mut out = b"\x1b[34m".to_vec();
-        for &b in rec {
-            if matches!(b, b'|' | b'=' | b'\t') {
-                out.extend_from_slice(b"\x1b[0m");
-                out.push(b);
-                out.extend_from_slice(b"\x1b[33m");
-            } else {
-                out.push(b);
-            }
-        }
-        out.extend_from_slice(b"\x1b[0m");
-        out
-    }
-
-    /// `rec` once for each place a terminal puts a colour code: before
-    /// `LEEF:`, round the whole line, round every token, before the
-    /// attributes, and `grep --color` round a part of the last value.
-    fn coloured(rec: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
-        let ends = header_ends(rec).expect("a corpus record has a header");
-        let Layout::Attributes(_, attrs_at) = layout(rec, ends) else {
-            panic!("a corpus record has attributes");
-        };
-        let last = rec.iter().rposition(|&b| b == b'=').unwrap() + 1;
-        let mid = last + (rec.len() - last) / 2;
-        vec![
-            ("before LEEF:", [&b"\x1b[01;32m\x1b[K"[..], rec].concat()),
-            ("whole line", [&b"\x1b[32m"[..], rec, b"\x1b[0m"].concat()),
-            ("every token", token_coloured(rec)),
-            (
-                "before the attributes",
-                [&rec[..attrs_at], b"\x1b[36m", &rec[attrs_at..]].concat(),
-            ),
-            (
-                "inside the last value",
-                [
-                    &rec[..mid],
-                    b"\x1b[01;31m\x1b[K",
-                    &rec[mid..=mid],
-                    b"\x1b[m\x1b[K",
-                    &rec[mid + 1..],
-                ]
-                .concat(),
-            ),
-        ]
-    }
-
     /// Real LEEF from the corpus, wrapped in colour codes anywhere a terminal
     /// writes them, reads as the same record without them.
     #[test]
@@ -632,7 +541,11 @@ mod tests {
                 let rec = &line[at..];
                 let plain = read(rec);
                 assert!(plain.0.contains("Done"), "{plain:?}");
-                for (place, line) in coloured(rec) {
+                let ends = header_ends(rec).expect("a corpus record has a header");
+                let Layout::Attributes(_, attrs_at) = layout(rec, ends) else {
+                    panic!("a corpus record has attributes");
+                };
+                for (place, line) in coloured::colourings(rec, attrs_at) {
                     assert_eq!(
                         read(&line),
                         plain,
@@ -755,7 +668,7 @@ mod tests {
         #[test]
         fn the_pipes_are_where_a_byte_walk_finds_them(
             span in proptest::collection::vec(
-                proptest::sample::select(vec![b'|', b'\\', b'a', b'=', ESC, 0xFF]),
+                proptest::sample::select(vec![b'|', b'\\', b'a', b'=', 0x1b, 0xFF]),
                 0..40,
             ),
             from in 0_usize..8,
