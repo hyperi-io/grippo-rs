@@ -164,9 +164,10 @@ fn code_ending(bytes: &[u8]) -> usize {
 
 /// What a shadow blanks in `bytes`, in order: each terminal code, as
 /// [`code_len`] reads one, and inside JSON each `\n`, `\r` or `\t` escape,
-/// whose letter would sit against the word after it. A plain-text `C:\temp`
-/// keeps its `\t`, beside JSON on its line or not, so no word after a `\`
-/// loses its first letter.
+/// whose letter would sit against the word after it. In a `\"` string inside
+/// another, a code or escape the outer string doubles, as `\\t`, counts too.
+/// A plain-text `C:\temp` keeps its `\t`, beside JSON on its line or not, so
+/// no word after a `\` loses its first letter.
 fn blanks(bytes: &[u8]) -> impl Iterator<Item = Range<usize>> {
     let mut hits = memchr::memchr2_iter(0x1b, b'\\', bytes);
     let mut at = 0;
@@ -185,25 +186,37 @@ fn blanks(bytes: &[u8]) -> impl Iterator<Item = Range<usize>> {
                 }
                 continue;
             }
-            // Of a run of `\`, the last escapes what follows only when the run is odd.
-            let run = bytes[i..].iter().take_while(|&&b| b == b'\\').count();
+            let run = leading_run(&bytes[i..]);
             let last = i + run - 1;
             at = i + run;
-            if run.is_multiple_of(2) {
+            let len = code_len(&bytes[last..]);
+            let letter = matches!(bytes.get(at), Some(b'n' | b'r' | b't'));
+            // Of a run of `\`, the last escapes what follows when the run is odd,
+            // and in a string inside another when the outer string doubles an escape.
+            let escapes = (len > 0 || letter)
+                && (!run.is_multiple_of(2)
+                    || (super::escaped_when_decoded(run) && json.place(i) == Place::Nested));
+            if !escapes {
                 continue;
             }
-            let len = code_len(&bytes[last..]);
+            // A doubled escape goes with both its `\`, so none is left against the word after it.
+            let from = if run.is_multiple_of(2) { i } else { last };
             if len > 0 {
                 at = last + len;
-                return Some(last..at);
+                return Some(from..at);
             }
-            if matches!(bytes.get(at), Some(b'n' | b'r' | b't')) && json.holds(last) {
+            if json.place(i) != Place::Text {
                 at += 1;
-                return Some(last..at);
+                return Some(from..at);
             }
         }
         None
     })
+}
+
+/// How many backslashes open `bytes`.
+fn leading_run(bytes: &[u8]) -> usize {
+    bytes.iter().take_while(|&&b| b == b'\\').count()
 }
 
 /// Whether `bytes` holds JSON, as [`json_start`] finds it.
@@ -262,29 +275,98 @@ fn string_close(bytes: &[u8], mut from: usize) -> usize {
     bytes.len()
 }
 
-/// The JSON objects and arrays of a text, found in order as [`blanks`] asks
-/// of later places, so the text is read once.
+/// Where a place in a text sits, as [`JsonSpans::place`] reads it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// Outside any JSON.
+    Text,
+    /// In JSON, outside any string of JSON written into one of its strings.
+    Json,
+    /// In a `\"` string of JSON written into one of its strings, as `{\"m\":\"x\"}` holds.
+    Nested,
+}
+
+/// The JSON objects and arrays of a text, found and walked in order as
+/// [`blanks`] asks of later places, so the text is read once.
 struct JsonSpans<'b> {
     bytes: &'b [u8],
     /// The last one found, or an empty span at the end once there are no more.
     span: Range<usize>,
+    /// How far the walk of `span` has read, and whether it ended in a string,
+    /// how many objects and arrays written into that string are open, and
+    /// whether it ended in a `\"` string of theirs.
+    walked: usize,
+    in_string: bool,
+    inner: usize,
+    nested: bool,
 }
 
 impl<'b> JsonSpans<'b> {
     const fn new(bytes: &'b [u8]) -> Self {
-        Self { bytes, span: 0..0 }
+        Self {
+            bytes,
+            span: 0..0,
+            walked: 0,
+            in_string: false,
+            inner: 0,
+            nested: false,
+        }
     }
 
-    /// Whether `at`, at or past every place asked before, sits inside JSON.
-    fn holds(&mut self, at: usize) -> bool {
+    /// Where `at`, the start of a run of `\` at or past every place asked
+    /// before, sits.
+    fn place(&mut self, at: usize) -> Place {
         while self.span.end <= at {
             let Some(open) = json_start(self.bytes, self.span.end) else {
                 self.span = self.bytes.len()..self.bytes.len();
                 break;
             };
             self.span = open..json_end(self.bytes, open);
+            (self.walked, self.in_string, self.inner, self.nested) = (open, false, 0, false);
         }
-        self.span.contains(&at)
+        if !self.span.contains(&at) {
+            return Place::Text;
+        }
+        self.walk_to(at);
+        if self.nested {
+            Place::Nested
+        } else {
+            Place::Json
+        }
+    }
+
+    /// Reads the span on to `at`, taking each run of `\` and the byte it
+    /// escapes whole, so a walk stops only at the start of a run.
+    fn walk_to(&mut self, at: usize) {
+        let bytes = self.bytes;
+        while self.walked < at {
+            let b = bytes[self.walked];
+            self.walked += 1;
+            if !self.in_string {
+                self.in_string = b == b'"';
+            } else if b == b'"' {
+                (self.in_string, self.inner, self.nested) = (false, 0, false);
+            } else if b == b'\\' {
+                let run = 1 + leading_run(&bytes[self.walked..]);
+                self.walked += run - 1;
+                if !run.is_multiple_of(2) {
+                    // In JSON written into the string, a `\"` it decodes to a bare `"`
+                    // opens or closes a string of that JSON. A quoted path is no JSON.
+                    if self.inner > 0
+                        && bytes.get(self.walked) == Some(&b'"')
+                        && super::closes_inner_string(run)
+                    {
+                        self.nested = !self.nested;
+                    }
+                    self.walked += 1;
+                }
+            } else if !self.nested && matches!(b, b'{' | b'[') {
+                let next = skip_space(bytes, self.walked);
+                self.inner += usize::from(bytes[next..].starts_with(b"\\\""));
+            } else if !self.nested && matches!(b, b'}' | b']') {
+                self.inner = self.inner.saturating_sub(1);
+            }
+        }
     }
 }
 
@@ -400,7 +482,10 @@ impl Shadowed for [u8] {
         for span in blanks(self) {
             shadow.extend_from_slice(&self[copied..span.start]);
             let at = shadow.len();
-            if form == Form::Blanked || code_len(&self[span.start..]) == 0 {
+            // A doubled code opens at the last `\` of its run.
+            let lead = leading_run(&self[span.clone()]);
+            let code = &self[span.start + lead.saturating_sub(1)..];
+            if form == Form::Blanked || code_len(code) == 0 {
                 shadow.resize(at + span.len(), b' ');
             }
             codes.push((at..shadow.len(), span.clone()));

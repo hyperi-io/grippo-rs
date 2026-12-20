@@ -11049,7 +11049,8 @@ fn a_json_escape_before_a_value_reads_as_a_word_boundary() {
 /// A JSON object or array opens with `{` or `[` and a string, blanks between
 /// them or not, or `[` and numbers, literals or arrays of them before the
 /// string, so its `\n`, `\r` and `\t` escapes read as blanks either way. One
-/// outside the JSON on the line stays as written.
+/// outside the JSON on the line stays as written. In JSON held in a string the
+/// escapes and codes its outer string doubles read as blanks too.
 #[test]
 fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
     let s = Scrubber::bundled().unwrap();
@@ -11058,6 +11059,7 @@ fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
     let stripe = "[STRIPE_ACCESS_TOKEN_REDACTED]";
     // Joined at run time: GitHub push protection refuses the literal fake key.
     let rk = ["rk", "live", "abcdefghijklmnopqrstuvwx"].join("_");
+    let akia = ["AKIA", "Z7Q2XW4RT6YP3MNB"].concat();
     for (text, want) in [
         (
             r#"{ "msg": "x\nAKIAZ7Q2XW4RT6YP3MNB y" }"#.to_owned(), // nosemgrep gitleaks:allow
@@ -11106,6 +11108,15 @@ fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
             format!(r#"{{"m":"x\tAKIAZ7Q2XW4RT6YP3MNB y"}} C:\{rk} y"#), // nosemgrep gitleaks:allow
             format!(r#"{{"m":"x\t{aws} y"}} C:{stripe} y"#),
         ),
+        // In JSON held in a string, an escape or code its outer string doubles.
+        (
+            format!(r#"{{"msg":"{{\"m\":\"x\\t{akia} y\"}}"}}"#),
+            format!(r#"{{"msg":"{{\"m\":\"x\\t{aws} y\"}}"}}"#),
+        ),
+        (
+            format!(r#"{{"msg":"{{\"m\":\"x\\u001b[1m{akia} y\"}}"}}"#),
+            format!(r#"{{"msg":"{{\"m\":\"x\\u001b[1m{aws} y\"}}"}}"#),
+        ),
     ] {
         let out = s
             .scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
@@ -11123,6 +11134,17 @@ fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
         r"[1] C:\tAKIAZ7Q2XW4RT6YP3MNB y",      // nosemgrep gitleaks:allow
         r"[1, x] C:\tAKIAZ7Q2XW4RT6YP3MNB y",   // nosemgrep gitleaks:allow
         r"[[1], x] C:\tAKIAZ7Q2XW4RT6YP3MNB y", // nosemgrep gitleaks:allow
+    ] {
+        assert_eq!(
+            s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report),
+            None,
+            "{text:?}"
+        );
+    }
+    // A `\\t` in a JSON string is a `\` and a `t`, as is a `\\\\t` in JSON held in a string.
+    for text in [
+        format!(r#"{{"p":"C:\\t{akia} y"}}"#),
+        format!(r#"{{"msg":"{{\"p\":\"C:\\\\t{akia} y\"}}"}}"#),
     ] {
         assert_eq!(
             s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report),
