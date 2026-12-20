@@ -10938,6 +10938,14 @@ fn a_bare_name_ending_in_punctuation_masks_its_value() {
         "x password~=",
         r"password\\!=",
         "password != ",
+        "(password)=",
+        "password)=",
+        "f(password)=",
+        "{password}=",
+        "<password>=",
+        "(password): ",
+        "password): ",
+        "[password]: ",
     ] {
         let line = format!("{key}{v}");
         let want = format!("{key}{M}");
@@ -10948,7 +10956,12 @@ fn a_bare_name_ending_in_punctuation_masks_its_value() {
         format!("Did not pass: {v}"),
         format!("Forgot password? Click here: {v}"),
         format!("user!={v}"),
+        format!("(user)={v}"),
+        format!("prog[pid]: msg {v}"),
+        format!("kernel: probe(auth): {v}"),
         "status!=200".to_owned(),
+        "status)!=200".to_owned(),
+        "password>=8".to_owned(),
         "sshd[331]: pam_unix(sshd:auth): authentication failure; logname= uid=0".to_owned(),
         "sshd[331]: pam_unix(sshd:auth): check pass; user unknown".to_owned(),
         "vsftpd[463]: pam_listfile(vsftpd:auth): Refused user root".to_owned(),
@@ -11018,6 +11031,28 @@ fn a_separator_inside_a_quoted_name_is_part_of_it() {
             format!(r#""password:"="{M}""#),
         ),
         (format!("'password:'='{v}'"), format!("'password:'='{M}'")),
+        // A separator inside the quoted name, the text layer reading the name whole.
+        (
+            format!(r#"{{"pass:word":"{v}"}}"#),
+            format!(r#"{{"pass:word":"{M}"}}"#),
+        ),
+        (
+            format!(r#"{{"my pass:word":"{v}"}}"#),
+            format!(r#"{{"my pass:word":"{M}"}}"#),
+        ),
+        (
+            format!(r#"{{"password:old":"{v}","a":"b"}}"#),
+            format!(r#"{{"password:old":"{M}","a":"b"}}"#),
+        ),
+        (
+            format!(r#"{{"msg":"{{\"pass:word\":\"{v}\"}}"}}"#),
+            format!(r#"{{"msg":"{{\"pass:word\":\"{M}\"}}"}}"#),
+        ),
+        (
+            format!(r#""pass:word"="{v}""#),
+            format!(r#""pass:word"="{M}""#),
+        ),
+        (format!("'pass:word'='{v}'"), format!("'pass:word'='{M}'")),
         (
             format!("'password: ' = '{v}'"),
             format!("'password: ' = '{M}'"),
@@ -11041,6 +11076,7 @@ fn a_separator_inside_a_quoted_name_is_part_of_it() {
     for line in [
         format!(r#"{{"user:":"{v}"}}"#),
         r#"{"time":"12:30","user":"bob"}"#.to_owned(),
+        format!(r#"{{"user:name":"{v}"}}"#),
     ] {
         assert_eq!(text(&line), None, "{line:?}");
     }
@@ -11073,6 +11109,7 @@ fn a_name_in_typographic_quotes_reads_as_a_quoted_name() {
             "my password!",
             "password:",
             "password: ",
+            "pass:word",
         ] {
             let line = format!("{open}{name}{close}: {v}");
             let want = format!("{open}{name}{close}: {M}");

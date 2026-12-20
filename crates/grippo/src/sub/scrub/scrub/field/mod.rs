@@ -2950,7 +2950,7 @@ fn next_head(text: &str, from: usize, separator: Separator) -> Option<Head> {
                     .and_then(|q| quoted_key_start(text, from, start, key_end, q, escaped))
                     .unwrap_or(start);
                 let (start, quoted) = if key == 0 && quoted == start {
-                    let Some(start) = marked_key_start(text, from, start, in_quote) else {
+                    let Some(start) = marked_key_start(text, from, start, in_quote, byte) else {
                         continue;
                     };
                     (start, start)
@@ -2998,41 +2998,40 @@ const fn may_be_quote(byte: Option<&u8>) -> bool {
     matches!(byte, Some(&(b'"' | b'\'' | b'\\' | 0x80..)))
 }
 
-/// Whether the quote at `after`, straight after the separator of a key read
-/// back to `start` with no quote of its own, closes a string opening before the
-/// key, and a separator follows it, as the `"` after `password:` in
-/// `"password:":` does. That string is the key, and the separator after the key
-/// read is part of it. An opening `\"` has as many backslashes as the closing
-/// one, else an opening quote has an even run.
+/// Whether the quote at `after`, after the separator of a key read back to
+/// `start` with no quote of its own, closes a string opening before the key, and
+/// a separator follows it, as the `"` after `password:` in `"password:":` does.
+/// That string is the key, and the separator after the key read is part of it.
 #[cold]
 #[inline(never)]
 fn in_quoted_key(text: &str, from: usize, start: usize, after: usize) -> bool {
+    quoted_key_open(text, from, start, after).is_some()
+}
+
+/// Where the string [`in_quoted_key`] finds starts, past its opening quote. An
+/// opening `\"` has as many backslashes as the closing one, else an opening
+/// quote has an even run.
+fn quoted_key_open(text: &str, from: usize, start: usize, after: usize) -> Option<usize> {
     let bytes = text.as_bytes();
     let close = after + bytes[after..].iter().take_while(|&&b| b == b'\\').count();
-    let Some(quote) = text[close..]
+    let quote = text[close..]
         .chars()
         .next()
-        .filter(|&c| is_closing_quote(c))
-    else {
-        return false;
-    };
+        .filter(|&c| is_closing_quote(c))?;
     let next = skip_gap(text, close + quote.len_utf8(), is_gap);
-    if separator_len(bytes, next, Separator::Colon)
-        .or_else(|| separator_len(bytes, next, Separator::Equals))
-        .is_none()
-    {
-        return false;
-    }
+    separator_len(bytes, next, Separator::Colon)
+        .or_else(|| separator_len(bytes, next, Separator::Equals))?;
     let floor = from.max(close.saturating_sub(QUOTED_KEY_MAX));
     if !quote.is_ascii() {
-        return text
-            .get(text.ceil_char_boundary(floor)..start)
-            .and_then(|before| before.chars().rev().find(|&c| c == '\n' || pairs(c, quote)))
-            .is_some_and(|c| c != '\n');
+        let floor = text.ceil_char_boundary(floor);
+        let (i, c) = text
+            .get(floor..start)?
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| c == '\n' || pairs(c, quote))?;
+        return (c != '\n').then_some(floor + i + c.len_utf8());
     }
-    let Ok(quote) = u8::try_from(quote) else {
-        return false;
-    };
+    let quote = u8::try_from(quote).ok()?;
     let run = backslash_run(&bytes[from..close]);
     let opens = |at: usize| {
         let open = backslash_run(&bytes[from..at]);
@@ -3048,14 +3047,53 @@ fn in_quoted_key(text: &str, from: usize, start: usize, after: usize) -> bool {
     {
         let at = floor + found;
         if bytes[at] == b'\n' {
-            return false;
+            return None;
         }
         if opens(at) {
-            return true;
+            return Some(at + 1);
         }
         end = at;
     }
-    false
+    None
+}
+
+/// The pair whose key is the quoted string the credential key at `head` starts
+/// in, when the separator after that key sits inside the string, as the `:` of
+/// `{"pass:word":"x"}` does. The string closes before a line break or
+/// [`QUOTED_KEY_MAX`] bytes past the separator.
+#[cold]
+#[inline(never)]
+fn whole_quoted_key(text: &str, head: &Head, separator: Separator) -> Option<WholeKey> {
+    let bytes = text.as_bytes();
+    // A key closing its own string has no separator inside it.
+    if matches!(bytes.get(head.key_end), Some(b'"' | b'\'' | b'\\' | 0x80..)) {
+        return None;
+    }
+    let ceiling = bytes.len().min(head.end + QUOTED_KEY_MAX);
+    let stop = head.end
+        + bytes[head.end..ceiling]
+            .iter()
+            .position(|&b| matches!(b, b'"' | b'\'' | b'\\' | b'\n' | b'\r' | 0x80..))?;
+    let start = quoted_key_open(text, stop.saturating_sub(QUOTED_KEY_MAX), head.start, stop)?;
+    let Some(end) = separator_end(text, start, stop, separator) else {
+        return Some(WholeKey::Other);
+    };
+    Some(WholeKey::Pair(Head {
+        start,
+        key_end: stop,
+        end,
+        name: (start, stop),
+        quoted: start,
+        escaped: bytes[stop] == b'\\',
+    }))
+}
+
+/// What [`whole_quoted_key`] finds after a quoted key holding a separator.
+enum WholeKey {
+    /// The pair `separator` makes, the whole string its key.
+    Pair(Head),
+    /// The other separator follows the string, which its own pass reads.
+    Other,
 }
 
 /// Whether `text` ends in `suffix`, ASCII case ignored.
@@ -3614,11 +3652,17 @@ const KEY_MARKS_MAX: usize = 4;
 
 /// Where a key starts that ends at `end` in ASCII punctuation, as `password!`
 /// of `password!=` and `password !` of `password != x` do, or `None` when no
-/// key character comes before the marks. A quote, `,`, `;`, `&`, `/`, a bracket
-/// and a separator are no marks, so the argument `auth` of `pam_unix(sshd:auth):`,
-/// the process of `sshd[812]:` and the path `/api/token/:` are no keys. Nor is a
-/// word before a `\` that ends the marks, as `C:\secret\:` has.
-fn marked_key_start(text: &str, from: usize, end: usize, quote: InQuote) -> Option<usize> {
+/// key character comes before the marks. A quote, `,`, `;`, `&`, `/`, an
+/// opening bracket and a separator are no marks, so the path `/api/token/:` is
+/// no key. Nor is a word before a `\` that ends the marks, as `C:\secret\:` has.
+///
+/// When `sep`, the separator's byte, is `=`, a closing `)`, `]` or `}` is a
+/// mark, so `password)=x` masks. Before `:` one is a mark where its line holds
+/// no opening bracket before the key, or holds it just before the key with no
+/// key character before that, as `password): x` and `(password): x` do. A `>`
+/// needs its `<` so. So the argument `auth` of `pam_unix(sshd:auth):`, the
+/// process of `sshd[812]:` and the `password>` of `password>=8` are no keys.
+fn marked_key_start(text: &str, from: usize, end: usize, quote: InQuote, sep: u8) -> Option<usize> {
     let bytes = text.as_bytes();
     if end > from && bytes[end - 1] == b'\\' {
         return None;
@@ -3638,13 +3682,9 @@ fn marked_key_start(text: &str, from: usize, end: usize, quote: InQuote) -> Opti
                         | b'&'
                         | b'/'
                         | b'('
-                        | b')'
                         | b'['
-                        | b']'
                         | b'{'
-                        | b'}'
                         | b'<'
-                        | b'>'
                         | b':'
                         | b'='
                 )
@@ -3655,7 +3695,28 @@ fn marked_key_start(text: &str, from: usize, end: usize, quote: InQuote) -> Opti
     }
     let word_end = from + trim_gap_end(&text[from..end - marks], is_gap).len();
     let word = key_len(text, from, word_end, quote);
-    (word > 0).then_some(word_end - word)
+    let start = word_end - word;
+    let opener = bytes[end - marks..end]
+        .iter()
+        .find_map(|&b| match (b, sep) {
+            (b'>', _) => Some(b'<'),
+            (b')', b':') => Some(b'('),
+            (b']', b':') => Some(b'['),
+            (b'}', b':') => Some(b'{'),
+            _ => None,
+        });
+    let wrapped = opener.is_none_or(|open| {
+        // Read back past `from`, which may sit inside the brackets, as after `sshd:` of `(sshd:auth):`.
+        let floor = start.saturating_sub(QUOTED_KEY_MAX);
+        let line = memchr::memrchr2(open, b'\n', &bytes[floor..start]).map(|at| floor + at);
+        match line {
+            // A `)` before `:` with no `(` on its line opens nothing it could name.
+            None => open != b'<',
+            Some(at) if bytes[at] == b'\n' => open != b'<',
+            Some(at) => at + 1 == start && !text[..at].chars().next_back().is_some_and(is_key_char),
+        }
+    });
+    (word > 0 && wrapped).then_some(start)
 }
 
 /// The longest quoted key [`quoted_key_start`] reads back, in bytes.
@@ -5834,7 +5895,6 @@ fn pair_spans(
             }
         }
         previous = Some(head);
-        let (name_start, name_end) = head.name;
         // A pair keeps its value from pairing with the `name=` after it. A credential's
         // `name=` still pairs with the `value=` after it, so a later value always masks.
         if found == NameMatch::None
@@ -5864,11 +5924,22 @@ fn pair_spans(
             }
             continue;
         }
+        // A credential word before a separator inside a quoted key names the whole key.
+        if found != NameMatch::None
+            && let Some(whole) = whole_quoted_key(text, &head, separator)
+        {
+            let WholeKey::Pair(whole) = whole else {
+                continue;
+            };
+            head = whole;
+            from = head.end;
+        }
         if found == NameMatch::None
             || (separator == Separator::Colon && in_prose(text, &head, matcher))
         {
             continue;
         }
+        let (name_start, name_end) = head.name;
         let open = key_open(text, &head);
         let enclosed = enclosure.at(text, open);
         if let Some(end) = bare_mask_end(text, head.end, mask, separator, enclosed) {
