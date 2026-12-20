@@ -10671,9 +10671,9 @@ fn a_coloured_pair_masks_its_value_and_keeps_its_colour() {
 }
 
 /// A credential name spelled with a `%XX` escape or a backslash escape masks as its plain spelling
-/// does, in a `key=value`, a quoted name and value pair in either order or quote, and a JSON
-/// string inside another, and a second scrub changes nothing. `%70` in a URL path, a Windows path
-/// and an escape that spells no term keep their text.
+/// does, in a `key=value`, a quoted name and value pair in either order or quote, a JSON string
+/// inside another and as the parent of a bare name, and a second scrub changes nothing. `%70` in a
+/// URL path, a Windows path and an escape that spells no term keep their text.
 #[test]
 fn a_name_spelled_with_escapes_masks_as_written_plain() {
     const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
@@ -10780,8 +10780,18 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
             r#"{"pa\\x73sword":"S3cretValue123"}"#, // nosemgrep gitleaks:allow
             format!(r#"{{"pa\\x73sword":"{M}"}}"#),
         ),
+        // A bare name under an escaped credential name.
+        (
+            r#"{"%74ls":{"key":"S3cretValue123"}}"#, // nosemgrep gitleaks:allow
+            format!(r#"{{"%74ls":{{"key":"{M}"}}}}"#),
+        ),
+        (
+            r#"{"tl\\x73":{"key":"S3cretValue123"}}"#, // nosemgrep gitleaks:allow
+            format!(r#"{{"tl\\x73":{{"key":"{M}"}}}}"#),
+        ),
     ];
     let json_kept = [
+        r#"{"k%61fka":{"key":"S3cretValue123"}}"#, // nosemgrep gitleaks:allow
         r#"{"%70ath":"/srv/app"}"#,
         r#"{"url":"/a/%70assword/b"}"#,
         r#"{"100%":"hunter2Xy9"}"#,

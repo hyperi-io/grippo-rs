@@ -639,13 +639,13 @@ impl CredentialMatcher {
         }
         buf.spell(name);
         if !parent.is_empty() && BARE_NAMES.contains(&buf.joined.as_str()) {
-            // A bare name under a credential, as `key` under `client_auth`.
-            if self.name_match(parent, "", buf) == NameMatch::Term {
+            // A bare name under a credential, as `key` under `client_auth` or `client%5Fauth`.
+            if self.field_name_match(parent, "", buf) == NameMatch::Term {
                 return NameMatch::Term;
             }
             let mut qualified = std::mem::take(&mut buf.qualified);
             qualified.clear();
-            qualified.push_str(parent);
+            qualified.push_str(&decoded_key(parent));
             qualified.push('_');
             qualified.push_str(name);
             buf.spell(&qualified);
