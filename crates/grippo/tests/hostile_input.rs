@@ -1069,12 +1069,15 @@ fn none_broke(broke: &[String]) {
 fn cel_text_is_bounded() {
     use grippo::expr::{Fallback, Options, Program, ProgramSet};
 
-    // cel's ANTLR parser peaks near 1,600 bytes a byte on chained indexes,
-    // 144 MiB under the 100,000 code point cap.
-    const CEL_PARSER: usize = 160 << 20;
+    // Text nested or chained past what cel takes is refused before cel's
+    // parser reads it. What reaches the parser costs about 400 bytes a token of
+    // text it refuses (36 MB for 90,000 one-byte tokens) and about 800 bytes a
+    // byte of shallow text it takes (75 MB for 95,000 bytes).
+    const CEL_PARSER: usize = 96 << 20;
 
-    // Every row but the last is under cel's 100,000 code points, so it
-    // reaches cel's parser. grippo's lexer holds about 66 bytes a byte.
+    // Every row but the last is under cel's 100,000 code points, so it gets as
+    // far as grippo's nesting checks or cel's parser. grippo's lexer holds
+    // about 66 bytes a byte.
     let rows = [
         Row::new("parens 40,000 deep", nested("(", 40_000, "a == 1", ")"), 96),
         Row::new("parens that never close", repeated("(", 90_000, "a"), 96),
@@ -1104,11 +1107,15 @@ fn cel_text_is_bounded() {
             "30,000 indexes",
             [&b"a"[..], &repeated("[0]", 30_000, " == 1")].concat(),
             96,
-        )
-        .floor(CEL_PARSER),
+        ),
         Row::new(
             "a sum of 11,000 terms",
             [&b"a == "[..], terms("#", 11_000, " + ").as_bytes()].concat(),
+            96,
+        ),
+        Row::new(
+            "an or of 4,800 shallow sums",
+            terms("a[0] + 1 == #", 4_800, " || "),
             96,
         )
         .floor(CEL_PARSER),

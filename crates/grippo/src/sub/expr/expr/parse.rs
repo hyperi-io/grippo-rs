@@ -290,6 +290,9 @@ pub(super) const MAX_CODE_POINTS: usize = 100_000;
 /// Why a text over [`MAX_CODE_POINTS`] is refused.
 pub(super) const TOO_LONG: &str = "text longer than 100,000 code points";
 
+/// Why operators chained or nested past cel's recursion limit are refused.
+pub(super) const TOO_CHAINED: &str = "operators nested deeper than cel compiles";
+
 /// Whether `text` holds more than [`MAX_CODE_POINTS`].
 pub(super) fn too_long(text: &str) -> bool {
     text.len() > MAX_CODE_POINTS && text.chars().count() > MAX_CODE_POINTS
@@ -326,10 +329,7 @@ pub(super) fn parse(lexed: &Lexed<'_>) -> Result<Ast, RefusalError> {
         return Err(refuse(t.span.clone(), "a form outside the lowered subset"));
     }
     if ast_depth(&ast) > MAX_OPERAND_DEPTH {
-        return Err(limit(
-            0..lexed.text.len(),
-            "operators nested deeper than cel compiles",
-        ));
+        return Err(limit(0..lexed.text.len(), TOO_CHAINED));
     }
     Ok(ast)
 }
@@ -352,10 +352,7 @@ pub(super) fn parse_value(lexed: &Lexed<'_>) -> Result<Value, RefusalError> {
         return Err(refuse(t.span.clone(), "a form outside the lowered subset"));
     }
     if operand_depth(&v) > MAX_OPERAND_DEPTH {
-        return Err(limit(
-            0..lexed.text.len(),
-            "operators nested deeper than cel compiles",
-        ));
+        return Err(limit(0..lexed.text.len(), TOO_CHAINED));
     }
     Ok(v)
 }

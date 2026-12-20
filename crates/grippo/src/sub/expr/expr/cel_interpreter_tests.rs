@@ -1340,6 +1340,189 @@ fn only_open_ternaries_add_levels() {
     }
 }
 
+/// Whether cel's own parser, its recursion limit raised to [`MAX_CHAIN`],
+/// refuses `text` for nesting too deep.
+#[cfg(feature = "expr-cel")]
+fn cel_refuses_for_depth(text: &str) -> bool {
+    use super::fallback::MAX_CHAIN;
+
+    // The setter counts one level past the figure it's given.
+    let limit = u16::try_from(MAX_CHAIN - 1).expect("MAX_CHAIN fits a u16");
+    cel::parser::Parser::new()
+        .max_recursion_depth(limit)
+        .parse(text)
+        .is_err_and(|e| e.errors.iter().any(|e| e.msg.contains("Recursion limit")))
+}
+
+/// The chain count is a lower bound on the levels cel's parser nests: every
+/// text it flags is one cel refuses at that limit, and every text it leaves
+/// alone, with chains summing to more than the limit that are each under it,
+/// is one cel takes. A run of operators of one kind counts, and a looser
+/// operator, a bracket, a comma, `?` or `:` ends the tighter runs.
+#[cfg(feature = "expr-cel")]
+#[test]
+fn the_chain_count_never_passes_the_depth_cel_nests() {
+    use super::fallback::{MAX_CHAIN, chained_past_limit};
+    use super::lex;
+
+    let over = MAX_CHAIN + 1;
+    let under = MAX_CHAIN - 50;
+    let run = |join: &str, n: usize| vec!["a"; n + 1].join(join);
+    let long_sum = run(" + ", over);
+    let rows: Vec<(&str, String, bool)> = vec![
+        ("selects", format!("a{}", ".b".repeat(over)), true),
+        ("indexes", format!("a{}", "[0]".repeat(over)), true),
+        ("method calls", format!("a{}", ".f()".repeat(over)), true),
+        ("sums", long_sum.clone(), true),
+        ("differences", run(" - ", over), true),
+        ("products", run(" * ", over), true),
+        ("quotients", run(" / ", over), true),
+        ("remainders", run(" % ", over), true),
+        ("comparisons", run(" == ", over), true),
+        ("in tests", run(" in ", over), true),
+        (
+            "products inside a sum",
+            vec!["a * a"; over + 1].join(" + "),
+            true,
+        ),
+        ("a chain in a call", format!("f({long_sum})"), true),
+        ("a chain in an index", format!("a[{long_sum}]"), true),
+        ("a chain in a list", format!("[1, {long_sum}]"), true),
+        ("a chain in a map", format!("{{1: {long_sum}}}"), true),
+        (
+            "a chain after a ternary",
+            format!("a ? b : {long_sum}"),
+            true,
+        ),
+        (
+            "a chain behind a group",
+            format!("(a).b{}", ".b".repeat(over)),
+            true,
+        ),
+        (
+            "sums joined by ||",
+            vec![run(" + ", under); 4].join(" || "),
+            false,
+        ),
+        (
+            "sums joined by &&",
+            vec![run(" + ", under); 4].join(" && "),
+            false,
+        ),
+        (
+            "selects joined by ||",
+            vec![format!("a{}", ".b".repeat(under)); 4].join(" || "),
+            false,
+        ),
+        (
+            "two groups of sums",
+            format!("({}) + ({})", run(" + ", under), run(" + ", under)),
+            false,
+        ),
+        (
+            "a sum either side of a comparison",
+            format!("{} == {}", run(" + ", under), run(" + ", under)),
+            false,
+        ),
+        (
+            "two arms of a ternary",
+            format!("a ? {} : {}", run(" + ", under), run(" + ", under)),
+            false,
+        ),
+        (
+            "two arguments",
+            format!("f({}, {})", run(" + ", under), run(" + ", under)),
+            false,
+        ),
+        (
+            "two map values",
+            format!("{{1: {}, 2: {}}}", run(" + ", under), run(" + ", under)),
+            false,
+        ),
+        (
+            "two indexes of sums",
+            format!("a[{}][{}]", run(" + ", under), run(" + ", under)),
+            false,
+        ),
+        (
+            "products either side of a sum",
+            format!("{} + {}", run(" * ", under), run(" * ", under)),
+            false,
+        ),
+        (
+            "a run of minuses",
+            format!("{}a", "-".repeat(10 * over)),
+            false,
+        ),
+        (
+            "a run of nots",
+            format!("{}a", "!".repeat(10 * over)),
+            false,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, text, flagged) in &rows {
+        let lexed = lex::lex(text);
+        if lexed.tokens.len() <= MAX_CHAIN && !flagged {
+            // The count stops at the token count, so this row proves nothing.
+            wrong.push(format!("{name}: {} tokens", lexed.tokens.len()));
+        }
+        let got = chained_past_limit(&lexed);
+        let cel = cel_refuses_for_depth(text);
+        if got != *flagged || (*flagged && !cel) || (!flagged && cel) {
+            wrong.push(format!(
+                "{name}: flagged {got}, want {flagged}, cel refuses {cel}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A chain of exactly [`MAX_CHAIN`] operators reaches cel, which refuses it at
+/// 96 with its own message and span, and one more is refused before cel's
+/// parser builds its tree, the same `Limit` with and without the fallback.
+#[cfg(feature = "expr-cel")]
+#[test]
+fn a_chain_past_the_bound_is_refused_before_cel_parses_it() {
+    use crate::sub::core::ErrorClass;
+
+    use super::Fallback;
+    use super::fallback::MAX_CHAIN;
+    use super::parse::TOO_CHAINED;
+
+    let shapes: [(&str, fn(usize) -> String); 4] = [
+        ("sums", |n| vec!["a"; n + 1].join(" + ")),
+        ("products", |n| vec!["a"; n + 1].join(" * ")),
+        ("method calls", |n| format!("a{}", ".f()".repeat(n))),
+        ("comparisons", |n| vec!["a"; n + 1].join(" == ")),
+    ];
+    let mut wrong = Vec::new();
+    for (name, shape) in shapes {
+        for (n, by_cel) in [(MAX_CHAIN, true), (MAX_CHAIN + 1, false)] {
+            let text = shape(n);
+            for fallback in [Fallback::Refuse, Fallback::Cel] {
+                let options = Options::default().with_fallback(fallback);
+                let refused = Program::compile_with(&text, &options).expect_err(name);
+                let right = refused.class() == ErrorClass::Limit
+                    && if by_cel {
+                        refused.why().starts_with("Recursion limit")
+                    } else {
+                        refused.why() == TOO_CHAINED && refused.span() == (0..text.len())
+                    };
+                if !right {
+                    wrong.push(format!(
+                        "{name} of {n} {fallback:?}: {:?} {:?} {:?}",
+                        refused.class(),
+                        refused.why(),
+                        refused.span()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// `||`, `&&` and `==` chains of 10,000 terms compile and run on a 1 MiB
 /// thread, with and without the fallback: cel builds `||` and `&&` as a
 /// balanced tree and caps `==` at 96 operands. The tree stays shallow, so

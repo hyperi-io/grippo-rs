@@ -30,13 +30,21 @@ use crate::sub::expr::record::{Miss, Record};
 
 use super::lex::{self, Lexed, Tok, Token};
 use super::names::names;
-use super::parse::{Ast, Path, RESERVED, RefusalError};
+use super::parse::{Ast, Path, RESERVED, RefusalError, TOO_CHAINED};
 use super::program::{FRAME, Frame, Lower, Node, Options, Outcome, Program, parse_class};
 use super::value::{EvalError, read_error};
 
 /// The most brackets cel takes inside one another: each opens an `expr`
 /// level, and cel's parser takes 96.
 pub(super) const MAX_BRACKETS: usize = 96;
+
+/// The most operators cel takes chained on one another, such as `a[0][1]` or
+/// `a + b + c`: cel-go's default recursion limit, the highest of the
+/// reference implementations (cel-cpp's is 32), so no text one of them takes
+/// is refused here. cel-rust refuses a chain past 96 only once ANTLR has built
+/// the whole parse tree, about 1,600 bytes a byte of text, so one past this is
+/// refused before it.
+pub(super) const MAX_CHAIN: usize = 250;
 
 /// The stack cel's parser gets a bracket level: twice what it takes, up to
 /// 170 KiB in a debug build and under 11 KiB in a release one.
@@ -117,6 +125,128 @@ pub(super) fn nesting(lexed: &Lexed<'_>) -> Nesting {
     Nesting {
         brackets: most,
         levels: levels.max(most),
+    }
+}
+
+/// The operators of each kind chained in a row at one bracket level.
+#[derive(Clone, Copy, Default)]
+struct Chains {
+    /// `.name` and `[index]` after a value.
+    post: usize,
+    /// `*`, `/` and `%` between two values.
+    mul: usize,
+    /// `+` and `-` between two values.
+    add: usize,
+    /// A comparison or `in`.
+    rel: usize,
+}
+
+impl Chains {
+    /// The longest of the four.
+    fn longest(self) -> usize {
+        self.post.max(self.mul).max(self.add).max(self.rel)
+    }
+}
+
+/// Whether `lexed` chains more than [`MAX_CHAIN`] operators of one kind on one
+/// another: `a.b.c`, `a[0][1]`, `a * b * c`, `a + b + c` or `a == b == c`.
+/// Each operator takes the chain before it as its operand, so cel's parser
+/// nests it a level deeper however flat the text reads.
+///
+/// It counts only operators after a value, and a looser operator, `,`, `?`,
+/// `:`, `&&` or `||` ends the chains of the tighter ones, so the count is never
+/// more than the levels cel nests. A bracket opens a count of its own, and the
+/// text's brackets must already be within [`MAX_BRACKETS`].
+pub(super) fn chained_past_limit(lexed: &Lexed<'_>) -> bool {
+    // Each operator is a token of its own.
+    if lexed.tokens.len() <= MAX_CHAIN {
+        return false;
+    }
+    let bytes = lexed.text.as_bytes();
+    let mut outer: Vec<Chains> = Vec::new();
+    let mut now = Chains::default();
+    let mut value = false;
+    for t in &lexed.tokens {
+        let after_value = std::mem::take(&mut value);
+        match t.tok {
+            Tok::Ident("in") | Tok::EqEq | Tok::Ne | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge
+                if after_value =>
+            {
+                now = Chains {
+                    rel: now.rel + 1,
+                    ..Chains::default()
+                };
+            }
+            Tok::Ident(_)
+            | Tok::Quoted(_)
+            | Tok::Str(_)
+            | Tok::Bytes
+            | Tok::Int(_)
+            | Tok::Uint(_)
+            | Tok::Double(_) => value = true,
+            Tok::Dot if after_value => now.post += 1,
+            Tok::LBracket | Tok::LParen => {
+                if matches!(t.tok, Tok::LBracket) && after_value {
+                    now.post += 1;
+                    if now.post > MAX_CHAIN {
+                        return true;
+                    }
+                }
+                outer.push(now);
+                now = Chains::default();
+            }
+            Tok::RBracket | Tok::RParen => {
+                now = outer.pop().unwrap_or_default();
+                value = true;
+            }
+            Tok::Plus | Tok::Minus if after_value => {
+                now = Chains {
+                    add: now.add + 1,
+                    rel: now.rel,
+                    ..Chains::default()
+                };
+            }
+            Tok::OrOr | Tok::AndAnd | Tok::Question | Tok::Colon | Tok::Comma => {
+                now = Chains::default();
+            }
+            Tok::Other => match bytes[t.span.start] {
+                b'{' => {
+                    outer.push(now);
+                    now = Chains::default();
+                }
+                b'}' => {
+                    now = outer.pop().unwrap_or_default();
+                    value = true;
+                }
+                b'*' | b'/' | b'%' if after_value => {
+                    now = Chains {
+                        mul: now.mul + 1,
+                        add: now.add,
+                        rel: now.rel,
+                        post: 0,
+                    };
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        if now.longest() > MAX_CHAIN {
+            return true;
+        }
+    }
+    false
+}
+
+/// Why `lexed` can't go to cel's parser, which builds its whole parse tree
+/// before it counts a limit: it nests past [`MAX_BRACKETS`], or chains more
+/// than [`MAX_CHAIN`] operators.
+fn past_limits(lexed: &Lexed<'_>, nested: Nesting) -> Option<Unread> {
+    if nested.brackets > MAX_BRACKETS {
+        Some(Unread::TooDeep)
+    } else if chained_past_limit(lexed) {
+        Some(Unread::TooChained)
+    } else {
+        None
     }
 }
 
@@ -362,10 +492,11 @@ impl CelProgram {
                 ErrorClass::Refused,
             ));
         }
-        // cel's parser recurses a level a bracket before it counts its limit.
+        // cel's parser recurses a level a bracket and builds its whole tree
+        // before it counts its limit.
         let nested = nesting(lexed);
-        if nested.brackets > MAX_BRACKETS {
-            return Err(too_deep(text));
+        if let Some(why) = past_limits(lexed, nested) {
+            return Err(why.refusal(text));
         }
         on_stack(nested.levels, || Self::parsed(lexed, options))
     }
@@ -613,6 +744,8 @@ fn char_at(text: &str, at: usize) -> Range<usize> {
 pub(super) enum Unread {
     /// It nests past [`MAX_BRACKETS`], so the parser wasn't run.
     TooDeep,
+    /// It chains past [`MAX_CHAIN`] operators, so the parser wasn't run.
+    TooChained,
     /// It holds more names to write as variables than [`rewrite`] has.
     TooMany,
     /// The parser's errors, and the text it read: the text with [`rewrite`]'s
@@ -635,12 +768,8 @@ impl Unread {
     /// Each error of `text`, in cel's order.
     pub(super) fn faults(self, text: &str) -> Vec<Fault> {
         match self {
-            Self::TooDeep | Self::TooMany => {
-                let limit = if matches!(self, Self::TooDeep) {
-                    too_deep(text)
-                } else {
-                    too_many_names(text)
-                };
+            Self::TooDeep | Self::TooChained | Self::TooMany => {
+                let limit = self.refusal(text);
                 vec![Fault {
                     span: Some(limit.at),
                     msg: limit.reason.into_owned(),
@@ -663,10 +792,12 @@ impl Unread {
     }
 
     /// The refusal of `text` for this, its first error placed in the text.
-    /// Text nested past [`MAX_BRACKETS`] is [`ErrorClass::Limit`].
+    /// Text nested past [`MAX_BRACKETS`] or chained past [`MAX_CHAIN`] is
+    /// [`ErrorClass::Limit`].
     pub(super) fn refusal(self, text: &str) -> RefusalError {
         match self {
             Self::TooDeep => too_deep(text),
+            Self::TooChained => too_chained(text),
             Self::TooMany => too_many_names(text),
             Self::Errors { source, errors } => parse_refusal(text, &source, &errors),
         }
@@ -697,8 +828,8 @@ fn read_via<R>(
 ) -> Result<R, Unread> {
     let lexed = lex::lex(text);
     let nested = nesting(&lexed);
-    if nested.brackets > MAX_BRACKETS {
-        return Err(Unread::TooDeep);
+    if let Some(why) = past_limits(&lexed, nested) {
+        return Err(why);
     }
     let Some((source, written)) = rewrite(&lexed, root_presence) else {
         return Err(Unread::TooMany);
@@ -734,8 +865,8 @@ pub(super) fn with_source<R>(
 ) -> Result<R, Unread> {
     let lexed = lex::lex(text);
     let nested = nesting(&lexed);
-    if nested.brackets > MAX_BRACKETS {
-        return Err(Unread::TooDeep);
+    if let Some(why) = past_limits(&lexed, nested) {
+        return Err(why);
     }
     let Some((source, written)) = rewrite(&lexed, root_presence) else {
         return Err(Unread::TooMany);
@@ -817,6 +948,11 @@ const fn too_deep(text: &str) -> RefusalError {
         Cow::Borrowed("nesting deeper than cel compiles"),
         ErrorClass::Limit,
     )
+}
+
+/// The refusal of `text` that chains more than [`MAX_CHAIN`] operators.
+const fn too_chained(text: &str) -> RefusalError {
+    RefusalError::new(0..text.len(), Cow::Borrowed(TOO_CHAINED), ErrorClass::Limit)
 }
 
 /// The refusal of `text` with more `has()` tests of a root and backtick-quoted
@@ -1494,7 +1630,7 @@ fn quoted(s: &str) -> Result<String, EvalError> {
 pub(super) fn reads(text: &str, root_presence: bool) -> Option<Reads> {
     let lexed = lex::lex(text);
     let nested = nesting(&lexed);
-    if nested.brackets > MAX_BRACKETS {
+    if past_limits(&lexed, nested).is_some() {
         return None;
     }
     on_stack(nested.levels, || parsed_reads(&lexed, root_presence))
@@ -1720,7 +1856,7 @@ mod pratt_route_tests {
             };
             let lexed = lex::lex(text);
             let nested = nesting(&lexed);
-            if nested.brackets > MAX_BRACKETS {
+            if past_limits(&lexed, nested).is_some() {
                 return;
             }
             let Some((source, written)) = rewrite(&lexed, true) else {

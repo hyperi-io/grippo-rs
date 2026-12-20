@@ -90,6 +90,8 @@ Running a fallback program recurses on the caller's thread. In a release build o
 
 cel's parser recurses a level a bracket before it counts its limit, so text it rejects could still overflow a thread. Text opening more than 96 brackets inside one another is a `Limit` refusal before cel runs. That's every bracket cel takes, since each opens an `expr` level, so no text cel compiles is rejected.
 
+cel builds its whole parse tree before it counts a chain's depth, about 1,600 bytes a byte on `a[0][1]...`. More than 250 operators of one kind chained on one another (`a.b.c`, `a[0][1]`, `a + b + c`) is a `Limit` refusal before cel runs. 250 is cel-go's recursion limit (cel-cpp's is 32). cel refuses past 96 itself, so a chain of 97 to 250 still reaches it.
+
 The feature builds for `wasm32-wasip2`.
 
 See [CEL filters in Python](python-cel.md) for the same filters from the Python binding.
