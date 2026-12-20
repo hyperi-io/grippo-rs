@@ -508,10 +508,14 @@ impl CredentialMatcher {
     /// `api%5Bkey%5D` spell `api_key` from letters that don't sit together in
     /// the text's. Text with one is read as a term's first three bytes, as
     /// it is where it is no plain ASCII. Text with a `%XX` escape of a letter
-    /// is also read decoded, so `%70assword` spells `password`.
+    /// is also read decoded, so `%70assword` spells `password`, and so is text
+    /// with a `\xHH` escape, so `pa\x73sword` does.
     fn may_name_in_text(&self, text: &str, plain: bool) -> bool {
         let bytes = text.as_bytes();
         if self.may_name_in(text, plain) {
+            return true;
+        }
+        if !plain && has_hex_escape(bytes) && self.may_name_in(&decoded_key(text), false) {
             return true;
         }
         // Both readings below need a `%`, so one search rules both out.
@@ -563,11 +567,11 @@ impl CredentialMatcher {
     }
 
     /// [`CredentialMatcher::name_match`] for a field's name, which reads a name
-    /// holding a `%` decoded where it matches nothing as written, so the member
-    /// `%70assword` is `password`.
+    /// holding a `%` or `\` decoded where it matches nothing as written, so the
+    /// members `%70assword` and `pa\x73sword` are `password`.
     fn field_name_match(&self, name: &str, parent: &str, buf: &mut Spellings) -> NameMatch {
         let found = self.name_match(name, parent, buf);
-        if found == NameMatch::None && memchr::memchr(b'%', name.as_bytes()).is_some() {
+        if found == NameMatch::None && memchr::memchr2(b'%', b'\\', name.as_bytes()).is_some() {
             return decoded_name_match(self, name, parent, buf);
         }
         found
@@ -3125,10 +3129,27 @@ const fn escaped_control(letter: u8) -> Option<u8> {
     }
 }
 
-/// A key name as its escapes spell it: each `%XX` URL escape as the byte it encodes, and each
-/// `\b`, `\f`, `\n`, `\r` or `\t` as its control character, after the run of backslashes a JSON
+/// The byte the C or Python `\xHH` escape after a backslash at the start of `bytes` encodes: `x`
+/// and two hex digits.
+fn hex_byte(bytes: &[u8]) -> Option<u8> {
+    let [b'x', hi, lo, ..] = *bytes else {
+        return None;
+    };
+    let hex = |d: u8| char::from(d).to_digit(16);
+    u8::try_from(hex(hi)? * 16 + hex(lo)?).ok()
+}
+
+/// Whether `bytes` holds a `\xHH` escape, which [`decoded_key`] reads as its byte.
+fn has_hex_escape(bytes: &[u8]) -> bool {
+    memchr::memchr_iter(b'\\', bytes).any(|at| hex_byte(&bytes[at + 1..]).is_some())
+}
+
+/// A key name as its escapes spell it: each `%XX` URL escape as the byte it encodes, each
+/// `\b`, `\f`, `\n`, `\r` or `\t` as its control character, each `\xHH` as its byte and a
+/// backslash before ASCII punctuation as that character, after the run of backslashes a JSON
 /// string inside another doubles. So `user%5Bpassword%5D` splits as `user[password]` does,
-/// `%70assword` reads `password` and `sec\\tret` reads `sec` and `ret`.
+/// `%70assword` and `pa\x73sword` read `password`, `api\_key` reads `api_key` and `sec\\tret`
+/// reads `sec` and `ret`. `pa\ssword` keeps its backslash, as no C or Python string escapes `s`.
 fn decoded_key(key: &str) -> Cow<'_, str> {
     let bytes = key.as_bytes();
     if memchr::memchr2(b'%', b'\\', bytes).is_none() {
@@ -3149,6 +3170,12 @@ fn decoded_key(key: &str) -> Cow<'_, str> {
         } else if let Some(control) = bytes.get(at + run).and_then(|&b| escaped_control(b)) {
             out.push(control);
             at += run + 1;
+        } else if let Some(byte) = hex_byte(&bytes[at + run..]) {
+            out.push(byte);
+            at += run + 3;
+        } else if let Some(&mark) = bytes.get(at + run).filter(|b| b.is_ascii_punctuation()) {
+            out.push(mark);
+            at += run + 1;
         } else {
             out.extend_from_slice(&bytes[at..at + run]);
             at += run;
@@ -3167,8 +3194,9 @@ fn has_key_percent(bytes: &[u8]) -> bool {
     })
 }
 
-/// Where the key whose name starts at `start` starts once the `%XX` escapes and `\t`-style
-/// escapes [`key_len`] stops at are read as part of it, read back no further than `from`.
+/// Where the key whose name starts at `start` starts once the `%XX`, `\t`-style, `\xHH` and
+/// backslash-punctuation escapes [`key_len`] stops at are read as part of it, read back no
+/// further than `from`.
 /// In a `quoted` key a tab, backspace or form feed is part of it too, as a JSON string decoded
 /// once writes `"sec<TAB>ret":`.
 fn escaped_key_start(text: &str, from: usize, mut start: usize, quoted: bool) -> usize {
@@ -3181,9 +3209,10 @@ fn escaped_key_start(text: &str, from: usize, mut start: usize, quoted: bool) ->
         {
             1
         } else if bytes[start - 1] == b'\\'
-            && bytes
+            && (bytes
                 .get(start)
-                .is_some_and(|&b| escaped_control(b).is_some())
+                .is_some_and(|&b| escaped_control(b).is_some() || b.is_ascii_punctuation())
+                || hex_byte(&bytes[start..]).is_some())
         {
             bytes[from..start]
                 .iter()

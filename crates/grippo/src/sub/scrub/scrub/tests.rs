@@ -10687,6 +10687,13 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
         ("p%D0%B0ssword=hunter2Xy9", format!("p%D0%B0ssword={M}")),
         ("a=1 %00password=hunter2Xy9", format!("a=1 %00password={M}")),
         ("pass%3Dword=hunter2Xy9", format!("pass%3D{M}")),
+        // A C or Python `\xHH` escape, and a backslash before punctuation, as scalo-py printed them.
+        (r"pa\x73sword=S3cretValue123", format!(r"pa\x73sword={M}")), // nosemgrep gitleaks:allow
+        (r"api\_key=S3cretValue123", format!(r"api\_key={M}")),       // nosemgrep gitleaks:allow
+        (
+            r#"value="S3cretValue123"; name="pa\x73sword""#, // nosemgrep gitleaks:allow
+            format!(r#"value="{M}"; name="pa\x73sword""#),
+        ),
         (
             r#"value="hunter2Xy9"; name="sec\tret""#,
             format!(r#"value="{M}"; name="sec\tret""#),
@@ -10717,6 +10724,10 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
         "value=3; name=max_tokens",
         "pass%7word=hunter2Xy9",
         "%7assword=hunter2Xy9",
+        // `\s` and `\w` escape nothing a C or Python string reads, so the name stays as written.
+        r"pa\ssword=S3cretValue123",  // nosemgrep gitleaks:allow
+        r"pass\word=S3cretValue123",  // nosemgrep gitleaks:allow
+        r"pa\x7sword=S3cretValue123", // nosemgrep gitleaks:allow
     ];
     let mut scrub = |text: &str| {
         s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
@@ -10745,6 +10756,10 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
         (
             r#"{"msg":"{\"sec\tret\":\"hunter2Xy9\"}"}"#,
             format!(r#"{{"msg":"{{\"sec\tret\":\"{M}\"}}"}}"#),
+        ),
+        (
+            r#"{"pa\\x73sword":"S3cretValue123"}"#, // nosemgrep gitleaks:allow
+            format!(r#"{{"pa\\x73sword":"{M}"}}"#),
         ),
     ];
     let json_kept = [
