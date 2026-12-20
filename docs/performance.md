@@ -105,6 +105,18 @@ On lines already in memory, grippo parses an anchored pattern sooner than `rg -c
 
 A line with no rule's keyword in it is the cheapest to scrub. A line with keywords that trigger extra rule checks costs more even when nothing needs redacting. See [scrubbing a line](benchmarks.md#scrubbing-a-line).
 
+A line holding terminal colour codes costs about 2.9 times a plain one: `text-coloured` takes 74,807 instructions a line against 25,722 for `text-plain`, down from 106,016 (4.1 times). The secret and PII layers read it through a shadow with each code dropped, then with each code blanked, and every shadow reuses one read of the codes. What's left, from Callgrind on W3's `scrub-coloured` arm:
+
+- The second read of the secret rules, the regexes and keyword scans run again over the blanked shadow (about 9M of the 36.6M a batch the colour adds). Dropping that read is not safe as is: a rule that ends a value at a blank, as the generic API key rule does, matches only where a code next to punctuation became blanks.
+- The text layer reading keys a code wraps, in `pair_spans`, `key_len`, `code_len` and `separator_end` (about 8M). Reading it through the dropped shadow, as the other layers do, would take most of that.
+- Building the shadows and their allocations (about 4M).
+
+Rows still more than 1% over their base, after three tries each:
+
+- The `net-json-*` rows that run a command rule, +0.95% to +1.50% against 88f206f3e (`net-json-command-warm` +1.50%). A command rule changes the JSON line, so the PII layer's shadows can't reuse the secret layer's read of its escapes and read it again. `net-json-none-warm`, with no command rule, gains 8.6%.
+- Against 0.5.6, from the 0.5.7 to 0.5.9 leak fixes: `json200-clean` +4.17% (26,518 against 25,456) and `text-url-password` +3.84% (44,142 against 42,510). `field-path`, `argument-words` and `text-typographic` don't run on 0.5.6's bench, so they have no figure against it.
+- W4's `copy` arm, +2.56% against 88f206f3e, 23,286 instructions a batch of 909,558. It runs no scrub code, but its loop is one closure with the scrub arms, which points at how that closure compiled. No profile confirms it yet.
+
 ## Whole workloads
 
 Scrubbing is most of the work in a syslog receiver, and in a JSON loader typing and building the row costs more than parsing it. See [whole workloads, in instructions](benchmarks.md#whole-workloads-in-instructions) for each workload.
