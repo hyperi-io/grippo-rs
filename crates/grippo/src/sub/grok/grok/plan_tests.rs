@@ -2304,6 +2304,27 @@ fn the_shadow_catches_a_lazy_dfa_pair_that_misses() {
     }
 }
 
+/// A list's regex starts without a lazy DFA only where every pattern lowers
+/// to steps that start at the line's start, as the regex is then their
+/// fallback alone.
+#[test]
+fn the_regex_behind_anchored_steps_starts_on_the_nfa() {
+    for (patterns, nfa) in [
+        (&["^%{SYSLOG5424LINE}$"][..], true),
+        (&["^%{INT:a}", "^%{WORD:b} %{INT:c}"], true),
+        (&["%{INT:a}"], false),
+        (&["^%{INT:a}", "%{WORD:b}"], false),
+        (&["^(?:%{INT:n},)+"], false),
+    ] {
+        let g = patterns
+            .iter()
+            .fold(Grok::builder("grok:floor"), |b, p| b.pattern(*p))
+            .build()
+            .unwrap();
+        assert_eq!(g.starts_on_nfa(), nfa, "{patterns:?}");
+    }
+}
+
 /// The tables are built from the parser's own regex text, and a list over
 /// the source limit keeps no copy of it.
 #[test]
