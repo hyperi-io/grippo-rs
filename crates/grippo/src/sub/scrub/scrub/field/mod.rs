@@ -3779,9 +3779,22 @@ fn doubled_code_before(bytes: &[u8]) -> usize {
     }
 }
 
+/// [`doubled_code_before`] behind the check [`doubled_code_ends`] makes in line.
+#[inline]
+fn held_code_before(bytes: &[u8]) -> usize {
+    if doubled_code_ends(bytes) {
+        doubled_code_before(bytes)
+    } else {
+        0
+    }
+}
+
 /// Whether a code [`doubled_code_before`] reads ends `bytes`, which ends a key read back to it.
+#[inline]
 fn doubled_code_ends(bytes: &[u8]) -> bool {
-    doubled_code_before(bytes) > 0
+    // Checked in line, as a key read back runs it on every character.
+    matches!(*bytes, [.., before, last] if last.is_ascii_alphabetic() && matches!(before, 0x20..=0x3f | b'['))
+        && doubled_code_before(bytes) > 0
 }
 
 /// Where a key ending at `start` starts read back through the `\\u001b[` codes before it and
@@ -3879,12 +3892,12 @@ fn key_len(text: &str, from: usize, end: usize, quote: InQuote) -> usize {
         let escape = escape_before(rest).max(code_before(rest.as_bytes(), quote));
         if escape > 0 {
             rest = &rest[..rest.len() - escape];
-        } else if doubled_code_ends(rest.as_bytes()) {
+        } else if let doubled @ 1.. = held_code_before(rest.as_bytes()) {
             // In a quoted key the code is part of the key, before a bare one it ends the key.
             if quote == InQuote::Outside {
                 return before.len() - rest.len();
             }
-            rest = &rest[..rest.len() - doubled_code_before(rest.as_bytes())];
+            rest = &rest[..rest.len() - doubled];
         } else if let Some(c) = rest.chars().next_back().filter(|&c| is_key_char(c)) {
             rest = &rest[..rest.len() - c.len_utf8()];
         } else {
