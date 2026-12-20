@@ -16,7 +16,7 @@ Real data:
   keep the outcomes the corpus expects.
 - The number tables are scalo-py's `tests/unit/test_rules/test_rules.py`
   (Apache-2.0): what each JSON number reads as, and which literals equal it.
-- The committed JSON and NDJSON sources of `tests/corpus/manifest.toml` give
+- The committed JSON and NDJSON sources of the corpus manifest give
   every object key path of a sample of their records, to read against the dict
   `json.loads` builds from the same text.
 

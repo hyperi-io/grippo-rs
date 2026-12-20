@@ -17,8 +17,8 @@ out/
 test-results/
 coverage/
 # The real-world corpus holds log files and dist/ directories on purpose.
-!tests/corpus/**/*.log
-!tests/corpus/**/dist/
+!crates/grippo-bench/benches/instr/fixtures/**/*.log
+!crates/grippo-bench/benches/instr/fixtures/**/dist/
 
 # Rust build artefacts
 target/

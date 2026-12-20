@@ -36,7 +36,7 @@ use grippo_testkit::corpus;
 use jiff::tz::TimeZone;
 
 use crate::sizes;
-use bench_harness::{Arm, Iteration, select};
+use bench_harness::{Arm, select};
 
 const PATTERN: &str = "^%{COMMONAPACHELOG}$";
 
@@ -137,15 +137,15 @@ impl Steps {
 }
 
 fn arm(name: &'static str) -> Arm {
-    sizes::arm("W2", name, move || {
+    sizes::batch("W2", name, move || {
         let grok = Grok::builder("w2").pattern(PATTERN).build().unwrap();
         let recs = lines(&grok);
         let steps = Steps::new();
         let mut fields: Fields<'static> = Fields::new();
         let mut buf = String::with_capacity(64);
-        let iteration: Iteration = Box::new(move |i: usize| {
+        sizes::pass(recs.len(), move |i| {
             fields.clear();
-            let parsed = grok.parse(&recs[i % recs.len()], &mut fields);
+            let parsed = grok.parse(&recs[i], &mut fields);
             let mut sum = u64::from(matches!(parsed, Ok(Parsed::Done)));
             if matches!(name, "gsub" | "all") {
                 sum += steps.gsubs(&fields, &mut buf);
@@ -160,8 +160,7 @@ fn arm(name: &'static str) -> Arm {
                 sum += steps.conditions(&fields);
             }
             sum
-        });
-        iteration
+        })
     })
     .interference_sensitive(false)
 }

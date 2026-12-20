@@ -119,7 +119,7 @@ See the [driver's counters](parse.md) and the [matcher's](strmatch.md).
 
 ## Where alternatives win
 
-An alternative still takes fewer instructions on a single-use regex build, on framing one record at a time against a minimal hand loop, on writing a record as JSON against a serde_json or sonic-rs tree, and on numeric epoch timestamps against jiff.
+An alternative still takes fewer instructions on a single-use regex build, on framing one record at a time against a minimal hand loop, on writing a record as JSON against a serde_json or sonic-rs tree, on a record's top-level keys against a `memmem` prefilter, and on numeric epoch timestamps against jiff.
 
 Regexes and word lists
 
@@ -136,6 +136,10 @@ Formats and streams
 - Protobuf against prost-reflect takes about 6% more cycles and 1% fewer instructions.
 - `Fields::write_json` takes about 1.1 to 2.2 times the instructions of `serde_json::to_string` over a tree (0.9 on small JSON records) and 1.2 to 2.3 times sonic-rs's. Reading NDJSON and writing it takes about 1.9 to 2.1 times a sonic-rs round trip and 0.8 to 0.9 times serde_json's.
 
+JSON keys
+
+- `KeyIndex::read` of a 185-member record takes 36,886 instructions, 7.7 times the 4,820 of two `memmem` passes for a `_` key and a `\u`, and 21% under a sonic-rs `skip` (46,521). About 200 instructions a member are left, half in the member loop. The [rows and what is left](benchmarks.md#json-keys-against-a-prefilter) are in benchmarks.md.
+
 Timestamps
 
 - `parse_value` takes about 7% more instructions than jiff on an integer epoch and 1% more on a float.
@@ -143,7 +147,7 @@ Timestamps
 The Python binding
 
 - `LiteralSet` takes 2% to 8% more instructions than the aho-corasick build it replaced when it folds case or checks word boundaries, and 3.5% more at 300 literals. Plain sets of 4 and 64 literals take 4% and 15% fewer. The cost is in the iterator around the scan, not the scan.
-- Against Python's standard library, an ISO 8601 time takes about 1.9 times as long as `datetime.fromisoformat`, and splitting a stream about 1.8 times as long as `readlines`. Both are the call into Rust and the result object, not the work. The full table is on [the Python page](python.md#how-fast).
+- Against Python's standard library, an ISO 8601 time takes about 2.0 times as long as `datetime.fromisoformat`, and splitting a stream about 1.7 times as long as `readlines`. Both are the call into Rust and the result object, not the work. The full table is on [the Python page](python.md#how-fast).
 
 Elapsed time can rank differently from instructions on short inputs. See [elapsed time on a quiet host](benchmarks.md#elapsed-time-on-a-quiet-host).
 

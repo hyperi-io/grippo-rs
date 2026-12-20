@@ -118,7 +118,10 @@ def bench_env(root: Path) -> dict[str, str]:
     none is set or on PATH.
     """
     env = dict(os.environ)
-    env.setdefault("BENCH_FIXTURES", str(root / "tests" / "corpus"))
+    env.setdefault(
+        "BENCH_FIXTURES",
+        str(root / "crates" / "grippo-bench" / "benches" / "instr" / "fixtures"),
+    )
     if "GUNGRAUN_RUNNER" in env or shutil.which("gungraun-runner"):
         return env
     run(["hyperi-ci", "bench", "install-runner"], cwd=root)

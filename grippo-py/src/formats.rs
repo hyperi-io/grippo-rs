@@ -46,6 +46,7 @@ use crate::fields::readable;
 use crate::framing::locked;
 use crate::framing::{FrameState, framed, frames_or_error, instant, released};
 use crate::gil::{detached, detached_over};
+use crate::layout::Layouts;
 use crate::mapping::mapping_json;
 use crate::row_type;
 use crate::walk::to_python;
@@ -90,6 +91,10 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(msgpack_looks_like, m)?)?;
     Ok(())
 }
+
+/// The field lists a parser keeps a ready-made dict for. A CSV stream with no header names its
+/// columns by count, so its field lists differ by length and one record in a dozen has a new one.
+const LAYOUTS: usize = 16;
 
 /// The stock registry, built once: a plan built with no `formats` shares it.
 static STOCK: LazyLock<RustFormats> = LazyLock::new(stock_formats);
@@ -290,11 +295,16 @@ pub fn value<'py>(py: Python<'py>, fields: &Fields<'_>, i: usize) -> PyResult<Bo
 }
 
 /// A record's fields as a dict, the first of a repeated name kept, and the
-/// whole list in write order when a name repeats.
+/// whole list in write order when a name repeats. `layouts` is the owner's
+/// kept field lists, which build a dict that has one of them from a template.
 fn field_rows<'py>(
     py: Python<'py>,
     fields: &Fields<'_>,
+    layouts: &Layouts,
 ) -> PyResult<(Bound<'py, PyDict>, Option<Bound<'py, PyList>>)> {
+    if let Some(dict) = layouts.dict_of(py, fields, |i| value(py, fields, i).map(Some))? {
+        return Ok((dict, None));
+    }
     let dict = PyDict::new(py);
     let mut repeats = false;
     for i in 0..fields.len() {
@@ -426,9 +436,9 @@ fn result_of(
     input: &Input<'_>,
     fields: &Fields<'_>,
     outcome: &ParseOutcome,
-    plan: &RustPlan,
+    plan: &ParsePlan,
 ) -> PyResult<ParseResult> {
-    let (dict, items) = field_rows(py, fields)?;
+    let (dict, items) = field_rows(py, fields, &plan.layouts)?;
     let error = outcome
         .error()
         .map(|e| parse_error_object(py, e).map(Bound::unbind))
@@ -443,7 +453,7 @@ fn result_of(
             .rest()
             .map(|range| (input.index(range.start), input.index(range.end))),
         format: outcome.format(),
-        instance: outcome.instance(plan).map(str::to_owned),
+        instance: outcome.instance(&plan.plan).map(str::to_owned),
     })
 }
 
@@ -745,7 +755,10 @@ fn build_parser(
     let parser = formats
         .resolve(name, settings.as_ref())
         .map_err(|e| resolve_error(&e))?;
-    Ok(FormatParser { parser })
+    Ok(FormatParser {
+        parser,
+        layouts: Layouts::new(LAYOUTS),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -757,6 +770,7 @@ fn build_parser(
 struct ParsePlan {
     // The plan holds 32-byte aligned scanners, past the 16 bytes Python gives an object.
     plan: Box<RustPlan>,
+    layouts: Layouts,
 }
 
 /// One record's parse: the fields it wrote and how it ended.
@@ -1001,7 +1015,7 @@ impl ParsePlan {
         guarded(|| {
             let input = Input::of(data)?;
             let parsed = detached_over(py, input.bytes().len(), || run(&self.plan, &input, true));
-            let result = result_of(py, &input, &parsed.fields, &parsed.outcome, &self.plan);
+            let result = result_of(py, &input, &parsed.fields, &parsed.outcome, self);
             let steps = parsed
                 .trace
                 .as_ref()
@@ -1055,7 +1069,7 @@ impl ParsePlan {
     fn one(&self, py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<ParseResult> {
         let input = Input::of(data)?;
         let parsed = detached_over(py, input.bytes().len(), || run(&self.plan, &input, false));
-        let result = result_of(py, &input, &parsed.fields, &parsed.outcome, &self.plan);
+        let result = result_of(py, &input, &parsed.fields, &parsed.outcome, self);
         give_back(parsed.fields);
         result
     }
@@ -1071,6 +1085,7 @@ fn compile(
     detached(py, || RustPlan::compile(config, resolver))
         .map(|plan| ParsePlan {
             plan: Box::new(plan),
+            layouts: Layouts::new(LAYOUTS),
         })
         .map_err(plan_error)
 }
@@ -1083,6 +1098,7 @@ fn compile(
 #[pyclass(frozen, module = "grippo")]
 struct FormatParser {
     parser: Arc<dyn Parser>,
+    layouts: Layouts,
 }
 
 #[pymethods]
@@ -1121,7 +1137,7 @@ impl FormatParser {
                     "{} is a decoder: run it in a ParsePlan chain",
                     self.parser.name()
                 ))),
-                Ok(_) => field_rows(py, &fields).map(|(dict, _)| Some(dict)),
+                Ok(_) => field_rows(py, &fields, &self.layouts).map(|(dict, _)| Some(dict)),
                 Err(e) => Err(raised(py, &e)),
             };
             give_back(fields);
@@ -1182,6 +1198,7 @@ fn access_nginx(format: &str) -> PyResult<FormatParser> {
         let parser = access::nginx(format).map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(FormatParser {
             parser: Arc::new(parser),
+            layouts: Layouts::new(LAYOUTS),
         })
     })
 }
@@ -1193,6 +1210,7 @@ fn access_apache(format: &str) -> PyResult<FormatParser> {
         let parser = access::apache(format).map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(FormatParser {
             parser: Arc::new(parser),
+            layouts: Layouts::new(LAYOUTS),
         })
     })
 }
@@ -1251,6 +1269,7 @@ fn syslog_join_pri(facility: u8, severity: u8) -> PyResult<u16> {
 #[pyclass(frozen, module = "grippo")]
 struct CsvReader {
     inner: Mutex<csv::CsvReader>,
+    layouts: Layouts,
 }
 
 #[pymethods]
@@ -1272,6 +1291,7 @@ impl CsvReader {
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
             Ok(Self {
                 inner: Mutex::new(reader),
+                layouts: Layouts::new(LAYOUTS),
             })
         })
     }
@@ -1304,7 +1324,7 @@ impl CsvReader {
                 let mut fields = take_buffers().open(&frame.bytes);
                 let read = reader.parse(&frame.bytes, &mut fields);
                 let row = match read {
-                    Ok(_) => field_rows(py, &fields).map(|(dict, _)| dict),
+                    Ok(_) => field_rows(py, &fields, &self.layouts).map(|(dict, _)| dict),
                     Err(e) => Err(raised(py, &e)),
                 };
                 give_back(fields);
@@ -1320,6 +1340,7 @@ impl CsvReader {
 #[pyclass(frozen, module = "grippo")]
 struct PrometheusReader {
     inner: Mutex<RustPrometheus>,
+    layouts: Layouts,
 }
 
 #[pymethods]
@@ -1328,6 +1349,7 @@ impl PrometheusReader {
     fn new() -> Self {
         Self {
             inner: Mutex::new(RustPrometheus::new()),
+            layouts: Layouts::new(LAYOUTS),
         }
     }
 
@@ -1346,7 +1368,9 @@ impl PrometheusReader {
             let mut fields = open(&input);
             let read = locked(&self.inner).line(input.bytes(), &mut fields);
             let out = match read {
-                Ok(PrometheusLine::Sample(_)) => field_rows(py, &fields).map(|(d, _)| Some(d)),
+                Ok(PrometheusLine::Sample(_)) => {
+                    field_rows(py, &fields, &self.layouts).map(|(d, _)| Some(d))
+                }
                 Ok(_) => Ok(None),
                 Err(e) => Err(raised(py, &e)),
             };
@@ -1399,6 +1423,7 @@ impl PrometheusReader {
 #[pyclass(frozen, module = "grippo")]
 struct W3cReader {
     inner: Mutex<W3c>,
+    layouts: Layouts,
 }
 
 #[pymethods]
@@ -1413,6 +1438,7 @@ impl W3cReader {
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
             Ok(Self {
                 inner: Mutex::new(W3c::from_config(&config)),
+                layouts: Layouts::new(LAYOUTS),
             })
         })
     }
@@ -1438,7 +1464,9 @@ impl W3cReader {
             let mut fields = open(&input);
             let read = locked(&self.inner).line(input.bytes(), &mut fields);
             let out = match read {
-                Ok(W3cLine::Record(_)) => field_rows(py, &fields).map(|(d, _)| Some(d)),
+                Ok(W3cLine::Record(_)) => {
+                    field_rows(py, &fields, &self.layouts).map(|(d, _)| Some(d))
+                }
                 Ok(_) => Ok(None),
                 Err(e) => Err(PyErr::from_value(parse_error_from(
                     py,

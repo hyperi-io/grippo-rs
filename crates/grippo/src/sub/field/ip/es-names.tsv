@@ -1,4 +1,4 @@
-# Each address from tests/corpus and the edge rows, and the range names Elasticsearch's
+# Each address from the corpus and the edge rows, and the range names Elasticsearch's
 # NetworkDirectionUtils.inNetwork puts it in (server/src/main/java/org/elasticsearch/common/network).
 # Written by running elastic/elasticsearch's NetworkDirectionUtils.java (commit fc7ae8e3), CIDRUtils.java
 # (a59c182f) and InetAddresses.java (4631b5b8) unchanged under a JDK, one inNetwork call per address and name.

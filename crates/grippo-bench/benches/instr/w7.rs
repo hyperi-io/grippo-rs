@@ -14,7 +14,9 @@
 //! - `firstset-X`: a twelve-filter set whose first filter is true, run as one `ProgramSet`.
 //! - `firstcall-X`: the same set's `first`, which stops at the first filter true.
 //! - `firstloop-X`: the same twelve as separate programs, run in order until one takes the record.
-//! - `numeric12-X`: twelve `int(column) >` filters on one integer column, as one set.
+//! - `numeric12-X`: twelve `int(column) >` filters on one integer column, as one set. On raw JSON
+//!   and `Fields` the records are every flat record of the first field's group, at the column of
+//!   most distinct values, and each filter takes some of them and not all.
 //! - `sepN-X`: N of those filters, 1, 2, 4 and 8, each its own program, so each
 //!   reads the column for itself.
 //! - `rowsfirst-X`: eight `==` rows on the first field, then two filters on the
@@ -68,15 +70,17 @@ fn is_ident(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// The flat records sharing the most common first field, picked and read from their JSON so every
-/// build picks the same ones.
-fn flat() -> Flat {
+/// The flat records of the corpus with an identifier for a first field, grouped by that field, that
+/// `keep` takes. Picked and read from their JSON so every build picks the same ones.
+fn flat_by_first(
+    keep: impl Fn(&[Field]) -> bool,
+) -> BTreeMap<String, Vec<(&'static [u8], Vec<Field>)>> {
     let mut by_first: BTreeMap<String, Vec<(&'static [u8], Vec<Field>)>> = BTreeMap::new();
     corpus::for_each_record_of(&["json", "ndjson"], |r| {
         let Some(fields) = json_fields::fields(r.bytes) else {
             return;
         };
-        if !json_fields::is_flat(&fields) || !(12..=20).contains(&fields.len()) {
+        if !json_fields::is_flat(&fields) || !keep(&fields) {
             return;
         }
         let first = fields[0].path();
@@ -85,27 +89,62 @@ fn flat() -> Flat {
             by_first.entry(first).or_default().push((bytes, fields));
         }
     });
-    let (first, records) = by_first
+    by_first
+}
+
+/// The flat records sharing the most common first field of 12 to 20 fields.
+///
+/// With `spread`, the records are every flat record that holds that first field, of any length, and
+/// the column is the integer one they share with the most distinct values, so a numeric filter
+/// takes some of the records and not the rest. Without it the column is the first integer one
+/// they share, which the records of 12 to 20 fields all hold at one value.
+fn flat(spread: bool) -> Flat {
+    let (first, mut records) = flat_by_first(|fields| (12..=20).contains(&fields.len()))
         .into_iter()
         .max_by_key(|(_, records)| records.len())
         .expect("the corpus has flat JSON records");
+    if spread {
+        records = flat_by_first(|fields| fields[0].path() == first)
+            .remove(&first)
+            .expect("the first field's records");
+    }
     let int_of = |fields: &[Field], name: &str| {
         let field = fields.iter().find(|f| f.path() == name)?;
         matches!(field.kind, JsonKind::Number | JsonKind::String).then(|| int_text(&field.text))?
     };
     let head = records[0].1.clone();
-    let column = head
+    let shared = |name: &String| records.iter().all(|(_, f)| int_of(f, name).is_some());
+    let distinct = |name: &String| -> BTreeSet<i64> {
+        records
+            .iter()
+            .filter_map(|(_, f)| int_of(f, name))
+            .collect()
+    };
+    let mut columns = head
         .iter()
         .map(Field::path)
-        .filter(|name| is_ident(name))
-        .find(|name| records.iter().all(|(_, f)| int_of(f, name).is_some()))
-        .expect("the records share an integer column");
-    let mut values: Vec<i64> = records
-        .iter()
-        .filter_map(|(_, f)| int_of(f, &column))
+        .filter(|name| is_ident(name) && shared(name));
+    let column = if spread {
+        // The first of those with the most values, so a tie keeps the record's own order.
+        columns
+            .fold(None::<(usize, String)>, |best, name| {
+                let count = distinct(&name).len();
+                best.filter(|(most, _)| *most >= count)
+                    .or(Some((count, name)))
+            })
+            .map(|(_, name)| name)
+    } else {
+        columns.next()
+    }
+    .expect("the records share an integer column");
+    let values: Vec<i64> = distinct(&column).into_iter().collect();
+    assert!(
+        !spread || values.len() > 1,
+        "the records hold one value of {column}"
+    );
+    let thresholds = (1..=12)
+        .map(|i| values[(values.len() - 1) * i / 13])
         .collect();
-    values.sort_unstable();
-    let thresholds = (1..=12).map(|i| values[values.len() * i / 13]).collect();
     let raw: Vec<&'static [u8]> = records.into_iter().map(|(bytes, _)| bytes).collect();
     select_all(&raw);
     let ndjson = Ndjson::new();
@@ -209,10 +248,10 @@ struct Source {
 }
 
 impl Source {
-    fn new(kind: Kindof) -> Self {
+    fn new(kind: Kindof, spread: bool) -> Self {
         Self {
             kind,
-            flat: flat(),
+            flat: flat(spread),
             xml: (kind == Kindof::Xml).then(xml_events),
         }
     }
@@ -227,7 +266,6 @@ impl Source {
 
     /// Whether `program` takes record `i`.
     fn program(&self, program: &Program, i: usize) -> bool {
-        let i = i % self.len();
         match self.kind {
             Kindof::Json => program.matches(self.flat.raw[i]),
             Kindof::Xml => program.matches_record(Xml::new(self.xml.as_ref().unwrap()[i])),
@@ -237,7 +275,6 @@ impl Source {
 
     /// The first filter of `set` that takes record `i`.
     fn first(&self, set: &ProgramSet, i: usize) -> Option<usize> {
-        let i = i % self.len();
         match self.kind {
             Kindof::Json => set.first(self.flat.raw[i]),
             Kindof::Xml => set.first_record(Xml::new(self.xml.as_ref().unwrap()[i])),
@@ -247,7 +284,6 @@ impl Source {
 
     /// The filters of `set` that take record `i`, into `out`.
     fn set(&self, set: &ProgramSet, i: usize, out: &mut Vec<usize>) {
-        let i = i % self.len();
         match self.kind {
             Kindof::Json => set.matching(self.flat.raw[i], out),
             Kindof::Xml => set.matching_record(Xml::new(self.xml.as_ref().unwrap()[i]), out),
@@ -256,83 +292,125 @@ impl Source {
     }
 }
 
+/// The records a filter arm reads, and the work it does on record `i`.
+fn filter_work(family: &'static str, kind: Kindof) -> (usize, impl FnMut(usize) -> u64 + 'static) {
+    let numeric = family == "numeric12" || family.starts_with("sep");
+    let source = Source::new(kind, numeric);
+    let texts = texts(family, kind, &source.flat);
+    let first = family.starts_with("first");
+    let mut options = Options::default();
+    // A bare `has(name)` is refused without it.
+    options.root_presence = kind == Kindof::Fields || first;
+    let looped = family == "firstloop";
+    let separate = family.starts_with("sep") || looped;
+    let set = (!separate).then(|| {
+        let set = ProgramSet::compile(&texts, &options).unwrap();
+        assert!(
+            set.refused().is_empty(),
+            "{family}-{}: filters refused: {:?}",
+            kind.name(),
+            set.refused()
+        );
+        set
+    });
+    let programs: Vec<Program> = if separate {
+        texts
+            .iter()
+            .map(|t| Program::compile_with(t, &options).unwrap())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut matched = Vec::new();
+    if first {
+        for i in 0..source.len() {
+            let takes = set.as_ref().map_or_else(
+                || source.program(&programs[0], i),
+                |set| {
+                    source.set(set, i, &mut matched);
+                    matched.contains(&0)
+                },
+            );
+            assert!(
+                takes,
+                "{family}-{}: the first filter misses record {i}",
+                kind.name()
+            );
+        }
+    }
+    if numeric && kind != Kindof::Xml {
+        // A filter that takes every record or none can break and leave the digest as it was.
+        let mut taken = vec![0_usize; texts.len()];
+        for i in 0..source.len() {
+            if let Some(set) = &set {
+                source.set(set, i, &mut matched);
+                for &at in &matched {
+                    taken[at] += 1;
+                }
+            } else {
+                for (at, program) in programs.iter().enumerate() {
+                    taken[at] += usize::from(source.program(program, i));
+                }
+            }
+        }
+        for (at, count) in taken.iter().enumerate() {
+            assert!(
+                (1..source.len()).contains(count),
+                "{family}-{}: filter {at} takes {count} of {} records",
+                kind.name(),
+                source.len()
+            );
+        }
+    }
+    let called = family == "firstcall";
+    let len = source.len();
+    let work = move |i: usize| {
+        if let (true, Some(set)) = (called, &set) {
+            return source.first(set, i).map_or(0, |at| at as u64 + 1);
+        }
+        if let Some(set) = &set {
+            source.set(set, i, &mut matched);
+            return matched.len() as u64;
+        }
+        if looped {
+            return programs
+                .iter()
+                .position(|p| source.program(p, i))
+                .map_or(0, |at| at as u64 + 1);
+        }
+        programs
+            .iter()
+            .map(|p| u64::from(source.program(p, i)))
+            .sum()
+    };
+    (len, work)
+}
+
 /// `firstset`: the twelve filters as one `ProgramSet`, which runs every filter.
 /// `firstcall`: the same set's `first`, which stops at the first that takes the
 /// record. `firstloop`: the same twelve as separate programs run in order,
 /// stopping at the first that takes the record.
 fn filter_arm(family: &'static str, kind: Kindof) -> Arm {
-    let arm = sizes::arm("W7", format!("{family}-{}", kind.name()), move || {
-        let source = Source::new(kind);
-        let texts = texts(family, kind, &source.flat);
-        let first = family.starts_with("first");
-        let mut options = Options::default();
-        // A bare `has(name)` is refused without it.
-        options.root_presence = kind == Kindof::Fields || first;
-        let looped = family == "firstloop";
-        let separate = family.starts_with("sep") || looped;
-        let set = (!separate).then(|| {
-            let set = ProgramSet::compile(&texts, &options).unwrap();
-            assert!(
-                set.refused().is_empty(),
-                "{family}-{}: filters refused: {:?}",
-                kind.name(),
-                set.refused()
-            );
-            set
-        });
-        let programs: Vec<Program> = if separate {
-            texts
-                .iter()
-                .map(|t| Program::compile_with(t, &options).unwrap())
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let mut matched = Vec::new();
-        if first {
-            for i in 0..source.len() {
-                let takes = set.as_ref().map_or_else(
-                    || source.program(&programs[0], i),
-                    |set| {
-                        source.set(set, i, &mut matched);
-                        matched.contains(&0)
-                    },
-                );
-                assert!(
-                    takes,
-                    "{family}-{}: the first filter misses record {i}",
-                    kind.name()
-                );
-            }
-        }
-        let called = family == "firstcall";
-        let iteration: Iteration = Box::new(move |i: usize| {
-            if let (true, Some(set)) = (called, &set) {
-                return source.first(set, i).map_or(0, |at| at as u64 + 1);
-            }
-            if let Some(set) = &set {
-                source.set(set, i, &mut matched);
-                return matched.len() as u64;
-            }
-            if looped {
-                return programs
-                    .iter()
-                    .position(|p| source.program(p, i))
-                    .map_or(0, |at| at as u64 + 1);
-            }
-            programs
-                .iter()
-                .map(|p| u64::from(source.program(p, i)))
-                .sum()
-        });
-        iteration
-    })
-    .interference_sensitive(false);
+    let name = format!("{family}-{}", kind.name());
     // Setup checks the first filter takes every record, and on raw JSON and `Fields` the other
-    // eleven name fields no record holds, so each of these returns 1 every iteration.
+    // eleven name fields no record holds, so each of these returns 1 every iteration, and cycles
+    // through the records, not a pass of them.
     let one_each = matches!(family, "firstcall" | "firstloop")
         || (family == "firstset" && kind != Kindof::Xml);
-    if one_each { arm.expect(1) } else { arm }
+    if one_each {
+        sizes::arm("W7", name, move || {
+            let (len, mut work) = filter_work(family, kind);
+            Box::new(move |i: usize| work(i % len)) as Iteration
+        })
+        .expect(1)
+        .interference_sensitive(false)
+    } else {
+        sizes::batch("W7", name, move || {
+            let (len, work) = filter_work(family, kind);
+            sizes::pass(len, work)
+        })
+        .interference_sensitive(false)
+    }
 }
 
 /// The rows that take `record`, then how many of `programs` take it, all read
@@ -358,8 +436,8 @@ fn rows_then_programs<'a, R: Record<'a>>(
 /// integer column, on one stage, with the rows read first. `rowslast`: the
 /// rows on the first record's last field.
 fn rows_first_arm(family: &'static str, kind: Kindof) -> Arm {
-    sizes::arm("W7", format!("{family}-{}", kind.name()), move || {
-        let source = Source::new(kind);
+    sizes::batch("W7", format!("{family}-{}", kind.name()), move || {
+        let source = Source::new(kind, false);
         let flat = &source.flat;
         let at = if family == "rowslast" {
             flat.head.len() - 1
@@ -394,8 +472,7 @@ fn rows_first_arm(family: &'static str, kind: Kindof) -> Arm {
         .collect();
         let reads = builder.build();
         let mut out = Vec::new();
-        let iteration: Iteration = Box::new(move |i: usize| {
-            let i = i % source.len();
+        sizes::pass(source.len(), move |i| {
             if kind == Kindof::Json {
                 let record = Json::new(source.flat.raw[i]);
                 rows_then_programs(&rows, &programs, &reads, record, &mut out)
@@ -403,8 +480,7 @@ fn rows_first_arm(family: &'static str, kind: Kindof) -> Arm {
                 let record = &source.flat.parsed[i];
                 rows_then_programs(&rows, &programs, &reads, record, &mut out)
             }
-        });
-        iteration
+        })
     })
     .interference_sensitive(false)
 }
@@ -461,22 +537,28 @@ fn shortest_flat() -> Vec<Vec<u8>> {
     all
 }
 
+/// The 64 KB syslog line, one record every iteration, parsed into five fields.
+fn big_syslog_arm() -> Arm {
+    sizes::arm("W7", "big-syslog", || {
+        let plan = ParsePlan::from_chain("syslog", &format::Formats::stock()).unwrap();
+        let line = big_syslog();
+        let status = plan.parse(&line, &mut Fields::new()).status();
+        assert_eq!(status, ParseStatus::Parsed, "the 64 KB syslog line");
+        let mut scratch = plan.scratch();
+        Box::new(move |_| {
+            let mut fields = Fields::new();
+            plan.parse_with(&line, &mut scratch, &mut fields);
+            fields.len() as u64
+        }) as Iteration
+    })
+    .expect(5)
+    .interference_sensitive(false)
+}
+
 fn size_arm(name: &'static str) -> Arm {
-    sizes::arm("W7", name, move || {
+    sizes::batch("W7", name, move || {
         let ndjson = Ndjson::new();
-        let iteration: Iteration = match name {
-            "big-syslog" => {
-                let plan = ParsePlan::from_chain("syslog", &format::Formats::stock()).unwrap();
-                let line = big_syslog();
-                let status = plan.parse(&line, &mut Fields::new()).status();
-                assert_eq!(status, ParseStatus::Parsed, "the 64 KB syslog line");
-                let mut scratch = plan.scratch();
-                Box::new(move |_| {
-                    let mut fields = Fields::new();
-                    plan.parse_with(&line, &mut scratch, &mut fields);
-                    fields.len() as u64
-                })
-            }
+        match name {
             "gzip-ndjson30" => {
                 let plan =
                     ParsePlan::from_chain("gzip > ndjson", &format::Formats::stock()).unwrap();
@@ -488,30 +570,29 @@ fn size_arm(name: &'static str) -> Arm {
                     assert_eq!(status, ParseStatus::Parsed, "gzipped record {at}");
                 }
                 let mut scratch = plan.scratch();
-                Box::new(move |i| {
+                sizes::pass(zipped.len(), move |i| {
                     let mut fields = Fields::new();
-                    plan.parse_with(&zipped[i % zipped.len()], &mut scratch, &mut fields);
+                    plan.parse_with(&zipped[i], &mut scratch, &mut fields);
                     fields.len() as u64
                 })
             }
             "short-count" => {
                 let lines = shortest_flat();
-                Box::new(move |i| {
+                sizes::pass(lines.len(), move |i| {
                     let mut out = Count::default();
-                    ndjson.parse(&lines[i % lines.len()], &mut out).unwrap();
+                    ndjson.parse(&lines[i], &mut out).unwrap();
                     out.0
                 })
             }
             _ => {
                 let lines = shortest_flat();
-                Box::new(move |i| {
+                sizes::pass(lines.len(), move |i| {
                     let mut out = Fields::new();
-                    ndjson.parse(&lines[i % lines.len()], &mut out).unwrap();
+                    ndjson.parse(&lines[i], &mut out).unwrap();
                     out.len() as u64
                 })
             }
-        };
-        iteration
+        }
     })
     .interference_sensitive(false)
 }
@@ -600,7 +681,8 @@ pub fn filters() -> Vec<Arm> {
     for family in ["rowsfirst", "rowslast"] {
         arms.extend([Kindof::Json, Kindof::Fields].map(|kind| rows_first_arm(family, kind)));
     }
-    arms.extend(["big-syslog", "gzip-ndjson30", "short-count", "short-fields"].map(size_arm));
+    arms.push(big_syslog_arm());
+    arms.extend(["gzip-ndjson30", "short-count", "short-fields"].map(size_arm));
     arms
 }
 

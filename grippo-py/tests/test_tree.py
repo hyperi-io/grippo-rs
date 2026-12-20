@@ -8,7 +8,7 @@
 
 """The syntax tree of a CEL text, and what `check` finds in one.
 
-Real data: the committed CEL conformance lines of `tests/corpus/manifest.toml`
+Real data: the committed CEL conformance lines of the corpus manifest
 give every node kind, and each is read twice, by `parse` and by `check`, which
 must agree on which texts cel takes and how many nodes the tree has.
 

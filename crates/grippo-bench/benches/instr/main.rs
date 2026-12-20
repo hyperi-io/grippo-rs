@@ -29,8 +29,6 @@
 #[cfg(target_os = "linux")]
 mod control;
 #[cfg(target_os = "linux")]
-mod pending;
-#[cfg(target_os = "linux")]
 #[path = "../../../grippo/benches/common/sinks.rs"]
 mod sinks;
 #[cfg(target_os = "linux")]
@@ -126,10 +124,13 @@ fn setup_w7(name: &str) -> Case {
 
 /// The harness's config, and the local corpus tier `grippo-testkit` reads from `GRIPPO_CORPUS`.
 ///
-/// The harness resolves the committed tier, with this checkout's `tests/corpus` as the cargo fallback.
+/// The harness resolves the committed tier, with this crate's `benches/instr/fixtures` as the cargo fallback.
 #[cfg(target_os = "linux")]
 fn config() -> LibraryBenchmarkConfig {
-    let checkout = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/corpus"));
+    let checkout = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/benches/instr/fixtures"
+    ));
     let workloads = table::workloads();
     table::check(&workloads);
     let mut config = bench_harness::config(Allocator::glibc(), MODULE, &workloads, checkout);
@@ -176,6 +177,7 @@ fn transform(arm: Case) -> Done {
 #[bench::literals("literals")]
 #[bench::has("has")]
 #[bench::scrub("scrub")]
+#[bench::scrub_coloured("scrub-coloured")]
 #[bench::control("control")]
 fn receiver(arm: Case) -> Done {
     black_box(run(arm))

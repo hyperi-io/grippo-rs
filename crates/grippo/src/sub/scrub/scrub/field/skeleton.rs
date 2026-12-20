@@ -22,9 +22,11 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::LazyLock;
 
+use aho_corasick::packed;
 use unicode_security::confusable_detection::skeleton as confusable;
 
 use super::is_ignorable;
+use crate::sub::core::space::skip_space;
 use crate::sub::scrub::scrub::classes::{class_ranges, range_of};
 
 /// The combining marks, which a skeleton drops.
@@ -63,7 +65,16 @@ fn code_unit(rest: &str) -> Option<u16> {
 /// The length of the `\uXXXX` escape ending `text`, or 0 when none does.
 pub(super) fn escape_before(text: &str) -> usize {
     let at = text.len().saturating_sub(6);
-    usize::from(text.is_char_boundary(at) && code_unit(&text[at..]).is_some()) * 6
+    let escape = text.is_char_boundary(at)
+        && code_unit(&text[at..]).is_some()
+        && escapes(&text.as_bytes()[..=at]);
+    usize::from(escape) * 6
+}
+
+/// Whether the `\` ending `bytes` escapes what follows it: of a run of `\`,
+/// the last does only when the run is odd.
+pub(super) fn escapes(bytes: &[u8]) -> bool {
+    !super::backslash_run(bytes).is_multiple_of(2)
 }
 
 /// The length of the `\uXXXX` escape at the start of `text`, or 0.
@@ -141,6 +152,9 @@ fn code_ending(bytes: &[u8]) -> usize {
     let open = if head.ends_with(b"\x1b[") {
         2
     } else if head.ends_with(b"\\u001b[") || head.ends_with(b"\\u001B[") {
+        if !escapes(&head[..head.len() - 6]) {
+            return 0;
+        }
         7
     } else {
         return 0;
@@ -149,13 +163,14 @@ fn code_ending(bytes: &[u8]) -> usize {
 }
 
 /// What a shadow blanks in `bytes`, in order: each terminal code, as
-/// [`code_len`] reads one, and in a text holding JSON each `\n`, `\r` or `\t`
-/// escape, whose letter would sit against the word after it. A plain-text
-/// `C:\temp` keeps its `\t`, so no word after a `\` loses its first letter.
+/// [`code_len`] reads one, and inside JSON each `\n`, `\r` or `\t` escape,
+/// whose letter would sit against the word after it. A plain-text `C:\temp`
+/// keeps its `\t`, beside JSON on its line or not, so no word after a `\`
+/// loses its first letter.
 fn blanks(bytes: &[u8]) -> impl Iterator<Item = Range<usize>> {
     let mut hits = memchr::memchr2_iter(0x1b, b'\\', bytes);
     let mut at = 0;
-    let mut json = None;
+    let mut json = JsonSpans::new(bytes);
     std::iter::from_fn(move || {
         // One search over the text, so a path full of `\` costs no restart at each.
         for i in hits.by_ref() {
@@ -182,9 +197,7 @@ fn blanks(bytes: &[u8]) -> impl Iterator<Item = Range<usize>> {
                 at = last + len;
                 return Some(last..at);
             }
-            if matches!(bytes.get(at), Some(b'n' | b'r' | b't'))
-                && *json.get_or_insert_with(|| holds_json(bytes))
-            {
+            if matches!(bytes.get(at), Some(b'n' | b'r' | b't')) && json.holds(last) {
                 at += 1;
                 return Some(last..at);
             }
@@ -193,73 +206,304 @@ fn blanks(bytes: &[u8]) -> impl Iterator<Item = Range<usize>> {
     })
 }
 
-/// Whether `bytes` holds a JSON object or array with a string in it, as `{"` or `["` opens.
+/// Whether `bytes` holds JSON, as [`json_start`] finds it.
 fn holds_json(bytes: &[u8]) -> bool {
-    memchr::memchr2_iter(b'{', b'[', bytes).any(|i| bytes.get(i + 1) == Some(&b'"'))
+    json_start(bytes, 0).is_some()
 }
 
-/// The start of a JSON-escaped ESC.
-static ESCAPED_ESC: LazyLock<memchr::memmem::Finder<'static>> =
-    LazyLock::new(|| memchr::memmem::Finder::new(b"\\u001"));
+/// Where the first JSON object or array with a string in it opens at or after
+/// `from`: `{"`, `["`, either with blanks before the `"`, or `[` and numbers,
+/// literals or arrays of them before it, as `[1, "` and `[[], "` open.
+fn json_start(bytes: &[u8], mut from: usize) -> Option<usize> {
+    while let Some(found) = memchr::memchr2(b'{', b'[', &bytes[from..]) {
+        match string_after(bytes, from + found) {
+            Ok(()) => return Some(from + found),
+            Err(stop) => from = stop,
+        }
+    }
+    None
+}
+
+/// Where the JSON object or array opening at `open` ends: past its close, or
+/// at the end of `bytes` when it never closes.
+fn json_end(bytes: &[u8], open: usize) -> usize {
+    let mut depth = 0_usize;
+    let mut at = open;
+    while let Some(&b) = bytes.get(at) {
+        match b {
+            b'"' => at = string_close(bytes, at + 1),
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return at + 1;
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    bytes.len()
+}
+
+/// Where the JSON string whose text starts at `from` closes: its unescaped
+/// `"`, or the end of `bytes`.
+fn string_close(bytes: &[u8], mut from: usize) -> usize {
+    while let Some(found) = memchr::memchr2(b'"', b'\\', &bytes[from..]) {
+        let at = from + found;
+        if bytes[at] == b'"' {
+            return at;
+        }
+        from = at + 2;
+        if from >= bytes.len() {
+            break;
+        }
+    }
+    bytes.len()
+}
+
+/// The JSON objects and arrays of a text, found in order as [`blanks`] asks
+/// of later places, so the text is read once.
+struct JsonSpans<'b> {
+    bytes: &'b [u8],
+    /// The last one found, or an empty span at the end once there are no more.
+    span: Range<usize>,
+}
+
+impl<'b> JsonSpans<'b> {
+    const fn new(bytes: &'b [u8]) -> Self {
+        Self { bytes, span: 0..0 }
+    }
+
+    /// Whether `at`, at or past every place asked before, sits inside JSON.
+    fn holds(&mut self, at: usize) -> bool {
+        while self.span.end <= at {
+            let Some(open) = json_start(self.bytes, self.span.end) else {
+                self.span = self.bytes.len()..self.bytes.len();
+                break;
+            };
+            self.span = open..json_end(self.bytes, open);
+        }
+        self.span.contains(&at)
+    }
+}
+
+/// Reads on from the `{` or `[` at `open` to its first string, through the
+/// numbers, literals and arrays of them an array may hold before it. `Err`
+/// holds where the read stopped, past `open`, so a search goes on from there
+/// and reads each byte at most twice.
+fn string_after(bytes: &[u8], open: usize) -> Result<(), usize> {
+    let mut at = skip_space(bytes, open + 1);
+    // Arrays opened past `open` and not yet closed.
+    let mut depth = 0_usize;
+    loop {
+        // At a value.
+        let after = match bytes.get(at) {
+            Some(b'"') => return Ok(()),
+            _ if bytes[open] == b'{' => return Err(at),
+            Some(b'[') => {
+                depth += 1;
+                at = skip_space(bytes, at + 1);
+                continue;
+            }
+            // The close of an empty array.
+            Some(b']') if depth > 0 => {
+                depth -= 1;
+                at + 1
+            }
+            _ => match scalar_len(&bytes[at..]) {
+                0 => return Err(at),
+                len => at + len,
+            },
+        };
+        // After a value: each `]` closes a nested array, then `,` leads to the next value.
+        at = skip_space(bytes, after);
+        while depth > 0 && bytes.get(at) == Some(&b']') {
+            depth -= 1;
+            at = skip_space(bytes, at + 1);
+        }
+        if bytes.get(at) != Some(&b',') {
+            return Err(at);
+        }
+        at = skip_space(bytes, at + 1);
+    }
+}
+
+/// The length of the JSON number, `true`, `false` or `null` at the start of `bytes`, or 0.
+fn scalar_len(bytes: &[u8]) -> usize {
+    match bytes {
+        [b't', b'r', b'u', b'e', ..] | [b'n', b'u', b'l', b'l', ..] => 4,
+        [b'f', b'a', b'l', b's', b'e', ..] => 5,
+        [b'-' | b'0'..=b'9', ..] => bytes
+            .iter()
+            .take_while(|b| matches!(b, b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E'))
+            .count(),
+        _ => 0,
+    }
+}
+
+/// The pairs every blank [`blanks`] reads opens with: an ESC and its `[`, and a
+/// `\` and the `u` of a JSON-escaped ESC or the letter of a `\n`, `\r` or `\t`.
+/// `None` on a target with no Teddy.
+static MAY_BLANK: LazyLock<Option<packed::Searcher>> = LazyLock::new(|| {
+    packed::Config::new()
+        .builder()
+        .extend([&b"\x1b["[..], b"\\u", b"\\n", b"\\r", b"\\t"])
+        .build()
+});
 
 /// Whether a shadow of `bytes` differs from them: they hold what [`blanks`]
-/// reads. One search settles a text with no ESC or `\`, and whole-text
-/// searches most others, a Windows path's `\` among them.
-pub(in crate::sub::scrub::scrub) fn shadows(bytes: &[u8]) -> bool {
-    let Some(first) = memchr::memchr2(0x1b, b'\\', bytes) else {
-        return false;
+/// reads. `first` is where their first ESC or `\` sits. From there, one vector
+/// search for the pairs a blank opens with settles most texts, a Windows path's
+/// `\` and a JSON string's `\"` among them, so only a text holding one walks
+/// its `\` and ESC bytes. A `\n`, `\r` or `\t` blanks only in JSON, so one in a
+/// Windows path, as `\temp` is, leads to no walk.
+pub(in crate::sub::scrub::scrub) fn shadows(bytes: &[u8], first: usize) -> bool {
+    let Some(pairs) = MAY_BLANK.as_ref() else {
+        return blanks(bytes).next().is_some();
     };
-    let rest = &bytes[first..];
-    let may = memchr::memchr(0x1b, rest).is_some()
-        || ESCAPED_ESC.find(rest).is_some()
-        || holds_json(bytes);
-    may && blanks(bytes).next().is_some()
+    let mut json = None;
+    pairs.find_iter(&bytes[first..]).any(|found| {
+        found.pattern().as_usize() < 2 || *json.get_or_insert_with(|| holds_json(bytes))
+    }) && blanks(bytes).next().is_some()
+}
+
+/// What a shadow stands in for, in order: each code or escape as its place in
+/// the latest text, empty for a dropped code, and its bytes in the text read.
+pub(in crate::sub::scrub::scrub) type Codes = Vec<(Range<usize>, Range<usize>)>;
+
+/// How a shadow reads a terminal code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::sub::scrub::scrub) enum Form {
+    /// Dropped, as a terminal shows it, so a word a code splits reads whole.
+    Dropped,
+    /// Blanked to as many spaces, so a word a code sets apart reads apart.
+    Blanked,
 }
 
 /// A text a layer reads through its shadow: the text with each terminal code
-/// and, in JSON, each `\n`, `\r` or `\t` escape blanked to as many spaces, so
-/// a value next to one reads as it would with none, at the same offsets.
+/// read as its [`Form`] says, and in JSON each `\n`, `\r` or `\t` escape
+/// blanked to two spaces, so a value next to one reads as it would after a blank.
 pub(in crate::sub::scrub::scrub) trait Shadowed: ToOwned {
-    /// The shadow, and each blank as its place in it and in `self`. `None` when there is none.
-    fn shadow(&self) -> Option<(Self::Owned, Vec<(Range<usize>, usize)>)>;
+    /// The shadow and what it stands in for. `None` when there is none.
+    fn shadow(&self, form: Form) -> Option<(Self::Owned, Codes)>;
 
-    /// Put each blanked run of `self` back into `out` where `codes` says it sits.
-    fn restore(&self, out: &mut Self::Owned, codes: &[(Range<usize>, usize)]);
+    /// Put each code and escape of `self` back into `out` where `codes` says it sits.
+    fn restore(&self, out: &mut Self::Owned, codes: &Codes);
 }
 
 impl Shadowed for [u8] {
-    fn shadow(&self) -> Option<(Vec<u8>, Vec<(Range<usize>, usize)>)> {
-        let codes: Vec<_> = blanks(self)
-            .map(|span| (span.clone(), span.start))
-            .collect();
+    fn shadow(&self, form: Form) -> Option<(Vec<u8>, Codes)> {
+        let mut codes = Codes::new();
+        let mut shadow = Vec::with_capacity(self.len());
+        let mut copied = 0;
+        for span in blanks(self) {
+            shadow.extend_from_slice(&self[copied..span.start]);
+            let at = shadow.len();
+            if form == Form::Blanked || code_len(&self[span.start..]) == 0 {
+                shadow.resize(at + span.len(), b' ');
+            }
+            codes.push((at..shadow.len(), span.clone()));
+            copied = span.end;
+        }
         if codes.is_empty() {
             return None;
         }
-        let mut shadow = self.to_vec();
-        for (span, _) in &codes {
-            shadow[span.clone()].fill(b' ');
-        }
+        shadow.extend_from_slice(&self[copied..]);
         Some((shadow, codes))
     }
 
-    fn restore(&self, out: &mut Vec<u8>, codes: &[(Range<usize>, usize)]) {
-        for (span, at) in codes {
-            out[span.clone()].copy_from_slice(&self[*at..*at + span.len()]);
+    fn restore(&self, out: &mut Vec<u8>, codes: &Codes) {
+        let mut built = Vec::with_capacity(out.len() + self.len());
+        let mut copied = 0;
+        for (place, from) in codes {
+            built.extend_from_slice(&out[copied..place.start]);
+            built.extend_from_slice(&self[from.clone()]);
+            copied = place.end;
         }
+        built.extend_from_slice(&out[copied..]);
+        *out = built;
     }
 }
 
 impl Shadowed for str {
-    fn shadow(&self) -> Option<(String, Vec<(Range<usize>, usize)>)> {
-        let (shadow, codes) = self.as_bytes().shadow()?;
-        // A blank replaces ASCII, so the shadow is as valid as the text.
+    fn shadow(&self, form: Form) -> Option<(String, Codes)> {
+        let (shadow, codes) = self.as_bytes().shadow(form)?;
+        // A code and a blank are ASCII, so the shadow is as valid as the text.
         Some((String::from_utf8(shadow).ok()?, codes))
     }
 
-    fn restore(&self, out: &mut String, codes: &[(Range<usize>, usize)]) {
-        for (span, at) in codes {
-            out.replace_range(span.clone(), &self[*at..*at + span.len()]);
+    fn restore(&self, out: &mut String, codes: &Codes) {
+        let mut built = String::with_capacity(out.len() + self.len());
+        let mut copied = 0;
+        for (place, from) in codes {
+            built.push_str(&out[copied..place.start]);
+            built.push_str(&self[from.clone()]);
+            copied = place.end;
         }
+        built.push_str(&out[copied..]);
+        *out = built;
+    }
+}
+
+/// The codes a shadow dropped, each with the bytes dropped before it.
+fn dropped(codes: &Codes) -> Vec<(&Range<usize>, &Range<usize>, usize)> {
+    let mut before = 0;
+    codes
+        .iter()
+        .filter(|(place, _)| place.is_empty())
+        .map(|(place, from)| {
+            before += from.len();
+            (place, from, before - from.len())
+        })
+        .collect()
+}
+
+/// Moves `spans`, places in a text, to where they sit in its shadow, `codes`
+/// as [`Shadowed::shadow`] gave them. A place inside a dropped code lands where it was.
+pub(in crate::sub::scrub::scrub) fn into_shadow<'s>(
+    codes: &Codes,
+    spans: impl IntoIterator<Item = &'s mut Range<usize>>,
+) {
+    let dropped = dropped(codes);
+    if dropped.is_empty() {
+        return;
+    }
+    let moved = |p: usize| {
+        let i = dropped.partition_point(|(_, from, _)| from.end <= p);
+        let total = dropped
+            .last()
+            .map_or(0, |(_, from, before)| before + from.len());
+        match dropped.get(i) {
+            Some((_, from, before)) => p - before - p.saturating_sub(from.start),
+            None => p - total,
+        }
+    };
+    for span in spans {
+        *span = moved(span.start)..moved(span.end);
+    }
+}
+
+/// Moves `spans`, places in a shadow's latest text, to where they sit once
+/// [`Shadowed::restore`] puts `codes` back: a code at a span's start goes
+/// before it, and one at its end after it.
+pub(in crate::sub::scrub::scrub) fn out_of_shadow<'s>(
+    codes: &Codes,
+    spans: impl IntoIterator<Item = &'s mut Range<usize>>,
+) {
+    let dropped = dropped(codes);
+    if dropped.is_empty() {
+        return;
+    }
+    let put = |n: usize| {
+        n.checked_sub(1)
+            .map_or(0, |i| dropped[i].2 + dropped[i].1.len())
+    };
+    for span in spans {
+        let start =
+            span.start + put(dropped.partition_point(|(place, ..)| place.start <= span.start));
+        let end = span.end + put(dropped.partition_point(|(place, ..)| place.start < span.end));
+        *span = start..end.max(start);
     }
 }
 

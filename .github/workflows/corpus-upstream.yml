@@ -57,5 +57,5 @@ jobs:
           if [[ -n "${open}" ]]; then
             gh issue comment "${open}" --body "Failed again: ${RUN_URL}"
           else
-            gh issue create --title "${title}" --body "The weekly re-check of tests/corpus/manifest.toml against upstream failed: ${RUN_URL}. Pull requests are not blocked, because they check the cached copies by sha256."
+            gh issue create --title "${title}" --body "The weekly re-check of crates/grippo-bench/benches/instr/fixtures/manifest.toml against upstream failed: ${RUN_URL}. Pull requests are not blocked, because they check the cached copies by sha256."
           fi

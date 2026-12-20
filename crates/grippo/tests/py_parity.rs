@@ -299,7 +299,8 @@ fn golden() -> Value {
 
 #[test]
 fn the_golden_is_what_the_rust_api_answers() {
-    let path = corpus::root().join("../fixtures/py_parity.json");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/py_parity.json");
     let now = golden();
     if std::env::var_os("GRIPPO_BLESS").is_some() {
         let text = serde_json::to_string_pretty(&now).unwrap();

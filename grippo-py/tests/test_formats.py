@@ -156,6 +156,27 @@ def test_a_name_written_twice_keeps_the_first_in_fields_and_both_in_items() -> N
     assert once.items() == list(once.fields.items())
 
 
+def test_a_plan_writes_the_same_dict_for_a_field_list_it_has_seen_before() -> None:
+    # More distinct field lists than a plan keeps, each parsed three times over, with
+    # a name written twice and a miss between them.
+    plan = ParsePlan("csv")
+    kv = ParsePlan("kv")
+    for _ in range(3):
+        for count in range(1, 24):
+            line = ",".join(f"v{i}" for i in range(count))
+            result = plan.parse(line)
+            want = {f"column_{i + 1}": f"v{i}" for i in range(count)}
+            assert result.fields == want
+            assert list(result.fields) == list(want)
+            result.fields["extra"] = "changed"
+            assert plan.parse(line).fields == want
+        twice = kv.parse("a=1 b=2 a=3")
+        assert twice.fields == {"a": "1", "b": "2"}
+        assert twice.items() == [("a", "1"), ("b", "2"), ("a", "3")]
+        assert kv.parse("a=1 b=2").fields == {"a": "1", "b": "2"}
+        assert kv.parse("not kv at all").fields == {}
+
+
 @pytest.mark.parametrize("record", ["", "not a known format", "<", "\x00"])
 def test_a_miss_is_a_result_not_an_exception(record: str) -> None:
     result = ParsePlan("cef").parse(record)

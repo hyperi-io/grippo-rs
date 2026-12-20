@@ -9,7 +9,7 @@
 //! Timestamps and durations against cel 0.16.1's chrono feature, the oracle,
 //! and against cel-spec's conformance cases: `timestamps.textproto` of
 //! <https://github.com/cel-expr/cel-conformance> (Apache-2.0), committed under
-//! `tests/corpus/cel-conformance`.
+//! `crates/grippo-bench/benches/instr/fixtures/cel-conformance`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;

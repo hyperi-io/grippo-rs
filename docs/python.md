@@ -17,37 +17,39 @@ Each row times one call on real corpus records against the call a Python develop
 
 | Job | Case | grippo ns | stdlib ns | grippo takes |
 | --- | --- | ---: | ---: | --- |
-| Grok patterns | access log | 1,052 | 1,697 | 1.6x less time |
-| | syslog line | 718 | 1,426 | 2.0x less time |
-| Regex | literal, access | 81 | 137 | 1.7x less time |
-| | literal list, access | 176 | 414 | 2.4x less time |
-| | IPv4 address, access | 230 | 1,105 | 4.8x less time |
-| | anchored pattern, access | 216 | 248 | 1.1x less time |
-| | case-insensitive, access | 100 | 1,426 | 14.2x less time |
-| | literal list, syslog | 84 | 403 | 4.8x less time |
-| | process and pid, syslog | 138 | 7,669 | 55.8x less time |
-| | key=value, syslog | 120 | 2,087 | 17.3x less time |
-| Word lists | syslog lines, boundary off | 211 | 2,284 | 10.8x less time |
-| | syslog lines, boundary on | 438 | 3,347 | 7.6x less time |
-| | book chapters, boundary off | 3,801 | 27,892 | 7.3x less time |
-| | book chapters, boundary on | 18,378 | 127,079 | 6.9x less time |
-| Timestamps | web server log time | 118 | 5,364 | 45.6x less time |
-| | syslog time | 216 | 4,255 | 19.7x less time |
-| | ISO 8601 time | 127 | 67 | 1.9x more time |
-| | ISO 8601 time, a batch | 131 | 92 | 1.4x more time |
-| | ISO 8601 time, strptime | 123 | 5,081 | 41.3x less time |
-| CSV logs | CSV lines | 969 | 945 | 1.0x more time |
-| Stream splitting | split a stream, bytes.split | 86 | 99 | 1.2x less time |
-| | split a stream, readlines | 86 | 49 | 1.8x more time |
-| | split a stream to a list, readlines | 68 | 49 | 1.4x more time |
-| JSON field reads | read 4 fields, beats records | 2,074 | 4,233 | 2.0x less time |
-| | read 4 fields, endpoint records | 2,995 | 6,898 | 2.3x less time |
-| CEL filters | beats records | 720 | 4,050 | 5.6x less time |
-| | endpoint records | 1,388 | 6,634 | 4.8x less time |
+| Grok patterns | access log | 1,058 | 1,548 | 1.5x less time |
+| | syslog line | 675 | 1,304 | 1.9x less time |
+| Regex | literal, access | 68 | 106 | 1.6x less time |
+| | literal list, access | 139 | 331 | 2.4x less time |
+| | IPv4 address, access | 176 | 866 | 4.9x less time |
+| | anchored pattern, access | 174 | 203 | 1.2x less time |
+| | case-insensitive, access | 79 | 1,029 | 13.1x less time |
+| | literal list, syslog | 66 | 306 | 4.6x less time |
+| | process and pid, syslog | 106 | 6,122 | 57.7x less time |
+| | key=value, syslog | 91 | 1,621 | 17.8x less time |
+| Word lists | syslog lines, boundary off | 163 | 1,756 | 10.8x less time |
+| | syslog lines, boundary on | 341 | 2,523 | 7.4x less time |
+| | book chapters, boundary off | 2,923 | 21,310 | 7.3x less time |
+| | book chapters, boundary on | 14,010 | 94,941 | 6.8x less time |
+| Timestamps | web server log time | 93 | 4,308 | 46.3x less time |
+| | syslog time | 169 | 3,264 | 19.3x less time |
+| | ISO 8601 time | 94 | 48 | 2.0x more time |
+| | ISO 8601 time, a batch | 98 | 68 | 1.4x more time |
+| | ISO 8601 time, strptime | 94 | 3,883 | 41.2x less time |
+| CSV logs | CSV lines | 584 | 720 | 1.2x less time |
+| Stream splitting | split a stream, bytes.split | 66 | 77 | 1.2x less time |
+| | split a stream, readlines | 66 | 39 | 1.7x more time |
+| | split a stream to a list, readlines | 55 | 41 | 1.4x more time |
+| JSON field reads | read 4 fields, beats records | 1,526 | 3,151 | 2.1x less time |
+| | read 4 fields, endpoint records | 2,343 | 5,229 | 2.2x less time |
+| CEL filters | beats records | 572 | 3,084 | 5.4x less time |
+| | endpoint records | 1,083 | 5,188 | 4.8x less time |
 
 </details>
 
 The ISO 8601 rows and the `readlines` rows are the losses. [Where alternatives win](performance.md#where-alternatives-win) says where the time goes.
+
+The ISO 8601 rows stay losses because of what a call returns. `time.parse` gives a `Stamp` that holds the instant, the offset the text named, the offset in force, where the zone came from and how a daylight saving gap or fold resolved. `datetime.fromisoformat` gives a `datetime` that holds the instant. Reading the text is the smaller part of the call. The call into Rust and building the `Stamp` cost about as much as `fromisoformat` takes in all, and a batch builds one `Stamp` a text too.
 
 ## Modules
 

@@ -18,7 +18,7 @@
 //! at a time, so no read passes the end of the slice.
 
 /// The first `"` or `\` in `h`.
-#[cfg(test)]
+#[inline]
 #[must_use]
 pub fn stop(h: &[u8]) -> Option<usize> {
     scan::<false>(h)

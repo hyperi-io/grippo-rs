@@ -844,7 +844,16 @@ def test_a_minimal_rule_set_builds_from_the_default_config() -> None:
     assert scrubber.skipped() == []
 
 
-CORPUS = FIXTURES.parents[1] / "corpus" / "logtriage" / "samples"
+CORPUS = (
+    FIXTURES.parents[2]
+    / "crates"
+    / "grippo-bench"
+    / "benches"
+    / "instr"
+    / "fixtures"
+    / "logtriage"
+    / "samples"
+)
 
 
 def corpus_lines(path: str) -> list[str]:

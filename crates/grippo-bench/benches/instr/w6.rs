@@ -19,9 +19,9 @@
 //! - `typed`: a typed row as dfe-loader holds one, from a schema read off the
 //!   records.
 //! - `fields`: a fresh `Fields` a record, then one numeric filter over it, `int(column) >`
-//!   the column's median, on the first integer column that reads as a CEL path.
+//!   the column's median, on the integer column of most distinct values that reads as a CEL path.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use base64::Engine;
@@ -38,7 +38,7 @@ use prost_reflect::DynamicMessage;
 
 use crate::sinks::{RowSink, Schema};
 use crate::sizes;
-use bench_harness::{Arm, Iteration, select, select_all, warm_throwaway};
+use bench_harness::{Arm, select, select_all, warm_throwaway};
 
 /// A JSON value as the `MessagePack` value that spells it.
 fn msgpack_of(value: &serde_json::Value) -> rmpv::Value {
@@ -139,25 +139,30 @@ fn is_path(name: &str) -> bool {
         })
 }
 
-/// The numeric filter: `int(column) >` the column's median, on the first column
-/// of the records that reads as a path and holds an integer in every value.
+/// The numeric filter: `int(column) >` the column's median, on the column of the records that
+/// reads as a path, holds an integer in every value and has the most distinct values, the first by
+/// name of those that tie. A column of one value would take no record, and a broken filter would
+/// leave the arm's digest as it was.
 /// Values are read by [`int_text`], not by the crate's `convert`.
 fn numeric_filter(parsed: &[Fields<'_>]) -> Program {
-    let mut integer: BTreeMap<&str, bool> = BTreeMap::new();
+    let mut integer: BTreeMap<&str, (bool, BTreeSet<i64>)> = BTreeMap::new();
     for fields in parsed {
         for (name, value) in fields.iter() {
-            let reads = std::str::from_utf8(&value.bytes)
-                .ok()
-                .and_then(int_text)
-                .is_some();
-            *integer.entry(name).or_insert(true) &= reads;
+            let read = std::str::from_utf8(&value.bytes).ok().and_then(int_text);
+            let (all, seen) = integer.entry(name).or_insert((true, BTreeSet::new()));
+            *all &= read.is_some();
+            seen.extend(read);
         }
     }
-    let column = integer
+    let (column, distinct) = integer
         .iter()
-        .find(|&(name, &all)| all && is_path(name))
-        .map(|(name, _)| *name)
+        .filter(|&(name, (all, _))| *all && is_path(name))
+        .fold(None::<(&str, usize)>, |best, (name, (_, seen))| {
+            best.filter(|&(_, most)| most >= seen.len())
+                .or(Some((*name, seen.len())))
+        })
         .expect("the records have an integer column");
+    assert!(distinct > 1, "the records hold one value of {column}");
     let mut values: Vec<i64> = parsed
         .iter()
         .filter_map(|f| f.get(column))
@@ -191,7 +196,7 @@ fn source(name: &str) -> (Vec<Vec<u8>>, Vec<Box<dyn Parser>>) {
 }
 
 fn arm(name: &'static str, sink: &'static str) -> Arm {
-    let arm = sizes::arm("W6", format!("{name}-{sink}"), move || {
+    let arm = sizes::batch("W6", format!("{name}-{sink}"), move || {
         let (records, parsers) = source(name);
         eprintln!("instr_w6 {name}: {} records", records.len());
         let parsed: Vec<Fields<'_>> = records
@@ -206,27 +211,25 @@ fn arm(name: &'static str, sink: &'static str) -> Arm {
         let schema: &'static Schema = Box::leak(Box::new(Schema::infer(parsed.iter())));
         let filter = numeric_filter(&parsed);
         drop(parsed);
-        let n = records.len();
-        let iteration: Iteration = if sink == "typed" {
+        let len = records.len();
+        if sink == "typed" {
             let mut out = RowSink::new(schema);
             warm_throwaway(|| {
                 let mut spare = RowSink::new(schema);
                 parsers[0].parse(&records[0], &mut spare).unwrap();
                 spare.end_row();
             });
-            Box::new(move |i: usize| {
-                parsers[i % n].parse(&records[i % n], &mut out).unwrap();
-                out.end_row();
-                out.held() as u64
+            sizes::pass(len, move |i| {
+                parsers[i].parse(&records[i], &mut out).unwrap();
+                out.end_row() as u64
             })
         } else {
-            Box::new(move |i: usize| {
+            sizes::pass(len, move |i| {
                 let mut fields = Fields::new();
-                parsers[i % n].parse(&records[i % n], &mut fields).unwrap();
+                parsers[i].parse(&records[i], &mut fields).unwrap();
                 fields.len() as u64 + u64::from(filter.eval_record(&fields) == Outcome::True)
             })
-        };
-        iteration
+        }
     })
     .interference_sensitive(false);
     // The typed sink holds the rows the iterations put in it, so setup warms its code on a spare.

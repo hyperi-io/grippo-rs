@@ -6010,7 +6010,7 @@ fn a_pair_keeps_its_record_path() {
     }
     // A real WAF record's header pairs, scoped to and excepting the value's own path.
     let waf = include_str!(
-        "../../../../../../tests/corpus/logtriage/samples/aws-waf/benign/aws_waf_normal.json"
+        "../../../../../../crates/grippo-bench/benches/instr/fixtures/logtriage/samples/aws-waf/benign/aws_waf_normal.json"
     );
     let line = waf.lines().nth(1).unwrap();
     let auth = "/httpRequest/headers/3/value";
@@ -6163,7 +6163,7 @@ fn a_credential_container_keeps_its_name_and_its_exceptions() {
     // A real WAF record's headers: a header the record names `value` under
     // `headers` stays a credential whatever its sibling names it.
     let waf = include_str!(
-        "../../../../../../tests/corpus/logtriage/samples/aws-waf/benign/aws_waf_normal.json"
+        "../../../../../../crates/grippo-bench/benches/instr/fixtures/logtriage/samples/aws-waf/benign/aws_waf_normal.json"
     );
     let s = policy_of(Layers::ALL, &[], &[]);
     let checks: Vec<(String, serde_json::Value)> = (0..4)
@@ -6500,7 +6500,7 @@ fn an_exception_on_a_headers_name_keeps_its_value() {
     use serde_json::{Value, json};
 
     let waf = include_str!(
-        "../../../../../../tests/corpus/logtriage/samples/aws-waf/benign/aws_waf_normal.json"
+        "../../../../../../crates/grippo-bench/benches/instr/fixtures/logtriage/samples/aws-waf/benign/aws_waf_normal.json"
     );
     let line = waf.lines().next().unwrap();
     let record: Value = serde_json::from_str(line).unwrap();
@@ -10671,9 +10671,9 @@ fn a_coloured_pair_masks_its_value_and_keeps_its_colour() {
 }
 
 /// A credential name spelled with a `%XX` escape or a backslash escape masks as its plain spelling
-/// does, in a `key=value`, a quoted name and value pair in either order or quote, and a JSON
-/// string inside another, and a second scrub changes nothing. `%70` in a URL path, a Windows path
-/// and an escape that spells no term keep their text.
+/// does, in a `key=value`, a quoted name and value pair in either order or quote, a JSON string
+/// inside another and as the parent of a bare name, and a second scrub changes nothing. `%70` in a
+/// URL path, a Windows path and an escape that spells no term keep their text.
 #[test]
 fn a_name_spelled_with_escapes_masks_as_written_plain() {
     const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
@@ -10687,6 +10687,13 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
         ("p%D0%B0ssword=hunter2Xy9", format!("p%D0%B0ssword={M}")),
         ("a=1 %00password=hunter2Xy9", format!("a=1 %00password={M}")),
         ("pass%3Dword=hunter2Xy9", format!("pass%3D{M}")),
+        // A C or Python `\xHH` escape, and a backslash before punctuation, as scalo-py printed them.
+        (r"pa\x73sword=S3cretValue123", format!(r"pa\x73sword={M}")), // nosemgrep gitleaks:allow
+        (r"api\_key=S3cretValue123", format!(r"api\_key={M}")),       // nosemgrep gitleaks:allow
+        (
+            r#"value="S3cretValue123"; name="pa\x73sword""#, // nosemgrep gitleaks:allow
+            format!(r#"value="{M}"; name="pa\x73sword""#),
+        ),
         (
             r#"value="hunter2Xy9"; name="sec\tret""#,
             format!(r#"value="{M}"; name="sec\tret""#),
@@ -10707,6 +10714,23 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
             r#"{"msg":"{\"sec\\tret\":\"hunter2Xy9\"}"}"#,
             format!(r#"{{"msg":"{{\"sec\\tret\":\"{M}\"}}"}}"#),
         ),
+        // A name ending in an escaped backslash, its closing quote unescaped, at either depth.
+        (
+            r#"{"pass\\":"S3cretValue123"}"#, // nosemgrep gitleaks:allow
+            format!(r#"{{"pass\\":"{M}"}}"#),
+        ),
+        (
+            r#"{"msg":"{\"pass\\\\\":\"S3cretValue123\"}"}"#, // nosemgrep gitleaks:allow
+            format!(r#"{{"msg":"{{\"pass\\\\\":\"{M}\"}}"}}"#),
+        ),
+        (
+            r#"{"pa\\x73sword":"S3cretValue123"}"#, // nosemgrep gitleaks:allow
+            format!(r#"{{"pa\\x73sword":"{M}"}}"#),
+        ),
+        // A name ending in a backslash before punctuation.
+        (r"password\!=S3cretValue123", format!(r"password\!={M}")), // nosemgrep gitleaks:allow
+        (r"password\\=S3cretValue123", format!(r"password\\={M}")), // nosemgrep gitleaks:allow
+        (r"api\_key\!=S3cretValue123", format!(r"api\_key\!={M}")), // nosemgrep gitleaks:allow
     ];
     let kept = [
         "GET /a/%70assword/b?x=1",
@@ -10717,6 +10741,12 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
         "value=3; name=max_tokens",
         "pass%7word=hunter2Xy9",
         "%7assword=hunter2Xy9",
+        // `\s` and `\w` escape nothing a C or Python string reads, so the name stays as written.
+        r"pa\ssword=S3cretValue123",      // nosemgrep gitleaks:allow
+        r"pass\word=S3cretValue123",      // nosemgrep gitleaks:allow
+        r"pa\x7sword=S3cretValue123",     // nosemgrep gitleaks:allow
+        r#"{"user\\":"S3cretValue123"}"#, // nosemgrep gitleaks:allow
+        r"user\!=S3cretValue123",         // nosemgrep gitleaks:allow
     ];
     let mut scrub = |text: &str| {
         s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
@@ -10746,8 +10776,22 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
             r#"{"msg":"{\"sec\tret\":\"hunter2Xy9\"}"}"#,
             format!(r#"{{"msg":"{{\"sec\tret\":\"{M}\"}}"}}"#),
         ),
+        (
+            r#"{"pa\\x73sword":"S3cretValue123"}"#, // nosemgrep gitleaks:allow
+            format!(r#"{{"pa\\x73sword":"{M}"}}"#),
+        ),
+        // A bare name under an escaped credential name.
+        (
+            r#"{"%74ls":{"key":"S3cretValue123"}}"#, // nosemgrep gitleaks:allow
+            format!(r#"{{"%74ls":{{"key":"{M}"}}}}"#),
+        ),
+        (
+            r#"{"tl\\x73":{"key":"S3cretValue123"}}"#, // nosemgrep gitleaks:allow
+            format!(r#"{{"tl\\x73":{{"key":"{M}"}}}}"#),
+        ),
     ];
     let json_kept = [
+        r#"{"k%61fka":{"key":"S3cretValue123"}}"#, // nosemgrep gitleaks:allow
         r#"{"%70ath":"/srv/app"}"#,
         r#"{"url":"/a/%70assword/b"}"#,
         r#"{"100%":"hunter2Xy9"}"#,
@@ -10769,8 +10813,8 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
 
 /// Through every layer, a value a terminal code sits next to masks as it does
 /// with none: the secret and PII layers read a shadow of the text with each
-/// code blanked to spaces, and each code outside a value stays where it was.
-/// A code inside a value goes with the mask, and a second pass changes nothing.
+/// code dropped, and each code outside a value stays where it was. A second
+/// pass changes nothing.
 #[test]
 fn a_value_beside_a_terminal_code_masks_and_the_code_stays() {
     let s = Scrubber::bundled().unwrap();
@@ -10842,13 +10886,100 @@ fn a_value_beside_a_terminal_code_masks_and_the_code_stays() {
         let again = s.scrub_text_with(want.as_bytes(), &mut scratch, &mut report);
         assert_eq!(again, None, "{want:?}");
     }
-    // A code inside a key splits it in the shadow, so no rule reads the key,
-    // and the text stays as it was.
-    let inside = "x AKIA\x1b[1mZ7Q2XW4RT6YP3MNB y";
-    assert_eq!(
-        s.scrub_text_with(inside.as_bytes(), &mut scratch, &mut report),
-        None
-    );
+}
+
+/// A terminal code inside a value draws nothing, so the secret and PII rules
+/// read the value whole, as a terminal shows it, and the mask takes the code
+/// with it. They read the code as a blank too, so a code that alone sets a
+/// word apart from a key still bounds it. A code outside the value stays where
+/// it was, and each value counts once.
+#[test]
+fn a_terminal_code_inside_a_value_goes_with_its_mask() {
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let card = "[CREDIT_CARD_REDACTED]";
+    let aws = "[AWS_ACCESS_TOKEN_REDACTED]";
+    let email = "[EMAIL_REDACTED]";
+    let field = "[CREDENTIAL_FIELD_REDACTED]";
+    for (text, want) in [
+        (
+            "x AKIA\x1b[1mZ7Q2XW4RT6YP3MNB y".to_owned(), // nosemgrep gitleaks:allow
+            format!("x {aws} y"),
+        ),
+        (
+            "x \x1b[31mAKIA\x1b[1mZ7Q2\x1b[0mXW4RT6YP3MNB\x1b[0m y".to_owned(), // nosemgrep gitleaks:allow
+            format!("x \x1b[31m{aws}\x1b[0m y"),
+        ),
+        (
+            "x AKIA\x1b[01;31m\x1b[KZ7Q2XW4RT6YP3MNB y".to_owned(), // nosemgrep gitleaks:allow
+            format!("x {aws} y"),
+        ),
+        (
+            r#"{"msg":"x AKIA\u001b[1mZ7Q2XW4RT6YP3MNB y"}"#.to_owned(), // nosemgrep gitleaks:allow
+            format!(r#"{{"msg":"x {aws} y"}}"#),
+        ),
+        (
+            r#"{"msg":"x\nAKIA\u001B[1mZ7Q2XW4RT6YP3MNB y"}"#.to_owned(), // nosemgrep gitleaks:allow
+            format!(r#"{{"msg":"x\n{aws} y"}}"#),
+        ),
+        (
+            "x ali\x1b[1mce@exam\x1b[0mple.com y".to_owned(),
+            format!("x {email} y"),
+        ),
+        (
+            "card 4111\x1b[1m1111\x1b[0m11111111".to_owned(),
+            format!("card {card}"),
+        ),
+        // The key path: a code inside the key and inside its value.
+        (
+            "pass\x1b[1mword=hun\x1b[0mter2Zx9 end".to_owned(),
+            format!("pass\x1b[1mword={field} end"),
+        ),
+    ] {
+        let out = s
+            .scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
+            .map(String::from_utf8)
+            .transpose()
+            .unwrap();
+        assert_eq!(out.as_deref(), Some(want.as_str()), "{text:?}");
+        let again = s.scrub_text_with(want.as_bytes(), &mut scratch, &mut report);
+        assert_eq!(again, None, "{want:?}");
+    }
+    // A code alone between a word and a key bounds the key, as a blank does.
+    for (text, want) in [
+        (
+            "x\x1b[0mAKIAZ7Q2XW4RT6YP3MNB y".to_owned(), // nosemgrep gitleaks:allow
+            format!("x\x1b[0m{aws} y"),
+        ),
+        (
+            r#"{"msg":"x\u001b[0mAKIAZ7Q2XW4RT6YP3MNB y"}"#.to_owned(), // nosemgrep gitleaks:allow
+            format!(r#"{{"msg":"x\u001b[0m{aws} y"}}"#),
+        ),
+        (
+            "x\x1b[0mAKIAZ7Q2XW4RT6YP3MNB AKIA\x1b[1mZ7Q2XW4RT6YP3MNC y".to_owned(), // nosemgrep gitleaks:allow
+            format!("x\x1b[0m{aws} {aws} y"),
+        ),
+    ] {
+        report.clear();
+        let out = s
+            .scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
+            .map(String::from_utf8)
+            .transpose()
+            .unwrap();
+        assert_eq!(out.as_deref(), Some(want.as_str()), "{text:?}");
+        let redacted: u32 = report
+            .entries()
+            .filter(|e| e.kind == FindKind::Redacted)
+            .map(|e| e.count)
+            .sum();
+        assert_eq!(
+            redacted,
+            u32::try_from(want.matches(aws).count()).unwrap(),
+            "{text:?}"
+        );
+        let again = s.scrub_text_with(want.as_bytes(), &mut scratch, &mut report);
+        assert_eq!(again, None, "{want:?}");
+    }
 }
 
 /// A JSON line scrubbed as text masks what its decoded string masks, a `\b`
@@ -10880,5 +11011,91 @@ fn a_json_escape_before_a_value_reads_as_a_word_boundary() {
         r"x C:\tAKIAZ7Q2XW4RT6YP3MNB y",            // nosemgrep gitleaks:allow
     ] {
         assert_eq!(text(line), line, "{line}");
+    }
+}
+
+/// A JSON object or array opens with `{` or `[` and a string, blanks between
+/// them or not, or `[` and numbers, literals or arrays of them before the
+/// string, so its `\n`, `\r` and `\t` escapes read as blanks either way. One
+/// outside the JSON on the line stays as written.
+#[test]
+fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let aws = "[AWS_ACCESS_TOKEN_REDACTED]";
+    let stripe = "[STRIPE_ACCESS_TOKEN_REDACTED]";
+    // Joined at run time: GitHub push protection refuses the literal fake key.
+    let rk = ["rk", "live", "abcdefghijklmnopqrstuvwx"].join("_");
+    for (text, want) in [
+        (
+            r#"{ "msg": "x\nAKIAZ7Q2XW4RT6YP3MNB y" }"#.to_owned(), // nosemgrep gitleaks:allow
+            format!(r#"{{ "msg": "x\n{aws} y" }}"#),
+        ),
+        (
+            r#"[ "x\tAKIAZ7Q2XW4RT6YP3MNB y" ]"#.to_owned(), // nosemgrep gitleaks:allow
+            format!(r#"[ "x\t{aws} y" ]"#),
+        ),
+        (
+            "{\n  \"msg\": \"x\\rAKIAZ7Q2XW4RT6YP3MNB y\"\n}".to_owned(), // nosemgrep gitleaks:allow
+            format!("{{\n  \"msg\": \"x\\r{aws} y\"\n}}"),
+        ),
+        // An array whose first members are numbers or literals.
+        (
+            r#"[1, "x\tAKIAZ7Q2XW4RT6YP3MNB y"]"#.to_owned(), // nosemgrep gitleaks:allow
+            format!(r#"[1, "x\t{aws} y"]"#),
+        ),
+        (
+            r#"[null,-1.5e3 , true,"x\nAKIAZ7Q2XW4RT6YP3MNB y"]"#.to_owned(), // nosemgrep gitleaks:allow
+            format!(r#"[null,-1.5e3 , true,"x\n{aws} y"]"#),
+        ),
+        // An array whose first members are arrays, empty or of numbers.
+        (
+            r#"[[], "x\tAKIAZ7Q2XW4RT6YP3MNB y"]"#.to_owned(), // nosemgrep gitleaks:allow
+            format!(r#"[[], "x\t{aws} y"]"#),
+        ),
+        (
+            r#"[[1, [2]], "x\tAKIAZ7Q2XW4RT6YP3MNB y"]"#.to_owned(), // nosemgrep gitleaks:allow
+            format!(r#"[[1, [2]], "x\t{aws} y"]"#),
+        ),
+        (
+            r#"[1, [2], "x\nAKIAZ7Q2XW4RT6YP3MNB y"]"#.to_owned(), // nosemgrep gitleaks:allow
+            format!(r#"[1, [2], "x\n{aws} y"]"#),
+        ),
+        // Past the JSON on a line, or before it, a `\r` stays a path's.
+        (
+            format!(r#"{{"a":"b"}} C:\{rk} y"#),
+            format!(r#"{{"a":"b"}} C:{stripe} y"#),
+        ),
+        (
+            format!(r#"C:\{rk} y {{"a":"b"}}"#),
+            format!(r#"C:{stripe} y {{"a":"b"}}"#),
+        ),
+        (
+            format!(r#"{{"m":"x\tAKIAZ7Q2XW4RT6YP3MNB y"}} C:\{rk} y"#), // nosemgrep gitleaks:allow
+            format!(r#"{{"m":"x\t{aws} y"}} C:{stripe} y"#),
+        ),
+    ] {
+        let out = s
+            .scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
+            .map(String::from_utf8)
+            .transpose()
+            .unwrap();
+        assert_eq!(out.as_deref(), Some(want.as_str()), "{text:?}");
+        let again = s.scrub_text_with(want.as_bytes(), &mut scratch, &mut report);
+        assert_eq!(again, None, "{want:?}");
+    }
+    // A bracket with no string after it opens no JSON, so `\t` stays a path's.
+    for text in [
+        r"{ C:\tAKIAZ7Q2XW4RT6YP3MNB y",        // nosemgrep gitleaks:allow
+        r"[ x ] C:\tAKIAZ7Q2XW4RT6YP3MNB y",    // nosemgrep gitleaks:allow
+        r"[1] C:\tAKIAZ7Q2XW4RT6YP3MNB y",      // nosemgrep gitleaks:allow
+        r"[1, x] C:\tAKIAZ7Q2XW4RT6YP3MNB y",   // nosemgrep gitleaks:allow
+        r"[[1], x] C:\tAKIAZ7Q2XW4RT6YP3MNB y", // nosemgrep gitleaks:allow
+    ] {
+        assert_eq!(
+            s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report),
+            None,
+            "{text:?}"
+        );
     }
 }

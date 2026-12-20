@@ -197,6 +197,7 @@ These are the techniques that have won on a bench, and each grind round carries 
 | Read a found string once | Takes a string's end, its control bytes and its escapes from one scan, and turns text that is all ASCII into a `&str` with no UTF-8 check. `from_utf8` runs only where a byte has its high bit set. | `json/json/paths.rs`, `kernel/kernel/quoted.rs` (`text`) and `record/record/json/keyed.rs` | `Paths` small `get4` 4,608 to 3,196 instructions (-30.6%), `get1f` 2,222 to 1,144 (-48.5%), `first4` -29.8%, `last4` -29.5%. Record-side JSON filters in the W1 to W7 suite -1.7% to -16.4%, no arm up more than 0.30% | A found string scanned for its end, again for its escapes and again for its UTF-8 |
 | Match a member's key on its quoted bytes | Compares a key with the record's quoted bytes, closing quote first, a word at a time, where a node holds up to 8 plain keys. A byte table ends numbers and literals, and the string scan says whether every escape is plain. The string scan is inlined into the walk and the ASCII test steps 32 bytes. | `json/json/paths.rs`, `kernel/kernel/quoted.rs` (`string_end`, `text`) and `core/path.rs` (`same_bytes`, `escapes_ok`) | `Paths` small `get4` 3,196 to 2,261 instructions (-29.3%), `get1f` 1,144 to 893 (-21.9%), wide `get4` 7,884 to 6,776 (-14.1%). Every row of `instr_paths_small` at or under its best checked sonic-rs row. Record-side JSON filters in the W1 to W7 suite -2.1% to -17.8% against the build before both changes, worst rise +0.19% | A key found by binary search on every member, and a found string's escapes decoded to be checked |
 | Walk a masked array with no buffer | Skips a child that no wanted slot leads to as the array walk advances, and finds the last wanted child once, where the walk collected the wanted children into a `Vec` for every array. | `json/json/paths.rs` (`Walk::array`) | `mask` over 8 wide records 9,762 to 9,736 instructions (-0.27%), and the `Vec` per array is gone | A `Vec` built to filter a list that is read once |
+| Read a key and a string value with the vector scan | Finds a key's closing quote with the kernel scan that stops at a quote, a backslash or a control byte, then checks the key as UTF-8, which reads ASCII in vector steps. `memchr2` and a byte loop did both before. A string value ends at the same scan with no control stop. A key that holds a backslash or a control byte, or has no closing quote, takes the old path and fails where it did. The walk's loop is kept out of line, because inlined into `read` a 185-member record takes 5% more instructions. | `json/json/keys.rs` (`key_end`, `top_level`), `json/json/paths.rs` (`quote_at`, `scalar_end`) and `kernel/kernel/quoted.rs` (`stop`) | `KeyIndex::read` over the 185-member `json-wide` record 62,336 to 36,886 instructions (-40.8%), `json-mid` 2,960 to 2,423 (-18.1%), `json-small` 1,685 to 1,422 (-15.6%), `json-escaped` 1,584 to 1,264 (-20.2%). `Paths` reads that end a string value the same way fall 0.3% to 6.5% and `repeated_key` 4.2% to 8.2% | One stop set for a key and a string value, and a loop small enough to hold its state in registers across the scan calls |
 
 One technique has a decision and no measured win yet: nominating a dialect by its literal key. It moves into the table when a bench shows a gain.
 
@@ -327,7 +328,7 @@ It chose its PikeVM for each, with or without its JIT, and didn't build the acce
 - `regex` runs each rule's expansion, with the field lookarounds dropped as the grok bench drops them. It runs as `captures`, which builds a `Captures` on every call, and as `captures_read` over locations kept between calls.
 - `grok` runs the rule's text on its pattern library and Oniguruma, the C engine it defaults to. Its `regex` feature isn't benched: the README says that engine "does not support backtracking, so many patterns are unusable".
 
-A hit is a line the rule takes. A late miss starts like the rule and fails part way in. An early miss shares no text with it, and is the same 60 JSON lines of `own-nginx` (224 B) for every rule. All come from `tests/corpus`, at most 128 lines a set. A set that runs over takes lines evenly from each file, so no one file sets the cost of a hit.
+A hit is a line the rule takes. A late miss starts like the rule and fails part way in. An early miss shares no text with it, and is the same 60 JSON lines of `own-nginx` (224 B) for every rule. All come from the corpus, at most 128 lines a set. A set that runs over takes lines evenly from each file, so no one file sets the cost of a hit.
 
 | Rule | Pattern | Hits | Late misses |
 | --- | --- | --- | --- |
@@ -357,7 +358,7 @@ scripts/bench_vs_crates.py --exe vs_crates --pin 0 --warmup 45      # ns, CPU ns
 scripts/bench_vs_crates.py --exe vs_crates --allocs --records 4000 --repeats 2   # malloc calls, needs libjemalloc
 ```
 
-The bench reads `tests/corpus` at the path its crate was built from, so a binary copied to another host needs the corpus at that path there.
+The bench reads the corpus (`crates/grippo-bench/benches/instr/fixtures`) at the path its crate was built from, so a binary copied to another host needs the corpus at that path there.
 
 ## The crates on hits and misses
 
@@ -566,6 +567,8 @@ Three changes followed, in order:
 With all three, 100, 1,000 and 2,418 patterns take 66, 74 and 74 ns a line. Every reference line matches the first corpus pattern, which flatters a list, so read these as the cost of the search, not of a typical miss.
 
 A list paid for those per-pattern regexes at build, though a line the native steps settle never reads them, and parsed each pattern again for each reader. They now build on the first record that needs them, and each pattern is parsed once. `instr_grok_list`'s `cold-list` builds three sshd patterns that lower to native steps and parses a line. It fell from 57.2M to 30.1M instructions under Callgrind (16 Dec 2026), against 11.9M for the regex crate doing the same.
+
+A list whose patterns all start with `^` and lower to native steps keeps its regex as their fallback only, so it builds on meta's NFA engines and buys the lazy or dense DFA once the bytes searched repay it. `cold-5424` builds the stock RFC 5424 pattern and parses a line. It fell from 2,762,205 to 2,125,782 instructions an iteration (bench host, 20 Dec 2026), against 2.74M for the regex crate. `cold-list`'s patterns are unanchored, so its regex still builds with the lazy DFA its pair's plan reads, and it didn't move (29,399,087 to 29,412,085).
 
 Each pattern in a list builds its own compiled regex, so building costs memory in step with the list's length: `%{WORD:a} %{INT:b}` peaks at about 500 KB a pattern, 630 MB for 1,000 of them.
 
@@ -843,6 +846,23 @@ The compiled path reader passes over a bad escape, a control character or stray 
 A shortcut only accepts: the lone read and the batch return a value they have shown whole, the lone read names a miss only once it has read the record to its end, and anything else goes to `find`. A fault sonic-rs meets is `Malformed`, and the compiled reader names a miss only after a clean lookup, so bad bytes never read as a missing field. sonic-rs skips the digits of a `\u` escape unread, so `find` checks the bytes before the value it found, and the bytes it read on a miss. It reads past a stray comma, as in `{,"k":1}`, and only `Json::is_valid` sees it. A value's own text is checked when it is read, so `find` of a string with a bad escape is `Ok`.
 
 From `instr_find_agree` on 6 Dec 2026: a hit costs 5,331 instructions on 15 fields and 45,198 on over 100. A miss on a key only a nested object holds costs 22,464 against 27,866 and 83,684 against 134,258. A path below a scalar costs 15,352 against 7,941, since a one-path set is built to name it. A one-pass read of 3 root keys costs 6,276 to 34,014 instructions from under 256 to over 8,192 bytes, against 7,427 to 35,173 for a `find` each.
+
+## JSON keys against a prefilter
+
+`KeyIndex::read` indexes every top-level member and checks every key. A record edit on `_` keys can run two `memmem` passes first, one for a key that opens with `_` and one for a `\u` that could spell one, and read the index only when either hits. `instr_paths_small` counts both in instructions a record (quiet bench host, pinned core, 3 repeats, spread under 0.1%). `json-wide` is one 7,740-byte record of 185 members, and the other sets are as in [JSON fields from small records](#json-fields-from-small-records).
+
+| Set | Read before | Read now | memmem passes | sonic-rs skip |
+| --- | ---: | ---: | ---: | ---: |
+| small | 1,685 | 1,422 | 568 | 3,396 |
+| mid | 2,960 | 2,423 | 712 | 5,729 |
+| wide | 62,336 | 36,886 | 4,820 | 46,521 |
+| escaped | 1,584 | 1,264 | 557 | 2,344 |
+
+The read lost to the sonic-rs skip on the wide record and is 21% under it now. It takes 2.5, 3.4, 7.7 and 2.3 times the passes, which build nothing and check nothing. A miss through `Members::first` adds 3,806 instructions to the wide read (21 a member), as it did before.
+
+Elapsed time on the same host, pinned, 5 repeats: the wide read 4,418 ns to 2,994 ns (-32.2%), escaped -11.2%, mid and small -3.2% and -2.3% inside a 2% to 4.5% spread. A sonic-rs skip, which the change does not touch, moved -6.7% between the two builds. The `json_keys` rows of the criterion bench `json_paths` show `flat_small` `strip_one` 11.6 to 10.7 µs and `set_one` 11.2 to 10.8 µs, and every other row, serde_json included, sits inside the gap between two readings of one build, which reaches 14%.
+
+About 200 instructions a member are left, half of them in the member loop (Callgrind, for diagnosis only). A block mask of the record's quotes, read 64 bytes a step as `close` reads a container, would replace the scan call each key and string takes.
 
 ## XML, read once
 
@@ -1328,7 +1348,7 @@ Over uap-core's test files (the rules and test files ua-parser 0.2.2 bundles):
 | Candidates a string, before to after | 4.68 to 5.16 | 2.96 to 2.96 | 11.70 to 13.46 |
 | Regexes run a string, before to after | 2.36 to 2.61 | 0.94 to 0.94 | 4.55 to 6.15 |
 
-The three rows with a pair of figures were counted on the committed lists of `tests/corpus/uap-core`, every list against each domain's rules, with the clauses as they were before pruning and after. Pruning leaves a few more candidates, and each costs one regex run, where a visit of a signature cost more.
+The three rows with a pair of figures were counted on the committed lists of the corpus's `uap-core`, every list against each domain's rules, with the clauses as they were before pruning and after. Pruning leaves a few more candidates, and each costs one regex run, where a visit of a signature cost more.
 
 Instructions a string against ua-parser 0.2.2, from `crates/grippo/examples/instr_ua.rs` on the build host (6 Dec 2026): browser 12,241 against 16,746, operating system 6,688 against 12,187, device 32,494 against 34,234, where the device row was 57,097 before pruning. Elapsed time a string: browser 3,478 ns against 5,479, operating system 2,387 against 3,794, device 14,915 against 16,305, with spreads of 4% to 20% over five repeats. `crates/grippo/benches/ua.rs` times each domain and all three against ua-parser 0.2.2 on the same strings, from the same directory.
 
@@ -1393,7 +1413,9 @@ So the secret rules take about 3.1 us, the text layer 2.5 and the PII checks 4.4
 
 ## Whole workloads, in instructions
 
-The benches above time one primitive. The `instr` bench in `crates/grippo-bench` counts the instructions of a whole application step on corpus data, so a change that moves cost between stages shows. Each workload is a Gungraun bench and each arm a named id that runs one iteration `N` times under `perf stat -e instructions:u`. Only the bench call counts, so reading, building and freeing the setup drop out. The config sets `GLIBC_TUNABLES=glibc.malloc.tcache_count=4096`, because glibc's malloc cache moves a run's counts by about 3%. A bench reads the committed corpus from the directory `BENCH_FIXTURES` names, else the `corpus` bundle beside its executable, else the repo's `tests/corpus` when cargo started the bench. A run with none of these stops, and never reads the working directory. `GRIPPO_CORPUS` adds the local tier, and a run that sets it stops naming any file of the tier that the bench reads and is missing. Each row carries a fingerprint of the records its setup picked, in order, and a setup that picks none stops the run.
+The benches above time one primitive. The `instr` bench in `crates/grippo-bench` counts the instructions of a whole application step on corpus data, so a change that moves cost between stages shows. Each workload is a Gungraun bench and each arm a named id that runs one iteration `N` times under `perf stat -e instructions:u`. Only the bench call counts, so reading, building and freeing the setup drop out. The config sets `GLIBC_TUNABLES=glibc.malloc.tcache_count=4096`, because glibc's malloc cache moves a run's counts by about 3%. A bench reads the committed corpus from the directory `BENCH_FIXTURES` names, else the `corpus` bundle beside its executable, else the crate's `benches/instr/fixtures` when cargo started the bench. A run with none of these stops, and never reads the working directory. `GRIPPO_CORPUS` adds the local tier, and a run that sets it stops naming any file of the tier that the bench reads and is missing. Each row carries a fingerprint of the records its setup picked, in order, and a setup that picks none stops the run.
+
+An arm over a fixture of B records runs one ordered pass over it an iteration, so its row is the instructions of one pass and a record costs that over B. Every arm commits the digest of one iteration's output, and the run fails when an iteration returns another. The digests are of the committed tier's records, so a run with the local tier that adds records to an arm's fixture fails them.
 
 The W benches run on [bench-harness](https://github.com/hyperi-io/bench-harness-rs), our public bench harness for Rust on Gungraun. It grew out of Derek's own benches over the years into a generic harness any Rust project can use. A run fails unless every iteration did its work and setup stayed out of the count. Each row records how noisy the CPU was.
 
@@ -1665,6 +1687,22 @@ Each layer rules a value out before its real work:
 
 What's left on a clean line is the walk, each value's bookkeeping and the keyword table, which reads every byte of every value.
 
+### Lines with terminal codes
+
+A text holding a terminal code, or a `\n`, `\r` or `\t` escape inside JSON, reads through a shadow with each code dropped, then again with each code blanked. `text-coloured` (a line as tracing-subscriber writes it in colour) and `text-grep-colour` (a `grep --color=always -H` line) count that, and so does W3's `scrub-coloured`, its `scrub` arm with a coloured level and target opening each message. Whether a text needs a shadow is settled from its first `\` or ESC, which the plain check finds, by one Teddy search for the pairs a blank opens with. Before that, a text with a `\` searched itself three more times and walked every `\`, which Callgrind put at about 950 of the 1,040 instructions `text-json-escaped` had gained since 84d7f0f7.
+
+Bench host, release build, instructions a call (20 Dec 2026):
+
+| Arm | 84d7f0f7 | bb2eaf01 |
+| --- | --- | --- |
+| text-plain | 25,573 | 25,669 (+0.38%) |
+| text-json-escaped | 27,116 | 27,331 (+0.80%) |
+| text-winpath | 28,989 | 29,130 (+0.49%) |
+| text-coloured | - | 102,587 |
+| text-grep-colour | - | 82,260 |
+
+A coloured line costs about 4 times a plain one. Callgrind puts most of it in building the two shadows, the second pass of the secret rules, and the text layer reading each code-wrapped key.
+
 The LogFP census counts come from a Python reading of the checks over 91,518 log lines (committed corpus and loghub). "Pass" means the value passes the check's checksum with no anchor near.
 
 | Member | Census |
@@ -1821,7 +1859,7 @@ A developer without grippo reads a timestamp with `jiff`, `chrono`, `time`, `spe
 
 Crate versions are from the lockfile: jiff 1.1.1, chrono 0.4.46 with chrono-tz 0.10.4, time 0.3.55, speedate 0.19.0 and httpdate 1.0.4. Every arm of a set reads one shared slice of stamps in order, a call each. Before anything is timed each arm is held to jiff's instant on every stamp. An arm that reads one differently stops the run. The check is to the nanosecond except for three cases. `speedate` is held to the microsecond, because it truncates longer fractions. Every `epoch_float` arm is held to the microsecond and the hand reader to the millisecond.
 
-- The stamps come from `tests/corpus` and the Elastic integration samples: 24 a set, or 20 for `http_date`. Twelve of the `java_z` stamps are corpus stamps with the zone swapped for `AEST`, `CEST` or `GMT`, and `epoch_float` is a corpus millisecond epoch over 1,000.
+- The stamps come from the corpus and the Elastic integration samples: 24 a set, or 20 for `http_date`. Twelve of the `java_z` stamps are corpus stamps with the zone swapped for `AEST`, `CEST` or `GMT`, and `epoch_float` is a corpus millisecond epoch over 1,000.
 - The `invalid_` sets are corpus stamps with a day no month has, such as 29 Feb 2026 and 31 Nov. Every arm refuses every one, and the figure is the cost of refusing.
 - `epoch_int`, `epoch_float` and the sets named for a unit give each arm the number a record holds. Every arm holds the unit as data, as grippo holds it in its format. `parse_value` tests the format and the unit and builds the instant with jiff's constructor for seconds, milliseconds and microseconds. A float of seconds below 2^33 that is a decimal of up to 6 places is a count of microseconds, and a float of milliseconds with 3 places is a count of thousandths. Reading one is one multiply, one `cvtsd2si` and one divide, and the divide is also the test that the double is that decimal. The size test on the rounded count is the constructor's range test so jiff's folds away. Nanoseconds and `Auto` are read in place the same way. A count none of them settles goes to the count kernel in a call that takes the number. Any other float is printed into a 32-byte buffer or split by the count kernel. The `value_` sets give `parse_value` the text of the stamp as a `Value::Str`. `grippo-reader_value` gives `TimeReader::read_value` the same number. The reader reads its first format once, when it is built. So a count reaches the count kernel with no format to test and no list to walk. `grippo-reader_typed` gives the number itself to the reader's typed entry, `read_number`.
 - The `held_` sets give every arm the same `&Value` out of one `&[&Value]` slice so no arm's call can see the value's kind. `held_mixed` alternates an integer and a float. Each crate's arm reads an integer as its integer arms do and a float as its float arms do.

@@ -14,7 +14,14 @@ from pathlib import Path
 import pytest
 from grippo import LiteralSet
 
-CORPUS = Path(__file__).resolve().parents[2] / "tests" / "corpus"
+CORPUS = (
+    Path(__file__).resolve().parents[2]
+    / "crates"
+    / "grippo-bench"
+    / "benches"
+    / "instr"
+    / "fixtures"
+)
 
 # Logs whose level, action and result words come in mixed case: syslog, web,
 # firewall, cloud audit and endpoint samples.

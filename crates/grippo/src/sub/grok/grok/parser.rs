@@ -40,7 +40,7 @@ use crate::sub::grok::parse::{Counter, counter};
 use crate::sub::grok::parse::{
     FieldBuffers, FieldSink, FieldValue, Fields, Hint, ParseError, Parsed, Parser, SinkMark,
 };
-use crate::sub::grok::strmatch::dense::Deferred;
+use crate::sub::grok::strmatch::dense::{Deferred, Floor};
 use crate::sub::grok::strmatch::{Direct, DirectPlan, Signature};
 use crate::sub::grok::tier::Tier;
 
@@ -592,7 +592,8 @@ impl GrokBuilder {
             .map(|e| regex_automata::util::syntax::parse_with(&e.regex, &syntax).ok())
             .collect();
         let hir_refs: Vec<Option<&Hir>> = hirs.iter().map(Option::as_ref).collect();
-        let (regex, plan) = list_regex(&linear, &expanded, &hir_refs, syntax)?;
+        let floor = list_floor(&slow, &lowered);
+        let (regex, plan) = list_regex(&linear, &expanded, &hir_refs, syntax, floor)?;
         let groups = capture_groups(regex.lazy(), &linear, &expanded);
         let limit = share(&linear, &expanded, slow.len());
         #[cfg(feature = "backtracking")]
@@ -834,14 +835,31 @@ fn reads_atomic(
         .collect()
 }
 
+/// The engine the list's regex starts on. Native steps that all start at the
+/// line's start run every line they can, so the regex is their fallback and
+/// no lazy DFA pair searches for it: it starts on the NFA and buys its DFAs
+/// once they pay. Any other list starts on the lazy DFA its pair's plan reads.
+fn list_floor(slow: &[usize], lowered: &[Result<Plan, &'static str>]) -> Floor {
+    let fallback_only = slow.is_empty()
+        && lowered.iter().all(Result::is_ok)
+        && lowered.iter().flatten().all(Plan::starts_at_zero);
+    if fallback_only {
+        Floor::Nfa
+    } else {
+        Floor::Lazy
+    }
+}
+
 /// The combined regex of the `linear` patterns, sized to the list, and the
-/// plan for its lazy DFA pair. `hirs` is each pattern in the list parsed
-/// with `syntax`, `None` where one doesn't parse, which the build then names.
+/// plan for its lazy DFA pair, built on `floor`. `hirs` is each pattern in the
+/// list parsed with `syntax`, `None` where one doesn't parse, which the build
+/// then names.
 fn list_regex(
     linear: &[usize],
     expanded: &[Expanded],
     hirs: &[Option<&Hir>],
     syntax: regex_automata::util::syntax::Config,
+    floor: Floor,
 ) -> Result<(Deferred, Option<DirectPlan>), GrokBuildError> {
     let regexes: Vec<&str> = linear.iter().map(|&i| expanded[i].regex.as_str()).collect();
     // A long list's lazy DFA outgrows the default 2 MiB cache and falls
@@ -853,8 +871,8 @@ fn list_regex(
         .nfa_size_limit(Some(nfa_limit(regexes.len())));
     let parsed: Option<Vec<&Hir>> = linear.iter().map(|&i| hirs[i]).collect();
     match parsed {
-        Some(parsed) => Direct::meta_parsed(&regexes, &parsed, syntax, config),
-        None => Direct::meta(&regexes, syntax, config),
+        Some(parsed) => Direct::meta_parsed(&regexes, &parsed, syntax, config, floor),
+        None => Direct::meta(&regexes, syntax, config, floor),
     }
     .map_err(|e| GrokBuildError::Regex(e))
 }
@@ -1821,6 +1839,12 @@ impl Grok {
     #[cfg(test)]
     pub(super) const fn may_hold_direct(&self) -> bool {
         self.direct.is_some()
+    }
+
+    /// Whether the list's regex starts with no lazy DFA, to buy it once it pays.
+    #[cfg(test)]
+    pub(super) fn starts_on_nfa(&self) -> bool {
+        !self.regex.lazy().get_config().get_hybrid()
     }
 
     /// What every match of a lone pattern holds.

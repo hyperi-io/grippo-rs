@@ -5093,3 +5093,139 @@ fn an_empty_quoted_value_reads_the_strings() {
     // A string the key's own `\"` opens counts no quote before the key.
     assert!(out(r#"msg=\"password: \" other=visible""#).contains("msg="));
 }
+
+/// Of a run of `\` before `u001b[`, the last opens a code only when the run is
+/// odd. An even run is escaped backslashes, so `\\u001b[0m` closing a value is
+/// text of the value and masks with it.
+#[test]
+fn an_escaped_backslash_before_u001b_opens_no_code() {
+    for (text, want) in [
+        (
+            r#"{"msg":"bearer hunter2\\u001b[0m"}"#,
+            format!(r#"{{"msg":"bearer {MASK}"}}"#),
+        ),
+        (
+            r#"{"msg":"bearer hunter2\\u001B[0m next"}"#,
+            format!(r#"{{"msg":"bearer {MASK} next"}}"#),
+        ),
+        (
+            r#"{"msg":"bearer hunter2\u001b[0m"}"#,
+            format!(r#"{{"msg":"bearer {MASK}\u001b[0m"}}"#),
+        ),
+        (
+            r#"{"msg":"bearer hunter2\\\u001b[0m"}"#,
+            format!(r#"{{"msg":"bearer {MASK}\u001b[0m"}}"#),
+        ),
+    ] {
+        assert_eq!(masked(text), want, "{text:?}");
+        assert_eq!(masked(&want), want, "a second pass: {text:?}");
+    }
+}
+
+/// A bare name a parent qualifies is qualified written percent-encoded too, so
+/// `%6bey` under `tls` is `tls_key`.
+#[test]
+fn a_parent_qualifies_a_percent_encoded_bare_name() {
+    let matcher = CredentialMatcher::new(["tls_key"]).unwrap();
+    assert!(matcher.matches("%6bey", "tls"));
+    assert!(matcher.matches("%4BEY", "tls"));
+    assert!(matcher.matches("KEY", "tls"));
+    assert!(!matcher.matches("%6bey", ""));
+    assert!(!matcher.matches("%6beyring", "tls"));
+    let s = crate::sub::scrub::scrub::Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let out = s
+        .scrub_json_with(
+            br#"{"tls":{"%6bey":"s3cretQv7"}}"#,
+            &mut scratch,
+            &mut report,
+        )
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&out).contains("s3cretQv7"));
+    assert_eq!(s.scrub_json_with(&out, &mut scratch, &mut report), None);
+    let kept = br#"{"kafka":{"%6bey":"orders"}}"#;
+    assert_eq!(s.scrub_json_with(kept, &mut scratch, &mut report), None);
+}
+
+/// A `name=` and a `value=` next to each other pair once, either way round, so
+/// a value its name already took is never read with the name after it.
+#[test]
+fn a_value_already_paired_keeps_its_own_name() {
+    for (text, want) in [
+        (
+            r#"name="user"; value="alice"; name="password"; value="hunter2""#,
+            format!(r#"name="user"; value="alice"; name="password"; value="{MASK}""#),
+        ),
+        (
+            "name=user value=alice name=password value=hunter2",
+            format!("name=user value=alice name=password value={MASK}"),
+        ),
+        (
+            r#"value="alice"; name="user"; value="hunter2"; name="password""#,
+            format!(r#"value="alice"; name="user"; value="{MASK}"; name="password""#),
+        ),
+        (
+            r#"name="password"; value="hunter2""#,
+            format!(r#"name="password"; value="{MASK}""#),
+        ),
+        (
+            r#"value="hunter2"; name="password""#,
+            format!(r#"value="{MASK}"; name="password""#),
+        ),
+    ] {
+        assert_eq!(masked(text), want, "{text:?}");
+        assert_eq!(masked(&want), want, "a second pass: {text:?}");
+    }
+}
+
+/// A value after a credential's `name=` masks, whatever the pairs before it
+/// did: a pair keeps an earlier value from masking twice, never a later one.
+#[test]
+fn a_value_after_a_credential_name_masks_whatever_paired_before() {
+    for (text, want) in [
+        (
+            r#"value="x"; name="password"; value="y""#,
+            format!(r#"value="{MASK}"; name="password"; value="{MASK}""#),
+        ),
+        (
+            "value=x name=password value=y",
+            format!("value={MASK} name=password value={MASK}"),
+        ),
+        (
+            r#"value="x"; name="user"; value="y""#,
+            r#"value="x"; name="user"; value="y""#.to_owned(),
+        ),
+    ] {
+        assert_eq!(masked(text), want, "{text:?}");
+        assert_eq!(masked(&want), want, "a second pass: {text:?}");
+    }
+}
+
+/// Of a run of `\` before `u` and four hex digits, the last opens an escape
+/// only when the run is odd, so `\\u0070assword` holds a `\` and no `p`.
+#[test]
+fn an_escaped_backslash_before_a_unicode_escape_opens_none() {
+    for (text, want) in [
+        (
+            r"x \u0070assword=hunter2",
+            format!(r"x \u0070assword={MASK}"),
+        ),
+        (
+            r"x \\\u0070assword=hunter2",
+            format!(r"x \\\u0070assword={MASK}"),
+        ),
+        (
+            r#"{"msg":"x \u0070assword=hunter2"}"#,
+            format!(r#"{{"msg":"x \u0070assword={MASK}"}}"#),
+        ),
+    ] {
+        assert_eq!(masked(text), want, "{text:?}");
+        assert_eq!(masked(&want), want, "a second pass: {text:?}");
+    }
+    for text in [
+        r"x \\u0070assword=hunter2",
+        r#"{"msg":"x \\u0070assword=hunter2"}"#,
+    ] {
+        assert_eq!(masked(text), text, "{text:?}");
+    }
+}

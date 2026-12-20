@@ -29,10 +29,13 @@ impl<'a> FieldSink<'a> for Count {
     }
     fn push_prefix(&mut self, _prefix: &str) {}
     fn pop_prefix(&mut self) {}
+    /// The count so far, since a count only grows.
     fn mark(&self) -> SinkMark {
-        SinkMark(0)
+        SinkMark(usize::try_from(self.0).unwrap_or(usize::MAX))
     }
-    fn rollback(&mut self, _mark: SinkMark) {}
+    fn rollback(&mut self, mark: SinkMark) {
+        self.0 = mark.0 as u64;
+    }
 }
 
 /// Records a [`Store`] holds, and rows a [`RowSink`] batches before it flushes.
@@ -195,13 +198,15 @@ mod typed {
             }
         }
 
-        /// End the record being written.
-        pub fn end_row(&mut self) {
+        /// End the record being written, and say how many cells its row holds.
+        pub fn end_row(&mut self) -> usize {
+            let cells = self.row.len();
             self.rows.push(std::mem::take(&mut self.row));
             self.written.clear();
             if self.rows.len() == super::HELD {
                 self.rows.clear();
             }
+            cells
         }
 
         /// The rows held, so a run's work can't be dropped.

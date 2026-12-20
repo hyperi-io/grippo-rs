@@ -12,7 +12,7 @@ on:
     branches: [main, beta]
   pull_request:
     paths:
-      - "tests/corpus/**"
+      - "crates/grippo-bench/benches/instr/fixtures/**"
       - "scripts/corpus_fetch.py"
       - ".github/workflows/corpus.yml"
   workflow_dispatch:
@@ -44,7 +44,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/grippo-corpus
-          key: grippo-corpus-${{ hashFiles('tests/corpus/manifest.toml') }}
+          key: grippo-corpus-${{ hashFiles('crates/grippo-bench/benches/instr/fixtures/manifest.toml') }}
           restore-keys: grippo-corpus-
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:

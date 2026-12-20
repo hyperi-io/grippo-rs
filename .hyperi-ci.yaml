@@ -11,9 +11,9 @@ classification: oss
 language: rust
 quality:
   enabled: true
-  # Third-party sample data, held byte for byte by sha256 in tests/corpus/manifest.toml.
+  # Third-party sample data, held byte for byte by sha256 in its manifest.toml.
   exclude_paths:
-    - tests/corpus
+    - crates/grippo-bench/benches/instr/fixtures
   # A consumer enables a narrow feature set, so a lint or a test target that breaks under
   # one feature alone fails the stage.
   rust:
@@ -79,7 +79,7 @@ build:
 # The W1-W7 instruction bench `hyperi-ci bench table` builds and reads.
 bench:
   version: 1
-  fixtures: tests/corpus
+  fixtures: crates/grippo-bench/benches/instr/fixtures
   control_arm: control
   sources:
     - kind: gungraun
