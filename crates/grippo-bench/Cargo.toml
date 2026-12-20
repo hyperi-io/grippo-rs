@@ -48,6 +48,7 @@ prost = { workspace = true }
 prost-reflect = { workspace = true, features = ["serde"] }
 regex = { workspace = true }
 rmpv = { workspace = true }
+roxmltree = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 
 # The harness builds on Linux only, as the instr target does.
@@ -63,6 +64,11 @@ required-features = ["convert", "time"]
 [[test]]
 name = "arm_sizes"
 path = "tests/arm_sizes.rs"
+required-features = ["convert", "time"]
+
+[[test]]
+name = "arm_digests"
+path = "tests/arm_digests.rs"
 required-features = ["convert", "time"]
 
 [lints]

@@ -919,6 +919,7 @@ dependencies = [
  "prost-reflect",
  "regex",
  "rmpv",
+ "roxmltree",
  "serde_json",
 ]
 

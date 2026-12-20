@@ -139,17 +139,22 @@ fn is_path(name: &str) -> bool {
         })
 }
 
-/// The numeric filter: `int(column) >` the column's median, on the column of the records that
-/// reads as a path, holds an integer in every value and has the most distinct values, the first by
-/// name of those that tie. A column of one value would take no record, and a broken filter would
-/// leave the arm's digest as it was.
+/// A record's fields as name and value text, the text `None` where the value isn't UTF-8.
+pub type Pairs = Vec<(String, Option<String>)>;
+
+/// The numeric filter's column and median: the column of the records that reads as a path, holds
+/// an integer in every value and has the most distinct values, the first by name of those that
+/// tie, and `int(column) >` its median takes some of the records. A column of one value would take
+/// no record, and a broken filter would leave the arm's digest as it was.
 /// Values are read by [`int_text`], not by the crate's `convert`.
-fn numeric_filter(parsed: &[Fields<'_>]) -> Program {
+pub fn numeric_column(records: &[Pairs]) -> (String, i64) {
     let mut integer: BTreeMap<&str, (bool, BTreeSet<i64>)> = BTreeMap::new();
-    for fields in parsed {
-        for (name, value) in fields.iter() {
-            let read = std::str::from_utf8(&value.bytes).ok().and_then(int_text);
-            let (all, seen) = integer.entry(name).or_insert((true, BTreeSet::new()));
+    for record in records {
+        for (name, text) in record {
+            let read = text.as_deref().and_then(int_text);
+            let (all, seen) = integer
+                .entry(name.as_str())
+                .or_insert((true, BTreeSet::new()));
             *all &= read.is_some();
             seen.extend(read);
         }
@@ -163,13 +168,30 @@ fn numeric_filter(parsed: &[Fields<'_>]) -> Program {
         })
         .expect("the records have an integer column");
     assert!(distinct > 1, "the records hold one value of {column}");
-    let mut values: Vec<i64> = parsed
+    let mut values: Vec<i64> = records
         .iter()
-        .filter_map(|f| f.get(column))
-        .filter_map(|v| int_text(std::str::from_utf8(&v.bytes).ok()?))
+        .filter_map(|r| r.iter().find(|(name, _)| name == column))
+        .filter_map(|(_, text)| int_text(text.as_deref()?))
         .collect();
     values.sort_unstable();
-    let median = values[values.len() / 2];
+    (column.to_owned(), values[values.len() / 2])
+}
+
+/// The numeric filter over the records `parsed`: `int(column) >` the median of [`numeric_column`].
+fn numeric_filter(parsed: &[Fields<'_>]) -> Program {
+    let records: Vec<Pairs> = parsed
+        .iter()
+        .map(|fields| {
+            fields
+                .iter()
+                .map(|(name, value)| {
+                    let text = std::str::from_utf8(&value.bytes).ok().map(str::to_owned);
+                    (name.to_owned(), text)
+                })
+                .collect()
+        })
+        .collect();
+    let (column, median) = numeric_column(&records);
     Program::compile(&format!("int({column}) > {median}")).unwrap()
 }
 

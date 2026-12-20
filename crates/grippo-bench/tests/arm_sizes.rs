@@ -52,18 +52,56 @@ fn every_arm_counts_its_entry_and_every_entry_names_an_arm() {
 }
 
 #[test]
-fn a_pass_runs_each_record_in_order_and_sums_what_they_return() {
+fn a_pass_runs_each_record_in_order_and_folds_what_they_return() {
     let order = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let seen = std::rc::Rc::clone(&order);
     let mut one = sizes::pass(4, move |i| {
         seen.borrow_mut().push(i);
         (i as u64 + 1) * 10
     });
-    assert_eq!(one(0), (100, 4));
-    assert_eq!(one(7), (100, 4), "the iteration number changes nothing");
+    let digest = sizes::digest([10, 20, 30, 40]);
+    assert_eq!(one(0), (digest, 4));
+    assert_eq!(one(7), (digest, 4), "the iteration number changes nothing");
     assert_eq!(*order.borrow(), [0, 1, 2, 3, 0, 1, 2, 3]);
-    let mut wide = sizes::pass(2, |_| u64::MAX);
-    assert_eq!(wide(0), (u64::MAX - 1, 2), "the sum wraps");
+}
+
+/// The digest a pass returns when its records return `outcomes` in order.
+fn passed(outcomes: [u64; 4]) -> u64 {
+    let mut one = sizes::pass(outcomes.len(), move |i| outcomes[i]);
+    one(0).0
+}
+
+#[test]
+fn a_swap_or_an_offset_between_two_records_changes_what_a_pass_returns() {
+    let straight = [10, 20, 30, 40];
+    let cases = [
+        ("a swap", [10, 30, 20, 40]),
+        ("an offset", [11, 19, 30, 40]),
+    ];
+    for (name, other) in cases {
+        assert_eq!(
+            other.iter().sum::<u64>(),
+            straight.iter().sum::<u64>(),
+            "a sum passes {name}"
+        );
+        assert_ne!(passed(other), passed(straight), "the digest fails {name}");
+    }
+}
+
+#[test]
+fn a_record_short_or_of_zero_or_a_wrapped_sum_changes_the_digest() {
+    let digest = sizes::digest([10, 20, 30]);
+    assert_ne!(sizes::digest([10, 20]), digest, "a record short");
+    assert_ne!(
+        sizes::digest([0]),
+        sizes::digest([0, 0]),
+        "a record of zero"
+    );
+    assert_ne!(
+        sizes::digest([u64::MAX, 1]),
+        sizes::digest([0, 0]),
+        "a sum that wraps"
+    );
 }
 
 /// A record's array of one element is taken back when the reader finds it isn't several, and the
