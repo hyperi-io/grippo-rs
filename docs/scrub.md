@@ -726,6 +726,7 @@ Text in other scripts and odd characters:
 - A key is read as a field name is. `user[password]=x`, `user%5Bpassword%5D=x` and `[password] => x` compare the last bracketed name, and `password[]=x` the name before the brackets. Where the last name isn't a credential the whole key is compared, so `user[password][confirm]=x` masks.
 - Syslog's `sshd[812]:` is a program and its process, never a key.
 - `\"password\":\"x\"` inside a JSON string compares `password` and keeps its escaped quotes.
+- A key in `"` or `'` quotes, or in `\"` inside a JSON string, runs to its opening quote as a JSON member name does, so `"password!":"x"`, `'pass!word'='x'` and `"API Key"="x"` mask. Past 256 bytes or a line break, only the key characters before the closing quote are compared.
 - A capitalised name of up to four words before a colon, `API Key:` or `Session ID:`, is one name.
 - A dash or connector of any script (U+2011, U+FF3F), and an invalid UTF-8 sequence, joins a name's words as `-` does.
 
