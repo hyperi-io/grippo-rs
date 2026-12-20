@@ -476,31 +476,57 @@ pub(in crate::sub::scrub::scrub) enum Form {
 /// blanked to two spaces, so a value next to one reads as it would after a blank.
 pub(in crate::sub::scrub::scrub) trait Shadowed: ToOwned {
     /// The shadow and what it stands in for. `None` when there is none.
-    fn shadow(&self, form: Form) -> Option<(Self::Owned, Codes)>;
+    /// `blanks` keeps what [`blanks`] read of the last text, so the same text
+    /// shadowed again, in another form or by a later layer, isn't read again.
+    fn shadow(&self, form: Form, blanks: &mut BlankCache) -> Option<(Self::Owned, Codes)>;
 
     /// Put each code and escape of `self` back into `out` where `codes` says it sits.
     fn restore(&self, out: &mut Self::Owned, codes: &Codes);
 }
 
+/// What [`blanks`] read of the last text a shadow was built from: the text, and
+/// each blank in it with whether it is a terminal code, which the dropped form drops.
+#[derive(Debug, Default, Clone)]
+pub(in crate::sub::scrub::scrub) struct BlankCache {
+    text: Vec<u8>,
+    spans: Vec<(Range<usize>, bool)>,
+}
+
+impl BlankCache {
+    /// The blanks of `bytes`, read once for as long as the cache holds those bytes.
+    fn of(&mut self, bytes: &[u8]) -> &[(Range<usize>, bool)] {
+        if self.text != bytes {
+            self.text.clear();
+            self.text.extend_from_slice(bytes);
+            self.spans.clear();
+            self.spans.extend(blanks(bytes).map(|span| {
+                // A doubled code opens at the last `\` of its run.
+                let lead = leading_run(&bytes[span.clone()]);
+                let code = code_len(&bytes[span.start + lead.saturating_sub(1)..]) > 0;
+                (span, code)
+            }));
+        }
+        &self.spans
+    }
+}
+
 impl Shadowed for [u8] {
-    fn shadow(&self, form: Form) -> Option<(Vec<u8>, Codes)> {
-        let mut codes = Codes::new();
+    fn shadow(&self, form: Form, blanks: &mut BlankCache) -> Option<(Vec<u8>, Codes)> {
+        let spans = blanks.of(self);
+        if spans.is_empty() {
+            return None;
+        }
+        let mut codes = Codes::with_capacity(spans.len());
         let mut shadow = Vec::with_capacity(self.len());
         let mut copied = 0;
-        for span in blanks(self) {
+        for (span, code) in spans {
             shadow.extend_from_slice(&self[copied..span.start]);
             let at = shadow.len();
-            // A doubled code opens at the last `\` of its run.
-            let lead = leading_run(&self[span.clone()]);
-            let code = &self[span.start + lead.saturating_sub(1)..];
-            if form == Form::Blanked || code_len(code) == 0 {
+            if form == Form::Blanked || !code {
                 shadow.resize(at + span.len(), b' ');
             }
             codes.push((at..shadow.len(), span.clone()));
             copied = span.end;
-        }
-        if codes.is_empty() {
-            return None;
         }
         shadow.extend_from_slice(&self[copied..]);
         Some((shadow, codes))
@@ -520,8 +546,8 @@ impl Shadowed for [u8] {
 }
 
 impl Shadowed for str {
-    fn shadow(&self, form: Form) -> Option<(String, Codes)> {
-        let (shadow, codes) = self.as_bytes().shadow(form)?;
+    fn shadow(&self, form: Form, blanks: &mut BlankCache) -> Option<(String, Codes)> {
+        let (shadow, codes) = self.as_bytes().shadow(form, blanks)?;
         // A code and a blank are ASCII, so the shadow is as valid as the text.
         Some((String::from_utf8(shadow).ok()?, codes))
     }

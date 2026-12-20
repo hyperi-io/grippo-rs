@@ -3950,7 +3950,7 @@ fn through_coded<T: field::Shadowed + ?Sized>(
     report: &mut Report,
     layer: &mut dyn FnMut(&T, &mut Written, &mut Report) -> Option<T::Owned>,
 ) -> Option<T::Owned> {
-    let Some((read, codes)) = text.shadow(field::Form::Dropped) else {
+    let Some((read, codes)) = text.shadow(field::Form::Dropped, &mut written.blanks) else {
         return layer(text, written, report);
     };
     if !codes.iter().any(|(place, _)| place.is_empty()) {
@@ -3960,7 +3960,7 @@ fn through_coded<T: field::Shadowed + ?Sized>(
     let joined = read_shadow(text, &read, codes, written, |r, w| layer(r, w, &mut first));
     let current = joined.as_ref().map_or(text, Borrow::borrow);
     let bounded = current
-        .shadow(field::Form::Blanked)
+        .shadow(field::Form::Blanked, &mut written.blanks)
         .and_then(|(read, codes)| {
             read_shadow(current, &read, codes, written, |r, w| {
                 layer(r, w, &mut second)
