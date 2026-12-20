@@ -3108,6 +3108,19 @@ fn the_term_index_names_what_trying_every_term_names() {
     assert!(counts.iter().all(|&n| n > 20), "{counts:?}");
 }
 
+/// Whether the key at `start..key_end`, its separator found past the gap after
+/// it, sits in a quoted string that is the key, as [`next_head`] reads it.
+fn in_key_string(text: &str, from: usize, start: usize, key_end: usize, sep: Separator) -> bool {
+    let gap: fn(char) -> bool = match sep {
+        Separator::Colon => is_colon_gap,
+        Separator::Equals => is_gap,
+    };
+    let at = skip_gap(text, key_end, gap);
+    separator_len(text.as_bytes(), at, sep).is_some_and(|len| {
+        may_be_quote(text.as_bytes().get(at + len)) && in_quoted_key(text, from, start, at + len)
+    })
+}
+
 /// A plain `next_head`: every word forward, each tried for a separator after
 /// it.
 fn next_head_by_words(text: &str, from: usize, separator: Separator) -> Option<Head> {
@@ -3159,7 +3172,7 @@ fn next_head_by_words(text: &str, from: usize, separator: Separator) -> Option<H
             continue;
         }
         if let Some(end) = separator_end(text, start, key_end, separator)
-            && (quoted || !in_quoted_key(text, from, start, key_end))
+            && (quoted || !in_key_string(text, from, start, key_end, separator))
         {
             return Some(Head {
                 start,
@@ -3258,7 +3271,9 @@ proptest::proptest! {
                             && text[..h.quoted]
                                 .chars()
                                 .next_back()
-                                .is_some_and(|c| matches!(c, '"' | '\'') || opens_typographic(c)),
+                                .is_some_and(|c| {
+                                    ['"', '\'', '\u{201c}', '\u{201d}'].iter().any(|&q| pairs(c, q))
+                                }),
                         "{:?} from {} {:?}", text, from, separator
                     );
                     continue;

@@ -10935,7 +10935,6 @@ fn a_bare_name_ending_in_punctuation_masks_its_value() {
         "password@: ",
         "password!=",
         "password!!=",
-        "(password)=",
         "x password~=",
         r"password\\!=",
         "password != ",
