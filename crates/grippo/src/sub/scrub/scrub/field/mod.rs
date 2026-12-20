@@ -2966,8 +2966,13 @@ fn next_head(text: &str, from: usize, separator: Separator) -> Option<Head> {
             continue;
         }
         if let Some(end) = separator_end(text, start, key_end, separator) {
-            // Only a quote straight after the separator can close a string the key sits in.
+            // Only a quote after the separator and its blanks can close a string the key sits in.
             let after = at + separator_bytes;
+            let after = after
+                + bytes[after..]
+                    .iter()
+                    .take_while(|&&b| matches!(b, b' ' | b'\t'))
+                    .count();
             if quote.is_none()
                 && may_be_quote(bytes.get(after))
                 && in_quoted_key(text, from, start, after)
@@ -3609,11 +3614,16 @@ const KEY_MARKS_MAX: usize = 4;
 
 /// Where a key starts that ends at `end` in ASCII punctuation, as `password!`
 /// of `password!=` and `password !` of `password != x` do, or `None` when no
-/// key character comes before the marks. A quote, `,`, `;`, `&`, a bracket and
-/// a separator are no marks, so the argument `auth` of `pam_unix(sshd:auth):`
-/// and the process of `sshd[812]:` are no keys.
+/// key character comes before the marks. A quote, `,`, `;`, `&`, `/`, a bracket
+/// and a separator are no marks, so the argument `auth` of `pam_unix(sshd:auth):`,
+/// the process of `sshd[812]:` and the path `/api/token/:` are no keys. Nor is a
+/// word before a `\` that ends the marks, as `C:\secret\:` has.
 fn marked_key_start(text: &str, from: usize, end: usize, quote: InQuote) -> Option<usize> {
-    let marks = text.as_bytes()[from..end]
+    let bytes = text.as_bytes();
+    if end > from && bytes[end - 1] == b'\\' {
+        return None;
+    }
+    let marks = bytes[from..end]
         .iter()
         .rev()
         .take(KEY_MARKS_MAX)
@@ -3626,6 +3636,7 @@ fn marked_key_start(text: &str, from: usize, end: usize, quote: InQuote) -> Opti
                         | b','
                         | b';'
                         | b'&'
+                        | b'/'
                         | b'('
                         | b')'
                         | b'['
@@ -5645,13 +5656,20 @@ const PROSE_LOOKBACK: usize = 128;
 /// Whether the `key:` at `head` is one of [`PROSE_TERMS`] set in a sentence,
 /// as in `Did not pass: quality`, so its value stays.
 ///
-/// The key is the term alone, or with a plural `s`, after a word and spaces.
+/// The key is the term alone, or with a plural `s`, after a word and spaces,
+/// the marks [`marked_key_start`] reads after it aside, as in `Did you pass?:`.
 /// It still reads as a key, and masks, where that word holds `=` or `:`,
 /// follows a `key:`, names a credential, or spells a longer term with it, as
 /// `API token:` does. After anything but a word, such as a line start, a
 /// delimiter, a quote or a `- ` list item, it is a key.
 fn in_prose(text: &str, head: &Head, matcher: &CredentialMatcher) -> bool {
-    let key = &text.as_bytes()[head.start..head.key_end];
+    let key = text.as_bytes()[head.start..head.key_end].trim_ascii_end();
+    let marks = key
+        .iter()
+        .rev()
+        .take_while(|&&b| b.is_ascii_punctuation() && !matches!(b, b'_' | b'.' | b'-'))
+        .count();
+    let key = key[..key.len() - marks].trim_ascii_end();
     let Some(term) = PROSE_TERMS.iter().find(|term| {
         key.len() >= term.len()
             && key[..term.len()].eq_ignore_ascii_case(term.as_bytes())

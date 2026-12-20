@@ -3116,8 +3116,15 @@ fn in_key_string(text: &str, from: usize, start: usize, key_end: usize, sep: Sep
         Separator::Equals => is_gap,
     };
     let at = skip_gap(text, key_end, gap);
-    separator_len(text.as_bytes(), at, sep).is_some_and(|len| {
-        may_be_quote(text.as_bytes().get(at + len)) && in_quoted_key(text, from, start, at + len)
+    let bytes = text.as_bytes();
+    separator_len(bytes, at, sep).is_some_and(|len| {
+        let after = at
+            + len
+            + bytes[at + len..]
+                .iter()
+                .take_while(|&&b| matches!(b, b' ' | b'\t'))
+                .count();
+        may_be_quote(bytes.get(after)) && in_quoted_key(text, from, start, after)
     })
 }
 

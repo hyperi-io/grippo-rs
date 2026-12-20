@@ -365,8 +365,10 @@ impl<'b> JsonSpans<'b> {
                     self.walked += 1;
                 }
             } else if !self.nested && matches!(b, b'{' | b'[') {
-                let next = skip_space(bytes, self.walked);
-                self.inner += usize::from(bytes[next..].starts_with(b"\\\""));
+                // Inside held JSON every bracket counts, so its `]` or `}` closes only itself.
+                self.inner += usize::from(
+                    self.inner > 0 || bytes[skip_space(bytes, self.walked)..].starts_with(b"\\\""),
+                );
             } else if !self.nested && matches!(b, b'}' | b']') {
                 self.inner = self.inner.saturating_sub(1);
             }
