@@ -54,7 +54,9 @@ use super::written::Written;
 use super::{Role, ScrubError};
 use crate::sub::core::space::{json_space, skip_space};
 use crate::sub::kernel::kernel::lower::{FOLD_BYTES, lower_part};
-pub(super) use skeleton::{Shadowed, is_mark, shadows, skeleton as key_skeleton};
+pub(super) use skeleton::{
+    Codes, Form, Shadowed, into_shadow, is_mark, out_of_shadow, shadows, skeleton as key_skeleton,
+};
 use skeleton::{code_before, code_len, escape_before, escape_len, is_joiner, may_escape, skeleton};
 
 mod skeleton;
@@ -559,7 +561,7 @@ impl CredentialMatcher {
     fn field_name_match(&self, name: &str, parent: &str, buf: &mut Spellings) -> NameMatch {
         let found = self.name_match(name, parent, buf);
         if found == NameMatch::None && memchr::memchr(b'%', name.as_bytes()).is_some() {
-            return decoded_name_match(self, name, buf);
+            return decoded_name_match(self, name, parent, buf);
         }
         found
     }
@@ -5329,7 +5331,7 @@ fn key_names(
     if found == NameMatch::None && head.name != (head.start, head.key_end) {
         let key = &text[head.start..head.key_end];
         found = if key.contains(['%', '\\']) {
-            decoded_name_match(matcher, key, spellings)
+            decoded_name_match(matcher, key, "", spellings)
         } else {
             matcher.name_match(key, "", spellings)
         };
@@ -5339,7 +5341,7 @@ fn key_names(
         let quoted = head.escaped || text[head.key_end..].starts_with(is_closing_quote);
         let start = escaped_key_start(text, copied, name_start, quoted);
         if start < name_start {
-            found = decoded_name_match(matcher, &text[start..name_end], spellings);
+            found = decoded_name_match(matcher, &text[start..name_end], "", spellings);
         }
     }
     found
@@ -5458,21 +5460,22 @@ fn quoted_name_match(
     let found = matcher.name_match(name, "", spellings);
     // A single-quoted name keeps its escapes, as `name='sec\tret'` does.
     if found == NameMatch::None && name.contains(['%', '\\']) {
-        return decoded_name_match(matcher, name, spellings);
+        return decoded_name_match(matcher, name, "", spellings);
     }
     found
 }
 
-/// What `matcher` reads in `name` with its escapes decoded. A decoded name may hold what plain
-/// text can't, a byte past ASCII, so it is never read as plain.
+/// What `matcher` reads in `name`, under `parent`, with its escapes decoded. A decoded name may
+/// hold what plain text can't, a byte past ASCII, so it is never read as plain.
 fn decoded_name_match(
     matcher: &CredentialMatcher,
     name: &str,
+    parent: &str,
     spellings: &mut Spellings,
 ) -> NameMatch {
     let plain = spellings.plain();
     spellings.set_plain(false);
-    let found = matcher.name_match(&decoded_key(name), "", spellings);
+    let found = matcher.name_match(&decoded_key(name), parent, spellings);
     spellings.set_plain(plain);
     found
 }
@@ -5518,9 +5521,12 @@ fn pair_spans(
         previous = Some(head);
         let (name_start, name_end) = head.name;
         let mut found = key_names(text, &head, copied, separator, matcher, spellings);
+        // A pair keeps its value from pairing with the `name=` after it. A credential's
+        // `name=` still pairs with the `value=` after it, so a later value always masks.
         if found == NameMatch::None
             && let Some(name) = paired(text, &head, before, separator, &mut values, &mut enclosure)
         {
+            previous = None;
             found = quoted_name_match(matcher, &name, spellings);
         }
         if found == NameMatch::None
@@ -5529,6 +5535,9 @@ fn pair_spans(
         {
             let value = &text[span.start..span.end];
             let named = quoted_name_match(matcher, &name, spellings);
+            if named == NameMatch::None {
+                previous = None;
+            }
             // As after a name first: a boolean, or a number named by a plural, holds no secret.
             if named != NameMatch::None
                 && !(named == NameMatch::Plural && is_number(value.as_bytes()))

@@ -25,6 +25,7 @@ use std::sync::LazyLock;
 use unicode_security::confusable_detection::skeleton as confusable;
 
 use super::is_ignorable;
+use crate::sub::core::space::skip_space;
 use crate::sub::scrub::scrub::classes::{class_ranges, range_of};
 
 /// The combining marks, which a skeleton drops.
@@ -63,7 +64,17 @@ fn code_unit(rest: &str) -> Option<u16> {
 /// The length of the `\uXXXX` escape ending `text`, or 0 when none does.
 pub(super) fn escape_before(text: &str) -> usize {
     let at = text.len().saturating_sub(6);
-    usize::from(text.is_char_boundary(at) && code_unit(&text[at..]).is_some()) * 6
+    let escape = text.is_char_boundary(at)
+        && code_unit(&text[at..]).is_some()
+        && escapes(&text.as_bytes()[..=at]);
+    usize::from(escape) * 6
+}
+
+/// Whether the `\` ending `bytes` escapes what follows it: of a run of `\`,
+/// the last does only when the run is odd.
+fn escapes(bytes: &[u8]) -> bool {
+    let run = bytes.iter().rev().take_while(|&&b| b == b'\\').count();
+    !run.is_multiple_of(2)
 }
 
 /// The length of the `\uXXXX` escape at the start of `text`, or 0.
@@ -141,6 +152,9 @@ fn code_ending(bytes: &[u8]) -> usize {
     let open = if head.ends_with(b"\x1b[") {
         2
     } else if head.ends_with(b"\\u001b[") || head.ends_with(b"\\u001B[") {
+        if !escapes(&head[..head.len() - 6]) {
+            return 0;
+        }
         7
     } else {
         return 0;
@@ -193,9 +207,12 @@ fn blanks(bytes: &[u8]) -> impl Iterator<Item = Range<usize>> {
     })
 }
 
-/// Whether `bytes` holds a JSON object or array with a string in it, as `{"` or `["` opens.
+/// Whether `bytes` holds a JSON object or array with a string in it, as `{"`,
+/// `["` or either with blanks before the `"` opens.
 fn holds_json(bytes: &[u8]) -> bool {
-    memchr::memchr2_iter(b'{', b'[', bytes).any(|i| bytes.get(i + 1) == Some(&b'"'))
+    // A run of blanks holds no bracket, so each byte is read at most twice.
+    memchr::memchr2_iter(b'{', b'[', bytes)
+        .any(|i| bytes.get(skip_space(bytes, i + 1)) == Some(&b'"'))
 }
 
 /// The start of a JSON-escaped ESC.
@@ -216,50 +233,142 @@ pub(in crate::sub::scrub::scrub) fn shadows(bytes: &[u8]) -> bool {
     may && blanks(bytes).next().is_some()
 }
 
-/// A text a layer reads through its shadow: the text with each terminal code
-/// and, in JSON, each `\n`, `\r` or `\t` escape blanked to as many spaces, so
-/// a value next to one reads as it would with none, at the same offsets.
-pub(in crate::sub::scrub::scrub) trait Shadowed: ToOwned {
-    /// The shadow, and each blank as its place in it and in `self`. `None` when there is none.
-    fn shadow(&self) -> Option<(Self::Owned, Vec<(Range<usize>, usize)>)>;
+/// What a shadow stands in for, in order: each code or escape as its place in
+/// the latest text, empty for a dropped code, and its bytes in the text read.
+pub(in crate::sub::scrub::scrub) type Codes = Vec<(Range<usize>, Range<usize>)>;
 
-    /// Put each blanked run of `self` back into `out` where `codes` says it sits.
-    fn restore(&self, out: &mut Self::Owned, codes: &[(Range<usize>, usize)]);
+/// How a shadow reads a terminal code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::sub::scrub::scrub) enum Form {
+    /// Dropped, as a terminal shows it, so a word a code splits reads whole.
+    Dropped,
+    /// Blanked to as many spaces, so a word a code sets apart reads apart.
+    Blanked,
+}
+
+/// A text a layer reads through its shadow: the text with each terminal code
+/// read as its [`Form`] says, and in JSON each `\n`, `\r` or `\t` escape
+/// blanked to two spaces, so a value next to one reads as it would after a blank.
+pub(in crate::sub::scrub::scrub) trait Shadowed: ToOwned {
+    /// The shadow and what it stands in for. `None` when there is none.
+    fn shadow(&self, form: Form) -> Option<(Self::Owned, Codes)>;
+
+    /// Put each code and escape of `self` back into `out` where `codes` says it sits.
+    fn restore(&self, out: &mut Self::Owned, codes: &Codes);
 }
 
 impl Shadowed for [u8] {
-    fn shadow(&self) -> Option<(Vec<u8>, Vec<(Range<usize>, usize)>)> {
-        let codes: Vec<_> = blanks(self)
-            .map(|span| (span.clone(), span.start))
-            .collect();
+    fn shadow(&self, form: Form) -> Option<(Vec<u8>, Codes)> {
+        let mut codes = Codes::new();
+        let mut shadow = Vec::with_capacity(self.len());
+        let mut copied = 0;
+        for span in blanks(self) {
+            shadow.extend_from_slice(&self[copied..span.start]);
+            let at = shadow.len();
+            if form == Form::Blanked || code_len(&self[span.start..]) == 0 {
+                shadow.resize(at + span.len(), b' ');
+            }
+            codes.push((at..shadow.len(), span.clone()));
+            copied = span.end;
+        }
         if codes.is_empty() {
             return None;
         }
-        let mut shadow = self.to_vec();
-        for (span, _) in &codes {
-            shadow[span.clone()].fill(b' ');
-        }
+        shadow.extend_from_slice(&self[copied..]);
         Some((shadow, codes))
     }
 
-    fn restore(&self, out: &mut Vec<u8>, codes: &[(Range<usize>, usize)]) {
-        for (span, at) in codes {
-            out[span.clone()].copy_from_slice(&self[*at..*at + span.len()]);
+    fn restore(&self, out: &mut Vec<u8>, codes: &Codes) {
+        let mut built = Vec::with_capacity(out.len() + self.len());
+        let mut copied = 0;
+        for (place, from) in codes {
+            built.extend_from_slice(&out[copied..place.start]);
+            built.extend_from_slice(&self[from.clone()]);
+            copied = place.end;
         }
+        built.extend_from_slice(&out[copied..]);
+        *out = built;
     }
 }
 
 impl Shadowed for str {
-    fn shadow(&self) -> Option<(String, Vec<(Range<usize>, usize)>)> {
-        let (shadow, codes) = self.as_bytes().shadow()?;
-        // A blank replaces ASCII, so the shadow is as valid as the text.
+    fn shadow(&self, form: Form) -> Option<(String, Codes)> {
+        let (shadow, codes) = self.as_bytes().shadow(form)?;
+        // A code and a blank are ASCII, so the shadow is as valid as the text.
         Some((String::from_utf8(shadow).ok()?, codes))
     }
 
-    fn restore(&self, out: &mut String, codes: &[(Range<usize>, usize)]) {
-        for (span, at) in codes {
-            out.replace_range(span.clone(), &self[*at..*at + span.len()]);
+    fn restore(&self, out: &mut String, codes: &Codes) {
+        let mut built = String::with_capacity(out.len() + self.len());
+        let mut copied = 0;
+        for (place, from) in codes {
+            built.push_str(&out[copied..place.start]);
+            built.push_str(&self[from.clone()]);
+            copied = place.end;
         }
+        built.push_str(&out[copied..]);
+        *out = built;
+    }
+}
+
+/// The codes a shadow dropped, each with the bytes dropped before it.
+fn dropped(codes: &Codes) -> Vec<(&Range<usize>, &Range<usize>, usize)> {
+    let mut before = 0;
+    codes
+        .iter()
+        .filter(|(place, _)| place.is_empty())
+        .map(|(place, from)| {
+            before += from.len();
+            (place, from, before - from.len())
+        })
+        .collect()
+}
+
+/// Moves `spans`, places in a text, to where they sit in its shadow, `codes`
+/// as [`Shadowed::shadow`] gave them. A place inside a dropped code lands where it was.
+pub(in crate::sub::scrub::scrub) fn into_shadow<'s>(
+    codes: &Codes,
+    spans: impl IntoIterator<Item = &'s mut Range<usize>>,
+) {
+    let dropped = dropped(codes);
+    if dropped.is_empty() {
+        return;
+    }
+    let moved = |p: usize| {
+        let i = dropped.partition_point(|(_, from, _)| from.end <= p);
+        let total = dropped
+            .last()
+            .map_or(0, |(_, from, before)| before + from.len());
+        match dropped.get(i) {
+            Some((_, from, before)) => p - before - p.saturating_sub(from.start),
+            None => p - total,
+        }
+    };
+    for span in spans {
+        *span = moved(span.start)..moved(span.end);
+    }
+}
+
+/// Moves `spans`, places in a shadow's latest text, to where they sit once
+/// [`Shadowed::restore`] puts `codes` back: a code at a span's start goes
+/// before it, and one at its end after it.
+pub(in crate::sub::scrub::scrub) fn out_of_shadow<'s>(
+    codes: &Codes,
+    spans: impl IntoIterator<Item = &'s mut Range<usize>>,
+) {
+    let dropped = dropped(codes);
+    if dropped.is_empty() {
+        return;
+    }
+    let put = |n: usize| {
+        n.checked_sub(1)
+            .map_or(0, |i| dropped[i].2 + dropped[i].1.len())
+    };
+    for span in spans {
+        let start =
+            span.start + put(dropped.partition_point(|(place, ..)| place.start <= span.start));
+        let end = span.end + put(dropped.partition_point(|(place, ..)| place.start < span.end));
+        *span = start..end.max(start);
     }
 }
 

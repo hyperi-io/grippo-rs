@@ -32,10 +32,10 @@ pub(super) struct Written {
     /// Whether the call's text may hold a terminal code, so the secret and
     /// PII layers read it through a shadow.
     pub coded: bool,
-    /// The codes a shadow blanked for the layer in progress, each where it
-    /// sits in the latest text and where it starts in the text the layer
-    /// read. A code an edit overlaps went into the mask.
-    pub codes: Vec<(Range<usize>, usize)>,
+    /// What the shadow of the layer in progress stands in for, each where it
+    /// sits in the latest text and its bytes in the text the layer read. A
+    /// code an edit overlaps went into the mask.
+    pub codes: Vec<(Range<usize>, Range<usize>)>,
     /// The pass in progress: each input range replaced, and what replaced it
     /// in the pass's output, both in order.
     edits: Vec<(Range<usize>, Range<usize>)>,
@@ -72,6 +72,12 @@ impl Written {
     /// twice counts once, from [`Written::tidy`].
     pub fn hold(&mut self, span: Range<usize>, row: usize) {
         self.held.push(Held { span, row });
+    }
+
+    /// The places of the tokens and the held values.
+    pub fn places(&mut self) -> impl Iterator<Item = &mut Range<usize>> {
+        let held = self.held.iter_mut().map(|h| &mut h.span);
+        self.spans.iter_mut().chain(held)
     }
 
     /// Sort the held values by place and drop each held twice.
@@ -153,7 +159,15 @@ mod tests {
             w.hold(span, 1);
         }
         w.hold(4..5, 1);
-        w.codes = vec![(1..2, 1), (3..4, 3), (12..13, 12)];
+        // A dropped code is an empty place: at an edit's end it follows the
+        // edit, and inside one it goes.
+        w.codes = vec![
+            (1..2, 1..2),
+            (3..4, 3..4),
+            (4..4, 30..32),
+            (10..10, 20..25),
+            (12..13, 12..13),
+        ];
         // Input 3..4 grows to 3..9, 9..11 (under the span 10..12) becomes 14..15.
         w.wrote(3..4, 3..9);
         w.wrote(9..11, 14..15);
@@ -163,7 +177,7 @@ mod tests {
         let held: Vec<_> = w.held.iter().map(|h| h.span.clone()).collect();
         assert_eq!(held, [9..10, 19..21]);
         assert_eq!(w.spent, [1]);
-        assert_eq!(w.codes, [(1..2, 1), (16..17, 12)]);
+        assert_eq!(w.codes, [(1..2, 1..2), (9..9, 30..32), (16..17, 12..13)]);
         assert_eq!(w.count, 2);
         w.settle();
         assert_eq!(w.spans, [0..2, 3..9, 10..12, 14..15, 23..25]);
