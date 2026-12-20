@@ -601,11 +601,7 @@ fn syslog(line: &str) -> Option<Syslog> {
     })
 }
 
-/// What the bundled defaults mask in a syslog message of these records, and why each is no
-/// credential: an address, sudo's `PWD=`, an SSH key's fingerprint after `key`, postfix's
-/// `auth=0/1` count and F5's `username` and `session_id`. No reader outside grippo holds the
-/// defaults' verdict, so five patterns hold it, and a line either flagged or not by them and by the
-/// defaults the other way is a digest that no longer matches.
+/// Five patterns that model what the bundled defaults mask in these syslog messages.
 static MASKED: LazyLock<regex::RegexSet> = LazyLock::new(|| {
     regex::RegexSet::new([
         r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+",

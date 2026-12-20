@@ -16,7 +16,7 @@
 //! changes it. `tests/arm_digests.rs` rebuilds every digest from the fixture with a reader outside
 //! grippo.
 
-use bench_harness::{Arm, BatchIteration, Iteration, digest_of, row_id};
+use bench_harness::{Arm, BatchIteration, Iteration, row_id};
 
 /// Iterations of the control arm every workload carries.
 pub const CONTROL: usize = 87_000_000;
@@ -38,68 +38,68 @@ const SIZES: [(&str, usize); 10] = [
 /// Row id, iterations, records a pass and the pass's digest of every batch arm. An iteration is one
 /// ordered pass over the arm's fixture.
 const PASSES: [(&str, usize, usize, u64); 62] = [
-    ("W1/flat15_count", 980_000, 5, 0x5fc3_6bd0_6ec9_1a32),
-    ("W1/flat15_fields", 600_000, 5, 0xb5b9_9394_c7e6_9938),
-    ("W1/flat15_typed", 158_000, 5, 0xb5b9_9394_c7e6_9938),
-    ("W1/flat15_store", 340_000, 5, 0x5fc3_6bd0_6ec9_1a32),
-    ("W1/flat30_count", 560_000, 5, 0xea2e_4e82_ce94_8d51),
-    ("W1/flat30_fields", 340_000, 5, 0x714e_a3da_5694_8b9c),
-    ("W1/flat30_typed", 100_000, 5, 0x714e_a3da_5694_8b9c),
-    ("W1/flat30_store", 240_000, 5, 0xea2e_4e82_ce94_8d51),
-    ("W1/nested15_count", 4_065, 935, 0xde21_dd09_fec8_ee76),
-    ("W1/nested15_fields", 2_460, 935, 0x4375_c056_ae16_c869),
-    ("W1/nested15_typed", 642, 935, 0xc187_f33e_1ec8_7d9a),
-    ("W1/nested15_store", 1_498, 935, 0xde21_dd09_fec8_ee76),
-    ("W2/grok", 599, 20_050, 0x6812_5477_3336_44f2),
-    ("W2/gsub", 360, 20_050, 0xcb82_b767_856f_3d2d),
-    ("W2/convert", 275, 20_050, 0x7dcd_354a_b65e_d6a4),
-    ("W2/date", 404, 20_050, 0x39f8_60f9_f191_beca),
-    ("W2/conditions", 295, 20_050, 0x3797_0eaa_f131_a2d1),
-    ("W2/all", 205, 20_050, 0x3f3b_a6a2_bde9_2f0f),
-    ("W3/frame", 76_581, 1_123, 0x377e_f009_f1a5_d471),
-    ("W3/parse", 10_686, 1_123, 0x2d2f_2885_98f2_030a),
-    ("W3/literals", 6_590, 1_123, 0x48e4_7bd2_2a36_cefb),
-    ("W3/has", 4_364, 1_123, 0xcdae_1e9e_a541_4176),
-    ("W3/scrub", 437, 1_123, 0xdd72_c56c_edf4_90e8),
-    ("W3/scrub_coloured", 437, 1_123, 0xfe4a_1554_eca9_c508),
-    ("W4/copy", 27_350, 4_022, 0xd837_8e6a_fe64_1bae),
-    ("W4/filters", 142, 4_022, 0xe72d_909f_4978_51a9),
-    ("W4/mask", 50, 4_022, 0xb8a5_19f6_15ff_1d11),
-    ("W4/scrub", 50, 4_022, 0xb195_9777_15fd_b83b),
-    ("W4/scoped", 50, 4_022, 0xb195_9777_15fd_b83b),
-    ("W4/all", 50, 4_022, 0x2af7_6312_2cc0_93d0),
-    ("W5/numbers_count", 875_000, 16, 0xb7eb_669d_e7e7_ab6e),
-    ("W5/numbers_typed", 181_250, 16, 0xf51a_8dd5_8641_a3bc),
-    ("W5/wide_fields", 310_000, 1, 0x695e_0064_7afa_ea3a),
-    ("W5/wide_json", 1_800_000, 1, 0x0cfb_aea7_4a8c_c0e5),
-    ("W5/held_store", 250_000, 1, 0x0520_f708_1e26_0afc),
-    ("W6/msgpack_typed", 128_000, 5, 0xb5b9_9394_c7e6_9938),
-    ("W6/msgpack_fields", 500_000, 5, 0x1a47_483a_cea5_bea8),
-    ("W6/otlp_typed", 260_000, 2, 0xfd04_489d_22f3_831f),
-    ("W6/otlp_fields", 325_000, 2, 0xfd04_489d_22f3_831f),
-    ("W7/firstset_xml", 1_801, 211, 0xd906_e1fb_ff58_165c),
-    ("W7/numeric12_json", 283_500, 15, 0xf82a_3644_cf1c_ce9b),
-    ("W7/numeric12_xml", 1_026, 4_022, 0x3b03_d4c4_fac9_ef69),
-    ("W7/numeric12_fields", 378_000, 15, 0xf82a_3644_cf1c_ce9b),
-    ("W7/sep1_json", 511_000, 15, 0x4627_357a_8fa9_7a3c),
-    ("W7/sep1_xml", 4_451, 4_022, 0x86bb_3dd9_7c96_23c3),
-    ("W7/sep1_fields", 2_073_000, 15, 0x4627_357a_8fa9_7a3c),
-    ("W7/sep2_json", 256_000, 15, 0xf3d5_23ca_ad9b_4441),
-    ("W7/sep2_xml", 2_218, 4_022, 0xdc53_327c_3887_9c74),
-    ("W7/sep2_fields", 1_026_000, 15, 0xf3d5_23ca_ad9b_4441),
-    ("W7/sep4_json", 130_000, 15, 0xc9e3_02b1_6417_e34b),
-    ("W7/sep4_xml", 1_354, 4_022, 0x283d_d1f8_18f2_0927),
-    ("W7/sep4_fields", 514_000, 15, 0xc9e3_02b1_6417_e34b),
-    ("W7/sep8_json", 65_000, 15, 0xb3b9_e629_3565_5be4),
-    ("W7/sep8_xml", 639, 4_022, 0x8faa_b2e4_1f1c_93e6),
-    ("W7/sep8_fields", 252_000, 15, 0xb3b9_e629_3565_5be4),
-    ("W7/rowsfirst_json", 3_750_000, 4, 0x4483_a353_3008_efc1),
-    ("W7/rowsfirst_fields", 3_000_000, 4, 0x4483_a353_3008_efc1),
-    ("W7/rowslast_json", 1_325_000, 4, 0x02b6_7b23_fca1_16dc),
-    ("W7/rowslast_fields", 2_450_000, 4, 0x02b6_7b23_fca1_16dc),
-    ("W7/gzip_ndjson30", 124_000, 5, 0x714e_a3da_5694_8b9c),
-    ("W7/short_count", 196_722, 61, 0xfa37_3a48_525e_d1d7),
-    ("W7/short_fields", 106_558, 61, 0xd772_89c7_9f3a_c0b2),
+    ("W1/flat15_count", 980_000, 5, 0x00a9_e61c_892a_d4af),
+    ("W1/flat15_fields", 600_000, 5, 0x9c5b_e33d_907c_ae7a),
+    ("W1/flat15_typed", 158_000, 5, 0x9c5b_e33d_907c_ae7a),
+    ("W1/flat15_store", 340_000, 5, 0x00a9_e61c_892a_d4af),
+    ("W1/flat30_count", 560_000, 5, 0x4cdf_0cfd_48e5_1672),
+    ("W1/flat30_fields", 340_000, 5, 0x9019_4b1f_cd4d_f8a3),
+    ("W1/flat30_typed", 100_000, 5, 0x9019_4b1f_cd4d_f8a3),
+    ("W1/flat30_store", 240_000, 5, 0x4cdf_0cfd_48e5_1672),
+    ("W1/nested15_count", 4_065, 935, 0x3691_8d26_4e64_57d4),
+    ("W1/nested15_fields", 2_460, 935, 0x68b6_9a2f_75e2_8ed6),
+    ("W1/nested15_typed", 642, 935, 0xb564_c179_9f36_d11d),
+    ("W1/nested15_store", 1_498, 935, 0x3691_8d26_4e64_57d4),
+    ("W2/grok", 599, 20_050, 0x714c_8e5f_b177_49fc),
+    ("W2/gsub", 360, 20_050, 0xcc13_fc6d_8a16_2804),
+    ("W2/convert", 275, 20_050, 0xc1ae_6ec1_031d_c34b),
+    ("W2/date", 404, 20_050, 0x8b57_84ea_7e88_33ce),
+    ("W2/conditions", 295, 20_050, 0x0b9d_fcb7_6bd4_898a),
+    ("W2/all", 205, 20_050, 0x7f47_f90c_ad1f_4473),
+    ("W3/frame", 76_581, 1_123, 0xdb4c_07e4_35f1_34bc),
+    ("W3/parse", 10_686, 1_123, 0xfeb3_b7c2_8068_2966),
+    ("W3/literals", 6_590, 1_123, 0xd037_f6cd_82ed_90e5),
+    ("W3/has", 4_364, 1_123, 0x182e_f5e7_e636_d9f8),
+    ("W3/scrub", 437, 1_123, 0xcfcd_b705_7cb1_c49a),
+    ("W3/scrub_coloured", 437, 1_123, 0x4fde_ab21_a0a4_ee58),
+    ("W4/copy", 27_350, 4_022, 0x769d_2c53_3cbc_8e8c),
+    ("W4/filters", 142, 4_022, 0x590b_56b6_671a_6654),
+    ("W4/mask", 50, 4_022, 0xbd08_64f8_10f7_626b),
+    ("W4/scrub", 50, 4_022, 0x667d_4616_ce5e_dd86),
+    ("W4/scoped", 50, 4_022, 0x667d_4616_ce5e_dd86),
+    ("W4/all", 50, 4_022, 0xd644_1715_dca7_d727),
+    ("W5/numbers_count", 875_000, 16, 0x991d_e832_5199_4ed4),
+    ("W5/numbers_typed", 181_250, 16, 0xf645_bc8d_f1c1_fd3c),
+    ("W5/wide_fields", 310_000, 1, 0x5c98_3a6d_582f_111d),
+    ("W5/wide_json", 1_800_000, 1, 0x5ec2_2ba5_6ef5_cb87),
+    ("W5/held_store", 250_000, 1, 0xe430_0e8b_c98c_0288),
+    ("W6/msgpack_typed", 128_000, 5, 0x9c5b_e33d_907c_ae7a),
+    ("W6/msgpack_fields", 500_000, 5, 0xa8e2_6b6b_ba46_b71a),
+    ("W6/otlp_typed", 260_000, 2, 0xa4ca_e150_bdac_55a3),
+    ("W6/otlp_fields", 325_000, 2, 0xa4ca_e150_bdac_55a3),
+    ("W7/firstset_xml", 1_801, 211, 0xf5cc_3a96_3b19_d788),
+    ("W7/numeric12_json", 283_500, 15, 0x23cf_e953_7dd1_6f67),
+    ("W7/numeric12_xml", 1_025, 4_022, 0x8697_b48c_b744_69d5),
+    ("W7/numeric12_fields", 378_000, 15, 0x23cf_e953_7dd1_6f67),
+    ("W7/sep1_json", 511_000, 15, 0x07f1_40f4_81d5_d134),
+    ("W7/sep1_xml", 4_422, 4_022, 0x0be5_da44_2e8b_1261),
+    ("W7/sep1_fields", 2_073_000, 15, 0x07f1_40f4_81d5_d134),
+    ("W7/sep2_json", 256_000, 15, 0xf2f0_8494_0d13_6205),
+    ("W7/sep2_xml", 2_209, 4_022, 0x378a_3c75_bd06_84f0),
+    ("W7/sep2_fields", 1_026_000, 15, 0xf2f0_8494_0d13_6205),
+    ("W7/sep4_json", 130_000, 15, 0x4948_29a9_cbd9_b393),
+    ("W7/sep4_xml", 1_351, 4_022, 0xf105_46e1_2243_8333),
+    ("W7/sep4_fields", 514_000, 15, 0x4948_29a9_cbd9_b393),
+    ("W7/sep8_json", 65_000, 15, 0x7a7f_1030_e903_7008),
+    ("W7/sep8_xml", 639, 4_022, 0xadde_3176_3859_4536),
+    ("W7/sep8_fields", 252_000, 15, 0x7a7f_1030_e903_7008),
+    ("W7/rowsfirst_json", 3_750_000, 4, 0xa57c_6c12_bf14_2499),
+    ("W7/rowsfirst_fields", 3_000_000, 4, 0xa57c_6c12_bf14_2499),
+    ("W7/rowslast_json", 1_325_000, 4, 0xddfb_4236_b4d8_7ee7),
+    ("W7/rowslast_fields", 2_450_000, 4, 0xddfb_4236_b4d8_7ee7),
+    ("W7/gzip_ndjson30", 124_000, 5, 0x9019_4b1f_cd4d_f8a3),
+    ("W7/short_count", 196_722, 61, 0xd143_9c7f_df8d_2d5b),
+    ("W7/short_fields", 106_558, 61, 0x2fae_a2d6_118e_8c92),
 ];
 
 /// The iteration count in either table for the row id `id`.
@@ -145,14 +145,16 @@ pub fn batch(
     Arm::batch(name, n, b, setup).expect(digest)
 }
 
-/// The pass's digest once one more record returns `outcome`: xxh3-64 over the digest so far and the
-/// outcome, so the same outcomes in another order give another digest.
+/// The multiplier of the `FxHash` step, and the digest of a pass before its first record, so a record
+/// that returns zero still moves it.
+const STEP: u64 = 0x517c_c1b7_2722_0a95;
+
+/// The pass's digest once one more record returns `outcome`: a rotate, an xor and a multiply, so
+/// the same outcomes in another order give another digest and the count costs a few instructions.
 #[must_use]
-pub fn chain(digest: u64, outcome: u64) -> u64 {
-    let mut bytes = [0_u8; 16];
-    bytes[..8].copy_from_slice(&digest.to_le_bytes());
-    bytes[8..].copy_from_slice(&outcome.to_le_bytes());
-    digest_of(&bytes)
+#[inline]
+pub const fn chain(digest: u64, outcome: u64) -> u64 {
+    (digest.rotate_left(5) ^ outcome).wrapping_mul(STEP)
 }
 
 /// The digest of a pass whose records return `outcomes` in order.
@@ -162,7 +164,7 @@ pub fn chain(digest: u64, outcome: u64) -> u64 {
     reason = "tests/arm_digests.rs rebuilds each digest with it"
 )]
 pub fn digest(outcomes: impl IntoIterator<Item = u64>) -> u64 {
-    outcomes.into_iter().fold(0, chain)
+    outcomes.into_iter().fold(STEP, chain)
 }
 
 /// Every batch arm's row id, records in a pass and committed digest.
@@ -180,7 +182,7 @@ pub fn passes() -> impl Iterator<Item = (&'static str, usize, u64)> {
 /// the pass's digest, and the number done.
 pub fn pass(len: usize, mut record: impl FnMut(usize) -> u64 + 'static) -> BatchIteration {
     Box::new(move |_| {
-        let digest = (0..len).fold(0_u64, |digest, i| chain(digest, record(i)));
+        let digest = (0..len).fold(STEP, |digest, i| chain(digest, record(i)));
         (digest, len as u64)
     })
 }

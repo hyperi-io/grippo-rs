@@ -65,11 +65,32 @@ fn a_pass_runs_each_record_in_order_and_folds_what_they_return() {
     assert_eq!(*order.borrow(), [0, 1, 2, 3, 0, 1, 2, 3]);
 }
 
+/// The digest a pass returns when its records return `outcomes` in order.
+fn passed(outcomes: [u64; 4]) -> u64 {
+    let mut one = sizes::pass(outcomes.len(), move |i| outcomes[i]);
+    one(0).0
+}
+
 #[test]
-fn a_swapped_or_offsetting_pair_of_outcomes_changes_the_digest() {
+fn a_swap_or_an_offset_between_two_records_changes_what_a_pass_returns() {
+    let straight = [10, 20, 30, 40];
+    let cases = [
+        ("a swap", [10, 30, 20, 40]),
+        ("an offset", [11, 19, 30, 40]),
+    ];
+    for (name, other) in cases {
+        assert_eq!(
+            other.iter().sum::<u64>(),
+            straight.iter().sum::<u64>(),
+            "a sum passes {name}"
+        );
+        assert_ne!(passed(other), passed(straight), "the digest fails {name}");
+    }
+}
+
+#[test]
+fn a_record_short_or_of_zero_or_a_wrapped_sum_changes_the_digest() {
     let digest = sizes::digest([10, 20, 30]);
-    assert_ne!(sizes::digest([20, 10, 30]), digest, "a swap");
-    assert_ne!(sizes::digest([11, 19, 30]), digest, "offsetting errors");
     assert_ne!(sizes::digest([10, 20]), digest, "a record short");
     assert_ne!(
         sizes::digest([0]),
