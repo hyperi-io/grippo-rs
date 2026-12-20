@@ -119,7 +119,7 @@ See the [driver's counters](parse.md) and the [matcher's](strmatch.md).
 
 ## Where alternatives win
 
-An alternative still takes fewer instructions on a single-use regex build, on framing one record at a time against a minimal hand loop, on writing a record as JSON against a serde_json or sonic-rs tree, and on numeric epoch timestamps against jiff.
+An alternative still takes fewer instructions on a single-use regex build, on framing one record at a time against a minimal hand loop, on writing a record as JSON against a serde_json or sonic-rs tree, on a record's top-level keys against a `memmem` prefilter, and on numeric epoch timestamps against jiff.
 
 Regexes and word lists
 
@@ -135,6 +135,10 @@ Formats and streams
 - A device read takes about 4% more instructions than ua-parser.
 - Protobuf against prost-reflect takes about 6% more cycles and 1% fewer instructions.
 - `Fields::write_json` takes about 1.1 to 2.2 times the instructions of `serde_json::to_string` over a tree (0.9 on small JSON records) and 1.2 to 2.3 times sonic-rs's. Reading NDJSON and writing it takes about 1.9 to 2.1 times a sonic-rs round trip and 0.8 to 0.9 times serde_json's.
+
+JSON keys
+
+- `KeyIndex::read` of a 185-member record takes 36,886 instructions, 7.7 times the 4,820 of two `memmem` passes for a `_` key and a `\u`, and 21% under a sonic-rs `skip` (46,521). About 200 instructions a member are left, half in the member loop. The [rows and what is left](benchmarks.md#json-keys-against-a-prefilter) are in benchmarks.md.
 
 Timestamps
 
