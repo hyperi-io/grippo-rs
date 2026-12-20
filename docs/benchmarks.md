@@ -328,7 +328,7 @@ It chose its PikeVM for each, with or without its JIT, and didn't build the acce
 - `regex` runs each rule's expansion, with the field lookarounds dropped as the grok bench drops them. It runs as `captures`, which builds a `Captures` on every call, and as `captures_read` over locations kept between calls.
 - `grok` runs the rule's text on its pattern library and Oniguruma, the C engine it defaults to. Its `regex` feature isn't benched: the README says that engine "does not support backtracking, so many patterns are unusable".
 
-A hit is a line the rule takes. A late miss starts like the rule and fails part way in. An early miss shares no text with it, and is the same 60 JSON lines of `own-nginx` (224 B) for every rule. All come from `tests/corpus`, at most 128 lines a set. A set that runs over takes lines evenly from each file, so no one file sets the cost of a hit.
+A hit is a line the rule takes. A late miss starts like the rule and fails part way in. An early miss shares no text with it, and is the same 60 JSON lines of `own-nginx` (224 B) for every rule. All come from the corpus, at most 128 lines a set. A set that runs over takes lines evenly from each file, so no one file sets the cost of a hit.
 
 | Rule | Pattern | Hits | Late misses |
 | --- | --- | --- | --- |
@@ -358,7 +358,7 @@ scripts/bench_vs_crates.py --exe vs_crates --pin 0 --warmup 45      # ns, CPU ns
 scripts/bench_vs_crates.py --exe vs_crates --allocs --records 4000 --repeats 2   # malloc calls, needs libjemalloc
 ```
 
-The bench reads `tests/corpus` at the path its crate was built from, so a binary copied to another host needs the corpus at that path there.
+The bench reads the corpus (`crates/grippo-bench/benches/instr/fixtures`) at the path its crate was built from, so a binary copied to another host needs the corpus at that path there.
 
 ## The crates on hits and misses
 
@@ -1348,7 +1348,7 @@ Over uap-core's test files (the rules and test files ua-parser 0.2.2 bundles):
 | Candidates a string, before to after | 4.68 to 5.16 | 2.96 to 2.96 | 11.70 to 13.46 |
 | Regexes run a string, before to after | 2.36 to 2.61 | 0.94 to 0.94 | 4.55 to 6.15 |
 
-The three rows with a pair of figures were counted on the committed lists of `tests/corpus/uap-core`, every list against each domain's rules, with the clauses as they were before pruning and after. Pruning leaves a few more candidates, and each costs one regex run, where a visit of a signature cost more.
+The three rows with a pair of figures were counted on the committed lists of the corpus's `uap-core`, every list against each domain's rules, with the clauses as they were before pruning and after. Pruning leaves a few more candidates, and each costs one regex run, where a visit of a signature cost more.
 
 Instructions a string against ua-parser 0.2.2, from `crates/grippo/examples/instr_ua.rs` on the build host (6 Dec 2026): browser 12,241 against 16,746, operating system 6,688 against 12,187, device 32,494 against 34,234, where the device row was 57,097 before pruning. Elapsed time a string: browser 3,478 ns against 5,479, operating system 2,387 against 3,794, device 14,915 against 16,305, with spreads of 4% to 20% over five repeats. `crates/grippo/benches/ua.rs` times each domain and all three against ua-parser 0.2.2 on the same strings, from the same directory.
 
@@ -1413,7 +1413,7 @@ So the secret rules take about 3.1 us, the text layer 2.5 and the PII checks 4.4
 
 ## Whole workloads, in instructions
 
-The benches above time one primitive. The `instr` bench in `crates/grippo-bench` counts the instructions of a whole application step on corpus data, so a change that moves cost between stages shows. Each workload is a Gungraun bench and each arm a named id that runs one iteration `N` times under `perf stat -e instructions:u`. Only the bench call counts, so reading, building and freeing the setup drop out. The config sets `GLIBC_TUNABLES=glibc.malloc.tcache_count=4096`, because glibc's malloc cache moves a run's counts by about 3%. A bench reads the committed corpus from the directory `BENCH_FIXTURES` names, else the `corpus` bundle beside its executable, else the repo's `tests/corpus` when cargo started the bench. A run with none of these stops, and never reads the working directory. `GRIPPO_CORPUS` adds the local tier, and a run that sets it stops naming any file of the tier that the bench reads and is missing. Each row carries a fingerprint of the records its setup picked, in order, and a setup that picks none stops the run.
+The benches above time one primitive. The `instr` bench in `crates/grippo-bench` counts the instructions of a whole application step on corpus data, so a change that moves cost between stages shows. Each workload is a Gungraun bench and each arm a named id that runs one iteration `N` times under `perf stat -e instructions:u`. Only the bench call counts, so reading, building and freeing the setup drop out. The config sets `GLIBC_TUNABLES=glibc.malloc.tcache_count=4096`, because glibc's malloc cache moves a run's counts by about 3%. A bench reads the committed corpus from the directory `BENCH_FIXTURES` names, else the `corpus` bundle beside its executable, else the crate's `benches/instr/fixtures` when cargo started the bench. A run with none of these stops, and never reads the working directory. `GRIPPO_CORPUS` adds the local tier, and a run that sets it stops naming any file of the tier that the bench reads and is missing. Each row carries a fingerprint of the records its setup picked, in order, and a setup that picks none stops the run.
 
 An arm over a fixture of B records runs one ordered pass over it an iteration, so its row is the instructions of one pass and a record costs that over B. Every arm commits the digest of one iteration's output, and the run fails when an iteration returns another. The digests are of the committed tier's records, so a run with the local tier that adds records to an arm's fixture fails them.
 
@@ -1859,7 +1859,7 @@ A developer without grippo reads a timestamp with `jiff`, `chrono`, `time`, `spe
 
 Crate versions are from the lockfile: jiff 1.1.1, chrono 0.4.46 with chrono-tz 0.10.4, time 0.3.55, speedate 0.19.0 and httpdate 1.0.4. Every arm of a set reads one shared slice of stamps in order, a call each. Before anything is timed each arm is held to jiff's instant on every stamp. An arm that reads one differently stops the run. The check is to the nanosecond except for three cases. `speedate` is held to the microsecond, because it truncates longer fractions. Every `epoch_float` arm is held to the microsecond and the hand reader to the millisecond.
 
-- The stamps come from `tests/corpus` and the Elastic integration samples: 24 a set, or 20 for `http_date`. Twelve of the `java_z` stamps are corpus stamps with the zone swapped for `AEST`, `CEST` or `GMT`, and `epoch_float` is a corpus millisecond epoch over 1,000.
+- The stamps come from the corpus and the Elastic integration samples: 24 a set, or 20 for `http_date`. Twelve of the `java_z` stamps are corpus stamps with the zone swapped for `AEST`, `CEST` or `GMT`, and `epoch_float` is a corpus millisecond epoch over 1,000.
 - The `invalid_` sets are corpus stamps with a day no month has, such as 29 Feb 2026 and 31 Nov. Every arm refuses every one, and the figure is the cost of refusing.
 - `epoch_int`, `epoch_float` and the sets named for a unit give each arm the number a record holds. Every arm holds the unit as data, as grippo holds it in its format. `parse_value` tests the format and the unit and builds the instant with jiff's constructor for seconds, milliseconds and microseconds. A float of seconds below 2^33 that is a decimal of up to 6 places is a count of microseconds, and a float of milliseconds with 3 places is a count of thousandths. Reading one is one multiply, one `cvtsd2si` and one divide, and the divide is also the test that the double is that decimal. The size test on the rounded count is the constructor's range test so jiff's folds away. Nanoseconds and `Auto` are read in place the same way. A count none of them settles goes to the count kernel in a call that takes the number. Any other float is printed into a 32-byte buffer or split by the count kernel. The `value_` sets give `parse_value` the text of the stamp as a `Value::Str`. `grippo-reader_value` gives `TimeReader::read_value` the same number. The reader reads its first format once, when it is built. So a count reaches the count kernel with no format to test and no list to walk. `grippo-reader_typed` gives the number itself to the reader's typed entry, `read_number`.
 - The `held_` sets give every arm the same `&Value` out of one `&[&Value]` slice so no arm's call can see the value's kind. `held_mixed` alternates an integer and a float. Each crate's arm reads an integer as its integer arms do and a float as its float arms do.

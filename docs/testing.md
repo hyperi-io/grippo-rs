@@ -10,11 +10,11 @@ A change to an area that has no real source isn't done. Find one, or say in the 
 
 ## The corpus
 
-`tests/corpus/manifest.toml` lists every source: where it came from, the commit it's pinned to, the sha256 of each file, the licence we read and the format tags it feeds. It's the one place to look.
+The corpus sits in `crates/grippo-bench/benches/instr/fixtures/`, inside the bench crate, so that crate's git tree id changes with any fixture and with nothing else. Its `manifest.toml` lists every source: where it came from, the commit it's pinned to, the sha256 of each file, the licence we read and the format tags it feeds. It's the one place to look.
 
 There are two tiers.
 
-- Committed. Sources live under `tests/corpus/<id>/`, and CI reads them with no network. A big sample is kept gzipped and `for_each_record` unpacks it through flate2, so a test never knows. Small text stays plain so a diff reads. A test caps each source at 512 KiB and the lot at 5 MiB, a gzipped file counted at its packed size. No Git LFS.
+- Committed. Sources live under `<id>/` beside the manifest, and CI reads them with no network. A big sample is kept gzipped and `for_each_record` unpacks it through flate2, so a test never knows. Small text stays plain so a diff reads. A test caps each source at 512 KiB and the lot at 5 MiB, a gzipped file counted at its packed size. No Git LFS.
 - Local. Sources we can't ship ('you can read it, you can't hand it on'), such as fail2ban's test logs (GPL-2.0) and loghub's 2k samples (research use only). `scripts/corpus_fetch.py` pulls them into a cache outside git. A test reads a local file when the cache has it and prints one skip line when it doesn't.
 
 `cargo nextest run --all-features` runs the committed tier. For the local tier:
@@ -58,7 +58,7 @@ Every committed source's licence text goes under `LICENSES/<project>-<licence>.t
 
 Find it first. Other parser projects' test fixtures and published sample sets are the usual places. The manifest's rows show what's worked. Read its licence as [Reading the licence](#reading-the-licence) says, then add the row.
 
-Gzip a sample over about 100 KB: `gzip = true` on the row. The fetch script writes only the local tier, so a committed file is copied into `tests/corpus/<id>/` as the row builds it, gzipped where the row says.
+Gzip a sample over about 100 KB: `gzip = true` on the row. The fetch script writes only the local tier, so a committed file is copied into `<id>/` in the corpus as the row builds it, gzipped where the row says.
 
 Add the row. Pin `ref` to a commit, never a branch. Tag each file with the format names the tests iterate by (`syslog`, `cef`, `access`, `json` and so on, the full set is in the manifest). Say what `keep` takes:
 
@@ -101,7 +101,7 @@ Cost is held by `Tally::scales`:
 - Where the code counts work units, as grok's steps do, `Tally::scales_work` takes the units instead of the time. It fails when the long input changes the outcome or spends 40 times the units or more. Time can't fail it, so a stalled host doesn't.
 - Where the code has a work budget, a test asserts the budget wasn't spent instead.
 
-`Tally::finish` fails on any problem, and on a file whose hit count fell more than 5% below its floor in `tests/corpus/hits.toml`. A new file with no floor fails too, and prints the row to add.
+`Tally::finish` fails on any problem, and on a file whose hit count fell more than 5% below its floor in the corpus's `hits.toml`. A new file with no floor fails too, and prints the row to add.
 
 ## What a test may assert
 
@@ -132,7 +132,7 @@ Its growth checks count user-space instructions. A host that gives no count (a V
 
 ## Windows command line tests
 
-`crates/grippo/src/sub/text/windows/tests.rs` holds Microsoft's table, every command line in the attack_data Sysmon and Security logs, the quote-insertion cases and a property test that quotes a generated argv as Windows expects and splits it back. A second reading of the rules, written as one pass over characters, must agree with the scanner on any generated line. Real Windows 4688 events carrying these quoting cases are read from `tests/corpus/windows-lab/<image>/security_4688.xml`.
+`crates/grippo/src/sub/text/windows/tests.rs` holds Microsoft's table, every command line in the attack_data Sysmon and Security logs, the quote-insertion cases and a property test that quotes a generated argv as Windows expects and splits it back. A second reading of the rules, written as one pass over characters, must agree with the scanner on any generated line. Real Windows 4688 events carrying these quoting cases are read from the corpus's `windows-lab/<image>/security_4688.xml`.
 
 The `PairCloses` rule is held to a port of Go's `readNextArg` on Go's `TestCmdArgs` lines, real command lines and generated ones. `crates/grippo/src/sub/text/windows/powershell/tests.rs` holds each row of the PowerShell table and the PowerShell command lines of the attack_data logs. Those logs hold no curly quote or en dash, so the typographic cases come from hand-written rows.
 

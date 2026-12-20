@@ -13,7 +13,7 @@ Real data, the same as `test_paths.py` reads:
 - `fixtures/rules_corpus.json`, scalo-py's rule corpus: every field path its rule
   sets name is read from each record by `PathSet.read` and `read_path`, which
   must agree, and by `read_mapping` over `json.loads` of the record.
-- The committed JSON and NDJSON sources of `tests/corpus/manifest.toml`: every
+- The committed JSON and NDJSON sources of the corpus manifest: every
   object key path of a sample of their records, spelled in the path grammar.
 - The committed CEL conformance lines give the programs the `Mapping` input of
   `Program` and `ProgramSet` is run against, over those records.

@@ -1,6 +1,6 @@
 # Real-world test data: every source, where it came from and on what terms.
 #
-# mode = "committed": a subset lives under tests/corpus/<id>/, at the path given,
+# mode = "committed": a subset lives under <id>/ beside this file, at the path given,
 #   with ".lines" added when `keep` extracts. CI reads it with no network.
 # mode = "local": scripts/corpus_fetch.py downloads it to the cache
 #   ($GRIPPO_CORPUS, default ~/.cache/grippo-corpus/<id>/). Never committed.

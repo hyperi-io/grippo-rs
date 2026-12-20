@@ -1,5 +1,5 @@
 # Project:   grippo
-# File:      tests/corpus/fp_review.toml
+# File:      crates/grippo-bench/benches/instr/fixtures/fp_review.toml
 # Purpose:   A reviewer's verdict on each sampled find of a false-positive count
 # Language:  TOML
 #

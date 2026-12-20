@@ -8,7 +8,7 @@
 # Copyright: (c) 2026 HYPERI PTY LIMITED
 
 """Write crates/grippo/src/sub/field/time/windows_zones.rs from the territory 001
-rows of CLDR's windowsZones.xml that tests/corpus/cldr-windows-zones keeps.
+rows of CLDR's windowsZones.xml that the corpus's cldr-windows-zones keeps.
 
     python3 scripts/windows_zones.py            # write the table
     python3 scripts/windows_zones.py --check    # fail if the file on disk differs
@@ -24,12 +24,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = "cldr-windows-zones"
-ROWS = ROOT / "tests/corpus" / SOURCE / "common/supplemental/windowsZones.xml.lines"
+CORPUS = ROOT / "crates/grippo-bench/benches/instr/fixtures"
+ROWS = CORPUS / SOURCE / "common/supplemental/windowsZones.xml.lines"
 OUT = ROOT / "crates/grippo/src/sub/field/time/windows_zones.rs"
 
 
 def render() -> str:
-    manifest = tomllib.loads((ROOT / "tests/corpus/manifest.toml").read_text("utf-8"))
+    manifest = tomllib.loads((CORPUS / "manifest.toml").read_text("utf-8"))
     source = next(s for s in manifest["source"] if s["id"] == SOURCE)
     rows = sorted(
         (name.upper(), iana)

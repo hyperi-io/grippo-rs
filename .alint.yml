@@ -14,16 +14,16 @@ rules:
   - id: oss-final-newline
     paths:
       include: ["**/*.md", "**/*.txt", "**/*.toml", "**/*.yml", "**/*.yaml"]
-      exclude: ["**/fixtures/**", "**/testdata/**", "tests/corpus/**", "LICENSES/**"]
+      exclude: ["**/fixtures/**", "**/testdata/**", "LICENSES/**"]
 
   # Third-party test corpora whose bidi controls are the test input, copied unchanged.
   - id: oss-no-bidi-controls
     paths:
       include: ["**/*.md", "**/*.txt", "**/*.toml", "**/*.yml", "**/*.yaml", "**/*.json"]
       exclude:
-        - tests/corpus/naughty-strings/blns.txt
-        - tests/corpus/uap-core/regexes.yaml
-        - tests/corpus/wpt-url/url/resources/urltestdata.json
+        - crates/grippo-bench/benches/instr/fixtures/naughty-strings/blns.txt
+        - crates/grippo-bench/benches/instr/fixtures/uap-core/regexes.yaml
+        - crates/grippo-bench/benches/instr/fixtures/wpt-url/url/resources/urltestdata.json
 
   # Root-only rules for the ecosystems grippo isn't, and the Cargo.lock rule a library is exempt from.
   - id: python-manifest-exists

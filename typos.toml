@@ -255,7 +255,7 @@ artifacts = "artifacts"
 # Files/directories to ignore
 extend-exclude = [
     # Third-party test data, kept as published
-    "tests/corpus/",
+    "crates/grippo-bench/benches/instr/fixtures/",
 
     # Lock files contain hashes
     "*.lock",

@@ -7,7 +7,7 @@
 # License:   Apache-2.0
 # Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""Fetch the sources tests/corpus/manifest.toml names.
+"""Fetch the sources the corpus manifest names, crates/grippo-bench/benches/instr/fixtures/manifest.toml.
 
 Local sources land in the cache, $GRIPPO_CORPUS or ~/.cache/grippo-corpus,
 at <cache>/<id>/<path>, with `.lines` added where the row extracts. Each
@@ -46,7 +46,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CORPUS = ROOT / "tests" / "corpus"
+CORPUS = ROOT / "crates" / "grippo-bench" / "benches" / "instr" / "fixtures"
 ATTEMPTS = 3
 STALL_SECONDS = 60
 RETRY_WAIT_SECONDS = 10
