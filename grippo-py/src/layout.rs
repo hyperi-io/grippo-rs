@@ -67,13 +67,14 @@ impl Ready {
     }
 }
 
+/// One [`Ready`] for each stripe, built by the first record a thread of that stripe fills.
+type Stripes = [OnceLock<Ready>; STRIPES];
+
 /// The names of one field list, in order.
 struct Layout {
-    names: Vec<Box<str>>,
-    /// A name repeats, which the plain build handles.
-    repeats: bool,
-    /// One for each stripe, built by the first record a thread of that stripe fills.
-    ready: [OnceLock<Ready>; STRIPES],
+    names: Box<[Box<str>]>,
+    /// `None` when a name repeats, which the plain build handles, so that list holds no stripes.
+    ready: Option<Box<Stripes>>,
 }
 
 impl Layout {
@@ -85,10 +86,10 @@ impl Layout {
         }
         let mut seen: HashSet<&str> = HashSet::with_capacity(names.len());
         let repeats = !names.iter().all(|name| seen.insert(name));
+        let ready = (!repeats).then(|| Box::new([const { OnceLock::new() }; STRIPES]));
         Some(Self {
-            names,
-            repeats,
-            ready: [const { OnceLock::new() }; STRIPES],
+            names: names.into_boxed_slice(),
+            ready,
         })
     }
 
@@ -108,10 +109,10 @@ impl Layout {
         py: Python<'py>,
         value: &mut impl FnMut(usize) -> PyResult<Option<Bound<'py, PyAny>>>,
     ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        if self.repeats {
+        let Some(stripes) = &self.ready else {
             return Ok(None);
-        }
-        let slot = &self.ready[stripe()];
+        };
+        let slot = &stripes[stripe()];
         if slot.get().is_none() {
             // A thread of the stripe may set it first, and that one is read like any other.
             // `set` runs no Python, so it never waits on a thread that holds the interpreter.

@@ -1503,3 +1503,12 @@ const _: () = assert!(std::mem::align_of::<FormatParser>() <= 16);
 const _: () = assert!(std::mem::align_of::<CsvReader>() <= 16);
 const _: () = assert!(std::mem::align_of::<PrometheusReader>() <= 16);
 const _: () = assert!(std::mem::align_of::<W3cReader>() <= 16);
+
+// Each parser holds its layout slots inline, so a bigger slot or a bigger `Layouts` shows here.
+// The bounds are the 64-bit sizes, which another target meets or beats.
+const _: () = assert!(std::mem::size_of::<Layouts>() <= 512);
+const _: () = assert!(std::mem::size_of::<ParsePlan>() <= 520);
+const _: () = assert!(std::mem::size_of::<FormatParser>() <= 528);
+const _: () = assert!(std::mem::size_of::<CsvReader>() <= 816);
+const _: () = assert!(std::mem::size_of::<PrometheusReader>() <= 608);
+const _: () = assert!(std::mem::size_of::<W3cReader>() <= 584);
