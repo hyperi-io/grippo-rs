@@ -64,7 +64,17 @@ fn code_unit(rest: &str) -> Option<u16> {
 /// The length of the `\uXXXX` escape ending `text`, or 0 when none does.
 pub(super) fn escape_before(text: &str) -> usize {
     let at = text.len().saturating_sub(6);
-    usize::from(text.is_char_boundary(at) && code_unit(&text[at..]).is_some()) * 6
+    let escape = text.is_char_boundary(at)
+        && code_unit(&text[at..]).is_some()
+        && escapes(&text.as_bytes()[..=at]);
+    usize::from(escape) * 6
+}
+
+/// Whether the `\` ending `bytes` escapes what follows it: of a run of `\`,
+/// the last does only when the run is odd.
+fn escapes(bytes: &[u8]) -> bool {
+    let run = bytes.iter().rev().take_while(|&&b| b == b'\\').count();
+    !run.is_multiple_of(2)
 }
 
 /// The length of the `\uXXXX` escape at the start of `text`, or 0.
@@ -142,10 +152,7 @@ fn code_ending(bytes: &[u8]) -> usize {
     let open = if head.ends_with(b"\x1b[") {
         2
     } else if head.ends_with(b"\\u001b[") || head.ends_with(b"\\u001B[") {
-        // Of a run of `\`, the last escapes what follows only when the run is odd.
-        let lead = &head[..head.len() - 6];
-        let run = lead.iter().rev().take_while(|&&b| b == b'\\').count();
-        if run.is_multiple_of(2) {
+        if !escapes(&head[..head.len() - 6]) {
             return 0;
         }
         7

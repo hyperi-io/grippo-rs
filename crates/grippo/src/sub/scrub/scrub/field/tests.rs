@@ -5200,3 +5200,32 @@ fn a_value_after_a_credential_name_masks_whatever_paired_before() {
         assert_eq!(masked(&want), want, "a second pass: {text:?}");
     }
 }
+
+/// Of a run of `\` before `u` and four hex digits, the last opens an escape
+/// only when the run is odd, so `\\u0070assword` holds a `\` and no `p`.
+#[test]
+fn an_escaped_backslash_before_a_unicode_escape_opens_none() {
+    for (text, want) in [
+        (
+            r"x \u0070assword=hunter2",
+            format!(r"x \u0070assword={MASK}"),
+        ),
+        (
+            r"x \\\u0070assword=hunter2",
+            format!(r"x \\\u0070assword={MASK}"),
+        ),
+        (
+            r#"{"msg":"x \u0070assword=hunter2"}"#,
+            format!(r#"{{"msg":"x \u0070assword={MASK}"}}"#),
+        ),
+    ] {
+        assert_eq!(masked(text), want, "{text:?}");
+        assert_eq!(masked(&want), want, "a second pass: {text:?}");
+    }
+    for text in [
+        r"x \\u0070assword=hunter2",
+        r#"{"msg":"x \\u0070assword=hunter2"}"#,
+    ] {
+        assert_eq!(masked(text), text, "{text:?}");
+    }
+}
