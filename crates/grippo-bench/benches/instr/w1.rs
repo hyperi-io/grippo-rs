@@ -22,7 +22,7 @@ use grippo_testkit::{corpus, json_fields};
 
 use crate::sinks::{Count, HELD, RowSink, Schema, Store};
 use crate::sizes;
-use bench_harness::{Arm, Iteration, select, warm_throwaway};
+use bench_harness::{Arm, select, warm_throwaway};
 
 /// A shape of record: how many fields, and flat or nested.
 #[derive(Clone)]
@@ -68,20 +68,19 @@ fn records(shape: &Shape) -> Vec<Vec<u8>> {
 }
 
 fn arm(shape: Shape, sink: &'static str) -> Arm {
-    let arm = sizes::arm("W1", format!("{}-{sink}", shape.name), move || {
+    let arm = sizes::batch("W1", format!("{}-{sink}", shape.name), move || {
         let recs = records(&shape);
         let ndjson = Ndjson::new();
-        let n = recs.len();
-        let at = move |i: usize| i % n;
-        let iteration: Iteration = match sink {
-            "count" => Box::new(move |i: usize| {
+        let len = recs.len();
+        match sink {
+            "count" => sizes::pass(len, move |i| {
                 let mut out = Count::default();
-                ndjson.parse(&recs[at(i)], &mut out).unwrap();
+                ndjson.parse(&recs[i], &mut out).unwrap();
                 out.0
             }),
-            "fields" => Box::new(move |i: usize| {
+            "fields" => sizes::pass(len, move |i| {
                 let mut out = Fields::new();
-                ndjson.parse(&recs[at(i)], &mut out).unwrap();
+                ndjson.parse(&recs[i], &mut out).unwrap();
                 out.len() as u64
             }),
             "typed" => {
@@ -101,17 +100,16 @@ fn arm(shape: Shape, sink: &'static str) -> Arm {
                     ndjson.parse(&recs[0], &mut spare).unwrap();
                     spare.end_row();
                 });
-                Box::new(move |i: usize| {
-                    ndjson.parse(&recs[at(i)], &mut out).unwrap();
-                    out.end_row();
-                    out.held() as u64
+                sizes::pass(len, move |i| {
+                    ndjson.parse(&recs[i], &mut out).unwrap();
+                    out.end_row() as u64
                 })
             }
             _ => {
                 let mut held = Store::new();
                 for i in 0..HELD {
                     let mut f = Fields::new();
-                    ndjson.parse(&recs[at(i)], &mut f).unwrap();
+                    ndjson.parse(&recs[i % len], &mut f).unwrap();
                     held.put(&f);
                 }
                 warm_throwaway(|| {
@@ -119,14 +117,13 @@ fn arm(shape: Shape, sink: &'static str) -> Arm {
                     ndjson.parse(&recs[0], &mut f).unwrap();
                     Store::new().put(&f);
                 });
-                Box::new(move |i: usize| {
+                sizes::pass(len, move |i| {
                     let mut f = Fields::new();
-                    ndjson.parse(&recs[at(i)], &mut f).unwrap();
+                    ndjson.parse(&recs[i], &mut f).unwrap();
                     held.put(&f) as u64
                 })
             }
-        };
-        iteration
+        }
     })
     .interference_sensitive(false);
     // The typed and store sinks hold what the iterations put in them, so a warm iteration would

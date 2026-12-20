@@ -29,8 +29,6 @@
 #[cfg(target_os = "linux")]
 mod control;
 #[cfg(target_os = "linux")]
-mod pending;
-#[cfg(target_os = "linux")]
 #[path = "../../../grippo/benches/common/sinks.rs"]
 mod sinks;
 #[cfg(target_os = "linux")]

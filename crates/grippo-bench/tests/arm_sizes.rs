@@ -25,8 +25,6 @@
 
 #[path = "../benches/instr/control.rs"]
 mod control;
-#[path = "../benches/instr/pending.rs"]
-mod pending;
 #[path = "../../grippo/benches/common/sinks.rs"]
 mod sinks;
 #[path = "../benches/instr/sizes.rs"]
@@ -51,6 +49,21 @@ mod w7;
 #[test]
 fn every_arm_counts_its_entry_and_every_entry_names_an_arm() {
     table::check(&table::workloads());
+}
+
+#[test]
+fn a_pass_runs_each_record_in_order_and_sums_what_they_return() {
+    let order = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = std::rc::Rc::clone(&order);
+    let mut one = sizes::pass(4, move |i| {
+        seen.borrow_mut().push(i);
+        (i as u64 + 1) * 10
+    });
+    assert_eq!(one(0), (100, 4));
+    assert_eq!(one(7), (100, 4), "the iteration number changes nothing");
+    assert_eq!(*order.borrow(), [0, 1, 2, 3, 0, 1, 2, 3]);
+    let mut wide = sizes::pass(2, |_| u64::MAX);
+    assert_eq!(wide(0), (u64::MAX - 1, 2), "the sum wraps");
 }
 
 #[test]

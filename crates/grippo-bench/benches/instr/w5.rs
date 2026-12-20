@@ -24,7 +24,7 @@ use grippo_testkit::json_fields::{self, Kind};
 
 use crate::sinks::{Count, HELD, RowSink, Schema, Store};
 use crate::sizes;
-use bench_harness::{Arm, Iteration, select_all, warm_throwaway};
+use bench_harness::{Arm, select_all, warm_throwaway};
 
 /// A corpus JSON record, with what makes it hostile.
 struct Rec {
@@ -84,17 +84,17 @@ fn wide() -> Vec<(Vec<u8>, String)> {
 #[must_use]
 pub fn arms() -> Vec<Arm> {
     vec![
-        sizes::arm("W5", "numbers-count", || {
+        sizes::batch("W5", "numbers-count", || {
             let recs = numbers();
             let ndjson = Ndjson::new();
-            Box::new(move |i: usize| {
+            sizes::pass(recs.len(), move |i| {
                 let mut out = Count::default();
-                ndjson.parse(&recs[i % recs.len()].0, &mut out).unwrap();
+                ndjson.parse(&recs[i].0, &mut out).unwrap();
                 out.0
-            }) as Iteration
+            })
         })
         .interference_sensitive(false),
-        sizes::arm("W5", "numbers-typed", || {
+        sizes::batch("W5", "numbers-typed", || {
             let recs = numbers();
             let ndjson = Ndjson::new();
             let parsed: Vec<Fields<'_>> = recs
@@ -113,19 +113,18 @@ pub fn arms() -> Vec<Arm> {
                 ndjson.parse(&recs[0].0, &mut spare).unwrap();
                 spare.end_row();
             });
-            Box::new(move |i: usize| {
-                ndjson.parse(&recs[i % recs.len()].0, &mut out).unwrap();
-                out.end_row();
-                out.held() as u64
+            sizes::pass(recs.len(), move |i| {
+                ndjson.parse(&recs[i].0, &mut out).unwrap();
+                out.end_row() as u64
             })
         })
         .non_resettable()
         .interference_sensitive(false),
-        sizes::arm("W5", "wide-fields", || {
+        sizes::batch("W5", "wide-fields", || {
             let recs = wide();
             let ndjson = Ndjson::new();
-            Box::new(move |i: usize| {
-                let (bytes, key) = &recs[i % recs.len()];
+            sizes::pass(recs.len(), move |i| {
+                let (bytes, key) = &recs[i];
                 let mut fields = Fields::new();
                 ndjson.parse(bytes, &mut fields).unwrap();
                 let record = &fields;
@@ -134,17 +133,17 @@ pub fn arms() -> Vec<Arm> {
             })
         })
         .interference_sensitive(false),
-        sizes::arm("W5", "wide-json", || {
+        sizes::batch("W5", "wide-json", || {
             let recs = wide();
-            Box::new(move |i: usize| {
-                let (bytes, key) = &recs[i % recs.len()];
+            sizes::pass(recs.len(), move |i| {
+                let (bytes, key) = &recs[i];
                 let record = Json::new(bytes);
                 let at = record.find(&[key.as_str()]).unwrap();
                 u64::from(record.kind(at).is_ok())
             })
         })
         .interference_sensitive(false),
-        sizes::arm("W5", "held-store", || {
+        sizes::batch("W5", "held-store", || {
             let recs = wide();
             let ndjson = Ndjson::new();
             let mut held = Store::new();
@@ -158,9 +157,9 @@ pub fn arms() -> Vec<Arm> {
                 ndjson.parse(&recs[0].0, &mut f).unwrap();
                 Store::new().put(&f);
             });
-            Box::new(move |i: usize| {
+            sizes::pass(recs.len(), move |i| {
                 let mut f = Fields::new();
-                ndjson.parse(&recs[i % recs.len()].0, &mut f).unwrap();
+                ndjson.parse(&recs[i].0, &mut f).unwrap();
                 held.put(&f) as u64
             })
         })

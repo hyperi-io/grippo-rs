@@ -22,7 +22,7 @@ use grippo::scrub::{RuleConfig, ScrubRules, Scrubber, XmlBytes};
 use grippo_testkit::corpus;
 
 use crate::sizes;
-use bench_harness::{Arm, Iteration, select};
+use bench_harness::{Arm, select};
 
 const FILTERS: [&str; 12] = [
     r#"Event.System.EventID == "1""#,
@@ -55,7 +55,7 @@ fn events() -> &'static [Vec<u8>] {
 }
 
 fn arm(name: &'static str) -> Arm {
-    sizes::arm("W4", name, move || {
+    sizes::batch("W4", name, move || {
         let recs = events();
         // Each step's machinery is built for the arms that run it only, since
         // compiling it varies by a few instructions in a million.
@@ -79,8 +79,8 @@ fn arm(name: &'static str) -> Arm {
         let mut kept = defaults.as_ref().map(|s| (s.scratch(), s.report()));
         let mut buffer = XmlBytes(Vec::with_capacity(4096));
         let mut matched = Vec::new();
-        let iteration: Iteration = Box::new(move |i: usize| {
-            let event = &recs[i % recs.len()];
+        sizes::pass(recs.len(), move |i| {
+            let event = &recs[i];
             buffer.0.clear();
             buffer.0.extend_from_slice(event);
             let mut sum = buffer.0.len() as u64;
@@ -97,8 +97,7 @@ fn arm(name: &'static str) -> Arm {
                 sum += u64::from(defaults.scrub_in_place_with(&mut buffer, scratch, report));
             }
             sum
-        });
-        iteration
+        })
     })
     .interference_sensitive(false)
 }
