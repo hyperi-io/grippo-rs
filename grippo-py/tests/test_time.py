@@ -24,7 +24,7 @@ from pathlib import Path
 
 import grippo
 import pytest
-from _corpus import CORPUS, ROOT, committed_files
+from _corpus import CORPUS, REPO, committed_files
 from grippo import cost, fp, number
 from grippo import time as gt
 from grippo._grippo import _detached_calls
@@ -32,7 +32,7 @@ from grippo._grippo import _detached_calls
 UTC = dt.UTC
 EPOCH = dt.datetime(1970, 1, 1, tzinfo=UTC)
 DAY_NS = 86_400 * 10**9
-CORE = ROOT.parent / "crates" / "grippo" / "src" / "sub" / "core"
+CORE = REPO / "crates" / "grippo" / "src" / "sub" / "core"
 
 
 def civil_ns(text: str) -> int:
