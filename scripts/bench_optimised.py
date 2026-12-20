@@ -22,6 +22,8 @@ reported as (the count at N less the count at 0) / N, with the spread of the
 repeats. --control builds the tree twice and reads the second against the first.
 --base REV builds REV, then the working tree, at one path and reads the tree
 against REV: a build in another directory moves the counts with no code change.
+A row past the 2% gate exits 1. A static-string arm can pass it from rodata
+alignment alone, so read such a row's `--top` listing before blaming the code.
 
     scripts/bench_optimised.py instr_lines --instructions --control \\
         --features format-ndjson,json
@@ -678,6 +680,8 @@ def run_builds(args: argparse.Namespace, keep: Path, names: list[str]) -> None:
     )
     if args.control and not held:
         sys.exit("the control moved past its spread: the run is void")
+    if not held:
+        sys.exit(f"a row moved past the {GATE}% gate")
 
 
 def main() -> None:
