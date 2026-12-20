@@ -2944,6 +2944,9 @@ fn next_head(text: &str, from: usize, separator: Separator) -> Option<Head> {
             continue;
         }
         if let Some(end) = separator_end(text, start, key_end, separator) {
+            if quote.is_none() && in_quoted_key(text, from, start, key_end) {
+                continue;
+            }
             return Some(Head {
                 start,
                 key_end,
@@ -2955,6 +2958,47 @@ fn next_head(text: &str, from: usize, separator: Separator) -> Option<Head> {
         }
     }
     None
+}
+
+/// Whether the key read back to `start` and ending at `key_end` with no quote
+/// of its own sits in a `"` or `'` string that closes after it and before
+/// another separator, as `password` of `"password:":` does. That string is
+/// the key, and the separator after the key read is part of it.
+fn in_quoted_key(text: &str, from: usize, start: usize, key_end: usize) -> bool {
+    let bytes = text.as_bytes();
+    let floor = from.max(start.saturating_sub(QUOTED_KEY_MAX));
+    let Some(found) = memchr::memrchr3(b'"', b'\'', b'\n', &bytes[floor..start]) else {
+        return false;
+    };
+    let open = floor + found;
+    let quote = bytes[open];
+    if quote == b'\n' {
+        return false;
+    }
+    let run = backslash_run(&bytes[from..open]);
+    let ceiling = bytes.len().min(key_end + QUOTED_KEY_MAX);
+    let mut search = key_end;
+    while search < ceiling
+        && let Some(found) = memchr::memchr2(quote, b'\n', &bytes[search..ceiling])
+    {
+        let close = search + found;
+        if bytes[close] == b'\n' {
+            return false;
+        }
+        let close_run = backslash_run(&bytes[key_end..close]);
+        let closes = if run.is_multiple_of(2) {
+            close_run.is_multiple_of(2)
+        } else {
+            close_run == run
+        };
+        if closes {
+            let after = skip_gap(text, close + 1, is_gap);
+            return separator_len(bytes, after, Separator::Colon).is_some()
+                || separator_len(bytes, after, Separator::Equals).is_some();
+        }
+        search = close + 1;
+    }
+    false
 }
 
 /// Whether `text` ends in `suffix`, ASCII case ignored.

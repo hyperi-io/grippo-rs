@@ -3158,7 +3158,9 @@ fn next_head_by_words(text: &str, from: usize, separator: Separator) -> Option<H
             start += run;
             continue;
         }
-        if let Some(end) = separator_end(text, start, key_end, separator) {
+        if let Some(end) = separator_end(text, start, key_end, separator)
+            && (quoted || !in_quoted_key(text, from, start, key_end))
+        {
             return Some(Head {
                 start,
                 key_end,

@@ -10917,6 +10917,77 @@ fn a_quoted_name_reads_to_its_opening_quote() {
     }
 }
 
+/// A quoted credential name holding `:` or `=` takes the separator after its closing quote,
+/// never one inside it, through the text layer in either quote and in JSON held in a string,
+/// and through the JSON layer. A second scrub changes nothing. A pair inside a quoted value,
+/// and a separator inside a value, read as before.
+#[test]
+fn a_separator_inside_a_quoted_name_is_part_of_it() {
+    const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
+    let v = "S3cretValue123"; // nosemgrep gitleaks:allow
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let mut text = |t: &str| {
+        s.scrub_text_with(t.as_bytes(), &mut scratch, &mut report)
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    let json = |t: &str| {
+        s.scrub_json(t.as_bytes())
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    for (line, want) in [
+        (
+            format!(r#"{{"password:":"{v}"}}"#),
+            format!(r#"{{"password:":"{M}"}}"#),
+        ),
+        (
+            format!(r#"{{"my password:":"{v}"}}"#),
+            format!(r#"{{"my password:":"{M}"}}"#),
+        ),
+        (
+            format!(r#"{{"a:b":"c","password:":"{v}"}}"#),
+            format!(r#"{{"a:b":"c","password:":"{M}"}}"#),
+        ),
+        (
+            format!(r#"{{"msg":"{{\"password:\":\"{v}\"}}"}}"#),
+            format!(r#"{{"msg":"{{\"password:\":\"{M}\"}}"}}"#),
+        ),
+    ] {
+        assert_eq!(text(&line).as_deref(), Some(want.as_str()), "{line:?}");
+        assert_eq!(json(&line).as_deref(), Some(want.as_str()), "{line:?}");
+        assert_eq!(text(&want), None, "{want:?}");
+        assert_eq!(json(&want), None, "{want:?}");
+    }
+    for (line, want) in [
+        (
+            format!(r#""password="="{v}""#),
+            format!(r#""password="="{M}""#),
+        ),
+        (
+            format!(r#""password:"="{v}""#),
+            format!(r#""password:"="{M}""#),
+        ),
+        (format!("'password:'='{v}'"), format!("'password:'='{M}'")),
+        (
+            format!(r#"{{"msg":"password: {v}"}}"#),
+            format!(r#"{{"msg":"password: {M}"}}"#),
+        ),
+        (
+            format!(r#"msg="Note: password: {v}""#),
+            format!(r#"msg="Note: password: {M}""#),
+        ),
+    ] {
+        assert_eq!(text(&line).as_deref(), Some(want.as_str()), "{line:?}");
+        assert_eq!(text(&want), None, "{want:?}");
+    }
+    for line in [
+        format!(r#"{{"user:":"{v}"}}"#),
+        r#"{"time":"12:30","user":"bob"}"#.to_owned(),
+    ] {
+        assert_eq!(text(&line), None, "{line:?}");
+    }
+}
+
 /// Through every layer, a value a terminal code sits next to masks as it does
 /// with none: the secret and PII layers read a shadow of the text with each
 /// code dropped, and each code outside a value stays where it was. A second
