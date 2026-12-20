@@ -1301,7 +1301,11 @@ fn bare_mask_end(
 ) -> Option<usize> {
     let rest = text.get(at..)?;
     let escaped = Cover::Mask.inside(enclosed.quote).escaped_at(mask, rest);
-    let after = &rest[escaped.or_else(|| mask.token_at(rest))?..];
+    let mut after = &rest[escaped.or_else(|| mask.token_at(rest))?..];
+    // A terminal code after the token, as a coloured value's closing one, is no part of it.
+    while let code @ 1.. = held_code_len(after.as_bytes()) {
+        after = &after[code..];
+    }
     let ends = after.chars().next().is_none_or(|c| {
         enclosed.closes(c)
             || match separator {
@@ -3861,6 +3865,25 @@ fn key_len(text: &str, from: usize, end: usize, quote: InQuote) -> usize {
 /// The most ASCII marks [`marked_key_start`] reads at the end of a bare key.
 const KEY_MARKS_MAX: usize = 4;
 
+/// Where the value `text[from..end]` ends without the terminal codes ending it, and
+/// without a `,` or `;` that follows a code there, as `x\x1b[0m,` has.
+fn codes_off_end(text: &str, from: usize, mut end: usize) -> usize {
+    let bytes = text.as_bytes();
+    loop {
+        let before = before_codes(text, from, end);
+        if before < end {
+            end = before;
+        } else if end > from
+            && matches!(bytes[end - 1], b',' | b';')
+            && code_before(&bytes[from..end - 1], InQuote::Outside) > 0
+        {
+            end -= 1;
+        } else {
+            return end;
+        }
+    }
+}
+
 /// Whether a key character ends `text[floor..at]`, past any terminal codes there. The
 /// letter of a JSON `\t`, `\n` or `\r` escape, held in a string or not, is a blank.
 fn word_before(text: &str, floor: usize, at: usize) -> bool {
@@ -6286,6 +6309,22 @@ fn pair_spans(
                 read.cover.inside(enclosed.quote)
             },
             ..read
+        };
+        // Terminal codes ending a value, and a `,` or `;` beside them, stay outside its mask.
+        let read = match read.end {
+            Some(end) => {
+                let trimmed = codes_off_end(text, head.end, end);
+                Read {
+                    end: Some(trimmed),
+                    reach: if read.reach == end {
+                        trimmed
+                    } else {
+                        read.reach
+                    },
+                    ..read
+                }
+            }
+            None => read,
         };
         // A flag joined to nothing, as `--password=` ending its line, has no value to mask.
         if read.end == Some(head.end)

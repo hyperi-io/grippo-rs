@@ -1087,9 +1087,6 @@ fn check(case: &Case) -> Vec<Broken> {
 fn open_class(case: &Case, broken: &Broken) -> Option<u8> {
     let leak = matches!(broken.prop, Prop::Leak | Prop::Break);
     let inner_sep = case.key.written.contains(['=', ':']);
-    if broken.prop == Prop::Repeat && case.ansi == Ansi::Value {
-        return Some(5);
-    }
     if case.structured(broken.entry) && inner_sep {
         return Some(6);
     }
@@ -1280,7 +1277,6 @@ fn class_4_a_coloured_key_holding_a_separator_masks_in_held_json() {
 
 /// A terminal code closing a value stays, before a `,` or `;` as anywhere.
 #[test]
-#[ignore = "leak class 5, fixed by the scrub builder"]
 fn class_5_a_closing_code_before_punctuation_stays() {
     let [a, b] = SECRETS;
     for gap in [",", ";"] {
