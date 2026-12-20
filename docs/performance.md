@@ -158,23 +158,25 @@ Elapsed time can rank differently from instructions on short inputs. See [elapse
 
 ## Building a grok list once
 
-A list built from text and used once takes more instructions than the regex crate. `cold-list` builds three sshd patterns and parses a line in 29.1M against 11.9M, and Callgrind puts 27.2M of it in `GrokBuilder::build`. A lone stock format skips most of that: `cold-5424` takes 2.09M against 2.71M.
+A list built from text and used once takes more instructions than the regex crate. `cold-list` builds three sshd patterns and parses a line in 20.4M against 12.0M (22.2M in a fresh process), and Callgrind puts 18.6M of its 21.0M in `GrokBuilder::build`. A lone stock format skips most of that: `cold-5424` takes 1.75M against 2.73M.
 
-Callgrind's inclusive costs on `cold-list`, which overlap, name the stages the regex crate has no match for: 5.5M in `fancy_regex::Regex::new_options`, which builds each lookaround pattern, 4.8M in `Lowerer::alternation`, which lowers the patterns to native steps, and 4.0M in `regex_syntax::parse`.
+Callgrind's inclusive costs on `cold-list`, which overlap, name the stages the regex crate has no match for: 5.5M in `fancy_regex::Regex::new_options`, which builds each lookaround pattern, 6.7M building the list's combined regex and 6.4M in `regex_syntax::parse`.
 
-`cold-foreign-*` builds a big stock pattern and reads 128 real lines of other products' logs that it misses. `GrokBuilder::build` alone is 10.7M of the syslog row, 18.2M of the combined row and 31.2M of the error row, against 4.7M, 9.3M and 14.8M for the regex crate's whole row.
+Lowering read each field's regex through a fresh parse at every step. Parsing it once for the process took 30.5% off `cold-list` (29.3M to 20.4M), 17.8% off `cold-5424` and 20.3% to 26.3% off the foreign rows. A fresh process saves less because it parses each field once: 24.6% on `cold-list`, 17.3% on `cold-5424` and 6.0% to 10.9% on the foreign rows.
+
+`cold-foreign-*` builds a big stock pattern and reads 128 real lines of other products' logs that it misses.
 
 | Pattern | grippo | regex crate |
 | --- | --- | --- |
-| `^%{SYSLOGLINE}$` | 18.1M | 4.7M |
-| `%{COMBINEDAPACHELOG}` | 18.3M | 9.3M |
-| `^%{COMBINEDAPACHELOG}$` | 21.0M | 7.2M |
-| `%{HTTPD_ERRORLOG}` | 31.4M | 14.8M |
-| `^%{HTTPD_ERRORLOG}$` | 40.2M | 14.6M |
+| `^%{SYSLOGLINE}$` | 14.3M | 4.7M |
+| `%{COMBINEDAPACHELOG}` | 13.8M | 9.3M |
+| `^%{COMBINEDAPACHELOG}$` | 16.6M | 7.2M |
+| `%{HTTPD_ERRORLOG}` | 23.4M | 14.8M |
+| `^%{HTTPD_ERRORLOG}$` | 32.2M | 14.6M |
 
 The first line the regex is asked about is the 33rd, and the needs tables are built on the 73rd. That build is the first-ask cost on the anchored rows. It adds about 7M to the syslog and combined rows and 15.4M to the error row. The unanchored rows don't move between 64 and 200 lines, so no engine is bought in that range.
 
-Building each lookaround pattern on fancy-regex when its first record needs it takes 19.2% off `cold-list` and 13.3% to 14.7% off the anchored foreign rows, and leaves the loop rows alone. It would move a pattern fancy-regex refuses from failing the build to failing a record, which a test pins, so it waits on a decision.
+Building each lookaround pattern on fancy-regex when its first record needs it would take that 5.5M off `cold-list` and leave the loop rows alone. It would move a pattern fancy-regex refuses from failing the build to failing a record, which a test pins, so it waits on a decision. That would leave `cold-list` at about 14.8M against the regex crate's 12.0M.
 
 ## How grippo gets there
 
