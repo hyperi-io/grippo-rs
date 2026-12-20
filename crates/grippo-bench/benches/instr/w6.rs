@@ -38,7 +38,7 @@ use prost_reflect::DynamicMessage;
 
 use crate::sinks::{RowSink, Schema};
 use crate::sizes;
-use bench_harness::{Arm, Iteration, select, select_all, warm_throwaway};
+use bench_harness::{Arm, select, select_all, warm_throwaway};
 
 /// A JSON value as the `MessagePack` value that spells it.
 fn msgpack_of(value: &serde_json::Value) -> rmpv::Value {
@@ -191,7 +191,7 @@ fn source(name: &str) -> (Vec<Vec<u8>>, Vec<Box<dyn Parser>>) {
 }
 
 fn arm(name: &'static str, sink: &'static str) -> Arm {
-    let arm = sizes::arm("W6", format!("{name}-{sink}"), move || {
+    let arm = sizes::batch("W6", format!("{name}-{sink}"), move || {
         let (records, parsers) = source(name);
         eprintln!("instr_w6 {name}: {} records", records.len());
         let parsed: Vec<Fields<'_>> = records
@@ -206,27 +206,25 @@ fn arm(name: &'static str, sink: &'static str) -> Arm {
         let schema: &'static Schema = Box::leak(Box::new(Schema::infer(parsed.iter())));
         let filter = numeric_filter(&parsed);
         drop(parsed);
-        let n = records.len();
-        let iteration: Iteration = if sink == "typed" {
+        let len = records.len();
+        if sink == "typed" {
             let mut out = RowSink::new(schema);
             warm_throwaway(|| {
                 let mut spare = RowSink::new(schema);
                 parsers[0].parse(&records[0], &mut spare).unwrap();
                 spare.end_row();
             });
-            Box::new(move |i: usize| {
-                parsers[i % n].parse(&records[i % n], &mut out).unwrap();
-                out.end_row();
-                out.held() as u64
+            sizes::pass(len, move |i| {
+                parsers[i].parse(&records[i], &mut out).unwrap();
+                out.end_row() as u64
             })
         } else {
-            Box::new(move |i: usize| {
+            sizes::pass(len, move |i| {
                 let mut fields = Fields::new();
-                parsers[i % n].parse(&records[i % n], &mut fields).unwrap();
+                parsers[i].parse(&records[i], &mut fields).unwrap();
                 fields.len() as u64 + u64::from(filter.eval_record(&fields) == Outcome::True)
             })
-        };
-        iteration
+        }
     })
     .interference_sensitive(false);
     // The typed sink holds the rows the iterations put in it, so setup warms its code on a spare.

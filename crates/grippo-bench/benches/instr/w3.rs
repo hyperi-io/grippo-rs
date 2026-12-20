@@ -31,7 +31,7 @@ use grippo::strmatch::StrMatcherSet;
 use grippo_testkit::corpus;
 
 use crate::sizes;
-use bench_harness::{Arm, Iteration, declare_reset, declare_state, digest_of, select};
+use bench_harness::{Arm, declare_reset, declare_state, digest_of, select};
 
 const LITERALS: usize = 1008;
 
@@ -96,7 +96,7 @@ const ARMS: [&str; 5] = ["frame", "parse", "literals", "has", "scrub"];
 /// Each step's machinery is built for the arms that run it only, since compiling
 /// it varies by a few instructions in a million and would blur the arms before it.
 fn arm(level: usize) -> Arm {
-    sizes::arm("W3", ARMS[level], move || {
+    sizes::batch("W3", ARMS[level], move || {
         let recs = lines();
         let plan = plan(true);
         let state = Rc::new(RefCell::new(FrameState::default()));
@@ -129,15 +129,10 @@ fn arm(level: usize) -> Arm {
         let mut frames = Vec::new();
         let mut matched = Vec::new();
         let mut buffers = FieldBuffers::new();
-        let iteration: Iteration = Box::new(move |i: usize| {
+        sizes::pass(recs.len(), move |i| {
             frames.clear();
-            plan.frame(
-                &recs[i % recs.len()],
-                &mut state.borrow_mut(),
-                now,
-                &mut frames,
-            )
-            .unwrap();
+            plan.frame(&recs[i], &mut state.borrow_mut(), now, &mut frames)
+                .unwrap();
             let mut sum = frames.len() as u64;
             for frame in &frames {
                 let Cow::Borrowed(bytes) = &frame.bytes else {
@@ -167,8 +162,7 @@ fn arm(level: usize) -> Arm {
                 buffers = fields.close();
             }
             sum
-        });
-        iteration
+        })
     })
     .interference_sensitive(false)
 }

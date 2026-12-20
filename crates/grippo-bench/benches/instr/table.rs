@@ -8,7 +8,7 @@
 
 use bench_harness::{Arm, Workload, row_id};
 
-use crate::{control, pending, sizes, w1, w2, w3, w4, w5, w6, w7};
+use crate::{control, sizes, w1, w2, w3, w4, w5, w6, w7};
 
 /// Each bench function below, the workload its arms belong to, and those arms. A workload's control
 /// arm joins the first function it names, which is the one that lists `#[bench::control]`.
@@ -34,11 +34,7 @@ pub fn workloads() -> Vec<Workload<'static>> {
             seen.push(label);
             arms.push(control::arm());
         }
-        let arms = arms.into_iter().map(|arm| {
-            let listed = pending::PENDING_DIGEST.contains(&row_id(label, arm.name()).as_str());
-            if listed { arm.digest_pending() } else { arm }
-        });
-        table.push((label, function, arms.collect()));
+        table.push((label, function, arms));
     }
     table
 }
@@ -61,9 +57,8 @@ pub fn repeated<'a>(ids: &[&'a str]) -> Option<&'a str> {
         .map(|(_, id)| *id)
 }
 
-/// No row id or pending entry repeats, every id on the pending list names an arm, and the size
-/// table matches the arms' counts both ways, so a renamed or dropped arm can't leave a stale entry
-/// and an arm can't skip its count.
+/// No row id repeats, and the size tables match the arms' counts both ways, so a renamed or dropped
+/// arm can't leave a stale entry and an arm can't skip its count.
 ///
 /// # Panics
 ///
@@ -72,16 +67,5 @@ pub fn check(table: &[Workload<'_>]) {
     let arms = counts(table);
     let arm_ids: Vec<&str> = arms.iter().map(|(id, _)| id.as_str()).collect();
     assert_eq!(repeated(&arm_ids), None, "two arms share a row id");
-    assert_eq!(
-        repeated(&pending::PENDING_DIGEST),
-        None,
-        "the pending list names an arm twice"
-    );
-    for id in pending::PENDING_DIGEST {
-        assert!(
-            arms.iter().any(|(have, _)| have == id),
-            "{id} is on the pending list but names no arm"
-        );
-    }
     sizes::check(&arms);
 }

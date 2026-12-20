@@ -195,13 +195,15 @@ mod typed {
             }
         }
 
-        /// End the record being written.
-        pub fn end_row(&mut self) {
+        /// End the record being written, and say how many cells its row holds.
+        pub fn end_row(&mut self) -> usize {
+            let cells = self.row.len();
             self.rows.push(std::mem::take(&mut self.row));
             self.written.clear();
             if self.rows.len() == super::HELD {
                 self.rows.clear();
             }
+            cells
         }
 
         /// The rows held, so a run's work can't be dropped.
