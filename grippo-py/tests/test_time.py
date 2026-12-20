@@ -178,6 +178,33 @@ def test_a_batch_of_stamps_reads_as_one_at_a_time() -> None:
     assert reader.read_many(t.encode() for t in texts[:50]) == batch[:50]
 
 
+@pytest.mark.parametrize("copies", [1, 200])
+def test_a_batch_reads_each_kind_of_value_as_read_does(copies: int) -> None:
+    reader = gt.TimeReader([gt.TimeFormat.iso(), gt.TimeFormat.epoch("seconds")])
+    values: list[object] = [
+        "2026-11-30T10:00:00Z",
+        b"2026-11-30T10:00:01Z",
+        "2026-11-30T10:00:02\ud800Z",
+        1_700_000_000,
+        1_700_000_000.5,
+        2**70,
+        True,
+        None,
+        [1],
+        "no timestamp",
+    ]
+
+    def one(value: object) -> gt.Stamp | None:
+        try:
+            return reader.read(value)  # type: ignore[arg-type]
+        except gt.TimeError:
+            return None
+
+    batch = reader.read_many(values * copies)  # type: ignore[arg-type]
+    assert batch == [one(value) for value in values] * copies
+    assert all(batch[i] is not None for i in (0, 1, 3, 4))
+
+
 def test_a_common_log_stamp_reads_as_strptime_reads_it() -> None:
     stamps = found(["access"], CLF)
     assert len(stamps) > 20

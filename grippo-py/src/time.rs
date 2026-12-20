@@ -25,7 +25,7 @@ use jiff::tz::{Offset, TimeZone};
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::types::{
     PyAnyMethods, PyBool, PyBoolMethods, PyBytes, PyBytesMethods, PyDict, PyFloat, PyInt, PyList,
-    PyListMethods, PyModule, PyModuleMethods, PyString, PyTuple, PyTypeMethods,
+    PyModule, PyModuleMethods, PyString, PyTuple, PyTypeMethods,
 };
 use pyo3::{
     Bound, IntoPyObject, PyAny, PyResult, Python, pyclass, pyfunction, pymethods, wrap_pyfunction,
@@ -417,15 +417,63 @@ impl RenderFormat {
     }
 }
 
+/// Where the zone that placed a `Stamp` came from, as one byte a stamp holds.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Source {
+    Text,
+    Format,
+    Record,
+    Batch,
+    Reader,
+    Fallback,
+    Other,
+}
+
+impl Source {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Format => "format",
+            Self::Record => "record",
+            Self::Batch => "batch",
+            Self::Reader => "reader",
+            Self::Fallback => "fallback",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// How a `Stamp`'s local time in a daylight saving gap or fold resolved, as one byte.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Resolved {
+    Unique,
+    Fold,
+    Gap,
+    Other,
+}
+
+impl Resolved {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Unique => "unique",
+            Self::Fold => "fold",
+            Self::Gap => "gap",
+            Self::Other => "other",
+        }
+    }
+}
+
 /// An instant read from a timestamp, the offset its text named, and the offset that placed it.
+///
+/// The fields total 32 bytes, so a `Stamp` is one 48-byte allocation.
 #[pyclass(frozen, eq, hash, module = "grippo.time")]
 #[derive(PartialEq, Eq, Hash)]
 struct Stamp {
     ns: i128,
     offset: Option<i32>,
     effective: i32,
-    zone_from: &'static str,
-    resolution: &'static str,
+    zone_from: Source,
+    resolution: Resolved,
 }
 
 impl From<RustStamp> for Stamp {
@@ -435,23 +483,25 @@ impl From<RustStamp> for Stamp {
             offset: stamp.offset.map(Offset::seconds),
             effective: stamp.effective.seconds(),
             zone_from: match stamp.from {
-                ZoneFrom::Text => "text",
-                ZoneFrom::Format => "format",
-                ZoneFrom::Record => "record",
-                ZoneFrom::Batch => "batch",
-                ZoneFrom::Reader => "reader",
-                ZoneFrom::Fallback => "fallback",
-                _ => "other",
+                ZoneFrom::Text => Source::Text,
+                ZoneFrom::Format => Source::Format,
+                ZoneFrom::Record => Source::Record,
+                ZoneFrom::Batch => Source::Batch,
+                ZoneFrom::Reader => Source::Reader,
+                ZoneFrom::Fallback => Source::Fallback,
+                _ => Source::Other,
             },
             resolution: match stamp.resolution {
-                Resolution::Unique => "unique",
-                Resolution::Fold => "fold",
-                Resolution::Gap => "gap",
-                _ => "other",
+                Resolution::Unique => Resolved::Unique,
+                Resolution::Fold => Resolved::Fold,
+                Resolution::Gap => Resolved::Gap,
+                _ => Resolved::Other,
             },
         }
     }
 }
+
+const _: () = assert!(std::mem::size_of::<Stamp>() == 32);
 
 #[pymethods]
 impl Stamp {
@@ -492,14 +542,14 @@ impl Stamp {
     /// `batch`, `reader` or `fallback`.
     #[getter]
     const fn zone_from(&self) -> &'static str {
-        self.zone_from
+        self.zone_from.name()
     }
 
     /// How a local time in a daylight saving gap or fold resolved: `unique`, `fold`
     /// (the earlier instant) or `gap`.
     #[getter]
     const fn resolution(&self) -> &'static str {
-        self.resolution
+        self.resolution.name()
     }
 
     fn __repr__(&self) -> String {
@@ -512,7 +562,8 @@ impl Stamp {
         match written {
             Some(text) => format!(
                 "Stamp('{text}', zone_from='{}', resolution='{}')",
-                self.zone_from, self.resolution
+                self.zone_from.name(),
+                self.resolution.name()
             ),
             None => format!("Stamp(ns={})", self.ns),
         }
@@ -836,10 +887,45 @@ impl Reads for BatchReader<'_> {
 }
 
 /// What a read holds, apart from Python: text, a number or a value no format reads.
+///
+/// The rare kinds are boxed, so a `Plain` is 24 bytes and a batch of them stays small.
 enum Plain<'a> {
     Text(&'a [u8]),
+    /// A text Python had to encode, so no `str` holds its bytes.
+    Encoded(Box<[u8]>),
     Number(Number),
-    Other(Value<'static>),
+    Other(Box<Value<'static>>),
+}
+
+impl Plain<'_> {
+    /// The bytes of a text, 0 for any other value.
+    fn len(&self) -> usize {
+        match self {
+            Self::Text(bytes) => bytes.len(),
+            Self::Encoded(bytes) => bytes.len(),
+            Self::Number(_) | Self::Other(_) => 0,
+        }
+    }
+}
+
+/// `value` as a [`Plain`] in one step, a `str` borrowed where Python holds it as UTF-8.
+fn plain_of<'a>(value: &'a Bound<'_, PyAny>) -> PyResult<Plain<'a>> {
+    if let Ok(text) = value.cast::<PyString>() {
+        return Ok(match hand_over(text)? {
+            Handover::Utf8(text) => Plain::Text(text.as_bytes()),
+            Handover::Encoded(bytes) => Plain::Encoded(bytes.as_bytes().into()),
+        });
+    }
+    if let Ok(bytes) = value.cast::<PyBytes>() {
+        return Ok(Plain::Text(bytes.as_bytes()));
+    }
+    Ok(match classify(value)? {
+        Item::Number(n) => Plain::Number(n),
+        Item::Other(v) => Plain::Other(Box::new(v)),
+        // A `str` or `bytes` returned above.
+        Item::Text(held) => Plain::Encoded(held.bytes().into()),
+        Item::Raw(bytes) => Plain::Encoded(bytes.into()),
+    })
 }
 
 fn read_plain(
@@ -849,6 +935,7 @@ fn read_plain(
 ) -> Result<RustStamp, RustError> {
     match plain {
         Plain::Text(bytes) => reader.text(bytes, record),
+        Plain::Encoded(bytes) => reader.text(bytes, record),
         Plain::Number(n) => reader.number(*n, record),
         Plain::Other(v) => reader.value(v, record),
     }
@@ -860,10 +947,12 @@ impl<'a> From<&'a Item<'_, '_>> for Plain<'a> {
             Item::Text(held) => Plain::Text(held.bytes()),
             Item::Raw(bytes) => Plain::Text(bytes),
             Item::Number(n) => Plain::Number(*n),
-            Item::Other(v) => Plain::Other(v.clone()),
+            Item::Other(v) => Plain::Other(Box::new(v.clone())),
         }
     }
 }
+
+const _: () = assert!(std::mem::size_of::<Plain<'_>>() == 24);
 
 #[pymethods]
 impl TimeReader {
@@ -967,31 +1056,40 @@ impl TimeReader {
                     "values is an iterable of timestamps, not one str or bytes",
                 ));
             }
-            let held: Vec<Bound<'py, PyAny>> = values.try_iter()?.collect::<PyResult<_>>()?;
-            let items: Vec<Item<'_, 'py>> = held.iter().map(classify).collect::<PyResult<_>>()?;
-            let plain: Vec<Plain<'_>> = items.iter().map(Plain::from).collect();
-            let size: usize = items.iter().filter_map(Item::bytes).map(<[u8]>::len).sum();
-            let run = || {
+            // The values stay held while the GIL may be released, so no other thread can free a
+            // text the reads borrow.
+            let iterator = values.try_iter()?;
+            let mut held: Vec<Bound<'py, PyAny>> = Vec::with_capacity(iterator.size_hint().0);
+            for value in iterator {
+                held.push(value?);
+            }
+            let mut size = 0;
+            let mut plain: Vec<Plain<'_>> = Vec::with_capacity(held.len());
+            for value in &held {
+                let one = plain_of(value)?;
+                size += one.len();
+                plain.push(one);
+            }
+            if size >= DETACH_MIN {
+                let stamps: Vec<Option<Stamp>> = detached(py, || {
+                    let reader = self.inner.batch(&batch);
+                    let record = RecordContext::default();
+                    plain
+                        .iter()
+                        .map(|each| read_plain(&reader, each, &record).ok().map(Stamp::from))
+                        .collect()
+                });
+                PyList::new(py, stamps)
+            } else {
                 let reader = self.inner.batch(&batch);
                 let record = RecordContext::default();
-                plain
-                    .iter()
-                    .map(|each| read_plain(&reader, each, &record).ok().map(Stamp::from))
-                    .collect::<Vec<Option<Stamp>>>()
-            };
-            let stamps = if size >= DETACH_MIN {
-                detached(py, run)
-            } else {
-                run()
-            };
-            let out = PyList::empty(py);
-            for stamp in stamps {
-                match stamp {
-                    Some(stamp) => out.append(stamp.into_pyobject(py)?)?,
-                    None => out.append(py.None())?,
-                }
+                PyList::new(
+                    py,
+                    plain
+                        .iter()
+                        .map(|each| read_plain(&reader, each, &record).ok().map(Stamp::from)),
+                )
             }
-            Ok(out)
         })
     }
 
