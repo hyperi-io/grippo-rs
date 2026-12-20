@@ -1164,7 +1164,6 @@ fn class_10_a_member_name_ending_in_a_separator_keeps_json() {
 /// The credential after a scheme, in text a JSON string holds, never ends
 /// inside an escaped quote: the string stays closed where it was.
 #[test]
-#[ignore = "leak class 11, fixed by the scrub builder"]
 fn class_11_a_mask_never_splits_an_escaped_quote() {
     let run = "k".repeat(257);
     for line in [
@@ -1179,14 +1178,8 @@ fn class_11_a_mask_never_splits_an_escaped_quote() {
     }
 }
 
-/// The open leak class a hostile record hits, held as `wrap` says.
-fn hostile_class(junk: &str, wrap: u8) -> Option<u8> {
-    let scheme = ["Basic ", "%3D", "authorization", "authorisation"]
-        .iter()
-        .any(|s| junk.contains(s));
-    if wrap > 0 && scheme {
-        return Some(11);
-    }
+/// The open leak class a hostile record hits, held as `wrap` says: none is.
+const fn hostile_class(_junk: &str, _wrap: u8) -> Option<u8> {
     None
 }
 
@@ -1455,7 +1448,7 @@ fn hostile_holds(junk: &str, wrap: u8) -> Result<(), TestCaseError> {
     prop_assert!(std::str::from_utf8(&text).is_ok(), "{input:?}");
     let json = s.scrub_json_with(input.as_bytes(), &mut scratch, &mut report);
     let json = json.unwrap_or_else(|| input.as_bytes().to_vec());
-    // Leak classes 10 and 11 break the text read of such a record while open.
+    // An open leak class may break the text read of such a record.
     if valid && hostile_class(junk, wrap).is_none() {
         prop_assert!(
             serde_json::from_slice::<Value>(&text).is_ok(),

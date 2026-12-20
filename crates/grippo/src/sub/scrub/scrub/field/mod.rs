@@ -5558,6 +5558,10 @@ impl<'a> Values<'a> {
                 }
             } else if is_space(c) || matches!(c, ',' | '}' | '"') || (c == '&' && ends_at_ampersand)
             {
+                // The `\` of an escaped quote stays with its quote.
+                if c == '"' && escapes(&bytes[from..at]) {
+                    at -= 1;
+                }
                 break;
             } else {
                 at += c.len_utf8();
