@@ -5521,15 +5521,18 @@ fn pair_spans(
         previous = Some(head);
         let (name_start, name_end) = head.name;
         let mut found = key_names(text, &head, copied, separator, matcher, spellings);
+        // A `name=` and a `value=` pair once, so neither pairs with the head after them.
         if found == NameMatch::None
             && let Some(name) = paired(text, &head, before, separator, &mut values, &mut enclosure)
         {
+            previous = None;
             found = quoted_name_match(matcher, &name, spellings);
         }
         if found == NameMatch::None
             && let Some((span, name)) =
                 paired_after(text, &head, before, separator, &mut values, &mut enclosure)
         {
+            previous = None;
             let value = &text[span.start..span.end];
             let named = quoted_name_match(matcher, &name, spellings);
             // As after a name first: a boolean, or a number named by a plural, holds no secret.

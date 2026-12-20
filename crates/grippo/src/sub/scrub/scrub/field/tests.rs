@@ -5146,3 +5146,34 @@ fn a_parent_qualifies_a_percent_encoded_bare_name() {
     let kept = br#"{"kafka":{"%6bey":"orders"}}"#;
     assert_eq!(s.scrub_json_with(kept, &mut scratch, &mut report), None);
 }
+
+/// A `name=` and a `value=` next to each other pair once, either way round, so
+/// a value its name already took is never read with the name after it.
+#[test]
+fn a_value_already_paired_keeps_its_own_name() {
+    for (text, want) in [
+        (
+            r#"name="user"; value="alice"; name="password"; value="hunter2""#,
+            format!(r#"name="user"; value="alice"; name="password"; value="{MASK}""#),
+        ),
+        (
+            "name=user value=alice name=password value=hunter2",
+            format!("name=user value=alice name=password value={MASK}"),
+        ),
+        (
+            r#"value="alice"; name="user"; value="hunter2"; name="password""#,
+            format!(r#"value="alice"; name="user"; value="{MASK}"; name="password""#),
+        ),
+        (
+            r#"name="password"; value="hunter2""#,
+            format!(r#"name="password"; value="{MASK}""#),
+        ),
+        (
+            r#"value="hunter2"; name="password""#,
+            format!(r#"value="{MASK}"; name="password""#),
+        ),
+    ] {
+        assert_eq!(masked(text), want, "{text:?}");
+        assert_eq!(masked(&want), want, "a second pass: {text:?}");
+    }
+}
