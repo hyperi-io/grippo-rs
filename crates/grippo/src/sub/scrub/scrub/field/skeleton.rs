@@ -73,9 +73,8 @@ pub(super) fn escape_before(text: &str) -> usize {
 
 /// Whether the `\` ending `bytes` escapes what follows it: of a run of `\`,
 /// the last does only when the run is odd.
-fn escapes(bytes: &[u8]) -> bool {
-    let run = bytes.iter().rev().take_while(|&&b| b == b'\\').count();
-    !run.is_multiple_of(2)
+pub(super) fn escapes(bytes: &[u8]) -> bool {
+    !super::backslash_run(bytes).is_multiple_of(2)
 }
 
 /// The length of the `\uXXXX` escape at the start of `text`, or 0.
@@ -209,11 +208,36 @@ fn blanks(bytes: &[u8]) -> impl Iterator<Item = Range<usize>> {
 }
 
 /// Whether `bytes` holds a JSON object or array with a string in it, as `{"`,
-/// `["` or either with blanks before the `"` opens.
+/// `["`, either with blanks before the `"`, or `[` and numbers or literals
+/// before it, as `[1, "` opens.
 fn holds_json(bytes: &[u8]) -> bool {
-    // A run of blanks holds no bracket, so each byte is read at most twice.
-    memchr::memchr2_iter(b'{', b'[', bytes)
-        .any(|i| bytes.get(skip_space(bytes, i + 1)) == Some(&b'"'))
+    // A bracket ends any run of blanks or scalars, so each byte is read at most twice.
+    memchr::memchr2_iter(b'{', b'[', bytes).any(|i| {
+        let mut at = skip_space(bytes, i + 1);
+        while bytes[i] == b'['
+            && let len @ 1.. = scalar_len(&bytes[at..])
+        {
+            at = skip_space(bytes, at + len);
+            if bytes.get(at) != Some(&b',') {
+                return false;
+            }
+            at = skip_space(bytes, at + 1);
+        }
+        bytes.get(at) == Some(&b'"')
+    })
+}
+
+/// The length of the JSON number, `true`, `false` or `null` at the start of `bytes`, or 0.
+fn scalar_len(bytes: &[u8]) -> usize {
+    match bytes {
+        [b't', b'r', b'u', b'e', ..] | [b'n', b'u', b'l', b'l', ..] => 4,
+        [b'f', b'a', b'l', b's', b'e', ..] => 5,
+        [b'-' | b'0'..=b'9', ..] => bytes
+            .iter()
+            .take_while(|b| matches!(b, b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E'))
+            .count(),
+        _ => 0,
+    }
 }
 
 /// The pairs every blank [`blanks`] reads opens with: an ESC and its `[`, and a
