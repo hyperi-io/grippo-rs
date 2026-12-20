@@ -14,12 +14,18 @@
 //! whose sixth field holds `=` has left the separator out: that field is the
 //! first attribute, and a tab separates them. Each attribute is `key=value`,
 //! split at its first `=`.
+//!
+//! A line that holds terminal control sequences, such as the colours a
+//! terminal or `grep --color` writes, reads as the line without them. Its
+//! `LEEF:` may follow some, and its fields are copied from the line they were
+//! taken out of.
 
 use std::ops::Range;
 
 use memchr::{memchr, memmem};
 
 use crate::sub::core::path::key_part_flagged;
+use crate::sub::core::terminal::{ESC, after_codes, stripped, unstripped_offset};
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{
     FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, trim_end_by,
@@ -57,7 +63,8 @@ impl Leef {
     pub fn new() -> Self {
         let signature = Signature::builder()
             .anchored(["LEEF:"])
-            .verify(|span, _| pipes::<5>(span).is_some())
+            .after_codes(true)
+            .verify(|span, _| pipes::<5>(after_codes(span)).is_some())
             .build()
             .unwrap_or_else(|_| unreachable!("invariant: `LEEF:` is a non-empty literal"));
         Self { signature }
@@ -246,56 +253,114 @@ impl Parser for Leef {
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Parsed, ParseError> {
         if !input.starts_with(b"LEEF:") {
-            return Ok(Parsed::NoMatch);
+            return if input.first() == Some(&ESC) {
+                coloured(input, out)
+            } else {
+                Ok(Parsed::NoMatch)
+            };
         }
-        let Some(ends) = header_ends(input) else {
-            return Ok(Parsed::NoMatch);
-        };
-        let (sep, attrs_at) = match layout(input, ends) {
-            Layout::Attributes(sep, at) => (sep, at),
-            Layout::Short => return Ok(Parsed::NoMatch),
-            Layout::Bad(offset) => {
-                return Err(ParseError::Malformed {
-                    offset,
-                    reason: "a LEEF 2.0 separator that is not one character or its code point as xH to xHHHH",
-                });
-            }
-        };
-        let mut start = 5;
-        for (name, end) in HEADER.iter().zip(ends) {
-            out.field(name, FieldValue::borrowed(&input[start..end], Hint::Text));
-            start = end + 1;
+        if memchr(ESC, input).is_some() {
+            return coloured(input, out);
         }
-        let end = trim_end_by(input, b"\n\r").len();
-        let attrs = &input[attrs_at.min(end)..end];
-        // A valid whole holds a valid key, so only a record that isn't checks each.
-        let text = std::str::from_utf8(attrs).ok();
-        let mut from = 0;
-        loop {
-            let rest = &attrs[from..];
-            let found = sep.find(rest);
-            let pair = &rest[..found.unwrap_or(rest.len())];
-            let mut quoted = false;
-            let eq = pair.iter().position(|&b| {
-                quoted |= matches!(b, b'.' | b'[' | b']' | b'"');
-                b == b'='
-            });
-            if let Some(eq) = eq.filter(|&eq| eq > 0)
-                && let Some(key) = text.map_or_else(
-                    || std::str::from_utf8(&pair[..eq]).ok(),
-                    |text| text.get(from..from + eq),
-                )
-            {
-                out.field(
-                    &key_part_flagged(key, quoted),
-                    FieldValue::borrowed(&pair[eq + 1..], Hint::Text),
-                );
-            }
-            let Some(at) = found else { break };
-            from += at + sep.len;
-        }
-        Ok(Parsed::Done)
+        read::<Lent>(input, out)
     }
+}
+
+/// How a field's value reaches the sink: lent from the record, or copied from
+/// a line the control sequences were taken out of.
+trait Lend<'a, 'b> {
+    fn put(out: &mut dyn FieldSink<'a>, name: &str, value: &'b [u8]);
+}
+
+/// Values lent from the record itself.
+struct Lent;
+
+impl<'a> Lend<'a, 'a> for Lent {
+    #[inline]
+    fn put(out: &mut dyn FieldSink<'a>, name: &str, value: &'a [u8]) {
+        out.field(name, FieldValue::borrowed(value, Hint::Text));
+    }
+}
+
+/// Values copied out of a line that lives for this call alone.
+struct Copied;
+
+impl<'a, 'b> Lend<'a, 'b> for Copied {
+    fn put(out: &mut dyn FieldSink<'a>, name: &str, value: &'b [u8]) {
+        out.field_copy(name, value, Hint::Text);
+    }
+}
+
+/// A record that holds a control sequence, read as the record without them.
+/// The `LEEF:` may follow some, which is what its signature says too.
+#[cold]
+#[inline(never)]
+fn coloured<'a>(input: &'a [u8], out: &mut dyn FieldSink<'a>) -> Result<Parsed, ParseError> {
+    if !after_codes(input).starts_with(b"LEEF:") {
+        return Ok(Parsed::NoMatch);
+    }
+    let Some(clean) = stripped(input) else {
+        return read::<Lent>(input, out);
+    };
+    read::<Copied>(&clean, out).map_err(|e| match e {
+        ParseError::Malformed { offset, reason } => ParseError::Malformed {
+            offset: unstripped_offset(input, offset),
+            reason,
+        },
+        other => other,
+    })
+}
+
+/// Reads `input`, which starts `LEEF:`, writing its fields as `L` says.
+#[inline]
+fn read<'a, 'b, L: Lend<'a, 'b>>(
+    input: &'b [u8],
+    out: &mut dyn FieldSink<'a>,
+) -> Result<Parsed, ParseError> {
+    let Some(ends) = header_ends(input) else {
+        return Ok(Parsed::NoMatch);
+    };
+    let (sep, attrs_at) = match layout(input, ends) {
+        Layout::Attributes(sep, at) => (sep, at),
+        Layout::Short => return Ok(Parsed::NoMatch),
+        Layout::Bad(offset) => {
+            return Err(ParseError::Malformed {
+                offset,
+                reason: "a LEEF 2.0 separator that is not one character or its code point as xH to xHHHH",
+            });
+        }
+    };
+    let mut start = 5;
+    for (name, end) in HEADER.iter().zip(ends) {
+        L::put(out, name, &input[start..end]);
+        start = end + 1;
+    }
+    let end = trim_end_by(input, b"\n\r").len();
+    let attrs = &input[attrs_at.min(end)..end];
+    // A valid whole holds a valid key, so only a record that isn't checks each.
+    let text = std::str::from_utf8(attrs).ok();
+    let mut from = 0;
+    loop {
+        let rest = &attrs[from..];
+        let found = sep.find(rest);
+        let pair = &rest[..found.unwrap_or(rest.len())];
+        let mut quoted = false;
+        let eq = pair.iter().position(|&b| {
+            quoted |= matches!(b, b'.' | b'[' | b']' | b'"');
+            b == b'='
+        });
+        if let Some(eq) = eq.filter(|&eq| eq > 0)
+            && let Some(key) = text.map_or_else(
+                || std::str::from_utf8(&pair[..eq]).ok(),
+                |text| text.get(from..from + eq),
+            )
+        {
+            L::put(out, &key_part_flagged(key, quoted), &pair[eq + 1..]);
+        }
+        let Some(at) = found else { break };
+        from += at + sep.len;
+    }
+    Ok(Parsed::Done)
 }
 
 #[cfg(test)]
@@ -502,6 +567,123 @@ mod tests {
             }
         }
         assert!(records > 0, "no LEEF record in the corpus");
+    }
+
+    /// `rec` with each of `|`, `=` and a tab in a colour of its own, as a log
+    /// colouriser writes a line: every field's text sits between two codes.
+    fn token_coloured(rec: &[u8]) -> Vec<u8> {
+        let mut out = b"\x1b[34m".to_vec();
+        for &b in rec {
+            if matches!(b, b'|' | b'=' | b'\t') {
+                out.extend_from_slice(b"\x1b[0m");
+                out.push(b);
+                out.extend_from_slice(b"\x1b[33m");
+            } else {
+                out.push(b);
+            }
+        }
+        out.extend_from_slice(b"\x1b[0m");
+        out
+    }
+
+    /// `rec` once for each place a terminal puts a colour code: before
+    /// `LEEF:`, round the whole line, round every token, before the
+    /// attributes, and `grep --color` round a part of the last value.
+    fn coloured(rec: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
+        let ends = header_ends(rec).expect("a corpus record has a header");
+        let Layout::Attributes(_, attrs_at) = layout(rec, ends) else {
+            panic!("a corpus record has attributes");
+        };
+        let last = rec.iter().rposition(|&b| b == b'=').unwrap() + 1;
+        let mid = last + (rec.len() - last) / 2;
+        vec![
+            ("before LEEF:", [&b"\x1b[01;32m\x1b[K"[..], rec].concat()),
+            ("whole line", [&b"\x1b[32m"[..], rec, b"\x1b[0m"].concat()),
+            ("every token", token_coloured(rec)),
+            (
+                "before the attributes",
+                [&rec[..attrs_at], b"\x1b[36m", &rec[attrs_at..]].concat(),
+            ),
+            (
+                "inside the last value",
+                [
+                    &rec[..mid],
+                    b"\x1b[01;31m\x1b[K",
+                    &rec[mid..=mid],
+                    b"\x1b[m\x1b[K",
+                    &rec[mid + 1..],
+                ]
+                .concat(),
+            ),
+        ]
+    }
+
+    /// Real LEEF from the corpus, wrapped in colour codes anywhere a terminal
+    /// writes them, reads as the same record without them.
+    #[test]
+    fn coloured_corpus_records_read_as_the_plain_ones() {
+        use grippo_testkit::corpus;
+        let mut records = 0;
+        for (_, _, bytes) in corpus::files("leef") {
+            for (_, line) in corpus::lines(&bytes) {
+                let Some(at) = memmem::find(line, b"LEEF:") else {
+                    continue;
+                };
+                let rec = &line[at..];
+                let plain = read(rec);
+                assert!(plain.0.contains("Done"), "{plain:?}");
+                for (place, line) in coloured(rec) {
+                    assert_eq!(
+                        read(&line),
+                        plain,
+                        "{place}: {}",
+                        String::from_utf8_lossy(&line).escape_debug()
+                    );
+                }
+                records += 1;
+            }
+        }
+        assert!(records > 0, "no LEEF record in the corpus");
+    }
+
+    /// What a colour code does to a record that holds one: nothing a reader
+    /// sees, and no code the reader can't tell is one.
+    #[test]
+    fn colour_codes_change_a_read_only_where_they_are_codes() {
+        // (line, outcome, a field it reads)
+        let cases: &[(&str, &str, Option<(&str, &str)>)] = &[
+            ("\x1b[32mLEEF:1.0|V|P|1|E|a=1", "Done", Some(("a", "1"))),
+            ("LEEF:1.0|V|P|1|E|a=1\x1b[0m2", "Done", Some(("a", "12"))),
+            (
+                "LEEF:1.0|V|P|1|E|a=x\x1b[31",
+                "Done",
+                Some(("a", "x\x1b[31")),
+            ),
+            ("LEEF:1.0|V|P|1|E|a=\x1b[31 y", "Done", Some(("a", ""))),
+            (
+                "LEEF:\x1b[1m2.0\x1b[0m|V|P|1|E|^|a=1^b=2",
+                "Done",
+                Some(("b", "2")),
+            ),
+            ("LE\x1b[0mEF:1.0|V|P|1|E|a=1", "NoMatch", None),
+            ("\x1b[0mCEF:0|V|P|1|E|n|5|a=1", "NoMatch", None),
+            ("\x1b[0m", "NoMatch", None),
+            ("\x1b[32mLEEF:1.0|V|P|1", "NoMatch", None),
+        ];
+        for &(line, outcome, field) in cases {
+            let (got, fields) = parse(line);
+            let at = line.escape_debug().to_string();
+            assert_eq!(format!("{got:?}"), format!("Ok({outcome})"), "{at}");
+            if let Some((name, value)) = field {
+                assert_eq!(get(&fields, name), Some(value), "{at}");
+            }
+        }
+        // A malformed header names the byte of the line it was read from.
+        let line = "\x1b[32mLEEF:2.0|V|P|1|E|ab|x=1";
+        let Err(ParseError::Malformed { offset, .. }) = parse(line).0 else {
+            panic!("{line:?} reads");
+        };
+        assert_eq!(&line[offset..offset + 2], "ab");
     }
 
     #[test]

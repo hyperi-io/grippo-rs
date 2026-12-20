@@ -45,6 +45,8 @@ pub(crate) mod siblings;
     feature = "record"
 ))]
 pub(crate) mod space;
+#[cfg(feature = "strmatch")]
+pub(crate) mod terminal;
 #[doc(hidden)]
 pub mod tier;
 mod value;

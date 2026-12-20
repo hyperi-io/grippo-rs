@@ -30,6 +30,7 @@ use std::sync::LazyLock;
 use serde::{Deserialize, Serialize};
 
 use crate::sub::core::path::{key_part, key_part_flagged};
+use crate::sub::core::terminal::{ESC, after_codes};
 use crate::sub::core::tier::Tier;
 use crate::sub::field::field::{Scan, field, ipv6_valid};
 use crate::sub::kernel::kernel::quoted;
@@ -432,7 +433,8 @@ fn token(h: &[u8], i: usize) -> Option<(&[u8], usize)> {
     (n > 0).then(|| (&rest[..n], (i + n + 1).min(h.len())))
 }
 
-/// The format a message starts with, when it names one.
+/// The format a message starts with, when it names one. `LEEF:` may follow
+/// terminal control sequences, which its parser reads past.
 fn body_format(message: &[u8]) -> Option<&'static str> {
     if message.starts_with(b"CEF:") {
         Some("cef")
@@ -440,6 +442,8 @@ fn body_format(message: &[u8]) -> Option<&'static str> {
         Some("leef")
     } else if message.first() == Some(&b'{') {
         Some("ndjson")
+    } else if message.first() == Some(&ESC) && after_codes(message).starts_with(b"LEEF:") {
+        Some("leef")
     } else {
         None
     }

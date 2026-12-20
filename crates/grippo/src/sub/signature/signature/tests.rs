@@ -450,6 +450,85 @@ fn one_byte_anchors_are_settled_by_the_first_byte_and_the_verify() {
     }
 }
 
+/// Whether `span` holds five `|` after its leading control sequences.
+fn header_after_codes(span: &[u8], _: usize) -> bool {
+    header_pipes(crate::sub::core::terminal::after_codes(span), 0)
+}
+
+/// A signature built `after_codes` is anchored past leading control sequences
+/// alone, in a set, over several spans and through `marks` and `could_fire`,
+/// and one that isn't, or whose literal is not what follows, is not.
+#[test]
+fn a_coded_signature_is_anchored_after_leading_control_sequences() {
+    let leef = |coded| {
+        Signature::builder()
+            .anchored(["LEEF:"])
+            .after_codes(coded)
+            .verify(header_after_codes)
+            .build()
+            .unwrap()
+    };
+    let brace = Signature::builder()
+        .anchored(["{"])
+        .after_codes(true)
+        .build()
+        .unwrap();
+    let sigs = [leef(true), leef(false), brace];
+    let set = SignatureSet::new(&sigs).unwrap();
+    let mut scratch = set.scratch();
+    let head = "LEEF:1.0|a|b|c|d|x=1";
+    // Each signature's answer: the coded LEEF one, the plain one, the brace.
+    let cases: [(String, [bool; 3]); 12] = [
+        (head.to_owned(), [true, true, false]),
+        (format!("\x1b[32m{head}"), [true, false, false]),
+        (
+            format!("\x1b[01;31m\x1b[K{head}\x1b[0m"),
+            [true, false, false],
+        ),
+        (format!("\x1b[1m\x1b[2m\x1b[3m{head}"), [true, false, false]),
+        (format!("\x1b[32m {head}"), [false; 3]),
+        (format!("\x1b[32{head}"), [false; 3]),
+        (format!("\x1b[32 {head}"), [false; 3]),
+        (format!("\x1b{head}"), [false; 3]),
+        ("\x1b[32mLEEF:1.0|a|b".to_owned(), [false; 3]),
+        ("\x1b[32m{\"a\":1}".to_owned(), [false, false, true]),
+        ("{\"a\":1}".to_owned(), [false, false, true]),
+        ("\x1b[0m".to_owned(), [false; 3]),
+    ];
+    for (span, want) in &cases {
+        let span = span.as_bytes();
+        let at = String::from_utf8_lossy(span);
+        let alone: Vec<bool> = sigs.iter().map(|s| s.may_match(span)).collect();
+        assert_eq!(alone, *want, "may_match: {at:?}");
+        let fired = |found: Vec<SignatureMatch>| {
+            let mut got = [false; 3];
+            for m in &found {
+                got[m.index] = true;
+            }
+            got
+        };
+        assert_eq!(
+            fired(matches(&set, span, &mut scratch)),
+            *want,
+            "set: {at:?}"
+        );
+        let spans: [&[u8]; 2] = [b"zzz", span];
+        assert_eq!(
+            fired(matches_spans(&set, &spans, &mut scratch)),
+            *want,
+            "spans: {at:?}"
+        );
+        let rest = crate::sub::core::terminal::after_codes(span);
+        let opens = rest.starts_with(b"LEEF:") || rest.starts_with(b"{");
+        assert_eq!(set.could_fire(span), opens, "could_fire: {at:?}");
+    }
+    assert!(sigs[0].marks(b"\x1b[32mLEEF:1.0"));
+    assert!(sigs[0].marks(b"\x1b[32mLEEF:"));
+    assert!(!sigs[0].marks(b"\x1b[32mLEE"));
+    assert!(!sigs[1].marks(b"\x1b[32mLEEF:"));
+    assert!(sigs[2].marks(b"\x1b[32m{"));
+}
+
 /// Accepts a hit at offset 4 and nowhere else.
 fn only_at_four(_: &[u8], at: usize) -> bool {
     at == 4

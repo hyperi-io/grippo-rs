@@ -251,6 +251,68 @@ fn candidates_limit_what_a_body_is_detected_as() {
     assert_eq!(read(&only_json, JSON).1, 2);
 }
 
+/// Real LEEF from the corpus, with terminal colour codes round the whole
+/// record and round each header and attribute field, is taken as LEEF and read
+/// as the plain record is, on its own and behind a syslog header.
+#[cfg(feature = "format-leef")]
+#[test]
+fn coloured_leef_is_detected_and_read_as_plain_leef() {
+    use grippo_testkit::corpus;
+    use memchr::memmem;
+
+    type Colouring = fn(&[u8]) -> Vec<u8>;
+    let colourings: [(&str, Colouring); 2] = [
+        ("whole record", |rec| {
+            [&b"\x1b[32m"[..], rec, b"\x1b[0m"].concat()
+        }),
+        ("each field", |rec| {
+            let between = b"\x1b[0m|\x1b[33m";
+            let fields: Vec<&[u8]> = rec.split(|&b| b == b'|').collect();
+            [&b"\x1b[34m"[..], &fields.join(&between[..]), b"\x1b[0m"].concat()
+        }),
+    ];
+    let leef = |readout: &Readout| -> Vec<(String, Vec<u8>)> {
+        let own = readout.2.iter().filter(|(n, _)| n.starts_with("leef."));
+        own.cloned().collect()
+    };
+    let (mut bare, mut behind_syslog) = (0, 0);
+    corpus::for_each_record("leef", |r| {
+        let at = memmem::find(r.bytes, b"LEEF:").expect("a LEEF record holds LEEF:");
+        let (header, rec) = r.bytes.split_at(at);
+        for (how, colour) in colourings {
+            let coloured = colour(rec);
+            for chain in ["leef", "auto", "auto*"] {
+                let compiled = plan(chain, true);
+                let want = read_record(&compiled, rec).0;
+                let got = read_record(&compiled, &coloured).0;
+                assert_eq!(want.0, ParseStatus::Parsed, "{chain}: {}", r.at());
+                assert_eq!(got, want, "{how}, {chain}: {}", r.at());
+                bare += 1;
+            }
+            let line = [header, &coloured].concat();
+            for chain in ["syslog", "syslog > leef", "syslog > auto", "auto", "auto*"] {
+                let compiled = plan(chain, true);
+                let want = read_record(&compiled, r.bytes).0;
+                let got = read_record(&compiled, &line).0;
+                assert_eq!(
+                    (got.0, got.1),
+                    (want.0, want.1),
+                    "{how}, {chain}: {}",
+                    r.at()
+                );
+                assert_eq!(want.1, 2, "{chain}: {}", r.at());
+                assert!(leef(&want).len() > 5, "{chain}: {want:?}");
+                assert_eq!(leef(&got), leef(&want), "{how}, {chain}: {}", r.at());
+                behind_syslog += 1;
+            }
+        }
+    });
+    assert!(
+        bare > 0 && behind_syslog > 0,
+        "no LEEF record in the corpus"
+    );
+}
+
 #[test]
 fn a_chain_with_a_written_last_hop_adds_no_detection() {
     let written = read(&plan("syslog > kv", true), CEF);

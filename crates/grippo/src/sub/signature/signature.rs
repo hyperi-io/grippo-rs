@@ -19,6 +19,7 @@ use aho_corasick::{AhoCorasickKind, MatchKind};
 use memchr::memmem::Finder;
 use thiserror::Error;
 
+use crate::sub::core::terminal::{ESC, after_codes};
 use crate::sub::strmatch::strmatch::scan::LiteralScan;
 
 /// Checks the bytes around a literal hit: the span and the start of the hit.
@@ -214,11 +215,24 @@ enum Settle {
     FirstByte,
     /// A literal to search for, or an anchor longer than one byte.
     Literals,
+    /// As `Literals`, and an anchor may follow terminal control sequences.
+    Coded,
+}
+
+/// Where a signature's anchored literals may start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum AnchorAt {
+    /// The span's first byte.
+    #[default]
+    Start,
+    /// The first byte after the terminal control sequences that open the span.
+    AfterCodes,
 }
 
 /// One declarative signature. It fires on a span when every rule holds:
 ///
-/// - the span starts with one of the `anchored` literals, when there are any
+/// - the span starts with one of the `anchored` literals, when there are any,
+///   after any terminal control sequences when built with `after_codes`
 /// - every `all_of` literal appears somewhere
 /// - one `any_of` literal appears where `verify` accepts it, or more than
 ///   its verify cap, [`MAX_VERIFY`] by default, of them appear, when there
@@ -266,6 +280,7 @@ pub struct Signature {
 #[derive(Debug, Clone)]
 pub struct SignatureBuilder {
     anchored: Vec<Box<[u8]>>,
+    anchor_at: AnchorAt,
     all_of: Vec<Box<[u8]>>,
     any_of: Vec<Box<[u8]>>,
     verify: Option<Verify>,
@@ -285,6 +300,7 @@ impl Default for SignatureBuilder {
     fn default() -> Self {
         Self {
             anchored: Vec::new(),
+            anchor_at: AnchorAt::Start,
             all_of: Vec::new(),
             any_of: Vec::new(),
             verify: None,
@@ -311,6 +327,20 @@ impl SignatureBuilder {
     {
         self.anchored
             .extend(literals.into_iter().map(|l| l.as_ref().into()));
+        self
+    }
+
+    /// An anchored literal may follow terminal control sequences, as a colour
+    /// does, so a span that opens `ESC [ 32 m` and then a literal is anchored.
+    /// `verify` still reads the whole span, codes included, and skips them with
+    /// [`after_codes`]. Needs an anchored literal.
+    #[must_use]
+    pub(crate) const fn after_codes(mut self, enabled: bool) -> Self {
+        self.anchor_at = if enabled {
+            AnchorAt::AfterCodes
+        } else {
+            AnchorAt::Start
+        };
         self
     }
 
@@ -510,10 +540,10 @@ impl SignatureBuilder {
         }
         let bare =
             self.all_of.is_empty() && any_of.is_empty() && anchored.iter().all(|a| a.len() == 1);
-        let settle = if bare {
-            Settle::FirstByte
-        } else {
-            Settle::Literals
+        let settle = match (bare, self.anchor_at) {
+            (_, AnchorAt::AfterCodes) if !anchored.is_empty() => Settle::Coded,
+            (true, _) => Settle::FirstByte,
+            (false, _) => Settle::Literals,
         };
         // With no anchor every first byte opens, so `may_match` asks only the span's length.
         if bare && anchored.is_empty() {
@@ -611,12 +641,29 @@ impl Signature {
             return false;
         };
         let has = |bits: &[u64; 4]| bits[usize::from(first >> 6)] >> (first & 63) & 1 == 1;
-        has(&self.opens)
+        (has(&self.opens)
             && (has(&self.lone)
                 || self
                     .anchored
                     .iter()
-                    .any(|a| starts_with(span, a, self.folded)))
+                    .any(|a| starts_with(span, a, self.folded))))
+            || (first == ESC && self.is_coded() && self.marks_after_codes(span))
+    }
+
+    /// Whether the signature's anchors may follow terminal control sequences.
+    const fn is_coded(&self) -> bool {
+        matches!(self.settle, Settle::Coded)
+    }
+
+    /// [`Self::marks`] for a span whose control sequences, which a coded
+    /// signature skips, come first.
+    #[cold]
+    #[inline(never)]
+    fn marks_after_codes(&self, span: &[u8]) -> bool {
+        let rest = after_codes(span);
+        self.anchored
+            .iter()
+            .any(|a| starts_with(rest, a, self.folded))
     }
 
     /// `false` only when `span` can't be this signature's.
@@ -631,7 +678,7 @@ impl Signature {
                 };
                 opens && self.verify.is_none_or(|v| v(span, self.limit))
             }
-            Settle::Literals => self.may_match_literals(span),
+            Settle::Literals | Settle::Coded => self.may_match_literals(span),
         }
     }
 
@@ -1024,6 +1071,9 @@ pub struct SignatureSet {
     /// Anchored literals, their signature and whether it folds, by the
     /// literal's first byte in either case.
     anchors: Vec<Vec<(Box<[u8]>, u32, bool)>>,
+    /// The anchored literals of signatures that may follow terminal control
+    /// sequences, tested on a span that opens with one.
+    coded: Vec<(Box<[u8]>, u32, bool)>,
     /// The bytes `anchors` files a literal under, one bit each.
     opens: [u64; 4],
     /// How far each automaton must read for the signatures that need no anchor.
@@ -1161,6 +1211,7 @@ impl SignatureSet {
         let mut literals: [Literals<'a>; 2] = [Literals::default(), Literals::default()];
         let mut metas = Vec::new();
         let mut anchors: Vec<Vec<(Box<[u8]>, u32, bool)>> = vec![Vec::new(); 256];
+        let mut coded = Vec::new();
         let mut opens = [0_u64; 4];
         let mut free_reach = [0_usize; 2];
         let mut sigs = Vec::new();
@@ -1175,6 +1226,9 @@ impl SignatureSet {
             })?;
             for a in &sig.anchored {
                 let Some(&first) = a.first() else { continue };
+                if sig.is_coded() {
+                    coded.push((a.clone(), index, sig.folded));
+                }
                 // A folded literal is held in lower case and filed under both.
                 let upper = first.to_ascii_uppercase();
                 let other = (sig.folded && upper != first).then_some(upper);
@@ -1288,6 +1342,7 @@ impl SignatureSet {
             spans,
             metas,
             anchors,
+            coded,
             opens,
             free_reach,
             sigs,
@@ -1308,11 +1363,23 @@ impl SignatureSet {
     pub fn could_fire(&self, span: &[u8]) -> bool {
         span.len() >= self.free_min
             || span.first().is_some_and(|&first| {
-                self.opens[usize::from(first >> 6)] >> (first & 63) & 1 == 1
+                (self.opens[usize::from(first >> 6)] >> (first & 63) & 1 == 1
                     && self.anchors[usize::from(first)]
                         .iter()
-                        .any(|(literal, _, folded)| starts_with(span, literal, *folded))
+                        .any(|(literal, _, folded)| starts_with(span, literal, *folded)))
+                    || (first == ESC && self.coded_fires(span))
             })
+    }
+
+    /// Whether `span`, which opens with a control sequence, holds a coded
+    /// signature's anchored literal after the codes.
+    #[cold]
+    #[inline(never)]
+    fn coded_fires(&self, span: &[u8]) -> bool {
+        let rest = after_codes(span);
+        self.coded
+            .iter()
+            .any(|(literal, _, folded)| starts_with(rest, literal, *folded))
     }
 
     /// Number of signatures in the set.
@@ -1398,21 +1465,24 @@ impl SignatureSet {
         let mut literals = self.free_literals;
         if let Some(&first) = span.first() {
             for (literal, sig, folded) in &self.anchors[usize::from(first)] {
-                let i = *sig as usize;
-                let live = &mut scratch.live[i];
                 // A second anchor of one signature adds nothing.
-                if live.epoch == epoch || !starts_with(span, literal, *folded) {
+                if scratch.live[*sig as usize].epoch == epoch
+                    || !starts_with(span, literal, *folded)
+                {
                     continue;
                 }
-                *live = Live {
-                    epoch,
-                    ..Live::default()
-                };
-                scratch.anchored.push(*sig);
-                literals += self.sigs[i].searched_len();
-                let m = &self.metas[i];
-                let k = m.scan;
-                reach[k] = reach[k].max(m.reach);
+                self.anchor(*sig, scratch, epoch, &mut literals, &mut reach);
+            }
+            if first == ESC && !self.coded.is_empty() {
+                let rest = after_codes(span);
+                for (literal, sig, folded) in &self.coded {
+                    if scratch.live[*sig as usize].epoch == epoch
+                        || !starts_with(rest, literal, *folded)
+                    {
+                        continue;
+                    }
+                    self.anchor(*sig, scratch, epoch, &mut literals, &mut reach);
+                }
             }
         }
         let direct = literals <= DIRECT_LITERALS && !(EVERY && self.every_hit);
@@ -1454,6 +1524,57 @@ impl SignatureSet {
                 m.verify.is_none_or(|v| v(span, 0)).then_some((0, 0))
             }
         });
+    }
+
+    /// Signature `sig` starts the span a scan is on and wasn't live in it: it
+    /// is now, and the scan reads as far as it needs.
+    #[inline]
+    fn anchor(
+        &self,
+        sig: u32,
+        scratch: &mut SignatureScratch,
+        epoch: u32,
+        literals: &mut usize,
+        reach: &mut [usize; 2],
+    ) {
+        let i = sig as usize;
+        scratch.live[i] = Live {
+            epoch,
+            ..Live::default()
+        };
+        scratch.anchored.push(sig);
+        *literals += self.sigs[i].searched_len();
+        let m = &self.metas[i];
+        let k = m.scan;
+        reach[k] = reach[k].max(m.reach);
+    }
+
+    /// Signature `sig` starts the span a several-span scan is on and wasn't
+    /// marked in it: it is now, and the scan reads as far as it needs.
+    #[inline]
+    fn anchor_span(
+        &self,
+        sig: u32,
+        scratch: &mut SignatureScratch,
+        (epoch, span_epoch): (u32, u32),
+        reach: &mut [usize; 2],
+    ) {
+        let i = sig as usize;
+        scratch.marks[i].anchored = span_epoch;
+        let m = &self.metas[i];
+        let k = m.scan;
+        reach[k] = reach[k].max(m.reach);
+        let live = &mut scratch.live[i];
+        if live.epoch != epoch {
+            *live = Live {
+                epoch,
+                ..Live::default()
+            };
+            scratch.all[i] = 0;
+            if m.need == 0 {
+                scratch.ready.push(sig);
+            }
+        }
     }
 
     /// Call `f` for each ready signature in input order: with `every`, every
@@ -1517,25 +1638,22 @@ impl SignatureSet {
             let mut reach = self.free_reach;
             if let Some(&first) = span.first() {
                 for (literal, sig, folded) in &self.anchors[usize::from(first)] {
-                    let i = *sig as usize;
-                    let marks = &mut scratch.marks[i];
-                    if marks.anchored == span_epoch || !starts_with(span, literal, *folded) {
+                    if scratch.marks[*sig as usize].anchored == span_epoch
+                        || !starts_with(span, literal, *folded)
+                    {
                         continue;
                     }
-                    marks.anchored = span_epoch;
-                    let m = &self.metas[i];
-                    let k = m.scan;
-                    reach[k] = reach[k].max(m.reach);
-                    let live = &mut scratch.live[i];
-                    if live.epoch != epoch {
-                        *live = Live {
-                            epoch,
-                            ..Live::default()
-                        };
-                        scratch.all[i] = 0;
-                        if m.need == 0 {
-                            scratch.ready.push(*sig);
+                    self.anchor_span(*sig, scratch, (epoch, span_epoch), &mut reach);
+                }
+                if first == ESC && !self.coded.is_empty() {
+                    let rest = after_codes(span);
+                    for (literal, sig, folded) in &self.coded {
+                        if scratch.marks[*sig as usize].anchored == span_epoch
+                            || !starts_with(rest, literal, *folded)
+                        {
+                            continue;
                         }
+                        self.anchor_span(*sig, scratch, (epoch, span_epoch), &mut reach);
                     }
                 }
             }
@@ -1561,8 +1679,7 @@ impl SignatureSet {
             spans
                 .iter()
                 .position(|span| {
-                    (sig.anchored.is_empty()
-                        || sig.anchored.iter().any(|a| starts_with(span, a, m.folded)))
+                    (sig.anchored.is_empty() || sig.marks(span))
                         && m.verify.is_none_or(|v| v(span, 0))
                 })
                 .map(|s| (s, 0))
