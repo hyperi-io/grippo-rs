@@ -3861,6 +3861,21 @@ fn key_len(text: &str, from: usize, end: usize, quote: InQuote) -> usize {
 /// The most ASCII marks [`marked_key_start`] reads at the end of a bare key.
 const KEY_MARKS_MAX: usize = 4;
 
+/// Whether a key character ends `text[floor..at]`, past any terminal codes there. The
+/// letter of a JSON `\t`, `\n` or `\r` escape, held in a string or not, is a blank.
+fn word_before(text: &str, floor: usize, at: usize) -> bool {
+    let bytes = text.as_bytes();
+    let end = before_codes(text, floor, at);
+    let run = backslash_run(&bytes[floor..end.saturating_sub(1).max(floor)]);
+    let escape = end >= floor + 2
+        && matches!(bytes[end - 1], b't' | b'n' | b'r')
+        && (!run.is_multiple_of(2) || escaped_when_decoded(run));
+    !escape
+        && end > floor
+        && !doubled_code_ends(&bytes[floor..end])
+        && text[..end].chars().next_back().is_some_and(is_key_char)
+}
+
 /// Where a key starts that ends at `end` in ASCII punctuation, as `password!`
 /// of `password!=` and `password !` of `password != x` do, or `None` when no
 /// key character comes before the marks. A quote, `,`, `;`, `&`, `/`, an
@@ -3925,7 +3940,7 @@ fn marked_key_start(text: &str, from: usize, end: usize, quote: InQuote, sep: u8
             // A `)` before `:` with no `(` on its line opens nothing it could name.
             None => open != b'<',
             Some(at) if bytes[at] == b'\n' => open != b'<',
-            Some(at) => at + 1 == start && !text[..at].chars().next_back().is_some_and(is_key_char),
+            Some(at) => at + 1 == start && !word_before(text, floor, at),
         }
     });
     (word > 0 && wrapped).then_some(start)

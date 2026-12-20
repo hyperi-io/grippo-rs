@@ -1087,14 +1087,6 @@ fn check(case: &Case) -> Vec<Broken> {
 fn open_class(case: &Case, broken: &Broken) -> Option<u8> {
     let leak = matches!(broken.prop, Prop::Leak | Prop::Break);
     let inner_sep = case.key.written.contains(['=', ':']);
-    let colon_sep = case.sep.text().contains([':', '\u{ff1a}']);
-    let tab_head = matches!(
-        case.container,
-        Container::LineInString { head, .. } if HEADS[head].0.ends_with('\t')
-    );
-    if leak && case.form == Form::Paren && colon_sep && (case.ansi == Ansi::Key || tab_head) {
-        return Some(3);
-    }
     if broken.prop == Prop::Repeat && case.ansi == Ansi::Value {
         return Some(5);
     }
@@ -1258,7 +1250,6 @@ fn class_2_a_comma_after_a_colon_separator_carries_the_value_on() {
 /// A terminal code or a JSON `\t` before `(key):` is no word against the
 /// bracket.
 #[test]
-#[ignore = "leak class 3, fixed by the scrub builder"]
 fn class_3_a_code_or_escape_before_a_bracketed_key_is_no_word() {
     let [a, b] = SECRETS;
     assert_hidden(
