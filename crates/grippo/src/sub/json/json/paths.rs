@@ -1298,18 +1298,48 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
 pub(super) fn value_end(json: &[u8], at: usize, kind: Kind) -> Result<usize, Malformed> {
     match kind {
         Kind::Map | Kind::List => close(json, at + 1),
-        Kind::Str => Ok(string_end(json, at + 1)?.0 + 1),
-        Kind::Number | Kind::Bool | Kind::Null => {
-            let rest = json.get(at..).ok_or(Malformed)?;
-            let len = rest
-                .iter()
-                .position(|&b| SCALAR[usize::from(b)] != IN_SCALAR)
-                .ok_or(Malformed)?;
-            if SCALAR[usize::from(rest[len])] != ENDS_SCALAR {
-                return Err(Malformed);
-            }
-            Ok(at + len)
+        Kind::Str => Ok(quote_at(json, at + 1)? + 1),
+        Kind::Number | Kind::Bool | Kind::Null => scalar_end(json, at),
+    }
+}
+
+/// The offset just past the number or literal at `at`, which a comma, a closing bracket or white
+/// space must follow.
+#[inline]
+pub(super) fn scalar_end(json: &[u8], at: usize) -> Result<usize, Malformed> {
+    let rest = json.get(at..).ok_or(Malformed)?;
+    let len = rest
+        .iter()
+        .position(|&b| SCALAR[usize::from(b)] != IN_SCALAR)
+        .ok_or(Malformed)?;
+    if SCALAR[usize::from(rest[len])] != ENDS_SCALAR {
+        return Err(Malformed);
+    }
+    Ok(at + len)
+}
+
+/// The offset of the quote closing the string whose contents start at `from`. A backslash passes
+/// the byte after it, and a control byte is no stop: a string is read by its extent only.
+#[inline]
+pub(super) fn quote_at(json: &[u8], from: usize) -> Result<usize, Malformed> {
+    let rest = json.get(from..).ok_or(Malformed)?;
+    let i = quoted::stop(rest).ok_or(Malformed)?;
+    if rest[i] == b'"' {
+        return Ok(from + i);
+    }
+    quote_past_backslash(json, from + i + 2)
+}
+
+/// [`quote_at`] from `at`, the byte after the one a backslash passed.
+#[inline(never)]
+fn quote_past_backslash(json: &[u8], mut at: usize) -> Result<usize, Malformed> {
+    loop {
+        let rest = json.get(at..).ok_or(Malformed)?;
+        let i = quoted::stop(rest).ok_or(Malformed)?;
+        if rest[i] == b'"' {
+            return Ok(at + i);
         }
+        at += i + 2;
     }
 }
 
