@@ -314,18 +314,6 @@ pub enum KvConfigError {
     /// [`KvReading::Elasticsearch`], which has neither.
     #[error("kv delimiter patterns read under the pairs reading only")]
     PatternReading,
-    /// A `pair_pattern` or `separator_pattern`, named by `which`, under
-    /// [`KvReading::Elasticsearch`] that isn't a Java regex grippo runs
-    /// exactly: it doesn't build as one, or its lookaround isn't a lookbehind
-    /// at its start and a lookahead at its end, or Java's choice among
-    /// several lengths of its match can't be reproduced.
-    #[error("the kv {which} {why}")]
-    ElasticsearchPattern {
-        /// `pair_pattern` or `separator_pattern`.
-        which: &'static str,
-        /// What can't run.
-        why: String,
-    },
     /// [`KvEscapes`] other than [`KvEscapes::Basic`] under
     /// [`KvReading::Pairs`], where a backslash in quoted text takes the byte
     /// after it as written, or [`KvReading::Elasticsearch`], which has none.
@@ -350,6 +338,18 @@ pub enum KvConfigError {
     ElasticsearchReading {
         /// What the reading needs or doesn't take.
         why: &'static str,
+    },
+    /// A `pair_pattern` or `separator_pattern`, named by `which`, under
+    /// [`KvReading::Elasticsearch`] that isn't a Java regex grippo runs
+    /// exactly: it doesn't build as one, or its lookaround isn't a lookbehind
+    /// at its start and a lookahead at its end, or Java's choice among
+    /// several lengths of its match can't be reproduced.
+    #[error("the kv {which} {why}")]
+    ElasticsearchPattern {
+        /// `pair_pattern` or `separator_pattern`.
+        which: &'static str,
+        /// What can't run.
+        why: String,
     },
 }
 
