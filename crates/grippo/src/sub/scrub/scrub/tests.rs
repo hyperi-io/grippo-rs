@@ -10731,15 +10731,6 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
         (r"password\!=S3cretValue123", format!(r"password\!={M}")), // nosemgrep gitleaks:allow
         (r"password\\=S3cretValue123", format!(r"password\\={M}")), // nosemgrep gitleaks:allow
         (r"api\_key\!=S3cretValue123", format!(r"api\_key\!={M}")), // nosemgrep gitleaks:allow
-        // A `\u` escape a JSON string inside another doubles, at the start or inside the name.
-        (
-            r#"{"msg":"{\"\\u0070assword\":\"S3cretValue123\"}"}"#, // nosemgrep gitleaks:allow
-            format!(r#"{{"msg":"{{\"\\u0070assword\":\"{M}\"}}"}}"#),
-        ),
-        (
-            r#"{"msg":"{\"pa\\u0073sword\":\"S3cretValue123\"}"}"#, // nosemgrep gitleaks:allow
-            format!(r#"{{"msg":"{{\"pa\\u0073sword\":\"{M}\"}}"}}"#),
-        ),
     ];
     let kept = [
         "GET /a/%70assword/b?x=1",
@@ -10756,8 +10747,6 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
         r"pa\x7sword=S3cretValue123",     // nosemgrep gitleaks:allow
         r#"{"user\\":"S3cretValue123"}"#, // nosemgrep gitleaks:allow
         r"user\!=S3cretValue123",         // nosemgrep gitleaks:allow
-        // A doubled `\u` that spells no term.
-        r#"{"msg":"{\"user\\u0041\":\"S3cretValue123\"}"}"#, // nosemgrep gitleaks:allow
     ];
     let mut scrub = |text: &str| {
         s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
@@ -10800,14 +10789,6 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
             r#"{"tl\\x73":{"key":"S3cretValue123"}}"#, // nosemgrep gitleaks:allow
             format!(r#"{{"tl\\x73":{{"key":"{M}"}}}}"#),
         ),
-        (
-            r#"{"msg":"{\"\\u0070assword\":\"S3cretValue123\"}"}"#, // nosemgrep gitleaks:allow
-            format!(r#"{{"msg":"{{\"\\u0070assword\":\"{M}\"}}"}}"#),
-        ),
-        (
-            r#"{"msg":"{\"pa\\u0073sword\":\"S3cretValue123\"}"}"#, // nosemgrep gitleaks:allow
-            format!(r#"{{"msg":"{{\"pa\\u0073sword\":\"{M}\"}}"}}"#),
-        ),
     ];
     let json_kept = [
         r#"{"k%61fka":{"key":"S3cretValue123"}}"#, // nosemgrep gitleaks:allow
@@ -10816,7 +10797,6 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
         r#"{"100%":"hunter2Xy9"}"#,
         r#"{"a\tb":"hunter2Xy9"}"#,
         r#"{"msg":"{\"a\tb\":\"hunter2Xy9\"}"}"#,
-        r#"{"msg":"{\"user\\u0041\":\"S3cretValue123\"}"}"#, // nosemgrep gitleaks:allow
     ];
     let json = |text: &str| {
         s.scrub_json(text.as_bytes())
@@ -10829,6 +10809,38 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
     for text in json_kept {
         assert_eq!(json(text), None, "{text:?}");
     }
+}
+
+/// A credential name in JSON held in a JSON string, its `\u` escape or a `\!` at its end doubled
+/// by the outer string, masks through the text layer as through the JSON layer, and a second
+/// scrub changes nothing. A doubled escape that spells no term, and one outside such a string,
+/// keep their text.
+#[test]
+fn a_name_in_json_held_in_a_string_reads_its_doubled_escapes() {
+    const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let mut text = |t: &str| {
+        s.scrub_text_with(t.as_bytes(), &mut scratch, &mut report)
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    let json = |t: &str| {
+        s.scrub_json(t.as_bytes())
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    for name in [r"\\u0070assword", r"pa\\u0073sword", r"password\\!"] {
+        let line = format!(r#"{{"msg":"{{\"{name}\":\"S3cretValue123\"}}"}}"#);
+        let want = format!(r#"{{"msg":"{{\"{name}\":\"{M}\"}}"}}"#);
+        assert_eq!(text(&line).as_deref(), Some(want.as_str()), "{line:?}");
+        assert_eq!(json(&line).as_deref(), Some(want.as_str()), "{line:?}");
+        assert_eq!(text(&want), None, "{want:?}");
+        assert_eq!(json(&want), None, "{want:?}");
+    }
+    let user = r#"{"msg":"{\"user\\u0041\":\"S3cretValue123\"}"}"#;
+    assert_eq!(text(user), None);
+    assert_eq!(json(user), None);
+    // Outside a string, `\\!` is an escaped `\` and a bare `!`.
+    assert_eq!(text(r"password\\!=S3cretValue123"), None);
 }
 
 /// Through every layer, a value a terminal code sits next to masks as it does

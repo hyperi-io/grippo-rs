@@ -2915,7 +2915,12 @@ fn next_head(text: &str, from: usize, separator: Separator) -> Option<Head> {
         let (start, name) = if let Some(bracketed) = bracketed(text, from, key_end, separator) {
             bracketed
         } else {
-            let tail = escaped_tail(&bytes[from..key_end]);
+            let quote = if escaped {
+                InQuote::Escaped
+            } else {
+                InQuote::Outside
+            };
+            let tail = escaped_tail(&bytes[from..key_end], quote);
             let key = key_len(text, from, key_end - tail);
             if key == 0 {
                 continue;
@@ -3493,14 +3498,23 @@ fn key_len(text: &str, from: usize, end: usize) -> usize {
 }
 
 /// The length of the `\`-escaped ASCII punctuation ending `bytes`, as the `\!`
-/// of `password\!` or the `\\` of `pass\\`, which [`key_len`] stops at.
-fn escaped_tail(bytes: &[u8]) -> usize {
+/// of `password\!` or the `\\` of `pass\\`, which [`key_len`] stops at. In a
+/// `\"` string inside another, as `quote` says, so is a `\\!`, the `\!` the
+/// outer string doubles.
+fn escaped_tail(bytes: &[u8], quote: InQuote) -> usize {
     let mut rest = bytes;
     while let [head @ .., b'\\', mark] = rest
         && mark.is_ascii_punctuation()
-        && !escapes(head)
     {
-        rest = head;
+        let run = backslash_run(head) + 1;
+        let escape = if !run.is_multiple_of(2) {
+            2
+        } else if quote == InQuote::Escaped && escaped_when_decoded(run) {
+            run + 1
+        } else {
+            break;
+        };
+        rest = &rest[..rest.len() - escape];
     }
     bytes.len() - rest.len()
 }
