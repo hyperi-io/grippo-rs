@@ -10731,6 +10731,15 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
         (r"password\!=S3cretValue123", format!(r"password\!={M}")), // nosemgrep gitleaks:allow
         (r"password\\=S3cretValue123", format!(r"password\\={M}")), // nosemgrep gitleaks:allow
         (r"api\_key\!=S3cretValue123", format!(r"api\_key\!={M}")), // nosemgrep gitleaks:allow
+        // A `\u` escape a JSON string inside another doubles, at the start or inside the name.
+        (
+            r#"{"msg":"{\"\\u0070assword\":\"S3cretValue123\"}"}"#, // nosemgrep gitleaks:allow
+            format!(r#"{{"msg":"{{\"\\u0070assword\":\"{M}\"}}"}}"#),
+        ),
+        (
+            r#"{"msg":"{\"pa\\u0073sword\":\"S3cretValue123\"}"}"#, // nosemgrep gitleaks:allow
+            format!(r#"{{"msg":"{{\"pa\\u0073sword\":\"{M}\"}}"}}"#),
+        ),
     ];
     let kept = [
         "GET /a/%70assword/b?x=1",
@@ -10747,6 +10756,8 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
         r"pa\x7sword=S3cretValue123",     // nosemgrep gitleaks:allow
         r#"{"user\\":"S3cretValue123"}"#, // nosemgrep gitleaks:allow
         r"user\!=S3cretValue123",         // nosemgrep gitleaks:allow
+        // A doubled `\u` that spells no term.
+        r#"{"msg":"{\"user\\u0041\":\"S3cretValue123\"}"}"#, // nosemgrep gitleaks:allow
     ];
     let mut scrub = |text: &str| {
         s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
@@ -10789,6 +10800,14 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
             r#"{"tl\\x73":{"key":"S3cretValue123"}}"#, // nosemgrep gitleaks:allow
             format!(r#"{{"tl\\x73":{{"key":"{M}"}}}}"#),
         ),
+        (
+            r#"{"msg":"{\"\\u0070assword\":\"S3cretValue123\"}"}"#, // nosemgrep gitleaks:allow
+            format!(r#"{{"msg":"{{\"\\u0070assword\":\"{M}\"}}"}}"#),
+        ),
+        (
+            r#"{"msg":"{\"pa\\u0073sword\":\"S3cretValue123\"}"}"#, // nosemgrep gitleaks:allow
+            format!(r#"{{"msg":"{{\"pa\\u0073sword\":\"{M}\"}}"}}"#),
+        ),
     ];
     let json_kept = [
         r#"{"k%61fka":{"key":"S3cretValue123"}}"#, // nosemgrep gitleaks:allow
@@ -10797,6 +10816,7 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
         r#"{"100%":"hunter2Xy9"}"#,
         r#"{"a\tb":"hunter2Xy9"}"#,
         r#"{"msg":"{\"a\tb\":\"hunter2Xy9\"}"}"#,
+        r#"{"msg":"{\"user\\u0041\":\"S3cretValue123\"}"}"#, // nosemgrep gitleaks:allow
     ];
     let json = |text: &str| {
         s.scrub_json(text.as_bytes())

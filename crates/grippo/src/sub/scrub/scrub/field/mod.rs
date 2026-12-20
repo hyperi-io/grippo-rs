@@ -58,7 +58,8 @@ pub(super) use skeleton::{
     Codes, Form, Shadowed, into_shadow, is_mark, out_of_shadow, shadows, skeleton as key_skeleton,
 };
 use skeleton::{
-    code_before, code_len, escape_before, escape_len, escapes, is_joiner, may_escape, skeleton,
+    code_before, code_len, code_unit, escape_before, escape_len, escapes, is_joiner, may_escape,
+    skeleton,
 };
 
 mod skeleton;
@@ -3149,10 +3150,11 @@ fn has_hex_escape(bytes: &[u8]) -> bool {
 }
 
 /// A key name as its escapes spell it: each `%XX` URL escape as the byte it encodes, each
-/// `\b`, `\f`, `\n`, `\r` or `\t` as its control character, each `\xHH` as its byte and a
-/// backslash before ASCII punctuation as that character, after the run of backslashes a JSON
-/// string inside another doubles. So `user%5Bpassword%5D` splits as `user[password]` does,
-/// `%70assword` and `pa\x73sword` read `password`, `api\_key` reads `api_key` and `sec\\tret`
+/// `\b`, `\f`, `\n`, `\r` or `\t` as its control character, each `\xHH` as its byte, each
+/// `\uXXXX` as its character and a backslash before ASCII punctuation as that character, after
+/// the run of backslashes a JSON string inside another doubles. So `user%5Bpassword%5D` splits
+/// as `user[password]` does, `%70assword`, `pa\x73sword` and `pa\\u0073sword` read `password`,
+/// `api\_key` reads `api_key` and `sec\\tret`
 /// reads `sec` and `ret`. `pa\ssword` keeps its backslash, as no C or Python string escapes `s`.
 fn decoded_key(key: &str) -> Cow<'_, str> {
     let bytes = key.as_bytes();
@@ -3177,6 +3179,10 @@ fn decoded_key(key: &str) -> Cow<'_, str> {
         } else if let Some(byte) = hex_byte(&bytes[at + run..]) {
             out.push(byte);
             at += run + 3;
+        } else if let Some(unit) = code_unit(&key[at + run - 1..]) {
+            let c = char::from_u32(u32::from(unit)).unwrap_or('\u{fffd}');
+            out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+            at += run + 5;
         } else if let Some(&mark) = bytes.get(at + run).filter(|b| b.is_ascii_punctuation()) {
             out.push(mark);
             at += run + 1;
@@ -3201,28 +3207,28 @@ fn has_key_percent(bytes: &[u8]) -> bool {
 /// Where the key whose name starts at `start` starts once the `%XX`, `\t`-style, `\xHH` and
 /// backslash-punctuation escapes [`key_len`] stops at are read as part of it, read back no
 /// further than `from`.
-/// In a `quoted` key a tab, backspace or form feed is part of it too, as a JSON string decoded
-/// once writes `"sec<TAB>ret":`.
-fn escaped_key_start(text: &str, from: usize, mut start: usize, quoted: bool) -> usize {
+/// In a key in a string, as `quote` says, a tab, backspace or form feed is part of it too, as a
+/// JSON string decoded once writes `"sec<TAB>ret":`. In a `\"` string inside another, so is a
+/// `\uXXXX` after the `\\` the outer string doubles, as in `\"\\u0070assword\":`.
+fn escaped_key_start(text: &str, from: usize, mut start: usize, quote: InQuote) -> usize {
     let bytes = text.as_bytes();
     loop {
         let lead = if start <= from {
             0
         } else if (bytes[start - 1] == b'%' && percent_byte(&bytes[start - 1..]).is_some())
-            || (quoted && matches!(bytes[start - 1], 0x08 | b'\t' | 0x0c))
+            || (quote != InQuote::Outside && matches!(bytes[start - 1], 0x08 | b'\t' | 0x0c))
         {
             1
-        } else if bytes[start - 1] == b'\\'
-            && (bytes
+        } else if bytes[start - 1] == b'\\' {
+            let run = backslash_run(&bytes[from..start]);
+            let decodes = bytes
                 .get(start)
                 .is_some_and(|&b| escaped_control(b).is_some() || b.is_ascii_punctuation())
-                || hex_byte(&bytes[start..]).is_some())
-        {
-            bytes[from..start]
-                .iter()
-                .rev()
-                .take_while(|&&b| b == b'\\')
-                .count()
+                || hex_byte(&bytes[start..]).is_some()
+                || (quote == InQuote::Escaped
+                    && escaped_when_decoded(run)
+                    && escape_len(&text[start - 1..]) > 0);
+            if decodes { run } else { 0 }
         } else {
             0
         };
@@ -5393,8 +5399,14 @@ fn key_names(
     }
     // A name `key_len` cut at an escape, as `%70assword` and `sec\\tret` are, reads decoded.
     if found == NameMatch::None {
-        let quoted = head.escaped || text[head.key_end..].starts_with(is_closing_quote);
-        let start = escaped_key_start(text, copied, name_start, quoted);
+        let quote = if head.escaped {
+            InQuote::Escaped
+        } else if text[head.key_end..].starts_with(is_closing_quote) {
+            InQuote::Plain
+        } else {
+            InQuote::Outside
+        };
+        let start = escaped_key_start(text, copied, name_start, quote);
         if start < name_start {
             found = decoded_name_match(matcher, &text[start..name_end], "", spellings);
         }

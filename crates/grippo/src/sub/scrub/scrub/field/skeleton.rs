@@ -54,7 +54,7 @@ const fn narrow(c: char) -> Option<char> {
 }
 
 /// The four hex digits after a `\u` at the start of `rest`, as a UTF-16 code unit.
-fn code_unit(rest: &str) -> Option<u16> {
+pub(super) fn code_unit(rest: &str) -> Option<u16> {
     let hex = rest.strip_prefix("\\u")?.get(..4)?;
     hex.bytes()
         .all(|b| b.is_ascii_hexdigit())
