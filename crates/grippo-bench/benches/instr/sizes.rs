@@ -46,7 +46,7 @@ const PASSES: [(&str, usize, usize, u64); 61] = [
     ("W1/flat30_fields", 340_000, 5, 160),
     ("W1/flat30_typed", 100_000, 5, 160),
     ("W1/flat30_store", 240_000, 5, 2_355),
-    ("W1/nested15_count", 4_065, 935, 374_454),
+    ("W1/nested15_count", 4_065, 935, 373_241),
     ("W1/nested15_fields", 2_460, 935, 17_609),
     ("W1/nested15_typed", 642, 935, 17_564),
     ("W1/nested15_store", 1_498, 935, 373_241),

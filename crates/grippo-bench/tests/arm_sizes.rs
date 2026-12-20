@@ -66,6 +66,33 @@ fn a_pass_runs_each_record_in_order_and_sums_what_they_return() {
     assert_eq!(wide(0), (u64::MAX - 1, 2), "the sum wraps");
 }
 
+/// A record's array of one element is taken back when the reader finds it isn't several, and the
+/// count must lose what it added for the elements, so it agrees with the fields the record keeps.
+#[test]
+fn count_takes_back_what_a_rolled_back_array_added() {
+    use grippo::format::ndjson::Ndjson;
+    use grippo::parse::{Fields, Parser};
+
+    let records: [&[u8]; 4] = [
+        br#"{"a":["one"],"b":"two"}"#,
+        br#"{"a":[{"x":"1","y":"22"}],"b":"two"}"#,
+        br#"{"a":["one","two"],"b":"three"}"#,
+        br#"{"a":{"b":["four"]},"c":[[5]]}"#,
+    ];
+    let ndjson = Ndjson::new();
+    for record in records {
+        let mut fields = Fields::new();
+        ndjson.parse(record, &mut fields).unwrap();
+        let kept: u64 = fields
+            .iter()
+            .map(|(_, value)| value.bytes.len() as u64)
+            .sum();
+        let mut count = sinks::Count::default();
+        ndjson.parse(record, &mut count).unwrap();
+        assert_eq!(count.0, kept, "{}", String::from_utf8_lossy(record));
+    }
+}
+
 #[test]
 fn a_repeated_id_is_found() {
     assert_eq!(table::repeated(&["W1/a", "W1/b", "W1/a"]), Some("W1/a"));
