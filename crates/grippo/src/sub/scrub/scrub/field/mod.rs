@@ -3070,10 +3070,17 @@ fn whole_quoted_key(text: &str, head: &Head, separator: Separator) -> Option<Who
         return None;
     }
     let ceiling = bytes.len().min(head.end + QUOTED_KEY_MAX);
+    // The next pair's `=`, or a delimiter, comes before the key's quote would.
     let stop = head.end
-        + bytes[head.end..ceiling]
-            .iter()
-            .position(|&b| matches!(b, b'"' | b'\'' | b'\\' | b'\n' | b'\r' | 0x80..))?;
+        + bytes[head.end..ceiling].iter().position(|&b| {
+            matches!(
+                b,
+                b'"' | b'\'' | b'\\' | b'\n' | b'\r' | b'=' | b',' | b';' | b'&' | 0x80..
+            )
+        })?;
+    if !matches!(bytes[stop], b'"' | b'\'' | b'\\' | 0x80..) {
+        return None;
+    }
     let start = quoted_key_open(text, stop.saturating_sub(QUOTED_KEY_MAX), head.start, stop)?;
     let Some(end) = separator_end(text, start, stop, separator) else {
         return Some(WholeKey::Other);
