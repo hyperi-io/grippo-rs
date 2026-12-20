@@ -13,7 +13,7 @@ import pickle
 
 import pytest
 from _corpus import committed_files
-from grippo.framing import Frame, FrameError, FramingPlan, FrameState
+from grippo.framing import Frame, FrameError, FrameState, FramingPlan
 
 
 def bodies(frames: list[Frame]) -> list[bytes]:
@@ -297,7 +297,7 @@ INVALID = [
 
 @pytest.mark.parametrize("config", INVALID, ids=repr)
 def test_a_bad_config_raises_value_error(config: object) -> None:
-    with pytest.raises(ValueError):  # noqa: PT011
+    with pytest.raises(ValueError):
         FramingPlan(config)  # type: ignore[arg-type]
 
 

@@ -29,6 +29,7 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from _corpus import committed_files
 from grippo import (
     COMPOSITE,
     MISSING,
@@ -42,8 +43,6 @@ from grippo import (
 from grippo import json as gjson
 from grippo import path as gpath
 from grippo import record as grecord
-
-from _corpus import committed_files
 from test_paths import (
     MAX_DEPTH,
     Raw,

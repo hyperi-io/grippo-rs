@@ -19,7 +19,7 @@ from grippo._grippo import (
     NO_THRESHOLD,
     FpEstimate,
 )
-from grippo._grippo import fp_all as all  # noqa: A004
+from grippo._grippo import fp_all as all
 from grippo._grippo import fp_definition_hash as definition_hash
 from grippo._grippo import fp_of as of
 from grippo._grippo import fp_of_in as of_in

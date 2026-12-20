@@ -937,7 +937,7 @@ def test_the_fp_table_reads_as_the_files_write_it() -> None:
     ]
     got = fp.all()
     assert [name for name, _ in got] == [row[0] for row in rows]
-    blank = lambda cell: "" if cell == "-" else cell  # noqa: E731
+    blank = lambda cell: "" if cell == "-" else cell
     for (name, est), row in zip(got, rows, strict=True):
         _, value, method, basis, wrong, counted, corpus, date, _definition, note = row
         assert fp.of(name) == est

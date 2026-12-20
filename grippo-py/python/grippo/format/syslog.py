@@ -11,18 +11,16 @@
 from collections.abc import Mapping
 
 from grippo import _grippo
-from grippo._grippo import (
-    SYSLOG_FACILITIES as FACILITIES,
-    SYSLOG_MAX_PRI as MAX_PRI,
-    SYSLOG_SEVERITIES as SEVERITIES,
-    syslog_facility_code as facility_code,
-    syslog_facility_name as facility_name,
-    syslog_join_pri as join_pri,
-    syslog_severity_code as severity_code,
-    syslog_severity_name as severity_name,
-    syslog_severity_word as severity_word,
-    syslog_split_pri as split_pri,
-)
+from grippo._grippo import SYSLOG_FACILITIES as FACILITIES
+from grippo._grippo import SYSLOG_MAX_PRI as MAX_PRI
+from grippo._grippo import SYSLOG_SEVERITIES as SEVERITIES
+from grippo._grippo import syslog_facility_code as facility_code
+from grippo._grippo import syslog_facility_name as facility_name
+from grippo._grippo import syslog_join_pri as join_pri
+from grippo._grippo import syslog_severity_code as severity_code
+from grippo._grippo import syslog_severity_name as severity_name
+from grippo._grippo import syslog_severity_word as severity_word
+from grippo._grippo import syslog_split_pri as split_pri
 
 
 def parse(

@@ -223,7 +223,7 @@ def test_a_lone_surrogate_gives_the_replacement_answer_and_the_same_release(
     text, twin, at = surrogate_text(encoded_length)
     for each in (text, twin):
         answer: list[object] = []
-        releases = released(lambda: answer.append(call(each)))
+        releases = released(lambda a=answer, e=each: a.append(call(e)))
         assert releases == int(encoded_length >= CUTOFF)
         assert answer == [expected_at(at)]
 
