@@ -2965,3 +2965,20 @@ fn a_line_the_stock_code_cant_settle_never_fits_a_first_try() {
     assert!(unsure > 100, "{unsure} lines the stock code can't settle");
     assert!(fits.is_empty(), "{fits:#?}");
 }
+
+/// Each stock field's regex is parsed once for the process, and every read of it gets that
+/// tree, equal to a fresh parse.
+#[test]
+fn a_field_regex_is_parsed_once_for_the_process() {
+    for field in crate::sub::grok::field::FIELDS {
+        let fresh = regex_syntax::parse(&crate::sub::grok::field::Edge::relaxed(field.regex)).ok();
+        let first = super::plan::field_hir(field.regex).ok();
+        let again = super::plan::field_hir(field.regex).ok();
+        assert_eq!(first.as_deref(), fresh.as_ref(), "{}", field.name);
+        match (first, again) {
+            (Some(a), Some(b)) => assert!(std::sync::Arc::ptr_eq(&a, &b), "{}", field.name),
+            (None, None) => {}
+            _ => panic!("{} parsed once and not again", field.name),
+        }
+    }
+}

@@ -19,7 +19,9 @@
 //! there has the only end the regex could use. Where that isn't so, the record
 //! goes to the regex.
 
+use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use regex_syntax::hir::{Class, ClassUnicode, Hir, HirKind};
 
@@ -1254,10 +1256,30 @@ fn repeated(mut inner: Vec<Step>, rest: &str) -> Result<(Vec<Step>, &str), &'sta
     })
 }
 
+/// A field's regex, lookarounds relaxed, parsed once for the process: the lowering reads each
+/// field it meets more than once, and the stock fields are a fixed table.
+pub(super) fn field_hir(regex: &'static str) -> Result<Arc<Hir>, &'static str> {
+    static PARSED: LazyLock<Mutex<HashMap<(usize, usize), Arc<Hir>>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    let key = (regex.as_ptr() as usize, regex.len());
+    if let Ok(parsed) = PARSED.lock()
+        && let Some(hir) = parsed.get(&key)
+    {
+        return Ok(Arc::clone(hir));
+    }
+    let hir = Arc::new(
+        regex_syntax::parse(&Edge::relaxed(regex))
+            .map_err(|_| "a field regex that doesn't parse")?,
+    );
+    if let Ok(mut parsed) = PARSED.lock() {
+        parsed.insert(key, Arc::clone(&hir));
+    }
+    Ok(hir)
+}
+
 /// A field, as a run when its regex is one class repeated.
 fn field_step(f: &'static Field, capture: Option<usize>) -> Result<Step, &'static str> {
-    let hir = regex_syntax::parse(&Edge::relaxed(f.regex))
-        .map_err(|_| "a field regex that doesn't parse")?;
+    let hir = field_hir(f.regex)?;
     if let HirKind::Repetition(r) = hir.kind()
         && let HirKind::Class(Class::Unicode(class)) = r.sub.kind()
     {
@@ -1498,8 +1520,7 @@ fn check(
                 } else {
                     None
                 };
-                let hir = regex_syntax::parse(&Edge::relaxed(field.regex))
-                    .map_err(|_| "a field regex that doesn't parse")?;
+                let hir = field_hir(field.regex)?;
                 let mut first = Set::empty();
                 let nullable = add_first(&hir, &mut first);
                 let reach = track.then(|| field_reach(&hir, &first, nullable, &f));
@@ -1790,8 +1811,7 @@ fn start_of(steps: &[Step], work: &mut Budget) -> Result<(Set, bool), &'static s
             }
             Step::End => (Set::empty(), false),
             Step::Field { field, .. } => {
-                let hir = regex_syntax::parse(&Edge::relaxed(field.regex))
-                    .map_err(|_| "a field regex that doesn't parse")?;
+                let hir = field_hir(field.regex)?;
                 let mut own = Set::empty();
                 let nullable = add_first(&hir, &mut own);
                 (own, nullable)
@@ -2856,7 +2876,7 @@ fn narrowed(look: regex_syntax::hir::Look, gate: &Set) -> Set {
 
 /// Whether every match of the field `field` ends in a word character.
 fn last_is_word(field: &Field) -> bool {
-    let Ok(hir) = regex_syntax::parse(&Edge::relaxed(field.regex)) else {
+    let Ok(hir) = field_hir(field.regex) else {
         return false;
     };
     let mut last = Set::empty();
