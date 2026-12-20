@@ -3096,6 +3096,12 @@ fn whole_quoted_key(text: &str, head: &Head, separator: Separator) -> Option<Who
     }))
 }
 
+/// Whether `bytes` hold a `"`, `'` or `\`, or the lead byte of a typographic quote.
+fn may_quote(bytes: &[u8]) -> bool {
+    memchr::memchr3(b'"', b'\'', b'\\', bytes).is_some()
+        || memchr::memchr3(0xC2, 0xE2, 0xE3, bytes).is_some()
+}
+
 /// What [`whole_quoted_key`] finds after a quoted key holding a separator.
 enum WholeKey {
     /// The pair `separator` makes, the whole string its key.
@@ -3714,7 +3720,7 @@ fn marked_key_start(text: &str, from: usize, end: usize, quote: InQuote, sep: u8
             _ => None,
         });
     let wrapped = opener.is_none_or(|open| {
-        // Read back past `from`, which may sit inside the brackets, as after `sshd:` of `(sshd:auth):`.
+        // Past `from`, which may sit inside the brackets, as after `sshd:` of `(sshd:auth):`.
         let floor = start.saturating_sub(QUOTED_KEY_MAX);
         let line = memchr::memrchr2(open, b'\n', &bytes[floor..start]).map(|at| floor + at);
         match line {
@@ -5887,6 +5893,8 @@ fn pair_spans(
     let mut copied = 0;
     let mut from = 0;
     let mut previous: Option<Head> = None;
+    // Whether the text may hold a quote [`whole_quoted_key`] reads, read at the first credential.
+    let mut quoted_text = None;
     while let Some(mut head) = next_head(text, from, separator) {
         from = head.end;
         let before = previous.take();
@@ -5934,6 +5942,7 @@ fn pair_spans(
         }
         // A credential word before a separator inside a quoted key names the whole key.
         if found != NameMatch::None
+            && *quoted_text.get_or_insert_with(|| may_quote(text.as_bytes()))
             && let Some(whole) = whole_quoted_key(text, &head, separator)
         {
             let WholeKey::Pair(whole) = whole else {
