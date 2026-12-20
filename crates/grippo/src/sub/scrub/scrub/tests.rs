@@ -10811,6 +10811,45 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
     }
 }
 
+/// A credential name in JSON held in a JSON string, its `\u` escape, a `\!` at its end or a
+/// terminal code doubled by the outer string, masks through the text layer as through the JSON
+/// layer, and a second scrub changes nothing. A doubled escape that spells no term, and one
+/// outside such a string, keep their text.
+#[test]
+fn a_name_in_json_held_in_a_string_reads_its_doubled_escapes() {
+    const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let mut text = |t: &str| {
+        s.scrub_text_with(t.as_bytes(), &mut scratch, &mut report)
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    let json = |t: &str| {
+        s.scrub_json(t.as_bytes())
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    for name in [
+        r"\\u0070assword",
+        r"pa\\u0073sword",
+        r"password\\!",
+        r"pass\\u001b[1mword",
+        r"password\\u001b[0m",
+    ] {
+        let line = format!(r#"{{"msg":"{{\"{name}\":\"S3cretValue123\"}}"}}"#);
+        let want = format!(r#"{{"msg":"{{\"{name}\":\"{M}\"}}"}}"#);
+        assert_eq!(text(&line).as_deref(), Some(want.as_str()), "{line:?}");
+        assert_eq!(json(&line).as_deref(), Some(want.as_str()), "{line:?}");
+        assert_eq!(text(&want), None, "{want:?}");
+        assert_eq!(json(&want), None, "{want:?}");
+    }
+    let user = r#"{"msg":"{\"user\\u0041\":\"S3cretValue123\"}"}"#;
+    assert_eq!(text(user), None);
+    assert_eq!(json(user), None);
+    // Outside a string, `\\!` is an escaped `\` and a bare `!`, and `\\u001b[1m` opens no code.
+    assert_eq!(text(r"password\\!=S3cretValue123"), None);
+    assert_eq!(text(r"pass\\u001b[1mword=S3cretValue123"), None);
+}
+
 /// Through every layer, a value a terminal code sits next to masks as it does
 /// with none: the secret and PII layers read a shadow of the text with each
 /// code dropped, and each code outside a value stays where it was. A second
@@ -11017,7 +11056,8 @@ fn a_json_escape_before_a_value_reads_as_a_word_boundary() {
 /// A JSON object or array opens with `{` or `[` and a string, blanks between
 /// them or not, or `[` and numbers, literals or arrays of them before the
 /// string, so its `\n`, `\r` and `\t` escapes read as blanks either way. One
-/// outside the JSON on the line stays as written.
+/// outside the JSON on the line stays as written. In JSON held in a string the
+/// escapes and codes its outer string doubles read as blanks too.
 #[test]
 fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
     let s = Scrubber::bundled().unwrap();
@@ -11026,6 +11066,7 @@ fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
     let stripe = "[STRIPE_ACCESS_TOKEN_REDACTED]";
     // Joined at run time: GitHub push protection refuses the literal fake key.
     let rk = ["rk", "live", "abcdefghijklmnopqrstuvwx"].join("_");
+    let akia = ["AKIA", "Z7Q2XW4RT6YP3MNB"].concat();
     for (text, want) in [
         (
             r#"{ "msg": "x\nAKIAZ7Q2XW4RT6YP3MNB y" }"#.to_owned(), // nosemgrep gitleaks:allow
@@ -11074,6 +11115,15 @@ fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
             format!(r#"{{"m":"x\tAKIAZ7Q2XW4RT6YP3MNB y"}} C:\{rk} y"#), // nosemgrep gitleaks:allow
             format!(r#"{{"m":"x\t{aws} y"}} C:{stripe} y"#),
         ),
+        // In JSON held in a string, an escape or code its outer string doubles.
+        (
+            format!(r#"{{"msg":"{{\"m\":\"x\\t{akia} y\"}}"}}"#),
+            format!(r#"{{"msg":"{{\"m\":\"x\\t{aws} y\"}}"}}"#),
+        ),
+        (
+            format!(r#"{{"msg":"{{\"m\":\"x\\u001b[1m{akia} y\"}}"}}"#),
+            format!(r#"{{"msg":"{{\"m\":\"x\\u001b[1m{aws} y\"}}"}}"#),
+        ),
     ] {
         let out = s
             .scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
@@ -11091,6 +11141,17 @@ fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
         r"[1] C:\tAKIAZ7Q2XW4RT6YP3MNB y",      // nosemgrep gitleaks:allow
         r"[1, x] C:\tAKIAZ7Q2XW4RT6YP3MNB y",   // nosemgrep gitleaks:allow
         r"[[1], x] C:\tAKIAZ7Q2XW4RT6YP3MNB y", // nosemgrep gitleaks:allow
+    ] {
+        assert_eq!(
+            s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report),
+            None,
+            "{text:?}"
+        );
+    }
+    // A `\\t` in a JSON string is a `\` and a `t`, as is a `\\\\t` in JSON held in a string.
+    for text in [
+        format!(r#"{{"p":"C:\\t{akia} y"}}"#),
+        format!(r#"{{"msg":"{{\"p\":\"C:\\\\t{akia} y\"}}"}}"#),
     ] {
         assert_eq!(
             s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report),
