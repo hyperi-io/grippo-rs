@@ -378,8 +378,8 @@ impl<'b> JsonSpans<'b> {
 }
 
 /// Reads on from the `{` or `[` at `open` to its first string, opening with
-/// `quote`, through the numbers, literals and arrays of them an array may hold
-/// before it. `Err` holds where the read stopped, past `open`, so a search goes
+/// `quote`, through the numbers, literals, empty objects and arrays of them an
+/// array may hold before it, or into an object it holds. `Err` holds where the read stopped, past `open`, so a search goes
 /// on from there and reads each byte at most twice. JSON held in a string opens
 /// its strings with `\"`.
 fn string_after(bytes: &[u8], open: usize, quote: &[u8]) -> Result<(), usize> {
@@ -391,8 +391,17 @@ fn string_after(bytes: &[u8], open: usize, quote: &[u8]) -> Result<(), usize> {
         let after = match bytes.get(at) {
             _ if bytes[at..].starts_with(quote) => return Ok(()),
             _ if bytes[open] == b'{' => return Err(at),
-            // An object in the array opens with its first key, a string.
-            Some(b'{') if bytes[skip_space(bytes, at + 1)..].starts_with(quote) => return Ok(()),
+            // An object in the array opens with its first key, a string, else it is empty.
+            Some(b'{') => {
+                let inside = skip_space(bytes, at + 1);
+                if bytes[inside..].starts_with(quote) {
+                    return Ok(());
+                }
+                if bytes.get(inside) != Some(&b'}') {
+                    return Err(at);
+                }
+                inside + 1
+            }
             Some(b'[') => {
                 depth += 1;
                 at = skip_space(bytes, at + 1);

@@ -3060,72 +3060,119 @@ fn quoted_key_open(text: &str, from: usize, start: usize, after: usize) -> Optio
 
 /// The pair whose key is the quoted string the credential key at `head` starts
 /// in, when the separator after that key sits inside the string, as the `:` of
-/// `{"pass:word":"x"}` does. The string closes with a quote, a `\"` or a `\\"`
-/// before a line break or [`QUOTED_KEY_MAX`] bytes past the separator, and
-/// either separator follows it. Any other character, `\t` and `=` among them,
-/// is part of the key. The pair's value reads as this pass reads its own.
+/// `{"pass:word":"x"}` does, and the separator that follows the string.
+///
+/// The string opens at the last quote before the key on its line and closes at
+/// the quote that pairs with it within [`QUOTED_KEY_MAX`] bytes past the key's
+/// separator. Any other character is part of the key: another kind of quote, an
+/// escaped quote, `\t` or `=`. A `"` closes as `next_head` reads one: after an even
+/// run of `\` at the top, after the opening's run in JSON held in a string.
 #[cold]
 #[inline(never)]
-fn whole_quoted_key(text: &str, head: &Head, separator: Separator) -> Option<Head> {
+fn whole_quoted_key(text: &str, head: &Head, separator: Separator) -> Option<(Head, Separator)> {
     let bytes = text.as_bytes();
     // A key closing its own string has no separator inside it.
     if matches!(bytes.get(head.key_end), Some(b'"' | b'\'' | b'\\' | 0x80..)) {
         return None;
     }
+    let floor = text.ceil_char_boundary(head.start.saturating_sub(QUOTED_KEY_MAX));
+    let (open, opener) = text[floor..head.start]
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| matches!(c, '\n' | '\r') || opens_quote(c))
+        .map(|(i, c)| (floor + i, c))?;
     let ceiling = text.floor_char_boundary(bytes.len().min(head.end + QUOTED_KEY_MAX));
-    let mut at = head.end;
-    let (stop, after) = loop {
-        let window = &bytes[at..ceiling];
-        let found = [
-            memchr::memchr3(b'"', b'\'', b'\\', window),
-            memchr::memchr3(0xC2, 0xE2, 0xE3, window),
-            memchr::memchr2(b'\n', b'\r', window),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-        .map(|i| at + i)?;
-        match bytes[found] {
-            b'\n' | b'\r' => return None,
-            b'"' | b'\'' => break (found, found + 1),
-            b'\\' => {
-                let run = bytes[found..].iter().take_while(|&&b| b == b'\\').count();
-                if bytes.get(found + run) == Some(&b'"') {
-                    break (found, found + run + 1);
-                }
-                at = found + run;
-            }
-            _ => {
-                let c = text[found..].chars().next()?;
-                if is_closing_quote(c) {
-                    break (found, found + c.len_utf8());
-                }
-                at = found + c.len_utf8();
-            }
+    let line =
+        memchr::memchr2(b'\n', b'\r', &bytes[head.end..ceiling]).map_or(ceiling, |i| head.end + i);
+    let window = &text[head.end..line];
+    let (close, key_end) = match opener {
+        '\n' | '\r' => return None,
+        '"' | '\'' => {
+            let quote = u8::try_from(opener).ok()?;
+            let opening = backslash_run(&bytes[floor..open]);
+            let closes = |run: usize| match (quote, opening) {
+                (b'\'', _) | (_, 0) => run.is_multiple_of(2),
+                (_, odd) if !odd.is_multiple_of(2) => closes_inner_string(run),
+                (_, even) => run >= even && (run - even).is_multiple_of(2 * even),
+            };
+            let close = memchr::memchr_iter(quote, window.as_bytes())
+                .map(|i| head.end + i)
+                .find(|&at| closes(backslash_run(&bytes[head.end..at])))?;
+            let run = backslash_run(&bytes[head.end..close]);
+            (
+                close,
+                close - usize::from(quote == b'"' && !run.is_multiple_of(2)),
+            )
+        }
+        _ => {
+            let (i, _) = window.char_indices().find(|&(_, c)| pairs(opener, c))?;
+            (head.end + i, head.end + i)
         }
     };
-    let start = quoted_key_open(text, stop.saturating_sub(QUOTED_KEY_MAX), head.start, stop)?;
+    let start = open + opener.len_utf8();
     let other = match separator {
         Separator::Colon => Separator::Equals,
         Separator::Equals => Separator::Colon,
     };
-    let end = separator_end(text, start, after, separator)
-        .or_else(|| separator_end(text, start, after, other))?;
-    Some(Head {
-        start,
-        key_end: stop,
-        end,
-        name: (start, stop),
-        quoted: start,
-        escaped: after - stop == 2 && bytes[stop] == b'\\',
-    })
+    let pair = |key_end: usize| {
+        separator_end(text, start, key_end, separator)
+            .map(|end| (end, separator))
+            .or_else(|| separator_end(text, start, key_end, other).map(|end| (end, other)))
+    };
+    // A doubled quote, as `"pass:word"":`, closes at its second.
+    let (key_end, close) = match pair(key_end) {
+        None if key_end == close && bytes.get(close + 1) == Some(&bytes[close]) => {
+            (close + 1, close + 1)
+        }
+        _ => (key_end, close),
+    };
+    let (end, matched) = pair(key_end)?;
+    Some((
+        Head {
+            start,
+            key_end,
+            end,
+            name: (start, key_end),
+            quoted: start,
+            escaped: key_end < close,
+        },
+        matched,
+    ))
+}
+
+/// Whether the text before `at` ends in a blank, a character that prints
+/// nothing or a terminal code, a gap [`separator_end`] skips after a `:`.
+fn gap_before(text: &str, at: usize) -> bool {
+    text[..at].chars().next_back().is_some_and(is_colon_gap)
+        || code_before(&text.as_bytes()[..at], InQuote::Outside) > 0
+}
+
+/// A quote that may open a key or a value, as [`pairs`] pairs them.
+const fn opens_quote(c: char) -> bool {
+    matches!(
+        c,
+        '"' | '\''
+            | '\u{201c}'
+            | '\u{201d}'
+            | '\u{201e}'
+            | '\u{2018}'
+            | '\u{2019}'
+            | '\u{201a}'
+            | '\u{ab}'
+            | '\u{bb}'
+            | '\u{2039}'
+            | '\u{203a}'
+            | '\u{300c}'
+            | '\u{300e}'
+    )
 }
 
 /// The text of a value at `at` that opens with an even run of `\` and a `"`, as
 /// `\\"x\\"` does in text that escapes JSON held in a string twice: from past
-/// that `"` to the same run and `"` closing it on its line. `None` for any other
-/// value, and where no such run closes it, as in `"a=\\"`, whose `\\` is an
-/// escaped `\` before the string's close.
+/// that `"` to the run that closes it on its line, the opening's run after any
+/// escaped `\`. `None` for any other value, and where a quote with a shorter
+/// run comes first, which closes a string around this one, as the `"` after
+/// `\\` does in `"a=\\", "b":"c\\"`, where `\\` is an escaped `\`.
 fn doubled_quoted_value(text: &str, at: usize) -> Option<Range<usize>> {
     let bytes = text.as_bytes();
     let run = bytes[at..].iter().take_while(|&&b| b == b'\\').count();
@@ -3134,13 +3181,14 @@ fn doubled_quoted_value(text: &str, at: usize) -> Option<Range<usize>> {
     }
     let open = at + run + 1;
     let line_end = memchr::memchr2(b'\n', b'\r', &bytes[open..]).map_or(bytes.len(), |i| open + i);
-    let mut search = open;
-    while let Some(found) = memchr::memchr(b'"', &bytes[search..line_end]) {
-        let quote = search + found;
-        if backslash_run(&bytes[open..quote]) == run {
+    for quote in memchr::memchr_iter(b'"', &bytes[open..line_end]).map(|i| open + i) {
+        let closing = backslash_run(&bytes[open..quote]);
+        if closing < run {
+            return None;
+        }
+        if (closing - run).is_multiple_of(2 * run) {
             return Some(open..quote - run);
         }
-        search = quote + 1;
     }
     None
 }
@@ -5983,24 +6031,25 @@ fn pair_spans(
             continue;
         }
         // A credential word before a separator inside a quoted key names the whole key,
-        // unless the word is prose and a blank follows its `:`, as in `"Did not pass: x"`.
+        // unless the word is prose with a gap after its `:`, as in `"Did not pass: x"`.
+        // The pair is then read by the separator after the whole key.
+        let mut sep = separator;
         if found != NameMatch::None
             && *quoted_text.get_or_insert_with(|| may_quote(text.as_bytes()))
-            && let Some(whole) = whole_quoted_key(text, &head, separator)
+            && let Some((whole, after)) = whole_quoted_key(text, &head, separator)
             && !(separator == Separator::Colon
-                && matches!(text.as_bytes()[..head.end].last(), Some(b' ' | b'\t'))
+                && gap_before(text, head.end)
                 && in_prose(text, &head, matcher))
         {
             head = whole;
+            sep = after;
             from = head.end;
             let named = quoted_name_match(matcher, &text[head.start..head.key_end], spellings);
             if named != NameMatch::None {
                 found = named;
             }
         }
-        if found == NameMatch::None
-            || (separator == Separator::Colon && in_prose(text, &head, matcher))
-        {
+        if found == NameMatch::None || (sep == Separator::Colon && in_prose(text, &head, matcher)) {
             continue;
         }
         let (name_start, name_end) = head.name;
@@ -6011,7 +6060,7 @@ fn pair_spans(
         if let Some(value) = &doubled {
             head.end = value.start;
         }
-        if let Some(end) = bare_mask_end(text, head.end, mask, separator, enclosed) {
+        if let Some(end) = bare_mask_end(text, head.end, mask, sep, enclosed) {
             from = end;
             continue;
         }
@@ -6022,13 +6071,13 @@ fn pair_spans(
         let mut header = header_of(spellings.spelled());
         // `Proxy Authentication:`, matched on its last word, reads as all its words name.
         if header == Header::Plain
-            && separator == Separator::Colon
+            && sep == Separator::Colon
             && name_start == head.start
             && let Some(spaced) = spaced_start(text, copied, head.start)
         {
             header = header_of(&joined_words(&text[spaced..name_end]));
         }
-        let value_at = |values: &mut Values<'_>, at: usize| match separator {
+        let value_at = |values: &mut Values<'_>, at: usize| match sep {
             Separator::Colon => values.colon(at, header, enclosed),
             Separator::Equals => values.equals(at, header, enclosed),
         };
@@ -6044,7 +6093,7 @@ fn pair_spans(
                         let rest = &text[end..];
                         let stops = rest.chars().next().is_none_or(|c| {
                             enclosed.closes(c)
-                                || match separator {
+                                || match sep {
                                     Separator::Colon => ends_colon_value(c),
                                     // `}` closes a hash, as in `{"password"=>[x]}`.
                                     Separator::Equals => {
@@ -6069,7 +6118,7 @@ fn pair_spans(
         let scalar = read
             .end
             .filter(|&end| {
-                separator == Separator::Colon
+                sep == Separator::Colon
                     && doubled.is_none()
                     && open < head.start
                     && read.cover == Cover::Mask

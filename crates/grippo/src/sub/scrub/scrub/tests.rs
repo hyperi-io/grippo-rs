@@ -11131,6 +11131,91 @@ fn a_separator_inside_a_quoted_name_is_part_of_it() {
     }
 }
 
+/// A quoted key holding a credential word before a separator runs to the quote that pairs with
+/// its opening one, past other quotes, escaped quotes, a doubled close and `\` runs, and its value
+/// reads by the separator after it, so JSON stays JSON. A `\\"` value stops at a quote closing
+/// the string around it. A second scrub changes nothing, and prose keeps its text.
+#[test]
+fn a_quoted_key_runs_to_its_own_quote_and_reads_its_own_separator() {
+    const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
+    let v = "S3cretValue123"; // nosemgrep gitleaks:allow
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let mut text = |t: &str| {
+        s.scrub_text_with(t.as_bytes(), &mut scratch, &mut report)
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    for (line, want) in [
+        (
+            format!(r#"{{"password:don't":"{v}"}}"#),
+            format!(r#"{{"password:don't":"{M}"}}"#),
+        ),
+        (
+            format!(r#"{{"password:\"x":"{v}"}}"#),
+            format!(r#"{{"password:\"x":"{M}"}}"#),
+        ),
+        (
+            format!("{{\"password:x\u{201d}\":\"{v}\"}}"),
+            format!("{{\"password:x\u{201d}\":\"{M}\"}}"),
+        ),
+        (
+            format!(r#"'pass:a"b'='{v}'"#),
+            format!(r#"'pass:a"b'='{M}'"#),
+        ),
+        (
+            format!(r#"{{"pass:word"": "{v}"}}"#),
+            format!(r#"{{"pass:word"": "{M}"}}"#),
+        ),
+        (
+            r#"{"secret=x": 1234}"#.to_owned(),
+            format!(r#"{{"secret=x": "{M}"}}"#),
+        ),
+        (
+            r#""secret:x"=abc&user=bob"#.to_owned(),
+            format!(r#""secret:x"={M}&user=bob"#),
+        ),
+        (
+            r#"{"pass:word\\":1234}"#.to_owned(),
+            format!(r#"{{"pass:word\\":"{M}"}}"#),
+        ),
+        (
+            r#"{"pass:word\\":[1, 2]}"#.to_owned(),
+            format!(r#"{{"pass:word\\":"{M}"}}"#),
+        ),
+        (
+            r#"{"msg":"password=\\", "path":"C:\\dir\\"}"#.to_owned(),
+            format!(r#"{{"msg":"password={M}", "path":"C:\\dir\\"}}"#),
+        ),
+        (
+            r#"{"outer":"{\\"password\\":\\"ab\\\\\\"}"}"#.to_owned(),
+            format!(r#"{{"outer":"{{\\"password\\":\\"{M}\\"}}"}}"#),
+        ),
+    ] {
+        assert_eq!(text(&line).as_deref(), Some(want.as_str()), "{line:?}");
+        assert_eq!(text(&want), None, "{want:?}");
+    }
+    for line in [
+        "{\"Did not pass:\u{a0}quality\": \"visible\"}",
+        "{\"Did not pass:\x1b[0mquality\": \"visible\"}",
+        r#"{"secret=x": null}"#,
+        r#"{"pass:word\\":null}"#,
+        r#"{"outer":"{\\"pass:word\\":null}"}"#,
+    ] {
+        assert_eq!(text(line), None, "{line:?}");
+    }
+    // A run of `\` across the key's 256-byte bound reads without a panic. Within the bound the
+    // value masks and what it writes reads unchanged.
+    for n in 0..=300 {
+        let line = format!(r#"{{"pass: {}x":"{v}"}}"#, "\\".repeat(n));
+        let out = text(&line);
+        if n < 240 {
+            let out = out.unwrap_or_else(|| panic!("{n}: {line:?}"));
+            assert!(!out.contains(v), "{n}: {out:?}");
+            assert_eq!(text(&out), None, "{n}: {out:?}");
+        }
+    }
+}
+
 /// A credential name in typographic quotes reads to its opening quote as one in `"` does, in each
 /// pairing languages write, with a `:` inside it taking the separator after the closing quote. A
 /// second scrub changes nothing. Such a name that spells no term keeps its text.
@@ -11469,6 +11554,14 @@ fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
         (
             format!(r#"{{"msg":"[{{\"a\":1}},\"x\\t{akia} y\"]"}}"#),
             format!(r#"{{"msg":"[{{\"a\":1}},\"x\\t{aws} y\"]"}}"#),
+        ),
+        (
+            format!(r#"{{"msg":"[{{}},\"x\\t{akia} y\"]"}}"#),
+            format!(r#"{{"msg":"[{{}},\"x\\t{aws} y\"]"}}"#),
+        ),
+        (
+            format!(r#"[{{ }}, "x\t{akia} y"]"#),
+            format!(r#"[{{ }}, "x\t{aws} y"]"#),
         ),
     ] {
         let out = s
