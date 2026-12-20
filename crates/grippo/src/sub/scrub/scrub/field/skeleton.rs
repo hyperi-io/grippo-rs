@@ -493,6 +493,12 @@ pub(in crate::sub::scrub::scrub) struct BlankCache {
 }
 
 impl BlankCache {
+    /// Drops each buffer grown past [`crate::sub::core::lease::KEEP_BYTES`].
+    pub(in crate::sub::scrub::scrub) fn trim(&mut self) {
+        crate::sub::core::lease::trim(&mut self.text);
+        crate::sub::core::lease::trim(&mut self.spans);
+    }
+
     /// The blanks of `bytes`, read once for as long as the cache holds those bytes.
     fn of(&mut self, bytes: &[u8]) -> &[(Range<usize>, bool)] {
         if self.text != bytes {

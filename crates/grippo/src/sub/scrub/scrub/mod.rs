@@ -638,6 +638,8 @@ pub struct ScrubScratch {
     /// The counts of each record being scrubbed, one report a call in
     /// progress, added to the caller's report only when its call succeeds.
     pending: Vec<Report>,
+    /// A text call's shadow blanks, lent to its [`Written`] so their buffers outlive the call.
+    blanks: field::BlankCache,
 }
 
 impl std::fmt::Debug for ScrubScratch {
@@ -699,6 +701,7 @@ impl ScrubScratch {
             names: Names::default(),
             unit_names: walk::UnitNames::default(),
             pending: Vec::new(),
+            blanks: field::BlankCache::default(),
         }
     }
 
@@ -736,6 +739,7 @@ impl ScrubScratch {
         lease::trim(&mut self.keys.joined);
         lease::trim(&mut self.keys.levels);
         self.spellings.trim();
+        self.blanks.trim();
     }
 }
 
@@ -2103,6 +2107,9 @@ impl Scrubber {
         // character each.
         let mut written = Written::default();
         written.coded = scratch.coded;
+        if written.coded {
+            written.blanks = std::mem::take(&mut scratch.blanks);
+        }
         let secret = match secrets {
             Secrets::Read(name) => {
                 through_shadow(text, &mut written, report, |read, written, report| {
@@ -2123,6 +2130,9 @@ impl Scrubber {
             let current = out.as_deref().unwrap_or(text);
             let settled = self.resolve_held(current, &mut written, Some(&unit), report);
             out = settled.or(out);
+        }
+        if written.coded {
+            scratch.blanks = std::mem::take(&mut written.blanks);
         }
         if out.is_some() {
             report.set_changed();
