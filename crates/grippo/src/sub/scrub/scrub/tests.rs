@@ -10813,8 +10813,8 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
 
 /// A credential name in JSON held in a JSON string, its `\u` escape, a `\!` at its end or a
 /// terminal code doubled by the outer string, masks through the text layer as through the JSON
-/// layer, and a second scrub changes nothing. A doubled escape that spells no term, and one
-/// outside such a string, keep their text.
+/// layer, and a second scrub changes nothing. A doubled escape that spells no term, and a
+/// doubled terminal code outside such a string, keep their text.
 #[test]
 fn a_name_in_json_held_in_a_string_reads_its_doubled_escapes() {
     const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
@@ -10845,15 +10845,14 @@ fn a_name_in_json_held_in_a_string_reads_its_doubled_escapes() {
     let user = r#"{"msg":"{\"user\\u0041\":\"S3cretValue123\"}"}"#;
     assert_eq!(text(user), None);
     assert_eq!(json(user), None);
-    // Outside a string, `\\!` is an escaped `\` and a bare `!`, and `\\u001b[1m` opens no code.
-    assert_eq!(text(r"password\\!=S3cretValue123"), None);
+    // Outside a string, `\\u001b[1m` opens no code.
     assert_eq!(text(r"pass\\u001b[1mword=S3cretValue123"), None);
 }
 
 /// A quoted credential name holding a character no bare key holds, at its end or inside it,
 /// masks as JSON reads the name, to its opening quote: through the text layer in either quote
 /// and in JSON held in a string, and through the JSON layer. A second scrub changes nothing. Such
-/// a name that spells no term, and a bare name before `!=`, keep their text.
+/// a name that spells no term keeps its text.
 #[test]
 fn a_quoted_name_reads_to_its_opening_quote() {
     const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
@@ -10911,9 +10910,153 @@ fn a_quoted_name_reads_to_its_opening_quote() {
         format!(r#"{{"user!":"{v}"}}"#),
         format!(r#"{{"msg":"{{\"user!\":\"{v}\"}}"}}"#),
         format!("'user name!'='{v}'"),
-        format!("password!={v}"),
     ] {
         assert_eq!(text(&line), None, "{line:?}");
+    }
+}
+
+/// A bare credential name ending in punctuation masks the value after its separator, a
+/// comparison's `!=` included, as a credential in a comparison is still one. A second scrub
+/// changes nothing. Prose before a colon, a name that spells no term, a comparison of no
+/// credential, and a PAM module's `(service:auth):` keep their text.
+#[test]
+fn a_bare_name_ending_in_punctuation_masks_its_value() {
+    const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
+    let v = "S3cretValue123"; // nosemgrep gitleaks:allow
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let mut text = |t: &str| {
+        s.scrub_text_with(t.as_bytes(), &mut scratch, &mut report)
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    for key in [
+        "password#=",
+        "password?: ",
+        "password@: ",
+        "password!=",
+        "password!!=",
+        "x password~=",
+        r"password\\!=",
+        "password != ",
+    ] {
+        let line = format!("{key}{v}");
+        let want = format!("{key}{M}");
+        assert_eq!(text(&line).as_deref(), Some(want.as_str()), "{line:?}");
+        assert_eq!(text(&want), None, "{want:?}");
+    }
+    for line in [
+        format!("Did not pass: {v}"),
+        format!("Forgot password? Click here: {v}"),
+        format!("user!={v}"),
+        "status!=200".to_owned(),
+        "sshd[331]: pam_unix(sshd:auth): authentication failure; logname= uid=0".to_owned(),
+        "sshd[331]: pam_unix(sshd:auth): check pass; user unknown".to_owned(),
+        "vsftpd[463]: pam_listfile(vsftpd:auth): Refused user root".to_owned(),
+    ] {
+        assert_eq!(text(&line), None, "{line:?}");
+    }
+}
+
+/// A quoted credential name holding `:` or `=` takes the separator after its closing quote,
+/// never one inside it, through the text layer in either quote and in JSON held in a string,
+/// and through the JSON layer. A second scrub changes nothing. A pair inside a quoted value,
+/// and a separator inside a value, read as before.
+#[test]
+fn a_separator_inside_a_quoted_name_is_part_of_it() {
+    const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
+    let v = "S3cretValue123"; // nosemgrep gitleaks:allow
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let mut text = |t: &str| {
+        s.scrub_text_with(t.as_bytes(), &mut scratch, &mut report)
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    let json = |t: &str| {
+        s.scrub_json(t.as_bytes())
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    for (line, want) in [
+        (
+            format!(r#"{{"password:":"{v}"}}"#),
+            format!(r#"{{"password:":"{M}"}}"#),
+        ),
+        (
+            format!(r#"{{"my password:":"{v}"}}"#),
+            format!(r#"{{"my password:":"{M}"}}"#),
+        ),
+        (
+            format!(r#"{{"a:b":"c","password:":"{v}"}}"#),
+            format!(r#"{{"a:b":"c","password:":"{M}"}}"#),
+        ),
+        (
+            format!(r#"{{"msg":"{{\"password:\":\"{v}\"}}"}}"#),
+            format!(r#"{{"msg":"{{\"password:\":\"{M}\"}}"}}"#),
+        ),
+    ] {
+        assert_eq!(text(&line).as_deref(), Some(want.as_str()), "{line:?}");
+        assert_eq!(json(&line).as_deref(), Some(want.as_str()), "{line:?}");
+        assert_eq!(text(&want), None, "{want:?}");
+        assert_eq!(json(&want), None, "{want:?}");
+    }
+    for (line, want) in [
+        (
+            format!(r#""password="="{v}""#),
+            format!(r#""password="="{M}""#),
+        ),
+        (
+            format!(r#""password:"="{v}""#),
+            format!(r#""password:"="{M}""#),
+        ),
+        (format!("'password:'='{v}'"), format!("'password:'='{M}'")),
+        (
+            format!(r#"{{"msg":"password: {v}"}}"#),
+            format!(r#"{{"msg":"password: {M}"}}"#),
+        ),
+        (
+            format!(r#"msg="Note: password: {v}""#),
+            format!(r#"msg="Note: password: {M}""#),
+        ),
+    ] {
+        assert_eq!(text(&line).as_deref(), Some(want.as_str()), "{line:?}");
+        assert_eq!(text(&want), None, "{want:?}");
+    }
+    for line in [
+        format!(r#"{{"user:":"{v}"}}"#),
+        r#"{"time":"12:30","user":"bob"}"#.to_owned(),
+    ] {
+        assert_eq!(text(&line), None, "{line:?}");
+    }
+}
+
+/// A credential name in typographic quotes reads to its opening quote as one in `"` does, in each
+/// pairing languages write, with a `:` inside it taking the separator after the closing quote. A
+/// second scrub changes nothing. Such a name that spells no term keeps its text.
+#[test]
+fn a_name_in_typographic_quotes_reads_as_a_quoted_name() {
+    const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
+    let v = "S3cretValue123"; // nosemgrep gitleaks:allow
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let mut text = |t: &str| {
+        s.scrub_text_with(t.as_bytes(), &mut scratch, &mut report)
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    for (open, close) in [
+        ('\u{201c}', '\u{201d}'),
+        ('\u{2018}', '\u{2019}'),
+        ('\u{201e}', '\u{201c}'),
+        ('\u{ab}', '\u{bb}'),
+        ('\u{bb}', '\u{ab}'),
+        ('\u{300c}', '\u{300d}'),
+    ] {
+        for name in ["password", "password!", "my password!", "password:"] {
+            let line = format!("{open}{name}{close}: {v}");
+            let want = format!("{open}{name}{close}: {M}");
+            assert_eq!(text(&line).as_deref(), Some(want.as_str()), "{line:?}");
+            assert_eq!(text(&want), None, "{want:?}");
+        }
+        let user = format!("{open}user!{close}: {v}");
+        assert_eq!(text(&user), None, "{user:?}");
     }
 }
 
