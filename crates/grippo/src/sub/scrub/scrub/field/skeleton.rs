@@ -234,7 +234,7 @@ fn holds_json(bytes: &[u8]) -> bool {
 /// literals or arrays of them before it, as `[1, "` and `[[], "` open.
 fn json_start(bytes: &[u8], mut from: usize) -> Option<usize> {
     while let Some(found) = memchr::memchr2(b'{', b'[', &bytes[from..]) {
-        match string_after(bytes, from + found) {
+        match string_after(bytes, from + found, b"\"") {
             Ok(()) => return Some(from + found),
             Err(stop) => from = stop,
         }
@@ -368,7 +368,7 @@ impl<'b> JsonSpans<'b> {
             } else if !self.nested && matches!(b, b'{' | b'[') {
                 // Inside held JSON every bracket counts, so its `]` or `}` closes only itself.
                 self.inner += usize::from(
-                    self.inner > 0 || bytes[skip_space(bytes, self.walked)..].starts_with(b"\\\""),
+                    self.inner > 0 || string_after(bytes, self.walked - 1, b"\\\"").is_ok(),
                 );
             } else if !self.nested && matches!(b, b'}' | b']') {
                 self.inner = self.inner.saturating_sub(1);
@@ -377,18 +377,19 @@ impl<'b> JsonSpans<'b> {
     }
 }
 
-/// Reads on from the `{` or `[` at `open` to its first string, through the
-/// numbers, literals and arrays of them an array may hold before it. `Err`
-/// holds where the read stopped, past `open`, so a search goes on from there
-/// and reads each byte at most twice.
-fn string_after(bytes: &[u8], open: usize) -> Result<(), usize> {
+/// Reads on from the `{` or `[` at `open` to its first string, opening with
+/// `quote`, through the numbers, literals and arrays of them an array may hold
+/// before it. `Err` holds where the read stopped, past `open`, so a search goes
+/// on from there and reads each byte at most twice. JSON held in a string opens
+/// its strings with `\"`.
+fn string_after(bytes: &[u8], open: usize, quote: &[u8]) -> Result<(), usize> {
     let mut at = skip_space(bytes, open + 1);
     // Arrays opened past `open` and not yet closed.
     let mut depth = 0_usize;
     loop {
         // At a value.
         let after = match bytes.get(at) {
-            Some(b'"') => return Ok(()),
+            _ if bytes[at..].starts_with(quote) => return Ok(()),
             _ if bytes[open] == b'{' => return Err(at),
             Some(b'[') => {
                 depth += 1;

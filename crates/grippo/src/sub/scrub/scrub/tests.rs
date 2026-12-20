@@ -11408,6 +11408,15 @@ fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
             format!(r#"{{"msg":"{{\"a\":[[1],[]],\"m\":\"x\\n{akia} y\"}}"}}"#),
             format!(r#"{{"msg":"{{\"a\":[[1],[]],\"m\":\"x\\n{aws} y\"}}"}}"#),
         ),
+        // Held JSON may open with an array of numbers, literals or arrays before its string.
+        (
+            format!(r#"{{"msg":"[1, \"x\\t{akia} y\"]"}}"#),
+            format!(r#"{{"msg":"[1, \"x\\t{aws} y\"]"}}"#),
+        ),
+        (
+            format!(r#"{{"msg":"[[], null,\"x\\r{akia} y\"]"}}"#),
+            format!(r#"{{"msg":"[[], null,\"x\\r{aws} y\"]"}}"#),
+        ),
     ] {
         let out = s
             .scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
@@ -11435,6 +11444,7 @@ fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
     // A `\\t` in a JSON string is a `\` and a `t`, as is a `\\\\t` in JSON held in a string.
     for text in [
         format!(r#"{{"p":"C:\\t{akia} y"}}"#),
+        format!(r#"{{"p":"[1] C:\\t{akia} y"}}"#),
         format!(r#"{{"msg":"{{\"p\":\"C:\\\\t{akia} y\"}}"}}"#),
     ] {
         assert_eq!(
