@@ -20,6 +20,7 @@ mod framing;
 mod gil;
 mod grok;
 mod indices;
+mod layout;
 mod mapping;
 mod matcherset;
 mod paths;
