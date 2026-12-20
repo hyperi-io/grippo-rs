@@ -26,13 +26,13 @@ use bench_harness::{Arm, select, warm_throwaway};
 
 /// A shape of record: how many fields, and flat or nested.
 #[derive(Clone)]
-struct Shape {
-    name: &'static str,
-    fields: std::ops::RangeInclusive<usize>,
-    nested: bool,
+pub struct Shape {
+    pub name: &'static str,
+    pub fields: std::ops::RangeInclusive<usize>,
+    pub nested: bool,
 }
 
-const SHAPES: [Shape; 3] = [
+pub const SHAPES: [Shape; 3] = [
     Shape {
         name: "flat15",
         fields: 12..=20,
@@ -51,7 +51,7 @@ const SHAPES: [Shape; 3] = [
 ];
 
 /// Each JSON record of the corpus that has the shape.
-fn records(shape: &Shape) -> Vec<Vec<u8>> {
+pub fn records(shape: &Shape) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     corpus::for_each_record_of(&["json", "ndjson"], |r| {
         let Some(fields) = json_fields::fields(r.bytes) else {

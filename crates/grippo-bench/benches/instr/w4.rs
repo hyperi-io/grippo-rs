@@ -24,7 +24,7 @@ use grippo_testkit::corpus;
 use crate::sizes;
 use bench_harness::{Arm, select};
 
-const FILTERS: [&str; 12] = [
+pub const FILTERS: [&str; 12] = [
     r#"Event.System.EventID == "1""#,
     r#"Event.System.EventID == "10""#,
     r#"Event.System.EventID == "3""#,
@@ -39,10 +39,10 @@ const FILTERS: [&str; 12] = [
     r#"has(Event.EventData) && Event.System.Channel.contains("Sysmon")"#,
 ];
 
-const MASK: &str = "[[rules]]\nid = \"host\"\nregex = '''(win-dc-[0-9]+)'''\n";
+pub const MASK: &str = "[[rules]]\nid = \"host\"\nregex = '''(win-dc-[0-9]+)'''\n";
 
 /// Each Sysmon event of the corpus.
-fn events() -> &'static [Vec<u8>] {
+pub fn events() -> &'static [Vec<u8>] {
     let mut out = Vec::new();
     corpus::for_each_record("xml-lines", |r| {
         if r.bytes.starts_with(b"<Event") {

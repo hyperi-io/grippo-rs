@@ -16,7 +16,8 @@
 //! - `firstloop-X`: the same twelve as separate programs, run in order until one takes the record.
 //! - `numeric12-X`: twelve `int(column) >` filters on one integer column, as one set. On raw JSON
 //!   and `Fields` the records are every flat record of the first field's group, at the column of
-//!   most distinct values, and each filter takes some of them and not all.
+//!   most distinct values. On `xml` they are every Sysmon event, at `EventID`. Each filter takes
+//!   some of the records and not all.
 //! - `sepN-X`: N of those filters, 1, 2, 4 and 8, each its own program, so each
 //!   reads the column for itself.
 //! - `rowsfirst-X`: eight `==` rows on the first field, then two filters on the
@@ -52,14 +53,22 @@ use bench_harness::{Arm, Iteration, select, select_all};
 
 /// The flat JSON records of the corpus that share the most common first field, and
 /// the integer column they all hold.
-struct Flat {
-    raw: Vec<&'static [u8]>,
-    parsed: Vec<Fields<'static>>,
+pub struct Flat {
+    pub raw: Vec<&'static [u8]>,
+    pub parsed: Vec<Fields<'static>>,
     /// The first record's fields, read from its JSON.
-    head: Vec<Field>,
-    first: String,
-    column: String,
-    thresholds: Vec<i64>,
+    pub head: Vec<Field>,
+    pub first: String,
+    pub column: String,
+    pub thresholds: Vec<i64>,
+}
+
+/// Twelve thresholds spread over the sorted distinct `values`, so a filter `column > threshold`
+/// takes some records and not all.
+fn spread_thresholds(values: &[i64]) -> Vec<i64> {
+    (1..=12)
+        .map(|i| values[(values.len() - 1) * i / 13])
+        .collect()
 }
 
 /// Whether `name` reads as a CEL identifier.
@@ -98,7 +107,7 @@ fn flat_by_first(
 /// the column is the integer one they share with the most distinct values, so a numeric filter
 /// takes some of the records and not the rest. Without it the column is the first integer one
 /// they share, which the records of 12 to 20 fields all hold at one value.
-fn flat(spread: bool) -> Flat {
+pub fn flat(spread: bool) -> Flat {
     let (first, mut records) = flat_by_first(|fields| (12..=20).contains(&fields.len()))
         .into_iter()
         .max_by_key(|(_, records)| records.len())
@@ -142,9 +151,7 @@ fn flat(spread: bool) -> Flat {
         !spread || values.len() > 1,
         "the records hold one value of {column}"
     );
-    let thresholds = (1..=12)
-        .map(|i| values[(values.len() - 1) * i / 13])
-        .collect();
+    let thresholds = spread_thresholds(&values);
     let raw: Vec<&'static [u8]> = records.into_iter().map(|(bytes, _)| bytes).collect();
     select_all(&raw);
     let ndjson = Ndjson::new();
@@ -167,7 +174,7 @@ fn flat(spread: bool) -> Flat {
 }
 
 /// Each Sysmon event of the corpus whose `EventID` is 1.
-fn xml_events() -> Vec<&'static [u8]> {
+pub fn xml_events() -> Vec<&'static [u8]> {
     let is_one = Program::compile(r#"Event.System.EventID == "1""#).unwrap();
     let mut out = Vec::new();
     corpus::for_each_record("xml-lines", |r| {
@@ -178,6 +185,31 @@ fn xml_events() -> Vec<&'static [u8]> {
     });
     assert!(!out.is_empty(), "the corpus has no Sysmon event 1");
     out
+}
+
+/// Every Sysmon event of the corpus, whose `EventID`s run across a dozen values.
+pub fn xml_all() -> Vec<&'static [u8]> {
+    let mut out = Vec::new();
+    corpus::for_each_record("xml-lines", |r| {
+        if r.bytes.starts_with(b"<Event") {
+            select(r.bytes);
+            out.push(Vec::leak(r.bytes.to_vec()) as &'static [u8]);
+        }
+    });
+    assert!(!out.is_empty(), "the corpus has no Sysmon event");
+    out
+}
+
+/// An event's `Event.System.EventID`, read with `roxmltree`, which the crate under test doesn't
+/// use to read a record.
+pub fn event_id(event: &[u8]) -> Option<i64> {
+    let doc = roxmltree::Document::parse(std::str::from_utf8(event).ok()?).ok()?;
+    let system = doc
+        .root_element()
+        .children()
+        .find(|n| n.has_tag_name("System"))?;
+    let id = system.children().find(|n| n.has_tag_name("EventID"))?;
+    id.text()?.trim().parse().ok()
 }
 
 /// The eleven filters of W4's twelve that follow its first.
@@ -216,13 +248,11 @@ impl Kindof {
 }
 
 /// The filter texts of one arm family on one record kind.
-fn texts(family: &str, kind: Kindof, flat: &Flat) -> Vec<String> {
+fn texts(family: &str, kind: Kindof, source: &Source) -> Vec<String> {
+    let flat = &source.flat;
     let numeric = |n: usize| -> Vec<String> {
         (0..n)
-            .map(|i| match kind {
-                Kindof::Xml => format!("int(Event.System.EventID) > {i}"),
-                _ => format!("int({}) > {}", flat.column, flat.thresholds[i]),
-            })
+            .map(|i| format!("int({}) > {}", source.column, source.thresholds[i]))
             .collect()
     };
     match family {
@@ -245,14 +275,33 @@ struct Source {
     kind: Kindof,
     flat: Flat,
     xml: Option<Vec<&'static [u8]>>,
+    /// The column a numeric filter reads, and its thresholds.
+    column: String,
+    thresholds: Vec<i64>,
 }
 
 impl Source {
+    /// With `spread`, a numeric filter takes some of the records and not the rest: on XML the
+    /// records are every Sysmon event, read at `EventID`, and otherwise the flat records of
+    /// [`flat`].
     fn new(kind: Kindof, spread: bool) -> Self {
+        let flat = flat(spread);
+        let xml = (kind == Kindof::Xml).then(|| if spread { xml_all() } else { xml_events() });
+        let (column, thresholds) = match &xml {
+            Some(events) if spread => {
+                let ids: BTreeSet<i64> = events.iter().filter_map(|e| event_id(e)).collect();
+                let ids: Vec<i64> = ids.into_iter().collect();
+                assert!(ids.len() > 1, "the events hold one EventID");
+                ("Event.System.EventID".to_owned(), spread_thresholds(&ids))
+            }
+            _ => (flat.column.clone(), flat.thresholds.clone()),
+        };
         Self {
             kind,
-            flat: flat(spread),
-            xml: (kind == Kindof::Xml).then(xml_events),
+            flat,
+            xml,
+            column,
+            thresholds,
         }
     }
 
@@ -296,7 +345,7 @@ impl Source {
 fn filter_work(family: &'static str, kind: Kindof) -> (usize, impl FnMut(usize) -> u64 + 'static) {
     let numeric = family == "numeric12" || family.starts_with("sep");
     let source = Source::new(kind, numeric);
-    let texts = texts(family, kind, &source.flat);
+    let texts = texts(family, kind, &source);
     let first = family.starts_with("first");
     let mut options = Options::default();
     // A bare `has(name)` is refused without it.
@@ -338,7 +387,7 @@ fn filter_work(family: &'static str, kind: Kindof) -> (usize, impl FnMut(usize) 
             );
         }
     }
-    if numeric && kind != Kindof::Xml {
+    if numeric {
         // A filter that takes every record or none can break and leave the digest as it was.
         let mut taken = vec![0_usize; texts.len()];
         for i in 0..source.len() {
@@ -513,7 +562,7 @@ fn big_syslog() -> Vec<u8> {
 }
 
 /// Each flat JSON record of the corpus with `fields` fields.
-fn records_with(fields: std::ops::RangeInclusive<usize>, longest: usize) -> Vec<Vec<u8>> {
+pub fn records_with(fields: std::ops::RangeInclusive<usize>, longest: usize) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     corpus::for_each_record_of(&["json", "ndjson"], |r| {
         if r.bytes.len() <= longest
@@ -529,7 +578,7 @@ fn records_with(fields: std::ops::RangeInclusive<usize>, longest: usize) -> Vec<
 
 /// The 64 shortest flat JSON records of the corpus with 3 to 8 fields. None runs
 /// to 64 bytes: they are the closest the corpus has.
-fn shortest_flat() -> Vec<Vec<u8>> {
+pub fn shortest_flat() -> Vec<Vec<u8>> {
     let mut all = records_with(3..=8, usize::MAX);
     all.sort_by_key(Vec::len);
     all.truncate(64);
