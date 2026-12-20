@@ -128,8 +128,8 @@ Regexes and word lists
 
 Grok
 
-- A short job over lines only the regex can read takes more instructions than the regex crate. `cold-5424-stray` builds `^%{SYSLOG5424LINE}$` and reads 64 lines that end in a byte that isn't UTF-8. It takes 40.4M instructions against 5.45M for the regex crate. About 35M of that is the parser's needs tables, built by the first line that asks once the steps stop settling lines.
-- The same lines in a loop (`rfc5424-stray`) take 35,040 instructions a line against 34,595, so the loss is that one build. Buying the lazy DFA before the dense one left the count within 0.1% from 8 to 20,000 lines.
+- A short job over lines only the regex can read takes more instructions than the regex crate. `cold-5424-stray` builds `^%{SYSLOG5424LINE}$` and reads 64 lines that end in a byte that isn't UTF-8. It takes 7.21M instructions against 5.45M for the regex crate, down from 40.4M when the needs tables built on the 33rd line.
+- The rest is the regex's own DFA. The count jumps 4.1M between 16 and 32 lines where it buys it, and each line before that takes about 56K against about 35K after. The same lines in a loop (`rfc5424-stray`) take 34,733 instructions a line against 34,595. Buying the lazy DFA before the dense one left the count within 0.1% from 8 to 20,000 lines.
 
 Formats and streams
 
