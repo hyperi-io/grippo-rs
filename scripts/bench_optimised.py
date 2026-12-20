@@ -571,8 +571,8 @@ def compare(
     """Print B against A a row and return whether every row held.
 
     A control row holds when B is within the wider spread of the two, or
-    `NOISE_FLOOR` where counting instructions. Any other row holds when B is
-    within `--gate` percent of A, for a change read against the gate.
+    `NOISE_FLOOR` where counting instructions. Any other row holds unless B
+    adds more than `GATE` percent to A, so a faster row always holds.
     """
     held = True
     floor = 0.0 if unit == "elapsed" else NOISE_FLOOR
@@ -583,7 +583,7 @@ def compare(
         change = 100 * (b - a) / a if a else 0.0
         reach = max(wide_a, wide_b, floor)
         limit = reach if control else GATE
-        ok = abs(change) <= limit
+        ok = abs(change) <= limit if control else change <= limit
         held &= ok
         print(
             f"| {arm} | {shown(a, unit)} | {shown(b, unit)} | {change:+.3f}% "
