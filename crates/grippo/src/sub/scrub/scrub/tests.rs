@@ -11015,8 +11015,8 @@ fn a_json_escape_before_a_value_reads_as_a_word_boundary() {
 }
 
 /// A JSON object or array opens with `{` or `[` and a string, blanks between
-/// them or not, or `[` and numbers or literals before the string, so its `\n`,
-/// `\r` and `\t` escapes read as blanks either way.
+/// them or not, or `[` and numbers, literals or arrays of them before the
+/// string, so its `\n`, `\r` and `\t` escapes read as blanks either way.
 #[test]
 fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
     let s = Scrubber::bundled().unwrap();
@@ -11044,6 +11044,19 @@ fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
             r#"[null,-1.5e3 , true,"x\nAKIAZ7Q2XW4RT6YP3MNB y"]"#.to_owned(), // nosemgrep gitleaks:allow
             format!(r#"[null,-1.5e3 , true,"x\n{aws} y"]"#),
         ),
+        // An array whose first members are arrays, empty or of numbers.
+        (
+            r#"[[], "x\tAKIAZ7Q2XW4RT6YP3MNB y"]"#.to_owned(), // nosemgrep gitleaks:allow
+            format!(r#"[[], "x\t{aws} y"]"#),
+        ),
+        (
+            r#"[[1, [2]], "x\tAKIAZ7Q2XW4RT6YP3MNB y"]"#.to_owned(), // nosemgrep gitleaks:allow
+            format!(r#"[[1, [2]], "x\t{aws} y"]"#),
+        ),
+        (
+            r#"[1, [2], "x\nAKIAZ7Q2XW4RT6YP3MNB y"]"#.to_owned(), // nosemgrep gitleaks:allow
+            format!(r#"[1, [2], "x\n{aws} y"]"#),
+        ),
     ] {
         let out = s
             .scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
@@ -11056,10 +11069,11 @@ fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
     }
     // A bracket with no string after it opens no JSON, so `\t` stays a path's.
     for text in [
-        r"{ C:\tAKIAZ7Q2XW4RT6YP3MNB y",      // nosemgrep gitleaks:allow
-        r"[ x ] C:\tAKIAZ7Q2XW4RT6YP3MNB y",  // nosemgrep gitleaks:allow
-        r"[1] C:\tAKIAZ7Q2XW4RT6YP3MNB y",    // nosemgrep gitleaks:allow
-        r"[1, x] C:\tAKIAZ7Q2XW4RT6YP3MNB y", // nosemgrep gitleaks:allow
+        r"{ C:\tAKIAZ7Q2XW4RT6YP3MNB y",        // nosemgrep gitleaks:allow
+        r"[ x ] C:\tAKIAZ7Q2XW4RT6YP3MNB y",    // nosemgrep gitleaks:allow
+        r"[1] C:\tAKIAZ7Q2XW4RT6YP3MNB y",      // nosemgrep gitleaks:allow
+        r"[1, x] C:\tAKIAZ7Q2XW4RT6YP3MNB y",   // nosemgrep gitleaks:allow
+        r"[[1], x] C:\tAKIAZ7Q2XW4RT6YP3MNB y", // nosemgrep gitleaks:allow
     ] {
         assert_eq!(
             s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report),

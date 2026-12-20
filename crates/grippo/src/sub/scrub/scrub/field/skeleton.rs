@@ -208,23 +208,58 @@ fn blanks(bytes: &[u8]) -> impl Iterator<Item = Range<usize>> {
 }
 
 /// Whether `bytes` holds a JSON object or array with a string in it, as `{"`,
-/// `["`, either with blanks before the `"`, or `[` and numbers or literals
-/// before it, as `[1, "` opens.
+/// `["`, either with blanks before the `"`, or `[` and numbers, literals or
+/// arrays of them before it, as `[1, "` and `[[], "` open.
 fn holds_json(bytes: &[u8]) -> bool {
-    // A bracket ends any run of blanks or scalars, so each byte is read at most twice.
-    memchr::memchr2_iter(b'{', b'[', bytes).any(|i| {
-        let mut at = skip_space(bytes, i + 1);
-        while bytes[i] == b'['
-            && let len @ 1.. = scalar_len(&bytes[at..])
-        {
-            at = skip_space(bytes, at + len);
-            if bytes.get(at) != Some(&b',') {
-                return false;
+    let mut from = 0;
+    while let Some(found) = memchr::memchr2(b'{', b'[', &bytes[from..]) {
+        match string_after(bytes, from + found) {
+            Ok(()) => return true,
+            Err(stop) => from = stop,
+        }
+    }
+    false
+}
+
+/// Reads on from the `{` or `[` at `open` to its first string, through the
+/// numbers, literals and arrays of them an array may hold before it. `Err`
+/// holds where the read stopped, past `open`, so a search goes on from there
+/// and reads each byte at most twice.
+fn string_after(bytes: &[u8], open: usize) -> Result<(), usize> {
+    let mut at = skip_space(bytes, open + 1);
+    // Arrays opened past `open` and not yet closed.
+    let mut depth = 0_usize;
+    loop {
+        // At a value.
+        let after = match bytes.get(at) {
+            Some(b'"') => return Ok(()),
+            _ if bytes[open] == b'{' => return Err(at),
+            Some(b'[') => {
+                depth += 1;
+                at = skip_space(bytes, at + 1);
+                continue;
             }
+            // The close of an empty array.
+            Some(b']') if depth > 0 => {
+                depth -= 1;
+                at + 1
+            }
+            _ => match scalar_len(&bytes[at..]) {
+                0 => return Err(at),
+                len => at + len,
+            },
+        };
+        // After a value: each `]` closes a nested array, then `,` leads to the next value.
+        at = skip_space(bytes, after);
+        while depth > 0 && bytes.get(at) == Some(&b']') {
+            depth -= 1;
             at = skip_space(bytes, at + 1);
         }
-        bytes.get(at) == Some(&b'"')
-    })
+        if bytes.get(at) != Some(&b',') {
+            return Err(at);
+        }
+        at = skip_space(bytes, at + 1);
+    }
 }
 
 /// The length of the JSON number, `true`, `false` or `null` at the start of `bytes`, or 0.
