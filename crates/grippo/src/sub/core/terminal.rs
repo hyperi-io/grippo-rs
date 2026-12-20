@@ -22,18 +22,18 @@ pub(crate) const ESC: u8 = 0x1b;
 /// Whether `b` is a parameter byte of a control sequence, which come before
 /// its intermediate bytes. `:` and `=` are left out, so a separator is never
 /// read into a code.
-const fn is_param(b: u8) -> bool {
+pub(crate) const fn is_param(b: u8) -> bool {
     matches!(b, b'0'..=b'9' | b';' | b'<' | b'>' | b'?')
 }
 
 /// Whether `b` is an intermediate byte, which come before the final byte.
-const fn is_intermediate(b: u8) -> bool {
+pub(crate) const fn is_intermediate(b: u8) -> bool {
     matches!(b, 0x20..=0x2f)
 }
 
 /// Whether `b` ends a control sequence. `\`, which no terminal uses, is left
 /// out, so an escape in the text never reads as the end of a code.
-const fn is_final(b: u8) -> bool {
+pub(crate) const fn is_final(b: u8) -> bool {
     matches!(b, 0x40..=0x5b | 0x5d..=0x7e)
 }
 
@@ -44,11 +44,22 @@ pub(crate) fn code_len(bytes: &[u8]) -> usize {
     let [ESC, b'[', rest @ ..] = bytes else {
         return 0;
     };
-    let params = rest.iter().take_while(|&&b| is_param(b)).count();
-    let tail = &rest[params..];
+    match sequence_len(rest) {
+        0 => 0,
+        len => 2 + len,
+    }
+}
+
+/// The length of the parameter, intermediate and final bytes at the start of
+/// `bytes`, the rest of a control sequence after its `ESC [`, or 0 when no
+/// final byte ends them.
+#[inline]
+pub(crate) fn sequence_len(bytes: &[u8]) -> usize {
+    let params = bytes.iter().take_while(|&&b| is_param(b)).count();
+    let tail = &bytes[params..];
     let inter = tail.iter().take_while(|&&b| is_intermediate(b)).count();
     match tail.get(inter) {
-        Some(&b) if is_final(b) => 3 + params + inter,
+        Some(&b) if is_final(b) => params + inter + 1,
         _ => 0,
     }
 }

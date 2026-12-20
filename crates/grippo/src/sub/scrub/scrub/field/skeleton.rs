@@ -27,6 +27,7 @@ use unicode_security::confusable_detection::skeleton as confusable;
 
 use super::{InQuote, is_ignorable};
 use crate::sub::core::space::skip_space;
+use crate::sub::core::terminal::{is_final, is_intermediate, is_param, sequence_len};
 use crate::sub::scrub::scrub::classes::{class_ranges, range_of};
 
 /// The combining marks, which a skeleton drops.
@@ -92,41 +93,18 @@ const fn code_open(bytes: &[u8]) -> usize {
     }
 }
 
-/// Whether `b` ends a control sequence. `\`, which no terminal uses, is left
-/// out, so it never reads the start of a JSON-escaped ESC into the code before it.
-const fn is_final(b: u8) -> bool {
-    matches!(b, 0x40..=0x5b | 0x5d..=0x7e)
-}
-
 /// The length of the terminal code at the start of `bytes`, or 0: a complete
 /// control sequence, which draws no text, as a colour `ESC [ 31 m` or an
 /// erase `ESC [ K` is, its ESC raw or JSON-escaped.
 #[inline]
 pub(in crate::sub::scrub::scrub) fn code_len(bytes: &[u8]) -> usize {
-    let open = code_open(bytes);
-    if open == 0 {
-        return 0;
+    match code_open(bytes) {
+        0 => 0,
+        open => match sequence_len(&bytes[open..]) {
+            0 => 0,
+            len => open + len,
+        },
     }
-    let mut at = open;
-    for held in [is_param, is_intermediate] {
-        at += bytes[at..].iter().take_while(|&&b| held(b)).count();
-    }
-    match bytes.get(at) {
-        Some(&b) if is_final(b) => at + 1,
-        _ => 0,
-    }
-}
-
-/// Whether `b` is a parameter byte of a control sequence, which come before
-/// its intermediate bytes. `:` and `=` are left out, so a separator is never
-/// read into a code.
-const fn is_param(b: u8) -> bool {
-    matches!(b, b'0'..=b'9' | b';' | b'<' | b'>' | b'?')
-}
-
-/// Whether `b` is an intermediate byte of a control sequence, which come before its final byte.
-const fn is_intermediate(b: u8) -> bool {
-    matches!(b, 0x20..=0x2f)
 }
 
 /// The length of the terminal code, as [`code_len`] reads one, ending `bytes`, or 0. In a `\"`
