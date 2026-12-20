@@ -5311,6 +5311,31 @@ fn a_flag_names_its_argument_alike_in_a_list_and_a_command_line() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+    // A list can't tell a route from a secret by its content, so the item after a slash
+    // credential flag masks in any list, and a list with no such flag keeps its items.
+    let s = Scrubber::bundled().unwrap();
+    let json = |t: &str| {
+        s.scrub_json(t.as_bytes())
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    let m = "[CREDENTIAL_FIELD_REDACTED]";
+    for (line, want) in [
+        (
+            r#"["/password", "/reset"]"#,
+            format!(r#"["/password", "{m}"]"#),
+        ),
+        (
+            r#"["/c", "/password", "/s3cret"]"#,
+            format!(r#"["/c", "/password", "{m}"]"#),
+        ),
+        (
+            r#"{"msg":"password: 'abc"}"#,
+            format!(r#"{{"msg":"password: {m}"}}"#),
+        ),
+    ] {
+        assert_eq!(json(line).as_deref(), Some(want.as_str()), "{line}");
+    }
+    assert_eq!(json(r#"{"routes":["/api", "/reset"]}"#), None);
 }
 
 /// curl's `-u`, `--user`, `-U` and `--proxy-user` name a `user:password`
