@@ -73,9 +73,8 @@ pub(super) fn escape_before(text: &str) -> usize {
 
 /// Whether the `\` ending `bytes` escapes what follows it: of a run of `\`,
 /// the last does only when the run is odd.
-fn escapes(bytes: &[u8]) -> bool {
-    let run = bytes.iter().rev().take_while(|&&b| b == b'\\').count();
-    !run.is_multiple_of(2)
+pub(super) fn escapes(bytes: &[u8]) -> bool {
+    !super::backslash_run(bytes).is_multiple_of(2)
 }
 
 /// The length of the `\uXXXX` escape at the start of `text`, or 0.

@@ -10714,6 +10714,23 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
             r#"{"msg":"{\"sec\\tret\":\"hunter2Xy9\"}"}"#,
             format!(r#"{{"msg":"{{\"sec\\tret\":\"{M}\"}}"}}"#),
         ),
+        // A name ending in an escaped backslash, its closing quote unescaped, at either depth.
+        (
+            r#"{"pass\\":"S3cretValue123"}"#, // nosemgrep gitleaks:allow
+            format!(r#"{{"pass\\":"{M}"}}"#),
+        ),
+        (
+            r#"{"msg":"{\"pass\\\\\":\"S3cretValue123\"}"}"#, // nosemgrep gitleaks:allow
+            format!(r#"{{"msg":"{{\"pass\\\\\":\"{M}\"}}"}}"#),
+        ),
+        (
+            r#"{"pa\\x73sword":"S3cretValue123"}"#, // nosemgrep gitleaks:allow
+            format!(r#"{{"pa\\x73sword":"{M}"}}"#),
+        ),
+        // A name ending in a backslash before punctuation.
+        (r"password\!=S3cretValue123", format!(r"password\!={M}")), // nosemgrep gitleaks:allow
+        (r"password\\=S3cretValue123", format!(r"password\\={M}")), // nosemgrep gitleaks:allow
+        (r"api\_key\!=S3cretValue123", format!(r"api\_key\!={M}")), // nosemgrep gitleaks:allow
     ];
     let kept = [
         "GET /a/%70assword/b?x=1",
@@ -10725,9 +10742,11 @@ fn a_name_spelled_with_escapes_masks_as_written_plain() {
         "pass%7word=hunter2Xy9",
         "%7assword=hunter2Xy9",
         // `\s` and `\w` escape nothing a C or Python string reads, so the name stays as written.
-        r"pa\ssword=S3cretValue123",  // nosemgrep gitleaks:allow
-        r"pass\word=S3cretValue123",  // nosemgrep gitleaks:allow
-        r"pa\x7sword=S3cretValue123", // nosemgrep gitleaks:allow
+        r"pa\ssword=S3cretValue123",      // nosemgrep gitleaks:allow
+        r"pass\word=S3cretValue123",      // nosemgrep gitleaks:allow
+        r"pa\x7sword=S3cretValue123",     // nosemgrep gitleaks:allow
+        r#"{"user\\":"S3cretValue123"}"#, // nosemgrep gitleaks:allow
+        r"user\!=S3cretValue123",         // nosemgrep gitleaks:allow
     ];
     let mut scrub = |text: &str| {
         s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report)

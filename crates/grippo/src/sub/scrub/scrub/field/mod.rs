@@ -57,7 +57,9 @@ use crate::sub::kernel::kernel::lower::{FOLD_BYTES, lower_part};
 pub(super) use skeleton::{
     Codes, Form, Shadowed, into_shadow, is_mark, out_of_shadow, shadows, skeleton as key_skeleton,
 };
-use skeleton::{code_before, code_len, escape_before, escape_len, is_joiner, may_escape, skeleton};
+use skeleton::{
+    code_before, code_len, escape_before, escape_len, escapes, is_joiner, may_escape, skeleton,
+};
 
 mod skeleton;
 
@@ -2905,18 +2907,20 @@ fn next_head(text: &str, from: usize, separator: Separator) -> Option<Head> {
         };
         let quote = spaced.chars().next_back().filter(|&c| is_closing_quote(c));
         let mut key_end = from + spaced.len() - quote.map_or(0, char::len_utf8);
-        // In a JSON string held inside another, `\"` closes the key.
-        let escaped = quote == Some('"') && text[from..key_end].ends_with('\\');
+        // `\"` closes a key in a JSON string held inside another, and `\\"` one at the top.
+        let escaped = quote == Some('"') && escapes(&bytes[from..key_end]);
         key_end -= usize::from(escaped);
         // `%5D` reads back as the key `5D`, so brackets are tried first.
         let (start, name) = if let Some(bracketed) = bracketed(text, from, key_end, separator) {
             bracketed
         } else {
-            let key = key_len(text, from, key_end);
+            let tail = escaped_tail(&bytes[from..key_end]);
+            let key = key_len(text, from, key_end - tail);
             if key == 0 {
                 continue;
             }
-            (key_end - key, (key_end - key, key_end))
+            let start = key_end - tail - key;
+            (start, (start, key_end))
         };
         // A key cut off at `from` is the tail of a word, which is no key.
         if text[..start].chars().next_back().is_some_and(is_key_char)
@@ -3480,6 +3484,19 @@ fn key_len(text: &str, from: usize, end: usize) -> usize {
             return before.len() - rest.len();
         }
     }
+}
+
+/// The length of the `\`-escaped ASCII punctuation ending `bytes`, as the `\!`
+/// of `password\!` or the `\\` of `pass\\`, which [`key_len`] stops at.
+fn escaped_tail(bytes: &[u8]) -> usize {
+    let mut rest = bytes;
+    while let [head @ .., b'\\', mark] = rest
+        && mark.is_ascii_punctuation()
+        && !escapes(head)
+    {
+        rest = head;
+    }
+    bytes.len() - rest.len()
 }
 
 /// Whether `text` ends with a URL escape of a character no key holds, such
