@@ -11053,6 +11053,17 @@ fn a_separator_inside_a_quoted_name_is_part_of_it() {
             format!(r#""pass:word"="{M}""#),
         ),
         (format!("'pass:word'='{v}'"), format!("'pass:word'='{M}'")),
+        (format!(r#""pass:word"={v}"#), format!(r#""pass:word"={M}"#)),
+        (format!(r#""pass=word"={v}"#), format!(r#""pass=word"={M}"#)),
+        // JSON held in a string whose own escapes the outer string doubles.
+        (
+            format!(r#"{{"outer":"{{\\"password\\":\\"{v}\\"}}"}}"#),
+            format!(r#"{{"outer":"{{\\"password\\":\\"{M}\\"}}"}}"#),
+        ),
+        (
+            format!(r#"{{"outer":"{{\\"password\\":\\"{v}\\",\\"x\\":1}}"}}"#),
+            format!(r#"{{"outer":"{{\\"password\\":\\"{M}\\",\\"x\\":1}}"}}"#),
+        ),
         (
             format!("'password: ' = '{v}'"),
             format!("'password: ' = '{M}'"),

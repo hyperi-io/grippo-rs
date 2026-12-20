@@ -3096,6 +3096,29 @@ fn whole_quoted_key(text: &str, head: &Head, separator: Separator) -> Option<Who
     }))
 }
 
+/// The text of a value at `at` that opens with an even run of `\` and a `"`, as
+/// `\\"x\\"` does in text that escapes JSON held in a string twice: from past
+/// that `"` to the same run and `"` closing it, else to the line's end. `None`
+/// for any other value.
+fn doubled_quoted_value(text: &str, at: usize) -> Option<Range<usize>> {
+    let bytes = text.as_bytes();
+    let run = bytes[at..].iter().take_while(|&&b| b == b'\\').count();
+    if run < 2 || !run.is_multiple_of(2) || bytes.get(at + run) != Some(&b'"') {
+        return None;
+    }
+    let open = at + run + 1;
+    let line_end = memchr::memchr2(b'\n', b'\r', &bytes[open..]).map_or(bytes.len(), |i| open + i);
+    let mut search = open;
+    while let Some(found) = memchr::memchr(b'"', &bytes[search..line_end]) {
+        let quote = search + found;
+        if backslash_run(&bytes[open..quote]) == run {
+            return Some(open..quote - run);
+        }
+        search = quote + 1;
+    }
+    Some(open..line_end)
+}
+
 /// Whether `bytes` hold a `"`, `'` or `\`, or the lead byte of a typographic quote.
 fn may_quote(bytes: &[u8]) -> bool {
     memchr::memchr3(b'"', b'\'', b'\\', bytes).is_some()
@@ -5957,6 +5980,18 @@ fn pair_spans(
             continue;
         }
         let (name_start, name_end) = head.name;
+        if let Some(value) = doubled_quoted_value(text, head.end) {
+            if value.start >= copied && !masked_already(&text[value.clone()], mask) {
+                spans.push(Span {
+                    start: value.start,
+                    end: value.end,
+                    cover: Cover::Mask,
+                });
+                copied = value.end;
+            }
+            from = from.max(value.end);
+            continue;
+        }
         let open = key_open(text, &head);
         let enclosed = enclosure.at(text, open);
         if let Some(end) = bare_mask_end(text, head.end, mask, separator, enclosed) {
