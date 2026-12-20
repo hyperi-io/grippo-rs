@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Frame, Held};
 use crate::sub::framing::io::{self, Emit, Feed};
+use crate::sub::json::json::MAX_DEPTH;
 use crate::sub::parser::parse::FrameError;
 
 /// Where [`StreamConfig`] ends one record and starts the next.
@@ -57,10 +58,10 @@ pub enum StreamSplit {
     /// `MessagePack` values back to back, as the Fluent forward protocol
     /// sends them. No byte frames a value: it ends where its markers and
     /// lengths say, and one cut across inputs waits for the rest. The reserved
-    /// marker 0xc1 and nesting past 64 containers are malformed, and as no
-    /// byte says where the next value starts, the rest of the stream is
-    /// dropped. The bytes aren't text, so no byte order mark is looked for and
-    /// `encoding` must be UTF-8.
+    /// marker 0xc1, nesting past `max_depth` containers and a value of more
+    /// than `max_values` values are malformed, and as no byte says where the
+    /// next value starts, the rest of the stream is dropped. The bytes aren't
+    /// text, so no byte order mark is looked for and `encoding` must be UTF-8.
     #[cfg(feature = "format-msgpack")]
     Msgpack,
 }
@@ -148,6 +149,34 @@ pub struct StreamConfig {
     /// holds nothing. A frame's head is the same at any read size, so a
     /// receiver can write an oversize line to a dead-letter file as its head.
     pub keep_head: usize,
+    /// `MessagePack` only: the most arrays and maps one value nests, at least
+    /// 1. Past 64 the scanner holds 8 bytes for each level it has seen.
+    #[serde(skip_serializing_if = "is_default_depth")]
+    pub max_depth: usize,
+    /// `MessagePack` only: the most values one value holds, at least 1. It
+    /// counts the value itself and every item of every array and map in it, as
+    /// each array or map opens, so a header that declares more is rejected
+    /// before its items arrive. The default sets no bound beyond `max_bytes`.
+    #[serde(skip_serializing_if = "is_unbounded")]
+    pub max_values: usize,
+}
+
+/// `serde`'s `skip_serializing_if` takes a function of the field's reference.
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the signature serde needs"
+)]
+const fn is_default_depth(depth: &usize) -> bool {
+    *depth == MAX_DEPTH
+}
+
+/// As [`is_default_depth`], for a budget no value can pass.
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the signature serde needs"
+)]
+const fn is_unbounded(values: &usize) -> bool {
+    *values == usize::MAX
 }
 
 impl Default for StreamConfig {
@@ -160,6 +189,8 @@ impl Default for StreamConfig {
             strip_bom: true,
             encoding: StreamEncoding::Utf8,
             keep_head: 0,
+            max_depth: MAX_DEPTH,
+            max_values: usize::MAX,
         }
     }
 }

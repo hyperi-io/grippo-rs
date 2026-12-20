@@ -17,7 +17,8 @@
 //! [`KvReading::Line`] reads the line whole instead: keys quoted too, plain
 //! text trimmed, and a line that doesn't read whole as pairs is an error.
 //! [`Kv::logfmt`] is that reading with logfmt's settings, registered as
-//! `logfmt`.
+//! `logfmt`. [`KvReading::Elasticsearch`] splits as the Elasticsearch `kv`
+//! processor does, with no quotes.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -39,14 +40,23 @@ use crate::sub::signature::signature::Signature;
 #[cfg(feature = "format-kv-patterns")]
 use crate::sub::strmatch::strmatch::{BuildError, Match, StrMatcher};
 
+mod elasticsearch;
+#[cfg(feature = "format-kv-patterns")]
+mod esregex;
+
 /// How a source writes its pairs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is a separate choice a caller opts into"
+)]
 pub struct KvConfig {
     /// Between pairs. `None`, the default, is any run of ASCII whitespace,
-    /// and one space under [`KvReading::Line`].
+    /// and one space under [`KvReading::Line`]. It must be set under
+    /// [`KvReading::Elasticsearch`].
     pub pair: Option<String>,
     /// Between key and value. Default `=`.
     pub separator: String,
@@ -75,17 +85,28 @@ pub struct KvConfig {
     /// [`KvReading::Line`] loses it as `str::trim` does.
     pub trim_cr: bool,
     /// A regex between pairs in place of `pair`, such as `,\s*` or `\s*;\s*`.
-    /// Rust's regex syntax on the linear-time tiers, so lookaround and
-    /// backreferences are refused: `next_key` and `escape` cover what they
-    /// were for. A pattern that can match no bytes is refused. Under
-    /// [`KvReading::Pairs`] only, and with the `format-kv-patterns` feature.
+    /// Under [`KvReading::Pairs`] it is Rust's regex syntax on the linear-time
+    /// tiers, so lookaround and backreferences are refused: `next_key` and
+    /// `escape` cover what they were for. Under [`KvReading::Elasticsearch`]
+    /// it is the processor's `field_split`, a Java regex. A pattern that can
+    /// match no bytes is refused. Needs the `format-kv-patterns` feature.
     /// Default none.
     ///
-    /// A quoted value still runs to its closing quote, and a backslash in it
-    /// takes the byte after it as text, so a delimiter inside quotes never
-    /// splits, and no delimiter match holds a quote. Outside quotes the
-    /// patterns read the text as written, backslashes included, and a value
-    /// keeps its backslashes.
+    /// Under `Pairs`, a quoted value still runs to its closing quote, and a
+    /// backslash in it takes the byte after it as text, so a delimiter inside
+    /// quotes never splits, and no delimiter match holds a quote. Outside
+    /// quotes the patterns read the text as written, backslashes included,
+    /// and a value keeps its backslashes.
+    ///
+    /// Under `Elasticsearch`, the pattern is read as Java reads it: `\s`,
+    /// `\w` and `\d` are ASCII and `(?i)` folds ASCII only. Lookbehinds sit
+    /// at its start and lookaheads at its end, as in `(?<!\\),` or
+    /// `,(?=\w+:)`. A lookbehind needs a longest match, and a lookahead after
+    /// a match that can take several lengths must be the one positive
+    /// lookahead. Lookaround elsewhere, an anchor and a backreference fail
+    /// with [`KvConfigError::ElasticsearchPattern`]. Searches stay
+    /// linear-time: a line they read more than `SEARCH_BUDGET` times over is
+    /// [`ParseError::Limit`].
     pub pair_pattern: Option<String>,
     /// A regex between key and value in place of `separator`, read as
     /// `pair_pattern` is. A key runs to its first match, and a pair
@@ -104,6 +125,12 @@ pub struct KvConfig {
     /// lookbehind `(?<!\\),` skips it. An escaped match is tried again a byte
     /// on. ASCII only. Default none. Needs the `format-kv-patterns` feature.
     pub escape: Option<char>,
+    /// Under [`KvReading::Elasticsearch`] only: the processor's
+    /// `strip_brackets`. A value loses a leading `(`, `[`, `<`, `"` or `'`
+    /// and a trailing `]`, `)`, `>`, `"` or `'`, each alone, before the sink
+    /// trims it. `FieldEdits::strip_brackets` takes a matched pair of
+    /// brackets after the trim instead. Default off.
+    pub strip_brackets: bool,
 }
 
 impl Default for KvConfig {
@@ -122,6 +149,7 @@ impl Default for KvConfig {
             separator_pattern: None,
             next_key: false,
             escape: None,
+            strip_brackets: false,
         }
     }
 }
@@ -178,6 +206,25 @@ pub enum KvReading {
     /// - Input that isn't UTF-8 reads with each broken sequence as U+FFFD,
     ///   every value copied, and an error's offset counts in that text.
     Line,
+    /// A line split as the Elasticsearch `kv` processor splits it, with no
+    /// quotes, escapes or standalone keys. `pair` is its `field_split` and
+    /// `separator` its `value_split`, literal text, and one of `pair` and
+    /// `pair_pattern` must be set. Where the processor's setting is a regex,
+    /// `pair_pattern` and `separator_pattern` take it as a Java regex, with
+    /// lookbehind at its start and lookahead at its end. A line that doesn't
+    /// read is [`ParseError::Malformed`] and writes nothing:
+    ///
+    /// - A part with no separator, and an empty part before a later one,
+    ///   fail the line. Empty parts at its end are dropped, as Java's
+    ///   `String.split` drops them, and an empty line fails.
+    /// - A part splits at its first separator, so `a=b=c` gives `a` = `b=c`.
+    /// - A key is written as it stands, so `a.b` is the field path `a.b`. A
+    ///   pair with an empty key writes nothing.
+    /// - A value is text as written, quotes and spaces kept, unless
+    ///   `strip_brackets` takes the brackets and quotes off its ends.
+    /// - Input that isn't UTF-8 reads with each broken sequence as U+FFFD,
+    ///   every value copied, and an error's offset counts in that text.
+    Elasticsearch,
 }
 
 /// What spaces and tabs around the separator do under [`KvReading::Line`].
@@ -263,22 +310,47 @@ pub enum KvConfigError {
         which: &'static str,
     },
     /// A delimiter pattern under [`KvReading::Line`], which reads literal
-    /// delimiters only.
+    /// delimiters only, or `next_key` or `escape` under
+    /// [`KvReading::Elasticsearch`], which has neither.
     #[error("kv delimiter patterns read under the pairs reading only")]
     PatternReading,
+    /// A `pair_pattern` or `separator_pattern`, named by `which`, under
+    /// [`KvReading::Elasticsearch`] that isn't a Java regex grippo runs
+    /// exactly: it doesn't build as one, or its lookaround isn't a lookbehind
+    /// at its start and a lookahead at its end, or Java's choice among
+    /// several lengths of its match can't be reproduced.
+    #[error("the kv {which} {why}")]
+    ElasticsearchPattern {
+        /// `pair_pattern` or `separator_pattern`.
+        which: &'static str,
+        /// What can't run.
+        why: String,
+    },
     /// [`KvEscapes`] other than [`KvEscapes::Basic`] under
     /// [`KvReading::Pairs`], where a backslash in quoted text takes the byte
-    /// after it as written.
+    /// after it as written, or [`KvReading::Elasticsearch`], which has none.
     #[error("kv escapes other than basic read under the line reading only")]
     EscapesReading,
     /// A delimiter pattern in a build without the `format-kv-patterns`
     /// feature.
     #[error("kv delimiter patterns need the format-kv-patterns feature")]
     PatternsOff,
-    /// [`KvWhitespace::Strict`] under [`KvReading::Pairs`], which reads the
-    /// text around the separator as it splits it.
+    /// [`KvWhitespace::Strict`] under [`KvReading::Pairs`] or
+    /// [`KvReading::Elasticsearch`], which read the text around the separator
+    /// as it splits it.
     #[error("kv strict whitespace reads under the line reading only")]
     WhitespaceReading,
+    /// `strip_brackets` under a reading other than
+    /// [`KvReading::Elasticsearch`], which is the one that takes it.
+    #[error("kv strip_brackets reads under the elasticsearch reading only")]
+    StripBracketsReading,
+    /// A setting [`KvReading::Elasticsearch`] can't honour, or the one it
+    /// needs, named by `why`.
+    #[error("the kv elasticsearch reading {why}")]
+    ElasticsearchReading {
+        /// What the reading needs or doesn't take.
+        why: &'static str,
+    },
 }
 
 /// Why [`Kv::write_into`] wrote nothing.
@@ -321,6 +393,7 @@ enum Delimiters {
     Byte(Box<Byte>),
     Text(Box<Text>),
     Line(Box<Line>),
+    Elasticsearch(Box<elasticsearch::Es>),
     #[cfg(feature = "format-kv-patterns")]
     Pattern(Arc<Patterns>),
 }
@@ -804,7 +877,19 @@ impl Kv {
     /// build without the `format-kv-patterns` feature.
     /// [`KvConfigError::EscapesReading`] for escapes other than `basic` under
     /// [`KvReading::Pairs`].
+    /// [`KvConfigError::ElasticsearchReading`] for [`KvReading::Elasticsearch`]
+    /// with no `pair` or `pair_pattern`, a `standalone` key or quotes,
+    /// [`KvConfigError::ElasticsearchPattern`] for a delimiter pattern that
+    /// reading can't run exactly, and
+    /// [`KvConfigError::StripBracketsReading`] for `strip_brackets` under any
+    /// other reading.
     pub fn from_config(config: &KvConfig) -> Result<Self, KvConfigError> {
+        if config.reading == KvReading::Elasticsearch {
+            return Self::from_elasticsearch(config);
+        }
+        if config.strip_brackets {
+            return Err(KvConfigError::StripBracketsReading);
+        }
         if config.reading == KvReading::Pairs && config.whitespace != KvWhitespace::Lenient {
             return Err(KvConfigError::WhitespaceReading);
         }
@@ -815,7 +900,7 @@ impl Kv {
             .ok_or(KvConfigError::Separators)?;
         let separator = config.separator.as_bytes();
         let pair = match config.reading {
-            KvReading::Pairs => config.pair.as_deref(),
+            KvReading::Pairs | KvReading::Elasticsearch => config.pair.as_deref(),
             KvReading::Line => Some(config.pair.as_deref().unwrap_or(" ")),
         }
         .map(str::as_bytes);
@@ -844,7 +929,9 @@ impl Kv {
             || config.next_key
             || config.escape.is_some();
         let delimiters = match (config.reading, pair, separator) {
-            (KvReading::Line, _, _) if patterned => return Err(KvConfigError::PatternReading),
+            (KvReading::Line, _, _) if patterned => {
+                return Err(KvConfigError::PatternReading);
+            }
             #[cfg(feature = "format-kv-patterns")]
             _ if patterned => Delimiters::Pattern(Arc::new(Patterns::new(config, &quotes)?)),
             #[cfg(not(feature = "format-kv-patterns"))]
@@ -904,7 +991,11 @@ impl Kv {
             let (Some(name), Some(bytes)) = (fields.name_at(i), fields.bytes_at(i)) else {
                 continue;
             };
-            let key = first_key(name).0.into_owned();
+            let key = if self.quoteless() {
+                name.to_owned()
+            } else {
+                first_key(name).0.into_owned()
+            };
             let value = fields
                 .span_at(i)
                 .and_then(|span| line.get(span))
@@ -933,6 +1024,9 @@ impl Kv {
     ///   under [`KvReading::Line`] has spaces or tabs at its ends.
     /// - Under [`KvReading::Line`], a value that isn't UTF-8, or that holds
     ///   every quote but `"` (only `\"` is undone there).
+    /// - Under [`KvReading::Elasticsearch`], which has no quotes, a value that
+    ///   holds the pair delimiter. An empty value is written empty, and `a.b`
+    ///   reads back as the name `a.b`.
     ///
     /// `standalone` and `trim_cr` change how a record reads and not what is
     /// written, since a bare key is never written: a flag goes out as
@@ -966,7 +1060,9 @@ impl Kv {
             out.extend_from_slice(name.as_bytes());
             out.extend_from_slice(&self.separator);
             if value.is_empty() {
-                out.extend_from_slice(&[self.quote, self.quote]);
+                if !self.quoteless() {
+                    out.extend_from_slice(&[self.quote, self.quote]);
+                }
                 continue;
             }
             if self.plain(value) {
@@ -1020,7 +1116,12 @@ impl Kv {
             .iter()
             .zip(read.iter())
             .position(|((name, value), (got, f))| {
-                key_part(Cow::Borrowed(name)) != got || *value != &*f.bytes
+                let want = if self.quoteless() {
+                    Cow::Borrowed(*name)
+                } else {
+                    key_part(Cow::Borrowed(*name))
+                };
+                want != got || *value != &*f.bytes
             });
         match bad {
             Some(field) => Err(field),
@@ -1032,6 +1133,9 @@ impl Kv {
     /// `value` quoted onto `out`, with a quote `even` says was seen an even
     /// number of times before it where the value starts with a delimiter.
     fn quote_into(&self, value: &[u8], even: impl Fn(u8) -> bool, out: &mut Vec<u8>) -> Option<()> {
+        if self.quoteless() {
+            return None;
+        }
         let free = |q: &u8| !self.opens_with_delimiter(value) || even(*q);
         let quote = if let Delimiters::Line(_) = self.delimiters {
             std::str::from_utf8(value).ok()?;
@@ -1060,14 +1164,21 @@ impl Kv {
         b == self.quote || self.extra_quotes.contains(&b)
     }
 
+    /// The reading has no quotes, so a value can't be quoted to hold a delimiter.
+    const fn quoteless(&self) -> bool {
+        matches!(self.delimiters, Delimiters::Elasticsearch(_))
+    }
+
     /// `value` reads back as it is where a value sits unquoted: no quote,
     /// whitespace, delimiter or separator in it, and under the line reading
-    /// not empty, since there the next pair would read as its value.
+    /// not empty, since there the next pair would read as its value. Under
+    /// the Elasticsearch reading only the pair delimiter splits a value.
     fn plain(&self, value: &[u8]) -> bool {
         let holds = |d: &[u8]| memmem::find(value, d).is_some();
-        !value
-            .iter()
-            .any(|&b| b.is_ascii_whitespace() || self.is_quote(b))
+        (self.quoteless()
+            || !value
+                .iter()
+                .any(|&b| b.is_ascii_whitespace() || self.is_quote(b)))
             && match &self.delimiters {
                 Delimiters::Byte(d) => !value.iter().any(|&b| d.key_end[usize::from(b)]),
                 Delimiters::Text(d) => {
@@ -1078,6 +1189,7 @@ impl Kv {
                         && !holds(&self.pair)
                         && !holds(&self.separator)
                 }
+                Delimiters::Elasticsearch(_) => !holds(&self.pair),
                 // An odd escape run at the end would escape the delimiter
                 // after the value, and a value of escape bytes alone joins
                 // the run of whatever ends before it.
@@ -1097,7 +1209,7 @@ impl Kv {
         match &self.delimiters {
             Delimiters::Byte(d) => d.separator_at(value, 0) + d.pair_at(value, 0) > 0,
             Delimiters::Text(d) => d.separator_at(value, 0) + d.pair_at(value, 0) > 0,
-            Delimiters::Line(_) => {
+            Delimiters::Line(_) | Delimiters::Elasticsearch(_) => {
                 value.starts_with(&self.separator) || value.starts_with(&self.pair)
             }
             #[cfg(feature = "format-kv-patterns")]
@@ -1124,6 +1236,7 @@ impl Kv {
                 delimiter_at(input, &self.pair, i).is_some()
                     || input[i..].iter().all(|&b| is_blank(b))
             }
+            Delimiters::Elasticsearch(_) => input[i..].starts_with(&self.pair),
             #[cfg(feature = "format-kv-patterns")]
             Delimiters::Pattern(p) => p.pair_at(input, i) > 0,
         }
@@ -1143,6 +1256,7 @@ impl Kv {
                 LineScan::Byte(d) => self.line(d, line, input, out),
                 LineScan::Text(d) => self.line(d, line, input, out),
             },
+            Delimiters::Elasticsearch(es) => es.parse(input, out),
             #[cfg(feature = "format-kv-patterns")]
             Delimiters::Pattern(p) => self.read_patterned(p, input, out),
         }
@@ -2090,7 +2204,11 @@ impl Parser for Kv {
         value: &[u8],
         out: &mut Vec<u8>,
     ) -> Option<Range<usize>> {
-        let span = quoted_span(input, &at, |b| self.is_quote(b)).unwrap_or_else(|| at.clone());
+        let span = if self.quoteless() {
+            at.clone()
+        } else {
+            quoted_span(input, &at, |b| self.is_quote(b)).unwrap_or_else(|| at.clone())
+        };
         if (span == at || self.stops_at(input, span.end)) && self.plain(value) {
             out.extend_from_slice(value);
             return Some(span);

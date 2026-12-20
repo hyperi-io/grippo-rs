@@ -9,7 +9,7 @@
 //! One timestamp at a time, a hit and a miss for each format:
 //!
 //! - `java/iso`: `yyyy-MM-dd'T'HH:mm:ss.SSSXXX`, a strtime run and an offset.
-//! - `java/optional`: `[EEE ]MMM [ ]d[ yyyy] HH:mm:ss[.SSS][ z]`, each
+//! - `java/optional`: `[EEE, ]MMM [ ]d[, yyyy] HH:mm:ss[.SSS][ z]`, each
 //!   section tried where it stands, so its miss backs into each in turn.
 //! - `strptime`: the jiff format that reads the same text as `java/iso`, for
 //!   what the translation costs.
@@ -62,9 +62,9 @@ fn bench(c: &mut Criterion) {
         ),
         (
             "java/optional",
-            java("[EEE ]MMM [ ]d[ yyyy] HH:mm:ss[.SSS][ z]"),
-            b"Nov 30 2026 10:00:01",
-            b"Nov 30 2026 10-00-01",
+            java("[EEE, ]MMM [ ]d[, yyyy] HH:mm:ss[.SSS][ z]"),
+            b"Nov 30, 2026 10:00:01",
+            b"Nov 30, 2026 10-00-01",
         ),
         (
             "strptime",

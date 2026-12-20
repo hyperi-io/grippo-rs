@@ -30,6 +30,7 @@ A path is a slice of keys from the record's root, one key a step. A key is never
 | `value(at)` | The `grippo::Value` at `at`, numbers read as CEL reads them |
 | `value_exact(at)` | As `value`, but a whole number is never rounded |
 | `text(at)` | The value as text, a number or bool as written |
+| `visit_keys(at, visit)` | Each distinct key of the object at `at`, once, in no set order |
 
 - `value` gives null, bool, int, uint, float or string. A list or object is its JSON text.
 - `value_exact` gives a whole number past `u64`, or a float past `f64`, as a `Value::Str` holding its text. A decimal that fits `f64` is still read as the nearest `f64`.

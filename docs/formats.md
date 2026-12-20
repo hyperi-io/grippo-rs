@@ -58,7 +58,7 @@ None of these is detected, so each is named in a chain.
 | `yaml` | `format-yaml` | never | One YAML document an input |
 | `toml` | `format-toml` | never | One TOML document an input |
 | `http`, `headers` | `format-http` | never | An HTTP/1.x request or response, or an RFC 822 header block |
-| `msgpack` | `format-msgpack` | never | One MessagePack map an input |
+| `msgpack` | `format-msgpack` | never | One MessagePack map or array an input |
 | `protobuf` | `format-protobuf` | never | One protobuf message an input |
 
 The `yaml`, `toml`, `msgpack` and `protobuf` parsers name fields as `ndjson` names them, and `protobuf` reads its message by a descriptor set from config. The config and binary formats are in [their own section](#config-and-binary-layers).
@@ -159,20 +159,21 @@ An Elastic Beats event has an `@metadata` object that holds a `beat` key.
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `extra_quotes` | - | More quote characters, each closed by itself: `'` beside `"` |
-| `reading` | `pairs` | `line` reads the line whole as pairs |
+| `reading` | `pairs` | `line` reads whole, `elasticsearch` as that processor does |
 | `whitespace` | `lenient` | `strict` starts a value straight after the separator |
 | `escapes` | `basic` | Under `line`, the backslash escapes quoted text undoes |
 | `trim_cr` | `false` | Drops the `\r`s that end the record before it reads |
-| `pair_pattern` | - | A linear-time regex between pairs in place of `pair` |
-| `separator_pattern` | - | A linear-time regex for the key-value separator |
+| `pair_pattern` | - | A regex between pairs in place of `pair`: linear-time under `pairs`, Java's under `elasticsearch` |
+| `separator_pattern` | - | A regex for the key-value separator, read as `pair_pattern` is |
 | `next_key` | `false` | A delimiter counts only before a key and separator |
 | `escape` | - | A delimiter after an odd run of this byte doesn't count |
+| `strip_brackets` | `false` | Under `elasticsearch`, takes brackets and quotes off a value |
 
 - `KvConfig` also sets the quotes and the delimiters, one byte or several such as `::`, and `standalone` reads a bare key as `true`.
 - Under `reading: line`, a line that isn't pairs is `ParseError::Malformed` with nothing written. With `whitespace: strict`, `a= 1` gives `a` empty and `1` is the next key.
 - `escapes` is `basic` for `\n`, `\\` and `\"`, or `go` for what Go's `strconv.Quote` writes, as [logfmt](#logfmt) reads it. `go` under `pairs` fails `Kv::from_config` with `KvConfigError::EscapesReading`.
 - `trim_cr` suits a line split at `\n` that leaves the `\r`s: `user=svc result=ok\r` gives `result` = `ok`, and `a="x"\r` reads the quoted value. The whitespace pair takes every `\r` as a delimiter already, and plain text under `line` loses it as `str::trim` does.
-- `pair_pattern` takes a pattern such as `,\s*`. Lookaround and backreferences are refused. It works under `pairs` only, with `format-kv-patterns`.
+- `pair_pattern` takes a pattern such as `,\s*`. Under `pairs` lookaround and backreferences are refused, and `elasticsearch` reads [Java regexes](#the-elasticsearch-keyvalue-reading). It needs `format-kv-patterns`.
 - `separator_pattern` runs a key to its first match, and a pair delimiter before that leaves the key no value.
 - `next_key` counts a delimiter only where a key and its separator follow it, the key bytes that can't start either delimiter. With pair `P` and separator `=` it reads as `P(?=[^p=]+=)`, `p` the first byte of `P`. So `, ` splits Dovecot's `user=a, b, rip=1` at the second comma only. The pair delimiter's matches must all be one length, and it needs `format-kv-patterns`.
 - `escape` set to `\` with `pair` `,` keeps RFC 4514's `CN=Smith\, John` whole. `\\,` is an escaped backslash and then a delimiter, which the lookbehind `(?<!\\),` gets wrong. It needs `format-kv-patterns`.
@@ -200,6 +201,37 @@ A `KvConfig` with `reading: KvReading::Line`, `extra_quotes: "'"` and `standalon
 - A bare key is never written: a flag goes out as `flag=true`.
 
 Delimiters match between quote bytes on the linear-time regex [tiers](strmatch.md#tiers), and one that is escaped or fails `next_key` is tried again a byte on, as a lookaround regex would. A record's searches may do 64 times its length in logical work, plus a constant per search for vectorised read-ahead, and past that it fails with `ParseError::Limit`. Lookaround or a backreference is `KvConfigError::Backtracking`, and a pattern that can match no bytes is `KvConfigError::EmptyMatch`. `grippo::parse::EditSink` trims, unbrackets, filters and prefixes the fields any parser writes.
+
+## The Elasticsearch key=value reading
+
+`reading: elasticsearch` splits a line as the Elasticsearch `kv` processor does, so a pipeline ported from it gives the same fields. `pair` is its `field_split` and `separator` its `value_split`, as literal text. Where the processor's setting is a regex, `pair_pattern` and `separator_pattern` take it. One of `pair` and `pair_pattern` must be set.
+
+- The line splits on `pair`, and each part once on its first `separator`: `a=b=c` gives `a` = `b=c`. A match at the start leaves an empty first part, a line with none is one part, and the empty parts at the end are dropped, as Java's `String.split` has it.
+- A part with no separator, an empty part before another, and an empty line are `ParseError::Malformed` with nothing written, where the processor fails the document. `,` and `,,` give no pairs and are no match.
+- There are no quotes, escapes or bare keys: `a="x,y"` with `,` fails at `y"`. `standalone`, `quote`, `extra_quotes`, `whitespace: strict`, `escapes: go`, `next_key` and `escape` fail `Kv::from_config` with `KvConfigError::ElasticsearchReading` or the error the setting has under `pairs`.
+- A key is written as it stands, so `a.b` is the field path `a.b`, and a pair with an empty key writes nothing. The processor fails a kept empty key, and a pair that `include_keys` drops never gets that far.
+- A value is text as written, with nothing trimmed. A line that isn't UTF-8 reads with U+FFFD for each broken sequence.
+- `Kv::write_into` and `escape_value` write no quotes here and refuse a value that holds `pair`. A record is written with the literal `pair` and `separator`, and refused where the patterns don't read it back.
+
+`pair_pattern` and `separator_pattern` are read as Java reads a regex: `\s`, `\w` and `\d` are ASCII, and `(?i)` folds ASCII only. They need `format-kv-patterns`, and a pipeline's pair delimiter such as `, (?=[^,=]+=)` or `(?<!\\),` runs as written:
+
+- Lookbehinds go at the start and lookaheads at the end. Lookaround anywhere else, an anchor, a backreference, or a `|` beside lookaround is `KvConfigError::ElasticsearchPattern`.
+- A lookbehind needs a longest match. A lookahead after a match of several lengths, such as `\s+(?=\w+=)`, must be the one positive lookahead, because Java takes a shorter match when a lookahead fails.
+- A candidate that fails its lookaround is skipped and the search goes on a character later, as Java's `find` does. A lookbehind or lookahead reads no further than the part a `value_split` splits.
+- A record's searches may read 64 times its length, as under `pairs`, and past that it fails with `ParseError::Limit`.
+
+`grippo::parse::EditSink` takes the processor's other options:
+
+| Processor | `FieldEdits` |
+| --- | --- |
+| `trim_key`, `trim_value` | the same |
+| `include_keys`, `exclude_keys` | `include`, `exclude` |
+| `prefix` | `prefix` |
+| `strip_brackets` | `KvConfig::strip_brackets`, set on the reading |
+
+A key is trimmed, kept or dropped, then prefixed, in the processor's order. It puts `trim_key` and `trim_value` in a regex character class, where `]`, `\` and `^` mean what they do there, and `FieldEdits` trims each character as itself.
+
+`KvConfig::strip_brackets` is the processor's: a value loses a leading `(`, `[`, `<`, `"` or `'` and a trailing `]`, `)`, `>`, `"` or `'`, each alone, before `trim_value` trims it. So `(x`, `x)` and `"x"` give `x`, `{x}` stays, and `a]` followed by a final line break loses the `]` and keeps the break, as Java's `$` has it. It reads under `elasticsearch` only, and any other reading refuses it with `KvConfigError::StripBracketsReading`. `FieldEdits::strip_brackets` is another rule on every other parser: one matching pair of `()`, `[]`, `{}` or `<>` after the trim. `target_field` and `ignore_missing` belong to the pipeline.
 
 ## logfmt
 
@@ -422,7 +454,7 @@ The tree formats, YAML, TOML, MessagePack and protobuf, name fields as `ndjson` 
 
 - `yaml` reads YAML 1.2. An alias expands up to 1,024 times, and noyalib bounds its node and event counts, past which the document is `ParseError::Limit`. An integer is written in decimal and a float in its shortest form. It takes one document an input: split a stream with `multi_line` framing and `start: "---"`. A second document in one input is `Limit`, and a document that is neither a map nor null is no match. A null or empty document is `Done` with no fields.
 - `toml` writes a table's keys in key order. `[[server]]` tables are one field, `server`, the tables' JSON text. Hex, octal and binary integers are written in decimal, a date or time is hinted `Timestamp`, and `inf` and `nan` are text.
-- `msgpack` borrows strings and binary values. A number or boolean key is written as its text, and an extension value as its data bytes. Bytes after the map are `Malformed`, and nesting past 64 containers, the root counted, is `ParseError::Limit`. `auto` never picks it. A transport that chooses a decoder before it has a chain asks `Msgpack::looks_like(payload)` (`grippo.format.msgpack_looks_like` in Python): a map or array marker byte (0x80 to 0x9f, 0xdc to 0xdf) on bytes that aren't UTF-8. An array, as Fluent Bit's records and Fluent forward messages are, passes it, and the parser reads only a map.
+- `msgpack` borrows strings and binary values. A number or boolean key is written as its text, and an extension value as its data bytes. A top-level array writes each element under its index, so Fluent Bit's `[time, {record}]` is the fields `[0]` and `[1].log`, and a list inside the array is one JSON field as it is in a map. Bytes after the map or array are `Malformed`, as is the reserved marker 0xc1 anywhere a value starts, and nesting past 64 containers, the root counted, is `ParseError::Limit`. `auto` never picks it. A transport that chooses a decoder before it has a chain asks `grippo::format::msgpack_looks_like(payload)` (`grippo.format.msgpack_looks_like` in Python, and `Msgpack::looks_like` calls it): a map or array marker byte (0x80 to 0x9f, 0xdc to 0xdf) on bytes that aren't UTF-8. It needs the `parse` feature and not `format-msgpack`, so it adds no `rmp` or `rmpv` to a build.
 - `protobuf` reads the descriptor set `protoc --descriptor_set_out` writes, in base64 as `descriptors` in settings, with the full name of the message as `message`. An enum writes its value's name, a map field `<field>.<key>` in key order, and bytes their raw bytes. A field left at its default writes nothing. In a field of JSON text an `int64` or `uint64` is a string, as protobuf's JSON mapping writes one.
 
 ## HTTP messages

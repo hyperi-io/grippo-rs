@@ -428,15 +428,17 @@ pub(super) fn expand_as(
         e = new(true);
         e.text(pattern)?;
     }
-    // Wrapped before the dialect's rewrites, so a final `$` stays a line end.
-    let out = match span {
-        Span::Part => e.out,
-        Span::Whole => format!("(?s)\\A(?:{})\\z", e.out),
+    // Wrapped around the dialect's rewrites, so a final `$` stays a line end.
+    let (head, tail) = match span {
+        Span::Part => ("", ""),
+        Span::Whole => ("(?s)\\A(?:", ")\\z"),
     };
     let regex = if dialect == Dialect::Oniguruma {
-        oniguruma(&out, reads.classes)?
+        oniguruma(&format!("{head}{}", e.out), tail, reads.classes)?
+    } else if span == Span::Part {
+        e.out
     } else {
-        out
+        format!("{head}{}{tail}", e.out)
     };
     if regex.len() > MAX_EXPANDED {
         return Err(GrokError::TooLarge("the pattern".to_owned()));
@@ -734,7 +736,7 @@ const LINE_BREAK: &str = r"(?:\r\n|[\n\x0B\x0C\r\x{85}\x{2028}\x{2029}])";
 /// What a class read last, which decides what a `-` after it is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Member {
-    /// Nothing yet, so a `-` is the character.
+    /// Nothing yet, or just past a `&&`, so a `-` is the character.
     Start,
     /// A character or a set, which a `-` starts a range from.
     One,
@@ -766,9 +768,10 @@ impl Member {
 /// Oniguruma's reading of a pattern, in Rust's syntax: the rewrites in
 /// [`Dialect::Oniguruma`], `\h` as a hex digit and `\R` as a line break, or
 /// [`GrokError::CodePoints`] for a `\x{...}` or `\o{...}` that isn't a run of
-/// code points.
-fn oniguruma(expanded: &str, classes: Classes) -> Result<String, GrokError> {
-    let mut out = String::with_capacity(expanded.len() + 24);
+/// code points. `tail` closes a wrapper `expanded` opens: it is written as it
+/// is after the rewrites, and a final `$` before it stays a line end.
+fn oniguruma(expanded: &str, tail: &str, classes: Classes) -> Result<String, GrokError> {
+    let mut out = String::with_capacity(expanded.len() + tail.len() + 24);
     out.push_str("(?m)");
     let mut rest = expanded;
     // Brackets open at the cursor: a class may hold another.
@@ -781,6 +784,8 @@ fn oniguruma(expanded: &str, classes: Classes) -> Result<String, GrokError> {
     // Where in `out` the last `$` outside a class sits, if only what `(?x)`
     // skips has followed it.
     let mut last_dollar = None;
+    // The last `#` comment ran to the end of the pattern with no line end.
+    let mut open_comment = false;
     while let Some(c) = rest.chars().next() {
         let mut len = c.len_utf8();
         let was = member;
@@ -874,9 +879,15 @@ fn oniguruma(expanded: &str, classes: Classes) -> Result<String, GrokError> {
                 member = Member::Range;
                 out.push(']');
             }
+            // A `-` before `&&` is the character, and `&&` starts the class again.
+            '&' if depth > 0 && rest[1..].starts_with('&') => {
+                class_and(&mut out, was);
+                len = 2;
+                member = Member::Start;
+            }
             '-' if depth > 0 => {
                 member = was.then_dash();
-                out.push('-');
+                class_dash(&mut out, was);
             }
             // A `{` that opens no interval is the brace itself.
             '{' if depth == 0 => match interval(rest) {
@@ -905,7 +916,9 @@ fn oniguruma(expanded: &str, classes: Classes) -> Result<String, GrokError> {
             }
             // A comment, which the regex skips as it is.
             '#' if depth == 0 && extended => {
-                len = rest.find('\n').map_or(rest.len(), |end| end + 1);
+                let line_end = rest.find('\n');
+                open_comment = line_end.is_none();
+                len = line_end.map_or(rest.len(), |end| end + 1);
                 out.push_str(&rest[..len]);
             }
             // Under `(?x)` the regex skips these, where Oniguruma reads them.
@@ -919,11 +932,36 @@ fn oniguruma(expanded: &str, classes: Classes) -> Result<String, GrokError> {
         }
         rest = &rest[len..];
     }
-    // A final `$` allows one line terminator.
-    if let Some(at) = last_dollar {
+    // A comment with no line end would read the tail as more comment.
+    if open_comment && !tail.is_empty() {
+        out.push('\n');
+    }
+    // A final `$` allows one line terminator, unless the tail ends the match.
+    if let Some(at) = last_dollar.filter(|_| tail.is_empty()) {
         out.replace_range(at..=at, r"(?:\r\n|\n|\r)?$");
     }
+    out.push_str(tail);
     Ok(out)
+}
+
+/// Writes a class's `&&`. A `-` read last, as `was` says, is the character and
+/// goes out escaped, where Rust would read `a-&` as a range.
+fn class_and(out: &mut String, was: Member) {
+    if was == Member::Dash && out.ends_with('-') {
+        out.pop();
+        out.push_str("\\-");
+    }
+    out.push_str("&&");
+}
+
+/// Writes a class's `-`. The first after a `&&` is the character and goes out
+/// escaped, where Rust would pair it with a second `-` as a difference.
+fn class_dash(out: &mut String, was: Member) {
+    if was == Member::Start && out.ends_with("&&") {
+        out.push_str("\\-");
+    } else {
+        out.push('-');
+    }
 }
 
 /// Oniguruma's Unicode `\w` or `\W`, as a class the regex crate reads. The zero

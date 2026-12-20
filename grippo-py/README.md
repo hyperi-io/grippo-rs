@@ -29,7 +29,7 @@ Time a call takes against Python's standard library doing the same job, on real 
 
 | Job | grippo takes |
 | --- | --- |
-| Grok patterns | 1.1x to 1.5x less time than `re` running the same regex |
+| Grok patterns | 1.6x to 2.0x less time than `re` running the same regex |
 | Regex | 1.2x to 56x less time than `re` |
 | Word lists | 7x to 11x less time than a `re` alternation |
 | Web and syslog timestamps | 20x to 46x less time than `strptime` |

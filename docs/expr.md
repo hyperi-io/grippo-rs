@@ -107,7 +107,7 @@ With `expr-cel`, `expr::parse(text, &options)` gives the tree of a text as `Node
 
 `size()` and `int()` give what cel gives. They read the field through the same one-pass read as every other leaf.
 
-- `size()` of a string is its count of code points, as cel-spec has it. A field holding one two-byte character has size 1 and a letter with a combining accent has size 2. A list's size is its elements and a map's its distinct keys. Any other type is `TypeMismatch`. Counting a map collects its keys, so it allocates.
+- `size()` of a string is its count of code points, as cel-spec has it. A field holding one two-byte character has size 1 and a letter with a combining accent has size 2. A list's size is its elements and a map's its distinct keys, which for a mounted XML or key=value document are the keys of its root. Any other type is `TypeMismatch`. Counting a map collects its keys, so it allocates.
 - `int()` of a string reads it as Rust's `i64` parse does: an optional sign and digits, with no spaces and no fraction. Anything else is `Conversion`.
 - `int()` of a double truncates toward zero when the double is strictly inside `i64`'s range. Otherwise it's `Overflow`, `-2^63` included. A uint past `i64::MAX` is `Overflow`. A bool, null, list or map is `TypeMismatch`.
 

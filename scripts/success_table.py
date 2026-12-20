@@ -97,6 +97,13 @@ GUNGRAUN = (
 )
 # Arms beside `grippo` that aren't a reader a developer would use instead.
 NOT_ALTERNATIVES = {"instr_protobuf": ("decode",), "instr_cel_parse": ("refuse",)}
+# Rows whose arm names no grippo segment, each held against the hand loops beside it.
+PAIRED = {
+    "instr_json_frame/lf-ndjson-chunk": ("instr_json_frame/lf-ndjson-memchr-chunk",),
+    "instr_json_frame/lf-ndjson-each-chunk": (
+        "instr_json_frame/lf-ndjson-memchr-chunk",
+    ),
+}
 # The suffixes an instr_strmatch arm adds for another engine: the regex crate, aho-corasick
 # under each match kind, and fancy-regex.
 STRMATCH_ALTERNATIVES = ("-regex", "-ac-lf", "-ac", "-fancy")
@@ -544,7 +551,8 @@ def alternatives(rows: dict[str, Reading]) -> dict[str, tuple[str, float]]:
     rule and kind. In an example, an arm is grippo's where a `/` segment starts
     `grippo` or is `lowered`, and every other arm that shares the rest of its path
     (and its `-miss` suffix) is an alternative, bar those in `NOT_ALTERNATIVES`.
-    instr_strmatch names the alternative of an arm `X` as `X-regex`.
+    instr_strmatch names the alternative of an arm `X` as `X-regex`, and a row in
+    `PAIRED` is held against the hand loops it lists.
     """
     best: dict[str, tuple[str, float]] = {}
 
@@ -569,6 +577,10 @@ def alternatives(rows: dict[str, Reading]) -> dict[str, tuple[str, float]]:
             for key in theirs_keys(source, arm):
                 for target in ours[source].get(key, ()):
                     offer(target, arm, got)
+    for row, hand_loops in PAIRED.items():
+        for hand in hand_loops:
+            if hand in rows and row in rows:
+                offer(row, hand.split("/", 1)[1], rows[hand])
     return best
 
 

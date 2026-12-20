@@ -21,7 +21,6 @@ use memchr::memmem::Finder;
 
 use crate::sub::expr::record::{
     Json, Kind, Miss, PlainLiteral, Reads, ReadsBuilder, Record, Slot as PathSlot, Stage,
-    object_keys,
 };
 use crate::sub::expr::strmatch::StrMatcher;
 
@@ -1337,16 +1336,16 @@ fn size<'a, R: Record<'a>>(record: R, at: R::At) -> Result<i64, EvalError> {
     let n = match record.scalar(at).map_err(read_error)? {
         Some(Value::Str(s)) => s.chars().count(),
         Some(_) => return Err(EvalError::TypeMismatch),
-        // A list or an object is counted from its text.
+        // A list is counted from its text, an object by the keys its record reads.
         None => {
-            let text = record.text(at).map_err(read_error)?;
             if record.kind(at).map_err(read_error)? == Kind::List {
-                list_len(&text)?
+                list_len(&record.text(at).map_err(read_error)?)?
             } else {
-                let mut keys = object_keys(&text).map_err(read_error)?;
-                keys.sort_unstable();
-                keys.dedup();
-                keys.len()
+                let mut keys: usize = 0;
+                record
+                    .visit_keys(at, &mut |_| keys += 1)
+                    .map_err(read_error)?;
+                keys
             }
         }
     };

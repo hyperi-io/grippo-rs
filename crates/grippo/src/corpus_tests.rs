@@ -1207,11 +1207,11 @@ fn scrubbing_scrubbed_lines_changes_nothing() {
     assert!(changed > 5, "{changed} lines changed on a first pass");
 }
 
-/// In sudo's log entry `PWD` is the working directory, so a real sudo line
-/// scrubs to itself, while a real `PWD=` password pair is still masked.
+/// Every `PWD=` value in free text masks: sudo's working directory in a
+/// real sudo line, as a real `PWD=` password pair does.
 #[cfg(feature = "scrub")]
 #[test]
-fn scrub_keeps_sudos_working_directory_and_masks_a_pwd_password() {
+fn scrub_masks_every_pwd_value_sudos_included() {
     use crate::scrub::Scrubber;
     let scrubber = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
@@ -1223,8 +1223,15 @@ fn scrub_keeps_sudos_working_directory_and_masks_a_pwd_password() {
             return;
         }
         sudo_lines += 1;
-        let out = scrubber.scrub_text_with(r.bytes, &mut scratch, &mut report);
-        assert_eq!(out, None, "{}: {line}", r.at());
+        let out = scrubber
+            .scrub_text_with(r.bytes, &mut scratch, &mut report)
+            .unwrap_or_else(|| panic!("{}: {line}", r.at()));
+        let out = String::from_utf8_lossy(&out);
+        assert!(
+            out.contains(" ; PWD=[CREDENTIAL_FIELD_REDACTED]"),
+            "{}: {out}",
+            r.at()
+        );
     });
     assert!(sudo_lines >= 10, "{sudo_lines} real sudo lines");
 

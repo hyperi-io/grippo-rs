@@ -2,6 +2,10 @@
 
 <!-- doc-age: history -->
 
+## To 0.5.7
+
+- `KvReading::Elasticsearch` (`reading: elasticsearch`) splits a line as the Elasticsearch `kv` processor does, with literal `pair` and `separator` and no quotes. `KvConfigError::ElasticsearchReading` refuses the settings it can't take. `KvReading` is `#[non_exhaustive]`, so a `match` on it already has a `_` arm. `KvConfig::strip_brackets` is the processor's `strip_brackets` and reads under that reading only. `pair_pattern` and `separator_pattern` take the processor's Java regexes there, with lookbehind at the start and lookahead at the end, and `KvConfigError::ElasticsearchPattern` refuses one that can't run exactly. Python takes the same settings in `kv_pairs` and `format.parse`.
+
 ## To 0.5.5
 
 - `GrokBuilder::lossy_utf8(true)` reads each invalid UTF-8 sequence of a line as one U+FFFD, as VRL's lossy decode does, so `.` and `GREEDYDATA` match it. The default reads a line with an invalid byte as bytes, as before.
@@ -54,6 +58,7 @@
 - `scrub::LogFp::ALL` is a `&'static [LogFp]`. `log_fp` and `skip_log_fp` take any iterator of `LogFp` or `&LogFp`, so `log_fp(LogFp::ALL)` still reads.
 - `grippo::parse` exports `EditSink`, `FieldEdits` and `Scope`.
 - `Parser::parse_counted` is `#[doc(hidden)]`, outside the API a release keeps stable. A custom parser implements `parse` and keeps the default.
+- `record::KeyPath`, which `Walk::walk_named` passes with each name, is `#[doc(hidden)]` too. It takes a `KeyVisit`, `&mut dyn FnMut(&str) -> ControlFlow<()>`, and returns a `ControlFlow<()>`, where the 0.5 prereleases' took `&mut dyn FnMut(&str)` and returned nothing. A `walk_named` that builds one writes `|visit: KeyVisit<'_>| keys.try_for_each(|key| visit(key))`, and the visit returns `Break` once it needs no more keys.
 
 ### Values and frames
 

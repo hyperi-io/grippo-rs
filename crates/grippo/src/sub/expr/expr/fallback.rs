@@ -548,12 +548,6 @@ fn error_kind(error: &ExecutionError, missed: &[(&str, EvalError)]) -> EvalError
         {
             EvalError::Conversion
         }
-        // The lowering counts a layer's whole record from its text, which isn't JSON.
-        ExecutionError::NoSuchOverload(o)
-            if o.function() == "size" && o.argument_types().iter().any(|t| t == LAYER_ROOT) =>
-        {
-            EvalError::Malformed
-        }
         ExecutionError::NoSuchOverload(_)
         | ExecutionError::UnsupportedTargetType { .. }
         | ExecutionError::NotSupportedAsMethod { .. }
@@ -1320,9 +1314,7 @@ fn whole<'a, R: Record<'a>>(record: R, at: R::At) -> Result<cel::Value, EvalErro
                 .and_then(|v| json.end().map(|()| v))
             {
                 Ok(value @ (cel::Value::Map(_) | cel::Value::List(_))) => value,
-                _ if matches!(record.value(at), Err(Miss::Refused)) => {
-                    cel::Value::Opaque(Arc::new(LayerRoot))
-                }
+                _ if matches!(record.value(at), Err(Miss::Refused)) => layer_root(record, at)?,
                 Ok(value) => value,
                 Err(_) => return Err(EvalError::Malformed),
             }
@@ -1332,17 +1324,30 @@ fn whole<'a, R: Record<'a>>(record: R, at: R::At) -> Result<cel::Value, EvalErro
     })
 }
 
-/// A layer's whole record in a format that isn't a JSON object, which the lowering
-/// compares as a container with no members of its own: a field of it is read
-/// by path.
+/// A layer's whole record in a format that isn't a JSON object: a map of the
+/// keys its format reads, as the lowering counts them. A field of it is read
+/// by path, so each member is [`LayerMember`], and the record as a whole has
+/// no value.
+fn layer_root<'a, R: Record<'a>>(record: R, at: R::At) -> Result<cel::Value, EvalError> {
+    let member = cel::Value::Opaque(Arc::new(LayerMember));
+    let mut map: HashMap<Key, cel::Value> = HashMap::new();
+    record
+        .visit_keys(at, &mut |key| {
+            map.insert(Key::from(key.to_owned()), member.clone());
+        })
+        .map_err(read_error)?;
+    Ok(cel::Value::Map(Map { map: Arc::new(map) }))
+}
+
+/// What a key of a layer's whole record holds: nothing cel can read.
 #[derive(Debug, PartialEq, Eq)]
-struct LayerRoot;
+struct LayerMember;
 
-const LAYER_ROOT: &str = "grippo.layer_root";
+const LAYER_MEMBER: &str = "grippo.layer_member";
 
-impl Opaque for LayerRoot {
+impl Opaque for LayerMember {
     fn runtime_type_name(&self) -> &str {
-        LAYER_ROOT
+        LAYER_MEMBER
     }
 }
 
@@ -1469,6 +1474,8 @@ fn write_json(v: &cel::Value, out: &mut String) -> Result<(), EvalError> {
             }
             out.push('}');
         }
+        // A layer's whole record: its members have no JSON.
+        cel::Value::Opaque(_) => return Err(EvalError::Malformed),
         _ => return Err(EvalError::TypeMismatch),
     }
     Ok(())

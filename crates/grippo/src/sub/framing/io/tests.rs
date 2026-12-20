@@ -2267,6 +2267,7 @@ fn a_reader_that_keeps_failing_ends_the_stream() {
 #[cfg(feature = "format-msgpack")]
 mod msgpack {
     use super::*;
+    use crate::sub::json::json::MAX_DEPTH;
 
     const PACK: StreamSplit = StreamSplit::Msgpack;
 
@@ -2285,6 +2286,15 @@ mod msgpack {
         let mut bytes = vec![0x91; depth];
         bytes.push(0xc0);
         bytes
+    }
+
+    /// The split under a depth limit and a value budget.
+    fn conf_limits(max_depth: usize, max_values: usize) -> StreamConfig {
+        StreamConfig {
+            max_depth,
+            max_values,
+            ..conf(PACK, MB)
+        }
     }
 
     #[test]
@@ -2358,6 +2368,66 @@ mod msgpack {
                 conf(PACK, MB),
                 [a.clone(), nested(65), a.clone()].concat(),
                 vec![rec(&a), Ev::Bad(18 + 64)],
+            ),
+            (
+                "a depth limit of 3 frames 3 containers deep",
+                conf_limits(3, usize::MAX),
+                [nested(3), a.clone()].concat(),
+                vec![rec(&nested(3)), rec(&a)],
+            ),
+            (
+                "a depth limit of 3 drops the rest of the stream at the 4th container",
+                conf_limits(3, usize::MAX),
+                [a.clone(), nested(4), a.clone()].concat(),
+                vec![rec(&a), Ev::Bad(18 + 3)],
+            ),
+            (
+                "a depth limit past 64 frames what the default drops",
+                conf_limits(200, usize::MAX),
+                [nested(200), a.clone()].concat(),
+                vec![rec(&nested(200)), rec(&a)],
+            ),
+            (
+                "a depth limit of 200 drops the rest of the stream at the 201st container",
+                conf_limits(200, usize::MAX),
+                [a.clone(), nested(201), a.clone()].concat(),
+                vec![rec(&a), Ev::Bad(18 + 200)],
+            ),
+            (
+                "a budget of 5 values frames a Forward entry, which holds 5",
+                conf_limits(MAX_DEPTH, 5),
+                [a.clone(), b.clone(), nil.clone()].concat(),
+                vec![rec(&a), rec(&b), rec(&nil)],
+            ),
+            (
+                "a budget of 4 drops the rest of the stream at the entry's map",
+                conf_limits(MAX_DEPTH, 4),
+                [nil.clone(), a.clone(), b.clone()].concat(),
+                vec![rec(&nil), Ev::Bad(12)],
+            ),
+            (
+                "a header that declares more than the budget is malformed before its items arrive",
+                conf_limits(MAX_DEPTH, 1_000),
+                vec![0xdd, 0xff, 0xff, 0xff, 0xff],
+                vec![Ev::Bad(0)],
+            ),
+            (
+                "a value over the cap that is past the budget is malformed, not oversize",
+                StreamConfig {
+                    max_values: 3,
+                    ..conf(PACK, 8)
+                },
+                [nil.clone(), a.clone(), nil.clone()].concat(),
+                vec![rec(&nil), Ev::Bad(1 + 11)],
+            ),
+            (
+                "a value over the cap that holds its budget is oversize",
+                StreamConfig {
+                    max_values: 5,
+                    ..conf(PACK, 8)
+                },
+                [a.clone(), nil.clone()].concat(),
+                vec![over(18), rec(&nil)],
             ),
             (
                 "a value over the cap is reported at its end with its whole length",
@@ -2517,6 +2587,24 @@ mod msgpack {
             Writer::new(&conf(PACK, MB)).frame(&nested(65), &mut Vec::new()),
             Err(WriteError::NotOneValue)
         );
+        // The writer rejects what a scanner with the same limits would drop,
+        // and a rejected record leaves the budget whole for the next.
+        let mut budget = Writer::new(&conf_limits(MAX_DEPTH, 5));
+        // The 6 values, the 3rd past the budget, after 2 of them spent it.
+        let six = [0x92, 0x93, 1, 2, 3, 4];
+        for (record, ok) in [(&a[..], true), (&six, false), (&a[..], true), (&six, false)] {
+            assert_eq!(budget.frame(record, &mut Vec::new()).is_ok(), ok);
+        }
+        for (c, record, ok) in [
+            (conf_limits(3, usize::MAX), nested(3), true),
+            (conf_limits(3, usize::MAX), nested(4), false),
+            (conf_limits(200, usize::MAX), nested(200), true),
+            (conf_limits(MAX_DEPTH, 5), a.clone(), true),
+            (conf_limits(MAX_DEPTH, 4), a.clone(), false),
+        ] {
+            let got = Writer::new(&c).frame(&record, &mut Vec::new());
+            assert_eq!(got.is_ok(), ok, "{} bytes under {c:?}", record.len());
+        }
     }
 
     /// Bytes that start every kind of value, and the reserved marker.
@@ -2568,6 +2656,31 @@ mod msgpack {
             prop_assert_eq!(whole.consumed_at_end, bytes.len() as u64);
         }
 
+        /// Limits no value in the stream reaches change nothing: the events are
+        /// the default scan's, at any read size.
+        #[test]
+        fn msgpack_limits_that_cannot_bite_frame_as_the_default_does(
+            bytes in prop::collection::vec(prop::sample::select(BYTES.to_vec()), 0..64),
+            max_bytes in 1_usize..24,
+            keep_head in 0_usize..12,
+            seed in any::<u64>(),
+        ) {
+            let plain = conf_head(PACK, max_bytes, keep_head);
+            let wide = StreamConfig {
+                max_depth: 1_000,
+                max_values: 1_000_000,
+                ..plain
+            };
+            let want = scan(&plain, &[&bytes]);
+            let singles: Vec<&[u8]> = bytes.chunks(1).collect();
+            for pieces in [vec![&bytes[..]], singles, random_cuts(&bytes, seed)] {
+                let got = scan(&wide, &pieces);
+                prop_assert_eq!(&got.events, &want.events, "{:?}", pieces);
+                prop_assert_eq!(got.consumed, want.consumed);
+                prop_assert_eq!(got.mid_frame, want.mid_frame);
+            }
+        }
+
         /// Values end where rmpv's reader ends them, and a tail rmpv can't
         /// finish is a cut of its bytes.
         #[test]
@@ -2613,5 +2726,99 @@ fn a_count_past_the_input_stops_the_run_under_the_widest_cap() {
         let mut records = 0;
         let (at, _) = split::counted(buf, false, usize::MAX, u64::MAX, |_| records += 1);
         assert_eq!((at, records), (0, 0), "{}", String::from_utf8_lossy(buf));
+    }
+}
+
+/// The lines of `buf` a byte-at-a-time loop ends at `delimiter`, and where it
+/// stops: a line over `max` stops the run at its start.
+fn lines_by_hand(buf: &[u8], delimiter: u8, strip: bool, max: usize) -> (Vec<&[u8]>, split::Stop) {
+    let mut records = Vec::new();
+    let mut start = 0;
+    for end in (0..buf.len()).filter(|&at| buf[at] == delimiter) {
+        let line = &buf[start..end];
+        if line.len() > max {
+            return (records, (start, 0));
+        }
+        start = end + 1;
+        let kept = if strip {
+            line.len() - line.iter().rev().take_while(|&&b| b == b'\r').count()
+        } else {
+            line.len()
+        };
+        if kept > 0 {
+            records.push(&line[..kept]);
+        }
+    }
+    (records, (start, buf.len() - start))
+}
+
+/// `split::delimited` over `buf`, with the lines it gives.
+fn lines_split(buf: &[u8], delimiter: u8, strip: bool, max: usize) -> (Vec<&[u8]>, split::Stop) {
+    let mut records = Vec::new();
+    let stop = split::delimited(buf, delimiter, strip, max, |line| records.push(line));
+    (records, stop)
+}
+
+/// Line lengths at the edges of a 64-byte block, of the first line a long run
+/// takes, and of the 256-byte step it reads.
+const EDGE_LENS: [usize; 18] = [
+    0, 1, 2, 63, 64, 65, 127, 128, 255, 256, 257, 300, 511, 512, 513, 700, 1500, 2100,
+];
+
+#[test]
+fn the_delimiter_split_ends_long_and_short_lines_as_a_byte_loop_does() {
+    let line = |len: usize, end: &[u8]| [&"x".repeat(len).into_bytes()[..], end].concat();
+    for delimiter in [b'\n', 0] {
+        let ends: [&[u8]; 4] = [
+            &[delimiter],
+            &[b'\r', delimiter],
+            &[delimiter, delimiter],
+            &[b'\r', b'\r', delimiter],
+        ];
+        let mut bodies: Vec<Vec<u8>> = Vec::new();
+        for len in EDGE_LENS {
+            for end in ends {
+                bodies.push(line(len, end));
+                // A long line, then short ones, then another long one.
+                bodies.push([line(len, end), line(5, end), line(0, end), line(len, end)].concat());
+            }
+        }
+        // A long line, a run of short lines that hands the rest to masks, and long lines again.
+        for shorts in 1..8 {
+            let mut body = line(300, ends[1]);
+            for n in 0..shorts {
+                body.extend(line(n * 40, ends[0]));
+            }
+            body.extend(line(900, ends[1]));
+            body.extend(line(700, ends[0]));
+            bodies.push(body);
+        }
+        // Delimiters at the edges of the 256-byte step and of the blocks inside it.
+        for at in [255, 256, 287, 288, 319, 320, 511, 512, 1023, 1024] {
+            let mut body = vec![b'y'; 1100];
+            body[at] = delimiter;
+            bodies.push(body.clone());
+            body[1099] = delimiter;
+            bodies.push(body);
+        }
+        // Every long body, cut at offsets 37 bytes apart in its first 600.
+        let cuts: Vec<Vec<u8>> = bodies
+            .iter()
+            .filter(|b| b.len() > 256)
+            .flat_map(|b| (0..600.min(b.len())).step_by(37).map(|n| b[..n].to_vec()))
+            .collect();
+        bodies.extend(cuts);
+        for body in &bodies {
+            for strip in [true, false] {
+                for max in [1, 64, 255, 256, 300, 700, 1 << 20] {
+                    assert_eq!(
+                        lines_split(body, delimiter, strip, max),
+                        lines_by_hand(body, delimiter, strip, max),
+                        "{} bytes, delimiter {delimiter}, strip {strip}, cap {max}",
+                        body.len()
+                    );
+                }
+            }
+        }
     }
 }

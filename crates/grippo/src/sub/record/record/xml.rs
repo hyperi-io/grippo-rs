@@ -181,6 +181,24 @@ impl<'a> Xml<'a> {
         Ok((!value.trim_ascii().is_empty()).then_some((value, range)))
     }
 
+    /// Calls `visit` with the record's one root member, the root element by
+    /// the name its JSON gives it.
+    pub(super) fn root_keys(self, visit: &mut dyn FnMut(&str)) -> Result<(), Miss> {
+        let doc = self.bytes;
+        let lt = prolog(doc).map_err(malformed)?;
+        self.element(lt).map_err(malformed)?;
+        let name = &doc[lt + 1..name_end(doc, lt + 1).map_err(malformed)?];
+        let key = match self
+            .keyed_name(&std::iter::empty::<&[u8]>(), lt)
+            .map_err(malformed)?
+        {
+            Some((keyed, _)) => keyed,
+            None => Cow::Borrowed(utf8(local_name(name)).map_err(malformed)?),
+        };
+        visit(&key);
+        Ok(())
+    }
+
     /// The local names of the elements holding the one at `lt`, root first,
     /// or none when there are no keyed rules to need them.
     fn ancestors(self, lt: usize) -> Result<Vec<&'a [u8]>, Malformed> {

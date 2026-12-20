@@ -10,7 +10,7 @@
 //! match a `dict` of the fields it captured.
 
 use std::borrow::Cow;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
 use grippo::Hint;
 use grippo::grok::{
@@ -28,10 +28,11 @@ use pyo3::types::{
     PyStringMethods, PyTypeMethods,
 };
 use pyo3::{
-    Bound, IntoPyObject, PyAny, PyErr, PyRef, PyResult, Python, pyclass, pyfunction, pymethods,
+    Bound, IntoPyObject, Py, PyAny, PyErr, PyRef, PyResult, Python, pyclass, pyfunction, pymethods,
     wrap_pyfunction,
 };
 
+use crate::buffers::{give_back, take_buffers};
 use crate::errors::{classed, guarded};
 use crate::fields::readable;
 use crate::gil::{detached, detached_over};
@@ -212,6 +213,73 @@ fn fields_dict<'py>(py: Python<'py>, fields: &Fields<'_>) -> PyResult<Bound<'py,
     Ok(dict)
 }
 
+/// The most field lists a `Grok` keeps a ready-made dict for.
+const LAYOUTS: usize = 4;
+
+/// The field lists a `Grok` keeps, and how many it turned down.
+struct Kept {
+    lists: Vec<Layout>,
+    /// Lists with a repeated name, which a [`Layout`] can't hold. Past [`LAYOUTS`] of them the
+    /// parser stops asking, so a pattern that repeats a name pays nothing per line.
+    declined: usize,
+}
+
+/// The names of one field list, kept with their key objects and a dict sized for them.
+///
+/// A line whose fields have these names, in this order, builds its dict by copying `template`
+/// and setting each value in place, so no key is built or hashed again and the dict never grows.
+struct Layout {
+    names: Vec<Box<str>>,
+    keys: Vec<Py<PyString>>,
+    /// Each key mapped to `None`.
+    template: Py<PyDict>,
+}
+
+impl Layout {
+    /// The layout of `fields`, or `None` when a name repeats, which the plain build joins in a list.
+    fn of(py: Python<'_>, fields: &Fields<'_>) -> PyResult<Option<Self>> {
+        let template = PyDict::new(py);
+        let mut names = Vec::with_capacity(fields.len());
+        let mut keys = Vec::with_capacity(fields.len());
+        for i in 0..fields.len() {
+            let Some(name) = fields.name_at(i) else {
+                return Ok(None);
+            };
+            let key = PyString::new(py, name);
+            template.set_item(&key, py.None())?;
+            names.push(Box::from(name));
+            keys.push(key.unbind());
+        }
+        Ok((template.len() == names.len()).then(|| Self {
+            names,
+            keys,
+            template: template.unbind(),
+        }))
+    }
+
+    /// Whether `fields` has these names, in this order.
+    fn fits(&self, fields: &Fields<'_>) -> bool {
+        fields.len() == self.names.len()
+            && self
+                .names
+                .iter()
+                .enumerate()
+                .all(|(i, name)| fields.name_at(i) == Some(&**name))
+    }
+
+    /// The dict of `fields`, which `fits`.
+    fn fill<'py>(&self, py: Python<'py>, fields: &Fields<'_>) -> PyResult<Bound<'py, PyDict>> {
+        let dict = self.template.bind(py).copy()?;
+        for (i, key) in self.keys.iter().enumerate() {
+            let (Some(hint), Some(bytes)) = (fields.hint_at(i), fields.bytes_at(i)) else {
+                return fields_dict(py, fields);
+            };
+            dict.set_item(key, value_object(py, bytes, hint, fields.number_at(i))?)?;
+        }
+        Ok(dict)
+    }
+}
+
 /// Named grok definitions: the stock ones, or only what is added.
 #[pyclass(frozen, module = "grippo.grok")]
 pub struct Library {
@@ -284,12 +352,47 @@ impl Library {
 #[pyclass(frozen, module = "grippo.grok")]
 pub struct Grok {
     inner: RustGrok,
+    /// The first field lists a line gave, up to [`LAYOUTS`] of them.
+    layouts: Mutex<Kept>,
 }
 
 impl Grok {
     /// A parser a `compose` part built.
     pub const fn of(inner: RustGrok) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            layouts: Mutex::new(Kept {
+                lists: Vec::new(),
+                declined: 0,
+            }),
+        }
+    }
+
+    /// The fields of a record as a `dict`, built from a kept layout where one fits.
+    fn dict_of<'py>(&self, py: Python<'py>, fields: &Fields<'_>) -> PyResult<Bound<'py, PyDict>> {
+        // A busy lock means another thread is filling a dict, so this line takes the plain path.
+        // A poisoned one still holds whole layouts, since a layout is pushed only once it is built.
+        let kept = match self.layouts.try_lock() {
+            Ok(kept) => Some(kept),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        };
+        if let Some(mut kept) = kept {
+            if let Some(layout) = kept.lists.iter().find(|layout| layout.fits(fields)) {
+                return layout.fill(py, fields);
+            }
+            if kept.lists.len() < LAYOUTS && kept.declined < LAYOUTS {
+                match Layout::of(py, fields)? {
+                    Some(layout) => {
+                        let dict = layout.fill(py, fields)?;
+                        kept.lists.push(layout);
+                        return Ok(dict);
+                    }
+                    None => kept.declined += 1,
+                }
+            }
+        }
+        fields_dict(py, fields)
     }
 
     /// One line parsed over `buffers`: the pattern that matched, and the fields it wrote.
@@ -427,7 +530,7 @@ impl Grok {
                 builder = builder.unknown(definition);
             }
             detached(py, || builder.build())
-                .map(|inner| Self { inner })
+                .map(Self::of)
                 .map_err(|e| build_error(py, &e))
         })
     }
@@ -441,7 +544,7 @@ impl Grok {
             let config: GrokConfig = serde_json::from_slice(&json)
                 .map_err(|e| PyValueError::new_err(format!("the grok config: {e}")))?;
             detached(py, || RustGrok::from_config(name, &config))
-                .map(|inner| Self { inner })
+                .map(Self::of)
                 .map_err(|e| build_error(py, &e))
         })
     }
@@ -455,8 +558,10 @@ impl Grok {
         guarded(|| {
             let py = line.py();
             let bytes = line_bytes(line)?;
-            let (won, fields) = self.run(py, &bytes, FieldBuffers::new())?;
-            won.map(|_| fields_dict(py, &fields)).transpose()
+            let (won, fields) = self.run(py, &bytes, take_buffers())?;
+            let dict = won.map(|_| self.dict_of(py, &fields)).transpose();
+            give_back(fields);
+            dict
         })
     }
 
@@ -468,9 +573,12 @@ impl Grok {
         guarded(|| {
             let py = line.py();
             let bytes = line_bytes(line)?;
-            let (won, fields) = self.run(py, &bytes, FieldBuffers::new())?;
-            won.map(|at| Ok((at, fields_dict(py, &fields)?)))
-                .transpose()
+            let (won, fields) = self.run(py, &bytes, take_buffers())?;
+            let dict = won
+                .map(|at| self.dict_of(py, &fields).map(|d| (at, d)))
+                .transpose();
+            give_back(fields);
+            dict
         })
     }
 
@@ -490,7 +598,7 @@ impl Grok {
                 let bytes = line_bytes(&line)?;
                 let (won, fields) = self.run(py, &bytes, buffers)?;
                 match won {
-                    Some(_) => out.append(fields_dict(py, &fields)?)?,
+                    Some(_) => out.append(self.dict_of(py, &fields)?)?,
                     None => out.append(py.None())?,
                 }
                 buffers = fields.close();

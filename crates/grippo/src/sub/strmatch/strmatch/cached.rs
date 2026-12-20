@@ -42,6 +42,9 @@ pub struct CachedRegex {
     shortest: usize,
     /// Every match starts the haystack or ends it, so a run finds one at most.
     once: bool,
+    /// meta may search by a literal inside the pattern, where its `is_match` is slower than a
+    /// search that stops at the first match.
+    by_inner: bool,
     /// Which regex a search runs on, written once no rung above can be
     /// bought.
     pick: AtomicU8,
@@ -96,6 +99,7 @@ impl CachedRegex {
     #[must_use]
     pub const fn new(regex: meta::Regex) -> Self {
         Self {
+            by_inner: false,
             regex,
             pool: Pool::new(),
             shortest: 0,
@@ -215,7 +219,8 @@ impl CachedRegex {
                 Box::new(
                     Self::new(top.regex.clone())
                         .shortest(top.shortest)
-                        .once(top.once),
+                        .once(top.once)
+                        .by_inner(top.by_inner),
                 )
             });
             // Release, so a thread that reads `TOP` in `top` sees `bought`.
@@ -245,6 +250,20 @@ impl CachedRegex {
         self
     }
 
+    /// `self`, marked as a pattern meta may search by a literal inside it, which `is_match` then
+    /// answers with a search that stops at the first match.
+    #[must_use]
+    pub(super) const fn by_inner(mut self, by_inner: bool) -> Self {
+        self.by_inner = by_inner;
+        self
+    }
+
+    /// Whether `is_match` runs a search that stops at the first match.
+    #[cfg(test)]
+    pub(super) const fn is_by_inner(&self) -> bool {
+        self.by_inner
+    }
+
     /// Whether a run of non-overlapping matches holds one at most.
     #[inline]
     pub(super) const fn is_once(&self) -> bool {
@@ -255,6 +274,7 @@ impl CachedRegex {
     #[cfg(test)]
     const fn with_slots(regex: meta::Regex, slots: usize) -> Self {
         Self {
+            by_inner: false,
             regex,
             pool: Pool::with_slots(slots),
             shortest: 0,
@@ -304,6 +324,15 @@ impl CachedRegex {
         }
         // The whole span counts before the search, as counting after it cost 6 instructions a call.
         let this = self.engine(input.get_span().len());
+        if this.by_inner {
+            // meta's `is_match` is 635 ns on a dotted-quad pattern over access lines, where a search
+            // that stops at the first match is 99.
+            let input = input.earliest(true);
+            return this.pool.with_inline(
+                || this.regex.create_cache(),
+                |cache| this.regex.search_with(cache, &input).is_some(),
+            );
+        }
         // Inlined into `Plan::is_match`: with the take outlined, `input` is
         // stored for it ahead of the owner's check, 6 instructions a call.
         this.pool.with_inline(
@@ -480,6 +509,56 @@ mod tests {
         assert_eq!(cached.pool.made(), 0);
         assert_eq!(cached.find("x123").map(|m| m.range()), Some(1..4));
         assert_eq!(cached.pool.made(), 1);
+    }
+
+    /// `is_match` says what a search finds, with the earliest search on and off, over haystacks
+    /// that hold a literal with no match, a match at either end and nothing.
+    #[test]
+    fn is_match_agrees_with_a_search_whatever_strategy_meta_picks() {
+        let patterns = [
+            r"\d{1,3}(?:\.\d{1,3}){3}",
+            r"\w+@\w+\.com",
+            r"[a-z]+=\d+;",
+            r"\d+",
+            r"^\S+ \S+ \[\d\d/",
+            r"(?i)select\b.+\bfrom",
+            "",
+        ];
+        let hays = [
+            "",
+            "1.2.3.4",
+            "x 10.0.0.255 y",
+            "1.2.3",
+            "1.2.3.",
+            "1..2.3.4",
+            "a.b.c.d",
+            "version 1.0 and 2.0.1 and 255.255.255.255",
+            "no dots here at all",
+            "user@host.com",
+            "user@host.org",
+            "@.com",
+            "k=12;",
+            "k=;",
+            "199.72.81.55 - - [01/Jul/1995:00:00:01",
+            "unicomp6.unicomp.net - - [01/Jul/1995",
+            "SELECT a FROM t",
+            "\u{e9}1.2.3.4\u{e9}",
+        ];
+        for pattern in patterns {
+            for by_inner in [false, true] {
+                let cached =
+                    CachedRegex::new(meta::Regex::new(pattern).unwrap()).by_inner(by_inner);
+                for hay in hays {
+                    for _ in 0..2 {
+                        assert_eq!(
+                            cached.is_match(hay),
+                            cached.find(hay).is_some(),
+                            "{pattern:?} on {hay:?}, by_inner {by_inner}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     static TORN: std::sync::LazyLock<CachedRegex> =

@@ -29,6 +29,13 @@ pub(super) struct Written {
     /// The report rows of held values a later edit masked, each still left
     /// by its own rule.
     pub spent: Vec<usize>,
+    /// Whether the call's text may hold a terminal code, so the secret and
+    /// PII layers read it through a shadow.
+    pub coded: bool,
+    /// The codes a shadow blanked for the layer in progress, each where it
+    /// sits in the latest text and where it starts in the text the layer
+    /// read. A code an edit overlaps went into the mask.
+    pub codes: Vec<(Range<usize>, usize)>,
     /// The pass in progress: each input range replaced, and what replaced it
     /// in the pass's output, both in order.
     edits: Vec<(Range<usize>, Range<usize>)>,
@@ -88,20 +95,15 @@ impl Written {
         self.tidy();
         let (edits, spent) = (&self.edits, &mut self.spent);
         self.held.retain_mut(|h| {
-            let i = edits.partition_point(|(from, _)| from.end <= h.span.start);
-            if edits
-                .get(i)
-                .is_some_and(|(from, _)| from.start < h.span.end)
-            {
+            let Some(span) = moved(edits, &h.span) else {
                 spent.push(h.row);
                 return false;
-            }
-            let (end, to) = i
-                .checked_sub(1)
-                .map_or((0, 0), |i| (edits[i].0.end, edits[i].1.end));
-            h.span = h.span.start - end + to..h.span.end - end + to;
+            };
+            h.span = span;
             true
         });
+        self.codes
+            .retain_mut(|(span, _)| moved(edits, span).map(|to| *span = to).is_some());
         let mut out = Vec::with_capacity(self.spans.len() + self.edits.len());
         let mut edits = std::mem::take(&mut self.edits).into_iter().peekable();
         // The input and output ends of the last edit taken, which every later
@@ -124,6 +126,18 @@ impl Written {
     }
 }
 
+/// Where `span` sits once `edits`, sorted and apart, are made. `None` when one overlaps it.
+fn moved(edits: &[(Range<usize>, Range<usize>)], span: &Range<usize>) -> Option<Range<usize>> {
+    let i = edits.partition_point(|(from, _)| from.end <= span.start);
+    if edits.get(i).is_some_and(|(from, _)| from.start < span.end) {
+        return None;
+    }
+    let (end, to) = i
+        .checked_sub(1)
+        .map_or((0, 0), |i| (edits[i].0.end, edits[i].1.end));
+    Some(span.start - end + to..span.end - end + to)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,6 +153,7 @@ mod tests {
             w.hold(span, 1);
         }
         w.hold(4..5, 1);
+        w.codes = vec![(1..2, 1), (3..4, 3), (12..13, 12)];
         // Input 3..4 grows to 3..9, 9..11 (under the span 10..12) becomes 14..15.
         w.wrote(3..4, 3..9);
         w.wrote(9..11, 14..15);
@@ -148,6 +163,7 @@ mod tests {
         let held: Vec<_> = w.held.iter().map(|h| h.span.clone()).collect();
         assert_eq!(held, [9..10, 19..21]);
         assert_eq!(w.spent, [1]);
+        assert_eq!(w.codes, [(1..2, 1), (16..17, 12)]);
         assert_eq!(w.count, 2);
         w.settle();
         assert_eq!(w.spans, [0..2, 3..9, 10..12, 14..15, 23..25]);

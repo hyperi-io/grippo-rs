@@ -887,11 +887,11 @@
       },
       "logtriage/samples/auth-log/benign/authlog_normal.log": {
         "records": 20,
-        "sha256": "ed88a5aaa1b6a8c87eb629a3471e7bef6482766e8b11147301fceaf047b2c317"
+        "sha256": "e721f37fe83fb716ea1975fec277550093f9d21ff07163e4b3dffdcb72989660"
       },
       "logtriage/samples/auth-log/malicious/authlog_brute_force.log": {
         "records": 27,
-        "sha256": "9825728e3ec03a3498ba06729c1e81b2ce86656b701b8a9a408ecc7f1067c06d"
+        "sha256": "a64856332b58122d548707b5c11a4a79e99cc9cc789e309f5efdb294850bb4b7"
       },
       "logtriage/samples/cef/benign/cef_firewall_normal.log": {
         "records": 8,
@@ -1039,7 +1039,7 @@
       },
       "logtriage/samples/syslog/benign/syslog_normal.log": {
         "records": 14,
-        "sha256": "e57470a70fd2c13cee6337a87873213dd2151581fa2d03cf795c01a9c07ac4ac"
+        "sha256": "a29c33c523999f6d5c6a00f7584c38865256df89ad5b545e1400ad0538bf3505"
       },
       "logtriage/samples/syslog/malicious/syslog_port_scan.log": {
         "records": 21,

@@ -1,6 +1,6 @@
 job	case	grippo	stdlib	records	dropped	grippo_ns	stdlib_ns	ratio	counted
-Grok patterns	access log	Grok("bench", "%{COMMONAPACHELOG}").parse(line)	re.compile(grok.expand(pattern).regex).search(line).groupdict()	20000	0	1836.7	1959.1	1.07	yes
-Grok patterns	syslog line	Grok("bench", "<%{POSINT:pri}>%{SYSLOGTIMESTAMP:timestamp} %{SYSLOGHOST:logsource} %{DATA:program}(?:\[%{POSINT:pid}\])?: %{GREEDYDATA:message}").parse(line)	re.compile(grok.expand(pattern).regex).search(line).groupdict()	5313	0	1162.7	1726.5	1.48	yes
+Grok patterns	access log	Grok("bench", "%{COMMONAPACHELOG}").parse(line)	re.compile(grok.expand(pattern).regex).search(line).groupdict()	20000	0	1051.6	1696.7	1.61	yes
+Grok patterns	syslog line	Grok("bench", "<%{POSINT:pri}>%{SYSLOGTIMESTAMP:timestamp} %{SYSLOGHOST:logsource} %{DATA:program}(?:\[%{POSINT:pid}\])?: %{GREEDYDATA:message}").parse(line)	re.compile(grok.expand(pattern).regex).search(line).groupdict()	5313	0	718.4	1425.8	1.98	yes
 Regex	literal, access	StrMatcher('HTTP/1\\.0" 404').search(line)	re.compile('HTTP/1\\.0" 404').search(line)	20000	0	81.1	137.0	1.69	yes
 Regex	literal list, access	StrMatcher('(?:GET|POST|HEAD) /').search(line)	re.compile('(?:GET|POST|HEAD) /').search(line)	20000	0	175.7	413.6	2.35	yes
 Regex	IPv4 address, access	StrMatcher('\\d{1,3}(?:\\.\\d{1,3}){3}').search(line)	re.compile('\\d{1,3}(?:\\.\\d{1,3}){3}').search(line)	20000	0	230.0	1105.0	4.80	yes

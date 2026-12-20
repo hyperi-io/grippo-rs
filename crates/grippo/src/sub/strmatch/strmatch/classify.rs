@@ -1469,6 +1469,40 @@ fn meta_plan(
     Ok((Plan::Meta(Box::new(meta)), descriptor))
 }
 
+/// Whether meta may search `hir` by a literal inside it: a pattern with no start anchor, no end
+/// anchor, no literal to open it and no literal to close it, but one in the middle, as in a
+/// dotted quad's `.`. meta's `is_match` on such a pattern runs from every start, where a search
+/// that stops at the first match goes from literal to literal.
+///
+/// This follows meta's own order of choice, which tries a literal prefix, a reverse anchor and a
+/// literal suffix first. It is a read of the pattern, so a pattern meta decides differently on
+/// costs a little speed in `is_match` and never changes an answer.
+fn goes_by_inner_literal(hir: &Hir) -> bool {
+    let props = hir.properties();
+    if props.look_set_prefix().contains(Look::Start) || props.look_set_suffix().contains(Look::End)
+    {
+        return false;
+    }
+    let HirKind::Concat(parts) = hir.kind() else {
+        return false;
+    };
+    if has_literals(hir, ExtractKind::Prefix) || has_literals(hir, ExtractKind::Suffix) {
+        return false;
+    }
+    (1..parts.len()).any(|at| has_literals(&Hir::concat(parts[at..].to_vec()), ExtractKind::Prefix))
+}
+
+/// Whether `hir` starts (or, for [`ExtractKind::Suffix`], ends) with a finite set of literals,
+/// none of them empty.
+fn has_literals(hir: &Hir, kind: ExtractKind) -> bool {
+    let mut extractor = Extractor::new();
+    extractor.kind(kind);
+    extractor
+        .extract(hir)
+        .literals()
+        .is_some_and(|literals| !literals.is_empty() && literals.iter().all(|l| !l.is_empty()))
+}
+
 /// `utf8_empty(false)` puts empty matches at every byte, as the regex
 /// crate's bytes API does. With `chars` they fall between characters alone,
 /// as in a language that matches strings of characters.
@@ -1478,6 +1512,7 @@ fn build_meta(pattern: &str, hir: &Hir, chars: bool) -> Result<CachedRegex, Buil
     let shortest = props.minimum_len().unwrap_or(0);
     let once = props.look_set_prefix().contains(Look::Start)
         || props.look_set_suffix().contains(Look::End);
+    let by_inner = goes_by_inner_literal(hir);
     let config = meta::Config::new()
         .utf8_empty(chars)
         .dfa_state_limit(dense_state_limit(hir));
@@ -1504,6 +1539,7 @@ fn build_meta(pattern: &str, hir: &Hir, chars: bool) -> Result<CachedRegex, Buil
             CachedRegex::new(regex)
                 .shortest(shortest)
                 .once(once)
+                .by_inner(by_inner)
                 .next(next)
         },
     )

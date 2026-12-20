@@ -738,8 +738,7 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
 /// read from `doc`, holds under its one key what `xml::to_json` writes of
 /// `doc` with arrays only for a repeat. A document `to_json` refuses agrees.
 /// An empty `#text`, which this parser writes and `to_json` leaves out, is
-/// left out. Two attributes of one local name, such as `p:name` and `name`,
-/// are a list here and a duplicate key in `to_json`, which reads as the last.
+/// left out.
 #[cfg(test)]
 pub(crate) fn agrees_with_to_json(doc: &[u8], written: &str) -> Result<(), String> {
     use crate::sub::xml::xml::{Arrays, Envelopes, XmlConfig, to_json};
@@ -768,7 +767,7 @@ pub(crate) fn agrees_with_to_json(doc: &[u8], written: &str) -> Result<(), Strin
         serde_json::Value::String(text) => serde_json::json!({ "#text": text }),
         ours => ours,
     };
-    as_to_json_reads(&mut ours);
+    without_empty_text(&mut ours);
     if ours == theirs {
         Ok(())
     } else {
@@ -777,23 +776,15 @@ pub(crate) fn agrees_with_to_json(doc: &[u8], written: &str) -> Result<(), Strin
 }
 
 #[cfg(test)]
-fn as_to_json_reads(value: &mut serde_json::Value) {
+fn without_empty_text(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::Object(object) => {
             if object.get("#text").and_then(serde_json::Value::as_str) == Some("") {
                 object.remove("#text");
             }
-            for (key, value) in object.iter_mut() {
-                if key.starts_with('@')
-                    && let serde_json::Value::Array(values) = value
-                    && let Some(last) = values.pop()
-                {
-                    *value = last;
-                }
-                as_to_json_reads(value);
-            }
+            object.values_mut().for_each(without_empty_text);
         }
-        serde_json::Value::Array(values) => values.iter_mut().for_each(as_to_json_reads),
+        serde_json::Value::Array(values) => values.iter_mut().for_each(without_empty_text),
         _ => {}
     }
 }

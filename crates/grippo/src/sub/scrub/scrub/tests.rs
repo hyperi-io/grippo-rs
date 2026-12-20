@@ -10669,3 +10669,216 @@ fn a_coloured_pair_masks_its_value_and_keeps_its_colour() {
         assert_eq!(again, None, "{want:?}");
     }
 }
+
+/// A credential name spelled with a `%XX` escape or a backslash escape masks as its plain spelling
+/// does, in a `key=value`, a quoted name and value pair in either order or quote, and a JSON
+/// string inside another, and a second scrub changes nothing. `%70` in a URL path, a Windows path
+/// and an escape that spells no term keep their text.
+#[test]
+fn a_name_spelled_with_escapes_masks_as_written_plain() {
+    const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let rows: Vec<(&str, String)> = vec![
+        ("%70assword=hunter2Xy9", format!("%70assword={M}")),
+        ("pass%77ord=hunter2Xy9", format!("pass%77ord={M}")),
+        (r#"%70assword="hunter2Xy9""#, format!(r#"%70assword="{M}""#)),
+        ("api%5Fkey=hunter2Xy9", format!("api%5Fkey={M}")),
+        ("p%D0%B0ssword=hunter2Xy9", format!("p%D0%B0ssword={M}")),
+        ("a=1 %00password=hunter2Xy9", format!("a=1 %00password={M}")),
+        ("pass%3Dword=hunter2Xy9", format!("pass%3D{M}")),
+        (
+            r#"value="hunter2Xy9"; name="sec\tret""#,
+            format!(r#"value="{M}"; name="sec\tret""#),
+        ),
+        (
+            r#"value="hunter2Xy9"; name="password""#,
+            format!(r#"value="{M}"; name="password""#),
+        ),
+        (
+            r"name='sec\tret'; value='hunter2Xy9'",
+            format!(r"name='sec\tret'; value='{M}'"),
+        ),
+        (
+            r#"name="pa\tssword"; value="hunter2Xy9""#,
+            format!(r#"name="pa\tssword"; value="{M}""#),
+        ),
+        (
+            r#"{"msg":"{\"sec\\tret\":\"hunter2Xy9\"}"}"#,
+            format!(r#"{{"msg":"{{\"sec\\tret\":\"{M}\"}}"}}"#),
+        ),
+    ];
+    let kept = [
+        "GET /a/%70assword/b?x=1",
+        r"path=C:\temp\token.txt user=bob",
+        r"C:\temp\secrets\new=abc",
+        r#"value="bob"; name="user""#,
+        r#"value="true"; name="password""#,
+        "value=3; name=max_tokens",
+        "pass%7word=hunter2Xy9",
+        "%7assword=hunter2Xy9",
+    ];
+    let mut scrub = |text: &str| {
+        s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    for (text, want) in &rows {
+        assert_eq!(scrub(text).as_deref(), Some(want.as_str()), "{text:?}");
+        assert_eq!(scrub(want), None, "{want:?}");
+    }
+    for text in kept {
+        assert_eq!(scrub(text), None, "{text:?}");
+    }
+    let json_rows: Vec<(&str, String)> = vec![
+        (
+            r#"{"msg":"{\"sec\\tret\":\"hunter2Xy9\"}"}"#,
+            format!(r#"{{"msg":"{{\"sec\\tret\":\"{M}\"}}"}}"#),
+        ),
+        (
+            r#"{"%70assword":"hunter2Xy9"}"#,
+            format!(r#"{{"%70assword":"{M}"}}"#),
+        ),
+        (
+            r#"{"pass%77ord":"hunter2Xy9","user":"bob"}"#,
+            format!(r#"{{"pass%77ord":"{M}","user":"bob"}}"#),
+        ),
+        (
+            r#"{"msg":"{\"sec\tret\":\"hunter2Xy9\"}"}"#,
+            format!(r#"{{"msg":"{{\"sec\tret\":\"{M}\"}}"}}"#),
+        ),
+    ];
+    let json_kept = [
+        r#"{"%70ath":"/srv/app"}"#,
+        r#"{"url":"/a/%70assword/b"}"#,
+        r#"{"100%":"hunter2Xy9"}"#,
+        r#"{"a\tb":"hunter2Xy9"}"#,
+        r#"{"msg":"{\"a\tb\":\"hunter2Xy9\"}"}"#,
+    ];
+    let json = |text: &str| {
+        s.scrub_json(text.as_bytes())
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    for (text, want) in &json_rows {
+        assert_eq!(json(text).as_deref(), Some(want.as_str()), "{text:?}");
+        assert_eq!(json(want), None, "{want:?}");
+    }
+    for text in json_kept {
+        assert_eq!(json(text), None, "{text:?}");
+    }
+}
+
+/// Through every layer, a value a terminal code sits next to masks as it does
+/// with none: the secret and PII layers read a shadow of the text with each
+/// code blanked to spaces, and each code outside a value stays where it was.
+/// A code inside a value goes with the mask, and a second pass changes nothing.
+#[test]
+fn a_value_beside_a_terminal_code_masks_and_the_code_stays() {
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let card = "[CREDIT_CARD_REDACTED]";
+    let aws = "[AWS_ACCESS_TOKEN_REDACTED]";
+    let email = "[EMAIL_REDACTED]";
+    let field = "[CREDENTIAL_FIELD_REDACTED]";
+    for (text, want) in [
+        (
+            "\x1b[3mcard\x1b[0m\x1b[2m=\x1b[0m4111111111111111".to_owned(),
+            format!("\x1b[3mcard\x1b[0m\x1b[2m=\x1b[0m{card}"),
+        ),
+        (
+            "x \x1b[32mBearer abcdef0123456789abcdef\x1b[0m y".to_owned(),
+            format!("x \x1b[32mbearer {field}\x1b[0m y"),
+        ),
+        (
+            "x \x1b[31mAKIAZ7Q2XW4RT6YP3MNB\x1b[0m y".to_owned(), // nosemgrep gitleaks:allow
+            format!("x \x1b[31m{aws}\x1b[0m y"),
+        ),
+        (
+            "x \x1b[31malice@example.com\x1b[0m y".to_owned(),
+            format!("x \x1b[31m{email}\x1b[0m y"),
+        ),
+        // grep's colour, and an erase that is no colour.
+        (
+            "x \x1b[01;31m\x1b[KAKIAZ7Q2XW4RT6YP3MNB\x1b[m\x1b[K y".to_owned(), // nosemgrep gitleaks:allow
+            format!("x \x1b[01;31m\x1b[K{aws}\x1b[m\x1b[K y"),
+        ),
+        (
+            "x \x1b[2Kalice@example.com y".to_owned(),
+            format!("x \x1b[2K{email} y"),
+        ),
+        // Past ASCII next to a code.
+        (
+            "\u{e9}\u{a0}\x1b[31malice@example.com\x1b[0m\u{a0}\u{fc}".to_owned(),
+            format!("\u{e9}\u{a0}\x1b[31m{email}\x1b[0m\u{a0}\u{fc}"),
+        ),
+        // An ESC with no complete sequence after it is no code, and stays.
+        (
+            "x alice@example.com \x1b[31".to_owned(),
+            format!("x {email} \x1b[31"),
+        ),
+        // JSON-escaped codes, as a JSON log line holds them.
+        (
+            r#"{"msg":"\u001b[31mAKIAZ7Q2XW4RT6YP3MNB\u001b[0m"}"#.to_owned(), // nosemgrep gitleaks:allow
+            format!(r#"{{"msg":"\u001b[31m{aws}\u001b[0m"}}"#),
+        ),
+        (
+            r#"{"msg":"Bearer\u001b[0m secret123"}"#.to_owned(),
+            format!(r#"{{"msg":"bearer\u001b[0m {field}"}}"#),
+        ),
+        (
+            r#"{"msg":"X-Upstream: \u001b[31mBasic dXNlcjpwYXNz\u001b[0m"}"#.to_owned(),
+            format!(r#"{{"msg":"X-Upstream: \u001b[31mBasic {field}\u001b[0m"}}"#),
+        ),
+        (
+            r#"{"msg":"X-Upstream: Basic\u001b[0m dXNlcjpwYXNz"}"#.to_owned(),
+            format!(r#"{{"msg":"X-Upstream: Basic\u001b[0m {field}"}}"#),
+        ),
+    ] {
+        let out = s
+            .scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
+            .map(String::from_utf8)
+            .transpose()
+            .unwrap();
+        assert_eq!(out.as_deref(), Some(want.as_str()), "{text:?}");
+        let again = s.scrub_text_with(want.as_bytes(), &mut scratch, &mut report);
+        assert_eq!(again, None, "{want:?}");
+    }
+    // A code inside a key splits it in the shadow, so no rule reads the key,
+    // and the text stays as it was.
+    let inside = "x AKIA\x1b[1mZ7Q2XW4RT6YP3MNB y";
+    assert_eq!(
+        s.scrub_text_with(inside.as_bytes(), &mut scratch, &mut report),
+        None
+    );
+}
+
+/// A JSON line scrubbed as text masks what its decoded string masks, a `\b`
+/// rule's match straight after a `\n`, `\r` or `\t` escape included, and the
+/// escape stays. An escaped `\` before the letter is no escape of it, and a
+/// line holding no JSON keeps the `\t` of `C:\temp` as it reads.
+#[test]
+fn a_json_escape_before_a_value_reads_as_a_word_boundary() {
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let mut text = |text: &str| {
+        s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
+            .map_or_else(|| text.to_owned(), |b| String::from_utf8(b).unwrap())
+    };
+    let aws = "[AWS_ACCESS_TOKEN_REDACTED]";
+    for escape in ["\\r\\n", "\\n", "\\t", "\\r"] {
+        let line = format!(r#"{{"msg":"x{escape}AKIAZ7Q2XW4RT6YP3MNB y"}}"#); // nosemgrep gitleaks:allow
+        let decoded: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let msg = decoded["msg"].as_str().unwrap();
+        assert!(text(msg).contains(aws), "{msg:?}");
+        assert_eq!(
+            text(&line),
+            format!(r#"{{"msg":"x{escape}{aws} y"}}"#),
+            "{line}"
+        );
+    }
+    for line in [
+        r#"{"msg":"C:\\nAKIAZ7Q2XW4RT6YP3MNB y"}"#, // nosemgrep gitleaks:allow
+        r"x C:\tAKIAZ7Q2XW4RT6YP3MNB y",            // nosemgrep gitleaks:allow
+    ] {
+        assert_eq!(text(line), line, "{line}");
+    }
+}

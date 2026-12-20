@@ -734,6 +734,9 @@ def test_dissect_keeps_a_trailing_line_break_when_asked() -> None:
     assert formats.parse("dissect", b"1 2\r\n", kept) == {"a": "1", "b": "2\r\n"}
 
 
+ES = {"reading": "elasticsearch", "pair": ",", "separator": "="}
+
+
 @pytest.mark.parametrize(
     ("line", "settings", "pairs"),
     [
@@ -744,6 +747,30 @@ def test_dissect_keeps_a_trailing_line_break_when_asked() -> None:
         ("flag a=1", {"standalone": True}, [("flag", "true"), ("a", "1")]),
         ("a=1;b=2", {"pair": ";"}, [("a", "1"), ("b", "2")]),
         ("", None, []),
+        # The Elasticsearch kv processor's reading: no quotes, a first-separator split.
+        ("a=1,b=2,,", ES, [("a", "1"), ("b", "2")]),
+        ("a=b=c,d= x ", ES, [("a", "b=c"), ("d", " x ")]),
+        ('msg="x y",n=3', ES, [("msg", '"x y"'), ("n", "3")]),
+        ("a.b=1,a.b=2", ES, [("a.b", "1"), ("a.b", "2")]),
+        (
+            'a=(x),b="y",c={z},d=[1',
+            {**ES, "strip_brackets": True},
+            [("a", "x"), ("b", "y"), ("c", "{z}"), ("d", "1")],
+        ),
+        (
+            "Group: 7, Interface: eth1, Reason: slow, then stalled",
+            {
+                "reading": "elasticsearch",
+                "pair_pattern": r",(?=[A-za-z1-9\s]+:)",
+                "separator_pattern": r":\s*",
+            },
+            [("Group", "7"), (" Interface", "eth1"), (" Reason", "slow, then stalled")],
+        ),
+        (
+            "src=192.0.2.10 dst=198.51.100.7",
+            {**ES, "pair": " "},
+            [("src", "192.0.2.10"), ("dst", "198.51.100.7")],
+        ),
     ],
 )
 def test_kv_pairs_are_the_keys_and_values_a_line_reads_as(
@@ -759,6 +786,39 @@ def test_kv_pairs_refuse_a_broken_line_and_bad_settings() -> None:
         formats.kv_pairs("a=1", {"pair": "="})
     with pytest.raises(ValueError):
         formats.kv_pairs("a=1", {"nosuchkey": 1})
+
+
+@pytest.mark.parametrize("line", ["a=1,,b=2", ",a=1", "a=1,b", "", 'a="x,y"'])
+def test_the_elasticsearch_kv_reading_fails_a_line_the_processor_fails(
+    line: str,
+) -> None:
+    with pytest.raises(ParseError):
+        formats.kv_pairs(line, ES)
+    with pytest.raises(ParseError):
+        formats.parse("kv", line, ES)
+
+
+def test_the_elasticsearch_kv_reading_refuses_what_it_cannot_honour() -> None:
+    for settings in (
+        {"reading": "elasticsearch"},
+        {**ES, "standalone": True},
+        {**ES, "quote": "'"},
+        {**ES, "next_key": True},
+        {**ES, "pair_pattern": "a(?=b)c"},
+        {"strip_brackets": True},
+    ):
+        with pytest.raises(ValueError, match="kv"):
+            formats.kv_pairs("a=1", settings)
+
+
+def test_the_elasticsearch_kv_reading_parses_a_line_into_fields() -> None:
+    settings = {**ES, "pair": "; "}
+    line = "Node=alpha01; Peer Address=192.0.2.15; Error Message=No answer in time."
+    assert formats.parse("kv", line, settings) == {
+        "Node": "alpha01",
+        "Peer Address": "192.0.2.15",
+        "Error Message": "No answer in time.",
+    }
 
 
 # --- the GIL and threads --------------------------------------------------
@@ -815,6 +875,11 @@ DESCRIPTORS = bytes.fromhex(
             {"method": "GET", "path": "/x", "version": "1.1", "headers.host": "h"},
         ),
         ("msgpack", bytes([0x81, 0xA1, 0x61, 0x01]), {"a": 1}),
+        (
+            "msgpack",
+            bytes([0x92, 0x07, 0x81, 0xA1, 0x6B, 0x02]),
+            {"[0]": 7, "[1].k": 2},
+        ),
         ("query", "a=1&b=two", {"a": "1", "b": "two"}),
         ("yaml", "a: 1\nb: [1, 2]\n", {"a": 1, "b": 1}),
         ("toml", "a = 1\n[t]\nb = 'x'\n", {"a": 1, "t.b": "x"}),

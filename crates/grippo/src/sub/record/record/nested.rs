@@ -36,8 +36,10 @@ use crate::sub::plan::plan::{Chain, ChainError, FallbackConfig, FormatChoice, Ho
 use crate::sub::record::parse::{FieldBuffers, Fields, Parsed, Parser, Resolve, ResolveError};
 use crate::sub::record::path::keys;
 
-use super::fields::json_unread;
-use super::{FieldsAt, Json, KeyPath, KeyVisit, Kind, Miss, Name, NameKeys, Node, Record, Walk};
+use super::fields::{json_unread, root_keys};
+use super::{
+    FieldsAt, Json, KeyPath, KeyVisit, Kind, Miss, Name, NameKeys, Node, Record, Walk, json_keys,
+};
 #[cfg(feature = "xml")]
 use super::{Xml, XmlAt};
 
@@ -1074,6 +1076,24 @@ where
                     .map_err(|_| Miss::Malformed)
             }
             Place::Inner(k, at) => self.source(k)?.text(at),
+        }
+    }
+
+    /// A layer's whole record in XML or key=value form has the keys its
+    /// format reads, since its text as written isn't JSON.
+    fn visit_keys(self, at: Self::At, visit: &mut dyn FnMut(&str)) -> Result<(), Miss> {
+        match at.place {
+            Place::Base(at) => self.base.visit_keys(at, visit),
+            Place::Root(k) => match self.source(k)?.0 {
+                Src::Json(_) => json_keys(&self.text(at)?, visit),
+                #[cfg(feature = "xml")]
+                Src::Xml(xml) => xml.root_keys(visit),
+                Src::Fields(fields) => {
+                    root_keys(fields, visit);
+                    Ok(())
+                }
+            },
+            Place::Inner(k, at) => self.source(k)?.visit_keys(at, visit),
         }
     }
 }

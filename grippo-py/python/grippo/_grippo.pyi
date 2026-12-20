@@ -3437,8 +3437,12 @@ class Scanner:
     LF lines), `nul`, `json_concat`, `json_seq` (RFC 7464), `json_array` or
     `msgpack`. Every other setting is grippo's own default when None:
     `max_bytes` 1 MiB, `carriage_returns` `strip` or `keep`, `max_frame_bytes`
-    16 MiB (octet counting), `strip_bom` True, `keep_head` 0. A scanner reads
-    UTF-8 only, so `encoding` other than `utf8` raises ValueError.
+    16 MiB (octet counting), `strip_bom` True, `keep_head` 0. `max_depth` (64
+    by default) and `max_values` (no bound) apply to `msgpack` alone: the most
+    arrays and maps a value nests, and the most values it holds, itself and every
+    item of every array and map in it, counted as each array or map opens. A
+    value past either is malformed and the rest of the stream is dropped. A
+    scanner reads UTF-8 only, so `encoding` other than `utf8` raises ValueError.
     """
 
     def __new__(
@@ -3451,6 +3455,8 @@ class Scanner:
         strip_bom: bool | None = None,
         encoding: Literal["utf8"] | None = None,
         keep_head: int | None = None,
+        max_depth: int | None = None,
+        max_values: int | None = None,
     ) -> Self:
         """Build a scanner for one stream.
 
@@ -3500,6 +3506,8 @@ class Writer:
         strip_bom: bool | None = None,
         encoding: Literal["utf8"] | None = None,
         keep_head: int | None = None,
+        max_depth: int | None = None,
+        max_values: int | None = None,
     ) -> Self:
         """Build a writer.
 
@@ -3536,6 +3544,8 @@ def frames(
     strip_bom: bool | None = None,
     encoding: Literal["utf8", "utf16le", "utf16be", "bom"] | None = None,
     keep_head: int | None = None,
+    max_depth: int | None = None,
+    max_values: int | None = None,
 ) -> Frames:
     """Return the frames of `source`, a file object read in 64 KiB chunks.
 
@@ -3560,6 +3570,8 @@ def write_frames(
     strip_bom: bool | None = None,
     encoding: Literal["utf8"] | None = None,
     keep_head: int | None = None,
+    max_depth: int | None = None,
+    max_values: int | None = None,
 ) -> None:
     """Write `records` to `file`, each framed for the split, then end the stream and flush.
 
@@ -4157,7 +4169,10 @@ def kv_pairs(
 
     The quotes and escapes are undone, and a bare key under `standalone` has the
     value `true`. `settings` is grippo's `KvConfig` as a `dict`, `None` for the
-    defaults.
+    defaults. `{"reading": "elasticsearch", "pair": ",", "separator": "="}` reads
+    as the Elasticsearch `kv` processor does, with no quotes. There `strip_brackets`
+    takes brackets and quotes off a value's ends, and `pair_pattern` and
+    `separator_pattern` take its Java regexes.
 
     Raises:
         ValueError: For settings that don't build.
@@ -4174,8 +4189,8 @@ def msgpack_looks_like(data: bytes) -> bool:
     """Return whether `data` opens as a MessagePack map or array and isn't UTF-8 text.
 
     It is a sniff for choosing a decoder, and `auto` never picks `msgpack`. The first byte is 0x80
-    to 0x9f or 0xdc to 0xdf, and a 0xdc to 0xdf lead is text when the bytes are UTF-8. An array,
-    as a Fluent Bit record is, passes, and the `msgpack` parser reads only a map.
+    to 0x9f or 0xdc to 0xdf, and a 0xdc to 0xdf lead is text when the bytes are UTF-8. The
+    `msgpack` parser reads a map or an array, and an array's elements by index: `[0]`, `[1].k`.
     """
 
 @final

@@ -465,6 +465,7 @@ JSON_FRAME = Group(
             Equal.SUMS,
             [
                 *frames("lf", "memchr", each=True),
+                *frames("lf-ndjson", "memchr", each=True),
                 *frames("nul", "memchr", each=True),
             ],
         ),

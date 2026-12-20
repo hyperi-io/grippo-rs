@@ -331,6 +331,15 @@ fn nests(fields: &Fields<'_>, prefix: &str) -> bool {
         .any(|pair| pair[1].len() > pair[0].len() && pair[1].starts_with(&pair[0]))
 }
 
+/// Calls `visit` with each distinct first key of the fields' names, in the
+/// order they were first written: the members of the record's root, as
+/// [`Record::find`] reaches them.
+pub(super) fn root_keys(fields: &Fields<'_>, visit: &mut dyn FnMut(&str)) {
+    for (key, _) in &Level::new(fields, Within::All, None).keys {
+        visit(key);
+    }
+}
+
 /// Whether `raw` is the whole JSON value field `i` holds.
 fn json_root(fields: &Fields<'_>, i: usize, raw: &str) -> bool {
     value(fields, i)

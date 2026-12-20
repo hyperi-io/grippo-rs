@@ -5427,3 +5427,73 @@ fn a_backreference_by_a_dotted_name_reads_its_group() {
     assert_eq!(parse(&g, "ab ab"), text(&[("x.y", "ab")]));
     assert_eq!(parse(&g, "ab cd"), None);
 }
+
+/// A `-` before `&&` is the character, `&&` starts the class again so a `-` after
+/// it is the character too, and a `(?x)` comment on the last line runs to the end
+/// of the pattern. Each row is held to C Oniguruma as well.
+#[test]
+fn oniguruma_dash_around_and_and_a_trailing_comment_read_as_c_oniguruma_reads_them() {
+    let onig = |p: &str| {
+        Grok::builder("grok:edges")
+            .pattern(p)
+            .dialect(Dialect::Oniguruma)
+            .span(Span::Whole)
+            .build()
+    };
+    // The class, and the printable ASCII characters it matches.
+    for (class, want) in [
+        (r"[a-&&-]", "-"),
+        (r"[ab-&&b-]", "-b"),
+        (r"[a-z-&&b-d]", "bcd"),
+        (r"[a-&&\x{41 42}]", ""),
+        (r"[a&&--c]", "a"),
+        (r"[a-c&&--c]", "abc"),
+        // Unchanged: a `-` after `&&` that no other `-` follows.
+        (r"[a&&-a]", "a"),
+        (r"[a-z&&[^a]-c]", "bcdefghijklmnopqrstuvwxyz"),
+        (r"[-a]", "-a"),
+    ] {
+        let g = onig(class).unwrap();
+        let reference = grok_crate::Grok::empty()
+            .compile(&format!(r"\A{class}\z"), true)
+            .unwrap();
+        let (mut ours, mut theirs) = (String::new(), String::new());
+        for c in (0x20_u8..0x7F).map(char::from) {
+            let one = c.to_string();
+            if parse(&g, &one).is_some() {
+                ours.push(c);
+            }
+            if reference.match_against(&one).is_some() {
+                theirs.push(c);
+            }
+        }
+        assert_eq!(theirs, want, "{class} by C Oniguruma");
+        assert_eq!(ours, want, "{class}");
+    }
+    // The comment has no newline to end it, so the wrapper that anchors the
+    // whole line mustn't be read as part of it.
+    for pattern in [
+        "(?x)^(?<m>a+) # end",
+        "(?x)^(?<m>a+)$ # end",
+        "(?x)^(?<m>a+) #",
+        "(?x)^(?<m>a+)",
+    ] {
+        let g = onig(pattern).unwrap();
+        let reference = grok_crate::Grok::empty().compile(pattern, true).unwrap();
+        assert!(
+            reference.match_against("aa").is_some(),
+            "{pattern} by C Oniguruma"
+        );
+        assert_eq!(parse(&g, "aa"), text(&[("m", "aa")]), "{pattern}");
+        assert_eq!(parse(&g, "ab"), None, "{pattern} on ab");
+    }
+    // Over the whole line a final `$` is no more than the line's end.
+    let g = onig(r"^(?<m>a)$").unwrap();
+    assert_eq!(parse(&g, "a"), text(&[("m", "a")]));
+    assert_eq!(parse(&g, "a\r"), None);
+    // Oniguruma refuses a `-` after `\d` that starts a range, and grippo reads it as the character.
+    let g = onig(r"[\d-C]").unwrap();
+    for (input, want) in [("5", true), ("-", true), ("C", true), ("D", false)] {
+        assert_eq!(parse(&g, input).is_some(), want, "[\\d-C] on {input:?}");
+    }
+}

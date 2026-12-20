@@ -1378,11 +1378,11 @@ fn a_boolean_value_holds_one_bit_and_stays() {
     }
 }
 
-/// `PWD` in sudo's log entry is the working directory. These are sudo's own
-/// lines from the corpus, and a `PWD=` that is a password in a connection
-/// string from Microsoft's ODBC Driver for SQL Server documentation.
+/// Every `PWD=` value in free text masks: sudo's working directory, in
+/// sudo's own lines from the corpus, as the password in a connection string
+/// from Microsoft's ODBC Driver for SQL Server documentation does.
 #[test]
-fn pwd_is_a_directory_in_a_sudo_entry_and_a_password_elsewhere() {
+fn every_pwd_value_in_free_text_masks_sudos_included() {
     let sudo = [
         "Mar 15 08:01:00 web-01 sudo[2001]: deploy : TTY=pts/0 ; PWD=/var/www/app ; USER=root ; COMMAND=/usr/bin/systemctl restart nginx",
         "<30>1 2024-03-15T10:30:10.000Z web-01 sudo 4412 - admin : TTY=pts/1 ; PWD=/home/admin ; USER=root ; COMMAND=/usr/bin/apt-get update",
@@ -1395,7 +1395,7 @@ fn pwd_is_a_directory_in_a_sudo_entry_and_a_password_elsewhere() {
         "first\nsudo: alice : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/ls",
     ];
     for line in sudo {
-        assert_eq!(masked(line), line);
+        assert!(masked(line).contains(" ; PWD=[REDACTED]"), "{line}");
     }
     let odbc = "Driver={ODBC Driver 18 for SQL Server};Server=tcp:<server>;Database=<database>;UID=<user_id>;PWD=<password>;Encrypt=yes;TrustServerCertificate=no;MARS_Connection=Yes;WSID=app-node-01;";
     assert_eq!(
@@ -1404,11 +1404,26 @@ fn pwd_is_a_directory_in_a_sudo_entry_and_a_password_elsewhere() {
     );
 }
 
-/// A `PWD` in any layout but sudo's TTY one is masked, sudo's entry with no
-/// TTY included, and no input panics, multi-byte white space among them.
+/// A `\"` key quote whose JSON string runs on past a line break counts its
+/// quotes on one line, so the pair on the next line still masks.
 #[test]
-fn pwd_outside_sudos_tty_layout_is_a_password() {
+fn an_escaped_key_quote_before_a_line_break_counts_quotes_on_one_line() {
+    let out = masked("msg=\\\"PWD:\n\\\" PWD=/a");
+    assert!(!out.contains("/a"), "{out}");
+}
+
+/// A `PWD` in any layout is masked, each a way a password once survived a
+/// rule that read sudo's working directory from free text, and no input
+/// panics, multi-byte white space among them.
+#[test]
+fn pwd_in_any_layout_is_a_password() {
     let leaks: Vec<&str> = [
+        "sudo:    alice : (command continued) connect ; PWD=/secret ; USER=sa",
+        "<85>1 - sudo: connection : failed - ; PWD=/secret ; USER=sa",
+        "sudo: connection : PWD=/secret;SERVER=db ; USER=sa ; DATABASE=payroll",
+        "TTY=db ; PWD=/secret ; USER=sa",
+        "Dec  2 02:37:40 : alice : TTY=pts/0 ; PWD=/secret ; USER=root ; COMMAND=/bin/ls",
+        "sudo: alice : TTY=pts/0 ; CHROOT=/srv/jail ; PWD=/secret ; USER=root",
         "<85>Dec  2 02:37:40 mail.example.com sudo:    alice : PWD=/secret ; USER=root ; COMMAND=/usr/bin/true",
         "<85>1 2026-12-02T02:37:40.174594+00:00 mail.example.com sudo - - -     alice : PWD=/secret ; USER=root ; COMMAND=/usr/bin/true",
         "Dec  2 02:37:40 ci sudo[812]: jenkins : a password is required ; PWD=/secret ; USER=root ; COMMAND=/bin/ls",
@@ -2883,6 +2898,11 @@ fn long_lines(k: usize) -> Vec<String> {
         "password: \"".repeat(10_000 * k),
         "token=".repeat(20_000 * k),
         "bearer ".repeat(15_000 * k),
+        "Bearer\x1b[0m ".repeat(10_000 * k),
+        "x=\x1b[".repeat(20_000 * k),
+        "token=\\u001b[1".repeat(10_000 * k),
+        "X-Upstream: \x1b[1mBasic ".repeat(5_000 * k),
+        "msg=\"PWD=\" PWD=/a ".repeat(5_000 * k),
         "password: \"".to_string() + &"\\".repeat(100_000 * k),
         "password: \"".to_string() + &"\\\"".repeat(50_000 * k),
         "password=\"".to_string() + &"\\\"".repeat(50_000 * k),
@@ -3102,7 +3122,9 @@ fn next_head_by_words(text: &str, from: usize, separator: Separator) -> Option<H
             start += 2;
             continue;
         }
-        let after_key = text[..start].chars().next_back().is_some_and(is_key_char)
+        // A terminal code read from `from` on is a unit of the key it sits in, whatever its last byte.
+        let after_key = (text[..start].chars().next_back().is_some_and(is_key_char)
+            || code_before(&text.as_bytes()[from..start]) > 0)
             && !url_break_before(&text[..start]);
         let unit = key_unit(&text[start..]);
         if unit == 0 {
@@ -3150,18 +3172,18 @@ fn next_head_by_words(text: &str, from: usize, separator: Separator) -> Option<H
     None
 }
 
-/// The bytes of the key character, `\uXXXX` escape or ANSI colour sequence at the start of `rest`, or 0.
+/// The bytes of the key character, `\uXXXX` escape or terminal code at the start of `rest`, or 0.
 fn key_unit(rest: &str) -> usize {
+    let code = code_len(rest.as_bytes());
+    if code > 0 {
+        return code;
+    }
     let escaped = rest.starts_with("\\u")
         && rest
             .get(2..6)
             .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()));
     if escaped {
         return 6;
-    }
-    let sgr = sgr_len(rest);
-    if sgr > 0 {
-        return sgr;
     }
     rest.chars()
         .next()
@@ -3170,10 +3192,48 @@ fn key_unit(rest: &str) -> usize {
 }
 
 const HEAD_ALPHABET: &[&str] = &[
-    "a", "key", "b1", "_", "-", ".", ":", "::", "=", "==", "=>", " ", "\t", "\"", "'", "\u{a0}",
-    "\u{1c}", "é", "\n", ",", "{", "\u{202f}", "\u{201d}", "\u{201c}", "\u{5bc6}", "\u{662}",
-    "\u{ff1a}", "\u{ff1d}", ":=", "::=", "%3D", "%3a", "%253D", "\\u0061", "\\u00", "u0061",
-    "\u{200b}", "\x1b[0m", "\x1b[3", "m",
+    "a",
+    "key",
+    "b1",
+    "_",
+    "-",
+    ".",
+    ":",
+    "::",
+    "=",
+    "==",
+    "=>",
+    " ",
+    "\t",
+    "\"",
+    "'",
+    "\u{a0}",
+    "\u{1c}",
+    "é",
+    "\n",
+    ",",
+    "{",
+    "\u{202f}",
+    "\u{201d}",
+    "\u{201c}",
+    "\u{5bc6}",
+    "\u{662}",
+    "\u{ff1a}",
+    "\u{ff1d}",
+    ":=",
+    "::=",
+    "%3D",
+    "%3a",
+    "%253D",
+    "\\u0061",
+    "\\u00",
+    "u0061",
+    "\u{200b}",
+    "\x1b[0m",
+    "\x1b[3",
+    "m",
+    "\x1b[K",
+    "\\u001b[1m",
 ];
 
 proptest::proptest! {
@@ -3549,10 +3609,124 @@ fn ansi_colour_sequences_around_a_key_and_value_do_not_hide_the_value() {
     ] {
         assert_eq!(masked(&text), want, "{text:?}");
     }
-    // Only a colour sequence is skipped: a cursor movement is no gap.
-    assert_eq!(masked("password\x1b[2K=hunter2"), "password\x1b[2K=hunter2");
+    // Any complete control sequence is skipped as a colour is: an erase, and a JSON-escaped one.
+    for (text, want) in [
+        (
+            "password\x1b[2K=hunter2".to_owned(),
+            format!("password\x1b[2K={MASK}"),
+        ),
+        (
+            "password=\x1b[01;31m\x1b[Khunter2\x1b[m\x1b[K next".to_owned(),
+            format!("password=\x1b[01;31m\x1b[K{MASK}\x1b[m\x1b[K next"),
+        ),
+        (
+            r#"{"msg":"\u001b[36mpassword\u001b[0m=\u001b[35mhunter2\u001b[0m"}"#.to_owned(),
+            format!(r#"{{"msg":"\u001b[36mpassword\u001b[0m=\u001b[35m{MASK}\u001b[0m"}}"#),
+        ),
+    ] {
+        assert_eq!(masked(&text), want, "{text:?}");
+    }
+    // An ESC with no complete sequence after it is no gap.
+    for text in ["password\x1b=hunter2", "password\x1b[2\u{e9}=hunter2"] {
+        assert_eq!(masked(text), text, "{text:?}");
+    }
     assert_eq!(joined_words("pass\x1b[1;32mword"), "password");
     assert!(is_credential_name("pass\x1b[0mword", ""));
+}
+
+/// A terminal code around a scheme with no key before it, or inside its
+/// credential, leaves the credential masked, and a code outside the
+/// credential stays in the text.
+#[test]
+fn ansi_colour_sequences_around_a_scheme_with_no_key_do_not_hide_its_credential() {
+    for (text, want) in [
+        (
+            "Bearer\x1b[0m secret123 next".to_owned(),
+            format!("bearer\x1b[0m {MASK} next"),
+        ),
+        (
+            "\x1b[1mBearer\x1b[0m secret123 next".to_owned(),
+            format!("\x1b[1mbearer\x1b[0m {MASK} next"),
+        ),
+        (
+            "sent bearer \x1b[31msecret123\x1b[0m next".to_owned(),
+            format!("sent bearer \x1b[31m{MASK}\x1b[0m next"),
+        ),
+        (
+            "Bearer  \x1b[0m\t\x1b[2msec\x1b[1mret123\x1b[0m".to_owned(),
+            format!("bearer  \x1b[0m\t\x1b[2m{MASK}\x1b[0m"),
+        ),
+        (
+            "Bearer\x1b[0m\u{3000}secret123".to_owned(),
+            format!("bearer\x1b[0m\u{3000}{MASK}"),
+        ),
+        (
+            "X-Upstream: \x1b[31mBasic dXNlcjpwYXNz\x1b[0m".to_owned(),
+            format!("X-Upstream: \x1b[31mBasic {MASK}\x1b[0m"),
+        ),
+        (
+            "X-Upstream: Basic\x1b[0m dXNlcjpwYXNz".to_owned(),
+            format!("X-Upstream: Basic\x1b[0m {MASK}"),
+        ),
+        (
+            "X-Upstream: Digest\x1b[0m dXNlcjpwYXNz, next: 1".to_owned(),
+            format!("X-Upstream: Digest\x1b[0m {MASK}, next: 1"),
+        ),
+        (
+            "X-Upstream:\x1b[1mBasic\x1b[0m \x1b[32mdXNlcjpwYXNz\x1b[0m".to_owned(),
+            format!("X-Upstream:\x1b[1mBasic\x1b[0m \x1b[32m{MASK}\x1b[0m"),
+        ),
+        (
+            "X-Upstream: \u{a0}\x1b[1mNegotiate\x1b[0m\u{a0}YIIBhwYGKwYBBQUCoIIBezCC".to_owned(),
+            format!("X-Upstream: \u{a0}\x1b[1mNegotiate\x1b[0m\u{a0}{MASK}"),
+        ),
+        (
+            "X-Upstream: Basic dXNlcjpw\x1b[1mYXNz\x1b[0m end".to_owned(),
+            format!("X-Upstream: Basic {MASK}\x1b[0m end"),
+        ),
+        // An erase is a code as a colour is, and grep's reset stays outside the mask.
+        (
+            "Bearer\x1b[2K secret123".to_owned(),
+            format!("bearer\x1b[2K {MASK}"),
+        ),
+        (
+            "Bearer \x1b[01;31m\x1b[Ksecret123\x1b[m\x1b[K next".to_owned(),
+            format!("bearer \x1b[01;31m\x1b[K{MASK}\x1b[m\x1b[K next"),
+        ),
+        (
+            "X-Upstream: Basic \x1b[01;31m\x1b[KdXNlcjpwYXNz\x1b[m\x1b[K".to_owned(),
+            format!("X-Upstream: Basic \x1b[01;31m\x1b[K{MASK}\x1b[m\x1b[K"),
+        ),
+        // A JSON-escaped ESC opens a code as a raw one does.
+        (
+            r#"{"msg":"Bearer\u001b[0m secret123"}"#.to_owned(),
+            format!(r#"{{"msg":"bearer\u001b[0m {MASK}"}}"#),
+        ),
+        (
+            r#"{"msg":"X-Upstream: Basic\u001B[0m dXNlcjpwYXNz"}"#.to_owned(),
+            format!(r#"{{"msg":"X-Upstream: Basic\u001B[0m {MASK}"}}"#),
+        ),
+        (
+            r#"{"msg":"X-Upstream: \u001b[31mBasic dXNlcjpwYXNz\u001b[0m"}"#.to_owned(),
+            format!(r#"{{"msg":"X-Upstream: \u001b[31mBasic {MASK}\u001b[0m"}}"#),
+        ),
+    ] {
+        let out = masked(&text);
+        assert_eq!(out, want, "{text:?}");
+        assert_eq!(masked(&out), out, "a second pass: {text:?}");
+    }
+    // A scheme a terminal code alone sets apart from the next word prints as one word with it.
+    for text in [
+        "Bearer\x1b[0msecret123",
+        "X-Upstream: Basic\x1b[0mdXNlcjpwYXNz",
+        "Plan: \x1b[1mBasic\x1b[0m tier",
+        r#"{"msg":"Bearer\u001b[0msecret123"}"#,
+        "Bearer\x1b[0",
+        "X-Upstream: \x1b[31mBasic",
+        "X-Upstream: \x1b[",
+    ] {
+        assert_eq!(masked(text), text, "{text:?}");
+    }
 }
 
 /// A term with no letter or digit can't be spelt by any name, so it is an error.
@@ -4184,6 +4358,12 @@ fn a_scheme_and_credential_mask_after_any_header_key() {
         ),
         ("Authentication: hunter2Zx9 :: User", "hunter2Zx9"),
         ("password=failed", "failed"),
+        ("Bearer\x1b[0m secret123", "secret123"),
+        (
+            "X-Upstream: \x1b[31mBasic dXNlcjpwYXNz\x1b[0m",
+            "dXNlcjpwYXNz",
+        ),
+        ("X-Upstream: Basic\x1b[0m dXNlcjpwYXNz", "dXNlcjpwYXNz"),
     ] {
         let out = text(line);
         if out.contains(secret) {
@@ -4328,6 +4508,20 @@ fn headers_brackets_escaped_keys_spaced_names_and_flags_mask_their_value_only() 
         (
             r#"C:\temp\new name="sec\tret"; value="hunter2""#,
             format!(r#"C:\temp\new name="sec\tret"; value="{MASK}""#),
+        ),
+        ("%70assword=x", format!("%70assword={MASK}")),
+        ("api%5Fkey=x", format!("api%5Fkey={MASK}")),
+        (
+            r#"value="hunter2"; name="sec\tret""#,
+            format!(r#"value="{MASK}"; name="sec\tret""#),
+        ),
+        (
+            r"name='sec\tret'; value='hunter2'",
+            format!(r"name='sec\tret'; value='{MASK}'"),
+        ),
+        (
+            r#"{"msg":"{\"sec\\tret\":\"hunter2\"}"}"#,
+            format!(r#"{{"msg":"{{\"sec\\tret\":\"{MASK}\"}}"}}"#),
         ),
         (
             r#"D:\logs\app opened name="api\nkey"; value="hunter2""#,
@@ -4509,10 +4703,23 @@ fn values_end_at_their_string_and_bracketed_keys_read_whole() {
             "it's --password abc ok",
             format!("it's --password {MASK} ok"),
         ),
+        (
+            r#"{"msg":"password: 'abc"}"#,
+            format!(r#"{{"msg":"password: {MASK}"}}"#),
+        ),
+        (
+            r#"{"msg":"password: 'abc","x":1}"#,
+            format!(r#"{{"msg":"password: {MASK}","x":1}}"#),
+        ),
+        (
+            r#"{"msg":"password='abc"}"#,
+            format!(r#"{{"msg":"password={MASK}"}}"#),
+        ),
     ];
     for (text, want) in rows {
         let out = masked(text);
         assert_eq!(out, want, "{text:?}");
+        assert_eq!(masked(&out), out, "a second pass over {out:?}");
         if text.starts_with('{') {
             let parsed = serde_json::from_str::<serde_json::Value>(&out);
             assert!(parsed.is_ok(), "{out:?}");

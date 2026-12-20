@@ -119,7 +119,7 @@ See the [driver's counters](parse.md) and the [matcher's](strmatch.md).
 
 ## Where alternatives win
 
-An alternative still takes fewer instructions on a single-use regex build, on framing one record at a time against a minimal hand loop, and on numeric epoch timestamps against jiff.
+An alternative still takes fewer instructions on a single-use regex build, on framing one record at a time against a minimal hand loop, on writing a record as JSON against a serde_json or sonic-rs tree, and on numeric epoch timestamps against jiff.
 
 Regexes and word lists
 
@@ -129,9 +129,12 @@ Regexes and word lists
 Formats and streams
 
 - One record at a time through `frame_each`, grippo takes about 1.3 to 1.4 times the instructions of a hand-written LF, NUL or checked octet-counting loop, and about 1.7 times a MessagePack marker walk. The LF and NUL loops skip grippo's cap, `\r` and byte order mark checks, and the marker walk checks nothing.
+- NDJSON lines averaging about 1,900 bytes, 320 a call, take about 1.05 times the instructions of a hand-written `memchr` loop that sums their lengths through `frame`, which fills a `Vec`, and the same as a `memchr` loop that fills a `Vec` too. Through `frame_each` they take 0.91 times. On x86_64 a buffer whose first line is 256 bytes or more is searched 256 bytes a test, and shorter lines such as syslog's are masked 64 bytes a block. aarch64 masks every line 64 bytes a block.
 - NDJSON lines averaging about 1,900 bytes, 320 a call, take about 1.9 times the instructions of a hand-written `memchr` loop. The LF split tests every 64-byte block, which costs more than `memchr`'s skip once lines pass about 280 bytes. Shorter lines, such as syslog's, come out ahead.
+- On arm64 (an Apple M5), the LF split takes about 1.2 times the instructions of a hand-written `memchr` loop, on short syslog lines and on NDJSON lines alike. NEON has no movemask, so each 64-byte block's mask takes pairwise adds.
 - A device read takes about 4% more instructions than ua-parser.
 - Protobuf against prost-reflect takes about 6% more cycles and 1% fewer instructions.
+- `Fields::write_json` takes about 1.1 to 2.2 times the instructions of `serde_json::to_string` over a tree (0.9 on small JSON records) and 1.2 to 2.3 times sonic-rs's. Reading NDJSON and writing it takes about 1.9 to 2.1 times a sonic-rs round trip and 0.8 to 0.9 times serde_json's.
 
 Timestamps
 
@@ -159,7 +162,7 @@ See [every technique](benchmarks.md#techniques) with the code it replaced and it
 
 ## Method
 
-Every figure on this page is from one run of `scripts/how_fast.py`: each pair of arms built once and counted together on one pinned core of an Intel Core i7-1255U, so the rows agree with each other. A figure is `instructions:u` an iteration, and a ratio over 1 means grippo takes fewer. The build is the [tuned build](build-optimisation.md) (release profile, fat LTO, `-C target-cpu=x86-64-v3` with PCLMULQDQ) without PGO or BOLT. Everything is x86_64. There's no arm64 bench host so there's no arm64 column, and the NEON paths run their tests under emulation and nothing more. grippo is a library so your binary's build decides how fast it runs.
+Every figure on this page is from one run of `scripts/how_fast.py`: each pair of arms built once and counted together on one pinned core of an Intel Core i7-1255U, so the rows agree with each other. A figure is `instructions:u` an iteration, and a ratio over 1 means grippo takes fewer. The build is the [tuned build](build-optimisation.md) (release profile, fat LTO, `-C target-cpu=x86-64-v3` with PCLMULQDQ) without PGO or BOLT. Everything is x86_64 apart from the arm64 rows under [where alternatives win](#where-alternatives-win), which are an Apple M5 counted with `/usr/bin/time -l` the same way. CI runs the NEON paths' tests under emulation. grippo is a library so your binary's build decides how fast it runs.
 
 We count instructions because a count repeats from run to run where elapsed time moves with the CPU. See [the job-by-job table](benchmarks.md#against-what-youd-otherwise-use-job-by-job) for elapsed times, other builds, the revision and date of the run, the history of each result and the commands to rerun them.
 

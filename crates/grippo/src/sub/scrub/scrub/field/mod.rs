@@ -54,8 +54,8 @@ use super::written::Written;
 use super::{Role, ScrubError};
 use crate::sub::core::space::{json_space, skip_space};
 use crate::sub::kernel::kernel::lower::{FOLD_BYTES, lower_part};
-use skeleton::{escape_before, escape_len, is_joiner, may_escape, sgr_before, sgr_len, skeleton};
-pub(super) use skeleton::{is_mark, skeleton as key_skeleton};
+pub(super) use skeleton::{Shadowed, is_mark, shadows, skeleton as key_skeleton};
+use skeleton::{code_before, code_len, escape_before, escape_len, is_joiner, may_escape, skeleton};
 
 mod skeleton;
 
@@ -456,8 +456,8 @@ impl CredentialMatcher {
         self.may_name_in_unplain(text)
     }
 
-    /// [`CredentialMatcher::may_name_in`] for text with an escape, a colour
-    /// sequence or a character past ASCII in it.
+    /// [`CredentialMatcher::may_name_in`] for text with an escape, a terminal
+    /// code or a character past ASCII in it.
     fn may_name_in_unplain(&self, text: &str) -> bool {
         if may_escape(text) {
             return true;
@@ -505,13 +505,15 @@ impl CredentialMatcher {
     /// key's `%5B` and `%5D` as the brackets they encode, so the bytes of
     /// `api%5Bkey%5D` spell `api_key` from letters that don't sit together in
     /// the text's. Text with one is read as a term's first three bytes, as
-    /// it is where it is no plain ASCII.
+    /// it is where it is no plain ASCII. Text with a `%XX` escape of a letter
+    /// is also read decoded, so `%70assword` spells `password`.
     fn may_name_in_text(&self, text: &str, plain: bool) -> bool {
         let bytes = text.as_bytes();
         self.may_name_in(text, plain)
             || (has_encoded_bracket(bytes)
                 && (self.starts.may_hold_folded(bytes, Fold::Alnum)
                     || self.may_hold_decoded(text, true, has_letter_escape(bytes))))
+            || (has_key_percent(bytes) && self.may_name_in(&decoded_key(text), false))
     }
 
     /// The terms that end in the last letter or digit of `name`.
@@ -548,7 +550,18 @@ impl CredentialMatcher {
     /// As [`CredentialMatcher::matches`], spelling the name into `buf`, so a
     /// caller that keeps one allocates nothing once it has grown.
     pub fn matches_with(&self, name: &str, parent: &str, buf: &mut Spellings) -> bool {
-        self.name_match(name, parent, buf) != NameMatch::None
+        self.field_name_match(name, parent, buf) != NameMatch::None
+    }
+
+    /// [`CredentialMatcher::name_match`] for a field's name, which reads a name
+    /// holding a `%` decoded where it matches nothing as written, so the member
+    /// `%70assword` is `password`.
+    fn field_name_match(&self, name: &str, parent: &str, buf: &mut Spellings) -> NameMatch {
+        let found = self.name_match(name, parent, buf);
+        if found == NameMatch::None && memchr::memchr(b'%', name.as_bytes()).is_some() {
+            return decoded_name_match(self, name, buf);
+        }
+        found
     }
 
     /// As [`CredentialMatcher::matches_with`], given the value too: a name that
@@ -561,7 +574,7 @@ impl CredentialMatcher {
         value: &[u8],
         buf: &mut Spellings,
     ) -> bool {
-        match self.name_match(name, parent, buf) {
+        match self.field_name_match(name, parent, buf) {
             NameMatch::None => false,
             NameMatch::Term => true,
             NameMatch::Plural => !is_number(value),
@@ -1331,12 +1344,12 @@ fn key_follows(after: &str) -> bool {
 }
 
 /// Where the key starting at `from` ends, read forward as [`key_len`] reads
-/// one back: key characters, `\uXXXX` escapes and ANSI colour sequences.
+/// one back: key characters, `\uXXXX` escapes and terminal codes.
 fn key_end_from(text: &str, from: usize) -> usize {
     let mut at = from;
     loop {
         let rest = &text[at..];
-        let escape = escape_len(rest).max(sgr_len(rest));
+        let escape = escape_len(rest).max(code_len(rest.as_bytes()));
         if escape > 0 {
             at += escape;
         } else if let Some(c) = rest.chars().next().filter(|&c| is_key_char(c)) {
@@ -1953,9 +1966,13 @@ fn mask_bearer<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> Cow<'a, st
     let mut from = 0;
     let mut writes = Writes::default();
     while let Some(found) = find_bearer(text, from) {
-        let gap_end = scan_until(text, found + 6, |c| !is_space(c));
-        let token_end = bare_value_end(text, gap_end, writes.quote(text, gap_end), is_space);
-        if gap_end == found + 6 || token_end == gap_end {
+        let Some(gap_end) = spaced_gap(text, found + 6, is_space) else {
+            from = found + 1;
+            continue;
+        };
+        let value_end = bare_value_end(text, gap_end, writes.quote(text, gap_end), is_space);
+        let token_end = before_codes(text, gap_end, value_end);
+        if token_end == gap_end {
             from = found + 1;
             continue;
         }
@@ -1967,7 +1984,11 @@ fn mask_bearer<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> Cow<'a, st
         }
         let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
         buf.push_str(&text[copied..found]);
-        buf.push_str("bearer ");
+        buf.push_str("bearer");
+        // A gap holding a terminal code is kept whole, so the colours around the token stay.
+        let gap = &text[found + 6..gap_end];
+        let coded = gap.contains(['\x1b', '\\']);
+        buf.push_str(if coded { gap } else { " " });
         let to = buf.len();
         cover.write(buf, mask, token);
         n.wrote(found..token_end, to..buf.len());
@@ -1995,8 +2016,10 @@ fn mask_header_schemes<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> Co
             from += 1;
         }
         match bytes.get(from) {
-            // A blank past ASCII, such as U+00A0, sets the scheme apart too.
-            Some(&b) if !b.is_ascii() => from = scan_until(text, from, |c| !is_blank(c)),
+            // A blank past ASCII, such as U+00A0, and a terminal code may come before the scheme too.
+            Some(&b) if !b.is_ascii() || matches!(b, 0x1b | b'\\') => {
+                from = skip_gap(text, from, is_blank);
+            }
             Some(&b) if opens_scheme(b) => {}
             _ => continue,
         }
@@ -2021,9 +2044,10 @@ fn mask_header_schemes<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> Co
 /// and ends, on the scheme's line.
 ///
 /// The credential is a token68 of 8 bytes or more, ended by white space,
-/// punctuation or the text's end, with two of lower case, upper case and
-/// digits in it after its first byte, so `Basic tier`, `Token required` and
-/// `Basic Enterprise` hold none.
+/// punctuation, a terminal code or the text's end, with two of lower
+/// case, upper case and digits in it after its first byte, so `Basic tier`,
+/// `Token required` and `Basic Enterprise` hold none. Colour sequences may
+/// sit among the blanks before it and inside it, but don't count towards it.
 fn scheme_credential(text: &str, from: usize) -> Option<(usize, usize)> {
     let bytes = text.as_bytes();
     let word = |b: &u8| b.is_ascii_alphanumeric() || *b == b'-';
@@ -2031,26 +2055,38 @@ fn scheme_credential(text: &str, from: usize) -> Option<(usize, usize)> {
     if scheme_end == from || !is_auth_scheme(&text[from..scheme_end]) {
         return None;
     }
-    let start = scan_until(text, scheme_end, |c| !is_blank(c));
+    let start = spaced_gap(text, scheme_end, is_blank)?;
     let token68 = |b: &u8| b.is_ascii_alphanumeric() || b"-._~+/".contains(b);
-    let token = &bytes[start..start + bytes[start..].iter().take_while(|b| token68(b)).count()];
-    let mut end = start + token.len();
+    let run_end = |at: usize| at + bytes[at..].iter().take_while(|b| token68(b)).count();
+    let classes = |run: &[u8]| {
+        run.iter().fold(0_u8, |held, b| match b {
+            b'a'..=b'z' => held | 1,
+            b'A'..=b'Z' => held | 2,
+            b'0'..=b'9' => held | 4,
+            _ => held,
+        })
+    };
+    let mut end = run_end(start);
+    let mut len = end - start;
+    let mut held = classes(bytes.get(start + 1..end).unwrap_or_default());
+    while let code @ 1.. = code_len(&bytes[end..])
+        && let next = run_end(end + code)
+        && next > end + code
+    {
+        held |= classes(&bytes[end + code..next]);
+        len += next - end - code;
+        end = next;
+    }
     while bytes.get(end) == Some(&b'=') {
         end += 1;
     }
     // A `\"` closes a string held inside a JSON string.
     let ended = text[end..].starts_with("\\\"")
+        || code_len(&bytes[end..]) > 0
         || text[end..].chars().next().is_none_or(|c| {
             c.is_whitespace() || matches!(c, ',' | ';' | '"' | '\'' | ')' | ']' | '}')
         });
-    let tail = token.get(1..).unwrap_or_default();
-    let classes = [
-        tail.iter().any(u8::is_ascii_lowercase),
-        tail.iter().any(u8::is_ascii_uppercase),
-        tail.iter().any(u8::is_ascii_digit),
-    ];
-    let mixed = classes.iter().filter(|&&held| held).count() >= 2;
-    (start > scheme_end && ended && token.len() >= 8 && mixed).then_some((start, end))
+    (ended && len >= 8 && held.count_ones() >= 2).then_some((start, end))
 }
 
 /// Whether `value`, less the ASCII space around it, is one of the
@@ -2091,7 +2127,8 @@ pub(crate) fn scheme_secret_bytes(value: &[u8]) -> &[u8] {
     std::str::from_utf8(value).map_or(value, |text| scheme_secret(text).as_bytes())
 }
 
-/// The next `bearer`, in any case, at or after `from` with no word character before it.
+/// The next `bearer`, in any case, at or after `from` with no word character
+/// before it or before the terminal codes that open it.
 fn find_bearer(text: &str, from: usize) -> Option<usize> {
     let bytes = text.as_bytes();
     memchr::memchr2_iter(b'b', b'B', bytes.get(from..)?)
@@ -2099,7 +2136,7 @@ fn find_bearer(text: &str, from: usize) -> Option<usize> {
         .find(|&i| {
             text.get(i..i + 6)
                 .is_some_and(|w| w.eq_ignore_ascii_case("bearer"))
-                && text[..i]
+                && text[..before_codes(text, 0, i)]
                     .chars()
                     .next_back()
                     .is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
@@ -2630,48 +2667,6 @@ fn key_cover(text: &str, head: &Head, open: usize) -> Cover {
     }
 }
 
-/// Whether the `PWD=` at `head` is the working directory in a `sudo` log entry.
-///
-/// sudo writes `user : TTY=pts/0 ; PWD=/var/www/app ; USER=root ; COMMAND=...`.
-/// Only that layout is read: a bare `=` and an absolute path after a `TTY` or
-/// `CHROOT` field, then `USER`, on one line with no quote or backslash from
-/// that field through `USER`'s. A connection string's `Uid=sa;PWD=secret;`, a
-/// lower-case `pwd=` and `TTY=x ; PWD=secret ; USER=sa` stay credentials.
-fn is_sudo_cwd(text: &str, head: &Head) -> bool {
-    let bytes = text.as_bytes();
-    if &bytes[head.start..head.key_end] != b"PWD"
-        || &bytes[head.key_end..head.end] != b"="
-        || bytes.get(head.end) != Some(&b'/')
-    {
-        return false;
-    }
-    let Some(prior) = bytes[..head.start].strip_suffix(b" ; ") else {
-        return false;
-    };
-    // The field before `PWD`, back to the space or line break before it.
-    let field = memchr::memrchr2(b' ', b'\n', prior).map_or(0, |at| at + 1);
-    if !(prior[field..].starts_with(b"TTY=") || prior[field..].starts_with(b"CHROOT=")) {
-        return false;
-    }
-    // Only as far as the next ` ; ` on the line, so a line of many is read once.
-    let mut user = None;
-    for at in memchr::memchr2_iter(b';', b'\n', &bytes[head.end..]) {
-        let at = head.end + at;
-        if bytes[at] == b'\n' {
-            return false;
-        }
-        if bytes[at - 1] == b' ' && bytes.get(at + 1) == Some(&b' ') {
-            user = Some(at + 2);
-            break;
-        }
-    }
-    let Some(user) = user.filter(|&user| bytes[user..].starts_with(b"USER=")) else {
-        return false;
-    };
-    let user_end = memchr::memchr2(b' ', b'\n', &bytes[user..]).map_or(bytes.len(), |at| user + at);
-    memchr::memchr3(b'"', b'\'', b'\\', &bytes[field..user_end]).is_none()
-}
-
 /// A character that can be part of a key in text: a letter or digit of any
 /// script, a combining mark or a character that prints nothing, which the
 /// skeleton of a name drops, one of `_`, `.` and `-` or a dash or connector
@@ -3087,7 +3082,7 @@ fn has_letter_escape(bytes: &[u8]) -> bool {
         .any(|at| matches!(bytes.get(at + 1), Some(b'b' | b'f' | b'n' | b'r' | b't')))
 }
 
-/// Whether `bytes` holds a `%5B` or `%5D`, which [`percent_brackets`] reads as a bracket.
+/// Whether `bytes` holds a `%5B` or `%5D`, which [`decoded_key`] reads as a bracket.
 fn has_encoded_bracket(bytes: &[u8]) -> bool {
     memchr::memchr_iter(b'%', bytes).any(|at| {
         matches!(
@@ -3097,32 +3092,102 @@ fn has_encoded_bracket(bytes: &[u8]) -> bool {
     })
 }
 
-/// `key` with each `%5B` and `%5D` read as the bracket it encodes, so its words
-/// split as `user[password][confirm]`'s do.
-fn percent_brackets(key: &str) -> Cow<'_, str> {
-    if !key.contains('%') {
+/// The byte the `%XX` URL escape at the start of `bytes` encodes.
+fn percent_byte(bytes: &[u8]) -> Option<u8> {
+    let [b'%', hi, lo, ..] = *bytes else {
+        return None;
+    };
+    let hex = |d: u8| char::from(d).to_digit(16);
+    let (hi, lo) = (hex(hi)?, hex(lo)?);
+    u8::try_from(hi * 16 + lo).ok()
+}
+
+/// The control character a JSON escape letter stands for, as `t` does a tab.
+const fn escaped_control(letter: u8) -> Option<u8> {
+    match letter {
+        b'b' => Some(0x08),
+        b'f' => Some(0x0c),
+        b'n' => Some(b'\n'),
+        b'r' => Some(b'\r'),
+        b't' => Some(b'\t'),
+        _ => None,
+    }
+}
+
+/// A key name as its escapes spell it: each `%XX` URL escape as the byte it encodes, and each
+/// `\b`, `\f`, `\n`, `\r` or `\t` as its control character, after the run of backslashes a JSON
+/// string inside another doubles. So `user%5Bpassword%5D` splits as `user[password]` does,
+/// `%70assword` reads `password` and `sec\\tret` reads `sec` and `ret`.
+fn decoded_key(key: &str) -> Cow<'_, str> {
+    let bytes = key.as_bytes();
+    if memchr::memchr2(b'%', b'\\', bytes).is_none() {
         return Cow::Borrowed(key);
     }
-    let mut out = String::with_capacity(key.len());
-    let mut rest = key;
-    while let Some(at) = rest.find('%') {
-        out.push_str(&rest[..at]);
-        let code = rest.as_bytes().get(at + 1..at + 3);
-        let bracket = match code {
-            Some(c) if c.eq_ignore_ascii_case(b"5b") => Some('['),
-            Some(c) if c.eq_ignore_ascii_case(b"5d") => Some(']'),
-            _ => None,
-        };
-        if let Some(bracket) = bracket {
-            out.push(bracket);
-            rest = &rest[at + 3..];
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if let Some(byte) = percent_byte(&bytes[at..]) {
+            out.push(byte);
+            at += 3;
+            continue;
+        }
+        let run = bytes[at..].iter().take_while(|&&b| b == b'\\').count();
+        if run == 0 {
+            out.push(bytes[at]);
+            at += 1;
+        } else if let Some(control) = bytes.get(at + run).and_then(|&b| escaped_control(b)) {
+            out.push(control);
+            at += run + 1;
         } else {
-            out.push('%');
-            rest = &rest[at + 1..];
+            out.extend_from_slice(&bytes[at..at + run]);
+            at += run;
         }
     }
-    out.push_str(rest);
-    Cow::Owned(out)
+    Cow::Owned(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Whether `bytes` holds a `%XX` escape of a byte a key name may hold: an ASCII letter, digit,
+/// `_`, `.` or `-`, or a byte of a character past ASCII.
+fn has_key_percent(bytes: &[u8]) -> bool {
+    memchr::memchr_iter(b'%', bytes).any(|at| {
+        percent_byte(&bytes[at..]).is_some_and(|b| {
+            b >= 0x80 || b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')
+        })
+    })
+}
+
+/// Where the key whose name starts at `start` starts once the `%XX` escapes and `\t`-style
+/// escapes [`key_len`] stops at are read as part of it, read back no further than `from`.
+/// In a `quoted` key a tab, backspace or form feed is part of it too, as a JSON string decoded
+/// once writes `"sec<TAB>ret":`.
+fn escaped_key_start(text: &str, from: usize, mut start: usize, quoted: bool) -> usize {
+    let bytes = text.as_bytes();
+    loop {
+        let lead = if start <= from {
+            0
+        } else if (bytes[start - 1] == b'%' && percent_byte(&bytes[start - 1..]).is_some())
+            || (quoted && matches!(bytes[start - 1], 0x08 | b'\t' | 0x0c))
+        {
+            1
+        } else if bytes[start - 1] == b'\\'
+            && bytes
+                .get(start)
+                .is_some_and(|&b| escaped_control(b).is_some())
+        {
+            bytes[from..start]
+                .iter()
+                .rev()
+                .take_while(|&&b| b == b'\\')
+                .count()
+        } else {
+            0
+        };
+        if lead == 0 {
+            return start;
+        }
+        let at = start - lead;
+        start = at - key_len(text, from, at);
+    }
 }
 
 /// The key ending in brackets at `key_end`, read back no further than `from`:
@@ -3311,12 +3376,12 @@ fn separator_len(bytes: &[u8], at: usize, separator: Separator) -> Option<usize>
     }
 }
 
-/// `text` without the blanks, characters that print nothing and ANSI colour sequences at its end.
+/// `text` without the blanks, characters that print nothing and terminal codes at its end.
 fn trim_gap_end(text: &str, gap: fn(char) -> bool) -> &str {
     let mut rest = text;
     loop {
         let trimmed = rest.trim_end_matches(gap);
-        let sgr = sgr_before(trimmed);
+        let sgr = code_before(trimmed.as_bytes());
         if sgr == 0 {
             return trimmed;
         }
@@ -3324,32 +3389,40 @@ fn trim_gap_end(text: &str, gap: fn(char) -> bool) -> &str {
     }
 }
 
-/// Where `text[from..end]` ends without the ANSI colour sequences at its end.
-fn before_sgr(text: &str, from: usize, mut end: usize) -> usize {
-    while end > from && text.as_bytes()[end - 1] == b'm' {
-        let sgr @ 1.. = sgr_before(&text[from..end]) else {
-            break;
-        };
-        end -= sgr;
+/// Where `text[from..end]` ends without the terminal codes at its end.
+fn before_codes(text: &str, from: usize, mut end: usize) -> usize {
+    while let code @ 1.. = code_before(&text.as_bytes()[from..end]) {
+        end -= code;
     }
     end
 }
 
-/// The first byte at or after `from` that is no blank, character that prints nothing or ANSI colour sequence.
+/// The first byte at or after `from` that is no blank, character that prints nothing or terminal code.
 fn skip_gap(text: &str, from: usize, gap: fn(char) -> bool) -> usize {
     let mut at = from;
     loop {
         at = scan_until(text, at, |c| !gap(c));
-        let sgr = sgr_len(&text[at..]);
-        if sgr == 0 {
+        let code = code_len(&text.as_bytes()[at..]);
+        if code == 0 {
             return at;
         }
-        at += sgr;
+        at += code;
     }
 }
 
+/// As [`skip_gap`], `None` when the gap holds nothing but terminal codes,
+/// which print no space between the words either side of it.
+fn spaced_gap(text: &str, from: usize, gap: fn(char) -> bool) -> Option<usize> {
+    let end = skip_gap(text, from, gap);
+    let mut coded = from;
+    while let code @ 1.. = code_len(&text.as_bytes()[coded..]) {
+        coded += code;
+    }
+    (end > coded).then_some(end)
+}
+
 /// The bytes of the key that ends `text[from..end]`: key characters, `\uXXXX`
-/// escapes and ANSI colour sequences, read from the end, stopping after a
+/// escapes and terminal codes, read from the end, stopping after a
 /// URL escape of a character no key holds, wherever it starts.
 fn key_len(text: &str, from: usize, end: usize) -> usize {
     let before = &text[from..end];
@@ -3358,7 +3431,7 @@ fn key_len(text: &str, from: usize, end: usize) -> usize {
         if url_break_before(&text[..from + rest.len()]) {
             return before.len() - rest.len();
         }
-        let escape = escape_before(rest).max(sgr_before(rest));
+        let escape = escape_before(rest).max(code_before(rest.as_bytes()));
         if escape > 0 {
             rest = &rest[..rest.len() - escape];
         } else if let Some(c) = rest.chars().next_back().filter(|&c| is_key_char(c)) {
@@ -4007,8 +4080,8 @@ struct Values<'a> {
     /// Whether `text` is shaped as a JSON record, so a string it opens can
     /// end a value left open inside it.
     json: bool,
-    /// A line's end and the quote of the string open there.
-    line_open: Option<(usize, Option<u8>)>,
+    /// A place, the end of its line and the quote of the string open there.
+    line_open: Option<(usize, usize, Option<u8>)>,
     /// A JSON string's close, a start in it, and the `\"` strings' quotes from there to the close.
     inner: Option<(usize, usize, usize)>,
     /// A JSON string's close and every `\"` string quote in it.
@@ -4126,6 +4199,10 @@ impl<'a> Values<'a> {
             } else {
                 memchr::memrchr(b'\n', &bytes[..at]).map_or(0, |n| n + 1)
             };
+            // Quotes count on one line or in one string, so a key quote before it closes nothing.
+            if open < start {
+                return KeyQuote::Value;
+            }
             let close = held.unwrap_or_else(|| self.line(at));
             // The key's `\"` opens a string only after an even count of them in the JSON string.
             let total = match self.inner_total {
@@ -4179,17 +4256,18 @@ impl<'a> Values<'a> {
 
     /// The quote of the string open at the end of the line holding `at`.
     fn open_at_line_end(&mut self, at: usize) -> Option<u8> {
-        let text = self.text;
-        let end = memchr::memchr(b'\n', &text.as_bytes()[at..]).map_or(text.len(), |n| at + n);
-        if let Some((e, open)) = self.line_open
-            && e == end
+        // No line break sits between the place last asked about and its line's end.
+        if let Some((from, end, open)) = self.line_open
+            && (from..=end).contains(&at)
         {
             return open;
         }
+        let text = self.text;
+        let end = memchr::memchr(b'\n', &text.as_bytes()[at..]).map_or(text.len(), |n| at + n);
         let mut ahead = self.strings.clone();
         ahead.close_after(end);
         let open = ahead.quote;
-        self.line_open = Some((end, open));
+        self.line_open = Some((at, end, open));
         open
     }
 
@@ -4678,7 +4756,7 @@ impl<'a> Values<'a> {
                 end = if cookie > from { Some(cookie) } else { end };
             } else if let Some(scheme_end) = end.filter(|&scheme_end| scheme_end > from)
                 && (header == Header::Authorization
-                    || is_auth_scheme(&self.text[from..before_sgr(self.text, from, scheme_end)]))
+                    || is_auth_scheme(&self.text[from..before_codes(self.text, from, scheme_end)]))
             {
                 end = Some(self.credentials(scheme_end, separator));
             }
@@ -4687,8 +4765,8 @@ impl<'a> Values<'a> {
                 end = (limit > from).then_some(limit);
             }
         }
-        // A colour sequence closing the value stays in the text, as in `x=\x1b[31my\x1b[0m`.
-        let end = end.map(|end| before_sgr(self.text, from, end));
+        // A terminal code closing the value stays in the text, as in `x=\x1b[31my\x1b[0m`.
+        let end = end.map(|end| before_codes(self.text, from, end));
         let low = end.unwrap_or(from);
         Read {
             end,
@@ -5249,8 +5327,20 @@ fn key_names(
         found = matcher.name_match(&text[spaced..name_end], "", spellings);
     }
     if found == NameMatch::None && head.name != (head.start, head.key_end) {
-        let key = percent_brackets(&text[head.start..head.key_end]);
-        found = matcher.name_match(&key, "", spellings);
+        let key = &text[head.start..head.key_end];
+        found = if key.contains(['%', '\\']) {
+            decoded_name_match(matcher, key, spellings)
+        } else {
+            matcher.name_match(key, "", spellings)
+        };
+    }
+    // A name `key_len` cut at an escape, as `%70assword` and `sec\\tret` are, reads decoded.
+    if found == NameMatch::None {
+        let quoted = head.escaped || text[head.key_end..].starts_with(is_closing_quote);
+        let start = escaped_key_start(text, copied, name_start, quoted);
+        if start < name_start {
+            found = decoded_name_match(matcher, &text[start..name_end], spellings);
+        }
     }
     found
 }
@@ -5330,6 +5420,63 @@ fn paired<'t>(
     Some(without_quotes(&text[name.end..end]))
 }
 
+/// The `value=` just before the `name=` at `head`, its value's span and cover, and the name the
+/// `name=` gives it, as `value="x"; name="AdminPassword"` writes a credential's name last.
+fn paired_after<'t>(
+    text: &'t str,
+    head: &Head,
+    before: Option<Head>,
+    separator: Separator,
+    values: &mut Values<'_>,
+    enclosure: &mut Enclosure,
+) -> Option<(Span, Cow<'t, str>)> {
+    let value = before.filter(|value| {
+        separator == Separator::Equals
+            && has_role(text, head, Role::Name)
+            && has_role(text, value, Role::Value)
+    })?;
+    let enclosed = enclosure.at(text, key_open(text, &value));
+    let read = values.equals(value.end, Header::Plain, enclosed);
+    let end = read
+        .end
+        .filter(|&end| end <= head.start && pairs_across(&text[end..head.start]))?;
+    let name_end = values.equals(head.end, Header::Plain, enclosed).end?;
+    let span = Span {
+        start: value.end,
+        end,
+        cover: read.cover.inside(enclosed.quote),
+    };
+    Some((span, without_quotes(&text[head.end..name_end])))
+}
+
+/// What `matcher` reads in a pair's `name`, as written, else with its escapes decoded.
+fn quoted_name_match(
+    matcher: &CredentialMatcher,
+    name: &str,
+    spellings: &mut Spellings,
+) -> NameMatch {
+    let found = matcher.name_match(name, "", spellings);
+    // A single-quoted name keeps its escapes, as `name='sec\tret'` does.
+    if found == NameMatch::None && name.contains(['%', '\\']) {
+        return decoded_name_match(matcher, name, spellings);
+    }
+    found
+}
+
+/// What `matcher` reads in `name` with its escapes decoded. A decoded name may hold what plain
+/// text can't, a byte past ASCII, so it is never read as plain.
+fn decoded_name_match(
+    matcher: &CredentialMatcher,
+    name: &str,
+    spellings: &mut Spellings,
+) -> NameMatch {
+    let plain = spellings.plain();
+    spellings.set_plain(false);
+    let found = matcher.name_match(&decoded_key(name), "", spellings);
+    spellings.set_plain(plain);
+    found
+}
+
 /// What a quote straight after a quoted key's separator says of its value.
 enum KeyQuote {
     /// Nothing: the value reads as any does.
@@ -5344,6 +5491,10 @@ enum KeyQuote {
 ///
 /// Only a credential key's value is consumed, so a key inside another pair's
 /// value, as in `config:password:x`, is still checked.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass over the keys, each step a guard on the value it reads"
+)]
 fn pair_spans(
     text: &str,
     separator: Separator,
@@ -5370,7 +5521,25 @@ fn pair_spans(
         if found == NameMatch::None
             && let Some(name) = paired(text, &head, before, separator, &mut values, &mut enclosure)
         {
-            found = matcher.name_match(&name, "", spellings);
+            found = quoted_name_match(matcher, &name, spellings);
+        }
+        if found == NameMatch::None
+            && let Some((span, name)) =
+                paired_after(text, &head, before, separator, &mut values, &mut enclosure)
+        {
+            let value = &text[span.start..span.end];
+            let named = quoted_name_match(matcher, &name, spellings);
+            // As after a name first: a boolean, or a number named by a plural, holds no secret.
+            if named != NameMatch::None
+                && !(named == NameMatch::Plural && is_number(value.as_bytes()))
+                && !is_boolean(value)
+                && span.start >= copied
+                && !masked_already(value, mask)
+            {
+                spans.push(span);
+                copied = span.end;
+            }
+            continue;
         }
         if found == NameMatch::None
             || (separator == Separator::Colon && in_prose(text, &head, matcher))
@@ -5381,9 +5550,6 @@ fn pair_spans(
         let enclosed = enclosure.at(text, open);
         if let Some(end) = bare_mask_end(text, head.end, mask, separator, enclosed) {
             from = end;
-            continue;
-        }
-        if separator == Separator::Equals && is_sudo_cwd(text, &head) {
             continue;
         }
         // Inside a JSON string, a bare `"` after the key ends that string, so no value follows.
@@ -5796,7 +5962,7 @@ impl TinyBytes {
 }
 
 /// Whether `text` is plain: ASCII with no `\` and no ESC byte, so no escape,
-/// colour sequence or character of another script can read in it. Plain text
+/// terminal code or character of another script can read in it. Plain text
 /// takes none of the paths those need.
 pub(crate) fn is_plain(text: &[u8]) -> bool {
     #[cfg(test)]

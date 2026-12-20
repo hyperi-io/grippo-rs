@@ -514,8 +514,8 @@ fn mutate(text: &mut String, picks: &mut impl Iterator<Item = usize>) {
 /// Patterns from the Java tables, each with a text one of its readings takes.
 const ROWS: &[(&str, &str)] = &[
     (
-        "[EEE ]MMM [ ]d[ yyyy] HH:mm:ss[.SSS][ z]",
-        "Wed Oct 10 2018 12:34:56.5 AEST",
+        "[EEE, ]MMM [ ]d[, yyyy] HH:mm:ss[.SSS][ z]",
+        "Sun, Mar 14, 2021 19:26:53.5 AEST",
     ),
     (
         "yyyy-MM-dd HH:mm:ss[.SSSSSSSSS][.SSSSSSSS][.SSSSSSS][.SSSSSS][.SSSSS][.SSSS][.SSS][.SS][.S]X",
