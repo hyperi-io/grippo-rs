@@ -17,6 +17,9 @@
 //!
 //! - `paths`: [`Paths::read_with`] then a get a field. `walk` is the read alone.
 //! - `keys`: [`KeyIndex`]. `find` and `find-each`: [`Reads`] through a `Stage`.
+//! - `{set}-keys-read`: [`KeyIndex::read`] over each record, and nothing asked of it.
+//!   `{set}-keys-alt-memmem` is the hand prefilter it is read against: one `memmem` pass for a key
+//!   that opens with `_` and one for a `\u` that could spell one.
 //! - `{set}-repeated`: [`repeated_key`] over each record.
 //! - `sonic`: `sonic_rs::get` a field, checked. `sonic-u` is `get_unchecked`.
 //! - `many`: `sonic_rs::get_many`, checked. `many-u` is `get_many_unchecked`.
@@ -35,7 +38,9 @@
 //!
 //! With `PATHS_DIGEST` set, `{set}-digest` prints a hash of every slot [`Paths`] gives for each
 //! pick and for every JSON pointer in each record, with a missing key and a path through a scalar
-//! added, so two builds can be read against each other on real records, whatever the slot is.
+//! added, so two builds can be read against each other on real records, whatever the slot is. It
+//! also prints a `KEYS-DIGEST` line: a hash of every member [`KeyIndex::read`] gives for each
+//! record, or the error it refuses it with.
 
 #![allow(
     clippy::unwrap_used,
@@ -59,6 +64,7 @@ use grippo::json::{KeyIndex, Kind, Path, Paths, Slot, Slots, Values, Wanted, rep
 use grippo::parse::{FieldBuffers, Parser};
 use grippo::record::{Found, Json, Reads, Slot as ReadSlot};
 use instr::{Arm, Iteration};
+use memchr::memmem::Finder;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use serde::de::IgnoredAny;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -301,6 +307,31 @@ fn digest(set: &Set) {
             inputs.len()
         );
     }
+    let mut index = KeyIndex::new();
+    let (mut hash, mut members, mut refused) = (OFFSET_BASIS, 0_usize, 0_usize);
+    for input in &inputs {
+        match index.read(input) {
+            Ok(read) => {
+                members += read.len();
+                for member in read.iter() {
+                    let (name, kind) = (member.name(), member.kind());
+                    hash = fold(hash, name.as_bytes());
+                    hash = fold(hash, format!("{kind:?}{:?}", member.span()).as_bytes());
+                    hash = fold(hash, format!("{:?}", member.value_span()).as_bytes());
+                }
+            }
+            Err(e) => {
+                refused += 1;
+                hash = fold(hash, format!("{e:?}").as_bytes());
+            }
+        }
+    }
+    eprintln!(
+        "KEYS-DIGEST {} records={} bytes={} members={members} refused={refused} hash={hash:016x}",
+        set.name,
+        inputs.len(),
+        inputs.iter().map(|input| input.len()).sum::<usize>()
+    );
     let (mut hash, mut asked) = (OFFSET_BASIS, 0_usize);
     let mut counts = [0_usize; 5];
     for input in &inputs {
@@ -828,6 +859,16 @@ fn main() -> ExitCode {
                 index
                     .read(inputs[i % inputs.len()])
                     .map_or(0, |m| m.len() as u64)
+            })
+        }));
+        // What a record edit that only cares about `_` keys does by hand before it reaches for
+        // `KeyIndex`: one pass for a key that opens with `_`, one for a `\u` that could spell it.
+        arms.push(arm("keys-alt-memmem", |set| {
+            let inputs = inputs(set);
+            let (under, escape) = (Finder::new(b"\"_"), Finder::new(b"\\u"));
+            Box::new(move |i: usize| {
+                let json = inputs[i % inputs.len()];
+                (under.find_iter(json).count() + escape.find_iter(json).count()) as u64
             })
         }));
         arms.push(arm("repeated", |set| {

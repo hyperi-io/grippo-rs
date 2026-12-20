@@ -42,13 +42,15 @@ use crate::sub::core::escape::{Spelling, push_quoted};
 use crate::sub::core::space::{json_space as is_space, skip_space as space};
 
 use crate::sub::core::lease::{Lease, Scratch};
+use crate::sub::kernel::kernel::quoted;
 use hashbrown::HashTable;
 use hashbrown::hash_table::Entry;
 use memchr::{memchr, memrchr};
 use thiserror::Error;
 
 use super::paths::{
-    Kind, Malformed, Raw, checked, close, kind_of, string_end, unescape, valid, value_end,
+    Kind, Malformed, Raw, checked, close, kind_of, quote_at, scalar_end, string_end, unescape,
+    valid, value_end,
 };
 
 /// Why a record can't be indexed, or an edit can't be made.
@@ -759,7 +761,9 @@ const fn space_back(json: &[u8], mut at: usize) -> usize {
 }
 
 /// Walks the object `json` holds, one span per member into `spans`, and gives
-/// the offset of its closing brace.
+/// the offset of its closing brace. Out of line: inlined into `read`, a
+/// 185-member record takes 5% more instructions.
+#[inline(never)]
 fn top_level(json: &[u8], spans: &mut Vec<Span>) -> Result<usize, KeyError> {
     spans.clear();
     let open = space(json, 0);
@@ -795,13 +799,17 @@ fn top_level(json: &[u8], spans: &mut Vec<Span>) -> Result<usize, KeyError> {
 }
 
 /// The member whose key's opening quote should be at `at`.
+#[allow(
+    clippy::inline_always,
+    reason = "the walk has one call site, so inlining keeps each span in registers"
+)]
+#[inline(always)]
 fn member(json: &[u8], at: usize) -> Result<Span, KeyError> {
     let bad = |at| KeyError::Malformed { offset: at };
     if json.get(at) != Some(&b'"') {
         return Err(bad(at));
     }
-    let (quote, escaped) = string_end(json, at + 1).map_err(|_| bad(at))?;
-    key_ok(&json[at + 1..quote], escaped, |_| {}).map_err(|_| bad(at))?;
+    let (quote, escaped) = key_end(json, at).map_err(|_| bad(at))?;
     let colon = space(json, quote + 1);
     if json.get(colon) != Some(&b':') {
         return Err(bad(colon));
@@ -812,7 +820,12 @@ fn member(json: &[u8], at: usize) -> Result<Span, KeyError> {
         .copied()
         .and_then(kind_of)
         .ok_or_else(|| bad(value))?;
-    let end = value_end(json, value, kind).map_err(|_| bad(value))?;
+    let end = match kind {
+        Kind::Str => quote_at(json, value + 1).map(|quote| quote + 1),
+        Kind::Map | Kind::List => close(json, value + 1),
+        Kind::Number | Kind::Bool | Kind::Null => scalar_end(json, value),
+    }
+    .map_err(|_| bad(value))?;
     Ok(Span {
         key: at,
         key_end: quote + 1,
@@ -821,6 +834,34 @@ fn member(json: &[u8], at: usize) -> Result<Span, KeyError> {
         kind,
         escaped,
     })
+}
+
+/// The offset of the quote closing the key that opens at `at`, and whether
+/// the key holds a backslash, once [`key_ok`] passes it. A key that holds no
+/// backslash or control byte takes one scan to its quote and a UTF-8 check
+/// that reads ASCII in vector steps, and any other goes the long way.
+#[allow(
+    clippy::inline_always,
+    reason = "the read has one call site per member, so inlining drops a call frame per key"
+)]
+#[inline(always)]
+fn key_end(json: &[u8], at: usize) -> Result<(usize, bool), Malformed> {
+    let inner = json.get(at + 1..).ok_or(Malformed)?;
+    if let Some(len) = quoted::stop_or_control(inner)
+        && inner[len] == b'"'
+        && quoted::text(&inner[..len]).is_some()
+    {
+        return Ok((at + 1 + len, false));
+    }
+    key_end_slow(json, at)
+}
+
+/// [`key_end`] for a key that holds a backslash, a control byte or no closing quote.
+#[inline(never)]
+fn key_end_slow(json: &[u8], at: usize) -> Result<(usize, bool), Malformed> {
+    let (quote, escaped) = string_end(json, at + 1)?;
+    key_ok(&json[at + 1..quote], escaped, |_| {})?;
+    Ok((quote, escaped))
 }
 
 /// Whether a key's text between its quotes is a JSON string's: no raw

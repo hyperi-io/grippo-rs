@@ -400,6 +400,11 @@ const READS: &[(&[u8], Read)] = &[
     (br#"{"a":tru}"#, Ok(&[("a", Kind::Bool)])),
     (br#"{"a":"\ud800"}"#, Ok(&[("a", Kind::Str)])),
     (br#"{"a":1x}"#, Ok(&[("a", Kind::Number)])),
+    (b"{\"a\":\"x\ty\"}", Ok(&[("a", Kind::Str)])),
+    (
+        br#"{"a":"x\"y\\","b":1}"#,
+        Ok(&[("a", Kind::Str), ("b", Kind::Number)]),
+    ),
     // Not an object, by the first byte.
     (b"[1]", Err(KeyError::NotAnObject(Kind::List))),
     (br#""s""#, Err(KeyError::NotAnObject(Kind::Str))),
@@ -423,6 +428,7 @@ const READS: &[(&[u8], Read)] = &[
     (b"{\"a\nb\":1}", Err(KeyError::Malformed { offset: 1 })),
     (b"{\"\xff\":1}", Err(KeyError::Malformed { offset: 1 })),
     (br#"{"a":"x"#, Err(KeyError::Malformed { offset: 5 })),
+    (br#"{"a":"x\"#, Err(KeyError::Malformed { offset: 5 })),
     (br#"{"a":[1,2"#, Err(KeyError::Malformed { offset: 5 })),
 ];
 
@@ -440,6 +446,57 @@ fn reads() {
         let want: Result<Vec<(String, Kind)>, KeyError> =
             want.map(|names| names.iter().map(|(n, k)| ((*n).to_owned(), *k)).collect());
         assert_eq!(got, want, "{text}");
+    }
+}
+
+/// A key and a string value of each length around a vector step and a block, with one more kind
+/// of byte put at three places in each: read and checked as `serde_json` reads the same record.
+#[test]
+fn keys_and_strings_agree_with_serde_json_across_the_scan_steps() {
+    let extras: &[&[u8]] = &[
+        b"k",
+        b"\\",
+        b"\"",
+        b"\t",
+        b"\x1f",
+        b"\x7f",
+        b"\xc3",
+        b"\xff",
+        "\u{e9}".as_bytes(),
+        b"\\u0041",
+        b"\\n",
+        b"\\ud83d\\ude00",
+    ];
+    let mut index = KeyIndex::new();
+    for len in [1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 160] {
+        for at in [0, len / 2, len] {
+            for extra in extras {
+                let mut text = vec![b'k'; len];
+                text.splice(at..at, extra.iter().copied());
+                let (mut key, mut value) = (b"{\"".to_vec(), b"{\"k\":\"".to_vec());
+                key.extend_from_slice(&text);
+                key.extend_from_slice(b"\":1}");
+                value.extend_from_slice(&text);
+                value.extend_from_slice(b"\"}");
+                for record in [key, value] {
+                    let shown = String::from_utf8_lossy(&record);
+                    let theirs = serde_json::from_slice::<serde_json::Map<String, Value>>(&record);
+                    assert_eq!(
+                        refused(&mut index, &record).is_some(),
+                        theirs.is_err(),
+                        "{shown}"
+                    );
+                    if let Ok(theirs) = theirs {
+                        let name = index.read(&record).unwrap().get(0).unwrap().name();
+                        assert_eq!(
+                            Some(&*name),
+                            theirs.keys().next().map(String::as_str),
+                            "{shown}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 
