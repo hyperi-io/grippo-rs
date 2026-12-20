@@ -10959,6 +10959,7 @@ fn a_bare_name_ending_in_punctuation_masks_its_value() {
         format!("(user)={v}"),
         format!("prog[pid]: msg {v}"),
         format!("kernel: probe(auth): {v}"),
+        format!("pam_unix(auth]): {v}"),
         "status!=200".to_owned(),
         "status)!=200".to_owned(),
         "password>=8".to_owned(),
@@ -11055,6 +11056,38 @@ fn a_separator_inside_a_quoted_name_is_part_of_it() {
         (format!("'pass:word'='{v}'"), format!("'pass:word'='{M}'")),
         (format!(r#""pass:word"={v}"#), format!(r#""pass:word"={M}"#)),
         (format!(r#""pass=word"={v}"#), format!(r#""pass=word"={M}"#)),
+        // The rest of a quoted key runs to its own closing quote, whatever it holds.
+        (
+            format!(r#"{{"pass:café":"{v}"}}"#),
+            format!(r#"{{"pass:café":"{M}"}}"#),
+        ),
+        (
+            format!(r#"{{"pass:a=b":"{v}"}}"#),
+            format!(r#"{{"pass:a=b":"{M}"}}"#),
+        ),
+        (
+            format!(r#"{{"pass:a\tb":"{v}"}}"#),
+            format!(r#"{{"pass:a\tb":"{M}"}}"#),
+        ),
+        (
+            format!(r#""pass:a,b":"{v}""#),
+            format!(r#""pass:a,b":"{M}""#),
+        ),
+        (
+            format!(r#"{{"outer":"{{\\"pass:word\\":\\"{v}\\"}}"}}"#),
+            format!(r#"{{"outer":"{{\\"pass:word\\":\\"{M}\\"}}"}}"#),
+        ),
+        // The other separator after the quoted key, its name matching in part only.
+        (
+            format!(r#"{{"secret=x":"{v}"}}"#),
+            format!(r#"{{"secret=x":"{M}"}}"#),
+        ),
+        (format!(r#""secret:x"={v}"#), format!(r#""secret:x"={M}"#)),
+        // An escaped `\` ending a value is the value, and no `\\"` string opens.
+        (
+            r#"{"msg":"password=\\", "other":"visible"}"#.to_owned(),
+            format!(r#"{{"msg":"password={M}", "other":"visible"}}"#),
+        ),
         // JSON held in a string whose own escapes the outer string doubles.
         (
             format!(r#"{{"outer":"{{\\"password\\":\\"{v}\\"}}"}}"#),
@@ -11088,6 +11121,11 @@ fn a_separator_inside_a_quoted_name_is_part_of_it() {
         format!(r#"{{"user:":"{v}"}}"#),
         r#"{"time":"12:30","user":"bob"}"#.to_owned(),
         format!(r#"{{"user:name":"{v}"}}"#),
+        r#"{"Did not pass: quality": "visible"}"#.to_owned(),
+        // Read as that prose is, by the limit scrub.md names.
+        format!(r#"{{"my pass: word":"{v}"}}"#),
+        r#"{"outer":"{\\"password\\":\\"true\\"}"}"#.to_owned(),
+        r#"{"outer":"{\\"max_tokens\\":\\"4096\\"}"}"#.to_owned(),
     ] {
         assert_eq!(text(&line), None, "{line:?}");
     }
@@ -11427,6 +11465,10 @@ fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
         (
             format!(r#"{{"msg":"[[], null,\"x\\r{akia} y\"]"}}"#),
             format!(r#"{{"msg":"[[], null,\"x\\r{aws} y\"]"}}"#),
+        ),
+        (
+            format!(r#"{{"msg":"[{{\"a\":1}},\"x\\t{akia} y\"]"}}"#),
+            format!(r#"{{"msg":"[{{\"a\":1}},\"x\\t{aws} y\"]"}}"#),
         ),
     ] {
         let out = s
