@@ -249,6 +249,26 @@ impl Report {
         self.changed = true;
     }
 
+    /// Add the counts of two reads of one text, `second` reading what `first`
+    /// left. A value `first` masked is gone from `second`, and one it left in
+    /// place `second` counts again, so only `second`'s masks and what it counts
+    /// past `first` add to these.
+    pub(super) fn absorb_reread(&mut self, first: &Self, second: &Self) {
+        self.absorb(first);
+        for &i in &second.touched {
+            for &kind in FindKind::ALL {
+                let (was, now) = (first.counts[i][kind.slot()], second.counts[i][kind.slot()]);
+                let past = if kind == FindKind::Redacted {
+                    now
+                } else {
+                    now.saturating_sub(was)
+                };
+                self.add_n(i, kind, usize::try_from(past).unwrap_or(usize::MAX));
+            }
+        }
+        self.changed |= second.changed;
+    }
+
     /// Add `other`'s counts to these. Both come from the same scrubber.
     pub(super) fn absorb(&mut self, other: &Self) {
         for &i in &other.touched {

@@ -230,27 +230,35 @@ pub(in crate::sub::scrub::scrub) fn shadows(bytes: &[u8]) -> bool {
 /// the latest text, empty for a dropped code, and its bytes in the text read.
 pub(in crate::sub::scrub::scrub) type Codes = Vec<(Range<usize>, Range<usize>)>;
 
+/// How a shadow reads a terminal code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::sub::scrub::scrub) enum Form {
+    /// Dropped, as a terminal shows it, so a word a code splits reads whole.
+    Dropped,
+    /// Blanked to as many spaces, so a word a code sets apart reads apart.
+    Blanked,
+}
+
 /// A text a layer reads through its shadow: the text with each terminal code
-/// dropped, as a terminal shows it, so a word a code splits reads whole, and
-/// in JSON each `\n`, `\r` or `\t` escape blanked to two spaces, so a value
-/// next to one reads as it would after a blank.
+/// read as its [`Form`] says, and in JSON each `\n`, `\r` or `\t` escape
+/// blanked to two spaces, so a value next to one reads as it would after a blank.
 pub(in crate::sub::scrub::scrub) trait Shadowed: ToOwned {
     /// The shadow and what it stands in for. `None` when there is none.
-    fn shadow(&self) -> Option<(Self::Owned, Codes)>;
+    fn shadow(&self, form: Form) -> Option<(Self::Owned, Codes)>;
 
     /// Put each code and escape of `self` back into `out` where `codes` says it sits.
     fn restore(&self, out: &mut Self::Owned, codes: &Codes);
 }
 
 impl Shadowed for [u8] {
-    fn shadow(&self) -> Option<(Vec<u8>, Codes)> {
+    fn shadow(&self, form: Form) -> Option<(Vec<u8>, Codes)> {
         let mut codes = Codes::new();
         let mut shadow = Vec::with_capacity(self.len());
         let mut copied = 0;
         for span in blanks(self) {
             shadow.extend_from_slice(&self[copied..span.start]);
             let at = shadow.len();
-            if code_len(&self[span.start..]) == 0 {
+            if form == Form::Blanked || code_len(&self[span.start..]) == 0 {
                 shadow.resize(at + span.len(), b' ');
             }
             codes.push((at..shadow.len(), span.clone()));
@@ -277,8 +285,8 @@ impl Shadowed for [u8] {
 }
 
 impl Shadowed for str {
-    fn shadow(&self) -> Option<(String, Codes)> {
-        let (shadow, codes) = self.as_bytes().shadow()?;
+    fn shadow(&self, form: Form) -> Option<(String, Codes)> {
+        let (shadow, codes) = self.as_bytes().shadow(form)?;
         // A code and a blank are ASCII, so the shadow is as valid as the text.
         Some((String::from_utf8(shadow).ok()?, codes))
     }

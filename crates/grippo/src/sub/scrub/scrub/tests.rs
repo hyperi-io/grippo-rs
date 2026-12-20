@@ -10846,8 +10846,9 @@ fn a_value_beside_a_terminal_code_masks_and_the_code_stays() {
 
 /// A terminal code inside a value draws nothing, so the secret and PII rules
 /// read the value whole, as a terminal shows it, and the mask takes the code
-/// with it. A code outside the value stays where it was, and a code that
-/// alone sets a word apart from a key leaves them one word, as on a terminal.
+/// with it. They read the code as a blank too, so a code that alone sets a
+/// word apart from a key still bounds it. A code outside the value stays where
+/// it was, and each value counts once.
 #[test]
 fn a_terminal_code_inside_a_value_goes_with_its_mask() {
     let s = Scrubber::bundled().unwrap();
@@ -10900,16 +10901,40 @@ fn a_terminal_code_inside_a_value_goes_with_its_mask() {
         let again = s.scrub_text_with(want.as_bytes(), &mut scratch, &mut report);
         assert_eq!(again, None, "{want:?}");
     }
-    // A code alone between a word and a key prints them as one word.
-    for text in [
-        "x\x1b[0mAKIAZ7Q2XW4RT6YP3MNB y", // nosemgrep gitleaks:allow
-        r#"{"msg":"x\u001b[0mAKIAZ7Q2XW4RT6YP3MNB y"}"#, // nosemgrep gitleaks:allow
+    // A code alone between a word and a key bounds the key, as a blank does.
+    for (text, want) in [
+        (
+            "x\x1b[0mAKIAZ7Q2XW4RT6YP3MNB y".to_owned(), // nosemgrep gitleaks:allow
+            format!("x\x1b[0m{aws} y"),
+        ),
+        (
+            r#"{"msg":"x\u001b[0mAKIAZ7Q2XW4RT6YP3MNB y"}"#.to_owned(), // nosemgrep gitleaks:allow
+            format!(r#"{{"msg":"x\u001b[0m{aws} y"}}"#),
+        ),
+        (
+            "x\x1b[0mAKIAZ7Q2XW4RT6YP3MNB AKIA\x1b[1mZ7Q2XW4RT6YP3MNC y".to_owned(), // nosemgrep gitleaks:allow
+            format!("x\x1b[0m{aws} {aws} y"),
+        ),
     ] {
+        report.clear();
+        let out = s
+            .scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
+            .map(String::from_utf8)
+            .transpose()
+            .unwrap();
+        assert_eq!(out.as_deref(), Some(want.as_str()), "{text:?}");
+        let redacted: u32 = report
+            .entries()
+            .filter(|e| e.kind == FindKind::Redacted)
+            .map(|e| e.count)
+            .sum();
         assert_eq!(
-            s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report),
-            None,
+            redacted,
+            u32::try_from(want.matches(aws).count()).unwrap(),
             "{text:?}"
         );
+        let again = s.scrub_text_with(want.as_bytes(), &mut scratch, &mut report);
+        assert_eq!(again, None, "{want:?}");
     }
 }
 

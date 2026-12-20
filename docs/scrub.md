@@ -769,7 +769,7 @@ These pass through the default policy.
 
 Escapes and characters:
 
-- A JSON `\u` escape in a key reads as the character it writes, in text and in a field name alike. A terminal code, a complete control sequence such as `ESC[31m` or grep's `ESC[K`, raw or as `\u001b`, is skipped inside a key, around a separator or scheme, or closing a value, and stays: `password=ESC[31mhunter2ESC[0m` masks to `password=ESC[31m[MASK]ESC[0m`. The secret and PII rules drop each code, as a terminal does, and read a JSON line's `\n`, `\r` and `\t` as spaces. A code inside a value goes with the mask.
+- A JSON `\u` escape in a key reads as the character it writes, in text and in a field name alike. A terminal code, a complete control sequence such as `ESC[31m` or grep's `ESC[K`, raw or as `\u001b`, is skipped inside a key, around a separator or scheme, or closing a value, and stays: `password=ESC[31mhunter2ESC[0m` masks to `password=ESC[31m[MASK]ESC[0m`. The secret and PII rules read each code dropped, then as a space, and a JSON line's `\n`, `\r` and `\t` as spaces. A code inside a value goes with the mask.
 - The 30 characters searched for a keyword count neither a combining mark nor a character that prints nothing, and at most 120 are read. A token another layer wrote counts as one, whatever its rule id, so `creditcard: seen, 4111111111111111` keeps its anchor once `seen` is masked.
 - A field's key counts as a word before its value, split at `_`, `-` and case. `{"pan": "4111111111111111"}` and `{"ccNum": ...}` are anchored.
 - An address's domain parts at any dot [IDNA](uri.md) reads as one (U+3002, U+FF0E, U+FF61), and its last part holds a letter.
