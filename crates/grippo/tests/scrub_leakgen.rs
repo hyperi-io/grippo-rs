@@ -1085,14 +1085,7 @@ fn check(case: &Case) -> Vec<Broken> {
 
 /// The leak class a known failure belongs to, while its fix is open.
 fn open_class(case: &Case, broken: &Broken) -> Option<u8> {
-    let depth = match case.container {
-        Container::JsonInString { depth } | Container::LineInString { depth, .. } => depth,
-        _ => 0,
-    };
-    // scrub_json and scrub_value read a string's text decoded once.
-    let held = depth.saturating_sub(usize::from(broken.entry != Entry::Text));
     let leak = matches!(broken.prop, Prop::Leak | Prop::Break);
-    let coloured_key = case.ansi == Ansi::Key || case.form == Form::Ansi;
     let inner_sep = case.key.written.contains(['=', ':']);
     let colon_sep = case.sep.text().contains([':', '\u{ff1a}']);
     let tab_head = matches!(
@@ -1101,9 +1094,6 @@ fn open_class(case: &Case, broken: &Broken) -> Option<u8> {
     );
     if leak && case.form == Form::Paren && colon_sep && (case.ansi == Ansi::Key || tab_head) {
         return Some(3);
-    }
-    if leak && coloured_key && inner_sep && case.container.member() && held >= 1 {
-        return Some(4);
     }
     if broken.prop == Prop::Repeat && case.ansi == Ansi::Value {
         return Some(5);
@@ -1291,7 +1281,6 @@ fn class_3_a_code_or_escape_before_a_bracketed_key_is_no_word() {
 /// A key holding `=` reads past the terminal codes around it in JSON held in
 /// a string.
 #[test]
-#[ignore = "leak class 4, fixed by the scrub builder"]
 fn class_4_a_coloured_key_holding_a_separator_masks_in_held_json() {
     let [a, b] = SECRETS;
     let object = format!(r#"{{"\u001b[1maccess_key=word\u001b[0m":"{a} {b}"}}"#);

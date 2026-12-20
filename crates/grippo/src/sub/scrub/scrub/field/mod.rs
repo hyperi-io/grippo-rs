@@ -2963,6 +2963,7 @@ fn next_head(text: &str, from: usize, separator: Separator) -> Option<Head> {
         // A key cut off at `from` is the tail of a word, which is no key.
         if text[..start].chars().next_back().is_some_and(is_key_char)
             && !url_break_before(&text[..start])
+            && !doubled_code_ends(&bytes[..start])
         {
             continue;
         }
@@ -3743,6 +3744,37 @@ fn doubled_code_before(bytes: &[u8]) -> usize {
     }
 }
 
+/// Whether a code [`doubled_code_before`] reads ends `bytes`, which ends a key read back to it.
+fn doubled_code_ends(bytes: &[u8]) -> bool {
+    // A code ends in a letter after a parameter byte or its `[`.
+    matches!(*bytes, [.., before, last] if (before < 0x40 || before == b'[') && last.is_ascii_alphabetic())
+        && doubled_code_before(bytes) > 0
+}
+
+/// Where a key ending at `start` starts read back through the `\\u001b[` codes before it and
+/// the key characters between them, not before `floor`, or `None` when no such code ends
+/// `text[floor..start]`.
+fn key_through_doubled_codes(text: &str, floor: usize, start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut at = start;
+    while doubled_code_ends(&bytes[floor..at]) {
+        let code = doubled_code_before(&bytes[floor..at]);
+        if code == 0 {
+            break;
+        }
+        at -= code;
+        at -= key_len(text, floor, at, InQuote::Outside);
+        // The letter of a `\\t`, `\\n` or `\\r` escape there is a blank.
+        if matches!(bytes[at], b't' | b'n' | b'r')
+            && escaped_when_decoded(backslash_run(&bytes[floor..at]))
+        {
+            at += 1;
+            break;
+        }
+    }
+    (at < start).then_some(at)
+}
+
 /// As [`skip_gap`] around a separator, where a `\\u001b[` code that JSON held in a string writes
 /// is a code too.
 fn skip_separator_gap(text: &str, from: usize, gap: fn(char) -> bool) -> usize {
@@ -3812,6 +3844,12 @@ fn key_len(text: &str, from: usize, end: usize, quote: InQuote) -> usize {
         let escape = escape_before(rest).max(code_before(rest.as_bytes(), quote));
         if escape > 0 {
             rest = &rest[..rest.len() - escape];
+        } else if doubled_code_ends(rest.as_bytes()) {
+            // In a quoted key the code is part of the key, before a bare one it ends the key.
+            if quote == InQuote::Outside {
+                return before.len() - rest.len();
+            }
+            rest = &rest[..rest.len() - doubled_code_before(rest.as_bytes())];
         } else if let Some(c) = rest.chars().next_back().filter(|&c| is_key_char(c)) {
             rest = &rest[..rest.len() - c.len_utf8()];
         } else {
@@ -6077,6 +6115,17 @@ fn pair_spans(
             if found != NameMatch::None {
                 head.start = head.quoted;
                 head.name = (head.quoted, head.key_end);
+            }
+        }
+        // In a JSON string a `\\u001b[` code is a code, so the key reads on back through it.
+        if found == NameMatch::None
+            && let Some(start) = key_through_doubled_codes(text, copied, head.start)
+            && enclosure.at(text, start).quote != InQuote::Outside
+        {
+            found = quoted_name_match(matcher, &text[start..head.key_end], spellings);
+            if found != NameMatch::None {
+                head.start = start;
+                head.name = (start, head.key_end);
             }
         }
         previous = Some(head);
