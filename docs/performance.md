@@ -143,7 +143,7 @@ Timestamps
 The Python binding
 
 - `LiteralSet` takes 2% to 8% more instructions than the aho-corasick build it replaced when it folds case or checks word boundaries, and 3.5% more at 300 literals. Plain sets of 4 and 64 literals take 4% and 15% fewer. The cost is in the iterator around the scan, not the scan.
-- Against Python's standard library, an ISO 8601 time takes about 1.9 times as long as `datetime.fromisoformat`, and splitting a stream about 1.8 times as long as `readlines`. Both are the call into Rust and the result object, not the work. The full table is on [the Python page](python.md#how-fast).
+- Against Python's standard library, an ISO 8601 time takes about 2.0 times as long as `datetime.fromisoformat`, and splitting a stream about 1.7 times as long as `readlines`. Both are the call into Rust and the result object, not the work. The full table is on [the Python page](python.md#how-fast).
 
 Elapsed time can rank differently from instructions on short inputs. See [elapsed time on a quiet host](benchmarks.md#elapsed-time-on-a-quiet-host).
 
