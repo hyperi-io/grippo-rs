@@ -9,62 +9,119 @@
 //! A parser writes the same field names in the same order on almost every record. [`Layouts`]
 //! keeps a few such lists with their key objects and a dict sized for them, so a record's dict is
 //! a copy with each value set in place: no key is built or hashed again and the dict never grows.
+//!
+//! The lists sit in set-once slots, so a record finds its list with no lock. A free-threaded build
+//! makes threads that copy one dict wait on its lock and on its keys' reference counts, so each
+//! thread takes the key objects and dict of one stripe.
 
-use std::sync::{Mutex, TryLockError};
+use std::cell::Cell;
+use std::collections::HashSet;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use grippo::parse::Fields;
 use pyo3::types::{PyDict, PyDictMethods, PyString};
 use pyo3::{Bound, Py, PyAny, PyResult, Python};
 
-/// The names of one field list, kept with their key objects and a dict sized for them.
-struct Layout {
-    names: Vec<Box<str>>,
-    keys: Vec<Py<PyString>>,
+/// How many threads keep key objects and a dict of their own for a layout. A thread past this
+/// shares a stripe with an earlier one.
+const STRIPES: usize = 16;
+
+/// The stripe of the next thread to take one.
+static NEXT_STRIPE: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static STRIPE: Cell<usize> = const { Cell::new(usize::MAX) };
+}
+
+/// This thread's stripe, taken on its first call.
+fn stripe() -> usize {
+    STRIPE.with(|taken| {
+        if taken.get() == usize::MAX {
+            taken.set(NEXT_STRIPE.fetch_add(1, Ordering::Relaxed) % STRIPES);
+        }
+        taken.get()
+    })
+}
+
+/// The key objects of a list, and a dict sized for them.
+struct Ready {
+    keys: Box<[Py<PyString>]>,
     /// Each key mapped to `None`.
     template: Py<PyDict>,
 }
 
-impl Layout {
-    /// The layout of `fields`, or `None` when a name repeats, which the plain build handles.
-    fn of(py: Python<'_>, fields: &Fields<'_>) -> PyResult<Option<Self>> {
+impl Ready {
+    fn of(py: Python<'_>, names: &[Box<str>]) -> PyResult<Self> {
         let template = PyDict::new(py);
-        let mut names = Vec::with_capacity(fields.len());
-        let mut keys = Vec::with_capacity(fields.len());
-        for i in 0..fields.len() {
-            let Some(name) = fields.name_at(i) else {
-                return Ok(None);
-            };
+        let mut keys = Vec::with_capacity(names.len());
+        for name in names {
             let key = PyString::new(py, name);
             template.set_item(&key, py.None())?;
-            names.push(Box::from(name));
             keys.push(key.unbind());
         }
-        Ok((template.len() == names.len()).then(|| Self {
-            names,
-            keys,
+        Ok(Self {
+            keys: keys.into_boxed_slice(),
             template: template.unbind(),
-        }))
+        })
+    }
+}
+
+/// The names of one field list, in order.
+struct Layout {
+    names: Vec<Box<str>>,
+    /// A name repeats, which the plain build handles.
+    repeats: bool,
+    /// One for each stripe, built by the first record a thread of that stripe fills.
+    ready: [OnceLock<Ready>; STRIPES],
+}
+
+impl Layout {
+    /// The layout of `fields`, or `None` when a field has no name.
+    fn of(fields: &Fields<'_>) -> Option<Self> {
+        let mut names: Vec<Box<str>> = Vec::with_capacity(fields.len());
+        for i in 0..fields.len() {
+            names.push(Box::from(fields.name_at(i)?));
+        }
+        let mut seen: HashSet<&str> = HashSet::with_capacity(names.len());
+        let repeats = !names.iter().all(|name| seen.insert(name));
+        Some(Self {
+            names,
+            repeats,
+            ready: [const { OnceLock::new() }; STRIPES],
+        })
     }
 
     /// Whether `fields` has these names, in this order.
     fn fits(&self, fields: &Fields<'_>) -> bool {
         fields.len() == self.names.len()
-            && self
-                .names
-                .iter()
-                .enumerate()
-                .all(|(i, name)| fields.name_at(i) == Some(&**name))
+            && fields
+                .names()
+                .zip(&self.names)
+                .all(|(field, name)| field == &**name)
     }
 
-    /// The dict of a record that `fits`, each value from `value`. `None` when `value` has none
-    /// for a field, which the plain build then reads.
+    /// The dict of a record that `fits`, each value from `value`. `None` when the list repeats
+    /// a name, or `value` has none for a field, which the plain build then reads.
     fn fill<'py>(
         &self,
         py: Python<'py>,
         value: &mut impl FnMut(usize) -> PyResult<Option<Bound<'py, PyAny>>>,
     ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        let dict = self.template.bind(py).copy()?;
-        for (i, key) in self.keys.iter().enumerate() {
+        if self.repeats {
+            return Ok(None);
+        }
+        let slot = &self.ready[stripe()];
+        if slot.get().is_none() {
+            // A thread of the stripe may set it first, and that one is read like any other.
+            // `set` runs no Python, so it never waits on a thread that holds the interpreter.
+            let _ = slot.set(Ready::of(py, &self.names)?);
+        }
+        let Some(ready) = slot.get() else {
+            return Ok(None);
+        };
+        let dict = ready.template.bind(py).copy()?;
+        for (i, key) in ready.keys.iter().enumerate() {
             let Some(item) = value(i)? else {
                 return Ok(None);
             };
@@ -74,62 +131,62 @@ impl Layout {
     }
 }
 
-/// The field lists one parser keeps, and how many it turned down.
-struct Kept {
-    lists: Vec<Layout>,
-    /// Lists with a repeated name, which a [`Layout`] can't hold. Past `Layouts::limit` of them
-    /// the parser stops asking, so a pattern that repeats a name pays nothing per record.
-    declined: usize,
+/// The first `N` field lists a parser wrote, one to a slot in the order they came.
+pub struct Layouts<const N: usize> {
+    /// Each record looks through the filled slots, so a parser takes only as many lists as its
+    /// records vary by. A list that repeats a name takes a slot too, so it is read once.
+    slots: [OnceLock<Layout>; N],
 }
 
-/// The first field lists a parser wrote, up to a limit.
-pub struct Layouts {
-    kept: Mutex<Kept>,
-    /// The most field lists kept. Each record looks through them, so a parser takes only as
-    /// many as its records vary by.
-    limit: usize,
-}
-
-impl Layouts {
-    /// A parser that has written no record yet, keeping up to `limit` field lists.
-    pub const fn new(limit: usize) -> Self {
+impl<const N: usize> Layouts<N> {
+    /// A parser that has written no record yet.
+    pub const fn new() -> Self {
         Self {
-            kept: Mutex::new(Kept {
-                lists: Vec::new(),
-                declined: 0,
-            }),
-            limit,
+            slots: [const { OnceLock::new() }; N],
         }
     }
 
     /// The dict of `fields`, built from a kept layout where one fits and kept when it is among the
     /// first. `value(i)` is field `i` as a Python object. `None` means the caller builds the dict
-    /// itself: the lock was busy, a name repeats, the lists are used up or `value` had none.
+    /// itself: a name repeats, the slots are used up or `value` had none.
     pub fn dict_of<'py>(
         &self,
         py: Python<'py>,
         fields: &Fields<'_>,
         mut value: impl FnMut(usize) -> PyResult<Option<Bound<'py, PyAny>>>,
     ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        // A busy lock means another thread is filling a dict, so this record takes the plain path.
-        // A poisoned one still holds whole layouts, since a layout is pushed only once it is built.
-        let mut kept = match self.kept.try_lock() {
-            Ok(kept) => kept,
-            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(TryLockError::WouldBlock) => return Ok(None),
-        };
-        if let Some(layout) = kept.lists.iter().find(|layout| layout.fits(fields)) {
-            return layout.fill(py, &mut value);
+        let mut found = None;
+        for slot in &self.slots {
+            match slot.get() {
+                Some(layout) if layout.fits(fields) => {
+                    found = Some(layout);
+                    break;
+                }
+                Some(_) => {}
+                None => return self.keep(slot, py, fields, value),
+            }
         }
-        if kept.lists.len() >= self.limit || kept.declined >= self.limit {
-            return Ok(None);
+        match found {
+            Some(layout) => layout.fill(py, &mut value),
+            None => Ok(None),
         }
-        let Some(layout) = Layout::of(py, fields)? else {
-            kept.declined += 1;
+    }
+
+    /// The first record of a list takes the empty `slot`, and then reads like any other. Another
+    /// thread may take the slot first, and the layout it set is read like any other.
+    #[cold]
+    #[inline(never)]
+    fn keep<'py>(
+        &self,
+        slot: &OnceLock<Layout>,
+        py: Python<'py>,
+        fields: &Fields<'_>,
+        value: impl FnMut(usize) -> PyResult<Option<Bound<'py, PyAny>>>,
+    ) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let Some(layout) = Layout::of(fields) else {
             return Ok(None);
         };
-        let dict = layout.fill(py, &mut value)?;
-        kept.lists.push(layout);
-        Ok(dict)
+        let _ = slot.set(layout);
+        self.dict_of(py, fields, value)
     }
 }

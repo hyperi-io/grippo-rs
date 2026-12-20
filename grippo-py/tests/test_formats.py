@@ -156,6 +156,20 @@ def test_a_name_written_twice_keeps_the_first_in_fields_and_both_in_items() -> N
     assert once.items() == list(once.fields.items())
 
 
+def test_a_run_of_records_that_repeat_a_name_leaves_the_clean_list_kept() -> None:
+    """A dict made from a kept layout holds that layout's key objects, so two share them."""
+    plan = ParsePlan("kv")
+    for _ in range(40):
+        assert plan.parse("alpha=1 beta=2 alpha=3").items() == [
+            ("alpha", "1"),
+            ("beta", "2"),
+            ("alpha", "3"),
+        ]
+    clean = [plan.parse(f"alpha={i} beta=x{i}").fields for i in range(3)]
+    assert clean == [{"alpha": str(i), "beta": f"x{i}"} for i in range(3)]
+    assert all(a is b for a, b in zip(clean[1], clean[2], strict=True))
+
+
 def test_a_plan_writes_the_same_dict_for_a_field_list_it_has_seen_before() -> None:
     # More distinct field lists than a plan keeps, each parsed three times over, with
     # a name written twice and a miss between them.

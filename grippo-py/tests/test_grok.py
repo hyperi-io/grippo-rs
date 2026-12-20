@@ -308,6 +308,23 @@ def test_a_layout_is_by_name_so_each_line_keeps_its_own_types() -> None:
         assert dropped.parse("x ") == {"a": "x"}
 
 
+def test_a_run_of_records_that_repeat_a_name_leaves_the_clean_list_kept() -> None:
+    """A dict made from a kept layout holds that layout's key objects, so two share them."""
+    parser = Grok(
+        "grok:repeat",
+        "^%{WORD:first} %{WORD:second}(?: %{WORD:first})?$",
+        span="whole",
+    )
+    for _ in range(40):
+        assert parser.parse("one two three") == {
+            "first": ["one", "three"],
+            "second": "two",
+        }
+    clean = [parser.parse(f"w{i} x{i}") for i in range(3)]
+    assert clean == [{"first": f"w{i}", "second": f"x{i}"} for i in range(3)]
+    assert all(a is b for a, b in zip(clean[1], clean[2], strict=True))
+
+
 @pytest.mark.parametrize("line", [None, 1, 1.5, [], ["a"], bytearray(b"a"), {"a": 1}])
 def test_a_line_that_isnt_bytes_or_str_is_a_type_error(line: object) -> None:
     parser = Grok("grok:w", "%{WORD:w}")
