@@ -175,15 +175,15 @@ Callgrind's inclusive costs on `cold-list`, which overlap, name the stages the r
 
 Lowering read each field's regex through a fresh parse at every step. Parsing it once for the process took 30.5% off `cold-list` (29.3M to 20.4M), 17.8% off `cold-5424` and 20.3% to 26.3% off the foreign rows. A fresh process saves less because it parses each field once: 24.6% on `cold-list`, 17.3% on `cold-5424` and 6.0% to 10.9% on the foreign rows.
 
-`cold-foreign-*` builds a big stock pattern and reads 128 real lines of other products' logs that it misses.
+`cold-foreign-*` builds a big stock pattern and reads 128 real lines of other products' logs that it misses. The regex crate's column counts its build from the expanded text, not the expansion.
 
 | Pattern | grippo | regex crate |
 | --- | --- | --- |
-| `^%{SYSLOGLINE}$` | 14.3M | 4.7M |
-| `%{COMBINEDAPACHELOG}` | 13.8M | 9.3M |
-| `^%{COMBINEDAPACHELOG}$` | 16.6M | 7.2M |
-| `%{HTTPD_ERRORLOG}` | 23.4M | 14.8M |
-| `^%{HTTPD_ERRORLOG}$` | 32.2M | 14.6M |
+| `^%{SYSLOGLINE}$` | 14.5M | 4.4M |
+| `%{COMBINEDAPACHELOG}` | 13.9M | 9.0M |
+| `^%{COMBINEDAPACHELOG}$` | 16.7M | 6.9M |
+| `%{HTTPD_ERRORLOG}` | 23.6M | 14.2M |
+| `^%{HTTPD_ERRORLOG}$` | 32.5M | 14.0M |
 
 The first line the regex is asked about is the 33rd, and the needs tables are built on the 73rd. That build is the first-ask cost on the anchored rows. It adds about 7M to the syslog and combined rows and 15.4M to the error row. The unanchored rows don't move between 64 and 200 lines, so no engine is bought in that range.
 
