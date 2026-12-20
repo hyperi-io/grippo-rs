@@ -15,6 +15,9 @@
 //!   other corpus sources, so a hit is the exception.
 //! - `has`: then five `has()` rules over the fields.
 //! - `scrub`: then `Scrubber::bundled()` over the fields, in place.
+//!
+//! And `scrub-coloured`, A/B against `scrub`: the same steps on the same lines,
+//! each message opening with a level and target in terminal colour codes.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -43,16 +46,28 @@ fn plan(framed: bool) -> ParsePlan {
     ParsePlan::compile(&config, &format::Formats::stock()).unwrap()
 }
 
+/// The level and target tracing-subscriber writes in colour before a message.
+const COLOURED: &[u8] = b"\x1b[32m INFO\x1b[0m \x1b[2mapp::serve\x1b[0m\x1b[2m:\x1b[0m ";
+
 /// The corpus's syslog lines the parser reads whole, each ending in the LF a
-/// stream holds between records.
-fn lines() -> &'static [Vec<u8>] {
+/// stream holds between records. A `coloured` line's message, where it ends the
+/// line, opens with [`COLOURED`], as an app logging to a terminal writes it.
+fn lines(coloured: bool) -> &'static [Vec<u8>] {
     let plan = plan(false);
     let mut out = Vec::new();
     corpus::for_each_record("syslog", |r| {
         let mut fields = Fields::new();
         if plan.parse(r.bytes, &mut fields).status() == ParseStatus::Parsed {
-            select(r.bytes);
             let mut line = r.bytes.to_vec();
+            if coloured
+                && let Some(message) = fields.get("message")
+                && !message.bytes.is_empty()
+                && r.bytes.ends_with(&message.bytes)
+            {
+                let at = line.len() - message.bytes.len();
+                line.splice(at..at, COLOURED.iter().copied());
+            }
+            select(&line);
             line.push(b'\n');
             out.push(line);
         }
@@ -95,9 +110,9 @@ const ARMS: [&str; 5] = ["frame", "parse", "literals", "has", "scrub"];
 
 /// Each step's machinery is built for the arms that run it only, since compiling
 /// it varies by a few instructions in a million and would blur the arms before it.
-fn arm(level: usize) -> Arm {
-    sizes::batch("W3", ARMS[level], move || {
-        let recs = lines();
+fn arm(level: usize, name: &str, coloured: bool) -> Arm {
+    sizes::batch("W3", name, move || {
+        let recs = lines(coloured);
         let plan = plan(true);
         let state = Rc::new(RefCell::new(FrameState::default()));
         let view = Rc::clone(&state);
@@ -167,8 +182,12 @@ fn arm(level: usize) -> Arm {
     .interference_sensitive(false)
 }
 
-/// Each step added to the last.
+/// Each step added to the last, then `scrub` again on the coloured lines.
 #[must_use]
 pub fn arms() -> Vec<Arm> {
-    (0..ARMS.len()).map(arm).collect()
+    let mut out: Vec<Arm> = (0..ARMS.len())
+        .map(|level| arm(level, ARMS[level], false))
+        .collect();
+    out.push(arm(ARMS.len() - 1, "scrub-coloured", true));
+    out
 }

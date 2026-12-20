@@ -174,6 +174,7 @@ fn transform(arm: Case) -> Done {
 #[bench::literals("literals")]
 #[bench::has("has")]
 #[bench::scrub("scrub")]
+#[bench::scrub_coloured("scrub-coloured")]
 #[bench::control("control")]
 fn receiver(arm: Case) -> Done {
     black_box(run(arm))

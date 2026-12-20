@@ -24,6 +24,10 @@
 //! - `text-winpath`: `scrub_text_with` on the same line ending in a Windows path.
 //! - `text-json-escaped`: `scrub_text_with` on a JSON log line of about 256 B whose
 //!   message holds quoted words, so the text holds `\"`.
+//! - `text-coloured`: `scrub_text_with` on a log line of about 256 B as a tracing
+//!   subscriber writes it to a terminal, its time, level, target and field names in colour.
+//! - `text-grep-colour`: `scrub_text_with` on a line as `grep --color=always -H`
+//!   writes it, its file name, separator and match in colour.
 //! - `text-url`, `text-url-user`, `text-url-password`: `scrub_text_with` on the
 //!   same line ending in a URL with no userinfo, with a user alone, or with a
 //!   password the URL masker replaces.
@@ -126,6 +130,34 @@ fn line(n: usize, tail: &str) -> String {
     }
     text.push_str(tail);
     text
+}
+
+/// A log line of about 256 bytes as tracing-subscriber's ANSI format writes it.
+fn coloured_line(n: usize) -> String {
+    let field = |key: &str, value: String| format!("\x1b[3m{key}\x1b[0m\x1b[2m=\x1b[0m{value} ");
+    let mut text = format!(
+        "\x1b[2m2026-11-28T11:{:02}:{:02}.123456Z\x1b[0m \x1b[32m INFO\x1b[0m \
+         \x1b[2mweb{:02}::serve\x1b[0m\x1b[2m:\x1b[0m request served {}{}{}",
+        n % 60,
+        (n * 7) % 60,
+        n % 9,
+        field("path", format!("/v1/items/{n}")),
+        field("status", "200".to_owned()),
+        field("bytes", (n * 37).to_string()),
+    );
+    while text.len() < 256 {
+        text.push_str("upstream ok cache hit retry none ");
+    }
+    text
+}
+
+/// A log line as `grep --color=always -H status` writes it.
+fn grep_line(n: usize) -> String {
+    let hit = line(n, "").replacen("status", "\x1b[01;31m\x1b[Kstatus\x1b[m\x1b[K", 1);
+    format!(
+        "\x1b[35m\x1b[K/var/log/web{:02}.log\x1b[m\x1b[K\x1b[36m\x1b[K:\x1b[m\x1b[K{hit}",
+        n % 9
+    )
 }
 
 /// 300 log lines, each ending in the URL text `tail` makes.
@@ -550,6 +582,8 @@ fn arms() -> Vec<Arm> {
                 })
                 .collect()
         }),
+        text_arm("text-coloured", || (0..300).map(coloured_line).collect()),
+        text_arm("text-grep-colour", || (0..300).map(grep_line).collect()),
         text_arm("text-url", || {
             url_lines(|n| format!("get https://cdn.example.net/v1/{n}?sig=a1b2"))
         }),

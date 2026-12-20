@@ -22,6 +22,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::LazyLock;
 
+use aho_corasick::packed;
 use unicode_security::confusable_detection::skeleton as confusable;
 
 use super::is_ignorable;
@@ -215,22 +216,30 @@ fn holds_json(bytes: &[u8]) -> bool {
         .any(|i| bytes.get(skip_space(bytes, i + 1)) == Some(&b'"'))
 }
 
-/// The start of a JSON-escaped ESC.
-static ESCAPED_ESC: LazyLock<memchr::memmem::Finder<'static>> =
-    LazyLock::new(|| memchr::memmem::Finder::new(b"\\u001"));
+/// The pairs every blank [`blanks`] reads opens with: an ESC and its `[`, and a
+/// `\` and the `u` of a JSON-escaped ESC or the letter of a `\n`, `\r` or `\t`.
+/// `None` on a target with no Teddy.
+static MAY_BLANK: LazyLock<Option<packed::Searcher>> = LazyLock::new(|| {
+    packed::Config::new()
+        .builder()
+        .extend([&b"\x1b["[..], b"\\u", b"\\n", b"\\r", b"\\t"])
+        .build()
+});
 
 /// Whether a shadow of `bytes` differs from them: they hold what [`blanks`]
-/// reads. One search settles a text with no ESC or `\`, and whole-text
-/// searches most others, a Windows path's `\` among them.
-pub(in crate::sub::scrub::scrub) fn shadows(bytes: &[u8]) -> bool {
-    let Some(first) = memchr::memchr2(0x1b, b'\\', bytes) else {
-        return false;
+/// reads. `first` is where their first ESC or `\` sits. From there, one vector
+/// search for the pairs a blank opens with settles most texts, a Windows path's
+/// `\` and a JSON string's `\"` among them, so only a text holding one walks
+/// its `\` and ESC bytes. A `\n`, `\r` or `\t` blanks only in JSON, so one in a
+/// Windows path, as `\temp` is, leads to no walk.
+pub(in crate::sub::scrub::scrub) fn shadows(bytes: &[u8], first: usize) -> bool {
+    let Some(pairs) = MAY_BLANK.as_ref() else {
+        return blanks(bytes).next().is_some();
     };
-    let rest = &bytes[first..];
-    let may = memchr::memchr(0x1b, rest).is_some()
-        || ESCAPED_ESC.find(rest).is_some()
-        || holds_json(bytes);
-    may && blanks(bytes).next().is_some()
+    let mut json = None;
+    pairs.find_iter(&bytes[first..]).any(|found| {
+        found.pattern().as_usize() < 2 || *json.get_or_insert_with(|| holds_json(bytes))
+    }) && blanks(bytes).next().is_some()
 }
 
 /// What a shadow stands in for, in order: each code or escape as its place in
