@@ -5521,7 +5521,8 @@ fn pair_spans(
         previous = Some(head);
         let (name_start, name_end) = head.name;
         let mut found = key_names(text, &head, copied, separator, matcher, spellings);
-        // A `name=` and a `value=` pair once, so neither pairs with the head after them.
+        // A pair keeps its value from pairing with the `name=` after it. A credential's
+        // `name=` still pairs with the `value=` after it, so a later value always masks.
         if found == NameMatch::None
             && let Some(name) = paired(text, &head, before, separator, &mut values, &mut enclosure)
         {
@@ -5532,9 +5533,11 @@ fn pair_spans(
             && let Some((span, name)) =
                 paired_after(text, &head, before, separator, &mut values, &mut enclosure)
         {
-            previous = None;
             let value = &text[span.start..span.end];
             let named = quoted_name_match(matcher, &name, spellings);
+            if named == NameMatch::None {
+                previous = None;
+            }
             // As after a name first: a boolean, or a number named by a plural, holds no secret.
             if named != NameMatch::None
                 && !(named == NameMatch::Plural && is_number(value.as_bytes()))

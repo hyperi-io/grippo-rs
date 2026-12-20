@@ -5177,3 +5177,26 @@ fn a_value_already_paired_keeps_its_own_name() {
         assert_eq!(masked(&want), want, "a second pass: {text:?}");
     }
 }
+
+/// A value after a credential's `name=` masks, whatever the pairs before it
+/// did: a pair keeps an earlier value from masking twice, never a later one.
+#[test]
+fn a_value_after_a_credential_name_masks_whatever_paired_before() {
+    for (text, want) in [
+        (
+            r#"value="x"; name="password"; value="y""#,
+            format!(r#"value="{MASK}"; name="password"; value="{MASK}""#),
+        ),
+        (
+            "value=x name=password value=y",
+            format!("value={MASK} name=password value={MASK}"),
+        ),
+        (
+            r#"value="x"; name="user"; value="y""#,
+            r#"value="x"; name="user"; value="y""#.to_owned(),
+        ),
+    ] {
+        assert_eq!(masked(text), want, "{text:?}");
+        assert_eq!(masked(&want), want, "a second pass: {text:?}");
+    }
+}
