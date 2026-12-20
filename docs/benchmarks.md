@@ -567,6 +567,8 @@ With all three, 100, 1,000 and 2,418 patterns take 66, 74 and 74 ns a line. Ever
 
 A list paid for those per-pattern regexes at build, though a line the native steps settle never reads them, and parsed each pattern again for each reader. They now build on the first record that needs them, and each pattern is parsed once. `instr_grok_list`'s `cold-list` builds three sshd patterns that lower to native steps and parses a line. It fell from 57.2M to 30.1M instructions under Callgrind (16 Dec 2026), against 11.9M for the regex crate doing the same.
 
+A list whose patterns all start with `^` and lower to native steps keeps its regex as their fallback only, so it builds on meta's NFA engines and buys the lazy or dense DFA once the bytes searched repay it. `cold-5424` builds the stock RFC 5424 pattern and parses a line. It fell from 2,762,205 to 2,125,782 instructions an iteration (bench host, 20 Dec 2026), against 2.74M for the regex crate. `cold-list`'s patterns are unanchored, so its regex still builds with the lazy DFA its pair's plan reads, and it didn't move (29,399,087 to 29,412,085).
+
 Each pattern in a list builds its own compiled regex, so building costs memory in step with the list's length: `%{WORD:a} %{INT:b}` peaks at about 500 KB a pattern, 630 MB for 1,000 of them.
 
 ## Compiled at build time

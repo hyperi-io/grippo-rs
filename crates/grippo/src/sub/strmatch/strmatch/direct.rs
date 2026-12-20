@@ -60,11 +60,12 @@ pub struct DirectPlan {
 }
 
 impl Direct {
-    /// `regexes` built as one `meta::Regex` with `syntax` and `config`, its
-    /// dense DFA deferred to an [`Upgrade`], and the plan for its pair. No
-    /// plan where meta's own search is the better call: meta is accelerated,
-    /// matches other than leftmost-first, or runs with captures off, where
-    /// its search finds nothing.
+    /// `regexes` built as one `meta::Regex` with `syntax` and `config` on
+    /// `floor`, the DFAs above it deferred to an [`Upgrade`], and the plan for
+    /// its pair. No plan where meta's own search is the better call: meta is
+    /// accelerated, matches other than leftmost-first, or runs with captures
+    /// off, where its search finds nothing, and none on the NFA floor, which
+    /// has no lazy DFA to read the strategy from.
     ///
     /// # Errors
     ///
@@ -73,9 +74,10 @@ impl Direct {
         regexes: &[&str],
         syntax: syntax::Config,
         config: meta::Config,
+        floor: dense::Floor,
     ) -> Result<(Deferred, Option<DirectPlan>), Box<meta::BuildError>> {
         match syntax::parse_many_with(regexes, &syntax) {
-            Ok(hirs) => Self::meta_parsed(regexes, &hirs, syntax, config),
+            Ok(hirs) => Self::meta_parsed(regexes, &hirs, syntax, config, floor),
             // meta's own build names the pattern and the error.
             Err(_) => Err(meta(regexes, syntax, config)
                 .err()
@@ -95,16 +97,16 @@ impl Direct {
         hirs: &[H],
         syntax: syntax::Config,
         config: meta::Config,
+        floor: dense::Floor,
     ) -> Result<(Deferred, Option<DirectPlan>), Box<meta::BuildError>> {
         assert_eq!(regexes.len(), hirs.len(), "one parsed pattern a regex");
-        // meta's search strategy, which the plan reads, needs the lazy DFA.
         let states = hirs
             .iter()
             .map(|hir| dense::fewest_states(hir.borrow()))
             .fold(0, usize::saturating_add);
         let regex = dense::lazy_first(
             &config,
-            dense::Floor::Lazy,
+            floor,
             states,
             |config| {
                 meta::Builder::new()
@@ -129,7 +131,8 @@ impl Direct {
             },
             Deferred::new,
         )?;
-        let plan = (!regex.lazy().is_accelerated()
+        let plan = (floor == dense::Floor::Lazy
+            && !regex.lazy().is_accelerated()
             && config.get_match_kind() == MatchKind::LeftmostFirst
             && !matches!(config.get_which_captures(), WhichCaptures::None)
             && config.get_hybrid())
@@ -330,7 +333,7 @@ mod tests {
         syntax: syntax::Config,
         config: meta::Config,
     ) -> (meta::Regex, Option<Direct>) {
-        let (meta, plan) = Direct::meta(regexes, syntax, config).unwrap();
+        let (meta, plan) = Direct::meta(regexes, syntax, config, dense::Floor::Lazy).unwrap();
         (meta.lazy().clone(), plan.and_then(|p| p.build()))
     }
 
@@ -395,6 +398,42 @@ mod tests {
         ] {
             let (_, pair) = built(SYSLOG, syntax::Config::new(), config.clone());
             assert!(pair.is_none(), "{config:?}");
+        }
+    }
+
+    /// The NFA floor builds no lazy DFA and gives no plan, and finds what the
+    /// lazy floor finds on real lines, before and after it buys its DFAs.
+    #[test]
+    fn the_nfa_floor_finds_what_the_lazy_floor_finds() {
+        let on = |floor| {
+            Direct::meta(SYSLOG, syntax::Config::new(), meta::Config::new(), floor).unwrap()
+        };
+        let (lazy, lazy_plan) = on(dense::Floor::Lazy);
+        let (nfa, nfa_plan) = on(dense::Floor::Nfa);
+        assert!(lazy_plan.is_some() && lazy.lazy().get_config().get_hybrid());
+        assert!(nfa_plan.is_none() && !nfa.lazy().get_config().get_hybrid());
+        let hays = real_lines();
+        let find = |regex: &Deferred, hay: &[u8]| {
+            regex
+                .engine(hay.len())
+                .search(&Input::new(hay))
+                .map(|m| (m.pattern().as_usize(), m.start(), m.end()))
+        };
+        let want: Vec<_> = hays.iter().map(|h| find(&lazy, h)).collect();
+        let mut passes = 0;
+        while std::ptr::eq(nfa.engine(0), nfa.lazy()) {
+            for (hay, want) in hays.iter().zip(&want) {
+                assert_eq!(&find(&nfa, hay), want, "{:?}", String::from_utf8_lossy(hay));
+            }
+            passes += 1;
+            assert!(passes < 50, "no rung bought in {passes} passes");
+        }
+        assert!(
+            nfa.engine(0).get_config().get_hybrid(),
+            "the rung has its lazy DFA"
+        );
+        for (hay, want) in hays.iter().zip(&want) {
+            assert_eq!(&find(&nfa, hay), want, "{:?}", String::from_utf8_lossy(hay));
         }
     }
 
