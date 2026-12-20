@@ -2139,14 +2139,22 @@ fn anchored_patterns_have_tables_for_the_ends_that_refuse() {
     );
 }
 
-/// A parser builds its tables when the first try is off and a line asks,
-/// never at build.
+/// A parser builds its tables on the 40th line that asks, never at build
+/// and never for a short job: the lines before it take the engines.
 #[test]
-fn a_parser_builds_its_tables_on_the_first_line_that_asks() {
+fn a_parser_builds_its_tables_after_40_lines_have_asked() {
     let g = grok("^%{SYSLOGLINE}$");
     let needs = g.needs().unwrap();
+    let json = br#"{"time":"x"}"#;
     assert!(!needs.tables_built());
-    assert!(needs.refuses(br#"{"time":"x"}"#));
+    for line in 1..40 {
+        assert!(
+            !needs.refuses(json),
+            "line {line} has no table to refuse it"
+        );
+    }
+    assert!(!needs.tables_built(), "39 lines asked and none built");
+    assert!(needs.refuses(json), "the 40th line builds and is refused");
     assert!(needs.tables_built());
 }
 
@@ -2358,7 +2366,10 @@ fn the_tables_go_off_on_a_stream_they_never_refuse_and_back_on_when_they_do() {
     let needs = g.needs().unwrap();
     let syslog = b"Nov 27 08:00:01 host01 sshd[1234]: Accepted publickey for alice";
     let json = br#"{"time":"2016-12-22","level":"info"}"#;
-    assert!(!needs.refuses(syslog));
+    for _ in 0..40 {
+        assert!(!needs.refuses(syslog));
+    }
+    assert!(needs.tables_built());
     for _ in 0..40 {
         assert!(!needs.refuses(syslog));
     }
