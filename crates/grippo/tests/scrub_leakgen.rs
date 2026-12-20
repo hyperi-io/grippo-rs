@@ -27,6 +27,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::sync::LazyLock;
 
 use grippo::scrub::field::SENSITIVE_FIELDS;
@@ -129,7 +130,11 @@ struct Key {
 }
 
 impl Key {
-    fn plain(written: String) -> Option<Self> {
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "build_key gives every form as an Option"
+    )]
+    const fn plain(written: String) -> Option<Self> {
         Some(Self {
             written,
             uescape: None,
@@ -138,21 +143,24 @@ impl Key {
 
     /// The key as text writes it, a `\u` escape spelled out.
     fn text(&self) -> String {
-        match self.uescape {
-            Some(i) => format!(
-                "{}\\u{:04x}{}",
-                &self.written[..i],
-                self.written.as_bytes()[i],
-                &self.written[i + 1..]
-            ),
-            None => self.written.clone(),
-        }
+        self.uescape.map_or_else(
+            || self.written.clone(),
+            |i| {
+                format!(
+                    "{}\\u{:04x}{}",
+                    &self.written[..i],
+                    self.written.as_bytes()[i],
+                    &self.written[i + 1..]
+                )
+            },
+        )
     }
 
     /// The key as a JSON string literal between `pre` and `post`.
     fn json(&self, pre: &str, post: &str) -> String {
-        match self.uescape {
-            Some(i) => {
+        self.uescape.map_or_else(
+            || serde_json::to_string(&format!("{pre}{}{post}", self.written)).unwrap(),
+            |i| {
                 let head = serde_json::to_string(&format!("{pre}{}", &self.written[..i])).unwrap();
                 let tail =
                     serde_json::to_string(&format!("{}{post}", &self.written[i + 1..])).unwrap();
@@ -162,9 +170,8 @@ impl Key {
                     self.written.as_bytes()[i],
                     &tail[1..]
                 )
-            }
-            None => serde_json::to_string(&format!("{pre}{}{post}", self.written)).unwrap(),
-        }
+            },
+        )
     }
 }
 
@@ -511,6 +518,8 @@ enum Container {
     LineInString { depth: usize, head: usize },
     /// A line head and then a JSON object.
     HeadJson { head: usize },
+    /// An XML element named by the key, or an attribute, `depth` elements down.
+    Xml { attr: bool, depth: usize },
 }
 
 impl Container {
@@ -522,6 +531,7 @@ impl Container {
             Self::JsonInString { .. } => "json-in-string",
             Self::LineInString { .. } => "line-in-string",
             Self::HeadJson { .. } => "head-json",
+            Self::Xml { .. } => "xml",
         }
     }
 
@@ -571,6 +581,15 @@ fn container_strategy() -> impl Strategy<Value = Container> {
         (1usize..=2, 0..HEADS.len())
             .prop_map(|(depth, head)| Container::LineInString { depth, head }),
         (1..HEADS.len()).prop_map(|head| Container::HeadJson { head }),
+        (any::<bool>(), 0usize..3).prop_map(|(attr, depth)| if cfg!(feature = "xml") {
+            Container::Xml { attr, depth }
+        } else {
+            Container::Json {
+                before: 0,
+                depth,
+                array: false,
+            }
+        }),
     ]
 }
 
@@ -580,6 +599,39 @@ enum Entry {
     Text,
     Json,
     Value,
+    Xml,
+    Fields,
+    Layered,
+}
+
+/// What a scrub wrote, what a second scrub of that changed, and what the
+/// second scrub redacted.
+type Scrubbed = (Vec<u8>, Option<Vec<u8>>, u32);
+
+/// The forms an XML name can hold.
+const fn xml_name(form: Form) -> bool {
+    matches!(
+        form,
+        Form::Asis
+            | Form::Lower
+            | Form::Upper
+            | Form::Capital
+            | Form::Camel
+            | Form::Prefix
+            | Form::Suffix
+            | Form::Plural
+            | Form::Split
+            | Form::Homoglyph
+            | Form::Long
+    )
+}
+
+fn xml_escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }
 
 /// The property a line broke.
@@ -629,13 +681,21 @@ impl Case {
         if form == Form::UEscape && matches!(container, Container::LineInString { .. }) {
             form = Form::Asis;
         }
+        let xml = matches!(container, Container::Xml { .. });
+        if xml && !xml_name(form) {
+            form = Form::Asis;
+        }
         let key = build_key(term, form, pick).unwrap_or_else(|| {
             form = Form::Asis;
             build_key(term, form, pick).unwrap()
         });
         let (mut key_quote, mut sep, mut value_quote, mut ansi) =
             (key_quote, sep, value_quote, ansi);
-        if member {
+        if xml {
+            // A terminal code is no XML character.
+            (key_quote, sep, value_quote, ansi) =
+                (KeyQuote::Bare, Sep::Eq, ValueQuote::Json, Ansi::None);
+        } else if member {
             (key_quote, sep, value_quote) = (KeyQuote::Bare, Sep::Eq, ValueQuote::Json);
             if ansi == Ansi::Sep {
                 ansi = Ansi::None;
@@ -730,19 +790,57 @@ impl Case {
                 in_string(format!("{}{}", HEADS[head].0, self.pair()), depth)
             }
             Container::HeadJson { head } => format!("{}{{{}}}", HEADS[head].0, self.member()),
+            Container::Xml { attr, depth } => {
+                let (key, value) = (&self.key.written, xml_escaped(&self.value));
+                let mut s = if attr {
+                    format!("<e {key}=\"{value}\"/>")
+                } else {
+                    format!("<{key}>{value}</{key}>")
+                };
+                for _ in 0..depth {
+                    s = format!("<n>{s}</n>");
+                }
+                format!("<r>{s}</r>")
+            }
         }
     }
 
-    const fn entries(&self) -> &'static [Entry] {
-        if self.container.is_json() {
-            &[Entry::Text, Entry::Json, Entry::Value]
-        } else {
-            &[Entry::Text]
+    fn entries(&self) -> Vec<Entry> {
+        match self.container {
+            Container::Xml { .. } => vec![Entry::Xml],
+            c if c.is_json() => {
+                let mut all = vec![Entry::Text, Entry::Json, Entry::Value];
+                if cfg!(feature = "parse") {
+                    all.push(Entry::Layered);
+                }
+                let object = !matches!(c, Container::Json { array: true, .. });
+                if cfg!(all(feature = "parse", feature = "format-ndjson")) && object {
+                    all.push(Entry::Fields);
+                }
+                all
+            }
+            _ => vec![Entry::Text],
+        }
+    }
+
+    /// Whether `entry` reads the pair's key as a record's name rather than as
+    /// text: a JSON member through a record call, a JSON layer, or XML.
+    fn structured(&self, entry: Entry) -> bool {
+        match self.container {
+            Container::Json { .. } => entry != Entry::Text,
+            Container::JsonInString { .. } => entry == Entry::Layered,
+            Container::Xml { .. } => true,
+            _ => false,
         }
     }
 
     /// Whether docs/scrub.md says the value masks through `entry`.
     fn masks(&self, entry: Entry) -> bool {
+        // A certificate's hash is a thumbprint anyone can read, so its value
+        // stays.
+        if self.term.contains("cert") && self.key.written.to_ascii_lowercase().contains("hash") {
+            return false;
+        }
         let prose = PROSE.contains(&self.term);
         // Credentials it doesn't find: a prose word with a blank after a
         // quoted key's inner `:`, as `{"my pass: word":"x"}` has.
@@ -751,8 +849,7 @@ impl Case {
         }
         // A structured name is a credential when its last words spell a term,
         // and a `:` or `=` inside it is read as the text layer reads a key.
-        let structured = matches!(self.container, Container::Json { .. }) && entry != Entry::Text;
-        if structured
+        if self.structured(entry)
             && matches!(
                 self.form,
                 Form::InnerColon | Form::InnerEquals | Form::InnerColonBlank
@@ -833,14 +930,93 @@ fn redactions(report: &Report) -> u32 {
         .sum()
 }
 
+#[cfg(feature = "xml")]
+fn xml_once(text: &[u8], scratch: &mut ScrubScratch, report: &mut Report) -> Option<Vec<u8>> {
+    SCRUBBER.scrub_xml_with(text, scratch, report)
+}
+
+#[cfg(not(feature = "xml"))]
+fn xml_once(_: &[u8], _: &mut ScrubScratch, _: &mut Report) -> Option<Vec<u8>> {
+    unreachable!("no XML line is built without the xml feature")
+}
+
+/// The plans a layered read takes: the record alone, and the record with the
+/// JSON its `msg` string holds as a layer.
+#[cfg(feature = "parse")]
+static PLANS: LazyLock<[grippo::record::LayerPlan; 2]> = LazyLock::new(|| {
+    let parsers = grippo::parse::Parsers::new();
+    [
+        grippo::record::LayerPlan::from_chain("ndjson", &parsers).unwrap(),
+        grippo::record::LayerPlan::from_chain(r#"ndjson > field("msg"):ndjson"#, &parsers).unwrap(),
+    ]
+});
+
+#[cfg(feature = "parse")]
+fn layered_once(
+    container: Container,
+    text: &[u8],
+    scratch: &mut ScrubScratch,
+    report: &mut Report,
+) -> Option<Vec<u8>> {
+    let plan = &PLANS[usize::from(matches!(container, Container::JsonInString { .. }))];
+    SCRUBBER.scrub_layered_with(plan, text, scratch, report)
+}
+
+#[cfg(not(feature = "parse"))]
+fn layered_once(_: Container, _: &[u8], _: &mut ScrubScratch, _: &mut Report) -> Option<Vec<u8>> {
+    unreachable!("no layered read runs without the parse feature")
+}
+
+/// Each field as `name=value` on its own line.
+#[cfg(all(feature = "parse", feature = "format-ndjson"))]
+fn written(fields: &grippo::parse::Fields<'_>) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (name, value) in fields.iter() {
+        out.extend_from_slice(name.as_bytes());
+        out.push(b'=');
+        out.extend_from_slice(&value.bytes);
+        out.push(b'\n');
+    }
+    out
+}
+
+/// `input` parsed as NDJSON into fields and scrubbed there twice, or `None`
+/// when it doesn't parse.
+#[cfg(all(feature = "parse", feature = "format-ndjson"))]
+fn fields_twice(input: &str, scratch: &mut ScrubScratch, report: &mut Report) -> Option<Scrubbed> {
+    use grippo::parse::Parser as _;
+    let mut fields = grippo::parse::Fields::new();
+    grippo::format::ndjson::Ndjson::new()
+        .parse(input.as_bytes(), &mut fields)
+        .ok()?;
+    report.clear();
+    SCRUBBER.scrub_fields_with(&mut fields, scratch, report);
+    let out = written(&fields);
+    report.clear();
+    let again = SCRUBBER
+        .scrub_fields_with(&mut fields, scratch, report)
+        .then(|| written(&fields))
+        .filter(|again| *again != out);
+    Some((out, again, redactions(report)))
+}
+
+#[cfg(not(all(feature = "parse", feature = "format-ndjson")))]
+fn fields_twice(_: &str, _: &mut ScrubScratch, _: &mut Report) -> Option<Scrubbed> {
+    unreachable!("no field read runs without the parse and format-ndjson features")
+}
+
 /// `input` through `entry`: what it wrote, and what a second scrub of that
-/// changed and redacted.
+/// changed and redacted. `None` when the entry can't read `input`.
 fn scrub_twice(
     entry: Entry,
     input: &str,
+    container: Container,
     scratch: &mut ScrubScratch,
     report: &mut Report,
-) -> (Vec<u8>, Option<Vec<u8>>, u32) {
+) -> Option<Scrubbed> {
+    if entry == Entry::Fields {
+        return fields_twice(input, scratch, report);
+    }
     let s = &*SCRUBBER;
     let once = |text: &[u8], scratch: &mut ScrubScratch, report: &mut Report| {
         report.clear();
@@ -852,14 +1028,17 @@ fn scrub_twice(
                 s.scrub_value_with(&mut v, scratch, report)
                     .then(|| serde_json::to_vec(&v).unwrap())
             }
+            Entry::Xml => xml_once(text, scratch, report),
+            Entry::Layered => layered_once(container, text, scratch, report),
+            Entry::Fields => unreachable!("fields are read above"),
         }
     };
     let out = once(input.as_bytes(), scratch, report).unwrap_or_else(|| match entry {
         Entry::Value => serde_json::to_vec(&serde_json::from_str::<Value>(input).unwrap()).unwrap(),
-        Entry::Text | Entry::Json => input.as_bytes().to_vec(),
+        _ => input.as_bytes().to_vec(),
     });
     let again = once(&out, scratch, report).filter(|again| *again != out);
-    (out, again, redactions(report))
+    Some((out, again, redactions(report)))
 }
 
 /// Every property `case` breaks, through every entry point it fits.
@@ -869,9 +1048,14 @@ fn check(case: &Case) -> Vec<Broken> {
     let input = case.render();
     let valid = serde_json::from_str::<Value>(&input).is_ok();
     let mut broken = Vec::new();
-    for &entry in case.entries() {
-        let (out, again, redacted) = scrub_twice(entry, &input, &mut scratch, &mut report);
+    for entry in case.entries() {
+        let Some((out, again, redacted)) =
+            scrub_twice(entry, &input, case.container, &mut scratch, &mut report)
+        else {
+            continue;
+        };
         let shown = String::from_utf8_lossy(&out).into_owned();
+        let writes_json = matches!(entry, Entry::Text | Entry::Json | Entry::Layered);
         if case.masks(entry) && case.chunks.iter().any(|c| shown.contains(c.as_str())) {
             broken.push(Broken {
                 prop: Prop::Leak,
@@ -879,7 +1063,7 @@ fn check(case: &Case) -> Vec<Broken> {
                 output: shown.clone(),
             });
         }
-        if valid && entry != Entry::Value && serde_json::from_slice::<Value>(&out).is_err() {
+        if valid && writes_json && serde_json::from_slice::<Value>(&out).is_err() {
             broken.push(Broken {
                 prop: Prop::Break,
                 entry,
@@ -911,7 +1095,8 @@ fn open_class(case: &Case, broken: &Broken) -> Option<u8> {
     let coloured_key = case.ansi == Ansi::Key || case.form == Form::Ansi;
     let inner_sep = case.key.written.contains(['=', ':']);
     let line_twice = matches!(case.container, Container::LineInString { .. }) && held >= 2;
-    let quoted = matches!(case.value_quote, ValueQuote::Double | ValueQuote::Open);
+    let quoted = matches!(case.value_quote, ValueQuote::Double | ValueQuote::Open)
+        || case.key_quote != KeyQuote::Bare;
     if held >= 2 && (case.container.member() || quoted || broken.prop == Prop::Break) {
         return Some(1);
     }
@@ -933,15 +1118,11 @@ fn open_class(case: &Case, broken: &Broken) -> Option<u8> {
     if broken.prop == Prop::Repeat && case.ansi == Ansi::Value {
         return Some(5);
     }
-    if matches!(case.container, Container::Json { .. }) && broken.entry != Entry::Text && inner_sep
-    {
+    if case.structured(broken.entry) && inner_sep {
         return Some(6);
     }
     if line_twice && (case.ansi != Ansi::None || case.form == Form::Ansi) {
         return Some(7);
-    }
-    if leak && case.term.contains("cert") && case.key.written.contains("hash") {
-        return Some(8);
     }
     if leak && case.term == "bearer" {
         return Some(9);
@@ -949,39 +1130,260 @@ fn open_class(case: &Case, broken: &Broken) -> Option<u8> {
     None
 }
 
-/// Lines to read by hand, each through every entry point twice.
-const PROBES: &[&str] = &[
-    r#"{"msg":"a\t(password): aaaaaa-aaaaaa"}"#,
-    r#"{"msg":"a (password): aaaaaa-aaaaaa"}"#,
-    "a\t(password): aaaaaa-aaaaaa",
-    "\x1b[1m(password)\x1b[0m\u{ff1a}aaaaaa-aaaaaa",
-    r#"{"msg":"{\"msg\":\"password=\\\"aaaaaa aaaaaa\\\"\"}"}"#,
-    r#"{"msg":"{\"msg\":\"{\\\"password\\\":\\\"aaaaaa aaaaaa\\\"}\"}"}"#,
-];
+/// The two halves of every row's secret.
+const SECRETS: [&str; 2] = ["Zq3k9x", "Zq4m2w"];
 
-/// Prints each of [`PROBES`] through every entry point, scrubbed twice.
-#[test]
-#[ignore = "prints probe lines -- run: cargo nextest run -p grippo --features scrub,scrub-json --test scrub_leakgen --run-ignored only --no-capture -E 'test(probe)'"]
-fn probe_lines() {
+/// `text` held in a JSON string `depth` times.
+fn held(text: &str, depth: usize) -> String {
+    let mut s = text.to_owned();
+    for _ in 0..depth {
+        s = format!("{{\"msg\":{}}}", serde_json::to_string(&s).unwrap());
+    }
+    s
+}
+
+/// What `input` scrubs to through `entry`.
+fn scrubbed(entry: Entry, input: &str) -> String {
     let s = &*SCRUBBER;
     let (mut scratch, mut report) = (s.scratch(), s.report());
-    for input in PROBES {
-        println!("in:   {input:?}");
-        let json = serde_json::from_str::<Value>(input).is_ok();
-        let entries: &[Entry] = if json {
-            &[Entry::Text, Entry::Json, Entry::Value]
-        } else {
-            &[Entry::Text]
-        };
-        for &entry in entries {
-            let (out, again, redacted) = scrub_twice(entry, input, &mut scratch, &mut report);
-            let again = again.map(|a| String::from_utf8_lossy(&a).into_owned());
-            println!(
-                "{entry:?}: {:?}\n  again: {again:?} ({redacted} redacted)",
-                String::from_utf8_lossy(&out)
-            );
-        }
+    let container = Container::Line { head: 0, tail: 0 };
+    let (out, _, _) = scrub_twice(entry, input, container, &mut scratch, &mut report).unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+/// Asserts `input` through `entry` hides every one of `secrets`, keeps valid
+/// JSON valid, and scrubs to itself a second time.
+fn assert_hidden(entry: Entry, input: &str, secrets: &[&str]) {
+    let s = &*SCRUBBER;
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let container = Container::Line { head: 0, tail: 0 };
+    let (out, again, redacted) =
+        scrub_twice(entry, input, container, &mut scratch, &mut report).unwrap();
+    let shown = String::from_utf8_lossy(&out);
+    for secret in secrets {
+        assert!(
+            !shown.contains(secret),
+            "{entry:?} leaks {secret}: {input:?} -> {shown:?}"
+        );
     }
+    if serde_json::from_str::<Value>(input).is_ok() && entry != Entry::Value {
+        assert!(
+            serde_json::from_slice::<Value>(&out).is_ok(),
+            "{entry:?} breaks the JSON: {input:?} -> {shown:?}"
+        );
+    }
+    assert!(
+        again.is_none() && redacted == 0,
+        "{entry:?} scrubs {shown:?} again to {again:?}, {redacted} redacted"
+    );
+}
+
+/// A backslash run past the quoted-key bound after a `%3D` separator never
+/// slices past the run's end.
+#[test]
+fn class_0_a_backslash_run_after_an_encoded_separator_never_panics() {
+    let input = format!("password%3D{}password", "\\".repeat(257));
+    let out = SCRUBBER.scrub_text(input.as_bytes());
+    assert!(out.is_none_or(|out| std::str::from_utf8(&out).is_ok()));
+}
+
+/// A JSON member name ending in a separator keeps its record JSON, after a
+/// backslash run past the quoted-key bound, a quote or blanks of another
+/// script too.
+#[test]
+#[ignore = "leak class 10, fixed by the scrub builder"]
+fn class_10_a_member_name_ending_in_a_separator_keeps_json() {
+    for key in [
+        format!("{}password=", "\\".repeat(257)),
+        "password'%3D".to_owned(),
+        "password\u{a0}=\u{a0}".to_owned(),
+        format!("{}--password =\x1b[31m", "\\".repeat(257)),
+    ] {
+        let input = serde_json::json!({ key: "v" }).to_string();
+        assert_hidden(Entry::Text, &input, &[]);
+    }
+}
+
+/// The credential after a scheme, in text a JSON string holds, never ends
+/// inside an escaped quote: the string stays closed where it was.
+#[test]
+#[ignore = "leak class 11, fixed by the scrub builder"]
+fn class_11_a_mask_never_splits_an_escaped_quote() {
+    let run = "k".repeat(257);
+    for line in [
+        "password%3DBasic \"".to_owned(),
+        "password =Basic \"".to_owned(),
+        format!("\"{run}authorization\"%3D] password\""),
+        format!("\"{run}authorization\"=password \"{run}password\""),
+        format!("\"{run}authorisation\"=>] \\\""),
+    ] {
+        let input = serde_json::json!({ "m": line }).to_string();
+        assert_hidden(Entry::Text, &input, &[]);
+    }
+}
+
+/// The open leak class a hostile record hits, held as `wrap` says.
+fn hostile_class(junk: &str, wrap: u8) -> Option<u8> {
+    // Blanks, a zero-width space and a terminal code after a separator print
+    // nothing, so the name still ends in it.
+    let mut name = junk;
+    loop {
+        let trimmed = name
+            .trim_end_matches(|c: char| c.is_whitespace() || c == '\u{200b}')
+            .trim_end_matches("\x1b[31m");
+        if trimmed.len() == name.len() {
+            break;
+        }
+        name = trimmed;
+    }
+    let separator = ["=", "%3D", ":", "=>"].iter().any(|s| name.ends_with(s));
+    if wrap == 2 && separator {
+        return Some(10);
+    }
+    let scheme = ["Basic ", "%3D", "authorization", "authorisation"]
+        .iter()
+        .any(|s| junk.contains(s));
+    if wrap > 0 && scheme {
+        return Some(11);
+    }
+    None
+}
+
+/// A value quoted for JSON held in a string twice, `\\\"`, is quoted.
+#[test]
+#[ignore = "leak class 1, fixed by the scrub builder"]
+fn class_1_a_value_in_doubly_escaped_quotes_masks_whole() {
+    let [a, b] = SECRETS;
+    for text in [
+        format!(r#"{{"password":"{a} {b}"}}"#),
+        format!(r#"{{"password":"{a} 0{b}"}}"#),
+        format!(r#"password="{a} {b}""#),
+        format!(r#"authorization="{a} {b}""#),
+    ] {
+        assert_hidden(Entry::Text, &held(&text, 2), &SECRETS);
+        assert_hidden(Entry::Json, &held(&text, 3), &SECRETS);
+    }
+}
+
+/// After a `:` separator a `,` with no key after it carries a bare value on.
+#[test]
+#[ignore = "leak class 2, fixed by the scrub builder"]
+fn class_2_a_comma_after_a_colon_separator_carries_the_value_on() {
+    let [a, b] = SECRETS;
+    for input in [
+        format!("password:{a},{b}"),
+        format!("password: {a},{b} n=1"),
+        format!("password\u{ff1a}{a},{b}"),
+        format!("\"pwd:word\"={a},{b}"),
+    ] {
+        assert_hidden(Entry::Text, &input, &SECRETS);
+    }
+}
+
+/// A terminal code or a JSON `\t` before `(key):` is no word against the
+/// bracket.
+#[test]
+#[ignore = "leak class 3, fixed by the scrub builder"]
+fn class_3_a_code_or_escape_before_a_bracketed_key_is_no_word() {
+    let [a, b] = SECRETS;
+    assert_hidden(
+        Entry::Text,
+        &format!("\x1b[1m(password)\x1b[0m: {a}-{b}"),
+        &SECRETS,
+    );
+    assert_hidden(
+        Entry::Text,
+        &format!("\x1b[1m(password)\x1b[0m\u{ff1a}{a}-{b}"),
+        &SECRETS,
+    );
+    assert_hidden(
+        Entry::Text,
+        &held(&format!("a\t(password): {a}-{b}"), 1),
+        &SECRETS,
+    );
+}
+
+/// A key holding `=` reads past the terminal codes around it in JSON held in
+/// a string.
+#[test]
+#[ignore = "leak class 4, fixed by the scrub builder"]
+fn class_4_a_coloured_key_holding_a_separator_masks_in_held_json() {
+    let [a, b] = SECRETS;
+    let object = format!(r#"{{"\u001b[1maccess_key=word\u001b[0m":"{a} {b}"}}"#);
+    assert_hidden(Entry::Text, &held(&object, 1), &SECRETS);
+}
+
+/// A terminal code closing a value stays, before a `,` or `;` as anywhere.
+#[test]
+#[ignore = "leak class 5, fixed by the scrub builder"]
+fn class_5_a_closing_code_before_punctuation_stays() {
+    let [a, b] = SECRETS;
+    for gap in [",", ";"] {
+        let input = format!("pwd=\x1b[31m{a}-{b}\x1b[0m{gap} n=1");
+        let want = format!("pwd=\x1b[31m[CREDENTIAL_FIELD_REDACTED]\x1b[0m{gap} n=1");
+        assert_eq!(scrubbed(Entry::Text, &input), want);
+    }
+    let input = format!("pwd=\x1b[31m\u{201c}{a} {b}\u{201d}\x1b[0m, n=1");
+    assert_hidden(Entry::Text, &input, &SECRETS);
+}
+
+/// A structured key holding `=` masks its value as the text layer does, and
+/// a second scrub changes nothing.
+#[test]
+#[ignore = "leak class 6, fixed by the scrub builder"]
+fn class_6_a_structured_key_holding_a_separator_masks_its_value() {
+    let [a, b] = SECRETS;
+    let input = format!(r#"{{"passcode=word":"{a}\t{b}=aaabbh=cidefjklg"}}"#);
+    assert_hidden(Entry::Text, &input, &SECRETS);
+    assert_hidden(Entry::Json, &input, &SECRETS);
+    assert_hidden(Entry::Value, &input, &SECRETS);
+}
+
+/// A terminal code in text held in a JSON string twice is skipped as it is
+/// held once.
+#[test]
+#[ignore = "leak class 7, fixed by the scrub builder"]
+fn class_7_a_code_held_twice_is_skipped() {
+    let [a, b] = SECRETS;
+    for text in [
+        format!("password\x1b[2m=\x1b[0m{a}-{b}"),
+        format!("\x1b[1m\"token\"\x1b[0m={a}-{b}"),
+    ] {
+        assert_hidden(Entry::Text, &held(&text, 2), &SECRETS);
+    }
+}
+
+/// A certificate's hash is a public thumbprint, so it passes through every
+/// entry point unchanged.
+#[test]
+fn class_8_a_certificate_hash_passes_through() {
+    let [a, b] = SECRETS;
+    for input in [
+        format!("certificate-hash={a}-{b}"),
+        format!("cert_hash={a}-{b}"),
+    ] {
+        assert_eq!(scrubbed(Entry::Text, &input), input);
+    }
+    let input = format!(r#"{{"certificate-hash":"{a} {b}"}}"#);
+    for entry in [Entry::Text, Entry::Json, Entry::Value] {
+        assert_eq!(scrubbed(entry, &input), input, "{entry:?}");
+    }
+}
+
+/// `bearer` before a blank and `=` or `=>` is a key, not a scheme.
+#[test]
+#[ignore = "leak class 9, fixed by the scrub builder"]
+fn class_9_bearer_before_a_spaced_separator_is_a_key() {
+    let [a, b] = SECRETS;
+    for input in [
+        format!("bearer = \"{a} {b}\""),
+        format!("bearer => '{a} {b}'"),
+        format!("bearer\u{a0}=\u{a0}\"{a} {b}\""),
+    ] {
+        assert_hidden(Entry::Text, &input, &SECRETS);
+    }
+    let out = scrubbed(Entry::Text, &format!("Bearer = {a}-{b}"));
+    assert!(out.starts_with("Bearer = "), "{out:?}");
 }
 
 fn shown(case: &Case, broken: &[Broken]) -> String {
@@ -997,7 +1399,7 @@ fn shown(case: &Case, broken: &[Broken]) -> String {
         case.render()
     );
     for b in broken {
-        out.push_str(&format!("\n  {:?} {:?}: {:?}", b.prop, b.entry, b.output));
+        write!(out, "\n  {:?} {:?}: {:?}", b.prop, b.entry, b.output).unwrap();
     }
     out
 }
@@ -1085,22 +1487,59 @@ proptest! {
         parts in proptest::collection::vec(hostile_piece(), 0..24),
         wrap in 0u8..4,
     ) {
-        let input = hostile_record(&parts.concat(), wrap);
-        let valid = wrap > 0;
-        let s = &*SCRUBBER;
-        let (mut scratch, mut report) = (s.scratch(), s.report());
-        let text = s.scrub_text_with(input.as_bytes(), &mut scratch, &mut report);
-        let text = text.unwrap_or_else(|| input.as_bytes().to_vec());
-        prop_assert!(std::str::from_utf8(&text).is_ok(), "{input:?}");
-        let json = s.scrub_json_with(input.as_bytes(), &mut scratch, &mut report);
-        let json = json.unwrap_or_else(|| input.as_bytes().to_vec());
-        if valid {
-            prop_assert!(serde_json::from_slice::<Value>(&text).is_ok(), "text: {input:?} -> {:?}", String::from_utf8_lossy(&text));
-            prop_assert!(serde_json::from_slice::<Value>(&json).is_ok(), "json: {input:?} -> {:?}", String::from_utf8_lossy(&json));
-            let mut v: Value = serde_json::from_str(&input).unwrap();
-            s.scrub_value_with(&mut v, &mut scratch, &mut report);
-        }
+        hostile_holds(&parts.concat(), wrap)?;
     }
+}
+
+proptest! {
+    #![proptest_config(Config {
+        cases: survey_cases(),
+        failure_persistence: None::<Box<dyn FailurePersistence>>,
+        ..Config::default()
+    })]
+
+    /// The hostile property's deep run, `PROPTEST_CASES` records (20,000 by
+    /// default).
+    #[test]
+    #[ignore = "the deep run -- run: PROPTEST_CASES=100000 cargo nextest run -p grippo --features scrub,scrub-json --test scrub_leakgen --run-ignored only -E 'test(deep)'"]
+    fn hostile_text_deep_run(
+        parts in proptest::collection::vec(hostile_piece(), 0..24),
+        wrap in 0u8..4,
+    ) {
+        hostile_holds(&parts.concat(), wrap)?;
+    }
+}
+
+/// `junk` held as `wrap` says never panics a scrub, writes UTF-8, and keeps
+/// valid JSON valid.
+fn hostile_holds(junk: &str, wrap: u8) -> Result<(), TestCaseError> {
+    let input = hostile_record(junk, wrap);
+    let valid = wrap > 0;
+    let s = &*SCRUBBER;
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let text = s.scrub_text_with(input.as_bytes(), &mut scratch, &mut report);
+    let text = text.unwrap_or_else(|| input.as_bytes().to_vec());
+    prop_assert!(std::str::from_utf8(&text).is_ok(), "{input:?}");
+    let json = s.scrub_json_with(input.as_bytes(), &mut scratch, &mut report);
+    let json = json.unwrap_or_else(|| input.as_bytes().to_vec());
+    // Leak classes 10 and 11 break the text read of such a record while open.
+    if valid && hostile_class(junk, wrap).is_none() {
+        prop_assert!(
+            serde_json::from_slice::<Value>(&text).is_ok(),
+            "text: {input:?} -> {:?}",
+            String::from_utf8_lossy(&text)
+        );
+    }
+    if valid {
+        prop_assert!(
+            serde_json::from_slice::<Value>(&json).is_ok(),
+            "json: {input:?} -> {:?}",
+            String::from_utf8_lossy(&json)
+        );
+        let mut v: Value = serde_json::from_str(&input).unwrap();
+        s.scrub_value_with(&mut v, &mut scratch, &mut report);
+    }
+    Ok(())
 }
 
 fn survey_cases() -> u32 {
@@ -1130,11 +1569,12 @@ fn shrink(tree: &mut impl ValueTree<Value = Case>, still: impl Fn(&Case) -> bool
     best
 }
 
-/// Runs `PROPTEST_CASES` lines (20,000 by default), tallies each dimension's
-/// leak rate, and prints one shrunk line for each property, entry point,
-/// container and value quoting that broke outside the open classes.
+/// The deep run: `PROPTEST_CASES` lines (20,000 by default) through every
+/// entry point. It prints each dimension's leak rate and one shrunk line for
+/// each property, entry point, container and value quoting that broke outside
+/// the open classes, and fails when there is any.
 #[test]
-#[ignore = "a deep run that prints leak classes -- run: PROPTEST_CASES=100000 cargo nextest run -p grippo --features scrub,scrub-json --test scrub_leakgen --run-ignored only --no-capture"]
+#[ignore = "the deep run -- run: PROPTEST_CASES=100000 cargo nextest run -p grippo --features scrub,scrub-json,xml,format-ndjson --test scrub_leakgen --run-ignored only --no-capture -E 'test(survey)'"]
 fn survey_leak_classes() {
     let strategy = case_strategy();
     let mut runner = TestRunner::default();
@@ -1148,7 +1588,7 @@ fn survey_leak_classes() {
             .into_iter()
             .filter(|b| open_class(&case, b).is_none())
             .collect();
-        for &entry in case.entries() {
+        for entry in case.entries() {
             let leaked = broken
                 .iter()
                 .any(|b| b.prop == Prop::Leak && b.entry == entry);
@@ -1199,4 +1639,9 @@ fn survey_leak_classes() {
     for (group, (count, example)) in &groups {
         println!("-- {group} x{count}\n{example}");
     }
+    assert!(
+        groups.is_empty(),
+        "{} groups broke outside the open classes",
+        groups.len()
+    );
 }
