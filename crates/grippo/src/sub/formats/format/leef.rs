@@ -22,7 +22,7 @@
 
 use std::ops::Range;
 
-use memchr::{memchr, memmem};
+use memchr::{memchr, memchr2, memmem};
 
 use crate::sub::core::path::key_part_flagged;
 use crate::sub::core::terminal::{ESC, after_codes, stripped, unstripped_offset};
@@ -76,19 +76,19 @@ fn pipes<const N: usize>(span: &[u8]) -> Option<[usize; N]> {
     pipes_from(span, 5)
 }
 
-/// The first `N` unescaped `|` at or after `from`, or `None` with fewer.
+/// The first `N` unescaped `|` at or after `from`, or `None` with fewer. Each
+/// is found by a search for `|` or `\`, which crosses a field in one call.
 fn pipes_from<const N: usize>(span: &[u8], mut i: usize) -> Option<[usize; N]> {
     let mut ends = [0; N];
     let mut found = 0;
     while found < N {
-        match span.get(i)? {
-            b'\\' => i += 2,
-            b'|' => {
-                ends[found] = i;
-                found += 1;
-                i += 1;
-            }
-            _ => i += 1,
+        let at = i + memchr2(b'|', b'\\', span.get(i..)?)?;
+        if span[at] == b'|' {
+            ends[found] = at;
+            found += 1;
+            i = at + 1;
+        } else {
+            i = at + 2;
         }
     }
     Some(ends)
@@ -731,7 +731,40 @@ mod tests {
         }
     }
 
+    /// The first `N` unescaped `|` at or after `i`, one byte at a time.
+    fn pipes_by_byte<const N: usize>(span: &[u8], mut i: usize) -> Option<[usize; N]> {
+        let mut ends = [0; N];
+        let mut found = 0;
+        while found < N {
+            match span.get(i)? {
+                b'\\' => i += 2,
+                b'|' => {
+                    ends[found] = i;
+                    found += 1;
+                    i += 1;
+                }
+                _ => i += 1,
+            }
+        }
+        Some(ends)
+    }
+
     proptest::proptest! {
+        /// Pipes are found where a walk of one byte at a time finds them, past
+        /// escapes, and a backslash at the end of the span ends the search.
+        #[test]
+        fn the_pipes_are_where_a_byte_walk_finds_them(
+            span in proptest::collection::vec(
+                proptest::sample::select(vec![b'|', b'\\', b'a', b'=', ESC, 0xFF]),
+                0..40,
+            ),
+            from in 0_usize..8,
+        ) {
+            proptest::prop_assert_eq!(pipes_from::<1>(&span, from), pipes_by_byte::<1>(&span, from));
+            proptest::prop_assert_eq!(pipes_from::<3>(&span, from), pipes_by_byte::<3>(&span, from));
+            proptest::prop_assert_eq!(pipes_from::<5>(&span, from), pipes_by_byte::<5>(&span, from));
+        }
+
         /// A header field and an attribute the escaper takes read back as
         /// written, in LEEF 1.0 and 2.0.
         #[test]
