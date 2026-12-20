@@ -3956,9 +3956,7 @@ fn through_coded<T: field::Shadowed + ?Sized>(
     if !codes.iter().any(|(place, _)| place.is_empty()) {
         return read_shadow(text, &read, codes, written, |r, w| layer(r, w, report));
     }
-    let (mut first, mut second) = (report.clone(), report.clone());
-    first.clear();
-    second.clear();
+    let [mut first, mut second] = report.take_rereads();
     let joined = read_shadow(text, &read, codes, written, |r, w| layer(r, w, &mut first));
     let current = joined.as_ref().map_or(text, Borrow::borrow);
     let bounded = current
@@ -3969,6 +3967,7 @@ fn through_coded<T: field::Shadowed + ?Sized>(
             })
         });
     report.absorb_reread(&first, &second);
+    report.put_rereads([first, second]);
     bounded.or(joined)
 }
 

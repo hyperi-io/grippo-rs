@@ -101,6 +101,7 @@ const fn is_final(b: u8) -> bool {
 /// The length of the terminal code at the start of `bytes`, or 0: a complete
 /// control sequence, which draws no text, as a colour `ESC [ 31 m` or an
 /// erase `ESC [ K` is, its ESC raw or JSON-escaped.
+#[inline]
 pub(in crate::sub::scrub::scrub) fn code_len(bytes: &[u8]) -> usize {
     let open = code_open(bytes);
     if open == 0 {
@@ -556,6 +557,10 @@ pub(in crate::sub::scrub::scrub) fn into_shadow<'s>(
     codes: &Codes,
     spans: impl IntoIterator<Item = &'s mut Range<usize>>,
 ) {
+    let mut spans = spans.into_iter().peekable();
+    if spans.peek().is_none() {
+        return;
+    }
     let dropped = dropped(codes);
     if dropped.is_empty() {
         return;
@@ -582,6 +587,10 @@ pub(in crate::sub::scrub::scrub) fn out_of_shadow<'s>(
     codes: &Codes,
     spans: impl IntoIterator<Item = &'s mut Range<usize>>,
 ) {
+    let mut spans = spans.into_iter().peekable();
+    if spans.peek().is_none() {
+        return;
+    }
     let dropped = dropped(codes);
     if dropped.is_empty() {
         return;

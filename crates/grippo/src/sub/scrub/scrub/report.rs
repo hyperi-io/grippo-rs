@@ -163,6 +163,8 @@ pub struct Report {
     counts: Vec<[u32; FindKind::ALL.len()]>,
     touched: Vec<usize>,
     changed: bool,
+    /// The two cleared reports a text read twice counts into, kept for the next.
+    rereads: Option<Box<[Self; 2]>>,
 }
 
 impl Report {
@@ -174,7 +176,23 @@ impl Report {
             counts: vec![[0; FindKind::ALL.len()]; n],
             touched: Vec::with_capacity(n),
             changed: false,
+            rereads: None,
         }
+    }
+
+    /// Two cleared reports for the two reads of one text, those
+    /// [`Report::put_rereads`] gave back when there are any.
+    pub(super) fn take_rereads(&mut self) -> [Self; 2] {
+        self.rereads.take().map_or_else(
+            || [0, 1].map(|_| Self::new(Arc::clone(&self.rules), self.owner)),
+            |pair| *pair,
+        )
+    }
+
+    /// Keeps `pair`, cleared, for the next [`Report::take_rereads`].
+    pub(super) fn put_rereads(&mut self, mut pair: [Self; 2]) {
+        pair.iter_mut().for_each(Self::clear);
+        self.rereads = Some(Box::new(pair));
     }
 
     /// Zero every count.
