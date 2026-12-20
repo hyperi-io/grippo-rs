@@ -41,7 +41,7 @@ from datetime import UTC, datetime
 from functools import partial
 from importlib import metadata
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from grippo import LiteralSet, ParsePlan, PathSet, Program, StrMatcher, framing, grok
 from grippo import time as gtime
@@ -91,7 +91,10 @@ def texts(tags: Sequence[str], *, keys: Sequence[str] = ()) -> list[str]:
     return found
 
 
-def sized[T](items: Sequence[T], low: int, high: int) -> list[T]:
+T = TypeVar("T")
+
+
+def sized(items: Sequence[T], low: int, high: int) -> list[T]:
     """Return `items` cut evenly down to `high`, or repeated up to `low`."""
     if len(items) > high:
         step = len(items) / high

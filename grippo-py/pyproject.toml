@@ -38,6 +38,10 @@ module-name = "grippo._grippo"
 python-source = "python"
 features = ["pyo3/extension-module"]
 
+[tool.ruff.lint]
+# The S rules aren't selected here, but their noqa markers record reviewed pickle use.
+external = ["S"]
+
 [tool.uv]
 exclude-newer = "7 days"
 # Without these keys a Rust-only edit kept the previous build, so each Rust input is listed.
