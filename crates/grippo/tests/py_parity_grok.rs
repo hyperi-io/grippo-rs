@@ -299,7 +299,8 @@ fn golden() -> Value {
 
 #[test]
 fn the_golden_is_what_a_grok_parser_makes_of_the_corpus() {
-    let path = corpus::root().join("../fixtures/py_parity_grok.json");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/py_parity_grok.json");
     let now = golden();
     if std::env::var_os("GRIPPO_BLESS").is_some() {
         let text = serde_json::to_string_pretty(&now).unwrap();
