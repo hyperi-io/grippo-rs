@@ -1094,7 +1094,6 @@ fn open_class(case: &Case, broken: &Broken) -> Option<u8> {
     let leak = matches!(broken.prop, Prop::Leak | Prop::Break);
     let coloured_key = case.ansi == Ansi::Key || case.form == Form::Ansi;
     let inner_sep = case.key.written.contains(['=', ':']);
-    let line_twice = matches!(case.container, Container::LineInString { .. }) && held >= 2;
     let colon_sep = case.sep.text().contains([':', '\u{ff1a}']);
     let tab_head = matches!(
         case.container,
@@ -1111,9 +1110,6 @@ fn open_class(case: &Case, broken: &Broken) -> Option<u8> {
     }
     if case.structured(broken.entry) && inner_sep {
         return Some(6);
-    }
-    if line_twice && (case.ansi != Ansi::None || case.form == Form::Ansi) {
-        return Some(7);
     }
     if leak && case.term == "bearer" {
         return Some(9);
@@ -1331,7 +1327,6 @@ fn class_6_a_structured_key_holding_a_separator_masks_its_value() {
 /// A terminal code in text held in a JSON string twice is skipped as it is
 /// held once.
 #[test]
-#[ignore = "leak class 7, fixed by the scrub builder"]
 fn class_7_a_code_held_twice_is_skipped() {
     let [a, b] = SECRETS;
     for text in [

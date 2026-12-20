@@ -3626,7 +3626,7 @@ fn separator_end(text: &str, start: usize, key_end: usize, separator: Separator)
     }
     match separator {
         Separator::Colon => {
-            at = skip_gap(text, at, is_colon_gap);
+            at = skip_separator_gap(text, at, is_colon_gap);
             let len = separator_len(bytes, at, separator)?;
             // A key after `::` ends a path, such as the log target `app::auth:`, and is never a key.
             if start >= 2 && &bytes[start - 2..start] == b"::" {
@@ -3639,10 +3639,10 @@ fn separator_end(text: &str, start: usize, key_end: usize, separator: Separator)
             } else if len == 1 && matches!(bytes.get(after), Some(b':' | b'=')) {
                 after += 1;
             }
-            Some(skip_gap(text, after, is_colon_gap))
+            Some(skip_separator_gap(text, after, is_colon_gap))
         }
         Separator::Equals => {
-            at = skip_gap(text, at, is_gap);
+            at = skip_separator_gap(text, at, is_gap);
             let len = separator_len(bytes, at, separator)?;
             let mut after = at + len;
             if len == 1 {
@@ -3655,7 +3655,7 @@ fn separator_end(text: &str, start: usize, key_end: usize, separator: Separator)
                     _ => {}
                 }
             }
-            Some(skip_gap(text, after, is_gap))
+            Some(skip_separator_gap(text, after, is_gap))
         }
     }
 }
@@ -3699,16 +3699,70 @@ fn separator_len(bytes: &[u8], at: usize, separator: Separator) -> Option<usize>
     }
 }
 
-/// `text` without the blanks, characters that print nothing and terminal codes at its end.
+/// `text` without the blanks, characters that print nothing and terminal codes at its end, a
+/// `\\u001b[` code that JSON held in a string writes included.
 fn trim_gap_end(text: &str, gap: fn(char) -> bool) -> &str {
     let mut rest = text;
     loop {
         let trimmed = rest.trim_end_matches(gap);
-        let sgr = code_before(trimmed.as_bytes(), InQuote::Outside);
+        let bytes = trimmed.as_bytes();
+        let sgr = code_before(bytes, InQuote::Outside).max(doubled_code_before(bytes));
         if sgr == 0 {
             return trimmed;
         }
         rest = &trimmed[..trimmed.len() - sgr];
+    }
+}
+
+/// The longest `\\u001b[` code [`doubled_code_before`] reads, in bytes.
+const DOUBLED_CODE_MAX: usize = 32;
+
+/// The length of a `\u001b[` code ending `bytes` that JSON held in a string writes with 2, 4 or
+/// 8 `\`, as one beside a key, all of them included, or 0.
+fn doubled_code_before(bytes: &[u8]) -> usize {
+    // A code's parameters are short, so only the end is searched.
+    let floor = bytes.len().saturating_sub(DOUBLED_CODE_MAX);
+    let tail = &bytes[floor..];
+    let Some(at) = memchr::memmem::rfind(tail, b"u001b[")
+        .or_else(|| memchr::memmem::rfind(tail, b"u001B["))
+        .map(|i| floor + i)
+    else {
+        return 0;
+    };
+    let run = bytes[..at]
+        .iter()
+        .rev()
+        .take(9)
+        .take_while(|&&b| b == b'\\')
+        .count();
+    let whole = run > 0 && code_len(&bytes[at - 1..]) == bytes.len() - at + 1;
+    if whole && matches!(run, 2 | 4 | 8) {
+        bytes.len() - at + run
+    } else {
+        0
+    }
+}
+
+/// As [`skip_gap`] around a separator, where a `\\u001b[` code that JSON held in a string writes
+/// is a code too.
+fn skip_separator_gap(text: &str, from: usize, gap: fn(char) -> bool) -> usize {
+    let mut at = skip_gap(text, from, gap);
+    while let code @ 1.. = held_code_len(&text.as_bytes()[at..]) {
+        at = skip_gap(text, at + code, gap);
+    }
+    at
+}
+
+/// The length of the terminal code at the start of `bytes`, the 2, 4 or 8 `\` of a `\\u001b[`
+/// code that JSON held in a string writes included, or 0.
+fn held_code_len(bytes: &[u8]) -> usize {
+    let run = bytes.iter().take(9).take_while(|&&b| b == b'\\').count();
+    match run {
+        2 | 4 | 8 => match code_len(&bytes[run - 1..]) {
+            0 => 0,
+            code => run - 1 + code,
+        },
+        _ => code_len(bytes),
     }
 }
 
