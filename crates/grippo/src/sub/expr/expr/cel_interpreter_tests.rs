@@ -1340,8 +1340,8 @@ fn only_open_ternaries_add_levels() {
     }
 }
 
-/// Whether cel's own parser, its recursion limit raised to [`MAX_CHAIN`],
-/// refuses `text` for nesting too deep.
+/// Whether cel's own parser, at its recursion limit of [`MAX_CHAIN`], refuses
+/// `text` for nesting too deep.
 #[cfg(feature = "expr-cel")]
 fn cel_refuses_for_depth(text: &str) -> bool {
     use super::fallback::MAX_CHAIN;
@@ -1355,10 +1355,11 @@ fn cel_refuses_for_depth(text: &str) -> bool {
 }
 
 /// The chain count is a lower bound on the levels cel's parser nests: every
-/// text it flags is one cel refuses at that limit, and every text it leaves
-/// alone, with chains summing to more than the limit that are each under it,
-/// is one cel takes. A run of operators of one kind counts, and a looser
-/// operator, a bracket, a comma, `?` or `:` ends the tighter runs.
+/// text it flags is one cel refuses, and every text it leaves alone is one
+/// cel takes, a chain of exactly [`MAX_CHAIN`] and chains summing to more
+/// than it that are each under it included. A run of operators of one kind
+/// counts, and a looser operator, a bracket, a comma, `?` or `:` ends the
+/// tighter runs.
 #[cfg(feature = "expr-cel")]
 #[test]
 fn the_chain_count_never_passes_the_depth_cel_nests() {
@@ -1450,6 +1451,25 @@ fn the_chain_count_never_passes_the_depth_cel_nests() {
             false,
         ),
         (
+            "selects at the bound",
+            format!("a{}", ".b".repeat(MAX_CHAIN)),
+            false,
+        ),
+        (
+            "indexes at the bound",
+            format!("a{}", "[0]".repeat(MAX_CHAIN)),
+            false,
+        ),
+        (
+            "method calls at the bound",
+            format!("a{}", ".f()".repeat(MAX_CHAIN)),
+            false,
+        ),
+        ("sums at the bound", run(" + ", MAX_CHAIN), false),
+        ("products at the bound", run(" * ", MAX_CHAIN), false),
+        ("comparisons at the bound", run(" == ", MAX_CHAIN), false),
+        ("in tests at the bound", run(" in ", MAX_CHAIN), false),
+        (
             "a run of minuses",
             format!("{}a", "-".repeat(10 * over)),
             false,
@@ -1478,9 +1498,9 @@ fn the_chain_count_never_passes_the_depth_cel_nests() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// A chain of exactly [`MAX_CHAIN`] operators reaches cel, which refuses it at
-/// 96 with its own message and span, and one more is refused before cel's
-/// parser builds its tree, the same `Limit` with and without the fallback.
+/// A chain of [`MAX_CHAIN`] operators reaches cel, and one more is refused
+/// before cel's parser builds its tree: the same `Limit`, with the same reason
+/// and span, with and without the fallback.
 #[cfg(feature = "expr-cel")]
 #[test]
 fn a_chain_past_the_bound_is_refused_before_cel_parses_it() {
@@ -1498,24 +1518,23 @@ fn a_chain_past_the_bound_is_refused_before_cel_parses_it() {
     ];
     let mut wrong = Vec::new();
     for (name, shape) in shapes {
-        for (n, by_cel) in [(MAX_CHAIN, true), (MAX_CHAIN + 1, false)] {
+        for (n, refused_here) in [(MAX_CHAIN, false), (MAX_CHAIN + 1, true)] {
             let text = shape(n);
             for fallback in [Fallback::Refuse, Fallback::Cel] {
                 let options = Options::default().with_fallback(fallback);
-                let refused = Program::compile_with(&text, &options).expect_err(name);
-                let right = refused.class() == ErrorClass::Limit
-                    && if by_cel {
-                        refused.why().starts_with("Recursion limit")
-                    } else {
-                        refused.why() == TOO_CHAINED && refused.span() == (0..text.len())
-                    };
+                let got = Program::compile_with(&text, &options);
+                let right = match (&got, refused_here) {
+                    (Ok(_), false) => fallback == Fallback::Cel,
+                    (Err(refused), false) => refused.class() == ErrorClass::Refused,
+                    (Err(refused), true) => {
+                        refused.class() == ErrorClass::Limit
+                            && refused.why() == TOO_CHAINED
+                            && refused.span() == (0..text.len())
+                    }
+                    (Ok(_), true) => false,
+                };
                 if !right {
-                    wrong.push(format!(
-                        "{name} of {n} {fallback:?}: {:?} {:?} {:?}",
-                        refused.class(),
-                        refused.why(),
-                        refused.span()
-                    ));
+                    wrong.push(format!("{name} of {n} {fallback:?}: {:?}", got.err()));
                 }
             }
         }

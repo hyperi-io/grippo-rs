@@ -39,12 +39,11 @@ use super::value::{EvalError, read_error};
 pub(super) const MAX_BRACKETS: usize = 96;
 
 /// The most operators cel takes chained on one another, such as `a[0][1]` or
-/// `a + b + c`: cel-go's default recursion limit, the highest of the
-/// reference implementations (cel-cpp's is 32), so no text one of them takes
-/// is refused here. cel-rust refuses a chain past 96 only once ANTLR has built
-/// the whole parse tree, about 1,600 bytes a byte of text, so one past this is
-/// refused before it.
-pub(super) const MAX_CHAIN: usize = 250;
+/// `a + b + c`: the cel-rust fork's recursion limit, the same 96 as
+/// [`MAX_BRACKETS`], between cel-cpp's 32 and cel-go's 250. cel refuses a
+/// chain past it only once ANTLR has built the whole parse tree, about 1,600
+/// bytes a byte of text, so one past it is refused before.
+pub(super) const MAX_CHAIN: usize = MAX_BRACKETS;
 
 /// The stack cel's parser gets a bracket level: twice what it takes, up to
 /// 170 KiB in a debug build and under 11 KiB in a release one.

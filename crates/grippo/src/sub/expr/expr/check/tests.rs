@@ -339,13 +339,7 @@ fn error_rows() -> Vec<Row> {
             "operators past cel's recursion limit",
             &format!("a{}", " + a".repeat(100)),
             scalo(),
-            Want::Diags(vec![at(0..1, 1, 1, "Recursion limit of 96 exceeded")]),
-        ),
-        row(
-            "operators past the chain bound",
-            &format!("a{}", " + a".repeat(251)),
-            scalo(),
-            Want::Diags(vec![at(0..1005, 1, 1, TOO_CHAINED)]),
+            Want::Diags(vec![at(0..401, 1, 1, TOO_CHAINED)]),
         ),
     ]
 }
