@@ -2002,7 +2002,9 @@ fn mask_bearer<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> Cow<'a, st
         };
         let value_end = bare_value_end(text, gap_end, writes.quote(text, gap_end), is_space);
         let token_end = before_codes(text, gap_end, value_end);
-        if token_end == gap_end {
+        // A separator after the word, as in `bearer = "x"`, makes it a pair's key, which the
+        // pair rules read.
+        if token_end == gap_end || matches!(text.as_bytes()[gap_end], b'=' | b':') {
             from = found + 1;
             continue;
         }

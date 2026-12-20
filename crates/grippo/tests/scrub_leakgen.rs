@@ -1083,12 +1083,8 @@ fn check(case: &Case) -> Vec<Broken> {
     broken
 }
 
-/// The leak class a known failure belongs to, while its fix is open.
-fn open_class(case: &Case, broken: &Broken) -> Option<u8> {
-    let leak = matches!(broken.prop, Prop::Leak | Prop::Break);
-    if leak && case.term == "bearer" {
-        return Some(9);
-    }
+/// The leak class a known failure belongs to, while its fix is open: none is.
+const fn open_class(_case: &Case, _broken: &Broken) -> Option<u8> {
     None
 }
 
@@ -1327,7 +1323,6 @@ fn class_8_a_certificate_hash_passes_through() {
 
 /// `bearer` before a blank and `=` or `=>` is a key, not a scheme.
 #[test]
-#[ignore = "leak class 9, fixed by the scrub builder"]
 fn class_9_bearer_before_a_spaced_separator_is_a_key() {
     let [a, b] = SECRETS;
     for input in [
