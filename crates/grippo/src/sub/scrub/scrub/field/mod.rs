@@ -2936,9 +2936,9 @@ fn next_head(text: &str, from: usize, separator: Separator) -> Option<Head> {
     while let Some(found) = memchr::memchr3(byte, 0xEF, b'%', &bytes[search..]) {
         let at = search + found;
         search = at + 1;
-        let Some(separator_bytes) = separator_len(bytes, at, separator) else {
+        if separator_len(bytes, at, separator).is_none() {
             continue;
-        };
+        }
         let before = &text[from..at];
         let spaced = match separator {
             Separator::Colon => trim_gap_end(before, is_colon_gap),
@@ -2985,9 +2985,8 @@ fn next_head(text: &str, from: usize, separator: Separator) -> Option<Head> {
         if let Some(end) = separator_end(text, start, key_end, separator) {
             // Only a quote after the separator and its gap can close a string the key sits in. A
             // key in quotes of its own sits in a string opening before them.
-            let after = skip_gap(text, at + separator_bytes, is_gap);
-            if may_be_quote(bytes.get(after))
-                && in_quoted_key(text, from, own_open(text, start, quoted, quote), after)
+            if may_be_quote(bytes.get(end))
+                && in_quoted_key(text, from, own_open(text, start, quoted, quote), end)
             {
                 continue;
             }
@@ -3041,7 +3040,12 @@ fn quoted_key_open(text: &str, from: usize, start: usize, after: usize) -> Optio
         .chars()
         .next()
         .filter(|&c| is_closing_quote(c))?;
-    let next = skip_gap(text, close + quote.len_utf8(), is_gap);
+    let next = close + quote.len_utf8();
+    // A key character there is no gap, so no separator follows the quote.
+    if bytes.get(next).is_some_and(u8::is_ascii_alphanumeric) {
+        return None;
+    }
+    let next = skip_gap(text, next, is_gap);
     separator_len(bytes, next, Separator::Colon)
         .or_else(|| separator_len(bytes, next, Separator::Equals))?;
     let floor = quote_floor(bytes, from, close);
@@ -3736,30 +3740,40 @@ fn trim_gap_end(text: &str, gap: fn(char) -> bool) -> &str {
     }
 }
 
-/// The longest `\\u001b[` code [`doubled_code_before`] reads, in bytes.
-const DOUBLED_CODE_MAX: usize = 32;
+/// The most parameter and intermediate bytes [`doubled_code_before`] reads.
+const DOUBLED_CODE_PARAMS: usize = 16;
 
 /// The length of a `\u001b[` code ending `bytes` that JSON held in a string writes with 2, 4 or
 /// 8 `\`, as one beside a key, all of them included, or 0.
 fn doubled_code_before(bytes: &[u8]) -> usize {
-    // A code's parameters are short, so only the end is searched.
-    let floor = bytes.len().saturating_sub(DOUBLED_CODE_MAX);
-    let tail = &bytes[floor..];
-    let Some(at) = memchr::memmem::rfind(tail, b"u001b[")
-        .or_else(|| memchr::memmem::rfind(tail, b"u001B["))
-        .map(|i| floor + i)
-    else {
+    // A code ends in a letter after a parameter byte or its `[`.
+    let [.., before, last] = *bytes else {
         return 0;
     };
-    let run = bytes[..at]
+    if !last.is_ascii_alphabetic() || !matches!(before, 0x20..=0x3f | b'[') {
+        return 0;
+    }
+    let head = &bytes[..bytes.len() - 1];
+    let params = head
+        .iter()
+        .rev()
+        .take(DOUBLED_CODE_PARAMS + 1)
+        .take_while(|&&b| matches!(b, 0x20..=0x3f))
+        .count();
+    let open = head.len() - params;
+    let Some(escape) = open.checked_sub(6).filter(|&at| {
+        matches!(&head[at..open], b"u001b[" | b"u001B[") && params <= DOUBLED_CODE_PARAMS
+    }) else {
+        return 0;
+    };
+    let run = head[..escape]
         .iter()
         .rev()
         .take(9)
         .take_while(|&&b| b == b'\\')
         .count();
-    let whole = run > 0 && code_len(&bytes[at - 1..]) == bytes.len() - at + 1;
-    if whole && matches!(run, 2 | 4 | 8) {
-        bytes.len() - at + run
+    if matches!(run, 2 | 4 | 8) {
+        bytes.len() - escape + run
     } else {
         0
     }
@@ -3767,9 +3781,7 @@ fn doubled_code_before(bytes: &[u8]) -> usize {
 
 /// Whether a code [`doubled_code_before`] reads ends `bytes`, which ends a key read back to it.
 fn doubled_code_ends(bytes: &[u8]) -> bool {
-    // A code ends in a letter after a parameter byte or its `[`.
-    matches!(*bytes, [.., before, last] if (before < 0x40 || before == b'[') && last.is_ascii_alphabetic())
-        && doubled_code_before(bytes) > 0
+    doubled_code_before(bytes) > 0
 }
 
 /// Where a key ending at `start` starts read back through the `\\u001b[` codes before it and
@@ -3800,7 +3812,9 @@ fn key_through_doubled_codes(text: &str, floor: usize, start: usize) -> Option<u
 /// is a code too.
 fn skip_separator_gap(text: &str, from: usize, gap: fn(char) -> bool) -> usize {
     let mut at = skip_gap(text, from, gap);
-    while let code @ 1.. = held_code_len(&text.as_bytes()[at..]) {
+    while text.as_bytes().get(at) == Some(&b'\\')
+        && let code @ 1.. = held_code_len(&text.as_bytes()[at..])
+    {
         at = skip_gap(text, at + code, gap);
     }
     at
@@ -5788,7 +5802,8 @@ impl Enclosure {
     /// What is open at `to`, a place at or past the last one asked about.
     fn at(&mut self, text: &str, to: usize) -> Enclosed {
         let bytes = text.as_bytes();
-        for (i, &b) in bytes.iter().enumerate().take(to).skip(self.at.min(to)) {
+        let from = self.at.min(to);
+        for (i, &b) in (from..).zip(&bytes[from..to]) {
             let run = std::mem::take(&mut self.run);
             let escaped = run % 2 == 1;
             match b {

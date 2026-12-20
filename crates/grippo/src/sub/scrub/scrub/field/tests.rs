@@ -3108,27 +3108,18 @@ fn the_term_index_names_what_trying_every_term_names() {
     assert!(counts.iter().all(|&n| n > 20), "{counts:?}");
 }
 
-/// Whether the key at `start..key_end`, its separator found past the gap after
-/// it, sits in a quoted string that is the key, as [`next_head`] reads it.
-fn in_key_string(text: &str, from: usize, start: usize, key_end: usize, sep: Separator) -> bool {
-    let gap: fn(char) -> bool = match sep {
-        Separator::Colon => is_colon_gap,
-        Separator::Equals => is_gap,
-    };
+/// Whether the key at `start..key_end`, its value starting at `end`, sits in a quoted string that
+/// is the key, as [`next_head`] reads it.
+fn in_key_string(text: &str, from: usize, start: usize, key_end: usize, end: usize) -> bool {
     let quote = text[key_end..]
         .chars()
         .next()
         .filter(|&c| is_closing_quote(c));
-    let at = skip_gap(text, key_end + quote.map_or(0, char::len_utf8), gap);
     let quoted = quote
         .and_then(|q| quoted_key_start(text, from, start, key_end, q, false))
         .unwrap_or(start);
-    let bytes = text.as_bytes();
-    separator_len(bytes, at, sep).is_some_and(|len| {
-        let after = skip_gap(text, at + len, is_gap);
-        may_be_quote(bytes.get(after))
-            && in_quoted_key(text, from, own_open(text, start, quoted, quote), after)
-    })
+    may_be_quote(text.as_bytes().get(end))
+        && in_quoted_key(text, from, own_open(text, start, quoted, quote), end)
 }
 
 /// A plain `next_head`: every word forward, each tried for a separator after
@@ -3182,7 +3173,7 @@ fn next_head_by_words(text: &str, from: usize, separator: Separator) -> Option<H
             continue;
         }
         if let Some(end) = separator_end(text, start, key_end, separator)
-            && !in_key_string(text, from, start, key_end, separator)
+            && !in_key_string(text, from, start, key_end, end)
         {
             return Some(Head {
                 start,
