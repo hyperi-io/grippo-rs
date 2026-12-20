@@ -5121,3 +5121,28 @@ fn an_escaped_backslash_before_u001b_opens_no_code() {
         assert_eq!(masked(&want), want, "a second pass: {text:?}");
     }
 }
+
+/// A bare name a parent qualifies is qualified written percent-encoded too, so
+/// `%6bey` under `tls` is `tls_key`.
+#[test]
+fn a_parent_qualifies_a_percent_encoded_bare_name() {
+    let matcher = CredentialMatcher::new(["tls_key"]).unwrap();
+    assert!(matcher.matches("%6bey", "tls"));
+    assert!(matcher.matches("%4BEY", "tls"));
+    assert!(matcher.matches("KEY", "tls"));
+    assert!(!matcher.matches("%6bey", ""));
+    assert!(!matcher.matches("%6beyring", "tls"));
+    let s = crate::sub::scrub::scrub::Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let out = s
+        .scrub_json_with(
+            br#"{"tls":{"%6bey":"s3cretQv7"}}"#,
+            &mut scratch,
+            &mut report,
+        )
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&out).contains("s3cretQv7"));
+    assert_eq!(s.scrub_json_with(&out, &mut scratch, &mut report), None);
+    let kept = br#"{"kafka":{"%6bey":"orders"}}"#;
+    assert_eq!(s.scrub_json_with(kept, &mut scratch, &mut report), None);
+}

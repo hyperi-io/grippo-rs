@@ -561,7 +561,7 @@ impl CredentialMatcher {
     fn field_name_match(&self, name: &str, parent: &str, buf: &mut Spellings) -> NameMatch {
         let found = self.name_match(name, parent, buf);
         if found == NameMatch::None && memchr::memchr(b'%', name.as_bytes()).is_some() {
-            return decoded_name_match(self, name, buf);
+            return decoded_name_match(self, name, parent, buf);
         }
         found
     }
@@ -5331,7 +5331,7 @@ fn key_names(
     if found == NameMatch::None && head.name != (head.start, head.key_end) {
         let key = &text[head.start..head.key_end];
         found = if key.contains(['%', '\\']) {
-            decoded_name_match(matcher, key, spellings)
+            decoded_name_match(matcher, key, "", spellings)
         } else {
             matcher.name_match(key, "", spellings)
         };
@@ -5341,7 +5341,7 @@ fn key_names(
         let quoted = head.escaped || text[head.key_end..].starts_with(is_closing_quote);
         let start = escaped_key_start(text, copied, name_start, quoted);
         if start < name_start {
-            found = decoded_name_match(matcher, &text[start..name_end], spellings);
+            found = decoded_name_match(matcher, &text[start..name_end], "", spellings);
         }
     }
     found
@@ -5460,21 +5460,22 @@ fn quoted_name_match(
     let found = matcher.name_match(name, "", spellings);
     // A single-quoted name keeps its escapes, as `name='sec\tret'` does.
     if found == NameMatch::None && name.contains(['%', '\\']) {
-        return decoded_name_match(matcher, name, spellings);
+        return decoded_name_match(matcher, name, "", spellings);
     }
     found
 }
 
-/// What `matcher` reads in `name` with its escapes decoded. A decoded name may hold what plain
-/// text can't, a byte past ASCII, so it is never read as plain.
+/// What `matcher` reads in `name`, under `parent`, with its escapes decoded. A decoded name may
+/// hold what plain text can't, a byte past ASCII, so it is never read as plain.
 fn decoded_name_match(
     matcher: &CredentialMatcher,
     name: &str,
+    parent: &str,
     spellings: &mut Spellings,
 ) -> NameMatch {
     let plain = spellings.plain();
     spellings.set_plain(false);
-    let found = matcher.name_match(&decoded_key(name), "", spellings);
+    let found = matcher.name_match(&decoded_key(name), parent, spellings);
     spellings.set_plain(plain);
     found
 }
