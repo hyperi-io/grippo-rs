@@ -10944,3 +10944,46 @@ fn a_json_escape_before_a_value_reads_as_a_word_boundary() {
         assert_eq!(text(line), line, "{line}");
     }
 }
+
+/// A JSON object or array opens with `{` or `[` and a string, blanks between
+/// them or not, so its `\n`, `\r` and `\t` escapes read as blanks either way.
+#[test]
+fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let aws = "[AWS_ACCESS_TOKEN_REDACTED]";
+    for (text, want) in [
+        (
+            r#"{ "msg": "x\nAKIAZ7Q2XW4RT6YP3MNB y" }"#.to_owned(), // nosemgrep gitleaks:allow
+            format!(r#"{{ "msg": "x\n{aws} y" }}"#),
+        ),
+        (
+            r#"[ "x\tAKIAZ7Q2XW4RT6YP3MNB y" ]"#.to_owned(), // nosemgrep gitleaks:allow
+            format!(r#"[ "x\t{aws} y" ]"#),
+        ),
+        (
+            "{\n  \"msg\": \"x\\rAKIAZ7Q2XW4RT6YP3MNB y\"\n}".to_owned(), // nosemgrep gitleaks:allow
+            format!("{{\n  \"msg\": \"x\\r{aws} y\"\n}}"),
+        ),
+    ] {
+        let out = s
+            .scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
+            .map(String::from_utf8)
+            .transpose()
+            .unwrap();
+        assert_eq!(out.as_deref(), Some(want.as_str()), "{text:?}");
+        let again = s.scrub_text_with(want.as_bytes(), &mut scratch, &mut report);
+        assert_eq!(again, None, "{want:?}");
+    }
+    // A bracket with no string after it opens no JSON, so `\t` stays a path's.
+    for text in [
+        r"{ C:\tAKIAZ7Q2XW4RT6YP3MNB y",     // nosemgrep gitleaks:allow
+        r"[ x ] C:\tAKIAZ7Q2XW4RT6YP3MNB y", // nosemgrep gitleaks:allow
+    ] {
+        assert_eq!(
+            s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report),
+            None,
+            "{text:?}"
+        );
+    }
+}

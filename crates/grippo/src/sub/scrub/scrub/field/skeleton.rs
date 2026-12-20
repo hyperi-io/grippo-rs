@@ -25,6 +25,7 @@ use std::sync::LazyLock;
 use unicode_security::confusable_detection::skeleton as confusable;
 
 use super::is_ignorable;
+use crate::sub::core::space::skip_space;
 use crate::sub::scrub::scrub::classes::{class_ranges, range_of};
 
 /// The combining marks, which a skeleton drops.
@@ -199,9 +200,12 @@ fn blanks(bytes: &[u8]) -> impl Iterator<Item = Range<usize>> {
     })
 }
 
-/// Whether `bytes` holds a JSON object or array with a string in it, as `{"` or `["` opens.
+/// Whether `bytes` holds a JSON object or array with a string in it, as `{"`,
+/// `["` or either with blanks before the `"` opens.
 fn holds_json(bytes: &[u8]) -> bool {
-    memchr::memchr2_iter(b'{', b'[', bytes).any(|i| bytes.get(i + 1) == Some(&b'"'))
+    // A run of blanks holds no bracket, so each byte is read at most twice.
+    memchr::memchr2_iter(b'{', b'[', bytes)
+        .any(|i| bytes.get(skip_space(bytes, i + 1)) == Some(&b'"'))
 }
 
 /// The start of a JSON-escaped ESC.
