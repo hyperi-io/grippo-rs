@@ -726,8 +726,8 @@ Text in other scripts and odd characters:
 - A key is read as a field name is. `user[password]=x`, `user%5Bpassword%5D=x` and `[password] => x` compare the last bracketed name, and `password[]=x` the name before the brackets. Where the last name isn't a credential the whole key is compared, so `user[password][confirm]=x` masks.
 - Syslog's `sshd[812]:` is a program and its process, never a key.
 - `\"password\":\"x\"` inside a JSON string compares `password` and keeps its escaped quotes.
-- A key in `"` or `'` quotes, in typographic quotes, or in `\"` inside a JSON string, runs to its opening quote as a JSON member name does, so `"password!":"x"`, `'pass!word'='x'` and `"API Key"="x"` mask. Past 256 bytes or a line break, only the key characters before the closing quote are compared. A `:` or `=` ending such a key, blanks after it or not, is part of it, so `{"password:":"x"}` and `{"password: ": "x"}` take the separator after the quote.
-- A bare key ending in ASCII marks reads with them, so `password!=x` and `password != x` mask. A `/` is no mark and a `\` ends none, so the paths `/api/token/: 401` and `C:\secret\: denied` keep their text, and a sentence such as `Did you pass?: maybe` reads as prose.
+- A key in `"` or `'` quotes, in typographic quotes, or in `\"` inside a JSON string, runs to its opening quote as a JSON member name does, so `"password!":"x"`, `'pass!word'='x'` and `"API Key"="x"` mask. Past 256 bytes or a line break, only the key characters before the closing quote are compared. A `:` or `=` ending such a key, blanks after it or not, is part of it, so `{"password:":"x"}` and `{"password: ": "x"}` take the separator after the quote. Where a credential word comes before a `:` or `=` inside such a key, the whole string is the key, so `{"pass:word":"x"}` and `'pass:word'='x'` mask `x`.
+- A bare key ending in ASCII marks reads with them, so `password!=x` and `password != x` mask. Before `=` a closing `)`, `]` or `}` is a mark, so `(password)=x` and `password)=x` mask. Before `:` one is a mark where nothing on its line opens it, or where its opening bracket sits just before the key with no word before that, so `(password): x` masks and `pam_unix(sshd:auth):` and `prog[pid]:` read no key. A `>` needs its `<` just before the key, so `password>=8` keeps its text. A `/` is no mark and a `\` ends none, so the paths `/api/token/: 401` and `C:\secret\: denied` keep their text, and a sentence such as `Did you pass?: maybe` reads as prose.
 - A capitalised name of up to four words before a colon, `API Key:` or `Session ID:`, is one name.
 - A dash or connector of any script (U+2011, U+FF3F), and an invalid UTF-8 sequence, joins a name's words as `-` does.
 
@@ -762,7 +762,8 @@ These pass through the default policy.
 - Text named by an XML attribute outside a Windows event's `Data`, through `scrub_xml_with`.
 - Names that don't end in a credential term past the default list, which holds `dbpass`, `adminpwd`, `authtoken`, `PHPSESSID`, `SECRET_KEY_BASE` and others products use. Add the ones you see through `credential_terms`.
 - A short password flag of a program no bundled command rule reads.
-- A bare key ending in more than four ASCII marks, in a `\`, or in a quote, `,`, `;`, `&`, `/` or bracket, as `(password)=` does.
+- A bare key ending in more than four ASCII marks, in a `\`, or in a quote, `,`, `;`, `&`, `/` or opening bracket.
+- A key in brackets before `:` where a word sits against the opening bracket, as `Login(password): x` has, because syslog's `sshd[812]:` reads the same way.
 
 ## Separators, escapes and terms
 
