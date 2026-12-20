@@ -230,12 +230,16 @@ static MAY_BLANK: LazyLock<Option<packed::Searcher>> = LazyLock::new(|| {
 /// reads. `first` is where their first ESC or `\` sits. From there, one vector
 /// search for the pairs a blank opens with settles most texts, a Windows path's
 /// `\` and a JSON string's `\"` among them, so only a text holding one walks
-/// its `\` and ESC bytes.
+/// its `\` and ESC bytes. A `\n`, `\r` or `\t` blanks only in JSON, so one in a
+/// Windows path, as `\temp` is, leads to no walk.
 pub(in crate::sub::scrub::scrub) fn shadows(bytes: &[u8], first: usize) -> bool {
-    MAY_BLANK
-        .as_ref()
-        .is_none_or(|pairs| pairs.find(&bytes[first..]).is_some())
-        && blanks(bytes).next().is_some()
+    let Some(pairs) = MAY_BLANK.as_ref() else {
+        return blanks(bytes).next().is_some();
+    };
+    let mut json = None;
+    pairs.find_iter(&bytes[first..]).any(|found| {
+        found.pattern().as_usize() < 2 || *json.get_or_insert_with(|| holds_json(bytes))
+    }) && blanks(bytes).next().is_some()
 }
 
 /// What a shadow stands in for, in order: each code or escape as its place in
