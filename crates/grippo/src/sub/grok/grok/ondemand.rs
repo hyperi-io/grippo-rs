@@ -1,18 +1,24 @@
 // Project:   grippo
 // File:      crates/grippo/src/sub/grok/grok/ondemand.rs
-// Purpose:   A parser's optional engine, built by the first line that asks
+// Purpose:   A parser's optional engine, built once the lines that ask have repaid it
 // Language:  Rust
 //
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! An optional engine a parser builds on the first line that asks for it,
-//! under a cap on builds running at once across every parser. No line waits
-//! on a build: one that finds it running, done with none, or the builders full
-//! takes the parser's other engines.
+//! An optional engine a parser builds once the lines that asked for it have
+//! repaid the build, under a cap on builds running at once across every
+//! parser. No line waits on a build: one that finds it running, done with
+//! none, or the builders full takes the parser's other engines.
+//!
+//! This is the kernel's `Payback` rent-or-buy over a build that has to hold a
+//! slot: the lines that ask before the build pays run the engines the parser
+//! has, so a short job never pays for an engine only a long one repays.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+
+use crate::sub::kernel::kernel::payback::Terms;
 
 /// The build has not started, is running on a thread, or is over, with a
 /// value or none.
@@ -34,6 +40,9 @@ static BUILDERS: AtomicUsize = AtomicUsize::new(0);
 /// The most builds that ran at once, for a test.
 #[cfg(test)]
 pub(super) static PEAK_BUILDERS: AtomicUsize = AtomicUsize::new(0);
+
+/// Terms of a build that needs no repaying: the first line that asks builds.
+pub(super) const AT_ONCE: Terms = Terms { cost: 0, saving: 0 };
 
 /// A build slot, given back when it drops.
 struct Slot;
@@ -60,13 +69,15 @@ impl Drop for Slot {
     }
 }
 
-/// A value built by the first line that asks, once.
+/// A value built once the lines that ask for it have repaid the build.
 pub(super) struct OnDemand<T> {
     value: OnceLock<T>,
     /// Where the build is: [`IDLE`], [`BUILDING`] or [`DONE`].
     build: AtomicU8,
     /// Lines to let pass before asking for a build slot again.
     wait: AtomicU32,
+    /// Instructions the value would have saved the lines that asked so far.
+    owed: AtomicU64,
 }
 
 impl<T> OnDemand<T> {
@@ -75,28 +86,47 @@ impl<T> OnDemand<T> {
             value: OnceLock::new(),
             build: AtomicU8::new(IDLE),
             wait: AtomicU32::new(0),
+            owed: AtomicU64::new(0),
         }
     }
 
-    /// The value once built. The first line to ask builds it with `make`, and
-    /// a line that asks while that runs, after `make` gave none, or while
+    /// The value once built. Each line that asks owes `terms.saving`, and the
+    /// first to find `terms.cost` owed builds it with `make`. A line that asks
+    /// before that, while the build runs, after `make` gave none, or while
     /// [`MAX_BUILDERS`] builds are running elsewhere gets `None`. A parser
     /// refused a slot asks again after [`RETRY_AFTER`] lines.
     #[inline]
-    pub(super) fn get_or_build(&self, make: impl FnOnce() -> Option<T>) -> Option<&T> {
+    pub(super) fn get_or_build(
+        &self,
+        terms: Terms,
+        make: impl FnOnce() -> Option<T>,
+    ) -> Option<&T> {
         if let Some(value) = self.value.get() {
             return Some(value);
         }
         if self.build.load(Ordering::Acquire) != IDLE {
             return None;
         }
-        self.build_now(make)
+        self.build_now(terms, make)
+    }
+
+    /// Whether the lines that have asked, this one included, would have saved
+    /// `terms.cost`.
+    fn paid(&self, terms: Terms) -> bool {
+        if terms.cost == 0 {
+            return true;
+        }
+        let add = u64::from(terms.saving);
+        self.owed
+            .fetch_add(add, Ordering::Relaxed)
+            .saturating_add(add)
+            >= terms.cost
     }
 
     #[cold]
     #[inline(never)]
-    fn build_now(&self, make: impl FnOnce() -> Option<T>) -> Option<&T> {
-        if self.skip_line() {
+    fn build_now(&self, terms: Terms, make: impl FnOnce() -> Option<T>) -> Option<&T> {
+        if !self.paid(terms) || self.skip_line() {
             return None;
         }
         let Some(slot) = Slot::take() else {

@@ -571,6 +571,8 @@ A list paid for those per-pattern regexes at build, though a line the native ste
 
 A list whose patterns all start with `^` and lower to native steps keeps its regex as their fallback only, so it builds on meta's NFA engines and buys the lazy or dense DFA once the bytes searched repay it. `cold-5424` builds the stock RFC 5424 pattern and parses a line. It fell from 2,762,205 to 2,125,782 instructions an iteration (bench host, 20 Dec 2026), against 2.74M for the regex crate. `cold-list`'s patterns are unanchored, so its regex still builds with the lazy DFA its pair's plan reads, and it didn't move (29,399,087 to 29,412,085).
 
+A list whose patterns all start with `^` or end with `$` has needs tables that turn a line of another product away from its first or last 16 bytes. They read every state a line could reach when built, which cost 3.8M instructions for `^%{TIMESTAMP_ISO8601}...`, 20M for `%{CISCOFW106023}` and 34M for `%{SYSLOG5424LINE}`, and the first line to ask built them. A table now reads its first row at build and each other entry when a line first walks it, and the tables wait for the 40th line that asks. `cold-5424-stray` fell from 40.42M to 7.21M instructions, `iso_level_message-other` from 179.9 to 173.0 and `rfc5424-stray` from 35,040 to 34,733 a line (bench host, 20 Dec 2026). The wait is short because the lines that wait run the regex, and about 60 of them buy its DFA, which a table then leaves idle. A wait of 64 lines cost `iso_level_message-other` 8%, against 3.8% fewer instructions for a wait of 40.
+
 Each pattern in a list builds its own compiled regex, so building costs memory in step with the list's length: `%{WORD:a} %{INT:b}` peaks at about 500 KB a pattern, 630 MB for 1,000 of them.
 
 ## Compiled at build time
