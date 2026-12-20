@@ -11,6 +11,8 @@
 //!
 //! - `grippo`: a `CsvReader` frames the file and writes each record's named
 //!   fields.
+//! - `grippo_columns`: as `grippo`, with no header row, so every record's
+//!   columns are named `column_<n>` and the first row is a record.
 //! - `csv`: the csv crate's `Reader`, `flexible` for the jagged files, one
 //!   `ByteRecord` reused.
 //!
@@ -101,6 +103,11 @@ fn same_records() {
     }
 }
 
+/// A reader with no header, so each column is named `column_<n>`.
+fn columns_reader() -> CsvReader {
+    CsvReader::from_config(&CsvConfig::default()).unwrap()
+}
+
 fn main() -> ExitCode {
     same_records();
     let arms = vec![
@@ -108,6 +115,16 @@ fn main() -> ExitCode {
             let bodies = bodies();
             let mut reader = reader();
             eprintln!("grippo reads {:?}", grippo_pass(&mut reader, &bodies));
+            let iteration: Iteration = Box::new(move |_| grippo_pass(&mut reader, &bodies).1);
+            iteration
+        }),
+        Arm::new("grippo_columns", || {
+            let bodies = bodies();
+            let mut reader = columns_reader();
+            eprintln!(
+                "grippo_columns reads {:?}",
+                grippo_pass(&mut reader, &bodies)
+            );
             let iteration: Iteration = Box::new(move |_| grippo_pass(&mut reader, &bodies).1);
             iteration
         }),
