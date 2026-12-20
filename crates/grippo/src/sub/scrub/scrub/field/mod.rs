@@ -2648,6 +2648,10 @@ struct Head {
     /// Where the name compared with the terms sits: the whole key, or in
     /// `user[password]` the name in its last brackets.
     name: (usize, usize),
+    /// Where the string a quoted key is read from starts, past its opening
+    /// quote, when the key's own characters stop short of it, as `word` of
+    /// `"pass!word":` does. Else `start`.
+    quoted: usize,
     /// The key closes with `\"`, inside a JSON string.
     escaped: bool,
 }
@@ -2912,22 +2916,27 @@ fn next_head(text: &str, from: usize, separator: Separator) -> Option<Head> {
         let escaped = quote == Some('"') && escapes(&bytes[from..key_end]);
         key_end -= usize::from(escaped);
         // `%5D` reads back as the key `5D`, so brackets are tried first.
-        let (start, name) = if let Some(bracketed) = bracketed(text, from, key_end, separator) {
-            bracketed
-        } else {
-            let quote = if escaped {
-                InQuote::Escaped
+        let (start, name, quoted) =
+            if let Some((start, name)) = bracketed(text, from, key_end, separator) {
+                (start, name, start)
             } else {
-                InQuote::Outside
+                let in_quote = if escaped {
+                    InQuote::Escaped
+                } else {
+                    InQuote::Outside
+                };
+                let tail = escaped_tail(&bytes[from..key_end], in_quote);
+                let key = key_len(text, from, key_end - tail, in_quote);
+                let start = key_end - tail - key;
+                let quoted = quote
+                    .and_then(|q| u8::try_from(q).ok())
+                    .and_then(|q| quoted_key_start(bytes, from, start, key_end, q, escaped))
+                    .unwrap_or(start);
+                if key == 0 && quoted == start {
+                    continue;
+                }
+                (start, (start, key_end), quoted)
             };
-            let tail = escaped_tail(&bytes[from..key_end], quote);
-            let key = key_len(text, from, key_end - tail, quote);
-            if key == 0 {
-                continue;
-            }
-            let start = key_end - tail - key;
-            (start, (start, key_end))
-        };
         // A key cut off at `from` is the tail of a word, which is no key.
         if text[..start].chars().next_back().is_some_and(is_key_char)
             && !url_break_before(&text[..start])
@@ -2940,6 +2949,7 @@ fn next_head(text: &str, from: usize, separator: Separator) -> Option<Head> {
                 key_end,
                 end,
                 name,
+                quoted,
                 escaped,
             });
         }
@@ -3496,6 +3506,53 @@ fn key_len(text: &str, from: usize, end: usize, quote: InQuote) -> usize {
             return before.len() - rest.len();
         }
     }
+}
+
+/// The longest quoted key [`quoted_key_start`] reads back, in bytes.
+const QUOTED_KEY_MAX: usize = 256;
+
+/// Where the string holding a key that `quote` closes at `key_end` starts,
+/// past its opening quote, when that sits before `start`, where the key's own
+/// characters stop: as JSON reads a key, any character but the quote ends it.
+///
+/// An opening `\"` has as many backslashes as the closing one when `escaped`,
+/// else an opening quote has an even run, so `\"` inside the key is skipped.
+/// `None` for a quote other than `"` or `'`, or when a line break or
+/// [`QUOTED_KEY_MAX`] bytes come first.
+fn quoted_key_start(
+    bytes: &[u8],
+    from: usize,
+    start: usize,
+    key_end: usize,
+    quote: u8,
+    escaped: bool,
+) -> Option<usize> {
+    if !matches!(quote, b'"' | b'\'') {
+        return None;
+    }
+    let close = escaped.then(|| backslash_run(&bytes[from..=key_end]));
+    let opens = |at: usize| {
+        let run = backslash_run(&bytes[from..at]);
+        close.map_or_else(|| run.is_multiple_of(2), |close| run == close)
+    };
+    if start > from && bytes[start - 1] == quote && opens(start - 1) {
+        return None;
+    }
+    let floor = from.max(key_end.saturating_sub(QUOTED_KEY_MAX));
+    let mut end = start;
+    while end > floor
+        && let Some(found) = memchr::memrchr3(quote, b'\n', b'\r', &bytes[floor..end])
+    {
+        let at = floor + found;
+        if bytes[at] != quote {
+            return None;
+        }
+        if opens(at) {
+            return Some(at + 1);
+        }
+        end = at;
+    }
+    None
 }
 
 /// The length of the `\`-escaped ASCII punctuation ending `bytes`, as the `\!`
@@ -5594,15 +5651,23 @@ fn pair_spans(
     let mut copied = 0;
     let mut from = 0;
     let mut previous: Option<Head> = None;
-    while let Some(head) = next_head(text, from, separator) {
+    while let Some(mut head) = next_head(text, from, separator) {
         from = head.end;
         let before = previous.take();
         if head.start < copied {
             continue;
         }
+        let mut found = key_names(text, &head, copied, separator, matcher, spellings);
+        // A quoted key its own characters read only in part names what its whole string does.
+        if found == NameMatch::None && copied <= head.quoted && head.quoted < head.start {
+            found = quoted_name_match(matcher, &text[head.quoted..head.key_end], spellings);
+            if found != NameMatch::None {
+                head.start = head.quoted;
+                head.name = (head.quoted, head.key_end);
+            }
+        }
         previous = Some(head);
         let (name_start, name_end) = head.name;
-        let mut found = key_names(text, &head, copied, separator, matcher, spellings);
         // A pair keeps its value from pairing with the `name=` after it. A credential's
         // `name=` still pairs with the `value=` after it, so a later value always masks.
         if found == NameMatch::None

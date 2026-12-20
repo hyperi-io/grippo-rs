@@ -10850,6 +10850,73 @@ fn a_name_in_json_held_in_a_string_reads_its_doubled_escapes() {
     assert_eq!(text(r"pass\\u001b[1mword=S3cretValue123"), None);
 }
 
+/// A quoted credential name holding a character no bare key holds, at its end or inside it,
+/// masks as JSON reads the name, to its opening quote: through the text layer in either quote
+/// and in JSON held in a string, and through the JSON layer. A second scrub changes nothing. Such
+/// a name that spells no term, and a bare name before `!=`, keep their text.
+#[test]
+fn a_quoted_name_reads_to_its_opening_quote() {
+    const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
+    let v = "S3cretValue123"; // nosemgrep gitleaks:allow
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let mut text = |t: &str| {
+        s.scrub_text_with(t.as_bytes(), &mut scratch, &mut report)
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    let json = |t: &str| {
+        s.scrub_json(t.as_bytes())
+            .map(|b| String::from_utf8(b).unwrap())
+    };
+    for name in [
+        "password!",
+        r"password\\!",
+        "password?",
+        "password ",
+        "password\u{ff01}",
+        "my password!",
+        "pass!word",
+        r"pass\\word",
+        "p%61ssword!",
+    ] {
+        let json_rows = [
+            (
+                format!(r#"{{"{name}":"{v}"}}"#),
+                format!(r#"{{"{name}":"{M}"}}"#),
+            ),
+            (
+                format!(r#"{{"{name}":["{v}"]}}"#),
+                format!(r#"{{"{name}":"{M}"}}"#),
+            ),
+            (
+                format!(r#"{{"msg":"{{\"{name}\":\"{v}\"}}"}}"#),
+                format!(r#"{{"msg":"{{\"{name}\":\"{M}\"}}"}}"#),
+            ),
+        ];
+        for (line, want) in &json_rows {
+            assert_eq!(text(line).as_deref(), Some(want.as_str()), "{line:?}");
+            assert_eq!(json(line).as_deref(), Some(want.as_str()), "{line:?}");
+            assert_eq!(text(want), None, "{want:?}");
+            assert_eq!(json(want), None, "{want:?}");
+        }
+        for (line, want) in [
+            (format!("'{name}'='{v}'"), format!("'{name}'='{M}'")),
+            (format!(r#""{name}": {v}"#), format!(r#""{name}": {M}"#)),
+        ] {
+            assert_eq!(text(&line).as_deref(), Some(want.as_str()), "{line:?}");
+            assert_eq!(text(&want), None, "{want:?}");
+        }
+    }
+    for line in [
+        format!(r#"{{"user!":"{v}"}}"#),
+        format!(r#"{{"msg":"{{\"user!\":\"{v}\"}}"}}"#),
+        format!("'user name!'='{v}'"),
+        format!("password!={v}"),
+    ] {
+        assert_eq!(text(&line), None, "{line:?}");
+    }
+}
+
 /// Through every layer, a value a terminal code sits next to masks as it does
 /// with none: the secret and PII layers read a shadow of the text with each
 /// code dropped, and each code outside a value stays where it was. A second

@@ -3164,6 +3164,7 @@ fn next_head_by_words(text: &str, from: usize, separator: Separator) -> Option<H
                 key_end,
                 end,
                 name: (start, key_end),
+                quoted: start,
                 escaped: false,
             });
         }
@@ -3239,7 +3240,8 @@ const HEAD_ALPHABET: &[&str] = &[
 proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig::with_cases(20_000))]
 
-    /// A key found from its separator is the key found by reading every word.
+    /// A key found from its separator is the key found by reading every word,
+    /// unless no word ends it, where it is a quoted string to read whole.
     #[test]
     fn a_head_read_back_from_its_separator_is_the_one_read_forward(
         parts in proptest::collection::vec(proptest::sample::select(HEAD_ALPHABET.to_vec()), 0..24)
@@ -3247,7 +3249,15 @@ proptest::proptest! {
         let text = parts.concat();
         for from in (0..=text.len()).filter(|&i| text.is_char_boundary(i)) {
             for separator in [Separator::Colon, Separator::Equals] {
-                let found = next_head(&text, from, separator).map(|h| (h.start, h.key_end, h.end));
+                let head = next_head(&text, from, separator);
+                if let Some(h) = head.filter(|h| h.start == h.key_end) {
+                    proptest::prop_assert!(
+                        h.quoted < h.start && text[..h.quoted].ends_with(['"', '\'']),
+                        "{:?} from {} {:?}", text, from, separator
+                    );
+                    continue;
+                }
+                let found = head.map(|h| (h.start, h.key_end, h.end));
                 let by_words =
                     next_head_by_words(&text, from, separator).map(|h| (h.start, h.key_end, h.end));
                 proptest::prop_assert_eq!(found, by_words, "{:?} from {} {:?}", text, from, separator);
