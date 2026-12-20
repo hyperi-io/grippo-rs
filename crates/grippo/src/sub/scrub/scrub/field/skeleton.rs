@@ -141,6 +141,12 @@ fn code_ending(bytes: &[u8]) -> usize {
     let open = if head.ends_with(b"\x1b[") {
         2
     } else if head.ends_with(b"\\u001b[") || head.ends_with(b"\\u001B[") {
+        // Of a run of `\`, the last escapes what follows only when the run is odd.
+        let lead = &head[..head.len() - 6];
+        let run = lead.iter().rev().take_while(|&&b| b == b'\\').count();
+        if run.is_multiple_of(2) {
+            return 0;
+        }
         7
     } else {
         return 0;

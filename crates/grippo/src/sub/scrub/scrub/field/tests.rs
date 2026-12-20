@@ -5093,3 +5093,31 @@ fn an_empty_quoted_value_reads_the_strings() {
     // A string the key's own `\"` opens counts no quote before the key.
     assert!(out(r#"msg=\"password: \" other=visible""#).contains("msg="));
 }
+
+/// Of a run of `\` before `u001b[`, the last opens a code only when the run is
+/// odd. An even run is escaped backslashes, so `\\u001b[0m` closing a value is
+/// text of the value and masks with it.
+#[test]
+fn an_escaped_backslash_before_u001b_opens_no_code() {
+    for (text, want) in [
+        (
+            r#"{"msg":"bearer hunter2\\u001b[0m"}"#,
+            format!(r#"{{"msg":"bearer {MASK}"}}"#),
+        ),
+        (
+            r#"{"msg":"bearer hunter2\\u001B[0m next"}"#,
+            format!(r#"{{"msg":"bearer {MASK} next"}}"#),
+        ),
+        (
+            r#"{"msg":"bearer hunter2\u001b[0m"}"#,
+            format!(r#"{{"msg":"bearer {MASK}\u001b[0m"}}"#),
+        ),
+        (
+            r#"{"msg":"bearer hunter2\\\u001b[0m"}"#,
+            format!(r#"{{"msg":"bearer {MASK}\u001b[0m"}}"#),
+        ),
+    ] {
+        assert_eq!(masked(text), want, "{text:?}");
+        assert_eq!(masked(&want), want, "a second pass: {text:?}");
+    }
+}
