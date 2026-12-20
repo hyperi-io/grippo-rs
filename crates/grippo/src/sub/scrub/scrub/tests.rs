@@ -11032,6 +11032,11 @@ fn a_separator_inside_a_quoted_name_is_part_of_it() {
             format!(r#"{{"a:b":"c","password:":"{v}"}}"#),
             format!(r#"{{"a:b":"c","password:":"{M}"}}"#),
         ),
+        // A member name ending in a separator and blanks keeps its text in either layer.
+        (
+            format!(r#"{{"password=  ":"{v}"}}"#),
+            format!(r#"{{"password=  ":"{M}"}}"#),
+        ),
         (
             format!(r#"{{"msg":"{{\"password:\":\"{v}\"}}"}}"#),
             format!(r#"{{"msg":"{{\"password:\":\"{M}\"}}"}}"#),
@@ -11125,10 +11130,6 @@ fn a_separator_inside_a_quoted_name_is_part_of_it() {
         (
             format!("'password: ' = '{v}'"),
             format!("'password: ' = '{M}'"),
-        ),
-        (
-            format!(r#"{{"password=  ":"{v}"}}"#),
-            format!(r#"{{"password=  ":"{M}"}}"#),
         ),
         (
             format!(r#"{{"msg":"password: {v}"}}"#),

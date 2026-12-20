@@ -3126,9 +3126,26 @@ impl Scrubber {
             return None;
         }
         self.own(report);
-        self.plainly(name, scratch, |scratch| {
-            self.scrub_text_read(name, Secrets::Skip, &[], UnitOf::Sensitive, scratch, report)
-        })
+        let mut rereads = report.take_rereads();
+        let [counted, _] = &mut *rereads;
+        let out = self.plainly(name, scratch, |scratch| {
+            self.scrub_text_read(
+                name,
+                Secrets::Skip,
+                &[],
+                UnitOf::Sensitive,
+                scratch,
+                counted,
+            )
+        });
+        // A name the edit only adds to, as `password= ` gains a mask, has no value in it to
+        // mask, and keeps its text and counts.
+        let appended = out.as_ref().is_some_and(|out| out.starts_with(name));
+        if !appended {
+            report.absorb(counted);
+        }
+        report.put_rereads(rereads);
+        out.filter(|_| !appended)
     }
 
     /// `false` only when neither the text layer nor a PII check can change
