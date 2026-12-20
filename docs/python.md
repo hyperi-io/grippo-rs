@@ -34,9 +34,9 @@ Each row times one call on real corpus records against the call a Python develop
 | Timestamps | web server log time | 93 | 4,308 | 46.3x less time |
 | | syslog time | 169 | 3,264 | 19.3x less time |
 | | ISO 8601 time | 94 | 48 | 2.0x more time |
-| | ISO 8601 time, a batch | 98 | 68 | 1.4x more time |
+| | ISO 8601 time, a batch | 72 | 66 | 1.1x more time |
 | | ISO 8601 time, strptime | 94 | 3,883 | 41.2x less time |
-| CSV logs | CSV lines | 584 | 720 | 1.2x less time |
+| CSV logs | CSV lines | 520 | 726 | 1.4x less time |
 | Stream splitting | split a stream, bytes.split | 66 | 77 | 1.2x less time |
 | | split a stream, readlines | 66 | 39 | 1.7x more time |
 | | split a stream to a list, readlines | 55 | 41 | 1.4x more time |
@@ -49,7 +49,7 @@ Each row times one call on real corpus records against the call a Python develop
 
 The ISO 8601 rows and the `readlines` rows are the losses. [Where alternatives win](performance.md#where-alternatives-win) says where the time goes.
 
-The ISO 8601 rows stay losses because of what a call returns. `time.parse` gives a `Stamp` that holds the instant, the offset the text named, the offset in force, where the zone came from and how a daylight saving gap or fold resolved. `datetime.fromisoformat` gives a `datetime` that holds the instant. Reading the text is the smaller part of the call. The call into Rust and building the `Stamp` cost about as much as `fromisoformat` takes in all, and a batch builds one `Stamp` a text too.
+The ISO 8601 rows stay losses because of what a call returns. `time.parse` gives a `Stamp` that holds the instant, the offset the text named, the offset in force, where the zone came from and how a daylight saving gap or fold resolved. `datetime.fromisoformat` gives a `datetime` that holds the instant. Reading the text is the smaller part of the call. The call into Rust and building the `Stamp` cost about as much as `fromisoformat` takes in all. A batch pays for the call once and still builds one `Stamp` a text, which leaves it about 6 ns a text behind.
 
 ## Modules
 
