@@ -574,9 +574,18 @@ impl CredentialMatcher {
     /// holding a `%` or `\` decoded where it matches nothing as written, so the
     /// members `%70assword` and `pa\x73sword` are `password`.
     fn field_name_match(&self, name: &str, parent: &str, buf: &mut Spellings) -> NameMatch {
-        let found = self.name_match(name, parent, buf);
+        let mut found = self.name_match(name, parent, buf);
         if found == NameMatch::None && memchr::memchr2(b'%', b'\\', name.as_bytes()).is_some() {
-            return decoded_name_match(self, name, parent, buf);
+            found = decoded_name_match(self, name, parent, buf);
+        }
+        // A credential word before a `:` or `=` in a name names it whole, as the text layer
+        // reads `"passcode=word":` as one key.
+        if found == NameMatch::None {
+            for at in memchr::memchr2_iter(b':', b'=', name.as_bytes()) {
+                if self.name_match(&name[..at], "", buf) != NameMatch::None {
+                    return NameMatch::Term;
+                }
+            }
         }
         found
     }

@@ -1086,10 +1086,6 @@ fn check(case: &Case) -> Vec<Broken> {
 /// The leak class a known failure belongs to, while its fix is open.
 fn open_class(case: &Case, broken: &Broken) -> Option<u8> {
     let leak = matches!(broken.prop, Prop::Leak | Prop::Break);
-    let inner_sep = case.key.written.contains(['=', ':']);
-    if case.structured(broken.entry) && inner_sep {
-        return Some(6);
-    }
     if leak && case.term == "bearer" {
         return Some(9);
     }
@@ -1291,7 +1287,6 @@ fn class_5_a_closing_code_before_punctuation_stays() {
 /// A structured key holding `=` masks its value as the text layer does, and
 /// a second scrub changes nothing.
 #[test]
-#[ignore = "leak class 6, fixed by the scrub builder"]
 fn class_6_a_structured_key_holding_a_separator_masks_its_value() {
     let [a, b] = SECRETS;
     let input = format!(r#"{{"passcode=word":"{a}\t{b}=aaabbh=cidefjklg"}}"#);
