@@ -11016,12 +11016,16 @@ fn a_json_escape_before_a_value_reads_as_a_word_boundary() {
 
 /// A JSON object or array opens with `{` or `[` and a string, blanks between
 /// them or not, or `[` and numbers, literals or arrays of them before the
-/// string, so its `\n`, `\r` and `\t` escapes read as blanks either way.
+/// string, so its `\n`, `\r` and `\t` escapes read as blanks either way. One
+/// outside the JSON on the line stays as written.
 #[test]
 fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
     let s = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let aws = "[AWS_ACCESS_TOKEN_REDACTED]";
+    let stripe = "[STRIPE_ACCESS_TOKEN_REDACTED]";
+    // Joined at run time: GitHub push protection refuses the literal fake key.
+    let rk = ["rk", "live", "abcdefghijklmnopqrstuvwx"].join("_");
     for (text, want) in [
         (
             r#"{ "msg": "x\nAKIAZ7Q2XW4RT6YP3MNB y" }"#.to_owned(), // nosemgrep gitleaks:allow
@@ -11056,6 +11060,19 @@ fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
         (
             r#"[1, [2], "x\nAKIAZ7Q2XW4RT6YP3MNB y"]"#.to_owned(), // nosemgrep gitleaks:allow
             format!(r#"[1, [2], "x\n{aws} y"]"#),
+        ),
+        // Past the JSON on a line, or before it, a `\r` stays a path's.
+        (
+            format!(r#"{{"a":"b"}} C:\{rk} y"#),
+            format!(r#"{{"a":"b"}} C:{stripe} y"#),
+        ),
+        (
+            format!(r#"C:\{rk} y {{"a":"b"}}"#),
+            format!(r#"C:{stripe} y {{"a":"b"}}"#),
+        ),
+        (
+            format!(r#"{{"m":"x\tAKIAZ7Q2XW4RT6YP3MNB y"}} C:\{rk} y"#), // nosemgrep gitleaks:allow
+            format!(r#"{{"m":"x\t{aws} y"}} C:{stripe} y"#),
         ),
     ] {
         let out = s

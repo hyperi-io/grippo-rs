@@ -163,13 +163,14 @@ fn code_ending(bytes: &[u8]) -> usize {
 }
 
 /// What a shadow blanks in `bytes`, in order: each terminal code, as
-/// [`code_len`] reads one, and in a text holding JSON each `\n`, `\r` or `\t`
-/// escape, whose letter would sit against the word after it. A plain-text
-/// `C:\temp` keeps its `\t`, so no word after a `\` loses its first letter.
+/// [`code_len`] reads one, and inside JSON each `\n`, `\r` or `\t` escape,
+/// whose letter would sit against the word after it. A plain-text `C:\temp`
+/// keeps its `\t`, beside JSON on its line or not, so no word after a `\`
+/// loses its first letter.
 fn blanks(bytes: &[u8]) -> impl Iterator<Item = Range<usize>> {
     let mut hits = memchr::memchr2_iter(0x1b, b'\\', bytes);
     let mut at = 0;
-    let mut json = None;
+    let mut json = JsonSpans::new(bytes);
     std::iter::from_fn(move || {
         // One search over the text, so a path full of `\` costs no restart at each.
         for i in hits.by_ref() {
@@ -196,9 +197,7 @@ fn blanks(bytes: &[u8]) -> impl Iterator<Item = Range<usize>> {
                 at = last + len;
                 return Some(last..at);
             }
-            if matches!(bytes.get(at), Some(b'n' | b'r' | b't'))
-                && *json.get_or_insert_with(|| holds_json(bytes))
-            {
+            if matches!(bytes.get(at), Some(b'n' | b'r' | b't')) && json.holds(last) {
                 at += 1;
                 return Some(last..at);
             }
@@ -207,18 +206,86 @@ fn blanks(bytes: &[u8]) -> impl Iterator<Item = Range<usize>> {
     })
 }
 
-/// Whether `bytes` holds a JSON object or array with a string in it, as `{"`,
-/// `["`, either with blanks before the `"`, or `[` and numbers, literals or
-/// arrays of them before it, as `[1, "` and `[[], "` open.
+/// Whether `bytes` holds JSON, as [`json_start`] finds it.
 fn holds_json(bytes: &[u8]) -> bool {
-    let mut from = 0;
+    json_start(bytes, 0).is_some()
+}
+
+/// Where the first JSON object or array with a string in it opens at or after
+/// `from`: `{"`, `["`, either with blanks before the `"`, or `[` and numbers,
+/// literals or arrays of them before it, as `[1, "` and `[[], "` open.
+fn json_start(bytes: &[u8], mut from: usize) -> Option<usize> {
     while let Some(found) = memchr::memchr2(b'{', b'[', &bytes[from..]) {
         match string_after(bytes, from + found) {
-            Ok(()) => return true,
+            Ok(()) => return Some(from + found),
             Err(stop) => from = stop,
         }
     }
-    false
+    None
+}
+
+/// Where the JSON object or array opening at `open` ends: past its close, or
+/// at the end of `bytes` when it never closes.
+fn json_end(bytes: &[u8], open: usize) -> usize {
+    let mut depth = 0_usize;
+    let mut at = open;
+    while let Some(&b) = bytes.get(at) {
+        match b {
+            b'"' => at = string_close(bytes, at + 1),
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return at + 1;
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    bytes.len()
+}
+
+/// Where the JSON string whose text starts at `from` closes: its unescaped
+/// `"`, or the end of `bytes`.
+fn string_close(bytes: &[u8], mut from: usize) -> usize {
+    while let Some(found) = memchr::memchr2(b'"', b'\\', &bytes[from..]) {
+        let at = from + found;
+        if bytes[at] == b'"' {
+            return at;
+        }
+        from = at + 2;
+        if from >= bytes.len() {
+            break;
+        }
+    }
+    bytes.len()
+}
+
+/// The JSON objects and arrays of a text, found in order as [`blanks`] asks
+/// of later places, so the text is read once.
+struct JsonSpans<'b> {
+    bytes: &'b [u8],
+    /// The last one found, or an empty span at the end once there are no more.
+    span: Range<usize>,
+}
+
+impl<'b> JsonSpans<'b> {
+    const fn new(bytes: &'b [u8]) -> Self {
+        Self { bytes, span: 0..0 }
+    }
+
+    /// Whether `at`, at or past every place asked before, sits inside JSON.
+    fn holds(&mut self, at: usize) -> bool {
+        while self.span.end <= at {
+            let Some(open) = json_start(self.bytes, self.span.end) else {
+                self.span = self.bytes.len()..self.bytes.len();
+                break;
+            };
+            self.span = open..json_end(self.bytes, open);
+        }
+        self.span.contains(&at)
+    }
 }
 
 /// Reads on from the `{` or `[` at `open` to its first string, through the
