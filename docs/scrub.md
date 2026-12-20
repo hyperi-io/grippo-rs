@@ -766,6 +766,7 @@ These pass through the default policy.
 - A bare key ending in more than four ASCII marks, in a `\`, or in a quote, `,`, `;`, `&`, `/` or opening bracket.
 - A key in brackets before `:` where a word sits against the opening bracket, as `Login(password): x` has, because syslog's `sshd[812]:` reads the same way.
 - A credential word in a quoted key with a blank after the key's inner `:`, as `{"my pass: word":"x"}` has, which reads as the prose `Did not pass: quality` does.
+- A certificate's hash, as `certificate-hash` and `cert_hash` name it. It's the certificate's public thumbprint, not a secret.
 
 ## Separators, escapes and terms
 
