@@ -3170,9 +3170,11 @@ const fn opens_quote(c: char) -> bool {
 /// The text of a value at `at` that opens with an even run of `\` and a `"`, as
 /// `\\"x\\"` does in text that escapes JSON held in a string twice: from past
 /// that `"` to the run that closes it on its line, the opening's run after any
-/// escaped `\`. `None` for any other value, and where a quote with a shorter
-/// run comes first, which closes a string around this one, as the `"` after
-/// `\\` does in `"a=\\", "b":"c\\"`, where `\\` is an escaped `\`.
+/// escaped `\`. Where a quote with a shorter run comes first, it closes a
+/// string around this one, and an unclosed value runs to it. `None` for any
+/// other value, and where JSON's own syntax follows the opening, as the `, `
+/// after `"a=\\"` does in `"a=\\", "b":"c"`, where `\\` is an escaped `\`
+/// before the string's close.
 fn doubled_quoted_value(text: &str, at: usize) -> Option<Range<usize>> {
     let bytes = text.as_bytes();
     let run = bytes[at..].iter().take_while(|&&b| b == b'\\').count();
@@ -3184,7 +3186,9 @@ fn doubled_quoted_value(text: &str, at: usize) -> Option<Range<usize>> {
     for quote in memchr::memchr_iter(b'"', &bytes[open..line_end]).map(|i| open + i) {
         let closing = backslash_run(&bytes[open..quote]);
         if closing < run {
-            return None;
+            let follows = bytes[skip_space(bytes, open).min(line_end)..line_end].first();
+            return (!matches!(follows, None | Some(b',' | b'}' | b']' | b':')))
+                .then(|| open..quote - closing);
         }
         if (closing - run).is_multiple_of(2 * run) {
             return Some(open..quote - run);

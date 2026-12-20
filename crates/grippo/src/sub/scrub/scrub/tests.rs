@@ -11190,6 +11190,15 @@ fn a_quoted_key_runs_to_its_own_quote_and_reads_its_own_separator() {
             r#"{"outer":"{\\"password\\":\\"ab\\\\\\"}"}"#.to_owned(),
             format!(r#"{{"outer":"{{\\"password\\":\\"{M}\\"}}"}}"#),
         ),
+        // An unclosed `\\"` value runs to the quote closing the string around it.
+        (
+            format!(r#"{{"msg":"password: \\"{v} more"}}"#),
+            format!(r#"{{"msg":"password: \\"{M}"}}"#),
+        ),
+        (
+            format!(r#"{{"msg":"password: \\"{v}", "other":"visible"}}"#),
+            format!(r#"{{"msg":"password: \\"{M}", "other":"visible"}}"#),
+        ),
     ] {
         assert_eq!(text(&line).as_deref(), Some(want.as_str()), "{line:?}");
         assert_eq!(text(&want), None, "{want:?}");
