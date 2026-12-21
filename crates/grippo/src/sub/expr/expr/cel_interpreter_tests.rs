@@ -5271,6 +5271,7 @@ fn value_reads_suffice(text: &str, record: &Json, options: &Options) -> usize {
 }
 
 /// Options the scalo-py classifier compiles its rules with, cel behind them.
+#[cfg(feature = "expr-cel")]
 fn classifier_options() -> Options {
     Options {
         root_presence: true,
@@ -5284,6 +5285,7 @@ fn classifier_options() -> Options {
 /// Each scalo-py rule reads the fields the fixture lists for it, in that
 /// order, whichever engine runs it. A lowered rule's fields are the names it
 /// writes, each once.
+#[cfg(feature = "expr-cel")]
 #[test]
 fn reads_lists_the_fields_each_classifier_rule_reads() {
     let path = crate::sub::expr::shared_tests::repo()
@@ -5345,6 +5347,7 @@ fn reads_lists_the_fields_each_classifier_rule_reads() {
 /// once, a nested `has()` by its whole path, a computed index ending the
 /// path before it, a comprehension's own name left out, and a value
 /// expression on either engine.
+#[cfg(feature = "expr-cel")]
 #[test]
 fn reads_lists_each_path_once_and_stops_at_a_computed_index() {
     let options = classifier_options();
