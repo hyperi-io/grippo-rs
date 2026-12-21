@@ -6295,13 +6295,30 @@ mod js_dialect {
             "/(a*)+/",
             "/(?:a?){2,}/",
             "/(a*?){1,3}/",
+            r"/(?![\b][\d.] $|[é-ÿ].s+?\w*)(?:(?:[abc]??)?)/",
+            "/(?:a??)?/",
+            "/(|a)?/",
+            "/(?:a*|b)?/",
+            "/(?:a?b??)?/",
+            "/(a*?)??/",
         ] {
             let Err(BuildError::Dialect { hint, .. }) = js(pattern) else {
                 panic!("{pattern:?} should be refused by name");
             };
             assert!(hint.contains("can match empty"), "{pattern:?}: {hint}");
         }
-        for pattern in ["/(a*)?/", "/(a*){2}/", "/(a+)*/", "/(?:a|b)*/"] {
+        for pattern in [
+            "/(a*)?/",
+            "/(a*){2}/",
+            "/(a+)*/",
+            "/(?:a|b)*/",
+            "/(?:a|)?/",
+            "/(?:a?b?)?/",
+            r"/(\d*)??/",
+            "/(?:ab|a?)?/",
+            "/(a??b)?/",
+            "/(a??){1}/",
+        ] {
             assert!(js(pattern).is_ok(), "{pattern:?}");
         }
     }

@@ -82,12 +82,13 @@ pub(super) fn syntax(pattern: &str) -> Result<Read, &'static str> {
 }
 
 /// Why a repeated group that can match empty is refused.
-const EMPTY_ITERATION: &str = "a group repeated more than once that can match empty, where \
-     JavaScript rejects an iteration that matches nothing and backtracks into a longer one: \
-     make the group need a character";
+const EMPTY_ITERATION: &str = "a group repeated more than once that can match empty, or an \
+     optional one that prefers empty, where JavaScript rejects an iteration that matches \
+     nothing and backtracks into a longer one: make the group need a character";
 
-/// Refuse a pattern with a repeat that may run more than its minimum over a
-/// body that can match empty.
+/// Refuse a pattern with a repeat that may run more than once over a body that
+/// can match empty, or an optional repeat whose body tries empty before a longer
+/// match.
 fn check_empty_iteration(text: &str) -> Result<(), &'static str> {
     let proxy = super::pcre::proxy_of(text);
     let hir = regex_syntax::ParserBuilder::new()
@@ -105,13 +106,37 @@ fn repeats_empty(hir: &regex_syntax::hir::Hir) -> bool {
     use regex_syntax::hir::HirKind;
     match hir.kind() {
         HirKind::Repetition(r) => {
+            let empty = r.sub.properties().minimum_len().is_none_or(|n| n == 0);
             let more = r.max.is_none_or(|m| m > r.min.max(1));
-            (more && r.sub.properties().minimum_len().is_none_or(|n| n == 0))
-                || repeats_empty(&r.sub)
+            let optional = r.max.is_none_or(|m| m > r.min);
+            (empty && (more || (optional && !empty_last(&r.sub)))) || repeats_empty(&r.sub)
         }
         HirKind::Capture(c) => repeats_empty(&c.sub),
         HirKind::Concat(parts) | HirKind::Alternation(parts) => parts.iter().any(repeats_empty),
         HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) | HirKind::Look(_) => false,
+    }
+}
+
+/// Whether a backtracking search of `hir` tries its empty match, if it has one,
+/// only after every longer match, so rejecting that empty iteration leaves no
+/// other match to fall back on.
+fn empty_last(hir: &regex_syntax::hir::Hir) -> bool {
+    use regex_syntax::hir::HirKind;
+    let can_be_empty = |h: &regex_syntax::hir::Hir| h.properties().minimum_len() == Some(0);
+    if !can_be_empty(hir) || hir.properties().maximum_len() == Some(0) {
+        return true;
+    }
+    match hir.kind() {
+        HirKind::Repetition(r) => r.greedy && empty_last(&r.sub),
+        HirKind::Capture(c) => empty_last(&c.sub),
+        HirKind::Concat(parts) => parts.iter().all(empty_last),
+        HirKind::Alternation(branches) => {
+            let (last, earlier) = branches
+                .split_last()
+                .map_or((None, &[][..]), |(l, e)| (Some(l), e));
+            earlier.iter().all(|b| !can_be_empty(b)) && last.is_none_or(empty_last)
+        }
+        HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) | HirKind::Look(_) => true,
     }
 }
 
