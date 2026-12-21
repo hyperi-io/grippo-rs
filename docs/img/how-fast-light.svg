@@ -1,30 +1,30 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="916" viewBox="0 0 900 916" role="img" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="954" viewBox="0 0 900 954" role="img" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
 <title>grippo against the alternative, fewer instructions</title>
-<rect width="900" height="916" fill="#FFFFFF"/>
-<line x1="350.0" y1="16" x2="350.0" y2="852" stroke="#949494" stroke-width="1"/>
-<text x="350.0" y="870" text-anchor="middle" font-size="12" fill="#767676">1x</text>
-<line x1="432.7" y1="16" x2="432.7" y2="852" stroke="#949494" stroke-width="1"/>
-<text x="432.7" y="870" text-anchor="middle" font-size="12" fill="#767676">2x</text>
-<line x1="542.0" y1="16" x2="542.0" y2="852" stroke="#949494" stroke-width="1"/>
-<text x="542.0" y="870" text-anchor="middle" font-size="12" fill="#767676">5x</text>
-<line x1="624.6" y1="16" x2="624.6" y2="852" stroke="#949494" stroke-width="1"/>
-<text x="624.6" y="870" text-anchor="middle" font-size="12" fill="#767676">10x</text>
-<line x1="707.3" y1="16" x2="707.3" y2="852" stroke="#949494" stroke-width="1"/>
-<text x="707.3" y="870" text-anchor="middle" font-size="12" fill="#767676">20x</text>
-<line x1="790.0" y1="16" x2="790.0" y2="852" stroke="#949494" stroke-width="1"/>
-<text x="790.0" y="870" text-anchor="middle" font-size="12" fill="#767676">40x</text>
-<line x1="350.0" y1="16" x2="350.0" y2="852" stroke="#000647" stroke-width="1.5"/>
-<text x="570.0" y="894" text-anchor="middle" font-size="12" fill="#767676">Fewer instructions than the alternative (log scale, 1x is equal)</text>
+<rect width="900" height="954" fill="#FFFFFF"/>
+<line x1="350.0" y1="16" x2="350.0" y2="890" stroke="#949494" stroke-width="1"/>
+<text x="350.0" y="908" text-anchor="middle" font-size="12" fill="#767676">1x</text>
+<line x1="432.7" y1="16" x2="432.7" y2="890" stroke="#949494" stroke-width="1"/>
+<text x="432.7" y="908" text-anchor="middle" font-size="12" fill="#767676">2x</text>
+<line x1="542.0" y1="16" x2="542.0" y2="890" stroke="#949494" stroke-width="1"/>
+<text x="542.0" y="908" text-anchor="middle" font-size="12" fill="#767676">5x</text>
+<line x1="624.6" y1="16" x2="624.6" y2="890" stroke="#949494" stroke-width="1"/>
+<text x="624.6" y="908" text-anchor="middle" font-size="12" fill="#767676">10x</text>
+<line x1="707.3" y1="16" x2="707.3" y2="890" stroke="#949494" stroke-width="1"/>
+<text x="707.3" y="908" text-anchor="middle" font-size="12" fill="#767676">20x</text>
+<line x1="790.0" y1="16" x2="790.0" y2="890" stroke="#949494" stroke-width="1"/>
+<text x="790.0" y="908" text-anchor="middle" font-size="12" fill="#767676">40x</text>
+<line x1="350.0" y1="16" x2="350.0" y2="890" stroke="#000647" stroke-width="1.5"/>
+<text x="570.0" y="932" text-anchor="middle" font-size="12" fill="#767676">Fewer instructions than the alternative (log scale, 1x is equal)</text>
 <text x="336" y="32.0" text-anchor="end" font-size="13" fill="#000647">Run a stock grok pattern (^%{NAME}$)</text>
 <text x="336" y="47.0" text-anchor="end" font-size="11.5" fill="#767676">against the grok crate</text>
-<line x1="350.0" y1="35.0" x2="784.9" y2="35.0" stroke="#0072B2" stroke-width="2"/>
-<circle cx="784.9" cy="35.0" r="5" fill="#0072B2"/>
-<text x="795.9" y="39.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">38.3x</text>
+<line x1="350.0" y1="35.0" x2="783.2" y2="35.0" stroke="#0072B2" stroke-width="2"/>
+<circle cx="783.2" cy="35.0" r="5" fill="#0072B2"/>
+<text x="794.2" y="39.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">37.8x</text>
 <text x="336" y="70.0" text-anchor="end" font-size="13" fill="#000647">Run a grok pattern</text>
 <text x="336" y="85.0" text-anchor="end" font-size="11.5" fill="#767676">against the grok crate</text>
-<line x1="350.0" y1="73.0" x2="709.2" y2="73.0" stroke="#0072B2" stroke-width="2"/>
-<circle cx="709.2" cy="73.0" r="5" fill="#0072B2"/>
-<text x="720.2" y="77.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">20.3x</text>
+<line x1="350.0" y1="73.0" x2="708.9" y2="73.0" stroke="#0072B2" stroke-width="2"/>
+<circle cx="708.9" cy="73.0" r="5" fill="#0072B2"/>
+<text x="719.9" y="77.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">20.3x</text>
 <text x="336" y="108.0" text-anchor="end" font-size="13" fill="#000647">Read W3C log lines</text>
 <text x="336" y="123.0" text-anchor="end" font-size="11.5" fill="#767676">against the csv crate</text>
 <line x1="350.0" y1="111.0" x2="667.8" y2="111.0" stroke="#0072B2" stroke-width="2"/>
@@ -35,94 +35,99 @@
 <line x1="350.0" y1="149.0" x2="645.1" y2="149.0" stroke="#0072B2" stroke-width="2"/>
 <circle cx="645.1" cy="149.0" r="5" fill="#0072B2"/>
 <text x="656.1" y="153.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">11.9x</text>
-<text x="336" y="184.0" text-anchor="end" font-size="13" fill="#000647">Split a stream into records</text>
-<text x="336" y="199.0" text-anchor="end" font-size="11.5" fill="#767676">against serde_json</text>
-<line x1="350.0" y1="187.0" x2="551.9" y2="187.0" stroke="#0072B2" stroke-width="2"/>
-<circle cx="551.9" cy="187.0" r="5" fill="#0072B2"/>
-<text x="562.9" y="191.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">5.4x</text>
-<text x="336" y="222.0" text-anchor="end" font-size="13" fill="#000647">Read CSV</text>
-<text x="336" y="237.0" text-anchor="end" font-size="11.5" fill="#767676">against the csv crate</text>
-<line x1="350.0" y1="225.0" x2="547.9" y2="225.0" stroke="#0072B2" stroke-width="2"/>
-<circle cx="547.9" cy="225.0" r="5" fill="#0072B2"/>
-<text x="558.9" y="229.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">5.3x</text>
-<text x="336" y="260.0" text-anchor="end" font-size="13" fill="#000647">Run a stock grok pattern (^%{NAME}$)</text>
-<text x="336" y="275.0" text-anchor="end" font-size="11.5" fill="#767676">against regex captures</text>
-<line x1="350.0" y1="263.0" x2="504.9" y2="263.0" stroke="#0072B2" stroke-width="2"/>
-<circle cx="504.9" cy="263.0" r="5" fill="#0072B2"/>
-<text x="515.9" y="267.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">3.7x</text>
-<text x="336" y="298.0" text-anchor="end" font-size="13" fill="#000647">Write parsed fields as JSON</text>
-<text x="336" y="313.0" text-anchor="end" font-size="11.5" fill="#767676">against serde_json Value built by hand</text>
-<line x1="350.0" y1="301.0" x2="499.7" y2="301.0" stroke="#0072B2" stroke-width="2"/>
-<circle cx="499.7" cy="301.0" r="5" fill="#0072B2"/>
-<text x="510.7" y="305.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">3.5x</text>
-<text x="336" y="336.0" text-anchor="end" font-size="13" fill="#000647">Parse a timestamp</text>
-<text x="336" y="351.0" text-anchor="end" font-size="11.5" fill="#767676">against chrono</text>
-<line x1="350.0" y1="339.0" x2="499.4" y2="339.0" stroke="#0072B2" stroke-width="2"/>
-<circle cx="499.4" cy="339.0" r="5" fill="#0072B2"/>
-<text x="510.4" y="343.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">3.5x</text>
-<text x="336" y="374.0" text-anchor="end" font-size="13" fill="#000647">Split a stream into records</text>
-<text x="336" y="389.0" text-anchor="end" font-size="11.5" fill="#767676">against rmp-serde</text>
-<line x1="350.0" y1="377.0" x2="474.0" y2="377.0" stroke="#0072B2" stroke-width="2"/>
-<circle cx="474.0" cy="377.0" r="5" fill="#0072B2"/>
-<text x="485.0" y="381.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">2.8x</text>
-<text x="336" y="412.0" text-anchor="end" font-size="13" fill="#000647">Run a grok pattern</text>
-<text x="336" y="427.0" text-anchor="end" font-size="11.5" fill="#767676">against regex captures</text>
-<line x1="350.0" y1="415.0" x2="464.0" y2="415.0" stroke="#0072B2" stroke-width="2"/>
-<circle cx="464.0" cy="415.0" r="5" fill="#0072B2"/>
-<text x="475.0" y="419.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">2.6x</text>
-<text x="336" y="450.0" text-anchor="end" font-size="13" fill="#000647">Parse a timestamp</text>
-<text x="336" y="465.0" text-anchor="end" font-size="11.5" fill="#767676">against jiff</text>
-<line x1="350.0" y1="453.0" x2="451.5" y2="453.0" stroke="#0072B2" stroke-width="2"/>
-<circle cx="451.5" cy="453.0" r="5" fill="#0072B2"/>
-<text x="462.5" y="457.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">2.3x</text>
-<text x="336" y="488.0" text-anchor="end" font-size="13" fill="#000647">Run a list of grok patterns</text>
-<text x="336" y="503.0" text-anchor="end" font-size="11.5" fill="#767676">against one regex a pattern</text>
-<line x1="350.0" y1="491.0" x2="449.6" y2="491.0" stroke="#0072B2" stroke-width="2"/>
-<circle cx="449.6" cy="491.0" r="5" fill="#0072B2"/>
-<text x="460.6" y="495.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">2.3x</text>
-<text x="336" y="526.0" text-anchor="end" font-size="13" fill="#000647">Find any of a word list</text>
-<text x="336" y="541.0" text-anchor="end" font-size="11.5" fill="#767676">against a regex alternation</text>
-<line x1="350.0" y1="529.0" x2="448.5" y2="529.0" stroke="#0072B2" stroke-width="2"/>
-<circle cx="448.5" cy="529.0" r="5" fill="#0072B2"/>
-<text x="459.5" y="533.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">2.3x</text>
-<text x="336" y="564.0" text-anchor="end" font-size="13" fill="#000647">Filter JSON records with a CEL expression</text>
-<text x="336" y="579.0" text-anchor="end" font-size="11.5" fill="#767676">against hand-written sonic-rs reads</text>
-<line x1="350.0" y1="567.0" x2="430.7" y2="567.0" stroke="#0072B2" stroke-width="2"/>
-<circle cx="430.7" cy="567.0" r="5" fill="#0072B2"/>
-<text x="441.7" y="571.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">2.0x</text>
-<text x="336" y="602.0" text-anchor="end" font-size="13" fill="#000647">Find any of a word list</text>
-<text x="336" y="617.0" text-anchor="end" font-size="11.5" fill="#767676">against aho-corasick</text>
-<line x1="350.0" y1="605.0" x2="426.8" y2="605.0" stroke="#0072B2" stroke-width="2"/>
-<circle cx="426.8" cy="605.0" r="5" fill="#0072B2"/>
-<text x="437.8" y="609.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">1.9x</text>
-<text x="336" y="640.0" text-anchor="end" font-size="13" fill="#000647">Match a regex</text>
-<text x="336" y="655.0" text-anchor="end" font-size="11.5" fill="#767676">against the regex crate</text>
-<line x1="350.0" y1="643.0" x2="416.6" y2="643.0" stroke="#0072B2" stroke-width="2"/>
-<circle cx="416.6" cy="643.0" r="5" fill="#0072B2"/>
-<text x="427.6" y="647.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">1.7x</text>
-<text x="336" y="678.0" text-anchor="end" font-size="13" fill="#000647">Read a decimal number</text>
-<text x="336" y="693.0" text-anchor="end" font-size="11.5" fill="#767676">against str::parse</text>
-<line x1="350.0" y1="681.0" x2="415.4" y2="681.0" stroke="#0072B2" stroke-width="2"/>
-<circle cx="415.4" cy="681.0" r="5" fill="#0072B2"/>
-<text x="426.4" y="685.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">1.7x</text>
+<text x="336" y="184.0" text-anchor="end" font-size="13" fill="#000647">Filter JSON records with a CEL expression</text>
+<text x="336" y="199.0" text-anchor="end" font-size="11.5" fill="#767676">against the cel crate's interpreter</text>
+<line x1="350.0" y1="187.0" x2="590.8" y2="187.0" stroke="#0072B2" stroke-width="2"/>
+<circle cx="590.8" cy="187.0" r="5" fill="#0072B2"/>
+<text x="601.8" y="191.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">7.5x</text>
+<text x="336" y="222.0" text-anchor="end" font-size="13" fill="#000647">Split a stream into records</text>
+<text x="336" y="237.0" text-anchor="end" font-size="11.5" fill="#767676">against serde_json</text>
+<line x1="350.0" y1="225.0" x2="563.3" y2="225.0" stroke="#0072B2" stroke-width="2"/>
+<circle cx="563.3" cy="225.0" r="5" fill="#0072B2"/>
+<text x="574.3" y="229.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">6.0x</text>
+<text x="336" y="260.0" text-anchor="end" font-size="13" fill="#000647">Read CSV</text>
+<text x="336" y="275.0" text-anchor="end" font-size="11.5" fill="#767676">against the csv crate</text>
+<line x1="350.0" y1="263.0" x2="553.5" y2="263.0" stroke="#0072B2" stroke-width="2"/>
+<circle cx="553.5" cy="263.0" r="5" fill="#0072B2"/>
+<text x="564.5" y="267.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">5.5x</text>
+<text x="336" y="298.0" text-anchor="end" font-size="13" fill="#000647">Run a stock grok pattern (^%{NAME}$)</text>
+<text x="336" y="313.0" text-anchor="end" font-size="11.5" fill="#767676">against regex captures</text>
+<line x1="350.0" y1="301.0" x2="503.3" y2="301.0" stroke="#0072B2" stroke-width="2"/>
+<circle cx="503.3" cy="301.0" r="5" fill="#0072B2"/>
+<text x="514.3" y="305.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">3.6x</text>
+<text x="336" y="336.0" text-anchor="end" font-size="13" fill="#000647">Write parsed fields as JSON</text>
+<text x="336" y="351.0" text-anchor="end" font-size="11.5" fill="#767676">against serde_json Value built by hand</text>
+<line x1="350.0" y1="339.0" x2="499.6" y2="339.0" stroke="#0072B2" stroke-width="2"/>
+<circle cx="499.6" cy="339.0" r="5" fill="#0072B2"/>
+<text x="510.6" y="343.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">3.5x</text>
+<text x="336" y="374.0" text-anchor="end" font-size="13" fill="#000647">Parse a timestamp</text>
+<text x="336" y="389.0" text-anchor="end" font-size="11.5" fill="#767676">against chrono</text>
+<line x1="350.0" y1="377.0" x2="499.3" y2="377.0" stroke="#0072B2" stroke-width="2"/>
+<circle cx="499.3" cy="377.0" r="5" fill="#0072B2"/>
+<text x="510.3" y="381.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">3.5x</text>
+<text x="336" y="412.0" text-anchor="end" font-size="13" fill="#000647">Split a stream into records</text>
+<text x="336" y="427.0" text-anchor="end" font-size="11.5" fill="#767676">against rmp-serde</text>
+<line x1="350.0" y1="415.0" x2="474.2" y2="415.0" stroke="#0072B2" stroke-width="2"/>
+<circle cx="474.2" cy="415.0" r="5" fill="#0072B2"/>
+<text x="485.2" y="419.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">2.8x</text>
+<text x="336" y="450.0" text-anchor="end" font-size="13" fill="#000647">Run a grok pattern</text>
+<text x="336" y="465.0" text-anchor="end" font-size="11.5" fill="#767676">against regex captures</text>
+<line x1="350.0" y1="453.0" x2="463.6" y2="453.0" stroke="#0072B2" stroke-width="2"/>
+<circle cx="463.6" cy="453.0" r="5" fill="#0072B2"/>
+<text x="474.6" y="457.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">2.6x</text>
+<text x="336" y="488.0" text-anchor="end" font-size="13" fill="#000647">Parse a timestamp</text>
+<text x="336" y="503.0" text-anchor="end" font-size="11.5" fill="#767676">against jiff</text>
+<line x1="350.0" y1="491.0" x2="451.5" y2="491.0" stroke="#0072B2" stroke-width="2"/>
+<circle cx="451.5" cy="491.0" r="5" fill="#0072B2"/>
+<text x="462.5" y="495.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">2.3x</text>
+<text x="336" y="526.0" text-anchor="end" font-size="13" fill="#000647">Run a list of grok patterns</text>
+<text x="336" y="541.0" text-anchor="end" font-size="11.5" fill="#767676">against one regex a pattern</text>
+<line x1="350.0" y1="529.0" x2="449.2" y2="529.0" stroke="#0072B2" stroke-width="2"/>
+<circle cx="449.2" cy="529.0" r="5" fill="#0072B2"/>
+<text x="460.2" y="533.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">2.3x</text>
+<text x="336" y="564.0" text-anchor="end" font-size="13" fill="#000647">Find any of a word list</text>
+<text x="336" y="579.0" text-anchor="end" font-size="11.5" fill="#767676">against a regex alternation</text>
+<line x1="350.0" y1="567.0" x2="448.5" y2="567.0" stroke="#0072B2" stroke-width="2"/>
+<circle cx="448.5" cy="567.0" r="5" fill="#0072B2"/>
+<text x="459.5" y="571.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">2.3x</text>
+<text x="336" y="602.0" text-anchor="end" font-size="13" fill="#000647">Filter JSON records with a CEL expression</text>
+<text x="336" y="617.0" text-anchor="end" font-size="11.5" fill="#767676">against hand-written sonic-rs reads</text>
+<line x1="350.0" y1="605.0" x2="439.5" y2="605.0" stroke="#0072B2" stroke-width="2"/>
+<circle cx="439.5" cy="605.0" r="5" fill="#0072B2"/>
+<text x="450.5" y="609.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">2.1x</text>
+<text x="336" y="640.0" text-anchor="end" font-size="13" fill="#000647">Find any of a word list</text>
+<text x="336" y="655.0" text-anchor="end" font-size="11.5" fill="#767676">against aho-corasick</text>
+<line x1="350.0" y1="643.0" x2="426.8" y2="643.0" stroke="#0072B2" stroke-width="2"/>
+<circle cx="426.8" cy="643.0" r="5" fill="#0072B2"/>
+<text x="437.8" y="647.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">1.9x</text>
+<text x="336" y="678.0" text-anchor="end" font-size="13" fill="#000647">Match a regex</text>
+<text x="336" y="693.0" text-anchor="end" font-size="11.5" fill="#767676">against the regex crate</text>
+<line x1="350.0" y1="681.0" x2="419.9" y2="681.0" stroke="#0072B2" stroke-width="2"/>
+<circle cx="419.9" cy="681.0" r="5" fill="#0072B2"/>
+<text x="430.9" y="685.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">1.8x</text>
 <text x="336" y="716.0" text-anchor="end" font-size="13" fill="#000647">Pick a matching CEL rule (first and matching)</text>
 <text x="336" y="731.0" text-anchor="end" font-size="11.5" fill="#767676">against hand-written sonic-rs reads and HashMap lookups</text>
-<line x1="350.0" y1="719.0" x2="411.7" y2="719.0" stroke="#0072B2" stroke-width="2"/>
-<circle cx="411.7" cy="719.0" r="5" fill="#0072B2"/>
-<text x="422.7" y="723.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">1.7x</text>
-<text x="336" y="754.0" text-anchor="end" font-size="13" fill="#000647">Read a user agent</text>
-<text x="336" y="769.0" text-anchor="end" font-size="11.5" fill="#767676">against ua-parser</text>
-<line x1="350.0" y1="757.0" x2="374.1" y2="757.0" stroke="#0072B2" stroke-width="2"/>
-<circle cx="374.1" cy="757.0" r="5" fill="#0072B2"/>
-<text x="385.1" y="761.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">1.2x</text>
-<text x="336" y="792.0" text-anchor="end" font-size="13" fill="#000647">Read HTTP headers (no body)</text>
-<text x="336" y="807.0" text-anchor="end" font-size="11.5" fill="#767676">against httparse</text>
-<line x1="350.0" y1="795.0" x2="369.7" y2="795.0" stroke="#0072B2" stroke-width="2"/>
-<circle cx="369.7" cy="795.0" r="5" fill="#0072B2"/>
-<text x="380.7" y="799.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">1.2x</text>
-<text x="336" y="830.0" text-anchor="end" font-size="13" fill="#000647">Read INI, TOML, MessagePack or protobuf</text>
-<text x="336" y="845.0" text-anchor="end" font-size="11.5" fill="#767676">against the crate grippo wraps for each</text>
-<line x1="350.0" y1="833.0" x2="352.1" y2="833.0" stroke="#0072B2" stroke-width="2"/>
-<circle cx="352.1" cy="833.0" r="5" fill="#0072B2"/>
-<text x="363.1" y="837.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">about 1x</text>
+<line x1="350.0" y1="719.0" x2="416.0" y2="719.0" stroke="#0072B2" stroke-width="2"/>
+<circle cx="416.0" cy="719.0" r="5" fill="#0072B2"/>
+<text x="427.0" y="723.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">1.7x</text>
+<text x="336" y="754.0" text-anchor="end" font-size="13" fill="#000647">Read a decimal number</text>
+<text x="336" y="769.0" text-anchor="end" font-size="11.5" fill="#767676">against str::parse</text>
+<line x1="350.0" y1="757.0" x2="415.4" y2="757.0" stroke="#0072B2" stroke-width="2"/>
+<circle cx="415.4" cy="757.0" r="5" fill="#0072B2"/>
+<text x="426.4" y="761.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">1.7x</text>
+<text x="336" y="792.0" text-anchor="end" font-size="13" fill="#000647">Read a user agent</text>
+<text x="336" y="807.0" text-anchor="end" font-size="11.5" fill="#767676">against ua-parser</text>
+<line x1="350.0" y1="795.0" x2="373.9" y2="795.0" stroke="#0072B2" stroke-width="2"/>
+<circle cx="373.9" cy="795.0" r="5" fill="#0072B2"/>
+<text x="384.9" y="799.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">1.2x</text>
+<text x="336" y="830.0" text-anchor="end" font-size="13" fill="#000647">Read HTTP headers (no body)</text>
+<text x="336" y="845.0" text-anchor="end" font-size="11.5" fill="#767676">against httparse</text>
+<line x1="350.0" y1="833.0" x2="369.7" y2="833.0" stroke="#0072B2" stroke-width="2"/>
+<circle cx="369.7" cy="833.0" r="5" fill="#0072B2"/>
+<text x="380.7" y="837.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">1.2x</text>
+<text x="336" y="868.0" text-anchor="end" font-size="13" fill="#000647">Read INI, TOML, MessagePack or protobuf</text>
+<text x="336" y="883.0" text-anchor="end" font-size="11.5" fill="#767676">against the crate grippo wraps for each</text>
+<line x1="350.0" y1="871.0" x2="351.7" y2="871.0" stroke="#0072B2" stroke-width="2"/>
+<circle cx="351.7" cy="871.0" r="5" fill="#0072B2"/>
+<text x="362.7" y="875.0" font-size="13" font-weight="600" fill="#000647" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">about 1x</text>
 </svg>

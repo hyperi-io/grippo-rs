@@ -26,13 +26,14 @@ The README summary rounds those ratios into CPU savings by job:
 
 | Job | Against | Fewer instructions |
 | --- | --- | ---: |
-| Run a stock grok pattern (`^%{NAME}$`) | the `grok` crate | 38.3x |
+| Run a stock grok pattern (`^%{NAME}$`) | the `grok` crate | 37.8x |
 | Run a grok pattern | the `grok` crate | 20.3x |
 | Read W3C log lines | the csv crate | 14.4x |
 | Test an address against a list of networks | a hand-written matcher that parses CIDRs per call | 11.9x |
-| Split a stream into records | serde_json | 5.4x |
-| Read CSV | the csv crate | 5.3x |
-| Run a stock grok pattern (`^%{NAME}$`) | regex `captures` | 3.7x |
+| Filter JSON records with a CEL expression | the cel crate's interpreter | 7.5x |
+| Split a stream into records | serde_json | 6.0x |
+| Read CSV | the csv crate | 5.5x |
+| Run a stock grok pattern (`^%{NAME}$`) | regex `captures` | 3.6x |
 | Write parsed fields as JSON | serde_json `Value` built by hand | 3.5x |
 | Parse a timestamp | chrono | 3.5x |
 | Split a stream into records | rmp-serde | 2.8x |
@@ -40,11 +41,11 @@ The README summary rounds those ratios into CPU savings by job:
 | Parse a timestamp | jiff | 2.3x |
 | Run a list of grok patterns | one regex a pattern | 2.3x |
 | Find any of a word list | a regex alternation | 2.3x |
-| Filter JSON records with a CEL expression | hand-written sonic-rs reads | 2.0x |
+| Filter JSON records with a CEL expression | hand-written sonic-rs reads | 2.1x |
 | Find any of a word list | aho-corasick | 1.9x |
-| Match a regex | the regex crate | 1.7x |
-| Read a decimal number | `str::parse` | 1.7x |
+| Match a regex | the regex crate | 1.8x |
 | Pick a matching CEL rule (`first` and `matching`) | hand-written sonic-rs reads and `HashMap` lookups | 1.7x |
+| Read a decimal number | `str::parse` | 1.7x |
 | Read a user agent | ua-parser | 1.2x |
 | Read HTTP headers (no body) | httparse | 1.2x |
 | Read INI, TOML, MessagePack or protobuf | the crate grippo wraps for each | about 1x |
@@ -79,7 +80,7 @@ grippo delays building its faster engine on a short search, and a long input can
 
 ## CEL filters
 
-A filter on a CEL expression takes about 2 times fewer instructions than hand-written sonic-rs reads, and a [lowered](grok.md#what-lowers-to-native-steps) string `==` about 1.5 times fewer than a hand-written read and compare. A `ProgramSet` of 986 rules picks a match with about 1.7 times fewer instructions than a hand-written loop of two sonic-rs reads and two `HashMap` lookups, for `first` (stop at the first match) and `matching` (collect every match) alike. More in [CEL filters](benchmarks.md#cel-filters).
+A filter on a CEL expression takes about 7.5 times fewer instructions than the cel crate's interpreter, and runs up to 24 times as fast. It takes about 2 times fewer than hand-written sonic-rs reads. A [lowered](grok.md#what-lowers-to-native-steps) string `==` takes about 1.5 times fewer than a hand-written read and compare. A `ProgramSet` of 986 rules picks a match with about 1.7 times fewer instructions than a hand-written loop of two sonic-rs reads and two `HashMap` lookups, for `first` (stop at the first match) and `matching` (collect every match) alike. More in [CEL filters](benchmarks.md#cel-filters).
 
 ## The driver and format detection
 
