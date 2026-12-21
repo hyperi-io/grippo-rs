@@ -67,7 +67,18 @@ hyperi-ci check
 
 Run tests by hand with `cargo nextest run --all-features`, never plain `cargo test`. nextest gives each test a process, and some tests reset state the whole process shares.
 
-A speed change needs its bench. Run the bench before and after on an idle machine, and put both numbers in the pull request. [docs/performance.md](docs/performance.md) says which bench covers what.
+## Bench results
+
+Put bench results in the pull request when you change speed, or add a parser, a pattern or a primitive.
+
+- For a speed change, give the numbers before and after. `scripts/w_ab.py ab --base SHA` runs both.
+- For something new, compare it with what a developer would use without grippo. Both sides must give the same answers.
+- Use [bench-harness](https://github.com/hyperi-io/bench-harness-rs) if you can, as our own benches do. It counts instructions, and a run fails when it measured the wrong work. Add your case to `crates/grippo-bench`, with the output you expect.
+- Say which CPU, commit and command gave each number.
+
+If you can't run it, send timings from an idle machine and say how you took them. A maintainer runs the counts before merging.
+
+[Whole workloads, in instructions](docs/benchmarks.md#whole-workloads-in-instructions) has the setup, and [docs/performance.md](docs/performance.md) says which bench covers what.
 
 ## Commits
 
