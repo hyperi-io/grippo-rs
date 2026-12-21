@@ -1347,6 +1347,7 @@ fn a_flood_of_codes_in_a_header_costs_the_cap_and_no_more() {
         } else {
             Arc::new(Leef::new())
         };
+        let bare = &marker[..marker.find(':').map_or(0, |at| at + 1)];
         let builds: Vec<(&str, Build)> = vec![
             (
                 "codes before the marker",
@@ -1364,6 +1365,14 @@ fn a_flood_of_codes_in_a_header_costs_the_cap_and_no_more() {
                 "codes in the first field",
                 Box::new(move |n| format!("{marker}{}{rest}", codes(n))),
             ),
+            (
+                "no pipes and no codes",
+                Box::new(move |n| format!("{bare}{}", "a".repeat(n))),
+            ),
+            (
+                "no pipes and a code at the end",
+                Box::new(move |n| format!("{bare}{}\x1b[0m", "a".repeat(n))),
+            ),
         ];
         for (flood, build) in builds {
             let name = format!("{format}, {flood}");
@@ -1379,6 +1388,224 @@ fn a_flood_of_codes_in_a_header_costs_the_cap_and_no_more() {
             };
             if let Err(why) = constant(&name, work, SIZE) {
                 broke.push(why);
+            }
+        }
+    }
+    assert!(broke.is_empty(), "{broke:#?}");
+}
+
+/// A LEEF 2.0 separator field that isn't one character or a code point makes
+/// the record malformed, and the read says where, in the line as written, from
+/// the header alone: the 1 MiB line is never copied with its codes out, so the
+/// peak stays at the setup the row allows. The write-back leaves the record,
+/// and the signature takes it so a chain routes it to the read that reports it.
+#[cfg(feature = "format-leef")]
+#[test]
+fn a_leef_with_a_bad_separator_is_refused_before_it_is_copied() {
+    use grippo::format::leef::Leef;
+    use grippo::parse::{Fields, ParseError, Parser};
+
+    let line = vec![b'a'; 1 << 20];
+    let rows: [(&str, Vec<u8>); 5] = [
+        (
+            "LEEF after a code",
+            [&b"\x1b[32mLEEF:2.0|V|P|1|E|ab|"[..], &line].concat(),
+        ),
+        (
+            "LEEF with a code at the end",
+            [&b"LEEF:2.0|V|P|1|E|ab|"[..], &line, b"\x1b[0m"].concat(),
+        ),
+        (
+            "LEEF with a code in the field",
+            [&b"LEEF:2.0|V|P|1|E|a\x1b[1mb|"[..], &line].concat(),
+        ),
+        (
+            "LEEF with a code in each part",
+            [
+                &b"\x1b[32mLEEF:\x1b[1m2.0|V|P|1|E|\x1b[0mab|"[..],
+                &line,
+                b"\x1b[0m",
+            ]
+            .concat(),
+        ),
+        (
+            "LEEF with a code that the field's first byte follows",
+            [&b"\x1b[32mLEEF:2.0|V|P|1|E|\x1b[1m\x1b[0mab|"[..], &line].concat(),
+        ),
+    ];
+    let parser = Arc::new(Leef::new());
+    let mut broke = Vec::new();
+    for (name, input) in rows {
+        // Where the field starts in the line as written.
+        let at = input.iter().position(|&b| b == b'a');
+        let read = Arc::clone(&parser);
+        let ended = Row::new(name, input.clone(), 0).try_run("read ", move |input| {
+            match read.parse(input, &mut Fields::new()) {
+                Err(ParseError::Malformed { offset, .. }) => Some(offset),
+                _ => None,
+            }
+        });
+        if ended != Ok(at) {
+            broke.push(format!("{name}: {ended:?}, want {at:?}"));
+        }
+        let locate = Arc::clone(&parser);
+        let located = Row::new(name, input.clone(), 0)
+            .try_run("locate ", move |input| locate.locate_all(input));
+        if located != Ok(None) {
+            broke.push(format!("{name}: {located:?}"));
+        }
+        let sign = Arc::clone(&parser);
+        let matched = Row::new(name, input, 0)
+            .try_run("signature ", move |input| sign.signature().may_match(input));
+        if matched != Ok(true) {
+            broke.push(format!("signature {name}: {matched:?}"));
+        }
+    }
+    assert!(broke.is_empty(), "{broke:#?}");
+}
+
+/// The instructions `f` runs, or `None` where this process has no count:
+/// tallied as [`growth`] does, and an error with `GRIPPO_REQUIRE_PMU` set.
+fn counted(name: &str, f: impl FnOnce()) -> Result<Option<u64>, String> {
+    match grippo_testkit::instructions::user_instructions(f) {
+        Ok(n) => Ok(Some(n)),
+        Err(why) if std::env::var_os("GRIPPO_REQUIRE_PMU").is_some() => Err(format!(
+            "{name}: no instruction count under GRIPPO_REQUIRE_PMU, {why}"
+        )),
+        Err(why) => {
+            let skipped = NO_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            eprintln!(
+                "hostile {name}: SKIPPED, no instruction count, {why}. {skipped} growth checks skipped so far"
+            );
+            Ok(None)
+        }
+    }
+}
+
+/// A record that isn't a header, or whose header is short, is ruled out by a
+/// search of the first 4 KiB for the bytes a header walk stops at, read,
+/// located or checked by the signature. A 2.0 header whose sixth field holds
+/// neither a pipe nor an `=` takes a second search, and a header with its
+/// separator left out takes less than one. A 1 MiB line costs what its first
+/// 4 KiB does, and none costs more than two and a half searches of them.
+#[cfg(all(feature = "format-cef", feature = "format-leef"))]
+#[test]
+fn a_record_with_no_header_costs_a_search_or_two_of_the_cap() {
+    use grippo::format::{cef::Cef, leef::Leef};
+    use grippo::parse::{Fields, Parser};
+
+    const CAP: usize = 4096;
+    const TIMES: usize = 64;
+    let big = |head: &str, tail: &str| {
+        let mut line = head.as_bytes().to_vec();
+        line.extend(std::iter::repeat_n(b'a', 1 << 20));
+        line.extend_from_slice(tail.as_bytes());
+        line
+    };
+    // (name, CEF, the record, whether to read and locate it too)
+    let rows: Vec<(&str, bool, Vec<u8>, bool)> = vec![
+        ("CEF, no pipes", true, big("CEF:", ""), true),
+        ("CEF, six pipes", true, big("CEF:0|a|b|1|2|n", ""), true),
+        (
+            "CEF, no pipes, a code at the end",
+            true,
+            big("CEF:", "\x1b[0m"),
+            true,
+        ),
+        ("LEEF, no pipes", false, big("LEEF:", ""), true),
+        (
+            "LEEF 1.0, four pipes",
+            false,
+            big("LEEF:1.0|V|P|1", ""),
+            true,
+        ),
+        (
+            "LEEF 2.0, no separator field",
+            false,
+            big("LEEF:2.0|V|P|1|E|", ""),
+            true,
+        ),
+        (
+            "LEEF, no pipes, a code at the end",
+            false,
+            big("LEEF:", "\x1b[0m"),
+            true,
+        ),
+        (
+            "LEEF 2.0, the separator left out",
+            false,
+            big("LEEF:2.0|V|P|1|E|a=1\t", ""),
+            false,
+        ),
+        (
+            "LEEF 2.0, a separator named",
+            false,
+            big("LEEF:2.0|V|P|1|E|^|a=1^", ""),
+            false,
+        ),
+    ];
+    let mut broke = Vec::new();
+    // One search for `|`, `\` or `ESC` over the cap: the cost to beat.
+    let walk = rows[0].2[..CAP].to_vec();
+    let search = || {
+        for _ in 0..TIMES {
+            std::hint::black_box(memchr::memchr3(
+                b'|',
+                b'\\',
+                0x1b,
+                std::hint::black_box(&walk[..]),
+            ));
+        }
+    };
+    search();
+    let pass = match counted("a search over the cap", search) {
+        Ok(Some(pass)) => pass,
+        Ok(None) => return,
+        Err(why) => panic!("{why}"),
+    };
+    eprintln!("hostile a search over the cap: {pass} instructions in {TIMES} searches");
+    for (name, cef, input, whole) in rows {
+        let parser: Arc<dyn Parser> = if cef {
+            Arc::new(Cef::new())
+        } else {
+            Arc::new(Leef::new())
+        };
+        let calls: [(&str, Box<dyn Fn() + '_>); 3] = [
+            (
+                "signature",
+                Box::new(|| {
+                    std::hint::black_box(parser.signature().may_match(&input));
+                }),
+            ),
+            (
+                "read",
+                Box::new(|| {
+                    drop(std::hint::black_box(
+                        parser.parse(&input, &mut Fields::new()),
+                    ));
+                }),
+            ),
+            (
+                "locate",
+                Box::new(|| {
+                    std::hint::black_box(parser.locate_all(&input));
+                }),
+            ),
+        ];
+        for (call, work) in calls.iter().take(if whole { 3 } else { 1 }) {
+            work();
+            let label = format!("{name}, {call}");
+            match counted(&label, || (0..TIMES).for_each(|_| work())) {
+                Ok(Some(cost)) => {
+                    eprintln!(
+                        "hostile {label}: {cost} instructions in {TIMES} calls, a search is {pass}"
+                    );
+                    if cost > 2 * pass + pass / 2 + TIMES as u64 * 200 {
+                        broke.push(format!("{label}: {cost} instructions, a search is {pass}"));
+                    }
+                }
+                Ok(None) => {}
+                Err(why) => broke.push(why),
             }
         }
     }
@@ -1437,6 +1664,19 @@ fn a_leef_edit_is_taken_exactly_when_the_record_is_read() {
             true,
             Some('\t'),
         ),
+        ("LEEF:1.0|V|P|1|E|a=1\tb=2".to_string(), true, Some('\t')),
+        // A marker that a code splits, or that something comes before, or the
+        // other format's, isn't LEEF however the rest reads.
+        ("LE\x1b[0mEF:2.0|V|P|1|E|^|a=1^b=2".to_string(), false, None),
+        ("LEEF\x1b[0m:2.0|V|P|1|E|^|a=1^b=2".to_string(), false, None),
+        ("xLEEF:2.0|V|P|1|E|^|a=1^b=2".to_string(), false, None),
+        (
+            "\x1b[32mxLEEF:2.0|V|P|1|E|^|a=1^b=2".to_string(),
+            false,
+            None,
+        ),
+        ("CEF:0|V|P|1|E|n|5|a=1 b=2".to_string(), false, None),
+        ("\x1b[32mCEF:0|V|P|1|E|n|5|a=1 b=2".to_string(), false, None),
     ];
     let leef = Leef::new();
     let mut broke = Vec::new();
@@ -1449,14 +1689,16 @@ fn a_leef_edit_is_taken_exactly_when_the_record_is_read() {
         let mut fields = Fields::new();
         let ended = leef.parse(record.as_bytes(), &mut fields);
         let done = matches!(ended, Ok(Parsed::Done));
+        let located = leef.locate_all(record.as_bytes()).is_some();
+        let signed = leef.signature().may_match(record.as_bytes());
         let edit = |value: &str| {
             let mut out = Vec::new();
             leef.escape_value(record.as_bytes(), 5, 0..0, value.as_bytes(), &mut out)
                 .is_some()
         };
-        if done != read || edit("x") != read {
+        if done != read || located != read || signed != read || edit("x") != read {
             broke.push(format!(
-                "{name}: read {done}, edit {}, want {read}",
+                "{record:?}: read {done}, located {located}, signature {signed}, edit {}, want {read}",
                 edit("x")
             ));
         }

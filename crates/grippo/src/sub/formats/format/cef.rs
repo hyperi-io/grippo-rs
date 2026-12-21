@@ -17,7 +17,7 @@ use std::ops::Range;
 
 use memchr::memchr2;
 
-use super::coloured::{self, Coloured, Lend};
+use super::coloured::{self, Coloured, Lend, Look};
 use crate::sub::core::path::{KeyRun, key_part_flagged};
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, Hint, ParseError, Parsed, Parser, trim_end_by};
@@ -57,45 +57,11 @@ impl Cef {
         let signature = Signature::builder()
             .anchored(["CEF:"])
             .after_codes_capped()
-            .verify(|span, _| coloured::fits(span, clean_end, header_fits))
+            .verify(|span, _| coloured::fits::<Record>(span))
             .build()
             .unwrap_or_else(|_| unreachable!("invariant: `CEF:` is a non-empty literal"));
         Self { signature }
     }
-}
-
-/// The end of each header field, the seventh being the start of the extension
-/// less one. `None` with fewer than seven unescaped `|` in the first
-/// [`coloured::HEADER_MAX`] bytes. Each is found by a search for `|` or `\`,
-/// which crosses a field in one call.
-fn header_ends(span: &[u8]) -> Option<[usize; 7]> {
-    let span = &span[..span.len().min(coloured::HEADER_MAX)];
-    let mut ends = [0; 7];
-    let mut n = 0;
-    let mut i = 4;
-    while n < 7 {
-        let at = i + memchr2(b'|', b'\\', span.get(i..)?)?;
-        if span[at] == b'|' {
-            ends[n] = at;
-            n += 1;
-            i = at + 1;
-        } else {
-            i = at + 2;
-        }
-    }
-    Some(ends)
-}
-
-/// The length of the plain prefix of `record` that holds the seven pipes of
-/// a header, `None` when a control sequence comes first.
-fn clean_end(record: &[u8]) -> Option<usize> {
-    coloured::clean_pipe(record, 4, 7).map(|pipe| pipe + 1)
-}
-
-/// Whether `window`, a record's [`coloured::header_window`], holds the seven
-/// pipes of a header.
-fn header_fits(window: &[u8]) -> bool {
-    header_ends(window).is_some()
 }
 
 /// Appends `bytes` to `out` with `\x` for each `x` that `map` gives a byte for
@@ -325,12 +291,24 @@ struct Record;
 impl Coloured for Record {
     const MARKER: &'static [u8] = b"CEF:";
 
-    fn header_fits(window: &[u8]) -> bool {
-        header_fits(window)
+    /// Where each header field ends, the seventh being the start of the
+    /// extension less one.
+    type Head = [usize; 7];
+
+    #[allow(
+        clippy::inline_always,
+        reason = "a look that isn't inlined returns its header through memory, which the read and the signature then copy"
+    )]
+    #[inline(always)]
+    fn look<const CODED: bool>(bytes: &[u8]) -> Look<[usize; 7]> {
+        coloured::pipes::<CODED, 7>(bytes, 4, coloured::HEADER_MAX)
     }
 
-    fn locate(plain: &[u8]) -> Option<Vec<Range<usize>>> {
-        let ends = header_ends(plain)?;
+    fn head_end(ends: [usize; 7]) -> usize {
+        ends[6] + 1
+    }
+
+    fn locate(plain: &[u8], ends: [usize; 7]) -> Vec<Range<usize>> {
         let mut spans = Vec::with_capacity(HEADER.len() + 8);
         let mut start = 4;
         for end in ends {
@@ -341,16 +319,14 @@ impl Coloured for Record {
         spans.extend(
             Pairs::new(&plain[from..tail]).map(|p| from + p.value.start..from + p.value.end),
         );
-        Some(spans)
+        spans
     }
 
     fn read<'a, 'b, L: Lend<'a, 'b>>(
         input: &'b [u8],
+        ends: [usize; 7],
         out: &mut dyn FieldSink<'a>,
-    ) -> Result<Parsed, ParseError> {
-        let Some(ends) = header_ends(input) else {
-            return Ok(Parsed::NoMatch);
-        };
+    ) {
         let mut start = 4;
         for (name, end) in HEADER.iter().zip(ends) {
             write_unescaped::<L>(out, name, &input[start..end], header_escape);
@@ -369,7 +345,6 @@ impl Coloured for Record {
                 L::put(out, &name, value);
             }
         }
-        Ok(Parsed::Done)
     }
 }
 
@@ -392,6 +367,12 @@ mod tests {
     }
     use crate::sub::core::path::key_part;
     use crate::sub::parser::parse::{Fields, SinkMark};
+
+    /// Where each header field of `span`, a record with no control sequence,
+    /// ends.
+    fn header_ends(span: &[u8]) -> Option<[usize; 7]> {
+        Record::look::<false>(span).ok()
+    }
 
     fn parse(line: &str) -> (Parsed, Vec<(String, String)>) {
         let mut out = Fields::new();
@@ -729,24 +710,22 @@ mod tests {
         }
     }
 
-    /// A header read from the plain prefix that holds it is the header the
-    /// whole window gives, with a code at any byte, for headers that end
-    /// before and at the cap and for ones with an escape in them.
+    /// A header read as written is the header of its window, with a code at
+    /// any byte, for headers that end before and at the cap and for ones with
+    /// an escape in them.
     #[test]
-    fn a_quick_look_at_a_header_is_the_whole_look() {
+    fn a_header_is_the_header_of_its_window() {
         let last = coloured::HEADER_MAX - 17;
         for vendor in [0, 1, 200, last - 1, last, last + 1] {
             let line = [&b"CEF:0|"[..], &vec![b'v'; vendor], b"|p|1|e|n|5|a=1"].concat();
-            coloured::assert_quick_look_is_whole(&line, 4, clean_end, header_fits);
-            coloured::assert_fits_is_the_window(&line, 4, clean_end, header_fits);
+            coloured::assert_header_is_the_window::<Record>(&line, 4);
         }
         for line in [
             &b"CEF:0|V\\|P|1|E|n|5|a=1"[..],
             b"CEF:0|V\\\\|P|1|E|n|5|a=1",
             b"CEF:0|V|P|1|E|n|5",
         ] {
-            coloured::assert_quick_look_is_whole(line, 4, clean_end, header_fits);
-            coloured::assert_fits_is_the_window(line, 4, clean_end, header_fits);
+            coloured::assert_header_is_the_window::<Record>(line, 4);
         }
     }
 
@@ -877,38 +856,7 @@ mod tests {
         });
     }
 
-    /// [`header_ends`] one byte at a time.
-    fn header_ends_by_byte(span: &[u8]) -> Option<[usize; 7]> {
-        let mut ends = [0; 7];
-        let mut n = 0;
-        let mut i = 4;
-        while n < 7 {
-            match span.get(i)? {
-                b'\\' => i += 2,
-                b'|' => {
-                    ends[n] = i;
-                    n += 1;
-                    i += 1;
-                }
-                _ => i += 1,
-            }
-        }
-        Some(ends)
-    }
-
     proptest::proptest! {
-        /// The header's pipes are where a walk of one byte at a time finds
-        /// them, past escapes, and a backslash at the end ends the search.
-        #[test]
-        fn the_header_pipes_are_where_a_byte_walk_finds_them(
-            span in proptest::collection::vec(
-                proptest::sample::select(vec![b'|', b'|', b'|', b'\\', b'a', b'=', 0xFF]),
-                0..40,
-            ),
-        ) {
-            proptest::prop_assert_eq!(header_ends(&span), header_ends_by_byte(&span));
-        }
-
         /// An extension built from keys, `=`, `\=`, `\\`, spaces inside values
         /// and trailing spaces reads as the byte walk read it.
         #[test]

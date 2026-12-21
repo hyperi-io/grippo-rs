@@ -9,20 +9,21 @@
 //! A line a terminal, `grep --color` or a log viewer coloured reads as the
 //! line without its control sequences. A format with a marker that opens it
 //! (`CEF:`, `LEEF:`) takes the marker after leading codes, and reads a record
-//! that holds a code from a copy with them taken out, so its values copy.
+//! whose header or values hold a code from a copy with them taken out, so its
+//! values copy.
 //!
-//! One window decides a header everywhere. [`header_window`] is the first
-//! [`HEADER_MAX`] bytes of the record read with its control sequences out, and
-//! the signature, the first look at a coloured record, the write-back's locate
-//! and its edits all test that window with the format's own header reader. So
-//! they agree, and each refuses a record with no header after reading that
-//! much of it, before it copies anything. [`locate_all`] maps the read's spans
-//! back onto the line.
+//! One look at the header decides a record everywhere. [`header`] looks at it
+//! as written, and where that meets a control sequence it looks at
+//! [`header_window`], the first [`HEADER_MAX`] bytes of the record read with
+//! its codes out. The signature, the read, the write-back's locate and its
+//! edits all take that look, so they agree, and a record with no header is
+//! refused after reading that much of it, before anything is copied.
+//! [`locate_all`] maps the read's spans back onto the line.
 
 use std::borrow::Cow;
 use std::ops::Range;
 
-use memchr::{memchr, memchr3};
+use memchr::{memchr, memchr2, memchr3};
 
 pub(super) use crate::sub::core::terminal::HEADER_MAX;
 use crate::sub::core::terminal::{
@@ -55,78 +56,304 @@ impl<'a, 'b> Lend<'a, 'b> for Copied {
     }
 }
 
+/// Why a look at a header found none.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Stop {
+    /// A control sequence comes among the bytes the look read, so they may read
+    /// differently with the codes out.
+    Coded,
+    /// The header ends, or isn't there, in the first [`HEADER_MAX`] bytes.
+    Short,
+    /// A header the format refuses as malformed, from this byte.
+    Malformed { offset: usize, reason: &'static str },
+}
+
+/// What a look at a header finds: the header, or why there is none.
+pub(super) type Look<H> = Result<H, Stop>;
+
 /// A format read through [`parse`].
 pub(super) trait Coloured {
     /// The marker a record opens with.
     const MARKER: &'static [u8];
 
-    /// Reads `input`, which starts with [`Self::MARKER`], writing each value as
-    /// `L` says.
-    ///
-    /// # Errors
-    ///
-    /// As [`crate::sub::parser::parse::Parser::parse`].
+    /// What the read needs of a header: where its fields end, and where the
+    /// rest starts.
+    type Head: Copy;
+
+    /// The header of `bytes`, which start with [`Self::MARKER`], read as far as
+    /// [`HEADER_MAX`] and no further. With `CODED` it takes `bytes` as written
+    /// and stops with [`Stop::Coded`] at a control sequence among the bytes it
+    /// reads, and without it `bytes` are a record with its control sequences
+    /// out. The bytes up to the header's end hold no control sequence.
+    fn look<const CODED: bool>(bytes: &[u8]) -> Look<Self::Head>;
+
+    /// Whether [`Self::look`] finds a header or one the format refuses as
+    /// malformed, which the signature of a format takes for its own so that the
+    /// read reports it. A format may skip the work of reading what it finds.
+    #[inline]
+    fn probe<const CODED: bool>(bytes: &[u8]) -> Look<()> {
+        match Self::look::<CODED>(bytes) {
+            Ok(_) | Err(Stop::Malformed { .. }) => Ok(()),
+            Err(stop) => Err(stop),
+        }
+    }
+
+    /// Where the bytes after `head` start. [`Self::look`] read none of them, so
+    /// a control sequence there leaves the header as it is.
+    fn head_end(head: Self::Head) -> usize;
+
+    /// Reads `input`, whose header is `head`, writing each value as `L` says.
     fn read<'a, 'b, L: Lend<'a, 'b>>(
         input: &'b [u8],
+        head: Self::Head,
         out: &mut dyn FieldSink<'a>,
-    ) -> Result<Parsed, ParseError>;
-
-    /// Whether `window`, a record's [`header_window`], holds a header that
-    /// [`Self::read`] takes. It may say `true` for a record the read refuses,
-    /// and never `false` for one it takes. The format's signature calls it
-    /// too, so the two agree.
-    fn header_fits(window: &[u8]) -> bool;
+    );
 
     /// Where [`Self::read`] read each field of `plain`, a record with no
     /// control sequence in it, in the order it wrote them.
-    fn locate(plain: &[u8]) -> Option<Vec<Range<usize>>>;
+    fn locate(plain: &[u8], head: Self::Head) -> Vec<Range<usize>>;
 }
 
-/// `F` reading `input`: as it is when it holds no control sequence, else as the
-/// record without them.
+/// The first `N` unescaped `|` of `bytes` at or after `from` and before `until`,
+/// within the first [`HEADER_MAX`] bytes, where a backslash escapes the byte
+/// after it. One search for `|`, `\` or, when `CODED`, `ESC` crosses a field. A
+/// control sequence is no byte, so with `CODED` an `ESC` before the `N`th pipe,
+/// or after a backslash, stops the walk with [`Stop::Coded`].
+#[allow(
+    clippy::inline_always,
+    reason = "the walk is on the signature's and the read's path, and a call returns its array through memory"
+)]
+#[inline(always)]
+pub(super) fn pipes<const CODED: bool, const N: usize>(
+    bytes: &[u8],
+    from: usize,
+    until: usize,
+) -> Look<[usize; N]> {
+    let span = &bytes[..bytes.len().min(until).min(HEADER_MAX)];
+    let mut ends = [0; N];
+    let (mut found, mut i) = (0, from);
+    while found < N {
+        let rest = span.get(i..).ok_or(Stop::Short)?;
+        let hit = if CODED {
+            memchr3(b'|', b'\\', ESC, rest)
+        } else {
+            memchr2(b'|', b'\\', rest)
+        };
+        let at = i + hit.ok_or(Stop::Short)?;
+        match span[at] {
+            b'|' => {
+                ends[found] = at;
+                found += 1;
+                i = at + 1;
+            }
+            b'\\' if !CODED || span.get(at + 1) != Some(&ESC) => i = at + 2,
+            _ => return Err(Stop::Coded),
+        }
+    }
+    Ok(ends)
+}
+
+/// What `F` makes of a record's header.
+pub(super) enum Header<H> {
+    /// The record isn't `F`'s: no marker, or no header in the first
+    /// [`HEADER_MAX`] bytes.
+    Refuse,
+    /// A header `F` refuses as malformed, and where, in the record as written.
+    Malformed { offset: usize, reason: &'static str },
+    /// A header as written, with no control sequence in it.
+    Clean(H),
+    /// A header that reads as one once the control sequences among its bytes,
+    /// or in front of its marker, are out.
+    Coded(H),
+}
+
+/// `F`'s look at the header of `record`.
+#[inline]
+pub(super) fn header<F: Coloured>(record: &[u8]) -> Header<F::Head> {
+    if !record.starts_with(F::MARKER) {
+        return if record.first() == Some(&ESC) {
+            coded_header::<F>(record)
+        } else {
+            Header::Refuse
+        };
+    }
+    match F::look::<true>(record) {
+        Ok(head) => Header::Clean(head),
+        Err(Stop::Short) => Header::Refuse,
+        Err(Stop::Malformed { offset, reason }) => Header::Malformed { offset, reason },
+        Err(Stop::Coded) => coded_header::<F>(record),
+    }
+}
+
+/// [`header`] for a record whose control sequences may come before its marker
+/// or among its header's bytes: the marker follows the codes that open it, and
+/// the [`header_window`] holds the header.
+#[cold]
+#[inline(never)]
+fn coded_header<F: Coloured>(record: &[u8]) -> Header<F::Head> {
+    if !after_codes_capped(record).starts_with(F::MARKER) {
+        return Header::Refuse;
+    }
+    match F::look::<false>(&header_window(record)) {
+        Ok(head) => Header::Coded(head),
+        Err(Stop::Malformed { offset, reason }) => Header::Malformed {
+            offset: unstripped_offset(record, offset),
+            reason,
+        },
+        Err(Stop::Short | Stop::Coded) => Header::Refuse,
+    }
+}
+
+/// Whether `F` takes `record` for its own, so a signature anchored on its
+/// marker says what the read does. A malformed header counts, so the read that
+/// reports it is reached.
+#[inline]
+pub(super) fn fits<F: Coloured>(record: &[u8]) -> bool {
+    if record.starts_with(F::MARKER) {
+        match F::probe::<true>(record) {
+            Ok(()) => return true,
+            Err(Stop::Short) => return false,
+            Err(_) => {}
+        }
+    }
+    coded_fits::<F>(record)
+}
+
+/// [`fits`] for a record whose control sequences may come before its marker or
+/// among its header's bytes.
+#[cold]
+#[inline(never)]
+fn coded_fits<F: Coloured>(record: &[u8]) -> bool {
+    after_codes_capped(record).starts_with(F::MARKER)
+        && F::probe::<false>(&header_window(record)).is_ok()
+}
+
+/// How `F` reads a record.
+enum Plan<H> {
+    /// It isn't `F`'s.
+    No,
+    /// Its header is malformed, and where.
+    Malformed { offset: usize, reason: &'static str },
+    /// As it is.
+    Plain(H),
+    /// As this copy, which has its control sequences out.
+    Copy(H, Vec<u8>),
+}
+
+/// The plan for `input`, with the header looked at for control sequences. A
+/// record with a clean header is read as it is unless something after the
+/// header holds a control sequence, and then it is copied.
+#[inline]
+fn plan<F: Coloured>(input: &[u8]) -> Plan<F::Head> {
+    match header::<F>(input) {
+        Header::Clean(head) => {
+            if memchr(ESC, &input[F::head_end(head)..]).is_none() {
+                return Plan::Plain(head);
+            }
+            stripped(input).map_or(Plan::Plain(head), |clean| Plan::Copy(head, clean))
+        }
+        Header::Coded(head) => coded_plan::<F>(input, head),
+        Header::Refuse => Plan::No,
+        Header::Malformed { offset, reason } => Plan::Malformed { offset, reason },
+    }
+}
+
+/// The plan for a record whose header holds a control sequence, which is read
+/// from a copy without them. `head` is the look at the window, and stands where
+/// the record holds no sequence to take out.
+#[cold]
+#[inline(never)]
+fn coded_plan<F: Coloured>(input: &[u8], head: F::Head) -> Plan<F::Head> {
+    let Some(clean) = stripped(input) else {
+        return Plan::Plain(head);
+    };
+    F::look::<false>(&clean).map_or(Plan::No, |head| Plan::Copy(head, clean))
+}
+
+/// `F` reading `input`: as it is when it holds no control sequence the read
+/// must take out, else as the record without them.
+///
+/// A record that starts with the marker is looked at as if it had no control
+/// sequence, and stands when the first one is past the header. That costs the
+/// look at the header and one search for a sequence, as a record with none
+/// does. A header the look refuses stands when the first [`HEADER_MAX`] bytes
+/// hold no sequence, and anything else is looked at again with the sequences
+/// in mind.
 ///
 /// # Errors
 ///
 /// As [`crate::sub::parser::parse::Parser::parse`].
-#[inline]
+#[allow(
+    clippy::inline_always,
+    reason = "each format's parse has one call site, and the header's look and the read stay in one frame"
+)]
+#[inline(always)]
 pub(super) fn parse<'a, F: Coloured>(
     input: &'a [u8],
     out: &mut dyn FieldSink<'a>,
 ) -> Result<Parsed, ParseError> {
-    if !input.starts_with(F::MARKER) {
-        return if input.first() == Some(&ESC) {
-            coloured::<F>(input, out)
-        } else {
-            Ok(Parsed::NoMatch)
-        };
+    if input.starts_with(F::MARKER) {
+        match F::look::<false>(input) {
+            Ok(head) => match memchr(ESC, input) {
+                None => {
+                    F::read::<Lent>(input, head, out);
+                    return Ok(Parsed::Done);
+                }
+                Some(esc) if esc >= F::head_end(head) => {
+                    parse_copy::<F>(input, head, out);
+                    return Ok(Parsed::Done);
+                }
+                Some(_) => {}
+            },
+            // The look read bytes that hold no control sequence, so what it
+            // refused stands as it is.
+            Err(Stop::Short) if no_code_in_header(input) => return Ok(Parsed::NoMatch),
+            Err(Stop::Malformed { offset, reason }) if no_code_in_header(input) => {
+                return Err(ParseError::Malformed { offset, reason });
+            }
+            Err(_) => {}
+        }
+    } else if input.first() != Some(&ESC) {
+        return Ok(Parsed::NoMatch);
     }
-    if memchr(ESC, input).is_some() {
-        return coloured::<F>(input, out);
-    }
-    F::read::<Lent>(input, out)
+    parse_checked::<F>(input, out)
 }
 
-/// A record that holds a control sequence. Its marker may follow some, which
-/// is what the format's signature says too.
+/// Whether the first [`HEADER_MAX`] bytes of `input` hold no control sequence.
+#[inline]
+fn no_code_in_header(input: &[u8]) -> bool {
+    memchr(ESC, &input[..input.len().min(HEADER_MAX)]).is_none()
+}
+
+/// [`parse`] for a record whose header holds no control sequence and whose
+/// later bytes hold one.
 #[cold]
 #[inline(never)]
-fn coloured<'a, F: Coloured>(
+fn parse_copy<'a, F: Coloured>(input: &'a [u8], head: F::Head, out: &mut dyn FieldSink<'a>) {
+    match stripped(input) {
+        Some(clean) => F::read::<Copied>(&clean, head, out),
+        None => F::read::<Lent>(input, head, out),
+    }
+}
+
+/// [`parse`] for every record the first look doesn't settle: one that holds a
+/// control sequence among its header's bytes or before its marker, or has no
+/// header as it stands.
+#[cold]
+#[inline(never)]
+fn parse_checked<'a, F: Coloured>(
     input: &'a [u8],
     out: &mut dyn FieldSink<'a>,
 ) -> Result<Parsed, ParseError> {
-    if !opens_with::<F>(input) {
-        return Ok(Parsed::NoMatch);
+    match plan::<F>(input) {
+        Plan::Plain(head) => F::read::<Lent>(input, head, out),
+        Plan::Copy(head, clean) => F::read::<Copied>(&clean, head, out),
+        Plan::Malformed { offset, reason } => {
+            return Err(ParseError::Malformed { offset, reason });
+        }
+        Plan::No => return Ok(Parsed::NoMatch),
     }
-    let Some(clean) = stripped(input) else {
-        return F::read::<Lent>(input, out);
-    };
-    F::read::<Copied>(&clean, out).map_err(|e| match e {
-        ParseError::Malformed { offset, reason } => ParseError::Malformed {
-            offset: unstripped_offset(input, offset),
-            reason,
-        },
-        other => other,
-    })
+    Ok(Parsed::Done)
 }
 
 /// The first [`HEADER_MAX`] bytes of `record` read with its control sequences
@@ -158,68 +385,6 @@ pub(super) fn header_window(record: &[u8]) -> Cow<'_, [u8]> {
     }
 }
 
-/// Where the `n`th unescaped `|` of `span`, a record that opens with its
-/// marker, is at or after `from`, when the bytes up to it hold no `ESC`, so they
-/// read the same with the control sequences out as they do as written. `None`
-/// when `span` opens with an `ESC`, one comes first, a backslash is followed by
-/// one, or the pipe isn't in the first [`HEADER_MAX`] bytes. One search for
-/// `|`, `\` or `ESC` crosses a field.
-pub(super) fn clean_pipe(span: &[u8], from: usize, n: usize) -> Option<usize> {
-    if span.first() == Some(&ESC) {
-        return None;
-    }
-    let span = &span[..span.len().min(HEADER_MAX)];
-    let (mut found, mut i) = (0, from);
-    loop {
-        let at = i + memchr3(b'|', b'\\', ESC, span.get(i..)?)?;
-        match span[at] {
-            b'|' => {
-                found += 1;
-                if found == n {
-                    return Some(at);
-                }
-                i = at + 1;
-            }
-            b'\\' if span.get(at + 1) != Some(&ESC) => i = at + 2,
-            _ => return None,
-        }
-    }
-}
-
-/// What `decide` makes of the [`header_window`] of `record`. A reader of a
-/// header stops at the last byte it needs, so when `clean_end` gives the length
-/// of a prefix that holds what `decide` reads and no `ESC`, `decide` of the
-/// prefix is what it makes of the window, and the window isn't built. A plain
-/// record with a short header costs the walk that finds its pipes.
-pub(super) fn header_with<R>(
-    record: &[u8],
-    clean_end: impl Fn(&[u8]) -> Option<usize>,
-    decide: impl Fn(&[u8]) -> R,
-) -> R {
-    let Some(end) = clean_end(record) else {
-        return decide(&header_window(record));
-    };
-    decide(&record[..end])
-}
-
-/// Whether the [`header_window`] of `record` holds a header `header_fits`
-/// takes. `clean_end` finding the header's pipes in a plain prefix says so
-/// without reading them again: a header with every pipe it needs is one the
-/// format reads. Otherwise `header_fits` reads the window.
-pub(super) fn fits(
-    record: &[u8],
-    clean_end: impl Fn(&[u8]) -> Option<usize>,
-    header_fits: impl Fn(&[u8]) -> bool,
-) -> bool {
-    clean_end(record).is_some() || header_fits(&header_window(record))
-}
-
-/// Whether `input` opens with `F`'s marker, after any control sequences but
-/// not among them, and its [`header_window`] holds a header `F` reads.
-fn opens_with<F: Coloured>(input: &[u8]) -> bool {
-    after_codes_capped(input).starts_with(F::MARKER) && F::header_fits(&header_window(input))
-}
-
 /// `input` with its control sequences out, borrowed when it holds none.
 pub(super) fn plain(input: &[u8]) -> Cow<'_, [u8]> {
     stripped(input).map_or(Cow::Borrowed(input), Cow::Owned)
@@ -230,15 +395,15 @@ pub(super) fn plain(input: &[u8]) -> Cow<'_, [u8]> {
 /// sequence's gap included, so a write-back replaces the value with the codes
 /// it held and keeps the codes around it.
 pub(super) fn locate_all<F: Coloured>(input: &[u8]) -> Option<Vec<Range<usize>>> {
-    if !opens_with::<F>(input) {
-        return None;
+    match plan::<F>(input) {
+        Plan::Plain(head) => Some(F::locate(input, head)),
+        Plan::Copy(head, clean) => {
+            let spans = F::locate(&clean, head);
+            let gaps = Gaps::of(input);
+            Some(spans.into_iter().map(|span| gaps.span(span)).collect())
+        }
+        Plan::No | Plan::Malformed { .. } => None,
     }
-    let Some(clean) = stripped(input) else {
-        return F::locate(input);
-    };
-    let spans = F::locate(&clean)?;
-    let gaps = Gaps::of(input);
-    Some(spans.into_iter().map(|span| gaps.span(span)).collect())
 }
 
 /// A sink that keeps where each value sat in `base` and nothing else, for a
@@ -336,49 +501,44 @@ pub(super) fn colourings(rec: &[u8], attrs_at: usize) -> Vec<(&'static str, Vec<
     ]
 }
 
-/// What `decide` makes of `line`, with a control sequence put before each byte
+/// What `header` makes of `line`, with a control sequence put before each byte
 /// of it in turn and at its end except inside the `marker` that opens it, is
-/// what it makes of the line's [`header_window`], whether [`header_with`] reads
-/// a prefix of the line instead of the window or not.
+/// what the format's look makes of the line's [`header_window`], whether
+/// `header` reads the line as written or the window.
 #[cfg(test)]
-pub(super) fn assert_quick_look_is_whole<R: PartialEq + std::fmt::Debug>(
-    line: &[u8],
-    marker: usize,
-    clean_end: impl Fn(&[u8]) -> Option<usize>,
-    decide: impl Fn(&[u8]) -> R,
-) {
-    for code in [&b""[..], b"\x1b[1m", b"\x1b[0;31m\x1b[K"] {
-        for at in (0..=line.len()).filter(|&at| at == 0 || at >= marker) {
-            let coded = [&line[..at], code, &line[at..]].concat();
-            assert_eq!(
-                header_with(&coded, &clean_end, &decide),
-                decide(&header_window(&coded)),
-                "{}",
-                String::from_utf8_lossy(&coded).escape_debug()
-            );
-        }
+pub(super) fn assert_header_is_the_window<F: Coloured>(line: &[u8], marker: usize)
+where
+    F::Head: PartialEq + std::fmt::Debug,
+{
+    #[derive(Debug, PartialEq)]
+    enum Seen<H> {
+        None,
+        Found(H),
+        Malformed(usize, &'static str),
     }
-}
 
-/// [`fits`] of `line`, with a control sequence put before each byte of it in
-/// turn and at its end except inside the `marker` that opens it, is what
-/// `header_fits` makes of its [`header_window`].
-#[cfg(test)]
-pub(super) fn assert_fits_is_the_window(
-    line: &[u8],
-    marker: usize,
-    clean_end: impl Fn(&[u8]) -> Option<usize>,
-    header_fits: impl Fn(&[u8]) -> bool,
-) {
     for code in [&b""[..], b"\x1b[1m", b"\x1b[0;31m\x1b[K"] {
         for at in (0..=line.len()).filter(|&at| at == 0 || at >= marker) {
             let coded = [&line[..at], code, &line[at..]].concat();
-            assert_eq!(
-                fits(&coded, &clean_end, &header_fits),
-                header_fits(&header_window(&coded)),
-                "{}",
-                String::from_utf8_lossy(&coded).escape_debug()
-            );
+            let want = if after_codes_capped(&coded).starts_with(F::MARKER) {
+                match F::look::<false>(&header_window(&coded)) {
+                    Ok(head) => Seen::Found(head),
+                    Err(Stop::Malformed { offset, reason }) => {
+                        Seen::Malformed(unstripped_offset(&coded, offset), reason)
+                    }
+                    Err(_) => Seen::None,
+                }
+            } else {
+                Seen::None
+            };
+            let got = match header::<F>(&coded) {
+                Header::Clean(head) | Header::Coded(head) => Seen::Found(head),
+                Header::Malformed { offset, reason } => Seen::Malformed(offset, reason),
+                Header::Refuse => Seen::None,
+            };
+            let shown = String::from_utf8_lossy(&coded).escape_debug().to_string();
+            assert_eq!(fits::<F>(&coded), want != Seen::None, "{shown}");
+            assert_eq!(got, want, "{shown}");
         }
     }
 }
@@ -425,6 +585,62 @@ pub(super) fn assert_codes_change_nothing(
                 parser.signature().may_match(line),
                 "{shown}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// The first `N` unescaped `|` at or after `from` and before `until`, one
+    /// byte at a time, or why there are fewer. With `coded` an `ESC` is no
+    /// byte and a backslash before one escapes none.
+    fn pipes_by_byte<const N: usize>(
+        span: &[u8],
+        from: usize,
+        until: usize,
+        coded: bool,
+    ) -> Look<[usize; N]> {
+        let span = &span[..span.len().min(until).min(HEADER_MAX)];
+        let mut ends = [0; N];
+        let (mut found, mut i) = (0, from);
+        while found < N {
+            match span.get(i).ok_or(Stop::Short)? {
+                &ESC if coded => return Err(Stop::Coded),
+                b'\\' if coded && span.get(i + 1) == Some(&ESC) => return Err(Stop::Coded),
+                b'\\' => i += 2,
+                b'|' => {
+                    ends[found] = i;
+                    found += 1;
+                    i += 1;
+                }
+                _ => i += 1,
+            }
+        }
+        Ok(ends)
+    }
+
+    proptest! {
+        /// Pipes are found where a walk of one byte at a time finds them, past
+        /// escapes, and a backslash at the end of the span ends the search.
+        /// With `CODED` a control sequence stops the walk where it is met.
+        #[test]
+        fn the_pipes_are_where_a_byte_walk_finds_them(
+            span in proptest::collection::vec(
+                proptest::sample::select(vec![b'|', b'\\', b'a', b'=', ESC, 0xFF]),
+                0..40,
+            ),
+            from in 0_usize..8,
+            until in 0_usize..48,
+        ) {
+            prop_assert_eq!(pipes::<false, 1>(&span, from, until), pipes_by_byte(&span, from, until, false));
+            prop_assert_eq!(pipes::<false, 3>(&span, from, until), pipes_by_byte(&span, from, until, false));
+            prop_assert_eq!(pipes::<false, 7>(&span, from, usize::MAX), pipes_by_byte(&span, from, usize::MAX, false));
+            prop_assert_eq!(pipes::<true, 1>(&span, from, until), pipes_by_byte(&span, from, until, true));
+            prop_assert_eq!(pipes::<true, 5>(&span, from, usize::MAX), pipes_by_byte(&span, from, usize::MAX, true));
         }
     }
 }
