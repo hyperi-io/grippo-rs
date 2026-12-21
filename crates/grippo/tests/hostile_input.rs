@@ -1484,9 +1484,9 @@ fn counted(name: &str, f: impl FnOnce()) -> Result<Option<u64>, String> {
 
 /// A record that isn't a header, or whose header is short, is ruled out by a
 /// search of the first 4 KiB for the bytes a header walk stops at, read,
-/// located or checked by the signature. A 2.0 header whose sixth field holds
-/// neither a pipe nor an `=` takes a second search, and a header with its
-/// separator left out takes less than one. A 1 MiB line costs what its first
+/// located or checked by the signature. A 2.0 header whose sixth field ends at
+/// a pipe, or holds an `=` first, is complete where that byte is, and costs
+/// none of a search whatever follows it. A 1 MiB line costs what its first
 /// 4 KiB does, and none costs more than two and a half searches of them.
 #[cfg(all(feature = "format-cef", feature = "format-leef"))]
 #[test]
@@ -1502,39 +1502,45 @@ fn a_record_with_no_header_costs_a_search_or_two_of_the_cap() {
         line.extend_from_slice(tail.as_bytes());
         line
     };
-    // (name, CEF, the record, whether to read and locate it too)
-    let rows: Vec<(&str, bool, Vec<u8>, bool)> = vec![
-        ("CEF, no pipes", true, big("CEF:", ""), true),
-        ("CEF, six pipes", true, big("CEF:0|a|b|1|2|n", ""), true),
+    // (name, CEF, the record, whether to read and locate it too, whether its
+    // header is complete at a byte near its start, so that it costs what the
+    // first such row does)
+    let rows: Vec<(&str, bool, Vec<u8>, bool, bool)> = vec![
+        ("CEF, no pipes", true, big("CEF:", ""), true, false),
+        (
+            "CEF, six pipes",
+            true,
+            big("CEF:0|a|b|1|2|n", ""),
+            true,
+            false,
+        ),
         (
             "CEF, no pipes, a code at the end",
             true,
             big("CEF:", "\x1b[0m"),
             true,
+            false,
         ),
-        ("LEEF, no pipes", false, big("LEEF:", ""), true),
+        ("LEEF, no pipes", false, big("LEEF:", ""), true, false),
         (
             "LEEF 1.0, four pipes",
             false,
             big("LEEF:1.0|V|P|1", ""),
             true,
+            false,
         ),
         (
             "LEEF 2.0, no separator field",
             false,
             big("LEEF:2.0|V|P|1|E|", ""),
             true,
+            false,
         ),
         (
             "LEEF, no pipes, a code at the end",
             false,
             big("LEEF:", "\x1b[0m"),
             true,
-        ),
-        (
-            "LEEF 2.0, the separator left out",
-            false,
-            big("LEEF:2.0|V|P|1|E|a=1\t", ""),
             false,
         ),
         (
@@ -1542,9 +1548,32 @@ fn a_record_with_no_header_costs_a_search_or_two_of_the_cap() {
             false,
             big("LEEF:2.0|V|P|1|E|^|a=1^", ""),
             false,
+            true,
+        ),
+        (
+            "LEEF 2.0, the separator left out",
+            false,
+            big("LEEF:2.0|V|P|1|E|a=1\t", ""),
+            false,
+            true,
+        ),
+        (
+            "LEEF 2.0, a separator named, no = in the cap",
+            false,
+            big("LEEF:2.0|V|P|1|E|^|", ""),
+            false,
+            true,
+        ),
+        (
+            "LEEF 2.0, a separator named, the first = 4,000 bytes on",
+            false,
+            big(&format!("LEEF:2.0|V|P|1|E|^|{}=1^", "a".repeat(4000)), ""),
+            false,
+            true,
         ),
     ];
     let mut broke = Vec::new();
+    let mut complete_cost = None;
     // One search for `|`, `\` or `ESC` over the cap: the cost to beat.
     let walk = rows[0].2[..CAP].to_vec();
     let search = || {
@@ -1564,7 +1593,7 @@ fn a_record_with_no_header_costs_a_search_or_two_of_the_cap() {
         Err(why) => panic!("{why}"),
     };
     eprintln!("hostile a search over the cap: {pass} instructions in {TIMES} searches");
-    for (name, cef, input, whole) in rows {
+    for (name, cef, input, whole, complete) in rows {
         let parser: Arc<dyn Parser> = if cef {
             Arc::new(Cef::new())
         } else {
@@ -1600,7 +1629,12 @@ fn a_record_with_no_header_costs_a_search_or_two_of_the_cap() {
                     eprintln!(
                         "hostile {label}: {cost} instructions in {TIMES} calls, a search is {pass}"
                     );
-                    if cost > 2 * pass + pass / 2 + TIMES as u64 * 200 {
+                    let most = if complete {
+                        *complete_cost.get_or_insert(cost) + pass / 4
+                    } else {
+                        2 * pass + pass / 2 + TIMES as u64 * 200
+                    };
+                    if cost > most {
                         broke.push(format!("{label}: {cost} instructions, a search is {pass}"));
                     }
                 }

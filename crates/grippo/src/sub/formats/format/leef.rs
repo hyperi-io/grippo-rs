@@ -23,10 +23,11 @@
 
 use std::ops::Range;
 
-use memchr::{memchr, memmem};
+use memchr::{memchr, memchr3, memmem};
 
 use super::coloured::{self, Coloured, Copied, Header, Lend, Look, Stop};
 use crate::sub::core::path::key_part_flagged;
+use crate::sub::core::terminal::ESC;
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, ParseError, Parsed, Parser, trim_end_by};
 use crate::sub::signature::signature::Signature;
@@ -217,8 +218,8 @@ impl Parser for Leef {
 /// The header of `bytes`, which start with `LEEF:`: the five pipes, and for a
 /// 2.0 header what follows the fifth. Its sixth field names the separator,
 /// unless an `=` comes first, when that field is the first attribute and a tab
-/// separates them. The first `=` is looked for before a sixth pipe, so a header
-/// with the separator left out is read as far as that `=` and not on to the cap.
+/// separates them. [`sixth`] finds which in one pass, so a complete header costs
+/// no more of the record than its own bytes.
 /// With `CHECKED` the sixth field is read as a separator, and a malformed one
 /// stops the look.
 #[allow(
@@ -237,10 +238,8 @@ fn head<const CODED: bool, const CHECKED: bool>(bytes: &[u8]) -> Look<Head> {
             end: from,
         });
     }
-    let cap = bytes.len().min(coloured::HEADER_MAX);
-    let eq = memchr(b'=', &bytes[from..cap]).map(|at| from + at);
-    match coloured::pipes::<CODED, 1>(bytes, from, eq.unwrap_or(cap)) {
-        Ok([sixth]) => {
+    match sixth::<CODED>(bytes, from)? {
+        Sixth::Pipe(sixth) => {
             let sep = if CHECKED {
                 separator(&bytes[from..sixth]).ok_or(Stop::Malformed {
                     offset: from,
@@ -256,15 +255,58 @@ fn head<const CODED: bool, const CHECKED: bool>(bytes: &[u8]) -> Look<Head> {
                 end: sixth + 1,
             })
         }
-        Err(Stop::Short) => eq.map_or(Err(Stop::Short), |eq| {
-            Ok(Head {
-                ends,
-                sep: TAB,
-                attrs_at: from,
-                end: eq,
-            })
+        Sixth::Eq(eq) => Ok(Head {
+            ends,
+            sep: TAB,
+            attrs_at: from,
+            end: eq,
         }),
-        Err(stop) => Err(stop),
+    }
+}
+
+/// What ends a 2.0 header's sixth field first.
+enum Sixth {
+    /// An unescaped `|`: the field names the separator.
+    Pipe(usize),
+    /// An `=`, escaped or not: the field is the first attribute.
+    Eq(usize),
+}
+
+/// The first unescaped `|` or `=` at or after `from` in the first
+/// [`coloured::HEADER_MAX`] bytes. A backslash escapes the byte after it, except
+/// that an `=` there still ends the field. One search for `|`, `=` or `\` crosses
+/// it. A control sequence is no byte, so with `CODED` an `ESC` before the byte
+/// that ends the field, or after a backslash, stops the look with [`Stop::Coded`].
+#[allow(
+    clippy::inline_always,
+    reason = "the look is on the signature's and the read's path, and a call returns its result through memory"
+)]
+#[inline(always)]
+fn sixth<const CODED: bool>(bytes: &[u8], from: usize) -> Look<Sixth> {
+    let span = &bytes[..bytes.len().min(coloured::HEADER_MAX)];
+    let mut i = from;
+    loop {
+        let rest = span.get(i..).ok_or(Stop::Short)?;
+        let Some(hit) = memchr3(b'|', b'=', b'\\', rest) else {
+            return Err(if CODED && memchr(ESC, rest).is_some() {
+                Stop::Coded
+            } else {
+                Stop::Short
+            });
+        };
+        if CODED && memchr(ESC, &rest[..hit]).is_some() {
+            return Err(Stop::Coded);
+        }
+        let at = i + hit;
+        match span[at] {
+            b'|' => return Ok(Sixth::Pipe(at)),
+            b'=' => return Ok(Sixth::Eq(at)),
+            _ => match span.get(at + 1) {
+                Some(b'=') => return Ok(Sixth::Eq(at + 1)),
+                Some(&ESC) if CODED => return Err(Stop::Coded),
+                _ => i = at + 2,
+            },
+        }
     }
 }
 
@@ -369,7 +411,6 @@ fn attributes<'a, 'b, L: Lend<'a, 'b>>(
 mod tests {
     use super::*;
     use crate::sub::core::path::key_part;
-    use crate::sub::core::terminal::ESC;
     use crate::sub::parser::parse::{FieldValue, Fields, Hint};
 
     fn parse(line: &str) -> (Result<Parsed, ParseError>, Vec<(String, String)>) {
@@ -734,6 +775,13 @@ mod tests {
                 coloured::assert_header_is_the_window::<Record>(&line, 5);
             }
         }
+        let longest = coloured::HEADER_MAX - 18;
+        for len in [longest - 1, longest, longest + 1] {
+            for tail in [&b"|a=1"[..], b"=1", b""] {
+                let line = [&b"LEEF:2.0|V|P|1|E|"[..], &vec![b'k'; len], tail].concat();
+                coloured::assert_header_is_the_window::<Record>(&line, 5);
+            }
+        }
         for line in [
             &b"LEEF:1.0|V\\|P|1|E|a=1"[..],
             b"LEEF:1.0|V\\\\|P|1|E|a=1",
@@ -741,6 +789,10 @@ mod tests {
             b"LEEF:2.0|V|P|1|E|a=1\tb=x|y",
             b"LEEF:2.0|V|P|1|E|xZZ|a=1",
             b"LEEF:2.0|V|P|1|E|",
+            b"LEEF:2.0|V|P|1|E|\\=|a=1",
+            b"LEEF:2.0|V|P|1|E|\\|=|a",
+            b"LEEF:2.0|V|P|1|E|^|\\=1^b",
+            b"LEEF:2.0|V|P|1|E|ab\\",
         ] {
             coloured::assert_header_is_the_window::<Record>(line, 5);
         }
@@ -1021,6 +1073,7 @@ mod tests {
                         Just(b"^".to_vec()),
                         Just(b"\t".to_vec()),
                         Just(b"|".to_vec()),
+                        Just(b"\\".to_vec()),
                         Just(b" ".to_vec()),
                         Just(b"\n".to_vec()),
                         Just("\u{2022}".as_bytes().to_vec()),
