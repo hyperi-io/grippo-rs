@@ -21,7 +21,6 @@ mod closed;
 mod command;
 mod config;
 pub mod field;
-mod held;
 #[cfg(feature = "scrub-json")]
 mod json;
 mod logfp;
@@ -604,8 +603,6 @@ pub struct ScrubScratch {
     /// Whether the text [`Scrubber::plainly`] hands on may hold a terminal
     /// code or an escaped line break, so its layers read it through a shadow.
     coded: bool,
-    /// How many held JSON documents the text being read sits in.
-    held_depth: u8,
     pii_seen: regex_automata::PatternSet,
     keys: KeyMemo,
     /// A record walk's index stack.
@@ -641,8 +638,6 @@ pub struct ScrubScratch {
     /// The counts of each record being scrubbed, one report a call in
     /// progress, added to the caller's report only when its call succeeds.
     pending: Vec<Report>,
-    /// A text call's shadow blanks, lent to its [`Written`] so their buffers outlive the call.
-    blanks: field::BlankCache,
 }
 
 impl std::fmt::Debug for ScrubScratch {
@@ -685,7 +680,6 @@ impl ScrubScratch {
             number: String::new(),
             spellings: field::Spellings::default(),
             coded: false,
-            held_depth: 0,
             pii_seen: c.pii_gate.scratch(),
             keys: KeyMemo::default(),
             stack: Vec::new(),
@@ -705,7 +699,6 @@ impl ScrubScratch {
             names: Names::default(),
             unit_names: walk::UnitNames::default(),
             pending: Vec::new(),
-            blanks: field::BlankCache::default(),
         }
     }
 
@@ -743,7 +736,6 @@ impl ScrubScratch {
         lease::trim(&mut self.keys.joined);
         lease::trim(&mut self.keys.levels);
         self.spellings.trim();
-        self.blanks.trim();
     }
 }
 
@@ -2106,37 +2098,11 @@ impl Scrubber {
         scratch: &mut ScrubScratch,
         report: &mut Report,
     ) -> Option<Vec<u8>> {
-        // A JSON document held in one of the text's strings reads as JSON, out of the text's sight.
-        // A record's value or a held string that is a JSON document whole reads as JSON.
-        if (!key.is_empty() || scratch.held_depth > 0) && held::opens_document(text) {
-            match self.whole_document(text, scratch, report) {
-                held::Whole::NotDocument => {}
-                held::Whole::Kept => return None,
-                held::Whole::Scrubbed(out) => {
-                    report.set_changed();
-                    return Some(out);
-                }
-            }
-        }
-        // A plain text holds no `\`, so none of its strings holds an escaped document.
-        if !scratch.spellings.plain()
-            && let Some(held) = self.held_documents(text, scratch, report)
-        {
-            let layered = self.scrub_text_read(held.text(), secrets, key, unit, scratch, report);
-            let out = held.restore(layered.as_deref());
-            if out.is_some() {
-                report.set_changed();
-            }
-            return out;
-        }
         let mut unit = Unit::new(unit, text);
         // The tokens each layer writes, which the PII layer reads as one
         // character each.
         let mut written = Written::default();
         written.coded = scratch.coded;
-        if written.coded {
-            written.blanks = std::mem::take(&mut scratch.blanks);
-        }
         let secret = match secrets {
             Secrets::Read(name) => {
                 through_shadow(text, &mut written, report, |read, written, report| {
@@ -2157,9 +2123,6 @@ impl Scrubber {
             let current = out.as_deref().unwrap_or(text);
             let settled = self.resolve_held(current, &mut written, Some(&unit), report);
             out = settled.or(out);
-        }
-        if written.coded {
-            scratch.blanks = std::mem::take(&mut written.blanks);
         }
         if out.is_some() {
             report.set_changed();
@@ -3153,20 +3116,8 @@ impl Scrubber {
             return None;
         }
         self.own(report);
-        // A name ending in its separator, as `password= ` does, has no value after it, so the
-        // layers read the name before that separator.
-        let (read, rest) = name.split_at(
-            std::str::from_utf8(name)
-                .ok()
-                .and_then(field::bare_separator_start)
-                .unwrap_or(name.len()),
-        );
-        let out = self.plainly(read, scratch, |scratch| {
-            self.scrub_text_read(read, Secrets::Skip, &[], UnitOf::Sensitive, scratch, report)
-        });
-        out.map(|mut out| {
-            out.extend_from_slice(rest);
-            out
+        self.plainly(name, scratch, |scratch| {
+            self.scrub_text_read(name, Secrets::Skip, &[], UnitOf::Sensitive, scratch, report)
         })
     }
 
@@ -3999,23 +3950,25 @@ fn through_coded<T: field::Shadowed + ?Sized>(
     report: &mut Report,
     layer: &mut dyn FnMut(&T, &mut Written, &mut Report) -> Option<T::Owned>,
 ) -> Option<T::Owned> {
-    let Some((read, codes)) = text.shadow(field::Form::Dropped, &mut written.blanks) else {
+    let Some((read, codes)) = text.shadow(field::Form::Dropped) else {
         return layer(text, written, report);
     };
     if !codes.iter().any(|(place, _)| place.is_empty()) {
         return read_shadow(text, &read, codes, written, |r, w| layer(r, w, report));
     }
-    let mut rereads = report.take_rereads();
-    let [first, second] = &mut *rereads;
-    let joined = read_shadow(text, &read, codes, written, |r, w| layer(r, w, first));
+    let (mut first, mut second) = (report.clone(), report.clone());
+    first.clear();
+    second.clear();
+    let joined = read_shadow(text, &read, codes, written, |r, w| layer(r, w, &mut first));
     let current = joined.as_ref().map_or(text, Borrow::borrow);
     let bounded = current
-        .shadow(field::Form::Blanked, &mut written.blanks)
+        .shadow(field::Form::Blanked)
         .and_then(|(read, codes)| {
-            read_shadow(current, &read, codes, written, |r, w| layer(r, w, second))
+            read_shadow(current, &read, codes, written, |r, w| {
+                layer(r, w, &mut second)
+            })
         });
-    report.absorb_reread(first, second);
-    report.put_rereads(rereads);
+    report.absorb_reread(&first, &second);
     bounded.or(joined)
 }
 

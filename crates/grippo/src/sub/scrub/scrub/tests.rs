@@ -5311,31 +5311,6 @@ fn a_flag_names_its_argument_alike_in_a_list_and_a_command_line() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-    // A list can't tell a route from a secret by its content, so the item after a slash
-    // credential flag masks in any list, and a list with no such flag keeps its items.
-    let s = Scrubber::bundled().unwrap();
-    let json = |t: &str| {
-        s.scrub_json(t.as_bytes())
-            .map(|b| String::from_utf8(b).unwrap())
-    };
-    let m = "[CREDENTIAL_FIELD_REDACTED]";
-    for (line, want) in [
-        (
-            r#"["/password", "/reset"]"#,
-            format!(r#"["/password", "{m}"]"#),
-        ),
-        (
-            r#"["/c", "/password", "/s3cret"]"#,
-            format!(r#"["/c", "/password", "{m}"]"#),
-        ),
-        (
-            r#"{"msg":"password: 'abc"}"#,
-            format!(r#"{{"msg":"password: {m}"}}"#),
-        ),
-    ] {
-        assert_eq!(json(line).as_deref(), Some(want.as_str()), "{line}");
-    }
-    assert_eq!(json(r#"{"routes":["/api", "/reset"]}"#), None);
 }
 
 /// curl's `-u`, `--user`, `-U` and `--proxy-user` name a `user:password`
@@ -5602,63 +5577,6 @@ fn a_long_underscored_name_scrubs_in_linear_time() {
             "cipher chacha20-poly1305@openssh.com user=bob pas_{}",
             "a_".repeat(8 * n)
         )
-    });
-}
-
-/// A field name ending in its separator, before trailing codes too, keeps
-/// its text and counts alike, masked or observed.
-#[cfg(feature = "scrub-json")]
-#[test]
-fn a_name_ending_in_its_separator_counts_alike_masked_or_observed() {
-    use crate::scrub::{Redaction, ScrubRules};
-    let mask = Scrubber::bundled().unwrap();
-    let observe = ScrubRules::bundled()
-        .and_then(|rules| rules.policy().redaction(Redaction::Observe).build())
-        .unwrap();
-    for name in [
-        "password= ",
-        "password= \u{1b}[0m",
-        "token: ",
-        "secret\u{ff1d}",
-    ] {
-        let doc = serde_json::json!({ name: "v" });
-        let run = |s: &Scrubber| {
-            let (mut scratch, mut report) = (s.scratch(), s.report());
-            let mut value = doc.clone();
-            s.scrub_value_with(&mut value, &mut scratch, &mut report);
-            (
-                value,
-                report.entries().map(|entry| entry.count).sum::<u32>(),
-            )
-        };
-        let ((masked, counted), (_, observed)) = (run(&mask), run(&observe));
-        assert_eq!(counted, observed, "{name:?}");
-        assert!(
-            masked.as_object().unwrap().contains_key(name),
-            "{name:?} {masked}"
-        );
-    }
-}
-
-/// A long run of `\\` ending a key before its separator is read once.
-#[test]
-fn a_backslash_run_before_a_separator_scrubs_in_linear_time() {
-    let s = Scrubber::bundled().unwrap();
-    scrubs_in_linear_time(&s, |n| format!("token{}=x", "\\".repeat(64 * n)));
-}
-
-/// A field name dense with separators is read once, however many it holds.
-#[cfg(feature = "scrub-json")]
-#[test]
-fn a_separator_dense_field_name_scrubs_in_linear_time() {
-    let s = Scrubber::bundled().unwrap();
-    let (mut scratch, mut report) = (s.scratch(), s.report());
-    let make = |n: usize| {
-        serde_json::json!({ format!("tokenizer{}", ":x".repeat(16 * n)): "v" }).to_string()
-    };
-    linear_time(250, make, |text| {
-        report.clear();
-        let _ = s.scrub_json_with(text.as_bytes(), &mut scratch, &mut report);
     });
 }
 
@@ -11020,14 +10938,6 @@ fn a_bare_name_ending_in_punctuation_masks_its_value() {
         "x password~=",
         r"password\\!=",
         "password != ",
-        "(password)=",
-        "password)=",
-        "f(password)=",
-        "{password}=",
-        "<password>=",
-        "(password): ",
-        "password): ",
-        "[password]: ",
     ] {
         let line = format!("{key}{v}");
         let want = format!("{key}{M}");
@@ -11038,13 +10948,7 @@ fn a_bare_name_ending_in_punctuation_masks_its_value() {
         format!("Did not pass: {v}"),
         format!("Forgot password? Click here: {v}"),
         format!("user!={v}"),
-        format!("(user)={v}"),
-        format!("prog[pid]: msg {v}"),
-        format!("kernel: probe(auth): {v}"),
-        format!("pam_unix(auth]): {v}"),
         "status!=200".to_owned(),
-        "status)!=200".to_owned(),
-        "password>=8".to_owned(),
         "sshd[331]: pam_unix(sshd:auth): authentication failure; logname= uid=0".to_owned(),
         "sshd[331]: pam_unix(sshd:auth): check pass; user unknown".to_owned(),
         "vsftpd[463]: pam_listfile(vsftpd:auth): Refused user root".to_owned(),
@@ -11089,11 +10993,6 @@ fn a_separator_inside_a_quoted_name_is_part_of_it() {
             format!(r#"{{"a:b":"c","password:":"{v}"}}"#),
             format!(r#"{{"a:b":"c","password:":"{M}"}}"#),
         ),
-        // A member name ending in a separator and blanks keeps its text in either layer.
-        (
-            format!(r#"{{"password=  ":"{v}"}}"#),
-            format!(r#"{{"password=  ":"{M}"}}"#),
-        ),
         (
             format!(r#"{{"msg":"{{\"password:\":\"{v}\"}}"}}"#),
             format!(r#"{{"msg":"{{\"password:\":\"{M}\"}}"}}"#),
@@ -11119,74 +11018,13 @@ fn a_separator_inside_a_quoted_name_is_part_of_it() {
             format!(r#""password:"="{M}""#),
         ),
         (format!("'password:'='{v}'"), format!("'password:'='{M}'")),
-        // A separator inside the quoted name, the text layer reading the name whole.
-        (
-            format!(r#"{{"pass:word":"{v}"}}"#),
-            format!(r#"{{"pass:word":"{M}"}}"#),
-        ),
-        (
-            format!(r#"{{"my pass:word":"{v}"}}"#),
-            format!(r#"{{"my pass:word":"{M}"}}"#),
-        ),
-        (
-            format!(r#"{{"password:old":"{v}","a":"b"}}"#),
-            format!(r#"{{"password:old":"{M}","a":"b"}}"#),
-        ),
-        (
-            format!(r#"{{"msg":"{{\"pass:word\":\"{v}\"}}"}}"#),
-            format!(r#"{{"msg":"{{\"pass:{M}\":\"{M}\"}}"}}"#),
-        ),
-        (
-            format!(r#""pass:word"="{v}""#),
-            format!(r#""pass:word"="{M}""#),
-        ),
-        (format!("'pass:word'='{v}'"), format!("'pass:word'='{M}'")),
-        (format!(r#""pass:word"={v}"#), format!(r#""pass:word"={M}"#)),
-        (format!(r#""pass=word"={v}"#), format!(r#""pass=word"={M}"#)),
-        // The rest of a quoted key runs to its own closing quote, whatever it holds.
-        (
-            format!(r#"{{"pass:café":"{v}"}}"#),
-            format!(r#"{{"pass:café":"{M}"}}"#),
-        ),
-        (
-            format!(r#"{{"pass:a=b":"{v}"}}"#),
-            format!(r#"{{"pass:a=b":"{M}"}}"#),
-        ),
-        (
-            format!(r#"{{"pass:a\tb":"{v}"}}"#),
-            format!(r#"{{"pass:a\tb":"{M}"}}"#),
-        ),
-        (
-            format!(r#""pass:a,b":"{v}""#),
-            format!(r#""pass:a,b":"{M}""#),
-        ),
-        (
-            format!(r#"{{"outer":"{{\\"pass:word\\":\\"{v}\\"}}"}}"#),
-            format!(r#"{{"outer":"{{\\"pass:word\\":\\"{M}\\"}}"}}"#),
-        ),
-        // The other separator after the quoted key, its name matching in part only.
-        (
-            format!(r#"{{"secret=x":"{v}"}}"#),
-            format!(r#"{{"secret=x":"{M}"}}"#),
-        ),
-        (format!(r#""secret:x"={v}"#), format!(r#""secret:x"={M}"#)),
-        // An escaped `\` ending a value is the value, and no `\\"` string opens.
-        (
-            r#"{"msg":"password=\\", "other":"visible"}"#.to_owned(),
-            format!(r#"{{"msg":"password={M}", "other":"visible"}}"#),
-        ),
-        // JSON held in a string whose own escapes the outer string doubles.
-        (
-            format!(r#"{{"outer":"{{\\"password\\":\\"{v}\\"}}"}}"#),
-            format!(r#"{{"outer":"{{\\"password\\":\\"{M}\\"}}"}}"#),
-        ),
-        (
-            format!(r#"{{"outer":"{{\\"password\\":\\"{v}\\",\\"x\\":1}}"}}"#),
-            format!(r#"{{"outer":"{{\\"password\\":\\"{M}\\",\\"x\\":1}}"}}"#),
-        ),
         (
             format!("'password: ' = '{v}'"),
             format!("'password: ' = '{M}'"),
+        ),
+        (
+            format!(r#"{{"password=  ":"{v}"}}"#),
+            format!(r#"{{"password=  ":"{M}"}}"#),
         ),
         (
             format!(r#"{{"msg":"password: {v}"}}"#),
@@ -11203,108 +11041,8 @@ fn a_separator_inside_a_quoted_name_is_part_of_it() {
     for line in [
         format!(r#"{{"user:":"{v}"}}"#),
         r#"{"time":"12:30","user":"bob"}"#.to_owned(),
-        format!(r#"{{"user:name":"{v}"}}"#),
-        r#"{"Did not pass: quality": "visible"}"#.to_owned(),
-        // Read as that prose is, by the limit scrub.md names.
-        format!(r#"{{"my pass: word":"{v}"}}"#),
-        r#"{"outer":"{\\"password\\":\\"true\\"}"}"#.to_owned(),
-        r#"{"outer":"{\\"max_tokens\\":\\"4096\\"}"}"#.to_owned(),
     ] {
         assert_eq!(text(&line), None, "{line:?}");
-    }
-}
-
-/// A quoted key holding a credential word before a separator runs to the quote that pairs with
-/// its opening one, past other quotes, escaped quotes, a doubled close and `\` runs, and its value
-/// reads by the separator after it, so JSON stays JSON. A `\\"` value stops at a quote closing
-/// the string around it. A second scrub changes nothing, and prose keeps its text.
-#[test]
-fn a_quoted_key_runs_to_its_own_quote_and_reads_its_own_separator() {
-    const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
-    let v = "S3cretValue123"; // nosemgrep gitleaks:allow
-    let s = Scrubber::bundled().unwrap();
-    let (mut scratch, mut report) = (s.scratch(), s.report());
-    let mut text = |t: &str| {
-        s.scrub_text_with(t.as_bytes(), &mut scratch, &mut report)
-            .map(|b| String::from_utf8(b).unwrap())
-    };
-    for (line, want) in [
-        (
-            format!(r#"{{"password:don't":"{v}"}}"#),
-            format!(r#"{{"password:don't":"{M}"}}"#),
-        ),
-        (
-            format!(r#"{{"password:\"x":"{v}"}}"#),
-            format!(r#"{{"password:\"x":"{M}"}}"#),
-        ),
-        (
-            format!("{{\"password:x\u{201d}\":\"{v}\"}}"),
-            format!("{{\"password:x\u{201d}\":\"{M}\"}}"),
-        ),
-        (
-            format!(r#"'pass:a"b'='{v}'"#),
-            format!(r#"'pass:a"b'='{M}'"#),
-        ),
-        (
-            format!(r#"{{"pass:word"": "{v}"}}"#),
-            format!(r#"{{"pass:word"": "{M}"}}"#),
-        ),
-        (
-            r#"{"secret=x": 1234}"#.to_owned(),
-            format!(r#"{{"secret=x": "{M}"}}"#),
-        ),
-        (
-            r#""secret:x"=abc&user=bob"#.to_owned(),
-            format!(r#""secret:x"={M}&user=bob"#),
-        ),
-        (
-            r#"{"pass:word\\":1234}"#.to_owned(),
-            format!(r#"{{"pass:word\\":"{M}"}}"#),
-        ),
-        (
-            r#"{"pass:word\\":[1, 2]}"#.to_owned(),
-            format!(r#"{{"pass:word\\":"{M}"}}"#),
-        ),
-        (
-            r#"{"msg":"password=\\", "path":"C:\\dir\\"}"#.to_owned(),
-            format!(r#"{{"msg":"password={M}", "path":"C:\\dir\\"}}"#),
-        ),
-        (
-            r#"{"outer":"{\\"password\\":\\"ab\\\\\\"}"}"#.to_owned(),
-            format!(r#"{{"outer":"{{\\"password\\":\\"{M}\\"}}"}}"#),
-        ),
-        // An unclosed `\\"` value runs to the quote closing the string around it.
-        (
-            format!(r#"{{"msg":"password: \\"{v} more"}}"#),
-            format!(r#"{{"msg":"password: \\"{M}"}}"#),
-        ),
-        (
-            format!(r#"{{"msg":"password: \\"{v}", "other":"visible"}}"#),
-            format!(r#"{{"msg":"password: \\"{M}", "other":"visible"}}"#),
-        ),
-    ] {
-        assert_eq!(text(&line).as_deref(), Some(want.as_str()), "{line:?}");
-        assert_eq!(text(&want), None, "{want:?}");
-    }
-    for line in [
-        "{\"Did not pass:\u{a0}quality\": \"visible\"}",
-        "{\"Did not pass:\x1b[0mquality\": \"visible\"}",
-        r#"{"secret=x": null}"#,
-        r#"{"pass:word\\":null}"#,
-        r#"{"outer":"{\\"pass:word\\":null}"}"#,
-    ] {
-        assert_eq!(text(line), None, "{line:?}");
-    }
-    // A run of `\` across the key's 256-byte bound reads without a panic. Within the bound the
-    // value masks and what it writes reads unchanged.
-    for n in 0..=300 {
-        let line = format!(r#"{{"pass: {}x":"{v}"}}"#, "\\".repeat(n));
-        let out = text(&line);
-        if n < 240 {
-            let out = out.unwrap_or_else(|| panic!("{n}: {line:?}"));
-            assert!(!out.contains(v), "{n}: {out:?}");
-            assert_eq!(text(&out), None, "{n}: {out:?}");
-        }
     }
 }
 
@@ -11335,7 +11073,6 @@ fn a_name_in_typographic_quotes_reads_as_a_quoted_name() {
             "my password!",
             "password:",
             "password: ",
-            "pass:word",
         ] {
             let line = format!("{open}{name}{close}: {v}");
             let want = format!("{open}{name}{close}: {M}");
@@ -11634,27 +11371,6 @@ fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
             format!(r#"{{"msg":"{{\"a\":[[1],[]],\"m\":\"x\\n{akia} y\"}}"}}"#),
             format!(r#"{{"msg":"{{\"a\":[[1],[]],\"m\":\"x\\n{aws} y\"}}"}}"#),
         ),
-        // Held JSON may open with an array of numbers, literals or arrays before its string.
-        (
-            format!(r#"{{"msg":"[1, \"x\\t{akia} y\"]"}}"#),
-            format!(r#"{{"msg":"[1, \"x\\t{aws} y\"]"}}"#),
-        ),
-        (
-            format!(r#"{{"msg":"[[], null,\"x\\r{akia} y\"]"}}"#),
-            format!(r#"{{"msg":"[[], null,\"x\\r{aws} y\"]"}}"#),
-        ),
-        (
-            format!(r#"{{"msg":"[{{\"a\":1}},\"x\\t{akia} y\"]"}}"#),
-            format!(r#"{{"msg":"[{{\"a\":1}},\"x\\t{aws} y\"]"}}"#),
-        ),
-        (
-            format!(r#"{{"msg":"[{{}},\"x\\t{akia} y\"]"}}"#),
-            format!(r#"{{"msg":"[{{}},\"x\\t{aws} y\"]"}}"#),
-        ),
-        (
-            format!(r#"[{{ }}, "x\t{akia} y"]"#),
-            format!(r#"[{{ }}, "x\t{aws} y"]"#),
-        ),
     ] {
         let out = s
             .scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
@@ -11682,7 +11398,6 @@ fn json_spaced_after_its_bracket_reads_its_escapes_as_blanks() {
     // A `\\t` in a JSON string is a `\` and a `t`, as is a `\\\\t` in JSON held in a string.
     for text in [
         format!(r#"{{"p":"C:\\t{akia} y"}}"#),
-        format!(r#"{{"p":"[1] C:\\t{akia} y"}}"#),
         format!(r#"{{"msg":"{{\"p\":\"C:\\\\t{akia} y\"}}"}}"#),
     ] {
         assert_eq!(

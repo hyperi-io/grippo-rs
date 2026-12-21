@@ -36,9 +36,6 @@ pub(super) struct Written {
     /// sits in the latest text and its bytes in the text the layer read. A
     /// code an edit overlaps went into the mask.
     pub codes: Vec<(Range<usize>, Range<usize>)>,
-    /// The blanks of the last text shadowed, which the next layer reads again
-    /// while no layer has changed the text.
-    pub blanks: super::field::BlankCache,
     /// The pass in progress: each input range replaced, and what replaced it
     /// in the pass's output, both in order.
     edits: Vec<(Range<usize>, Range<usize>)>,

@@ -27,7 +27,6 @@ use unicode_security::confusable_detection::skeleton as confusable;
 
 use super::{InQuote, is_ignorable};
 use crate::sub::core::space::skip_space;
-use crate::sub::core::terminal::{is_final, is_intermediate, is_param, sequence_len};
 use crate::sub::scrub::scrub::classes::{class_ranges, range_of};
 
 /// The combining marks, which a skeleton drops.
@@ -93,18 +92,40 @@ const fn code_open(bytes: &[u8]) -> usize {
     }
 }
 
+/// Whether `b` ends a control sequence. `\`, which no terminal uses, is left
+/// out, so it never reads the start of a JSON-escaped ESC into the code before it.
+const fn is_final(b: u8) -> bool {
+    matches!(b, 0x40..=0x5b | 0x5d..=0x7e)
+}
+
 /// The length of the terminal code at the start of `bytes`, or 0: a complete
 /// control sequence, which draws no text, as a colour `ESC [ 31 m` or an
 /// erase `ESC [ K` is, its ESC raw or JSON-escaped.
-#[inline]
 pub(in crate::sub::scrub::scrub) fn code_len(bytes: &[u8]) -> usize {
-    match code_open(bytes) {
-        0 => 0,
-        open => match sequence_len(&bytes[open..]) {
-            0 => 0,
-            len => open + len,
-        },
+    let open = code_open(bytes);
+    if open == 0 {
+        return 0;
     }
+    let mut at = open;
+    for held in [is_param, is_intermediate] {
+        at += bytes[at..].iter().take_while(|&&b| held(b)).count();
+    }
+    match bytes.get(at) {
+        Some(&b) if is_final(b) => at + 1,
+        _ => 0,
+    }
+}
+
+/// Whether `b` is a parameter byte of a control sequence, which come before
+/// its intermediate bytes. `:` and `=` are left out, so a separator is never
+/// read into a code.
+const fn is_param(b: u8) -> bool {
+    matches!(b, b'0'..=b'9' | b';' | b'<' | b'>' | b'?')
+}
+
+/// Whether `b` is an intermediate byte of a control sequence, which come before its final byte.
+const fn is_intermediate(b: u8) -> bool {
+    matches!(b, 0x20..=0x2f)
 }
 
 /// The length of the terminal code, as [`code_len`] reads one, ending `bytes`, or 0. In a `\"`
@@ -212,7 +233,7 @@ fn holds_json(bytes: &[u8]) -> bool {
 /// literals or arrays of them before it, as `[1, "` and `[[], "` open.
 fn json_start(bytes: &[u8], mut from: usize) -> Option<usize> {
     while let Some(found) = memchr::memchr2(b'{', b'[', &bytes[from..]) {
-        match string_after(bytes, from + found, b"\"") {
+        match string_after(bytes, from + found) {
             Ok(()) => return Some(from + found),
             Err(stop) => from = stop,
         }
@@ -346,7 +367,7 @@ impl<'b> JsonSpans<'b> {
             } else if !self.nested && matches!(b, b'{' | b'[') {
                 // Inside held JSON every bracket counts, so its `]` or `}` closes only itself.
                 self.inner += usize::from(
-                    self.inner > 0 || string_after(bytes, self.walked - 1, b"\\\"").is_ok(),
+                    self.inner > 0 || bytes[skip_space(bytes, self.walked)..].starts_with(b"\\\""),
                 );
             } else if !self.nested && matches!(b, b'}' | b']') {
                 self.inner = self.inner.saturating_sub(1);
@@ -355,31 +376,19 @@ impl<'b> JsonSpans<'b> {
     }
 }
 
-/// Reads on from the `{` or `[` at `open` to its first string, opening with
-/// `quote`, through the numbers, literals, empty objects and arrays of them an
-/// array may hold before it, or into an object it holds. `Err` holds where the read stopped, past `open`, so a search goes
-/// on from there and reads each byte at most twice. JSON held in a string opens
-/// its strings with `\"`.
-fn string_after(bytes: &[u8], open: usize, quote: &[u8]) -> Result<(), usize> {
+/// Reads on from the `{` or `[` at `open` to its first string, through the
+/// numbers, literals and arrays of them an array may hold before it. `Err`
+/// holds where the read stopped, past `open`, so a search goes on from there
+/// and reads each byte at most twice.
+fn string_after(bytes: &[u8], open: usize) -> Result<(), usize> {
     let mut at = skip_space(bytes, open + 1);
     // Arrays opened past `open` and not yet closed.
     let mut depth = 0_usize;
     loop {
         // At a value.
         let after = match bytes.get(at) {
-            _ if bytes[at..].starts_with(quote) => return Ok(()),
+            Some(b'"') => return Ok(()),
             _ if bytes[open] == b'{' => return Err(at),
-            // An object in the array opens with its first key, a string, else it is empty.
-            Some(b'{') => {
-                let inside = skip_space(bytes, at + 1);
-                if bytes[inside..].starts_with(quote) {
-                    return Ok(());
-                }
-                if bytes.get(inside) != Some(&b'}') {
-                    return Err(at);
-                }
-                inside + 1
-            }
             Some(b'[') => {
                 depth += 1;
                 at = skip_space(bytes, at + 1);
@@ -465,73 +474,31 @@ pub(in crate::sub::scrub::scrub) enum Form {
 /// blanked to two spaces, so a value next to one reads as it would after a blank.
 pub(in crate::sub::scrub::scrub) trait Shadowed: ToOwned {
     /// The shadow and what it stands in for. `None` when there is none.
-    /// `blanks` keeps what [`blanks`] read of the last text, so the same text
-    /// shadowed again, in another form or by a later layer, isn't read again.
-    fn shadow(&self, form: Form, blanks: &mut BlankCache) -> Option<(Self::Owned, Codes)>;
+    fn shadow(&self, form: Form) -> Option<(Self::Owned, Codes)>;
 
     /// Put each code and escape of `self` back into `out` where `codes` says it sits.
     fn restore(&self, out: &mut Self::Owned, codes: &Codes);
 }
 
-/// What [`blanks`] read of the last text a shadow was built from: the text, and
-/// each blank in it with whether it is a terminal code, which the dropped form drops.
-/// The text and its blanks are only ever kept or dropped together.
-#[derive(Debug, Default)]
-pub(in crate::sub::scrub::scrub) struct BlankCache {
-    text: Vec<u8>,
-    spans: Vec<(Range<usize>, bool)>,
-}
-
-impl Clone for BlankCache {
-    /// An empty cache: a copy of the state it sits in reads its texts afresh.
-    fn clone(&self) -> Self {
-        Self::default()
-    }
-}
-
-impl BlankCache {
-    /// Drops both buffers once either has grown past [`crate::sub::core::lease::KEEP_BYTES`].
-    pub(in crate::sub::scrub::scrub) fn trim(&mut self) {
-        let room = self.text.capacity() + self.spans.capacity() * size_of::<(Range<usize>, bool)>();
-        if room > crate::sub::core::lease::KEEP_BYTES {
-            *self = Self::default();
-        }
-    }
-
-    /// The blanks of `bytes`, read once for as long as the cache holds those bytes.
-    fn of(&mut self, bytes: &[u8]) -> &[(Range<usize>, bool)] {
-        if self.text != bytes {
-            self.text.clear();
-            self.text.extend_from_slice(bytes);
-            self.spans.clear();
-            self.spans.extend(blanks(bytes).map(|span| {
-                // A doubled code opens at the last `\` of its run.
-                let lead = leading_run(&bytes[span.clone()]);
-                let code = code_len(&bytes[span.start + lead.saturating_sub(1)..]) > 0;
-                (span, code)
-            }));
-        }
-        &self.spans
-    }
-}
-
 impl Shadowed for [u8] {
-    fn shadow(&self, form: Form, blanks: &mut BlankCache) -> Option<(Vec<u8>, Codes)> {
-        let spans = blanks.of(self);
-        if spans.is_empty() {
-            return None;
-        }
-        let mut codes = Codes::with_capacity(spans.len());
+    fn shadow(&self, form: Form) -> Option<(Vec<u8>, Codes)> {
+        let mut codes = Codes::new();
         let mut shadow = Vec::with_capacity(self.len());
         let mut copied = 0;
-        for (span, code) in spans {
+        for span in blanks(self) {
             shadow.extend_from_slice(&self[copied..span.start]);
             let at = shadow.len();
-            if form == Form::Blanked || !code {
+            // A doubled code opens at the last `\` of its run.
+            let lead = leading_run(&self[span.clone()]);
+            let code = &self[span.start + lead.saturating_sub(1)..];
+            if form == Form::Blanked || code_len(code) == 0 {
                 shadow.resize(at + span.len(), b' ');
             }
             codes.push((at..shadow.len(), span.clone()));
             copied = span.end;
+        }
+        if codes.is_empty() {
+            return None;
         }
         shadow.extend_from_slice(&self[copied..]);
         Some((shadow, codes))
@@ -551,8 +518,8 @@ impl Shadowed for [u8] {
 }
 
 impl Shadowed for str {
-    fn shadow(&self, form: Form, blanks: &mut BlankCache) -> Option<(String, Codes)> {
-        let (shadow, codes) = self.as_bytes().shadow(form, blanks)?;
+    fn shadow(&self, form: Form) -> Option<(String, Codes)> {
+        let (shadow, codes) = self.as_bytes().shadow(form)?;
         // A code and a blank are ASCII, so the shadow is as valid as the text.
         Some((String::from_utf8(shadow).ok()?, codes))
     }
@@ -589,10 +556,6 @@ pub(in crate::sub::scrub::scrub) fn into_shadow<'s>(
     codes: &Codes,
     spans: impl IntoIterator<Item = &'s mut Range<usize>>,
 ) {
-    let mut spans = spans.into_iter().peekable();
-    if spans.peek().is_none() {
-        return;
-    }
     let dropped = dropped(codes);
     if dropped.is_empty() {
         return;
@@ -619,10 +582,6 @@ pub(in crate::sub::scrub::scrub) fn out_of_shadow<'s>(
     codes: &Codes,
     spans: impl IntoIterator<Item = &'s mut Range<usize>>,
 ) {
-    let mut spans = spans.into_iter().peekable();
-    if spans.peek().is_none() {
-        return;
-    }
     let dropped = dropped(codes);
     if dropped.is_empty() {
         return;

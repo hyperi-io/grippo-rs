@@ -2257,7 +2257,7 @@ fn the_skeleton_changes_no_key_decision_over_the_corpus() {
         let text = String::from_utf8_lossy(r.bytes);
         for separator in [Separator::Colon, Separator::Equals] {
             let mut from = 0;
-            while let Some(head) = next_head(&text, from, separator, &mut Enclosure::default()) {
+            while let Some(head) = next_head(&text, from, separator) {
                 from = head.end;
                 let key = &text[head.start..head.key_end];
                 keys += 1;
@@ -3108,19 +3108,24 @@ fn the_term_index_names_what_trying_every_term_names() {
     assert!(counts.iter().all(|&n| n > 20), "{counts:?}");
 }
 
-/// Whether the key at `start..key_end`, its value starting at `end`, sits in a quoted string that
-/// is the key, as [`next_head`] reads it.
-fn in_key_string(text: &str, from: usize, start: usize, key_end: usize, end: usize) -> bool {
-    let quote = text[key_end..]
-        .chars()
-        .next()
-        .filter(|&c| is_closing_quote(c));
-    let quoted = quote
-        .and_then(|q| quoted_key_start(text, from, start, key_end, q, false))
-        .unwrap_or(start);
-    may_be_quote(text.as_bytes().get(end))
-        && !own_quotes(text, start, quoted, quote, end, &mut Enclosure::default())
-        && in_quoted_key(text, from, start, end)
+/// Whether the key at `start..key_end`, its separator found past the gap after
+/// it, sits in a quoted string that is the key, as [`next_head`] reads it.
+fn in_key_string(text: &str, from: usize, start: usize, key_end: usize, sep: Separator) -> bool {
+    let gap: fn(char) -> bool = match sep {
+        Separator::Colon => is_colon_gap,
+        Separator::Equals => is_gap,
+    };
+    let at = skip_gap(text, key_end, gap);
+    let bytes = text.as_bytes();
+    separator_len(bytes, at, sep).is_some_and(|len| {
+        let after = at
+            + len
+            + bytes[at + len..]
+                .iter()
+                .take_while(|&&b| matches!(b, b' ' | b'\t'))
+                .count();
+        may_be_quote(bytes.get(after)) && in_quoted_key(text, from, start, after)
+    })
 }
 
 /// A plain `next_head`: every word forward, each tried for a separator after
@@ -3174,7 +3179,7 @@ fn next_head_by_words(text: &str, from: usize, separator: Separator) -> Option<H
             continue;
         }
         if let Some(end) = separator_end(text, start, key_end, separator)
-            && !in_key_string(text, from, start, key_end, end)
+            && (quoted || !in_key_string(text, from, start, key_end, separator))
         {
             return Some(Head {
                 start,
@@ -3266,7 +3271,7 @@ proptest::proptest! {
         let text = parts.concat();
         for from in (0..=text.len()).filter(|&i| text.is_char_boundary(i)) {
             for separator in [Separator::Colon, Separator::Equals] {
-                let head = next_head(&text, from, separator, &mut Enclosure::default());
+                let head = next_head(&text, from, separator);
                 if let Some(h) = head.filter(|h| h.start == h.key_end) {
                     proptest::prop_assert!(
                         h.quoted < h.start
