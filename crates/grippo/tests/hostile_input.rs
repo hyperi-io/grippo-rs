@@ -1109,6 +1109,11 @@ fn cel_text_is_bounded() {
             96,
         ),
         Row::new(
+            "30,000 optional selects",
+            [&b"a"[..], &repeated(".?b", 30_000, " == 1")].concat(),
+            96,
+        ),
+        Row::new(
             "a sum of 11,000 terms",
             [&b"a == "[..], terms("#", 11_000, " + ").as_bytes()].concat(),
             96,

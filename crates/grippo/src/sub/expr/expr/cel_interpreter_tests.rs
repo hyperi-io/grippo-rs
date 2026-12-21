@@ -1362,6 +1362,7 @@ fn cel_refuses_for_depth(text: &str) -> bool {
 /// tighter runs.
 #[cfg(feature = "expr-cel")]
 #[test]
+#[allow(clippy::too_many_lines, reason = "one table, a row a shape")]
 fn the_chain_count_never_passes_the_depth_cel_nests() {
     use super::fallback::{MAX_CHAIN, chained_past_limit};
     use super::lex;
@@ -1449,6 +1450,57 @@ fn the_chain_count_never_passes_the_depth_cel_nests() {
             "products either side of a sum",
             format!("{} + {}", run(" * ", under), run(" * ", under)),
             false,
+        ),
+        (
+            "a qualified message name",
+            format!("a{}{{}}", ".b".repeat(over)),
+            false,
+        ),
+        (
+            "a qualified message name with a leading dot",
+            format!(".a{}{{}}", ".b".repeat(over)),
+            false,
+        ),
+        (
+            "a qualified message name and fields",
+            format!("a{}{{b: 1, c: 2}}", ".b".repeat(over)),
+            false,
+        ),
+        (
+            "a qualified message name in a sum",
+            format!("1 + a{}{{}} + 2", ".b".repeat(over)),
+            false,
+        ),
+        (
+            "selects after a message at the bound",
+            format!("a.b{{}}{}", ".c".repeat(MAX_CHAIN)),
+            false,
+        ),
+        (
+            "selects after a message",
+            format!("a.b{{}}{}", ".c".repeat(over)),
+            true,
+        ),
+        ("optional selects", format!("a{}", ".?b".repeat(over)), true),
+        (
+            "optional selects at the bound",
+            format!("a{}", ".?b".repeat(MAX_CHAIN)),
+            false,
+        ),
+        (
+            "optional indexes",
+            format!("a{}", "[?0]".repeat(over)),
+            true,
+        ),
+        (
+            "optional indexes at the bound",
+            format!("a{}", "[?0]".repeat(MAX_CHAIN)),
+            false,
+        ),
+        (
+            "selects and optional selects",
+            format!("a{}", ".b.?c".repeat(over / 2 + 1)),
+            true,
         ),
         (
             "selects at the bound",

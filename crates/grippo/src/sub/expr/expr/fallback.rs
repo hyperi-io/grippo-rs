@@ -154,19 +154,28 @@ impl Chains {
 ///
 /// It counts only operators after a value, and a looser operator, `,`, `?`,
 /// `:`, `&&` or `||` ends the chains of the tighter ones, so the count is never
-/// more than the levels cel nests. A bracket opens a count of its own, and the
-/// text's brackets must already be within [`MAX_BRACKETS`].
+/// more than the levels cel nests. The `?` of an optional selection, `a.?b`,
+/// is part of the select. The dots of a message's type name, `a.b.c{}`, are
+/// not selects. A bracket opens a count of its own, and the text's brackets
+/// must already be within [`MAX_BRACKETS`].
 pub(super) fn chained_past_limit(lexed: &Lexed<'_>) -> bool {
+    let tokens = &lexed.tokens;
     // Each operator is a token of its own.
-    if lexed.tokens.len() <= MAX_CHAIN {
+    if tokens.len() <= MAX_CHAIN {
         return false;
     }
     let bytes = lexed.text.as_bytes();
     let mut outer: Vec<Chains> = Vec::new();
     let mut now = Chains::default();
     let mut value = false;
-    for t in &lexed.tokens {
+    // The last token was the `.` of a select, which an optional one's `?` follows.
+    let mut selecting = false;
+    let mut at = 0;
+    while at < tokens.len() {
+        let t = &tokens[at];
+        at += 1;
         let after_value = std::mem::take(&mut value);
+        let was_selecting = std::mem::take(&mut selecting);
         match t.tok {
             Tok::Ident("in") | Tok::EqEq | Tok::Ne | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge
                 if after_value =>
@@ -176,6 +185,13 @@ pub(super) fn chained_past_limit(lexed: &Lexed<'_>) -> bool {
                     ..Chains::default()
                 };
             }
+            // A term that starts with `Ident(.Ident)*{` is a message, so jump to its `{`.
+            Tok::Ident(_) if !after_value && !was_selecting => {
+                match message_brace(tokens, at - 1, bytes) {
+                    Some(brace) => at = brace,
+                    None => value = true,
+                }
+            }
             Tok::Ident(_)
             | Tok::Quoted(_)
             | Tok::Str(_)
@@ -183,7 +199,11 @@ pub(super) fn chained_past_limit(lexed: &Lexed<'_>) -> bool {
             | Tok::Int(_)
             | Tok::Uint(_)
             | Tok::Double(_) => value = true,
-            Tok::Dot if after_value => now.post += 1,
+            Tok::Dot if after_value => {
+                now.post += 1;
+                selecting = true;
+            }
+            Tok::Question if was_selecting => selecting = true,
             Tok::LBracket | Tok::LParen => {
                 if matches!(t.tok, Tok::LBracket) && after_value {
                     now.post += 1;
@@ -234,6 +254,26 @@ pub(super) fn chained_past_limit(lexed: &Lexed<'_>) -> bool {
         }
     }
     false
+}
+
+/// The index of the `{` that follows the tokens from `at` when they are a
+/// message's type name, `Ident(.Ident)*`, as in `a.b.c{}`.
+fn message_brace(tokens: &[Token<'_>], at: usize, bytes: &[u8]) -> Option<usize> {
+    let mut end = at + 1;
+    while matches!(
+        tokens.get(end..end + 2),
+        Some([
+            Token { tok: Tok::Dot, .. },
+            Token {
+                tok: Tok::Ident(_),
+                ..
+            }
+        ])
+    ) {
+        end += 2;
+    }
+    let brace = tokens.get(end)?;
+    (brace.tok == Tok::Other && bytes[brace.span.start] == b'{').then_some(end)
 }
 
 /// Why `lexed` can't go to cel's parser, which builds its whole parse tree
