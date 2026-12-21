@@ -9,8 +9,7 @@
 //! [`names`]: the field paths and calls in any CEL text cel's lexer reads,
 //! including forms [`super::Program`] refuses.
 
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use crate::sub::core::ErrorClass;
@@ -135,10 +134,10 @@ pub fn names(text: &str) -> Result<Names<'_>, RefusalError> {
 #[derive(Default)]
 struct Fields {
     paths: Vec<Path>,
-    /// Where in `paths` each is, by its text, once there are more than
-    /// [`INDEXED`]. A path's text tells its keys apart: a key holding a dot,
-    /// a bracket or a quote is written in brackets and escaped.
-    index: HashMap<String, usize, ahash::RandomState>,
+    /// Each path's text, once there are more than [`INDEXED`]. A path's text
+    /// tells its keys apart: a key holding a dot, a bracket or a quote is
+    /// written in brackets and escaped.
+    index: HashSet<String, ahash::RandomState>,
 }
 
 impl Fields {
@@ -153,11 +152,10 @@ impl Fields {
             return;
         }
         if self.index.is_empty() {
-            let held = self.paths.iter().enumerate();
-            self.index.extend(held.map(|(at, p)| (p.to_string(), at)));
+            self.index
+                .extend(self.paths.iter().map(ToString::to_string));
         }
-        if let Entry::Vacant(slot) = self.index.entry(path.to_string()) {
-            slot.insert(self.paths.len());
+        if self.index.insert(path.to_string()) {
             self.paths.push(path);
         }
     }
