@@ -1018,9 +1018,11 @@ fn a_yaml_alias_bomb_is_refused() {
     assert!(got.is_err(), "{got:?}");
 }
 
-/// A coloured record whose header never closes is refused before it is copied:
-/// the 1 MiB line is never held a second time, so the peak stays at the setup
-/// the row allows.
+/// A coloured record with no header, as the line reads once its codes are out,
+/// is refused before it is copied, whether it is read or located for a
+/// write-back: the 1 MiB line is never held a second time, so the peak stays
+/// at the setup the row allows. A header whose pipes a code hides or escapes
+/// counts too, so each row has the pipes of a header in the line as written.
 #[cfg(all(feature = "format-cef", feature = "format-leef"))]
 #[test]
 fn a_coloured_record_with_no_header_is_refused_before_it_is_copied() {
@@ -1029,7 +1031,9 @@ fn a_coloured_record_with_no_header_is_refused_before_it_is_copied() {
 
     let line = vec![b'a'; 1 << 20];
     let (open, close) = (&b"\x1b[32m"[..], &b"\x1b[0m"[..]);
-    let rows: [(&str, &'static str, Vec<u8>); 4] = [
+    let cef_pipes: Vec<u8> = b"\x1b[1|".repeat(7);
+    let leef_pipes: Vec<u8> = b"\x1b[1|".repeat(5);
+    let rows: [(&str, &'static str, Vec<u8>); 8] = [
         (
             "cef",
             "CEF after a code, no pipes",
@@ -1041,6 +1045,16 @@ fn a_coloured_record_with_no_header_is_refused_before_it_is_copied() {
             [b"CEF:", &line[..], close].concat(),
         ),
         (
+            "cef",
+            "CEF with a code between a backslash and the seventh pipe",
+            [&b"CEF:0|1|2|3|4|5|6\\\x1b[1m|"[..], &line].concat(),
+        ),
+        (
+            "cef",
+            "CEF with its pipes inside codes",
+            [&b"CEF:0|"[..], &cef_pipes, &line].concat(),
+        ),
+        (
             "leef",
             "LEEF after a code, no pipes",
             [open, b"LEEF:", &line].concat(),
@@ -1050,19 +1064,111 @@ fn a_coloured_record_with_no_header_is_refused_before_it_is_copied() {
             "LEEF with a code at the end, no pipes",
             [b"LEEF:", &line[..], close].concat(),
         ),
+        (
+            "leef",
+            "LEEF with a code between a backslash and the second pipe",
+            [&b"LEEF:1.0|V\\\x1b[31m|P|1|E|"[..], &line].concat(),
+        ),
+        (
+            "leef",
+            "LEEF with its pipes inside codes",
+            [&b"LEEF:1.0|"[..], &leef_pipes, &line].concat(),
+        ),
     ];
+    let mut broke = Vec::new();
     for (format, name, input) in rows {
-        let parser: Box<dyn Parser> = if format == "cef" {
-            Box::new(Cef::new())
+        let parser: Arc<dyn Parser> = if format == "cef" {
+            Arc::new(Cef::new())
         } else {
-            Box::new(Leef::new())
+            Arc::new(Leef::new())
         };
-        let ended = Row::new(name, input, 0).run(move |input| {
+        let read = Arc::clone(&parser);
+        let ended = Row::new(name, input.clone(), 0).try_run("read ", move |input| {
             let mut out = Fields::new();
-            (parser.parse(input, &mut out).ok(), out.len())
+            (read.parse(input, &mut out).ok(), out.len())
         });
-        assert_eq!(ended, (Some(Parsed::NoMatch), 0), "{name}");
+        if ended != Ok((Some(Parsed::NoMatch), 0)) {
+            broke.push(format!("{ended:?}"));
+        }
+        let located =
+            Row::new(name, input, 0).try_run("locate ", move |input| parser.locate_all(input));
+        if located != Ok(None) {
+            broke.push(format!("{located:?}"));
+        }
     }
+    assert!(broke.is_empty(), "{broke:#?}");
+}
+
+/// `K` edits of a coloured LEEF record, one to each of its attributes, cost
+/// the record's length once and a little for each edit: the bytes a scrub
+/// asks the allocator for grow by about 8 when the record does.
+#[cfg(all(feature = "scrub", feature = "record", feature = "format-leef"))]
+#[test]
+fn edits_to_a_coloured_leef_record_allocate_in_step_with_its_length() {
+    use grippo::format::Formats;
+    use grippo::record::LayerPlan;
+    use grippo::scrub::{RuleConfig, Scrubber};
+
+    let scrubber = Scrubber::new(&RuleConfig::default()).unwrap();
+    let layers = LayerPlan::from_chain("leef", &Formats::stock()).unwrap();
+    let mut record = b"\x1b[32mLEEF:1.0|V|P|1|E|".to_vec();
+    for i in 0..4096 {
+        record.extend_from_slice(format!("k{i}=alice@example.com\t").as_bytes());
+    }
+    let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+    let mut scrub = |n: usize| {
+        let (done, asked) = grippo_testkit::alloc::requested_by(|| {
+            scrubber.scrub_layered_with(&layers, &record[..n], &mut scratch, &mut report)
+        });
+        assert!(done.is_some(), "{n}: nothing changed");
+        asked
+    };
+    scrub(1 << 12);
+    let (once, eight) = (scrub(1 << 13), scrub(1 << 16));
+    eprintln!("hostile coloured leef edits: {once} bytes asked at 8 KiB, {eight} at 64 KiB");
+    assert!(
+        eight <= 12 * once,
+        "{once} bytes asked at 8 KiB, {eight} at 64 KiB"
+    );
+}
+
+/// `K` edits of one LEEF record, plain or coloured, each cost what its header
+/// costs, whatever the record's length: the instructions of one edit each to
+/// every attribute grow by about 8 when the record does.
+#[cfg(feature = "format-leef")]
+#[test]
+fn edits_to_a_leef_record_cost_its_header_not_its_length() {
+    use grippo::format::leef::Leef;
+    use grippo::parse::Parser;
+
+    let leef = Leef::new();
+    let mut broke = Vec::new();
+    for (name, head) in [
+        ("plain", "LEEF:1.0|V|P|1|E|"),
+        ("coloured", "\x1b[32mLEEF:1.0|V|P|1|E|"),
+        ("coloured 2.0", "\x1b[32mLEEF:2.0|V|P|1|E|\x1b[1m^|"),
+        ("2.0 with no separator", "LEEF:2.0|V|P|1|E|"),
+    ] {
+        let mut record = head.as_bytes().to_vec();
+        for i in 0..4096 {
+            record.extend_from_slice(format!("k{i}=alice@example.com\x1b[0m\t").as_bytes());
+        }
+        let edits = |n: usize| {
+            let record = &record[..n];
+            let mut out = Vec::new();
+            for i in 0..n / 32 {
+                out.clear();
+                assert!(
+                    leef.escape_value(record, 5 + i, 0..0, b"x", &mut out)
+                        .is_some()
+                );
+            }
+        };
+        if let Err(why) = linear(name, edits, 2 << 10) {
+            broke.push(why);
+        }
+    }
+    assert!(broke.is_empty(), "{broke:#?}");
 }
 
 /// `part` written `n` times, then `tail`.

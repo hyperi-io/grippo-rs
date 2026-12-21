@@ -26,7 +26,7 @@ use memchr::{memchr, memchr2, memmem};
 
 use super::coloured::{self, Coloured, Copied, Lend};
 use crate::sub::core::path::key_part_flagged;
-use crate::sub::core::terminal::{ESC, after_codes};
+use crate::sub::core::terminal::after_codes;
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, ParseError, Parsed, Parser, trim_end_by};
 use crate::sub::signature::signature::Signature;
@@ -71,12 +71,9 @@ impl Leef {
 }
 
 /// Whether `span`, which starts `LEEF:`, holds the five pipes of a header, as
-/// it reads once its control sequences are out. The search for them in the line
-/// as written is exact when the line holds none, so only a line that fails it
-/// and holds an `ESC` is read again code by code.
+/// it reads once its control sequences are out.
 fn has_header_pipes(span: &[u8]) -> bool {
-    pipes::<5>(span).is_some()
-        || (memchr(ESC, span).is_some() && coloured::pipes_past_codes::<5>(span, 5))
+    coloured::nth_pipe_past_codes(span, 5, 5).is_some()
 }
 
 /// The first `N` unescaped `|` after `LEEF:`, or `None` with fewer.
@@ -195,6 +192,28 @@ fn attribute_separator(input: &[u8]) -> Option<Separator> {
     }
 }
 
+/// [`attribute_separator`] of `input`, a record that may hold control
+/// sequences, from its header alone: the bytes past it are never read, copied
+/// or stripped, so what an edit costs doesn't grow with the record.
+fn record_separator(input: &[u8]) -> Option<Separator> {
+    let tab = Separator::of('\t');
+    let version_at = input.len() - after_codes(input).len() + 5;
+    let fifth = coloured::nth_pipe_past_codes(input, version_at, 5)?;
+    if after_codes(input.get(version_at..)?).first() != Some(&b'2') {
+        return Some(tab);
+    }
+    // A 2.0 header's sixth field is the first attribute when it holds an `=`, so
+    // the search for its closing pipe stops at the first `=`, and no control
+    // sequence holds one.
+    let from = fifth + 1;
+    let equals = memchr(b'=', &input[from..]).map(|at| from + at);
+    let until = equals.unwrap_or(input.len());
+    let Some(sixth) = coloured::nth_pipe_past_codes(&input[..until], from, 1) else {
+        return equals.map(|_| tab);
+    };
+    attribute_separator(&coloured::plain(&input[..=sixth]))
+}
+
 impl Parser for Leef {
     fn name(&self) -> &'static str {
         "leef"
@@ -245,7 +264,7 @@ impl Parser for Leef {
             let sep = if input.is_empty() {
                 Separator::of('\t')
             } else {
-                attribute_separator(&coloured::plain(input))?
+                record_separator(input)?
             };
             if sep.find(value).is_some() || matches!(value.last(), Some(b'\n' | b'\r')) {
                 return None;
@@ -597,6 +616,9 @@ mod tests {
             b"LEEF:1.0|V\\\\\\|P|1|E|a=1",
             b"LEEF:2.0|V|P|1|E|^|a=1^b=2",
             b"LEEF:2.0|V|P|1|E|a=1\tb=2",
+            b"LEEF:1.0|V\\|P|1|E|a=1",
+            b"LEEF:1.0|V\\\\|P|1|E|a=1",
+            b"LEEF:1.0|V|P|1|E",
         ];
         for line in by_hand {
             coloured::assert_codes_change_nothing(&parser, line, 5);
@@ -676,6 +698,58 @@ mod tests {
         for &(record, value, want) in cases {
             let got = escaped(record, 5, value);
             assert_eq!(got.as_deref(), want, "{record:?} {value:?}");
+        }
+    }
+
+    /// The separator read from a record's header alone is the one read from
+    /// the whole record with its codes out, with a code at any byte of it.
+    #[test]
+    fn the_separator_from_the_header_is_the_one_from_the_whole_record() {
+        use grippo_testkit::corpus;
+
+        let want = |line: &[u8]| {
+            attribute_separator(&coloured::plain(line)).map(|s| s.as_bytes().to_vec())
+        };
+        let got = |line: &[u8]| record_separator(line).map(|s| s.as_bytes().to_vec());
+        let mut lines: Vec<Vec<u8>> = [
+            &b"LEEF:1.0|V|P|1|E|a=1\tb=2"[..],
+            b"LEEF:1.0|V|P|1|E",
+            b"LEEF:2.0|V|P|1|E|a=1\tb=2",
+            b"LEEF:2.0|V|P|1|E|ab",
+            b"LEEF:2.0|V|P|1|E|a=1\tb=x|y",
+            b"LEEF:2.0|V|P|1|E|a\\=1|b",
+            b"LEEF:2.0|V|P|1|E|^|a=1^b=x|y",
+            b"LEEF:2.0|V|P|1|E|^|a=1^b=2",
+            b"LEEF:2.0|V|P|1|E||a=1\tb=2",
+            b"LEEF:2.0|V|P|1|E|x5E|a=1^b=2",
+            b"LEEF:2.0|V|P|1|E|0x2022|a=1\xe2\x80\xa2b=2",
+            b"LEEF:2.0|V|P|1|E|xZZ|a=1",
+            b"LEEF:2.0|V|P|1|E|^\\|a=1",
+            b"LEEF:2.0|V|P\\|1|E|^|a=1",
+        ]
+        .iter()
+        .map(|line| line.to_vec())
+        .collect();
+        for (_, _, bytes) in corpus::files("leef") {
+            for (_, line) in corpus::lines(&bytes) {
+                if let Some(at) = memmem::find(line, b"LEEF:") {
+                    lines.push(line[at..].to_vec());
+                }
+            }
+        }
+        for line in &lines {
+            for code in [&b"\x1b[1m"[..], b"\x1b[0;31m\x1b[K"] {
+                for at in std::iter::once(0).chain(5..=line.len()) {
+                    let coloured = [&line[..at], code, &line[at..]].concat();
+                    assert_eq!(
+                        got(&coloured),
+                        want(&coloured),
+                        "{}",
+                        String::from_utf8_lossy(&coloured).escape_debug()
+                    );
+                }
+            }
+            assert_eq!(got(line), want(line), "{}", line.escape_ascii());
         }
     }
 

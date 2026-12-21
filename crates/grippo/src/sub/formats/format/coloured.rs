@@ -13,9 +13,11 @@
 //!
 //! The same rule decides a header everywhere: a control sequence is no byte,
 //! so it never sits between a backslash and what the backslash escapes.
-//! [`pipes_past_codes`] applies it to the line as written, and the read applies
-//! it to the copy, so a signature, the first look at a coloured record and the
-//! read agree. [`locate_all`] maps the read's spans back onto the line.
+//! [`nth_pipe_past_codes`] applies it to the line as written, and the read
+//! applies it to the copy, so a signature, the first look at a coloured record,
+//! the read and the write-back's locate agree, and each refuses a record with
+//! no header before it copies anything. [`locate_all`] maps the read's spans
+//! back onto the line.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -125,30 +127,26 @@ fn coloured<'a, F: Coloured>(
     })
 }
 
-/// Whether the first `N` unescaped `|` of `span` at or after `from` exist, as
-/// they read once the control sequences are out of `span`: a complete one is no
-/// byte, so a backslash escapes the byte after the codes that follow it.
-pub(super) fn pipes_past_codes<const N: usize>(span: &[u8], from: usize) -> bool {
-    let mut found = 0;
-    let mut i = from;
-    while found < N {
-        let Some(at) = span
-            .get(i..)
-            .and_then(|rest| memchr3(b'|', b'\\', ESC, rest))
-        else {
-            return false;
-        };
-        let at = i + at;
+/// Where the `n`th unescaped `|` of `span` at or after `from` is, as `span`
+/// reads once its control sequences are out: a complete one is no byte, so a
+/// backslash escapes the byte after the codes that follow it, and a `|` that
+/// ends a code is no pipe. One search for `|`, `\` or `ESC` crosses a field.
+pub(super) fn nth_pipe_past_codes(span: &[u8], from: usize, n: usize) -> Option<usize> {
+    let (mut found, mut i) = (0, from);
+    loop {
+        let at = i + memchr3(b'|', b'\\', ESC, span.get(i..)?)?;
         match span[at] {
             b'|' => {
                 found += 1;
+                if found == n {
+                    return Some(at);
+                }
                 i = at + 1;
             }
             b'\\' => i = span.len() - after_codes(&span[at + 1..]).len() + 1,
             _ => i = at + code_len(&span[at..]).max(1),
         }
     }
-    true
 }
 
 /// `input` with its control sequences out, borrowed when it holds none.
@@ -161,14 +159,15 @@ pub(super) fn plain(input: &[u8]) -> Cow<'_, [u8]> {
 /// sequence's gap included, so a write-back replaces the value with the codes
 /// it held and keeps the codes around it.
 pub(super) fn locate_all<F: Coloured>(input: &[u8]) -> Option<Vec<Range<usize>>> {
-    if !after_codes(input).starts_with(F::MARKER) {
+    let rest = after_codes(input);
+    if !rest.starts_with(F::MARKER) || !F::header_fits(rest) {
         return None;
     }
     let Some(clean) = stripped(input) else {
         return F::locate(input);
     };
-    let gaps = Gaps::of(input);
     let spans = F::locate(&clean)?;
+    let gaps = Gaps::of(input);
     Some(spans.into_iter().map(|span| gaps.span(span)).collect())
 }
 
@@ -288,7 +287,7 @@ fn read_outcome(
 
 /// `line` with a control sequence put before each byte of it in turn, and at
 /// its end, except inside the `marker` that opens it: every one reads as `line`
-/// does, and the parser's signature takes each that the parser reads.
+/// does, and the parser's signature takes each one if it takes `line`.
 #[cfg(test)]
 pub(super) fn assert_codes_change_nothing(
     parser: &dyn crate::sub::parser::parse::Parser,
@@ -304,9 +303,11 @@ pub(super) fn assert_codes_change_nothing(
                 .to_string();
             let got = read_outcome(parser, &coloured);
             assert_eq!(got, want, "{shown}");
-            if got.0 != "no match" {
-                assert!(parser.signature().may_match(&coloured), "{shown}");
-            }
+            assert_eq!(
+                parser.signature().may_match(&coloured),
+                parser.signature().may_match(line),
+                "{shown}"
+            );
         }
     }
 }

@@ -15,11 +15,11 @@
 
 use std::ops::Range;
 
-use memchr::{memchr, memchr2};
+use memchr::memchr2;
 
 use super::coloured::{self, Coloured, Lend};
 use crate::sub::core::path::{KeyRun, key_part_flagged};
-use crate::sub::core::terminal::{ESC, after_codes};
+use crate::sub::core::terminal::after_codes;
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, Hint, ParseError, Parsed, Parser, trim_end_by};
 use crate::sub::signature::signature::Signature;
@@ -86,12 +86,9 @@ fn header_ends(span: &[u8]) -> Option<[usize; 7]> {
 }
 
 /// Whether `span`, which starts `CEF:`, holds the seven pipes of a header, as
-/// it reads once its control sequences are out. The search for them in the line
-/// as written is exact when the line holds none, so only a line that fails it
-/// and holds an `ESC` is read again code by code.
+/// it reads once its control sequences are out.
 fn header_fits(span: &[u8]) -> bool {
-    header_ends(span).is_some()
-        || (memchr(ESC, span).is_some() && coloured::pipes_past_codes::<7>(span, 4))
+    coloured::nth_pipe_past_codes(span, 4, 7).is_some()
 }
 
 /// Appends `bytes` to `out` with `\x` for each `x` that `map` gives a byte for
@@ -374,6 +371,7 @@ mod tests {
     use std::borrow::Cow;
 
     use super::*;
+    use crate::sub::core::terminal::ESC;
     use crate::sub::parser::parse::FieldValue;
 
     /// `bytes` unescaped, borrowed when it holds no backslash.
@@ -692,6 +690,9 @@ mod tests {
             b"CEF:0|V\\\\\\|P|1|E|n|5|a=1",
             b"CEF:0|V|P|1|E|n|5|a=C:\\Users\\bob b=x\\=y",
             b"CEF:0|V|P|1|E|n|5|",
+            b"CEF:0|V\\|P|1|E|n|5|a=1",
+            b"CEF:0|V\\\\|P|1|E|n|5|a=1",
+            b"CEF:0|V|P|1|E|n|5",
         ];
         for line in by_hand {
             coloured::assert_codes_change_nothing(&parser, line, 4);
