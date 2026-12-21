@@ -12,6 +12,7 @@
 //! means lowered.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fmt;
 use std::iter::{once, repeat_n};
@@ -533,17 +534,7 @@ impl CelProgram {
         let (mut expr, info) =
             routed(read, &source, false).map_err(|e| parse_refusal(text, &source, &e))?;
         let tokens = &read.tokens;
-        let mut walk = Walk {
-            wants: Vec::new(),
-            listed: HashMap::new(),
-            bound: Vec::new(),
-            tokens,
-            info: &info,
-            written: &written,
-            tested: vec![false; written.len()],
-            regex: false,
-            refused: None,
-        };
+        let mut walk = Walk::new(tokens, &info, &written);
         walk.expr(&mut expr);
         let untested = walk.tested.iter().position(|t| !t);
         if let Some(span) = walk
@@ -1150,6 +1141,8 @@ struct Walk<'b> {
     bound: Vec<String>,
     /// The tokens of the text cel parsed, and where each expression starts.
     tokens: &'b [Token<'b>],
+    /// Whether any of `tokens` is a backtick-quoted name, found on first use.
+    quoted: OnceCell<bool>,
     info: &'b SourceInfo,
     written: &'b [Written],
     /// Which of `written` cel reads as an expression. One it reads as a name
@@ -1159,6 +1152,23 @@ struct Walk<'b> {
     /// A bare `has()` cel refuses: of a name a comprehension binds, or
     /// written where a macro binds a name.
     refused: Option<Range<usize>>,
+}
+
+impl<'b> Walk<'b> {
+    fn new(tokens: &'b [Token<'b>], info: &'b SourceInfo, written: &'b [Written]) -> Self {
+        Self {
+            wants: Vec::new(),
+            listed: HashMap::new(),
+            bound: Vec::new(),
+            tokens,
+            quoted: OnceCell::new(),
+            info,
+            written,
+            tested: vec![false; written.len()],
+            regex: false,
+            refused: None,
+        }
+    }
 }
 
 /// What a field path's root names.
@@ -1360,7 +1370,10 @@ impl Walk<'_> {
     /// keeps its offset, is a quoted name. A selection with no `.` token
     /// there counts as quoted, so it stays a field.
     fn quoted_below(&self, e: &IdedExpr) -> bool {
-        if !self.tokens.iter().any(|t| matches!(t.tok, Tok::Quoted(_))) {
+        let quoted = *self
+            .quoted
+            .get_or_init(|| self.tokens.iter().any(|t| matches!(t.tok, Tok::Quoted(_))));
+        if !quoted {
             return false;
         }
         let mut at = e;
@@ -1700,17 +1713,7 @@ fn parsed_reads(lexed: &Lexed<'_>, root_presence: bool) -> Option<Reads> {
     let mut out = Reads::default();
     calls(&expr, &info, &mut out);
     let tokens = &read.tokens;
-    let mut walk = Walk {
-        wants: Vec::new(),
-        listed: HashMap::new(),
-        bound: Vec::new(),
-        tokens,
-        info: &info,
-        written: &written,
-        tested: vec![false; written.len()],
-        regex: false,
-        refused: None,
-    };
+    let mut walk = Walk::new(tokens, &info, &written);
     walk.expr(&mut expr);
     out.fields = walk
         .wants

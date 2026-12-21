@@ -1516,7 +1516,7 @@ fn none_broke(broke: &[String]) {
 /// instructions stay linear in malformed text too. The rows broken.
 #[cfg(feature = "expr")]
 fn names_grow_linearly() -> Vec<String> {
-    let named: [(&str, fn(usize) -> String); 10] = [
+    let named: [(&str, fn(usize) -> String); 11] = [
         ("a path through in", |n| format!("a{}", ".in.a".repeat(n))),
         ("a path through true", |n| {
             format!("a{}", ".true.a".repeat(n))
@@ -1531,6 +1531,9 @@ fn names_grow_linearly() -> Vec<String> {
         ("distinct fields tested", |n| terms("x# == 1", n, " && ")),
         ("macros that nest", |n| {
             format!("x{}a{}", ".all(v,x".repeat(n), ")".repeat(n))
+        }),
+        ("a type list", |n| {
+            format!("type(a) in [{}int]", "int, ".repeat(n))
         }),
         ("a message type through as", |n| {
             format!("a{}{{b: x}} +", ".as.c".repeat(n))
@@ -1673,12 +1676,15 @@ fn cel_text_is_bounded() {
             });
             broke.extend(ran.err());
         }
-        let sized: [(&str, fn(usize) -> String); 5] = [
+        let sized: [(&str, fn(usize) -> String); 6] = [
             ("or", |n| terms("a == '#'", n, " || ")),
             ("sum", |n| format!("a == {}", terms("#", n, " + "))),
             ("path", |n| format!("a{} == 1", ".b".repeat(n))),
             ("message", |n| format!("a{}{{}}", ".b".repeat(n))),
             ("nots", |n| format!("{}true", "!".repeat(n))),
+            ("type list", |n| {
+                format!("type(a) in [{}int]", "int, ".repeat(n))
+            }),
         ];
         for (name, make) in sized {
             let texts = [0, 512, 4096].map(make);
