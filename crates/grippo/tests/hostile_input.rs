@@ -1355,6 +1355,39 @@ fn none_broke(broke: &[String]) {
     assert!(broke.is_empty(), "{broke:#?}");
 }
 
+/// `names()` reads text neither engine compiles, from its tokens, so its
+/// instructions stay linear in malformed text too. The rows broken.
+#[cfg(feature = "expr")]
+fn names_grow_linearly() -> Vec<String> {
+    let named: [(&str, fn(usize) -> String); 9] = [
+        ("a path through in", |n| format!("a{}", ".in.a".repeat(n))),
+        ("a path through true", |n| {
+            format!("a{}", ".true.a".repeat(n))
+        }),
+        ("a message type that never opens", |n| {
+            format!("a{}", ".b".repeat(n))
+        }),
+        ("messages that never close", |n| "pkg.Msg{a: ".repeat(n)),
+        ("paths with gaps", |n| "a.b ".repeat(n)),
+        ("distinct names", |n| terms("x#", n, " ")),
+        ("a call a term", |n| terms("f(a)", n, " && ")),
+        ("distinct fields tested", |n| terms("x# == 1", n, " && ")),
+        ("macros that nest", |n| {
+            format!("x{}a{}", ".all(v,x".repeat(n), ")".repeat(n))
+        }),
+    ];
+    let mut broke = Vec::new();
+    for (name, make) in named {
+        let texts = [0, 512, 4096].map(make);
+        let work = |n: usize| {
+            let text = &texts[[0, 512, 4096].iter().position(|&k| k == n).unwrap()];
+            let _ = grippo::expr::names(text);
+        };
+        broke.extend(linear(&format!("names {name}"), work, 512).err());
+    }
+    broke
+}
+
 /// CEL text as an operator writes it, compiled with and without the cel
 /// fallback: a typed answer on a worker's stack and allocation a bounded
 /// multiple of the text, and compile instructions linear in the text.
@@ -1498,6 +1531,7 @@ fn cel_text_is_bounded() {
             broke.extend(linear(&format!("{label}cel {name}"), work, 512).err());
         }
     }
+    broke.extend(names_grow_linearly());
     let texts: Vec<String> = (0..20_000).map(|k| format!("a == '{k}'")).collect();
     let set = Row::new("a set of 20,000 programs", Vec::new(), 0).floor(64 << 20);
     broke.extend(

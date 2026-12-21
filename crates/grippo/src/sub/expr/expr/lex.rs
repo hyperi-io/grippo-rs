@@ -11,6 +11,8 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use super::parse::RESERVED;
+
 /// One token and the byte range of the text it was read from.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Token<'a> {
@@ -87,20 +89,23 @@ pub(super) fn tokens(text: &str) -> Result<Vec<Token<'_>>, LexError> {
 }
 
 /// The index of the `{` that follows the tokens from `at` when they are a
-/// message's type name, `Ident(.Ident)*`, as in `a.b.c{}`.
+/// message's type name, `Ident(.Ident)*`, as in `a.b.c{}`. A reserved word ends
+/// the name, as it ends a field path in `names()`, so no run of tokens is
+/// looked at once for the name and again for each path in it.
 #[inline]
 pub(super) fn message_brace(tokens: &[Token<'_>], at: usize, bytes: &[u8]) -> Option<usize> {
     let mut end = at + 1;
-    while matches!(
-        tokens.get(end..end + 2),
-        Some([
+    while let Some(
+        [
             Token { tok: Tok::Dot, .. },
             Token {
-                tok: Tok::Ident(_),
+                tok: Tok::Ident(part),
                 ..
-            }
-        ])
-    ) {
+            },
+        ],
+    ) = tokens.get(end..end + 2)
+        && !RESERVED.contains(part)
+    {
         end += 2;
     }
     let brace = tokens.get(end)?;

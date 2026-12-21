@@ -533,6 +533,7 @@ impl CelProgram {
         let tokens = &read.tokens;
         let mut walk = Walk {
             wants: Vec::new(),
+            listed: HashMap::new(),
             bound: Vec::new(),
             tokens,
             info: &info,
@@ -1118,8 +1119,11 @@ fn rewrite<'a>(lexed: &Lexed<'a>, root_presence: bool) -> Option<(Cow<'a, str>, 
     Some((Cow::Owned(out), written))
 }
 
+/// The variables a [`Walk`] finds by comparing them, before it keeps an index.
+const INDEXED: usize = 32;
+
 /// What a variable holds: a field path's value, or a `has()` of one.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum Want {
     Field(Path),
     Has(Path),
@@ -1138,6 +1142,8 @@ impl Want {
 struct Walk<'b> {
     /// Each variable and what it holds, in the order first read.
     wants: Vec<(String, Want)>,
+    /// Where in `wants` each of them is, once there are more than [`INDEXED`].
+    listed: HashMap<Want, usize>,
     /// The names the enclosing comprehensions bind.
     bound: Vec<String>,
     /// The tokens of the text cel parsed, and where each expression starts.
@@ -1378,10 +1384,25 @@ impl Walk<'_> {
 
     /// The variable holding `want`, named as cel text can't spell a name.
     fn var(&mut self, want: Want) -> String {
-        if let Some((n, _)) = self.wants.iter().find(|(_, w)| *w == want) {
-            return n.clone();
+        // Few variables are found by comparing, and a text of thousands of
+        // distinct fields by the index, which is built as the count passes
+        // [`INDEXED`].
+        let found = if self.wants.len() <= INDEXED {
+            self.wants.iter().position(|(_, w)| *w == want)
+        } else {
+            self.listed.get(&want).copied()
+        };
+        if let Some(at) = found {
+            return self.wants[at].0.clone();
+        }
+        if self.wants.len() == INDEXED {
+            let held = self.wants.iter().enumerate();
+            self.listed.extend(held.map(|(at, (_, w))| (w.clone(), at)));
         }
         let n = format!("@grippo{}", self.wants.len());
+        if self.wants.len() >= INDEXED {
+            self.listed.insert(want.clone(), self.wants.len());
+        }
         self.wants.push((n.clone(), want));
         n
     }
@@ -1679,6 +1700,7 @@ fn parsed_reads(lexed: &Lexed<'_>, root_presence: bool) -> Option<Reads> {
     let tokens = &read.tokens;
     let mut walk = Walk {
         wants: Vec::new(),
+        listed: HashMap::new(),
         bound: Vec::new(),
         tokens,
         info: &info,
