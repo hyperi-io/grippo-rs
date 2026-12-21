@@ -26,7 +26,8 @@
 //! and in turn (`rows5`), and one `==` lowered (`eq/lowered`) against a
 //! sonic-rs read and a compare (`eq/hand`) and the cel crate's interpreter
 //! (`eq/cel`). The one-field filters (`eq1`, `ne`, `has`, `starts`, `in`,
-//! `root`, `num`, `host`) each add the same `cel` arm.
+//! `root`, `num`, `host`) each add the same `cel` arm, and `eq1` runs on
+//! every record above.
 //!
 //! And the cold arms, each a build from the catalogue's text and one lookup on the
 //! first record, as a short-lived job runs it: `cold-set-986` is `ProgramSet::compile`
@@ -318,7 +319,7 @@ fn interpreted(arms: &mut Vec<Arm>, name: String, text: &'static str, json: &'st
 /// writes and the cel crate's interpreter: the `==` on every record, then
 /// other tests on the first record.
 fn one_arms(arms: &mut Vec<Arm>) {
-    for (name, json) in RECORDS {
+    for (name, json) in records() {
         lowered(
             arms,
             format!("eq1/lowered/{name}"),

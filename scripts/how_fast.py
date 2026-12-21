@@ -644,6 +644,7 @@ SET_RECORDS = (
     "ecs_last",
     "escaped_last",
 )
+SET_ALL_RECORDS = (*SET_RECORDS, "wide_split", "ecs_fault", "absent")
 ONE_RECORDS = (
     "below_first",
     "below_second",
@@ -667,7 +668,7 @@ SET = Group(
             [
                 (f"{arm}/{rec}", f"hand/{rec}")
                 for arm in ("set", "first")
-                for rec in (*SET_RECORDS, "wide_split", "ecs_fault", "absent")
+                for rec in SET_ALL_RECORDS
             ],
         ),
         *versus(
@@ -675,7 +676,7 @@ SET = Group(
             SONIC,
             Equal.SUMS,
             [
-                *((f"eq1/lowered/{r}", f"eq1/hand/{r}") for r in SET_RECORDS),
+                *((f"eq1/lowered/{r}", f"eq1/hand/{r}") for r in SET_ALL_RECORDS),
                 *((f"{k}/lowered", f"{k}/hand") for k in SINGLE_FILTERS),
             ],
         ),
@@ -684,7 +685,7 @@ SET = Group(
             CEL_INTERP,
             Equal.SUMS,
             [
-                *((f"eq1/lowered/{r}", f"eq1/cel/{r}") for r in SET_RECORDS),
+                *((f"eq1/lowered/{r}", f"eq1/cel/{r}") for r in SET_ALL_RECORDS),
                 *((f"{k}/lowered", f"{k}/cel") for k in SINGLE_FILTERS),
             ],
         ),
