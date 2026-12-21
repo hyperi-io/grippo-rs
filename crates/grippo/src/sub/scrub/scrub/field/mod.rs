@@ -1338,6 +1338,26 @@ fn left_behind(after: &str) -> bool {
         .is_some_and(|next| next.chars().next().is_none_or(is_space) || key_follows(next))
 }
 
+/// Where the quoted key whose characters start at `from` closes, at the ASCII quote before it
+/// that no `\\` escapes, within [`QUOTED_KEY_MAX`] bytes on its line, or `None`.
+fn quoted_key_close(text: &str, from: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let quote = *bytes.get(from.checked_sub(1)?)?;
+    if !matches!(quote, b'"' | b'\'') {
+        return None;
+    }
+    let end = bytes.len().min(from + QUOTED_KEY_MAX);
+    let mut at = from;
+    while let Some(i) = memchr::memchr3(quote, b'\\', b'\n', &bytes[at..end]) {
+        match bytes[at + i] {
+            b'\\' => at = (at + i + 2).min(end),
+            b'\n' => return None,
+            _ => return Some(at + i),
+        }
+    }
+    None
+}
+
 /// Whether the next pair's key and separator start `after`, past any gap, as
 /// [`next_head`] reads them: a key of any script, quoted or not, with any
 /// bracketed names after it, as `user[name]` and `user%5Bname%5D` have, then
@@ -1350,6 +1370,14 @@ fn key_follows(after: &str) -> bool {
         .filter(|&c| is_closing_quote(c))
         .map_or(0, char::len_utf8);
     let key_start = start + quote;
+    // A quoted key runs to its closing quote, blanks and escaped quotes in it included.
+    if quote > 0
+        && let Some(close) = quoted_key_close(after, key_start)
+    {
+        return [Separator::Colon, Separator::Equals]
+            .into_iter()
+            .any(|separator| separator_end(after, key_start, close, separator).is_some());
+    }
     let mut key_end = key_end_from(after, key_start);
     let bracket = |at: usize, plain: char, escaped: &str| {
         let rest = &after[at..];

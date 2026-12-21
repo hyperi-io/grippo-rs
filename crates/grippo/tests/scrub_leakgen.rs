@@ -1329,6 +1329,20 @@ fn class_12_a_quoted_value_opening_with_a_separator_masks() {
     }
 }
 
+/// A bare credential value before `,` and a quoted credential key ends at the
+/// comma, so the record stays JSON and the next key masks its own value.
+#[test]
+fn class_13_a_bare_value_ends_before_a_quoted_key() {
+    let [a, _] = SECRETS;
+    for value in ["42", "true", "null", "1.5"] {
+        for key in ["API Key", "api_key", "my \\\"x\\\" token", "pass:word"] {
+            let input = format!(r#"{{"password":{value},"{key}":"{a}","n":1}}"#);
+            assert_hidden(Entry::Text, &input, &[a]);
+        }
+    }
+    assert_hidden(Entry::Text, &format!("password: x,'api key': {a}"), &[a]);
+}
+
 fn shown(case: &Case, broken: &[Broken]) -> String {
     let mut out = format!(
         "term={} form={:?} kq={:?} sep={:?} vq={:?} ansi={:?} container={:?}\n  in:  {:?}",
