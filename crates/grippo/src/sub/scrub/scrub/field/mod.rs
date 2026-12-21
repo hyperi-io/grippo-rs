@@ -3896,7 +3896,8 @@ fn doubled_code_before(bytes: &[u8]) -> usize {
     }
     // No parameter is a `[`, so the last one opens the code.
     let floor = bytes.len().saturating_sub(DOUBLED_CODE_MAX);
-    let Some(open) = memchr::memrchr(b'[', &bytes[floor..]).map(|i| floor + i) else {
+    let Some(open) = memchr::memrchr(b'[', &bytes[floor..bytes.len() - 1]).map(|i| floor + i)
+    else {
         return 0;
     };
     if sequence_len(&bytes[open + 1..]) != bytes.len() - open - 1 {
