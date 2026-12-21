@@ -578,16 +578,59 @@ impl CredentialMatcher {
         if found == NameMatch::None && memchr::memchr2(b'%', b'\\', name.as_bytes()).is_some() {
             found = decoded_name_match(self, name, parent, buf);
         }
-        // A credential word before a `:` or `=` in a name names it whole, as the text layer
-        // reads `"passcode=word":` as one key.
-        if found == NameMatch::None {
-            for at in memchr::memchr2_iter(b':', b'=', name.as_bytes()) {
-                if self.name_match(&name[..at], "", buf) != NameMatch::None {
-                    return NameMatch::Term;
-                }
-            }
+        if found == NameMatch::None && memchr::memchr2(b':', b'=', name.as_bytes()).is_some() {
+            let decoded = decoded_key(name);
+            // Terminal codes in a name draw nothing, so the words either side of one join.
+            let uncoded = crate::sub::core::terminal::stripped(decoded.as_bytes())
+                .and_then(|bytes| String::from_utf8(bytes).ok());
+            let name = uncoded.as_deref().unwrap_or(&decoded);
+            let plain = buf.plain();
+            buf.set_plain(plain && matches!(decoded, Cow::Borrowed(_)) && uncoded.is_none());
+            found = self.separated_name_match(name, buf);
+            buf.set_plain(plain);
         }
         found
+    }
+
+    /// Whether `lead`, the text before the prose word `term` in a name, ends in an ordinary
+    /// word and spaces, as [`in_prose`] reads a sentence.
+    fn after_a_word(&self, lead: &str, term: &str) -> bool {
+        let word = lead.trim_end_matches(' ');
+        if word.len() == lead.len() || !word.ends_with(char::is_alphanumeric) {
+            return false;
+        }
+        let word = word.rsplit([' ', '\t']).next().unwrap_or(word);
+        ordinary(word, term, self)
+    }
+
+    /// What a credential word before a `:` or `=` in `name` names, as the text layer reads
+    /// `"passcode=word":` as one key: the key characters back from each separator, read once
+    /// each. A prose word after a word and before `: `, as in `Did not pass: quality`, names
+    /// nothing.
+    fn separated_name_match(&self, name: &str, buf: &mut Spellings) -> NameMatch {
+        let mut floor = 0;
+        for at in memchr::memchr2_iter(b':', b'=', name.as_bytes()) {
+            let before = name[floor..at].trim_end_matches(is_gap);
+            let key = before.len()
+                - before
+                    .chars()
+                    .rev()
+                    .take_while(|&c| is_key_char(c))
+                    .map(char::len_utf8)
+                    .sum::<usize>();
+            let (lead, key) = before.split_at(key);
+            floor = at + 1;
+            let spaced =
+                name.as_bytes()[at] == b':' && name[at + 1..].starts_with(|c: char| is_blank(c));
+            if key.is_empty() || (spaced && is_prose_term(key) && self.after_a_word(lead, key)) {
+                continue;
+            }
+            let found = self.name_match(key, "", buf);
+            if found != NameMatch::None {
+                return found;
+            }
+        }
+        NameMatch::None
     }
 
     /// As [`CredentialMatcher::matches_with`], given the value too: a name that
@@ -6058,6 +6101,14 @@ fn key_names(
 /// Terms that are everyday English words, so a `term:` set in a sentence is
 /// prose. `pin` and `otp` stay out: a short code after them has no other layer.
 const PROSE_TERMS: [&str; 5] = ["pass", "auth", "token", "email", "phone"];
+
+/// Whether `key` is one of [`PROSE_TERMS`], or its plural, in any case.
+fn is_prose_term(key: &str) -> bool {
+    let single = key.strip_suffix(['s', 'S']).unwrap_or(key);
+    PROSE_TERMS
+        .iter()
+        .any(|term| key.eq_ignore_ascii_case(term) || single.eq_ignore_ascii_case(term))
+}
 
 /// How far back from a key [`in_prose`] reads for the word before it, in bytes.
 const PROSE_LOOKBACK: usize = 128;

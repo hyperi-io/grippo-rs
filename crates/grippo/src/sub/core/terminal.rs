@@ -14,7 +14,7 @@
 #[cfg(any(feature = "format-leef", feature = "format-cef"))]
 use std::ops::Range;
 
-#[cfg(any(feature = "format-leef", feature = "format-cef"))]
+#[cfg(any(feature = "format-leef", feature = "format-cef", feature = "scrub"))]
 use memchr::memchr_iter;
 #[cfg(feature = "format-syslog")]
 use memchr::memrchr;
@@ -79,7 +79,7 @@ pub(crate) fn after_codes(mut bytes: &[u8]) -> &[u8] {
 }
 
 /// `bytes` with every control sequence taken out, or `None` when it holds none.
-#[cfg(any(feature = "format-leef", feature = "format-cef"))]
+#[cfg(any(feature = "format-leef", feature = "format-cef", feature = "scrub"))]
 pub(crate) fn stripped(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut out: Option<Vec<u8>> = None;
     let mut copied = 0;

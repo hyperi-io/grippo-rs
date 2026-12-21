@@ -823,19 +823,8 @@ impl Case {
         }
     }
 
-    /// Whether `entry` reads the pair's key as a record's name rather than as
-    /// text: a JSON member through a record call, a JSON layer, or XML.
-    fn structured(&self, entry: Entry) -> bool {
-        match self.container {
-            Container::Json { .. } => entry != Entry::Text,
-            Container::JsonInString { .. } => entry == Entry::Layered,
-            Container::Xml { .. } => true,
-            _ => false,
-        }
-    }
-
-    /// Whether docs/scrub.md says the value masks through `entry`.
-    fn masks(&self, entry: Entry) -> bool {
+    /// Whether docs/scrub.md says the value masks, through every entry point.
+    fn masks(&self) -> bool {
         // A certificate's hash is a thumbprint anyone can read, so its value
         // stays.
         if self.term.contains("cert") && self.key.written.to_ascii_lowercase().contains("hash") {
@@ -845,16 +834,6 @@ impl Case {
         // Credentials it doesn't find: a prose word with a blank after a
         // quoted key's inner `:`, as `{"my pass: word":"x"}` has.
         if self.form == Form::InnerColonBlank && prose {
-            return false;
-        }
-        // A structured name is a credential when its last words spell a term,
-        // and a `:` or `=` inside it is read as the text layer reads a key.
-        if self.structured(entry)
-            && matches!(
-                self.form,
-                Form::InnerColon | Form::InnerEquals | Form::InnerColonBlank
-            )
-        {
             return false;
         }
         // Layers: a prose `key:` keeps its value after an ordinary word.
@@ -1056,7 +1035,7 @@ fn check(case: &Case) -> Vec<Broken> {
         };
         let shown = String::from_utf8_lossy(&out).into_owned();
         let writes_json = matches!(entry, Entry::Text | Entry::Json | Entry::Layered);
-        if case.masks(entry) && case.chunks.iter().any(|c| shown.contains(c.as_str())) {
+        if case.masks() && case.chunks.iter().any(|c| shown.contains(c.as_str())) {
             broken.push(Broken {
                 prop: Prop::Leak,
                 entry,
@@ -1341,6 +1320,39 @@ fn class_13_a_bare_value_ends_before_a_quoted_key() {
         }
     }
     assert_hidden(Entry::Text, &format!("password: x,'api key': {a}"), &[a]);
+}
+
+/// A structured name's credential word before `:` or `=` names it as the
+/// text layer reads it: escaped too, but not a prose word after a word and
+/// before `: `, and a plural's count stays.
+#[test]
+fn class_14_a_structured_name_reads_its_separators_as_text_does() {
+    let [a, _] = SECRETS;
+    for key in [
+        "%70asscode=word",
+        "pa\\x73scode:word",
+        "user:password",
+        "x=api_key",
+        "pass: word",
+    ] {
+        let input = serde_json::json!({ key: a }).to_string();
+        for entry in [Entry::Text, Entry::Json, Entry::Value] {
+            assert_hidden(entry, &input, &[a]);
+        }
+    }
+    for input in [
+        r#"{"Did not pass: quality":"visible"}"#,
+        r#"{"max_tokens=10":10}"#,
+    ] {
+        for entry in [Entry::Text, Entry::Json, Entry::Value] {
+            let out: Value = serde_json::from_str(&scrubbed(entry, input)).unwrap();
+            assert_eq!(
+                out,
+                serde_json::from_str::<Value>(input).unwrap(),
+                "{entry:?}"
+            );
+        }
+    }
 }
 
 fn shown(case: &Case, broken: &[Broken]) -> String {

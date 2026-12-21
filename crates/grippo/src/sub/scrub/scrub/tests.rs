@@ -5605,6 +5605,20 @@ fn a_long_underscored_name_scrubs_in_linear_time() {
     });
 }
 
+/// A field name dense with separators is read once, however many it holds.
+#[cfg(feature = "scrub-json")]
+#[test]
+fn a_separator_dense_field_name_scrubs_in_linear_time() {
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let make =
+        |n: usize| serde_json::json!({ format!("tokenizer{}", ":x".repeat(n)): "v" }).to_string();
+    linear_time(250, make, |text| {
+        report.clear();
+        let _ = s.scrub_json_with(text.as_bytes(), &mut scratch, &mut report);
+    });
+}
+
 /// curl's password and a Secret's data mask whatever the credential terms,
 /// and only an exception on their own path keeps them.
 #[cfg(feature = "scrub-json")]
