@@ -5360,6 +5360,11 @@ impl<'a> Values<'a> {
         let bytes = self.text.as_bytes();
         let line_end = self.line(from);
         let end = line_end - usize::from(bytes[from..line_end].ends_with(b"\r"));
+        // The properties end at the close of a string holding them, as any value does.
+        let end = self
+            .strings
+            .close_after(from)
+            .map_or(end, |close| close.min(end));
         let blanks = |at: usize| {
             bytes[at..end]
                 .iter()

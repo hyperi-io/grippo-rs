@@ -1355,6 +1355,23 @@ fn class_14_a_structured_name_reads_its_separators_as_text_does() {
     }
 }
 
+/// A YAML `&anchor` or `!tag` after a key in a JSON string ends at the
+/// string's close, so the record stays JSON.
+#[test]
+fn class_15_a_yaml_property_ends_at_its_string() {
+    let run = "\\".repeat(300);
+    for key in [
+        format!("{run}password:&xBasic "),
+        "password: !tag ".to_owned(),
+        "password: &a ".to_owned(),
+    ] {
+        let input = serde_json::json!({ key.clone(): "v" }).to_string();
+        assert_hidden(Entry::Text, &input, &[]);
+        let input = serde_json::json!({ "m": key }).to_string();
+        assert_hidden(Entry::Text, &input, &[]);
+    }
+}
+
 fn shown(case: &Case, broken: &[Broken]) -> String {
     let mut out = format!(
         "term={} form={:?} kq={:?} sep={:?} vq={:?} ansi={:?} container={:?}\n  in:  {:?}",
