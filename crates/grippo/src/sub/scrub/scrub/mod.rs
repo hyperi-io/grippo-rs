@@ -21,6 +21,7 @@ mod closed;
 mod command;
 mod config;
 pub mod field;
+mod held;
 #[cfg(feature = "scrub-json")]
 mod json;
 mod logfp;
@@ -603,6 +604,8 @@ pub struct ScrubScratch {
     /// Whether the text [`Scrubber::plainly`] hands on may hold a terminal
     /// code or an escaped line break, so its layers read it through a shadow.
     coded: bool,
+    /// How many held JSON documents the text being read sits in.
+    held_depth: u8,
     pii_seen: regex_automata::PatternSet,
     keys: KeyMemo,
     /// A record walk's index stack.
@@ -682,6 +685,7 @@ impl ScrubScratch {
             number: String::new(),
             spellings: field::Spellings::default(),
             coded: false,
+            held_depth: 0,
             pii_seen: c.pii_gate.scratch(),
             keys: KeyMemo::default(),
             stack: Vec::new(),
@@ -2102,6 +2106,26 @@ impl Scrubber {
         scratch: &mut ScrubScratch,
         report: &mut Report,
     ) -> Option<Vec<u8>> {
+        // A JSON document held in one of the text's strings reads as JSON, out of the text's sight.
+        // A record's value or a held string that is a JSON document whole reads as JSON.
+        if !key.is_empty() || scratch.held_depth > 0 {
+            match self.whole_document(text, scratch, report) {
+                held::Whole::NotDocument => {}
+                held::Whole::Kept => return None,
+                held::Whole::Scrubbed(out) => {
+                    report.set_changed();
+                    return Some(out);
+                }
+            }
+        }
+        if let Some(held) = self.held_documents(text, scratch, report) {
+            let layered = self.scrub_text_read(held.text(), secrets, key, unit, scratch, report);
+            let out = held.restore(layered.as_deref());
+            if out.is_some() {
+                report.set_changed();
+            }
+            return out;
+        }
         let mut unit = Unit::new(unit, text);
         // The tokens each layer writes, which the PII layer reads as one
         // character each.

@@ -11134,7 +11134,7 @@ fn a_separator_inside_a_quoted_name_is_part_of_it() {
         ),
         (
             format!(r#"{{"msg":"{{\"pass:word\":\"{v}\"}}"}}"#),
-            format!(r#"{{"msg":"{{\"pass:word\":\"{M}\"}}"}}"#),
+            format!(r#"{{"msg":"{{\"pass:{M}\":\"{M}\"}}"}}"#),
         ),
         (
             format!(r#""pass:word"="{v}""#),

@@ -74,6 +74,14 @@ impl<'p> LayeredBytes<'p> {
     }
 }
 
+/// Why [`Scrubber::json_edits`] has no edits for a record.
+pub(super) enum EditMiss {
+    /// The record doesn't walk as JSON.
+    Unwalked,
+    /// It walks, but the layers can't read it.
+    Unread,
+}
+
 impl Scrubber {
     /// Scrub a record, calling `masked` with each value it replaces and the
     /// bytes that value becomes, a string, in document order.
@@ -370,7 +378,7 @@ impl Scrubber {
     /// at least one mask, so every rejected record is counted.
     #[cold]
     #[inline(never)]
-    fn fail_closed(
+    pub(super) fn fail_closed(
         &self,
         unread: Unread,
         bytes: &[u8],
@@ -397,6 +405,27 @@ impl Scrubber {
         report: &mut Report,
         out: &mut Vec<u8>,
     ) -> Result<bool, Miss> {
+        let record = Json::new(json);
+        let edits = self
+            .json_edits(json, scratch, report)
+            .map_err(|_| Miss::Malformed)?;
+        if edits.is_empty() {
+            return Ok(false);
+        }
+        out.clear();
+        out.reserve(json.len() + 32 * edits.len());
+        record.splice_strings(&edits, out)?;
+        Ok(true)
+    }
+
+    /// Each string of the record `json` the layers replace, with what replaces it, in
+    /// record order.
+    pub(super) fn json_edits<'j>(
+        &self,
+        json: &'j [u8],
+        scratch: &mut ScrubScratch,
+        report: &mut Report,
+    ) -> Result<Vec<(&'j str, Vec<u8>)>, EditMiss> {
         let record = Json::new(json);
         let mut edits: Vec<(&str, Vec<u8>)> = Vec::new();
         // The walk's buffers live in the scratch, so its walk allocates nothing.
@@ -425,7 +454,7 @@ impl Scrubber {
         scratch
             .spellings
             .set_plain(self.tokens_plain && field::is_plain(json));
-        let scrubbed = walked.and_then(|()| {
+        let scrubbed = walked.map_err(|_| EditMiss::Unwalked).and_then(|()| {
             self.scrub_events(
                 &mut events,
                 &RecordValues(record),
@@ -435,18 +464,12 @@ impl Scrubber {
                     edits.push((at, out));
                 },
             )
-            .map_err(|Malformed| Miss::Malformed)
+            .map_err(|Malformed| EditMiss::Unread)
         });
         scratch.spellings.set_plain(false);
         scratch.events = recycle(events);
         scrubbed?;
-        if edits.is_empty() {
-            return Ok(false);
-        }
-        out.clear();
-        out.reserve(json.len() + 32 * edits.len());
-        record.splice_strings(&edits, out)?;
-        Ok(true)
+        Ok(edits)
     }
 
     /// Scrub a raw XML document. `None` when nothing changed, else the
