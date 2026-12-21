@@ -122,15 +122,12 @@ pub(super) struct Braces(Vec<bool>);
 
 impl Braces {
     /// Takes in the token at `at`: a `{` opens a message literal's after a
-    /// name, and a map's after anything else, `in` included. A `}` closes the
-    /// last.
+    /// type name, as [`dotted_run`] reads one, and a map's after anything
+    /// else, the operator `in` included. A `}` closes the last.
     #[inline]
     pub(super) fn note(&mut self, tokens: &[Token<'_>], text: &str, at: usize) {
         match other_byte(tokens, text, at) {
-            Some(b'{') => self.0.push(matches!(
-                at.checked_sub(1).and_then(|j| tokens.get(j)),
-                Some(Token { tok: Tok::Ident(w), .. }) if *w != "in"
-            )),
+            Some(b'{') => self.0.push(follows_type_name(tokens, at)),
             Some(b'}') => {
                 self.0.pop();
             }
@@ -153,6 +150,23 @@ impl Braces {
                 tokens.get(j).is_some_and(|t| t.tok == Tok::Comma)
                     || other_byte(tokens, text, j) == Some(b'{')
             })
+    }
+}
+
+/// Whether the token before the `{` at `at` ends a type name: an identifier,
+/// and `in` only as a part after a dot, as in `pkg.in{}`. After any other `in`
+/// it's the operator and the `{` opens a map.
+#[inline]
+fn follows_type_name(tokens: &[Token<'_>], at: usize) -> bool {
+    let before = |back: usize| at.checked_sub(back).and_then(|j| tokens.get(j));
+    match before(1) {
+        Some(Token {
+            tok: Tok::Ident(w), ..
+        }) if *w != "in" => true,
+        Some(Token {
+            tok: Tok::Ident(_), ..
+        }) => before(2).is_some_and(|t| t.tok == Tok::Dot),
+        _ => false,
     }
 }
 

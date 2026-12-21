@@ -605,6 +605,12 @@ mod tests {
             ("pkg.as.Msg{a: x} +", &["x"], &[]),
             ("pkg.in.Msg{`a-b`: x} +", &["x"], &[]),
             ("a.true.b{c: d} ==", &["d"], &[]),
+            // A type name that ends in `in` opens a message. The operator
+            // opens a map.
+            ("pkg.in{label: value} +", &["value"], &[]),
+            ("pkg.in{`a-b`: x} +", &["x"], &[]),
+            ("x in {label: value}", &["x", "label", "value"], &[]),
+            ("x in {label: value} +", &["x", "label", "value"], &[]),
         ]);
     }
 
