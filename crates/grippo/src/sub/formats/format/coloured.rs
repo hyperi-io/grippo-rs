@@ -10,11 +10,20 @@
 //! line without its control sequences. A format with a marker that opens it
 //! (`CEF:`, `LEEF:`) takes the marker after leading codes, and reads a record
 //! that holds a code from a copy with them taken out, so its values copy.
+//!
+//! The same rule decides a header everywhere: a control sequence is no byte,
+//! so it never sits between a backslash and what the backslash escapes.
+//! [`pipes_past_codes`] applies it to the line as written, and the read applies
+//! it to the copy, so a signature, the first look at a coloured record and the
+//! read agree. [`locate_all`] maps the read's spans back onto the line.
 
-use memchr::memchr;
+use std::borrow::Cow;
+use std::ops::Range;
 
-use crate::sub::core::terminal::{ESC, after_codes, stripped, unstripped_offset};
-use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed};
+use memchr::{memchr, memchr3};
+
+use crate::sub::core::terminal::{ESC, Gaps, after_codes, code_len, stripped, unstripped_offset};
+use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, SinkMark};
 
 /// How a field's value reaches the sink: lent from the record, or copied from
 /// a line the control sequences were taken out of.
@@ -56,6 +65,16 @@ pub(super) trait Coloured {
         input: &'b [u8],
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Parsed, ParseError>;
+
+    /// Whether `span`, which starts with [`Self::MARKER`], may hold a header
+    /// that [`Self::read`] takes once the codes in it are out. It may say
+    /// `true` for a record the read refuses, and never `false` for one it takes.
+    /// The format's signature calls it too, so the two agree.
+    fn header_fits(span: &[u8]) -> bool;
+
+    /// Where [`Self::read`] read each field of `plain`, a record with no
+    /// control sequence in it, in the order it wrote them.
+    fn locate(plain: &[u8]) -> Option<Vec<Range<usize>>>;
 }
 
 /// `F` reading `input`: as it is when it holds no control sequence, else as the
@@ -90,7 +109,8 @@ fn coloured<'a, F: Coloured>(
     input: &'a [u8],
     out: &mut dyn FieldSink<'a>,
 ) -> Result<Parsed, ParseError> {
-    if !after_codes(input).starts_with(F::MARKER) {
+    let rest = after_codes(input);
+    if !rest.starts_with(F::MARKER) || !F::header_fits(rest) {
         return Ok(Parsed::NoMatch);
     }
     let Some(clean) = stripped(input) else {
@@ -103,6 +123,102 @@ fn coloured<'a, F: Coloured>(
         },
         other => other,
     })
+}
+
+/// Whether the first `N` unescaped `|` of `span` at or after `from` exist, as
+/// they read once the control sequences are out of `span`: a complete one is no
+/// byte, so a backslash escapes the byte after the codes that follow it.
+pub(super) fn pipes_past_codes<const N: usize>(span: &[u8], from: usize) -> bool {
+    let mut found = 0;
+    let mut i = from;
+    while found < N {
+        let Some(at) = span
+            .get(i..)
+            .and_then(|rest| memchr3(b'|', b'\\', ESC, rest))
+        else {
+            return false;
+        };
+        let at = i + at;
+        match span[at] {
+            b'|' => {
+                found += 1;
+                i = at + 1;
+            }
+            b'\\' => i = span.len() - after_codes(&span[at + 1..]).len() + 1,
+            _ => i = at + code_len(&span[at..]).max(1),
+        }
+    }
+    true
+}
+
+/// `input` with its control sequences out, borrowed when it holds none.
+pub(super) fn plain(input: &[u8]) -> Cow<'_, [u8]> {
+    stripped(input).map_or(Cow::Borrowed(input), Cow::Owned)
+}
+
+/// [`Parser::locate_all`](crate::sub::parser::parse::Parser::locate_all) for
+/// `F`: where each field of `input` was read from, a field inside a control
+/// sequence's gap included, so a write-back replaces the value with the codes
+/// it held and keeps the codes around it.
+pub(super) fn locate_all<F: Coloured>(input: &[u8]) -> Option<Vec<Range<usize>>> {
+    if !after_codes(input).starts_with(F::MARKER) {
+        return None;
+    }
+    let Some(clean) = stripped(input) else {
+        return F::locate(input);
+    };
+    let gaps = Gaps::of(input);
+    let spans = F::locate(&clean)?;
+    Some(spans.into_iter().map(|span| gaps.span(span)).collect())
+}
+
+/// A sink that keeps where each value sat in `base` and nothing else, for a
+/// reader of `base` that hands its values on as they are.
+pub(super) struct Spans<'c> {
+    base: &'c [u8],
+    ranges: Vec<Range<usize>>,
+}
+
+impl<'c> Spans<'c> {
+    pub(super) const fn new(base: &'c [u8]) -> Self {
+        Self {
+            base,
+            ranges: Vec::new(),
+        }
+    }
+
+    pub(super) fn into_ranges(self) -> Vec<Range<usize>> {
+        self.ranges
+    }
+
+    /// Where `value` is in the base, or an empty range at its start when it
+    /// is a value the reader made.
+    fn place(&mut self, value: &[u8]) {
+        let at = self.base.subslice_range(value).map_or(0..0, Range::from);
+        self.ranges.push(at);
+    }
+}
+
+impl<'a> FieldSink<'a> for Spans<'_> {
+    fn field(&mut self, _name: &str, value: FieldValue<'a>) {
+        self.place(&value.bytes);
+    }
+
+    fn field_copy(&mut self, _name: &str, bytes: &[u8], _hint: Hint) {
+        self.place(bytes);
+    }
+
+    fn push_prefix(&mut self, _prefix: &str) {}
+
+    fn pop_prefix(&mut self) {}
+
+    fn mark(&self) -> SinkMark {
+        SinkMark(self.ranges.len())
+    }
+
+    fn rollback(&mut self, mark: SinkMark) {
+        self.ranges.truncate(mark.0);
+    }
 }
 
 /// `rec` once for each place a terminal puts a colour code: before the
@@ -149,4 +265,48 @@ pub(super) fn colourings(rec: &[u8], attrs_at: usize) -> Vec<(&'static str, Vec<
             .concat(),
         ),
     ]
+}
+
+/// What `parser` reads of `line`: how the read ended and the fields it wrote.
+#[cfg(test)]
+fn read_outcome(
+    parser: &dyn crate::sub::parser::parse::Parser,
+    line: &[u8],
+) -> (&'static str, Vec<(String, Vec<u8>)>) {
+    use crate::sub::parser::parse::Fields;
+
+    let mut out = Fields::new();
+    let ended = match parser.parse(line, &mut out) {
+        Ok(Parsed::Done) => "done",
+        Ok(Parsed::NoMatch) => "no match",
+        Ok(_) => "other",
+        Err(_) => "error",
+    };
+    let fields = out.iter().map(|(n, v)| (n.to_owned(), v.bytes.to_vec()));
+    (ended, fields.collect())
+}
+
+/// `line` with a control sequence put before each byte of it in turn, and at
+/// its end, except inside the `marker` that opens it: every one reads as `line`
+/// does, and the parser's signature takes each that the parser reads.
+#[cfg(test)]
+pub(super) fn assert_codes_change_nothing(
+    parser: &dyn crate::sub::parser::parse::Parser,
+    line: &[u8],
+    marker: usize,
+) {
+    let want = read_outcome(parser, line);
+    for code in [&b"\x1b[1m"[..], b"\x1b[0;31m\x1b[K"] {
+        for at in (0..=line.len()).filter(|&at| at == 0 || at >= marker) {
+            let coloured = [&line[..at], code, &line[at..]].concat();
+            let shown = String::from_utf8_lossy(&coloured)
+                .escape_debug()
+                .to_string();
+            let got = read_outcome(parser, &coloured);
+            assert_eq!(got, want, "{shown}");
+            if got.0 != "no match" {
+                assert!(parser.signature().may_match(&coloured), "{shown}");
+            }
+        }
+    }
 }

@@ -24,9 +24,9 @@ use std::ops::Range;
 
 use memchr::{memchr, memchr2, memmem};
 
-use super::coloured::{self, Coloured, Lend};
+use super::coloured::{self, Coloured, Copied, Lend};
 use crate::sub::core::path::key_part_flagged;
-use crate::sub::core::terminal::after_codes;
+use crate::sub::core::terminal::{ESC, after_codes};
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, ParseError, Parsed, Parser, trim_end_by};
 use crate::sub::signature::signature::Signature;
@@ -63,11 +63,20 @@ impl Leef {
         let signature = Signature::builder()
             .anchored(["LEEF:"])
             .after_codes(true)
-            .verify(|span, _| pipes::<5>(after_codes(span)).is_some())
+            .verify(|span, _| has_header_pipes(after_codes(span)))
             .build()
             .unwrap_or_else(|_| unreachable!("invariant: `LEEF:` is a non-empty literal"));
         Self { signature }
     }
+}
+
+/// Whether `span`, which starts `LEEF:`, holds the five pipes of a header, as
+/// it reads once its control sequences are out. The search for them in the line
+/// as written is exact when the line holds none, so only a line that fails it
+/// and holds an `ESC` is read again code by code.
+fn has_header_pipes(span: &[u8]) -> bool {
+    pipes::<5>(span).is_some()
+        || (memchr(ESC, span).is_some() && coloured::pipes_past_codes::<5>(span, 5))
 }
 
 /// The first `N` unescaped `|` after `LEEF:`, or `None` with fewer.
@@ -236,7 +245,7 @@ impl Parser for Leef {
             let sep = if input.is_empty() {
                 Separator::of('\t')
             } else {
-                attribute_separator(input)?
+                attribute_separator(&coloured::plain(input))?
             };
             if sep.find(value).is_some() || matches!(value.last(), Some(b'\n' | b'\r')) {
                 return None;
@@ -244,6 +253,10 @@ impl Parser for Leef {
         }
         out.extend_from_slice(value);
         Some(at)
+    }
+
+    fn locate_all(&self, input: &[u8]) -> Option<Vec<Range<usize>>> {
+        coloured::locate_all::<Record>(input)
     }
 
     fn parse<'a>(
@@ -260,6 +273,16 @@ struct Record;
 
 impl Coloured for Record {
     const MARKER: &'static [u8] = b"LEEF:";
+
+    fn header_fits(span: &[u8]) -> bool {
+        has_header_pipes(span)
+    }
+
+    fn locate(plain: &[u8]) -> Option<Vec<Range<usize>>> {
+        let mut spans = coloured::Spans::new(plain);
+        let done = read::<Copied>(plain, &mut spans);
+        matches!(done, Ok(Parsed::Done)).then(|| spans.into_ranges())
+    }
 
     fn read<'a, 'b, L: Lend<'a, 'b>>(
         input: &'b [u8],
@@ -325,6 +348,7 @@ fn read<'a, 'b, L: Lend<'a, 'b>>(
 mod tests {
     use super::*;
     use crate::sub::core::path::key_part;
+    use crate::sub::core::terminal::ESC;
     use crate::sub::parser::parse::{FieldValue, Fields, Hint};
 
     fn parse(line: &str) -> (Result<Parsed, ParseError>, Vec<(String, String)>) {
@@ -557,6 +581,102 @@ mod tests {
             }
         }
         assert!(records > 0, "no LEEF record in the corpus");
+    }
+
+    /// A control sequence at any byte of a LEEF record, an escaped header
+    /// delimiter and a 2.0 separator field among them, reads as the record
+    /// without it, and the signature takes whatever the reader does.
+    #[test]
+    fn a_code_at_any_byte_reads_as_the_record_without_it() {
+        use grippo_testkit::corpus;
+
+        let parser = Leef::new();
+        let by_hand: &[&[u8]] = &[
+            b"LEEF:1.0|V\\\\|P|1|E|a=1\tb=2",
+            b"LEEF:1.0|a\\|b|P|1|E|a=1",
+            b"LEEF:1.0|V\\\\\\|P|1|E|a=1",
+            b"LEEF:2.0|V|P|1|E|^|a=1^b=2",
+            b"LEEF:2.0|V|P|1|E|a=1\tb=2",
+        ];
+        for line in by_hand {
+            coloured::assert_codes_change_nothing(&parser, line, 5);
+        }
+        let mut records = 0;
+        for (_, _, bytes) in corpus::files("leef") {
+            for (_, line) in corpus::lines(&bytes) {
+                let Some(at) = memmem::find(line, b"LEEF:") else {
+                    continue;
+                };
+                coloured::assert_codes_change_nothing(&parser, &line[at..], 5);
+                records += 1;
+            }
+        }
+        assert!(records > 0, "no LEEF record in the corpus");
+    }
+
+    /// Where each field of a coloured record was read from is where the line
+    /// holds it: the value with its codes stripped is what the reader wrote,
+    /// a code inside a value is inside its range, and the ranges don't overlap.
+    #[test]
+    fn a_coloured_records_fields_are_located_in_the_line() {
+        use crate::sub::core::terminal::stripped;
+        use grippo_testkit::corpus;
+
+        let parser = Leef::new();
+        let (mut records, mut inside) = (0, 0);
+        for (_, _, bytes) in corpus::files("leef") {
+            for (_, line) in corpus::lines(&bytes) {
+                let Some(at) = memmem::find(line, b"LEEF:") else {
+                    continue;
+                };
+                let rec = &line[at..];
+                let ends = header_ends(rec).expect("a corpus record has a header");
+                let Layout::Attributes(_, attrs_at) = layout(rec, ends) else {
+                    panic!("a corpus record has attributes");
+                };
+                for (place, line) in coloured::colourings(rec, attrs_at) {
+                    let spans = parser
+                        .locate_all(&line)
+                        .unwrap_or_else(|| panic!("{place}: no places"));
+                    let mut out = Fields::new();
+                    parser.parse(&line, &mut out).unwrap();
+                    assert_eq!(spans.len(), out.len(), "{place}");
+                    let mut after = 0;
+                    for ((name, value), span) in out.iter().zip(&spans) {
+                        assert!(
+                            after <= span.start && span.end <= line.len(),
+                            "{place} {name}"
+                        );
+                        after = span.end;
+                        let found = &line[span.clone()];
+                        let clean = stripped(found).unwrap_or_else(|| found.to_vec());
+                        assert_eq!(clean, value.bytes.as_ref(), "{place} {name}");
+                        inside += usize::from(found.contains(&ESC));
+                    }
+                }
+                records += 1;
+            }
+        }
+        assert!(records > 0, "no LEEF record in the corpus");
+        assert!(inside > 0, "no field held a code");
+    }
+
+    /// The attribute separator a 2.0 header names is read from the header with
+    /// its codes out, so a value holding it is refused in a coloured record too.
+    #[test]
+    fn a_coloured_headers_separator_is_the_one_a_value_is_checked_against() {
+        let cases: &[(&str, &str, Option<&str>)] = &[
+            ("\x1b[32mLEEF:2.0|V|P|1|E|^|a=1^b=2", "x^y", None),
+            ("\x1b[32mLEEF:2.0|V|P|1|E|^|a=1^b=2", "x\ty", Some("x\ty")),
+            ("LEEF:2.0|V\x1b[0m|P|1|E|^|a=1^b=2", "x^y", None),
+            ("LEEF:2.0|V|P|1|E|\x1b[1m^|a=1^b=2", "x^y", None),
+            ("\x1b[32mLEEF:1.0|V|P|1|E|a=1\tb=2", "x\ty", None),
+            ("\x1b[32mLEEF:1.0|V|P|1|E|a=1\tb=2", "x^y", Some("x^y")),
+        ];
+        for &(record, value, want) in cases {
+            let got = escaped(record, 5, value);
+            assert_eq!(got.as_deref(), want, "{record:?} {value:?}");
+        }
     }
 
     /// What a colour code does to a record that holds one: nothing a reader

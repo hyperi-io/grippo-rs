@@ -1018,6 +1018,53 @@ fn a_yaml_alias_bomb_is_refused() {
     assert!(got.is_err(), "{got:?}");
 }
 
+/// A coloured record whose header never closes is refused before it is copied:
+/// the 1 MiB line is never held a second time, so the peak stays at the setup
+/// the row allows.
+#[cfg(all(feature = "format-cef", feature = "format-leef"))]
+#[test]
+fn a_coloured_record_with_no_header_is_refused_before_it_is_copied() {
+    use grippo::format::{cef::Cef, leef::Leef};
+    use grippo::parse::{Fields, Parsed, Parser};
+
+    let line = vec![b'a'; 1 << 20];
+    let (open, close) = (&b"\x1b[32m"[..], &b"\x1b[0m"[..]);
+    let rows: [(&str, &'static str, Vec<u8>); 4] = [
+        (
+            "cef",
+            "CEF after a code, no pipes",
+            [open, b"CEF:", &line].concat(),
+        ),
+        (
+            "cef",
+            "CEF with a code at the end, no pipes",
+            [b"CEF:", &line[..], close].concat(),
+        ),
+        (
+            "leef",
+            "LEEF after a code, no pipes",
+            [open, b"LEEF:", &line].concat(),
+        ),
+        (
+            "leef",
+            "LEEF with a code at the end, no pipes",
+            [b"LEEF:", &line[..], close].concat(),
+        ),
+    ];
+    for (format, name, input) in rows {
+        let parser: Box<dyn Parser> = if format == "cef" {
+            Box::new(Cef::new())
+        } else {
+            Box::new(Leef::new())
+        };
+        let ended = Row::new(name, input, 0).run(move |input| {
+            let mut out = Fields::new();
+            (parser.parse(input, &mut out).ok(), out.len())
+        });
+        assert_eq!(ended, (Some(Parsed::NoMatch), 0), "{name}");
+    }
+}
+
 /// `part` written `n` times, then `tail`.
 #[cfg(any(
     feature = "expr",

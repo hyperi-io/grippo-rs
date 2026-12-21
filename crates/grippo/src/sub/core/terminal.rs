@@ -12,6 +12,9 @@
 //! the line without them.
 
 #[cfg(any(feature = "format-leef", feature = "format-cef"))]
+use std::ops::Range;
+
+#[cfg(any(feature = "format-leef", feature = "format-cef"))]
 use memchr::memchr_iter;
 #[cfg(feature = "format-syslog")]
 use memchr::memrchr;
@@ -112,6 +115,50 @@ pub(crate) fn unstripped_offset(bytes: &[u8], at: usize) -> usize {
     }
 }
 
+/// Where the control sequences [`stripped`] takes out of some bytes sat, so a
+/// range of what it keeps maps back to the bytes it came from.
+#[cfg(any(feature = "format-leef", feature = "format-cef"))]
+pub(crate) struct Gaps {
+    /// For each sequence: the bytes kept before it, and the length of every
+    /// sequence up to and including it.
+    gaps: Vec<(usize, usize)>,
+}
+
+#[cfg(any(feature = "format-leef", feature = "format-cef"))]
+impl Gaps {
+    pub(crate) fn of(bytes: &[u8]) -> Self {
+        let mut gaps = Vec::new();
+        let mut removed = 0;
+        for at in memchr_iter(ESC, bytes) {
+            let len = code_len(&bytes[at..]);
+            if len > 0 {
+                gaps.push((at - removed, removed + len));
+                removed += len;
+            }
+        }
+        Self { gaps }
+    }
+
+    /// The length of the sequences before the first `kept` bytes, those that
+    /// sit exactly after them too when `inclusive`.
+    fn removed_before(&self, kept: usize, inclusive: bool) -> usize {
+        let before = self
+            .gaps
+            .partition_point(|&(at, _)| at < kept || (inclusive && at == kept));
+        before.checked_sub(1).map_or(0, |i| self.gaps[i].1)
+    }
+
+    /// `span` of the kept bytes as a range of the bytes they came from. A
+    /// sequence inside it stays inside, and one next to it stays out.
+    pub(crate) fn span(&self, span: Range<usize>) -> Range<usize> {
+        let end = span.end + self.removed_before(span.end, false);
+        if span.is_empty() {
+            return end..end;
+        }
+        span.start + self.removed_before(span.start, true)..end
+    }
+}
+
 /// `bytes` less the control sequences it ends with, and the line ends and NULs
 /// around them. `bytes` itself when it ends with no control sequence.
 #[cfg(feature = "format-syslog")]
@@ -200,6 +247,46 @@ mod tests {
                 assert_eq!(bytes[from], byte, "{at:?} at {kept}");
             }
             assert_eq!(unstripped_offset(bytes, clean.len()), bytes.len());
+        }
+    }
+
+    /// Every range of the kept bytes maps to a range that strips to the same
+    /// bytes, with a code inside the range inside it and one beside it outside.
+    #[cfg(any(feature = "format-leef", feature = "format-cef"))]
+    #[test]
+    fn a_range_of_the_kept_bytes_maps_back_around_the_codes_inside_it() {
+        let cases: &[&[u8]] = &[
+            b"a\x1b[1mb\x1b[0m|c\x1b[K",
+            b"\x1b[1m\x1b[2mab",
+            b"ab\x1b[1m\x1b[2m",
+            b"x\x1b[31 y z\x1b[m",
+            b"plain",
+            b"",
+        ];
+        for &bytes in cases {
+            let at = String::from_utf8_lossy(bytes);
+            let kept = stripped(bytes).unwrap_or_else(|| bytes.to_vec());
+            let gaps = Gaps::of(bytes);
+            for start in 0..=kept.len() {
+                for end in start..=kept.len() {
+                    let span = gaps.span(start..end);
+                    let got = stripped(&bytes[span.clone()])
+                        .unwrap_or_else(|| bytes[span.clone()].to_vec());
+                    assert_eq!(got, kept[start..end], "{at:?} {start}..{end}");
+                    if start < end {
+                        let (first, last) = (bytes[span.start], bytes[span.end - 1]);
+                        assert_eq!(
+                            first, kept[start],
+                            "{at:?} {start}..{end} starts on a kept byte"
+                        );
+                        assert_eq!(
+                            last,
+                            kept[end - 1],
+                            "{at:?} {start}..{end} ends on a kept byte"
+                        );
+                    }
+                }
+            }
         }
     }
 

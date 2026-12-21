@@ -15,11 +15,11 @@
 
 use std::ops::Range;
 
-use memchr::memchr2;
+use memchr::{memchr, memchr2};
 
 use super::coloured::{self, Coloured, Lend};
 use crate::sub::core::path::{KeyRun, key_part_flagged};
-use crate::sub::core::terminal::after_codes;
+use crate::sub::core::terminal::{ESC, after_codes};
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, Hint, ParseError, Parsed, Parser, trim_end_by};
 use crate::sub::signature::signature::Signature;
@@ -58,7 +58,7 @@ impl Cef {
         let signature = Signature::builder()
             .anchored(["CEF:"])
             .after_codes(true)
-            .verify(|span, _| header_ends(after_codes(span)).is_some())
+            .verify(|span, _| header_fits(after_codes(span)))
             .build()
             .unwrap_or_else(|_| unreachable!("invariant: `CEF:` is a non-empty literal"));
         Self { signature }
@@ -83,6 +83,15 @@ fn header_ends(span: &[u8]) -> Option<[usize; 7]> {
         }
     }
     Some(ends)
+}
+
+/// Whether `span`, which starts `CEF:`, holds the seven pipes of a header, as
+/// it reads once its control sequences are out. The search for them in the line
+/// as written is exact when the line holds none, so only a line that fails it
+/// and holds an `ESC` is read again code by code.
+fn header_fits(span: &[u8]) -> bool {
+    header_ends(span).is_some()
+        || (memchr(ESC, span).is_some() && coloured::pipes_past_codes::<7>(span, 4))
 }
 
 /// Appends `bytes` to `out` with `\x` for each `x` that `map` gives a byte for
@@ -294,21 +303,7 @@ impl Parser for Cef {
     }
 
     fn locate_all(&self, input: &[u8]) -> Option<Vec<Range<usize>>> {
-        if !input.starts_with(b"CEF:") {
-            return None;
-        }
-        let ends = header_ends(input)?;
-        let mut spans = Vec::with_capacity(HEADER.len() + 8);
-        let mut start = 4;
-        for end in ends {
-            spans.push(start..end);
-            start = end + 1;
-        }
-        let (from, tail) = extension(input, &ends);
-        spans.extend(
-            Pairs::new(&input[from..tail]).map(|p| from + p.value.start..from + p.value.end),
-        );
-        Some(spans)
+        coloured::locate_all::<Record>(input)
     }
 
     fn parse<'a>(
@@ -325,6 +320,25 @@ struct Record;
 
 impl Coloured for Record {
     const MARKER: &'static [u8] = b"CEF:";
+
+    fn header_fits(span: &[u8]) -> bool {
+        header_fits(span)
+    }
+
+    fn locate(plain: &[u8]) -> Option<Vec<Range<usize>>> {
+        let ends = header_ends(plain)?;
+        let mut spans = Vec::with_capacity(HEADER.len() + 8);
+        let mut start = 4;
+        for end in ends {
+            spans.push(start..end);
+            start = end + 1;
+        }
+        let (from, tail) = extension(plain, &ends);
+        spans.extend(
+            Pairs::new(&plain[from..tail]).map(|p| from + p.value.start..from + p.value.end),
+        );
+        Some(spans)
+    }
 
     fn read<'a, 'b, L: Lend<'a, 'b>>(
         input: &'b [u8],
@@ -664,6 +678,91 @@ mod tests {
             records += 1;
         });
         assert!(records > 0, "no CEF record in the corpus");
+    }
+
+    /// A control sequence at any byte of a CEF record, an escaped header
+    /// delimiter and an escaped backslash among them, reads as the record
+    /// without it, and the signature takes whatever the reader does.
+    #[test]
+    fn a_code_at_any_byte_reads_as_the_record_without_it() {
+        let parser = Cef::new();
+        let by_hand: &[&[u8]] = &[
+            b"CEF:0|V\\\\|P|1|E|n|5|a=1 b=2",
+            b"CEF:0|a\\|b|P|1|E|n|5|a=1",
+            b"CEF:0|V\\\\\\|P|1|E|n|5|a=1",
+            b"CEF:0|V|P|1|E|n|5|a=C:\\Users\\bob b=x\\=y",
+            b"CEF:0|V|P|1|E|n|5|",
+        ];
+        for line in by_hand {
+            coloured::assert_codes_change_nothing(&parser, line, 4);
+        }
+        let mut records = 0;
+        grippo_testkit::corpus::for_each_record("cef", |r| {
+            let Some(at) = memchr::memmem::find(r.bytes, b"CEF:") else {
+                return;
+            };
+            coloured::assert_codes_change_nothing(&parser, &r.bytes[at..], 4);
+            records += 1;
+        });
+        assert!(records > 0, "no CEF record in the corpus");
+    }
+
+    /// Where each field of a coloured record was read from is where the line
+    /// holds it: the value with its codes stripped and unescaped is what the
+    /// reader wrote, a code inside a value is inside its range, and the ranges
+    /// don't overlap.
+    #[test]
+    fn a_coloured_records_fields_are_located_in_the_line() {
+        use crate::sub::core::terminal::stripped;
+
+        let parser = Cef::new();
+        let (mut records, mut inside) = (0, 0);
+        grippo_testkit::corpus::for_each_record("cef", |r| {
+            let Some(at) = memchr::memmem::find(r.bytes, b"CEF:") else {
+                return;
+            };
+            let rec = &r.bytes[at..];
+            let Some(ends) = header_ends(rec) else {
+                return;
+            };
+            let mut plain = Fields::new();
+            if !matches!(parser.parse(rec, &mut plain), Ok(Parsed::Done)) {
+                return;
+            }
+            for (place, line) in coloured::colourings(rec, ends[6] + 1) {
+                let spans = parser
+                    .locate_all(&line)
+                    .unwrap_or_else(|| panic!("{place}: no places"));
+                let mut out = Fields::new();
+                parser.parse(&line, &mut out).unwrap();
+                assert_eq!(spans.len(), out.len(), "{place}: {}", r.at());
+                let mut after = 0;
+                for (i, ((name, value), span)) in out.iter().zip(&spans).enumerate() {
+                    assert!(
+                        after <= span.start && span.end <= line.len(),
+                        "{place} {name}"
+                    );
+                    after = span.end;
+                    let found = &line[span.clone()];
+                    let clean = stripped(found).unwrap_or_else(|| found.to_vec());
+                    let map = if i < HEADER.len() {
+                        header_escape
+                    } else {
+                        value_escape
+                    };
+                    assert_eq!(
+                        unescape(&clean, map).bytes,
+                        value.bytes,
+                        "{place} {name}: {}",
+                        r.at()
+                    );
+                    inside += usize::from(found.contains(&ESC));
+                }
+            }
+            records += 1;
+        });
+        assert!(records > 0, "no CEF record in the corpus");
+        assert!(inside > 0, "no field held a code");
     }
 
     /// What a colour code does to a record that holds one: nothing a reader
