@@ -3824,6 +3824,19 @@ fn separator_len(bytes: &[u8], at: usize, separator: Separator) -> Option<usize>
     }
 }
 
+/// The length of `name` less the gap and terminal codes ending it, when what is left ends in a
+/// separator, as `password= ` does, and so holds no value after it.
+pub(crate) fn bare_separator_end(name: &str) -> Option<usize> {
+    let bare = trim_gap_end(name, is_gap).as_bytes();
+    let separated = [1, 3, 5].into_iter().any(|len| {
+        bare.len() >= len
+            && [Separator::Equals, Separator::Colon]
+                .into_iter()
+                .any(|separator| separator_len(bare, bare.len() - len, separator) == Some(len))
+    });
+    separated.then_some(bare.len())
+}
+
 /// `text` without the blanks, characters that print nothing and terminal codes at its end, a
 /// `\\u001b[` code that JSON held in a string writes included.
 fn trim_gap_end(text: &str, gap: fn(char) -> bool) -> &str {

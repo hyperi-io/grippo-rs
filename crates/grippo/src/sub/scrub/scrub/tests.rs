@@ -5605,11 +5605,46 @@ fn a_long_underscored_name_scrubs_in_linear_time() {
     });
 }
 
+/// A field name ending in its separator, before trailing codes too, keeps
+/// its text and counts alike, masked or observed.
+#[cfg(feature = "scrub-json")]
+#[test]
+fn a_name_ending_in_its_separator_counts_alike_masked_or_observed() {
+    use crate::scrub::{Redaction, ScrubRules};
+    let mask = Scrubber::bundled().unwrap();
+    let observe = ScrubRules::bundled()
+        .and_then(|rules| rules.policy().redaction(Redaction::Observe).build())
+        .unwrap();
+    for name in [
+        "password= ",
+        "password= \u{1b}[0m",
+        "token: ",
+        "secret\u{ff1d}",
+    ] {
+        let doc = serde_json::json!({ name: "v" });
+        let run = |s: &Scrubber| {
+            let (mut scratch, mut report) = (s.scratch(), s.report());
+            let mut value = doc.clone();
+            s.scrub_value_with(&mut value, &mut scratch, &mut report);
+            (
+                value,
+                report.entries().map(|entry| entry.count).sum::<u32>(),
+            )
+        };
+        let ((masked, counted), (_, observed)) = (run(&mask), run(&observe));
+        assert_eq!(counted, observed, "{name:?}");
+        assert!(
+            masked.as_object().unwrap().contains_key(name),
+            "{name:?} {masked}"
+        );
+    }
+}
+
 /// A long run of `\\` ending a key before its separator is read once.
 #[test]
 fn a_backslash_run_before_a_separator_scrubs_in_linear_time() {
     let s = Scrubber::bundled().unwrap();
-    scrubs_in_linear_time(&s, |n| format!("token{}=x", "\\".repeat(4 * n)));
+    scrubs_in_linear_time(&s, |n| format!("token{}=x", "\\".repeat(64 * n)));
 }
 
 /// A field name dense with separators is read once, however many it holds.
@@ -5619,7 +5654,7 @@ fn a_separator_dense_field_name_scrubs_in_linear_time() {
     let s = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let make =
-        |n: usize| serde_json::json!({ format!("tokenizer{}", ":x".repeat(n)): "v" }).to_string();
+        |n: usize| serde_json::json!({ format!("tokenizer{}", ":x".repeat(16 * n)): "v" }).to_string();
     linear_time(250, make, |text| {
         report.clear();
         let _ = s.scrub_json_with(text.as_bytes(), &mut scratch, &mut report);

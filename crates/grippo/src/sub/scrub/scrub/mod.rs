@@ -3139,8 +3139,15 @@ impl Scrubber {
             )
         });
         // A name the edit only adds to, as `password= ` gains a mask, has no value in it to
-        // mask, and keeps its text and counts.
-        let appended = out.as_ref().is_some_and(|out| out.starts_with(name));
+        // mask, and keeps its text and counts. Unwritten, as under observation, that is the
+        // name ending in its separator with one find.
+        let bare = std::str::from_utf8(name)
+            .ok()
+            .and_then(field::bare_separator_end);
+        let appended = match &out {
+            Some(out) => out.starts_with(&name[..bare.unwrap_or(name.len())]),
+            None => bare.is_some() && counted.entries().map(|entry| entry.count).sum::<u32>() <= 1,
+        };
         if !appended {
             report.absorb(counted);
         }
