@@ -350,7 +350,8 @@ fn file_header(h: &[u8]) -> Option<(usize, usize)> {
     if h[stamp] != b' ' || host == stamp + 1 || h.get(host) != Some(&b' ') {
         return None;
     }
-    (body_format(&h[host + 1..]).is_some() || file_tag(&h[host + 1..])).then_some((stamp, host))
+    (body_format(&h[host + 1..], after_codes).is_some() || file_tag(&h[host + 1..]))
+        .then_some((stamp, host))
 }
 
 /// Where the token at `from` ends when it is an IPv6 address, which the
@@ -439,9 +440,10 @@ fn token(h: &[u8], i: usize) -> Option<(&[u8], usize)> {
 }
 
 /// The format a message starts with, when it names one. `CEF:` and `LEEF:` may
-/// follow terminal control sequences, which their parsers read past as far as
-/// the first 4 KiB.
-fn body_format(message: &[u8]) -> Option<&'static str> {
+/// follow terminal control sequences, which `skip` reads past. The hint for a
+/// nested parser skips as far as that parser does, the first 4 KiB, and the
+/// recognition of a line's own header skips them all.
+fn body_format(message: &[u8], skip: impl Fn(&[u8]) -> &[u8]) -> Option<&'static str> {
     if message.starts_with(b"CEF:") {
         Some("cef")
     } else if message.starts_with(b"LEEF:") {
@@ -449,7 +451,7 @@ fn body_format(message: &[u8]) -> Option<&'static str> {
     } else if message.first() == Some(&b'{') {
         Some("ndjson")
     } else if message.first() == Some(&ESC) {
-        let rest = after_codes_capped(message);
+        let rest = skip(message);
         if rest.starts_with(b"LEEF:") {
             Some("leef")
         } else if rest.starts_with(b"CEF:") {
@@ -1577,7 +1579,7 @@ impl Syslog {
         out.body_field("message", text(message));
         Parsed::Body {
             span: body.min(end)..end,
-            format: body_format(message),
+            format: body_format(message, after_codes_capped),
         }
     }
 }
@@ -1690,23 +1692,31 @@ mod tests {
     }
 
     /// The hint for a CEF or LEEF body names the format only while the codes in
-    /// front of its marker fit the 4,096 bytes those parsers read past.
+    /// front of its marker fit the 4,096 bytes those parsers read past. The
+    /// syslog line around it is read, and its signature takes it, with any
+    /// number of codes, with a `<PRI>` or with a file's header.
     #[test]
-    fn a_nested_formats_hint_follows_the_codes_its_parser_reads_past() {
-        for (body, format) in [
-            ("CEF:0|v|p|1|id|n|5|src=1.2.3.4", "cef"),
-            ("LEEF:1.0|V|P|1|E|a=1", "leef"),
+    fn a_nested_formats_hint_stops_at_the_cap_and_the_line_around_it_does_not() {
+        let parser = Syslog::new();
+        for (head, host) in [
+            ("<165>1 2026-11-30T10:00:00Z h a - - - ", "h"),
+            ("Jan 15 09:00:01 relay01 ", "relay01"),
         ] {
-            for (bytes, want) in [(0, Some(format)), (4096, Some(format)), (4100, None)] {
-                let line = format!(
-                    "<165>1 2026-11-30T10:00:00Z h a - - - {}{body}",
-                    "\x1b[1m".repeat(bytes / 4)
-                );
-                let (parsed, _) = parse(&line);
-                let Ok(Parsed::Body { format: got, .. }) = parsed else {
-                    panic!("{format}, {bytes} bytes of codes: {parsed:?}")
-                };
-                assert_eq!(got, want, "{format}, {bytes} bytes of codes");
+            for (body, format) in [
+                ("CEF:0|v|p|1|id|n|5|src=1.2.3.4", "cef"),
+                ("LEEF:1.0|V|P|1|E|a=1", "leef"),
+            ] {
+                for (bytes, want) in [(0, Some(format)), (4096, Some(format)), (4100, None)] {
+                    let line = format!("{head}{}{body}", "\x1b[1m".repeat(bytes / 4));
+                    let shown = format!("{head:?} {format}, {bytes} bytes of codes");
+                    let (parsed, fields) = parse(&line);
+                    let Ok(Parsed::Body { format: got, .. }) = parsed else {
+                        panic!("{shown}: {parsed:?}")
+                    };
+                    assert_eq!(got, want, "{shown}");
+                    assert_eq!(get(&fields, "hostname"), Some(host), "{shown}");
+                    assert!(parser.signature().may_match(line.as_bytes()), "{shown}");
+                }
             }
         }
     }
