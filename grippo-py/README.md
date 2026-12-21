@@ -73,7 +73,7 @@ fields["hostname"], fields["cef.suser"]  # ('fw01', 'bob')
 
 ## CEL filters
 
-`Program` runs [CEL filters](https://github.com/hyperi-io/grippo-rs/blob/main/docs/python-cel.md) on your records, with the cel crate's answers. `ProgramSet` runs many and reads each field once a record.
+`Program` runs [CEL](https://cel.dev) [filters](https://github.com/hyperi-io/grippo-rs/blob/main/docs/python-cel.md) on your records, with the cel crate's answers. `ProgramSet` runs many and reads each field once a record.
 
 ```python
 from grippo import Program

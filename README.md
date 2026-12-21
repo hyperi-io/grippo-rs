@@ -74,7 +74,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## CEL filters
 
-`expr` runs [CEL filters](https://github.com/hyperi-io/grippo-rs/blob/main/docs/expr.md) on your records. It gives the same answers as the cel crate and runs about 50 to 160 times as fast on small records.
+[CEL](https://cel.dev) is an expression language for filters you keep in config, not code: `action == "denied" && port < 1024`.
+
+`expr` runs [CEL filters](https://github.com/hyperi-io/grippo-rs/blob/main/docs/expr.md) on your records. The grippo implementation gives the same results as the cel crate. Up to 24x faster on 17x less CPU than the cel crate.
 
 ```rust
 use grippo::expr::{Outcome, Program};

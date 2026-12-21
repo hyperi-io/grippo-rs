@@ -44,7 +44,7 @@ Every grind round does the same few jobs, so each one is a script. They run wher
 | NDJSON is read once through a serde visitor on sonic-rs | sonic-rs lost as a drop-in, then won 0.17 to 0.86 on its published case | `formats/format/ndjson.rs` | [JSON: why sonic-rs lost](#json-why-sonic-rs-lost-and-why-it-shouldnt-have) |
 | A JSON record that can't close is `Incomplete` before the walk | 256 B cut lines 13,415 to 458 instructions | `json/json/` | [A record cut short](#a-record-cut-short) |
 | `xml::Paths` is built on a scanner of our own | The memchr scanner 2.2 to 2.6 times quick-xml | `xml/xml/` | [XML readers compared](#xml-readers-compared) |
-| CEL filters lower to native checks | 48 to 158 times cel's interpreter on small records | `expr/expr/` | [CEL filters](#cel-filters) |
+| CEL filters lower to native checks | up to 24 times as fast as cel's interpreter, on 17 times fewer instructions | `expr/expr/` | [CEL filters](#cel-filters) |
 | A literal set plans its Teddy order after 32 KiB | 64-word miss 74,955-93,112 to 19,262 in every order | `strmatch/strmatch/scan.rs` | [A literal set in any order](#a-literal-set-in-any-order) |
 | A dense literal set walks aho-corasick's DFA | 32 words, hit 164,974 to 79,851 | `strmatch/strmatch/scan.rs` | [A dense literal set](#a-dense-literal-set) |
 | The detector tests anchored markers first | A 1 KB line nothing claims 1,611 to 95.7 ns | the detector | [Detecting a format](#detecting-a-format) |
@@ -926,7 +926,7 @@ A filter runs whole, field reads included, three ways: grippo's lowered checks, 
 | four forms: `==`, `startsWith`, `contains`, `>` | small, hit | 398 | 19,280 | |
 | | large, late | 1,387 | 20,636 | |
 
-Lowered filters run 48 to 158 times as fast as the interpreter on small records. On the large record they run 15 to 18 times as fast, because finding `event` past 60 fields costs the same whichever runs the compare. In time a lowered `==` costs 1.1 to 1.2 times the hand-written one. Against the 30 Nov table on cel 0.14.5, the interpreter rows cost 1.7 to 2.0 times as much and the lowered rows 2 to 38% less.
+That interpreter column builds the cel context's standard library for every record. Built once, as the cel crate's README builds it, the interpreter takes 190 to 2,050 ns a record and the lowered filter is 2.5 to 24.5 times as fast (21 Dec 2026, bench host, `instr_one` and `instr_set`, 2.2 to 17.4 times fewer instructions). In the table above, on the large record they run 15 to 18 times as fast, because finding `event` past 60 fields costs the same whichever runs the compare. In time a lowered `==` costs 1.1 to 1.2 times the hand-written one. Against the 30 Nov table on cel 0.14.5, the interpreter rows cost 1.7 to 2.0 times as much and the lowered rows 2 to 38% less.
 
 986 filters as one `ProgramSet` answer in 623 to 647 ns a record. Run one by one they take 67 to 73 us when the match comes last or never, and 70 ns when the first filter matches.
 

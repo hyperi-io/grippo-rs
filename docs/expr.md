@@ -1,5 +1,7 @@
 # CEL filters
 
+[CEL](https://cel.dev) is an expression language for filters you keep in config, not code: `action == "denied" && port < 1024`.
+
 A CEL filter runs as grippo checks over a record, with no CEL interpreter. The record is raw JSON, a raw text line or the fields a parser chain wrote ([record.md](record.md)). A string compare is a length check and a byte compare, `contains` is `memchr` or a prebuilt `memmem` finder, and a number compare reads the field's text once.
 
 Filters live in `grippo::expr`. The cel fallback runs the forms the [lowering](grok.md#what-lowers-to-native-steps) doesn't take.
