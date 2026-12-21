@@ -6553,6 +6553,31 @@ fn pair_spans(
                 && gap_before(text, head.end)
                 && in_prose(text, &head, matcher))
         {
+            // A pair with more words after it inside the key, as `password=x more`, masks its
+            // value, as the JSON layer reads that name. A value running to the key's close is
+            // part of the name.
+            let inner = enclosure.at(text, key_open(text, &head));
+            let read = match separator {
+                Separator::Colon => values.colon(head.end, Header::Plain, inner),
+                Separator::Equals => values.equals(head.end, Header::Plain, inner),
+            };
+            if let Some(end) = read
+                .end
+                .filter(|&end| end > head.end && end < whole.key_end)
+                && text[end..whole.key_end].starts_with(|c: char| is_blank(c))
+                && !text[end..whole.key_end].trim().is_empty()
+                && head.end >= copied
+                && !is_boolean(&text[head.end..end])
+                && !(found == NameMatch::Plural && is_number(&text.as_bytes()[head.end..end]))
+                && !masked_already(&text[head.end..end], mask)
+            {
+                spans.push(Span {
+                    start: head.end,
+                    end,
+                    cover: Cover::Mask.inside(inner.quote),
+                });
+                copied = end;
+            }
             head = whole;
             sep = after;
             from = head.end;

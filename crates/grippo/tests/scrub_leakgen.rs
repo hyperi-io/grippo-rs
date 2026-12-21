@@ -1616,6 +1616,25 @@ fn class_30_a_bare_credential_name_counts_only_what_it_masks() {
     }
 }
 
+/// A credential pair with more words after it inside a member name masks its
+/// value in text as the JSON layer masks it, and the member's own value masks
+/// too.
+#[test]
+fn class_31_a_pair_inside_a_member_name_masks_its_value() {
+    let [a, b] = SECRETS;
+    for top in [
+        format!(r#"{{"password={a} password":"{b}"}}"#),
+        format!(r#"{{"password: {a} pass":"{b}"}}"#),
+        format!(r#"{{"m":"keep","password={a} token":"{b}","z":"keep"}}"#),
+    ] {
+        for input in [held(&top, 1), top] {
+            for entry in [Entry::Text, Entry::Json] {
+                assert_hidden(entry, &input, &[a, b]);
+            }
+        }
+    }
+}
+
 fn shown(case: &Case, broken: &[Broken]) -> String {
     let mut out = format!(
         "term={} form={:?} kq={:?} sep={:?} vq={:?} ansi={:?} container={:?}\n  in:  {:?}",
