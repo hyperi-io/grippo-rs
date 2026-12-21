@@ -31,7 +31,7 @@ use std::fmt::Write as _;
 use std::sync::LazyLock;
 
 use grippo::scrub::field::SENSITIVE_FIELDS;
-use grippo::scrub::{FindKind, Redaction, Report, ScrubRules, ScrubScratch, Scrubber};
+use grippo::scrub::{FindKind, Layer, Redaction, Report, ScrubRules, ScrubScratch, Scrubber};
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::{Config, FailurePersistence, TestRunner};
@@ -1711,7 +1711,34 @@ const REPEATED: &[&str] = &[
     "[",
     "password=\\\\\" ",
     "\"k\": 1, ",
+    "name=x \\\\u001b[1[value=y x=z ",
+    "\\\"'password'=no password=x\\\"=no ",
 ];
+
+/// An error when `work` on `long`, eight times `short`, costs over twelve times the instructions
+/// it costs on `short`. Where the kernel counts no instructions it says so and times the two
+/// instead, the least of three runs each, against 24 times.
+fn grows_linearly(short: &str, long: &str, mut work: impl FnMut(&str)) -> Result<(), String> {
+    let counted =
+        grippo_testkit::instructions::user_instructions(|| work(short)).and_then(|once| {
+            grippo_testkit::instructions::user_instructions(|| work(long))
+                .map(|eight| (once, eight))
+        });
+    match counted {
+        Ok((once, eight)) if eight > 12 * once + 100_000 => {
+            Err(format!("{once} instructions, {eight} at 8x the length"))
+        }
+        Ok(_) => Ok(()),
+        Err(why) => {
+            eprintln!("no instruction count, {why}: timed instead");
+            let (once, eight) = (least_time(short, &mut work), least_time(long, &mut work));
+            if eight > 24 * once.max(std::time::Duration::from_micros(1)) {
+                return Err(format!("{once:?}, {eight:?} at 8x the length"));
+            }
+            Ok(())
+        }
+    }
+}
 
 /// The time `scrub` takes on `text`, the least of three runs.
 fn least_time(text: &str, scrub: &mut impl FnMut(&str)) -> std::time::Duration {
@@ -1739,12 +1766,19 @@ fn between_siblings(key: &str, value: &str, layout: u8) -> String {
     }
 }
 
-/// What `entries` report per rule, the redacted and observed counts as one.
+/// What `entries` report per rule, the redacted and observed counts as one. A PII
+/// rule counts once: a PII check rereads the text after it writes a token, which
+/// can anchor a second find, and an observed value writes none.
 fn finds(report: &Report) -> BTreeMap<String, u32> {
     let mut out = BTreeMap::new();
     for entry in report.entries() {
         if matches!(entry.kind, FindKind::Redacted | FindKind::Observed) {
-            *out.entry(entry.rule.to_owned()).or_default() += entry.count;
+            let total = out.entry(entry.rule.to_owned()).or_default();
+            *total = if entry.layer == Layer::Pii {
+                1
+            } else {
+                *total + entry.count
+            };
         }
     }
     out
@@ -1754,6 +1788,12 @@ fn finds(report: &Report) -> BTreeMap<String, u32> {
 fn covers(more: &BTreeMap<String, u32>, less: &BTreeMap<String, u32>) -> bool {
     less.iter()
         .all(|(rule, n)| more.get(rule).is_some_and(|m| m >= n))
+}
+
+/// Whether `report` holds an observed find and no redaction.
+fn only_observed(report: &Report) -> bool {
+    report.entries().any(|e| e.kind == FindKind::Observed)
+        && report.entries().all(|e| e.kind != FindKind::Redacted)
 }
 
 /// The bundled rules under [`Redaction::Observe`].
@@ -1771,25 +1811,37 @@ proptest! {
     })]
 
     /// A line repeating one unit of keys, quotes, brackets and backslashes
-    /// costs about eight times as much at eight times the length.
+    /// between two credentials masks both, and costs about eight times as many
+    /// instructions at eight times the length.
     #[test]
     fn a_repeated_unit_scrubs_in_linear_time(
         parts in proptest::collection::vec(proptest::sample::select(REPEATED), 1..5),
         wrap in 0u8..2,
     ) {
         let unit = parts.concat();
-        let n = 1 + 4096 / unit.len();
-        let short = hostile_record(&unit.repeat(n), wrap);
-        let long = hostile_record(&unit.repeat(8 * n), wrap);
+        // From 16 KiB a bounded look-ahead costs each byte the same at both lengths.
+        let n = 1 + 16384 / unit.len();
+        let [a, b] = SECRETS;
+        let line = |reps: usize| {
+            hostile_record(&format!("password={a} {} password={b}", unit.repeat(reps)), wrap)
+        };
+        let (short, long) = (line(n), line(8 * n));
         let s = &*SCRUBBER;
         let (mut scratch, mut report) = (s.scratch(), s.report());
-        let mut text = |t: &str| {
+        for text in [&short, &long] {
+            report.clear();
+            let out = s
+                .scrub_text_with(text.as_bytes(), &mut scratch, &mut report)
+                .unwrap_or_else(|| text.as_bytes().to_vec());
+            let out = String::from_utf8_lossy(&out);
+            prop_assert!(!out.contains(a) && !out.contains(b), "{unit:?} keeps a secret: {out:?}");
+        }
+        let scrub = |t: &str| {
             report.clear();
             let _ = s.scrub_text_with(t.as_bytes(), &mut scratch, &mut report);
         };
-        let ratio = least_time(&long, &mut text).as_secs_f64()
-            / least_time(&short, &mut text).as_secs_f64().max(1e-6);
-        prop_assert!(ratio < 24.0, "x{ratio:.1} at 8x the length: {unit:?}");
+        grows_linearly(&short, &long, scrub)
+            .map_err(|why| TestCaseError::fail(format!("{unit:?}: {why}")))?;
     }
 
 }
@@ -1815,10 +1867,12 @@ proptest! {
         in_text in any::<bool>(),
     ) {
         // The credential as a member, or as a pair in the text of another member's value.
+        let [a, _] = SECRETS;
+        let value = format!("{a}{}", parts.concat());
         let input = if in_text {
-            between_siblings("msg", &format!("{term}: {}", parts.concat()), layout)
+            between_siblings("msg", &format!("{term}: {value}"), layout)
         } else {
-            between_siblings(term, &parts.concat(), layout)
+            between_siblings(term, &value, layout)
         };
         let s = &*SCRUBBER;
         let (mut scratch, mut report) = (s.scratch(), s.report());
@@ -1827,18 +1881,21 @@ proptest! {
                 Entry::Text => s.scrub_text_with(input.as_bytes(), &mut scratch, &mut report),
                 _ => s.scrub_json_with(input.as_bytes(), &mut scratch, &mut report),
             }
-            .unwrap_or_else(|| input.as_bytes().to_vec());
+            .ok_or_else(|| TestCaseError::fail(format!("{entry:?} masks nothing: {input:?}")))?;
+            let shown = String::from_utf8_lossy(&out);
+            prop_assert!(!shown.contains(a), "{:?} keeps the secret: {:?} -> {:?}", entry, input, shown);
             let value: Value = serde_json::from_slice(&out).map_err(|e| {
-                TestCaseError::fail(format!("{entry:?} breaks the JSON ({e}): {input:?} -> {:?}", String::from_utf8_lossy(&out)))
+                TestCaseError::fail(format!("{entry:?} breaks the JSON ({e}): {input:?} -> {shown:?}"))
             })?;
             prop_assert_eq!(&value["a"], "keep a", "{:?}: {:?}", entry, input);
             prop_assert_eq!(&value["z"], "keep z", "{:?}: {:?}", entry, input);
         }
     }
 
-    /// Observing a record reports every find masking it does, a name holding
-    /// one included. It may report more: an observed value is still read by
-    /// the other layers, where a mask would have hidden what they find.
+    /// Observing a record keeps its bytes and reports every find masking it
+    /// does as observed, a name holding one included. It may report more: an
+    /// observed value is still read by the other layers, where a mask would
+    /// have hidden what they find.
     #[test]
     fn observing_reports_what_masking_finds(
         parts in proptest::collection::vec(prop_oneof![
@@ -1847,19 +1904,30 @@ proptest! {
         ], 1..10),
         wrap in 0u8..4,
     ) {
-        let input = hostile_record(&parts.concat(), wrap);
+        let [secret, _] = SECRETS;
+        let input = hostile_record(&format!("password={secret} {}", parts.concat()), wrap);
         let (mask, observe) = (&*SCRUBBER, &*OBSERVER);
         let (mut scratch, mut masked, mut observed) = (mask.scratch(), mask.report(), observe.report());
-        let _ = mask.scrub_text_with(input.as_bytes(), &mut scratch, &mut masked);
-        let _ = observe.scrub_text_with(input.as_bytes(), &mut scratch, &mut observed);
+        let out = mask
+            .scrub_text_with(input.as_bytes(), &mut scratch, &mut masked)
+            .ok_or_else(|| TestCaseError::fail(format!("masking changes nothing: {input:?}")))?;
+        // Text reads a member name holding a separator as one name, so a secret seeded there is
+        // checked through the value, which masks names.
+        prop_assert!(wrap == 2 || !String::from_utf8_lossy(&out).contains(secret), "masking keeps the secret: {:?}", input);
+        let kept = observe.scrub_text_with(input.as_bytes(), &mut scratch, &mut observed);
+        prop_assert!(kept.is_none(), "observing changes the bytes: {:?}", input);
+        prop_assert!(only_observed(&observed), "text: {:?}: {:?}", input, finds(&observed));
         prop_assert!(covers(&finds(&observed), &finds(&masked)), "text: {:?}: {:?} against {:?}", input, finds(&observed), finds(&masked));
         if wrap > 0 {
             let value: Value = serde_json::from_str(&input).unwrap();
-            let (mut a, mut b) = (value.clone(), value);
+            let (mut a, mut b) = (value.clone(), value.clone());
             masked.clear();
             observed.clear();
             mask.scrub_value_with(&mut a, &mut scratch, &mut masked);
             observe.scrub_value_with(&mut b, &mut scratch, &mut observed);
+            prop_assert!(!a.to_string().contains(secret), "masking keeps the secret: {:?}", input);
+            prop_assert_eq!(&b, &value, "observing changes the value: {:?}", input);
+            prop_assert!(only_observed(&observed), "value: {:?}: {:?}", input, finds(&observed));
             prop_assert!(covers(&finds(&observed), &finds(&masked)), "value: {:?}: {:?} against {:?}", input, finds(&observed), finds(&masked));
         }
     }
