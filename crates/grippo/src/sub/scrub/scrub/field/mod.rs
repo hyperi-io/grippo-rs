@@ -3161,11 +3161,13 @@ fn quoted_key_open(text: &str, from: usize, start: usize, after: usize) -> Optio
 /// in, when the separator after that key sits inside the string, as the `:` of
 /// `{"pass:word":"x"}` does, and the separator that follows the string.
 ///
-/// The string opens at the last quote before the key on its line and closes at
-/// the quote that pairs with it within [`QUOTED_KEY_MAX`] bytes past the key's
-/// separator. Any other character is part of the key: another kind of quote, an
-/// escaped quote, `\t` or `=`. A `"` closes as `next_head` reads one: after an even
-/// run of `\` at the top, after the opening's run in JSON held in a string.
+/// The string opens at a quote before the key on its line, the nearest of up to
+/// [`QUOTED_KEY_OPENERS`] whose pair closes within [`QUOTED_KEY_MAX`] bytes past the
+/// key's separator with a separator after it, so an apostrophe or an escaped quote
+/// in the key is passed over. Any other character is part of the key: another kind
+/// of quote, an escaped quote, `\t` or `=`. A `"` closes as `next_head` reads one:
+/// after an even run of `\` at the top, after the opening's run in JSON held in a
+/// string, or that run past escaped `\` of its level.
 #[cold]
 #[inline(never)]
 fn whole_quoted_key(text: &str, head: &Head, separator: Separator) -> Option<(Head, Separator)> {
@@ -3174,26 +3176,45 @@ fn whole_quoted_key(text: &str, head: &Head, separator: Separator) -> Option<(He
     if matches!(bytes.get(head.key_end), Some(b'"' | b'\'' | b'\\' | 0x80..)) {
         return None;
     }
-    let floor = text.ceil_char_boundary(head.start.saturating_sub(QUOTED_KEY_MAX));
-    let (open, opener) = text[floor..head.start]
+    let floor = text.ceil_char_boundary(quote_floor(bytes, 0, head.start));
+    text[floor..head.start]
         .char_indices()
         .rev()
-        .find(|&(_, c)| matches!(c, '\n' | '\r') || opens_quote(c))
-        .map(|(i, c)| (floor + i, c))?;
+        .take_while(|&(_, c)| !matches!(c, '\n' | '\r'))
+        .filter(|&(_, c)| opens_quote(c))
+        .take(QUOTED_KEY_OPENERS)
+        .find_map(|(i, opener)| quoted_key_from(text, head, separator, floor, floor + i, opener))
+}
+
+/// The most quotes before a key [`whole_quoted_key`] tries as its string's opening.
+const QUOTED_KEY_OPENERS: usize = 8;
+
+/// The pair [`whole_quoted_key`] reads when the key's string opens with `opener` at `open`.
+fn quoted_key_from(
+    text: &str,
+    head: &Head,
+    separator: Separator,
+    floor: usize,
+    open: usize,
+    opener: char,
+) -> Option<(Head, Separator)> {
+    let bytes = text.as_bytes();
     let ceiling = text.floor_char_boundary(bytes.len().min(head.end + QUOTED_KEY_MAX));
     let line =
         memchr::memchr2(b'\n', b'\r', &bytes[head.end..ceiling]).map_or(ceiling, |i| head.end + i);
     let window = &text[head.end..line];
     let (close, key_end) = match opener {
-        '\n' | '\r' => return None,
         '"' | '\'' => {
             let quote = u8::try_from(opener).ok()?;
             let opening = backslash_run(&bytes[floor..open]);
-            // A `\\\"` string, in JSON held in a string twice, closes with its own run.
+            // A `\\\"` string, in JSON held in a string twice, closes with its own run, and past
+            // an escaped `\` of its level, which adds `\` one more than the run, twice over.
             let closes = |run: usize| match (quote, opening) {
                 (b'\'', _) | (_, 0) => run.is_multiple_of(2),
                 (_, 1) => closes_inner_string(run),
-                (_, odd) if !odd.is_multiple_of(2) => run == odd,
+                (_, odd) if !odd.is_multiple_of(2) => {
+                    run >= odd && (run - odd).is_multiple_of(2 * (odd + 1))
+                }
                 (_, even) => run >= even && (run - even).is_multiple_of(2 * even),
             };
             let close = memchr::memchr_iter(quote, window.as_bytes())
@@ -3202,7 +3223,7 @@ fn whole_quoted_key(text: &str, head: &Head, separator: Separator) -> Option<(He
             let run = backslash_run(&bytes[head.end..close]);
             let quoted = match run {
                 _ if quote != b'"' || run.is_multiple_of(2) => 0,
-                _ if opening > 1 && run == opening => run,
+                _ if opening > 1 && run >= opening => opening,
                 _ => 1,
             };
             (close, close - quoted)
@@ -3286,17 +3307,21 @@ fn doubled_quoted_value(text: &str, at: usize) -> Option<Range<usize>> {
         return None;
     }
     // Past an even run an escaped `\` adds `\\` per level. Past an odd run, the quote of JSON held
-    // a level deeper, a longer odd run may be an escaped quote, so only the same run closes, and an
+    // a level deeper, an escaped `\` of its level adds one more `\` than the run, twice over, and an
     // even run closes the outer JSON string.
     let odd = !run.is_multiple_of(2);
-    let escaped = if odd { usize::MAX } else { 2 * run };
+    let escaped = if odd { 2 * (run + 1) } else { 2 * run };
     let open = at + run + 1;
     let line_end = memchr::memchr2(b'\n', b'\r', &bytes[open..]).map_or(bytes.len(), |i| open + i);
     for quote in memchr::memchr_iter(b'"', &bytes[open..line_end]).map(|i| open + i) {
         let closing = backslash_run(&bytes[open..quote]);
         if closing < run || (odd && closing.is_multiple_of(2)) {
             let follows = bytes[skip_space(bytes, open).min(line_end)..line_end].first();
-            return (!matches!(follows, None | Some(b',' | b'}' | b']' | b':')))
+            // That quote closes a string around this one only where the string's syntax follows
+            // it, else the opening was an escaped `\` and the close of a string the pair sat in.
+            let after = bytes[skip_space(bytes, quote + 1).min(line_end)..line_end].first();
+            let closes = matches!(after, None | Some(b',' | b'}' | b']' | b':' | b'\\'));
+            return (closes && !matches!(follows, None | Some(b',' | b'}' | b']' | b':')))
                 .then(|| open..quote - closing);
         }
         if (closing - run).is_multiple_of(escaped) {

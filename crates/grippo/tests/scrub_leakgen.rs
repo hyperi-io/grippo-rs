@@ -1386,6 +1386,48 @@ fn class_16_a_bracketed_key_reads_what_is_open_before_it() {
     }
 }
 
+/// A quoted key holding a separator opens at its own quote, past an
+/// apostrophe or an escaped quote inside it.
+#[test]
+fn class_17_a_quoted_key_opens_past_a_quote_inside_it() {
+    let [a, _] = SECRETS;
+    for key in [
+        "user's password:x",
+        "a \"b\" password:x",
+        "it's a pass:word",
+    ] {
+        let input = serde_json::json!({ key: a }).to_string();
+        assert_hidden(Entry::Text, &input, &[a]);
+    }
+}
+
+/// In JSON held in a string twice, a key or value ending in an escaped `\`
+/// closes at its own quote.
+#[test]
+fn class_18_a_held_twice_string_closes_past_an_escaped_backslash() {
+    let [a, _] = SECRETS;
+    let key = held(&serde_json::json!({ "pass:x\\": a }).to_string(), 2);
+    assert_hidden(Entry::Text, &key, &[a]);
+    let value = held(
+        &serde_json::json!({ "password": "ab\\", "n": "keep" }).to_string(),
+        2,
+    );
+    assert_hidden(Entry::Text, &value, &[]);
+    let out = scrubbed(Entry::Text, &value);
+    assert!(out.contains("keep"), "{out:?}");
+}
+
+/// `\\"` closing a string the pair sits in ends its value, so what follows
+/// the string stays.
+#[test]
+fn class_19_an_escaped_backslash_and_quote_close_the_string() {
+    let out = scrubbed(Entry::Text, r#"msg="password=\\" env="prod""#);
+    assert!(out.ends_with(r#"" env="prod""#), "{out:?}");
+    let input = r#"{"msg":"password=\\\\","b":"keep"}"#;
+    assert_hidden(Entry::Text, input, &[]);
+    assert!(scrubbed(Entry::Text, input).contains("keep"));
+}
+
 fn shown(case: &Case, broken: &[Broken]) -> String {
     let mut out = format!(
         "term={} form={:?} kq={:?} sep={:?} vq={:?} ansi={:?} container={:?}\n  in:  {:?}",
