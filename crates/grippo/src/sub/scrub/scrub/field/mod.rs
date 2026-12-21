@@ -3328,7 +3328,9 @@ fn doubled_quoted_value(text: &str, at: usize) -> Option<Range<usize>> {
     let odd = !run.is_multiple_of(2);
     let escaped = if odd { 2 * (run + 1) } else { 2 * run };
     let open = at + run + 1;
-    let line_end = memchr::memchr2(b'\n', b'\r', &bytes[open..]).map_or(bytes.len(), |i| open + i);
+    let ceiling = bytes.len().min(open + DOUBLED_VALUE_MAX);
+    let line_end =
+        memchr::memchr2(b'\n', b'\r', &bytes[open..ceiling]).map_or(ceiling, |i| open + i);
     for quote in memchr::memchr_iter(b'"', &bytes[open..line_end]).map(|i| open + i) {
         let closing = backslash_run(&bytes[open..quote]);
         if closing < run || (odd && closing.is_multiple_of(2)) {
@@ -3336,7 +3338,7 @@ fn doubled_quoted_value(text: &str, at: usize) -> Option<Range<usize>> {
             // That quote closes a string around this one only where the string's syntax follows
             // it, else the opening was an escaped `\` and the close of a string the pair sat in.
             let after = bytes[skip_space(bytes, quote + 1).min(line_end)..line_end].first();
-            let closes = matches!(after, None | Some(b',' | b'}' | b']' | b':' | b'\\'));
+            let closes = matches!(after, None | Some(b',' | b'}' | b']' | b':' | b'\\' | b'"'));
             return (closes && !matches!(follows, None | Some(b',' | b'}' | b']' | b':')))
                 .then(|| open..quote - closing);
         }
@@ -3344,8 +3346,13 @@ fn doubled_quoted_value(text: &str, at: usize) -> Option<Range<usize>> {
             return Some(open..quote - run);
         }
     }
-    None
+    // A value that runs past the bound masks to it.
+    (line_end == ceiling && ceiling < bytes.len()).then(|| open..text.floor_char_boundary(ceiling))
 }
+
+/// The most bytes [`doubled_quoted_value`] reads for its close, so a line of many such values
+/// is read in linear time.
+const DOUBLED_VALUE_MAX: usize = 4096;
 
 /// Whether `bytes` hold a `"`, `'` or `\`, or the lead byte of a typographic quote.
 fn may_quote(bytes: &[u8]) -> bool {
