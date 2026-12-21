@@ -477,19 +477,25 @@ pub(super) fn proxy_of(text: &str) -> String {
 pub(super) struct JsProxy<'a> {
     /// The text for a backreference to the group it names, `1` or `k<name>`.
     pub(super) backref: &'a dyn Fn(&str) -> &'static str,
-    /// Gets the byte range of every lookaround body in the text, at any depth.
+    /// The text after a lookaround that holds a capture, given the body's
+    /// start and whether the lookaround is negative.
+    pub(super) marker: &'a dyn Fn(usize, bool) -> &'static str,
+    /// Where the text starts in the whole pattern, added to every range.
+    pub(super) offset: usize,
+    /// Gets the byte range of every lookaround body in the text, at any
+    /// depth, innermost first.
     pub(super) bodies: &'a mut Vec<std::ops::Range<usize>>,
 }
 
 /// [`proxy_of`], or with `js` each backreference written as its `backref`, each
-/// lookaround body's range kept, and a capture that may be unset after a
-/// lookaround holding one, so a check still sees that capture.
+/// lookaround body's range kept, and its `marker` after a lookaround holding a
+/// capture, so a check still sees that capture.
 pub(super) fn proxy_with(text: &str, mut js: Option<JsProxy<'_>>) -> String {
     let b = text.as_bytes();
     let mut out = String::with_capacity(text.len());
-    let mut look: Vec<Option<(usize, bool)>> = Vec::new();
-    let mark_captures = |look: &mut Vec<Option<(usize, bool)>>| {
-        for (_, captures) in look.iter_mut().flatten() {
+    let mut look: Vec<Option<(usize, bool, bool)>> = Vec::new();
+    let mark_captures = |look: &mut Vec<Option<(usize, bool, bool)>>| {
+        for (_, _, captures) in look.iter_mut().flatten() {
             *captures = true;
         }
     };
@@ -538,7 +544,7 @@ pub(super) fn proxy_with(text: &str, mut js: Option<JsProxy<'_>>) -> String {
                 if let Some(p) = lookaround {
                     out.push_str("(?:");
                     i += p.len();
-                    look.push(Some((i, false)));
+                    look.push(Some((i, p.contains('!'), false)));
                 } else if rest.starts_with("(?>") {
                     out.push_str("(?:");
                     look.push(None);
@@ -561,12 +567,12 @@ pub(super) fn proxy_with(text: &str, mut js: Option<JsProxy<'_>>) -> String {
                 }
             }
             b')' => {
-                if let Some((start, captures)) = look.pop().flatten() {
+                if let Some((start, negative, captures)) = look.pop().flatten() {
                     out.push_str("){0}");
                     if let Some(js) = js.as_mut() {
-                        js.bodies.push(start..i);
+                        js.bodies.push(js.offset + start..js.offset + i);
                         if captures {
-                            out.push_str("(?:()|)");
+                            out.push_str((js.marker)(js.offset + start, negative));
                         }
                     }
                 } else {
@@ -1632,8 +1638,8 @@ impl<'p> Pcre<'p> {
         if negated {
             self.at += 1;
         }
-        let mut literal_part = Set::empty();
-        let mut exact = Set::empty();
+        let mut literal_ranges = Vec::new();
+        let mut exact_ranges = Vec::new();
         let mut first = true;
         let mut after_set = false;
         loop {
@@ -1650,7 +1656,7 @@ impl<'p> Pcre<'p> {
             match member {
                 Member::None => {}
                 Member::Set(set) => {
-                    exact.union(&set);
+                    exact_ranges.extend(set.ranges().iter().map(|r| (r.start(), r.end())));
                     after_set = true;
                     continue;
                 }
@@ -1660,11 +1666,13 @@ impl<'p> Pcre<'p> {
                 }
                 Member::Char(a) => {
                     let end = self.range_end(a)?;
-                    literal_part.union(&charset::set([(a, end)]));
+                    literal_ranges.push((a, end));
                 }
             }
             after_set = false;
         }
+        let mut literal_part = charset::from_ranges(&literal_ranges);
+        let exact = charset::from_ranges(&exact_ranges);
         let body = &self.src[start..self.at];
         if body.starts_with("[:") && body.ends_with(":]") && body.len() > 4 {
             return Err(

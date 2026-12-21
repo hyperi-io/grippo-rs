@@ -6340,6 +6340,7 @@ mod js_dialect {
                 (r"/(a)(?:\1|b)?/", "aa", vec![Some((0, 2)), Some((0, 1))]),
                 (r"/(.)\1+/", "aab", vec![Some((0, 2)), Some((0, 1))]),
                 (r"/(a)\1?/", "aa", vec![Some((0, 2)), Some((0, 1))]),
+                ("/(?:(?=(a))a)+/", "aa", vec![Some((0, 2)), Some((1, 2))]),
             ]);
         }
         for (patterns, says) in [
@@ -6362,6 +6363,33 @@ mod js_dialect {
                 .map(|i| caps.get(i).map(|g| (g.start, g.end)))
                 .collect();
             assert_eq!(groups, node, "{pattern:?} on {hay:?}");
+        }
+        for pattern in ["/b(a){0}/", "/b(?:x(a)){0,0}/"] {
+            let Err(BuildError::Dialect { hint, .. }) = js(pattern) else {
+                panic!("{pattern:?} should be refused by name");
+            };
+            assert!(hint.contains("repeated zero times"), "{pattern:?}: {hint}");
+        }
+        assert!(
+            js("/b(a){0,1}c{0}/").is_ok(),
+            "a zero count on an atom, not a group"
+        );
+        let class: String = (0..10_000)
+            .filter_map(|i| char::from_u32(0x4e00 + 2 * i))
+            .collect();
+        assert!(
+            js(&format!("/[{class}]/")).is_ok(),
+            "a wide class is built once"
+        );
+        if cfg!(any(
+            feature = "backtracking",
+            feature = "format-kv-patterns"
+        )) {
+            let many = format!("/{}{}/", "(a)".repeat(3000), r"\3000".repeat(3000));
+            assert!(
+                js(&many).is_ok(),
+                "each backreference finds its group directly"
+            );
         }
         let wide = format!("/(?:{})?/", "|".repeat(50_000));
         assert!(

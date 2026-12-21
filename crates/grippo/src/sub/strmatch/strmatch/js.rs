@@ -96,6 +96,7 @@ const CAPTURE_RESET: &str = "a capture group inside a repeat that some iteration
 /// inside it. Lookaround bodies are checked on their own, since the proxy
 /// erases them.
 fn check_empty_iteration(text: &str) -> Result<(), &'static str> {
+    use super::pcre::{JsProxy, proxy_with};
     let parse = |proxy: &str| {
         regex_syntax::ParserBuilder::new()
             .utf8(false)
@@ -103,8 +104,16 @@ fn check_empty_iteration(text: &str) -> Result<(), &'static str> {
             .parse(proxy)
             .map_err(|_| EMPTY_ITERATION)
     };
-    let mut filled = Vec::new();
-    groups_filled(&parse(&super::pcre::proxy_of(text))?, &mut filled);
+    let mut by_number = Vec::new();
+    let mut by_name = HashMap::new();
+    // The reader writes a backreference as `(?:\1)` or `(?:\k<name>)`.
+    if text.contains("(?:\\") {
+        groups_filled(
+            &parse(&super::pcre::proxy_of(text))?,
+            &mut by_number,
+            &mut by_name,
+        );
+    }
     let backref = |group: &str| -> &'static str {
         let filled = group
             .strip_prefix("k<")
@@ -112,60 +121,109 @@ fn check_empty_iteration(text: &str) -> Result<(), &'static str> {
             .map_or_else(
                 || {
                     group
-                        .parse::<u32>()
-                        .is_ok_and(|i| filled.iter().any(|(at, _, f)| *f && *at == i))
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|i| by_number.get(i).copied())
+                        .unwrap_or(false)
                 },
-                |name| {
-                    filled
-                        .iter()
-                        .any(|(_, n, f)| *f && n.as_deref() == Some(name))
-                },
+                |name| by_name.get(name).copied().unwrap_or(false),
             );
         if filled { "(?:(?s:.))" } else { "(?:(?s:.)*)" }
     };
+    let mut sets_all: HashMap<usize, bool> = HashMap::new();
     let mut bodies = Vec::new();
-    let whole = super::pcre::proxy_with(
+    proxy_with(
         text,
-        Some(super::pcre::JsProxy {
+        Some(JsProxy {
             backref: &backref,
+            marker: &|_, _| MAY_BE_UNSET,
+            offset: 0,
             bodies: &mut bodies,
         }),
     );
-    reads(&parse(&whole)?).refused.map_or(Ok(()), Err)?;
     for body in bodies {
-        let mut inner = Vec::new();
-        let proxy = super::pcre::proxy_with(
-            &text[body],
-            Some(super::pcre::JsProxy {
+        let proxy = proxy_with(
+            &text[body.clone()],
+            Some(JsProxy {
                 backref: &backref,
-                bodies: &mut inner,
+                marker: &marker_for(&sets_all),
+                offset: body.start,
+                bodies: &mut Vec::new(),
             }),
         );
-        reads(&parse(&proxy)?).refused.map_or(Ok(()), Err)?;
+        let read = reads(&parse(&proxy)?);
+        read.refused.map_or(Ok(()), Err)?;
+        sets_all.insert(body.start, !read.unset);
     }
-    Ok(())
+    let marker = marker_for(&sets_all);
+    let whole = proxy_with(
+        text,
+        Some(JsProxy {
+            backref: &backref,
+            marker: &marker,
+            offset: 0,
+            bodies: &mut Vec::new(),
+        }),
+    );
+    reads(&parse(&whole)?).refused.map_or(Ok(()), Err)
 }
 
-/// Each capture group's index and name, and whether it always reads a
-/// character.
-fn groups_filled(hir: &regex_syntax::hir::Hir, out: &mut Vec<(u32, Option<String>, bool)>) {
+/// A capture that one match may set and another leave unset.
+const MAY_BE_UNSET: &str = "(?:()|)";
+
+/// The text after a lookaround holding a capture: a set capture for a
+/// lookahead whose body sets every capture it holds, else one that may be
+/// unset.
+fn marker_for(sets_all: &HashMap<usize, bool>) -> impl Fn(usize, bool) -> &'static str + '_ {
+    |start, negative| {
+        if !negative && sets_all.get(&start).copied().unwrap_or(false) {
+            "()"
+        } else {
+            MAY_BE_UNSET
+        }
+    }
+}
+
+/// Record, for each capture group by number and by name, whether it always
+/// reads a character, and return whether `hir` can match empty.
+fn groups_filled(
+    hir: &regex_syntax::hir::Hir,
+    by_number: &mut Vec<bool>,
+    by_name: &mut HashMap<String, bool>,
+) -> bool {
     use regex_syntax::hir::HirKind;
     match hir.kind() {
+        HirKind::Empty | HirKind::Look(_) => true,
+        HirKind::Literal(l) => l.0.is_empty(),
+        HirKind::Class(_) => false,
         HirKind::Capture(c) => {
-            out.push((
-                c.index,
-                c.name.as_deref().map(str::to_owned),
-                !reads(&c.sub).empty,
-            ));
-            groups_filled(&c.sub, out);
-        }
-        HirKind::Repetition(r) => groups_filled(&r.sub, out),
-        HirKind::Concat(parts) | HirKind::Alternation(parts) => {
-            for p in parts {
-                groups_filled(p, out);
+            let empty = groups_filled(&c.sub, by_number, by_name);
+            let at = c.index as usize;
+            if by_number.len() <= at {
+                by_number.resize(at + 1, false);
             }
+            by_number[at] = !empty;
+            if let Some(name) = &c.name {
+                by_name.insert(name.to_string(), !empty);
+            }
+            empty
         }
-        HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) | HirKind::Look(_) => {}
+        HirKind::Repetition(r) => groups_filled(&r.sub, by_number, by_name) || r.min == 0,
+        // Every part is walked, so each group inside it is recorded.
+        HirKind::Concat(parts) => {
+            let mut empty = true;
+            for part in parts {
+                empty &= groups_filled(part, by_number, by_name);
+            }
+            empty
+        }
+        HirKind::Alternation(branches) => {
+            let mut empty = false;
+            for branch in branches {
+                empty |= groups_filled(branch, by_number, by_name);
+            }
+            empty
+        }
     }
 }
 
@@ -334,7 +392,8 @@ fn read(
         total: count_groups(source),
         open: Vec::new(),
         frames: Vec::new(),
-        names: Vec::new(),
+        names: HashMap::new(),
+        captures: Vec::new(),
         last_closed: None,
         backtrack: None,
     };
@@ -406,8 +465,10 @@ struct Js<'p> {
     /// is in, and whether it is lookaround.
     open: Vec<Open>,
     frames: Vec<Frame>,
-    /// A name and its group's number, for each named group opened.
-    names: Vec<(&'p str, usize)>,
+    /// Each named group's frame, by name.
+    names: HashMap<&'p str, usize>,
+    /// Each capture group's frame, in group order.
+    captures: Vec<usize>,
     /// The frame the last `)` closed.
     last_closed: Option<usize>,
     backtrack: Option<&'static str>,
@@ -643,6 +704,18 @@ impl<'p> Js<'p> {
         if m.is_some_and(|m| m < n) {
             return Err("an interval whose upper count is under its lower");
         }
+        let never = n == 0 && (high.is_none() || m == Some(0));
+        if never
+            && self
+                .last_closed
+                .is_some_and(|frame| self.frames[frame..].iter().any(|f| f.capture))
+        {
+            return Err(
+                "a group holding a capture repeated zero times, which JavaScript keeps as \
+                        an unset group and the other engines drop from the pattern: remove \
+                        the group",
+            );
+        }
         self.note_quantified(n == 0);
         let interval = &self.rest()[..=end];
         self.push(interval, end + 1);
@@ -707,6 +780,9 @@ impl<'p> Js<'p> {
             capture,
         });
         let frame = self.frames.len() - 1;
+        if capture {
+            self.captures.push(frame);
+        }
         self.open.push(Open {
             frame,
             branch: 0,
@@ -732,14 +808,14 @@ impl<'p> Js<'p> {
                         starting with a digit, closed by >",
             );
         }
-        if self.names.iter().any(|(n, _)| *n == name) {
+        if self.names.contains_key(name) {
             return Err(
                 "a group name used twice, which JavaScript allows only in separate \
                         alternatives of newer engines",
             );
         }
         let frame = self.open_frame(true, Look::No);
-        self.names.push((name, frame));
+        self.names.insert(name, frame);
         let open = format!("(?<{name}>");
         self.push(&open, 4 + len);
         Ok(Some(false))
@@ -881,7 +957,7 @@ impl<'p> Js<'p> {
         let text = &self.rest()[3..];
         let close = text.find('>').ok_or("a \\k< with no >")?;
         let name = &text[..close];
-        let Some(&(_, frame)) = self.names.iter().find(|(n, _)| *n == name) else {
+        let Some(&frame) = self.names.get(name) else {
             return Err("a \\k<name> that names no group opened before it");
         };
         self.reference_text(frame, &format!(r"(?:\k<{name}>)"), 3 + close + 1)
@@ -890,14 +966,7 @@ impl<'p> Js<'p> {
     /// Write the backreference to the capture group whose index among the
     /// pattern's capture groups is `index`.
     fn reference(&mut self, index: usize, width: usize) -> Result<(), &'static str> {
-        let Some(frame) = self
-            .frames
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| f.capture)
-            .nth(index)
-            .map(|(i, _)| i)
-        else {
+        let Some(&frame) = self.captures.get(index) else {
             return Err("a backreference to a group that isn't opened before it");
         };
         let number = index + 1;
@@ -1056,8 +1125,8 @@ impl<'p> Js<'p> {
         if negated {
             self.at += 1;
         }
-        let mut members = Set::empty();
-        let mut exact = Set::empty();
+        let mut members = Vec::new();
+        let mut exact = Vec::new();
         let mut after_set = false;
         loop {
             let Some(c) = self.rest().chars().next() else {
@@ -1070,11 +1139,11 @@ impl<'p> Js<'p> {
             let member = self.member(c)?;
             match member {
                 Member::Set(set, true) => {
-                    members.union(&set);
+                    members.extend(set.ranges().iter().map(|r| (r.start(), r.end())));
                     after_set = true;
                 }
                 Member::Set(set, false) => {
-                    exact.union(&set);
+                    exact.extend(set.ranges().iter().map(|r| (r.start(), r.end())));
                     after_set = true;
                 }
                 Member::Char(_) if c == '-' && after_set && self.byte(0) != Some(b']') => {
@@ -1083,13 +1152,13 @@ impl<'p> Js<'p> {
                 }
                 Member::Char(a) => {
                     let end = self.range_end(a)?;
-                    members.union(&charset::set([(a, end)]));
+                    members.push((a, end));
                     after_set = false;
                 }
             }
         }
-        let mut set = self.folded(members);
-        set.union(&exact);
+        let mut set = self.folded(charset::from_ranges(&members));
+        set.union(&charset::from_ranges(&exact));
         if negated {
             set.negate();
         }
