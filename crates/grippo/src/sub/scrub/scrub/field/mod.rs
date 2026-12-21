@@ -605,8 +605,8 @@ impl CredentialMatcher {
     }
 
     /// What a credential word before a `:` or `=` in `name` names, as the text layer reads
-    /// `"passcode=word":` as one key: the key characters back from each separator, read once
-    /// each. A prose word after a word and before `: `, as in `Did not pass: quality`, names
+    /// `"passcode=word":` as one key: the text since the last separator, or its last word, read
+    /// once each. A prose word after a word and before `: `, as in `Did not pass: quality`, names
     /// nothing.
     fn separated_name_match(&self, name: &str, buf: &mut Spellings) -> NameMatch {
         let mut floor = 0;
@@ -626,7 +626,13 @@ impl CredentialMatcher {
             if key.is_empty() || (spaced && is_prose_term(key) && self.after_a_word(lead, key)) {
                 continue;
             }
-            let found = self.name_match(key, "", buf);
+            // The whole run since the last separator names the key, as `API Key` of
+            // `API Key:prod` does, and its last word alone, as `password` of `my.password=` does.
+            let segment = before.trim_start_matches(is_gap);
+            let found = match self.name_match(segment, "", buf) {
+                NameMatch::None => self.name_match(key, "", buf),
+                found => found,
+            };
             if found != NameMatch::None {
                 return found;
             }
