@@ -3144,10 +3144,10 @@ impl Scrubber {
         let bare = std::str::from_utf8(name)
             .ok()
             .and_then(field::bare_separator_end);
-        let appended = match &out {
-            Some(out) => out.starts_with(&name[..bare.unwrap_or(name.len())]),
-            None => bare.is_some() && counted.entries().map(|entry| entry.count).sum::<u32>() <= 1,
-        };
+        let appended = out.as_ref().map_or_else(
+            || bare.is_some() && counted.entries().map(|entry| entry.count).sum::<u32>() <= 1,
+            |out| out.starts_with(&name[..bare.unwrap_or(name.len())]),
+        );
         if !appended {
             report.absorb(counted);
         }

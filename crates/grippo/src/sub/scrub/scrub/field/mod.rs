@@ -4212,8 +4212,8 @@ fn escaped_tail(bytes: &[u8], quote: InQuote) -> usize {
         // A run of `\` ending the key is read once, as pairs from its end.
         if *mark == b'\\' {
             let all = backslash_run(rest);
-            let pairs_only = all.is_multiple_of(2);
-            if !pairs_only && !(quote == InQuote::Escaped && escaped_when_decoded(all - 1)) {
+            let held = quote == InQuote::Escaped && escaped_when_decoded(all - 1);
+            if !all.is_multiple_of(2) && !held {
                 break;
             }
             rest = &rest[..rest.len() - all];
