@@ -1297,7 +1297,7 @@ fn class_8_a_certificate_hash_passes_through() {
     }
 }
 
-/// `bearer` before a blank and `=` or `=>` is a key, not a scheme.
+/// `bearer` before a blank and any spelling of `=` or `:` is a key, not a scheme.
 #[test]
 fn class_9_bearer_before_a_spaced_separator_is_a_key() {
     let [a, b] = SECRETS;
@@ -1305,6 +1305,10 @@ fn class_9_bearer_before_a_spaced_separator_is_a_key() {
         format!("bearer = \"{a} {b}\""),
         format!("bearer => '{a} {b}'"),
         format!("bearer\u{a0}=\u{a0}\"{a} {b}\""),
+        format!("bearer \u{ff1d} \"{a} {b}\""),
+        format!("bearer \u{ff1a} \"{a} {b}\""),
+        format!("bearer %3D \"{a} {b}\""),
+        format!("bearer %3a \"{a} {b}\""),
     ] {
         assert_hidden(Entry::Text, &input, &SECRETS);
     }

@@ -2004,7 +2004,10 @@ fn mask_bearer<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> Cow<'a, st
         let token_end = before_codes(text, gap_end, value_end);
         // A separator after the word, as in `bearer = "x"`, makes it a pair's key, which the
         // pair rules read.
-        if token_end == gap_end || matches!(text.as_bytes()[gap_end], b'=' | b':') {
+        let separated = [Separator::Equals, Separator::Colon]
+            .into_iter()
+            .any(|separator| separator_len(text.as_bytes(), gap_end, separator).is_some());
+        if token_end == gap_end || separated {
             from = found + 1;
             continue;
         }
