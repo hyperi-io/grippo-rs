@@ -78,6 +78,24 @@ pub(crate) fn after_codes(mut bytes: &[u8]) -> &[u8] {
     }
 }
 
+/// The most a CEF or LEEF header may take. Its pipes all fall in the first
+/// `HEADER_MAX` bytes of the record read with its control sequences out, and
+/// the sequences met up to there total at most as many bytes, so a record with
+/// no header inside that is refused after reading that much of it. The CEF
+/// standard caps its header fields at 63, 63, 31, 1023 and 512 characters,
+/// 3,384 bytes with every one escaped, and LEEF caps only its event ID, at 255,
+/// so 4 KiB takes any header a sender may write.
+pub(crate) const HEADER_MAX: usize = 4096;
+
+/// [`after_codes`] of the first [`HEADER_MAX`] bytes: the bytes from where the
+/// run of control sequences `bytes` opens with ends, or from the code that
+/// takes it past that many.
+#[inline]
+pub(crate) fn after_codes_capped(bytes: &[u8]) -> &[u8] {
+    let head = &bytes[..bytes.len().min(HEADER_MAX)];
+    &bytes[head.len() - after_codes(head).len()..]
+}
+
 /// `bytes` with every control sequence taken out, or `None` when it holds none.
 #[cfg(any(feature = "format-leef", feature = "format-cef", feature = "scrub"))]
 pub(crate) fn stripped(bytes: &[u8]) -> Option<Vec<u8>> {

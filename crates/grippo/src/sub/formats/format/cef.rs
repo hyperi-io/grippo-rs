@@ -57,7 +57,7 @@ impl Cef {
         let signature = Signature::builder()
             .anchored(["CEF:"])
             .after_codes(true)
-            .verify(|span, _| header_fits(span))
+            .verify(|span, _| header_fits(&coloured::header_window(span)))
             .build()
             .unwrap_or_else(|_| unreachable!("invariant: `CEF:` is a non-empty literal"));
         Self { signature }
@@ -86,10 +86,10 @@ fn header_ends(span: &[u8]) -> Option<[usize; 7]> {
     Some(ends)
 }
 
-/// Whether `span`, which starts `CEF:` after any control sequences, holds the
-/// seven pipes of a header, as it reads once they are out.
-fn header_fits(span: &[u8]) -> bool {
-    coloured::pipes_past_codes(span, 7)
+/// Whether `window`, a record's [`coloured::header_window`], holds the seven
+/// pipes of a header.
+fn header_fits(window: &[u8]) -> bool {
+    header_ends(window).is_some()
 }
 
 /// Appends `bytes` to `out` with `\x` for each `x` that `map` gives a byte for
@@ -319,8 +319,8 @@ struct Record;
 impl Coloured for Record {
     const MARKER: &'static [u8] = b"CEF:";
 
-    fn header_fits(span: &[u8]) -> bool {
-        header_fits(span)
+    fn header_fits(window: &[u8]) -> bool {
+        header_fits(window)
     }
 
     fn locate(plain: &[u8]) -> Option<Vec<Range<usize>>> {

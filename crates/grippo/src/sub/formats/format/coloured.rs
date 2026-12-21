@@ -11,31 +11,24 @@
 //! (`CEF:`, `LEEF:`) takes the marker after leading codes, and reads a record
 //! that holds a code from a copy with them taken out, so its values copy.
 //!
-//! The same rule decides a header everywhere: a control sequence is no byte,
-//! so it never sits between a backslash and what the backslash escapes, and
-//! the header's pipes all fall in the first [`HEADER_MAX`] bytes.
-//! [`pipes_past_codes`] applies it to the line as written, and the read
-//! applies it to the copy, so a signature, the first look at a coloured record,
-//! the read and the write-back's locate agree, and each refuses a record with
-//! no header before it copies anything. [`locate_all`] maps the read's spans
+//! One window decides a header everywhere. [`header_window`] is the first
+//! [`HEADER_MAX`] bytes of the record read with its control sequences out, and
+//! the signature, the first look at a coloured record, the write-back's locate
+//! and its edits all test that window with the format's own header reader. So
+//! they agree, and each refuses a record with no header after reading that
+//! much of it, before it copies anything. [`locate_all`] maps the read's spans
 //! back onto the line.
 
 use std::borrow::Cow;
 use std::ops::Range;
 
-use memchr::{memchr, memchr3};
+use memchr::memchr;
 
-use crate::sub::core::terminal::{ESC, Gaps, after_codes, code_len, stripped, unstripped_offset};
+pub(super) use crate::sub::core::terminal::HEADER_MAX;
+use crate::sub::core::terminal::{
+    ESC, Gaps, after_codes_capped, code_len, stripped, unstripped_offset,
+};
 use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, SinkMark};
-
-/// The most a CEF or LEEF header may take. Its pipes all fall in the first
-/// `HEADER_MAX` bytes of the record read with its control sequences out, and
-/// the sequences in front of the last of them total at most as many bytes, so a
-/// record with no header inside that is refused after reading that much of it.
-/// The CEF standard caps its header fields at 63, 63, 31, 1023 and 512
-/// characters, 3,384 bytes with every one escaped, and LEEF caps only its event
-/// ID, at 255, so 4 KiB takes any header a sender may write.
-pub(super) const HEADER_MAX: usize = 4096;
 
 /// How a field's value reaches the sink: lent from the record, or copied from
 /// a line the control sequences were taken out of.
@@ -78,12 +71,11 @@ pub(super) trait Coloured {
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Parsed, ParseError>;
 
-    /// Whether `span`, a record as written that opens with [`Self::MARKER`]
-    /// after any codes, may hold a header that [`Self::read`] takes once the
-    /// codes in it are out. It may say `true` for a record the read refuses,
-    /// and never `false` for one it takes. The format's signature calls it too,
-    /// so the two agree.
-    fn header_fits(span: &[u8]) -> bool;
+    /// Whether `window`, a record's [`header_window`], holds a header that
+    /// [`Self::read`] takes. It may say `true` for a record the read refuses,
+    /// and never `false` for one it takes. The format's signature calls it
+    /// too, so the two agree.
+    fn header_fits(window: &[u8]) -> bool;
 
     /// Where [`Self::read`] read each field of `plain`, a record with no
     /// control sequence in it, in the order it wrote them.
@@ -122,7 +114,7 @@ fn coloured<'a, F: Coloured>(
     input: &'a [u8],
     out: &mut dyn FieldSink<'a>,
 ) -> Result<Parsed, ParseError> {
-    if !after_codes(input).starts_with(F::MARKER) || !F::header_fits(input) {
+    if !opens_with::<F>(input) {
         return Ok(Parsed::NoMatch);
     }
     let Some(clean) = stripped(input) else {
@@ -137,44 +129,39 @@ fn coloured<'a, F: Coloured>(
     })
 }
 
-/// Whether `span` holds `n` unescaped `|`, as it reads once its control
-/// sequences are out: a complete one is no byte, so a backslash escapes the
-/// byte after the codes that follow it, and a `|` that ends a code is no pipe.
-/// They must all lie in the first [`HEADER_MAX`] bytes it reads as, with at
-/// most that many bytes of codes in front of them. One search for `|`, `\` or
-/// `ESC` crosses a field.
-pub(super) fn pipes_past_codes(span: &[u8], n: usize) -> bool {
-    let (mut found, mut i, mut removed) = (0, 0, 0);
-    while found < n {
-        let end = span.len().min(HEADER_MAX + removed);
-        let Some(at) = span
-            .get(i..end)
-            .and_then(|window| memchr3(b'|', b'\\', ESC, window))
-            .map(|found| i + found)
-        else {
-            return false;
-        };
-        match span[at] {
-            b'|' => {
-                found += 1;
-                i = at + 1;
-            }
-            b'\\' => {
-                let after = span.len() - after_codes(&span[at + 1..]).len();
-                removed += after - (at + 1);
-                i = after + 1;
-            }
-            _ => {
-                let len = code_len(&span[at..]);
-                removed += len;
-                i = at + len.max(1);
-            }
-        }
+/// The first [`HEADER_MAX`] bytes of `record` read with its control sequences
+/// out, borrowed when it holds none there. The sequences met up to the end of
+/// that stretch total at most [`HEADER_MAX`] bytes, and the window ends where
+/// the first one that takes it past that begins. So it is made of at most
+/// twice that as written, and the walk reads no more.
+pub(super) fn header_window(record: &[u8]) -> Cow<'_, [u8]> {
+    let record = &record[..record.len().min(2 * HEADER_MAX)];
+    let (mut end, mut at, mut removed) = (record.len().min(HEADER_MAX), 0, 0);
+    while let Some(esc) = record
+        .get(at..end)
+        .and_then(|rest| memchr(ESC, rest))
+        .map(|found| at + found)
+    {
+        let len = code_len(&record[esc..]);
+        removed += len;
         if removed > HEADER_MAX {
-            return false;
+            end = esc;
+            break;
         }
+        end = (end + len).min(record.len());
+        at = esc + len.max(1);
     }
-    true
+    if removed == 0 {
+        Cow::Borrowed(&record[..end])
+    } else {
+        plain(&record[..end])
+    }
+}
+
+/// Whether `input` opens with `F`'s marker, after any control sequences but
+/// not among them, and its [`header_window`] holds a header `F` reads.
+fn opens_with<F: Coloured>(input: &[u8]) -> bool {
+    after_codes_capped(input).starts_with(F::MARKER) && F::header_fits(&header_window(input))
 }
 
 /// `input` with its control sequences out, borrowed when it holds none.
@@ -187,7 +174,7 @@ pub(super) fn plain(input: &[u8]) -> Cow<'_, [u8]> {
 /// sequence's gap included, so a write-back replaces the value with the codes
 /// it held and keeps the codes around it.
 pub(super) fn locate_all<F: Coloured>(input: &[u8]) -> Option<Vec<Range<usize>>> {
-    if !after_codes(input).starts_with(F::MARKER) || !F::header_fits(input) {
+    if !opens_with::<F>(input) {
         return None;
     }
     let Some(clean) = stripped(input) else {

@@ -21,14 +21,12 @@
 //! `LEEF:` may follow some, and its fields are copied from the line they were
 //! taken out of.
 
-use std::borrow::Cow;
 use std::ops::Range;
 
 use memchr::{memchr, memchr2, memmem};
 
 use super::coloured::{self, Coloured, Copied, Lend};
 use crate::sub::core::path::key_part_flagged;
-use crate::sub::core::terminal::{ESC, code_len};
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, ParseError, Parsed, Parser, trim_end_by};
 use crate::sub::signature::signature::Signature;
@@ -65,17 +63,18 @@ impl Leef {
         let signature = Signature::builder()
             .anchored(["LEEF:"])
             .after_codes(true)
-            .verify(|span, _| has_header_pipes(span))
+            .verify(|span, _| header_fits(&coloured::header_window(span)))
             .build()
             .unwrap_or_else(|_| unreachable!("invariant: `LEEF:` is a non-empty literal"));
         Self { signature }
     }
 }
 
-/// Whether `span`, which starts `LEEF:` after any control sequences, holds the
-/// five pipes of a header, as it reads once they are out.
-fn has_header_pipes(span: &[u8]) -> bool {
-    coloured::pipes_past_codes(span, 5)
+/// Whether `window`, a record's [`coloured::header_window`], holds a header
+/// the read doesn't turn away: five pipes, and for a 2.0 header a sixth or an
+/// `=` after them.
+fn header_fits(window: &[u8]) -> bool {
+    header_ends(window).is_some_and(|ends| !matches!(layout(window, ends), Layout::Short))
 }
 
 /// The first `N` unescaped `|` after `LEEF:`, or `None` with fewer.
@@ -196,26 +195,6 @@ fn attribute_separator(input: &[u8]) -> Option<Separator> {
     }
 }
 
-/// The first [`coloured::HEADER_MAX`] bytes of `record` with its control
-/// sequences out, which is all of it that [`header_ends`] and [`layout`] read.
-/// It is cut at twice that as written, and no header that fits holds so many
-/// codes.
-fn header_window(record: &[u8]) -> Cow<'_, [u8]> {
-    let record = &record[..record.len().min(2 * coloured::HEADER_MAX)];
-    let mut end = record.len().min(coloured::HEADER_MAX);
-    let mut at = 0;
-    while let Some(esc) = record
-        .get(at..end)
-        .and_then(|window| memchr(ESC, window))
-        .map(|found| at + found)
-    {
-        let len = code_len(&record[esc..]);
-        end = (end + len).min(record.len());
-        at = esc + len.max(1);
-    }
-    coloured::plain(&record[..end])
-}
-
 impl Parser for Leef {
     fn name(&self) -> &'static str {
         "leef"
@@ -266,7 +245,7 @@ impl Parser for Leef {
             let sep = if input.is_empty() {
                 Separator::of('\t')
             } else {
-                attribute_separator(&header_window(input))?
+                attribute_separator(&coloured::header_window(input))?
             };
             if sep.find(value).is_some() || matches!(value.last(), Some(b'\n' | b'\r')) {
                 return None;
@@ -295,8 +274,8 @@ struct Record;
 impl Coloured for Record {
     const MARKER: &'static [u8] = b"LEEF:";
 
-    fn header_fits(span: &[u8]) -> bool {
-        has_header_pipes(span)
+    fn header_fits(window: &[u8]) -> bool {
+        header_fits(window)
     }
 
     fn locate(plain: &[u8]) -> Option<Vec<Range<usize>>> {
@@ -369,6 +348,7 @@ fn read<'a, 'b, L: Lend<'a, 'b>>(
 mod tests {
     use super::*;
     use crate::sub::core::path::key_part;
+    use crate::sub::core::terminal::ESC;
     use crate::sub::parser::parse::{FieldValue, Fields, Hint};
 
     fn parse(line: &str) -> (Result<Parsed, ParseError>, Vec<(String, String)>) {
@@ -759,8 +739,9 @@ mod tests {
         let want = |line: &[u8]| {
             attribute_separator(&coloured::plain(line)).map(|s| s.as_bytes().to_vec())
         };
-        let got =
-            |line: &[u8]| attribute_separator(&header_window(line)).map(|s| s.as_bytes().to_vec());
+        let got = |line: &[u8]| {
+            attribute_separator(&coloured::header_window(line)).map(|s| s.as_bytes().to_vec())
+        };
         let mut lines: Vec<Vec<u8>> = [
             &b"LEEF:1.0|V|P|1|E|a=1\tb=2"[..],
             b"LEEF:1.0|V|P|1|E",

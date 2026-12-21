@@ -19,7 +19,7 @@ use aho_corasick::{AhoCorasickKind, MatchKind};
 use memchr::memmem::Finder;
 use thiserror::Error;
 
-use crate::sub::core::terminal::{ESC, after_codes};
+use crate::sub::core::terminal::{ESC, after_codes_capped};
 use crate::sub::strmatch::strmatch::scan::LiteralScan;
 
 /// Checks the bytes around a literal hit: the span and the start of the hit.
@@ -333,7 +333,7 @@ impl SignatureBuilder {
     /// An anchored literal may follow terminal control sequences, as a colour
     /// does, so a span that opens `ESC [ 32 m` and then a literal is anchored.
     /// `verify` still reads the whole span, codes included, and skips them with
-    /// [`after_codes`]. Needs an anchored literal.
+    /// [`after_codes_capped`]. Needs an anchored literal.
     #[must_use]
     pub(crate) const fn after_codes(mut self, enabled: bool) -> Self {
         self.anchor_at = if enabled {
@@ -660,7 +660,7 @@ impl Signature {
     #[cold]
     #[inline(never)]
     fn marks_after_codes(&self, span: &[u8]) -> bool {
-        let rest = after_codes(span);
+        let rest = after_codes_capped(span);
         self.anchored
             .iter()
             .any(|a| starts_with(rest, a, self.folded))
@@ -1374,7 +1374,7 @@ impl SignatureSet {
     #[cold]
     #[inline(never)]
     fn coded_fires(&self, span: &[u8]) -> bool {
-        let rest = after_codes(span);
+        let rest = after_codes_capped(span);
         self.coded
             .iter()
             .any(|(literal, _, folded)| starts_with(rest, literal, *folded))
@@ -1472,7 +1472,7 @@ impl SignatureSet {
                 self.anchor(*sig, scratch, epoch, &mut literals, &mut reach);
             }
             if first == ESC && !self.coded.is_empty() {
-                let rest = after_codes(span);
+                let rest = after_codes_capped(span);
                 for (literal, sig, folded) in &self.coded {
                     if scratch.live[*sig as usize].epoch == epoch
                         || !starts_with(rest, literal, *folded)
@@ -1644,7 +1644,7 @@ impl SignatureSet {
                     self.anchor_span(*sig, scratch, (epoch, span_epoch), &mut reach);
                 }
                 if first == ESC && !self.coded.is_empty() {
-                    let rest = after_codes(span);
+                    let rest = after_codes_capped(span);
                     for (literal, sig, folded) in &self.coded {
                         if scratch.marks[*sig as usize].anchored == span_epoch
                             || !starts_with(rest, literal, *folded)
