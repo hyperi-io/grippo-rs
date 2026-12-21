@@ -30,7 +30,7 @@ use std::sync::LazyLock;
 use serde::{Deserialize, Serialize};
 
 use crate::sub::core::path::{key_part, key_part_flagged};
-use crate::sub::core::terminal::{ESC, after_codes, trim_end_codes};
+use crate::sub::core::terminal::{ESC, after_codes, after_codes_capped, trim_end_codes};
 use crate::sub::core::tier::Tier;
 use crate::sub::field::field::{Scan, field, ipv6_valid};
 use crate::sub::kernel::kernel::quoted;
@@ -439,7 +439,8 @@ fn token(h: &[u8], i: usize) -> Option<(&[u8], usize)> {
 }
 
 /// The format a message starts with, when it names one. `CEF:` and `LEEF:` may
-/// follow terminal control sequences, which their parsers read past.
+/// follow terminal control sequences, which their parsers read past as far as
+/// the first 4 KiB.
 fn body_format(message: &[u8]) -> Option<&'static str> {
     if message.starts_with(b"CEF:") {
         Some("cef")
@@ -448,7 +449,7 @@ fn body_format(message: &[u8]) -> Option<&'static str> {
     } else if message.first() == Some(&b'{') {
         Some("ndjson")
     } else if message.first() == Some(&ESC) {
-        let rest = after_codes(message);
+        let rest = after_codes_capped(message);
         if rest.starts_with(b"LEEF:") {
             Some("leef")
         } else if rest.starts_with(b"CEF:") {
@@ -1684,6 +1685,28 @@ mod tests {
                     parser.body_signature().may_match(line.as_bytes()),
                     "body, {codes} codes, {header}"
                 );
+            }
+        }
+    }
+
+    /// The hint for a CEF or LEEF body names the format only while the codes in
+    /// front of its marker fit the 4,096 bytes those parsers read past.
+    #[test]
+    fn a_nested_formats_hint_follows_the_codes_its_parser_reads_past() {
+        for (body, format) in [
+            ("CEF:0|v|p|1|id|n|5|src=1.2.3.4", "cef"),
+            ("LEEF:1.0|V|P|1|E|a=1", "leef"),
+        ] {
+            for (bytes, want) in [(0, Some(format)), (4096, Some(format)), (4100, None)] {
+                let line = format!(
+                    "<165>1 2026-11-30T10:00:00Z h a - - - {}{body}",
+                    "\x1b[1m".repeat(bytes / 4)
+                );
+                let (parsed, _) = parse(&line);
+                let Ok(Parsed::Body { format: got, .. }) = parsed else {
+                    panic!("{format}, {bytes} bytes of codes: {parsed:?}")
+                };
+                assert_eq!(got, want, "{format}, {bytes} bytes of codes");
             }
         }
     }
