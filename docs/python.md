@@ -10,7 +10,7 @@ The Linux x86_64 wheel is built for x86-64-v3 with PCLMULQDQ. It needs an Intel 
 
 ## How fast
 
-Each row times one call on real corpus records against the call a Python developer writes today, from the standard library only. Both sides give the same answer on every record before the timing. The run is a release wheel on the bench host, one pinned core, best of 9 passes. `grippo-py/benches/how_fast.py` runs it and writes `grippo-py/benches/how-fast.tsv`, which also holds the two calls each row times.
+Each row times one call on real corpus records against the call a Python developer writes today, from the standard library only. Both sides give the same answer on every record before the timing, and a record they read differently stops the run. The `scrub_text` and `scrub_json` rows have no standard-library side, so their answers are held to [the frozen list](benchmarks.md#the-grind-tools) alone. The run is a release wheel on the bench host, one pinned core, best of 9 passes. `grippo-py/benches/how_fast.py` runs it and writes `grippo-py/benches/how-fast.tsv`, which also holds the two calls each row times.
 
 <details>
 <summary>Nanoseconds a record, grippo against the standard library, one row a case</summary>

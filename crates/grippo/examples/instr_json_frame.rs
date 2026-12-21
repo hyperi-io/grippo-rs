@@ -31,6 +31,9 @@
 //! read through `serde_json` or `sonic_rs`, and `array-serde` a `serde_json`
 //! sequence visitor over `RawValue`s.
 //!
+//! Setup holds every split arm of grippo's to the records its streams were made of,
+//! in order, byte for byte.
+//!
 //! The other arms read one record an iteration:
 //!
 //! - `pointer`: each record as the one element of `/records` in a document
@@ -233,10 +236,73 @@ fn inputs(kind: Kind, feed: Feed) -> &'static [Vec<u8>] {
     Vec::leak(inputs)
 }
 
+/// The records `inputs` of `kind` hold for `feed`, in order. A JSON split's record is the
+/// value, so the white space around it is not part of it.
+fn held_records(kind: Kind, feed: Feed) -> impl Iterator<Item = &'static [u8]> {
+    let records = (kind.records)();
+    let count = match feed {
+        Feed::Chunk => records.len().max(CHUNK) / CHUNK * CHUNK,
+        Feed::Fresh | Feed::Reuse => records.len(),
+    };
+    let value = matches!(
+        kind.split,
+        StreamSplit::JsonConcat | StreamSplit::JsonSeq | StreamSplit::JsonArray
+    );
+    records
+        .iter()
+        .cycle()
+        .take(count)
+        .map(move |r| if value { r.trim_ascii() } else { r.as_slice() })
+}
+
+/// Panics unless `got`, what an arm of grippo's cut from `kind`'s streams fed as `feed`, is
+/// each record in order.
+fn same_records(name: &str, kind: Kind, feed: Feed, got: &[Vec<u8>]) {
+    let mut want = held_records(kind, feed);
+    for (at, record) in got.iter().enumerate() {
+        let held = want.next().map(String::from_utf8_lossy);
+        let cut = String::from_utf8_lossy(record);
+        assert_eq!(Some(cut), held, "{name}: record {at}");
+    }
+    assert_eq!(want.next(), None, "{name} cuts {} records", got.len());
+}
+
+/// The records `plan` cuts from `kind`'s inputs for `feed`, through `frame_each` when `each`.
+fn cut(kind: Kind, feed: Feed, each: bool) -> Vec<Vec<u8>> {
+    let plan = FramingPlan::new(stream(kind.split)).unwrap();
+    let now = Instant::now();
+    let mut state = FrameState::default();
+    let mut got = Vec::new();
+    for input in inputs(kind, feed) {
+        if feed == Feed::Fresh {
+            state = FrameState::default();
+        }
+        if each {
+            plan.frame_each(input, &mut state, now, |f| got.push(f.bytes.to_vec()))
+                .unwrap();
+        } else {
+            let mut frames = Vec::new();
+            plan.frame(input, &mut state, now, &mut frames).unwrap();
+            got.extend(frames.iter().map(|f| f.bytes.to_vec()));
+        }
+        // A stream of its own ends after the call, and so does the last of a shared one.
+        if kind.ends || feed == Feed::Fresh {
+            let mut last = Vec::new();
+            plan.finish(&mut state, &mut last).unwrap();
+            got.extend(last.iter().map(|f| f.bytes.to_vec()));
+        }
+    }
+    let mut last = Vec::new();
+    plan.finish(&mut state, &mut last).unwrap();
+    got.extend(last.iter().map(|f| f.bytes.to_vec()));
+    got
+}
+
 /// `kind`'s split fed as `feed` through `FramingPlan::frame_each`, summing
 /// each record in place.
 fn framed_each(name: String, kind: Kind, feed: Feed) -> Arm {
-    Arm::new(name, move || -> Iteration {
+    Arm::new(name.clone(), move || -> Iteration {
+        same_records(&name, kind, feed, &cut(kind, feed, true));
         let inputs = inputs(kind, feed);
         let plan = FramingPlan::new(stream(kind.split)).unwrap();
         let now = Instant::now();
@@ -262,7 +328,8 @@ fn framed_each(name: String, kind: Kind, feed: Feed) -> Arm {
 
 /// `kind`'s split fed as `feed`, returning the bytes of the records.
 fn framed(name: String, kind: Kind, feed: Feed) -> Arm {
-    Arm::new(name, move || -> Iteration {
+    Arm::new(name.clone(), move || -> Iteration {
+        same_records(&name, kind, feed, &cut(kind, feed, false));
         let inputs = inputs(kind, feed);
         let plan = FramingPlan::new(stream(kind.split)).unwrap();
         let now = Instant::now();
@@ -457,6 +524,16 @@ fn scanned(name: String, kind: Kind) -> Arm {
                 "{name} ends other bytes"
             );
         }
+        let mut got = Vec::new();
+        let mut checker = Scanner::new(&config);
+        for input in inputs {
+            checker.each(input, false, |frame| {
+                if let StreamFrame::Record(record) = frame {
+                    got.push(record.to_vec());
+                }
+            });
+        }
+        same_records(&name, kind, Feed::Chunk, &got);
         Box::new(move |i: usize| scan(black_box(&inputs[i % inputs.len()])))
     })
 }

@@ -25,6 +25,9 @@
 //!   the cut record's start when the next read arrives. An iteration is a
 //!   read.
 //!
+//! Setup holds every split arm of grippo's to the stream's records, in order, byte for
+//! byte.
+//!
 //! Run `instr_msgpack_frame split 200000` under `perf stat -e instructions:u`,
 //! or `scripts/bench_optimised.py --instructions instr_msgpack_frame`.
 
@@ -162,6 +165,16 @@ fn plan() -> FramingPlan {
     FramingPlan::new(FramingConfig::Stream(config)).unwrap()
 }
 
+/// Panics unless `got` is the stream's records in order, as many as `inputs` hold.
+fn same_records(name: &str, inputs: &[&[u8]], got: &[Vec<u8>]) {
+    let fed: usize = inputs.iter().map(|input| input.len()).sum();
+    let held: usize = got.iter().map(Vec::len).sum();
+    assert!(
+        held == fed && got.iter().eq(records().iter().take(got.len())),
+        "{name} cuts other records"
+    );
+}
+
 /// The split over `inputs`, one a call, with a new state each call when
 /// `fresh`.
 fn split(name: &'static str, inputs: fn() -> Vec<&'static [u8]>, fresh: bool) -> Arm {
@@ -171,6 +184,14 @@ fn split(name: &'static str, inputs: fn() -> Vec<&'static [u8]>, fresh: bool) ->
         let now = Instant::now();
         let mut frames = Vec::new();
         let mut state = FrameState::default();
+        let mut got = Vec::new();
+        for &input in &inputs {
+            plan.frame(input, &mut state, now, &mut frames).unwrap();
+            got.extend(frames.iter().map(|f| f.bytes.to_vec()));
+            frames.clear();
+        }
+        same_records(name, &inputs, &got);
+        state = FrameState::default();
         Box::new(move |i: usize| {
             frames.clear();
             if fresh {
@@ -196,6 +217,13 @@ fn split_each(name: &'static str, inputs: fn() -> Vec<&'static [u8]>) -> Arm {
         let plan = plan();
         let now = Instant::now();
         let mut state = FrameState::default();
+        let mut got = Vec::new();
+        for &input in &inputs {
+            plan.frame_each(input, &mut state, now, |f| got.push(f.bytes.to_vec()))
+                .unwrap();
+        }
+        same_records(name, &inputs, &got);
+        state = FrameState::default();
         Box::new(move |i: usize| {
             let mut sum = 0;
             plan.frame_each(black_box(inputs[i % inputs.len()]), &mut state, now, |f| {
