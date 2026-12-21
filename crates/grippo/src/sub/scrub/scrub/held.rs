@@ -85,6 +85,12 @@ impl Held {
     }
 }
 
+/// Whether `text` opens with `{` or `[` past white space, as a JSON document whole does.
+#[inline]
+pub(super) const fn opens_document(text: &[u8]) -> bool {
+    matches!(text.trim_ascii_start().first(), Some(b'{' | b'['))
+}
+
 /// Appends the placeholder of the `k`th held document to `out`.
 fn placeholder(k: usize, out: &mut String) {
     out.push(PLACE_OPEN);
@@ -99,9 +105,11 @@ fn placeholder(k: usize, out: &mut String) {
 /// Whether `text` holds a character a placeholder is made of.
 fn holds_placeholder_chars(text: &[u8]) -> bool {
     // U+E000 to U+E011 encode as EE 80 80 to EE 80 91.
-    memmem::find_iter(text, &[0xEE, 0x80]).any(|at| {
-        text.get(at + 2)
-            .is_some_and(|&b| (0x80..=0x91).contains(&b))
+    memchr::memchr_iter(0xEE, text).any(|at| {
+        text.get(at + 1) == Some(&0x80)
+            && text
+                .get(at + 2)
+                .is_some_and(|&b| (0x80..=0x91).contains(&b))
     })
 }
 
@@ -116,10 +124,7 @@ impl Scrubber {
         report: &mut Report,
     ) -> Option<Held> {
         // A string with no escape reads the same decoded, so a text with no `\` holds none.
-        if scratch.held_depth >= HELD_DEPTH_MAX
-            || memchr::memchr(b'\\', text).is_none()
-            || holds_placeholder_chars(text)
-        {
+        if scratch.held_depth >= HELD_DEPTH_MAX || memchr::memchr(b'\\', text).is_none() {
             return None;
         }
         let mut held = Held {
@@ -129,15 +134,20 @@ impl Scrubber {
         let mut copied = 0;
         let mut from = 0;
         let mut place = String::new();
-        while let Some(open) = memchr::memchr(b'"', &text[from..]).map(|i| from + i) {
-            // An escaped quote opens no string.
-            if !backslash_run(&text[..open]).is_multiple_of(2) {
-                from = open + 1;
+        let mut checked = false;
+        // A held document opens its string with `{` or `[`, so only those bytes are looked at.
+        while let Some(at) = memchr::memchr2(b'{', b'[', &text[from..]).map(|i| from + i) {
+            from = at + 1;
+            let Some(open) = string_open_before(text, copied, at) else {
                 continue;
+            };
+            if !checked {
+                if holds_placeholder_chars(text) {
+                    return None;
+                }
+                checked = true;
             }
             let Some(close) = string_close(text, open + 1) else {
-                // No quote closes before the line ends, so none opens a string before it either.
-                from = memchr::memchr(b'\n', &text[open..]).map_or(text.len(), |i| open + i + 1);
                 continue;
             };
             let content = &text[open + 1..close];
@@ -148,8 +158,6 @@ impl Scrubber {
                 continue;
             }
             let Some(scrubbed) = self.held_content(content, scratch, report) else {
-                // Not a string to decode: its close may open the next string.
-                from = close;
                 continue;
             };
             let changed = scrubbed != content;
@@ -304,6 +312,25 @@ fn string_close(text: &[u8], mut from: usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// The `"` no `\` escapes that opens a string whose contents reach the `{` or
+/// `[` at `at` past JSON white space and its escapes, no further back than
+/// `floor`.
+fn string_open_before(text: &[u8], floor: usize, at: usize) -> Option<usize> {
+    let mut end = at;
+    loop {
+        match text.get(floor..end)? {
+            [.., b'\\', b'n' | b'r' | b't'] => end -= 2,
+            [.., b' ' | b'\t'] => end -= 1,
+            [.., b'"'] => break,
+            _ => return None,
+        }
+    }
+    let open = end - 1;
+    backslash_run(&text[..open])
+        .is_multiple_of(2)
+        .then_some(open)
 }
 
 /// Whether the string contents `raw` open with a JSON object or array, past

@@ -2108,7 +2108,7 @@ impl Scrubber {
     ) -> Option<Vec<u8>> {
         // A JSON document held in one of the text's strings reads as JSON, out of the text's sight.
         // A record's value or a held string that is a JSON document whole reads as JSON.
-        if !key.is_empty() || scratch.held_depth > 0 {
+        if (!key.is_empty() || scratch.held_depth > 0) && held::opens_document(text) {
             match self.whole_document(text, scratch, report) {
                 held::Whole::NotDocument => {}
                 held::Whole::Kept => return None,
@@ -2118,7 +2118,10 @@ impl Scrubber {
                 }
             }
         }
-        if let Some(held) = self.held_documents(text, scratch, report) {
+        // A plain text holds no `\`, so none of its strings holds an escaped document.
+        if !scratch.spellings.plain()
+            && let Some(held) = self.held_documents(text, scratch, report)
+        {
             let layered = self.scrub_text_read(held.text(), secrets, key, unit, scratch, report);
             let out = held.restore(layered.as_deref());
             if out.is_some() {
