@@ -1400,6 +1400,7 @@ fn quoted_key_close(text: &str, from: usize) -> Option<usize> {
     let mut at = from;
     while let Some(i) = memchr::memchr3(quote, b'\\', b'\n', &bytes[at..end]) {
         match bytes[at + i] {
+            b'\\' if bytes.get(at + i + 1) == Some(&b'\n') => return None,
             b'\\' => at = (at + i + 2).min(end),
             b'\n' => return None,
             _ => return Some(at + i),
