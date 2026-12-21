@@ -1037,7 +1037,7 @@ Teddy skips text between matches, but where matches sit a few bytes apart each s
 - The DFA is built once the dense bytes the scan's iterators have searched would have repaid it ([Building on demand](#building-on-demand)), so a one-off dense search stays on Teddy and never builds it.
 - The walk runs out of line, one call a dense run, so a scan that never walks keeps the Teddy loop it had.
 
-Base beta before the walk, in instructions an iteration (`scripts/bench_optimised.py instr_strmatch --instructions`, both builds and aho-corasick from one run on the bench host, 12 Dec 2026, 20,000 iterations and 2,000 for the cold jobs, 3 repeats, spread at most 0.01%):
+Base beta before the walk, in instructions an iteration (`scripts/bench_optimised.py instr_strmatch --instructions`, both builds and aho-corasick on the bench host, 12 Dec 2026, 20,000 iterations and 2,000 for the cold jobs, 3 repeats, spread at most 0.01%):
 
 | Row | Before | After | aho-corasick default |
 | --- | --- | --- | --- |
@@ -1294,7 +1294,7 @@ That split trims ASCII whitespace where the parser trims Unicode whitespace and 
 
 CSV runs 5.1x under the csv crate, because each header name is quoted once when the header is read rather than on every record.
 
-The `grippo_columns` arm reads the same files with no header row, so each record names its columns `column_<n>`. It takes 802,100 instructions a pass against 1,563,400 before the name table (20 Dec 2026, build host, one run each). The `grippo` arm, which names columns from a header, takes 1,103,291 against 1,119,843 (bench host, 3 repeats, spread 0.01%).
+The `grippo_columns` arm reads the same files with no header row, so each record names its columns `column_<n>`. It takes 802,100 instructions a pass against 1,563,400 before the name table (20 Dec 2026, build host). The `grippo` arm, which names columns from a header, takes 1,103,291 against 1,119,843 (bench host, 3 repeats, spread 0.01%).
 
 The logfmt arms, instructions a line (build host, grippo at df10da1be, 16 Dec 2026, `scripts/bench_optimised.py --instructions`, 3 repeats, spread 0.00%):
 
