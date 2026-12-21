@@ -13,20 +13,22 @@
 //! digits (`x5E`, `0x5E`, `x2022`), with a tab when it is empty. A 2.0 header
 //! whose sixth field holds `=` has left the separator out: that field is the
 //! first attribute, and a tab separates them. Each attribute is `key=value`,
-//! split at its first `=`.
+//! split at its first `=`. The header's pipes, and that first `=` when the
+//! separator is left out, fall in the record's first 4 KiB.
 //!
 //! A line that holds terminal control sequences, such as the colours a
 //! terminal or `grep --color` writes, reads as the line without them. Its
 //! `LEEF:` may follow some, and its fields are copied from the line they were
 //! taken out of.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use memchr::{memchr, memchr2, memmem};
 
 use super::coloured::{self, Coloured, Copied, Lend};
 use crate::sub::core::path::key_part_flagged;
-use crate::sub::core::terminal::after_codes;
+use crate::sub::core::terminal::{ESC, code_len};
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, ParseError, Parsed, Parser, trim_end_by};
 use crate::sub::signature::signature::Signature;
@@ -63,17 +65,17 @@ impl Leef {
         let signature = Signature::builder()
             .anchored(["LEEF:"])
             .after_codes(true)
-            .verify(|span, _| has_header_pipes(after_codes(span)))
+            .verify(|span, _| has_header_pipes(span))
             .build()
             .unwrap_or_else(|_| unreachable!("invariant: `LEEF:` is a non-empty literal"));
         Self { signature }
     }
 }
 
-/// Whether `span`, which starts `LEEF:`, holds the five pipes of a header, as
-/// it reads once its control sequences are out.
+/// Whether `span`, which starts `LEEF:` after any control sequences, holds the
+/// five pipes of a header, as it reads once they are out.
 fn has_header_pipes(span: &[u8]) -> bool {
-    coloured::nth_pipe_past_codes(span, 5, 5).is_some()
+    coloured::pipes_past_codes(span, 5)
 }
 
 /// The first `N` unescaped `|` after `LEEF:`, or `None` with fewer.
@@ -81,9 +83,11 @@ fn pipes<const N: usize>(span: &[u8]) -> Option<[usize; N]> {
     pipes_from(span, 5)
 }
 
-/// The first `N` unescaped `|` at or after `from`, or `None` with fewer. Each
-/// is found by a search for `|` or `\`, which crosses a field in one call.
+/// The first `N` unescaped `|` at or after `from`, or `None` with fewer in the
+/// first [`coloured::HEADER_MAX`] bytes. Each is found by a search for `|` or
+/// `\`, which crosses a field in one call.
 fn pipes_from<const N: usize>(span: &[u8], mut i: usize) -> Option<[usize; N]> {
+    let span = &span[..span.len().min(coloured::HEADER_MAX)];
     let mut ends = [0; N];
     let mut found = 0;
     while found < N {
@@ -172,7 +176,7 @@ fn layout(input: &[u8], ends: [usize; 6]) -> Layout {
         return Layout::Attributes(Separator::of('\t'), ends[4] + 1);
     }
     let from = ends[4] + 1;
-    let field = &input[from..ends[5].min(input.len())];
+    let field = &input[from..ends[5].min(input.len().min(coloured::HEADER_MAX))];
     if field.contains(&b'=') {
         return Layout::Attributes(Separator::of('\t'), from);
     }
@@ -192,26 +196,24 @@ fn attribute_separator(input: &[u8]) -> Option<Separator> {
     }
 }
 
-/// [`attribute_separator`] of `input`, a record that may hold control
-/// sequences, from its header alone: the bytes past it are never read, copied
-/// or stripped, so what an edit costs doesn't grow with the record.
-fn record_separator(input: &[u8]) -> Option<Separator> {
-    let tab = Separator::of('\t');
-    let version_at = input.len() - after_codes(input).len() + 5;
-    let fifth = coloured::nth_pipe_past_codes(input, version_at, 5)?;
-    if after_codes(input.get(version_at..)?).first() != Some(&b'2') {
-        return Some(tab);
+/// The first [`coloured::HEADER_MAX`] bytes of `record` with its control
+/// sequences out, which is all of it that [`header_ends`] and [`layout`] read.
+/// It is cut at twice that as written, and no header that fits holds so many
+/// codes.
+fn header_window(record: &[u8]) -> Cow<'_, [u8]> {
+    let record = &record[..record.len().min(2 * coloured::HEADER_MAX)];
+    let mut end = record.len().min(coloured::HEADER_MAX);
+    let mut at = 0;
+    while let Some(esc) = record
+        .get(at..end)
+        .and_then(|window| memchr(ESC, window))
+        .map(|found| at + found)
+    {
+        let len = code_len(&record[esc..]);
+        end = (end + len).min(record.len());
+        at = esc + len.max(1);
     }
-    // A 2.0 header's sixth field is the first attribute when it holds an `=`, so
-    // the search for its closing pipe stops at the first `=`, and no control
-    // sequence holds one.
-    let from = fifth + 1;
-    let equals = memchr(b'=', &input[from..]).map(|at| from + at);
-    let until = equals.unwrap_or(input.len());
-    let Some(sixth) = coloured::nth_pipe_past_codes(&input[..until], from, 1) else {
-        return equals.map(|_| tab);
-    };
-    attribute_separator(&coloured::plain(&input[..=sixth]))
+    coloured::plain(&record[..end])
 }
 
 impl Parser for Leef {
@@ -264,7 +266,7 @@ impl Parser for Leef {
             let sep = if input.is_empty() {
                 Separator::of('\t')
             } else {
-                record_separator(input)?
+                attribute_separator(&header_window(input))?
             };
             if sep.find(value).is_some() || matches!(value.last(), Some(b'\n' | b'\r')) {
                 return None;
@@ -367,7 +369,6 @@ fn read<'a, 'b, L: Lend<'a, 'b>>(
 mod tests {
     use super::*;
     use crate::sub::core::path::key_part;
-    use crate::sub::core::terminal::ESC;
     use crate::sub::parser::parse::{FieldValue, Fields, Hint};
 
     fn parse(line: &str) -> (Result<Parsed, ParseError>, Vec<(String, String)>) {
@@ -636,6 +637,54 @@ mod tests {
         assert!(records > 0, "no LEEF record in the corpus");
     }
 
+    /// A header's pipes, or a 2.0 header's first `=` when it names no
+    /// separator, all lie in the first `HEADER_MAX` bytes of the record read
+    /// without its codes: the last of them at the last of those bytes reads,
+    /// one byte on it doesn't, and a code at any byte changes neither.
+    #[test]
+    fn a_header_must_close_inside_the_cap() {
+        let parser = Leef::new();
+        let max = coloured::HEADER_MAX;
+        let rows: [(&str, [Vec<u8>; 2]); 2] = [
+            (
+                "fifth pipe",
+                [max - 16, max - 15]
+                    .map(|vendor| [&b"LEEF:1.0|"[..], &vec![b'v'; vendor], b"|P|1|E|a=1"].concat()),
+            ),
+            (
+                "first key",
+                [max - 18, max - 17]
+                    .map(|key| [&b"LEEF:2.0|V|P|1|E|"[..], &vec![b'k'; key], b"=1\tb=2"].concat()),
+            ),
+        ];
+        for (name, [fits, over]) in rows {
+            assert_eq!(coloured::read_outcome(&parser, &fits).0, "done", "{name}");
+            assert_eq!(
+                coloured::read_outcome(&parser, &over).0,
+                "no match",
+                "{name}"
+            );
+            coloured::assert_codes_change_nothing(&parser, &fits, 5);
+            coloured::assert_codes_change_nothing(&parser, &over, 5);
+        }
+    }
+
+    /// The codes in front of a header's last pipe total at most
+    /// `HEADER_MAX` bytes, so a record with more is refused before it is read.
+    #[test]
+    fn a_header_holds_at_most_the_cap_of_codes() {
+        let parser = Leef::new();
+        let line =
+            |codes: usize| [&b"LEEF:1.0|"[..], &b"\x1b[1m".repeat(codes), b"V|P|1|E|a=1"].concat();
+        let fits = line(coloured::HEADER_MAX / 4);
+        assert_eq!(coloured::read_outcome(&parser, &fits).0, "done");
+        assert!(parser.signature().may_match(&fits));
+        let over = line(coloured::HEADER_MAX / 4 + 1);
+        assert_eq!(coloured::read_outcome(&parser, &over).0, "no match");
+        assert!(!parser.signature().may_match(&over));
+        assert_eq!(parser.locate_all(&over), None);
+    }
+
     /// Where each field of a coloured record was read from is where the line
     /// holds it: the value with its codes stripped is what the reader wrote,
     /// a code inside a value is inside its range, and the ranges don't overlap.
@@ -701,7 +750,7 @@ mod tests {
         }
     }
 
-    /// The separator read from a record's header alone is the one read from
+    /// The separator read from a record's header window is the one read from
     /// the whole record with its codes out, with a code at any byte of it.
     #[test]
     fn the_separator_from_the_header_is_the_one_from_the_whole_record() {
@@ -710,7 +759,8 @@ mod tests {
         let want = |line: &[u8]| {
             attribute_separator(&coloured::plain(line)).map(|s| s.as_bytes().to_vec())
         };
-        let got = |line: &[u8]| record_separator(line).map(|s| s.as_bytes().to_vec());
+        let got =
+            |line: &[u8]| attribute_separator(&header_window(line)).map(|s| s.as_bytes().to_vec());
         let mut lines: Vec<Vec<u8>> = [
             &b"LEEF:1.0|V|P|1|E|a=1\tb=2"[..],
             b"LEEF:1.0|V|P|1|E",

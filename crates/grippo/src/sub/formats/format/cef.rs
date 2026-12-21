@@ -9,7 +9,7 @@
 //! `CEF:Version|Vendor|Product|DeviceVersion|SignatureID|Name|Severity|Extension`.
 //!
 //! The header's seven fields split on unescaped `|`, with `\|` and `\\`
-//! escaped. The extension is `key=value` pairs, and a value runs to the space
+//! escaped, and all seven pipes fall in the record's first 4 KiB. The extension is `key=value` pairs, and a value runs to the space
 //! before the next unescaped `key=`, so it may hold spaces. `\=`, `\\`, `\n`
 //! and `\r` are escaped in a value.
 
@@ -19,7 +19,6 @@ use memchr::memchr2;
 
 use super::coloured::{self, Coloured, Lend};
 use crate::sub::core::path::{KeyRun, key_part_flagged};
-use crate::sub::core::terminal::after_codes;
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, Hint, ParseError, Parsed, Parser, trim_end_by};
 use crate::sub::signature::signature::Signature;
@@ -58,7 +57,7 @@ impl Cef {
         let signature = Signature::builder()
             .anchored(["CEF:"])
             .after_codes(true)
-            .verify(|span, _| header_fits(after_codes(span)))
+            .verify(|span, _| header_fits(span))
             .build()
             .unwrap_or_else(|_| unreachable!("invariant: `CEF:` is a non-empty literal"));
         Self { signature }
@@ -66,9 +65,11 @@ impl Cef {
 }
 
 /// The end of each header field, the seventh being the start of the extension
-/// less one. `None` with fewer than seven unescaped `|`. Each is found by a
-/// search for `|` or `\`, which crosses a field in one call.
+/// less one. `None` with fewer than seven unescaped `|` in the first
+/// [`coloured::HEADER_MAX`] bytes. Each is found by a search for `|` or `\`,
+/// which crosses a field in one call.
 fn header_ends(span: &[u8]) -> Option<[usize; 7]> {
+    let span = &span[..span.len().min(coloured::HEADER_MAX)];
     let mut ends = [0; 7];
     let mut n = 0;
     let mut i = 4;
@@ -85,10 +86,10 @@ fn header_ends(span: &[u8]) -> Option<[usize; 7]> {
     Some(ends)
 }
 
-/// Whether `span`, which starts `CEF:`, holds the seven pipes of a header, as
-/// it reads once its control sequences are out.
+/// Whether `span`, which starts `CEF:` after any control sequences, holds the
+/// seven pipes of a header, as it reads once they are out.
 fn header_fits(span: &[u8]) -> bool {
-    coloured::nth_pipe_past_codes(span, 4, 7).is_some()
+    coloured::pipes_past_codes(span, 7)
 }
 
 /// Appends `bytes` to `out` with `\x` for each `x` that `map` gives a byte for
@@ -706,6 +707,42 @@ mod tests {
             records += 1;
         });
         assert!(records > 0, "no CEF record in the corpus");
+    }
+
+    /// A header's pipes all lie in the first `HEADER_MAX` bytes of the record
+    /// read without its codes: the seventh at the last of them reads, one byte
+    /// on it doesn't, and a code at any byte changes neither.
+    #[test]
+    fn a_header_must_close_inside_the_cap() {
+        let parser = Cef::new();
+        let last = coloured::HEADER_MAX - 17;
+        for (vendor, ended) in [(last, "done"), (last + 1, "no match")] {
+            let line = [&b"CEF:0|"[..], &vec![b'v'; vendor], b"|p|1|e|n|5|a=1"].concat();
+            assert_eq!(coloured::read_outcome(&parser, &line).0, ended, "{vendor}");
+            coloured::assert_codes_change_nothing(&parser, &line, 4);
+        }
+    }
+
+    /// The codes in front of a header's last pipe total at most
+    /// `HEADER_MAX` bytes, so a record with more is refused before it is read.
+    #[test]
+    fn a_header_holds_at_most_the_cap_of_codes() {
+        let parser = Cef::new();
+        let line = |codes: usize| {
+            [
+                &b"CEF:0|"[..],
+                &b"\x1b[1m".repeat(codes),
+                b"v|p|1|e|n|5|a=1",
+            ]
+            .concat()
+        };
+        let fits = line(coloured::HEADER_MAX / 4);
+        assert_eq!(coloured::read_outcome(&parser, &fits).0, "done");
+        assert!(parser.signature().may_match(&fits));
+        let over = line(coloured::HEADER_MAX / 4 + 1);
+        assert_eq!(coloured::read_outcome(&parser, &over).0, "no match");
+        assert!(!parser.signature().may_match(&over));
+        assert_eq!(parser.locate_all(&over), None);
     }
 
     /// Where each field of a coloured record was read from is where the line

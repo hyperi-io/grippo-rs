@@ -1132,40 +1132,181 @@ fn edits_to_a_coloured_leef_record_allocate_in_step_with_its_length() {
     );
 }
 
-/// `K` edits of one LEEF record, plain or coloured, each cost what its header
-/// costs, whatever the record's length: the instructions of one edit each to
-/// every attribute grow by about 8 when the record does.
+/// One edit to each attribute of a LEEF record costs what a header's first
+/// 4 KiB costs, whatever the record's length and wherever its header ends: the
+/// instructions of the edits grow by about 8 when the record does. A header
+/// that doesn't close inside the cap isn't LEEF, so those edits are refused.
 #[cfg(feature = "format-leef")]
 #[test]
-fn edits_to_a_leef_record_cost_its_header_not_its_length() {
+fn edits_to_a_leef_record_cost_a_constant_each() {
     use grippo::format::leef::Leef;
     use grippo::parse::Parser;
 
+    const SIZE: usize = 16 << 10;
+    fn attrs(bytes: usize) -> String {
+        use std::fmt::Write;
+
+        let mut out = String::new();
+        for i in 0..bytes / 32 {
+            write!(out, "k{i}=alice@example.com\x1b[0m\t").unwrap();
+        }
+        out
+    }
+    type Build = Box<dyn Fn(usize) -> String>;
+    let rows: Vec<(&str, Build, bool)> = vec![
+        (
+            "plain",
+            Box::new(|n| format!("LEEF:1.0|V|P|1|E|{}", attrs(n))),
+            true,
+        ),
+        (
+            "coloured",
+            Box::new(|n| format!("\x1b[32mLEEF:1.0|V|P|1|E|{}", attrs(n))),
+            true,
+        ),
+        (
+            "coloured 2.0",
+            Box::new(|n| format!("\x1b[32mLEEF:2.0|V|P|1|E|\x1b[1m^|{}", attrs(n))),
+            true,
+        ),
+        (
+            "2.0 with no separator",
+            Box::new(|n| format!("LEEF:2.0|V|P|1|E|{}", attrs(n))),
+            true,
+        ),
+        (
+            "a huge vendor",
+            Box::new(|n| format!("LEEF:1.0|{}|P|1|E|{}", "v".repeat(n / 2), attrs(n / 2))),
+            false,
+        ),
+        (
+            "a huge vendor after a code",
+            Box::new(|n| {
+                format!(
+                    "\x1b[32mLEEF:1.0|{}|P|1|E|{}",
+                    "v".repeat(n / 2),
+                    attrs(n / 2)
+                )
+            }),
+            false,
+        ),
+        (
+            "a huge separator field",
+            Box::new(|n| format!("LEEF:2.0|V|P|1|E|{}|{}", "x".repeat(n / 2), attrs(n / 2))),
+            false,
+        ),
+        (
+            "a huge first key",
+            Box::new(|n| format!("LEEF:2.0|V|P|1|E|{}=1\t{}", "k".repeat(n / 2), attrs(n / 2))),
+            false,
+        ),
+    ];
     let leef = Leef::new();
     let mut broke = Vec::new();
-    for (name, head) in [
-        ("plain", "LEEF:1.0|V|P|1|E|"),
-        ("coloured", "\x1b[32mLEEF:1.0|V|P|1|E|"),
-        ("coloured 2.0", "\x1b[32mLEEF:2.0|V|P|1|E|\x1b[1m^|"),
-        ("2.0 with no separator", "LEEF:2.0|V|P|1|E|"),
-    ] {
-        let mut record = head.as_bytes().to_vec();
-        for i in 0..4096 {
-            record.extend_from_slice(format!("k{i}=alice@example.com\x1b[0m\t").as_bytes());
-        }
+    for (name, build, edited) in &rows {
+        let records: Vec<(usize, String)> = [0, SIZE, 8 * SIZE].map(|n| (n, build(n))).into();
+        let wrong = std::cell::Cell::new(0_usize);
         let edits = |n: usize| {
-            let record = &record[..n];
+            let record = records
+                .iter()
+                .find(|(size, _)| *size == n)
+                .unwrap()
+                .1
+                .as_bytes();
             let mut out = Vec::new();
-            for i in 0..n / 32 {
+            for i in 0..n / 64 {
                 out.clear();
-                assert!(
-                    leef.escape_value(record, 5 + i, 0..0, b"x", &mut out)
-                        .is_some()
-                );
+                let got = leef.escape_value(record, 5 + i, 0..0, b"x", &mut out);
+                wrong.set(wrong.get() + usize::from(got.is_some() != *edited));
             }
         };
-        if let Err(why) = linear(name, edits, 2 << 10) {
+        if let Err(why) = linear(name, edits, SIZE) {
             broke.push(why);
+        }
+        if wrong.get() > 0 {
+            broke.push(format!("{name}: {} edits not as expected", wrong.get()));
+        }
+    }
+    assert!(broke.is_empty(), "{broke:#?}");
+}
+
+/// A header with its pipes past the first 4 KiB, or the 2.0 field that holds
+/// its separator or first attribute, isn't CEF or LEEF: it is refused whole,
+/// read or located, plain or coloured, without holding the 1 MiB line a second
+/// time. The signature rules out one with its pipes past the cap, and leaves a
+/// 2.0 header's sixth field to the read.
+#[cfg(all(feature = "format-cef", feature = "format-leef"))]
+#[test]
+fn a_header_longer_than_the_cap_is_refused_whole() {
+    use grippo::format::{cef::Cef, leef::Leef};
+    use grippo::parse::{Fields, Parsed, Parser};
+
+    let big = "v".repeat(1 << 20);
+    let (open, close) = ("\x1b[32m", "\x1b[0m");
+    // (name, CEF, the signature takes it, the record)
+    let rows: Vec<(&str, bool, bool, String)> = vec![
+        (
+            "CEF vendor",
+            true,
+            false,
+            format!("CEF:0|{big}|p|1|e|n|5|a=1"),
+        ),
+        (
+            "CEF vendor, coloured",
+            true,
+            false,
+            format!("{open}CEF:0|{big}|p|1|e|n|5|a=1{close}"),
+        ),
+        (
+            "LEEF vendor",
+            false,
+            false,
+            format!("LEEF:1.0|{big}|P|1|E|a=1"),
+        ),
+        (
+            "LEEF vendor, coloured",
+            false,
+            false,
+            format!("{open}LEEF:1.0|{big}|P|1|E|a=1{close}"),
+        ),
+        (
+            "LEEF 2.0 separator field",
+            false,
+            true,
+            format!("LEEF:2.0|V|P|1|E|{big}|a=1"),
+        ),
+        (
+            "LEEF 2.0 first key",
+            false,
+            true,
+            format!("LEEF:2.0|V|P|1|E|{big}=1\ta=1"),
+        ),
+    ];
+    let mut broke = Vec::new();
+    for (name, cef, signed, input) in rows {
+        let parser: Arc<dyn Parser> = if cef {
+            Arc::new(Cef::new())
+        } else {
+            Arc::new(Leef::new())
+        };
+        let read = Arc::clone(&parser);
+        let ended = Row::new(name, input.clone(), 0).try_run("read ", move |input| {
+            let mut out = Fields::new();
+            (read.parse(input, &mut out).ok(), out.len())
+        });
+        if ended != Ok((Some(Parsed::NoMatch), 0)) {
+            broke.push(format!("{ended:?}"));
+        }
+        let (locate, sign) = (Arc::clone(&parser), Arc::clone(&parser));
+        let located = Row::new(name, input.clone(), 0)
+            .try_run("locate ", move |input| locate.locate_all(input));
+        if located != Ok(None) {
+            broke.push(format!("{located:?}"));
+        }
+        let matched = Row::new(name, input, 0)
+            .try_run("signature ", move |input| sign.signature().may_match(input));
+        if matched != Ok(signed) {
+            broke.push(format!("signature {name}: {matched:?}"));
         }
     }
     assert!(broke.is_empty(), "{broke:#?}");
