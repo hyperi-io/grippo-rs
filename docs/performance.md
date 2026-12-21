@@ -1,6 +1,6 @@
 # Performance
 
-grippo takes fewer instructions than the code you'd otherwise write or pull in on most jobs tested, from about 1.2 times fewer reading HTTP headers to about 38 times fewer running a stock grok pattern against the grok crate. The jobs where an alternative still wins are under [where alternatives win](#where-alternatives-win). Every figure is x86_64 and from one run, described under [method](#method). The README's [how fast table](../README.md#how-fast) is the headline. See [benchmarks.md](benchmarks.md) for the individual comparisons and their history.
+grippo takes fewer instructions than the code you'd otherwise write or pull in, from about 1.2 times fewer reading HTTP headers to about 38 times fewer running a stock grok pattern against the grok crate. The jobs where an alternative still wins are under [where alternatives win](#where-alternatives-win). Every figure is x86_64, measured as [method](#method) says. The README's [how fast table](../README.md#how-fast) is the headline. See [benchmarks.md](benchmarks.md) for the individual comparisons and their history.
 
 ## How fast
 
@@ -87,7 +87,7 @@ Name the parsers in `ParsePlan` when you know the input formats. `auto` checks e
 
 ## Timestamps
 
-On CLF log timestamps grippo takes about 6 times fewer instructions than jiff, and across the formats tested about 2.3 times fewer than jiff and 3.5 times fewer than chrono. jiff takes fewer on numeric epochs, where `parse_value` takes about 7% more instructions on an integer and 1% more on a float. See [timestamps against the crates](benchmarks.md#timestamps-against-the-crates).
+On CLF log timestamps grippo takes about 6 times fewer instructions than jiff, and across its time formats about 2.3 times fewer than jiff and 3.5 times fewer than chrono. jiff takes fewer on numeric epochs, where `parse_value` takes about 7% more instructions on an integer and 1% more on a float. See [timestamps against the crates](benchmarks.md#timestamps-against-the-crates).
 
 ## Formats
 
