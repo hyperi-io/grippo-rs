@@ -5605,6 +5605,13 @@ fn a_long_underscored_name_scrubs_in_linear_time() {
     });
 }
 
+/// A long run of `\\` ending a key before its separator is read once.
+#[test]
+fn a_backslash_run_before_a_separator_scrubs_in_linear_time() {
+    let s = Scrubber::bundled().unwrap();
+    scrubs_in_linear_time(&s, |n| format!("token{}=x", "\\".repeat(4 * n)));
+}
+
 /// A field name dense with separators is read once, however many it holds.
 #[cfg(feature = "scrub-json")]
 #[test]
