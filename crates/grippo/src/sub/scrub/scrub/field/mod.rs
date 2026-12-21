@@ -5408,10 +5408,8 @@ impl<'a> Values<'a> {
         let line_end = self.line(from);
         let end = line_end - usize::from(bytes[from..line_end].ends_with(b"\r"));
         // The properties end at the close of a string holding them, as any value does.
-        let end = self
-            .strings
-            .close_after(from)
-            .map_or(end, |close| close.min(end));
+        let close = self.strings.close_after(from).filter(|&close| close < end);
+        let end = close.unwrap_or(end);
         let blanks = |at: usize| {
             bytes[at..end]
                 .iter()
@@ -5431,9 +5429,12 @@ impl<'a> Values<'a> {
             }
             at = past + blanks(past);
         }
-        let indented = |at: usize| {
-            self.indented_end(at, line_end, enclosed.quote)
-                .map(|end| Read::whole(end, Cover::Mask))
+        // In a string that closes on its line, no line after it belongs to the value.
+        let indented = |at: usize| match close {
+            Some(close) => Some(Read::whole(close, Cover::Mask)),
+            None => self
+                .indented_end(at, line_end, enclosed.quote)
+                .map(|end| Read::whole(end, Cover::Mask)),
         };
         if at < end && matches!(bytes[at], b'|' | b'>') {
             return self.block(at, end).then(|| indented(at)).flatten();
