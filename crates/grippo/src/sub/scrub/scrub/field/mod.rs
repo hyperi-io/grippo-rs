@@ -6007,6 +6007,22 @@ impl Enclosure {
             },
         }
     }
+
+    /// What is open at `to` but the `wrapper`, a `(` or `[` just before `to`, so a key in
+    /// brackets of its own reads what is open around them without reading back.
+    fn at_outside(&mut self, text: &str, to: usize, wrapper: u8) -> Enclosed {
+        let mut enclosed = self.at(text, to);
+        let open = if self.quoted {
+            self.inside
+        } else {
+            self.outside
+        };
+        match wrapper {
+            b'(' => enclosed.paren = open[0] > 1,
+            _ => enclosed.bracket = open[1] > 1,
+        }
+        enclosed
+    }
 }
 
 /// Where a character of an unquoted value sits, as [`Nesting`] reads it.
@@ -6427,14 +6443,17 @@ fn pair_spans(
         let (name_start, name_end) = head.name;
         let open = key_open(text, &head);
         // A key in brackets of its own, as `(password):`, sits in what is open before them.
-        let wrapped = open == head.start
-            && head.start > 0
-            && match text.as_bytes()[head.start - 1] {
+        let wrapper = (open == head.start && head.start > 0)
+            .then(|| text.as_bytes()[head.start - 1])
+            .filter(|&b| match b {
                 b'(' => text[head.start..head.end].contains(')'),
                 b'[' => text[head.start..head.end].contains(']'),
                 _ => false,
-            };
-        let enclosed = enclosure.at(text, open - usize::from(wrapped));
+            });
+        let enclosed = match wrapper {
+            Some(wrapper) => enclosure.at_outside(text, open, wrapper),
+            None => enclosure.at(text, open),
+        };
         // A value in `\\"` quotes reads from past them, as any other value does after its key.
         let doubled = doubled_quoted_value(text, head.end);
         if let Some(value) = &doubled {
