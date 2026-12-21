@@ -55,11 +55,21 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           title="corpus: the weekly upstream re-check failed"
-          fails="$(grep '^FAIL ' "${RUNNER_TEMP}/check.log" || echo 'no FAIL line: read the run log')"
-          body="$(printf '%s\n\n~~~text\n%s\n~~~\n\nA download failure is an unreachable source. A sha256 failure is a source that changed. Pull requests are not blocked, because they check the cached copies by sha256.' "${RUN_URL}" "${fails}")"
+          body="${RUNNER_TEMP}/issue.md"
+          fails="$(grep -c '^FAIL ' "${RUNNER_TEMP}/check.log" || true)"
+          {
+            printf '%s\n\n~~~text\n' "${RUN_URL}"
+            grep '^FAIL ' "${RUNNER_TEMP}/check.log" | head -n 50 || true
+            if [[ "${fails}" -gt 50 ]]; then
+              printf '... and %s more FAIL lines in the run log\n' "$((fails - 50))"
+            elif [[ "${fails}" -eq 0 ]]; then
+              printf 'no FAIL line: read the run log\n'
+            fi
+            printf '~~~\n\nA download failure is an unreachable source. A sha256 or build failure is a source that changed. Pull requests are not blocked, because they check the cached copies by sha256.\n'
+          } > "${body}"
           open="$(gh issue list --state open --search "\"${title}\" in:title" --json number --jq '.[0].number // empty')"
           if [[ -n "${open}" ]]; then
-            gh issue comment "${open}" --body "${body}"
+            gh issue comment "${open}" --body-file "${body}"
           else
-            gh issue create --title "${title}" --body "${body}"
+            gh issue create --title "${title}" --body-file "${body}"
           fi
