@@ -246,12 +246,6 @@ impl Report {
         self.owner
     }
 
-    /// Takes one find of `kind` off `rule`'s count, where it has one.
-    pub(super) fn take_one(&mut self, rule: usize, kind: FindKind) {
-        let count = &mut self.counts[rule][kind.slot()];
-        *count = count.saturating_sub(1);
-    }
-
     pub(super) fn add(&mut self, rule: usize, kind: FindKind) {
         self.add_n(rule, kind, 1);
     }

@@ -3150,34 +3150,21 @@ impl Scrubber {
             return None;
         }
         self.own(report);
-        let mut rereads = report.take_rereads();
-        let [counted, _] = &mut *rereads;
-        let out = self.plainly(name, scratch, |scratch| {
-            self.scrub_text_read(
-                name,
-                Secrets::Skip,
-                &[],
-                UnitOf::Sensitive,
-                scratch,
-                counted,
-            )
-        });
         // A name ending in its separator, as `password= ` does, has no value after it, so the
-        // credential find there isn't counted, written or observed, and every other find is.
-        // An edit that only adds to the name leaves it as it was.
-        let bare = std::str::from_utf8(name)
-            .ok()
-            .and_then(field::bare_separator_end);
-        if bare.is_some() {
-            let field = self.compiled().rules.len();
-            counted.take_one(field, self.found_kind(field));
-        }
-        report.absorb(counted);
-        let appended = out
-            .as_ref()
-            .is_some_and(|out| out.starts_with(&name[..bare.unwrap_or(name.len())]));
-        report.put_rereads(rereads);
-        out.filter(|_| !appended)
+        // layers read the name before that separator.
+        let (read, rest) = name.split_at(
+            std::str::from_utf8(name)
+                .ok()
+                .and_then(field::bare_separator_start)
+                .unwrap_or(name.len()),
+        );
+        let out = self.plainly(read, scratch, |scratch| {
+            self.scrub_text_read(read, Secrets::Skip, &[], UnitOf::Sensitive, scratch, report)
+        });
+        out.map(|mut out| {
+            out.extend_from_slice(rest);
+            out
+        })
     }
 
     /// `false` only when neither the text layer nor a PII check can change

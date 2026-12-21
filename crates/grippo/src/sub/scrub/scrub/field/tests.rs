@@ -2257,7 +2257,7 @@ fn the_skeleton_changes_no_key_decision_over_the_corpus() {
         let text = String::from_utf8_lossy(r.bytes);
         for separator in [Separator::Colon, Separator::Equals] {
             let mut from = 0;
-            while let Some(head) = next_head(&text, from, separator) {
+            while let Some(head) = next_head(&text, from, separator, &mut Enclosure::default()) {
                 from = head.end;
                 let key = &text[head.start..head.key_end];
                 keys += 1;
@@ -3119,7 +3119,7 @@ fn in_key_string(text: &str, from: usize, start: usize, key_end: usize, end: usi
         .and_then(|q| quoted_key_start(text, from, start, key_end, q, false))
         .unwrap_or(start);
     may_be_quote(text.as_bytes().get(end))
-        && !own_quotes(text, start, quoted, quote, end)
+        && !own_quotes(text, start, quoted, quote, end, &mut Enclosure::default())
         && in_quoted_key(text, from, start, end)
 }
 
@@ -3266,7 +3266,7 @@ proptest::proptest! {
         let text = parts.concat();
         for from in (0..=text.len()).filter(|&i| text.is_char_boundary(i)) {
             for separator in [Separator::Colon, Separator::Equals] {
-                let head = next_head(&text, from, separator);
+                let head = next_head(&text, from, separator, &mut Enclosure::default());
                 if let Some(h) = head.filter(|h| h.start == h.key_end) {
                     proptest::prop_assert!(
                         h.quoted < h.start

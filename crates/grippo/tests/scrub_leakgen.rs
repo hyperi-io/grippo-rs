@@ -1483,9 +1483,12 @@ fn class_23_a_structured_name_reads_the_run_before_its_separator() {
         "[password]:x",
         "cfg.password:x",
         "password!:x",
+        "'passcode':prod",
+        "[token]:prod",
+        "API Key!:prod",
     ] {
         let input = serde_json::json!({ key: a }).to_string();
-        for entry in [Entry::Json, Entry::Value] {
+        for entry in [Entry::Json, Entry::Value, Entry::Text] {
             assert_hidden(entry, &input, &[a]);
         }
     }
@@ -1506,6 +1509,111 @@ fn class_25_a_held_code_ending_in_a_bracket_reads_as_one() {
     let [a, _] = SECRETS;
     let input = format!(r#"{{"msg":"password\\u001b[1[={a}"}}"#);
     assert_hidden(Entry::Text, &input, &[a]);
+}
+
+/// A value in `\\\"` quotes masks to its own close however long it runs, and
+/// the escape that closes it stays whole.
+#[test]
+fn class_26_a_doubled_quoted_value_masks_whole_at_any_length() {
+    let [a, b] = SECRETS;
+    for n in [4095, 4096, 4097, 9000] {
+        let long = a.repeat(n / a.len() + 1);
+        let value = format!("password=\\\"{long}{b}\\\"");
+        let input = serde_json::json!({ "m": value, "z": "keep" }).to_string();
+        let inner = serde_json::json!({ "password": format!("{long}\"{b}") }).to_string();
+        let held = serde_json::json!({ "outer": format!("\"{inner}\"") }).to_string();
+        for input in [&input, &held] {
+            for entry in [Entry::Text, Entry::Json] {
+                assert_hidden(entry, input, &[a, b]);
+            }
+        }
+        assert!(
+            scrubbed(Entry::Text, &input).contains(r#""z":"keep""#),
+            "{n}"
+        );
+    }
+}
+
+/// A quote of another kind in the credential's own member never pairs with
+/// one in the next member, so the credential masks and its sibling stays.
+#[test]
+fn class_27_an_apostrophe_beside_a_credential_stays_in_its_member() {
+    let [a, _] = SECRETS;
+    let top = format!(r#"{{"m":"it's password={a}","n":"'=bar"}}"#);
+    for input in [held(&top, 1), top] {
+        for entry in [Entry::Text, Entry::Json] {
+            assert_hidden(entry, &input, &[a]);
+            assert!(
+                scrubbed(entry, &input).contains("'=bar"),
+                "{entry:?}: {input:?}"
+            );
+        }
+    }
+}
+
+/// A key in quotes of its own reads its value in quotes of another kind, a
+/// separator at the value's start included, and outside any string a `"`
+/// pair inside a key's own quotes leaves the key whole.
+#[test]
+fn class_28_quotes_of_two_kinds_keep_each_pair_whole() {
+    let [a, b] = SECRETS;
+    for input in [
+        format!(r#"{{'a':"ok",'password':":{a} {b}"}}"#),
+        format!(r#"'a "b" password:x': {a}"#),
+        format!("\u{201c}a \"b\" password:x\u{201d}: {a}"),
+    ] {
+        assert_hidden(Entry::Text, &input, &[a, b]);
+    }
+}
+
+/// An escaped `(` before a key wraps nothing, so the pair's value stops at
+/// the `)` it opened before, and a `\\"` that closes a string ends the value.
+#[test]
+fn class_29_an_escaped_bracket_or_quote_closes_nothing_of_the_value() {
+    let [a, _] = SECRETS;
+    for (input, kept) in [
+        (format!(r"(\(password)={a})keep"), ")keep"),
+        (r#"msg="password=\\" foo="""#.to_owned(), r#" foo="""#),
+    ] {
+        assert_hidden(Entry::Text, &input, &[a]);
+        assert!(scrubbed(Entry::Text, &input).ends_with(kept), "{input:?}");
+    }
+    let input = format!(r#"["password=\\",{}]"#, "1".repeat(5000));
+    let out = scrubbed(Entry::Text, &input);
+    assert!(
+        out.ends_with(&format!(r#"",{}]"#, "1".repeat(5000))),
+        "{out:?}"
+    );
+}
+
+/// A member name ending in its separator counts and changes nothing, and one
+/// holding a credential before that counts that credential once.
+#[test]
+fn class_30_a_bare_credential_name_counts_only_what_it_masks() {
+    let s = &*SCRUBBER;
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    for (input, finds) in [
+        (r#"{"password=":null}"#, 0),
+        (r#"{"password=": ""}"#, 0),
+        (r#"{"password=secret foo=": ""}"#, 1),
+        (r#"{"password=secret bob@example.com=": ""}"#, 2),
+    ] {
+        report.clear();
+        let out = s.scrub_json_with(input.as_bytes(), &mut scratch, &mut report);
+        let counted: u32 = report
+            .entries()
+            .filter(|e| e.kind == FindKind::Redacted)
+            .map(|e| e.count)
+            .sum();
+        assert_eq!(
+            counted,
+            finds,
+            "{input}: {:?}",
+            report.entries().collect::<Vec<_>>()
+        );
+        assert_eq!(report.changed(), finds > 0, "{input}");
+        assert_eq!(out.is_some(), finds > 0, "{input}");
+    }
 }
 
 fn shown(case: &Case, broken: &[Broken]) -> String {

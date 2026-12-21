@@ -623,14 +623,17 @@ impl CredentialMatcher {
             floor = at + 1;
             let spaced =
                 name.as_bytes()[at] == b':' && name[at + 1..].starts_with(|c: char| is_blank(c));
-            if key.is_empty() || (spaced && is_prose_term(key) && self.after_a_word(lead, key)) {
+            let segment = before.trim_start_matches(is_gap);
+            if segment.is_empty()
+                || (spaced && !key.is_empty() && is_prose_term(key) && self.after_a_word(lead, key))
+            {
                 continue;
             }
             // The whole run since the last separator names the key, as `API Key` of
-            // `API Key:prod` does, and its last word alone, as `password` of `my.password=` does.
-            let segment = before.trim_start_matches(is_gap);
+            // `API Key:prod` and `'passcode'` of `'passcode':prod` do, and its last word alone,
+            // as `password` of `my.password=` does.
             let found = match self.name_match(segment, "", buf) {
-                NameMatch::None => self.name_match(key, "", buf),
+                NameMatch::None if !key.is_empty() => self.name_match(key, "", buf),
                 found => found,
             };
             if found != NameMatch::None {
@@ -3006,8 +3009,14 @@ fn is_auth_scheme(word: &str) -> bool {
 /// The next key followed by `separator` that starts at or after `from`.
 ///
 /// It finds each separator and reads the key back from it, the same key
-/// [`separator_end`] reads forward to that separator.
-fn next_head(text: &str, from: usize, separator: Separator) -> Option<Head> {
+/// [`separator_end`] reads forward to that separator. `enclosure` reads the
+/// strings open before each key.
+fn next_head(
+    text: &str,
+    from: usize,
+    separator: Separator,
+    enclosure: &mut Enclosure,
+) -> Option<Head> {
     let bytes = text.as_bytes();
     let byte = match separator {
         Separator::Colon => b':',
@@ -3068,7 +3077,7 @@ fn next_head(text: &str, from: usize, separator: Separator) -> Option<Head> {
             // Only a quote after the separator and its gap can close a string the key sits in. A
             // key in quotes of its own closes its own string, so the quote opens its value.
             if may_be_quote(bytes.get(end))
-                && !own_quotes(text, start, quoted, quote, end)
+                && !own_quotes(text, start, quoted, quote, end, enclosure)
                 && in_quoted_key(text, from, start, end)
             {
                 continue;
@@ -3103,12 +3112,22 @@ fn in_quoted_key(text: &str, from: usize, start: usize, after: usize) -> bool {
 }
 
 /// Whether a key read back to `start` sits in quotes of its own that `quote` closes, opening
-/// before `quoted`, of the kind that opens at `after` past any `\`, so that quote opens its
-/// value. A quote of another kind may still close a string around the key.
-fn own_quotes(text: &str, start: usize, quoted: usize, quote: Option<char>, after: usize) -> bool {
+/// before `quoted`, so the quote at `after` past any `\` opens its value. A quote of another
+/// kind there may close a string around the key, but only where one is open before it.
+fn own_quotes(
+    text: &str,
+    start: usize,
+    quoted: usize,
+    quote: Option<char>,
+    after: usize,
+    enclosure: &mut Enclosure,
+) -> bool {
     let next = text[after..].trim_start_matches('\\').chars().next();
     match (quote, text[..quoted].chars().next_back()) {
-        (Some(quote), Some(open)) => (quoted != start || pairs(open, quote)) && next == Some(quote),
+        (Some(quote), Some(open)) => {
+            (quoted != start || pairs(open, quote))
+                && (next == Some(quote) || !enclosure.at(text, quoted - open.len_utf8()).quoted())
+        }
         _ => false,
     }
 }
@@ -3175,19 +3194,29 @@ fn quoted_key_open(text: &str, from: usize, start: usize, after: usize) -> Optio
 /// [`QUOTED_KEY_OPENERS`] whose pair closes within [`QUOTED_KEY_MAX`] bytes past the
 /// key's separator with a separator after it, so an apostrophe or an escaped quote
 /// in the key is passed over. Any other character is part of the key: another kind
-/// of quote, an escaped quote, `\t` or `=`. A `"` closes as `next_head` reads one:
-/// after an even run of `\` at the top, after the opening's run in JSON held in a
-/// string, or that run past escaped `\` of its level.
+/// of quote, an escaped quote, `\t` or `=`. A `"` closes after an even run of `\` at
+/// the top, else after the opening's own run. A quote of another kind closes before
+/// the string the key sits in does.
 #[cold]
 #[inline(never)]
-fn whole_quoted_key(text: &str, head: &Head, separator: Separator) -> Option<(Head, Separator)> {
+fn whole_quoted_key(
+    text: &str,
+    head: &Head,
+    separator: Separator,
+    enclosure: &mut Enclosure,
+) -> Option<(Head, Separator)> {
     let bytes = text.as_bytes();
-    // A key closing its own string has no separator inside it.
-    if matches!(bytes.get(head.key_end), Some(b'"' | b'\'' | b'\\' | 0x80..)) {
-        return None;
+    let within = enclosure.at(text, head.start).quote;
+    // A key closing its own string has no separator inside it, but one in quotes of another kind
+    // inside a string may sit in that string's key, as `'passcode'` does in `"'passcode':prod":`.
+    match bytes.get(head.key_end) {
+        Some(b'\'' | 0x80..) if within == InQuote::Plain => {}
+        Some(b'"' | b'\'' | b'\\' | 0x80..) => return None,
+        _ => {}
     }
     let floor = text.ceil_char_boundary(quote_floor(bytes, 0, head.start));
-    // A `"` no `\\` escapes bounds a string, so no opening before it is tried.
+    // In a string a `"` no `\\` escapes opens it, so no opening before it is tried. Outside one,
+    // a `"` before the key closes a string the key's own quotes hold.
     let mut bounded = false;
     text[floor..head.start]
         .char_indices()
@@ -3197,16 +3226,21 @@ fn whole_quoted_key(text: &str, head: &Head, separator: Separator) -> Option<(He
         .take(QUOTED_KEY_OPENERS)
         .take_while(|&(i, c)| {
             let stop = bounded;
-            bounded |= c == '"' && backslash_run(&bytes[floor..floor + i]).is_multiple_of(2);
+            bounded |= within == InQuote::Plain
+                && c == '"'
+                && backslash_run(&bytes[floor..floor + i]).is_multiple_of(2);
             !stop
         })
-        .find_map(|(i, opener)| quoted_key_from(text, head, separator, floor, floor + i, opener))
+        .find_map(|(i, opener)| {
+            quoted_key_from(text, head, separator, floor, floor + i, opener, within)
+        })
 }
 
 /// The most quotes before a key [`whole_quoted_key`] tries as its string's opening.
 const QUOTED_KEY_OPENERS: usize = 8;
 
-/// The pair [`whole_quoted_key`] reads when the key's string opens with `opener` at `open`.
+/// The pair [`whole_quoted_key`] reads when the key's string opens with `opener` at `open`,
+/// the key sitting `within` a double-quoted string or none.
 fn quoted_key_from(
     text: &str,
     head: &Head,
@@ -3214,25 +3248,34 @@ fn quoted_key_from(
     floor: usize,
     open: usize,
     opener: char,
+    within: InQuote,
 ) -> Option<(Head, Separator)> {
     let bytes = text.as_bytes();
     let ceiling = text.floor_char_boundary(bytes.len().min(head.end + QUOTED_KEY_MAX));
-    let line =
+    let mut line =
         memchr::memchr2(b'\n', b'\r', &bytes[head.end..ceiling]).map_or(ceiling, |i| head.end + i);
+    // Another kind of quote closes before the string the key sits in does.
+    if opener != '"' && within != InQuote::Outside {
+        let closes = |run: usize| match within {
+            InQuote::Plain => run.is_multiple_of(2),
+            _ => run.is_multiple_of(2) || closes_inner_string(run),
+        };
+        if let Some(close) = memchr::memchr_iter(b'"', &bytes[head.end..line])
+            .map(|i| head.end + i)
+            .find(|&at| closes(backslash_run(&bytes[head.end..at])))
+        {
+            line = close;
+        }
+    }
     let window = &text[head.end..line];
     let (close, key_end) = match opener {
         '"' | '\'' => {
             let quote = u8::try_from(opener).ok()?;
             let opening = backslash_run(&bytes[floor..open]);
-            // A `\\\"` string, in JSON held in a string twice, closes with its own run, and past
-            // an escaped `\` of its level, which adds `\` one more than the run, twice over.
+            // A `\"` string closes with its own run.
             let closes = |run: usize| match (quote, opening) {
                 (b'\'', _) | (_, 0) => run.is_multiple_of(2),
-                (_, 1) => closes_inner_string(run),
-                (_, odd) if !odd.is_multiple_of(2) => {
-                    run >= odd && (run - odd).is_multiple_of(2 * (odd + 1))
-                }
-                (_, even) => run >= even && (run - even).is_multiple_of(2 * even),
+                (_, level) => run == level,
             };
             let close = memchr::memchr_iter(quote, window.as_bytes())
                 .map(|i| head.end + i)
@@ -3314,9 +3357,9 @@ const fn opens_quote(c: char) -> bool {
 /// that `"` to the run that closes it on its line, the opening's run after any
 /// escaped `\`. Where a quote with a shorter run comes first, it closes a
 /// string around this one, and an unclosed value runs to it. `None` for any
-/// other value, and where JSON's own syntax follows the opening, as the `, `
-/// after `"a=\\"` does in `"a=\\", "b":"c"`, where `\\` is an escaped `\`
-/// before the string's close.
+/// other value, for one its line ends in, and where JSON's own syntax follows
+/// the opening, as the `, ` after `"a=\\"` does in `"a=\\", "b":"c"`, where
+/// `\\` is an escaped `\` before the string's close.
 fn doubled_quoted_value(text: &str, at: usize) -> Option<Range<usize>> {
     let bytes = text.as_bytes();
     let run = bytes[at..].iter().take_while(|&&b| b == b'\\').count();
@@ -3329,31 +3372,41 @@ fn doubled_quoted_value(text: &str, at: usize) -> Option<Range<usize>> {
     let odd = !run.is_multiple_of(2);
     let escaped = if odd { 2 * (run + 1) } else { 2 * run };
     let open = at + run + 1;
-    let ceiling = bytes.len().min(open + DOUBLED_VALUE_MAX);
-    let line_end =
-        memchr::memchr2(b'\n', b'\r', &bytes[open..ceiling]).map_or(ceiling, |i| open + i);
-    for quote in memchr::memchr_iter(b'"', &bytes[open..line_end]).map(|i| open + i) {
+    // The byte past the blanks at `at`, `None` at the line's end.
+    let next_on_line = |at: usize| {
+        bytes[at..]
+            .iter()
+            .find(|&&b| !matches!(b, b' ' | b'\t'))
+            .filter(|&&b| !matches!(b, b'\n' | b'\r'))
+    };
+    let mut from = open;
+    // Each read stops at the first quote or line break, so the reads of a line take one pass.
+    while let Some(i) = memchr::memchr3(b'"', b'\n', b'\r', &bytes[from..]) {
+        let quote = from + i;
+        if bytes[quote] != b'"' {
+            return None;
+        }
         let closing = backslash_run(&bytes[open..quote]);
         if closing < run || (odd && closing.is_multiple_of(2)) {
-            let follows = bytes[skip_space(bytes, open).min(line_end)..line_end].first();
             // That quote closes a string around this one only where the string's syntax follows
-            // it, else the opening was an escaped `\` and the close of a string the pair sat in.
-            let after = bytes[skip_space(bytes, quote + 1).min(line_end)..line_end].first();
-            let closes = matches!(after, None | Some(b',' | b'}' | b']' | b':' | b'\\' | b'"'));
+            // it, or the close of a string a level out, else the opening was an escaped `\` and
+            // the close of a string the pair sat in.
+            let closes = match next_on_line(quote + 1) {
+                None | Some(b',' | b'}' | b']' | b':' | b'\\') => true,
+                Some(b'"') => closing > 0,
+                Some(_) => false,
+            };
+            let follows = next_on_line(open);
             return (closes && !matches!(follows, None | Some(b',' | b'}' | b']' | b':')))
                 .then(|| open..quote - closing);
         }
         if (closing - run).is_multiple_of(escaped) {
             return Some(open..quote - run);
         }
+        from = quote + 1;
     }
-    // A value that runs past the bound masks to it.
-    (line_end == ceiling && ceiling < bytes.len()).then(|| open..text.floor_char_boundary(ceiling))
+    None
 }
-
-/// The most bytes [`doubled_quoted_value`] reads for its close, so a line of many such values
-/// is read in linear time.
-const DOUBLED_VALUE_MAX: usize = 4096;
 
 /// Whether `bytes` hold a `"`, `'` or `\`, or the lead byte of a typographic quote.
 fn may_quote(bytes: &[u8]) -> bool {
@@ -3847,17 +3900,17 @@ fn separator_len(bytes: &[u8], at: usize, separator: Separator) -> Option<usize>
     }
 }
 
-/// The length of `name` less the gap and terminal codes ending it, when what is left ends in a
-/// separator, as `password= ` does, and so holds no value after it.
-pub(crate) fn bare_separator_end(name: &str) -> Option<usize> {
+/// Where the separator ending `name` past its gap and terminal codes starts, when one does, as
+/// in `password= `, so no value follows it.
+pub(crate) fn bare_separator_start(name: &str) -> Option<usize> {
     let bare = trim_gap_end(name, is_gap).as_bytes();
-    let separated = [1, 3, 5].into_iter().any(|len| {
-        bare.len() >= len
-            && [Separator::Equals, Separator::Colon]
-                .into_iter()
-                .any(|separator| separator_len(bare, bare.len() - len, separator) == Some(len))
-    });
-    separated.then_some(bare.len())
+    [1, 3, 5].into_iter().find_map(|len| {
+        let at = bare.len().checked_sub(len)?;
+        [Separator::Equals, Separator::Colon]
+            .into_iter()
+            .any(|separator| separator_len(bare, at, separator) == Some(len))
+            .then_some(at)
+    })
 }
 
 /// `text` without the blanks, characters that print nothing and terminal codes at its end, a
@@ -5931,7 +5984,20 @@ impl Enclosed {
 /// inside a double-quoted one.
 #[derive(Default)]
 struct Enclosure {
-    /// How far the text has been read.
+    /// What is open as far as the text has been read.
+    now: Reading,
+    /// What was open at places already read, at least [`MARK_GAP`] bytes apart, so a place
+    /// before [`Enclosure::now`] reads on from the nearest before it.
+    marks: Vec<Reading>,
+}
+
+/// The fewest bytes between two of an [`Enclosure`]'s marks.
+const MARK_GAP: usize = 64;
+
+/// What is open at one place of a line.
+#[derive(Default, Clone, Copy)]
+struct Reading {
+    /// The place.
     at: usize,
     /// Open `(` and `[` outside a double-quoted string.
     outside: [usize; 2],
@@ -5942,6 +6008,8 @@ struct Enclosure {
     inner: bool,
     /// The backslashes just read.
     run: usize,
+    /// Where the last `(` and `[` counted open sit.
+    opened: [Option<usize>; 2],
 }
 
 /// Where one pass writes masks in its text: each escaped for the
@@ -5971,16 +6039,10 @@ impl Writes {
     }
 }
 
-impl Enclosure {
-    /// What is open at `to`. A place before the last one asked about reads again from the
-    /// text's start.
-    fn at(&mut self, text: &str, to: usize) -> Enclosed {
-        if to < self.at {
-            *self = Self::default();
-        }
-        let bytes = text.as_bytes();
-        let from = self.at.min(to);
-        for (i, &b) in (from..).zip(&bytes[from..to]) {
+impl Reading {
+    /// Reads on from here to `to`, a place no earlier.
+    fn read(&mut self, bytes: &[u8], to: usize) {
+        for (i, &b) in (self.at..).zip(&bytes[self.at..to]) {
             let run = std::mem::take(&mut self.run);
             let escaped = run % 2 == 1;
             match b {
@@ -6008,6 +6070,7 @@ impl Enclosure {
                     };
                     let kind = usize::from(matches!(b, b'[' | b']'));
                     open[kind] = if matches!(b, b'(' | b'[') {
+                        self.opened[kind] = Some(i);
                         open[kind] + 1
                     } else {
                         open[kind].saturating_sub(1)
@@ -6016,12 +6079,20 @@ impl Enclosure {
                 _ => {}
             }
         }
-        self.at = self.at.max(to);
-        let open = if self.quoted {
+        self.at = to;
+    }
+
+    /// The `(` and `[` open here.
+    const fn open(&self) -> [usize; 2] {
+        if self.quoted {
             self.inside
         } else {
             self.outside
-        };
+        }
+    }
+
+    const fn enclosed(&self) -> Enclosed {
+        let open = self.open();
         Enclosed {
             paren: open[0] > 0,
             bracket: open[1] > 0,
@@ -6032,19 +6103,47 @@ impl Enclosure {
             },
         }
     }
+}
+
+impl Enclosure {
+    /// What is open at `to`.
+    fn at(&mut self, text: &str, to: usize) -> Enclosed {
+        self.reading(text, to).enclosed()
+    }
+
+    /// What is open at `to`, read on from the furthest place read, else from the nearest mark
+    /// before `to`, so each byte is read about once however the places asked about go.
+    fn reading(&mut self, text: &str, to: usize) -> Reading {
+        let bytes = text.as_bytes();
+        if to >= self.now.at {
+            // The text's start needs no mark: a place before every mark reads from it.
+            let last = self.marks.last().map_or(0, |mark| mark.at);
+            if self.now.at >= last + MARK_GAP {
+                self.marks.push(self.now);
+            }
+            self.now.read(bytes, to);
+            return self.now;
+        }
+        let nearest = self.marks.partition_point(|mark| mark.at <= to);
+        let mut past = nearest
+            .checked_sub(1)
+            .map_or_else(Reading::default, |i| self.marks[i]);
+        past.read(bytes, to);
+        past
+    }
 
     /// What is open at `to` but the `wrapper`, a `(` or `[` just before `to`, so a key in
-    /// brackets of its own reads what is open around them without reading back.
+    /// brackets of its own reads what is open around them without reading back. An escaped
+    /// wrapper, or one opening a terminal code, opened nothing to leave out.
     fn at_outside(&mut self, text: &str, to: usize, wrapper: u8) -> Enclosed {
-        let mut enclosed = self.at(text, to);
-        let open = if self.quoted {
-            self.inside
-        } else {
-            self.outside
-        };
+        let reading = self.reading(text, to);
+        let mut enclosed = reading.enclosed();
+        let kind = usize::from(wrapper == b'[');
+        let opened = usize::from(reading.opened[kind] == to.checked_sub(1));
+        let others = reading.open()[kind].saturating_sub(opened);
         match wrapper {
-            b'(' => enclosed.paren = open[0] > 1,
-            _ => enclosed.bracket = open[1] > 1,
+            b'(' => enclosed.paren = others > 0,
+            _ => enclosed.bracket = others > 0,
         }
         enclosed
     }
@@ -6387,7 +6486,7 @@ fn pair_spans(
     let mut previous: Option<Head> = None;
     // Whether the text may hold a quote [`whole_quoted_key`] reads, read at the first credential.
     let mut quoted_text = None;
-    while let Some(mut head) = next_head(text, from, separator) {
+    while let Some(mut head) = next_head(text, from, separator, &mut enclosure) {
         from = head.end;
         let before = previous.take();
         if head.start < copied {
@@ -6449,7 +6548,7 @@ fn pair_spans(
         let mut sep = separator;
         if found != NameMatch::None
             && *quoted_text.get_or_insert_with(|| may_quote(text.as_bytes()))
-            && let Some((whole, after)) = whole_quoted_key(text, &head, separator)
+            && let Some((whole, after)) = whole_quoted_key(text, &head, separator, &mut enclosure)
             && !(separator == Separator::Colon
                 && gap_before(text, head.end)
                 && in_prose(text, &head, matcher))
