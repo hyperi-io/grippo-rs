@@ -121,7 +121,7 @@ fn check_empty_iteration(text: &str) -> Result<(), &'static str> {
                         .any(|(_, n, f)| *f && n.as_deref() == Some(name))
                 },
             );
-        if filled { "(?s:.)" } else { "(?s:.)*" }
+        if filled { "(?:(?s:.))" } else { "(?:(?s:.)*)" }
     };
     let mut bodies = Vec::new();
     let whole = super::pcre::proxy_with(
@@ -131,9 +131,7 @@ fn check_empty_iteration(text: &str) -> Result<(), &'static str> {
             bodies: &mut bodies,
         }),
     );
-    if let Some(why) = iteration_differs(&parse(&whole)?) {
-        return Err(why);
-    }
+    reads(&parse(&whole)?).refused.map_or(Ok(()), Err)?;
     for body in bodies {
         let mut inner = Vec::new();
         let proxy = super::pcre::proxy_with(
@@ -143,9 +141,7 @@ fn check_empty_iteration(text: &str) -> Result<(), &'static str> {
                 bodies: &mut inner,
             }),
         );
-        if let Some(why) = iteration_differs(&parse(&proxy)?) {
-            return Err(why);
-        }
+        reads(&parse(&proxy)?).refused.map_or(Ok(()), Err)?;
     }
     Ok(())
 }
@@ -156,8 +152,11 @@ fn groups_filled(hir: &regex_syntax::hir::Hir, out: &mut Vec<(u32, Option<String
     use regex_syntax::hir::HirKind;
     match hir.kind() {
         HirKind::Capture(c) => {
-            let filled = !can_be_empty(&c.sub);
-            out.push((c.index, c.name.as_deref().map(str::to_owned), filled));
+            out.push((
+                c.index,
+                c.name.as_deref().map(str::to_owned),
+                !reads(&c.sub).empty,
+            ));
             groups_filled(&c.sub, out);
         }
         HirKind::Repetition(r) => groups_filled(&r.sub, out),
@@ -170,60 +169,104 @@ fn groups_filled(hir: &regex_syntax::hir::Hir, out: &mut Vec<(u32, Option<String
     }
 }
 
-/// Whether `hir` can match the empty string. regex-syntax's `minimum_len` is
-/// `None` for an alternation with a branch that never matches, such as `[]`,
-/// so it can't say.
-fn can_be_empty(hir: &regex_syntax::hir::Hir) -> bool {
-    use regex_syntax::hir::HirKind;
-    match hir.kind() {
-        HirKind::Empty | HirKind::Look(_) => true,
-        HirKind::Literal(l) => l.0.is_empty(),
-        HirKind::Class(_) => false,
-        HirKind::Repetition(r) => r.min == 0 || can_be_empty(&r.sub),
-        HirKind::Capture(c) => can_be_empty(&c.sub),
-        HirKind::Concat(parts) => parts.iter().all(can_be_empty),
-        HirKind::Alternation(branches) => branches.iter().any(can_be_empty),
-    }
+/// What a backtracking search of an expression can read, worked out from its
+/// parts rather than regex-syntax's lengths, which an alternation with a branch
+/// that never matches, such as `[]`, leaves unknown.
+#[derive(Clone, Copy, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about one expression"
+)]
+struct Reads {
+    /// It can match the empty string.
+    empty: bool,
+    /// It can try an empty match before a longer one.
+    empty_first: bool,
+    /// It can match a character.
+    text: bool,
+    /// It holds a capture group.
+    captures: bool,
+    /// Some match of it leaves a capture inside it unset.
+    unset: bool,
+    /// Why a repeat in it runs differently in JavaScript, if one does.
+    refused: Option<&'static str>,
 }
 
-/// Why `hir` has a repeat JavaScript runs differently, if it has one.
-fn iteration_differs(hir: &regex_syntax::hir::Hir) -> Option<&'static str> {
-    use regex_syntax::hir::HirKind;
+/// [`Reads`] of `hir`, in one walk.
+fn reads(hir: &regex_syntax::hir::Hir) -> Reads {
+    use regex_syntax::hir::{Class, HirKind};
     match hir.kind() {
+        HirKind::Empty | HirKind::Look(_) => Reads {
+            empty: true,
+            ..Reads::default()
+        },
+        HirKind::Literal(l) => Reads {
+            empty: l.0.is_empty(),
+            text: !l.0.is_empty(),
+            ..Reads::default()
+        },
+        HirKind::Class(c) => Reads {
+            text: match c {
+                Class::Unicode(u) => !u.ranges().is_empty(),
+                Class::Bytes(b) => !b.ranges().is_empty(),
+            },
+            ..Reads::default()
+        },
+        HirKind::Capture(c) => Reads {
+            captures: true,
+            ..reads(&c.sub)
+        },
+        HirKind::Concat(parts) => {
+            let mut out = Reads {
+                empty: true,
+                ..Reads::default()
+            };
+            for part in parts.iter().map(reads) {
+                out.empty &= part.empty;
+                out.empty_first |= part.empty_first;
+                out.text |= part.text;
+                out.captures |= part.captures;
+                out.unset |= part.unset;
+                out.refused = out.refused.or(part.refused);
+            }
+            out.empty_first &= out.empty;
+            out
+        }
+        HirKind::Alternation(branches) => {
+            let mut out = Reads::default();
+            let mut text_after = false;
+            for branch in branches.iter().rev().map(reads) {
+                out.empty_first |= branch.empty_first || (branch.empty && text_after);
+                text_after |= branch.text;
+                out.empty |= branch.empty;
+                out.captures |= branch.captures;
+                out.unset |= branch.unset || branch.captures;
+                out.refused = branch.refused.or(out.refused);
+            }
+            out.text = text_after;
+            out
+        }
         HirKind::Repetition(r) => {
-            let empty = can_be_empty(&r.sub);
+            let sub = reads(&r.sub);
             let more = r.max.is_none_or(|m| m > r.min.max(1));
             let optional = r.max.is_none_or(|m| m > r.min);
-            let captures = r.sub.properties().explicit_captures_len() > 0;
-            if empty && (more || (optional && super::dialect::empty_retry(&r.sub))) {
-                return Some(EMPTY_ITERATION);
+            let twice = r.max.is_none_or(|m| m > 1);
+            let refused = if sub.empty && (more || (optional && sub.empty_first)) {
+                Some(EMPTY_ITERATION)
+            } else if sub.captures && ((optional && sub.empty) || (twice && sub.unset)) {
+                Some(CAPTURE_RESET)
+            } else {
+                sub.refused
+            };
+            Reads {
+                empty: r.min == 0 || sub.empty,
+                empty_first: sub.empty_first || (!r.greedy && r.min == 0 && sub.text),
+                text: r.max != Some(0) && sub.text,
+                captures: sub.captures,
+                unset: sub.unset || (r.min == 0 && sub.captures),
+                refused,
             }
-            if captures
-                && ((optional && empty) || (r.max.is_none_or(|m| m > 1) && unset_by_some(&r.sub)))
-            {
-                return Some(CAPTURE_RESET);
-            }
-            iteration_differs(&r.sub)
         }
-        HirKind::Capture(c) => iteration_differs(&c.sub),
-        HirKind::Concat(parts) | HirKind::Alternation(parts) => {
-            parts.iter().find_map(iteration_differs)
-        }
-        HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) | HirKind::Look(_) => None,
-    }
-}
-
-/// Whether some match of `hir` leaves a capture inside it unset: one in an
-/// alternation branch or under a repeat that may run no times.
-fn unset_by_some(hir: &regex_syntax::hir::Hir) -> bool {
-    use regex_syntax::hir::HirKind;
-    let captures = |h: &regex_syntax::hir::Hir| h.properties().explicit_captures_len() > 0;
-    match hir.kind() {
-        HirKind::Alternation(branches) => branches.iter().any(captures),
-        HirKind::Repetition(r) => (r.min == 0 && captures(&r.sub)) || unset_by_some(&r.sub),
-        HirKind::Capture(c) => unset_by_some(&c.sub),
-        HirKind::Concat(parts) => parts.iter().any(unset_by_some),
-        HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) | HirKind::Look(_) => false,
     }
 }
 

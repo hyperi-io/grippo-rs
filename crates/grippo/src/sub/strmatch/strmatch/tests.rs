@@ -5496,7 +5496,10 @@ mod js_oracle {
         ("may not have taken part", 3),
         ("a backreference under the i flag", 1),
         ("a group repeated more than once that can match empty", 2),
-        ("a capture group inside a repeat that some iteration may not set", 5),
+        (
+            "a capture group inside a repeat that some iteration may not set",
+            5,
+        ),
     ];
     #[cfg(not(any(feature = "backtracking", feature = "format-kv-patterns")))]
     const CORPUS_REFUSED: &[(&str, usize)] = &[
@@ -5504,7 +5507,10 @@ mod js_oracle {
         ("may not have taken part", 3),
         ("a backreference under the i flag", 1),
         ("a group repeated more than once that can match empty", 2),
-        ("a capture group inside a repeat that some iteration may not set", 5),
+        (
+            "a capture group inside a repeat that some iteration may not set",
+            5,
+        ),
         ("a backreference, \\1 or \\k<name>,", 3),
         ("lookaround, (?=...)", 12),
     ];
@@ -6305,6 +6311,7 @@ mod js_dialect {
             "/(?:a*|b)?/",
             "/(?:a?b??)?/",
             "/(a*?)??/",
+            "/(?:[]?|a)?/",
         ];
         let mut reset = vec![
             "/(a*)?/",
@@ -6321,16 +6328,18 @@ mod js_dialect {
             ("/(a+)?/", "b", vec![Some((0, 0)), None]),
             ("/(a*){2}/", "aa", vec![Some((0, 2)), Some((2, 2))]),
             ("/(?:a|)?/", "a", vec![Some((0, 1))]),
+            ("/(?:a*?b|c?)?/", "aaab", vec![Some((0, 4))]),
         ];
         if cfg!(any(
             feature = "backtracking",
             feature = "format-kv-patterns"
         )) {
             empty.extend([r"/(a)(?:\1??)?/", r"/(?=((?:a??)?))\1/", "/(?=(a??)?)/"]);
-            reset.push("/(?:(?=(a)))?/");
+            reset.extend(["/(?:(?=(a)))?/", r"/(x)(?:(?=(a)?)(?:a|\1))+/"]);
             read.extend([
                 (r"/(a)(?:\1|b)?/", "aa", vec![Some((0, 2)), Some((0, 1))]),
                 (r"/(.)\1+/", "aab", vec![Some((0, 2)), Some((0, 1))]),
+                (r"/(a)\1?/", "aa", vec![Some((0, 2)), Some((0, 1))]),
             ]);
         }
         for (patterns, says) in [
@@ -6354,6 +6363,11 @@ mod js_dialect {
                 .collect();
             assert_eq!(groups, node, "{pattern:?} on {hay:?}");
         }
+        let wide = format!("/(?:{})?/", "|".repeat(50_000));
+        assert!(
+            js(&wide).is_ok(),
+            "an optional group of empty branches is read in one walk"
+        );
     }
 
     /// The flags that change nothing a search for every match sees are read.

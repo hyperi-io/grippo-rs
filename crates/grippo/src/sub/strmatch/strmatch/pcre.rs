@@ -482,8 +482,8 @@ pub(super) struct JsProxy<'a> {
 }
 
 /// [`proxy_of`], or with `js` each backreference written as its `backref`, each
-/// lookaround body's range kept, and an empty capture after a lookaround that
-/// holds a capture, so a check still sees where that capture is set.
+/// lookaround body's range kept, and a capture that may be unset after a
+/// lookaround holding one, so a check still sees that capture.
 pub(super) fn proxy_with(text: &str, mut js: Option<JsProxy<'_>>) -> String {
     let b = text.as_bytes();
     let mut out = String::with_capacity(text.len());
@@ -566,7 +566,7 @@ pub(super) fn proxy_with(text: &str, mut js: Option<JsProxy<'_>>) -> String {
                     if let Some(js) = js.as_mut() {
                         js.bodies.push(start..i);
                         if captures {
-                            out.push_str("()");
+                            out.push_str("(?:()|)");
                         }
                     }
                 } else {
