@@ -310,6 +310,7 @@ fn nested(c: &mut Criterion, registry: &Formats) {
 fn nested(_: &mut Criterion, _: &Formats) {}
 
 /// Words with no byte a stock format's signature looks for.
+#[cfg(feature = "grok")]
 fn plain(bytes: usize) -> String {
     let words = [
         "link", "up", "on", "port", "three", "after", "retry", "none",
@@ -327,6 +328,7 @@ fn plain(bytes: usize) -> String {
 
 /// Stock grok formats to register beside the stock parsers, so detection has
 /// more candidates to rule out.
+#[cfg(feature = "grok")]
 const GROK_FORMATS: &str = "CISCOFW104001 CISCOFW104002 CISCOFW105003 CISCOFW105004 CISCOFW105005 \
     CISCOFW105008 CISCOFW105009 CISCOFW106001 CISCOFW106014 CISCOFW106015 CISCOFW106021 \
     CISCOFW106023 CISCOFW106100 CISCOFW110002 CISCOFW302010 CISCOFW304001 CISCOFW305011 \
@@ -390,7 +392,7 @@ fn detection(c: &mut Criterion) {
 }
 
 #[cfg(not(feature = "grok"))]
-fn detection(_: &mut Criterion) {}
+const fn detection(_: &mut Criterion) {}
 
 criterion_group!(benches, bench);
 criterion_main!(benches);
