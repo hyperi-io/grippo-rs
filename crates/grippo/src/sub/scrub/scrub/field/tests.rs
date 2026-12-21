@@ -3119,7 +3119,7 @@ fn in_key_string(text: &str, from: usize, start: usize, key_end: usize, end: usi
         .and_then(|q| quoted_key_start(text, from, start, key_end, q, false))
         .unwrap_or(start);
     may_be_quote(text.as_bytes().get(end))
-        && !own_quotes(text, start, quoted, quote)
+        && !own_quotes(text, start, quoted, quote, end)
         && in_quoted_key(text, from, start, end)
 }
 

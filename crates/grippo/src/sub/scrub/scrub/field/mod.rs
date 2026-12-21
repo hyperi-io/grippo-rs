@@ -3061,7 +3061,7 @@ fn next_head(text: &str, from: usize, separator: Separator) -> Option<Head> {
             // Only a quote after the separator and its gap can close a string the key sits in. A
             // key in quotes of its own closes its own string, so the quote opens its value.
             if may_be_quote(bytes.get(end))
-                && !own_quotes(text, start, quoted, quote)
+                && !own_quotes(text, start, quoted, quote, end)
                 && in_quoted_key(text, from, start, end)
             {
                 continue;
@@ -3096,10 +3096,12 @@ fn in_quoted_key(text: &str, from: usize, start: usize, after: usize) -> bool {
 }
 
 /// Whether a key read back to `start` sits in quotes of its own that `quote` closes, opening
-/// before `quoted`.
-fn own_quotes(text: &str, start: usize, quoted: usize, quote: Option<char>) -> bool {
+/// before `quoted`, of the kind that opens at `after` past any `\`, so that quote opens its
+/// value. A quote of another kind may still close a string around the key.
+fn own_quotes(text: &str, start: usize, quoted: usize, quote: Option<char>, after: usize) -> bool {
+    let next = text[after..].trim_start_matches('\\').chars().next();
     match (quote, text[..quoted].chars().next_back()) {
-        (Some(quote), Some(open)) => quoted != start || pairs(open, quote),
+        (Some(quote), Some(open)) => (quoted != start || pairs(open, quote)) && next == Some(quote),
         _ => false,
     }
 }
@@ -3178,12 +3180,19 @@ fn whole_quoted_key(text: &str, head: &Head, separator: Separator) -> Option<(He
         return None;
     }
     let floor = text.ceil_char_boundary(quote_floor(bytes, 0, head.start));
+    // A `"` no `\\` escapes bounds a string, so no opening before it is tried.
+    let mut bounded = false;
     text[floor..head.start]
         .char_indices()
         .rev()
         .take_while(|&(_, c)| !matches!(c, '\n' | '\r'))
         .filter(|&(_, c)| opens_quote(c))
         .take(QUOTED_KEY_OPENERS)
+        .take_while(|&(i, c)| {
+            let stop = bounded;
+            bounded |= c == '"' && backslash_run(&bytes[floor..floor + i]).is_multiple_of(2);
+            !stop
+        })
         .find_map(|(i, opener)| quoted_key_from(text, head, separator, floor, floor + i, opener))
 }
 
