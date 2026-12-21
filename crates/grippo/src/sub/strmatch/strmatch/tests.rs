@@ -5485,9 +5485,9 @@ mod js_oracle {
 
     /// The rows read, which depend on whether the backtracking tier is built.
     #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
-    const CORPUS_READ: usize = 342;
+    const CORPUS_READ: usize = 337;
     #[cfg(not(any(feature = "backtracking", feature = "format-kv-patterns")))]
-    const CORPUS_READ: usize = 327;
+    const CORPUS_READ: usize = 322;
 
     /// What the refusals name and how many rows each refused.
     #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
@@ -5496,6 +5496,7 @@ mod js_oracle {
         ("may not have taken part", 3),
         ("a backreference under the i flag", 1),
         ("a group repeated more than once that can match empty", 2),
+        ("a capture group inside a repeat that some iteration may not set", 5),
     ];
     #[cfg(not(any(feature = "backtracking", feature = "format-kv-patterns")))]
     const CORPUS_REFUSED: &[(&str, usize)] = &[
@@ -5503,6 +5504,7 @@ mod js_oracle {
         ("may not have taken part", 3),
         ("a backreference under the i flag", 1),
         ("a group repeated more than once that can match empty", 2),
+        ("a capture group inside a repeat that some iteration may not set", 5),
         ("a backreference, \\1 or \\k<name>,", 3),
         ("lookaround, (?=...)", 12),
     ];
@@ -6285,13 +6287,15 @@ mod js_dialect {
         assert_eq!(spans("/a*/", "baab"), [(0, 0), (1, 3), (3, 3), (4, 4)]);
     }
 
-    /// JavaScript rejects an empty iteration of a repeated group and backtracks
-    /// into a longer one, which the regex engines don't do.
+    /// JavaScript rejects an iteration of a repeated group that matches nothing
+    /// and backtracks into a longer one, and clears the captures inside a group
+    /// at each iteration, which the other engines don't do. Each read pattern
+    /// gives node 24's groups.
     #[test]
-    fn refuses_a_repeated_group_that_can_match_empty() {
-        for pattern in [
+    fn refuses_a_repeat_javascript_runs_differently() {
+        let mut empty = vec![
             r"/(\.x+|(\v*\B^[^a-z]*?))*/",
-            r"/(?<g>\B|[\u00e9-\u00ff])*./s",
+            r"/(?<g>\B|[é-ÿ])*./s",
             "/(a*)+/",
             "/(?:a?){2,}/",
             "/(a*?){1,3}/",
@@ -6301,25 +6305,54 @@ mod js_dialect {
             "/(?:a*|b)?/",
             "/(?:a?b??)?/",
             "/(a*?)??/",
-        ] {
-            let Err(BuildError::Dialect { hint, .. }) = js(pattern) else {
-                panic!("{pattern:?} should be refused by name");
-            };
-            assert!(hint.contains("can match empty"), "{pattern:?}: {hint}");
-        }
-        for pattern in [
+        ];
+        let mut reset = vec![
             "/(a*)?/",
-            "/(a*){2}/",
-            "/(a+)*/",
-            "/(?:a|b)*/",
-            "/(?:a|)?/",
-            "/(?:a?b?)?/",
+            "/(?:(a*))?/",
             r"/(\d*)??/",
-            "/(?:ab|a?)?/",
-            "/(a??b)?/",
-            "/(a??){1}/",
+            "/(?:(a)|b)+/",
+            "/(x(y)?)+/",
+        ];
+        let mut read: Vec<(&str, &str, Vec<Option<(usize, usize)>>)> = vec![
+            ("/(?:a?|$)?/", "a", vec![Some((0, 1))]),
+            (r"/(\d+,)*/", "1,2,", vec![Some((0, 4)), Some((2, 4))]),
+            ("/(a|b)*/", "ab", vec![Some((0, 2)), Some((1, 2))]),
+            ("/(foo)?/", "bar", vec![Some((0, 0)), None]),
+            ("/(a+)?/", "b", vec![Some((0, 0)), None]),
+            ("/(a*){2}/", "aa", vec![Some((0, 2)), Some((2, 2))]),
+            ("/(?:a|)?/", "a", vec![Some((0, 1))]),
+        ];
+        if cfg!(any(
+            feature = "backtracking",
+            feature = "format-kv-patterns"
+        )) {
+            empty.extend([r"/(a)(?:\1??)?/", r"/(?=((?:a??)?))\1/", "/(?=(a??)?)/"]);
+            reset.push("/(?:(?=(a)))?/");
+            read.extend([
+                (r"/(a)(?:\1|b)?/", "aa", vec![Some((0, 2)), Some((0, 1))]),
+                (r"/(.)\1+/", "aab", vec![Some((0, 2)), Some((0, 1))]),
+            ]);
+        }
+        for (patterns, says) in [
+            (empty, "backtracks into a longer one"),
+            (reset, "leaves it unset"),
         ] {
-            assert!(js(pattern).is_ok(), "{pattern:?}");
+            for pattern in patterns {
+                let Err(BuildError::Dialect { hint, .. }) = js(pattern) else {
+                    panic!("{pattern:?} should be refused by name");
+                };
+                assert!(hint.contains(says), "{pattern:?}: {hint}");
+            }
+        }
+        for (pattern, hay, node) in read {
+            let m = js(pattern).unwrap_or_else(|e| panic!("{pattern:?}: {e}"));
+            let caps = m
+                .captures_str(hay)
+                .unwrap_or_else(|| panic!("{pattern:?} on {hay:?}"));
+            let groups: Vec<_> = (0..node.len())
+                .map(|i| caps.get(i).map(|g| (g.start, g.end)))
+                .collect();
+            assert_eq!(groups, node, "{pattern:?} on {hay:?}");
         }
     }
 

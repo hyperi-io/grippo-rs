@@ -86,57 +86,144 @@ const EMPTY_ITERATION: &str = "a group repeated more than once that can match em
      optional one that prefers empty, where JavaScript rejects an iteration that matches \
      nothing and backtracks into a longer one: make the group need a character";
 
-/// Refuse a pattern with a repeat that may run more than once over a body that
-/// can match empty, or an optional repeat whose body tries empty before a longer
-/// match.
+/// Why a capture inside a repeat is refused.
+const CAPTURE_RESET: &str = "a capture group inside a repeat that some iteration may not set, \
+     or inside an optional group that can match empty, where JavaScript leaves it unset and \
+     the other engines keep an earlier or empty value: move the capture outside the repeat";
+
+/// Refuse a pattern whose repeats JavaScript runs differently: an iteration
+/// that matches nothing is rejected, and each iteration clears the captures
+/// inside it. Lookaround bodies are checked on their own, since the proxy
+/// erases them.
 fn check_empty_iteration(text: &str) -> Result<(), &'static str> {
-    let proxy = super::pcre::proxy_of(text);
-    let hir = regex_syntax::ParserBuilder::new()
-        .utf8(false)
-        .build()
-        .parse(&proxy)
-        .map_err(|_| EMPTY_ITERATION)?;
-    if repeats_empty(&hir) {
-        return Err(EMPTY_ITERATION);
+    let parse = |proxy: &str| {
+        regex_syntax::ParserBuilder::new()
+            .utf8(false)
+            .build()
+            .parse(proxy)
+            .map_err(|_| EMPTY_ITERATION)
+    };
+    let mut filled = Vec::new();
+    groups_filled(&parse(&super::pcre::proxy_of(text))?, &mut filled);
+    let backref = |group: &str| -> &'static str {
+        let filled = group
+            .strip_prefix("k<")
+            .and_then(|g| g.strip_suffix('>'))
+            .map_or_else(
+                || {
+                    group
+                        .parse::<u32>()
+                        .is_ok_and(|i| filled.iter().any(|(at, _, f)| *f && *at == i))
+                },
+                |name| {
+                    filled
+                        .iter()
+                        .any(|(_, n, f)| *f && n.as_deref() == Some(name))
+                },
+            );
+        if filled { "(?s:.)" } else { "(?s:.)*" }
+    };
+    let mut bodies = Vec::new();
+    let whole = super::pcre::proxy_with(
+        text,
+        Some(super::pcre::JsProxy {
+            backref: &backref,
+            bodies: &mut bodies,
+        }),
+    );
+    if let Some(why) = iteration_differs(&parse(&whole)?) {
+        return Err(why);
+    }
+    for body in bodies {
+        let mut inner = Vec::new();
+        let proxy = super::pcre::proxy_with(
+            &text[body],
+            Some(super::pcre::JsProxy {
+                backref: &backref,
+                bodies: &mut inner,
+            }),
+        );
+        if let Some(why) = iteration_differs(&parse(&proxy)?) {
+            return Err(why);
+        }
     }
     Ok(())
 }
 
-fn repeats_empty(hir: &regex_syntax::hir::Hir) -> bool {
+/// Each capture group's index and name, and whether it always reads a
+/// character.
+fn groups_filled(hir: &regex_syntax::hir::Hir, out: &mut Vec<(u32, Option<String>, bool)>) {
     use regex_syntax::hir::HirKind;
     match hir.kind() {
-        HirKind::Repetition(r) => {
-            let empty = r.sub.properties().minimum_len().is_none_or(|n| n == 0);
-            let more = r.max.is_none_or(|m| m > r.min.max(1));
-            let optional = r.max.is_none_or(|m| m > r.min);
-            (empty && (more || (optional && !empty_last(&r.sub)))) || repeats_empty(&r.sub)
+        HirKind::Capture(c) => {
+            let filled = !can_be_empty(&c.sub);
+            out.push((c.index, c.name.as_deref().map(str::to_owned), filled));
+            groups_filled(&c.sub, out);
         }
-        HirKind::Capture(c) => repeats_empty(&c.sub),
-        HirKind::Concat(parts) | HirKind::Alternation(parts) => parts.iter().any(repeats_empty),
-        HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) | HirKind::Look(_) => false,
+        HirKind::Repetition(r) => groups_filled(&r.sub, out),
+        HirKind::Concat(parts) | HirKind::Alternation(parts) => {
+            for p in parts {
+                groups_filled(p, out);
+            }
+        }
+        HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) | HirKind::Look(_) => {}
     }
 }
 
-/// Whether a backtracking search of `hir` tries its empty match, if it has one,
-/// only after every longer match, so rejecting that empty iteration leaves no
-/// other match to fall back on.
-fn empty_last(hir: &regex_syntax::hir::Hir) -> bool {
+/// Whether `hir` can match the empty string. regex-syntax's `minimum_len` is
+/// `None` for an alternation with a branch that never matches, such as `[]`,
+/// so it can't say.
+fn can_be_empty(hir: &regex_syntax::hir::Hir) -> bool {
     use regex_syntax::hir::HirKind;
-    let can_be_empty = |h: &regex_syntax::hir::Hir| h.properties().minimum_len() == Some(0);
-    if !can_be_empty(hir) || hir.properties().maximum_len() == Some(0) {
-        return true;
-    }
     match hir.kind() {
-        HirKind::Repetition(r) => r.greedy && empty_last(&r.sub),
-        HirKind::Capture(c) => empty_last(&c.sub),
-        HirKind::Concat(parts) => parts.iter().all(empty_last),
-        HirKind::Alternation(branches) => {
-            let (last, earlier) = branches
-                .split_last()
-                .map_or((None, &[][..]), |(l, e)| (Some(l), e));
-            earlier.iter().all(|b| !can_be_empty(b)) && last.is_none_or(empty_last)
+        HirKind::Empty | HirKind::Look(_) => true,
+        HirKind::Literal(l) => l.0.is_empty(),
+        HirKind::Class(_) => false,
+        HirKind::Repetition(r) => r.min == 0 || can_be_empty(&r.sub),
+        HirKind::Capture(c) => can_be_empty(&c.sub),
+        HirKind::Concat(parts) => parts.iter().all(can_be_empty),
+        HirKind::Alternation(branches) => branches.iter().any(can_be_empty),
+    }
+}
+
+/// Why `hir` has a repeat JavaScript runs differently, if it has one.
+fn iteration_differs(hir: &regex_syntax::hir::Hir) -> Option<&'static str> {
+    use regex_syntax::hir::HirKind;
+    match hir.kind() {
+        HirKind::Repetition(r) => {
+            let empty = can_be_empty(&r.sub);
+            let more = r.max.is_none_or(|m| m > r.min.max(1));
+            let optional = r.max.is_none_or(|m| m > r.min);
+            let captures = r.sub.properties().explicit_captures_len() > 0;
+            if empty && (more || (optional && super::dialect::empty_retry(&r.sub))) {
+                return Some(EMPTY_ITERATION);
+            }
+            if captures
+                && ((optional && empty) || (r.max.is_none_or(|m| m > 1) && unset_by_some(&r.sub)))
+            {
+                return Some(CAPTURE_RESET);
+            }
+            iteration_differs(&r.sub)
         }
-        HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) | HirKind::Look(_) => true,
+        HirKind::Capture(c) => iteration_differs(&c.sub),
+        HirKind::Concat(parts) | HirKind::Alternation(parts) => {
+            parts.iter().find_map(iteration_differs)
+        }
+        HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) | HirKind::Look(_) => None,
+    }
+}
+
+/// Whether some match of `hir` leaves a capture inside it unset: one in an
+/// alternation branch or under a repeat that may run no times.
+fn unset_by_some(hir: &regex_syntax::hir::Hir) -> bool {
+    use regex_syntax::hir::HirKind;
+    let captures = |h: &regex_syntax::hir::Hir| h.properties().explicit_captures_len() > 0;
+    match hir.kind() {
+        HirKind::Alternation(branches) => branches.iter().any(captures),
+        HirKind::Repetition(r) => (r.min == 0 && captures(&r.sub)) || unset_by_some(&r.sub),
+        HirKind::Capture(c) => unset_by_some(&c.sub),
+        HirKind::Concat(parts) => parts.iter().any(unset_by_some),
+        HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) | HirKind::Look(_) => false,
     }
 }
 
