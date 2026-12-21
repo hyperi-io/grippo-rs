@@ -6335,12 +6335,17 @@ mod js_dialect {
             feature = "format-kv-patterns"
         )) {
             empty.extend([r"/(a)(?:\1??)?/", r"/(?=((?:a??)?))\1/", "/(?=(a??)?)/"]);
-            reset.extend(["/(?:(?=(a)))?/", r"/(x)(?:(?=(a)?)(?:a|\1))+/"]);
+            reset.extend([
+                "/(?:(?=(a)))?/",
+                r"/(x)(?:(?=(a)?)(?:a|\1))+/",
+                "/(?:(?=(a))a)+/",
+                "/((?:(?=(a))a)+?)*/",
+                "/(?:(?=([ab]+))a)+/",
+            ]);
             read.extend([
                 (r"/(a)(?:\1|b)?/", "aa", vec![Some((0, 2)), Some((0, 1))]),
                 (r"/(.)\1+/", "aab", vec![Some((0, 2)), Some((0, 1))]),
                 (r"/(a)\1?/", "aa", vec![Some((0, 2)), Some((0, 1))]),
-                ("/(?:(?=(a))a)+/", "aa", vec![Some((0, 2)), Some((1, 2))]),
             ]);
         }
         for (patterns, says) in [
@@ -6380,6 +6385,11 @@ mod js_dialect {
         assert!(
             js(&format!("/[{class}]/")).is_ok(),
             "a wide class is built once"
+        );
+        let properties = format!("/[{}]/u", r"\p{L}".repeat(16_384));
+        assert!(
+            js(&properties).is_ok(),
+            "a repeated property is merged, not copied"
         );
         if cfg!(any(
             feature = "backtracking",

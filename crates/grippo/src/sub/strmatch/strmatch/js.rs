@@ -107,7 +107,10 @@ fn check_empty_iteration(text: &str) -> Result<(), &'static str> {
     let mut by_number = Vec::new();
     let mut by_name = HashMap::new();
     // The reader writes a backreference as `(?:\1)` or `(?:\k<name>)`.
-    if text.contains("(?:\\") {
+    let has_backref = text.match_indices("(?:\\").any(|(at, _)| {
+        text[at + 4..].starts_with(|c: char| c.is_ascii_digit()) || text[at + 4..].starts_with("k<")
+    });
+    if has_backref {
         groups_filled(
             &parse(&super::pcre::proxy_of(text))?,
             &mut by_number,
@@ -130,58 +133,26 @@ fn check_empty_iteration(text: &str) -> Result<(), &'static str> {
             );
         if filled { "(?:(?s:.))" } else { "(?:(?s:.)*)" }
     };
-    let mut sets_all: HashMap<usize, bool> = HashMap::new();
     let mut bodies = Vec::new();
-    proxy_with(
-        text,
-        Some(JsProxy {
-            backref: &backref,
-            marker: &|_, _| MAY_BE_UNSET,
-            offset: 0,
-            bodies: &mut bodies,
-        }),
-    );
-    for body in bodies {
-        let proxy = proxy_with(
-            &text[body.clone()],
-            Some(JsProxy {
-                backref: &backref,
-                marker: &marker_for(&sets_all),
-                offset: body.start,
-                bodies: &mut Vec::new(),
-            }),
-        );
-        let read = reads(&parse(&proxy)?);
-        read.refused.map_or(Ok(()), Err)?;
-        sets_all.insert(body.start, !read.unset);
-    }
-    let marker = marker_for(&sets_all);
     let whole = proxy_with(
         text,
         Some(JsProxy {
             backref: &backref,
-            marker: &marker,
-            offset: 0,
-            bodies: &mut Vec::new(),
+            bodies: &mut bodies,
         }),
     );
-    reads(&parse(&whole)?).refused.map_or(Ok(()), Err)
-}
-
-/// A capture that one match may set and another leave unset.
-const MAY_BE_UNSET: &str = "(?:()|)";
-
-/// The text after a lookaround holding a capture: a set capture for a
-/// lookahead whose body sets every capture it holds, else one that may be
-/// unset.
-fn marker_for(sets_all: &HashMap<usize, bool>) -> impl Fn(usize, bool) -> &'static str + '_ {
-    |start, negative| {
-        if !negative && sets_all.get(&start).copied().unwrap_or(false) {
-            "()"
-        } else {
-            MAY_BE_UNSET
-        }
+    reads(&parse(&whole)?).refused.map_or(Ok(()), Err)?;
+    for body in bodies {
+        let proxy = proxy_with(
+            &text[body],
+            Some(JsProxy {
+                backref: &backref,
+                bodies: &mut Vec::new(),
+            }),
+        );
+        reads(&parse(&proxy)?).refused.map_or(Ok(()), Err)?;
     }
+    Ok(())
 }
 
 /// Record, for each capture group by number and by name, whether it always
@@ -1126,7 +1097,8 @@ impl<'p> Js<'p> {
             self.at += 1;
         }
         let mut members = Vec::new();
-        let mut exact = Vec::new();
+        let mut member_sets = Set::empty();
+        let mut exact = Set::empty();
         let mut after_set = false;
         loop {
             let Some(c) = self.rest().chars().next() else {
@@ -1139,11 +1111,11 @@ impl<'p> Js<'p> {
             let member = self.member(c)?;
             match member {
                 Member::Set(set, true) => {
-                    members.extend(set.ranges().iter().map(|r| (r.start(), r.end())));
+                    member_sets.union(&set);
                     after_set = true;
                 }
                 Member::Set(set, false) => {
-                    exact.extend(set.ranges().iter().map(|r| (r.start(), r.end())));
+                    exact.union(&set);
                     after_set = true;
                 }
                 Member::Char(_) if c == '-' && after_set && self.byte(0) != Some(b']') => {
@@ -1157,8 +1129,10 @@ impl<'p> Js<'p> {
                 }
             }
         }
-        let mut set = self.folded(charset::from_ranges(&members));
-        set.union(&charset::from_ranges(&exact));
+        let mut members = charset::from_ranges(&members);
+        members.union(&member_sets);
+        let mut set = self.folded(members);
+        set.union(&exact);
         if negated {
             set.negate();
         }
