@@ -85,12 +85,26 @@ const fn address(i: usize) -> &'static str {
     black_box(ADDRESSES[i % ADDRESSES.len()])
 }
 
+/// Panics unless `set` and the hand matcher give one answer for each address, in order. They
+/// differ on 255.255.255.255 against the range names, which the hand matcher counts as unicast.
+fn same_answers(name: &str, set: &IpSet, entries: &[&str]) {
+    for address in ADDRESSES {
+        if name == "names" && address == "255.255.255.255" {
+            continue;
+        }
+        let ours = address.parse::<IpAddr>().is_ok_and(|ip| set.contains(ip));
+        let theirs = hand::ip_in_networks(address, entries);
+        assert_eq!(ours, theirs, "{name}: {address}");
+    }
+}
+
 fn main() -> ExitCode {
     let mut arms = Vec::new();
     for (name, list) in lists() {
         let entries = list.clone();
         arms.push(Arm::new(format!("set/{name}"), move || -> Iteration {
             let set = IpSet::new(&entries).expect("builds");
+            same_answers(name, &set, &entries);
             Box::new(move |i| {
                 u64::from(
                     address(i)

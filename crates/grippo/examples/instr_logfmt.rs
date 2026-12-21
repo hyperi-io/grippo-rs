@@ -29,9 +29,9 @@
 //!
 //! Before any arm runs, `split-sink` is held to grippo's names and values on
 //! every line, and on five written for both quotes, quoted keys and tabs. The
-//! `pairs`, `query` and `prometheus` arms are held to the lines their parser
-//! read, refused and wrote at 937ba577. Setup
-//! prints the value bytes each arm reads. Run `instr_logfmt grippo 200000`
+//! `grippo`, `pairs`, `query` and `prometheus` arms are held to a frozen digest
+//! of each line's result and every field written, in order. Setup prints the
+//! value bytes each arm reads. Run `instr_logfmt grippo 200000`
 //! under `perf stat -e instructions:u`, or
 //! `scripts/bench_optimised.py --instructions instr_logfmt --features format-kv,format-query,format-prometheus`.
 
@@ -40,6 +40,8 @@
     reason = "a workload that fails to build is a bench bug"
 )]
 
+#[path = "common/answers.rs"]
+mod answers;
 #[path = "common/count.rs"]
 mod count;
 #[path = "common/instr.rs"]
@@ -48,6 +50,7 @@ mod instr;
 use std::borrow::Cow;
 use std::process::ExitCode;
 
+use answers::Answers;
 use count::{Collect, Count};
 use grippo::format::kv::Kv;
 use grippo::format::prometheus::Prometheus;
@@ -255,38 +258,46 @@ fn same_fields() {
 }
 
 /// Lines `parser` reads, lines that aren't its input, lines it refuses, and the
-/// value bytes it writes.
+/// digest of each line's result and fields.
 fn tally(parser: &impl Parser, lines: &[Vec<u8>]) -> [u64; 4] {
-    let mut seen = [0; 4];
+    let mut seen = [0; 3];
+    let mut answers = Answers::default();
     for line in lines {
-        let mut out = Count::default();
-        match parser.parse(line, &mut out) {
+        let mut out = Collect::default();
+        let result = parser.parse(line, &mut out);
+        match result {
             Ok(Parsed::NoMatch) => seen[1] += 1,
             Ok(_) => seen[0] += 1,
             Err(_) => seen[2] += 1,
         }
-        seen[3] += out.0;
+        answers.add(format!("{result:?}").as_bytes());
+        for (name, value, hint) in &out.0 {
+            answers.add(name.as_bytes());
+            answers.add(value);
+            answers.add(format!("{hint:?}").as_bytes());
+        }
     }
-    seen
+    [seen[0], seen[1], seen[2], answers.figure()]
 }
 
-/// [`tally`] of the `pairs`, `query` and `prometheus` arms as the parsers at
-/// 937ba577 gave it on the same lines.
-const OUTCOMES: [[u64; 4]; 3] = [
-    [25, 0, 0, 3_001],
-    [3_922, 0, 0, 167_377],
-    [2_606, 218, 66, 133_217],
+/// [`tally`] of the `grippo`, `pairs`, `query` and `prometheus` arms.
+const OUTCOMES: [[u64; 4]; 4] = [
+    [25, 0, 0, 0x63fa_a4af_9b67_334a],
+    [25, 0, 0, 0x63fa_a4af_9b67_334a],
+    [3_922, 0, 0, 0xe5ce_f499_302b_73b2],
+    [2_606, 218, 66, 0xadbd_1cf8_424a_117c],
 ];
 
-/// Holds the arms that count a refused line's partial fields to [`OUTCOMES`], so
-/// a parse that stops early can't read as fewer instructions.
+/// Holds grippo's arms to [`OUTCOMES`], so a changed answer can't read as fewer
+/// instructions.
 fn same_outcomes() {
     let seen = [
+        tally(&Kv::logfmt(), &lines()),
         tally(&Kv::default(), &lines()),
         tally(&Query::new(), &queries()),
         tally(&Prometheus::new(), &prometheus_lines()),
     ];
-    assert_eq!(seen, OUTCOMES, "pairs, query and prometheus moved");
+    assert_eq!(seen, OUTCOMES, "grippo, pairs, query and prometheus moved");
 }
 
 fn main() -> ExitCode {
