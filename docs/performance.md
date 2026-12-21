@@ -116,6 +116,7 @@ Rows still more than 1% over their base, after three tries each:
 - The `net-json-*` rows that run a command rule, +0.95% to +1.50% against 88f206f3e (`net-json-command-warm` +1.50%). A command rule changes the JSON line, so the PII layer's shadows can't reuse the secret layer's read of its escapes and read it again. `net-json-none-warm`, with no command rule, gains 8.6%.
 - Against 0.5.6, from the 0.5.7 to 0.5.9 leak fixes: `json200-clean` +4.17% (26,518 against 25,456) and `text-url-password` +3.84% (44,142 against 42,510). `field-path`, `argument-words` and `text-typographic` don't run on 0.5.6's bench, so they have no figure against it.
 - W4's `copy` arm, +2.56% against 88f206f3e, 23,286 instructions a batch of 909,558. It runs no scrub code, but its loop is one closure with the scrub arms, which points at how that closure compiled. No profile confirms it yet.
+- Against 9eb489325, from the leak fixes the leak generator drove, after two tries: `text-url` +3.87% (49,015 against 47,190), `text-keyword-dense` +2.73%, `net-json-none-warm` +2.72%, `json1k-clean` +2.60%, `net-use-none-warm` +2.21% and `field-path` +2.14%. The text rows pay for reading a key back past a terminal code JSON held in a string writes. `json1k-clean` and `field-path` didn't move between the tries, which points at the check for a credential word before `=` or `:` in a field name. No base profile confirms that yet.
 
 ## Whole workloads
 
