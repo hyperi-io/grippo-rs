@@ -1486,7 +1486,7 @@ fn counted(name: &str, f: impl FnOnce()) -> Result<Option<u64>, String> {
 /// search of the first 4 KiB for the bytes a header walk stops at, read,
 /// located or checked by the signature. A 2.0 header whose sixth field ends at
 /// a pipe, or holds an `=` first, is complete where that byte is, and costs
-/// none of a search whatever follows it. A 1 MiB line costs what its first
+/// less than a search whatever follows it. A 1 MiB line costs what its first
 /// 4 KiB does, and none costs more than two and a half searches of them.
 #[cfg(all(feature = "format-cef", feature = "format-leef"))]
 #[test]
@@ -1504,7 +1504,7 @@ fn a_record_with_no_header_costs_a_search_or_two_of_the_cap() {
     };
     // (name, CEF, the record, whether to read and locate it too, whether its
     // header is complete at a byte near its start, so that it costs what the
-    // first such row does)
+    // first such row does, and less than a search of the cap)
     let rows: Vec<(&str, bool, Vec<u8>, bool, bool)> = vec![
         ("CEF, no pipes", true, big("CEF:", ""), true, false),
         (
@@ -1630,7 +1630,7 @@ fn a_record_with_no_header_costs_a_search_or_two_of_the_cap() {
                         "hostile {label}: {cost} instructions in {TIMES} calls, a search is {pass}"
                     );
                     let most = if complete {
-                        *complete_cost.get_or_insert(cost) + pass / 4
+                        (*complete_cost.get_or_insert(cost) + pass / 4).min(pass)
                     } else {
                         2 * pass + pass / 2 + TIMES as u64 * 200
                     };
