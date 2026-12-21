@@ -106,20 +106,6 @@ On lines already in memory, grippo parses an anchored pattern sooner than `rg -c
 
 A line with no rule's keyword in it is the cheapest to scrub. A line with keywords that trigger extra rule checks costs more even when nothing needs redacting. See [scrubbing a line](benchmarks.md#scrubbing-a-line).
 
-A line holding terminal colour codes costs about 2.9 times a plain one: `text-coloured` takes 74,807 instructions a line against 25,722 for `text-plain`, down from 106,016 (4.1 times). The secret and PII layers read it through a shadow with each code dropped, then with each code blanked, and every shadow reuses one read of the codes. What's left, from Callgrind on W3's `scrub-coloured` arm:
-
-- The second read of the secret rules, the regexes and keyword scans run again over the blanked shadow (about 9M of the 36.6M a batch the colour adds). Dropping that read is not safe as is: a rule that ends a value at a blank, as the generic API key rule does, matches only where a code next to punctuation became blanks.
-- The text layer reading keys a code wraps, in `pair_spans`, `key_len`, `code_len` and `separator_end` (about 8M). Reading it through the dropped shadow, as the other layers do, would take most of that.
-- Building the shadows and their allocations (about 4M).
-
-Rows more than 1% over v0.5.9, the release consumers upgrade from, in instructions a line:
-
-- The text rows pay for the 0.5.10 leak checks the pair reader runs on every key: reading a key back past a code JSON held in a string writes (leak classes 4, 7 and 20), the check that a quote after a separator closes a key's string (classes 10 and 12), and the comma lookahead for the next key (classes 2 and 13).
-  - `text-keyword-dense` +6.25% (194,803 against 183,341), `text-url` +5.83% (49,776 against 47,033), `text-url-password` +4.16%, `text-keyword` +2.85%, `text-typographic` +1.61%, `logfp-numbers` +1.22%.
-  - The `net` command rows, from `net-use-none-warm` +4.46% and `net-use-command-warm` +3.49% down to `net-user-command-cold` +1.04%: 18 rows, each line read by the same pair reader.
-- The JSON field rows pay for the check for a credential word before `:` or `=` in a field name (classes 6 and 14): `json1k-clean` +3.07% (117,155 against 113,665), `field-path` +2.50%, `json200-clean` +1.88%, `argument-path` +1.33%, `json200-secret` +1.22%.
-- W4's `copy` arm, +2.56% against 88f206f3e, 23,286 instructions a batch of 909,558. It runs no scrub code, but its loop is one closure with the scrub arms, which points at how that closure compiled. No profile confirms it yet.
-
 ## Whole workloads
 
 Scrubbing is most of the work in a syslog receiver, and in a JSON loader typing and building the row costs more than parsing it. See [whole workloads, in instructions](benchmarks.md#whole-workloads-in-instructions) for each workload.
