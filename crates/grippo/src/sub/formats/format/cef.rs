@@ -57,7 +57,7 @@ impl Cef {
         let signature = Signature::builder()
             .anchored(["CEF:"])
             .after_codes(true)
-            .verify(|span, _| header_fits(&coloured::header_window(span)))
+            .verify(|span, _| coloured::fits(span, clean_end, header_fits))
             .build()
             .unwrap_or_else(|_| unreachable!("invariant: `CEF:` is a non-empty literal"));
         Self { signature }
@@ -84,6 +84,12 @@ fn header_ends(span: &[u8]) -> Option<[usize; 7]> {
         }
     }
     Some(ends)
+}
+
+/// The length of the plain prefix of `record` that holds the seven pipes of
+/// a header, `None` when a control sequence comes first.
+fn clean_end(record: &[u8]) -> Option<usize> {
+    coloured::clean_pipe(record, 4, 7).map(|pipe| pipe + 1)
 }
 
 /// Whether `window`, a record's [`coloured::header_window`], holds the seven
@@ -720,6 +726,27 @@ mod tests {
             let line = [&b"CEF:0|"[..], &vec![b'v'; vendor], b"|p|1|e|n|5|a=1"].concat();
             assert_eq!(coloured::read_outcome(&parser, &line).0, ended, "{vendor}");
             coloured::assert_codes_change_nothing(&parser, &line, 4);
+        }
+    }
+
+    /// A header read from the plain prefix that holds it is the header the
+    /// whole window gives, with a code at any byte, for headers that end
+    /// before and at the cap and for ones with an escape in them.
+    #[test]
+    fn a_quick_look_at_a_header_is_the_whole_look() {
+        let last = coloured::HEADER_MAX - 17;
+        for vendor in [0, 1, 200, last - 1, last, last + 1] {
+            let line = [&b"CEF:0|"[..], &vec![b'v'; vendor], b"|p|1|e|n|5|a=1"].concat();
+            coloured::assert_quick_look_is_whole(&line, 4, clean_end, header_fits);
+            coloured::assert_fits_is_the_window(&line, 4, clean_end, header_fits);
+        }
+        for line in [
+            &b"CEF:0|V\\|P|1|E|n|5|a=1"[..],
+            b"CEF:0|V\\\\|P|1|E|n|5|a=1",
+            b"CEF:0|V|P|1|E|n|5",
+        ] {
+            coloured::assert_quick_look_is_whole(line, 4, clean_end, header_fits);
+            coloured::assert_fits_is_the_window(line, 4, clean_end, header_fits);
         }
     }
 

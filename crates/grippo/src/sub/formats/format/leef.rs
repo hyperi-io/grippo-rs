@@ -63,11 +63,22 @@ impl Leef {
         let signature = Signature::builder()
             .anchored(["LEEF:"])
             .after_codes(true)
-            .verify(|span, _| header_fits(&coloured::header_window(span)))
+            .verify(|span, _| coloured::fits(span, clean_end, header_fits))
             .build()
             .unwrap_or_else(|_| unreachable!("invariant: `LEEF:` is a non-empty literal"));
         Self { signature }
     }
+}
+
+/// The length of the plain prefix of `record` that holds all a header read
+/// needs, its five pipes and for a 2.0 header the sixth, `None` when a control
+/// sequence comes first or a 2.0 header has no sixth pipe in the cap.
+fn clean_end(record: &[u8]) -> Option<usize> {
+    let fifth = coloured::clean_pipe(record, 5, 5)?;
+    if record.get(5) != Some(&b'2') {
+        return Some(fifth + 1);
+    }
+    coloured::clean_pipe(record, fifth + 1, 1).map(|sixth| sixth + 1)
 }
 
 /// Whether `window`, a record's [`coloured::header_window`], holds a header
@@ -245,7 +256,7 @@ impl Parser for Leef {
             let sep = if input.is_empty() {
                 Separator::of('\t')
             } else {
-                attribute_separator(&coloured::header_window(input))?
+                coloured::header_with(input, clean_end, attribute_separator)?
             };
             if sep.find(value).is_some() || matches!(value.last(), Some(b'\n' | b'\r')) {
                 return None;
@@ -646,6 +657,38 @@ mod tests {
             );
             coloured::assert_codes_change_nothing(&parser, &fits, 5);
             coloured::assert_codes_change_nothing(&parser, &over, 5);
+        }
+    }
+
+    /// A header read from the plain prefix that holds it is the header the
+    /// whole window gives, with a code at any byte, for headers that end
+    /// before and at the cap, for 1.0 and 2.0, and for the separator an edit
+    /// reads from it.
+    #[test]
+    fn a_quick_look_at_a_header_is_the_whole_look() {
+        let sep = |w: &[u8]| attribute_separator(w).map(|s| s.as_bytes().to_vec());
+        let last = coloured::HEADER_MAX - 17;
+        for vendor in [0, 1, 200, last - 1, last, last + 1] {
+            for (head, tail) in [
+                (&b"LEEF:1.0|"[..], &b"|P|1|E|a=1"[..]),
+                (b"LEEF:2.0|", b"|P|1|E|^|a=1^b=2"),
+                (b"LEEF:2.0|", b"|P|1|E|a\\=1|b"),
+            ] {
+                let line = [head, &vec![b'v'; vendor], tail].concat();
+                coloured::assert_quick_look_is_whole(&line, 5, clean_end, header_fits);
+                coloured::assert_fits_is_the_window(&line, 5, clean_end, header_fits);
+                coloured::assert_quick_look_is_whole(&line, 5, clean_end, sep);
+            }
+        }
+        for line in [
+            &b"LEEF:1.0|V\\|P|1|E|a=1"[..],
+            b"LEEF:1.0|V\\\\|P|1|E|a=1",
+            b"LEEF:1.0|V|P|1|E",
+            b"LEEF:2.0|V|P|1|E|a=1\tb=x|y",
+        ] {
+            coloured::assert_quick_look_is_whole(line, 5, clean_end, header_fits);
+            coloured::assert_fits_is_the_window(line, 5, clean_end, header_fits);
+            coloured::assert_quick_look_is_whole(line, 5, clean_end, sep);
         }
     }
 

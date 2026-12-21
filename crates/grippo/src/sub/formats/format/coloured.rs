@@ -22,7 +22,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use memchr::memchr;
+use memchr::{memchr, memchr3};
 
 pub(super) use crate::sub::core::terminal::HEADER_MAX;
 use crate::sub::core::terminal::{
@@ -158,6 +158,62 @@ pub(super) fn header_window(record: &[u8]) -> Cow<'_, [u8]> {
     }
 }
 
+/// Where the `n`th unescaped `|` of `span`, a record that opens with its
+/// marker, is at or after `from`, when the bytes up to it hold no `ESC`, so they
+/// read the same with the control sequences out as they do as written. `None`
+/// when `span` opens with an `ESC`, one comes first, a backslash is followed by
+/// one, or the pipe isn't in the first [`HEADER_MAX`] bytes. One search for
+/// `|`, `\` or `ESC` crosses a field.
+pub(super) fn clean_pipe(span: &[u8], from: usize, n: usize) -> Option<usize> {
+    if span.first() == Some(&ESC) {
+        return None;
+    }
+    let span = &span[..span.len().min(HEADER_MAX)];
+    let (mut found, mut i) = (0, from);
+    loop {
+        let at = i + memchr3(b'|', b'\\', ESC, span.get(i..)?)?;
+        match span[at] {
+            b'|' => {
+                found += 1;
+                if found == n {
+                    return Some(at);
+                }
+                i = at + 1;
+            }
+            b'\\' if span.get(at + 1) != Some(&ESC) => i = at + 2,
+            _ => return None,
+        }
+    }
+}
+
+/// What `decide` makes of the [`header_window`] of `record`. A reader of a
+/// header stops at the last byte it needs, so when `clean_end` gives the length
+/// of a prefix that holds what `decide` reads and no `ESC`, `decide` of the
+/// prefix is what it makes of the window, and the window isn't built. A plain
+/// record with a short header costs the walk that finds its pipes.
+pub(super) fn header_with<R>(
+    record: &[u8],
+    clean_end: impl Fn(&[u8]) -> Option<usize>,
+    decide: impl Fn(&[u8]) -> R,
+) -> R {
+    let Some(end) = clean_end(record) else {
+        return decide(&header_window(record));
+    };
+    decide(&record[..end])
+}
+
+/// Whether the [`header_window`] of `record` holds a header `header_fits`
+/// takes. `clean_end` finding the header's pipes in a plain prefix says so
+/// without reading them again: a header with every pipe it needs is one the
+/// format reads. Otherwise `header_fits` reads the window.
+pub(super) fn fits(
+    record: &[u8],
+    clean_end: impl Fn(&[u8]) -> Option<usize>,
+    header_fits: impl Fn(&[u8]) -> bool,
+) -> bool {
+    clean_end(record).is_some() || header_fits(&header_window(record))
+}
+
 /// Whether `input` opens with `F`'s marker, after any control sequences but
 /// not among them, and its [`header_window`] holds a header `F` reads.
 fn opens_with<F: Coloured>(input: &[u8]) -> bool {
@@ -278,6 +334,53 @@ pub(super) fn colourings(rec: &[u8], attrs_at: usize) -> Vec<(&'static str, Vec<
             .concat(),
         ),
     ]
+}
+
+/// What `decide` makes of `line`, with a control sequence put before each byte
+/// of it in turn and at its end except inside the `marker` that opens it, is
+/// what it makes of the line's [`header_window`], whether [`header_with`] reads
+/// a prefix of the line instead of the window or not.
+#[cfg(test)]
+pub(super) fn assert_quick_look_is_whole<R: PartialEq + std::fmt::Debug>(
+    line: &[u8],
+    marker: usize,
+    clean_end: impl Fn(&[u8]) -> Option<usize>,
+    decide: impl Fn(&[u8]) -> R,
+) {
+    for code in [&b""[..], b"\x1b[1m", b"\x1b[0;31m\x1b[K"] {
+        for at in (0..=line.len()).filter(|&at| at == 0 || at >= marker) {
+            let coded = [&line[..at], code, &line[at..]].concat();
+            assert_eq!(
+                header_with(&coded, &clean_end, &decide),
+                decide(&header_window(&coded)),
+                "{}",
+                String::from_utf8_lossy(&coded).escape_debug()
+            );
+        }
+    }
+}
+
+/// [`fits`] of `line`, with a control sequence put before each byte of it in
+/// turn and at its end except inside the `marker` that opens it, is what
+/// `header_fits` makes of its [`header_window`].
+#[cfg(test)]
+pub(super) fn assert_fits_is_the_window(
+    line: &[u8],
+    marker: usize,
+    clean_end: impl Fn(&[u8]) -> Option<usize>,
+    header_fits: impl Fn(&[u8]) -> bool,
+) {
+    for code in [&b""[..], b"\x1b[1m", b"\x1b[0;31m\x1b[K"] {
+        for at in (0..=line.len()).filter(|&at| at == 0 || at >= marker) {
+            let coded = [&line[..at], code, &line[at..]].concat();
+            assert_eq!(
+                fits(&coded, &clean_end, &header_fits),
+                header_fits(&header_window(&coded)),
+                "{}",
+                String::from_utf8_lossy(&coded).escape_debug()
+            );
+        }
+    }
 }
 
 /// What `parser` reads of `line`: how the read ended and the fields it wrote.
