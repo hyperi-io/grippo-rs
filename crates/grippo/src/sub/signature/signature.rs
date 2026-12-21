@@ -838,7 +838,6 @@ struct Meta {
     specificity: Specificity,
     priority: u8,
     has_any_of: bool,
-    folded: bool,
     verify_cap: Option<u8>,
     /// Report each `any_of` hit, from [`SignatureScratch::hits`].
     every_hit: bool,
@@ -1302,7 +1301,6 @@ impl SignatureSet {
                 specificity: sig.specificity,
                 priority: sig.priority,
                 has_any_of,
-                folded: sig.folded,
                 verify_cap: sig.verify_cap,
                 every_hit: every,
                 need,
