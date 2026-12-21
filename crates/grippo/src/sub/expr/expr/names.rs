@@ -14,7 +14,7 @@ use std::ops::Range;
 
 use crate::sub::core::ErrorClass;
 
-use super::lex::{self, Braces, Tok, Token, message_brace};
+use super::lex::{self, Braces, Tok, Token, dotted_run};
 use super::parse::{RefusalError, is_name, length_refusal};
 use crate::sub::expr::path::Path;
 
@@ -235,6 +235,8 @@ fn scan<'a>(text: &'a str, tokens: &[Token<'a>], fields: &mut Fields) -> Vec<Cal
     let mut depth = 0;
     let mut counts = None;
     let mut braces = Braces::default();
+    // The roots before this token are in a run of names with no message after.
+    let mut plain_until = 0;
     let mut i = 0;
     while let Some(token) = tokens.get(i) {
         braces.note(tokens, text, i);
@@ -269,12 +271,18 @@ fn scan<'a>(text: &'a str, tokens: &[Token<'a>], fields: &mut Fields) -> Vec<Cal
             // After a dot on none, as in `.a`, it's cel's absolute name, a
             // field whatever a comprehension binds.
             tok if is_name(tok) && !member(tokens, text, i) => {
-                // A message's type name, `a.b` of `a.b{}`, is no field.
+                // A message's type name, `a.b` of `a.b{}`, is no field, a reserved
+                // word in it or not. A run found plain holds no message from
+                // any root in it, so it is looked at once.
                 if let Tok::Ident(_) = tok
-                    && let Some(brace) = message_brace(tokens, i, text.as_bytes())
+                    && i >= plain_until
                 {
-                    i = brace;
-                    continue;
+                    let run = dotted_run(tokens, i, text.as_bytes());
+                    if run.message {
+                        i = run.end;
+                        continue;
+                    }
+                    plain_until = run.end;
                 }
                 let absolute = i > 0 && tokens[i - 1].tok == Tok::Dot;
                 let bound = if absolute { None } else { Some(&bound) };
@@ -566,6 +574,10 @@ mod tests {
             // Text cel's parser refuses is read from its tokens.
             ("pkg.Msg{`a-b`: x} +", &["x"], &[]),
             ("pkg.Msg{a: 1, c: y} ==", &["y"], &[]),
+            // A reserved word in a type name ends no message type.
+            ("pkg.as.Msg{a: x} +", &["x"], &[]),
+            ("pkg.in.Msg{`a-b`: x} +", &["x"], &[]),
+            ("a.true.b{c: d} ==", &["d"], &[]),
         ]);
     }
 

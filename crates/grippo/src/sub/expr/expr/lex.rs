@@ -11,8 +11,6 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use super::parse::RESERVED;
-
 /// One token and the byte range of the text it was read from.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Token<'a> {
@@ -88,28 +86,34 @@ pub(super) fn tokens(text: &str) -> Result<Vec<Token<'_>>, LexError> {
     lexed.error.map_or(Ok(lexed.tokens), Err)
 }
 
-/// The index of the `{` that follows the tokens from `at` when they are a
-/// message's type name, `Ident(.Ident)*`, as in `a.b.c{}`. A reserved word ends
-/// the name, as it ends a field path in `names()`, so no run of tokens is
-/// looked at once for the name and again for each path in it.
+/// A run of names joined by dots, `Ident(.Ident)*`, as in `a.b.c`.
+pub(super) struct DottedRun {
+    /// The index of the token after the run.
+    pub(super) end: usize,
+    /// Whether a `{` follows it, which makes the run a message's type name,
+    /// reserved words in it or not.
+    pub(super) message: bool,
+}
+
+/// The run of names from the identifier at `at`.
 #[inline]
-pub(super) fn message_brace(tokens: &[Token<'_>], at: usize, bytes: &[u8]) -> Option<usize> {
+pub(super) fn dotted_run(tokens: &[Token<'_>], at: usize, bytes: &[u8]) -> DottedRun {
     let mut end = at + 1;
     while let Some(
         [
             Token { tok: Tok::Dot, .. },
             Token {
-                tok: Tok::Ident(part),
-                ..
+                tok: Tok::Ident(_), ..
             },
         ],
     ) = tokens.get(end..end + 2)
-        && !RESERVED.contains(part)
     {
         end += 2;
     }
-    let brace = tokens.get(end)?;
-    (brace.tok == Tok::Other && bytes[brace.span.start] == b'{').then_some(end)
+    let message = tokens
+        .get(end)
+        .is_some_and(|t| t.tok == Tok::Other && bytes[t.span.start] == b'{');
+    DottedRun { end, message }
 }
 
 /// The `{` of a text still open, each a message literal's or a map's.

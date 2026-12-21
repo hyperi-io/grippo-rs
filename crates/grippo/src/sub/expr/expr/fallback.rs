@@ -28,7 +28,7 @@ use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visit
 
 use crate::sub::expr::record::{Miss, Record};
 
-use super::lex::{self, Braces, Lexed, Tok, Token, message_brace};
+use super::lex::{self, Braces, Lexed, Tok, Token, dotted_run};
 use super::names::names;
 use super::parse::{Ast, Path, RESERVED, RefusalError, TOO_CHAINED};
 use super::program::{FRAME, Frame, Lower, Node, Options, Outcome, Program, parse_class};
@@ -187,9 +187,11 @@ pub(super) fn chained_past_limit(lexed: &Lexed<'_>) -> bool {
             }
             // A term that starts with `Ident(.Ident)*{` is a message, so jump to its `{`.
             Tok::Ident(_) if !after_value && !was_selecting => {
-                match message_brace(tokens, at - 1, bytes) {
-                    Some(brace) => at = brace,
-                    None => value = true,
+                let run = dotted_run(tokens, at - 1, bytes);
+                if run.message {
+                    at = run.end;
+                } else {
+                    value = true;
                 }
             }
             Tok::Ident(_)

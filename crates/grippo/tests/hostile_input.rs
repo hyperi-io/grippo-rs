@@ -1516,7 +1516,7 @@ fn none_broke(broke: &[String]) {
 /// instructions stay linear in malformed text too. The rows broken.
 #[cfg(feature = "expr")]
 fn names_grow_linearly() -> Vec<String> {
-    let named: [(&str, fn(usize) -> String); 9] = [
+    let named: [(&str, fn(usize) -> String); 10] = [
         ("a path through in", |n| format!("a{}", ".in.a".repeat(n))),
         ("a path through true", |n| {
             format!("a{}", ".true.a".repeat(n))
@@ -1531,6 +1531,9 @@ fn names_grow_linearly() -> Vec<String> {
         ("distinct fields tested", |n| terms("x# == 1", n, " && ")),
         ("macros that nest", |n| {
             format!("x{}a{}", ".all(v,x".repeat(n), ")".repeat(n))
+        }),
+        ("a message type through as", |n| {
+            format!("a{}{{b: x}} +", ".as.c".repeat(n))
         }),
     ];
     let mut broke = Vec::new();
