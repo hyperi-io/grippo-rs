@@ -2987,9 +2987,10 @@ fn next_head(text: &str, from: usize, separator: Separator) -> Option<Head> {
         }
         if let Some(end) = separator_end(text, start, key_end, separator) {
             // Only a quote after the separator and its gap can close a string the key sits in. A
-            // key in quotes of its own sits in a string opening before them.
+            // key in quotes of its own closes its own string, so the quote opens its value.
             if may_be_quote(bytes.get(end))
-                && in_quoted_key(text, from, own_open(text, start, quoted, quote), end)
+                && !own_quotes(text, start, quoted, quote)
+                && in_quoted_key(text, from, start, end)
             {
                 continue;
             }
@@ -3022,14 +3023,12 @@ fn in_quoted_key(text: &str, from: usize, start: usize, after: usize) -> bool {
     quoted_key_open(text, from, start, after).is_some()
 }
 
-/// Where a key read back to `start` opens the quotes `quote` closes it with,
-/// `quoted` past them, else `start`.
-fn own_open(text: &str, start: usize, quoted: usize, quote: Option<char>) -> usize {
+/// Whether a key read back to `start` sits in quotes of its own that `quote` closes, opening
+/// before `quoted`.
+fn own_quotes(text: &str, start: usize, quoted: usize, quote: Option<char>) -> bool {
     match (quote, text[..quoted].chars().next_back()) {
-        (Some(quote), Some(open)) if quoted != start || pairs(open, quote) => {
-            quoted - open.len_utf8()
-        }
-        _ => start,
+        (Some(quote), Some(open)) => quoted != start || pairs(open, quote),
+        _ => false,
     }
 }
 

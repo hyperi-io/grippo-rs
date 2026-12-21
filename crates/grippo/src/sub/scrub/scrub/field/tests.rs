@@ -3119,7 +3119,8 @@ fn in_key_string(text: &str, from: usize, start: usize, key_end: usize, end: usi
         .and_then(|q| quoted_key_start(text, from, start, key_end, q, false))
         .unwrap_or(start);
     may_be_quote(text.as_bytes().get(end))
-        && in_quoted_key(text, from, own_open(text, start, quoted, quote), end)
+        && !own_quotes(text, start, quoted, quote)
+        && in_quoted_key(text, from, start, end)
 }
 
 /// A plain `next_head`: every word forward, each tried for a separator after

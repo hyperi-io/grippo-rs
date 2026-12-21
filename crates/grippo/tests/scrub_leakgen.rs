@@ -1316,6 +1316,19 @@ fn class_9_bearer_before_a_spaced_separator_is_a_key() {
     assert!(out.starts_with("Bearer = "), "{out:?}");
 }
 
+/// A quoted credential's value that opens with a separator masks, after a
+/// string-valued member before it too.
+#[test]
+fn class_12_a_quoted_value_opening_with_a_separator_masks() {
+    let [a, _] = SECRETS;
+    for sep in [":", "=", ": ", "\u{ff1a}"] {
+        let input = serde_json::json!({ "s": "x", "password": format!("{sep}{a}") }).to_string();
+        for entry in [Entry::Text, Entry::Json, Entry::Value] {
+            assert_hidden(entry, &input, &[a]);
+        }
+    }
+}
+
 fn shown(case: &Case, broken: &[Broken]) -> String {
     let mut out = format!(
         "term={} form={:?} kq={:?} sep={:?} vq={:?} ansi={:?} container={:?}\n  in:  {:?}",
