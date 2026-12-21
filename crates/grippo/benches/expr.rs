@@ -23,37 +23,15 @@
     reason = "a bench case that fails to build is a bench bug"
 )]
 
-use std::collections::HashMap;
+#[path = "common/cel_interp.rs"]
+mod cel_interp;
+
 use std::hint::black_box;
 
+use cel_interp::json_to_cel;
 use criterion::{Criterion, criterion_group, criterion_main};
 use grippo::expr::{Options, Program, ProgramSet};
 use serde_json::Value as Json;
-
-fn json_to_cel(json: &Json) -> cel::Value {
-    match json {
-        Json::Null => cel::Value::Null,
-        Json::Bool(b) => cel::Value::Bool(*b),
-        Json::Number(n) => n.as_i64().map_or_else(
-            || {
-                n.as_u64().map_or_else(
-                    || cel::Value::Float(n.as_f64().unwrap_or(0.0)),
-                    cel::Value::UInt,
-                )
-            },
-            cel::Value::Int,
-        ),
-        Json::String(s) => cel::Value::String(s.clone().into()),
-        Json::Array(a) => cel::Value::List(a.iter().map(json_to_cel).collect::<Vec<_>>().into()),
-        Json::Object(o) => {
-            let map: HashMap<cel::objects::Key, cel::Value> = o
-                .iter()
-                .map(|(k, v)| (k.clone().into(), json_to_cel(v)))
-                .collect();
-            cel::Value::Map(map.into())
-        }
-    }
-}
 
 /// scalo's tier-2 path: each root read, parsed, converted, then the interpreter.
 fn interp(program: &cel::Program, roots: &[&str], json: &[u8]) -> bool {
