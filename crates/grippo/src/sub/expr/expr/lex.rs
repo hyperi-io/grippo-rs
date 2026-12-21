@@ -86,6 +86,75 @@ pub(super) fn tokens(text: &str) -> Result<Vec<Token<'_>>, LexError> {
     lexed.error.map_or(Ok(lexed.tokens), Err)
 }
 
+/// The index of the `{` that follows the tokens from `at` when they are a
+/// message's type name, `Ident(.Ident)*`, as in `a.b.c{}`.
+#[inline]
+pub(super) fn message_brace(tokens: &[Token<'_>], at: usize, bytes: &[u8]) -> Option<usize> {
+    let mut end = at + 1;
+    while matches!(
+        tokens.get(end..end + 2),
+        Some([
+            Token { tok: Tok::Dot, .. },
+            Token {
+                tok: Tok::Ident(_),
+                ..
+            }
+        ])
+    ) {
+        end += 2;
+    }
+    let brace = tokens.get(end)?;
+    (brace.tok == Tok::Other && bytes[brace.span.start] == b'{').then_some(end)
+}
+
+/// The `{` of a text still open, each a message literal's or a map's.
+#[derive(Default)]
+pub(super) struct Braces(Vec<bool>);
+
+impl Braces {
+    /// Takes in the token at `at`: a `{` opens a message literal's after a
+    /// name, and a map's after anything else, `in` included. A `}` closes the
+    /// last.
+    #[inline]
+    pub(super) fn note(&mut self, tokens: &[Token<'_>], text: &str, at: usize) {
+        match other_byte(tokens, text, at) {
+            Some(b'{') => self.0.push(matches!(
+                at.checked_sub(1).and_then(|j| tokens.get(j)),
+                Some(Token { tok: Tok::Ident(w), .. }) if *w != "in"
+            )),
+            Some(b'}') => {
+                self.0.pop();
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the name at `at`, quoted or not, labels a field of the message
+    /// literal it's in: it follows that literal's `{` or a comma, and a colon
+    /// follows it.
+    #[inline]
+    pub(super) fn labels(&self, tokens: &[Token<'_>], text: &str, at: usize) -> bool {
+        self.0.last() == Some(&true)
+            && matches!(
+                tokens.get(at).map(|t| &t.tok),
+                Some(Tok::Ident(_) | Tok::Quoted(_))
+            )
+            && tokens.get(at + 1).is_some_and(|t| t.tok == Tok::Colon)
+            && at.checked_sub(1).is_some_and(|j| {
+                tokens.get(j).is_some_and(|t| t.tok == Tok::Comma)
+                    || other_byte(tokens, text, j) == Some(b'{')
+            })
+    }
+}
+
+/// The byte of the [`Tok::Other`] at `at`.
+fn other_byte(tokens: &[Token<'_>], text: &str, at: usize) -> Option<u8> {
+    tokens
+        .get(at)
+        .filter(|t| t.tok == Tok::Other)
+        .map(|t| text.as_bytes()[t.span.start])
+}
+
 /// `text` lexed once.
 pub(super) fn lex(text: &str) -> Lexed<'_> {
     let bytes = text.as_bytes();

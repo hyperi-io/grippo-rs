@@ -28,7 +28,7 @@ use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visit
 
 use crate::sub::expr::record::{Miss, Record};
 
-use super::lex::{self, Lexed, Tok, Token};
+use super::lex::{self, Braces, Lexed, Tok, Token, message_brace};
 use super::names::names;
 use super::parse::{Ast, Path, RESERVED, RefusalError, TOO_CHAINED};
 use super::program::{FRAME, Frame, Lower, Node, Options, Outcome, Program, parse_class};
@@ -254,26 +254,6 @@ pub(super) fn chained_past_limit(lexed: &Lexed<'_>) -> bool {
         }
     }
     false
-}
-
-/// The index of the `{` that follows the tokens from `at` when they are a
-/// message's type name, `Ident(.Ident)*`, as in `a.b.c{}`.
-fn message_brace(tokens: &[Token<'_>], at: usize, bytes: &[u8]) -> Option<usize> {
-    let mut end = at + 1;
-    while matches!(
-        tokens.get(end..end + 2),
-        Some([
-            Token { tok: Tok::Dot, .. },
-            Token {
-                tok: Tok::Ident(_),
-                ..
-            }
-        ])
-    ) {
-        end += 2;
-    }
-    let brace = tokens.get(end)?;
-    (brace.tok == Tok::Other && bytes[brace.span.start] == b'{').then_some(end)
 }
 
 /// Why `lexed` can't go to cel's parser, which builds its whole parse tree
@@ -1075,30 +1055,13 @@ fn rewrite<'a>(lexed: &Lexed<'a>, root_presence: bool) -> Option<(Cow<'a, str>, 
         })
         .filter(|v| !taken.contains(&v.as_str()));
     let tok = |i: usize| tokens.get(i).map(|t| &t.tok);
-    let bracket = |i: usize| {
-        tokens
-            .get(i)
-            .filter(|t| t.tok == Tok::Other)
-            .map(|t| lexed.text.as_bytes()[t.span.start])
-    };
-    // Each open `{`, true for a message literal's: `in` is an operator, so a
-    // map follows it, and a name before any other `{` is a message's type.
     // Kept only where a quoted name could be a label.
-    let mut braces: Vec<bool> = Vec::new();
+    let mut braces = Braces::default();
     let (mut out, mut done, mut written) = (String::new(), 0, Vec::new());
     let mut i = 0;
     while i < tokens.len() {
         if any_quoted {
-            match bracket(i) {
-                Some(b'{') => braces.push(matches!(
-                    i.checked_sub(1).and_then(tok),
-                    Some(Tok::Ident(w)) if *w != "in"
-                )),
-                Some(b'}') => {
-                    braces.pop();
-                }
-                _ => {}
-            }
+            braces.note(tokens, text, i);
         }
         // A name after a `.` is a field selected, or a method's, never a root.
         let after_dot = i.checked_sub(1).is_some_and(|j| tok(j) == Some(&Tok::Dot));
@@ -1117,14 +1080,7 @@ fn rewrite<'a>(lexed: &Lexed<'a>, root_presence: bool) -> Option<(Cow<'a, str>, 
             }
             // A quoted label of a message literal, `` m{`a-b`: 1} ``, is cel's
             // field name and no variable.
-            (Some(Tok::Quoted(_)), Some(Tok::Colon), ..)
-                if braces.last() == Some(&true)
-                    && i.checked_sub(1).is_some_and(|j| {
-                        tok(j) == Some(&Tok::Comma) || bracket(j) == Some(b'{')
-                    }) =>
-            {
-                None
-            }
+            (Some(Tok::Quoted(_)), Some(Tok::Colon), ..) if braces.labels(tokens, text, i) => None,
             // A quoted name before `(` is a function's, which cel refuses.
             (Some(Tok::Quoted(name)), next, ..) if !after_dot && next != Some(&Tok::LParen) => {
                 Some((name, 1, Kind::Field))

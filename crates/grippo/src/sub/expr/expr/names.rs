@@ -13,7 +13,7 @@ use std::ops::Range;
 
 use crate::sub::core::ErrorClass;
 
-use super::lex::{self, Tok, Token};
+use super::lex::{self, Braces, Tok, Token, message_brace};
 use super::parse::{RefusalError, is_name, length_refusal};
 use crate::sub::expr::path::Path;
 
@@ -77,7 +77,8 @@ pub struct Call<'a> {
 /// reads and calls. Other text, and every text without the feature, is read
 /// from its tokens, so a form [`super::Program`] refuses reads as well. Each
 /// field the lowering reads is listed too.
-/// Literals and comments hold no names. A variable a comprehension binds,
+/// Literals and comments hold no names, and neither do a message literal's type
+/// name and field labels, as in `pkg.Msg{a: 1}`. A variable a comprehension binds,
 /// the `t` of `tags.exists(t, t == "x")`, is no field, and neither is a
 /// member of a call's result. A macro, such as `has` or `exists`, is listed
 /// as the call it's written as.
@@ -178,9 +179,14 @@ fn scan<'a>(text: &'a str, tokens: &[Token<'a>]) -> Names<'a> {
     // Each bound variable, with the bracket depth inside its call.
     let mut bound: Vec<(&str, usize)> = Vec::new();
     let mut depth = 0;
+    let mut braces = Braces::default();
     let mut i = 0;
     while let Some(token) = tokens.get(i) {
+        braces.note(tokens, text, i);
         match &token.tok {
+            // A field label of a message literal is a name cel reads as one
+            // of the message's, never a field.
+            Tok::Ident(_) | Tok::Quoted(_) if braces.labels(tokens, text, i) => {}
             Tok::LParen => depth += 1,
             Tok::RParen => {
                 bound.retain(|&(_, d)| d != depth);
@@ -208,6 +214,13 @@ fn scan<'a>(text: &'a str, tokens: &[Token<'a>]) -> Names<'a> {
             // After a dot on none, as in `.a`, it's cel's absolute name, a
             // field whatever a comprehension binds.
             tok if is_name(tok) && !member(tokens, text, i) => {
+                // A message's type name, `a.b` of `a.b{}`, is no field.
+                if let Tok::Ident(_) = tok
+                    && let Some(brace) = message_brace(tokens, i, text.as_bytes())
+                {
+                    i = brace;
+                    continue;
+                }
                 let absolute = i > 0 && tokens[i - 1].tok == Tok::Dot;
                 let bound = if absolute { &[][..] } else { &bound[..] };
                 i = field(tokens, i, bound, &mut out.fields);
@@ -455,6 +468,33 @@ mod tests {
             ),
         ];
         check(rows);
+    }
+
+    /// A message literal's type name and field labels are no fields, quoted
+    /// or not, and its values and a map's keys are.
+    #[test]
+    fn a_message_literals_labels_are_no_reads() {
+        check(&[
+            ("pkg.Msg{a: 1}", &[], &[]),
+            ("Msg{a: 1}", &[], &[]),
+            ("pkg.Msg{`a-b`: 1}", &[], &[]),
+            (".pkg.Msg{`a-b`: 1}", &[], &[]),
+            ("a.b.c{x: y}", &["y"], &[]),
+            ("pkg.Msg{a: b, c: d}", &["b", "d"], &[]),
+            ("pkg.Msg{a: 1, `b-c`: 2}", &[], &[]),
+            ("pkg.Msg{a: x ? 1 : 2, `b-c`: 3}", &["x"], &[]),
+            ("pkg.Msg{`a-b`: pkg.Msg{`c-d`: x}}", &["x"], &[]),
+            ("pkg.Msg{`a-b`: `c-d`}", &["c-d"], &[]),
+            ("[pkg.Msg{`a-b`: 1}, `c-d`]", &["c-d"], &[]),
+            ("pkg.Msg{`a-b`: {`c-d`: 1}}", &["c-d"], &[]),
+            ("pkg.Msg{a: size(x)}", &["x"], &[("size", false)]),
+            ("{a: 1}", &["a"], &[]),
+            ("x in {a: 1}", &["x", "a"], &[]),
+            ("x in {`c-d`: 1}", &["x", "c-d"], &[]),
+            // Text cel's parser refuses is read from its tokens.
+            ("pkg.Msg{`a-b`: x} +", &["x"], &[]),
+            ("pkg.Msg{a: 1, c: y} ==", &["y"], &[]),
+        ]);
     }
 
     /// A call by a qualified name cel registers resolves to that name, and

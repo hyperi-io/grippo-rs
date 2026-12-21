@@ -4064,16 +4064,20 @@ fn quoted_and_type_names_read_fields_on_both_engines() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// A backtick-quoted label in a message literal, `` pkg.Msg{`a-b`: 1} ``, is
-/// cel's grammar and no root name, so both engines compile what cel's parser
-/// takes and read only the fields the values name. A quoted key of a map is
-/// still a root name, after an `in` too.
+/// A label in a message literal, `` pkg.Msg{`a-b`: 1} `` or `pkg.Msg{a: 1}`,
+/// is no root name, so both engines compile what cel's parser takes and read
+/// only the fields the values name, and `names()` lists the same fields. A
+/// quoted key of a map is still a root name, after an `in` too.
 #[cfg(feature = "expr-cel")]
 #[test]
 fn a_quoted_message_field_label_is_no_root_name() {
+    use crate::sub::expr::path::Path;
+
     let long = format!("a{}", ".b".repeat(100));
     let qualified = format!("{long}{{`a-b`: 1}}");
     let rows: &[(&str, &[&str], bool)] = &[
+        ("pkg.Msg{a: 1}", &[], true),
+        ("pkg.Msg{a: b, c: d}", &["b", "d"], true),
         ("pkg.Msg{`a-b`: 1}", &[], true),
         (".pkg.Msg{`a-b`: 1}", &[], true),
         (&qualified, &[], true),
@@ -4093,6 +4097,14 @@ fn a_quoted_message_field_label_is_no_root_name() {
             .is_ok();
         if takes != cel_takes_it {
             wrong.push(format!("{text}: cel's parser takes it {takes}"));
+        }
+        let listed = super::names::names(text).map(|n| n.fields);
+        let wanted: Vec<Path> = reads
+            .iter()
+            .map(|r| Path::from_keys([*r]).expect("a valid key"))
+            .collect();
+        if listed.as_ref().ok() != Some(&wanted) {
+            wrong.push(format!("{text}: names() lists {listed:?}, want {wanted:?}"));
         }
         let options = Options::default();
         let with_fallback = Options {
