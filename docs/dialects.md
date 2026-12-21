@@ -8,6 +8,15 @@ The module, its features and where it lives:
 | --- | --- | --- |
 | `grippo::strmatch` | `strmatch`, `backtracking` for lookaround | `crates/grippo/src/sub/strmatch/` |
 
+## Why other languages
+
+You call grippo from Rust or Python, but your patterns and your data come from everywhere:
+
+- People copy regexes and grok patterns from Java, JavaScript, PHP and other projects. grippo runs one as its own engine would, or names what it can't run.
+- Software in every language writes the text you read, and each writes dates, numbers and URLs its own way. So grippo has [Java's date patterns](time.md#java-style-date-patterns), [Java's number readings](convert.md#javas-readings) and [Java's URI rules](uri.md#the-java-reading) too.
+
+So a dialect stays or goes on how many people meet its patterns or its output, not on the language grippo is written in.
+
 ## Java regexes
 
 `StrMatcherBuilder::dialect(Dialect::Java)` reads a regex the way Java does, which the regex crate doesn't. It reads Java's own syntax and turns on `ascii_classes`, `java_line_end`, `java_dot` and `java_empty_matches` together. Replacements are read with `ReplaceSyntax::Java` (see [replacement syntaxes](#replacement-syntaxes)).

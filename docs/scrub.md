@@ -763,6 +763,20 @@ These pass through the default policy.
 - Names that don't end in a credential term past the default list, which holds `dbpass`, `adminpwd`, `authtoken`, `PHPSESSID`, `SECRET_KEY_BASE` and others products use. Add the ones you see through `credential_terms`.
 - A short password flag of a program no bundled command rule reads.
 - A bare key ending in more than four ASCII marks, in a `\`, or in a quote, `,`, `;`, `&`, `/` or bracket, as `(password)=` does.
+- A quoted key holding `=`, as in `"pass=word"=x`.
+- A quoted value after `token:` that prose leads up to, as in `login failed token: "x"`. The same line with `token=x` or `password: "x"` masks.
+
+JSON held in a string is read to a set depth:
+
+- `scrub_json` masks a credential in JSON held up to two strings deep, and misses one three deep. `scrub_text` masks one deep and misses two.
+- A `name` and `value` pair masks in the record itself, but not in JSON held in one of its strings.
+- Python's `repr` of JSON that itself holds JSON leaves the password beside the mask. Scrub the text before you call `repr` on it.
+
+Commands:
+
+- A command logged as a list, such as `["sqlcmd", "-P", "x"]` or `["mysql", "-px"]`, passes, because the command rules read a command line. A long flag in a list, `["--password", "x"]`, masks.
+- The new password after `-z` or `-Z` of `sqlcmd`. The one after `-P` masks.
+- A password piped into `ConvertTo-SecureString`, as in `'x' | ConvertTo-SecureString -AsPlainText -Force`. One given as its argument masks.
 
 ## Separators, escapes and terms
 
