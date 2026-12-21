@@ -5900,8 +5900,12 @@ impl Writes {
 }
 
 impl Enclosure {
-    /// What is open at `to`, a place at or past the last one asked about.
+    /// What is open at `to`. A place before the last one asked about reads again from the
+    /// text's start.
     fn at(&mut self, text: &str, to: usize) -> Enclosed {
+        if to < self.at {
+            *self = Self::default();
+        }
         let bytes = text.as_bytes();
         let from = self.at.min(to);
         for (i, &b) in (from..).zip(&bytes[from..to]) {

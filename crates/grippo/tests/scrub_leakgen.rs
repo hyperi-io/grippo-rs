@@ -1372,6 +1372,20 @@ fn class_15_a_yaml_property_ends_at_its_string() {
     }
 }
 
+/// A key in brackets of its own reads what is open before them, after a code
+/// held in a string between its words too.
+#[test]
+fn class_16_a_bracketed_key_reads_what_is_open_before_it() {
+    for input in [
+        r#"{"msg":"(pass\\u001b[1mword)=S3cret)Value123"}"#,
+        r#"{"msg":"[pass\\u001b[1mword]=S3cret]Value123"}"#,
+    ] {
+        for entry in [Entry::Text, Entry::Json, Entry::Value] {
+            assert_hidden(entry, input, &["Value123"]);
+        }
+    }
+}
+
 fn shown(case: &Case, broken: &[Broken]) -> String {
     let mut out = format!(
         "term={} form={:?} kq={:?} sep={:?} vq={:?} ansi={:?} container={:?}\n  in:  {:?}",
