@@ -1071,8 +1071,10 @@ fn cel_text_is_bounded() {
 
     // Text nested or chained past what cel takes is refused before cel's
     // parser reads it. What reaches the parser costs about 400 bytes a token of
-    // text it refuses (36 MB for 90,000 one-byte tokens) and about 800 bytes a
-    // byte of shallow text it takes (75 MB for 95,000 bytes).
+    // text it refuses (36 MB for 90,000 one-byte tokens), about 380 bytes a
+    // byte of a message's type name (38 MB for 99,999 bytes, which neither
+    // cel-go nor cel-cpp limits) and about 800 bytes a byte of shallow text it
+    // takes (75 MB for 95,000 bytes).
     const CEL_PARSER: usize = 96 << 20;
 
     // Every row but the last is under cel's 100,000 code points, so it gets as
@@ -1113,6 +1115,12 @@ fn cel_text_is_bounded() {
             [&b"a"[..], &repeated(".?b", 30_000, " == 1")].concat(),
             96,
         ),
+        Row::new(
+            "a message type of 49,998 parts",
+            [&b"a"[..], &repeated(".b", 49_998, "{}")].concat(),
+            96,
+        )
+        .floor(CEL_PARSER),
         Row::new(
             "a sum of 11,000 terms",
             [&b"a == "[..], terms("#", 11_000, " + ").as_bytes()].concat(),
@@ -1178,10 +1186,11 @@ fn cel_text_is_bounded() {
             });
             broke.extend(ran.err());
         }
-        let sized: [(&str, fn(usize) -> String); 4] = [
+        let sized: [(&str, fn(usize) -> String); 5] = [
             ("or", |n| terms("a == '#'", n, " || ")),
             ("sum", |n| format!("a == {}", terms("#", n, " + "))),
             ("path", |n| format!("a{} == 1", ".b".repeat(n))),
+            ("message", |n| format!("a{}{{}}", ".b".repeat(n))),
             ("nots", |n| format!("{}true", "!".repeat(n))),
         ];
         for (name, make) in sized {
