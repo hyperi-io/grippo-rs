@@ -529,6 +529,73 @@ fn a_coded_signature_is_anchored_after_leading_control_sequences() {
     assert!(sigs[2].marks(b"\x1b[32m{"));
 }
 
+/// Whether `span` holds five `|` after the control sequences in its first
+/// 4,096 bytes.
+fn header_after_capped_codes(span: &[u8], _: usize) -> bool {
+    header_pipes(crate::sub::core::terminal::after_codes_capped(span), 0)
+}
+
+/// A signature that skips every leading control sequence anchors past any
+/// number of them, and one built `after_codes_capped` anchors past those in the
+/// first 4,096 bytes only, alone, in a set, over several spans and through
+/// `marks` and `could_fire`. The two sit in one set without changing each
+/// other's answer.
+#[test]
+fn a_capped_coded_signature_skips_at_most_the_cap_and_an_uncapped_one_every_code() {
+    let any = Signature::builder()
+        .anchored(["LEEF:"])
+        .after_codes(true)
+        .verify(header_after_codes)
+        .build()
+        .unwrap();
+    let capped = Signature::builder()
+        .anchored(["LEEF:"])
+        .after_codes_capped()
+        .verify(header_after_capped_codes)
+        .build()
+        .unwrap();
+    let sigs = [any, capped];
+    let set = SignatureSet::new(&sigs).unwrap();
+    let alone = |sig: usize| SignatureSet::new([&sigs[sig]]).unwrap();
+    let mut scratch = set.scratch();
+    let head = "LEEF:1.0|a|b|c|d|x=1";
+    // `1 + n * 4` bytes of codes: 4,092, 4,096, 4,100 and 12,000 bytes.
+    for (codes, capped_ok) in [(1023, true), (1024, true), (1025, false), (3000, false)] {
+        let span = format!("{}{head}", "\x1b[1m".repeat(codes));
+        let span = span.as_bytes();
+        let want = [true, capped_ok];
+        let at = format!("{codes} codes, {} bytes", codes * 4);
+        let fired = |found: Vec<SignatureMatch>| {
+            let mut got = [false; 2];
+            for m in &found {
+                got[m.index] = true;
+            }
+            got
+        };
+        let each: Vec<bool> = sigs.iter().map(|s| s.may_match(span)).collect();
+        assert_eq!(each, want, "may_match: {at}");
+        assert_eq!(fired(matches(&set, span, &mut scratch)), want, "set: {at}");
+        let spans: [&[u8]; 2] = [b"zzz", span];
+        assert_eq!(
+            fired(matches_spans(&set, &spans, &mut scratch)),
+            want,
+            "spans: {at}"
+        );
+        for (i, want) in want.into_iter().enumerate() {
+            let one = alone(i);
+            let mut scratch = one.scratch();
+            assert_eq!(
+                !matches(&one, span, &mut scratch).is_empty(),
+                want,
+                "alone {i}: {at}"
+            );
+            assert_eq!(one.could_fire(span), want, "could_fire {i}: {at}");
+            assert_eq!(sigs[i].marks(span), want, "marks {i}: {at}");
+        }
+        assert!(set.could_fire(span), "could_fire: {at}");
+    }
+}
+
 /// Accepts a hit at offset 4 and nowhere else.
 fn only_at_four(_: &[u8], at: usize) -> bool {
     at == 4

@@ -56,7 +56,7 @@ impl Cef {
     pub fn new() -> Self {
         let signature = Signature::builder()
             .anchored(["CEF:"])
-            .after_codes(true)
+            .after_codes_capped()
             .verify(|span, _| coloured::fits(span, clean_end, header_fits))
             .build()
             .unwrap_or_else(|_| unreachable!("invariant: `CEF:` is a non-empty literal"));

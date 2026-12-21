@@ -62,7 +62,7 @@ impl Leef {
     pub fn new() -> Self {
         let signature = Signature::builder()
             .anchored(["LEEF:"])
-            .after_codes(true)
+            .after_codes_capped()
             .verify(|span, _| coloured::fits(span, clean_end, header_fits))
             .build()
             .unwrap_or_else(|_| unreachable!("invariant: `LEEF:` is a non-empty literal"));

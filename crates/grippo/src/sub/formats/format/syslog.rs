@@ -1661,6 +1661,33 @@ mod tests {
         assert_eq!(get(&fields, "pri"), Some("134"));
     }
 
+    /// The reader skips every code that opens a line, however many, so both
+    /// signatures say the line may match whenever it reads: the cap on a CEF
+    /// or LEEF header's codes doesn't bind syslog.
+    #[test]
+    fn a_run_of_codes_before_a_header_is_accepted_as_far_as_it_is_read() {
+        let parser = Syslog::new();
+        for codes in [1, 1024, 1025, 3000] {
+            for header in ["<13>message", "<134>Oct 30 16:05:55 fw01 app: x"] {
+                let line = format!("{}{header}", "\x1b[1m".repeat(codes));
+                let (parsed, fields) = parse(&line);
+                assert!(
+                    !matches!(parsed, Ok(Parsed::NoMatch)),
+                    "{codes} codes, {header}: {parsed:?}"
+                );
+                assert!(get(&fields, "pri").is_some(), "{codes} codes, {header}");
+                assert!(
+                    parser.signature().may_match(line.as_bytes()),
+                    "signature, {codes} codes, {header}"
+                );
+                assert!(
+                    parser.body_signature().may_match(line.as_bytes()),
+                    "body, {codes} codes, {header}"
+                );
+            }
+        }
+    }
+
     fn parse(line: &str) -> (Result<Parsed, ParseError>, Vec<(String, String)>) {
         let mut out = Fields::new();
         let p = Syslog::new().parse(line.as_bytes(), &mut out);
