@@ -31,7 +31,7 @@ use std::fmt::Write as _;
 use std::sync::LazyLock;
 
 use grippo::scrub::field::SENSITIVE_FIELDS;
-use grippo::scrub::{FindKind, Report, ScrubScratch, Scrubber};
+use grippo::scrub::{FindKind, Redaction, Report, ScrubRules, ScrubScratch, Scrubber};
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::{Config, FailurePersistence, TestRunner};
@@ -831,11 +831,6 @@ impl Case {
             return false;
         }
         let prose = PROSE.contains(&self.term);
-        // Credentials it doesn't find: a prose word with a blank after a
-        // quoted key's inner `:`, as `{"my pass: word":"x"}` has.
-        if self.form == Form::InnerColonBlank && prose {
-            return false;
-        }
         // Layers: a prose `key:` keeps its value after an ordinary word.
         !(prose
             && !joined(self.form)
@@ -1444,6 +1439,75 @@ fn class_20_a_long_held_code_reads_as_any_code() {
     }
 }
 
+/// A quoted key's string opens no further back than the string bounding it,
+/// so an apostrophe in another member never pairs with one after the key.
+#[test]
+fn class_21_a_quoted_key_opens_inside_its_own_string() {
+    let [a, _] = SECRETS;
+    for (input, kept) in [
+        (
+            format!(r#"{{"a":"it's","m":"password={a}","n":"'=bar"}}"#),
+            "'=bar",
+        ),
+        (
+            format!(r#"{{"a": "user's", "b": "password:{a}", "c": "foo':keep"}}"#),
+            "foo':keep",
+        ),
+    ] {
+        assert_hidden(Entry::Text, &input, &[a]);
+        assert!(scrubbed(Entry::Text, &input).contains(kept), "{input:?}");
+    }
+}
+
+/// A key in quotes of one kind inside a string of another reads the string
+/// as its key, so the member's value masks.
+#[test]
+fn class_22_a_key_quoted_inside_another_string_masks_its_member() {
+    let [a, _] = SECRETS;
+    for input in [
+        format!(r#"{{"a 'password':":"{a}"}}"#),
+        format!(r#"prefix {{"'password':":"{a}"}}"#),
+    ] {
+        assert_hidden(Entry::Text, &input, &[a]);
+    }
+}
+
+/// A structured name holding a separator reads the whole run before it, a
+/// multi-word, quoted, bracketed, punctuated or qualified name included.
+#[test]
+fn class_23_a_structured_name_reads_the_run_before_its_separator() {
+    let [a, _] = SECRETS;
+    for key in [
+        "API Key:prod",
+        "'password':x",
+        "[password]:x",
+        "cfg.password:x",
+        "password!:x",
+    ] {
+        let input = serde_json::json!({ key: a }).to_string();
+        for entry in [Entry::Json, Entry::Value] {
+            assert_hidden(entry, &input, &[a]);
+        }
+    }
+}
+
+/// A value in `\\\"` quotes left open in a JSON string masks to that
+/// string's close.
+#[test]
+fn class_24_an_open_held_twice_value_masks_to_its_string() {
+    let [a, b] = SECRETS;
+    let input = format!(r#"{{"outer":"\"{{\\\"password\\\":\\\"{a} {b}\""}}"#);
+    assert_hidden(Entry::Text, &input, &SECRETS);
+}
+
+/// A held code whose final byte is `[` reads as a code.
+#[test]
+fn class_25_a_held_code_ending_in_a_bracket_reads_as_one() {
+    let [a, _] = SECRETS;
+    let input = format!(r#"{{"msg":"password\\u001b[1[={a}"}}"#);
+    assert_hidden(Entry::Text, &input, &[a]);
+}
+
 fn shown(case: &Case, broken: &[Broken]) -> String {
     let mut out = format!(
         "term={} form={:?} kq={:?} sep={:?} vq={:?} ansi={:?} container={:?}\n  in:  {:?}",
@@ -1517,6 +1581,179 @@ fn hostile_record(junk: &str, wrap: u8) -> String {
         1 => serde_json::json!({ "m": junk }).to_string(),
         2 => serde_json::json!({ junk: "v" }).to_string(),
         _ => serde_json::json!({ "password": junk }).to_string(),
+    }
+}
+
+/// Pieces that repeat into lines with many keys, quotes, brackets and
+/// backslashes, for the linear-time property.
+const REPEATED: &[&str] = &[
+    "(pass\\u001b[1mword)=x ",
+    "(pass\\\\u001b[1mword)=x ",
+    "(password)=x ",
+    "[token]: y ",
+    "\"password\": \"x\", ",
+    "pass\\\\u001b[1mword=x ",
+    "'a b' ",
+    "\"",
+    "\\\\",
+    "\\\"",
+    "password: &a ",
+    "x,",
+    "(",
+    "[",
+    "password=\\\\\" ",
+    "\"k\": 1, ",
+];
+
+/// The time `scrub` takes on `text`, the least of three runs.
+fn least_time(text: &str, scrub: &mut impl FnMut(&str)) -> std::time::Duration {
+    (0..3)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            scrub(text);
+            start.elapsed()
+        })
+        .min()
+        .unwrap_or_default()
+}
+
+/// A JSON object with `key` set to `value` between two plain members, laid
+/// out on one line, pretty-printed, or broken only before the last member.
+fn between_siblings(key: &str, value: &str, layout: u8) -> String {
+    let (key, value) = (
+        serde_json::to_string(key).unwrap(),
+        serde_json::to_string(value).unwrap(),
+    );
+    match layout {
+        0 => format!(r#"{{"a":"keep a",{key}:{value},"z":"keep z"}}"#),
+        1 => format!("{{\n  \"a\": \"keep a\",\n  {key}: {value},\n  \"z\": \"keep z\"\n}}"),
+        _ => format!("{{\"a\":\"keep a\",{key}:{value},\n  \"z\": \"keep z\"}}"),
+    }
+}
+
+/// What `entries` report per rule, the redacted and observed counts as one.
+fn finds(report: &Report) -> BTreeMap<String, u32> {
+    let mut out = BTreeMap::new();
+    for entry in report.entries() {
+        if matches!(entry.kind, FindKind::Redacted | FindKind::Observed) {
+            *out.entry(entry.rule.to_owned()).or_default() += entry.count;
+        }
+    }
+    out
+}
+
+/// Whether `more` counts at least `less` for every rule `less` counts.
+fn covers(more: &BTreeMap<String, u32>, less: &BTreeMap<String, u32>) -> bool {
+    less.iter()
+        .all(|(rule, n)| more.get(rule).is_some_and(|m| m >= n))
+}
+
+/// The bundled rules under [`Redaction::Observe`].
+static OBSERVER: LazyLock<Scrubber> = LazyLock::new(|| {
+    ScrubRules::bundled()
+        .and_then(|rules| rules.policy().redaction(Redaction::Observe).build())
+        .unwrap()
+});
+
+proptest! {
+    #![proptest_config(Config {
+        cases: 24,
+        failure_persistence: None::<Box<dyn FailurePersistence>>,
+        ..Config::default()
+    })]
+
+    /// A line repeating one unit of keys, quotes, brackets and backslashes
+    /// costs about eight times as much at eight times the length.
+    #[test]
+    fn a_repeated_unit_scrubs_in_linear_time(
+        parts in proptest::collection::vec(proptest::sample::select(REPEATED), 1..5),
+        wrap in 0u8..2,
+    ) {
+        let unit = parts.concat();
+        let n = 1 + 4096 / unit.len();
+        let short = hostile_record(&unit.repeat(n), wrap);
+        let long = hostile_record(&unit.repeat(8 * n), wrap);
+        let s = &*SCRUBBER;
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        let mut text = |t: &str| {
+            report.clear();
+            let _ = s.scrub_text_with(t.as_bytes(), &mut scratch, &mut report);
+        };
+        let ratio = least_time(&long, &mut text).as_secs_f64()
+            / least_time(&short, &mut text).as_secs_f64().max(1e-6);
+        prop_assert!(ratio < 24.0, "x{ratio:.1} at 8x the length: {unit:?}");
+    }
+
+}
+
+proptest! {
+    #![proptest_config(Config {
+        cases: 1024,
+        failure_persistence: None::<Box<dyn FailurePersistence>>,
+        ..Config::default()
+    })]
+
+    /// Masking a credential, a member or a pair in another member's text,
+    /// never changes the members beside it, and the record stays JSON, however
+    /// it is laid out.
+    #[test]
+    fn a_mask_never_reaches_another_member(
+        term in proptest::sample::select(SENSITIVE_FIELDS),
+        parts in proptest::collection::vec(prop_oneof![
+            1 => hostile_piece(),
+            3 => proptest::sample::select(&["&a ", "!t ", "&a", "\n  ", "\n", "password: ", "| ", "\\\"", "'", ",\n"][..]).prop_map(str::to_owned),
+        ], 0..4),
+        layout in 0u8..3,
+        in_text in any::<bool>(),
+    ) {
+        // The credential as a member, or as a pair in the text of another member's value.
+        let input = if in_text {
+            between_siblings("msg", &format!("{term}: {}", parts.concat()), layout)
+        } else {
+            between_siblings(term, &parts.concat(), layout)
+        };
+        let s = &*SCRUBBER;
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        for entry in [Entry::Text, Entry::Json] {
+            let out = match entry {
+                Entry::Text => s.scrub_text_with(input.as_bytes(), &mut scratch, &mut report),
+                _ => s.scrub_json_with(input.as_bytes(), &mut scratch, &mut report),
+            }
+            .unwrap_or_else(|| input.as_bytes().to_vec());
+            let value: Value = serde_json::from_slice(&out).map_err(|e| {
+                TestCaseError::fail(format!("{entry:?} breaks the JSON ({e}): {input:?} -> {:?}", String::from_utf8_lossy(&out)))
+            })?;
+            prop_assert_eq!(&value["a"], "keep a", "{:?}: {:?}", entry, input);
+            prop_assert_eq!(&value["z"], "keep z", "{:?}: {:?}", entry, input);
+        }
+    }
+
+    /// Observing a record reports every find masking it does, a name holding
+    /// one included. It may report more: an observed value is still read by
+    /// the other layers, where a mask would have hidden what they find.
+    #[test]
+    fn observing_reports_what_masking_finds(
+        parts in proptest::collection::vec(prop_oneof![
+            4 => hostile_piece(),
+            1 => proptest::sample::select(&["bob@example.com", "4111 1111 1111 1111", " "][..]).prop_map(str::to_owned),
+        ], 1..10),
+        wrap in 0u8..4,
+    ) {
+        let input = hostile_record(&parts.concat(), wrap);
+        let (mask, observe) = (&*SCRUBBER, &*OBSERVER);
+        let (mut scratch, mut masked, mut observed) = (mask.scratch(), mask.report(), observe.report());
+        let _ = mask.scrub_text_with(input.as_bytes(), &mut scratch, &mut masked);
+        let _ = observe.scrub_text_with(input.as_bytes(), &mut scratch, &mut observed);
+        prop_assert!(covers(&finds(&observed), &finds(&masked)), "text: {:?}: {:?} against {:?}", input, finds(&observed), finds(&masked));
+        if wrap > 0 {
+            let value: Value = serde_json::from_str(&input).unwrap();
+            let (mut a, mut b) = (value.clone(), value);
+            masked.clear();
+            observed.clear();
+            mask.scrub_value_with(&mut a, &mut scratch, &mut masked);
+            observe.scrub_value_with(&mut b, &mut scratch, &mut observed);
+            prop_assert!(covers(&finds(&observed), &finds(&masked)), "value: {:?}: {:?} against {:?}", input, finds(&observed), finds(&masked));
+        }
     }
 }
 
