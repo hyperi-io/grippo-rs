@@ -53,6 +53,7 @@ use super::prefix::{Fold, Prefixes};
 use super::written::Written;
 use super::{Role, ScrubError};
 use crate::sub::core::space::{json_space, skip_space};
+use crate::sub::core::terminal::{is_final, is_intermediate, is_param, sequence_len};
 use crate::sub::kernel::kernel::lower::{FOLD_BYTES, lower_part};
 pub(super) use skeleton::{
     BlankCache, Codes, Form, Shadowed, into_shadow, is_mark, out_of_shadow, shadows,
@@ -3838,33 +3839,41 @@ fn trim_gap_end(text: &str, gap: fn(char) -> bool) -> &str {
     }
 }
 
-/// The most parameter and intermediate bytes [`doubled_code_before`] reads.
-const DOUBLED_CODE_PARAMS: usize = 16;
+/// The longest code [`doubled_code_before`] reads back, its `\\` aside, in bytes: room for a
+/// 24-bit colour pair's parameters.
+const DOUBLED_CODE_MAX: usize = 64;
+
+/// Whether `before` and `last` can end a control sequence: a final byte after a parameter or
+/// intermediate byte or the `[` that opens it.
+const fn may_end_code(before: u8, last: u8) -> bool {
+    is_final(last) && (is_param(before) || is_intermediate(before) || before == b'[')
+}
 
 /// The length of a `\u001b[` code ending `bytes` that JSON held in a string writes with 2, 4 or
-/// 8 `\`, as one beside a key, all of them included, or 0.
+/// 8 `\`, as one beside a key, all of them included, or 0. The code reads as
+/// [`sequence_len`] reads any.
 fn doubled_code_before(bytes: &[u8]) -> usize {
-    // A code ends in a letter after a parameter byte or its `[`.
     let [.., before, last] = *bytes else {
         return 0;
     };
-    if !last.is_ascii_alphabetic() || !matches!(before, 0x20..=0x3f | b'[') {
+    if !may_end_code(before, last) {
         return 0;
     }
-    let head = &bytes[..bytes.len() - 1];
-    let params = head
-        .iter()
-        .rev()
-        .take(DOUBLED_CODE_PARAMS + 1)
-        .take_while(|&&b| matches!(b, 0x20..=0x3f))
-        .count();
-    let open = head.len() - params;
-    let Some(escape) = open.checked_sub(6).filter(|&at| {
-        matches!(&head[at..open], b"u001b[" | b"u001B[") && params <= DOUBLED_CODE_PARAMS
-    }) else {
+    // No parameter is a `[`, so the last one opens the code.
+    let floor = bytes.len().saturating_sub(DOUBLED_CODE_MAX);
+    let Some(open) = memchr::memrchr(b'[', &bytes[floor..]).map(|i| floor + i) else {
         return 0;
     };
-    let run = head[..escape]
+    if sequence_len(&bytes[open + 1..]) != bytes.len() - open - 1 {
+        return 0;
+    }
+    let Some(escape) = open
+        .checked_sub(5)
+        .filter(|&at| matches!(&bytes[at..open], b"u001b" | b"u001B"))
+    else {
+        return 0;
+    };
+    let run = bytes[..escape]
         .iter()
         .rev()
         .take(9)
@@ -3891,7 +3900,7 @@ fn held_code_before(bytes: &[u8]) -> usize {
 #[inline]
 fn doubled_code_ends(bytes: &[u8]) -> bool {
     // Checked in line, as a key read back runs it on every character.
-    matches!(*bytes, [.., before, last] if last.is_ascii_alphabetic() && matches!(before, 0x20..=0x3f | b'['))
+    matches!(*bytes, [.., before, last] if may_end_code(before, last))
         && doubled_code_before(bytes) > 0
 }
 

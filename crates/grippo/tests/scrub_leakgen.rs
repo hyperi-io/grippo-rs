@@ -1428,6 +1428,22 @@ fn class_19_an_escaped_backslash_and_quote_close_the_string() {
     assert!(scrubbed(Entry::Text, input).contains("keep"));
 }
 
+/// A code held in a string twice reads as a terminal reads any code, a
+/// 24-bit colour pair's long parameters included.
+#[test]
+fn class_20_a_long_held_code_reads_as_any_code() {
+    let [a, _] = SECRETS;
+    let code = "\\u001b[1;38;2;255;128;255;48;2;0;0;0m";
+    for line in [
+        format!("password{code}={a}"),
+        format!("password={code}{a}"),
+        format!("pass{code}word={a}"),
+    ] {
+        let input = serde_json::json!({ "msg": line }).to_string();
+        assert_hidden(Entry::Text, &input, &[a]);
+    }
+}
+
 fn shown(case: &Case, broken: &[Broken]) -> String {
     let mut out = format!(
         "term={} form={:?} kq={:?} sep={:?} vq={:?} ansi={:?} container={:?}\n  in:  {:?}",
