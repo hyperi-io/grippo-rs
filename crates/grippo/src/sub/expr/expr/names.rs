@@ -9,13 +9,14 @@
 //! [`names`]: the field paths and calls in any CEL text cel's lexer reads,
 //! including forms [`super::Program`] refuses.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::ops::Range;
 
 use crate::sub::core::ErrorClass;
 
 use super::lex::{self, Braces, Tok, Token, dotted_run};
-use super::parse::{RefusalError, is_name, length_refusal};
+use super::parse::{INDEXED, RefusalError, is_name, length_refusal};
 use crate::sub::expr::path::Path;
 
 /// The method calls cel's parser expands as macros, by name, argument count
@@ -112,12 +113,14 @@ pub fn names(text: &str) -> Result<Names<'_>, RefusalError> {
     let tokens = lex::tokens(text)
         .map_err(|e| RefusalError::new(e.span, e.why.into(), ErrorClass::Malformed))?;
     let mut fields = Fields::default();
-    let calls = scan(text, &tokens, &mut fields);
+    // Text cel parses has its fields from cel's tree, so the tokens' are not kept.
     #[cfg(feature = "expr-cel")]
     let calls = match super::fallback::reads(text, true) {
-        Some(read) => from_tree(read, &tokens, &mut fields, calls),
-        None => calls,
+        Some(read) => from_tree(read, &tokens, &mut fields, scan(text, &tokens, None)),
+        None => scan(text, &tokens, Some(&mut fields)),
     };
+    #[cfg(not(feature = "expr-cel"))]
+    let calls = scan(text, &tokens, Some(&mut fields));
     // Each field the lowering reads is listed whatever the other reads say.
     for lowered in super::parse::paths(text) {
         fields.add(lowered.0);
@@ -132,24 +135,37 @@ pub fn names(text: &str) -> Result<Names<'_>, RefusalError> {
 #[derive(Default)]
 struct Fields {
     paths: Vec<Path>,
-    seen: HashSet<Vec<String>, ahash::RandomState>,
+    /// Where in `paths` each is, by its text, once there are more than
+    /// [`INDEXED`]. A path's text tells its keys apart: a key holding a dot,
+    /// a bracket or a quote is written in brackets and escaped.
+    index: HashMap<String, usize, ahash::RandomState>,
 }
 
 impl Fields {
     fn add(&mut self, keys: Vec<String>) {
-        if self.seen.contains(&keys) {
+        let Ok(path) = Path::from_keys(keys) else {
+            return;
+        };
+        if self.paths.len() <= INDEXED {
+            if !self.paths.contains(&path) {
+                self.paths.push(path);
+            }
             return;
         }
-        if let Ok(path) = Path::from_keys(keys.iter().cloned()) {
-            self.seen.insert(keys);
+        if self.index.is_empty() {
+            let held = self.paths.iter().enumerate();
+            self.index.extend(held.map(|(at, p)| (p.to_string(), at)));
+        }
+        if let Entry::Vacant(slot) = self.index.entry(path.to_string()) {
+            slot.insert(self.paths.len());
             self.paths.push(path);
         }
     }
 }
 
-/// `fields` the paths cel's tree reads, and each of `calls` named by what cel
-/// resolves it to. A call the tree has and the tokens don't is added. A
-/// macro has no call in the tree and keeps the tokens' reading.
+/// Adds the paths cel's tree reads to `fields`, and names each of `calls` by
+/// what cel resolves it to. A call the tree has and the tokens don't is added.
+/// A macro has no call in the tree and keeps the tokens' reading.
 #[cfg(feature = "expr-cel")]
 fn from_tree<'a>(
     read: super::fallback::Reads,
@@ -157,7 +173,6 @@ fn from_tree<'a>(
     fields: &mut Fields,
     mut calls: Vec<Call<'a>>,
 ) -> Vec<Call<'a>> {
-    *fields = Fields::default();
     for keys in read.fields {
         fields.add(keys);
     }
@@ -228,8 +243,8 @@ impl<'a> Bound<'a> {
 }
 
 /// The calls `text`'s tokens make, named as written, and the fields they read,
-/// added to `fields`.
-fn scan<'a>(text: &'a str, tokens: &[Token<'a>], fields: &mut Fields) -> Vec<Call<'a>> {
+/// added to `fields` when there is one.
+fn scan<'a>(text: &'a str, tokens: &[Token<'a>], mut fields: Option<&mut Fields>) -> Vec<Call<'a>> {
     let mut calls = Vec::new();
     let mut bound = Bound::default();
     let mut depth = 0;
@@ -286,7 +301,7 @@ fn scan<'a>(text: &'a str, tokens: &[Token<'a>], fields: &mut Fields) -> Vec<Cal
                 }
                 let absolute = i > 0 && tokens[i - 1].tok == Tok::Dot;
                 let bound = if absolute { None } else { Some(&bound) };
-                i = field(tokens, i, bound, fields);
+                i = field(tokens, i, bound, fields.as_deref_mut());
                 continue;
             }
             _ => {}
@@ -402,28 +417,40 @@ fn argument_counts(tokens: &[Token<'_>], text: &str) -> Vec<usize> {
 /// Reads the field path whose root is the identifier at `i`, as the subset
 /// parser reads one, and adds it unless its root is bound. Returns the index
 /// after the path: a method name that ends it is read next, as a call.
-fn field(tokens: &[Token<'_>], i: usize, bound: Option<&Bound>, fields: &mut Fields) -> usize {
+fn field(
+    tokens: &[Token<'_>],
+    i: usize,
+    bound: Option<&Bound>,
+    fields: Option<&mut Fields>,
+) -> usize {
     let tok = |j: usize| tokens.get(j).map(|t| &t.tok);
     let Some(Tok::Ident(root) | Tok::Quoted(root)) = tok(i) else {
         return i + 1;
     };
-    let mut keys: Vec<String> = vec![(*root).to_owned()];
+    // The keys are read only for a caller that lists them.
+    let mut keys: Option<Vec<String>> = fields.is_some().then(|| vec![(*root).to_owned()]);
     let mut j = i + 1;
     loop {
         match (tok(j), tok(j + 1), tok(j + 2)) {
             (Some(Tok::Dot), Some(Tok::Ident(_) | Tok::Quoted(_)), Some(Tok::LParen)) => break,
             (Some(Tok::Dot), Some(tok @ (Tok::Ident(w) | Tok::Quoted(w))), _) if is_name(tok) => {
-                keys.push((*w).to_owned());
+                if let Some(keys) = keys.as_mut() {
+                    keys.push((*w).to_owned());
+                }
                 j += 2;
             }
             (Some(Tok::LBracket), Some(Tok::Str(s)), Some(Tok::RBracket)) => {
-                keys.push(s.to_string());
+                if let Some(keys) = keys.as_mut() {
+                    keys.push(s.to_string());
+                }
                 j += 3;
             }
             _ => break,
         }
     }
-    if !bound.is_some_and(|b| b.has(root)) {
+    if let (Some(fields), Some(keys)) = (fields, keys)
+        && !bound.is_some_and(|b| b.has(root))
+    {
         fields.add(keys);
     }
     j
@@ -639,6 +666,52 @@ mod tests {
         let read = crate::sub::expr::expr::fallback::reads(&text, true).expect("cel parses it");
         let want: Vec<Vec<String>> = (0..40).map(|k| vec![format!("x{k}")]).collect();
         assert_eq!(read.fields, want);
+    }
+
+    /// A list of fields has each path once, in the order first added,
+    /// compared one by one or through the index, with keys that look alike
+    /// as a path's text and keys added again after the index is built.
+    #[test]
+    fn fields_hold_each_path_once_in_either_mode() {
+        let tricky: [&[&str]; 12] = [
+            &["a"],
+            &["a", "b"],
+            &["a.b"],
+            &["a[\"b\"]"],
+            &[""],
+            &["", "b"],
+            &["a", ""],
+            &["a\u{1}"],
+            &["a\\u0001"],
+            &["a\"", "b"],
+            &["[0]"],
+            &["a]", "[b"],
+        ];
+        let mut lists: Vec<Vec<String>> = tricky
+            .iter()
+            .map(|k| k.iter().map(|s| (*s).to_owned()).collect())
+            .collect();
+        lists.extend((0..60).map(|k| vec![format!("x{k}"), "y".to_owned()]));
+        // Each again, so every one is added once before and once after the index.
+        let again = lists.clone();
+        lists.extend(again.into_iter().rev());
+        lists.extend(
+            tricky
+                .iter()
+                .map(|k| k.iter().map(|s| (*s).to_owned()).collect()),
+        );
+
+        let mut fields = Fields::default();
+        let mut naive: Vec<Path> = Vec::new();
+        for keys in lists {
+            let path = Path::from_keys(keys.clone()).unwrap();
+            if !naive.contains(&path) {
+                naive.push(path);
+            }
+            fields.add(keys);
+        }
+        assert!(fields.paths.len() > INDEXED, "the index was never built");
+        assert_eq!(fields.paths, naive);
     }
 
     /// A call by a qualified name cel registers resolves to that name, and

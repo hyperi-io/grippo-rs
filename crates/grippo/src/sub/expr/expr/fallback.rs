@@ -31,7 +31,7 @@ use crate::sub::expr::record::{Miss, Record};
 
 use super::lex::{self, Braces, Lexed, Tok, Token, dotted_run};
 use super::names::names;
-use super::parse::{Ast, Path, RESERVED, RefusalError, TOO_CHAINED};
+use super::parse::{Ast, INDEXED, Path, RESERVED, RefusalError, TOO_CHAINED};
 use super::program::{FRAME, Frame, Lower, Node, Options, Outcome, Program, parse_class};
 use super::value::{EvalError, read_error};
 
@@ -1111,9 +1111,6 @@ fn rewrite<'a>(lexed: &Lexed<'a>, root_presence: bool) -> Option<(Cow<'a, str>, 
     out.push_str(&text[done..]);
     Some((Cow::Owned(out), written))
 }
-
-/// The variables a [`Walk`] finds by comparing them, before it keeps an index.
-const INDEXED: usize = 32;
 
 /// What a variable holds: a field path's value, or a `has()` of one.
 #[derive(Clone, PartialEq, Eq, Hash)]

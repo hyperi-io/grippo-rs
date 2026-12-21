@@ -290,6 +290,10 @@ pub(super) const MAX_CODE_POINTS: usize = 100_000;
 /// Why a text over [`MAX_CODE_POINTS`] is refused.
 pub(super) const TOO_LONG: &str = "text longer than 100,000 code points";
 
+/// The most items a lookup compares one by one: a list of more is found by an
+/// index, built as the count passes it.
+pub(super) const INDEXED: usize = 32;
+
 /// Why operators chained or nested past cel's recursion limit are refused.
 pub(super) const TOO_CHAINED: &str = "operators nested deeper than cel compiles";
 
