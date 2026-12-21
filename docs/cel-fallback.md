@@ -36,7 +36,7 @@ The lowering reads every field path the text reads, such as `a.b.c` or `tags`, a
 ## Comprehensions, quoted names and whitespace
 
 - The two-variable comprehensions run, `m.all(k, v, v > 0)`, `exists`, `existsOne`, `transformList`, `transformMap` and `transformMapEntry`, each binding a key or index and a value.
-- A backtick-quoted name, such as `` `request-id` `` or `` a.`b-c` ``, is a field wherever a plain name is one, `has()` included, on both engines. The fallback writes a quoted root name as a variable before cel parses the text, and parses one after a dot with cel's escape syntax on. Where a function, method or macro's variable goes, as in `` `size`(a) ``, both engines refuse it.
+- A backtick-quoted name, such as `` `request-id` `` or `` a.`b-c` ``, is a field wherever a plain name is one, `has()` included, on both engines. The fallback writes a quoted root name as a variable before cel parses the text, and parses one after a dot with cel's escape syntax on. Where a function, method or macro's variable goes, as in `` `size`(a) ``, both engines refuse it. A quoted label of a message literal, as in `` pkg.Msg{`a-b`: 1} ``, is cel's field name and is no variable.
 - Whitespace on both engines is cel's grammar's: space (0x20), tab (0x09), line feed (0x0A), carriage return (0x0D) and form feed (0x0C). A vertical tab (0x0B), or any character cel's grammar has no token for, is a `Malformed` refusal.
 
 ## Timestamps and durations

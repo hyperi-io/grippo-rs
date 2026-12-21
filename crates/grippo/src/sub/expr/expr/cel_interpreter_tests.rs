@@ -4064,6 +4064,65 @@ fn quoted_and_type_names_read_fields_on_both_engines() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A backtick-quoted label in a message literal, `` pkg.Msg{`a-b`: 1} ``, is
+/// cel's grammar and no root name, so both engines compile what cel's parser
+/// takes and read only the fields the values name. A quoted key of a map is
+/// still a root name, after an `in` too.
+#[cfg(feature = "expr-cel")]
+#[test]
+fn a_quoted_message_field_label_is_no_root_name() {
+    let long = format!("a{}", ".b".repeat(100));
+    let qualified = format!("{long}{{`a-b`: 1}}");
+    let rows: &[(&str, &[&str], bool)] = &[
+        ("pkg.Msg{`a-b`: 1}", &[], true),
+        (".pkg.Msg{`a-b`: 1}", &[], true),
+        (&qualified, &[], true),
+        ("pkg.Msg{a: 1, `b-c`: 2}", &[], true),
+        ("pkg.Msg{a: x ? 1 : 2, `b-c`: 3}", &["x"], true),
+        ("pkg.Msg{`a-b`: pkg.Msg{`c-d`: x}}", &["x"], true),
+        ("pkg.Msg{`a-b`: `c-d`}", &["c-d"], false),
+        ("[pkg.Msg{`a-b`: 1}, `c-d`]", &["c-d"], false),
+        ("pkg.Msg{`a-b`: {`c-d`: 1}}", &["c-d"], false),
+        ("x in {`c-d`: 1}", &["x", "c-d"], false),
+    ];
+    let mut wrong = Vec::new();
+    for &(text, reads, cel_takes_it) in rows {
+        let takes = cel::parser::Parser::new()
+            .enable_ident_escape_syntax(true)
+            .parse(text)
+            .is_ok();
+        if takes != cel_takes_it {
+            wrong.push(format!("{text}: cel's parser takes it {takes}"));
+        }
+        let options = Options::default();
+        let with_fallback = Options {
+            fallback: super::Fallback::Cel,
+            ..Options::default()
+        };
+        for (engine, got) in [
+            ("on cel's fallback", Program::compile_cel(text, &options)),
+            (
+                "with the fallback",
+                Program::compile_with(text, &with_fallback),
+            ),
+        ] {
+            match got {
+                Ok(p) => {
+                    let read: Vec<Vec<&str>> = p
+                        .reads()
+                        .map(|path| path.iter().map(String::as_str).collect())
+                        .collect();
+                    if read != reads.iter().map(|r| vec![*r]).collect::<Vec<_>>() {
+                        wrong.push(format!("{text} {engine}: reads {read:?}, want {reads:?}"));
+                    }
+                }
+                Err(refused) => wrong.push(format!("{text} {engine}: {refused:?}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A CRLF or a lone CR in a triple-quoted literal is LF on both engines
 /// under every option mix, in a key, a compared string, a raw string and
 /// bytes, as cel reads it.

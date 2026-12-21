@@ -1052,10 +1052,15 @@ pub(super) enum Kind {
 /// `None` when it holds more of them than the 1,296 variables of three bytes.
 fn rewrite<'a>(lexed: &Lexed<'a>, root_presence: bool) -> Option<(Cow<'a, str>, Vec<Written>)> {
     let (text, tokens) = (lexed.text, &lexed.tokens);
+    let mut any_quoted = false;
     let taken: Vec<&str> = tokens
         .iter()
         .filter_map(|t| match t.tok {
-            Tok::Ident(w) | Tok::Quoted(w) => Some(w),
+            Tok::Ident(w) => Some(w),
+            Tok::Quoted(w) => {
+                any_quoted = true;
+                Some(w)
+            }
             _ => None,
         })
         .collect();
@@ -1070,9 +1075,31 @@ fn rewrite<'a>(lexed: &Lexed<'a>, root_presence: bool) -> Option<(Cow<'a, str>, 
         })
         .filter(|v| !taken.contains(&v.as_str()));
     let tok = |i: usize| tokens.get(i).map(|t| &t.tok);
+    let bracket = |i: usize| {
+        tokens
+            .get(i)
+            .filter(|t| t.tok == Tok::Other)
+            .map(|t| lexed.text.as_bytes()[t.span.start])
+    };
+    // Each open `{`, true for a message literal's: `in` is an operator, so a
+    // map follows it, and a name before any other `{` is a message's type.
+    // Kept only where a quoted name could be a label.
+    let mut braces: Vec<bool> = Vec::new();
     let (mut out, mut done, mut written) = (String::new(), 0, Vec::new());
     let mut i = 0;
     while i < tokens.len() {
+        if any_quoted {
+            match bracket(i) {
+                Some(b'{') => braces.push(matches!(
+                    i.checked_sub(1).and_then(tok),
+                    Some(Tok::Ident(w)) if *w != "in"
+                )),
+                Some(b'}') => {
+                    braces.pop();
+                }
+                _ => {}
+            }
+        }
         // A name after a `.` is a field selected, or a method's, never a root.
         let after_dot = i.checked_sub(1).is_some_and(|j| tok(j) == Some(&Tok::Dot));
         let found = match (tok(i), tok(i + 1), tok(i + 2), tok(i + 3)) {
@@ -1087,6 +1114,16 @@ fn rewrite<'a>(lexed: &Lexed<'a>, root_presence: bool) -> Option<(Cow<'a, str>, 
             {
                 let quoted = matches!(arg, Tok::Quoted(_));
                 Some((name, 4, Kind::Has { quoted }))
+            }
+            // A quoted label of a message literal, `` m{`a-b`: 1} ``, is cel's
+            // field name and no variable.
+            (Some(Tok::Quoted(_)), Some(Tok::Colon), ..)
+                if braces.last() == Some(&true)
+                    && i.checked_sub(1).is_some_and(|j| {
+                        tok(j) == Some(&Tok::Comma) || bracket(j) == Some(b'{')
+                    }) =>
+            {
+                None
             }
             // A quoted name before `(` is a function's, which cel refuses.
             (Some(Tok::Quoted(name)), next, ..) if !after_dot && next != Some(&Tok::LParen) => {
