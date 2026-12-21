@@ -43,6 +43,13 @@
 //!   `=`. Both go into the same sink. Before any arm runs the split is held to
 //!   the parser's names and values on every line.
 //!
+//! The corpus LEEF lines also run as LEEF 2.0, through the same three arms, so
+//! the header's sixth field is read:
+//!
+//! - `leef2-<arm>`: the separator field left out, which an `=` in the sixth
+//!   field says, with a tab between the attributes as before.
+//! - `leef2x-<arm>`: the field present, naming the tab as `x09`.
+//!
 //! Run `instr_detect miss 200000` under `perf stat -e instructions:u`, or
 //! `scripts/bench_optimised.py --instructions instr_detect --features format-syslog,format-cef,format-leef,format-ndjson,format-gelf,format-hec,format-beats,format-xml`.
 
@@ -381,10 +388,46 @@ fn same_fields(parser: &impl Parser, split: Split, lines: &[Vec<u8>]) {
     }
 }
 
+/// The corpus LEEF 1.0 lines as LEEF 2.0: with the separator field left out,
+/// or naming the tab they already use as `x09`.
+fn leef_two(named_separator: bool) -> Vec<Vec<u8>> {
+    let plan = named("leef");
+    let mut lines = Vec::new();
+    for line in lines_of("leef") {
+        let Some(rest) = line.strip_prefix(b"LEEF:1.0|") else {
+            continue;
+        };
+        let Some(fifth) = rest
+            .iter()
+            .enumerate()
+            .filter(|&(_, &b)| b == b'|')
+            .nth(3)
+            .map(|(at, _)| at)
+        else {
+            continue;
+        };
+        let mut two = b"LEEF:2.0|".to_vec();
+        two.extend_from_slice(&rest[..=fifth]);
+        if named_separator {
+            two.extend_from_slice(b"x09|");
+        }
+        two.extend_from_slice(&rest[fifth + 1..]);
+        if plan.parse(&two, &mut Fields::new()).status() == ParseStatus::Parsed {
+            lines.push(two);
+        }
+    }
+    assert!(!lines.is_empty(), "the corpus has no LEEF line to make 2.0");
+    lines
+}
+
 /// `format`'s parser over its lines, a line an iteration.
-fn parser_arm<P: Parser + 'static>(format: &'static str, parser: fn() -> P) -> Arm {
+fn parser_arm<P: Parser + 'static>(
+    format: &'static str,
+    lines: impl Fn() -> Vec<Vec<u8>> + 'static,
+    parser: fn() -> P,
+) -> Arm {
     Arm::new(format!("{format}-parser"), move || {
-        let (lines, parser) = (lines_of(format), parser());
+        let (lines, parser) = (lines(), parser());
         let iteration: Iteration = Box::new(move |i: usize| {
             let mut sink = Count::default();
             parser.parse(&lines[i % lines.len()], &mut sink).unwrap();
@@ -447,12 +490,23 @@ fn main() -> ExitCode {
         ));
         match format {
             "cef" => {
-                arms.push(parser_arm("cef", Cef::new));
+                arms.push(parser_arm("cef", || lines_of("cef"), Cef::new));
                 arms.push(split_arm("cef", Cef::new, split_cef));
             }
             "leef" => {
-                arms.push(parser_arm("leef", Leef::new));
+                arms.push(parser_arm("leef", || lines_of("leef"), Leef::new));
                 arms.push(split_arm("leef", Leef::new, split_leef));
+                for (name, separator) in [("leef2", false), ("leef2x", true)] {
+                    arms.push(arm(format!("{name}-auto"), auto, move || {
+                        leef_two(separator)
+                    }));
+                    arms.push(arm(
+                        format!("{name}-named"),
+                        || named("leef"),
+                        move || leef_two(separator),
+                    ));
+                    arms.push(parser_arm(name, move || leef_two(separator), Leef::new));
+                }
             }
             _ => {}
         }
