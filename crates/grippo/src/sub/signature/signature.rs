@@ -256,7 +256,7 @@ enum AnchorAt {
 ///
 /// - the span starts with one of the `anchored` literals, when there are any,
 ///   after any terminal control sequences when built with `after_codes`, or
-///   after those in its first 4,096 bytes when built with `after_codes_capped`
+///   after those in its first 16 KiB when built with `after_codes_capped`
 /// - every `all_of` literal appears somewhere
 /// - one `any_of` literal appears where `verify` accepts it, or more than
 ///   its verify cap, [`MAX_VERIFY`] by default, of them appear, when there

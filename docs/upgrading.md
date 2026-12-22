@@ -7,6 +7,7 @@
 0.5.10 (sandline release) is the release DFE 2.2.6 pins, and the baseline later releases are measured against. It changes no API.
 
 - A JavaScript-dialect pattern with a repeat JavaScript runs differently from the other engines is now rejected by name: an optional group that tries empty first, or a capture that some iteration may not set, such as the sign in `(,(\+|-)?\d+%){2}`. Before, it built and could match other spans or captures than JavaScript. Make the group need a character, or move the capture outside the repeat.
+- A CEF or LEEF header that doesn't end in the first 16 KiB of its line is no match. 0.5.9 read one of any length.
 
 ## To 0.5.7
 
