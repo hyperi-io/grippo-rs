@@ -23,10 +23,12 @@
 //! a count under a name such as `max_tokens`, read the same from every source.
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Deref};
+use std::sync::Arc;
 
 use super::field::CredentialMatcher;
 use super::logfp::{RecordUnit, UnitOf};
@@ -83,10 +85,38 @@ pub(super) struct Event<'a, P> {
 pub(super) enum Also<'a> {
     /// The name of a name and value pair, as `password` is in
     /// `{"name": "password", "value": ...}`, read as the value's key.
-    Named(Cow<'a, str>),
+    Named(GivenName<'a>),
     /// The name of a two-item list, as `api_hash` is in `["api_hash", ...]`,
     /// read as a key below the list's.
-    Under(Cow<'a, str>),
+    Under(GivenName<'a>),
+}
+
+/// A sibling's or flag's text. Many values can be read under one, so a clone
+/// shares the text a record holds decoded.
+#[derive(Debug, Clone)]
+pub(super) enum GivenName<'a> {
+    Written(&'a str),
+    Decoded(Arc<str>),
+}
+
+impl<'a> From<Cow<'a, str>> for GivenName<'a> {
+    fn from(text: Cow<'a, str>) -> Self {
+        match text {
+            Cow::Borrowed(text) => Self::Written(text),
+            Cow::Owned(text) => Self::Decoded(text.into()),
+        }
+    }
+}
+
+impl Deref for GivenName<'_> {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        match self {
+            Self::Written(text) => text,
+            Self::Decoded(text) => text,
+        }
+    }
 }
 
 /// A credential a value holds whatever its key or the credential terms say.
@@ -427,8 +457,10 @@ impl Scrubber {
                 if tokens.is_empty() {
                     break;
                 }
+                let mut vetoed = self.vetoed(&tokens);
                 for (j, (.., left)) in held.iter_mut().enumerate() {
-                    let (now, kept) = self.vetoed(&tokens, std::mem::take(left));
+                    let (now, kept): (Vec<_>, _) =
+                        std::mem::take(left).into_iter().partition(&mut vetoed);
                     *left = kept;
                     if !now.is_empty() {
                         masked.push((j, now));
@@ -438,10 +470,12 @@ impl Scrubber {
             if masked.is_empty() {
                 break;
             }
+            // Each event is held once, so the edits added here can wait to be sorted in.
+            let sorted = edits.len();
             for (j, mut now) in masked {
                 let (index, at, left) = &mut held[j];
                 now.sort_unstable_by_key(|h| (h.span.start, h.span.end));
-                let slot = edits.binary_search_by_key(index, |(i, ..)| *i);
+                let slot = edits[..sorted].binary_search_by_key(index, |(i, ..)| *i);
                 let current = match slot {
                     Ok(s) => std::mem::take(&mut edits[s].2),
                     Err(_) => value_bytes(&events[*index], values).ok_or(Malformed)?,
@@ -454,9 +488,10 @@ impl Scrubber {
                 }
                 match slot {
                     Ok(s) => edits[s].2 = out,
-                    Err(s) => edits.insert(s, (*index, *at, out)),
+                    Err(_) => edits.push((*index, *at, out)),
                 }
             }
+            edits.sort_by_key(|(i, ..)| *i);
             report.set_changed();
         }
         for h in held.into_iter().flat_map(|(.., left)| left) {
@@ -1013,7 +1048,7 @@ fn mark_flags<'a, P: Copy>(
                 if next < end
                     && let Flag::Names(name) = flag
                 {
-                    events[next].also = Some(Also::Under(name));
+                    events[next].also = Some(Also::Under(name.into()));
                 }
             }
             j = next;
@@ -1438,7 +1473,7 @@ fn mark_objects<'a, P: Copy>(
                 && events[second].also.is_none()
                 && let Some(name) = values.bytes(events[first].pos).and_then(utf8)
             {
-                events[second].also = Some(Also::Under(name));
+                events[second].also = Some(Also::Under(name.into()));
             }
         }
         if events[i].kind == ValueKind::Map {
@@ -1524,7 +1559,7 @@ fn mark_members<'a, P: Copy>(
         if let (Some(name), Some(value)) = (name, value)
             && (events[value].also.is_none() || credential(&name))
         {
-            events[value].also = Some(Also::Named(name));
+            events[value].also = Some(Also::Named(name.into()));
         }
     } else if names > 0 && held > 0 {
         // More than one name or value: a name that is a credential's names them all.
@@ -1534,7 +1569,8 @@ fn mark_members<'a, P: Copy>(
             credential_name = (role(&events[j]) == Role::Name)
                 .then(|| text(&events[j]))
                 .flatten()
-                .filter(|name| credential(name));
+                .filter(|name| credential(name))
+                .map(GivenName::from);
             j = events[j].next;
         }
         let mut j = first;
@@ -1552,13 +1588,14 @@ fn mark_members<'a, P: Copy>(
             && let (1, 1, Some(name), Some(value)) = (bare_names, bare_held, bare_name, bare_value)
             && events[value].also.is_none()
         {
-            events[value].also = Some(Also::Named(name));
+            events[value].also = Some(Also::Named(name.into()));
         }
     } else if names == 0
         && held > 0
         && let Some(kind) = kind
             .and_then(|k| text(&events[k]))
             .filter(|kind| credential(kind))
+            .map(GivenName::from)
     {
         let mut j = first;
         while j < end {
@@ -1608,33 +1645,49 @@ fn mark_labelled<'a, P: Copy>(
     values: &impl Values<'a, P>,
     (first, end): (usize, usize),
 ) {
+    // Each label's text under the name it gives, sorted to search, so many labels don't each read
+    // every member.
+    let mut labels: Vec<(&str, GivenName<'a>)> = Vec::new();
     let mut j = first;
     while j < end {
         let e = &events[j];
-        let named = e
+        if let Some(name) = e
             .key
             .as_deref()
             .filter(|key| e.kind == ValueKind::Str && role_of(key) == Role::Label)
             .map(|key| key[..key.len() - "label".len()].trim_end_matches(['_', '-', '.']))
-            .filter(|named| !named.is_empty())
-            .and_then(|named| Some((named.to_owned(), values.bytes(e.pos).and_then(utf8)?)));
-        if let Some((named, label)) = named {
-            let mut k = first;
-            while k < end {
-                let sibling = &events[k];
-                if sibling.also.is_none()
-                    && sibling
-                        .key
-                        .as_deref()
-                        .is_some_and(|key| key.eq_ignore_ascii_case(&named))
-                {
-                    events[k].also = Some(Also::Named(label.clone()));
-                }
-                k = events[k].next;
+            .filter(|name| !name.is_empty())
+            && let Some(label) = values.bytes(e.pos).and_then(utf8)
+        {
+            labels.push((name, label.into()));
+        }
+        j = e.next;
+    }
+    // A stable sort, so the first label of a name is the one a search finds.
+    labels.sort_by(|(a, _), (b, _)| cmp_ignore_case(a, b));
+    let mut marks: Vec<(usize, GivenName<'a>)> = Vec::new();
+    let mut j = first;
+    while j < end {
+        let e = &events[j];
+        if let (Some(key), None) = (e.key.as_deref(), &e.also) {
+            let at = labels.partition_point(|(name, _)| cmp_ignore_case(name, key).is_lt());
+            if let Some((name, label)) = labels.get(at)
+                && name.eq_ignore_ascii_case(key)
+            {
+                marks.push((j, label.clone()));
             }
         }
-        j = events[j].next;
+        j = e.next;
     }
+    for (j, label) in marks {
+        events[j].also = Some(Also::Named(label));
+    }
+}
+
+/// Orders names by length, then by their bytes with ASCII case ignored.
+fn cmp_ignore_case(a: &str, b: &str) -> Ordering {
+    let fold = |b: u8| b.to_ascii_lowercase();
+    (a.len().cmp(&b.len())).then_with(|| a.bytes().map(fold).cmp(b.bytes().map(fold)))
 }
 
 /// Writes each name and value of `events` to `out`, a line each: the unit a
@@ -1961,5 +2014,194 @@ pub(super) const fn value_kind(kind: crate::sub::scrub::record::Kind) -> ValueKi
         Kind::Map => ValueKind::Map,
         // Number, Bool, and a kind the record crate adds later.
         _ => ValueKind::Scalar,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// Texts by their place, `None` for one that can't be read.
+    struct Texts(Vec<Option<Cow<'static, [u8]>>>);
+
+    impl Values<'static, usize> for Texts {
+        fn bytes(&self, at: usize) -> Option<Cow<'static, [u8]>> {
+            self.0[at].clone()
+        }
+
+        fn scalar(&self, _: usize, _: &mut String) -> Option<()> {
+            None
+        }
+    }
+
+    /// [`mark_labelled`] with every member read for each label.
+    fn mark_each_label<'a, P: Copy>(
+        events: &mut [Event<'a, P>],
+        values: &impl Values<'a, P>,
+        (first, end): (usize, usize),
+    ) {
+        let mut j = first;
+        while j < end {
+            let e = &events[j];
+            let named = e
+                .key
+                .as_deref()
+                .filter(|key| e.kind == ValueKind::Str && role_of(key) == Role::Label)
+                .map(|key| key[..key.len() - "label".len()].trim_end_matches(['_', '-', '.']))
+                .filter(|named| !named.is_empty())
+                .and_then(|named| Some((named.to_owned(), values.bytes(e.pos).and_then(utf8)?)));
+            if let Some((named, label)) = named {
+                let mut k = first;
+                while k < end {
+                    let sibling = &events[k];
+                    let alike = |key: &str| key.eq_ignore_ascii_case(&named);
+                    if sibling.also.is_none() && sibling.key.as_deref().is_some_and(alike) {
+                        events[k].also = Some(Also::Named(label.clone().into()));
+                    }
+                    k = events[k].next;
+                }
+            }
+            j = events[j].next;
+        }
+    }
+
+    /// One member of an object: its key, its kind, its text, whether a name is set on it already
+    /// and whether it holds a member of its own.
+    type Member = (
+        Option<&'static str>,
+        ValueKind,
+        Option<Cow<'static, [u8]>>,
+        bool,
+        bool,
+    );
+
+    fn member() -> impl Strategy<Value = Member> {
+        let keys = proptest::sample::select(vec![
+            None,
+            Some(""),
+            Some("name"),
+            Some("cs1"),
+            Some("CS1"),
+            Some("cS1"),
+            Some("cs2"),
+            Some("cs1Label"),
+            Some("CS1Label"),
+            Some("cs1_label"),
+            Some("cs1-.LABEL"),
+            Some("cs2Label"),
+            Some("cs1LabelLabel"),
+            Some("cs1_label_label"),
+            Some("Label"),
+            Some("_-Label"),
+            Some("\u{e9}"),
+            Some("\u{c9}"),
+            Some("\u{e9}Label"),
+        ]);
+        let kinds = proptest::sample::select(vec![
+            ValueKind::Str,
+            ValueKind::Str,
+            ValueKind::Str,
+            ValueKind::Scalar,
+            ValueKind::Null,
+        ]);
+        let texts = proptest::sample::select(vec![
+            Some(Cow::Borrowed(&b"Password"[..])),
+            Some(Cow::Borrowed(b"Rule")),
+            Some(Cow::Borrowed(b"")),
+            Some(Cow::Owned(b"Decoded".to_vec())),
+            Some(Cow::Borrowed(b"\xff")),
+            None,
+        ]);
+        let rare = || proptest::bool::weighted(0.2);
+        (keys, kinds, texts, rare(), rare())
+    }
+
+    /// The name each event reads under once `mark` has read the object of `members`, which a
+    /// `cs1` outside it follows.
+    fn marks(
+        members: &[Member],
+        mark: impl Fn(&mut [Event<'static, usize>], &Texts, (usize, usize)),
+    ) -> Vec<Option<String>> {
+        let mut events = vec![Event::new(0, None, ValueKind::Map, 0)];
+        let mut texts = Texts(vec![None]);
+        let mut push = |depth, key: Option<&'static str>, kind, text, marked: bool| {
+            let mut e = Event::new(depth, key.map(Cow::Borrowed), kind, events.len());
+            let before: Cow<'static, str> = Cow::Borrowed("set before");
+            e.also = marked.then(|| Also::Under(before.into()));
+            events.push(e);
+            texts.0.push(text);
+        };
+        for (key, kind, text, marked, nested) in members {
+            let kind = if *nested { ValueKind::Map } else { *kind };
+            push(1, *key, kind, text.clone(), *marked);
+            if *nested {
+                push(2, Some("cs1"), ValueKind::Str, None, false);
+            }
+        }
+        push(0, Some("cs1"), ValueKind::Str, None, false);
+        link(&mut events, &mut Vec::new());
+        let end = events[0].next;
+        mark(&mut events, &texts, (1, end));
+        let name = |e: &Event<'_, usize>| match e.also.as_ref()? {
+            Also::Named(name) => Some(format!("named {}", &**name)),
+            Also::Under(name) => Some(format!("under {}", &**name)),
+        };
+        events.iter().map(name).collect()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4_096))]
+
+        /// Labels read in one pass mark what each label reading every member marks: the first
+        /// label of a name wins, a name set before stays, and a label can name a label.
+        #[test]
+        fn labels_mark_what_each_would_alone(
+            members in proptest::collection::vec(member(), 0..16)
+        ) {
+            let want = marks(&members, mark_each_label);
+            let got = marks(&members, mark_labelled);
+            prop_assert_eq!(got, want);
+        }
+    }
+
+    /// Values masked once every other is read join the edits in one pass, however many edits
+    /// follow them. A place is wide, so moving an edit costs more than writing one.
+    #[test]
+    fn values_masked_late_join_the_edits_in_linear_time() {
+        type Wide = [usize; 64];
+        const SSH: &[u8] = b"chacha20-poly1305@openssh.com";
+        struct Same;
+        impl Values<'static, Wide> for Same {
+            fn bytes(&self, _: Wide) -> Option<Cow<'static, [u8]>> {
+                Some(Cow::Borrowed(SSH))
+            }
+
+            fn scalar(&self, _: Wide, _: &mut String) -> Option<()> {
+                None
+            }
+        }
+        let s = Scrubber::bundled().unwrap();
+        let row = s.compiled().meta.iter().position(|m| &*m.id == "email");
+        let row = row.unwrap();
+        let mut report = s.report();
+        let spaces = |n: usize| " ".repeat(n);
+        super::super::tests::linear_time(500, spaces, |text| {
+            let n = text.len();
+            let event = |_| Event::new(0, None, ValueKind::Str, [0; 64]);
+            let events: Vec<Event<'static, Wide>> = (0..2 * n).map(event).collect();
+            let edit = |i| (i, [0; 64], b"[EMAIL_REDACTED]".to_vec());
+            let mut edits: Vec<(usize, Wide, Vec<u8>)> = (n..2 * n).map(edit).collect();
+            let span = 0..SSH.len();
+            let left = || Held {
+                span: span.clone(),
+                row,
+            };
+            let held = (0..n).map(|i| (i, [0; 64], vec![left()])).collect();
+            s.settle_held((&events, &Same), &mut edits, &[], held, &mut report)
+                .unwrap();
+            assert!(edits.iter().map(|(i, ..)| *i).eq(0..2 * n));
+        });
     }
 }

@@ -8,6 +8,15 @@ The module, its features and where it lives:
 | --- | --- | --- |
 | `grippo::strmatch` | `strmatch`, `backtracking` for lookaround | `crates/grippo/src/sub/strmatch/` |
 
+## Why other languages
+
+You call grippo from Rust or Python, but your patterns and your data come from everywhere:
+
+- People copy regexes and grok patterns from Java, JavaScript, PHP and other projects. grippo runs one as its own engine would, or names what it can't run.
+- Software in every language writes the text you read, and each writes dates, numbers and URLs its own way. So grippo has [Java's date patterns](time.md#java-style-date-patterns), [Java's number readings](convert.md#javas-readings) and [Java's URI rules](uri.md#the-java-reading) too.
+
+So a dialect stays or goes on how many people meet its patterns or its output, not on the language grippo is written in.
+
 ## Java regexes
 
 `StrMatcherBuilder::dialect(Dialect::Java)` reads a regex the way Java does, which the regex crate doesn't. It reads Java's own syntax and turns on `ascii_classes`, `java_line_end`, `java_dot` and `java_empty_matches` together. Replacements are read with `ReplaceSyntax::Java` (see [replacement syntaxes](#replacement-syntaxes)).
@@ -142,6 +151,9 @@ It refuses, by name:
 - the legacy octal and identity escapes of the web-compatibility rules, and `\k` with no named group.
 - an interval with its bounds backwards or past 1000, and a lone `{` under `u`.
 - a group repeated more than once that can match empty. JavaScript rejects an iteration that matches nothing and backtracks into a longer one, which the regex engines don't.
+- an optional group that tries empty before a longer match, such as `(?:|a)?`.
+- a capture that an iteration of its repeat may leave unset, one in a lookaround included, and an optional group with a capture that can match empty, such as `(a*)?`. JavaScript clears a group's captures at each iteration, and the regex engines keep the last one.
+- a group that holds a capture and repeats zero times (`{0}`).
 - a quantifier after an anchor or lookaround, a class range ending in `\d`, a `-` after a class, the modifiers `(?i:...)` and a group name used twice.
 - a backreference inside a lookbehind, one under `i`, and a capture group inside a lookbehind. Any other backreference is read only when its group has always taken part by then, since JavaScript matches the empty string for one that hasn't and the backtracking tier fails.
 - `\b` under both `i` and `u`, as JavaScript then counts U+017F and U+212A as word characters.

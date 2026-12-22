@@ -15,6 +15,7 @@ use cel_oracle::common::ast::{EntryExpr, Expr, IdedEntryExpr};
 
 use super::{Stats, check, diag, stats};
 use crate::sub::expr::expr::fallback::{self, Route, Unread};
+use crate::sub::expr::expr::parse::TOO_CHAINED;
 use crate::sub::expr::expr::{Fallback, Options, Program};
 use crate::sub::expr::shared_tests::corpus::for_each_record;
 
@@ -338,7 +339,7 @@ fn error_rows() -> Vec<Row> {
             "operators past cel's recursion limit",
             &format!("a{}", " + a".repeat(100)),
             scalo(),
-            Want::Diags(vec![at(0..1, 1, 1, "Recursion limit of 96 exceeded")]),
+            Want::Diags(vec![at(0..401, 1, 1, TOO_CHAINED)]),
         ),
     ]
 }

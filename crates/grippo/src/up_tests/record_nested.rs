@@ -4484,3 +4484,65 @@ mod lone_backslash {
         assert_eq!(out, None);
     }
 }
+
+#[cfg(all(
+    feature = "scrub",
+    feature = "format-cef",
+    feature = "format-leef",
+    feature = "format-syslog"
+))]
+mod coloured_write_back {
+    //! A coloured CEF or LEEF record scrubbed through its layer: the value the
+    //! scrubber replaces is replaced where the line holds it, with any code
+    //! inside it, and every other byte stays.
+
+    use super::stock;
+    use crate::record::LayerPlan;
+    use crate::scrub::{RuleConfig, Scrubber};
+
+    #[test]
+    fn a_value_with_a_code_inside_is_replaced_and_every_other_byte_stays() {
+        let (parsers, s) = (stock(), Scrubber::new(&RuleConfig::default()).unwrap());
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        let secret = "alice\x1b[31m@example.com";
+        let head = "<134>Jan 15 09:00:01 host app: ";
+        let cases: &[(&str, String)] = &[
+            (
+                "cef",
+                format!("\x1b[32mCEF:0|v|p|1|id|n|5|suser={secret} x=1\x1b[0m"),
+            ),
+            (
+                "cef",
+                format!("CEF:0|v\x1b[1m|p|1|id|n|5|x=\x1b[36m1 suser={secret}\x1b[0m"),
+            ),
+            (
+                "leef",
+                format!("\x1b[32mLEEF:1.0|V|P|1|E|usrName={secret}\tsev=5\x1b[0m"),
+            ),
+            (
+                "leef",
+                format!("\x1b[32mLEEF:2.0|V|P|1|E|^|usrName={secret}^sev=5\x1b[0m"),
+            ),
+            (
+                "leef",
+                format!("LEEF:1.0|V|P\x1b[1m|1|E|sev=\x1b[36m5\tusrName={secret}"),
+            ),
+            (
+                "syslog > cef",
+                format!("{head}\x1b[32mCEF:0|v|p|1|id|n|5|suser={secret} x=1\x1b[0m"),
+            ),
+            (
+                "syslog > leef",
+                format!("{head}\x1b[32mLEEF:1.0|V|P|1|E|usrName={secret}\tsev=5\x1b[0m"),
+            ),
+        ];
+        for (chain, record) in cases {
+            let layers = LayerPlan::from_chain(chain, &parsers).unwrap();
+            let out = s
+                .scrub_layered_with(&layers, record.as_bytes(), &mut scratch, &mut report)
+                .unwrap_or_else(|| panic!("{chain}: {record:?}: nothing changed"));
+            let want = record.replace(secret, "[EMAIL_REDACTED]");
+            assert_eq!(String::from_utf8(out).unwrap(), want, "{chain}: {record:?}");
+        }
+    }
+}

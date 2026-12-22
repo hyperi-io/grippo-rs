@@ -35,9 +35,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | --- | --- |
 | Grok patterns | about 3x less CPU than regex, over 20x vs the grok crate |
 | Regex and word lists | about 2x less CPU than regex and aho-corasick |
-| Timestamps | 2x to 3x less CPU than jiff and chrono |
+| Timestamps | 2x to 3.5x less CPU than jiff and chrono |
 | Log formats and streams | up to 14x less CPU than csv and serde_json |
-| CEL filters | about 2x less CPU than hand-written filter code |
+| CEL filters | about 7.5x less CPU than the cel crate's interpreter |
 
 See [the full benchmarks and how we ran them](https://github.com/hyperi-io/grippo-rs/blob/main/docs/performance.md).
 
@@ -74,7 +74,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## CEL filters
 
-`expr` runs [CEL filters](https://github.com/hyperi-io/grippo-rs/blob/main/docs/expr.md) on your records. It gives the same answers as the cel crate and runs about 50 to 160 times as fast on small records.
+[CEL](https://cel.dev) is an expression language for filters you keep in config, not code: `action == "denied" && port < 1024`.
+
+`expr` runs [CEL filters](https://github.com/hyperi-io/grippo-rs/blob/main/docs/expr.md) on your records. The grippo implementation gives the same results as the cel crate. Up to 24x faster on 17x less CPU than the cel crate.
 
 ```rust
 use grippo::expr::{Outcome, Program};

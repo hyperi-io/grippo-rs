@@ -1340,6 +1340,260 @@ fn only_open_ternaries_add_levels() {
     }
 }
 
+/// Whether cel's own parser, at its recursion limit of [`MAX_CHAIN`], refuses
+/// `text` for nesting too deep.
+#[cfg(feature = "expr-cel")]
+fn cel_refuses_for_depth(text: &str) -> bool {
+    use super::fallback::MAX_CHAIN;
+
+    // The setter counts one level past the figure it's given.
+    let limit = u16::try_from(MAX_CHAIN - 1).expect("MAX_CHAIN fits a u16");
+    cel::parser::Parser::new()
+        .max_recursion_depth(limit)
+        .parse(text)
+        .is_err_and(|e| e.errors.iter().any(|e| e.msg.contains("Recursion limit")))
+}
+
+/// The chain count is a lower bound on the levels cel's parser nests: every
+/// text it flags is one cel refuses, and every text it leaves alone is one
+/// cel takes, a chain of exactly [`MAX_CHAIN`] and chains summing to more
+/// than it that are each under it included. A run of operators of one kind
+/// counts, and a looser operator, a bracket, a comma, `?` or `:` ends the
+/// tighter runs.
+#[cfg(feature = "expr-cel")]
+#[test]
+#[allow(clippy::too_many_lines, reason = "one table, a row a shape")]
+fn the_chain_count_never_passes_the_depth_cel_nests() {
+    use super::fallback::{MAX_CHAIN, chained_past_limit};
+    use super::lex;
+
+    let over = MAX_CHAIN + 1;
+    let under = MAX_CHAIN - 50;
+    let run = |join: &str, n: usize| vec!["a"; n + 1].join(join);
+    let long_sum = run(" + ", over);
+    let rows: Vec<(&str, String, bool)> = vec![
+        ("selects", format!("a{}", ".b".repeat(over)), true),
+        ("indexes", format!("a{}", "[0]".repeat(over)), true),
+        ("method calls", format!("a{}", ".f()".repeat(over)), true),
+        ("sums", long_sum.clone(), true),
+        ("differences", run(" - ", over), true),
+        ("products", run(" * ", over), true),
+        ("quotients", run(" / ", over), true),
+        ("remainders", run(" % ", over), true),
+        ("comparisons", run(" == ", over), true),
+        ("in tests", run(" in ", over), true),
+        (
+            "products inside a sum",
+            vec!["a * a"; over + 1].join(" + "),
+            true,
+        ),
+        ("a chain in a call", format!("f({long_sum})"), true),
+        ("a chain in an index", format!("a[{long_sum}]"), true),
+        ("a chain in a list", format!("[1, {long_sum}]"), true),
+        ("a chain in a map", format!("{{1: {long_sum}}}"), true),
+        (
+            "a chain after a ternary",
+            format!("a ? b : {long_sum}"),
+            true,
+        ),
+        (
+            "a chain behind a group",
+            format!("(a).b{}", ".b".repeat(over)),
+            true,
+        ),
+        (
+            "sums joined by ||",
+            vec![run(" + ", under); 4].join(" || "),
+            false,
+        ),
+        (
+            "sums joined by &&",
+            vec![run(" + ", under); 4].join(" && "),
+            false,
+        ),
+        (
+            "selects joined by ||",
+            vec![format!("a{}", ".b".repeat(under)); 4].join(" || "),
+            false,
+        ),
+        (
+            "two groups of sums",
+            format!("({}) + ({})", run(" + ", under), run(" + ", under)),
+            false,
+        ),
+        (
+            "a sum either side of a comparison",
+            format!("{} == {}", run(" + ", under), run(" + ", under)),
+            false,
+        ),
+        (
+            "two arms of a ternary",
+            format!("a ? {} : {}", run(" + ", under), run(" + ", under)),
+            false,
+        ),
+        (
+            "two arguments",
+            format!("f({}, {})", run(" + ", under), run(" + ", under)),
+            false,
+        ),
+        (
+            "two map values",
+            format!("{{1: {}, 2: {}}}", run(" + ", under), run(" + ", under)),
+            false,
+        ),
+        (
+            "two indexes of sums",
+            format!("a[{}][{}]", run(" + ", under), run(" + ", under)),
+            false,
+        ),
+        (
+            "products either side of a sum",
+            format!("{} + {}", run(" * ", under), run(" * ", under)),
+            false,
+        ),
+        (
+            "a qualified message name",
+            format!("a{}{{}}", ".b".repeat(over)),
+            false,
+        ),
+        (
+            "a qualified message name with a leading dot",
+            format!(".a{}{{}}", ".b".repeat(over)),
+            false,
+        ),
+        (
+            "a qualified message name and fields",
+            format!("a{}{{b: 1, c: 2}}", ".b".repeat(over)),
+            false,
+        ),
+        (
+            "a qualified message name in a sum",
+            format!("1 + a{}{{}} + 2", ".b".repeat(over)),
+            false,
+        ),
+        (
+            "selects after a message at the bound",
+            format!("a.b{{}}{}", ".c".repeat(MAX_CHAIN)),
+            false,
+        ),
+        (
+            "selects after a message",
+            format!("a.b{{}}{}", ".c".repeat(over)),
+            true,
+        ),
+        ("optional selects", format!("a{}", ".?b".repeat(over)), true),
+        (
+            "optional selects at the bound",
+            format!("a{}", ".?b".repeat(MAX_CHAIN)),
+            false,
+        ),
+        (
+            "optional indexes",
+            format!("a{}", "[?0]".repeat(over)),
+            true,
+        ),
+        (
+            "optional indexes at the bound",
+            format!("a{}", "[?0]".repeat(MAX_CHAIN)),
+            false,
+        ),
+        (
+            "selects and optional selects",
+            format!("a{}", ".b.?c".repeat(over / 2 + 1)),
+            true,
+        ),
+        (
+            "selects at the bound",
+            format!("a{}", ".b".repeat(MAX_CHAIN)),
+            false,
+        ),
+        (
+            "indexes at the bound",
+            format!("a{}", "[0]".repeat(MAX_CHAIN)),
+            false,
+        ),
+        (
+            "method calls at the bound",
+            format!("a{}", ".f()".repeat(MAX_CHAIN)),
+            false,
+        ),
+        ("sums at the bound", run(" + ", MAX_CHAIN), false),
+        ("products at the bound", run(" * ", MAX_CHAIN), false),
+        ("comparisons at the bound", run(" == ", MAX_CHAIN), false),
+        ("in tests at the bound", run(" in ", MAX_CHAIN), false),
+        (
+            "a run of minuses",
+            format!("{}a", "-".repeat(10 * over)),
+            false,
+        ),
+        (
+            "a run of nots",
+            format!("{}a", "!".repeat(10 * over)),
+            false,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, text, flagged) in &rows {
+        let lexed = lex::lex(text);
+        if lexed.tokens.len() <= MAX_CHAIN && !flagged {
+            // The count stops at the token count, so this row proves nothing.
+            wrong.push(format!("{name}: {} tokens", lexed.tokens.len()));
+        }
+        let got = chained_past_limit(&lexed);
+        let cel = cel_refuses_for_depth(text);
+        if got != *flagged || (*flagged && !cel) || (!flagged && cel) {
+            wrong.push(format!(
+                "{name}: flagged {got}, want {flagged}, cel refuses {cel}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A chain of [`MAX_CHAIN`] operators reaches cel, and one more is refused
+/// before cel's parser builds its tree: the same `Limit`, with the same reason
+/// and span, with and without the fallback.
+#[cfg(feature = "expr-cel")]
+#[test]
+fn a_chain_past_the_bound_is_refused_before_cel_parses_it() {
+    use crate::sub::core::ErrorClass;
+
+    use super::Fallback;
+    use super::fallback::MAX_CHAIN;
+    use super::parse::TOO_CHAINED;
+
+    let shapes: [(&str, fn(usize) -> String); 4] = [
+        ("sums", |n| vec!["a"; n + 1].join(" + ")),
+        ("products", |n| vec!["a"; n + 1].join(" * ")),
+        ("method calls", |n| format!("a{}", ".f()".repeat(n))),
+        ("comparisons", |n| vec!["a"; n + 1].join(" == ")),
+    ];
+    let mut wrong = Vec::new();
+    for (name, shape) in shapes {
+        for (n, refused_here) in [(MAX_CHAIN, false), (MAX_CHAIN + 1, true)] {
+            let text = shape(n);
+            for fallback in [Fallback::Refuse, Fallback::Cel] {
+                let options = Options::default().with_fallback(fallback);
+                let got = Program::compile_with(&text, &options);
+                let right = match (&got, refused_here) {
+                    (Ok(_), false) => fallback == Fallback::Cel,
+                    (Err(refused), false) => refused.class() == ErrorClass::Refused,
+                    (Err(refused), true) => {
+                        refused.class() == ErrorClass::Limit
+                            && refused.why() == TOO_CHAINED
+                            && refused.span() == (0..text.len())
+                    }
+                    (Ok(_), true) => false,
+                };
+                if !right {
+                    wrong.push(format!("{name} of {n} {fallback:?}: {:?}", got.err()));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// `||`, `&&` and `==` chains of 10,000 terms compile and run on a 1 MiB
 /// thread, with and without the fallback: cel builds `||` and `&&` as a
 /// balanced tree and caps `==` at 96 operands. The tree stays shallow, so
@@ -3810,6 +4064,77 @@ fn quoted_and_type_names_read_fields_on_both_engines() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A label in a message literal, `` pkg.Msg{`a-b`: 1} `` or `pkg.Msg{a: 1}`,
+/// is no root name, so both engines compile what cel's parser takes and read
+/// only the fields the values name, and `names()` lists the same fields. A
+/// quoted key of a map is still a root name, after an `in` too.
+#[cfg(feature = "expr-cel")]
+#[test]
+fn a_quoted_message_field_label_is_no_root_name() {
+    use crate::sub::expr::path::Path;
+
+    let long = format!("a{}", ".b".repeat(100));
+    let qualified = format!("{long}{{`a-b`: 1}}");
+    let rows: &[(&str, &[&str], bool)] = &[
+        ("pkg.Msg{a: 1}", &[], true),
+        ("pkg.Msg{a: b, c: d}", &["b", "d"], true),
+        ("pkg.Msg{`a-b`: 1}", &[], true),
+        (".pkg.Msg{`a-b`: 1}", &[], true),
+        (&qualified, &[], true),
+        ("pkg.Msg{a: 1, `b-c`: 2}", &[], true),
+        ("pkg.Msg{a: x ? 1 : 2, `b-c`: 3}", &["x"], true),
+        ("pkg.Msg{`a-b`: pkg.Msg{`c-d`: x}}", &["x"], true),
+        ("pkg.Msg{`a-b`: `c-d`}", &["c-d"], false),
+        ("[pkg.Msg{`a-b`: 1}, `c-d`]", &["c-d"], false),
+        ("pkg.Msg{`a-b`: {`c-d`: 1}}", &["c-d"], false),
+        ("x in {`c-d`: 1}", &["x", "c-d"], false),
+    ];
+    let mut wrong = Vec::new();
+    for &(text, reads, cel_takes_it) in rows {
+        let takes = cel::parser::Parser::new()
+            .enable_ident_escape_syntax(true)
+            .parse(text)
+            .is_ok();
+        if takes != cel_takes_it {
+            wrong.push(format!("{text}: cel's parser takes it {takes}"));
+        }
+        let listed = super::names::names(text).map(|n| n.fields);
+        let wanted: Vec<Path> = reads
+            .iter()
+            .map(|r| Path::from_keys([*r]).expect("a valid key"))
+            .collect();
+        if listed.as_ref().ok() != Some(&wanted) {
+            wrong.push(format!("{text}: names() lists {listed:?}, want {wanted:?}"));
+        }
+        let options = Options::default();
+        let with_fallback = Options {
+            fallback: super::Fallback::Cel,
+            ..Options::default()
+        };
+        for (engine, got) in [
+            ("on cel's fallback", Program::compile_cel(text, &options)),
+            (
+                "with the fallback",
+                Program::compile_with(text, &with_fallback),
+            ),
+        ] {
+            match got {
+                Ok(p) => {
+                    let read: Vec<Vec<&str>> = p
+                        .reads()
+                        .map(|path| path.iter().map(String::as_str).collect())
+                        .collect();
+                    if read != reads.iter().map(|r| vec![*r]).collect::<Vec<_>>() {
+                        wrong.push(format!("{text} {engine}: reads {read:?}, want {reads:?}"));
+                    }
+                }
+                Err(refused) => wrong.push(format!("{text} {engine}: {refused:?}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A CRLF or a lone CR in a triple-quoted literal is LF on both engines
 /// under every option mix, in a key, a compared string, a raw string and
 /// bytes, as cel reads it.
@@ -4946,6 +5271,7 @@ fn value_reads_suffice(text: &str, record: &Json, options: &Options) -> usize {
 }
 
 /// Options the scalo-py classifier compiles its rules with, cel behind them.
+#[cfg(feature = "expr-cel")]
 fn classifier_options() -> Options {
     Options {
         root_presence: true,
@@ -4959,6 +5285,7 @@ fn classifier_options() -> Options {
 /// Each scalo-py rule reads the fields the fixture lists for it, in that
 /// order, whichever engine runs it. A lowered rule's fields are the names it
 /// writes, each once.
+#[cfg(feature = "expr-cel")]
 #[test]
 fn reads_lists_the_fields_each_classifier_rule_reads() {
     let path = crate::sub::expr::shared_tests::repo()
@@ -5020,6 +5347,7 @@ fn reads_lists_the_fields_each_classifier_rule_reads() {
 /// once, a nested `has()` by its whole path, a computed index ending the
 /// path before it, a comprehension's own name left out, and a value
 /// expression on either engine.
+#[cfg(feature = "expr-cel")]
 #[test]
 fn reads_lists_each_path_once_and_stops_at_a_computed_index() {
     let options = classifier_options();

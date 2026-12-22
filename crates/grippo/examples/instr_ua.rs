@@ -66,11 +66,51 @@ const fn domain_name(d: Domain) -> &'static str {
     }
 }
 
+/// Panics unless both parsers read the same family and major version of every string of `d`,
+/// in order, so two answers of one length don't pass for one.
+fn same_answers(d: Domain) {
+    let rules: Rules = serde_saphyr::from_str(rules_yaml()).unwrap();
+    let parser = UaParser::new(&rules).unwrap();
+    let mut scratch = parser.scratch();
+    let theirs: ua_parser::Regexes<'static> = serde_saphyr::from_str(rules_yaml()).unwrap();
+    let x = ua_parser::Extractor::try_from(theirs).unwrap();
+    let text = |s: &str| s.to_owned();
+    for ua in strings(d) {
+        let ours = match d {
+            Domain::UserAgent => parser
+                .user_agent_with(ua, &mut scratch)
+                .map(|v| (text(&v.family), v.major.map(text))),
+            Domain::Os => parser
+                .os_with(ua, &mut scratch)
+                .map(|v| (text(&v.family), v.major.map(|m| text(&m)))),
+            Domain::Device => parser
+                .device_with(ua, &mut scratch)
+                .map(|v| (text(&v.family), v.model.map(|m| text(&m)))),
+        };
+        let other = match d {
+            Domain::UserAgent => {
+                x.ua.extract(ua)
+                    .map(|v| (text(&v.family), v.major.map(text)))
+            }
+            Domain::Os => {
+                x.os.extract(ua)
+                    .map(|v| (text(&v.os), v.major.map(|m| text(&m))))
+            }
+            Domain::Device => x
+                .dev
+                .extract(ua)
+                .map(|v| (text(&v.device), v.model.map(|m| text(&m)))),
+        };
+        assert_eq!(ours, other, "{}: {ua}", domain_name(d));
+    }
+}
+
 fn main() -> ExitCode {
     let mut arms = Vec::new();
     for &d in Domain::ALL {
         let name = domain_name(d);
         arms.push(Arm::new(format!("grippo/{name}"), move || -> Iteration {
+            same_answers(d);
             let list = strings(d);
             let rules: Rules = serde_saphyr::from_str(rules_yaml()).unwrap();
             let parser: &'static UaParser = Box::leak(Box::new(UaParser::new(&rules).unwrap()));

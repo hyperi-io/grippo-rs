@@ -9,12 +9,13 @@
 //! [`names`]: the field paths and calls in any CEL text cel's lexer reads,
 //! including forms [`super::Program`] refuses.
 
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use crate::sub::core::ErrorClass;
 
-use super::lex::{self, Tok, Token};
-use super::parse::{RefusalError, is_name, length_refusal};
+use super::lex::{self, Braces, Tok, Token, dotted_run};
+use super::parse::{INDEXED, RefusalError, is_name, length_refusal};
 use crate::sub::expr::path::Path;
 
 /// The method calls cel's parser expands as macros, by name, argument count
@@ -77,7 +78,8 @@ pub struct Call<'a> {
 /// reads and calls. Other text, and every text without the feature, is read
 /// from its tokens, so a form [`super::Program`] refuses reads as well. Each
 /// field the lowering reads is listed too.
-/// Literals and comments hold no names. A variable a comprehension binds,
+/// Literals and comments hold no names, and neither do a message literal's type
+/// name and field labels, as in `pkg.Msg{a: 1}`. A variable a comprehension binds,
 /// the `t` of `tags.exists(t, t == "x")`, is no field, and neither is a
 /// member of a call's result. A macro, such as `has` or `exists`, is listed
 /// as the call it's written as.
@@ -109,40 +111,75 @@ pub fn names(text: &str) -> Result<Names<'_>, RefusalError> {
     }
     let tokens = lex::tokens(text)
         .map_err(|e| RefusalError::new(e.span, e.why.into(), ErrorClass::Malformed))?;
-    let mut out = scan(text, &tokens);
+    let mut fields = Fields::default();
+    // Text cel parses has its fields from cel's tree, so the tokens' are not kept.
     #[cfg(feature = "expr-cel")]
-    if let Some(read) = super::fallback::reads(text, true) {
-        out = from_tree(read, &tokens, out);
-    }
+    let calls = match super::fallback::reads(text, true) {
+        Some(read) => from_tree(read, &tokens, &mut fields, scan(text, &tokens, None)),
+        None => scan(text, &tokens, Some(&mut fields)),
+    };
+    #[cfg(not(feature = "expr-cel"))]
+    let calls = scan(text, &tokens, Some(&mut fields));
     // Each field the lowering reads is listed whatever the other reads say.
     for lowered in super::parse::paths(text) {
-        if let Ok(path) = Path::from_keys(lowered.0)
-            && !out.fields.contains(&path)
-        {
-            out.fields.push(path);
-        }
+        fields.add(lowered.0);
     }
-    Ok(out)
+    Ok(Names {
+        fields: fields.paths,
+        calls,
+    })
 }
 
-/// `out` with its fields the paths cel's tree reads, and each call it lists
-/// named by what cel resolves it to. A call the tree has and the tokens
-/// don't is added. A macro has no call in the tree and keeps the tokens'
-/// reading.
+/// The field paths listed so far, each once, in the order first listed.
+#[derive(Default)]
+struct Fields {
+    paths: Vec<Path>,
+    /// Each path's text, once there are more than [`INDEXED`]. A path's text
+    /// tells its keys apart: a key holding a dot, a bracket or a quote is
+    /// written in brackets and escaped.
+    index: HashSet<String, ahash::RandomState>,
+}
+
+impl Fields {
+    fn add(&mut self, keys: Vec<String>) {
+        let Ok(path) = Path::from_keys(keys) else {
+            return;
+        };
+        if self.paths.len() <= INDEXED {
+            if !self.paths.contains(&path) {
+                self.paths.push(path);
+            }
+            return;
+        }
+        if self.index.is_empty() {
+            self.index
+                .extend(self.paths.iter().map(ToString::to_string));
+        }
+        if self.index.insert(path.to_string()) {
+            self.paths.push(path);
+        }
+    }
+}
+
+/// Adds the paths cel's tree reads to `fields`, and names each of `calls` by
+/// what cel resolves it to. A call the tree has and the tokens don't is added.
+/// A macro has no call in the tree and keeps the tokens' reading.
 #[cfg(feature = "expr-cel")]
 fn from_tree<'a>(
     read: super::fallback::Reads,
     tokens: &[Token<'a>],
-    mut out: Names<'a>,
-) -> Names<'a> {
-    out.fields.clear();
+    fields: &mut Fields,
+    mut calls: Vec<Call<'a>>,
+) -> Vec<Call<'a>> {
     for keys in read.fields {
-        if let Ok(path) = Path::from_keys(keys)
-            && !out.fields.contains(&path)
-        {
-            out.fields.push(path);
-        }
+        fields.add(keys);
     }
+    // Each listed call by where its name starts.
+    let mut listed: HashMap<usize, usize, ahash::RandomState> = calls
+        .iter()
+        .enumerate()
+        .map(|(k, c)| (c.span.start, k))
+        .collect();
     for call in read.calls {
         // The name is the token before the call's `(`.
         let Some(name) = tokens
@@ -153,11 +190,12 @@ fn from_tree<'a>(
         else {
             continue;
         };
-        if let Some(listed) = out.calls.iter_mut().find(|c| c.span == name.span) {
-            listed.function = call.function;
-            listed.method = call.method;
+        if let Some(&at) = listed.get(&name.span.start) {
+            calls[at].function = call.function;
+            calls[at].method = call.method;
         } else if let Tok::Ident(w) | Tok::Quoted(w) = name.tok {
-            out.calls.push(Call {
+            listed.insert(name.span.start, calls.len());
+            calls.push(Call {
                 name: w,
                 function: call.function,
                 span: name.span.clone(),
@@ -165,25 +203,63 @@ fn from_tree<'a>(
             });
         }
     }
-    out.calls.sort_by_key(|c| c.span.start);
-    out
+    calls.sort_by_key(|c| c.span.start);
+    calls
 }
 
-/// The fields and calls `text`'s tokens read. A call is named as written.
-fn scan<'a>(text: &'a str, tokens: &[Token<'a>]) -> Names<'a> {
-    let mut out = Names {
-        fields: Vec::new(),
-        calls: Vec::new(),
-    };
-    // Each bound variable, with the bracket depth inside its call.
-    let mut bound: Vec<(&str, usize)> = Vec::new();
+/// The variables the comprehensions around a name bind.
+#[derive(Default)]
+struct Bound<'a> {
+    /// Each variable with the bracket depth inside its call, the deepest last.
+    stack: Vec<(&'a str, usize)>,
+    /// How many of `stack` bind each name.
+    count: HashMap<&'a str, usize>,
+}
+
+impl<'a> Bound<'a> {
+    fn bind(&mut self, name: &'a str, depth: usize) {
+        self.stack.push((name, depth));
+        *self.count.entry(name).or_default() += 1;
+    }
+
+    /// Drops the variables of the call that closes at `depth`: they are the
+    /// last bound, as no call closes before the calls inside it.
+    fn close(&mut self, depth: usize) {
+        while let Some(&(name, d)) = self.stack.last()
+            && d == depth
+        {
+            self.stack.pop();
+            if let Some(n) = self.count.get_mut(name) {
+                *n -= 1;
+            }
+        }
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.count.get(name).is_some_and(|&n| n > 0)
+    }
+}
+
+/// The calls `text`'s tokens make, named as written, and the fields they read,
+/// added to `fields` when there is one.
+fn scan<'a>(text: &'a str, tokens: &[Token<'a>], mut fields: Option<&mut Fields>) -> Vec<Call<'a>> {
+    let mut calls = Vec::new();
+    let mut bound = Bound::default();
     let mut depth = 0;
+    let mut counts = None;
+    let mut braces = Braces::default();
+    // The roots before this token are in a run of names with no message after.
+    let mut plain_until = 0;
     let mut i = 0;
     while let Some(token) = tokens.get(i) {
+        braces.note(tokens, text, i);
         match &token.tok {
+            // A field label of a message literal is a name cel reads as one
+            // of the message's, never a field.
+            Tok::Ident(_) | Tok::Quoted(_) if braces.labels(tokens, text, i) => {}
             Tok::LParen => depth += 1,
             Tok::RParen => {
-                bound.retain(|&(_, d)| d != depth);
+                bound.close(depth);
                 depth = depth.saturating_sub(1);
             }
             // A backtick-quoted name before `(` is listed too, though cel
@@ -192,15 +268,15 @@ fn scan<'a>(text: &'a str, tokens: &[Token<'a>]) -> Names<'a> {
                 if is_tok(tokens, i + 1, &Tok::LParen) && is_name(&token.tok) =>
             {
                 let method = member(tokens, text, i);
-                out.calls.push(Call {
+                calls.push(Call {
                     name: w,
                     function: (*w).to_owned(),
                     span: token.span.clone(),
                     method,
                 });
                 if method {
-                    for v in binders(tokens, text, i, w) {
-                        bound.push((v, depth + 1));
+                    for v in binders(tokens, text, i, w, &mut counts) {
+                        bound.bind(v, depth + 1);
                     }
                 }
             }
@@ -208,16 +284,29 @@ fn scan<'a>(text: &'a str, tokens: &[Token<'a>]) -> Names<'a> {
             // After a dot on none, as in `.a`, it's cel's absolute name, a
             // field whatever a comprehension binds.
             tok if is_name(tok) && !member(tokens, text, i) => {
+                // A message's type name, `a.b` of `a.b{}`, is no field, a reserved
+                // word in it or not. A run found plain holds no message from
+                // any root in it, so it is looked at once.
+                if let Tok::Ident(_) = tok
+                    && i >= plain_until
+                {
+                    let run = dotted_run(tokens, i, text.as_bytes());
+                    if run.message {
+                        i = run.end;
+                        continue;
+                    }
+                    plain_until = run.end;
+                }
                 let absolute = i > 0 && tokens[i - 1].tok == Tok::Dot;
-                let bound = if absolute { &[][..] } else { &bound[..] };
-                i = field(tokens, i, bound, &mut out.fields);
+                let bound = if absolute { None } else { Some(&bound) };
+                i = field(tokens, i, bound, fields.as_deref_mut());
                 continue;
             }
             _ => {}
         }
         i += 1;
     }
-    out
+    calls
 }
 
 fn is_tok(tokens: &[Token<'_>], i: usize, tok: &Tok<'_>) -> bool {
@@ -253,12 +342,18 @@ fn member(tokens: &[Token<'_>], text: &str, i: usize) -> bool {
 
 /// The variables the method call `name` at `i` binds, when cel's parser
 /// expands it as a macro: each a name followed by a comma.
-fn binders<'a>(tokens: &[Token<'a>], text: &str, i: usize, name: &str) -> Vec<&'a str> {
-    // A call that names no macro skips the argument count, a scan to its `)`.
+fn binders<'a>(
+    tokens: &[Token<'a>],
+    text: &str,
+    i: usize,
+    name: &str,
+    counts: &mut Option<Vec<usize>>,
+) -> Vec<&'a str> {
+    // A call that names no macro skips the argument counts.
     if !MACROS.iter().any(|&(m, _, _)| m == name) {
         return Vec::new();
     }
-    let args = arguments(tokens, text, i + 1);
+    let args = counts.get_or_insert_with(|| argument_counts(tokens, text))[i + 1];
     let Some(&(_, _, vars)) = MACROS.iter().find(|&&(m, n, _)| m == name && n == args) else {
         return Vec::new();
     };
@@ -279,59 +374,82 @@ fn binders<'a>(tokens: &[Token<'a>], text: &str, i: usize, name: &str) -> Vec<&'
         .collect()
 }
 
-/// How many arguments the call whose `(` is at `open` passes.
-fn arguments(tokens: &[Token<'_>], text: &str, open: usize) -> usize {
+/// How many arguments each call passes, at the index of its `(`, in one pass.
+/// A closing bracket of any kind ends the last open one, and a comma counts
+/// for the bracket directly around it.
+fn argument_counts(tokens: &[Token<'_>], text: &str) -> Vec<usize> {
     let byte = |t: &Token<'_>| text.as_bytes().get(t.span.start).copied();
-    let (mut depth, mut commas) = (0_usize, 0);
-    for t in tokens.iter().skip(open) {
+    let mut counts = vec![0; tokens.len()];
+    // Each open bracket, with the commas directly inside it.
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    let mut finish = |(at, commas): (usize, usize)| {
+        if tokens[at].tok == Tok::LParen {
+            counts[at] = if is_tok(tokens, at + 1, &Tok::RParen) {
+                0
+            } else {
+                commas + 1
+            };
+        }
+    };
+    for (at, t) in tokens.iter().enumerate() {
         match t.tok {
-            Tok::LParen | Tok::LBracket => depth += 1,
-            Tok::Other if byte(t) == Some(b'{') => depth += 1,
-            Tok::RParen | Tok::RBracket => depth = depth.saturating_sub(1),
-            Tok::Other if byte(t) == Some(b'}') => depth = depth.saturating_sub(1),
-            Tok::Comma if depth == 1 => commas += 1,
+            Tok::LParen | Tok::LBracket => open.push((at, 0)),
+            Tok::RParen | Tok::RBracket => open.pop().into_iter().for_each(&mut finish),
+            Tok::Comma => {
+                if let Some(top) = open.last_mut() {
+                    top.1 += 1;
+                }
+            }
+            Tok::Other => match byte(t) {
+                Some(b'{') => open.push((at, 0)),
+                Some(b'}') => open.pop().into_iter().for_each(&mut finish),
+                _ => {}
+            },
             _ => {}
         }
-        if depth == 0 {
-            break;
-        }
     }
-    if is_tok(tokens, open + 1, &Tok::RParen) {
-        0
-    } else {
-        commas + 1
-    }
+    open.into_iter().for_each(finish);
+    counts
 }
 
 /// Reads the field path whose root is the identifier at `i`, as the subset
 /// parser reads one, and adds it unless its root is bound. Returns the index
 /// after the path: a method name that ends it is read next, as a call.
-fn field(tokens: &[Token<'_>], i: usize, bound: &[(&str, usize)], fields: &mut Vec<Path>) -> usize {
+fn field(
+    tokens: &[Token<'_>],
+    i: usize,
+    bound: Option<&Bound>,
+    fields: Option<&mut Fields>,
+) -> usize {
     let tok = |j: usize| tokens.get(j).map(|t| &t.tok);
     let Some(Tok::Ident(root) | Tok::Quoted(root)) = tok(i) else {
         return i + 1;
     };
-    let mut keys: Vec<String> = vec![(*root).to_owned()];
+    // The keys are read only for a caller that lists them.
+    let mut keys: Option<Vec<String>> = fields.is_some().then(|| vec![(*root).to_owned()]);
     let mut j = i + 1;
     loop {
         match (tok(j), tok(j + 1), tok(j + 2)) {
             (Some(Tok::Dot), Some(Tok::Ident(_) | Tok::Quoted(_)), Some(Tok::LParen)) => break,
             (Some(Tok::Dot), Some(tok @ (Tok::Ident(w) | Tok::Quoted(w))), _) if is_name(tok) => {
-                keys.push((*w).to_owned());
+                if let Some(keys) = keys.as_mut() {
+                    keys.push((*w).to_owned());
+                }
                 j += 2;
             }
             (Some(Tok::LBracket), Some(Tok::Str(s)), Some(Tok::RBracket)) => {
-                keys.push(s.to_string());
+                if let Some(keys) = keys.as_mut() {
+                    keys.push(s.to_string());
+                }
                 j += 3;
             }
             _ => break,
         }
     }
-    if !bound.iter().any(|&(v, _)| v == *root)
-        && let Ok(path) = Path::from_keys(keys)
-        && !fields.contains(&path)
+    if let (Some(fields), Some(keys)) = (fields, keys)
+        && !bound.is_some_and(|b| b.has(root))
     {
-        fields.push(path);
+        fields.add(keys);
     }
     j
 }
@@ -455,6 +573,149 @@ mod tests {
             ),
         ];
         check(rows);
+    }
+
+    /// A message literal's type name and field labels are no fields, quoted
+    /// or not, and its values and a map's keys are.
+    #[test]
+    fn a_message_literals_labels_are_no_reads() {
+        check(&[
+            ("pkg.Msg{a: 1}", &[], &[]),
+            ("Msg{a: 1}", &[], &[]),
+            ("pkg.Msg{`a-b`: 1}", &[], &[]),
+            (".pkg.Msg{`a-b`: 1}", &[], &[]),
+            ("a.b.c{x: y}", &["y"], &[]),
+            ("pkg.Msg{a: b, c: d}", &["b", "d"], &[]),
+            ("pkg.Msg{a: 1, `b-c`: 2}", &[], &[]),
+            ("pkg.Msg{a: x ? 1 : 2, `b-c`: 3}", &["x"], &[]),
+            ("pkg.Msg{`a-b`: pkg.Msg{`c-d`: x}}", &["x"], &[]),
+            ("pkg.Msg{`a-b`: `c-d`}", &["c-d"], &[]),
+            ("[pkg.Msg{`a-b`: 1}, `c-d`]", &["c-d"], &[]),
+            ("pkg.Msg{`a-b`: {`c-d`: 1}}", &["c-d"], &[]),
+            ("pkg.Msg{a: size(x)}", &["x"], &[("size", false)]),
+            ("{a: 1}", &["a"], &[]),
+            ("x in {a: 1}", &["x", "a"], &[]),
+            ("x in {`c-d`: 1}", &["x", "c-d"], &[]),
+            // Text cel's parser refuses is read from its tokens.
+            ("pkg.Msg{`a-b`: x} +", &["x"], &[]),
+            ("pkg.Msg{a: 1, c: y} ==", &["y"], &[]),
+            // A reserved word in a type name ends no message type.
+            ("pkg.as.Msg{a: x} +", &["x"], &[]),
+            ("pkg.in.Msg{`a-b`: x} +", &["x"], &[]),
+            ("a.true.b{c: d} ==", &["d"], &[]),
+            // A type name that ends in `in` opens a message. The operator
+            // opens a map.
+            ("pkg.in{label: value} +", &["value"], &[]),
+            ("pkg.in{`a-b`: x} +", &["x"], &[]),
+            ("x in {label: value}", &["x", "label", "value"], &[]),
+            ("x in {label: value} +", &["x", "label", "value"], &[]),
+        ]);
+    }
+
+    /// One pass over the brackets counts what a scan from each `(` to the
+    /// bracket that closes it counts, on every text of up to six brackets,
+    /// commas and names, balanced or not.
+    #[test]
+    fn argument_counts_match_a_scan_from_each_paren() {
+        fn scanned(tokens: &[Token<'_>], text: &str, open: usize) -> usize {
+            let byte = |t: &Token<'_>| text.as_bytes().get(t.span.start).copied();
+            let (mut depth, mut commas) = (0_usize, 0);
+            for t in tokens.iter().skip(open) {
+                match t.tok {
+                    Tok::LParen | Tok::LBracket => depth += 1,
+                    Tok::Other if byte(t) == Some(b'{') => depth += 1,
+                    Tok::RParen | Tok::RBracket => depth = depth.saturating_sub(1),
+                    Tok::Other if byte(t) == Some(b'}') => depth = depth.saturating_sub(1),
+                    Tok::Comma if depth == 1 => commas += 1,
+                    _ => {}
+                }
+                if depth == 0 {
+                    break;
+                }
+            }
+            if is_tok(tokens, open + 1, &Tok::RParen) {
+                0
+            } else {
+                commas + 1
+            }
+        }
+
+        let alphabet = ['(', ')', '[', ']', '{', '}', ',', 'a'];
+        let mut compared = 0;
+        for len in 1..=6_u32 {
+            for k in 0..alphabet.len().pow(len) {
+                let text: String = (0..len)
+                    .map(|d| alphabet[k / alphabet.len().pow(d) % alphabet.len()])
+                    .collect();
+                let tokens = lex::tokens(&text).unwrap();
+                let counts = argument_counts(&tokens, &text);
+                for (at, t) in tokens.iter().enumerate() {
+                    if t.tok == Tok::LParen {
+                        compared += 1;
+                        assert_eq!(counts[at], scanned(&tokens, &text, at), "{text:?} at {at}");
+                    }
+                }
+            }
+        }
+        assert!(compared > 100_000, "{compared} calls compared");
+    }
+
+    /// The fallback's walk finds a field it read before whether it keeps few
+    /// variables or many, so each of 40 fields is one variable, read in order.
+    #[cfg(feature = "expr-cel")]
+    #[test]
+    fn the_walk_keeps_each_of_many_fields_once() {
+        let tests: Vec<String> = (0..40).map(|k| format!("x{k} == 1")).collect();
+        let text = format!("{} && x3 == 2 && x39 == 2 && x0 == 2", tests.join(" && "));
+        let read = crate::sub::expr::expr::fallback::reads(&text, true).expect("cel parses it");
+        let want: Vec<Vec<String>> = (0..40).map(|k| vec![format!("x{k}")]).collect();
+        assert_eq!(read.fields, want);
+    }
+
+    /// A list of fields has each path once, in the order first added,
+    /// compared one by one or through the index, with keys that look alike
+    /// as a path's text and keys added again after the index is built.
+    #[test]
+    fn fields_hold_each_path_once_in_either_mode() {
+        let tricky: [&[&str]; 12] = [
+            &["a"],
+            &["a", "b"],
+            &["a.b"],
+            &["a[\"b\"]"],
+            &[""],
+            &["", "b"],
+            &["a", ""],
+            &["a\u{1}"],
+            &["a\\u0001"],
+            &["a\"", "b"],
+            &["[0]"],
+            &["a]", "[b"],
+        ];
+        let mut lists: Vec<Vec<String>> = tricky
+            .iter()
+            .map(|k| k.iter().map(|s| (*s).to_owned()).collect())
+            .collect();
+        lists.extend((0..60).map(|k| vec![format!("x{k}"), "y".to_owned()]));
+        // Each again, so every one is added once before and once after the index.
+        let again = lists.clone();
+        lists.extend(again.into_iter().rev());
+        lists.extend(
+            tricky
+                .iter()
+                .map(|k| k.iter().map(|s| (*s).to_owned()).collect()),
+        );
+
+        let mut fields = Fields::default();
+        let mut naive: Vec<Path> = Vec::new();
+        for keys in lists {
+            let path = Path::from_keys(keys.clone()).unwrap();
+            if !naive.contains(&path) {
+                naive.push(path);
+            }
+            fields.add(keys);
+        }
+        assert!(fields.paths.len() > INDEXED, "the index was never built");
+        assert_eq!(fields.paths, naive);
     }
 
     /// A call by a qualified name cel registers resolves to that name, and

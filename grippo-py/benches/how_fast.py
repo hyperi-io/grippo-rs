@@ -8,12 +8,12 @@
 
 """Time each grippo call against the standard-library call a developer writes today.
 
-Every row feeds the same real corpus records to both sides, checks that the two
-give the same answer on each record, then times a loop over the records, best of
-`--reps` passes. A record the two sides read differently is dropped and counted,
-and a row that drops more than a tenth of its records is marked `no` and stays
-out of the summary. Both sides run the same Python loop, so its cost is in both
-numbers.
+Every row feeds the same real corpus records to both sides. Before anything is
+timed, each record's two answers are compared and the digest of grippo's answers
+is held to docs/data/bench-rows.tsv. A record the sides read differently, or one
+that either raises on, stops the run and is named. Then a loop over the records
+is timed, best of `--reps` passes. Both sides run the same Python loop, so its
+cost is in both numbers. A scrub row has no standard-library side.
 
     uv build --wheel && uv venv && uv pip install dist/grippo-*.whl
     python benches/how_fast.py --pin --warm 45 > how-fast.log
@@ -43,10 +43,22 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any, TypeVar
 
-from grippo import LiteralSet, ParsePlan, PathSet, Program, StrMatcher, framing, grok
+from grippo import (
+    LiteralSet,
+    ParsePlan,
+    PathSet,
+    Program,
+    Scrubber,
+    StrMatcher,
+    framing,
+    grok,
+)
 from grippo import time as gtime
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT.parent / "scripts"))
+import bench_rows
+
 CORPUS_MODULE = ROOT / "tests" / "_corpus.py"
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 TSV_COLUMNS = (
@@ -55,13 +67,11 @@ TSV_COLUMNS = (
     "grippo",
     "stdlib",
     "records",
-    "dropped",
     "grippo_ns",
     "stdlib_ns",
     "ratio",
-    "counted",
+    "answer",
 )
-MAX_DROPPED = 0.1
 
 
 def _load_corpus() -> Any:
@@ -113,13 +123,13 @@ class Row:
         job: The README job the row counts towards.
         case: What this row runs on.
         grippo_call: The grippo call, as the TSV prints it.
-        stdlib_call: The standard-library call, as the TSV prints it.
+        stdlib_call: The standard-library call, as the TSV prints it, or empty.
         items: What each call takes, one at a time.
         count: How many records one pass over `items` reads.
         grippo: The grippo side, one item to a raw result.
-        stdlib: The stdlib side, one item to a raw result.
+        stdlib: The stdlib side, one item to a raw result, or None.
         norm_grippo: A grippo result as a value to compare.
-        norm_stdlib: A stdlib result as a value to compare.
+        norm_stdlib: A stdlib result as a value to compare, or None.
     """
 
     job: str
@@ -129,55 +139,45 @@ class Row:
     items: Sequence[Any]
     count: int
     grippo: Callable[[Any], Any]
-    stdlib: Callable[[Any], Any]
+    stdlib: Callable[[Any], Any] | None
     norm_grippo: Callable[[Any], Any]
-    norm_stdlib: Callable[[Any], Any]
+    norm_stdlib: Callable[[Any], Any] | None
 
 
 @dataclass(frozen=True, slots=True)
 class Result:
-    """The timing of one row."""
+    """The timing of one row, and the digest of grippo's answers."""
 
     row: Row
-    records: int
-    dropped: int
+    answer: str
     grippo_ns: float
-    stdlib_ns: float
+    stdlib_ns: float | None
 
     @property
-    def ratio(self) -> float:
-        """Return stdlib time over grippo time."""
-        return self.stdlib_ns / self.grippo_ns
-
-    @property
-    def counted(self) -> bool:
-        """Return True when the sides agreed on all but a tenth of the records."""
-        total = self.records + self.dropped
-        return self.records > 0 and self.dropped <= MAX_DROPPED * total
+    def ratio(self) -> float | None:
+        """Return stdlib time over grippo time, or None with no stdlib side."""
+        return None if self.stdlib_ns is None else self.stdlib_ns / self.grippo_ns
 
 
-def agreeing(row: Row) -> tuple[list[Any], int]:
-    """Return the items both sides read the same, and how many they didn't."""
-    kept: list[Any] = []
-    dropped = 0
-    first = True
-    for item in row.items:
-        try:
-            ours = row.norm_grippo(row.grippo(item))
-            theirs = row.norm_stdlib(row.stdlib(item))
-        except (KeyError, ValueError, TypeError, IndexError):
-            dropped += 1
-            continue
-        if ours == theirs:
-            kept.append(item)
-            continue
-        dropped += 1
-        if first:
-            print(f"differs: {row.case}: {item!r:.120}", file=sys.stderr)
-            print(f"  grippo: {ours!r:.200}", file=sys.stderr)
-            print(f"  stdlib: {theirs!r:.200}", file=sys.stderr)
-            first = False
-    return kept, dropped
+def answered(row: Row) -> str:
+    """Return the digest of grippo's answers, once each matches the stdlib's.
+
+    Raises:
+        bench_rows.Disagreement: Naming the input the sides read differently.
+    """
+    norm_stdlib = row.norm_stdlib
+    stdlib = row.stdlib
+
+    def ours(item: Any) -> Any:
+        return row.norm_grippo(row.grippo(item))
+
+    if stdlib is None or norm_stdlib is None:
+        return bench_rows.answers(row.case, row.items, ours)
+
+    def theirs(item: Any) -> Any:
+        return norm_stdlib(stdlib(item))
+
+    return bench_rows.answers(row.case, row.items, ours, theirs)
 
 
 def best_ns(fn: Callable[[Any], Any], items: Sequence[Any], reps: int) -> int:
@@ -195,21 +195,18 @@ def best_ns(fn: Callable[[Any], Any], items: Sequence[Any], reps: int) -> int:
     return best
 
 
-def measure(row: Row, reps: int) -> Result:
-    """Check that both sides agree, then time each."""
-    kept, dropped = agreeing(row)
-    if not kept:
-        return Result(row, 0, dropped, math.nan, math.nan)
-    scale = row.count / len(row.items)
-    count = max(1, round(len(kept) * scale))
+def measure(row: Row, answer: str, reps: int) -> Result:
+    """Time each side of a row whose answers are checked."""
+    stdlib_ns = None
     gc.collect()
     gc.disable()
     try:
-        grippo_ns = best_ns(row.grippo, kept, reps)
-        stdlib_ns = best_ns(row.stdlib, kept, reps)
+        grippo_ns = best_ns(row.grippo, row.items, reps) / row.count
+        if row.stdlib is not None:
+            stdlib_ns = best_ns(row.stdlib, row.items, reps) / row.count
     finally:
         gc.enable()
-    return Result(row, count, dropped, grippo_ns / count, stdlib_ns / count)
+    return Result(row, answer, grippo_ns, stdlib_ns)
 
 
 def collapse(pairs: Iterable[tuple[str, Any]]) -> dict[str, list[str]]:
@@ -403,13 +400,26 @@ def time_rows() -> list[Row]:
     return rows
 
 
+def whole_record(line: str) -> bool:
+    """Return whether `line` is a whole CSV record, not one a line end cut short."""
+    try:
+        next(csv.reader([line], strict=True))
+    except csv.Error:
+        return False
+    return True
+
+
 def format_rows() -> list[Row]:
-    """Return the log-format and stream rows."""
+    """Return the log-format and stream rows.
+
+    The CSV rows read whole records, their byte order mark taken off as a file
+    opened as `utf-8-sig` gives them.
+    """
     csv_lines = sized(
         [
-            line
+            line.removeprefix("\ufeff")
             for line in texts(["csv"], keys=("jc/", "generic-csv", "windows-lab"))
-            if line.strip()
+            if line.strip() and whole_record(line)
         ],
         5000,
         20000,
@@ -517,12 +527,7 @@ def json_rows() -> list[Row]:
     )
 
     def beat_test(record: str) -> bool:
-        doc = json.loads(record)
-        return (
-            doc["agent"]["type"] == "filebeat"
-            and doc["log"]["offset"] > 1000
-            and "ERROR" in doc["message"]
-        )
+        return beat_holds(json.loads(record))
 
     def crowd_test(record: str) -> bool:
         doc = json.loads(record)
@@ -657,6 +662,154 @@ def grok_rows() -> list[Row]:
     ]
 
 
+def beat_holds(doc: dict[str, Any]) -> bool:
+    """Return whether a parsed beats record meets the beats filter."""
+    return (
+        doc["agent"]["type"] == "filebeat"
+        and doc["log"]["offset"] > 1000
+        and "ERROR" in doc["message"]
+    )
+
+
+def parsed_rows() -> list[Row]:
+    """Return the CEL row over a record already parsed to a `dict`."""
+    beats = sized(texts(["json"], keys=("filebeat-run1",)), 2000, 20000)
+    docs = [json.loads(record) for record in beats]
+    beat_filter = Program.compile(
+        'agent.type == "filebeat" && log.offset > 1000 && message.contains("ERROR")'
+    )
+    return [
+        Row(
+            "CEL over a parsed record",
+            "beats records",
+            "Program.compile(expr).matches(mapping)",
+            "a Python condition on the mapping",
+            docs,
+            len(docs),
+            beat_filter.matches,
+            beat_holds,
+            bool,
+            bool,
+        )
+    ]
+
+
+def whole(one: Row, call: str, many: Callable[[list[Any]], list[Any]]) -> Row:
+    """Return `one`'s parse as one grippo call over all its records."""
+    stdlib, norm_stdlib = one.stdlib, one.norm_stdlib
+    assert stdlib is not None and norm_stdlib is not None
+    return Row(
+        "Batches",
+        one.case,
+        call,
+        f"[{one.stdlib_call} for line in lines]",
+        [list(one.items)],
+        one.count,
+        many,
+        lambda lines: [stdlib(line) for line in lines],
+        lambda found: [one.norm_grippo(each) for each in found],
+        lambda found: [norm_stdlib(each) for each in found],
+    )
+
+
+def batch_rows() -> list[Row]:
+    """Return the `parse_many` rows of a grok pattern and of the CSV format."""
+    access = grok_rows()[0]
+    csv_row = format_rows()[0]
+    many = grok.Grok("bench", "%{COMMONAPACHELOG}").parse_many
+    return [
+        whole(access, 'Grok("bench", "%{COMMONAPACHELOG}").parse_many(lines)', many),
+        whole(
+            csv_row, 'ParsePlan("csv").parse_many(lines)', ParsePlan("csv").parse_many
+        ),
+    ]
+
+
+def findall_sub_rows() -> list[Row]:
+    """Return the `findall` and `sub` rows of `StrMatcher` against `re`."""
+    access = sized(
+        texts(["access"], keys=("nasa-http", "apache-http-logs")), 5000, 20000
+    )
+    syslog = sized(texts(["syslog"], keys=("own-syslog",)), 5000, 20000)
+    cases = [
+        ("IPv4 address, access", r"\d{1,3}(?:\.\d{1,3}){3}", access),
+        ("key=value, syslog", r"\b(?:user|rhost|src)=\S+", syslog),
+    ]
+    rows = []
+    for case, pattern, lines in cases:
+        matcher = StrMatcher(pattern)
+        compiled = re.compile(pattern)
+        rows.append(
+            Row(
+                "Regex findall",
+                case,
+                f"StrMatcher({pattern!r}).findall(line)",
+                f"re.compile({pattern!r}).findall(line)",
+                lines,
+                len(lines),
+                matcher.findall,
+                compiled.findall,
+                list,
+                list,
+            )
+        )
+        rows.append(
+            Row(
+                "Regex sub",
+                case,
+                f"StrMatcher({pattern!r}).sub('-', line)",
+                f"re.compile({pattern!r}).sub('-', line)",
+                lines,
+                len(lines),
+                partial(matcher.sub, "-"),
+                partial(compiled.sub, "-"),
+                str,
+                str,
+            )
+        )
+    return rows
+
+
+def scrubbed(found: tuple[str, Any]) -> tuple[str, Any]:
+    """Return a scrub's text and what its report counts."""
+    return found[0], found[1].counts()
+
+
+def scrub_rows() -> list[Row]:
+    """Return the scrub rows, over records where one in ten holds a token."""
+    # Built at run time, so the source holds nothing a secret scanner would flag.
+    token = "ghp_" + "".join(chr(ord("a") + i * 7 % 26) for i in range(36))
+    syslog = sized(texts(["syslog"], keys=("own-syslog",)), 2000, 20000)
+    beats = sized(texts(["json"], keys=("filebeat-run1",)), 2000, 20000)
+    lines = [
+        line if i % 10 else f"{line} token={token}" for i, line in enumerate(syslog)
+    ]
+    records = [
+        record if i % 10 else f'{record.rstrip()[:-1]},"token":"{token}"}}'
+        for i, record in enumerate(beats)
+    ]
+    scrubber = Scrubber()
+    cases = (
+        ("syslog lines", "scrub_text(line)", lines, scrubber.scrub_text),
+        ("beats records", "scrub_json(record)", records, scrubber.scrub_json),
+    )
+    return [
+        Row(
+            "Scrub",
+            case,
+            f"Scrubber().{call}",
+            "",
+            items,
+            len(items),
+            scrub,
+            None,
+            scrubbed,
+            None,
+        )
+        for case, call, items, scrub in cases
+    ]
+
+
 def geomean(values: Iterable[float]) -> float:
     """Return the geometric mean of `values`."""
     items = list(values)
@@ -699,59 +852,83 @@ def main() -> int:
     parser.add_argument(
         "--warm", type=int, default=0, help="seconds to spin the core first"
     )
+    parser.add_argument(
+        "--rows",
+        default=str(ROOT.parent / bench_rows.LIST),
+        help="the frozen list whose answers the rows are held to, '' for none",
+    )
     args = parser.parse_args()
     if args.pin:
         os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
-    deadline = time.monotonic() + args.warm
-    while time.monotonic() < deadline:
-        pass
 
     rows = [
         *grok_rows(),
         *regex_rows(),
+        *findall_sub_rows(),
         *word_rows(),
         *time_rows(),
         *format_rows(),
+        *batch_rows(),
         *json_rows(),
+        *parsed_rows(),
+        *scrub_rows(),
     ]
     rows = [row for row in rows if args.only.lower() in row.job.lower()]
 
+    frozen = {}
+    if args.rows:
+        listed = bench_rows.read_list(Path(args.rows))
+        frozen = {(r.bench, r.arm): r.answer for r in listed if r.suite == "py"}
+    checked: list[tuple[Row, str]] = []
+    wrong = []
+    for row in rows:
+        try:
+            answer = answered(row)
+        except bench_rows.Disagreement as why:
+            wrong.append(str(why))
+            continue
+        want = frozen.get((row.job, row.case), answer)
+        if answer != want:
+            wrong.append(f"answer moved: {row.job}, {row.case}: {answer}, not {want}")
+        checked.append((row, answer))
+    if wrong:
+        print("\n".join(wrong), file=sys.stderr)
+        return 1
+
+    deadline = time.monotonic() + args.warm
+    while time.monotonic() < deadline:
+        pass
     for line in environment():
         print(f"# {line}")
     print("TSV\t" + "\t".join(TSV_COLUMNS))
     results = []
-    for row in rows:
-        result = measure(row, args.reps)
+    for row, answer in checked:
+        result = measure(row, answer, args.reps)
         results.append(result)
-        if not result.records:
-            print(f"no records agree: {row.case}", file=sys.stderr)
-            continue
         fields = (
             row.job,
             row.case,
             row.grippo_call,
             row.stdlib_call,
-            str(result.records),
-            str(result.dropped),
+            str(row.count),
             f"{result.grippo_ns:.1f}",
-            f"{result.stdlib_ns:.1f}",
-            f"{result.ratio:.2f}",
-            "yes" if result.counted else "no",
+            "" if result.stdlib_ns is None else f"{result.stdlib_ns:.1f}",
+            "" if result.ratio is None else f"{result.ratio:.2f}",
+            result.answer,
         )
         print("TSV\t" + "\t".join(fields), flush=True)
 
     print()
     print("| Job | grippo takes |")
     print("| --- | --- |")
-    jobs = dict.fromkeys(result.row.job for result in results)
-    for job in jobs:
-        ratios = [r.ratio for r in results if r.row.job == job and r.counted]
+    for job in dict.fromkeys(result.row.job for result in results):
+        ratios = [r.ratio for r in results if r.row.job == job and r.ratio]
         if ratios:
             print(f"| {job} | {say(geomean(ratios))} |")
-    losses = [r for r in results if r.counted and r.ratio < 1]
-    for loss in losses:
-        print(f"loss: {loss.row.job}, {loss.row.case}: ratio {loss.ratio:.2f}")
-    return 0 if all(r.counted for r in results) else 1
+    for loss in results:
+        if loss.ratio and loss.ratio < 1:
+            print(f"loss: {loss.row.job}, {loss.row.case}: ratio {loss.ratio:.2f}")
+    return 0
 
 
 if __name__ == "__main__":

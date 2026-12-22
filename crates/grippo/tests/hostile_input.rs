@@ -157,12 +157,12 @@ impl Row {
 /// Growth checks this process skipped for want of an instruction count.
 static NO_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// An error when `work` at 8 times the size costs more than 12 times the
+/// An error when `work` at 8 times the size costs more than `factor` times the
 /// instructions it costs at the size, net of the empty input: linear work
-/// costs 8 times, work that rereads its input from each position 64. Where
-/// the kernel gives no full count it is skipped and counted, and with
-/// `GRIPPO_REQUIRE_PMU` set it is an error.
-fn linear(name: &str, work: impl Fn(usize), size: usize) -> Result<(), String> {
+/// costs 8 times, work that rereads its input from each position 64, and work
+/// that stops after a fixed stretch 1. Where the kernel gives no full count it
+/// is skipped and counted, and with `GRIPPO_REQUIRE_PMU` set it is an error.
+fn growth(name: &str, work: impl Fn(usize), size: usize, factor: u64) -> Result<(), String> {
     let count = |n: usize| grippo_testkit::instructions::user_instructions(|| work(n));
     work(0);
     let counted = (|| Ok::<_, String>((count(0)?, count(size)?, count(8 * size)?)))();
@@ -186,12 +186,24 @@ fn linear(name: &str, work: impl Fn(usize), size: usize) -> Result<(), String> {
         "hostile {name}: {once} instructions at {size}, {eight} at {}",
         8 * size
     );
-    if eight > 12 * once + 10_000 {
+    if eight > factor * once + 10_000 {
         return Err(format!(
             "{name}: {once} instructions at {size}, {eight} at 8x"
         ));
     }
     Ok(())
+}
+
+/// [`growth`] with the 12 times that tells work in step with the input from
+/// work that rereads it.
+fn linear(name: &str, work: impl Fn(usize), size: usize) -> Result<(), String> {
+    growth(name, work, size, 12)
+}
+
+/// [`growth`] with the 2 times that tells work that stops after a fixed
+/// stretch of the input from work that reads on through it.
+fn constant(name: &str, work: impl Fn(usize), size: usize) -> Result<(), String> {
+    growth(name, work, size, 2)
 }
 
 fn grows_linearly(name: &str, work: impl Fn(usize), size: usize) {
@@ -1018,6 +1030,721 @@ fn a_yaml_alias_bomb_is_refused() {
     assert!(got.is_err(), "{got:?}");
 }
 
+/// A coloured record with no header, as the line reads once its codes are out,
+/// is refused before it is copied, whether it is read or located for a
+/// write-back: the 1 MiB line is never held a second time, so the peak stays
+/// at the setup the row allows. A header whose pipes a code hides or escapes
+/// counts too, so each row has the pipes of a header in the line as written.
+#[cfg(all(feature = "format-cef", feature = "format-leef"))]
+#[test]
+fn a_coloured_record_with_no_header_is_refused_before_it_is_copied() {
+    use grippo::format::{cef::Cef, leef::Leef};
+    use grippo::parse::{Fields, Parsed, Parser};
+
+    let line = vec![b'a'; 1 << 20];
+    let (open, close) = (&b"\x1b[32m"[..], &b"\x1b[0m"[..]);
+    let cef_pipes: Vec<u8> = b"\x1b[1|".repeat(7);
+    let leef_pipes: Vec<u8> = b"\x1b[1|".repeat(5);
+    let rows: [(&str, &'static str, Vec<u8>); 8] = [
+        (
+            "cef",
+            "CEF after a code, no pipes",
+            [open, b"CEF:", &line].concat(),
+        ),
+        (
+            "cef",
+            "CEF with a code at the end, no pipes",
+            [b"CEF:", &line[..], close].concat(),
+        ),
+        (
+            "cef",
+            "CEF with a code between a backslash and the seventh pipe",
+            [&b"CEF:0|1|2|3|4|5|6\\\x1b[1m|"[..], &line].concat(),
+        ),
+        (
+            "cef",
+            "CEF with its pipes inside codes",
+            [&b"CEF:0|"[..], &cef_pipes, &line].concat(),
+        ),
+        (
+            "leef",
+            "LEEF after a code, no pipes",
+            [open, b"LEEF:", &line].concat(),
+        ),
+        (
+            "leef",
+            "LEEF with a code at the end, no pipes",
+            [b"LEEF:", &line[..], close].concat(),
+        ),
+        (
+            "leef",
+            "LEEF with a code between a backslash and the second pipe",
+            [&b"LEEF:1.0|V\\\x1b[31m|P|1|E|"[..], &line].concat(),
+        ),
+        (
+            "leef",
+            "LEEF with its pipes inside codes",
+            [&b"LEEF:1.0|"[..], &leef_pipes, &line].concat(),
+        ),
+    ];
+    let mut broke = Vec::new();
+    for (format, name, input) in rows {
+        let parser: Arc<dyn Parser> = if format == "cef" {
+            Arc::new(Cef::new())
+        } else {
+            Arc::new(Leef::new())
+        };
+        let read = Arc::clone(&parser);
+        let ended = Row::new(name, input.clone(), 0).try_run("read ", move |input| {
+            let mut out = Fields::new();
+            (read.parse(input, &mut out).ok(), out.len())
+        });
+        if ended != Ok((Some(Parsed::NoMatch), 0)) {
+            broke.push(format!("{ended:?}"));
+        }
+        let located =
+            Row::new(name, input, 0).try_run("locate ", move |input| parser.locate_all(input));
+        if located != Ok(None) {
+            broke.push(format!("{located:?}"));
+        }
+    }
+    assert!(broke.is_empty(), "{broke:#?}");
+}
+
+/// `K` edits of a coloured LEEF record, one to each of its attributes, cost
+/// the record's length once and a little for each edit: the bytes a scrub
+/// asks the allocator for grow by about 8 when the record does.
+#[cfg(all(feature = "scrub", feature = "record", feature = "format-leef"))]
+#[test]
+fn edits_to_a_coloured_leef_record_allocate_in_step_with_its_length() {
+    use grippo::format::Formats;
+    use grippo::record::LayerPlan;
+    use grippo::scrub::{RuleConfig, Scrubber};
+
+    let scrubber = Scrubber::new(&RuleConfig::default()).unwrap();
+    let layers = LayerPlan::from_chain("leef", &Formats::stock()).unwrap();
+    let mut record = b"\x1b[32mLEEF:1.0|V|P|1|E|".to_vec();
+    for i in 0..4096 {
+        record.extend_from_slice(format!("k{i}=alice@example.com\t").as_bytes());
+    }
+    let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+    let mut scrub = |n: usize| {
+        let (done, asked) = grippo_testkit::alloc::requested_by(|| {
+            scrubber.scrub_layered_with(&layers, &record[..n], &mut scratch, &mut report)
+        });
+        assert!(done.is_some(), "{n}: nothing changed");
+        asked
+    };
+    scrub(1 << 12);
+    let (once, eight) = (scrub(1 << 13), scrub(1 << 16));
+    eprintln!("hostile coloured leef edits: {once} bytes asked at 8 KiB, {eight} at 64 KiB");
+    assert!(
+        eight <= 12 * once,
+        "{once} bytes asked at 8 KiB, {eight} at 64 KiB"
+    );
+}
+
+/// One edit to each attribute of a LEEF record costs what its header costs, at
+/// most the first 16 KiB, whatever the record's length: the instructions of the
+/// edits grow by about 8 when the record does. A header that doesn't close
+/// inside the cap isn't LEEF, so those edits are refused.
+#[cfg(feature = "format-leef")]
+#[test]
+fn edits_to_a_leef_record_cost_a_constant_each() {
+    use grippo::format::leef::Leef;
+    use grippo::parse::Parser;
+
+    const SIZE: usize = 64 << 10;
+    fn attrs(bytes: usize) -> String {
+        use std::fmt::Write;
+
+        let mut out = String::new();
+        for i in 0..bytes / 32 {
+            write!(out, "k{i}=alice@example.com\x1b[0m\t").unwrap();
+        }
+        out
+    }
+    type Build = Box<dyn Fn(usize) -> String>;
+    let rows: Vec<(&str, Build, bool)> = vec![
+        (
+            "plain",
+            Box::new(|n| format!("LEEF:1.0|V|P|1|E|{}", attrs(n))),
+            true,
+        ),
+        (
+            "coloured",
+            Box::new(|n| format!("\x1b[32mLEEF:1.0|V|P|1|E|{}", attrs(n))),
+            true,
+        ),
+        (
+            "coloured 2.0",
+            Box::new(|n| format!("\x1b[32mLEEF:2.0|V|P|1|E|\x1b[1m^|{}", attrs(n))),
+            true,
+        ),
+        (
+            "2.0 with no separator",
+            Box::new(|n| format!("LEEF:2.0|V|P|1|E|{}", attrs(n))),
+            true,
+        ),
+        (
+            "a huge vendor",
+            Box::new(|n| format!("LEEF:1.0|{}|P|1|E|{}", "v".repeat(n / 2), attrs(n / 2))),
+            false,
+        ),
+        (
+            "a huge vendor after a code",
+            Box::new(|n| {
+                format!(
+                    "\x1b[32mLEEF:1.0|{}|P|1|E|{}",
+                    "v".repeat(n / 2),
+                    attrs(n / 2)
+                )
+            }),
+            false,
+        ),
+        (
+            "a huge separator field",
+            Box::new(|n| format!("LEEF:2.0|V|P|1|E|{}|{}", "x".repeat(n / 2), attrs(n / 2))),
+            false,
+        ),
+        (
+            "a huge first key",
+            Box::new(|n| format!("LEEF:2.0|V|P|1|E|{}=1\t{}", "k".repeat(n / 2), attrs(n / 2))),
+            false,
+        ),
+    ];
+    let leef = Leef::new();
+    let mut broke = Vec::new();
+    for (name, build, edited) in &rows {
+        let records: Vec<(usize, String)> = [0, SIZE, 8 * SIZE].map(|n| (n, build(n))).into();
+        let wrong = std::cell::Cell::new(0_usize);
+        let edits = |n: usize| {
+            let record = records
+                .iter()
+                .find(|(size, _)| *size == n)
+                .unwrap()
+                .1
+                .as_bytes();
+            let mut out = Vec::new();
+            for i in 0..n / 64 {
+                out.clear();
+                let got = leef.escape_value(record, 5 + i, 0..0, b"x", &mut out);
+                wrong.set(wrong.get() + usize::from(got.is_some() != *edited));
+            }
+        };
+        if let Err(why) = linear(name, edits, SIZE) {
+            broke.push(why);
+        }
+        if wrong.get() > 0 {
+            broke.push(format!("{name}: {} edits not as expected", wrong.get()));
+        }
+    }
+    assert!(broke.is_empty(), "{broke:#?}");
+}
+
+/// A header with its pipes past the first 16 KiB, or the 2.0 field that holds
+/// its separator or first attribute, isn't CEF or LEEF: it is refused whole,
+/// read or located, plain or coloured, without holding the 1 MiB line a second
+/// time, and the signature rules it out.
+#[cfg(all(feature = "format-cef", feature = "format-leef"))]
+#[test]
+fn a_header_longer_than_the_cap_is_refused_whole() {
+    use grippo::format::{cef::Cef, leef::Leef};
+    use grippo::parse::{Fields, Parsed, Parser};
+
+    let big = "v".repeat(1 << 20);
+    let (open, close) = ("\x1b[32m", "\x1b[0m");
+    // (name, CEF, the record)
+    let rows: Vec<(&str, bool, String)> = vec![
+        ("CEF vendor", true, format!("CEF:0|{big}|p|1|e|n|5|a=1")),
+        (
+            "CEF vendor, coloured",
+            true,
+            format!("{open}CEF:0|{big}|p|1|e|n|5|a=1{close}"),
+        ),
+        ("LEEF vendor", false, format!("LEEF:1.0|{big}|P|1|E|a=1")),
+        (
+            "LEEF vendor, coloured",
+            false,
+            format!("{open}LEEF:1.0|{big}|P|1|E|a=1{close}"),
+        ),
+        (
+            "LEEF 2.0 separator field",
+            false,
+            format!("LEEF:2.0|V|P|1|E|{big}|a=1"),
+        ),
+        (
+            "LEEF 2.0 separator field, coloured",
+            false,
+            format!("{open}LEEF:2.0|V|P|1|E|{big}|a=1{close}"),
+        ),
+        (
+            "LEEF 2.0 first key",
+            false,
+            format!("LEEF:2.0|V|P|1|E|{big}=1\ta=1"),
+        ),
+        (
+            "LEEF 2.0 first key, coloured",
+            false,
+            format!("{open}LEEF:2.0|V|P|1|E|{big}=1\ta=1{close}"),
+        ),
+        (
+            "LEEF 2.0 with no sixth field",
+            false,
+            format!("{open}LEEF:2.0|V|P|1|E|{big}{close}"),
+        ),
+    ];
+    let mut broke = Vec::new();
+    for (name, cef, input) in rows {
+        let parser: Arc<dyn Parser> = if cef {
+            Arc::new(Cef::new())
+        } else {
+            Arc::new(Leef::new())
+        };
+        let read = Arc::clone(&parser);
+        let ended = Row::new(name, input.clone(), 0).try_run("read ", move |input| {
+            let mut out = Fields::new();
+            (read.parse(input, &mut out).ok(), out.len())
+        });
+        if ended != Ok((Some(Parsed::NoMatch), 0)) {
+            broke.push(format!("{ended:?}"));
+        }
+        let (locate, sign) = (Arc::clone(&parser), Arc::clone(&parser));
+        let located = Row::new(name, input.clone(), 0)
+            .try_run("locate ", move |input| locate.locate_all(input));
+        if located != Ok(None) {
+            broke.push(format!("{located:?}"));
+        }
+        let matched = Row::new(name, input, 0)
+            .try_run("signature ", move |input| sign.signature().may_match(input));
+        if matched != Ok(false) {
+            broke.push(format!("signature {name}: {matched:?}"));
+        }
+    }
+    assert!(broke.is_empty(), "{broke:#?}");
+}
+
+/// A flood of codes, one huge code, or either behind a backslash or in front
+/// of the marker is read as far as the cap and no further: read, located or
+/// checked by the signature, it costs the same at 512 KiB as at 64 KiB.
+#[cfg(all(feature = "format-cef", feature = "format-leef"))]
+#[test]
+fn a_flood_of_codes_in_a_header_costs_the_cap_and_no_more() {
+    use grippo::format::{cef::Cef, leef::Leef};
+    use grippo::parse::{Fields, Parser};
+
+    const SIZE: usize = 64 << 10;
+    type Build = Box<dyn Fn(usize) -> String>;
+    let codes = |n: usize| "\x1b[1m".repeat(n / 4);
+    let huge = |n: usize| format!("\x1b[{}", "0".repeat(n));
+    let mut broke = Vec::new();
+    for (format, marker, rest) in [
+        ("CEF", "CEF:0|", "v|p|1|e|n|5|a=1"),
+        ("LEEF", "LEEF:1.0|", "V|P|1|E|a=1"),
+    ] {
+        let parser: Arc<dyn Parser> = if format == "CEF" {
+            Arc::new(Cef::new())
+        } else {
+            Arc::new(Leef::new())
+        };
+        let bare = &marker[..marker.find(':').map_or(0, |at| at + 1)];
+        let builds: Vec<(&str, Build)> = vec![
+            (
+                "codes before the marker",
+                Box::new(move |n| format!("{}{marker}{rest}", codes(n))),
+            ),
+            (
+                "codes after a backslash",
+                Box::new(move |n| format!("{marker}\\{}{rest}", codes(n))),
+            ),
+            (
+                "one huge code",
+                Box::new(move |n| format!("{marker}{}m{rest}", huge(n))),
+            ),
+            (
+                "codes in the first field",
+                Box::new(move |n| format!("{marker}{}{rest}", codes(n))),
+            ),
+            (
+                "no pipes and no codes",
+                Box::new(move |n| format!("{bare}{}", "a".repeat(n))),
+            ),
+            (
+                "no pipes and a code at the end",
+                Box::new(move |n| format!("{bare}{}\x1b[0m", "a".repeat(n))),
+            ),
+        ];
+        for (flood, build) in builds {
+            let name = format!("{format}, {flood}");
+            let inputs: Vec<(usize, String)> = [SIZE, 8 * SIZE].map(|n| (n, build(n))).into();
+            let work = |n: usize| {
+                let Some((_, input)) = inputs.iter().find(|(size, _)| *size == n) else {
+                    return;
+                };
+                let mut out = Fields::new();
+                drop(parser.parse(input.as_bytes(), &mut out));
+                drop(parser.locate_all(input.as_bytes()));
+                std::hint::black_box(parser.signature().may_match(input.as_bytes()));
+            };
+            if let Err(why) = constant(&name, work, SIZE) {
+                broke.push(why);
+            }
+        }
+    }
+    assert!(broke.is_empty(), "{broke:#?}");
+}
+
+/// A LEEF 2.0 separator field that isn't one character or a code point makes
+/// the record malformed, and the read says where, in the line as written, from
+/// the header alone: the 1 MiB line is never copied with its codes out, so the
+/// peak stays at the setup the row allows. The write-back leaves the record,
+/// and the signature takes it so a chain routes it to the read that reports it.
+#[cfg(feature = "format-leef")]
+#[test]
+fn a_leef_with_a_bad_separator_is_refused_before_it_is_copied() {
+    use grippo::format::leef::Leef;
+    use grippo::parse::{Fields, ParseError, Parser};
+
+    let line = vec![b'a'; 1 << 20];
+    let rows: [(&str, Vec<u8>); 5] = [
+        (
+            "LEEF after a code",
+            [&b"\x1b[32mLEEF:2.0|V|P|1|E|ab|"[..], &line].concat(),
+        ),
+        (
+            "LEEF with a code at the end",
+            [&b"LEEF:2.0|V|P|1|E|ab|"[..], &line, b"\x1b[0m"].concat(),
+        ),
+        (
+            "LEEF with a code in the field",
+            [&b"LEEF:2.0|V|P|1|E|a\x1b[1mb|"[..], &line].concat(),
+        ),
+        (
+            "LEEF with a code in each part",
+            [
+                &b"\x1b[32mLEEF:\x1b[1m2.0|V|P|1|E|\x1b[0mab|"[..],
+                &line,
+                b"\x1b[0m",
+            ]
+            .concat(),
+        ),
+        (
+            "LEEF with a code that the field's first byte follows",
+            [&b"\x1b[32mLEEF:2.0|V|P|1|E|\x1b[1m\x1b[0mab|"[..], &line].concat(),
+        ),
+    ];
+    let parser = Arc::new(Leef::new());
+    let mut broke = Vec::new();
+    for (name, input) in rows {
+        // Where the field starts in the line as written.
+        let at = input.iter().position(|&b| b == b'a');
+        let read = Arc::clone(&parser);
+        let ended = Row::new(name, input.clone(), 0).try_run("read ", move |input| {
+            match read.parse(input, &mut Fields::new()) {
+                Err(ParseError::Malformed { offset, .. }) => Some(offset),
+                _ => None,
+            }
+        });
+        if ended != Ok(at) {
+            broke.push(format!("{name}: {ended:?}, want {at:?}"));
+        }
+        let locate = Arc::clone(&parser);
+        let located = Row::new(name, input.clone(), 0)
+            .try_run("locate ", move |input| locate.locate_all(input));
+        if located != Ok(None) {
+            broke.push(format!("{name}: {located:?}"));
+        }
+        let sign = Arc::clone(&parser);
+        let matched = Row::new(name, input, 0)
+            .try_run("signature ", move |input| sign.signature().may_match(input));
+        if matched != Ok(true) {
+            broke.push(format!("signature {name}: {matched:?}"));
+        }
+    }
+    assert!(broke.is_empty(), "{broke:#?}");
+}
+
+/// The instructions `f` runs, or `None` where this process has no count:
+/// tallied as [`growth`] does, and an error with `GRIPPO_REQUIRE_PMU` set.
+fn counted(name: &str, f: impl FnOnce()) -> Result<Option<u64>, String> {
+    match grippo_testkit::instructions::user_instructions(f) {
+        Ok(n) => Ok(Some(n)),
+        Err(why) if std::env::var_os("GRIPPO_REQUIRE_PMU").is_some() => Err(format!(
+            "{name}: no instruction count under GRIPPO_REQUIRE_PMU, {why}"
+        )),
+        Err(why) => {
+            let skipped = NO_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            eprintln!(
+                "hostile {name}: SKIPPED, no instruction count, {why}. {skipped} growth checks skipped so far"
+            );
+            Ok(None)
+        }
+    }
+}
+
+/// A record that isn't a header, or whose header is short, is ruled out by a
+/// search of the first 16 KiB for the bytes a header walk stops at, read,
+/// located or checked by the signature. A 2.0 header whose sixth field ends at
+/// a pipe, or holds an `=` first, is complete where that byte is, and costs
+/// less than a search whatever follows it. A 1 MiB line costs what its first
+/// 16 KiB does, and none costs more than two and a half searches of them.
+#[cfg(all(feature = "format-cef", feature = "format-leef"))]
+#[test]
+fn a_record_with_no_header_costs_a_search_or_two_of_the_cap() {
+    use grippo::format::{cef::Cef, leef::Leef};
+    use grippo::parse::{Fields, Parser};
+
+    const CAP: usize = 16 << 10;
+    const TIMES: usize = 64;
+    let big = |head: &str, tail: &str| {
+        let mut line = head.as_bytes().to_vec();
+        line.extend(std::iter::repeat_n(b'a', 1 << 20));
+        line.extend_from_slice(tail.as_bytes());
+        line
+    };
+    // (name, CEF, the record, whether to read and locate it too, whether its
+    // header is complete at a byte near its start, so that it costs what the
+    // first such row does, and less than a search of the cap)
+    let rows: Vec<(&str, bool, Vec<u8>, bool, bool)> = vec![
+        ("CEF, no pipes", true, big("CEF:", ""), true, false),
+        (
+            "CEF, six pipes",
+            true,
+            big("CEF:0|a|b|1|2|n", ""),
+            true,
+            false,
+        ),
+        (
+            "CEF, no pipes, a code at the end",
+            true,
+            big("CEF:", "\x1b[0m"),
+            true,
+            false,
+        ),
+        ("LEEF, no pipes", false, big("LEEF:", ""), true, false),
+        (
+            "LEEF 1.0, four pipes",
+            false,
+            big("LEEF:1.0|V|P|1", ""),
+            true,
+            false,
+        ),
+        (
+            "LEEF 2.0, no separator field",
+            false,
+            big("LEEF:2.0|V|P|1|E|", ""),
+            true,
+            false,
+        ),
+        (
+            "LEEF, no pipes, a code at the end",
+            false,
+            big("LEEF:", "\x1b[0m"),
+            true,
+            false,
+        ),
+        (
+            "LEEF 2.0, a separator named",
+            false,
+            big("LEEF:2.0|V|P|1|E|^|a=1^", ""),
+            false,
+            true,
+        ),
+        (
+            "LEEF 2.0, the separator left out",
+            false,
+            big("LEEF:2.0|V|P|1|E|a=1\t", ""),
+            false,
+            true,
+        ),
+        (
+            "LEEF 2.0, a separator named, no = in the cap",
+            false,
+            big("LEEF:2.0|V|P|1|E|^|", ""),
+            false,
+            true,
+        ),
+        (
+            "LEEF 2.0, a separator named, the first = 16,000 bytes on",
+            false,
+            big(&format!("LEEF:2.0|V|P|1|E|^|{}=1^", "a".repeat(16_000)), ""),
+            false,
+            true,
+        ),
+    ];
+    let mut broke = Vec::new();
+    let mut complete_cost = None;
+    // One search for `|`, `\` or `ESC` over the cap: the cost to beat.
+    let walk = rows[0].2[..CAP].to_vec();
+    let search = || {
+        for _ in 0..TIMES {
+            std::hint::black_box(memchr::memchr3(
+                b'|',
+                b'\\',
+                0x1b,
+                std::hint::black_box(&walk[..]),
+            ));
+        }
+    };
+    search();
+    let pass = match counted("a search over the cap", search) {
+        Ok(Some(pass)) => pass,
+        Ok(None) => return,
+        Err(why) => panic!("{why}"),
+    };
+    eprintln!("hostile a search over the cap: {pass} instructions in {TIMES} searches");
+    for (name, cef, input, whole, complete) in rows {
+        let parser: Arc<dyn Parser> = if cef {
+            Arc::new(Cef::new())
+        } else {
+            Arc::new(Leef::new())
+        };
+        let calls: [(&str, Box<dyn Fn() + '_>); 3] = [
+            (
+                "signature",
+                Box::new(|| {
+                    std::hint::black_box(parser.signature().may_match(&input));
+                }),
+            ),
+            (
+                "read",
+                Box::new(|| {
+                    drop(std::hint::black_box(
+                        parser.parse(&input, &mut Fields::new()),
+                    ));
+                }),
+            ),
+            (
+                "locate",
+                Box::new(|| {
+                    std::hint::black_box(parser.locate_all(&input));
+                }),
+            ),
+        ];
+        for (call, work) in calls.iter().take(if whole { 3 } else { 1 }) {
+            work();
+            let label = format!("{name}, {call}");
+            match counted(&label, || (0..TIMES).for_each(|_| work())) {
+                Ok(Some(cost)) => {
+                    eprintln!(
+                        "hostile {label}: {cost} instructions in {TIMES} calls, a search is {pass}"
+                    );
+                    let most = if complete {
+                        (*complete_cost.get_or_insert(cost) + pass / 16).min(pass)
+                    } else {
+                        2 * pass + pass / 2 + TIMES as u64 * 200
+                    };
+                    if cost > most {
+                        broke.push(format!("{label}: {cost} instructions, a search is {pass}"));
+                    }
+                }
+                Ok(None) => {}
+                Err(why) => broke.push(why),
+            }
+        }
+    }
+    assert!(broke.is_empty(), "{broke:#?}");
+}
+
+/// The write-back takes a LEEF record exactly when the read does: a code
+/// before the sixth field changes neither, up to the 16 KiB of codes a header
+/// may hold, and past that both refuse.
+#[cfg(feature = "format-leef")]
+#[test]
+fn a_leef_edit_is_taken_exactly_when_the_record_is_read() {
+    use grippo::format::leef::Leef;
+    use grippo::parse::{Fields, Parsed, Parser};
+
+    let codes = |n: usize| "\x1b[1m".repeat(n);
+    // (record, read, separator the edit must keep out of a value)
+    let rows: Vec<(String, bool, Option<char>)> = vec![
+        (
+            format!("LEEF:2.0|V|P|1|E|{}^|a=1^b=2", codes(4000)),
+            true,
+            Some('^'),
+        ),
+        (
+            format!("LEEF:2.0|V|P|1|E|{}^|a=1^b=2", codes(4096)),
+            true,
+            Some('^'),
+        ),
+        (
+            format!("LEEF:2.0|V|P|1|E|{}^|a=1^b=2", codes(4097)),
+            false,
+            None,
+        ),
+        (
+            format!("LEEF:2.0|V|P|1|E|{}^|a=1^b=2", codes(8188)),
+            false,
+            None,
+        ),
+        (
+            format!("LEEF:1.0|{}V|P|1|E|a=1\tb=2", codes(4096)),
+            true,
+            Some('\t'),
+        ),
+        (
+            format!("LEEF:1.0|{}V|P|1|E|a=1\tb=2", codes(4097)),
+            false,
+            None,
+        ),
+        (
+            "\x1b[32mLEEF:2.0|V|P|1|E|^|a=1^b=2".to_string(),
+            true,
+            Some('^'),
+        ),
+        (
+            format!("LEEF:2.0|V|P|1|E|{}a=1\tb=2", codes(4000)),
+            true,
+            Some('\t'),
+        ),
+        ("LEEF:1.0|V|P|1|E|a=1\tb=2".to_string(), true, Some('\t')),
+        // A marker that a code splits, or that something comes before, or the
+        // other format's, isn't LEEF however the rest reads.
+        ("LE\x1b[0mEF:2.0|V|P|1|E|^|a=1^b=2".to_string(), false, None),
+        ("LEEF\x1b[0m:2.0|V|P|1|E|^|a=1^b=2".to_string(), false, None),
+        ("xLEEF:2.0|V|P|1|E|^|a=1^b=2".to_string(), false, None),
+        (
+            "\x1b[32mxLEEF:2.0|V|P|1|E|^|a=1^b=2".to_string(),
+            false,
+            None,
+        ),
+        ("CEF:0|V|P|1|E|n|5|a=1 b=2".to_string(), false, None),
+        ("\x1b[32mCEF:0|V|P|1|E|n|5|a=1 b=2".to_string(), false, None),
+    ];
+    let leef = Leef::new();
+    let mut broke = Vec::new();
+    for (record, read, sep) in rows {
+        let name = format!(
+            "{} bytes, {} codes",
+            record.len(),
+            record.matches('\x1b').count()
+        );
+        let mut fields = Fields::new();
+        let ended = leef.parse(record.as_bytes(), &mut fields);
+        let done = matches!(ended, Ok(Parsed::Done));
+        let located = leef.locate_all(record.as_bytes()).is_some();
+        let signed = leef.signature().may_match(record.as_bytes());
+        let edit = |value: &str| {
+            let mut out = Vec::new();
+            leef.escape_value(record.as_bytes(), 5, 0..0, value.as_bytes(), &mut out)
+                .is_some()
+        };
+        if done != read || located != read || signed != read || edit("x") != read {
+            broke.push(format!(
+                "{record:?}: read {done}, located {located}, signature {signed}, edit {}, want {read}",
+                edit("x")
+            ));
+        }
+        if let Some(sep) = sep
+            && edit(&format!("x{sep}y"))
+        {
+            broke.push(format!("{name}: an edit holding the separator was taken"));
+        }
+    }
+    assert!(broke.is_empty(), "{broke:#?}");
+}
+
 /// `part` written `n` times, then `tail`.
 #[cfg(any(
     feature = "expr",
@@ -1061,6 +1788,45 @@ fn none_broke(broke: &[String]) {
     assert!(broke.is_empty(), "{broke:#?}");
 }
 
+/// `names()` reads text neither engine compiles, from its tokens, so its
+/// instructions stay linear in malformed text too. The rows broken.
+#[cfg(feature = "expr")]
+fn names_grow_linearly() -> Vec<String> {
+    let named: [(&str, fn(usize) -> String); 11] = [
+        ("a path through in", |n| format!("a{}", ".in.a".repeat(n))),
+        ("a path through true", |n| {
+            format!("a{}", ".true.a".repeat(n))
+        }),
+        ("a message type that never opens", |n| {
+            format!("a{}", ".b".repeat(n))
+        }),
+        ("messages that never close", |n| "pkg.Msg{a: ".repeat(n)),
+        ("paths with gaps", |n| "a.b ".repeat(n)),
+        ("distinct names", |n| terms("x#", n, " ")),
+        ("a call a term", |n| terms("f(a)", n, " && ")),
+        ("distinct fields tested", |n| terms("x# == 1", n, " && ")),
+        ("macros that nest", |n| {
+            format!("x{}a{}", ".all(v,x".repeat(n), ")".repeat(n))
+        }),
+        ("a type list", |n| {
+            format!("type(a) in [{}int]", "int, ".repeat(n))
+        }),
+        ("a message type through as", |n| {
+            format!("a{}{{b: x}} +", ".as.c".repeat(n))
+        }),
+    ];
+    let mut broke = Vec::new();
+    for (name, make) in named {
+        let texts = [0, 512, 4096].map(make);
+        let work = |n: usize| {
+            let text = &texts[[0, 512, 4096].iter().position(|&k| k == n).unwrap()];
+            let _ = grippo::expr::names(text);
+        };
+        broke.extend(linear(&format!("names {name}"), work, 512).err());
+    }
+    broke
+}
+
 /// CEL text as an operator writes it, compiled with and without the cel
 /// fallback: a typed answer on a worker's stack and allocation a bounded
 /// multiple of the text, and compile instructions linear in the text.
@@ -1069,12 +1835,17 @@ fn none_broke(broke: &[String]) {
 fn cel_text_is_bounded() {
     use grippo::expr::{Fallback, Options, Program, ProgramSet};
 
-    // cel's ANTLR parser peaks near 1,600 bytes a byte on chained indexes,
-    // 144 MiB under the 100,000 code point cap.
-    const CEL_PARSER: usize = 160 << 20;
+    // Text nested or chained past what cel takes is refused before cel's
+    // parser reads it. What reaches the parser costs about 400 bytes a token of
+    // text it refuses (36 MB for 90,000 one-byte tokens), about 380 bytes a
+    // byte of a message's type name (38 MB for 99,999 bytes, which neither
+    // cel-go nor cel-cpp limits) and about 800 bytes a byte of shallow text it
+    // takes (75 MB for 95,000 bytes).
+    const CEL_PARSER: usize = 96 << 20;
 
-    // Every row but the last is under cel's 100,000 code points, so it
-    // reaches cel's parser. grippo's lexer holds about 66 bytes a byte.
+    // Every row but the last is under cel's 100,000 code points, so it gets as
+    // far as grippo's nesting checks or cel's parser. grippo's lexer holds
+    // about 66 bytes a byte.
     let rows = [
         Row::new("parens 40,000 deep", nested("(", 40_000, "a == 1", ")"), 96),
         Row::new("parens that never close", repeated("(", 90_000, "a"), 96),
@@ -1104,11 +1875,26 @@ fn cel_text_is_bounded() {
             "30,000 indexes",
             [&b"a"[..], &repeated("[0]", 30_000, " == 1")].concat(),
             96,
+        ),
+        Row::new(
+            "30,000 optional selects",
+            [&b"a"[..], &repeated(".?b", 30_000, " == 1")].concat(),
+            96,
+        ),
+        Row::new(
+            "a message type of 49,998 parts",
+            [&b"a"[..], &repeated(".b", 49_998, "{}")].concat(),
+            96,
         )
         .floor(CEL_PARSER),
         Row::new(
             "a sum of 11,000 terms",
             [&b"a == "[..], terms("#", 11_000, " + ").as_bytes()].concat(),
+            96,
+        ),
+        Row::new(
+            "an or of 4,800 shallow sums",
+            terms("a[0] + 1 == #", 4_800, " || "),
             96,
         )
         .floor(CEL_PARSER),
@@ -1166,11 +1952,15 @@ fn cel_text_is_bounded() {
             });
             broke.extend(ran.err());
         }
-        let sized: [(&str, fn(usize) -> String); 4] = [
+        let sized: [(&str, fn(usize) -> String); 6] = [
             ("or", |n| terms("a == '#'", n, " || ")),
             ("sum", |n| format!("a == {}", terms("#", n, " + "))),
             ("path", |n| format!("a{} == 1", ".b".repeat(n))),
+            ("message", |n| format!("a{}{{}}", ".b".repeat(n))),
             ("nots", |n| format!("{}true", "!".repeat(n))),
+            ("type list", |n| {
+                format!("type(a) in [{}int]", "int, ".repeat(n))
+            }),
         ];
         for (name, make) in sized {
             let texts = [0, 512, 4096].map(make);
@@ -1183,6 +1973,7 @@ fn cel_text_is_bounded() {
             broke.extend(linear(&format!("{label}cel {name}"), work, 512).err());
         }
     }
+    broke.extend(names_grow_linearly());
     let texts: Vec<String> = (0..20_000).map(|k| format!("a == '{k}'")).collect();
     let set = Row::new("a set of 20,000 programs", Vec::new(), 0).floor(64 << 20);
     broke.extend(

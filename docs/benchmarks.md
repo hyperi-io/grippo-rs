@@ -19,6 +19,7 @@ Every grind round does the same few jobs, so each one is a script. They run wher
 | `scripts/w_ab.py callgrind` | Where does an arm's cost sit, and where did it move? Self cost by function and line an operation, base against working tree. Callgrind's counts never go beside perf's. | `hyperi-ai remote run -- scripts/w_ab.py callgrind --base SHA --filter 'instr::app::receiver::frame'` |
 | `scripts/bench_optimised.py` | The same A/B for the `instr_*` examples, which aren't Gungraun benches yet: instructions an iteration by slope, base against working tree. `--callgrind` counts under Callgrind in place of perf, for a host with no counters. | `hyperi-ai remote run --quiet -- scripts/bench_optimised.py instr_scrub --instructions --base SHA --pin 0` |
 | `scripts/how_fast.py` | grippo against the alternative a developer would use, one row a job. | `hyperi-ai remote run --quiet -- python3 scripts/how_fast.py --revision SHA > how-fast.log`, its lines that start `TSV` saved without that prefix as `docs/data/how-fast.tsv`, then `--readme docs/data/how-fast.tsv --chart docs/img` for the [How fast](performance.md#how-fast) table and chart in performance.md and `--table docs/data/how-fast.tsv` for [the per-job table](#against-what-youd-otherwise-use-job-by-job) |
+| `scripts/bench_rows.py` | Does a run still give every row? `docs/data/bench-rows.tsv` lists each row of `success_table.py` and both `how_fast.py` harnesses with its features, inputs and their sha256, the figures it must fill and, for a Python row, the digest of its answers. A missing row or figure, an unlisted row, or a moved input or answer fails. | `scripts/bench_rows.py check table.tsv how-fast.tsv py.tsv` in the tree measured. After a deliberate bench change, `hyperi-ai remote run -- python3 scripts/bench_rows.py freeze --how-fast HOW_FAST.tsv --py PY.tsv > bench-rows.tsv` |
 | `instr_cel_time` | How many instructions a record costs through CEL timestamp and duration filters on the cel fallback, beside other fallback and [lowered](grok.md#what-lowers-to-native-steps) filters that the timestamp work must leave alone. | `hyperi-ai remote run --quiet -- scripts/bench_optimised.py instr_cel_time --instructions --features expr-cel` |
 | `instr_int` | What `int(v) > 5` costs over 64 records whose `v` is 1 to 18 digits, with a string compare on the same records as the floor every arm pays. | `hyperi-ai remote run --quiet -- scripts/bench_optimised.py instr_int --instructions --features expr` |
 | `instr_line_end_d` | What three Java-dialect `$` patterns cost on 27 real log lines, each beside its fancy-regex spelling. | `hyperi-ai remote run --quiet -- scripts/bench_optimised.py instr_line_end_d --instructions --features backtracking` |
@@ -44,7 +45,7 @@ Every grind round does the same few jobs, so each one is a script. They run wher
 | NDJSON is read once through a serde visitor on sonic-rs | sonic-rs lost as a drop-in, then won 0.17 to 0.86 on its published case | `formats/format/ndjson.rs` | [JSON: why sonic-rs lost](#json-why-sonic-rs-lost-and-why-it-shouldnt-have) |
 | A JSON record that can't close is `Incomplete` before the walk | 256 B cut lines 13,415 to 458 instructions | `json/json/` | [A record cut short](#a-record-cut-short) |
 | `xml::Paths` is built on a scanner of our own | The memchr scanner 2.2 to 2.6 times quick-xml | `xml/xml/` | [XML readers compared](#xml-readers-compared) |
-| CEL filters lower to native checks | 48 to 158 times cel's interpreter on small records | `expr/expr/` | [CEL filters](#cel-filters) |
+| CEL filters lower to native checks | up to 24 times as fast as cel's interpreter, on 17 times fewer instructions | `expr/expr/` | [CEL filters](#cel-filters) |
 | A literal set plans its Teddy order after 32 KiB | 64-word miss 74,955-93,112 to 19,262 in every order | `strmatch/strmatch/scan.rs` | [A literal set in any order](#a-literal-set-in-any-order) |
 | A dense literal set walks aho-corasick's DFA | 32 words, hit 164,974 to 79,851 | `strmatch/strmatch/scan.rs` | [A dense literal set](#a-dense-literal-set) |
 | The detector tests anchored markers first | A 1 KB line nothing claims 1,611 to 95.7 ns | the detector | [Detecting a format](#detecting-a-format) |
@@ -91,19 +92,19 @@ Under 2% slower, it ships. From 2% to 5%, it has to pay for itself. Over 5%, rew
 
 `scripts/how_fast.py` runs each job on grippo and on what a developer would otherwise write or pull in, as `instructions:u` an iteration. A row is one rule, format or input run both ways and it counts when both return the same result. The figure is the geometric mean, the fair average for ratios, of the other code's instructions over grippo's across a job's rows. A ratio over 1 means grippo takes fewer instructions.
 
-Counted on a bench host (an Intel Core i7-1255U, one core pinned), release build with fat LTO, `x86-64-v3` and PCLMULQDQ, no PGO or BOLT, 5 repeats, 19 Dec 2026, revision ed2658bc1. 329 of 332 pairs count. The three left out are two logfmt pairs, where the alternative does less work, and the address list's `names` row, where the hand matcher counts 255.255.255.255 as unicast and the `network_direction` docs exclude it. [Where alternatives win](performance.md#where-alternatives-win) has the rows where grippo takes more instructions and the cycles cross-check.
+Counted on a bench host (an Intel Core i7-1255U, one core pinned), release build with fat LTO, `x86-64-v3` and PCLMULQDQ, no PGO or BOLT, 5 repeats, 21 Dec 2026, revision c36757800. 360 of 363 pairs count. The three left out are two logfmt pairs, where the alternative does less work, and the address list's `names` row, where the hand matcher counts 255.255.255.255 as unicast and the `network_direction` docs exclude it. [Where alternatives win](performance.md#where-alternatives-win) has the rows where grippo takes more instructions and the cycles cross-check.
 
 | Job | What you'd use | grippo, N times fewer instructions on average | Rows | Slowest row |
 | --- | --- | --- | --- | --- |
-| Run a grok pattern | regex 1.13.2, captures | 2.60 | 12 | syslog late miss (1.06) |
-| Run a grok pattern | regex 1.13.2, captures_read with locations reused | 2.31 | 12 | syslog late miss (1.02) |
+| Run a grok pattern | regex 1.13.2, captures | 2.59 | 12 | syslog late miss (1.06) |
+| Run a grok pattern | regex 1.13.2, captures_read with locations reused | 2.30 | 12 | syslog late miss (1.02) |
 | Run a grok pattern | grok 2.4.1 (Oniguruma) | 20.3 | 12 | syslog hit (1.59) |
-| Run a stock grok pattern, anchored | regex 1.13.2, captures | 3.66 | 9 | syslog_anchored late miss (1.78) |
-| Run a stock grok pattern, anchored | regex 1.13.2, captures_read with locations reused | 2.78 | 9 | syslog_anchored late miss (1.21) |
-| Run a stock grok pattern, anchored | grok 2.4.1 (Oniguruma) | 38.3 | 9 | firewall_anchored hit (3.96) |
-| Run a grok pattern list | regex 1.13.2 engine, one regex a pattern, captures reused | 2.30 | 2 | grippo-miss vs regex-miss (2.17) |
+| Run a stock grok pattern, anchored | regex 1.13.2, captures | 3.61 | 9 | syslog_anchored late miss (1.53) |
+| Run a stock grok pattern, anchored | regex 1.13.2, captures_read with locations reused | 2.74 | 9 | syslog_anchored late miss (1.05) |
+| Run a stock grok pattern, anchored | grok 2.4.1 (Oniguruma) | 37.8 | 9 | firewall_anchored hit (3.95) |
+| Run a grok pattern list | regex 1.13.2 engine, one regex a pattern, captures reused | 2.30 | 2 | grippo-miss vs regex-miss (2.16) |
 | Run a stock grok pattern, anchored | regex 1.13.2 engine, one regex a pattern, captures reused | 4.97 | 2 | rfc5424 vs regex-5424 (4.95) |
-| Match a regex | regex 1.13.2 | 1.75 | 18 | is-match vs is-match-regex (1.01) |
+| Match a regex | regex 1.13.2 | 1.80 | 18 | captures-regex-tier vs captures-regex-tier-regex (1.01) |
 | Find any of a word list | regex 1.13.2 | 2.28 | 43 | find-iter-set-32-regex-tier vs find-iter-set-32-regex-tier-regex (0.99) |
 | Find any of a word list | aho-corasick 1.1.5, default match kind | 1.90 | 20 | find-iter-set-32-clustered-lines vs find-iter-set-32-clustered-lines-ac (1.11) |
 | Find any of a word list | aho-corasick 1.1.5, leftmost-first | 2.17 | 20 | find-iter-set-12-hit-lines vs find-iter-set-12-hit-lines-ac-lf (1.27) |
@@ -115,27 +116,28 @@ Counted on a bench host (an Intel Core i7-1255U, one core pinned), release build
 | Parse a timestamp | chrono 0.4.46 (items) | 5.46 | 3 | splunk_n/grippo-percent-n vs splunk_n/chrono-0.4.46-items (4.50) |
 | Parse a timestamp | chrono 0.4.46 (items+chrono-tz-0.10.4) | 3.66 | 1 | ymd_hms_sydney/grippo-java vs ymd_hms_sydney/chrono-0.4.46-items+chrono-tz-0.10.4 (3.66) |
 | Parse a timestamp | httpdate 1.0.4 | 2.48 | 1 | http_date/grippo-rfc2822 vs http_date/httpdate-1.0.4 (2.48) |
-| Read CSV | csv 1.4.0 | 5.26 | 1 | grippo vs csv (5.26) |
+| Read CSV | csv 1.4.0 | 5.51 | 1 | grippo vs csv (5.51) |
 | Read logfmt | a hand-written byte loop, same fields | 1.30 | 1 | grippo vs split-sink (1.30) |
-| Read key=value pairs | a hand-written byte loop | 1.79 | 1 | pairs vs split-sink (1.79) |
+| Read key=value pairs | a hand-written byte loop | 1.78 | 1 | pairs vs split-sink (1.78) |
 | Read W3C log lines | a hand-written split loop | 1.04 | 1 | grippo vs split (1.04) |
-| Read W3C log lines | csv 1.4.0 | 14.4 | 1 | grippo vs csv (14.36) |
+| Read W3C log lines | csv 1.4.0 | 14.4 | 1 | grippo vs csv (14.35) |
 | Read an HTTP message | httparse 1.10.1 | 1.18 | 1 | grippo vs httparse (1.18) |
 | Read an INI file | configparser 3.3.1 | 1.00 | 1 | grippo vs configparser (1.00) |
 | Read a TOML file | toml 1.2.3 | 1.01 | 1 | grippo vs toml (1.01) |
-| Read MessagePack | rmpv 1.3.1 | 1.03 | 1 | grippo vs rmpv (1.03) |
+| Read MessagePack | rmpv 1.3.1 | 1.02 | 1 | grippo vs rmpv (1.02) |
 | Read protobuf (OTLP logs) | prost-reflect 0.16.5 | 1.01 | 1 | grippo vs prost-reflect (1.01) |
 | Read a user agent | ua-parser 0.2.2 | 1.22 | 3 | grippo/device vs ua_parser/device (0.96) |
 | Write parsed fields as JSON | serde_json 1.0.157 Value built by hand | 3.51 | 3 | mid-grippo vs mid-hand (3.01) |
-| Split a stream into records | a hand-written memchr loop | 0.98 (grippo does more) | 4 | lf-each-reuse vs lf-memchr (0.73) |
-| Split a stream into records | a hand-written count loop with the receiver's checks | 0.98 (grippo does more) | 2 | counted-each-reuse vs counted-hand-checked (0.72) |
-| Split a stream into records | a hand-written RS split, each value parsed by sonic-rs | 2.76 | 2 | seq-each-reuse vs seq-split-sonic (2.55) |
-| Split a stream into records | a hand-written bracket count | 9.63 | 2 | concat-reuse vs concat-hand (9.04) |
-| Split a stream into records | serde_json 1.0.157 | 5.43 | 4 | concat-reuse vs concat-serde (3.63) |
-| Split a stream into records | rmp-serde 1.3.1 | 2.83 | 3 | split-reuse vs rmp-serde (1.86) |
-| Split a stream into records | a hand-written marker walk on rmp 0.8.15 | 0.77 (grippo does more) | 2 | split-each-reuse vs marker (0.58) |
-| Pick the first of 986 CEL rules that matches | two sonic-rs 0.5.12 reads and a HashMap lookup, hand-written | 1.68 | 24 | set/swapped_miss vs hand/swapped_miss (1.14) |
-| Filter JSON records with a CEL expression | sonic-rs 0.5.12 reads, hand-written | 1.97 | 23 | num/lowered vs num/hand (1.12) |
+| Split a stream into records | a hand-written memchr loop | 0.91 (grippo does more) | 6 | lf-ndjson-each-reuse vs lf-ndjson-memchr (0.56) |
+| Split a stream into records | a hand-written count loop with the receiver's checks | 0.98 (grippo does more) | 2 | counted-each-reuse vs counted-hand-checked (0.73) |
+| Split a stream into records | a hand-written RS split, each value parsed by sonic-rs | 3.42 | 2 | seq-each-reuse vs seq-split-sonic (2.81) |
+| Split a stream into records | a hand-written bracket count | 7.27 | 2 | concat-reuse vs concat-hand (6.06) |
+| Split a stream into records | serde_json 1.0.157 | 5.98 | 4 | concat-reuse vs concat-serde (3.72) |
+| Split a stream into records | rmp-serde 1.3.1 | 2.83 | 3 | split-reuse vs rmp-serde (1.87) |
+| Split a stream into records | a hand-written marker walk on rmp 0.8.15 | 0.78 (grippo does more) | 2 | split-each-reuse vs marker (0.59) |
+| Pick the first of 986 CEL rules that matches | two sonic-rs 0.5.12 reads and a HashMap lookup, hand-written | 1.74 | 24 | set/wide_split vs hand/wide_split (1.18) |
+| Filter JSON records with a CEL expression | sonic-rs 0.5.12 reads, hand-written | 2.12 | 26 | eq1/lowered/ecs_fault vs eq1/hand/ecs_fault (0.99) |
+| Filter JSON records with a CEL expression | the cel 0.16.1 crate's interpreter | 7.53 | 26 | eq1/lowered/ecs_fault vs eq1/cel/ecs_fault (1.06) |
 | Test an address against a list of networks | a hand-written matcher (std predicates, CIDR parsed each call) | 11.9 | 2 | set/typical vs hand/typical (1.70) |
 | Read a decimal number | std `str::parse::<u64>` | 1.73 | 8 | kernel/4 vs std/4 (1.22) |
 | Read a decimal number | std parse of a trimmed Content-Length | 1.75 | 4 | http/4 vs http-std/4 (1.71) |
@@ -863,7 +865,7 @@ From `instr_find_agree` on 6 Dec 2026: a hit costs 5,331 instructions on 15 fiel
 
 The read lost to the sonic-rs skip on the wide record and is 21% under it now. It takes 2.5, 3.4, 7.7 and 2.3 times the passes, which build nothing and check nothing. A miss through `Members::first` adds 3,806 instructions to the wide read (21 a member), as it did before.
 
-Elapsed time on the same host, pinned, 5 repeats: the wide read 4,418 ns to 2,994 ns (-32.2%), escaped -11.2%, mid and small -3.2% and -2.3% inside a 2% to 4.5% spread. A sonic-rs skip, which the change does not touch, moved -6.7% between the two builds. The `json_keys` rows of the criterion bench `json_paths` show `flat_small` `strip_one` 11.6 to 10.7 µs and `set_one` 11.2 to 10.8 µs, and every other row, serde_json included, sits inside the gap between two readings of one build, which reaches 14%.
+Elapsed time on the same host, pinned, 5 repeats: the wide read 4,418 ns to 2,994 ns (-32.2%), escaped -11.2%, mid and small -3.2% and -2.3% inside a 2% to 4.5% spread. A sonic-rs skip, which the change does not touch, moved -6.7% between the two builds. The `json_keys` rows of the criterion bench `json_paths` show `flat_small` `strip_one` 11.6 to 10.7 us and `set_one` 11.2 to 10.8 us, and every other row, serde_json included, sits inside the gap between two readings of one build, which reaches 14%.
 
 About 200 instructions a member are left, half of them in the member loop (Callgrind, for diagnosis only). A block mask of the record's quotes, read 64 bytes a step as `close` reads a container, would replace the scan call each key and string takes.
 
@@ -926,7 +928,7 @@ A filter runs whole, field reads included, three ways: grippo's lowered checks, 
 | four forms: `==`, `startsWith`, `contains`, `>` | small, hit | 398 | 19,280 | |
 | | large, late | 1,387 | 20,636 | |
 
-Lowered filters run 48 to 158 times as fast as the interpreter on small records. On the large record they run 15 to 18 times as fast, because finding `event` past 60 fields costs the same whichever runs the compare. In time a lowered `==` costs 1.1 to 1.2 times the hand-written one. Against the 30 Nov table on cel 0.14.5, the interpreter rows cost 1.7 to 2.0 times as much and the lowered rows 2 to 38% less.
+That interpreter column builds the cel context's standard library for every record. Built once, as the cel crate's README builds it, the interpreter takes 190 to 2,050 ns a record and the lowered filter is 2.5 to 24.5 times as fast (21 Dec 2026, bench host, `instr_one` and `instr_set`, 2.1 to 17.4 times fewer instructions, and 1.1 on a record cut off partway). In the table above, on the large record they run 15 to 18 times as fast, because finding `event` past 60 fields costs the same whichever runs the compare. In time a lowered `==` costs 1.1 to 1.2 times the hand-written one. Against the 30 Nov table on cel 0.14.5, the interpreter rows cost 1.7 to 2.0 times as much and the lowered rows 2 to 38% less.
 
 986 filters as one `ProgramSet` answer in 623 to 647 ns a record. Run one by one they take 67 to 73 us when the match comes last or never, and 70 ns when the first filter matches.
 
@@ -1037,7 +1039,7 @@ Teddy skips text between matches, but where matches sit a few bytes apart each s
 - The DFA is built once the dense bytes the scan's iterators have searched would have repaid it ([Building on demand](#building-on-demand)), so a one-off dense search stays on Teddy and never builds it.
 - The walk runs out of line, one call a dense run, so a scan that never walks keeps the Teddy loop it had.
 
-Base beta before the walk, in instructions an iteration (`scripts/bench_optimised.py instr_strmatch --instructions`, both builds and aho-corasick from one run on the bench host, 12 Dec 2026, 20,000 iterations and 2,000 for the cold jobs, 3 repeats, spread at most 0.01%):
+Base beta before the walk, in instructions an iteration (`scripts/bench_optimised.py instr_strmatch --instructions`, both builds and aho-corasick on the bench host, 12 Dec 2026, 20,000 iterations and 2,000 for the cold jobs, 3 repeats, spread at most 0.01%):
 
 | Row | Before | After | aho-corasick default |
 | --- | --- | --- | --- |
@@ -1294,7 +1296,7 @@ That split trims ASCII whitespace where the parser trims Unicode whitespace and 
 
 CSV runs 5.1x under the csv crate, because each header name is quoted once when the header is read rather than on every record.
 
-The `grippo_columns` arm reads the same files with no header row, so each record names its columns `column_<n>`. It takes 802,100 instructions a pass against 1,563,400 before the name table (20 Dec 2026, build host, one run each). The `grippo` arm, which names columns from a header, takes 1,103,291 against 1,119,843 (bench host, 3 repeats, spread 0.01%).
+The `grippo_columns` arm reads the same files with no header row, so each record names its columns `column_<n>`. It takes 802,100 instructions a pass against 1,563,400 before the name table (20 Dec 2026, build host). The `grippo` arm, which names columns from a header, takes 1,103,291 against 1,119,843 (bench host, 3 repeats, spread 0.01%).
 
 The logfmt arms, instructions a line (build host, grippo at df10da1be, 16 Dec 2026, `scripts/bench_optimised.py --instructions`, 3 repeats, spread 0.00%):
 
@@ -1665,7 +1667,7 @@ Every case runs with one engine for all threads and with an engine a thread. The
 
 `crates/grippo/examples/instr_scrub.rs` runs `Scrubber::bundled()` over a clean 200 B and 1 KB JSON line, a 200 B line with one token, `scrub_text_with` on a plain 256 B line and on the same line ending in a URL (with no userinfo, with a user alone, with a user and password), and `Fields` scrubbing, clean and with a token. `fields-clone` is the copy `fields-secret` pays, and no scrub change touches it, so it shows what a binary's layout alone is worth. A scrub change is measured against main with the two binaries taking turns: instructions at 20,000 iterations, five repeats, then elapsed time, nine repeats after a 45 s warm-up. The always-on gate is 2% of main's instructions on every arm.
 
-`crates/grippo/examples/instr_syslog.rs` reads syslog headers, one arm each: plain RFC 3164 and RFC 5424 with a PRI, the Cisco forms, Cisco-shaped headers with no Cisco evidence, PRI lines with no timestamp, and the no-PRI reader. A header change is measured against main with the two binaries taking turns, instructions at 300,000 iterations, five repeats. Against a reader without the Cisco forms, the default reader takes 4.8% fewer instructions on plain RFC 3164, 1.8% more on Cisco-shaped lines with no evidence and 1.7% more on lines with no timestamp. With `cisco: true` the same shaped lines take 7.1% more and the Cisco forms 48% more, because they read forms the other skips, so the Cisco forms are off by default (build host, 7 Dec 2026).
+`crates/grippo/examples/instr_syslog.rs` reads syslog headers, one arm each: plain RFC 3164 and RFC 5424 with a PRI, the Cisco forms, headers in a Cisco layout with no Cisco evidence, PRI lines with no timestamp, and the no-PRI reader. A header change is measured against main with the two binaries taking turns, instructions at 300,000 iterations, five repeats. Against a reader without the Cisco forms, the default reader takes 4.8% fewer instructions on plain RFC 3164, 1.8% more on lines in a Cisco layout with no evidence and 1.7% more on lines with no timestamp. With `cisco: true` those lines take 7.1% more and the Cisco forms 48% more, because they read forms the other skips, so the Cisco forms are off by default (build host, 7 Dec 2026).
 
 Main at 00fc73c, on the quiet desktop, 2 Dec 2026:
 

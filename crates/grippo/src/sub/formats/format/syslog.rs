@@ -30,6 +30,7 @@ use std::sync::LazyLock;
 use serde::{Deserialize, Serialize};
 
 use crate::sub::core::path::{key_part, key_part_flagged};
+use crate::sub::core::terminal::{ESC, after_codes, after_codes_capped, trim_end_codes};
 use crate::sub::core::tier::Tier;
 use crate::sub::field::field::{Scan, field, ipv6_valid};
 use crate::sub::kernel::kernel::quoted;
@@ -220,13 +221,25 @@ impl Syslog {
     pub fn new() -> Self {
         let signature = Signature::builder()
             .anchored(std::iter::once("<").chain(MONTHS))
-            .verify(|span, _| pri(span).is_some() || file_header(span).is_some())
+            .after_codes(true)
+            .verify(|span, _| {
+                let rest = after_codes(span);
+                // Behind a code, the reader drops the codes that close a line.
+                pri(rest).is_some()
+                    || file_header(if rest.len() < span.len() {
+                        trim_end_codes(rest)
+                    } else {
+                        rest
+                    })
+                    .is_some()
+            })
             .specificity(Specificity::Generic)
             .build()
             .unwrap_or_else(|_| unreachable!("invariant: the literals are non-empty"));
         let body = Signature::builder()
             .anchored(["<"])
-            .verify(|span, _| pri(span).is_some())
+            .after_codes(true)
+            .verify(|span, _| pri(after_codes(span)).is_some())
             .specificity(Specificity::Generic)
             .build()
             .unwrap_or_else(|_| unreachable!("invariant: `<` is a non-empty literal"));
@@ -344,7 +357,8 @@ fn file_header(h: &[u8]) -> Option<(usize, usize)> {
     if h[stamp] != b' ' || host == stamp + 1 || h.get(host) != Some(&b' ') {
         return None;
     }
-    (body_format(&h[host + 1..]).is_some() || file_tag(&h[host + 1..])).then_some((stamp, host))
+    (body_format(&h[host + 1..], after_codes).is_some() || file_tag(&h[host + 1..]))
+        .then_some((stamp, host))
 }
 
 /// Where the token at `from` ends when it is an IPv6 address, which the
@@ -432,14 +446,26 @@ fn token(h: &[u8], i: usize) -> Option<(&[u8], usize)> {
     (n > 0).then(|| (&rest[..n], (i + n + 1).min(h.len())))
 }
 
-/// The format a message starts with, when it names one.
-fn body_format(message: &[u8]) -> Option<&'static str> {
+/// The format a message starts with, when it names one. `CEF:` and `LEEF:` may
+/// follow terminal control sequences, which `skip` reads past. The hint for a
+/// nested parser skips as far as that parser does, the first 16 KiB, and the
+/// recognition of a line's own header skips them all.
+fn body_format(message: &[u8], skip: impl Fn(&[u8]) -> &[u8]) -> Option<&'static str> {
     if message.starts_with(b"CEF:") {
         Some("cef")
     } else if message.starts_with(b"LEEF:") {
         Some("leef")
     } else if message.first() == Some(&b'{') {
         Some("ndjson")
+    } else if message.first() == Some(&ESC) {
+        let rest = skip(message);
+        if rest.starts_with(b"LEEF:") {
+            Some("leef")
+        } else if rest.starts_with(b"CEF:") {
+            Some("cef")
+        } else {
+            None
+        }
     } else {
         None
     }
@@ -1475,6 +1501,38 @@ impl Parser for Syslog {
         input: &'a [u8],
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Parsed, ParseError> {
+        Ok(if input.first() == Some(&ESC) {
+            self.coloured(input, out)
+        } else {
+            self.read(input, out)
+        })
+    }
+}
+
+impl Syslog {
+    /// A line that opens with terminal control sequences, read as the line
+    /// without them and without any that close it. Its fields and its body
+    /// borrow from `input`, and the body's range is the line's.
+    #[cold]
+    #[inline(never)]
+    fn coloured<'a>(&self, input: &'a [u8], out: &mut dyn FieldSink<'a>) -> Parsed {
+        let rest = after_codes(input);
+        let skipped = input.len() - rest.len();
+        if skipped == 0 {
+            return self.read(input, out);
+        }
+        match self.read(trim_end_codes(rest), out) {
+            Parsed::Body { span, format } => Parsed::Body {
+                span: span.start + skipped..span.end + skipped,
+                format,
+            },
+            other => other,
+        }
+    }
+
+    /// Reads `input` as a syslog line. It never fails: a line is a syslog
+    /// line, or isn't.
+    fn read<'a>(&self, input: &'a [u8], out: &mut dyn FieldSink<'a>) -> Parsed {
         let body = if let Some((value, at)) = pri(input) {
             out.field("pri", number(value));
             match self.levels {
@@ -1507,7 +1565,7 @@ impl Parser for Syslog {
                 .unwrap_or(at)
         } else if self.no_pri == NoPri::AnyStamp {
             let Some(body) = rfc3164(input, 0, Stamp::Needed, self.cisco, out) else {
-                return Ok(Parsed::NoMatch);
+                return Parsed::NoMatch;
             };
             body
         } else if let Some((stamp, host)) = file_header(input) {
@@ -1515,7 +1573,7 @@ impl Parser for Syslog {
             out.field("hostname", text(&input[stamp + 1..host]));
             after_host(input, host + 1, &mut Direct(out))
         } else {
-            return Ok(Parsed::NoMatch);
+            return Parsed::NoMatch;
         };
         let mut body = skip_spaces(input, body.min(input.len()));
         // RFC 5424 6.4: a BOM marks the message as UTF-8 and isn't part of it.
@@ -1526,10 +1584,10 @@ impl Parser for Syslog {
         let end = body + trim_end_by(&input[body..], b"\n\r\0").len();
         let message = &input[body.min(end)..end];
         out.body_field("message", text(message));
-        Ok(Parsed::Body {
+        Parsed::Body {
             span: body.min(end)..end,
-            format: body_format(message),
-        })
+            format: body_format(message, after_codes_capped),
+        }
     }
 }
 
@@ -1537,6 +1595,151 @@ impl Parser for Syslog {
 mod tests {
     use super::*;
     use crate::sub::parser::parse::Fields;
+
+    /// Real syslog from the corpus with a colour code before its header, and
+    /// with one round the whole line, reads as the plain line does: the same
+    /// fields, the body in the same place, and the signatures say the same.
+    #[test]
+    fn a_colour_code_before_the_header_changes_nothing_a_reader_sees() {
+        use grippo_testkit::corpus;
+
+        fn read(parser: &Syslog, line: &[u8], shift: usize) -> (String, Vec<(String, Vec<u8>)>) {
+            let mut out = Fields::new();
+            let outcome = match parser.parse(line, &mut out) {
+                Ok(Parsed::Body { span, format }) => {
+                    format!("Body {:?} {format:?}", span.start + shift..span.end + shift)
+                }
+                other => format!("{other:?}"),
+            };
+            let fields = out.iter().map(|(n, v)| (n.to_owned(), v.bytes.to_vec()));
+            (outcome, fields.collect())
+        }
+
+        let open = b"\x1b[01;32m\x1b[K";
+        let check = |line: &[u8], at: String| {
+            let whole = [&open[..], line, b"\x1b[0m"].concat();
+            let before = [&open[..], line].concat();
+            for parser in [Syslog::new(), Syslog::pri_optional()] {
+                let want = read(&parser, line, open.len());
+                for coloured in [&before, &whole] {
+                    assert_eq!(read(&parser, coloured, 0), want, "{at}");
+                    assert_eq!(
+                        parser.signature().may_match(coloured),
+                        parser.signature().may_match(line),
+                        "{at}"
+                    );
+                    assert_eq!(
+                        parser.body_signature().may_match(coloured),
+                        parser.body_signature().may_match(line),
+                        "{at}"
+                    );
+                }
+            }
+        };
+        // A file's header that ends on its tag, which a closing code follows.
+        for line in [
+            "Jan 15 09:00:01 relay01 app:",
+            "Jan 15 09:00:01 relay01 app[42]:",
+            "Jan 15 09:00:01 2001:db8::1 sshd:",
+            "<13>",
+            "<134>Oct 30 16:05:55 fw01 app:",
+            "<165>1 2026-11-30T10:00:00Z h a - - -",
+        ] {
+            check(line.as_bytes(), format!("{line:?}"));
+        }
+        let mut lines = 0;
+        for tag in ["syslog", "mixed", "leef"] {
+            corpus::for_each_record(tag, |r| {
+                if r.bytes.contains(&ESC) {
+                    return;
+                }
+                check(r.bytes, r.at());
+                lines += 1;
+            });
+        }
+        assert!(lines > 0, "no syslog record in the corpus");
+    }
+
+    /// A code opens a line, and nothing after it is a header: the line isn't
+    /// syslog, and a code that doesn't end is text.
+    #[test]
+    fn a_colour_code_before_something_that_is_not_a_header_is_no_header() {
+        for line in [
+            "\x1b[32mjust words",
+            "\x1b[0m",
+            "\x1b[32",
+            "\x1b[32m<999>Oct 30 16:05:55 fw01 app: x",
+        ] {
+            let (parsed, fields) = parse(line);
+            assert!(
+                matches!(parsed, Ok(Parsed::NoMatch)),
+                "{line:?}: {parsed:?}"
+            );
+            assert!(fields.is_empty(), "{line:?}");
+        }
+        let (parsed, fields) = parse("\x1b[32m<134>Oct 30 16:05:55 fw01 app: x\x1b[0m");
+        assert!(matches!(parsed, Ok(Parsed::Body { .. })), "{parsed:?}");
+        assert_eq!(get(&fields, "message"), Some("x"));
+        assert_eq!(get(&fields, "pri"), Some("134"));
+    }
+
+    /// The reader skips every code that opens a line, however many, so both
+    /// signatures say the line may match whenever it reads: the cap on a CEF
+    /// or LEEF header's codes doesn't bind syslog.
+    #[test]
+    fn a_run_of_codes_before_a_header_is_accepted_as_far_as_it_is_read() {
+        let parser = Syslog::new();
+        for codes in [1, 1024, 1025, 3000] {
+            for header in ["<13>message", "<134>Oct 30 16:05:55 fw01 app: x"] {
+                let line = format!("{}{header}", "\x1b[1m".repeat(codes));
+                let (parsed, fields) = parse(&line);
+                assert!(
+                    !matches!(parsed, Ok(Parsed::NoMatch)),
+                    "{codes} codes, {header}: {parsed:?}"
+                );
+                assert!(get(&fields, "pri").is_some(), "{codes} codes, {header}");
+                assert!(
+                    parser.signature().may_match(line.as_bytes()),
+                    "signature, {codes} codes, {header}"
+                );
+                assert!(
+                    parser.body_signature().may_match(line.as_bytes()),
+                    "body, {codes} codes, {header}"
+                );
+            }
+        }
+    }
+
+    /// The hint for a CEF or LEEF body names the format only while the codes in
+    /// front of its marker fit the 16 KiB those parsers read past. The
+    /// syslog line around it is read, and its signature takes it, with any
+    /// number of codes, with a `<PRI>` or with a file's header.
+    #[test]
+    fn a_nested_formats_hint_stops_at_the_cap_and_the_line_around_it_does_not() {
+        let parser = Syslog::new();
+        for (head, host) in [
+            ("<165>1 2026-11-30T10:00:00Z h a - - - ", "h"),
+            ("Jan 15 09:00:01 relay01 ", "relay01"),
+        ] {
+            for (body, format) in [
+                ("CEF:0|v|p|1|id|n|5|src=1.2.3.4", "cef"),
+                ("LEEF:1.0|V|P|1|E|a=1", "leef"),
+            ] {
+                let cap = crate::sub::core::terminal::HEADER_MAX;
+                for (bytes, want) in [(0, Some(format)), (cap, Some(format)), (cap + 4, None)] {
+                    let line = format!("{head}{}{body}", "\x1b[1m".repeat(bytes / 4));
+                    let shown = format!("{head:?} {format}, {bytes} bytes of codes");
+                    let (parsed, fields) = parse(&line);
+                    let Ok(Parsed::Body { format: got, .. }) = parsed else {
+                        panic!("{shown}: {parsed:?}")
+                    };
+                    assert_eq!(got, want, "{shown}");
+                    assert_eq!(get(&fields, "hostname"), Some(host), "{shown}");
+                    assert!(parser.signature().may_match(line.as_bytes()), "{shown}");
+                }
+            }
+        }
+    }
 
     fn parse(line: &str) -> (Result<Parsed, ParseError>, Vec<(String, String)>) {
         let mut out = Fields::new();

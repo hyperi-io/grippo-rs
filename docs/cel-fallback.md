@@ -36,7 +36,7 @@ The lowering reads every field path the text reads, such as `a.b.c` or `tags`, a
 ## Comprehensions, quoted names and whitespace
 
 - The two-variable comprehensions run, `m.all(k, v, v > 0)`, `exists`, `existsOne`, `transformList`, `transformMap` and `transformMapEntry`, each binding a key or index and a value.
-- A backtick-quoted name, such as `` `request-id` `` or `` a.`b-c` ``, is a field wherever a plain name is one, `has()` included, on both engines. The fallback writes a quoted root name as a variable before cel parses the text, and parses one after a dot with cel's escape syntax on. Where a function, method or macro's variable goes, as in `` `size`(a) ``, both engines refuse it.
+- A backtick-quoted name, such as `` `request-id` `` or `` a.`b-c` ``, is a field wherever a plain name is one, `has()` included, on both engines. The fallback writes a quoted root name as a variable before cel parses the text, and parses one after a dot with cel's escape syntax on. Where a function, method or macro's variable goes, as in `` `size`(a) ``, both engines refuse it. A quoted label of a message literal, as in `` pkg.Msg{`a-b`: 1} ``, is cel's field name and is no variable.
 - Whitespace on both engines is cel's grammar's: space (0x20), tab (0x09), line feed (0x0A), carriage return (0x0D) and form feed (0x0C). A vertical tab (0x0B), or any character cel's grammar has no token for, is a `Malformed` refusal.
 
 ## Timestamps and durations
@@ -89,6 +89,8 @@ Where the thread has less stack left than the text's depth needs, grippo runs th
 Running a fallback program recurses on the caller's thread. In a release build on x86_64, the deepest text cel accepts, 95 levels, fits a thread's 2 MiB default. A Windows thread's 1 MiB is close, so run there on a thread with more.
 
 cel's parser recurses a level a bracket before it counts its limit, so text it rejects could still overflow a thread. Text opening more than 96 brackets inside one another is a `Limit` refusal before cel runs. That's every bracket cel takes, since each opens an `expr` level, so no text cel compiles is rejected.
+
+cel builds its whole parse tree before it counts a chain's depth, about 1,600 bytes a byte on `a[0][1]...`. More than 96 operators of one kind chained on one another (`a.b.c`, `a[0][1]`, `a + b + c`) is a `Limit` refusal before cel runs. An optional select, `a.?b`, counts as a select, and the dots of a message's type, `a.b.c{}`, don't. 96 is the cel-rust fork's recursion limit, so no text cel takes is rejected. The reason is grippo's, `operators nested deeper than cel compiles`, in place of cel's `Recursion limit of 96 exceeded`.
 
 The feature builds for `wasm32-wasip2`.
 

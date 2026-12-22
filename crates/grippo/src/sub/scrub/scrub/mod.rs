@@ -2189,7 +2189,9 @@ impl Scrubber {
                 .iter()
                 .map(|s| String::from_utf8_lossy(&current[s.clone()]))
                 .collect();
-            let (masked, kept) = self.vetoed(&tokens, std::mem::take(&mut written.held));
+            let (masked, kept): (Vec<_>, _) = std::mem::take(&mut written.held)
+                .into_iter()
+                .partition(self.vetoed(&tokens));
             written.held = kept;
             if masked.is_empty() {
                 break;
@@ -2199,23 +2201,22 @@ impl Scrubber {
         out
     }
 
-    /// `held` split into the values `tokens` make sensitive, to mask, and
-    /// the rest: every value when a token names a credential, else each
-    /// whose PII check a token anchors. An observed row's values stay.
-    fn vetoed(&self, tokens: &[Cow<'_, str>], held: Vec<Held>) -> (Vec<Held>, Vec<Held>) {
+    /// Whether `tokens`, read once for every value asked, make a held value
+    /// sensitive, to mask: every value when a token names a credential, else
+    /// each whose PII check a token anchors. An observed row's values stay.
+    fn vetoed<'t>(&'t self, tokens: &'t [Cow<'_, str>]) -> impl FnMut(&Held) -> bool + 't {
         let c = self.compiled();
         let credential = tokens
             .iter()
             .any(|t| logfp::names_credential(t, &self.credentials));
         // Whether a token anchors each PII check, asked once a check.
         let mut anchored: Vec<Option<bool>> = vec![None; c.pii.len()];
-        let mut anchors = |row: usize| {
+        let mut anchors = move |row: usize| {
             row.checked_sub(self.pii_base()).is_some_and(|k| {
                 *anchored[k].get_or_insert_with(|| tokens.iter().any(|t| c.pii[k].sensitive_in(t)))
             })
         };
-        held.into_iter()
-            .partition(|h| !self.observes(h.row) && (credential || anchors(h.row)))
+        move |h| !self.observes(h.row) && (credential || anchors(h.row))
     }
 
     /// `current` with each of `masked`, sorted by place, written as its row's

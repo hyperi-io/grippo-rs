@@ -9296,7 +9296,7 @@ pub(super) fn scrubs_in_linear_time(s: &Scrubber, make: impl Fn(usize) -> String
 
 /// `run` over `make(n)` takes time that grows with `n`, not with its square,
 /// from `n` at `units` to 32 times that, as [`scrubs_in_linear_time`] holds.
-fn linear_time(units: usize, make: impl Fn(usize) -> String, mut run: impl FnMut(&str)) {
+pub(super) fn linear_time(units: usize, make: impl Fn(usize) -> String, mut run: impl FnMut(&str)) {
     use std::time::{Duration, Instant};
     const FACTOR: usize = 32;
     const BOUND: u32 = 256;
@@ -9316,6 +9316,96 @@ fn linear_time(units: usize, make: impl Fn(usize) -> String, mut run: impl FnMut
         slow < fast.max(FLOOR) * BOUND,
         "{FACTOR}x the input took {slow:?} against {fast:?}"
     );
+}
+
+/// `run` over `make(2 * n)` takes under 2.5 times the instructions it takes over `make(n)`: twice
+/// for linear work, four times for quadratic. Where none can be counted it is timed, as
+/// [`linear_time`] holds.
+fn linear_work(n: usize, make: impl Fn(usize) -> String, mut run: impl FnMut(&str)) {
+    let (half, whole) = (make(n), make(2 * n));
+    // The first run builds what later ones share.
+    run(&half);
+    let mut count = |text: &str| grippo_testkit::instructions::user_instructions(|| run(text));
+    match (count(&half), count(&whole)) {
+        (Ok(half), Ok(whole)) => assert!(
+            whole * 2 < half * 5,
+            "{whole} instructions against {half} at half the size"
+        ),
+        _ => linear_time(n / 4, make, run),
+    }
+}
+
+/// A record of many labels reads each member once, not once a label.
+#[test]
+fn a_record_of_many_labels_scrubs_in_linear_time() {
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let labels = |n: usize| {
+        let pair = |i| format!(r#""cs{i}Label":"n{i}","cs{i}":"v""#);
+        format!("{{{}}}", (0..n).map(pair).collect::<Vec<_>>().join(","))
+    };
+    linear_work(4_000, labels, |json| {
+        report.clear();
+        let _ = s.scrub_json_with(json.as_bytes(), &mut scratch, &mut report);
+    });
+}
+
+/// What a scrub of twice the members asks the allocator for is under 2.5 times as much: twice for
+/// linear work, four times for quadratic. The values one sibling's or flag's name is read for
+/// share its text, and the values an exemption left read the record's tokens once between them.
+#[test]
+fn a_record_twice_as_wide_allocates_twice_as_much() {
+    use grippo_testkit::alloc::requested_by;
+    let s = Scrubber::bundled().unwrap();
+    let object = |head: String, n: usize, member: &dyn Fn(usize) -> String| {
+        let members: Vec<String> = std::iter::once(head).chain((0..n).map(member)).collect();
+        format!("{{{}}}", members.join(","))
+    };
+    // Written with an escape, so the name is text the scrub decoded, and long as the record is wide.
+    let long = |n: usize| format!(r"\u0061{}_password", "a".repeat(8 * n));
+    let value = |_: usize| r#""value":"v""#.to_owned();
+    let rows: [(&str, usize, &dyn Fn(usize) -> String); 5] = [
+        ("name", 1_000, &|n| {
+            object(format!(r#""name":"{}""#, long(n)), n, &value)
+        }),
+        ("kind", 1_000, &|n| {
+            object(format!(r#""type":"{}""#, long(n)), n, &value)
+        }),
+        ("label", 1_000, &|n| {
+            let cs1 = |_: usize| r#""cs1":"v""#.to_owned();
+            object(format!(r#""cs1Label":"{}""#, long(n)), n, &cs1)
+        }),
+        ("flag", 1_000, &|n| {
+            let items = r#""v","#.repeat(n);
+            format!(
+                "{{\"argv\":[\"--{}\",\"\u{201c}v\",{items}\"v\u{201d}\"]}}",
+                long(n)
+            )
+        }),
+        ("held", 8_000, &|n| {
+            let member = |i: usize| match i % 2 {
+                0 => format!(r#""g{i}":"chacha20-poly1305@openssh.com""#),
+                _ => format!(r#""g{i}":"GB82WEST12345698765432""#),
+            };
+            object(r#""n":1"#.to_owned(), n, &member)
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for (what, n, make) in rows {
+        let asked = |n: usize| {
+            let (json, mut report) = (make(n), s.report());
+            let mut scratch = s.scratch();
+            let scrub = || s.scrub_json_with(json.as_bytes(), &mut scratch, &mut report);
+            let (out, asked) = requested_by(scrub);
+            assert!(out.is_some(), "{what}");
+            asked
+        };
+        let (half, whole) = (asked(n / 2), asked(n));
+        if whole * 2 >= half * 5 {
+            wrong.push(format!("{what}: {whole} bytes against {half}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A row of digit columns is read once for every card in it, so rows of 1K
@@ -9559,6 +9649,20 @@ mod names {
             report.clear();
             let out = hashed.scrub_json_with(json.as_bytes(), &mut scratch, &mut report);
             assert!(out.is_some_and(|o| !o.contains(&b'@')));
+        });
+        // Under an exception each member looks up the key it had, once.
+        let key = HashKey::new(*b"names-hash-key-16b").unwrap();
+        let excepted = ScrubRules::new(&RuleConfig::default())
+            .and_then(|rules| {
+                let policy = rules.policy().redaction(Redaction::Hash(key));
+                policy.except_fields(["host"]).build()
+            })
+            .unwrap();
+        let mut scratch = excepted.scratch();
+        super::linear_work(4_000, wide, |json| {
+            let mut record: Value = serde_json::from_str(json).unwrap();
+            report.clear();
+            assert!(excepted.scrub_value_with(&mut record, &mut scratch, &mut report));
         });
     }
 

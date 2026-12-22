@@ -22,6 +22,8 @@ reported as (the count at N less the count at 0) / N, with the spread of the
 repeats. --control builds the tree twice and reads the second against the first.
 --base REV builds REV, then the working tree, at one path and reads the tree
 against REV: a build in another directory moves the counts with no code change.
+A row past the 2% gate exits 1. A static-string arm can pass it from rodata
+alignment alone, so read such a row's `--top` listing before blaming the code.
 
     scripts/bench_optimised.py instr_lines --instructions --control \\
         --features format-ndjson,json
@@ -49,6 +51,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Generator
 from pathlib import Path
 
@@ -74,6 +77,10 @@ INSTRUCTIONS_N = 100_000
 MAX_N = 100_000_000
 # What `--side` counts beside instructions, for the first build only.
 SIDE_EVENTS = ("cycles:u", "branch-misses:u")
+# A function line of callgrind_annotate: the cost, then the name after an optional percentage.
+ANNOTATED = re.compile(r"^\s*([\d,]+)\s+(?:\(\s*[\d.]+%\)\s+)?(\S.*)$")
+# Valgrind appends the hash of a Rust symbol, which differs between two builds.
+SYMBOL_HASH = re.compile(r"::h[0-9a-f]{16}")
 # Later flags win, so these undo the repo's own target flags.
 BASELINE = (
     "target.x86_64-unknown-linux-gnu.rustflags="
@@ -321,6 +328,84 @@ def callgrind(exe: Path, mode: str, n: int, pin: str, tcache: int) -> int:
     return int(found.group(1))
 
 
+def profile(
+    exe: Path, mode: str, n: int, pin: str, tcache: int, inclusive: bool
+) -> Counter[str]:
+    """Return the cost of each function in `exe MODE N` under Callgrind.
+
+    Args:
+        exe: The built example.
+        mode: The arm to run.
+        n: Iterations the arm runs.
+        pin: A CPU to pin the run to, or "".
+        tcache: glibc's malloc cache count for the run.
+        inclusive: Whether a function's cost counts what it calls.
+
+    Returns:
+        The instructions of each function, its name without the symbol hash.
+    """
+    with tempfile.TemporaryDirectory(dir=exe.parent) as scratch:
+        out = Path(scratch) / "callgrind.out"
+        cmd = [
+            "valgrind",
+            "--tool=callgrind",
+            f"--callgrind-out-file={out}",
+            str(exe),
+            mode,
+            str(n),
+        ]
+        if pin:
+            cmd = ["taskset", "-c", pin, *cmd]
+        subprocess.run(
+            cmd,
+            check=True,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            env=measured_env(tcache),
+        )
+        annotate = ["callgrind_annotate", "--auto=no", "--threshold=100"]
+        if inclusive:
+            annotate.append("--inclusive=yes")
+        text = subprocess.run(
+            [*annotate, str(out)],
+            check=True,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+        ).stdout
+    cost: Counter[str] = Counter()
+    listed = False
+    for line in text.splitlines():
+        if "file:function" in line:
+            listed = True
+        elif listed and (found := ANNOTATED.match(line)):
+            name = SYMBOL_HASH.sub("", found[2].rsplit(" [", 1)[0])
+            cost[name.removeprefix("???:")] += int(found[1].replace(",", ""))
+    return cost
+
+
+def print_profile(exe: Path, mode: str, n: int, args: argparse.Namespace) -> None:
+    """Print the `--top` costliest functions of one iteration of `mode`.
+
+    An iteration is the profile at `n` less the profile at 0, over `n`, as for the
+    counts, once by each function's own cost and once with what it calls.
+
+    Args:
+        exe: The built example.
+        mode: The arm to profile.
+        n: Iterations the arm runs.
+        args: The parsed command line.
+    """
+    for inclusive in (False, True):
+        full = profile(exe, mode, n, args.pin, args.tcache, inclusive)
+        base = profile(exe, mode, 0, args.pin, args.tcache, inclusive)
+        each = {name: (full[name] - base[name]) / n for name in full}
+        print(f"\n{mode}, {'inclusive' if inclusive else 'self'}, an iteration:")
+        for name, cost in sorted(each.items(), key=lambda kv: -kv[1])[: args.top]:
+            print(f"  {cost:>16,.0f}  {name}")
+
+
 def side_events(
     exe: Path, mode: str, args: argparse.Namespace
 ) -> dict[str, tuple[float, float]]:
@@ -486,8 +571,8 @@ def compare(
     """Print B against A a row and return whether every row held.
 
     A control row holds when B is within the wider spread of the two, or
-    `NOISE_FLOOR` where counting instructions. Any other row holds when B is
-    within `--gate` percent of A, for a change read against the gate.
+    `NOISE_FLOOR` where counting instructions. Any other row holds unless B
+    adds more than `GATE` percent to A, so a faster row always holds.
     """
     held = True
     floor = 0.0 if unit == "elapsed" else NOISE_FLOOR
@@ -498,7 +583,7 @@ def compare(
         change = 100 * (b - a) / a if a else 0.0
         reach = max(wide_a, wide_b, floor)
         limit = reach if control else GATE
-        ok = abs(change) <= limit
+        ok = abs(change) <= limit if control else change <= limit
         held &= ok
         print(
             f"| {arm} | {shown(a, unit)} | {shown(b, unit)} | {change:+.3f}% "
@@ -578,6 +663,9 @@ def run_builds(args: argparse.Namespace, keep: Path, names: list[str]) -> None:
     report([(mode, both[0][0], both[0][1]) for mode, both in rows], unit)
     if sides:
         report_side([(mode, both[0][0]) for mode, both in rows], sides)
+    if args.top:
+        for mode, n in n_of.items():
+            print_profile(keep, mode, n, args)
     if other is None:
         return
     if args.control:
@@ -592,6 +680,8 @@ def run_builds(args: argparse.Namespace, keep: Path, names: list[str]) -> None:
     )
     if args.control and not held:
         sys.exit("the control moved past its spread: the run is void")
+    if not held:
+        sys.exit(f"a row moved past the {GATE}% gate")
 
 
 def main() -> None:
@@ -628,6 +718,12 @@ def main() -> None:
         "--callgrind",
         action="store_true",
         help="with --instructions, count under Callgrind in place of perf stat",
+    )
+    parser.add_argument(
+        "--top",
+        type=int,
+        default=0,
+        help="with --callgrind, also list the TOP costliest functions of each arm's first build",
     )
     parser.add_argument("--pin", default="", help="a CPU to pin the runs to")
     parser.add_argument("--warmup", type=int, default=0, help="seconds, with --elapsed")
@@ -671,6 +767,8 @@ def main() -> None:
         parser.error("--callgrind counts an example's instructions: add --instructions")
     if args.callgrind and args.side:
         parser.error("--side counts with perf stat: drop it with --callgrind")
+    if args.top and not args.callgrind:
+        parser.error("--top lists Callgrind's functions: add --callgrind")
     # A shared bench slot hands the job its CPU, and other jobs run on the rest.
     if shared_cpu := os.environ.get("HYPERI_AI_BENCH_CPU"):
         if args.elapsed:

@@ -86,6 +86,98 @@ pub(super) fn tokens(text: &str) -> Result<Vec<Token<'_>>, LexError> {
     lexed.error.map_or(Ok(lexed.tokens), Err)
 }
 
+/// A run of names joined by dots, `Ident(.Ident)*`, as in `a.b.c`.
+pub(super) struct DottedRun {
+    /// The index of the token after the run.
+    pub(super) end: usize,
+    /// Whether a `{` follows it, which makes the run a message's type name,
+    /// reserved words in it or not.
+    pub(super) message: bool,
+}
+
+/// The run of names from the identifier at `at`.
+#[inline]
+pub(super) fn dotted_run(tokens: &[Token<'_>], at: usize, bytes: &[u8]) -> DottedRun {
+    let mut end = at + 1;
+    while let Some(
+        [
+            Token { tok: Tok::Dot, .. },
+            Token {
+                tok: Tok::Ident(_), ..
+            },
+        ],
+    ) = tokens.get(end..end + 2)
+    {
+        end += 2;
+    }
+    let message = tokens
+        .get(end)
+        .is_some_and(|t| t.tok == Tok::Other && bytes[t.span.start] == b'{');
+    DottedRun { end, message }
+}
+
+/// The `{` of a text still open, each a message literal's or a map's.
+#[derive(Default)]
+pub(super) struct Braces(Vec<bool>);
+
+impl Braces {
+    /// Takes in the token at `at`: a `{` opens a message literal's after a
+    /// type name, as [`dotted_run`] reads one, and a map's after anything
+    /// else, the operator `in` included. A `}` closes the last.
+    #[inline]
+    pub(super) fn note(&mut self, tokens: &[Token<'_>], text: &str, at: usize) {
+        match other_byte(tokens, text, at) {
+            Some(b'{') => self.0.push(follows_type_name(tokens, at)),
+            Some(b'}') => {
+                self.0.pop();
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the name at `at`, quoted or not, labels a field of the message
+    /// literal it's in: it follows that literal's `{` or a comma, and a colon
+    /// follows it.
+    #[inline]
+    pub(super) fn labels(&self, tokens: &[Token<'_>], text: &str, at: usize) -> bool {
+        self.0.last() == Some(&true)
+            && matches!(
+                tokens.get(at).map(|t| &t.tok),
+                Some(Tok::Ident(_) | Tok::Quoted(_))
+            )
+            && tokens.get(at + 1).is_some_and(|t| t.tok == Tok::Colon)
+            && at.checked_sub(1).is_some_and(|j| {
+                tokens.get(j).is_some_and(|t| t.tok == Tok::Comma)
+                    || other_byte(tokens, text, j) == Some(b'{')
+            })
+    }
+}
+
+/// Whether the token before the `{` at `at` ends a type name: an identifier,
+/// and `in` only as a part after a dot, as in `pkg.in{}`. After any other `in`
+/// it's the operator and the `{` opens a map.
+#[inline]
+fn follows_type_name(tokens: &[Token<'_>], at: usize) -> bool {
+    let before = |back: usize| at.checked_sub(back).and_then(|j| tokens.get(j));
+    match before(1) {
+        Some(Token {
+            tok: Tok::Ident(w), ..
+        }) if *w != "in" => true,
+        Some(Token {
+            tok: Tok::Ident(_), ..
+        }) => before(2).is_some_and(|t| t.tok == Tok::Dot),
+        _ => false,
+    }
+}
+
+/// The byte of the [`Tok::Other`] at `at`.
+fn other_byte(tokens: &[Token<'_>], text: &str, at: usize) -> Option<u8> {
+    tokens
+        .get(at)
+        .filter(|t| t.tok == Tok::Other)
+        .map(|t| text.as_bytes()[t.span.start])
+}
+
 /// `text` lexed once.
 pub(super) fn lex(text: &str) -> Lexed<'_> {
     let bytes = text.as_bytes();

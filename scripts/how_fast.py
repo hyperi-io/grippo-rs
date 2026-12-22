@@ -632,6 +632,7 @@ STRMATCH = Group("instr_strmatch", "example", 20_000, 3_000, strmatch_pairs())
 CEL = "Filter JSON records with a CEL expression"
 CEL_SET = "Pick the first of 986 CEL rules that matches"
 SONIC = f"{locked('sonic-rs')} reads, hand-written"
+CEL_INTERP = f"the {locked('cel')} crate's interpreter"
 SET_RECORDS = (
     "hit_first",
     "hit_last",
@@ -643,6 +644,7 @@ SET_RECORDS = (
     "ecs_last",
     "escaped_last",
 )
+SET_ALL_RECORDS = (*SET_RECORDS, "wide_split", "ecs_fault", "absent")
 ONE_RECORDS = (
     "below_first",
     "below_second",
@@ -666,7 +668,7 @@ SET = Group(
             [
                 (f"{arm}/{rec}", f"hand/{rec}")
                 for arm in ("set", "first")
-                for rec in (*SET_RECORDS, "wide_split", "ecs_fault", "absent")
+                for rec in SET_ALL_RECORDS
             ],
         ),
         *versus(
@@ -674,8 +676,17 @@ SET = Group(
             SONIC,
             Equal.SUMS,
             [
-                *((f"eq1/lowered/{r}", f"eq1/hand/{r}") for r in SET_RECORDS),
+                *((f"eq1/lowered/{r}", f"eq1/hand/{r}") for r in SET_ALL_RECORDS),
                 *((f"{k}/lowered", f"{k}/hand") for k in SINGLE_FILTERS),
+            ],
+        ),
+        *versus(
+            CEL,
+            CEL_INTERP,
+            Equal.SUMS,
+            [
+                *((f"eq1/lowered/{r}", f"eq1/cel/{r}") for r in SET_ALL_RECORDS),
+                *((f"{k}/lowered", f"{k}/cel") for k in SINGLE_FILTERS),
             ],
         ),
     ),
@@ -685,11 +696,19 @@ ONE = Group(
     "example",
     100_000,
     5_000,
-    versus(
-        CEL,
-        SONIC,
-        Equal.SUMS,
-        [(f"{r}/lowered", f"{r}/hand") for r in ONE_RECORDS],
+    (
+        *versus(
+            CEL,
+            SONIC,
+            Equal.SUMS,
+            [(f"{r}/lowered", f"{r}/hand") for r in ONE_RECORDS],
+        ),
+        *versus(
+            CEL,
+            CEL_INTERP,
+            Equal.SUMS,
+            [(f"{r}/lowered", f"{r}/cel") for r in ONE_RECORDS],
+        ),
     ),
 )
 
@@ -1232,6 +1251,7 @@ README_ROWS = (
     (SPLIT, "serde_json", SPLIT, SERDE_JSON),
     (SPLIT, "rmp-serde", SPLIT, "rmp-serde"),
     (CEL, "hand-written sonic-rs reads", CEL, SONIC),
+    (CEL, "the cel crate's interpreter", CEL, CEL_INTERP),
     (
         "Pick a matching CEL rule (`first` and `matching`)",
         "hand-written sonic-rs reads and `HashMap` lookups",

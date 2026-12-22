@@ -29,11 +29,11 @@ Time a call takes against Python's standard library doing the same job, on real 
 
 | Job | grippo takes |
 | --- | --- |
-| Grok patterns | 1.5x to 1.9x less time than `re` running the same regex |
-| Regex | 1.2x to 58x less time than `re` |
-| Word lists | 7x to 11x less time than a `re` alternation |
-| Web and syslog timestamps | 19x to 46x less time than `strptime` |
-| JSON field reads | about 2x less time than `json.loads` |
+| Grok patterns | 1.5x to 2.0x less time than `re` running the same regex |
+| Regex | 1.2x to 56x less time than `re` |
+| Word lists | 6.5x to 11x less time than a `re` alternation |
+| Web and syslog timestamps | 20x to 45x less time than `strptime` |
+| JSON field reads | 2.0x to 2.5x less time than `json.loads` |
 | CEL filters | about 5x less time than `json.loads` and Python code |
 
 See [the full table, the losses and how we ran it](https://github.com/hyperi-io/grippo-rs/blob/main/docs/python.md#how-fast).
@@ -73,7 +73,7 @@ fields["hostname"], fields["cef.suser"]  # ('fw01', 'bob')
 
 ## CEL filters
 
-`Program` runs [CEL filters](https://github.com/hyperi-io/grippo-rs/blob/main/docs/python-cel.md) on your records, with the cel crate's answers. `ProgramSet` runs many and reads each field once a record.
+`Program` runs [CEL](https://cel.dev) [filters](https://github.com/hyperi-io/grippo-rs/blob/main/docs/python-cel.md) on your records, with the cel crate's answers. `ProgramSet` runs many and reads each field once a record.
 
 ```python
 from grippo import Program

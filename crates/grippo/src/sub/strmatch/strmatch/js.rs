@@ -82,36 +82,220 @@ pub(super) fn syntax(pattern: &str) -> Result<Read, &'static str> {
 }
 
 /// Why a repeated group that can match empty is refused.
-const EMPTY_ITERATION: &str = "a group repeated more than once that can match empty, where \
-     JavaScript rejects an iteration that matches nothing and backtracks into a longer one: \
-     make the group need a character";
+const EMPTY_ITERATION: &str = "a group repeated more than once that can match empty, or an \
+     optional one that prefers empty, where JavaScript rejects an iteration that matches \
+     nothing and backtracks into a longer one: make the group need a character";
 
-/// Refuse a pattern with a repeat that may run more than its minimum over a
-/// body that can match empty.
+/// Why a capture inside a repeat is refused.
+const CAPTURE_RESET: &str = "a capture group inside a repeat that some iteration may not set, \
+     or inside an optional group that can match empty, where JavaScript leaves it unset and \
+     the other engines keep an earlier or empty value: move the capture outside the repeat";
+
+/// Refuse a pattern whose repeats JavaScript runs differently: an iteration
+/// that matches nothing is rejected, and each iteration clears the captures
+/// inside it. Lookaround bodies are checked on their own, since the proxy
+/// erases them.
 fn check_empty_iteration(text: &str) -> Result<(), &'static str> {
-    let proxy = super::pcre::proxy_of(text);
-    let hir = regex_syntax::ParserBuilder::new()
-        .utf8(false)
-        .build()
-        .parse(&proxy)
-        .map_err(|_| EMPTY_ITERATION)?;
-    if repeats_empty(&hir) {
-        return Err(EMPTY_ITERATION);
+    use super::pcre::{JsProxy, proxy_with};
+    let parse = |proxy: &str| {
+        regex_syntax::ParserBuilder::new()
+            .utf8(false)
+            .build()
+            .parse(proxy)
+            .map_err(|_| EMPTY_ITERATION)
+    };
+    let mut by_number = Vec::new();
+    let mut by_name = HashMap::new();
+    // The reader writes a backreference as `(?:\1)` or `(?:\k<name>)`.
+    let has_backref = text.match_indices("(?:\\").any(|(at, _)| {
+        text[at + 4..].starts_with(|c: char| c.is_ascii_digit()) || text[at + 4..].starts_with("k<")
+    });
+    if has_backref {
+        groups_filled(
+            &parse(&super::pcre::proxy_of(text))?,
+            &mut by_number,
+            &mut by_name,
+        );
+    }
+    let backref = |group: &str| -> &'static str {
+        let filled = group
+            .strip_prefix("k<")
+            .and_then(|g| g.strip_suffix('>'))
+            .map_or_else(
+                || {
+                    group
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|i| by_number.get(i).copied())
+                        .unwrap_or(false)
+                },
+                |name| by_name.get(name).copied().unwrap_or(false),
+            );
+        if filled { "(?:(?s:.))" } else { "(?:(?s:.)*)" }
+    };
+    let mut bodies = Vec::new();
+    let whole = proxy_with(
+        text,
+        Some(JsProxy {
+            backref: &backref,
+            bodies: &mut bodies,
+        }),
+    );
+    reads(&parse(&whole)?).refused.map_or(Ok(()), Err)?;
+    for body in bodies {
+        let proxy = proxy_with(
+            &text[body],
+            Some(JsProxy {
+                backref: &backref,
+                bodies: &mut Vec::new(),
+            }),
+        );
+        reads(&parse(&proxy)?).refused.map_or(Ok(()), Err)?;
     }
     Ok(())
 }
 
-fn repeats_empty(hir: &regex_syntax::hir::Hir) -> bool {
+/// Record, for each capture group by number and by name, whether it always
+/// reads a character, and return whether `hir` can match empty.
+fn groups_filled(
+    hir: &regex_syntax::hir::Hir,
+    by_number: &mut Vec<bool>,
+    by_name: &mut HashMap<String, bool>,
+) -> bool {
     use regex_syntax::hir::HirKind;
     match hir.kind() {
-        HirKind::Repetition(r) => {
-            let more = r.max.is_none_or(|m| m > r.min.max(1));
-            (more && r.sub.properties().minimum_len().is_none_or(|n| n == 0))
-                || repeats_empty(&r.sub)
+        HirKind::Empty | HirKind::Look(_) => true,
+        HirKind::Literal(l) => l.0.is_empty(),
+        HirKind::Class(_) => false,
+        HirKind::Capture(c) => {
+            let empty = groups_filled(&c.sub, by_number, by_name);
+            let at = c.index as usize;
+            if by_number.len() <= at {
+                by_number.resize(at + 1, false);
+            }
+            by_number[at] = !empty;
+            if let Some(name) = &c.name {
+                by_name.insert(name.to_string(), !empty);
+            }
+            empty
         }
-        HirKind::Capture(c) => repeats_empty(&c.sub),
-        HirKind::Concat(parts) | HirKind::Alternation(parts) => parts.iter().any(repeats_empty),
-        HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) | HirKind::Look(_) => false,
+        HirKind::Repetition(r) => groups_filled(&r.sub, by_number, by_name) || r.min == 0,
+        // Every part is walked, so each group inside it is recorded.
+        HirKind::Concat(parts) => {
+            let mut empty = true;
+            for part in parts {
+                empty &= groups_filled(part, by_number, by_name);
+            }
+            empty
+        }
+        HirKind::Alternation(branches) => {
+            let mut empty = false;
+            for branch in branches {
+                empty |= groups_filled(branch, by_number, by_name);
+            }
+            empty
+        }
+    }
+}
+
+/// What a backtracking search of an expression can read, worked out from its
+/// parts rather than regex-syntax's lengths, which an alternation with a branch
+/// that never matches, such as `[]`, leaves unknown.
+#[derive(Clone, Copy, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about one expression"
+)]
+struct Reads {
+    /// It can match the empty string.
+    empty: bool,
+    /// It can try an empty match before a longer one.
+    empty_first: bool,
+    /// It can match a character.
+    text: bool,
+    /// It holds a capture group.
+    captures: bool,
+    /// Some match of it leaves a capture inside it unset.
+    unset: bool,
+    /// Why a repeat in it runs differently in JavaScript, if one does.
+    refused: Option<&'static str>,
+}
+
+/// [`Reads`] of `hir`, in one walk.
+fn reads(hir: &regex_syntax::hir::Hir) -> Reads {
+    use regex_syntax::hir::{Class, HirKind};
+    match hir.kind() {
+        HirKind::Empty | HirKind::Look(_) => Reads {
+            empty: true,
+            ..Reads::default()
+        },
+        HirKind::Literal(l) => Reads {
+            empty: l.0.is_empty(),
+            text: !l.0.is_empty(),
+            ..Reads::default()
+        },
+        HirKind::Class(c) => Reads {
+            text: match c {
+                Class::Unicode(u) => !u.ranges().is_empty(),
+                Class::Bytes(b) => !b.ranges().is_empty(),
+            },
+            ..Reads::default()
+        },
+        HirKind::Capture(c) => Reads {
+            captures: true,
+            ..reads(&c.sub)
+        },
+        HirKind::Concat(parts) => {
+            let mut out = Reads {
+                empty: true,
+                ..Reads::default()
+            };
+            for part in parts.iter().map(reads) {
+                out.empty &= part.empty;
+                out.empty_first |= part.empty_first;
+                out.text |= part.text;
+                out.captures |= part.captures;
+                out.unset |= part.unset;
+                out.refused = out.refused.or(part.refused);
+            }
+            out.empty_first &= out.empty;
+            out
+        }
+        HirKind::Alternation(branches) => {
+            let mut out = Reads::default();
+            let mut text_after = false;
+            for branch in branches.iter().rev().map(reads) {
+                out.empty_first |= branch.empty_first || (branch.empty && text_after);
+                text_after |= branch.text;
+                out.empty |= branch.empty;
+                out.captures |= branch.captures;
+                out.unset |= branch.unset || branch.captures;
+                out.refused = branch.refused.or(out.refused);
+            }
+            out.text = text_after;
+            out
+        }
+        HirKind::Repetition(r) => {
+            let sub = reads(&r.sub);
+            let more = r.max.is_none_or(|m| m > r.min.max(1));
+            let optional = r.max.is_none_or(|m| m > r.min);
+            let twice = r.max.is_none_or(|m| m > 1);
+            let refused = if sub.empty && (more || (optional && sub.empty_first)) {
+                Some(EMPTY_ITERATION)
+            } else if sub.captures && ((optional && sub.empty) || (twice && sub.unset)) {
+                Some(CAPTURE_RESET)
+            } else {
+                sub.refused
+            };
+            Reads {
+                empty: r.min == 0 || sub.empty,
+                empty_first: sub.empty_first || (!r.greedy && r.min == 0 && sub.text),
+                text: r.max != Some(0) && sub.text,
+                captures: sub.captures,
+                unset: sub.unset || (r.min == 0 && sub.captures),
+                refused,
+            }
+        }
     }
 }
 
@@ -179,7 +363,8 @@ fn read(
         total: count_groups(source),
         open: Vec::new(),
         frames: Vec::new(),
-        names: Vec::new(),
+        names: HashMap::new(),
+        captures: Vec::new(),
         last_closed: None,
         backtrack: None,
     };
@@ -251,8 +436,10 @@ struct Js<'p> {
     /// is in, and whether it is lookaround.
     open: Vec<Open>,
     frames: Vec<Frame>,
-    /// A name and its group's number, for each named group opened.
-    names: Vec<(&'p str, usize)>,
+    /// Each named group's frame, by name.
+    names: HashMap<&'p str, usize>,
+    /// Each capture group's frame, in group order.
+    captures: Vec<usize>,
     /// The frame the last `)` closed.
     last_closed: Option<usize>,
     backtrack: Option<&'static str>,
@@ -488,6 +675,18 @@ impl<'p> Js<'p> {
         if m.is_some_and(|m| m < n) {
             return Err("an interval whose upper count is under its lower");
         }
+        let never = n == 0 && (high.is_none() || m == Some(0));
+        if never
+            && self
+                .last_closed
+                .is_some_and(|frame| self.frames[frame..].iter().any(|f| f.capture))
+        {
+            return Err(
+                "a group holding a capture repeated zero times, which JavaScript keeps as \
+                        an unset group and the other engines drop from the pattern: remove \
+                        the group",
+            );
+        }
         self.note_quantified(n == 0);
         let interval = &self.rest()[..=end];
         self.push(interval, end + 1);
@@ -552,6 +751,9 @@ impl<'p> Js<'p> {
             capture,
         });
         let frame = self.frames.len() - 1;
+        if capture {
+            self.captures.push(frame);
+        }
         self.open.push(Open {
             frame,
             branch: 0,
@@ -577,14 +779,14 @@ impl<'p> Js<'p> {
                         starting with a digit, closed by >",
             );
         }
-        if self.names.iter().any(|(n, _)| *n == name) {
+        if self.names.contains_key(name) {
             return Err(
                 "a group name used twice, which JavaScript allows only in separate \
                         alternatives of newer engines",
             );
         }
         let frame = self.open_frame(true, Look::No);
-        self.names.push((name, frame));
+        self.names.insert(name, frame);
         let open = format!("(?<{name}>");
         self.push(&open, 4 + len);
         Ok(Some(false))
@@ -726,7 +928,7 @@ impl<'p> Js<'p> {
         let text = &self.rest()[3..];
         let close = text.find('>').ok_or("a \\k< with no >")?;
         let name = &text[..close];
-        let Some(&(_, frame)) = self.names.iter().find(|(n, _)| *n == name) else {
+        let Some(&frame) = self.names.get(name) else {
             return Err("a \\k<name> that names no group opened before it");
         };
         self.reference_text(frame, &format!(r"(?:\k<{name}>)"), 3 + close + 1)
@@ -735,14 +937,7 @@ impl<'p> Js<'p> {
     /// Write the backreference to the capture group whose index among the
     /// pattern's capture groups is `index`.
     fn reference(&mut self, index: usize, width: usize) -> Result<(), &'static str> {
-        let Some(frame) = self
-            .frames
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| f.capture)
-            .nth(index)
-            .map(|(i, _)| i)
-        else {
+        let Some(&frame) = self.captures.get(index) else {
             return Err("a backreference to a group that isn't opened before it");
         };
         let number = index + 1;
@@ -901,7 +1096,8 @@ impl<'p> Js<'p> {
         if negated {
             self.at += 1;
         }
-        let mut members = Set::empty();
+        let mut members = Vec::new();
+        let mut member_sets = Set::empty();
         let mut exact = Set::empty();
         let mut after_set = false;
         loop {
@@ -915,7 +1111,7 @@ impl<'p> Js<'p> {
             let member = self.member(c)?;
             match member {
                 Member::Set(set, true) => {
-                    members.union(&set);
+                    member_sets.union(&set);
                     after_set = true;
                 }
                 Member::Set(set, false) => {
@@ -928,11 +1124,13 @@ impl<'p> Js<'p> {
                 }
                 Member::Char(a) => {
                     let end = self.range_end(a)?;
-                    members.union(&charset::set([(a, end)]));
+                    members.push((a, end));
                     after_set = false;
                 }
             }
         }
+        let mut members = charset::from_ranges(&members);
+        members.union(&member_sets);
         let mut set = self.folded(members);
         set.union(&exact);
         if negated {

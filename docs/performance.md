@@ -1,6 +1,6 @@
 # Performance
 
-grippo takes fewer instructions than the code you'd otherwise write or pull in on most jobs tested, from about 1.2 times fewer reading HTTP headers to about 38 times fewer running a stock grok pattern against the grok crate. The jobs where an alternative still wins are under [where alternatives win](#where-alternatives-win). Every figure is x86_64 and from one run, described under [method](#method). The README's [how fast table](../README.md#how-fast) is the headline. See [benchmarks.md](benchmarks.md) for the individual comparisons and their history.
+grippo takes fewer instructions than the code you'd otherwise write or pull in, from about 1.2 times fewer reading HTTP headers to about 38 times fewer running a stock grok pattern against the grok crate. The jobs where an alternative still wins are under [where alternatives win](#where-alternatives-win). Every figure is x86_64, measured as [method](#method) says. The README's [how fast table](../README.md#how-fast) is the headline. See [benchmarks.md](benchmarks.md) for the individual comparisons and their history.
 
 ## How fast
 
@@ -17,22 +17,23 @@ The README summary rounds those ratios into CPU savings by job:
 | --- | --- |
 | Grok patterns | about 3x less than regex, over 20x less than the grok crate |
 | Regex and word lists | about 2x less CPU than regex and aho-corasick |
-| Timestamps | 2x to 3x less CPU than jiff and chrono |
+| Timestamps | 2x to 3.5x less CPU than jiff and chrono |
 | Log formats and streams | up to 14x less CPU than csv and serde_json |
-| CEL filters | about 2x less CPU than hand-written filter code |
+| CEL filters | about 7.5x less CPU than the cel crate's interpreter |
 
 <details>
 <summary>Instruction savings by job and alternative, largest first</summary>
 
 | Job | Against | Fewer instructions |
 | --- | --- | ---: |
-| Run a stock grok pattern (`^%{NAME}$`) | the `grok` crate | 38.3x |
+| Run a stock grok pattern (`^%{NAME}$`) | the `grok` crate | 37.8x |
 | Run a grok pattern | the `grok` crate | 20.3x |
 | Read W3C log lines | the csv crate | 14.4x |
 | Test an address against a list of networks | a hand-written matcher that parses CIDRs per call | 11.9x |
-| Split a stream into records | serde_json | 5.4x |
-| Read CSV | the csv crate | 5.3x |
-| Run a stock grok pattern (`^%{NAME}$`) | regex `captures` | 3.7x |
+| Filter JSON records with a CEL expression | the cel crate's interpreter | 7.5x |
+| Split a stream into records | serde_json | 6.0x |
+| Read CSV | the csv crate | 5.5x |
+| Run a stock grok pattern (`^%{NAME}$`) | regex `captures` | 3.6x |
 | Write parsed fields as JSON | serde_json `Value` built by hand | 3.5x |
 | Parse a timestamp | chrono | 3.5x |
 | Split a stream into records | rmp-serde | 2.8x |
@@ -40,11 +41,11 @@ The README summary rounds those ratios into CPU savings by job:
 | Parse a timestamp | jiff | 2.3x |
 | Run a list of grok patterns | one regex a pattern | 2.3x |
 | Find any of a word list | a regex alternation | 2.3x |
-| Filter JSON records with a CEL expression | hand-written sonic-rs reads | 2.0x |
+| Filter JSON records with a CEL expression | hand-written sonic-rs reads | 2.1x |
 | Find any of a word list | aho-corasick | 1.9x |
-| Match a regex | the regex crate | 1.7x |
-| Read a decimal number | `str::parse` | 1.7x |
+| Match a regex | the regex crate | 1.8x |
 | Pick a matching CEL rule (`first` and `matching`) | hand-written sonic-rs reads and `HashMap` lookups | 1.7x |
+| Read a decimal number | `str::parse` | 1.7x |
 | Read a user agent | ua-parser | 1.2x |
 | Read HTTP headers (no body) | httparse | 1.2x |
 | Read INI, TOML, MessagePack or protobuf | the crate grippo wraps for each | about 1x |
@@ -55,7 +56,7 @@ Jobs where a hand-written loop does less work than grippo, such as framing one r
 
 ## Grok
 
-A grok pattern takes about 2.6 times fewer instructions than the regex crate's `captures` and about 20 times fewer than the grok crate. A stock format in its anchored spelling (`^%{NAME}$`) runs as compiled code and takes about 3.7 times fewer than `captures` and 38 times fewer than the grok crate. A list of grok patterns takes about 2.3 times fewer than one regex a pattern.
+A grok pattern takes about 2.6 times fewer instructions than the regex crate's `captures` and about 20 times fewer than the grok crate. A stock format in its anchored spelling (`^%{NAME}$`) runs as compiled code and takes about 3.6 times fewer than `captures` and 38 times fewer than the grok crate. A list of grok patterns takes about 2.3 times fewer than one regex a pattern.
 
 Compiled stock formats beat a DFA in front of PCRE2-JIT on a hit. PCRE2-JIT run alone beats them on a hit, and on a late miss for the firewall deny line. See [the PCRE2-JIT comparison](benchmarks.md#compiled-stock-formats-against-pcre2-jit).
 
@@ -79,7 +80,7 @@ grippo delays building its faster engine on a short search, and a long input can
 
 ## CEL filters
 
-A filter on a CEL expression takes about 2 times fewer instructions than hand-written sonic-rs reads, and a [lowered](grok.md#what-lowers-to-native-steps) string `==` about 1.5 times fewer than a hand-written read and compare. A `ProgramSet` of 986 rules picks a match with about 1.7 times fewer instructions than a hand-written loop of two sonic-rs reads and two `HashMap` lookups, for `first` (stop at the first match) and `matching` (collect every match) alike. More in [CEL filters](benchmarks.md#cel-filters).
+A filter on a CEL expression takes about 7.5 times fewer instructions than the cel crate's interpreter, and runs up to 24 times as fast. It takes about 2 times fewer than hand-written sonic-rs reads. A [lowered](grok.md#what-lowers-to-native-steps) string `==` takes about 1.5 times fewer than a hand-written read and compare. A `ProgramSet` of 986 rules picks a match with about 1.7 times fewer instructions than a hand-written loop of two sonic-rs reads and two `HashMap` lookups, for `first` (stop at the first match) and `matching` (collect every match) alike. More in [CEL filters](benchmarks.md#cel-filters).
 
 ## The driver and format detection
 
@@ -87,15 +88,15 @@ Name the parsers in `ParsePlan` when you know the input formats. `auto` checks e
 
 ## Timestamps
 
-On CLF log timestamps grippo takes about 6 times fewer instructions than jiff, and across the formats tested about 2.3 times fewer than jiff and 3.5 times fewer than chrono. jiff takes fewer on numeric epochs, where `parse_value` takes about 7% more instructions on an integer and 1% more on a float. See [timestamps against the crates](benchmarks.md#timestamps-against-the-crates).
+On CLF log timestamps grippo takes about 6 times fewer instructions than jiff, and across its time formats about 2.3 times fewer than jiff and 3.5 times fewer than chrono. jiff takes fewer on numeric epochs, where `parse_value` takes about 7% more instructions on an integer and 1% more on a float. See [timestamps against the crates](benchmarks.md#timestamps-against-the-crates).
 
 ## Formats
 
-CSV takes about 5 times fewer instructions than the csv crate, W3C log lines about 14 times fewer (and level with a hand-written split), and HTTP headers without a body 1.2 times fewer than httparse. INI, TOML, MessagePack and protobuf stay within 3% of the crates they wrap. The key=value parser takes multi-byte delimiters (`a::1 | b::2`), and the syslog reader's Cisco forms are off by default because they cost extra instructions when switched on. See [formats over the crates they wrap](benchmarks.md#formats-over-the-crates-they-wrap).
+CSV takes about 5.5 times fewer instructions than the csv crate, W3C log lines about 14 times fewer (and level with a hand-written split), and HTTP headers without a body 1.2 times fewer than httparse. INI, TOML, MessagePack and protobuf stay within 3% of the crates they wrap. The key=value parser takes multi-byte delimiters (`a::1 | b::2`), and the syslog reader's Cisco forms are off by default because they cost extra instructions when switched on. See [formats over the crates they wrap](benchmarks.md#formats-over-the-crates-they-wrap).
 
 ## Stream splits against hand-written code
 
-In chunks of 320 records, `frame_each` (which hands each record to a closure rather than filling a `Vec`) takes 1.2 to 1.35 times fewer instructions than a hand-written loop for LF, NUL and checked octet-counted framing, and 3% fewer than a MessagePack marker walk. MessagePack through `frame`, which fills a `Vec`, takes more than the marker walk. The JSON splits take about 5.4 times fewer instructions than serde_json, and MessagePack about 2.8 times fewer than rmp-serde. One record at a time a hand loop does less, [under where alternatives win](#where-alternatives-win). See [stream splits against hand-written code](benchmarks.md#stream-splits-against-hand-written-code).
+In chunks of 320 records, `frame_each` (which hands each record to a closure rather than filling a `Vec`) takes 1.2 to 1.35 times fewer instructions than a hand-written loop for LF, NUL and checked octet-counted framing, and 4% fewer than a MessagePack marker walk. MessagePack through `frame`, which fills a `Vec`, takes more than the marker walk. The JSON splits take about 6 times fewer instructions than serde_json, and MessagePack about 2.8 times fewer than rmp-serde. One record at a time a hand loop does less, [under where alternatives win](#where-alternatives-win). See [stream splits against hand-written code](benchmarks.md#stream-splits-against-hand-written-code).
 
 ## Against ripgrep
 
@@ -133,13 +134,16 @@ Grok
 
 Formats and streams
 
-- One record at a time through `frame_each`, grippo takes about 1.3 to 1.4 times the instructions of a hand-written LF, NUL or checked octet-counting loop, and about 1.7 times a MessagePack marker walk. The LF and NUL loops skip grippo's cap, `\r` and byte order mark checks, and the marker walk checks nothing.
-- NDJSON lines averaging about 1,900 bytes, 320 a call, take about 1.05 times the instructions of a hand-written `memchr` loop that sums their lengths through `frame`, which fills a `Vec`, and the same as a `memchr` loop that fills a `Vec` too. Through `frame_each` they take 0.91 times. On x86_64 a buffer whose first line is 256 bytes or more is searched 256 bytes a test, and shorter lines such as syslog's are masked 64 bytes a block. aarch64 masks every line 64 bytes a block.
-- NDJSON lines averaging about 1,900 bytes, 320 a call, take about 1.9 times the instructions of a hand-written `memchr` loop. The LF split tests every 64-byte block, which costs more than `memchr`'s skip once lines pass about 280 bytes. Shorter lines, such as syslog's, come out ahead.
-- On arm64 (an Apple M5), the LF split takes about 1.2 times the instructions of a hand-written `memchr` loop, on short syslog lines and on NDJSON lines alike. NEON has no movemask, so each 64-byte block's mask takes pairwise adds.
+- One record at a time through `frame_each`, grippo takes about 1.3 to 1.4 times the instructions of a hand-written LF, NUL or checked octet-counting loop, and about 1.7 times a MessagePack marker walk. NDJSON lines of about 560 bytes, one a call, take about 1.8 times a `memchr` loop. The cap, `\r` and byte order mark checks cost about 6 instructions a call. Most of the rest is finding the plan's kernel and the state on entry, about 35 a call, and MessagePack running its general scanner. Per record, grippo ties or wins.
+- NDJSON lines averaging about 510 bytes, 320 a call, take about 1.05 times the instructions of a hand-written `memchr` loop that sums their lengths through `frame`, which fills a `Vec`, and the same as a `memchr` loop that fills a `Vec` too. Through `frame_each` they take 0.98 times. On x86_64 a buffer whose first line is 256 bytes or more is searched 256 bytes a test, and shorter lines such as syslog's are masked 64 bytes a block. aarch64 masks every line 64 bytes a block.
+- On arm64, the LF split takes about 1.2 times the instructions of a hand-written `memchr` loop, on short syslog lines and on NDJSON lines alike. NEON has no movemask, so each 64-byte block's mask takes pairwise adds.
 - A device read takes about 4% more instructions than ua-parser.
-- Protobuf against prost-reflect takes about 6% more cycles and 1% fewer instructions.
+- Some rows take fewer instructions and more cycles: W3C log lines against a hand-written split (14% more cycles), NDJSON through `frame_each` against `memchr` (9%), MessagePack against rmpv (7%) and protobuf against prost-reflect (3%).
 - `Fields::write_json` takes about 1.1 to 2.2 times the instructions of `serde_json::to_string` over a tree (0.9 on small JSON records) and 1.2 to 2.3 times sonic-rs's. Reading NDJSON and writing it takes about 1.9 to 2.1 times a sonic-rs round trip and 0.8 to 0.9 times serde_json's.
+
+CEL
+
+- A `==` on a record cut off partway takes 1% more instructions than hand-written sonic-rs reads.
 
 JSON keys
 
@@ -152,9 +156,31 @@ Timestamps
 The Python binding
 
 - `LiteralSet` takes 2% to 8% more instructions than the aho-corasick build it replaced when it folds case or checks word boundaries, and 3.5% more at 300 literals. Plain sets of 4 and 64 literals take 4% and 15% fewer. The cost is in the iterator around the scan, not the scan.
-- Against Python's standard library, an ISO 8601 time takes about 2.0 times as long as `datetime.fromisoformat`, and splitting a stream about 1.7 times as long as `readlines`. Both are the call into Rust and the result object, not the work. The full table is on [the Python page](python.md#how-fast).
+- Against Python's standard library, an ISO 8601 time takes about 1.9 times as long as `datetime.fromisoformat`, and splitting a stream about 1.9 times as long as `readlines`. Both are the call into Rust and the result object, not the work. A CEL filter on a dict takes about 15 times as long as the same condition in Python, because the dict is written as JSON first. On the raw record it takes about a fifth of the time of `json.loads` and that condition. The full table is on [the Python page](python.md#how-fast).
 
 Elapsed time can rank differently from instructions on short inputs. See [elapsed time on a quiet host](benchmarks.md#elapsed-time-on-a-quiet-host).
+
+## Building a grok list once
+
+A list built from text and used once takes more instructions than the regex crate. `cold-list` builds three sshd patterns and parses a line in 20.4M against 12.0M (22.2M in a fresh process), and Callgrind puts 18.6M of its 21.0M in `GrokBuilder::build`. A lone stock format skips most of that: `cold-5424` takes 1.75M against 2.73M.
+
+Callgrind's inclusive costs on `cold-list`, which overlap, name the stages the regex crate has no match for: 5.5M in `fancy_regex::Regex::new_options`, which builds each lookaround pattern, 6.7M building the list's combined regex and 6.4M in `regex_syntax::parse`.
+
+Lowering read each field's regex through a fresh parse at every step. Parsing it once for the process took 30.5% off `cold-list` (29.3M to 20.4M), 17.8% off `cold-5424` and 20.3% to 26.3% off the foreign rows. A fresh process saves less because it parses each field once: 24.6% on `cold-list`, 17.3% on `cold-5424` and 6.0% to 10.9% on the foreign rows.
+
+`cold-foreign-*` builds a big stock pattern and reads 128 real lines of other products' logs that it misses. The regex crate's column counts its build from the expanded text, not the expansion.
+
+| Pattern | grippo | regex crate |
+| --- | --- | --- |
+| `^%{SYSLOGLINE}$` | 14.5M | 4.4M |
+| `%{COMBINEDAPACHELOG}` | 13.9M | 9.0M |
+| `^%{COMBINEDAPACHELOG}$` | 16.7M | 6.9M |
+| `%{HTTPD_ERRORLOG}` | 23.6M | 14.2M |
+| `^%{HTTPD_ERRORLOG}$` | 32.5M | 14.0M |
+
+The first line the regex is asked about is the 33rd, and the needs tables are built on the 73rd. That build is the first-ask cost on the anchored rows. It adds about 7M to the syslog and combined rows and 15.4M to the error row. The unanchored rows don't move between 64 and 200 lines, so no engine is bought in that range.
+
+Building each lookaround pattern on fancy-regex when its first record needs it would take that 5.5M off `cold-list` and leave the loop rows alone. It would move a pattern fancy-regex refuses from failing the build to failing a record, which a test pins, so it waits on a decision. That would leave `cold-list` at about 14.8M against the regex crate's 12.0M.
 
 ## How grippo gets there
 
@@ -171,7 +197,7 @@ See [every technique](benchmarks.md#techniques) with the code it replaced and it
 
 ## Method
 
-Every figure on this page is from one run of `scripts/how_fast.py`: each pair of arms built once and counted together on one pinned core of an Intel Core i7-1255U, so the rows agree with each other. A figure is `instructions:u` an iteration, and a ratio over 1 means grippo takes fewer. The build is the [tuned build](build-optimisation.md) (release profile, fat LTO, `-C target-cpu=x86-64-v3` with PCLMULQDQ) without PGO or BOLT. Everything is x86_64 apart from the arm64 rows under [where alternatives win](#where-alternatives-win), which are an Apple M5 counted with `/usr/bin/time -l` the same way. CI runs the NEON paths' tests under emulation. grippo is a library so your binary's build decides how fast it runs.
+The figures on this page are from the latest `scripts/how_fast.py` run, every pair counted on one pinned core. A figure is `instructions:u` an iteration, and a ratio over 1 means grippo takes fewer. The build is the [tuned build](build-optimisation.md) (release profile, fat LTO, `-C target-cpu=x86-64-v3` with PCLMULQDQ) without PGO or BOLT. Everything is x86_64 apart from the arm64 rows under [where alternatives win](#where-alternatives-win), counted with `/usr/bin/time -l` the same way. CI runs the NEON paths' tests under emulation. grippo is a library so your binary's build decides how fast it runs.
 
 We count instructions because a count repeats from run to run where elapsed time moves with the CPU. See [the job-by-job table](benchmarks.md#against-what-youd-otherwise-use-job-by-job) for elapsed times, other builds, the revision and date of the run, the history of each result and the commands to rerun them.
 

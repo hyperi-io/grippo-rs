@@ -470,9 +470,30 @@ pub(super) fn refuse_empty_retry(proxy: &str) -> Result<(), &'static str> {
 /// every literal ASCII punctuation as `\x{..}`, so a bare `*`, `+` or `?` is a
 /// quantifier.
 pub(super) fn proxy_of(text: &str) -> String {
+    proxy_with(text, None)
+}
+
+/// What a JavaScript check needs from [`proxy_with`] beyond [`proxy_of`].
+pub(super) struct JsProxy<'a> {
+    /// The text for a backreference to the group it names, `1` or `k<name>`.
+    pub(super) backref: &'a dyn Fn(&str) -> &'static str,
+    /// Gets the byte range of every lookaround body in the text, at any
+    /// depth.
+    pub(super) bodies: &'a mut Vec<std::ops::Range<usize>>,
+}
+
+/// [`proxy_of`], or with `js` each backreference written as its `backref`, each
+/// lookaround body's range kept, and a capture that may be unset after a
+/// lookaround holding one, so a check still sees that capture.
+pub(super) fn proxy_with(text: &str, mut js: Option<JsProxy<'_>>) -> String {
     let b = text.as_bytes();
     let mut out = String::with_capacity(text.len());
-    let mut look: Vec<bool> = Vec::new();
+    let mut look: Vec<Option<(usize, bool)>> = Vec::new();
+    let mark_captures = |look: &mut Vec<Option<(usize, bool)>>| {
+        for (_, captures) in look.iter_mut().flatten() {
+            *captures = true;
+        }
+    };
     let (mut i, mut after_quantifier) = (0, false);
     while i < b.len() {
         let was_quantifier = std::mem::take(&mut after_quantifier);
@@ -505,7 +526,10 @@ pub(super) fn proxy_of(text: &str) -> String {
                         || rest[4..].starts_with("k<"))
                 {
                     let close = rest.find(')').unwrap_or(rest.len() - 1);
-                    out.push_str("(?:)");
+                    out.push_str(
+                        js.as_ref()
+                            .map_or("(?:)", |js| (js.backref)(&rest[4..close])),
+                    );
                     i += close + 1;
                     continue;
                 }
@@ -514,31 +538,41 @@ pub(super) fn proxy_of(text: &str) -> String {
                     .find(|p| rest.starts_with(**p));
                 if let Some(p) = lookaround {
                     out.push_str("(?:");
-                    look.push(true);
                     i += p.len();
+                    look.push(Some((i, false)));
                 } else if rest.starts_with("(?>") {
                     out.push_str("(?:");
-                    look.push(false);
+                    look.push(None);
                     i += 3;
                 } else if rest.starts_with("(?") {
                     let end = rest.find([')', ':', '>']).map_or(rest.len(), |n| n + 1);
                     out.push_str(&rest[..end]);
                     if !rest[..end].ends_with(')') {
-                        look.push(false);
+                        look.push(None);
+                    }
+                    if rest.starts_with("(?<") || rest.starts_with("(?P<") {
+                        mark_captures(&mut look);
                     }
                     i += end;
                 } else {
                     out.push('(');
-                    look.push(false);
+                    mark_captures(&mut look);
+                    look.push(None);
                     i += 1;
                 }
             }
             b')' => {
-                out.push_str(if look.pop().unwrap_or(false) {
-                    "){0}"
+                if let Some((start, captures)) = look.pop().flatten() {
+                    out.push_str("){0}");
+                    if let Some(js) = js.as_mut() {
+                        js.bodies.push(start..i);
+                        if captures {
+                            out.push_str("(?:()|)");
+                        }
+                    }
                 } else {
-                    ")"
-                });
+                    out.push(')');
+                }
                 i += 1;
             }
             b'+' if was_quantifier => i += 1,
@@ -1599,7 +1633,7 @@ impl<'p> Pcre<'p> {
         if negated {
             self.at += 1;
         }
-        let mut literal_part = Set::empty();
+        let mut literal_ranges = Vec::new();
         let mut exact = Set::empty();
         let mut first = true;
         let mut after_set = false;
@@ -1627,11 +1661,12 @@ impl<'p> Pcre<'p> {
                 }
                 Member::Char(a) => {
                     let end = self.range_end(a)?;
-                    literal_part.union(&charset::set([(a, end)]));
+                    literal_ranges.push((a, end));
                 }
             }
             after_set = false;
         }
+        let mut literal_part = charset::from_ranges(&literal_ranges);
         let body = &self.src[start..self.at];
         if body.starts_with("[:") && body.ends_with(":]") && body.len() > 4 {
             return Err(

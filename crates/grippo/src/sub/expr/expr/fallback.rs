@@ -12,6 +12,7 @@
 //! means lowered.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fmt;
 use std::iter::{once, repeat_n};
@@ -28,15 +29,22 @@ use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visit
 
 use crate::sub::expr::record::{Miss, Record};
 
-use super::lex::{self, Lexed, Tok, Token};
+use super::lex::{self, Braces, Lexed, Tok, Token, dotted_run};
 use super::names::names;
-use super::parse::{Ast, Path, RESERVED, RefusalError};
+use super::parse::{Ast, INDEXED, Path, RESERVED, RefusalError, TOO_CHAINED};
 use super::program::{FRAME, Frame, Lower, Node, Options, Outcome, Program, parse_class};
 use super::value::{EvalError, read_error};
 
 /// The most brackets cel takes inside one another: each opens an `expr`
 /// level, and cel's parser takes 96.
 pub(super) const MAX_BRACKETS: usize = 96;
+
+/// The most operators cel takes chained on one another, such as `a[0][1]` or
+/// `a + b + c`: the cel-rust fork's recursion limit, the same 96 as
+/// [`MAX_BRACKETS`], between cel-cpp's 32 and cel-go's 250. cel refuses a
+/// chain past it only once ANTLR has built the whole parse tree, about 1,600
+/// bytes a byte of text, so one past it is refused before.
+pub(super) const MAX_CHAIN: usize = MAX_BRACKETS;
 
 /// The stack cel's parser gets a bracket level: twice what it takes, up to
 /// 170 KiB in a debug build and under 11 KiB in a release one.
@@ -117,6 +125,150 @@ pub(super) fn nesting(lexed: &Lexed<'_>) -> Nesting {
     Nesting {
         brackets: most,
         levels: levels.max(most),
+    }
+}
+
+/// The operators of each kind chained in a row at one bracket level.
+#[derive(Clone, Copy, Default)]
+struct Chains {
+    /// `.name` and `[index]` after a value.
+    post: usize,
+    /// `*`, `/` and `%` between two values.
+    mul: usize,
+    /// `+` and `-` between two values.
+    add: usize,
+    /// A comparison or `in`.
+    rel: usize,
+}
+
+impl Chains {
+    /// The longest of the four.
+    fn longest(self) -> usize {
+        self.post.max(self.mul).max(self.add).max(self.rel)
+    }
+}
+
+/// Whether `lexed` chains more than [`MAX_CHAIN`] operators of one kind on one
+/// another: `a.b.c`, `a[0][1]`, `a * b * c`, `a + b + c` or `a == b == c`.
+/// Each operator takes the chain before it as its operand, so cel's parser
+/// nests it a level deeper however flat the text reads.
+///
+/// It counts only operators after a value, and a looser operator, `,`, `?`,
+/// `:`, `&&` or `||` ends the chains of the tighter ones, so the count is never
+/// more than the levels cel nests. The `?` of an optional selection, `a.?b`,
+/// is part of the select. The dots of a message's type name, `a.b.c{}`, are
+/// not selects. A bracket opens a count of its own, and the text's brackets
+/// must already be within [`MAX_BRACKETS`].
+pub(super) fn chained_past_limit(lexed: &Lexed<'_>) -> bool {
+    let tokens = &lexed.tokens;
+    // Each operator is a token of its own.
+    if tokens.len() <= MAX_CHAIN {
+        return false;
+    }
+    let bytes = lexed.text.as_bytes();
+    let mut outer: Vec<Chains> = Vec::new();
+    let mut now = Chains::default();
+    let mut value = false;
+    // The last token was the `.` of a select, which an optional one's `?` follows.
+    let mut selecting = false;
+    let mut at = 0;
+    while at < tokens.len() {
+        let t = &tokens[at];
+        at += 1;
+        let after_value = std::mem::take(&mut value);
+        let was_selecting = std::mem::take(&mut selecting);
+        match t.tok {
+            Tok::Ident("in") | Tok::EqEq | Tok::Ne | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge
+                if after_value =>
+            {
+                now = Chains {
+                    rel: now.rel + 1,
+                    ..Chains::default()
+                };
+            }
+            // A term that starts with `Ident(.Ident)*{` is a message, so jump to its `{`.
+            Tok::Ident(_) if !after_value && !was_selecting => {
+                let run = dotted_run(tokens, at - 1, bytes);
+                if run.message {
+                    at = run.end;
+                } else {
+                    value = true;
+                }
+            }
+            Tok::Ident(_)
+            | Tok::Quoted(_)
+            | Tok::Str(_)
+            | Tok::Bytes
+            | Tok::Int(_)
+            | Tok::Uint(_)
+            | Tok::Double(_) => value = true,
+            Tok::Dot if after_value => {
+                now.post += 1;
+                selecting = true;
+            }
+            Tok::Question if was_selecting => selecting = true,
+            Tok::LBracket | Tok::LParen => {
+                if matches!(t.tok, Tok::LBracket) && after_value {
+                    now.post += 1;
+                    if now.post > MAX_CHAIN {
+                        return true;
+                    }
+                }
+                outer.push(now);
+                now = Chains::default();
+            }
+            Tok::RBracket | Tok::RParen => {
+                now = outer.pop().unwrap_or_default();
+                value = true;
+            }
+            Tok::Plus | Tok::Minus if after_value => {
+                now = Chains {
+                    add: now.add + 1,
+                    rel: now.rel,
+                    ..Chains::default()
+                };
+            }
+            Tok::OrOr | Tok::AndAnd | Tok::Question | Tok::Colon | Tok::Comma => {
+                now = Chains::default();
+            }
+            Tok::Other => match bytes[t.span.start] {
+                b'{' => {
+                    outer.push(now);
+                    now = Chains::default();
+                }
+                b'}' => {
+                    now = outer.pop().unwrap_or_default();
+                    value = true;
+                }
+                b'*' | b'/' | b'%' if after_value => {
+                    now = Chains {
+                        mul: now.mul + 1,
+                        add: now.add,
+                        rel: now.rel,
+                        post: 0,
+                    };
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        if now.longest() > MAX_CHAIN {
+            return true;
+        }
+    }
+    false
+}
+
+/// Why `lexed` can't go to cel's parser, which builds its whole parse tree
+/// before it counts a limit: it nests past [`MAX_BRACKETS`], or chains more
+/// than [`MAX_CHAIN`] operators.
+fn past_limits(lexed: &Lexed<'_>, nested: Nesting) -> Option<Unread> {
+    if nested.brackets > MAX_BRACKETS {
+        Some(Unread::TooDeep)
+    } else if chained_past_limit(lexed) {
+        Some(Unread::TooChained)
+    } else {
+        None
     }
 }
 
@@ -362,10 +514,11 @@ impl CelProgram {
                 ErrorClass::Refused,
             ));
         }
-        // cel's parser recurses a level a bracket before it counts its limit.
+        // cel's parser recurses a level a bracket and builds its whole tree
+        // before it counts its limit.
         let nested = nesting(lexed);
-        if nested.brackets > MAX_BRACKETS {
-            return Err(too_deep(text));
+        if let Some(why) = past_limits(lexed, nested) {
+            return Err(why.refusal(text));
         }
         on_stack(nested.levels, || Self::parsed(lexed, options))
     }
@@ -381,16 +534,7 @@ impl CelProgram {
         let (mut expr, info) =
             routed(read, &source, false).map_err(|e| parse_refusal(text, &source, &e))?;
         let tokens = &read.tokens;
-        let mut walk = Walk {
-            wants: Vec::new(),
-            bound: Vec::new(),
-            tokens,
-            info: &info,
-            written: &written,
-            tested: vec![false; written.len()],
-            regex: false,
-            refused: None,
-        };
+        let mut walk = Walk::new(tokens, &info, &written);
         walk.expr(&mut expr);
         let untested = walk.tested.iter().position(|t| !t);
         if let Some(span) = walk
@@ -613,6 +757,8 @@ fn char_at(text: &str, at: usize) -> Range<usize> {
 pub(super) enum Unread {
     /// It nests past [`MAX_BRACKETS`], so the parser wasn't run.
     TooDeep,
+    /// It chains past [`MAX_CHAIN`] operators, so the parser wasn't run.
+    TooChained,
     /// It holds more names to write as variables than [`rewrite`] has.
     TooMany,
     /// The parser's errors, and the text it read: the text with [`rewrite`]'s
@@ -635,12 +781,8 @@ impl Unread {
     /// Each error of `text`, in cel's order.
     pub(super) fn faults(self, text: &str) -> Vec<Fault> {
         match self {
-            Self::TooDeep | Self::TooMany => {
-                let limit = if matches!(self, Self::TooDeep) {
-                    too_deep(text)
-                } else {
-                    too_many_names(text)
-                };
+            Self::TooDeep | Self::TooChained | Self::TooMany => {
+                let limit = self.refusal(text);
                 vec![Fault {
                     span: Some(limit.at),
                     msg: limit.reason.into_owned(),
@@ -663,10 +805,12 @@ impl Unread {
     }
 
     /// The refusal of `text` for this, its first error placed in the text.
-    /// Text nested past [`MAX_BRACKETS`] is [`ErrorClass::Limit`].
+    /// Text nested past [`MAX_BRACKETS`] or chained past [`MAX_CHAIN`] is
+    /// [`ErrorClass::Limit`].
     pub(super) fn refusal(self, text: &str) -> RefusalError {
         match self {
             Self::TooDeep => too_deep(text),
+            Self::TooChained => too_chained(text),
             Self::TooMany => too_many_names(text),
             Self::Errors { source, errors } => parse_refusal(text, &source, &errors),
         }
@@ -697,8 +841,8 @@ fn read_via<R>(
 ) -> Result<R, Unread> {
     let lexed = lex::lex(text);
     let nested = nesting(&lexed);
-    if nested.brackets > MAX_BRACKETS {
-        return Err(Unread::TooDeep);
+    if let Some(why) = past_limits(&lexed, nested) {
+        return Err(why);
     }
     let Some((source, written)) = rewrite(&lexed, root_presence) else {
         return Err(Unread::TooMany);
@@ -734,8 +878,8 @@ pub(super) fn with_source<R>(
 ) -> Result<R, Unread> {
     let lexed = lex::lex(text);
     let nested = nesting(&lexed);
-    if nested.brackets > MAX_BRACKETS {
-        return Err(Unread::TooDeep);
+    if let Some(why) = past_limits(&lexed, nested) {
+        return Err(why);
     }
     let Some((source, written)) = rewrite(&lexed, root_presence) else {
         return Err(Unread::TooMany);
@@ -819,6 +963,11 @@ const fn too_deep(text: &str) -> RefusalError {
     )
 }
 
+/// The refusal of `text` that chains more than [`MAX_CHAIN`] operators.
+const fn too_chained(text: &str) -> RefusalError {
+    RefusalError::new(0..text.len(), Cow::Borrowed(TOO_CHAINED), ErrorClass::Limit)
+}
+
 /// The refusal of `text` with more `has()` tests of a root and backtick-quoted
 /// root names than [`rewrite`]'s 1,296 variables.
 const fn too_many_names(text: &str) -> RefusalError {
@@ -877,10 +1026,15 @@ pub(super) enum Kind {
 /// `None` when it holds more of them than the 1,296 variables of three bytes.
 fn rewrite<'a>(lexed: &Lexed<'a>, root_presence: bool) -> Option<(Cow<'a, str>, Vec<Written>)> {
     let (text, tokens) = (lexed.text, &lexed.tokens);
+    let mut any_quoted = false;
     let taken: Vec<&str> = tokens
         .iter()
         .filter_map(|t| match t.tok {
-            Tok::Ident(w) | Tok::Quoted(w) => Some(w),
+            Tok::Ident(w) => Some(w),
+            Tok::Quoted(w) => {
+                any_quoted = true;
+                Some(w)
+            }
             _ => None,
         })
         .collect();
@@ -895,9 +1049,14 @@ fn rewrite<'a>(lexed: &Lexed<'a>, root_presence: bool) -> Option<(Cow<'a, str>, 
         })
         .filter(|v| !taken.contains(&v.as_str()));
     let tok = |i: usize| tokens.get(i).map(|t| &t.tok);
+    // Kept only where a quoted name could be a label.
+    let mut braces = Braces::default();
     let (mut out, mut done, mut written) = (String::new(), 0, Vec::new());
     let mut i = 0;
     while i < tokens.len() {
+        if any_quoted {
+            braces.note(tokens, text, i);
+        }
         // A name after a `.` is a field selected, or a method's, never a root.
         let after_dot = i.checked_sub(1).is_some_and(|j| tok(j) == Some(&Tok::Dot));
         let found = match (tok(i), tok(i + 1), tok(i + 2), tok(i + 3)) {
@@ -913,6 +1072,9 @@ fn rewrite<'a>(lexed: &Lexed<'a>, root_presence: bool) -> Option<(Cow<'a, str>, 
                 let quoted = matches!(arg, Tok::Quoted(_));
                 Some((name, 4, Kind::Has { quoted }))
             }
+            // A quoted label of a message literal, `` m{`a-b`: 1} ``, is cel's
+            // field name and no variable.
+            (Some(Tok::Quoted(_)), Some(Tok::Colon), ..) if braces.labels(tokens, text, i) => None,
             // A quoted name before `(` is a function's, which cel refuses.
             (Some(Tok::Quoted(name)), next, ..) if !after_dot && next != Some(&Tok::LParen) => {
                 Some((name, 1, Kind::Field))
@@ -951,7 +1113,7 @@ fn rewrite<'a>(lexed: &Lexed<'a>, root_presence: bool) -> Option<(Cow<'a, str>, 
 }
 
 /// What a variable holds: a field path's value, or a `has()` of one.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum Want {
     Field(Path),
     Has(Path),
@@ -970,10 +1132,14 @@ impl Want {
 struct Walk<'b> {
     /// Each variable and what it holds, in the order first read.
     wants: Vec<(String, Want)>,
+    /// Where in `wants` each of them is, once there are more than [`INDEXED`].
+    listed: HashMap<Want, usize>,
     /// The names the enclosing comprehensions bind.
     bound: Vec<String>,
     /// The tokens of the text cel parsed, and where each expression starts.
     tokens: &'b [Token<'b>],
+    /// Whether any of `tokens` is a backtick-quoted name, found on first use.
+    quoted: OnceCell<bool>,
     info: &'b SourceInfo,
     written: &'b [Written],
     /// Which of `written` cel reads as an expression. One it reads as a name
@@ -983,6 +1149,23 @@ struct Walk<'b> {
     /// A bare `has()` cel refuses: of a name a comprehension binds, or
     /// written where a macro binds a name.
     refused: Option<Range<usize>>,
+}
+
+impl<'b> Walk<'b> {
+    fn new(tokens: &'b [Token<'b>], info: &'b SourceInfo, written: &'b [Written]) -> Self {
+        Self {
+            wants: Vec::new(),
+            listed: HashMap::new(),
+            bound: Vec::new(),
+            tokens,
+            quoted: OnceCell::new(),
+            info,
+            written,
+            tested: vec![false; written.len()],
+            regex: false,
+            refused: None,
+        }
+    }
 }
 
 /// What a field path's root names.
@@ -1184,7 +1367,10 @@ impl Walk<'_> {
     /// keeps its offset, is a quoted name. A selection with no `.` token
     /// there counts as quoted, so it stays a field.
     fn quoted_below(&self, e: &IdedExpr) -> bool {
-        if !self.tokens.iter().any(|t| matches!(t.tok, Tok::Quoted(_))) {
+        let quoted = *self
+            .quoted
+            .get_or_init(|| self.tokens.iter().any(|t| matches!(t.tok, Tok::Quoted(_))));
+        if !quoted {
             return false;
         }
         let mut at = e;
@@ -1210,10 +1396,25 @@ impl Walk<'_> {
 
     /// The variable holding `want`, named as cel text can't spell a name.
     fn var(&mut self, want: Want) -> String {
-        if let Some((n, _)) = self.wants.iter().find(|(_, w)| *w == want) {
-            return n.clone();
+        // Few variables are found by comparing, and a text of thousands of
+        // distinct fields by the index, which is built as the count passes
+        // [`INDEXED`].
+        let found = if self.wants.len() <= INDEXED {
+            self.wants.iter().position(|(_, w)| *w == want)
+        } else {
+            self.listed.get(&want).copied()
+        };
+        if let Some(at) = found {
+            return self.wants[at].0.clone();
+        }
+        if self.wants.len() == INDEXED {
+            let held = self.wants.iter().enumerate();
+            self.listed.extend(held.map(|(at, (_, w))| (w.clone(), at)));
         }
         let n = format!("@grippo{}", self.wants.len());
+        if self.wants.len() >= INDEXED {
+            self.listed.insert(want.clone(), self.wants.len());
+        }
         self.wants.push((n.clone(), want));
         n
     }
@@ -1494,7 +1695,7 @@ fn quoted(s: &str) -> Result<String, EvalError> {
 pub(super) fn reads(text: &str, root_presence: bool) -> Option<Reads> {
     let lexed = lex::lex(text);
     let nested = nesting(&lexed);
-    if nested.brackets > MAX_BRACKETS {
+    if past_limits(&lexed, nested).is_some() {
         return None;
     }
     on_stack(nested.levels, || parsed_reads(&lexed, root_presence))
@@ -1509,16 +1710,7 @@ fn parsed_reads(lexed: &Lexed<'_>, root_presence: bool) -> Option<Reads> {
     let mut out = Reads::default();
     calls(&expr, &info, &mut out);
     let tokens = &read.tokens;
-    let mut walk = Walk {
-        wants: Vec::new(),
-        bound: Vec::new(),
-        tokens,
-        info: &info,
-        written: &written,
-        tested: vec![false; written.len()],
-        regex: false,
-        refused: None,
-    };
+    let mut walk = Walk::new(tokens, &info, &written);
     walk.expr(&mut expr);
     out.fields = walk
         .wants
@@ -1720,7 +1912,7 @@ mod pratt_route_tests {
             };
             let lexed = lex::lex(text);
             let nested = nesting(&lexed);
-            if nested.brackets > MAX_BRACKETS {
+            if past_limits(&lexed, nested).is_some() {
                 return;
             }
             let Some((source, written)) = rewrite(&lexed, true) else {

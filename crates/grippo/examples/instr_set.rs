@@ -1,6 +1,6 @@
 // Project:   grippo
 // File:      crates/grippo/examples/instr_set.rs
-// Purpose:   A routing set's first match and one lowered `==`, each against the hand-written loop
+// Purpose:   A routing set's first match and one lowered filter, each against the hand-written loop and cel's interpreter
 // Language:  Rust
 //
 // License:   Apache-2.0
@@ -24,7 +24,10 @@
 //!
 //! Then five `has()` rules until the third holds, as a set (`first5`, `set5`)
 //! and in turn (`rows5`), and one `==` lowered (`eq/lowered`) against a
-//! sonic-rs read and a compare (`eq/hand`).
+//! sonic-rs read and a compare (`eq/hand`) and the cel crate's interpreter
+//! (`eq/cel`). The one-field filters (`eq1`, `ne`, `has`, `starts`, `in`,
+//! `root`, `num`, `host`) each add the same `cel` arm, and `eq1` runs on
+//! every record above.
 //!
 //! And the cold arms, each a build from the catalogue's text and one lookup on the
 //! first record, as a short-lived job runs it: `cold-set-986` is `ProgramSet::compile`
@@ -42,6 +45,8 @@
     reason = "a workload that fails to build is a bench bug"
 )]
 
+#[path = "../benches/common/cel_interp.rs"]
+mod cel_interp;
 #[path = "common/cold.rs"]
 mod cold;
 #[path = "common/instr.rs"]
@@ -51,6 +56,7 @@ use std::collections::HashMap;
 use std::hint::black_box;
 use std::process::ExitCode;
 
+use cel_interp::Interp;
 use grippo::expr::{Options, Program, ProgramSet};
 use instr::{Arm, Iteration};
 use sonic_rs::JsonValueTrait;
@@ -283,6 +289,12 @@ fn eq_arms(arms: &mut Vec<Arm>) {
             )
         })
     }));
+    interpreted(
+        arms,
+        "eq/cel".into(),
+        r#"data_stream.dataset == "integration_0.events""#,
+        json,
+    );
 }
 
 const DATASET: [&str; 2] = ["data_stream", "dataset"];
@@ -295,10 +307,19 @@ fn lowered(arms: &mut Vec<Arm>, name: String, text: &'static str, json: &'static
     }));
 }
 
+/// A filter through the cel crate's interpreter as an arm.
+fn interpreted(arms: &mut Vec<Arm>, name: String, text: &'static str, json: &'static [u8]) {
+    arms.push(Arm::new(name, move || -> Iteration {
+        let interp = Interp::new(text);
+        Box::new(move |_| u64::from(interp.matches(black_box(json))))
+    }));
+}
+
 /// One-field programs, each against the sonic-rs read and test a developer
-/// writes: the `==` on every record, then other tests on the first record.
+/// writes and the cel crate's interpreter: the `==` on every record, then
+/// other tests on the first record.
 fn one_arms(arms: &mut Vec<Arm>) {
-    for (name, json) in RECORDS {
+    for (name, json) in records() {
         lowered(
             arms,
             format!("eq1/lowered/{name}"),
@@ -316,6 +337,12 @@ fn one_arms(arms: &mut Vec<Arm>) {
                 })
             },
         ));
+        interpreted(
+            arms,
+            format!("eq1/cel/{name}"),
+            r#"data_stream.dataset == "integration_0.events""#,
+            json,
+        );
     }
     let json = RECORDS[0].1;
     lowered(
@@ -329,10 +356,12 @@ fn one_arms(arms: &mut Vec<Arm>) {
             u64::from(read(black_box(json), &DATASET).is_some_and(|v| v.as_str() != Some("x")))
         })
     }));
+    interpreted(arms, "ne/cel".into(), r#"data_stream.dataset != "x""#, json);
     lowered(arms, "has/lowered".into(), "has(data_stream.dataset)", json);
     arms.push(Arm::new("has/hand", move || -> Iteration {
         Box::new(move |_| u64::from(read(black_box(json), &DATASET).is_some()))
     }));
+    interpreted(arms, "has/cel".into(), "has(data_stream.dataset)", json);
     lowered(
         arms,
         "starts/lowered".into(),
@@ -347,6 +376,12 @@ fn one_arms(arms: &mut Vec<Arm>) {
             )
         })
     }));
+    interpreted(
+        arms,
+        "starts/cel".into(),
+        r#"data_stream.dataset.startsWith("integration_")"#,
+        json,
+    );
     lowered(
         arms,
         "in/lowered".into(),
@@ -361,12 +396,19 @@ fn one_arms(arms: &mut Vec<Arm>) {
             )
         })
     }));
+    interpreted(
+        arms,
+        "in/cel".into(),
+        r#"data_stream.dataset in ["a", "integration_0.events"]"#,
+        json,
+    );
     lowered(arms, "root/lowered".into(), r#"_source == "x""#, json);
     arms.push(Arm::new("root/hand", move || -> Iteration {
         Box::new(move |_| {
             u64::from(read(black_box(json), &["_source"]).is_some_and(|v| v.as_str() == Some("x")))
         })
     }));
+    interpreted(arms, "root/cel".into(), r#"_source == "x""#, json);
     lowered(arms, "num/lowered".into(), "severity == 3", TIER1_RECORD);
     arms.push(Arm::new("num/hand", || -> Iteration {
         Box::new(move |_| {
@@ -375,6 +417,7 @@ fn one_arms(arms: &mut Vec<Arm>) {
             )
         })
     }));
+    interpreted(arms, "num/cel".into(), "severity == 3", TIER1_RECORD);
     lowered(
         arms,
         "host/lowered".into(),
@@ -389,6 +432,12 @@ fn one_arms(arms: &mut Vec<Arm>) {
             )
         })
     }));
+    interpreted(
+        arms,
+        "host/cel".into(),
+        r#"host == "prod-web01""#,
+        TIER1_RECORD,
+    );
 }
 
 /// The lower row of the hand-written lookups on `json`: its dataset in `dataset`, its

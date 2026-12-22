@@ -6,7 +6,9 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! One arm a call, each beside the regex crate's on the same pattern and line:
+//! One arm a call, each beside the regex crate's on the same pattern and line.
+//! Setup holds a warm grippo arm's every span, piece or byte to the regex
+//! crate's, under Java's `$` where the arm reads it that way.
 //!
 //! - `split`, `find-iter`: the `[ =]` byte set on a 94 B log line, counted.
 //! - `split-long`, `find-iter-long`: the same on the longest line of a real
@@ -213,10 +215,80 @@ fn warm_iter(m: &StrMatcher, hay: &[u8]) {
     );
 }
 
+/// The start and end of every match of `m` on `hay`.
+fn spans(m: &StrMatcher, hay: &[u8]) -> Vec<(usize, usize)> {
+    m.find_iter(hay).map(|f| (f.start, f.end)).collect()
+}
+
+/// [`spans`] by the regex crate.
+fn regex_spans(re: &regex::bytes::Regex, hay: &[u8]) -> Vec<(usize, usize)> {
+    re.find_iter(hay).map(|f| (f.start(), f.end())).collect()
+}
+
+/// Java's matches of `pattern` on `line`: its `$` rewritten to step over a final
+/// terminator, which ends the match where the terminator starts.
+fn java_spans(pattern: &str, line: &[u8]) -> Vec<(usize, usize)> {
+    let rewritten = pattern.replace('$', r"(?<term>\r\n|\n)?\z");
+    let re = regex::bytes::Regex::new(&rewritten).unwrap();
+    let (mut found, mut at) = (Vec::new(), 0);
+    while at <= line.len() {
+        let Some(caps) = re.captures_at(line, at) else {
+            break;
+        };
+        let whole = caps.get(0).unwrap();
+        let end = caps.name("term").map_or_else(|| whole.end(), |t| t.start());
+        found.push((whole.start(), end));
+        at = if end > whole.start() { end } else { end + 1 };
+    }
+    found
+}
+
+/// Panics unless a matcher of `pattern` answers `op` on `hay` as the regex crate does.
+fn same_answer(pattern: &str, hay: &[u8], op: Op) {
+    let m = StrMatcher::new(pattern).unwrap();
+    let re = regex::bytes::Regex::new(pattern).unwrap();
+    match op {
+        Op::Split | Op::SplitFor => assert!(m.split(hay).eq(re.split(hay)), "{pattern}"),
+        Op::IsMatch => assert_eq!(m.is_match(hay), re.is_match(hay), "{pattern}"),
+        Op::Find => assert_eq!(
+            m.find(hay).map(|f| (f.start, f.end)),
+            re.find(hay).map(|f| (f.start(), f.end())),
+            "{pattern}"
+        ),
+        Op::FindIter | Op::FindFor | Op::NextPastEnd => {
+            assert_eq!(spans(&m, hay), regex_spans(&re, hay), "{pattern}");
+        }
+        Op::Captures | Op::CapturesIter | Op::CapturesFold => {
+            let ours: Vec<Vec<Option<(usize, usize)>>> = m
+                .captures_iter(hay)
+                .map(|c| {
+                    (0..c.group_len())
+                        .map(|g| c.get(g).map(|f| (f.start, f.end)))
+                        .collect()
+                })
+                .collect();
+            let theirs: Vec<Vec<Option<(usize, usize)>>> = re
+                .captures_iter(hay)
+                .map(|c| c.iter().map(|g| g.map(|f| (f.start(), f.end()))).collect())
+                .collect();
+            assert_eq!(ours, theirs, "{pattern}");
+        }
+        Op::ReplaceAll => {
+            let rep = m.replacement("$1", ReplaceSyntax::Rust);
+            assert_eq!(
+                m.replace_all(hay, &rep),
+                re.replace_all(hay, b"$1".as_slice()),
+                "{pattern}"
+            );
+        }
+    }
+}
+
 /// An arm's iteration. Each op is a closure of its own, so one op's stack
 /// frame doesn't size every other's.
 fn ours(name: &str, pattern: &'static str, line: fn() -> &'static [u8], op: Op) -> Arm {
     Arm::new(name, move || -> Iteration {
+        same_answer(pattern, line(), op);
         let m = StrMatcher::new(pattern).unwrap();
         let hay = line();
         warm_iter(&m, hay);
@@ -272,6 +344,7 @@ fn ours_java(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) -> 
             .build(pattern)
             .unwrap();
         let hay = line();
+        assert_eq!(spans(&m, hay), java_spans(pattern, hay), "{pattern}");
         warm_iter(&m, hay);
         Box::new(move |_| {
             let mut sum = 0;
@@ -317,6 +390,7 @@ fn ours_pcre(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) -> 
             .build(pattern)
             .unwrap();
         let hay = line();
+        assert_eq!(spans(&m, hay), java_spans(pattern, hay), "{pattern}");
         warm_iter(&m, hay);
         Box::new(move |_| {
             let mut sum = 0;
@@ -337,6 +411,12 @@ fn ours_java_find(name: &str, pattern: &'static str, line: fn() -> &'static [u8]
             .build(pattern)
             .unwrap();
         let hay = line();
+        let found = m.find(hay).map(|f| (f.start, f.end));
+        assert_eq!(
+            found,
+            java_spans(pattern, hay).first().copied(),
+            "{pattern}"
+        );
         warm_iter(&m, hay);
         Box::new(move |_| m.find(hay).map_or(0, |f| f.end as u64))
     })
@@ -350,6 +430,12 @@ fn ours_ascii_ci(name: &str, pattern: &'static str, line: fn() -> &'static [u8])
             .build(pattern)
             .unwrap();
         let hay = line();
+        let re = regex::bytes::RegexBuilder::new(pattern)
+            .case_insensitive(true)
+            .unicode(false)
+            .build()
+            .unwrap();
+        assert_eq!(spans(&m, hay), regex_spans(&re, hay), "{pattern}");
         warm_iter(&m, hay);
         Box::new(move |_| m.find(hay).map_or(0, |f| f.end as u64))
     })
@@ -552,6 +638,10 @@ fn ours_lines(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) ->
     Arm::new(name, move || -> Iteration {
         let m = StrMatcher::new(pattern).unwrap();
         let hay = line();
+        let re = regex::bytes::Regex::new(pattern).unwrap();
+        for l in lines_of(hay) {
+            assert_eq!(spans(&m, l), regex_spans(&re, l), "{pattern}");
+        }
         warm_iter(&m, hay);
         let lines = lines_of(hay);
         Box::new(move |_| lines.iter().map(|l| m.find_iter(l).count() as u64).sum())
@@ -1559,6 +1649,12 @@ fn ours_ci_iter(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) 
             .build(pattern)
             .unwrap();
         let hay = line();
+        let re = regex::bytes::RegexBuilder::new(pattern)
+            .case_insensitive(true)
+            .unicode(false)
+            .build()
+            .unwrap();
+        assert_eq!(spans(&m, hay), regex_spans(&re, hay), "{pattern}");
         warm_iter(&m, hay);
         Box::new(move |_| m.find_iter(hay).count() as u64)
     })
@@ -1582,6 +1678,14 @@ fn ours_set(name: &str, words: Vec<String>, line: fn() -> &'static [u8]) -> Arm 
     Arm::new(name, move || -> Iteration {
         let set = StrMatcherSet::new(&words).unwrap();
         let hay = line();
+        // The merged set takes the longest word at a place.
+        let longest = ac_of(&words, aho_corasick::MatchKind::LeftmostLongest);
+        let theirs: Vec<(usize, usize)> = longest
+            .find_iter(hay)
+            .map(|f| (f.start(), f.end()))
+            .collect();
+        let found: Vec<(usize, usize)> = set.find_iter(hay).map(|f| (f.start, f.end)).collect();
+        assert_eq!(found, theirs, "{words:?}");
         warm(
             hay.len(),
             |nul| set.find(nul).is_some(),

@@ -80,6 +80,9 @@
 //! leave out the entropy floor, the allowlists and the PII checks, so they do less than the
 //! scrubber, and a rule that finds nothing allocates nothing in them as in the scrubber.
 //!
+//! Setup also holds what each other arm leaves of all its inputs, in order, to the digest
+//! frozen in `ANSWERS`, so a changed answer of the same length stops the run.
+//!
 //! It builds against any tree that has `Scrubber::bundled`, so one file measures
 //! `main` against a change to scrub. Run `instr_scrub json200-clean 200000` under
 //! `perf stat -e instructions:u`, or `scripts/bench_optimised.py instr_scrub
@@ -91,6 +94,8 @@
     reason = "a workload that fails to build is a bench bug"
 )]
 
+#[path = "common/answers.rs"]
+mod answers;
 #[path = "common/cold.rs"]
 mod cold;
 #[path = "common/instr.rs"]
@@ -101,6 +106,7 @@ use std::collections::BTreeSet;
 use std::process::ExitCode;
 
 use aho_corasick::AhoCorasick;
+use answers::Answers;
 use grippo::parse::{FieldSink, FieldValue, Fields, Hint};
 #[cfg(feature = "xml")]
 use grippo::scrub::XmlBytes;
@@ -114,6 +120,123 @@ use serde::Deserialize;
 fn token() -> String {
     let run: String = (0..36_u8).map(|i| char::from(b'a' + i * 7 % 26)).collect();
     format!("ghp_{run}")
+}
+
+/// The digest of what each arm leaves of its inputs. A `net` arm's warm and cold forms share
+/// one figure.
+const ANSWERS: &[(&str, u64)] = &[
+    ("json200-clean", 0xb39b_db2e_d667_704e),
+    ("json1k-clean", 0xf857_3fcf_9b45_8e94),
+    ("json200-secret", 0x3dca_5b08_711e_cdf2),
+    ("text-plain", 0x7b50_76ae_5856_1f6f),
+    ("text-keyword", 0x57c5_83d9_12a3_569f),
+    ("text-keyword-dense", 0x601e_0420_6c0c_c505),
+    ("text-typographic", 0x2eab_fa5d_c99f_faee),
+    ("text-pooled", 0x7b50_76ae_5856_1f6f),
+    ("text-typographic-raw", 0xa94c_e2d2_64a4_61f2),
+    ("logfp-numbers", 0xa17f_97f0_66ef_4a93),
+    ("text-many-tokens", 0x19aa_86f7_5b91_c071),
+    ("text-winpath", 0x3508_1c61_8d5e_71c9),
+    ("text-json-escaped", 0xfd17_ba32_b660_1b57),
+    ("text-coloured", 0xd330_91f1_2dfc_e473),
+    ("text-grep-colour", 0x1df8_d1b8_e897_7e6c),
+    ("text-url", 0x2554_3e9b_d164_4eed),
+    ("text-url-user", 0xda36_f40e_4397_6a35),
+    ("text-url-password", 0x6ebc_9eb3_e27a_d94d),
+    ("fields-clean", 0xb254_af43_d10d_f4dc),
+    ("fields-secret", 0x076a_08a0_581e_3ecb),
+    ("field-path", 0x3fa6_092d_7d03_672c),
+    ("argument-words", 0x494f_763f_f766_c0e6),
+    ("argument-path", 0x97c1_4d8b_9fb3_598d),
+    ("xml-event", 0xa5dd_13b2_aec0_e1f4),
+    ("value-clean", 0xb39b_db2e_d667_704e),
+    ("value-secret", 0x3dca_5b08_711e_cdf2),
+    ("net-use-command", 0x67d0_3e7e_bbc8_32b8),
+    ("net-user-command", 0xf660_6977_c4b3_76e5),
+    ("net-json-command", 0xfaf5_13a5_b10e_53b5),
+    ("net-clean-command", 0xf80f_4bae_8552_921d),
+    ("net-use-regex047", 0x67d0_3e7e_bbc8_32b8),
+    ("net-user-regex047", 0xf660_6977_c4b3_76e5),
+    ("net-json-regex047", 0xfaf5_13a5_b10e_53b5),
+    ("net-clean-regex047", 0xf80f_4bae_8552_921d),
+    ("net-use-regexmain", 0x67d0_3e7e_bbc8_32b8),
+    ("net-user-regexmain", 0xf660_6977_c4b3_76e5),
+    ("net-json-regexmain", 0xfaf5_13a5_b10e_53b5),
+    ("net-clean-regexmain", 0xf80f_4bae_8552_921d),
+    ("net-use-none", 0x3559_b959_c916_fde6),
+    ("net-user-none", 0xae26_913a_608a_fc10),
+    ("net-json-none", 0xfaa5_839d_a3f2_e1f9),
+    ("net-clean-none", 0xf80f_4bae_8552_921d),
+];
+
+/// Holds what `left` gives for each of `inputs` to the figure frozen for `name`.
+fn hold<T>(name: &str, inputs: impl IntoIterator<Item = T>, mut left: impl FnMut(T) -> Vec<u8>) {
+    let mut answers = Answers::default();
+    for input in inputs {
+        answers.add(&left(input));
+    }
+    let want = ANSWERS.iter().find(|(arm, _)| *arm == name);
+    answers.held(name, want.map_or(0, |&(_, figure)| figure));
+}
+
+/// Holds what `scrub_text_with` leaves of each of `lines` under `scrubber`, which the arm
+/// doesn't share, so its first iterations find their own as cold as before.
+fn hold_text(name: &str, scrubber: &Scrubber, lines: &[String]) {
+    let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+    hold(name, lines, |line| {
+        report.clear();
+        let text = line.as_bytes();
+        scrubber
+            .scrub_text_with(text, &mut scratch, &mut report)
+            .unwrap_or_else(|| text.to_vec())
+    });
+}
+
+/// Holds what the pooled `scrub_text` leaves of each of `lines`.
+fn hold_pooled(lines: &[String]) {
+    let scrubber = Scrubber::bundled().unwrap();
+    hold("text-pooled", lines, |line| {
+        let text = line.as_bytes();
+        scrubber.scrub_text(text).unwrap_or_else(|| text.to_vec())
+    });
+}
+
+/// Holds what `scrub_field_with` leaves of each value of `pairs` under its path of `paths`.
+fn hold_paths(paths: &[Vec<&str>], pairs: &[(Vec<String>, Vec<u8>)]) {
+    let scrubber = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+    hold(
+        "field-path",
+        paths.iter().zip(pairs),
+        |(path, (_, value))| {
+            report.clear();
+            scrubber
+                .scrub_field_with(path, value, &mut scratch, &mut report)
+                .unwrap_or_else(|| value.clone())
+        },
+    );
+}
+
+/// Holds the fields `record` has once scrubbed, names and values in order.
+fn hold_fields(name: &str, mut record: Fields<'static>) {
+    let scrubber = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+    scrubber.scrub_in_place_with(&mut record, &mut scratch, &mut report);
+    hold(name, record.iter(), |(field, value)| {
+        [field.as_bytes(), b"=", &value.bytes].concat()
+    });
+}
+
+/// Holds what `scrub_argument_with` leaves of each `(flag, value)` of `pairs`.
+fn hold_arguments(name: &str, pairs: &[(String, Vec<u8>)]) {
+    let scrubber = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+    hold(name, pairs, |(flag, value)| {
+        report.clear();
+        scrubber
+            .scrub_argument_with(Some(flag), value, &mut scratch, &mut report)
+            .unwrap_or_else(|| value.clone())
+    });
 }
 
 /// A log line of about 256 bytes ending in `tail`.
@@ -194,6 +317,7 @@ fn typographic_lines() -> Vec<String> {
 fn text_arm(name: &'static str, lines: fn() -> Vec<String>) -> Arm {
     Arm::new(name, move || {
         let lines = lines();
+        hold_text(name, &Scrubber::bundled().unwrap(), &lines);
         let scrubber = Scrubber::bundled().unwrap();
         let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
         Box::new(move |i: usize| {
@@ -442,7 +566,7 @@ fn net_kind(kind: &str) -> Vec<String> {
 /// arm reuses its scratch, a cold one takes a fresh scratch each line, so a
 /// regex's lazy DFA starts empty.
 fn net_arm(name: String, net: Net, kind: &'static str, warm: bool) -> Arm {
-    Arm::new(name, move || {
+    Arm::new(name.clone(), move || {
         let lines = net_kind(kind);
         let scrubber = net_scrubber(net);
         let masked = lines
@@ -453,6 +577,8 @@ fn net_arm(name: String, net: Net, kind: &'static str, warm: bool) -> Arm {
             matches!(net, Net::None) || (masked == 0) == (kind == "clean"),
             "{kind}: {masked} lines masked"
         );
+        let shared = name.trim_end_matches("-warm").trim_end_matches("-cold");
+        hold_text(shared, &net_scrubber(net), &lines);
         let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
         Box::new(move |i: usize| {
             report.clear();
@@ -512,6 +638,15 @@ fn json_arm(name: &'static str, size: usize, secret: bool) -> Arm {
     Arm::new(name, move || {
         let tail = if secret { token() } else { String::new() };
         let source = json_line(size, &tail);
+        {
+            let checker = Scrubber::bundled().unwrap();
+            let (mut scratch, mut report) = (checker.scratch(), checker.report());
+            hold(name, [&source], |line| {
+                let mut buffer = JsonBytes(line.clone());
+                checker.scrub_in_place_with(&mut buffer, &mut scratch, &mut report);
+                buffer.0
+            });
+        }
         let scrubber = Scrubber::bundled().unwrap();
         let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
         let mut buffer = JsonBytes(Vec::with_capacity(2 * source.len()));
@@ -526,6 +661,7 @@ fn json_arm(name: &'static str, size: usize, secret: bool) -> Arm {
     })
 }
 
+#[allow(clippy::too_many_lines, reason = "one table of arms")]
 fn arms() -> Vec<Arm> {
     let mut out = vec![
         json_arm("json200-clean", 200, false),
@@ -554,6 +690,7 @@ fn arms() -> Vec<Arm> {
         }),
         Arm::new("text-pooled", || {
             let lines: Vec<String> = (0..300).map(|n| line(n, "")).collect();
+            hold_pooled(&lines);
             let scrubber = Scrubber::bundled().unwrap();
             Box::new(move |i: usize| {
                 let text = lines[i % lines.len()].as_bytes();
@@ -594,6 +731,7 @@ fn arms() -> Vec<Arm> {
             url_lines(|n| format!("connect postgres://svc:hunter{n}@db.example.net/app"))
         }),
         Arm::new("fields-clean", || {
+            hold_fields("fields-clean", fields(""));
             let mut record = fields("");
             let scrubber = Scrubber::bundled().unwrap();
             let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
@@ -605,6 +743,7 @@ fn arms() -> Vec<Arm> {
         }),
         Arm::new("fields-secret", || {
             let template = fields(&token());
+            hold_fields("fields-secret", template.clone());
             let scrubber = Scrubber::bundled().unwrap();
             let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
             Box::new(move |_: usize| {
@@ -625,6 +764,7 @@ fn arms() -> Vec<Arm> {
                 .iter()
                 .map(|(path, _)| path.iter().map(String::as_str).collect())
                 .collect();
+            hold_paths(&paths, pairs);
             let scrubber = Scrubber::bundled().unwrap();
             let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
             Box::new(move |i: usize| {
@@ -638,6 +778,7 @@ fn arms() -> Vec<Arm> {
         }),
         Arm::new("argument-words", || {
             let pairs = command_pairs();
+            hold_arguments("argument-words", &pairs);
             let scrubber = Scrubber::bundled().unwrap();
             let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
             Box::new(move |i: usize| {
@@ -653,6 +794,7 @@ fn arms() -> Vec<Arm> {
                 .into_iter()
                 .map(|(path, value)| (format!("--{}", path.last().unwrap()), value))
                 .collect();
+            hold_arguments("argument-path", &pairs);
             let scrubber = Scrubber::bundled().unwrap();
             let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
             Box::new(move |i: usize| {
@@ -687,6 +829,14 @@ fn xml_arm() -> Arm {
             }
         });
         assert!(!events.is_empty(), "the corpus has no Sysmon event");
+        let checker = Scrubber::bundled().unwrap();
+        let (mut scratch, mut report) = (checker.scratch(), checker.report());
+        hold("xml-event", &events, |event| {
+            report.clear();
+            let mut buffer = XmlBytes(event.clone());
+            checker.scrub_in_place_with(&mut buffer, &mut scratch, &mut report);
+            buffer.0
+        });
         let scrubber = Scrubber::bundled().unwrap();
         let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
         let mut buffer = XmlBytes(Vec::with_capacity(4096));
@@ -707,6 +857,14 @@ fn value_arm(name: &'static str, secret: bool) -> Arm {
     Arm::new(name, move || {
         let tail = if secret { token() } else { String::new() };
         let template: serde_json::Value = serde_json::from_slice(&json_line(200, &tail)).unwrap();
+        {
+            let checker = Scrubber::bundled().unwrap();
+            let (mut scratch, mut report) = (checker.scratch(), checker.report());
+            hold(name, [template.clone()], |mut record| {
+                checker.scrub_value_with(&mut record, &mut scratch, &mut report);
+                serde_json::to_vec(&record).unwrap()
+            });
+        }
         let scrubber = Scrubber::bundled().unwrap();
         let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
         let mut record = template.clone();
