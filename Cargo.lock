@@ -678,8 +678,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f4c0c707940e9d2a4b631e00c38ca68e562893adadfb411ec81e4dad22e052f2"
 dependencies = [
  "bit-set 0.8.0",
- "regex-automata",
- "regex-syntax",
+ "regex-automata 0.4.19 (registry+https://github.com/rust-lang/crates.io-index)",
+ "regex-syntax 0.8.12 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -808,8 +808,8 @@ checksum = "71217a07f20b48b4938c14203b77b610f8a7fa6762c3f75394a10c5f31e5aee0"
 dependencies = [
  "aho-corasick",
  "bstr",
- "regex-automata",
- "regex-syntax",
+ "regex-automata 0.4.19 (registry+https://github.com/rust-lang/crates.io-index)",
+ "regex-syntax 0.8.12 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -871,8 +871,8 @@ dependencies = [
  "quick-xml",
  "quote",
  "regex",
- "regex-automata",
- "regex-syntax",
+ "regex-automata 0.4.19 (registry+https://github.com/rust-lang/crates.io-index)",
+ "regex-syntax 0.8.12 (registry+https://github.com/rust-lang/crates.io-index)",
  "rlibphonenumber",
  "rmp",
  "rmp-serde",
@@ -1392,8 +1392,8 @@ dependencies = [
  "fnv",
  "proc-macro2",
  "quote",
- "regex-automata",
- "regex-syntax",
+ "regex-automata 0.4.19 (registry+https://github.com/rust-lang/crates.io-index)",
+ "regex-syntax 0.8.12 (registry+https://github.com/rust-lang/crates.io-index)",
  "syn 3.0.10",
 ]
 
@@ -1832,7 +1832,7 @@ dependencies = [
  "num-traits",
  "rand",
  "rand_xorshift",
- "regex-syntax",
+ "regex-syntax 0.8.12 (registry+https://github.com/rust-lang/crates.io-index)",
  "rusty-fork",
  "tempfile",
  "unarray",
@@ -2101,13 +2101,12 @@ dependencies = [
 [[package]]
 name = "regex"
 version = "1.13.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+source = "git+https://github.com/rust-lang/regex?rev=4226f214c56e584304520adb9080bcc4c792390e#4226f214c56e584304520adb9080bcc4c792390e"
 dependencies = [
  "aho-corasick",
  "memchr",
- "regex-automata",
- "regex-syntax",
+ "regex-automata 0.4.19 (git+https://github.com/rust-lang/regex?rev=4226f214c56e584304520adb9080bcc4c792390e)",
+ "regex-syntax 0.8.12 (git+https://github.com/rust-lang/regex?rev=4226f214c56e584304520adb9080bcc4c792390e)",
 ]
 
 [[package]]
@@ -2118,7 +2117,17 @@ checksum = "41d60ef07df457506a0a1a2073112eb4aae5733dbd2813c3da77d1b0fd441158"
 dependencies = [
  "aho-corasick",
  "memchr",
- "regex-syntax",
+ "regex-syntax 0.8.12 (registry+https://github.com/rust-lang/crates.io-index)",
+]
+
+[[package]]
+name = "regex-automata"
+version = "0.4.19"
+source = "git+https://github.com/rust-lang/regex?rev=4226f214c56e584304520adb9080bcc4c792390e#4226f214c56e584304520adb9080bcc4c792390e"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-syntax 0.8.12 (git+https://github.com/rust-lang/regex?rev=4226f214c56e584304520adb9080bcc4c792390e)",
 ]
 
 [[package]]
@@ -2130,7 +2139,7 @@ dependencies = [
  "aho-corasick",
  "itertools 0.14.0",
  "regex",
- "regex-syntax",
+ "regex-syntax 0.8.12 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -2138,6 +2147,11 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "regex-syntax"
+version = "0.8.12"
+source = "git+https://github.com/rust-lang/regex?rev=4226f214c56e584304520adb9080bcc4c792390e#4226f214c56e584304520adb9080bcc4c792390e"
 
 [[package]]
 name = "rend"

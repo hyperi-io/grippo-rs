@@ -1,14 +1,13 @@
 // Project:   grippo
 // File:      crates/grippo/benches/grok.rs
-// Purpose:   Criterion benchmarks of grok native steps against the regex
+// Purpose:   Criterion benchmarks of grok native steps against the regex crate
 // Language:  Rust
 //
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! B1 and B2 from DESIGN.md: each pattern runs through `Grok::parse` and
-//! through the meta regex its expansion compiles to, which is what the regex
-//! tier runs, on a matching line, a line that fails late and one that shares
+//! through the regex crate on its expansion, on a matching line, a line that fails late and one that shares
 //! nothing with the pattern.
 //!
 //! Run with `cargo bench --bench grok --features grok`.
@@ -21,9 +20,7 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use regex_automata::meta::Regex;
-use regex_automata::util::captures::Captures;
-use regex_automata::{Input, PatternID};
+use regex::bytes::{CaptureLocations, Regex};
 
 use grippo::field::Edge;
 use grippo::grok::{Dialect, Grok, Library, Span, expand};
@@ -50,7 +47,7 @@ mod grok_cases;
 
 use grok_cases::{CASES, OTHER};
 
-/// The regex tier by hand: the meta regex plus the group of each capture.
+/// A pattern on the regex crate: its regex and the group of each capture.
 struct ByRegex {
     regex: Regex,
     groups: Vec<usize>,
@@ -61,27 +58,28 @@ impl ByRegex {
         let expanded = expand(pattern, library, Dialect::Rust).unwrap();
         // Its lookarounds out, for the linear engine: they hold on every line timed here.
         let regex = Regex::new(&Edge::relaxed(&expanded.regex)).unwrap();
-        let groups = (0..expanded.captures.len())
-            .map(|i| {
-                regex
-                    .group_info()
-                    .to_index(PatternID::ZERO, &format!("g{i}"))
-                    .unwrap()
-            })
-            .collect();
+        Self::of(regex, expanded.captures.len())
+    }
+
+    /// `regex`, with a group `g0`, `g1` and so on for each of `captures`.
+    fn of(regex: Regex, captures: usize) -> Self {
+        let group = |i| {
+            let name = format!("g{i}");
+            regex.capture_names().position(|n| n == Some(&name))
+        };
+        let groups = (0..captures).map(|i| group(i).unwrap()).collect();
         Self { regex, groups }
     }
 
-    fn parse(&self, input: &[u8], caps: &mut Captures, out: &mut Count) -> bool {
-        self.regex.search_captures(&Input::new(input), caps);
-        if !caps.is_match() {
+    fn parse(&self, input: &[u8], caps: &mut CaptureLocations, out: &mut Count) -> bool {
+        if self.regex.captures_read(caps, input).is_none() {
             return false;
         }
         for &g in &self.groups {
-            if let Some(span) = caps.get_group(g) {
+            if let Some((start, end)) = caps.get(g) {
                 out.field(
                     "",
-                    FieldValue::borrowed(&input[span.range()], grippo::parse::Hint::Text),
+                    FieldValue::borrowed(&input[start..end], grippo::parse::Hint::Text),
                 );
             }
         }
@@ -97,7 +95,7 @@ fn bench_cases(c: &mut Criterion) {
             .build()
             .unwrap();
         let by_regex = ByRegex::new(case.pattern, &library);
-        let mut caps = by_regex.regex.create_captures();
+        let mut caps = by_regex.regex.capture_locations();
         let tier = format!("{:?}", grok.tier()).to_lowercase();
         let mut g = c.benchmark_group(format!("grok_{}_{tier}", case.name));
         for (line, input) in [
@@ -156,8 +154,8 @@ fn bench_mixed(c: &mut Criterion) {
     let build = |pattern: &str| Grok::builder("mixed").pattern(pattern).build().unwrap();
     let by_regex = ByRegex::new(RETRY_PATTERN, &library);
     let by_regex_second = ByRegex::new(SECOND_BRANCH, &library);
-    let mut caps = by_regex.regex.create_captures();
-    let mut caps_second = by_regex_second.regex.create_captures();
+    let mut caps = by_regex.regex.capture_locations();
+    let mut caps_second = by_regex_second.regex.capture_locations();
     let hit: &[u8] = b"alpha beta gamma 42";
     let tier = format!("{:?}", build(RETRY_PATTERN).tier()).to_lowercase();
     let mut g = c.benchmark_group(format!("grok_mixed_{tier}"));
@@ -343,19 +341,14 @@ fn bench_whole_list(c: &mut Criterion) {
             let expanded = expand(p, &library, Dialect::Oniguruma).unwrap();
             let relaxed = Edge::relaxed(&expanded.regex);
             let regex = Regex::new(&format!("(?s)\\A(?:{relaxed})\\z")).unwrap();
-            let groups = (0..expanded.captures.len())
-                .map(|i| {
-                    regex
-                        .group_info()
-                        .to_index(PatternID::ZERO, &format!("g{i}"))
-                        .unwrap()
-                })
-                .collect();
-            ByRegex { regex, groups }
+            ByRegex::of(regex, expanded.captures.len())
         })
         .collect();
-    let mut caps: Vec<Captures> = by_regex.iter().map(|r| r.regex.create_captures()).collect();
-    let first_listed = |input: &[u8], caps: &mut [Captures], out: &mut Count| {
+    let mut caps: Vec<CaptureLocations> = by_regex
+        .iter()
+        .map(|r| r.regex.capture_locations())
+        .collect();
+    let first_listed = |input: &[u8], caps: &mut [CaptureLocations], out: &mut Count| {
         by_regex
             .iter()
             .zip(caps.iter_mut())

@@ -153,3 +153,6 @@ codegen-units = 1
 # expr-cel-pratt feature. Remove once a cel release has them.
 [patch.crates-io]
 cel = { git = "https://github.com/hyperi-io/cel-rust", rev = "a1e929f46abbe43baae90c5a01267fcf48042d35" }
+# regex 1.13.2 from its own repository, because the crates.io one would share grippo's
+# regex-automata and run the tests and benches on a full DFA that regex leaves off by default.
+regex = { git = "https://github.com/rust-lang/regex", rev = "4226f214c56e584304520adb9080bcc4c792390e" }

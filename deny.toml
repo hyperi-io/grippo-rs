@@ -48,8 +48,10 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # cel 0.16.1 with its chrono feature, the expr tests' reference, built apart from the cel it ships.
 # hyperi-io/cel-rust: cel 0.16.1 with the Pratt parser patch, the workspace [patch.crates-io] line.
 # hyperi-io/bench-harness-rs: the instruction benches' harness, a dev-dependency by rev.
+# rust-lang/regex: the regex the tests and benches compare against, on its default features.
 allow-git = [
     "https://github.com/cel-rust/cel-rust",
     "https://github.com/hyperi-io/cel-rust",
     "https://github.com/hyperi-io/bench-harness-rs",
+    "https://github.com/rust-lang/regex",
 ]
