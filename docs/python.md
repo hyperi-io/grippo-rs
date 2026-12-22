@@ -10,46 +10,57 @@ The Linux x86_64 wheel is built for x86-64-v3 with PCLMULQDQ. It needs an Intel 
 
 ## How fast
 
-Each row times one call on real corpus records against the call a Python developer writes today, from the standard library only. Both sides give the same answer on every record before the timing, and a record they read differently stops the run. The `scrub_text` and `scrub_json` rows have no standard-library side, so their answers are held to [the frozen list](benchmarks.md#the-grind-tools) alone. The run is a release wheel on the bench host, one pinned core, best of 9 passes. `grippo-py/benches/how_fast.py` runs it and writes `grippo-py/benches/how-fast.tsv`, which also holds the two calls each row times.
+Each row times one call on real corpus records against the call a Python developer writes today, from the standard library only. Both sides give the same answer on every record before the timing, and a record they read differently stops the run. The `scrub_text` and `scrub_json` rows have no standard-library side, so their answers are held to [the frozen list](benchmarks.md#the-grind-tools) alone. The run is a release wheel on the bench host, one pinned core, best of 9 passes. The core settled at 3.0 to 3.3 GHz for both sides, so compare the ratios and not the nanoseconds with another run. `grippo-py/benches/how_fast.py` runs it and writes `grippo-py/benches/how-fast.tsv`, which also holds the two calls each row times.
 
 <details>
 <summary>Nanoseconds a record, grippo against the standard library, one row a case</summary>
 
 | Job | Case | grippo ns | stdlib ns | grippo takes |
 | --- | --- | ---: | ---: | --- |
-| Grok patterns | access log | 1,058 | 1,548 | 1.5x less time |
-| | syslog line | 675 | 1,304 | 1.9x less time |
-| Regex | literal, access | 68 | 106 | 1.6x less time |
-| | literal list, access | 139 | 331 | 2.4x less time |
-| | IPv4 address, access | 176 | 866 | 4.9x less time |
-| | anchored pattern, access | 174 | 203 | 1.2x less time |
-| | case-insensitive, access | 79 | 1,029 | 13.1x less time |
-| | literal list, syslog | 66 | 306 | 4.6x less time |
-| | process and pid, syslog | 106 | 6,122 | 57.7x less time |
-| | key=value, syslog | 91 | 1,621 | 17.8x less time |
-| Word lists | syslog lines, boundary off | 163 | 1,756 | 10.8x less time |
-| | syslog lines, boundary on | 341 | 2,523 | 7.4x less time |
-| | book chapters, boundary off | 2,923 | 21,310 | 7.3x less time |
-| | book chapters, boundary on | 14,010 | 94,941 | 6.8x less time |
-| Timestamps | web server log time | 93 | 4,308 | 46.3x less time |
-| | syslog time | 169 | 3,264 | 19.3x less time |
-| | ISO 8601 time | 94 | 48 | 2.0x more time |
-| | ISO 8601 time, a batch | 72 | 66 | 1.1x more time |
-| | ISO 8601 time, strptime | 94 | 3,883 | 41.2x less time |
-| CSV logs | CSV lines | 520 | 726 | 1.4x less time |
-| Stream splitting | split a stream, bytes.split | 66 | 77 | 1.2x less time |
-| | split a stream, readlines | 66 | 39 | 1.7x more time |
-| | split a stream to a list, readlines | 55 | 41 | 1.4x more time |
-| JSON field reads | read 4 fields, beats records | 1,526 | 3,151 | 2.1x less time |
-| | read 4 fields, endpoint records | 2,343 | 5,229 | 2.2x less time |
-| CEL filters | beats records | 572 | 3,084 | 5.4x less time |
-| | endpoint records | 1,083 | 5,188 | 4.8x less time |
+| Grok patterns | access log | 1,340 | 1,966 | 1.5x less time |
+| | syslog line | 856 | 1,710 | 2.0x less time |
+| Regex | literal, access | 84 | 132 | 1.6x less time |
+| | literal list, access | 169 | 426 | 2.5x less time |
+| | IPv4 address, access | 226 | 1,112 | 4.9x less time |
+| | anchored pattern, access | 217 | 257 | 1.2x less time |
+| | case-insensitive, access | 104 | 1,344 | 12.9x less time |
+| | literal list, syslog | 87 | 401 | 4.6x less time |
+| | process and pid, syslog | 141 | 7,891 | 56.1x less time |
+| | key=value, syslog | 124 | 2,105 | 16.9x less time |
+| Regex findall | IPv4 address, access | 575 | 3,288 | 5.7x less time |
+| Regex sub | IPv4 address, access | 515 | 3,403 | 6.6x less time |
+| Regex findall | key=value, syslog | 230 | 2,142 | 9.3x less time |
+| Regex sub | key=value, syslog | 210 | 2,240 | 10.7x less time |
+| Word lists | syslog lines, boundary off | 206 | 2,288 | 11.1x less time |
+| | syslog lines, boundary on | 467 | 3,341 | 7.1x less time |
+| | book chapters, boundary off | 3,643 | 27,619 | 7.6x less time |
+| | book chapters, boundary on | 19,162 | 125,274 | 6.5x less time |
+| Timestamps | web server log time | 119 | 5,372 | 45.0x less time |
+| | syslog time | 206 | 4,200 | 20.4x less time |
+| | ISO 8601 time | 138 | 72 | 1.9x more time |
+| | ISO 8601 time, a batch | 103 | 99 | about the same |
+| | ISO 8601 time, strptime | 136 | 5,230 | 38.4x less time |
+| CSV logs | CSV lines | 713 | 978 | 1.4x less time |
+| Stream splitting | split a stream, bytes.split | 80 | 95 | 1.2x less time |
+| | split a stream, readlines | 80 | 43 | 1.9x more time |
+| | split a stream to a list, readlines | 66 | 43 | 1.5x more time |
+| Batches | access log | 1,575 | 2,210 | 1.4x less time |
+| | CSV lines | 709 | 1,026 | 1.4x less time |
+| JSON field reads | read 4 fields, beats records | 2,007 | 4,053 | 2.0x less time |
+| | read 4 fields, endpoint records | 2,921 | 7,210 | 2.5x less time |
+| CEL filters | beats records | 733 | 3,963 | 5.4x less time |
+| | endpoint records | 1,533 | 6,948 | 4.5x less time |
+| CEL over a parsed record | beats records | 3,249 | 218 | 14.9x more time |
 
 </details>
 
-The ISO 8601 rows and the `readlines` rows are the losses. [Where alternatives win](performance.md#where-alternatives-win) says where the time goes.
+The CSV rows time 5,166 whole records. The corpus holds 36 more lines that a line break cuts inside a quoted field, and those are left out.
 
-The ISO 8601 rows stay losses because of what a call returns. `time.parse` gives a `Stamp` that holds the instant, the offset the text named, the offset in force, where the zone came from and how a daylight saving gap or fold resolved. `datetime.fromisoformat` gives a `datetime` that holds the instant. Reading the text is the smaller part of the call. The call into Rust and building the `Stamp` cost about as much as `fromisoformat` takes in all. A batch pays for the call once and still builds one `Stamp` a text, which leaves it about 6 ns a text behind.
+The ISO 8601 rows, the `readlines` rows and CEL over a parsed record are the losses. [Where alternatives win](performance.md#where-alternatives-win) says where the time goes.
+
+The ISO 8601 rows stay losses because of what a call returns. `time.parse` gives a `Stamp` that holds the instant, the offset the text named, the offset in force, where the zone came from and how a daylight saving gap or fold resolved. `datetime.fromisoformat` gives a `datetime` that holds the instant. Reading the text is the smaller part of the call. The call into Rust and building the `Stamp` cost about as much as `fromisoformat` takes in all. A batch pays for the call once and still builds one `Stamp` a text, which leaves it about 4 ns a text behind.
+
+`Program.matches` on a dict writes the dict as JSON and reads it back, so it takes about 15 times as long as the same condition written in Python. Pass the raw record as `bytes` where you have it.
 
 ## Modules
 
