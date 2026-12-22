@@ -530,14 +530,14 @@ fn a_coded_signature_is_anchored_after_leading_control_sequences() {
 }
 
 /// Whether `span` holds five `|` after the control sequences in its first
-/// 4,096 bytes.
+/// 16 KiB.
 fn header_after_capped_codes(span: &[u8], _: usize) -> bool {
     header_pipes(crate::sub::core::terminal::after_codes_capped(span), 0)
 }
 
 /// A signature that skips every leading control sequence anchors past any
 /// number of them, and one built `after_codes_capped` anchors past those in the
-/// first 4,096 bytes only, alone, in a set, over several spans and through
+/// first 16 KiB only, alone, in a set, over several spans and through
 /// `marks` and `could_fire`. The two sit in one set without changing each
 /// other's answer.
 #[test]
@@ -559,8 +559,14 @@ fn a_capped_coded_signature_skips_at_most_the_cap_and_an_uncapped_one_every_code
     let alone = |sig: usize| SignatureSet::new([&sigs[sig]]).unwrap();
     let mut scratch = set.scratch();
     let head = "LEEF:1.0|a|b|c|d|x=1";
-    // `1 + n * 4` bytes of codes: 4,092, 4,096, 4,100 and 12,000 bytes.
-    for (codes, capped_ok) in [(1023, true), (1024, true), (1025, false), (3000, false)] {
+    // Codes of 4 bytes, up to the cap, one over it and three times it.
+    let cap = crate::sub::core::terminal::HEADER_MAX / 4;
+    for (codes, capped_ok) in [
+        (cap - 1, true),
+        (cap, true),
+        (cap + 1, false),
+        (3 * cap, false),
+    ] {
         let span = format!("{}{head}", "\x1b[1m".repeat(codes));
         let span = span.as_bytes();
         let want = [true, capped_ok];

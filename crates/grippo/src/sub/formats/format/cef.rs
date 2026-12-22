@@ -9,9 +9,9 @@
 //! `CEF:Version|Vendor|Product|DeviceVersion|SignatureID|Name|Severity|Extension`.
 //!
 //! The header's seven fields split on unescaped `|`, with `\|` and `\\`
-//! escaped, and all seven pipes fall in the record's first 4 KiB. The extension is `key=value` pairs, and a value runs to the space
-//! before the next unescaped `key=`, so it may hold spaces. `\=`, `\\`, `\n`
-//! and `\r` are escaped in a value.
+//! escaped, and all seven pipes fall in the record's first 16 KiB. The extension is `key=value`
+//! pairs, and a value runs to the space before the next unescaped `key=`, so it
+//! may hold spaces. `\=`, `\\`, `\n` and `\r` are escaped in a value.
 
 use std::ops::Range;
 
@@ -708,6 +708,16 @@ mod tests {
             assert_eq!(coloured::read_outcome(&parser, &line).0, ended, "{vendor}");
             coloured::assert_codes_change_nothing(&parser, &line, 4);
         }
+        // The CEF standard's longest header, in characters of four bytes.
+        let [vendor, product, version, id, name] =
+            [63, 63, 31, 1023, 512].map(|chars| "\u{1f600}".repeat(chars));
+        let line = format!("CEF:0|{vendor}|{product}|{version}|{id}|{name}|5|a=1");
+        assert_eq!(
+            coloured::read_outcome(&parser, line.as_bytes()).0,
+            "done",
+            "the longest fields"
+        );
+        assert!(parser.signature().may_match(line.as_bytes()));
     }
 
     /// A header read as written is the header of its window, with a code at

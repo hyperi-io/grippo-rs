@@ -83,9 +83,9 @@ pub(crate) fn after_codes(mut bytes: &[u8]) -> &[u8] {
 /// the sequences met up to there total at most as many bytes, so a record with
 /// no header inside that is refused after reading that much of it. The CEF
 /// standard caps its header fields at 63, 63, 31, 1023 and 512 characters,
-/// 3,384 bytes with every one escaped, and LEEF caps only its event ID, at 255,
-/// so 4 KiB takes any header a sender may write.
-pub(crate) const HEADER_MAX: usize = 4096;
+/// 6,768 bytes in characters of four bytes, and LEEF caps only its event ID, at
+/// 255, so 16 KiB takes each field CEF limits at its longest.
+pub(crate) const HEADER_MAX: usize = 16 * 1024;
 
 /// [`after_codes`] of the first [`HEADER_MAX`] bytes: the bytes from where the
 /// run of control sequences `bytes` opens with ends, or from the code that

@@ -223,8 +223,15 @@ impl Syslog {
             .anchored(std::iter::once("<").chain(MONTHS))
             .after_codes(true)
             .verify(|span, _| {
-                let span = after_codes(span);
-                pri(span).is_some() || file_header(span).is_some()
+                let rest = after_codes(span);
+                // Behind a code, the reader drops the codes that close a line.
+                pri(rest).is_some()
+                    || file_header(if rest.len() < span.len() {
+                        trim_end_codes(rest)
+                    } else {
+                        rest
+                    })
+                    .is_some()
             })
             .specificity(Specificity::Generic)
             .build()
@@ -441,7 +448,7 @@ fn token(h: &[u8], i: usize) -> Option<(&[u8], usize)> {
 
 /// The format a message starts with, when it names one. `CEF:` and `LEEF:` may
 /// follow terminal control sequences, which `skip` reads past. The hint for a
-/// nested parser skips as far as that parser does, the first 4 KiB, and the
+/// nested parser skips as far as that parser does, the first 16 KiB, and the
 /// recognition of a line's own header skips them all.
 fn body_format(message: &[u8], skip: impl Fn(&[u8]) -> &[u8]) -> Option<&'static str> {
     if message.starts_with(b"CEF:") {
@@ -1609,32 +1616,44 @@ mod tests {
         }
 
         let open = b"\x1b[01;32m\x1b[K";
+        let check = |line: &[u8], at: String| {
+            let whole = [&open[..], line, b"\x1b[0m"].concat();
+            let before = [&open[..], line].concat();
+            for parser in [Syslog::new(), Syslog::pri_optional()] {
+                let want = read(&parser, line, open.len());
+                for coloured in [&before, &whole] {
+                    assert_eq!(read(&parser, coloured, 0), want, "{at}");
+                    assert_eq!(
+                        parser.signature().may_match(coloured),
+                        parser.signature().may_match(line),
+                        "{at}"
+                    );
+                    assert_eq!(
+                        parser.body_signature().may_match(coloured),
+                        parser.body_signature().may_match(line),
+                        "{at}"
+                    );
+                }
+            }
+        };
+        // A file's header that ends on its tag, which a closing code follows.
+        for line in [
+            "Jan 15 09:00:01 relay01 app:",
+            "Jan 15 09:00:01 relay01 app[42]:",
+            "Jan 15 09:00:01 2001:db8::1 sshd:",
+            "<13>",
+            "<134>Oct 30 16:05:55 fw01 app:",
+            "<165>1 2026-11-30T10:00:00Z h a - - -",
+        ] {
+            check(line.as_bytes(), format!("{line:?}"));
+        }
         let mut lines = 0;
         for tag in ["syslog", "mixed", "leef"] {
             corpus::for_each_record(tag, |r| {
                 if r.bytes.contains(&ESC) {
                     return;
                 }
-                let whole = [&open[..], r.bytes, b"\x1b[0m"].concat();
-                let before = [&open[..], r.bytes].concat();
-                for parser in [Syslog::new(), Syslog::pri_optional()] {
-                    let want = read(&parser, r.bytes, open.len());
-                    for coloured in [&before, &whole] {
-                        assert_eq!(read(&parser, coloured, 0), want, "{}", r.at());
-                        assert_eq!(
-                            parser.signature().may_match(coloured),
-                            parser.signature().may_match(r.bytes),
-                            "{}",
-                            r.at()
-                        );
-                        assert_eq!(
-                            parser.body_signature().may_match(coloured),
-                            parser.body_signature().may_match(r.bytes),
-                            "{}",
-                            r.at()
-                        );
-                    }
-                }
+                check(r.bytes, r.at());
                 lines += 1;
             });
         }
@@ -1692,7 +1711,7 @@ mod tests {
     }
 
     /// The hint for a CEF or LEEF body names the format only while the codes in
-    /// front of its marker fit the 4,096 bytes those parsers read past. The
+    /// front of its marker fit the 16 KiB those parsers read past. The
     /// syslog line around it is read, and its signature takes it, with any
     /// number of codes, with a `<PRI>` or with a file's header.
     #[test]
@@ -1706,7 +1725,8 @@ mod tests {
                 ("CEF:0|v|p|1|id|n|5|src=1.2.3.4", "cef"),
                 ("LEEF:1.0|V|P|1|E|a=1", "leef"),
             ] {
-                for (bytes, want) in [(0, Some(format)), (4096, Some(format)), (4100, None)] {
+                let cap = crate::sub::core::terminal::HEADER_MAX;
+                for (bytes, want) in [(0, Some(format)), (cap, Some(format)), (cap + 4, None)] {
                     let line = format!("{head}{}{body}", "\x1b[1m".repeat(bytes / 4));
                     let shown = format!("{head:?} {format}, {bytes} bytes of codes");
                     let (parsed, fields) = parse(&line);

@@ -1144,17 +1144,17 @@ fn edits_to_a_coloured_leef_record_allocate_in_step_with_its_length() {
     );
 }
 
-/// One edit to each attribute of a LEEF record costs what a header's first
-/// 4 KiB costs, whatever the record's length and wherever its header ends: the
-/// instructions of the edits grow by about 8 when the record does. A header
-/// that doesn't close inside the cap isn't LEEF, so those edits are refused.
+/// One edit to each attribute of a LEEF record costs what its header costs, at
+/// most the first 16 KiB, whatever the record's length: the instructions of the
+/// edits grow by about 8 when the record does. A header that doesn't close
+/// inside the cap isn't LEEF, so those edits are refused.
 #[cfg(feature = "format-leef")]
 #[test]
 fn edits_to_a_leef_record_cost_a_constant_each() {
     use grippo::format::leef::Leef;
     use grippo::parse::Parser;
 
-    const SIZE: usize = 16 << 10;
+    const SIZE: usize = 64 << 10;
     fn attrs(bytes: usize) -> String {
         use std::fmt::Write;
 
@@ -1242,7 +1242,7 @@ fn edits_to_a_leef_record_cost_a_constant_each() {
     assert!(broke.is_empty(), "{broke:#?}");
 }
 
-/// A header with its pipes past the first 4 KiB, or the 2.0 field that holds
+/// A header with its pipes past the first 16 KiB, or the 2.0 field that holds
 /// its separator or first attribute, isn't CEF or LEEF: it is refused whole,
 /// read or located, plain or coloured, without holding the 1 MiB line a second
 /// time, and the signature rules it out.
@@ -1326,14 +1326,14 @@ fn a_header_longer_than_the_cap_is_refused_whole() {
 
 /// A flood of codes, one huge code, or either behind a backslash or in front
 /// of the marker is read as far as the cap and no further: read, located or
-/// checked by the signature, it costs the same at 128 KiB as at 16 KiB.
+/// checked by the signature, it costs the same at 512 KiB as at 64 KiB.
 #[cfg(all(feature = "format-cef", feature = "format-leef"))]
 #[test]
 fn a_flood_of_codes_in_a_header_costs_the_cap_and_no_more() {
     use grippo::format::{cef::Cef, leef::Leef};
     use grippo::parse::{Fields, Parser};
 
-    const SIZE: usize = 16 << 10;
+    const SIZE: usize = 64 << 10;
     type Build = Box<dyn Fn(usize) -> String>;
     let codes = |n: usize| "\x1b[1m".repeat(n / 4);
     let huge = |n: usize| format!("\x1b[{}", "0".repeat(n));
@@ -1483,18 +1483,18 @@ fn counted(name: &str, f: impl FnOnce()) -> Result<Option<u64>, String> {
 }
 
 /// A record that isn't a header, or whose header is short, is ruled out by a
-/// search of the first 4 KiB for the bytes a header walk stops at, read,
+/// search of the first 16 KiB for the bytes a header walk stops at, read,
 /// located or checked by the signature. A 2.0 header whose sixth field ends at
 /// a pipe, or holds an `=` first, is complete where that byte is, and costs
 /// less than a search whatever follows it. A 1 MiB line costs what its first
-/// 4 KiB does, and none costs more than two and a half searches of them.
+/// 16 KiB does, and none costs more than two and a half searches of them.
 #[cfg(all(feature = "format-cef", feature = "format-leef"))]
 #[test]
 fn a_record_with_no_header_costs_a_search_or_two_of_the_cap() {
     use grippo::format::{cef::Cef, leef::Leef};
     use grippo::parse::{Fields, Parser};
 
-    const CAP: usize = 4096;
+    const CAP: usize = 16 << 10;
     const TIMES: usize = 64;
     let big = |head: &str, tail: &str| {
         let mut line = head.as_bytes().to_vec();
@@ -1565,9 +1565,9 @@ fn a_record_with_no_header_costs_a_search_or_two_of_the_cap() {
             true,
         ),
         (
-            "LEEF 2.0, a separator named, the first = 4,000 bytes on",
+            "LEEF 2.0, a separator named, the first = 16,000 bytes on",
             false,
-            big(&format!("LEEF:2.0|V|P|1|E|^|{}=1^", "a".repeat(4000)), ""),
+            big(&format!("LEEF:2.0|V|P|1|E|^|{}=1^", "a".repeat(16_000)), ""),
             false,
             true,
         ),
@@ -1630,7 +1630,7 @@ fn a_record_with_no_header_costs_a_search_or_two_of_the_cap() {
                         "hostile {label}: {cost} instructions in {TIMES} calls, a search is {pass}"
                     );
                     let most = if complete {
-                        (*complete_cost.get_or_insert(cost) + pass / 4).min(pass)
+                        (*complete_cost.get_or_insert(cost) + pass / 16).min(pass)
                     } else {
                         2 * pass + pass / 2 + TIMES as u64 * 200
                     };
@@ -1647,7 +1647,7 @@ fn a_record_with_no_header_costs_a_search_or_two_of_the_cap() {
 }
 
 /// The write-back takes a LEEF record exactly when the read does: a code
-/// before the sixth field changes neither, up to the 4 KiB of codes a header
+/// before the sixth field changes neither, up to the 16 KiB of codes a header
 /// may hold, and past that both refuse.
 #[cfg(feature = "format-leef")]
 #[test]
@@ -1659,32 +1659,32 @@ fn a_leef_edit_is_taken_exactly_when_the_record_is_read() {
     // (record, read, separator the edit must keep out of a value)
     let rows: Vec<(String, bool, Option<char>)> = vec![
         (
-            format!("LEEF:2.0|V|P|1|E|{}^|a=1^b=2", codes(1000)),
+            format!("LEEF:2.0|V|P|1|E|{}^|a=1^b=2", codes(4000)),
             true,
             Some('^'),
         ),
         (
-            format!("LEEF:2.0|V|P|1|E|{}^|a=1^b=2", codes(1024)),
+            format!("LEEF:2.0|V|P|1|E|{}^|a=1^b=2", codes(4096)),
             true,
             Some('^'),
         ),
         (
-            format!("LEEF:2.0|V|P|1|E|{}^|a=1^b=2", codes(1025)),
+            format!("LEEF:2.0|V|P|1|E|{}^|a=1^b=2", codes(4097)),
             false,
             None,
         ),
         (
-            format!("LEEF:2.0|V|P|1|E|{}^|a=1^b=2", codes(2044)),
+            format!("LEEF:2.0|V|P|1|E|{}^|a=1^b=2", codes(8188)),
             false,
             None,
         ),
         (
-            format!("LEEF:1.0|{}V|P|1|E|a=1\tb=2", codes(1024)),
+            format!("LEEF:1.0|{}V|P|1|E|a=1\tb=2", codes(4096)),
             true,
             Some('\t'),
         ),
         (
-            format!("LEEF:1.0|{}V|P|1|E|a=1\tb=2", codes(1025)),
+            format!("LEEF:1.0|{}V|P|1|E|a=1\tb=2", codes(4097)),
             false,
             None,
         ),
@@ -1694,7 +1694,7 @@ fn a_leef_edit_is_taken_exactly_when_the_record_is_read() {
             Some('^'),
         ),
         (
-            format!("LEEF:2.0|V|P|1|E|{}a=1\tb=2", codes(1000)),
+            format!("LEEF:2.0|V|P|1|E|{}a=1\tb=2", codes(4000)),
             true,
             Some('\t'),
         ),

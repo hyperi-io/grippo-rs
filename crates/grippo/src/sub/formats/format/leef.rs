@@ -14,12 +14,13 @@
 //! whose sixth field holds `=` has left the separator out: that field is the
 //! first attribute, and a tab separates them. Each attribute is `key=value`,
 //! split at its first `=`. The header's pipes, and that first `=` when the
-//! separator is left out, fall in the record's first 4 KiB.
+//! separator is left out, fall in the record's first 16 KiB.
 //!
 //! A line that holds terminal control sequences, such as the colours a
 //! terminal or `grep --color` writes, reads as the line without them. Its
 //! `LEEF:` may follow some, and its fields are copied from the line they were
-//! taken out of.
+//! taken out of. A header that names `ESC` as the separator has no colour
+//! codes among its attributes, which are read as written.
 
 use std::ops::Range;
 
@@ -345,6 +346,12 @@ impl Coloured for Record {
         head.end
     }
 
+    /// The attributes of a header that names `ESC` as their separator hold no
+    /// control sequences.
+    fn verbatim_from(head: Head) -> Option<usize> {
+        (head.sep.as_bytes() == [ESC]).then_some(head.attrs_at)
+    }
+
     fn locate(plain: &[u8], head: Head) -> Vec<Range<usize>> {
         let mut spans = coloured::Spans::new(plain);
         read::<Copied>(plain, head, &mut spans);
@@ -630,6 +637,37 @@ mod tests {
                 matches!(parse(bad).0, Err(ParseError::Malformed { .. })),
                 "{bad}"
             );
+        }
+    }
+
+    /// A header that names `ESC` as the separator has no colour codes among
+    /// its attributes: they are read, located and written back as they are,
+    /// with the header coloured or not.
+    #[test]
+    fn an_escape_named_as_the_separator_is_no_colour_code() {
+        let parser = Leef::new();
+        for named in ["x1B", "0x1b", "x001B", "\u{1b}"] {
+            for (before, vendor) in [
+                ("", "V"),
+                ("\u{1b}[32m", "V"),
+                ("", "V\u{1b}[0m"),
+                ("\u{1b}[1m", "\u{1b}[31mV"),
+            ] {
+                let line =
+                    format!("{before}LEEF:2.0|{vendor}|P|1|E|{named}|a=1\u{1b}[foo]=2\u{1b}[0m");
+                let (got, fields) = parse(&line);
+                assert!(matches!(got, Ok(Parsed::Done)), "{line:?}: {got:?}");
+                let attrs =
+                    [("a", "1"), (r#"["[foo]"]"#, "2")].map(|(n, v)| (n.to_owned(), v.to_owned()));
+                assert_eq!(fields[HEADER.len()..], attrs, "{line:?}");
+                assert_eq!(get(&fields, "vendor"), Some("V"), "{line:?}");
+                let spans = parser.locate_all(line.as_bytes()).unwrap();
+                let found: Vec<&str> = spans.into_iter().map(|span| &line[span]).collect();
+                let want: Vec<&str> = fields.iter().map(|(_, v)| v.as_str()).collect();
+                assert_eq!(found, want, "{line:?}");
+                assert_eq!(escaped(&line, 5, "x\u{1b}y"), None, "{line:?}");
+                assert_eq!(escaped(&line, 5, "xy").as_deref(), Some("xy"), "{line:?}");
+            }
         }
     }
 

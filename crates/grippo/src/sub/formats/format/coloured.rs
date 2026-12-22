@@ -102,6 +102,14 @@ pub(super) trait Coloured {
     /// a control sequence there leaves the header as it is.
     fn head_end(head: Self::Head) -> usize;
 
+    /// Where `head` says the record is read as written from, counted with the
+    /// header's control sequences out, or `None` when they come out of all of
+    /// it.
+    #[inline]
+    fn verbatim_from(_head: Self::Head) -> Option<usize> {
+        None
+    }
+
     /// Reads `input`, whose header is `head`, writing each value as `L` says.
     fn read<'a, 'b, L: Lend<'a, 'b>>(
         input: &'b [u8],
@@ -194,7 +202,7 @@ fn coded_header<F: Coloured>(record: &[u8]) -> Header<F::Head> {
     if !after_codes_capped(record).starts_with(F::MARKER) {
         return Header::Refuse;
     }
-    match F::look::<false>(&header_window(record)) {
+    match in_window(record, F::look::<false>) {
         Ok(head) => Header::Coded(head),
         Err(Stop::Malformed { offset, reason }) => Header::Malformed {
             offset: unstripped_offset(record, offset),
@@ -225,7 +233,7 @@ pub(super) fn fits<F: Coloured>(record: &[u8]) -> bool {
 #[inline(never)]
 fn coded_fits<F: Coloured>(record: &[u8]) -> bool {
     after_codes_capped(record).starts_with(F::MARKER)
-        && F::probe::<false>(&header_window(record)).is_ok()
+        && in_window(record, F::probe::<false>).is_ok()
 }
 
 /// How `F` reads a record.
@@ -250,7 +258,8 @@ fn plan<F: Coloured>(input: &[u8]) -> Plan<F::Head> {
             if memchr(ESC, &input[F::head_end(head)..]).is_none() {
                 return Plan::Plain(head);
             }
-            stripped(input).map_or(Plan::Plain(head), |clean| Plan::Copy(head, clean))
+            without_codes::<F>(input, head)
+                .map_or(Plan::Plain(head), |clean| Plan::Copy(head, clean))
         }
         Header::Coded(head) => coded_plan::<F>(input, head),
         Header::Refuse => Plan::No,
@@ -264,10 +273,25 @@ fn plan<F: Coloured>(input: &[u8]) -> Plan<F::Head> {
 #[cold]
 #[inline(never)]
 fn coded_plan<F: Coloured>(input: &[u8], head: F::Head) -> Plan<F::Head> {
-    let Some(clean) = stripped(input) else {
+    let Some(clean) = without_codes::<F>(input, head) else {
         return Plan::Plain(head);
     };
     F::look::<false>(&clean).map_or(Plan::No, |head| Plan::Copy(head, clean))
+}
+
+/// How much of `input`, whose header is `head`, has its control sequences
+/// taken out.
+fn coded_len<F: Coloured>(input: &[u8], head: F::Head) -> usize {
+    F::verbatim_from(head).map_or(input.len(), |at| unstripped_offset(input, at - 1) + 1)
+}
+
+/// `input` as `F` reads it past its control sequences, or `None` when it takes
+/// none out.
+fn without_codes<F: Coloured>(input: &[u8], head: F::Head) -> Option<Vec<u8>> {
+    let len = coded_len::<F>(input, head);
+    let mut clean = stripped(&input[..len])?;
+    clean.extend_from_slice(&input[len..]);
+    Some(clean)
 }
 
 /// `F` reading `input`: as it is when it holds no control sequence the read
@@ -330,7 +354,7 @@ fn no_code_in_header(input: &[u8]) -> bool {
 #[cold]
 #[inline(never)]
 fn parse_copy<'a, F: Coloured>(input: &'a [u8], head: F::Head, out: &mut dyn FieldSink<'a>) {
-    match stripped(input) {
+    match without_codes::<F>(input, head) {
         Some(clean) => F::read::<Copied>(&clean, head, out),
         None => F::read::<Lent>(input, head, out),
     }
@@ -356,14 +380,28 @@ fn parse_checked<'a, F: Coloured>(
     Ok(Parsed::Done)
 }
 
-/// The first [`HEADER_MAX`] bytes of `record` read with its control sequences
+/// What `look` makes of the [`header_window`] of `record`, of 1 KiB and then
+/// four times as much until it takes the header or the window is [`HEADER_MAX`].
+/// So a look at a short header copies no more than 1 KiB.
+fn in_window<T>(record: &[u8], look: impl Fn(&[u8]) -> Look<T>) -> Look<T> {
+    let mut cap = 1024;
+    loop {
+        let seen = look(&header_window(record, cap));
+        if seen.is_ok() || cap >= HEADER_MAX {
+            return seen;
+        }
+        cap *= 4;
+    }
+}
+
+/// The first `cap` bytes of `record` read with its control sequences
 /// out, borrowed when it holds none there. The sequences met up to the end of
 /// that stretch total at most [`HEADER_MAX`] bytes, and the window ends where
 /// the first one that takes it past that begins. So it is made of at most
 /// twice that as written, and the walk reads no more.
-pub(super) fn header_window(record: &[u8]) -> Cow<'_, [u8]> {
+pub(super) fn header_window(record: &[u8], cap: usize) -> Cow<'_, [u8]> {
     let record = &record[..record.len().min(2 * HEADER_MAX)];
-    let (mut end, mut at, mut removed) = (record.len().min(HEADER_MAX), 0, 0);
+    let (mut end, mut at, mut removed) = (record.len().min(cap), 0, 0);
     while let Some(esc) = record
         .get(at..end)
         .and_then(|rest| memchr(ESC, rest))
@@ -399,7 +437,7 @@ pub(super) fn locate_all<F: Coloured>(input: &[u8]) -> Option<Vec<Range<usize>>>
         Plan::Plain(head) => Some(F::locate(input, head)),
         Plan::Copy(head, clean) => {
             let spans = F::locate(&clean, head);
-            let gaps = Gaps::of(input);
+            let gaps = Gaps::of(&input[..coded_len::<F>(input, head)]);
             Some(spans.into_iter().map(|span| gaps.span(span)).collect())
         }
         Plan::No | Plan::Malformed { .. } => None,
@@ -501,8 +539,19 @@ pub(super) fn colourings(rec: &[u8], attrs_at: usize) -> Vec<(&'static str, Vec<
     ]
 }
 
-/// What `header` makes of `line`, with a control sequence put before each byte
-/// of it in turn and at its end except inside the `marker` that opens it, is
+/// Where a test puts a control sequence in a line of `len` bytes, outside the
+/// `marker` that opens it: before each byte and at the end of a short line, else
+/// near both ends, near the cap and at every 251st byte.
+#[cfg(test)]
+fn places(len: usize, marker: usize) -> impl Iterator<Item = usize> {
+    let near = move |at: usize| at <= 64 || at + 64 >= len || at.abs_diff(HEADER_MAX) <= 64;
+    (0..=len).filter(move |&at| {
+        (at == 0 || at >= marker) && (len <= 1024 || near(at) || at.is_multiple_of(251))
+    })
+}
+
+/// What `header` makes of `line`, with a control sequence put at each of its
+/// [`places`], is
 /// what the format's look makes of the line's [`header_window`], whether
 /// `header` reads the line as written or the window.
 #[cfg(test)]
@@ -518,10 +567,10 @@ where
     }
 
     for code in [&b""[..], b"\x1b[1m", b"\x1b[0;31m\x1b[K"] {
-        for at in (0..=line.len()).filter(|&at| at == 0 || at >= marker) {
+        for at in places(line.len(), marker) {
             let coded = [&line[..at], code, &line[at..]].concat();
             let want = if after_codes_capped(&coded).starts_with(F::MARKER) {
-                match F::look::<false>(&header_window(&coded)) {
+                match F::look::<false>(&header_window(&coded, HEADER_MAX)) {
                     Ok(head) => Seen::Found(head),
                     Err(Stop::Malformed { offset, reason }) => {
                         Seen::Malformed(unstripped_offset(&coded, offset), reason)
@@ -562,9 +611,9 @@ pub(super) fn read_outcome(
     (ended, fields.collect())
 }
 
-/// `line` with a control sequence put before each byte of it in turn, and at
-/// its end, except inside the `marker` that opens it: every one reads as `line`
-/// does, and the parser's signature takes each one if it takes `line`.
+/// `line` with a control sequence put at each of its [`places`] in turn: every
+/// one reads as `line` does, and the parser's signature takes each one if it
+/// takes `line`.
 #[cfg(test)]
 pub(super) fn assert_codes_change_nothing(
     parser: &dyn crate::sub::parser::parse::Parser,
@@ -573,7 +622,7 @@ pub(super) fn assert_codes_change_nothing(
 ) {
     let want = read_outcome(parser, line);
     for code in [&b"\x1b[1m"[..], b"\x1b[0;31m\x1b[K"] {
-        for at in (0..=line.len()).filter(|&at| at == 0 || at >= marker) {
+        for at in places(line.len(), marker) {
             let coloured = [&line[..at], code, &line[at..]].concat();
             let shown = String::from_utf8_lossy(&coloured)
                 .escape_debug()
