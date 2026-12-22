@@ -15,6 +15,7 @@
 //! levels, is the caller's to bound.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fmt::Write as _;
 
@@ -321,18 +322,15 @@ impl Scrubber {
                         .collect();
                     renamed |= !moved.is_empty();
                     // A member's path keeps the key it had, as count_renames read it.
-                    let mut was: Vec<(String, String)> = Vec::new();
+                    let mut was: HashMap<String, String> = HashMap::new();
                     for (new, value, old) in moved {
                         if self.names_scoped() {
-                            was.push((new.clone(), old));
+                            was.insert(new.clone(), old);
                         }
                         map.insert(new, value);
                     }
                     todo.extend(map.iter_mut().map(|(k, c)| {
-                        let old = was.iter().find(|(new, _)| new == k);
-                        let key = old.map_or(Cow::Borrowed(k.as_str()), |(_, old)| {
-                            Cow::Owned(old.clone())
-                        });
+                        let key = was.remove(k).map_or(Cow::Borrowed(k.as_str()), Cow::Owned);
                         (c, depth + 1, Some(key))
                     }));
                 }
