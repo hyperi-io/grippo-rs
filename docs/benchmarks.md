@@ -92,19 +92,19 @@ Under 2% slower, it ships. From 2% to 5%, it has to pay for itself. Over 5%, rew
 
 `scripts/how_fast.py` runs each job on grippo and on what a developer would otherwise write or pull in, as `instructions:u` an iteration. A row is one rule, format or input run both ways and it counts when both return the same result. The figure is the geometric mean, the fair average for ratios, of the other code's instructions over grippo's across a job's rows. A ratio over 1 means grippo takes fewer instructions.
 
-Counted on a bench host (an Intel Core i7-1255U, one core pinned), release build with fat LTO, `x86-64-v3` and PCLMULQDQ, no PGO or BOLT, 5 repeats, 19 Dec 2026, revision ed2658bc1. 329 of 332 pairs count. The three left out are two logfmt pairs, where the alternative does less work, and the address list's `names` row, where the hand matcher counts 255.255.255.255 as unicast and the `network_direction` docs exclude it. [Where alternatives win](performance.md#where-alternatives-win) has the rows where grippo takes more instructions and the cycles cross-check.
+Counted on a bench host (an Intel Core i7-1255U, one core pinned), release build with fat LTO, `x86-64-v3` and PCLMULQDQ, no PGO or BOLT, 5 repeats, 21 Dec 2026, revision c36757800. 360 of 363 pairs count. The three left out are two logfmt pairs, where the alternative does less work, and the address list's `names` row, where the hand matcher counts 255.255.255.255 as unicast and the `network_direction` docs exclude it. [Where alternatives win](performance.md#where-alternatives-win) has the rows where grippo takes more instructions and the cycles cross-check.
 
 | Job | What you'd use | grippo, N times fewer instructions on average | Rows | Slowest row |
 | --- | --- | --- | --- | --- |
-| Run a grok pattern | regex 1.13.2, captures | 2.60 | 12 | syslog late miss (1.06) |
-| Run a grok pattern | regex 1.13.2, captures_read with locations reused | 2.31 | 12 | syslog late miss (1.02) |
+| Run a grok pattern | regex 1.13.2, captures | 2.59 | 12 | syslog late miss (1.06) |
+| Run a grok pattern | regex 1.13.2, captures_read with locations reused | 2.30 | 12 | syslog late miss (1.02) |
 | Run a grok pattern | grok 2.4.1 (Oniguruma) | 20.3 | 12 | syslog hit (1.59) |
-| Run a stock grok pattern, anchored | regex 1.13.2, captures | 3.66 | 9 | syslog_anchored late miss (1.78) |
-| Run a stock grok pattern, anchored | regex 1.13.2, captures_read with locations reused | 2.78 | 9 | syslog_anchored late miss (1.21) |
-| Run a stock grok pattern, anchored | grok 2.4.1 (Oniguruma) | 38.3 | 9 | firewall_anchored hit (3.96) |
-| Run a grok pattern list | regex 1.13.2 engine, one regex a pattern, captures reused | 2.30 | 2 | grippo-miss vs regex-miss (2.17) |
+| Run a stock grok pattern, anchored | regex 1.13.2, captures | 3.61 | 9 | syslog_anchored late miss (1.53) |
+| Run a stock grok pattern, anchored | regex 1.13.2, captures_read with locations reused | 2.74 | 9 | syslog_anchored late miss (1.05) |
+| Run a stock grok pattern, anchored | grok 2.4.1 (Oniguruma) | 37.8 | 9 | firewall_anchored hit (3.95) |
+| Run a grok pattern list | regex 1.13.2 engine, one regex a pattern, captures reused | 2.30 | 2 | grippo-miss vs regex-miss (2.16) |
 | Run a stock grok pattern, anchored | regex 1.13.2 engine, one regex a pattern, captures reused | 4.97 | 2 | rfc5424 vs regex-5424 (4.95) |
-| Match a regex | regex 1.13.2 | 1.75 | 18 | is-match vs is-match-regex (1.01) |
+| Match a regex | regex 1.13.2 | 1.80 | 18 | captures-regex-tier vs captures-regex-tier-regex (1.01) |
 | Find any of a word list | regex 1.13.2 | 2.28 | 43 | find-iter-set-32-regex-tier vs find-iter-set-32-regex-tier-regex (0.99) |
 | Find any of a word list | aho-corasick 1.1.5, default match kind | 1.90 | 20 | find-iter-set-32-clustered-lines vs find-iter-set-32-clustered-lines-ac (1.11) |
 | Find any of a word list | aho-corasick 1.1.5, leftmost-first | 2.17 | 20 | find-iter-set-12-hit-lines vs find-iter-set-12-hit-lines-ac-lf (1.27) |
@@ -116,27 +116,28 @@ Counted on a bench host (an Intel Core i7-1255U, one core pinned), release build
 | Parse a timestamp | chrono 0.4.46 (items) | 5.46 | 3 | splunk_n/grippo-percent-n vs splunk_n/chrono-0.4.46-items (4.50) |
 | Parse a timestamp | chrono 0.4.46 (items+chrono-tz-0.10.4) | 3.66 | 1 | ymd_hms_sydney/grippo-java vs ymd_hms_sydney/chrono-0.4.46-items+chrono-tz-0.10.4 (3.66) |
 | Parse a timestamp | httpdate 1.0.4 | 2.48 | 1 | http_date/grippo-rfc2822 vs http_date/httpdate-1.0.4 (2.48) |
-| Read CSV | csv 1.4.0 | 5.26 | 1 | grippo vs csv (5.26) |
+| Read CSV | csv 1.4.0 | 5.51 | 1 | grippo vs csv (5.51) |
 | Read logfmt | a hand-written byte loop, same fields | 1.30 | 1 | grippo vs split-sink (1.30) |
-| Read key=value pairs | a hand-written byte loop | 1.79 | 1 | pairs vs split-sink (1.79) |
+| Read key=value pairs | a hand-written byte loop | 1.78 | 1 | pairs vs split-sink (1.78) |
 | Read W3C log lines | a hand-written split loop | 1.04 | 1 | grippo vs split (1.04) |
-| Read W3C log lines | csv 1.4.0 | 14.4 | 1 | grippo vs csv (14.36) |
+| Read W3C log lines | csv 1.4.0 | 14.4 | 1 | grippo vs csv (14.35) |
 | Read an HTTP message | httparse 1.10.1 | 1.18 | 1 | grippo vs httparse (1.18) |
 | Read an INI file | configparser 3.3.1 | 1.00 | 1 | grippo vs configparser (1.00) |
 | Read a TOML file | toml 1.2.3 | 1.01 | 1 | grippo vs toml (1.01) |
-| Read MessagePack | rmpv 1.3.1 | 1.03 | 1 | grippo vs rmpv (1.03) |
+| Read MessagePack | rmpv 1.3.1 | 1.02 | 1 | grippo vs rmpv (1.02) |
 | Read protobuf (OTLP logs) | prost-reflect 0.16.5 | 1.01 | 1 | grippo vs prost-reflect (1.01) |
 | Read a user agent | ua-parser 0.2.2 | 1.22 | 3 | grippo/device vs ua_parser/device (0.96) |
 | Write parsed fields as JSON | serde_json 1.0.157 Value built by hand | 3.51 | 3 | mid-grippo vs mid-hand (3.01) |
-| Split a stream into records | a hand-written memchr loop | 0.98 (grippo does more) | 4 | lf-each-reuse vs lf-memchr (0.73) |
-| Split a stream into records | a hand-written count loop with the receiver's checks | 0.98 (grippo does more) | 2 | counted-each-reuse vs counted-hand-checked (0.72) |
-| Split a stream into records | a hand-written RS split, each value parsed by sonic-rs | 2.76 | 2 | seq-each-reuse vs seq-split-sonic (2.55) |
-| Split a stream into records | a hand-written bracket count | 9.63 | 2 | concat-reuse vs concat-hand (9.04) |
-| Split a stream into records | serde_json 1.0.157 | 5.43 | 4 | concat-reuse vs concat-serde (3.63) |
-| Split a stream into records | rmp-serde 1.3.1 | 2.83 | 3 | split-reuse vs rmp-serde (1.86) |
-| Split a stream into records | a hand-written marker walk on rmp 0.8.15 | 0.77 (grippo does more) | 2 | split-each-reuse vs marker (0.58) |
-| Pick the first of 986 CEL rules that matches | two sonic-rs 0.5.12 reads and a HashMap lookup, hand-written | 1.68 | 24 | set/swapped_miss vs hand/swapped_miss (1.14) |
-| Filter JSON records with a CEL expression | sonic-rs 0.5.12 reads, hand-written | 1.97 | 23 | num/lowered vs num/hand (1.12) |
+| Split a stream into records | a hand-written memchr loop | 0.91 (grippo does more) | 6 | lf-ndjson-each-reuse vs lf-ndjson-memchr (0.56) |
+| Split a stream into records | a hand-written count loop with the receiver's checks | 0.98 (grippo does more) | 2 | counted-each-reuse vs counted-hand-checked (0.73) |
+| Split a stream into records | a hand-written RS split, each value parsed by sonic-rs | 3.42 | 2 | seq-each-reuse vs seq-split-sonic (2.81) |
+| Split a stream into records | a hand-written bracket count | 7.27 | 2 | concat-reuse vs concat-hand (6.06) |
+| Split a stream into records | serde_json 1.0.157 | 5.98 | 4 | concat-reuse vs concat-serde (3.72) |
+| Split a stream into records | rmp-serde 1.3.1 | 2.83 | 3 | split-reuse vs rmp-serde (1.87) |
+| Split a stream into records | a hand-written marker walk on rmp 0.8.15 | 0.78 (grippo does more) | 2 | split-each-reuse vs marker (0.59) |
+| Pick the first of 986 CEL rules that matches | two sonic-rs 0.5.12 reads and a HashMap lookup, hand-written | 1.74 | 24 | set/wide_split vs hand/wide_split (1.18) |
+| Filter JSON records with a CEL expression | sonic-rs 0.5.12 reads, hand-written | 2.12 | 26 | eq1/lowered/ecs_fault vs eq1/hand/ecs_fault (0.99) |
+| Filter JSON records with a CEL expression | the cel 0.16.1 crate's interpreter | 7.53 | 26 | eq1/lowered/ecs_fault vs eq1/cel/ecs_fault (1.06) |
 | Test an address against a list of networks | a hand-written matcher (std predicates, CIDR parsed each call) | 11.9 | 2 | set/typical vs hand/typical (1.70) |
 | Read a decimal number | std `str::parse::<u64>` | 1.73 | 8 | kernel/4 vs std/4 (1.22) |
 | Read a decimal number | std parse of a trimmed Content-Length | 1.75 | 4 | http/4 vs http-std/4 (1.71) |
@@ -927,7 +928,7 @@ A filter runs whole, field reads included, three ways: grippo's lowered checks, 
 | four forms: `==`, `startsWith`, `contains`, `>` | small, hit | 398 | 19,280 | |
 | | large, late | 1,387 | 20,636 | |
 
-That interpreter column builds the cel context's standard library for every record. Built once, as the cel crate's README builds it, the interpreter takes 190 to 2,050 ns a record and the lowered filter is 2.5 to 24.5 times as fast (21 Dec 2026, bench host, `instr_one` and `instr_set`, 2.2 to 17.4 times fewer instructions). In the table above, on the large record they run 15 to 18 times as fast, because finding `event` past 60 fields costs the same whichever runs the compare. In time a lowered `==` costs 1.1 to 1.2 times the hand-written one. Against the 30 Nov table on cel 0.14.5, the interpreter rows cost 1.7 to 2.0 times as much and the lowered rows 2 to 38% less.
+That interpreter column builds the cel context's standard library for every record. Built once, as the cel crate's README builds it, the interpreter takes 190 to 2,050 ns a record and the lowered filter is 2.5 to 24.5 times as fast (21 Dec 2026, bench host, `instr_one` and `instr_set`, 2.1 to 17.4 times fewer instructions, and 1.1 on a record cut off partway). In the table above, on the large record they run 15 to 18 times as fast, because finding `event` past 60 fields costs the same whichever runs the compare. In time a lowered `==` costs 1.1 to 1.2 times the hand-written one. Against the 30 Nov table on cel 0.14.5, the interpreter rows cost 1.7 to 2.0 times as much and the lowered rows 2 to 38% less.
 
 986 filters as one `ProgramSet` answer in 623 to 647 ns a record. Run one by one they take 67 to 73 us when the match comes last or never, and 70 ns when the first filter matches.
 

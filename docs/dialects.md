@@ -151,6 +151,9 @@ It refuses, by name:
 - the legacy octal and identity escapes of the web-compatibility rules, and `\k` with no named group.
 - an interval with its bounds backwards or past 1000, and a lone `{` under `u`.
 - a group repeated more than once that can match empty. JavaScript rejects an iteration that matches nothing and backtracks into a longer one, which the regex engines don't.
+- an optional group that tries empty before a longer match, such as `(?:|a)?`.
+- a capture that an iteration of its repeat may leave unset, one in a lookaround included, and an optional group with a capture that can match empty, such as `(a*)?`. JavaScript clears a group's captures at each iteration, and the regex engines keep the last one.
+- a group that holds a capture and repeats zero times (`{0}`).
 - a quantifier after an anchor or lookaround, a class range ending in `\d`, a `-` after a class, the modifiers `(?i:...)` and a group name used twice.
 - a backreference inside a lookbehind, one under `i`, and a capture group inside a lookbehind. Any other backreference is read only when its group has always taken part by then, since JavaScript matches the empty string for one that hasn't and the backtracking tier fails.
 - `\b` under both `i` and `u`, as JavaScript then counts U+017F and U+212A as word characters.

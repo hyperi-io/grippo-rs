@@ -17,9 +17,9 @@ The README summary rounds those ratios into CPU savings by job:
 | --- | --- |
 | Grok patterns | about 3x less than regex, over 20x less than the grok crate |
 | Regex and word lists | about 2x less CPU than regex and aho-corasick |
-| Timestamps | 2x to 3x less CPU than jiff and chrono |
+| Timestamps | 2x to 3.5x less CPU than jiff and chrono |
 | Log formats and streams | up to 14x less CPU than csv and serde_json |
-| CEL filters | about 2x less CPU than hand-written filter code |
+| CEL filters | about 7.5x less CPU than the cel crate's interpreter |
 
 <details>
 <summary>Instruction savings by job and alternative, largest first</summary>
@@ -56,7 +56,7 @@ Jobs where a hand-written loop does less work than grippo, such as framing one r
 
 ## Grok
 
-A grok pattern takes about 2.6 times fewer instructions than the regex crate's `captures` and about 20 times fewer than the grok crate. A stock format in its anchored spelling (`^%{NAME}$`) runs as compiled code and takes about 3.7 times fewer than `captures` and 38 times fewer than the grok crate. A list of grok patterns takes about 2.3 times fewer than one regex a pattern.
+A grok pattern takes about 2.6 times fewer instructions than the regex crate's `captures` and about 20 times fewer than the grok crate. A stock format in its anchored spelling (`^%{NAME}$`) runs as compiled code and takes about 3.6 times fewer than `captures` and 38 times fewer than the grok crate. A list of grok patterns takes about 2.3 times fewer than one regex a pattern.
 
 Compiled stock formats beat a DFA in front of PCRE2-JIT on a hit. PCRE2-JIT run alone beats them on a hit, and on a late miss for the firewall deny line. See [the PCRE2-JIT comparison](benchmarks.md#compiled-stock-formats-against-pcre2-jit).
 
@@ -92,11 +92,11 @@ On CLF log timestamps grippo takes about 6 times fewer instructions than jiff, a
 
 ## Formats
 
-CSV takes about 5 times fewer instructions than the csv crate, W3C log lines about 14 times fewer (and level with a hand-written split), and HTTP headers without a body 1.2 times fewer than httparse. INI, TOML, MessagePack and protobuf stay within 3% of the crates they wrap. The key=value parser takes multi-byte delimiters (`a::1 | b::2`), and the syslog reader's Cisco forms are off by default because they cost extra instructions when switched on. See [formats over the crates they wrap](benchmarks.md#formats-over-the-crates-they-wrap).
+CSV takes about 5.5 times fewer instructions than the csv crate, W3C log lines about 14 times fewer (and level with a hand-written split), and HTTP headers without a body 1.2 times fewer than httparse. INI, TOML, MessagePack and protobuf stay within 3% of the crates they wrap. The key=value parser takes multi-byte delimiters (`a::1 | b::2`), and the syslog reader's Cisco forms are off by default because they cost extra instructions when switched on. See [formats over the crates they wrap](benchmarks.md#formats-over-the-crates-they-wrap).
 
 ## Stream splits against hand-written code
 
-In chunks of 320 records, `frame_each` (which hands each record to a closure rather than filling a `Vec`) takes 1.2 to 1.35 times fewer instructions than a hand-written loop for LF, NUL and checked octet-counted framing, and 3% fewer than a MessagePack marker walk. MessagePack through `frame`, which fills a `Vec`, takes more than the marker walk. The JSON splits take about 5.4 times fewer instructions than serde_json, and MessagePack about 2.8 times fewer than rmp-serde. One record at a time a hand loop does less, [under where alternatives win](#where-alternatives-win). See [stream splits against hand-written code](benchmarks.md#stream-splits-against-hand-written-code).
+In chunks of 320 records, `frame_each` (which hands each record to a closure rather than filling a `Vec`) takes 1.2 to 1.35 times fewer instructions than a hand-written loop for LF, NUL and checked octet-counted framing, and 3% fewer than a MessagePack marker walk. MessagePack through `frame`, which fills a `Vec`, takes more than the marker walk. The JSON splits take about 6 times fewer instructions than serde_json, and MessagePack about 2.8 times fewer than rmp-serde. One record at a time a hand loop does less, [under where alternatives win](#where-alternatives-win). See [stream splits against hand-written code](benchmarks.md#stream-splits-against-hand-written-code).
 
 ## Against ripgrep
 
@@ -135,7 +135,7 @@ Grok
 Formats and streams
 
 - One record at a time through `frame_each`, grippo takes about 1.3 to 1.4 times the instructions of a hand-written LF, NUL or checked octet-counting loop, and about 1.7 times a MessagePack marker walk. NDJSON lines of about 560 bytes, one a call, take about 1.8 times a `memchr` loop. The cap, `\r` and byte order mark checks cost about 6 instructions a call. Most of the rest is finding the plan's kernel and the state on entry, about 35 a call, and MessagePack running its general scanner. Per record, grippo ties or wins.
-- NDJSON lines averaging about 510 bytes, 320 a call, take about 1.05 times the instructions of a hand-written `memchr` loop that sums their lengths through `frame`, which fills a `Vec`, and the same as a `memchr` loop that fills a `Vec` too. Through `frame_each` they take 0.91 times. On x86_64 a buffer whose first line is 256 bytes or more is searched 256 bytes a test, and shorter lines such as syslog's are masked 64 bytes a block. aarch64 masks every line 64 bytes a block.
+- NDJSON lines averaging about 510 bytes, 320 a call, take about 1.05 times the instructions of a hand-written `memchr` loop that sums their lengths through `frame`, which fills a `Vec`, and the same as a `memchr` loop that fills a `Vec` too. Through `frame_each` they take 0.98 times. On x86_64 a buffer whose first line is 256 bytes or more is searched 256 bytes a test, and shorter lines such as syslog's are masked 64 bytes a block. aarch64 masks every line 64 bytes a block.
 - On arm64, the LF split takes about 1.2 times the instructions of a hand-written `memchr` loop, on short syslog lines and on NDJSON lines alike. NEON has no movemask, so each 64-byte block's mask takes pairwise adds.
 - A device read takes about 4% more instructions than ua-parser.
 - Protobuf against prost-reflect takes about 6% more cycles and 1% fewer instructions.
