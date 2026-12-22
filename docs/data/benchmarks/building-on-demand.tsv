@@ -12,7 +12,7 @@ subject	baseline	value	unit
 64 words, 64 KiB	aho-corasick	3.80M	instructions
 256 words, one line	grippo	1.52M	instructions
 256 words, one line	aho-corasick	1.57M	instructions
-PCRE kv regex, one firewall line	grippo	763K	instructions
-PCRE kv regex, one firewall line	aho-corasick	regex crate: 443K	instructions
-PCRE list regex, one line	grippo	575K	instructions
-PCRE list regex, one line	aho-corasick	regex crate: 879K	instructions
+PCRE kv regex, one firewall line	grippo	352K	instructions
+PCRE kv regex, one firewall line	regex crate	441K	instructions
+PCRE list regex, one line	grippo	290K	instructions
+PCRE list regex, one line	regex crate	280K	instructions

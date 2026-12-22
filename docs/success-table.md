@@ -10,6 +10,21 @@ Before is 0.4.0 and after is 0.5.0. A row is `faster` or `slower` past 2% and `s
 
 **0.5.0 takes fewer instructions than 0.4.0 on 809 of 1,782 rows, within 2% of them on 902 and more than 2% more on 71. 52 rows still cost more instructions than the alternative a developer would use.**
 
+The regex arms on this page ran with a full DFA the regex crate leaves off by default. Counted again on its default features (22 Dec 2026, revision a4bcec2e4), eight rows change sides. The count of 52 and the verdicts below are from the first run.
+
+| Row | grippo 0.5.0 | regex, full DFA | regex, default features | grippo against the default |
+| --- | --- | --- | --- | --- |
+| build-pcre-list | 538,296 | 875,614 | 241,833 | loses by 122.6% |
+| cold-pcre-list | 574,646 | 879,497 | 279,560 | loses by 105.6% |
+| instr_ua/user_agent | 28,869 | 31,642 | 27,808 | loses by 3.8% |
+| find-iter-regex-tier | 23,359 | 23,548 | 22,753 | loses by 2.7% |
+| captures-iter-regex-tier | 23,342 | 23,679 | 22,881 | loses by 2.0% |
+| x-pcre-line-end-lazy-for | 966 | 1,073 | 952 | loses by 1.4% |
+| x-pcre-line-end-list-for | 3,147 | 3,136 | 3,181 | no longer loses |
+| is-match | 611 | 610 | 646 | no longer loses |
+
+grippo now builds the comma list in 246K instructions. [Building on demand](benchmarks.md#building-on-demand) has the figure for a build and one line.
+
 406 rows have no 0.4.0 figure (new in 0.5.0, or the 0.4.0 arm can't run) and 115 `instr_time` arms have no 0.5.0 one because their crate versions changed. The d set bench isn't in the 0.5.0 tree so it has no rows. [Slower than 0.4.0](#slower-than-040) lists the 71 rows that cost more.
 
 A row counts as faster or slower when its instruction count moves past 2% between 0.4.0 and 0.5.0. The median is the middle row's change, and a negative figure is fewer instructions.

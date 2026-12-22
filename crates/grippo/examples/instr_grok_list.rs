@@ -63,9 +63,7 @@ use grippo::field::Edge;
 use grippo::grok::{Dialect, Grok, Library, expand};
 use grippo::parse::{Parsed, Parser};
 use grippo_testkit::corpus;
-use regex_automata::meta::Regex;
-use regex_automata::util::captures::Captures;
-use regex_automata::{Input, PatternID};
+use regex::bytes::{CaptureLocations, Regex};
 #[path = "common/cold.rs"]
 mod cold;
 #[path = "common/count.rs"]
@@ -95,15 +93,29 @@ fn grok() -> Grok {
         .unwrap()
 }
 
+/// The groups of `regex` that have a name.
+fn named(regex: &Regex) -> impl Iterator<Item = usize> {
+    let names = regex.capture_names().enumerate();
+    names.filter_map(|(g, name)| name.map(|_| g))
+}
+
+/// The bytes the last match gave `groups`.
+fn group_bytes(caps: &CaptureLocations, groups: impl Iterator<Item = usize>) -> u64 {
+    groups
+        .filter_map(|g| caps.get(g))
+        .map(|(start, end)| (end - start) as u64)
+        .sum()
+}
+
 /// Each pattern as the regex crate runs it, with its captures.
-fn regexes() -> Vec<(Regex, Captures)> {
+fn regexes() -> Vec<(Regex, CaptureLocations)> {
     let library = Library::default();
     PATTERNS
         .iter()
         .map(|p| {
             let expanded = expand(p, &library, Dialect::Rust).unwrap();
             let regex = Regex::new(&Edge::relaxed(&expanded.regex)).unwrap();
-            let caps = regex.create_captures();
+            let caps = regex.capture_locations();
             (regex, caps)
         })
         .collect()
@@ -164,13 +176,8 @@ fn regex(misses: bool) -> Iteration {
     Box::new(move |i| {
         let line = &lines[i % lines.len()];
         for (n, (regex, caps)) in regexes.iter_mut().enumerate() {
-            regex.search_captures(&Input::new(line), caps);
-            if caps.is_match() {
-                let bytes: usize = (1..caps.group_len())
-                    .filter_map(|g| caps.get_group(g))
-                    .map(|s| s.len())
-                    .sum();
-                return bytes as u64 + n as u64 + 1;
+            if regex.captures_read(caps, line).is_some() {
+                return group_bytes(caps, 1..caps.len()) + n as u64 + 1;
             }
         }
         0
@@ -245,14 +252,10 @@ fn regex_5424(sd: bool) -> Iteration {
 fn regex_5424_on(lines: &'static [Vec<u8>]) -> Iteration {
     let expanded = expand(RFC5424, &Library::default(), Dialect::Rust).unwrap();
     let regex = Regex::new(&Edge::relaxed(&expanded.regex)).unwrap();
-    let mut caps = regex.create_captures();
+    let mut caps = regex.capture_locations();
     Box::new(move |i| {
-        regex.search_captures(&Input::new(&lines[i % lines.len()]), &mut caps);
-        let bytes: usize = (1..caps.group_len())
-            .filter_map(|g| caps.get_group(g))
-            .map(|s| s.len())
-            .sum();
-        bytes as u64 + u64::from(caps.is_match())
+        let matched = regex.captures_read(&mut caps, &lines[i % lines.len()]);
+        matched.map_or(0, |_| group_bytes(&caps, 1..caps.len()) + 1)
     })
 }
 
@@ -344,15 +347,10 @@ fn single(pattern: &'static str, line: &'static [u8]) -> Iteration {
     })
 }
 
-/// The bytes of `regex`'s `named` groups on `line`, and whether it matched.
-fn named_bytes(regex: &Regex, named: &[usize], caps: &mut Captures, line: &[u8]) -> (bool, u64) {
-    regex.search_captures(&Input::new(line), caps);
-    let bytes: usize = named
-        .iter()
-        .filter_map(|&g| caps.get_group(g))
-        .map(|s| s.len())
-        .sum();
-    (caps.is_match(), bytes as u64)
+/// The bytes of `regex`'s `named` groups on `line` and one for the match, 0 for a miss.
+fn named_bytes(regex: &Regex, named: &[usize], caps: &mut CaptureLocations, line: &[u8]) -> u64 {
+    let matched = regex.captures_read(caps, line);
+    matched.map_or(0, |_| group_bytes(caps, named.iter().copied()) + 1)
 }
 
 /// [`single`] on the regex crate: the bytes of every named group, and one for a match.
@@ -360,11 +358,8 @@ fn named_bytes(regex: &Regex, named: &[usize], caps: &mut Captures, line: &[u8])
 fn single_regex(pattern: &'static str, line: &'static [u8]) -> Iteration {
     let expanded = expand(pattern, &Library::default(), Dialect::Rust).unwrap();
     let regex = Regex::new(&Edge::relaxed(&expanded.regex)).unwrap();
-    let mut caps = regex.create_captures();
-    let info = caps.group_info().clone();
-    let named: Vec<usize> = (1..info.group_len(PatternID::ZERO))
-        .filter(|&g| info.to_name(PatternID::ZERO, g).is_some())
-        .collect();
+    let mut caps = regex.capture_locations();
+    let named: Vec<usize> = named(&regex).collect();
     let grok = Grok::builder("single").pattern(pattern).build().unwrap();
     let mut out = Collect::default();
     let done = grok.parse(line, &mut out).unwrap() == Parsed::Done;
@@ -376,10 +371,7 @@ fn single_regex(pattern: &'static str, line: &'static [u8]) -> Iteration {
         theirs,
         "{pattern}: grok and the regex crate disagree"
     );
-    Box::new(move |_| {
-        let (matched, bytes) = named_bytes(&regex, &named, &mut caps, line);
-        bytes + u64::from(matched)
-    })
+    Box::new(move |_| named_bytes(&regex, &named, &mut caps, line))
 }
 
 /// Every case of `benches/grok.rs` on each of its lines, on grok and the regex crate.
@@ -425,23 +417,17 @@ fn expanded(patterns: &[&str]) -> Vec<&'static str> {
 /// Every regex of `texts` built, then each searched in turn until one matches `line`: the bytes
 /// of its named groups and the place of the pattern that matched, as grok's fields and win sum.
 fn build_and_search(texts: &[&str], line: &[u8]) -> Option<u64> {
-    let mut regexes: Vec<(Regex, Captures)> = texts
+    let mut regexes: Vec<(Regex, CaptureLocations)> = texts
         .iter()
         .map(|t| {
             let regex = Regex::new(t).unwrap();
-            let caps = regex.create_captures();
+            let caps = regex.capture_locations();
             (regex, caps)
         })
         .collect();
     for (n, (regex, caps)) in regexes.iter_mut().enumerate() {
-        regex.search_captures(&Input::new(line), caps);
-        if caps.is_match() {
-            let bytes: usize = (1..caps.group_len())
-                .filter(|&g| caps.group_info().to_name(PatternID::ZERO, g).is_some())
-                .filter_map(|g| caps.get_group(g))
-                .map(|s| s.len())
-                .sum();
-            return Some(bytes as u64 + n as u64 + 1);
+        if regex.captures_read(caps, line).is_some() {
+            return Some(group_bytes(caps, named(regex)) + n as u64 + 1);
         }
     }
     None
@@ -466,19 +452,13 @@ fn regex_fields(patterns: &[&str], line: &[u8]) -> Option<(Vec<(String, Vec<u8>)
     patterns.iter().enumerate().find_map(|(n, pattern)| {
         let expanded = expand(pattern, &library, Dialect::Rust).unwrap();
         let regex = Regex::new(&Edge::relaxed(&expanded.regex)).unwrap();
-        let mut caps = regex.create_captures();
-        regex.search_captures(&Input::new(line), &mut caps);
-        if !caps.is_match() {
-            return None;
-        }
-        let mut fields: Vec<(String, Vec<u8>)> = (1..caps.group_len())
-            .filter_map(|g| {
-                let name = caps.group_info().to_name(PatternID::ZERO, g)?;
+        let caps = regex.captures(line)?;
+        let mut fields: Vec<(String, Vec<u8>)> = regex
+            .capture_names()
+            .flatten()
+            .filter_map(|name| {
                 let capture = &expanded.captures[name.strip_prefix('g')?.parse::<usize>().ok()?];
-                Some((
-                    capture.field.clone(),
-                    line[caps.get_group(g)?.range()].to_vec(),
-                ))
+                Some((capture.field.clone(), caps.name(name)?.as_bytes().to_vec()))
             })
             .collect();
         fields.sort();
@@ -563,13 +543,10 @@ fn cold_stray_arms(arms: &mut Vec<Arm>) {
         let texts = expanded(&[RFC5424]);
         Box::new(move || {
             let regex = Regex::new(texts[0]).unwrap();
-            let mut caps = regex.create_captures();
+            let mut caps = regex.capture_locations();
             lines
                 .iter()
-                .map(|line| {
-                    regex.search_captures(&Input::new(line), &mut caps);
-                    u64::from(caps.is_match()) + 1
-                })
+                .map(|line| u64::from(regex.captures_read(&mut caps, line).is_some()) + 1)
                 .sum::<u64>()
         })
     });
@@ -653,17 +630,11 @@ fn foreign_arms(arms: &mut Vec<Arm>) {
         };
         let search = move |text: &'static str| {
             let regex = Regex::new(text).unwrap();
-            let mut caps = regex.create_captures();
-            let info = caps.group_info().clone();
-            let named: Vec<usize> = (1..info.group_len(PatternID::ZERO))
-                .filter(|&g| info.to_name(PatternID::ZERO, g).is_some())
-                .collect();
+            let mut caps = regex.capture_locations();
+            let named: Vec<usize> = named(&regex).collect();
             lines
                 .iter()
-                .map(|line| {
-                    let (matched, bytes) = named_bytes(&regex, &named, &mut caps, line);
-                    bytes + u64::from(matched)
-                })
+                .map(|line| named_bytes(&regex, &named, &mut caps, line))
                 .sum::<u64>()
         };
         let theirs = move || search(expanded(&[pattern])[0]);
