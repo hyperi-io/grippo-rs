@@ -39,8 +39,8 @@ The README summary rounds those ratios into CPU savings by job:
 | Split a stream into records | rmp-serde | 2.8x |
 | Run a grok pattern | regex `captures` | 2.6x |
 | Parse a timestamp | jiff | 2.3x |
-| Run a list of grok patterns | one regex a pattern | 2.3x |
 | Find any of a word list | a regex alternation | 2.3x |
+| Run a list of grok patterns | one regex a pattern | 2.3x |
 | Filter JSON records with a CEL expression | hand-written sonic-rs reads | 2.1x |
 | Find any of a word list | aho-corasick | 1.9x |
 | Match a regex | the regex crate | 1.8x |
@@ -124,20 +124,22 @@ An alternative still takes fewer instructions on a single-use regex build, on fr
 
 Regexes and word lists
 
-- A single-use PCRE-style key=value regex on one line costs more to build and search than the regex crate does ([building on demand](benchmarks.md#building-on-demand)).
+- A PCRE-style comma-list regex built and run on one line takes 3.6% more instructions than the regex crate, and 1.6% more to build alone ([building on demand](benchmarks.md#building-on-demand)).
+- A pattern that stays on the regex engine takes 2.7% more than the regex crate through `find_iter` and 2.0% more through `captures_iter` (`find-iter-regex-tier`, `captures-iter-regex-tier`).
+- A lazy PCRE-dialect pattern ending in `$` takes 2.0% more than the regex crate (`x-pcre-line-end-lazy-for`).
 - Two word-list rows trail the regex crate by under 1%.
 
 Grok
 
-- A short job over lines only the regex can read takes more instructions than the regex crate. `cold-5424-stray` builds `^%{SYSLOG5424LINE}$` and reads 64 lines that end in a byte that isn't UTF-8. It takes 7.21M instructions against 5.45M for the regex crate, down from 40.4M when the needs tables built on the 33rd line.
-- The rest is the regex's own DFA. The count jumps 4.1M between 16 and 32 lines where it buys it, and each line before that takes about 56K against about 35K after. The same lines in a loop (`rfc5424-stray`) take 34,733 instructions a line against 34,595. Buying the lazy DFA before the dense one left the count within 0.1% from 8 to 20,000 lines.
+- A short job over lines only the regex can read takes more instructions than the regex crate. `cold-5424-stray` builds `^%{SYSLOG5424LINE}$` and reads 64 lines that end in a byte that isn't UTF-8. It takes 6.83M instructions against 5.43M for the regex crate, down from 40.4M when the needs tables built on the 33rd line.
+- The rest is the regex's own DFA. The count jumps 4.1M between 16 and 32 lines where it buys it, and each line before that takes about 56K against about 35K after. The same lines in a loop (`rfc5424-stray`) take 34,734 instructions a line against 34,582. Buying the lazy DFA before the dense one left the count within 0.1% from 8 to 20,000 lines.
 
 Formats and streams
 
 - One record at a time through `frame_each`, grippo takes about 1.3 to 1.4 times the instructions of a hand-written LF, NUL or checked octet-counting loop, and about 1.7 times a MessagePack marker walk. NDJSON lines of about 560 bytes, one a call, take about 1.8 times a `memchr` loop. The cap, `\r` and byte order mark checks cost about 6 instructions a call. Most of the rest is finding the plan's kernel and the state on entry, about 35 a call, and MessagePack running its general scanner. Per record, grippo ties or wins.
 - NDJSON lines averaging about 510 bytes, 320 a call, take about 1.05 times the instructions of a hand-written `memchr` loop that sums their lengths through `frame`, which fills a `Vec`, and the same as a `memchr` loop that fills a `Vec` too. Through `frame_each` they take 0.98 times. On x86_64 a buffer whose first line is 256 bytes or more is searched 256 bytes a test, and shorter lines such as syslog's are masked 64 bytes a block. aarch64 masks every line 64 bytes a block.
 - On arm64, the LF split takes about 1.2 times the instructions of a hand-written `memchr` loop, on short syslog lines and on NDJSON lines alike. NEON has no movemask, so each 64-byte block's mask takes pairwise adds.
-- A device read takes about 4% more instructions than ua-parser.
+- A device read takes about 2% more instructions than ua-parser.
 - Some rows take fewer instructions and more cycles: W3C log lines against a hand-written split (14% more cycles), NDJSON through `frame_each` against `memchr` (9%), MessagePack against rmpv (7%) and protobuf against prost-reflect (3%).
 - `Fields::write_json` takes about 1.1 to 2.2 times the instructions of `serde_json::to_string` over a tree (0.9 on small JSON records) and 1.2 to 2.3 times sonic-rs's. Reading NDJSON and writing it takes about 1.9 to 2.1 times a sonic-rs round trip and 0.8 to 0.9 times serde_json's.
 
@@ -162,7 +164,7 @@ Elapsed time can rank differently from instructions on short inputs. See [elapse
 
 ## Building a grok list once
 
-A list built from text and used once takes more instructions than the regex crate. `cold-list` builds three sshd patterns and parses a line in 20.4M against 12.0M (22.2M in a fresh process), and Callgrind puts 18.6M of its 21.0M in `GrokBuilder::build`. A lone stock format skips most of that: `cold-5424` takes 1.75M against 2.73M.
+A list built from text and used once takes more instructions than the regex crate. `cold-list` builds three sshd patterns and parses a line in 20.3M against 11.9M (22.2M in a fresh process), and Callgrind puts 18.6M of its 21.0M in `GrokBuilder::build`. A lone stock format skips most of that: `cold-5424` takes 1.74M against 2.71M.
 
 Callgrind's inclusive costs on `cold-list`, which overlap, name the stages the regex crate has no match for: 5.5M in `fancy_regex::Regex::new_options`, which builds each lookaround pattern, 6.7M building the list's combined regex and 6.4M in `regex_syntax::parse`.
 
@@ -172,15 +174,15 @@ Lowering read each field's regex through a fresh parse at every step. Parsing it
 
 | Pattern | grippo | regex crate |
 | --- | --- | --- |
-| `^%{SYSLOGLINE}$` | 14.5M | 4.4M |
-| `%{COMBINEDAPACHELOG}` | 13.9M | 9.0M |
-| `^%{COMBINEDAPACHELOG}$` | 16.7M | 6.9M |
-| `%{HTTPD_ERRORLOG}` | 23.6M | 14.2M |
-| `^%{HTTPD_ERRORLOG}$` | 32.5M | 14.0M |
+| `^%{SYSLOGLINE}$` | 14.2M | 4.4M |
+| `%{COMBINEDAPACHELOG}` | 13.7M | 8.9M |
+| `^%{COMBINEDAPACHELOG}$` | 16.5M | 6.8M |
+| `%{HTTPD_ERRORLOG}` | 23.3M | 14.1M |
+| `^%{HTTPD_ERRORLOG}$` | 32.2M | 13.9M |
 
 The first line the regex is asked about is the 33rd, and the needs tables are built on the 73rd. That build is the first-ask cost on the anchored rows. It adds about 7M to the syslog and combined rows and 15.4M to the error row. The unanchored rows don't move between 64 and 200 lines, so no engine is bought in that range.
 
-Building each lookaround pattern on fancy-regex when its first record needs it would take that 5.5M off `cold-list` and leave the loop rows alone. It would move a pattern fancy-regex refuses from failing the build to failing a record, which a test pins, so it waits on a decision. That would leave `cold-list` at about 14.8M against the regex crate's 12.0M.
+Building each lookaround pattern on fancy-regex when its first record needs it would take that 5.5M off `cold-list` and leave the loop rows alone. It would move a pattern fancy-regex refuses from failing the build to failing a record, which a test pins, so it waits on a decision. That would leave `cold-list` at about 14.8M against the regex crate's 11.9M.
 
 ## How grippo gets there
 
@@ -197,7 +199,7 @@ See [every technique](benchmarks.md#techniques) with the code it replaced and it
 
 ## Method
 
-The figures on this page are from the latest `scripts/how_fast.py` run, every pair counted on one pinned core. A figure is `instructions:u` an iteration, and a ratio over 1 means grippo takes fewer. The build is the [tuned build](build-optimisation.md) (release profile, fat LTO, `-C target-cpu=x86-64-v3` with PCLMULQDQ) without PGO or BOLT. Everything is x86_64 apart from the arm64 rows under [where alternatives win](#where-alternatives-win), counted with `/usr/bin/time -l` the same way. CI runs the NEON paths' tests under emulation. grippo is a library so your binary's build decides how fast it runs.
+The figures on this page are from the latest `scripts/how_fast.py` run, every pair counted on one pinned core. A figure is `instructions:u` an iteration, and a ratio over 1 means grippo takes fewer. The build is the [tuned build](build-optimisation.md) (release profile, fat LTO, `-C target-cpu=x86-64-v3` with PCLMULQDQ) without PGO or BOLT. The regex crate runs on its default features, and fancy-regex shares grippo's build of regex-automata, which saves it at most 5%. Everything is x86_64 apart from the arm64 rows under [where alternatives win](#where-alternatives-win), counted with `/usr/bin/time -l` the same way. CI runs the NEON paths' tests under emulation. grippo is a library so your binary's build decides how fast it runs.
 
 We count instructions because a count repeats from run to run where elapsed time moves with the CPU. See [the job-by-job table](benchmarks.md#against-what-youd-otherwise-use-job-by-job) for elapsed times, other builds, the revision and date of the run, the history of each result and the commands to rerun them.
 
