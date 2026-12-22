@@ -131,6 +131,7 @@ Regexes and word lists
 
 Grok
 
+- A timestamp, level and message list takes 23.8% more instructions than the regex crate to turn away a line with a good timestamp and no level, 703 against 567 (`iso_level_message-late_miss`). It takes 77% fewer on a line that matches.
 - A short job over lines only the regex can read takes more instructions than the regex crate. `cold-5424-stray` builds `^%{SYSLOG5424LINE}$` and reads 64 lines that end in a byte that isn't UTF-8. It takes 6.83M instructions against 5.43M for the regex crate, down from 40.4M when the needs tables built on the 33rd line.
 - The rest is the regex's own DFA. The count jumps 4.1M between 16 and 32 lines where it buys it, and each line before that takes about 56K against about 35K after. The same lines in a loop (`rfc5424-stray`) take 34,734 instructions a line against 34,582. Buying the lazy DFA before the dense one left the count within 0.1% from 8 to 20,000 lines.
 
