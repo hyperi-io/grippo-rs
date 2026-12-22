@@ -31,7 +31,7 @@ Time a call takes against Python's standard library doing the same job, on real 
 | --- | --- |
 | Grok patterns | 1.5x to 2.0x less time than `re` running the same regex |
 | Regex | 1.2x to 56x less time than `re` |
-| Word lists | 7x to 11x less time than a `re` alternation |
+| Word lists | 6.5x to 11x less time than a `re` alternation |
 | Web and syslog timestamps | 20x to 45x less time than `strptime` |
 | JSON field reads | 2.0x to 2.5x less time than `json.loads` |
 | CEL filters | about 5x less time than `json.loads` and Python code |

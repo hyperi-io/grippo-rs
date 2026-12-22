@@ -96,7 +96,7 @@ CSV takes about 5.5 times fewer instructions than the csv crate, W3C log lines a
 
 ## Stream splits against hand-written code
 
-In chunks of 320 records, `frame_each` (which hands each record to a closure rather than filling a `Vec`) takes 1.2 to 1.35 times fewer instructions than a hand-written loop for LF, NUL and checked octet-counted framing, and 3% fewer than a MessagePack marker walk. MessagePack through `frame`, which fills a `Vec`, takes more than the marker walk. The JSON splits take about 6 times fewer instructions than serde_json, and MessagePack about 2.8 times fewer than rmp-serde. One record at a time a hand loop does less, [under where alternatives win](#where-alternatives-win). See [stream splits against hand-written code](benchmarks.md#stream-splits-against-hand-written-code).
+In chunks of 320 records, `frame_each` (which hands each record to a closure rather than filling a `Vec`) takes 1.2 to 1.35 times fewer instructions than a hand-written loop for LF, NUL and checked octet-counted framing, and 4% fewer than a MessagePack marker walk. MessagePack through `frame`, which fills a `Vec`, takes more than the marker walk. The JSON splits take about 6 times fewer instructions than serde_json, and MessagePack about 2.8 times fewer than rmp-serde. One record at a time a hand loop does less, [under where alternatives win](#where-alternatives-win). See [stream splits against hand-written code](benchmarks.md#stream-splits-against-hand-written-code).
 
 ## Against ripgrep
 
@@ -138,8 +138,12 @@ Formats and streams
 - NDJSON lines averaging about 510 bytes, 320 a call, take about 1.05 times the instructions of a hand-written `memchr` loop that sums their lengths through `frame`, which fills a `Vec`, and the same as a `memchr` loop that fills a `Vec` too. Through `frame_each` they take 0.98 times. On x86_64 a buffer whose first line is 256 bytes or more is searched 256 bytes a test, and shorter lines such as syslog's are masked 64 bytes a block. aarch64 masks every line 64 bytes a block.
 - On arm64, the LF split takes about 1.2 times the instructions of a hand-written `memchr` loop, on short syslog lines and on NDJSON lines alike. NEON has no movemask, so each 64-byte block's mask takes pairwise adds.
 - A device read takes about 4% more instructions than ua-parser.
-- Protobuf against prost-reflect takes about 6% more cycles and 1% fewer instructions.
+- Some rows take fewer instructions and more cycles: W3C log lines against a hand-written split (14% more cycles), NDJSON through `frame_each` against `memchr` (9%), MessagePack against rmpv (7%) and protobuf against prost-reflect (3%).
 - `Fields::write_json` takes about 1.1 to 2.2 times the instructions of `serde_json::to_string` over a tree (0.9 on small JSON records) and 1.2 to 2.3 times sonic-rs's. Reading NDJSON and writing it takes about 1.9 to 2.1 times a sonic-rs round trip and 0.8 to 0.9 times serde_json's.
+
+CEL
+
+- A `==` on a record cut off partway takes 1% more instructions than hand-written sonic-rs reads.
 
 JSON keys
 
