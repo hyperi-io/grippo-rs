@@ -12,7 +12,7 @@
 //! a digit back. So a number with a digit after it is matched at its full
 //! width, and a directive with no fixed width is refused there. The regex of
 //! each number is written from the field table of
-//! [`steps`](crate::sub::field::steps).
+//! [`steps`].
 
 use super::GrokError;
 use crate::sub::field::steps::{self, Step, Token};
@@ -26,14 +26,26 @@ const SPACE: &str = r"[ \t\n\x0C\r]";
 /// dialect (`TimeFormat::strptime` translates others). Numbers are held to
 /// their ranges, a month to 1-12, so `99/99` doesn't match `%m/%d`.
 ///
+/// A blank jiff would skip before a number matches only where the format has
+/// one, and a `%s` has 11 digits at most.
+///
 /// # Errors
 ///
 /// [`GrokError::Date`] for a directive with no matcher: the locale forms
 /// (`%c`, `%x`, `%X`, `%r`), a zone name (`%Z`, `%Q`), a width on anything
-/// but a fraction, `%s`, `%f` or `%z` with a digit straight after, and
-/// `%:::z` before the end.
+/// but a fraction, `%s`, `%f` or `%z` with a digit straight after, `%:::z`
+/// before the end, `%n`, `%t` or a modified `%.f` that can end the text, and
+/// modifiers jiff doesn't read.
 pub fn date_pattern(format: &str) -> Result<String, GrokError> {
     let items = items(format)?;
+    let empty = |s: &&Step| matches!(s, Step::Space | Step::Break) || s.can_be_empty();
+    let mut end = items.iter().rev().take_while(empty);
+    if end.any(|s| matches!(s, Step::Break | Step::DotFraction { bare: false })) {
+        return Err(fail(
+            format,
+            "%n, %t or a modified %.f with nothing after it",
+        ));
+    }
     let mut out = String::with_capacity(format.len() * 16);
     let mut skip = 0;
     for (i, item) in items.iter().enumerate() {
@@ -169,11 +181,14 @@ fn items(format: &str) -> Result<Vec<Step>, GrokError> {
             Token::Lit(c) => items.push(Step::Lit(c)),
             Token::Space => items.push(Step::Space),
             Token::Dir(ext, letter) => {
-                // Flags change only how jiff writes a number, never what it reads.
+                if !ext.strict {
+                    return Err(fail(format, "modifiers jiff doesn't read"));
+                }
+                // A flag changes only how jiff writes a number, never what it reads.
                 match (letter, ext.colons, ext.dot) {
                     ('f', 0, true) | ('f' | 'N', 0, false) => {}
                     (_, _, true) => return Err(fail(format, "only %.f takes a dot")),
-                    (_, _, false) if ext.width.is_some() => {
+                    (_, _, false) if ext.jiff_width.is_some() => {
                         return Err(fail(format, "a width on a number"));
                     }
                     ('z', 0..=3, _) => {}
@@ -366,12 +381,16 @@ mod tests {
     fn a_directive_with_no_matcher_is_refused() {
         for format in [
             "%Z", "%c", "%x", "%X", "%r", "%Q", "%s%H", "%f%M", "%z%H", "%.f%S", "%:::z %H", "%5Y",
-            "%Y%", "%:H", "%.3S", "%E",
+            "%Y%", "%:H", "%.3S", "%E", "%--Y", "%-0Y", "%999f", "%.999f", "%Y%n", "%Y%t ",
+            "%S%-.f", "%S%3.f ",
         ] {
             assert!(
                 matches!(date_pattern(format), Err(GrokError::Date(_))),
                 "{format} built"
             );
+        }
+        for format in ["%-Y", "%Y%n%m", "%S%-.f %Y", "%3f", "%S%.3f"] {
+            assert!(date_pattern(format).is_ok(), "{format}");
         }
     }
 

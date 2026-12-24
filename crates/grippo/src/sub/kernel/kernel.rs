@@ -14,28 +14,14 @@
 //! a 256-entry table takes a run's first bytes, the bytes after the last whole
 //! step, and every CPU with no vector tier.
 //! `crates/grippo/benches/class_run.rs` measures one against the other by run length.
-//!
-//! The base64 and hex decoders' vector steps live here too, in [`base64`]
-//! and [`hex`], a 64-byte block's byte masks on aarch64 in `block`, the
-//! bounded pool of search caches and scratch in [`pool`], when
-//! an engine upgrade pays for its build in [`payback`], and
-//! where a quoted string's text stops in [`quoted`], where a value ends by
-//! words of eight bytes in [`word`], a short name in lower case on the
-//! stack in [`lower`], a run of ASCII digits read as a number in [`digits`], a float of epoch
-//! seconds as a count of microseconds in [`float`], a string written as JSON in [`json`], and
-//! which of two ways to do a job costs less of late in [`route`].
 
 pub mod base64;
-#[cfg(all(
-    target_arch = "aarch64",
-    target_endian = "little",
-    target_feature = "neon",
-    any(
-        feature = "format-ndjson",
-        feature = "framing",
-        feature = "json",
-        feature = "record"
-    )
+#[cfg(any(
+    feature = "format-csv",
+    feature = "format-ndjson",
+    feature = "framing",
+    feature = "json",
+    feature = "record"
 ))]
 pub mod block;
 pub mod digits;
@@ -43,11 +29,16 @@ pub mod digits;
 pub mod float;
 pub mod hex;
 pub mod json;
+#[cfg(feature = "format-http")]
 pub mod lower;
+#[cfg(feature = "format-csv")]
+pub mod marks;
 pub(crate) mod payback;
 pub mod pool;
 pub mod quoted;
 pub(crate) mod route;
+#[cfg(feature = "strmatch")]
+pub mod run;
 pub mod word;
 
 /// Why a base64 or hex decode failed.
@@ -66,26 +57,15 @@ pub enum Failure {
 }
 
 /// For each high nibble: its bit, and none for a byte past ASCII.
-#[cfg(any(
-    target_arch = "x86_64",
-    all(
-        target_arch = "aarch64",
-        target_endian = "little",
-        target_feature = "neon"
-    )
-))]
+#[allow(dead_code, reason = "a target with no vector tier reads none")]
 const HIGH: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0];
 
 /// The shortest slice a vector step reads.
-#[cfg(any(
-    target_arch = "x86_64",
-    all(
-        target_arch = "aarch64",
-        target_endian = "little",
-        target_feature = "neon"
-    )
-))]
 const STEP: usize = 16;
+
+/// Bytes a class reads by table before its vector steps, where most runs are short.
+#[cfg(feature = "strmatch")]
+const NEAR: usize = 8;
 
 /// A set of ASCII bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,6 +94,25 @@ impl ByteClass {
         Self { member, low }
     }
 
+    /// ASCII letters and digits, and the bytes of `extra`.
+    #[must_use]
+    pub const fn alnum_and(extra: &[u8]) -> Self {
+        let mut bits = 0_u128;
+        let mut byte = 0_u8;
+        while byte < 128 {
+            if byte.is_ascii_alphanumeric() {
+                bits |= 1 << byte;
+            }
+            byte += 1;
+        }
+        let mut k = 0;
+        while k < extra.len() {
+            bits |= 1 << extra[k];
+            k += 1;
+        }
+        Self::new(bits)
+    }
+
     /// Whether `byte` is a member. A byte past ASCII never is.
     #[must_use]
     pub const fn has(&self, byte: u8) -> bool {
@@ -129,32 +128,60 @@ impl ByteClass {
     /// of 8 or more costs less: `crates/grippo/benches/class_run.rs` has both.
     #[must_use]
     pub fn run(&self, h: &[u8]) -> usize {
-        #[cfg(target_arch = "x86_64")]
-        let at = if h.len() < STEP {
-            0
-        } else {
-            x86::whole_steps(&self.low, h)
-        };
-        #[cfg(all(
-            target_arch = "aarch64",
-            target_endian = "little",
-            target_feature = "neon"
-        ))]
-        let at = if h.len() < STEP {
-            0
-        } else {
-            neon::run_steps(&self.low, h)
-        };
-        #[cfg(not(any(
-            target_arch = "x86_64",
-            all(
-                target_arch = "aarch64",
-                target_endian = "little",
-                target_feature = "neon"
-            )
-        )))]
-        let at = 0;
+        let at = self.whole_steps::<true>(h);
         at + self.run_by_table(h.get(at..).unwrap_or_default())
+    }
+
+    /// [`Self::run`] where most runs are a few bytes: the first `NEAR` go by
+    /// table.
+    #[cfg(feature = "strmatch")]
+    #[inline]
+    #[must_use]
+    pub fn run_near(&self, h: &[u8]) -> usize {
+        let near = self.run_by_table(&h[..h.len().min(NEAR)]);
+        if near < NEAR {
+            return near;
+        }
+        near + self.run_on(&h[near..])
+    }
+
+    /// [`Self::run`] out of line, so a caller's loop over short runs keeps
+    /// [`Self::run_near`] inline.
+    #[cfg(feature = "strmatch")]
+    #[inline(never)]
+    fn run_on(&self, h: &[u8]) -> usize {
+        self.run(h)
+    }
+
+    /// Bytes at the start of `h` before its first member, all of `h` when it
+    /// has none. A byte past ASCII is no member.
+    #[cfg(feature = "strmatch")]
+    #[inline]
+    #[must_use]
+    pub fn until(&self, h: &[u8]) -> usize {
+        let before = |h: &[u8]| h.iter().take_while(|&&b| !self.has(b)).count();
+        let near = before(&h[..h.len().min(NEAR)]);
+        if near < NEAR {
+            return near;
+        }
+        let at = near + self.whole_steps::<false>(&h[near..]);
+        at + before(&h[at..])
+    }
+
+    /// How far into `h` whole vector steps go before a byte that is no member
+    /// for `IN`, or that is one without it.
+    #[inline]
+    fn whole_steps<const IN: bool>(&self, h: &[u8]) -> usize {
+        if h.len() < STEP {
+            return 0;
+        }
+        cfg_select! {
+            target_arch = "x86_64" => x86::whole_steps::<IN>(&self.low, h),
+            all(target_arch = "aarch64", target_endian = "little", target_feature = "neon") => {
+                neon::run_steps::<IN>(&self.low, h)
+            }
+            _ => 0,
+        }
     }
 
     /// The same, a byte at a time: the quicker way for a class whose runs
@@ -170,73 +197,85 @@ mod x86 {
     use super::HIGH;
     use std::arch::x86_64::{
         __m128i, __m256i, _mm_and_si128, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8,
-        _mm_set1_epi8, _mm_setzero_si128, _mm_shuffle_epi8, _mm_srli_epi16, _mm256_and_si256,
-        _mm256_broadcastsi128_si256, _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_movemask_epi8,
-        _mm256_set1_epi8, _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_srli_epi16,
+        _mm_set1_epi8, _mm_setzero_si128, _mm_shuffle_epi8, _mm_srli_epi16, _mm_storeu_si128,
+        _mm256_and_si256, _mm256_broadcastsi128_si256, _mm256_cmpeq_epi8, _mm256_loadu_si256,
+        _mm256_movemask_epi8, _mm256_set1_epi8, _mm256_setzero_si256, _mm256_shuffle_epi8,
+        _mm256_srli_epi16, _mm256_storeu_si256, _mm256_testz_si256,
     };
 
-    /// How far into `h` the run goes by whole vector steps: the place of the
-    /// first non-member a step saw, or the end of the last whole step. 0 on
-    /// a CPU with no tier.
+    /// How far into `h` whole vector steps go: the place of the first
+    /// non-member a step saw (the first member without `IN`), or the end of
+    /// the last whole step. 0 on a CPU with no tier.
     #[allow(
         unsafe_code,
         reason = "a #[target_feature] function is called only after its feature is detected"
     )]
-    pub(super) fn whole_steps(low: &[u8; 16], h: &[u8]) -> usize {
+    pub(super) fn whole_steps<const IN: bool>(low: &[u8; 16], h: &[u8]) -> usize {
         if is_x86_feature_detected!("avx2") {
             // SAFETY: this CPU has AVX2, by the check on the line above.
-            return unsafe { avx2(low, h) };
+            return unsafe { avx2::<IN>(low, h) };
         }
         if is_x86_feature_detected!("ssse3") {
             // SAFETY: this CPU has SSSE3, by the check on the line above.
-            return unsafe { ssse3(low, h) };
+            return unsafe { ssse3::<IN>(low, h) };
         }
         0
     }
 
     /// Whole steps of 32 bytes, then of 16.
     #[target_feature(enable = "avx2")]
-    pub(super) fn avx2(low: &[u8; 16], h: &[u8]) -> usize {
+    pub(super) fn avx2<const IN: bool>(low: &[u8; 16], h: &[u8]) -> usize {
         let wide_low = _mm256_broadcastsi128_si256(load16(low));
         let wide_high = _mm256_broadcastsi128_si256(load16(&HIGH));
         let nibble = _mm256_set1_epi8(0x0F);
         let mut at = 0;
         while let Some(step) = h.get(at..).and_then(<[u8]>::first_chunk::<32>) {
             let bytes = load32(step);
-            // A shuffle reads the low four bits of each index, so the high
-            // nibble is shifted down and the bits its neighbour lent masked off.
-            let by_low = _mm256_shuffle_epi8(wide_low, _mm256_and_si256(bytes, nibble));
+            // A shuffle gives 0 for an index past ASCII and reads the low four bits
+            // of any other. The high nibble is shifted down and the bits its
+            // neighbour lent masked off.
+            let by_low = _mm256_shuffle_epi8(wide_low, bytes);
             let high_nibbles = _mm256_and_si256(_mm256_srli_epi16(bytes, 4), nibble);
             let by_high = _mm256_shuffle_epi8(wide_high, high_nibbles);
+            if !IN && _mm256_testz_si256(by_low, by_high) == 1 {
+                at += 32;
+                continue;
+            }
             let member = _mm256_and_si256(by_low, by_high);
             // Bit `i` is set when byte `i` of the step is not a member.
-            let outside = _mm256_movemask_epi8(_mm256_cmpeq_epi8(member, _mm256_setzero_si256()))
+            let mut stop = _mm256_movemask_epi8(_mm256_cmpeq_epi8(member, _mm256_setzero_si256()))
                 .cast_unsigned();
-            if outside != 0 {
-                return at + outside.trailing_zeros() as usize;
+            if !IN {
+                stop = !stop;
+            }
+            if stop != 0 {
+                return at + stop.trailing_zeros() as usize;
             }
             at += 32;
         }
-        at + ssse3(low, h.get(at..).unwrap_or_default())
+        at + ssse3::<IN>(low, h.get(at..).unwrap_or_default())
     }
 
     /// Whole steps of 16 bytes.
     #[target_feature(enable = "ssse3")]
-    pub(super) fn ssse3(low: &[u8; 16], h: &[u8]) -> usize {
+    pub(super) fn ssse3<const IN: bool>(low: &[u8; 16], h: &[u8]) -> usize {
         let low = load16(low);
         let high = load16(&HIGH);
         let nibble = _mm_set1_epi8(0x0F);
         let mut at = 0;
         while let Some(step) = h.get(at..).and_then(<[u8]>::first_chunk::<16>) {
             let bytes = load16(step);
-            let by_low = _mm_shuffle_epi8(low, _mm_and_si128(bytes, nibble));
+            let by_low = _mm_shuffle_epi8(low, bytes);
             let high_nibbles = _mm_and_si128(_mm_srli_epi16(bytes, 4), nibble);
             let by_high = _mm_shuffle_epi8(high, high_nibbles);
             let member = _mm_and_si128(by_low, by_high);
-            let outside =
+            let mut stop =
                 _mm_movemask_epi8(_mm_cmpeq_epi8(member, _mm_setzero_si128())).cast_unsigned();
-            if outside != 0 {
-                return at + outside.trailing_zeros() as usize;
+            if !IN {
+                stop ^= 0xFFFF;
+            }
+            if stop != 0 {
+                return at + stop.trailing_zeros() as usize;
             }
             at += 16;
         }
@@ -267,27 +306,28 @@ mod x86 {
         unsafe { _mm256_loadu_si256(std::ptr::from_ref(bytes).cast()) }
     }
 
-    /// One tier's run, by a class's low-nibble table.
-    #[cfg(test)]
-    pub(super) type Tier = fn(&[u8; 16], &[u8]) -> usize;
-
-    /// Each vector tier this CPU can run, by name, for the tests.
-    #[cfg(test)]
     #[allow(
         unsafe_code,
-        reason = "a #[target_feature] function is called only after its feature is detected"
+        reason = "an unaligned vector store has no safe form that compiles to one store"
     )]
-    pub(super) fn tiers() -> Vec<(&'static str, Tier)> {
-        let mut tiers: Vec<(&'static str, Tier)> = Vec::new();
-        if is_x86_feature_detected!("avx2") {
-            // SAFETY: this CPU has AVX2, by the check on the line above.
-            tiers.push(("avx2", |low, h| unsafe { avx2(low, h) }));
-        }
-        if is_x86_feature_detected!("ssse3") {
-            // SAFETY: this CPU has SSSE3, by the check on the line above.
-            tiers.push(("ssse3", |low, h| unsafe { ssse3(low, h) }));
-        }
-        tiers
+    #[inline]
+    #[target_feature(enable = "sse2")]
+    pub(super) fn store16(dst: &mut [u8; 16], bytes: __m128i) {
+        // SAFETY: `dst` is 16 writable bytes, and this store needs no
+        // alignment.
+        unsafe { _mm_storeu_si128(std::ptr::from_mut(dst).cast(), bytes) }
+    }
+
+    #[allow(
+        unsafe_code,
+        reason = "an unaligned vector store has no safe form that compiles to one store"
+    )]
+    #[inline]
+    #[target_feature(enable = "avx")]
+    pub(super) fn store32(dst: &mut [u8; 32], bytes: __m256i) {
+        // SAFETY: `dst` is 32 writable bytes, and this store needs no
+        // alignment.
+        unsafe { _mm256_storeu_si256(std::ptr::from_mut(dst).cast(), bytes) }
     }
 }
 
@@ -310,16 +350,17 @@ mod neon {
         unsafe_code,
         reason = "a #[target_feature] function is called only where its feature is compiled in"
     )]
-    pub(super) fn run_steps(low: &[u8; 16], h: &[u8]) -> usize {
+    pub(super) fn run_steps<const IN: bool>(low: &[u8; 16], h: &[u8]) -> usize {
         // SAFETY: this module builds only with `target_feature = "neon"`, so
         // every CPU this binary runs on has NEON.
-        unsafe { whole_steps(low, h) }
+        unsafe { whole_steps::<IN>(low, h) }
     }
 
-    /// How far into `h` the run goes by whole steps of 16 bytes: the place of
-    /// the first non-member a step saw, or the end of the last whole step.
+    /// How far into `h` whole steps of 16 bytes go: the place of the first
+    /// non-member a step saw (the first member without `IN`), or the end of
+    /// the last whole step.
     #[target_feature(enable = "neon")]
-    pub(super) fn whole_steps(low: &[u8; 16], h: &[u8]) -> usize {
+    pub(super) fn whole_steps<const IN: bool>(low: &[u8; 16], h: &[u8]) -> usize {
         let low = load16(low);
         let high = load16(&HIGH);
         let nibble = vdupq_n_u8(0x0F);
@@ -334,9 +375,12 @@ mod neon {
             let outside = vceqzq_u8(vandq_u8(by_low, by_high));
             // Four bits a lane, as memchr's aarch64 code does in place of a
             // movemask.
-            let mask = vget_lane_u64::<0>(vreinterpret_u64_u8(vshrn_n_u16::<4>(
+            let mut mask = vget_lane_u64::<0>(vreinterpret_u64_u8(vshrn_n_u16::<4>(
                 vreinterpretq_u16_u8(outside),
             )));
+            if !IN {
+                mask = !mask;
+            }
             if mask != 0 {
                 return at + (mask.trailing_zeros() / 4) as usize;
             }
@@ -355,16 +399,6 @@ mod neon {
         // SAFETY: `bytes` is 16 readable bytes, and this load needs no
         // alignment.
         unsafe { vld1q_u8(bytes.as_ptr()) }
-    }
-
-    /// One tier's run, by a class's low-nibble table.
-    #[cfg(test)]
-    pub(super) type Tier = fn(&[u8; 16], &[u8]) -> usize;
-
-    /// The vector tier, by name, for the tests.
-    #[cfg(test)]
-    pub(super) fn tiers() -> Vec<(&'static str, Tier)> {
-        vec![("neon", run_steps)]
     }
 }
 

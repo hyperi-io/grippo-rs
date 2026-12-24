@@ -1830,7 +1830,7 @@ fn the_repeated_key_check_finds_the_first_repeat_at_any_depth() {
             offset,
         }))
     };
-    let cases: [(&str, Result<Option<RepeatedKey>, KeyError>); 17] = [
+    let cases: [(&str, Result<Option<RepeatedKey>, KeyError>); 26] = [
         (r#"{"user":"guest","user":"admin"}"#, repeat("user", 16)),
         (r#"{"user":"a","\u0075ser":"b"}"#, repeat("user", 12)),
         (r#"{"\u0061":1,"\u0061":2}"#, repeat("a", 12)),
@@ -1843,9 +1843,18 @@ fn the_repeated_key_check_finds_the_first_repeat_at_any_depth() {
         (r#"{"a":{"b":{}},"c":[[],{"d":[{"e":1,"f":2}]}]}"#, Ok(None)),
         (" { } ", Ok(None)),
         ("[1, \"x\", null]", Ok(None)),
+        ("1", Ok(None)),
+        (" -1.5e3", Ok(None)),
+        ("true", Ok(None)),
+        ("null ", Ok(None)),
+        ("1 2", Err(KeyError::Malformed { offset: 2 })),
+        (r#"{"a":1"#, Err(KeyError::Malformed { offset: 5 })),
         (r#"{"a":1,}"#, Err(KeyError::Malformed { offset: 7 })),
         (r#"{"a":1} x"#, Err(KeyError::Malformed { offset: 8 })),
         (r#"{"a":[1}"#, Err(KeyError::Malformed { offset: 7 })),
+        (r#"{"a":tru}"#, Err(KeyError::Malformed { offset: 5 })),
+        ("[false,nothing]", Err(KeyError::Malformed { offset: 7 })),
+        ("nul", Err(KeyError::Malformed { offset: 0 })),
         (r#"{"a":1,"b""#, Err(KeyError::Malformed { offset: 10 })),
         // An undecodable key stops the walk before a later repeat.
         (

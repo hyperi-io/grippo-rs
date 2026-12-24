@@ -375,6 +375,70 @@ fn grok_expansion_is_bounded() {
     }
 }
 
+/// A list whose patterns start all along a line and never match looks for what
+/// each needs once, and takes one buffer of group starts for every place it tries.
+#[cfg(feature = "grok")]
+#[test]
+fn a_list_that_starts_all_along_a_line_reads_it_once() {
+    use grippo::grok::Grok;
+    use grippo::parse::Fields;
+
+    let list = |[a, b]: [&str; 2]| {
+        let all = Grok::builder("grok:list").pattern(a).pattern(b);
+        all.build().unwrap()
+    };
+    let groups = format!(r"START\w+{}", "(?<f>z)".repeat(9_000));
+    let g = list([&groups, &groups]);
+    let asked = |n: usize| {
+        let line = ["START!".repeat(n), "z".repeat(9_000)].concat();
+        let parse = || g.parse_indexed(line.as_bytes(), &mut Fields::new());
+        assert_eq!(parse().unwrap(), None);
+        alloc::requested_by(parse).1
+    };
+    let (few, many) = (asked(4), asked(32));
+
+    let g = list([r"START\w+MISSING", r"START\w+ABSENT"]);
+    let missed = |n: usize| {
+        let line = "START!".repeat(n);
+        let won = g.parse_indexed(line.as_bytes(), &mut Fields::new());
+        assert_eq!(won.unwrap(), None);
+    };
+    let read = linear("a list that starts all along a line", missed, 2_000);
+    assert_eq!(
+        (few, read),
+        (many, Ok(())),
+        "bytes requested at 4 starts and 32"
+    );
+}
+
+/// A field that can end in two places, tried from every place of a long line, costs a first line work
+/// in step with its length. Each count has a parser of its own, because one remembers its misses.
+#[cfg(feature = "grok")]
+#[test]
+fn a_field_tried_all_along_a_line_is_linear() {
+    use grippo::grok::Grok;
+    use grippo::parse::Fields;
+
+    let build = |_| {
+        Grok::builder("grok:field")
+            .pattern("^.*?%{YEAR:y}9$")
+            .build()
+    };
+    let fresh: Vec<Grok> = (0..4).map(build).collect::<Result<_, _>>().unwrap();
+    let fresh = std::cell::RefCell::new(fresh);
+    let line = |n: usize| format!("{}{}9", "x".repeat(n / 2), "1".repeat(n));
+    let work = |n: usize| {
+        let (line, mut fields) = (line(n), Fields::new());
+        let parser = fresh.borrow_mut().pop().unwrap();
+        let won = parser.parse_indexed(line.as_bytes(), &mut fields).unwrap();
+        let year = fields.get("y").map(|v| v.bytes.to_vec());
+        let want = (n > 0).then(|| b"1111".to_vec());
+        assert_eq!((won, year), (want.as_ref().map(|_| 0), want));
+    };
+    // Below this the regex runs a cheaper engine, which would read as growth.
+    linear("a field tried all along a line", work, 1 << 16).unwrap();
+}
+
 /// A plan's limits: a `max_depth` past 64 is refused before anything is
 /// sized from it, and `max_invocations` at its largest still stops a nested
 /// `auto*` at `max_depth`.
@@ -447,6 +511,105 @@ fn many_keys(n: usize) -> Vec<u8> {
     keys.join(" ").into_bytes()
 }
 
+/// A name read through many namespace declarations or a long URI, and a
+/// DOCTYPE that goes on over many chunks, cost no more than their length.
+#[cfg(feature = "xml")]
+#[test]
+fn xml_names_and_doctypes_are_linear() {
+    use grippo::xml::{Paths, Slot, Slots, XmlConfig, XmlPath, XmlRecords};
+
+    let rows: [(&str, fn(usize) -> String); 4] = [
+        ("many prefixes", |n| {
+            let declared = terms(r#"xmlns:p#="urn:e""#, n, " ");
+            format!("<r {declared}>{}</r>", terms("<p#:x/>", n, ""))
+        }),
+        ("a prefix in each child", |n| {
+            let declared = terms(r#"xmlns:p#="urn:e""#, n, " ");
+            let children = terms(r#"<p#:x xmlns:q="urn:e"/>"#, n, "");
+            format!("<r {declared}>{children}</r>")
+        }),
+        ("a long URI", |n| {
+            let uri = "u".repeat(10 * n);
+            format!(r#"<r xmlns:p="{uri}">{}</r>"#, "<p:x/>".repeat(n))
+        }),
+        ("a long URI with a reference", |n| {
+            let uri = "u".repeat(10 * n);
+            format!(r#"<r xmlns:p="&amp;{uri}">{}</r>"#, "<p:x/>".repeat(n))
+        }),
+    ];
+    let path = XmlPath::parse_prefixed("r.e:y", &[("e", "urn:e")]).unwrap();
+    let last = XmlPath::parse_prefixed("r.e:x[4095]", &[("e", "urn:e")]).unwrap();
+    let paths = Paths::new([path, last]);
+    let sizes = [0, 512, 4096];
+    let at = |n: usize| sizes.iter().position(|&k| k == n).unwrap();
+    let mut broke = Vec::new();
+    for (i, (name, make)) in rows.into_iter().enumerate() {
+        let docs = sizes.map(make);
+        let values = |n: usize, slots: &mut Slots| {
+            let values = paths.read_with(docs[at(n)].as_bytes(), slots);
+            matches!(values.get(1), Some(Slot::Found(_)))
+        };
+        assert_eq!(values(4096, &mut Slots::new()), i < 2, "{name}");
+        let work = |n: usize| {
+            values(n, &mut Slots::new());
+        };
+        broke.extend(linear(&format!("xml {name}"), work, 512).err());
+    }
+    let docs = sizes.map(|n| format!("<!DOCTYPE r [{}]><r/>", "<!ENTITY a \"b\">".repeat(n)));
+    let work = |n: usize| {
+        let mut reader = XmlRecords::new(Arc::new(XmlConfig::default()));
+        let mut out = Vec::new();
+        let mut chunks = docs[at(n)].as_bytes().chunks(16);
+        assert!(chunks.any(|c| reader.feed(c, &mut out).is_err()));
+    };
+    broke.extend(linear("xml a DOCTYPE in chunks", work, 512).err());
+    none_broke(&broke);
+}
+
+/// A keyed walk, the JSON of each element it gives and many paths read at once
+/// cost no more than the document and the paths.
+#[cfg(all(feature = "record", feature = "xml"))]
+#[test]
+fn xml_records_are_linear() {
+    use grippo::record::{Reads, Record, Walk, Xml};
+    use grippo::xml::Keyed;
+
+    let rules = [Keyed::new("r.i.x", "n")];
+    let walk = |doc: &str| {
+        let xml = Xml::new(doc.as_bytes()).with_keyed(&rules);
+        let mut read = 0;
+        xml.walk(|n| read += xml.text(n.at).unwrap().len()).unwrap();
+        assert!(read > 0);
+    };
+    let long_name = |n: usize| {
+        let root = "a".repeat(16 * n + 1);
+        walk(&format!("<{root}>{}</{root}>", "<x>1</x>".repeat(n + 1)));
+    };
+    let objects = |n: usize| walk(&format!("<r>{}</r>", "<i><x n='k'>v</x></i>".repeat(n + 1)));
+    let paths = |n: usize| {
+        let mut builder = Reads::builder();
+        for i in 0..n {
+            builder.path(&["r", &format!("e{i}")]);
+        }
+        let mut found = 0;
+        let doc = format!("<r>{}</r>", terms("<e#/>", n, ""));
+        Xml::new(doc.as_bytes())
+            .find_all(&builder.build(), |_, at| found += usize::from(at.is_ok()));
+        assert_eq!(found, n);
+    };
+    let broke = [
+        linear("a keyed walk under a long name", long_name, 512),
+        linear("the JSON of many objects", objects, 512),
+        linear("many paths to many children", paths, 512),
+    ];
+    none_broke(
+        &broke
+            .into_iter()
+            .filter_map(Result::err)
+            .collect::<Vec<_>>(),
+    );
+}
+
 /// A record of 50,000 distinct names walked through a layered record: every
 /// field is visited once, and the walk allocates in proportion to the line.
 /// Its instructions at 50,000 and 400,000 keys are the `fields-walk` arms of
@@ -480,6 +643,87 @@ fn a_walk_over_many_fields_is_linear() {
         },
         5_000,
     );
+}
+
+/// The reads a record's walk and lookups in steps make grow with the record: a
+/// key missing below a deep value, and two places compared in a list a field
+/// holds.
+#[cfg(all(feature = "record", feature = "parse"))]
+#[test]
+fn a_records_reads_grow_linearly() {
+    use grippo::parse::{FieldSink, FieldValue, Fields, Hint};
+    use grippo::record::{Json, Reads, Record, Walk};
+    #[cfg(feature = "format-kv")]
+    use grippo::record::{LayerCache, LayerPlan};
+
+    grows_linearly(
+        "a key missing below a deep value",
+        |n| {
+            let depth = n / 8;
+            let deep = format!("{}{{}}{}", r#"{"a":"#.repeat(depth), "}".repeat(depth));
+            let mut path = vec!["a"; depth];
+            path.push("missing");
+            let json = Json::new(deep.as_bytes());
+            assert!(json.find_below(deep.as_str(), &path).is_err());
+        },
+        8_192,
+    );
+    grows_linearly(
+        "places compared in a field's list",
+        |n| {
+            let list = format!("[{}0]", "0,".repeat(n));
+            let mut fields = Fields::new();
+            fields.field("j", FieldValue::borrowed(list.as_bytes(), Hint::Json));
+            let record = &fields;
+            record
+                .walk(|node| assert!(record.same_place(node.at, node.at)))
+                .unwrap();
+        },
+        1_024,
+    );
+    grows_linearly(
+        "paths into fields that hold JSON",
+        |n| {
+            let (mut fields, mut reads) = (Fields::new(), Reads::builder());
+            for i in 0..n {
+                let name = format!("k{i}");
+                fields.field(&name, FieldValue::borrowed(br#"{"v":1}"#, Hint::Json));
+                reads.path(&[name.as_str(), "v"]);
+            }
+            let mut found = 0;
+            (&fields).find_all(&reads.build(), |_, at| found += usize::from(at.is_ok()));
+            assert_eq!(found, n);
+        },
+        512,
+    );
+    #[cfg(feature = "format-kv")]
+    for (name, pair) in [
+        ("lists replaced in one layer", "k{}=a k{}=b "),
+        ("escaped values replaced in one layer", r#"k{}="a\"b" "#),
+    ] {
+        grows_linearly(
+            name,
+            |n| {
+                let record: String = (0..=n)
+                    .map(|i| pair.replace("{}", &i.to_string()))
+                    .collect();
+                let plan = LayerPlan::from_chain("kv", &grippo::format::Formats::stock()).unwrap();
+                let cache = LayerCache::new();
+                let layered = plan.open(record.as_bytes(), &cache).unwrap();
+                let mut edits = Vec::new();
+                layered
+                    .walk(|node| {
+                        if node.depth == 0 {
+                            edits.push((node.at, "M"));
+                        }
+                    })
+                    .unwrap();
+                assert_eq!(edits.len(), n + 1);
+                layered.splice(&edits, &mut Vec::new()).unwrap();
+            },
+            512,
+        );
+    }
 }
 
 /// A raw control byte in a JSON string, in a key or a value and with or
@@ -632,6 +876,27 @@ fn an_endless_octet_count_is_a_line() {
         |n| drop(pulled(&config(), &digits[..n])),
         4 << 10,
     );
+}
+
+/// A log record that repeats an escaped `traceId` is written once, front to
+/// back, however many ids it holds.
+#[cfg(all(feature = "framing", feature = "format-ndjson"))]
+#[test]
+fn escaped_otlp_ids_in_one_record_are_linear() {
+    use grippo::framing::{FrameState, FramingConfig, FramingPlan};
+
+    let plan = FramingPlan::new(FramingConfig::OtlpJson).unwrap();
+    let frame = |n: usize| {
+        let ids = vec![r#""traceId":"\u0041B""#; n + 1].join(",");
+        let export =
+            format!(r#"{{"resourceLogs":[{{"scopeLogs":[{{"logRecords":[{{{ids}}}]}}]}}]}}"#);
+        let mut out = Vec::new();
+        let (state, now) = (&mut FrameState::default(), std::time::Instant::now());
+        plan.frame(export.as_bytes(), state, now, &mut out).unwrap();
+        let want = vec![r#""traceId":"ab""#; n + 1].join(",");
+        assert_eq!(*out[0].bytes, *format!("{{{want}}}").as_bytes());
+    };
+    grows_linearly("escaped OTLP ids", frame, 4096);
 }
 
 /// `bytes` gzipped.
@@ -805,7 +1070,10 @@ fn sized_data() -> [(&'static str, fn(usize) -> Vec<u8>); 10] {
         ("unclosed kv quotes", |n| {
             "k=\"v ".repeat(n / 5).into_bytes()
         }),
-        ("unclosed csv quotes", |n| "\"a,".repeat(n / 3).into_bytes()),
+        // Even at every size, because hex refuses an odd length unread.
+        ("unclosed csv quotes", |n| {
+            "\"a,\"a,".repeat(n / 6).into_bytes()
+        }),
         ("unclosed syslog SD", |n| {
             format!("<1>1 - - - - - {}", "[a b=\"".repeat(n / 6)).into_bytes()
         }),
@@ -1764,7 +2032,8 @@ fn repeated(part: &str, n: usize, tail: &str) -> Vec<u8> {
         feature = "format-kv-patterns",
         feature = "format-w3c",
         feature = "grok"
-    )
+    ),
+    feature = "xml"
 ))]
 fn terms(term: &str, n: usize, join: &str) -> String {
     let all: Vec<String> = (0..n).map(|k| term.replace('#', &k.to_string())).collect();
@@ -1775,14 +2044,16 @@ fn terms(term: &str, n: usize, join: &str) -> String {
 #[cfg(any(
     feature = "expr",
     feature = "scrub-json",
-    all(feature = "backtracking", feature = "glob", feature = "grok"),
+    all(feature = "backtracking", feature = "grok"),
     all(
         feature = "format-dissect",
         feature = "format-csv",
         feature = "format-kv-patterns",
         feature = "format-w3c",
         feature = "grok"
-    )
+    ),
+    feature = "strmatch",
+    feature = "xml"
 ))]
 fn none_broke(broke: &[String]) {
     assert!(broke.is_empty(), "{broke:#?}");
@@ -1827,6 +2098,56 @@ fn names_grow_linearly() -> Vec<String> {
     broke
 }
 
+/// A set that reads a new field in each filter, a stage that looks a root up for
+/// each `has()`, and a set of filters on one field over a longer broken record,
+/// take instructions in step with their count.
+#[cfg(feature = "expr")]
+fn sets_and_stages_grow_linearly(label: &str, fallback: grippo::expr::Fallback) -> Vec<String> {
+    use grippo::expr::{Options, Program, ProgramSet};
+    use grippo::record::{Json, Reads};
+
+    let filters: Vec<String> = (0..4096).map(|k| format!("f{k} == g{k}")).collect();
+    let options = Options::default().with_fallback(fallback);
+    let compile = |n: usize| {
+        let _ = ProgramSet::compile(&filters[..n], &options);
+    };
+    let presence = options.clone().with_root_presence(true);
+    let staged = [512, 4096].map(|n| {
+        let mut builder = Reads::builder();
+        let text = terms("has(f#)", n, " || ");
+        let program = Program::compile_in(&text, &presence, &mut builder).unwrap();
+        (n, program, builder.build())
+    });
+    let eval = |n: usize| {
+        if let Some((_, program, reads)) = staged.iter().find(|row| row.0 == n) {
+            let mut frame = vec![None; reads.len()];
+            let _ = program.eval_in(&mut reads.stage(Json::new(b"{}"), &mut frame));
+        }
+    };
+    let broken = [512, 4096].map(|n| {
+        let filters: Vec<String> = (0..n).map(|k| format!("a == 'x{k}'")).collect();
+        let set = ProgramSet::compile(&filters, &options).unwrap();
+        (
+            n,
+            set,
+            format!("{{\"pad\":\"{}\u{1}\",\"a\":\"x7\"}}", "y".repeat(8 * n)),
+        )
+    });
+    let matching = |n: usize| {
+        if let Some((_, set, record)) = broken.iter().find(|row| row.0 == n) {
+            set.matching(record.as_bytes(), &mut Vec::new());
+        }
+    };
+    [
+        linear(&format!("{label}set on a broken record"), matching, 512),
+        linear(&format!("{label}set of distinct fields"), compile, 512),
+        linear(&format!("{label}staged has() of a root"), eval, 512),
+    ]
+    .into_iter()
+    .filter_map(Result::err)
+    .collect()
+}
+
 /// CEL text as an operator writes it, compiled with and without the cel
 /// fallback: a typed answer on a worker's stack and allocation a bounded
 /// multiple of the text, and compile instructions linear in the text.
@@ -1843,7 +2164,7 @@ fn cel_text_is_bounded() {
     // takes (75 MB for 95,000 bytes).
     const CEL_PARSER: usize = 96 << 20;
 
-    // Every row but the last is under cel's 100,000 code points, so it gets as
+    // Every row but two is under cel's 100,000 code points, so it gets as
     // far as grippo's nesting checks or cel's parser. grippo's lexer holds
     // about 66 bytes a byte.
     let rows = [
@@ -1865,6 +2186,11 @@ fn cel_text_is_bounded() {
             96,
         ),
         Row::new("90,000 nots", repeated("!", 90_000, "true"), 96),
+        Row::new(
+            "1,000,000 nots, past the length limit",
+            vec![b'!'; 1_000_000],
+            1,
+        ),
         Row::new("90,000 minuses", repeated("-", 90_000, "1 == a"), 96).floor(CEL_PARSER),
         Row::new(
             "a path of 45,000 parts",
@@ -1952,8 +2278,9 @@ fn cel_text_is_bounded() {
             });
             broke.extend(ran.err());
         }
-        let sized: [(&str, fn(usize) -> String); 6] = [
+        let sized: [(&str, fn(usize) -> String); 7] = [
             ("or", |n| terms("a == '#'", n, " || ")),
+            ("distinct fields", |n| terms("f# == g#", n, " || ")),
             ("sum", |n| format!("a == {}", terms("#", n, " + "))),
             ("path", |n| format!("a{} == 1", ".b".repeat(n))),
             ("message", |n| format!("a{}{{}}", ".b".repeat(n))),
@@ -1972,6 +2299,7 @@ fn cel_text_is_bounded() {
             };
             broke.extend(linear(&format!("{label}cel {name}"), work, 512).err());
         }
+        broke.extend(sets_and_stages_grow_linearly(&label, fallback));
     }
     broke.extend(names_grow_linearly());
     let texts: Vec<String> = (0..20_000).map(|k| format!("a == '{k}'")).collect();
@@ -1985,6 +2313,279 @@ fn cel_text_is_bounded() {
         .err(),
     );
     none_broke(&broke);
+}
+
+/// A caller's own loop of searches on the backtracking tier costs instructions in step with the
+/// text, UTF-8 or not. The rows broken.
+#[cfg(all(feature = "backtracking", feature = "glob", feature = "grok"))]
+fn searches_from_each_match_grow_linearly() -> Vec<String> {
+    let mut broke = Vec::new();
+    for (name, line) in [
+        ("ASCII", &b"ab,"[..]),
+        ("UTF-8", "\u{e9}b,".as_bytes()),
+        ("bytes that aren't UTF-8", b"\xe9b,"),
+    ] {
+        let m = grippo::strmatch::StrMatcher::builder();
+        let m = m.backtracking(true).build("b(?=,)").unwrap();
+        let texts = [0, 4096, 8 * 4096].map(|n| (n, line.repeat(n)));
+        let work = |n: usize| {
+            let (_, text) = texts.iter().find(|(k, _)| *k == n).unwrap();
+            let (mut at, mut found) = (0, 0);
+            while let Ok(Some(m)) = m.try_find_from(text, at) {
+                (at, found) = (m.end, found + 1);
+            }
+            assert_eq!(found, n);
+        };
+        broke.extend(linear(&format!("searches from each match, {name}"), work, 4096).err());
+    }
+    broke
+}
+
+/// `n` groups that `open` opens, round `32 * n` characters.
+#[cfg(all(feature = "backtracking", feature = "glob", feature = "grok"))]
+fn deep(open: &str, n: usize) -> String {
+    format!("{}{}{}", open.repeat(n), "a".repeat(32 * n), ")".repeat(n))
+}
+
+/// Reading a pattern costs instructions in step with its length, whatever the
+/// construct it repeats. The rows broken.
+#[cfg(all(feature = "backtracking", feature = "glob", feature = "grok"))]
+fn patterns_grow_linearly() -> Vec<String> {
+    use grippo::Dialect::{Java, JavaScript, Pcre, Python, Rust};
+    use grippo::strmatch::StrMatcher;
+
+    /// `n` characters with no two side by side, so a set of them holds `n` ranges.
+    fn spread(n: usize) -> String {
+        (0x4E00..)
+            .step_by(2)
+            .take(n)
+            .filter_map(char::from_u32)
+            .collect()
+    }
+    /// The first `n` characters past ASCII that `RegExp`'s i flag folds.
+    fn cased(n: usize) -> String {
+        ('\u{100}'..='\u{FFFF}')
+            .filter(|c| c.is_lowercase() && c.to_uppercase().ne([*c]))
+            .take(n)
+            .collect()
+    }
+
+    // A group that never closes, or an empty branch ahead of another, stops the build after
+    // the reader, ahead of the engines.
+    let read: [(&str, _, fn(usize) -> String, usize); 16] = [
+        (
+            "nested repeats before a line end",
+            Java,
+            |n| format!("{}a{}$", "(".repeat(n), ")+".repeat(n)),
+            2,
+        ),
+        (
+            "a quoted run in a class",
+            Pcre,
+            |n| format!(r"[\Q{}\E]", spread(n)),
+            512,
+        ),
+        (
+            "named groups",
+            Pcre,
+            |n| terms("(?<g#>a)", n, "") + "(",
+            512,
+        ),
+        (
+            "named groups",
+            Java,
+            |n| terms("(?<g#>a)", n, "") + "(?<g0>",
+            512,
+        ),
+        (
+            "named groups",
+            Python,
+            |n| terms("(?P<g#>a)", n, "") + "(",
+            512,
+        ),
+        (
+            "POSIX names that never close",
+            Pcre,
+            |n| format!("[{}]", "[:".repeat(n)),
+            2048,
+        ),
+        (
+            "multi-line carets",
+            Pcre,
+            |n| format!("(?m)|{}b", "^".repeat(n)),
+            1024,
+        ),
+        (
+            "named captures",
+            JavaScript,
+            |n| format!("/{}(?=b)/", terms("(?<g#>a)", n, "")),
+            512,
+        ),
+        (
+            "a class of cased characters",
+            JavaScript,
+            |n| format!("/[{}]/i", cased(n)),
+            160,
+        ),
+        (
+            "nested lookaheads round a long text",
+            JavaScript,
+            |n| format!("/{}/", deep("(?=", n)),
+            15,
+        ),
+        (
+            "nested lookbehinds round a long text",
+            Python,
+            |n| deep("(?<=", n),
+            15,
+        ),
+        (
+            "a class of characters apart",
+            Python,
+            |n| format!("[{}](", spread(n)),
+            512,
+        ),
+        (
+            "flag groups at the start",
+            Python,
+            |n| format!("{}(", "(?s)".repeat(n)),
+            512,
+        ),
+        (
+            "a class of cased characters",
+            Python,
+            |n| format!("(?i)[{}](", cased(n)),
+            160,
+        ),
+        (
+            "empty branches",
+            Pcre,
+            |n| format!("a??{}", "|()".repeat(n)),
+            1024,
+        ),
+        (
+            "parts with no literal in them",
+            Rust,
+            |n| "[a-z]+[A-Z]+".repeat(n),
+            256,
+        ),
+    ];
+    let mut broke = Vec::new();
+    for (name, dialect, make, size) in read {
+        let texts = [0, size, 8 * size].map(|n| (n, make(n)));
+        let work = |n: usize| {
+            let (_, text) = texts.iter().find(|(k, _)| *k == n).unwrap();
+            let _ = StrMatcher::builder()
+                .dialect(dialect)
+                .backtracking(dialect == JavaScript)
+                .build(text);
+        };
+        broke.extend(linear(&format!("{dialect:?} {name}"), work, size).err());
+    }
+    // Names that never close, a lookahead ahead of them to send the text to the backtracking tier.
+    let work = |n: usize| {
+        let _ = StrMatcher::builder()
+            .backtracking(true)
+            .build(&format!("(?=a){}", "(?<(?'".repeat(n)));
+    };
+    broke.extend(linear("Rust group names that never close", work, 2048).err());
+    broke.extend(searches_from_each_match_grow_linearly());
+    broke.extend(grok_patterns_grow_linearly());
+    let long = "a".repeat(1 << 16) + "[ab]+$";
+    let (_, used) = on_worker("a long text before a run", move || {
+        StrMatcher::new(&long).is_ok()
+    });
+    eprintln!("hostile a long text before a run: peak {used}");
+    if used > 160 << 16 {
+        broke.push(format!("a long text before a run: peak {used} bytes"));
+    }
+    for (dialect, open, close) in [(Pcre, "[", "]"), (JavaScript, "/[", "]/u")] {
+        let texts = [0, 1, 8].map(|n| (n, format!("{open}{}{close}", r"\p{L}".repeat(n))));
+        let work = |n: usize| {
+            let (_, text) = texts.iter().find(|(k, _)| *k == n).unwrap();
+            let _ = StrMatcher::builder().dialect(dialect).build(text);
+        };
+        broke.extend(constant(&format!("{dialect:?} a repeated property"), work, 1).err());
+    }
+    broke
+}
+
+/// Optional parts beside a word build in step with their number, and 20,000 of them would overflow
+/// a worker's stack at a call each.
+#[cfg(feature = "strmatch")]
+#[test]
+fn optional_parts_build_in_linear_time() {
+    use grippo::strmatch::StrMatcher;
+
+    let before = |n| "a?".repeat(n) + "GET";
+    let after = |n| "GET".to_owned() + &"a?".repeat(n);
+    on_worker("20,000 optional parts", move || {
+        for pattern in [before(20_000), after(20_000)] {
+            StrMatcher::new(&pattern).unwrap();
+        }
+    });
+    let work = |make: fn(usize) -> String| move |n| drop(StrMatcher::new(&make(n)).unwrap());
+    grows_linearly("optional parts before a word", work(before), 512);
+    grows_linearly("optional parts after a word", work(after), 512);
+}
+
+/// [`patterns_grow_linearly`] for the names a grok pattern holds.
+#[cfg(all(feature = "backtracking", feature = "glob", feature = "grok"))]
+fn grok_patterns_grow_linearly() -> Vec<String> {
+    use grippo::Dialect::{Oniguruma, Pcre, Rust};
+    use grippo::grok::Grok;
+
+    // The last row stops at its first reference, where the empty pattern `linear` takes off
+    // builds a matcher, so its text is long enough to dwarf that.
+    let grok: [(&str, _, fn(usize) -> String, usize); 6] = [
+        (
+            "POSIX names that never close",
+            Oniguruma,
+            |n| format!("[{}a]", "[:".repeat(n)),
+            1024,
+        ),
+        (
+            "POSIX names that never close",
+            Pcre,
+            |n| format!("[{}a]", "[:".repeat(n)),
+            1024,
+        ),
+        (
+            "backreferences that never close",
+            Oniguruma,
+            |n| r"\k<\k'".repeat(n),
+            1024,
+        ),
+        (
+            "group names that never close",
+            Oniguruma,
+            |n| "(?<(?'".repeat(n),
+            1024,
+        ),
+        (
+            "named groups read back",
+            Rust,
+            |n| terms("(?<g#>a)", n, "") + &r"\k<g0>".repeat(n),
+            1024,
+        ),
+        (
+            "references that never close",
+            Rust,
+            |n| "%{".repeat(n),
+            8192,
+        ),
+    ];
+    let mut broke = Vec::new();
+    for (name, dialect, make, size) in grok {
+        let work = |n: usize| {
+            let _ = Grok::builder("grok:hostile")
+                .dialect(dialect)
+                .pattern(make(n))
+                .build();
+        };
+        broke.extend(linear(&format!("grok {dialect:?} {name}"), work, size).err());
+    }
+    broke
 }
 
 /// Patterns as an operator writes them, in each dialect, through strmatch,
@@ -2133,6 +2734,107 @@ fn patterns_are_bounded() {
         );
     };
     broke.extend(linear("glob of 1,000 stars", work, 4096).err());
+    broke.extend(patterns_grow_linearly());
+    none_broke(&broke);
+}
+
+/// Lines cut inside a character, or holding a byte that starts none, near
+/// their end, and lines of whole characters: a pattern on fancy-regex reads
+/// each without a panic, in grok and in every strmatch call.
+#[cfg(all(feature = "backtracking", feature = "grok"))]
+#[test]
+fn a_line_cut_inside_a_character_never_panics() {
+    use grippo::grok::Grok;
+    use grippo::parse::{Fields, Parser};
+    use grippo::strmatch::{ReplaceSyntax, StrMatcher};
+
+    type Read = Box<dyn Fn(&[u8]) + Send>;
+
+    let heads = [
+        "",
+        "7",
+        "10.0.0.1 10.0.0.2",
+        "a=1 b=10.0.0.256 3.14 host.example.com",
+        "caf\u{e9} 10.0.0.1 \u{65e5}\u{672c} aa bb aa",
+    ];
+    let tails: [&[u8]; 14] = [
+        b"",
+        b"\xff",
+        b"\xff ",
+        b"\xffab",
+        b"\xffabc",
+        b"\x80",
+        b"\xc3",
+        b"\xe2\x82",
+        b"\xf0\x9f\x98",
+        b"\xf0\x9f\x98\n",
+        b"\xe9 p",
+        "\u{e9}".as_bytes(),
+        "\u{20ac}\n".as_bytes(),
+        "x\u{1f600}".as_bytes(),
+    ];
+    let lines: Vec<Vec<u8>> = heads
+        .iter()
+        .flat_map(|head| tails.map(|tail| [head.as_bytes(), tail].concat()))
+        .collect();
+
+    let mut readers: Vec<(String, Read)> = Vec::new();
+    let names = ["IP", "IPV4", "NUMBER", "HOSTNAME", "INT", "MAC", "WORD"];
+    let ends = ["IP", "NUMBER", "HOSTNAME", "GREEDYDATA", "DATA"];
+    for (name, end) in names.iter().flat_map(|n| ends.map(|e| (n, e))) {
+        for between in [".*", " .* ", ".", " "] {
+            let pattern = format!("%{{{name}:a}}{between}%{{{end}:b}}");
+            let grok = Grok::builder("grok:cut").pattern(&pattern).build().unwrap();
+            let read = move |line: &[u8]| {
+                let _ = grok.parse(line, &mut Fields::new());
+            };
+            readers.push((pattern, Box::new(read)));
+        }
+    }
+    for pattern in [
+        r"(?<!\d).*(?<!\d)\d+(?!\d)",
+        r"(\w+).*\1",
+        r"(?i)(\w+).*\1",
+        r".(?<=.)",
+        r"(?s).(?<=.)",
+        r"(?s)(?<=.).",
+        r"(?=.)",
+        r"(?!a).",
+        r"[^a](?!b)",
+        r"\S+(?<!x)",
+        r"\b.(?=.|$)",
+        r"(?>.*).?",
+        r".*(?<!\n)$",
+    ] {
+        let m = StrMatcher::builder()
+            .backtracking(true)
+            .build(pattern)
+            .unwrap_or_else(|e| panic!("{pattern}: {e}"));
+        let to = m.replacement(b"<$0>", ReplaceSyntax::Literal);
+        let read = move |line: &[u8]| {
+            let _ = m.try_find(line);
+            assert!(m.find_iter(line).all(|f| f.end <= line.len()));
+            let _ = (m.captures(line), m.captures_iter(line).count());
+            let _ = (m.replace_all(line, &to), m.split(line).count());
+            for from in 0..=line.len() {
+                let _ = m.captures_at(line, from);
+            }
+        };
+        readers.push((format!("strmatch {pattern}"), Box::new(read)));
+    }
+    let mut broke = Vec::new();
+    for (name, read) in readers {
+        for line in &lines {
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(line)));
+            if ran.is_err() {
+                let whole = std::str::from_utf8(line).is_ok();
+                broke.push(format!(
+                    "{name}: {:?}, UTF-8 {whole}",
+                    line.escape_ascii().to_string()
+                ));
+            }
+        }
+    }
     none_broke(&broke);
 }
 
@@ -2374,6 +3076,157 @@ fn scrub_value_depth_is_bounded() {
     none_broke(&broke);
 }
 
+/// A set whose regexes can each start all along a haystack and match nowhere
+/// in it reads it a fixed number of times.
+#[cfg(feature = "strmatch")]
+#[test]
+fn a_set_whose_regexes_start_all_along_a_haystack_is_linear() {
+    use grippo::strmatch::StrMatcherSet;
+
+    let set = StrMatcherSet::new(["ab[^z]*z", r"abab\w+!", r"\d+baba", "abz"]).unwrap();
+    let hay = b"ab".repeat(8 * 2_000);
+    let asked = |ask: fn(&StrMatcherSet, &[u8]) -> bool| {
+        let (set, hay) = (&set, &hay);
+        move |n: usize| assert!(!ask(set, &hay[..2 * n]))
+    };
+    grows_linearly("a set is_match", asked(StrMatcherSet::is_match), 2_000);
+    grows_linearly("a set find", asked(|s, h| s.find(h).is_some()), 2_000);
+    grows_linearly(
+        "a set find_iter",
+        asked(|s, h| s.find_iter(h).next().is_some()),
+        2_000,
+    );
+}
+
+/// A long text whose matches keep starting and failing goes to a lazy DFA. The first
+/// search costs up to 4 times as much on 8 times the text, and 8 times without.
+#[cfg(feature = "strmatch")]
+#[test]
+fn a_long_failing_text_is_read_by_a_lazy_dfa() {
+    use grippo::strmatch::StrMatcher;
+
+    let mut broke = Vec::new();
+    for (pattern, unit, size) in [
+        // The walk reads a shorter text of these two for less than the DFA's build.
+        (r"(\w+)=(\d+)!", "a=1", 16_000),
+        (r"\d+baba", "ab", 4_000),
+        (r"ab[^z]*z\d", "ab", 2_000),
+        (r"abab\w+!", "ab", 2_000),
+    ] {
+        let first = |n: usize| {
+            let m = StrMatcher::new(pattern).unwrap();
+            // A chain stops at once where its last text is nowhere.
+            let hay = unit.repeat(n) + " !z";
+            assert_eq!(m.find(hay.as_bytes()), None);
+        };
+        broke.extend(growth(pattern, first, size, 6).err());
+    }
+    none_broke(&broke);
+}
+
+/// A run read back from each place its next literal stands costs at most the
+/// run's own length each time, and nothing in a text shorter than that.
+#[cfg(feature = "strmatch")]
+#[test]
+fn a_run_read_back_from_each_literal_is_linear() {
+    use grippo::strmatch::StrMatcher;
+
+    for (pattern, unit, size) in [
+        ("[a-z]{500}a[0-9]", "bbbbbbbbbbbbbbbba", 500),
+        ("([ab]{32768})bZ?", "aaaaaaaaaaaaaaab", 256),
+    ] {
+        let m = StrMatcher::new(pattern).unwrap();
+        let hay = unit.repeat(8 * size);
+        let find = |n: usize| assert_eq!(m.find(&hay.as_bytes()[..unit.len() * n]), None);
+        grows_linearly(pattern, find, size);
+    }
+    // A count as long as the text, which each run is a character short of.
+    for (count, unit) in [("[a\u{e9}]{#}a", "\u{e9}a"), ("[ab\u{e9}]{#}-", "\u{e9}b")] {
+        let rows = [0, 512, 8 * 512].map(|n: usize| {
+            let m = StrMatcher::new(&count.replace('#', &(n + 1).to_string())).unwrap();
+            (n, m, " ".repeat(16 * n) + &unit.repeat(n / 2) + " -")
+        });
+        let find = |n: usize| {
+            let (_, m, hay) = rows.iter().find(|(k, ..)| *k == n).unwrap();
+            assert_eq!(m.find(hay.as_bytes()), None);
+        };
+        grows_linearly(count, find, 512);
+    }
+}
+
+/// A template of names that never close is read once.
+#[cfg(feature = "strmatch")]
+#[test]
+fn a_replacement_of_open_names_is_linear() {
+    use grippo::strmatch::{ReplaceSyntax, StrMatcher};
+
+    let m = StrMatcher::new("(?P<x>a)").unwrap();
+    let text = "$<".repeat(8 * 1_000);
+    let read = |n: usize| {
+        let _ = m.replacement(&text[..2 * n], ReplaceSyntax::JavaScript);
+    };
+    grows_linearly("a replacement of open names", read, 1_000);
+}
+
+/// A set of literals each the start of the next holds a candidate a start until no longer literal
+/// can beat it, however long the haystack.
+#[cfg(feature = "strmatch")]
+#[test]
+fn a_boundary_set_of_nested_literals_searches_in_bounded_memory() {
+    use grippo::LiteralSet;
+
+    let words = (1..=256).map(|n| "-".repeat(n));
+    let set = LiteralSet::builder().boundary(true).build(words).unwrap();
+    let hay = vec![b'-'; 65_536];
+    let (found, used) = on_worker("a boundary set of 256 nested literals", move || {
+        set.find_iter(&hay)
+            .filter(|m| m.end - m.start == 256)
+            .count()
+    });
+    assert_eq!(found, 256);
+    assert!(used <= SETUP, "peak {used} bytes, bound {SETUP}");
+}
+
+/// Matches that wait on a longer literal, which never comes, cost a set with a boundary the same
+/// each however many wait.
+#[cfg(feature = "strmatch")]
+#[test]
+fn a_boundary_set_with_many_matches_waiting_is_linear() {
+    use grippo::LiteralSet;
+
+    let sizes = [0, 2_048, 16_384];
+    let sets = sizes.map(|n| {
+        let words = ["-".to_owned(), "x".repeat(n + 1)];
+        LiteralSet::builder().boundary(true).build(words).unwrap()
+    });
+    let hay = [b'-'; 16_384];
+    let find = |n: usize| {
+        let at = sizes.iter().position(|&size| size == n).unwrap();
+        assert_eq!(sets[at].find_iter(&hay[..n]).count(), n);
+    };
+    grows_linearly("matches that wait on a longer literal", find, sizes[1]);
+}
+
+/// A set of 1,000 words and 12 regexes searches in memory that grows with its
+/// patterns, not with their square.
+#[cfg(feature = "strmatch")]
+#[test]
+fn a_large_set_with_regexes_searches_in_bounded_memory() {
+    use grippo::strmatch::StrMatcherSet;
+
+    let words = (0..1000).map(|i| format!("tool{i}-scan"));
+    let regexes = (0..12).map(|i| format!(r"agent{i}/\d+\.\w+"));
+    let set = StrMatcherSet::new(words.chain(regexes)).unwrap();
+    let hay = b"GET /tool7-scan HTTP/1.1 agent3/1.x tool999-scan agent11/22.beta ".repeat(64);
+    let (found, used) = on_worker("a set of 1,012 patterns", move || {
+        assert!(set.is_match(&hay) && set.find(&hay).is_some());
+        set.find_iter(&hay).count()
+    });
+    eprintln!("hostile a set of 1,012 patterns: peak {used}, {found} matches");
+    assert_eq!(found, 64 * 4);
+    assert!(used <= 16 << 20, "peak {used} bytes, bound 16 MiB");
+}
+
 /// 64 literals of 4 KiB searched dense past the walk's fill count stay on
 /// Teddy, whose replans copy the 256 KiB of literals, where a DFA over them
 /// would take over 100 MiB.
@@ -2427,8 +3280,85 @@ fn finds_in_a_long_backslash_run_are_linear() {
     );
 }
 
-/// Many `net use` secrets on one long line read the line once, not once a
-/// secret, with or without a `{` before them.
+/// Crafted and everyday rows the bundled scrubber reads once: digits set
+/// apart, where every group could start a card or an IBAN, quotes and keys
+/// whose values never close, and schemes run together. 4 KB of each takes
+/// under 20 million instructions, about 2 ms. A check of the caller's that
+/// takes every length and gap there is keeps them in step.
+#[cfg(feature = "scrub")]
+#[test]
+fn rows_of_one_text_scrub_in_linear_work() {
+    use grippo::scrub::{RuleConfig, Scrubber};
+
+    let scrubber = Scrubber::bundled().unwrap();
+    let (digits, gaps): (Vec<usize>, Vec<usize>) = ((1..=19).collect(), (1..19).collect());
+    let own = format!(
+        "[[pii.add]]\nid = \"own\"\ndigits = {digits:?}\ngaps = {gaps:?}\nwords = [\"own\"]"
+    );
+    let own = Scrubber::new(&RuleConfig::from_toml(&own).unwrap()).unwrap();
+    let rows = [
+        ("", "1 "),
+        ("", "0 "),
+        ("", "1\t"),
+        ("", "0-"),
+        ("", "1-"),
+        ("", "1\u{301}"),
+        ("", "1 1\u{200b}"),
+        ("", "4111 "),
+        ("", "DE89 "),
+        ("", "a@b.co "),
+        ("", "\u{201c}value=/user:name="),
+        ("", "name=value="),
+        ("", "&Authorization: "),
+        ("", "'password=password="),
+        ("", "AKIApassword=\""),
+        ("msg=\"", "a password:\" b=\""),
+        ("msg=\"", "password:"),
+        ("\\\\\\\"", "\"password=\u{201d}"),
+        ("\\\\\\\"", "{{\":password="),
+        ("", "\\\\\\\"password=name=\\"),
+        ("\\\\\\\"$", "--password \u{201c}{\""),
+        ("mysql -p\"", "|"),
+        ("mysql \\\"", "\\n"),
+        ("", "mysql 'a "),
+        ("", "ConvertTo-SecureString ${"),
+        ("", "ConvertTo-SecureString ,"),
+        ("ConvertTo-SecureString ", "\\\"["),
+        ("ConvertTo-SecureString ", "\\\"\n"),
+        ("ConvertTo-SecureString ", "\\n\\\""),
+        ("ConvertTo-SecureString \\u0022", "password=\\\"&"),
+        ("", "\\u0022password\\u0022:\\u0022"),
+        ("password=\\u0022", "a`\\u0022"),
+        ("password=\"", "a`\""),
+        ("\"password: ", "a\\n"),
+        ("", "token%253D"),
+    ];
+    // Each `Name(` left open is read for 4 KB, so its growth shows only past that.
+    let windowed = ("\u{201c}${", "$\tAuthorization: Some(");
+    let mut broke = Vec::new();
+    for ((head, unit), size) in rows
+        .iter()
+        .map(|row| (row, 4 << 10))
+        .chain([(&windowed, 32 << 10)])
+    {
+        let scrub_by = |s: &Scrubber, n: usize| {
+            let text = format!("{head}{}", unit.repeat(n / unit.len()));
+            drop(s.scrub_text(text.as_bytes()));
+        };
+        let scrub = |n: usize| scrub_by(&scrubber, n);
+        let name = format!("{:?}", [head, unit]);
+        broke.extend(linear(&name, scrub, size).err());
+        broke.extend(linear(&format!("own {name}"), |n| scrub_by(&own, n), size).err());
+        match grippo_testkit::instructions::user_instructions(|| scrub(4 << 10)) {
+            Ok(n) if n > 20_000_000 => broke.push(format!("{name}: {n} instructions at 4 KB")),
+            counted => eprintln!("hostile {name}: {counted:?} at 4 KB"),
+        }
+    }
+    assert!(broke.is_empty(), "{}", broke.join("\n"));
+}
+
+/// Many commands on one long line read the line once, not once a command, after
+/// a `{` or not, and where each opens a quote with no clear close.
 #[cfg(all(feature = "scrub", feature = "windows"))]
 #[test]
 fn commands_on_one_long_line_are_linear() {
@@ -2439,11 +3369,13 @@ fn commands_on_one_long_line_are_linear() {
         .rules
         .extend(RuleSpec::opt_in("windows-net-use-password"));
     let scrubber = Scrubber::new(&config).unwrap();
-    for (name, head) in [
-        ("commands on one line", "host: "),
-        ("commands after a brace", "{ "),
+    let net = r"net use \\s\s p4ss;";
+    for (name, head, command) in [
+        ("commands on one line", "host: ", net),
+        ("commands after a brace", "{ ", net),
+        ("commands in unclear quotes", "", r"net use \\s\s 'a p4ss;"),
     ] {
-        let line = format!("{head}{}", r"net use \\s\s p4ss;".repeat(2048));
+        let line = format!("{head}{}", command.repeat(2048));
         assert!(scrubber.scrub_text(line.as_bytes()).is_some());
         grows_linearly(
             name,

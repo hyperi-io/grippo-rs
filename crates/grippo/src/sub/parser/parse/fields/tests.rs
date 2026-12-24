@@ -15,7 +15,7 @@ use std::borrow::Cow;
 use proptest::prelude::*;
 
 use super::*;
-use crate::sub::parser::parse::{EditSink, FieldEdits, scoped_fields, walk_scopes};
+use crate::sub::parser::parse::{EditSink, FieldEdits};
 
 fn rows<'f>(fields: &'f Fields<'_>) -> Vec<(&'f str, &'f [u8], Hint)> {
     (0..fields.len())
@@ -40,6 +40,11 @@ fn a_value_is_kept_in_the_input_the_arena_or_as_a_far_borrow() {
     });
     assert_eq!(fields.span_at(0), Some(5..10));
     assert_eq!(fields.span_at(1), None);
+    // With no input to lie in, an empty value lies nowhere.
+    let empty: Vec<u8> = Vec::new();
+    let mut none = Fields::new();
+    none.field("empty", FieldValue::borrowed(&empty, Hint::Text));
+    assert_eq!(none.span_at(0), None);
     assert!(std::ptr::eq(fields.bytes_at(1).unwrap(), far.as_slice()));
     assert!(std::ptr::eq(fields.bytes_at(2).unwrap(), near.as_slice()));
     let owned = fields.bytes_at(3).unwrap().as_ptr_range();
@@ -495,6 +500,109 @@ fn write_to_copies_in_one_step_only_into_a_destination_that_holds_nothing() {
     }
 }
 
+/// A repeat with no field in its element is left out of a copy, so the next
+/// field of its name written there starts no element, copied in one step or not.
+#[test]
+fn a_copy_leaves_out_a_repeat_that_holds_no_field() {
+    for (before, after) in [("", "other"), ("items.x", ""), ("items.x", "other")] {
+        let mut src = Fields::new();
+        for name in [before, "", after] {
+            if name.is_empty() {
+                src.push_prefix("items");
+                src.repeat();
+                src.pop_prefix();
+            } else {
+                src.field_copy(name, b"1", Hint::Text);
+            }
+        }
+        let (mut whole, mut by_field) = (Fields::new(), FieldByField(Fields::new()));
+        src.write_to(&mut whole);
+        src.write_to(&mut by_field);
+        for out in [&mut whole, &mut by_field.0] {
+            let mark = out.mark();
+            out.field_copy("items.x", b"2", Hint::Text);
+            assert_eq!(held(out), [], "{before:?}, {after:?}");
+            // A repeat written since does start one, in the copy and in its own copy.
+            out.rollback(mark);
+            out.push_prefix("items");
+            out.repeat();
+            out.pop_prefix();
+            out.field_copy("items.x", b"2", Hint::Text);
+            let mut again = Fields::new();
+            out.write_to(&mut again);
+            again.field_copy("items.x", b"3", Hint::Text);
+            let start = vec![(out.len() - 1, "items".to_owned())];
+            assert_eq!((held(out), held(&again)), (start.clone(), start));
+        }
+    }
+}
+
+/// A rollback keeps the repeats written before its mark and drops the ones
+/// after, though both stand at one field.
+#[test]
+fn a_rollback_tells_a_repeat_before_its_mark_from_one_after() {
+    let repeat = |fields: &mut Fields<'_>, name: &str| {
+        fields.push_prefix(name);
+        fields.repeat();
+        fields.pop_prefix();
+    };
+    for (before, after) in [(true, true), (true, false), (false, true), (false, false)] {
+        for tried in [false, true] {
+            let mut fields = Fields::new();
+            fields.field_copy("a.x", b"1", Hint::Text);
+            if before {
+                repeat(&mut fields, "a");
+            }
+            let mark = fields.mark();
+            if after {
+                repeat(&mut fields, "a.b");
+            }
+            if tried {
+                fields.field_copy("a.b.tmp", b"drop", Hint::Text);
+            }
+            fields.rollback(mark);
+            assert_eq!(fields.mark(), mark);
+            fields.field_copy("a.b.y", b"2", Hint::Text);
+            let want: &[(usize, String)] = &[(1, "a".to_owned())];
+            assert_eq!(
+                held(&fields),
+                &want[..usize::from(before)],
+                "{before}, {after}, {tried}"
+            );
+        }
+    }
+}
+
+/// A failed parse rolls back what it wrote, in work that doesn't grow with the
+/// repeats the record holds.
+#[test]
+fn a_rollback_costs_what_it_drops() {
+    let work = |n: usize| {
+        let mut fields = Fields::new();
+        let write = |fields: &mut Fields<'_>, count: usize| {
+            for _ in 0..count {
+                fields.push_scope("a", Scope::Filled);
+                fields.field_copy("x", b"1", Hint::Text);
+                fields.pop_scope();
+            }
+        };
+        write(&mut fields, n);
+        grippo_testkit::instructions::user_instructions(|| {
+            for _ in 0..n {
+                let mark = fields.mark();
+                write(&mut fields, 2);
+                fields.rollback(mark);
+            }
+        })
+    };
+    if let (Ok(short), Ok(long)) = (work(1_000), work(8_000)) {
+        assert!(
+            long < 12 * short,
+            "{short} instructions, {long} at 8 times the size"
+        );
+    }
+}
+
 /// A record whose arena holds bytes no field reads is copied by field, which
 /// leaves them out.
 #[test]
@@ -860,4 +968,91 @@ fn marks_that_settle_out_of_order_survive_copy_and_retain() {
         .map_or_else(Vec::new, |r| r.marks.iter().map(|m| m.at).collect());
     assert!(marks.is_sorted(), "{marks:?}");
     assert_eq!(held(&retained).len(), 2, "both elements still hold a field");
+}
+
+/// A sink on a [`Fields`] that takes each field one at a time, as a sink that
+/// rewrites what it receives does, so a test can set a record copied in one
+/// step beside the same record copied by field.
+#[derive(Default)]
+pub(crate) struct FieldByField<'a>(pub(crate) Fields<'a>);
+
+impl<'a> FieldSink<'a> for FieldByField<'a> {
+    fn field(&mut self, name: &str, value: FieldValue<'a>) {
+        self.0.field(name, value);
+    }
+
+    fn number(&mut self, name: &str, number: Number) {
+        self.0.number(name, number);
+    }
+
+    fn field_copy(&mut self, name: &str, bytes: &[u8], hint: Hint) {
+        self.0.field_copy(name, bytes, hint);
+    }
+
+    fn push_prefix(&mut self, prefix: &str) {
+        self.0.push_prefix(prefix);
+    }
+
+    fn pop_prefix(&mut self) {
+        self.0.pop_prefix();
+    }
+
+    fn repeat(&mut self) {
+        self.0.repeat();
+    }
+
+    fn repeat_filled(&mut self) {
+        self.0.repeat_filled();
+    }
+
+    fn mark(&self) -> SinkMark {
+        self.0.mark()
+    }
+
+    fn rollback(&mut self, mark: SinkMark) {
+        self.0.rollback(mark);
+    }
+}
+
+/// The calls an element walk makes: nested scopes, a repeat of each kind, a
+/// quoted key and fields at every level.
+pub(crate) fn walk_scopes(sink: &mut dyn FieldSink<'static>) {
+    let field = |sink: &mut dyn FieldSink<'static>, name: &str, text: &'static str| {
+        sink.field(name, FieldValue::borrowed(text.as_bytes(), Hint::Text));
+    };
+    sink.push_scope("r", Scope::First);
+    sink.push_scope("a", Scope::First);
+    field(sink, "x", "1");
+    sink.pop_scope();
+    sink.push_scope("a", Scope::Filled);
+    field(sink, "x", "2");
+    sink.push_scope(r#"["k.l"]"#, Scope::First);
+    field(sink, "y", "3");
+    sink.pop_scope();
+    sink.push_scope(r#"["k.l"]"#, Scope::Repeat);
+    field(sink, "y", "4");
+    sink.pop_scope();
+    sink.pop_scope();
+    field(sink, "z", "5");
+    sink.pop_scope();
+    field(sink, "end", "6");
+}
+
+/// The fields a [`FieldSink`] over `Fields` holds after [`walk_scopes`], and
+/// where each repeat starts.
+pub(crate) fn scoped_fields(
+    read: impl FnOnce(&mut Fields<'static>),
+) -> (Vec<(String, Vec<u8>)>, Vec<(usize, String)>) {
+    let mut fields = Fields::new();
+    read(&mut fields);
+    let rows = fields
+        .iter()
+        .map(|(name, value)| (name.to_owned(), value.bytes.to_vec()))
+        .collect();
+    let starts = fields
+        .repeat_starts()
+        .into_iter()
+        .map(|(at, name, _)| (at, name.to_owned()))
+        .collect();
+    (rows, starts)
 }

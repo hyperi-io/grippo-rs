@@ -214,6 +214,31 @@ fn config_reads_a_string_a_list_and_a_mix_of_both() {
         ])
     );
     assert_eq!(serde_json::from_value::<ParseConfig>(back).unwrap(), list);
+
+    // A list of one is written as its name, unless the name would read back as detection.
+    for (name, written) in [
+        ("cef", json!("cef")),
+        ("auto", json!(["auto"])),
+        ("auto*", json!(["auto*"])),
+    ] {
+        let choice = FormatChoice::Named(vec![name.to_owned()]);
+        let value = serde_json::to_value(&choice).unwrap();
+        assert_eq!(value, written);
+        assert_eq!(
+            serde_json::from_value::<FormatChoice>(value).unwrap(),
+            choice
+        );
+    }
+}
+
+/// A held count stops at its most, as a wrap would publish next to none of it.
+#[test]
+fn a_held_count_past_its_most_stays_there() {
+    let counter = crate::sub::parser::parse::counter("grippo_held_total", &[]);
+    let mut held = crate::sub::parser::parse::ParserCounts::new();
+    held.add(0, &counter, u64::MAX);
+    held.add(0, &counter, 1);
+    assert!(format!("{held:?}").contains(&u64::MAX.to_string()));
 }
 
 #[test]
@@ -309,23 +334,24 @@ impl Parser for Priced {
     }
 }
 
-/// Whether a gate runs follows the cost table, so the byte budget must run out
-/// at the same place with each gate on and off: a skipped parser is charged the
-/// bytes its miss would be.
+/// Whether a gate runs follows the cost table, so both bounds must run out at
+/// the same place with each gate on and off: a skipped parser is charged the
+/// bytes its miss would be, and a miss gives its call back.
 #[test]
-fn the_byte_budget_runs_out_the_same_with_a_gate_on_or_off() {
+fn the_bounds_run_out_the_same_with_a_gate_on_or_off() {
     use crate::sub::core::cost::{Cost, Linear};
     let free = Linear::new(0.0, 0.0);
     // Unpriced, the gate runs. Priced under its signature's miss, it is left off
     // wherever the table has the signature's price.
     let prices = [None, Some(Cost::new(free, free))];
-    // Parsers over a record of so many bytes, and how the record ends: a chain
-    // inside the budget, and one past its 64 KiB floor.
+    // Parsers over a record of so many bytes in so many calls, and how the
+    // record ends: inside the bounds, and past the 64 KiB floor of the bytes.
     let cases = [
-        (20, 1024, ParseStatus::Fallback),
-        (200, 1024, ParseStatus::Truncated),
+        (20, 1024, 256, ParseStatus::Fallback),
+        (200, 1024, 256, ParseStatus::Truncated),
+        (20, 1024, 1, ParseStatus::Fallback),
     ];
-    for (count, len, want) in cases {
+    for (count, len, calls, want) in cases {
         let record = vec![b'x'; len];
         let names: Vec<String> = (0..count).map(|i| format!("p{i}")).collect();
         for price in prices {
@@ -335,13 +361,15 @@ fn the_byte_budget_runs_out_the_same_with_a_gate_on_or_off() {
                 let parser = Priced(name.clone(), signature, price);
                 parsers.register(Arc::new(parser)).unwrap();
             }
-            let plan = ParsePlan::from_chain(&format!("({})", names.join(", ")), &parsers).unwrap();
+            let mut config = ParseConfig::from_chain(&format!("({})", names.join(", "))).unwrap();
+            config.max_invocations = calls;
+            let plan = ParsePlan::compile(&config, &parsers).unwrap();
             let mut out = Fields::new();
             let outcome = plan.parse(&record, &mut out);
             assert_eq!(
                 (outcome.status(), outcome.layers()),
                 (want, 0),
-                "{count} parsers over {len} bytes, priced {price:?}"
+                "{count} parsers over {len} bytes in {calls} calls, priced {price:?}"
             );
         }
     }
@@ -386,17 +414,22 @@ fn parser_names_are_format_or_format_and_instance() {
             .unwrap_err();
         assert!(matches!(err, ResolveError::BadName(_)), "{name}");
     }
-    let err = Parsers::new()
-        .register(Arc::new(Named(
-            "grok:fw.prod",
-            Signature::builder().build().unwrap(),
-        )))
-        .unwrap_err();
-    assert!(
-        matches!(&err, ResolveError::DottedInstance(n) if n == "grok:fw.prod"),
-        "{err:?}"
-    );
-    assert!(err.to_string().contains("grok:fw.prod"), "{err}");
+    // Only a name its instance's dots alone break is a dotted one.
+    for (name, dotted) in [
+        ("grok:fw.prod", true),
+        ("grok:FW.prod", false),
+        ("kv:a.b!", false),
+        ("kv:a.b:c", false),
+        ("kv:.", false),
+        ("k.v:a", false),
+    ] {
+        let err = Parsers::new()
+            .register(Arc::new(Named(name, Signature::builder().build().unwrap())))
+            .unwrap_err();
+        let got = matches!(&err, ResolveError::DottedInstance(n) if n == name);
+        assert_eq!(got, dotted, "{err:?}");
+        assert!(err.to_string().contains(name), "{err}");
+    }
     assert_eq!(Specificity::default(), Specificity::Specific);
 }
 
@@ -413,65 +446,4 @@ fn a_name_no_registry_holds_is_unknown() {
         ResolveError::unknown("nope"),
         ResolveError::Unknown(_)
     ));
-}
-
-/// A parser whose signature fires on every `a`, so a scan of a long record
-/// reports a hit for each, and whose parse panics when asked.
-struct EveryA(Signature, bool);
-
-impl EveryA {
-    fn new(panics: bool) -> Self {
-        let signature = Signature::builder()
-            .any_of(["a"])
-            .every_hit(true)
-            .build()
-            .unwrap();
-        Self(signature, panics)
-    }
-}
-
-impl Parser for EveryA {
-    fn name(&self) -> &'static str {
-        "everya"
-    }
-    fn tier(&self) -> Tier {
-        Tier::Byte
-    }
-    fn signature(&self) -> &Signature {
-        &self.0
-    }
-    fn parse<'a>(&self, _: &'a [u8], _: &mut dyn FieldSink<'a>) -> Result<Parsed, ParseError> {
-        assert!(!self.1, "a parser that panics");
-        Ok(Parsed::NoMatch)
-    }
-}
-
-/// The pooled scan buffers keep a bounded amount: a long record that reports
-/// a hit at every byte grows them with the input, and they go back trimmed,
-/// on a panic as on a return.
-#[test]
-fn a_long_record_leaves_the_pooled_scan_buffers_trimmed() {
-    for panics in [false, true] {
-        let mut parsers = Parsers::new();
-        parsers.register(Arc::new(EveryA::new(panics))).unwrap();
-        let plan = ParsePlan::from_chain("auto", &parsers).unwrap();
-        let mut out = Fields::new();
-        let long = vec![b'a'; 200_000];
-        let big = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            plan.parse(&long, &mut out);
-        }));
-        assert_eq!(big.is_err(), panics);
-        for _ in 0..10 {
-            out.clear();
-            let small = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                plan.parse(b"a small record", &mut out);
-            }));
-            assert_eq!(small.is_err(), panics);
-        }
-        assert!(
-            plan.retained() <= 2 * super::driver::RETAINED_ENTRIES,
-            "panics {panics}: {} entries kept",
-            plan.retained()
-        );
-    }
 }

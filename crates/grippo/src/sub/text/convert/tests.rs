@@ -11,7 +11,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use proptest::prelude::*;
 
 use super::{
-    ConvertError, IpText, Width, narrow, parse_bool, parse_float, parse_int, parse_ip, truncate,
+    ConvertError, IpText, Width, narrow, parse_bool, parse_bool_words, parse_float, parse_int,
+    parse_ip, truncate,
 };
 
 /// The transforms' integer read, the reference, less its one known divergence.
@@ -183,6 +184,48 @@ fn booleans_are_exact_words_in_any_case() {
     }
 }
 
+/// The settings of a real server's file, `yes` and `no` among them, and the
+/// variables of real dotenv files, against a match on the lowercased word.
+#[test]
+fn boolean_words_read_as_settings_files_write_them() {
+    let reference = |text: &str| match text.trim().to_ascii_lowercase().as_str() {
+        "1" | "yes" | "true" | "on" => Ok(true),
+        "0" | "no" | "false" | "off" => Ok(false),
+        _ => Err(ConvertError::NotBoolean),
+    };
+    let (mut read, mut refused) = (0, 0);
+    let mut check = |text: &str| {
+        let got = parse_bool_words(text);
+        assert_eq!(got, reference(text), "{text:?}");
+        if got.is_ok() {
+            read += 1;
+        } else {
+            refused += 1;
+        }
+    };
+    for tag in ["sizes", "env-templates", "yaml", "naughty"] {
+        for (_, _, bytes) in grippo_testkit::corpus::files(tag) {
+            for word in String::from_utf8_lossy(&bytes).split([' ', '=', '\n', '"', '\'']) {
+                check(word);
+                check(&word.to_ascii_uppercase());
+            }
+        }
+    }
+    for text in [
+        "",
+        " yes\n",
+        "y",
+        "t",
+        "enabled",
+        "01",
+        "\u{ff11}",
+        "o\u{fb00}",
+    ] {
+        check(text);
+    }
+    assert!(read > 200 && refused > 1_000, "{read} read, {refused} not");
+}
+
 #[test]
 fn ip_addresses_keep_their_trimmed_text() {
     let v4 = |a, b, c, d| IpAddr::V4(Ipv4Addr::new(a, b, c, d));
@@ -278,6 +321,34 @@ fn the_transforms_convert_cases_agree() {
     assert!(truncate(past).is_err());
     assert!(truncate(1e300).is_err());
     assert_eq!(truncate(2.7), Ok(2));
+}
+
+/// Text near a number or an address, white space and other scripts included.
+const NEAR: &str = concat!(
+    "[ \\t\u{a0}\u{2003}]{0,2}([+-]?[0-9]{0,21}|[+-]?[0-9x_a\u{661}]{0,6}|0x[+-]?[0-9a-fA-F]{0,17}",
+    "|[0-9]{1,4}([.][0-9]{1,3}){2,4}|(25[0-9]|0?[0-9]{1,2})([.](25[0-9]|[0-9]{1,2})){3}[.x:%]?",
+    "|[0-9a-f]{0,4}(:[0-9a-f]{0,4}){1,7}|::ffff:[0-9]{1,3}([.][0-9]{1,3}){3})[ \\n\u{3000}]{0,2}"
+);
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(20_000))]
+
+    #[test]
+    fn numbers_and_addresses_read_as_std_reads_the_trimmed_text(text in NEAR) {
+        let trimmed = text.trim();
+        let (digits, base) = trimmed.strip_prefix("0x").map_or((trimmed, 10), |hex| (hex, 16));
+        let std = match i64::from_str_radix(digits, base) {
+            _ if base == 16 && digits.starts_with(['+', '-']) => Err(ConvertError::NotInteger),
+            read => read.map_err(|error| super::int_error(&error, digits, base)),
+        };
+        prop_assert_eq!(parse_int(&text), std);
+        let addr = parse_ip(&text).map(|ip| (ip.text, ip.addr));
+        let std = trimmed.parse::<IpAddr>().map_err(|_| ConvertError::NotIp);
+        prop_assert_eq!(addr, std.map(|addr| (trimmed, addr)));
+        prop_assert_eq!(parse_bool(&text), super::bool_word(trimmed));
+        let float = parse_float(&text, Width::Double).ok().map(f64::to_bits);
+        prop_assert_eq!(float, trimmed.parse::<f64>().ok().map(f64::to_bits));
+    }
 }
 
 proptest! {

@@ -273,10 +273,7 @@ fn split_cef(line: &[u8], out: &mut dyn FieldSink<'_>) {
     let ext = &line[at.min(line.len())..];
     let mut pair = |key: usize, eq: usize, end: usize| {
         let name = std::str::from_utf8(&ext[key..eq]).unwrap();
-        let mut value = &ext[eq + 1..end];
-        while let [rest @ .., b' '] = value {
-            value = rest;
-        }
+        let value = &ext[eq + 1..end];
         let unescaped = undo(value, |b| match b {
             b'=' | b'\\' => Some(b),
             b'n' => Some(b'\n'),

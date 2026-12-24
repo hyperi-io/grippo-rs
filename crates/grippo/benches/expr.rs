@@ -9,13 +9,16 @@
 //! Each filter runs whole, field extraction included, three ways:
 //!
 //! - `lowered`: `grippo::expr::Program::eval` on the raw record
-//! - `interp`: cel on a context built as scalo's tier 2 builds it,
-//!   each root read with sonic-rs, parsed with `serde_json` and converted
+//! - `interp`: [`Interp`], the cel crate's interpreter over one standard `Env`, each
+//!   root read with sonic-rs, parsed with `serde_json` and converted
 //! - `one_form`: a sonic-rs path read and a string compare, scalo's tier-1
 //!   form, for the filters that are one such form
 //!
 //! With `expr-cel`, `expr_fallback` runs filters `expr` refuses on grippo's
-//! cel fallback and on scalo's tier 2.
+//! cel fallback and on [`Interp`].
+//!
+//! `expr_set` runs a catalogue of filters as one `ProgramSet` and one at a time, for every
+//! row that holds (`matching`) and for the first (`first`).
 
 #![allow(
     clippy::expect_used,
@@ -28,23 +31,10 @@ mod cel_interp;
 
 use std::hint::black_box;
 
-use cel_interp::json_to_cel;
+use cel_interp::Interp;
 use criterion::{Criterion, criterion_group, criterion_main};
 use grippo::expr::{Options, Program, ProgramSet};
 use serde_json::Value as Json;
-
-/// scalo's tier-2 path: each root read, parsed, converted, then the interpreter.
-fn interp(program: &cel::Program, roots: &[&str], json: &[u8]) -> bool {
-    let mut ctx = cel::Context::default();
-    for root in roots {
-        if let Ok(lv) = sonic_rs::get_from_slice(json, [*root])
-            && let Ok(v) = serde_json::from_str::<Json>(lv.as_raw_str())
-        {
-            ctx.add_variable_from_value(*root, json_to_cel(&v));
-        }
-    }
-    matches!(program.execute(&ctx), Ok(cel::Value::Bool(true)))
-}
 
 /// scalo's tier-1 `==` form: one path read, the string compared.
 fn one_form(json: &[u8], path: &[&str], want: &str) -> bool {
@@ -65,53 +55,54 @@ fn event(direction: &str, kind: &str, filler: usize) -> Vec<u8> {
     s.into_bytes()
 }
 
-const FILTERS: &[(&str, &str, &[&str])] = &[
-    ("eq", r#"event.dns.type == "query""#, &["event"]),
+const FILTERS: &[(&str, &str)] = &[
+    ("eq", r#"event.dns.type == "query""#),
     (
         "and",
         r#"event.network.direction == "outbound" && event.dns.type == "query""#,
-        &["event"],
     ),
     (
         "or",
         r#"event.dns.type == "query" || event.dns.type == "answer""#,
-        &["event"],
     ),
     (
         "not_and",
         r#"!(event.network.direction == "outbound" && event.dns.type == "answer")"#,
-        &["event"],
     ),
-    ("number", "event.system.event_id == 5158", &["event"]),
-    ("has", "has(event.dns)", &["event"]),
+    ("number", "event.system.event_id == 5158"),
+    ("has", "has(event.dns)"),
     (
         "four",
         r#"host == "h1" && event.dns.type.startsWith("qu") && event.dns.question.contains("ample") && event.network.bytes > 100"#,
-        &["host", "event"],
     ),
 ];
 
-fn bench(c: &mut Criterion) {
-    let records = [
-        ("small_hit", event("outbound", "query", 0)),
-        ("small_miss", event("inbound", "answer", 0)),
+/// A query, an answer, and the query after 60 long strings.
+fn records() -> [(&'static str, Vec<u8>); 3] {
+    [
+        ("query", event("outbound", "query", 0)),
+        ("answer", event("inbound", "answer", 0)),
         ("large_late", event("outbound", "query", 60)),
-    ];
+    ]
+}
+
+fn bench(c: &mut Criterion) {
+    let records = records();
     let mut group = c.benchmark_group("expr");
-    for (name, text, roots) in FILTERS {
+    for (name, text) in FILTERS {
         let lowered = Program::compile(text).expect("lowers");
-        let program = cel::Program::compile(text).expect("cel parses");
+        let interp = Interp::new(text);
         for (shape, json) in &records {
             assert_eq!(
                 lowered.matches(json),
-                interp(&program, roots, json),
+                interp.matches(json),
                 "{name} on {shape}"
             );
             group.bench_function(format!("{name}/{shape}/lowered"), |b| {
                 b.iter(|| lowered.matches(black_box(json)));
             });
             group.bench_function(format!("{name}/{shape}/interp"), |b| {
-                b.iter(|| interp(&program, roots, black_box(json)));
+                b.iter(|| interp.matches(black_box(json)));
             });
             if *name == "eq" {
                 group.bench_function(format!("{name}/{shape}/one_form"), |b| {
@@ -123,56 +114,46 @@ fn bench(c: &mut Criterion) {
     group.finish();
 }
 
-/// Filters `expr` refuses, each the roots scalo's tier 2 would bind for it.
+/// Filters `expr` refuses.
 #[cfg(feature = "expr-cel")]
-const REFUSED: &[(&str, &str, &[&str])] = &[
-    (
-        "two_fields",
-        "event.network.bytes < event.system.event_id",
-        &["event"],
-    ),
+const REFUSED: &[(&str, &str)] = &[
+    ("two_fields", "event.network.bytes < event.system.event_id"),
     (
         "exists",
         r#"[event.dns.type, host].exists(t, t == "query")"#,
-        &["event", "host"],
     ),
-    ("arith", "event.network.bytes * 2 > 1000", &["event"]),
+    ("arith", "event.network.bytes * 2 > 1000"),
     (
         "ternary",
         r#"event.dns.type == "query" ? event.network.bytes > 100 : host == "h2""#,
-        &["event", "host"],
     ),
 ];
 
 /// Each refused filter two ways: grippo's cel fallback over the raw record,
-/// and scalo's tier 2, every root it names converted whole.
+/// and [`Interp`], every root it names converted whole.
 #[cfg(feature = "expr-cel")]
 fn bench_fallback(c: &mut Criterion) {
     use grippo::expr::{Engine, Fallback};
 
     let mut options = Options::default();
     options.fallback = Fallback::Cel;
-    let records = [
-        ("small_hit", event("outbound", "query", 0)),
-        ("small_miss", event("inbound", "answer", 0)),
-        ("large_late", event("outbound", "query", 60)),
-    ];
+    let records = records();
     let mut group = c.benchmark_group("expr_fallback");
-    for (name, text, roots) in REFUSED {
+    for (name, text) in REFUSED {
         let program = Program::compile_with(text, &options).expect("cel compiles");
         assert_eq!(program.engine(), Engine::Cel, "{name}");
-        let interpreted = cel::Program::compile(text).expect("cel parses");
+        let interp = Interp::new(text);
         for (shape, json) in &records {
             assert_eq!(
                 program.matches(json),
-                interp(&interpreted, roots, json),
+                interp.matches(json),
                 "{name} on {shape}"
             );
             group.bench_function(format!("{name}/{shape}/fallback"), |b| {
                 b.iter(|| program.matches(black_box(json)));
             });
             group.bench_function(format!("{name}/{shape}/interp"), |b| {
-                b.iter(|| interp(&interpreted, roots, black_box(json)));
+                b.iter(|| interp.matches(black_box(json)));
             });
         }
     }
@@ -284,10 +265,22 @@ fn bench_set(c: &mut Criterion) {
             .collect();
         set.matching(json, &mut out);
         assert_eq!(out, alone, "{shape}");
-        group.bench_function(format!("{}_rows/{shape}/set", rows.len()), |b| {
+        assert_eq!(set.first(json), alone.first().copied(), "{shape}");
+        let name = format!("{}_rows/{shape}", rows.len());
+        group.bench_function(format!("{name}/matching/set"), |b| {
             b.iter(|| set.matching(black_box(json), &mut out));
         });
-        group.bench_function(format!("{}_rows/{shape}/one_by_one", rows.len()), |b| {
+        group.bench_function(format!("{name}/matching/one_by_one"), |b| {
+            b.iter(|| {
+                let json = black_box(json);
+                out.clear();
+                out.extend((0..one_by_one.len()).filter(|&i| one_by_one[i].matches(json)));
+            });
+        });
+        group.bench_function(format!("{name}/first/set"), |b| {
+            b.iter(|| set.first(black_box(json)));
+        });
+        group.bench_function(format!("{name}/first/one_by_one"), |b| {
             b.iter(|| one_by_one.iter().position(|p| p.matches(black_box(json))));
         });
     }

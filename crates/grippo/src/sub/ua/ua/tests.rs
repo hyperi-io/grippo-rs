@@ -103,6 +103,10 @@ fn hand_rules() -> Rules {
 
 /// ua-parser built from the same rules.
 fn oracle(rules: &Rules) -> ua_parser::Extractor<'static> {
+    try_oracle(rules).unwrap()
+}
+
+fn try_oracle(rules: &Rules) -> Result<ua_parser::Extractor<'static>, ua_parser::Error> {
     let c = |s: &Option<String>| s.clone().map(Cow::Owned);
     ua_parser::Extractor::try_from(ua_parser::Regexes {
         user_agent_parsers: rules
@@ -141,7 +145,6 @@ fn oracle(rules: &Rules) -> ua_parser::Extractor<'static> {
             })
             .collect(),
     })
-    .unwrap()
 }
 
 /// Up to five fields of one domain's answer, as text.
@@ -371,10 +374,9 @@ fn pruned_tables_give_the_answers_of_the_full_ones() {
         for variant in [ua.to_owned(), ua.to_uppercase(), ua.to_lowercase()] {
             for domain in Domain::ALL.iter().copied() {
                 let d = domain as usize;
-                let hay = variant.as_bytes();
                 let (won_full, won_pruned) = (
-                    full.table(domain).first(hay, &mut sf.tables[d]),
-                    pruned.table(domain).first(hay, &mut sp.tables[d]),
+                    full.table(domain).first(&variant, &mut sf.tables[d]),
+                    pruned.table(domain).first(&variant, &mut sp.tables[d]),
                 );
                 let (all, some) = (&sf.tables[d].candidates, &sp.tables[d].candidates);
                 for c in all {
@@ -409,10 +411,10 @@ fn pruned_tables_give_the_answers_of_the_full_ones() {
         let n = |v: usize| v as f64 / strings as f64;
         let l = load[domain as usize];
         println!(
-            "{domain}: signatures {} to {}, automata {} bytes, candidates a string {:.2} to {:.2}, regex runs {:.2} to {:.2}",
+            "{domain}: signatures {} to {}, a set of {} bytes, candidates a string {:.2} to {:.2}, regex runs {:.2} to {:.2}",
             full.table(domain).set.len(),
             pruned.table(domain).set.len(),
-            pruned.table(domain).set.automaton_bytes(),
+            pruned.table(domain).set.memory_usage(),
             n(l[0]),
             n(l[2]),
             n(l[1]),
@@ -450,8 +452,13 @@ fn plain_forms_give_what_the_with_forms_give_on_every_thread() {
             });
         }
     });
-    let long = format!("Firefox/133.0 {}", "x".repeat(200_000));
-    assert!(p.user_agent(&long).is_some());
+    let p = UaParser::new(&Rules {
+        os_parsers: vec![os_rule("(.+)", [Some("$1"), None, None, None, None])],
+        ..Rules::default()
+    })
+    .unwrap();
+    let long = "x".repeat(200_000);
+    assert_eq!(p.os(&long).unwrap().family, long);
     let guard = p.pool.get(|| p.scratch());
     assert!(
         guard.buf.capacity() <= crate::sub::core::lease::KEEP_BYTES,
@@ -636,6 +643,43 @@ fn bad_rules_name_the_rule() {
     assert_eq!(e.to_string().split(':').next(), Some("ua"));
 }
 
+/// A pattern that can match part of a character, or opens a repeat it doesn't
+/// close, is one ua-parser refuses too.
+#[test]
+fn patterns_ua_parser_refuses_are_refused() {
+    for regex in [r"(?-u:(.))", r"(?-u:(\xC3))", r"{a}(\d)", r"a{\d"] {
+        let rules = Rules {
+            os_parsers: vec![os_rule(regex, [Some("$1"), None, None, None, None])],
+            ..Rules::default()
+        };
+        let refused = UaParser::new(&rules).err();
+        assert!(
+            matches!(refused, Some(UaError::Pattern { index: 0, .. })),
+            "{regex}: {refused:?}"
+        );
+        assert!(try_oracle(&rules).is_err(), "ua-parser takes {regex}");
+    }
+}
+
+/// An ASCII `\B` holds inside a character past ASCII, where neither parser
+/// matches a string.
+#[test]
+fn an_empty_match_inside_a_character_is_none() {
+    let rules = Rules {
+        user_agent_parsers: vec![ua_rule(
+            r"(?-u:\B)",
+            [Some("Inside"), None, None, None, None],
+        )],
+        ..Rules::default()
+    };
+    let (p, x) = (UaParser::new(&rules).unwrap(), oracle(&rules));
+    let mut s = p.scratch();
+    for ua in ["a\u{e9}b", "ab", "a", "a\u{e9} \u{e9}"] {
+        let got = ours(&p, Domain::UserAgent, ua, &mut s);
+        assert_eq!(got, theirs(&x, Domain::UserAgent, ua), "{ua:?}");
+    }
+}
+
 #[test]
 fn a_scratch_from_another_parser_is_rebuilt() {
     let small = UaParser::new(&Rules {
@@ -683,6 +727,9 @@ fn a_folded_rule_folds_unicode_as_ua_parser_does() {
             device_rule("(ascii)", false, [N; 3]),
             device_rule(r"(\x{212A}elvin)", true, [N; 3]),
             device_rule(r"(\x{17F}ilver)", true, [N; 3]),
+            // Folding both sides leaves `[AaBb]`, where the text as written leaves `a`.
+            device_rule("(X[ab&&aB])", true, [N; 3]),
+            device_rule("(Q[a-c--[^A]]Z)", true, [N; 3]),
         ],
         ..Rules::default()
     };
@@ -705,6 +752,13 @@ fn a_folded_rule_folds_unicode_as_ua_parser_does() {
         ("ASCII", false),
         ("ascii", true),
         ("Kat", false),
+        ("Xa", true),
+        ("Xb", true),
+        ("xB", true),
+        ("Xc", false),
+        ("QaZ", true),
+        ("qAz", true),
+        ("qbz", false),
     ];
     for (ua, hit) in cases {
         let got = ours(&p, Domain::Device, ua, &mut s);
@@ -800,7 +854,32 @@ fn required_literals_follow_the_pattern() {
     ];
     for (re, min, want) in cases {
         let hir = regex_syntax::parse(re).unwrap();
-        assert_eq!(required(&hir, min), want, "{re}");
+        assert_eq!(required(&hir, min, false), want, "{re}");
+    }
+    // A folded rule is held to its literals on an ASCII string alone, so the long s and
+    // the branch past ASCII ask for nothing there.
+    let hir = regex_syntax::parse("(?i)Kiss|Caf\u{e9}").unwrap();
+    assert_eq!(
+        required(&hir, 3, true),
+        Required::Clauses(vec![lits(&["kiss"])])
+    );
+}
+
+/// A rule of many small groups is one literal, read in work near its length.
+#[test]
+fn a_long_rule_is_read_in_linear_work() {
+    let work = |groups: usize| {
+        let hir = regex_syntax::parse(&"(a)".repeat(groups)).unwrap();
+        let want = literals::Required::Clauses(vec![vec![vec![b'a'; groups]]]);
+        grippo_testkit::instructions::user_instructions(|| {
+            assert_eq!(literals::required(&hir, 3, false), want);
+        })
+    };
+    if let (Ok(short), Ok(long)) = (work(8_000), work(64_000)) {
+        assert!(
+            long < 12 * short,
+            "{short} instructions, {long} at 8 times the length"
+        );
     }
 }
 
@@ -937,7 +1016,7 @@ fn by_hand_uap_core_test_files_agree() {
         for case in file.test_cases {
             let ua = case.user_agent_string.clone();
             let table = &mut scratch.tables[domain as usize];
-            let won = parser.table(domain).first(ua.as_bytes(), table);
+            let won = parser.table(domain).first(&ua, table);
             candidates += table.candidates.len();
             runs += won.map_or(table.candidates.len(), |rule| {
                 let at = table.candidates.iter().position(|&r| r as usize == rule);

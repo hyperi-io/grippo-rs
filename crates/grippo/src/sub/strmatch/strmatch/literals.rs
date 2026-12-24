@@ -9,22 +9,24 @@
 //! `LiteralSet`: literal strings searched on the same tuned scan a
 //! `StrMatcherSet` runs its literals on.
 
-use std::cmp::Reverse;
+use aho_corasick::{FindOverlappingIter, Match, MatchKind};
 
-use aho_corasick::{Match, MatchKind};
-
-use super::scan::{LiteralScan, ScanIter};
+use super::scan::{DFA_BYTES, LiteralScan, ScanIter};
 use super::{BuildError, SetMatch};
 
 /// Literals found in one pass over a haystack.
 ///
 /// A match is the leftmost, and the longest at its start, and none overlap.
 /// Of two equal literals the first in the set is reported.
+///
+/// The set runs on a full DFA of up to 4 MiB. A set that needs more runs on an
+/// automaton that takes several steps a byte, with the same matches.
 #[derive(Debug, Clone)]
 pub struct LiteralSet {
     scan: LiteralScan,
     boundary: bool,
     count: usize,
+    longest: usize,
 }
 
 /// Builder for [`LiteralSet`].
@@ -68,19 +70,22 @@ impl LiteralSetBuilder {
         let fold = self.ascii_case_insensitive;
         // A boundary can reject the longest match at a start, so every
         // overlapping candidate is read and the answer picked from them.
-        let scan = if self.boundary {
-            LiteralScan::with_kind(&literals, fold, MatchKind::Standard, None)
+        let kind = if self.boundary {
+            MatchKind::Standard
         } else {
-            LiteralScan::longest(&literals, fold)
-        }
-        .map_err(|e| BuildError::Automaton {
-            source: Box::new(e),
-            hint: "use fewer or shorter literals",
+            MatchKind::LeftmostLongest
+        };
+        let scan = LiteralScan::limited(&literals, fold, kind, DFA_BYTES).map_err(|e| {
+            BuildError::Automaton {
+                source: Box::new(e),
+                hint: "use fewer or shorter literals",
+            }
         })?;
         Ok(LiteralSet {
             scan,
             boundary: self.boundary,
             count: literals.len(),
+            longest: literals.iter().map(|l| l.as_ref().len()).max().unwrap_or(0),
         })
     }
 }
@@ -139,41 +144,22 @@ impl LiteralSet {
     }
 
     /// Each literal found in `hay`, in order, as [`SetMatch`] byte offsets
-    /// with `index` the literal's place in the set. A set with a boundary
-    /// reads every overlapping candidate when the iterator is made.
+    /// with `index` the literal's place in the set.
     #[must_use]
     pub fn find_iter<'m, 'h>(&'m self, hay: &'h [u8]) -> FindIter<'m, 'h> {
         let inner = if self.boundary {
-            Inner::Sorted(self.chosen(hay).into_iter())
+            Inner::Boundary(Chosen {
+                hits: self.scan.find_overlapping_iter(hay),
+                hay,
+                longest: self.longest,
+                pending: Vec::new(),
+                done: 0,
+                from: 0,
+            })
         } else {
             Inner::Scan(self.scan.find_iter(hay))
         };
         FindIter { inner }
-    }
-
-    /// The boundary-passing candidates, leftmost first and the longest at a
-    /// start, with none overlapping an earlier one.
-    fn chosen(&self, hay: &[u8]) -> Vec<SetMatch> {
-        let mut hits: Vec<SetMatch> = self
-            .scan
-            .find_overlapping_iter(hay)
-            .filter(|m| on_boundary(hay, m))
-            .map(|m| SetMatch {
-                start: m.start(),
-                end: m.end(),
-                index: m.pattern().as_usize(),
-            })
-            .collect();
-        hits.sort_unstable_by_key(|m| (m.start, Reverse(m.end), m.index));
-        let mut from = 0;
-        hits.retain(|m| {
-            let keep = m.start >= from;
-            if keep {
-                from = m.end;
-            }
-            keep
-        });
-        hits
     }
 }
 
@@ -184,12 +170,77 @@ pub struct FindIter<'m, 'h> {
 
 enum Inner<'m, 'h> {
     Scan(ScanIter<'m, 'h>),
-    Sorted(std::vec::IntoIter<SetMatch>),
+    Boundary(Chosen<'m, 'h>),
+}
+
+/// How many candidates cost little to move to the front.
+const FEW: usize = 16;
+
+/// The matches of a set with a boundary, holding only the candidates a longer literal could still
+/// beat.
+struct Chosen<'m, 'h> {
+    hits: FindOverlappingIter<'m, 'h>,
+    hay: &'h [u8],
+    longest: usize,
+    /// The best candidate at each start, by start, after `done` that are over.
+    pending: Vec<SetMatch>,
+    done: usize,
+    /// Where the last match ended.
+    from: usize,
+}
+
+impl Iterator for Chosen<'_, '_> {
+    type Item = SetMatch;
+
+    // Inlined, it slows the sets with no boundary.
+    #[inline(never)]
+    fn next(&mut self) -> Option<SetMatch> {
+        loop {
+            let hit = self.hits.next();
+            if let Some(m) = &hit
+                && m.start() >= self.from
+                && on_boundary(self.hay, m)
+            {
+                let (start, end, index) = (m.start(), m.end(), m.pattern().as_usize());
+                let at = self.pending.partition_point(|p| p.start < start);
+                match self.pending.get_mut(at) {
+                    Some(best) if best.start == start => {
+                        if end > best.end || index < best.index {
+                            (best.end, best.index) = (end, index);
+                        }
+                    }
+                    _ => self.pending.insert(at, SetMatch { start, end, index }),
+                }
+            }
+            // The hits come by their ends, so no later one starts before this.
+            let open = hit.map_or(usize::MAX, |m| m.end().saturating_sub(self.longest));
+            if let Some(&first) = self.pending.get(self.done)
+                && first.start < open
+            {
+                self.from = first.end;
+                while let Some(over) = self.pending.get(self.done)
+                    && over.start < first.end
+                {
+                    self.done += 1;
+                }
+                if self.done == self.pending.len() {
+                    self.pending.clear();
+                    self.done = 0;
+                } else if self.pending.len() - self.done <= self.done.max(FEW) {
+                    self.pending.drain(..self.done);
+                    self.done = 0;
+                }
+                return Some(first);
+            }
+            hit?;
+        }
+    }
 }
 
 impl Iterator for FindIter<'_, '_> {
     type Item = SetMatch;
 
+    #[inline]
     fn next(&mut self) -> Option<SetMatch> {
         match &mut self.inner {
             Inner::Scan(it) => it.next().map(|m| SetMatch {
@@ -197,13 +248,17 @@ impl Iterator for FindIter<'_, '_> {
                 end: m.end(),
                 index: m.pattern().as_usize(),
             }),
-            Inner::Sorted(it) => it.next(),
+            Inner::Boundary(it) => it.next(),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cmp::Reverse;
+
+    use aho_corasick::AhoCorasickKind;
+
     use super::*;
 
     fn found(set: &LiteralSet, hay: &str) -> Vec<(usize, usize, usize)> {
@@ -242,6 +297,67 @@ mod tests {
             .build(["stra\u{df}e"])
             .unwrap();
         assert!(!sharp.is_match(b"STRASSE"));
+    }
+
+    #[test]
+    fn a_long_set_answers_as_a_loop_over_its_literals() {
+        // 40 have a longer one at the same start, and `pad` more bytes go over the DFA's budget.
+        let hay = "a W7 w7x w70 xw7 W149x9 w1499 w14 149w";
+        for (pad, is_dfa) in [(1, true), (DFA_BYTES / 64, false)] {
+            let words: Vec<String> = (0..150)
+                .map(|i| format!("w{i}{}", if i < 40 { "x" } else { "" }))
+                .chain((0..40).map(|i| format!("w{i}")))
+                .chain([format!("w{}", "z".repeat(pad))])
+                .collect();
+            for (boundary, fold) in [(false, false), (false, true), (true, false), (true, true)] {
+                let set = LiteralSet::builder()
+                    .boundary(boundary)
+                    .ascii_case_insensitive(fold)
+                    .build(&words)
+                    .unwrap();
+                let LiteralScan::Automaton(ac) = &set.scan else {
+                    panic!("{pad}: not on aho-corasick")
+                };
+                assert_eq!(ac.kind() == AhoCorasickKind::DFA, is_dfa, "{pad}");
+                let mut want = Vec::new();
+                let mut at = 0;
+                while at < hay.len() {
+                    let beside = |i: usize| hay.as_bytes()[i].is_ascii_alphanumeric();
+                    let best = (0..words.len())
+                        .filter(|&i| {
+                            let end = at + words[i].len();
+                            hay.get(at..end).is_some_and(|t| {
+                                t == words[i] || fold && t.eq_ignore_ascii_case(&words[i])
+                            }) && !(boundary
+                                && (at > 0 && beside(at - 1) || end < hay.len() && beside(end)))
+                        })
+                        .max_by_key(|&i| (words[i].len(), Reverse(i)));
+                    match best {
+                        Some(i) => {
+                            want.push((at, at + words[i].len(), i));
+                            at += words[i].len();
+                        }
+                        None => at += 1,
+                    }
+                }
+                assert!(want.len() > 2);
+                assert_eq!(found(&set, hay), want, "{pad} {boundary} {fold}");
+                assert_eq!(set.is_match(hay.as_bytes()), !want.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_few_long_literals_keep_to_the_limit() {
+        let long = ["ab", "cd"].map(|l| l.repeat(DFA_BYTES / 64));
+        let builder = LiteralSet::builder().ascii_case_insensitive(true);
+        let set = builder.build(&long).unwrap();
+        let LiteralScan::Automaton(ac) = &set.scan else {
+            panic!("not on aho-corasick")
+        };
+        assert_ne!(ac.kind(), AhoCorasickKind::DFA);
+        let hay = format!("x{}", long[1].to_uppercase());
+        assert_eq!(found(&set, &hay), vec![(1, hay.len(), 1)]);
     }
 
     #[test]

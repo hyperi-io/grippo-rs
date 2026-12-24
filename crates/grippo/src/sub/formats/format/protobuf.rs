@@ -21,7 +21,7 @@
 //! the descriptor doesn't know is dropped. Nesting past 64 containers, the
 //! root counted, is `ParseError::Limit`.
 //!
-//! With `parse-otlp`, [`Protobuf::otlp`] reads an OTLP logs message by the
+//! With `format-otlp`, [`Protobuf::otlp`] reads an OTLP logs message by the
 //! OTLP schema built in, compiled from opentelemetry-proto v1.11.1. It writes
 //! the names and values OTLP/JSON gives: `body.stringValue`, `traceId` in
 //! hex, `severityNumber` as its number.
@@ -183,15 +183,6 @@ impl Protobuf {
     }
 }
 
-/// A float as a number, or an infinity or NaN as text.
-fn float(tree: &mut Tree<'_, '_>, name: Option<&str>, f: f64) -> Result<(), ParseError> {
-    if f.is_finite() {
-        tree.number(name, Number::Float(f))
-    } else {
-        tree.copy(name, f.to_string().as_bytes(), Hint::Text)
-    }
-}
-
 fn map_key(key: &MapKey) -> Cow<'_, str> {
     match key {
         MapKey::Bool(b) => Cow::Owned(b.to_string()),
@@ -254,8 +245,12 @@ fn walk(
         Value::I64(n) => tree.wide_number(name, Number::Int(*n))?,
         Value::U32(n) => tree.number(name, Number::Int(i64::from(*n)))?,
         Value::U64(n) => tree.wide_number(name, Number::from_u64(*n))?,
-        Value::F32(f) => float(tree, name, f64::from(*f))?,
-        Value::F64(f) => float(tree, name, *f)?,
+        Value::F32(f) => tree.float(name, f64::from(*f))?,
+        Value::F64(f) if naming == Naming::OtlpJson && f.is_infinite() => {
+            let text: &[u8] = if *f > 0.0 { b"Infinity" } else { b"-Infinity" };
+            tree.copy(name, text, Hint::Text)?;
+        }
+        Value::F64(f) => tree.float(name, *f)?,
         Value::String(s) => tree.copy(name, s.as_bytes(), Hint::Text)?,
         Value::Bytes(b) if naming == Naming::OtlpJson && id => {
             tree.with(name, Hint::Text, b.len() * 2, &mut |out| hex_text(b, out))?;
@@ -265,7 +260,10 @@ fn walk(
                 base64_text(b, out);
             })?;
         }
-        Value::Bytes(b) => tree.copy(name, b, Hint::Text)?,
+        Value::Bytes(b) => {
+            let bytes = tree.binary(b);
+            tree.copy(name, &bytes, Hint::Text)?;
+        }
         Value::Message(m) => {
             let mut fields = m.fields().peekable();
             if fields.peek().is_none() {
@@ -343,7 +341,7 @@ impl Parser for Protobuf {
     ) -> Result<Parsed, ParseError> {
         let m =
             DynamicMessage::decode(self.message.clone(), input).map_err(|e| decode_error(&e))?;
-        let mut tree = Tree::new(out, input.len());
+        let mut tree = Tree::new(out, input);
         let walked = tree.map(None, |tree| message(tree, m.fields(), self.naming));
         tree.finish(walked)?;
         Ok(Parsed::Done)
@@ -429,6 +427,7 @@ mod tests {
                 field("ratio", 8, Type::Double, Optional, ""),
                 field("ok", 9, Type::Bool, Optional, ""),
                 field("levels", 10, Type::Enum, Repeated, ".acme.Level"),
+                field("blobs", 11, Type::Bytes, Repeated, ""),
             ],
             nested_type: vec![entry],
             ..DescriptorProto::default()
@@ -590,6 +589,22 @@ mod tests {
                 ]),
             ),
             (event(&[("n", Value::I64(0))]), Ok(vec![])),
+            (
+                event(&[("ratio", Value::F64(f64::NEG_INFINITY))]),
+                Ok(vec![("outer.ratio", b"-inf", Text)]),
+            ),
+            // Raw bytes in a field of its own, and base64 in JSON text.
+            (
+                vec![0x5a, 0x01, 0xff],
+                Ok(vec![("outer.blobs", br#"["/w=="]"#, Json)]),
+            ),
+            (
+                vec![0x5a, 0x01, 0xff, 0x5a, 0x01, 0xfe],
+                Ok(vec![
+                    ("outer.blobs", &[0xff], Text),
+                    ("outer.blobs", &[0xfe], Text),
+                ]),
+            ),
             (Vec::new(), Ok(vec![])),
             (truncated, Err("malformed")),
             (vec![0xff, 0xff, 0xff], Err("malformed")),
@@ -643,7 +658,7 @@ mod tests {
             .and_then(|event| event.get_field_by_name("counts"))
             .unwrap();
         let mut out = Fields::new();
-        let mut tree = Tree::new(&mut out, 0);
+        let mut tree = Tree::new(&mut out, b"");
         let none = Value::Map(std::collections::HashMap::new());
         let walked = walk(
             &mut tree,

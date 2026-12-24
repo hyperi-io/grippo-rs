@@ -84,7 +84,8 @@ impl Cost {
     }
 
     /// The label's 2x band: 0 under 2 ns, 1 from 2 ns, 2 from 4 ns, and so on.
-    /// Two costs in one band are too close to rank.
+    /// Two costs in one band are too close to rank. A label a rounding step
+    /// under a band's edge may read as past it.
     #[must_use]
     #[allow(
         clippy::cast_possible_truncation,

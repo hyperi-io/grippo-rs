@@ -10,7 +10,7 @@
 //!
 //! A civil stamp takes the zone its text names, else the record's, the batch's, the
 //! reader's and last the fallback's. Epoch counts, TAI64N labels and FILETIMEs are UTC by
-//! definition and skip the chain. [`TimeReader`] is shared by every worker, a
+//! definition and skip the chain, but for .NET ticks, which count local time. [`TimeReader`] is shared by every worker, a
 //! [`BatchReader`] lasts one batch on one worker, and nothing from one batch reaches
 //! another.
 
@@ -20,10 +20,10 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
-use super::kernel::{Count, gate_float, gate_int, gate_uint};
+use super::kernel::{Count, gate_float, gate_int, gate_other, gate_uint};
 use super::{
-    DstRule, Scope, ScopeGuard, Stamp, TimeDefaults, TimeError, TimeFormat, YearRule, ZoneError,
-    ZoneFrom, ZoneNames, count_of, first_reading, parse_at, read_value, rfc2822_with,
+    DstRule, Held, Scope, ScopeGuard, Stamp, TimeDefaults, TimeError, TimeFormat, YearRule,
+    ZoneError, ZoneFrom, ZoneNames, first_reading, gate_digits, parse_at, read_value, rfc2822_with,
 };
 use crate::sub::core::Value;
 use crate::sub::core::number::Number;
@@ -224,115 +224,47 @@ pub struct TimeReader {
     count: Count,
 }
 
-/// What a gate leaves to the walk of the formats. Each is one call that takes the number itself,
-/// so a caller whose gate settles the number keeps no value in memory and works out no argument.
-/// A walk of a number is cold, so the gate's caller lays out its own path first.
+/// What a gate leaves to the walk of the formats: one call that takes the value in registers, so a
+/// read the gate settles saves none for it.
 trait Walk {
-    /// The reader's shared state and the chain it reads under.
-    fn parts(&self) -> (&Inner, &Chain);
+    /// The reader and the chain it reads under.
+    fn parts(&self) -> (&TimeReader, &Chain);
 
+    #[cold]
+    #[inline(never)]
+    fn walk_value(&self, record: &RecordContext<'_>, held: Held<'_>) -> Result<Stamp, TimeError> {
+        let (reader, chain) = self.parts();
+        held.with(|value| reader.inner.read_value(chain, value, record))
+    }
+
+    /// [`Self::walk_value`] of an integer, whose own call saves the caller two instructions.
     #[cold]
     #[inline(never)]
     fn walk_int(&self, n: i64, record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
-        let (inner, chain) = self.parts();
-        inner.read_value(chain, &Value::Int(n), record)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn walk_uint(&self, n: u64, record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
-        let (inner, chain) = self.parts();
-        inner.read_value(chain, &Value::UInt(n), record)
-    }
-
-    // Not `#[cold]`: that adds an instruction to the float reads in a build that unwinds.
-    #[inline(never)]
-    fn walk_float(&self, f: f64, record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
-        let (inner, chain) = self.parts();
-        inner.read_value(chain, &Value::Float(f), record)
-    }
-
-    #[inline(never)]
-    fn walk_value(
-        &self,
-        value: &Value<'_>,
-        record: &RecordContext<'_>,
-    ) -> Result<Stamp, TimeError> {
-        let (inner, chain) = self.parts();
-        inner.read_value(chain, value, record)
+        self.walk_value(record, Held::Int(n))
     }
 
     #[inline(never)]
     fn walk_text(&self, input: &[u8], record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
-        let (inner, chain) = self.parts();
-        inner.read(chain, input, record)
+        let (reader, chain) = self.parts();
+        reader.inner.read(chain, input, record)
     }
 }
 
 impl Walk for TimeReader {
-    fn parts(&self) -> (&Inner, &Chain) {
-        (&self.inner, &self.inner.base)
+    fn parts(&self) -> (&TimeReader, &Chain) {
+        (self, &self.inner.base)
     }
 }
 
 impl Walk for BatchReader<'_> {
-    fn parts(&self) -> (&Inner, &Chain) {
-        (&self.reader.inner, &self.chain)
+    fn parts(&self) -> (&TimeReader, &Chain) {
+        (self.reader, &self.chain)
     }
 }
 
-/// The digits of a count as text, by the number they spell and the gate of a number.
-#[allow(
-    clippy::inline_always,
-    reason = "a call and the gate of a number, and a second call around them costs more than both"
-)]
-#[inline(always)]
-fn gate_digits(count: Count, input: &[u8]) -> Option<Timestamp> {
-    if matches!(count, Count::None) {
-        return None;
-    }
-    gate_uint(count, count_of(input)?)
-}
-
-/// A number read under `count`: the gate settles it by a test and a constructor, and the walk of the
-/// formats is one call that takes the number itself.
-#[allow(
-    clippy::inline_always,
-    reason = "a count is a test and a constructor, and a call that stays costs more than both"
-)]
-#[inline(always)]
-fn numbered<R: Walk>(
-    count: Count,
-    reader: &R,
-    number: Number,
-    record: &RecordContext<'_>,
-) -> Result<Stamp, TimeError> {
-    match number {
-        Number::Int(n) => {
-            if let Some(at) = gate_int(count, n) {
-                return Ok(Stamp::counted(at));
-            }
-            reader.walk_int(n, record)
-        }
-        Number::UInt(n) => {
-            std::hint::cold_path();
-            if let Some(at) = gate_uint(count, n) {
-                return Ok(Stamp::counted(at));
-            }
-            reader.walk_uint(n, record)
-        }
-        Number::Float(f) => {
-            std::hint::cold_path();
-            if let Some(at) = gate_float(count, f) {
-                return Ok(Stamp::counted(at));
-            }
-            reader.walk_float(f, record)
-        }
-    }
-}
-
-/// A value read under `count`: a number or the digits of one are settled here by a test and a
-/// constructor, and anything else is one call. An integer is tested for first.
+/// A value read under `count`: a number is settled here by a test and a constructor, and anything
+/// else is one call.
 #[allow(
     clippy::inline_always,
     reason = "a count is a test and a constructor, and a call that stays costs more than both"
@@ -345,21 +277,39 @@ fn gated<R: Walk>(
     record: &RecordContext<'_>,
 ) -> Result<Stamp, TimeError> {
     if let Value::Int(n) = *value {
-        return numbered(count, reader, Number::Int(n), record);
+        return gate_int(count, n)
+            .map_or_else(|| reader.walk_int(n, record), |at| Ok(Stamp::counted(at)));
     }
-    // Without the hint the kinds become one jump table, which costs an integer eight instructions.
     std::hint::cold_path();
-    match *value {
-        Value::UInt(n) => numbered(count, reader, Number::UInt(n), record),
-        Value::Float(f) => numbered(count, reader, Number::Float(f), record),
-        Value::Str(ref text) => {
-            if let Some(at) = gate_digits(count, text.as_bytes()) {
-                return Ok(Stamp::counted(at));
-            }
-            reader.walk_value(value, record)
-        }
-        _ => reader.walk_value(value, record),
+    if let Some(at) = gate_other(count, value) {
+        return Ok(Stamp::counted(at));
     }
+    std::hint::cold_path();
+    reader.walk_value(record, Held::of(value))
+}
+
+/// [`gated`] for a number no value holds.
+#[allow(
+    clippy::inline_always,
+    reason = "a count is a test and a constructor, and a call that stays costs more than both"
+)]
+#[inline(always)]
+fn numbered<R: Walk>(
+    count: Count,
+    reader: &R,
+    number: Number,
+    record: &RecordContext<'_>,
+) -> Result<Stamp, TimeError> {
+    let (at, held) = match number {
+        Number::Int(n) => (gate_int(count, n), Held::Int(n)),
+        Number::UInt(n) => (gate_uint(count, n), Held::UInt(n)),
+        Number::Float(f) => (gate_float(count, f), Held::Float(f.to_bits())),
+    };
+    if let Some(at) = at {
+        return Ok(Stamp::counted(at));
+    }
+    std::hint::cold_path();
+    reader.walk_value(record, held)
 }
 
 /// [`gated`] for text.

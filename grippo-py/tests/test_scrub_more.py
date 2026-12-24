@@ -693,6 +693,17 @@ def test_scrub_fields_takes_a_mapping_or_pairs_and_answers_in_kind() -> None:
     for bad in ("text", b"bytes", 5, [1], [("a", 1, 2)]):
         with pytest.raises(TypeError):
             scrubber.scrub_fields(bad)  # type: ignore[arg-type]
+    rule = '[[rules]]\nid = "example"\nregex = "secret42"\n'
+    named = grippo.Scrubber(config=rule)
+    mask = "[CREDENTIAL_FIELD_REDACTED]"
+    assert named.scrub_fields({"secret42": None})[0] == {mask: None}
+    twice, report = named.scrub_fields([("secret42", None), ("secret42", None)])
+    assert twice == [(mask, None), (f"{mask}_2", None)]
+    assert report.changed
+    empty = {"password": None, "doc.a": None, "doc": ""}
+    same, quiet = named.scrub_fields(empty)
+    assert same == empty
+    assert not quiet.changed
     observed, seen = grippo.Scrubber(redaction="observe").scrub_fields(fields)
     assert observed == fields
     assert not seen.changed

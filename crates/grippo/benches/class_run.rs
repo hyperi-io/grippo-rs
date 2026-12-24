@@ -97,36 +97,14 @@ fn bench(c: &mut Criterion) {
         .collect();
     let total: usize = starts.iter().map(|&s| bits(NOTSPACE, &LINE[s..])).sum();
     let mut g = c.benchmark_group("class_run/line");
-    g.bench_function("bits", |b| {
-        b.iter(|| {
-            let sum: usize = starts
-                .iter()
-                .map(|&s| bits(black_box(NOTSPACE), black_box(&LINE[s..])))
-                .sum();
-            assert_eq!(sum, total);
-            sum
-        });
-    });
-    g.bench_function("table", |b| {
-        b.iter(|| {
-            let sum: usize = starts
-                .iter()
-                .map(|&s| table(black_box(&members), black_box(&LINE[s..])))
-                .sum();
-            assert_eq!(sum, total);
-            sum
-        });
-    });
-    g.bench_function("kernel", |b| {
-        b.iter(|| {
-            let sum: usize = starts
-                .iter()
-                .map(|&s| black_box(&class).run(black_box(&LINE[s..])))
-                .sum();
-            assert_eq!(sum, total);
-            sum
-        });
-    });
+    let mut arm = |name: &str, run: &dyn Fn(&[u8]) -> usize| {
+        let sum = || -> usize { starts.iter().map(|&s| run(black_box(&LINE[s..]))).sum() };
+        assert_eq!(sum(), total, "{name}");
+        g.bench_function(name, |b| b.iter(sum));
+    };
+    arm("bits", &|h| bits(black_box(NOTSPACE), h));
+    arm("table", &|h| table(black_box(&members), h));
+    arm("kernel", &|h| black_box(&class).run(h));
     g.finish();
 }
 

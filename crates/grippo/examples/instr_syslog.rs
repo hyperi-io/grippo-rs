@@ -20,8 +20,8 @@
 //!   and over the plain set.
 //!
 //! It builds against any tree with the syslog reader, so one file measures a
-//! base against a change. A tree whose reader has no `cisco` setting reads
-//! the `cisco` arms as plain. Run `instr_syslog plain3164 200000` under `perf stat -e
+//! base against a change, and a tree that reads a line differently stops at its
+//! frozen answer. Run `instr_syslog plain3164 200000` under `perf stat -e
 //! instructions:u`, or `scripts/bench_optimised.py instr_syslog --instructions`.
 
 #![allow(
@@ -34,6 +34,10 @@ mod instr;
 
 use std::process::ExitCode;
 
+#[path = "common/answers.rs"]
+mod answers;
+
+use answers::Answers;
 use grippo::format;
 use grippo::parse::{Fields, ParseConfig, ParsePlan};
 use instr::{Arm, Iteration};
@@ -95,6 +99,38 @@ fn cisco_plan(chain: &str) -> ParsePlan {
         .unwrap_or_else(|| ParsePlan::from_chain(chain, &formats).unwrap())
 }
 
+/// Each arm's status, names, values and hints over its lines. The two `shaped` arms share a
+/// figure, because a Cisco-shaped line with no evidence reads as plain.
+const ANSWERS: [(&str, u64); 8] = [
+    ("plain3164", 0x341f_ad34_c78f_3757),
+    ("rfc5424", 0x663e_7d3d_63c3_6663),
+    ("cisco", 0x80c7_363c_a627_d299),
+    ("shaped-no-evidence", 0x8cdd_ab44_ce81_2a84),
+    ("shaped-cisco-on", 0x8cdd_ab44_ce81_2a84),
+    ("no-timestamp", 0x23f2_2821_6f63_2458),
+    ("nopri-lines", 0xb05f_4f07_f083_2cfc),
+    ("plain-through-nopri", 0x341f_ad34_c78f_3757),
+];
+
+fn held(name: &str, plan: &ParsePlan, lines: &[&str]) {
+    let mut scratch = plan.scratch();
+    let mut answers = Answers::default();
+    for line in lines {
+        let mut fields = Fields::new();
+        let status = plan
+            .parse_with(line.as_bytes(), &mut scratch, &mut fields)
+            .status();
+        answers.add(format!("{status:?}").as_bytes());
+        for (field, v) in fields.iter() {
+            answers.add(field.as_bytes());
+            answers.add(&v.bytes);
+            answers.add(format!("{:?}", v.hint).as_bytes());
+        }
+    }
+    let want = ANSWERS.iter().find(|(arm, _)| *arm == name);
+    answers.held(name, want.map_or(0, |&(_, figure)| figure));
+}
+
 fn arm(name: &'static str, chain: &'static str, lines: &'static [&'static str]) -> Arm {
     arm_with(name, lines, move || {
         ParsePlan::from_chain(chain, &format::Formats::stock()).unwrap()
@@ -108,6 +144,7 @@ fn arm_with(
 ) -> Arm {
     Arm::new(name, move || {
         let plan = plan();
+        held(name, &plan, lines);
         let mut scratch = plan.scratch();
         let iteration: Iteration = Box::new(move |i| {
             let mut fields = Fields::new();

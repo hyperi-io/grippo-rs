@@ -40,8 +40,6 @@ use std::iter::{FusedIterator, repeat_n};
 use std::marker::PhantomData;
 use std::ops::Range;
 
-#[cfg(feature = "scrub")]
-pub(crate) mod command;
 pub mod powershell;
 
 /// One argument: where it sits in the line, and the text the program gets.
@@ -53,7 +51,8 @@ pub struct Arg<'a> {
     /// starts with white space.
     pub span: Range<usize>,
     /// The normalized form: the argument with its quoting read away. It
-    /// borrows the line when the argument holds no `"`.
+    /// borrows the line when the argument holds no `"`, and for
+    /// [`powershell`] no other quote, dash or backtick to read either.
     pub value: Cow<'a, str>,
 }
 

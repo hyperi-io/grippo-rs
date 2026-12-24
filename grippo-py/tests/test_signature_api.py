@@ -101,6 +101,7 @@ def test_at_is_a_character_index_of_an_any_of_hit() -> None:
     [
         ({"all_of": "abc"}, TypeError),
         ({"all_of": [1]}, TypeError),
+        ({"all_of": [[65, 66]]}, TypeError),
         ({"any_of": [""]}, ValueError),
         ({"all_of": [str(n) for n in range(65)]}, ValueError),
         ({"specificity": "vague"}, ValueError),

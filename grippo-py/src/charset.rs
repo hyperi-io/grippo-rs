@@ -9,7 +9,6 @@
 //! `grippo.charset`: UTF-16 and legacy code pages read as UTF-8, a chunk at a time.
 
 use std::hash::{Hash, Hasher};
-use std::sync::Mutex;
 
 use grippo::charset::{
     Charset as RustCharset, OnMalformed, TranscodeError as RustTranscodeError,
@@ -19,9 +18,10 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::types::{PyAnyMethods, PyModule, PyModuleMethods, PyString, PyStringMethods};
 use pyo3::{Bound, PyAny, PyErr, PyResult, Python, pyclass, pymethods};
 
+use crate::arguments::named;
 use crate::errors::{classed, guarded};
-use crate::framing::{bytes_of, locked};
-use crate::gil::detached_over;
+use crate::framing::bytes_of;
+use crate::gil::Serial;
 
 pyo3::import_exception!(grippo._framing_types, TranscodeError);
 
@@ -108,17 +108,15 @@ fn transcode_error(e: &RustTranscodeError, partial: String) -> PyErr {
 /// A decoder fed one chunk at a time.
 #[pyclass(frozen, module = "grippo.charset")]
 struct Transcoder {
-    inner: Mutex<RustTranscoder>,
+    inner: Serial<RustTranscoder>,
 }
 
 fn on_malformed(name: &str) -> PyResult<OnMalformed> {
-    match name {
-        "replace" => Ok(OnMalformed::Replace),
-        "reject" => Ok(OnMalformed::Reject),
-        other => Err(PyValueError::new_err(format!(
-            "on_malformed is replace or reject, not {other:?}"
-        ))),
-    }
+    let words = [
+        ("replace", OnMalformed::Replace),
+        ("reject", OnMalformed::Reject),
+    ];
+    named(&words, "on_malformed", name)
 }
 
 #[pymethods]
@@ -138,7 +136,7 @@ impl Transcoder {
         };
         let malformed = self::on_malformed(on_malformed)?;
         Ok(Self {
-            inner: Mutex::new(RustTranscoder::new(charset, malformed)),
+            inner: Serial::new(RustTranscoder::new(charset, malformed)),
         })
     }
 
@@ -148,14 +146,14 @@ impl Transcoder {
     fn sniffing(on_malformed: &str) -> PyResult<Self> {
         let malformed = self::on_malformed(on_malformed)?;
         Ok(Self {
-            inner: Mutex::new(RustTranscoder::sniffing(malformed)),
+            inner: Serial::new(RustTranscoder::sniffing(malformed)),
         })
     }
 
     /// The charset in use, which a sniffing transcoder changes when it reads a mark.
     #[getter]
-    fn charset(&self) -> Charset {
-        Charset(locked(&self.inner).charset())
+    fn charset(&self, py: Python<'_>) -> Charset {
+        Charset(self.inner.with(py, 0, |inner| inner.charset()))
     }
 
     /// `chunk` decoded to text. `last` marks the final chunk, so a character still held is malformed.
@@ -172,9 +170,9 @@ impl Transcoder {
         guarded(|| {
             let data = bytes_of(chunk)?;
             let mut out = Vec::new();
-            let pushed = detached_over(py, data.len(), || {
-                locked(&self.inner).push(&data, last, &mut out)
-            });
+            let pushed = self
+                .inner
+                .with(py, data.len(), |inner| inner.push(&data, last, &mut out));
             let text = String::from_utf8_lossy(&out);
             match pushed {
                 Ok(()) => Ok(PyString::new(py, &text)),

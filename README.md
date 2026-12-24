@@ -5,8 +5,8 @@ Drop-in grok and regex, plus CEL and scrubbing, on optimised tuned typed primiti
 <!-- BADGES:START -->
 [![Build Status](https://github.com/hyperi-io/grippo-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/hyperi-io/grippo-rs/actions)
 [![Crates.io](https://img.shields.io/crates/v/grippo?logo=rust)](https://crates.io/crates/grippo)
+[![Licence](https://img.shields.io/github/license/hyperi-io/grippo-rs)](https://github.com/hyperi-io/grippo-rs/blob/main/LICENSE)
 [![Rust Version](https://img.shields.io/crates/msrv/grippo?logo=rust)](https://github.com/hyperi-io/grippo-rs/blob/main/Cargo.toml)
-[![License](https://img.shields.io/badge/license-Apache--2.0-green)](https://www.apache.org/licenses/LICENSE-2.0)
 <!-- BADGES:END -->
 
 grippo parses, filters and scrubs logs and events.
@@ -33,11 +33,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 | Job | grippo uses |
 | --- | --- |
-| Grok patterns | about 3x less CPU than regex, over 20x vs the grok crate |
-| Regex and word lists | about 2x less CPU than regex and aho-corasick |
-| Timestamps | 2x to 3.5x less CPU than jiff and chrono |
-| Log formats and streams | up to 14x less CPU than csv and serde_json |
-| CEL filters | about 7.5x less CPU than the cel crate's interpreter |
+| Grok patterns | 3.0x less CPU than regex on a line that matches, up to 8.0x on a stock format. Against the grok crate, 1.5x less on a line that matches and 73.4x on one that doesn't |
+| Regex and word lists | 1.6x less CPU than regex on a pattern, 2.3x less on a word list, and 1.5x less than aho-corasick |
+| Timestamps | 1.9x less CPU than jiff (up to 4.9x) and 3.0x less than chrono (up to 6.6x) |
+| Log formats and streams | 4.9x less CPU than serde_json to split a JSON stream (up to 8.2x), 2.7x less than sonic-rs |
+| CEL filters | 6.9x less CPU than the cel crate's interpreter on real logs, up to 9.0x |
 
 See [the full benchmarks and how we ran them](https://github.com/hyperi-io/grippo-rs/blob/main/docs/performance.md).
 

@@ -1,0 +1,11 @@
+error[E0597]: `hay` does not live long enough
+ --> tests/ui/fail/regex_match_borrows_the_haystack.rs:7:17
+  |
+5 |     let found = {
+  |         ----- borrow later stored here
+6 |         let hay = String::from("disk");
+  |             --- binding `hay` declared here
+7 |         re.find(&hay)
+  |                 ^^^^ borrowed value does not live long enough
+8 |     };
+  |     - `hay` dropped here while still borrowed

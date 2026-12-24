@@ -107,11 +107,7 @@ fn walk<'a>(
 fn number(tree: &mut Tree<'_, '_>, name: Option<&str>, n: &Number) -> Result<(), ParseError> {
     match *n {
         Number::Integer(i) => tree.number(name, Num::Int(i)),
-        Number::Float(f) if f.is_finite() => tree.number(name, Num::Float(f)),
-        Number::Float(f) => tree.scalar(
-            name,
-            FieldValue::owned(format!("{f}").into_bytes(), Hint::Text),
-        ),
+        Number::Float(f) => tree.float(name, f),
         // An unsigned integer, when a crate in the build turns on noyalib's `lossless-u64`.
         _ => tree.scalar(
             name,
@@ -168,7 +164,7 @@ impl Parser for Yaml {
         })?;
         match value {
             BorrowedValue::Mapping(_) => {
-                let mut tree = Tree::new(out, input.len());
+                let mut tree = Tree::new(out, input);
                 let walked = walk(&mut tree, None, value);
                 tree.finish(walked)?;
                 Ok(Parsed::Done)

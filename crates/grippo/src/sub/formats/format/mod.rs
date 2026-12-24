@@ -94,7 +94,10 @@ fn empty_signature() -> Signature {
 /// fields x name length, which one long key over a long array turns into
 /// gigabytes.
 #[cfg(any(
+    feature = "format-csv",
+    feature = "format-ini",
     feature = "format-ndjson",
+    feature = "format-syslog",
     feature = "format-xml",
     feature = "format-yaml",
     feature = "format-toml",
@@ -108,7 +111,10 @@ struct NameBudget {
 }
 
 #[cfg(any(
+    feature = "format-csv",
+    feature = "format-ini",
     feature = "format-ndjson",
+    feature = "format-syslog",
     feature = "format-xml",
     feature = "format-yaml",
     feature = "format-toml",
@@ -131,11 +137,6 @@ impl NameBudget {
         self.used <= self.max
     }
 }
-
-/// The stock parsers `auto` takes only where a plan lists them. Their signature
-/// reads every JSON record for a key that few hold, so a plan that doesn't ask
-/// for them doesn't pay it.
-pub(crate) const OPT_IN: [&str; 2] = ["beats", "hec"];
 
 /// Every stock parser this build enables, the decoders of [`crate::sub::formats::decode`]
 /// included, for a registry to hold under each one's `name()`.
@@ -187,8 +188,8 @@ pub fn stock() -> Vec<Arc<dyn Parser>> {
     all
 }
 
-/// Register every parser in [`stock`]. The ones in [`OPT_IN`] are named by a
-/// chain or a plan's `candidates`, and are none of the `auto` default.
+/// Register every parser in [`stock`]. An opt-in one is named by a chain or a
+/// plan's `candidates`, and is none of the `auto` default.
 ///
 /// # Errors
 ///
@@ -197,7 +198,7 @@ pub fn stock() -> Vec<Arc<dyn Parser>> {
 #[cfg(test)]
 pub fn register_stock(parsers: &mut Parsers) -> Result<(), ResolveError> {
     stock().into_iter().try_for_each(|p| {
-        if OPT_IN.contains(&p.name()) {
+        if crate::sub::parser::parse::opt_in(p.name()) {
             parsers.register_unlisted(p)
         } else {
             parsers.register(p)
@@ -207,6 +208,8 @@ pub fn register_stock(parsers: &mut Parsers) -> Result<(), ResolveError> {
 
 #[cfg(test)]
 mod chain_tests;
+#[cfg(test)]
+mod column_tests;
 #[cfg(test)]
 mod fp_tests;
 

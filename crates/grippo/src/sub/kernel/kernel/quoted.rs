@@ -77,13 +77,13 @@ pub fn string_end(h: &[u8]) -> Option<(usize, Escapes)> {
 fn plain_escape(h: &[u8], at: usize) -> bool {
     match h.get(at) {
         Some(b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => true,
-        // A hex digit D opens 0xD800..=0xDFFF, the surrogates, which need a pair.
+        // 0xD800..=0xDFFF are the surrogates, which need a pair.
         Some(b'u') => h
             .get(at + 1..)
             .and_then(<[u8]>::first_chunk::<4>)
             .is_some_and(|digits| {
-                let [lead, ..] = digits;
-                lead | 0x20 != b'd' && digits.iter().all(u8::is_ascii_hexdigit)
+                let [lead, next, ..] = digits;
+                (lead | 0x20 != b'd' || *next < b'8') && digits.iter().all(u8::is_ascii_hexdigit)
             }),
         _ => false,
     }
@@ -105,12 +105,9 @@ pub fn text(h: &[u8]) -> Option<&str> {
 /// Whether every byte of `h` is ASCII: two overlapping loads under 16 bytes, then steps of 16, or of
 /// 32 from 32 bytes where AVX2 is compiled in, the last step read again for the tail.
 #[inline]
-#[cfg_attr(
-    not(target_arch = "x86_64"),
-    expect(
-        clippy::missing_const_for_fn,
-        reason = "the x86_64 build calls SIMD loads, which aren't const"
-    )
+#[allow(
+    clippy::missing_const_for_fn,
+    reason = "const only on a target with no vector load"
 )]
 fn ascii(h: &[u8]) -> bool {
     if h.len() >= 16 {
@@ -154,7 +151,6 @@ fn scan<const CONTROL: bool>(h: &[u8]) -> Option<usize> {
     }
 }
 
-/// The first stop byte at or after `at`, a byte at a time.
 #[inline]
 fn by_byte<const CONTROL: bool>(h: &[u8], at: usize) -> Option<usize> {
     h.get(at..)?
@@ -213,7 +209,6 @@ mod x86 {
 
     const QUOTE: i8 = 0x22;
     const BACKSLASH: i8 = 0x5C;
-    /// The highest control byte.
     const CONTROL_TOP: i8 = 0x1F;
 
     /// Whether every byte of `h`, 16 or more, is ASCII.
@@ -269,28 +264,20 @@ mod x86 {
     }
 
     /// The whole steps of `h`, at the widest this build has.
-    #[cfg(target_feature = "avx2")]
     #[allow(
         unsafe_code,
         reason = "a #[target_feature] function is called only where its feature is compiled in"
     )]
     #[inline]
     pub(super) fn steps<const CONTROL: bool>(h: &[u8]) -> Steps {
-        // SAFETY: this function builds only with `target_feature = "avx2"`, so
-        // every CPU this binary runs on has AVX2.
-        unsafe { avx2::<CONTROL>(h) }
-    }
-
-    /// The whole steps of `h`, at the widest this build has.
-    #[cfg(not(target_feature = "avx2"))]
-    #[allow(
-        unsafe_code,
-        reason = "a #[target_feature] function is called only where its feature is compiled in"
-    )]
-    #[inline]
-    pub(super) fn steps<const CONTROL: bool>(h: &[u8]) -> Steps {
-        // SAFETY: SSE2 is part of x86-64, so every CPU this binary runs on has it.
-        unsafe { sse2::<CONTROL>(h, 0) }
+        // SAFETY: SSE2 is part of x86-64, and the AVX2 arm builds only with
+        // `target_feature = "avx2"`, so every CPU this binary runs on has it.
+        unsafe {
+            cfg_select! {
+                target_feature = "avx2" => avx2::<CONTROL>(h),
+                _ => sse2::<CONTROL>(h, 0),
+            }
+        }
     }
 
     /// One step of 32 bytes, blocks of 128 while none holds a stop, steps of
@@ -529,7 +516,8 @@ mod tests {
                     plain &= match h.get(at + 1) {
                         Some(e) if b"\"\\/bfnrt".contains(e) => true,
                         Some(b'u') => h.get(at + 2..at + 6).is_some_and(|d| {
-                            d.iter().all(u8::is_ascii_hexdigit) && !matches!(d[0], b'd' | b'D')
+                            u16::from_str_radix(std::str::from_utf8(d).unwrap_or(""), 16)
+                                .is_ok_and(|unit| d[0] != b'+' && !(0xd800..0xe000).contains(&unit))
                         }),
                         _ => false,
                     };
@@ -584,6 +572,16 @@ mod tests {
             string_end(b"a\\ud83d\\ude00\""),
             Some((13, Escapes::From(1)))
         );
+        for (escape, want) in [
+            ("D000", Escapes::Plain),
+            ("d7ff", Escapes::Plain),
+            ("D800", Escapes::From(0)),
+            ("dfff", Escapes::From(0)),
+            ("E000", Escapes::Plain),
+        ] {
+            let text = format!("\\u{escape}\"");
+            assert_eq!(string_end(text.as_bytes()), Some((6, want)), "{escape}");
+        }
         assert_eq!(string_end(b"\\n\\q\""), Some((4, Escapes::From(0))));
         assert_eq!(string_end(b"\\u12\""), Some((4, Escapes::From(0))));
     }

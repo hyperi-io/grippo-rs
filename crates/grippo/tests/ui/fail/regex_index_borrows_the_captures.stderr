@@ -1,0 +1,8 @@
+error[E0515]: cannot return value referencing local variable `caps`
+ --> tests/ui/fail/regex_index_borrows_the_captures.rs:6:5
+  |
+6 |     &caps["word"]
+  |     ^----^^^^^^^^
+  |     ||
+  |     |`caps` is borrowed here
+  |     returns a value referencing data owned by the current function

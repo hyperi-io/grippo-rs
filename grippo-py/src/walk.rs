@@ -31,9 +31,13 @@ use pyo3::types::{
 use pyo3::{Bound, IntoPyObject, PyAny, PyErr, PyResult, Python};
 use serde_json::{Map, Number, Value};
 
+use crate::arguments::as_kind;
 use crate::fields::readable;
 
 const ELIDED: &str = "<elided>";
+
+/// Items a list is given room for before any is read.
+const LIST_ROOM: usize = 1024;
 
 /// A placeholder the walk writes in a value's place, by why.
 #[derive(Clone, Copy)]
@@ -529,13 +533,13 @@ impl<'py> Walk<'_, 'py> {
         if value.is_none() {
             return Ok(Value::Null);
         }
-        if let Ok(b) = value.cast::<PyBool>() {
+        if let Some(b) = as_kind::<PyBool>(value) {
             return Ok(Value::Bool(b.is_true()));
         }
         if value.is_instance_of::<PyInt>() {
             return int(value);
         }
-        if let Ok(f) = value.cast::<PyFloat>() {
+        if let Some(f) = as_kind::<PyFloat>(value) {
             return Ok(finite(f.value()));
         }
         if let Ok(s) = value.cast::<PyString>() {
@@ -576,10 +580,15 @@ impl<'py> Walk<'_, 'py> {
         }
     }
 
+    /// Whether no more strings are read inside a container.
+    const fn strings_spent(&self) -> bool {
+        self.held == 0 && matches!(self.budget, Some(0))
+    }
+
     /// The budget that stops the next value inside a container, taking one
     /// from the node budget when none does.
     const fn exhausted(&mut self) -> Option<StandIn> {
-        if self.held == 0 && matches!(self.budget, Some(0)) {
+        if self.strings_spent() {
             Some(StandIn::Strings)
         } else if self.node() {
             None
@@ -632,17 +641,22 @@ impl<'py> Walk<'_, 'py> {
     ) -> PyResult<Value> {
         // The node budget bounds the entries read, so only that many are copied, plus one
         // so a budget that stops the loop shows as a cut. With no node budget the dict is
-        // copied, so the loop reads a snapshot that no Python code can change.
-        let entries: Box<dyn Iterator<Item = (Bound<'py, PyAny>, Bound<'py, PyAny>)>> =
-            match self.nodes {
-                Some(left) => Box::new(
-                    dict.iter()
-                        .take(left.saturating_add(1))
-                        .collect::<Vec<_>>()
-                        .into_iter(),
-                ),
-                None => Box::new(dict.copy()?.iter()),
-            };
+        // copied, so the loop reads a snapshot that no Python code can change. A spent
+        // string budget stops at the first entry.
+        let room = if self.strings_spent() {
+            Some(0)
+        } else {
+            self.nodes
+        };
+        let entries: Box<dyn Iterator<Item = (Bound<'py, PyAny>, Bound<'py, PyAny>)>> = match room {
+            Some(left) => Box::new(
+                dict.iter()
+                    .take(left.saturating_add(1))
+                    .collect::<Vec<_>>()
+                    .into_iter(),
+            ),
+            None => Box::new(dict.copy()?.iter()),
+        };
         let len = dict.len();
         let mark = self.mark();
         let mut out = Map::new();
@@ -689,11 +703,9 @@ impl<'py> Walk<'_, 'py> {
             }
         }
         // Items are read one at a time, so a list far past the budget is
-        // neither copied nor given room in the output.
-        let room = self
-            .nodes
-            .map_or(len, |left| len.min(left.saturating_add(1)));
-        let mut out = Vec::with_capacity(room);
+        // neither copied nor given room in the output. A list subclass can
+        // give any length.
+        let mut out = Vec::with_capacity(len.min(LIST_ROOM));
         for item in value.try_iter()? {
             self.cut = self.exhausted();
             if self.cut.is_some() {
@@ -755,6 +767,10 @@ impl<'py> Walk<'_, 'py> {
         };
         if !self.names_credential(&spelt, parent, held) {
             return None;
+        }
+        if !(self.node() && self.node()) {
+            self.cut = Some(StandIn::Nodes);
+            return Some(Value::Null);
         }
         let first = self.value(name, depth, "", false);
         let seen = entry

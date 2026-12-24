@@ -40,8 +40,6 @@ pub struct LiteralRowSet {
     readings: Box<[Box<[usize]>]>,
     /// The same readings as slots of a set a caller shares, after `new_in`.
     shared: Box<[Box<[Slot]>]>,
-    /// Each index path with the lowest row it can give, lowest first.
-    by_row: Box<[(usize, usize)]>,
 }
 
 impl LiteralRowSet {
@@ -54,20 +52,7 @@ impl LiteralRowSet {
         I: IntoIterator<Item = (Path, L, Compare)>,
         L: Into<Box<str>>,
     {
-        let rows: Vec<(Path, Box<str>, Compare)> = rows
-            .into_iter()
-            .map(|(path, literal, compare)| (path, literal.into(), compare))
-            .collect();
-        // The index numbers its paths in the order they first appear.
-        let mut by_row: Vec<(usize, usize)> = Vec::new();
-        let mut seen: Vec<&Path> = Vec::new();
-        for (id, (path, _, _)) in rows.iter().enumerate() {
-            if !seen.contains(&path) {
-                by_row.push((id, seen.len()));
-                seen.push(path);
-            }
-        }
-        let index = JsonLiteralRowSet::new(rows.iter().cloned());
+        let index = JsonLiteralRowSet::new(rows);
         let mut builder = Reads::builder();
         let readings: Box<[Box<[usize]>]> = index
             .paths()
@@ -82,7 +67,6 @@ impl LiteralRowSet {
             reads: builder.build(),
             readings,
             shared: Box::new([]),
-            by_row: by_row.into_boxed_slice(),
         }
     }
 
@@ -116,19 +100,7 @@ impl LiteralRowSet {
     /// cleared first. A path that's missing, null, an object or an array, or
     /// malformed where it was read, matches no row.
     pub fn matching_record<'a, R: Record<'a>>(&self, record: R, out: &mut Vec<usize>) {
-        out.clear();
-        let mut lists = 0;
-        for p in 0..self.readings.len() {
-            if let Some(at) = self.find(record, p) {
-                self.hits(record, p, at, |ids| {
-                    out.extend_from_slice(ids);
-                    lists += 1;
-                });
-            }
-        }
-        if lists > 1 {
-            out.sort_unstable();
-        }
+        self.gather(record, out, |p| self.find(record, p));
     }
 
     /// The first row true on `record`: what [`LiteralRowSet::matching_record`] lists
@@ -137,7 +109,8 @@ impl LiteralRowSet {
     #[must_use]
     pub fn first_record<'a, R: Record<'a>>(&self, record: R) -> Option<usize> {
         let mut best: Option<usize> = None;
-        for &(low, p) in &self.by_row {
+        // The index numbers its paths in the order they first appear, so these are lowest first.
+        for (p, &low) in self.index.first_rows().iter().enumerate() {
             if best.is_some_and(|b| b <= low) {
                 break;
             }
@@ -172,10 +145,22 @@ impl LiteralRowSet {
         if R::EAGER_MIN != usize::MAX || record.raw_json().is_some() {
             stage.fill();
         }
+        self.gather(record, out, |p| {
+            (self.shared[p].iter()).find_map(|&slot| stage.at_alone(slot).ok())
+        });
+    }
+
+    /// The rows of every path `find` gives a place for, in order.
+    fn gather<'a, R: Record<'a>>(
+        &self,
+        record: R,
+        out: &mut Vec<usize>,
+        mut find: impl FnMut(usize) -> Option<R::At>,
+    ) {
         out.clear();
         let mut lists = 0;
-        for (p, slots) in self.shared.iter().enumerate() {
-            if let Some(at) = slots.iter().find_map(|&slot| stage.at_alone(slot).ok()) {
+        for p in 0..self.readings.len() {
+            if let Some(at) = find(p) {
                 self.hits(record, p, at, |ids| {
                     out.extend_from_slice(ids);
                     lists += 1;
@@ -194,7 +179,6 @@ impl LiteralRowSet {
             .find_map(|&i| record.find_in(&self.reads, i).ok())
     }
 
-    /// The rows of path `p` that the value at `at` matches, handed to `rows`.
     fn hits<'a, 's, R: Record<'a>>(
         &'s self,
         record: R,
@@ -202,7 +186,11 @@ impl LiteralRowSet {
         at: R::At,
         rows: impl FnMut(&'s [usize]),
     ) {
-        let (Ok(kind), Ok(text)) = (record.kind(at), record.text(at)) else {
+        // A list or an object matches no literal, so its text isn't written out.
+        let Ok(kind @ (Kind::Str | Kind::Number | Kind::Bool)) = record.kind(at) else {
+            return;
+        };
+        let Ok(text) = record.text(at) else {
             return;
         };
         let value = match kind {
@@ -215,7 +203,6 @@ impl LiteralRowSet {
     }
 }
 
-/// A reading's steps as keys, `None` when one is an array index.
 fn key_list(steps: &[Step]) -> Option<Vec<String>> {
     steps
         .iter()

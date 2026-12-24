@@ -32,8 +32,8 @@ pub mod grok;
 pub mod __private {
     pub use crate::sub::field::field::{FIELDS, Scan};
     pub use crate::sub::grok::grok::spec::{
-        Class, Compiled, Op, Steps, UNSET, Walk, find, fuel, memchr, memmem, ops, pair, pay_read,
-        scan, settle,
+        Class, Compiled, Op, Steps, UNSET, Walk, find, memchr, memmem, ops, pair, pay_read, scan,
+        settle,
     };
     #[cfg(feature = "grok-meter")]
     pub use crate::sub::grok::grok::spec::{meter_matched, meter_read, meter_reset};

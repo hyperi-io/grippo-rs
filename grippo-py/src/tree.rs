@@ -9,8 +9,6 @@
 //! `grippo.expr.parse` and `grippo.expr.check`: grippo's read-only view of
 //! cel's tree, with spans in `str` indices.
 
-use std::ops::Range;
-
 use grippo::expr::{
     Diag as RustDiag, Literal, Node as RustNode, NodeKind, Operator, Program as RustProgram,
     RefusalError as RustRefusal, check as check_text, parse as parse_text,
@@ -24,11 +22,11 @@ use pyo3::{
     wrap_pyfunction,
 };
 
+use crate::arguments::Row;
 use crate::errors::{Refusal, guarded};
 use crate::expr::{options, refusal_error, refusal_parts};
 use crate::gil::detached;
 use crate::indices::Marks;
-use crate::row_type;
 
 /// The stack each level of a tree's build keeps clear, and the size of one it grows by when
 /// less is left.
@@ -152,11 +150,6 @@ impl Node {
     }
 }
 
-/// The span of `bytes` in `str` indices, a start inside a character rounded down and an end up.
-fn span_of(index: &Marks, bytes: &Range<usize>) -> (usize, usize) {
-    (index.down(bytes.start), index.up(bytes.end))
-}
-
 /// The start and end of `node` and of everything below it.
 fn node_offsets(node: &RustNode, out: &mut Vec<usize>) {
     out.extend([node.span.start, node.span.end]);
@@ -194,7 +187,7 @@ fn build_level<'py>(py: Python<'py>, node: &RustNode, index: &Marks) -> PyResult
                 .map(|keys| keys.into_iter().map(str::to_owned).collect()),
             path: node.path(),
             children: PyTuple::new(py, children)?.unbind(),
-            span: span_of(index, &node.span),
+            span: index.span(&node.span),
         },
     )
 }
@@ -229,12 +222,12 @@ fn diag_rows<'py>(
     diags: &[RustDiag],
     index: &Marks,
 ) -> PyResult<Bound<'py, PyList>> {
-    let row = row_type(py, "Diag")?;
+    static DIAG: Row = Row::new("grippo._rows", "Diag");
     let rows = diags
         .iter()
         .map(|diag| {
-            let span = diag.span.as_ref().map(|bytes| span_of(index, bytes));
-            row.call1((span, diag.line, diag.col, diag.msg.as_str()))
+            let span = diag.span.as_ref().map(|bytes| index.span(bytes));
+            DIAG.of(py, (span, diag.line, diag.col, diag.msg.as_str()))
         })
         .collect::<PyResult<Vec<_>>>()?;
     PyList::new(py, rows)
@@ -263,7 +256,7 @@ fn check_refusal(
                     .to_owned(),
                 first
                     .and_then(|d| d.span.as_ref())
-                    .map_or((0, 0), |bytes| span_of(&index, bytes)),
+                    .map_or((0, 0), |bytes| index.span(bytes)),
                 "malformed",
                 None,
             )
@@ -308,7 +301,10 @@ fn check<'py>(
             })
         });
         match checked {
-            Ok(stats) => row_type(py, "Stats")?.call1((stats.nodes, stats.max_comprehension_depth)),
+            Ok(stats) => {
+                static STATS: Row = Row::new("grippo._rows", "Stats");
+                STATS.of(py, (stats.nodes, stats.max_comprehension_depth))
+            }
             Err((diags, refusal)) => Err(check_refusal(py, text, refusal.as_ref(), &diags)?),
         }
     })

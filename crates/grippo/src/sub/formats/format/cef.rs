@@ -17,7 +17,8 @@ use std::ops::Range;
 
 use memchr::memchr2;
 
-use super::coloured::{self, Coloured, Lend, Look};
+use super::coloured::{self, Coloured, Lend, Look, Scan};
+use crate::sub::core::escape::undo_by;
 use crate::sub::core::path::{KeyRun, key_part_flagged};
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, Hint, ParseError, Parsed, Parser, trim_end_by};
@@ -64,28 +65,10 @@ impl Cef {
     }
 }
 
-/// Appends `bytes` to `out` with `\x` for each `x` that `map` gives a byte for
-/// read as that byte.
-fn unescape_into(bytes: &[u8], map: fn(u8) -> Option<u8>, out: &mut Vec<u8>) {
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\'
-            && let Some(&next) = bytes.get(i + 1)
-            && let Some(plain) = map(next)
-        {
-            out.push(plain);
-            i += 2;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-}
-
 /// Writes `bytes` unescaped under `name` in the sink's buffer.
 fn write_escaped(out: &mut dyn FieldSink<'_>, name: &str, bytes: &[u8], map: fn(u8) -> Option<u8>) {
     out.field_with(name, Hint::Text, bytes.len(), &mut |buf| {
-        unescape_into(bytes, map, buf);
+        undo_by(bytes, map, buf);
     });
 }
 
@@ -156,7 +139,7 @@ fn next_key(ext: &[u8], mut from: usize, escaped: &mut bool) -> Option<(usize, u
 /// A `key=value` pair of the extension, as ranges of it.
 struct Pair {
     key: Range<usize>,
-    /// The value with its trailing spaces cut.
+    /// The value up to the one space that separates it from the next key.
     value: Range<usize>,
     /// Whether the key is written quoted.
     quoted: bool,
@@ -190,13 +173,9 @@ impl Iterator for Pairs<'_> {
             .next
             .map_or(self.ext.len(), |(n, ..)| n.saturating_sub(1));
         let from = (eq + 1).min(end);
-        let mut value = &self.ext[from..end];
-        while let [rest @ .., b' '] = value {
-            value = rest;
-        }
         Some(Pair {
             key: k..eq,
-            value: from..from + value.len(),
+            value: from..end,
             quoted,
             escaped,
         })
@@ -233,8 +212,8 @@ impl Parser for Cef {
     }
 
     /// A header field escapes `\` and `|`, an extension value `\`, `=`, and
-    /// line ends as `\n` and `\r`. An extension value ending in other
-    /// whitespace is refused, since the reader trims it.
+    /// line ends as `\n` and `\r`. The last value of a record can't end in
+    /// other whitespace, which the re-parse a write-back runs refuses.
     ///
     /// A backslash that escapes nothing reads as itself, such as the one in
     /// `C:\Users`, so a value holding one is owned and its escaped form isn't
@@ -248,13 +227,6 @@ impl Parser for Cef {
         out: &mut Vec<u8>,
     ) -> Option<Range<usize>> {
         let header = field < HEADER.len();
-        if !header
-            && value
-                .last()
-                .is_some_and(|&b| b.is_ascii_whitespace() && !matches!(b, b'\n' | b'\r'))
-        {
-            return None;
-        }
         for &b in value {
             let escaped: &[u8] = match b {
                 b'\\' => b"\\\\",
@@ -300,12 +272,10 @@ impl Coloured for Record {
         reason = "a look that isn't inlined returns its header through memory, which the read and the signature then copy"
     )]
     #[inline(always)]
-    fn look<const CODED: bool>(bytes: &[u8]) -> Look<[usize; 7]> {
-        coloured::pipes::<CODED, 7>(bytes, 4, coloured::HEADER_MAX)
-    }
-
-    fn head_end(ends: [usize; 7]) -> usize {
-        ends[6] + 1
+    fn look<const CODED: bool, const CHECKED: bool>(
+        scan: &mut Scan<'_, CODED>,
+    ) -> Look<[usize; 7]> {
+        scan.pipes()
     }
 
     fn locate(plain: &[u8], ends: [usize; 7]) -> Vec<Range<usize>> {
@@ -362,7 +332,7 @@ mod tests {
             return FieldValue::borrowed(bytes, Hint::Text);
         }
         let mut out = Vec::with_capacity(bytes.len());
-        unescape_into(bytes, map, &mut out);
+        undo_by(bytes, map, &mut out);
         FieldValue::owned(out, Hint::Text)
     }
     use crate::sub::core::path::key_part;
@@ -371,7 +341,9 @@ mod tests {
     /// Where each header field of `span`, a record with no control sequence,
     /// ends.
     fn header_ends(span: &[u8]) -> Option<[usize; 7]> {
-        Record::look::<false>(span).ok()
+        coloured::header::<Record>(span)
+            .ok()
+            .map(|found| found.head)
     }
 
     fn parse(line: &str) -> (Parsed, Vec<(String, String)>) {
@@ -386,6 +358,32 @@ mod tests {
 
     fn get<'f>(fields: &'f [(String, String)], name: &str) -> &'f str {
         &fields.iter().find(|(n, _)| n == name).unwrap().1
+    }
+
+    /// The CEF standard counts every space before a key but the last as the value's own, and
+    /// Elastic's `decode_cef` reads the same, in lines from its tests. The record's end is trimmed.
+    #[test]
+    fn a_value_keeps_the_spaces_before_the_separator() {
+        for (extension, msg) in [
+            (
+                "spt=1232 msg=Trailing space in non-final extensions is  preserved    src=10.0.0.192 ",
+                "Trailing space in non-final extensions is  preserved   ",
+            ),
+            (
+                "spt=1232 msg=Trailing space in final extensions is not preserved\t \r\n",
+                "Trailing space in final extensions is not preserved",
+            ),
+            (
+                "spt=1232 msg=Tabs\tand\rcontrol\ncharacters are preserved\t src=127.0.0.1",
+                "Tabs\tand\rcontrol\ncharacters are preserved\t",
+            ),
+            ("msg=  act=allow", " "),
+            ("msg= act=allow", ""),
+        ] {
+            let line = format!("CEF:0|security|threatmanager|1.0|100|padded|10|{extension}");
+            let (_, f) = parse(&line);
+            assert_eq!(get(&f, "msg"), msg, "{line:?}");
+        }
     }
 
     /// Every field is found where it was read, so its escaped form isn't
@@ -460,7 +458,7 @@ mod tests {
         );
         assert_eq!(get(&f, "device_vendor"), "ven|dor");
         assert_eq!(get(&f, "name"), r"na\me");
-        assert_eq!(get(&f, "msg"), "hello world");
+        assert_eq!(get(&f, "msg"), "hello world ");
         assert_eq!(get(&f, "act"), r"a=b c\d");
         assert_eq!(get(&f, "cs1Label"), "x\ny");
     }
@@ -503,8 +501,7 @@ mod tests {
             (5, "line\nend ", Some("line\nend ")),
             (7, r"a|b\c=d", Some(r"a|b\\c\=d")),
             (7, "x\r\ny", Some(r"x\r\ny")),
-            (7, "ends in a space ", None),
-            (7, "ends in a tab\t", None),
+            (7, "ends in a space ", Some("ends in a space ")),
             (7, "ends in a line end\n", Some(r"ends in a line end\n")),
             (7, "", Some("")),
         ];
@@ -518,7 +515,7 @@ mod tests {
         #[test]
         fn an_escaped_value_reads_back(
             name in r"[a-z|\\= \n\r]{0,12}",
-            value in r"[a-z|\\= \n\r]{0,12}[a-z|\\=\n\r]",
+            value in r"[a-z|\\= \n\r]{0,12}",
         ) {
             let line = format!(
                 "CEF:0|v|p|1|id|{}|5|k={} z=1",
@@ -591,9 +588,9 @@ mod tests {
 
     /// The fields the extension read as when it was walked a byte at a time:
     /// every byte tested, each key found by walking back from its `=`, and a
-    /// value cut at the space before the next key.
+    /// value ended by the one space before the next key.
     fn byte_walk(line: &[u8]) -> Option<Vec<(String, Vec<u8>, bool)>> {
-        let ends = header_ends(line).filter(|_| line.starts_with(b"CEF:"))?;
+        let ends = header_ends(line)?;
         let mut fields = Vec::new();
         let mut start = 4;
         for (name, end) in HEADER.iter().zip(ends) {
@@ -626,7 +623,7 @@ mod tests {
         }
         for (i, &(key, eq)) in keys.iter().enumerate() {
             let end = keys.get(i + 1).map_or(ext.len(), |&(next, _)| next - 1);
-            let value = unescape(trim_end_by(&ext[eq + 1..end], b" "), value_escape);
+            let value = unescape(&ext[(eq + 1).min(end)..end], value_escape);
             let name = std::str::from_utf8(&ext[key..eq]).unwrap_or_default();
             let owned = matches!(value.bytes, Cow::Owned(_));
             fields.push((
@@ -720,22 +717,21 @@ mod tests {
         assert!(parser.signature().may_match(line.as_bytes()));
     }
 
-    /// A header read as written is the header of its window, with a code at
-    /// any byte, for headers that end before and at the cap and for ones with
+    /// A header with a code at any byte is the header without it, for headers that end before and at the cap and for ones with
     /// an escape in them.
     #[test]
-    fn a_header_is_the_header_of_its_window() {
+    fn a_coded_header_is_the_plain_one() {
         let last = coloured::HEADER_MAX - 17;
         for vendor in [0, 1, 200, last - 1, last, last + 1] {
             let line = [&b"CEF:0|"[..], &vec![b'v'; vendor], b"|p|1|e|n|5|a=1"].concat();
-            coloured::assert_header_is_the_window::<Record>(&line, 4);
+            coloured::assert_header_is_the_plain_one::<Record>(&line, 4);
         }
         for line in [
             &b"CEF:0|V\\|P|1|E|n|5|a=1"[..],
             b"CEF:0|V\\\\|P|1|E|n|5|a=1",
             b"CEF:0|V|P|1|E|n|5",
         ] {
-            coloured::assert_header_is_the_window::<Record>(line, 4);
+            coloured::assert_header_is_the_plain_one::<Record>(line, 4);
         }
     }
 

@@ -29,7 +29,7 @@ The crate scaffold and the [tier](strmatch.md#tiers) enum are written new. This 
 | Grok field parsers | written new from upstream definitions |
 | Grok format definitions | written new from each format's documentation |
 | Syslog, LEEF, CEF and CSV | written new to their RFCs and specs |
-| NDJSON, GELF, HEC and Beats | written new on a serde visitor |
+| NDJSON, GELF, HEC and Beats | written new on grippo's own readers |
 | XML documents as fields | written new on quick-xml's events (MIT) |
 | Formats: key=value, dissect, CRI container logs, access logs | written new |
 | `strmatch` signature sets | written new on the detect scan's mechanism |
@@ -48,7 +48,7 @@ Credits behind those rows:
 - Cisco's ESM guide (<https://www.cisco.com/c/en/us/td/docs/ios/netmgmt/configuration/guide/12_2sr/nm_12_2sr_book/nm_esm_syslog.html>) and IOS XR logging guide (<https://www.cisco.com/c/en/us/td/docs/routers/xr12000/software/xr12k_r4-3/system_monitoring/configuration/guide/b_sysmon_cg43xxr12k/b_sysmon_cg43xr12k_chapter_0101.pdf>) supply the Cisco header lines the syslog tests quote.
 - The strptime reader in the time module is ported from chrono (MIT or Apache-2.0), and the grok date matcher follows chrono's grammar. `crates/grippo/LICENSES` holds the MIT notice. The timestamp tests take their forms from dateparser (MIT).
 - The secret rules are gitleaks's rule config (MIT) with grippo's own added, and `NOTICE` holds its notice. The scrub tests are checked against its answers.
-- The PCRE2 dialect copies one table from PCRE2 (BSD-3-Clause). The Windows zone names come from CLDR (Unicode License v3). The [OTLP](formats.md#otlp-protobuf) schema comes from the OpenTelemetry protocol files (Apache-2.0). Each licence is in `crates/grippo/LICENSES`.
+- The PCRE2 dialect copies one table from PCRE2 (BSD-3-Clause). The Windows zone names come from CLDR (Unicode License v3). The [OTLP](formats-data-reference.md#otlp-protobuf) schema comes from the OpenTelemetry protocol files (Apache-2.0). Each licence is in `crates/grippo/LICENSES`.
 - Credential names and text masking keep the corpus tests they had in scalo-rs, and samples of scalo-py's output check the PII layer.
 
 See [where grippo came from](origins.md) for the design story.

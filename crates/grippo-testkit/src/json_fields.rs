@@ -75,14 +75,29 @@ pub fn fields(bytes: &[u8]) -> Option<Vec<Field>> {
         return None;
     }
     serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
-    let mut out = Vec::new();
+    let mut out = Out {
+        fields: Vec::new(),
+        names: bytes.len().saturating_mul(16).max(1 << 20),
+    };
     push_members(members(bytes)?, &[], &mut out)?;
-    // A name is charged at most 3 times its bytes and 5 more a key, quoting included.
-    let names: usize = out
-        .iter()
-        .map(|f| 3 * f.path().len() + 5 * f.keys.len())
-        .sum();
-    (names <= bytes.len().saturating_mul(16).max(1 << 20)).then_some(out)
+    Some(out.fields)
+}
+
+/// The fields read, and the name bytes the rest may write.
+struct Out {
+    fields: Vec<Field>,
+    names: usize,
+}
+
+impl Out {
+    /// A name is charged at most 3 times its bytes and 5 more a key, quoting included.
+    fn push(&mut self, keys: &[String], kind: Kind, text: String) -> Option<()> {
+        let path = keys.iter().map(|k| k.len() + 1).sum::<usize>() - 1;
+        self.names = self.names.checked_sub(3 * path + 5 * keys.len())?;
+        let keys = keys.to_vec();
+        self.fields.push(Field { keys, kind, text });
+        Some(())
+    }
 }
 
 /// A JSON object's members in document order, repeated keys included, each value as its JSON
@@ -99,11 +114,7 @@ pub fn is_flat(fields: &[Field]) -> bool {
     fields.iter().all(|f| f.is_top() && !f.top().contains('.'))
 }
 
-fn push_members(
-    list: Vec<(String, &RawValue)>,
-    above: &[String],
-    out: &mut Vec<Field>,
-) -> Option<()> {
+fn push_members(list: Vec<(String, &RawValue)>, above: &[String], out: &mut Out) -> Option<()> {
     for (key, raw) in list {
         let mut keys = above.to_vec();
         keys.push(key);
@@ -112,55 +123,40 @@ fn push_members(
             b'{' => {
                 let inner = members(text.as_bytes())?;
                 if inner.is_empty() {
-                    out.push(Field {
-                        keys,
-                        kind: Kind::Object,
-                        text: text.to_owned(),
-                    });
+                    out.push(&keys, Kind::Object, text.to_owned())?;
                 } else {
                     push_members(inner, &keys, out)?;
                 }
             }
-            b'[' => push_array(keys, text, out)?,
+            b'[' => push_array(&keys, text, out)?,
             b'n' => {}
-            _ => out.push(scalar(&keys, text)?),
+            _ => push_scalar(&keys, text, out)?,
         }
     }
     Some(())
 }
 
 /// Two or more strings, numbers or bools and nothing else as one field each, else the array whole.
-fn push_array(keys: Vec<String>, text: &str, out: &mut Vec<Field>) -> Option<()> {
+fn push_array(keys: &[String], text: &str, out: &mut Out) -> Option<()> {
     let items: Vec<&RawValue> = serde_json::from_str(text).ok()?;
     let scalars = items
         .iter()
         .all(|item| !item.get().starts_with(['{', '[', 'n']));
     if scalars && items.len() >= 2 {
-        for item in items {
-            out.push(scalar(&keys, item.get())?);
-        }
+        (items.iter()).try_for_each(|item| push_scalar(keys, item.get(), out))
     } else {
-        out.push(Field {
-            keys,
-            kind: Kind::Array,
-            text: text.to_owned(),
-        });
+        out.push(keys, Kind::Array, text.to_owned())
     }
-    Some(())
 }
 
 /// A string, number or bool as a field.
-fn scalar(keys: &[String], text: &str) -> Option<Field> {
+fn push_scalar(keys: &[String], text: &str, out: &mut Out) -> Option<()> {
     let (kind, text) = match text.as_bytes().first()? {
         b'"' => (Kind::String, serde_json::from_str(text).ok()?),
         b't' | b'f' => (Kind::Bool, text.to_owned()),
         _ => (Kind::Number, text.to_owned()),
     };
-    Some(Field {
-        keys: keys.to_vec(),
-        kind,
-        text,
-    })
+    out.push(keys, kind, text)
 }
 
 /// The deepest nesting of objects and arrays, outside strings.
@@ -286,6 +282,10 @@ mod tests {
             assert!(fields(bad.as_bytes()).is_none(), "{bad:.40}");
         }
         assert!(fields(deepest.as_bytes()).is_some());
+        // The names stop at their limit: 4,096 copies of this one are 16 MiB.
+        let long = format!("{{\"{}\":[0{}]}}", "k".repeat(4096), ",0".repeat(4095));
+        let (read, held) = crate::alloc::peak_of(|| fields(long.as_bytes()));
+        assert!(read.is_none() && held < 4 << 20, "{held} bytes held");
         assert_eq!(fields(b"{}"), Some(Vec::new()));
         assert!(fields(b"\xEF\xBB\xBF{\"a\":1}").is_none());
     }

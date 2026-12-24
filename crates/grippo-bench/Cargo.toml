@@ -61,6 +61,12 @@ path = "benches/instr/main.rs"
 harness = false
 required-features = ["convert", "time"]
 
+# The worked bench of one part, which docs/adding-a-primitive.md tells a developer to copy.
+[[bench]]
+name = "part"
+path = "benches/part/main.rs"
+harness = false
+
 [[test]]
 name = "arm_sizes"
 path = "tests/arm_sizes.rs"

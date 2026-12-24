@@ -33,6 +33,10 @@ pub mod json_fields;
 pub mod windows_text;
 pub mod xml_docs;
 
+#[cfg(test)]
+#[global_allocator]
+static COUNTING: alloc::Counting = alloc::Counting;
+
 /// The repository root, which holds `crates/grippo-bench` (the corpus), `tests/fixtures` and `docs`.
 ///
 /// The workspace holding the crate cargo is running wins over the one this

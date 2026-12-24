@@ -16,8 +16,10 @@
 
 use std::ops::Range;
 
+use super::ends::{self, End};
 use super::plan::STEP as PLAN_STEP;
-use super::{Capture, Dialect, Grok, GrokBuildError, Library, expand};
+use super::{Capture, Dialect, Grok, GrokBuildError, Library, expand, inline_definitions};
+use crate::sub::grok::cost::Cost;
 use crate::sub::grok::parse::{FieldSink, ParseError, Parsed, Parser};
 use crate::sub::grok::strmatch::Signature;
 use crate::sub::grok::tier::Tier;
@@ -215,14 +217,21 @@ pub struct Walk {
     pub far: usize,
     /// Failed tries left before the code gives the line up.
     pub fuel: usize,
+    /// Passes of repeated groups open now, up to [`MAX_PASSES`].
+    pub open: usize,
 }
 
-/// The work generated code may do on a line `len` bytes long, from a pattern of
-/// `size` ops, in the steps' units: a first try's budget.
-#[doc(hidden)]
-#[must_use]
-pub const fn fuel(len: usize, size: usize) -> usize {
-    super::plan::fuel(len, size)
+impl Walk {
+    /// The start of a line `len` bytes long, for a pattern of `size` ops, with a
+    /// first try's budget in the steps' units.
+    #[must_use]
+    pub const fn new(len: usize, size: usize) -> Self {
+        Self {
+            far: 0,
+            fuel: super::plan::fuel(len, size),
+            open: 0,
+        }
+    }
 }
 
 /// Why generated code left a line to the regex.
@@ -242,12 +251,13 @@ pub(super) enum Undecided {
 ///
 /// What kept the pattern from compiling.
 pub fn ops(pattern: &str) -> Result<(Vec<Op>, Vec<Capture>), String> {
-    let library = Library::default();
-    let expanded = expand(pattern, &library, Dialect::Rust).map_err(|e| e.to_string())?;
+    let stock = Library::default();
+    let (pattern, library) = inline_definitions(pattern, &stock, Dialect::Rust);
+    let expanded = expand(&pattern, &library, Dialect::Rust).map_err(|e| e.to_string())?;
     if expanded.captures.len() > MAX_CAPTURES {
         return Err(format!("more than {MAX_CAPTURES} captures"));
     }
-    let plan = super::plan::Plan::lower(pattern, &library, Dialect::Rust, super::Span::Part)?;
+    let plan = super::plan::Plan::lower(&pattern, &library, Dialect::Rust, super::Span::Part)?;
     let ops = plan.ops()?;
     Ok((ops, expanded.captures))
 }
@@ -321,9 +331,10 @@ impl Compiled {
         // on the stock library always does.
         let captures = grok
             .native_captures()
+            .filter(|captures| captures.len() <= MAX_CAPTURES)
             .ok_or(GrokBuildError::NotNative {
                 index: 0,
-                reason: "a pattern that runs on the regex",
+                reason: "a pattern that runs on the regex, or has more than 64 captures",
                 hint: "Compile only a pattern that lowers",
             })?
             .to_vec();
@@ -362,6 +373,10 @@ impl Parser for Compiled {
 
     fn hands_on_body(&self) -> bool {
         false
+    }
+
+    fn cost(&self) -> Option<Cost> {
+        self.grok.cost()
     }
 
     fn parse<'a>(
@@ -411,18 +426,7 @@ pub fn settle(
     unique: bool,
     fuel: &mut usize,
 ) -> Option<Result<usize, ()>> {
-    let field = crate::sub::grok::field::FIELDS.get(index)?;
-    // The scanner is exact to the field's regex, so a field it can't start
-    // has no end to settle, and a miss skips the DFA walk. A miss pays for
-    // what the scanner read.
-    let known = match scan(index, h, at, alphabet) {
-        crate::sub::grok::field::Scan::NoMatch => {
-            return pay_read(h, at, alphabet, fuel).then_some(Err(()));
-        }
-        crate::sub::grok::field::Scan::Match(end) => unique.then_some(end),
-        crate::sub::grok::field::Scan::Defer => None,
-    };
-    let ends = super::ends::of(field)?;
+    let ends = ends::at(index)?;
     let unsure = std::cell::Cell::new(false);
     let viable = |p: usize| {
         if open {
@@ -438,19 +442,46 @@ pub fn settle(
         }
     };
     let mut budget = *fuel;
-    let end = ends.only(h, at, &mut budget, known, viable);
-    *fuel = if matches!(end, super::ends::End::Spent) {
-        0
+    let end = if let Some(end) = ends.sole(h, at, &mut budget, viable) {
+        end
     } else {
-        budget
+        // The scanner is exact to the field's regex, so a field it can't start
+        // has no end to settle, and a miss skips the DFA walk. A miss pays for
+        // what the scanner read.
+        let scanned = match scan(index, h, at, alphabet) {
+            crate::sub::grok::field::Scan::NoMatch => {
+                return pay_read(h, at, alphabet, fuel).then_some(Err(()));
+            }
+            crate::sub::grok::field::Scan::Match(end) => Some(end),
+            crate::sub::grok::field::Scan::Defer => None,
+        };
+        let gap = |h: &[u8]| {
+            let gap = ends.plain & !follow.ascii;
+            let held = |&&b: &&u8| b < 0x80 && gap >> b & 1 == 1;
+            h.iter().take_while(held).count()
+        };
+        let known = if unique || open {
+            Ok(scanned.filter(|_| unique))
+        } else {
+            match ends.lone_place(h, at, (follow.ascii, eoi), gap, &mut budget) {
+                End::At(place) => Ok(scanned.filter(|&end| place == end)),
+                End::Unsure => Ok(None),
+                end => Err(end),
+            }
+        };
+        known.map_or_else(
+            |end| end,
+            |known| ends.only(h, at, &mut budget, known, viable),
+        )
     };
+    *fuel = if matches!(end, End::Spent) { 0 } else { budget };
     if unsure.get() {
         return None;
     }
     match end {
-        super::ends::End::At(end) => Some(Ok(end)),
-        super::ends::End::Nowhere => Some(Err(())),
-        super::ends::End::Unsure | super::ends::End::Spent => None,
+        End::At(end) => Some(Ok(end)),
+        End::Nowhere => Some(Err(())),
+        End::Unsure | End::Spent => None,
     }
 }
 
@@ -502,8 +533,8 @@ pub fn meter_matched() -> usize {
 
 /// The end of the slice a scan from `at` may read: past the run of
 /// `alphabet` bytes, the byte that stops it and the rest of that character.
-#[cfg(feature = "grok-meter")]
-fn reach(h: &[u8], at: usize, alphabet: Class) -> usize {
+#[cfg(any(test, feature = "grok-meter"))]
+pub(super) fn reach(h: &[u8], at: usize, alphabet: Class) -> usize {
     let member = |b: u8| {
         if b < 0x80 {
             (alphabet.ascii >> b) & 1 == 1

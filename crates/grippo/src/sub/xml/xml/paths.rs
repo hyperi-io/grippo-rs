@@ -9,11 +9,12 @@
 //! Many paths read from a raw XML document in one pass.
 //!
 //! [`Paths`] compiles a set of [`XmlPath`]s into a tree of wanted elements. A
-//! read walks the document once: each element on a wanted path has its
+//! read goes through the document once: each element on a wanted path has its
 //! children's names looked up in that tree, every other element is skipped by
 //! counting its tags with no name, attribute or text read, and the walk stops
 //! once every path has its answer. Each path gets a [`Slot`]: the value's raw
-//! bytes and its [`XmlKind`], or why there's none.
+//! bytes and its [`XmlKind`], or why there's none. Where two steps of the set
+//! match one element, its content is read once for each.
 //!
 //! ```
 //! use grippo::xml::{Paths, Slot, Slots, XmlKind, XmlPath};
@@ -48,8 +49,14 @@ use std::str::FromStr;
 use memchr::{memchr, memchr2, memchr3, memmem};
 use thiserror::Error;
 
+pub use crate::sub::core::path::Malformed;
+use crate::sub::core::space::{json_space, skip_space};
+
 /// The namespace the `xml` prefix is always bound to.
 const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
+
+/// The most elements a path steps through: a read calls itself for each.
+const MAX_STEPS: usize = 256;
 
 /// One path into an XML document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,9 +140,9 @@ impl XmlPath {
     /// # Errors
     ///
     /// [`XmlPathError::Empty`] for empty text, [`XmlPathError::Syntax`] for an empty
-    /// name, a bracket holding neither an index nor a predicate, or text after
-    /// the attribute, and [`XmlPathError::UnboundPrefix`] for a prefix not in
-    /// `prefixes`.
+    /// name, a bracket holding neither an index nor a predicate, text after
+    /// the attribute, or more than 256 elements, and
+    /// [`XmlPathError::UnboundPrefix`] for a prefix not in `prefixes`.
     pub fn parse_prefixed(text: &str, prefixes: &[(&str, &str)]) -> Result<Self, XmlPathError> {
         if text.is_empty() {
             return Err(XmlPathError::Empty);
@@ -147,6 +154,9 @@ impl XmlPath {
         };
         let mut steps = Vec::new();
         loop {
+            if steps.len() == MAX_STEPS {
+                return Err(syntax(reader.at, "the end of a path of 256 elements"));
+            }
             let name = reader.name()?;
             let select = if reader.eat(b'[') {
                 reader.select()?
@@ -374,21 +384,12 @@ impl<'a> Raw<'a> {
     #[must_use]
     pub fn to_str(self) -> Option<Cow<'a, str>> {
         let bytes = self.text.as_bytes();
-        let plain = match self.source {
-            Source::Content if self.kind == XmlKind::Element => return None,
-            Source::Content => memchr3(b'&', b'<', b'\r', bytes).is_none(),
-            Source::Attribute => !bytes.iter().any(|&b| attribute_special(b)),
-        };
-        if plain {
-            return Some(Cow::Borrowed(self.text));
-        }
-        let mut out = Vec::with_capacity(bytes.len());
         let decoded = match self.source {
-            Source::Content => decode_text(bytes, |part| out.extend_from_slice(part)),
-            Source::Attribute => decode_attribute(bytes, |part| out.extend_from_slice(part)),
+            Source::Content if self.kind == XmlKind::Element => return None,
+            Source::Content => decoded_text(bytes),
+            Source::Attribute => decoded_attribute(bytes),
         };
-        decoded.ok()?;
-        String::from_utf8(out).ok().map(Cow::Owned)
+        Some(decoded.ok()?.map_or(Cow::Borrowed(self.text), Cow::Owned))
     }
 }
 
@@ -486,8 +487,9 @@ impl Paths {
         tree.finish(plans)
     }
 
-    /// The set, checking each element name a read meets: a skipped element's
-    /// close tag must name it, and a name holding a quote is refused. A read
+    /// The set, checking the name of each child of an element on a wanted
+    /// path: one that is skipped must close with its own name, what is inside
+    /// it unchecked, and a name holding a quote is refused. A read
     /// then ends each tag where a reader skipping by brackets and quotes
     /// alone ends it, and a fault is [`Slot::Malformed`] for every path read
     /// past it.
@@ -514,7 +516,8 @@ impl Paths {
     /// `slots` is scratch reused from one document to the next. A read
     /// allocates nothing once it has grown to this set's size and to the most
     /// attributes and namespace declarations one tag of a document holds, so a
-    /// document with more of either grows it. The document is read only as far
+    /// document with more of either grows it, and a namespace URI spelled with
+    /// a reference takes a string. The document is read only as far
     /// as the last answer, and its bytes are checked as [`Values::get`] says.
     pub fn read_with<'s, 'a>(&'s self, xml: &'a [u8], slots: &'s mut Slots) -> Values<'s, 'a> {
         let Slots {
@@ -800,7 +803,7 @@ pub fn prolog(doc: &[u8]) -> Result<usize, Malformed> {
         0
     };
     loop {
-        at = space(doc, at);
+        at = skip_space(doc, at);
         if doc.get(at) != Some(&b'<') {
             return Err(Malformed);
         }
@@ -826,9 +829,10 @@ pub enum TagPart {
 
 /// The tag part at `at`, from just past the tag's name or its last
 /// attribute, with `at` moved past it.
+#[inline]
 pub fn tag_part(doc: &[u8], at: &mut usize) -> Result<TagPart, Malformed> {
     let gap = *at;
-    let mut i = space(doc, gap);
+    let mut i = skip_space(doc, gap);
     match doc.get(i) {
         Some(b'>') => Ok(TagPart::End {
             after: i + 1,
@@ -844,11 +848,11 @@ pub fn tag_part(doc: &[u8], at: &mut usize) -> Result<TagPart, Malformed> {
                 i += 1;
             }
             let name = start..i;
-            i = space(doc, i);
+            i = skip_space(doc, i);
             if name.is_empty() || doc.get(i) != Some(&b'=') {
                 return Err(Malformed);
             }
-            i = space(doc, i + 1);
+            i = skip_space(doc, i + 1);
             let quote = doc
                 .get(i)
                 .copied()
@@ -866,11 +870,16 @@ pub fn tag_part(doc: &[u8], at: &mut usize) -> Result<TagPart, Malformed> {
     }
 }
 
-/// A namespace binding: a prefix, empty for the default, and its URI.
+/// A namespace binding: a prefix, empty for the default, and its URI, decoded
+/// once however many names it is asked for.
 #[derive(Debug, Clone)]
 struct Binding {
+    /// Where the bindings of its tag start, which are in prefix order.
+    first: usize,
     prefix: Range<usize>,
     uri: Range<usize>,
+    /// The URI, where `uri` isn't as it reads.
+    decoded: Result<Option<String>, ()>,
 }
 
 /// An attribute of a tag: its name and its value between the quotes.
@@ -976,11 +985,6 @@ impl<'a> Values<'_, 'a> {
     }
 }
 
-/// The document ends, or holds something that isn't XML, where a read needs
-/// more.
-#[derive(Debug)]
-pub struct Malformed;
-
 /// Whether a walk goes on, and from where.
 type Next = Result<Option<usize>, Malformed>;
 
@@ -1016,6 +1020,7 @@ impl Walk<'_, '_, '_> {
             return Err(Malformed);
         }
         let local = local_name(&doc[qname.clone()]);
+        let prefix = || &doc[qname.start..(qname.end - local.len()).max(qname.start + 1) - 1];
         let groups = paths.groups_of(parent, local);
         let parse = !groups.is_empty()
             && (paths.namespaced || paths.groups[groups.clone()].iter().any(|g| g.attributes));
@@ -1033,7 +1038,7 @@ impl Walk<'_, '_, '_> {
         for g in groups.clone() {
             let group = &paths.groups[g];
             if let Some(uri) = &group.namespace
-                && !self.element_in(&doc[qname.clone()], uri)?
+                && !self.prefix_in(prefix(), uri)?
             {
                 continue;
             }
@@ -1133,7 +1138,7 @@ impl Walk<'_, '_, '_> {
                     }
                     Some(b'!' | b'?') => {
                         let (after, cdata) = markup(doc, lt)?;
-                        text = text || cdata.is_some_and(|c| !blank(&doc[c]));
+                        text = text || cdata.is_some_and(|c| filled(&doc[c]));
                         at = after;
                     }
                     Some(_) => {
@@ -1197,9 +1202,12 @@ impl Walk<'_, '_, '_> {
         }
     }
 
-    /// Puts the namespace declarations in `self.tag` in scope.
+    /// Puts the namespace declarations in `self.tag` in scope. Inlined, it
+    /// slows the walk of paths with no namespace.
+    #[inline(never)]
     fn bind(&mut self) {
         let doc = self.doc;
+        let first = self.scope.len();
         for attribute in self.tag.as_slice() {
             let name = &doc[attribute.name.clone()];
             let prefix = if name == b"xmlns" {
@@ -1210,17 +1218,32 @@ impl Walk<'_, '_, '_> {
                 continue;
             };
             self.scope.push(Binding {
+                first,
                 prefix,
                 uri: attribute.value.clone(),
+                decoded: decoded_attribute(&doc[attribute.value.clone()]).map_err(|Malformed| ()),
             });
         }
+        self.scope[first..].sort_unstable_by_key(|b| (&doc[b.prefix.clone()], b.prefix.start));
     }
 
-    /// Whether the qualified name `qname` is in the namespace `uri`, read
-    /// through the bindings in scope.
-    fn element_in(&self, qname: &[u8], uri: &str) -> Result<bool, Malformed> {
-        let prefix = memchr(b':', qname).map_or(&qname[..0], |i| &qname[..i]);
-        self.prefix_in(prefix, uri)
+    /// The nearest binding of `prefix`: past a few in scope, a search of each
+    /// open tag's bindings, which are at most one tag for each step of a path.
+    #[inline(never)]
+    fn bound(&self, prefix: &[u8]) -> Option<&Binding> {
+        let name = |b: &Binding| &self.doc[b.prefix.clone()];
+        let mut scope = self.scope.as_slice();
+        if scope.len() < 16 {
+            return scope.iter().rfind(|b| name(b) == prefix);
+        }
+        while let Some(last) = scope.last() {
+            let (outer, tag) = scope.split_at(last.first);
+            match tag[..tag.partition_point(|b| name(b) <= prefix)].last() {
+                Some(b) if name(b) == prefix => return Some(b),
+                _ => scope = outer,
+            }
+        }
+        None
     }
 
     /// Whether `prefix`, empty for the default, is bound to `uri`.
@@ -1228,16 +1251,13 @@ impl Walk<'_, '_, '_> {
         if prefix == b"xml" {
             return Ok(uri == XML_NAMESPACE);
         }
-        let doc = self.doc;
-        let bound = self
-            .scope
-            .iter()
-            .rev()
-            .find(|b| &doc[b.prefix.clone()] == prefix);
-        match bound {
+        let bound = self.bound(prefix);
+        match bound.map(|b| (&b.decoded, &self.doc[b.uri.clone()])) {
             None if prefix.is_empty() => Ok(false),
-            None => Err(Malformed),
-            Some(b) => equal_decoded(&doc[b.uri.clone()], uri.as_bytes()),
+            None | Some((Err(()), _)) => Err(Malformed),
+            Some((Ok(decoded), raw)) => {
+                Ok(decoded.as_ref().map_or(raw, |d| d.as_bytes()) == uri.as_bytes())
+            }
         }
     }
 
@@ -1333,12 +1353,12 @@ pub fn pass_from(
             Some(b'!' | b'?') => {
                 let (after, cdata) = markup(doc, lt)?;
                 if track && depth == 1 && !text {
-                    text = cdata.is_some_and(|c| !blank(&doc[c]));
+                    text = cdata.is_some_and(|c| filled(&doc[c]));
                 }
                 at = after;
             }
             Some(_) => {
-                let (after, closed) = tag_end(doc, lt + 1)?;
+                let (after, closed) = quoted_end(doc, lt + 1)?;
                 child |= depth == 1;
                 depth += usize::from(!closed);
                 at = after;
@@ -1371,7 +1391,7 @@ pub fn close_tag(doc: &[u8], lt: usize, name: &[u8]) -> Result<usize, Malformed>
     if doc.get(from..end) != Some(name) {
         return Err(Malformed);
     }
-    let at = space(doc, end);
+    let at = skip_space(doc, end);
     if doc.get(at) != Some(&b'>') {
         return Err(Malformed);
     }
@@ -1380,7 +1400,17 @@ pub fn close_tag(doc: &[u8], lt: usize, name: &[u8]) -> Result<usize, Malformed>
 
 /// The offset past the tag whose name ends before `from`, found by its
 /// brackets and quotes, and whether it closed itself.
-pub fn tag_end(doc: &[u8], mut from: usize) -> Result<(usize, bool), Malformed> {
+#[inline]
+pub fn tag_end(doc: &[u8], from: usize) -> Result<(usize, bool), Malformed> {
+    // A tag with no attribute ends where its name does.
+    if from > 0 && doc.get(from) == Some(&b'>') {
+        return Ok((from + 1, doc[from - 1] == b'/'));
+    }
+    quoted_end(doc, from)
+}
+
+/// [`tag_end`] by a search for each quote and bracket.
+fn quoted_end(doc: &[u8], mut from: usize) -> Result<(usize, bool), Malformed> {
     loop {
         let rest = doc.get(from..).ok_or(Malformed)?;
         let i = memchr3(b'"', b'\'', b'>', rest).ok_or(Malformed)?;
@@ -1432,21 +1462,20 @@ fn find(doc: &[u8], from: usize, needle: &[u8]) -> Result<usize, Malformed> {
         .ok_or(Malformed)
 }
 
-/// The offset of the first byte at or after `at` that isn't XML whitespace.
-#[inline]
-fn space(doc: &[u8], mut at: usize) -> usize {
-    while let Some(b' ' | b'\t' | b'\n' | b'\r') = doc.get(at) {
-        at += 1;
-    }
-    at
+/// Whether a CDATA section holds more than whitespace. Inlined, it slows
+/// [`pass_from`] on every tag.
+#[inline(never)]
+fn filled(cdata: &[u8]) -> bool {
+    skip_space(cdata, 0) < cdata.len()
 }
 
 /// Whether text is all whitespace, read through any character reference.
+#[inline(never)]
 fn blank(text: &[u8]) -> bool {
     let mut at = 0;
     while let Some(&b) = text.get(at) {
         match b {
-            b' ' | b'\t' | b'\n' | b'\r' => at += 1,
+            b if json_space(b) => at += 1,
             b'&' => match entity(&text[at + 1..]) {
                 Some((' ' | '\t' | '\n' | '\r', len)) => at += 1 + len,
                 _ => return false,
@@ -1465,7 +1494,7 @@ pub const fn attribute_special(b: u8) -> bool {
 /// The character the reference after an `&` spells, and its length with its
 /// `;`. The five predefined entities and character references only.
 fn entity(raw: &[u8]) -> Option<(char, usize)> {
-    let semi = memchr(b';', &raw[..raw.len().min(32)])?;
+    let semi = memchr(b';', raw)?;
     Some((reference(&raw[..semi])?, semi + 1))
 }
 
@@ -1576,6 +1605,27 @@ pub fn decode_attribute(raw: &[u8], mut out: impl FnMut(&[u8])) -> Result<(), Ma
             }
         }
     }
+}
+
+/// What [`decode_text`] makes of `raw`, or `None` when that is `raw` itself: it
+/// holds no entity, markup or carriage return.
+pub fn decoded_text(raw: &[u8]) -> Result<Option<String>, Malformed> {
+    if memchr3(b'&', b'<', b'\r', raw).is_none() {
+        return Ok(None);
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    decode_text(raw, |part| out.extend_from_slice(part))?;
+    String::from_utf8(out).map(Some).map_err(|_| Malformed)
+}
+
+/// What [`decode_attribute`] makes of `raw`, or `None` when that is `raw` itself.
+pub fn decoded_attribute(raw: &[u8]) -> Result<Option<String>, Malformed> {
+    if !raw.iter().any(|&b| attribute_special(b)) {
+        return Ok(None);
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    decode_attribute(raw, |part| out.extend_from_slice(part))?;
+    String::from_utf8(out).map(Some).map_err(|_| Malformed)
 }
 
 /// Whether the attribute value `raw` decodes to `want`.

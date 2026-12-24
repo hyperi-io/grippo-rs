@@ -104,12 +104,14 @@ pub(super) fn parse(fmt: &str, input: &[u8], defaults: &TimeDefaults) -> Result<
         };
         let year = year_for(defaults, zone, month, day)?;
         tm.set_year(Some(year)).map_err(TimeError::read)?;
+    } else if tm.year().is_none() && tm.day_of_year().is_some() {
+        tm.set_year(defaults.year).map_err(TimeError::read)?;
     }
     if let Some(ts) = tm.timestamp() {
         let ns = i64::from(tm.subsec_nanosecond().unwrap_or(0));
-        let minus_zero =
-            ts.as_second() == 0 && fmt.starts_with("%s") && input.first() == Some(&b'-');
-        let ns = if ts.as_second() < 0 || minus_zero {
+        let before = fmt.split("%s").next().unwrap_or_default();
+        let (_, at) = BrokenDownTime::parse_prefix(before, input).map_err(TimeError::read)?;
+        let ns = if input[at..].trim_ascii_start().starts_with(b"-") {
             -ns
         } else {
             ns
@@ -183,8 +185,10 @@ const FORMATS: &[&str] = &[
     "%H",
     "%s",
     "%s.%f",
+    "ts=%s.%f",
     "%s %z",
     "%j %Y",
+    "%j %H:%M",
     "%Y-%j",
     "%Y-%j %m-%d",
     "%Y-%m-%d %j",

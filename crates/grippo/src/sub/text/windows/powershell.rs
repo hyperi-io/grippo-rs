@@ -62,8 +62,9 @@ pub struct Normalized<'a> {
 ///
 /// A word is a run of characters between PowerShell white space or line
 /// breaks. A quoted run, with any quote of the string-quote sets, can hold
-/// white space, and `` ` `` escapes the character after it. A quoted run left
-/// open takes the rest of the text. Nothing is allocated.
+/// white space, and `` ` `` escapes the character after it. Between words, a
+/// `` ` `` that ends a line joins it to the next. A quoted run left open takes
+/// the rest of the text. Nothing is allocated.
 #[must_use]
 pub const fn args(text: &str) -> Args<'_> {
     Args { text, pos: 0 }
@@ -83,8 +84,19 @@ impl Iterator for Args<'_> {
     type Item = Range<usize>;
 
     fn next(&mut self) -> Option<Range<usize>> {
-        let rest = self.text.get(self.pos..)?;
-        let start = self.pos + rest.find(|c| !is_break(c))?;
+        let mut rest = self.text.get(self.pos..)?;
+        loop {
+            rest = rest.trim_start_matches(is_break);
+            // A backtick before a line break, other white space or the end is no word.
+            match rest.strip_prefix('`') {
+                Some(next) if !next.starts_with(|c| !is_break(c)) => rest = next,
+                _ => break,
+            }
+        }
+        if rest.is_empty() {
+            return None;
+        }
+        let start = self.text.len() - rest.len();
         self.pos = word_end(self.text, start);
         Some(start..self.pos)
     }
@@ -203,7 +215,7 @@ fn decode(raw: &str) -> Cow<'_, str> {
     }
     while let Some(c) = chars.next() {
         if c == '`' {
-            out.extend(chars.next().map(unescape));
+            out.push(chars.next().map_or(c, unescape));
         } else if is_single_quote(c) {
             while let Some(d) = chars.next() {
                 if !is_single_quote(d) {
@@ -217,7 +229,7 @@ fn decode(raw: &str) -> Cow<'_, str> {
         } else if is_double_quote(c) {
             while let Some(d) = chars.next() {
                 if d == '`' {
-                    out.extend(chars.next().map(unescape));
+                    out.push(chars.next().map_or(d, unescape));
                 } else if !is_double_quote(d) {
                     out.push(d);
                 } else if let Some(escaped) = chars.next_if(|&e| is_double_quote(e)) {

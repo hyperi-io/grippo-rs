@@ -1,53 +1,21 @@
 #!/usr/bin/env python3
 # Project:   grippo
 # File:      scripts/success_table.py
-# Purpose:   Build two revisions the same way and write one TSV of every perf row
+# Purpose:   Compare two runs of speed_gate.py and write the release page
 # Language:  Python
 #
 # License:   Apache-2.0
 # Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""Write one TSV with every perf row on two revisions, built the same way.
+"""Write the release page from two runs of speed_gate.py.
 
-The rows are the instr_* examples, the vs_crates bench and the Gungraun benches
-(the W1 to W7 arms of the instr bench, and the d set where the tree has it). Both
-revisions are built in turn in one directory, release profile, with glibc's malloc
-cache at 4096, and read on one host. A row's figure is the instructions an
-iteration: the count at N less the count at a warm N a fifth the size, so a
-one-time lazy build drops out. The count at N less the count at 0, which
-bench_optimised.py reports, sits beside it. A Gungraun row is its count over the
-N the harness's inventory gives the arm.
+    speed_gate.py take v0.5.10 ~/gate/v0.5.10
+    speed_gate.py take v0.5.11 ~/gate/v0.5.11 --sizes-from ~/gate/v0.5.10
+    success_table.py ~/gate/v0.5.10 ~/gate/v0.5.11
 
-    git archive --format=tar.gz -o before.tar.gz bench/v040-ports
-    hyperi-ai remote run --quiet -- scripts/success_table.py \\
-        --before before.tar.gz --after HEAD --out success-table
-
-The TSV is written under --out and printed. Tiers come from the benches that report
-one (the vs_crates `check` listing). A row with no figure on a side says why in
-`note`. `--only` takes example names, `vs_crates`, `app` or `dset`. The local
-corpus tier is read from `GRIPPO_CORPUS`, else `~/.cache/grippo-corpus`, and the
-W arms need all of it.
-
-The two sides can run apart: the before side once, the after side later on the
-same host and toolchain. `--side before` writes each source's readings to
-`OUT/before/<source>.json`, one source a run where `--only` names one.
-`--side after --before-from OUT` reads them, runs each row at the N the before
-side ran it and writes the joined table. `--src` is the build directory, the same
-path on both sides, because a build in another directory counts differently.
-
-    scripts/success_table.py --side before --before before.tar.gz \\
-        --only instr_csv --out ~/st/v040 --src ~/st/src
-    scripts/success_table.py --side after --before-from ~/st/v040 --after HEAD \\
-        --out ~/st/ga --src ~/st/src
-
-Elapsed time for the W rows is a second pass on the bench host named by
-`--bench-host`, under the lease `bench-<host>`, from the Gungraun binaries the
-first pass saved in `OUT/bin`. The pass fills the elapsed columns of `table.tsv`.
-The first pass leaves them empty, because a shared build host's task-clock isn't
-a figure.
-
-    scripts/success_table.py --reuse success-table --elapsed --pin 0 --warmup 45 \\
-        --bench-host HOST
+A run's directory names its release. Every row goes to `docs/data/release-speed.tsv`
+and the page to `docs/success-table.md`. speed_gate.py builds and reads the benches
+with the helpers here.
 """
 
 import argparse
@@ -59,28 +27,29 @@ import os
 import platform
 import re
 import shutil
+import statistics
 import subprocess
 import sys
-import time
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 SCRIPTS = Path(__file__).resolve().parent
 # The committed corpus, from a checkout's root.
 CORPUS = Path("crates/grippo-bench/benches/instr/fixtures")
 sys.path.insert(0, str(SCRIPTS))
 import bench_optimised as bo
-import bench_vs_crates as bv
+import how_fast
 
 # Instructions the N-less-a-warm-N window should hold: long enough that the
 # process's own noise falls under 0.1% of it, short enough to run in seconds.
 WINDOW = 1_000_000_000
-# Iterations of the run that sizes N, and the bounds on N.
-PROBE = 200
 N_MIN = 200
 N_MAX = 100_000_000
 # The warm run is a fifth of N.
 WARM = 5
+INSTR = "instructions:u"
+EVENTS = (INSTR, "cycles:u", "task-clock")
 # Which workload each function of the Gungraun app group belongs to.
 WORKLOADS = {
     "loader": "W1",
@@ -92,59 +61,90 @@ WORKLOADS = {
     "filters": "W7",
     "compile": "W7",
 }
-# Gungraun benches: group, package, bench, features, and the file that says a tree has it.
-GUNGRAUN = (
-    ("app", "grippo-bench", "instr", "", "crates/grippo-bench/benches/instr/main.rs"),
-    ("dset", "grippo", "dset", "backtracking", "crates/grippo/benches/dset.rs"),
+# Races `how_fast.GROUPS` doesn't list: a source, grippo's arm and the other's.
+RACES = (
+    ("instr_cel_parse", "grippo", "cel"),
+    ("instr_json_frame", "lf-ndjson-chunk", "lf-ndjson-memchr-vec-chunk"),
 )
-# Arms beside `grippo` that aren't a reader a developer would use instead.
-NOT_ALTERNATIVES = {"instr_protobuf": ("decode",), "instr_cel_parse": ("refuse",)}
-# Rows whose arm names no grippo segment, each held against the hand loops beside it.
-PAIRED = {
-    "instr_json_frame/lf-ndjson-chunk": ("instr_json_frame/lf-ndjson-memchr-chunk",),
-    "instr_json_frame/lf-ndjson-each-chunk": (
-        "instr_json_frame/lf-ndjson-memchr-chunk",
-    ),
+# The suffixes a source's arm adds for another engine: the regex crate, aho-corasick under
+# each match kind and fancy-regex, and for a set one joined regex, `RegexSet` and a regex
+# a pattern.
+SUFFIXES = {
+    "instr_strmatch": ("-regex", "-ac-lf", "-ac", "-fancy"),
+    "instr_strmatch_set": ("-joined", "-regexset", "-each"),
 }
-# The suffixes an instr_strmatch arm adds for another engine: the regex crate, aho-corasick
-# under each match kind, and fancy-regex.
-STRMATCH_ALTERNATIVES = ("-regex", "-ac-lf", "-ac", "-fancy")
-# Rows (or whole sources) bench/v040-ports can't run on v0.4.0, and why.
-NOT_PORTED = {
-    "instr_digits": "the example counts a kernel file v0.4.0 does not have",
-    "instr_ipset": "grippo::ip::IpSet does not exist at v0.4.0",
-    "instr_text": "grippo::html does not exist at v0.4.0",
-    "instr_fields_json": "its inputs are picked with Fields::write_json, new after v0.4.0",
-    "instr_json_write": "its inputs are picked with Fields::write_json, new after v0.4.0",
-    "instr_msgpack_frame": "StreamSplit::Msgpack does not exist at v0.4.0",
-    "instr_scrub/text-pooled": "the arm calls scrub_text, which v0.4.0 does not have",
+# The arms of other engines that race no grippo arm, by source. A profile of each finds
+# no grippo function past its setup.
+OTHERS = {
+    "instr_find_agree": r"(?:4k|wideN?)-.+-(?:many|serde|sonic|value)"
+    r"|cold-reads-.+-sonic.*",
+    "instr_ipset": r"hand(?:-parsed)?/.+",
+    "instr_json_frame": r".+-(?:hand|memchr|memchr-vec|serde)(?:-chunk)?",
+    "instr_json_write": r".+-(?:serde|sonic)(?:-.+)?",
+    "instr_line_end_d": r".+-fancy(?:-.)?",
+    "instr_lines": r".+-sonic",
+    "instr_literalset": r"old/.+",
+    "instr_logfmt": r"regex|split",
+    "instr_msgpack_sniff": r"hand-.+",
+    "instr_pairs": r"forti-regex|query-form|sd-long-split",
+    "instr_paths_small": r".+-(?:many|sonic)(?:-u)?|.+-(?:memmem|skip|value)",
+    "instr_scrub": r"cold-scrub-hand(?:-first)?|value-clone",
+    "instr_set": r"(?:many|short|turn)/.+|cold-set-986-hand.*",
+    "instr_strmatch": r"cold-.+-(?:ac|ac-lf|regex)-first|probe-.+",
+    "instr_strmatch_set": r"find-iter-.+-joined",
+    "instr_text_jobs": r".+-(?:heck|join|push|regex|shellexpand)",
+    "instr_xml_fields": r".+-hand(?:-.+)?",
 }
+# Rivals that write or read names through a grippo helper, up to 10% of their time, so
+# grippo can slow them.
+HELPED = {
+    "instr_fields_json/mid-hand-reuse",
+    "instr_fields_json/small-hand-reuse",
+    "instr_fields_json/wide-hand-reuse",
+    "instr_http/httparse",
+    "instr_ini/configparser",
+    "instr_msgpack/rmpv",
+    "instr_toml/toml",
+    "instr_w3c/csv",
+    "instr_w3c/csv-stream",
+}
+# What parts an arm's case from the side that runs it, where every other side of a
+# case races grippo's.
+SIDES = {"instr_time": "/", "instr_fields": "-"}
 # Where a host mixes core types, the CPUs of the performance cores.
 CORE_CPUS = Path("/sys/devices/cpu_core/cpus")
 GUNGRAUN_ARGS = ("--default-tool=perf", "--output-format=json")
 # perf names the user-space instruction count `instructions:u`, or
 # `cpu_core/instructions/u` where the CPU mixes core types.
 INSTRUCTIONS = re.compile(r"(?:\w+/)?instructions(?::u|/u)")
+CYCLES = re.compile(r"(?:\w+/)?cycles(?::u|/u)")
 # Nanoseconds in each unit Gungraun gives a perf time metric.
 TO_NS = {"ns": 1.0, "us": 1e3, "ms": 1e6, "s": 1e9}
+# A row moved when its count changed by more than this, in percent.
+SAME_PCT = 2.0
+DATA = Path("docs/data/release-speed.tsv")
+PAGE = Path("docs/success-table.md")
+# Rows a percentage limit lets through, each with its reason.
+EXCEPTIONS = Path("docs/data/speed-exceptions.tsv")
+# The counts a step took again to judge a row, by run, row and figure.
+RECOUNT = "recount.json"
+# What two runs must share for their counts to compare.
+SAME = ("host", "src", "rustc", "local_corpus")
+# How a W workload's control arm ends: one step nothing under test touches.
+CONTROL = "/control"
+# The file that marks a directory as the gate's own, so the gate may clear it.
+OURS = ".speed-gate"
 COLUMNS = (
     "row",
-    "group",
-    "tier_before",
-    "tier_after",
+    "tier",
     "before",
     "after",
-    "delta_pct",
-    "n",
-    "before_n0",
-    "after_n0",
+    "change_pct",
+    "allocs_before",
+    "allocs_after",
     "alt",
     "alt_after",
-    "vs_alt_pct",
-    "elapsed_before_ns",
-    "elapsed_after_ns",
-    "elapsed_delta_pct",
-    "note",
+    "over_alt_pct",
 )
 
 
@@ -158,42 +158,23 @@ class Reading:
 
     Attributes:
         warm: Instructions an iteration, N less a warm N.
-        from_zero: Instructions an iteration, N less 0.
         n: The iterations the run was sized to.
         tier: The tier the bench says ran, or empty.
-        elapsed_ns: Nanoseconds an iteration, from a pinned Gungraun run.
         why: Why there is no figure, or empty.
+        cpu_ns: CPU nanoseconds an iteration, on the host that counted.
+        ghz: The core clock while those nanoseconds ran.
+        allocs: Heap blocks an iteration, read only where the caller asks.
+        alloc_bytes: Heap bytes an iteration, with `allocs`.
     """
 
     warm: float | None = None
-    from_zero: float | None = None
     n: int = 0
     tier: str = ""
-    elapsed_ns: float | None = None
     why: str = ""
-
-
-@dataclasses.dataclass(slots=True)
-class Side:
-    """One revision's built binaries and the Gungraun rows it counted.
-
-    Attributes:
-        name: `before` or `after`.
-        rev: What the tree is called: a short revision, or its archive or directory.
-        exes: The built binary of each source, by source name.
-        arms: The arms of each source's binary.
-        why: Why a source has no binary or rows, by source name.
-        counted: Rows a Gungraun run already read, by row.
-        tiers: The tier of each row the bench reports one for.
-    """
-
-    name: str
-    rev: str
-    exes: dict[str, Path] = dataclasses.field(default_factory=dict)
-    arms: dict[str, list[str]] = dataclasses.field(default_factory=dict)
-    why: dict[str, str] = dataclasses.field(default_factory=dict)
-    counted: dict[str, Reading] = dataclasses.field(default_factory=dict)
-    tiers: dict[str, str] = dataclasses.field(default_factory=dict)
+    cpu_ns: float | None = None
+    ghz: float | None = None
+    allocs: float | None = None
+    alloc_bytes: float | None = None
 
 
 def reason(text: str) -> str:
@@ -219,16 +200,33 @@ def git(*args: str, cwd: Path | None = None) -> str:
     return bo.run(["git", *args], capture=True, cwd=cwd).strip()
 
 
+def cleared(src: Path) -> None:
+    """Empty the gate's own `src`, or exit where the gate didn't make it.
+
+    A gate that has run here left its `at` beside `src`, with a link named `tier`.
+    """
+    ours = (src / OURS).is_file() or (src.parent / "at/tier").is_symlink()
+    if src.is_symlink() or (src.exists() and not ours):
+        sys.exit(f"{src} isn't the gate's to clear: name the run under another parent")
+    if src.exists():
+        shutil.rmtree(src)
+    src.mkdir(parents=True)
+    (src / OURS).touch()
+
+
 def populate(src: Path, spec: str) -> str:
-    """Fill an empty `src` with the tree `spec` names and return what to call it.
+    """Fill the gate's `src` with the tree `spec` names and return what to call it.
 
     `spec` is a directory, a tar archive (`git archive` writes one), or a revision.
     Files take the time of extraction: cargo treats a source older than its last
     build as unchanged, and a commit's date is older than that build.
     """
-    shutil.rmtree(src, ignore_errors=True)
-    src.mkdir(parents=True)
     path = Path(spec)
+    if path.is_dir():
+        tree, into = path.resolve(), src.resolve()
+        if tree.is_relative_to(into) or into.is_relative_to(tree):
+            sys.exit(f"{path} and the build directory {src} hold one another")
+    cleared(src)
     if path.is_dir():
         ignore = shutil.ignore_patterns(".git", "target")
         shutil.copytree(
@@ -246,31 +244,26 @@ def populate(src: Path, spec: str) -> str:
     return rev[:9]
 
 
-def counted(exe: Path, arm: str, n: int, args: argparse.Namespace) -> int:
-    """Count the user instructions of `exe ARM N`, or raise Unreadable."""
+def counted(exe: Path, arm: str, n: int, args: argparse.Namespace) -> dict[str, int]:
+    """Count the user instructions, cycles and CPU time of `exe ARM N`, or raise Unreadable."""
     try:
-        return bo.instructions(exe, arm, n, args.pin, args.tcache)
+        return bo.counts(exe, arm, n, args.pin, EVENTS, tcache=args.tcache)
     except SystemExit as stop:
         raise Unreadable(failure(stop)) from None
 
 
-def read_arm(
-    exe: Path, arm: str, sizes: dict[str, int], key: str, args: argparse.Namespace
-) -> Reading:
-    """Read one arm: the setup count, then N less a warm N, then N less 0.
-
-    `sizes` holds the N each comparison was sized to, so an arm and its
-    alternatives, and the second revision, run the iterations the first did.
-    """
-    zero = counted(exe, arm, 0, args)
-    if key not in sizes:
-        per = max((counted(exe, arm, PROBE, args) - zero) / PROBE, 1.0)
-        sizes[key] = int(min(max(args.window / per, N_MIN), N_MAX))
-    n = sizes[key]
-    warm_n = max(n // WARM, 1)
-    base = counted(exe, arm, warm_n, args)
-    full = counted(exe, arm, n, args)
-    return Reading(warm=(full - base) / (n - warm_n), from_zero=(full - zero) / n, n=n)
+def allocated(exe: Path, arm: str, n: int, shim: Path) -> tuple[float, float]:
+    """Return the heap blocks and bytes an iteration, N less a warm N."""
+    warm = n // WARM
+    try:
+        base = bo.allocations(exe, arm, warm, shim)
+        full = bo.allocations(exe, arm, n, shim)
+    except SystemExit as stop:
+        raise Unreadable(failure(stop)) from None
+    # A few bytes differ with the text of N, so a row that allocates nothing reads 0.
+    span = n - warm
+    blocks, size = (round((b - a) / span, 3) for a, b in zip(base, full, strict=True))
+    return blocks, size
 
 
 def examples(tree: Path) -> dict[str, str]:
@@ -302,13 +295,35 @@ def executable(output: str, name: str) -> Path:
     raise Unreadable(f"no {name} executable built")
 
 
-def build_bench(tree: Path, package: str, name: str, features: str) -> Path:
+def build_bench(
+    tree: Path,
+    package: str,
+    name: str,
+    features: str,
+    env: dict[str, str] | None = None,
+) -> Path:
     """Build the release bench `name` of `package` and return its executable."""
     cmd = ["cargo", "build", "--release", "-p", package, "--bench", name]
     if features:
         cmd += ["--features", features]
     cmd.append("--message-format=json-render-diagnostics")
-    return executable(bo.run(cmd, capture=True, cwd=tree), name)
+    return executable(bo.run(cmd, capture=True, cwd=tree, env=env), name)
+
+
+def build_gungraun(tree: Path, bin_dir: Path, env: dict[str, str]) -> Path:
+    """Build the instr bench in the tree and save it, with its corpus, in `bin_dir`.
+
+    The saved binary gets the tree's corpus beside it, where the harness looks when
+    no cargo started it.
+    """
+    cmd = ["cargo", "bench", "-p", "grippo-bench", "--bench", "instr"]
+    cmd += ["--no-run", "--message-format=json-render-diagnostics"]
+    built = bo.run(cmd, capture=True, cwd=tree, env=env)
+    saved = bin_dir / "app"
+    shutil.copy2(executable(built, "instr"), saved)
+    shutil.rmtree(bin_dir / "corpus", ignore_errors=True)
+    shutil.copytree(tree / CORPUS, bin_dir / "corpus")
+    return saved
 
 
 def parse_check(listing: str) -> dict[str, str]:
@@ -322,16 +337,19 @@ def parse_check(listing: str) -> dict[str, str]:
 
 
 def check_listing(exe: Path) -> str:
-    """Run vs_crates `check` and return its listing."""
-    done = subprocess.run(
+    """Run vs_crates `check` and return its listing.
+
+    Raises:
+        subprocess.CalledProcessError: Where the engines read a line differently.
+    """
+    return subprocess.run(
         [str(exe), "check"],
-        check=False,
+        check=True,
         capture_output=True,
         encoding="utf-8",
         errors="replace",
         env=bo.measured_env(bo.TCACHE),
-    )
-    return done.stdout
+    ).stdout
 
 
 def inventory_n(path: Path) -> dict[str, int]:
@@ -350,14 +368,10 @@ def inventory_n(path: Path) -> dict[str, int]:
     return found
 
 
-def gungraun_rows(
-    lines: Sequence[str], n_of: dict[str, int], group: str, clock: bool = False
-) -> dict[str, Reading]:
+def gungraun_rows(lines: Sequence[str], n_of: dict[str, int]) -> dict[str, Reading]:
     """Read one Reading a row from the JSON lines of a Gungraun perf run.
 
-    `n_of` is keyed `function::id`, as inventory_n returns it. Elapsed time is read
-    only where `clock` is set, which is the pinned pass on the bench host. Any other
-    host shares its cores, so its task-clock isn't a figure.
+    `n_of` is keyed `function::id`, as inventory_n returns it.
     """
     out: dict[str, Reading] = {}
     for line in lines:
@@ -367,7 +381,7 @@ def gungraun_rows(
         arm = re.search(r'"([^"]+)"', summary.get("description") or "")
         name = arm.group(1) if arm else summary["id"]
         function = summary["function_name"]
-        row = f"{WORKLOADS.get(function, group)}/{name}"
+        row = f"{WORKLOADS[function]}/{name}"
         n = n_of.get(f"{function}::{summary['id']}")
         if n is None:
             out[row] = Reading(why=f"no inventory row for {function}::{summary['id']}")
@@ -388,100 +402,16 @@ def gungraun_rows(
             out[row] = Reading(why=f"Gungraun gave no instructions event, only {seen}")
             continue
         per = sum(counted) / n
-        elapsed = None
+        got = Reading(warm=per, n=n)
         # perf names the event `task-clock:u`, or `task-clock` where the CPU mixes core types.
         tick = next((e for e in ("task-clock:u", "task-clock") if e in units), "")
-        if clock and units.get(tick) in TO_NS:
-            elapsed = metrics[tick] * TO_NS[units[tick]] / n
-        out[row] = Reading(warm=per, from_zero=per, n=n, elapsed_ns=elapsed)
+        if units.get(tick) in TO_NS:
+            took = metrics[tick] * TO_NS[units[tick]]
+            got.cpu_ns = took / n
+            cycles = sum(v for e, v in metrics.items() if CYCLES.fullmatch(e))
+            got.ghz = cycles / took if cycles and took else None
+        out[row] = got
     return out
-
-
-def run_gungraun(
-    tree: Path,
-    bench: tuple[str, str, str, str, str],
-    side: Side,
-    out: Path,
-    args: argparse.Namespace,
-) -> dict[str, Reading]:
-    """Build a Gungraun bench in the tree, save it, run it pinned and read its rows.
-
-    The saved binary gets the tree's corpus beside it, where the harness looks when
-    no cargo started it.
-    """
-    group, package, name, features, _ = bench
-    bin_dir = out / "bin" / side.name
-    home = out / "gungraun-home" / side.name
-    cmd = ["cargo", "bench", "-p", package, "--bench", name]
-    if features:
-        cmd += ["--features", features]
-    built = bo.run(
-        [*cmd, "--no-run", "--message-format=json-render-diagnostics"],
-        capture=True,
-        cwd=tree,
-    )
-    shutil.copy2(executable(built, name), bin_dir / group)
-    shutil.rmtree(bin_dir / "corpus", ignore_errors=True)
-    shutil.copytree(tree / CORPUS, bin_dir / "corpus")
-    run = [*cmd, "--", *GUNGRAUN_ARGS, "--home", str(home)]
-    if args.pin:
-        run = ["taskset", "-c", args.pin, *run]
-    inventory = home / f"{name}-inventory.jsonl"
-    inventory.unlink(missing_ok=True)
-    lines = bo.run(run, capture=True, cwd=tree).splitlines()
-    n_of = inventory_n(inventory)
-    args.n_of.setdefault(side.name, {}).setdefault(group, {}).update(n_of)
-    return gungraun_rows(lines, n_of, group)
-
-
-def wants(args: argparse.Namespace, source: str) -> bool:
-    """Return whether `--only` leaves `source` in."""
-    return not args.only or source in args.only
-
-
-def build_side(src: Path, side: Side, out: Path, args: argparse.Namespace) -> None:
-    """Build every row source of the tree at `src`, saving binaries under `out`."""
-    bin_dir = out / "bin" / side.name
-    bin_dir.mkdir(parents=True, exist_ok=True)
-
-    def keep(source: str, exe: Path, listed: Sequence[str]) -> None:
-        saved = bin_dir / source
-        shutil.copy2(exe, saved)
-        side.exes[source] = saved
-        side.arms[source] = list(listed)
-
-    caught = (subprocess.CalledProcessError, SystemExit, Unreadable, OSError)
-    for name, features in examples(src).items():
-        if not wants(args, name):
-            continue
-        try:
-            exe = bo.build_example(name, features, cwd=src)
-            keep(name, exe, bo.arms(exe, ""))
-        except caught as stop:
-            side.why[name] = f"did not build on {side.name}: {failure(stop)}"
-    if (
-        wants(args, "vs_crates")
-        and (src / "crates/grippo/benches/vs_crates.rs").exists()
-    ):
-        try:
-            exe = build_bench(src, "grippo", "vs_crates", "grok")
-            keep("vs_crates", exe, bv.arms(exe, ""))
-            listing = check_listing(exe)
-            (bin_dir / "vs_crates.check").write_text(listing, encoding="utf-8")
-            side.tiers.update(parse_check(listing))
-        except caught as stop:
-            side.why["vs_crates"] = f"did not build on {side.name}: {failure(stop)}"
-    for bench in GUNGRAUN:
-        group = bench[0]
-        if not wants(args, group):
-            continue
-        if not (src / bench[4]).exists():
-            side.why[group] = f"{bench[2]} is not in the {side.name} tree"
-            continue
-        try:
-            side.counted.update(run_gungraun(src, bench, side, out, args))
-        except caught as stop:
-            side.why[group] = f"did not run on {side.name}: {failure(stop)}"
 
 
 def source_of(row: str) -> str:
@@ -490,53 +420,87 @@ def source_of(row: str) -> str:
     return "app" if re.fullmatch(r"W\d", head) else head
 
 
-def measure(
-    sides: Sequence[Side], args: argparse.Namespace, sizes: dict[str, int]
-) -> dict[tuple[str, str], Reading]:
-    """Read every row of every binary on each side, taking turns row by row.
+def without_regex(arm: str) -> str:
+    """Return the arm a `-regex` twin such as `cold-list-regex-first` is held against."""
+    words = arm.split("-")
+    if "/" in arm or "regex" not in words[1:]:
+        return ""
+    return "-".join(w for w in words if w != "regex")
 
-    A row missing from `sizes` is sized on the first side that runs it, and added.
+
+def rivals(rows: Collection[str]) -> dict[str, list[str]]:
+    """Return the rows each grippo row of `rows` races, where both do the same work.
+
+    `how_fast.GROUPS` lists the races, bar the pairs it leaves out for unequal work,
+    and `RACES` adds to them. In a source of `SIDES` grippo's arm of a case races
+    every other side's. Elsewhere an arm races its own name with an engine's suffix, a
+    `-regex` twin such as `cold-list-regex-first` included. A joined regex skips a
+    match that overlaps the one before, so it doesn't race an arm that finds all.
     """
-    readings: dict[tuple[str, str], Reading] = {}
-    for source in sorted({s for side in sides for s in side.exes}):
-        arms = sorted({a for side in sides for a in side.arms.get(source, [])})
-        ours = {key for arm in arms if (key := ours_key(source, arm)) is not None}
-        for arm in arms:
-            row = f"{source}/{arm}"
-            for side in sides:
-                exe = side.exes.get(source)
-                if exe is None:
-                    continue
-                if arm not in side.arms[source]:
-                    readings[side.name, row] = Reading(why=f"no arm {arm}")
-                    continue
-                try:
-                    got = read_arm(exe, arm, sizes, size_key(source, arm, ours), args)
-                except Unreadable as stop:
-                    got = Reading(why=str(stop))
-                got.tier = side.tiers.get(row, "")
-                readings[side.name, row] = got
-    return readings
+    found: dict[str, list[str]] = {}
+
+    def race(source: str, ours: str, theirs: str) -> None:
+        ours, theirs = f"{source}/{ours}", f"{source}/{theirs}"
+        if ours in rows and theirs in rows:
+            against = found.setdefault(ours, [])
+            if theirs not in against:
+                against.append(theirs)
+
+    for group in how_fast.GROUPS:
+        for pair in group.pairs:
+            race(group.target, pair.grippo, pair.alt)
+    for source, ours, theirs in RACES:
+        race(source, ours, theirs)
+    cases: dict[str, list[str]] = {}
+    for row in rows:
+        source, _, arm = row.partition("/")
+        if source in SIDES:
+            case = row.rpartition(SIDES[source])[0]
+            cases.setdefault(case, []).append(arm)
+        elif suffix := next(
+            (x for x in SUFFIXES.get(source, ()) if arm.endswith(x)), ""
+        ):
+            if not (suffix == "-joined" and arm.startswith("find-iter")):
+                race(source, arm.removesuffix(suffix), arm)
+        elif source not in SUFFIXES and (twin := without_regex(arm)):
+            race(source, twin, arm)
+    for case, arms in cases.items():
+        source = case.partition("/")[0]
+        ours = [a for a in arms if a.rpartition(SIDES[source])[2].startswith("grippo")]
+        for arm in ours:
+            for other in arms:
+                if other not in ours:
+                    race(source, arm, other)
+    return found
 
 
-def size_key(source: str, arm: str, ours: set[str]) -> str:
-    """Return the key an arm's N is sized under: one per comparison.
+def other_engines(rows: Collection[str]) -> set[str]:
+    """Return the rows that run no grippo code: the rivals, and the arms of `OTHERS`."""
+    found = {row for against in rivals(rows).values() for row in against}
+    for row in rows:
+        source, _, arm = row.partition("/")
+        if source in OTHERS and re.fullmatch(OTHERS[source], arm):
+            found.add(row)
+    return found - HELPED
 
-    A grippo arm and its alternatives share an N, so a reader that warms up over
-    many calls is held against the alternative at the same point on both curves.
+
+def sized_together(rows: Sequence[str]) -> dict[str, list[str]]:
+    """Return `rows` in groups that share an N: a race's rows, each other row alone.
+
+    A reader that warms up over many calls is then held against its rival at the
+    same point on both curves. A group goes under its first grippo row by name, so
+    a rival added later leaves the key as it was.
     """
-    if source == "vs_crates":
-        rule, _, kind = arm.rsplit(".", 2)
-        return f"{source}/{rule}.{kind}"
-    key = ours_key(source, arm)
-    if key is None:
-        key = next((k for k in theirs_keys(source, arm) if k in ours), arm)
-    return f"{source}/{key}"
-
-
-def figure(got: Reading | None, field: str) -> float | None:
-    """Return a field of a reading, or None where there is no reading."""
-    return None if got is None else getattr(got, field)
+    group = {row: [row] for row in rows}
+    races = rivals(rows)
+    for ours, against in races.items():
+        for theirs in against:
+            joined, other = group[ours], group[theirs]
+            if joined is not other:
+                joined += other
+                group.update(dict.fromkeys(other, joined))
+    groups = {id(g): g for g in group.values()}.values()
+    return {min((r for r in g if r in races), default=g[0]): g for g in groups}
 
 
 def delta(before: float | None, after: float | None) -> float | None:
@@ -547,201 +511,19 @@ def delta(before: float | None, after: float | None) -> float | None:
 
 
 def alternatives(rows: dict[str, Reading]) -> dict[str, tuple[str, float]]:
-    """Return, for each grippo row, the cheapest alternative arm and its figure.
-
-    A vs_crates row `rule.grippo.kind` is held against the other engines of its
-    rule and kind. In an example, an arm is grippo's where a `/` segment starts
-    `grippo` or is `lowered`, and every other arm that shares the rest of its path
-    (and its `-miss` suffix) is an alternative, bar those in `NOT_ALTERNATIVES`.
-    instr_strmatch names the alternative of an arm `X` as `X-regex`, and a row in
-    `PAIRED` is held against the hand loops it lists.
-    """
-    best: dict[str, tuple[str, float]] = {}
-
-    def offer(key: str, name: str, got: Reading) -> None:
-        if got.warm is not None and (key not in best or got.warm < best[key][1]):
-            best[key] = (name, got.warm)
-
-    ours: dict[str, dict[str, list[str]]] = {}
-    for row in rows:
-        source, arm = row.split("/", 1)
-        if source != "vs_crates" and (key := ours_key(source, arm)) is not None:
-            ours.setdefault(source, {}).setdefault(key, []).append(row)
-    for row, got in rows.items():
-        source, arm = row.split("/", 1)
-        if source == "vs_crates":
-            rule, engine, kind = arm.rsplit(".", 2)
-            if engine != "grippo":
-                offer(f"vs_crates/{rule}.grippo.{kind}", engine, got)
-        elif source in ours and arm not in NOT_ALTERNATIVES.get(source, ()):
-            if ours_key(source, arm) is not None:
-                continue
-            for key in theirs_keys(source, arm):
-                for target in ours[source].get(key, ()):
-                    offer(target, arm, got)
-    for row, hand_loops in PAIRED.items():
-        for hand in hand_loops:
-            if hand in rows and row in rows:
-                offer(row, hand.split("/", 1)[1], rows[hand])
+    """Return, for each grippo row, its cheapest rival's arm and figure."""
+    best = {}
+    for ours, against in rivals(rows).items():
+        figures = [(got, r) for r in against if (got := rows[r].warm) is not None]
+        if figures:
+            figure, name = min(figures)
+            best[ours] = (name.partition("/")[2], figure)
     return best
-
-
-def split_miss(segment: str) -> tuple[str, str]:
-    """Return a path segment without its `-miss` suffix, and the suffix."""
-    return (segment[:-5], "-miss") if segment.endswith("-miss") else (segment, "")
-
-
-def strmatch_suffix(arm: str) -> str | None:
-    """Return the suffix an instr_strmatch arm adds for another engine, or None."""
-    return next((s for s in STRMATCH_ALTERNATIVES if arm.endswith(s)), None)
-
-
-def ours_key(source: str, arm: str) -> str | None:
-    """Return the key a grippo arm shares with its alternatives, or None for another arm."""
-    if source == "instr_strmatch":
-        return None if strmatch_suffix(arm) else arm
-    segments = [split_miss(s) for s in arm.split("/")]
-    for at, (name, _) in enumerate(segments):
-        if name.startswith("grippo") or name == "lowered":
-            rest = [s[0] for i, s in enumerate(segments) if i != at]
-            return "/".join(rest) + "".join(s[1] for s in segments)
-    return None
-
-
-def theirs_keys(source: str, arm: str) -> list[str]:
-    """Return the keys an arm that isn't grippo's might share with a grippo arm."""
-    if source == "instr_strmatch":
-        suffix = strmatch_suffix(arm)
-        return [arm[: -len(suffix)]] if suffix else []
-    segments = [split_miss(s) for s in arm.split("/")]
-    miss = "".join(s[1] for s in segments)
-    return [
-        "/".join(s[0] for i, s in enumerate(segments) if i != at) + miss
-        for at in range(len(segments))
-    ]
 
 
 def shown(value: float | None, places: int = 1) -> str:
     """Return a figure as a cell, empty where there is none."""
     return "" if value is None else f"{value:.{places}f}"
-
-
-def note_for(side: Side, row: str, got: Reading | None) -> str:
-    """Return why a side has no figure for a row, or empty."""
-    if got is not None and got.warm is not None:
-        return ""
-    known = NOT_PORTED.get(row, NOT_PORTED.get(source_of(row)))
-    if side.name == "before" and known:
-        return f"no before: {known}"
-    if got is None:
-        why = side.why.get(source_of(row)) or "the row is not in that tree"
-        return f"no {side.name}: {why}"
-    return f"no {side.name}: {got.why}"
-
-
-def table(
-    sides: Sequence[Side], readings: dict[tuple[str, str], Reading]
-) -> list[dict[str, str]]:
-    """Join the two sides' readings into one dict a row, in row order."""
-    for side in sides:
-        for row, got in side.counted.items():
-            got.tier = side.tiers.get(row, "")
-            readings[side.name, row] = got
-    names = sorted({row for (_, row) in readings})
-    after_rows = {r: readings[("after", r)] for r in names if ("after", r) in readings}
-    best = alternatives(after_rows)
-    rows: list[dict[str, str]] = []
-    for row in names:
-        b = readings.get(("before", row))
-        a = readings.get(("after", row))
-        either = a or b
-        alt_name, alt_value = best.get(row, ("", None))
-        notes = [note_for(side, row, readings.get((side.name, row))) for side in sides]
-        rows.append(
-            {
-                "row": row,
-                "group": source_of(row),
-                "tier_before": b.tier if b else "",
-                "tier_after": a.tier if a else "",
-                "before": shown(figure(b, "warm")),
-                "after": shown(figure(a, "warm")),
-                "delta_pct": shown(delta(figure(b, "warm"), figure(a, "warm")), 2),
-                "n": str(either.n) if either else "",
-                "before_n0": shown(figure(b, "from_zero")),
-                "after_n0": shown(figure(a, "from_zero")),
-                "alt": alt_name,
-                "alt_after": shown(alt_value),
-                "vs_alt_pct": shown(delta(alt_value, figure(a, "warm")), 2),
-                "elapsed_before_ns": shown(figure(b, "elapsed_ns")),
-                "elapsed_after_ns": shown(figure(a, "elapsed_ns")),
-                "elapsed_delta_pct": shown(
-                    delta(figure(b, "elapsed_ns"), figure(a, "elapsed_ns")), 2
-                ),
-                "note": "; ".join(n for n in notes if n),
-            }
-        )
-    return rows
-
-
-def write_tsv(rows: Sequence[dict[str, str]], path: Path) -> None:
-    """Write the rows as a TSV with a header."""
-    with path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(
-            handle, fieldnames=COLUMNS, delimiter="\t", lineterminator="\n"
-        )
-        writer.writeheader()
-        writer.writerows(rows)
-
-
-def summarise(rows: Sequence[dict[str, str]], gate: float) -> str:
-    """Return the counts, and the rows that got slower, lose, or move with the baseline."""
-    both = [r for r in rows if r["before"] and r["after"]]
-    no_before = sum(1 for r in rows if not r["before"] and r["after"])
-    no_after = sum(1 for r in rows if r["before"] and not r["after"])
-    neither = sum(1 for r in rows if not r["before"] and not r["after"])
-    counts = (
-        f"rows {len(rows)}, both sides {len(both)}, no before {no_before}, "
-        f"no after {no_after}, neither {neither}"
-    )
-    lines = [counts]
-    # A before of zero has no percentage, so its delta is empty.
-    measured = [r for r in both if r["delta_pct"]]
-    slower = sorted(
-        (r for r in measured if float(r["delta_pct"]) > gate),
-        key=lambda r: -float(r["delta_pct"]),
-    )
-    lines.append(f"slower than before by more than {gate}%: {len(slower)}")
-    lines += [f"  {r['row']} {r['delta_pct']}%" for r in slower]
-    # An after-only row has no before, but its after figure still loses or wins to the alternative.
-    losing = [r for r in rows if r["vs_alt_pct"] and float(r["vs_alt_pct"]) > 0]
-    lines.append(f"losing to the best alternative on the after side: {len(losing)}")
-    lines += [f"  {r['row']} {r['vs_alt_pct']}% over {r['alt']}" for r in losing]
-    moved = []
-    for r in rows:
-        for side in ("before", "after"):
-            warm, zero = r[side], r[f"{side}_n0"]
-            if warm and zero and abs(float(warm) - float(zero)) > 0.005 * float(warm):
-                moved.append(f"{r['row']} {side} {zero} -> {warm}")
-    lines.append(f"figures the warm baseline moves by more than 0.5%: {len(moved)}")
-    lines += [f"  {m}" for m in moved]
-    return "\n".join(lines)
-
-
-def lease_command(name: str, take: bool) -> list[str]:
-    """The hyperi-ai command that takes the named lease exclusively, or drops it."""
-    if take:
-        return ["hyperi-ai", "coord", "lease", "take", name, "--mode", "exclusive"]
-    return ["hyperi-ai", "coord", "lease", "drop", name]
-
-
-def lease(args: argparse.Namespace, take: bool) -> None:
-    """Take or drop the bench lease, or stop: a pass that can't take it didn't run."""
-    if args.lease_held:
-        return
-    name = f"bench-{args.bench_host}"
-    if shutil.which("hyperi-ai") is None:
-        sys.exit(f"hyperi-ai is not on PATH: take {name}, then pass --lease-held")
-    bo.run(lease_command(name, take), check=take)
 
 
 def hybrid_pin(cpus: Path = CORE_CPUS) -> str:
@@ -753,75 +535,6 @@ def hybrid_pin(cpus: Path = CORE_CPUS) -> str:
     if not cpus.exists():
         return ""
     return re.split(r"[-,]", cpus.read_text(encoding="utf-8").strip())[0]
-
-
-def cpu_set(pin: str) -> set[int]:
-    """Return the CPUs a `--pin` list names, such as `0`, `2,4` or `0-3`."""
-    cpus: set[int] = set()
-    for part in pin.split(","):
-        first, _, last = part.partition("-")
-        cpus.update(range(int(first), int(last or first) + 1))
-    return cpus
-
-
-def warm_core(seconds: int, pin: str) -> None:
-    """Keep the pinned CPUs busy, so they reach their steady clock before the timed arms.
-
-    This process moves onto `pin` for the spin and back afterwards. With no `pin` it
-    spins on whichever CPU it is on.
-    """
-    before = os.sched_getaffinity(0)
-    if pin:
-        os.sched_setaffinity(0, cpu_set(pin))
-    try:
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
-            pass
-    finally:
-        os.sched_setaffinity(0, before)
-
-
-def elapsed_pass(reuse: Path, args: argparse.Namespace) -> dict[str, dict[str, float]]:
-    """Run each side's saved Gungraun app bench here, and return nanoseconds a row."""
-    if platform.node() != args.bench_host and not args.any_host:
-        sys.exit(f"elapsed time is read on {args.bench_host}, not {platform.node()}")
-    n_of = json.loads((reuse / "n.json").read_text(encoding="utf-8"))
-    lease(args, take=True)
-    try:
-        warm_core(args.warmup, args.pin)
-        found: dict[str, dict[str, float]] = {}
-        for side in ("before", "after"):
-            home = reuse / "gungraun-home" / side
-            home.mkdir(parents=True, exist_ok=True)
-            run = [str(reuse / "bin" / side / "app"), "--bench", *GUNGRAUN_ARGS]
-            run += ["--home", str(home), "--workspace-root", str(reuse)]
-            if args.pin:
-                run = ["taskset", "-c", args.pin, *run]
-            lines = bo.run(run, capture=True).splitlines()
-            rows = gungraun_rows(lines, n_of[side]["app"], "app", clock=True)
-            found[side] = {r: g.elapsed_ns for r, g in rows.items() if g.elapsed_ns}
-        return found
-    finally:
-        lease(args, take=False)
-
-
-def merge_elapsed(
-    rows: Sequence[dict[str, str]], found: dict[str, dict[str, float]]
-) -> list[dict[str, str]]:
-    """Return the rows with the elapsed columns filled from the pinned pass."""
-    merged = []
-    for row in rows:
-        before = found.get("before", {}).get(row["row"])
-        after = found.get("after", {}).get(row["row"])
-        merged.append(
-            row
-            | {
-                "elapsed_before_ns": shown(before),
-                "elapsed_after_ns": shown(after),
-                "elapsed_delta_pct": shown(delta(before, after), 2),
-            }
-        )
-    return merged
 
 
 def tree_digest(root: Path) -> str:
@@ -836,7 +549,7 @@ def tree_digest(root: Path) -> str:
 
 
 def toolchain(src: Path) -> dict[str, str]:
-    """Return what a split run must share with its other side: host, build path, rustc."""
+    """Return where a run is counted: the host, the build path and rustc."""
     rustc = bo.run(["rustc", "-vV"], capture=True, cwd=SCRIPTS.parent).strip()
     return {"host": platform.node(), "src": str(src), "rustc": rustc}
 
@@ -849,216 +562,272 @@ def corpora(src: Path) -> dict[str, str]:
     }
 
 
-def save_before(
-    out: Path,
-    side: Side,
-    readings: dict[tuple[str, str], Reading],
-    sizes: dict[str, int],
-    args: argparse.Namespace,
+@dataclasses.dataclass(slots=True)
+class Taken:
+    """What speed_gate.py saved of one run.
+
+    Attributes:
+        rows: Every row's reading.
+        sizes: The N of each comparison.
+        why: Why a bench has no rows, by bench.
+        inherited: The run each part a quick step didn't count came from, by bench.
+    """
+
+    rows: dict[str, Reading] = dataclasses.field(default_factory=dict)
+    sizes: dict[str, int] = dataclasses.field(default_factory=dict)
+    why: dict[str, str] = dataclasses.field(default_factory=dict)
+    inherited: dict[str, str] = dataclasses.field(default_factory=dict)
+
+
+def held(kind: type, record: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the fields of `record` that `kind` has, as an older gate saved more."""
+    fields = {f.name for f in dataclasses.fields(kind)}
+    return {k: v for k, v in record.items() if k in fields}
+
+
+def settle(
+    rows: Mapping[str, Reading], again: Mapping[str, Mapping[str, list[float]]]
 ) -> None:
-    """Write each source's readings on `side` to `OUT/before/<source>.json`."""
-    rows = {row: got for (name, row), got in readings.items() if name == side.name}
-    for row, got in side.counted.items():
-        got.tier = side.tiers.get(row, "")
-        rows[row] = got
-    by_source: dict[str, dict[str, Reading]] = {}
-    for row, got in rows.items():
-        by_source.setdefault(source_of(row), {})[row] = got
-    keep = out / "before"
-    keep.mkdir(parents=True, exist_ok=True)
-    for source in set(by_source) | set(side.why):
-        got = by_source.get(source, {})
-        record = {
-            "rev": side.rev,
-            "why": side.why.get(source, ""),
-            "rows": {row: dataclasses.asdict(r) for row, r in got.items()},
-            "sizes": {row: sizes[row] for row in got if row in sizes},
-            "n_of": args.n_of.get(side.name, {}).get(source, {}),
-        }
-        (keep / f"{source}.json").write_text(
-            json.dumps(record, indent=1), encoding="utf-8", newline="\n"
+    """Put the median of the repeated counts `again` holds in place of `rows`' figures."""
+    for row, figures in again.items():
+        for name, seen in figures.items():
+            setattr(rows[row], name, statistics.median(seen))
+
+
+def load(run: Path, judged: Path | None = None) -> Taken:
+    """Read the parts speed_gate.py wrote under `run`.
+
+    The rows the step `judged` counted again read as the medians of those counts.
+    """
+    taken = Taken()
+    for file in sorted((run / "before").glob("*.json")):
+        record = json.loads(file.read_text(encoding="utf-8"))
+        if record["why"]:
+            taken.why[file.stem] = record["why"]
+        if record.get("inherited"):
+            taken.inherited[file.stem] = record["inherited"]
+        for row, got in record["rows"].items():
+            taken.rows[row] = Reading(**held(Reading, got))
+        taken.sizes |= record["sizes"]
+    if not taken.rows and not taken.why:
+        sys.exit(f"{run / 'before'} holds no readings")
+    counted_again = judged / RECOUNT if judged else None
+    if counted_again and counted_again.exists():
+        runs = json.loads(counted_again.read_text(encoding="utf-8"))
+        settle(taken.rows, runs.get(run.resolve().name, {}))
+    return taken
+
+
+@dataclasses.dataclass(slots=True, frozen=True)
+class Compared:
+    """One row on both releases, with the best alternative on the later one."""
+
+    row: str
+    was: Reading
+    now: Reading
+    alt: str = ""
+    alt_warm: float | None = None
+
+    @property
+    def change(self) -> float | None:
+        """Return the change in instructions, in percent."""
+        return delta(self.was.warm, self.now.warm)
+
+    @property
+    def over_alt(self) -> float | None:
+        """Return how far the row is over its alternative, in percent."""
+        return delta(self.alt_warm, self.now.warm)
+
+    def cells(self) -> tuple[str, ...]:
+        """Return the row as `COLUMNS` lists it."""
+        return (
+            self.row,
+            self.now.tier,
+            shown(self.was.warm),
+            shown(self.now.warm),
+            shown(self.change, 2),
+            shown(self.was.allocs, 3),
+            shown(self.now.allocs, 3),
+            self.alt,
+            shown(self.alt_warm),
+            shown(self.over_alt, 2),
         )
 
 
-def load_before(
-    path: Path, args: argparse.Namespace
-) -> tuple[Side, dict[tuple[str, str], Reading], dict[str, int]]:
-    """Read the before side save_before wrote under `path`: the side, its readings and sizes."""
-    side = Side("before", "")
-    readings: dict[tuple[str, str], Reading] = {}
-    sizes: dict[str, int] = {}
-    for file in sorted((path / "before").glob("*.json")):
-        record = json.loads(file.read_text(encoding="utf-8"))
-        side.rev = record["rev"]
-        if record["why"]:
-            side.why[file.stem] = record["why"]
-        for row, got in record["rows"].items():
-            readings["before", row] = Reading(**got)
-        sizes.update(record["sizes"])
-        if record["n_of"]:
-            args.n_of.setdefault("before", {})[file.stem] = record["n_of"]
-    if not readings and not side.why:
-        sys.exit(f"{path / 'before'} holds no before readings")
-    return side, readings, sizes
+def compared(before: dict[str, Reading], after: dict[str, Reading]) -> list[Compared]:
+    """Join two runs' rows in row order, leaving out the control arms."""
+    best = alternatives(after)
+    empty = Reading()
+    return [
+        Compared(
+            row,
+            before.get(row, empty),
+            after.get(row, empty),
+            *best.get(row, ("", None)),
+        )
+        for row in sorted(before.keys() | after.keys())
+        if not row.endswith(CONTROL)
+    ]
 
 
-def read_tsv(path: Path) -> list[dict[str, str]]:
-    """Read a TSV that write_tsv wrote."""
-    with path.open(encoding="utf-8", newline="") as handle:
-        return list(csv.DictReader(handle, delimiter="\t"))
+def drift(before: dict[str, Reading], after: dict[str, Reading]) -> str:
+    """Return how far the control arms moved, which change in no release."""
+    moved = [
+        (abs(change), row.removesuffix(CONTROL), change)
+        for row in sorted(before.keys() & after.keys())
+        if row.endswith(CONTROL)
+        and (change := delta(before[row].warm, after[row].warm)) is not None
+    ]
+    if not moved:
+        return "No control arm was counted in both, so a build's own drift isn't known."
+    _, row, change = max(moved)
+    return (
+        f"The {len(moved)} control arms, which no release changes, moved by "
+        f"{change:+.1f}% at most ({row})."
+    )
 
 
-def parse(argv: Sequence[str] | None) -> argparse.Namespace:
-    """Parse the command line."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    tree = "a revision, a tar archive (git archive -o) or a directory"
-    parser.add_argument("--before", default="bench/v040-ports", help=tree)
-    parser.add_argument("--after", default="HEAD", help=tree)
-    parser.add_argument("--out", type=Path, default=Path("success-table"))
-    parser.add_argument("--only", default="", help="sources to run, comma separated")
-    parser.add_argument(
-        "--side",
-        choices=("both", "before", "after"),
-        default="both",
-        help="run one side, the after side against a saved before side",
+def folded(title: str, head: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
+    """Return a Markdown table folded under `title`, its `[...]` columns to the right."""
+    rule = ["---:" if name.endswith("]") else "---" for name in head]
+    lines = "\n".join(f"| {' | '.join(line)} |" for line in (head, rule, *rows))
+    return f"<details>\n<summary>{title}</summary>\n\n{lines}\n\n</details>"
+
+
+def by_bench(changes: Sequence[tuple[Compared, float]]) -> list[list[str]]:
+    """Return the count of faster and slower rows a bench, the largest bench first."""
+    benches: dict[str, list[float]] = {}
+    for r, change in changes:
+        benches.setdefault(r.row.partition("/")[0], []).append(change)
+    return [
+        [
+            bench,
+            str(len(found)),
+            str(sum(c < -SAME_PCT for c in found)),
+            str(sum(c > SAME_PCT for c in found)),
+            f"{statistics.median(found):+.1f}",
+        ]
+        for bench, found in sorted(benches.items(), key=lambda b: -len(b[1]))
+    ]
+
+
+def page(
+    rows: Sequence[Compared],
+    names: Sequence[str],
+    why: Mapping[str, str],
+    controls: str,
+) -> str:
+    """Return the release page.
+
+    Args:
+        rows: Every row of the two runs.
+        names: The earlier release and the later one.
+        why: The reason each excused row takes more.
+        controls: How far the control arms moved, from `drift`.
+    """
+    old, new = names
+
+    def ran(*figures: float | None) -> list[str]:
+        *counts, pct = figures
+        return [*(f"{c:,.0f}" for c in counts), f"{pct:+.1f}"]
+
+    changes = [(r, r.change) for r in rows if r.change is not None]
+    fewer = sum(c < -SAME_PCT for _, c in changes)
+    more = sorted((x for x in changes if x[1] > SAME_PCT), key=lambda x: -x[1])
+    raced = [(r, r.over_alt) for r in rows if r.over_alt is not None]
+    lost = sorted((x for x in raced if x[1] > 0), key=lambda x: -x[1])
+    added = sum(r.was.warm is None and r.now.warm is not None for r in rows)
+    gone = sum(r.was.warm is not None and r.now.warm is None for r in rows)
+
+    counts = [f"{old} [instructions]", f"{new} [instructions]", "Change [%]"]
+    whole = folded(
+        "Every workload",
+        ["Workload", *counts],
+        [
+            [r.row, *ran(r.was.warm, r.now.warm, c)]
+            for r, c in changes
+            if re.match(r"W\d/", r.row)
+        ],
     )
-    parser.add_argument(
-        "--before-from", type=Path, help="the --out of a --side before run"
+    benches = folded(
+        "Every bench, largest first",
+        ["Bench", "Rows [n]", "Fewer [n]", "More [n]", "Median change [%]"],
+        by_bench(changes),
     )
-    parser.add_argument(
-        "--src", type=Path, help="the build directory (default: OUT/src)"
+    slower = folded(
+        f"{len(more)} rows, largest first",
+        ["Row", "Why", *counts],
+        [[r.row, why.get(r.row, ""), *ran(r.was.warm, r.now.warm, c)] for r, c in more],
     )
-    parser.add_argument(
-        "--pin",
-        default="",
-        help="a CPU to pin the runs to (default: a performance core where the "
-        "host mixes core types, so perf counts in one PMU)",
+    losses = folded(
+        f"{len(lost)} rows, largest first",
+        ["Row", "Alternative", "grippo [instructions]", "It takes [instructions]"]
+        + ["Over [%]"],
+        [[r.row, r.alt, *ran(r.now.warm, r.alt_warm, over)] for r, over in lost],
     )
-    parser.add_argument("--tcache", type=int, default=bo.TCACHE)
-    parser.add_argument("--window", type=float, default=WINDOW, help="instructions")
-    parser.add_argument(
-        "--gate", type=float, default=2.0, help="percent for the summary"
-    )
-    parser.add_argument(
-        "--elapsed", action="store_true", help="the W rows' second pass"
-    )
-    parser.add_argument("--reuse", type=Path, help="an earlier --out, for --elapsed")
-    parser.add_argument(
-        "--bench-host",
-        default="",
-        help="the bench host's name, with --elapsed: its lease is bench-<host>",
-    )
-    parser.add_argument("--any-host", action="store_true", help="skip the host check")
-    parser.add_argument(
-        "--lease-held", action="store_true", help="skip taking the lease"
-    )
-    parser.add_argument(
-        "--warmup", type=int, default=45, help="seconds, with --elapsed"
-    )
-    args = parser.parse_args(argv)
-    args.only = {s for s in args.only.split(",") if s}
-    args.n_of = {}
-    # A shared bench slot hands the job its CPU, and other jobs run on the rest.
-    if shared_cpu := os.environ.get("HYPERI_AI_BENCH_CPU"):
-        if args.elapsed:
-            parser.error("a shared bench slot counts instructions only: drop --elapsed")
-        args.pin = shared_cpu
-    if not args.elapsed and not args.pin:
-        args.pin = hybrid_pin()
-    if args.elapsed and not args.reuse:
-        parser.error("--elapsed reads saved binaries: pass --reuse OUT")
-    if args.elapsed and not args.bench_host:
-        parser.error("--elapsed runs on the bench host: pass --bench-host HOST")
-    if (args.side == "after") != (args.before_from is not None):
-        parser.error("--before-from goes with --side after, and only there")
-    if args.before_from:
-        args.before_from = args.before_from.expanduser().resolve()
-    return args
+    return f"""# {new} against {old}
+
+**{new} takes fewer instructions than {old} on {fewer:,} of {len(changes):,} bench rows and more on {len(more):,}. The rest are within {SAME_PCT:g}%. On {len(lost):,} of the {len(raced):,} rows that race an alternative, the alternative takes fewer.**
+
+Both releases were built the same way in one directory on one host: release profile, fat LTO, `-C target-cpu=x86-64-v3` with PCLMULQDQ, and glibc malloc with `tcache_count=4096`. A figure is `instructions:u` an iteration, counted after a warm-up a fifth as long. {added:,} rows are new and {gone:,} are gone. {controls}
+
+[Every row](data/{DATA.name}) has its [tier](strmatch.md#tiers), its allocations and its alternative. [performance.md](performance.md#where-alternatives-win) says where an alternative wins and why.
+
+## Whole workloads
+
+{whole}
+
+## By bench
+
+{benches}
+
+## Rows that take more
+
+{slower}
+
+## Rows an alternative wins
+
+{losses}
+"""
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Build both revisions, read every row and write the TSV."""
-    for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if callable(reconfigure):
-            reconfigure(encoding="utf-8", errors="replace")
-    args = parse(argv)
-    if args.elapsed:
-        found = elapsed_pass(args.reuse, args)
-        tsv = args.reuse / "table.tsv"
-        write_tsv(merge_elapsed(read_tsv(tsv), found), tsv)
-        print(tsv.read_text(encoding="utf-8"), end="")
-        return 0
-    out = args.out.expanduser().resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    src = (args.src.expanduser() if args.src else out / "src").resolve()
-    # Every build, from either tree, goes to one target directory beside `src`, and a
-    # build directory elsewhere would count differently.
-    os.environ["CARGO_TARGET_DIR"] = str(src.parent / "target")
-    os.environ.pop("CARGO_BUILD_BUILD_DIR", None)
-    os.environ.setdefault("GRIPPO_CORPUS", str(Path.home() / ".cache/grippo-corpus"))
-    here = toolchain(src)
-    sides: list[Side] = []
-    readings: dict[tuple[str, str], Reading] = {}
-    sizes: dict[str, int] = {}
-    notes: list[str] = []
-    then: dict[str, str] = {}
-    if args.side == "after":
-        before, readings, sizes = load_before(args.before_from, args)
-        sides.append(before)
-        then = json.loads((args.before_from / "meta.json").read_text(encoding="utf-8"))
-        for key, value in here.items():
-            if then.get(key) != value and not args.any_host:
-                sys.exit(
-                    f"the before side's {key} was {then.get(key)!r}, not {value!r}"
-                )
-    runs = [
-        Side(s, getattr(args, s))
-        for s in ("before", "after")
-        if args.side in ("both", s)
-    ]
-    try:
-        for side in runs:
-            side.rev = populate(src, side.rev)
-            build_side(src, side, out, args)
-        if args.side == "both":
-            # Both sides' binaries read their corpus from the after tree.
-            populate(src, args.after)
-        here |= corpora(src)
-        readings |= measure(runs, args, sizes)
-    finally:
-        shutil.rmtree(src, ignore_errors=True)
-    if args.side == "before":
-        save_before(out, runs[0], readings, sizes, args)
-        (out / "meta.json").write_text(
-            json.dumps(here, indent=1), encoding="utf-8", newline="\n"
-        )
-        before, readings, _ = load_before(out, args)
-        runs = [before]
-    if args.side == "after":
-        notes = [
-            f"{key} differs from the before side's: {then.get(key)} -> {here[key]}"
-            for key in ("corpus", "local_corpus")
-            if then.get(key) != here[key]
-        ]
-        (out / "bin" / "before").mkdir(parents=True, exist_ok=True)
-        for saved in ("app", "corpus"):
-            was = args.before_from / "bin" / "before" / saved
-            if was.is_dir():
-                shutil.copytree(was, out / "bin/before" / saved, dirs_exist_ok=True)
-            elif was.exists():
-                shutil.copy2(was, out / "bin/before" / saved)
-    sides += runs
-    rows = table(sides, readings)
-    (out / "n.json").write_text(json.dumps(args.n_of), encoding="utf-8", newline="\n")
-    tsv = out / "table.tsv"
-    write_tsv(rows, tsv)
-    summary = "\n".join([*notes, summarise(rows, args.gate)])
-    (out / "summary.txt").write_text(summary + "\n", encoding="utf-8", newline="\n")
-    revs = " ".join(f"{side.name} {side.rev}" for side in sides)
-    print(f"{platform.node()} {revs}", file=sys.stderr)
-    print(tsv.read_text(encoding="utf-8"), end="")
-    print(summary, file=sys.stderr)
+    """Write every row and the page."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("before", type=Path, help="the earlier release's run")
+    parser.add_argument("after", type=Path, help="the later release's run")
+    args = parser.parse_args(argv)
+    runs = (args.before, args.after)
+    metas = [json.loads((r / "meta.json").read_text(encoding="utf-8")) for r in runs]
+    for key in SAME:
+        if metas[0][key] != metas[1][key]:
+            sys.exit(f"the runs differ in {key}, so their counts don't compare")
+    names = [run.resolve().name.removeprefix("v") for run in runs]
+    before, after = load(args.before, args.after), load(args.after, args.after)
+    # A bench the earlier release never had gives new rows. One it had must build.
+    had = {Path(file).stem for file in metas[0]["files"]}
+    before.why = {part: why for part, why in before.why.items() if part in had}
+    for name, taken in zip(names, (before, after), strict=True):
+        if taken.why:
+            part, why = next(iter(taken.why.items()))
+            sys.exit(f"{name} has no rows for {part}: {why}")
+        if taken.inherited:
+            part, source = next(iter(taken.inherited.items()))
+            sys.exit(f"{name} holds {part} as {source} counted it: take a full step")
+    rows = compared(before.rows, after.rows)
+    root = SCRIPTS.parent
+    with (root / DATA).open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+        writer.writerow(COLUMNS)
+        writer.writerows(r.cells() for r in rows)
+    with (root / EXCEPTIONS).open(encoding="utf-8", newline="") as handle:
+        listed = csv.DictReader(handle, delimiter="\t", quoting=csv.QUOTE_NONE)
+        why = {r["row"]: r["reason"] for r in listed}
+    controls = drift(before.rows, after.rows)
+    (root / PAGE).write_text(
+        page(rows, names, why, controls), encoding="utf-8", newline="\n"
+    )
+    print(f"{len(rows)} rows to {DATA}, the page to {PAGE}")
     return 0
 
 

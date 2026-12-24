@@ -12,8 +12,7 @@
 //! a literal, a choice of literals or an anchor, and parts join with
 //! [`Part::then`], [`Part::or`] and [`Part::optional`]. [`Part::build`]
 //! returns a [`Grok`] parser that answers exactly as the grok pattern the
-//! parts spell, on the same native steps, with the same tier and cost. Through
-//! the `grippo` facade the same items are at `grippo::grok::`.
+//! parts spell, on the same native steps, with the same tier and cost.
 //!
 //! ```
 //! # #[cfg(feature = "compose")]
@@ -39,7 +38,6 @@
 use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
 use thiserror::Error;
 
-use crate::sub::grok::field::FIELDS;
 use crate::sub::grok::grok::{Grok, GrokBuildError, Library};
 use crate::sub::grok::parse::Hint;
 
@@ -255,9 +253,7 @@ impl Part {
         };
         let mut pattern = String::new();
         speller.part(self, &mut pattern)?;
-        if pattern.is_empty() {
-            return Err(ComposeError::Shape("a part that matches nothing"));
-        }
+        filled(&pattern)?;
         Ok(Grok::builder(name)
             .pattern(pattern)
             .aliases(speller.aliases)
@@ -334,6 +330,7 @@ impl Speller {
             (node, Some(capture)) => {
                 let mut definition = String::new();
                 self.node(node, &mut definition)?;
+                filled(&definition)?;
                 let alias = format!("_{}", self.count);
                 self.count += 1;
                 reference(&alias, Some(capture), out);
@@ -397,7 +394,7 @@ type Capture<'p> = (&'p str, Option<&'static str>);
 
 /// The field scanner `name`, as a reference.
 fn scanner(name: &str, capture: Option<Capture<'_>>, out: &mut String) -> Result<(), ComposeError> {
-    if !FIELDS.iter().any(|f| f.name == name) {
+    if crate::sub::grok::field::field(name).is_none() {
         return Err(ComposeError::UnknownField(name.to_owned()));
     }
     reference(name, capture, out);
@@ -434,6 +431,14 @@ fn reference(name: &str, capture: Option<Capture<'_>>, out: &mut String) {
         }
     }
     out.push('}');
+}
+
+/// An error where the parts spell no `pattern`.
+const fn filled(pattern: &str) -> Result<(), ComposeError> {
+    if pattern.is_empty() {
+        return Err(ComposeError::Shape("a part that matches nothing"));
+    }
+    Ok(())
 }
 
 /// `name`, when grok can write it as a field name.

@@ -273,6 +273,9 @@ def test_parse_many_keeps_order_and_rejects_a_bad_item() -> None:
     assert [next(iter(r.fields)) for r in results] == ["a", "b", "c"]
     with pytest.raises(TypeError):
         plan.parse_many(["a=1", 5])  # type: ignore[list-item]
+    for one in ("a=1", b"a=1"):
+        with pytest.raises(TypeError):
+            plan.parse_many(one)  # type: ignore[arg-type]
     assert plan.parse_many([]) == []
 
 
@@ -612,6 +615,22 @@ def test_a_csv_record_over_max_bytes_raises_parse_error() -> None:
     with pytest.raises(ParseError) as caught:
         reader.feed(b"a,b\n" + b"x" * 64 + b"\n")
     assert (caught.value.kind, caught.value.offset) == ("limit", None)
+    with pytest.raises(ParseError, match="before finish ended it"):
+        reader.feed(b"1,2\n")
+    # `last` ends the stream whatever it raises, so the next one reads.
+    for bad in (b"", b"x" * 64 + b"\n"):
+        with pytest.raises(ParseError):
+            reader.feed(bad, last=True)
+        assert reader.feed(b"a\n1\n", last=True) == [{"a": "1"}]
+
+
+def test_a_csv_header_far_longer_than_its_rows_is_refused() -> None:
+    reader = formats.CsvReader({"header_row": True})
+    long = b"a" * 4096
+    assert len(reader.feed(long + b"\n" + b"x\n" * 100, last=True)) == 100
+    with pytest.raises(ParseError, match="column names longer"):
+        reader.feed(long + b"\n" + b"x\n" * 4096, last=True)
+    assert reader.feed(b"a\n1\n", last=True) == [{"a": "1"}]
 
 
 PROMETHEUS = [
@@ -1091,6 +1110,8 @@ def test_registering_a_bad_parser_is_refused() -> None:
         registry.register("x", 5)  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         registry.register("y", mine, detect=[1])  # type: ignore[list-item]
+    with pytest.raises(TypeError):
+        registry.register("y", mine, detect="MINE")  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         registry.register("z", mine, detect=[""])
 
@@ -1162,6 +1183,7 @@ def test_a_python_parser_takes_the_gil_per_call_from_many_threads() -> None:
     ("name", "record", "field", "want"),
     [
         ("hec", '{"event":"login","host":"web-1"}', "host", "web-1"),
+        ("hec", r'{"event":"say \"hi\"","host":"web-1"}', "message", 'say "hi"'),
         (
             "beats",
             '{"@metadata":{"beat":"filebeat"},"message":"up"}',

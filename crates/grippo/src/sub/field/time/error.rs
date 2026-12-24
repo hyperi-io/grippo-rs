@@ -67,8 +67,8 @@ pub enum RangeError {
     /// A day the month doesn't have.
     #[error("day past the end of its month")]
     Day,
-    /// An hour that isn't 0 to 23.
-    #[error("hour out of range 0..=23")]
+    /// An hour that isn't 0 to 23, or on a clock that counts from 1, 1 to 12 or 1 to 24.
+    #[error("hour out of range")]
     Hour,
     /// A minute that isn't 0 to 59.
     #[error("minute out of range 0..=59")]
@@ -235,7 +235,7 @@ mod tests {
             (RangeError::Year, "year out of range -9999..=9999"),
             (RangeError::Month, "month out of range 1..=12"),
             (RangeError::Day, "day past the end of its month"),
-            (RangeError::Hour, "hour out of range 0..=23"),
+            (RangeError::Hour, "hour out of range"),
             (RangeError::Minute, "minute out of range 0..=59"),
             (RangeError::Second, "second out of range 0..=59"),
             (RangeError::Offset, "offset out of range"),

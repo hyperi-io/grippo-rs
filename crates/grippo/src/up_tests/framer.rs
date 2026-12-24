@@ -922,13 +922,17 @@ fn container_pieces_join_as_their_spec_says() {
 {"log":1,"stream":"stdout"}
 {"msg":"x"}
 {"log":"a","stream":"stdin"}
-{"log":"a" "stream":"stdout"}"#],
+{"log":"a" "stream":"stdout"}
+{"log":"a","stream":"stdout"} x
+{"log":"a","stream":"stdout",}"#],
             &[
                 b"not json",
                 br#"{"log":1,"stream":"stdout"}"#,
                 br#"{"msg":"x"}"#,
                 br#"{"log":"a","stream":"stdin"}"#,
                 br#"{"log":"a" "stream":"stdout"}"#,
+                br#"{"log":"a","stream":"stdout"} x"#,
+                br#"{"log":"a","stream":"stdout",}"#,
             ],
             &[],
         ),
@@ -1154,9 +1158,12 @@ fn a_json_pointer_finds_the_records_in_a_document() {
                 br#"{"items":[1]"#,
                 br#"{"items":[1], "b" 2}"#,
                 br#"{"items":[1],]"#,
+                br#"{"items":[1,]}"#,
+                br#"{"items":[1],}"#,
+                br#"{"items":[1 , ] }"#,
             ],
             &[],
-            &["malformed"; 8],
+            &["malformed"; 11],
         ),
     ]);
     let mut out = Vec::new();

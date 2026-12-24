@@ -38,16 +38,7 @@ pub fn parse_int(text: &str) -> Result<i64, ConvertError> {
         (_, Some(hex)) => (true, hex),
         _ => return radix(text, 10),
     };
-    if hex.starts_with(['+', '-']) {
-        return Err(ConvertError::NotInteger);
-    }
-    let magnitude = u64::from_str_radix(hex, 16).map_err(|error| int_error(&error, hex, 16))?;
-    if negative {
-        0_i64.checked_sub_unsigned(magnitude)
-    } else {
-        i64::try_from(magnitude).ok()
-    }
-    .ok_or(ConvertError::OutOfRange)
+    signed(negative, hex, 16)
 }
 
 /// `text` as an `i64`, as `Long.decode` reads it.
@@ -73,6 +64,11 @@ pub fn decode(text: &str) -> Result<i64, ConvertError> {
         [b'0', _, ..] => (&unsigned[1..], 8),
         _ => (unsigned, 10),
     };
+    signed(negative, digits, base)
+}
+
+/// `digits` in `base`, whose sign was read before them, as an `i64`.
+fn signed(negative: bool, digits: &str, base: u32) -> Result<i64, ConvertError> {
     if digits.starts_with(['+', '-']) {
         return Err(ConvertError::NotInteger);
     }
@@ -133,7 +129,8 @@ pub fn parse_float(text: &str, width: Width) -> Result<f64, ConvertError> {
 /// There is always a digit after the point, `NaN` is `NaN`, the infinities are `Infinity` and
 /// `-Infinity`, and zero is `0.0` or `-0.0`. A value the shortest decimal holds in one digit
 /// takes the closest of the one- and two-digit decimals that read back as it, as Java 19 and
-/// later write it, so the smallest subnormal is `4.9E-324` where Rust writes `5e-324`.
+/// later write it, so the smallest subnormal is `4.9E-324` where Rust writes `5e-324`. Of two
+/// shortest decimals as close as each other, the last digit is Rust's pick and not always Java's.
 #[must_use]
 pub fn format_double(value: f64) -> String {
     if value.is_nan() {

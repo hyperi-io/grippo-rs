@@ -9,6 +9,10 @@
 // Each page's Rust blocks run as doctests behind the features its examples use, so a block that
 // drifts from the API fails. A block that is a fragment is marked `ignore` where it sits.
 
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/adding-a-primitive.md")]
+mod adding_a_primitive_page {}
+
 #[cfg(all(doctest, feature = "tokio"))]
 #[doc = include_str!("../../../docs/async.md")]
 mod async_page {}
@@ -42,20 +46,32 @@ mod expr_page {}
 mod field_page {}
 
 #[cfg(all(doctest, feature = "format-csv"))]
-#[doc = include_str!("../../../docs/formats.md")]
-mod formats_page {}
+#[doc = include_str!("../../../docs/formats-text-reference.md")]
+mod formats_text_reference_page {}
 
 #[cfg(all(doctest, feature = "framing"))]
 #[doc = include_str!("../../../docs/framing.md")]
 mod framing_page {}
 
+#[cfg(all(doctest, feature = "framing"))]
+#[doc = include_str!("../../../docs/framing-streams.md")]
+mod framing_streams_page {}
+
 #[cfg(all(doctest, feature = "grok", feature = "macros"))]
 #[doc = include_str!("../../../docs/grok.md")]
 mod grok_page {}
 
+#[cfg(all(doctest, feature = "check", feature = "macros"))]
+#[doc = include_str!("../../../docs/grok-reference.md")]
+mod grok_reference_page {}
+
 #[cfg(all(doctest, feature = "json"))]
 #[doc = include_str!("../../../docs/json.md")]
 mod json_page {}
+
+#[cfg(all(doctest, feature = "json"))]
+#[doc = include_str!("../../../docs/json-keys.md")]
+mod json_keys_page {}
 
 #[cfg(all(doctest, feature = "parse"))]
 #[doc = include_str!("../../../docs/parse.md")]
@@ -73,6 +89,19 @@ mod reads_page {}
 ))]
 #[doc = include_str!("../../../docs/record.md")]
 mod record_page {}
+
+#[cfg(all(
+    doctest,
+    feature = "format-ndjson",
+    feature = "format-xml",
+    feature = "record"
+))]
+#[doc = include_str!("../../../docs/record-layers.md")]
+mod record_layers_page {}
+
+#[cfg(all(doctest, feature = "regex"))]
+#[doc = include_str!("../../../docs/regex.md")]
+mod regex_page {}
 
 #[cfg(all(doctest, feature = "scrub"))]
 #[doc = include_str!("../../../docs/scrub.md")]

@@ -8,13 +8,13 @@
 
 use crate::sub::core::{Classify, ErrorClass};
 
-use crate::sub::record::record::{FieldsJsonError, LayerError};
+use crate::sub::record::record::{FieldsJsonError, LIMITS, LayerError};
 
 impl Classify for FieldsJsonError {
-    /// [`ErrorClass::Limit`] for names or JSON values nested too deep,
+    /// [`ErrorClass::Limit`] for names nested too deep,
     /// [`ErrorClass::Refused`] for names that can't share a key, and
-    /// [`ErrorClass::Malformed`] for a field that isn't JSON or UTF-8. A read
-    /// failure keeps the read's own class.
+    /// [`ErrorClass::Malformed`] for a field that isn't UTF-8 or JSON that
+    /// `serde_json` reads. A read failure keeps the read's own class.
     fn class(&self) -> ErrorClass {
         match self {
             Self::TooDeep => ErrorClass::Limit,
@@ -26,11 +26,13 @@ impl Classify for FieldsJsonError {
 }
 
 impl Classify for LayerError {
-    /// [`ErrorClass::Refused`] for a hop a layer plan doesn't run.
+    /// [`ErrorClass::Limit`] for too many hops or keys in a hop's field, and
+    /// [`ErrorClass::Refused`] for any other hop a layer plan doesn't run.
     fn class(&self) -> ErrorClass {
         match self {
             Self::Chain(e) => e.class(),
             Self::Resolve(e) => e.class(),
+            Self::Unsupported { reason, .. } if LIMITS.contains(reason) => ErrorClass::Limit,
             Self::Unsupported { .. } => ErrorClass::Refused,
         }
     }
@@ -43,10 +45,14 @@ mod tests {
     use crate::sub::plan::plan::ChainError;
 
     use crate::sub::core::Miss;
-    use crate::sub::record::record::{FieldsJsonError, LayerError};
+    use crate::sub::record::record::{FieldsJsonError, LayerError, LayerPlan, MAX_LAYERS};
 
     #[test]
     fn each_layer_failure_has_its_class() {
+        let refused = |chain: &str| {
+            let stock = crate::format::Formats::stock();
+            LayerPlan::from_chain(chain, &stock).err().unwrap()
+        };
         let rows = [
             (
                 LayerError::Chain(ChainError {
@@ -65,6 +71,17 @@ mod tests {
                     reason: "x",
                 },
                 ErrorClass::Refused,
+            ),
+            (
+                refused(&["ndjson"; MAX_LAYERS + 1].join(r#" > field("a"):"#)),
+                ErrorClass::Limit,
+            ),
+            (
+                refused(&format!(
+                    r#"ndjson > field("{}k"):ndjson"#,
+                    "k.".repeat(300)
+                )),
+                ErrorClass::Limit,
             ),
         ];
         for (error, class) in rows {

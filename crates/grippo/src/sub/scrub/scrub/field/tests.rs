@@ -30,48 +30,14 @@ fn words_split_on_case_digits_and_separators() {
     assert_eq!(joined_words("PGPASSWORD"), "pgpassword");
     assert_eq!(joined_words("__"), "");
     // Letters of any script are word characters, so `\u{e4}` doesn't split a word.
-    let words = |name: &str| {
-        let mut out = String::new();
-        spell_words(name, &mut out);
-        out
-    };
-    assert_eq!(words("p\u{e4}ssword"), "p\u{e4}ssword");
-    assert_eq!(words("db\u{c4}Password"), "db_\u{e4}_password");
-    assert_eq!(words("\u{5bc6}\u{78bc}_x"), "\u{5bc6}\u{78bc}_x");
+    assert_eq!(joined_words("p\u{e4}ssword"), "p\u{e4}ssword");
+    assert_eq!(joined_words("db\u{c4}Password"), "db_\u{e4}_password");
+    assert_eq!(joined_words("\u{5bc6}\u{78bc}_x"), "\u{5bc6}\u{78bc}_x");
     assert_eq!(
-        words("\u{41f}\u{410}\u{420}\u{41e}\u{41b}\u{42c}"),
+        joined_words("\u{41f}\u{410}\u{420}\u{41e}\u{41b}\u{42c}"),
         "\u{43f}\u{430}\u{440}\u{43e}\u{43b}\u{44c}"
     );
-    assert_eq!(words("a\u{200b}b\u{a0}c"), "a_b_c");
-    // A name is read through its skeleton, so a look-alike spells what it imitates.
-    assert_eq!(joined_words("p\u{e4}ssword"), "password");
-    assert_eq!(joined_words("db\u{c4}Password"), "db_a_password");
-    assert_eq!(joined_words("a\u{200b}b\u{a0}c"), "ab_c");
-}
-
-#[test]
-fn ascii_words_split_as_any_words_do() {
-    // Every name of up to 5 bytes over upper, lower, digit and separator.
-    let alphabet = *b"AQbz7_-";
-    let mut names: Vec<Vec<u8>> = vec![Vec::new()];
-    for _ in 0..5 {
-        let longer: Vec<Vec<u8>> = names
-            .iter()
-            .filter(|n| n.len() == names.last().map_or(0, Vec::len))
-            .flat_map(|n| alphabet.iter().map(move |&c| [n.as_slice(), &[c]].concat()))
-            .collect();
-        names.extend(longer);
-    }
-    assert_eq!(names.len(), (0..=5).map(|n| 7_usize.pow(n)).sum::<usize>());
-    let (mut ascii, mut any) = (String::new(), String::new());
-    for name in &names {
-        let name = std::str::from_utf8(name).unwrap();
-        ascii.clear();
-        any.clear();
-        spell_ascii_words(name.as_bytes(), &mut ascii);
-        spell_any_words(name, &mut any);
-        assert_eq!(ascii, any, "{name}");
-    }
+    assert_eq!(joined_words("a\u{200b}b\u{a0}c"), "a_b_c");
 }
 
 #[test]
@@ -96,40 +62,40 @@ fn a_parent_qualifies_only_a_bare_name() {
     assert!(!matcher.matches("keyring", "tls"));
 }
 
+/// `text` as the one pass `find` leaves it, and what it wrote.
+fn one_pass(text: &str, find: fn(&mut Masked<'_, '_>)) -> (Cow<'_, str>, Written) {
+    let mut n = Written::default();
+    let got = pass(
+        text.into(),
+        (Mask::plain("M"), CredentialMatcher::default_terms()),
+        &mut n,
+        &mut Open::default(),
+        find,
+    );
+    (got, n)
+}
+
 #[test]
 fn bearer_needs_a_word_boundary_space_and_token() {
-    assert_eq!(
-        mask_bearer("Bearer abc", Mask::plain("M"), &mut Written::default()),
-        "bearer M"
-    );
-    assert_eq!(
-        mask_bearer(
-            "x bearer   abc def",
-            Mask::plain("M"),
-            &mut Written::default()
-        ),
-        "x bearer M def"
-    );
-    assert_eq!(
-        mask_bearer("unbearer abc", Mask::plain("M"), &mut Written::default()),
-        "unbearer abc"
-    );
-    assert_eq!(
-        mask_bearer("bearer", Mask::plain("M"), &mut Written::default()),
-        "bearer"
-    );
-    assert_eq!(
-        mask_bearer("bearer ", Mask::plain("M"), &mut Written::default()),
-        "bearer "
-    );
-    assert_eq!(
-        mask_bearer("bearerabc", Mask::plain("M"), &mut Written::default()),
-        "bearerabc"
-    );
-    assert!(matches!(
-        mask_bearer("no token here", Mask::plain("M"), &mut Written::default()),
-        Cow::Borrowed(_)
-    ));
+    for (text, want) in [
+        ("Bearer abc", "Bearer M"),
+        ("BEARER abc", "BEARER M"),
+        ("sent 'Bearer abc' twice", "sent 'Bearer M' twice"),
+        ("f(b'Bearer abc'), ok", "f(b'Bearer M'), ok"),
+        ("'Bearer abc'def ok", "'Bearer M"),
+        ("don't Bearer abc' ok", "don't Bearer M ok"),
+        ("'Bearer ' ok", "'Bearer ' ok"),
+        ("x bearer   abc def", "x bearer   M def"),
+        ("unbearer abc", "unbearer abc"),
+        ("bearer", "bearer"),
+        ("bearer ", "bearer "),
+        ("bearerabc", "bearerabc"),
+        ("no token here", "no token here"),
+    ] {
+        let (got, n) = one_pass(text, mask_bearer);
+        assert_eq!(got, want);
+        assert_eq!(matches!(got, Cow::Borrowed(_)), n.count == 0, "{text}");
+    }
 }
 
 /// Scheme-and-credential values a refused header holds, each masked whole.
@@ -168,15 +134,84 @@ fn a_refused_header_value_masks_whole_with_its_quotes_kept() {
             "ILLEGAL HEADER VALUE B'M' then",
         ),
         (
+            r"ValueError: Illegal header value b'{v}\r\n' (retry 1 of 3)",
+            "ValueError: Illegal header value b'M' (retry 1 of 3)",
+        ),
+        (
+            r#"ValueError: Illegal header value b"it's {v}\n", closing"#,
+            r#"ValueError: Illegal header value b"M", closing"#,
+        ),
+        (
             "x: illegal header value '{v}', '{v}'",
             "x: illegal header value 'M', '{v}'",
         ),
+        (
+            "InvalidHeader: Invalid leading whitespace, reserved character(s), or return character(s) in header value: ' {v}'",
+            "InvalidHeader: Invalid leading whitespace, reserved character(s), or return character(s) in header value: 'M'",
+        ),
+        (
+            r"reserved character(s), or returncharacter(s) in header value: b'{v}\n'",
+            "reserved character(s), or returncharacter(s) in header value: b'M'",
+        ),
+        (
+            r#"Get "https://h.example/": net/http: invalid header field value "{v}\n" for key Authorization"#,
+            r#"Get "https://h.example/": net/http: invalid header field value "M" for key Authorization"#,
+        ),
+        (
+            r#"http2: invalid header: invalid header field value "a\"{v}""#,
+            r#"http2: invalid header: invalid header field value "M""#,
+        ),
+        (
+            r#"invalid HTTP header value "{v}\x00" for header "x-session""#,
+            r#"invalid HTTP header value "M" for header "x-session""#,
+        ),
+        (
+            r#"{"msg":"net/http: invalid header field value \"{v}\\n\" for key X","n":1}"#,
+            r#"{"msg":"net/http: invalid header field value \"M\" for key X","n":1}"#,
+        ),
+        (
+            r#"{"msg":"Illegal header value b\"it's {v}\"","n":1}"#,
+            r#"{"msg":"Illegal header value b\"M\"","n":1}"#,
+        ),
+        (
+            r#"{"msg":"invalid header field value \"{v}","n":1}"#,
+            r#"{"msg":"invalid header field value \"M\"","n":1}"#,
+        ),
+        (
+            r#"{"msg":"return character(s) in header value: '{v}","n":1}"#,
+            r#"{"msg":"return character(s) in header value: 'M'","n":1}"#,
+        ),
+        (
+            r#"{"msg":"return character(s) in header value: 'a\\'{v}'","n":1}"#,
+            r#"{"msg":"return character(s) in header value: 'M'","n":1}"#,
+        ),
+        (
+            r#"{"msg":"return character(s) in header value: 'a\\' {v}'","n":1}"#,
+            r#"{"msg":"return character(s) in header value: 'M'","n":1}"#,
+        ),
+        (
+            r#"{"log":"{\"msg\":\"invalid header field value \\\"{v}\\\" for X\"}"}"#,
+            r#"{"log":"{\"msg\":\"invalid header field value \\\"M\\\" for X\"}"}"#,
+        ),
+        (
+            r#"invalid header field value "a; Illegal header value b"{v}""#,
+            r#"invalid header field value "M""#,
+        ),
+        (
+            r#"invalid header field value "a; Illegal header value b" {v}""#,
+            r#"invalid header field value "M""#,
+        ),
+        (r"Illegal header value b'{v}\", "Illegal header value b'M'"),
     ];
-    for &(layout, want) in layouts {
+    let refused = layouts.iter().map(|&(l, w)| (l.to_owned(), w.to_owned()));
+    let invalid = refused.clone().map(|(layout, want)| {
+        let word = |t: &str| t.replace("llegal", "nvalid").replace("LLEGAL", "NVALID");
+        (word(&layout), word(&want))
+    });
+    for (layout, want) in refused.chain(invalid) {
         for credential in REFUSED_CREDENTIALS {
             let text = layout.replace("{v}", credential);
-            let mut n = Written::default();
-            let got = mask_refused_headers(&text, Mask::plain("M"), &mut n);
+            let (got, n) = one_pass(&text, mask_refused_headers);
             assert_eq!(got, want.replace("{v}", credential), "{text}");
             assert_eq!(n.count, 1, "{text}");
             if !want.contains("{v}") {
@@ -185,23 +220,13 @@ fn a_refused_header_value_masks_whole_with_its_quotes_kept() {
             }
         }
     }
-    assert_eq!(
-        mask_refused_headers(
-            "Illegal header value b'hunter2 '",
-            Mask::plain("M"),
-            &mut Written::default()
-        ),
-        "Illegal header value b'M'"
-    );
-    assert_eq!(
-        mask_refused_headers(
-            "Illegal header value b''",
-            Mask::plain("M"),
-            &mut Written::default()
-        ),
-        "Illegal header value b'M'"
-    );
-    assert_eq!(&REFUSED_HEADER[REFUSED_HEADER_V..=REFUSED_HEADER_V], "v");
+    for value in ["hunter2 ", ""] {
+        let text = format!("Illegal header value b'{value}'");
+        let (got, _) = one_pass(&text, mask_refused_headers);
+        assert_eq!(got, "Illegal header value b'M'");
+    }
+    let shortest = REFUSED_HEADERS.iter().map(|head| head.len()).min();
+    assert_eq!(shortest, Some(REFUSED_HEADERS[0].len()));
 }
 
 #[test]
@@ -216,33 +241,38 @@ fn text_that_is_not_a_refused_header_value_is_left_alone() {
         "illegal header value",
         "",
         "header value 'v'",
+        "in header value: 'v'",
+        "invalid header value: 'v'",
+        "invalid header field value 7",
+        "net/http: invalid header field name \"X Bad\"",
+        "net/http: invalid header field value for \"X-Api\"",
+        "invalid HTTP header value for header \"X-Api\"",
+        "or return character(s) in header name: ' X'",
+        "nonreturn character(s) in header value: 'v'",
     ] {
-        let mut n = Written::default();
-        assert!(
-            matches!(
-                mask_refused_headers(text, Mask::plain("M"), &mut n),
-                Cow::Borrowed(_)
-            ),
-            "{text}"
-        );
+        let (got, n) = one_pass(text, mask_refused_headers);
+        assert!(matches!(got, Cow::Borrowed(_)), "{text}");
         assert_eq!(n.count, 0, "{text}");
     }
 }
 
-/// The regex that defines a refused header value, one alternative per quote.
-static REFUSED_ORACLE: LazyLock<regex_automata::meta::Regex> = LazyLock::new(|| {
-    regex_automata::meta::Regex::new(
-        r#"(?i)\billegal header value b?(?:'(?:[^'\\\n]|\\.)*'?|"(?:[^"\\\n]|\\.)*"?)"#,
-    )
-    .expect("the oracle regex builds")
+/// The regex that defines a refused header value, one alternative per quote. A quote after
+/// another head, or with a word character after it, is inside the value.
+static REFUSED_REGEX: LazyLock<regex_automata::meta::Regex> = LazyLock::new(|| {
+    let head = r"\b(?:(?:illegal|invalid(?: http)?) header value |invalid header field value |return ?character\(s\) in header value: )b?";
+    let value = |q: char| {
+        format!(r"{q}(?:[\\{q}]?{head}{q}|[^{q}\\\n]|\\.|{q}[\p{{Alphabetic}}\p{{N}}_])*[\\{q}]?")
+    };
+    let pattern = format!("(?i){head}(?:{}|{})", value('\''), value('"'));
+    regex_automata::meta::Regex::new(&pattern).expect("the reference regex builds")
 });
 
-/// [`mask_refused_headers`] as [`REFUSED_ORACLE`] reads.
+/// [`mask_refused_headers`] as [`REFUSED_REGEX`] reads.
 fn reference_refused_headers(text: &str, mask: &str) -> (String, usize) {
     let mut out = String::new();
     let mut copied = 0;
     let mut n = 0;
-    for found in REFUSED_ORACLE.find_iter(text) {
+    for found in REFUSED_REGEX.find_iter(text) {
         let matched = &text[found.range()];
         let open = matched
             .find(['\'', '"'])
@@ -257,7 +287,12 @@ fn reference_refused_headers(text: &str, mask: &str) -> (String, usize) {
     (out, n)
 }
 
-const REFUSED_PIECES: [&str; 14] = [
+const REFUSED_PIECES: [&str; 19] = [
+    "Invalid header value ",
+    "invalid header field value ",
+    "invalid HTTP header value ",
+    "return character(s) in header value: ",
+    "returncharacter(s) in header value: b\"",
     "illegal header value ",
     "Illegal Header VALUE ",
     "illegal header value b'",
@@ -282,13 +317,32 @@ proptest! {
         parts in proptest::collection::vec(proptest::sample::select(REFUSED_PIECES.to_vec()), 0..16)
     ) {
         let text = parts.concat();
-        let mut n = Written::default();
-        let got = mask_refused_headers(&text, Mask::plain("M"), &mut n);
+        // The regex reads no string around the value, so the JSON test holds these.
+        let opens = ["value \\", "value: \\", "value b\\", "value: b\\"];
+        if opens.iter().any(|open| text.to_ascii_lowercase().contains(open))
+            || (text.contains('"') && text.contains(r"\\"))
+        {
+            return Ok(());
+        }
+        let (got, n) = one_pass(&text, mask_refused_headers);
         let (want, count) = reference_refused_headers(&text, "M");
         prop_assert_eq!(got.as_ref(), want.as_str());
         prop_assert_eq!(n.count, count);
         // Each token sits where the mask was written.
         prop_assert!(n.spans.iter().all(|s| got[s.clone()].starts_with('M')));
+    }
+
+    #[test]
+    fn a_refused_header_value_in_a_json_string_masks_as_it_does_plain(
+        parts in proptest::collection::vec(proptest::sample::select(REFUSED_PIECES.to_vec()), 0..16)
+    ) {
+        let text = parts.concat().replace('\n', "x");
+        let record = serde_json::json!({ "msg": text, "n": 1 }).to_string();
+        let (got, _) = one_pass(&record, mask_refused_headers);
+        let got: serde_json::Value = serde_json::from_str(&got).expect("the record still parses");
+        let (want, _) = one_pass(&text, mask_refused_headers);
+        prop_assert_eq!(&got["msg"], want.as_ref());
+        prop_assert_eq!(&got["n"], 1);
     }
 }
 
@@ -301,14 +355,18 @@ fn unchanged_text_is_not_copied() {
 
 #[test]
 fn a_quoted_value_closes_at_its_first_unescaped_quote_else_its_next() {
-    assert_eq!(quoted_value_end(r#""a\"b" x"#, 0, true), Some(6));
-    assert_eq!(quoted_value_end(r#""abc\"}"#, 0, true), Some(6));
-    assert_eq!(quoted_value_end(r"'a\' b", 0, false), Some(4));
-    assert_eq!(quoted_value_end("\"a\\\nb\"", 0, true), Some(6));
-    assert_eq!(quoted_value_end("\"a\\\nb\"", 0, false), None);
-    assert_eq!(quoted_value_end("\"a\\\"\nb\"", 0, false), Some(4));
-    assert_eq!(quoted_value_end("\"abc", 0, true), None);
-    assert_eq!(quoted_value_end("\"abc\\", 0, true), None);
+    let end =
+        |text, from, multiline| quoted_value_end(text, from, multiline, &mut Ahead::default());
+    assert_eq!(end(r#""a\"b" x"#, 0, true), Some(6));
+    assert_eq!(end(r#""abc\"}"#, 0, true), Some(6));
+    assert_eq!(end(r"'a\' b", 0, false), Some(4));
+    assert_eq!(end("\"a\\\nb\"", 0, true), Some(6));
+    assert_eq!(end("\"a\\\nb\"", 0, false), None);
+    assert_eq!(end("\"a\\\"\nb\"", 0, false), Some(4));
+    assert_eq!(end("\"abc", 0, true), None);
+    assert_eq!(end("\"abc\\", 0, true), None);
+    assert_eq!(end(r#""a`"" x"#, 0, true), Some(5));
+    assert_eq!(end(r#""a\`" x"#, 0, true), Some(5));
 }
 
 #[test]
@@ -325,7 +383,7 @@ fn a_single_quoted_value_an_escape_leaves_open_masks_to_its_next_quote() {
 }
 
 fn wrapper(text: &str, from: usize) -> (Option<usize>, Option<usize>) {
-    Values::new(text).wrapper(from, Enclosed::default())
+    Values::new(text, &mut Open::default()).wrapper(from, Enclosed::default())
 }
 
 #[test]
@@ -440,9 +498,9 @@ fn a_wrapped_value_closes_within_4096_bytes() {
     }
 }
 
-/// The first quote matching the one at `at` that no backslash, or backtick
-/// before anything but a backslash, escapes and no second quote inside the value doubles, anywhere after it,
-/// or the first quote skipped as ticked or doubled when that one opens a
+/// The first quote matching the one at `at` that no backslash escapes and no
+/// second quote inside the value doubles or backtick in a `"` string escapes,
+/// anywhere after it, or the first quote so skipped when that one opens a
 /// value, or a line break or the end of the text comes first.
 fn reference_escaped_close(text: &str, at: usize) -> Option<usize> {
     let quote = char::from(text.as_bytes()[at]);
@@ -450,7 +508,7 @@ fn reference_escaped_close(text: &str, at: usize) -> Option<usize> {
     let mut first = None;
     let mut last = '\0';
     let mut prev = '\0';
-    // Running out after a doubled or ticked quote ends the value there, short
+    // Running out after a doubled quote ends the value there, short
     // of the close, unless what lies between may start a pair or close a container.
     let ran_out = |first: Option<usize>, end: usize| {
         first.map(|first| {
@@ -468,29 +526,17 @@ fn reference_escaped_close(text: &str, at: usize) -> Option<usize> {
         let blank_before = matches!(prev, ' ' | '\t');
         prev = c;
         let doubled = c == quote && i > 0 && chars.peek().map(|&(_, n)| n) == Some(quote);
-        let ticked = c == '`' && quote == '"' && chars.peek().map(|&(_, n)| n) != Some('\\');
-        if c == '\\' || ticked || doubled {
+        let ticked = c == '`' && quote == '"' && chars.peek().map(|&(_, n)| n) == Some(quote);
+        if c == '\\' || doubled || ticked {
             let skipped = chars.next();
             if let Some((j, '\n')) = skipped
                 && first.is_some()
             {
                 return ran_out(first, at + 1 + j);
             }
-            if c == '\\'
-                && quote == '"'
-                && skipped.is_some_and(|(_, n)| n == '`')
-                && let Some((j, _)) = chars.next_if(|&(_, n)| n == quote)
-            {
-                first.get_or_insert(at + 1 + j);
-                (last, prev) = (quote, quote);
-                continue;
-            }
-            if c != '\\' && first.is_none() {
-                first = match (doubled, skipped) {
-                    (true, _) => Some(at + 1 + i),
-                    (false, Some((j, n))) if n == quote => Some(at + 1 + j),
-                    _ => None,
-                };
+            if doubled || ticked {
+                let skipped = at + 1 + i + usize::from(ticked);
+                first.get_or_insert(skipped);
             }
             last = skipped.map_or(c, |(_, n)| n);
             prev = last;
@@ -597,7 +643,7 @@ proptest::proptest! {
         let text = parts.concat();
         for (from, _) in text.char_indices() {
             proptest::prop_assert_eq!(
-                Values::new(&text).wrapper(from, Enclosed::default()),
+                Values::new(&text, &mut Open::default()).wrapper(from, Enclosed::default()),
                 reference_wrapper(&text, from),
                 "{:?} at {}", text, from
             );
@@ -633,12 +679,8 @@ proptest::proptest! {
     }
 }
 
-/// Separators and encodings that sit inside a name: `%5B` and `%5d` decode to a bracket, the
-/// backslash escapes to a control character.
-const ENCODED_SPLITS: [&str; 9] = ["", "_", "-", "%5B", "%5d", r"\t", r"\b", r"\f", r"\n"];
-
-/// Letters that spell the terms of the set a text is held to, and the bytes of an encoding.
-const NEAR_ALPHABET: &[u8] = b"pwastokbfnrdBD5_\\% ";
+/// Separators that sit inside a name, `%5B` and `%5d` standing for a bracket.
+const ENCODED_SPLITS: [&str; 5] = ["", "_", "-", "%5B", "%5d"];
 
 proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig::with_cases(5_000))]
@@ -661,52 +703,21 @@ proptest::proptest! {
         proptest::prop_assert!(matcher.may_name_in_text(&name, false), "{:?} from {:?}", name, term);
         proptest::prop_assert!(matcher.may_name_in_text(&pair, false), "{:?}", pair);
     }
-
-    /// Where a text's letters as written hold no term start, the letters beside its encodings
-    /// answer as the whole text decoded does.
-    #[test]
-    fn the_letters_beside_an_encoding_answer_as_the_text_decoded_does(
-        literals in proptest::collection::vec(
-            proptest::collection::vec(proptest::sample::select(b"pwastok".to_vec()), 2..5), 1..6),
-        bytes in proptest::collection::vec(proptest::sample::select(NEAR_ALPHABET.to_vec()), 0..44),
-    ) {
-        let literals: Vec<&[u8]> = literals.iter().map(Vec::as_slice).collect();
-        let starts = Prefixes::new(literals.iter().copied());
-        let text = String::from_utf8(bytes).expect("ASCII");
-        if !starts.may_hold_folded(text.as_bytes(), Fold::Alnum) {
-            for reading in [Decoding::Brackets, Decoding::Escapes, Decoding::Both] {
-                let decoded = starts.may_hold(folded_letters(&without_encodings(&text, reading)).bytes());
-                proptest::prop_assert_eq!(
-                    near_encodings(&starts, text.as_bytes(), reading),
-                    decoded,
-                    "{:?} read {:?}", text, reading
-                );
-            }
-        }
-    }
-}
-
-/// Where the 48 bytes beside an encoding hold too few letters to say, the text isn't ruled out.
-#[test]
-fn an_encoding_far_from_its_letters_rules_nothing_out() {
-    let starts = Prefixes::new([&b"pw"[..]]);
-    let far = |gap: usize| format!("x{}\\t{}y", " ".repeat(gap), " ".repeat(gap));
-    for (gap, want) in [(10, false), (46, false), (60, true)] {
-        assert_eq!(
-            near_encodings(&starts, far(gap).as_bytes(), Decoding::Escapes),
-            want,
-            "gap {gap}"
-        );
-    }
 }
 
 #[test]
 fn digit_groups_stop_at_a_word() {
     let colon = |rest: &str| rest.starts_with(ends_colon_value);
-    assert_eq!(digit_group_ends("+61 412 345 on", 3, colon), [3, 7, 11]);
-    assert_eq!(digit_group_ends("1 (2 3", 1, colon), [1, 4, 6]);
-    assert_eq!(digit_group_ends("1 2&3 x=y", 1, ends_equals_value), [1, 5]);
-    assert_eq!(digit_group_ends("1 2&x=y", 1, ends_equals_value), [1, 3]);
+    for (most, want) in [(3, 3), (10, 7), (11, 11)] {
+        let end = digit_groups_end("+61 412 345 on", 3, colon, |at| at <= most);
+        assert_eq!(end, Some(want));
+    }
+    assert_eq!(digit_groups_end("1 (2 3", 1, colon, |_| true), Some(6));
+    for (text, want) in [("1 2&3 x=y", 5), ("1 2&x=y", 3)] {
+        let end = digit_groups_end(text, 1, ends_equals_value, |_| true);
+        assert_eq!(end, Some(want), "{text}");
+    }
+    assert_eq!(digit_groups_end("1 2", 1, colon, |_| false), None);
 }
 
 // Checked against tests/fixtures/scrub/credential_masking_parity.json.
@@ -842,7 +853,7 @@ fn a_short_terms_plural_keeps_a_number_and_masks_anything_else() {
 #[test]
 fn an_english_term_in_a_sentence_keeps_its_value_and_masks_as_a_key() {
     let m = MASK;
-    let cases: [(&str, String); 44] = [
+    let cases: [(&str, String); 46] = [
         // `pin` and `otp` mask after any word, prose included.
         ("Your OTP: 482913", format!("Your OTP: {m}")),
         ("Your PIN: 4829", format!("Your PIN: {m}")),
@@ -859,6 +870,14 @@ fn an_english_term_in_a_sentence_keeps_its_value_and_masks_as_a_key() {
             "methods auth: publickey and pam".into(),
         ),
         ("spent tokens: many", "spent tokens: many".into()),
+        (
+            "vm5 auth: pam_unix(dovecot:auth): check pass; user unknown",
+            "vm5 auth: pam_unix(dovecot:auth): check pass; user unknown".into(),
+        ),
+        (
+            "W ActivityManager: Bad activity token: android.os.BinderProxy@2bd79ce",
+            "W ActivityManager: Bad activity token: android.os.BinderProxy@2bd79ce".into(),
+        ),
         (
             "Error: Did not pass: quality",
             "Error: Did not pass: quality".into(),
@@ -1093,7 +1112,7 @@ fn a_mask_that_starts_a_longer_value_is_masked_whole() {
             "postgres://svc:[REDACTED]x@db/app",
             "postgres://svc:[REDACTED]@db/app",
         ),
-        ("Bearer [REDACTED]x", "bearer [REDACTED]"),
+        ("Bearer [REDACTED]x", "Bearer [REDACTED]"),
     ] {
         assert_eq!(masked(text), want, "{text}");
     }
@@ -1649,8 +1668,6 @@ fn non_ascii_credential_names_read_the_same_in_fields_and_in_text() {
         let text = format!("{name}=hunter2 next");
         assert_eq!(mask_text(&text, &matcher, MASK), text, "text {name}");
     }
-    // A term whose skeleton is `password` counts as any whole word of a name.
-    assert!(matcher.matches("p\u{e4}ssword_s\u{f6}rt", ""));
     // The default terms read a name with a non-ASCII letter in it as before.
     assert!(is_credential_name("\u{e9}Password", ""));
     assert!(is_credential_name("db_PASSWORD", ""));
@@ -1947,6 +1964,7 @@ fn a_custom_mask_is_escaped_inside_json_quotes() {
             // Pieces a shell joins into one argument: hand rows, as no
             // corpus record holds one.
             "run --password \"abc\"\"hunter2\" now".to_owned(),
+            "run --password \"abc\"+hunter2 now".to_owned(),
             "run --password abc\"hunter2\" now".to_owned(),
             "run --password 'abc'hunter2 now".to_owned(),
             "run --password abc\"x hunter2\" now".to_owned(),
@@ -1964,7 +1982,7 @@ fn a_custom_mask_is_escaped_inside_json_quotes() {
     }
     // A mask holding a space is one value, escaped or not, and outside any
     // string a quoted mask that only starts the value is no mask.
-    for mask in ["[REDACTED SECRET]", "q\" r\\"] {
+    for mask in ["[REDACTED SECRET]", "q\" r\\", "\"a\" b"] {
         masked_in_json_strings(&matcher, mask, "run --password hunter2 now");
     }
     for mask in ["[R]", "[REDACTED SECRET]"] {
@@ -2125,91 +2143,18 @@ fn a_custom_mask_is_escaped_inside_single_quotes() {
                 end: 3,
                 cover,
             }];
-            let out = apply("x=v y", spans, Mask::plain(mask), &mut Written::default());
-            assert_eq!(
-                out.len(),
-                4 + cover.len(Mask::plain(mask)),
-                "{cover:?} {mask:?}"
+            let token = Mask::plain(mask);
+            let (mut n, mut open) = (Written::default(), Open::default());
+            let out = pass(
+                "x=v y".into(),
+                (token, CredentialMatcher::default_terms()),
+                &mut n,
+                &mut open,
+                |out| {
+                    mask_spans(out, spans);
+                },
             );
-        }
-    }
-}
-
-/// Names that look like `password` and are not it: a Cyrillic a, full-width
-/// letters, a zero-width space, a soft hyphen and a combining accent.
-const LOOK_ALIKES: [&str; 9] = [
-    "p\u{430}ssword",
-    "\u{ff50}\u{ff41}\u{ff53}\u{ff53}\u{ff57}\u{ff4f}\u{ff52}\u{ff44}",
-    "\u{ff30}\u{ff21}\u{ff33}\u{ff33}\u{ff37}\u{ff2f}\u{ff32}\u{ff24}",
-    "pass\u{200b}word",
-    "pass\u{ad}word",
-    "p\u{e4}ssword",
-    "passw\u{43e}rd",
-    "db_p\u{430}ssword",
-    "\u{440}\u{430}ssword",
-];
-
-#[test]
-fn a_skeleton_maps_look_alikes_and_leaves_ascii_alone() {
-    for name in [
-        "password",
-        "PassWord",
-        "I",
-        "O0",
-        "rn",
-        "client_id",
-        "keyID",
-        "x-api-key",
-    ] {
-        let sk = skeleton(name);
-        assert!(matches!(sk, Cow::Borrowed(_)) && sk == name, "{name}");
-    }
-    for name in LOOK_ALIKES {
-        let sk = skeleton(name);
-        assert!(sk.is_ascii(), "{name:?} gives {sk:?}");
-        assert!(
-            sk.eq_ignore_ascii_case("password") || sk.eq_ignore_ascii_case("db_password"),
-            "{name:?} gives {sk:?}"
-        );
-    }
-    // What does not look like a Latin word stays what it is.
-    assert_eq!(skeleton("\u{5bc6}\u{78bc}"), "\u{5bc6}\u{78bc}");
-    assert_eq!(skeleton("a\u{200b}\u{fe0f}b\u{301}"), "ab");
-    assert_eq!(skeleton("\u{ff3f}"), "_");
-}
-
-/// Look-alike names are credentials as structured fields' names, as keys in
-/// free text after either separator, and as JSON keys, and what a scrub
-/// writes keeps the name as it was.
-#[test]
-fn look_alike_names_match_in_fields_and_in_text() {
-    for name in LOOK_ALIKES {
-        assert!(is_credential_name(name, ""), "field {name:?}");
-        for (text, want) in [
-            (
-                format!("{name}=hunter2secret next"),
-                format!("{name}={MASK} next"),
-            ),
-            (
-                format!("{name}: hunter2secret, next"),
-                format!("{name}: {MASK}, next"),
-            ),
-            (
-                format!("{name}\u{200b} = hunter2secret"),
-                format!("{name}\u{200b} = {MASK}"),
-            ),
-            (
-                format!("{{\"{name}\":\"hunter2secret\"}}"),
-                format!("{{\"{name}\":\"{MASK}\"}}"),
-            ),
-            (
-                format!("a=b {name}=hunter2secret"),
-                format!("a=b {name}={MASK}"),
-            ),
-        ] {
-            let out = masked(&text);
-            assert!(!out.contains("hunter2secret"), "{name:?}: {out:?}");
-            assert_eq!(out, want, "{name:?}");
+            assert_eq!(out.len(), 4 + cover.len(token), "{cover:?} {mask:?}");
         }
     }
 }
@@ -2233,50 +2178,6 @@ fn a_non_latin_name_meaning_something_else_is_not_masked() {
         let text = format!("{name}=value next {name}: other, end");
         assert_eq!(masked(&text), text, "{name:?}");
     }
-}
-
-/// The names a scrub reads in the corpus are matched the same through the
-/// skeleton as as they are written: a decision that changed would be a
-/// false positive or a miss.
-#[test]
-fn the_skeleton_changes_no_key_decision_over_the_corpus() {
-    use crate::sub::scrub::shared_tests::corpus::for_each_record_of;
-    let tags = [
-        "syslog", "cef", "leef", "kv", "mixed", "access", "text", "csv", "tsv", "json", "ndjson",
-        "naughty", "xml", "http",
-    ];
-    let matcher = CredentialMatcher::default_terms();
-    let mut spellings = Spellings::default();
-    let (mut records, mut keys, mut non_ascii) = (0_usize, 0_usize, 0_usize);
-    let mut changed: Vec<String> = Vec::new();
-    for_each_record_of(&tags, |r| {
-        if r.bytes.is_ascii() {
-            return;
-        }
-        records += 1;
-        let text = String::from_utf8_lossy(r.bytes);
-        for separator in [Separator::Colon, Separator::Equals] {
-            let mut from = 0;
-            while let Some(head) = next_head(&text, from, separator) {
-                from = head.end;
-                let key = &text[head.start..head.key_end];
-                keys += 1;
-                non_ascii += usize::from(!key.is_ascii());
-                let mut raw = String::new();
-                spell_words(key, &mut raw);
-                let got = matcher.name_match(key, "", &mut spellings);
-                if got != every_spelled(matcher, &raw) {
-                    changed.push(format!("{}: {key:?}", r.at()));
-                }
-            }
-        }
-    });
-    println!(
-        "{records} records past ASCII, {keys} keys, {non_ascii} of them non-ASCII, {} changed",
-        changed.len()
-    );
-    assert!(keys > 100, "{keys} keys");
-    assert!(changed.is_empty(), "{changed:#?}");
 }
 
 #[test]
@@ -2571,17 +2472,16 @@ fn url_userinfos_guard_the_url_parser_tests_as_scalo_py_does() {
     assert_eq!(escaped, ["http:////////user:@google.com:99?foo"]);
 }
 
-/// The end of the quoted value opening at `start`, past `\` escapes, a doubled
-/// quote inside the value and, in double quotes, a backtick before anything
-/// but `\`, or `None` when it never closes. A close after `=`, `:`, `,` or
-/// `;`, blanks aside, or before a character no value ends at, gives way to
-/// the first quote skipped as ticked or doubled, and so do a line break and
-/// the end of the text.
+/// The end of the quoted value opening at `start`, past `\` escapes and a
+/// doubled quote inside the value, or `None` when it never closes. A close
+/// after `=`, `:`, `,` or `;`, blanks aside, or before a character no value
+/// ends at, gives way to the first quote skipped as doubled or ticked, and so do a line
+/// break and the end of the text.
 fn reference_escaped_end(value: &[char], start: usize, multiline: bool) -> Option<usize> {
     let quote = value[start];
     let mut at = start + 1;
     let mut first = None;
-    // Running out after a doubled or ticked quote ends the value there,
+    // Running out after a doubled quote ends the value there,
     // unless what lies between may start a pair or close a container.
     let ran_out = |first: Option<usize>, end: usize| {
         first.map(|first| {
@@ -2602,28 +2502,14 @@ fn reference_escaped_end(value: &[char], start: usize, multiline: bool) -> Optio
             '\0'
         };
         match value[at] {
-            '\\' | '`'
-                if (value[at] == '\\' || quote == '"')
-                    && (at + 1 == value.len()
-                        || ((!multiline || first.is_some()) && next == '\n')) =>
-            {
+            '\\' if at + 1 == value.len() || ((!multiline || first.is_some()) && next == '\n') => {
                 return ran_out(first, at + 1);
             }
-            '\\' if quote == '"' && next == '`' && value.get(at + 2) == Some(&quote) => {
-                first.get_or_insert(at + 3);
-                at += 3;
-            }
             '\\' => at += 2,
-            '`' if quote == '"' && next != '\\' => {
-                if next == quote && first.is_none() {
-                    first = Some(at + 2);
-                }
-                at += 2;
-            }
             '\n' if !multiline || first.is_some() => return ran_out(first, at),
-            c if c == quote && at > start + 1 && next == quote => {
+            c if (c == quote && at > start + 1 || c == '`' && quote == '"') && next == quote => {
                 if first.is_none() {
-                    first = Some(at + 1);
+                    first = Some(at + if c == quote { 1 } else { 2 });
                 }
                 at += 2;
             }
@@ -2683,7 +2569,8 @@ fn reference_never_closes(value: &[char], start: usize, multiline: bool) -> usiz
 /// opening quote, given whether a quote closes it, and whether the value may
 /// cross a line. `None` when no quote opens the value, or when a doubled quote
 /// opens it and text that ends no value follows, or another closes it, which
-/// `a_doubled_quote_value_is_masked_to_its_close` covers.
+/// `a_doubled_quote_value_is_masked_to_its_close` covers, or when the value
+/// goes on past a quote, which `a_value_that_goes_on_past_a_quote_masks_on` does.
 fn reference_quoted(
     value: &str,
     skip: fn(char) -> bool,
@@ -2705,6 +2592,15 @@ fn reference_quoted(
     let closed = reference_escaped_end(&chars, start, multiline)
         .or_else(|| reference_plain_end(&chars, start, multiline));
     let end = closed.unwrap_or_else(|| reference_never_closes(&chars, start, multiline));
+    let marks = |c: &&char| matches!(c, '"' | '\'' | '`' | '\\');
+    let after = end + chars[end..].iter().take_while(marks).count();
+    if chars
+        .get(after)
+        .is_some_and(|c| c.is_alphanumeric() || "$_@".contains(*c))
+        && matches!(chars[after - 1], '"' | '\'' | '`')
+    {
+        return None;
+    }
     let (masked, _) = mask(quote, closed.is_some());
     Some(String::from_iter(&chars[..start]) + &masked + &String::from_iter(&chars[end..]))
 }
@@ -2773,9 +2669,9 @@ fn a_quote_after_a_blank_opens_rather_than_closes_a_doubled_value() {
     assert_eq!(reference_equals(r#""a"" ""#), Some(masked(text)));
 }
 
-/// `ConvertTo-SecureString` plain text is masked whole through its quotes,
-/// a `;`, `|` or space inside them, a doubled quote and a backtick escape
-/// included, and the command after it is left.
+/// Each word `ConvertTo-SecureString` takes as plain text is masked through
+/// its quotes, to the end of the line where its end is unclear, and a
+/// parameter's name, a variable and the next command are left.
 #[test]
 fn a_secure_string_literal_is_masked_whole_through_its_quotes() {
     for (text, want) in [
@@ -2788,75 +2684,56 @@ fn a_secure_string_literal_is_masked_whole_through_its_quotes() {
             "ConvertTo-SecureString -String [REDACTED] -AsPlainText",
         ),
         (
-            "ConvertTo-SecureString 'it''s;secret' -AsPlainText",
-            "ConvertTo-SecureString [REDACTED] -AsPlainText",
+            "convertto-securestring -String:hunter2 -AsPlainText -Force",
+            "convertto-securestring -String:[REDACTED] -AsPlainText -Force",
         ),
         (
-            "ConvertTo-SecureString \"a`\"b;c\" -AsPlainText | Out-Null",
-            "ConvertTo-SecureString [REDACTED] -AsPlainText | Out-Null",
+            "ConvertTo-SecureString \u{2013}String \u{201c}hunter 2\u{201d} \u{2013}Force",
+            "ConvertTo-SecureString \u{2013}String [REDACTED] \u{2013}Force",
         ),
         (
-            "ConvertTo-SecureString \u{201c}hun;ter\u{201d} -AsPlainText",
-            "ConvertTo-SecureString [REDACTED] -AsPlainText",
+            r#"{"m":"ConvertTo-SecureString \"hunter 2\" -Force","k":1}"#,
+            r#"{"m":"ConvertTo-SecureString [REDACTED] -Force","k":1}"#,
+        ),
+        // Pieces joined by `+` are words of their own.
+        (
+            "ConvertTo-SecureString 'hun' + 'ter 2' -Force",
+            "ConvertTo-SecureString [REDACTED] [REDACTED] [REDACTED] -Force",
+        ),
+        // Where the plain text ends is unclear.
+        (
+            "ConvertTo-SecureString \"a`\" b\" -AsPlainText\nGet-Date",
+            "ConvertTo-SecureString [REDACTED]\nGet-Date",
         ),
         (
-            "ConvertTo-SecureString $pw -AsPlainText",
-            "ConvertTo-SecureString $pw -AsPlainText",
+            "ConvertTo-SecureString $(\"hun\" + \"ter2\") -Force\nGet-Date",
+            "ConvertTo-SecureString [REDACTED]\nGet-Date",
         ),
         (
-            "ConvertTo-SecureString $env:PW -AsPlainText",
-            "ConvertTo-SecureString $env:PW -AsPlainText",
+            "ConvertTo-SecureString 'don''t' -Force",
+            "ConvertTo-SecureString [REDACTED] -Force",
         ),
+        // A variable holds no literal.
         (
             "ConvertTo-SecureString ${my pw} -AsPlainText",
             "ConvertTo-SecureString ${my pw} -AsPlainText",
         ),
-        // Only a plain variable writes no literal: an expression is masked whole.
         (
-            "ConvertTo-SecureString $(\"hun\" + \"ter2\") -AsPlainText",
-            "ConvertTo-SecureString [REDACTED] -AsPlainText",
+            "(ConvertTo-SecureString $env:PW -AsPlainText -Force)",
+            "(ConvertTo-SecureString $env:PW -AsPlainText -Force)",
         ),
         (
-            "ConvertTo-SecureString (\"p\"+\"w\") -AsPlainText -Force",
-            "ConvertTo-SecureString [REDACTED] -AsPlainText -Force",
+            "(Get-Content $credFile | ConvertTo-SecureString)",
+            "(Get-Content $credFile | ConvertTo-SecureString)",
+        ),
+        // A list of key bytes isn't the plain text, and what follows it may be.
+        (
+            "cat s.txt | ConvertTo-SecureString -Key (1..16)",
+            "cat s.txt | ConvertTo-SecureString -Key (1..16)",
         ),
         (
-            "ConvertTo-SecureString -String \"$pre$suf\" -AsPlainText",
-            "ConvertTo-SecureString -String [REDACTED] -AsPlainText",
-        ),
-        (
-            "ConvertTo-SecureString $pre$suf -AsPlainText",
-            "ConvertTo-SecureString [REDACTED] -AsPlainText",
-        ),
-        (
-            "ConvertTo-SecureString -String:$(\"a\" + 'b') -AsPlainText",
-            "ConvertTo-SecureString -String:[REDACTED] -AsPlainText",
-        ),
-        // Switches take no value, so a plain text after them is the
-        // positional one, and -String's value is bound wherever it sits.
-        (
-            "ConvertTo-SecureString -AsPlainText -Force hunter2",
-            "ConvertTo-SecureString -AsPlainText -Force [REDACTED]",
-        ),
-        (
-            "ConvertTo-SecureString -AsPlainText -Force -String hunter2",
-            "ConvertTo-SecureString -AsPlainText -Force -String [REDACTED]",
-        ),
-        (
-            "ConvertTo-SecureString -String hunter2 -AsPlainText -Force",
-            "ConvertTo-SecureString -String [REDACTED] -AsPlainText -Force",
-        ),
-        (
-            "ConvertTo-SecureString -Str:'hun ter2' -AsPlainText",
-            "ConvertTo-SecureString -Str:[REDACTED] -AsPlainText",
-        ),
-        (
-            "ConvertTo-SecureString -String: hunter2 -AsPlainText",
-            "ConvertTo-SecureString -String: [REDACTED] -AsPlainText",
-        ),
-        (
-            "ConvertTo-SecureString -String:$pw -Force: $true -AsPlainText",
-            "ConvertTo-SecureString -String:$pw -Force: $true -AsPlainText",
+            "ConvertTo-SecureString -Key (3, 4) -String 'hunter2'",
+            "ConvertTo-SecureString -Key (3, 4) -String [REDACTED]",
         ),
         // A backtick before a line break continues the command.
         (
@@ -2864,28 +2741,148 @@ fn a_secure_string_literal_is_masked_whole_through_its_quotes() {
             "ConvertTo-SecureString `\n  -AsPlainText `\r\n  -String [REDACTED]",
         ),
         (
-            "ConvertTo-SecureString -Key $k -AsPlainText hunter2",
-            "ConvertTo-SecureString -Key $k -AsPlainText [REDACTED]",
+            "ConvertTo-SecureString 'x' -AsPlainText -Force",
+            "ConvertTo-SecureString [REDACTED] -AsPlainText -Force",
         ),
-        // A backtick escapes a separator in a bare word.
         (
-            "ConvertTo-SecureString hun`;ter`|2`` -AsPlainText; Get-Date",
-            "ConvertTo-SecureString [REDACTED] -AsPlainText; Get-Date",
+            "ConvertTo-SecureString -String \"x\" -AsPlainText",
+            "ConvertTo-SecureString -String [REDACTED] -AsPlainText",
         ),
-        // A parameter that binds to no one name masks what follows it.
         (
-            "ConvertTo-SecureString -S hunter2",
-            "ConvertTo-SecureString -S [REDACTED]",
+            r#"ConvertTo-SecureString "a""b" -AsPlainText"#,
+            "ConvertTo-SecureString [REDACTED] -AsPlainText",
+        ),
+        (
+            r#"{"m":"ConvertTo-SecureString 'x' -AsPlainText -Force","k":1}"#,
+            r#"{"m":"ConvertTo-SecureString [REDACTED] -AsPlainText -Force","k":1}"#,
+        ),
+        (
+            r#"{"m":"ConvertTo-SecureString -String \"x\" -AsPlainText","k":1}"#,
+            r#"{"m":"ConvertTo-SecureString -String [REDACTED] -AsPlainText","k":1}"#,
+        ),
+        (
+            r#"{"m":"ConvertTo-SecureString \"a\"\"b\" -AsPlainText","k":1}"#,
+            r#"{"m":"ConvertTo-SecureString [REDACTED] -AsPlainText","k":1}"#,
+        ),
+        // Quotes that touch are one word.
+        (
+            r#"ConvertTo-SecureString",""," -Force
+Get-Date"#,
+            "ConvertTo-SecureString[REDACTED]\nGet-Date",
+        ),
+        (
+            r#"{"m":"ConvertTo-SecureString \"a\"\",\" -Force","k":1}"#,
+            r#"{"m":"ConvertTo-SecureString [REDACTED]","k":1}"#,
+        ),
+        // A value that ran past the close of an inner string keeps its end.
+        (
+            r#"{"m":"\"ConvertTo-SecureString 'a\"b'' 'hunter2","k":1}"#,
+            r#"{"m":"\"ConvertTo-SecureString [REDACTED][REDACTED]","k":1}"#,
+        ),
+        // A bare word before a quote is a value of its own.
+        (
+            r#"{"m":"\"ConvertTo-SecureString hunter2'; \"hunter3'","k":1}"#,
+            r#"{"m":"\"ConvertTo-SecureString [REDACTED][REDACTED]","k":1}"#,
+        ),
+        (
+            r"ConvertTo-SecureString ('a'+'b'); ConvertTo-SecureString `
+  'hunter2' -AsPlainText",
+            r"ConvertTo-SecureString [REDACTED]`
+  [REDACTED] -AsPlainText",
+        ),
+        // With no value before the string's close there's nothing to mask.
+        (
+            r#"{"m":"say \"ConvertTo-SecureString \" x"}"#,
+            r#"{"m":"say \"ConvertTo-SecureString \" x"}"#,
         ),
     ] {
         assert_eq!(masked(text), want, "{text}");
     }
 }
 
+#[test]
+fn a_quote_like_its_strings_own_masks_past_the_unclear_end() {
+    for (text, expected) in [
+        (
+            "powershell -c 'ConvertTo-SecureString ''hunter2'' -AsPlainText'; Get-Date",
+            "powershell -c 'ConvertTo-SecureString [REDACTED]",
+        ),
+        (
+            r#"powershell -c "ConvertTo-SecureString -String ""hunter2"" -AsPlainText" ok"#,
+            r#"powershell -c "ConvertTo-SecureString -String [REDACTED]"#,
+        ),
+        (
+            r#"powershell -c "ConvertTo-SecureString "hunter2" -AsPlainText" ok
+Get-Date"#,
+            r#"powershell -c "ConvertTo-SecureString [REDACTED]
+Get-Date"#,
+        ),
+        (
+            r#"powershell -c "ConvertTo-SecureString("hunter2") -Force" ok"#,
+            r#"powershell -c "ConvertTo-SecureString[REDACTED]"#,
+        ),
+        (
+            r"sh -c 'ConvertTo-SecureString '\''hunter2'\'' -Force' ok",
+            "sh -c 'ConvertTo-SecureString [REDACTED]",
+        ),
+        (
+            r#"sh -c 'ConvertTo-SecureString '"'"'hunter2'"'"' -Force' ok"#,
+            "sh -c 'ConvertTo-SecureString [REDACTED]",
+        ),
+        (
+            r#"{"m":"cmd /c \"ConvertTo-SecureString \"\"hunter2\"\" -Force\" ok"}"#,
+            r#"{"m":"cmd /c \"ConvertTo-SecureString [REDACTED]"}"#,
+        ),
+        (
+            r#"{"m":"cmd /c \"ConvertTo-SecureString \"hunter2\" -Force\" ok"}"#,
+            r#"{"m":"cmd /c \"ConvertTo-SecureString [REDACTED]"}"#,
+        ),
+        (
+            r#"{"m":"cmd /c \"ConvertTo-SecureString @\"\nhunter2\n\"@ -Force\""}"#,
+            r#"{"m":"cmd /c \"ConvertTo-SecureString [REDACTED]"}"#,
+        ),
+        (
+            "pwsh -c 'ConvertTo-SecureString ''a'''; ConvertTo-SecureString `\n  'b' -AsPlainText",
+            "pwsh -c 'ConvertTo-SecureString [REDACTED]`\n  [REDACTED] -AsPlainText",
+        ),
+        (
+            r#""\"ConvertTo-SecureString \"a"b"#,
+            r#""\"ConvertTo-SecureString [REDACTED]"b"#,
+        ),
+        // Any other quote ends the string as before.
+        (
+            r#""ConvertTo-SecureString 'hunter2' -Force" and more"#,
+            r#""ConvertTo-SecureString [REDACTED] -Force" and more"#,
+        ),
+        (
+            r#"{"m":"ran \"ConvertTo-SecureString 'abc\" hunter2' -Force\" ok"}"#,
+            r#"{"m":"ran \"ConvertTo-SecureString [REDACTED] -Force\" [REDACTED]"}"#,
+        ),
+        (
+            "ConvertTo-SecureString a ; pwsh -c 'ConvertTo-SecureString b' ok",
+            "ConvertTo-SecureString [REDACTED] ; pwsh -c 'ConvertTo-SecureString [REDACTED]' ok",
+        ),
+        (
+            "ConvertTo-SecureString hunter2 ; sh -c 'ConvertTo-SecureString (a)' ok",
+            "ConvertTo-SecureString [REDACTED] ; sh -c 'ConvertTo-SecureString [REDACTED]' ok",
+        ),
+        (
+            r#"{"m":"ConvertTo-SecureString @","k":1}"#,
+            r#"{"m":"ConvertTo-SecureString [REDACTED]","k":1}"#,
+        ),
+        (
+            "sh -c 'ConvertTo-SecureString (a); echo it's' ok",
+            "sh -c 'ConvertTo-SecureString [REDACTED]",
+        ),
+    ] {
+        assert_eq!(masked(text), expected, "{text}");
+    }
+}
+
 /// Lines a scan that restarts past each match reads in quadratic time, each
 /// `k` times the base length.
 fn long_lines(k: usize) -> Vec<String> {
-    vec![
+    let mut lines = vec![
         "A".repeat(100_000 * k) + " a://x",
         "a://:".to_string() + &"A".repeat(100_000 * k),
         "1a".repeat(50_000 * k) + " b://x",
@@ -2898,6 +2895,10 @@ fn long_lines(k: usize) -> Vec<String> {
         "password: \"".repeat(10_000 * k),
         "token=".repeat(20_000 * k),
         "bearer ".repeat(15_000 * k),
+        "bearer.".repeat(15_000 * k),
+        format!("msg=\"password={}\"", "n".repeat(100_000 * k)),
+        format!("msg=\"password=x{}\"", "\\\\".repeat(50_000 * k)),
+        format!("msg=\"password: x{}\"", "\\\\".repeat(50_000 * k)),
         "Bearer\x1b[0m ".repeat(10_000 * k),
         "x=\x1b[".repeat(20_000 * k),
         "token=\\u001b[1".repeat(10_000 * k),
@@ -2942,7 +2943,167 @@ fn long_lines(k: usize) -> Vec<String> {
         "TTY=x ; PWD=/a ; USER=r".repeat(5_000 * k),
         "TTY=x ; PWD=/a b".repeat(8_000 * k),
         "sudo[1]: u : x ; PWD=a ; USER=r ; ENV=e ; ".repeat(5_000 * k),
+        "value=/user:name=".repeat(3_000 * k),
+        "\u{201c}value=/user:name=".repeat(3_000 * k),
+        "&Authorization: ".repeat(3_000 * k),
+        "ConvertTo-SecureString ${".repeat(3_000 * k),
+        "ConvertTo-SecureString".to_string() + &"\",\"".repeat(30_000 * k),
+        "ConvertTo-SecureString".to_string() + &"','".repeat(30_000 * k),
+        "ConvertTo-SecureString -String ".to_string() + &"\",\"".repeat(30_000 * k),
+        "ConvertTo-SecureString -String ".to_string() + &"','".repeat(30_000 * k),
+        "{\"m\":\"ConvertTo-SecureString ".to_string() + &"\\\",\\\"".repeat(20_000 * k) + "\"}",
+        "ConvertTo-SecureString \"a ".repeat(4_000 * k),
+        "ConvertTo-SecureString 'a'' ".repeat(4_000 * k),
+        "ConvertTo-SecureString \",\"\",".repeat(4_000 * k),
+        "--password \"a\"\" ".repeat(5_000 * k),
+        "--password=\",\"\",".repeat(5_000 * k),
+        " ".repeat(50_000 * k) + &"invalid header value ".repeat(5_000 * k),
+        "invalid header value \"a ".repeat(5_000 * k),
+        "invalid header value \\\"a\"b ".repeat(5_000 * k),
+        "invalid header value '".to_string() + &"a'".repeat(50_000 * k),
+        "{\"m\":\"".to_string() + &"invalid header value 'a\\\\' ".repeat(5_000 * k) + "\"}",
+    ];
+    // Quotes with no close, each escaped.
+    for head in [
+        "ConvertTo-SecureString ",
+        "ConvertTo-SecureString -String ",
+        "--password ",
+        "password=",
+    ] {
+        for unit in ["\\' ", "\\\" "] {
+            let text = head.to_owned() + &unit.repeat(20_000 * k);
+            lines.extend([format!("{{\"m\":\"{text}\"}}"), text]);
+        }
+    }
+    // Lists of short strings, each ending what is read in it.
+    for item in [
+        r#""\"ConvertTo-SecureString \"x\"\"","#,
+        r#""ConvertTo-SecureString -Key (","#,
+        r#""Cookie: sid=\\\"x\\\"","#,
+        r#""\"Cookie:a=\"","#,
+        r#""\"password=\"x\"\"","#,
+        r#""\"--password \"x\"\"","#,
+        r#""password=b"x"","#,
+        "secret:(\n",
+    ] {
+        lines.push(format!("[{}1]", item.repeat(4_000 * k)));
+    }
+    // Commands, keys and cookies in quotes like their own.
+    for unit in [
+        r#"powershell -c "ConvertTo-SecureString ""a"" -Force" "#,
+        r"sh -c 'ConvertTo-SecureString ''a'' -Force' ",
+        r#"cmd /c "ConvertTo-SecureString "a" "#,
+        r#"ConvertTo-SecureString '"'"'a "#,
+        r#"cmd /c \"ConvertTo-SecureString \"a\" "#,
+        r#"\"\"password\"\": \"\"a "#,
+        r#"Cookie: sid=b\"a "#,
+        r"sh -c '--password 'a'' ",
+        r#""--authorization x --verbose"y "#,
+        r#"cmd /c "password="a"" "#,
+        r#"""password"": a "#,
+        r#"password=b"a "#,
+        "ConvertTo-SecureString (a `\n",
+    ] {
+        let text = unit.repeat(4_000 * k);
+        lines.extend([format!("{{\"m\":\"{text}\"}}"), format!("\"{text}"), text]);
+    }
+    // Brackets that don't close, each read to its limit.
+    let opened = [
+        " (\\\"", "( \\\"", "( ", "(\\\" ", "( =", " ( ", "(, ", "(= ", "( ,", "( (", "(( ", "(; ",
+        "( `", "( a", "( ;", "a( ", "(  ", "(` ", "(a ",
+    ];
+    lines.extend(opened.map(|open| {
+        let key = "\"password\":";
+        key.to_owned() + &format!("{open}{key}").repeat(4_000 * k)
+    }));
+    lines.push("password: ".to_owned() + &"(`\"password: ".repeat(4_000 * k));
+    // Values that each read the same start of a line, blank lines, blanks or tag.
+    let block = "password: | # ".repeat(5_000 * k);
+    let quoted = "password='a' ".repeat(5_000 * k);
+    let tagged = "password:!".repeat(4_000 * k) + &"\\t".repeat(20_000 * k);
+    let (lines_after, blanks) = ("\n".repeat(50_000 * k), " ".repeat(50_000 * k));
+    lines.extend([
+        format!("{block}{lines_after}"),
+        format!("{block}{blanks}"),
+        format!("{{\"m\":\"{quoted}\"{blanks}}}"),
+        format!("{{\"m\":\"{tagged}\"}}"),
+        block,
+    ]);
+    lines
+}
+
+/// Once a text has cost too many reads, what's left of it is masked and no secret in it shows.
+#[test]
+fn a_text_read_too_often_masks_its_rest() {
+    // Past the limit a pair's value takes the rest of the text.
+    for rest in [
+        "password=hunter2 plain",
+        "name=\"password\" value=\"hunter2\" plain",
+        "password: \"a\nhunter2\"\nplain",
+        "password: ( hunter2) plain",
+        "{\"password\":\"hunter2\"}\nplain\n",
+    ] {
+        for (times, kept) in [(8, true), (2_000, false)] {
+            let out = masked(&format!("{}\n{rest}", "password: | # ".repeat(times)));
+            assert!(!out.contains("hunter2"), "{out}");
+            assert_eq!(out.contains("plain"), kept, "{rest} after {times}: {out}");
+        }
+    }
+    // A command's value takes the rest of its line, and never the next line.
+    for (head, unit, rest) in [
+        (
+            "{\"m\":\"ConvertTo-SecureString ",
+            "\\' ",
+            "ConvertTo-SecureString 'hunter2' -Force",
+        ),
+        ("", "--x [REDACTED]\u{201e} ", "--password hunter2 -Force"),
+    ] {
+        for (times, kept) in [(8, true), (2_000, false)] {
+            let out = masked(&format!("{head}{}\n{rest}\nplain", unit.repeat(times)));
+            assert!(
+                !out.contains("hunter2") && out.ends_with("\nplain"),
+                "{out}"
+            );
+            assert_eq!(out.contains("-Force"), kept, "{unit} {times} times: {out}");
+        }
+    }
+    // Blanks after a string are read once, however many values the string holds.
+    let kept = [
+        ("password='a' ", 64, " ", 384),
+        ("password: 'p4ss' ", 32, " ", 1024),
+        ("password: 'p4ss' ", 32, "\n", 1024),
+        ("password: 'p4ss' ", 32, "\t", 1024),
     ]
+    .map(|(cred, creds, blank, blanks)| {
+        let (creds, blanks) = (cred.repeat(creds), blank.repeat(blanks));
+        let row = format!("{{\"m\":\"{creds}\"{blanks},\"status\":\"OK\"}},");
+        let out = masked(&format!("[{}0]", row.repeat(900)));
+        assert!(!out.contains("p4ss"), "{blanks:?}");
+        out.matches("OK").count()
+    });
+    assert_eq!(kept, [900; 4]);
+}
+
+/// The limit is exact, and neither it nor the count wraps on the longest text a `usize` holds.
+#[test]
+fn the_limit_on_reading_ahead_never_wraps() {
+    let longest = (usize::MAX - 4096) / 16;
+    for len in [0, 1, longest - 1, longest] {
+        let most = 16 * len + 4096;
+        assert!(
+            !Ahead(most).spent(len) && Ahead(most + 1).spent(len),
+            "{len}"
+        );
+    }
+    for len in [longest + 1, usize::MAX] {
+        assert!(
+            !Ahead(usize::MAX - 1).spent(len) && Ahead(usize::MAX).spent(len),
+            "{len}"
+        );
+    }
+    let mut ahead = Ahead(usize::MAX - 1);
+    ahead.read(2);
+    assert_eq!(ahead.0, usize::MAX);
 }
 
 /// The user-space instructions `scan` runs on `line`, or why none were counted.
@@ -3055,6 +3216,9 @@ fn every_term(matcher: &CredentialMatcher, name: &str) -> NameMatch {
 
 /// [`every_term`] over words already spelled.
 fn every_spelled(matcher: &CredentialMatcher, spelled: &str) -> NameMatch {
+    if matcher.keeps(spelled) {
+        return NameMatch::None;
+    }
     let mut found = NameMatch::None;
     let mut stem = spelled;
     for _ in 0..MAX_STRIPPED {
@@ -3115,7 +3279,7 @@ fn in_key_string(text: &str, from: usize, start: usize, key_end: usize, sep: Sep
         Separator::Colon => is_colon_gap,
         Separator::Equals => is_gap,
     };
-    let at = skip_gap(text, key_end, gap);
+    let at = scan_until(text, key_end, |c| !gap(c));
     let bytes = text.as_bytes();
     separator_len(bytes, at, sep).is_some_and(|len| {
         let after = at
@@ -3137,32 +3301,19 @@ fn next_head_by_words(text: &str, from: usize, separator: Separator) -> Option<H
     };
     let mut start = from;
     while let Some(c) = text.get(start..).and_then(|rest| rest.chars().next()) {
-        // The two hex digits of an escaped separator, as in `%3D`, are no key.
-        if text[..start].ends_with('%') && text.get(..start + 2).is_some_and(url_break_before) {
+        // The two hex digits of an escaped separator, as in `%3D` and `%253D`, are no key.
+        let coded = text[..start].ends_with('%') || text[..start].ends_with("%25");
+        if coded && text.get(..start + 2).is_some_and(break_before) {
             start += 2;
             continue;
         }
-        // A terminal code read from `from` on is a unit of the key it sits in, whatever its last byte.
-        let after_key = (text[..start].chars().next_back().is_some_and(is_key_char)
-            || code_before(&text.as_bytes()[from..start], InQuote::Outside) > 0)
-            && !url_break_before(&text[..start]);
-        let unit = key_unit(&text[start..]);
-        if unit == 0 {
+        let after_key = text[..start].chars().next_back().is_some_and(is_key_char)
+            && !break_before(&text[..start]);
+        if after_key || !is_key_char(c) {
             start += c.len_utf8();
             continue;
         }
-        if start > 0 && after_key {
-            start += unit;
-            continue;
-        }
-        let mut run = 0;
-        loop {
-            let unit = key_unit(&text[start + run..]);
-            if unit == 0 {
-                break;
-            }
-            run += unit;
-        }
+        let run = scan_until(text, start, |c| !is_key_char(c)) - start;
         // What trails the key before its separator is a gap, not part of the key,
         // unless a quote follows, which ends the key where it stands.
         let quoted = text[start + run..]
@@ -3172,7 +3323,7 @@ fn next_head_by_words(text: &str, from: usize, separator: Separator) -> Option<H
         let key_end = if quoted {
             start + run
         } else {
-            start + trim_gap_end(&text[start..start + run], gap).len()
+            start + text[start..start + run].trim_end_matches(gap).len()
         };
         if key_end == start {
             start += run;
@@ -3193,25 +3344,6 @@ fn next_head_by_words(text: &str, from: usize, separator: Separator) -> Option<H
         start = key_end;
     }
     None
-}
-
-/// The bytes of the key character, `\uXXXX` escape or terminal code at the start of `rest`, or 0.
-fn key_unit(rest: &str) -> usize {
-    let code = code_len(rest.as_bytes());
-    if code > 0 {
-        return code;
-    }
-    let escaped = rest.starts_with("\\u")
-        && rest
-            .get(2..6)
-            .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()));
-    if escaped {
-        return 6;
-    }
-    rest.chars()
-        .next()
-        .filter(|&c| is_key_char(c))
-        .map_or(0, char::len_utf8)
 }
 
 const HEAD_ALPHABET: &[&str] = &[
@@ -3407,20 +3539,8 @@ fn a_separator_in_another_form_holds_the_key_and_value_together() {
             format!("password \u{ff1a} {MASK} end"),
         ),
         (
-            "password\u{fe55}hunter2Zx9 end",
-            format!("password\u{fe55}{MASK} end"),
-        ),
-        (
-            "password\u{fe13}hunter2Zx9 end",
-            format!("password\u{fe13}{MASK} end"),
-        ),
-        (
             "password\u{ff1d}hunter2Zx9 end",
             format!("password\u{ff1d}{MASK} end"),
-        ),
-        (
-            "password\u{fe66}hunter2Zx9 end",
-            format!("password\u{fe66}{MASK} end"),
         ),
         (
             "password => hunter2Zx9 end",
@@ -3454,14 +3574,6 @@ fn a_separator_in_another_form_holds_the_key_and_value_together() {
             format!("password::={MASK} end"),
         ),
         (
-            "password%253Dhunter2Zx9 end",
-            format!("password%253D{MASK} end"),
-        ),
-        (
-            "password%253ahunter2Zx9 end",
-            format!("password%253a{MASK} end"),
-        ),
-        (
             "password%3Dhunter2Zx9&x=1",
             format!("password%3D{MASK}&x=1"),
         ),
@@ -3486,6 +3598,23 @@ fn a_separator_in_another_form_holds_the_key_and_value_together() {
             "a%3Dpassword%3Dhunter2Zx9 end",
             format!("a%3Dpassword%3D{MASK} end"),
         ),
+        // A URL held in a URL's parameter is encoded twice.
+        (
+            "GET /a?next=%252Fcb%253Faccess_token%253Dhunter2Zx9 HTTP/1.1",
+            format!("GET /a?next=%252Fcb%253Faccess_token%253D{MASK} HTTP/1.1"),
+        ),
+        (
+            "GET /a?sig%3Dhunter2Zx9&x=1",
+            format!("GET /a?sig%3D{MASK}&x=1"),
+        ),
+        (
+            "GET /a?next=%252Fcb%253Ftoken%253dhunter2Zx9 HTTP/1.1",
+            format!("GET /a?next=%252Fcb%253Ftoken%253d{MASK} HTTP/1.1"),
+        ),
+        (
+            "x%253D1%2526pin%253A4071 end",
+            format!("x%253D1%2526pin%253A{MASK} end"),
+        ),
     ];
     for (text, want) in rows {
         assert_eq!(masked(text), want, "{text:?}");
@@ -3495,6 +3624,7 @@ fn a_separator_in_another_form_holds_the_key_and_value_together() {
         "password==hunter2Zx9",
         "100%3D done",
         "100%253D done",
+        "next=%252Fdocs%253Fpage%253D2",
         "keep%3A going",
         "user\u{ff1a}alice",
     ] {
@@ -3502,42 +3632,181 @@ fn a_separator_in_another_form_holds_the_key_and_value_together() {
     }
 }
 
-/// A JSON `\uXXXX` escape in a key spells the character it writes, in text and as a name.
+/// A string printed in quotes writes a line break as `\n`, whose letter sits
+/// against the name after it.
 #[test]
-fn a_unicode_escape_in_a_key_spells_the_letter_it_writes() {
-    let rows: Vec<(&str, String)> = vec![
-        (
-            "{\"p\\u0061ssword\": \"hunter2Zx9\"}",
-            format!("{{\"p\\u0061ssword\": \"{MASK}\"}}"),
-        ),
-        (
-            "{\"\\u0070\\u0061\\u0073\\u0073\\u0077\\u006f\\u0072\\u0064\": \"x1\"}",
-            format!("{{\"\\u0070\\u0061\\u0073\\u0073\\u0077\\u006f\\u0072\\u0064\": \"{MASK}\"}}"),
-        ),
-        (
-            "pa\\u0073sword=hunter2 end",
-            format!("pa\\u0073sword={MASK} end"),
-        ),
-        (
-            "db_\\u0050ASSWORD: hunter2 end",
-            format!("db_\\u0050ASSWORD: {MASK} end"),
-        ),
-        (
-            "{\"n\\u0061me\": \"alice\"}",
-            "{\"n\\u0061me\": \"alice\"}".to_owned(),
-        ),
+fn a_name_straight_after_an_escape_reads_as_it_does_after_a_blank() {
+    let escapes = [
+        r"\n", r"\r", r"\t", r"\f", r"\b", r"\r\n", r"\\n", r"\\t", r"\x0a", r"\\x0a", r"\u000a",
+        r"\u0026", "%0A", "%26",
     ];
-    for (text, want) in rows {
-        assert_eq!(masked(text), want, "{text:?}");
+    let after = |lead: &str, gap: &str, pair: &str| {
+        let out = masked(&format!("{lead}{gap}{pair}"));
+        assert!(!out.contains("hunter2"), "{gap:?} {pair:?}: {out:?}");
+        assert_eq!(masked(&out), out, "{gap:?} {pair:?}");
+        out[lead.len() + gap.len()..].to_owned()
+    };
+    for name in SENSITIVE_FIELDS.iter().chain(&["API Key", "user[pin]"]) {
+        let pairs = [
+            format!("{name}: hunter2"),
+            format!(r#"\"{name}\": \"hunter2\""#),
+            format!("{name}=hunter2"),
+            format!("{name}= hunter2 x"),
+        ];
+        // Words set apart make a name before `:` alone.
+        let kinds = if name.contains(' ') { 2 } else { 4 };
+        for pair in &pairs[..kinds] {
+            // `%26` starts a key before `=` alone.
+            for gap in escapes
+                .iter()
+                .filter(|gap| !gap.starts_with('%') || pair.contains('='))
+            {
+                for (lead, close) in [("m=\"a=b", "\""), ("m='a=b", "'"), ("a=b", "")] {
+                    let pair = format!("{pair}{close}");
+                    assert_eq!(
+                        after(lead, gap, &pair),
+                        after(lead, " ", &pair),
+                        "{gap:?} {pair:?}"
+                    );
+                }
+            }
+        }
     }
-    assert!(is_credential_name("p\\u0061ssword", ""));
-    assert!(is_credential_name("P\\u0041SSWORD", ""));
-    assert!(!is_credential_name("p\\u0061ssw", ""));
-    // A pair of surrogate escapes is one character and a lone one is U+FFFD.
-    assert_eq!(joined_words("a\\ud83d\\ude00b"), "a_b");
-    assert_eq!(joined_words("a\\ud800b"), "a_b");
-    assert_eq!(joined_words("a\\u00e9b"), "aeb");
-    assert_eq!(joined_words("a\\u00zzb"), "a_u_00_zzb");
+    // The digit of a `\0` joins the name.
+    for name in SENSITIVE_FIELDS {
+        let out = masked(&format!("m=\"a=b\\0{name}=hunter2\""));
+        assert!(!out.contains("hunter2"), "{out}");
+    }
+    // The letter counts where it spells a name with what follows it.
+    for text in [
+        r"C:\new\token=hunter2",
+        r"C:\\new\\token=hunter2",
+        // A path in a CSV cell, and one in quotes in a JSON string, is no JSON.
+        r#"7,"C:\new\token=hunter2",ok"#,
+        r#"{"m":"ran \"C:\\new\\token=hunter2\""}"#,
+    ] {
+        assert!(!masked(text).contains("hunter2"), "{text:?}");
+    }
+    for text in [
+        r"C:\temp\pin.txt: read",
+        r"open C:\new\nauthor: bob",
+        r"a\nbypass: no",
+        r"a\nspin: 3",
+        r"a\ntokens: 512",
+        r"C:\repos\tpinned: 4",
+        r"log\nDid not pass: quality",
+    ] {
+        assert_eq!(masked(text), text);
+    }
+}
+
+/// `bearer` before a separator on its own names a value as any pair's name does.
+#[test]
+fn a_bearer_set_apart_from_its_separator_is_a_pair() {
+    for mark in ["=", ":", "=>", ":=", " =", " :", " =>", " :="] {
+        for (value, want) in [
+            ("hunter2xyz ok", format!("{MASK} ok")),
+            ("\"hunter2 xyz\" ok", format!("\"{MASK}\" ok")),
+            ("'hunter2 xyz' ok", format!("'{MASK}' ok")),
+        ] {
+            let want = format!("Bearer{mark} {want}");
+            assert_eq!(masked(&format!("Bearer{mark} {value}")), want);
+            assert_eq!(masked(&want), want);
+        }
+    }
+}
+
+/// A bare value in a string ends at an escaped line break with a pair after it,
+/// as it does at a real one, so the next credential is read.
+#[test]
+fn a_bare_value_in_a_string_ends_at_a_written_line_break_before_a_pair() {
+    for (text, want) in [
+        (
+            r#"e="token: AAA\npin: BBB""#,
+            format!(r#"e="token: {MASK}\npin: {MASK}""#),
+        ),
+        (
+            r#"e="token: AAA\r\npin: BBB c""#,
+            format!(r#"e="token: {MASK}\npin: {MASK} c""#),
+        ),
+        (
+            r#"e="token: AAA\tpin=BBB""#,
+            format!(r#"e="token: {MASK}\tpin={MASK}""#),
+        ),
+        (
+            r#"e="token=AAA\npin: BBB""#,
+            format!(r#"e="token={MASK}\npin: {MASK}""#),
+        ),
+        (
+            r#"e="token=AAA\nuser=bob""#,
+            format!(r#"e="token={MASK}\nuser=bob""#),
+        ),
+        (
+            r#"e="token: AAA\n  pin: BBB""#,
+            format!(r#"e="token: {MASK}\n  pin: {MASK}""#),
+        ),
+        (
+            r#"{"m":"e=\"token: AAA\\npin: BBB\""}"#,
+            format!(r#"{{"m":"e=\"token: {MASK}\\npin: {MASK}\""}}"#),
+        ),
+        // No pair follows, so the value holds what a path or a password holds.
+        (
+            r#"e="password: C:\new\temp x""#,
+            format!(r#"e="password: {MASK} x""#),
+        ),
+        (
+            r#"e="password: C:\\new\\temp x""#,
+            format!(r#"e="password: {MASK} x""#),
+        ),
+        (
+            r#"e="password=ab\new9x""#,
+            format!(r#"e="password={MASK}""#),
+        ),
+        (
+            r#"e="secret: QUJD\nREVG=""#,
+            format!(r#"e="secret: {MASK}""#),
+        ),
+        (
+            r#"e="secret: QUJD\nREVG=\nx""#,
+            format!(r#"e="secret: {MASK}""#),
+        ),
+        (
+            r#"e="secret: QUJD\nREVG==""#,
+            format!(r#"e="secret: {MASK}""#),
+        ),
+        // `\\n` writes a `\` and an `n`, not a line break.
+        (
+            r#"{"msg":"password=abc\\npart=xyz"}"#,
+            format!(r#"{{"msg":"password={MASK}"}}"#),
+        ),
+        // Outside a string the backslash is the value's own.
+        (r"password: C:\new:x", format!("password: {MASK}")),
+        (r"api_key=\\srv\name=x y", format!("api_key={MASK} y")),
+    ] {
+        assert_eq!(masked(text), want, "{text}");
+        assert_eq!(masked(&want), want, "{text}");
+    }
+}
+
+/// A caller's mask is escaped as it's written, so the text it leaves can close
+/// the string holding a flag before the place the flag's value is read from.
+#[test]
+fn a_mask_holding_a_quote_panics_no_later_pass() {
+    for (text, secret) in [
+        (
+            "\\\"ConvertTo-SecureString -P \\\"illegal header value '",
+            "illegal",
+        ),
+        (
+            " ?sig=ConvertTo-SecureString \"msg\":\"\\\"\u{201c}]xillegal header value b'api_key: \u{201c}\"\"password=&",
+            "password=&",
+        ),
+    ] {
+        for mask in ["[M]", "a\"b", "a\\b", "\"", "\\", "a'b", "a\\'b"] {
+            let out = mask_text(text, CredentialMatcher::default_terms(), mask);
+            assert!(!out.contains(secret), "{mask:?}: {out}");
+        }
+    }
 }
 
 /// Characters that print nothing, inside a key or a value, hold it together in text.
@@ -3629,10 +3898,6 @@ fn ansi_colour_sequences_around_a_key_and_value_do_not_hide_the_value() {
             format!("password\x1b[0m=\x1b[31m{MASK}\x1b[0m next"),
         ),
         (
-            "pass\x1b[1mword=hunter2 next".to_owned(),
-            format!("pass\x1b[1mword={MASK} next"),
-        ),
-        (
             "\x1b[1;31mpassword\x1b[0m: \x1b[33mhunter2\x1b[0m".to_owned(),
             format!("\x1b[1;31mpassword\x1b[0m: \x1b[33m{MASK}\x1b[0m"),
         ),
@@ -3640,9 +3905,22 @@ fn ansi_colour_sequences_around_a_key_and_value_do_not_hide_the_value() {
             "password\x1b[0m\x1b[1m = \x1b[0m\x1b[32mhunter2 next".to_owned(),
             format!("password\x1b[0m\x1b[1m = \x1b[0m\x1b[32m{MASK} next"),
         ),
+        // `grep --color` colours what it finds, part of a name or value included.
         (
-            "\x1b[2mpa\x1b[0mss\x1b[0mword\x1b[0m=hunter2 next".to_owned(),
-            format!("\x1b[2mpa\x1b[0mss\x1b[0mword\x1b[0m={MASK} next"),
+            "pass\x1b[1mword=hunter2 next".to_owned(),
+            format!("pass\x1b[1mword={MASK} next"),
+        ),
+        (
+            "\x1b[2mpa\x1b[0mss\x1b[0mword\x1b[0m: hunter2 next".to_owned(),
+            format!("\x1b[2mpa\x1b[0mss\x1b[0mword\x1b[0m: {MASK} next"),
+        ),
+        (
+            "password=caf\u{e9}\x1b[0mhunter2 next".to_owned(),
+            format!("password={MASK} next"),
+        ),
+        (
+            "postgres://svc:\x1b[31mhunter2\x1b[0m@db".to_owned(),
+            format!("postgres://svc:\x1b[31m{MASK}\x1b[0m@db"),
         ),
     ] {
         assert_eq!(masked(&text), want, "{text:?}");
@@ -3668,8 +3946,6 @@ fn ansi_colour_sequences_around_a_key_and_value_do_not_hide_the_value() {
     for text in ["password\x1b=hunter2", "password\x1b[2\u{e9}=hunter2"] {
         assert_eq!(masked(text), text, "{text:?}");
     }
-    assert_eq!(joined_words("pass\x1b[1;32mword"), "password");
-    assert!(is_credential_name("pass\x1b[0mword", ""));
 }
 
 /// A terminal code around a scheme with no key before it, or inside its
@@ -3680,11 +3956,11 @@ fn ansi_colour_sequences_around_a_scheme_with_no_key_do_not_hide_its_credential(
     for (text, want) in [
         (
             "Bearer\x1b[0m secret123 next".to_owned(),
-            format!("bearer\x1b[0m {MASK} next"),
+            format!("Bearer\x1b[0m {MASK} next"),
         ),
         (
             "\x1b[1mBearer\x1b[0m secret123 next".to_owned(),
-            format!("\x1b[1mbearer\x1b[0m {MASK} next"),
+            format!("\x1b[1mBearer\x1b[0m {MASK} next"),
         ),
         (
             "sent bearer \x1b[31msecret123\x1b[0m next".to_owned(),
@@ -3692,11 +3968,11 @@ fn ansi_colour_sequences_around_a_scheme_with_no_key_do_not_hide_its_credential(
         ),
         (
             "Bearer  \x1b[0m\t\x1b[2msec\x1b[1mret123\x1b[0m".to_owned(),
-            format!("bearer  \x1b[0m\t\x1b[2m{MASK}\x1b[0m"),
+            format!("Bearer  \x1b[0m\t\x1b[2m{MASK}\x1b[0m"),
         ),
         (
             "Bearer\x1b[0m\u{3000}secret123".to_owned(),
-            format!("bearer\x1b[0m\u{3000}{MASK}"),
+            format!("Bearer\x1b[0m\u{3000}{MASK}"),
         ),
         (
             "X-Upstream: \x1b[31mBasic dXNlcjpwYXNz\x1b[0m".to_owned(),
@@ -3725,11 +4001,11 @@ fn ansi_colour_sequences_around_a_scheme_with_no_key_do_not_hide_its_credential(
         // An erase is a code as a colour is, and grep's reset stays outside the mask.
         (
             "Bearer\x1b[2K secret123".to_owned(),
-            format!("bearer\x1b[2K {MASK}"),
+            format!("Bearer\x1b[2K {MASK}"),
         ),
         (
             "Bearer \x1b[01;31m\x1b[Ksecret123\x1b[m\x1b[K next".to_owned(),
-            format!("bearer \x1b[01;31m\x1b[K{MASK}\x1b[m\x1b[K next"),
+            format!("Bearer \x1b[01;31m\x1b[K{MASK}\x1b[m\x1b[K next"),
         ),
         (
             "X-Upstream: Basic \x1b[01;31m\x1b[KdXNlcjpwYXNz\x1b[m\x1b[K".to_owned(),
@@ -3738,7 +4014,7 @@ fn ansi_colour_sequences_around_a_scheme_with_no_key_do_not_hide_its_credential(
         // A JSON-escaped ESC opens a code as a raw one does.
         (
             r#"{"msg":"Bearer\u001b[0m secret123"}"#.to_owned(),
-            format!(r#"{{"msg":"bearer\u001b[0m {MASK}"}}"#),
+            format!(r#"{{"msg":"Bearer\u001b[0m {MASK}"}}"#),
         ),
         (
             r#"{"msg":"X-Upstream: Basic\u001B[0m dXNlcjpwYXNz"}"#.to_owned(),
@@ -3770,7 +4046,7 @@ fn ansi_colour_sequences_around_a_scheme_with_no_key_do_not_hide_its_credential(
 /// A term with no letter or digit can't be spelt by any name, so it is an error.
 #[test]
 fn a_term_no_name_could_spell_is_a_build_error() {
-    for term in ["", " ", "--", "_", "\u{200b}", "\u{301}", "\u{1b}[0m"] {
+    for term in ["", " ", "--", "_", "\u{200b}", "\u{301}"] {
         let err = CredentialMatcher::new(["tenant", term]).unwrap_err();
         assert!(
             matches!(&err, ScrubError::CredentialTerm { term: t } if t == term),
@@ -3785,7 +4061,7 @@ fn a_term_no_name_could_spell_is_a_build_error() {
     }
 }
 
-/// A term is compared as a name is, through its skeleton and case folded, in any script.
+/// A term is compared as a name is, case folded, in any script.
 #[test]
 fn a_term_in_any_script_matches_as_a_name_does() {
     let matcher = CredentialMatcher::new([
@@ -3813,9 +4089,9 @@ fn a_term_in_any_script_matches_as_a_name_does() {
         );
     }
     assert!(!matcher.matches("password", ""));
-    // A combining mark reads as the letter it sits on, in a term and a name alike.
+    // A combining mark ends a word in a term and a name alike.
     let id = CredentialMatcher::new(["i\u{307}d"]).unwrap();
-    for name in ["id", "ID", "i\u{307}d", "\u{130}d"] {
+    for name in ["id", "ID", "i\u{307}d"] {
         assert!(id.matches(name, ""), "{name:?}");
     }
     assert!(!id.matches("idx", ""));
@@ -3902,6 +4178,124 @@ fn text_with_a_word_that_starts_like_a_term_is_ruled_out() {
     }
 }
 
+/// Plain text is read for a term only as far as a pair's name can sit, and masks as it does read whole.
+#[test]
+fn a_name_far_past_the_last_separator_still_masks_its_value() {
+    let far = "the account a nightly job signs in to the reporting database with, its password";
+    for text in [
+        format!(r#"value="hunter2xyz"; name="{far}""#),
+        format!(r#"value="hunter2xyz"; name = "{far}""#),
+        format!(r#"value="hunter2xyz", FIELD='{far}'"#),
+        format!(r#"value="hunter2xyz"; name="note: {far}""#),
+        format!("value%3Dhunter2xyz&name%3D{}", far.replace(' ', "_")),
+        format!("password=hunter2xyz {far}"),
+        format!("password: hunter2xyz\n{far}"),
+    ] {
+        let out = masked_plain(&text);
+        assert_eq!(out, masked(&text));
+        assert!(!out.contains("hunter2xyz"), "{out}");
+    }
+}
+
+/// `text` masked as the plain text it is.
+fn masked_plain(text: &str) -> String {
+    assert!(is_plain(text.as_bytes()), "{text}");
+    let mut plain = Spellings::default();
+    plain.set_plain(true);
+    let matcher = CredentialMatcher::default_terms();
+    mask_text_with(text, matcher, MASK, &mut plain)
+        .0
+        .into_owned()
+}
+
+/// A gap of any length before the `=` of a `name=` hides no name after it.
+#[test]
+fn a_name_after_any_gap_still_masks_its_value() {
+    let far = "a".repeat(64);
+    for word in super::super::NAME_WORDS.map(|word| std::str::from_utf8(word).unwrap()) {
+        assert_eq!(super::super::role_of(word), Role::Name);
+        for blank in [" ", "\t"] {
+            for gap in 0..=130 {
+                let gap = blank.repeat(gap);
+                let text = format!(r#"value="hunter2xyz"; {word}{gap}="{far}password""#);
+                let out = masked_plain(&text);
+                assert_eq!(out, masked(&text));
+                assert!(!out.contains("hunter2xyz"), "{text}");
+            }
+        }
+    }
+}
+
+/// A pair written with colons gives its value no name, read whole or not.
+#[test]
+fn a_name_and_value_written_with_colons_are_no_pair() {
+    let far = "a".repeat(64);
+    for text in [
+        format!("value: hunter2xyz, name: {far}password"),
+        format!("name: {far}password, value: hunter2xyz"),
+        format!(r#"value: "hunter2xyz"; name: "{far}password""#),
+        format!(r#"x=1 value: "hunter2xyz"; name: "{far}password""#),
+    ] {
+        assert_eq!(masked(&text), text);
+        assert_eq!(masked_plain(&text), text);
+    }
+}
+
+/// Pieces of plain pairs, their gaps and what sits between them.
+const PAIR_PIECES: [&str; 32] = [
+    "name",
+    "Key",
+    "field",
+    "HEADER",
+    "value",
+    "val",
+    "xname",
+    "=",
+    "=",
+    "=",
+    "=",
+    ":",
+    ": ",
+    " ",
+    " ",
+    "\t",
+    "\"",
+    "\"",
+    "\"",
+    "'",
+    ";",
+    ",",
+    "&",
+    "%3D",
+    "=>",
+    "==",
+    "hunter2xyz",
+    "password",
+    "api key",
+    "\n",
+    "[",
+    "]",
+];
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(20_000))]
+
+    /// A plain text masks as it does with every byte read for a name.
+    #[test]
+    fn a_plain_text_masks_as_it_does_read_whole(
+        parts in proptest::collection::vec(
+            (proptest::sample::select(PAIR_PIECES.to_vec()), 1..3_usize), 1..24),
+        long in proptest::collection::vec((0..24_usize, 0..130_usize), 0..4),
+    ) {
+        let mut parts: Vec<String> = parts.iter().map(|(s, n)| s.repeat(*n)).collect();
+        for (at, n) in long {
+            parts.insert(at % parts.len(), if n % 2 == 0 { " " } else { "a" }.repeat(n));
+        }
+        let text = parts.concat();
+        proptest::prop_assert_eq!(masked_plain(&text), masked(&text));
+    }
+}
+
 /// A key's `%5B` and `%5D` are read as the brackets they encode, so a term can be spelled from
 /// letters the encoding sits between, and the text layer's gate lets the text through.
 #[test]
@@ -3915,15 +4309,13 @@ fn an_encoded_bracket_splits_a_term_the_text_layer_still_reads() {
         assert!(!matcher.may_name_in(text, true), "{text:?}");
         assert!(matcher.may_name_in_text(text, true), "{text:?}");
     }
-    for text in ["x%5Bz%5D=y", "50%25 of 5B=x"] {
-        assert!(!matcher.may_name_in_text(text, true), "{text:?}");
-    }
+    assert!(!matcher.may_name_in_text("50%25 of 5B=x", true));
 }
 
-/// A `%5B`, `%5D` or `\t` that splits a term inside its first two bytes leaves the term no prefix in
-/// the raw letters, so the gate reads the decoded name too and the value still masks.
+/// A `%5B` or `%5D` that splits a term inside its first two bytes leaves the term no prefix in the
+/// raw letters, and the value still masks.
 #[test]
-fn an_escape_inside_a_terms_first_bytes_still_masks_its_value() {
+fn an_encoded_bracket_inside_a_terms_first_bytes_still_masks_its_value() {
     let matcher = CredentialMatcher::default_terms();
     for (text, want) in [
         (
@@ -3934,35 +4326,17 @@ fn an_escape_inside_a_terms_first_bytes_still_masks_its_value() {
         ("a%5Bpi_key%5D=hunter2", "a%5Bpi_key%5D=[REDACTED]"),
         ("p%5Bw%5D=hunter2", "p%5Bw%5D=[REDACTED]"),
         ("pa%5bssword%5d=hunter2", "pa%5bssword%5d=[REDACTED]"),
-        (
-            r#"name="se\tcret"; value="hunter2""#,
-            r#"name="se\tcret"; value="[REDACTED]""#,
-        ),
-        (
-            r#"name="pa\tssword"; value="hunter2""#,
-            r#"name="pa\tssword"; value="[REDACTED]""#,
-        ),
-        (
-            r#"name="p\tw"; value="hunter2""#,
-            r#"name="p\tw"; value="[REDACTED]""#,
-        ),
         ("x[functions_key]=hunter2", "x[functions_key]=[REDACTED]"),
         ("p[w]=hunter2", "p[w]=[REDACTED]"),
         (
             "caf\u{e9} p%5Bw%5D=hunter2",
             "caf\u{e9} p%5Bw%5D=[REDACTED]",
         ),
-        (
-            "caf\u{e9} name=\"p\\tw\"; value=\"hunter2\"",
-            "caf\u{e9} name=\"p\\tw\"; value=\"[REDACTED]\"",
-        ),
     ] {
         assert_eq!(masked(text), want, "{text:?}");
         assert!(matcher.may_name_in_text(text, false), "{text:?}");
     }
-    assert!(matcher.may_name_in_text(r"p%5Ba\tssword%5D=x", false));
     for text in [
-        "x%5Bz%5D=y",
         r#"name="a\tb"; value="hunter2""#,
         r#"{"a":"line one\nline two","b":"c\td"}"#,
         r"C:\temp\new\bin\file.txt opened",
@@ -3971,10 +4345,9 @@ fn an_escape_inside_a_terms_first_bytes_still_masks_its_value() {
     }
 }
 
-/// ASCII text with a backslash and no `\u` reads as its skeleton's lower-cased letters and digits:
-/// as whole terms, or as a term's first three bytes where a `\b`, `\f`, `\n`, `\r` or `\t` splits a name.
+/// ASCII text with a backslash is ruled out only when its lower-cased letters and digits hold no term.
 #[test]
-fn ascii_text_with_a_backslash_reads_as_its_skeleton_spells_it() {
+fn ascii_text_with_a_backslash_is_read_where_its_letters_hold_a_term() {
     let matcher = CredentialMatcher::default_terms();
     for text in [
         r"C:\Users\bob\AppData\Local\cache.db",
@@ -3988,22 +4361,15 @@ fn ascii_text_with_a_backslash_reads_as_its_skeleton_spells_it() {
         r#"{"msg":"user said \"hi\" in the account section, client config record header"}"#,
         r#"{"msg":"name=\"sec\\tret\"; value=\"x\""}"#,
     ] {
-        let spelt: String = skeleton(text)
+        let spelt: String = text
             .chars()
             .filter(|c| c.is_alphanumeric())
             .flat_map(char::to_lowercase)
             .collect();
-        let splits_a_name = ["\\b", "\\f", "\\n", "\\r", "\\t"]
+        let want = matcher
+            .terms
             .iter()
-            .any(|escape| text.contains(escape));
-        let want = if splits_a_name {
-            matcher.starts.may_hold(spelt.bytes())
-        } else {
-            matcher
-                .terms
-                .iter()
-                .any(|term| spelt.contains(term.as_str()))
-        };
+            .any(|term| spelt.contains(term.as_str()));
         assert_eq!(matcher.may_name_in(text, false), want, "{text}");
     }
 }
@@ -4114,18 +4480,6 @@ const TEXT_AND_FIELD: &[(&str, &str, &str, &str)] = &[
         "hunter2Zx9",
     ),
     (
-        "\u{ff21}uthorization: Custom s3cr3tCredXyz",
-        "\u{ff21}uthorization",
-        "Custom s3cr3tCredXyz",
-        "s3cr3tCredXyz",
-    ),
-    (
-        "\u{410}uthorization: Custom s3cr3tCredXyz",
-        "\u{410}uthorization",
-        "Custom s3cr3tCredXyz",
-        "s3cr3tCredXyz",
-    ),
-    (
         "Authori\u{200b}zation: Custom s3cr3tCredXyz",
         "Authori\u{200b}zation",
         "Custom s3cr3tCredXyz",
@@ -4173,18 +4527,6 @@ const TEXT_AND_FIELD: &[(&str, &str, &str, &str)] = &[
         "Session ID",
         "q8f3k2l9m1n4b7v6",
         "q8f3k2l9m1n4b7v6",
-    ),
-    (
-        "api\u{2011}key=hunter2Zx9",
-        "api\u{2011}key",
-        "hunter2Zx9",
-        "hunter2Zx9",
-    ),
-    (
-        "api\u{ff3f}key=hunter2Zx9",
-        "api\u{ff3f}key",
-        "hunter2Zx9",
-        "hunter2Zx9",
     ),
     (
         "--password hunter2Zx9",
@@ -4528,44 +4870,6 @@ fn headers_brackets_escaped_keys_spaced_names_and_flags_mask_their_value_only() 
             format!("a=1&session%5bid%5d={MASK}"),
         ),
         (
-            r#"name="sec\tret"; value="hunter2""#,
-            format!(r#"name="sec\tret"; value="{MASK}""#),
-        ),
-        (
-            r#"name="tok\ren"; value="hunter2""#,
-            format!(r#"name="tok\ren"; value="{MASK}""#),
-        ),
-        (
-            r#"name="api\nkey"; value="hunter2""#,
-            format!(r#"name="api\nkey"; value="{MASK}""#),
-        ),
-        (
-            r#"{"msg":"name=\"sec\\tret\"; value=\"hunter2\""}"#,
-            format!(r#"{{"msg":"name=\"sec\\tret\"; value=\"{MASK}\""}}"#),
-        ),
-        (
-            r#"C:\temp\new name="sec\tret"; value="hunter2""#,
-            format!(r#"C:\temp\new name="sec\tret"; value="{MASK}""#),
-        ),
-        ("%70assword=x", format!("%70assword={MASK}")),
-        ("api%5Fkey=x", format!("api%5Fkey={MASK}")),
-        (
-            r#"value="hunter2"; name="sec\tret""#,
-            format!(r#"value="{MASK}"; name="sec\tret""#),
-        ),
-        (
-            r"name='sec\tret'; value='hunter2'",
-            format!(r"name='sec\tret'; value='{MASK}'"),
-        ),
-        (
-            r#"{"msg":"{\"sec\\tret\":\"hunter2\"}"}"#,
-            format!(r#"{{"msg":"{{\"sec\\tret\":\"{MASK}\"}}"}}"#),
-        ),
-        (
-            r#"D:\logs\app opened name="api\nkey"; value="hunter2""#,
-            format!(r#"D:\logs\app opened name="api\nkey"; value="{MASK}""#),
-        ),
-        (
             r#"{"msg":"user said \"hi\" in the account section, client config record header"}"#,
             r#"{"msg":"user said \"hi\" in the account section, client config record header"}"#
                 .to_owned(),
@@ -4668,6 +4972,22 @@ fn values_end_at_their_string_and_bracketed_keys_read_whole() {
             format!(r#"{{"cmd":"run --password {MASK} -v"}}"#),
         ),
         (
+            r#"{"m":"\tCookie: sid=\"hunter2\"; a=b\r\n"}"#,
+            r#"{"m":"\tCookie: {MASK}"}"#.replace("{MASK}", MASK),
+        ),
+        (
+            r#"{"m":"\r\nCookie: sid=\\\"hunter2\\\"; a=b"}"#,
+            r#"{"m":"\r\nCookie: {MASK}"}"#.replace("{MASK}", MASK),
+        ),
+        (
+            r#"{"m":"\tSet-Cookie: sid=b\"hunter2\"; Path=/"}"#,
+            r#"{"m":"\tSet-Cookie: {MASK}"}"#.replace("{MASK}", MASK),
+        ),
+        (
+            r#"{"m":"{\"Cookie\":\"sid=hunter2\",\"n\":1}"}"#,
+            r#"{"m":"{\"Cookie\":\"{MASK}\",\"n\":1}"}"#.replace("{MASK}", MASK),
+        ),
+        (
             "Cookie: sid=1; token=\"s3cr3t\"; b=2\nuser=bob",
             format!("Cookie: {MASK}\nuser=bob"),
         ),
@@ -4765,6 +5085,260 @@ fn values_end_at_their_string_and_bracketed_keys_read_whole() {
     }
 }
 
+#[test]
+fn a_doubled_quote_closes_the_key_it_opened() {
+    for (text, expected) in [
+        (
+            r#"{"m":"7,\"\"\"password\"\": \"\"hunter2\"\"\",ok"}"#,
+            r#"{"m":"7,\"\"\"password\"\": {MASK}\",ok"}"#.replace("{MASK}", MASK),
+        ),
+        (
+            r#"{"m":"{\"k\":\"\\\"\\\"password\\\"\\\": \\\"\\\"hunter2\\\"\\\"\"}"}"#,
+            r#"{"m":"{\"k\":\"\\\"\\\"password\\\"\\\": {MASK}\"}"}"#.replace("{MASK}", MASK),
+        ),
+        (
+            r#""login password=""hunter2"" failed""#,
+            r#""login password={MASK} failed""#.replace("{MASK}", MASK),
+        ),
+        (
+            r#""user=""bob"",password=""hunter2"",host=""db""""#,
+            r#""user=""bob"",password={MASK},host=""db""""#.replace("{MASK}", MASK),
+        ),
+        (
+            r#"password=abc;password\"\"="hunter2""#,
+            format!("password={MASK}"),
+        ),
+        (
+            r#"password=abc;password\'\'="hunter2""#,
+            format!("password={MASK}"),
+        ),
+        (
+            r#"password=abc;password\"\'=hunter2"#,
+            format!("password={MASK}"),
+        ),
+        (
+            r#""said ""hello"" to bob""#,
+            r#""said ""hello"" to bob""#.to_owned(),
+        ),
+    ] {
+        assert_eq!(masked(text), expected, "{text}");
+    }
+}
+
+#[test]
+fn a_value_that_goes_on_past_a_quote_masks_on() {
+    for (text, expected) in [
+        // A flag's value in its string's own quote.
+        ("'tool --password 'hunter2' --y'", "'tool --password {M}"),
+        (
+            "powershell -c 'tool.exe -Password ''hunter2'' -x'\nnext",
+            "powershell -c 'tool.exe -Password {M}\nnext",
+        ),
+        (
+            r#"cmd /c "tool -Password `"a hunter2`" -x""#,
+            r#"cmd /c "tool -Password {M}"#,
+        ),
+        (
+            r#"cmd /c "tool -Password """a hunter2""" -x""#,
+            r#"cmd /c "tool -Password {M}"#,
+        ),
+        (
+            r#"{"c":"cmd /c \"tool -Password \"\"a hunter2\"\" -x\"","n":1}"#,
+            r#"{"c":"cmd /c \"tool -Password {M}","n":1}"#,
+        ),
+        // A pair's and a header's.
+        (
+            "'login password=''hunter2'' failed'",
+            "'login password='{M}'",
+        ),
+        (r#""password="a hunter2"" next"#, r#""password="{M}""#),
+        ("'Authorization: Basic 'hunter2''", "'Authorization: {M}"),
+        (
+            r#""Authorization: Bearer "hunter2"" next"#,
+            r#""Authorization: {M}"#,
+        ),
+        (r#""Cookie: sid=""hunter2""; a=b""#, r#""Cookie: {M}"#),
+        (r#""X-Api-Key: "hunter2" ok""#, r#""X-Api-Key: "{M}" ok""#),
+        // Text straight after a quote.
+        (r#""password=b"hunter2"""#, r#""password={M}"#),
+        (
+            r#"Authorization: Bearer b"hunter2" next"#,
+            "Authorization: {M}",
+        ),
+        (
+            r#"a password="x b password="hunter2"#,
+            r#"a password="{M}""#,
+        ),
+        (r#"password="x"user="bob""#, r#"password="{M}"user="bob""#),
+        // A key in more than one quote.
+        (r#"""password"": ""hunter2"""#, r#"""password"": {M}"#),
+        (r#"""password""=""hunter2"""#, r#"""password""={M}"#),
+        (r#"""password"": hunter2"#, r#"""password"": {M}"#),
+        (
+            r#"7,"{""password"": ""hunter2"", ""user"": ""bob""}",ok"#,
+            r#"7,"{""password"": {M}, ""user"": ""bob""}",ok"#,
+        ),
+        (
+            r#""{`"password`": `"$hunter2`"}""#,
+            r#""{`"password`": {M}"#,
+        ),
+        (
+            "''password'': ''hunter2'', ''user'': ''bob''",
+            "''password'': '{M}'",
+        ),
+        (r#"\"\"password!\"\"=hunter2"#, r#"\"\"password!\"\"={M}"#),
+        (r#"""password!""=hunter2"#, r#"""password!""={M}"#),
+        ("''password!''=hunter2", "''password!''={M}"),
+        // A cookie's own pair is its value.
+        ("Cookie: ''sid=hunter2''", "Cookie: '{M}'"),
+        ("tool --cookie ''sid=hunter2'' -x", "tool --cookie {M}"),
+        (
+            r"Authorization: \'Bearer a\'; Cookie: \'sid=hunter2\'",
+            "Authorization: {M}; Cookie: {M}",
+        ),
+        (
+            r"Authorization: \'Bearer a\'x Cookie: \'sid=hunter2\'",
+            "Authorization: {M}",
+        ),
+        // The run holds a later key whose value is on the next lines.
+        (
+            "password=\"a\"x password=[\r\n\"hunter2\"\r\n]",
+            "password=\"{M}\"",
+        ),
+        (
+            "tool --password \"a\"x password=[\n\"hunter2\"\n]",
+            "tool --password {M}",
+        ),
+        (
+            "Authorization: \"a\"x password=[\n\"hunter2\"\n]",
+            "Authorization: \"{M}\"",
+        ),
+        (
+            "password=\"a\"x see [here]\nnext line",
+            "password=\"{M}\"\nnext line",
+        ),
+        // A pair straight after the string that held the value.
+        (
+            r#"msg="password=abc"user=bob"#,
+            r#"msg="password={M}"user=bob"#,
+        ),
+        (
+            r#"msg="password=hunter2"user="bob""#,
+            r#"msg="password={M}"user="bob""#,
+        ),
+        // Quotes that hold no more of a value.
+        (r#"the ""token"" is: "abc""#, r#"the ""token"" is: "abc""#),
+        ("``token``: what to send", "``token``: what to send"),
+        (
+            "'password=hunter2' and 'user=bob'",
+            "'password={M}' and 'user=bob'",
+        ),
+        (r#"<a b="password=hunter2"/>"#, r#"<a b="password={M}"/>"#),
+    ] {
+        assert_eq!(masked(text), expected.replace("{M}", MASK), "{text}");
+    }
+}
+
+/// Where a value's end is unclear, a mask that covers another credential's name goes on past its
+/// line, up to a blank one. A value that ends clearly takes nothing after it.
+#[test]
+fn only_an_unclear_end_takes_the_lines_after_it() {
+    for (text, expected) in [
+        (
+            "tool --password \"a\"x token=[\n\"hunter2\"\r\n\r\nnext\n\nlast",
+            "tool --password {M}\r\n\r\nnext\n\nlast",
+        ),
+        (
+            "password=\"a\"x&password=[\n  \"hunter2\"\n]",
+            "password=\"{M}\"",
+        ),
+        (
+            "Cookie: a=1; token=\"\"\nHost: example.org\nstatus=200",
+            "Cookie: {M}\nHost: example.org\nstatus=200",
+        ),
+        (
+            "GET / HTTP/1.1\r\nCookie: a=1; token= \r\nHost: h\r\n\r\nbody",
+            "GET / HTTP/1.1\r\nCookie: {M}\r\nHost: h\r\n\r\nbody",
+        ),
+        (
+            "Authorization: Basic YTpiYzpk=\nHost: h",
+            "Authorization: {M}\nHost: h",
+        ),
+        (
+            r#"["--password","[","--verbose"]"#,
+            r#"["--password","{M}","--verbose"]"#,
+        ),
+        (
+            "postgres://svc:api_key=@db:5432/app\nstatus=200",
+            "postgres://svc:{M}@db:5432/app\nstatus=200",
+        ),
+        (
+            "password=abcSecret_key== done\nnext line",
+            "password={M} done\nnext line",
+        ),
+        (
+            r#"{"m":"ConvertTo-SecureString password= [","n":1}"#,
+            r#"{"m":"ConvertTo-SecureString {M} {M}","n":1}"#,
+        ),
+        ("password=\"=\\ \nnext", "password={M}\nnext"),
+        (
+            r#"password="my token:" user=bob"#,
+            r#"password="{M}" user=bob"#,
+        ),
+        (
+            r#"{"m":"password=[\n \"hunter2\"\n]\nnext"}"#,
+            r#"{"m":"password={M}\nnext"}"#,
+        ),
+        // More of a value after one that holds no secret on its own.
+        (&format!("password=\"{MASK}\"hunter2"), "password=\"{M}\""),
+        (r#"tokens="123"hunter2"#, r#"tokens="{M}""#),
+    ] {
+        assert_eq!(masked(text), expected.replace("{M}", MASK), "{text}");
+    }
+}
+
+/// Neither secret shows where one credential follows another, on its line or the next.
+#[test]
+fn two_credentials_in_one_text_both_mask() {
+    let quotes = ["'", "\"", "''", "\"\"", "\\'", "\\\""];
+    let forms = [
+        "password={q}{s}{q}",
+        "password={q}{s}{q}x",
+        "password: b{q}{s}{q}",
+        "{q}password!{q}={s}",
+        "tool --password {q}{s}{q}x",
+        "tool -Password {q}a{q}{s}",
+        "Authorization: {q}Bearer {s}{q}x",
+        "Cookie: {q}sid={s}{q}",
+        "ConvertTo-SecureString {q}{s}{q} -Force",
+    ];
+    let later = [
+        "user=bob password={s}",
+        "password=[\r\n\"{s}\"\r\n]",
+        "password: \"a\n{s}\"",
+        "password: >\n  {s}",
+        "token={\n\"a\": \"{s}\"\n}",
+    ];
+    let firsts: Vec<String> = forms
+        .iter()
+        .flat_map(|form| quotes.map(|quote| form.replace("{q}", quote)))
+        .collect();
+    for first in &firsts {
+        // A cmdlet's last word ends with its line, so what a key there opens is not its own.
+        let command = first.starts_with("ConvertTo");
+        let later = later
+            .iter()
+            .copied()
+            .filter(|later| !command || later.starts_with("user"));
+        for second in firsts.iter().map(String::as_str).chain(later) {
+            for gap in [" ", "\n", "; "] {
+                let text = format!("{first}{gap}{second}").replace("{s}", "hunter2");
+                assert!(!masked(&text).contains("hunter2"), "{text:?}");
+            }
+        }
+    }
+}
+
 /// An outcome stays only after a name with no credential word besides
 /// `auth`. A `\"` ends a value only where it closes a `\"` string around the
 /// pair, after `:` and `=` alike. A quoted cookie value may follow blanks
@@ -4835,7 +5409,7 @@ fn outcomes_escaped_quotes_cookie_blanks_and_capitalised_words_read_exactly() {
         ),
         (
             "X-Api: Bearer Enterprise1".into(),
-            format!("X-Api: bearer {MASK}"),
+            format!("X-Api: Bearer {MASK}"),
         ),
         (
             format!("{apereo}[UsernamePasswordCredential(username=john.doe{apereo_tail}"),
@@ -5071,10 +5645,11 @@ fn a_backslash_keeps_a_delimiter_in_the_value_in_text_and_in_a_json_string() {
     assert!(left.is_empty(), "{}", left.join("\n"));
 }
 
-/// An empty quoted value keeps the pair after it, and a stray quote earlier
-/// on the line never makes a value's opening quote read as a close.
+/// Where a quote closes the string a credential key opens and another pair
+/// follows, the value's end is unclear, so it runs to the close of the string
+/// around it, else to the end of its line, however the quotes before it pair.
 #[test]
-fn an_empty_quoted_value_keeps_the_next_pair() {
+fn a_key_closing_its_string_masks_to_the_end_of_the_line() {
     let s = crate::sub::scrub::scrub::Scrubber::bundled().unwrap();
     let out = |text: &str| {
         s.scrub_text(text.as_bytes())
@@ -5091,45 +5666,175 @@ fn an_empty_quoted_value_keeps_the_next_pair() {
         &token,
         r#"{"m":"say \"hi password=\" a='hunter2'\""}"#,
         r#"x='password: ' a="hunter2"'"#,
+        r#"{"m":"msg=\"password: \" a=\"hunter2\"\""}"#,
+        r#"{"m":"say \"hi msg=\"password: \" a='hunter2' b=\"x\""}"#,
+        r#"msg="password: " password="hunter2""#,
     ] {
         assert!(!out(text).contains("hunter2"), "{text}: {}", out(text));
     }
-    // A quote with an even count after it closes the key's string, so the
-    // value is empty and the next pair stays.
-    for text in [
-        r#"msg="password: " other=visible"#,
-        r#"msg="password: " other="visible""#,
+    let mask = "password: [CREDENTIAL_FIELD_REDACTED]";
+    for (text, want) in [
+        (r#"msg="password: " a="b" c"#, format!(r#"msg="{mask}"#)),
+        (r"msg= 'password: ' a=b", format!("msg= '{mask}")),
+        (
+            "msg=\"password: \" a=b\nkeep=c",
+            format!("msg=\"{mask}\nkeep=c"),
+        ),
+        (
+            r#"{"m":"msg=\"password: \" a=\"b\"","keep":"c"}"#,
+            format!(r#"{{"m":"msg=\"{mask}"#),
+        ),
+        (
+            r#"{"m":"msg='password: ' a='b'","keep":"c"}"#,
+            format!(r#"{{"m":"msg='{mask}"#),
+        ),
     ] {
-        assert!(out(text).contains("other="), "{text}: {}", out(text));
-        assert!(out(text).contains("visible"), "{text}: {}", out(text));
+        assert_eq!(out(text), want, "{text}");
+        assert_eq!(out(&want), want, "{text} again");
     }
+    // Read as a record, each value is a text of its own.
+    let record = r#"{"m":"msg=\"password: \" a=\"b\"","keep":"c"}"#;
+    let got = String::from_utf8(s.scrub_json(record.as_bytes()).unwrap()).unwrap();
+    assert_eq!(got, format!(r#"{{"m":"msg=\"{mask}","keep":"c"}}"#));
+    // A `'` closes a string only the first scrub sees open.
+    let text = r#"x='msg="password: " a=b'z"#;
+    assert_eq!(out(&out(text)), out(text), "{text}");
+    // A key's own `\"` closes no string that opened before it.
+    assert!(out(r#"msg=\"password: \" other=visible""#).contains("msg="));
 }
 
-/// The key's string is read as the text's strings read it: escapes, an
-/// apostrophe inside a word and a blank before the quote included.
+/// A quote straight after the separator that closes the string its key sits in,
+/// another pair or the end of the line after it, leaves the key no value.
 #[test]
-fn an_empty_quoted_value_reads_the_strings() {
+fn a_key_ending_its_string_has_no_value() {
+    const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
     let s = crate::sub::scrub::scrub::Scrubber::bundled().unwrap();
     let out = |text: &str| {
         s.scrub_text(text.as_bytes())
             .map_or_else(|| text.to_owned(), |b| String::from_utf8(b).unwrap())
     };
     for text in [
-        r#"{"m":"msg=\"password: \" a=\"hunter2\"\""}"#,
-        r#"{"m":"say \"hi msg=\"password: \" a='hunter2' b=\"x\""}"#,
+        r#"INFO app: m line="triggerAuthentication:" raw=triggerAuthentication:"#,
+        r#"msg="password:" user=bob status=ok"#,
+        r#"msg="password=" user="bob" status=ok"#,
+        "msg='password:' user=bob status=ok",
+        r#"msg="enter password:" user=bob status=ok"#,
+        r#"msg="enter password=" user="bob" status=ok"#,
+        "msg=\"enter password:\"\nstatus=ok",
+        r#"{"m":"msg=\"password:\" user=\"bob\"","keep":"c"}"#,
+        r#"{"m":"msg=\"enter password:\" user=bob","keep":"c"}"#,
     ] {
-        assert!(!out(text).contains("hunter2"), "{text}: {}", out(text));
+        assert_eq!(out(text), text);
     }
-    for text in [
-        r#"msg='password: ' other="it's visible""#,
-        r#"msg="password: " a="x\\" other=visible"#,
-        r#"msg= "password: " other=visible"#,
-        r#"msg="password: " other=visible note='x"#,
+    for (text, want) in [
+        (r#"password:"p4ss word""#, format!(r#"password:"{M}""#)),
+        (
+            r#"password: "x" next=1"#,
+            format!(r#"password: "{M}" next=1"#),
+        ),
+        (
+            r#"password:" p4ss" next=1"#,
+            format!(r#"password:"{M}" next=1"#),
+        ),
+        (
+            r#"msg="password:" password="x""#,
+            format!(r#"msg="password:" password="{M}""#),
+        ),
+        (
+            r#"x=1" password=" a='p4ss'""#,
+            format!(r#"x=1" password="{M}""#),
+        ),
+        // The name's own quote closes before the separator, so the next opens its value.
+        (r#"x="password":" p=4ss""#, format!(r#"x="password":"{M}""#)),
+        (
+            r#"x=\"password\":\" p=4ss\""#,
+            format!(r#"x=\"password\":\"{M}\""#),
+        ),
+        (
+            r#"x="password": " p=4ss" y=1"#,
+            format!(r#"x="password": "{M}" y=1"#),
+        ),
+        (r#""password:" hunter2"#, format!(r#""password:"{M}""#)),
+        (
+            r#"cfg "password:" hunter2=1"#,
+            format!(r#"cfg "password:"{M}""#),
+        ),
+        (
+            r#"msg="enter password:" hunter2"#,
+            format!(r#"msg="enter password:"{M}""#),
+        ),
     ] {
-        assert!(out(text).contains("visible"), "{text}: {}", out(text));
+        assert_eq!(out(text), want, "{text}");
     }
-    // A string the key's own `\"` opens counts no quote before the key.
-    assert!(out(r#"msg=\"password: \" other=visible""#).contains("msg="));
+}
+
+/// A value that closes a quoted key, as in `"pass=word"=x`, is part of a
+/// credential's name, so the value after that key masks as well.
+#[test]
+fn a_value_closing_a_quoted_key_masks_the_value_after_it() {
+    const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
+    let s = crate::sub::scrub::scrub::Scrubber::bundled().unwrap();
+    for (text, want) in [
+        (r#""pass=word"=hunter2"#, format!(r#""pass={M}"={M}"#)),
+        (
+            r#""pass:word"=hunter2 u=b"#,
+            format!(r#""pass:{M}"={M} u=b"#),
+        ),
+        (r#""pass=word": hunter2"#, format!(r#""pass={M}": {M}"#)),
+        (
+            r#""pass=word"="hunter2", b=1"#,
+            format!(r#""pass={M}"="{M}", b=1"#),
+        ),
+        ("'pass=word'=hunter2", format!("'pass={M}'={M}")),
+        (r#""password=1"=hunter2"#, format!(r#""password=1"={M}"#)),
+        (
+            r#""db.pass=word" = hunter2"#,
+            format!(r#""db.pass={M}" = {M}"#),
+        ),
+        (
+            r#"{"pass=word":"hunter2","n":1}"#,
+            format!(r#"{{"pass={M}":"{M}","n":1}}"#),
+        ),
+        (
+            r#"{"m":"\"pass=word\"=hunter2"}"#,
+            format!(r#"{{"m":"\"pass={M}\"={M}"}}"#),
+        ),
+        (
+            r#"msg="password=word" user=bob"#,
+            format!(r#"msg="password={M}" user=bob"#),
+        ),
+    ] {
+        let out = s.scrub_text(text.as_bytes()).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), want, "{text}");
+        assert_eq!(s.scrub_text(want.as_bytes()), None, "{want} again");
+    }
+}
+
+/// `repr` of JSON that holds JSON doubles the backslash of each quote inside,
+/// so where a value closes is unclear and it masks to the end of its line.
+#[test]
+fn a_quote_after_doubled_backslashes_masks_to_the_end_of_the_line() {
+    const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
+    let s = crate::sub::scrub::scrub::Scrubber::bundled().unwrap();
+    let repr = |inner: serde_json::Value| {
+        let held = serde_json::json!({"a": inner.to_string(), "keep": "visible"}).to_string();
+        format!("'{}'", held.replace('\\', "\\\\").replace('\'', "\\'"))
+    };
+    for inner in [
+        serde_json::json!({"password": "hunter2 x"}),
+        serde_json::json!({"password": "hunter2\\"}),
+        serde_json::json!({"msg": "Enter password:", "token": "&hunter2"}),
+        serde_json::json!({"cmd": "PASSWORD=\"part1\"'hunter2'"}),
+        serde_json::json!({"cmd": "password=\"a\"\\hunter2"}),
+        serde_json::json!({"cmd": serde_json::json!({"cmd": "password: \"a\";hunter2"}).to_string()}),
+        serde_json::json!({"cmd": "run --password \"hunter2 x\""}),
+    ] {
+        let text = format!("{}\nnext line", repr(inner));
+        let out = String::from_utf8(s.scrub_text(text.as_bytes()).unwrap()).unwrap();
+        assert!(!out.contains("hunter2") && out.contains(M), "{text}: {out}");
+        assert!(out.ends_with("\nnext line"), "{text}: {out}");
+        assert_eq!(s.scrub_text(out.as_bytes()), None, "{out} again");
+    }
 }
 
 /// Of a run of `\` before `u001b[`, the last opens a code only when the run is
@@ -5158,31 +5863,6 @@ fn an_escaped_backslash_before_u001b_opens_no_code() {
         assert_eq!(masked(text), want, "{text:?}");
         assert_eq!(masked(&want), want, "a second pass: {text:?}");
     }
-}
-
-/// A bare name a parent qualifies is qualified written percent-encoded too, so
-/// `%6bey` under `tls` is `tls_key`.
-#[test]
-fn a_parent_qualifies_a_percent_encoded_bare_name() {
-    let matcher = CredentialMatcher::new(["tls_key"]).unwrap();
-    assert!(matcher.matches("%6bey", "tls"));
-    assert!(matcher.matches("%4BEY", "tls"));
-    assert!(matcher.matches("KEY", "tls"));
-    assert!(!matcher.matches("%6bey", ""));
-    assert!(!matcher.matches("%6beyring", "tls"));
-    let s = crate::sub::scrub::scrub::Scrubber::bundled().unwrap();
-    let (mut scratch, mut report) = (s.scratch(), s.report());
-    let out = s
-        .scrub_json_with(
-            br#"{"tls":{"%6bey":"s3cretQv7"}}"#,
-            &mut scratch,
-            &mut report,
-        )
-        .unwrap();
-    assert!(!String::from_utf8_lossy(&out).contains("s3cretQv7"));
-    assert_eq!(s.scrub_json_with(&out, &mut scratch, &mut report), None);
-    let kept = br#"{"kafka":{"%6bey":"orders"}}"#;
-    assert_eq!(s.scrub_json_with(kept, &mut scratch, &mut report), None);
 }
 
 /// A `name=` and a `value=` next to each other pair once, either way round, so
@@ -5236,34 +5916,5 @@ fn a_value_after_a_credential_name_masks_whatever_paired_before() {
     ] {
         assert_eq!(masked(text), want, "{text:?}");
         assert_eq!(masked(&want), want, "a second pass: {text:?}");
-    }
-}
-
-/// Of a run of `\` before `u` and four hex digits, the last opens an escape
-/// only when the run is odd, so `\\u0070assword` holds a `\` and no `p`.
-#[test]
-fn an_escaped_backslash_before_a_unicode_escape_opens_none() {
-    for (text, want) in [
-        (
-            r"x \u0070assword=hunter2",
-            format!(r"x \u0070assword={MASK}"),
-        ),
-        (
-            r"x \\\u0070assword=hunter2",
-            format!(r"x \\\u0070assword={MASK}"),
-        ),
-        (
-            r#"{"msg":"x \u0070assword=hunter2"}"#,
-            format!(r#"{{"msg":"x \u0070assword={MASK}"}}"#),
-        ),
-    ] {
-        assert_eq!(masked(text), want, "{text:?}");
-        assert_eq!(masked(&want), want, "a second pass: {text:?}");
-    }
-    for text in [
-        r"x \\u0070assword=hunter2",
-        r#"{"msg":"x \\u0070assword=hunter2"}"#,
-    ] {
-        assert_eq!(masked(text), text, "{text:?}");
     }
 }

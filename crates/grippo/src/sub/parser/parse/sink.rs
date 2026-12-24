@@ -221,13 +221,8 @@ impl PrefixStack {
 
     /// Append the full name of `name` to `out`.
     pub fn push_full(&self, name: &str, out: &mut String) {
-        let start = out.len();
         out.push_str(&self.joined);
-        if out.len() > start
-            && out.ends_with('.')
-            && name.starts_with("[\"")
-            && crate::sub::parser::path::below(name).is_some()
-        {
+        if self.drops_dot(name) {
             out.pop();
         }
         out.push_str(name);
@@ -243,11 +238,17 @@ impl PrefixStack {
         out
     }
 
-    /// Drops the `.` the buffer ends with when `next` opens with a quoted key.
+    /// Whether `next` opens with a quoted key, which takes the place of the `.`
+    /// the buffer ends with.
+    fn drops_dot(&self, next: &str) -> bool {
+        self.joined.ends_with('.')
+            && next.starts_with("[\"")
+            && crate::sub::parser::path::below(next).is_some()
+    }
+
+    /// Drops the `.` where [`Self::drops_dot`] says so.
     fn drop_dot(&mut self, next: &str) -> bool {
-        let drop = next.starts_with("[\"")
-            && self.joined.ends_with('.')
-            && crate::sub::parser::path::below(next).is_some();
+        let drop = self.drops_dot(next);
         if drop {
             self.joined.pop();
         }
@@ -263,49 +264,4 @@ impl PrefixStack {
             self.joined.truncate(end);
         }
     }
-}
-
-/// The calls an element walk makes: nested scopes, a repeat of each kind, a
-/// quoted key and fields at every level.
-#[cfg(test)]
-pub(crate) fn walk_scopes(sink: &mut dyn FieldSink<'static>) {
-    let field = |sink: &mut dyn FieldSink<'static>, name: &str, text: &'static str| {
-        sink.field(name, FieldValue::borrowed(text.as_bytes(), Hint::Text));
-    };
-    sink.push_scope("r", Scope::First);
-    sink.push_scope("a", Scope::First);
-    field(sink, "x", "1");
-    sink.pop_scope();
-    sink.push_scope("a", Scope::Filled);
-    field(sink, "x", "2");
-    sink.push_scope(r#"["k.l"]"#, Scope::First);
-    field(sink, "y", "3");
-    sink.pop_scope();
-    sink.push_scope(r#"["k.l"]"#, Scope::Repeat);
-    field(sink, "y", "4");
-    sink.pop_scope();
-    sink.pop_scope();
-    field(sink, "z", "5");
-    sink.pop_scope();
-    field(sink, "end", "6");
-}
-
-/// The fields a [`FieldSink`] over `Fields` holds after [`walk_scopes`], and
-/// where each repeat starts.
-#[cfg(test)]
-pub(crate) fn scoped_fields(
-    read: impl FnOnce(&mut Fields<'static>),
-) -> (Vec<(String, Vec<u8>)>, Vec<(usize, String)>) {
-    let mut fields = Fields::new();
-    read(&mut fields);
-    let rows = fields
-        .iter()
-        .map(|(name, value)| (name.to_owned(), value.bytes.to_vec()))
-        .collect();
-    let starts = fields
-        .repeat_starts()
-        .into_iter()
-        .map(|(at, name, _)| (at, name.to_owned()))
-        .collect();
-    (rows, starts)
 }

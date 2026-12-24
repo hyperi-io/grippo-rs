@@ -1,0 +1,3 @@
+password:
+description: Password
+cmd.exe /c "net use \\#{computer_name}\#{share_name} #{password} /u:#{user_name}"

@@ -317,7 +317,6 @@ impl Held {
         }
     }
 
-    /// Add the IPv4 network of `addr` and its first `prefix` bits.
     fn add_v4(&mut self, addr: Ipv4Addr, prefix: u8) {
         let (bits, mask) = (addr.to_bits(), mask_v4(prefix));
         let (first, last) = (u128::from(bits & mask), u128::from(bits | !mask));
@@ -327,7 +326,6 @@ impl Held {
         }
     }
 
-    /// Add the IPv6 network of `bits` and its first `prefix` bits.
     fn add_v6(&mut self, bits: u128, prefix: u8) {
         let mask = mask_v6(prefix);
         self.v6.push((bits & mask, bits | !mask));
@@ -348,7 +346,6 @@ impl Held {
         }
     }
 
-    /// Add every range of `other`.
     fn absorb(&mut self, other: Self) {
         self.v4.extend(other.v4);
         self.v6.extend(other.v6);
@@ -495,7 +492,6 @@ fn gaps(mut held: Vec<(u128, u128)>, max: u128) -> Vec<(u128, u128)> {
     gaps
 }
 
-/// Sort `ranges` and join each pair that overlaps or touches.
 fn merge(ranges: &mut Vec<(u128, u128)>) {
     ranges.sort_unstable();
     ranges.dedup_by(|next, kept| {

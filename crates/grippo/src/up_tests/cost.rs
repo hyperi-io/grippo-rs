@@ -43,7 +43,9 @@ fn every_primitive_has_a_measured_cost() {
             .map(|p| format!("parser.{}", p.name())),
     );
     for name in &names {
-        let cost = of(name).unwrap_or_else(|| panic!("no cost row for {name}"));
+        let cost = of(name).unwrap_or_else(|| {
+            panic!("no cost row for {name}: run benches/costs.rs with GRIPPO_COSTS_OUT")
+        });
         for line in [cost.hit, cost.miss] {
             assert!(line.fixed_ns >= 0.0 && line.ns_per_byte >= 0.0, "{name}");
         }
@@ -74,7 +76,9 @@ fn stock_parsers_and_matchers_report_their_measured_cost() {
         ("^[0-7]", Some("literal")),
         ("needle", Some("memmem")),
         ("foo|bar", Some("aho_corasick")),
+        (r"a\d+|b\d", Some("lazy_dfa_find")),
         (r"a\d+b", Some("lazy_dfa_find")),
+        ("^a[0-9]+b", None),
         (r"\S+$", None),
     ] {
         let m = crate::strmatch::StrMatcher::new(pattern).unwrap_or_else(|e| panic!("{e}"));

@@ -16,7 +16,7 @@ use grippo::Classify;
 use pyo3::types::PyAnyMethods;
 #[cfg(debug_assertions)]
 use pyo3::types::{PyModule, PyModuleMethods};
-use pyo3::{Bound, PyAny, PyErr, PyResult, Python};
+use pyo3::{Bound, PyAny, PyErr, PyResult, Python, intern};
 #[cfg(debug_assertions)]
 use pyo3::{pyfunction, wrap_pyfunction};
 
@@ -40,7 +40,7 @@ pub fn guarded<T>(f: impl FnOnce() -> PyResult<T>) -> PyResult<T> {
 
 /// `object` with its `error_class` set to the class grippo gives `source`.
 pub fn set_class(object: &Bound<'_, PyAny>, source: &dyn Classify) -> PyResult<()> {
-    object.setattr("error_class", source.class().as_str())
+    object.setattr(intern!(object.py(), "error_class"), source.class().as_str())
 }
 
 /// `error` with its `error_class` set to the class grippo gives `source`.

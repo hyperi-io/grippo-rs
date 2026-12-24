@@ -221,8 +221,7 @@ fn raw_text_end(text: &str, name: &str, name_end: usize) -> Option<usize> {
         if let Some((found, found_end)) = element_name(text, skip_whitespace(text, at + 2))
             && found.eq_ignore_ascii_case(name)
         {
-            // No `>` after this one means none after any later one either.
-            return Some(found_end + text[found_end..].find('>')? + 1);
+            return Some(tag_end(text, found_end)? + 1);
         }
         from = at + 2;
     }
@@ -258,7 +257,7 @@ fn decode_in_place(text: &mut String, tail: usize, first: usize) {
 /// The character the reference whose `&` is at `amp` stands for, and the bytes
 /// it takes. One with no `;` decodes only when it ends the text at or after
 /// `tail`, where the text after the last tag starts.
-fn reference(bytes: &[u8], amp: usize, tail: usize) -> Option<(char, usize)> {
+pub fn reference(bytes: &[u8], amp: usize, tail: usize) -> Option<(char, usize)> {
     let body = amp + 1;
     let window = &bytes[body..bytes.len().min(body + MAX_ENTITY_BODY + 1)];
     // A window shorter than the longest body runs to the end of the text.

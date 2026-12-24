@@ -175,6 +175,8 @@ impl Transcoder {
             .ok_or(TranscodeError::TooLarge)?
             .max(MIN_ROOM);
             let start = out.len();
+            out.try_reserve(room)
+                .map_err(|_| TranscodeError::TooLarge)?;
             out.resize(start + room, 0);
             let step = self.step(rest, &mut out[start..], last);
             out.truncate(start + step.written);

@@ -12,12 +12,15 @@
 //! syntax.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
-use super::ops::ReplaceError;
+use super::charset::Set;
+use crate::sub::core::path::code_point;
 use regex_syntax::ast::{
     self, AssertionKind, Ast, ClassAsciiKind, ClassBracketed, ClassSet, ClassSetItem,
-    ClassSetRange, ClassSetUnion, ClassUnicodeKind, Group, GroupKind, LiteralKind, Span,
+    ClassSetRange, ClassSetUnion, ClassUnicodeKind, Group, GroupKind, HexLiteralKind, LiteralKind,
+    Span,
 };
 use regex_syntax::hir::translate::TranslatorBuilder;
 use regex_syntax::hir::{
@@ -71,6 +74,9 @@ pub(super) struct Read {
     /// The empty-retry refusal is left to the engine's parse of `text`, which
     /// reads the tree the check would.
     pub(super) empty_retry: bool,
+    /// The classes [`super::charset::write_set`] wrote as `\uXXXX`, by number, which only [`parse`]
+    /// puts back.
+    pub(super) sets: Vec<Set>,
 }
 
 /// The line terminators a `$` stands before at the end of a haystack.
@@ -210,14 +216,14 @@ pub(super) fn java_line_ends_text(
 #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
 pub(super) fn java_dots_text(pattern: &str) -> Result<Cow<'_, str>, &'static str> {
     rewrite_text(pattern, |spot| match spot {
-        Spot::Dot { dot_all: false } => Ok(Some(JAVA_DOT_CLASS)),
+        Spot::Dot { dot_all: false, .. } => Ok(Some(JAVA_DOT_CLASS)),
         Spot::Flags(on) if on.verbose => Err(VERBOSE_DOT_REFUSED),
         _ => Ok(None),
     })
 }
 
 /// A place in a pattern's text that a rewrite may replace or refuse.
-enum Spot {
+pub(super) enum Spot {
     /// A backslash and the byte after it, and whether it sits in a class.
     Escape(u8, bool),
     /// A `$` outside a class, and whether the m flag is on there.
@@ -228,14 +234,9 @@ enum Spot {
         )]
         multi_line: bool,
     },
-    /// A `.` outside a class, and whether the s flag is on there.
-    Dot {
-        #[cfg_attr(
-            not(any(feature = "backtracking", feature = "format-kv-patterns")),
-            expect(dead_code, reason = "only the backtracking tier's rewrite reads it")
-        )]
-        dot_all: bool,
-    },
+    /// A `.` outside a class, and whether the s and R flags are on there.
+    #[allow(dead_code, reason = "only a build with fancy-regex reads them")]
+    Dot { dot_all: bool, crlf: bool },
     /// The s, m and x flags a `(?` turns on.
     Flags(Modes),
     /// An ASCII word boundary group, `(?-u:\b)`, or `(?-u:\B)` when `not`.
@@ -262,19 +263,22 @@ pub(super) fn ascii_boundaries_text(pattern: &str) -> Cow<'_, str> {
     read.unwrap_or(Cow::Borrowed(pattern))
 }
 
-/// The s, m and x flags.
+/// The s, R, m and x flags.
 #[derive(Clone, Copy, Default)]
-struct Modes {
+#[expect(clippy::struct_excessive_bools, reason = "each is a flag of its own")]
+pub(super) struct Modes {
     dot_all: bool,
+    crlf: bool,
     multi_line: bool,
     verbose: bool,
 }
 
 impl Modes {
-    /// Sets the flag `letter` names, when it is s, m or x.
+    /// Sets the flag `letter` names, when it is s, R, m or x.
     const fn set(&mut self, letter: u8, on: bool) {
         match letter {
             b's' => self.dot_all = on,
+            b'R' => self.crlf = on,
             b'm' => self.multi_line = on,
             b'x' => self.verbose = on,
             _ => {}
@@ -285,7 +289,7 @@ impl Modes {
 /// `pattern` with each spot `edit` returns text for replaced by that text.
 /// Classes, groups, flag runs and comments read as fancy-regex 0.20 parses
 /// them, as the backtracking tier is the one that sees x-flag text.
-fn rewrite_text(
+pub(super) fn rewrite_text(
     pattern: &str,
     mut edit: impl FnMut(Spot) -> Result<Option<&'static str>, &'static str>,
 ) -> Result<Cow<'_, str>, &'static str> {
@@ -297,6 +301,7 @@ fn rewrite_text(
     // as `(?s)` holds to the end of the group it sits in.
     let mut modes = Modes::default();
     let mut outer: Vec<Modes> = Vec::new();
+    let mut absent = Vec::new();
     let mut i = 0;
     while i < b.len() {
         let skip = if depth == 0 {
@@ -335,7 +340,7 @@ fn rewrite_text(
                     .position(|group| after.starts_with(*group))
                 {
                     (Some(Spot::Boundary { not: not == 1 }), at - i + 7)
-                } else if let Some(len) = name_len(after) {
+                } else if let Some(len) = name_len(after, &mut absent) {
                     outer.push(modes);
                     (None, at + len - i)
                 } else {
@@ -372,6 +377,7 @@ fn rewrite_text(
             b'.' if depth == 0 => (
                 Some(Spot::Dot {
                     dot_all: modes.dot_all,
+                    crlf: modes.crlf,
                 }),
                 1,
             ),
@@ -419,15 +425,21 @@ fn past_space(pattern: &str, mut at: usize, verbose: bool) -> usize {
 
 /// The length of the group name that opens `text`, the part after a `(`,
 /// through its closing byte. fancy-regex reads any byte but that one as part
-/// of the name.
-fn name_len(text: &[u8]) -> Option<usize> {
+/// of the name. `absent` keeps the closing bytes the rest of the pattern lacks.
+fn name_len(text: &[u8], absent: &mut Vec<u8>) -> Option<usize> {
     if text.starts_with(b"?<=") || text.starts_with(b"?<!") {
         return None;
     }
     let forms: [(&[u8], u8); 3] = [(b"?<", b'>'), (b"?'", b'\''), (b"?P<", b'>')];
     let (open, close) = forms.into_iter().find(|(open, _)| text.starts_with(open))?;
-    let name = text[open.len()..].iter().position(|&c| c == close)?;
-    Some(open.len() + name + 1)
+    if absent.contains(&close) {
+        return None;
+    }
+    let name = text[open.len()..].iter().position(|&c| c == close);
+    if name.is_none() {
+        absent.push(close);
+    }
+    Some(open.len() + name? + 1)
 }
 
 /// The flag run after a `(?`, read from `at` as fancy-regex reads it: each
@@ -491,7 +503,7 @@ pub(super) fn parse(pattern: &str, reading: Reading) -> Result<Hir, Box<regex_sy
 
 /// How [`parse`] reads a pattern beyond the regex crate's syntax.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Reading {
+pub(super) struct Reading<'s> {
     /// Every ASCII letter also matches its other case, and nothing else
     /// folds, the reading aho-corasick's `ascii_case_insensitive` gives. The
     /// fold is applied before translation, so a negated class folds before it
@@ -499,12 +511,12 @@ pub(super) struct Reading {
     pub(super) fold: bool,
     /// Each `.` without the s flag leaves out Java's line terminators.
     pub(super) java_dot: bool,
-    /// The terminators a `$` stands before.
-    pub(super) terminators: Terminators,
     /// `\r\n`, `\n` and a lone `\r` end a line, as the regex crate's `(?R)`
     /// flag reads them: `.` leaves out `\r` and `\n`, and a multi-line `^`
     /// and `$` never hold between the two bytes of a `\r\n`.
     pub(super) crlf: bool,
+    /// [`Read::sets`].
+    pub(super) sets: &'s [Set],
 }
 
 fn read(
@@ -513,26 +525,33 @@ fn read(
     mark_dollars: bool,
 ) -> Result<Hir, Box<regex_syntax::Error>> {
     let mut ast = parse_ast(pattern)?;
+    if !reading.sets.is_empty() {
+        const SET: LiteralKind = LiteralKind::HexFixed(HexLiteralKind::UnicodeShort);
+        mark(&mut ast, &|a| match a {
+            Ast::Literal(set) if set.kind == SET => Some(SET_MARK - u32::from(set.c)),
+            _ => None,
+        });
+    }
     if reading.fold {
         fold_ast(&mut ast, pattern);
     }
     if reading.java_dot {
-        mark(&mut ast, DOT_MARK, &|a| matches!(a, Ast::Dot(_)));
+        mark(&mut ast, &|a| matches!(a, Ast::Dot(_)).then_some(DOT_MARK));
     }
     if mark_dollars {
-        mark(
-            &mut ast,
-            MARK,
-            &|a| matches!(a, Ast::Assertion(x) if x.kind == AssertionKind::EndLine),
-        );
+        let is_end = |a: &Ast| matches!(a, Ast::Assertion(x) if x.kind == AssertionKind::EndLine);
+        mark(&mut ast, &|a| is_end(a).then_some(MARK));
     }
     let hir = translate(pattern, &ast, reading.crlf)?;
-    if !reading.java_dot {
+    if !reading.java_dot && reading.sets.is_empty() {
         return Ok(hir);
     }
     Ok(rebuild(&hir, &|c, sub| {
+        let set = SET_MARK.checked_sub(c.index);
         if c.index == DOT_MARK {
             java_dot(sub)
+        } else if let Some(set) = set.and_then(|n| reading.sets.get(n as usize)) {
+            Hir::class(Class::Unicode(set.clone()))
         } else {
             Hir::capture(Capture {
                 index: c.index,
@@ -597,6 +616,9 @@ const MARK: u32 = u32::MAX;
 /// The capture index a `.` is wrapped in, to read after translation whether
 /// the s flag was on, which `.` and `[^\n]` can't otherwise show.
 const DOT_MARK: u32 = u32::MAX - 1;
+
+/// The capture index of the first of [`Reading::sets`], and each after it is one less.
+const SET_MARK: u32 = u32::MAX - 2;
 
 /// What stops [`java_line_ends`] reading a pattern.
 pub(super) enum EndRefusal {
@@ -712,7 +734,7 @@ impl JavaEnds {
     /// `^[^,]+(?:,[^,]+)*$`. The repeat takes a final terminator of that kind
     /// before `$` can stop short of it, so `$` holds at the end alone.
     pub(super) fn whole(&self, kind: usize) -> bool {
-        ends_whole(&self.hir, Ending::new(self.terminators, kind))
+        after(&self.hir, Ending::new(self.terminators, kind))[0].is_some()
     }
 
     /// `Some(tie_long)` when the pattern is a prefix of one length that takes
@@ -790,10 +812,8 @@ fn terminators_held(class: &Class, ending: Ending) -> (usize, usize) {
         Class::Unicode(class) => {
             let chars = ending.chars();
             let held = chars.iter().filter(|c| {
-                class
-                    .ranges()
-                    .iter()
-                    .any(|r| r.start() <= **c && **c <= r.end())
+                let mut upto = class.iter().take_while(|r| r.start() <= **c);
+                upto.any(|r| **c <= r.end())
             });
             (held.count(), chars.len())
         }
@@ -810,38 +830,35 @@ fn terminators_held(class: &Class, ending: Ending) -> (usize, usize) {
     }
 }
 
-/// Whether every marked `$` in `hir` holds at the end alone: on every path
-/// to it, the last step that read the haystack was a taker deciding to stop.
-/// That taker would rather take a final terminator, so `$` can't stop short
-/// of one.
-fn ends_whole(hir: &Hir, ending: Ending) -> bool {
-    after(hir, false, ending).is_some()
-}
-
-/// The [`ends_whole`] state after `hir`, from `taker` before it: true when
-/// a taker stopped last on every path. `None` when a marked `$` is reached
-/// while it is false.
-fn after(hir: &Hir, taker: bool, ending: Ending) -> Option<bool> {
+/// Whether a taker stopped last on every path through `hir`, for a path into it where none had and
+/// for one where one had. `None` where a marked `$` is reached with none. Both are read in one
+/// visit, as a repeat asks for its body from each.
+fn after(hir: &Hir, ending: Ending) -> [Option<bool>; 2] {
+    const KEEP: [Option<bool>; 2] = [Some(false), Some(true)];
     match hir.kind() {
-        HirKind::Empty => Some(taker),
-        HirKind::Look(_) | HirKind::Literal(_) | HirKind::Class(_) => Some(false),
-        HirKind::Capture(c) if c.index == MARK => taker.then_some(true),
-        HirKind::Capture(c) => after(&c.sub, taker, ending),
-        HirKind::Concat(parts) => parts
-            .iter()
-            .try_fold(taker, |state, part| after(part, state, ending)),
-        HirKind::Alternation(branches) => branches.iter().try_fold(true, |all, branch| {
-            let state = after(branch, taker, ending)?;
-            Some(all && state)
+        HirKind::Empty => KEEP,
+        HirKind::Look(_) | HirKind::Literal(_) | HirKind::Class(_) => [Some(false); 2],
+        HirKind::Capture(c) if c.index == MARK => [None, Some(true)],
+        HirKind::Capture(c) => after(&c.sub, ending),
+        HirKind::Concat(parts) => parts.iter().fold(KEEP, |state, part| {
+            let next = after(part, ending);
+            state.map(|taker| next[usize::from(taker?)])
         }),
-        HirKind::Repetition(rep) if is_taker(rep, ending) => Some(true),
-        HirKind::Repetition(rep) if rep.max == Some(0) => Some(taker),
+        HirKind::Alternation(branches) => branches.iter().fold([Some(true); 2], |all, branch| {
+            let state = after(branch, ending);
+            [0, 1].map(|taker| Some(all[taker]? & state[taker]?))
+        }),
+        HirKind::Repetition(rep) if is_taker(rep, ending) => [Some(true); 2],
+        HirKind::Repetition(rep) if rep.max == Some(0) => KEEP,
         HirKind::Repetition(rep) => {
-            let first = after(&rep.sub, taker, ending)?;
-            if rep.max != Some(1) {
-                after(&rep.sub, first, ending)?;
-            }
-            Some(if rep.min > 0 { first } else { taker && first })
+            let sub = after(&rep.sub, ending);
+            [false, true].map(|taker| {
+                let first = sub[usize::from(taker)]?;
+                if rep.max != Some(1) {
+                    sub[usize::from(first)]?;
+                }
+                Some(first && (rep.min > 0 || taker))
+            })
         }
     }
 }
@@ -862,9 +879,9 @@ fn is_taker(rep: &Repetition, ending: Ending) -> bool {
     rep.greedy && rep.max.is_none() && held == all
 }
 
-/// Wrap each node `hit` picks in a group of capture index `index`.
-fn mark(node: &mut Ast, index: u32, hit: &impl Fn(&Ast) -> bool) {
-    if hit(node) {
+/// Wrap each node `hit` gives a capture index in a group of that index.
+fn mark(node: &mut Ast, hit: &impl Fn(&Ast) -> Option<u32>) {
+    if let Some(index) = hit(node) {
         let span = *node.span();
         let inner = std::mem::replace(node, Ast::empty(span));
         *node = Ast::group(Group {
@@ -875,17 +892,17 @@ fn mark(node: &mut Ast, index: u32, hit: &impl Fn(&Ast) -> bool) {
         return;
     }
     match node {
-        Ast::Repetition(r) => mark(&mut r.ast, index, hit),
-        Ast::Group(g) => mark(&mut g.ast, index, hit),
-        Ast::Alternation(a) => a.asts.iter_mut().for_each(|n| mark(n, index, hit)),
-        Ast::Concat(c) => c.asts.iter_mut().for_each(|n| mark(n, index, hit)),
+        Ast::Repetition(r) => mark(&mut r.ast, hit),
+        Ast::Group(g) => mark(&mut g.ast, hit),
+        Ast::Alternation(a) => a.asts.iter_mut().for_each(|n| mark(n, hit)),
+        Ast::Concat(c) => c.asts.iter_mut().for_each(|n| mark(n, hit)),
         _ => {}
     }
 }
 
 /// `hir` rebuilt with each capture replaced by what `capture` makes of it and
 /// its rebuilt sub.
-fn rebuild(hir: &Hir, capture: &impl Fn(&Capture, Hir) -> Hir) -> Hir {
+pub(super) fn rebuild(hir: &Hir, capture: &impl Fn(&Capture, Hir) -> Hir) -> Hir {
     match hir.kind() {
         HirKind::Capture(c) => capture(c, rebuild(&c.sub, capture)),
         HirKind::Concat(parts) => Hir::concat(parts.iter().map(|p| rebuild(p, capture)).collect()),
@@ -1173,140 +1190,20 @@ fn other_case(lo: u32, hi: u32) -> impl Iterator<Item = (u8, u8)> {
     })
 }
 
-/// A Java `Matcher.replaceAll` replacement, written in the regex crate's
-/// syntax for a pattern with `group_len` groups counting group 0.
-///
-/// Where Java throws (a group that doesn't exist, a bare `$`, a trailing
-/// backslash) the text is kept as written, and a missing group writes nothing.
-pub(super) fn java_replacement(text: &[u8], group_len: usize) -> Vec<u8> {
-    let mut out: Vec<u8> = Vec::with_capacity(text.len() + 8);
-    let mut i = 0;
-    while i < text.len() {
-        match text[i] {
-            b'\\' => {
-                match text.get(i + 1) {
-                    Some(b'$') => out.extend_from_slice(b"$$"),
-                    Some(&c) => out.push(c),
-                    None => out.push(b'\\'),
-                }
-                i += 2;
-            }
-            b'$' => i = java_reference(text, i + 1, group_len, &mut out),
-            c => {
-                out.push(c);
-                i += 1;
-            }
+/// The group number Java reads from `run`, with how many digits it takes: the
+/// first, then more while the number is under `len`.
+pub(super) fn java_group(run: &[u8], len: usize) -> (usize, usize) {
+    let mut number = usize::from(run[0] - b'0');
+    let mut taken = 1;
+    for d in &run[1..] {
+        let longer = number * 10 + usize::from(d - b'0');
+        if longer >= len {
+            break;
         }
+        number = longer;
+        taken += 1;
     }
-    out
-}
-
-/// The first place Java's `Matcher.replaceAll` throws on `text`, for a
-/// pattern with `group_len` groups counting group 0 and `named` saying
-/// whether a group has a name.
-pub(super) fn java_replacement_check(
-    text: &[u8],
-    group_len: usize,
-    named: impl Fn(&str) -> bool,
-) -> Result<(), ReplaceError> {
-    let mut i = 0;
-    while i < text.len() {
-        i = match text[i] {
-            b'\\' if i + 1 == text.len() => {
-                return Err(ReplaceError::TrailingBackslash { offset: i });
-            }
-            b'\\' => i + 2,
-            b'$' => java_reference_check(text, i, group_len, &named)?,
-            _ => i + 1,
-        };
-    }
-    Ok(())
-}
-
-/// Check the reference after the `$` at `at`, returning where the text
-/// resumes. Digits after the first extend the number or are text, as Java
-/// reads them, so neither throws.
-fn java_reference_check(
-    text: &[u8],
-    at: usize,
-    group_len: usize,
-    named: &impl Fn(&str) -> bool,
-) -> Result<usize, ReplaceError> {
-    match text.get(at + 1) {
-        None => Err(ReplaceError::MissingGroup { offset: at }),
-        Some(d) if d.is_ascii_digit() => {
-            let number = usize::from(d - b'0');
-            if number < group_len {
-                Ok(at + 2)
-            } else {
-                Err(ReplaceError::NoGroup { number, offset: at })
-            }
-        }
-        Some(b'{') => {
-            let name = &text[at + 2..];
-            let name = &name[..name
-                .iter()
-                .take_while(|c| c.is_ascii_alphanumeric())
-                .count()];
-            let close = at + 2 + name.len();
-            if !name.first().is_some_and(u8::is_ascii_alphabetic) || text.get(close) != Some(&b'}')
-            {
-                return Err(ReplaceError::BadName { offset: at });
-            }
-            let name = String::from_utf8_lossy(name);
-            if named(&name) {
-                Ok(close + 1)
-            } else {
-                Err(ReplaceError::NoGroupNamed {
-                    name: name.into_owned(),
-                    offset: at,
-                })
-            }
-        }
-        Some(_) => Err(ReplaceError::IllegalReference { offset: at }),
-    }
-}
-
-/// Read the reference after a `$` at `at`, returning where the text resumes.
-fn java_reference(text: &[u8], at: usize, group_len: usize, out: &mut Vec<u8>) -> usize {
-    match text.get(at) {
-        Some(d) if d.is_ascii_digit() => {
-            // The first digit always binds. Java keeps taking digits while the
-            // number still names a group it has.
-            let mut number = usize::from(d - b'0');
-            let mut end = at + 1;
-            while let Some(next) = text.get(end).filter(|c| c.is_ascii_digit()) {
-                let longer = number * 10 + usize::from(next - b'0');
-                if longer >= group_len {
-                    break;
-                }
-                number = longer;
-                end += 1;
-            }
-            out.extend_from_slice(b"${");
-            out.extend_from_slice(&text[at..end]);
-            out.push(b'}');
-            end
-        }
-        Some(b'{') => {
-            let name_len = text[at + 1..]
-                .iter()
-                .take_while(|c| c.is_ascii_alphanumeric() || **c == b'_')
-                .count();
-            let close = at + 1 + name_len;
-            if name_len > 0 && text.get(close) == Some(&b'}') {
-                out.extend_from_slice(&text[at - 1..=close]);
-                close + 1
-            } else {
-                out.extend_from_slice(b"$$");
-                at
-            }
-        }
-        _ => {
-            out.extend_from_slice(b"$$");
-            at
-        }
-    }
+    (number, taken)
 }
 
 /// Java's `\h`, the horizontal whitespace, as the inside of a class.
@@ -1421,10 +1318,12 @@ pub(super) fn empty_retry(hir: &Hir) -> bool {
     match hir.kind() {
         HirKind::Repetition(r) => (!r.greedy && r.min == 0 && reads(&r.sub)) || empty_retry(&r.sub),
         HirKind::Alternation(branches) => {
-            let empty_then_reads = branches.iter().enumerate().any(|(i, b)| {
-                b.properties().minimum_len() == Some(0) && branches[i + 1..].iter().any(reads)
-            });
-            empty_then_reads || branches.iter().any(empty_retry)
+            let mut read_after = false;
+            branches.iter().rev().any(|b| {
+                let retries = read_after && b.properties().minimum_len() == Some(0);
+                read_after |= reads(b);
+                retries || empty_retry(b)
+            })
         }
         HirKind::Capture(c) => empty_retry(&c.sub),
         HirKind::Concat(parts) => parts.iter().any(empty_retry),
@@ -1501,7 +1400,7 @@ fn read_java(body: &str, lookaround_boundary: bool) -> Result<Java<'_>, &'static
         groups: 0,
         backtrack: None,
         property: false,
-        names: Vec::new(),
+        names: HashSet::new(),
         depth: 0,
         linebreaks: Vec::new(),
         opened: Vec::new(),
@@ -1532,7 +1431,7 @@ struct Java<'p> {
     /// A `\p` or `\P` was read.
     property: bool,
     /// The group names given so far.
-    names: Vec<&'p str>,
+    names: HashSet<&'p str>,
     /// The groups and classes open around the reader.
     depth: usize,
     /// For each group open around the reader, whether it holds a `\R`.
@@ -1633,27 +1532,12 @@ impl<'p> Java<'p> {
         let quantifier = self.out.len();
         let mut min = u32::from(self.byte(0) == Some(b'+'));
         if self.byte(0) == Some(b'{') {
-            let rest = self.rest().as_bytes();
-            let digits = |from: usize| {
-                rest[from..]
-                    .iter()
-                    .take_while(|d| d.is_ascii_digit())
-                    .count()
-            };
-            let low = digits(1);
-            let mut end = 1 + low;
-            if rest.get(end) == Some(&b',') {
-                end += 1 + digits(end + 1);
-            }
-            if low == 0 || rest.get(end) != Some(&b'}') {
-                return Err(
-                    "a { that isn't a Java interval {n}, {n,} or {n,m}: write \\{ for the \
-                            brace",
-                );
-            }
-            let interval = &self.rest()[..=end];
-            min = interval[1..=low].parse().unwrap_or(u32::MAX);
-            self.push(interval, end + 1);
+            let read = Interval::read(self.rest().as_bytes(), false);
+            let read = read.filter(|read| !read.low.is_empty()).ok_or(
+                "a { that isn't a Java interval {n}, {n,} or {n,m}: write \\{ for the brace",
+            )?;
+            min = read.counts().0;
+            self.push(&self.rest()[..=read.end], read.end + 1);
         } else {
             let q = &self.rest()[..1];
             self.push(q, 1);
@@ -1694,10 +1578,9 @@ impl<'p> Java<'p> {
             (Some(b'<'), Some(b'!')) => self.backtracking("(?<!", 4, LOOKAROUND),
             (Some(b'<'), _) => {
                 let name = group_name(&self.rest()[3..])?;
-                if self.names.contains(&name) {
+                if !self.names.insert(name) {
                     return Err("a group name used twice, which Java rejects");
                 }
-                self.names.push(name);
                 let open = format!("(?<{name}>");
                 self.groups += 1;
                 self.push(&open, 4 + name.len());
@@ -1861,20 +1744,8 @@ impl<'p> Java<'p> {
     /// Read `\n`, `\nn` and on: Java takes the first digit, then each next
     /// digit while the number still names a group opened before it.
     fn backreference(&mut self) {
-        let digits = self.rest().as_bytes()[1..]
-            .iter()
-            .take_while(|d| d.is_ascii_digit())
-            .count();
-        let mut number = usize::from(self.rest().as_bytes()[1] - b'0');
-        let mut len = 1;
-        while len < digits {
-            let longer = number * 10 + usize::from(self.rest().as_bytes()[1 + len] - b'0');
-            if longer > self.groups {
-                break;
-            }
-            number = longer;
-            len += 1;
-        }
+        let run = digit_run(&self.rest().as_bytes()[1..], 10, usize::MAX);
+        let (number, len) = java_group(run, self.groups + 1);
         // The group keeps a digit after it from joining the number.
         let text = format!(r"(?:\{number})");
         self.backtrack = Some(BACKREFERENCE);
@@ -2108,71 +1979,119 @@ fn escaped_char(text: &str) -> Result<Option<(char, usize)>, &'static str> {
 
 /// `\xhh` or `\x{h...h}`.
 fn hex_escape(text: &str) -> Result<(char, usize), &'static str> {
-    let b = text.as_bytes();
-    let (digits, width) = if b.get(2) == Some(&b'{') {
-        let close = text[3..].find('}').ok_or("a \\x{ with no }")?;
-        (&text[3..3 + close], 4 + close)
+    let (digits, width) = if let Some(rest) = text[2..].strip_prefix('{') {
+        let (digits, _) = rest.split_once('}').ok_or("a \\x{ with no }")?;
+        (digits, 4 + digits.len())
     } else {
         (text.get(2..4).unwrap_or_default(), 4)
     };
-    let valid = !digits.is_empty() && digits.bytes().all(|d| d.is_ascii_hexdigit());
-    let value = if valid {
-        u32::from_str_radix(digits, 16).ok()
-    } else {
-        None
-    };
-    let c = value
-        .and_then(char::from_u32)
+    let c = coded(digits.as_bytes(), 16)
         .ok_or("Java's \\x needs two hex digits, or hex digits naming a character in {}")?;
     Ok((c, width))
 }
 
 /// `\uhhhh`, and a surrogate pair written as two of them.
 fn unicode_escape(text: &str) -> Result<(char, usize), &'static str> {
-    let unit = |at: usize| {
-        text.get(at..at + 4)
-            .filter(|d| d.bytes().all(|x| x.is_ascii_hexdigit()))
-            .and_then(|d| u32::from_str_radix(d, 16).ok())
-    };
-    let first = unit(2).ok_or("Java's \\u needs four hex digits")?;
-    if let Some(c) = char::from_u32(first) {
-        return Ok((c, 6));
-    }
-    let low = text
-        .get(6..8)
-        .filter(|u| *u == "\\u")
-        .and_then(|_| unit(8))
-        .filter(|low| (0xDC00..=0xDFFF).contains(low));
-    match low {
-        Some(low) if (0xD800..=0xDBFF).contains(&first) => {
-            let c = char::from_u32(0x10000 + ((first - 0xD800) << 10) + (low - 0xDC00))
-                .ok_or("a \\u surrogate pair that names no character")?;
-            Ok((c, 12))
-        }
-        _ => Err("a \\u surrogate without its other half"),
-    }
+    let (c, rest) = code_point(&text.as_bytes()[2..])
+        .map_err(|_| "Java's \\u needs four hex digits, and a surrogate its other half")?;
+    Ok((c, text.len() - rest.len()))
 }
 
 /// `\0n`, `\0nn` or `\0mnn` with m at most 3, the longest that fits.
 fn octal_escape(b: &[u8]) -> Result<(char, usize), &'static str> {
-    let octal = |at: usize| b.get(at).filter(|d| (b'0'..=b'7').contains(*d)).copied();
-    let Some(first) = octal(2) else {
-        return Err("Java's \\0 needs an octal digit after it");
+    let most = if b.get(2).is_some_and(|d| *d <= b'3') {
+        3
+    } else {
+        2
     };
-    let mut value = u32::from(first - b'0');
-    let mut len = 1;
-    if let Some(second) = octal(3) {
-        value = value * 8 + u32::from(second - b'0');
-        len = 2;
-        if first <= b'3'
-            && let Some(third) = octal(4)
-        {
-            value = value * 8 + u32::from(third - b'0');
-            len = 3;
+    let run = digit_run(&b[2..], 8, most);
+    let c = coded(run, 8).ok_or("Java's \\0 needs an octal digit after it")?;
+    Ok((c, 2 + run.len()))
+}
+
+/// The leading digits of `text` in `radix`, at most `most`.
+pub(super) fn digit_run(text: &[u8], radix: u32, most: usize) -> &[u8] {
+    let run = text.iter().take(most);
+    &text[..run.take_while(|d| char::from(**d).is_digit(radix)).count()]
+}
+
+/// The number `digits` spell in `radix`, `None` when it isn't one a `u32` holds.
+pub(super) fn number(digits: &[u8], radix: u32) -> Option<u32> {
+    let digits = std::str::from_utf8(digits).ok()?;
+    // `from_str_radix` reads a sign too.
+    if digits.starts_with('+') {
+        return None;
+    }
+    u32::from_str_radix(digits, radix).ok()
+}
+
+/// The character whose code `digits` spell in `radix`.
+pub(super) fn coded(digits: &[u8], radix: u32) -> Option<char> {
+    number(digits, radix).and_then(char::from_u32)
+}
+
+/// An interval's digits as written.
+pub(super) struct Interval<'p> {
+    pub(super) low: &'p [u8],
+    /// Those after the comma, `None` with no comma.
+    pub(super) high: Option<&'p [u8]>,
+    /// Where its `}` is.
+    pub(super) end: usize,
+}
+
+impl<'p> Interval<'p> {
+    /// The `{n}`, `{n,}`, `{,m}`, `{,}` or `{n,m}` at the start of `text`, with
+    /// blanks around a count where `blanks`.
+    pub(super) fn read(text: &'p [u8], blanks: bool) -> Option<Self> {
+        let past = |at: usize| {
+            let blank = |b: &&u8| blanks && matches!(b, b' ' | b'\t');
+            at + text[at..].iter().take_while(blank).count()
+        };
+        let count = |at: usize| {
+            let from = past(at);
+            let run = digit_run(&text[from..], 10, usize::MAX);
+            (run, past(from + run.len()))
+        };
+        let (low, mut end) = count(1);
+        let mut high = None;
+        if text.get(end) == Some(&b',') {
+            let (run, close) = count(end + 1);
+            (high, end) = (Some(run), close);
+        }
+        let read = text.get(end) == Some(&b'}') && (high.is_some() || !low.is_empty());
+        read.then_some(Self { low, high, end })
+    }
+
+    /// The least count and the one after the comma, where it has one. A least
+    /// left out reads as 0, and a count past a `u32` as the most it holds.
+    pub(super) fn counts(&self) -> (u32, Option<u32>) {
+        let count = |run: &[u8]| number(run, 10).unwrap_or(u32::MAX);
+        let written = |run: &&[u8]| !run.is_empty();
+        (
+            Some(self.low).filter(written).map_or(0, count),
+            self.high.filter(written).map(count),
+        )
+    }
+
+    /// [`Self::counts`] of 1000 at most, in order.
+    pub(super) fn small_counts(&self) -> Result<(u32, Option<u32>), &'static str> {
+        match self.counts() {
+            (n, m) if n.max(m.unwrap_or(0)) > 1000 => {
+                Err("an interval count past 1000, which this dialect doesn't build")
+            }
+            (n, Some(m)) if m < n => Err("an interval whose upper count is under its lower"),
+            counts => Ok(counts),
         }
     }
-    let c = char::from_u32(value).unwrap_or_default();
-    Ok((c, 2 + len))
+}
+
+/// The group name of ASCII letters, digits and `_`, not starting with a digit,
+/// that `close` ends at the start of `text`.
+pub(super) fn word_name(text: &str, close: char) -> Option<&str> {
+    let (name, _) = text.split_once(close)?;
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let named = !name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit());
+    (named && name.bytes().all(word)).then_some(name)
 }
 
 /// Write `c` so the regex crate reads it as that one character, in a class or

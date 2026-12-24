@@ -13,7 +13,8 @@
 //! bracketed (`[06/Feb/2019:00:00:38 +0000]`) and written without them. A
 //! quoted value ends at a `"` followed by a space or the end of the line, so
 //! a quote inside it reads as text unless a space follows it. `-` is written
-//! as it is.
+//! as it is. S3 leaves a client's quotes as they came, so its values close at
+//! the quote the fields after them follow.
 //!
 //! The provider adds fields at the end of a line over time, so a line may
 //! hold fewer fields than the current layout names, down to the format's
@@ -21,7 +22,7 @@
 
 use std::ops::Range;
 
-use memchr::memchr;
+use memchr::{memchr, memchr_iter, memmem};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -321,9 +322,37 @@ impl CloudLog {
     }
 }
 
+/// Where the quoted value of the S3 field `name` closes in `rest`, the bytes after its opening
+/// quote. AWS leaves a quote a client sent as it is, so the close is the first quote the next
+/// fields follow as AWS writes them. `None` for a user agent the referer before it could run into.
+fn s3_close(name: &str, rest: &[u8]) -> Option<usize> {
+    // The fields before the next quoted one, or the known ones after the last.
+    let (plain, last) = match name {
+        "request_uri" => (6, false),
+        "referer" => (0, false),
+        _ => (10, true),
+    };
+    let end = memchr_iter(b'"', rest).find(|&at| {
+        let mut words = rest[at + 1..].split(|&b| b == b' ').skip(1);
+        // First, so a run of quotes isn't read again from each.
+        matches!(rest.get(at + 1), None | Some(b' '))
+            && words.by_ref().take(plain).all(|w| !w.contains(&b'"'))
+            && (last
+                || words
+                    .next()
+                    .is_some_and(|w| w == b"-" || w.starts_with(b"\"")))
+    })?;
+    (!last || memmem::find(&rest[..end], b"\" \"").is_none()).then_some(end)
+}
+
 /// The value starting at `i` and where the next one may start, or `None`
-/// for a quote or bracket never closed.
-fn value(line: &[u8], i: usize) -> Option<(Range<usize>, usize)> {
+/// for a quote or bracket whose close isn't there or can't be told. `s3` is the
+/// field's name in an S3 line.
+fn value(line: &[u8], i: usize, s3: Option<&str>) -> Option<(Range<usize>, usize)> {
+    if let Some(name) = s3.filter(|_| line[i] == b'"') {
+        let end = i + 1 + s3_close(name, &line[i + 1..])?;
+        return Some((i + 1..end, end + 1));
+    }
     let close = match line[i] {
         b'"' => b'"',
         b'[' => b']',
@@ -360,8 +389,8 @@ impl Parser for CloudLog {
     }
 
     /// A line with fewer values than the format's oldest layout, or a quote
-    /// or bracket never closed, is [`ParseError::Malformed`] and writes
-    /// nothing.
+    /// or bracket never closed or that could close in two places, is
+    /// [`ParseError::Malformed`] and writes nothing.
     fn parse<'a>(
         &self,
         input: &'a [u8],
@@ -369,6 +398,7 @@ impl Parser for CloudLog {
     ) -> Result<Parsed, ParseError> {
         let line = trim_end_by(input, b"\r\n");
         let mark = out.mark();
+        let s3 = self.name == "aws_s3";
         let mut i = 0;
         let mut written = 0;
         for name in &*self.fields {
@@ -378,11 +408,11 @@ impl Parser for CloudLog {
             if i >= line.len() {
                 break;
             }
-            let Some((span, next)) = value(line, i) else {
+            let Some((span, next)) = value(line, i, s3.then_some(name)) else {
                 out.rollback(mark);
                 return Err(ParseError::Malformed {
                     offset: i,
-                    reason: "a quote or bracket with no close",
+                    reason: "a quote or bracket with no one close",
                 });
             };
             out.field(name, FieldValue::borrowed(&line[span], Hint::Text));

@@ -14,7 +14,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use grippo::Hint;
 use grippo::grok::{
-    Capture as RustCapture, Dialect, Expanded as RustExpanded, Filter, Grok as RustGrok,
+    Capture as RustCapture, Expanded as RustExpanded, Filter, Grok as RustGrok,
     GrokBuildError as RustBuildError, GrokBuilder, GrokConfig, GrokError as RustGrokError,
     Library as RustLibrary, MAX_CAPTURES, Span, chrono_date_pattern as chrono_pattern,
     date_pattern as date_format, expand as expand_pattern,
@@ -23,18 +23,19 @@ use grippo::number::{Number, number_from_hint};
 use grippo::parse::{FieldBuffers, Fields, ParseError, Parser};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::types::{
-    PyAnyMethods, PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyFloat, PyInt, PyList,
-    PyListMethods, PyMapping, PyMappingMethods, PyModule, PyModuleMethods, PyString,
-    PyStringMethods, PyTypeMethods,
+    PyAnyMethods, PyBytes, PyDict, PyDictMethods, PyFloat, PyList, PyListMethods, PyMapping,
+    PyMappingMethods, PyModule, PyModuleMethods, PyString, PyStringMethods,
 };
 use pyo3::{
     Bound, IntoPyObject, PyAny, PyErr, PyRef, PyResult, Python, pyclass, pyfunction, pymethods,
     wrap_pyfunction,
 };
 
+use crate::arguments::{
+    DIALECTS, HINTS, Row, each, named, strings, text, whole_number, word_for, wrong_type,
+};
 use crate::buffers::{give_back, take_buffers};
 use crate::errors::{classed, guarded};
-use crate::fields::readable;
 use crate::gil::{detached, detached_over};
 use crate::mapping::mapping_json;
 use crate::signature::Signature;
@@ -54,82 +55,9 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("GROK_MAX_CAPTURES", MAX_CAPTURES)
 }
 
-/// `bytes` as given and a `str` as UTF-8, with a lone surrogate read as U+FFFD.
+/// `line` as UTF-8, with a lone surrogate read as U+FFFD.
 fn line_bytes<'a>(line: &'a Bound<'_, PyAny>) -> PyResult<Cow<'a, [u8]>> {
-    if let Ok(bytes) = line.cast::<PyBytes>() {
-        return Ok(Cow::Borrowed(bytes.as_bytes()));
-    }
-    if let Ok(text) = line.cast::<PyString>() {
-        return Ok(match readable(text)? {
-            Cow::Borrowed(s) => Cow::Borrowed(s.as_bytes()),
-            Cow::Owned(s) => Cow::Owned(s.into_bytes()),
-        });
-    }
-    let name = line
-        .get_type()
-        .name()
-        .map_or_else(|_| "?".to_owned(), |name| name.to_string());
-    Err(PyTypeError::new_err(format!(
-        "a line is bytes or str, not {name}"
-    )))
-}
-
-/// The name Python sees for a hint.
-const fn hint_name(hint: Hint) -> &'static str {
-    match hint {
-        Hint::Text => "text",
-        Hint::Int => "int",
-        Hint::Float => "float",
-        Hint::Bool => "bool",
-        Hint::Ip => "ip",
-        Hint::Timestamp => "timestamp",
-        Hint::Json => "json",
-        _ => "other",
-    }
-}
-
-/// The hint Python names.
-pub fn hint_of(name: &str) -> PyResult<Hint> {
-    Ok(match name {
-        "text" => Hint::Text,
-        "int" => Hint::Int,
-        "float" => Hint::Float,
-        "bool" => Hint::Bool,
-        "ip" => Hint::Ip,
-        "timestamp" => Hint::Timestamp,
-        "json" => Hint::Json,
-        _ => {
-            return Err(PyValueError::new_err(format!(
-                "no hint named {name:?}: text, int, float, bool, ip, timestamp or json"
-            )));
-        }
-    })
-}
-
-fn dialect_of(name: &str) -> PyResult<Dialect> {
-    Ok(match name {
-        "rust" => Dialect::Rust,
-        "java" => Dialect::Java,
-        "oniguruma" => Dialect::Oniguruma,
-        "javascript" => Dialect::JavaScript,
-        "python" => Dialect::Python,
-        "pcre" => Dialect::Pcre,
-        _ => {
-            return Err(PyValueError::new_err(format!(
-                "no dialect named {name:?}: rust, java, oniguruma, javascript, python or pcre"
-            )));
-        }
-    })
-}
-
-fn span_of(name: &str) -> PyResult<Span> {
-    match name {
-        "part" => Ok(Span::Part),
-        "whole" => Ok(Span::Whole),
-        _ => Err(PyValueError::new_err(format!(
-            "no span named {name:?}: part or whole"
-        ))),
-    }
+    text(line)?.ok_or_else(|| wrong_type(line, "a line is bytes or str"))
 }
 
 fn grok_error(e: &RustGrokError) -> PyErr {
@@ -157,11 +85,8 @@ fn capture_row<'py>(py: Python<'py>, c: &RustCapture) -> PyResult<Bound<'py, PyA
         Filter::NullIf(value) => format!("nullif({value})"),
         other => format!("{other:?}"),
     });
-    py.import("grippo._grok")?.getattr("Capture")?.call1((
-        c.field.as_str(),
-        hint_name(c.hint),
-        filter,
-    ))
+    static CAPTURE: Row = Row::new("grippo._grok", "Capture");
+    CAPTURE.of(py, (c.field.as_str(), word_for(&HINTS, &c.hint), filter))
 }
 
 /// One value as Python holds it: a number or bool where the hint says one and the text reads as
@@ -183,10 +108,7 @@ fn value_object<'py>(
         Hint::Bool if bytes == b"true" => Ok(true.into_pyobject(py)?.to_owned().into_any()),
         Hint::Bool if bytes == b"false" => Ok(false.into_pyobject(py)?.to_owned().into_any()),
         // A whole number past 64 bits is exact in a Python int.
-        Hint::Int => py
-            .get_type::<PyInt>()
-            .call1((&*text,))
-            .or_else(|_| Ok(PyString::new(py, &text).into_any())),
+        Hint::Int if let Some(big) = whole_number(py, bytes) => Ok(big),
         _ => Ok(PyString::new(py, &text).into_any()),
     }
 }
@@ -261,7 +183,11 @@ impl Library {
     /// Add every `"NAME": "definition"` pair of a JSON object. A name defined twice keeps the later
     /// definition, and nothing is added when the text isn't an object of strings.
     fn add_json(&self, text: &str) -> PyResult<()> {
-        guarded(|| self.held().add_json(text).map_err(|e| grok_error(&e)))
+        guarded(|| {
+            // Making the error runs Python, which may ask for this library, so the lock goes first.
+            let added = self.held().add_json(text);
+            added.map_err(|e| grok_error(&e))
+        })
     }
 
     /// The definition of `name`, or `None`.
@@ -341,11 +267,7 @@ fn pattern_list(patterns: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
     if let Ok(one) = patterns.cast::<PyString>() {
         return Ok(vec![one.to_str()?.to_owned()]);
     }
-    let mut all = Vec::new();
-    for pattern in patterns.try_iter()? {
-        all.push(pattern?.extract::<String>()?);
-    }
-    Ok(all)
+    strings(patterns, "patterns is one str or an iterable of str")
 }
 
 /// A library of `aliases`: a `Library`, or a mapping of name to definition.
@@ -415,17 +337,18 @@ impl Grok {
     ) -> PyResult<Self> {
         guarded(|| {
             let patterns = pattern_list(patterns)?;
-            let backtracking = backtracking.unwrap_or_default();
-            if let Some(&at) = backtracking.iter().find(|&&at| at >= patterns.len()) {
-                return Err(PyValueError::new_err(format!(
-                    "backtracking names pattern {at}, and there are {}",
-                    patterns.len()
-                )));
+            let mut backtracks = vec![false; patterns.len()];
+            for at in backtracking.unwrap_or_default() {
+                *backtracks.get_mut(at).ok_or_else(|| {
+                    let count = patterns.len();
+                    let why = format!("backtracking names pattern {at}, and there are {count}");
+                    PyValueError::new_err(why)
+                })? = true;
             }
-            let mut builder: GrokBuilder = patterns.into_iter().enumerate().fold(
+            let mut builder: GrokBuilder = patterns.into_iter().zip(backtracks).fold(
                 RustGrok::builder(name),
-                |builder, (at, pattern)| {
-                    if backtracking.contains(&at) {
+                |builder, (pattern, backtracks)| {
+                    if backtracks {
                         builder.backtracking_pattern(pattern)
                     } else {
                         builder.pattern(pattern)
@@ -433,8 +356,12 @@ impl Grok {
                 },
             );
             builder = builder
-                .dialect(dialect_of(dialect)?)
-                .span(span_of(span)?)
+                .dialect(named(&DIALECTS, "dialect", dialect)?)
+                .span(named(
+                    &[("part", Span::Part), ("whole", Span::Whole)],
+                    "span",
+                    span,
+                )?)
                 .strict(strict)
                 .validate(validate)
                 .wide_ipv6_zone(wide_ipv6_zone)
@@ -510,14 +437,13 @@ impl Grok {
     fn parse_many<'py>(&self, lines: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyList>> {
         guarded(|| {
             let py = lines.py();
-            if lines.is_instance_of::<PyString>() || lines.is_instance_of::<PyBytes>() {
-                return Err(PyTypeError::new_err(
-                    "lines is an iterable of bytes or str, not one",
-                ));
+            let wanted = "lines is an iterable of bytes or str, not one";
+            if lines.is_instance_of::<PyBytes>() {
+                return Err(PyTypeError::new_err(wanted));
             }
             let out = PyList::empty(py);
             let mut buffers = FieldBuffers::new();
-            for line in lines.try_iter()? {
+            for line in each(lines, wanted)? {
                 let line = line?;
                 let bytes = line_bytes(&line)?;
                 let (won, fields) = self.run(py, &bytes, buffers)?;
@@ -544,7 +470,7 @@ impl Grok {
     }
 
     /// Per pattern, what kept it on the regex, `None` for one that lowered. A pattern that lowered
-    /// still runs on the regex when another in its list doesn't, and `explain` says so.
+    /// still runs on the regex when another in its list backtracks, and `explain` says so.
     #[getter]
     fn blocked(&self) -> Vec<Option<&'static str>> {
         self.inner.blocked().to_vec()
@@ -589,7 +515,7 @@ fn expand<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     guarded(|| {
         let library = library.map_or_else(RustLibrary::default, |library| library.snapshot());
-        let dialect = dialect_of(dialect)?;
+        let dialect = named(&DIALECTS, "dialect", dialect)?;
         let RustExpanded {
             regex, captures, ..
         } = expand_pattern(pattern, &library, dialect).map_err(|e| grok_error(&e))?;
@@ -597,9 +523,8 @@ fn expand<'py>(
             .iter()
             .map(|c| capture_row(py, c))
             .collect::<PyResult<Vec<_>>>()?;
-        py.import("grippo._grok")?
-            .getattr("Expanded")?
-            .call1((regex, PyList::new(py, rows)?))
+        static EXPANDED: Row = Row::new("grippo._grok", "Expanded");
+        EXPANDED.of(py, (regex, PyList::new(py, rows)?))
     })
 }
 

@@ -8,6 +8,7 @@
 
 //! `grippo._grippo`, re-exported by the `grippo` Python package.
 
+mod arguments;
 mod buffers;
 mod charset;
 mod compose;
@@ -25,6 +26,8 @@ mod mapping;
 mod matcherset;
 mod paths;
 mod pathset;
+mod re;
+mod re_gate;
 mod records;
 mod scrub_more;
 mod signature;
@@ -47,10 +50,12 @@ use grippo::scrub::{
     LogFp, MIN_HASH_KEY, PII_REGIONS, PII_RULES, Redaction, Report as RustReport, RuleConfig,
     ScrubRules as RustRules, Scrubber as RustScrubber, Skipped, Strictness,
 };
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::PyValueError;
+use pyo3::intern;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyFrozenSet, PyString, PyTuple};
+use pyo3::types::{PyBytes, PyFrozenSet, PyMapping, PyString, PyTuple};
 
+use crate::arguments::{Row, named, strings};
 use crate::errors::guarded;
 use crate::fields::{Handover, hand_over};
 use crate::records::LayerPlan;
@@ -77,20 +82,19 @@ struct Report {
     stand_ins: Vec<(&'static str, u32)>,
 }
 
-/// The named tuple `name` from `grippo._rows`.
-fn row_type<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
-    py.import("grippo._rows")?.getattr(name)
-}
+static COUNT: Row = Row::new("grippo._rows", "Count");
+static STAND_IN: Row = Row::new("grippo._rows", "StandIn");
+static SKIPPED: Row = Row::new("grippo._rows", "Skipped");
+static RULE_ID: Row = Row::new("grippo._rows", "RuleId");
 
 #[pymethods]
 impl Report {
     /// A `Count(rule, layer, kind, count)` for every rule that fired.
     fn counts<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyAny>>> {
         guarded(|| {
-            let row = row_type(py, "Count")?;
             self.rows
                 .iter()
-                .map(|(rule, layer, kind, n)| row.call1((rule.as_str(), *layer, *kind, *n)))
+                .map(|(rule, layer, kind, n)| COUNT.of(py, (rule.as_str(), *layer, *kind, *n)))
                 .collect()
         })
     }
@@ -101,10 +105,9 @@ impl Report {
     /// `duplicate_keys`. A kind it never wrote is left out.
     fn stand_ins<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyAny>>> {
         guarded(|| {
-            let row = row_type(py, "StandIn")?;
             self.stand_ins
                 .iter()
-                .map(|&(kind, n)| row.call1((kind, n)))
+                .map(|&(kind, n)| STAND_IN.of(py, (kind, n)))
                 .collect()
         })
     }
@@ -178,7 +181,8 @@ fn text_from_bytes<'py>(py: Python<'py>, bytes: &[u8]) -> PyResult<Bound<'py, Py
     if let Ok(s) = std::str::from_utf8(bytes) {
         return Ok(PyString::new(py, s));
     }
-    let decoded = PyBytes::new(py, bytes).call_method1("decode", ("utf-8", "surrogatepass"))?;
+    let decoded =
+        PyBytes::new(py, bytes).call_method1(intern!(py, "decode"), ("utf-8", "surrogatepass"))?;
     Ok(decoded.cast_into::<PyString>()?)
 }
 
@@ -190,8 +194,8 @@ struct PolicyArgs<'py> {
     only_fields: Vec<String>,
     matcher: CredentialMatcher,
     observe_rules: Vec<String>,
-    allow: Vec<Bound<'py, PyDict>>,
-    allow_rules: Vec<(Vec<String>, Bound<'py, PyDict>)>,
+    allow: Vec<Bound<'py, PyMapping>>,
+    allow_rules: Vec<(Vec<String>, Bound<'py, PyMapping>)>,
     allow_marker: AllowMarker,
     strict: Option<bool>,
     log_fp: Vec<LogFp>,
@@ -246,21 +250,23 @@ const fn strictness(strict: bool) -> Strictness {
 
 /// What `allow_marker` names: `"ignore"` or `"honour"`.
 fn marker(name: &str) -> PyResult<AllowMarker> {
-    match name {
-        "ignore" => Ok(AllowMarker::Ignore),
-        "honour" => Ok(AllowMarker::Honour),
-        other => Err(PyValueError::new_err(format!(
-            "allow_marker is \"ignore\" or \"honour\", not {other:?}"
-        ))),
-    }
+    named(
+        &[
+            ("ignore", AllowMarker::Ignore),
+            ("honour", AllowMarker::Honour),
+        ],
+        "allow_marker",
+        name,
+    )
 }
 
-/// An allowlist from a dict with gitleaks' keys: `regexes`, `stopwords`,
+/// An allowlist from a `Mapping` with gitleaks' keys: `regexes`, `stopwords`,
 /// `regexTarget` and `condition`.
-fn allowlist(list: &Bound<'_, PyDict>) -> PyResult<AllowlistConfig> {
+fn allowlist(list: &Bound<'_, PyMapping>) -> PyResult<AllowlistConfig> {
     let mut out = AllowlistConfig::default();
-    for (key, value) in list.iter() {
-        match key.extract::<String>()?.as_str() {
+    for item in list.items()? {
+        let (key, value): (String, Bound<'_, PyAny>) = item.extract()?;
+        match key.as_str() {
             "regexes" => out.regexes = value.extract()?,
             "stopwords" => out.stopwords = value.extract()?,
             "regexTarget" => out.regex_target = Some(value.extract()?),
@@ -374,7 +380,7 @@ impl Scrubber {
     /// a config's `[pii] regions`. `PII_REGIONS` lists them, and an unknown
     /// one is a `ValueError`. `log_fp` checks LogFP members,
     /// log values a check would wrongly take for PII, as any other value:
-    /// names such as `["epoch_ms"]`, or `"all"`. Every member but
+    /// names such as `["ssh_algo"]`, or `"all"`. Every member but
     /// `digit_columns` is left alone by default, unless a key or word that
     /// anchors the check sits before it. `skip_log_fp` leaves the members it
     /// names alone, after `log_fp`, `digit_columns` the one it changes by
@@ -395,8 +401,8 @@ impl Scrubber {
         only_fields: Option<Vec<String>>,
         credential_terms: Option<Vec<String>>,
         observe_rules: Option<Vec<String>>,
-        allow: Option<Vec<Bound<'_, PyDict>>>,
-        allow_rules: Option<Vec<(Vec<String>, Bound<'_, PyDict>)>>,
+        allow: Option<Vec<Bound<'_, PyMapping>>>,
+        allow_rules: Option<Vec<(Vec<String>, Bound<'_, PyMapping>)>>,
         allow_marker: &str,
         strict: bool,
         only_rules: Option<Vec<String>>,
@@ -478,7 +484,7 @@ impl Scrubber {
     /// A raw JSON record, a `str` or `bytes`, with each replaced value
     /// written as a JSON string at its place and every other byte as it was,
     /// and what was found. A record that doesn't parse fails closed: every
-    /// string, number and bare word becomes the mask.
+    /// key and value becomes the mask, as JSON of the same kind.
     fn scrub_json<'py>(&self, json: &Bound<'py, PyAny>) -> PyResult<(Bound<'py, PyAny>, Report)> {
         guarded(|| {
             let json = scrub_more::Text::of(json)?;
@@ -661,10 +667,14 @@ impl Scrubber {
 
 /// A `Skipped(name, kind, reason)` for each of `skipped`.
 fn skipped_rows<'py>(py: Python<'py>, skipped: &[Skipped]) -> PyResult<Vec<Bound<'py, PyAny>>> {
-    let row = row_type(py, "Skipped")?;
     skipped
         .iter()
-        .map(|s| row.call1((s.target.name(), s.target.as_str(), s.reason.to_string())))
+        .map(|s| {
+            SKIPPED.of(
+                py,
+                (s.target.name(), s.target.as_str(), s.reason.to_string()),
+            )
+        })
         .collect()
 }
 
@@ -673,8 +683,9 @@ fn rule_rows<'py, 'r>(
     py: Python<'py>,
     rules: impl Iterator<Item = grippo::scrub::RuleId<'r>>,
 ) -> PyResult<Vec<Bound<'py, PyAny>>> {
-    let row = row_type(py, "RuleId")?;
-    rules.map(|r| row.call1((r.id, r.layer.as_str()))).collect()
+    rules
+        .map(|r| RULE_ID.of(py, (r.id, r.layer.as_str())))
+        .collect()
 }
 
 /// A compiled rule set that policies share. Building one compiles every
@@ -744,8 +755,8 @@ impl ScrubRules {
         only_fields: Option<Vec<String>>,
         credential_terms: Option<Vec<String>>,
         observe_rules: Option<Vec<String>>,
-        allow: Option<Vec<Bound<'_, PyDict>>>,
-        allow_rules: Option<Vec<(Vec<String>, Bound<'_, PyDict>)>>,
+        allow: Option<Vec<Bound<'_, PyMapping>>>,
+        allow_rules: Option<Vec<(Vec<String>, Bound<'_, PyMapping>)>>,
         allow_marker: &str,
         strict: Option<bool>,
         short_hash_key: bool,
@@ -813,16 +824,7 @@ fn with_extra(extra: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Arc<Credentia
     let Some(extra) = extra else {
         return Ok(None);
     };
-    // One `str` would read as its characters, each a term.
-    if extra.is_instance_of::<PyString>() {
-        return Err(PyTypeError::new_err(
-            "extra is an iterable of str, not one str",
-        ));
-    }
-    let mut added: Vec<String> = Vec::new();
-    for term in extra.try_iter()? {
-        added.push(term?.extract::<String>()?);
-    }
+    let added = strings(extra, "extra is an iterable of str, not one str")?;
     if added.is_empty() {
         return Ok(None);
     }
@@ -975,6 +977,7 @@ fn grippo_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     pathset::register(m)?;
     records::register(m)?;
     strmatch::register(m)?;
+    re::register(m)?;
 
     framing::register(m)?;
     charset::register(m)?;
@@ -994,6 +997,7 @@ fn grippo_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     #[cfg(debug_assertions)]
     errors::register(m)?;
     m.add_function(wrap_pyfunction!(gil::detached_calls, m)?)?;
+    m.add_function(wrap_pyfunction!(indices::counted_characters, m)?)?;
     m.add_function(wrap_pyfunction!(is_credential_name, m)?)?;
     m.add_function(wrap_pyfunction!(mask_text, m)?)?;
     m.add_function(wrap_pyfunction!(mask_url_userinfo, m)?)?;

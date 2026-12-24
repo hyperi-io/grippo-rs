@@ -310,12 +310,13 @@ impl Needs {
         };
         self.table_score.due().is_some_and(|now| {
             let (refused, walked) = tables.refuses(h);
-            self.table_score.score(
-                now,
-                refused,
-                TABLE_SAVES,
-                i32::try_from(walked).unwrap_or(0),
-            );
+            // The engine reads what a refusal walked too, so only a line let through cost the walk.
+            let cost = if refused {
+                0
+            } else {
+                i32::try_from(walked).unwrap_or(0)
+            };
+            self.table_score.score(now, refused, TABLE_SAVES, cost);
             refused
         })
     }
@@ -352,8 +353,7 @@ impl Needs {
     }
 
     /// Whether `h` holds every literal in order and ends as a match does.
-    /// Scores nothing, for a test.
-    #[cfg(test)]
+    /// Scores nothing, so the lines before `h` change nothing.
     pub(super) fn holds(&self, h: &[u8]) -> bool {
         self.suffix.as_ref().is_none_or(|s| h.ends_with(s)) && self.chain_holds(h)
     }
@@ -483,7 +483,6 @@ impl Needs {
     }
 
     /// Whether every literal is found in order.
-    #[cfg(test)]
     fn chain_holds(&self, h: &[u8]) -> bool {
         self.walk(h).is_ok()
     }

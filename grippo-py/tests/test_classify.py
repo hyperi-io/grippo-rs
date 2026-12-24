@@ -112,6 +112,9 @@ def test_has_on_a_bare_name_lowers_only_with_root_presence(
         ("bytes_in + 1 > 0", b'{"bytes_in":"60"}', "type_mismatch"),
         ("1 / (a - a) == 0", b'{"a":1}', "out_of_range"),
         ('size("é") == 1 && name.size() == 1', '{"name":"é"}', True),
+        ('semver(v).isLessThan(semver("8.15.0"))', b'{"v":"8.9.0"}', True),
+        ('semver(v).isLessThan(semver("8.15.0"))', b'{"v":"8.9"}', "function"),
+        ('semver(v).isLessThan(semver("8.15.0"))', b'{"v":null}', "type_mismatch"),
     ],
 )
 def test_fallback_runs_a_refused_filter_on_cel(
@@ -206,6 +209,7 @@ def test_fallback_refuses_what_cel_cant_run(
         ('tags.map(t, t + "!")', True, "cel", ["hot!", "cold!"]),
         ('{"n": bytes_in, "m": null}', True, "cel", {"n": 10, "m": None}),
         ("uint(bytes_in)", True, "cel", 10),
+        ('semver("v1.2", true).minor()', True, "cel", 2),
         ('tags.exists(t, t == "hot") ? "hot" : "cold"', True, "cel", "hot"),
     ],
 )

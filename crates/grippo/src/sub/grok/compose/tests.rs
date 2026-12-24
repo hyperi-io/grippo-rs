@@ -366,6 +366,12 @@ fn primitives() -> Vec<(&'static str, Part, &'static str, &'static [&'static str
             &["hello", " ", ""],
         ),
         (
+            "a field name with a quoted key",
+            field("WORD").named(r#"["a.b"].c"#),
+            "%{WORD:[a.b][c]}",
+            &["hello", ""],
+        ),
+        (
             "a run of everything but a quote",
             literal("\"")
                 .then(run(Chars::but("\"")).named("q"))
@@ -549,6 +555,11 @@ fn parts_that_cant_make_a_parser_say_why() {
         (one_of(Vec::<String>::new()), "one_of with no literals"),
         (start().named("s"), "a name on an anchor"),
         (literal(""), "a part that matches nothing"),
+        (literal("").named("x"), "a part that matches nothing"),
+        (
+            literal("a").then(literal("").then(literal("")).named("x")),
+            "a part that matches nothing",
+        ),
         (
             literal("a").or(field("BAD").named("x")).optional(),
             r#"no field scanner is named "BAD""#,

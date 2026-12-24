@@ -10,7 +10,7 @@ Scrub lives in `grippo::scrub`, in `crates/grippo/src/sub/scrub/scrub/`. The bun
 | `scrub-json` | A `serde_json::Value` |
 | `parse` | Parser fields and layered records, with `scrub` |
 | `xml` | Raw XML, with `scrub` |
-| `scrub-phone` | Phone numbers |
+| `scrub-phone` | Phone numbers, and building it needs `protoc` installed |
 
 Build one `Scrubber` and share it across threads, never one a record. `scrub_text`, `scrub_json` and `scrub_value` take their buffers from a pool the rules hold, one pair a calling thread. A thread that reads the counts, or scrubs in a hot loop, keeps a `ScrubScratch` and a `Report` and calls the `_with` form shown next. `with_buffers` lends the pooled pair to any `_with` call. Clear the `Report` between records. Every `_with` call takes the `ScrubScratch` and `Report` after the record, and this page writes them as `...` in a signature. `scrub_record_with` takes its `masked` callback after them.
 
@@ -46,6 +46,40 @@ assert_eq!(report.count("api-key", FindKind::AllowlistedValue), 1);
 ```
 
 `Scrubber::bundled()` builds the same thing from the bundled rules, with every layer on. `BUNDLED` is gitleaks' default rules followed by grippo's own, each with an id starting `grippo-`. Those find a private key cut before its END line, GitHub's installation token, Slack's rotated tokens, the password `mysql` takes glued to `-p` and the one `sqlcmd` takes after `-P`. `GITLEAKS` is gitleaks' rules alone.
+
+## What scrub promises
+
+Scrub stops a secret that a program logged by accident from leaving in a record. It isn't a defence against someone hiding one on purpose.
+
+Every line holds for masking, under the layers, scope, exceptions and names the caller set. Observe mode reports and changes nothing.
+
+1. In a record, whether JSON, XML, parsed fields or live Python objects, a value under a credential name is masked whole. So is a generic name under one, as in `tls.key`, the second item of a `[name, value]` pair, and a value beside a `name` member that holds one, as in `{"name":"DB_PASSWORD","value":"..."}`. The record comes back unchanged, masked and still valid, or, where it can't be masked safely, replaced by a fixed valid stand-in of the same kind: an object stays an object.
+2. JSON held in a string is read as JSON by the record calls, through 2 such strings. A string that isn't valid JSON is read as text. One with nothing to mask comes back byte for byte. Its inner paths follow the outer path, so scope and exceptions reach inside.
+3. In free text, the value after a credential name and `=` or `:` is masked: a quoted one to its closing quote, a bare one to the next blank or delimiter. Four ordinary forms are read whole: a scheme and its key (`x-api-key: Token abc`), digits in groups (`4111 1111 1111 1111`), a value in a wrapper or over several lines (`Some("...")`), and a name with terminal colour codes before its `=`. Where the end is unclear, the rest of the line is masked. That covers one level of `\"` quotes, the same quotes written `\u0022` or `\u0027`, and a separator written `%3D`, `%3A`, `%253D` or `%253A`.
+4. These are masked with or without a credential name: the bundled key patterns, a password in a URL, `Authorization`, `Bearer` and `Cookie` values, a header quoted in an HTTP client's error, the five signed URL parameters listed below, and, in a command written as one text, passwords given to `mysql`, `sqlcmd` (the new password after `-z` or `-Z` too), `ConvertTo-SecureString`, and `net use` and `net user` where [those two rules](#opt-in-rules) are turned on. So is the value of a flag with a credential name, as in `--password x`, `-Password x` and `-Passw x`, in one text or in a list of arguments.
+5. A value that passes a personal data check the caller turned on is masked, an email written with `%40` included.
+6. Scrubbing twice under the same settings gives the same bytes as scrubbing once. The second report may differ.
+7. No input makes it panic. Time and memory grow in proportion to the input. The report counts finds and never holds a value.
+
+The five signed URL parameters: `sig`, `signature`, `x-amz-signature`, `x-amz-security-token` and `x-goog-signature`, in any case.
+
+## Past the promise
+
+Scrub promises nothing past [those 7 lines](#what-scrub-promises). A password in a list of arguments that no flag names stays, as in `["mysql", "-pSecret"]`, so join the list first. In free text, `pass`, `auth` and `token` before a colon are ordinary words when another word stands before them, so `Did not pass: quality` stays. `API token:`, `access token:` and `auth token:` are names, and their values are masked.
+
+These tests hold the lines, and `every_label_holds` checks lines 1 to 5 on labelled records of real logs:
+
+- Line 1: `a_named_value_scrubs_the_same_from_every_source`
+- Line 2: `a_labelled_record_reads_the_same_in_a_string`
+- Line 3: `a_consumers_line_masks_in_text_and_in_a_record`
+- Line 4: `gitleaks_parity_over_every_vector`, `text_cases_match_the_corpus`, `a_refused_header_value_masks_whole_with_its_quotes_kept`, `a_flag_names_its_argument_alike_in_a_list_and_a_command_line`, `a_flag_names_the_password_a_client_takes`
+- Line 5: `the_production_scrubber_masks_every_card_on_corpus_lines`
+- Line 6: `a_second_scrub_changes_nothing`
+- Line 7: `no_made_up_text_panics_a_scrub`, `rows_of_one_text_scrub_in_linear_work`
+
+## Which calls run the rules
+
+Every `scrub_*` call runs the rules its `Scrubber` was built with, the bundled ones included, and the layers its policy turns on. `scrub::field::mask_text`, `mask_text_with` and grippo-py's `mask_text` run the Text layer alone, so they mask no key pattern, no `mysql`, `sqlcmd` or `net` password and no personal data.
 
 ## A whole record, in place or as a copy
 
@@ -195,17 +229,17 @@ Each layer finds one kind of thing:
 | Field | `FIELD` | A credential field name, so the whole value is masked |
 | Secret | `SECRET` | The config's rules, gitleaks' by default |
 | Text | `TEXT` | Credentials in free text, such as `password=x` |
-| PII | `PII` | Cards, IBANs, emails, phone numbers and regional ids |
+| PII | `PII` | Personal data: cards, IBANs, emails, phones, national ids |
 
 - The Field layer reads a field name as a credential when it ends in a credential term (`db_password`, `passcode`, `secretAccessKey` or `x-api-key`), or holds `password`, `passwd`, `passphrase`, `pw`, `authorization` or `authorisation` as a whole word, as `password_confirmation` does. A later word that says the name is about the credential, as in `password_min_length`, lifts it. A masked value becomes `[CREDENTIAL_FIELD_REDACTED]`.
 - The Secret layer runs one keyword pass over the lower-cased text and picks the rules worth running. Each rule's regex is ASCII-only, as RE2's is, except that `\s` also reads a space of another script ([Where it differs from gitleaks](#where-it-differs-from-gitleaks)).
-- The Text layer finds the value after a credential key (`password=x`, `--password x`, `Authorization: Basic ...`), URL passwords, bearer tokens, signed URL parameters and a header value an HTTP client's error quotes as refused (`Illegal header value b'...'`). A `key:` that's an everyday English word (`pass`, `auth`, `token`, `email` or `phone`) keeps its value after an ordinary word, as in `Did not pass: quality`. It still masks at a line start, after a delimiter, a quote or another pair, joined to a prefix or suffix (`db_pass:`), or after a word that names a credential with it (`API token:`). The cost is a secret written mid-sentence as `user pass: x`, which stays. `pin:` and `otp:` mask after any word, so `Your OTP: 482913` loses its code.
+- The Text layer finds the value after a credential key (`password=x`, `--password x`, `Authorization: Basic ...`), URL passwords, bearer tokens, signed URL parameters and a header value an HTTP client's error quotes as rejected (`Illegal header value b'...'`). `pass:`, `auth:`, `token:`, `email:` and `phone:` keep their value after an ordinary word. They mask at a line start, after a delimiter, a quote or another pair, joined to a prefix or suffix (`db_pass:`), or after a word that names a credential with it (`API token:`). `pin:` and `otp:` mask after any word, so `Your OTP: 482913` loses its code.
 - The PII layer confirms each find with its check. Phone numbers need `scrub-phone`. An email's apostrophe counts, as in `o'brien@example.ie`. A systemd unit such as `user@1000.service` is no email. A region's ids run once it's named ([Regional ids](#regional-ids)).
 
 ## Calling the layers
 
 - `scrub_field_with(path, value, ...)` runs all four layers. Use it with the key path when the record has structure, since a credential field name masks the whole value with no regex run. `scrub_text_with` skips the Field layer, because it has no name to test.
-- `except_fields(["event_data.TokenElevationType", "audit.*"])` leaves a path alone, exact or everything below a `.*`. A key holding a dot is quoted, `labels["app.kind"]`, as [the parser docs](parse.md#field-names) write it. An exception wins over a credential field name, and what it hides is still counted. An excepted number under a key that anchors a PII check isn't counted. Put a field that legitimately holds credential-like data there, and never filter the output afterwards.
+- `except_fields(["event_data.TokenElevationType", "audit.*"])` leaves a path alone, exact or everything below a `.*`. A key holding a dot is quoted, `labels["app.kind"]`, as [the parser docs](parse-reference.md#field-names) write it. An exception wins over a credential field name, and what it hides is still counted. An excepted number under a key that anchors a PII check isn't counted. Put a field that legitimately holds credential-like data there, and never filter the output afterwards.
 - Turn the Text layer off where it over-masks prose: `auth=basic user=bob` loses `user=bob`.
 - With `scrub-json`, `scrub_value_with` scrubs a `serde_json::Value` in place, each scalar with its key path. An array element takes its array's key as its name. With `scrub`, the same rules run over any record ([Structured records](#structured-records)).
 
@@ -215,7 +249,7 @@ The allowlists in a gitleaks config are honoured as gitleaks reads them, for its
 
 The Text and PII layers handle these cases:
 
-- A refused header value goes whole, auth scheme and all, since the error quotes the header's whole value. It runs past `\` escapes to its closing quote, or to the end of its line, and the quotes stay. `Illegal header value b'Basic dXNlcg==\nX: 1'` becomes `Illegal header value b'[CREDENTIAL_FIELD_REDACTED]'`.
+- A rejected header value goes whole, auth scheme and all, since the error quotes the header's whole value. It runs past `\` escapes to its closing quote, or to the end of its line or JSON string, and the quotes stay. A quote with a letter, a digit or `_` after it doesn't close it. The words before it are `Illegal header value` or `Invalid header value`, Go's `invalid header field value` or `invalid HTTP header value`, or requests' `return character(s) in header value:`. `Illegal header value b'Basic dXNlcg==\nX: 1'` becomes `Illegal header value b'[CREDENTIAL_FIELD_REDACTED]'`.
 - Both layers read each invalid UTF-8 sequence as one character, so `password=\xffhunter2` masks the whole value and `pan \xff 4111111111111111` keeps its anchor. Invalid bytes outside a mask come out as they went in. They come out as U+FFFD in a text holding a plane 15 private-use character or over 65,534 invalid sequences.
 - A Windows command line quotes its way past a key the Text layer reads as written: `-Pass"word"=x` isn't `password=x` to it. Split the line with `windows::normalized` first, as [masking credentials in a command line](windows.md#masking-credentials-in-a-command-line) shows.
 
@@ -318,6 +352,8 @@ flowchart TB
 
 A field name splits into words on separators and case changes. It's a credential when its last words, joined, spell a term, so `AWS_SECRET_ACCESS_KEY` matches and `TokenElevationType`, `PasswordLastSet` and `tokens_used` don't.
 
+- `TerminalSessionId` and `MetadataHttpTokens` end in a term and hold no credential, so they stay.
+- A name past 256 bytes is read by its last 256 for the values under it. A [scope or exception](#scope) key that long matches no field, so a value `except_fields` was to spare masks.
 - A trailing `value`, `pem`, `hash`, `data`, `primary` or a version such as `v2` is read past: `api_token_value`, `privateKeyData`, `api_key_v2`.
 - A bare `key` or `value` is a credential under a parent with a credential name, as under `client_auth`.
 - A term of six letters or more may end a word part-way or take a plural `s`: `PGPASSWORD`, `passwords`. A shorter term's plural can be a count, so `tokens` masks a string but `max_tokens=4096` keeps its number.
@@ -329,9 +365,9 @@ A Luhn-valid number, one whose last digit is the Luhn check digit of the rest, c
 
 An IBAN needs mod 97 and its country's format. The national check some countries add, such as France's RIB key, isn't run. A phone number starts with `+` or the full-width plus U+FF0B, is parsed with no default region, and is kept when libphonenumber calls it valid.
 
-The PII checks' patterns build into one search that reads a text once and says which checks have a candidate in it. Those checks run and the rest don't, so a line with no candidate costs that one pass.
+One read of a text's digits says which PII checks have a number in it. Only those run, so a line with no number costs that one read.
 
-In the PII patterns `\w` follows regex-syntax, which counts combining marks as word characters where Python's `re` doesn't. Text in NFC form (Unicode's composed normal form) is unaffected.
+In the email pattern `\w` follows regex-syntax, which counts combining marks as word characters where Python's `re` doesn't. NFC text is unaffected.
 
 Every structured-record call reads a JSON number for a pattern only under a key that anchors a PII check, such as `card` or `pan`. So `"ts": 1764116553123` keeps its type and `"card": 4111111111111111` becomes `"[CREDIT_CARD_REDACTED]"`. A credential field name redacts any number or bool.
 
@@ -359,11 +395,63 @@ Each check, on the digits:
 
 The ATO and Services Australia publish no TFN or Medicare algorithm, so those two follow python-stdnum's. The ATO publishes no 8-digit TFN weights and public sources give three, so an 8-digit TFN passes by any of them. No [LogFP](#logfp-log-false-positives) member exempts a regional id, since every id it confirms had its keyword.
 
+## Your own checks
+
+A personal data check is data: an id, how many digits, where a gap may sit, the words near it and its check digit. Add one for a number grippo doesn't know, such as the Dutch citizen service number. It runs in the read that finds cards, so a text is still read once.
+
+```rust
+use grippo::scrub::{CheckDigit, NumberCheck, RuleConfig, Scrubber};
+
+let mut bsn = NumberCheck::default();
+bsn.id = "nl-bsn".to_owned();
+bsn.digits = vec![9];
+bsn.gaps = vec![4, 6];
+bsn.separators = " .".to_owned();
+bsn.words = vec!["bsn".to_owned(), "burger service nummer".to_owned()];
+bsn.check = CheckDigit::Weighted {
+    weights: vec![9, 8, 7, 6, 5, 4, 3, 2, 10],
+    modulus: 11,
+    remainder: 0,
+};
+
+let mut config = RuleConfig::bundled()?;
+config.add_check(bsn)?;
+let scrubber = Scrubber::new(&config)?;
+let out = scrubber.scrub_text(b"order 111222333, BSN 1112.22.333").unwrap();
+assert_eq!(out, b"order 111222333, BSN [NL_BSN_REDACTED]");
+# Ok::<(), grippo::scrub::ScrubError>(())
+```
+
+The same check in a config file. In Python, `Scrubber(BUNDLED_CONFIG + extra)` takes this text as `extra`:
+
+```toml
+[[pii.add]]
+id = "nl-bsn"
+digits = [9]
+gaps = [4, 6]
+separators = " ."
+words = ["bsn", "burger service nummer"]
+check = { weighted = { weights = [9, 8, 7, 6, 5, 4, 3, 2, 10], modulus = 11 } }
+```
+
+- `digits` lists each length the number may have, from 1 to 19 digits. `gaps` counts the digits before each place a single separator may sit, and `separators` is any of a blank, a tab, `-`, `.` and `_`, a blank when not set.
+- `words` are read as [a regional id's](#regional-ids) are, in the 30 characters before the number or in its key. They hold ASCII letters and single blanks, and a blank may be missing in the text. A word that is a credential name too, such as `ssn`, has the field and text layers mask first.
+- `check` is `luhn`, `mod97` (ISO 7064 mod 97-10) or `weighted`: each digit times its weight, summed, modulo `modulus`, is `remainder`, 0 when not set. Write a weight of -1 as the modulus less 1, as the BSN's 10 is above. In Rust `CheckDigit::Own` takes a function over the digits. It runs on every number of that length, so keep it to a sum.
+- A check with no check digit needs `words`, or it would mask every number of its length. One with a check digit and no words masks each number that passes, 1 in 11 of any 9 digits here.
+- `add_check` fails with `ScrubError::Taken` when a rule or a check has the id. `replace_check`, or `[[pii.replace]]`, puts a check in the place of the one with its id and fails with `ScrubError::Missing` when there is none. A replaced regional check runs without its region.
+- Checks run in order: grippo's, then those added, in the order added. A replaced one keeps its place. Where two take overlapping text, the earlier in the order wins, whichever is longer.
+- One build runs up to 32 checks, grippo's included, and fails past that with `ScrubError::TooManyPiiChecks`.
+- No [LogFP](#logfp-log-false-positives) member exempts a check of your own. What a mask writes is always grippo's token.
+
+`RuleConfig::add_rule` and `replace_rule` do the same for a secret rule by its id. An allowlist joins one of grippo's rules without a copy of the rule: `rules.policy().allow_rules(["github-pat"], allowlist)`.
+
 ## LogFP: log false positives
 
-LogFP lists values common in logs that a check would take for PII or a secret. A policy leaves each member but `DigitColumns` alone by default and counts it as `log_fp`. `log_fp([LogFp::EpochMs])` opts into one and `log_fp(LogFp::ALL)` into all, and the checks then read those values as any other.
+LogFP lists values common in logs that a check would take for PII or a secret. A policy leaves each member but `DigitColumns` alone by default, and counts one a check had confirmed as `log_fp`. `log_fp([LogFp::SshAlgo])` opts into one, so `chacha20-poly1305@openssh.com` masks as an email, and `log_fp(LogFp::ALL)` opts into all.
 
-`DigitColumns` is checked by default, because a row's widths can't prove a card in it isn't one. `skip_log_fp([LogFp::DigitColumns])` leaves it. The later of two calls naming a member wins. grippo-py takes `log_fp=["epoch_ms"]`, `log_fp="all"` and `skip_log_fp=["digit_columns"]`, and config takes the names below.
+`Epoch`, `EpochMs`, `EpochUs`, `EpochNs`, `UuidTail`, `Int64` and `Date8` change nothing today, opted into or not: with no card word near, the card check takes only a number grouped 4-4-4-4, 4-6-5 or 4-6-4, which none of theirs is, and a card word beats every member.
+
+`DigitColumns` is checked by default, because a row's widths can't prove a card in it isn't one. `skip_log_fp([LogFp::DigitColumns])` leaves it. The later of two calls naming a member wins. grippo-py takes `log_fp=["ssh_algo"]`, `log_fp="all"` and `skip_log_fp=["digit_columns"]`, and config takes the names below.
 
 Sensitive context beats every member, Epoch included. `card=1748503543012` masks, though a bare `1748503543012` reads as `epoch_ms`.
 
@@ -384,7 +472,7 @@ The tokens a call writes are in its unit too. A value left is held until the cal
 
 Epoch numbers come first. A timestamp passes a weak checksum often, so 1 in 10 millisecond timestamps passes Luhn. A number written with spaces, dashes or dots is checked either way.
 
-The estimate is the share of the member's values a check takes once the member is checked, and 0 while it's left. `-` means no check reads that member's values. A value counts as taken when it clears the check's checksum with no anchor near, so it fires once one is. The card check is Luhn.
+The estimate is the share of the member's values that pass the check's own test, which is Luhn for a card. It isn't the share masked, since a card needs [a card word or a card's grouping](#logfp-log-false-positives) too. `-` means no check reads that member's values.
 
 | Member | Name | Default | Check | Estimate |
 | --- | --- | --- | --- | ---: |
@@ -419,7 +507,7 @@ The others:
 - `DigitColumns` is a card inside a row of six or more digit columns of one width, with no card word before it, as in `Fan speeds ( 3000 ... )`.
 - `UuidTail` is a GUID whose last two groups are digits.
 - `Int64` is 17 to 19 digits that fit a signed 64-bit integer. It's an HDFS block id after `blk_` or `blk_-`, or a bare one outside the epoch ranges under a name holding `id`, `ids`, `count`, `counter`, `bytes`, `size`, `offset`, `seq`, `sequence` or `total`. It needs its own evidence, a `blk_` or a counting name, because no context is no proof.
-- `WinSid` is `S-1-` and an authority followed by 1 to 15 sub-authorities.
+- `WinSid` is `S-1-` and an authority followed by 1 to 15 sub-authorities. The card check takes only `S-1-5-21-4111-1111-1111-1111` and the like.
 - `Date8` is a bare `YYYYMMDD`, 1990 to 2039.
 
 `Digest` is hex of the length a field name gives, or a labelled hash.
@@ -442,9 +530,9 @@ A record's structure adds these rules to `scrub_field_with`, the same for every 
 - A value under a credential name masks at any depth, however many keys sit between. `credentials.db.current` is masked, and `only_fields(["password.*"])` still masks inside a `password` above the scope. A scope below the name applies as written, so `only_fields(["password.a"])` masks `a` alone.
 - A value that is a scheme and a credential, `Basic dXNlcjpwYXNz` or `Bearer ...`, masks under any name or none, as a URL's `user:pw@` password does.
 - An exception below a credential list or object opens it. `except_fields(["password.b"])` keeps `b` and masks every other value inside. An exact exception on the list or object itself lifts its credential masking for what's inside, and each field inside still gets the name and text rules of its own.
+- A string that is one whole JSON object or array is read as one, through 2 such strings. Every rule here applies inside, and `fields.message.token` names the `token` inside `message`. Its other bytes stay as they were. An exception on the string's exact path keeps it whole. One that isn't valid JSON is text, as is a third string, or any string given to `scrub_field_with`.
 - An exception on a list's path covers its items, a flag and its argument included, because a list element adds no key.
-- A list element `[name, value]` whose name is a credential is a pair, and the value is scrubbed as a field of that name.
-- Every value under a key holding the word `headers` masks by default, as `request_headers` and `requestHeaders` do. That covers a member keyed by the header whatever the header's name ends in, a `[name, value]` item, and a `{"name": "Host", "value": ...}` member.
+- Every value under a key holding the word `headers` masks by default, as `request_headers` and `HTTPHeaders` do. That covers a member keyed by the header whatever the header's name ends in, a `[name, value]` item, and a `{"name": "Host", "value": ...}` member.
   - An item's `name`, `key`, `field` or `header` member holds the header's name and stays. That includes `header` followed by `Name`, as in `headerName`.
   - `except_fields(["<path>.headers.Host"])` keeps the Host header's value, `<path>` being where the `headers` list sits in the record.
   - The header name is matched as the record writes it, so `headers.host` doesn't keep `Host`.
@@ -476,7 +564,7 @@ A number's text is read as `serde_json` writes it, so `1.5e3` and `1500.0` are t
 ## Layered and walked records
 
 - `scrub_layered_with` writes a value its layer can't hold with a token's brackets, such as a syslog hostname or tag, with every `[` and `]` dropped, as `EMAIL_REDACTED`. The other values keep theirs.
-- A parser's layer that doesn't parse back as written fails closed either way ([record.md](record.md#layers)). So does a find inside a decoded layer, which would need its bytes encoded again.
+- A parser's layer that doesn't parse back as written fails closed either way ([record.md](record-layers.md#layers)). So does a find inside a decoded layer, which would need its bytes encoded again.
 - `scrub_record_with` gives `Miss::Malformed`, with `masked` never called and nothing counted, for a record that doesn't walk, doesn't `read_whole()` or holds a value that can't be read. The record isn't scrubbed, so mask it rather than pass it on.
 
 `scrub_record_with` is where another format plugs in. XML does. An element's local name is its key and an attribute's is `@name`, so `<password>` and `secret="..."` mask as the JSON keys `password` and `@secret` do. Text and attributes are scrubbed as strings, since XML has no numbers.
@@ -515,15 +603,16 @@ In a list running curl, the `user:password` after `-u`, `--user`, `-U` or `--pro
 - Two `-U` parameters PowerShell's `curl` alias takes stay, only with the value that is not a password: `-Uri:` with a `scheme://` start and `-UseBasicParsing:` with `$true` or `$false`.
 - Any other `-u...:` item is curl's `-u` and masks, so `-uri:hunter2` is user `ri` with password `hunter2`. `-UserAgent:` and `-UnixSocket:` mask whatever their value.
 
-`scrub_text_with` reads none of these as a pair, nor YAML text `api:\n  hash: h` or CSV text under a header row, though a rule can still match across a list item's `","`. It doesn't pair a flag with the next item of a JSON string list either, so `{"argv":["mysql","--password","x"]}` comes back unchanged. Parse the JSON first, and scrub through the record path once a parser has named its fields.
+`scrub_text_with` reads a flag with the next string of a JSON list, so `{"argv":["mysql","--password","x"]}` masks `x`, and none of the other pairs. Scrub through the record path once a parser has named the fields.
 
 ## A record that doesn't read
 
 A record a scrub can't read, or can't write back, fails closed. Every call but `scrub_record_with` and the `try_` calls gives it back masked and never as it came. `scrub_record_with` returns `Miss::Malformed` with nothing masked or counted. The `try_` calls return the record's `Scrub::Error` and count nothing, and the record may be part-edited. Mask the record yourself rather than pass it on. Each mask counts as `malformed` on the credential-field row, at least one for every rejected record. Under `Redaction::Observe` the count is made and the record is left alone.
 
-- Raw JSON that doesn't parse has every string, number and bare word the bytes let the scan delimit masked, keys included, because a failed parse has established no key or nesting and a colon after a token doesn't make it a field name. Only the delimiters and white space stay.
-- Raw XML a walk doesn't read, UTF-8 well-formed XML, has every name, attribute value and run of text masked. Markup's `<`, `>`, `/` and `=`, a value's quotes and white space stay. `<r><password>x</password><a></r>` comes back as `<M><M>M</M><M></M>`, with `M` the mask.
-- In either, a string or value that never closes, or a record with no token in it, makes the whole record the mask.
+- Raw JSON comes back as JSON of the same kind, with `M` the mask.
+  - Where its brackets, commas and colons hold, as in a record with a lone surrogate or with two names that mask alike, they stay. Every name and value is masked, and each name after the first is numbered: `{"M":"M","M_2":"M"}`.
+  - Anything else becomes `{"M":"M"}`, `["M"]` or `"M"`, by the byte it starts with.
+- Raw XML a walk doesn't read, UTF-8 well-formed XML, or whose element or attribute name masks, becomes `<redacted>M</redacted>`.
 - A layered record is masked whole in these cases:
   - its first hop doesn't read it
   - a layer opens and its values don't walk
@@ -539,20 +628,21 @@ A record a scrub can't read, or can't write back, fails closed. Every call but `
 
 ## Names
 
-Every layer reads every name a record holds outside its values, within the [scope](#scope) and exceptions as a value is, and counts what it finds as a value's finds.
+Every layer reads every name a record holds outside its values, within the [scope](#scope) and exceptions, and counts finds as a value's.
 
 - The text and PII layers mask in place a name a record can write text in. That's a JSON key in raw JSON, a `serde_json::Value`, a JSON layer or a `Hint::Json` field, a key of a field's name, and the attribute a keyed rule names an XML element by. `{"alice@example.com":{"ms":3}}` comes back as `{"[EMAIL_REDACTED]":{"ms":3}}`.
 - A field's name is read a key at a time, as the record reads it. A parser quotes a key holding a dot, `["alice@example.com"]`, so an address there is one key. An RFC 5424 name such as `structured_data.exampleSDID@32473.iut` holds none. An XML name or instruction target is read whole, dots and all.
 - A name no write-back can hold text in fails its record closed when those layers change it. That's an XML element's or attribute's name or namespace prefix, an instruction's target, and a parser's field name inside a layered record. So does a namespace declaration's URI, read decoded, and a keyed element's key a layer walked past.
 - A name holding a secret fails its record closed wherever it's read, and so does a namespace URI holding one. Each name is read on its own, so no match runs across two. A field's name is read whole and a key at a time, each key unquoted and unescaped, so a rule anchored on one key matches it. A `serde_json::Value` has the key renamed to the mask instead, one malformed count each.
-- Two names of one object that would read the same fail the record closed, as one would hide the other. That's two addresses under `Mask`, a secret key beside the mask, or a masked key beside one that reads as it.
+- A name in JSON a string holds is masked in place, one holding a secret included. Two that then read alike stay.
+- Two names of one object that would read alike fail the record closed. That's two addresses under `Mask`, a secret key beside the mask, or a masked key beside one that reads as it.
   - Fields compare their names a key at a time, so `["alice@example.com"].id` and `["bob@example.org"].status` fail closed. So do `["alice@example.com"]` and `["bob@example.org"].x`, a value and an object.
-  - A `serde_json::Value` becomes the mask, counted once. Names alike before stay alike, and `Hash` keeps two addresses apart.
-- A name below a list or object replaced whole goes with it, unread. The mask is never read as a secret, so a scrubbed record scrubs again unchanged.
+  - A `serde_json::Value` fails closed as its JSON does. Names alike before stay alike, and `Hash` keeps two addresses apart.
+- A name below a list or object replaced whole goes with it, unread. The mask is never read as a secret, nor a token in a name as a word of it, so a scrubbed record scrubs again unchanged.
 
 ## Encoded command lines
 
-A PowerShell `-EncodedCommand` holds its script as base64 of UTF-16LE, so no rule sees a secret in it. Decode the payload with `base64`, then `utf16le` ([text decoders](parse.md#text-decoders)), and give the script to `scrub_text_with`. A key in it is redacted, and a lone surrogate set to break the decode doesn't hide the key after it, since it reads as U+FFFD.
+A PowerShell `-EncodedCommand` holds its script as base64 of UTF-16LE, so no rule sees a secret in it. Decode the payload with `base64`, then `utf16le` ([text decoders](decoders.md#text-decoders)), and give the script to `scrub_text_with`. A key in it is redacted, and a lone surrogate set to break the decode doesn't hide the key after it, since it reads as U+FFFD.
 
 AWS's documented example key, `AKIAIOSFODNN7EXAMPLE`, stays in the text. gitleaks' `aws-access-token` rule lists it as a false positive.
 
@@ -565,11 +655,11 @@ To scrub one layer of a nested record, scope it with `only_fields` at the layer'
 - No scope scrubs every layer.
 - A value outside the scope is left as it was and isn't counted. A list or object above a scoped path isn't masked whole under a credential name, and its members are walked.
 - An exception inside the scope still wins. `only_fields(["doc"]).except_fields(["doc.Event.n"])` leaves `n` alone and counts it as `excepted_field`.
-- A [name](#names) is read only where its value would be, so a key outside the scope or under an exception is left as it was and fails nothing.
+- A [name](#names) is read only where its value would be, so a key outside the scope or under an exception is left as it was and fails nothing. So is a key an exception's path goes through, as the address is in `except_fields(['["a@example.com"].id'])`.
 - A keyed element's key a layer walked past has no path of its own, so it's read whatever the scope.
 - `scrub_field_with` honours the scope. `scrub_text_with` has no path, so a scope doesn't reach it.
 - A malformed scope path is skipped and listed in `skipped()`, or fails a `Strict` build, as a malformed exception does.
-- Where a key or a scoped key is past ASCII, they match when their [skeletons](#text-names-and-repeat-scrubs) do, so a key in another Unicode normal form or with look-alike letters is in scope. An exception matches a key only as written, so it never hides a field it doesn't name.
+- A key matches a scope or an exception only as written, so one in another Unicode normal form matches neither.
 
 ## Rules and policies
 
@@ -611,7 +701,7 @@ s.scrub_text_with(text, &mut scratch, &mut report);
 These bundled rules of grippo's read a command's words through the `[rules.command]` table the opt-in rules below use, with `glued` and `next` flags.
 
 - `grippo-mysql-password-flag` masks the password `mysql`, `mysqldump` and `mariadb` take straight after `-p` or `--password=`. `mysql -P 3306 -u root -phunter2 db` masks `hunter2` and keeps the port. `-p'two words'` masks through its closing quote. A bare `-p` prompts and masks nothing.
-- `grippo-sqlcmd-password-flag` masks the password `sqlcmd` and `bcp` take after `-P`, glued or as the next argument. An empty `""` is no password, and `-p` prints statistics.
+- `grippo-sqlcmd-password-flag` masks the password `sqlcmd` and `bcp` take after `-P`, and the new one `sqlcmd` takes after `-z` or `-Z`, glued or as the next argument. An empty `""` is no password, and `-p` prints statistics.
 
 Each password flag in a command masks, so `mysql -pold -pnew` masks both. An empty `""` or `''` glued to a flag is no password, so a later flag still masks.
 
@@ -621,9 +711,8 @@ These rules aren't in the bundled set. `RuleSpec::opt_in(id)` returns one by id 
 
 `windows-net-use-password` masks the password `net use` takes after its share or its `/user:` (or `/u:`) switch, quoted or bare, in a command line, a script block or a JSON string holding either.
 
-- A drive such as `x:` after the switch masks with the password, or alone when none follows.
-- An `http://` or `https://` target is a share, so `net use /user:bob https://host/dav p4ss` masks `p4ss`, with the target JSON-escaped or left open too.
-- A second word that looks like a drive is the password.
+- A drive such as `x:` after the switch is skipped, and `net use /user:bob x: p4ss` masks `p4ss`. After a share, a word that looks like a drive is the password.
+- An `http://` or `https://` target is a share, so `net use /user:bob https://host/dav p4ss` masks `p4ss`.
 
 ```toml
 [[rules]]
@@ -662,33 +751,25 @@ The two `net` rules read the command's words instead of matching a regex, throug
 - `glued` masks the rest of each argument starting with one of its flags, and `next` the argument after each one. Each flag is written with its dashes and compared with case.
 - A rule with flags may leave `subcommand` empty and reads them anywhere after the program. A rule takes one of `argument`, `afterUnc` and flags.
 
-A `\\host\share` after the switch is skipped when host and share are ASCII letters, digits, `.`, `-` and `_`, with an optional `$` ending the share. The password is the argument after it, so `net use /user:bob \\srv\share p4ss` masks `p4ss`. Any other UNC there may be the password, so `net use /user:bob \\P@ss\w0rd! extra` masks both words.
+The first word after the switch that starts with `\\` or `http` is the share, so `net use /user:bob \\srv\share p4ss` masks `p4ss`. A password written like a share, a drive or a switch stays.
 
 A switch, `*`, an empty `""` or `''`, `&&` and a redirect such as `2>nul` are no password. A `*` or `""` after a share reads on to the password after it.
 
 ## How a command line is read
 
-- A digit, or an `n`, `r` or `t` in either case, escaped or not, before a program name doesn't hide it. That covers the `00035net use` a script cuts its command from, a JSON string's `\r\nnet use` and the `p4ssinternet use` of a password run into the next command. So `internet use` and `dotnet use` start a command too, and a word after a share that follows one masks. Masking a word costs less than leaking a password.
-- Inside a JSON string a blank between the program and `subcommand` may be an escape.
-- A line is read for JSON strings when it opens on `"`, or on `{` or `[` followed by a quote, a bracket, `-`, a digit, `true`, `false` or `null`. A `[INFO]` prefix reads as text.
-- A line is taken as JSON, and not read both ways, only when it opens on `{` or `[` followed by a quote, an opening bracket, `true`, `false` or `null`. Any other line read for JSON strings may be text, so what either reading takes masks. That includes a string a `{`, `[`, `,` or `:` opens and a `,`, `}`, `]` or the line's end follows, read both ways to its close. So `app: "cmd": "net user bob\tp4ss",` masks `p4ss`.
-- A `{` or `[` a quote follows starts JSON anywhere on the line, so a syslog prefix doesn't hide the record after it.
-- A `:` opens a string only after a quoted key or before a blank, so a switch such as `/user:"bob` opens none.
-- The text reading stops where the next command starts, since that command reads its own secret.
+The log doesn't say which shell ran a command, so no shell's quoting is followed. Where a password's end is unclear, the rest of the command masks.
 
-Where a command ends:
-
-- A line break ends the command, raw or escaped in a JSON string, unless `^` or a backtick stands right before it outside a quoted run. Inside one the break ends the run, as cmd ends it. A JSON string's closing quote ends it too.
-- A `"` with a `,`, `}`, `]` or `:` and then a letter or digit straight after it closes no string, so `pa",zz` is one password.
+- A digit or an escaped `\n`, `\r` or `\t` before a program name doesn't hide it, as in `00035net use` and `\r\nnet use`. A letter does, so `dotnet use` starts no command.
+- A command ends at its line's end, at the close of the string it's in, at a `\n` in a JSON string, at an XML element's `</`, or where the next command starts.
 
 ## Where a password ends
 
-- A bare `&` or `|` ends a password, as cmd starts the next command there. A share or user name runs on through them, and any value runs on through `;`, unless another command the rule reads follows. A `;` or escaped line break just before that command masks with the value.
-- A quote left open stops at the line break or the next command, and masks from its first blank to its end.
-- `""` and `\"` inside a double-quoted run read as the C runtime reads them. So does a `"` mid-word that a later `"` closes, unless a `,`, `:`, quote or bracket stands before it. Where a closed quote after the switch holds a blank, the rule masks what the quote read as open would take too, unless a share follows the quote.
-- A `"` straight after a password opens a run the C runtime reads on through, so `pa" zz` masks whole. The exception is a `"` that closes a quote open before it, as in `msg="net user bob pa" zz=1`.
+- A bare password runs to the next blank, or to a `>`, `<`, `|` or `&` outside quotes with no `^`, backtick or `\` before it, so `p@ss&echo done` masks `p@ss`. An `&` or `|` straight after a `glued` flag starts the password.
+- An XML reference, by name or number, quotes or starts the next command as its character does, so `&quot;p4 ss&quot;` masks whole. Inside a bare password it's data, so `p@ss&amp;dir` masks whole too.
+- A quoted one runs to the next quote like the one that opened it. A letter, a digit or the same quote straight after that makes the end unclear, as in `'it''s ok'`.
+- A word starting or ending with `;`, `&` or `|` ends the command, and so does a `*` with one of them or a `>` straight after.
 - A token a scrub wrote, `[<RULE>_REDACTED]` or `[<RULE>_<32 hex>]` with an upper-case stem, bare or in quotes, is no password, so a scrubbed line scrubs to itself. `[MY_PASS]` and `[a_b]` are passwords.
-- A command is read once, however many passwords its flags name. A rule's read of a text is bounded at four times its length and 1 KiB. Past the bound each command masks from its first word to the end of the text, or of the JSON string it is in. A command with no word after its subcommand masks nothing.
+- A rule's read of a text is bounded at four times its length and 1 KiB.
 
 ## Where a text value ends
 
@@ -699,8 +780,9 @@ Where a command ends:
   - One that doesn't close within 4,096 bytes masks to the close of the string holding it, else to the end of its line.
   - Outside a string, a `[` or `{` ending its line opens a pretty-printed value. It's read to its close however long, and masked to the end of the text when it doesn't close.
 - Where the end is unsure, more is masked. A bracket or quote the value opens, and a character after `\`, end nothing, so `f(password=ab(c)d)` masks `ab(c)d`. The one exception is a `\"` closing a `\"` string the pair sits in, as in `msg=\"bad password: x\"` inside a JSON string.
+- Finding where values end may read 16 times the text's length plus 4,096 bytes. No real log line tested reads twice its length. Past that limit, a command's value masks to the end of its line, and the first pair's to the end of the text.
 - After `:`, a `,` before white space ends a value its brackets keep open, so `pin: x[1, 2]` keeps `, 2]`. A value a `[` opens masks to its close, so `credentials: [Cred(user=x, source=null)]` masks whole. The next key may be in any script, quoted, or before any spelling of `:` or `=`.
-- A quote right after a credential key that closes the quote the key opened, with another pair after it, ends an empty value, so `msg="password: " other=visible` keeps `other=visible`. Where the quote is left open on the rest of the line it opens the value instead, so `x='password: ' a="hunter2"'` masks `hunter2`. Inside a JSON string a `\"` string left open after it masks to the close of that string.
+- A quote straight after `password:` or `password=` that closes the key's own string, as in `msg="password:" a="x"`, leaves the key no value. After a blank, as in `msg="password: " a="x"`, the end is unclear and the value masks to the end of its line. So does a quote after two or more backslashes, as Python's `repr` writes JSON held in JSON.
 - A closed `"` or `'` stays around the mask: `password="x"` becomes `password="[MASK]"`. A custom mask is escaped for the quotes it sits in.
 - A credential pair's value that is exactly a boolean literal holds one bit and stays. The literals are `true`, `false`, `yes`, `no`, `on`, `off`, `0` and `1`, in any case, quoted or bare, so `TrustServerCertificate=no` and `password=yes` are left. A structured field under a credential name is still masked.
 - Free text masks every `PWD=` value, sudo's working directory in `TTY=pts/0 ; PWD=/app ; USER=root` included.
@@ -715,10 +797,8 @@ Text in other scripts and odd characters:
 - A credential name's letters and digits are those of any script, in a structured field and in a key in free text alike.
 - A key and its value, or an authorization scheme and its credentials, may be set apart by any blank (U+00A0, U+202F, U+3000 and the rest) but never by a line break. Groups of digits run on across a blank and any script's digits.
 - A value in typographic quotes is masked whole on its line, quotes and all. The quotes are U+201C and U+201D, U+2018 and U+2019, U+201E, and the guillemets U+00AB and U+00BB.
-- Bytes that aren't UTF-8 pass through a text scrub as they came in, except as [Odd input](#odd-input) says. A value that runs on through one is still masked whole.
-- A custom mask inside a JSON string is escaped, so the record stays valid JSON.
 - The PII layer reads digits of any script and any space separator, so a card in full-width or Arabic-Indic digits is a card as `4111 1111 1111 1111` is.
-- A credential name is compared through its skeleton. A look-alike letter of another script, a full-width form, a zero-width character and a combining mark read as the ASCII word they imitate. ASCII is never remapped, and the text written out is never the skeleton.
+- A credential name matches in the letters it's written in. A lookalike letter, a full-width form or an accent spells another name, so add a name in your own language through `credential_terms`.
 - A keyword and the text it gates are lower-cased the same way, a character at a time, so a keyword with an accented or Cyrillic letter gates the upper-case text it names.
 
 ## Keys in free text
@@ -726,10 +806,10 @@ Text in other scripts and odd characters:
 - A key is read as a field name is. `user[password]=x`, `user%5Bpassword%5D=x` and `[password] => x` compare the last bracketed name, and `password[]=x` the name before the brackets. Where the last name isn't a credential the whole key is compared, so `user[password][confirm]=x` masks.
 - Syslog's `sshd[812]:` is a program and its process, never a key.
 - `\"password\":\"x\"` inside a JSON string compares `password` and keeps its escaped quotes.
-- A key in `"` or `'` quotes, in typographic quotes, or in `\"` inside a JSON string, runs to its opening quote as a JSON member name does, so `"password!":"x"`, `'pass!word'='x'` and `"API Key"="x"` mask. Past 256 bytes or a line break, only the key characters before the closing quote are compared. A `:` or `=` ending such a key, blanks after it or not, is part of it, so `{"password:":"x"}` and `{"password: ": "x"}` take the separator after the quote.
+- A key in `"` or `'` quotes, in typographic quotes, or in `\"` inside a JSON string, runs to its opening quote as a JSON member name does, so `"password!":"x"`, `'pass!word'='x'` and `"API Key"="x"` mask. Past 256 bytes or a line break, only the key characters before the closing quote are compared. A `:` or `=` ending such a key, blanks after it or not, is part of it, so `{"password:":"x"}` and `{"password: ": "x"}` take the separator after the quote. One inside such a key, as in `"pass=word"=x`, masks `word` and `x`.
 - A bare key ending in ASCII marks reads with them, so `password!=x` and `password != x` mask. A `/` is no mark and a `\` ends none, so the paths `/api/token/: 401` and `C:\secret\: denied` keep their text, and a sentence such as `Did you pass?: maybe` reads as prose.
 - A capitalised name of up to four words before a colon, `API Key:` or `Session ID:`, is one name.
-- A dash or connector of any script (U+2011, U+FF3F), and an invalid UTF-8 sequence, joins a name's words as `-` does.
+- An invalid UTF-8 sequence joins a name's words as `-` does.
 
 Headers and schemes:
 
@@ -737,7 +817,6 @@ Headers and schemes:
 - After `X-Auth`, `Proxy-Authentication`, `Proxy Authentication`, `auth.header` or a name holding `authorization` or `authorisation`, with `:` or `=`, the value is a scheme and its credentials. A bare `auth:` masks one word, as it so often names a method or an outcome. A scheme after it, as in `auth: basic ...`, takes its credentials too.
 - After any other `key:`, a scheme and a credential, as in `X-Upstream: Basic dXNlcjpwYXNz`, mask the credential and keep the scheme. A credential is 8 or more token characters mixing two of lower case, upper case and digits after its first, so `Plan: Basic tier` and `Plan: Basic Enterprise` stay. A structured field holding only a scheme and a credential is masked whole, under any name or none.
 - After a key holding an `auth` word and no other credential word, an outcome word (`SUCCEEDED`, `FAILED`, `denied`, `ok` and the like) stays. So `Authentication: FAILED` is left and `auth_password=FAILED` is masked.
-- A name holding `password`, `passwd`, `passphrase`, `pw`, `authorization` or `authorisation` as a whole word is a credential, `password_confirmation`, `user_pw_new` and `AuthorizationHeader` included. A later word that says the name is about the credential lifts it, as in `PasswordLastSet`, `password_min_length` and `authorization_status`. `authorized` holds no such word.
 
 ## Flags, pairs and quotes in free text
 
@@ -749,56 +828,37 @@ Pairs, quotes and plain text:
 
 - On a cmdlet that also takes `-PassThru`, a bare `-Pass Foo` masks `Foo` as a password. It over-masks and never leaks, by design.
 - A `name=` naming a credential masks the `value=` right after it. PowerShell module logging writes `ParameterBinding(Connect-Thing): name="AdminPassword"; value="x"` and a config file writes `<add key="DbPassword" value="x"/>`. The keys are `name`, `key`, `field` or `header`, then `value` or `val`, with blanks and at most one `;`, `,` or `&` between them.
-- A value in a `"` or `'` string, a flag's or a pair's, ends at that string's close, with or without a space before the next `,` or `}`. Inside `\"`, `\\\"` is part of the value.
+- A value in a `"` or `'` string, a flag's or a pair's, ends at that string's close, with or without a space before the next `,` or `}`. In a `\"` string a `\\\"` leaves a flag's or a wrapper's end unclear, so it masks to that string's close.
+- A letter, digit, `$`, `_` or `@` straight after the quote that ends a value, as in `'--password 'x''`, `password="a"x` and `Bearer b"x"`, leaves its end unclear. The value masks to the end of its line or of the string around it, unless the next pair starts there, as in `password="x"user="bob"`. A cookie's value has no such exception, as it holds pairs of its own.
+- Where the end is unclear and the line ends in another credential's name, as in `password="a"x token=[`, the mask goes on to the first blank line. A value with a clear end takes no line after it.
+- A key may stand in any run of quotes, backslashes and backticks that opens and closes it alike, as `""password""` in a CSV cell does.
+- `curl -u ""bob:x""` and a plain text `&quot;password&quot;: &quot;x&quot;` aren't read, so `x` stays.
 - A wrapper such as `Some(...)` inside a `"` or `\"` string never reads past that string's close. A quote left open there stops at the close when a pair or the line's end follows, and masks on over a bare word, so `say "hi password='x" y` masks `y`.
-- A doubled or backtick-escaped quote with no close masks to the end of its line. It stops at the first doubled quote when a `=`, `:`, `,`, `;`, `}` or `]` comes before the line ends.
-- A generic key ending at a stray quote takes the word glued to it, so `val=Zq0b1cde"Zq00a0a0` masks whole. The key ends at the quote where the quote closes the key's own string, where the word starts a pair or names a scheme, and where a word without digits isn't the last in its string or line.
-- In plain text the layer reads no XML element, SQL `IDENTIFIED BY` or name/value object. `<password>x</password>`, `ALTER USER bob IDENTIFIED BY 'x'` and `{"name":"password","value":"x"}` pass through. The XML and JSON layers cover structured input.
-
-## Credentials it doesn't find
-
-These pass through the default policy.
-
-- Text named by an XML attribute outside a Windows event's `Data`, through `scrub_xml_with`.
-- Names that don't end in a credential term past the default list, which holds `dbpass`, `adminpwd`, `authtoken`, `PHPSESSID`, `SECRET_KEY_BASE` and others products use. Add the ones you see through `credential_terms`.
-- A short password flag of a program no bundled command rule reads.
-- A bare key ending in more than four ASCII marks, in a `\`, or in a quote, `,`, `;`, `&`, `/` or bracket, as `(password)=` does.
-- A quoted key holding `=`, as in `"pass=word"=x`.
-- A quoted value after `token:` that prose leads up to, as in `login failed token: "x"`. The same line with `token=x` or `password: "x"` masks.
-
-JSON held in a string is read to a set depth:
-
-- `scrub_json` masks a credential in JSON held up to two strings deep, and misses one three deep. `scrub_text` masks one deep and misses two.
-- A `name` and `value` pair masks in the record itself, but not in JSON held in one of its strings.
-- Python's `repr` of JSON that itself holds JSON leaves the password beside the mask. Scrub the text before you call `repr` on it.
-
-Commands:
-
-- A command logged as a list, such as `["sqlcmd", "-P", "x"]` or `["mysql", "-px"]`, passes, because the command rules read a command line. A long flag in a list, `["--password", "x"]`, masks.
-- The new password after `-z` or `-Z` of `sqlcmd`. The one after `-P` masks.
-- A password piped into `ConvertTo-SecureString`, as in `'x' | ConvertTo-SecureString -AsPlainText -Force`. One given as its argument masks.
+- A doubled quote with no close masks to the end of its line. It stops at the first doubled quote when a `=`, `:`, `,`, `;`, `}` or `]` comes before the line ends. A backtick escapes no quote.
 
 ## Separators, escapes and terms
 
-- A key and its value may be set apart by a full-width or small colon or equals sign (U+FF1A, U+FE55, U+FE13, U+FF1D, U+FE66), by `%3A` or `%3D` or their twice-encoded `%253A` and `%253D`, or by `=>`, `:=` or `::=`. `==` compares and is no separator.
+- A key and its value may be set apart by a full-width colon or equals sign (U+FF1A, U+FF1D), by `%3A`, `%3D`, `%253A` or `%253D`, or by `=>`, `:=` or `::=`. `==` compares and is no separator.
 - A quoted word after another `=>` is that `=>`'s value, so `handler => 'token' => 'abc'` stays. A bare one is a key, so `x => passwd => p4ss` masks.
 - A value after `%3D` runs to the next space or `&`, so `%26` doesn't end it and what follows is masked with it.
 
 Escapes and characters:
 
-- A JSON `\u` escape in a key reads as the character it writes, in text and in a field name alike. A terminal code, a complete control sequence such as `ESC[31m` or grep's `ESC[K`, raw or as `\u001b`, is skipped inside a key, around a separator or scheme, or closing a value, and stays: `password=ESC[31mhunter2ESC[0m` masks to `password=ESC[31m[MASK]ESC[0m`. The secret and PII rules read each code dropped, then as a space, and a JSON line's `\n`, `\r` and `\t` as spaces. A code inside a value goes with the mask.
-- The 30 characters searched for a keyword count neither a combining mark nor a character that prints nothing, and at most 120 are read. A token another layer wrote counts as one, whatever its rule id, so `creditcard: seen, 4111111111111111` keeps its anchor once `seen` is masked.
+- In JSON, free text reads a letter or digit written `\u00XX` as itself, so `p\u0061ssword` is `password`. `pa\x73sword` and `%70assword` are no credential names. `%5B` and `%5D` read as brackets.
+- A colour or erase code, such as `ESC[31m` or `ESC[K`, raw or as `\u001b`, draws nothing, so the name, value or key it splits reads whole. One inside a value goes with the mask and one beside it stays: `password=ESC[31mhunter2ESC[0m` becomes `password=ESC[31m[MASK]ESC[0m`. Other codes read as blanks.
+- A JSON line's `\n`, `\r` and `\t` read as blanks too.
+- A keyword is searched for in the 30 characters before a value. A token another layer wrote counts as one, whatever its rule id, so `creditcard: seen, 4111111111111111` keeps its anchor once `seen` is masked.
 - A field's key counts as a word before its value, split at `_`, `-` and case. `{"pan": "4111111111111111"}` and `{"ccNum": ...}` are anchored.
 - An address's domain parts at any dot [IDNA](uri.md) reads as one (U+3002, U+FF0E, U+FF61), and its last part holds a letter.
 - A value wrapped as `Name(...)` is masked whole when the name is letters and digits of any script. So is a bare `(...)` that closes, as in `password: (abcdef, hunter2xyz)`.
 - After a colon, a YAML `!tag` or `&anchor` masks with the value after it on its line, or as far as a quote after it left open runs. A `|` or `>` block header masks the lines indented under it.
 - A secret takes the combining marks after it, so none is left to sit on the token.
-- A credential term with no letter or digit is a build error, as an unknown rule id is. A term is compared as a name is, through its skeleton and case folded, so one in any script matches. A combining mark in a term reads as the letter it sits on: `i`, U+0307 and `d` is the term `id`.
+- A credential term with no letter or digit is a build error, as an unknown rule id is. A term is compared as a name is, its case folded, so one in any script matches. The exception is a Greek term that ends in `ς`: give it with `σ` as well, or its capitals don't match.
 
 ## Cards and account numbers
 
 - A gap between a card's digits holds up to three spaces, tabs, dashes, dots or underscores, so `4111 - 1111 - 1111 - 1111` and `4111_1111_1111_1111` are cards beside a card word. With no card word, only a 4-4-4-4, 4-6-5 or 4-6-4 grouping of spaces or dashes, the same gap throughout, makes a card. Dots alone never do, since versions and addresses use them.
-- Characters that print nothing and combining marks don't split a card's digits, so a keycap digit, `4` with U+FE0F and U+20E3, reads as `4`. Superscript digits read as the digits they raise.
+- A card isn't found with zero-width characters, combining marks or keycaps between its digits, or in superscript digits.
 - A card has no ASCII letter, digit or `_` beside it, so one set straight after text in a script written without spaces is found, and an IBAN is too. A Chinese, Japanese, Korean or Russian word for a card counts as `card` does. A card word joined to a digit or a letter with case, accented or not, is part of a longer word and doesn't.
 - An IBAN reads in either case, its groups set apart by up to three of the characters a card's are. An id the check rejects is tried again at each shorter end, so `IBAN GB82WEST12345698765432 100 EUR` and `+14155552671 2024-01-01T10:00` are found.
 

@@ -170,6 +170,12 @@ fn patterns_lower_only_when_each_boundary_is_decided() {
         ("\\b\\d+", "an unanchored pattern that starts with a run"),
         ("(?x)%{INT:n}", "regex syntax outside a reference"),
         ("(?:%{INT:n},)+", "a repeated group with a capture"),
+        (r"a(?:\b)+", "a repeated group that can match nothing"),
+        (r"a(?:b|$)+", "a repeated group that can match nothing"),
+        (
+            r"a(?:(?:\b)?-?)+",
+            "a repeated group that can match nothing",
+        ),
     ] {
         assert_eq!(grok(p).blocked(), [Some(why)], "{p}");
     }
@@ -722,10 +728,7 @@ fn strict_refuses_a_pattern_on_the_regex_and_explain_says_why() {
         .build()
         .unwrap();
     let text = g.explain();
-    assert!(
-        text.starts_with("0: lowers, but the list runs on the regex: another of its patterns does"),
-        "{text}"
-    );
+    assert!(text.starts_with("0: native steps"), "{text}");
     assert!(
         text.contains("1: regex: regex syntax outside a reference"),
         "{text}"
@@ -763,6 +766,11 @@ fn the_steps_never_read_a_pattern_or_a_line_differently_from_the_regex() {
             "{p}"
         );
     }
+    // A literal written as its code says so, for the message a developer reads.
+    assert_eq!(
+        grok("\\x73%{INT:n}").blocked(),
+        [Some("a character written as its code")]
+    );
     assert_eq!(grok("\\[%{INT:n}\\]").blocked(), [None]);
     let rows: [(&str, &[u8]); 6] = [
         ("%{QS:q}", b"\"\xFF\""),
@@ -1214,6 +1222,12 @@ fn a_plan_counts_what_its_hit_runs() {
     let steps = terms(&format!("^{}", "[a-z]-".repeat(16)));
     assert_eq!(base.steps, 1, "{base:?}");
     assert_eq!(steps.steps - base.steps, 31, "{base:?} {steps:?}");
+    let nested = r"^(?:(?:(?:ab){10000000}){10000000}){10000000}";
+    assert_eq!(
+        terms(nested).steps,
+        usize::MAX,
+        "a count that stops at the top"
+    );
     assert_eq!(terms("^%{TIMESTAMP_ISO8601:t} ").settled, 1);
     assert_eq!(terms("^%{TIMESTAMP_ISO8601:t}[|]").settled, 0);
     assert_eq!(terms("^[a-z ]+$").tail, Some(Tail::Class));
@@ -1645,7 +1659,7 @@ type Listed = Vec<(fancy_regex::Regex, Vec<Capture>)>;
 fn first_listed(list: &[&str], aliases: &Library) -> Listed {
     let mut lib = Library::default();
     let owned: Vec<String> = list.iter().map(|p| (*p).to_owned()).collect();
-    super::layer_aliases(&owned, aliases, &mut lib)
+    super::layer_aliases(&owned, aliases, &mut lib, Dialect::Oniguruma)
         .iter()
         .map(|p| {
             let e = expand_as(
@@ -2380,6 +2394,18 @@ fn the_tables_go_off_on_a_stream_they_never_refuse_and_back_on_when_they_do() {
     assert!(needs.refuses(json));
 }
 
+/// Lines that fail after a long first field are refused by the tables, and
+/// keep them on.
+#[test]
+fn the_tables_refuse_a_line_past_its_timestamp() {
+    let g = grok("^%{TIMESTAMP_ISO8601:ts} %{LOGLEVEL:level} %{GREEDYDATA:msg}");
+    let needs = g.needs().unwrap();
+    let late = b"2026-11-27T08:00:00.123+11:00 chatty request_id=req_abc123";
+    let refused = (0..200).filter(|_| needs.refuses(late)).count();
+    assert_eq!(refused, 161, "every line from the 40th, which builds them");
+    assert!(!needs.refuses(b"2026-11-27T08:00:00.123+11:00 critical disk"));
+}
+
 /// The rare literal's find turns the first JSON line away and becomes the
 /// pivot, which the chain then tries on its own, so a stream of lines that
 /// lack it costs one find a line. A stream that holds the literal pays the
@@ -2628,27 +2654,6 @@ fn find_stops_at_the_last_start() {
     }
 }
 
-/// The end of the slice a scan from `at` may be given: one byte past the run
-/// of the field's alphabet, and the rest of that character.
-fn charged_slice(h: &[u8], at: usize, alphabet: super::spec::Class) -> &[u8] {
-    let member = |b: u8| {
-        if b < 0x80 {
-            (alphabet.ascii >> b) & 1 == 1
-        } else {
-            alphabet.other
-        }
-    };
-    let mut end = at;
-    while h.get(end).is_some_and(|&b| member(b)) {
-        end += 1;
-    }
-    end = (end + 1).min(h.len());
-    while h.get(end).is_some_and(|&b| b & 0xC0 == 0x80) {
-        end += 1;
-    }
-    &h[..end]
-}
-
 /// Every field's scanner gives the same answer on a slice cut at what a miss
 /// is charged for as on the whole line, at every position of the real lines of
 /// the corpus and of long near-match runs. A scanner that read further would
@@ -2669,7 +2674,10 @@ fn a_scanner_gives_the_same_answer_on_the_slice_it_is_charged_for() {
         for &(field, alphabet) in &fields {
             for at in 0..=h.len() {
                 let whole = (field.scan)(h, at);
-                let cut = (field.scan)(charged_slice(h, at, alphabet), at);
+                // SEMVER also looks at the byte after a `_`.
+                let far = usize::from(field.name == "SEMVER");
+                let end = (super::spec::reach(h, at, alphabet) + far).min(h.len());
+                let cut = (field.scan)(&h[..end], at);
                 assert_eq!(
                     cut,
                     whole,
@@ -2731,6 +2739,7 @@ fn every_scanner_reads_within_the_run_it_is_charged_for() {
         ("IPV6", 1),
         ("LOGLEVEL", 5),
         ("MONTH", 4),
+        ("SEMVER", 1),
         ("SYSLOGTIMESTAMP", 4),
     ];
     let lookahead = |name: &str| {
@@ -2748,7 +2757,7 @@ fn every_scanner_reads_within_the_run_it_is_charged_for() {
             for &(field, alphabet) in &fields {
                 reach_reset();
                 let _ = (field.scan)(h, at);
-                let charged = charged_slice(h, at, alphabet).len();
+                let charged = super::spec::reach(h, at, alphabet);
                 let excess = reach_high().saturating_sub(charged);
                 assert!(
                     excess <= lookahead(field.name),
@@ -2801,6 +2810,13 @@ fn every_scanner_reads_within_the_run_it_is_charged_for() {
     reach_reset();
     let _ = (base10.0.scan)(line.as_bytes(), 0);
     assert!(reach_high() <= 3, "BASE10NUM read to {}", reach_high());
+    // An address with no `%` after it never reads the rest of its line.
+    let line = format!("::1 {}", "x".repeat(20_000));
+    for field in every().filter(|f| f.name == "IPV6") {
+        reach_reset();
+        let _ = (field.scan)(line.as_bytes(), 0);
+        assert!(reach_high() <= 8, "IPV6 read to {}", reach_high());
+    }
     // A long-s prefix whose suffix compare fails: the compare's extent is
     // recorded before it runs, so the failed compare is seen.
     let level = every().find(|f| f.name == "LOGLEVEL").unwrap();
@@ -2845,7 +2861,7 @@ fn every_scanner_reads_within_the_run_it_is_charged_for() {
         reach_reset();
         if let crate::sub::grok::field::Scan::Match(_) = (field.scan)(run.as_bytes(), 0) {
             let excess =
-                reach_high().saturating_sub(charged_slice(run.as_bytes(), 0, alphabet).len());
+                reach_high().saturating_sub(super::spec::reach(run.as_bytes(), 0, alphabet));
             assert!(
                 excess <= lookahead(field.name),
                 "{} read {excess} past",
@@ -2967,18 +2983,30 @@ fn a_line_the_stock_code_cant_settle_never_fits_a_first_try() {
 }
 
 /// Each stock field's regex, the option variants' too, is parsed once for the process, and every
-/// read of it gets that tree, equal to a fresh parse.
+/// read of it on any thread gets that tree, equal to a fresh parse.
 #[test]
 fn a_field_regex_is_parsed_once_for_the_process() {
     for field in crate::sub::grok::field::every() {
         let fresh = regex_syntax::parse(&crate::sub::grok::field::Edge::relaxed(field.regex)).ok();
-        let first = super::plan::field_hir(field.regex).ok();
-        let again = super::plan::field_hir(field.regex).ok();
-        assert_eq!(first.as_deref(), fresh.as_ref(), "{}", field.name);
-        match (first, again) {
-            (Some(a), Some(b)) => assert!(std::sync::Arc::ptr_eq(&a, &b), "{}", field.name),
-            (None, None) => {}
-            _ => panic!("{} parsed once and not again", field.name),
+        let start = std::sync::Barrier::new(4);
+        let read = || {
+            start.wait();
+            match super::plan::field_hir(field) {
+                Ok(std::borrow::Cow::Borrowed(tree)) => Some(tree),
+                _ => None,
+            }
+        };
+        let trees = std::thread::scope(|s| {
+            let readers = [(); 4].map(|()| s.spawn(read));
+            readers.map(|r| r.join().unwrap())
+        });
+        for tree in &trees {
+            assert_eq!(*tree, fresh.as_ref(), "{}", field.name);
+            let same = match (tree, &trees[0]) {
+                (Some(a), Some(b)) => std::ptr::eq(*a, *b),
+                (a, b) => a.is_none() && b.is_none(),
+            };
+            assert!(same, "{} is parsed twice", field.name);
         }
     }
 }

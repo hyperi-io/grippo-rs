@@ -24,18 +24,20 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
-use std::ops::{ControlFlow, Deref};
+use std::ops::Deref;
 use std::sync::Arc;
 
 use super::field::CredentialMatcher;
+use super::held::{HeldJson, opens_json, quoted};
 use super::logfp::{RecordUnit, UnitOf};
 use super::pii::Gate;
 use super::scope::ScopeLevels;
 use super::written::{Held, Written};
 use super::{FieldLayer, FindKind, Layer, Report, Role, Scope, ScrubScratch, Scrubber, role_of};
+use crate::sub::core::lease::recycle;
+use crate::sub::core::number::number_form;
+use crate::sub::scrub::record::Walk;
 
 /// The values a [`super::LogFp`] exemption left in one event's value, by the
 /// event's index and place.
@@ -53,12 +55,12 @@ pub(super) enum ValueKind {
 }
 
 /// One value of a record, in document order.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Event<'a, P> {
-    depth: usize,
+    pub(super) depth: usize,
     key: Option<Cow<'a, str>>,
-    kind: ValueKind,
-    pos: P,
+    pub(super) kind: ValueKind,
+    pub(super) pos: P,
     /// The index of the first event after its members.
     next: usize,
     /// Whether its key is a value the record holds.
@@ -66,7 +68,7 @@ pub(super) struct Event<'a, P> {
     /// What the value is known to hold before any name reads it.
     marked: Marked,
     /// Where its key is written, when a write-back can replace it.
-    key_at: Option<P>,
+    pub(super) key_at: Option<P>,
     /// A name a sibling gives the value, read beside its own key.
     also: Option<Also<'a>>,
     /// The PII checks its object's kind members anchor, as `card` does in
@@ -75,13 +77,18 @@ pub(super) struct Event<'a, P> {
     /// list or object holds, read each check's word as a key above the
     /// value's. They never make a value a credential.
     anchors: u32,
+    /// A string holding JSON, `pos` being the string and `kind` the list or
+    /// object it holds. [`string_of`] still reads its text.
+    pub(super) opened: bool,
+    /// The depth of the string whose JSON holds it, its key with it.
+    pub(super) inside: Option<usize>,
 }
 
 /// A name a value of an object is read under, from a sibling, beside its
 /// own key, which stays its key for scope, exceptions and names. A list's or
 /// object's name gives the PII checks of every value below it their context,
 /// never a credential name.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) enum Also<'a> {
     /// The name of a name and value pair, as `password` is in
     /// `{"name": "password", "value": ...}`, read as the value's key.
@@ -102,10 +109,25 @@ pub(super) enum GivenName<'a> {
 impl<'a> From<Cow<'a, str>> for GivenName<'a> {
     fn from(text: Cow<'a, str>) -> Self {
         match text {
-            Cow::Borrowed(text) => Self::Written(text),
-            Cow::Owned(text) => Self::Decoded(text.into()),
+            Cow::Borrowed(text) => Self::Written(name_end(text)),
+            Cow::Owned(text) => Self::Decoded(name_end(&text).into()),
         }
     }
+}
+
+/// The most bytes of a name a value is read under. Every value below a name
+/// reads it, so a longer one would cost its length at each.
+const NAME_LIMIT: usize = 256;
+
+/// The last [`NAME_LIMIT`] bytes of a longer `name`, up to its last letter or digit, where a
+/// credential's name ends.
+#[inline]
+fn name_end(name: &str) -> &str {
+    if name.len() <= NAME_LIMIT {
+        return name;
+    }
+    let name = name.trim_end_matches(|c: char| !c.is_alphanumeric());
+    &name[name.ceil_char_boundary(name.len().saturating_sub(NAME_LIMIT))..]
 }
 
 impl Deref for GivenName<'_> {
@@ -148,6 +170,8 @@ impl<'a, P> Event<'a, P> {
             key_at: None,
             also: None,
             anchors: 0,
+            opened: false,
+            inside: None,
         }
     }
 
@@ -173,22 +197,16 @@ impl<'a, P> Event<'a, P> {
         self.key.as_deref().filter(|_| self.key_is_value)
     }
 
-    /// Moves the value to `pos`, for a source that learns a container's
-    /// place only as it closes.
-    pub(super) fn set_pos(&mut self, pos: P) {
-        self.pos = pos;
+    /// Whether the value is a string, one holding JSON too.
+    fn is_string(&self) -> bool {
+        self.kind == ValueKind::Str || self.opened
     }
 
-    /// The event with `i`, its index, beside its place and its key's.
-    pub(super) fn indexed(self, i: usize) -> Event<'a, (usize, P)> {
-        let key_at = self.key_at.map(|at| (i, at));
-        let mut out = Event::new(self.depth, self.key, self.kind, (i, self.pos))
-            .valued(self.key_is_value)
-            .placed(key_at);
-        out.also = self.also;
-        out.anchors = self.anchors;
-        out.marked = self.marked;
-        out
+    /// An event no rule has read yet, its place and its key's as `at` gives them.
+    pub(super) fn moved<Q>(self, at: impl Fn(P) -> Q) -> Event<'a, Q> {
+        let key_at = self.key_at.map(&at);
+        let event = Event::new(self.depth, self.key, self.kind, at(self.pos));
+        event.valued(self.key_is_value).placed(key_at)
     }
 }
 
@@ -198,6 +216,8 @@ pub(super) enum Part {
     Value,
     /// A key, at its event's key place.
     Key,
+    /// A string, given as the JSON text that writes it.
+    Written,
 }
 
 /// Reads the values the rules need from a source. `None` when the value
@@ -212,6 +232,15 @@ pub(super) trait Values<'a, P> {
     fn held(&self, _pos: P) -> Option<Cow<'a, [u8]>> {
         None
     }
+    /// Whether the string at `pos` opens a JSON object or array.
+    fn opens_json(&self, pos: P) -> bool {
+        self.bytes(pos).is_some_and(|b| opens_json(&b))
+    }
+    /// The JSON text that writes the string at `pos`, where the source takes
+    /// an edit of it as [`Part::Written`].
+    fn written(&self, _pos: P) -> Option<&str> {
+        None
+    }
 }
 
 /// The list or object at `events[at]` as canonical JSON, so it hashes the
@@ -223,6 +252,12 @@ fn canonical<'a, P: Copy>(
     at: usize,
     values: &impl Values<'a, P>,
 ) -> String {
+    let string = |text: Option<Cow<'_, [u8]>>| text.map_or_else(|| "null".into(), |b| quoted(&b));
+    if events[at].opened
+        && let Some(text) = values.bytes(events[at].pos)
+    {
+        return String::from_utf8_lossy(&text).into_owned();
+    }
     // A container's members, last first, so popping gives an object's in key order.
     let members = |j: usize| {
         let mut m = Vec::new();
@@ -237,23 +272,18 @@ fn canonical<'a, P: Copy>(
         m.reverse();
         m
     };
-    let close = |j: usize| {
+    let brackets = |j: usize| {
         if events[j].kind == ValueKind::Map {
-            '}'
+            ('{', '}')
         } else {
-            ']'
+            ('[', ']')
         }
     };
-    let mut out = String::from(if events[at].kind == ValueKind::Map {
-        "{"
-    } else {
-        "["
-    });
+    let mut out = String::from(brackets(at).0);
     let mut open = vec![(at, members(at), true)];
-    while let Some((j, rest, first)) = open.last_mut() {
-        let j = *j;
+    while let Some(&mut (j, ref mut rest, ref mut first)) = open.last_mut() {
         let Some(k) = rest.pop() else {
-            out.push(close(j));
+            out.push(brackets(j).1);
             open.pop();
             continue;
         };
@@ -262,18 +292,13 @@ fn canonical<'a, P: Copy>(
         }
         if events[j].kind == ValueKind::Map {
             let key = events[k].key.as_deref().unwrap_or_default();
-            out.push_str(&serde_json::to_string(key).unwrap_or_default());
+            out.push_str(&quoted(key.as_bytes()));
             out.push(':');
         }
         let e = &events[k];
         match e.kind {
-            ValueKind::Str => match values.bytes(e.pos) {
-                Some(bytes) => {
-                    let text = String::from_utf8_lossy(&bytes);
-                    out.push_str(&serde_json::to_string(&*text).unwrap_or_default());
-                }
-                None => out.push_str("null"),
-            },
+            _ if e.opened => out.push_str(&string(values.bytes(e.pos))),
+            ValueKind::Str => out.push_str(&string(values.bytes(e.pos))),
             ValueKind::Scalar => {
                 let mark = out.len();
                 if values.scalar(e.pos, &mut out).is_none() {
@@ -281,15 +306,9 @@ fn canonical<'a, P: Copy>(
                     out.push_str("null");
                 }
             }
-            ValueKind::Null => match values.held(e.pos) {
-                Some(bytes) => {
-                    let text = String::from_utf8_lossy(&bytes);
-                    out.push_str(&serde_json::to_string(&*text).unwrap_or_default());
-                }
-                None => out.push_str("null"),
-            },
+            ValueKind::Null => out.push_str(&string(values.held(e.pos))),
             ValueKind::List | ValueKind::Map => {
-                out.push(if e.kind == ValueKind::Map { '{' } else { '[' });
+                out.push(brackets(k).0);
                 open.push((k, members(k), true));
             }
         }
@@ -361,7 +380,31 @@ impl Scrubber {
     /// secret, or when two keys of one object would read the same that didn't
     /// before. A key below a list or object replaced whole goes with it,
     /// unread, and so does one the scope or an exception leaves unread.
+    ///
+    /// A string holding JSON is walked as the list or object it holds.
     pub(super) fn scrub_events<'a, P: Copy>(
+        &self,
+        events: &mut [Event<'a, P>],
+        values: &impl Values<'a, P>,
+        scratch: &mut ScrubScratch,
+        report: &mut Report,
+        masked: impl FnMut(P, Vec<u8>, Part),
+    ) -> Result<(), Malformed> {
+        let Some((held, mut opened)) = HeldJson::open(values, events, &mut scratch.json) else {
+            return self.scrub_opened(events, values, scratch, report, masked);
+        };
+        // The caller reads which of its own events the edits leave.
+        link(events, &mut scratch.stack);
+        let mut edits = Vec::new();
+        self.scrub_opened(&mut opened, &held, scratch, report, |at, out, part| {
+            edits.push((at, out, part));
+        })?;
+        held.write(edits, masked);
+        Ok(())
+    }
+
+    /// [`Scrubber::scrub_events`] once each string holding JSON is opened.
+    fn scrub_opened<'a, P: Copy>(
         &self,
         events: &mut [Event<'a, P>],
         values: &impl Values<'a, P>,
@@ -387,6 +430,7 @@ impl Scrubber {
         );
         let mut edits: Vec<(usize, P, Vec<u8>)> = Vec::new();
         let mut held: Vec<HeldIn<P>> = Vec::new();
+        let mut whole = std::mem::take(&mut scratch.whole);
         let names = std::mem::take(&mut scratch.unit_names);
         let done = self.scrub_linked(
             events,
@@ -394,23 +438,37 @@ impl Scrubber {
             scratch,
             report,
             |i, at, out| edits.push((i, at, out)),
-            &mut held,
+            (&mut held, &mut whole),
             (&mut stack, &mut path, &mut context, &mut opened),
         );
         scratch.unit_names = names;
+        scratch.outer = 0;
         scratch.stack = stack;
         scratch.path = recycle(path);
         scratch.context = recycle(context);
         scratch.opened = recycle(opened);
         done?;
         let left = std::mem::take(&mut scratch.left);
-        let left = surviving(events, edits.iter().map(|(j, ..)| *j), left);
+        let mut left = surviving(events, whole.iter().copied(), left);
+        scratch.whole = recycle(whole);
+        // No other key is read past here.
+        left.retain(|&i| events[i].key_at.is_some());
         let left = self.names_left(events, left);
-        if self.keys_hold_secret(events, &left, scratch, report) {
+        let mut observed = Vec::new();
+        if self.keys_hold_secret(events, (&left, false), scratch, &mut observed) {
+            self.count_observed(observed, report);
             scratch.left = left;
             return Err(Malformed);
         }
-        let keys = self.key_edits(events, &left, scratch, report);
+        let mut found = Vec::new();
+        let inside = events.iter().any(|e| e.inside.is_some())
+            && self.keys_hold_secret(events, (&left, true), scratch, &mut found);
+        // Masking the names in held JSON counts what it observes in them.
+        if !inside {
+            observed.append(&mut found);
+        }
+        self.count_observed(observed, report);
+        let keys = self.key_edits(events, (&left, inside), scratch, report);
         scratch.left = left;
         let keys = keys?;
         if !held.is_empty() {
@@ -501,44 +559,51 @@ impl Scrubber {
     }
 
     /// Whether the secret layer finds a secret in a key a write-back can
-    /// replace of the events `left`. A key that is a value the record holds
-    /// is read before the walk.
+    /// replace of the events `left`, those `inside` JSON a string holds or
+    /// the others, each secret an observed rule finds put in `observed`. A key
+    /// that is a value the record holds is read before the walk.
     fn keys_hold_secret<P>(
         &self,
         events: &[Event<'_, P>],
-        left: &[usize],
+        (left, inside): (&[usize], bool),
         scratch: &mut ScrubScratch,
-        report: &mut Report,
+        observed: &mut Vec<(usize, Vec<u8>)>,
     ) -> bool {
         let mut names = self.take_names(scratch);
         for &i in left {
             let e = &events[i];
-            if let (Some(key), Some(_), false) = (e.key.as_deref(), &e.key_at, e.key_is_value) {
-                names.push(key.as_bytes());
+            if e.key_at.is_some() && !e.key_is_value && e.inside.is_some() == inside {
+                names.push(e.key.as_deref().unwrap_or_default().as_bytes());
             }
         }
-        self.names_hold_secret_counted(names, scratch, report)
+        self.names_hold_secret(names, scratch, observed)
     }
 
     /// Each key of the events `left` a write-back can replace that the text
     /// or PII layers change, by event, with its new text. `Malformed` when
     /// two keys of one object would read the same that didn't before, as one
-    /// would hide the other, a key left unread among them.
+    /// would hide the other, a key left unread among them. In JSON a string
+    /// holds, keys may read the same, and with `inside` the secret layer
+    /// changes them too.
     fn key_edits<P: Copy>(
         &self,
         events: &[Event<'_, P>],
-        left: &[usize],
+        (left, inside): (&[usize], bool),
         scratch: &mut ScrubScratch,
         report: &mut Report,
     ) -> Result<Vec<(usize, P, Vec<u8>)>, Malformed> {
         let mut keys = Vec::new();
         for &i in left {
             let e = &events[i];
-            if let (Some(key), Some(at)) = (e.key.as_deref(), e.key_at)
-                && let Some(out) = self.mask_name(key.as_bytes(), scratch, report)
-            {
-                keys.push((i, at, out));
-            }
+            let (Some(key), Some(at)) = (e.key.as_deref().map(str::as_bytes), e.key_at) else {
+                continue;
+            };
+            let out = if inside && e.inside.is_some() {
+                self.scrub_text_in(key, UnitOf::Sensitive, scratch, report)
+            } else {
+                self.mask_name(key, scratch, report)
+            };
+            keys.extend(out.map(|out| (i, at, out)));
         }
         if !keys.is_empty() && collide(events, &keys) {
             return Err(Malformed);
@@ -549,17 +614,7 @@ impl Scrubber {
     /// Of the events `left`, those whose key is read as a name.
     #[inline]
     pub(super) fn names_left<P>(&self, events: &[Event<'_, P>], left: Vec<usize>) -> Vec<usize> {
-        if self.names_scoped() {
-            return self.names_left_scoped(events, left);
-        }
-        left
-    }
-
-    /// [`Scrubber::names_left`] under a scope or an exception.
-    #[cold]
-    #[inline(never)]
-    fn names_left_scoped<P>(&self, events: &[Event<'_, P>], left: Vec<usize>) -> Vec<usize> {
-        match self.events_read(events) {
+        match left.first().and_then(|_| self.events_read(events)) {
             Some(read) => left.into_iter().filter(|&i| read[i]).collect(),
             None => left,
         }
@@ -567,9 +622,14 @@ impl Scrubber {
 
     /// Whether each event's key is read as a name, as
     /// [`Scrubber::reads_name`] would say of its path. `None` when every key
-    /// is: no scope and no exception.
+    /// is: no scope, and no key an exception's path starts with.
     pub(super) fn events_read<P>(&self, events: &[Event<'_, P>]) -> Option<Vec<bool>> {
-        if !self.names_scoped() {
+        let excepts = |e: &Event<'_, P>| {
+            let mut firsts = self.exceptions.iter().map(|x| x.segments.first());
+            e.key()
+                .is_some_and(|key| firsts.any(|first| first.is_none_or(|first| first == key)))
+        };
+        if !self.names_scoped() || (self.scope.is_empty() && !events.iter().any(excepts)) {
             return None;
         }
         let mut read = vec![false; events.len()];
@@ -591,17 +651,18 @@ impl Scrubber {
     /// [`Scrubber::scrub_events`] once `events` are linked and their pairs
     /// marked, with `lens` and `path` as working space. `masked` gets each
     /// value replaced by its event's index, and `held` each value's
-    /// exemptions, to settle once every value is read. `names` are the
-    /// record's names and other text outside its events.
+    /// exemptions, to settle once every value is read. `whole` gets each
+    /// event replaced, and each string holding JSON that an exception keeps.
+    /// `names` are the record's names and other text outside its events.
     #[allow(clippy::too_many_arguments, reason = "the walk's working buffers")]
     fn scrub_linked<'a, 'e, P: Copy>(
-        &self,
+        &'e self,
         events: &'e [Event<'a, P>],
         (values, names): (&impl Values<'a, P>, &UnitNames),
         scratch: &mut ScrubScratch,
         report: &mut Report,
         mut masked: impl FnMut(usize, P, Vec<u8>),
-        held: &mut Vec<HeldIn<P>>,
+        (held, whole): (&mut Vec<HeldIn<P>>, &mut Vec<usize>),
         (lens, path, context, opened): Buffers<'_, 'e>,
     ) -> Result<(), Malformed> {
         // The path's length after the event at each depth.
@@ -613,17 +674,15 @@ impl Scrubber {
         let unit = RecordUnit::deferred(&fill);
         let mut i = 0;
         while let Some(e) = events.get(i) {
-            let index = i;
+            let (index, mut kind) = (i, e.kind);
             lens.truncate(e.depth);
             path.truncate(lens.last().copied().unwrap_or(0));
-            while context.last().is_some_and(|&(depth, ..)| depth >= e.depth) {
-                context.pop();
-            }
+            while context.pop_if(|&mut (at, ..)| at >= e.depth).is_some() {}
             while opened.last().is_some_and(|&(depth, ..)| depth >= e.depth) {
                 close(opened);
             }
             if let Some(k) = e.key.as_deref() {
-                path.push(k);
+                path.push(name_end(k));
                 for word in self.compiled().pii_gate.anchor_words(e.anchors) {
                     context.push((e.depth, path.len() - 1, word));
                 }
@@ -636,7 +695,12 @@ impl Scrubber {
                 context.push((e.depth, path.len(), name.as_ref()));
             }
             lens.push(path.len());
+            scratch.outer = e.inside.map_or(0, |string| lens[string]);
             i += 1;
+            if e.opened && self.reads_as_text(e, path, opened) {
+                whole.push(index);
+                (i, kind) = (e.next, ValueKind::Str);
+            }
             match self.scope_of(path) {
                 Scope::In => {}
                 Scope::Above => {
@@ -648,23 +712,20 @@ impl Scrubber {
                     continue;
                 }
             }
-            let out = match e.kind {
+            let out = match kind {
                 ValueKind::Null => None,
                 _ if let Some((_, true, renamed)) = opened.last()
-                    && (matches!(e.kind, ValueKind::List | ValueKind::Map)
+                    && (matches!(kind, ValueKind::List | ValueKind::Map)
                         || !self.excepted_at(path, e.also.as_ref(), renamed.as_ref())) =>
                 {
-                    let renamed = renamed.as_ref();
-                    let at = (&path[..], renamed);
+                    let at = (&path[..], renamed.as_ref());
                     match self.below_opened((events, index), values, at, (scratch, report))? {
                         Below::Walk(open, renamed) => {
                             opened.push((e.depth, open, renamed));
                             continue;
                         }
                         Below::Scrubbed(out) => {
-                            if matches!(e.kind, ValueKind::List | ValueKind::Map) {
-                                i = e.next;
-                            }
+                            i = e.next;
                             out
                         }
                     }
@@ -695,17 +756,12 @@ impl Scrubber {
                         continue;
                     }
                     let text = canonical(events, index, values);
-                    match self.field_token(text.as_bytes(), excepted, report) {
-                        FieldLayer::Replaced(out) => {
-                            i = e.next;
-                            Some(out)
-                        }
-                        FieldLayer::Kept if !excepted => {
-                            i = e.next;
-                            None
-                        }
-                        FieldLayer::Kept | FieldLayer::NotCredential | FieldLayer::Observed => None,
+                    let field = self.field_token(text.as_bytes(), excepted, report);
+                    let kept = matches!(field, FieldLayer::Kept) && !excepted;
+                    if kept || matches!(field, FieldLayer::Replaced(_)) {
+                        i = e.next;
                     }
+                    field.replaced()
                 }
                 ValueKind::Str => {
                     let bytes = values.bytes(e.pos).ok_or(Malformed)?;
@@ -727,18 +783,16 @@ impl Scrubber {
                     let mut text = std::mem::take(&mut scratch.number);
                     text.clear();
                     let read = values.scalar(e.pos, &mut text);
+                    let num = text.as_bytes();
                     let (under, keys) = read_and_keys(path, context, e.also.as_ref());
                     let under = under.as_deref().unwrap_or(path);
                     let keys = keys.as_deref().unwrap_or(under);
                     let (under, excepted) = match e.also {
-                        Some(_) => {
-                            self.credential_read(under, path, Some(text.as_bytes()), scratch)
-                        }
+                        Some(_) => self.credential_read(under, path, Some(num), scratch),
                         None => (under, false),
                     };
                     let out = read.and_then(|()| {
                         let unit = UnitOf::Record(&unit);
-                        let num = text.as_bytes();
                         if excepted || self.lifted(path, e.also.as_ref(), opened) {
                             return self.named_excepted((under, keys), num, false, scratch, report);
                         }
@@ -749,12 +803,22 @@ impl Scrubber {
                     out
                 }
             };
-            hold(held, index, e.pos, unit.take_held());
+            let left = unit.take_held();
+            if !left.is_empty() {
+                held.push((index, e.pos, left));
+            }
             if let Some(out) = out {
+                whole.push(index);
                 masked(index, e.pos, out);
             }
         }
         Ok(())
+    }
+
+    /// Whether a string holding JSON is read as text: an exception on the
+    /// string keeps it whole, whatever it holds, and curl's `-u` takes text.
+    fn reads_as_text<P>(&self, e: &Event<'_, P>, path: &[&str], opened: &[Opened<'_>]) -> bool {
+        e.marked == Marked::UserInfo || self.excepted_at(path, e.also.as_ref(), renamed_of(opened))
     }
 
     /// [`Scrubber::scrub_number`] for a number or bool, where a Secret's
@@ -772,12 +836,8 @@ impl Scrubber {
         if e.marked != Marked::Secret {
             return self.scrub_number(path, (under, keys), num, unit, scratch, report);
         }
-        match self.credential_field(path, num, report) {
-            ControlFlow::Break(out) => out,
-            ControlFlow::Continue(excepted) => {
-                self.number_past_field(keys, num, excepted, unit, scratch, report)
-            }
-        }
+        let (field, excepted) = self.credential_field(path, num, report);
+        field.or_else(|| self.number_past_field(keys, num, excepted, unit, scratch, report))
     }
 
     /// [`Scrubber::scrub_field_as`] for a string value, where a marked one
@@ -919,13 +979,13 @@ impl Scrubber {
     ) -> bool {
         let own = also.map(|also| (path.len(), Rename::of(also)));
         let above = renamed.map_or(&[][..], Vec::as_slice);
+        if above.is_empty() && own.is_none() {
+            return match reach {
+                Reach::Covers => self.excepts(path),
+                Reach::Below => self.exceptions.iter().any(|x| x.lies_below(path)),
+            };
+        }
         self.exceptions.iter().any(|x| {
-            if above.is_empty() && own.is_none() {
-                return match reach {
-                    Reach::Covers => x.covers_in(path, &[]),
-                    Reach::Below => x.lies_below_in(path, &[]),
-                };
-            }
             let n = x.segments.len();
             let done = |at: usize| match reach {
                 Reach::Covers => at == n + usize::from(x.below),
@@ -1039,9 +1099,7 @@ fn mark_flags<'a, P: Copy>(
                 !words
             };
             if open
-                && events[j].kind == ValueKind::Str
-                && let Some(flag) = values
-                    .bytes(events[j].pos)
+                && let Some(flag) = string_of(&events[j], values)
                     .and_then(|flag| flag_name(flag, credentials, words))
             {
                 command = true;
@@ -1056,54 +1114,6 @@ fn mark_flags<'a, P: Copy>(
         if !command {
             return;
         }
-    }
-    // A value opening a typographic quote it leaves open runs on, under the
-    // same name, through the item holding its closer. A set no later item
-    // closes is not searched again, so the pass stays linear.
-    let mut unclosed: Vec<&'static [char]> = Vec::new();
-    let mut j = list + 1;
-    while j < end {
-        let next = events[j].next;
-        let carry = match &events[j].also {
-            Some(Also::Under(name)) if events[j].kind == ValueKind::Str => values
-                .bytes(events[j].pos)
-                .and_then(utf8)
-                .and_then(|item| super::field::unclosed_quote(&item))
-                .filter(|closers| !unclosed.contains(closers))
-                .map(|closers| (name.clone(), closers)),
-            _ => None,
-        };
-        let Some((name, closers)) = carry else {
-            j = next;
-            continue;
-        };
-        let mut k = next;
-        while k < end
-            && !(events[k].kind == ValueKind::Str
-                && values
-                    .bytes(events[k].pos)
-                    .and_then(utf8)
-                    .is_some_and(|item| super::field::closer_end(&item, closers).is_some()))
-        {
-            k = events[k].next;
-        }
-        if k == end {
-            unclosed.push(closers);
-            j = next;
-            continue;
-        }
-        let stop = events[k].next;
-        let mut m = next;
-        while m < stop {
-            // A credential name an item has already is kept.
-            let kept =
-                matches!(&events[m].also, Some(Also::Under(n)) if credentials.matches(n, ""));
-            if !kept {
-                events[m].also = Some(Also::Under(name.clone()));
-            }
-            m = events[m].next;
-        }
-        j = stop;
     }
 }
 
@@ -1128,11 +1138,6 @@ fn mark_userinfo<'a, P: Copy>(
     list: usize,
 ) {
     let end = events[list].next;
-    let item = |e: &Event<'a, P>| {
-        (e.kind == ValueKind::Str)
-            .then(|| values.bytes(e.pos))
-            .flatten()
-    };
     let is_curl = |program: &[u8]| {
         let name = program
             .rsplit(|&b| b == b'/' || b == b'\\')
@@ -1141,7 +1146,7 @@ fn mark_userinfo<'a, P: Copy>(
         name.eq_ignore_ascii_case(b"curl") || name.eq_ignore_ascii_case(b"curl.exe")
     };
     let (mut j, mut n) = (list + 1, 0);
-    while j < end && !item(&events[j]).is_some_and(|program| is_curl(&program)) {
+    while j < end && !string_of(&events[j], values).is_some_and(|program| is_curl(&program)) {
         n += 1;
         if n == CURL_WITHIN {
             return;
@@ -1162,21 +1167,16 @@ fn mark_after_curl<'a, P: Copy>(
     mut j: usize,
     end: usize,
 ) {
-    let item = |e: &Event<'a, P>| {
-        (e.kind == ValueKind::Str)
-            .then(|| values.bytes(e.pos))
-            .flatten()
-    };
     while j < end {
         let next = events[j].next;
-        let Some(flag) = item(&events[j]) else {
+        let Some(flag) = string_of(&events[j], values) else {
             j = next;
             continue;
         };
         if super::holds_userinfo(&flag) {
             events[j].marked = Marked::UserInfo;
         } else if next < end
-            && events[next].kind == ValueKind::Str
+            && events[next].is_string()
             && super::USER_FLAGS.iter().any(|f| f.as_bytes() == &*flag)
         {
             events[next].marked = Marked::UserInfo;
@@ -1463,15 +1463,14 @@ fn mark_objects<'a, P: Copy>(
         {
             mark_flags(events, values, i, flags);
         }
-        if events[i].kind == ValueKind::List && events[i].depth > 0 && events[i].key.is_none() {
+        if events[i].kind == ValueKind::List && (events[i].key.is_none() || events[i].opened) {
             let (first, second) = (i + 1, events.get(i + 1).map_or(end, |e| e.next));
             if first < end
                 && second < end
                 && events[second].next == end
-                && events[first].kind == ValueKind::Str
                 && events[second].key.is_none()
                 && events[second].also.is_none()
-                && let Some(name) = values.bytes(events[first].pos).and_then(utf8)
+                && let Some(name) = string_of(&events[first], values).and_then(utf8)
             {
                 events[second].also = Some(Also::Under(name.into()));
             }
@@ -1492,11 +1491,7 @@ fn mark_members<'a, P: Copy>(
     credential: &mut impl FnMut(&str) -> bool,
 ) {
     let role = |e: &Event<'a, P>| e.key.as_deref().map_or(Role::Other, role_of);
-    let text = |e: &Event<'a, P>| {
-        (e.kind == ValueKind::Str)
-            .then(|| values.bytes(e.pos).and_then(utf8))
-            .flatten()
-    };
+    let text = |e: &Event<'a, P>| string_of(e, values).and_then(utf8);
     // The anchor set a kind member gives, `0` for any other member.
     let anchor_of = |e: &Event<'a, P>| {
         (role(e) == Role::Kind)
@@ -1549,8 +1544,7 @@ fn mark_members<'a, P: Copy>(
         mark_labelled(events, values, (first, end));
     }
     if let Some(k) = object_kind
-        && events[k].kind == ValueKind::Str
-        && values.bytes(events[k].pos).as_deref() == Some(&b"Secret"[..])
+        && string_of(&events[k], values).as_deref() == Some(&b"Secret"[..])
     {
         mark_secret(events, (first, end));
     }
@@ -1654,10 +1648,10 @@ fn mark_labelled<'a, P: Copy>(
         if let Some(name) = e
             .key
             .as_deref()
-            .filter(|key| e.kind == ValueKind::Str && role_of(key) == Role::Label)
+            .filter(|key| role_of(key) == Role::Label)
             .map(|key| key[..key.len() - "label".len()].trim_end_matches(['_', '-', '.']))
             .filter(|name| !name.is_empty())
-            && let Some(label) = values.bytes(e.pos).and_then(utf8)
+            && let Some(label) = string_of(e, values).and_then(utf8)
         {
             labels.push((name, label.into()));
         }
@@ -1703,44 +1697,30 @@ pub(super) fn unit_text<'a, P: Copy>(
             out.push_str(key);
             out.push('\n');
         }
-        match e.kind {
-            ValueKind::Str => {
-                if let Some(bytes) = values.bytes(e.pos) {
-                    out.push_str(&String::from_utf8_lossy(&bytes));
-                    out.push('\n');
-                }
-            }
-            ValueKind::Scalar => {
-                number.clear();
-                if values.scalar(e.pos, &mut number).is_some() {
-                    out.push_str(&number);
-                    out.push('\n');
-                }
-            }
-            ValueKind::Null | ValueKind::List | ValueKind::Map => {}
+        // The members of an opened string follow, each on its own line.
+        if !e.opened
+            && let Some(bytes) = string_of(e, values)
+        {
+            out.push_str(&String::from_utf8_lossy(&bytes));
+            out.push('\n');
         }
-    }
-}
-
-/// Adds `left`, the values an exemption left in event `index`, to `held`.
-fn hold<P>(held: &mut Vec<HeldIn<P>>, index: usize, at: P, left: Vec<Held>) {
-    if !left.is_empty() {
-        held.push((index, at, left));
+        number.clear();
+        if e.kind == ValueKind::Scalar && values.scalar(e.pos, &mut number).is_some() {
+            out.push_str(&number);
+            out.push('\n');
+        }
     }
 }
 
 /// The bytes of `e`'s string or scalar as the walk scrubbed them, `None` for
 /// any other value or one that doesn't read.
 fn value_bytes<'a, P: Copy>(e: &Event<'a, P>, values: &impl Values<'a, P>) -> Option<Vec<u8>> {
-    match e.kind {
-        ValueKind::Str => values.bytes(e.pos).map(Cow::into_owned),
-        ValueKind::Scalar => {
-            let mut number = String::new();
-            values.scalar(e.pos, &mut number)?;
-            Some(number.into_bytes())
-        }
-        ValueKind::Null | ValueKind::List | ValueKind::Map => None,
+    if e.kind == ValueKind::Scalar {
+        let mut number = String::new();
+        values.scalar(e.pos, &mut number)?;
+        return Some(number.into_bytes());
     }
+    string_of(e, values).map(Cow::into_owned)
 }
 
 /// Sets each event's `next`: the first event that isn't one of its members.
@@ -1778,18 +1758,15 @@ pub(super) fn surviving<P>(
     while let Some(e) = events.get(i) {
         left.push(i);
         while whole.next_if(|&j| j < i).is_some() {}
-        i = if whole.next_if_eq(&i).is_some() {
-            e.next
-        } else {
-            i + 1
-        };
+        i = whole.next_if_eq(&i).map_or(i + 1, |_| e.next);
     }
     left
 }
 
 /// Whether a key `renamed` gives, by event in order, reads as another key of
 /// its object reads once renamed too, where the two read apart before. Keys
-/// alike before, as a duplicate key is, stay alike. One pass over `events`.
+/// alike before, as a duplicate key is, stay alike, and so may those of JSON
+/// a string holds. One pass over `events`.
 fn collide<P>(events: &[Event<'_, P>], renamed: &[(usize, P, Vec<u8>)]) -> bool {
     // The list or object each event sits in, `usize::MAX` for the root.
     let mut parent = vec![usize::MAX; events.len()];
@@ -1803,7 +1780,8 @@ fn collide<P>(events: &[Event<'_, P>], renamed: &[(usize, P, Vec<u8>)]) -> bool 
             open.push(i);
         }
     }
-    let touched: HashSet<usize> = renamed.iter().map(|(i, ..)| parent[*i]).collect();
+    let own = renamed.iter().filter(|(i, ..)| events[*i].inside.is_none());
+    let touched: HashSet<usize> = own.map(|(i, ..)| parent[*i]).collect();
     let mut new = renamed
         .iter()
         .map(|(i, _, n)| (*i, n.as_slice()))
@@ -1819,63 +1797,48 @@ fn collide<P>(events: &[Event<'_, P>], renamed: &[(usize, P, Vec<u8>)]) -> bool 
             continue;
         }
         let reads = renamed_to.unwrap_or(key.as_bytes());
-        match was.entry((parent[i], reads)) {
-            Entry::Occupied(o) if *o.get() != key => return true,
-            Entry::Occupied(_) => {}
-            Entry::Vacant(v) => {
-                v.insert(key);
-            }
+        if *was.entry((parent[i], reads)).or_insert(key) != key {
+            return true;
         }
     }
     false
 }
 
-/// An empty `Vec<U>` in `v`'s allocation: std's in-place collect keeps it when
-/// `T` and `U` share a size and alignment, as one type at two lifetimes does.
-pub(super) fn recycle<T, U>(mut v: Vec<T>) -> Vec<U> {
-    v.clear();
-    v.into_iter().filter_map(|_| None).collect()
+/// The bytes of `e` when it is a string, one holding JSON too.
+fn string_of<'a, P: Copy>(e: &Event<'a, P>, values: &impl Values<'a, P>) -> Option<Cow<'a, [u8]>> {
+    let string = e.is_string().then_some(e.pos)?;
+    values.bytes(string)
 }
 
 /// Bytes as text, `None` when they aren't UTF-8.
-fn utf8(bytes: Cow<'_, [u8]>) -> Option<Cow<'_, str>> {
+pub(super) fn utf8(bytes: Cow<'_, [u8]>) -> Option<Cow<'_, str>> {
     match bytes {
         Cow::Borrowed(b) => std::str::from_utf8(b).ok().map(Cow::Borrowed),
         Cow::Owned(b) => String::from_utf8(b).ok().map(Cow::Owned),
     }
 }
 
-/// A number's text as `serde_json` writes the number it parses to, into `out`.
-/// Text that isn't a JSON number is written as it is.
-pub(super) fn number_text(raw: &str, out: &mut String) {
-    let digits = raw.strip_prefix('-').unwrap_or(raw);
-    let plain = raw == "0"
-        || (digits.len() <= 18
-            && digits.bytes().all(|b| b.is_ascii_digit())
-            && digits.bytes().next().is_some_and(|b| b != b'0'));
-    if plain {
-        out.push_str(raw);
-        return;
-    }
-    match serde_json::from_str::<serde_json::Number>(raw) {
-        Ok(n) => {
-            // Writing to a String can't fail.
-            let _ = write!(out, "{n}");
-        }
-        _ => out.push_str(raw),
-    }
-}
+/// The rules' reads over any record that walks, and a raw JSON string's text.
+pub(super) struct RecordValues<'a, R: Walk<'a>>(
+    pub(super) R,
+    pub(super) fn(R::At) -> Option<&'a str>,
+);
 
-/// The rules' reads over any record that walks.
-pub(super) struct RecordValues<R>(pub(super) R);
-
-impl<'a, R: crate::sub::scrub::record::Walk<'a>> Values<'a, R::At> for RecordValues<R> {
+impl<'a, R: Walk<'a>> Values<'a, R::At> for RecordValues<'a, R> {
     fn bytes(&self, at: R::At) -> Option<Cow<'a, [u8]>> {
         self.0.bytes(at).ok()
     }
 
+    fn opens_json(&self, at: R::At) -> bool {
+        self.0.may_open_json(at) && self.0.bytes(at).is_ok_and(|b| opens_json(&b))
+    }
+
+    fn written(&self, at: R::At) -> Option<&str> {
+        self.1(at)
+    }
+
     fn scalar(&self, at: R::At, out: &mut String) -> Option<()> {
-        number_text(&self.0.text(at).ok()?, out);
+        out.push_str(&number_form(&self.0.text(at).ok()?));
         Some(())
     }
 }

@@ -177,6 +177,88 @@ fn every_library_definition_expands_and_the_linear_engine_runs_all() {
     assert!(refused.is_empty(), "{refused:?}");
 }
 
+/// A byte that isn't UTF-8 changes no answer before it or after it: every library
+/// pattern, a few with edges, and lists read it as they do a line end, which
+/// none of the answers compared holds.
+#[test]
+fn a_broken_byte_reads_as_a_line_end_in_every_library_pattern() {
+    let lib = Library::default();
+    let mut lists: Vec<Vec<String>> = lib.names().map(|n| vec![format!("%{{{n}:x}}")]).collect();
+    let edged = [
+        "%{IP:a}.*%{IP:b}",
+        "%{INT:n} %{DATA:d}[,;]%{NUMBER:m}",
+        "%{WORD:w}=%{NUMBER:n}",
+        "%{HOSTNAME:h}:%{POSINT:p}",
+        "x%{INT:n}",
+    ];
+    lists.extend(edged.map(|p| vec![p.to_owned()]));
+    lists.push(edged.map(str::to_owned).to_vec());
+    #[cfg(feature = "backtracking")]
+    lists.push(vec![
+        "x%{INT:n}".into(),
+        r"(?>%{INT:n}a?)[ ,]".into(),
+        r"(?<!\d)%{INT:m}:(?=\d)".into(),
+    ]);
+    let lines = [
+        "@10.0.0.1 ab=3.5 x7@@ 10.0.0.2, end",
+        "a.b-7 @12 k,5;6 @ x-1 aab@bbc 1a,",
+        "Dec 17 02:03:04 h1@ sshd[42]: @web-1.example.com:8080 /var/log@ \"q\"@",
+        "2019-12-04T21:02:31Z@ 00:1a:2b:3c:4d:5e @INFO@ http://a.example/x?y=1@z",
+    ];
+    let mut wrong = Vec::new();
+    for list in &lists {
+        let mut builder = Grok::builder("grok:broken");
+        for p in list {
+            #[cfg(feature = "backtracking")]
+            if p.starts_with("(?") {
+                builder = builder.backtracking_pattern(p);
+                continue;
+            }
+            builder = builder.pattern(p);
+        }
+        let g = builder.build().unwrap();
+        for (line, byte) in lines.iter().flat_map(|l| {
+            [
+                b"\xff".as_slice(),
+                b"\x80",
+                b"\xe2\x82",
+                b"\xf0\x9f\x98",
+                b"\xff\xfe",
+            ]
+            .map(|b| (l, b))
+        }) {
+            let put = |byte: &[u8]| {
+                line.as_bytes()
+                    .split(|&b| b == b'@')
+                    .collect::<Vec<_>>()
+                    .join(byte)
+            };
+            let read = |line: &[u8]| {
+                let mut out = Fields::new();
+                let won = g.parse_indexed(line, &mut out).unwrap();
+                let fields: Vec<_> = out
+                    .iter()
+                    .map(|(n, v)| (n.to_owned(), v.bytes.to_vec()))
+                    .collect();
+                (won, fields)
+            };
+            let (got, want) = (read(&put(byte)), read(&put(&vec![b'\n'; byte.len()])));
+            if got != want && !want.1.iter().any(|(_, v)| v.contains(&b'\n')) {
+                wrong.push(format!(
+                    "{list:?} on {}: {got:?}, not {want:?}",
+                    put(byte).escape_ascii()
+                ));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
 #[test]
 fn the_earliest_match_wins_and_a_tie_goes_to_the_first_pattern() {
     let g = grok(&["%{INT:late}", "x %{WORD:early}"]);
@@ -761,6 +843,21 @@ fn atomic_number_builds_where_no_digit_can_be_given_back() {
             matches!(result, Err(GrokBuildError::Atomic { index: 0, .. })),
             "{dialect:?}: {result:?}"
         );
+        // A number defined as another name keeps the group that name lost.
+        for definition in ["%{PORT}", "%{DATA}", "%{BASE10NUM}"] {
+            let mut library = Library::default();
+            library.add("NUMBER", definition);
+            let result = Grok::builder("grok:a")
+                .pattern("^%{NUMBER:a}%{PORT:b}$")
+                .library(library)
+                .dialect(dialect)
+                .atomic_number(true)
+                .build();
+            assert!(
+                matches!(result, Err(GrokBuildError::Atomic { index: 0, .. })),
+                "{dialect:?} {definition}: {result:?}"
+            );
+        }
     }
 }
 
@@ -1047,6 +1144,14 @@ fn numbers_and_ipv4_start_and_end_where_upstream_does() {
             Some(&[("x", "1::2")]),
             true,
         ),
+        // The `+` is before the number, whose own check refuses it.
+        (r"\A%{IPV4}{0}[+]%{NUMBER:n}$", "+123", None, true),
+        (
+            r"\A%{IPV4}{0}[+]%{INT:n}$",
+            "+123",
+            Some(&[("n", "123")]),
+            true,
+        ),
         ("%{IPV4:ip}", "999.1.1.1", None, true),
         (
             "%{IP:ip}",
@@ -1179,7 +1284,7 @@ fn by_fancy(patterns: &[&str], line: &str) -> Option<Vec<(String, String)>> {
 /// Each pattern's own regex, for a list, builds on the first record the
 /// regex answers, and not at build, and a lone pattern never builds one. The
 /// answers are grok's exact reading on the first record and every later one,
-/// and four threads that reach them at once build them once and answer alike.
+/// and four threads that reach one at once build it once and answer alike.
 #[test]
 fn each_patterns_regex_builds_on_the_first_record_that_needs_it() {
     let builds = || super::parser::OWN_BUILDS.with(std::cell::Cell::get);
@@ -1219,17 +1324,24 @@ fn each_patterns_regex_builds_on_the_first_record_that_needs_it() {
             );
             assert_eq!(pairs(parse(&g, line)), want, "{patterns:?} {line:?}");
         }
-        let want_builds = usize::from(patterns.len() > 1);
+        let want_builds = if patterns.len() > 1 {
+            patterns.len()
+        } else {
+            0
+        };
         assert_eq!(
             builds() - builds_before,
             want_builds,
-            "{patterns:?}: built once for a list"
+            "{patterns:?}: each built once for a list"
         );
         assert!(
             fancy_searches() > fancy_before,
             "{patterns:?}: no line reached fancy-regex"
         );
     }
+    let before = builds();
+    parse_by_regex(&grok(&list), lines[0]);
+    let alone = builds() - before;
     let g = grok(&list);
     let start = std::sync::Barrier::new(4);
     let (answers, built): (Vec<Written>, Vec<usize>) = std::thread::scope(|scope| {
@@ -1245,7 +1357,7 @@ fn each_patterns_regex_builds_on_the_first_record_that_needs_it() {
             .collect();
         threads.into_iter().map(|t| t.join().unwrap()).unzip()
     });
-    assert_eq!(built.iter().sum::<usize>(), 1, "{built:?}");
+    assert_eq!(built.iter().sum::<usize>(), alone, "{built:?}");
     for answer in answers {
         assert_eq!(pairs(answer), by_fancy(&list, lines[0]));
     }
@@ -1460,6 +1572,29 @@ fn a_group_that_took_no_part_writes_nothing_and_an_empty_one_writes_empty() {
         parse(&g, "hi 3=x"),
         text(&[("a", "hi"), ("b", "3"), ("c", "x")])
     );
+}
+
+/// The parser drops a group repeated zero times, and each field after it keeps its own text.
+#[test]
+fn a_group_repeated_zero_times_moves_no_field() {
+    let want = text(&[("a", "hi"), ("b", "3")]);
+    for pattern in [
+        "(x){0}%{WORD:a} (y){0}%{INT:b}",
+        "(?<w>x){0}%{WORD:a} (?:(?<v>y)){0}%{INT:b}",
+        "%{WORD:w}{0}%{WORD:a} (?:%{INT:v}=){0}%{INT:b}",
+    ] {
+        let g = grok(&[pattern]);
+        assert_eq!(parse(&g, "hi 3"), want, "{pattern}");
+        assert_eq!(parse_by_regex(&g, "hi 3"), want, "{pattern}");
+        let g = grok(&["=%{WORD:z}", pattern]);
+        assert_eq!(parse(&g, "hi 3"), want, "{pattern} in a list");
+        #[cfg(feature = "backtracking")]
+        {
+            let look = format!("{pattern}(?!~)");
+            let g = Grok::builder("grok:b").backtracking_pattern(&look).build();
+            assert_eq!(parse(&g.unwrap(), "hi 3"), want, "{look}");
+        }
+    }
 }
 
 #[test]
@@ -1882,14 +2017,14 @@ fn a_run_of_settled_misses_turns_the_first_try_off() {
     );
 }
 
-/// A first try an earlier plan leaves open hasn't won the line, though a
-/// later plan matches it, so a run of such lines turns the first try off
-/// and keeps it off.
+/// A pattern whose steps leave a line open hasn't won it, though a later one
+/// matches it, so a run of such lines turns that pattern's steps off and keeps
+/// them off.
 #[test]
 fn an_open_first_try_loses_the_line_to_a_later_plan() {
     use super::plan::First;
     let g = grok(&[
-        "^%{IPORHOST:host} %{DATA:prog}: %{GREEDYDATA:msg}!$",
+        "^%{IPORHOST:host} %{DATA:prog}: %{GREEDYDATA:msg}[!?]$",
         "^%{GREEDYDATA:rest}$",
     ]);
     let line = "10.1.2.3.4 p: m";
@@ -1898,16 +2033,74 @@ fn an_open_first_try_loses_the_line_to_a_later_plan() {
         assert_eq!(parse(&g, line), parse_by_regex(&g, line));
     }
     for n in 0..64 {
-        assert!(!g.tries_first(), "line {n}");
+        assert!(!g.tries_pattern(0), "line {n}");
         assert_eq!(parse(&g, line), parse_by_regex(&g, line));
     }
 }
 
-/// A possessive repeat never gives a character back. Where the next step
-/// could use one, the greedy repeat would match lines PCRE doesn't.
+/// Oniguruma's `x*+`, `x++` and `x?+` never give a character back, in a
+/// definition too, `x{1,2}+` repeats the counted `x` and `x{2}?` is an option.
+/// C Oniguruma 6.9.10 in its Ruby syntax gives each answer.
+#[cfg(feature = "backtracking")]
 #[test]
-fn a_pcre_possessive_repeat_builds_only_where_it_is_the_greedy_one() {
-    let pcre = |p: &str| Grok::builder("grok:p").pattern(p).dialect(Dialect::Pcre);
+fn oniguruma_possessive_repeats_read_as_c_oniguruma_reads_them() {
+    let rows: [(&str, &str, bool); 20] = [
+        ("[^ ]*+-", "a-", false),
+        ("a++b", "aab", true),
+        ("a++a", "aa", false),
+        ("a?+a", "a", false),
+        ("a?+a", "aa", true),
+        ("a{1,2}+b", "aaaab", true),
+        ("^a{1,2}+a$", "aa", true),
+        ("^a{1,2}+a$", "aaaaa", true),
+        ("^a{2}+$", "aaaa", true),
+        ("^a{,2}+a$", "aaaa", true),
+        ("^a{1,2}++a$", "aaaa", false),
+        ("^a+?+a$", "aaa", true),
+        ("^(?:ab)*+ab$", "abab", false),
+        ("^(?:b|[ab]{1,2})+a$", "baaa", true),
+        ("(?x)^a+ +a$", "aaa", true),
+        ("^a{2}?b$", "b", true),
+        ("^a{2}?b$", "ab", false),
+        ("^(?:ab){2}?b$", "b", true),
+        ("^a{1,2}?a$", "aaa", true),
+        ("^%{HELD}a$", "aa", false),
+    ];
+    let mut library = Library::default();
+    library.add("HELD", "a++");
+    for (pattern, line, hit) in rows {
+        let start = || {
+            let all = Grok::builder("grok:possessive").library(library.clone());
+            all.dialect(Dialect::Oniguruma)
+        };
+        match start().pattern(pattern).build() {
+            Ok(g) => assert_eq!(parse(&g, line).is_some(), hit, "{pattern} on {line}"),
+            Err(GrokBuildError::Possessive { .. }) => {}
+            Err(e) => panic!("{pattern}: {e}"),
+        }
+        // The lookahead puts it on the engine that keeps a possessive repeat.
+        for pattern in [pattern.to_owned(), format!("{pattern}(?=)")] {
+            let g = start().backtracking_pattern(&*pattern).build().unwrap();
+            assert_eq!(
+                parse(&g, line).is_some(),
+                hit,
+                "{pattern} on {line}, opted in"
+            );
+        }
+    }
+}
+
+/// A possessive repeat never gives a character back. Where the next step
+/// could use one, the greedy repeat would match lines the engine doesn't.
+#[test]
+fn a_possessive_repeat_builds_only_where_it_is_the_greedy_one() {
+    for dialect in [Dialect::Pcre, Dialect::Oniguruma] {
+        possessive_repeats_in(dialect);
+    }
+}
+
+fn possessive_repeats_in(dialect: Dialect) {
+    let pcre = |p: &str| Grok::builder("grok:p").pattern(p).dialect(dialect);
     // What follows can't start with a character of the run, or always matches.
     let rows: [(&str, &str, &[(&str, &str)]); 3] = [
         (
@@ -1919,6 +2112,10 @@ fn a_pcre_possessive_repeat_builds_only_where_it_is_the_greedy_one() {
         (r"(?<w>\w?+)-", "a-", &[("w", "a")]),
     ];
     for (pattern, input, want) in rows {
+        // Oniguruma has no possessive count.
+        if dialect == Dialect::Oniguruma && pattern.contains('}') {
+            continue;
+        }
         let g = pcre(pattern).build().unwrap();
         assert_eq!(g.blocked(), [None], "{pattern}");
         assert_eq!(parse(&g, input), text(want), "{pattern} on {input}");
@@ -1936,7 +2133,7 @@ fn a_pcre_possessive_repeat_builds_only_where_it_is_the_greedy_one() {
     {
         let g = Grok::builder("grok:b")
             .backtracking_pattern(gives_back)
-            .dialect(Dialect::Pcre)
+            .dialect(dialect)
             .build()
             .unwrap();
         assert_eq!(g.tier(), Tier::Backtracking);
@@ -1978,6 +2175,12 @@ fn a_pattern_that_opts_in_runs_on_backtracking() {
         );
         assert_eq!(parse(&quoted, r#"say "hi'"#), None);
     }
+    // The last turn of a repeated group, not the first.
+    let turns = Grok::builder("grok:b")
+        .backtracking_pattern("^(?<n>[0-9]+?)*(?!z)")
+        .build()
+        .unwrap();
+    assert_eq!(parse(&turns, "12 x"), text(&[("n", "2")]));
     // A pattern that opts in but needs no backtracking stays linear.
     let plain = Grok::builder("grok:b")
         .backtracking_pattern("%{WORD:w}")
@@ -2044,6 +2247,71 @@ fn a_blown_backtracking_budget_is_a_limit() {
     ));
 }
 
+/// What the text rules out the tree does, over the stock library and every three pieces in a
+/// row, and most of the library needs no parse.
+#[cfg(feature = "backtracking")]
+#[test]
+fn the_text_never_misses_a_rewritten_repeat() {
+    use crate::sub::grok::strmatch::repeats_rewritten;
+    let (mut sure, mut rewritten) = (0, 0);
+    let mut check = |regex: &str| {
+        let tree = fancy_regex::Expr::parse_tree(regex);
+        let holds = tree.is_ok_and(|t| repeats_rewritten(&t.expr));
+        let ruled_out = super::plan::keeps_repeats(regex).is_some();
+        assert!(!(holds && ruled_out), "{regex}");
+        sure += usize::from(ruled_out);
+        rewritten += usize::from(holds);
+        (sure, rewritten)
+    };
+    let lib = Library::default();
+    let names: Vec<&str> = lib.names().collect();
+    for name in &names {
+        let e = expand(&format!("%{{{name}:f}}"), &lib, Dialect::Rust).unwrap();
+        check(&e.regex);
+    }
+    let (sure, _) = check("a");
+    assert!(4 * sure > 3 * names.len(), "{sure} of {}", names.len());
+    let pieces = "a+ a b?? (?:a+) (?P<g0>a+?) (?:a|b+) (?:ba*)? [^]a]* [[a]]{2} a{2} b? [ab]{2} (?:a+)? a* \\+ \\x61+ (?i) \
+                  (?:) \u{e9}{1,3} a{ (?=a+) (?>a)* a++ a+?+ (?:b(?:a)+)? ) ( | |{2}* }*";
+    let pieces: Vec<&str> = pieces.split_whitespace().collect();
+    let mut found = 0;
+    for x in &pieces {
+        for y in &pieces {
+            for z in &pieces {
+                for wrap in ["", "?", "+", "{0,1}", "*?"] {
+                    found = check(&format!("(?:{x}{y}{z}){wrap}")).1;
+                }
+            }
+        }
+    }
+    assert!(found > 1000, "only {found} rewritten");
+    let rewritten = "a*(?:aab)?a+ [ab]{1,3}b?[ab]{1,2} [ab]+b?[ab]{1,2} (?i:a){1,3}A?(?i:a){1,2} a*(?P<g0>a)?a+ a+b??a*";
+    for regex in rewritten.split(' ') {
+        let was = found;
+        found = check(&format!("{regex}(?!z)")).1;
+        assert_eq!(found, was + 1, "{regex}");
+    }
+}
+
+/// A pattern that ends in a lookahead runs on the regex crate, so long text
+/// with no end marker is a miss, not a limit.
+#[cfg(feature = "backtracking")]
+#[test]
+fn a_trailing_lookahead_misses_long_text_within_the_limit() {
+    let g = Grok::builder("grok:b")
+        .backtracking_pattern(r"note:(?<body>.*\s)*(?=end_marker:)")
+        .build()
+        .unwrap();
+    let miss = format!("note: {}", "one two three\n".repeat(500));
+    let mut out = Fields::new();
+    let missed = g.parse(miss.as_bytes(), &mut out);
+    assert!(matches!(missed, Ok(Parsed::NoMatch)), "{missed:?}");
+    assert_eq!(
+        parse(&g, "note: one\ntwo\nend_marker: x"),
+        text(&[("body", "two\n")])
+    );
+}
+
 #[test]
 fn only_named_fields_are_capture_slots() {
     use regex_automata::PatternID;
@@ -2097,6 +2365,7 @@ fn a_signature_never_rules_out_a_line_the_pattern_matches() {
 /// Each of grippo's own definitions reads its format's documented example,
 /// natively where it lowers, and the same as the regex.
 #[test]
+#[allow(clippy::too_many_lines, reason = "one table of examples")]
 fn grippo_definitions_read_their_formats_examples() {
     let alb = concat!(
         "http 2018-07-02T22:23:00.186641Z app/my-loadbalancer/50dc6c495c0c9188 ",
@@ -2112,7 +2381,38 @@ fn grippo_definitions_read_their_formats_examples() {
         "78 0.004 [default-web-80] [] 10.1.0.5:80, 10.1.0.6:80 612, 612 0.003, 0.001 502, 200 ",
         "2c5e7e1f0b2d4e9a",
     );
-    let rows: [(&str, &str, &[(&str, &str)]); 6] = [
+    let redirected = concat!(
+        "10.0.0.7 - - [27/Nov/2026:13:55:36 +1100] \"GET /a HTTP/1.1\" 200 612 \"-\" \"curl/8.0\" ",
+        "78 0.004 [default-web-80] [] 192.168.1.1:80, unix:/tmp/sock : 192.168.10.1:80 ",
+        "0, 0 : 612 0.003, 0.001 : 0.002 502, 502 : 200 2c5e7e1f0b2d4e9a",
+    );
+    // The first record of the S3 page, and its one for a checksum job.
+    let s3 = concat!(
+        "79a59df900b949e55d96a1e698fbacedfd6e09d98eacf8f8d5218e7cd47ef2be amzn-s3-demo-bucket1 ",
+        "[06/Feb/2019:00:00:38 +0000] 192.0.2.3 ",
+        "79a59df900b949e55d96a1e698fbacedfd6e09d98eacf8f8d5218e7cd47ef2be 3E57427F3EXAMPLE ",
+        "REST.GET.VERSIONING - \"GET /amzn-s3-demo-bucket1?versioning HTTP/1.1\" 200 - 113 - 7 - ",
+        "\"-\" \"S3Console/0.4\" - ",
+        "s9lzHYrFp76ZVxRcpX9+5cjAnEH2ROuNkd2BHfIa6UkFVdtjf5mKR3/eTPFvsiP/XV/VLi31234= SigV4 ",
+        "ECDHE-RSA-AES128-GCM-SHA256 AuthHeader amzn-s3-demo-bucket1.s3.us-west-1.amazonaws.com ",
+        "TLSV1.2 arn:aws:s3:us-west-1:123456789012:accesspoint/example-AP Yes us-east-1",
+    );
+    let s3_later = format!("{s3} new-field -");
+    let s3_checksum = concat!(
+        "7cd47ef2be amzn-s3-demo-bucket [06/Feb/2019:00:00:38 +0000] - ",
+        "79a59df900b949e55d96a1e698fbacedfd6e09d98eacf8f8d5218e7cd47ef2be ",
+        "e5042925-b524-4b3b-a869-f3881e78ff3a S3.COMPUTE.OBJECT.CHECKSUM example-object ",
+        "- - - - 1048576 - - - - - bPf7qjG4XwYdPgDQTl72GW== - - - - - - - -",
+    );
+    // A record of Zeek's own baseline, and the two layouts before it.
+    let zeek = concat!(
+        "1357000000.123456\tCHhAvVGS1DHFjwGM9\t0.0.0.0\t68\t255.255.255.255\t67\tudp\tdhcp\t",
+        "5.099034\t1560\t0\tS0\tT\tT\t0\tD\t6\t1728\t0\t0\t-\t17",
+    );
+    let zeek_21 = zeek.strip_suffix("\t17").unwrap();
+    let zeek_20 = zeek_21.replacen("\tT\tT\t", "\tT\t", 1);
+    let rfc5424 = "<165>1 2003-10-11T22:14:15.003Z mymachine.example.com evntslog - ID47 -";
+    let rows: &[(&str, &str, &[(&str, &str)])] = &[
         (
             "KLOG",
             "I1103 11:57:31.739339   24395 google.cc:2341] Command line: ./some_prog",
@@ -2131,6 +2431,79 @@ fn grippo_definitions_read_their_formats_examples() {
                 ("year", "2026"),
                 ("line", "12"),
                 ("message", "disk at 91%"),
+            ],
+        ),
+        (
+            "GLOG",
+            "I1103 11:57:31.739339 24395 my file.cc:2341] Command line: ./some_prog",
+            &[("month", "11"), ("day", "03"), ("file", "my file.cc")],
+        ),
+        (
+            "KLOG",
+            "I1103 11:57:31.739339 24395 my file.cc:2341] ok",
+            &[("day", "03"), ("file", "my file.cc"), ("line", "2341")],
+        ),
+        (
+            "S3_ACCESS_LOG",
+            s3,
+            &[("acl_required", "Yes"), ("source_region", "us-east-1")],
+        ),
+        (
+            "S3_ACCESS_LOG",
+            &s3_later,
+            &[("source_region", "us-east-1"), ("rest", "new-field -")],
+        ),
+        (
+            "S3_ACCESS_LOG",
+            s3_checksum,
+            &[("object_size", "1048576"), ("source_region", "-")],
+        ),
+        (
+            "BRO_CONN",
+            zeek,
+            &[
+                ("local_orig", "T"),
+                ("local_resp", "T"),
+                ("missed_bytes", "0"),
+                ("history", "D"),
+                ("ip_proto", "17"),
+            ],
+        ),
+        (
+            "BRO_CONN",
+            zeek_21,
+            &[
+                ("local_resp", "T"),
+                ("missed_bytes", "0"),
+                ("tunnel_parents", "-"),
+            ],
+        ),
+        (
+            "BRO_CONN",
+            &zeek_20,
+            &[
+                ("local_orig", "T"),
+                ("missed_bytes", "0"),
+                ("orig_pkts", "6"),
+            ],
+        ),
+        ("SYSLOG5424LINE", rfc5424, &[("syslog5424_msgid", "ID47")]),
+        (
+            "SYSLOG5424LINE",
+            &format!("{rfc5424}  indented"),
+            &[("syslog5424_msg", " indented")],
+        ),
+        (
+            "INGRESS_NGINX",
+            redirected,
+            &[
+                (
+                    "upstream_addr",
+                    "192.168.1.1:80, unix:/tmp/sock : 192.168.10.1:80",
+                ),
+                ("upstream_response_length", "0, 0 : 612"),
+                ("upstream_status", "502, 502 : 200"),
+                ("req_id", "2c5e7e1f0b2d4e9a"),
             ],
         ),
         (
@@ -2168,7 +2541,7 @@ fn grippo_definitions_read_their_formats_examples() {
             ],
         ),
     ];
-    for (name, line, want) in rows {
+    for &(name, line, want) in rows {
         let g = Grok::builder("grok:own")
             .pattern(format!("^%{{{name}}}$"))
             .build()
@@ -2190,11 +2563,21 @@ fn grippo_definitions_read_their_formats_examples() {
         let native: Vec<(String, String)> = got.into_iter().map(|(n, v, _)| (n, v)).collect();
         assert_eq!(native, regex, "{name}");
     }
+    // Another version's record has its own fields in its own order.
+    let v3 = "3 123456789010 eni-1235b8ca123456789 172.31.16.139 172.31.16.21 20641 22 6 20 4249 1418530010 1418530070 ACCEPT OK";
+    assert_eq!(parse(&grok(&["%{VPC_FLOW_V2}"]), v3), None);
+    // A message left out isn't one that's empty.
+    let absent = parse(&grok(&["^%{SYSLOG5424LINE}$"]), rfc5424).unwrap();
+    assert!(
+        absent.iter().all(|(n, ..)| n != "syslog5424_msg"),
+        "{absent:?}"
+    );
 }
 
 /// The third-party pattern files grippo's own definitions replace, kept
-/// outside the repo and named by `GRIPPO_ORACLE_DIR`. `None` when the
-/// variable or a file is missing, and the comparison with them is skipped.
+/// outside the repo and named by `GRIPPO_ORACLE_DIR`, with grippo's definition
+/// of each name they leave out. `None` when the variable or a file is missing,
+/// and the comparison with them is skipped.
 #[cfg(feature = "backtracking")]
 fn third_party_library(names: &[&str]) -> Option<Library> {
     let dir = std::env::var_os("GRIPPO_ORACLE_DIR")?;
@@ -2202,10 +2585,40 @@ fn third_party_library(names: &[&str]) -> Option<Library> {
     for name in names {
         bundled.add_file(&std::fs::read_to_string(std::path::Path::new(&dir).join(name)).ok()?);
     }
-    for f in FIELDS {
-        bundled.add(f.name, f.regex);
-    }
     Some(bundled)
+}
+
+/// Whether `name` in `lib` matches all of `line`, or why nothing can say.
+#[cfg(feature = "backtracking")]
+fn accepts(lib: &Library, name: &str, line: &str) -> Result<bool, String> {
+    let e = expand(&format!("^%{{{name}}}$"), lib, Dialect::Rust).map_err(|e| e.to_string())?;
+    let regex = fancy_regex::Regex::new(&e.regex).map_err(|e| e.to_string())?;
+    regex.is_match(line).map_err(|e| e.to_string())
+}
+
+/// Adds to `wrong` each hit `name` in `own` misses and each miss it matches,
+/// and prints the lines where `bundled` answers differently. The lines are its
+/// hits, its misses and those only compared.
+#[cfg(feature = "backtracking")]
+fn compare<S: AsRef<str>>(
+    own: &Library,
+    bundled: Option<&Library>,
+    name: &str,
+    lines: [&[S]; 3],
+    wrong: &mut Vec<String>,
+) {
+    for (lines, want) in lines.into_iter().zip([Some(true), Some(false), None]) {
+        for line in lines.iter().map(AsRef::as_ref) {
+            let answer = accepts(own, name, line).unwrap_or_else(|e| panic!("{name}: {e}"));
+            if want.is_some_and(|want| want != answer) {
+                wrong.push(format!("{name} gives {answer} on {line:?}"));
+            }
+            let other = bundled.map(|lib| accepts(lib, name, line));
+            if other.as_ref().is_some_and(|other| *other != Ok(answer)) {
+                println!("DIFF {name} {line:?}: own {answer}, bundled {other:?}");
+            }
+        }
+    }
 }
 
 /// Each base definition holds its hits and misses, and every line where it
@@ -2214,14 +2627,8 @@ fn third_party_library(names: &[&str]) -> Option<Library> {
 #[test]
 #[allow(clippy::too_many_lines, reason = "one table of 32 definitions")]
 fn base_definitions_hold_their_lines_and_report_where_the_bundled_ones_differ() {
-    use fancy_regex::Regex;
-
     let bundled = third_party_library(&["grok-patterns"]);
     let own = Library::default();
-    let accepts = |lib: &Library, name: &str, line: &str| {
-        let e = expand(&format!("^%{{{name}}}$"), lib, Dialect::Rust).unwrap();
-        Regex::new(&e.regex).unwrap().is_match(line).unwrap()
-    };
     // (name, lines it must match, lines it must not, lines only compared)
     #[allow(clippy::type_complexity, reason = "a literal table")]
     let rows: &[(&str, &[&str], &[&str], &[&str])] = &[
@@ -2497,29 +2904,15 @@ fn base_definitions_hold_their_lines_and_report_where_the_bundled_ones_differ() 
         ),
     ];
     assert_eq!(rows.len(), 33);
-    let mut differences = Vec::new();
     let mut wrong = Vec::new();
     for (name, hits, misses, probes) in rows {
-        for line in *hits {
-            if !accepts(&own, name, line) {
-                wrong.push(format!("{name} misses {line:?}"));
-            }
-        }
-        for line in *misses {
-            if accepts(&own, name, line) {
-                wrong.push(format!("{name} matches {line:?}"));
-            }
-        }
-        for line in hits.iter().chain(*misses).chain(*probes) {
-            let Some(bundled) = &bundled else { continue };
-            let (new, old) = (accepts(&own, name, line), accepts(bundled, name, line));
-            if new != old {
-                differences.push(format!("{name} {line:?}: base {new}, bundled {old}"));
-            }
-        }
-    }
-    for d in &differences {
-        println!("DIFF {d}");
+        compare(
+            &own,
+            bundled.as_ref(),
+            name,
+            [hits, misses, probes],
+            &mut wrong,
+        );
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
@@ -2531,14 +2924,8 @@ fn base_definitions_hold_their_lines_and_report_where_the_bundled_ones_differ() 
 #[test]
 #[allow(clippy::too_many_lines, reason = "one table of 82 definitions")]
 fn own_file_definitions_hold_their_lines_and_report_where_the_bundled_ones_differ() {
-    use fancy_regex::Regex;
-
     let bundled = third_party_library(&["linux-syslog", "java", "httpd", "aws", "firewalls"]);
     let own = Library::default();
-    let accepts = |lib: &Library, name: &str, line: &str| {
-        let e = expand(&format!("^%{{{name}}}$"), lib, Dialect::Rust).unwrap();
-        Regex::new(&e.regex).is_ok_and(|re| re.is_match(line).unwrap_or(false))
-    };
     let s3 = concat!(
         "79a59df900b949e55d96a1e698fbacedfd6e09d98eacf8f8d5218e7cd47ef2be DOC-EXAMPLE-BUCKET1 ",
         "[06/Feb/2019:00:00:38 +0000] 192.0.2.3 ",
@@ -3273,29 +3660,15 @@ fn own_file_definitions_hold_their_lines_and_report_where_the_bundled_ones_diffe
         ),
     ];
     assert_eq!(rows.len(), 82);
-    let mut differences = Vec::new();
     let mut wrong = Vec::new();
     for (name, hits, misses, probes) in &rows {
-        for line in hits {
-            if !accepts(&own, name, line) {
-                wrong.push(format!("{name} misses {line:?}"));
-            }
-        }
-        for line in misses {
-            if accepts(&own, name, line) {
-                wrong.push(format!("{name} matches {line:?}"));
-            }
-        }
-        for line in hits.iter().chain(misses).chain(probes) {
-            let Some(bundled) = &bundled else { continue };
-            let (new, old) = (accepts(&own, name, line), accepts(bundled, name, line));
-            if new != old {
-                differences.push(format!("{name} {line:?}: own {new}, bundled {old}"));
-            }
-        }
-    }
-    for d in &differences {
-        println!("DIFF {d}");
+        compare(
+            &own,
+            bundled.as_ref(),
+            name,
+            [hits, misses, probes],
+            &mut wrong,
+        );
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
     let g = Grok::builder("grok:own")
@@ -3328,8 +3701,6 @@ fn own_file_definitions_hold_their_lines_and_report_where_the_bundled_ones_diffe
 #[test]
 #[allow(clippy::too_many_lines, reason = "one table of 165 definitions")]
 fn product_file_definitions_hold_their_lines_and_report_where_the_bundled_ones_differ() {
-    use fancy_regex::Regex;
-
     const BUNDLED: [&str; 16] = [
         "bacula",
         "bind",
@@ -3350,10 +3721,6 @@ fn product_file_definitions_hold_their_lines_and_report_where_the_bundled_ones_d
     ];
     let bundled = third_party_library(&BUNDLED);
     let own = Library::default();
-    let accepts = |lib: &Library, name: &str, line: &str| {
-        let e = expand(&format!("^%{{{name}}}$"), lib, Dialect::Rust).unwrap();
-        Regex::new(&e.regex).is_ok_and(|re| re.is_match(line).unwrap_or(false))
-    };
     let tabs = |cols: &[&str]| cols.join("\t");
     let r = |name: &str, hits: &[&str], misses: &[&str]| {
         (
@@ -4375,29 +4742,15 @@ fn product_file_definitions_hold_their_lines_and_report_where_the_bundled_ones_d
         "a bundled name has no row, or a row is repeated"
     );
 
-    let mut differences = Vec::new();
     let mut wrong = Vec::new();
     for (name, hits, misses) in &rows {
-        for line in hits {
-            if !accepts(&own, name, line) {
-                wrong.push(format!("{name} misses {line:?}"));
-            }
-        }
-        for line in misses {
-            if accepts(&own, name, line) {
-                wrong.push(format!("{name} matches {line:?}"));
-            }
-        }
-        for line in hits.iter().chain(misses) {
-            let Some(bundled) = &bundled else { continue };
-            let (new, old) = (accepts(&own, name, line), accepts(bundled, name, line));
-            if new != old {
-                differences.push(format!("{name} {line:?}: own {new}, bundled {old}"));
-            }
-        }
-    }
-    for d in &differences {
-        println!("DIFF {d}");
+        compare(
+            &own,
+            bundled.as_ref(),
+            name,
+            [hits, misses, &[]],
+            &mut wrong,
+        );
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
@@ -4439,6 +4792,47 @@ fn an_inline_definition_names_its_own_regex() {
         ),
         None
     );
+    // Each pattern of a list has its own.
+    for order in [["a", "b"], ["b", "a"]] {
+        let g = grok(
+            &order
+                .map(|x| format!("^%{{X:x{x}={x}}}$"))
+                .each_ref()
+                .map(String::as_str),
+        );
+        for (index, x) in order.into_iter().enumerate() {
+            let want = vec![(format!("x{x}"), x.to_owned())];
+            assert_eq!(won(&g, x), Some((index, want)), "{order:?} on {x}");
+        }
+    }
+    let shared = Grok::builder("grok:i")
+        .pattern("^1%{X:x=a}$")
+        .pattern("^2%{X:x}$")
+        .build();
+    assert!(
+        matches!(shared, Err(GrokBuildError::Expand { index: 1, source: GrokError::Unknown(ref n) }) if n == "X"),
+        "{shared:?}"
+    );
+}
+
+/// An alias changes a reference and no other text: a `%{` in a class or after
+/// a backslash is characters, and one in an inline definition is a reference.
+#[test]
+fn an_alias_changes_references_alone() {
+    let rows: [(&str, &str, bool); 8] = [
+        ("^[%{X}]$", "\u{1}", false),
+        ("^[%{X}]$", "X", true),
+        (r"^\%\{X\}%{X}$", "%{X}abc", true),
+        ("^%{Y=[%{X}]%{X}}$", "}abc", true),
+        ("^%{Y=[%{X}]%{X}}$", "\u{1}abc", false),
+        ("^%{W:y:nullif([)}%{X}$", "_abc", true),
+        ("^%{W:y:nullif([)}%{X}$", "_x", false),
+        ("^%{X}%{X:y}$", "abcabc", true),
+    ];
+    for (pattern, line, hit) in rows {
+        let g = whole(&[pattern], &[("X", "abc"), ("W", "_")]).unwrap();
+        assert_eq!(won(&g, line).is_some(), hit, "{pattern} on {line:?}");
+    }
 }
 
 /// A suffix can filter a value as it's written: case, or no field at all for
@@ -4627,6 +5021,24 @@ fn explain_names_the_macro_for_a_pattern_it_could_compile() {
     ] {
         assert!(!says(&built(ps)), "{ps:?}");
     }
+    let one = ["^%{INT:n} %{WORD:w}$"];
+    assert!(says(&lossy_list(&one, Span::Part, false)));
+    assert!(!says(&lossy_list(&one, Span::Part, true)));
+}
+
+/// Generated code has slots for 64 captures, so a pattern with more is refused.
+#[test]
+fn compiled_code_takes_at_most_64_captures() {
+    let build = |n: usize| {
+        let pattern = format!("^{}$", "%{INT:a} ".repeat(n));
+        Compiled::new("grok:c", &pattern, |_, _| super::spec::Steps::Unsure)
+    };
+    assert_eq!(build(64).unwrap().steps(b"1"), super::spec::Steps::Unsure);
+    let refused = build(65);
+    assert!(
+        matches!(refused, Err(GrokBuildError::NotNative { index: 0, .. })),
+        "{refused:?}"
+    );
 }
 
 /// A pattern that can only match from the start of the input anchors its
@@ -5162,12 +5574,35 @@ fn an_equals_sign_in_a_suffix_does_not_start_an_inline_definition() {
 /// definition.
 #[test]
 fn a_reference_in_a_class_or_after_an_escape_is_text() {
-    let mut library = Library::default();
+    let library = Library::default();
     for pattern in [r"x[%{a=b}]", r"x\%{a=b}", r"[\]%{a=b}]", r"[]%{a=b}]"] {
-        assert_eq!(inline_definitions(pattern, &mut library), pattern);
+        let (read, defined) = inline_definitions(pattern, &library, Dialect::Rust);
+        assert_eq!((&*read, defined.get("a")), (pattern, None));
     }
-    assert_eq!(library.get("a"), None);
-    assert_eq!(inline_definitions("[a]%{a=b}", &mut library), "[a]%{a}");
+    let (read, defined) = inline_definitions("[a]%{a=b}", &library, Dialect::Rust);
+    assert_eq!((&*read, defined.get("a")), ("[a]%{a}", Some("b")));
+    // A `]` first in a class inside a class is the bracket too, and in a class
+    // no name is a backreference.
+    for (pattern, want) in [
+        ("[a[^]]%{INT}]", "[a[^]]%{INT}]"),
+        ("[a[]]%{INT}]", "[a[]]%{INT}]"),
+        (r"(?<x>a)[\k<x>]", r"(?P<g0>a)[\k<x>]"),
+    ] {
+        let e = expand(pattern, &library, Dialect::Rust).unwrap();
+        assert_eq!(e.regex, want, "{pattern}");
+    }
+    // A PCRE class holds no class, so its first `]` ends it.
+    let mut alias = Library::empty();
+    alias.add("INT", "x");
+    for (pattern, line) in [("^[^[]%{INT:v}$", "ax"), ("^[[]%{V:v=x}$", "[x")] {
+        let g = Grok::builder("grok:pcre")
+            .pattern(pattern)
+            .aliases(alias.clone())
+            .dialect(Dialect::Pcre)
+            .build()
+            .unwrap();
+        assert_eq!(parse(&g, line), text(&[("v", "x")]), "{pattern}");
+    }
     let g = grok(&[r"^x[%{a=b}]$"]);
     for (input, hit) in [("x=", true), ("xb", true), ("x%", true), ("xc", false)] {
         assert_eq!(parse(&g, input).is_some(), hit, "{input}");
@@ -5182,6 +5617,27 @@ fn expand_keeps_a_pcre_possessive_repeat() {
     assert_eq!(e.regex, "a++a");
     let e = expand("x*+y?+", &lib, Dialect::Pcre).unwrap();
     assert_eq!(e.regex, "x*+y?+");
+}
+
+/// A definition is in Rust's syntax whatever the pattern's: `a{2}+` in one
+/// repeats the pair, where the same text in a PCRE pattern is possessive.
+#[test]
+fn a_definition_under_pcre_reads_as_rust() {
+    let mut library = Library::default();
+    library.add("PAIR", "a{2}+");
+    for (pattern, want) in [
+        ("^%{PAIR:v}", "aaaa"),
+        ("^%{INLINE:v=a{2}+}", "aaaa"),
+        ("^(?<v>a{2}+)", "aa"),
+    ] {
+        let g = Grok::builder("grok:pcre")
+            .pattern(pattern)
+            .library(library.clone())
+            .dialect(Dialect::Pcre)
+            .build()
+            .unwrap();
+        assert_eq!(parse(&g, "aaaab"), text(&[("v", want)]), "{pattern}");
+    }
 }
 
 /// A property and a code point keep their braces under PCRE, and the repeat
@@ -5336,6 +5792,29 @@ fn lossy_utf8_reads_an_invalid_sequence_as_one_replacement_character() {
     }
 }
 
+/// With `lossy_utf8` no line the parser matches is one its signature rules
+/// out, where an invalid byte stands for a U+FFFD the pattern names.
+#[test]
+fn a_signature_admits_every_line_a_lossy_parser_matches() {
+    let rows: [(&[&str], &[u8]); 3] = [
+        (&["^\u{fffd}(?<value>abc)$", "^other$"], b"\xffabc"),
+        (&["x\u{fffd}(?<value>abc)", "other"], b"- x\xe2\x82abc"),
+        (&["^[\u{fffd}\u{e9}](?<value>abc)$"], b"\xffabc"),
+    ];
+    for (patterns, line) in rows {
+        let g = lossy_list(patterns, Span::Part, true);
+        assert_eq!(
+            parse_bytes(&g, line),
+            text(&[("value", "abc")]),
+            "{patterns:?}"
+        );
+        assert!(g.signature().may_match(line), "{patterns:?}");
+    }
+    // The literals no invalid byte can stand for still rule lines out.
+    let g = lossy_list(&["^GET %{GREEDYDATA:rest}"], Span::Part, true);
+    assert!(!g.signature().may_match(b"PUT /\xff"));
+}
+
 #[test]
 fn lossy_utf8_names_the_pattern_that_matched_and_drops_empty_captures() {
     let g = Grok::builder("grok:lossy")
@@ -5366,10 +5845,11 @@ fn lossy_utf8_names_the_pattern_that_matched_and_drops_empty_captures() {
     );
 }
 
-/// A group named with dots, `(?<user.name>...)`, writes the field `user.name` in every spelling of
-/// a named group, and a backreference by that name reads the group.
+/// A group named with dots or letters outside ASCII, `(?<user.name>...)`,
+/// writes the field `user.name` in every spelling of a named group, and a
+/// backreference by that name reads the group.
 #[test]
-fn oniguruma_group_names_may_hold_dots() {
+fn oniguruma_group_names_may_hold_dots_and_letters() {
     let rows: &[(&str, &str, Option<&[(&str, &str)]>)] = &[
         (
             r"^(?<user.name>\w+)@(?<host.name>[\w.]+)$",
@@ -5377,6 +5857,12 @@ fn oniguruma_group_names_may_hold_dots() {
             Some(&[("user.name", "bob"), ("host.name", "a.example")]),
         ),
         (r"^(?'e.f'\w+)$", "ab", Some(&[("e.f", "ab")])),
+        ("^(?<\u{fc}ser>\\w+)$", "ab", Some(&[("\u{fc}ser", "ab")])),
+        (
+            "^(?'\u{fc}\u{663}'\\w+)$",
+            "ab",
+            Some(&[("\u{fc}\u{663}", "ab")]),
+        ),
         (r"^(?P<g.h>\w+)$", "ab", Some(&[("g.h", "ab")])),
         (
             r"^(?<a.b.c>\w+)-(?<a.b.d>\w+)$",
@@ -5426,6 +5912,39 @@ fn a_backreference_by_a_dotted_name_reads_its_group() {
         .unwrap();
     assert_eq!(parse(&g, "ab ab"), text(&[("x.y", "ab")]));
     assert_eq!(parse(&g, "ab cd"), None);
+    let named = |p: &str| {
+        Grok::builder("grok:names")
+            .backtracking_pattern(p)
+            .dialect(Dialect::Oniguruma)
+            .build()
+    };
+    let g = named("^(?<\u{e9}>\\w+) \\k<\u{e9}>$").unwrap();
+    assert_eq!(parse(&g, "ab ab"), text(&[("\u{e9}", "ab")]));
+    // Oniguruma would take any of the groups with the name.
+    let twice = named(r"^(?:(?<m>x)|(?<m>y))\k<m>$");
+    assert!(
+        matches!(twice, Err(GrokBuildError::Expand { index: 0, source: GrokError::Backreference(ref n) }) if n == "m"),
+        "{twice:?}"
+    );
+    // A group after the backreference isn't one it could mean.
+    let g = named(r"^(?<m>x)\k<m>(?<m>y)$").unwrap();
+    assert!(parse(&g, "xxy").is_some());
+}
+
+/// `grok!` takes no loop whose pass can end in a lazy run: the run ends at the
+/// next pass or at what follows the loop, and the code would know one of them.
+#[test]
+fn a_loop_whose_pass_ends_in_a_lazy_run_does_not_compile() {
+    for pattern in [
+        "^(?:a[0-9]*?)+b$",
+        "^(?:a[0-9]*?)*a1(?<tail>.*)$",
+        "^(?:a(?:x|y[0-9]*?))+b$",
+    ] {
+        assert!(super::spec::ops(pattern).is_err(), "{pattern}");
+    }
+    for pattern in ["^(?:a[0-9]*?;)+b$", "^(?:a[0-9]*?)?b$", "^(?:a|b[0-9]*?)c$"] {
+        assert!(super::spec::ops(pattern).is_ok(), "{pattern}");
+    }
 }
 
 /// A `-` before `&&` is the character, `&&` starts the class again so a `-` after
@@ -5496,4 +6015,53 @@ fn oniguruma_dash_around_and_and_a_trailing_comment_read_as_c_oniguruma_reads_th
     for (input, want) in [("5", true), ("-", true), ("C", true), ("D", false)] {
         assert_eq!(parse(&g, input).is_some(), want, "[\\d-C] on {input:?}");
     }
+    // A set ends no range: C Oniguruma refuses each of these.
+    for pattern in [
+        r"[0-\h]", r"[a-\h]", r"[0-\H]", r"[+-\d]", r"[+-\s]", r"[a-\w]",
+    ] {
+        assert!(onig(pattern).is_err(), "{pattern}");
+    }
+    for (pattern, hits, misses) in [
+        (r"^[\h-]$", "09afAF-", "gG"),
+        (r"^[-\h]$", "09afAF-", "gG"),
+        (r"^[x-z-\h]$", "xz09afAF-", "gG"),
+    ] {
+        let g = onig(pattern).unwrap();
+        for (chars, want) in [(hits, true), (misses, false)] {
+            for c in chars.chars() {
+                assert_eq!(
+                    parse(&g, &c.to_string()).is_some(),
+                    want,
+                    "{pattern} on {c}"
+                );
+            }
+        }
+    }
+}
+
+/// A `$` after an escaped backslash is the line's end, and one after a lone
+/// backslash is the character.
+#[test]
+fn a_dollar_after_an_escaped_backslash_ends_the_line() {
+    for (pattern, line, hit) in [
+        (r"^a\\$", "a\\", true),
+        (r"^a\\$", "a\\\r", true),
+        (r"^a\\$", "a\\\r\nnext", true),
+        (r"^a\\$", "a\\x", false),
+        (r"^a\$", "a$", true),
+        (r"^a\$", "a", false),
+        (r"^a\\\$", "a\\$", true),
+        (r"^a\\\$", "a\\", false),
+    ] {
+        for list in [&[pattern][..], &[pattern, "^b$"]] {
+            let start = Grok::builder("grok:d").dialect(Dialect::Oniguruma);
+            let g = list
+                .iter()
+                .fold(start, |b, p| b.pattern(*p))
+                .build()
+                .unwrap();
+            assert_eq!(parse(&g, line).is_some(), hit, "{list:?} on {line:?}");
+        }
+    }
+    assert!(super::spec::ops(r"^a\\$").is_ok());
 }

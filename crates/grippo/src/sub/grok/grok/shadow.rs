@@ -13,7 +13,7 @@
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
-use crate::sub::grok::parse::{Counter, Fields, Parsed};
+use crate::sub::grok::parse::Counter;
 
 /// The share of the way a running average moves to each new sample.
 const WEIGHT: f32 = 1.0 / 16.0;
@@ -78,7 +78,10 @@ impl Shadow {
             #[cfg(test)]
             self.disagreed.fetch_add(1, Relaxed);
         }
-        let n = self.samples.fetch_add(1, Relaxed).saturating_add(1);
+        let n = self
+            .samples
+            .try_update(Relaxed, Relaxed, |n| n.checked_add(1))
+            .map_or(u32::MAX, |n| n + 1);
         let average = |slot: &AtomicU32, x: f32| {
             let next = |bits: u32| {
                 let old = f32::from_bits(bits);
@@ -107,18 +110,6 @@ impl Shadow {
 /// regex-only latency.
 pub(super) fn switches(steps_ns: f32, regex_ns: f32) -> bool {
     steps_ns > 2.0 * regex_ns
-}
-
-/// The two paths gave the same answer and the same fields.
-pub(super) fn agree(a: &Parsed, fa: &Fields<'_>, b: &Parsed, fb: &Fields<'_>) -> bool {
-    fn sorted<'f>(f: &'f Fields<'_>) -> Vec<(&'f str, &'f [u8])> {
-        let mut v: Vec<(&str, &[u8])> = (0..f.len())
-            .filter_map(|i| Some((f.name_at(i)?, f.bytes_at(i)?)))
-            .collect();
-        v.sort_unstable();
-        v
-    }
-    a == b && sorted(fa) == sorted(fb)
 }
 
 /// A timer, or none on a target with no clock, where the shadow only compares.
@@ -180,7 +171,6 @@ impl Clock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sub::grok::parse::{FieldSink, FieldValue, Hint};
 
     fn shadow() -> Shadow {
         Shadow::new(NonZeroU32::MIN, crate::sub::grok::parse::counter("t", &[]))
@@ -201,18 +191,10 @@ mod tests {
         }
         assert!(!s.regex_first());
         assert!(!switches(200.0, 100.0) && switches(201.0, 100.0));
-    }
-
-    #[test]
-    fn agreement_is_the_same_answer_and_the_same_fields_in_any_order() {
-        let (mut a, mut b) = (Fields::new(), Fields::new());
-        a.field("x", FieldValue::borrowed(b"1", Hint::Text));
-        a.field("y", FieldValue::borrowed(b"2", Hint::Text));
-        b.field("y", FieldValue::borrowed(b"2", Hint::Int));
-        b.field("x", FieldValue::borrowed(b"1", Hint::Text));
-        assert!(agree(&Parsed::Done, &a, &Parsed::Done, &b));
-        assert!(!agree(&Parsed::Done, &a, &Parsed::NoMatch, &b));
-        b.field("z", FieldValue::borrowed(b"3", Hint::Text));
-        assert!(!agree(&Parsed::Done, &a, &Parsed::Done, &b));
+        // A full count stays full, so the averages never start again.
+        s.samples.store(u32::MAX, Relaxed);
+        s.record(900.0, 100.0, true);
+        assert_eq!(s.samples(), u32::MAX);
+        assert!(!s.regex_first());
     }
 }

@@ -35,12 +35,6 @@
 //! The sonic rows pay for the checks the grippo rows do (`get` and `get_many` validate what they
 //! return, `Value` the whole record), so the unchecked rows are the floor and not the rival. The
 //! sonic rows build on `x86_64` and `aarch64` only, where sonic-rs does.
-//!
-//! With `PATHS_DIGEST` set, `{set}-digest` prints a hash of every slot [`Paths`] gives for each
-//! pick and for every JSON pointer in each record, with a missing key and a path through a scalar
-//! added, so two builds can be read against each other on real records, whatever the slot is. It
-//! also prints a `KEYS-DIGEST` line: a hash of every member [`KeyIndex::read`] gives for each
-//! record, or the error it refuses it with.
 
 #![allow(
     clippy::unwrap_used,
@@ -53,14 +47,17 @@
 )]
 
 use grippo_testkit::{corpus, json_fields};
+#[path = "common/answers.rs"]
+mod answers;
 #[path = "common/instr.rs"]
 mod instr;
 
 use std::ops::RangeInclusive;
 use std::process::ExitCode;
 
+use answers::Answers;
 use grippo::format::ndjson::Ndjson;
-use grippo::json::{KeyIndex, Kind, Path, Paths, Slot, Slots, Values, Wanted, repeated_key};
+use grippo::json::{KeyIndex, Path, Paths, Raw, Slot, Slots, Values, Wanted, repeated_key};
 use grippo::parse::{FieldBuffers, Parser};
 use grippo::record::{Found, Json, Reads, Slot as ReadSlot};
 use instr::{Arm, Iteration};
@@ -134,19 +131,17 @@ fn field_count(bytes: &[u8]) -> Option<usize> {
 /// The top-level keys of each record in record order that a path can name as written, and
 /// whether each holds a string or a number.
 fn members(inputs: &[&'static [u8]]) -> Vec<Vec<(String, bool)>> {
-    let mut index = KeyIndex::new();
     inputs
         .iter()
         .map(|input| {
-            let Ok(read) = index.read(input) else {
-                return Vec::new();
-            };
             let mut names: Vec<(String, bool)> = Vec::new();
-            for m in read.iter() {
-                let name = m.name().into_owned();
+            for (name, value) in json_fields::members(input).unwrap() {
                 let plain = !name.bytes().any(|b| b == b'"' || b == b'\\' || b < 0x20);
                 if plain && !names.iter().any(|(seen, _)| *seen == name) {
-                    names.push((name, matches!(m.kind(), Kind::Str | Kind::Number)));
+                    let scalar = value
+                        .get()
+                        .starts_with(['"', '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9']);
+                    names.push((name, scalar));
                 }
             }
             names
@@ -161,7 +156,7 @@ fn get4(inputs: &[&'static [u8]]) -> Vec<Vec<String>> {
         .map(|names| {
             let mut keys: Vec<String> = names
                 .into_iter()
-                .filter(|(name, scalar)| *scalar && !grippo::path::needs_quotes(name))
+                .filter(|(name, scalar)| *scalar && plain(name))
                 .map(|(name, _)| name)
                 .collect();
             let n = keys.len();
@@ -255,149 +250,197 @@ fn trees_of(keys: &[Vec<String>]) -> Vec<PointerTree> {
         .collect()
 }
 
-/// Every JSON pointer into `v`, through objects and arrays, at most `limit` of them.
-fn pointers(v: &serde_json::Value, at: &str, out: &mut Vec<String>, limit: usize) {
-    let step = |segment: &str, child: &serde_json::Value, out: &mut Vec<String>| {
-        if out.len() < limit {
-            let pointer = format!("{at}/{}", segment.replace('~', "~0").replace('/', "~1"));
-            out.push(pointer.clone());
-            pointers(child, &pointer, out, limit);
+/// The forms a pick arm reads `keys` with, built as the arm builds them.
+fn asked(input: &'static [u8], keys: &[String]) -> Prepared {
+    let one = [keys.to_vec()];
+    Prepared {
+        input,
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        sonic: keys
+            .iter()
+            .map(|k| vec![PointerNode::from(k.as_str())])
+            .collect(),
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        tree: trees_of(&one).remove(0),
+        paths: paths_of(&one).remove(0),
+        wanted: Wanted::all(),
+        slots: (0..keys.len()).collect(),
+        masked: false,
+    }
+}
+
+/// The JSON text arm kind `how` reads at each place it asks of one record.
+fn answer(how: &str, p: &Prepared, keys: &[String]) -> Vec<Option<String>> {
+    let raw = |v: Raw<'_>| v.text().to_owned();
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    let lazy = |v: &sonic_rs::LazyValue<'_>| v.as_raw_str().to_owned();
+    match how {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        "sonic" => (p.sonic.iter())
+            .map(|steps| sonic_rs::get(p.input, steps).ok().map(|v| lazy(&v)))
+            .collect(),
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        "sonic-u" => (p.sonic.iter())
+            .map(|steps| {
+                // SAFETY: every record asked about parses as JSON.
+                let found = unsafe { sonic_rs::get_unchecked(p.input, steps) };
+                found.ok().map(|v| lazy(&v))
+            })
+            .collect(),
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        "many" | "many-u" if p.sonic.is_empty() => Vec::new(),
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        "many" | "many-u" => {
+            let found = if how == "many" {
+                sonic_rs::get_many(p.input, &p.tree)
+            } else {
+                // SAFETY: as in `sonic-u`.
+                unsafe { sonic_rs::get_many_unchecked(p.input, &p.tree) }
+            };
+            let each = |v: &Option<sonic_rs::LazyValue<'_>>| v.as_ref().map(lazy);
+            found.map_or_else(|_| Vec::new(), |all| all.iter().map(each).collect())
         }
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        "value" => {
+            let tree: sonic_rs::Value = sonic_rs::from_slice(p.input).unwrap();
+            let text = |v: Option<&sonic_rs::Value>| v.map(|v| sonic_rs::to_string(v).unwrap());
+            if keys.is_empty() {
+                p.sonic.iter().map(|s| text(tree.pointer(s))).collect()
+            } else {
+                keys.iter().map(|k| text(tree.get(k.as_str()))).collect()
+            }
+        }
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        "skip" => {
+            let read = sonic_rs::from_slice::<IgnoredAny>(p.input).is_ok();
+            vec![read.then(|| String::from_utf8_lossy(p.input).into_owned())]
+        }
+        "paths" | "walk" => {
+            let mut scratch = Slots::new();
+            let values = read(p, &mut scratch);
+            let found = |k: &usize| values.get(*k).and_then(Slot::found).map(raw);
+            p.slots.iter().map(found).collect()
+        }
+        "keys" => {
+            let mut index = KeyIndex::new();
+            let members = index.read(p.input);
+            let first = |k: &String| members.as_ref().ok()?.first(k)?.value().map(raw);
+            keys.iter().map(first).collect()
+        }
+        "keys-read" => {
+            let mut index = KeyIndex::new();
+            let members = index.read(p.input).ok().and_then(|read| {
+                let member = read.iter().map(|m| {
+                    let name = serde_json::to_string(&m.name()).unwrap();
+                    Some(format!("{name}:{}", m.value()?.text()))
+                });
+                member.collect::<Option<Vec<_>>>()
+            });
+            vec![members.map(|m| format!("{{{}}}", m.join(",")))]
+        }
+        "find" | "find-each" => {
+            let (reads, slots) = reads_of(&[keys.to_vec()]).remove(0);
+            let mut frame: [Found<&str>; 4] = [None; 4];
+            let mut stage = reads.stage(Json::new(p.input), &mut frame);
+            if how == "find" {
+                stage.fill();
+            }
+            let found = |s: &ReadSlot| stage.at(*s).ok().map(str::to_owned);
+            slots.iter().map(found).collect()
+        }
+        "get4-parse" => {
+            let mut fields = FieldBuffers::new().open(p.input);
+            Ndjson::new().parse(p.input, &mut fields).unwrap();
+            let text = |v: &[u8]| String::from_utf8_lossy(v).into_owned();
+            keys.iter()
+                .map(|k| fields.get(k).map(|v| text(&v.bytes)))
+                .collect()
+        }
+        _ => unreachable!("no reader for {how}"),
+    }
+}
+
+/// Holds what kind `how` reads at each pointer of `at` to `serde_json`'s tree.
+fn held(name: &str, how: &str, p: &Prepared, keys: &[String], at: &[String]) {
+    let tree: serde_json::Value = serde_json::from_slice(p.input).unwrap();
+    let got = answer(how, p, keys);
+    let same = |(got, at): (&Option<String>, &String)| match (got, tree.pointer(at)) {
+        // The NDJSON reader gives a string decoded, every other reader as written.
+        (Some(got), Some(serde_json::Value::String(want))) if how == "get4-parse" => got == want,
+        (Some(got), Some(want)) => {
+            serde_json::from_str::<serde_json::Value>(got).is_ok_and(|got| got == *want)
+        }
+        (got, want) => got.is_none() && want.is_none(),
     };
-    match v {
-        serde_json::Value::Object(map) => map.iter().for_each(|(k, child)| step(k, child, out)),
-        serde_json::Value::Array(items) => items
-            .iter()
-            .enumerate()
-            .for_each(|(i, child)| step(&i.to_string(), child, out)),
-        _ => {}
-    }
-}
-
-/// FNV-1a over `bytes`, folded into `hash`.
-fn fold(mut hash: u64, bytes: &[u8]) -> u64 {
-    for &b in bytes {
-        hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
-}
-
-const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-
-/// A hash of every slot each pick of the set reads, and of every pointer in each record with
-/// two misses beside it, for two builds to compare. Printed with `PATHS_DIGEST` set.
-fn digest(set: &Set) {
-    if std::env::var_os("PATHS_DIGEST").is_none() {
-        return;
-    }
-    let inputs = inputs(set);
-    let mut slots = Slots::new();
-    for (pick, keys_of) in PICKS {
-        let keys = keys_of(&inputs);
-        let (mut hash, mut found) = (OFFSET_BASIS, 0_usize);
-        for (input, paths) in inputs.iter().zip(paths_of(&keys)) {
-            for slot in paths.read_with(input, &mut slots).iter() {
-                found += usize::from(slot.found().is_some());
-                hash = fold(hash, format!("{slot:?}").as_bytes());
-            }
-        }
-        eprintln!(
-            "PATHS-DIGEST {} {pick} records={} found={found} hash={hash:016x}",
-            set.name,
-            inputs.len()
-        );
-    }
-    let mut index = KeyIndex::new();
-    let (mut hash, mut members, mut refused) = (OFFSET_BASIS, 0_usize, 0_usize);
-    for input in &inputs {
-        match index.read(input) {
-            Ok(read) => {
-                members += read.len();
-                for member in read.iter() {
-                    let (name, kind) = (member.name(), member.kind());
-                    hash = fold(hash, name.as_bytes());
-                    hash = fold(hash, format!("{kind:?}{:?}", member.span()).as_bytes());
-                    hash = fold(hash, format!("{:?}", member.value_span()).as_bytes());
-                }
-            }
-            Err(e) => {
-                refused += 1;
-                hash = fold(hash, format!("{e:?}").as_bytes());
-            }
-        }
-    }
-    eprintln!(
-        "KEYS-DIGEST {} records={} bytes={} members={members} refused={refused} hash={hash:016x}",
-        set.name,
-        inputs.len(),
-        inputs.iter().map(|input| input.len()).sum::<usize>()
+    assert!(
+        got.len() == at.len() && got.iter().zip(at).all(same),
+        "{name}: reads {got:?} at {at:?}, serde_json differs on {}",
+        String::from_utf8_lossy(p.input)
     );
-    let (mut hash, mut asked) = (OFFSET_BASIS, 0_usize);
-    let mut counts = [0_usize; 5];
-    for input in &inputs {
-        let tree: serde_json::Value = serde_json::from_slice(input).unwrap();
-        let mut wanted = Vec::new();
-        pointers(&tree, "", &mut wanted, 48);
-        let below: Vec<String> = wanted
-            .iter()
-            .take(16)
-            .flat_map(|p| [format!("{p}/zz"), format!("{p}/0/zz")])
+}
+
+fn held_pick(name: &str, how: &str, inputs: &[&'static [u8]], keys: Vec<Vec<String>>) {
+    for (input, keys) in inputs.iter().zip(keys) {
+        let at: Vec<String> = (keys.iter())
+            .map(|k| pointer_of(&[Seg::Key(k.clone())]))
             .collect();
-        wanted.extend(below);
-        wanted.push("/zz_absent_key_zz/zz".to_owned());
-        wanted.push(String::new());
-        let paths = Paths::new(wanted.iter().map(|p| Path::from_pointer(p).unwrap()));
-        for slot in paths.read_with(input, &mut slots).iter() {
-            asked += 1;
-            counts[match slot {
-                Slot::Found(_) => 0,
-                Slot::MissingRoot => 1,
-                Slot::MissingField(_) => 2,
-                Slot::WrongParentType(_) => 3,
-                _ => 4,
-            }] += 1;
-            hash = fold(hash, format!("{slot:?}").as_bytes());
-        }
+        held(name, how, &asked(input, &keys), &keys, &at);
     }
-    eprintln!(
-        "PATHS-DIGEST {} deep records={} slots={asked} found,key,parent,wrong,bad={counts:?} hash={hash:016x}",
-        set.name,
-        inputs.len()
-    );
 }
 
-/// A hash of every slot each deep pick reads, for two builds to compare. Printed with
-/// `PATHS_DIGEST` set.
-fn deep_digest(set: &Set) {
-    if std::env::var_os("PATHS_DIGEST").is_none() {
-        return;
-    }
-    let mut slots = Slots::new();
-    for (pick, shape) in SHAPES {
-        let prepared = prepare(&deep(set, shape), shape);
-        let (mut hash, mut found) = (OFFSET_BASIS, 0_usize);
-        for p in &prepared {
-            let values = read(p, &mut slots);
-            for &k in &p.slots {
-                let slot = values.get(k).unwrap();
-                found += usize::from(slot.found().is_some());
-                hash = fold(hash, format!("{slot:?}").as_bytes());
+/// What [`repeated_key`] gives for each set's records.
+const REPEATED: [(&str, u64); 4] = [
+    ("json-small", 0xe430_d517_b175_29a5),
+    ("json-mid", 0xe430_d517_b175_29a5),
+    ("json-wide", 0xd902_3c04_b9c3_138e),
+    ("json-escaped", 0xe430_d517_b175_29a5),
+];
+
+/// Holds a set's arm before it is counted.
+fn checked(name: &str, how: &str, set: &Set, mut iteration: Iteration) -> Iteration {
+    let inputs = inputs(set);
+    match how {
+        "get4-parse" => held_pick(name, how, &inputs, get4(&inputs)),
+        // The count is the whole answer, so the counted closure gives it.
+        "keys-alt-memmem" => {
+            for (i, json) in inputs.iter().enumerate() {
+                let want = json.windows(2).filter(|w| w == b"\"_" || w == b"\\u");
+                assert_eq!(iteration(i), want.count() as u64, "{name}: record {i}");
             }
         }
-        eprintln!(
-            "PATHS-DIGEST {} {pick} records={} found={found} hash={hash:016x}",
-            set.name,
-            prepared.len()
-        );
+        // serde_json keeps one of two members of a name, so nothing independent answers.
+        "repeated" => {
+            let mut answers = Answers::default();
+            for input in &inputs {
+                answers.add(format!("{:?}", repeated_key(input)).as_bytes());
+            }
+            let want = REPEATED.iter().find(|(s, _)| *s == set.name);
+            answers.held(name, want.map_or(0, |&(_, figure)| figure));
+        }
+        _ => {
+            for input in &inputs {
+                let mut p = asked(input, &[]);
+                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+                {
+                    p.sonic = vec![Vec::new()];
+                }
+                held(name, how, &p, &[], &[String::new()]);
+            }
+        }
     }
+    iteration
 }
 
 /// The arms every pick of a set runs.
 fn pick_arms(set: &Set, pick: &'static str, keys_of: Keys, arms: &mut Vec<Arm>) {
-    let arm = |how: &str, make: fn(&[&'static [u8]], Keys) -> Iteration| {
+    let arm = |how: &'static str, make: fn(&[&'static [u8]], Keys) -> Iteration| {
         let name = format!("{}-{pick}-{how}", set.name);
         let set = set.clone();
-        Arm::new(name, move || make(&inputs(&set), keys_of))
+        Arm::new(name.clone(), move || {
+            let inputs = inputs(&set);
+            held_pick(&name, how, &inputs, keys_of(&inputs));
+            make(&inputs, keys_of)
+        })
     };
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     {
@@ -591,8 +634,9 @@ type Deep = Vec<(&'static [u8], Vec<Vec<Seg>>)>;
 /// A key the paths here can spell without quoting.
 fn plain(key: &str) -> bool {
     !key.is_empty()
-        && !grippo::path::needs_quotes(key)
-        && !key.bytes().any(|b| b == b'"' || b == b'\\' || b < 0x20)
+        && !key
+            .bytes()
+            .any(|b| matches!(b, b'.' | b'[' | b']' | b'"' | b'\\') || b < 0x20)
 }
 
 /// The paths `shape` reads in `v`, where `v` has the shape.
@@ -759,15 +803,18 @@ fn read<'s>(p: &'s Prepared, scratch: &'s mut Slots) -> Values<'s, 'static> {
     }
 }
 
-/// The arms of one deep pick, which a set may have no records for.
+/// The arms of one deep pick.
 fn deep_arms(set: &Set, pick: &'static str, shape: Shape, arms: &mut Vec<Arm>) {
-    let arm = |how: &str, make: fn(Vec<Prepared>) -> Iteration| {
+    let arm = |how: &'static str, make: fn(Vec<Prepared>) -> Iteration| {
         let name = format!("{}-{pick}-{how}", set.name);
         let set = set.clone();
-        Arm::new(name, move || {
-            let prepared = prepare(&deep(&set, shape), shape);
-            if prepared.is_empty() {
-                return Box::new(|_: usize| 0_u64);
+        Arm::new(name.clone(), move || {
+            let data = deep(&set, shape);
+            assert!(!data.is_empty(), "{name}: no record has the shape");
+            let prepared = prepare(&data, shape);
+            for (p, (_, paths)) in prepared.iter().zip(&data) {
+                let at: Vec<String> = p.slots.iter().map(|&k| pointer_of(&paths[k])).collect();
+                held(&name, how, p, &[], &at);
             }
             make(prepared)
         })
@@ -828,15 +875,11 @@ fn deep_arms(set: &Set, pick: &'static str, shape: Shape, arms: &mut Vec<Arm>) {
 fn main() -> ExitCode {
     let mut arms = Vec::new();
     for set in sets() {
-        let arm = |how: &str, make: fn(&Set) -> Iteration| {
+        let arm = |how: &'static str, make: fn(&Set) -> Iteration| {
             let name = format!("{}-{how}", set.name);
             let set = set.clone();
-            Arm::new(name, move || make(&set))
+            Arm::new(name.clone(), move || checked(&name, how, &set, make(&set)))
         };
-        arms.push(arm("digest", |set| {
-            digest(set);
-            Box::new(|_: usize| 0_u64)
-        }));
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         arms.push(arm("value", |set| {
             let inputs = inputs(set);
@@ -898,13 +941,6 @@ fn main() -> ExitCode {
         }
     }
     let deep = deep_set();
-    arms.push(Arm::new("json-deep-digest".to_owned(), {
-        let set = deep.clone();
-        move || {
-            deep_digest(&set);
-            Box::new(|_: usize| 0_u64)
-        }
-    }));
     for (pick, shape) in SHAPES {
         deep_arms(&deep, pick, shape, &mut arms);
     }

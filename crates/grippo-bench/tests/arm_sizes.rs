@@ -52,56 +52,32 @@ fn every_arm_counts_its_entry_and_every_entry_names_an_arm() {
 }
 
 #[test]
-fn a_pass_runs_each_record_in_order_and_folds_what_they_return() {
-    let order = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let seen = std::rc::Rc::clone(&order);
-    let mut one = sizes::pass(4, move |i| {
-        seen.borrow_mut().push(i);
-        (i as u64 + 1) * 10
-    });
-    let digest = sizes::digest([10, 20, 30, 40]);
-    assert_eq!(one(0), (digest, 4));
-    assert_eq!(one(7), (digest, 4), "the iteration number changes nothing");
-    assert_eq!(*order.borrow(), [0, 1, 2, 3, 0, 1, 2, 3]);
-}
-
-/// The digest a pass returns when its records return `outcomes` in order.
-fn passed(outcomes: [u64; 4]) -> u64 {
-    let mut one = sizes::pass(outcomes.len(), move |i| outcomes[i]);
-    one(0).0
-}
-
-#[test]
-fn a_swap_or_an_offset_between_two_records_changes_what_a_pass_returns() {
-    let straight = [10, 20, 30, 40];
-    let cases = [
-        ("a swap", [10, 30, 20, 40]),
-        ("an offset", [11, 19, 30, 40]),
+fn a_swap_an_offset_a_short_pass_or_a_zero_changes_the_digest() {
+    let cases: [(&str, &[u64], &[u64]); 5] = [
+        ("a swap", &[10, 30, 20], &[10, 20, 30]),
+        ("an offset", &[11, 19, 30], &[10, 20, 30]),
+        ("a record short", &[10, 20], &[10, 20, 30]),
+        ("a record of zero", &[0], &[0, 0]),
+        ("a sum that wraps", &[u64::MAX, 1], &[0, 0]),
     ];
-    for (name, other) in cases {
-        assert_eq!(
-            other.iter().sum::<u64>(),
-            straight.iter().sum::<u64>(),
-            "a sum passes {name}"
-        );
-        assert_ne!(passed(other), passed(straight), "the digest fails {name}");
+    for (name, one, other) in cases {
+        let [one, other] = [one, other].map(|pass| sizes::digest(pass.iter().copied()));
+        assert_ne!(one, other, "{name}");
     }
 }
 
 #[test]
-fn a_record_short_or_of_zero_or_a_wrapped_sum_changes_the_digest() {
-    let digest = sizes::digest([10, 20, 30]);
-    assert_ne!(sizes::digest([10, 20]), digest, "a record short");
-    assert_ne!(
-        sizes::digest([0]),
-        sizes::digest([0, 0]),
-        "a record of zero"
-    );
-    assert_ne!(
-        sizes::digest([u64::MAX, 1]),
-        sizes::digest([0, 0]),
-        "a sum that wraps"
-    );
+fn the_shown_hash_moves_with_a_value_and_with_where_one_ends() {
+    let shown = |items: &[&str]| {
+        let mut out = sizes::Shown::default();
+        for item in items {
+            out.text(item);
+        }
+        out.0
+    };
+    for other in [["ab", "d"], ["a", "bc"], ["c", "ab"]] {
+        assert_ne!(shown(&["ab", "c"]), shown(&other), "{other:?}");
+    }
 }
 
 /// A record's array of one element is taken back when the reader finds it isn't several, and the

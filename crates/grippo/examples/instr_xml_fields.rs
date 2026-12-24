@@ -37,6 +37,7 @@ use grippo::number::NumberReading::Exact;
 use grippo::parse::{FieldBuffers, Parsed, Parser};
 use grippo_testkit::corpus;
 use instr::{Arm, Iteration};
+use serde_json::Value;
 
 fn records(tag: &str) -> Vec<Vec<u8>> {
     let (xml, mut all) = (Xml::new(), Vec::new());
@@ -56,6 +57,52 @@ fn records(tag: &str) -> Vec<Vec<u8>> {
     all
 }
 
+/// `value` with each list cut to its last item, as a reader takes a member written twice.
+fn last(value: Value) -> Value {
+    match value {
+        Value::Array(mut list) => list.pop().map_or(Value::Null, last),
+        Value::Object(map) => map.into_iter().map(|(k, v)| (k, last(v))).collect(),
+        value => value,
+    }
+}
+
+/// Holds what arm `how` makes of each record, the grippo arms and the hand arms to each other.
+fn held(name: &str, how: &str, records: &[Vec<u8>]) {
+    let cfg = xml_hand::to_json_config();
+    let value = |text: &[u8]| serde_json::from_slice::<Value>(text).unwrap();
+    for (at, input) in records.iter().enumerate() {
+        let hand = value(xml_hand::by_hand::<Value>(input).as_bytes());
+        let (got, want) = match how {
+            "tojson" => {
+                let root = hand.as_object().and_then(|o| o.values().next()).unwrap();
+                let got = value(&grippo::xml::to_json(input, &cfg).unwrap());
+                (got, xml_hand::as_to_json(root.clone()))
+            }
+            "records" | "hand-records" => {
+                let got = grippo::xml::to_records(input, &cfg).unwrap();
+                let want = xml_hand::records_by_hand(input);
+                (
+                    got.iter().map(|r| value(r)).collect(),
+                    want.iter().map(|r| value(r.as_bytes())).collect(),
+                )
+            }
+            "hand-stream" => (value(&xml_hand::by_stream(input)), last(hand)),
+            "hand-sonic" => {
+                let got = xml_hand::by_hand::<sonic_rs::Value>(input);
+                (value(got.as_bytes()), hand)
+            }
+            _ => {
+                let mut fields = FieldBuffers::new().open(input);
+                Xml::new().parse(input, &mut fields).unwrap();
+                let mut out = String::new();
+                fields.write_json(Exact, &mut out).unwrap();
+                (value(out.as_bytes()), hand)
+            }
+        };
+        assert!(got == want, "{name}: record {at} gives {got}, not {want}");
+    }
+}
+
 fn main() -> ExitCode {
     let mut arms = Vec::new();
     for (set, tag) in [("events", "xml-lines"), ("docs", "xml")] {
@@ -71,6 +118,7 @@ fn main() -> ExitCode {
         ] {
             arms.push(Arm::new(format!("{set}-{how}"), move || -> Iteration {
                 let records = records(tag);
+                held(&format!("{set}-{how}"), how, &records);
                 let xml = Xml::new();
                 let cfg = xml_hand::to_json_config();
                 let mut spare = FieldBuffers::new();

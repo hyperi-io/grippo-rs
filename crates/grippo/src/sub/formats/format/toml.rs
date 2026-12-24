@@ -13,7 +13,8 @@
 //!
 //! TOML is config, read once, so it goes through the `toml` crate rather than
 //! one of grippo's own scanners: it doesn't need the speed. A table's keys
-//! come out in key order, not file order. A string that holds no escape is
+//! come out in key order, or in file order when a crate in the build turns on
+//! `toml`'s `preserve_order`. A string that holds no escape is
 //! borrowed. An integer in hex, octal or binary is written in decimal, a date
 //! or time is hinted `Timestamp` as TOML writes it, and `inf` and `nan` are
 //! text.
@@ -165,7 +166,7 @@ impl Parser for Toml {
             offset: e.span().map_or(0, |s| s.start.min(input.len())),
             reason: "TOML that doesn't parse",
         })?;
-        let mut tree = Tree::new(out, input.len());
+        let mut tree = Tree::new(out, input);
         let walked = tree.map(None, |tree| entries(tree, table.into_inner()));
         tree.finish(walked)?;
         Ok(Parsed::Done)
@@ -273,6 +274,18 @@ mod tests {
                 (got, want) => panic!("{doc:?}: {got:?}, want {want:?}"),
             }
         }
+    }
+
+    /// 32,000 names of 32 bytes fit the 1 MiB a small document may write, where a `.` too many
+    /// for the quoted key would not.
+    #[test]
+    fn a_quoted_key_is_charged_as_it_is_written() {
+        let doc = format!("{}.\".\"=[{}]", "a".repeat(27), "0,".repeat(32_000));
+        let mut out = Fields::new();
+        let got = Toml::new().parse(doc.as_bytes(), &mut out);
+        assert!(matches!(got, Ok(Parsed::Done)), "{got:?}");
+        assert_eq!(out.len(), 32_000);
+        assert_eq!(out.name_at(0).map(str::len), Some(32));
     }
 
     #[test]

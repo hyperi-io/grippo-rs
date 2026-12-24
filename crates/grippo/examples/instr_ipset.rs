@@ -38,6 +38,24 @@ use std::process::ExitCode;
 use grippo::ip::IpSet;
 use instr::{Arm, Iteration};
 
+/// The first of the `i`th long network's addresses, `end` its last octet.
+fn long_net(i: u32, end: &str) -> &'static str {
+    let net = format!("{}.{}.{}.{end}", 11 + i * 2, i * 7 % 256, i * 13 % 256);
+    Box::leak(net.into_boxed_str())
+}
+
+/// The addresses a list is asked about: for `long-half`, every other one is in a network,
+/// from the first to the hundredth.
+fn addresses(list: &str) -> [&'static str; 16] {
+    let mut out = ADDRESSES;
+    if list == "long-half" {
+        for (at, slot) in (0..).step_by(14).zip(out.iter_mut().step_by(2)) {
+            *slot = long_net(at, "77");
+        }
+    }
+    out
+}
+
 const ADDRESSES: [&str; 16] = [
     "10.0.1.20",
     "67.43.156.15",
@@ -58,10 +76,7 @@ const ADDRESSES: [&str; 16] = [
 ];
 
 fn lists() -> Vec<(&'static str, Vec<&'static str>)> {
-    let long = (0..100_u32).map(|i| {
-        let net = format!("{}.{}.{}.0/24", 11 + i * 2, i * 7 % 256, i * 13 % 256);
-        &*Box::leak(net.into_boxed_str())
-    });
+    let long: Vec<&'static str> = (0..100).map(|i| long_net(i, "0/24")).collect();
     vec![
         ("typical", vec!["private", "loopback", "192.0.2.0/24"]),
         (
@@ -77,22 +92,25 @@ fn lists() -> Vec<(&'static str, Vec<&'static str>)> {
                 "unspecified",
             ],
         ),
-        ("long", long.collect()),
+        ("long", long.clone()),
+        ("long-half", long),
     ]
-}
-
-const fn address(i: usize) -> &'static str {
-    black_box(ADDRESSES[i % ADDRESSES.len()])
 }
 
 /// Panics unless `set` and the hand matcher give one answer for each address, in order. They
 /// differ on 255.255.255.255 against the range names, which the hand matcher counts as unicast.
 fn same_answers(name: &str, set: &IpSet, entries: &[&str]) {
-    for address in ADDRESSES {
+    let rules = hand::rules(entries);
+    for address in addresses(name) {
+        let ours = address.parse::<IpAddr>().is_ok_and(|ip| set.contains(ip));
+        assert_eq!(
+            ours,
+            hand::ip_in_rules(address, &rules),
+            "{name}: {address}"
+        );
         if name == "names" && address == "255.255.255.255" {
             continue;
         }
-        let ours = address.parse::<IpAddr>().is_ok_and(|ip| set.contains(ip));
         let theirs = hand::ip_in_networks(address, entries);
         assert_eq!(ours, theirs, "{name}: {address}");
     }
@@ -101,6 +119,8 @@ fn same_answers(name: &str, set: &IpSet, entries: &[&str]) {
 fn main() -> ExitCode {
     let mut arms = Vec::new();
     for (name, list) in lists() {
+        let asked = addresses(name);
+        let address = move |i: usize| black_box(asked[i % asked.len()]);
         let entries = list.clone();
         arms.push(Arm::new(format!("set/{name}"), move || -> Iteration {
             let set = IpSet::new(&entries).expect("builds");
@@ -126,6 +146,11 @@ fn main() -> ExitCode {
                 Box::new(move |i| u64::from(hand::ip_in_parsed(address(i), black_box(&nets))))
             },
         ));
+        let entries = list.clone();
+        arms.push(Arm::new(format!("rules/{name}"), move || -> Iteration {
+            let rules = hand::rules(&entries);
+            Box::new(move |i| u64::from(hand::ip_in_rules(address(i), black_box(&rules))))
+        }));
         arms.push(Arm::new(format!("build/{name}"), move || -> Iteration {
             let entries = list.clone();
             Box::new(move |i| {
@@ -212,6 +237,73 @@ mod hand {
             Net::Name(name) => ip_in_networks(ip, &[name]),
             Net::Cidr(net, bits) => in_network(*net, *bits, address),
             Net::Never => false,
+        })
+    }
+
+    /// A list entry as the test it stands for.
+    pub enum Rule {
+        Is(fn(IpAddr) -> bool),
+        V4(u32, u32),
+        V6(u128, u128),
+    }
+
+    /// `networks` as tests, in order.
+    pub fn rules(networks: &[&str]) -> Vec<Rule> {
+        networks.iter().map(|network| rule(network)).collect()
+    }
+
+    fn rule(network: &str) -> Rule {
+        match network {
+            "loopback" => Rule::Is(|a| a.is_loopback()),
+            "unspecified" => Rule::Is(|a| a.is_unspecified()),
+            "multicast" => Rule::Is(|a| a.is_multicast()),
+            "private" => Rule::Is(|a| match a {
+                IpAddr::V4(v4) => v4.is_private(),
+                IpAddr::V6(v6) => v6.is_unique_local(),
+            }),
+            "link_local_unicast" => Rule::Is(|a| match a {
+                IpAddr::V4(v4) => v4.is_link_local(),
+                IpAddr::V6(v6) => v6.is_unicast_link_local(),
+            }),
+            "link_local_multicast" => Rule::Is(|a| match a {
+                IpAddr::V4(v4) => v4.octets()[..3] == [224, 0, 0],
+                IpAddr::V6(v6) => v6.is_multicast() && v6.segments()[0] & 0xf == 2,
+            }),
+            "interface_local_multicast" => Rule::Is(|a| match a {
+                IpAddr::V4(_) => false,
+                IpAddr::V6(v6) => v6.is_multicast() && v6.segments()[0] & 0xf == 1,
+            }),
+            "unicast" => Rule::Is(|a| match a {
+                IpAddr::V4(v4) => !v4.is_multicast() && !v4.is_broadcast(),
+                IpAddr::V6(v6) => !v6.is_multicast(),
+            }),
+            cidr => {
+                let (net, bits) = cidr.split_once('/').unwrap();
+                let bits: u32 = bits.parse().unwrap();
+                match net.parse().unwrap() {
+                    IpAddr::V4(net) => {
+                        let mask = u32::MAX.checked_shl(32 - bits).unwrap_or(0);
+                        Rule::V4(u32::from(net) & mask, mask)
+                    }
+                    IpAddr::V6(net) => {
+                        let mask = u128::MAX.checked_shl(128 - bits).unwrap_or(0);
+                        Rule::V6(u128::from(net) & mask, mask)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether any of `rules` takes the address `ip` spells.
+    pub fn ip_in_rules(ip: &str, rules: &[Rule]) -> bool {
+        let Ok(address) = ip.parse::<IpAddr>() else {
+            return false;
+        };
+        rules.iter().any(|rule| match (rule, address) {
+            (Rule::Is(test), _) => test(address),
+            (Rule::V4(net, mask), IpAddr::V4(v4)) => u32::from(v4) & mask == *net,
+            (Rule::V6(net, mask), IpAddr::V6(v6)) => u128::from(v6) & mask == *net,
+            _ => false,
         })
     }
 

@@ -6,7 +6,7 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! 2,000 records of about 200 bytes, framed whole by each framer, beside a
+//! 2,000 records of about 200 bytes, ours whole by each framer, beside a
 //! memchr split of the same records one a line. A `memchr` arm is the floor
 //! for its framer, not a rival: it finds the delimiters and does nothing
 //! else.
@@ -79,8 +79,22 @@ fn container(format: ContainerFormat) -> FramingConfig {
 /// One arm pair: the framer on `body`, and memchr splitting `lines` at
 /// `delimiter`.
 fn pair(c: &mut Criterion, name: &str, framing: FramingConfig, body: &[u8], lines: &[u8]) {
+    // A container's frame is the text inside its line, so no split gives the same bytes.
+    let same = !matches!(framing, FramingConfig::Container(_));
     let plan = plan(framing);
     let now = Instant::now();
+    let delimiter = if name == "nul" { 0 } else { b'\n' };
+    let mut state = FrameState::default();
+    let (mut frames, mut last) = (Vec::new(), Vec::new());
+    plan.frame(body, &mut state, now, &mut frames).unwrap();
+    plan.finish(&mut state, &mut last).unwrap();
+    assert!(last.is_empty(), "{name}: a frame held to the end");
+    let ours: Vec<&[u8]> = frames.iter().map(|f| f.bytes.as_ref()).collect();
+    let theirs: Vec<&[u8]> = lines.split(|&b| b == delimiter).take(ours.len()).collect();
+    if same {
+        assert_eq!(ours.len(), RECORDS, "{name}");
+        assert_eq!(ours, theirs, "{name}");
+    }
     let mut g = c.benchmark_group(format!("framing/{name}"));
     g.throughput(Throughput::Bytes(body.len() as u64));
     g.bench_function("framer", |b| {
@@ -93,7 +107,7 @@ fn pair(c: &mut Criterion, name: &str, framing: FramingConfig, body: &[u8], line
             black_box(frames.len())
         });
     });
-    let delimiter = if name == "nul" { 0 } else { b'\n' };
+    g.throughput(Throughput::Bytes(lines.len() as u64));
     g.bench_function("memchr", |b| {
         b.iter(|| {
             let mut frames: Vec<&[u8]> = Vec::with_capacity(RECORDS);

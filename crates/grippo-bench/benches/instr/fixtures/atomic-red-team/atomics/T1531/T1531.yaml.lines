@@ -1,0 +1,25 @@
+- name: Change User Password - Windows
+Changes the user password to hinder access attempts. Seen in use by LockerGoga. Upon execution, log into the user account "AtomicAdministrator" with
+the password "HuHuHUHoHo283283".
+description: User account whose password will be changed.
+new_user_password:
+description: Password to use if user account must be created first
+new_password:
+description: New password for the specified account.
+net user #{user_account} #{new_user_password} /add
+net.exe user #{user_account} #{new_password}
+description: super_user account password.
+default: "password"
+$PWord = ConvertTo-SecureString -String #{super_pass} -AsPlainText -Force
+- name: Change User Password via passwd
+This test changes the user password to hinder access to the account using passwd utility.
+passwd #{user_account} #enter admin password > enter new password > confirm new password
+user_password:
+description: User password.
+default: ARTPassword
+dscl . -delete /Users/#{user_account} #enter admin password
+dscl . -create /Users/#{user_account} #enter admin password
+dscl . -passwd /Users/#{user_account} #{user_password} #enter password for new user
+description: New user password.
+sysadminctl -deleteUser #{user_account} #enter admin password
+sysadminctl -addUser #{user_account} -fullName "#{user_name}" -password #{user_password}

@@ -20,12 +20,12 @@ use crate::sub::record::parse::{FieldSink, FieldValue, Fields, Hint};
 use crate::sub::record::path::{keys, push_key};
 use crate::sub::record::record::Record;
 
-fn put(fields: &mut Fields<'static>, name: &str, bytes: impl Into<Vec<u8>>, hint: Hint) {
+pub(super) fn put(fields: &mut Fields<'static>, name: &str, bytes: impl Into<Vec<u8>>, hint: Hint) {
     fields.field(name, FieldValue::owned(bytes.into(), hint));
 }
 
 /// Marks another element of `name` before the next field, as the XML parser does.
-fn again(fields: &mut Fields<'_>, name: &str) {
+pub(super) fn again(fields: &mut Fields<'_>, name: &str) {
     fields.push_prefix(name);
     fields.repeat();
     fields.pop_prefix();
@@ -148,6 +148,26 @@ fn regrouped() -> Vec<Case> {
                 put(f, r#"[""]."#, "2", Text);
             },
             Want::Json(r#"{"":{"":["1","2"]}}"#),
+        ),
+        case(
+            "a quoted key after a name through an empty key",
+            EXACT,
+            |f| {
+                put(f, "a..x", "1", Text);
+                put(f, r#"a.["x"]"#, "2", Text);
+            },
+            Want::Json(r#"{"a":{"":{"x":"1"},"x":"2"}}"#),
+        ),
+        case(
+            "a repeat of two empty keys after another name",
+            EXACT,
+            |f| {
+                put(f, ".", "1", Text);
+                put(f, "z", "0", Text);
+                again(f, ".");
+                put(f, ".", "2", Text);
+            },
+            Want::Json(r#"{"":{"":["1","2"]},"z":"0"}"#),
         ),
         case(
             "a bare bracket after a quoted key is the next key",
@@ -324,6 +344,7 @@ fn cases() -> Vec<Case> {
         repeated(),
         values(),
         shared_keys(),
+        deep_keys(),
         bad_values(),
     ]
     .into_iter()
@@ -700,11 +721,29 @@ fn shared_keys() -> Vec<Case> {
             },
             Want::Error(FieldsJsonError::TooDeep),
         ),
+    ]
+}
+
+fn deep_keys() -> Vec<Case> {
+    use Hint::Text;
+    vec![
         case(
             "a name 64 keys deep",
             EXACT,
             |f| put(f, &["k"; 64].join("."), "v", Text),
             Want::Object,
+        ),
+        case(
+            "a list in a name 63 keys deep",
+            EXACT,
+            |f| (0..2).for_each(|_| put(f, &["k"; 63].join("."), "v", Text)),
+            Want::Object,
+        ),
+        case(
+            "a list in a name 64 keys deep",
+            EXACT,
+            |f| (0..2).for_each(|_| put(f, &["k"; 64].join("."), "v", Text)),
+            Want::Error(FieldsJsonError::TooDeep),
         ),
         case(
             "a name 65 keys deep",
@@ -1296,12 +1335,9 @@ fn every_corpus_record_a_stock_chain_parses_writes_and_reads_back() {
     assert!(refused.is_empty(), "{refused:#?}");
 }
 
-/// A string as `string_pieces` writes it, the escapes that a scan for them
-/// would have to find.
-fn pieces(text: &str) -> String {
-    let mut out = String::new();
-    crate::sub::record::json::string_pieces(text, |piece| out.push_str(piece));
-    out
+/// A string as `serde_json` writes it.
+fn printed(text: &str) -> String {
+    serde_json::to_string(text).unwrap()
 }
 
 fn written(text: &str) -> String {
@@ -1313,14 +1349,18 @@ fn written(text: &str) -> String {
 /// An escape in each position of strings that are shorter than, as long as and
 /// longer than the 32 bytes a scan reads at once.
 #[test]
-fn a_string_is_written_as_string_pieces_writes_it_at_every_length_and_position() {
+fn a_string_is_written_as_serde_json_writes_it_at_every_length_and_position() {
     for len in 0..=70 {
-        assert_eq!(written(&"a".repeat(len)), pieces(&"a".repeat(len)), "{len}");
+        assert_eq!(
+            written(&"a".repeat(len)),
+            printed(&"a".repeat(len)),
+            "{len}"
+        );
         for at in 0..len {
             for special in ['"', '\\', '\n', '\u{0}', '\u{1f}', '\u{20}', '\u{7f}', 'é'] {
                 let mut text = "a".repeat(len);
                 text.replace_range(at..=at, &special.to_string());
-                assert_eq!(written(&text), pieces(&text), "{len} {at} {special:?}");
+                assert_eq!(written(&text), printed(&text), "{len} {at} {special:?}");
             }
         }
     }
@@ -1328,8 +1368,8 @@ fn a_string_is_written_as_string_pieces_writes_it_at_every_length_and_position()
 
 proptest! {
     #[test]
-    fn a_string_is_written_as_string_pieces_writes_any_text(text in "[\\x00-\\x7fé€😀]{0,100}") {
-        prop_assert_eq!(written(&text), pieces(&text));
+    fn a_string_is_written_as_serde_json_writes_any_text(text in "[\\x00-\\x7fé€😀]{0,100}") {
+        prop_assert_eq!(written(&text), printed(&text));
     }
 }
 

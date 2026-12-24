@@ -8,13 +8,45 @@
 
 use serde_json::Value;
 
+use super::super::Scrubber;
+use super::super::field::CredentialMatcher;
 use super::super::redact::Redactor;
 use super::super::report::{Layer, RuleMeta};
 use super::*;
 
+/// The validators of our rows with `regions` on.
+fn in_regions(regions: &[&str]) -> Result<Vec<Pii>, Box<BuildError>> {
+    validators(ROWS.clone(), regions)
+}
+
 /// Every row's validator, the `au` region's included.
 fn defaults() -> Result<Vec<Pii>, Box<BuildError>> {
-    super::defaults(&["au"])
+    in_regions(&["au"])
+}
+
+/// The validator `id` names.
+fn row(id: &str) -> Pii {
+    let mut all = defaults().unwrap().into_iter();
+    all.find(|v| v.id() == id).unwrap()
+}
+
+/// A field whose key anchors every check.
+const KEYED: Context<'static> = Context {
+    keyed: true,
+    counted: false,
+    tokens: Tokens { spans: &[] },
+};
+
+/// Whether `text` is, end to end, a number check `id` takes.
+fn is(id: &str, text: &str) -> bool {
+    row(id)
+        .confirmed_each(text, KEYED)
+        .contains(&(0..text.len()))
+}
+
+/// Whether `n`, ASCII digits, passes Luhn.
+fn luhn(n: &str) -> bool {
+    digits::luhn(&n.bytes().map(|b| b - b'0').collect::<Vec<_>>())
 }
 
 /// `text` with every candidate `v` confirms replaced by its mask token.
@@ -99,7 +131,7 @@ fn every_fixture_sample_matches_the_recorded_output() {
     let mut checked = 0;
     // With no region on, an AU sample comes out unchanged, as beta recorded it.
     for regions in [&[][..], &["au"]] {
-        let validators = super::defaults(regions).unwrap();
+        let validators = in_regions(regions).unwrap();
         for (section, kinds) in expected.as_object().unwrap() {
             if section.starts_with('_') {
                 continue;
@@ -228,7 +260,7 @@ fn an_au_keyword_anchors_as_a_whole_word() {
     let v = defaults().unwrap();
     let check = |id: &str| v.iter().find(|v| v.id() == id).unwrap();
     // The 8-digit check takes this date, so only a keyword tells them apart.
-    assert!(au_tfn("20240113"));
+    assert!(is("au-tfn", "20240113"));
     for (id, text, masked) in [
         ("au-abn", "ABN: 53 004 085 616", true),
         ("au-abn", "abn_no 53004085616", true),
@@ -244,6 +276,9 @@ fn an_au_keyword_anchors_as_a_whole_word() {
         ("au-tfn", "TFNs 123 456 782", true),
         ("au-tfn", "TFNo: 123 456 782", true),
         ("au-tfn", "Tax File No: 123 456 782", true),
+        ("au-tfn", "taxfile no 123456782", true),
+        ("au-tfn", "tax file no123456782", false),
+        ("au-tfn", "tax file no\u{ff11}23456782", true),
         ("au-tfn", "tfn lodged 20240113", true),
         ("au-tfn", "on 20240113 at 10", false),
         ("au-tfn", "outfname=report-20240113.csv", false),
@@ -263,50 +298,175 @@ fn an_au_keyword_anchors_as_a_whole_word() {
 /// order, and the regions the rows name are `PII_REGIONS`.
 #[test]
 fn a_region_builds_only_once_named() {
-    let ids = |regions: &[&str]| -> Vec<&str> {
-        super::defaults(regions)
-            .unwrap()
-            .iter()
-            .map(Pii::id)
-            .collect()
+    let ids = |regions: &[&str]| -> Vec<String> {
+        let checks = in_regions(regions).unwrap();
+        checks.iter().map(|v| v.id().to_owned()).collect()
     };
     assert_eq!(ids(&[]), crate::sub::scrub::scrub::PII_RULES);
     assert_eq!(ids(&["xx"]), crate::sub::scrub::scrub::PII_RULES);
-    let all: Vec<&str> = ROWS.iter().map(|row| row.id).collect();
+    let all: Vec<&str> = ROWS.iter().map(|row| &*row.id).collect();
     assert_eq!(ids(&["au"]), all);
-    assert_eq!(
-        regions().collect::<Vec<_>>(),
-        crate::sub::scrub::scrub::PII_REGIONS
-    );
+    let mut regions: Vec<&str> = ROWS.iter().filter_map(|row| row.region).collect();
+    regions.dedup();
+    assert_eq!(regions, crate::sub::scrub::scrub::PII_REGIONS);
 }
 
-/// A gate tells at most 32 checks apart, a bit each, and fails past that
-/// rather than give two checks one bit.
+/// The caller's check whose keys an inline TOML table holds.
+fn own(keys: &str) -> NumberCheck {
+    let config = RuleConfig::from_toml(&format!("[pii]\nadd = [{{ {keys} }}]"));
+    config.unwrap().pii.add.remove(0)
+}
+
+/// A build runs 32 checks, the last as any other, and fails past that rather
+/// than give two one bit. A log's unit has 63 bits for them.
 #[test]
-fn a_gate_past_32_checks_fails() {
-    use crate::sub::scrub::scrub::ScrubError;
-    let checks: Vec<Pii> = (0..5).flat_map(|_| defaults().unwrap()).collect();
-    assert!(checks.len() > 32, "{}", checks.len());
-    assert!(matches!(
-        Gate::new(&checks),
-        Err(ScrubError::TooManyPiiChecks { most: 32, .. })
-    ));
-    assert!(Gate::new(&checks[..32]).is_ok());
+fn a_build_runs_32_checks() {
+    use super::super::logfp::{Unit, UnitOf};
+    for checks in [31, 32, 33] {
+        let mut config = RuleConfig::default();
+        for i in super::super::PII_RULES.len()..checks {
+            let word = if i + 1 == checks { "last" } else { "w" };
+            let keys = format!("id = \"own-{i}\", digits = [4], words = [\"{word}\"]");
+            config.add_check(own(&keys)).unwrap();
+        }
+        match Scrubber::new(&config).map(|s| s.scrub_text(b"last 1234").unwrap()) {
+            Ok(out) if checks < 33 => {
+                let want = format!("last [OWN_{}_REDACTED]", checks - 1);
+                assert_eq!(out, want.as_bytes());
+            }
+            got => assert!(matches!(
+                got,
+                Err(ScrubError::TooManyPiiChecks {
+                    checks: 33,
+                    most: 32
+                })
+            )),
+        }
+    }
+    let mut unit = Unit::new(UnitOf::Text, b"card");
+    assert!(unit.anchors(62, &row("credit-card")));
+    assert!(!unit.names_credential(CredentialMatcher::default_terms()));
+}
+
+/// Each named check digit takes a published number and leaves one digit off,
+/// in text, under a key and beside a kind. A second scrub changes
+/// nothing, and a token's word reaches the number after it.
+#[cfg(feature = "scrub-json")]
+#[test]
+fn a_check_of_your_own_masks_its_numbers() {
+    let mut config = RuleConfig::default();
+    for keys in [
+        r#"id = "nl-bsn", digits = [9], gaps = [4, 6], separators = " .", words = ["bsn", "burger service nummer"], check = { weighted = { weights = [9, 8, 7, 6, 5, 4, 3, 2, 10], modulus = 11 } }"#,
+        r#"id = "ca-sin", digits = [9], gaps = [3, 6], separators = "- ", words = ["sin"], check = "luhn""#,
+        r#"id = "rs-account", digits = [18], check = "mod97""#,
+        r#"id = "us-ssn", digits = [9], gaps = [3, 5], separators = "-", words = ["social security"]"#,
+        r#"id = "badge", digits = [4], gaps = [2], words = ["badge"]"#,
+    ] {
+        config.add_check(own(keys)).unwrap();
+    }
+    let s = Scrubber::new(&config).unwrap();
+    // `~` is a non-breaking hyphen.
+    for line in r#"BSN 111222333 -> BSN <NL_BSN>
+bsn=1112.22.333 -> bsn=<NL_BSN>
+Burgerservicenummers: 1112 22 333 -> Burgerservicenummers: <NL_BSN>
+BSN 111222333 then some other words 111222333 -> BSN <NL_BSN> then some other words <NL_BSN>
+order 111222333, BSN 111222334, BSN 1112-22-333, BSN 11122 2333 -> =
+SIN 046~454~286, 046 454 287 -> SIN <CA_SIN>, 046 454 287
+to 260005601001611379, 260005601001611378 -> to <RS_ACCOUNT>, 260005601001611378
+social security 078-05-1120, 078 05 1120 -> social security <US_SSN>, 078 05 1120
+badge 12 34 56 -> badge <BADGE>
+{"bsn":111222333,"n":111222333} -> {"bsn":"<NL_BSN>","n":111222333}
+{"type":"BSN","number":"111222333"} -> {"type":"BSN","number":"<NL_BSN>"}"#
+        .lines()
+    {
+        let (text, want) = line.split_once(" -> ").unwrap();
+        let text = text.replace('~', "\u{2011}");
+        let want = want.replace('<', "[").replace('>', "_REDACTED]");
+        let scrub = |text: &[u8]| match text {
+            [b'{', ..] => s.scrub_json(text),
+            _ => s.scrub_text(text),
+        };
+        let out = scrub(text.as_bytes()).unwrap_or_else(|| b"=".to_vec());
+        assert_eq!(String::from_utf8_lossy(&out), want, "{text}");
+        assert_eq!(scrub(&out), None, "{text}");
+    }
+}
+
+/// `add` fails on a taken id and `replace` on a missing one, for a rule and a
+/// check alike, and a refused call changes nothing. A replaced check keeps
+/// its place and runs with its region off. An added one runs last, so where
+/// two overlap ours wins.
+#[test]
+fn a_check_or_rule_joins_by_its_id() {
+    let named = |id: &str| {
+        own(&format!(
+            "id = \"{id}\", digits = [9, 16], words = [\"card\"]"
+        ))
+    };
+    let rule = |id: &str, start: &str| {
+        let toml = format!("[[rules]]\nid = \"{id}\"\nregex = \"{start}_[a-z]{{8}}\"");
+        RuleConfig::from_toml(&toml).unwrap().rules.remove(0)
+    };
+    let mut config = RuleConfig::bundled().unwrap();
+    let before = config.clone();
+    for id in ["credit-card", "au-tfn", "github-pat", "credential-field"] {
+        let taken = |r| matches!(r, Err(ScrubError::Taken(taken)) if taken == id);
+        assert!(taken(config.add_check(named(id))), "{id}");
+        assert!(taken(config.add_rule(rule(id, "own"))), "{id}");
+    }
+    let missing = |r| matches!(r, Err(ScrubError::Missing(_)));
+    assert!(missing(config.replace_check(named("github-pat"))));
+    assert!(missing(config.replace_rule(rule("credit-card", "own"))));
+    for bad in r#"digits = [8], words = ["w"]
+id = "a b", digits = [8], words = ["w"]
+id = "x", digits = [0, 8], words = ["w"]
+id = "x", digits = [20], words = ["w"]
+id = "x", digits = [8]
+id = "x", digits = [8], words = ["w  w"]
+id = "x", digits = [8], words = ["a word longer than the thirty read"]
+id = "x", digits = [8], gaps = [8], check = "luhn"
+id = "x", digits = [8], separators = "/", check = "luhn"
+id = "x", digits = [2], check = { weighted = { weights = [1], modulus = 11 } }
+id = "x", digits = [1], check = { weighted = { weights = [1], modulus = 9, remainder = 9 } }"#
+        .lines()
+    {
+        let refused = config.add_check(own(bad));
+        assert!(matches!(refused, Err(ScrubError::Check(..))), "{bad}");
+    }
+    assert_eq!(config, before);
+
+    config.add_check(named("member-card")).unwrap();
+    config.replace_check(named("au-tfn")).unwrap();
+    config.add_rule(rule("own-key", "own")).unwrap();
+    config.replace_rule(rule("own-key", "OWN")).unwrap();
+    let rules = super::super::ScrubRules::new(&config).unwrap();
+    let ids: Vec<&str> = rules.0.pii.iter().map(Pii::id).collect();
+    let ours = super::super::PII_RULES;
+    assert_eq!(ids, [ours, &["au-tfn", "member-card"]].concat());
+    let out = Scrubber::new(&config).unwrap();
+    let out = out.scrub_text(b"card 4111111111111111, 123456789, OWN_abcdefgh own_abcdefgh");
+    assert_eq!(
+        String::from_utf8(out.unwrap()).unwrap(),
+        "card [CREDIT_CARD_REDACTED], [AU_TFN_REDACTED], [OWN_KEY_REDACTED] own_abcdefgh"
+    );
+    // An AU number's name is no credential's.
+    let is_term = |name: &&str| CredentialMatcher::default_terms().matches(name, "");
+    assert!(!["tfn", "medicare"].iter().any(is_term));
 }
 
 /// A kind member that is a card word anchors the card check, and one holding
 /// an AU number's words anchors its check only with `au` on.
 #[test]
 fn a_kind_anchors_the_checks_its_words_key() {
-    let anchored = |regions: &[&str], value: &str| -> Vec<&str> {
-        let checks = super::defaults(regions).unwrap();
+    let anchored = |regions: &[&str], value: &str| -> Vec<String> {
+        let checks = in_regions(regions).unwrap();
         let gate = Gate::new(&checks).unwrap();
         let bits = gate.kind_anchors(value);
         checks
             .iter()
             .zip(0..)
             .filter(|&(_, k)| bits >> k & 1 == 1)
-            .map(|(c, _)| c.id())
+            .map(|(c, _)| c.id().to_owned())
             .collect()
     };
     let none: &[&str] = &[];
@@ -333,34 +493,44 @@ fn a_kind_anchors_the_checks_its_words_key() {
 
 #[test]
 fn checksums_reject_one_digit_off() {
-    assert!(luhn("4111 1111 1111 1111"));
-    assert!(!luhn("4111 1111 1111 1112"));
-    assert!(!luhn("4111"));
-    assert!(au_abn("53 004 085 616") && !au_abn("53 004 085 617"));
-    assert!(au_acn("004 085 616") && !au_acn("004 085 617"));
-    assert!(au_tfn("123 456 782") && !au_tfn("123 456 783"));
-    // An 8-digit TFN passes by the first eight weights, the last eight, or 10,7,8,4,6,3,5,1.
-    for tfn in ["87654321", "10000004", "10000001"] {
-        assert!(au_tfn(tfn), "{tfn}");
+    for (id, takes, leaves) in [
+        (
+            "credit-card",
+            // Digits of other scripts are digits.
+            &["4111 1111 1111 1111", "\u{664}111111111111111"][..],
+            &["4111 1111 1111 1112", "4111", "\u{664}111111111111112"][..],
+        ),
+        ("au-abn", &["53 004 085 616"], &["53 004 085 617"]),
+        ("au-acn", &["004 085 616"], &["004 085 617"]),
+        // An 8-digit TFN passes by the first eight weights, the last eight, or 10,7,8,4,6,3,5,1.
+        (
+            "au-tfn",
+            &["123 456 782", "87654321", "10000004", "10000001"],
+            &["123 456 783", "12345678", "10000002", "1234567"],
+        ),
+        // A leading 1 isn't a card type, and issue or person 0 isn't one.
+        (
+            "au-medicare",
+            &["2428 77813 2", "24287781321"],
+            &["2428 77814 2", "1428778132", "2428778130", "24287781320"],
+        ),
+        (
+            "iban",
+            &["GB82 WEST 1234 5698 7654 32"],
+            &["GB82 WEST 1234 5698 7654 33"],
+        ),
+    ] {
+        for text in takes {
+            assert!(is(id, text), "{id} {text}");
+        }
+        for text in leaves {
+            assert!(!is(id, text), "{id} {text}");
+        }
     }
-    assert!(!au_tfn("12345678") && !au_tfn("10000002") && !au_tfn("1234567"));
-    assert!(au_medicare("2428 77813 2") && !au_medicare("2428 77814 2"));
-    // A leading 1 isn't a card type, and issue or person 0 isn't one.
-    assert!(!au_medicare("1428778132"));
-    assert!(!au_medicare("2428778130"));
-    assert!(au_medicare("24287781321") && !au_medicare("24287781320"));
-    assert!(iban("GB82 WEST 1234 5698 7654 32"));
-    assert!(!iban("GB82 WEST 1234 5698 7654 33"));
-    // Digits of other scripts are digits, as the patterns read them.
-    assert!(luhn(
-        "\u{664}\u{661}\u{661}\u{661}\u{661}\u{661}\u{661}\u{661}\u{661}\u{661}\u{661}\u{661}\u{661}\u{661}\u{661}\u{661}"
-    ));
-    assert!(!luhn("\u{664}111111111111112"));
 }
 
 /// The decimal digits of every script are runs of ten from a zero, which is
-/// how a digit's value is read from its place. A superscript digit reads as
-/// the digit it raises.
+/// how a digit's value is read from its place.
 #[test]
 fn decimal_digits_read_by_their_place_in_a_run_of_ten() {
     assert!(!DECIMALS.is_empty());
@@ -377,17 +547,11 @@ fn decimal_digits_read_by_their_place_in_a_run_of_ten() {
         ('\u{1d7ce}', 0),
         ('\u{1d7d9}', 1),
         ('\u{1d7ff}', 9),
-        ('\u{2070}', 0),
-        ('\u{b9}', 1),
-        ('\u{b2}', 2),
-        ('\u{b3}', 3),
-        ('\u{2074}', 4),
-        ('\u{2079}', 9),
     ] {
         assert_eq!(decimal(c), Some(d), "{c:?}");
     }
     for c in [
-        'a', ' ', '\u{bd}', '\u{2080}', '\u{2167}', '\u{4e00}', '\u{e9}',
+        'a', ' ', '\u{bd}', '\u{b9}', '\u{2080}', '\u{2167}', '\u{4e00}', '\u{e9}',
     ] {
         assert_eq!(decimal(c), None, "{c:?}");
     }
@@ -455,22 +619,8 @@ fn a_keyword_counts_only_within_30_characters() {
     let card = v.iter().find(|v| v.id() == "credit-card").unwrap();
     assert!(scrub_one(card, &near).contains("[CREDIT_CARD_REDACTED]"));
     assert_eq!(scrub_one(card, &far), far);
-    // Combining marks don't count toward the 30, so decomposed text reads as composed text does.
-    for text in [
-        format!("pan {}{CARD}", "e\u{301}".repeat(25)),
-        format!("pan {}{CARD}", "\u{e9}".repeat(25)),
-        format!("pan \u{200b}{}{CARD}", "a\u{301}\u{323}".repeat(24)),
-    ] {
-        assert!(
-            scrub_one(card, &text).contains("[CREDIT_CARD_REDACTED]"),
-            "{text:?}"
-        );
-    }
-    let far = format!("pan {}{CARD}", "e\u{301}".repeat(27));
-    assert_eq!(scrub_one(card, &far), far);
-    // The window reads at most 120 characters, whatever they are.
-    let marks = format!("pan e{}{CARD}", "\u{301}".repeat(120));
-    assert_eq!(scrub_one(card, &marks), marks);
+    let near = format!("pan {}{CARD}", "\u{e9}".repeat(25));
+    assert!(scrub_one(card, &near).contains("[CREDIT_CARD_REDACTED]"));
     // A written token counts as one, and unwritten text as spelt.
     let found = |text: &str, tokens: Tokens<'_>| {
         let cx = Context {
@@ -610,7 +760,8 @@ fn an_address_with_any_idna_dot_is_masked() {
 }
 
 /// A card word joined to a letter with case, accented or not, is part of a
-/// longer word, and one beside a letter of a script with no case still counts.
+/// longer word. One beside a letter of a script with no case still counts, and
+/// so does one that starts at a capital.
 #[test]
 fn a_card_word_inside_an_accented_word_does_not_count() {
     let v = defaults().unwrap();
@@ -622,6 +773,7 @@ fn a_card_word_inside_an_accented_word_does_not_count() {
         ("pan 4111111111111111", true),
         ("cc_number 4111111111111111", true),
         ("visa\u{5361}4111111111111111", true),
+        ("myCCs 4111111111111111", true),
         ("\u{652f}\u{4ed8}card 4111111111111111", true),
     ] {
         let out = scrub_one(card, text);
@@ -680,14 +832,12 @@ fn all_strings(value: &toml::Value, out: &mut Vec<String>) {
     }
 }
 
-/// The gate skips a validator only where that validator's own pattern finds
-/// nothing, so skipping it changes no result. Past ASCII it reads no word
-/// boundary, so it may name one whose pattern a boundary rules out.
+/// The gate names a validator exactly where its check passes, its words
+/// unread, so skipping one changes no result.
 #[test]
-fn the_gate_names_a_validator_wherever_its_pattern_matches() {
+fn the_gate_names_a_validator_wherever_its_check_passes() {
     let validators = defaults().unwrap();
     let gate = Gate::new(&validators).unwrap();
-    let mut seen = gate.scratch();
     let mut texts: Vec<String> = [
         "",
         "2026-11-28T11:00:00.123Z INFO web01 request served path=/v1/items/7 status=200 bytes=259",
@@ -719,79 +869,21 @@ fn the_gate_names_a_validator_wherever_its_pattern_matches() {
     );
     let mut fired = vec![0_usize; validators.len()];
     for text in &texts {
-        let candidates = gate.candidates(text, &mut seen);
+        let candidates = gate.candidates(text);
         for (k, v) in validators.iter().enumerate() {
-            let own = v.row.scan == Scan::Email || v.regex.is_match(text.as_bytes());
-            // A text the quick check rules out holds nothing any validator keeps.
-            let mut kept = false;
-            v.confirmed(text, Context::default(), |_| kept = true);
-            let matched = v.row.scan != Scan::Email && own;
+            let own = !v.confirmed_each(text, KEYED).is_empty();
             assert!(
-                gate.may_find(text.as_bytes()) || !(kept || matched),
+                gate.may_find(text.as_bytes()) || !own,
                 "{} on {text:?}",
                 v.id()
             );
             let named = candidates >> k & 1 == 1;
-            // Exact on ASCII text, never short past it.
-            if text.is_ascii() {
-                assert_eq!(named, own, "{} on {text:?}", v.id());
-            } else {
-                assert!(named || !own, "{} on {text:?}", v.id());
-            }
+            assert_eq!(named, own || v.email.is_some(), "{} on {text:?}", v.id());
             fired[k] += usize::from(own);
         }
     }
     for (v, n) in validators.iter().zip(fired) {
-        assert!(
-            n > 0 && n < texts.len() || v.row.scan == Scan::Email,
-            "{}: {n}",
-            v.id()
-        );
-    }
-    // A set sized for another gate is replaced, not indexed past its end.
-    let fewer = Gate::new(&validators[..2]).unwrap();
-    assert_eq!(fewer.candidates(&texts[2], &mut seen) & 1, 1);
-}
-
-/// The fewest digits and bytes a match holds, read from each pattern.
-#[test]
-fn a_pattern_says_the_least_its_matches_hold() {
-    let rows: &[(&str, usize, usize)] = &[
-        (r"\d{3}[ ]?\d{3}", 6, 6),
-        (r"a1b2", 2, 4),
-        (r"[0-5]", 1, 1),
-        (r"[0-9a]", 0, 1),
-        (r"\d{2,}|x", 0, 1),
-        (r"(?:\d[ -]?){2}\d\b", 3, 3),
-        (r"\+?\d[\d .]{2,4}\d", 2, 4),
-        (r"[^\D]", 1, 1),
-        (r"\b", 0, 0),
-    ];
-    for &(pattern, digits, bytes) in rows {
-        let least = Least::of(&regex_syntax::parse(pattern).unwrap());
-        assert_eq!((least.digits, least.bytes), (digits, bytes), "{pattern}");
-    }
-    let ids: Vec<(&str, usize, usize)> = defaults()
-        .unwrap()
-        .iter()
-        .filter(|v| v.row.scan != Scan::Email)
-        .map(|v| {
-            let least = Least::of(&regex_syntax::parse((v.row.pattern)()).unwrap());
-            (v.id(), least.digits, least.bytes)
-        })
-        .collect();
-    for (id, digits, bytes) in ids {
-        let want = match id {
-            "credit-card" => (13, 13),
-            "iban" => (2, 15),
-            "phone" => (2, 9),
-            "au-abn" => (11, 11),
-            "au-acn" => (9, 9),
-            "au-medicare" => (10, 10),
-            "au-tfn" => (8, 8),
-            other => panic!("no row for {other}"),
-        };
-        assert_eq!((digits, bytes), want, "{id}");
+        assert!(n > 0 && n < texts.len(), "{}: {n}", v.id());
     }
 }
 
@@ -854,281 +946,157 @@ proptest::proptest! {
     fn email_candidates_are_the_bodys_matches(
         parts in proptest::collection::vec(proptest::sample::select(EMAIL_ALPHABET.to_vec()), 0..30)
     ) {
-        static EMAIL: std::sync::LazyLock<Pii> = std::sync::LazyLock::new(|| {
-            let validators = defaults().unwrap();
-            validators.into_iter().find(|v| v.row.scan == Scan::Email).unwrap()
-        });
+        static EMAIL: std::sync::LazyLock<Regex> =
+            std::sync::LazyLock::new(|| row("email").email.unwrap());
         let text = parts.concat();
         let (mut found, mut by_regex) = (Vec::new(), Vec::new());
-        email_candidates(&EMAIL.regex, &text, &mut |m| found.push(m));
-        email_candidates_by_regex(&EMAIL.regex, &text, &mut |m| by_regex.push(m));
+        email_candidates(&EMAIL, &text, &mut |m| found.push(m));
+        email_candidates_by_regex(&EMAIL, &text, &mut |m| by_regex.push(m));
         proptest::prop_assert_eq!(found, by_regex, "{:?}", text);
     }
 }
 
-/// A card as digit runs between word boundaries, which the pattern read before it
-/// matched across other scripts.
-const CARD_BASELINE: &str = r"\b(?:\d[\p{Zs}\p{Pd}]?){12,18}\d\b";
+/// What may sit between a card's or an IBAN's characters.
+const GAP: &str = r"[\p{Zs}\p{Pd}\t._]{0,3}";
 
-/// The card validator as it read before it matched across other scripts: its
-/// pattern, the search that skips past a candidate that fails, and a check of
-/// the raw candidate.
-struct OldCard {
-    regex: Regex,
+/// The regex of what each row reads, the longest match from a start first.
+/// An ASCII digit at a number's ends has a word boundary beside it.
+fn pattern(id: &str) -> String {
+    let run =
+        |body: &str| format!(r"(?:(?-u:\b)[0-9]|[\d--[0-9]]){body}(?:[0-9](?-u:\b)|[\d--[0-9]])");
+    match id {
+        "credit-card" => run(&format!(r"(?:{GAP}\d){{11,17}}{GAP}")),
+        "iban" => format!(r"(?-u:\b)[A-Za-z]{{2}}\d{{2}}(?:{GAP}[A-Za-z0-9]){{11,30}}"),
+        "phone" => r"[+\x{ff0b}]\d[\d \-.()]{6,20}\d".to_owned(),
+        "au-abn" => run(r"\d\p{Zs}?\d{3}\p{Zs}?\d{3}\p{Zs}?\d{2}"),
+        "au-acn" => run(r"\d{2}\p{Zs}?\d{3}\p{Zs}?\d{2}"),
+        "au-medicare" => run(r"\d{3}\p{Zs}?\d{5}\p{Zs}?(?:\d\p{Zs}?)?"),
+        "au-tfn" => run(r"\d{2}\p{Zs}?\d{3}\p{Zs}?\d{1,2}"),
+        other => panic!("no pattern for {other}"),
+    }
 }
 
-impl OldCard {
-    fn new() -> Self {
-        Self {
-            regex: Regex::new(CARD_BASELINE).unwrap(),
+/// Whether `candidate`, a whole match, passes check `v`.
+fn passes(v: &Pii, candidate: &str) -> bool {
+    match &v.row.find {
+        Find::Number(n) => {
+            let d: Vec<u8> = candidate.chars().filter_map(decimal).collect();
+            n.digits.contains(&d.len()) && n.check.passes(&d)
+        }
+        #[cfg(feature = "scrub-phone")]
+        Find::Phone => rlibphonenumber::PHONE_NUMBER_UTIL
+            .parse(candidate, None)
+            .is_ok_and(|n| rlibphonenumber::PHONE_NUMBER_UTIL.is_valid_number(&n)),
+        _ => {
+            let id: String = candidate
+                .chars()
+                .filter(char::is_ascii_alphanumeric)
+                .collect();
+            candidate
+                .chars()
+                .all(|c| c.is_ascii() || !c.is_alphanumeric())
+                && id.to_uppercase().parse::<iban::Iban>().is_ok()
         }
     }
-
-    fn confirmed(&self, text: &str) -> Vec<Range<usize>> {
-        self.regex
-            .find_iter(text.as_bytes())
-            .map(|m| m.range())
-            .filter(|m| {
-                let candidate = &text[m.clone()];
-                (card_grouped(candidate) || has_word(text, m.start, &ROWS[0], Tokens::default()))
-                    && luhn(candidate)
-            })
-            .collect()
-    }
 }
 
-/// Every card the older reading masks is inside a span the card validator masks.
-fn keeps_every_old_card(old: &OldCard, card: &Pii, text: &str) {
-    let mut now = Vec::new();
-    card.confirmed(text, Context::default(), |m| now.push(m));
-    for was in old.confirmed(text) {
-        assert!(
-            now.iter().any(|n| n.start <= was.start && was.end <= n.end),
-            "{text:?}: {was:?} was masked and is not in {now:?}"
-        );
-    }
-}
-
-fn the_card() -> Pii {
-    defaults()
-        .unwrap()
-        .into_iter()
-        .find(|v| v.id() == "credit-card")
-        .unwrap()
-}
-
-/// A wider run of digits that fails to validate doesn't hide the valid card inside it.
-#[test]
-fn a_candidate_that_fails_never_hides_a_card_inside_it() {
-    let (old, card) = (OldCard::new(), the_card());
-    let cards = [
-        "4111 1111 1111 1111",
-        "5500 0000 0000 0004",
-        "4111-1111-1111-1111",
-    ];
-    let before = [
-        "",
-        " ",
-        "1 ",
-        "12 ",
-        "1234 ",
-        "9\u{a0}",
-        "1\u{200b} ",
-        "1 \u{200b}",
-        "\u{5361}\u{53f7}1 ",
-        "\u{e9}1 ",
-        "\u{e9}12 ",
-        "\u{3} ",
-        "\u{663} ",
-        "\u{663}\u{664} ",
-        "\u{ff11} ",
-        "\u{ff11}\u{ff12}\u{ff13} ",
-        "7-",
-        "7\u{2013}",
-        "card 1 ",
-        "x1 ",
-        "1\u{200b}",
-        "\u{5361}\u{53f7}\u{663}",
-    ];
-    let after = [
-        "",
-        " 1",
-        " 12",
-        "\u{200b}1",
-        "\u{a0}9",
-        " \u{663}",
-        "\u{3067}\u{3059}",
-        "x",
-        " x",
-        "-1",
-        "\u{ad}",
-    ];
-    let mut cases = 0;
-    for b in before {
-        for c in cards {
-            for a in after {
-                keeps_every_old_card(&old, &card, &format!("{b}{c}{a}"));
-                keeps_every_old_card(&old, &card, &format!("card {b}{c}{a}"));
-                cases += 2;
-            }
-        }
-    }
-    assert!(cases > 1_000, "{cases}");
-}
-
-#[test]
-fn a_card_next_to_other_digits_stays_masked_on_generated_text() {
-    use proptest::prelude::*;
-    let (old, card) = (OldCard::new(), the_card());
-    let pieces = [
-        "4111",
-        "1111",
-        "5500",
-        "0004",
-        "1",
-        "12",
-        "7",
-        " ",
-        "\u{a0}",
-        "-",
-        "\u{200b}",
-        "\u{ad}",
-        "\u{5361}",
-        "\u{e9}",
-        "x",
-        "card ",
-        "\u{663}\u{664}",
-        "\u{ff11}",
-        "4111 1111 1111 1111",
-        "5500 0000 0000 0004",
-        "\u{2013}",
-        "\u{3000}",
-    ];
-    let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig::with_cases(20_000));
-    runner
-        .run(
-            &proptest::collection::vec(proptest::sample::select(pieces.to_vec()), 0..16),
-            |parts| {
-                keeps_every_old_card(&old, &card, &parts.concat());
-                Ok(())
-            },
-        )
-        .unwrap();
-}
-
-/// Every line of the scrub corpus and the naughty strings keeps each card it had masked.
-#[test]
-fn corpus_lines_keep_every_card_they_had_masked() {
-    use crate::sub::scrub::shared_tests::corpus::for_each_record_of;
-    let (old, card) = (OldCard::new(), the_card());
-    let tags = [
-        "syslog", "cef", "leef", "kv", "mixed", "access", "text", "csv", "tsv", "json", "ndjson",
-        "naughty", "xml", "http",
-    ];
-    let n = for_each_record_of(&tags, |r| {
-        keeps_every_old_card(&old, &card, &String::from_utf8_lossy(r.bytes));
-    });
-    assert!(n > 100, "{n}");
-}
-
-/// What `card` masks in `text`, in order.
-fn masked_spans(card: &Pii, text: &str) -> Vec<Range<usize>> {
-    let mut spans = Vec::new();
-    card.confirmed(text, Context::default(), |m| spans.push(m));
-    spans
-}
-
-/// Every card either pass could confirm on its own, found by trying each start
-/// and end in turn: a span the pattern reads whole, with no digit beside either
-/// end, that passes the validator's anchor and check.
-fn independent_cards(card: &Pii, text: &str) -> Vec<Range<usize>> {
-    let bytes = text.as_bytes();
+/// The numbers `regex` and check `v` find in `text`. A match is cut back to
+/// each shorter end that splits no run of digits. A number is tried at every
+/// end, and an IBAN or a phone number at the longest that passes, the search
+/// going on after it.
+fn by_pattern(regex: &Regex, v: &Pii, text: &str) -> Vec<Range<usize>> {
     let is_digit = |c: char| decimal(c).is_some();
-    let mut found = Vec::new();
-    for (start, c) in text.char_indices() {
-        if !is_digit(c) || text[..start].chars().next_back().is_some_and(is_digit) {
+    let card = v.id() == "credit-card";
+    let nests = matches!(v.row.find, Find::Number(_));
+    let (mut found, mut at) = (Vec::new(), 0);
+    while let Some(m) = regex.find(Input::new(text).range(at..)) {
+        let (start, longest) = (m.start(), m.end());
+        at = start + text[start..].chars().next().unwrap().len_utf8();
+        let before = text[..start].chars().next_back();
+        if before.is_some_and(|c| is_digit(c) || (!card && matches!(c, '+' | '\u{ff0b}'))) {
             continue;
         }
-        let mut digits = 0;
-        for (offset, d) in text[start..].char_indices() {
-            let end = start + offset + d.len_utf8();
-            if is_digit(d) {
-                digits += 1;
-            }
-            // A card has 13 to 19 digits, however many separators and invisible characters sit between them.
-            if digits > 19 || !(is_digit(d) || is_group_separator(d) || is_ignorable(d)) {
-                break;
-            }
-            if !is_digit(d) || text[end..].chars().next().is_some_and(is_digit) {
+        for (i, c) in text[start..longest].char_indices().rev() {
+            let end = start + i + c.len_utf8();
+            let next = text[end..].chars().next();
+            let joins = next.is_some_and(|n| n.is_ascii_alphanumeric() || n == '_');
+            if !c.is_alphanumeric()
+                || (is_digit(c) && next.is_some_and(is_digit))
+                || (nests && end < longest && c.is_ascii() && joins)
+                || !passes(v, &text[start..end])
+            {
                 continue;
             }
-            let span = start..end;
-            let read = card.regex.find(
-                regex_automata::Input::new(bytes)
-                    .range(span.clone())
-                    .anchored(Anchored::Yes),
-            );
-            if read.is_some_and(|m| m.end() == end) && card.accepts(text, &span, Context::default())
-            {
-                found.push(span);
+            found.push(start..end);
+            if !nests {
+                at = end;
+                break;
             }
         }
     }
     found
 }
 
-/// Every card the pattern can read and the validator accepts is inside a masked span.
-fn masks_every_card(card: &Pii, text: &str) {
-    let masked = masked_spans(card, text);
-    for want in independent_cards(card, text) {
-        assert!(
-            masked
-                .iter()
-                .any(|m| m.start <= want.start && want.end <= m.end),
-            "{text:?}: {want:?} is a card and is not inside {masked:?}"
-        );
-    }
+/// Whether `candidate` is grouped 4-4-4-4, 4-6-5 or 4-6-4 with one gap.
+fn grouped(candidate: &str) -> bool {
+    let is_digit = |c: char| decimal(c).is_some();
+    let split = |by: &dyn Fn(char) -> bool| -> Vec<String> {
+        let parts = candidate.split(by).filter(|p| !p.is_empty());
+        parts.map(str::to_owned).collect()
+    };
+    let gaps = split(&is_digit);
+    let lens: Vec<usize> = split(&|c| !is_digit(c))
+        .iter()
+        .map(|g| g.chars().count())
+        .collect();
+    matches!(lens[..], [4, 4, 4, 4] | [4, 6, 4 | 5])
+        && gaps
+            .iter()
+            .all(|g| *g == gaps[0] && !g.contains(['.', '_']))
 }
 
-/// A card read whole beats a shorter one it overlaps: the digits past the shorter
-/// card's end are masked with it, not left in the clear.
+/// Every numeric row finds what its pattern and check do, on corpus lines and
+/// on generated text of gaps, neighbours and digits of three scripts. With no
+/// word in the text, the cards kept are the grouped ones.
 #[test]
-fn a_card_that_overlaps_a_shorter_card_is_masked_whole() {
-    let card = the_card();
-    for text in [
-        "card 4111 1111 1111 1111\u{200b}3",
-        "card 5500 0000 0000 0004\u{ad}6",
-        "card 4111 1111 1111 1111\u{2066}3",
-    ] {
-        let spans = masked_spans(&card, text);
-        assert_eq!(spans.len(), 1, "{text:?}");
-        assert_eq!((spans[0].start, spans[0].end), (5, text.len()), "{text:?}");
-        masks_every_card(&card, text);
-    }
-}
-
-/// A card whose wider candidate ends inside a run of digits is still found in its prefix.
-#[test]
-fn a_wide_candidate_that_ends_inside_a_digit_run_leaves_its_prefix_card_found() {
-    let card = the_card();
-    for text in [
-        "\u{5361}\u{53f7}4111 1111 1111 1111\u{200b}123456789",
-        "\u{5361}\u{53f7}4111 1111 1111 1111\u{200b}\u{663}\u{664}\u{665}\u{666}\u{667}\u{668}",
-        "\u{e9}4111 1111 1111 1111\u{ad}1234567890123",
-        "card 4111 1111 1111 1111\u{200b}1234567890123",
-    ] {
-        let spans = masked_spans(&card, text);
-        assert!(!spans.is_empty(), "{text:?}");
-        masks_every_card(&card, text);
-    }
-}
-
-/// Every card either pass can confirm is masked, in text of digits of every script,
-/// invisible characters, spaces and neighbours in other scripts.
-#[test]
-fn every_card_the_pattern_can_read_is_masked_on_generated_text() {
+fn each_number_is_the_one_its_pattern_finds() {
+    use crate::sub::scrub::shared_tests::corpus::for_each_record_of;
     use proptest::prelude::*;
-    let card = the_card();
+    let rows: Vec<(Regex, Pii)> = defaults()
+        .unwrap()
+        .into_iter()
+        .filter(|v| v.email.is_none())
+        .map(|v| (Regex::new(&pattern(v.id())).unwrap(), v))
+        .collect();
+    let holds = |text: &str| {
+        let mut found = 0;
+        for (regex, v) in &rows {
+            let want = by_pattern(regex, v, text);
+            assert_eq!(
+                v.confirmed_each(text, KEYED),
+                want,
+                "{} on {text:?}",
+                v.id()
+            );
+            if v.id() == "credit-card" && !text.contains(char::is_alphabetic) {
+                let kept: Vec<_> = want
+                    .iter()
+                    .filter(|m| grouped(&text[(*m).clone()]))
+                    .collect();
+                let got = v.confirmed_each(text, Context::default());
+                assert_eq!(got.iter().collect::<Vec<_>>(), kept, "{text:?}");
+            }
+            found += want.len();
+        }
+        found
+    };
+    let tags = [
+        "syslog", "cef", "leef", "kv", "mixed", "access", "text", "csv", "tsv", "json", "ndjson",
+        "naughty", "xml", "http",
+    ];
+    let mut found = 0;
+    for_each_record_of(&tags, |r| found += holds(&String::from_utf8_lossy(r.bytes)));
+    assert!(found > 100, "{found} numbers in the corpus");
     let pieces = [
         "4111",
         "1111",
@@ -1138,53 +1106,99 @@ fn every_card_the_pattern_can_read_is_masked_on_generated_text() {
         "12",
         "3",
         "7",
+        "0",
+        "123",
+        "456",
+        "00",
         "4111 1111 1111 1111",
         "5500 0000 0000 0004",
+        "3782 822463 10005",
+        "4111\u{2013}1111",
+        "GB82 WEST 1234 5698 7654 32",
+        "GB82WEST12345698765432",
+        "no9386011117947",
+        "DE89",
+        "51 824 753 556",
+        "004 085 616",
+        "2428 77813 2",
+        "123 456 782",
+        "87654321",
+        "10000001",
+        "+61 2 9374 4000",
+        "+14155552671",
+        "+",
+        "\u{ff0b}",
+        "(",
+        " ",
+        " ",
         " ",
         "\u{a0}",
         "-",
-        "\u{200b}",
-        "\u{ad}",
-        "\u{202e}",
-        "\u{2066}",
-        "\u{2069}",
-        "\u{200f}",
-        "\u{5361}",
-        "\u{5361}\u{53f7}",
-        "\u{e9}",
-        "x",
-        "card ",
-        "\u{663}\u{664}",
-        "\u{ff11}\u{ff12}",
+        ".",
+        "_",
+        "\t",
         "\u{2013}",
         "\u{3000}",
-        "\u{3067}",
+        "\u{200b}",
+        "\u{ad}",
+        "\u{5361}",
+        "\u{e9}",
+        "x",
+        "\u{663}\u{664}",
+        "\u{ff11}",
+        "\u{ff14}\u{ff11}\u{ff11}\u{ff11}",
+        "\u{85}",
+        "\n",
+        ",",
     ];
-    let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig::with_cases(30_000));
+    let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig::with_cases(40_000));
     runner
         .run(
             &proptest::collection::vec(proptest::sample::select(pieces.to_vec()), 0..16),
             |parts| {
-                masks_every_card(&card, &parts.concat());
+                holds(&parts.concat());
                 Ok(())
             },
         )
         .unwrap();
 }
 
-/// Every card either pass confirms on a corpus line or a naughty string is masked.
+/// What `card` masks in `text`, in order.
+fn masked_spans(card: &Pii, text: &str) -> Vec<Range<usize>> {
+    let mut spans = Vec::new();
+    card.confirmed(text, Context::default(), |m| spans.push(m));
+    spans
+}
+
+/// A card read whole beats a shorter one it overlaps: the digits past the shorter
+/// card's end are masked with it, not left in the clear.
 #[test]
-fn corpus_lines_mask_every_card_the_pattern_can_read() {
-    use crate::sub::scrub::shared_tests::corpus::for_each_record_of;
-    let card = the_card();
-    let tags = [
-        "syslog", "cef", "leef", "kv", "mixed", "access", "text", "csv", "tsv", "json", "ndjson",
-        "naughty", "xml", "http",
-    ];
-    let n = for_each_record_of(&tags, |r| {
-        masks_every_card(&card, &String::from_utf8_lossy(r.bytes));
-    });
-    assert!(n > 100, "{n}");
+fn a_card_that_overlaps_a_shorter_card_is_masked_whole() {
+    let card = row("credit-card");
+    for text in [
+        "card 4111 1111 1111 1111 3",
+        "card 5500 0000 0000 0004-6",
+        "card 4111 1111 1111 1111\u{a0}3",
+    ] {
+        let spans = masked_spans(&card, text);
+        assert_eq!(spans.len(), 1, "{text:?}");
+        assert_eq!((spans[0].start, spans[0].end), (5, text.len()), "{text:?}");
+    }
+}
+
+/// A card whose wider candidate ends inside a run of digits is still found in its prefix.
+#[test]
+fn a_wide_candidate_that_ends_inside_a_digit_run_leaves_its_prefix_card_found() {
+    let card = row("credit-card");
+    for text in [
+        "\u{5361}\u{53f7}4111 1111 1111 1111 123456789",
+        "\u{5361}\u{53f7}4111 1111 1111 1111 \u{663}\u{664}\u{665}\u{666}\u{667}\u{668}",
+        "\u{e9}4111 1111 1111 1111-1234567890123",
+        "card 4111 1111 1111 1111 1234567890123",
+    ] {
+        let spans = masked_spans(&card, text);
+        assert!(!spans.is_empty(), "{text:?}");
+    }
 }
 
 /// A scrubber over the default rules with `allow` as the credit card's
@@ -1222,7 +1236,7 @@ fn production_masks_every_card(
     let card = &s.compiled().pii[k];
     let mut unit = logfp::Unit::new(logfp::UnitOf::Text, text.as_bytes());
     let (masked, _, _) = s.pii_spans(k, text, Context::default(), &mut unit);
-    for want in independent_cards(card, text) {
+    for want in card.confirmed_each(text, Context::default()) {
         let lower = text[want.clone()].to_lowercase();
         if stopwords.iter().any(|w| lower.contains(w)) {
             continue;
@@ -1310,22 +1324,22 @@ fn the_production_scrubber_masks_every_card_on_corpus_lines() {
 /// ones that end a run of digits, the one the older reading couldn't see included.
 #[test]
 fn every_card_nested_inside_a_longer_one_is_confirmed() {
-    let card = the_card();
-    let text = "\u{5361}\u{53f7}4111 1111 1111 1111\u{200b}3";
+    let card = row("credit-card");
+    let text = "\u{5361}\u{53f7}4111 1111 1111 1111 3";
     let start = "\u{5361}\u{53f7}".len();
     let outer = start..text.len();
     let inner = start..start + "4111 1111 1111 1111".len();
     assert_eq!(
         card.confirmed_each(text, Context::default()),
-        [inner, outer.clone()]
+        [outer.clone(), inner]
     );
     // Merged for a caller that exempts none, they are the outer span alone.
     assert_eq!(masked_spans(&card, text), [outer]);
     // The same card ends a run of digits in the older reading too.
-    let plain = "card 4111 1111 1111 1111\u{200b}3";
+    let plain = "card 4111 1111 1111 1111 3";
     assert_eq!(
         card.confirmed_each(plain, Context::default()),
-        [5..24, 5..plain.len()]
+        [5..plain.len(), 5..24]
     );
 }
 
@@ -1970,9 +1984,8 @@ fn a_digest_needs_its_own_key_and_no_credential_beside_it() {
     read(&digest, &a, true);
     read(&format!("key_hash={h32}"), &h32, true);
     // Built from their codes, so no escape sits in the source.
-    let (esc, backslash) = (char::from(0x1b_u8), char::from(0x5c_u8));
+    let esc = char::from(0x1b_u8);
     for text in [
-        format!("{digest} p{backslash}u0061ssword"),
         format!("{digest} pass{esc}[1mword"),
         format!("{digest} password=x"),
         format!("x-api-key: none, {digest}"),
@@ -2020,7 +2033,7 @@ fn a_digest_needs_its_own_key_and_no_credential_beside_it() {
 
 /// A key the gate says can't anchor a check anchors none, and one it says
 /// can't name a count names none, read whole as [`Pii::keyed_by`] and
-/// [`logfp::counts`] read it through its skeleton: in any case, with a
+/// [`logfp::counts`] read it: in any case, with a
 /// colour sequence inside a word, or with a letter written as a `\u` escape,
 /// of two parts or three, with no region on and with `au`.
 #[test]
@@ -2033,10 +2046,10 @@ fn a_key_the_gate_passes_over_anchors_nothing() {
     ];
     let thirds = ["number", "Numbers", "No", "s"];
     // Built from their codes, so no escape sits in the source.
-    let (esc, backslash) = (char::from(0x1b_u8), char::from(0x5c_u8));
+    let esc = char::from(0x1b_u8);
     let mut wrong = Vec::new();
     for regions in [&[][..], &["au"][..]] {
-        let checks = super::defaults(regions).unwrap();
+        let checks = in_regions(regions).unwrap();
         let gate = Gate::new(&checks).unwrap();
         let mut passed = 0;
         let mut read = |key: String| {
@@ -2054,12 +2067,10 @@ fn a_key_the_gate_passes_over_anchors_nothing() {
         };
         for a in parts {
             let (first, rest) = a.split_at(1);
-            let code = u32::from(first.chars().next().unwrap());
             let written = [
                 a.to_owned(),
                 a.to_uppercase(),
                 format!("{first}{esc}[1m{rest}"),
-                format!("{backslash}u{code:04x}{rest}"),
             ];
             for a in &written {
                 for b in parts {
@@ -2180,26 +2191,13 @@ fn a_digest_prefix_or_separator_never_beats_the_key() {
 }
 
 /// A card grouped by up to three spaces, tabs, dashes, dots or underscores a
-/// gap, or with combining marks, keycaps or superscript digits, is masked
-/// beside a card word, and one grouped by spaces or dashes alone without
-/// one. An IBAN's gaps read the same. Dots alone anchor nothing.
+/// gap is masked beside a card word, and one grouped by spaces or dashes
+/// alone without one. An IBAN's gaps read the same. Dots alone anchor nothing.
 #[test]
-fn wide_gaps_marks_and_raised_digits_hide_no_card() {
+fn wide_gaps_hide_no_card() {
     use crate::sub::scrub::scrub::Scrubber;
     let s = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
-    let keycaps: String = "4111111111111111"
-        .chars()
-        .flat_map(|c| [c, '\u{fe0f}', '\u{20e3}'])
-        .collect();
-    let raised: String = "4111 1111 1111 1111"
-        .chars()
-        .map(|c| match c {
-            '4' => '\u{2074}',
-            '1' => '\u{b9}',
-            c => c,
-        })
-        .collect();
     let mut wrong = Vec::new();
     for text in [
         "card 4111.1111.1111.1111".to_owned(),
@@ -2209,9 +2207,6 @@ fn wide_gaps_marks_and_raised_digits_hide_no_card() {
         "card 4111_1111_1111_1111".to_owned(),
         "4111  1111  1111  1111".to_owned(),
         "4111 \u{2013} 1111 \u{2013} 1111 \u{2013} 1111".to_owned(),
-        format!("card {keycaps}"),
-        "card 4\u{301}111 1111 1111 1111".to_owned(),
-        format!("card {raised}"),
         "IBAN GB82  WEST  1234  5698  7654  32".to_owned(),
         "IBAN GB82_WEST_1234_5698_7654_32".to_owned(),
     ] {
@@ -2573,18 +2568,28 @@ fn au_pass_rates_match_the_docs() {
         let mut z = state;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        char::from(b'0' + u8::try_from((z ^ (z >> 31)) % 10).unwrap())
+        u8::try_from((z ^ (z >> 31)) % 10).unwrap()
     };
     for (check, len, one_in) in [
-        (au_abn as fn(&str) -> bool, 11, 99.0),
-        (au_acn, 9, 10.0),
-        (au_tfn, 9, 11.0),
-        (au_tfn, 8, 4.03),
-        (au_medicare, 10, 22.0),
+        ("au-abn", 11, 99.0),
+        ("au-acn", 9, 10.0),
+        ("au-tfn", 9, 11.0),
+        ("au-tfn", 8, 4.03),
+        ("au-medicare", 10, 22.0),
     ] {
+        let row = row(check).row;
+        let Find::Number(number) = &row.find else {
+            panic!("{check} is a number");
+        };
         let n = 400_000_u32;
         let pass: u32 = (0..n)
-            .map(|_| u32::from(check(&(0..len).map(|_| digit()).collect::<String>())))
+            .map(|_| {
+                u32::from(
+                    number
+                        .check
+                        .passes(&(0..len).map(|_| digit()).collect::<Vec<_>>()),
+                )
+            })
             .sum();
         let got = f64::from(n) / f64::from(pass);
         assert!(

@@ -60,6 +60,47 @@ const fn step(n: u64, word: &[u8; 8]) -> Option<u64> {
     Some(n * 100_000_000 + value(lanes))
 }
 
+/// `n` shifted left by the digits of `rest` and those digits added, or `None` for a byte that
+/// isn't one.
+#[inline(always)]
+fn bytes(mut n: u64, rest: &[u8]) -> Option<u64> {
+    for &byte in rest {
+        let digit = byte.wrapping_sub(b'0');
+        if digit > 9 {
+            return None;
+        }
+        n = n * 10 + u64::from(digit);
+    }
+    Some(n)
+}
+
+/// The number `text` spells with an optional sign, or `None` for any other
+/// text and for more than 18 digits, which may pass `i64`.
+#[inline]
+#[must_use]
+pub fn signed(text: &[u8]) -> Option<i64> {
+    if matches!(text.len(), 1..8)
+        && let Some(n) = bytes(0, text)
+    {
+        return Some(n.cast_signed());
+    }
+    signed_or_long(text)
+}
+
+/// [`signed`] for any text, out of line as the word constants take registers its caller would save.
+#[inline(never)]
+fn signed_or_long(text: &[u8]) -> Option<i64> {
+    let (negative, digits) = match text {
+        [b'-', digits @ ..] => (true, digits),
+        [b'+', digits @ ..] | digits => (false, digits),
+    };
+    if digits.len() >= MAX_DIGITS {
+        return None;
+    }
+    let n = read(digits)?.cast_signed();
+    Some(if negative { -n } else { n })
+}
+
 /// The number `digits` spells, or `None` for no digits, a byte that isn't an
 /// ASCII digit, or more than [`MAX_DIGITS`] of them.
 #[inline(always)]
@@ -79,12 +120,5 @@ pub fn read(digits: &[u8]) -> Option<u64> {
             rest = after;
         }
     }
-    for &byte in rest {
-        let digit = byte.wrapping_sub(b'0');
-        if digit > 9 {
-            return None;
-        }
-        n = n * 10 + u64::from(digit);
-    }
-    Some(n)
+    bytes(n, rest)
 }

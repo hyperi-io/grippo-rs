@@ -27,7 +27,7 @@ use regex_automata::nfa::thompson::{self, WhichCaptures};
 use regex_automata::util::look::LookMatcher;
 use regex_automata::util::prefilter::Prefilter;
 use regex_automata::util::syntax;
-use regex_automata::{Anchored, Input, MatchKind, hybrid, meta};
+use regex_automata::{Anchored, Input, MatchError, MatchKind, hybrid, meta};
 use regex_syntax::hir::literal::{ExtractKind, Extractor, Seq};
 use regex_syntax::hir::{Hir, HirKind, Look, Properties};
 use std::borrow::Borrow;
@@ -45,11 +45,6 @@ pub struct Direct {
     span: usize,
 }
 
-/// The lazy DFA quit or gave up on a search, and the regex's own search has
-/// the answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GaveUp;
-
 /// The patterns and settings a `meta::Regex` was built from, to build its
 /// lazy DFA pair from.
 #[derive(Debug, Clone)]
@@ -61,7 +56,7 @@ pub struct DirectPlan {
 
 impl Direct {
     /// `regexes` built as one `meta::Regex` with `syntax` and `config` on
-    /// `floor`, the DFAs above it deferred to an [`Upgrade`], and the plan for
+    /// `floor`, the DFAs above it deferred, and the plan for
     /// its pair. No plan where meta's own search is the better call: meta is
     /// accelerated, matches other than leftmost-first, or runs with captures
     /// off, where its search finds nothing, and none on the NFA floor, which
@@ -79,9 +74,15 @@ impl Direct {
         match syntax::parse_many_with(regexes, &syntax) {
             Ok(hirs) => Self::meta_parsed(regexes, &hirs, syntax, config, floor),
             // meta's own build names the pattern and the error.
-            Err(_) => Err(meta(regexes, syntax, config)
+            Err(_) => Err(meta::Builder::new()
+                .configure(config)
+                .syntax(syntax)
+                .build_many(regexes)
                 .err()
-                .unwrap_or_else(|| unreachable!("invariant: meta parses as parse_many_with"))),
+                .map_or_else(
+                    || unreachable!("invariant: meta parses as parse_many_with"),
+                    Box::new,
+                )),
         }
     }
 
@@ -149,13 +150,14 @@ impl Direct {
     ///
     /// # Errors
     ///
-    /// [`GaveUp`] where a pass quit or gave up.
+    /// Where the text holds what a pass can't read, or its states outgrow the
+    /// cache. The regex's own search has the answer.
     #[inline(always)]
     #[allow(
         clippy::inline_always,
         reason = "with #[inline] it stayed a call beside its caller's frame"
     )]
-    pub fn find(&self, h: &[u8]) -> Result<Option<(usize, usize, usize)>, GaveUp> {
+    pub fn find(&self, h: &[u8]) -> Result<Option<(usize, usize, usize)>, MatchError> {
         if h.len().wrapping_sub(self.min) > self.span {
             // Unmarked, this exit pushes the forward pass's calls out of line.
             std::hint::cold_path();
@@ -167,12 +169,7 @@ impl Direct {
         // LLVM keeps that closure out of line.
         let mut cache = self.pool.get(|| self.pair.create_cache());
         let (fwd, rev) = cache.as_parts_mut();
-        let Some(end) = self
-            .pair
-            .forward()
-            .try_search_fwd(fwd, &Input::new(h))
-            .map_err(|_| GaveUp)?
-        else {
+        let Some(end) = self.pair.forward().try_search_fwd(fwd, &Input::new(h))? else {
             return Ok(None);
         };
         let pid = end.pattern().as_usize();
@@ -182,10 +179,35 @@ impl Direct {
             return Ok(Some((pid, 0, 0)));
         }
         let back = Input::new(h).range(..end.offset()).anchored(Anchored::Yes);
-        match self.pair.reverse().try_search_rev(rev, &back) {
-            Ok(Some(start)) => Ok(Some((pid, start.offset(), end.offset()))),
-            _ => Err(GaveUp),
+        let start = self.pair.reverse().try_search_rev(rev, &back)?;
+        let start = start.ok_or_else(|| MatchError::quit(0, end.offset()))?;
+        Ok(Some((pid, start.offset(), end.offset())))
+    }
+
+    /// Whether `h` holds a match.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::find`].
+    pub(super) fn is_match(&self, h: &[u8]) -> Result<bool, MatchError> {
+        if h.len().wrapping_sub(self.min) > self.span {
+            return Ok(false);
         }
+        let mut cache = self.pool.get(|| self.pair.create_cache());
+        let (fwd, _) = cache.as_parts_mut();
+        let input = Input::new(h).earliest(true);
+        Ok(self.pair.forward().try_search_fwd(fwd, &input)?.is_some())
+    }
+
+    /// Empties the cache this thread's next search takes.
+    pub(super) fn clear(&self) {
+        let mut cache = self.pool.get(|| self.pair.create_cache());
+        cache.reset(&self.pair);
+    }
+
+    /// The pair, to search on a cache the caller holds.
+    pub(crate) const fn pair(&self) -> &hybrid::regex::Regex {
+        &self.pair
     }
 }
 
@@ -195,8 +217,12 @@ impl DirectPlan {
     /// step fails.
     #[must_use]
     pub fn build(&self) -> Option<Direct> {
-        let config = &self.config;
         let hirs = syntax::parse_many_with(&self.regexes, &self.syntax).ok()?;
+        Self::build_parsed(&hirs, &self.config)
+    }
+
+    /// [`Self::build`] for `hirs` with `config`.
+    pub(super) fn build_parsed(hirs: &[Hir], config: &meta::Config) -> Option<Direct> {
         // As regex-automata 0.4.19 src/meta/strategy.rs picks meta's prefilter.
         let anchored = hirs
             .iter()
@@ -206,8 +232,8 @@ impl DirectPlan {
         } else if let Some(pre) = config.get_prefilter() {
             Some(pre.clone())
         } else if config.get_auto_prefilter() {
-            let prefixes = prefixes(&hirs);
-            if literals_alone(&hirs, &prefixes) {
+            let prefixes = prefixes(hirs);
+            if literals_alone(hirs, &prefixes) {
                 return None;
             }
             prefixes
@@ -227,7 +253,7 @@ impl DirectPlan {
             .look_matcher(look);
         let forward = thompson::Compiler::new()
             .configure(thompson.clone())
-            .build_many_from_hir(&hirs)
+            .build_many_from_hir(hirs)
             .ok()?;
         // As src/meta/wrappers.rs `DFAEngine::new`: no limit tries a dense DFA.
         let dense = config.get_dfa()
@@ -239,7 +265,7 @@ impl DirectPlan {
         }
         let reverse = thompson::Compiler::new()
             .configure(thompson.which_captures(WhichCaptures::None).reverse(true))
-            .build_many_from_hir(&hirs)
+            .build_many_from_hir(hirs)
             .ok()?;
         // As src/meta/wrappers.rs builds meta's pair.
         let dfa = hybrid::dfa::Config::new()
@@ -279,19 +305,6 @@ impl DirectPlan {
             span: max - min,
         })
     }
-}
-
-/// `regexes` as one `meta::Regex`, parsed with `syntax`.
-fn meta<P: AsRef<str>>(
-    regexes: &[P],
-    syntax: syntax::Config,
-    config: meta::Config,
-) -> Result<meta::Regex, Box<meta::BuildError>> {
-    meta::Builder::new()
-        .configure(config)
-        .syntax(syntax)
-        .build_many(regexes)
-        .map_err(Box::new)
 }
 
 /// The prefix literals meta's prefilter is built from, as regex-automata
@@ -351,7 +364,7 @@ mod tests {
                 .map(|m| (m.pattern().as_usize(), m.start(), m.end()));
             match direct.find(h) {
                 Ok(got) => assert_eq!(got, want, "{name} on {:?}", String::from_utf8_lossy(h)),
-                Err(GaveUp) => gave_up += 1,
+                Err(_) => gave_up += 1,
             }
             found += usize::from(want.is_some());
         }

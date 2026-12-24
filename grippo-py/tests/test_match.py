@@ -74,6 +74,7 @@ def test_a_pattern_the_engine_refuses_says_why(pattern: str, why: str) -> None:
         ("AKIA", "Literal"),
         ("AKIA|ghp_|sk_live_", "LiteralSet"),
         (r"\w+@\w+", "Regex"),
+        (r"\berror\b", "Regex"),
     ],
 )
 def test_a_matcher_names_the_check_it_runs(pattern: str, tier: str) -> None:
@@ -215,7 +216,7 @@ def test_matches_lowers_only_where_the_caller_allows_regex() -> None:
     text = 'host.matches("^prod-.*$")'
     with pytest.raises(Refusal) as caught:
         Program.compile(text)
-    assert caught.value.span == (0, len(text))
+    assert text[slice(*caught.value.span)] == "matches"
     assert "allow_regex" in caught.value.why
     program = Program.compile(text, allow_regex=True)
     assert program.explain() == 'matches(host, "^prod-.*$")'

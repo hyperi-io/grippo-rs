@@ -30,7 +30,7 @@ pub enum Case {
 pub enum SuffixKind {
     /// The ICANN section: `com`, `co.uk`, `in-addr.arpa`.
     Icann,
-    /// The private section: `amazonaws.com`, `akamaized.net`.
+    /// The private section: `s3.amazonaws.com`, `akamaized.net`.
     Private,
     /// Not on the list: the last label stands as the suffix.
     Unlisted,

@@ -18,14 +18,34 @@ import ipaddress
 import json
 import math
 import re
+import string
 import threading
 import urllib.parse
+from configparser import ConfigParser
 from typing import Any
 
 import pytest
 from _corpus import CORPUS, committed_files
-from grippo import _detached_calls, convert, domain, html, ip, ua, uri, windows
-from grippo.text import escape_line_breaks
+from grippo import (
+    _detached_calls,
+    convert,
+    domain,
+    html,
+    ip,
+    ua,
+    uri,
+    windows,
+)
+from grippo.text import (
+    collapse_whitespace,
+    escape_line_breaks,
+    expand_vars,
+    name_words,
+    to_camel_case,
+    to_kebab_case,
+    to_pascal_case,
+    to_snake_case,
+)
 from grippo.uri import java, percent, whatwg
 from grippo.windows import powershell
 from hypothesis import given, settings
@@ -172,6 +192,18 @@ def test_parse_bool(syntax: str, text: str, want: bool | None) -> None:
         assert convert.parse_bool(text, syntax=syntax) is want
 
 
+@pytest.mark.parametrize(("word", "want"), ConfigParser.BOOLEAN_STATES.items())
+def test_parse_bool_words_are_configparsers(word: str, want: bool) -> None:
+    for text in (word, word.upper(), f" {word.title()}\n"):
+        assert convert.parse_bool_words(text) is want
+
+
+@pytest.mark.parametrize("text", ["", "y", "t", "enabled", "01", "\uff11", "yes no"])
+def test_parse_bool_words_refuses_other_text(text: str) -> None:
+    with pytest.raises(convert.ConvertError, match="true or false"):
+        convert.parse_bool_words(text)
+
+
 IP_ROWS = [
     ("rust", "  10.0.0.1 ", ("10.0.0.1", "10.0.0.1")),
     ("rust", "::1", ("::1", "::1")),
@@ -208,6 +240,11 @@ VALUE_ROWS: list[tuple[str, Any, Any]] = [
     ("to_int", "x", "not_integer"),
     ("to_int", 2**63, "out_of_range"),
     ("to_int", 2**64, "out_of_range"),
+    ("to_float", 2**64, 2.0**64),
+    ("to_float", -(10**30), -1e30),
+    ("to_float", 10**400, "out_of_range"),
+    ("to_bool", 2**64, "not_boolean"),
+    ("to_ip", -(2**64), "not_ip"),
     ("to_float", 3, 3.0),
     ("to_float", 1.25, 1.25),
     ("to_float", "1e2", 100.0),
@@ -940,6 +977,23 @@ def test_network_argument_types() -> None:
         ip.IpNetwork("10.0.0.0", 33)
     with pytest.raises(ValueError, match="0 to 255"):
         ip.IpNetwork("10.0.0.0", -1)
+    with pytest.raises(ip.IpNetworkError):
+        ip.IpNetwork.parse("\ud800/24")
+
+
+class Shown(ipaddress.IPv4Address):
+    """An address that prints as another one."""
+
+    def __str__(self) -> str:
+        return "127.0.0.1"
+
+
+def test_an_address_object_is_its_bytes_and_not_what_it_prints() -> None:
+    outside, scoped = Shown("192.0.2.1"), ipaddress.IPv6Address("fe80::1%eth0")
+    assert not ip.IpNetwork.parse("127.0.0.0/8").contains(outside)
+    assert not ip.IpSet(["loopback"]).contains(outside)
+    assert ip.IpNetwork.parse("fe80::/10").contains(scoped)
+    assert ip.IpSet(["fe80::/10"]).contains(scoped)
 
 
 SET_ROWS = [
@@ -1137,3 +1191,74 @@ def test_lone_surrogates_read_as_replacement_characters() -> None:
     assert windows.argv("a \ud800 b") == [(0, 1), (2, 3), (4, 5)]
     assert uri.split("x:\ud800?q")[4] == "\ufffd"
     assert html.strip_html("<b>\ud800</b>") == "\ufffd"
+    # So does a text the call has nothing else to change in.
+    assert html.strip_html("\ud800") == "\ufffd"
+    assert uri.percent.decode("\ud800", "uri") == "\ufffd"
+    assert collapse_whitespace("\ud800") == "\ufffd"
+
+
+# ----------------------------------------------------------- white space, variables
+
+
+def real_lines() -> list[str]:
+    """Return the lines of the templates, commands, prose and odd strings of the corpus."""
+    found: list[str] = []
+    for entry in committed_files(
+        ["env-templates", "commands", "prose", "naughty", "names"]
+    ):
+        found.extend(entry.texts())
+    assert len(found) > 1_000
+    return found
+
+
+def test_collapse_whitespace_reads_as_split_and_join() -> None:
+    # str.split takes these four as well.
+    more = re.compile("[\x1c-\x1f]")
+    for line in real_lines():
+        have = collapse_whitespace(line)
+        if not more.search(line):
+            assert have == " ".join(line.split()), line
+        assert (have is line) == (have == line)
+    assert collapse_whitespace(" a\x1cb\u3000 ") == "a\x1cb"
+    spaces = [c for c in map(chr, range(0x110000)) if c.isspace()]
+    kept = [c for c in spaces if collapse_whitespace(f"a{c}b") != "a b"]
+    assert kept == ["\x1c", "\x1d", "\x1e", "\x1f"]
+
+
+def test_expand_vars_reads_as_string_template() -> None:
+    values = {
+        name: f"<{name}>" for name in ("BAR", "A", "AWS", "b", "DomainNetBiosName")
+    }
+    names: list[str] = []
+    for line in real_lines():
+        have = expand_vars(line, values.get)
+        assert have == string.Template(line).safe_substitute(values), line
+        assert (have is line) == (have == line)
+        expand_vars(line, names.append)
+    assert len(names) > 100
+    assert {"AWS::Region", "NOTSET-", "BAR"} <= set(names)
+
+
+def test_names_read_as_the_two_regexes_read_them() -> None:
+    """The recipe takes a word at each case turn, as grippo does, and joins with `_`."""
+    head, tail = re.compile(r"([A-Z]+)([A-Z][a-z])"), re.compile(r"([a-z0-9])([A-Z])")
+    lines = [t for e in committed_files(["audit-json"]) for t in e.texts()]
+    names = {n for t in lines for n in re.findall(r'"([A-Za-z]+)"', t)}
+    assert len(names) > 200
+    for name in names:
+        want = tail.sub(r"\1_\2", head.sub(r"\1_\2", name)).lower()
+        words = want.split("_")
+        assert to_snake_case(name) == want
+        assert to_kebab_case(name) == want.replace("_", "-")
+        assert to_pascal_case(name) == "".join(w.capitalize() for w in words)
+        assert to_camel_case(want) == words[0] + "".join(map(str.capitalize, words[1:]))
+        assert [w.lower() for w in name_words(name)] == words
+    kept = "user_id2"
+    assert to_snake_case(kept) is kept
+
+
+def test_expand_vars_raises_what_the_function_raises() -> None:
+    with pytest.raises(ZeroDivisionError):
+        expand_vars("$A $B", lambda name: str(1 // (name != "A")))
+    with pytest.raises(TypeError):
+        expand_vars("$A", lambda name: 5)  # type: ignore[arg-type, return-value]

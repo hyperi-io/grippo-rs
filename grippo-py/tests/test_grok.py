@@ -242,6 +242,12 @@ def test_a_typed_capture_is_the_python_type_its_suffix_names(
     assert parser.parse(line.encode()) == expected
 
 
+@pytest.mark.parametrize("text", ["1_2", " 12 ", "\u0661\u0662", "1_" + "0" * 30, "+"])
+def test_an_int_is_a_sign_and_digits_as_grok_reads_one(text: str) -> None:
+    # `int` itself takes all but the last.
+    assert Grok("grok:n", "^%{DATA:n:int}$").parse(text) == {"n": text}
+
+
 def test_a_float_that_isnt_a_number_stays_text() -> None:
     parser = Grok("grok:f", "%{DATA:f:float}$")
     assert parser.parse("abc") == {"f": "abc"}
@@ -427,6 +433,13 @@ def test_a_parser_that_cant_be_built_raises(
         Grok(args.pop("name"), args.pop("patterns"), **args)
 
 
+def test_a_version_is_read_without_its_v() -> None:
+    parser = Grok("g", "^%{WORD:app}/v?%{SEMVER:version} %{GREEDYDATA:rest}$")
+    found = parser.parse("agent/v8.15.0 started")
+    assert found == {"app": "agent", "version": "8.15.0", "rest": "started"}
+    assert parser.parse("agent/10.0.0.1 started") is None
+
+
 def test_a_pattern_that_doesnt_expand_has_a_grok_error_as_its_cause() -> None:
     with pytest.raises(GrokBuildError, match="pattern 0") as caught:
         Grok("g", "%{NOPE:x}")
@@ -603,6 +616,7 @@ def test_the_exceptions_are_grippo_errors_and_survive_pickle() -> None:
         copy = pickle.loads(pickle.dumps(error("why")))  # noqa: S301
         assert type(copy) is error
         assert str(copy) == "why"
+    assert Capture.__module__ == Expanded.__module__ == "grippo.grok"
     assert issubclass(GrokParseError, grippo.GrippoError)
     assert not issubclass(GrokParseError, ValueError)
     assert grippo.grok.GrokError is GrokError

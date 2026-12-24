@@ -123,6 +123,9 @@ fn codecs(c: &mut Criterion) {
                 });
             });
         }
+        out.clear();
+        STANDARD.decode_vec(&text, &mut out).unwrap();
+        assert_eq!(out, plain, "base64_crate");
         group.bench_with_input(BenchmarkId::new("base64_crate", len), &text, |b, text| {
             b.iter(|| {
                 out.clear();

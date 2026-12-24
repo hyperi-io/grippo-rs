@@ -20,8 +20,9 @@ use memchr::{memchr2, memchr3};
 use serde::{Deserialize, Serialize};
 
 use super::Frame;
-use crate::sub::core::space::skip_space;
-use crate::sub::json::json::{Closed, Closer};
+use crate::sub::core::path::{index, pointer_keys};
+use crate::sub::core::space::{scalar_byte, skip_space};
+use crate::sub::json::json::{Closed, Closer, string_is};
 use crate::sub::parser::parse::FrameError;
 
 /// The byte RFC 7464 puts before each text of a sequence.
@@ -83,44 +84,19 @@ impl FromStr for JsonPointer {
     type Err = PointerError;
 
     fn from_str(text: &str) -> Result<Self, PointerError> {
-        let mut tokens = Vec::new();
-        if !text.is_empty() {
-            let Some(rest) = text.strip_prefix('/') else {
-                return Err(PointerError::NoSlash(text.to_owned()));
-            };
-            let mut at = 1;
-            for segment in rest.split('/') {
-                tokens.push(unescape(segment, at)?);
-                at += segment.len() + 1;
-            }
-        }
+        let tokens = if text.is_empty() {
+            Vec::new()
+        } else {
+            pointer_keys(text).map_err(|offset| match offset {
+                0 => PointerError::NoSlash(text.to_owned()),
+                _ => PointerError::Tilde { offset },
+            })?
+        };
         Ok(Self {
             text: text.to_owned(),
             tokens,
         })
     }
-}
-
-/// A reference token with `~0` read as `~` and `~1` as `/`. `offset` is
-/// where the segment starts in the pointer, for the error.
-fn unescape(segment: &str, offset: usize) -> Result<String, PointerError> {
-    let mut token = String::with_capacity(segment.len());
-    let mut rest = segment;
-    while let Some(i) = rest.find('~') {
-        token.push_str(&rest[..i]);
-        match rest.as_bytes().get(i + 1) {
-            Some(b'0') => token.push('~'),
-            Some(b'1') => token.push('/'),
-            _ => {
-                return Err(PointerError::Tilde {
-                    offset: offset + segment.len() - rest.len() + i,
-                });
-            }
-        }
-        rest = &rest[i + 2..];
-    }
-    token.push_str(rest);
-    Ok(token)
 }
 
 impl TryFrom<String> for JsonPointer {
@@ -166,7 +142,13 @@ pub struct Scan {
     string: bool,
     escape: bool,
     scalar: bool,
+    /// Where the next byte of a literal spelled right so far sits in
+    /// [`LITERALS`], or 0.
+    literal: u8,
 }
+
+/// The literals, a 0 after each.
+const LITERALS: &[u8; 17] = b"\0true\0false\0null\0";
 
 /// What a scan came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,11 +165,12 @@ impl Scan {
     /// The scan of a value that starts with `first`, or `None` when no
     /// value starts with it.
     pub const fn open(first: u8) -> Option<Self> {
-        let mut scan = Self {
-            depth: 0,
-            string: false,
-            escape: false,
-            scalar: false,
+        let mut scan = Self::done();
+        scan.literal = match first {
+            b't' => 2,
+            b'f' => 7,
+            b'n' => 13,
+            _ => 0,
         };
         match first {
             b'{' | b'[' => scan.depth = 1,
@@ -204,23 +187,16 @@ impl Scan {
         self.scalar
     }
 
-    /// Scan `buf` from `at` for the value's end. Under `seq` an RS outside a
-    /// string's escape cuts the value short.
+    /// Scan `buf` from `at` for the value's end. Under `seq` an RS cuts the
+    /// value short, after a backslash too.
     ///
     /// Inside a container or a string it reads 64 bytes a step, and a block
     /// with a backslash outside a string, with the bytes after the last whole
     /// block, are read a byte at a time as a string or a scalar is.
     pub fn run(&mut self, buf: &[u8], mut at: usize, seq: bool) -> Step {
-        if self.escape {
-            if at >= buf.len() {
-                return Step::More;
-            }
-            self.escape = false;
-            at += 1;
-        }
         if self.depth > 0 {
             let depth = usize::try_from(self.depth).unwrap_or(usize::MAX);
-            let mut closer = Closer::new(depth, self.string, false);
+            let mut closer = Closer::new(depth, self.string, self.escape);
             match closer.blocks(buf.get(at..).unwrap_or_default(), seq.then_some(RS)) {
                 Closed::At(i) => {
                     *self = Self::done();
@@ -235,7 +211,7 @@ impl Scan {
                 }
             }
         } else if self.string {
-            let mut closer = Closer::new(1, true, false);
+            let mut closer = Closer::new(1, true, self.escape);
             match closer.string_end(buf.get(at..).unwrap_or_default(), seq.then_some(RS)) {
                 Closed::At(i) => {
                     *self = Self::done();
@@ -258,6 +234,7 @@ impl Scan {
             string: false,
             escape: false,
             scalar: false,
+            literal: 0,
         }
     }
 
@@ -265,10 +242,11 @@ impl Scan {
     fn run_bytes(&mut self, buf: &[u8], mut at: usize, seq: bool) -> Step {
         loop {
             if self.escape {
-                if at >= buf.len() {
-                    return Step::More;
+                match buf.get(at) {
+                    None => return Step::More,
+                    Some(&RS) if seq => return Step::Cut(at),
+                    Some(_) => self.escape = false,
                 }
-                self.escape = false;
                 at += 1;
             }
             let rest = buf.get(at..).unwrap_or_default();
@@ -296,10 +274,21 @@ impl Scan {
                 continue;
             }
             if self.scalar {
-                let Some(i) = rest.iter().position(|&b| !scalar_byte(b)) else {
+                let ends = |&b: &u8| {
+                    if self.literal != 0 {
+                        let want = LITERALS[usize::from(self.literal)];
+                        // A value may follow a literal with nothing between them.
+                        if want == 0 && !seq && Self::open(b).is_some() {
+                            return true;
+                        }
+                        self.literal = if want == b { self.literal + 1 } else { 0 };
+                    }
+                    !scalar_byte(b)
+                };
+                let Some(i) = rest.iter().position(ends) else {
                     return Step::More;
                 };
-                self.scalar = false;
+                *self = Self::done();
                 return Step::End(at + i);
             }
             let Some(i) = rest.iter().position(|&b| STRUCTURAL[usize::from(b)]) else {
@@ -323,11 +312,6 @@ impl Scan {
     }
 }
 
-/// A byte that can go on a number or a literal.
-const fn scalar_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')
-}
-
 /// The offset past the value that starts at `at`, in a buffer that holds it
 /// whole: the end of the buffer ends a number or a literal.
 pub(super) fn value_end(buf: &[u8], at: usize) -> Option<usize> {
@@ -337,17 +321,6 @@ pub(super) fn value_end(buf: &[u8], at: usize) -> Option<usize> {
         Step::More if scan.scalar() => Some(buf.len()),
         Step::More | Step::Cut(_) => None,
     }
-}
-
-/// Whether a member's key, quotes included, is `name` once decoded.
-pub(super) fn key_is(quoted: &[u8], name: &str) -> bool {
-    let inner = quoted
-        .get(1..quoted.len().saturating_sub(1))
-        .unwrap_or_default();
-    if memchr::memchr(b'\\', inner).is_none() {
-        return inner == name.as_bytes();
-    }
-    serde_json::from_slice::<String>(quoted).is_ok_and(|key| key == name)
 }
 
 /// The members of the object whose `{` is at `open`: each key's range,
@@ -447,7 +420,12 @@ impl Entries<'_> {
     fn after(&mut self, end: usize) -> Result<(), ()> {
         let next = skip_space(self.buf, end);
         match self.buf.get(next) {
-            Some(b',') => self.at = next + 1,
+            Some(b',') => {
+                self.at = skip_space(self.buf, next + 1);
+                if self.buf.get(self.at) == Some(&self.close()) {
+                    return self.fail();
+                }
+            }
             Some(&b) if b == self.close() => self.at = next,
             _ => return self.fail(),
         }
@@ -455,7 +433,7 @@ impl Entries<'_> {
     }
 
     /// The offset past the closing bracket, once the entries left are read.
-    fn close_end(&mut self) -> Result<usize, ()> {
+    pub(super) fn close_end(&mut self) -> Result<usize, ()> {
         for entry in self.by_ref() {
             entry?;
         }
@@ -464,16 +442,6 @@ impl Entries<'_> {
         }
         Ok(self.at + 1)
     }
-}
-
-/// An RFC 6901 reference token read as an array index: `0`, or digits with
-/// no leading zero.
-fn index(token: &str) -> Option<usize> {
-    let digits = !token.is_empty() && token.bytes().all(|b| b.is_ascii_digit());
-    if !digits || (token.len() > 1 && token.starts_with('0')) {
-        return None;
-    }
-    token.parse().ok()
 }
 
 /// The records at the pointer of `config` in the document `input`: each
@@ -532,7 +500,7 @@ fn walk<'a>(
             };
             let (key, value) = entry.map_err(|()| broken(at))?;
             let hit = if entries.object {
-                key_is(&input[key], token)
+                string_is(&input[key], token.as_bytes())
             } else {
                 Some(n) == want
             };

@@ -23,10 +23,13 @@
     reason = "grok patterns, not format strings"
 )]
 
+#[path = "common/sinks.rs"]
+mod sinks;
+
 use std::fmt::Write as _;
 use std::hint::black_box;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use aho_corasick::AhoCorasick;
 use criterion::{BenchmarkId, Criterion, Throughput};
@@ -36,8 +39,9 @@ use regex_automata::{Anchored, Input, hybrid, meta};
 
 use grippo::field::{FIELDS, Scan};
 use grippo::grok::Grok;
-use grippo::parse::{FieldSink, FieldValue, Parsed, Parser, SinkMark};
+use grippo::parse::{Parsed, Parser};
 use grippo::{Tier, format};
+use sinks::Count;
 
 const SIZES: [usize; 3] = [64, 256, 1024];
 
@@ -138,21 +142,13 @@ const LINES: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// Counts fields so no case pays for storing them.
-#[derive(Default)]
-struct Count(usize);
-
-impl<'a> FieldSink<'a> for Count {
-    fn field(&mut self, _name: &str, value: FieldValue<'a>) {
-        self.0 += value.bytes.len();
-    }
-    fn push_prefix(&mut self, _prefix: &str) {}
-    fn pop_prefix(&mut self) {}
-    fn mark(&self) -> SinkMark {
-        SinkMark(0)
-    }
-    fn rollback(&mut self, _mark: SinkMark) {}
+/// The field bytes a parser wrote.
+fn written(out: &Count) -> usize {
+    usize::try_from(out.0).unwrap_or(usize::MAX)
 }
+
+/// The fields that match at the start of any line.
+const ANY_LINE: [&str; 3] = ["DATA", "GREEDYDATA", "SPACE"];
 
 /// A line of about the length asked for.
 type Lines = Box<dyn Fn(usize) -> Vec<u8>>;
@@ -262,6 +258,10 @@ fn fields() -> Vec<Case> {
                 f.name
             );
             let scan = f.scan;
+            // A field that matches any line has no miss, so that row repeats the hit.
+            let never = |n: usize| grown(" ", "lorem ipsum ", "", n);
+            let always = matches!(scan(&never(256), 0), Scan::Match(_));
+            assert_eq!(always, ANY_LINE.contains(&f.name), "{}", f.name);
             Case {
                 name: format!("field.{}", f.name),
                 run: Box::new(move |h| match scan(h, 0) {
@@ -270,7 +270,11 @@ fn fields() -> Vec<Case> {
                     _ => usize::MAX,
                 }),
                 hit: Box::new(hit),
-                miss: Box::new(|n| grown(" ", "lorem ipsum ", "", n)),
+                miss: if always {
+                    Box::new(hit)
+                } else {
+                    Box::new(never)
+                },
             }
         })
         .collect()
@@ -333,7 +337,7 @@ fn captures() -> Vec<Case> {
             run: Box::new(move |h| {
                 let mut out = Count::default();
                 black_box(grok.parse(h, &mut out).unwrap());
-                out.0
+                written(&out)
             }),
             hit: Box::new(hit),
             miss: Box::new(miss),
@@ -359,6 +363,8 @@ fn captures() -> Vec<Case> {
 fn parsers() -> Vec<Case> {
     grippo::parse::Resolve::candidates(&format::Formats::stock())
         .into_iter()
+        // A decoder's work follows what it decodes to, which a line cost can't price.
+        .filter(|parser| !parser.decodes())
         .map(|parser| {
             let &(_, head, tail) = LINES
                 .iter()
@@ -372,7 +378,7 @@ fn parsers() -> Vec<Case> {
                 run: Box::new(move |h| {
                     let mut out = Count::default();
                     black_box(parser.parse(h, &mut out).unwrap());
-                    out.0
+                    written(&out)
                 }),
                 hit: Box::new(hit),
                 miss: Box::new(filler),
@@ -434,7 +440,7 @@ fn steps() -> Vec<Case> {
                 run: Box::new(move |h| {
                     let mut out = Count::default();
                     black_box(g.parse(h, &mut out).unwrap());
-                    out.0
+                    written(&out)
                 }),
                 hit,
                 miss: Box::new(|n| grown("9", "lorem ipsum ", "", n)),
@@ -496,7 +502,7 @@ fn specs() -> Vec<Case> {
                 run: Box::new(move |h| {
                     let mut out = Count::default();
                     black_box(parser.parse(h, &mut out).unwrap());
-                    out.0
+                    written(&out)
                 }),
                 hit,
                 miss: Box::new(filler),
@@ -505,13 +511,16 @@ fn specs() -> Vec<Case> {
         .collect()
 }
 
-/// The median time of one bench, in ns, from Criterion's own record.
-fn median(home: &Path, name: &str, line: &str, size: usize) -> Option<f64> {
+/// The median time of one bench, in ns, from the record Criterion wrote since `start`.
+fn median(home: &Path, name: &str, line: &str, size: usize, start: SystemTime) -> Option<f64> {
     let path = home
         .join(name)
         .join(line)
         .join(size.to_string())
         .join("new/estimates.json");
+    if std::fs::metadata(&path).ok()?.modified().ok()? < start {
+        return None;
+    }
     let text = std::fs::read_to_string(path).ok()?;
     let estimates: serde_json::Value = serde_json::from_str(&text).ok()?;
     estimates["median"]["point_estimate"].as_f64()
@@ -550,7 +559,7 @@ fn fit(lens: [usize; 3], times: [f64; 3]) -> (f64, f64) {
 type Measured = (String, [[usize; 3]; 2]);
 
 /// One row per primitive: its fit on a hit and on a miss.
-fn table(home: &Path, measured: &[Measured]) -> Result<String, String> {
+fn table(home: &Path, measured: &[Measured], start: SystemTime) -> Result<String, String> {
     let mut out = String::from(
         "primitive\tarch\thit_fixed_ns\thit_ns_per_byte\tmiss_fixed_ns\tmiss_ns_per_byte\n",
     );
@@ -559,8 +568,8 @@ fn table(home: &Path, measured: &[Measured]) -> Result<String, String> {
         for (line, lens) in ["hit", "miss"].into_iter().zip(lens) {
             let mut times = [0.0; 3];
             for (time, size) in times.iter_mut().zip(SIZES) {
-                *time = median(home, name, line, size).ok_or_else(|| {
-                    format!("no result for {name}/{line}/{size}: run every bench")
+                *time = median(home, name, line, size, start).ok_or_else(|| {
+                    format!("this run gave no result for {name}/{line}/{size}: run every bench")
                 })?;
             }
             let (fixed, per_byte) = fit(*lens, times);
@@ -574,6 +583,7 @@ fn table(home: &Path, measured: &[Measured]) -> Result<String, String> {
 }
 
 fn main() {
+    let start = SystemTime::now();
     let mut criterion = Criterion::default()
         .sample_size(20)
         .warm_up_time(Duration::from_millis(300))
@@ -620,7 +630,7 @@ fn main() {
         eprintln!("GRIPPO_COSTS_OUT needs CRITERION_HOME set, to find the results");
         std::process::exit(2);
     };
-    match table(Path::new(&home), &measured) {
+    match table(Path::new(&home), &measured, start) {
         Ok(rows) => std::fs::write(&out, rows).unwrap(),
         Err(why) => {
             eprintln!("{why}");

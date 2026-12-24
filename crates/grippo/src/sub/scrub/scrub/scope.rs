@@ -13,7 +13,7 @@
 
 use std::ops::ControlFlow;
 
-use super::{KeyPath, Scrubber, same_skeleton};
+use super::{KeyPath, Scrubber};
 use crate::sub::core::lease;
 
 /// A path's keys, root first, each placed against one policy's scope and
@@ -212,10 +212,7 @@ impl Scrubber {
             each_bit(scope, |i| {
                 let s = &self.scope[i];
                 let n = s.segments.len();
-                let held = depth >= n || {
-                    let segment = &s.segments[depth];
-                    segment == key || same_skeleton(segment, &s.compared[depth], key)
-                };
+                let held = depth >= n || s.segments[depth] == key;
                 within |= held && (len > n || (len == n && !s.below));
                 held
             });
@@ -224,12 +221,13 @@ impl Scrubber {
         if within {
             scope.fill(0);
         }
+        // By an exception, or named in the path of one that matches this far.
         let mut covered = false;
         each_bit(except, |i| {
             let x = &self.exceptions[i];
             let n = x.segments.len();
             let held = depth >= n || x.segments[depth] == key;
-            covered |= held && if x.below { len > n } else { len == n };
+            covered |= held;
             // An exact exception covers no path longer than its own.
             held && (x.below || len < n)
         });

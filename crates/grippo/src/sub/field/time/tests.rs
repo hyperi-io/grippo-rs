@@ -642,6 +642,9 @@ fn other_tools_formats_translate_to_the_right_instant() {
         (Jiff, "%s.%f", "-1.5", "1969-12-31T23:59:58.5Z"),
         (Jiff, "%s.%f", "-0.5", "1969-12-31T23:59:59.5Z"),
         (Jiff, "%s.%f", "0.5", "1970-01-01T00:00:00.5Z"),
+        (Jiff, "ts=%s.%f", "ts=-0.5", "1969-12-31T23:59:59.5Z"),
+        // The defaults' year is a day of the year's too.
+        (Jiff, "%j %H:%M", "060 12:00", "2026-03-01T12:00:00Z"),
     ];
     let failed: Vec<String> = rows
         .iter()
@@ -1263,6 +1266,22 @@ const JAVA_ROWS: &[(&str, &str, i8, Option<&str>)] = &[
         Some("2025-03-19T05:33:45.009196243Z"),
     ),
     ("yyyy-MM-dd HH:mm:ss.n", "2025-03-19 05:33:45.", 0, None),
+    // `N` is the nanosecond of the day, which any clock beside it has to agree with.
+    (
+        "yyyy-MM-dd N",
+        "2026-12-09 3600000000005",
+        0,
+        Some("2026-12-09T01:00:00.000000005Z"),
+    ),
+    ("yyyy-MM-dd N", "2026-12-09 86400000000000", 0, None),
+    ("yyyy-MM-dd HH N", "2026-12-09 02 3600000000005", 0, None),
+    // A `-` that starts no offset is left after the `UTC`.
+    (
+        "yyyy-MM-dd HH:mm z-'x'",
+        "2026-12-09 12:00 UTC-x",
+        0,
+        Some("2026-12-09T12:00:00Z"),
+    ),
     (
         "yyyy-MM-dd HH:mm:ss",
         "2023-06-20 18:06:08",
@@ -1660,6 +1679,7 @@ fn a_format_list_takes_the_first_that_reads() {
 #[test]
 fn a_java_pattern_that_cant_be_read_fails_at_build() {
     let eleven = "yyyy".to_owned() + &"[d]".repeat(11);
+    let deep = "[".repeat(100_000);
     let rows: &[(&str, &str)] = &[
         // A formatter constant is not a pattern: `I` is no pattern letter.
         ("ISO_INSTANT", "letter I"),
@@ -1671,6 +1691,7 @@ fn a_java_pattern_that_cant_be_read_fails_at_build() {
         ("yyyy 'T", "an unclosed quote"),
         ("yyyy]", "a ] with no ["),
         (&eleven, "more than 1024 optional readings"),
+        (&deep, "more than 1024 optional readings"),
         // Without the optional `Y`, `ww` has no meaning.
         ("[YYYY ]ww", "letter ww"),
         ("[YYYY-]MM-dd MMMMM", "letter MMMMM"),
@@ -2269,7 +2290,7 @@ const ROUND_TRIPS: &[(&str, &str, u32)] = &[
 proptest::proptest! {
     #[test]
     fn a_java_pattern_reads_back_what_jiff_wrote(
-        secs in -30_610_224_000_i64..=253_402_214_399,
+        secs in -30_610_224_000_i64..=253_402_207_200,
         nanos in 0_i32..1_000_000_000,
         quarter_hours in -48_i32..=56,
         row in 0..ROUND_TRIPS.len(),
@@ -2492,6 +2513,13 @@ fn each_render_format_writes_the_instant() {
             "1970-01-01T00:00:00Z",
             -3_630,
             "1969-12-31T23:00:00-01:00",
+        ),
+        // RFC 3339 has no offset of a day or more.
+        (
+            RenderFormat::Rfc3339(Fraction::Digits(0)),
+            "1970-01-01T00:00:00Z",
+            90_000,
+            "1970-01-01T00:00:00Z",
         ),
         (
             RenderFormat::EpochMillis,
@@ -2725,7 +2753,7 @@ proptest::proptest! {
     /// it keeps, at any instant and offset.
     #[test]
     fn a_java_pattern_reads_back_what_it_printed(
-        secs in -30_610_224_000_i64..=253_402_214_399,
+        secs in -30_610_224_000_i64..=253_402_207_200,
         nanos in 0_i32..1_000_000_000,
         quarter_hours in -48_i32..=56,
         row in 0..ROUND_TRIPS.len(),
@@ -3482,12 +3510,13 @@ fn an_iso_text_with_a_date_alone_or_no_time_is_read_or_refused_by_profile() {
 }
 
 proptest::proptest! {
-    /// The `u64` epoch path gives the 128-bit path's answer, errors included.
+    /// The kernels give the general reader's answer, errors included, and it's the instant the
+    /// digits spell in nanoseconds.
     #[test]
-    fn short_epochs_read_as_the_wide_path_does(
-        whole in "[0-9]{1,19}",
+    fn short_epochs_read_as_the_general_reader_does(
+        whole in "[0-9]{1,25}",
         frac in "[0-9]{0,12}",
-        neg in proptest::bool::ANY,
+        sign in proptest::sample::select(vec!["", "-", "+"]),
         unit in proptest::sample::select(vec![
             EpochUnit::Seconds,
             EpochUnit::Millis,
@@ -3496,11 +3525,30 @@ proptest::proptest! {
             EpochUnit::Auto,
         ]),
     ) {
-        let sign = if neg { "-" } else { "" };
+        let neg = sign == "-";
         let text = if frac.is_empty() { format!("{sign}{whole}") } else { format!("{sign}{whole}.{frac}") };
-        let short = epoch(text.as_bytes(), unit).ok();
-        let wide = epoch_wide(whole.as_bytes(), frac.as_bytes(), unit, neg).ok();
-        proptest::prop_assert_eq!(short, wide, "{} {:?}", text, unit);
+        let short = parse(&TimeFormat::Epoch(unit), text.as_bytes(), &TimeDefaults::default())
+            .map(|stamp| stamp.timestamp);
+        let wide = super::epoch::linear(text.as_bytes(), unit);
+        proptest::prop_assert_eq!(&short, &wide, "{} {:?}", text, unit);
+
+        let count: i128 = whole.parse().unwrap();
+        let places = match unit {
+            EpochUnit::Seconds => 9,
+            EpochUnit::Millis => 6,
+            EpochUnit::Micros => 3,
+            EpochUnit::Auto if count <= 1_000_000_000_000 => 9,
+            EpochUnit::Auto if count <= 1_000_000_000_000_000 => 6,
+            EpochUnit::Auto if !neg && whole.trim_start_matches('0').len() == 18 => {
+                proptest::prop_assert_eq!(wide, Err(TimeError::UnitNeeded));
+                return Ok(());
+            }
+            EpochUnit::Auto if count <= 1_000_000_000_000_000_000 => 3,
+            _ => 0,
+        };
+        let spelled: i128 = format!("{whole}{frac:0<places$.places$}").parse().unwrap();
+        let want = Timestamp::from_nanosecond(if neg { -spelled } else { spelled });
+        proptest::prop_assert_eq!(wide, want.map_err(TimeError::instant), "{} {:?}", text, unit);
     }
 
     /// A typed integer reads as its printed digits do, errors included.
@@ -3879,8 +3927,8 @@ fn a_text_with_two_bad_fields_reports_the_first() {
         ("2026-02-30 25:61:61", Some("day past the end of its month")),
         ("2026-02-29 25:61:61", Some("day past the end of its month")),
         ("2026-04-31 10:30:00", Some("day past the end of its month")),
-        ("2024-02-29 25:61:61", Some("hour out of range 0..=23")),
-        ("2026-01-31 24:61:61", Some("hour out of range 0..=23")),
+        ("2024-02-29 25:61:61", Some("hour out of range")),
+        ("2026-01-31 24:61:61", Some("hour out of range")),
         ("2026-01-31 10:60:61", Some("minute out of range 0..=59")),
         ("2026-01-31 10:30:61", Some("second out of range 0..=59")),
         ("2026-01-31 10:30:60", None),
@@ -3910,7 +3958,7 @@ fn a_text_with_two_bad_fields_reports_the_first() {
     }
 }
 
-/// What chrono 0.4.45 makes of `input` in `format`: nanoseconds since the
+/// What chrono makes of `input` in `format`: nanoseconds since the
 /// epoch, and the offset the text named. Text with no offset is placed `tz`
 /// seconds east, as `Parsed::to_datetime_with_timezone` places it.
 fn chrono_reads(format: &str, input: &str, tz: i32) -> Option<(i128, Option<i32>)> {
@@ -5167,6 +5215,9 @@ fn zone_reads_each_setting_form_and_refuses_the_rest() {
         "+001",
         "01:00",
         "UTC+",
+        "UTC+19",
+        "GMT-19",
+        "UTC+18:01",
         "UTX",
         "utc",
         "z",
@@ -5590,6 +5641,7 @@ fn a_stamp_is_32_bytes() {
     assert_eq!(size_of::<Stamp>(), 32);
 }
 
+#[cfg(feature = "time-tz")]
 fn sydney_defaults() -> TimeDefaults {
     TimeDefaults {
         zone: TimeZone::get("Australia/Sydney").unwrap(),

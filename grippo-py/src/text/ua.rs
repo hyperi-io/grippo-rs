@@ -13,13 +13,11 @@ use grippo::ua::{
     Client, Device, Domain, Os, Rules, UaError as RustError, UaParser as RustParser, UserAgent,
 };
 use pyo3::exceptions::PyValueError;
-use pyo3::types::{
-    PyAnyMethods, PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyModule, PyModuleMethods,
-    PyString,
-};
+use pyo3::types::{PyDict, PyDictMethods, PyModule, PyModuleMethods, PyString};
 use pyo3::{Bound, PyAny, PyResult, Python, pyclass, pymethods};
 
-use super::{UaError, choice, row};
+use super::UaError;
+use crate::arguments::{Row, named, text};
 use crate::errors::{classed, guarded};
 use crate::fields::readable;
 use crate::gil::{detached, detached_over};
@@ -40,12 +38,9 @@ struct UaParser {
 /// The rules `table` holds: JSON text as `str` or `bytes`, or a `Mapping` laid out as
 /// `regexes.yaml` is.
 fn rules_of(table: &Bound<'_, PyAny>) -> PyResult<Rules> {
-    let json: Vec<u8> = if let Ok(text) = table.cast::<PyString>() {
-        readable(text)?.as_bytes().to_vec()
-    } else if let Ok(bytes) = table.cast::<PyBytes>() {
-        bytes.as_bytes().to_vec()
-    } else {
-        mapping_json(table)?.into_owned()
+    let json = match text(table)? {
+        Some(json) => json,
+        None => mapping_json(table)?,
     };
     serde_json::from_slice(&json)
         .map_err(|e| PyValueError::new_err(format!("not a rule table: {e}")))
@@ -53,27 +48,33 @@ fn rules_of(table: &Bound<'_, PyAny>) -> PyResult<Rules> {
 
 /// A `UserAgent(family, major, minor, patch, patch_minor)` row.
 fn user_agent_row<'py>(py: Python<'py>, ua: &UserAgent<'_>) -> PyResult<Bound<'py, PyAny>> {
-    row(py, "UserAgent")?.call1((&*ua.family, ua.major, ua.minor, ua.patch, ua.patch_minor))
+    static USER_AGENT: Row = Row::new("grippo._text_types", "UserAgent");
+    let fields = (&*ua.family, ua.major, ua.minor, ua.patch, ua.patch_minor);
+    USER_AGENT.of(py, fields)
 }
 
 /// An `Os(family, major, minor, patch, patch_minor)` row.
 fn os_row<'py>(py: Python<'py>, os: &Os<'_>) -> PyResult<Bound<'py, PyAny>> {
-    row(py, "Os")?.call1((
+    static OS: Row = Row::new("grippo._text_types", "Os");
+    let fields = (
         &*os.family,
         os.major.as_deref(),
         os.minor.as_deref(),
         os.patch.as_deref(),
         os.patch_minor.as_deref(),
-    ))
+    );
+    OS.of(py, fields)
 }
 
 /// A `Device(family, brand, model)` row.
 fn device_row<'py>(py: Python<'py>, device: &Device<'_>) -> PyResult<Bound<'py, PyAny>> {
-    row(py, "Device")?.call1((
+    static DEVICE: Row = Row::new("grippo._text_types", "Device");
+    let fields = (
         &*device.family,
         device.brand.as_deref(),
         device.model.as_deref(),
-    ))
+    );
+    DEVICE.of(py, fields)
 }
 
 #[pymethods]
@@ -113,7 +114,8 @@ impl UaParser {
                 .as_ref()
                 .map(|d| device_row(py, d))
                 .transpose()?;
-            row(py, "Client")?.call1((user_agent, os, device))
+            static CLIENT: Row = Row::new("grippo._text_types", "Client");
+            CLIENT.of(py, (user_agent, os, device))
         })
     }
 
@@ -163,11 +165,12 @@ impl UaParser {
     /// `user_agent`, `os` or `device`.
     fn tier_counts<'py>(&self, py: Python<'py>, domain: &str) -> PyResult<Bound<'py, PyDict>> {
         guarded(|| {
-            let domain = match choice("domain", domain, &["user_agent", "os", "device"])? {
-                0 => Domain::UserAgent,
-                1 => Domain::Os,
-                _ => Domain::Device,
-            };
+            let words = [
+                ("user_agent", Domain::UserAgent),
+                ("os", Domain::Os),
+                ("device", Domain::Device),
+            ];
+            let domain = named(&words, "domain", domain)?;
             let counts = PyDict::new(py);
             for (tier, count) in self.inner.tier_counts(domain).iter() {
                 counts.set_item(tier.to_string(), count)?;

@@ -13,6 +13,14 @@
 //! `wide_absent`). Each runs lowered, as a sonic-rs read and compare, and
 //! through the cel crate's interpreter (`cel`).
 //!
+//! `many` is `hand` through `get_many`, which builds no error for a missing path, and
+//! `cel-direct` reads each member straight to its cel value.
+//!
+//! `beats/*` and `endpoint/*` run a three-term filter over real records in turn: 547
+//! Filebeat records of a server's log and 43 endpoint-agent ones. `many` reads the paths in one
+//! `get_many`, and `hand` stops at the first term that fails. Setup holds each arm to
+//! grippo's answer on every record and prints how many hit.
+//!
 //! Run `scripts/bench_optimised.py --instructions instr_one --features expr`.
 
 #![allow(
@@ -31,6 +39,7 @@ use std::process::ExitCode;
 
 use cel_interp::Interp;
 use grippo::expr::Program;
+use grippo_testkit::corpus;
 use instr::{Arm, Iteration};
 use sonic_rs::JsonValueTrait;
 
@@ -61,8 +70,134 @@ const RECORDS: [(&str, &[u8]); 6] = [
     ),
 ];
 
+/// The one path of [`FILTER`] through `get_many`.
+fn one_path(name: &str, json: &'static [u8]) -> Arm {
+    Arm::new(format!("{name}/many"), move || -> Iteration {
+        let mut tree = sonic_rs::PointerTree::new();
+        tree.add_path(["data_stream", "dataset"]);
+        Box::new(move |_| {
+            let got = sonic_rs::get_many(black_box(json), &tree);
+            u64::from(got.is_ok_and(|got| got[0].as_str() == Some("x")))
+        })
+    })
+}
+
+/// A filter over a stream of real records, and the two reads a developer writes for it.
+#[derive(Clone, Copy)]
+struct Stream {
+    name: &'static str,
+    source: &'static str,
+    tag: &'static str,
+    filter: &'static str,
+    paths: [&'static [&'static str]; 3],
+    /// The filter over the three values, read one at a time through the closure.
+    holds: fn(&mut dyn FnMut(usize) -> Option<sonic_rs::LazyValue<'static>>) -> bool,
+}
+
+const STREAMS: [Stream; 2] = [
+    Stream {
+        name: "beats",
+        source: "filebeat-run1",
+        tag: "json",
+        filter: r#"agent.type == "filebeat" && log.offset > 1000 && message.contains("ERROR")"#,
+        paths: [&["agent", "type"], &["log", "offset"], &["message"]],
+        holds: |read| {
+            read(0).as_str() == Some("filebeat")
+                && read(1).as_i64().is_some_and(|n| n > 1000)
+                && read(2).as_str().is_some_and(|s| s.contains("ERROR"))
+        },
+    },
+    Stream {
+        name: "endpoint",
+        source: "crowdstrike",
+        tag: "ndjson",
+        filter: concat!(
+            r#"event_platform == "Win" && event_simpleName.startsWith("File")"#,
+            r#" && TargetFileName.endsWith(".dmp")"#
+        ),
+        paths: [
+            &["event_platform"],
+            &["event_simpleName"],
+            &["TargetFileName"],
+        ],
+        holds: |read| {
+            read(0).as_str() == Some("Win")
+                && read(1).as_str().is_some_and(|s| s.starts_with("File"))
+                && read(2)
+                    .as_str()
+                    .is_some_and(|s| s.as_bytes().ends_with(b".dmp"))
+        },
+    },
+];
+
+impl Stream {
+    fn records(self) -> &'static [Vec<u8>] {
+        let mut out = Vec::new();
+        corpus::for_each_record(self.tag, |r| {
+            if r.source.contains(self.source) || r.file.contains(self.source) {
+                out.push(r.bytes.to_vec());
+            }
+        });
+        assert!(!out.is_empty(), "no {} record to run", self.name);
+        Vec::leak(out)
+    }
+
+    /// `test` over the records in turn, held to grippo's answer on each.
+    fn over(self, arm: &str, mut test: impl FnMut(&'static [u8]) -> bool + 'static) -> Iteration {
+        let program = Program::compile(self.filter).expect("lowers");
+        let records = self.records();
+        let mut hits = 0;
+        for (i, json) in records.iter().enumerate() {
+            let want = program.matches(json);
+            assert_eq!(test(json), want, "{}/{arm}: record {i}", self.name);
+            hits += usize::from(want);
+        }
+        eprintln!(
+            "{}/{arm}: {hits} of {} records hit",
+            self.name,
+            records.len()
+        );
+        Box::new(move |i| u64::from(test(black_box(&records[i % records.len()]))))
+    }
+
+    fn arms(self) -> [Arm; 5] {
+        let arm = |arm: &'static str, setup: fn(Self, &str) -> Iteration| {
+            Arm::new(format!("{}/{arm}", self.name), move || setup(self, arm))
+        };
+        [
+            arm("lowered", |s, arm| {
+                let program = Program::compile(s.filter).expect("lowers");
+                s.over(arm, move |json| program.matches(json))
+            }),
+            arm("hand", |s, arm| {
+                s.over(arm, move |json| {
+                    (s.holds)(&mut |at| sonic_rs::get_from_slice(json, s.paths[at]).ok())
+                })
+            }),
+            arm("many", |s, arm| {
+                let mut tree = sonic_rs::PointerTree::new();
+                for path in s.paths {
+                    tree.add_path(path);
+                }
+                s.over(arm, move |json| {
+                    let got = sonic_rs::get_many(json, &tree);
+                    got.is_ok_and(|mut got| (s.holds)(&mut |at| got[at].take()))
+                })
+            }),
+            arm("cel", |s, arm| {
+                let interp = Interp::new(s.filter);
+                s.over(arm, move |json| interp.matches(json))
+            }),
+            arm("cel-direct", |s, arm| {
+                let interp = Interp::new(s.filter);
+                s.over(arm, move |json| interp.matches_direct(json))
+            }),
+        ]
+    }
+}
+
 fn main() -> ExitCode {
-    let mut arms = Vec::new();
+    let mut arms: Vec<Arm> = STREAMS.into_iter().flat_map(Stream::arms).collect();
     for (name, json) in RECORDS {
         arms.push(Arm::new(format!("{name}/lowered"), move || -> Iteration {
             let program = Program::compile(FILTER).expect("lowers");
@@ -73,6 +208,18 @@ fn main() -> ExitCode {
             assert!(interp.matches(HIT), "the interpreter reads the hit record");
             Box::new(move |_| u64::from(interp.matches(black_box(json))))
         }));
+        arms.push(one_path(name, json));
+        arms.push(Arm::new(
+            format!("{name}/cel-direct"),
+            move || -> Iteration {
+                let interp = Interp::new(FILTER);
+                assert!(
+                    interp.matches_direct(HIT),
+                    "the interpreter reads the hit record"
+                );
+                Box::new(move |_| u64::from(interp.matches_direct(black_box(json))))
+            },
+        ));
         arms.push(Arm::new(format!("{name}/hand"), move || -> Iteration {
             Box::new(move |_| {
                 u64::from(

@@ -13,10 +13,12 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt;
+use std::ops::{ControlFlow, Range};
 use std::slice;
 
 use crate::sub::core::{ErrorClass, Value};
 use crate::sub::kernel::kernel::digits;
+use indexmap::{IndexMap, IndexSet};
 use memchr::memmem::Finder;
 
 use crate::sub::expr::record::{
@@ -95,6 +97,9 @@ pub struct Options {
     /// that ends in an inner value's `}`, text after the record that ends in
     /// `}`, two objects in a row, and a trailing comma.
     pub whole_record: bool,
+    /// The developer's functions, which a text that calls one runs with.
+    #[cfg(feature = "expr-cel")]
+    pub(in crate::sub::expr) functions: super::own::Functions,
 }
 
 impl Options {
@@ -149,8 +154,9 @@ pub enum Fallback {
     #[default]
     Refuse,
     /// It runs on cel-rust when its refusal is classed
-    /// [`ErrorClass::Refused`]. A malformed or over-limit text stays the
-    /// lowering's [`RefusalError`]. Without the `expr-cel` feature it's a
+    /// [`ErrorClass::Refused`], or it needs more field paths than one program
+    /// holds, which cel has no limit on. A malformed text, or one past any other
+    /// limit, stays the lowering's [`RefusalError`]. Without the `expr-cel` feature it's a
     /// [`RefusalError`] naming the feature. `matches()` still needs
     /// `Options::allow_regex`.
     ///
@@ -187,37 +193,24 @@ pub(super) fn no_cel(text: &str, lowered: RefusalError) -> RefusalError {
     )
 }
 
-/// `refusal`, the lowering's of `text`, with cel's parse errors in its place
-/// when it's read and cel's parser rejects the text.
-#[cfg(feature = "expr-cel")]
-pub(super) fn with_parse_errors(
-    text: &str,
-    options: &Options,
-    refusal: RefusalError,
-) -> RefusalError {
-    refusal.checked_by_cel(text, options.root_presence)
-}
-
-/// `refusal` as it is: without the `expr-cel` feature there's no cel parser.
-#[cfg(not(feature = "expr-cel"))]
-pub(super) const fn with_parse_errors(_: &str, _: &Options, refusal: RefusalError) -> RefusalError {
-    refusal
-}
-
 /// [`ErrorClass::Limit`] for text past cel's nesting limit, else
 /// [`ErrorClass::Malformed`].
 #[cfg(feature = "expr-cel")]
 pub(super) fn parse_class(errors: &cel::ParseErrors) -> ErrorClass {
-    // cel reports the limit inside a syntax error's message.
-    if errors
-        .errors
-        .iter()
-        .any(|e| e.msg.contains("Recursion limit"))
-    {
+    if errors.errors.iter().any(past_depth) {
         ErrorClass::Limit
     } else {
         ErrorClass::Malformed
     }
+}
+
+/// Whether `error` is cel's for text past its nesting limit, which its grammar
+/// reports as a syntax error. Any other message may quote the text.
+#[cfg(feature = "expr-cel")]
+pub(super) fn past_depth(error: &cel::ParseError) -> bool {
+    ["Recursion limit of ", "Syntax error: OtherError("]
+        .iter()
+        .any(|start| error.msg.starts_with(start))
 }
 
 /// A CEL expression lowered to checks over a record's fields.
@@ -230,6 +223,9 @@ pub struct Program {
     whole_record: bool,
     /// `root` is one leaf that reads one slot, the plan's one read.
     one_leaf: bool,
+    /// The terms of a root `&&` or `||` each path of the plan gives an answer
+    /// to, by position. Empty where [`Program::matches`] can't stop early.
+    terms: Box<[Box<[u8]>]>,
     /// The frame places a record's reads use: the slots, then the probes
     /// from `reads.probe_base` when there are any.
     frame_len: usize,
@@ -237,7 +233,7 @@ pub struct Program {
     inputs: Box<[Box<[String]>]>,
     /// The interpreter that runs the text in place of `root`.
     #[cfg(feature = "expr-cel")]
-    cel: Option<Box<CelProgram>>,
+    pub(super) cel: Option<Box<CelProgram>>,
 }
 
 /// The slots leaves read and the root keys `has()` probes, as one compiled
@@ -260,11 +256,9 @@ pub(super) struct Plan {
     probe_base: usize,
     /// Each frame place's path in `reads`, `None` for a place with none.
     path_of: Box<[Option<usize>]>,
-    /// Each probe's root key, from `probe_base`.
+    /// Each probe's root key, from `probe_base`. The frame holds the first
+    /// [`MAX_PROBES`] alone.
     probe_keys: Box<[String]>,
-    /// The root keys `has()` and a dotted path read with no probe left for
-    /// them, each once.
-    unprobed: Box<[String]>,
     /// The slots a read reaches from the root: each a leaf reads, and each
     /// parent two reads share or a root key holding a dot names.
     roots: Box<[usize]>,
@@ -274,17 +268,13 @@ pub(super) struct Plan {
     /// `compile_in`: every slot a read reaches from the root and every probe,
     /// whether or not the one-pass plan holds it.
     stage_of: Box<[Option<PathSlot>]>,
-    /// Each of `unprobed`'s slots in the set a caller shares.
-    unprobed_at: Box<[PathSlot]>,
 }
 
 /// Where a program reads a path from the record's root: the record, or a
 /// [`Stage`] of it that keeps each read for every program sharing it.
 pub(super) trait Roots<'a> {
-    /// The record read.
     type Rec: Record<'a>;
 
-    /// The record read.
     fn record(&self) -> Self::Rec;
 
     /// What [`Record::find`] gives for `keys`, the path at frame place `i`
@@ -297,7 +287,6 @@ pub(super) trait Roots<'a> {
     ) -> Result<At<'a, Self>, Miss>;
 }
 
-/// Where a value sits in the record `S` reads.
 pub(super) type At<'a, S> = <<S as Roots<'a>>::Rec as Record<'a>>::At;
 
 impl<'a, R: Record<'a>> Roots<'a> for R {
@@ -328,11 +317,7 @@ impl<'a, R: Record<'a>> Roots<'a> for Staged<'_, '_, 'a, R> {
 
     #[inline]
     fn find(&mut self, plan: &Plan, i: Option<usize>, keys: &[String]) -> Result<R::At, Miss> {
-        let slot = i.map_or_else(
-            || plan.unprobed_slot(keys),
-            |i| plan.stage_of.get(i).copied().flatten(),
-        );
-        match slot {
+        match i.and_then(|i| plan.stage_of.get(i).copied().flatten()) {
             Some(slot) => self.0.at(slot),
             None => self.0.record().find(keys),
         }
@@ -361,25 +346,23 @@ impl Plan {
     /// `probe_base` on. A root key holding a dot with no probe left for it
     /// leaves the set empty, since only a probe tells the one pass that the
     /// root key outranks the nested field: every path is then read alone.
-    fn new(
-        slots: &[Slot],
-        read: &[usize],
-        probes: &[Vec<String>],
-        unprobed: &[String],
-        probe_base: usize,
-    ) -> Self {
-        let mut chosen: Vec<(usize, &[String])> = Vec::new();
-        let no_probe = slots
+    fn new(slots: &[Slot], read: &[usize], probes: Vec<String>, probe_base: usize) -> Self {
+        let mut is_read = vec![false; slots.len()];
+        let mut chosen: Vec<(usize, &[String])> = read
             .iter()
-            .any(|s| s.joined.as_ref().is_some_and(|j| j.probe.is_none()));
-        if !no_probe {
-            for &i in read {
-                if chosen.iter().all(|&(at, _)| at != i) && !slots[i].path.0.is_empty() {
-                    chosen.push((i, &slots[i].path.0));
-                }
-            }
-            for (j, key) in probes.iter().enumerate() {
-                chosen.push((probe_base + j, key));
+            .filter(|&&i| !std::mem::replace(&mut is_read[i], true) && !slots[i].path.0.is_empty())
+            .map(|&i| (i, &*slots[i].path.0))
+            .collect();
+        let planned = probes.len().min(probe_base).min(MAX_PROBES);
+        let joined: Vec<usize> = slots
+            .iter()
+            .filter_map(|s| s.joined.as_ref().map(|j| j.probe))
+            .collect();
+        if joined.iter().any(|&j| j >= probe_base + planned) {
+            chosen.clear();
+        } else {
+            for (j, key) in probes[..planned].iter().enumerate() {
+                chosen.push((probe_base + j, slice::from_ref(key)));
             }
         }
         let mut builder = Reads::builder();
@@ -388,7 +371,7 @@ impl Plan {
         let frame = if probes.is_empty() {
             slots.len()
         } else {
-            probe_base + probes.len()
+            probe_base + planned
         };
         let mut path_of = vec![None; frame];
         for &(at, path) in &chosen {
@@ -405,8 +388,10 @@ impl Plan {
                 let mut guards = 0_u64;
                 let mut at = Some(i);
                 while let Some(s) = at {
-                    if let Some(j) = slots[s].joined.as_ref().and_then(|j| j.probe) {
-                        guards |= 1 << (j - probe_base);
+                    if let Some(j) = &slots[s].joined
+                        && j.probe < probe_base + planned
+                    {
+                        guards |= 1 << (j.probe - probe_base);
                     }
                     at = slots[s].parent;
                 }
@@ -417,24 +402,22 @@ impl Plan {
             reads: builder.build(),
             places: places.into(),
             copies: copies.into(),
-            joined: slots
-                .iter()
-                .filter_map(|s| s.joined.as_ref().and_then(|j| j.probe))
+            joined: joined
+                .into_iter()
+                .filter(|&j| j < probe_base + planned)
                 .collect(),
             guards,
             probe_base,
             path_of: path_of.into(),
-            probe_keys: probes.iter().map(|p| p[0].clone()).collect(),
-            unprobed: unprobed.into(),
+            probe_keys: probes.into(),
             roots: (0..slots.len())
                 .filter(|&i| {
                     let s = &slots[i];
-                    !s.path.0.is_empty() && (s.shared || s.joined.is_some() || read.contains(&i))
+                    !s.path.0.is_empty() && (s.shared || s.joined.is_some() || is_read[i])
                 })
                 .collect(),
             shared: Box::new([]),
             stage_of: Box::new([]),
-            unprobed_at: Box::new([]),
         }
     }
 
@@ -442,7 +425,7 @@ impl Plan {
     /// sharing its root key, so the two are read once. A slot sharing its path
     /// with another slot isn't taken from it: a dotted slot's root key outranks
     /// the nested field the other reads.
-    fn read_at<A: Copy>(&self, frame: &Frame<A>, i: usize) -> Option<Result<A, EvalError>> {
+    fn read_at<A: Copy>(&self, frame: &Frame<A>, i: usize) -> Option<Result<A, Miss>> {
         frame.get(i).copied().flatten().or_else(|| {
             let other = self.probe_mate(i)?;
             frame.get(other).copied().flatten()
@@ -462,15 +445,6 @@ impl Plan {
             };
             (i.max(other) >= self.probe_base).then_some(other)
         })
-    }
-
-    /// The stage slot of `keys`, a root key read with no probe left for it.
-    fn unprobed_slot(&self, keys: &[String]) -> Option<PathSlot> {
-        let [key] = keys else {
-            return None;
-        };
-        let at = self.unprobed.iter().position(|k| k == key)?;
-        self.unprobed_at.get(at).copied()
     }
 
     /// What [`Record::find`] gives for `keys`, the path at frame place `i`
@@ -499,18 +473,17 @@ impl Plan {
         self.fill_all(record, frame);
     }
 
-    /// [`Plan::fill`] once it has paths to read in one pass.
     fn fill_all<'a, R: Record<'a>>(&self, record: R, frame: &mut Frame<R::At>) {
         // One path at one place is one lookup, with no other slot for a dotted
         // root key's probe to clear.
         if let [at] = *self.places
             && self.copies.is_empty()
         {
-            frame[at] = Some(record.find_in(&self.reads, 0).map_err(read_error));
+            frame[at] = Some(record.find_in(&self.reads, 0));
             return;
         }
         record.find_all(&self.reads, |p, got| {
-            frame[self.places[p]] = Some(got.map_err(read_error));
+            frame[self.places[p]] = Some(got);
         });
         self.after_fill(frame);
     }
@@ -529,21 +502,21 @@ impl Plan {
         }
         stage.0.fill();
         for (p, &slot) in self.shared.iter().enumerate() {
-            frame[self.places[p]] = Some(stage.0.at(slot).map_err(read_error));
+            frame[self.places[p]] = Some(stage.0.at(slot));
         }
         self.after_fill(frame);
     }
 
     /// Copies each path's read to its second place, then, since a root key
-    /// such as `a.b` changes what `a.b.c` reads, clears the slots a root key
-    /// that is there outranks, so they resolve one by one in cel's order.
+    /// such as `a.b` changes what `a.b.c` reads, clears the slots outranked by a
+    /// root key that isn't missing, so they resolve one by one in cel's order.
     fn after_fill<A: Copy>(&self, frame: &mut Frame<A>) {
         for &(to, from) in &self.copies {
             frame[to] = frame[from];
         }
         let mut found = 0_u64;
         for &j in &self.joined {
-            if matches!(frame[j], Some(Ok(_))) {
+            if !matches!(frame[j], None | Some(Err(Miss::MissingRoot))) {
                 found |= 1 << (j - self.probe_base);
             }
         }
@@ -563,7 +536,6 @@ impl Plan {
         self.stage_of
             .iter()
             .flatten()
-            .chain(&self.unprobed_at)
             .next()
             .is_some_and(|&slot| reads.path(slot).is_some())
     }
@@ -587,10 +559,9 @@ pub(super) struct StringSet(HashSet<Box<str>, ahash::RandomState>);
 
 /// A root key holding a dot, such as `a.b` for the path `a.b`.
 #[derive(Debug)]
-struct Joined {
+pub(super) struct Joined {
     key: String,
-    /// Where the frame holds the one-pass read of the key, if it does.
-    probe: Option<usize>,
+    probe: usize,
 }
 
 #[derive(Debug)]
@@ -619,8 +590,7 @@ pub(super) enum Leaf {
     /// A root field is there, whatever its value.
     HasRoot {
         key: String,
-        /// Where the frame holds the one-pass read of the key, if it does.
-        probe: Option<usize>,
+        probe: usize,
     },
     Cmp {
         slot: usize,
@@ -632,12 +602,7 @@ pub(super) enum Leaf {
         plain: Option<PlainLiteral>,
     },
     /// `size()` or `int()` of the slot's value, compared as an int.
-    Call {
-        func: Func,
-        slot: usize,
-        op: Cmp,
-        lit: Lit,
-    },
+    Call(usize, Func, Cmp, Lit),
     In {
         slot: usize,
         lits: Vec<Lit>,
@@ -645,28 +610,32 @@ pub(super) enum Leaf {
         /// beats comparing each. Only a string value can equal one.
         strings: Option<Box<StringSet>>,
     },
-    StartsWith {
-        slot: usize,
-        prefix: String,
-    },
-    EndsWith {
-        slot: usize,
-        suffix: String,
-    },
-    Contains {
-        slot: usize,
-        needle: String,
-        find: Find,
-    },
-    /// `None` for an empty pattern, which every string matches.
-    Matches {
-        slot: usize,
-        pattern: String,
-        matcher: Option<Box<StrMatcher>>,
-    },
+    StartsWith(usize, String),
+    EndsWith(usize, String),
+    Contains(usize, String, Find),
+    /// The pattern, and `None` for an empty one, which every string matches.
+    Matches(usize, String, Option<Box<StrMatcher>>),
 }
 
-/// How `contains` searches a string value.
+impl Leaf {
+    /// The frame place of the one read that answers this leaf, `None` for a
+    /// `has()` that reads below its parent.
+    const fn place(&self) -> Option<usize> {
+        match self {
+            Self::Has { .. } => None,
+            Self::HasRoot { probe, .. } => Some(*probe),
+            Self::HasPath { slot, .. }
+            | Self::Cmp { slot, .. }
+            | Self::Call(slot, ..)
+            | Self::In { slot, .. }
+            | Self::StartsWith(slot, ..)
+            | Self::EndsWith(slot, ..)
+            | Self::Contains(slot, ..)
+            | Self::Matches(slot, ..) => Some(*slot),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) enum Find {
     Byte(u8),
@@ -674,7 +643,7 @@ pub(super) enum Find {
 }
 
 /// Each slot's read for one record, filled as leaves first need it.
-pub(super) type Frame<A> = [Option<Result<A, EvalError>>];
+pub(super) type Frame<A> = [Option<Result<A, Miss>>];
 
 impl Program {
     /// Lowers `text`, or returns the first form outside the lowered subset.
@@ -711,17 +680,25 @@ impl Program {
             (Fallback::Cel, Err(lowered)) if lowered.cel_runs() => {
                 Self::cel(&lexed, options, lowered)
             }
-            (_, lowered) => lowered.map_err(|r| with_parse_errors(text, options, r)),
+            (_, lowered) => lowered.map_err(|r| r.checked_by_cel(text, options)),
         }
     }
 
     #[cfg(feature = "expr-cel")]
-    fn cel(lexed: &Lexed<'_>, options: &Options, _: RefusalError) -> Result<Self, RefusalError> {
+    pub(super) fn cel(
+        lexed: &Lexed<'_>,
+        options: &Options,
+        _: RefusalError,
+    ) -> Result<Self, RefusalError> {
         CelProgram::compile(lexed, options).map(|cel| Self::from_cel(cel, options))
     }
 
     #[cfg(not(feature = "expr-cel"))]
-    fn cel(lexed: &Lexed<'_>, _: &Options, lowered: RefusalError) -> Result<Self, RefusalError> {
+    pub(super) fn cel(
+        lexed: &Lexed<'_>,
+        _: &Options,
+        lowered: RefusalError,
+    ) -> Result<Self, RefusalError> {
         Err(no_cel(lexed.text, lowered))
     }
 
@@ -730,6 +707,8 @@ impl Program {
         options: &Options,
         max_fields: usize,
     ) -> Result<Self, RefusalError> {
+        #[cfg(feature = "expr-cel")]
+        super::own::lowers(lexed, options)?;
         let ast = parse::parse(lexed)?;
         let mut lower = Lower::new(options, lexed.text.len(), max_fields);
         let root = lower.node(ast)?;
@@ -737,52 +716,73 @@ impl Program {
         // One read in the plan is the leaf's slot, with no dotted root key
         // probed before it.
         program.one_leaf = program.plan.reads.len() == 1
-            && matches!(
-                root,
-                Node::Leaf(
-                    Leaf::HasPath { .. }
-                        | Leaf::Cmp { .. }
-                        | Leaf::Call { .. }
-                        | Leaf::In { .. }
-                        | Leaf::StartsWith { .. }
-                        | Leaf::EndsWith { .. }
-                        | Leaf::Matches { .. }
-                        | Leaf::Contains { .. }
-                )
-            );
+            && matches!(&root, Node::Leaf(leaf) if !matches!(leaf, Leaf::Has { .. } | Leaf::HasRoot { .. }));
+        program.terms = program.terms_of(&root);
         program.root = root;
         Ok(program)
+    }
+
+    /// [`Program`]'s `terms` for `root`. Empty where no path answers a
+    /// term, or a dotted root key or a shared place may change what a read gives.
+    fn terms_of(&self, root: &Node) -> Box<[Box<[u8]>]> {
+        let (Node::And(terms) | Node::Or(terms)) = root else {
+            return Box::default();
+        };
+        let plan = &self.plan;
+        if plan.places.len() < 2 || !plan.copies.is_empty() || !plan.joined.is_empty() {
+            return Box::default();
+        }
+        let mut of_path = Vec::new();
+        // A bit each says which terms are answered, and probes past the plan have no path.
+        for (t, term) in (0..64).zip(terms) {
+            if let Node::Leaf(leaf) = term
+                && let Some(place) = leaf.place()
+                && let Some(&Some(p)) = plan.path_of.get(place)
+            {
+                of_path.resize(plan.places.len(), Vec::new());
+                of_path[p].push(t);
+            }
+        }
+        of_path.into_iter().map(Vec::into_boxed_slice).collect()
     }
 
     /// A program that only reads what `lower` gathered, for a value
     /// expression's or a set's filters.
     pub(super) fn from_lower(lower: Lower) -> Self {
         let Lower {
-            mut slots,
+            slots,
             read,
             probes,
-            unprobed,
             inputs,
             max_fields,
             options,
             ..
         } = lower;
+        let mut slots: Vec<Slot> = slots
+            .into_iter()
+            .map(|(path, (parent, joined))| Slot {
+                parent,
+                path,
+                shared: false,
+                joined,
+            })
+            .collect();
         mark_shared(&mut slots, &read);
-        let plan = Plan::new(&slots, &read, &probes, &unprobed, max_fields);
+        let plan = Plan::new(&slots, &read, probes.into_iter().collect(), max_fields);
         Self {
             frame_len: plan.path_of.len(),
             plan,
             whole_record: options.whole_record,
             one_leaf: false,
+            terms: Box::default(),
             slots,
-            inputs: inputs.into(),
+            inputs: inputs.into_iter().collect(),
             root: Node::Const(true),
             #[cfg(feature = "expr-cel")]
             cel: None,
         }
     }
 
-    /// A program cel runs whole.
     #[cfg(feature = "expr-cel")]
     fn from_cel(cel: CelProgram, options: &Options) -> Self {
         let mut program = Self::from_lower(Lower::new(options, 0, MAX_FIELDS));
@@ -795,6 +795,17 @@ impl Program {
     #[cfg(all(test, feature = "expr-cel"))]
     pub(super) fn compile_cel(text: &str, options: &Options) -> Result<Self, RefusalError> {
         CelProgram::compile(&lex::lex(text), options).map(|cel| Self::from_cel(cel, options))
+    }
+
+    /// The functions of your own that the text calls, in the order they were
+    /// added.
+    #[must_use]
+    pub const fn custom_parts(&self) -> &[crate::sub::core::CustomPart] {
+        #[cfg(feature = "expr-cel")]
+        if let Some(cel) = &self.cel {
+            return cel.custom_parts();
+        }
+        &[]
     }
 
     /// Which engine runs this program.
@@ -834,14 +845,34 @@ impl Program {
 
     /// Whether `record` is raw JSON that isn't closed, or under
     /// [`Options::whole_record`] isn't one whole value.
+    #[allow(
+        clippy::inline_always,
+        reason = "called from two places it was out of line, 26 instructions a record"
+    )]
+    #[inline(always)]
     pub(super) fn torn<'a, R: Record<'a>>(&self, record: R) -> bool {
         record.raw_json().is_some_and(|(bytes, _)| {
             if self.whole_record {
-                !Json::is_valid(bytes)
+                broken(bytes)
             } else {
                 !Json::is_closed(bytes)
             }
         })
+    }
+
+    /// Whether `record` may answer a filter otherwise than that filter reading its
+    /// own paths alone: a read in `frame` came back malformed, or a broken record
+    /// had each path read on its own, which sees less of it than one pass does.
+    pub(super) fn doubtful<'a, R: Record<'a>>(&self, record: R, frame: &Frame<R::At>) -> bool {
+        if self.plan.reads.is_empty() && !self.plan.roots.is_empty() {
+            return record.raw_json().is_some_and(|(bytes, _)| broken(bytes));
+        }
+        // Between the slots and the probes the frame is empty.
+        let probes = frame.get(self.plan.probe_base..self.frame_len);
+        let mut read = frame[..self.slots.len()]
+            .iter()
+            .chain(probes.unwrap_or_default());
+        read.any(|cell| matches!(cell, Some(Err(Miss::Malformed))))
     }
 
     /// Fills `frame` with every field the program reads, in one pass, where
@@ -857,18 +888,9 @@ impl Program {
         let plan = &self.plan;
         (plan.copies.is_empty()
             && plan.joined.is_empty()
-            && plan.unprobed.is_empty()
             && plan.places.len() > 1
             && self.slots.iter().all(|s| s.joined.is_none() && !s.shared))
         .then_some(&*plan.places)
-    }
-
-    /// Whether a root key holding a dot has no probe left, so every path is
-    /// read alone, as its own lookup, and not in one pass.
-    pub(super) fn reads_each_path_alone(&self) -> bool {
-        self.slots
-            .iter()
-            .any(|s| s.joined.as_ref().is_some_and(|j| j.probe.is_none()))
     }
 
     /// Every path the plan reads, in one pass, each with its place in the plan.
@@ -881,7 +903,6 @@ impl Program {
         record.find_all(&self.plan.reads, out);
     }
 
-    /// Whether `record` reads the plan's paths in one pass.
     #[inline]
     pub(super) fn reads_at_once<'a, R: Record<'a>>(record: R) -> bool {
         one_pass(record)
@@ -904,17 +925,11 @@ impl Program {
                 stage_of[i] = Some(builder.path(&self.slots[i].path.0));
             }
         }
-        for (j, key) in plan.probe_keys.iter().enumerate() {
-            let place = plan.probe_base + j;
-            if stage_of[place].is_none() {
-                stage_of[place] = Some(builder.path(slice::from_ref(key)));
-            }
+        if !plan.probe_keys.is_empty() {
+            stage_of.truncate(plan.probe_base);
+            let probes = plan.probe_keys.iter();
+            stage_of.extend(probes.map(|key| Some(builder.path(slice::from_ref(key)))));
         }
-        plan.unprobed_at = plan
-            .unprobed
-            .iter()
-            .map(|key| builder.path(slice::from_ref(key)))
-            .collect();
         plan.stage_of = stage_of.into();
     }
 
@@ -977,10 +992,11 @@ impl Program {
         })
     }
 
-    /// Whether the expression is true on `json`. An error counts as false.
+    /// Whether the expression is true on `json`. An error counts as false. The
+    /// read stops at the first field that settles it.
     #[must_use]
     pub fn matches(&self, json: &[u8]) -> bool {
-        self.eval(json) == Outcome::True
+        self.matches_record(Json::new(Json::without_bom(json)))
     }
 
     /// The expression's result on `record`: raw JSON, a raw line or the
@@ -1055,10 +1071,71 @@ impl Program {
         }
     }
 
+    /// The value a lowered compare of one field reads from `record`.
+    pub(super) fn compared<'a, R: Record<'a>>(
+        &self,
+        record: R,
+    ) -> Result<Option<Value<'a>>, EvalError> {
+        let Node::Leaf(Leaf::Cmp { slot, .. }) = self.root else {
+            return Err(EvalError::Other);
+        };
+        self.in_frame::<R, _>(|frame| {
+            self.prefill(record, frame);
+            self.scalar(slot, &mut { record }, frame)
+        })
+    }
+
     /// Whether the expression is true on `record`. An error counts as false.
     #[must_use]
     pub fn matches_record<'a, R: Record<'a>>(&self, record: R) -> bool {
-        self.eval_record(record) == Outcome::True
+        if self.terms.is_empty() || record.raw_json().is_none() {
+            return self.eval_record(record) == Outcome::True;
+        }
+        self.settles(record)
+    }
+
+    /// Whether `record` makes a root `&&` or `||` true, read no further than
+    /// the first value that settles it.
+    // Out of line, so a filter of one field keeps its own path short.
+    #[inline(never)]
+    fn settles<'a, R: Record<'a>>(&self, record: R) -> bool {
+        // `any` is whether one true term settles it, where one that isn't does for `&&`.
+        let (terms, any) = match &self.root {
+            Node::And(terms) => (terms, false),
+            Node::Or(terms) => (terms, true),
+            _ => unreachable!("invariant: only a root `&&` or `||` has terms"),
+        };
+        if self.torn(record) {
+            return false;
+        }
+        self.in_frame::<R, _>(|frame| {
+            let (mut answered, mut settled) = (0_u64, false);
+            record.find_until(&self.plan.reads, |p, got| {
+                if settled {
+                    return ControlFlow::Break(());
+                }
+                frame[self.plan.places[p]] = Some(got);
+                for &t in &self.terms[p] {
+                    if let Node::Leaf(leaf) = &terms[usize::from(t)]
+                        && got.is_ok_and(|at| Self::test(leaf, record, at) == Ok(true)) == any
+                    {
+                        settled = true;
+                        return ControlFlow::Break(());
+                    }
+                    answered |= 1 << t;
+                }
+                ControlFlow::Continue(())
+            });
+            if settled {
+                return any;
+            }
+            let mut left = terms
+                .iter()
+                .enumerate()
+                .filter(|&(t, _)| t >= 64 || answered >> t & 1 == 0);
+            left.any(|(_, term)| (self.node(term, &mut { record }, frame) == Outcome::True) == any)
+                == any
+        })
     }
 
     pub(super) fn node<'a, S: Roots<'a>>(
@@ -1134,45 +1211,47 @@ impl Program {
                 }
             }
             Leaf::HasRoot { key, probe } => {
-                let read = probe.and_then(|i| self.plan.read_at(frame, i));
+                let read = self.plan.read_at(frame, *probe);
                 let read = read.unwrap_or_else(|| {
-                    let got = src
-                        .find(&self.plan, *probe, slice::from_ref(key))
-                        .map_err(read_error);
-                    if let Some(cell) = probe.and_then(|i| frame.get_mut(i)) {
+                    let got = src.find(&self.plan, Some(*probe), slice::from_ref(key));
+                    if let Some(cell) = frame.get_mut(*probe) {
                         *cell = Some(got);
                     }
                     got
                 });
                 match read {
                     Ok(_) => Ok(true),
-                    Err(EvalError::MissingRoot) => Ok(false),
-                    Err(e) => Err(e),
+                    Err(Miss::MissingRoot) => Ok(false),
+                    Err(e) => Err(read_error(e)),
                 }
             }
             Leaf::HasPath {
                 slot,
                 missing_parent_false,
             } => {
-                // The frame's read may be a dotted root key's, which `has()`
-                // never reads.
-                let got = src.find(&self.plan, Some(*slot), &self.slots[*slot].path.0);
+                let Slot { path, joined, .. } = &self.slots[*slot];
+                // Where a dotted root key is read too the frame may hold its
+                // value, which `has()` never reads.
+                let got = if joined.is_none() {
+                    self.locate(*slot, src, frame)
+                } else {
+                    src.find(&self.plan, Some(*slot), &path.0)
+                };
                 has_of(got, *missing_parent_false)
             }
             Leaf::Cmp { slot, .. }
-            | Leaf::Call { slot, .. }
+            | Leaf::Call(slot, ..)
             | Leaf::In { slot, .. }
-            | Leaf::StartsWith { slot, .. }
-            | Leaf::EndsWith { slot, .. }
-            | Leaf::Matches { slot, .. }
-            | Leaf::Contains { slot, .. } => {
+            | Leaf::StartsWith(slot, _)
+            | Leaf::EndsWith(slot, _)
+            | Leaf::Contains(slot, ..)
+            | Leaf::Matches(slot, ..) => {
                 let at = self.resolve(*slot, src, frame)?;
                 Self::test(leaf, record, at)
             }
         }
     }
 
-    /// Whether the value at `at` passes `leaf`, a leaf that reads one slot.
     #[allow(
         clippy::inline_always,
         reason = "out of line, a set of twelve `int()` filters took 6% more instructions"
@@ -1180,10 +1259,10 @@ impl Program {
     #[inline(always)]
     fn test<'a, R: Record<'a>>(leaf: &Leaf, record: R, at: R::At) -> Result<bool, EvalError> {
         match leaf {
-            Leaf::Has { .. } | Leaf::HasRoot { .. } => {
-                unreachable!("invariant: a has() on a parent or a root reads its own way")
+            Leaf::Has { .. } => {
+                unreachable!("invariant: a has() on a parent reads its own way")
             }
-            Leaf::HasPath { .. } => Ok(true),
+            Leaf::HasPath { .. } | Leaf::HasRoot { .. } => Ok(true),
             Leaf::Cmp { op, lit, plain, .. } => {
                 if let (Some(plain), Cmp::Eq | Cmp::Ne) = (plain, op)
                     && let Some(same) = record.is_plain_str(at, plain)
@@ -1192,7 +1271,7 @@ impl Program {
                 }
                 compare(record.scalar(at).map_err(read_error)?.as_ref(), *op, lit)
             }
-            Leaf::Call { func, op, lit, .. } => {
+            Leaf::Call(_, func, op, lit) => {
                 let n = match func {
                     Func::Size | Func::SizeMethod => size(record, at)?,
                     Func::Int => int(record.scalar(at).map_err(read_error)?)?,
@@ -1215,13 +1294,13 @@ impl Program {
                 }
                 Ok(lits.iter().any(|lit| equal(v.as_ref(), lit)))
             }
-            Leaf::StartsWith { prefix, .. } => Ok(str_of(record, at)?.starts_with(prefix.as_str())),
-            Leaf::EndsWith { suffix, .. } => Ok(str_of(record, at)?.ends_with(suffix.as_str())),
-            Leaf::Matches { matcher, .. } => {
+            Leaf::StartsWith(_, prefix) => Ok(str_of(record, at)?.starts_with(prefix.as_str())),
+            Leaf::EndsWith(_, suffix) => Ok(str_of(record, at)?.ends_with(suffix.as_str())),
+            Leaf::Matches(_, _, matcher) => {
                 let s = str_of(record, at)?;
-                Ok(matcher.as_ref().is_none_or(|m| m.is_match(s.as_bytes())))
+                Ok(matcher.as_ref().is_none_or(|m| m.is_match_str(&s)))
             }
-            Leaf::Contains { find, .. } => {
+            Leaf::Contains(_, _, find) => {
                 let s = str_of(record, at)?;
                 Ok(match find {
                     Find::Byte(b) => memchr::memchr(*b, s.as_bytes()).is_some(),
@@ -1244,26 +1323,35 @@ impl Program {
     }
 
     /// Where slot `i` sits in the record, found once per record.
+    #[inline]
     pub(super) fn resolve<'a, S: Roots<'a>>(
         &self,
         i: usize,
         src: &mut S,
         frame: &mut Frame<At<'a, S>>,
     ) -> Result<At<'a, S>, EvalError> {
+        self.locate(i, src, frame).map_err(read_error)
+    }
+
+    fn locate<'a, S: Roots<'a>>(
+        &self,
+        i: usize,
+        src: &mut S,
+        frame: &mut Frame<At<'a, S>>,
+    ) -> Result<At<'a, S>, Miss> {
         if let Some(done) = self.plan.read_at(frame, i) {
             frame[i] = Some(done);
             return done;
         }
         let slot = &self.slots[i];
         if let Some(joined) = &slot.joined {
-            let read = joined.probe.and_then(|j| frame.get(j).copied().flatten());
+            let read = frame.get(joined.probe).copied().flatten();
             let read = read.unwrap_or_else(|| {
-                src.find(&self.plan, joined.probe, slice::from_ref(&joined.key))
-                    .map_err(read_error)
+                src.find(&self.plan, Some(joined.probe), slice::from_ref(&joined.key))
             });
-            if let Ok(at) = read {
-                frame[i] = Some(Ok(at));
-                return Ok(at);
+            if !matches!(read, Err(Miss::MissingRoot)) {
+                frame[i] = Some(read);
+                return read;
             }
         }
         let mut base = slot.parent;
@@ -1275,16 +1363,21 @@ impl Program {
         }
         let got = match base {
             Some(p) => {
-                let obj = self.resolve(p, src, frame)?;
+                let obj = self.locate(p, src, frame)?;
                 src.record()
                     .find_below(obj, &slot.path.0[self.slots[p].path.0.len()..])
             }
             None => src.find(&self.plan, Some(i), &slot.path.0),
-        }
-        .map_err(read_error);
+        };
         frame[i] = Some(got);
         got
     }
+}
+
+/// Whether raw JSON, any byte order mark dropped, isn't one whole value.
+fn broken(bytes: &[u8]) -> bool {
+    // `is_valid` would drop a second mark.
+    bytes.starts_with(b"\xEF\xBB\xBF") || !Json::is_valid(bytes)
 }
 
 const fn outcome(v: bool) -> Outcome {
@@ -1352,7 +1445,6 @@ fn size<'a, R: Record<'a>>(record: R, at: R::At) -> Result<i64, EvalError> {
     i64::try_from(n).map_err(|_| EvalError::Overflow)
 }
 
-/// A JSON array's element count.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn list_len(text: &str) -> Result<usize, EvalError> {
     sonic_rs::to_array_iter(text).try_fold(0, |n, item| {
@@ -1360,7 +1452,6 @@ fn list_len(text: &str) -> Result<usize, EvalError> {
     })
 }
 
-/// A JSON array's element count.
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 fn list_len(text: &str) -> Result<usize, EvalError> {
     serde_json::from_str::<Vec<&serde_json::value::RawValue>>(text)
@@ -1381,52 +1472,23 @@ fn int(v: Option<Value<'_>>) -> Result<i64, EvalError> {
         Some(Value::UInt(n)) => i64::try_from(n).map_err(|_| EvalError::Overflow),
         Some(Value::Float(d)) if d > i64::MIN as f64 && d < i64::MAX as f64 => Ok(d as i64),
         Some(Value::Float(_)) => Err(EvalError::Overflow),
-        Some(Value::Str(s)) => parse_i64(&s),
+        // `parse` is an out-of-line call, so it reads only what `signed` can't.
+        Some(Value::Str(s)) => digits::signed(s.as_bytes())
+            .or_else(|| s.parse().ok())
+            .ok_or(EvalError::Conversion),
         _ => Err(EvalError::TypeMismatch),
     }
 }
 
-/// `s` as `str::parse::<i64>` reads it: an optional sign and decimal digits.
-/// Up to 18 digits can't pass i64, so [`digits::read`] sums them where `parse`
-/// is an out-of-line call. Other text goes to `parse`.
-fn parse_i64(s: &str) -> Result<i64, EvalError> {
-    let (negative, digits) = match s.as_bytes() {
-        [b'-', digits @ ..] => (true, digits),
-        [b'+', digits @ ..] | digits => (false, digits),
-    };
-    if digits.is_empty() || digits.len() > 18 {
-        return s.parse::<i64>().map_err(|_| EvalError::Conversion);
-    }
-    let n = digits::read(digits).ok_or(EvalError::Conversion)?;
-    let n = i64::try_from(n).map_err(|_| EvalError::Conversion)?;
-    Ok(if negative { -n } else { n })
-}
-
-/// cel's `==`: numbers across int, uint and double by value, an int
-/// against a double through `f64`, any other mix false.
-#[allow(
-    clippy::cast_precision_loss,
-    clippy::float_cmp,
-    reason = "cel compares an int with a double through f64, exactly"
-)]
+/// cel's `==`: numbers across int, uint and double by value, any other mix
+/// false.
 fn equal(v: Option<&Value<'_>>, lit: &Lit) -> bool {
-    let Some(v) = v else {
-        return false;
-    };
     match (v, lit) {
-        (Value::Str(a), Lit::Str(b)) => a == b,
-        (Value::Int(a), Lit::Int(b)) => a == b,
-        (Value::UInt(a), Lit::Uint(b)) => a == b,
-        (Value::Float(a), Lit::Double(b)) => a == b,
-        (Value::Int(a), Lit::Uint(b)) => u64::try_from(*a).is_ok_and(|a| a == *b),
-        (Value::UInt(a), Lit::Int(b)) => i64::try_from(*a).is_ok_and(|a| a == *b),
-        (Value::Int(a), Lit::Double(b)) => *a as f64 == *b,
-        (Value::UInt(a), Lit::Double(b)) => *a as f64 == *b,
-        (Value::Float(a), Lit::Int(b)) => *a == *b as f64,
-        (Value::Float(a), Lit::Uint(b)) => *a == *b as f64,
-        (Value::Bool(a), Lit::Bool(b)) => a == b,
-        (Value::Null, Lit::Null) => true,
-        _ => false,
+        (Some(Value::Str(a)), Lit::Str(b)) => a == b,
+        (Some(Value::Int(a)), Lit::Int(b)) => a == b,
+        (Some(Value::Bool(a)), Lit::Bool(b)) => a == b,
+        (Some(Value::Null), Lit::Null) => true,
+        _ => order(v, lit) == Ok(Some(Ordering::Equal)),
     }
 }
 
@@ -1456,34 +1518,30 @@ fn order(v: Option<&Value<'_>>, lit: &Lit) -> Result<Option<Ordering>, EvalError
     })
 }
 
-/// Builds slots and leaves from the parsed tree.
 pub(super) struct Lower {
-    pub(super) slots: Vec<Slot>,
+    /// Each path's parent slot, and the root key it reads first.
+    pub(super) slots: IndexMap<Path, (Option<usize>, Option<Joined>), ahash::RandomState>,
     /// The slots leaves read directly, one entry per leaf.
     pub(super) read: Vec<usize>,
-    /// The root keys `has()` reads, each one key long, in probe order.
-    pub(super) probes: Vec<Vec<String>>,
-    /// The root keys read with no probe left for them, each once.
-    pub(super) unprobed: Vec<String>,
+    /// The root keys `has()` and dotted paths read, in probe order.
+    pub(super) probes: IndexSet<String, ahash::RandomState>,
     /// Each field path the text reads, once, in the order first read.
-    pub(super) inputs: Vec<Box<[String]>>,
+    pub(super) inputs: IndexSet<Box<[String]>, ahash::RandomState>,
     pub(super) len: usize,
     options: Options,
-    /// The most slots this lowering may add.
     max_fields: usize,
-    /// The last refusal was for want of a slot, which a set can't recover from.
+    /// The last refusal was for want of a slot, which other texts of a set may hold.
     pub(super) full: bool,
 }
 
 /// Marks each slot that two or more leaf reads pass through or stop at.
 fn mark_shared(slots: &mut [Slot], read: &[usize]) {
     let mut through = vec![0_u32; slots.len()];
-    let mut seen = Vec::new();
+    let mut seen = vec![false; slots.len()];
     for &leaf in read {
-        if seen.contains(&leaf) {
+        if std::mem::replace(&mut seen[leaf], true) {
             continue;
         }
-        seen.push(leaf);
         let mut at = Some(leaf);
         while let Some(i) = at {
             through[i] += 1;
@@ -1498,14 +1556,13 @@ fn mark_shared(slots: &mut [Slot], read: &[usize]) {
 impl Lower {
     pub(super) fn new(options: &Options, len: usize, max_fields: usize) -> Self {
         Self {
-            slots: Vec::new(),
+            slots: IndexMap::default(),
             read: Vec::new(),
             len,
             options: options.clone(),
             max_fields,
-            probes: Vec::new(),
-            unprobed: Vec::new(),
-            inputs: Vec::new(),
+            probes: IndexSet::default(),
+            inputs: IndexSet::default(),
             full: false,
         }
     }
@@ -1534,7 +1591,7 @@ impl Lower {
                             ErrorClass::Refused,
                         ));
                     }
-                    let probe = self.probe(key);
+                    let probe = self.probe(key.clone());
                     self.input(&path.0);
                     return Ok(Node::Leaf(Leaf::HasRoot {
                         key: key.clone(),
@@ -1544,8 +1601,11 @@ impl Lower {
                 // Below a root key, `find` of the whole path names which key
                 // is missing, so one read settles it.
                 if parent.len() == 1 {
+                    let slot = self.slot(&path)?;
+                    self.read.push(slot);
+                    self.input(&path.0);
                     return Ok(Node::Leaf(Leaf::HasPath {
-                        slot: self.read(&path)?,
+                        slot,
                         missing_parent_false: self.options.missing_parent_false,
                     }));
                 }
@@ -1559,30 +1619,22 @@ impl Lower {
                 })
             }
             Ast::Cmp(path, op, lit) => {
-                if !matches!(op, Cmp::Eq | Cmp::Ne) && matches!(lit, Lit::Bool(_) | Lit::Null) {
-                    return Err(self.refuse("an ordering against a bool or null"));
-                }
+                self.ordered(op, &lit)?;
                 let plain = match &lit {
                     Lit::Str(s) => PlainLiteral::new(s),
                     _ => None,
                 };
+                let slot = self.read(&path)?;
                 Node::Leaf(Leaf::Cmp {
-                    slot: self.read(&path)?,
+                    slot,
                     op,
                     lit,
                     plain,
                 })
             }
             Ast::Call(func, path, op, lit) => {
-                if !matches!(op, Cmp::Eq | Cmp::Ne) && matches!(lit, Lit::Bool(_) | Lit::Null) {
-                    return Err(self.refuse("an ordering against a bool or null"));
-                }
-                Node::Leaf(Leaf::Call {
-                    func,
-                    slot: self.read(&path)?,
-                    op,
-                    lit,
-                })
+                self.ordered(op, &lit)?;
+                Node::Leaf(Leaf::Call(self.read(&path)?, func, op, lit))
             }
             Ast::In(path, lits) => {
                 let strings = lits.iter().filter(|l| matches!(l, Lit::Str(_))).count();
@@ -1596,56 +1648,68 @@ impl Lower {
                             .collect(),
                     ))
                 });
+                let slot = self.read(&path)?;
                 Node::Leaf(Leaf::In {
-                    slot: self.read(&path)?,
+                    slot,
                     lits,
                     strings,
                 })
             }
-            Ast::Method(path, method, arg) => {
+            Ast::Method(path, method, arg, at) => {
                 let slot = self.read(&path)?;
                 Node::Leaf(match method {
-                    Method::StartsWith => Leaf::StartsWith { slot, prefix: arg },
-                    Method::EndsWith => Leaf::EndsWith { slot, suffix: arg },
+                    Method::StartsWith => Leaf::StartsWith(slot, arg),
+                    Method::EndsWith => Leaf::EndsWith(slot, arg),
                     Method::Contains => {
                         let find = match arg.as_bytes() {
                             [b] => Find::Byte(*b),
                             bytes => Find::Bytes(Box::new(Finder::new(bytes).into_owned())),
                         };
-                        Leaf::Contains {
-                            slot,
-                            needle: arg,
-                            find,
-                        }
+                        Leaf::Contains(slot, arg, find)
                     }
-                    Method::Matches => self.matches(slot, arg)?,
+                    Method::Matches | Method::GlobalMatches => self.matches(slot, arg, at)?,
                 })
             }
         })
     }
 
+    /// Refuses an ordering against a bool or null, which cel has none for.
+    const fn ordered(&self, op: Cmp, lit: &Lit) -> Result<(), RefusalError> {
+        if !matches!(op, Cmp::Eq | Cmp::Ne) && matches!(lit, Lit::Bool(_) | Lit::Null) {
+            return Err(self.refuse("an ordering against a bool or null"));
+        }
+        Ok(())
+    }
+
     /// A `matches()` leaf: refused unless the caller allows regex, or when
-    /// cel's string regex wouldn't compile the pattern.
-    fn matches(&self, slot: usize, pattern: String) -> Result<Leaf, RefusalError> {
+    /// cel's string regex wouldn't compile the pattern. `at` is the span of its name.
+    fn matches(
+        &self,
+        slot: usize,
+        pattern: String,
+        at: Range<usize>,
+    ) -> Result<Leaf, RefusalError> {
+        let refuse = |why| RefusalError {
+            at: at.clone(),
+            ..self.refuse(why)
+        };
         if !self.options.allow_regex {
-            return Err(self.refuse("matches(), which runs only with Options::allow_regex"));
+            return Err(refuse(
+                "matches(), which runs only with Options::allow_regex",
+            ));
         }
         // cel compiles the text and builds the pattern only on a branch it takes.
         if regex_syntax::Parser::new().parse(&pattern).is_err() {
-            return Err(self.refuse("a matches() pattern cel's regex refuses"));
+            return Err(refuse("a matches() pattern cel's regex refuses"));
         }
         let matcher = if pattern.is_empty() {
             None
         } else {
             let m = StrMatcher::new(&pattern)
-                .map_err(|_| self.refuse("a matches() pattern strmatch can't build"))?;
+                .map_err(|_| refuse("a matches() pattern strmatch can't build"))?;
             Some(Box::new(m))
         };
-        Ok(Leaf::Matches {
-            slot,
-            pattern,
-            matcher,
-        })
+        Ok(Leaf::Matches(slot, pattern, matcher))
     }
 
     /// The slot for `path`, adding it and its prefixes when new.
@@ -1662,7 +1726,7 @@ impl Lower {
             unnamed = Path(path.0.clone(), 0);
             &unnamed
         };
-        if let Some(i) = self.slots.iter().position(|s| &s.path == path) {
+        if let Some(i) = self.slots.get_index_of(path) {
             return Ok(i);
         }
         let Some((_, prefix)) = path.0.split_last() else {
@@ -1677,37 +1741,33 @@ impl Lower {
             self.full = true;
             return Err(parse::too_many_fields(self.len));
         }
-        let joined = path.joined().map(|key| Joined {
-            probe: self.probe(&key),
-            key,
-        });
-        self.slots.push(Slot {
-            parent,
-            path: path.clone(),
-            shared: false,
-            joined,
-        });
-        Ok(self.slots.len() - 1)
+        Ok(self.slots.insert_full(path.clone(), (parent, None)).0)
     }
 
-    /// The frame place for a `has()` of the root key `key`, `None` once
-    /// `max_fields` probes, or [`MAX_PROBES`], are taken, when the key is
-    /// listed in `unprobed`.
-    fn probe(&mut self, key: &str) -> Option<usize> {
-        let j = match self.probes.iter().position(|p| p[0] == key) {
-            Some(j) => j,
-            None if self.probes.len() < self.max_fields.min(MAX_PROBES) => {
-                self.probes.push(vec![key.to_owned()]);
-                self.probes.len() - 1
-            }
-            None => {
-                if !self.unprobed.iter().any(|k| k == key) {
-                    self.unprobed.push(key.to_owned());
-                }
-                return None;
-            }
-        };
-        Some(self.max_fields + j)
+    fn probe(&mut self, key: String) -> usize {
+        self.max_fields + self.probes.insert_full(key).0
+    }
+
+    /// Drops what a refused text added past the counts `kept` took.
+    pub(super) fn undo(&mut self, [slots, read, probes, inputs]: [usize; 4]) {
+        self.slots.truncate(slots);
+        self.read.truncate(read);
+        self.probes.truncate(probes);
+        self.inputs.truncate(inputs);
+        let end = self.max_fields + probes;
+        for (_, joined) in self.slots.values_mut() {
+            joined.take_if(|j| j.probe >= end);
+        }
+    }
+
+    /// The slots, reads, probes and paths so far, for [`Lower::undo`].
+    pub(super) fn kept(&self) -> [usize; 4] {
+        [
+            self.slots.len(),
+            self.read.len(),
+            self.probes.len(),
+            self.inputs.len(),
+        ]
     }
 
     /// The slot for `path`, recorded as read by one leaf.
@@ -1723,18 +1783,19 @@ impl Lower {
     fn inputs_at(&mut self, slot: usize, keys: &[String]) {
         let mut at = Some(slot);
         while let Some(i) = at {
-            if let Some(key) = self.slots[i].joined.as_ref().map(|j| j.key.clone()) {
-                self.input(&[key]);
+            if let Some(key) = self.slots.get_index(i).and_then(|(path, _)| path.joined()) {
+                self.input(slice::from_ref(&key));
+                let probe = self.probe(key.clone());
+                self.slots[i].1 = Some(Joined { key, probe });
             }
-            at = self.slots[i].parent;
+            at = self.slots[i].0;
         }
         self.input(keys);
     }
 
-    /// Records `keys` as a path the text reads, unless it already is one.
-    fn input(&mut self, keys: &[String]) {
-        if !self.inputs.iter().any(|p| **p == *keys) {
-            self.inputs.push(keys.into());
+    pub(super) fn input(&mut self, keys: &[String]) {
+        if !self.inputs.contains(keys) {
+            self.inputs.insert(keys.into());
         }
     }
 
@@ -1756,12 +1817,10 @@ impl fmt::Display for Program {
 }
 
 impl Program {
-    /// Slot `i`'s path, its keys joined by dots.
     pub(super) fn path(&self, i: usize) -> String {
         self.slots[i].path.0.join(".")
     }
 
-    /// Slot `i`'s keys.
     pub(super) fn keys(&self, i: usize) -> &[String] {
         &self.slots[i].path.0
     }
@@ -1792,38 +1851,29 @@ impl Program {
     }
 
     fn write_leaf(&self, leaf: &Leaf, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let path = |i: usize| self.path(i);
+        let path = |slot: &usize| self.path(*slot);
         match leaf {
-            Leaf::Has { parent, key, .. } => write!(f, "has({}.{key})", path(*parent)),
+            Leaf::Has { parent, key, .. } => write!(f, "has({}.{key})", path(parent)),
             Leaf::HasRoot { key, .. } => write!(f, "has({key})"),
-            Leaf::HasPath { slot, .. } => write!(f, "has({})", path(*slot)),
-            Leaf::Cmp { slot, op, lit, .. } => write!(f, "{op:?}({}, {lit:?})", path(*slot)),
-            Leaf::Call {
-                func,
-                slot,
-                op,
-                lit,
-            } => {
+            Leaf::HasPath { slot, .. } => write!(f, "has({})", path(slot)),
+            Leaf::Cmp { slot, op, lit, .. } => write!(f, "{op:?}({}, {lit:?})", path(slot)),
+            Leaf::Call(slot, func, op, lit) => {
                 let name = match func {
                     Func::Size | Func::SizeMethod => "size",
                     Func::Int => "int",
                 };
-                write!(f, "{op:?}({name}({}), {lit:?})", path(*slot))
+                write!(f, "{op:?}({name}({}), {lit:?})", path(slot))
             }
-            Leaf::In { slot, lits, .. } => {
-                write!(f, "in({}, {} values)", path(*slot), lits.len())
-            }
-            Leaf::StartsWith { slot, prefix } => write!(f, "prefix({}, {prefix:?})", path(*slot)),
-            Leaf::EndsWith { slot, suffix } => write!(f, "suffix({}, {suffix:?})", path(*slot)),
-            Leaf::Matches { slot, pattern, .. } => {
-                write!(f, "matches({}, {pattern:?})", path(*slot))
-            }
-            Leaf::Contains { slot, needle, find } => {
+            Leaf::In { slot, lits, .. } => write!(f, "in({}, {} values)", path(slot), lits.len()),
+            Leaf::StartsWith(slot, prefix) => write!(f, "prefix({}, {prefix:?})", path(slot)),
+            Leaf::EndsWith(slot, suffix) => write!(f, "suffix({}, {suffix:?})", path(slot)),
+            Leaf::Matches(slot, pattern, _) => write!(f, "matches({}, {pattern:?})", path(slot)),
+            Leaf::Contains(slot, needle, find) => {
                 let how = match find {
                     Find::Byte(_) => "memchr",
                     Find::Bytes(_) => "memmem",
                 };
-                write!(f, "{how}({}, {needle:?})", path(*slot))
+                write!(f, "{how}({}, {needle:?})", path(slot))
             }
         }
     }

@@ -22,6 +22,7 @@ Each record is read as `json.loads` reads it, and the answer must agree:
 The hand-written rows add the grammar, the refusals and the edges.
 """
 
+import itertools
 import json
 import math
 import threading
@@ -554,6 +555,9 @@ def test_literal_rows_on_hand_written_values() -> None:
     for text, want in cases:
         assert rowset.matching(text) == want, text
         assert rowset.matching(text.encode()) == want, text
+    for value, name in [(math.nan, "nan"), (math.inf, "inf"), (-math.inf, "-inf")]:
+        named = gjson.LiteralRowSet([("a", name, how) for how in ("str", "number")])
+        assert named.matching_values([value]) == named.matching({"a": value}) == [0, 1]
     assert rowset.rows_for(0, "1.50") == [0, 1]
     assert rowset.rows_for(0, True) == [3]
     assert rowset.rows_for(0, None) == []
@@ -565,7 +569,7 @@ def test_literal_rows_on_hand_written_values() -> None:
 @pytest.mark.parametrize(
     ("rows", "error", "match"),
     [
-        ([("a", "x", "equals")], ValueError, "text, str or number"),
+        ([("a", "x", "equals")], ValueError, "compare is one of"),
         ([("a", "x")], TypeError, r"\(path, literal, compare\)"),
         ([("", "x", "text")], ValueError, "path"),
         ([("a[", "x", "text")], ValueError, "path"),
@@ -765,6 +769,25 @@ def test_a_path_set_takes_paths_and_reads_some_of_them() -> None:
         PathSet([gpath.Path.from_pointer("/a/0")])
     with pytest.raises(TypeError):
         PathSet([1])
+
+
+def test_a_set_of_paths_stops_at_the_first_bad_one() -> None:
+    def paths() -> Iterator[object]:
+        yield gpath.Path.from_pointer("/a/0")
+        raise AssertionError("read past a path that has no steps")
+
+    with pytest.raises(ValueError, match="^path .*: no one list of steps$"):
+        PathSet(paths())
+    with pytest.raises(ValueError, match='^path "a\\[": '):
+        PathSet(itertools.chain(["a["], itertools.repeat("a")))
+
+
+def test_a_bad_record_is_named_before_a_bad_path() -> None:
+    plan = grecord.LayerPlan("ndjson")
+    with pytest.raises(TypeError, match="record is bytes or str"):
+        plan.read_many(1, 2)
+    with pytest.raises(TypeError, match="not one str"):
+        plan.read_many(1, "id")
 
 
 def test_read_some_reads_a_repeated_key_on_wanted_paths_only() -> None:

@@ -18,16 +18,14 @@ use regex_automata::PatternID;
 use super::config::{RuleConfig, RuleSpec};
 use super::pii::{self, Pii};
 use super::policy::PolicyBuilder;
-use super::prefix::Prefixes;
 use super::report::RuleMeta;
 use super::rule::{self, Allow, Matcher, Rule};
 use super::{
-    FIELD_RULE, Layer, Layers, Report, RuleId, RuleList, ScrubError, ScrubScratch, SkipReason,
-    SkipTarget, Skipped, Strictness, UnknownRule, known_rules,
+    FIELD_RULE, Layer, Layers, PII_REGIONS, Report, RuleId, RuleList, ScrubError, ScrubScratch,
+    SkipReason, SkipTarget, Skipped, Strictness, UnknownRule, known_rules, opens_digest,
 };
 use crate::sub::kernel::kernel::pool::Pool;
 use crate::sub::scrub::strmatch::{Signature, SignatureSet};
-use crate::sub::strmatch::strmatch::scan::Walker;
 
 /// Each rule set's and policy's id, so a scratch or report from another one
 /// is caught.
@@ -47,29 +45,17 @@ pub(super) struct Compiled {
     pub meta: Arc<[RuleMeta]>,
     /// Signature `i` is rule `keyed[i]`.
     pub keyed: Vec<usize>,
+    /// Every keyword, read without ASCII case. One signature past `keyed`
+    /// holds the start of each keyword up to a byte a digest prefix's cut can
+    /// follow, as `a ` of `a key`, which `a md5:key` spells once cut.
     pub keywords: SignatureSet,
-    /// What every keyword starts with, to rule a text out before the set runs.
-    pub keyword_starts: Prefixes,
-    /// No keyword's first three bytes run past a byte a digest prefix's cut
-    /// can follow, so a text `keyword_starts` rules out is ruled out less its
-    /// digest prefixes too.
-    pub cuts_keep_starts: bool,
     /// Per rule, whether a match can run from a name into the value after
     /// its `=` or blank.
     pub crosses: Vec<bool>,
-    /// The keywords of the rules a value is read after its name for, those
-    /// that cross or have no keyword starts, without ASCII case, to rule a
-    /// name out before [`Compiled::keywords`] runs. `None` when one isn't
-    /// ASCII.
-    pub name_words: Option<Walker>,
     pub unkeyed: Vec<usize>,
     /// A rule with no keyword can run from a name into its value, so no name
     /// is ruled out by its keywords.
     pub unkeyed_crosses: bool,
-    /// A keyword holds `_` in its first three bytes, so it can start in one
-    /// key of a path and end in the next, as `co_api_key` does in `co` then
-    /// `api_key`.
-    pub keyword_joins: bool,
     /// The fewest bytes any rule's match takes, `usize::MAX` with no rules.
     pub shortest: usize,
     /// Per rule, whether it anchors at the start or end of a text.
@@ -85,12 +71,22 @@ pub(super) struct Compiled {
     /// What the build did with a rule that can't run, and where a policy
     /// over the rules starts.
     pub strictness: Strictness,
-    /// Every rule id of the config, built or not.
-    pub config_ids: Box<[Box<str>]>,
+    /// Every id [`known_rules`] gives for the config, built or not.
+    pub known_ids: Box<[Box<str>]>,
     /// Ties a scratch and a report to the rules that made them.
     pub id: u64,
     /// Buffers for the plain calls of every policy over the rules.
     pub pool: Pool<(ScrubScratch, Report)>,
+}
+
+impl Compiled {
+    /// The rule of `signature`, when a value is read for it after a name
+    /// holding its keyword: a match can run from the one into the other, or,
+    /// with no keyword starts, lie in the value with no keyword there.
+    pub fn named_rule(&self, signature: usize) -> Option<usize> {
+        let &rule = self.keyed.get(signature)?;
+        (self.crosses[rule] || self.rules[rule].starts.is_none()).then_some(rule)
+    }
 }
 
 /// A compiled rule set, shared across policies and threads.
@@ -184,8 +180,10 @@ impl ScrubRules {
             })
     }
 
-    /// Heap bytes held by the compiled regexes. Lazy DFA caches live in the
-    /// regexes' own pools and grow per thread as text arrives.
+    /// Heap bytes held by the compiled rules: their regexes, keyword searches,
+    /// names and report rows. A regex engine leaves a few KB of each regex out
+    /// of the size it gives, so the rules hold more than this. Lazy DFA caches
+    /// live in the regexes' own pools and grow per thread as text arrives.
     #[must_use]
     pub fn memory_usage(&self) -> usize {
         let c = &*self.0;
@@ -193,14 +191,20 @@ impl ScrubRules {
             .rules
             .iter()
             .map(|r| {
-                r.matcher.memory_usage() + r.allow.iter().map(Allow::memory_usage).sum::<usize>()
+                r.matcher.memory_usage()
+                    + r.starts.as_ref().map_or(0, |s| s.keywords.memory_usage())
+                    + r.allow.iter().map(Allow::memory_usage).sum::<usize>()
             })
             .sum();
+        let names = c.meta.iter().map(|m| m.id.len() + m.token.len());
         rules
+            + size_of_val(&*c.rules)
+            + size_of_val(&*c.meta)
+            + names.sum::<usize>()
             + c.global.iter().map(Allow::memory_usage).sum::<usize>()
             + c.pii.iter().map(Pii::memory_usage).sum::<usize>()
             + c.pii_gate.memory_usage()
-            + c.name_words.as_ref().map_or(0, Walker::memory_usage)
+            + c.keywords.memory_usage()
     }
 
     /// Buffers for one thread, good for every policy over these rules.
@@ -218,9 +222,7 @@ impl ScrubRules {
     /// `true` when `id` is a config rule, a PII check, a region's too, or
     /// [`FIELD_RULE`], built or not.
     pub(super) fn knows(&self, id: &str) -> bool {
-        self.0.config_ids.iter().any(|c| &**c == id)
-            || pii::ROWS.iter().any(|row| row.id == id)
-            || id == FIELD_RULE
+        self.0.known_ids.iter().any(|known| **known == *id)
     }
 }
 
@@ -330,7 +332,8 @@ impl ScrubRulesBuilder {
     /// [`ScrubError::UnknownRegion`] for a region no PII check names, here or
     /// in the config's `pii.regions`, and [`ScrubError::UnknownRules`] naming each id in `only_rules` or
     /// `without_rules` that no rule has. A rule the layers or [`Self::keep`]
-    /// leave out is still known. [`ScrubError`] too when the global allowlist
+    /// leave out is still known. [`ScrubError::Taken`], [`ScrubError::Missing`]
+    /// or [`ScrubError::Check`] for a check of the config's. [`ScrubError`] too when the global allowlist
     /// or the keyword set doesn't build, or under [`Strictness::Strict`] when
     /// a rule can't run.
     pub fn build(mut self, config: &RuleConfig) -> Result<ScrubRules, ScrubError> {
@@ -338,11 +341,11 @@ impl ScrubRulesBuilder {
         if let Some(region) = self
             .regions
             .iter()
-            .find(|r| !pii::regions().any(|k| k == *r))
+            .find(|r| !PII_REGIONS.contains(&r.as_str()))
         {
             return Err(ScrubError::UnknownRegion {
                 region: region.clone(),
-                known: pii::regions().collect::<Vec<&str>>().join(", "),
+                known: PII_REGIONS.join(", "),
             });
         }
         let unknown = self.unknown_rules(config);
@@ -357,13 +360,12 @@ impl ScrubRulesBuilder {
         let mut rules = Vec::new();
         let mut meta = Vec::new();
         let mut sigs = Vec::new();
-        let mut words_all: Vec<String> = Vec::new();
         let mut keyed = Vec::new();
+        let mut cut_heads: Vec<String> = Vec::new();
         let mut unkeyed = Vec::new();
         let mut shortest = usize::MAX;
         let mut anchored = Vec::new();
         let mut crosses = Vec::new();
-        let mut name_words: Vec<String> = Vec::new();
         let mut skipped = Vec::new();
         let out = |id: &str| self.without.iter().any(|w| w == id);
         let layers = if out(FIELD_RULE) {
@@ -422,23 +424,27 @@ impl ScrubRulesBuilder {
                 .map(|k| rule::fold_keyword(k))
                 .filter(|k| !k.is_empty())
                 .collect();
-            if crosses[i] || rules[i].starts.is_none() {
-                name_words.extend(words.iter().cloned());
-            }
             if words.is_empty() {
                 unkeyed.push(i);
             } else {
+                for w in &words {
+                    let inner = w.bytes().take(w.len() - 1).enumerate();
+                    let ends = inner.filter(|&(_, b)| opens_digest(b));
+                    cut_heads.extend(ends.map(|(at, _)| w[..=at].to_owned()));
+                }
                 let every = rules[i].reads_hits();
                 sigs.push(
                     Signature::builder()
+                        .ascii_case_insensitive(true)
                         .any_of(&words)
                         .every_hit(every)
                         .build()?,
                 );
                 keyed.push(i);
-                words_all.extend(words);
             }
         }
+        let heads = Signature::builder().ascii_case_insensitive(true);
+        sigs.push(heads.any_of(&cut_heads).build()?);
         let global: Vec<Allow> = config
             .allowlist
             .iter()
@@ -448,40 +454,23 @@ impl ScrubRulesBuilder {
         meta.push(RuleMeta::new(FIELD_RULE, Layer::Field));
         meta.push(RuleMeta::new(FIELD_RULE, Layer::Text));
         let mut pii = if layers.runs(Layer::Pii) {
-            pii::defaults(&self.regions).map_err(|source| ScrubError::Builtin { source })?
+            pii::validators(pii::table(config)?, &self.regions)
+                .map_err(|source| ScrubError::Builtin { source })?
         } else {
             Vec::new()
         };
         pii.retain(|p| !out(p.id()));
         let pii_gate = pii::Gate::new(&pii)?;
         meta.extend(pii.iter().map(|p| RuleMeta::new(p.id(), Layer::Pii)));
-        let name_words = name_words
-            .iter()
-            .all(|w| w.is_ascii())
-            .then(|| Walker::words(&name_words))
-            .flatten();
-        // A cut joins the byte before it to the bytes after, so a keyword
-        // across a join holds that byte short of its end.
-        let cuts_keep_starts = words_all.iter().all(|w| {
-            let head = &w.as_bytes()[..w.len().saturating_sub(1).min(2)];
-            !head.iter().copied().any(super::opens_digest)
-        });
         let unkeyed_crosses = unkeyed.iter().any(|&i| crosses[i]);
-        let keyword_joins = words_all
-            .iter()
-            .any(|w| w.bytes().take(3).any(|b| b == b'_'));
         Ok(ScrubRules(Arc::new(Compiled {
             keywords: SignatureSet::new(&sigs)?,
-            keyword_starts: Prefixes::new(words_all.iter().map(String::as_bytes)),
-            cuts_keep_starts,
             crosses,
-            name_words,
             rules,
             meta: meta.into(),
             keyed,
             unkeyed,
             unkeyed_crosses,
-            keyword_joins,
             shortest,
             anchored,
             global,
@@ -490,7 +479,7 @@ impl ScrubRulesBuilder {
             pii_gate,
             layers,
             strictness: self.strictness,
-            config_ids: config.rules.iter().map(|r| r.id.as_str().into()).collect(),
+            known_ids: known_rules(config).map(|r| r.id.into()).collect(),
             id: next_id(),
             pool: Pool::new(),
         })))

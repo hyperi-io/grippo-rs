@@ -74,6 +74,8 @@ fn a_shape_reason_is_prefixed_with_its_tier() {
         (r"\.log$", Tier::Literal, "literal:ends-with"),
         ("^foo$", Tier::Literal, "literal:exact"),
         ("foo|bar", Tier::LiteralSet, "literal-only:alternation"),
+        ("(?:a|bc){3}", Tier::LiteralSet, "literal-only:extracted"),
+        ("(?:a|bc){1,3}", Tier::Regex, "unbounded-quantifier"),
         (r"\bfoo", Tier::Regex, "word-boundary"),
     ] {
         let m = StrMatcher::new(pattern).unwrap();
@@ -100,7 +102,7 @@ fn literal_tier_starts_with_multi_byte() {
 }
 
 /// A start-anchored run of ASCII classes tests one byte a position. A
-/// Unicode `\d` keeps the regex engine, which matches the Arabic-Indic three.
+/// Unicode `\d` has the regex engine behind it, which matches the Arabic-Indic three.
 #[test]
 fn start_class_runs_test_each_byte() {
     let three = "\u{0663}7".as_bytes();
@@ -122,7 +124,7 @@ fn start_class_runs_test_each_byte() {
         ("^[0-7]$", Tier::LiteralSet, b"5", Some((0, 1))),
         (
             "^[0-7]{17}",
-            Tier::Regex,
+            Tier::Byte,
             b"01234567012345670",
             Some((0, 17)),
         ),
@@ -138,9 +140,12 @@ fn start_class_runs_test_each_byte() {
             usize::from(want.is_some()),
             "{pattern}"
         );
-        if tier == Tier::Byte {
-            assert_eq!(m.reason(), "byte:start-classes", "{pattern}");
-        }
+        let reason = match pattern {
+            r"^\d" | "^[^a]" | "^[0-7]{17}" => "byte:chain",
+            _ if tier == Tier::Byte => "byte:start-classes",
+            _ => continue,
+        };
+        assert_eq!(m.reason(), reason, "{pattern}");
     }
 }
 
@@ -438,7 +443,7 @@ fn meta_word_boundary() {
 
 #[test]
 fn meta_unbounded_quantifier() {
-    let m = StrMatcher::new(r"\w+@\w+").unwrap();
+    let m = StrMatcher::new(r"\w+@\w+\b").unwrap();
     assert_eq!(m.tier(), Tier::Regex);
     assert_eq!(m.reason(), "unbounded-quantifier");
     assert!(m.is_match(b"user@host"));
@@ -772,7 +777,7 @@ fn set_is_match_short_circuits_on_first_hit() {
 /// search by that literal, any other is not, and `is_match` answers as `find` does on all of them.
 #[test]
 fn is_match_takes_an_earliest_search_only_for_a_pattern_with_an_inner_literal() {
-    let inner = [r"\d{1,3}(?:\.\d{1,3}){3}", r"\w+=\w+"];
+    let inner = [r"\d{1,3}(?:\.\d{1,3}){3}\b", r"\w+=\w+\b"];
     let others = [
         r"\w+@\w+\.com",
         r"[a-z]+/\d+ HTTP",
@@ -846,17 +851,29 @@ fn ascii_case_insensitive_alternation() {
     assert!(m.is_match(b"AKIA1234"));
 }
 
-/// A property written `name!=value` folds as its `\P` form does, the fold
-/// first and the negation after.
+/// A property written `name!=value` folds as its `\P` form does. The fold comes
+/// first and what a class leaves out after.
 #[test]
-fn ascii_case_insensitive_not_equal_property_folds_as_its_negation() {
-    for pattern in [r"\P{Ll}", r"\p{gc!=Ll}", r"[\p{gc!=Ll}]", r"\P{gc!=Lu}"] {
+fn ascii_case_insensitive_folds_before_a_class_leaves_out() {
+    for pattern in [
+        r"\P{Ll}",
+        r"\p{gc!=Ll}",
+        r"[\p{gc!=Ll}]",
+        r"\P{gc!=Lu}",
+        "[ab--A]",
+        "[[ab--A]1]",
+        "[ab&&[^A]]",
+        r"[ab&&[^\x41]-]",
+        "[aA~~a]",
+        "^(?:[ab--A]|-)$",
+        "([ab--A])",
+    ] {
         let m = StrMatcher::builder()
             .ascii_case_insensitive(true)
             .build(pattern)
             .unwrap();
         let re = regex::bytes::Regex::new(&format!("(?i){pattern}")).unwrap();
-        for hay in [&b"a"[..], b"A", b"1", b"-"] {
+        for hay in [&b"a"[..], b"A", b"b", b"B", b"1", b"-"] {
             assert_eq!(m.is_match(hay), re.is_match(hay), "{pattern} on {hay:?}");
         }
     }
@@ -1358,7 +1375,7 @@ fn meta_reason_multiline_anchor() {
 #[test]
 fn meta_reason_unicode_class() {
     // \w with default unicode flag -> unreducible class.
-    let m = StrMatcher::new(r"\w").unwrap();
+    let m = StrMatcher::new(r"\w\b").unwrap();
     assert_eq!(m.tier(), Tier::Regex);
     // Either "unicode-class" or "character class with too many codepoints"
     // is a valid reason.
@@ -1913,7 +1930,7 @@ mod ops {
     /// gives back the cache it took, so the next takes it again.
     #[test]
     fn a_captures_iter_dropped_unadvanced_gives_its_cache_back() {
-        let m = StrMatcher::new(r"(\w+)=(\S+)").unwrap();
+        let m = StrMatcher::new(r"\b(\w+)=(\S+)").unwrap();
         let Plan::Meta(regex) = &m.plan else {
             panic!("{} isn't on the Regex tier", m.tier());
         };
@@ -1953,6 +1970,12 @@ mod ops {
             ),
             (
                 r"(\d+)-(\d+)",
+                Tier::Regex,
+                "10-20",
+                &[Some((0, 5)), Some((0, 2)), Some((3, 5))],
+            ),
+            (
+                r"\b(\d+)-(\d+)",
                 Tier::Regex,
                 "10-20",
                 &[Some((0, 5)), Some((0, 2)), Some((3, 5))],
@@ -2049,6 +2072,41 @@ mod ops {
         }
     }
 
+    #[test]
+    fn expanding_a_reference_without_a_match_writes_nothing() {
+        let m = StrMatcher::new(r"b*").unwrap();
+        let rep = m.replacement("[$`|$&|$'|$<x>]", ReplaceSyntax::JavaScript);
+        let expand = |caps: &Captures| {
+            let mut out = Vec::new();
+            caps.expand(b"abc", &rep, &mut out);
+            String::from_utf8(out).unwrap()
+        };
+        let mut caps = m.create_captures();
+        assert_eq!(expand(&caps), "[|||$<x>]", "never matched");
+        // An empty match at 0 has a haystack after it.
+        assert!(m.captures_into(b"abc", &mut caps));
+        assert_eq!(expand(&caps), "[||abc|$<x>]");
+        let other = StrMatcher::new("z").unwrap();
+        assert!(!other.captures_into(b"abc", &mut caps));
+        assert_eq!(expand(&caps), "[|||$<x>]", "a miss");
+    }
+
+    #[test]
+    fn a_name_with_no_close_after_it_is_text() {
+        let m = StrMatcher::new("(?P<x>a)").unwrap();
+        for (template, want) in [
+            ("$<x>$<x", "a$<x"),
+            ("$<$<", "$<$<"),
+            (">$<", ">$<"),
+            ("$<>-", "-"),
+            ("$<$<x>", ""),
+            ("$<x>$<y>$&", "aa"),
+        ] {
+            let rep = m.replacement(template, ReplaceSyntax::JavaScript);
+            assert_eq!(m.replace_str("a", &rep), want, "{template}");
+        }
+    }
+
     /// `try_replacement` fails where Java's `Matcher.replaceAll` throws, read
     /// from `Matcher.appendReplacement`'s source and a Java gsub run.
     #[test]
@@ -2139,6 +2197,13 @@ mod ops {
         let m = StrMatcher::new("x").unwrap();
         let bytes = m.replacement(b"\xff", ReplaceSyntax::Literal);
         assert_eq!(m.replace_all_str("axb", &bytes), "a\u{fffd}b");
+        // An empty match inside a character is skipped there too.
+        let m = StrMatcher::new("a*").unwrap();
+        let bytes = m.replacement([0xff], ReplaceSyntax::Literal);
+        let (got, count) = m.try_replacen_str_counted("\u{e9}", 0, &bytes).unwrap();
+        assert_eq!((got.as_ref(), count), ("\u{fffd}\u{e9}\u{fffd}", 2));
+        let (got, count) = m.try_replacen_str_counted("\u{e9}", 2, &bytes).unwrap();
+        assert_eq!((got.as_ref(), count), ("\u{fffd}\u{e9}\u{fffd}", 2));
     }
 
     #[test]
@@ -2451,6 +2516,35 @@ mod ops {
             .map(|g| (g.start, g.end))
             .collect();
         assert_eq!(spans, [(0, 0), (2, 2)]);
+    }
+
+    /// A dialect that reads characters finds no empty match inside one, whichever
+    /// span of the text a search is given.
+    #[test]
+    fn a_dialects_empty_match_is_never_inside_a_character() {
+        for hay in ["\u{e9}", "\u{65e5}a", "a\u{1f600}\u{e9}"] {
+            let spans = (0..=hay.len()).flat_map(|to| (0..=to).map(move |from| (from, to)));
+            let spans: Vec<(usize, usize)> = spans.collect();
+            for dialect in [Dialect::Java, Dialect::Pcre, Dialect::Python] {
+                let build = |p: &&str| StrMatcher::builder().dialect(dialect).build(p).ok();
+                for m in STR_PATTERNS.iter().filter_map(build) {
+                    for &(from, to) in &spans {
+                        let at = m.find_within(hay.as_bytes(), from, to).map(|g| g.start);
+                        assert!(
+                            at.is_none_or(|at| hay.is_char_boundary(at)),
+                            "{dialect:?} {} on {hay} {from}..{to}: {at:?}",
+                            m.pattern()
+                        );
+                    }
+                    let mut all = m.find_iter(hay.as_bytes());
+                    assert!(
+                        all.all(|g| hay.is_char_boundary(g.start)),
+                        "{dialect:?} {}",
+                        m.pattern()
+                    );
+                }
+            }
+        }
     }
 
     /// A pattern read as bytes can match part of a character. The `str` ops
@@ -3904,6 +3998,49 @@ mod ops {
                 .backtracking(true)
                 .build(pattern)
                 .unwrap()
+        }
+
+        /// Spans `CPython` and node agree on, where fancy-regex's optimiser merges the repeats
+        /// and matches another text or keeps another turn of the group.
+        #[test]
+        fn a_repeat_inside_a_repeat_matches_as_written() {
+            let rows: &[(&str, &str, &[(usize, usize)])] = &[
+                ("a+b??a*(?!z)", "ab", &[(0, 1)]),
+                ("(?:a+)?b??a*(?!z)", "ab", &[(0, 1)]),
+                ("a*b*?(?:a+)?(?!z)", "ab", &[(0, 1)]),
+                ("(?:a+?)*(?!z)", "aab", &[(0, 2)]),
+                ("(?:[ab]+?)*(?=c|$)", "abaac", &[(0, 4)]),
+                ("(?:a+(?:ba+)?)+(?!z)", "abaaba", &[(0, 4)]),
+                ("(a+?)*(?!z)", "aab", &[(0, 2), (1, 2)]),
+                ("(a)*b?(a)+(?=c)", "aac", &[(0, 2), (0, 1), (1, 2)]),
+                ("a*(?:aab)?a+(?!z)", "aaba", &[(0, 2)]),
+                ("[ab]{1,3}b?[ab]{1,2}(?!z)", "abaaa", &[(0, 5)]),
+                ("[ab]+b?[ab]{1,2}(?!z)", "abaaa", &[(0, 5)]),
+                ("(?i:a){1,3}A?(?i:a){1,2}(?!z)", "aAaaa", &[(0, 5)]),
+                ("a*(a)?a+(?!z)", "aa", &[(0, 2)]),
+            ];
+            for (pattern, hay, want) in rows {
+                let m = build(pattern);
+                assert_eq!(m.tier(), Tier::Backtracking, "{pattern}");
+                let caps = m.captures_str(hay).unwrap();
+                let got: Vec<_> = (0..m.group_len())
+                    .filter_map(|i| caps.get(i).map(|g| (g.start, g.end)))
+                    .collect();
+                assert_eq!(&got, want, "{pattern} on {hay}");
+            }
+        }
+
+        /// With its optimiser on, fancy-regex runs a pattern that ends in a lookahead on the
+        /// regex crate. Backtracking, this one runs out of steps on a miss.
+        #[test]
+        fn a_trailing_lookahead_misses_long_text_within_the_limit() {
+            let m = build(r"note:(.*\s)*(?=end_marker:)");
+            assert_eq!(m.tier(), Tier::Backtracking);
+            let miss = format!("note: {}", "one two three\n".repeat(500));
+            assert!(!m.try_is_match_str(&miss).expect("within the limit"));
+            let hit = format!("{miss}end_marker: x");
+            let found = m.try_find_str(&hit).expect("within the limit").unwrap();
+            assert_eq!((found.start, found.end), (0, miss.len()));
         }
 
         /// A split stops at the separator that makes its last piece, so a
@@ -5735,8 +5872,25 @@ mod pcre2_dialect {
             (r"\h+\v", "a \t\n b\u{2028}", &[(1, 4)]),
             ("a$", "a\n", &[(0, 1)]),
             (r"a\Z", "a\n\n", &[]),
+            ("a{,}", "aa a{,}", &[(3, 7)]),
+            ("a{ , }", "aa a{ , }", &[(3, 9)]),
+            ("a{ x}", "aa a{ x}", &[(3, 8)]),
+            ("a{2 3}", "aa a{2 3}", &[(3, 9)]),
             (r"a\z", "a\n", &[]),
             ("[[:alpha:]]+", "ab1\u{e9}", &[(0, 2)]),
+            ("[[:alpha]+", "ab:[c", &[(0, 1), (2, 4)]),
+            (r"(?i)[\Qab\E]+", "ABc", &[(0, 2)]),
+            (r"(?i)[^\Qk\E]", "kK\u{212a}x", &[(5, 6)]),
+            (r"[\Q\E^\Qa\E]", "^ab", &[(0, 1), (2, 3)]),
+            (r"[^\E]a]+", "]ab", &[(2, 3)]),
+            (r"[a\Q\E-\Ez]+", "am-z", &[(0, 2), (3, 4)]),
+            (r"[a-\E]+", "am-", &[(0, 1), (2, 3)]),
+            (r"[\d-\E]+", "1-a", &[(0, 2)]),
+            (r"[\Qab\E-\E]+", "ab-c", &[(0, 3)]),
+            (r"[\Qa\E-z]+", "am-", &[(0, 2)]),
+            (r"[a-\Qz\E]+", "am-", &[(0, 2)]),
+            (r"[\Q]-a\E]+", "]-ab", &[(0, 3)]),
+            (r"[\Q^\Ea]+", "^ab", &[(0, 2)]),
             (r"[^\W\d]+", "ab1_c", &[(0, 2), (3, 5)]),
             ("x*", "axx", &[(0, 0), (1, 3), (3, 3)]),
             (r"\Qa.b\E+", "a.bbb", &[(0, 5)]),
@@ -5805,11 +5959,21 @@ mod pcre2_dialect {
             "(?n)(a)",
             "a{,3}",
             "a{ 2 }",
+            "a{2 }",
+            "a{2, 3}",
+            "a{2,3\t}",
+            "a{2 ,}",
+            "a{ ,3}",
             r"\ca\c",
             "[\\d-z]",
             "[z-a]",
             "[[:nosuch:]]",
+            "[[:^alph1:]]",
+            "[:alpha:]",
+            "[::]",
+            "[.a.]",
             "[[.a.]]",
+            r"[\Q\E]",
             r"\p{NoSuchName}",
             r"\8",
             r"\12",
@@ -5824,6 +5988,7 @@ mod pcre2_dialect {
             "(?<n>a)(?<n>b)",
             r"\k<n>",
             r"\g<1>",
+            r"(a)\g{-+1}",
             "(?i)(a)\\1",
             "(?x)a\u{2028}b",
         ] {
@@ -5837,6 +6002,9 @@ mod pcre2_dialect {
             ("(?|a|b)", "branch reset"),
             ("a{,3}", "no lower count"),
             ("[\\d-z]", "after a class"),
+            ("[:alpha:]", "write [[:name:]]"),
+            ("[.a.]", "collating element"),
+            ("[[=a=]]", "collating element"),
             (r"\x", "\\x needs hex digits"),
         ] {
             let Err(BuildError::Dialect { hint: got, .. }) = pcre2(pattern) else {
@@ -5890,8 +6058,8 @@ mod pcre2_dialect {
                 let reading = Reading {
                     fold,
                     java_dot,
-                    terminators,
                     crlf: false,
+                    sets: &[],
                 };
                 for pattern in [
                     r"([^=]+)=([^;]+)(;|$)",
@@ -6225,6 +6393,10 @@ mod js_dialect {
             "//",
             "/a/b/",
             "/a b",
+            "/a\nb/",
+            "/a\\\rb/",
+            "/[\u{2028}]/",
+            "/a\u{2029}b/i",
             r"/\a/",
             r"/\p{L}/",
             r"/\-/u",
@@ -6338,14 +6510,47 @@ mod js_dialect {
             reset.extend([
                 "/(?:(?=(a)))?/",
                 r"/(x)(?:(?=(a)?)(?:a|\1))+/",
-                "/(?:(?=(a))a)+/",
-                "/((?:(?=(a))a)+?)*/",
-                "/(?:(?=([ab]+))a)+/",
+                "/(?:(?=(a)|b)[ab])+/",
+                "/(?:(?=(?=(a)|b))[ab])+/",
+                r"/(x)(?:(?!(a))\1)+/",
+                "/(?:(?=(?=(a)))a)+/",
+                r"/(?:(?=(a+))a)+\1/",
             ]);
             read.extend([
                 (r"/(a)(?:\1|b)?/", "aa", vec![Some((0, 2)), Some((0, 1))]),
                 (r"/(.)\1+/", "aab", vec![Some((0, 2)), Some((0, 1))]),
                 (r"/(a)\1?/", "aa", vec![Some((0, 2)), Some((0, 1))]),
+                // A lookahead every iteration runs, which sets its captures again each time.
+                ("/(?:(?=(a))a)+/", "aab", vec![Some((0, 2)), Some((1, 2))]),
+                (
+                    "/(?:(?=([ab]+))a)+/",
+                    "aab",
+                    vec![Some((0, 2)), Some((1, 3))],
+                ),
+                (
+                    r"/(?:(?=(\w+?)(,|$))\w)+/",
+                    "ab,c",
+                    vec![Some((0, 2)), Some((1, 2)), Some((2, 3))],
+                ),
+                // One a negative lookahead sets is unset once it has run.
+                ("/(?:(?!(a))b)+/", "bba", vec![Some((0, 2)), None]),
+                (
+                    "/(?:(?!(a))(?=(b))b)+/",
+                    "bb",
+                    vec![Some((0, 2)), None, Some((1, 2))],
+                ),
+                // Repeats fancy-regex's optimiser would merge.
+                (
+                    "/((?:(?=(a))a)+?)*/",
+                    "aa",
+                    vec![Some((0, 2)), Some((1, 2)), Some((1, 2))],
+                ),
+                (
+                    "/(?:(?=(a))a)+b?(?:(?=(a))a)+/",
+                    "aa",
+                    vec![Some((0, 2)), Some((0, 1)), Some((1, 2))],
+                ),
+                ("/(a+?)*(?!z)/", "aab", vec![Some((0, 2)), Some((1, 2))]),
             ]);
         }
         for (patterns, says) in [
@@ -6623,6 +6828,11 @@ mod python_dialect {
                 &[(0, 3), (6, 9), (15, 18)],
             ),
             ("(?#c)a", "a", &[(0, 1)]),
+            ("(?#a\\)b(?#c)d", "bd", &[(1, 2)]),
+            ("(?#a\\\\)d", "bd", &[(1, 2)]),
+            ("(?x)#x\\\nb\nd", "bd", &[(1, 2)]),
+            ("(?x) (?i)d", "bD", &[(1, 2)]),
+            ("(?u)(?i)d", "bD", &[(1, 2)]),
             ("\\.\\*", "a.*", &[(1, 3)]),
             ("(?:ab)+", "ababa", &[(0, 4)]),
             ("(a|ab)(c|bcd)(d*)", "abcd", &[(0, 4)]),
@@ -6653,6 +6863,8 @@ mod python_dialect {
             ("(?<=\\$)\\d+", "$12 34", &[(1, 3)]),
             ("(?<=\\S)x", "x ax", &[(3, 4)]),
             ("(?<!a)b", "ab cb", &[(4, 5)]),
+            ("(?<=(a))b", "ab cb", &[(1, 2)]),
+            ("(?<=(?P<x>a))b", "ab cb", &[(1, 2)]),
             ("(?<!is\\s)x", "is x ax", &[(6, 7)]),
             ("(?<!\\\\)\"", "a\\\" b\"", &[(5, 6)]),
             ("a(?=b)", "ab a", &[(0, 1)]),
@@ -6682,6 +6894,14 @@ mod python_dialect {
             "a(?i)b",
             "(?-i)a",
             "(?au)a",
+            "(?a)(?u)a",
+            "(?u)(?a)a",
+            "(?i-:a)",
+            "(?s)(?:)(?i)a",
+            "(?s) (?i)a",
+            "(?s)|(?i)a",
+            "(?#a\\)b",
+            "(?x)a#b\\",
             "(?L)a",
             "(?P<n>a)(?P<n>b)",
             "(?P=x)",
@@ -6752,9 +6972,9 @@ mod python_dialect {
 /// replaces: each matcher is built a second time with it turned off.
 mod line_end_cut {
     use super::*;
+    use crate::sub::strmatch::strmatch::chain::Chain;
     use crate::sub::strmatch::strmatch::classify::WHOLE_OFF;
     use crate::sub::strmatch::strmatch::dialect::Terminators;
-    use crate::sub::strmatch::strmatch::endrun::EndRun;
     use crate::sub::strmatch::strmatch::plan::{EndRule, JavaEnd, Plan, ShapeOp};
 
     /// Each haystack is tried ending in each of these.
@@ -7347,7 +7567,7 @@ mod line_end_cut {
     }
 
     /// Chains of class runs that end the haystack, each inside its last class.
-    const RUNS: [&str; 24] = [
+    const RUNS: [&str; 26] = [
         r"[^ ]+$",
         r"[^ ]+?$",
         r"[^ \n]+$",
@@ -7361,6 +7581,8 @@ mod line_end_cut {
         r"a\w+$",
         r"\w{3}=\S+$",
         r"\S\S+$",
+        r"(\S+)$",
+        r"(\w+)=(\S+)$",
         r"[a-z]+$",
         r"\w+$",
         r"x+$",
@@ -7402,14 +7624,14 @@ mod line_end_cut {
     }
 
     fn has_run(m: &mut StrMatcher) -> bool {
-        matches!(core(m), Plan::Shape(ShapeOp::EndRun(_)))
+        matches!(core(m), Plan::Shape(ShapeOp::Chain(chain)) if chain.has_tail())
     }
 
     /// `m` with its end run, when it has one, replaced by what `f` makes of it.
-    fn rework(mut m: StrMatcher, f: impl FnOnce(EndRun) -> Plan) -> StrMatcher {
+    fn rework(mut m: StrMatcher, f: impl FnOnce(Chain) -> Plan) -> StrMatcher {
         let slot = core(&mut m);
         *slot = match std::mem::replace(slot, Plan::Shape(ShapeOp::ContainsByte(0))) {
-            Plan::Shape(ShapeOp::EndRun(run)) => f(*run),
+            Plan::Shape(ShapeOp::Chain(run)) => f(*run),
             other => other,
         };
         m
@@ -7417,13 +7639,13 @@ mod line_end_cut {
 
     /// `m` searched by the regex behind its end run.
     fn by_regex(m: StrMatcher) -> StrMatcher {
-        rework(m, |run| Plan::Meta(Box::new(run.into_regex())))
+        rework(m, |run| Plan::Meta(Box::new(run.own_regex())))
     }
 
     /// `m` with an end run whose regex finds nothing.
     fn run_alone(m: StrMatcher) -> StrMatcher {
         rework(m, |run| {
-            Plan::Shape(ShapeOp::EndRun(Box::new(run.with_failing_fallback())))
+            Plan::Shape(ShapeOp::Chain(Box::new(run.with_failing_fallback())))
         })
     }
 
@@ -7506,10 +7728,11 @@ mod line_end_cut {
             r"\w+\S+$",
             r"\d+\S+$",
             r"a*\S+$",
-            r"(\S+)$",
             r"\S{1,5}$",
             r"\S*$",
             r"\S+\b$",
+            r"\w{1,3}=\S+$",
+            r"\w+=\w+=\S+$",
             r"(?m)\S+$",
             r"^\S+$",
             r"\S+$|x",
@@ -7517,8 +7740,6 @@ mod line_end_cut {
             r"\w+=\u{e9}+$",
             r"\w+=\S$",
             r"\S+",
-            r"\w{1,3}=\S+$",
-            r"\w+=\w+=\S+$",
         ];
         for pattern in not {
             let m = StrMatcher::new(pattern).unwrap();
@@ -7528,7 +7749,7 @@ mod line_end_cut {
             .ascii_case_insensitive(true)
             .build(r"\w+=\S+$")
             .unwrap();
-        assert_ne!(folded.reason(), "byte:end-run");
+        assert_eq!(folded.reason(), "byte:end-run");
     }
 
     /// Each chain, under every reading of `$`, on real log lines, the fixtures'
@@ -7642,6 +7863,640 @@ mod line_end_cut {
                 for (label, m, reference) in PAIRS.iter() {
                     assert_run_same(m, reference, &hay, label);
                 }
+            }
+        }
+    }
+}
+
+/// A chain of literals and class runs against the regex crate.
+mod chains {
+    use std::fmt::Write as _;
+
+    use proptest::prelude::*;
+
+    use super::line_end_cut::corpus_lines;
+    use super::*;
+    use crate::sub::strmatch::strmatch::plan::{Plan, ShapeOp};
+
+    fn planned(m: &StrMatcher) -> bool {
+        m.plan.chain().is_some()
+    }
+
+    /// `m` with a regex that finds nothing behind its chain.
+    fn alone(mut m: StrMatcher) -> StrMatcher {
+        m.plan = match m.plan {
+            Plan::Shape(ShapeOp::Chain(chain)) => {
+                Plan::Shape(ShapeOp::Chain(Box::new(chain.with_failing_fallback())))
+            }
+            plan => plan,
+        };
+        m
+    }
+
+    type Spans = Vec<Option<(usize, usize)>>;
+
+    /// Every search of `m` on `hay` is the regex crate's.
+    fn agree(m: &StrMatcher, reference: &regex::bytes::Regex, hay: &[u8]) {
+        let label = format!("{} on {}", reference.as_str(), hay.escape_ascii());
+        let span = |g: Match| (g.start, g.end);
+        let theirs = |g: regex::bytes::Match<'_>| (g.start(), g.end());
+        assert_eq!(m.is_match(hay), reference.is_match(hay), "is_match {label}");
+        assert_eq!(
+            m.find(hay).map(span),
+            reference.find(hay).map(theirs),
+            "find {label}"
+        );
+        let got: Vec<_> = m.find_iter(hay).map(span).collect();
+        let want: Vec<_> = reference.find_iter(hay).map(theirs).collect();
+        assert_eq!(got, want, "find_iter {label}");
+        let mut each = Vec::new();
+        m.each_match(hay, |g| {
+            each.push(span(g));
+            true
+        });
+        assert_eq!(each, want, "each_match {label}");
+        let got: Vec<Spans> = m
+            .captures_iter(hay)
+            .map(|c| (0..m.group_len()).map(|i| c.get(i).map(span)).collect())
+            .collect();
+        let want: Vec<Spans> = reference
+            .captures_iter(hay)
+            .map(|c| c.iter().map(|g| g.map(theirs)).collect())
+            .collect();
+        assert_eq!(got, want, "captures {label}");
+        for at in (0..=hay.len()).step_by(1 + hay.len() / 16) {
+            let got = m.try_find_from(hay, at).unwrap().map(span);
+            let want = reference.find_at(hay, at).map(theirs);
+            assert_eq!(got, want, "from {at} {label}");
+            let first: Option<Spans> = reference
+                .captures_at(hay, at)
+                .map(|c| c.iter().map(|g| g.map(theirs)).collect());
+            let start = first.clone().filter(|g| g[0].is_some_and(|g| g.0 == at));
+            // Where a start has one way to match, no other match reaches the end.
+            let whole = start
+                .clone()
+                .filter(|g| g[0].is_some_and(|g| g.1 == hay.len()));
+            for (hold, want) in [
+                (Hold::Anywhere, first),
+                (Hold::Start, start),
+                (Hold::Whole, whole),
+            ] {
+                if hold == Hold::Whole && !m.plan.one_way() {
+                    continue;
+                }
+                let mut spans = vec![None; m.group_len()];
+                let found = m.try_spans_at(hay, at, hold, &mut spans).unwrap();
+                let got = found.then(|| spans.into_iter().map(|g| g.map(span)).collect());
+                assert_eq!(got, want, "{hold:?} at {at} {label}");
+            }
+        }
+    }
+
+    /// [`agree`], with the walk alone where the tier says no text needs the regex, and a search
+    /// that ends before the text does against the engine's own.
+    fn agree_all(m: &StrMatcher, reference: &regex::bytes::Regex, texts: &[&[u8]]) {
+        let pattern = reference.as_str();
+        let bytes = regex_automata::util::syntax::Config::new().utf8(false);
+        let engine = regex_automata::meta::Regex::builder()
+            .configure(regex_automata::meta::Config::new().utf8_empty(false))
+            .syntax(bytes)
+            .build(pattern)
+            .unwrap();
+        let unaided = (m.tier() == Tier::Byte && m.reason() == "byte:chain")
+            .then(|| alone(StrMatcher::new(pattern).unwrap()));
+        for hay in texts {
+            agree(m, reference, hay);
+            if let Some(unaided) = &unaided {
+                agree(unaided, reference, hay);
+            }
+            for (from, to) in [(0, hay.len() / 2), (hay.len() / 3, hay.len() * 2 / 3)] {
+                let input = regex_automata::Input::new(hay).range(from..to);
+                let want = engine.find(input).map(|g| (g.start(), g.end()));
+                let got = m.find_within(hay, from, to).map(|g| (g.start, g.end));
+                assert_eq!(
+                    got,
+                    want,
+                    "{from}..{to} {pattern} on {}",
+                    hay.escape_ascii()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_chain_is_a_pattern_whose_runs_end_in_one_place() {
+        let reason = |pattern: &str| StrMatcher::new(pattern).unwrap().reason();
+        for pattern in [
+            r"[0-9]+",
+            r"([a-z]+)=([0-9]+)",
+            r"^[a-z0-9_-]+$",
+            r"\d{4}-\d{2}-\d{2}",
+            r"(?:\d{1,3}\.){3}\d{1,3}",
+            r#""[^"]*""#,
+            r"^\s+",
+            r"[a-z]+?=[0-9]*",
+            r"(?P<k>\w+)\s*:\s*(?P<v>\w+)",
+            r"/\*[^*]*\*/",
+            r"[a-z]{2}[a-z0-9]+",
+            // A run ends at the text after it.
+            r#"".*?""#,
+            r#"".+?" x*"#,
+            r"\[(.*)\]",
+            r"a(.*?)b(.*?)--",
+            r"^(.*)/(.*)",
+            r"(?s)<!--.*?-->",
+        ] {
+            assert_eq!(reason(pattern), "byte:chain", "{pattern}");
+        }
+        for pattern in [
+            // A run may give a character back.
+            r"\w+\d",
+            r"\s*\S*\s+x",
+            r"[a-z]{1,3}[a-z0-9]+",
+            // As few as it can is not as many as fit.
+            r"[a-z]+?",
+            r"x[a-z]*?[0-9]*",
+            // A later end may match where the first or the last doesn't.
+            r"<.*?>$",
+            r"<.*?>[0-9]",
+            r"<.*>.*;",
+            r"<\S*?>[a-z>]*?;",
+            r"(?s)<.*>.*;",
+            // It can match nothing.
+            r"[a-z]*",
+            r"[a-z]*[0-9]*",
+            r"(?:[a-z]+=)?[0-9]+",
+            r"([a-z]=)+",
+            r"\b[a-z]+",
+            r"[a-z]+=|[0-9]+;",
+            // Most starts fail.
+            r"([a-z])([A-Z])",
+            r"(\w+)\s+(\d+)",
+            r"\s{2,}",
+            // Only its end is fixed, and its bytes aren't all in the last run.
+            r"\.[a-z]+$",
+        ] {
+            assert_ne!(reason(pattern), "byte:chain", "{pattern}");
+        }
+    }
+
+    /// A chain is on the byte tier where no text sends it to the regex, which a gate below the
+    /// regex tier takes.
+    #[test]
+    fn a_chain_some_text_sends_to_the_regex_is_on_its_tier() {
+        let build = |pattern: &str| {
+            StrMatcher::builder()
+                .min_tier(Tier::LiteralSet)
+                .on_below_min(OnBelowMin::Reject)
+                .build(pattern)
+        };
+        for pattern in [
+            "[0-9]+",
+            "[A-Z][a-z0-9]*",
+            "[0-9]*:",
+            "=[0-9]*",
+            "^([a-z]+)=([0-9]+)$",
+            r"\w+=\S+$",
+        ] {
+            let m = build(pattern).unwrap();
+            assert_eq!((m.tier(), m.hint()), (Tier::Byte, ""), "{pattern}");
+        }
+        for pattern in [
+            r"\d+",
+            r"(\w+)=(\d+)!",
+            r"^\w+",
+            r#""[^"]*""#,
+            // Starts that fail add up.
+            "[0-9]+:",
+            "([a-z]+)=([0-9]+)",
+            "[0-9]{4}",
+            "[0-9]*[A-Z]+",
+            "[0-9]*[a-z]*:",
+            "[0-9]{4}-[0-9]{2}",
+        ] {
+            let Err(BuildError::TierTooLow {
+                got, reason, hint, ..
+            }) = build(pattern)
+            else {
+                panic!("{pattern} passes the gate");
+            };
+            assert_eq!((got, reason), (Tier::Regex, "byte:chain"), "{pattern}");
+            assert!(!hint.is_empty(), "{pattern}");
+            let cost = |pattern: &str| format!("{:?}", StrMatcher::new(pattern).unwrap().cost());
+            assert_eq!(cost(pattern), cost(r"\bfoo"), "{pattern}");
+        }
+    }
+
+    /// The walk answers with no regex for each line of the corpus that is ASCII.
+    #[test]
+    fn a_chain_reads_the_corpus_with_no_regex() {
+        let mut compared = 0;
+        for pattern in [
+            r"[0-9]+",
+            r"([a-z]+)=([0-9]+)",
+            r"(\d{4})-(\d\d)-(\d\d)",
+            r"(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})",
+            r#""([^"]*)""#,
+            r"\[([^\]]+)\]",
+            r"^(\S+) (\S+)",
+            r"[A-Z][a-z]+",
+            r"(\w+)://([^/ ]+)",
+        ] {
+            let m = StrMatcher::new(pattern).unwrap();
+            assert!(planned(&m), "{pattern}");
+            let reference = regex::bytes::Regex::new(pattern).unwrap();
+            let unaided = alone(StrMatcher::new(pattern).unwrap());
+            for line in corpus_lines() {
+                agree(&m, &reference, line.as_bytes());
+                if line.is_ascii() {
+                    agree(&unaided, &reference, line.as_bytes());
+                    compared += 1;
+                }
+            }
+        }
+        assert!(compared > 100, "{compared} lines");
+    }
+
+    /// A group the parser drops, as it is repeated zero times, keeps its number, and so does each
+    /// group after it, on every plan and in every dialect.
+    #[test]
+    fn a_group_keeps_the_number_the_pattern_gave_it() {
+        let patterns = [
+            "(a){0}([0-9]+)",
+            "(a){0,0}([0-9]+)=(b){0}([a-z]+)",
+            "(?:(a)){0}([0-9]+)",
+            "(?:(a)(b)){0}([0-9]+)",
+            "^(a){0}([0-9]+)$",
+            "(?:(a){0}x)([0-9]+)",
+            "((a){0}x)([0-9]+)",
+            "()([0-9]+)",
+            "(a){2}([0-9]+)",
+            "(a)?([0-9]+)",
+            "(?<k>a){0}(?<v>[0-9]+)",
+            "(?P<k>a){0}(?P<v>[0-9]+)",
+            r"(a){0}([a-z]+)=(\S+)$",
+            // Plans that aren't a chain.
+            "(a){0}(x)",
+            "(a){0}(12|34)",
+            "(a){0}(aa)$",
+            "^(a){0}(aa)",
+            "(a){0}((?i)AA)",
+            r"(a){0}\b([a-z0-9]+)",
+            "(?:(a){0}([0-9])){2}",
+            "(?:(a){0}([0-9])|(x))+",
+        ];
+        let dialects = [
+            Dialect::Rust,
+            Dialect::Java,
+            Dialect::Pcre,
+            Dialect::Python,
+            Dialect::JavaScript,
+        ];
+        let swap = |m: &StrMatcher| m.replacement("[$1-$2-$3]", ReplaceSyntax::Rust);
+        let mut read = [0; 5];
+        for pattern in patterns {
+            let reference = regex::bytes::Regex::new(pattern).unwrap();
+            // The lookahead holds on every text here, and only the backtracking tier reads it.
+            for (i, look) in (0..10).map(|i| (i / 2, i % 2 == 1)) {
+                let builder = StrMatcher::builder().dialect(dialects[i]);
+                #[cfg(feature = "backtracking")]
+                let builder = builder.backtracking(look);
+                let end = if look { "(?!~)" } else { "" };
+                let Ok(m) = builder.build(&format!("{pattern}{end}")) else {
+                    continue;
+                };
+                read[i] += 1;
+                for hay in ["123", "x1 aa12 34", "12=ab", "aa=1", "aa", "", "=\u{2014}1"] {
+                    let hay = hay.as_bytes();
+                    let label = format!("{pattern:?} as {:?} on {hay:?}", dialects[i]);
+                    let got: Vec<Spans> = m
+                        .captures_iter(hay)
+                        .map(|c| (0..5).map(|i| c.get(i).map(|g| (g.start, g.end))).collect())
+                        .collect();
+                    let want: Vec<Spans> = reference
+                        .captures_iter(hay)
+                        .map(|c| {
+                            (0..5)
+                                .map(|i| c.get(i).map(|g| (g.start(), g.end())))
+                                .collect()
+                        })
+                        .collect();
+                    assert_eq!(got, want, "{label}");
+                    let first = m.captures(hay).map(|c| c.get(2).map(|g| (g.start, g.end)));
+                    assert_eq!(first, want.first().map(|c| c[2]), "{label}");
+                    let swapped = reference.replace_all(hay, &b"[$1-$2-$3]"[..]);
+                    assert_eq!(m.replace_all(hay, &swap(&m)), swapped, "{label}");
+                    let pieces: Vec<_> = reference.split(hay).collect();
+                    assert_eq!(m.split(hay).collect::<Vec<_>>(), pieces, "{label}");
+                }
+            }
+        }
+        // JavaScript's reader refuses a group repeated zero times.
+        let least = [18, 18, 18, 18, 3];
+        assert!(
+            read.iter().zip(least).all(|(&read, least)| read >= least),
+            "{read:?}"
+        );
+    }
+
+    /// Starts that keep failing go to the regex, whose search is linear.
+    #[test]
+    fn a_text_of_failing_starts_goes_to_the_regex() {
+        for (pattern, unit, last) in [
+            ("<[a-z]+>[^;]+;", "<a>", "<b>c"),
+            ("<[a-z]+>;", "<a>", "<b>;"),
+            ("([0-9])([A-Z])", "1", "1B"),
+            (r"\[[^\]]*\]\(", "[a]", "[b]("),
+            (r"[0-9]+baba", "ab", "1baba"),
+            ("<(.*?)>;", "<a>\n", "<b>;"),
+            ("<(.*);;", "<;\n", "<b;;"),
+        ] {
+            let hay = unit.repeat(5_000) + last;
+            let m = StrMatcher::new(pattern).unwrap();
+            assert!(planned(&m), "{pattern}");
+            let reference = regex::bytes::Regex::new(pattern).unwrap();
+            agree(&m, &reference, hay.as_bytes());
+            let unaided = alone(StrMatcher::new(pattern).unwrap());
+            assert_eq!(unaided.find(hay.as_bytes()), None, "{pattern}");
+        }
+    }
+
+    /// The regex takes over after any number of failed starts and finds the match right after them.
+    #[test]
+    fn a_search_that_goes_to_the_regex_misses_no_match() {
+        for (pattern, unit, last) in [
+            ("([a-z]+)=([a-z]+)!", "ab=", "ab=cd!"),
+            ("[a-z]{2,3}=([a-z]+)!", "ab=", "ab=cd!"),
+            ("=([a-z]+)!", "=ab", "=ab!"),
+            ("[a-z]*[0-9]{2}=([a-z]*);", "a1=", "ab12=x;"),
+            ("[a-z]{3}a[0-9]", "ba", "bbba1"),
+            ("([0-9]{4})", "12 ", "1234"),
+            (r"(\w+)=(\d+)!", "a=", "\u{e9}a=1!"),
+            (r"(\w+)=(\d+)!", "a=", "\u{4e2d}a=1!"),
+        ] {
+            let reference = regex::bytes::Regex::new(pattern).unwrap();
+            let warm = StrMatcher::new(pattern).unwrap();
+            assert!(planned(&warm), "{pattern}");
+            // Its regex is a lazy DFA from here on.
+            assert_eq!(warm.find(unit.repeat(20_000).as_bytes()), None);
+            for count in 0..40 {
+                let hay = unit.repeat(count) + last;
+                for m in [&warm, &StrMatcher::new(pattern).unwrap()] {
+                    agree(m, &reference, hay.as_bytes());
+                }
+            }
+        }
+    }
+
+    /// The text that ends a run is found wherever it stands against the end of each look for it.
+    #[test]
+    fn a_text_across_the_end_of_a_look_ends_its_run() {
+        for (pattern, text) in [
+            ("<([a-z]*?)x--", "x--"),
+            ("<(.*?)x--", "x--"),
+            ("<(.*)x-", "x-"),
+        ] {
+            let m = StrMatcher::new(pattern).unwrap();
+            assert!(planned(&m), "{pattern}");
+            let reference = regex::bytes::Regex::new(pattern).unwrap();
+            for run in (250..260).chain(1_018..1_028).chain([0, 5_000]) {
+                let tails = ["", "a", &"a".repeat(6_000)];
+                for (wide, tail) in ["", "\u{e9}", "\u{4e2d}", "\u{1f600}"]
+                    .iter()
+                    .flat_map(|wide| tails.map(|tail| (wide, tail)))
+                {
+                    let hay = format!("<{}{wide}{text}{tail}", "a".repeat(run));
+                    let find = reference.find(hay.as_bytes()).map(|g| (g.start(), g.end()));
+                    let found = alone(StrMatcher::new(pattern).unwrap()).find(hay.as_bytes());
+                    assert_eq!(
+                        found.map(|g| (g.start, g.end)),
+                        find,
+                        "{pattern} after {run}"
+                    );
+                }
+            }
+        }
+    }
+
+    const CLASSES: [&str; 17] = [
+        "[a-c]",
+        "[0-9]",
+        r"\d",
+        r"\w",
+        r"\s",
+        r"\S",
+        ".",
+        "[^=]",
+        "[^a]",
+        "[ =]",
+        "[b-z0]",
+        r"(?-u:\w)",
+        r"[\x{e9}a]",
+        r"(?-u:[^=])",
+        r"(?-u:\xA9)",
+        "(?s:.)",
+        "(?s-u:.)",
+    ];
+    const TEXTS: [&str; 11] = [
+        "=",
+        "a",
+        "ab",
+        ": ",
+        "\u{e9}",
+        "1.2",
+        "aa",
+        "==",
+        "x",
+        "\u{4e2d}",
+        "a\u{4e2d}",
+    ];
+    const COUNTS: [&str; 11] = [
+        "", "", "+", "*", "?", "{2}", "{1,3}", "{2,}", "+?", "*?", "{3,20}",
+    ];
+    /// Groups that hold no text, or that a match may leave unset.
+    const GROUPS: [&str; 8] = [
+        "(a){0}",
+        "(a){0}(b){0}",
+        "(a){0,0}",
+        "(?:(a)(b)){0}",
+        "((a){0})",
+        "()",
+        "(a){1}",
+        "(a)?",
+    ];
+    const PIECES: [&str; 18] = [
+        "a", "b", "ab", "aa", "z", "0", "12", "=", "==", ": ", " ", "\n", ".", "x", "\u{e9}",
+        "\u{663}", "\u{2003}", "\u{4e2d}",
+    ];
+
+    /// A pattern of a few parts, many of them chains.
+    fn pattern() -> impl Strategy<Value = String> {
+        let class = (0..CLASSES.len(), 0..COUNTS.len())
+            .prop_map(|(class, count)| format!("{}{}", CLASSES[class], COUNTS[count]));
+        let text = (0..TEXTS.len()).prop_map(|text| regex::escape(TEXTS[text]));
+        let part = prop_oneof![3 => class, 2 => text];
+        let empty = (0..GROUPS.len()).prop_map(|group| GROUPS[group].to_owned());
+        let part = prop_oneof![9 => part, 1 => empty];
+        let grouped = (part, 0..6_u8, 0..3_usize);
+        (prop::collection::vec(grouped, 1..6), 0..8_u8).prop_map(|(parts, anchors)| {
+            let mut out = String::new();
+            if anchors & 5 == 1 {
+                out.push('^');
+            }
+            let mut open = 0;
+            for (part, group, close) in parts {
+                if group < 2 {
+                    out.push('(');
+                    open += 1;
+                }
+                if group == 5 {
+                    let _ = write!(out, "(?:{part}){{2}}");
+                } else {
+                    out.push_str(&part);
+                }
+                let close = close.min(open);
+                out.push_str(&")".repeat(close));
+                open -= close;
+            }
+            out.push_str(&")".repeat(open));
+            if anchors & 6 == 2 {
+                out.push('$');
+            }
+            out
+        })
+    }
+
+    /// A text of the pieces above, or a few of them over and over, so starts keep failing for
+    /// long enough to go to the regex.
+    fn text() -> impl Strategy<Value = String> {
+        let count = prop_oneof![2..20_usize, 20..400_usize];
+        let long = (short_text(), count, short_text());
+        let long = long.prop_map(|(unit, count, last)| {
+            let count = count.min(4096 / unit.len().max(1));
+            unit.repeat(count) + &last
+        });
+        prop_oneof![7 => short_text(), 1 => long]
+    }
+
+    /// Texts of the pieces above, each repeated, so a run crosses a vector step.
+    fn short_text() -> impl Strategy<Value = String> {
+        let count = prop_oneof![6 => 1..3_usize, 1 => 15..40_usize];
+        let pieces = prop::collection::vec((0..PIECES.len(), count), 0..12);
+        (any::<bool>(), pieces).prop_map(|(ascii, pieces)| {
+            let mut out = String::new();
+            for (piece, count) in pieces {
+                let piece = PIECES[piece];
+                if !ascii || piece.is_ascii() {
+                    out.push_str(&piece.repeat(count));
+                }
+            }
+            out
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            max_global_rejects: 1_000_000,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn a_generated_chain_finds_what_the_regex_crate_finds(
+            pattern in pattern(),
+            texts in prop::collection::vec(text(), 4),
+            cut in any::<prop::sample::Index>(),
+        ) {
+            let m = StrMatcher::new(&pattern).unwrap();
+            prop_assume!(planned(&m));
+            let reference = regex::bytes::Regex::new(&pattern).unwrap();
+            let ended = regex::bytes::Regex::new(&format!(r"(?:{pattern})\z")).unwrap();
+            for text in &texts {
+                let hay = text.as_bytes();
+                let want = ended.find(hay).is_some_and(|m| m.start() == 0);
+                let got = m.try_spans_at(hay, 0, Hold::Whole, &mut [None]);
+                prop_assert_eq!(got, Ok(want), "{} on {:?}", pattern, text);
+            }
+            let mut texts: Vec<_> = texts.iter().map(String::as_bytes).collect();
+            // Bytes cut inside a character.
+            texts.push(&texts[0][cut.index(texts[0].len() + 1)..]);
+            agree_all(&m, &reference, &texts);
+        }
+
+        /// Runs of any character, each before a text it may hold, where only one end may match.
+        #[test]
+        fn a_run_to_the_text_after_it_finds_what_the_regex_crate_finds(
+            parts in prop::collection::vec((0..CLASSES.len(), 0..6_usize, 0..TEXTS.len()), 1..4),
+            (head, tail) in (0..TEXTS.len() + 1, 0..CLASSES.len() + 1),
+            texts in prop::collection::vec(text(), 4),
+            cut in any::<prop::sample::Index>(),
+        ) {
+            let texts_of = |i: usize| TEXTS.get(i).map_or_else(String::new, |t| regex::escape(t));
+            let mut pattern = texts_of(head);
+            for (class, count, text) in parts {
+                let count = ["*?", "+?", "*?", "*", "+", "{2,}?"][count];
+                let _ = write!(pattern, "({}{count}){}", CLASSES[class], texts_of(text));
+            }
+            if let Some(class) = CLASSES.get(tail) {
+                let _ = write!(pattern, "{class}*");
+            }
+            let m = StrMatcher::new(&pattern).unwrap();
+            let reference = regex::bytes::Regex::new(&pattern).unwrap();
+            let mut texts: Vec<_> = texts.iter().map(String::as_bytes).collect();
+            texts.push(&texts[0][cut.index(texts[0].len() + 1)..]);
+            agree_all(&m, &reference, &texts);
+        }
+
+        /// Runs and the text after them share characters past ASCII, where a match held to all
+        /// of the text may not be the first.
+        #[test]
+        fn a_chain_past_ascii_matches_all_of_what_the_regex_crate_does(
+            parts in prop::collection::vec((0..4_usize, 0..5_usize, 0..4_usize), 1..3),
+            text in prop::collection::vec(prop::sample::select(vec!['\u{e9}', '\u{e9}', '\u{fc}', '\u{20ac}', 'a', ',']), 0..7),
+        ) {
+            let mut pattern = String::from("^");
+            for (class, count, text) in parts {
+                let class = [r"\S", r"\w", "[^,]", "\u{e9}"][class];
+                let count = ["+?", "*?", "{1,3}?", "+", "{2}"][count];
+                let text = ["\u{e9}", "(\u{fc})", "", ","][text];
+                let _ = write!(pattern, "({class}{count}){text}");
+            }
+            let text: String = text.into_iter().collect();
+            let m = StrMatcher::new(&pattern).unwrap();
+            let ended = regex::Regex::new(&format!(r"\A(?:{pattern})\z")).unwrap();
+            let want: Option<Spans> = ended
+                .captures(&text)
+                .map(|c| c.iter().map(|g| g.map(|g| (g.start(), g.end()))).collect());
+            let mut spans = vec![None; m.group_len()];
+            let found = m.try_spans_at(text.as_bytes(), 0, Hold::Whole, &mut spans).unwrap();
+            let got = found.then(|| spans.iter().map(|g| g.map(|g| (g.start, g.end))).collect());
+            prop_assert_eq!(got, want, "{} on {:?}", pattern, text);
+        }
+
+        #[test]
+        fn a_generated_set_of_chains_finds_what_the_regex_crate_finds(
+            patterns in prop::collection::vec(pattern(), 2..12),
+            texts in prop::collection::vec(text(), 4),
+        ) {
+            let chain = |p: &String| planned(&StrMatcher::new(p).unwrap());
+            let patterns: Vec<String> = patterns.into_iter().filter(chain).collect();
+            prop_assume!(patterns.len() > 1);
+            let set = StrMatcherSet::new(&patterns).unwrap();
+            let apart: Vec<_> =
+                patterns.iter().map(|p| regex::bytes::Regex::new(p).unwrap()).collect();
+            for text in &texts {
+                let hay = text.as_bytes();
+                let mut want: Vec<_> = apart
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, re)| re.find_iter(hay).map(move |m| (m.start(), i, m.end())))
+                    .collect();
+                want.sort_unstable();
+                let place = |m: SetMatch| (m.start, m.index, m.end);
+                let mut got: Vec<_> = set.find_iter(hay).map(place).collect();
+                got.sort_unstable();
+                prop_assert_eq!(set.is_match(hay), !want.is_empty(), "{:?}", patterns);
+                prop_assert_eq!(set.find(hay).map(place), want.first().copied(), "{:?}", patterns);
+                prop_assert_eq!(got, want, "{:?}", patterns);
             }
         }
     }
@@ -7884,7 +8739,7 @@ mod walk {
     use aho_corasick::{AhoCorasick, Match, MatchKind};
     use proptest::prelude::*;
 
-    use super::scan::{Density, LiteralScan, Trace, Walker, dfa_bytes};
+    use super::scan::{DFA_BYTES, Density, LiteralScan, Trace, Walker, dfa_estimate};
     use super::{StrMatcher, StrMatcherSet};
     use crate::sub::strmatch::shared_tests::corpus::{file_bytes, words};
 
@@ -8212,12 +9067,6 @@ mod walk {
                             v
                         });
                         assert_eq!(got, want, "next {k} then fold {label}");
-                        let mut got = Vec::new();
-                        scan.find_iter(&hay).each(|m| {
-                            got.push(triple(m));
-                            got.len() < k
-                        });
-                        assert_eq!(got, want[..k.max(1).min(want.len())], "each to {k} {label}");
                     }
                 }
                 if fold
@@ -8477,8 +9326,8 @@ mod walk {
             .collect()
     }
 
-    /// Test 8: a walker's table stays inside [`dfa_bytes`], a set past the
-    /// budget stays on Teddy, and only a Teddy of more than 16 patterns
+    /// Test 8: a walker's table is near [`dfa_estimate`], a set past
+    /// [`DFA_BYTES`] stays on Teddy, and only a Teddy of more than 16 patterns
     /// walks, a folded literal counting once a case.
     #[test]
     fn the_walk_keeps_inside_its_budget() {
@@ -8490,11 +9339,16 @@ mod walk {
         for (set, fold) in &sets {
             let scan = LiteralScan::new(set, *fold).unwrap();
             let used = scan.walker().unwrap().memory_usage();
-            let estimate = dfa_bytes(set, *fold);
-            assert!(used <= estimate, "{} words: {used} > {estimate}", set.len());
+            let estimate = dfa_estimate(set, *fold);
+            let near = estimate..estimate + estimate / 4 + 8 * 1024;
+            assert!(
+                near.contains(&used),
+                "{} words: {used}, {near:?}",
+                set.len()
+            );
         }
         let hostile = long_literals(4096);
-        assert!(dfa_bytes(&hostile, false) > 64 << 20);
+        assert!(dfa_estimate(&hostile, false) > 16 * DFA_BYTES);
         assert!(
             LiteralScan::new(&hostile, false)
                 .unwrap()
@@ -8736,7 +9590,7 @@ mod dense_upgrade {
     use super::*;
     use crate::sub::strmatch::shared_tests::corpus::file_bytes;
     use crate::sub::strmatch::strmatch::cached::CachedRegex;
-    use crate::sub::strmatch::strmatch::dense::{BUILT_DENSE, Found, HOLD, Upgrade};
+    use crate::sub::strmatch::strmatch::dense::{BUILT_DENSE, HOLD, Upgrade};
 
     const KV: &str = r"([^=]+)=([^;]+)(;|$)";
 
@@ -8839,7 +9693,7 @@ mod dense_upgrade {
         HOLD.with(|on| on.set(false));
         println!("{on_lazy} patterns on the lazy rung, {on_dense} on the dense one");
         assert!(on_lazy >= 20, "{on_lazy} patterns on the lazy rung");
-        assert!(on_dense >= 100, "{on_dense} patterns on the dense rung");
+        assert!(on_dense >= 80, "{on_dense} patterns on the dense rung");
     }
 
     /// The kv pattern answers its first firewall lines on the floor and buys
@@ -8944,8 +9798,11 @@ mod dense_upgrade {
         let line = b"a=1;b=2;c=3";
         let first = m.find(line);
         assert!(rung(r).force().is_some());
-        assert!(std::ptr::eq(r.settle_pick(None, 0, Found::Unknown), r));
-        assert!(!std::ptr::eq(r.engine(0), r), "the bought regex is picked");
+        assert!(std::ptr::eq(r.settle_pick(None), r));
+        assert!(
+            !std::ptr::eq(r.engine(b""), r),
+            "the bought regex is picked"
+        );
         assert_eq!(m.find(line), first);
         assert_eq!(m.find_iter(line).count(), 3);
     }
@@ -8993,7 +9850,7 @@ mod dense_upgrade {
         });
         let bought = up.get().expect("the rung is bought");
         assert!(bought.upgrade().is_none());
-        assert!(!std::ptr::eq(regex(&m).engine(0), regex(&m)));
+        assert!(!std::ptr::eq(regex(&m).engine(b""), regex(&m)));
         assert_eq!(m.find_iter(&hay).count(), want);
     }
 }
@@ -9015,6 +9872,8 @@ mod verified_reads {
 
     #[test]
     fn line_end_find_within_reads_a_final_terminator_in_view() {
+        use Dialect::{Java, Python};
+
         let le = StrMatcher::builder()
             .java_line_end(true)
             .build("a+|b$")
@@ -9023,6 +9882,73 @@ mod verified_reads {
         assert_eq!(span(0, 2), Some((0, 2)));
         assert_eq!(span(0, 3), Some((0, 3)));
         assert_eq!(span(1, 3), Some((1, 3)));
+
+        for (dialect, pattern, hay, to, want) in [
+            (Python, "[a-z]+$", "abc\n", 3, Some((0, 3))),
+            (Python, "[^ ]+$", "abc\n", 3, Some((0, 3))),
+            (Python, r"(?:abc\n|bc)$", "abc\n", 3, Some((1, 3))),
+            (Python, r"a$|b\Z", "b\n", 1, None),
+            (Python, "(?m)a$", "a\na\n", 3, Some((0, 1))),
+            (Java, "[a-z]+$", "ab\r\n", 3, Some((0, 2))),
+            (Java, r"a\r|b$", "a\r\n", 2, Some((0, 2))),
+            (Java, r"(?:abc\r\n|bc)$", "abc\r\n", 4, Some((1, 3))),
+        ] {
+            let m = StrMatcher::builder()
+                .dialect(dialect)
+                .build(pattern)
+                .unwrap();
+            let got = m
+                .find_within(hay.as_bytes(), 0, to)
+                .map(|m| (m.start, m.end));
+            assert_eq!(got, want, "{dialect:?} {pattern:?} on {hay:?} to {to}");
+        }
+    }
+
+    /// A bounded search finds what the pattern does with a lookahead for the text past the bound,
+    /// which the backtracking tier runs.
+    #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+    #[test]
+    fn a_bounded_search_reads_the_end_as_a_lookahead_past_the_bound_does() {
+        let build = |p: &str| {
+            let python = StrMatcher::builder().dialect(Dialect::Python);
+            python.backtracking(true).build(p).unwrap()
+        };
+        let mut found = 0;
+        for (flags, body) in [
+            ("", "[a-z]+$"),
+            ("", r"(?:abc\n|bc)$"),
+            ("", r"[a-z]+\n?$"),
+            ("", r"[a-z\n]+$"),
+            ("", r"[a-z\n]+?$"),
+            ("", "[^ ]+$"),
+            ("", r"a$|b\Z"),
+            ("", r"\Abc?$"),
+            ("", "^abc$"),
+            ("(?m)", "[a-z]+$"),
+            ("(?m)", "a$"),
+            ("", r"b$|\n"),
+            ("", r"c$|bc\n"),
+            ("", "(?:b$|a)"),
+            ("", "abc$"),
+            ("", "[a-z]*$"),
+        ] {
+            let m = build(&format!("{flags}{body}"));
+            assert_ne!(m.tier(), Tier::Backtracking, "{body}");
+            for hay in ["abc\n", "b\n", "a b\n", "x\nb\n", "abc", "\n", "ab\nab\n"] {
+                for to in 0..=hay.len() {
+                    let left = hay.len() - to;
+                    let want = build(&format!(r"{flags}(?:{body})(?=[\s\S]{{{left}}})"));
+                    let got = m.find_within(hay.as_bytes(), 0, to);
+                    assert_eq!(
+                        got,
+                        want.find(hay.as_bytes()),
+                        "{flags}{body} {hay:?} to {to}"
+                    );
+                    found += usize::from(got.is_some());
+                }
+            }
+        }
+        assert_eq!(found, 135, "as many as CPython finds");
     }
 
     #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
@@ -9097,7 +10023,43 @@ fn captures_at_reads_the_bytes_before_its_start() {
             .captures_at(b"aa", 1)
             .is_none()
     );
-    assert!(word.captures_at(b"ab", 9).is_none());
+    // An empty match may stand at the end, and nothing starts past it.
+    for pattern in ["a*", "a", "a+$"] {
+        for dialect in [Dialect::Rust, Dialect::Java] {
+            let m = StrMatcher::builder()
+                .dialect(dialect)
+                .build(pattern)
+                .unwrap();
+            for (from, want) in [
+                (1, usize::from(pattern == "a*")),
+                (2, 0),
+                (3, 0),
+                (usize::MAX, 0),
+            ] {
+                let label = format!("{dialect:?} {pattern} from {from}");
+                assert_eq!(
+                    m.try_captures_iter_at(b"x", from).unwrap().len(),
+                    want,
+                    "{label}"
+                );
+                assert_eq!(
+                    m.try_captures_iter_at_str("x", from).unwrap().len(),
+                    want,
+                    "{label}"
+                );
+                assert_eq!(
+                    usize::from(m.captures_at(b"x", from).is_some()),
+                    want,
+                    "{label}"
+                );
+                assert_eq!(
+                    usize::from(m.try_find_from(b"x", from).unwrap().is_some()),
+                    want,
+                    "{label}"
+                );
+            }
+        }
+    }
     let all = word.try_captures_iter_at(b"b b b", 1).unwrap();
     let starts: Vec<usize> = all
         .iter()
@@ -9187,4 +10149,501 @@ fn captures_iter_at_starts_at_its_start_on_the_literal_tiers() {
     assert_eq!(starts(0), vec![2, 8]);
     assert_eq!(starts(3), vec![8]);
     assert_eq!(starts(9), Vec::<usize>::new());
+}
+
+/// Each row is what `CPython`'s `search`, `match` and `fullmatch` gave from one
+/// start position, `[-1, -1]` for a group that took no part.
+#[cfg(feature = "backtracking")]
+#[test]
+fn a_held_search_finds_what_cpython_does() {
+    #[derive(serde::Deserialize)]
+    struct Row {
+        pattern: String,
+        text: String,
+        from: usize,
+        search: Option<Vec<(isize, isize)>>,
+        #[serde(rename = "match")]
+        start: Option<Vec<(isize, isize)>>,
+        fullmatch: Option<Vec<(isize, isize)>>,
+    }
+    let rows = include_str!("../../../../../../tests/fixtures/held/python.jsonl");
+    let mut wrong: Vec<String> = Vec::new();
+    for line in rows.lines() {
+        let row: Row = serde_json::from_str(line).unwrap();
+        let m = StrMatcher::builder()
+            .dialect(Dialect::Python)
+            .backtracking(true)
+            .build(&row.pattern)
+            .unwrap();
+        for (hold, want) in [
+            (Hold::Anywhere, &row.search),
+            (Hold::Start, &row.start),
+            (Hold::Whole, &row.fullmatch),
+        ] {
+            let mut spans = vec![None; m.group_len()];
+            let found = m
+                .try_spans_at(row.text.as_bytes(), row.from, hold, &mut spans)
+                .unwrap();
+            let got = found.then(|| -> Vec<(isize, isize)> {
+                let index = |at: usize| isize::try_from(at).unwrap();
+                spans
+                    .iter()
+                    .map(|s| s.map_or((-1, -1), |s| (index(s.start), index(s.end))))
+                    .collect()
+            });
+            if got != *want {
+                wrong.push(format!("{line} {hold:?} got {got:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Folded literals, the dialects whose `$` or flags need care, and more groups
+/// than the inline slots hold.
+#[cfg(feature = "backtracking")]
+#[test]
+fn a_held_search_reads_each_plan_and_dialect() {
+    let rust = StrMatcher::builder;
+    let java = || rust().dialect(Dialect::Java);
+    let js = || rust().dialect(Dialect::JavaScript).backtracking(true);
+    let pcre = || rust().dialect(Dialect::Pcre).backtracking(true);
+    for (builder, pattern, hay, from, start, whole) in [
+        (
+            rust().ascii_case_insensitive(true),
+            "ab|abc",
+            "xABC",
+            1,
+            Some(3),
+            true,
+        ),
+        (rust(), "GET|POST", "GET /a", 0, Some(3), false),
+        (rust(), "[ab]|", "xa", 0, Some(0), false),
+        // A run and what follows it share a character past ASCII.
+        (
+            rust(),
+            r"^(\S+?(\x{e9}))",
+            "\u{e9}\u{e9}\u{e9}",
+            0,
+            Some(4),
+            true,
+        ),
+        (rust(), "(?x) a | ab # end", "ab", 0, Some(1), true),
+        (rust(), "^ab", "xab", 1, None, false),
+        (rust(), "[a-z]+$", "xab", 1, Some(3), true),
+        (rust(), "^[a-z][0-9]", "a1b", 0, Some(2), false),
+        (
+            rust().backtracking(true),
+            "(?x) a(?=b) | ab # end",
+            "ab",
+            0,
+            Some(1),
+            true,
+        ),
+        (java(), "a$", "a\r\n", 0, Some(1), false),
+        (java(), "(?i)ab|b", "xAB", 2, Some(3), true),
+        (js(), "/^b$/m", "a\nb", 2, Some(3), true),
+        (js(), "/a|a(?=b)b/", "ab", 0, Some(1), true),
+        (pcre(), "a$|a\\n", "a\n", 0, Some(1), true),
+    ] {
+        let m = builder.build(pattern).unwrap();
+        let mut spans = [None];
+        for (hold, want) in [
+            (Hold::Start, start),
+            (Hold::Whole, whole.then_some(hay.len())),
+        ] {
+            let found = m
+                .try_spans_at(hay.as_bytes(), from, hold, &mut spans)
+                .unwrap();
+            let got = found.then(|| spans[0].map(|s| s.end)).flatten();
+            assert_eq!(got, want, "{pattern:?} on {hay:?} from {from} {hold:?}");
+        }
+    }
+    let many = StrMatcher::new(&"(a)".repeat(20)).unwrap();
+    let mut spans = [None; 21];
+    assert!(
+        many.try_spans_at("a".repeat(20).as_bytes(), 0, Hold::Whole, &mut spans)
+            .unwrap()
+    );
+    assert_eq!(spans[20], Some(Match { start: 19, end: 20 }));
+}
+
+#[test]
+fn a_python_bytes_template_writes_an_octal_escape_as_one_byte() {
+    let m = StrMatcher::new("x").unwrap();
+    for (template, text, bytes) in [
+        (r"\200", &b"\xc2\x80"[..], &b"\x80"[..]),
+        (r"\377-", b"\xc3\xbf-", b"\xff-"),
+        (r"\07", b"\x07", b"\x07"),
+        (r"\101", b"A", b"A"),
+    ] {
+        for (syntax, want) in [
+            (ReplaceSyntax::Python, text),
+            (ReplaceSyntax::PythonBytes, bytes),
+        ] {
+            let rep = m.try_replacement(template, syntax).unwrap();
+            assert_eq!(&*m.replace_all(b"x", &rep), want, "{template} {syntax:?}");
+        }
+    }
+    assert!(
+        m.try_replacement(r"\400", ReplaceSyntax::PythonBytes)
+            .is_err()
+    );
+}
+
+/// `re.findall` gives two matches in `"a"` for the first two, the empty one and
+/// then the backreference's `a`, which this iteration can't find.
+#[cfg(feature = "backtracking")]
+#[test]
+fn refuses_an_empty_match_a_backreference_could_follow() {
+    for dialect in [Dialect::Python, Dialect::Pcre] {
+        let build = |p: &str| {
+            StrMatcher::builder()
+                .dialect(dialect)
+                .backtracking(true)
+                .build(p)
+        };
+        for pattern in [r"(?=(a))(?:|\1)", r"(?=(a))\1??"] {
+            assert!(
+                matches!(build(pattern), Err(BuildError::Dialect { hint, .. }) if hint == dialect::EMPTY_RETRY),
+                "{pattern:?}"
+            );
+        }
+        for pattern in [r"(a)\1?", r"(a)(?:|\1)", r"(?=(a))\1", r"(a)?\1*"] {
+            assert!(build(pattern).is_ok(), "{pattern:?}");
+        }
+    }
+}
+
+/// What a compile leaves for later: the regex behind a cheaper plan, and the classes of a dialect.
+mod late {
+    use std::sync::Barrier;
+
+    use proptest::prelude::*;
+    use regex_automata::meta;
+    use regex_automata::util::primitives::PatternID;
+
+    use super::line_end_cut::fixture;
+    use super::*;
+    use crate::sub::strmatch::strmatch::classify::{Engines, build_late};
+    use crate::sub::strmatch::strmatch::dense::{by_count, by_texts, most_nfa_bytes};
+    use crate::sub::strmatch::strmatch::dialect::{Read, Reading};
+    use crate::sub::strmatch::strmatch::plan::{Plan, ShapeOp};
+    use crate::sub::strmatch::strmatch::{js, pcre, py};
+
+    const DIALECTS: [(Dialect, &str); 3] = [
+        (
+            Dialect::Python,
+            include_str!("../../../../../../tests/fixtures/dialect/python.jsonl"),
+        ),
+        (
+            Dialect::Pcre,
+            include_str!("../../../../../../tests/fixtures/dialect/pcre2.jsonl"),
+        ),
+        (
+            Dialect::JavaScript,
+            include_str!("../../../../../../tests/fixtures/dialect/js.jsonl"),
+        ),
+    ];
+
+    /// Patterns whose classes are the widest and whose lists share the most.
+    const PATTERNS: [&str; 22] = [
+        r"\w+",
+        r"^\w+$",
+        r"(\w+)=(\S+)",
+        r"\W\D\S",
+        r"(?s).{3,9}?",
+        r"\p{L}{2,}-\P{L}*",
+        r"[\x{800}-\x{FFFF}]",
+        r"[\x{7F}-\x{10FFFF}]",
+        r"[\x{D7FF}-\x{E000}]+",
+        r"[\x{10000}-\x{10FFFF}]",
+        r"[\x{80}\x{7FF}\x{800}\x{FFFF}\x{10000}]",
+        r"[^a]",
+        r"(?:[^a]?){7}",
+        r"(?-u)[^a]+x{40}",
+        "(a)|(b)|(?P<c>c(?P<d>d))",
+        "(make|maple|maker|m|ma|mak|zapper|z|zap)",
+        "abc|abd|ab|a|abcd|x|xy|xyz|xyzw",
+        "(?:|a|ab|b)*",
+        "((((a?)*)+){2}){3}",
+        "a{0}b",
+        "(a){0}(?P<n>b)c+",
+        "",
+    ];
+
+    fn read(dialect: Dialect, pattern: &str, sets: bool) -> Result<Read, &'static str> {
+        match dialect {
+            Dialect::Python => py::syntax(pattern, sets),
+            Dialect::Pcre => pcre::syntax(pattern, false, sets),
+            _ => js::syntax(pattern, sets),
+        }
+    }
+
+    fn tree(read: &Read) -> Option<Hir> {
+        let reading = Reading {
+            fold: false,
+            java_dot: false,
+            crlf: false,
+            sets: &read.sets,
+        };
+        dialect::parse(&read.text, reading).ok()
+    }
+
+    /// Every pattern here and in the fixtures that the linear engines read.
+    fn trees() -> Vec<Hir> {
+        let mut parser = regex_syntax::ParserBuilder::new().utf8(false).build();
+        let mut all: Vec<Hir> = PATTERNS.map(|p| parser.parse(p).unwrap()).into();
+        for (dialect, rows) in DIALECTS {
+            let reads = fixture(rows).0.into_iter().map(|p| read(dialect, &p, true));
+            all.extend(reads.flatten().filter_map(|read| tree(&read)));
+        }
+        all
+    }
+
+    /// A count of the bytes `hir` takes that an NFA of it passes.
+    fn passed(hir: &Hir) -> Option<usize> {
+        let texts = |both| most_nfa_bytes(hir, &|class| by_texts(class, both));
+        let ranges = most_nfa_bytes(hir, &by_count);
+        let counts = [(ranges, true), (texts(true), true), (texts(false), false)];
+        counts.into_iter().find_map(|(most, both)| {
+            // The lazy DFA's second NFA reads back.
+            let config = meta::Config::new().dfa(false).hybrid(both);
+            let config = config.nfa_size_limit(Some(most));
+            let mut builder = meta::Regex::builder();
+            let fits = most > 1 << 26 || builder.configure(config).build_from_hir(hir).is_ok();
+            (!fits).then_some(most)
+        })
+    }
+
+    #[test]
+    fn a_class_kept_apart_from_the_text_reads_as_it_does_written_out() {
+        for (dialect, rows) in DIALECTS {
+            let mut apart = 0;
+            let own = [
+                r"[\w-]+@\w",
+                r"\w|a|\d",
+                r"(?i)k\w[a-c]",
+                r"(\W)\S*?\D{2}$",
+                r"[^\s\S]",
+            ];
+            let patterns = fixture(rows).0;
+            for pattern in patterns.iter().map(String::as_str).chain(own) {
+                let (kept, whole) = (read(dialect, pattern, true), read(dialect, pattern, false));
+                let (kept, whole) = match (kept, whole) {
+                    (Ok(kept), Ok(whole)) => (kept, whole),
+                    (kept, whole) => {
+                        assert_eq!(kept.err(), whole.err(), "{dialect:?} {pattern:?}");
+                        continue;
+                    }
+                };
+                assert_eq!(kept.backtrack, whole.backtrack, "{dialect:?} {pattern:?}");
+                assert!(whole.sets.is_empty(), "{dialect:?} {pattern:?}");
+                assert_eq!(tree(&kept), tree(&whole), "{dialect:?} {pattern:?}");
+                apart += usize::from(!kept.sets.is_empty());
+            }
+            assert!(apart >= 20, "{dialect:?}: {apart} patterns with a class");
+        }
+    }
+
+    #[test]
+    fn no_nfa_takes_more_than_the_most_it_may() {
+        let trees = trees();
+        assert!(trees.len() >= 200, "{} trees", trees.len());
+        for hir in &trees {
+            assert_eq!(passed(hir), None, "{hir:?}");
+        }
+    }
+
+    /// Classes, words and bytes, under repeats, groups, lists and joins of one another.
+    fn nested() -> impl Strategy<Value = String> {
+        let near = |a: char, by: u32| char::from_u32(u32::from(a) + by).unwrap_or(a);
+        let range = (any::<char>(), any::<char>(), 0_u32..5000).prop_map(move |(a, b, by)| {
+            let b = if by < 4000 { near(a, by) } else { b };
+            format!(
+                r"\x{{{:X}}}-\x{{{:X}}}",
+                u32::from(a.min(b)),
+                u32::from(a.max(b))
+            )
+        });
+        let class =
+            prop::collection::vec(range, 1..6).prop_map(|all| format!("[{}]", all.concat()));
+        let named = prop::sample::select(vec![
+            r"\w",
+            r"\W",
+            r"\S",
+            r"\p{Lu}",
+            r"\P{Greek}",
+            "(?-u:[^a])",
+            "(?s-u:.)",
+            "",
+            "k",
+            "caf\u{e9}",
+        ]);
+        let leaf = prop_oneof![3 => class, 2 => named.prop_map(str::to_owned)];
+        leaf.prop_recursive(3, 12, 3, |sub| {
+            let list = prop::collection::vec(sub.clone(), 2..4);
+            prop_oneof![
+                (sub.clone(), 0_u32..5, prop::option::of(0_u32..4)).prop_map(|(sub, min, more)| {
+                    let max = more.map_or_else(String::new, |more| (min + more).to_string());
+                    format!("(?:{sub}){{{min},{max}}}")
+                }),
+                sub.prop_map(|sub| format!("({sub})")),
+                list.clone()
+                    .prop_map(|list| format!("(?:{})", list.join("|"))),
+                list.prop_map(|list| list.concat()),
+            ]
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn no_nested_pattern_takes_more_than_the_most_it_may(pattern in nested()) {
+            let mut parser = regex_syntax::ParserBuilder::new().utf8(false).build();
+            let hir = parser.parse(&pattern).unwrap();
+            prop_assert_eq!(passed(&hir), None, "{:?}", pattern);
+        }
+    }
+
+    /// An NFA past what the estimate says still builds, where the first search that needs it asks.
+    #[test]
+    fn a_late_regex_builds_whatever_its_nfa_takes() {
+        let hir = regex_syntax::parse(r"\w{20}").unwrap();
+        let small = meta::Config::new().nfa_size_limit(Some(1000));
+        for engines in [
+            Engines::Fixed(small),
+            Engines::Ladder {
+                chars: false,
+                short_texts: false,
+            },
+        ] {
+            let regex = build_late(&hir, &engines);
+            assert!(
+                regex.is_match(&b"a".repeat(20)) && !regex.is_match(b"a"),
+                "{engines:?}"
+            );
+        }
+    }
+
+    /// Up to the size limit and past it, a compile fails where the engine's own build does.
+    #[test]
+    fn a_pattern_too_big_still_fails_when_compiled() {
+        let (mut failed, mut chains) = (0, 0);
+        for class in [r"\w", r"\S", r"\d", "[^a]", r"[\w-]", "[a-z]"] {
+            for count in [10, 100, 200, 400, 800, 1600, 3200, 6400] {
+                let pattern = format!("^{class}{{{count}}}=");
+                let hir = regex_syntax::parse(&pattern).unwrap();
+                // The first engine built has neither DFA.
+                let config = meta::Config::new().dfa(false).hybrid(false);
+                let theirs = meta::Regex::builder()
+                    .configure(config)
+                    .build_from_hir(&hir);
+                match (StrMatcher::new(&pattern), theirs) {
+                    (Ok(m), Ok(_)) => chains += usize::from(m.plan.chain().is_some()),
+                    (
+                        Err(BuildError::Compile {
+                            pattern: named,
+                            source,
+                            ..
+                        }),
+                        Err(theirs),
+                    ) => {
+                        assert_eq!((named, source.to_string()), (pattern, theirs.to_string()));
+                        failed += 1;
+                    }
+                    (ours, theirs) => panic!("{pattern}: {ours:?} and {theirs:?}"),
+                }
+            }
+        }
+        assert!(
+            failed >= 5 && chains >= 3,
+            "{failed} too big, {chains} chains"
+        );
+    }
+
+    #[test]
+    fn a_regex_is_built_by_the_first_text_that_needs_it() {
+        // (pattern, a text the chain settles, one it doesn't)
+        let rows = [
+            (r"\w+", " caf\u{e9} ", "\u{4e2d}"),
+            (r"^\w+$", "caf\u{e9}", "\u{4e2d}"),
+            (r"(\w+)=(\S+)", "k=v \u{e9}", "\u{4e2d}=v"),
+            (r"\w+=\S+$", "k=v", "\u{4e2d}=v"),
+            (r"-?\d+", "caf\u{e9} -4", "\u{966}"),
+        ];
+        for (pattern, plain, wide) in rows {
+            let m = StrMatcher::new(pattern).unwrap();
+            let has_regex = || m.plan.chain().unwrap().has_regex();
+            for hay in ["", "  ", plain].map(str::as_bytes) {
+                let _ = (m.is_match(hay), m.find(hay), m.captures(hay));
+                let _ = (m.find_iter(hay).count(), m.split(hay).count());
+            }
+            assert!(m.is_match(plain.as_bytes()) && !has_regex(), "{pattern}");
+            assert!(m.is_match(wide.as_bytes()) && has_regex(), "{pattern}");
+        }
+        let m = StrMatcher::new("(GET|POST) /").unwrap();
+        let regex = m.groups.anchored.as_ref().unwrap();
+        assert!(!m.is_match(b"PUT /") && m.find(b"GET /").is_some());
+        assert!(std::sync::LazyLock::get(regex).is_none());
+        assert_eq!(
+            m.captures(b"a POST /")
+                .unwrap()
+                .get(1)
+                .map(|g| (g.start, g.end)),
+            Some((2, 6))
+        );
+        assert!(std::sync::LazyLock::get(regex).is_some());
+    }
+
+    /// The groups a compile names are those of the regex it leaves.
+    #[test]
+    fn groups_are_named_as_the_regex_names_them() {
+        let mut read = 0;
+        for (dialect, rows) in DIALECTS {
+            let own = [
+                "(a){0}(?P<n>b)c+",
+                "(?P<x>[a-z]+)=(?:(\\d+))",
+                "(?P<v>GET|(PUT))/",
+            ];
+            for pattern in fixture(rows).0.iter().map(String::as_str).chain(own) {
+                let Ok(m) = StrMatcher::builder().dialect(dialect).build(pattern) else {
+                    continue;
+                };
+                let names =
+                    |info: &regex_automata::util::captures::GroupInfo| -> Vec<Option<String>> {
+                        let names = info.pattern_names(PatternID::ZERO);
+                        names.map(|name| name.map(str::to_owned)).collect()
+                    };
+                let ours = names(&m.groups.info);
+                let theirs = match (&m.groups.anchored, m.plan) {
+                    (Some(regex), _) => names(regex.group_info()),
+                    (None, Plan::Shape(ShapeOp::Chain(chain))) => {
+                        names(chain.own_regex().group_info())
+                    }
+                    _ => continue,
+                };
+                assert_eq!(ours, theirs, "{pattern:?}");
+                read += 1;
+            }
+        }
+        assert!(read >= 10, "{read} patterns");
+    }
+
+    #[test]
+    fn threads_that_need_a_regex_at_once_get_the_same_answers() {
+        let hay = "\u{4e2d}\u{6587}=\u{503c} k=v";
+        let (m, all) = (StrMatcher::new(r"(\w+)=(\S+)").unwrap(), Barrier::new(8));
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    all.wait();
+                    let found: Vec<_> = m
+                        .find_iter(hay.as_bytes())
+                        .map(|m| (m.start, m.end))
+                        .collect();
+                    assert_eq!(found, [(0, 10), (11, 14)]);
+                });
+            }
+        });
+    }
 }

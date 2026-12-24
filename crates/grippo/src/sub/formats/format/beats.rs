@@ -17,7 +17,6 @@
 //! The record is read as [`super::ndjson`] reads one, nested to 64 levels.
 
 use super::ndjson::Ndjson;
-use crate::sub::core::space::json_space;
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, ParseError, Parsed, Parser};
 use crate::sub::signature::signature::Signature;
@@ -85,8 +84,7 @@ impl Parser for Beats {
         input: &'a [u8],
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Parsed, ParseError> {
-        let trail = input.iter().rev().take_while(|&&b| json_space(b)).count();
-        self.reader.read_dialect(&input[..input.len() - trail], out)
+        self.reader.read_dialect(input, out)
     }
 }
 
@@ -131,6 +129,12 @@ mod tests {
         let (got, written) = read(r#"{"@metadata":{"beat":"b"},"message":5}"#);
         assert_eq!(got.unwrap(), Parsed::Done);
         assert_eq!(written[1], ("message".to_owned(), "5".to_owned()));
+
+        // The first of two is the body, and the other a field like any other.
+        let record = r#"{"@metadata":{"beat":"b"},"message":"one","message":"{\"a\":1}"}"#;
+        let (got, written) = read(record);
+        assert!(matches!(got, Ok(Parsed::Body { span, .. }) if &record[span.clone()] == "one"));
+        assert_eq!(written[2], ("message".to_owned(), r#"{"a":1}"#.to_owned()));
     }
 
     /// The reader confirms an `@metadata` object holding `beat`, though the

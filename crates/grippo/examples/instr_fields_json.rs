@@ -8,7 +8,8 @@
 
 //! `{size}-grippo` is `Fields::write_json`. `{size}-hand` builds a `serde_json::Value` from the
 //! names, nested as `grippo::path::keys` splits them and typed by hint, and writes it with
-//! `to_string`. Each runs over the corpus JSON records of that many fields.
+//! `to_string`. `{size}-hand-reuse` writes it to a buffer kept between records, as grippo
+//! does. Each runs over the corpus JSON records of that many fields.
 
 #![allow(
     clippy::unwrap_used,
@@ -37,21 +38,31 @@ fn agree(fields: &Fields<'_>) -> bool {
     written && serde_json::from_str::<Value>(&out).ok() == serde_json::from_str(&hand(fields)).ok()
 }
 
-/// Up to 16 corpus records of `range` fields that both arms write alike.
+/// Up to 16 corpus records of `range` fields, which both arms must write alike.
 fn records(range: &RangeInclusive<usize>) -> Vec<Fields<'static>> {
     let (ndjson, mut all) = (Ndjson::new(), Vec::new());
     corpus::for_each_record_of(&["json", "ndjson"], |r| {
         let mut fields = Fields::new();
         let read = ndjson.parse(r.bytes, &mut fields).is_ok();
-        if read && range.contains(&fields.len()) && all.len() < 16 && agree(&fields) {
+        if read && range.contains(&fields.len()) && all.len() < 16 {
+            assert!(
+                agree(&fields),
+                "instr_fields_json: write_json and the hand build differ on {}",
+                String::from_utf8_lossy(r.bytes)
+            );
             all.push(fields.into_owned());
         }
     });
     all
 }
 
-/// The fields as a `Value`: dotted names nest, a name written twice is a list.
+/// The hand build as a new string.
 fn hand(fields: &Fields<'_>) -> String {
+    serde_json::to_string(&tree(fields)).unwrap()
+}
+
+/// The fields as a `Value`: dotted names nest, a name written twice is a list.
+fn tree(fields: &Fields<'_>) -> Map<String, Value> {
     let (mut root, mut listed) = (Map::new(), BTreeSet::new());
     for (name, v) in fields.iter() {
         let text = String::from_utf8_lossy(&v.bytes);
@@ -91,7 +102,7 @@ fn hand(fields: &Fields<'_>) -> String {
             break;
         }
     }
-    serde_json::to_string(&root).unwrap()
+    root
 }
 
 fn main() -> ExitCode {
@@ -101,21 +112,31 @@ fn main() -> ExitCode {
         ("mid", 12..=18),
         ("wide", 100..=usize::MAX),
     ] {
-        for by_hand in [false, true] {
-            let name = format!("{size}-{}", if by_hand { "hand" } else { "grippo" });
+        for side in ["grippo", "hand", "hand-reuse"] {
+            let name = format!("{size}-{side}");
             let range = range.clone();
             arms.push(Arm::new(name, move || -> Iteration {
-                let records = records(&range);
-                let mut out = String::new();
-                Box::new(move |i| {
-                    let fields = &records[i % records.len()];
-                    if by_hand {
-                        return hand(fields).len() as u64;
+                let records: &'static [Fields<'static>] = Vec::leak(records(&range));
+                let fields = move |i: usize| &records[i % records.len()];
+                match side {
+                    "hand" => Box::new(move |i| hand(fields(i)).len() as u64),
+                    "hand-reuse" => {
+                        let mut out = Vec::new();
+                        Box::new(move |i| {
+                            out.clear();
+                            serde_json::to_writer(&mut out, &tree(fields(i))).unwrap();
+                            out.len() as u64
+                        })
                     }
-                    out.clear();
-                    fields.write_json(Exact, &mut out).unwrap();
-                    out.len() as u64
-                })
+                    _ => {
+                        let mut out = String::new();
+                        Box::new(move |i| {
+                            out.clear();
+                            fields(i).write_json(Exact, &mut out).unwrap();
+                            out.len() as u64
+                        })
+                    }
+                }
             }));
         }
     }

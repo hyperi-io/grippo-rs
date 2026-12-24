@@ -1,0 +1,2 @@
+aws rds create-db-instance --db-instance-identifier test-mysql-instance --db-instance-class db.t3.micro --engine mysql --master-username admin --master-user-password secret99 --allocated-storage 20
+aws rds create-db-instance --db-instance-identifier my-sv2-instance --db-cluster-identifier my-sv2-cluster --engine aurora-postgresql --db-instance-class db.serverless

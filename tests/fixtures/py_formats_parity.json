@@ -90,7 +90,7 @@
       },
       "azure-sentinel/Sample Data/CEF/CitrixADC.txt": {
         "records": 6,
-        "sha256": "d2a8f61904d278d662011c83f24a572a2b60674b6ca0e8904a9e0545786126c4"
+        "sha256": "7a46d758f476396d95c48c135f0eb492af59a57ab98652788ccecaac59240333"
       },
       "azure-sentinel/Sample Data/CEF/RadiflowIsid_RawLogs.txt": {
         "records": 36,
@@ -178,7 +178,7 @@
       },
       "jc/tests/fixtures/generic/cef.out": {
         "records": 14,
-        "sha256": "dfb893017fd536324bd18afefbdacf394f7a2956f593a7542eefabbabf93d736"
+        "sha256": "d661888942e1791bdf480621cd779833702dc4d62a647451544ef96b24e759ed"
       },
       "jc/tests/fixtures/generic/debconf-show.json": {
         "records": 1,
@@ -864,7 +864,7 @@
     "cef": {
       "azure-sentinel/Sample Data/CEF/CitrixADC.txt": {
         "records": 6,
-        "sha256": "d2a8f61904d278d662011c83f24a572a2b60674b6ca0e8904a9e0545786126c4"
+        "sha256": "7a46d758f476396d95c48c135f0eb492af59a57ab98652788ccecaac59240333"
       },
       "azure-sentinel/Sample Data/CEF/RadiflowIsid_RawLogs.txt": {
         "records": 36,
@@ -892,7 +892,7 @@
       },
       "jc/tests/fixtures/generic/cef.out": {
         "records": 14,
-        "sha256": "6462366d0fabf3740672e8e05ce890dfaaebc2e6c917c77e77ce3f220fc44a4e"
+        "sha256": "0839fc8cd06e1bfb0f621518cbfe4c5c68f9bb4f040d9493fcff466834279ee4"
       },
       "logtriage/samples/cef/benign/cef_firewall_normal.log": {
         "records": 8,

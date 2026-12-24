@@ -24,8 +24,8 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use memchr::memchr2;
-
+use crate::sub::core::escape::{quote_end, undo_by};
+use crate::sub::core::number::{Whole, whole};
 use crate::sub::core::path::{KeyRun, key_part, keys};
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, FieldValue, Fields, Hint, ParseError, Parsed, Parser};
@@ -176,7 +176,7 @@ impl Parser for Prometheus {
                 out.field("name", text_value(d.name));
                 if escaped {
                     out.field_with(field, Hint::Text, written.len(), &mut |buf| {
-                        unescape_help_into(written, buf);
+                        undo_by(written.as_bytes(), help_escape, buf);
                     });
                 } else {
                     out.field(field, FieldValue::borrowed(written.as_bytes(), Hint::Text));
@@ -341,7 +341,7 @@ impl<'a> Directive<'a> {
     fn text(&self) -> Cow<'a, str> {
         if self.escaped() {
             let mut out = Vec::with_capacity(self.written.len());
-            unescape_help_into(self.written, &mut out);
+            undo_by(self.written.as_bytes(), help_escape, &mut out);
             let text = String::from_utf8(out)
                 .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
             Cow::Owned(text)
@@ -386,9 +386,7 @@ fn read_line(line: &[u8]) -> Result<Read<'_>, ParseError> {
         None | Some(b'\r') if c.rest().iter().all(|&b| blank(b) || b == b'\r') => Ok(Read::Comment),
         Some(b'#') => {
             c.i += 1;
-            if c.blanks() == 0 {
-                return Ok(Read::Comment);
-            }
+            c.blanks();
             let word = c.word();
             let kind = match word {
                 b"HELP" => Kind::Help,
@@ -424,42 +422,20 @@ fn read_line(line: &[u8]) -> Result<Read<'_>, ParseError> {
     }
 }
 
-/// Appends HELP `text` to `out` with `\\` and `\n` undone. Any other backslash
-/// stays.
-fn unescape_help_into(text: &str, out: &mut Vec<u8>) {
-    let mut bytes = text.bytes();
-    while let Some(b) = bytes.next() {
-        if b != b'\\' {
-            out.push(b);
-            continue;
-        }
-        match bytes.next() {
-            Some(b'n') => out.push(b'\n'),
-            Some(b'\\') | None => out.push(b'\\'),
-            Some(other) => out.extend_from_slice(&[b'\\', other]),
-        }
+/// The byte an escape in a `# HELP` text stands for.
+const fn help_escape(b: u8) -> Option<u8> {
+    match b {
+        b'\\' => Some(b),
+        b'n' => Some(b'\n'),
+        _ => None,
     }
 }
 
-/// Appends the bytes of a quoted string to `out` with `\\`, `\"` and `\n`
-/// undone. Any other backslash stays with the byte after it.
-fn unescape_quoted_into(bytes: &[u8], out: &mut Vec<u8>) {
-    let mut at = 0;
-    while at < bytes.len() {
-        let b = bytes[at];
-        let next = bytes.get(at + 1).copied();
-        match (b, next) {
-            (b'\\', Some(b'\\')) => out.push(b'\\'),
-            (b'\\', Some(b'"')) => out.push(b'"'),
-            (b'\\', Some(b'n')) => out.push(b'\n'),
-            (b'\\', Some(other)) => out.extend_from_slice(&[b'\\', other]),
-            _ => {
-                out.push(b);
-                at += 1;
-                continue;
-            }
-        }
-        at += 2;
+/// The byte an escape in a quoted name or label value stands for.
+const fn label_escape(b: u8) -> Option<u8> {
+    match b {
+        b'"' => Some(b),
+        _ => help_escape(b),
     }
 }
 
@@ -611,26 +587,10 @@ impl<'a> Cursor<'a> {
     /// quote.
     fn quoted_span(&mut self) -> Result<(Range<usize>, bool), ParseError> {
         let open = self.i;
-        self.i += 1;
-        let start = self.i;
-        let mut escaped = false;
-        loop {
-            let Some(at) = memchr2(b'"', b'\\', self.rest()) else {
-                return Err(malformed(open, "a quoted string with no closing quote"));
-            };
-            self.i += at;
-            if self.s[self.i] == b'"' {
-                break;
-            }
-            let Some(&next) = self.s.get(self.i + 1) else {
-                return Err(malformed(open, "a quoted string with no closing quote"));
-            };
-            escaped |= matches!(next, b'\\' | b'"' | b'n');
-            self.i += 2;
-        }
-        let end = self.i;
-        self.i += 1;
-        Ok((start..end, escaped))
+        let (end, escaped) = quote_end(self.s, open + 1, b'"', label_escape)
+            .ok_or_else(|| malformed(open, "a quoted string with no closing quote"))?;
+        self.i = end + 1;
+        Ok((open + 1..end, escaped))
     }
 
     /// A `"`-quoted string with `\\`, `\"` and `\n` undone. Any other
@@ -645,7 +605,7 @@ impl<'a> Cursor<'a> {
                 .ok_or_else(|| malformed(start, "a quoted string that isn't UTF-8"));
         }
         let mut buf = Vec::with_capacity(span.len());
-        unescape_quoted_into(&self.s[span], &mut buf);
+        undo_by(&self.s[span], label_escape, &mut buf);
         String::from_utf8(buf)
             .map(Cow::Owned)
             .map_err(|_| malformed(start, "a quoted string that isn't UTF-8"))
@@ -661,7 +621,7 @@ impl<'a> Cursor<'a> {
             .ok_or_else(|| malformed(start, "a quoted string that isn't UTF-8"))?;
         if escaped {
             out.field_with(name, Hint::Text, text.len(), &mut |buf| {
-                unescape_quoted_into(text.as_bytes(), buf);
+                undo_by(text.as_bytes(), label_escape, buf);
             });
         } else {
             out.field(name, FieldValue::borrowed(text.as_bytes(), Hint::Text));
@@ -730,7 +690,7 @@ impl<'a> Cursor<'a> {
         }
         let at = self.i;
         let time = self.word();
-        let hint = if is_int(time) {
+        let hint = if whole(time) != Err(Whole::Not) {
             Hint::Int
         } else if is_finite_float(time) {
             Hint::Float
@@ -750,15 +710,6 @@ impl<'a> Cursor<'a> {
         out.pop_prefix();
         Ok(read? + self.value_and_time(out)?)
     }
-}
-
-/// `text` is a sign and digits.
-fn is_int(text: &[u8]) -> bool {
-    let digits = text
-        .strip_prefix(b"-")
-        .or_else(|| text.strip_prefix(b"+"))
-        .unwrap_or(text);
-    !digits.is_empty() && digits.iter().all(u8::is_ascii_digit)
 }
 
 /// `text` reads as a float: a decimal, `NaN` or an infinity.

@@ -31,6 +31,8 @@ On valid UTF-8, `Defer` happens in one place. A `UNIXPATH` segment with a non-AS
 
 A field's answer is the regex's first one, leftmost-first. Inside a longer pattern the regex can back into a field to try another length. The grok planner [lowers](grok.md#what-lowers-to-native-steps) a capture where it can't, so one answer is enough.
 
+`Field::new` makes a field of your own from a regex and a scan that keeps to the same rules, and [grok](grok-reference.md#your-own-fields) runs it as it runs these. `Field::score` gives the score out of 10 of the job a field does, and `None` for your own unless `with_score` gave it one.
+
 Property tests hold every answer that isn't `Defer` to the regex's, on lines with a byte that isn't UTF-8 too. The regex reads whole characters only, so a text field stops at such a byte and the checked IPv6 fields defer beside one.
 
 ## Where the definitions differ
@@ -51,11 +53,13 @@ Two definitions match more than upstream. `TIMESTAMP_ISO8601` takes an offset of
 
 `EMAILADDRESS` is that local part, an `@` and a `HOSTNAME`. A quoted local part and an `[address]` domain don't match, so it is less than RFC 5322. To mask addresses, use [scrub's email rule](scrub.md).
 
-Grok's `wide_ipv6_zone(true)` replaces `IPV6`, `IP` and `IPORHOST` with ones whose zone id runs to the end of the line, and `atomic_number(true)` reads `NUMBER` and `BASE10NUM` as atomic groups. See [IP addresses](grok.md#ip-addresses) and [numbers](grok.md#numbers) on the grok page.
+Grok's `wide_ipv6_zone(true)` replaces the stock `IPV6`, `IP` and `IPORHOST` with ones whose zone id runs to the end of the line, and `atomic_number(true)` reads `NUMBER` and `BASE10NUM` as atomic groups. See [IP addresses](grok-reference.md#ip-addresses) and [numbers](grok-reference.md#numbers) in the grok reference.
+
+## Stricter checks
 
 `validator(name)` gives a stricter check for `IPV4`, `IPV6`, `IP`, `IPORHOST` and `PORT`: octets up to 255, an address `std::net::Ipv6Addr` reads (then an optional `%zone`), and ports up to 65535. A value with a `:` is IPv6 for `IP` and `IPORHOST`, and `IPORHOST` lets any other value through as a host name. `IPV4` and the IPv4 half of `IP` and `IPORHOST` range-check their octets in the regex, as upstream does, so the validator adds nothing there. For IPv6 and ports it steps away from the regex on purpose. Call it on a matched value where a sender's addresses must be real ones. Or build grok with `validate(true)` to read IPv6 addresses whole in `IPV6`, `IP` and `IPORHOST`.
 
-The validator sees the matched text only, so `2001:db8::1x` still scans as `2001:db8::1` and passes. `checked(name)` gives the field that grok's `validate(true)` reads in place of `field(name)`, for `IPV6`, `IP` and `IPORHOST`. It takes an IPv6 address in its longest form with no word character beside it. It refuses one that a `:` or `.` beside it would extend (`Edge::Ipv6Before` and `Edge::Ipv6After`). grippo-py's `Field(..., validate=True)` reads it.
+The validator sees the matched text only, so `2001:db8::1x` still scans as `2001:db8::1` and passes. `checked(name)` gives the field that grok's `validate(true)` reads in place of `field(name)`, for `IPV6`, `IP` and `IPORHOST`. It takes an IPv6 address in its longest form with no word character beside it. It rejects one that a `:` or `.` beside it would extend (`Edge::Ipv6Before` and `Edge::Ipv6After`). grippo-py's `Field(..., validate=True)` reads it.
 
 ## IP networks
 
@@ -72,9 +76,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-- The address is what std's `IpAddr` reads, so a zone (`%en0`) or a leading zero in an octet is refused. The prefix length is 1 to 3 digits, no leading zero, up to 32 or 128.
+- The address is what std's `IpAddr` reads, so a zone (`%en0`) or a leading zero in an octet is rejected. The prefix length is 1 to 3 digits, no leading zero, up to 32 or 128.
 - Host bits stay as written: `192.168.0.1/24` is a network, and `masked()` gives `192.168.0.0/24`. CEL's `cidr()` reads it the same way.
-- An address of the other family is never inside, and an IPv4-mapped IPv6 address against an IPv4 network is the other family. A mapped network such as `::ffff:0:0/96` is IPv6. CEL refuses it, and IANA's special-purpose registry lists it.
+- An address of the other family is never inside, and an IPv4-mapped IPv6 address against an IPv4 network is the other family. A mapped network such as `::ffff:0:0/96` is IPv6. CEL rejects it, and IANA's special-purpose registry lists it.
 - `contains_network(&other)` says whether every address of `other` is inside.
 
 `IpNetwork` is tested against the CEL conformance suite's `cidr` rows and the IANA special-purpose rows.
@@ -98,7 +102,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - An IPv4 address and its IPv4-mapped IPv6 form are one address, unlike in `IpNetwork::contains`. `IpSet::with_families(entries, Families::Apart)` reads them as two, as `IpNetwork::contains` does: `::/0` holds no IPv4 address, and `::ffff:10.0.0.0/104` is an IPv6 network.
 - The rustdoc lists each range name's blocks. IPv6 `private` is `fd00::/8`, so add `fc00::/7` for all of RFC 4193.
 - A bad entry fails the build with its place in the list, a prefix on an IPv4-mapped address included unless the families are apart.
-- `network_direction` drops a `%zone` suffix and `IpAddr` refuses one, so strip it before the lookup.
+- `network_direction` drops a `%zone` suffix and `IpAddr` rejects one, so strip it before the lookup.
 
 `IpSet` is tested against `network_direction`'s answers for every range name.
 

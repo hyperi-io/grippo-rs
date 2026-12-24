@@ -1,0 +1,41 @@
+Privileged Authentication Administrator (this role can reset Global Administrator password!).
+password:
+description: Azure AD password
+$PWord = ConvertTo-SecureString -String "#{password}" -AsPlainText -Force
+- name: Password Change on Directory Service Restore Mode (DSRM) Account
+Change the password on the Directory Service Restore Mode (DSRM) account using ntdsutil by syncing to existing account
+description: Account to sync password from
+ntdsutil "set dsrm password" "sync from domain account #{sync_account}" "q" "q"
+- name: 'Domain Password Policy Check: Short Password'
+Attempt to change the password of the current domain user in order to check password policy. Ideally, you would only run this atomic test to verify that your password policy is blocking the use of the new password.
+If the password is succesfully changed to the new password, the credential file will be updated to reflect the new password.  You can then run the atomic manually and specify a new password of your choosing, however the
+password policy will likely prevent you from setting the password back to what it was.
+new_password:
+description: The password to set for the current domain user (default value is 7 characters)
+description: A file containing the password of the current user
+Password for current user must be stored in a credential file
+$cred = Get-Credential -UserName  $env:USERNAME -message "Enter password for $env:USERNAME to use during password change attempt"
+$cred.Password | ConvertFrom-SecureString | Out-File "#{cred_file}"
+$cred = New-Object -TypeName System.Management.Automation.PSCredential -ArgumentList $env:USERNAME, (Get-Content $credFile | ConvertTo-SecureString)
+if($cred.GetNetworkCredential().Password -eq "#{new_password}"){
+Write-Host -ForegroundColor Yellow "The new password is the same as the password stored in the credential file. Please specify a different new password."; exit -1
+$newPassword = ConvertTo-SecureString #{new_password} -AsPlainText -Force
+Set-ADAccountPassword -Identity $env:USERNAME -OldPassword $cred.password -NewPassword $newPassword
+Write-Host -ForegroundColor Yellow "The stored password for the current user is incorrect. Please run the prereq commands to set the correct credentials"
+Write-Host -ForegroundColor Cyan "Successfully changed the password to #{new_password}"
+$newCred = New-Object System.Management.Automation.PSCredential ($env:USERNAME, $(ConvertTo-SecureString "#{new_password}" -AsPlainText -Force))
+$newCred.Password | ConvertFrom-SecureString | Out-File $credFile
+Write-Host -ForegroundColor Yellow "You must store the password of the current user by running the prerequisite commands first"
+- name: 'Domain Password Policy Check: No Number in Password'
+If the password is succesfully changed to the new password, the credential file will be updated to reflect the new password. You can then run the atomic manually and specify a new password of your choosing, however the
+description: The password to set for the current domain user (default is long and has upper and lower case and special character but no number)
+- name: 'Domain Password Policy Check: No Special Character in Password'
+description: The password to set for the current domain user (default is long and has upper and lower case and number but no special character)
+- name: 'Domain Password Policy Check: No Uppercase Character in Password'
+description: The password to set for the current domain user (default is long and has and lower case and special character and number but no uppercase)
+- name: 'Domain Password Policy Check: No Lowercase Character in Password'
+description: The password to set for the current domain user (default is long and has and upper case and special character and number but no lowercase)
+- name: 'Domain Password Policy Check: Only Two Character Classes'
+description: The password to set for the current domain user (default has only upper and lower case characters)
+- name: 'Domain Password Policy Check: Common Password Use'
+description: The password to set for the current domain user (default is Season and current year combo)

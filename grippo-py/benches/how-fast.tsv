@@ -1,37 +1,40 @@
-job	case	grippo	stdlib	records	grippo_ns	stdlib_ns	ratio	answer
-Grok patterns	access log	Grok("bench", "%{COMMONAPACHELOG}").parse(line)	re.compile(grok.expand(pattern).regex).search(line).groupdict()	20000	1340.2	1965.9	1.47	ca8e46c86b85b595
-Grok patterns	syslog line	Grok("bench", "<%{POSINT:pri}>%{SYSLOGTIMESTAMP:timestamp} %{SYSLOGHOST:logsource} %{DATA:program}(?:\[%{POSINT:pid}\])?: %{GREEDYDATA:message}").parse(line)	re.compile(grok.expand(pattern).regex).search(line).groupdict()	5313	855.5	1710.3	2.00	c94e85d95d1c8f02
-Regex	literal, access	StrMatcher('HTTP/1\\.0" 404').search(line)	re.compile('HTTP/1\\.0" 404').search(line)	20000	84.0	131.9	1.57	be434329d4fb6df9
-Regex	literal list, access	StrMatcher('(?:GET|POST|HEAD) /').search(line)	re.compile('(?:GET|POST|HEAD) /').search(line)	20000	169.2	425.7	2.52	3586c141e4bdb23a
-Regex	IPv4 address, access	StrMatcher('\\d{1,3}(?:\\.\\d{1,3}){3}').search(line)	re.compile('\\d{1,3}(?:\\.\\d{1,3}){3}').search(line)	20000	226.0	1111.7	4.92	e41fdff1133b9685
-Regex	anchored shape, access	StrMatcher('^\\S+ \\S+ \\S+ \\[\\d\\d/\\w{3}/\\d{4}').search(line)	re.compile('^\\S+ \\S+ \\S+ \\[\\d\\d/\\w{3}/\\d{4}').search(line)	20000	217.3	256.9	1.18	203b2e906df80329
-Regex	case-insensitive, access	StrMatcher('(?i)select\\b.+\\bfrom').search(line)	re.compile('(?i)select\\b.+\\bfrom').search(line)	20000	104.1	1344.2	12.91	b4986f33a6c2c88e
-Regex	literal list, syslog	StrMatcher('(?:Failed|Accepted) (?:password|publickey) for').search(line)	re.compile('(?:Failed|Accepted) (?:password|publickey) for').search(line)	5796	87.4	401.0	4.59	8c71aeaae9336571
-Regex	process and pid, syslog	StrMatcher('\\w+(?:-\\w+)*\\[\\d+\\]: ').search(line)	re.compile('\\w+(?:-\\w+)*\\[\\d+\\]: ').search(line)	5796	140.6	7891.0	56.13	f8f346e56d93c2ae
-Regex	key=value, syslog	StrMatcher('\\b(?:user|rhost|src)=\\S+').search(line)	re.compile('\\b(?:user|rhost|src)=\\S+').search(line)	5796	124.5	2104.8	16.90	e17e1d89a0e13dd0
-Regex findall	IPv4 address, access	StrMatcher('\\d{1,3}(?:\\.\\d{1,3}){3}').findall(line)	re.compile('\\d{1,3}(?:\\.\\d{1,3}){3}').findall(line)	20000	575.0	3288.4	5.72	eaea3ed32b67a603
-Regex sub	IPv4 address, access	StrMatcher('\\d{1,3}(?:\\.\\d{1,3}){3}').sub('-', line)	re.compile('\\d{1,3}(?:\\.\\d{1,3}){3}').sub('-', line)	20000	514.9	3403.4	6.61	9e92a2618e92fdd5
-Regex findall	key=value, syslog	StrMatcher('\\b(?:user|rhost|src)=\\S+').findall(line)	re.compile('\\b(?:user|rhost|src)=\\S+').findall(line)	5796	229.7	2142.0	9.33	a45c4adf02e61ac5
-Regex sub	key=value, syslog	StrMatcher('\\b(?:user|rhost|src)=\\S+').sub('-', line)	re.compile('\\b(?:user|rhost|src)=\\S+').sub('-', line)	5796	210.0	2240.1	10.67	ba2956b6e637f5ce
-Word lists	syslog lines, boundary off	LiteralSet(words, boundary=False).find_all(text)	[m.span() for m in re.compile('|'.join(words)).finditer(text)]	2898	206.1	2288.0	11.10	3756d33e94a665a4
-Word lists	syslog lines, boundary on	LiteralSet(words, boundary=True).find_all(text)	[m.span() for m in re.compile('|'.join(words)).finditer(text)]	2898	467.3	3340.7	7.15	6e75d92559e75344
-Word lists	book chapters, boundary off	LiteralSet(words, boundary=False).find_all(text)	[m.span() for m in re.compile('|'.join(words)).finditer(text)]	3	3642.7	27619.0	7.58	d3939927ba29738f
-Word lists	book chapters, boundary on	LiteralSet(words, boundary=True).find_all(text)	[m.span() for m in re.compile('|'.join(words)).finditer(text)]	3	19162.3	125274.0	6.54	d3939927ba29738f
-Timestamps	web server log time	time.parse(TimeFormat.http_date(), text)	datetime.strptime(text, "%d/%b/%Y:%H:%M:%S %z")	20000	119.4	5371.6	45.00	18134d94038266d0
-Timestamps	syslog time	time.parse(TimeFormat.syslog(), text, year=2026)	datetime.strptime("2026 " + text, "%Y %b %d %H:%M:%S")	5313	206.0	4199.6	20.39	1e5c88a2172370e4
-Timestamps	ISO 8601 time	time.parse(TimeFormat.iso(), text)	datetime.fromisoformat(text)	5470	137.9	72.0	0.52	b892a2cd99e0ede1
-Timestamps	ISO 8601 time, a batch	TimeReader([TimeFormat.iso()]).read_many(texts)	[datetime.fromisoformat(t) for t in texts]	5470	103.4	99.4	0.96	e6646d9a8972a374
-Timestamps	ISO 8601 time, strptime	time.parse(TimeFormat.iso(), text)	datetime.strptime(text, "%Y-%m-%dT%H:%M:%S.%f%z")	5470	136.3	5229.8	38.37	b892a2cd99e0ede1
-CSV logs	CSV lines	ParsePlan("csv").parse(line)	next(csv.reader([line]))	5166	713.4	978.4	1.37	4d0ba90f42aadf6c
-Stream splitting	split a stream, bytes.split	list(framing.frames(io.BytesIO(data)))	io.BytesIO(data).read().split(b"\n")	37850	79.7	94.6	1.19	6b3a513c2a733b44
-Stream splitting	split a stream, readlines	list(framing.frames(io.BytesIO(data)))	io.BytesIO(data).readlines()	37850	79.7	42.8	0.54	6b3a513c2a733b44
-Stream splitting	split a stream to a list, readlines	framing.frames(io.BytesIO(data)).rest()	io.BytesIO(data).readlines()	37850	66.3	43.2	0.65	6b3a513c2a733b44
-Batches	access log	Grok("bench", "%{COMMONAPACHELOG}").parse_many(lines)	[re.compile(grok.expand(pattern).regex).search(line).groupdict() for line in lines]	20000	1575.2	2210.3	1.40	106a61c7010f5f32
-Batches	CSV lines	ParsePlan("csv").parse_many(lines)	[next(csv.reader([line])) for line in lines]	5166	709.0	1026.3	1.45	adf7ea3fc2fff615
-JSON field reads	read 4 fields, beats records	PathSet(['host.name', 'agent.version', 'log.file.path', 'input.type']).read(record)	json.loads(record), then 4 dict reads	2188	2006.9	4053.0	2.02	a40d3f864f9d469f
-JSON field reads	read 4 fields, endpoint records	PathSet(['event_simpleName', 'aid', 'name', 'timestamp']).read(record)	json.loads(record), then 4 dict reads	2021	2921.1	7210.3	2.47	30db15ba60b5d2c7
-CEL filters	beats records	Program.compile(expr).matches(record)	json.loads(record), then a Python condition	2188	733.4	3963.1	5.40	dddb95d29aa28d06
-CEL filters	endpoint records	Program.compile(expr).matches(record)	json.loads(record), then a Python condition	2021	1533.1	6947.5	4.53	6097a549ca58dafc
-CEL over a parsed record	beats records	Program.compile(expr).matches(mapping)	a Python condition on the mapping	2188	3249.0	218.5	0.07	dddb95d29aa28d06
-Scrub	syslog lines	Scrubber().scrub_text(line)		2898	3766.1			9ac59b5461022882
-Scrub	beats records	Scrubber().scrub_json(record)		2188	19887.9			68a151bf89c61762
+job	case	grippo	stdlib	records	grippo_ns	stdlib_ns	ratio	ratio_low	ratio_high	same_as	answer
+Grok patterns	access log	Grok("bench", "%{COMMONAPACHELOG}").parse(line)	re.compile(grok.expand(pattern).regex).search(line).groupdict()	20000	1007.6	1662.1	1.65	1.49	2.00		ca8e46c86b85b595
+Grok patterns	syslog line	Grok("bench", "<%{POSINT:pri}>%{SYSLOGTIMESTAMP:timestamp} %{SYSLOGHOST:logsource} %{DATA:program}(?:\[%{POSINT:pid}\])?: %{GREEDYDATA:message}").parse(line)	re.compile(grok.expand(pattern).regex).search(line).groupdict()	5313	702.5	1357.5	1.93	1.90	1.96		c94e85d95d1c8f02
+Regex	literal, access	StrMatcher('HTTP/1\\.0" 404').search(line)	re.compile('HTTP/1\\.0" 404').search(line)	20000	73.2	98.4	1.34	1.32	1.61		be434329d4fb6df9
+Regex	literal list, access	StrMatcher('(?:GET|POST|HEAD) /').search(line)	re.compile('(?:GET|POST|HEAD) /').search(line)	20000	134.8	308.0	2.28	2.22	3.43		3586c141e4bdb23a
+Regex	IPv4 address, access	StrMatcher('\\d{1,3}(?:\\.\\d{1,3}){3}').search(line)	re.compile('\\d{1,3}(?:\\.\\d{1,3}){3}').search(line)	20000	119.8	935.0	7.80	3.83	7.86		e41fdff1133b9685
+Regex	anchored shape, access	StrMatcher('^\\S+ \\S+ \\S+ \\[\\d\\d/\\w{3}/\\d{4}').search(line)	re.compile('^\\S+ \\S+ \\S+ \\[\\d\\d/\\w{3}/\\d{4}').search(line)	20000	134.4	183.6	1.37	1.35	1.38		203b2e906df80329
+Regex	case-insensitive, access	StrMatcher('(?i)select\\b.+\\bfrom').search(line)	re.compile('(?i)select\\b.+\\bfrom').search(line)	20000	98.0	1066.6	10.88	9.19	10.97		b4986f33a6c2c88e
+Regex	literal list, syslog	StrMatcher('(?:Failed|Accepted) (?:password|publickey) for').search(line)	re.compile('(?:Failed|Accepted) (?:password|publickey) for').search(line)	5796	84.5	422.9	5.01	4.84	6.47		8c71aeaae9336571
+Regex	process and pid, syslog	StrMatcher('\\w+(?:-\\w+)*\\[\\d+\\]: ').search(line)	re.compile('\\w+(?:-\\w+)*\\[\\d+\\]: ').search(line)	5796	131.2	7650.5	58.59	57.35	59.87		f8f346e56d93c2ae
+Regex	key=value, syslog	StrMatcher('\\b(?:user|rhost|src)=\\S+').search(line)	re.compile('\\b(?:user|rhost|src)=\\S+').search(line)	5796	111.5	1231.1	11.05	10.87	12.20		e17e1d89a0e13dd0
+Regex	process and pid, syslog, at a word start	StrMatcher('\\w+(?:-\\w+)*\\[\\d+\\]: ').search(line)	re.compile('\\b\\w+(?:-\\w+)*\\[\\d+\\]: ').search(line)	5796	129.3	3211.7	24.85	24.67	25.94	process and pid, syslog	f8f346e56d93c2ae
+Regex findall	IPv4 address, access	StrMatcher('\\d{1,3}(?:\\.\\d{1,3}){3}').findall(line)	re.compile('\\d{1,3}(?:\\.\\d{1,3}){3}').findall(line)	20000	260.4	2845.2	10.92	10.67	15.07		eaea3ed32b67a603
+Regex sub	IPv4 address, access	StrMatcher('\\d{1,3}(?:\\.\\d{1,3}){3}').sub('-', line)	re.compile('\\d{1,3}(?:\\.\\d{1,3}){3}').sub('-', line)	20000	323.5	2882.6	8.92	8.79	9.69		9e92a2618e92fdd5
+Regex findall	key=value, syslog	StrMatcher('\\b(?:user|rhost|src)=\\S+').findall(line)	re.compile('\\b(?:user|rhost|src)=\\S+').findall(line)	5796	149.5	1288.8	8.64	8.48	9.44		a45c4adf02e61ac5
+Regex sub	key=value, syslog	StrMatcher('\\b(?:user|rhost|src)=\\S+').sub('-', line)	re.compile('\\b(?:user|rhost|src)=\\S+').sub('-', line)	5796	211.8	1356.3	6.41	3.19	6.48		ba2956b6e637f5ce
+Word lists	syslog lines, boundary off	LiteralSet(words, boundary=False).find_all(text)	[m.span() for m in re.compile('authentication|disconnected|connection|accepted|failure|refused|invalid|timeout|warning|session|failed|denied|closed|unable|error|reset').finditer(text)]	2898	171.1	1865.1	10.91	10.24	11.13		3756d33e94a665a4
+Word lists	syslog lines, boundary on	LiteralSet(words, boundary=True).find_all(text)	[m.span() for m in re.compile('(?<![A-Za-z0-9])(?:authentication|disconnected|connection|accepted|failure|refused|invalid|timeout|warning|session|failed|denied|closed|unable|error|reset)(?![A-Za-z0-9])').finditer(text)]	2898	395.9	2411.4	6.10	2.92	6.13		6e75d92559e75344
+Word lists	book chapters, boundary off	LiteralSet(words, boundary=False).find_all(text)	[m.span() for m in re.compile('Netherfield|Elizabeth|Bingley|Bennet|Darcy|Lizzy|Jane').finditer(text)]	3	3010.0	28568.8	9.50	7.76	9.59		d3939927ba29738f
+Word lists	book chapters, boundary on	LiteralSet(words, boundary=True).find_all(text)	[m.span() for m in re.compile('(?<![A-Za-z0-9])(?:Netherfield|Elizabeth|Bingley|Bennet|Darcy|Lizzy|Jane)(?![A-Za-z0-9])').finditer(text)]	3	15344.5	137094.7	8.93	7.82	10.80		d3939927ba29738f
+Timestamps	web server log time	time.parse(TimeFormat.http_date(), text)	datetime.strptime(text, "%d/%b/%Y:%H:%M:%S %z")	20000	100.1	4808.8	48.16	47.37	53.46		18134d94038266d0
+Timestamps	syslog time	time.parse(TimeFormat.syslog(), text, year=2026)	datetime.strptime("2026 " + text, "%Y %b %d %H:%M:%S")	5313	178.7	3617.4	20.25	19.88	21.65		1e5c88a2172370e4
+Timestamps	web server log time, cut up	time.parse(TimeFormat.http_date(), text)	datetime.fromisoformat of the text cut into ISO order	20000	98.5	347.0	3.53	3.48	4.56	web server log time	18134d94038266d0
+Timestamps	syslog time, cut up	time.parse(TimeFormat.syslog(), text, year=2026)	datetime.fromisoformat of the text cut into ISO order	5313	180.0	306.1	1.68	1.59	1.73	syslog time	1e5c88a2172370e4
+Timestamps	ISO 8601 time	time.parse(TimeFormat.iso(), text)	datetime.fromisoformat(text)	5470	102.5	50.1	0.49	0.28	0.50		b892a2cd99e0ede1
+Timestamps	ISO 8601 time, a batch	TimeReader([TimeFormat.iso()]).read_many(texts)	[datetime.fromisoformat(t) for t in texts]	5470	79.9	74.4	0.93	0.85	0.94		e6646d9a8972a374
+Timestamps	ISO 8601 time, strptime	time.parse(TimeFormat.iso(), text)	datetime.strptime(text, "%Y-%m-%dT%H:%M:%S.%f%z")	5470	103.1	4235.9	41.11	39.64	42.83	ISO 8601 time	b892a2cd99e0ede1
+CSV logs	CSV lines	ParsePlan("csv").parse(line)	next(csv.reader([line]))	5004	547.2	724.2	1.33	1.29	2.33		22a9d7153458feac
+Stream splitting	split a stream, bytes.split	list(framing.frames(io.BytesIO(data)))	io.BytesIO(data).read().split(b"\n")	37850	76.1	75.5	0.99	0.97	1.01		6b3a513c2a733b44
+Stream splitting	split a stream, readlines	list(framing.frames(io.BytesIO(data)))	io.BytesIO(data).readlines()	37850	75.8	37.0	0.49	0.47	0.50		6b3a513c2a733b44
+Stream splitting	split a stream to a list, readlines	framing.frames(io.BytesIO(data)).rest()	io.BytesIO(data).readlines()	37850	58.0	37.0	0.63	0.63	0.65		6b3a513c2a733b44
+Batches	access log	Grok("bench", "%{COMMONAPACHELOG}").parse_many(lines)	[re.compile(grok.expand(pattern).regex).search(line).groupdict() for line in lines]	20000	1146.0	1692.6	1.48	1.46	1.74		106a61c7010f5f32
+Batches	CSV lines	ParsePlan("csv").parse_many(lines)	list(csv.reader(lines))	5004	565.2	446.4	0.79	0.47	0.81		5676e1114d0d2ba3
+JSON field reads	read 4 fields, beats records	PathSet(['host.name', 'agent.version', 'log.file.path', 'input.type']).read(record)	json.loads(record), then 4 dict reads	2188	1579.1	3645.2	2.31	2.26	3.15		a40d3f864f9d469f
+JSON field reads	read 4 fields, endpoint records	PathSet(['event_simpleName', 'aid', 'name', 'timestamp']).read(record)	json.loads(record), then 4 dict reads	2021	2165.3	6145.2	2.83	2.78	2.89		30db15ba60b5d2c7
+CEL filters	beats records	Program.compile(expr).matches(record)	json.loads(record), then a Python condition	2188	489.9	3682.4	7.55	7.01	8.86		dddb95d29aa28d06
+CEL filters	endpoint records	Program.compile(expr).matches(record)	json.loads(record), then a Python condition	2021	435.3	6108.8	14.02	9.01	16.05		6097a549ca58dafc
+CEL over a parsed record	beats records	Program.compile(expr).matches(mapping)	a Python condition on the mapping	2188	248.6	214.3	0.86	0.81	0.88		dddb95d29aa28d06
+Scrub	syslog lines	Scrubber().scrub_text(line)		2898	2712.9						9ac59b5461022882
+Scrub	beats records	Scrubber().scrub_json(record)		2188	11672.9						68a151bf89c61762

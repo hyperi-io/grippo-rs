@@ -6,7 +6,7 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use proptest::prelude::*;
 
@@ -319,10 +319,10 @@ fn real_addresses_against_the_special_purpose_registry() {
     let (mut v4, mut v6, mut inside) = (0_usize, 0_usize, 0_usize);
     for_each_record_of(&tags, |r| {
         for run in r.bytes.split(|b| !is_run(b)) {
-            let Some(addr) = std::str::from_utf8(run)
-                .ok()
-                .and_then(|t| t.parse::<IpAddr>().ok())
-            else {
+            let Some(addr) = std::str::from_utf8(run).ok().and_then(|t| {
+                let with_port = |_| t.parse::<SocketAddr>().map(|s| s.ip());
+                t.parse::<IpAddr>().or_else(with_port).ok()
+            }) else {
                 continue;
             };
             if addr.is_ipv4() {
@@ -524,38 +524,6 @@ fn entries_join_into_one_set() {
     }
 }
 
-#[test]
-fn bad_entries_are_refused_by_place() {
-    let entry = |index, cause| Err(IpSetError::Entry { index, cause });
-    let shape = IpNetworkError::Shape;
-    for (entries, want) in [
-        (
-            &["private", "10.0.0.0/33"][..],
-            entry(1, IpNetworkError::Prefix { len: 33, max: 32 }),
-        ),
-        (
-            &["::/129"],
-            entry(0, IpNetworkError::Prefix { len: 129, max: 128 }),
-        ),
-        (&["Private"], entry(0, shape)),
-        (&["privat"], entry(0, shape)),
-        (&[""], entry(0, shape)),
-        (&["10.0.0.0/08"], entry(0, shape)),
-        (&["10.0.0.0/8/"], entry(0, shape)),
-        (&["fe80::1%eth0"], entry(0, shape)),
-        (
-            &["::ffff:10.0.0.0/104"],
-            Err(IpSetError::MappedPrefix { index: 0 }),
-        ),
-        (
-            &["loopback", "::ffff:a00:0/104"],
-            Err(IpSetError::MappedPrefix { index: 1 }),
-        ),
-    ] {
-        assert_eq!(IpSet::new(entries), want, "{entries:?}");
-    }
-}
-
 /// Whether any of `nets` holds `addr`, an IPv4 address and its IPv4-mapped
 /// IPv6 form read as one: a second reading to hold the ranges to.
 fn any_holds(nets: &[IpNetwork], addr: IpAddr) -> bool {
@@ -597,7 +565,7 @@ proptest! {
             let addr: IpAddr = match near {
                 Some(IpAddr::V4(a)) => {
                     let noise = u32::try_from(noise >> 96).unwrap_or_default();
-                    let bits = a.to_bits() ^ noise.checked_shr(keep).unwrap_or(0);
+                    let bits = a.to_bits() ^ noise.checked_shr(keep % 33).unwrap_or(0);
                     let a = Ipv4Addr::from_bits(bits);
                     if keep % 2 == 0 { a.into() } else { a.to_ipv6_mapped().into() }
                 }
@@ -803,6 +771,7 @@ fn bad_entries_are_refused_by_place_in_both_readings() {
             entry(0, IpNetworkError::Prefix { len: 129, max: 128 }),
         ),
         (&["Private"], entry(0, shape)),
+        (&["privat"], entry(0, shape)),
         (&[""], entry(0, shape)),
         (&["10.0.0.0/08"], entry(0, shape)),
         (&["10.0.0.0/8/"], entry(0, shape)),

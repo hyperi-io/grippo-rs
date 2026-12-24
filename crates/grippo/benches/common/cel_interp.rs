@@ -12,7 +12,7 @@
 //! sonic-rs, parsed with `serde_json` and bound as a cel `Value`, as scalo's tier 2 binds it.
 //!
 //! `examples/instr_one.rs` and `examples/instr_set.rs` count it against the lowered program,
-//! and `benches/expr.rs` takes [`json_to_cel`] for its own interpreter arm.
+//! and `benches/expr.rs` times it.
 
 #![allow(
     dead_code,
@@ -29,7 +29,7 @@ use std::sync::Arc;
 use serde_json::Value as Json;
 
 /// A JSON value as the cel value the interpreter reads.
-pub fn json_to_cel(json: &Json) -> cel::Value {
+fn json_to_cel(json: &Json) -> cel::Value {
     match json {
         Json::Null => cel::Value::Null,
         Json::Bool(b) => cel::Value::Bool(*b),
@@ -51,6 +51,61 @@ pub fn json_to_cel(json: &Json) -> cel::Value {
                 .collect();
             cel::Value::Map(map.into())
         }
+    }
+}
+
+/// JSON text read straight to a cel value, with no `serde_json` tree between.
+struct Direct(cel::Value);
+
+impl<'de> serde::Deserialize<'de> for Direct {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct Read;
+        impl<'de> serde::de::Visitor<'de> for Read {
+            type Value = Direct;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON value")
+            }
+            fn visit_unit<E>(self) -> Result<Direct, E> {
+                Ok(Direct(cel::Value::Null))
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Direct, E> {
+                Ok(Direct(cel::Value::Bool(v)))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Direct, E> {
+                Ok(Direct(cel::Value::Int(v)))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Direct, E> {
+                let int = i64::try_from(v).map(cel::Value::Int);
+                Ok(Direct(int.unwrap_or(cel::Value::UInt(v))))
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<Direct, E> {
+                Ok(Direct(cel::Value::Float(v)))
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Direct, E> {
+                Ok(Direct(v.into()))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Direct, A::Error> {
+                let mut list = Vec::new();
+                while let Some(Direct(v)) = seq.next_element()? {
+                    list.push(v);
+                }
+                Ok(Direct(cel::Value::List(list.into())))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Direct, A::Error> {
+                let mut out: HashMap<cel::objects::Key, cel::Value> = HashMap::new();
+                while let Some((key, Direct(v))) = map.next_entry::<String, Direct>()? {
+                    out.insert(key.into(), v);
+                }
+                Ok(Direct(cel::Value::Map(out.into())))
+            }
+        }
+        de.deserialize_any(Read)
     }
 }
 
@@ -88,6 +143,19 @@ impl Interp {
                 && let Ok(value) = serde_json::from_str::<Json>(lazy.as_raw_str())
             {
                 context.add_variable_from_value(root.as_str(), json_to_cel(&value));
+            }
+        }
+        matches!(self.program.execute(&context), Ok(cel::Value::Bool(true)))
+    }
+
+    /// [`Self::matches`] with each member read by sonic-rs straight to its cel value.
+    pub fn matches_direct(&self, json: &[u8]) -> bool {
+        let mut context = cel::Context::with_env(Arc::clone(&self.env));
+        for root in &self.roots {
+            if let Ok(lazy) = sonic_rs::get_from_slice(json, [root.as_str()])
+                && let Ok(Direct(value)) = sonic_rs::from_str(lazy.as_raw_str())
+            {
+                context.add_variable_from_value(root.as_str(), value);
             }
         }
         matches!(self.program.execute(&context), Ok(cel::Value::Bool(true)))

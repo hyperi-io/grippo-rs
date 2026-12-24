@@ -18,7 +18,7 @@ use jiff::tz::Offset;
 
 use super::{
     RangeError, Stamp, StrptimeFormat, TextZone, TimeDefaults, TimeError, in_zone, nanos, place,
-    resolve_named, scope, year_for,
+    resolve_named, run_of, scope, year_for,
 };
 use crate::sub::field::steps::{
     Field, Hand, HandKind, Names, Number, NumberError, Step, read_number, word,
@@ -33,12 +33,6 @@ const fn range(field: Field) -> TimeError {
     TimeError::Range(RangeError::of(field))
 }
 
-/// White space, as jiff's strptime reads it: any run of ASCII white space, none included.
-fn blanks(rest: &[u8]) -> &[u8] {
-    let n = rest.iter().take_while(|b| b.is_ascii_whitespace()).count();
-    &rest[n..]
-}
-
 /// `rest` after the literal `c`, or none where it doesn't start with it.
 #[inline]
 fn literal(c: char, rest: &[u8]) -> Option<&[u8]> {
@@ -51,20 +45,17 @@ fn literal(c: char, rest: &[u8]) -> Option<&[u8]> {
     rest.strip_prefix(c.encode_utf8(&mut [0; 4]).as_bytes())
 }
 
-/// The compiled steps, or jiff's strptime for a format they don't cover, then the year, the zone
-/// and the instant.
+/// The compiled steps, then the year, the zone and the instant.
 #[inline(never)]
 pub(super) fn general(
     fmt: &StrptimeFormat,
     input: &[u8],
     defaults: &TimeDefaults,
 ) -> Result<Stamp, TimeError> {
-    let compiled = fmt.steps();
-    let fmt = fmt.as_str();
-    let mut tm = match compiled {
-        Some(steps) => read(steps, input)?,
-        None => jiff::fmt::strtime::parse(fmt.as_bytes(), input).map_err(TimeError::read)?,
-    };
+    let steps = fmt
+        .steps()
+        .unwrap_or_else(|| unreachable!("invariant: the build compiled each directive"));
+    let (mut tm, minus) = read(steps, input)?;
     // A zone name is looked up once, for the year and for the instant.
     let mut named = None;
     if tm.year().is_none() && tm.month().is_some() {
@@ -79,10 +70,12 @@ pub(super) fn general(
         };
         let year = year_for(defaults, zone, month, day)?;
         tm.set_year(Some(year)).map_err(TimeError::read)?;
+    } else if tm.year().is_none() && tm.day_of_year().is_some() {
+        tm.set_year(defaults.year).map_err(TimeError::read)?;
     } else if tm.hour().is_some()
         && tm.year().is_none()
         && tm.day().is_none()
-        && tm.day_of_year().is_none()
+        && tm.iso_week_year().is_none()
         && let Some(date) = scope().date
     {
         tm.set_year(Some(date.year())).map_err(TimeError::read)?;
@@ -90,17 +83,10 @@ pub(super) fn general(
         tm.set_day(Some(date.day())).map_err(TimeError::read)?;
     }
     if let Some(ts) = tm.timestamp() {
-        // jiff drops a fraction parsed beside `%s`, as in `%s.%6f`. The
-        // fraction takes the seconds' sign, and `-0` has none to read,
-        // so it is the text's leading `-` when `%s` opens the format.
+        // jiff drops a fraction parsed beside `%s`, as in `%s.%6f`. It takes the sign the
+        // seconds were written with, which `-0` doesn't keep.
         let ns = i64::from(tm.subsec_nanosecond().unwrap_or(0));
-        let minus_zero =
-            ts.as_second() == 0 && fmt.starts_with("%s") && input.first() == Some(&b'-');
-        let ns = if ts.as_second() < 0 || minus_zero {
-            -ns
-        } else {
-            ns
-        };
+        let ns = if minus { -ns } else { ns };
         let ts = ts
             .checked_add(jiff::SignedDuration::from_nanos(ns))
             .map_err(TimeError::read)?;
@@ -119,9 +105,10 @@ pub(super) fn general(
     }
 }
 
-/// `text` read by `steps`, all of it.
-pub(super) fn read(steps: &[Step], text: &[u8]) -> Result<BrokenDownTime, TimeError> {
+/// `text` read by `steps`, all of it, and whether its `%s` was written with a `-`.
+fn read(steps: &[Step], text: &[u8]) -> Result<(BrokenDownTime, bool), TimeError> {
     let mut tm = BrokenDownTime::default();
+    let mut minus = false;
     let mut rest = text;
     for step in steps {
         rest = match step {
@@ -129,7 +116,7 @@ pub(super) fn read(steps: &[Step], text: &[u8]) -> Result<BrokenDownTime, TimeEr
                 literal(*c, rest).ok_or_else(|| syntax("the text doesn't match the format"))?
             }
             Step::Break if rest.is_empty() => return Err(syntax("the text ended early")),
-            Step::Space | Step::Break => blanks(rest),
+            Step::Space | Step::Break => rest.trim_ascii_start(),
             Step::Number(number) => number_step(&mut tm, *number, rest)?,
             Step::Name(names) => name(&mut tm, *names, rest)?,
             Step::Fraction => fraction(&mut tm, rest)?,
@@ -142,11 +129,16 @@ pub(super) fn read(steps: &[Step], text: &[u8]) -> Result<BrokenDownTime, TimeEr
                 Some(digits) => fraction(&mut tm, digits)?,
                 None => rest,
             },
-            Step::Hand(hand) => handed_back(&mut tm, hand, rest)?,
+            Step::Hand(hand) => {
+                if hand.kind == HandKind::Number(Field::Epoch) {
+                    minus = rest.trim_ascii_start().first() == Some(&b'-');
+                }
+                handed_back(&mut tm, hand, rest)?
+            }
         };
     }
     if rest.is_empty() {
-        Ok(tm)
+        Ok((tm, minus))
     } else {
         Err(syntax("the text goes on past the format"))
     }
@@ -229,11 +221,7 @@ fn name<'i>(tm: &mut BrokenDownTime, names: Names, rest: &'i [u8]) -> Result<&'i
 
 /// Up to nine digits as nanoseconds.
 fn fraction<'i>(tm: &mut BrokenDownTime, rest: &'i [u8]) -> Result<&'i [u8], TimeError> {
-    let len = rest
-        .iter()
-        .take(9)
-        .take_while(|b| b.is_ascii_digit())
-        .count();
+    let len = run_of(rest, 0, 9);
     if len == 0 {
         return Err(syntax("expected a fraction"));
     }

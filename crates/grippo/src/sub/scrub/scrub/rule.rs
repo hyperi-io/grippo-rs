@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::sub::core::ErrorClass;
+use crate::sub::core::escape::backslash_run;
 use crate::sub::strmatch::strmatch::dense::{self, Deferred};
 use crate::sub::strmatch::strmatch::scan::LiteralScan;
 use aho_corasick::MatchKind;
@@ -23,6 +24,7 @@ use regex_automata::{Anchored, Input, PatternID};
 
 use super::command::{CommandRule, CommandScan};
 use super::config::AllowlistConfig;
+use super::field::{Open, stray_quote_end};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Target {
@@ -60,11 +62,11 @@ pub(super) enum Matcher {
 }
 
 impl Matcher {
-    /// Heap bytes held by a regex. A command rule holds a few names.
+    /// Heap bytes held by a regex or a command rule's search.
     pub(super) fn memory_usage(&self) -> usize {
         match self {
             Self::Regex(r) => r.memory_usage(),
-            Self::Command(_) => 0,
+            Self::Command(c) => c.finder.memory_usage(),
         }
     }
 
@@ -85,9 +87,6 @@ impl Matcher {
     }
 }
 
-/// A command rule's read of one text.
-type Scan<'a> = Option<CommandScan<'a>>;
-
 #[derive(Debug)]
 pub(super) struct Rule {
     pub matcher: Matcher,
@@ -101,29 +100,17 @@ pub(super) struct Rule {
     pub log_fp_digest: bool,
 }
 
-/// `text` lower-cased into `out`: the one fold a rule's keywords and the text
-/// they gate share, so a keyword gates exactly the text it names.
+/// `text` as the keyword search reads it: as it is when `ascii`, else
+/// lower-cased into `out`. A keyword is lower-cased the same way, so it gates
+/// exactly the text it names.
 ///
-/// ASCII text lower-cases byte by byte. Other text lower-cases a character at
-/// a time, as Go's `strings.ToLower` does for gitleaks' own keywords, and a
-/// byte that isn't UTF-8 stays as it is.
-///
-/// `ascii` says the caller has seen `text` is ASCII, which spares a second scan.
-#[inline]
-pub(super) fn fold_into(text: &[u8], ascii: bool, out: &mut Vec<u8>) {
-    out.clear();
-    if ascii || text.is_ascii() {
-        out.extend(text.iter().map(u8::to_ascii_lowercase));
-    } else {
-        fold_wide(text, out);
+/// It lower-cases a character at a time, as Go's `strings.ToLower` does for
+/// gitleaks' own keywords, and a byte that isn't UTF-8 stays as it is.
+pub(super) fn folded<'t>(text: &'t [u8], ascii: bool, out: &'t mut Vec<u8>) -> &'t [u8] {
+    if ascii {
+        return text;
     }
-}
-
-/// [`fold_into`] for text that isn't ASCII, onto `out`: each ASCII run
-/// lowercased a byte at a time, as `char::to_lowercase` lowercases ASCII, and
-/// only the characters past it decoded.
-#[inline(never)]
-fn fold_wide(text: &[u8], out: &mut Vec<u8>) {
+    out.clear();
     let mut utf8 = [0; 4];
     for chunk in text.utf8_chunks() {
         let mut rest = chunk.valid();
@@ -140,12 +127,13 @@ fn fold_wide(text: &[u8], out: &mut Vec<u8>) {
         }
         out.extend_from_slice(chunk.invalid());
     }
+    out
 }
 
-/// A keyword as [`fold_into`] writes the text it gates.
+/// A keyword as [`folded`] writes the text it gates.
 pub(super) fn fold_keyword(keyword: &str) -> String {
     let mut out = Vec::with_capacity(keyword.len());
-    fold_into(keyword.as_bytes(), false, &mut out);
+    folded(keyword.as_bytes(), false, &mut out);
     String::from_utf8_lossy(&out).into_owned()
 }
 
@@ -395,22 +383,28 @@ pub(super) fn allow(cfg: &AllowlistConfig) -> Result<Allow, (ErrorClass, String)
     })
 }
 
-/// Shannon entropy as gitleaks computes it: counts over characters, divided
-/// by the length in bytes.
+/// Shannon entropy in bits a character. gitleaks divides by the length in
+/// bytes, which scores one accented letter repeated above 0.
 pub(super) fn entropy(secret: &[u8]) -> f64 {
     if secret.is_empty() {
         return 0.0;
     }
+    let ascii = secret.is_ascii();
+    let length = if ascii {
+        secret.len()
+    } else {
+        String::from_utf8_lossy(secret).chars().count()
+    };
     #[allow(
         clippy::cast_precision_loss,
         reason = "a secret is far shorter than 2^52 bytes"
     )]
-    let inv = 1.0 / secret.len() as f64;
+    let inv = 1.0 / length as f64;
     let term = |n: u32| {
         let f = f64::from(n) * inv;
         -f * f.log2()
     };
-    if secret.is_ascii() {
+    if ascii {
         let mut counts = [0_u32; 128];
         for &b in secret {
             counts[usize::from(b)] += 1;
@@ -454,7 +448,12 @@ pub(super) fn allowlisted_in(
 
 impl Allow {
     pub(super) fn memory_usage(&self) -> usize {
-        self.regexes.iter().map(Deferred::memory_usage).sum()
+        let stopwords = self.stopwords.as_ref();
+        self.regexes
+            .iter()
+            .map(Deferred::memory_usage)
+            .sum::<usize>()
+            + stopwords.map_or(0, LiteralScan::memory_usage)
     }
 
     /// `line_hit` caches the line regexes' answer, which is the same for
@@ -506,7 +505,7 @@ impl Allow {
 #[derive(Debug)]
 pub(super) struct KeywordStarts {
     /// Every occurrence of the rule's keywords, without ASCII case.
-    keywords: LiteralScan,
+    pub(super) keywords: LiteralScan,
     class: [bool; 256],
     reach: usize,
 }
@@ -621,11 +620,9 @@ thread_local! {
 
 /// `at` moved past the character that starts there.
 fn next_char(text: &[u8], at: usize) -> usize {
-    let mut i = at + 1;
-    while text.get(i).is_some_and(|&b| b & 0xC0 == 0x80) {
-        i += 1;
-    }
-    i
+    // A character has at most 3 bytes after its first.
+    let rest = text.get(at + 1..).unwrap_or_default().iter().take(3);
+    at + 1 + rest.take_while(|&&b| b & 0xC0 == 0x80).count()
 }
 
 impl Rule {
@@ -634,16 +631,21 @@ impl Rule {
     pub(super) const fn reads_commands(&self) -> bool {
         match &self.matcher {
             Matcher::Regex(_) => false,
-            #[cfg(feature = "windows")]
             Matcher::Command(_) => true,
         }
+    }
+
+    /// Whether the rule's regex matches at the start of `text`.
+    pub(super) fn starts(&self, text: &[u8]) -> bool {
+        let input = Input::new(text).anchored(Anchored::Yes);
+        let regex = self.matcher.regex();
+        regex.is_some_and(|r| r.engine(text.len()).is_match(input))
     }
 
     /// Whether the keyword gate's hits give the rule where to read.
     pub(super) fn reads_hits(&self) -> bool {
         match &self.matcher {
             Matcher::Regex(_) => false,
-            #[cfg(feature = "windows")]
             Matcher::Command(c) => c.reads_hits(),
         }
     }
@@ -652,23 +654,22 @@ impl Rule {
     /// for a rule that has [`KeywordStarts`], and the secret when the
     /// matcher picked it. `hits` are the keyword or command starts, and those
     /// at or before `past` are passed over.
-    fn next_match<'a>(
+    fn next_match(
         &self,
         regex: Option<&Regex>,
-        text: &'a [u8],
+        text: &[u8],
         at: usize,
         past: Option<usize>,
-        hits: Option<&'a [usize]>,
-        scan: &mut Scan<'a>,
+        hits: Option<&[usize]>,
+        scan: &mut CommandScan<'_>,
     ) -> Option<(Range<usize>, Option<usize>, Option<Range<usize>>)> {
         if at > text.len() {
             return None;
         }
         let found = match (&self.matcher, regex, &self.starts, hits) {
-            (Matcher::Command(c), _, _, _) => scan.as_mut().and_then(|scan| {
-                c.next(text, at, hits.unwrap_or_default(), scan)
-                    .map(|(m, secret)| (m, None, Some(secret)))
-            }),
+            (Matcher::Command(c), _, _, _) => c
+                .next(text, at, hits.unwrap_or_default(), scan)
+                .map(|(m, secret)| (m, None, Some(secret))),
             (Matcher::Regex(_), None, _, _) => None,
             (Matcher::Regex(_), Some(regex), Some(starts), Some(hits)) => starts
                 .next(regex, text, at, past, hits)
@@ -703,7 +704,7 @@ impl Rule {
         extra: Allows<'_>,
         honour_marker: bool,
         caps: &mut Captures,
-        (keyword_hits, located): (&mut Vec<usize>, Option<&[(usize, usize)]>),
+        (keyword_hits, located, open): (&mut Vec<usize>, Option<&[(usize, usize)]>, &mut Open),
         mut on: impl FnMut(Outcome) -> bool,
     ) {
         // The lines the last match spanned, and whether they hold the marker.
@@ -712,19 +713,15 @@ impl Rule {
         // Each allowlist's line-regex answer for `lines`, cleared when it moves.
         let mut line_hits: Vec<Option<bool>> = Vec::new();
         let mut reusable = false;
-        let mut reading: Scan<'_> = match &self.matcher {
-            Matcher::Command(c) => {
-                c.starts(text, located, keyword_hits);
-                Some(CommandScan::new(text.len()))
-            }
-            Matcher::Regex(_) => None,
-        };
-        let hits = match (&self.starts, &reading) {
+        let hits = match (&self.starts, &self.matcher) {
             (Some(starts), _) => {
                 starts.hits(text, keyword_hits);
                 Some(&keyword_hits[..])
             }
-            (None, Some(_)) => Some(&keyword_hits[..]),
+            (None, Matcher::Command(c)) => {
+                c.starts(text, located, keyword_hits);
+                Some(&keyword_hits[..])
+            }
             _ => None,
         };
         // The text counts once towards the dense upgrade, however many matches it holds.
@@ -732,6 +729,7 @@ impl Rule {
         let mut room = 4 * text.len() + 1024;
         let mut again = room;
         let mut slashes = Slashes::default();
+        let mut reading = CommandScan::new(open);
         let mut at = 0;
         // The secret of the last match left, and the keyword start it came from.
         let (mut left_secret, mut past): (Option<Range<usize>>, Option<usize>) = (None, None);
@@ -789,7 +787,7 @@ impl Rule {
                 let whole = escape_whole(text, found.clone(), &mut slashes);
                 // A generic rule's value class stops at a quote the value may hold.
                 let end = if self.log_fp_digest {
-                    super::field::stray_quote_end(text, line_start, whole.start, whole.end)
+                    stray_quote_end(text, reading.open, line_start, whole.start, whole.end)
                 } else {
                     whole.end
                 };
@@ -951,7 +949,7 @@ impl Slashes {
             self.0.end = at;
             start
         } else {
-            let from = at - text[..at].iter().rev().take_while(|&&b| b == b'\\').count();
+            let from = at - backslash_run(&text[..at]);
             self.0 = from..at;
             from
         };
@@ -1035,7 +1033,7 @@ mod escape_tests {
 
 #[cfg(test)]
 mod fold_tests {
-    use super::fold_into;
+    use super::folded;
 
     /// `text` folded a character at a time through `char::to_lowercase`.
     fn by_char(text: &[u8]) -> Vec<u8> {
@@ -1055,17 +1053,17 @@ mod fold_tests {
         let mut out = Vec::new();
         for c in (0..=0x0010_FFFF_u32).filter_map(char::from_u32) {
             let text = format!("Ab{c}Cd\u{e9}");
-            fold_into(text.as_bytes(), false, &mut out);
+            folded(text.as_bytes(), false, &mut out);
             assert_eq!(out, by_char(text.as_bytes()), "U+{:04X}", u32::from(c));
         }
         for text in [
             &b"Pass\xffWORD\xc3"[..],
             "\u{212a}EY \u{17f}ecret \u{130}D \u{201c}Token\u{201d}".as_bytes(),
         ] {
-            fold_into(text, false, &mut out);
+            folded(text, false, &mut out);
             assert_eq!(out, by_char(text), "{text:?}");
         }
-        fold_into("\u{212a}ey".as_bytes(), false, &mut out);
+        folded("\u{212a}ey".as_bytes(), false, &mut out);
         assert_eq!(out, b"key");
     }
 }

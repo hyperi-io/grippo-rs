@@ -100,7 +100,7 @@ fn bench_regex_tier(c: &mut Criterion) {
     let mut g = c.benchmark_group("strmatch_regex");
     g.throughput(Throughput::Bytes(HAYSTACK_SHORT.len() as u64));
 
-    let m = StrMatcher::new(r"\w+@\w+").unwrap();
+    let m = StrMatcher::new(r"\w+@\w+\b").unwrap();
     assert_eq!(m.tier(), Tier::Regex);
     g.bench_function("word_at_word_short", |b| {
         b.iter(|| std::hint::black_box(m.is_match(std::hint::black_box(HAYSTACK_SHORT))));
@@ -161,6 +161,7 @@ fn bench_ops(c: &mut Criterion) {
     g.bench_function("replace_all_hit_regex_crate", |b| {
         b.iter(|| std::hint::black_box(re.replace_all(std::hint::black_box(HAYSTACK_SHORT), b" ")));
     });
+    g.throughput(Throughput::Bytes(miss.len() as u64));
     g.bench_function("replace_all_miss", |b| {
         b.iter(|| std::hint::black_box(m.replace_all(std::hint::black_box(miss), &rep)));
     });
@@ -168,6 +169,7 @@ fn bench_ops(c: &mut Criterion) {
         b.iter(|| std::hint::black_box(re.replace_all(std::hint::black_box(miss), b" ")));
     });
 
+    g.throughput(Throughput::Bytes(HAYSTACK_SHORT.len() as u64));
     // A literal pattern with a group: the literal engine finds the hit.
     let m = StrMatcher::new("(user)=").unwrap();
     assert_eq!(m.tier(), Tier::Literal);
@@ -214,6 +216,7 @@ fn bench_ops(c: &mut Criterion) {
         .map(|(_, l)| l)
         .max_by_key(|l| l.len())
         .unwrap();
+    g.throughput(Throughput::Bytes(line.len() as u64));
     g.bench_function("find_iter_count_long", |b| {
         b.iter(|| std::hint::black_box(m.find_iter(std::hint::black_box(line)).count()));
     });

@@ -25,11 +25,13 @@
 //! An instant has to be one jiff holds, years -9999 to 9999, so a year
 //! beyond that reads in chrono and is out of range here.
 
+use std::ops::RangeInclusive;
+
 use jiff::civil::DateTime;
 use jiff::tz::{AmbiguousOffset, TimeZone};
 use jiff::{SignedDuration, Timestamp};
 
-use super::{FormatError, RangeError, Stamp, TimeDefaults, TimeError};
+use super::{FormatError, RangeError, Stamp, TimeDefaults, TimeError, nanos};
 use crate::sub::field::field::{MONTHS, WEEKDAYS, abbreviation, ending};
 
 type Res<T> = Result<T, Fail>;
@@ -78,35 +80,13 @@ impl ChronoFormat {
         &self.items
     }
 
-    /// `format` cut into items, or the first specifier chrono has no item for.
     pub(super) fn build(format: &str) -> Result<Self, FormatError> {
-        let mut items = Vec::new();
-        let mut rest = format;
-        while let Some(c) = rest.chars().next() {
-            let cut = if c == '%' {
-                let (added, after) = specifier(rest)?;
-                items.extend(added);
-                rest.len() - after.len()
-            } else if c.is_whitespace() {
-                items.push(Item::Space);
-                rest.find(|c: char| !c.is_whitespace())
-                    .unwrap_or(rest.len())
-            } else {
-                let end = rest
-                    .find(|c: char| c.is_whitespace() || c == '%')
-                    .unwrap_or(rest.len());
-                items.push(Item::Literal(rest[..end].to_owned()));
-                end
-            };
-            rest = &rest[cut..];
-        }
         Ok(Self {
             format: format.to_owned(),
-            items,
+            items: cut(format)?,
         })
     }
 
-    /// `input` read in this format.
     #[inline(never)]
     pub(super) fn parse(&self, input: &[u8], defaults: &TimeDefaults) -> Result<Stamp, TimeError> {
         let text = std::str::from_utf8(input)
@@ -184,34 +164,36 @@ impl Number {
         }
     }
 
+    /// Sets its field of `p`, held to chrono's range for it.
     fn set(self, p: &mut Parsed, v: i64) -> Res<()> {
+        const ANY: RangeInclusive<i64> = i64::MIN..=i64::MAX;
         match self {
-            Self::Year => p.set_year(v),
-            Self::YearDiv100 => p.set_year_div_100(v),
-            Self::YearMod100 => p.set_year_mod_100(v),
-            Self::IsoYear => p.set_isoyear(v),
-            Self::IsoYearMod100 => p.set_isoyear_mod_100(v),
-            Self::Quarter => p.set_quarter(v),
-            Self::Month => p.set_month(v),
-            Self::Day => p.set_day(v),
-            Self::WeekFromSun => p.set_week_from_sun(v),
-            Self::WeekFromMon => p.set_week_from_mon(v),
-            Self::IsoWeek => p.set_isoweek(v),
-            Self::DaysFromSun => match v {
-                0..=6 => p.set_weekday(u32::try_from((v + 6) % 7).map_err(|_| Fail::OutOfRange)?),
-                _ => Err(Fail::OutOfRange),
-            },
-            Self::WeekdayFromMon => match v {
-                1..=7 => p.set_weekday(u32::try_from(v - 1).map_err(|_| Fail::OutOfRange)?),
-                _ => Err(Fail::OutOfRange),
-            },
-            Self::Ordinal => p.set_ordinal(v),
-            Self::Hour => p.set_hour(v),
-            Self::Hour12 => p.set_hour12(v),
-            Self::Minute => p.set_minute(v),
-            Self::Second => p.set_second(v),
-            Self::Nanosecond => p.set_nanosecond(v),
-            Self::Timestamp => p.set_timestamp(v),
+            Self::Year => set(&mut p.year, v, ANY),
+            Self::YearDiv100 => set(&mut p.year_div_100, v, 0..=i64::MAX),
+            Self::YearMod100 => set(&mut p.year_mod_100, v, 0..=99),
+            Self::IsoYear => set(&mut p.isoyear, v, ANY),
+            Self::IsoYearMod100 => set(&mut p.isoyear_mod_100, v, 0..=99),
+            Self::Quarter => set(&mut p.quarter, v, 1..=4),
+            Self::Month => set(&mut p.month, v, 1..=12),
+            Self::Day => set(&mut p.day, v, 1..=31),
+            Self::WeekFromSun => set(&mut p.week_from_sun, v, 0..=53),
+            Self::WeekFromMon => set(&mut p.week_from_mon, v, 0..=53),
+            Self::IsoWeek => set(&mut p.isoweek, v, 1..=53),
+            Self::DaysFromSun if v == 0 => set(&mut p.weekday, 6, ANY),
+            Self::DaysFromSun => set(&mut p.weekday, v - 1, 0..=5),
+            Self::WeekdayFromMon => set(&mut p.weekday, v - 1, 0..=6),
+            Self::Ordinal => set(&mut p.ordinal, v, 1..=366),
+            Self::Hour => {
+                set(&mut p.hour_div_12, v.div_euclid(12), 0..=1)?;
+                set(&mut p.hour_mod_12, v.rem_euclid(12), ANY)
+            }
+            Self::Hour12 if v == 12 => set(&mut p.hour_mod_12, 0, ANY),
+            Self::Hour12 => set(&mut p.hour_mod_12, v, 1..=11),
+            Self::Minute => set(&mut p.minute, v, 0..=59),
+            // 60 is a leap second.
+            Self::Second => set(&mut p.second, v, 0..=60),
+            Self::Nanosecond => set(&mut p.nanosecond, v, 0..=999_999_999),
+            Self::Timestamp => set(&mut p.timestamp, v, ANY),
         }
     }
 }
@@ -234,20 +216,8 @@ pub enum Zone {
     Permissive,
 }
 
-fn lit(text: &str) -> Item {
-    Item::Literal(text.to_owned())
-}
-
 const fn num(number: Number) -> Item {
     Item::Number(number)
-}
-
-fn clock(with_seconds: bool) -> Vec<Item> {
-    let mut items = vec![num(Number::Hour), lit(":"), num(Number::Minute)];
-    if with_seconds {
-        items.extend([lit(":"), num(Number::Second)]);
-    }
-    items
 }
 
 /// The digits a `%3f`, `%6f` or `%9f` reads, from its `3`, `6` or `9`.
@@ -266,21 +236,41 @@ fn take(rest: &mut &str) -> Option<char> {
     Some(c)
 }
 
+/// `format` cut into items, or the first specifier chrono has no item for.
+fn cut(format: &str) -> Result<Vec<Item>, FormatError> {
+    let mut items = Vec::new();
+    let mut rest = format;
+    while let Some(c) = rest.chars().next() {
+        let cut = if c == '%' {
+            let (added, after) = specifier(rest)?;
+            items.extend(added);
+            rest.len() - after.len()
+        } else if c.is_whitespace() {
+            items.push(Item::Space);
+            rest.find(|c: char| !c.is_whitespace())
+                .unwrap_or(rest.len())
+        } else {
+            let end = rest
+                .find(|c: char| c.is_whitespace() || c == '%')
+                .unwrap_or(rest.len());
+            items.push(Item::Literal(rest[..end].to_owned()));
+            end
+        };
+        rest = &rest[cut..];
+    }
+    Ok(items)
+}
+
 /// The items of the specifier that opens `original`, and the text after it.
 fn specifier(original: &str) -> Result<(Vec<Item>, &str), FormatError> {
     let bad =
         |rest: &str| FormatError::Directive(original[..original.len() - rest.len()].to_owned());
     let mut rest = &original[1..];
-    let Some(first) = take(&mut rest) else {
-        return Err(bad(rest));
-    };
+    let first = take(&mut rest).ok_or_else(|| bad(rest))?;
     let pad = matches!(first, '-' | '0' | '_');
     let alternate = first == '#';
     let spec = if pad || alternate {
-        let Some(c) = take(&mut rest) else {
-            return Err(bad(rest));
-        };
-        c
+        take(&mut rest).ok_or_else(|| bad(rest))?
     } else {
         first
     };
@@ -291,28 +281,16 @@ fn specifier(original: &str) -> Result<(Vec<Item>, &str), FormatError> {
         'A' => vec![Item::Name(Name::LongWeekday)],
         'B' => vec![Item::Name(Name::LongMonth)],
         'C' => vec![num(Number::YearDiv100)],
-        'D' | 'x' => vec![
-            num(Number::Month),
-            lit("/"),
-            num(Number::Day),
-            lit("/"),
-            num(Number::YearMod100),
-        ],
-        'F' => vec![
-            num(Number::Year),
-            lit("-"),
-            num(Number::Month),
-            lit("-"),
-            num(Number::Day),
-        ],
+        'D' | 'x' => cut("%m/%d/%y")?,
+        'F' => cut("%Y-%m-%d")?,
         'G' => vec![num(Number::IsoYear)],
         'H' | 'k' => vec![num(Number::Hour)],
         'I' | 'l' => vec![num(Number::Hour12)],
         'M' => vec![num(Number::Minute)],
         'P' | 'p' => vec![Item::Meridiem],
-        'R' => clock(false),
+        'R' => cut("%H:%M")?,
         'S' => vec![num(Number::Second)],
-        'T' | 'X' => clock(true),
+        'T' | 'X' => cut("%H:%M:%S")?,
         'U' => vec![num(Number::WeekFromSun)],
         'V' => vec![num(Number::IsoWeek)],
         'W' => vec![num(Number::WeekFromMon)],
@@ -320,21 +298,7 @@ fn specifier(original: &str) -> Result<(Vec<Item>, &str), FormatError> {
         'Z' => vec![Item::ZoneName],
         'a' => vec![Item::Name(Name::ShortWeekday)],
         'b' | 'h' => vec![Item::Name(Name::ShortMonth)],
-        'c' => vec![
-            Item::Name(Name::ShortWeekday),
-            Item::Space,
-            Item::Name(Name::ShortMonth),
-            Item::Space,
-            num(Number::Day),
-            Item::Space,
-            num(Number::Hour),
-            lit(":"),
-            num(Number::Minute),
-            lit(":"),
-            num(Number::Second),
-            Item::Space,
-            num(Number::Year),
-        ],
+        'c' => cut("%a %b %d %T %Y")?,
         'd' | 'e' => vec![num(Number::Day)],
         'f' => vec![num(Number::Nanosecond)],
         'g' => vec![num(Number::IsoYearMod100)],
@@ -342,24 +306,10 @@ fn specifier(original: &str) -> Result<(Vec<Item>, &str), FormatError> {
         'm' => vec![num(Number::Month)],
         'n' | 't' => vec![Item::Space],
         'q' => vec![num(Number::Quarter)],
-        'r' => vec![
-            num(Number::Hour12),
-            lit(":"),
-            num(Number::Minute),
-            lit(":"),
-            num(Number::Second),
-            Item::Space,
-            Item::Meridiem,
-        ],
+        'r' => cut("%I:%M:%S %p")?,
         's' => vec![num(Number::Timestamp)],
         'u' => vec![num(Number::WeekdayFromMon)],
-        'v' => vec![
-            num(Number::Day),
-            lit("-"),
-            Item::Name(Name::ShortMonth),
-            lit("-"),
-            num(Number::Year),
-        ],
+        'v' => cut("%d-%b-%Y")?,
         'w' => vec![num(Number::DaysFromSun)],
         'y' => vec![num(Number::YearMod100)],
         'z' => vec![Item::Zone(if alternate {
@@ -367,26 +317,13 @@ fn specifier(original: &str) -> Result<(Vec<Item>, &str), FormatError> {
         } else {
             Zone::Numeric
         })],
-        '+' => vec![
-            num(Number::Year),
-            Item::Space,
-            lit("-"),
-            num(Number::Month),
-            Item::Space,
-            lit("-"),
-            num(Number::Day),
-            Item::DateTimeSeparator,
-            num(Number::Hour),
-            Item::Space,
-            lit(":"),
-            num(Number::Minute),
-            Item::Space,
-            lit(":"),
-            num(Number::Second),
-            Item::DotFraction(None),
-            Item::Space,
-            Item::RfcZone,
-        ],
+        '+' => {
+            let mut items = cut("%Y -%m -%d")?;
+            items.push(Item::DateTimeSeparator);
+            items.extend(cut("%H :%M :%S%.f ")?);
+            items.push(Item::RfcZone);
+            items
+        }
         ':' => {
             let tail = ["::z", ":z", "z"]
                 .iter()
@@ -409,7 +346,7 @@ fn specifier(original: &str) -> Result<(Vec<Item>, &str), FormatError> {
             }
             vec![Item::Fraction(digits_of(d))]
         }
-        '%' => vec![lit("%")],
+        '%' => vec![Item::Literal("%".to_owned())],
         _ => return Err(bad(rest)),
     };
     // A padding flag fits only a single numeric item.
@@ -445,28 +382,16 @@ fn read<'s>(p: &mut Parsed, mut s: &'s str, items: &[Item]) -> Res<&'s str> {
                 number.set(p, v)?;
             }
             Item::Name(name) => {
-                s = match name {
-                    Name::ShortMonth => {
-                        let (rest, month0) = month(s, false)?;
-                        p.set_month(i64::from(month0) + 1)?;
-                        rest
-                    }
-                    Name::LongMonth => {
-                        let (rest, month0) = month(s, true)?;
-                        p.set_month(i64::from(month0) + 1)?;
-                        rest
-                    }
-                    Name::ShortWeekday => {
-                        let (rest, weekday) = weekday(s, false)?;
-                        p.set_weekday(weekday)?;
-                        rest
-                    }
-                    Name::LongWeekday => {
-                        let (rest, weekday) = weekday(s, true)?;
-                        p.set_weekday(weekday)?;
-                        rest
-                    }
+                let long = matches!(name, Name::LongMonth | Name::LongWeekday);
+                let (rest, at) = match name {
+                    Name::ShortMonth | Name::LongMonth => named(s, &MONTHS, long)?,
+                    Name::ShortWeekday | Name::LongWeekday => named(s, &WEEKDAYS, long)?,
                 };
+                s = rest;
+                match name {
+                    Name::ShortMonth | Name::LongMonth => Number::Month.set(p, at + 1)?,
+                    Name::ShortWeekday | Name::LongWeekday => Number::DaysFromSun.set(p, at)?,
+                }
             }
             Item::Meridiem => {
                 let [a, m, ..] = s.as_bytes() else {
@@ -477,15 +402,12 @@ fn read<'s>(p: &mut Parsed, mut s: &'s str, items: &[Item]) -> Res<&'s str> {
                     (b'p', b'm') => true,
                     _ => return Err(Fail::Invalid),
                 };
-                p.set_ampm(pm)?;
+                set(&mut p.hour_div_12, i64::from(pm), 0..=1)?;
                 s = &s[2..];
             }
             Item::Fraction(digits) => {
-                if s.len() < *digits {
-                    return Err(Fail::TooShort);
-                }
                 let (rest, nanos) = nanosecond_fixed(s, *digits)?;
-                p.set_nanosecond(nanos)?;
+                Number::Nanosecond.set(p, nanos)?;
                 s = rest;
             }
             Item::DotFraction(digits) => {
@@ -494,7 +416,7 @@ fn read<'s>(p: &mut Parsed, mut s: &'s str, items: &[Item]) -> Res<&'s str> {
                         Some(n) => nanosecond_fixed(after, *n)?,
                         None => nanosecond(after)?,
                     };
-                    p.set_nanosecond(nanos)?;
+                    Number::Nanosecond.set(p, nanos)?;
                     s = rest;
                 }
             }
@@ -502,7 +424,7 @@ fn read<'s>(p: &mut Parsed, mut s: &'s str, items: &[Item]) -> Res<&'s str> {
             Item::Zone(zone) => {
                 let permissive = matches!(zone, Zone::Permissive);
                 let (rest, offset) = timezone_offset(s.trim_start(), permissive, permissive)?;
-                p.set_offset(i64::from(offset))?;
+                set(&mut p.offset, offset, i64::MIN..=i64::MAX)?;
                 s = rest;
             }
             Item::DateTimeSeparator => {
@@ -520,7 +442,7 @@ fn read<'s>(p: &mut Parsed, mut s: &'s str, items: &[Item]) -> Res<&'s str> {
                     } else {
                         timezone_offset(s, true, false)?
                     };
-                p.set_offset(i64::from(offset))?;
+                set(&mut p.offset, offset, i64::MIN..=i64::MAX)?;
                 s = rest;
             }
         }
@@ -551,57 +473,40 @@ fn scan_number(s: &str, min: usize, max: usize) -> Res<(&str, i64)> {
     Ok((&s[max.min(bytes.len())..], n))
 }
 
-/// Nanoseconds in one digit of a fraction, by how many digits it has.
-const SCALE: [u32; 10] = [
-    0,
-    100_000_000,
-    10_000_000,
-    1_000_000,
-    100_000,
-    10_000,
-    1_000,
-    100,
-    10,
-    1,
-];
-
 /// One to nine digits as a fraction of a second, in nanoseconds. Digits past
 /// the ninth are skipped.
 fn nanosecond(s: &str) -> Res<(&str, i64)> {
-    let (rest, v) = scan_number(s, 1, 9)?;
-    let scale = SCALE.get(s.len() - rest.len()).ok_or(Fail::OutOfRange)?;
-    let nanos = u32::try_from(v)
-        .ok()
-        .and_then(|v| v.checked_mul(*scale))
-        .ok_or(Fail::OutOfRange)?;
+    let (rest, _) = scan_number(s, 1, 9)?;
+    let read = &s.as_bytes()[..s.len() - rest.len()];
     Ok((
         rest.trim_start_matches(|c: char| c.is_ascii_digit()),
-        i64::from(nanos),
+        nanos(read).into(),
     ))
 }
 
 /// Exactly `digits` digits as a fraction of a second, in nanoseconds.
 fn nanosecond_fixed(s: &str, digits: usize) -> Res<(&str, i64)> {
-    let (rest, v) = scan_number(s, digits, digits)?;
-    let scale = SCALE.get(digits).ok_or(Fail::OutOfRange)?;
-    let nanos = u32::try_from(v)
-        .ok()
-        .and_then(|v| v.checked_mul(*scale))
-        .ok_or(Fail::OutOfRange)?;
-    Ok((rest, i64::from(nanos)))
+    let (rest, _) = scan_number(s, digits, digits)?;
+    Ok((rest, nanos(&s.as_bytes()[..digits]).into()))
 }
 
-/// Which of `names` the first three letters of `s` spell, in any case, and
-/// what follows them in `s`.
-fn name<'s>(s: &'s str, names: &[&str]) -> Res<(&'s str, usize)> {
-    let Some(head) = s.as_bytes().get(..3) else {
-        return Err(Fail::TooShort);
-    };
-    let at = names
-        .iter()
-        .position(|n| head.eq_ignore_ascii_case(abbreviation(n).as_bytes()))
+/// The place in `names` of the one the first three letters of `s` spell, in any case, and what
+/// follows it in `s`: past the whole name when `long` and it's there in full.
+fn named<'s>(s: &'s str, names: &[&str], long: bool) -> Res<(&'s str, i64)> {
+    let head = s.as_bytes().get(..3).ok_or(Fail::TooShort)?;
+    let (at, name) = (0..)
+        .zip(names)
+        .find(|(_, name)| head.eq_ignore_ascii_case(abbreviation(name).as_bytes()))
         .ok_or(Fail::Invalid)?;
-    Ok((&s[3..], at))
+    let rest = &s[3..];
+    Ok((
+        if long {
+            without(rest, ending(name))
+        } else {
+            rest
+        },
+        at,
+    ))
 }
 
 /// `s` without `end` at its start, in any case, when it has it.
@@ -612,109 +517,48 @@ fn without<'s>(s: &'s str, end: &str) -> &'s str {
     }
 }
 
-/// A month's name, abbreviated or in full when `long`, as its number from 0.
-fn month(s: &str, long: bool) -> Res<(&str, u32)> {
-    let (rest, at) = name(s, &MONTHS)?;
-    let rest = if long {
-        without(rest, ending(MONTHS.get(at).copied().unwrap_or_default()))
-    } else {
-        rest
-    };
-    Ok((rest, u32::try_from(at).map_err(|_| Fail::OutOfRange)?))
-}
-
-/// A weekday's name, abbreviated or in full when `long`, as its number from Monday at 0.
-fn weekday(s: &str, long: bool) -> Res<(&str, u32)> {
-    let (rest, at) = name(s, &WEEKDAYS)?;
-    let rest = if long {
-        without(rest, ending(WEEKDAYS.get(at).copied().unwrap_or_default()))
-    } else {
-        rest
-    };
-    // The table starts at Sunday.
-    Ok((
-        rest,
-        u32::try_from((at + 6) % 7).map_err(|_| Fail::OutOfRange)?,
-    ))
-}
-
-/// A numeric offset in seconds: a sign (`-` also as U+2212), two digits of
-/// hours up to 99, any colons and white space, and two digits of minutes up to
-/// 59. With `permissive`, `Z` and hours alone read too. Seconds never do.
-fn timezone_offset(mut s: &str, zulu: bool, missing_minutes: bool) -> Res<(&str, i32)> {
+/// A numeric offset in seconds: a sign (`-` also as U+2212), two digits of hours up to 99, any
+/// colons and white space, and two digits of minutes up to 59. `Z` reads too with `zulu`, and
+/// hours alone with `missing_minutes`. Seconds never do.
+fn timezone_offset(s: &str, zulu: bool, missing_minutes: bool) -> Res<(&str, i64)> {
     if zulu && matches!(s.as_bytes().first(), Some(b'Z' | b'z')) {
         return Ok((&s[1..], 0));
     }
-    let negative = match s.chars().next() {
-        Some('+') => {
-            s = &s[1..];
-            false
-        }
-        Some('-') => {
-            s = &s[1..];
-            true
-        }
-        Some('\u{2212}') => {
-            s = &s['\u{2212}'.len_utf8()..];
-            true
-        }
-        Some(_) => return Err(Fail::Invalid),
-        None => return Err(Fail::TooShort),
-    };
-    let hours = match two_bytes(s)? {
-        (h1 @ b'0'..=b'9', h2 @ b'0'..=b'9') => i32::from((h1 - b'0') * 10 + (h2 - b'0')),
-        _ => return Err(Fail::Invalid),
-    };
-    s = &s[2..];
-    s = s.trim_start_matches(|c: char| c == ':' || c.is_whitespace());
-    let minutes = if let Ok(pair) = two_bytes(s) {
-        match pair {
-            (m1 @ b'0'..=b'5', m2 @ b'0'..=b'9') => i32::from((m1 - b'0') * 10 + (m2 - b'0')),
-            (b'6'..=b'9', b'0'..=b'9') => return Err(Fail::OutOfRange),
-            _ => return Err(Fail::Invalid),
-        }
-    } else if missing_minutes {
-        0
+    let sign = s.chars().next().ok_or(Fail::TooShort)?;
+    if !matches!(sign, '+' | '-' | '\u{2212}') {
+        return Err(Fail::Invalid);
+    }
+    let (s, hours) = scan_number(&s[sign.len_utf8()..], 2, 2)?;
+    let s = s.trim_start_matches(|c: char| c == ':' || c.is_whitespace());
+    let (s, minutes) = if s.is_empty() && missing_minutes {
+        (s, 0)
     } else {
-        return Err(Fail::TooShort);
+        scan_number(s, 2, 2)?
     };
-    s = match s.len() {
-        len if len >= 2 => &s[2..],
-        0 => s,
-        _ => return Err(Fail::TooShort),
-    };
+    if minutes > 59 {
+        return Err(Fail::OutOfRange);
+    }
     let seconds = hours * 3600 + minutes * 60;
-    Ok((s, if negative { -seconds } else { seconds }))
+    Ok((s, if sign == '+' { seconds } else { -seconds }))
 }
 
-const fn two_bytes(s: &str) -> Res<(u8, u8)> {
-    match s.as_bytes() {
-        [a, b, ..] => Ok((*a, *b)),
-        _ => Err(Fail::TooShort),
+/// Sets `field` to `v`, refused outside `range` or where the field holds another value.
+fn set<T: TryFrom<i64> + PartialEq>(
+    field: &mut Option<T>,
+    v: i64,
+    range: RangeInclusive<i64>,
+) -> Res<()> {
+    let new = Some(v)
+        .filter(|v| range.contains(v))
+        .and_then(|v| T::try_from(v).ok())
+        .ok_or(Fail::OutOfRange)?;
+    if field.as_ref().is_some_and(|old| *old != new) {
+        return Err(Fail::Impossible);
     }
+    *field = Some(new);
+    Ok(())
 }
 
-/// Checks `old` is empty or holds `new`, and sets it.
-fn set_if_consistent<T: PartialEq>(old: &mut Option<T>, new: T) -> Res<()> {
-    match old {
-        Some(old) if *old != new => Err(Fail::Impossible),
-        _ => {
-            *old = Some(new);
-            Ok(())
-        }
-    }
-}
-
-/// `value` in `lo..=hi` as the type a field holds.
-fn within<T: TryFrom<i64>>(value: i64, lo: i64, hi: i64) -> Res<T> {
-    if (lo..=hi).contains(&value) {
-        T::try_from(value).map_err(|_| Fail::OutOfRange)
-    } else {
-        Err(Fail::OutOfRange)
-    }
-}
-
-/// The fields a read has set so far.
 #[derive(Debug, Clone, Default)]
 struct Parsed {
     year: Option<i32>,
@@ -741,111 +585,34 @@ struct Parsed {
 }
 
 impl Parsed {
-    fn set_year(&mut self, v: i64) -> Res<()> {
-        set_if_consistent(
-            &mut self.year,
-            i32::try_from(v).map_err(|_| Fail::OutOfRange)?,
-        )
-    }
-
-    fn set_year_div_100(&mut self, v: i64) -> Res<()> {
-        set_if_consistent(&mut self.year_div_100, within(v, 0, i64::from(i32::MAX))?)
-    }
-
-    fn set_year_mod_100(&mut self, v: i64) -> Res<()> {
-        set_if_consistent(&mut self.year_mod_100, within(v, 0, 99)?)
-    }
-
-    fn set_isoyear(&mut self, v: i64) -> Res<()> {
-        set_if_consistent(
-            &mut self.isoyear,
-            i32::try_from(v).map_err(|_| Fail::OutOfRange)?,
-        )
-    }
-
-    fn set_isoyear_mod_100(&mut self, v: i64) -> Res<()> {
-        set_if_consistent(&mut self.isoyear_mod_100, within(v, 0, 99)?)
-    }
-
-    fn set_quarter(&mut self, v: i64) -> Res<()> {
-        set_if_consistent(&mut self.quarter, within(v, 1, 4)?)
-    }
-
-    fn set_month(&mut self, v: i64) -> Res<()> {
-        set_if_consistent(&mut self.month, within(v, 1, 12)?)
-    }
-
-    fn set_week_from_sun(&mut self, v: i64) -> Res<()> {
-        set_if_consistent(&mut self.week_from_sun, within(v, 0, 53)?)
-    }
-
-    fn set_week_from_mon(&mut self, v: i64) -> Res<()> {
-        set_if_consistent(&mut self.week_from_mon, within(v, 0, 53)?)
-    }
-
-    fn set_isoweek(&mut self, v: i64) -> Res<()> {
-        set_if_consistent(&mut self.isoweek, within(v, 1, 53)?)
-    }
-
-    fn set_weekday(&mut self, v: u32) -> Res<()> {
-        set_if_consistent(&mut self.weekday, v)
-    }
-
-    fn set_ordinal(&mut self, v: i64) -> Res<()> {
-        set_if_consistent(&mut self.ordinal, within(v, 1, 366)?)
-    }
-
-    fn set_day(&mut self, v: i64) -> Res<()> {
-        set_if_consistent(&mut self.day, within(v, 1, 31)?)
-    }
-
-    fn set_ampm(&mut self, pm: bool) -> Res<()> {
-        set_if_consistent(&mut self.hour_div_12, u32::from(pm))
-    }
-
-    /// `v` on a 12-hour clock, 1 to 12, held as 0 to 11.
-    fn set_hour12(&mut self, v: i64) -> Res<()> {
-        let hour: u32 = within(v, 1, 12)?;
-        set_if_consistent(&mut self.hour_mod_12, hour % 12)
-    }
-
-    /// `v` on a 24-hour clock, as a half of the day and an hour of it.
-    fn set_hour(&mut self, v: i64) -> Res<()> {
-        let hour: u32 = within(v, 0, 23)?;
-        set_if_consistent(&mut self.hour_div_12, hour / 12)?;
-        set_if_consistent(&mut self.hour_mod_12, hour % 12)
-    }
-
-    fn set_minute(&mut self, v: i64) -> Res<()> {
-        set_if_consistent(&mut self.minute, within(v, 0, 59)?)
-    }
-
-    /// 60 is a leap second.
-    fn set_second(&mut self, v: i64) -> Res<()> {
-        set_if_consistent(&mut self.second, within(v, 0, 60)?)
-    }
-
-    fn set_nanosecond(&mut self, v: i64) -> Res<()> {
-        set_if_consistent(&mut self.nanosecond, within(v, 0, 999_999_999)?)
-    }
-
-    fn set_timestamp(&mut self, v: i64) -> Res<()> {
-        set_if_consistent(&mut self.timestamp, v)
-    }
-
-    fn set_offset(&mut self, v: i64) -> Res<()> {
-        set_if_consistent(
-            &mut self.offset,
-            i32::try_from(v).map_err(|_| Fail::OutOfRange)?,
-        )
-    }
-
     /// The date the fields give, as days since 1970-01-01, with every date
     /// field checked against it.
     fn to_naive_date(&self) -> Res<i64> {
         let given_year = resolve_year(self.year, self.year_div_100, self.year_mod_100)?;
         let given_isoyear = resolve_year(self.isoyear, None, self.isoyear_mod_100)?;
-        let verify_ymd = |d: &Ymd| {
+        let days = if let (Some(year), Some(month), Some(day)) = (given_year, self.month, self.day)
+        {
+            from_ymd(year, month, day)
+        } else if let (Some(year), Some(ordinal)) = (given_year, self.ordinal) {
+            from_yo(year, ordinal)
+        } else if let (Some(year), Some(weekday), Some(week)) =
+            (given_year, self.weekday, self.week_from_sun)
+        {
+            Some(resolve_week_date(year, week, weekday, SUNDAY)?)
+        } else if let (Some(year), Some(weekday), Some(week)) =
+            (given_year, self.weekday, self.week_from_mon)
+        {
+            Some(resolve_week_date(year, week, weekday, MONDAY)?)
+        } else if let (Some(isoyear), Some(week), Some(weekday)) =
+            (given_isoyear, self.isoweek, self.weekday)
+        {
+            from_isoywd(isoyear, week, weekday)
+        } else {
+            return Err(Fail::NotEnough);
+        };
+        let days = days.ok_or(Fail::OutOfRange)?;
+        let d = ymd(days);
+        let same_ymd = {
             let (div, rem) = if d.year >= 0 {
                 (Some(d.year / 100), Some(d.year % 100))
             } else {
@@ -857,7 +624,7 @@ impl Parsed {
                 && self.month.unwrap_or(d.month) == d.month
                 && self.day.unwrap_or(d.day) == d.day
         };
-        let verify_isoweekdate = |d: &Ymd| {
+        let same_isoweek = {
             let (isoyear, isoweek) = d.iso_week();
             let rem = (isoyear >= 0).then_some(isoyear % 100);
             self.isoyear.unwrap_or(isoyear) == isoyear
@@ -865,90 +632,15 @@ impl Parsed {
                 && self.isoweek.unwrap_or(isoweek) == isoweek
                 && self.weekday.unwrap_or(d.weekday) == d.weekday
         };
-        let verify_ordinal = |d: &Ymd| {
+        let same_ordinal = {
             let from_sun = d.weeks_from(SUNDAY);
             let from_mon = d.weeks_from(MONDAY);
             self.ordinal.unwrap_or(d.ordinal) == d.ordinal
                 && self.week_from_sun.unwrap_or(from_sun) == from_sun
                 && self.week_from_mon.unwrap_or(from_mon) == from_mon
         };
-        let (verified, days) = match (given_year, given_isoyear, self) {
-            (
-                Some(year),
-                _,
-                &Self {
-                    month: Some(month),
-                    day: Some(day),
-                    ..
-                },
-            ) => {
-                let days = from_ymd(year, month, day).ok_or(Fail::OutOfRange)?;
-                let d = ymd(days);
-                (verify_isoweekdate(&d) && verify_ordinal(&d), days)
-            }
-            (
-                Some(year),
-                _,
-                &Self {
-                    ordinal: Some(ordinal),
-                    ..
-                },
-            ) => {
-                let days = from_yo(year, ordinal).ok_or(Fail::OutOfRange)?;
-                let d = ymd(days);
-                (
-                    verify_ymd(&d) && verify_isoweekdate(&d) && verify_ordinal(&d),
-                    days,
-                )
-            }
-            (
-                Some(year),
-                _,
-                &Self {
-                    week_from_sun: Some(week),
-                    weekday: Some(weekday),
-                    ..
-                },
-            ) => {
-                let days = resolve_week_date(year, week, weekday, SUNDAY)?;
-                let d = ymd(days);
-                (
-                    verify_ymd(&d) && verify_isoweekdate(&d) && verify_ordinal(&d),
-                    days,
-                )
-            }
-            (
-                Some(year),
-                _,
-                &Self {
-                    week_from_mon: Some(week),
-                    weekday: Some(weekday),
-                    ..
-                },
-            ) => {
-                let days = resolve_week_date(year, week, weekday, MONDAY)?;
-                let d = ymd(days);
-                (
-                    verify_ymd(&d) && verify_isoweekdate(&d) && verify_ordinal(&d),
-                    days,
-                )
-            }
-            (
-                _,
-                Some(isoyear),
-                &Self {
-                    isoweek: Some(isoweek),
-                    weekday: Some(weekday),
-                    ..
-                },
-            ) => {
-                let days = from_isoywd(isoyear, isoweek, weekday).ok_or(Fail::OutOfRange)?;
-                let d = ymd(days);
-                (verify_ymd(&d) && verify_ordinal(&d), days)
-            }
-            _ => return Err(Fail::NotEnough),
-        };
-        if !verified || self.quarter.is_some_and(|q| q != ymd(days).quarter()) {
+        let same_quarter = self.quarter.is_none_or(|q| q == d.quarter());
+        if !(same_ymd && same_isoweek && same_ordinal && same_quarter) {
             return Err(Fail::Impossible);
         }
         Ok(days)
@@ -1018,14 +710,14 @@ impl Parsed {
                 _ => return Err(Fail::Impossible),
             }
         } else {
-            parsed.set_second(secs.rem_euclid(60))?;
+            Number::Second.set(&mut parsed, secs.rem_euclid(60))?;
         }
         let day = ymd(secs.div_euclid(86_400));
         let into_day = secs.rem_euclid(86_400);
-        parsed.set_year(i64::from(day.year))?;
-        parsed.set_ordinal(i64::from(day.ordinal))?;
-        parsed.set_hour(into_day / 3600)?;
-        parsed.set_minute(into_day % 3600 / 60)?;
+        Number::Year.set(&mut parsed, i64::from(day.year))?;
+        Number::Ordinal.set(&mut parsed, i64::from(day.ordinal))?;
+        Number::Hour.set(&mut parsed, into_day / 3600)?;
+        Number::Minute.set(&mut parsed, into_day % 3600 / 60)?;
         let days = parsed.to_naive_date()?;
         let (second_of_day, nano) = parsed.to_naive_time()?;
         Ok(Naive {
@@ -1191,7 +883,6 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// The year, month and day of a count of days since 1970-01-01.
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -1209,7 +900,6 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     )
 }
 
-/// Whether the date is in the years `NaiveDate` holds.
 fn in_range(days: i64) -> bool {
     (i64::from(MIN_YEAR)..=i64::from(MAX_YEAR)).contains(&civil_from_days(days).0)
 }
@@ -1253,7 +943,6 @@ fn from_isoywd(isoyear: i32, week: u32, weekday: u32) -> Option<i64> {
     in_range(days).then_some(days)
 }
 
-/// The parts of a date.
 #[derive(Debug, Clone, Copy)]
 struct Ymd {
     year: i32,
@@ -1279,7 +968,6 @@ impl Ymd {
         (self.month - 1) / 3 + 1
     }
 
-    /// The ISO week year and week.
     fn iso_week(&self) -> (i32, u32) {
         let week = (i64::from(self.ordinal) - i64::from(self.weekday) - 1 + 10) / 7;
         if week < 1 {

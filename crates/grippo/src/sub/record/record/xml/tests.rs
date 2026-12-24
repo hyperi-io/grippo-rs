@@ -11,6 +11,7 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::ops::ControlFlow;
 
 use proptest::prelude::*;
 use roxmltree::Document;
@@ -19,7 +20,7 @@ use grippo_testkit::xml_docs::{document, write_element};
 
 use crate::sub::core::Value;
 
-use super::{Place, Xml, XmlAt};
+use super::{Path, Place, Xml, XmlAt};
 use crate::sub::record::record::{Kind, Miss, Reads, Record, Walk};
 
 /// What a read gives, with a container's text read as JSON.
@@ -317,6 +318,10 @@ fn an_xml_walk_gives_each_element_then_its_attributes() {
             assert_eq!(got, want);
         }
     }
+    // XML has no form feed, so one is shown and not passed over as space.
+    let nodes = walked(Xml::new(b"<r>\x0c<a/><!--\x0c--></r>")).unwrap();
+    let keys: Vec<&str> = nodes.iter().map(|n| n.1.as_str()).collect();
+    assert_eq!(keys, ["r", "#text", "a", "#comment"]);
 }
 
 const KEYED: &str = "<Event><EventData><Data Name=\"Password\" Kind=\"k\">x</Data>\
@@ -378,6 +383,10 @@ fn a_keyed_element_walks_and_reads_by_its_attribute_value() {
     let below = xml.find(&["Event", "EventData"]).unwrap();
     let at = xml.find_below(below, &["Password"]).unwrap();
     assert_eq!(xml.text(at).unwrap(), "x");
+    // The element sits in another document, where this one holds no such tag.
+    let other = Xml::new(b"<Events/><Data>x</Data>");
+    let event = xml.find(&["Event"]).unwrap();
+    assert_eq!(other.find_below(event, &["Data"]), Err(Miss::Malformed));
     let plain = Xml::new(KEYED.as_bytes());
     assert_eq!(
         plain.find(&["Event", "EventData", "Password"]),
@@ -502,8 +511,13 @@ fn a_bad_edit_leaves_the_output_as_it_was() {
         foreign(XmlAt(Place::Element {
             lt: 900,
             content: 901,
+            above: None,
         })),
-        foreign(XmlAt(Place::Element { lt: 0, content: 4 })),
+        foreign(XmlAt(Place::Element {
+            lt: 0,
+            content: 4,
+            above: None,
+        })),
         foreign(XmlAt(Place::Text {
             start: 900,
             end: 901,
@@ -518,6 +532,10 @@ fn a_bad_edit_leaves_the_output_as_it_was() {
             start: 900,
             end: 905,
         })),
+        // Inside the document, where it holds no such text.
+        foreign(XmlAt(Place::Comment { start: 5, end: 6 })),
+        foreign(XmlAt(Place::Instruction { start: 5, end: 6 })),
+        foreign(XmlAt(Place::Text { start: 5, end: 6 })),
     ];
     for edits in cases {
         let mut out = b"keep".to_vec();
@@ -531,6 +549,30 @@ fn a_bad_edit_leaves_the_output_as_it_was() {
     let mut out = Vec::new();
     xml.splice_text::<&[u8]>(&[], &mut out).unwrap();
     assert_eq!(out, SPLICE.as_bytes());
+}
+
+/// A document that declares an ASCII encoding holds a character past ASCII as
+/// its reference, so it reads back, and none in a comment or an instruction.
+#[test]
+fn a_document_declared_ascii_stays_ascii() {
+    let body = "<r a='x'>x<b/><!--x--><?p x?></r>";
+    let mut at = Vec::new();
+    for label in ["US-ASCII", "UTF-8"] {
+        let doc = format!("<?xml version='1.0' encoding='{label}'?>{body}");
+        let xml = Xml::new(doc.as_bytes());
+        at.clear();
+        xml.walk(|n| at.push((n.key.map_or_default(Cow::into_owned), n.at)))
+            .unwrap();
+        for (key, at) in &at {
+            let mut out = Vec::new();
+            let wrote = xml.splice_text(&[(*at, "\u{e9}\u{1}")], &mut out);
+            let refused = label == "US-ASCII" && matches!(key.as_str(), "#comment" | "#pi");
+            assert_eq!(wrote.is_err(), refused, "{label} {key}");
+            let back = walked(Xml::new(&out));
+            let held = back.is_ok_and(|b| b.iter().any(|n| n.3.contains("\u{e9}\u{FFFD}")));
+            assert_eq!(held, !refused, "{label} {key}");
+        }
+    }
 }
 
 /// Places from a longer document read nothing, and don't panic, in a shorter one.
@@ -550,7 +592,13 @@ fn text_between_places_the_document_doesnt_reach_is_nothing() {
         assert_eq!(out, b"keep", "{before:?} {at:?}");
     }
     // The text between the self-closed `<b/>` and the end tag, as ever.
-    let element = |lt, content| XmlAt(Place::Element { lt, content });
+    let element = |lt, content| {
+        XmlAt(Place::Element {
+            lt,
+            content,
+            above: None,
+        })
+    };
     let mut out = Vec::new();
     xml.character_data_between(element(4, 8), element(9, 13), &mut out);
     assert_eq!(out, b"c");
@@ -785,12 +833,87 @@ fn two_edits_to_one_attribute_are_refused() {
     );
 }
 
+/// What each keyed rule names, by the paths that read it.
 #[test]
-fn a_keyed_rule_with_a_quoted_dotted_name_applies() {
-    let rules = [crate::sub::record::xml::Keyed::new(
-        r#"Event["a.b"]"#,
-        "Name",
-    )];
-    let xml = Xml::new(br#"<Event><a.b Name="k">v</a.b></Event>"#).with_keyed(&rules);
-    assert_eq!(read(xml, &["Event", "k"]), s("v"));
+fn a_keyed_rule_names_the_elements_at_its_path() {
+    use crate::sub::record::xml::Keyed;
+
+    type Row<'r> = (
+        &'r [(&'r str, &'r str)],
+        &'r str,
+        &'r [&'r str],
+        Result<Want, Miss>,
+    );
+    const SHARED: &[(&str, &str)] = &[("r.a.x", "n"), ("r.b.x", "m"), ("r.b", "k"), ("r.b.x", "n")];
+
+    let at_signs = r#"<r id="o"><x n="@id">1</x><x n="@k">2</x><x n="x[9]">3</x></r>"#;
+    let shared = r#"<r><a><x n="A">1</x></a><b k="B"><x m="M" n="N">2</x><x n="P">3</x></b></r>"#;
+    let rows: &[Row<'_>] = &[
+        // A quoted step holds a dot.
+        (
+            &[(r#"Event["a.b"]"#, "Name")],
+            r#"<Event><a.b Name="k">v</a.b></Event>"#,
+            &["Event", "k"],
+            s("v"),
+        ),
+        // A name spelled as an attribute or an index gives way to one.
+        (&[("r.x", "n")], at_signs, &["r", "@id"], s("o")),
+        (&[("r.x", "n")], at_signs, &["r", "@k"], s("2")),
+        (&[("r.x", "n")], at_signs, &["r", "x[9]"], s("3")),
+        (
+            &[("r.x", "n")],
+            at_signs,
+            &["r", "@no"],
+            Err(Miss::MissingField),
+        ),
+        (
+            &[("r.x", "n")],
+            at_signs,
+            &["r", "x", "@no"],
+            Err(Miss::MissingField),
+        ),
+        (
+            &[("r.x", "n")],
+            "<r a='1'><x",
+            &["r", "@no"],
+            Err(Miss::Malformed),
+        ),
+        (&[("r", "n")], r#"<r n="@a">v</r>"#, &["@a"], s("v")),
+        (
+            &[("r", "n")],
+            r#"<r n="@a">v</r>"#,
+            &["@b"],
+            Err(Miss::MissingRoot),
+        ),
+        // Rules that share the start of a path, the first for a path alone.
+        (SHARED, shared, &["r", "a", "A"], s("1")),
+        (SHARED, shared, &["r", "B", "M"], s("2")),
+        (SHARED, shared, &["r", "B", "N"], Err(Miss::MissingField)),
+        (SHARED, shared, &["r", "B", "P"], Err(Miss::MissingField)),
+        (SHARED, shared, &["r", "B", "x[1]"], s("3")),
+    ];
+    for (rules, doc, path, want) in rows {
+        let rules: Vec<Keyed> = rules.iter().map(|(p, a)| Keyed::new(*p, *a)).collect();
+        let xml = Xml::new(doc.as_bytes()).with_keyed(&rules);
+        assert_eq!(read(xml, path), *want, "{doc} {path:?}");
+    }
+}
+
+/// A name's path reads the same inside a visit of itself.
+#[test]
+fn a_name_path_can_be_read_inside_its_own_visit() {
+    let read = Cell::new(0);
+    let names = |_: crate::sub::record::record::Name<'_>, path: Option<Path<'_>>| {
+        let Some(path) = path else { return };
+        let _ = path(&mut |_| {
+            path(&mut |_| {
+                read.set(read.get() + 1);
+                ControlFlow::Continue(())
+            })
+        });
+    };
+    let xml = Xml::new(b"<r><a/></r>");
+    xml.walk_named(|_| {}, &names).unwrap();
+    // One key read once for `r`, and two read twice for `a`.
+    assert_eq!(read.get(), 1 + 4);
 }

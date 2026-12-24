@@ -153,6 +153,7 @@ impl Spec {
             layers,
             redactor: Redactor::from(&self.redaction),
             credentials: self.credentials,
+            except_tails: exceptions.iter().fold(0, |bits, x| bits | x.tail()),
             exceptions,
             scope,
             global,
@@ -230,10 +231,8 @@ impl PolicyBuilder {
     /// scrub to that layer. Values outside are left alone and never counted,
     /// and an exception still beats the scope. Every field when not set.
     /// [`Scrubber::scrub_text_with`] reads no path, so a scope doesn't reach it.
-    /// Where a key or the scoped key is past ASCII, they match when they read
-    /// the same as credential names do, so a key in one Unicode normal form is
-    /// in a scope written in another. An exception's key matches only as
-    /// written.
+    /// A key matches only as written, so one in another Unicode normal form is
+    /// out of scope.
     pub fn only_fields<I, S>(mut self, paths: I) -> Self
     where
         I: IntoIterator<Item = S>,

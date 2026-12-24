@@ -12,11 +12,21 @@
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 
+use super::json_tests::{again, put};
 use super::stream::{self, Why};
 use crate::sub::record::number::{Number, NumberReading};
-use crate::sub::record::parse::{FieldSink, FieldValue, Fields, Hint};
+use crate::sub::record::parse::{FieldBuffers, FieldSink, FieldValue, Fields, Hint};
+use crate::sub::record::record::name_lists::Known;
 
-const READINGS: [NumberReading; 2] = [NumberReading::Exact, NumberReading::Cel];
+/// Each reading at least twice, so a record is written before its names are known, as they are
+/// kept and from what was kept.
+const READINGS: [NumberReading; 5] = [
+    NumberReading::Cel,
+    NumberReading::Exact,
+    NumberReading::Cel,
+    NumberReading::Exact,
+    NumberReading::Cel,
+];
 
 /// What the tree writer writes for `fields`.
 fn tree(fields: &Fields<'_>, reading: NumberReading) -> Option<String> {
@@ -28,6 +38,7 @@ fn tree(fields: &Fields<'_>, reading: NumberReading) -> Option<String> {
 /// are the tree's after the text already in `out`. Where it gives up, `out` is as it was.
 fn held(fields: &Fields<'_>) -> Result<(), Why> {
     let mut gave_up = None;
+    let fields = &fields.reused();
     for reading in READINGS {
         let mut out = String::from("before:");
         match stream::write(fields, reading, &mut out) {
@@ -59,17 +70,6 @@ fn rows(fields: &Fields<'_>) -> Vec<(String, String)> {
             )
         })
         .collect()
-}
-
-fn put(fields: &mut Fields<'static>, name: &str, bytes: &str, hint: Hint) {
-    fields.field(name, FieldValue::owned(bytes.as_bytes().to_vec(), hint));
-}
-
-/// Marks another element of `name` before the next field, as the XML parser does.
-fn again(fields: &mut Fields<'_>, name: &str) {
-    fields.push_prefix(name);
-    fields.repeat();
-    fields.pop_prefix();
 }
 
 /// A record of text fields, each name after the marks that start before it.
@@ -110,6 +110,11 @@ fn written() -> Vec<Case> {
         ),
         case("an empty key", &[(&[], ""), (&[], "x.")], None),
         case("a key with a leading dot", &[(&[], ".y")], None),
+        case(
+            "a quoted key after a name through an empty key",
+            &[(&[], "a..x"), (&[], r#"a.["x"]"#)],
+            None,
+        ),
         case(
             "a quoted key",
             &[
@@ -315,6 +320,21 @@ fn nesting_the_writer_can_count_is_written_and_the_rest_is_the_trees() {
             assert_eq!(got, Err(Why::Deep), "{n} deep");
         }
     }
+    // A JSON value's own nesting counts on top of its name's.
+    let mut refused = 0;
+    for inside in 60..130 {
+        let mut fields = Fields::new();
+        let value = format!("{}{}", "[".repeat(inside), "]".repeat(inside));
+        put(
+            &mut fields,
+            &vec!["a"; 20].join("."),
+            format!("[{value}]"),
+            Hint::Json,
+        );
+        put(&mut fields, "b", "v", Hint::Text);
+        refused += usize::from(held(&fields).is_err());
+    }
+    assert!((24..60).contains(&refused), "{refused}");
     // Past 64 the tree writer's error is the answer, and a write leaves `out` as it was.
     let mut out = String::from("x");
     assert!(deep(70).write_json(NumberReading::Exact, &mut out).is_err());
@@ -519,6 +539,201 @@ fn records_in_document_order_are_mostly_written_in_one_pass() {
     }
     eprintln!("{wrote} of {total} document-order records written in one pass");
     assert!(wrote * 10 > total * 3, "{wrote} of {total}");
+}
+
+/// The lists of names a run of records picks from. The first four hold the same names in other
+/// orders or differ by one letter, so their lengths are the same, and the next two the same text
+/// cut in other places.
+const LISTS: [Items; 14] = [
+    &[(&[], "k.aa"), (&[], "k.bb"), (&[], "k.cc"), (&[], "k.dd")],
+    &[(&[], "k.aa"), (&[], "k.bb"), (&[], "k.dd"), (&[], "k.cc")],
+    &[(&[], "k.aa"), (&[], "k.bb"), (&[], "k.cc"), (&[], "k.de")],
+    &[(&[], "k.aa"), (&[], "k.bb"), (&[], "k.cc"), (&[], "kkdd")],
+    &[(&[], "ab"), (&[], "c"), (&[], "d"), (&[], "e")],
+    &[(&[], "a"), (&[], "bc"), (&[], "d"), (&[], "e")],
+    &[(&[], "a"), (&[], "a"), (&[], "b"), (&[], "a.c")],
+    &[(&[], "a"), (&[], "a.b"), (&[], "a.b"), (&[], r#"["q.r"]"#)],
+    &[(&[], "a.b"), (&["a"], "a.b"), (&["a"], "a.c"), (&[], "d")],
+    &[(&[], "a.b"), (&[], "a.b"), (&["a"], "a.c"), (&[], "d")],
+    &[(&[], "a.b"), (&[], "a.b"), (&[], "a.c"), (&[], "d")],
+    &[(&[], r#"["x\"y"]"#), (&[], "z")],
+    &[(&[], "a"), (&[], "a.b"), (&[], "c"), (&[], "a.b")],
+    &[(&[], "caf\u{e9}.x"), (&[], "caf\u{e9}.y")],
+];
+
+/// Puts record `list` of [`LISTS`] in `fields`, a value of kind `kinds[i]` under each name.
+fn listed(fields: &mut Fields<'_>, list: usize, kinds: &[u8]) {
+    for ((marks, name), kind) in LISTS[list].iter().zip(kinds.iter().cycle()) {
+        for mark in *marks {
+            again(fields, mark);
+        }
+        let (bytes, hint): (&[u8], _) = match kind {
+            0 => (b"text \"quoted\"", Hint::Text),
+            1 => (b"12", Hint::Int),
+            2 => (b"not a number", Hint::Int),
+            3 => (b"[1,{\"a\":[2]}]", Hint::Json),
+            4 => (b"[1,", Hint::Json),
+            5 => (b"\xff", Hint::Text),
+            _ => (b"", Hint::Text),
+        };
+        fields.field_copy(name, bytes, hint);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1500))]
+
+    /// A run of records through one set of buffers, each written as a record alone is.
+    #[test]
+    fn a_kept_list_writes_each_record_as_the_tree_does(
+        run in proptest::collection::vec(
+            (0..LISTS.len(), proptest::collection::vec(0..7_u8, 1..5)),
+            1..60,
+        ),
+    ) {
+        let mut spare = FieldBuffers::new();
+        for (list, kinds) in run {
+            let mut fields = std::mem::take(&mut spare).open(b"");
+            listed(&mut fields, list, &kinds);
+            let mut out = String::from("x");
+            let got = fields.write_json(NumberReading::Exact, &mut out).ok();
+            let want = tree(&fields, NumberReading::Exact);
+            prop_assert_eq!(&out[1..], want.as_deref().unwrap_or_default());
+            prop_assert_eq!(got.is_some(), want.is_some());
+            spare = fields.close();
+        }
+    }
+}
+
+/// The names are kept from the first value that can be written, a shallow one, so the depth each
+/// value sits at has to be kept too.
+#[test]
+fn a_value_too_deep_for_its_name_is_refused_from_a_kept_list() {
+    let (mut spare, mut refused) = (FieldBuffers::new(), 0);
+    for (i, inside) in [130, 130, 130, 1].into_iter().chain(60..130).enumerate() {
+        let mut fields = std::mem::take(&mut spare).open(b"");
+        let value = format!("{}{}", "[".repeat(inside), "]".repeat(inside));
+        fields.field_copy(&["a"; 20].join("."), value.as_bytes(), Hint::Json);
+        assert_eq!(kept(&fields), i > 3, "{inside}");
+        let mut out = String::new();
+        let wrote = stream::write(&fields, NumberReading::Exact, &mut out).is_ok();
+        // The one-pass writer counts a name's keys twice, so it may refuse what the tree takes.
+        if wrote {
+            assert_eq!(Some(out), tree(&fields, NumberReading::Exact), "{inside}");
+        }
+        refused += usize::from(!wrote);
+        spare = fields.close();
+    }
+    assert!((24..60).contains(&refused), "{refused}");
+}
+
+/// Whether the buffers' kept lists know the names of `fields`.
+fn kept(fields: &Fields<'_>) -> bool {
+    let (names, lists) = fields.name_list();
+    lists.with(|lists| lists.is_some_and(|lists| matches!(lists.look(names), Known::Kept(_))))
+}
+
+/// Whether the buffers' kept lists know the names of record `list`, after a write of it.
+fn known(spare: &mut FieldBuffers, list: usize) -> bool {
+    let mut fields = std::mem::take(spare).open(b"");
+    listed(&mut fields, list, &[0]);
+    let mut out = String::new();
+    let _ = fields.write_json(NumberReading::Exact, &mut out);
+    let known = kept(&fields);
+    *spare = fields.close();
+    known
+}
+
+/// Sources that take turns, their lists of one length, are all kept.
+#[test]
+fn lists_of_one_length_are_kept_side_by_side() {
+    let mut spare = FieldBuffers::new();
+    for round in 0..5 {
+        for names in [["host", "user"], ["addr", "port"], ["host", "port"]] {
+            let mut fields = std::mem::take(&mut spare).open(b"");
+            for name in names {
+                fields.field_copy(name, b"v", Hint::Text);
+            }
+            assert!(kept(&fields) || round < 4, "{names:?}");
+            let _ = fields.write_json(NumberReading::Exact, &mut String::new());
+            spare = fields.close();
+        }
+    }
+}
+
+/// The room a record's list of names keeps after some writes of it, `None` where it isn't kept.
+fn kept_room(fields: &Fields<'_>) -> Option<usize> {
+    let (names, lists) = fields.name_list();
+    for _ in 0..3 {
+        let _ = fields.write_json(NumberReading::Exact, &mut String::new());
+    }
+    lists.with(|lists| match lists?.look(names) {
+        Known::Kept(written) => Some(written.text.capacity()),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_kept_list_has_no_room_for_values_and_long_marks_arent_kept() {
+    let mut fields = Fields::new();
+    put(&mut fields, "a", "v".repeat(10_000_000), Hint::Text);
+    let room = kept_room(&fields.reused()).unwrap();
+    assert!(room < 100, "{room}");
+    // Marks whose elements hold no field leave their names behind.
+    let mut fields = Fields::new();
+    for _ in 0..200 {
+        again(&mut fields, &"n".repeat(1000));
+    }
+    put(&mut fields, "a", "v", Hint::Text);
+    assert_eq!(kept_room(&fields.reused()), None);
+}
+
+#[test]
+fn the_buffers_debug_shows_no_name_of_a_record_before() {
+    let mut fields = Fields::new();
+    fields.field_copy("someones_name", b"v", Hint::Text);
+    let fields = fields.reused();
+    assert!(kept_room(&fields).is_some());
+    let shown = format!("{:?}", fields.close());
+    assert!(!shown.contains("someones_name"), "{shown}");
+}
+
+/// A value that becomes the `#text` of an element that then repeats sits in three containers.
+#[test]
+fn a_json_value_that_becomes_text_in_a_list_counts_both_levels() {
+    let mut wrote = 0;
+    for inside in 120..=127 {
+        let mut fields = Fields::new();
+        let value = format!("{}{}", "[".repeat(inside), "]".repeat(inside));
+        put(&mut fields, "a", value.as_str(), Hint::Json);
+        put(&mut fields, "a.b", "v", Hint::Text);
+        again(&mut fields, "a");
+        put(&mut fields, "a.b", "w", Hint::Text);
+        let _ = held(&fields);
+        let mut out = String::new();
+        if fields.write_json(NumberReading::Exact, &mut out).is_ok() {
+            wrote += 1;
+            let read = serde_json::from_str::<serde_json::Value>(&out);
+            assert!(read.is_ok(), "{inside}: {read:?}");
+        }
+    }
+    assert_eq!(wrote, 5);
+}
+
+#[test]
+fn a_list_seen_again_is_kept_and_looked_for_less_after_a_run_of_misses() {
+    let mut spare = FieldBuffers::new();
+    let seen = [(); 4].map(|()| known(&mut spare, 0));
+    assert_eq!(seen, [false, false, false, true]);
+    let mut fields = std::mem::take(&mut spare).open(b"");
+    for i in 0..200 {
+        fields.clear();
+        fields.field_copy(&"n".repeat(i + 1), b"v", Hint::Text);
+        let _ = fields.write_json(NumberReading::Exact, &mut String::new());
+    }
+    spare = fields.close();
+    let writes = (1..200).find(|_| known(&mut spare, 0)).unwrap();
+    assert!((2..=128).contains(&writes), "{writes}");
 }
 
 #[test]

@@ -11,10 +11,10 @@
 use std::ops::Range;
 
 use grippo::windows::{self, Arg, Crt, PairCloses, powershell};
-use pyo3::types::{PyAnyMethods, PyModule, PyModuleMethods, PyString};
+use pyo3::types::{PyModule, PyModuleMethods, PyString};
 use pyo3::{Bound, PyAny, PyResult, Python, pyfunction, wrap_pyfunction};
 
-use super::{choice, row};
+use crate::arguments::{Row, named};
 use crate::errors::guarded;
 use crate::fields::readable;
 use crate::gil::detached_over;
@@ -28,11 +28,12 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(powershell_normalized, m)?)
 }
 
-const RULES: &[&str] = &["crt", "pair_closes"];
+/// Whether `""` closes a quoted run under each rule.
+const RULES: [(&str, bool); 2] = [("crt", false), ("pair_closes", true)];
 
 /// `(start, end)` spans as `str` indices.
 fn spans(text: &str, spans: &[Range<usize>]) -> Vec<(usize, usize)> {
-    let mut index = Indices::new(text);
+    let mut index = Indices::new(text.as_bytes());
     spans
         .iter()
         .map(|span| (index.of(span.start), index.of(span.end)))
@@ -45,12 +46,12 @@ fn arg_rows<'py>(
     text: &str,
     args: &[Arg<'_>],
 ) -> PyResult<Vec<Bound<'py, PyAny>>> {
-    let arg = row(py, "Arg")?;
-    let mut index = Indices::new(text);
+    static ARG: Row = Row::new("grippo._text_types", "Arg");
+    let mut index = Indices::new(text.as_bytes());
     args.iter()
         .map(|a| {
             let span = (index.of(a.span.start), index.of(a.span.end));
-            arg.call1((span, &*a.value))
+            ARG.of(py, (span, &*a.value))
         })
         .collect()
 }
@@ -63,7 +64,7 @@ fn arg_rows<'py>(
 #[pyo3(signature = (line, *, rule="crt"))]
 fn argv(line: &Bound<'_, PyString>, rule: &str) -> PyResult<Vec<(usize, usize)>> {
     guarded(|| {
-        let pair = choice("rule", rule, RULES)? == 1;
+        let pair = named(&RULES, "rule", rule)?;
         let hay = readable(line)?;
         let found: Vec<Range<usize>> = detached_over(line.py(), hay.len(), || {
             if pair {
@@ -86,7 +87,7 @@ fn normalized<'py>(
     rule: &str,
 ) -> PyResult<Vec<Bound<'py, PyAny>>> {
     guarded(|| {
-        let pair = choice("rule", rule, RULES)? == 1;
+        let pair = named(&RULES, "rule", rule)?;
         let hay = readable(line)?;
         let found: Vec<Arg<'_>> = detached_over(py, hay.len(), || {
             if pair {

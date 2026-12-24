@@ -6,7 +6,7 @@ XML documents to JSON records, mechanically: the same input always gives the sam
 | --- | --- | --- | --- |
 | `grippo::xml` | `xml` | `crates/grippo/src/sub/xml/xml/` | `XmlRecords` |
 
-Call it directly and hand the records to whatever reads JSON. To read one XML document as fields through the parse driver, in a chain such as `syslog > xml`, use [the `xml` parser](formats.md#xml-documents).
+Call it directly and hand the records to whatever reads JSON. To read one XML document as fields through the parse driver, in a chain such as `syslog > xml`, use [the `xml` parser](formats-data-reference.md#xml-documents).
 
 These calls read a document:
 
@@ -56,23 +56,23 @@ With `record: auto` the records are the elements named by the most frequent repe
 
 - An element path gives an array of its values, and a path ending `/@name` gives an attribute's string.
 - An entry clears when its parent element re-opens.
-- One element is carried at a time, so an element entry at or inside another's element is refused.
+- One element is carried at a time, so an element entry at or inside another's element is rejected.
 - `carry` and `single` take a slash path, `/feed/entry`, or a dotted one, `feed.entry`. A name holding `.` is quoted: `feed["a.b"]`.
 
-An attribute, element or text key named as the metadata key, `_xml` by default, is written with `_` before it, as many as it takes to match no other key of the record. So `<_xml>` is `__xml`, or `___xml` beside a real `__xml`, and the metadata keeps its own.
+No two keys of an object are the same. The metadata key, `_xml` by default, keeps its name, then an attribute does, then an element, then the text. Any other key of that name gets `_` before it, as many as it takes to match no other key. So `<_xml>` is `__xml`, or `___xml` beside a real `__xml`, and under `text_key: value` the text beside a `<value>` element is `_value`. Under `namespaces: expand` two prefixes of one namespace can give two attributes one key, which is then a list of their values, as a repeated element's is.
 
 A SOAP 1.1 or 1.2 envelope is unwrapped:
 
 - Records come from inside `Body`.
 - `Header` lands in `_xml.soap.header` of the first record only.
-- A `Fault` is `XmlError::SoapFault`, with `to_json()` giving its code, subcode, reason, node, role and detail.
+- A `Fault` is `XmlError::SoapFault`, with `to_json()` giving its code, subcode, reason, node, role and detail. Where you ask for the envelope or its `Body` as the record, with `record` or `xml::to_json`, the fault is part of that record.
 - Each config lists its own `envelopes`, SOAP 1.1 and 1.2 by default. A list given replaces them, so two configs in one process can unwrap different envelopes.
-- Serde and `XmlConfig::check` reject two envelopes for one root and a path that is empty or has an empty step, both `EnvelopeError`.
+- Serde and `XmlConfig::check` reject the same configs, each with an `EnvelopeError`: here, two envelopes for one root and a path that is empty or has an empty step.
 - `dialects: off` reads an envelope like any other document.
 
 ## Limits and errors
 
-A `<!DOCTYPE>` is rejected, so no declared entity is ever expanded. The predefined entities and character references decode. Malformed XML is an error, never a partial record. Plain text and CDATA outside the root element are ignored.
+A `<!DOCTYPE>` is rejected, so no declared entity is ever expanded. The predefined entities and character references decode. Malformed XML is an error, never a partial record. An attribute value holding a plain `<` or U+FFFF is read, though XML allows neither. Plain text and CDATA outside the root element are ignored.
 
 These caps hold by default:
 
@@ -90,9 +90,9 @@ These caps hold by default:
 - Text still waiting for its end counts as it is held, and so do the names and namespace declarations of the elements still open.
 - `detect_bytes` is where `record: auto` stops waiting for the split.
 
-A UTF-16 byte order mark or a declared encoding is decoded with `charset::Transcoder`, on encoding_rs. Bytes that don't decode are an error, never replaced.
+A UTF-16 byte order mark or a declared encoding is decoded with `charset::Transcoder`, on encoding_rs. Bytes that don't decode are `malformed`, never replaced.
 
-`XmlError::kind()` gives a stable label: `malformed`, `too_deep`, `record_too_large`, `too_many_attributes`, `doctype`, `encoding` or `soap_fault`. Map it to a status or a metric label. Don't match on the error's text.
+`XmlError::kind()` gives a stable label: `malformed`, `too_deep`, `record_too_large`, `too_many_attributes`, `doctype`, `encoding`, `soap_fault` or `finished`, a chunk fed after `finish`. Map it to a status or a metric label. Don't match on the error's text.
 
 A character reference is digits alone and names a character XML 1.1 allows: `&#x1;` reads, and `&#0;`, a surrogate, U+FFFE and U+FFFF are `malformed`. `is_xml_media_type` says whether a content type is XML: `application/xml`, `text/xml` or any `+xml` type.
 
@@ -111,7 +111,7 @@ A character reference is digits alone and names a character XML 1.1 allows: `&#x
 
 `XmlConfig` reads and writes with serde, `carry` in its order, and derives a JSON Schema under `schemars`. A `serde_json::Value` sorts object keys, so `carry` keeps its order through JSON or YAML text and loses it through a `Value`. Writing a config that wouldn't read back is an error:
 
-- a `record` or `carry` path with an empty step
+- a `record` or `carry` path that is empty or has an empty step
 - an empty `attr_prefix`
 - two element `carry` entries where one is at or inside the other
 - two envelopes for one root
@@ -143,7 +143,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The read walks the document once. An element no path wants is skipped by counting its tags, with no name, attribute or text read, and the walk stops once every path has its answer. `Paths` is `Send + Sync` and `Slots` is per-worker scratch. A read allocates nothing once `Slots` has grown to the set and to the most attributes and namespace declarations one tag of a document holds.
+The read goes through the document once. Where two steps of the set match one element, such as `a` and `a[@id="1"]`, it reads that element's content once for each. An element no path wants is skipped by counting its tags, with no name, attribute or text read, and the walk stops once every path has its answer. `Paths` is `Send + Sync` and `Slots` is per-worker scratch. A read allocates nothing once `Slots` has grown to the set and to the most attributes and namespace declarations one tag of a document holds, except for a namespace URI spelled with a reference.
 
 These path forms read a document:
 
@@ -160,7 +160,7 @@ These path forms read a document:
 - `XmlPath::parse_prefixed(text, &[("e", "urn:...")])` binds the prefixes a path uses, and `xml` is always bound.
 - A prefix in a path matches the URI the document binds, never the prefix the sender wrote.
 - An attribute with no prefix is in no namespace, and `xmlns` declarations are never attributes.
-- A name can't hold a `.`.
+- A name can't hold a `.`, and a path steps through 256 elements at most.
 
 A read gives one of these slots for each path:
 

@@ -42,6 +42,7 @@ The table shows the reading and the parts each input gives. A `-` in the Reading
 | `mongodb://m1:27017,m2:27018/?replicaSet=rs0` | Uri | scheme, path `/`, query, no host or port |
 | `http://example.com:80-/a` | Uri | no host or port, path `/a` |
 | `http://[fe80::1%25eth0]/a` | Uri | host `[fe80::1%25eth0]` |
+| `http://a@b@h:80/a` | Uri | no user info, host or port, path `/a` |
 | `http://example.com/admin/..%2F..%2Ffile` | Uri | path decoded to `/admin/../../file` |
 | `blob:chrome-extension://abcdef/1234` | Opaque | scheme only |
 | `http://h/a b` | Url | path `/a b` |
@@ -54,13 +55,13 @@ A quoted input ends in a space. The quotes aren't part of it.
 
 The `URI` reading follows these rules:
 
-- Every character is in RFC 2396's legal set or is non-ASCII and neither a control nor a space. A `%` needs two hex digits. The path takes no bracket but the query does.
-- The first colon before any `/`, `?` or `#` has a scheme name in front of it.
-- A bracket in the authority is legal only as a host's IPv6 literal.
-- The authority is server-based when its host is a hostname, a dotted IPv4 address (leading zeros allowed) or a bracketed IPv6 literal and its port is empty or digits no greater than `i32::MAX`, as Java's port is an `int`. Otherwise it's a registry authority, which has no host or port. User info is reported either way. A bracketed host with a port past `i32::MAX` fails both readings.
+- Every character is in RFC 2396's legal set or is non-ASCII and neither a control nor a space. A `%` needs two hex digits. The path takes no bracket but the query, the fragment and an opaque part do.
+- The first colon before any `/`, `?` or `#` has a scheme name in front of it and something other than a fragment after it. `//` can't end the text.
+- A bracket in the authority is legal only as a host's IPv6 literal. Its zone after a `%` is ASCII letters, digits, `_` and `.`.
+- The authority is server-based when it has at most one `@`, its host is a hostname, a dotted IPv4 address (leading zeros allowed) or a bracketed IPv6 literal and its port is empty or digits no greater than `i32::MAX`, as Java's port is an `int`. Otherwise it's a registry authority, which has no user info, host or port. A bracketed host with a port past `i32::MAX` fails both readings.
 - A scheme with a non-empty remainder that doesn't start with `/` is opaque: only the scheme and fragment are set.
 
-The `URL` fallback trims characters at or below a space off both ends. It needs one of the schemes `http`, `https`, `file`, `ftp`, `jar` or `mailto`. A bracketed host must be an IPv6 address and a port must be empty or digits no greater than `i32::MAX`. Any other non-empty host is taken as written.
+The `URL` fallback trims characters at or below a space off both ends. It needs one of the schemes `http`, `https`, `file`, `ftp`, `jar` or `mailto`. A bracketed host must be an IPv6 address, with any zone, and a port must be empty or a whole number from -1 to `i32::MAX`, a `+` allowed. Any other non-empty host is taken as written, where JDK 25 rejects one with a space, a control or any of ``"<>[]\^`{|}``. An authority with two `@` has no user info, host or port. What a `jar` URL holds isn't checked, and a `mailto` URL is split as the others are where Java gives it no host or fragment.
 
 The path is `Some("")` where an authority has no path and `None` where neither is there.
 
@@ -82,6 +83,6 @@ The table shows what each preset mode returns for one input.
 | `%FF` | U+FFFD | U+FFFD | U+FFFD |
 | `abc` | borrowed | borrowed | borrowed |
 
-`FORM` is `java.net.URLDecoder` with UTF-8 as JDK 25 reads it. JDK 17 and 21 parse the two digits with `Integer.parseInt`, which takes `%+5` as U+0005. `URI` is `java.net.URI`'s decoding getters. `LENIENT` never fails and leaves a bad escape as written. `Mode::new(plus, bad_escape, utf8)` builds any other mix, where `Utf8::Error` returns `PercentError::Utf8` with how many decoded bytes were UTF-8.
+`FORM` is `java.net.URLDecoder` with UTF-8 as JDK 25 reads it, but an encoded surrogate such as `%ED%A0%80` is three U+FFFD where Java writes one. JDK 17 and 21 parse the two digits with `Integer.parseInt`, which takes `%+5` as U+0005. `URI` is `java.net.URI`'s decoding getters. `LENIENT` never fails and leaves a bad escape as written. `Mode::new(plus, bad_escape, utf8)` builds any other mix, where `Utf8::Error` returns `PercentError::Utf8` with how many decoded bytes were UTF-8.
 
 See [domains](domain.md) to split a URI's host at its public suffix.

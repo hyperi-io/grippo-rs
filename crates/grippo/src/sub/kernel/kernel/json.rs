@@ -10,13 +10,14 @@
 //!
 //! The bytes are copied 16 at a time and the same 16 are tested for a `"`, a `\` or a byte below
 //! 0x20, so a string with nothing to escape is one pass that ends on the closing quote. A string
-//! of 8 to 15 bytes is two overlapping loads, and a shorter one a table lookup a byte. The first
-//! byte that needs an escape sends the rest down a cold path that reserves the worst case, 6
-//! bytes for each byte, once. Every store lands in room reserved first and no load reads past
-//! the end of the string.
+//! under 16 bytes is two or three loads, which may overlap. The first byte that needs an escape
+//! sends the rest down a cold path that reserves the worst case, 6 bytes for each byte, once.
+//! Every store lands in room reserved first and no load reads past the end of the string.
 //!
 //! The same loads report whether the string held a byte past ASCII, so a caller that needs UTF-8
 //! checks only a string that has one.
+
+use std::mem::DropGuard;
 
 use crate::sub::core::hex;
 
@@ -78,45 +79,57 @@ pub fn quote_str(out: &mut String, s: &str) {
 
 /// Appends `s` to `out` as a JSON string, quotes included. `false` where `s` isn't UTF-8, with
 /// `out` as it was.
+#[inline]
+pub fn quote_utf8(out: &mut String, s: &[u8]) -> bool {
+    utf8_or_cut(out, s, |out| quote::<true>(out, s))
+}
+
+/// Appends `"s":` to `out`, the key of an object's member, after a `,` where `comma` asks for one.
+/// `false` where `s` isn't UTF-8, with `out` as it was.
+#[inline]
+pub fn quote_key(out: &mut String, comma: bool, s: &[u8]) -> bool {
+    utf8_or_cut(out, s, |out| {
+        cfg_select! {
+            all(target_arch = "x86_64", target_feature = "sse2") => {
+                x86::put::<true, true, true>(out, comma, s)
+            }
+            _ => {
+                out.extend(comma.then_some(b','));
+                let high = portable::<true, true>(out, s);
+                out.push(b':');
+                high
+            }
+        }
+    })
+}
+
+/// Runs `put`, which appends `s` with ASCII around and inside it and tells whether `s` held a byte
+/// past ASCII. `false` where `s` isn't UTF-8, with `out` as it was.
 #[allow(
     unsafe_code,
     reason = "a string with no byte past ASCII is UTF-8 whole, and any other is checked"
 )]
 #[inline]
-pub fn quote_utf8(out: &mut String, s: &[u8]) -> bool {
-    /// Cuts the bytes back to `len` when dropped, unless disarmed with `None`.
-    struct Cut<'v> {
-        bytes: &'v mut Vec<u8>,
-        len: Option<usize>,
-    }
-    impl Drop for Cut<'_> {
-        fn drop(&mut self) {
-            if let Some(len) = self.len {
-                self.bytes.truncate(len);
-            }
-        }
-    }
+fn utf8_or_cut(out: &mut String, s: &[u8], put: impl FnOnce(&mut Vec<u8>) -> bool) -> bool {
     // SAFETY: `s` with ASCII escapes is UTF-8 when `s` is, and `cut` takes the bytes off again on
-    // any other outcome, an unwind out of `quote` included.
+    // any other outcome, an unwind out of `put` included.
     let bytes = unsafe { out.as_mut_vec() };
-    let len = Some(bytes.len());
-    let mut cut = Cut { bytes, len };
-    let utf8 = !quote::<true>(cut.bytes, s) || std::str::from_utf8(s).is_ok();
+    let len = bytes.len();
+    let mut cut = DropGuard::new(bytes, |bytes| bytes.truncate(len));
+    let utf8 = !put(&mut cut) || std::str::from_utf8(s).is_ok();
     if utf8 {
-        cut.len = None;
+        DropGuard::dismiss(cut);
     }
     utf8
 }
 
 #[inline]
 fn put<const NAMED_ESCAPES: bool, const QUOTED: bool>(out: &mut Vec<u8>, s: &[u8]) -> bool {
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    {
-        x86::put::<NAMED_ESCAPES, QUOTED>(out, s)
-    }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
-    {
-        portable::<NAMED_ESCAPES, QUOTED>(out, s)
+    cfg_select! {
+        all(target_arch = "x86_64", target_feature = "sse2") => {
+            x86::put::<NAMED_ESCAPES, QUOTED, false>(out, false, s)
+        }
+        _ => portable::<NAMED_ESCAPES, QUOTED>(out, s),
     }
 }
 
@@ -152,8 +165,9 @@ fn portable<const NAMED_ESCAPES: bool, const QUOTED: bool>(out: &mut Vec<u8>, s:
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod x86 {
     use std::arch::x86_64::{
-        __m128i, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_min_epu8, _mm_movemask_epi8, _mm_or_si128,
-        _mm_set_epi64x, _mm_set1_epi8, _mm_setzero_si128, _mm_storeu_si128,
+        __m128i, _mm_cmpeq_epi8, _mm_cvtsi64_si128, _mm_loadu_si128, _mm_min_epu8,
+        _mm_movemask_epi8, _mm_or_si128, _mm_set_epi64x, _mm_set1_epi8, _mm_setzero_si128,
+        _mm_storeu_si128,
     };
 
     use super::{hex, table};
@@ -217,10 +231,11 @@ mod x86 {
     )]
     #[inline]
     #[target_feature(enable = "sse2")]
-    unsafe fn first<const NAMED_ESCAPES: bool>(s: &[u8], dst: *mut u8) -> (usize, bool) {
+    unsafe fn first(s: &[u8], dst: *mut u8) -> (usize, bool) {
         let n = s.len();
         let src = s.as_ptr();
         // SAFETY: every load reads inside `s`, and every store lands in the `n` bytes at `dst`.
+        // Counted by `instr_json_write`'s `write` arms.
         unsafe {
             if n >= 16 {
                 let mut seen = _mm_setzero_si128();
@@ -264,17 +279,33 @@ mod x86 {
                 };
                 return (at, high(v));
             }
-            let letters = table::<NAMED_ESCAPES>();
-            let mut seen = 0_u8;
-            for i in 0..n {
-                let byte = *src.add(i);
-                if letters[usize::from(byte)] != 0 {
-                    return (i, seen >= 0x80);
+            // Under 8 bytes, one vector and how many of its lanes are filled. Of 1 to 3 bytes the
+            // first lane that stops is its byte's place in `s`.
+            let (word, lanes) = if n >= 4 {
+                let lo = src.cast::<u32>().read_unaligned();
+                let hi = src.add(n - 4).cast::<u32>().read_unaligned();
+                dst.cast::<u32>().write_unaligned(lo);
+                dst.add(n - 4).cast::<u32>().write_unaligned(hi);
+                (u64::from(hi) << 32 | u64::from(lo), 8)
+            } else if n > 0 {
+                let mut word = 0;
+                for (lane, place) in [0, n / 2, n - 1].into_iter().enumerate() {
+                    let byte = *src.add(place);
+                    *dst.add(place) = byte;
+                    word |= u64::from(byte) << (8 * lane);
                 }
-                seen |= byte;
-                *dst.add(i) = byte;
-            }
-            (n, seen >= 0x80)
+                (word, 3)
+            } else {
+                return (0, false);
+            };
+            let v = _mm_cvtsi64_si128(word.cast_signed());
+            let mask = stops(v) & ((1 << lanes) - 1);
+            let at = match mask.trailing_zeros() as usize {
+                32 => n,
+                k @ ..4 => k,
+                k => n + k - 8,
+            };
+            (at, high(v))
         }
     }
 
@@ -350,18 +381,20 @@ mod x86 {
         high(seen) || byte_seen >= 0x80
     }
 
-    /// Appends `s` to `out` as a JSON string, and tells whether it held a byte past ASCII.
+    /// Appends `s` to `out` as a JSON string, and tells whether it held a byte past ASCII. A `KEY`
+    /// has a `:` after it, and a `,` before it where `comma` asks for one.
     #[allow(
         unsafe_code,
         reason = "a #[target_feature] function is called only where its feature is compiled in"
     )]
     #[inline]
-    pub(super) fn put<const NAMED_ESCAPES: bool, const QUOTED: bool>(
+    pub(super) fn put<const NAMED_ESCAPES: bool, const QUOTED: bool, const KEY: bool>(
         out: &mut Vec<u8>,
+        comma: bool,
         s: &[u8],
     ) -> bool {
         // SAFETY: SSE2 is part of x86-64, so every CPU this binary runs on has it.
-        unsafe { put_sse2::<NAMED_ESCAPES, QUOTED>(out, s) }
+        unsafe { put_sse2::<NAMED_ESCAPES, QUOTED, KEY>(out, comma, s) }
     }
 
     #[allow(
@@ -370,34 +403,49 @@ mod x86 {
     )]
     #[inline]
     #[target_feature(enable = "sse2")]
-    fn put_sse2<const NAMED_ESCAPES: bool, const QUOTED: bool>(
+    fn put_sse2<const NAMED_ESCAPES: bool, const QUOTED: bool, const KEY: bool>(
         out: &mut Vec<u8>,
+        comma: bool,
         s: &[u8],
     ) -> bool {
+        const { assert!(!KEY || QUOTED) }
         let n = s.len();
         let quote = usize::from(QUOTED);
-        out.reserve(n + 2);
-        let len = out.len();
-        // SAFETY: `n + 2` bytes are reserved after `len`. The opening quote is one, `first`
-        // writes `n` after it and the closing quote is the last.
+        let around = if KEY { 4 } else { 2 };
+        out.reserve(n + around);
+        let mut len = out.len();
+        // SAFETY: `n + around` bytes are reserved after `len`. A comma is one, the opening quote
+        // the next, `first` writes `n` after it, then the closing quote and a colon. Counted by
+        // `instr_json_write`'s `write` arms.
         let (at, high) = unsafe {
+            if KEY {
+                *out.as_mut_ptr().add(len) = b',';
+                len += usize::from(comma);
+            }
             let base = out.as_mut_ptr().add(len);
             if QUOTED {
                 *base = b'"';
             }
-            let (at, high) = first::<NAMED_ESCAPES>(s, base.add(quote));
+            let (at, high) = first(s, base.add(quote));
             if at == n {
                 if QUOTED {
                     *base.add(n + 1) = b'"';
                 }
-                out.set_len(len + n + 2 * quote);
+                if KEY {
+                    *base.add(n + 2) = b':';
+                }
+                out.set_len(len + n + 2 * quote + usize::from(KEY));
                 return high;
             }
             // The bytes before the first escape are written and are the only ones kept.
             out.set_len(len + quote + at);
             (at, high)
         };
-        rest::<NAMED_ESCAPES, QUOTED>(out, &s[at..]) || high
+        let high = rest::<NAMED_ESCAPES, QUOTED>(out, &s[at..]) || high;
+        if KEY {
+            out.push(b':');
+        }
+        high
     }
 }
 
@@ -405,7 +453,7 @@ mod x86 {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{escape, portable, quote, quote_str, quote_utf8};
+    use super::{escape, portable, quote, quote_key, quote_str, quote_utf8};
 
     /// A path that writes a string into a buffer.
     type Put = fn(&mut Vec<u8>, &[u8]) -> bool;
@@ -466,6 +514,19 @@ mod tests {
                     assert_eq!(got, want, "{path} named={named} quoted={quoted}, {context}");
                 }
             }
+        }
+        for comma in [true, false] {
+            let mut got = String::from("{");
+            let wrote = quote_key(&mut got, comma, s);
+            let mut want = b"{,".to_vec();
+            want.truncate(1 + usize::from(comma));
+            want.extend_from_slice(&reference(s, true, true));
+            want.push(b':');
+            if std::str::from_utf8(s).is_err() {
+                want.truncate(1);
+            }
+            assert_eq!(wrote, want.len() > 1, "key, {context}");
+            assert_eq!(got.as_bytes(), want, "key, {context}");
         }
     }
 

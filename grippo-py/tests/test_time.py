@@ -1,6 +1,6 @@
 #  Project:   grippo
 #  File:      grippo-py/tests/test_time.py
-#  Purpose:   grippo.time, number, cost and fp against independent readers and tables
+#  Purpose:   grippo.time, number, cost, fp and score against independent readers and tables
 #  Language:  Python
 #
 #  License:   Apache-2.0
@@ -16,16 +16,19 @@ and false-positive tables are read from the TSV files the Rust crate embeds.
 import datetime as dt
 import email.utils
 import functools
+import math
 import platform
 import re
 import struct
 import zoneinfo
 from pathlib import Path
+from types import MappingProxyType, SimpleNamespace
+from typing import Any
 
 import grippo
 import pytest
 from _corpus import CORPUS, REPO, committed_files
-from grippo import cost, fp, number
+from grippo import FIELDS, cost, fp, number, score
 from grippo import time as gt
 from grippo._grippo import _detached_calls
 
@@ -465,6 +468,12 @@ def test_a_number_reads_as_a_count_and_as_its_digits() -> None:
     assert reader.read(1_700_000_000_123).ns == 1_700_000_000_123_000_000
     with pytest.raises(gt.TimeError):
         gt.parse_value(gt.TimeFormat.iso(), 20261130)
+    # Past 64 bits a count keeps its last digit.
+    nanos, late = gt.TimeFormat.epoch("nanos"), 10**20 + 1
+    assert gt.parse(nanos, late).ns == gt.parse(nanos, str(late)).ns == late
+    assert gt.parse_any([nanos], -late).ns == -late
+    assert gt.TimeReader([nanos]).read(late).ns == late
+    assert gt.TimeReader([nanos]).read_many([late])[0].ns == late
 
 
 def test_parse_any_takes_the_first_format_that_reads() -> None:
@@ -549,6 +558,19 @@ def test_a_stamp_takes_the_zone_the_nearest_scope_names() -> None:
         assert (stamp.ns, stamp.zone_from) == (ns, source)
     batch = reader.read_many([text], zone=SYDNEY)[0]
     assert (batch.ns, batch.zone_from) == (local(text, SYDNEY, 0), "batch")
+    # A `Zone` is the zone it holds, with no name to look up again.
+    named = gt.TimeReader([fmt], names=gt.ZoneNames(aliases={"UTC": "+05:00"}))
+    for zone, hours in [
+        (gt.Zone("EST5EDT,M3.2.0,M11.1.0"), -4),
+        (gt.Zone("UTC"), 0),
+        (dt.timezone(dt.timedelta(hours=3)), 3),
+        ("UTC", 5),
+    ]:
+        for one, source in [
+            (named.read(text, zone=zone), "record"),
+            (named.read_many([text], zone=zone)[0], "batch"),
+        ]:
+            assert (one.effective, one.zone_from) == (dt.timedelta(hours=hours), source)
     bare = gt.TimeReader([fmt]).read(text)
     assert (bare.ns, bare.zone_from) == (civil_ns(text), "fallback")
     named = gt.TimeReader([gt.TimeFormat.iso()], zone=NEW_YORK).read(
@@ -622,6 +644,11 @@ def test_zone_reads_every_form_of_zone() -> None:
 def test_zone_names_read_aliases_abbreviations_and_windows_names() -> None:
     names = gt.ZoneNames(aliases={"edt": "America/New_York"}, windows=True)
     assert names.zone("EDT").name == "America/New_York"
+    # An alias may stand for a Windows name, and the aliases may be any mapping.
+    aliases = MappingProxyType({"SYD": "AUS Eastern Standard Time"})
+    assert gt.ZoneNames(aliases=aliases, windows=True).zone("SYD").name is not None
+    with pytest.raises(gt.ZoneError):
+        gt.ZoneNames(aliases=aliases)
     with pytest.raises(gt.ZoneError):
         gt.ZoneNames().zone("EDT")
     assert gt.ZoneNames().abbreviation("CET").offset_at(
@@ -671,6 +698,36 @@ def _reads(names: gt.ZoneNames, text: str) -> bool:
     except gt.ZoneError:
         return False
     return True
+
+
+class Odd(dt.datetime):
+    """A datetime whose offset and microsecond the C code never checked."""
+
+    offset: Any = dt.timedelta(0)
+    microsecond: Any = 0
+
+    def utcoffset(self) -> Any:
+        return self.offset
+
+
+@pytest.mark.parametrize("micros", [1, 500_000, 999_999, -1, -3_600_000_001])
+def test_an_offset_of_part_of_a_second_moves_the_instant(micros: int) -> None:
+    zone = dt.timezone(dt.timedelta(microseconds=micros))
+    at = dt.datetime(2026, 1, 1, 12, tzinfo=zone)
+    want = (at - dt.datetime(1970, 1, 1, tzinfo=UTC)) // dt.timedelta(microseconds=1)
+    assert gt.render(at, gt.RenderFormat.epoch_nanos()) == str(want * 1_000)
+    # A `Zone` holds whole seconds alone.
+    with pytest.raises(ValueError, match="whole seconds"):
+        gt.Zone(zone)
+
+
+def test_a_part_out_of_range_is_a_value_error() -> None:
+    # Each wraps to one in range in the integer it is turned into.
+    wide = SimpleNamespace(days=2**60, seconds=0, microseconds=0)
+    for part, value in [("offset", wide), ("microsecond", 4_294_968)]:
+        at = type("At", (Odd,), {part: value})(2026, 1, 1, tzinfo=UTC)
+        with pytest.raises(ValueError, match="either side of UTC|range"):
+            gt.render(at, gt.RenderFormat.epoch_nanos())
 
 
 # ---- Stamp and render ----
@@ -914,7 +971,7 @@ def test_number_arguments_are_checked() -> None:
         number.from_hint(1, "int")  # type: ignore[arg-type]
 
 
-# ---- cost and fp, against the tables the crate embeds ----
+# ---- cost, fp and score, against the tables the crate embeds ----
 
 
 def f32(text: str) -> float:
@@ -927,6 +984,25 @@ def table(path: Path) -> list[list[str]]:
         for line in path.read_text(encoding="utf-8").splitlines()[1:]
         if line
     ]
+
+
+def test_the_score_table_reads_as_the_file_writes_it() -> None:
+    rows = table(CORE / "score" / "marks.tsv")
+    assert len(rows) == len(score.all())
+    for (job, readers, got), row in zip(score.all(), rows, strict=True):
+        marks = [None if cell == "-" else int(cell) for cell in row[2:]]
+        assert [job, " ".join(readers)] == row[:2]
+        assert [got.common, got.faster, got.small] == marks
+        held = [mark for mark in marks if mark is not None]
+        assert got.overall == math.floor(sum(held) / len(held) + 0.5)
+        assert got.passes in (None, got.overall >= score.PASS, False)
+        assert all(score.of(name) == got for name in readers)
+        assert ("not counted" in str(got)) is (None in marks)
+    for name, field in FIELDS.items():
+        assert field.score == score.of(f"field.{name}")
+        assert (field.score is None) is (name == "SEMVER")
+    assert score.FLOOR.passes is False
+    assert score.of("field.NO_SUCH_FIELD") is None
 
 
 def test_the_fp_table_reads_as_the_files_write_it() -> None:

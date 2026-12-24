@@ -22,34 +22,20 @@
     reason = "a benchmark group lives for its benches"
 )]
 
+#[path = "common/sinks.rs"]
+mod sinks;
+
 use std::hint::black_box;
 use std::sync::Arc;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use grippo::format::Formats;
-use grippo::parse::{
-    FieldSink, FieldValue, ParsePlan, ParseStatus, Parsed, Parser, Resolve, SinkMark,
-};
+use grippo::parse::{ParsePlan, ParseStatus, Parsed, Parser, Resolve};
+use sinks::Count;
 
 /// The stock parser named `name`.
 fn stock(name: &str) -> Arc<dyn Parser> {
     Formats::stock().resolve(name, None).unwrap()
-}
-
-/// Counts field bytes so no arm pays for storing them.
-#[derive(Default)]
-struct Count(usize);
-
-impl<'a> FieldSink<'a> for Count {
-    fn field(&mut self, _name: &str, value: FieldValue<'a>) {
-        self.0 += value.bytes.len();
-    }
-    fn push_prefix(&mut self, _prefix: &str) {}
-    fn pop_prefix(&mut self) {}
-    fn mark(&self) -> SinkMark {
-        SinkMark(0)
-    }
-    fn rollback(&mut self, _mark: SinkMark) {}
 }
 
 /// One line of each format, with the stock parser that reads it.
@@ -158,15 +144,7 @@ fn chain(
         total += outcome.layers();
     }
     assert_eq!(total, layers, "{text}");
-    g.bench_function(name, |b| {
-        b.iter(|| {
-            let mut out = Count::default();
-            for line in lines {
-                black_box(plan.parse_with(black_box(line), &mut scratch, &mut out));
-            }
-            black_box(out.0)
-        });
-    });
+    passes(g, registry, name, text, lines);
 }
 
 fn bench(c: &mut Criterion) {
@@ -272,6 +250,7 @@ fn nested(c: &mut Criterion, registry: &Formats) {
     g.finish();
 
     let line = [JSON_EVENT.as_bytes()];
+    // Found before the clock starts, so the bare arm is a floor: a driver finds the value.
     let start = JSON_EVENT.find("CEF:").unwrap();
     let end = start + JSON_EVENT[start..].find('"').unwrap();
     let event = &line[0][start..end];

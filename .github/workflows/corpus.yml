@@ -13,6 +13,7 @@ on:
   pull_request:
     paths:
       - "crates/grippo-bench/benches/instr/fixtures/**"
+      - "crates/grippo-testkit/hits.toml"
       - "scripts/corpus_fetch.py"
       - ".github/workflows/corpus.yml"
   workflow_dispatch:
@@ -71,5 +72,7 @@ jobs:
         uses: hyperi-io/hyperi-ci/.github/actions/setup-nextest@main # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
       - name: Every test, the local tier included
         run: cargo nextest run --workspace --all-features
+      - name: The default build and the one with no feature
+        run: cargo nextest run -p grippo && cargo nextest run -p grippo --no-default-features
       - name: Doc tests, which nextest doesn't run
         run: cargo test --workspace --doc --all-features

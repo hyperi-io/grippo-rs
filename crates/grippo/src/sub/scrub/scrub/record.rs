@@ -16,16 +16,17 @@
 
 use std::cell::RefCell;
 #[cfg(feature = "parse")]
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 
+use crate::sub::core::lease::recycle;
 #[cfg(feature = "parse")]
 use crate::sub::scrub::parse::{Fields, Hint};
 #[cfg(feature = "parse")]
 use crate::sub::scrub::path::keys;
 #[cfg(feature = "parse")]
 use crate::sub::scrub::record::{FirstRead, LayerCache, LayerPlan};
-use crate::sub::scrub::record::{Json, KeyVisit, Kind, Miss, Name, NameKeys, Walk, Walked};
+use crate::sub::scrub::record::{Json, KeyVisit, Miss, Name, NameKeys, Walk};
 #[cfg(feature = "parse")]
 use crate::sub::scrub::record::{NamesAfter, Spot};
 #[cfg(feature = "xml")]
@@ -37,8 +38,9 @@ use crate::xml::Keyed;
 use super::Names;
 use super::closed::{self, Unread};
 use super::field;
+use super::held::{json_events, splice};
 use super::logfp::{Unit, UnitOf};
-use super::walk::{Event, Indexed, Malformed, RecordValues, recycle, value_kind};
+use super::walk::{Event, Indexed, Malformed, RecordValues, value_kind};
 use super::written::Written;
 use super::{Report, Scrub, ScrubScratch, Scrubber, SecretName};
 
@@ -83,7 +85,9 @@ impl Scrubber {
     /// redacted only under a credential field name, a list or object under
     /// one goes whole, a list element `[name, value]` naming a credential is
     /// a pair, and in a list the item after a flag naming a credential, as
-    /// `--password` does, is read under that name.
+    /// `--password` does, is read under that name. A string that is one JSON
+    /// object or array is read as that object or array, through 2 such
+    /// strings, and `masked` gets the string with everything in it replaced.
     ///
     /// A key the record can write text in, a JSON key or the attribute a
     /// keyed rule names an XML element by, goes through the text and PII
@@ -188,14 +192,14 @@ impl Scrubber {
         scratch.unit_names = unit;
         let done = if mixed {
             let events = std::mem::take(events).into_iter().enumerate();
-            let events = events.map(|(i, e)| e.indexed(i)).collect();
+            let events = events.map(|(i, e)| e.moved(|at| (i, at))).collect();
             self.scrub_joined_record(record, events, fixed, scratch, report, masked)
         } else {
             self.counted(scratch, report, |scratch, report| {
                 if fixed == Fixed::Refuse && self.fixed_names_mask(scratch, report) {
                     return Err(Miss::Malformed);
                 }
-                let read = RecordValues(record);
+                let read = RecordValues(record, |_| None);
                 self.scrub_events(events, &read, scratch, report, |at, out, _| {
                     masked(at, out);
                 })
@@ -219,19 +223,16 @@ impl Scrubber {
         let read = self.events_read(events);
         let reads = |i: usize| read.as_ref().is_none_or(|read| read[i]);
         let keys = events.iter().enumerate().filter(|&(i, _)| reads(i));
-        keys.filter_map(|(_, e)| e.valued_key()).any(|key| {
-            let key = key.as_bytes();
-            let mut unit = Unit::new(UnitOf::Sensitive, key);
-            self.scrub_secrets(
-                key,
-                SecretName::default(),
-                scratch,
-                &mut probe,
-                &mut Written::default(),
-                &mut unit,
-            )
+        keys.filter_map(|(_, e)| e.valued_key())
+            .any(|key| self.is_secret_key(key.as_bytes(), scratch, &mut probe))
+    }
+
+    /// Whether the secret layer changes `key`, its finds put in `probe`.
+    fn is_secret_key(&self, key: &[u8], scratch: &mut ScrubScratch, probe: &mut Report) -> bool {
+        let mut unit = Unit::new(UnitOf::Sensitive, key);
+        let (name, mut written) = (SecretName::default(), Written::default());
+        self.scrub_secrets(key, name, scratch, probe, &mut written, &mut unit)
             .is_some()
-        })
     }
 
     /// As [`Scrubber::key_holds_secret`], for the keys `record`'s walk
@@ -247,17 +248,7 @@ impl Scrubber {
             if !found {
                 let probe = probe.get_or_insert_with(|| self.report());
                 let key = key.as_bytes();
-                let mut unit = Unit::new(UnitOf::Sensitive, key);
-                found = self
-                    .scrub_secrets(
-                        key,
-                        SecretName::default(),
-                        scratch,
-                        probe,
-                        &mut Written::default(),
-                        &mut unit,
-                    )
-                    .is_some()
+                found = self.is_secret_key(key, scratch, probe)
                     || self.mask_name(key, scratch, probe).is_some();
             }
         });
@@ -276,7 +267,7 @@ impl Scrubber {
         report: &mut Report,
         mut masked: impl FnMut(R::At, Vec<u8>),
     ) -> Result<(), Miss> {
-        let values = Indexed(RecordValues(record));
+        let values = Indexed(RecordValues(record, |_| None));
         self.counted(scratch, report, |scratch, report| {
             if fixed == Fixed::Refuse && self.fixed_names_mask(scratch, report) {
                 return Err(Miss::Malformed);
@@ -319,12 +310,12 @@ impl Scrubber {
     ///
     /// A record that doesn't parse, whose key holds a secret, or with two
     /// keys of an object that would read the same masked, fails closed.
-    /// Every string, number and bare word the bytes let the scan delimit is
-    /// masked, keys included, and only the delimiters and white space stay.
-    /// A string that never closes, or a record with no token, makes the
-    /// whole record the mask. Each mask is counted as
-    /// [`super::FindKind::Malformed`] on the credential-field row, at least
-    /// one for every rejected record, and nothing else of it is counted. The
+    /// Every key and value of one that parses is masked, each key after the
+    /// first numbered so none hides another, and only the delimiters and
+    /// white space stay. One that doesn't becomes `{"M":"M"}`, `["M"]` or
+    /// `"M"`, `M` the mask, by the byte it starts with. Each value and key
+    /// masked is counted as [`super::FindKind::Malformed`] on the
+    /// credential-field row, and nothing else of the record is counted. The
     /// original bytes are never returned. Under
     /// [`Redaction::Observe`](super::Redaction::Observe) the count is made and
     /// the bytes are left alone.
@@ -364,13 +355,12 @@ impl Scrubber {
         }
     }
 
-    /// A record that didn't read, or couldn't be written back, masked by the
-    /// scan `unread` names: see [`Scrubber::scrub_json_with`]. `true` when
-    /// `out` holds the masked record, `false` under observe. The scan writes
-    /// at least one mask, so every rejected record is counted.
+    /// A record that didn't read, or couldn't be written back, masked as the
+    /// kind `unread` names: see [`closed::mask`]. `true` when `out` holds the
+    /// masked record, `false` under observe and for a record masked already.
     #[cold]
     #[inline(never)]
-    fn fail_closed(
+    pub(super) fn fail_closed(
         &self,
         unread: Unread,
         bytes: &[u8],
@@ -378,8 +368,10 @@ impl Scrubber {
         out: &mut Vec<u8>,
     ) -> bool {
         self.own(report);
-        let mut masked = Vec::new();
-        let n = closed::mask(unread, bytes, self.pair_token.as_bytes(), &mut masked);
+        let (masked, n) = closed::mask(unread, bytes, &self.pair_token);
+        if masked == bytes {
+            return false;
+        }
         report.add_n(self.compiled().rules.len(), super::FindKind::Malformed, n);
         if self.redactor.observes() {
             return false;
@@ -397,29 +389,10 @@ impl Scrubber {
         report: &mut Report,
         out: &mut Vec<u8>,
     ) -> Result<bool, Miss> {
-        let record = Json::new(json);
-        let mut edits: Vec<(&str, Vec<u8>)> = Vec::new();
+        let mut edits = Vec::new();
         // The walk's buffers live in the scratch, so its walk allocates nothing.
         let mut events: Vec<Event<'_, &str>> = recycle(std::mem::take(&mut scratch.events));
-        // The events of the lists and objects still open.
-        let mut opened = std::mem::take(&mut scratch.stack);
-        opened.clear();
-        let walked = record.walk_once_in(&mut scratch.json, |step| match step {
-            Walked::Value(n) => {
-                if let Kind::List | Kind::Map = n.kind {
-                    opened.push(events.len());
-                }
-                let key_at = n.key_at();
-                events.push(Event::new(n.depth, n.key, value_kind(n.kind), n.at).placed(key_at));
-            }
-            // The root object's close finds none open: it has no event.
-            Walked::Closed(at) => {
-                if let Some(i) = opened.pop() {
-                    events[i].set_pos(at);
-                }
-            }
-        });
-        scratch.stack = opened;
+        let walked = json_events(json, &mut scratch.json, &mut scratch.stack, &mut events);
         // Every name and value is a piece of the record, so one scan of it tells
         // whether any of them can need an escape, a colour sequence or another script.
         scratch
@@ -428,11 +401,13 @@ impl Scrubber {
         let scrubbed = walked.and_then(|()| {
             self.scrub_events(
                 &mut events,
-                &RecordValues(record),
+                &RecordValues(Json::new(json), Some),
                 scratch,
                 report,
-                |at, out, _| {
-                    edits.push((at, out));
+                |at, out, part| {
+                    if let Some(span) = json.subslice_range(at.as_bytes()) {
+                        edits.push((span.into(), out, part));
+                    }
                 },
             )
             .map_err(|Malformed| Miss::Malformed)
@@ -443,9 +418,7 @@ impl Scrubber {
         if edits.is_empty() {
             return Ok(false);
         }
-        out.clear();
-        out.reserve(json.len() + 32 * edits.len());
-        record.splice_strings(&edits, out)?;
+        splice(json, edits, out);
         Ok(true)
     }
 
@@ -454,11 +427,10 @@ impl Scrubber {
     /// place and every other byte as it was. [`Xml::splice_text`] says how an
     /// element with child elements is replaced.
     ///
-    /// A document a walk doesn't read, UTF-8 well-formed XML, fails closed as
-    /// a JSON record does in [`Scrubber::scrub_json_with`]. Every name,
-    /// attribute value and run of text is masked, and only markup's `<`, `>`,
-    /// `/` and `=`, a value's quotes and the white space between them stay. A
-    /// value that never closes, or a document with no token, is the mask whole.
+    /// A document a walk doesn't read, UTF-8 well-formed XML, or that can't
+    /// be written back, as one whose element's name is masked can't, fails
+    /// closed: it becomes `<redacted>M</redacted>`, `M` the mask, counted as
+    /// [`super::FindKind::Malformed`] once.
     #[cfg(feature = "xml")]
     pub fn scrub_xml_with(
         &self,
@@ -667,15 +639,14 @@ impl Scrubber {
             self.keep_scoped_paths(&mut held, &names, &mut scratch.keys);
         } else {
             for name in names.iter() {
-                self.keep_fixed(
-                    &mut held,
-                    Name::Path(name.as_bytes()),
-                    None,
-                    &mut scratch.keys,
-                );
+                let name = Name::Path(name.as_bytes());
+                self.keep_fixed(&mut held, name, None, &mut scratch.keys);
             }
         }
-        if self.names_hold_secret_counted(held, scratch, report) {
+        let mut observed = Vec::new();
+        let secret = self.names_hold_secret(held, scratch, &mut observed);
+        self.count_observed(observed, report);
+        if secret {
             return Err(Miss::Malformed);
         }
         let renames = self.counted_renames(&names, scratch, report)?;
@@ -733,18 +704,34 @@ impl Scrubber {
         }
         // The failed scrub's finds aren't counted.
         let mut probe = self.report();
+        // Two names masked alike would read as one field.
+        let mut taken: HashSet<String> = fields.iter().map(|(name, _)| name.to_owned()).collect();
+        let mask = self.pair_token.as_bytes();
+        let mut changed = fields.iter().any(|(_, value)| *value.bytes != *mask);
+        let mut n = 1;
         fields.rename_each(|_, name| {
-            if self.path_holds_secret(name, scratch) {
-                Some(self.pair_token.clone())
+            let masked = if self.path_holds_secret(name, scratch) {
+                self.pair_token.clone()
             } else {
-                self.masked_path(name, scratch, &mut probe)
+                self.masked_path(name, scratch, &mut probe)?
+            };
+            let mut distinct = masked.clone();
+            while !taken.insert(distinct.clone()) {
+                n += 1;
+                let quoted = masked.strip_suffix("\"]");
+                distinct =
+                    quoted.map_or_else(|| format!("{masked}_{n}"), |key| format!("{key}_{n}\"]"));
             }
+            changed = true;
+            Some(distinct)
         });
         for i in 0..fields.len() {
-            fields.set(i, self.pair_token.as_bytes(), Hint::Text);
+            fields.set(i, mask, Hint::Text);
         }
-        report.set_changed();
-        true
+        if changed {
+            report.set_changed();
+        }
+        changed
     }
 
     /// Counts each key of `names`, the fields' names once their values are

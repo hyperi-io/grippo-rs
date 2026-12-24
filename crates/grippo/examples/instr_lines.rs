@@ -8,7 +8,8 @@
 
 //! The JSON lines `cargo bench --bench lines` reads, one line an iteration,
 //! through the `ndjson` parser into a counting sink: `flat-N` and `nested-N`
-//! for lines of N bytes, `measures` for the metrics lines, and `cut` for the
+//! for lines of N bytes (87 for `flat-64`, what its members take with no
+//! message), `measures` for the metrics lines, and `cut` for the
 //! nested 256-byte lines cut to 192 bytes, which fail to parse.
 //!
 //! `cut-sonic` and `nested-256-sonic` read the cut and whole lines with
@@ -74,8 +75,14 @@ fn arm(name: &'static str) -> Arm {
         let (lines, parse) = lines(name.trim_start_matches("depth-"));
         let ndjson = Ndjson::new();
         let alone = name.ends_with("-sonic");
-        for line in lines.iter().filter(|_| !depth) {
-            let got = if alone {
+        // A depth check that always says yes would clear these lines alone.
+        let deep = "[".repeat(MAX_DEPTH + 1);
+        assert!(!depth_within(deep.as_bytes(), MAX_DEPTH), "{name}");
+        for line in &lines {
+            let got = if depth {
+                assert!(depth_within(line.as_bytes(), MAX_DEPTH), "{name}: {line}");
+                parse
+            } else if alone {
                 sonic(line.as_bytes())
             } else {
                 ndjson

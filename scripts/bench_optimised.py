@@ -24,6 +24,8 @@ repeats. --control builds the tree twice and reads the second against the first.
 against REV: a build in another directory moves the counts with no code change.
 A row past the 2% gate exits 1. A static-string arm can pass it from rodata
 alignment alone, so read such a row's `--top` listing before blaming the code.
+--side adds each build's cycles and the loads that waited on a store, which cost
+cycles and no instructions.
 
     scripts/bench_optimised.py instr_lines --instructions --control \\
         --features format-ndjson,json
@@ -34,13 +36,14 @@ The quiet bench host builds and counts in one job, pinned to a core. A build hos
 no ga/beta ref, so give --base a SHA from the branch's own history, such as
 `git merge-base HEAD ga/beta`, because the sync ships only that history:
 
-    hyperi-ai remote run --quiet -- scripts/bench_optimised.py instr_time \\
+    hyperi-ai remote run --bench -- scripts/bench_optimised.py instr_time \\
         --instructions --features time-tz --base BASE_SHA --pin 0
 """
 
 import argparse
 import contextlib
 import copy
+import functools
 import json
 import os
 import platform
@@ -75,8 +78,12 @@ PROBE_N = 100
 MIN_N = 100
 INSTRUCTIONS_N = 100_000
 MAX_N = 100_000_000
-# What `--side` counts beside instructions, for the first build only.
+# What `--side` counts beside instructions, for each build.
 SIDE_EVENTS = ("cycles:u", "branch-misses:u")
+# Loads held until the narrower stores they read back retire. Intel cores count them.
+HELD_LOADS = "ld_blocks.store_forward:u"
+# Cycles a held load costs, from Intel's top-down analysis of `Store_Fwd_Blk`.
+HELD_CYCLES = 13
 # A function line of callgrind_annotate: the cost, then the name after an optional percentage.
 ANNOTATED = re.compile(r"^\s*([\d,]+)\s+(?:\(\s*[\d.]+%\)\s+)?(\S.*)$")
 # Valgrind appends the hash of a Rust symbol, which differs between two builds.
@@ -254,11 +261,8 @@ def build_pair(name: str, features: str, rev: str) -> Generator[tuple[Path, Path
             print(f"left behind: {held}, see `git worktree list`", file=sys.stderr)
 
 
-def counts(
-    exe: Path, mode: str, n: int, pin: str, events: tuple[str, ...], *, tcache: int
-) -> dict[str, int]:
-    """The `events` that `exe MODE N` counts, from one `perf stat` run."""
-    cmd = ["perf", "stat", "-x,", "-e", ",".join(events), "--", str(exe), mode, str(n)]
+def pinned(cmd: list[str], pin: str, env: dict[str, str]) -> str:
+    """What `cmd` prints on stderr, run on the CPU `pin` when one is given."""
     if pin:
         cmd = ["taskset", "-c", pin, *cmd]
     done = subprocess.run(
@@ -267,25 +271,43 @@ def counts(
         capture_output=True,
         encoding="utf-8",
         errors="replace",
-        env=measured_env(tcache),
+        env=env,
     )
     if done.returncode:
         sys.exit(f"{' '.join(cmd)} failed:\n{done.stderr}")
-    # A hybrid CPU reports one line a core type, such as `cpu_core/instructions/u`,
-    # and the type the run wasn't on is `<not counted>`, so the lines add. A run
-    # that moved between types has each line scaled up from part of the run.
-    total = dict.fromkeys(events, 0)
-    for line in done.stderr.splitlines():
+    return done.stderr
+
+
+def counts(
+    exe: Path, mode: str, n: int, pin: str, events: tuple[str, ...], *, tcache: int
+) -> dict[str, int]:
+    """The `events` that `exe MODE N` counts, from one `perf stat` run."""
+    cmd = ["perf", "stat", "-x,", "-e", ",".join(events), "--", str(exe), mode, str(n)]
+    return perf_counts(pinned(cmd, pin, measured_env(tcache)), events)
+
+
+def perf_counts(printed: str, events: tuple[str, ...]) -> dict[str, int]:
+    """The count of each of `events` in what `perf stat -x,` printed.
+
+    A hybrid CPU reports one line a core type, such as `cpu_core/instructions/u`, and
+    the type the run wasn't on is `<not counted>`, so the lines add. A run that moved
+    between types has each line scaled up from part of the run, and stops here.
+    """
+    total: dict[str, int] = {}
+    for line in printed.splitlines():
         cells = line.split(",")
-        if len(cells) > 4 and cells[0].isdigit() and float(cells[4] or 100) < 100:
+        if len(cells) < 3 or not cells[0].replace(".", "", 1).isdigit():
+            continue
+        if len(cells) > 4 and float(cells[4] or 100) < 100:
             sys.exit(f"perf scaled a count, so pin the run with --pin:\n{line}")
-        if len(cells) > 2 and cells[0].isdigit():
-            for event in events:
-                if event.split(":")[0] in cells[2]:
-                    total[event] += int(cells[0])
-    for event, count in total.items():
-        if not count:
-            sys.exit(f"perf gave no {event} count:\n{done.stderr}")
+        # perf gives task-clock in milliseconds, which is returned in nanoseconds.
+        scale = 1e6 if cells[1] == "msec" else 1
+        for event in events:
+            if event.split(":")[0] in cells[2]:
+                total[event] = total.get(event, 0) + round(float(cells[0]) * scale)
+    for event in events:
+        if event not in total:
+            sys.exit(f"perf gave no {event} count:\n{printed}")
     return total
 
 
@@ -310,22 +332,21 @@ def callgrind(exe: Path, mode: str, n: int, pin: str, tcache: int) -> int:
         mode,
         str(n),
     ]
-    if pin:
-        cmd = ["taskset", "-c", pin, *cmd]
-    done = subprocess.run(
-        cmd,
-        check=False,
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        env=measured_env(tcache),
-    )
-    if done.returncode:
-        sys.exit(f"{' '.join(cmd)} failed:\n{done.stderr}")
-    found = re.search(r"Collected : (\d+)", done.stderr)
+    printed = pinned(cmd, pin, measured_env(tcache))
+    found = re.search(r"Collected : (\d+)", printed)
     if not found:
-        sys.exit(f"callgrind gave no count:\n{done.stderr}")
+        sys.exit(f"callgrind gave no count:\n{printed}")
     return int(found.group(1))
+
+
+def allocations(exe: Path, mode: str, n: int, shim: Path) -> tuple[int, int]:
+    """The heap blocks and bytes `exe MODE N` asks for, counted by scripts/alloc_count.c."""
+    env = measured_env(TCACHE) | {"LD_PRELOAD": str(shim)}
+    printed = pinned([str(exe), mode, str(n)], "", env)
+    found = re.search(r"^allocations (\d+) (\d+)$", printed, re.MULTILINE)
+    if not found:
+        sys.exit(f"{exe.name} {mode} {n} gave no allocation count:\n{printed}")
+    return int(found[1]), int(found[2])
 
 
 def profile(
@@ -354,16 +375,7 @@ def profile(
             mode,
             str(n),
         ]
-        if pin:
-            cmd = ["taskset", "-c", pin, *cmd]
-        subprocess.run(
-            cmd,
-            check=True,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            env=measured_env(tcache),
-        )
+        pinned(cmd, pin, measured_env(tcache))
         annotate = ["callgrind_annotate", "--auto=no", "--threshold=100"]
         if inclusive:
             annotate.append("--inclusive=yes")
@@ -407,36 +419,51 @@ def print_profile(exe: Path, mode: str, n: int, args: argparse.Namespace) -> Non
 
 
 def side_events(
-    exe: Path, mode: str, args: argparse.Namespace
-) -> dict[str, tuple[float, float]]:
-    """Each of `SIDE_EVENTS` an iteration of `exe`: (the count at N less the count at 0) / N.
+    exes: list[Path], mode: str, args: argparse.Namespace
+) -> list[dict[str, tuple[float, float]]]:
+    """The `--side` counts an iteration of each of `exes`: (the count at N less at 0) / N.
 
     Cycles move with whatever else the host runs, so `N` grows until the arm runs for
     `--seconds`, the estimate is the median of the repeats, and the spread is the
-    middle half over the median, as for elapsed time.
+    middle half over the median, as for elapsed time. The builds take turns.
     """
     timed = copy.copy(args)
     timed.elapsed = True
-    n = iterations(exe, mode, timed)
-    found: dict[str, list[float]] = {event: [] for event in SIDE_EVENTS}
-    for _ in range(args.repeats):
-        base = counts(exe, mode, 0, args.pin, SIDE_EVENTS, tcache=args.tcache)
-        full = counts(exe, mode, n, args.pin, SIDE_EVENTS, tcache=args.tcache)
-        for event in SIDE_EVENTS:
-            found[event].append((full[event] - base[event]) / n)
-    return {
-        event: (statistics.median(v), spread(v, statistics.median))
-        for event, v in found.items()
-    }
+    n = iterations(exes[0], mode, timed)
+    events = SIDE_EVENTS
+    if has_event(HELD_LOADS, args.pin):
+        events += (HELD_LOADS,)
+    found: list[dict[str, list[float]]] = [{e: [] for e in events} for _ in exes]
+    for r in range(args.repeats):
+        for i in turns(len(exes), r):
+            base = counts(exes[i], mode, 0, args.pin, events, tcache=args.tcache)
+            full = counts(exes[i], mode, n, args.pin, events, tcache=args.tcache)
+            for event in events:
+                found[i][event].append((full[event] - base[event]) / n)
+    return [
+        {
+            event: (statistics.median(v), spread(v, statistics.median))
+            for event, v in each.items()
+        }
+        for each in found
+    ]
+
+
+@functools.cache
+def has_event(event: str, pin: str) -> bool:
+    """Whether `perf` gives `event` a number on the CPU `pin`."""
+    try:
+        counts(Path("true"), "", 0, pin, (event,), tcache=TCACHE)
+    except SystemExit:
+        return False
+    return True
 
 
 def elapsed(exe: Path, mode: str, n: int, pin: str, tcache: int) -> float:
     """Seconds `exe MODE N` takes, for the elapsed-time pass."""
-    cmd = [str(exe), mode, str(n)]
-    if pin:
-        cmd = ["taskset", "-c", pin, *cmd]
+    env = measured_env(tcache)
     start = time.perf_counter()
-    subprocess.run(cmd, check=True, capture_output=True, env=measured_env(tcache))
+    pinned([str(exe), mode, str(n)], pin, env)
     return time.perf_counter() - start
 
 
@@ -548,20 +575,30 @@ def report(rows: list[tuple[str, float, float]], unit: str) -> None:
         print(f"| {arm} | {shown(value, unit)} | {wide:.2f}% |")
 
 
+def ratio(part: float, whole: float, form: str) -> str:
+    """`part` over `whole` in the format `form`, or `-` where noise took one under 0."""
+    return format(part / whole, form) if part >= 0 and whole > 0 else "-"
+
+
 def report_side(
-    rows: list[tuple[str, float]], sides: dict[str, dict[str, tuple[float, float]]]
+    rows: list[tuple[str, float]], sides: list[dict[str, tuple[float, float]]]
 ) -> None:
-    """Print the `--side` counts of each arm beside its instructions."""
+    """Print the `--side` counts of each row beside its instructions."""
     print(
-        "\n| Arm | Instructions | Cycles | Spread | Branch misses | Spread | Cycles an instruction |"
+        "\n| Arm | Instructions | Cycles | Spread | Branch misses | Spread "
+        "| Cycles an instruction | Held loads | Share of cycles, at most |"
     )
-    print("| --- | --- | --- | --- | --- | --- | --- |")
-    for mode, instr in rows:
-        cycles, cycles_spread = sides[mode]["cycles:u"]
-        misses, misses_spread = sides[mode]["branch-misses:u"]
+    print("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+    for (label, instr), side in zip(rows, sides, strict=True):
+        cycles, cycles_spread = side["cycles:u"]
+        misses, misses_spread = side["branch-misses:u"]
+        held = "- | -"
+        if HELD_LOADS in side:
+            loads = max(side[HELD_LOADS][0], 0.0)
+            held = f"{loads:,.2f} | {ratio(HELD_CYCLES * loads, cycles, '.1%')}"
         print(
-            f"| {mode} | {instr:,.1f} | {cycles:,.1f} | {cycles_spread:.2f}% "
-            f"| {misses:,.2f} | {misses_spread:.2f}% | {cycles / instr:.3f} |"
+            f"| {label} | {instr:,.1f} | {cycles:,.1f} | {cycles_spread:.2f}% "
+            f"| {misses:,.2f} | {misses_spread:.2f}% | {ratio(cycles, instr, '.3f')} | {held} |"
         )
 
 
@@ -572,7 +609,8 @@ def compare(
 
     A control row holds when B is within the wider spread of the two, or
     `NOISE_FLOOR` where counting instructions. Any other row holds unless B
-    adds more than `GATE` percent to A, so a faster row always holds.
+    adds more than `GATE` percent to A, so a faster row always holds. A row with no
+    count over 0 on both sides never holds.
     """
     held = True
     floor = 0.0 if unit == "elapsed" else NOISE_FLOOR
@@ -580,7 +618,11 @@ def compare(
     print(f"| Arm | A | B | Change | Spread | {head} |")
     print("| --- | --- | --- | --- | --- | --- |")
     for arm, a, b, wide_a, wide_b in rows:
-        change = 100 * (b - a) / a if a else 0.0
+        if not (a > 0 and b > 0):
+            held = False
+            print(f"| {arm} | {shown(a, unit)} | {shown(b, unit)} | - | - | NO |")
+            continue
+        change = 100 * (b - a) / a
         reach = max(wide_a, wide_b, floor)
         limit = reach if control else GATE
         ok = abs(change) <= limit if control else change <= limit
@@ -642,7 +684,8 @@ def run_builds(args: argparse.Namespace, keep: Path, names: list[str]) -> None:
     if args.elapsed and args.warmup:
         warm(keep, names[0], args)
     rows = []
-    sides: dict[str, dict[str, tuple[float, float]]] = {}
+    side_rows: list[tuple[str, float]] = []
+    sides: list[dict[str, tuple[float, float]]] = []
     n_of: dict[str, int] = {}
     centre = statistics.median if args.elapsed else statistics.mean
     for mode in names:
@@ -654,7 +697,9 @@ def run_builds(args: argparse.Namespace, keep: Path, names: list[str]) -> None:
                 print(f"# {mode} {exe.name}: {values}", file=sys.stderr)
         rows.append((mode, [(centre(r), spread(r, centre)) for r in runs]))
         if args.side and not args.elapsed:
-            sides[mode] = side_events(exes[0], mode, args)
+            labels = [mode, f"{mode}, B"][: len(exes)]
+            side_rows += zip(labels, (value for value, _ in rows[-1][1]), strict=True)
+            sides += side_events(exes, mode, args)
     print(
         f"{args.bench}, {args.repeats} repeats, {platform.node()}, "
         f"{time.strftime('%Y-%m-%d')}"
@@ -662,7 +707,7 @@ def run_builds(args: argparse.Namespace, keep: Path, names: list[str]) -> None:
     print("N: " + ", ".join(f"{mode} {n:,}" for mode, n in n_of.items()))
     report([(mode, both[0][0], both[0][1]) for mode, both in rows], unit)
     if sides:
-        report_side([(mode, both[0][0]) for mode, both in rows], sides)
+        report_side(side_rows, sides)
     if args.top:
         for mode, n in n_of.items():
             print_profile(keep, mode, n, args)
@@ -678,6 +723,9 @@ def run_builds(args: argparse.Namespace, keep: Path, names: list[str]) -> None:
     held = compare(
         [(m, a[0], b[0], a[1], b[1]) for m, (a, b) in rows], unit, args.control
     )
+    if args.callgrind:
+        print("Callgrind takes other CPU branches than perf, so this gates nothing.")
+        return
     if args.control and not held:
         sys.exit("the control moved past its spread: the run is void")
     if not held:
@@ -699,7 +747,10 @@ def main() -> None:
     parser.add_argument(
         "--side",
         action="store_true",
-        help="with --instructions, also count cycles:u and branch-misses:u of the first build",
+        help=(
+            "with --instructions, also count cycles, branch misses and, on Intel, loads "
+            "held on a store, for each build"
+        ),
     )
     parser.add_argument("--arms", default="", help="arms to run, comma separated")
     parser.add_argument(
@@ -767,6 +818,8 @@ def main() -> None:
         parser.error("--callgrind counts an example's instructions: add --instructions")
     if args.callgrind and args.side:
         parser.error("--side counts with perf stat: drop it with --callgrind")
+    if (args.instructions or args.elapsed) and (args.baseline or args.bolt or args.run):
+        parser.error("--baseline, --bolt and --run are for a bench built with PGO")
     if args.top and not args.callgrind:
         parser.error("--top lists Callgrind's functions: add --callgrind")
     # A shared bench slot hands the job its CPU, and other jobs run on the rest.

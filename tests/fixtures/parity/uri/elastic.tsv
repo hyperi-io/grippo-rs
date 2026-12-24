@@ -2,6 +2,7 @@
 # Output: the url.* fields it writes, url.original left out. !error where it writes nothing.
 # Columns: input, the consumer's output, source of the input, status (same: grippo agrees, gap: it doesn't).
 # Cells escape tab, newline, carriage return and backslash. Outputs come from running the consumer's code over the input. A source of edge is a hand-written case.
+# A gap on user info with no host Java reads after it, or on a scheme with nothing after it, is where grippo gives JDK 25's own answer.
 input	output	source	status	grippo
 /v1.0/search_v2/666/purge_messages/	{"path":"/v1.0/search_v2/666/purge_messages/"}	elastic-compat:abnormal_security/audit/test-audit/expected.ndjson	same	
 /v2.0/messages/-3597017621819474673/email_content/	{"path":"/v2.0/messages/-3597017621819474673/email_content/"}	elastic-compat:abnormal_security/audit/test-audit/expected.ndjson	same	
@@ -1273,7 +1274,7 @@ https://:@test	{"domain":"test","password":"","path":"","scheme":"https","user_i
 non-special://test:@test/x	{"domain":"test","password":"","path":"/x","scheme":"non-special","user_info":"test:","username":"test"}	wpt-url:urltestdata.json#5	same	
 non-special://:@test/x	{"domain":"test","password":"","path":"/x","scheme":"non-special","user_info":":","username":""}	wpt-url:urltestdata.json#6	same	
 lolscheme:x x#x x	!error	wpt-url:urltestdata.json#12	same	
-http://é@é	{"path":"","scheme":"http","user_info":"é","username":"é"}	wpt-url:urltestdata.json#47	same	
+http://é@é	{"path":"","scheme":"http","user_info":"é","username":"é"}	wpt-url:urltestdata.json#47	gap	{"path":"","scheme":"http"}
 http://é@example.com	{"domain":"example.com","path":"","scheme":"http","user_info":"é","username":"é"}	wpt-url:urltestdata.json#48	same	
 http://a:b@c\\	{"domain":"c\\\\","password":"b","path":"","scheme":"http","user_info":"a:b","username":"a"}	wpt-url:urltestdata.json#56	same	
 ws://a@b\\c	!error	wpt-url:urltestdata.json#57	same	
@@ -1328,7 +1329,7 @@ http://www.google.com	{"domain":"www.google.com","path":"","scheme":"http"}	wpt-
 http://192.0x00A80001	{"path":"","scheme":"http"}	wpt-url:urltestdata.json#183	same	
 http://www/foo%2Ehtml	{"domain":"www","extension":"html","path":"/foo.html","scheme":"http"}	wpt-url:urltestdata.json#184	same	
 http://www/foo/%2E/html	{"domain":"www","path":"/foo/./html","scheme":"http"}	wpt-url:urltestdata.json#185	same	
-http://user:pass@/	{"password":"pass","path":"/","scheme":"http","user_info":"user:pass","username":"user"}	wpt-url:urltestdata.json#186	same	
+http://user:pass@/	{"password":"pass","path":"/","scheme":"http","user_info":"user:pass","username":"user"}	wpt-url:urltestdata.json#186	gap	{"path":"/","scheme":"http"}
 http://%25DOMAIN:foobar@foodomain.com/	{"domain":"foodomain.com","password":"foobar","path":"/","scheme":"http","user_info":"%25DOMAIN:foobar","username":"%25DOMAIN"}	wpt-url:urltestdata.json#187	same	
 http:\\\\www.google.com\\foo	{"path":"\\\\\\\\www.google.com\\\\foo","scheme":"http"}	wpt-url:urltestdata.json#188	same	
 http://foo:80/	{"domain":"foo","path":"/","port":80,"scheme":"http"}	wpt-url:urltestdata.json#189	same	
@@ -1384,14 +1385,14 @@ http::b@www.example.com	{"scheme":"http"}	wpt-url:urltestdata.json#239	same
 http:/:b@www.example.com	{"extension":"com","path":"/:b@www.example.com","scheme":"http"}	wpt-url:urltestdata.json#240	same	
 http://:b@www.example.com	{"domain":"www.example.com","password":"b","path":"","scheme":"http","user_info":":b","username":""}	wpt-url:urltestdata.json#241	same	
 http:/:@/www.example.com	{"extension":"com","path":"/:@/www.example.com","scheme":"http"}	wpt-url:urltestdata.json#242	same	
-http://user@/www.example.com	{"extension":"com","path":"/www.example.com","scheme":"http","user_info":"user","username":"user"}	wpt-url:urltestdata.json#243	same	
+http://user@/www.example.com	{"extension":"com","path":"/www.example.com","scheme":"http","user_info":"user","username":"user"}	wpt-url:urltestdata.json#243	gap	{"extension":"com","path":"/www.example.com","scheme":"http"}
 http:@/www.example.com	{"scheme":"http"}	wpt-url:urltestdata.json#244	same	
 http:/@/www.example.com	{"extension":"com","path":"/@/www.example.com","scheme":"http"}	wpt-url:urltestdata.json#245	same	
-http://@/www.example.com	{"extension":"com","path":"/www.example.com","scheme":"http","user_info":"","username":""}	wpt-url:urltestdata.json#246	same	
+http://@/www.example.com	{"extension":"com","path":"/www.example.com","scheme":"http","user_info":"","username":""}	wpt-url:urltestdata.json#246	gap	{"extension":"com","path":"/www.example.com","scheme":"http"}
 https:@/www.example.com	{"scheme":"https"}	wpt-url:urltestdata.json#247	same	
 http:a:b@/www.example.com	{"scheme":"http"}	wpt-url:urltestdata.json#248	same	
 http:/a:b@/www.example.com	{"extension":"com","path":"/a:b@/www.example.com","scheme":"http"}	wpt-url:urltestdata.json#249	same	
-http://a:b@/www.example.com	{"extension":"com","password":"b","path":"/www.example.com","scheme":"http","user_info":"a:b","username":"a"}	wpt-url:urltestdata.json#250	same	
+http://a:b@/www.example.com	{"extension":"com","password":"b","path":"/www.example.com","scheme":"http","user_info":"a:b","username":"a"}	wpt-url:urltestdata.json#250	gap	{"extension":"com","path":"/www.example.com","scheme":"http"}
 http::@/www.example.com	{"scheme":"http"}	wpt-url:urltestdata.json#251	same	
 http:a:@www.example.com	{"scheme":"http"}	wpt-url:urltestdata.json#252	same	
 http:/a:@www.example.com	{"extension":"com","path":"/a:@www.example.com","scheme":"http"}	wpt-url:urltestdata.json#253	same	
@@ -1399,11 +1400,11 @@ http://a:@www.example.com	{"domain":"www.example.com","password":"","path":"","s
 http://www.@pple.com	{"domain":"pple.com","path":"","scheme":"http","user_info":"www.","username":"www."}	wpt-url:urltestdata.json#255	same	
 http:@:www.example.com	{"scheme":"http"}	wpt-url:urltestdata.json#256	same	
 http:/@:www.example.com	{"extension":"com","path":"/@:www.example.com","scheme":"http"}	wpt-url:urltestdata.json#257	same	
-http://@:www.example.com	{"path":"","scheme":"http","user_info":"","username":""}	wpt-url:urltestdata.json#258	same	
+http://@:www.example.com	{"path":"","scheme":"http","user_info":"","username":""}	wpt-url:urltestdata.json#258	gap	{"path":"","scheme":"http"}
 http://:@www.example.com	{"domain":"www.example.com","password":"","path":"","scheme":"http","user_info":":","username":""}	wpt-url:urltestdata.json#259	same	
 file:.	{"scheme":"file"}	wpt-url:urltestdata.json#276	same	
 HTTP://example.com/	{"domain":"example.com","path":"/","scheme":"HTTP"}	wpt-url:urltestdata.json#278	same	
-javascript:	{"scheme":"javascript"}	wpt-url:urltestdata.json#279	same	
+javascript:	{"scheme":"javascript"}	wpt-url:urltestdata.json#279	gap	!error
 JavaScript:Foo	{"scheme":"JavaScript"}	wpt-url:urltestdata.json#280	same	
 javascript:alert(\t 1 \n\r)	!error	wpt-url:urltestdata.json#281	same	
 http:////////user:@google.com:99?foo	{"extension":"com:99","path":"//////user:@google.com:99","query":"foo","scheme":"http"}	wpt-url:urltestdata.json#283	same	
@@ -1449,8 +1450,8 @@ javascript:/../	{"path":"/../","scheme":"javascript"}	wpt-url:urltestdata.json#4
 mailto:/../	{"path":"/../","scheme":"mailto"}	wpt-url:urltestdata.json#434	same	
 sc://ñ.test/	{"path":"/","scheme":"sc"}	wpt-url:urltestdata.json#436	same	
 sc://%/	!error	wpt-url:urltestdata.json#437	same	
-sc://@/	{"path":"/","scheme":"sc","user_info":"","username":""}	wpt-url:urltestdata.json#438	same	
-sc://te@s:t@/	{"password":"t","path":"/","scheme":"sc","user_info":"te@s:t","username":"te@s"}	wpt-url:urltestdata.json#439	same	
+sc://@/	{"path":"/","scheme":"sc","user_info":"","username":""}	wpt-url:urltestdata.json#438	gap	{"path":"/","scheme":"sc"}
+sc://te@s:t@/	{"password":"t","path":"/","scheme":"sc","user_info":"te@s:t","username":"te@s"}	wpt-url:urltestdata.json#439	gap	{"path":"/","scheme":"sc"}
 sc://:/	{"path":"/","scheme":"sc"}	wpt-url:urltestdata.json#440	same	
 sc://:12/	{"path":"/","scheme":"sc"}	wpt-url:urltestdata.json#441	same	
 sc:\\../	!error	wpt-url:urltestdata.json#444	same	
@@ -1632,7 +1633,7 @@ non-special://[:80/	!error	wpt-url:urltestdata.json#791	same
 blob:https://example.com:443/	{"scheme":"blob"}	wpt-url:urltestdata.json#792	same	
 blob:http://example.org:88/	{"scheme":"blob"}	wpt-url:urltestdata.json#793	same	
 blob:d3958f5c-0777-0845-9dcf-2cb28783acaf	{"scheme":"blob"}	wpt-url:urltestdata.json#794	same	
-blob:	{"scheme":"blob"}	wpt-url:urltestdata.json#795	same	
+blob:	{"scheme":"blob"}	wpt-url:urltestdata.json#795	gap	!error
 blob:blob:	{"scheme":"blob"}	wpt-url:urltestdata.json#797	same	
 blob:blob:https://example.org/	{"scheme":"blob"}	wpt-url:urltestdata.json#798	same	
 blob:about:blank	{"scheme":"blob"}	wpt-url:urltestdata.json#800	same	

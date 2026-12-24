@@ -12,26 +12,31 @@
 //! means lowered.
 
 use std::borrow::Cow;
-use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::cell::{LazyCell, OnceCell};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::iter::{once, repeat_n};
+use std::iter::once;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 use crate::sub::core::{ErrorClass, Value};
+use crate::sub::kernel::kernel::json::quote_str;
 use cel::ExecutionError;
 use cel::common::ast::{
     EntryExpr, Expr, IdedEntryExpr, IdedExpr, LiteralValue, SourceInfo, operators,
 };
 use cel::objects::{Key, Map, Opaque};
+use indexmap::IndexSet;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use crate::sub::expr::record::{Miss, Record};
 
-use super::lex::{self, Braces, Lexed, Tok, Token, dotted_run};
+use super::lex::{self, Braces, Lexed, Tok, Token, dotted_run, tok};
+#[cfg(not(feature = "expr-cel-pratt"))]
+use super::names::argument_counts;
 use super::names::names;
-use super::parse::{Ast, INDEXED, Path, RESERVED, RefusalError, TOO_CHAINED};
+use super::own::{self, Called, Functions};
+use super::parse::{Ast, Path, RefusalError, TOO_CHAINED, TOO_DEEP, is_name, limit};
 use super::program::{FRAME, Frame, Lower, Node, Options, Outcome, Program, parse_class};
 use super::value::{EvalError, read_error};
 
@@ -61,91 +66,42 @@ fn on_stack<R>(levels: usize, f: impl FnOnce() -> R) -> R {
     stacker::maybe_grow(need, need, f)
 }
 
-/// How deep `text` nests, literals and comments aside.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Nesting {
-    /// The most brackets of any kind it opens inside one another.
     pub(super) brackets: usize,
     /// At least the most `expr` levels cel's parser is inside at once: the
     /// open brackets, and a ternary's else arm for each `?` still open.
     pub(super) levels: usize,
 }
 
-/// The [`Nesting`] of `lexed`.
 pub(super) fn nesting(lexed: &Lexed<'_>) -> Nesting {
-    // An open `?` runs to the `,` or closing bracket of its own bracket level,
-    // so `outer` holds the depth and open `?`s of each enclosing level that
-    // has any, and text with no `?` never allocates.
+    // An open `?` runs to the `,` or closing bracket of its own level. `outer` holds the depth and
+    // open `?`s of each enclosing level that has any, so text with no `?` never allocates.
     let mut outer: Vec<(usize, usize)> = Vec::new();
-    let (mut depth, mut most, mut here, mut open, mut levels) = (0_usize, 0, 0_usize, 0_usize, 0);
+    let (mut depth, mut here, mut open, mut brackets, mut levels) = (0_usize, 0, 0, 0, 0);
     for t in &lexed.tokens {
-        let opens = match t.tok {
-            Tok::LParen | Tok::LBracket => true,
-            Tok::RParen | Tok::RBracket => false,
-            Tok::Comma => {
-                open -= here;
-                here = 0;
-                continue;
-            }
-            Tok::Question => {
-                here += 1;
-                open += 1;
-                levels = levels.max(depth + open);
-                continue;
-            }
-            Tok::Other => match lexed.text.as_bytes()[t.span.start] {
-                b'{' => true,
-                b'}' => false,
-                _ => continue,
-            },
-            _ => continue,
-        };
-        if opens {
-            if here > 0 {
-                outer.push((depth, here));
-                here = 0;
-            }
-            depth += 1;
-            most = most.max(depth);
-            if open > 0 {
-                levels = levels.max(depth + open);
-            }
-        } else {
-            open -= here;
-            depth = depth.saturating_sub(1);
-            here = match outer.last() {
-                Some(&(at, n)) if at == depth => {
-                    outer.pop();
-                    n
+        match (t.tok.opens(), &t.tok) {
+            (Some(true), _) => {
+                if here > 0 {
+                    outer.push((depth, std::mem::take(&mut here)));
                 }
-                _ => 0,
-            };
+                depth += 1;
+            }
+            (Some(false), _) => {
+                open -= here;
+                depth = depth.saturating_sub(1);
+                here = outer
+                    .pop_if(|level| level.0 == depth)
+                    .map_or(0, |level| level.1);
+            }
+            (_, Tok::Comma) => open -= std::mem::take(&mut here),
+            (_, Tok::Question) => (here, open) = (here + 1, open + 1),
+            _ => continue,
         }
+        brackets = brackets.max(depth);
+        levels = levels.max(depth + open);
     }
-    Nesting {
-        brackets: most,
-        levels: levels.max(most),
-    }
-}
-
-/// The operators of each kind chained in a row at one bracket level.
-#[derive(Clone, Copy, Default)]
-struct Chains {
-    /// `.name` and `[index]` after a value.
-    post: usize,
-    /// `*`, `/` and `%` between two values.
-    mul: usize,
-    /// `+` and `-` between two values.
-    add: usize,
-    /// A comparison or `in`.
-    rel: usize,
-}
-
-impl Chains {
-    /// The longest of the four.
-    fn longest(self) -> usize {
-        self.post.max(self.mul).max(self.add).max(self.rel)
-    }
+    Nesting { brackets, levels }
 }
 
 /// Whether `lexed` chains more than [`MAX_CHAIN`] operators of one kind on one
@@ -165,15 +121,14 @@ pub(super) fn chained_past_limit(lexed: &Lexed<'_>) -> bool {
     if tokens.len() <= MAX_CHAIN {
         return false;
     }
-    let bytes = lexed.text.as_bytes();
-    let mut outer: Vec<Chains> = Vec::new();
-    let mut now = Chains::default();
+    let mut outer: Vec<[usize; 4]> = Vec::new();
+    // The selections and indexes, `*`s, `+`s and comparisons chained here.
+    let mut now = [0; 4];
     let mut value = false;
     // The last token was the `.` of a select, which an optional one's `?` follows.
     let mut selecting = false;
     let mut at = 0;
-    while at < tokens.len() {
-        let t = &tokens[at];
+    while let Some(t) = tokens.get(at) {
         at += 1;
         let after_value = std::mem::take(&mut value);
         let was_selecting = std::mem::take(&mut selecting);
@@ -181,78 +136,41 @@ pub(super) fn chained_past_limit(lexed: &Lexed<'_>) -> bool {
             Tok::Ident("in") | Tok::EqEq | Tok::Ne | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge
                 if after_value =>
             {
-                now = Chains {
-                    rel: now.rel + 1,
-                    ..Chains::default()
-                };
+                now = [0, 0, 0, now[3] + 1];
             }
             // A term that starts with `Ident(.Ident)*{` is a message, so jump to its `{`.
-            Tok::Ident(_) if !after_value && !was_selecting => {
-                let run = dotted_run(tokens, at - 1, bytes);
-                if run.message {
-                    at = run.end;
-                } else {
-                    value = true;
-                }
-            }
             Tok::Ident(_)
-            | Tok::Quoted(_)
-            | Tok::Str(_)
-            | Tok::Bytes
-            | Tok::Int(_)
-            | Tok::Uint(_)
-            | Tok::Double(_) => value = true,
+                if !after_value
+                    && !was_selecting
+                    && let (end, true) = dotted_run(tokens, at - 1) =>
+            {
+                at = end;
+            }
+            Tok::Ident(_) => value = true,
             Tok::Dot if after_value => {
-                now.post += 1;
+                now[0] += 1;
                 selecting = true;
             }
             Tok::Question if was_selecting => selecting = true,
-            Tok::LBracket | Tok::LParen => {
-                if matches!(t.tok, Tok::LBracket) && after_value {
-                    now.post += 1;
-                    if now.post > MAX_CHAIN {
+            Tok::LBracket | Tok::LParen | Tok::LBrace => {
+                if t.tok == Tok::LBracket && after_value {
+                    now[0] += 1;
+                    if now[0] > MAX_CHAIN {
                         return true;
                     }
                 }
-                outer.push(now);
-                now = Chains::default();
+                outer.push(std::mem::take(&mut now));
             }
-            Tok::RBracket | Tok::RParen => {
+            Tok::RBracket | Tok::RParen | Tok::RBrace => {
                 now = outer.pop().unwrap_or_default();
                 value = true;
             }
-            Tok::Plus | Tok::Minus if after_value => {
-                now = Chains {
-                    add: now.add + 1,
-                    rel: now.rel,
-                    ..Chains::default()
-                };
-            }
-            Tok::OrOr | Tok::AndAnd | Tok::Question | Tok::Colon | Tok::Comma => {
-                now = Chains::default();
-            }
-            Tok::Other => match bytes[t.span.start] {
-                b'{' => {
-                    outer.push(now);
-                    now = Chains::default();
-                }
-                b'}' => {
-                    now = outer.pop().unwrap_or_default();
-                    value = true;
-                }
-                b'*' | b'/' | b'%' if after_value => {
-                    now = Chains {
-                        mul: now.mul + 1,
-                        add: now.add,
-                        rel: now.rel,
-                        post: 0,
-                    };
-                }
-                _ => {}
-            },
-            _ => {}
+            Tok::Mul if after_value => now = [0, now[1] + 1, now[2], now[3]],
+            Tok::Plus | Tok::Minus if after_value => now = [0, 0, now[2] + 1, now[3]],
+            Tok::OrOr | Tok::AndAnd | Tok::Question | Tok::Colon | Tok::Comma => now = [0; 4],
+            _ => value = t.tok.ends_value(),
         }
-        if now.longest() > MAX_CHAIN {
+        if now.iter().any(|&n| n > MAX_CHAIN) {
             return true;
         }
     }
@@ -262,35 +180,11 @@ pub(super) fn chained_past_limit(lexed: &Lexed<'_>) -> bool {
 /// Why `lexed` can't go to cel's parser, which builds its whole parse tree
 /// before it counts a limit: it nests past [`MAX_BRACKETS`], or chains more
 /// than [`MAX_CHAIN`] operators.
-fn past_limits(lexed: &Lexed<'_>, nested: Nesting) -> Option<Unread> {
+fn past_limits(lexed: &Lexed<'_>, nested: Nesting) -> Option<&'static str> {
     if nested.brackets > MAX_BRACKETS {
-        Some(Unread::TooDeep)
-    } else if chained_past_limit(lexed) {
-        Some(Unread::TooChained)
-    } else {
-        None
+        return Some(TOO_DEEP);
     }
-}
-
-/// `text` parsed as the fallback runs it: cel's standard macros, and
-/// backtick-quoted field names, as the lowering reads them.
-#[cfg(test)]
-pub fn parse(text: &str) -> Result<IdedExpr, cel::ParseErrors> {
-    if super::parse::too_long(text) {
-        return Err(cel::ParseErrors {
-            errors: vec![cel::ParseError {
-                source: None,
-                pos: (0, 0),
-                msg: super::parse::TOO_LONG.to_owned(),
-                expr_id: 0,
-                source_info: None,
-            }],
-        });
-    }
-    let lexed = lex::lex(text);
-    on_stack(nesting(&lexed).levels, || {
-        routed(&lexed, text, false).map(|(expr, _)| expr)
-    })
+    chained_past_limit(lexed).then_some(TOO_CHAINED)
 }
 
 /// Text whose nesting and operators add up past this goes to ANTLR, where the
@@ -300,33 +194,22 @@ const PRATT_LEVELS: usize = 32;
 /// `lexed`'s nesting, and each operator (`in` included), selection and index
 /// it holds.
 fn pratt_depth(lexed: &Lexed<'_>) -> usize {
-    let operators = lexed
-        .tokens
-        .iter()
-        .filter(|t| match t.tok {
-            Tok::Ident(name) => name == "in",
-            Tok::Quoted(_)
-            | Tok::Str(_)
-            | Tok::Bytes
-            | Tok::Int(_)
-            | Tok::Uint(_)
-            | Tok::Double(_)
-            | Tok::Comma
-            | Tok::LParen
-            | Tok::RParen
-            | Tok::RBracket
-            | Tok::Colon => false,
-            _ => true,
-        })
-        .count();
-    nesting(lexed).levels + operators
+    let operator = |t: &&Token<'_>| match &t.tok {
+        Tok::Ident(name) => *name == "in",
+        Tok::Comma | Tok::LParen | Tok::Colon => false,
+        Tok::RBrace => true,
+        tok => !tok.ends_value(),
+    };
+    nesting(lexed).levels + lexed.tokens.iter().filter(operator).count()
 }
 
 /// Whether `tokens` call a macro the fallback's environment adds to cel's
 /// standard six: `optMap`, `optFlatMap`, `existsOne`, a `transform` macro, or
 /// `all`, `exists` or `exists_one` with three arguments.
 #[cfg(not(feature = "expr-cel-pratt"))]
-fn extension_macro(tokens: &[Token<'_>]) -> bool {
+fn extension_macro(lexed: &Lexed<'_>) -> bool {
+    let tokens = &lexed.tokens;
+    let counts = LazyCell::new(|| argument_counts(tokens));
     tokens.windows(3).enumerate().any(|(i, w)| {
         let (Tok::Dot, Tok::Ident(name), Tok::LParen) = (&w[0].tok, &w[1].tok, &w[2].tok) else {
             return false;
@@ -334,20 +217,7 @@ fn extension_macro(tokens: &[Token<'_>]) -> bool {
         match *name {
             "optMap" | "optFlatMap" | "existsOne" | "transformList" | "transformMap"
             | "transformMapEntry" => true,
-            "all" | "exists" | "exists_one" => {
-                let mut depth = 0_usize;
-                let mut commas = 0;
-                for t in &tokens[i + 3..] {
-                    match t.tok {
-                        Tok::LParen | Tok::LBracket => depth += 1,
-                        Tok::RParen | Tok::RBracket if depth == 0 => break,
-                        Tok::RParen | Tok::RBracket => depth -= 1,
-                        Tok::Comma if depth == 0 => commas += 1,
-                        _ => {}
-                    }
-                }
-                commas >= 2
-            }
+            "all" | "exists" | "exists_one" => counts[i + 2] >= 3,
             _ => false,
         }
     })
@@ -385,7 +255,6 @@ fn routed(
     routed_via(lexed, source, needs_info).1
 }
 
-/// [`routed`], and the parser that gave its result.
 fn routed_via(
     lexed: &Lexed<'_>,
     source: &str,
@@ -420,7 +289,7 @@ fn pratt(lexed: &Lexed<'_>, source: &str, needs_info: bool) -> Option<(IdedExpr,
     let tokens = &lexed.tokens;
     if needs_info
         || tokens.iter().any(|t| matches!(t.tok, Tok::Quoted(_)))
-        || extension_macro(tokens)
+        || extension_macro(lexed)
     {
         return None;
     }
@@ -440,14 +309,15 @@ fn parser() -> cel::parser::Parser {
         .enable_ident_escape_syntax(true)
 }
 
-/// The environment every fallback program runs in, built once: cel's
-/// standard library, timestamps and durations, and the two-variable
-/// comprehensions, such as `m.all(k, v, v > 0)`.
-fn env() -> &'static Arc<cel::Env> {
+/// The environment every fallback program that calls no function of a
+/// developer's runs in, built once: cel's standard library, timestamps and
+/// durations, and the two-variable comprehensions, such as
+/// `m.all(k, v, v > 0)`.
+pub(super) fn env() -> &'static Arc<cel::Env> {
     &built().0
 }
 
-/// [`env`], and why grippo's timestamps and durations aren't in it, when
+/// [`env()`], and why grippo's timestamps and durations aren't in it, when
 /// they aren't. Then the fallback compiles nothing, since cel's own would
 /// answer some text differently.
 fn built() -> &'static (Arc<cel::Env>, Option<String>) {
@@ -467,6 +337,8 @@ pub(super) fn build(mut env: cel::Env) -> (Arc<cel::Env>, Option<String>) {
     };
     // A library added once to a new environment declares nothing twice.
     let _ = env.add_extension(cel::extensions::two_var_comprehensions);
+    #[cfg(feature = "semver")]
+    let _ = env.add_extension(super::semver::register);
     (Arc::new(env), fault)
 }
 
@@ -480,16 +352,16 @@ pub(super) const CHRONO_ON: &str = "cel's chrono feature is on in this build, so
 pub(super) struct CelProgram {
     /// cel's tree, each field path and `has()` it reads written as a variable.
     expr: IdedExpr,
-    /// The lowering's reads of those paths and `has()` tests.
     pub(super) reads: Program,
     /// Each variable, and the read that gives its value.
     vars: Vec<(String, Read)>,
-    /// The frame `reads` fills for one record.
     frame: usize,
     text: Box<str>,
+    /// What a program that calls a developer's functions runs in. Any other
+    /// runs in [`env()`].
+    pub(super) own: Option<Box<own::Bound>>,
 }
 
-/// The lowering's read behind one variable.
 #[derive(Debug)]
 enum Read {
     /// A field path's slot: the variable is the value there.
@@ -514,27 +386,23 @@ impl CelProgram {
                 ErrorClass::Refused,
             ));
         }
-        // cel's parser recurses a level a bracket and builds its whole tree
-        // before it counts its limit.
-        let nested = nesting(lexed);
-        if let Some(why) = past_limits(lexed, nested) {
-            return Err(why.refusal(text));
-        }
-        on_stack(nested.levels, || Self::parsed(lexed, options))
+        let read = |lexed: &Lexed<'_>, source: &str| routed(lexed, source, false);
+        read_via(lexed, options.root_presence, read, |read| {
+            Self::parsed(read, text, options)
+        })
+        .map_err(|why| why.refusal(text))?
     }
 
-    /// [`CelProgram::compile`] of text no deeper than cel parses.
-    fn parsed(lexed: &Lexed<'_>, options: &Options) -> Result<Self, RefusalError> {
-        let text = lexed.text;
-        let Some((source, written)) = rewrite(lexed, options.root_presence) else {
-            return Err(too_many_names(text));
-        };
-        let relexed = (!written.is_empty()).then(|| lex::lex(&source));
-        let read = relexed.as_ref().unwrap_or(lexed);
-        let (mut expr, info) =
-            routed(read, &source, false).map_err(|e| parse_refusal(text, &source, &e))?;
-        let tokens = &read.tokens;
-        let mut walk = Walk::new(tokens, &info, &written);
+    fn parsed(read: Source<'_>, text: &str, options: &Options) -> Result<Self, RefusalError> {
+        let Source {
+            mut expr,
+            info,
+            parsed,
+            written,
+            ..
+        } = read;
+        let mut walk = Walk::new(parsed, info, written);
+        walk.own = Some(&options.functions);
         walk.expr(&mut expr);
         let untested = walk.tested.iter().position(|t| !t);
         if let Some(span) = walk
@@ -558,23 +426,21 @@ impl CelProgram {
                 ErrorClass::Refused,
             ));
         }
+        let own = (!walk.called.is_empty())
+            .then(|| Box::new(own::Bound::new(&options.functions, &walk.called)));
         // Each path adds at most one slot per segment, and one probe.
-        let max = walk
-            .wants
-            .iter()
-            .map(|(_, w)| w.len())
-            .sum::<usize>()
-            .max(1);
+        let max = walk.wants.iter().map(Want::len).sum::<usize>().max(1);
         let mut lower = Lower::new(options, text.len(), max);
         let vars = walk
             .wants
             .into_iter()
-            .map(|(name, want)| -> Result<(String, Read), RefusalError> {
+            .enumerate()
+            .map(|(at, want)| -> Result<(String, Read), RefusalError> {
                 let read = match want {
                     Want::Field(path) => Read::Field(lower.read(&path)?),
                     Want::Has(path) => Read::Has(lower.node(Ast::Has(path, 0..text.len()))?),
                 };
-                Ok((name, read))
+                Ok((variable(at), read))
             })
             .collect::<Result<_, RefusalError>>()?;
         Ok(Self {
@@ -583,7 +449,15 @@ impl CelProgram {
             vars,
             frame: 2 * max,
             text: text.into(),
+            own,
         })
+    }
+
+    pub(super) const fn custom_parts(&self) -> &[crate::sub::core::CustomPart] {
+        match &self.own {
+            Some(own) => &own.parts,
+            None => &[],
+        }
     }
 
     /// The text's result on `record` as a filter: a value that isn't a bool
@@ -600,28 +474,7 @@ impl CelProgram {
     /// The text's value on `record`. A list or map is compact JSON with its
     /// keys sorted.
     pub(super) fn value<'a, R: Record<'a>>(&self, record: R) -> Result<Value<'a>, EvalError> {
-        Ok(match self.run(record)? {
-            cel::Value::String(s) => Value::Str(Cow::Owned(Arc::unwrap_or_clone(s))),
-            cel::Value::Int(n) => Value::Int(n),
-            cel::Value::UInt(n) => Value::UInt(n),
-            cel::Value::Float(n) => Value::Float(n),
-            cel::Value::Bool(b) => Value::Bool(b),
-            cel::Value::Null => Value::Null,
-            v @ cel::Value::List(_) => {
-                let mut out = String::new();
-                write_json(&v, &mut out)?;
-                Value::List(Cow::Owned(out))
-            }
-            v @ cel::Value::Map(_) => {
-                let mut out = String::new();
-                write_json(&v, &mut out)?;
-                Value::Map(Cow::Owned(out))
-            }
-            // A layer's whole record has no value, as the lowering reads one.
-            cel::Value::Opaque(_) => return Err(EvalError::Malformed),
-            // Bytes, a timestamp, a duration: a value grippo's Value doesn't hold.
-            _ => return Err(EvalError::TypeMismatch),
-        })
+        from_cel(self.run(record)?)
     }
 
     /// Binds each variable whose read succeeds. One that fails is left
@@ -638,7 +491,8 @@ impl CelProgram {
         };
         self.reads.prefill(record, &mut *frame);
         // A root scope, since cel looks an absolute name such as `.a` up there only.
-        let mut ctx = cel::Context::with_env(Arc::clone(env()));
+        let env = self.own.as_ref().map_or_else(|| env(), |own| &*own.env);
+        let mut ctx = cel::Context::with_env(Arc::clone(env));
         let mut missed: Vec<(&str, EvalError)> = Vec::new();
         let mut src = record;
         for (name, read) in &self.vars {
@@ -662,6 +516,72 @@ impl CelProgram {
     }
 }
 
+/// `v` as grippo's value, a list or map as compact JSON with its keys sorted.
+pub(super) fn from_cel(v: cel::Value) -> Result<Value<'static>, EvalError> {
+    Ok(match v {
+        cel::Value::String(s) => Value::Str(Cow::Owned(Arc::unwrap_or_clone(s))),
+        cel::Value::Int(n) => Value::Int(n),
+        cel::Value::UInt(n) => Value::UInt(n),
+        cel::Value::Float(n) => Value::Float(n),
+        cel::Value::Bool(b) => Value::Bool(b),
+        cel::Value::Null => Value::Null,
+        v @ (cel::Value::List(_) | cel::Value::Map(_)) => {
+            let mut out = String::new();
+            write_json(&v, &mut out)?;
+            let form = if matches!(v, cel::Value::List(_)) {
+                Value::List
+            } else {
+                Value::Map
+            };
+            form(Cow::Owned(out))
+        }
+        // A layer's whole record has no value, as the lowering reads one.
+        cel::Value::Opaque(_) => return Err(EvalError::Malformed),
+        // Bytes, a timestamp, a duration: a value grippo's Value doesn't hold.
+        _ => return Err(EvalError::TypeMismatch),
+    })
+}
+
+/// `v` as cel's value, or the error for a list that isn't a JSON array, a map
+/// that isn't an object or a kind the core crate adds later.
+pub(super) fn to_cel(v: Value<'_>) -> Result<cel::Value, EvalError> {
+    let (text, list) = match v {
+        Value::List(text) => (text, true),
+        Value::Map(text) => (text, false),
+        v => return plain(v),
+    };
+    match json(&text) {
+        Ok(v @ cel::Value::List(_)) if list => Ok(v),
+        Ok(v @ cel::Value::Map(_)) if !list => Ok(v),
+        _ => Err(EvalError::Malformed),
+    }
+}
+
+/// `v` as cel's value, or a type mismatch for a list or a map, whose text
+/// [`json`] reads, and for a kind the core crate adds later.
+#[allow(
+    clippy::inline_always,
+    reason = "a call of its own was 11 instructions a field read"
+)]
+#[inline(always)]
+fn plain(v: Value<'_>) -> Result<cel::Value, EvalError> {
+    Ok(match v {
+        Value::Str(s) => cel::Value::String(Arc::new(s.into_owned())),
+        Value::Int(n) => cel::Value::Int(n),
+        Value::UInt(n) => cel::Value::UInt(n),
+        Value::Float(n) => cel::Value::Float(n),
+        Value::Bool(b) => cel::Value::Bool(b),
+        Value::Null => cel::Value::Null,
+        _ => return Err(EvalError::TypeMismatch),
+    })
+}
+
+fn json(text: &str) -> Result<cel::Value, serde_json::Error> {
+    let mut json = serde_json::Deserializer::from_str(text);
+    let value = Seed.deserialize(&mut json)?;
+    json.end().map(|()| value)
+}
+
 /// The [`EvalError`] the lowering gives for the same failure, `missed`
 /// holding why each unbound variable is unbound.
 fn error_kind(error: &ExecutionError, missed: &[(&str, EvalError)]) -> EvalError {
@@ -683,7 +603,13 @@ fn error_kind(error: &ExecutionError, missed: &[(&str, EvalError)]) -> EvalError
             EvalError::MissingField
         }
         ExecutionError::Overflow(..) => EvalError::Overflow,
-        ExecutionError::FunctionError { message, .. } if message.ends_with("overflow") => {
+        // cel's words for one, whole, as another message may quote the record's text.
+        ExecutionError::FunctionError { message, .. }
+            if matches!(
+                message.as_str(),
+                "integer overflow" | "unsigned integer overflow"
+            ) =>
+        {
             EvalError::Overflow
         }
         ExecutionError::FunctionError { function, message }
@@ -719,19 +645,23 @@ impl fmt::Display for CelProgram {
 }
 
 /// The refusal of `text` cel's parser rejects as `source`, the text
-/// [`rewrite`] wrote with every byte length kept: each of cel's messages a
-/// line of `why`, and the span the character its first error is at.
-fn parse_refusal(text: &str, source: &str, errors: &cel::ParseErrors) -> RefusalError {
+/// [`rewrite`] wrote: each of cel's messages a line of `why`, and the span the
+/// character its first error is at.
+fn parse_refusal(
+    text: &str,
+    source: &str,
+    written: &[Written],
+    errors: &cel::ParseErrors,
+) -> RefusalError {
     let at = errors.errors.first().map_or(0, |e| error_offset(source, e));
     let why: Vec<&str> = errors.errors.iter().map(|e| e.msg.as_str()).collect();
     RefusalError::new(
-        char_at(text, at),
+        char_at(text, original(written, at)),
         Cow::Owned(why.join("\n")),
         parse_class(errors),
     )
 }
 
-/// Where cel's `error` is, as a byte offset into `source`.
 fn error_offset(source: &str, error: &cel::ParseError) -> usize {
     // A macro error counts its column in bytes, and grammar and token errors
     // count characters. cel 0.16 gives a token error a non-zero `expr_id` and
@@ -740,9 +670,8 @@ fn error_offset(source: &str, error: &cel::ParseError) -> usize {
     offset(source, error.pos, bytes)
 }
 
-/// The character of `text` at byte `at`, or the empty range at its end. The
-/// rewritten text keeps each byte where it was, so its byte offset is the
-/// text's, and one inside a character starts at that character.
+/// The character of `text` at byte `at`, or the empty range at its end. One
+/// inside a character starts at that character.
 fn char_at(text: &str, at: usize) -> Range<usize> {
     let at = at.min(text.len());
     let at = (0..=at)
@@ -753,23 +682,18 @@ fn char_at(text: &str, at: usize) -> Range<usize> {
     at..end
 }
 
-/// Why cel's parser gave no tree for a text.
 pub(super) enum Unread {
-    /// It nests past [`MAX_BRACKETS`], so the parser wasn't run.
-    TooDeep,
-    /// It chains past [`MAX_CHAIN`] operators, so the parser wasn't run.
-    TooChained,
-    /// It holds more names to write as variables than [`rewrite`] has.
-    TooMany,
+    /// It's past a limit, so the parser wasn't run: [`TOO_DEEP`] or [`TOO_CHAINED`].
+    Limit(&'static str),
     /// The parser's errors, and the text it read: the text with [`rewrite`]'s
     /// variables written in.
     Errors {
         source: String,
+        written: Vec<Written>,
         errors: cel::ParseErrors,
     },
 }
 
-/// One error of cel's parser, placed in the text.
 pub(super) struct Fault {
     /// The bytes of the character the parser stopped at, or `None` where cel
     /// gave no position.
@@ -777,42 +701,45 @@ pub(super) struct Fault {
     pub(super) msg: String,
 }
 
-impl Unread {
-    /// Each error of `text`, in cel's order.
-    pub(super) fn faults(self, text: &str) -> Vec<Fault> {
-        match self {
-            Self::TooDeep | Self::TooChained | Self::TooMany => {
-                let limit = self.refusal(text);
-                vec![Fault {
-                    span: Some(limit.at),
-                    msg: limit.reason.into_owned(),
-                }]
-            }
-            Self::Errors { source, errors } => errors
-                .errors
-                .iter()
-                .map(|e| Fault {
-                    span: (e.pos.0 > 0 && e.pos.1 > 0)
-                        .then(|| char_at(text, error_offset(&source, e))),
-                    // The parser's top-level failure carries its cause in `source`.
-                    msg: match (&e.source, e.msg.as_str()) {
-                        (Some(cause), "UNKNOWN") => cause.to_string(),
-                        _ => e.msg.clone(),
-                    },
-                })
-                .collect(),
+impl From<RefusalError> for Fault {
+    fn from(refusal: RefusalError) -> Self {
+        Self {
+            span: Some(refusal.span()),
+            msg: refusal.why().to_owned(),
         }
     }
+}
 
-    /// The refusal of `text` for this, its first error placed in the text.
-    /// Text nested past [`MAX_BRACKETS`] or chained past [`MAX_CHAIN`] is
-    /// [`ErrorClass::Limit`].
+impl Unread {
+    pub(super) fn faults(self, text: &str) -> Vec<Fault> {
+        let Self::Errors {
+            source,
+            written,
+            errors,
+        } = &self
+        else {
+            return vec![self.refusal(text).into()];
+        };
+        let fault = |e: &cel::ParseError| Fault {
+            span: (e.pos.0 > 0 && e.pos.1 > 0)
+                .then(|| char_at(text, original(written, error_offset(source, e)))),
+            // The parser's top-level failure carries its cause in `source`.
+            msg: match (&e.source, e.msg.as_str()) {
+                (Some(cause), "UNKNOWN") => cause.to_string(),
+                _ => e.msg.clone(),
+            },
+        };
+        errors.errors.iter().map(fault).collect()
+    }
+
     pub(super) fn refusal(self, text: &str) -> RefusalError {
         match self {
-            Self::TooDeep => too_deep(text),
-            Self::TooChained => too_chained(text),
-            Self::TooMany => too_many_names(text),
-            Self::Errors { source, errors } => parse_refusal(text, &source, &errors),
+            Self::Limit(why) => limit(0..text.len(), why),
+            Self::Errors {
+                source,
+                written,
+                errors,
+            } => parse_refusal(text, &source, &written, &errors),
         }
     }
 }
@@ -824,47 +751,19 @@ pub(super) fn with_tree<R>(
     root_presence: bool,
     f: impl FnOnce(&IdedExpr) -> R,
 ) -> Result<R, Unread> {
-    read_via(
-        text,
-        root_presence,
-        |lexed, source| routed(lexed, source, false),
-        f,
-    )
-}
-
-/// [`with_tree`], reading with `parse` in place of [`routed`].
-fn read_via<R>(
-    text: &str,
-    root_presence: bool,
-    parse: impl FnOnce(&Lexed<'_>, &str) -> Result<(IdedExpr, SourceInfo), cel::ParseErrors>,
-    f: impl FnOnce(&IdedExpr) -> R,
-) -> Result<R, Unread> {
-    let lexed = lex::lex(text);
-    let nested = nesting(&lexed);
-    if let Some(why) = past_limits(&lexed, nested) {
-        return Err(why);
-    }
-    let Some((source, written)) = rewrite(&lexed, root_presence) else {
-        return Err(Unread::TooMany);
-    };
-    let relexed = (!written.is_empty()).then(|| lex::lex(&source));
-    let read = relexed.as_ref().unwrap_or(&lexed);
-    on_stack(nested.levels, || match parse(read, &source) {
-        Ok((tree, _)) => Ok(f(&tree)),
-        Err(errors) => Err(Unread::Errors {
-            source: source.to_string(),
-            errors,
-        }),
-    })
+    let parse = |lexed: &Lexed<'_>, source: &str| routed(lexed, source, false);
+    read_via(&lex::lex(text), root_presence, parse, |read| f(&read.expr))
 }
 
 /// What cel's tree of a text is read with: the tree, where each node starts, and the
 /// tokens and names [`rewrite`] wrote that place it in the text.
 pub(super) struct Source<'a> {
-    pub(super) expr: &'a IdedExpr,
+    pub(super) expr: IdedExpr,
     pub(super) info: &'a SourceInfo,
     /// The tokens of the text as it was given, so a quoted name is one token.
     pub(super) tokens: &'a [Token<'a>],
+    /// The tokens of the text cel parsed.
+    parsed: &'a [Token<'a>],
     pub(super) written: &'a [Written],
 }
 
@@ -876,106 +775,45 @@ pub(super) fn with_source<R>(
     root_presence: bool,
     f: impl FnOnce(&Source<'_>) -> R,
 ) -> Result<R, Unread> {
-    let lexed = lex::lex(text);
-    let nested = nesting(&lexed);
-    if let Some(why) = past_limits(&lexed, nested) {
-        return Err(why);
+    let parse = |_: &Lexed<'_>, source: &str| parser().parse_with_source_info(source);
+    read_via(&lex::lex(text), root_presence, parse, |read| f(&read))
+}
+
+/// `f` of what `parse` reads `lexed` as, on the stack the parse needs, or why it isn't read: the
+/// limits come first, as cel's parser builds its whole tree before it counts its own.
+fn read_via<R>(
+    lexed: &Lexed<'_>,
+    root_presence: bool,
+    parse: impl FnOnce(&Lexed<'_>, &str) -> Result<(IdedExpr, SourceInfo), cel::ParseErrors>,
+    f: impl FnOnce(Source<'_>) -> R,
+) -> Result<R, Unread> {
+    let nested = nesting(lexed);
+    if let Some(why) = past_limits(lexed, nested) {
+        return Err(Unread::Limit(why));
     }
-    let Some((source, written)) = rewrite(&lexed, root_presence) else {
-        return Err(Unread::TooMany);
-    };
-    on_stack(nested.levels, || {
-        match parser().parse_with_source_info(&source) {
-            Ok((expr, info)) => Ok(f(&Source {
-                expr: &expr,
-                info: &info,
-                tokens: &lexed.tokens,
-                written: &written,
-            })),
-            Err(errors) => Err(Unread::Errors {
-                source: source.to_string(),
-                errors,
-            }),
-        }
+    let (source, written) = rewrite(lexed, root_presence);
+    let relexed = (!written.is_empty()).then(|| lex::lex(&source));
+    let read = relexed.as_ref().unwrap_or(lexed);
+    on_stack(nested.levels, || match parse(read, &source) {
+        Ok((expr, info)) => Ok(f(Source {
+            expr,
+            info: &info,
+            tokens: &lexed.tokens,
+            parsed: &read.tokens,
+            written: &written,
+        })),
+        Err(errors) => Err(Unread::Errors {
+            source: source.to_string(),
+            written,
+            errors,
+        }),
     })
 }
 
-/// [`with_tree`], and the parser that read the text.
-#[cfg(test)]
-pub(super) fn tree_route<R>(
-    text: &str,
-    root_presence: bool,
-    f: impl FnOnce(&IdedExpr) -> R,
-) -> (Option<Route>, Result<R, Unread>) {
-    let used = std::cell::Cell::new(None);
-    let got = read_via(
-        text,
-        root_presence,
-        |lexed, source| {
-            let (route, parsed) = routed_via(lexed, source, false);
-            used.set(Some(route));
-            parsed
-        },
-        f,
-    );
-    (used.get(), got)
-}
-
-/// [`with_tree`] on `route`'s parser alone. `None` where the Pratt parser
-/// gives no tree, as it doesn't for text it refuses.
-#[cfg(test)]
-pub(super) fn with_tree_on<R>(
-    route: Route,
-    text: &str,
-    root_presence: bool,
-    f: impl FnOnce(&IdedExpr) -> R,
-) -> Option<Result<R, Unread>> {
-    let declined = std::cell::Cell::new(false);
-    let got = read_via(
-        text,
-        root_presence,
-        |lexed, source| match route {
-            Route::Antlr => parser().parse_with_source_info(source),
-            Route::Pratt => pratt(lexed, source, false).ok_or_else(|| {
-                declined.set(true);
-                cel::ParseErrors { errors: Vec::new() }
-            }),
-        },
-        f,
-    );
-    (!declined.get()).then_some(got)
-}
-
-/// cel's refusal of `text` when its parser rejects it, `None` when it parses.
 pub(super) fn cel_refusal(text: &str, root_presence: bool) -> Option<RefusalError> {
     with_tree(text, root_presence, |_| ())
         .err()
         .map(|unread| unread.refusal(text))
-}
-
-/// The refusal of `text` nested deeper than [`MAX_BRACKETS`], with or
-/// without the fallback.
-const fn too_deep(text: &str) -> RefusalError {
-    RefusalError::new(
-        0..text.len(),
-        Cow::Borrowed("nesting deeper than cel compiles"),
-        ErrorClass::Limit,
-    )
-}
-
-/// The refusal of `text` that chains more than [`MAX_CHAIN`] operators.
-const fn too_chained(text: &str) -> RefusalError {
-    RefusalError::new(0..text.len(), Cow::Borrowed(TOO_CHAINED), ErrorClass::Limit)
-}
-
-/// The refusal of `text` with more `has()` tests of a root and backtick-quoted
-/// root names than [`rewrite`]'s 1,296 variables.
-const fn too_many_names(text: &str) -> RefusalError {
-    RefusalError::new(
-        0..text.len(),
-        Cow::Borrowed("more than 1,296 has() tests of a root and backtick-quoted root names"),
-        ErrorClass::Limit,
-    )
 }
 
 /// The byte offset of cel's 1-based line and column, counted in bytes or
@@ -1004,13 +842,13 @@ fn offset(text: &str, (line, column): (isize, isize), bytes: bool) -> usize {
 /// Text cel doesn't compile, written into the text it compiles as a variable.
 pub(super) struct Written {
     pub(super) var: String,
-    /// The field it names.
     pub(super) name: String,
     pub(super) span: Range<usize>,
+    /// Where it ends in the text [`rewrite`] gives.
+    end: usize,
     pub(super) kind: Kind,
 }
 
-/// What a [`Written`] variable stands for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
     /// `has(name)` on a bare name, under `Options::root_presence`. `quoted`
@@ -1021,41 +859,33 @@ pub(super) enum Kind {
 }
 
 /// `text` with each `has(name)` on a bare name, under `root_presence`, and
-/// each backtick-quoted root name written as a variable of the same length.
-/// Line breaks are kept, so cel's error positions still point into `text`.
-/// `None` when it holds more of them than the 1,296 variables of three bytes.
-fn rewrite<'a>(lexed: &Lexed<'a>, root_presence: bool) -> Option<(Cow<'a, str>, Vec<Written>)> {
+/// each backtick-quoted root name written as a variable, a space each side so
+/// it joins no word beside it. [`original`] places cel's offsets in `text`.
+fn rewrite<'a>(lexed: &Lexed<'a>, root_presence: bool) -> (Cow<'a, str>, Vec<Written>) {
     let (text, tokens) = (lexed.text, &lexed.tokens);
-    let mut any_quoted = false;
-    let taken: Vec<&str> = tokens
-        .iter()
-        .filter_map(|t| match t.tok {
-            Tok::Ident(w) => Some(w),
-            Tok::Quoted(w) => {
-                any_quoted = true;
-                Some(w)
-            }
+    let any_quoted = tokens.iter().any(|t| matches!(t.tok, Tok::Quoted(_)));
+    let taken = LazyCell::new(|| {
+        let name = |t: &Token<'a>| match t.tok {
+            Tok::Ident(w) | Tok::Quoted(w) => Some(w),
             _ => None,
-        })
-        .collect();
-    // Three bytes, the length of `has`, that no name in the text spells.
-    let mut vars = (0..36 * 36)
-        .filter_map(|n| {
-            Some(format!(
-                "_{}{}",
-                char::from_digit(n / 36, 36)?,
-                char::from_digit(n % 36, 36)?
-            ))
-        })
-        .filter(|v| !taken.contains(&v.as_str()));
-    let tok = |i: usize| tokens.get(i).map(|t| &t.tok);
+        };
+        tokens
+            .iter()
+            .filter_map(name)
+            .collect::<HashSet<&str, ahash::RandomState>>()
+    });
+    // Each as long as the next, so they sort in the order they are written.
+    let mut vars = (0_u32..)
+        .map(|n| format!("_{n:010}"))
+        .filter(|v| !taken.contains(v.as_str()));
+    let tok = |i: usize| tok(tokens, i);
     // Kept only where a quoted name could be a label.
     let mut braces = Braces::default();
     let (mut out, mut done, mut written) = (String::new(), 0, Vec::new());
     let mut i = 0;
     while i < tokens.len() {
         if any_quoted {
-            braces.note(tokens, text, i);
+            braces.note(tokens, i);
         }
         // A name after a `.` is a field selected, or a method's, never a root.
         let after_dot = i.checked_sub(1).is_some_and(|j| tok(j) == Some(&Tok::Dot));
@@ -1065,16 +895,13 @@ fn rewrite<'a>(lexed: &Lexed<'a>, root_presence: bool) -> Option<(Cow<'a, str>, 
                 Some(Tok::LParen),
                 Some(arg @ (Tok::Ident(name) | Tok::Quoted(name))),
                 Some(Tok::RParen),
-            ) if root_presence
-                && !after_dot
-                && (matches!(arg, Tok::Quoted(_)) || !RESERVED.contains(name)) =>
-            {
+            ) if root_presence && !after_dot && is_name(arg) => {
                 let quoted = matches!(arg, Tok::Quoted(_));
                 Some((name, 4, Kind::Has { quoted }))
             }
             // A quoted label of a message literal, `` m{`a-b`: 1} ``, is cel's
             // field name and no variable.
-            (Some(Tok::Quoted(_)), Some(Tok::Colon), ..) if braces.labels(tokens, text, i) => None,
+            (Some(Tok::Quoted(_)), Some(Tok::Colon), ..) if braces.labels(tokens, i) => None,
             // A quoted name before `(` is a function's, which cel refuses.
             (Some(Tok::Quoted(name)), next, ..) if !after_dot && next != Some(&Tok::LParen) => {
                 Some((name, 1, Kind::Field))
@@ -1085,35 +912,43 @@ fn rewrite<'a>(lexed: &Lexed<'a>, root_presence: bool) -> Option<(Cow<'a, str>, 
             i += 1;
             continue;
         };
-        let var = vars.next()?;
+        let Some(var) = vars.next() else { break };
         let span = tokens[i].span.start..tokens[i + len - 1].span.end;
         out.push_str(&text[done..span.start]);
-        out.push_str(&var);
-        for c in text[span.start + var.len()..span.end].chars() {
-            if c == '\n' {
-                out.push('\n');
-            } else {
-                out.extend(repeat_n(' ', c.len_utf8()));
-            }
-        }
+        out.extend([" ", &var, " "]);
         done = span.end;
         written.push(Written {
             var,
             name: (*name).to_owned(),
             span,
+            end: out.len(),
             kind,
         });
         i += len;
     }
     if written.is_empty() {
-        return Some((Cow::Borrowed(text), written));
+        return (Cow::Borrowed(text), written);
     }
     out.push_str(&text[done..]);
-    Some((Cow::Owned(out), written))
+    (Cow::Owned(out), written)
 }
 
-/// What a variable holds: a field path's value, or a `has()` of one.
-#[derive(Clone, PartialEq, Eq, Hash)]
+/// Where byte `at` of the text [`rewrite`] gave is in the text it was given: the
+/// start of what a variable stands for, when it's in one.
+pub(super) fn original(written: &[Written], at: usize) -> usize {
+    let next = written.partition_point(|w| w.end <= at);
+    let (from, to) = next
+        .checked_sub(1)
+        .map_or((0, 0), |i| (written[i].end, written[i].span.end));
+    let at = to + (at - from);
+    written.get(next).map_or(at, |w| at.min(w.span.start))
+}
+
+pub(super) fn place(written: &[Written], name: &str) -> Option<usize> {
+    written.binary_search_by(|w| (*w.var).cmp(name)).ok()
+}
+
+#[derive(PartialEq, Eq, Hash)]
 enum Want {
     Field(Path),
     Has(Path),
@@ -1130,10 +965,8 @@ impl Want {
 /// Writes each field path cel's tree reads, and each `has()` of one, as a
 /// variable, scoped as cel's own reference walk scopes names.
 struct Walk<'b> {
-    /// Each variable and what it holds, in the order first read.
-    wants: Vec<(String, Want)>,
-    /// Where in `wants` each of them is, once there are more than [`INDEXED`].
-    listed: HashMap<Want, usize>,
+    /// What each [`variable`] holds, in the order first read.
+    wants: IndexSet<Want, ahash::RandomState>,
     /// The names the enclosing comprehensions bind.
     bound: Vec<String>,
     /// The tokens of the text cel parsed, and where each expression starts.
@@ -1149,13 +982,15 @@ struct Walk<'b> {
     /// A bare `has()` cel refuses: of a name a comprehension binds, or
     /// written where a macro binds a name.
     refused: Option<Range<usize>>,
+    /// The developer's functions, whose calls are renamed.
+    own: Option<&'b Functions>,
+    called: Vec<Called>,
 }
 
 impl<'b> Walk<'b> {
     fn new(tokens: &'b [Token<'b>], info: &'b SourceInfo, written: &'b [Written]) -> Self {
         Self {
-            wants: Vec::new(),
-            listed: HashMap::new(),
+            wants: IndexSet::default(),
             bound: Vec::new(),
             tokens,
             quoted: OnceCell::new(),
@@ -1164,13 +999,14 @@ impl<'b> Walk<'b> {
             tested: vec![false; written.len()],
             regex: false,
             refused: None,
+            own: None,
+            called: Vec::new(),
         }
     }
 }
 
 /// What a field path's root names.
 enum Root {
-    /// A record field, by its name.
     Field(String),
     /// A `has()` [`rewrite`] wrote, which the walk reads as one variable.
     Has,
@@ -1178,7 +1014,6 @@ enum Root {
     Bound,
 }
 
-/// What [`Walk::read`] made of one node.
 enum Seen {
     /// No read: walk the node's children.
     Not,
@@ -1201,7 +1036,7 @@ impl Walk<'_> {
         match &mut e.expr {
             Expr::Ident(name) => {
                 let written = self.written;
-                let Some(at) = written.iter().position(|w| w.var == *name) else {
+                let Some(at) = place(written, name) else {
                     return;
                 };
                 let w = &written[at];
@@ -1224,7 +1059,9 @@ impl Walk<'_> {
                 // `.matches(a, "x")` calls `matches` too: a leading dot makes
                 // the name absolute.
                 let name = qualified.as_deref().unwrap_or(&call.func_name);
-                self.regex |= name.strip_prefix('.').unwrap_or(name) == "matches";
+                let name = name.strip_prefix('.').unwrap_or(name);
+                let own = self.own.and_then(|own| own.at(name));
+                self.regex |= name == "matches" && own.is_none();
                 if qualified.is_none()
                     && let Some(target) = &mut call.target
                 {
@@ -1246,14 +1083,25 @@ impl Walk<'_> {
                         _ => self.expr(arg),
                     }
                 }
+                if let Some(at) = own {
+                    // cel evaluates a method's receiver after its arguments.
+                    let method = call.target.is_some();
+                    call.args.extend(call.target.take().map(|t| *t));
+                    // No CEL text can spell the name.
+                    let arity = call.args.len();
+                    call.func_name = format!("@own{at}_{arity}_{method}");
+                    let name = call.func_name.clone();
+                    self.called.push((name, at, arity, method));
+                }
             }
             Expr::Comprehension(c) => {
                 let binders = once(&c.iter_var)
                     .chain(&c.iter_var2)
                     .chain(once(&c.accu_var));
                 for binder in binders {
-                    if let Some(w) = self.written.iter().find(|w| w.var == *binder) {
-                        self.refused.get_or_insert_with(|| w.span.clone());
+                    if let Some(at) = place(self.written, binder) {
+                        self.refused
+                            .get_or_insert_with(|| self.written[at].span.clone());
                     }
                 }
                 self.expr(&mut c.iter_range);
@@ -1325,7 +1173,7 @@ impl Walk<'_> {
     /// What the name at a field path's root reads. A quoted name [`rewrite`]
     /// wrote is the field it names, as written, and counts as read.
     fn root(&mut self, name: &str) -> Root {
-        if let Some(at) = self.written.iter().position(|w| w.var == name) {
+        if let Some(at) = place(self.written, name) {
             let w = &self.written[at];
             if w.kind != Kind::Field {
                 return Root::Has;
@@ -1350,7 +1198,7 @@ impl Walk<'_> {
         if named != keys.len() + 1
             || root.starts_with('@')
             || self.bound.iter().any(|b| b == root)
-            || self.written.iter().any(|w| w.var == root)
+            || place(self.written, root).is_some()
             || self.quoted_below(e)
         {
             return false;
@@ -1394,30 +1242,14 @@ impl Walk<'_> {
         false
     }
 
-    /// The variable holding `want`, named as cel text can't spell a name.
     fn var(&mut self, want: Want) -> String {
-        // Few variables are found by comparing, and a text of thousands of
-        // distinct fields by the index, which is built as the count passes
-        // [`INDEXED`].
-        let found = if self.wants.len() <= INDEXED {
-            self.wants.iter().position(|(_, w)| *w == want)
-        } else {
-            self.listed.get(&want).copied()
-        };
-        if let Some(at) = found {
-            return self.wants[at].0.clone();
-        }
-        if self.wants.len() == INDEXED {
-            let held = self.wants.iter().enumerate();
-            self.listed.extend(held.map(|(at, (_, w))| (w.clone(), at)));
-        }
-        let n = format!("@grippo{}", self.wants.len());
-        if self.wants.len() >= INDEXED {
-            self.listed.insert(want.clone(), self.wants.len());
-        }
-        self.wants.push((n.clone(), want));
-        n
+        variable(self.wants.insert_full(want).0)
     }
+}
+
+/// The name of the variable at `at`, which cel text can't spell.
+fn variable(at: usize) -> String {
+    format!("@grippo{at}")
 }
 
 /// Whether the operator `func` compares a `type()` call with its other
@@ -1454,7 +1286,6 @@ fn namespaced(target: &IdedExpr, name: &str) -> Option<String> {
         .then_some(qualified)
 }
 
-/// The path of `keys` below the root field `root`.
 fn path(root: &str, keys: &[&str], named: usize) -> Path {
     Path(
         once(root)
@@ -1500,29 +1331,15 @@ fn chain(e: &IdedExpr) -> Option<(&str, Vec<&str>, usize)> {
 /// The value at `at`, typed as grippo types it: an int, then a uint, then a
 /// double. A list or an object is read from its text as JSON.
 fn whole<'a, R: Record<'a>>(record: R, at: R::At) -> Result<cel::Value, EvalError> {
-    Ok(match record.scalar(at).map_err(read_error)? {
-        Some(Value::Str(s)) => cel::Value::String(Arc::new(s.into_owned())),
-        Some(Value::Int(n)) => cel::Value::Int(n),
-        Some(Value::UInt(n)) => cel::Value::UInt(n),
-        Some(Value::Float(n)) => cel::Value::Float(n),
-        Some(Value::Bool(b)) => cel::Value::Bool(b),
-        Some(Value::Null) => cel::Value::Null,
-        None => {
-            let text = record.text(at).map_err(read_error)?;
-            let mut json = serde_json::Deserializer::from_str(&text);
-            match Seed
-                .deserialize(&mut json)
-                .and_then(|v| json.end().map(|()| v))
-            {
-                Ok(value @ (cel::Value::Map(_) | cel::Value::List(_))) => value,
-                _ if matches!(record.value(at), Err(Miss::Refused)) => layer_root(record, at)?,
-                Ok(value) => value,
-                Err(_) => return Err(EvalError::Malformed),
-            }
-        }
-        // A kind the core crate adds later, which cel has no value for yet.
-        Some(_) => return Err(EvalError::TypeMismatch),
-    })
+    if let Some(scalar) = record.scalar(at).map_err(read_error)? {
+        return plain(scalar);
+    }
+    match json(&record.text(at).map_err(read_error)?) {
+        Ok(value @ (cel::Value::Map(_) | cel::Value::List(_))) => Ok(value),
+        _ if matches!(record.value(at), Err(Miss::Refused)) => layer_root(record, at),
+        Ok(value) => Ok(value),
+        Err(_) => Err(EvalError::Malformed),
+    }
 }
 
 /// A layer's whole record in a format that isn't a JSON object: a map of the
@@ -1609,7 +1426,6 @@ impl<'de> Visitor<'de> for CelVisitor {
     }
 }
 
-/// [`CelVisitor`] for one value.
 struct Seed;
 
 impl<'de> DeserializeSeed<'de> for Seed {
@@ -1634,7 +1450,7 @@ fn write_json(v: &cel::Value, out: &mut String) -> Result<(), EvalError> {
             let n = serde_json::Number::from_f64(*n).ok_or(EvalError::OutOfRange)?;
             out.push_str(&n.to_string());
         }
-        cel::Value::String(s) => out.push_str(&quoted(s)?),
+        cel::Value::String(s) => quote_str(out, s),
         cel::Value::List(items) => {
             out.push('[');
             for (i, item) in items.iter().enumerate() {
@@ -1669,7 +1485,7 @@ fn write_json(v: &cel::Value, out: &mut String) -> Result<(), EvalError> {
                 if i > 0 {
                     out.push(',');
                 }
-                out.push_str(&quoted(key)?);
+                quote_str(out, key);
                 out.push(':');
                 write_json(value, out)?;
             }
@@ -1682,142 +1498,183 @@ fn write_json(v: &cel::Value, out: &mut String) -> Result<(), EvalError> {
     Ok(())
 }
 
-/// `s` as a JSON string.
-fn quoted(s: &str) -> Result<String, EvalError> {
-    serde_json::to_string(s).map_err(|_| EvalError::Other)
-}
-
 /// What the fallback makes of `text`, rewritten under `root_presence` as
 /// [`CelProgram::compile`] rewrites it and walked by the same [`Walk`]: each
 /// field path it reads, by its keys, in the order cel's tree reads them, and
 /// each named call. `None` when cel doesn't parse the text, or it nests
 /// deeper than [`CelProgram::compile`] parses.
 pub(super) fn reads(text: &str, root_presence: bool) -> Option<Reads> {
-    let lexed = lex::lex(text);
-    let nested = nesting(&lexed);
-    if past_limits(&lexed, nested).is_some() {
-        return None;
-    }
-    on_stack(nested.levels, || parsed_reads(&lexed, root_presence))
+    let parse = |lexed: &Lexed<'_>, source: &str| routed(lexed, source, true);
+    read_via(&lex::lex(text), root_presence, parse, parsed_reads).ok()
 }
 
-/// [`reads`] of text no deeper than cel parses.
-fn parsed_reads(lexed: &Lexed<'_>, root_presence: bool) -> Option<Reads> {
-    let (source, written) = rewrite(lexed, root_presence)?;
-    let relexed = (!written.is_empty()).then(|| lex::lex(&source));
-    let read = relexed.as_ref().unwrap_or(lexed);
-    let (mut expr, info) = routed(read, &source, true).ok()?;
+fn parsed_reads(read: Source<'_>) -> Reads {
+    let Source {
+        mut expr,
+        info,
+        parsed,
+        written,
+        ..
+    } = read;
     let mut out = Reads::default();
-    calls(&expr, &info, &mut out);
-    let tokens = &read.tokens;
-    let mut walk = Walk::new(tokens, &info, &written);
+    calls(&expr, info, &mut out);
+    for call in &mut out.calls {
+        call.open = original(written, call.open);
+    }
+    let mut walk = Walk::new(parsed, info, written);
     walk.expr(&mut expr);
-    out.fields = walk
-        .wants
-        .into_iter()
-        .map(|(_, Want::Field(p) | Want::Has(p))| p.0)
-        .collect();
-    Some(out)
+    let paths = walk.wants.into_iter();
+    out.fields = paths.map(|(Want::Field(p) | Want::Has(p))| p.0).collect();
+    out
 }
 
-/// See [`reads`].
 #[derive(Debug, Default)]
 pub(super) struct Reads {
     pub(super) fields: Vec<Vec<String>>,
     pub(super) calls: Vec<TreeCall>,
-    /// Each name a comprehension binds.
     #[cfg(test)]
     pub(super) bound: Vec<String>,
 }
 
-/// A named call in cel's tree.
 #[derive(Debug)]
 pub(super) struct TreeCall {
     /// The byte offset of its `(` in the text.
     pub(super) open: usize,
-    /// The function it resolves to.
     pub(super) function: String,
-    /// Whether it's called on a value.
     pub(super) method: bool,
 }
 
 /// Each named call in `e`, and in a test each name a comprehension in it
 /// binds. An operator's name starts with no letter.
 fn calls(e: &IdedExpr, info: &SourceInfo, out: &mut Reads) {
-    match &e.expr {
-        Expr::Call(call) => {
-            let target = call.target.as_deref();
-            let named = call
-                .func_name
-                .trim_start_matches('.')
-                .starts_with(|c: char| c.is_ascii_alphabetic());
-            if named && let Some((open, _)) = info.offset_for(e.id) {
-                let namespace = target.and_then(|t| namespaced(t, &call.func_name));
-                out.calls.push(TreeCall {
-                    open: open as usize,
-                    method: target.is_some() && namespace.is_none(),
-                    // A leading dot makes the name absolute.
-                    function: namespace.unwrap_or_else(|| {
-                        let name = &call.func_name;
-                        name.strip_prefix('.').unwrap_or(name).to_owned()
-                    }),
-                });
-            }
-            for e in target.into_iter().chain(&call.args) {
-                calls(e, info, out);
+    if let Expr::Call(call) = &e.expr
+        && let name = call.func_name.strip_prefix('.').unwrap_or(&call.func_name)
+        && name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && let Some((open, _)) = info.offset_for(e.id)
+    {
+        let target = call.target.as_deref();
+        let namespace = target.and_then(|t| namespaced(t, &call.func_name));
+        out.calls.push(TreeCall {
+            open: open as usize,
+            method: target.is_some() && namespace.is_none(),
+            function: namespace.unwrap_or_else(|| name.to_owned()),
+        });
+    }
+    #[cfg(test)]
+    if let Expr::Comprehension(c) = &e.expr {
+        out.bound.push(c.iter_var.clone());
+        out.bound.extend(c.iter_var2.clone());
+    }
+    operands(e, |e| calls(e, info, out));
+}
+
+/// Gives `visit` each expression `e` is made of, in the order it's written.
+pub(super) fn operands<'e>(e: &'e IdedExpr, mut visit: impl FnMut(&'e IdedExpr)) {
+    let inside = |entries: &'e [IdedEntryExpr], visit: &mut dyn FnMut(&'e IdedExpr)| {
+        for entry in entries {
+            match &entry.expr {
+                EntryExpr::StructField(field) => visit(&field.value),
+                EntryExpr::MapEntry(pair) => {
+                    visit(&pair.key);
+                    visit(&pair.value);
+                }
             }
         }
+    };
+    match &e.expr {
+        Expr::Call(call) => (call.target.as_deref().into_iter())
+            .chain(&call.args)
+            .for_each(visit),
         Expr::Comprehension(c) => {
-            #[cfg(test)]
-            {
-                out.bound.push(c.iter_var.clone());
-                out.bound.extend(c.iter_var2.clone());
-            }
-            for e in [
+            let parts = [
                 &c.iter_range,
                 &c.accu_init,
                 &c.loop_cond,
                 &c.loop_step,
                 &c.result,
-            ] {
-                calls(e, info, out);
-            }
+            ];
+            parts.into_iter().for_each(visit);
         }
-        Expr::List(list) => {
-            for e in &list.elements {
-                calls(e, info, out);
-            }
-        }
-        Expr::Map(map) => {
-            for entry in &map.entries {
-                entry_calls(entry, info, out);
-            }
-        }
-        Expr::Struct(s) => {
-            for entry in &s.entries {
-                entry_calls(entry, info, out);
-            }
-        }
-        Expr::Select(select) => calls(&select.operand, info, out),
+        Expr::List(list) => list.elements.iter().for_each(visit),
+        Expr::Map(map) => inside(&map.entries, &mut visit),
+        Expr::Struct(s) => inside(&s.entries, &mut visit),
+        Expr::Select(select) => visit(&select.operand),
         Expr::Ident(_) | Expr::Literal(_) | Expr::Unspecified => {}
     }
 }
 
-fn entry_calls(entry: &IdedEntryExpr, info: &SourceInfo, out: &mut Reads) {
-    match &entry.expr {
-        EntryExpr::StructField(field) => calls(&field.value, info, out),
-        EntryExpr::MapEntry(pair) => {
-            calls(&pair.key, info, out);
-            calls(&pair.value, info, out);
-        }
-    }
-}
+#[cfg(test)]
+pub(in crate::sub::expr) use pratt_route_tests::{parse, tree_route, with_tree_on};
 
 #[cfg(test)]
 mod pratt_route_tests {
     use super::*;
     use crate::sub::expr::expr::Fallback;
     use crate::sub::expr::shared_tests::corpus::for_each_record;
+
+    /// `text` parsed as the fallback runs it: cel's standard macros, and
+    /// backtick-quoted field names, as the lowering reads them.
+    pub(in crate::sub::expr) fn parse(text: &str) -> Result<IdedExpr, cel::ParseErrors> {
+        if crate::sub::expr::expr::parse::too_long(text) {
+            return Err(cel::ParseErrors {
+                errors: vec![cel::ParseError {
+                    source: None,
+                    pos: (0, 0),
+                    msg: crate::sub::expr::expr::parse::TOO_LONG.to_owned(),
+                    expr_id: 0,
+                    source_info: None,
+                }],
+            });
+        }
+        let lexed = lex::lex(text);
+        on_stack(nesting(&lexed).levels, || {
+            routed(&lexed, text, false).map(|(expr, _)| expr)
+        })
+    }
+
+    /// [`with_tree`], and the parser that read the text.
+    pub(in crate::sub::expr) fn tree_route<R>(
+        text: &str,
+        root_presence: bool,
+        f: impl FnOnce(&IdedExpr) -> R,
+    ) -> (Option<Route>, Result<R, Unread>) {
+        let used = std::cell::Cell::new(None);
+        let got = read_via(
+            &lex::lex(text),
+            root_presence,
+            |lexed, source| {
+                let (route, parsed) = routed_via(lexed, source, false);
+                used.set(Some(route));
+                parsed
+            },
+            |read| f(&read.expr),
+        );
+        (used.get(), got)
+    }
+
+    /// [`with_tree`] on `route`'s parser alone. `None` where the Pratt parser
+    /// gives no tree, as it doesn't for text it refuses.
+    pub(in crate::sub::expr) fn with_tree_on<R>(
+        route: Route,
+        text: &str,
+        root_presence: bool,
+        f: impl FnOnce(&IdedExpr) -> R,
+    ) -> Option<Result<R, Unread>> {
+        let declined = std::cell::Cell::new(false);
+        let got = read_via(
+            &lex::lex(text),
+            root_presence,
+            |lexed, source| match route {
+                Route::Antlr => parser().parse_with_source_info(source),
+                Route::Pratt => pratt(lexed, source, false).ok_or_else(|| {
+                    declined.set(true);
+                    cel::ParseErrors { errors: Vec::new() }
+                }),
+            },
+            |read| f(&read.expr),
+        );
+        (!declined.get()).then_some(got)
+    }
 
     #[test]
     fn a_long_chain_of_any_kind_never_reaches_the_pratt_parser() {
@@ -1860,47 +1717,10 @@ mod pratt_route_tests {
     /// The ids of the selections and calls in `e`, whose starts the lowering
     /// reads.
     fn read_ids(e: &IdedExpr, out: &mut Vec<u64>) {
-        match &e.expr {
-            Expr::Select(s) => {
-                out.push(e.id);
-                read_ids(&s.operand, out);
-            }
-            Expr::Call(c) => {
-                out.push(e.id);
-                if let Some(target) = &c.target {
-                    read_ids(target, out);
-                }
-                c.args.iter().for_each(|a| read_ids(a, out));
-            }
-            Expr::List(l) => l.elements.iter().for_each(|x| read_ids(x, out)),
-            Expr::Map(m) => {
-                for entry in &m.entries {
-                    if let EntryExpr::MapEntry(me) = &entry.expr {
-                        read_ids(&me.key, out);
-                        read_ids(&me.value, out);
-                    }
-                }
-            }
-            Expr::Struct(s) => {
-                for entry in &s.entries {
-                    if let EntryExpr::StructField(f) = &entry.expr {
-                        read_ids(&f.value, out);
-                    }
-                }
-            }
-            Expr::Comprehension(c) => {
-                for x in [
-                    &c.iter_range,
-                    &c.accu_init,
-                    &c.loop_cond,
-                    &c.loop_step,
-                    &c.result,
-                ] {
-                    read_ids(x, out);
-                }
-            }
-            _ => {}
+        if matches!(e.expr, Expr::Select(_) | Expr::Call(_)) {
+            out.push(e.id);
         }
+        operands(e, |e| read_ids(e, out));
     }
 
     #[test]
@@ -1915,9 +1735,7 @@ mod pratt_route_tests {
             if past_limits(&lexed, nested).is_some() {
                 return;
             }
-            let Some((source, written)) = rewrite(&lexed, true) else {
-                return;
-            };
+            let (source, written) = rewrite(&lexed, true);
             lines += 1;
             let relexed = (!written.is_empty()).then(|| lex::lex(&source));
             let read = relexed.as_ref().unwrap_or(&lexed);

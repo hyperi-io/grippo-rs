@@ -20,6 +20,7 @@ use thiserror::Error;
 
 use crate::sub::tzdb;
 
+use super::kernel::two;
 use super::windows_zones::WINDOWS_ZONES;
 
 /// Zone text past this many bytes is [`ZoneError::Unknown`] before any lookup.
@@ -180,14 +181,14 @@ pub struct ZoneNames {
     /// The host's own database for [`ZoneNames::with_database`], else the bundle's shared table.
     database: Option<TimeZoneDatabase>,
     /// Upper-case names, sorted.
-    aliases: Arc<[(Box<str>, TimeZone)]>,
+    aliases: Arc<Vec<(Box<str>, TimeZone)>>,
     /// Whether [`ZoneNames::zone`] reads Windows zone names.
     windows: bool,
 }
 
 static DEFAULT: LazyLock<ZoneNames> = LazyLock::new(|| ZoneNames {
     database: None,
-    aliases: Arc::from([]),
+    aliases: Arc::default(),
     windows: false,
 });
 
@@ -214,7 +215,7 @@ impl ZoneNames {
     pub fn with_database(database: TimeZoneDatabase) -> Self {
         Self {
             database: Some(database),
-            aliases: Arc::from([]),
+            aliases: Arc::default(),
             windows: false,
         }
     }
@@ -234,19 +235,19 @@ impl ZoneNames {
     #[must_use]
     pub fn alias(mut self, name: &str, zone: TimeZone) -> Self {
         let key: Box<str> = name.to_ascii_uppercase().into();
-        let mut aliases = self.aliases.to_vec();
+        let aliases = Arc::make_mut(&mut self.aliases);
         match aliases.binary_search_by(|(known, _)| known.cmp(&key)) {
             Ok(at) => aliases[at].1 = zone,
             Err(at) => aliases.insert(at, (key, zone)),
         }
-        self.aliases = aliases.into();
         self
     }
 
     /// The zone a setting or a record field names: an alias, then `Z`, `UTC`, `GMT`
     /// or `UT` or an offset (`+h`, `+hh`, `+hhmm`, `+hh:mm`, `+hhmmss` or `+hh:mm:ss`,
     /// after an optional `UTC`, `GMT` or `UT`), then a tz database id or link such
-    /// as `CET`, `EST` or `US/Eastern`, then a POSIX TZ string such as
+    /// as `CET`, `EST` or `US/Eastern`, then a Windows name where
+    /// [`ZoneNames::with_windows_names`] asked for them, then a POSIX TZ string such as
     /// `EST5EDT,M3.2.0,M11.1.0`. It reads as `ZoneId.of` does, so `EDT`, `PST` and
     /// other abbreviations fail unless an alias names them.
     ///
@@ -269,6 +270,14 @@ impl ZoneNames {
             && let Some(zone) = windows_zone(upper).and_then(|id| self.database_zone(id))
         {
             return Ok(zone);
+        }
+        // `UTC+19` is out of range, and as a POSIX string it would be 19 hours west.
+        let after = after_utc(name.as_bytes());
+        if after.len() < name.len()
+            && let Some((b'+' | b'-', offset)) = after.split_first()
+            && offset.iter().all(|b| b.is_ascii_digit() || *b == b':')
+        {
+            return Err(ZoneError::Unknown);
         }
         TimeZone::posix(name).map_err(|_| ZoneError::Unknown)
     }
@@ -363,11 +372,15 @@ fn utc_or_offset(name: &[u8]) -> Option<TimeZone> {
     if matches!(name, b"Z" | b"UTC" | b"GMT" | b"UT") {
         return Some(TimeZone::UTC);
     }
-    let offset = [&b"UTC"[..], b"GMT", b"UT"]
+    whole_offset(after_utc(name)).map(TimeZone::fixed)
+}
+
+/// `name` after a leading `UTC`, `GMT` or `UT`, or all of it.
+fn after_utc(name: &[u8]) -> &[u8] {
+    [&b"UTC"[..], b"GMT", b"UT"]
         .iter()
         .find_map(|prefix| name.strip_prefix(*prefix))
-        .unwrap_or(name);
-    whole_offset(offset).map(TimeZone::fixed)
+        .unwrap_or(name)
 }
 
 /// The whole of `text` as `+h`, `+hh`, `+hhmm`, `+hh:mm`, `+hhmmss` or `+hh:mm:ss`,
@@ -379,16 +392,12 @@ fn whole_offset(text: &[u8]) -> Option<Offset> {
         b'-' => true,
         _ => return None,
     };
-    let pair = |tens: u8, ones: u8| {
-        (tens.is_ascii_digit() && ones.is_ascii_digit())
-            .then(|| i64::from((tens - b'0') * 10 + (ones - b'0')))
-    };
     let (hours, minutes, seconds) = match *digits {
         [h] if h.is_ascii_digit() => (i64::from(h - b'0'), 0, 0),
-        [h1, h2] => (pair(h1, h2)?, 0, 0),
-        [h1, h2, m1, m2] | [h1, h2, b':', m1, m2] => (pair(h1, h2)?, pair(m1, m2)?, 0),
+        [h1, h2] => (two(h1, h2)?, 0, 0),
+        [h1, h2, m1, m2] | [h1, h2, b':', m1, m2] => (two(h1, h2)?, two(m1, m2)?, 0),
         [h1, h2, m1, m2, s1, s2] | [h1, h2, b':', m1, m2, b':', s1, s2] => {
-            (pair(h1, h2)?, pair(m1, m2)?, pair(s1, s2)?)
+            (two(h1, h2)?, two(m1, m2)?, two(s1, s2)?)
         }
         _ => return None,
     };

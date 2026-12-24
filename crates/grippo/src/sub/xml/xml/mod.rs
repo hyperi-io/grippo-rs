@@ -20,8 +20,8 @@
 //!   reader holds: the record's span, its tape, a SOAP header or fault, and
 //!   the context carried into each record, together.
 //!
-//! [`Paths`] reads many paths from a raw document in one pass instead, with
-//! no tree and no JSON.
+//! [`Paths`] reads many paths from a raw document instead, with no tree and no
+//! JSON.
 
 mod input;
 #[doc(hidden)]
@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::sub::core::fold::ends_with_fold;
+use crate::sub::xml::path::keys;
 
 pub use paths::{Paths, Raw, Slot, Slots, Values, XmlKind, XmlPath, XmlPathError};
 pub use stream::XmlRecords;
@@ -77,16 +78,10 @@ impl TryFrom<String> for RecordSpec {
 /// Refuses a path that wouldn't read back: no steps, an empty step, or a step holding `/`.
 impl Serialize for RecordSpec {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        check_record(self).map_err(serde::ser::Error::custom)?;
         match self {
             Self::Auto => s.serialize_str("auto"),
-            Self::Path(path)
-                if !path.is_empty() && path.iter().all(|p| !p.is_empty() && !p.contains('/')) =>
-            {
-                s.collect_str(&format_args!("/{}", path.join("/")))
-            }
-            Self::Path(path) => Err(serde::ser::Error::custom(format!(
-                "record: {path:?} has no steps, an empty step or a step holding `/`"
-            ))),
+            Self::Path(path) => s.collect_str(&format_args!("/{}", path.join("/"))),
         }
     }
 }
@@ -159,13 +154,16 @@ impl Keyed {
         }
     }
 
-    /// Whether the element at `names`, local names root first, is the one
-    /// this rule names.
+    /// `Some` when the rule's path starts with the first `depth` names of
+    /// `held`'s and then `local`: whether it ends there, so that it names the
+    /// element.
     #[doc(hidden)]
-    pub fn applies<'n>(&self, names: impl IntoIterator<Item = &'n [u8]>) -> bool {
-        let mut names = names.into_iter();
-        crate::sub::xml::path::keys(&self.path).all(|part| names.next() == Some(part.as_bytes()))
-            && names.next().is_none()
+    #[must_use]
+    pub fn follows(&self, held: &Self, depth: usize, local: &[u8]) -> Option<bool> {
+        let mut names = keys(&self.path);
+        let same = names.by_ref().take(depth).eq(keys(&held.path).take(depth));
+        let next = same && names.next().is_some_and(|name| name.as_bytes() == local);
+        next.then(|| names.next().is_none())
     }
 }
 
@@ -279,9 +277,10 @@ impl Default for XmlConfig {
 }
 
 impl XmlConfig {
-    /// What serde would reject: an empty `attr_prefix`, an element `carry`
-    /// entry at or inside another's element, two envelopes for one root, or
-    /// an envelope path that is empty or has an empty step.
+    /// What serde would reject: an empty `attr_prefix`, a `record` or `carry`
+    /// path that isn't one of local names, an element `carry` entry at or
+    /// inside another's element, two envelopes for one root, or an envelope
+    /// path that is empty or has an empty step.
     ///
     /// # Errors
     ///
@@ -290,8 +289,24 @@ impl XmlConfig {
         if self.attr_prefix.is_empty() {
             return Err(EnvelopeError::EmptyAttrPrefix);
         }
+        check_record(&self.record)?;
         check_carry(&self.carry)?;
         check_envelopes(&self.envelopes)
+    }
+}
+
+/// A record path has a step, and none is empty or holds `/`.
+fn check_record(record: &RecordSpec) -> Result<(), EnvelopeError> {
+    match record {
+        RecordSpec::Path(path)
+            if path.is_empty() || path.iter().any(|p| p.is_empty() || p.contains('/')) =>
+        {
+            Err(EnvelopeError::NotAPath {
+                setting: "record".to_owned(),
+                path: format!("/{}", path.join("/")),
+            })
+        }
+        _ => Ok(()),
     }
 }
 
@@ -310,13 +325,24 @@ fn prefix_out<S: serde::Serializer>(prefix: &str, s: S) -> Result<S::Ok, S::Erro
     s.serialize_str(prefix)
 }
 
-/// Each element entry of `pairs`, refused at or inside an earlier one's
+/// Each entry's path, refused with an empty step, a step holding `/` or `@`
+/// before its last step, and an element's at or inside an earlier one's
 /// element. An attribute entry is read apart, so it may sit anywhere.
 fn check_carry(pairs: &[(String, String)]) -> Result<(), EnvelopeError> {
     let mut elements: Vec<Vec<String>> = Vec::new();
     for (key, path) in pairs {
         let steps = local_steps(path);
-        if steps.last().is_some_and(|step| step.starts_with('@')) {
+        let attributes = steps.iter().position(|step| step.starts_with('@'));
+        if steps.is_empty()
+            || steps.iter().any(|s| s.is_empty() || s.contains('/'))
+            || attributes.is_some_and(|at| at + 1 < steps.len())
+        {
+            return Err(EnvelopeError::NotAPath {
+                setting: format!("carry {key}"),
+                path: path.clone(),
+            });
+        }
+        if attributes.is_some() {
             continue;
         }
         if elements
@@ -382,9 +408,6 @@ fn bad_path(spec: &EnvelopeSpec) -> bool {
 
 /// `pairs` written as a map, in order, refusing a path [`ordered_map`] would.
 fn pairs_as_map<S: serde::Serializer>(pairs: &[(String, String)], s: S) -> Result<S::Ok, S::Error> {
-    if let Some((key, path)) = pairs.iter().find(|(_, path)| bad_carry(path)) {
-        return Err(serde::ser::Error::custom(carry_error(key, path)));
-    }
     check_carry(pairs).map_err(serde::ser::Error::custom)?;
     s.collect_map(pairs.iter().map(|(k, v)| (k, v)))
 }
@@ -396,20 +419,6 @@ fn envelopes_out<S: serde::Serializer>(
 ) -> Result<S::Ok, S::Error> {
     check_envelopes(envelopes).map_err(serde::ser::Error::custom)?;
     envelopes.serialize(s)
-}
-
-/// Whether a carry path has an empty step, a step holding `/`, or `@` before its last step.
-fn bad_carry(path: &str) -> bool {
-    let steps = local_steps(path);
-    let Some((_, before)) = steps.split_last() else {
-        return true;
-    };
-    steps.iter().any(|s| s.is_empty() || s.contains('/'))
-        || before.iter().any(|s| s.starts_with('@'))
-}
-
-fn carry_error(key: &str, path: &str) -> String {
-    format!("carry {key}: {path:?} is not a path of local names")
 }
 
 /// A map read in document order, its paths checked.
@@ -427,11 +436,8 @@ fn ordered_map<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<(String, St
             mut map: A,
         ) -> Result<Self::Value, A::Error> {
             let mut pairs = Vec::new();
-            while let Some((key, path)) = map.next_entry::<String, String>()? {
-                if bad_carry(&path) {
-                    return Err(serde::de::Error::custom(carry_error(&key, &path)));
-                }
-                pairs.push((key, path));
+            while let Some(pair) = map.next_entry()? {
+                pairs.push(pair);
             }
             check_carry(&pairs).map_err(serde::de::Error::custom)?;
             Ok(pairs)
@@ -445,11 +451,7 @@ fn ordered_map<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<(String, St
 #[doc(hidden)]
 pub fn local_steps(path: &str) -> Vec<String> {
     path.strip_prefix('/').map_or_else(
-        || {
-            crate::sub::xml::path::keys(path)
-                .map(Cow::into_owned)
-                .collect()
-        },
+        || keys(path).map(Cow::into_owned).collect(),
         |rest| rest.split('/').map(str::to_owned).collect(),
     )
 }
@@ -515,12 +517,15 @@ pub enum XmlError {
     /// The document is a SOAP Fault.
     #[error("xml: a {} fault: {}", .0.version, .0.reason)]
     SoapFault(Box<SoapFault>),
+    /// A chunk fed after the document's end or after an error.
+    #[error("xml: a chunk fed after the end or after an error")]
+    Finished,
 }
 
 impl XmlError {
     /// A stable label for metrics and status mapping: `malformed`,
     /// `too_deep`, `record_too_large`, `too_many_attributes`, `doctype`,
-    /// `encoding` or `soap_fault`.
+    /// `encoding`, `soap_fault` or `finished`.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
         match self {
@@ -531,6 +536,7 @@ impl XmlError {
             Self::Doctype => "doctype",
             Self::Encoding { .. } => "encoding",
             Self::SoapFault(_) => "soap_fault",
+            Self::Finished => "finished",
         }
     }
 }
@@ -657,6 +663,14 @@ pub enum EnvelopeError {
         /// The entry's output key.
         key: String,
         /// The entry's path.
+        path: String,
+    },
+    /// `record` or a `carry` entry isn't a path of local names.
+    #[error("xml: {setting}: {path:?} is not a path of local names")]
+    NotAPath {
+        /// `record`, or `carry` and the entry's output key.
+        setting: String,
+        /// The path.
         path: String,
     },
 }

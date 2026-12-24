@@ -36,51 +36,140 @@ fn shown(id: &str) -> &str {
     })
 }
 
-/// One row of the docs' table.
-fn table_row(name: &str, e: &FpEstimate) -> String {
-    let counted = if e.counted > 0 {
-        format!("{} of {}", grouped(e.wrong), grouped(e.counted))
-    } else {
-        String::new()
-    };
-    let mut out = String::from("|");
-    for text in [
-        format!("`{}`", cell(name)),
-        e.value.to_string(),
-        e.method.name().to_string(),
-        e.basis.to_string(),
-        counted,
-        cell(shown(e.corpus)),
-        cell(e.date),
-        cell(e.note),
-    ] {
-        // markdownlint's compact table style writes an empty cell as `| |`.
-        if text.is_empty() {
-            out.push_str(" |");
-        } else {
-            let _ = write!(out, " {text} |");
-        }
-    }
-    out.push('\n');
-    out
-}
-
 /// The rows of a tab-separated file after its header, split into cells.
 fn cells(file: &str) -> impl Iterator<Item = Vec<&str>> {
     file.lines().skip(1).map(|l| l.split('\t').collect())
 }
 
-/// The docs' table for the checks named `kind.`, as the docs write it.
-fn rendered(kind: &str) -> String {
-    let mut out = String::from(
-        "| Check | Estimate | Method | Basis | Wrong of counted | Corpus | Date | Note |\n\
-         | --- | --- | --- | --- | --- | --- | --- | --- |\n",
-    );
-    for (name, e) in all().filter(|(name, _)| name.split_once('.').is_some_and(|(k, _)| k == kind))
-    {
-        out.push_str(&table_row(name, &e));
+/// The longest reason a table cell takes. A longer one goes under the table.
+const WHY_CELL: usize = 150;
+
+/// The rows from which a table is folded.
+const FOLD_ROWS: usize = 16;
+
+/// `table` as it is, or shut behind `summary` when it is long.
+fn folded(summary: &str, rows: usize, table: String) -> String {
+    if rows < FOLD_ROWS {
+        return table;
+    }
+    format!("<details><summary>{summary}</summary>\n\n{table}\n</details>\n")
+}
+
+/// The method, and what the check relies on when it relies on anything.
+fn found_by(e: &FpEstimate) -> String {
+    let basis = e.basis.to_string();
+    if basis.is_empty() {
+        e.method.name().to_owned()
+    } else {
+        format!("{}, {basis}", e.method.name())
+    }
+}
+
+/// Whether `note` names a format's version, which the docs' age rule would
+/// otherwise read as one of ours.
+fn names_a_version(note: &str) -> bool {
+    note.split("version ")
+        .skip(1)
+        .any(|after| after.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// One row of a counted table.
+fn counted_row(name: &str, e: &FpEstimate) -> String {
+    let note = if e.note.is_empty() { "-" } else { e.note };
+    format!(
+        "| `{}` | {} | {} | {} of {} | {} |\n",
+        cell(name),
+        e.value,
+        found_by(e),
+        grouped(e.wrong),
+        grouped(e.counted),
+        cell(note)
+    )
+}
+
+/// One row of a table of reasons, `why` already escaped.
+fn reasoned_row(name: &str, e: &FpEstimate, why: &str) -> String {
+    format!(
+        "| `{}` | {} | {} | {why} |\n",
+        cell(name),
+        e.value,
+        found_by(e)
+    )
+}
+
+/// The counted rows: one table a corpus, with the corpus named above it.
+fn counted_tables(kind: &str, rows: &[(&str, FpEstimate)]) -> String {
+    let mut corpora: Vec<&str> = rows.iter().map(|(_, e)| e.corpus).collect();
+    corpora.sort_unstable();
+    corpora.dedup();
+    let mut out = String::new();
+    for corpus in corpora {
+        let mut table = String::from(
+            "| Check | Estimate | Found by | Wrong of counted | Note |\n\
+             | --- | ---: | --- | --- | --- |\n",
+        );
+        let mut held = 0;
+        for (name, e) in rows.iter().filter(|(_, e)| e.corpus == corpus) {
+            held += 1;
+            table.push_str(&counted_row(name, e));
+        }
+        let _ = writeln!(out, "Counted over corpus `{}`:\n", shown(corpus));
+        out.push_str(&folded(
+            &format!("The counted {kind} estimates"),
+            held,
+            table,
+        ));
     }
     out
+}
+
+/// The rows nothing was counted for, each with its reason.
+fn reasoned_table(kind: &str, rows: &[(&str, FpEstimate)]) -> String {
+    let mut table = String::from(
+        "| Check | Estimate | Found by | Why |\n\
+         | --- | ---: | --- | --- |\n",
+    );
+    let mut long = String::new();
+    let mut versioned = false;
+    for (name, e) in rows {
+        let note = cell(e.note);
+        let why = if note.len() > WHY_CELL {
+            let _ = write!(long, "\n`{name}`: {}.\n", e.note);
+            "under the table"
+        } else {
+            versioned |= names_a_version(e.note);
+            &note
+        };
+        table.push_str(&reasoned_row(name, e, why));
+    }
+    if versioned {
+        table = format!(
+            "<!-- doclint-disable-start DOC-AGE-1 -->\n{table}<!-- doclint-disable-end -->\n"
+        );
+    }
+    let summary = format!("The {kind} estimates set without a count");
+    format!(
+        "Set without a count, each for the reason given:\n\n{}{long}",
+        folded(&summary, rows.len(), table)
+    )
+}
+
+/// The docs' tables for the checks named `kind.`, as the docs write them.
+fn rendered(kind: &str) -> String {
+    let (counted, reasoned): (Vec<_>, Vec<_>) = all()
+        .filter(|(name, _)| name.split_once('.').is_some_and(|(k, _)| k == kind))
+        .partition(|(_, e)| matches!(e.method, Method::Labelled | Method::Reviewed));
+    let mut parts = Vec::new();
+    if !counted.is_empty() {
+        parts.push(counted_tables(kind, &counted));
+    }
+    if !reasoned.is_empty() {
+        parts.push(reasoned_table(kind, &reasoned));
+    }
+    if parts.is_empty() {
+        return format!("No {kind} check has an estimate.\n");
+    }
+    parts.join("\n")
 }
 
 /// The page's count of how each figure was found.
@@ -99,7 +188,7 @@ fn summary() -> String {
 
 /// The corpus list: each id with the records it holds.
 fn corpora() -> String {
-    let mut out = String::from("| Corpus | Records | Note |\n| --- | --- | --- |\n");
+    let mut out = String::from("| Corpus | Records | Note |\n| --- | ---: | --- |\n");
     for row in cells(CORPORA) {
         if let [id, records, note] = row[..] {
             let records: u32 = records.parse().unwrap_or(0);
@@ -123,47 +212,55 @@ fn percent(of: u32, lines: u32) -> u32 {
     (200 * of + lines) / (2 * lines)
 }
 
-/// The grid of what each stock parser accepts of each labelled format, with
-/// its signature's claim beside it, as `accepted% (claimed%)`.
+/// What each stock parser accepts of each labelled format, with its
+/// signature's claim beside it. A pair that rounds to 0 on both is left out.
 fn confusion() -> String {
-    let rows: Vec<[&str; 5]> = cells(CONFUSION)
-        .filter_map(|r| <[&str; 5]>::try_from(r).ok())
+    let mut table = String::from(
+        "| Parser on format | Accepted % | Claimed % |\n\
+         | --- | ---: | ---: |\n",
+    );
+    let mut parsers: Vec<(&str, bool)> = Vec::new();
+    let mut held = 0;
+    for row in cells(CONFUSION) {
+        let [parser, format, lines, claimed, accepted] = row[..] else {
+            continue;
+        };
+        let (Ok(lines), Ok(claimed), Ok(accepted)) =
+            (lines.parse(), claimed.parse(), accepted.parse())
+        else {
+            continue;
+        };
+        if parsers.last().is_none_or(|(p, _)| *p != parser) {
+            parsers.push((parser, false));
+        }
+        let (accepted, claimed) = (percent(accepted, lines), percent(claimed, lines));
+        if accepted == 0 && claimed == 0 {
+            continue;
+        }
+        if let Some((_, listed)) = parsers.last_mut() {
+            *listed = true;
+        }
+        held += 1;
+        let _ = writeln!(
+            table,
+            "| `{parser}` on `{format}` | {accepted} | {claimed} |"
+        );
+    }
+    let silent: Vec<String> = parsers
+        .iter()
+        .filter(|(_, listed)| !listed)
+        .map(|(p, _)| format!("`{p}`"))
         .collect();
-    let mut parsers: Vec<&str> = Vec::new();
-    let mut formats: Vec<&str> = Vec::new();
-    for [parser, format, ..] in &rows {
-        if !parsers.contains(parser) {
-            parsers.push(parser);
-        }
-        if !formats.contains(format) {
-            formats.push(format);
-        }
+    let mut out = String::from("A pair that isn't listed is 0 in both columns, rounded.");
+    if !silent.is_empty() {
+        let _ = write!(out, " No pair of {} is listed.", silent.join(" or "));
     }
-    let mut out = String::from("| Parser |");
-    for format in &formats {
-        let _ = write!(out, " {format} |");
-    }
-    out.push_str("\n| ---");
-    out.push_str(&" | ---".repeat(formats.len()));
-    out.push_str(" |\n");
-    for parser in &parsers {
-        let _ = write!(out, "| `{parser}` |");
-        for format in &formats {
-            let found = rows.iter().find(|r| r[0] == *parser && r[1] == *format);
-            match found.map(|r| (r[2].parse(), r[3].parse(), r[4].parse())) {
-                Some((Ok(lines), Ok(claimed), Ok(accepted))) => {
-                    let _ = write!(
-                        out,
-                        " {} ({}) |",
-                        percent(accepted, lines),
-                        percent(claimed, lines)
-                    );
-                }
-                _ => out.push_str(" |"),
-            }
-        }
-        out.push('\n');
-    }
+    out.push_str("\n\n");
+    out.push_str(&folded(
+        "What each parser accepts of each format",
+        held,
+        table,
+    ));
     out
 }
 
@@ -483,24 +580,28 @@ fn a_row_reads_only_with_ten_cells() {
     }
 }
 
-/// The docs table keeps every cell of a row, a bar in a note included.
+/// The docs tables keep every cell of a row, a bar in a note included.
 #[test]
 fn the_docs_row_keeps_every_cell() {
     let e = FpEstimate::new(
         5,
-        (Method::Judged, Basis::NONE),
-        (0, 0),
-        "a|b",
+        (Method::Labelled, Basis::NONE),
+        (1, 1000),
+        "a",
         "2026-12-06",
         "x | y",
     );
-    let line = table_row("field.X", &e);
+    let counted = counted_row("field.X", &e);
     assert_eq!(
-        line,
-        "| `field.X` | 5 | judged | | | a\\|b | 2026-12-06 | x \\| y |\n"
+        counted,
+        "| `field.X` | 5 | labelled | 1 of 1,000 | x \\| y |\n"
     );
-    let bars = line.matches('|').count() - line.matches("\\|").count();
-    assert_eq!(bars, 9, "eight cells make nine edges: {line}");
+    let reasoned = reasoned_row("field.X", &e, &cell(e.note));
+    assert_eq!(reasoned, "| `field.X` | 5 | labelled | x \\| y |\n");
+    for (line, edges) in [(counted, 6), (reasoned, 5)] {
+        let bars = line.matches('|').count() - line.matches("\\|").count();
+        assert_eq!(bars, edges, "{line}");
+    }
     let full = format!("t1+t2@{}", "0123456789abcdef".repeat(4));
     assert_eq!(shown(&full), "t1+t2@01234567");
     assert_eq!(shown("t1@abc"), "t1@abc");

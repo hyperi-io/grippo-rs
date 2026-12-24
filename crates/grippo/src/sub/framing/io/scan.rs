@@ -186,6 +186,9 @@ pub struct Scanner {
     limits: Option<Box<Limits>>,
     /// Whether the last bytes read were a run of junk already reported.
     junk: bool,
+    /// Whether an RS came after the last text of a sequence, so another may
+    /// start.
+    introduced: bool,
 }
 
 /// What the scanner drops before it frames again.
@@ -290,6 +293,7 @@ impl Front<'_> {
 }
 
 const NO_VALUE: &str = "a byte no JSON value starts with";
+const NO_RS: &str = "a sequence text with no RS before it";
 
 /// The UTF-8 byte order mark.
 use crate::sub::core::UTF8_BOM as BOM;
@@ -335,6 +339,7 @@ impl Scanner {
             #[cfg(feature = "format-msgpack")]
             limits: Limits::of(config.max_depth, config.max_values),
             junk: false,
+            introduced: false,
         }
     }
 
@@ -431,7 +436,7 @@ impl Scanner {
     /// yet ended. A frame not yet ended is left searched, as a `Need` step
     /// leaves it, so `next` goes on from where the search stopped.
     #[inline]
-    fn records<'b>(&mut self, buf: &'b [u8], each: impl FnMut(&'b [u8])) -> usize {
+    pub(crate) fn records<'b>(&mut self, buf: &'b [u8], each: impl FnMut(&'b [u8])) -> usize {
         if !self.at_rest() {
             return 0;
         }
@@ -510,7 +515,7 @@ impl Scanner {
         mut each: impl FnMut(&'b [u8]),
         mut front: impl FnMut(&mut Self, &'b [u8]) -> Front<'b>,
     ) -> usize {
-        loop {
+        while at < buf.len() {
             let rest = &buf[at..];
             match front(self, rest) {
                 Front::Record(record, end) => {
@@ -521,6 +526,7 @@ impl Scanner {
                 Front::Stop(end) => return at + end,
             }
         }
+        at
     }
 
     /// Where a split's run from `mark` stopped, keeping the search past its
@@ -535,10 +541,11 @@ impl Scanner {
     /// under `seq` the RSs, before it.
     fn json_front<'b>(&mut self, seq: bool, rest: &'b [u8]) -> Front<'b> {
         let start = between(rest, 0, seq);
+        self.introduced |= seq && rest[..start].contains(&RS);
         let Some(&byte) = rest.get(start) else {
             return Front::pass(start);
         };
-        let Some(scan) = Scan::open(byte) else {
+        let Some(scan) = Scan::open(byte).filter(|_| !seq || self.introduced) else {
             return Front::Stop(start);
         };
         let mut value = Value::new(scan);
@@ -548,6 +555,7 @@ impl Scanner {
                 if end - start <= self.max && !(seq && value.scalar && !ends_well(rest, end)) =>
             {
                 self.junk = false;
+                self.introduced = false;
                 Front::Record(&rest[start..end], end)
             }
             JsonStep::End(_) | JsonStep::Cut(_) => Front::Stop(start),
@@ -570,6 +578,11 @@ impl Scanner {
             (ArrayAt::After, b',') => {
                 self.junk = false;
                 self.array = ArrayAt::Next;
+                Front::Pass(at + 1)
+            }
+            (ArrayAt::First | ArrayAt::After, b']') => {
+                self.junk = false;
+                self.array = ArrayAt::Done;
                 Front::Pass(at + 1)
             }
             (ArrayAt::First | ArrayAt::Next, _) => {
@@ -596,6 +609,7 @@ impl Scanner {
     /// `len` bytes searched, keeping the search for the next step.
     const fn hold(&mut self, value: Value, start: usize, len: usize) -> Front<'static> {
         self.junk = false;
+        self.introduced = false;
         self.value = Some(value);
         self.seen = len - start;
         Front::Stop(start)
@@ -703,7 +717,7 @@ impl Scanner {
     /// Whether a new scanner whose start has ruled out a byte order mark
     /// would frame the next bytes as this one does.
     pub(crate) const fn idle(&self) -> bool {
-        self.at_rest() && !self.junk && !matches!(self.bom, Bom::Maybe)
+        self.at_rest() && !self.junk && !self.introduced && !matches!(self.bom, Bom::Maybe)
     }
 
     /// Rule out a byte order mark at the stream's start, as bytes before the
@@ -730,6 +744,7 @@ impl Scanner {
         #[cfg(feature = "format-msgpack")]
         self.forget_pack();
         self.junk = false;
+        self.introduced = false;
     }
 
     fn step(&mut self, buf: &[u8], eof: bool) -> ScanStep {
@@ -798,6 +813,7 @@ impl Scanner {
                 Skip::Off => return None,
                 Skip::To(delimiter) => memchr(delimiter, buf).map_or((buf.len(), false), |i| {
                     self.skip = Skip::Off;
+                    self.introduced = delimiter == RS;
                     (i + 1, true)
                 }),
                 Skip::Count(n) => {
@@ -1006,7 +1022,7 @@ impl Scanner {
         loop {
             match head(&buf[start..], self.limit) {
                 Head::Counted { count, body } => return self.frame(buf, start, body, count, eof),
-                Head::More if eof => return self.last(buf, start, self.strip),
+                Head::More if eof => return self.tail(b'\n', self.strip, buf, start, eof),
                 Head::More => return self.wait(start, start),
                 Head::Line => {
                     let from = if start == 0 {
@@ -1091,7 +1107,9 @@ impl Scanner {
     fn open(&mut self, seq: bool, buf: &[u8]) -> Result<(usize, Value, usize), ScanStep> {
         let mut at = 0;
         loop {
-            at = between(buf, at, seq);
+            let from = at;
+            at = between(buf, from, seq);
+            self.introduced |= seq && buf[from..at].contains(&RS);
             let Some(&byte) = buf.get(at) else {
                 self.seen = 0;
                 return Err(if at > 0 {
@@ -1100,8 +1118,10 @@ impl Scanner {
                     ScanStep::Need
                 });
             };
-            if let Some(scan) = Scan::open(byte) {
+            let scan = Scan::open(byte);
+            if let Some(scan) = scan.filter(|_| !seq || self.introduced) {
                 self.junk = false;
+                self.introduced = false;
                 return Ok((at, Value::new(scan), at + 1));
             }
             if seq {
@@ -1110,9 +1130,10 @@ impl Scanner {
                         self.skip = Skip::To(RS);
                         buf.len()
                     },
-                    |i| at + i + 1,
+                    |i| at + i,
                 );
-                return Err(self.bad(consume, at, NO_VALUE));
+                let reason = if scan.is_some() { NO_RS } else { NO_VALUE };
+                return Err(self.bad(consume, at, reason));
             }
             // A run of junk is one event however it is cut, whitespace inside it included.
             let end = buf[at..]

@@ -10,24 +10,26 @@
 //! that gives the same answer, with `re`'s names for what it finds.
 
 use std::borrow::Cow;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use grippo::strmatch::{
-    BacktrackLimitError as RustLimit, BuildError, Captures, Dialect, OnBelowMin, ReplaceSyntax,
-    StrMatcher as RustMatcher, StrMatcherBuilder, Tier,
+    BacktrackLimitError as RustLimit, BuildError, Captures, Dialect, Hold, Match as Span,
+    OnBelowMin, ReplaceSyntax, StrMatcher as RustMatcher, StrMatcherBuilder, Tier,
 };
 use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
+use pyo3::pyclass::{PyTraverseError, PyVisit};
 use pyo3::types::{
     PyAnyMethods, PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyList, PyModule,
     PyModuleMethods, PySlice, PyString, PyStringMethods, PyTuple, PyTupleMethods,
 };
-use pyo3::{Bound, Py, PyAny, PyErr, PyResult, Python, pyclass, pymethods};
+use pyo3::{Bound, Py, PyAny, PyErr, PyResult, Python, intern, pyclass, pymethods};
 use smallvec::{SmallVec, smallvec};
 
+use crate::arguments::{DIALECTS, as_kind, named, word_for};
 use crate::errors::{BacktrackLimitError, classed, guarded};
 use crate::fields::{hand_over, resolve};
 use crate::gil::detached_over;
-use crate::indices::Indices;
+use crate::indices::{Indices, byte_of, chars, len_of};
 
 /// Add `StrMatcher` and `Match` to the module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -48,6 +50,14 @@ impl Hay<'_> {
             Hay::Bytes(b) => b,
         }
     }
+
+    /// Whether `start` and `end` cut the text into whole characters.
+    pub fn whole_chars(&self, start: usize, end: usize) -> bool {
+        match self {
+            Hay::Str(s) => s.is_char_boundary(start) && s.is_char_boundary(end),
+            Hay::Bytes(_) => true,
+        }
+    }
 }
 
 /// Runs `f` on `text`, a `str` or `bytes`, with the GIL released when the text is long.
@@ -55,17 +65,31 @@ pub fn with_hay<T: Send>(
     text: &Bound<'_, PyAny>,
     f: impl FnOnce(Hay<'_>) -> T + Send,
 ) -> PyResult<T> {
+    with_place(text, |_, _| Ok(()), |hay, ()| f(hay))
+}
+
+/// [`with_hay`], where `f` also takes what `place` makes of the text and its bytes, the text
+/// `None` for `bytes`, while the GIL is held.
+fn with_place<P: Send, T: Send>(
+    text: &Bound<'_, PyAny>,
+    place: impl FnOnce(Option<&Bound<'_, PyString>>, &[u8]) -> PyResult<P>,
+    f: impl FnOnce(Hay<'_>, P) -> T + Send,
+) -> PyResult<T> {
     let py = text.py();
     if let Ok(s) = text.cast::<PyString>() {
         let raw = hand_over(s)?;
         let (valid, bytes) = (raw.valid(), raw.bytes());
+        let place = place(Some(s), bytes)?;
         return detached_over(py, bytes.len(), move || {
-            resolve(valid, bytes).map(|hay| f(Hay::Str(hay)))
+            resolve(valid, bytes).map(|hay| f(Hay::Str(hay), place))
         });
     }
     if let Ok(b) = text.cast::<PyBytes>() {
         let bytes = b.as_bytes();
-        return Ok(detached_over(py, bytes.len(), move || f(Hay::Bytes(bytes))));
+        let place = place(None, bytes)?;
+        return Ok(detached_over(py, bytes.len(), move || {
+            f(Hay::Bytes(bytes), place)
+        }));
     }
     Err(PyTypeError::new_err("text is str or bytes"))
 }
@@ -79,26 +103,18 @@ fn spans_of(caps: &Captures) -> Spans {
         .collect()
 }
 
-fn whole(m: grippo::strmatch::Match) -> Spans {
+fn whole(m: Span) -> Spans {
     smallvec![Some((m.start, m.end))]
 }
 
 /// The first match's spans in byte offsets.
 fn first(m: &RustMatcher, hay: &Hay<'_>) -> Result<Option<Spans>, RustLimit> {
     let groups = m.group_len();
-    let backtracks = m.tier() == Tier::Backtracking;
     match hay {
-        Hay::Str(s) => {
-            if groups == 1 || backtracks {
-                let Some(found) = m.try_find_str(s)? else {
-                    return Ok(None);
-                };
-                if groups == 1 {
-                    return Ok(Some(whole(found)));
-                }
-            }
-            Ok(m.captures_str(s).map(|c| spans_of(&c)))
-        }
+        Hay::Str(s) if groups == 1 => Ok(m.try_find_str(s)?.map(whole)),
+        // `captures_str` reads the limit as no match.
+        Hay::Str(_) if m.tier() == Tier::Backtracking => first_at(m, hay, 0),
+        Hay::Str(s) => Ok(m.captures_str(s).map(|c| spans_of(&c))),
         Hay::Bytes(b) if groups == 1 => Ok(m.try_find(b)?.map(whole)),
         Hay::Bytes(b) => Ok(m.try_captures(b)?.map(|c| spans_of(&c))),
     }
@@ -106,96 +122,106 @@ fn first(m: &RustMatcher, hay: &Hay<'_>) -> Result<Option<Spans>, RustLimit> {
 
 /// The spans of the first `limit` matches in byte offsets, all of them for 0.
 fn each(m: &RustMatcher, hay: &Hay<'_>, limit: usize) -> Result<Vec<Spans>, RustLimit> {
+    if m.group_len() > 1 {
+        return each_at(m, hay, 0, limit);
+    }
     let cap = if limit == 0 { usize::MAX } else { limit };
-    let groups = m.group_len();
-    // The backtracking tier reads the limit as no match, so it is asked first.
-    let backtracks = m.tier() == Tier::Backtracking && groups > 1;
     Ok(match hay {
-        Hay::Str(s) if groups == 1 => m.try_find_iter_str(s)?.take(cap).map(whole).collect(),
-        Hay::Str(s) => {
-            if backtracks {
-                drop(m.try_find_iter_str(s)?);
-            }
-            m.captures_iter_str(s)
-                .take(cap)
-                .map(|c| spans_of(&c))
-                .collect()
-        }
-        Hay::Bytes(b) if groups == 1 => m.try_find_iter(b)?.take(cap).map(whole).collect(),
-        Hay::Bytes(b) => {
-            if backtracks {
-                drop(m.try_find_iter(b)?);
-            }
-            m.captures_iter(b).take(cap).map(|c| spans_of(&c)).collect()
-        }
+        Hay::Str(s) => m.try_find_iter_str(s)?.take(cap).map(whole).collect(),
+        Hay::Bytes(b) => m.try_find_iter(b)?.take(cap).map(whole).collect(),
     })
 }
 
-/// `all` in the haystack's own indices: characters for a `str`, bytes for `bytes`.
-fn in_text_indices(hay: &Hay<'_>, all: &mut [Spans]) {
-    if let Hay::Str(s) = hay {
-        let furthest = all
-            .iter()
-            .flatten()
-            .flatten()
-            .map(|&(_, end)| end)
-            .max()
-            .unwrap_or(0);
-        let mut index = Indices::upto(s, furthest);
-        for (start, end) in all.iter_mut().flatten().flatten() {
+/// `all` in the haystack's own indices, characters for a `str` and bytes for `bytes`, counted
+/// from `known`, the byte and the index of a character no match starts before.
+fn in_text_indices(hay: &Hay<'_>, known: (usize, usize), all: &mut [Spans]) {
+    let (Hay::Str(s), false) = (hay, all.is_empty()) else {
+        return;
+    };
+    let mut last = known.0;
+    for spans in &*all {
+        for (_, end) in spans.iter().flatten() {
+            last = last.max(*end);
+        }
+    }
+    let mut index = Indices::between(s.as_bytes(), known, last);
+    for spans in all {
+        for (start, end) in spans.iter_mut().flatten() {
             *start = index.of(*start);
             *end = index.of(*end);
         }
     }
 }
 
-/// `pos` and `endpos` as `re` reads them: the search starts at `pos` and sees the text as `endpos` long.
-#[derive(Clone, Copy)]
+/// `pos` and `endpos` as `re` reads them: the search starts at `pos` and sees the text as
+/// `endpos` long.
 struct Window {
-    pos: isize,
-    endpos: Option<isize>,
+    /// The byte `pos` names, and its index.
+    start: (usize, usize),
+    end: usize,
+    /// Whether an index into the text is a byte offset.
+    bytes: bool,
 }
 
 impl Window {
-    const WHOLE: Self = Self {
-        pos: 0,
-        endpos: None,
-    };
-
-    const fn is_whole(self) -> bool {
-        self.pos <= 0 && self.endpos.is_none()
-    }
-
-    /// The text as far as `endpos`, and the byte offset `pos` names in it. `None` when `pos`
-    /// is past `endpos`, as `re` clamps both to the text and then finds nothing.
-    fn apply<'a>(self, hay: &'a Hay<'_>) -> Option<(Hay<'a>, usize)> {
-        if self.is_whole() {
-            return Some(match hay {
-                Hay::Str(s) => (Hay::Str(Cow::Borrowed(&**s)), 0),
-                Hay::Bytes(b) => (Hay::Bytes(b), 0),
-            });
+    /// The window over `bytes`, the UTF-8 of `text` where it is a `str`. `None` when `pos` is
+    /// past `endpos`, as `re` clamps both to the text and then finds nothing.
+    fn new(
+        text: Option<&Bound<'_, PyString>>,
+        bytes: &[u8],
+        pos: isize,
+        endpos: Option<isize>,
+    ) -> PyResult<Option<Self>> {
+        let len = text.map_or(Ok(bytes.len()), |s| len_of(s, bytes))?;
+        let clamp = |at: isize| usize::try_from(at).unwrap_or(0).min(len);
+        let (pos, endpos) = (clamp(pos), endpos.map_or(len, clamp));
+        if pos > endpos {
+            return Ok(None);
         }
-        let clamp = |at: isize| usize::try_from(at).unwrap_or(0);
-        let place = |text: &str, at: usize| {
-            if text.is_ascii() {
-                at.min(text.len())
-            } else {
-                text.char_indices().nth(at).map_or(text.len(), |(b, _)| b)
-            }
+        let byte = |at| text.map_or(at, |s| byte_of(s, bytes, len, at));
+        Ok(Some(Self {
+            start: (byte(pos), pos),
+            end: byte(endpos),
+            bytes: len == bytes.len(),
+        }))
+    }
+}
+
+/// What `search` finds in `text` from `pos`, as if it ended at `endpos`, with `spans` of it in
+/// the text's own indices. `search` takes the byte to start at, `None` for a read of it all.
+fn within<T: Default + Send>(
+    text: &Bound<'_, PyAny>,
+    pos: isize,
+    endpos: Option<isize>,
+    search: impl FnOnce(&Hay<'_>, Option<usize>) -> Result<T, RustLimit> + Send,
+    spans: impl FnOnce(&mut T) -> &mut [Spans] + Send,
+) -> PyResult<T> {
+    let found = if pos <= 0 && endpos.is_none() {
+        with_hay(text, |hay| {
+            let mut found = search(&hay, None)?;
+            in_text_indices(&hay, (0, 0), spans(&mut found));
+            Ok(found)
+        })?
+    } else {
+        let window = |text: Option<&Bound<'_, PyString>>, bytes: &[u8]| {
+            Window::new(text, bytes, pos, endpos)
         };
-        match hay {
-            Hay::Str(s) => {
-                let start = place(s, clamp(self.pos));
-                let end = self.endpos.map_or(s.len(), |e| place(s, clamp(e)));
-                (start <= end).then(|| (Hay::Str(Cow::Borrowed(&s[..end])), start))
+        with_place(text, window, |hay, window| {
+            let Some(Window { start, end, bytes }) = window else {
+                return Ok(T::default());
+            };
+            let hay = match &hay {
+                Hay::Str(s) => Hay::Str(Cow::Borrowed(&s[..end])),
+                Hay::Bytes(b) => Hay::Bytes(&b[..end]),
+            };
+            let mut found = search(&hay, Some(start.0))?;
+            if !bytes {
+                in_text_indices(&hay, start, spans(&mut found));
             }
-            Hay::Bytes(b) => {
-                let start = clamp(self.pos).min(b.len());
-                let end = self.endpos.map_or(b.len(), |e| clamp(e).min(b.len()));
-                (start <= end).then(|| (Hay::Bytes(&b[..end]), start))
-            }
-        }
-    }
+            Ok(found)
+        })?
+    };
+    found.map_err(limit_error)
 }
 
 /// The first match from byte `start`, as [`first`] reads the whole text.
@@ -222,7 +248,7 @@ fn each_at(
     Ok(all.iter().take(cap).map(spans_of).collect())
 }
 
-fn limit_error(limit: RustLimit) -> PyErr {
+pub fn limit_error(limit: RustLimit) -> PyErr {
     classed(
         BacktrackLimitError::new_err("the backtracking search passed its step limit"),
         &limit,
@@ -231,7 +257,32 @@ fn limit_error(limit: RustLimit) -> PyErr {
 
 /// `text[start:end]`.
 fn slice<'py>(text: &Bound<'py, PyAny>, start: usize, end: usize) -> PyResult<Bound<'py, PyAny>> {
-    text.get_item(PySlice::new(text.py(), to_isize(start), to_isize(end), 1))
+    let py = text.py();
+    let part = |len: usize| start > 0 || end < len;
+    // An ASCII text's index is a byte offset, so its bytes are cut with no `slice` built.
+    if let Ok(s) = text.cast_exact::<PyString>()
+        && let Ok(utf8) = s.to_str()
+        && utf8.len() == s.len()?
+        && part(utf8.len())
+        && let Some(piece) = utf8.get(start..end)
+    {
+        return Ok(PyString::new(py, piece).into_any());
+    }
+    if let Ok(b) = text.cast_exact::<PyBytes>()
+        && part(b.as_bytes().len())
+        && let Some(piece) = b.as_bytes().get(start..end)
+    {
+        return Ok(PyBytes::new(py, piece).into_any());
+    }
+    text.get_item(PySlice::new(py, to_isize(start), to_isize(end), 1))
+}
+
+/// The length of `text` in its own indices, where a subclass may give another.
+fn end_of(text: &Bound<'_, PyAny>) -> PyResult<usize> {
+    if let Some(bytes) = as_kind::<PyBytes>(text) {
+        return Ok(bytes.as_bytes().len());
+    }
+    chars(text.cast()?)
 }
 
 /// The `[start:end]` of `text`, or `None` for a group that took no part.
@@ -246,7 +297,7 @@ fn cut<'py>(
     clippy::cast_possible_wrap,
     reason = "a Python index is below isize::MAX"
 )]
-const fn to_isize(n: usize) -> isize {
+pub const fn to_isize(n: usize) -> isize {
     n as isize
 }
 
@@ -279,29 +330,16 @@ impl Options {
         min_tier: Option<&str>,
         on_below_min: &str,
     ) -> PyResult<Self> {
-        let dialect = match dialect {
-            "rust" => Dialect::Rust,
-            "java" => Dialect::Java,
-            "oniguruma" => Dialect::Oniguruma,
-            "javascript" => Dialect::JavaScript,
-            "python" => Dialect::Python,
-            "pcre" => Dialect::Pcre,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "dialect is rust, java, oniguruma, javascript, python or pcre, not {other:?}"
-                )));
-            }
-        };
-        let policy = match on_below_min {
-            "allow" => OnBelowMin::Allow,
-            "warn" => OnBelowMin::Warn,
-            "reject" => OnBelowMin::Reject,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "on_below_min is allow, warn or reject, not {other:?}"
-                )));
-            }
-        };
+        let dialect = named(&DIALECTS, "dialect", dialect)?;
+        let policy = named(
+            &[
+                ("allow", OnBelowMin::Allow),
+                ("warn", OnBelowMin::Warn),
+                ("reject", OnBelowMin::Reject),
+            ],
+            "on_below_min",
+            on_below_min,
+        )?;
         let mut builder = StrMatcherBuilder::new()
             .dialect(dialect)
             .ascii_case_insensitive(ignore_case)
@@ -334,91 +372,9 @@ impl Options {
     pub const fn builder(&self) -> &StrMatcherBuilder {
         &self.builder
     }
-
-    /// `pattern` held to the whole text (`tail`) or to its start alone.
-    fn anchored(&self, pattern: &str, tail: bool) -> Result<RustMatcher, String> {
-        if self.dialect == Dialect::JavaScript {
-            return self.anchored_js(pattern, tail);
-        }
-        let (open, close_start, close_end) = match self.dialect {
-            Dialect::Python => (r"\A(?:", ")", r"\Z"),
-            _ => (r"\A(?:", ")", r"\z"),
-        };
-        // A newline ends a `#` comment a verbose pattern ends on, and a verbose
-        // pattern ignores it, so the group closes on its own line there.
-        let eol = if has_verbose(pattern) { "\n" } else { "" };
-        let end = if tail { close_end } else { "" };
-        // Python reads a flag group only at the start of a pattern, so those stay in front.
-        let (flags, body) = split_flags(pattern);
-        let text = format!("{flags}{open}{body}{eol}{close_start}{end}");
-        self.builder.build(&text).map_err(|e| e.to_string())
-    }
-
-    /// A JavaScript `pattern`, a `/source/flags` literal or a bare source, held to the start of
-    /// the text (`tail` false) or to all of it. The wrapper goes round the source, inside the
-    /// slashes. Under `m`, `^` and `$` match at every line, so the text's own ends are named
-    /// with lookaround, which the backtracking tier reads.
-    fn anchored_js(&self, pattern: &str, tail: bool) -> Result<RustMatcher, String> {
-        let literal = pattern
-            .strip_prefix('/')
-            .and_then(|rest| rest.rfind('/').map(|close| rest.split_at(close)));
-        let (slashes, source, flags) = match literal {
-            Some((source, closing)) => ("/", source, &closing[1..]),
-            None if pattern.starts_with('/') => {
-                return self.builder.build(pattern).map_err(|e| e.to_string());
-            }
-            None => ("", pattern, ""),
-        };
-        let (head, foot) = if flags.contains('m') {
-            (r"(?<![\s\S])", r"(?![\s\S])")
-        } else {
-            ("^", "$")
-        };
-        let foot = if tail { foot } else { "" };
-        let text = format!("{slashes}{head}(?:{source}){foot}{slashes}{flags}");
-        self.builder.build(&text).map_err(|e| e.to_string())
-    }
 }
 
-/// `pattern` split into its leading flag groups, such as `(?ix)`, and comments among them, and the rest.
-fn split_flags(pattern: &str) -> (&str, &str) {
-    let mut at = 0;
-    loop {
-        // A comment may come ahead of the flags: `(?#note)(?i)`.
-        if let Some(comment) = pattern[at..].strip_prefix("(?#") {
-            let Some(close) = comment.find(')') else {
-                break;
-            };
-            at += 3 + close + 1;
-            continue;
-        }
-        let Some(group) = pattern[at..].strip_prefix("(?") else {
-            break;
-        };
-        let flags = group
-            .chars()
-            .take_while(|c| c.is_ascii_alphabetic() || *c == '-');
-        let len = flags.map(char::len_utf8).sum::<usize>();
-        if len == 0 || !group[len..].starts_with(')') {
-            break;
-        }
-        at += 2 + len + 1;
-    }
-    pattern.split_at(at)
-}
-
-/// Whether `pattern` turns the verbose flag on with an inline group like `(?x)`.
-fn has_verbose(pattern: &str) -> bool {
-    pattern.match_indices("(?").any(|(at, _)| {
-        pattern[at + 2..]
-            .chars()
-            .take_while(|c| c.is_ascii_alphabetic() || *c == '-')
-            .take_while(|c| *c != '-')
-            .any(|c| c == 'x')
-    })
-}
-
-fn build_error(e: &BuildError) -> PyErr {
+pub fn build_error(e: &BuildError) -> PyErr {
     PyValueError::new_err(e.to_string())
 }
 
@@ -428,8 +384,6 @@ pub struct StrMatcher {
     inner: RustMatcher,
     options: Options,
     names: Names,
-    start: OnceLock<Result<RustMatcher, String>>,
-    full: OnceLock<Result<RustMatcher, String>>,
 }
 
 #[pymethods]
@@ -485,15 +439,19 @@ impl StrMatcher {
                 inner,
                 options,
                 names,
-                start: OnceLock::new(),
-                full: OnceLock::new(),
             })
         })
     }
 
     /// `True` when the pattern matches anywhere in `text`.
     fn is_match(&self, text: &Bound<'_, PyAny>) -> PyResult<bool> {
-        guarded(|| with_hay(text, |hay| self.inner.is_match(hay.bytes())))
+        guarded(|| {
+            with_hay(text, |hay| match hay {
+                Hay::Str(s) => self.inner.try_is_match_str(&s),
+                Hay::Bytes(b) => self.inner.try_is_match(b),
+            })?
+            .map_err(limit_error)
+        })
     }
 
     /// The first match in `text` from index `pos`, as if the text ended at `endpos`, or `None`.
@@ -504,24 +462,18 @@ impl StrMatcher {
         pos: isize,
         endpos: Option<isize>,
     ) -> PyResult<Option<Match>> {
-        guarded(|| self.one(text, &self.inner, Window { pos, endpos }))
+        guarded(|| self.one(text, pos, endpos))
     }
 
     /// The match that starts at the start of `text`, or `None`.
     #[pyo3(name = "match")]
     fn match_start(&self, text: &Bound<'_, PyAny>) -> PyResult<Option<Match>> {
-        guarded(|| {
-            let held = self.anchored(&self.start, false)?;
-            self.one(text, held, Window::WHOLE)
-        })
+        guarded(|| self.held(text, Hold::Start))
     }
 
     /// The match that spans all of `text`, or `None`.
     fn fullmatch(&self, text: &Bound<'_, PyAny>) -> PyResult<Option<Match>> {
-        guarded(|| {
-            let held = self.anchored(&self.full, true)?;
-            self.one(text, held, Window::WHOLE)
-        })
+        guarded(|| self.held(text, Hold::Whole))
     }
 
     /// Each match in `text` from index `pos`, as if the text ended at `endpos`, leftmost first, none overlapping.
@@ -534,11 +486,8 @@ impl StrMatcher {
     ) -> PyResult<Bound<'py, pyo3::types::PyIterator>> {
         guarded(|| {
             let py = text.py();
-            let all = self.all(text, 0, Window { pos, endpos })?;
-            let found = all
-                .into_iter()
-                .map(|spans| self.made(text, spans))
-                .collect::<PyResult<Vec<_>>>()?;
+            let all = self.all(text, 0, pos, endpos)?;
+            let found = all.into_iter().map(|spans| self.made(text, spans));
             PyList::new(py, found)?.try_iter()
         })
     }
@@ -547,9 +496,8 @@ impl StrMatcher {
     fn findall<'py>(&self, text: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyList>> {
         guarded(|| {
             let py = text.py();
-            let empty = slice(text, 0, 0)?;
             let mut out = Vec::new();
-            for spans in self.all(text, 0, Window::WHOLE)? {
+            for spans in self.all(text, 0, 0, None)? {
                 let groups = if spans.len() == 1 {
                     &spans[..]
                 } else {
@@ -557,7 +505,10 @@ impl StrMatcher {
                 };
                 let mut pieces = groups
                     .iter()
-                    .map(|span| Ok(cut(text, *span)?.unwrap_or_else(|| empty.clone())))
+                    .map(|span| {
+                        let (start, end) = span.unwrap_or((0, 0));
+                        slice(text, start, end)
+                    })
                     .collect::<PyResult<Vec<_>>>()?;
                 out.push(if pieces.len() == 1 {
                     pieces.swap_remove(0)
@@ -611,7 +562,7 @@ impl StrMatcher {
             };
             let mut out: Vec<Option<Bound<'py, PyAny>>> = Vec::new();
             let mut from = 0;
-            for spans in self.all(text, maxsplit, Window::WHOLE)? {
+            for spans in self.all(text, maxsplit, 0, None)? {
                 let Some(Some((start, end))) = spans.first().copied() else {
                     continue;
                 };
@@ -621,7 +572,7 @@ impl StrMatcher {
                 }
                 from = end;
             }
-            out.push(cut(text, Some((from, text.len()?)))?);
+            out.push(cut(text, Some((from, end_of(text)?)))?);
             PyList::new(py, out.into_iter().map(|p| or_none(py, p)))
         })
     }
@@ -653,14 +604,7 @@ impl StrMatcher {
     /// The dialect the pattern was read in.
     #[getter]
     fn dialect(&self) -> &'static str {
-        match self.options.dialect {
-            Dialect::Java => "java",
-            Dialect::Oniguruma => "oniguruma",
-            Dialect::JavaScript => "javascript",
-            Dialect::Python => "python",
-            Dialect::Pcre => "pcre",
-            _ => "rust",
-        }
+        word_for(&DIALECTS, &self.options.dialect)
     }
 
     /// The groups the pattern has, as `re.Pattern.groups`: not counting group 0.
@@ -711,69 +655,58 @@ impl StrMatcher {
 }
 
 impl StrMatcher {
-    /// The pattern held to the start of the text or to all of it, built the first time.
-    fn anchored<'a>(
-        &'a self,
-        slot: &'a OnceLock<Result<RustMatcher, String>>,
-        tail: bool,
-    ) -> PyResult<&'a RustMatcher> {
-        slot.get_or_init(|| self.options.anchored(self.inner.pattern(), tail))
-            .as_ref()
-            .map_err(|e| PyValueError::new_err(e.clone()))
+    /// The match of `text` that `hold` allows from its start.
+    fn held(&self, text: &Bound<'_, PyAny>, hold: Hold) -> PyResult<Option<Match>> {
+        let search = |hay: &Hay<'_>, _: Option<usize>| {
+            let mut groups: SmallVec<[Option<Span>; 4]> = smallvec![None; self.inner.group_len()];
+            let mut found = self.inner.try_spans_at(hay.bytes(), 0, hold, &mut groups)?;
+            // A pattern read as bytes can end inside a character, which no `str` index names.
+            if let (Hay::Str(s), Some(Some(m))) = (hay, groups.first()) {
+                found &= s.is_char_boundary(m.end);
+            }
+            Ok(found.then(|| groups.iter().map(|g| g.map(|g| (g.start, g.end))).collect()))
+        };
+        let found = within(text, 0, None, search, Option::as_mut_slice)?;
+        Ok(found.map(|spans| self.made(text, spans)))
     }
 
-    /// The first match of `matcher` in `text` within `window`.
+    /// The first match in `text` from `pos`, as if it ended at `endpos`.
     fn one(
         &self,
         text: &Bound<'_, PyAny>,
-        matcher: &RustMatcher,
-        window: Window,
+        pos: isize,
+        endpos: Option<isize>,
     ) -> PyResult<Option<Match>> {
-        let found = with_hay(text, |hay| {
-            let Some((view, start)) = window.apply(&hay) else {
-                return Ok(None);
-            };
-            let spans = if window.is_whole() {
-                first(matcher, &view)
-            } else {
-                first_at(matcher, &view, start)
-            };
-            spans.map(|spans| {
-                spans.map(|mut s| {
-                    in_text_indices(&view, std::slice::from_mut(&mut s));
-                    s
-                })
-            })
-        })?
-        .map_err(limit_error)?;
-        found.map(|spans| self.made(text, spans)).transpose()
+        let search = |hay: &Hay<'_>, start: Option<usize>| match start {
+            Some(start) => first_at(&self.inner, hay, start),
+            None => first(&self.inner, hay),
+        };
+        let found = within(text, pos, endpos, search, Option::as_mut_slice)?;
+        Ok(found.map(|spans| self.made(text, spans)))
     }
 
-    /// The spans of the first `limit` matches within `window`, in `text`'s indices.
-    fn all(&self, text: &Bound<'_, PyAny>, limit: usize, window: Window) -> PyResult<Vec<Spans>> {
-        with_hay(text, |hay| {
-            let Some((view, start)) = window.apply(&hay) else {
-                return Ok(Vec::new());
-            };
-            let spans = if window.is_whole() {
-                each(&self.inner, &view, limit)
-            } else {
-                each_at(&self.inner, &view, start, limit)
-            };
-            spans.map(|mut all| {
-                in_text_indices(&view, &mut all);
-                all
-            })
-        })?
-        .map_err(limit_error)
+    /// The spans of the first `limit` matches in `text` from `pos`, as if it ended at
+    /// `endpos`, in its own indices.
+    fn all(
+        &self,
+        text: &Bound<'_, PyAny>,
+        limit: usize,
+        pos: isize,
+        endpos: Option<isize>,
+    ) -> PyResult<Vec<Spans>> {
+        let search = |hay: &Hay<'_>, start: Option<usize>| match start {
+            Some(start) => each_at(&self.inner, hay, start, limit),
+            None => each(&self.inner, hay, limit),
+        };
+        within(text, pos, endpos, search, Vec::as_mut_slice)
     }
 
-    fn made(&self, text: &Bound<'_, PyAny>, spans: Spans) -> PyResult<Match> {
-        Ok(Match {
+    fn made(&self, text: &Bound<'_, PyAny>, spans: Spans) -> Match {
+        Match {
             text: text.clone().unbind(),
             spans,
             names: Arc::clone(&self.names),
-        })
+        }
     }
 
     /// The `sub` of `text` and how many matches it replaced.
@@ -789,6 +722,9 @@ impl StrMatcher {
             return self.replaced_by_call(repl, text, count);
         }
         let is_str = text.is_instance_of::<PyString>();
+        if !is_str && !text.is_instance_of::<PyBytes>() {
+            return Err(PyTypeError::new_err("text is str or bytes"));
+        }
         let template: Cow<'_, [u8]> = if let Ok(s) = repl.cast::<PyString>() {
             if !is_str {
                 return Err(PyTypeError::new_err("a bytes text takes a bytes template"));
@@ -802,19 +738,23 @@ impl StrMatcher {
         } else {
             return Err(PyTypeError::new_err("repl is a str, bytes or a callable"));
         };
-        let syntax = match syntax {
-            "literal" => ReplaceSyntax::Literal,
-            "rust" => ReplaceSyntax::Rust,
-            "java" => ReplaceSyntax::Java,
-            "javascript" => ReplaceSyntax::JavaScript,
-            "python" => ReplaceSyntax::Python,
-            "sed" => ReplaceSyntax::Sed,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "syntax is literal, rust, java, javascript, python or sed, not {other:?}"
-                )));
-            }
+        let python = if is_str {
+            ReplaceSyntax::Python
+        } else {
+            ReplaceSyntax::PythonBytes
         };
+        let syntax = named(
+            &[
+                ("literal", ReplaceSyntax::Literal),
+                ("rust", ReplaceSyntax::Rust),
+                ("java", ReplaceSyntax::Java),
+                ("javascript", ReplaceSyntax::JavaScript),
+                ("python", python),
+                ("sed", ReplaceSyntax::Sed),
+            ],
+            "syntax",
+            syntax,
+        )?;
         let rep = self
             .inner
             .try_replacement(template.as_ref(), syntax)
@@ -861,7 +801,7 @@ impl StrMatcher {
         let Ok(count) = usize::try_from(count) else {
             return Ok((text.clone().unbind(), 0));
         };
-        let all = self.all(text, count, Window::WHOLE)?;
+        let all = self.all(text, count, 0, None)?;
         let replaced = all.len();
         let mut pieces: Vec<Bound<'_, PyAny>> = Vec::with_capacity(replaced * 2 + 1);
         let mut from = 0;
@@ -870,13 +810,13 @@ impl StrMatcher {
                 continue;
             };
             pieces.extend(cut(text, Some((from, start)))?);
-            let found = Py::new(py, self.made(text, spans)?)?;
+            let found = Py::new(py, self.made(text, spans))?;
             pieces.push(repl.call1((found,))?);
             from = end;
         }
-        pieces.extend(cut(text, Some((from, text.len()?)))?);
+        pieces.extend(cut(text, Some((from, end_of(text)?)))?);
         let empty = slice(text, 0, 0)?;
-        let joined = empty.call_method1("join", (PyList::new(py, pieces)?,))?;
+        let joined = empty.call_method1(intern!(py, "join"), (PyList::new(py, pieces)?,))?;
         Ok((joined.unbind(), replaced))
     }
 }
@@ -903,6 +843,11 @@ pub struct Match {
 
 #[pymethods]
 impl Match {
+    /// Shows the garbage collector a `str` subclass that keeps a match of itself.
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.text)
+    }
+
     /// The text searched.
     #[getter]
     fn string(&self, py: Python<'_>) -> Py<PyAny> {
@@ -1002,7 +947,7 @@ impl Match {
     /// Group `number`'s number, from a number or a name.
     fn index_of(&self, key: &Bound<'_, PyAny>) -> PyResult<usize> {
         let missing = || PyIndexError::new_err("no such group");
-        if let Ok(name) = key.cast::<PyString>() {
+        if let Some(name) = as_kind::<PyString>(key) {
             let name = name.to_str()?;
             return self
                 .names

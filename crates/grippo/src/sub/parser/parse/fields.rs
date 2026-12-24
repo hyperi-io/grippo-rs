@@ -21,8 +21,13 @@ use std::str::Utf8Error;
 
 use super::sink::{FieldSink, PrefixStack, Scope, SinkMark};
 use super::{FieldValue, Hint};
-use crate::sub::core::lease::Lease;
+use crate::sub::core::lease::{Lease, recycle};
 use crate::sub::parser::number::{Number, NumberText};
+#[cfg(feature = "record")]
+use crate::sub::record::record::{
+    fields::stream::Written,
+    name_lists::{Carried, NameList},
+};
 
 /// The room the first field takes for the names and the values, so a record
 /// of up to this many fields grows no buffer.
@@ -61,17 +66,23 @@ struct Slot {
 }
 
 /// Where each repeated element starts, in write order.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Repeats {
     marks: Vec<Mark>,
     /// Names copied for marks whose field may not be in their element.
     names: String,
+    /// The length of `names` after the last copy a rename made, which any mark
+    /// may read, so a rollback cuts no lower.
+    names_floor: usize,
+    /// The fields a one-step copy brought with the marks before them. An
+    /// element among those that holds none of them gets no later field.
+    closed: usize,
 }
 
 /// A repeated element: the field it starts at and its name's length. The
 /// name is copied to `names` from `copy`, or is the start of field `at`'s
 /// own name when `copy` is [`IN_FIELD`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Mark {
     at: usize,
     len: usize,
@@ -81,9 +92,29 @@ struct Mark {
 const IN_FIELD: usize = usize::MAX;
 
 impl Repeats {
+    /// How many marks it holds and the bytes of their names.
+    #[cfg(feature = "record")]
+    pub(crate) const fn size(&self) -> usize {
+        self.marks.len() + self.names.len()
+    }
+
+    /// Becomes `other`, or empty, in the buffers it has.
+    #[cfg(feature = "record")]
+    pub(crate) fn copy(&mut self, other: Option<&Self>) {
+        self.clear();
+        if let Some(other) = other {
+            self.marks.extend_from_slice(&other.marks);
+            self.names.push_str(&other.names);
+            self.names_floor = other.names_floor;
+            self.closed = other.closed;
+        }
+    }
+
     fn clear(&mut self) {
         self.marks.clear();
         self.names.clear();
+        self.names_floor = 0;
+        self.closed = 0;
     }
 
     /// The copied name of mark `m`, `None` for one read from its field.
@@ -126,21 +157,20 @@ impl Repeats {
         });
     }
 
-    /// Drops each mark at or past field `at`, and the names only they read.
-    fn truncate(&mut self, at: usize) {
-        if self.marks.last().is_none_or(|m| m.at < at) {
-            return;
+    /// Drops each mark written at `position` or after, which counts the fields
+    /// and marks before it, and the names only they read.
+    fn truncate(&mut self, position: usize) {
+        while let Some(m) = self.marks.last()
+            && m.at + self.marks.len() > position
+        {
+            if m.copy != IN_FIELD {
+                self.names.truncate(m.copy.max(self.names_floor));
+            }
+            self.marks.pop();
         }
-        let kept = self.marks.partition_point(|m| m.at < at);
-        self.marks.truncate(kept);
-        let read = self
-            .marks
-            .iter()
-            .filter(|m| m.copy != IN_FIELD)
-            .map(|m| m.copy + m.len)
-            .max()
-            .unwrap_or(0);
-        self.names.truncate(read);
+        if self.marks.is_empty() {
+            self.clear();
+        }
     }
 }
 
@@ -200,6 +230,9 @@ impl Hasher for KeyHash {
 
     fn write_usize(&mut self, _len: usize) {}
 }
+
+/// The most names [`Waiting::below`] keeps room for once nothing waits.
+const KEPT_BELOW: usize = 64;
 
 type Keyed<V> = hashbrown::HashMap<Key, V, BuildHasherDefault<KeyHash>>;
 
@@ -268,6 +301,12 @@ impl Waiting {
             }
         });
         if self.open.is_empty() {
+            #[cfg(test)]
+            REPEAT_WORK.with(|work| work.set(work.get() + self.below.capacity()));
+            // A clear passes over the whole table, so one long name's table is not kept.
+            if self.below.capacity() > KEPT_BELOW {
+                self.below = Keyed::default();
+            }
             self.below.clear();
             self.longest = 0;
         }
@@ -304,6 +343,9 @@ pub struct FieldBuffers {
     prefixes: PrefixStack,
     /// The far list's allocation while no record holds it.
     far: Vec<&'static [u8]>,
+    /// How the JSON writer wrote the lists of names it saw last.
+    #[cfg(feature = "record")]
+    written: Carried<Written>,
 }
 
 impl FieldBuffers {
@@ -348,6 +390,8 @@ impl FieldBuffers {
             repeats.clear();
         }
         self.prefixes.clear();
+        #[cfg(feature = "record")]
+        self.written.next_record();
     }
 
     /// Counts the bytes or far entry of a value no field reads any more.
@@ -358,17 +402,6 @@ impl FieldBuffers {
             _ => {}
         }
     }
-}
-
-/// An empty `Vec` of another borrow's lifetime on the same allocation.
-#[allow(
-    clippy::unnecessary_filter_map,
-    reason = "the item's lifetime changes, which filter can't do"
-)]
-fn recycle<'b>(mut far: Vec<&[u8]>) -> Vec<&'b [u8]> {
-    far.clear();
-    // An empty source collects in place: the allocation moves across.
-    far.into_iter().filter_map(|_| None).collect()
 }
 
 /// The fields a parser chain wrote, in write order, each under its full name.
@@ -484,7 +517,7 @@ impl<'a> Fields<'a> {
     }
 
     /// Each repeat in write order: the field its element starts at and the
-    /// name it repeats, as [`Fields::repeat_starts`] gives them.
+    /// name it repeats.
     pub(crate) fn repeats(&self) -> RepeatStarts<'_, 'a> {
         RepeatStarts {
             fields: self,
@@ -519,6 +552,7 @@ impl<'a> Fields<'a> {
             if m.copy == IN_FIELD {
                 m.copy = repeats.names.len();
                 repeats.names.push_str(&self.b.names[start..start + m.len]);
+                repeats.names_floor = repeats.names.len();
             }
         }
     }
@@ -554,7 +588,9 @@ impl<'a> Fields<'a> {
     #[must_use]
     pub fn span_at(&self, i: usize) -> Option<Range<usize>> {
         let v = self.b.values.get(i)?;
-        (v.home & WHERE == IN_INPUT).then_some(v.start..v.start + v.len)
+        // An empty borrow can share its address with the input a record never had.
+        let inside = v.home & WHERE == IN_INPUT && !self.input.is_empty();
+        inside.then_some(v.start..v.start + v.len)
     }
 
     /// The first value written under `name`.
@@ -596,6 +632,26 @@ impl<'a> Fields<'a> {
         })
     }
 
+    /// A copy whose buffers held two records before.
+    #[cfg(all(test, feature = "record"))]
+    pub(crate) fn reused(&self) -> Self {
+        let mut copy = self.clone();
+        copy.b.written.next_record();
+        copy.b.written.next_record();
+        copy
+    }
+
+    /// The names as one list, and how the JSON writer wrote the lists it saw last.
+    #[cfg(feature = "record")]
+    pub(crate) fn name_list(&self) -> (NameList<'_>, &Carried<Written>) {
+        let list = NameList {
+            names: &self.b.names,
+            ends: &self.b.name_end,
+            repeats: self.b.repeats.as_deref().filter(|r| !r.marks.is_empty()),
+        };
+        (list, &self.b.written)
+    }
+
     /// Every field in write order, by full name.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, FieldValue<'_>)> {
         Iter {
@@ -605,13 +661,10 @@ impl<'a> Fields<'a> {
         }
     }
 
-    /// The bytes a slot names.
     fn slot_bytes(&self, v: Slot) -> &[u8] {
-        let span = v.start..v.start + v.len;
         match v.home & WHERE {
-            IN_INPUT => self.input.get(span),
-            IN_ARENA => self.b.arena.get(span),
-            _ => self.far.get(v.start).copied(),
+            IN_ARENA => self.b.arena.get(v.start..v.start + v.len),
+            _ => self.lent_slot(v),
         }
         .unwrap_or_default()
     }
@@ -629,16 +682,8 @@ impl<'a> Fields<'a> {
         if out.copy_record(self) {
             return;
         }
-        self.copy_into(out, self.repeats());
-    }
-
-    /// [`Fields::write_to`] with each element's start, in write order.
-    fn copy_into<'s, S: FieldSink<'a> + ?Sized>(
-        &'s self,
-        out: &mut S,
-        starts: impl Iterator<Item = (usize, &'s str, bool)>,
-    ) {
-        let mut next = starts.peekable();
+        // Each element's start, in write order.
+        let mut next = self.repeats().peekable();
         for i in 0..self.len() {
             let (Some(name), Some(hint)) = (self.name_at(i), self.hint_at(i)) else {
                 continue;
@@ -880,6 +925,9 @@ impl<'a> Fields<'a> {
         let mut waiting: Option<Waiting> = None;
         let mut i = marks.first().map_or(0, |m| m.at);
         while i < self.len() {
+            if i == repeats.closed {
+                waiting = None;
+            }
             while marks.get(starts.len()).is_some_and(|m| m.at <= i) {
                 let k = first + starts.len();
                 let Some((at, name, alone_held)) = self.holds(repeats, k) else {
@@ -1011,7 +1059,13 @@ impl<'a> Fields<'a> {
                 .repeats
                 .as_deref()
                 .is_none_or(|r| r.marks.is_empty() && r.names.is_empty());
-        if !empty || from.b.dead != 0 {
+        // A copy written to since holds two sets of marks, and this record keeps where one closes.
+        let two = from
+            .b
+            .repeats
+            .as_deref()
+            .is_some_and(|r| (1..from.len()).contains(&r.closed));
+        if !empty || from.b.dead != 0 || two {
             return false;
         }
         let borrows = from
@@ -1049,13 +1103,20 @@ impl<'a> Fields<'a> {
         b.arena_floor = src.arena_floor;
         if let Some(marks) = src.repeats.as_deref().filter(|r| !r.marks.is_empty()) {
             let to = b.repeats.get_or_insert_with(Box::default);
-            to.marks.extend_from_slice(&marks.marks);
+            let started = marks.marks.partition_point(|m| m.at < src.name_end.len());
+            to.marks.extend_from_slice(&marks.marks[..started]);
             to.names.push_str(&marks.names);
+            to.names_floor = marks.names_floor;
+            to.closed = src.name_end.len();
         }
         true
     }
 
-    /// Where field `i`'s name starts in the names.
+    #[cfg(feature = "format-csv")]
+    pub(crate) const fn name_bytes(&self) -> usize {
+        self.b.names.len()
+    }
+
     fn name_start(&self, i: usize) -> usize {
         i.checked_sub(1)
             .and_then(|before| self.b.name_end.get(before))
@@ -1190,16 +1251,14 @@ impl<'a> FieldSink<'a> for Fields<'a> {
     }
 
     fn repeat(&mut self) {
-        let at = self.len();
-        let b = &mut self.b;
-        let repeats = b.repeats.get_or_insert_with(Box::default);
+        let (at, b) = (self.len(), &mut self.b);
+        let repeats = b.repeats.get_or_insert_default();
         repeats.push(at, b.prefixes.current());
     }
 
     fn repeat_filled(&mut self) {
-        let at = self.len();
-        let b = &mut self.b;
-        let repeats = b.repeats.get_or_insert_with(Box::default);
+        let (at, b) = (self.len(), &mut self.b);
+        let repeats = b.repeats.get_or_insert_default();
         repeats.push_filled(at, b.prefixes.current());
     }
 
@@ -1210,14 +1269,19 @@ impl<'a> FieldSink<'a> for Fields<'a> {
         }
     }
 
+    /// The fields and the repeats written so far, so a repeat before the mark
+    /// is told from one after it at the same field.
     fn mark(&self) -> SinkMark {
-        SinkMark(self.len())
+        let repeats = self.b.repeats.as_ref().map_or(0, |r| r.marks.len());
+        SinkMark(self.len() + repeats)
     }
 
     fn rollback(&mut self, mark: SinkMark) {
-        let keep = mark.0;
+        let mut keep = mark.0;
         if let Some(repeats) = &mut self.b.repeats {
-            repeats.truncate(keep);
+            repeats.truncate(mark.0);
+            keep -= repeats.marks.len();
+            repeats.closed = repeats.closed.min(keep);
         }
         if keep >= self.len() {
             return;
@@ -1408,51 +1472,5 @@ thread_local! {
     pub(crate) static REPEAT_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// A sink on a [`Fields`] that takes each field one at a time, as a sink that
-/// rewrites what it receives does, so a test can set a record copied in one
-/// step beside the same record copied by field.
 #[cfg(test)]
-#[derive(Default)]
-pub(crate) struct FieldByField<'a>(pub(crate) Fields<'a>);
-
-#[cfg(test)]
-impl<'a> FieldSink<'a> for FieldByField<'a> {
-    fn field(&mut self, name: &str, value: FieldValue<'a>) {
-        self.0.field(name, value);
-    }
-
-    fn number(&mut self, name: &str, number: Number) {
-        self.0.number(name, number);
-    }
-
-    fn field_copy(&mut self, name: &str, bytes: &[u8], hint: Hint) {
-        self.0.field_copy(name, bytes, hint);
-    }
-
-    fn push_prefix(&mut self, prefix: &str) {
-        self.0.push_prefix(prefix);
-    }
-
-    fn pop_prefix(&mut self) {
-        self.0.pop_prefix();
-    }
-
-    fn repeat(&mut self) {
-        self.0.repeat();
-    }
-
-    fn repeat_filled(&mut self) {
-        self.0.repeat_filled();
-    }
-
-    fn mark(&self) -> SinkMark {
-        self.0.mark()
-    }
-
-    fn rollback(&mut self, mark: SinkMark) {
-        self.0.rollback(mark);
-    }
-}
-
-#[cfg(test)]
-mod tests;
+pub(crate) mod tests;

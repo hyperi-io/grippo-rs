@@ -13,6 +13,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+from grippo import _grippo
+from mypy import api
+
 ALLOW = Path(__file__).with_name("stubtest_allow.txt")
 
 
@@ -36,12 +39,23 @@ def test_the_stub_matches_the_compiled_module() -> None:
     assert run.returncode == 0, run.stdout + run.stderr
 
 
+def test_the_package_type_checks() -> None:
+    source = Path(__file__).parent.parent / "python"
+    found, failed, code = api.run(["--strict", str(source)])
+    assert code == 0, found + failed
+
+
 def test_the_stub_lists_every_public_name_in_all() -> None:
     stub = Path(__file__).parent.parent / "python" / "grippo" / "_grippo.pyi"
     tree = ast.parse(stub.read_text(encoding="utf-8"))
     listed: list[str] = []
     defined: set[str] = set()
     for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            unhashable = "__hash__: ClassVar[None]" in map(ast.unparse, node.body)
+            made = getattr(_grippo, node.name, None)
+            if made is not None:
+                assert (made.__hash__ is None) == unhashable, node.name
         if isinstance(node, ast.ClassDef | ast.FunctionDef):
             defined.add(node.name)
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):

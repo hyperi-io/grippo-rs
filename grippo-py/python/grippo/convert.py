@@ -19,6 +19,7 @@ from grippo._grippo import convert_java_format_double as java_format_double
 from grippo._grippo import convert_java_trim as java_trim
 from grippo._grippo import convert_narrow as narrow
 from grippo._grippo import convert_parse_bool as parse_bool
+from grippo._grippo import convert_parse_bool_words as parse_bool_words
 from grippo._grippo import convert_parse_float as parse_float
 from grippo._grippo import convert_parse_int as parse_int
 from grippo._grippo import convert_parse_ip as parse_ip
@@ -36,6 +37,7 @@ __all__ = [
     "java_trim",
     "narrow",
     "parse_bool",
+    "parse_bool_words",
     "parse_float",
     "parse_int",
     "parse_ip",

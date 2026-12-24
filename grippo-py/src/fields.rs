@@ -10,32 +10,34 @@
 //! Python string indices.
 
 use std::borrow::Cow;
+use std::iter::Peekable;
 use std::sync::OnceLock;
 
-use grippo::Hint;
 use grippo::LiteralSet as RustLiteralSet;
-use grippo::field::{Edge, FIELDS, Field as GrokField, Scan, checked, field, validator};
-use grippo::strmatch::StrMatcher as RustMatcher;
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use grippo::field::{Edge, FIELDS, Field as GrokField, SEMVER, Scan, checked, field, validator};
+use grippo::strmatch::{Hold, Match, StrMatcher as RustMatcher};
+use pyo3::exceptions::PyValueError;
 use pyo3::types::{
     PyAnyMethods, PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyModule, PyModuleMethods,
     PyString, PyStringMethods, PyTuple,
 };
-use pyo3::{Bound, PyAny, PyResult, Python, pyclass, pymethods};
+use pyo3::{Bound, PyAny, PyResult, Python, intern, pyclass, pymethods};
 
+use crate::arguments::{HINTS, strings, word_for};
 use crate::errors::guarded;
 use crate::gil::{DETACH_MIN, detached, detached_over};
-use crate::indices::Indices;
-use crate::tables::FpEstimate;
+use crate::indices::{Indices, byte_of, len_of, starts};
+use crate::tables::{FpEstimate, Score};
 
 /// Add `Field`, `LiteralSet` and `FIELD_NAMES` to the module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Field>()?;
     m.add_class::<LiteralSet>()?;
-    let names: Vec<&str> = FIELDS.iter().map(|f| f.name).collect();
+    let fields = || FIELDS.iter().chain([&SEMVER]);
+    let names: Vec<&str> = fields().map(|f| f.name).collect();
     m.add("FIELD_NAMES", PyTuple::new(m.py(), names)?)?;
     let table = PyDict::new(m.py());
-    for grok in FIELDS {
+    for grok in fields() {
         table.set_item(grok.name, Field::plain(grok))?;
     }
     m.add("FIELDS", table)?;
@@ -61,20 +63,6 @@ impl Field {
             check: None,
             regex: OnceLock::new(),
         }
-    }
-}
-
-/// How a captured value reads: `text`, `int`, `float`, `bool`, `ip`, `timestamp` or `json`.
-const fn hint_name(hint: Hint) -> &'static str {
-    match hint {
-        Hint::Text => "text",
-        Hint::Int => "int",
-        Hint::Float => "float",
-        Hint::Bool => "bool",
-        Hint::Ip => "ip",
-        Hint::Timestamp => "timestamp",
-        Hint::Json => "json",
-        _ => "other",
     }
 }
 
@@ -116,8 +104,8 @@ impl Field {
     /// How a captured value reads: `text`, `int`, `float`, `bool`, `ip`,
     /// `timestamp` or `json`.
     #[getter]
-    const fn hint(&self) -> &'static str {
-        hint_name(self.grok.hint)
+    fn hint(&self) -> &'static str {
+        word_for(&HINTS, &self.grok.hint)
     }
 
     /// The lookarounds the field's regex writes beside a match, as regex text
@@ -129,6 +117,12 @@ impl Field {
             .into_iter()
             .map(Edge::lookaround)
             .collect()
+    }
+
+    /// The score of the job the field does, three marks out of 10.
+    #[getter]
+    fn score(&self) -> Option<Score> {
+        self.grok.score().map(|inner| Score { inner })
     }
 
     /// How often the field is wrong when it takes a value, on grippo's
@@ -156,23 +150,20 @@ impl Field {
         guarded(|| {
             let raw = hand_over(text)?;
             let (valid, bytes) = (raw.valid(), raw.bytes());
+            let len = len_of(text, bytes)?;
+            if at > len {
+                return Ok(None);
+            }
+            let start = byte_of(text, bytes, len, at);
             detached_over(text.py(), bytes.len(), || {
                 let hay = resolve(valid, bytes)?;
-                // An ASCII text's indices are its byte offsets.
-                let start = if hay.is_ascii() {
-                    (at <= hay.len()).then_some(at)
-                } else {
-                    hay.char_indices()
-                        .chain(std::iter::once((hay.len(), ' ')))
-                        .nth(at)
-                        .map(|(start, _)| start)
-                };
-                let Some(start) = start else {
-                    return Ok(None);
-                };
-                Ok(self
-                    .end(&hay, start)?
-                    .map(|end| at + hay[start..end].chars().count()))
+                Ok(self.end(&hay, start)?.map(|end| {
+                    if len == bytes.len() {
+                        end
+                    } else {
+                        at + starts(&bytes[start..end])
+                    }
+                }))
             })
         })
     }
@@ -189,6 +180,7 @@ impl Field {
             detached_over(text.py(), bytes.len(), || {
                 let hay = resolve(valid, bytes)?;
                 let mut spans = Vec::new();
+                let mut found = None;
                 let mut at = 0;
                 while at < hay.len() {
                     match self.raw_end(&hay, at)? {
@@ -201,17 +193,20 @@ impl Field {
                             at = end;
                         }
                         _ => {
-                            let step = hay[at..].chars().next().map_or(1, char::len_utf8);
-                            // The next start the regex can match at, found in one linear
-                            // pass, rather than a scan at every byte of a run no match starts in.
-                            match self.next_start(&hay, at + step) {
-                                Some(next) => at = next,
-                                None => break,
+                            at += hay[at..].chars().next().map_or(1, char::len_utf8);
+                            // The next place a match of the regex covers, found in one linear
+                            // pass, rather than a scan at every byte of a run none covers.
+                            if let Some(found) = found.get_or_insert_with(|| self.found(&hay)) {
+                                while found.next_if(|m| m.start < at && m.end <= at).is_some() {}
+                                match found.peek() {
+                                    Some(next) => at = at.max(next.start),
+                                    None => break,
+                                }
                             }
                         }
                     }
                 }
-                let mut index = Indices::new(&hay);
+                let mut index = Indices::new(hay.as_bytes());
                 Ok(spans
                     .into_iter()
                     .map(|(start, end)| (index.of(start), index.of(end)))
@@ -251,10 +246,11 @@ impl Field {
                 let regex = self
                     .compiled()
                     .map_err(|e| PyValueError::new_err(e.to_owned()))?;
-                let found = regex
-                    .try_find_from(hay.as_bytes(), at)
+                let mut found = [None];
+                regex
+                    .try_spans_at(hay.as_bytes(), at, Hold::Start, &mut found)
                     .map_err(|e| PyValueError::new_err(e.to_string()))?;
-                Ok(found.filter(|m| m.start == at).map(|m| m.end))
+                Ok(found[0].map(|m| m.end))
             }
         }
     }
@@ -272,17 +268,11 @@ impl Field {
             .filter(|&end| self.accepts(hay, at, end)))
     }
 
-    /// The first start at or after `from` where the field's regex matches, or `None`.
-    /// A regex that does not compile keeps every position a candidate, as the hand
-    /// scan needs.
-    fn next_start(&self, hay: &str, from: usize) -> Option<usize> {
-        match self.compiled() {
-            Ok(regex) => match regex.try_find_from(hay.as_bytes(), from) {
-                Ok(found) => found.map(|m| m.start),
-                Err(_) => Some(from),
-            },
-            Err(_) => Some(from),
-        }
+    /// The matches of the field's regex, or `None` where it does not compile or passes its
+    /// limit, which leaves every position to the hand scan.
+    fn found<'h>(&'h self, hay: &'h str) -> Option<Peekable<impl Iterator<Item = Match> + 'h>> {
+        let found = self.compiled().ok()?.try_find_iter_str(hay).ok()?;
+        Some(found.peekable())
     }
 }
 
@@ -311,15 +301,7 @@ impl LiteralSet {
         ascii_case_insensitive: bool,
     ) -> PyResult<Self> {
         guarded(|| {
-            if literals.is_instance_of::<PyString>() {
-                return Err(PyTypeError::new_err(
-                    "literals is an iterable of str, not one str",
-                ));
-            }
-            let all = literals
-                .try_iter()?
-                .map(|literal| literal?.extract::<String>())
-                .collect::<PyResult<Vec<_>>>()?;
+            let all = strings(literals, "literals is an iterable of str, not one str")?;
             let builder = RustLiteralSet::builder()
                 .boundary(boundary)
                 .ascii_case_insensitive(ascii_case_insensitive);
@@ -352,7 +334,7 @@ impl LiteralSet {
             let (valid, bytes) = (raw.valid(), raw.bytes());
             let work = || {
                 let hay = resolve(valid, bytes)?;
-                let mut index = Indices::new(&hay);
+                let mut index = Indices::new(hay.as_bytes());
                 Ok(self
                     .inner
                     .find_iter(hay.as_bytes())
@@ -404,10 +386,10 @@ pub fn hand_over<'a, 'py>(text: &'a Bound<'py, PyString>) -> PyResult<Handover<'
         return Ok(Handover::Utf8(s));
     }
     // `str.encode` itself, so a subclass that overrides `encode` can't hand over other bytes.
-    let encoded = text
-        .py()
-        .get_type::<PyString>()
-        .call_method1("encode", (text, "utf-8", "surrogatepass"))?;
+    let encoded = text.py().get_type::<PyString>().call_method1(
+        intern!(text.py(), "encode"),
+        (text, "utf-8", "surrogatepass"),
+    )?;
     Ok(Handover::Encoded(encoded.cast_into::<PyBytes>()?))
 }
 

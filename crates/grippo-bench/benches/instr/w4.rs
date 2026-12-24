@@ -19,10 +19,9 @@
 use grippo::expr::{Options, ProgramSet};
 use grippo::record::Xml;
 use grippo::scrub::{RuleConfig, ScrubRules, Scrubber, XmlBytes};
-use grippo_testkit::corpus;
 
 use crate::sizes;
-use bench_harness::{Arm, select};
+use bench_harness::Arm;
 
 pub const FILTERS: [&str; 12] = [
     r#"Event.System.EventID == "1""#,
@@ -43,15 +42,9 @@ pub const MASK: &str = "[[rules]]\nid = \"host\"\nregex = '''(win-dc-[0-9]+)'''\
 
 /// Each Sysmon event of the corpus.
 pub fn events() -> &'static [Vec<u8>] {
-    let mut out = Vec::new();
-    corpus::for_each_record("xml-lines", |r| {
-        if r.bytes.starts_with(b"<Event") {
-            select(r.bytes);
-            out.push(r.bytes.to_vec());
-        }
-    });
-    assert!(!out.is_empty(), "the corpus has no Sysmon event");
-    Vec::leak(out)
+    sizes::pick(&["xml-lines"], [4_022, 136], |record| {
+        record.starts_with(b"<Event").then(|| record.to_vec())
+    })
 }
 
 fn arm(name: &'static str) -> Arm {
@@ -75,31 +68,52 @@ fn arm(name: &'static str) -> Arm {
             }
             _ => None,
         };
-        let mut mask_kept = mask.as_ref().map(|s| (s.scratch(), s.report()));
-        let mut kept = defaults.as_ref().map(|s| (s.scratch(), s.report()));
-        let mut buffer = XmlBytes(Vec::with_capacity(4096));
-        let mut matched = Vec::new();
-        sizes::pass(recs.len(), move |i| {
-            let event = &recs[i];
-            buffer.0.clear();
-            buffer.0.extend_from_slice(event);
-            let mut sum = buffer.0.len() as u64;
-            if let Some(rules) = &rules {
-                rules.matching_record(Xml::new(event), &mut matched);
-                sum += matched.len() as u64;
-            }
-            if let (Some(mask), Some((scratch, report))) = (&mask, &mut mask_kept) {
-                report.clear();
-                sum += u64::from(mask.scrub_in_place_with(&mut buffer, scratch, report));
-            }
-            if let (Some(defaults), Some((scratch, report))) = (&defaults, &mut kept) {
-                report.clear();
-                sum += u64::from(defaults.scrub_in_place_with(&mut buffer, scratch, report));
-            }
-            sum
-        })
+        if let Some(rules) = &defaults {
+            // No event types a password outside its `EventData`, so this one shows the scope holds.
+            let mut outside =
+                XmlBytes(b"<Event><System>a --password P@ss1 b</System></Event>".to_vec());
+            let masked =
+                rules.scrub_in_place_with(&mut outside, &mut rules.scratch(), &mut rules.report());
+            assert_eq!(
+                masked,
+                name != "scoped",
+                "{name}: what the defaults mask outside EventData"
+            );
+        }
+        let made = (
+            XmlBytes(Vec::with_capacity(4096)),
+            Vec::new(),
+            mask.as_ref().map(|s| (s.scratch(), s.report())),
+            defaults.as_ref().map(|s| (s.scratch(), s.report())),
+        );
+        sizes::pass(
+            recs.len(),
+            made,
+            move |(buffer, matched, mask_kept, kept), i| {
+                let event = &recs[i];
+                buffer.0.clear();
+                buffer.0.extend_from_slice(event);
+                let mut sum = buffer.0.len() as u64;
+                if let Some(rules) = &rules {
+                    rules.matching_record(Xml::new(event), matched);
+                    sum += matched.len() as u64;
+                }
+                if let (Some(mask), Some((scratch, report))) = (&mask, mask_kept) {
+                    report.clear();
+                    sum += u64::from(mask.scrub_in_place_with(buffer, scratch, report));
+                }
+                if let (Some(defaults), Some((scratch, report))) = (&defaults, kept) {
+                    report.clear();
+                    sum += u64::from(defaults.scrub_in_place_with(buffer, scratch, report));
+                }
+                sum
+            },
+            |(buffer, matched, ..), _, shown| {
+                shown.text(&buffer.0);
+                shown.text(format!("{matched:?}"));
+            },
+        )
     })
-    .interference_sensitive(false)
 }
 
 /// The copy every arm pays, each step on its own, and all of them.

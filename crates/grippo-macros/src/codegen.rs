@@ -44,10 +44,7 @@ pub fn steps_fn(name: &Ident, ops: &[Op]) -> Tokens {
                 #body
             }
             // A miss is the regex's answer once the bytes read are UTF-8.
-            let mut w = ::grippo::__private::Walk {
-                far: 0,
-                fuel: ::grippo::__private::fuel(h.len(), #size),
-            };
+            let mut w = ::grippo::__private::Walk::new(h.len(), #size);
             match whole(h, 0, caps, true, &mut w) {
                 Steps::NoMatch if ::core::str::from_utf8(&h[..w.far]).is_err() => Steps::Unsure,
                 other => other,
@@ -271,15 +268,16 @@ fn loop_helper(
     };
     let again = quote! {
         let tried: Steps = #block: {
-            let start = i;
             let outer = forced;
             let mut forced = true;
             #(#pass)*
-            // A pass that matched nothing ends the loop, as in the regex.
-            if i == start {
-                break #block Steps::NoMatch;
-            }
-            #name(h, i, caps, outer && forced, w, count + 1)
+            // Each pass calls the rest, a later loop included, so the stack is
+            // as deep as the passes: past the cap the regex decides.
+            if w.open == #max_passes { return Steps::Unsure; }
+            w.open += 1;
+            let rest = #name(h, i, caps, outer && forced, w, count + 1);
+            w.open -= 1;
+            rest
         };
     };
     let order = if lazy {
@@ -324,9 +322,6 @@ fn loop_helper(
                 count: usize,
             ) -> ::grippo::__private::Steps {
                 use ::grippo::__private::Steps;
-                // Each pass calls the next, so the stack is as deep as the
-                // passes: past the cap the regex decides.
-                if count == #max_passes { return Steps::Unsure; }
                 let i0 = i;
                 let save = i;
                 #order
@@ -369,39 +364,10 @@ fn give_back_code(run: &Run, rest: &[Op], next: &Tokens, fail: &Tokens) -> Token
         lazy,
         gate,
     } = *run;
-    let scan = if class.line {
-        quote! {
-            i += ::grippo::__private::memchr(b'\n', &h[i..]).unwrap_or(h.len() - i);
-        }
-    } else {
-        let stop = max.map_or_else(Tokens::new, |m| quote! { if i - s == #m { break; } });
-        let other = class.other;
-        let has = member(class);
-        quote! {
-            loop {
-                #stop
-                match h.get(i) {
-                    Some(&b) if b < 0x80 => {
-                        if !(#has) { break; }
-                        i += 1;
-                    }
-                    Some(_) => {
-                        if #other { return Steps::Unsure; }
-                        break;
-                    }
-                    None => break,
-                }
-            }
-        }
-    };
+    let scan = span_code(None, class, min, max, fail);
     let write = capture(c);
     let unset_rest = unset(&[rest]);
     let admits = admits(&gate);
-    let short = if min == 0 {
-        Tokens::new()
-    } else {
-        quote! { if i - s < #min { #fail; } }
-    };
     if lazy {
         let first = if min == 0 {
             Tokens::new()
@@ -414,9 +380,7 @@ fn give_back_code(run: &Run, rest: &[Op], next: &Tokens, fail: &Tokens) -> Token
             }
         };
         return quote! {
-            let s = i;
             #scan
-            #short
             let last = i;
             let mut end = s;
             #first
@@ -438,9 +402,7 @@ fn give_back_code(run: &Run, rest: &[Op], next: &Tokens, fail: &Tokens) -> Token
         };
     }
     quote! {
-        let s = i;
         #scan
-        #short
         let top = i;
         let mut end = i;
         loop {
@@ -728,23 +690,27 @@ fn span_code(
     }
 }
 
+/// The one character a lazy run of at least one needs at `p`.
+fn first_code(class: Class, min: usize, fail: &Tokens) -> Tokens {
+    if min == 0 {
+        return Tokens::new();
+    }
+    let other = class.other;
+    let has = member(class);
+    quote! {
+        match h.get(p) {
+            Some(&b) if b < 0x80 && #has => p += 1,
+            Some(&b) if b >= 0x80 && #other => return Steps::Unsure,
+            _ => { #fail; }
+        }
+    }
+}
+
 /// A lazy run up to the first `literal` it can reach.
 fn until_code(c: Option<usize>, class: Class, min: usize, literal: &[u8], fail: &Tokens) -> Tokens {
     let bytes = proc_macro2::Literal::byte_string(literal);
     let set = c.map_or_else(Tokens::new, |c| quote! { caps[#c] = (s, p); });
-    let first = if min == 1 {
-        let other = class.other;
-        let has = member(class);
-        quote! {
-            match h.get(p) {
-                Some(&b) if b < 0x80 && #has => p += 1,
-                Some(&b) if b >= 0x80 && #other => return Steps::Unsure,
-                _ => { #fail; }
-            }
-        }
-    } else {
-        Tokens::new()
-    };
+    let first = first_code(class, min, fail);
     if class.line {
         return quote! {
             let s = i;
@@ -799,17 +765,7 @@ fn until_each_code(
     let unset_rest = unset(&[rest]);
     let other = class.other;
     let has = member(class);
-    let first = if min == 1 {
-        quote! {
-            match h.get(p) {
-                Some(&b) if b < 0x80 && #has => p += 1,
-                Some(&b) if b >= 0x80 && #other => return Steps::Unsure,
-                _ => { #fail; }
-            }
-        }
-    } else {
-        Tokens::new()
-    };
+    let first = first_code(class, min, fail);
     let attempt = quote! {
         i = p;
         #set

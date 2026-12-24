@@ -23,6 +23,44 @@ fn same(a: Option<Number>, b: Option<Number>) -> bool {
     bits(a) == bits(b)
 }
 
+/// The whole of what JSON's grammar takes from an offset, or nothing: a point or an exponent with
+/// no digit after it leaves no shorter number behind.
+#[test]
+fn a_json_number_ends_where_its_grammar_does() {
+    use super::{is_json_number, number_end};
+    let cases: [(&[u8], usize, Option<usize>); 22] = [
+        (b"0", 0, Some(1)),
+        (b"-0", 0, Some(2)),
+        (b"-12.50e+3,", 0, Some(9)),
+        (b"1E-05", 0, Some(5)),
+        (b"[7]", 1, Some(2)),
+        (b"012", 0, Some(1)),
+        (b"-01", 0, Some(2)),
+        (b"1.2.3", 0, Some(3)),
+        (b"1e5e5", 0, Some(3)),
+        (b"1 ", 0, Some(1)),
+        (b"", 0, None),
+        (b"1", 1, None),
+        (b"1", 9, None),
+        (b"-", 0, None),
+        (b"+1", 0, None),
+        (b".5", 0, None),
+        (b"1.", 0, None),
+        (b"1.e5", 0, None),
+        (b"0e", 0, None),
+        (b"1e+", 0, None),
+        (b"--1", 0, None),
+        (b"NaN", 0, None),
+    ];
+    for (text, at, end) in cases {
+        let shown = text.escape_ascii();
+        assert_eq!(number_end(text, at), end, "{shown} from {at}");
+        if at == 0 {
+            assert_eq!(is_json_number(text), end == Some(text.len()), "{shown}");
+        }
+    }
+}
+
 /// A decimal reads as the nearest double, and as `serde_json` reads it: the
 /// cel path hands a record's numbers to `serde_json`, so a different rounding
 /// there is a different comparison. A number it rejects as out of range has no
@@ -60,7 +98,7 @@ fn a_decimal_reads_as_serde_json_reads_it() {
 }
 
 #[test]
-fn the_readings_differ_only_past_the_integer_range() {
+fn the_readings_differ_past_the_integer_range_and_on_minus_zero() {
     use Number::{Float, Int, UInt};
     let wide_digits = "9".repeat(400);
     // Text, then what Exact reads, then what Cel reads.

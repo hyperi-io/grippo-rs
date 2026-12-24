@@ -21,12 +21,15 @@ use regex_automata::util::captures::GroupInfo;
 use regex_automata::util::iter::Searcher;
 use regex_automata::util::primitives::{NonMaxUsize, PatternID};
 
-use super::Match;
-use super::cached::{CachedRegex, Lease};
+#[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+use super::broken::Reader;
+use super::cached::{CachedRegex, LateRegex, Lease, at_char};
+use super::chain::Chain;
 use super::dialect::{KINDS, Terminators};
-use super::endrun::EndRun;
 use super::scan::{LiteralScan, ScanIter};
+use super::{Match, Tier};
 use crate::sub::kernel::kernel::ByteClass;
+use crate::sub::kernel::kernel::run::each_in;
 
 /// Where in the haystack a match must occur.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,8 +59,8 @@ pub(super) enum SetStart {
     AtStart,
 }
 
-/// Up-to-3-byte set, for `[xy]` and `[xyz]` on the shape tier. `n` is the
-/// live count, and bytes past it are zero.
+/// A set of two or three bytes, for `[xy]` and `[xyz]` on the shape tier. The third byte is zero
+/// where `n` is 2.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SmallByteSet {
     bytes: [u8; 3],
@@ -65,37 +68,34 @@ pub(super) struct SmallByteSet {
 }
 
 impl SmallByteSet {
-    /// `None` unless `src` holds 1 to 3 bytes.
-    pub(super) fn new(src: &[u8]) -> Option<Self> {
-        let n = match src.len() {
-            1 => 1,
-            2 => 2,
-            3 => 3,
-            _ => return None,
-        };
-        let mut bytes = [0_u8; 3];
-        bytes[..src.len()].copy_from_slice(src);
-        Some(Self { bytes, n })
-    }
-
-    #[inline]
-    pub(super) fn contains_any_in(self, hay: &[u8]) -> Option<usize> {
-        match self.n {
-            1 => memchr::memchr(self.bytes[0], hay),
-            2 => memchr::memchr2(self.bytes[0], self.bytes[1], hay),
-            3 => memchr::memchr3(self.bytes[0], self.bytes[1], self.bytes[2], hay),
+    /// `None` unless `src` holds two or three bytes.
+    pub(super) const fn new(src: &[u8]) -> Option<Self> {
+        match *src {
+            [a, b] => Some(Self {
+                bytes: [a, b, 0],
+                n: 2,
+            }),
+            [a, b, c] => Some(Self {
+                bytes: [a, b, c],
+                n: 3,
+            }),
             _ => None,
         }
     }
 
     #[inline]
-    pub(super) const fn n(self) -> u8 {
-        self.n
+    fn find(self, hay: &[u8]) -> Option<usize> {
+        let [a, b, c] = self.bytes;
+        if self.n == 2 {
+            memchr::memchr2(a, b, hay)
+        } else {
+            memchr::memchr3(a, b, c, hay)
+        }
     }
 
     #[inline]
-    pub(super) const fn byte(self, i: usize) -> u8 {
-        self.bytes[i]
+    fn bytes(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.n)]
     }
 }
 
@@ -119,8 +119,8 @@ pub(super) enum ShapeOp {
     StartClasses(Box<[ByteClass]>),
     /// `/foo$/` -- anchored at end.
     EndsWith(Box<[u8]>),
-    /// `/[^ ]+$/`, `/\w+=\S+$/` -- a chain of ASCII class runs that ends the haystack.
-    EndRun(Box<EndRun>),
+    /// `/([a-z]+)=([0-9]+)/`, `/\w+=\S+$/` -- literals and class runs with one way to match.
+    Chain(Box<Chain>),
     /// `/^foo$/` -- must cover the whole haystack.
     ExactMatch(Box<[u8]>),
 }
@@ -160,6 +160,12 @@ pub(super) enum Plan {
     LineEnd(Box<LineEnd>),
 }
 
+impl std::fmt::Debug for Plan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Plan")
+    }
+}
+
 /// fancy-regex's build of a pattern. With `java_line_end`, `java_end` is the
 /// build with each `$` read as Java's, which only a haystack ending in a line
 /// terminator needs.
@@ -172,8 +178,17 @@ pub(super) struct Backtrack {
 
 #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
 impl Backtrack {
-    /// The build that reads `$` right on `hay`.
-    pub(super) fn on(&self, hay: &[u8]) -> &fancy_regex::Regex {
+    /// The build that reads `$` right on `hay`, for one search of it.
+    pub(super) fn read<'h>(&self, hay: &'h [u8]) -> Reader<'_, 'h> {
+        Reader::new(self.regex(hay), hay)
+    }
+
+    /// [`Self::read`], for a run of searches.
+    pub(super) fn read_all<'h>(&self, hay: &'h [u8]) -> Reader<'_, 'h> {
+        Reader::run(self.regex(hay), hay)
+    }
+
+    fn regex(&self, hay: &[u8]) -> &fancy_regex::Regex {
         match &self.java_end {
             Some(java) if self.terminators.final_in(hay).is_some() => java,
             _ => &self.plain,
@@ -235,12 +250,15 @@ pub(super) enum JavaEnd {
     /// one search settles every match but one that ends before an interior
     /// `\n`.
     Regex {
-        find: Box<CachedRegex>,
-        groups: Option<Box<CachedRegex>>,
+        find: Box<LateRegex>,
+        groups: Option<Box<LateRegex>>,
         layout: GroupInfo,
-        eol: Option<Box<CachedRegex>>,
+        eol: Option<Box<LateRegex>>,
     },
 }
+
+/// The cost table's row for the regex engine.
+pub(super) const REGEX_COST_ROW: &str = "lazy_dfa_find";
 
 impl Plan {
     /// True if the haystack contains a match per this plan.
@@ -254,22 +272,29 @@ impl Plan {
 
     /// Every plan's `is_match`, behind the `Meta` test in [`Self::is_match`].
     #[inline]
-    fn is_match_other(&self, hay: &[u8]) -> bool {
+    pub(super) fn is_match_other(&self, hay: &[u8]) -> bool {
         match self {
             Self::LiteralOnly { scan, start, .. } => match_set_is(scan, *start, hay),
             Self::Shape(op) => match_shape_is(op, hay),
             Self::Meta(r) => r.is_match(hay),
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
-            Self::Backtrack(r) => r.on(hay).is_match(hay).unwrap_or(false),
+            Self::Backtrack(r) => r.read(hay).is_match().unwrap_or(false),
             Self::LineEnd(le) => le.is_match(hay),
         }
+    }
+
+    /// [`Self::is_match`] for the plan another one asks. A call back into `is_match` would keep it
+    /// from inlining, 10 instructions a call.
+    #[inline(never)]
+    pub(super) fn is_match_asked(&self, hay: &[u8]) -> bool {
+        self.is_match_other(hay)
     }
 
     /// [`Self::is_match`], `Err` where the backtracking tier gave up.
     pub(super) fn try_is_match(&self, hay: &[u8]) -> Result<bool, BacktrackLimitError> {
         match self {
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
-            Self::Backtrack(r) => r.on(hay).is_match(hay).map_err(|_| BacktrackLimitError),
+            Self::Backtrack(r) => r.read(hay).is_match(),
             Self::LineEnd(le) if le.terminators.final_in(hay).is_none() => {
                 le.inner.try_is_match(hay)
             }
@@ -281,15 +306,7 @@ impl Plan {
     pub(super) fn try_find(&self, hay: &[u8]) -> Result<Option<Match>, BacktrackLimitError> {
         match self {
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
-            Self::Backtrack(r) => {
-                Ok(r.on(hay)
-                    .find(hay)
-                    .map_err(|_| BacktrackLimitError)?
-                    .map(|m| Match {
-                        start: m.start(),
-                        end: m.end(),
-                    }))
-            }
+            Self::Backtrack(r) => r.read(hay).find(0),
             Self::LineEnd(le) if le.terminators.final_in(hay).is_none() => le.inner.try_find(hay),
             _ => Ok(self.find(hay)),
         }
@@ -300,19 +317,13 @@ impl Plan {
     pub(super) fn find(&self, hay: &[u8]) -> Option<Match> {
         // The engine is picked here, so the search inlines at its size with no upgrade.
         if let Self::Meta(r) = self {
-            return r.engine(hay.len()).find_picked(hay).map(|m| Match {
-                start: m.start(),
-                end: m.end(),
-            });
+            return r.find_text(hay);
         }
         if let Self::LineEnd(le) = self
             && let Ok(hay) = le.plain(hay)
             && let Self::Meta(r) = &le.inner
         {
-            return r.engine(hay.len()).find_picked(hay).map(|m| Match {
-                start: m.start(),
-                end: m.end(),
-            });
+            return r.find_text(hay);
         }
         self.find_other(hay)
     }
@@ -320,19 +331,13 @@ impl Plan {
     /// Every plan's find, out of line so the `Meta` fast path in [`Self::find`]
     /// stays small enough for the regex search to inline.
     #[inline(never)]
-    fn find_other(&self, hay: &[u8]) -> Option<Match> {
+    pub(super) fn find_other(&self, hay: &[u8]) -> Option<Match> {
         match self {
             Self::LiteralOnly { scan, start, .. } => match_set_find(scan, *start, hay),
             Self::Shape(op) => match_shape_find(op, hay),
-            Self::Meta(r) => r.engine(hay.len()).find_picked(hay).map(|m| Match {
-                start: m.start(),
-                end: m.end(),
-            }),
+            Self::Meta(r) => r.find_text(hay),
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
-            Self::Backtrack(r) => r.on(hay).find(hay).ok().flatten().map(|m| Match {
-                start: m.start(),
-                end: m.end(),
-            }),
+            Self::Backtrack(r) => r.read(hay).find(0).ok().flatten(),
             Self::LineEnd(le) => le.find(hay),
         }
     }
@@ -344,56 +349,88 @@ impl Plan {
         hay: &[u8],
         from: usize,
     ) -> Result<Option<Match>, BacktrackLimitError> {
-        if from > hay.len() {
-            return Ok(None);
-        }
-        let found = match self {
-            Self::LiteralOnly { scan, start, .. } => match start {
-                SetStart::Anywhere => scan.find_span_in(hay, from, hay.len()).map(|m| Match {
-                    start: m.start,
-                    end: m.end,
-                }),
-                SetStart::AtStart => (from == 0).then(|| match_set_start(scan, hay)).flatten(),
-            },
-            Self::Shape(op) => match op {
-                ShapeOp::StartsWith(_) | ShapeOp::StartClasses(_) | ShapeOp::ExactMatch(_)
-                    if from > 0 =>
-                {
-                    None
-                }
-                ShapeOp::StartsWith(_)
-                | ShapeOp::StartClasses(_)
-                | ShapeOp::ExactMatch(_)
-                | ShapeOp::EndsWith(_) => match_shape_find(op, hay).filter(|m| m.start >= from),
-                ShapeOp::EndRun(run) => run.find_from(hay, from),
-                ShapeOp::ContainsByte(_) | ShapeOp::ByteSet(_) | ShapeOp::Contains(_) => {
-                    match_shape_find(op, &hay[from..]).map(|m| Match {
-                        start: m.start + from,
-                        end: m.end + from,
-                    })
-                }
-            },
-            Self::Meta(r) => r
-                .search(&Input::new(hay).span(from..hay.len()))
-                .map(|m| Match {
-                    start: m.start(),
-                    end: m.end(),
-                }),
+        Ok(match self {
+            _ if from > hay.len() => None,
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
-            Self::Backtrack(r) => r
-                .on(hay)
-                .find_from_pos(hay, from)
-                .map_err(|_| BacktrackLimitError)?
-                .map(|m| Match {
-                    start: m.start(),
-                    end: m.end(),
-                }),
+            Self::Backtrack(r) => r.read(hay).find(from)?,
             Self::LineEnd(le) => match le.plain(hay) {
                 Ok(hay) => le.inner.find_from(hay, from)?,
                 Err(t) => le.find_at(hay, t, from),
             },
+            _ => self.find_within(hay, from, hay.len()),
+        })
+    }
+
+    /// Whether each start has one way to match, so where it ends is the only place it can.
+    pub(super) fn one_way(&self) -> bool {
+        matches!(self, Self::Shape(ShapeOp::Chain(chain)) if chain.one_way())
+    }
+
+    /// The match that starts at `from`, for a literal or shape plan.
+    #[inline]
+    pub(super) fn find_held(&self, hay: &[u8], from: usize) -> Option<Match> {
+        let rest = hay.get(from..)?;
+        let len = match self {
+            Self::LiteralOnly {
+                start: SetStart::Anywhere,
+                literals,
+                case_insensitive: fold,
+                ..
+            } => {
+                if *fold {
+                    literals.iter().find(|lit| folds(rest, lit))?.len()
+                } else {
+                    let first = rest.first();
+                    // Two bytes rule most literals out without a call to compare. An empty one, as
+                    // in `a|`, is always there.
+                    let heads = |lit: &[u8]| {
+                        lit.is_empty()
+                            || lit.first() == first
+                                && lit.last() == rest.get(lit.len() - 1)
+                                && rest.starts_with(lit)
+                    };
+                    literals.iter().find(|lit| heads(lit))?.len()
+                }
+            }
+            Self::Shape(ShapeOp::Contains(f)) => {
+                rest.starts_with(f.needle()).then(|| f.needle().len())?
+            }
+            Self::Shape(ShapeOp::ContainsByte(b)) => (rest.first() == Some(b)).then_some(1)?,
+            Self::Shape(ShapeOp::ByteSet(set)) => {
+                set.bytes().contains(rest.first()?).then_some(1)?
+            }
+            Self::Shape(ShapeOp::Chain(chain)) => return chain.find_held(hay, from),
+            _ => {
+                let found = self.find_from(hay, from).ok().flatten();
+                return found.filter(|m| m.start == from);
+            }
         };
-        Ok(found)
+        Some(Match::over(from..from + len))
+    }
+
+    /// Whether `text` is one of a literal set's own, `None` for any other plan.
+    pub(super) fn is_literal(&self, text: &[u8]) -> Option<bool> {
+        let Self::LiteralOnly {
+            literals,
+            start: SetStart::Anywhere,
+            case_insensitive: fold,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let same = |lit: &[u8]| lit == text || *fold && lit.eq_ignore_ascii_case(text);
+        Some(literals.iter().any(|lit| same(lit)))
+    }
+
+    /// [`Self::find_from`] for a run of searches, no match where one gives up.
+    #[cfg(feature = "regex")]
+    #[inline]
+    pub(super) fn find_next(&self, hay: &[u8], from: usize) -> Option<Match> {
+        if let Self::Shape(ShapeOp::Chain(chain)) = self {
+            return chain.find_in(hay, from, hay.len());
+        }
+        self.find_from(hay, from).ok().flatten()
     }
 
     /// See [`super::StrMatcher::match_overhead`].
@@ -431,166 +468,48 @@ impl Plan {
                 scan,
                 start: SetStart::Anywhere,
                 ..
-            } => scan.find_span_in(hay, from, to).map(|m| Match {
-                start: m.start,
-                end: m.end,
-            }),
-            Self::Meta(r) => r.search(&Input::new(hay).span(from..to)).map(|m| Match {
-                start: m.start(),
-                end: m.end(),
-            }),
+            } => scan.find_span_in(hay, from, to),
+            Self::Meta(r) => r
+                .search(&Input::new(hay).span(from..to))
+                .map(|m| Match::over(m.range())),
             Self::Shape(
                 op @ (ShapeOp::ContainsByte(_) | ShapeOp::ByteSet(_) | ShapeOp::Contains(_)),
-            ) => match_shape_find(op, &hay[from..to]).map(|m| Match {
-                start: m.start + from,
-                end: m.end + from,
-            }),
+            ) => match_shape_find(op, &hay[from..to])
+                .map(|m| Match::over(m.start + from..m.end + from)),
             // Anchored at the start, these read only `hay[..to]`, and a set
             // keeps its first literal that fits.
-            Self::Shape(op @ (ShapeOp::StartsWith(_) | ShapeOp::StartClasses(_))) => (from == 0)
-                .then(|| match_shape_find(op, &hay[..to]))
-                .flatten(),
-            Self::LiteralOnly {
-                scan,
-                start: SetStart::AtStart,
-                ..
-            } => (from == 0)
-                .then(|| match_set_start(scan, &hay[..to]))
-                .flatten(),
-            Self::Shape(op @ ShapeOp::ExactMatch(_)) => (from == 0 && to == hay.len())
-                .then(|| match_shape_find(op, hay))
-                .flatten(),
-            Self::Shape(ShapeOp::EndsWith(_) | ShapeOp::EndRun(_)) => (to == hay.len())
-                .then(|| self.find_from(hay, from).ok().flatten())
-                .flatten(),
-            #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
-            Self::Backtrack(_) => None,
+            Self::Shape(op @ (ShapeOp::StartsWith(_) | ShapeOp::StartClasses(_))) if from == 0 => {
+                match_shape_find(op, &hay[..to])
+            }
+            Self::LiteralOnly { scan, .. } if from == 0 => match_set_start(scan, &hay[..to]),
+            Self::Shape(op @ (ShapeOp::EndsWith(_) | ShapeOp::ExactMatch(_)))
+                if to == hay.len() =>
+            {
+                match_shape_find(op, hay).filter(|m| m.start >= from)
+            }
+            Self::Shape(ShapeOp::Chain(chain)) => chain.find_in(hay, from, to),
             Self::LineEnd(le) => le.find_within(hay, from, to),
+            _ => None,
         }
     }
 
-    /// As [`Self::for_each_match`], with Java's `Matcher.find` rule for empty
-    /// matches: one may start where the last match ended, and the search after
-    /// one resumes a character on.
-    pub(super) fn for_each_match_java(&self, hay: &[u8], f: impl FnMut(Match) -> bool) -> bool {
-        if let Self::Meta(r) = self {
-            let mut lease = r.lease(hay.len());
-            return each_java(
-                hay,
-                |at| {
-                    Ok(lease
-                        .search(&Input::new(hay).span(at..hay.len()))
-                        .map(|m| Match {
-                            start: m.start(),
-                            end: m.end(),
-                        }))
-                },
-                f,
-            );
-        }
-        each_java(hay, |at| self.find_from(hay, at), f)
-    }
-
-    /// Call `f` on every non-overlapping match in order until it returns
-    /// `false`. Returns `false` when the engine gave up part way, which only
-    /// the backtracking tier does.
-    pub(super) fn for_each_match(&self, hay: &[u8], mut f: impl FnMut(Match) -> bool) -> bool {
+    /// The plan that reads each `$` as the end alone.
+    pub(super) fn inner(&self) -> &Self {
         match self {
-            Self::LiteralOnly { scan, start, .. } => match start {
-                SetStart::Anywhere => {
-                    each_set(scan.spans(hay), &mut f);
-                }
-                SetStart::AtStart => {
-                    if let Some(m) = match_set_start(scan, hay) {
-                        f(m);
-                    }
-                }
-            },
-            Self::Shape(op) => each_shape(op, hay, &mut f),
-            Self::Meta(r) => {
-                let mut lease = r.lease(hay.len());
-                let (mut input, mut last) = (Input::new(hay), None);
-                while let Some(m) = next_regex(&mut lease, &mut input, &mut last) {
-                    if !f(m) {
-                        break;
-                    }
-                }
-            }
-            #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
-            Self::Backtrack(r) => {
-                for m in r.on(hay).find_iter(hay) {
-                    let Ok(m) = m else { return false };
-                    if !f(Match {
-                        start: m.start(),
-                        end: m.end(),
-                    }) {
-                        break;
-                    }
-                }
-            }
-            Self::LineEnd(le) => match le.terminators.final_in(hay) {
-                None => return le.inner.for_each_match(hay, f),
-                Some(t) => le.each_at(hay, t, 0, &mut f),
-            },
-        }
-        true
-    }
-
-    /// As [`Self::for_each_match`] for a pattern with no empty match. The regex
-    /// engine is searched from the end of each match, with none of the
-    /// iterator's handling of empty matches, and no search follows a match
-    /// that ends `hay`, as none can start there.
-    pub(super) fn for_each_match_non_empty(
-        &self,
-        hay: &[u8],
-        mut f: impl FnMut(Match) -> bool,
-    ) -> bool {
-        match self {
-            Self::Meta(r) => {
-                let (mut lease, mut input) = (r.lease(hay.len()), Input::new(hay));
-                while let Some(m) = lease.search(&input) {
-                    let end = m.end();
-                    if !f(Match {
-                        start: m.start(),
-                        end,
-                    }) || end == hay.len()
-                    {
-                        break;
-                    }
-                    input.set_start(end);
-                }
-                true
-            }
-            Self::LineEnd(le) if le.terminators.final_in(hay).is_none() => {
-                le.inner.for_each_match_non_empty(hay, f)
-            }
-            _ => self.for_each_match_to_end(hay, f),
+            Self::LineEnd(le) => &le.inner,
+            plan => plan,
         }
     }
 
-    /// [`Self::for_each_match`] for a pattern with no empty match, stopping
-    /// after a match that ends `hay`.
-    #[inline(never)]
-    fn for_each_match_to_end(&self, hay: &[u8], mut f: impl FnMut(Match) -> bool) -> bool {
-        let len = hay.len();
-        self.for_each_match(hay, |m| {
-            let last = m.end == len;
-            f(m) && !last
-        })
-    }
-
-    /// `true` for the backtracking tier, the one plan whose search can give up
-    /// part way.
-    #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
-    pub(super) const fn backtracks(&self) -> bool {
-        matches!(self, Self::Backtrack(_))
-    }
-
-    /// As [`Self::matches`], with Java's `Matcher.find` rule for empty matches,
-    /// as [`Self::for_each_match_java`] finds them.
+    /// As [`Self::matches`], with Java's `Matcher.find` rule for empty matches:
+    /// one may start where the last match ended, and the search after one
+    /// resumes a character on.
     pub(super) fn java_matches<'m, 'h>(&'m self, hay: &'h [u8]) -> Matches<'m, 'h> {
         let kind = match self {
-            Self::Meta(regex) => Kind::JavaAt { regex, hay },
+            Self::Meta(regex) => Kind::JavaRun {
+                lease: regex.lease(hay),
+                input: Input::new(hay),
+            },
             _ => Kind::Java {
                 plan: self,
                 hay,
@@ -604,9 +523,9 @@ impl Plan {
     }
 
     /// Every non-overlapping match of `hay` in order, found one search at a
-    /// time, as [`Self::for_each_match`] finds them, or as
-    /// [`Self::for_each_match_non_empty`] does when `non_empty` holds. A
-    /// backtracking search that gives up yields no match.
+    /// time by the regex crate's rule for empty matches, of which `non_empty`
+    /// says there are none. Not for a backtracking plan, whose search can give
+    /// up.
     #[inline(always)]
     #[allow(
         clippy::inline_always,
@@ -616,16 +535,13 @@ impl Plan {
         let (plan, hay) = match self {
             Self::LineEnd(le) => match le.plain(hay) {
                 Ok(hay) => (&le.inner, hay),
-                Err(_) => return self.matches_other(hay, non_empty),
+                Err(_) => return self.matches_other(hay),
             },
             plan => (plan, hay),
         };
         let kind = match plan {
             Self::Meta(regex) if regex.is_once() => {
-                let found = regex.engine(hay.len()).find_picked(hay).map(|m| Match {
-                    start: m.start(),
-                    end: m.end(),
-                });
+                let found = regex.find_text(hay);
                 // One match needs no end test.
                 return Matches {
                     kind: Kind::Once(found),
@@ -635,60 +551,58 @@ impl Plan {
             Self::Meta(regex) => return Matches::regex(regex, hay, non_empty),
             Self::Shape(ShapeOp::ContainsByte(b)) => Kind::Byte(memchr::memchr_iter(*b, hay)),
             Self::Shape(ShapeOp::Contains(finder)) => Kind::Literal { finder, hay, at: 0 },
-            _ => return plan.matches_other(hay, non_empty),
+            _ => return plan.matches_other(hay),
         };
         Matches {
             kind,
-            end: if non_empty { hay.len() } else { usize::MAX },
+            end: hay.len(),
         }
     }
 
     /// [`Self::matches`] on the plans it doesn't build inline.
     #[inline(never)]
-    fn matches_other<'m, 'h>(&'m self, hay: &'h [u8], non_empty: bool) -> Matches<'m, 'h> {
-        let kind = match self {
+    fn matches_other<'m, 'h>(&'m self, hay: &'h [u8]) -> Matches<'m, 'h> {
+        // Each arm builds the iterator in place, as a `Kind` moved into it cost 13 instructions.
+        let all = |kind| Matches {
+            kind,
+            end: hay.len(),
+        };
+        match self {
+            Self::Meta(_) | Self::Shape(ShapeOp::ContainsByte(_) | ShapeOp::Contains(_)) => {
+                unreachable!("invariant: `matches` builds these")
+            }
             Self::LiteralOnly {
                 scan,
                 start: SetStart::Anywhere,
                 ..
             } => match &**scan {
-                LiteralScan::Automaton(ac) => Kind::Set(ac.find_iter(hay)),
-                scan => Kind::Scan(scan.spans(hay)),
+                LiteralScan::Automaton(ac) => all(Kind::Set(ac.find_iter(hay))),
+                scan => all(Kind::Scan(scan.spans(hay))),
             },
-            Self::LiteralOnly { .. } => Kind::Once(self.find(hay)),
-            Self::Shape(ShapeOp::ContainsByte(b)) => Kind::Byte(memchr::memchr_iter(*b, hay)),
-            Self::Shape(ShapeOp::ByteSet(s)) => match s.n() {
-                2 => Kind::Byte2(memchr::memchr2_iter(s.byte(0), s.byte(1), hay)),
-                3 => Kind::Byte3(memchr::memchr3_iter(s.byte(0), s.byte(1), s.byte(2), hay)),
-                _ => Kind::Byte(memchr::memchr_iter(s.byte(0), hay)),
+            Self::LiteralOnly { .. } => all(Kind::Once(self.find(hay))),
+            Self::Shape(ShapeOp::ByteSet(set)) => match *set.bytes() {
+                [a, b] => all(Kind::Byte2(memchr::memchr2_iter(a, b, hay))),
+                [a, b, c] => all(Kind::Byte3(memchr::memchr3_iter(a, b, c, hay))),
+                _ => Matches::none(),
             },
-            Self::Shape(ShapeOp::Contains(finder)) => Kind::Literal { finder, hay, at: 0 },
-            Self::Shape(op) => Kind::Once(match_shape_find(op, hay)),
-            Self::Meta(regex) if regex.is_once() => Kind::Once(self.find(hay)),
-            Self::Meta(regex) => return Matches::regex(regex, hay, non_empty),
-            Self::LineEnd(le) => match le.plain(hay) {
-                Ok(hay) => return le.inner.matches_other(hay, non_empty),
-                Err(_) => Kind::Search {
-                    plan: self,
-                    hay,
-                    it: Searcher::new(Input::new(hay)),
-                },
-            },
-            #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
-            Self::Backtrack(_) => {
-                let mut found: Vec<Match> = Vec::new();
-                if !self.for_each_match(hay, |m| {
-                    found.push(m);
-                    true
-                }) {
-                    found.clear();
-                }
-                Kind::Eager(found.into_iter())
+            Self::Shape(op) if !matches!(op, ShapeOp::Chain(chain) if !chain.is_once()) => {
+                all(Kind::Once(match_shape_find(op, hay)))
             }
-        };
+            Self::Shape(_) | Self::LineEnd(_) => self.matches_from(hay, 0),
+            #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+            Self::Backtrack(_) => unreachable!("invariant: the matcher searches it in full"),
+        }
+    }
+
+    /// The matches from `from` on, each a [`Self::find_from`] after the last.
+    pub(super) fn matches_from<'m, 'h>(&'m self, hay: &'h [u8], from: usize) -> Matches<'m, 'h> {
         Matches {
-            kind,
-            end: if non_empty { hay.len() } else { usize::MAX },
+            kind: Kind::Search {
+                plan: self,
+                hay,
+                it: Searcher::new(Input::new(hay).span(from..hay.len())),
+            },
+            end: hay.len(),
         }
     }
 
@@ -708,8 +622,7 @@ impl Plan {
             )),
             Self::Shape(ShapeOp::ContainsByte(b)) => Some((vec![vec![*b]], false)),
             Self::Shape(ShapeOp::ByteSet(s)) => {
-                let n = s.n() as usize;
-                Some(((0..n).map(|i| vec![s.byte(i)]).collect(), false))
+                Some((s.bytes().iter().map(|&b| vec![b]).collect(), false))
             }
             Self::Shape(ShapeOp::Contains(f)) => Some((vec![f.needle().to_vec()], false)),
             Self::LiteralOnly { .. } | Self::Shape(_) | Self::Meta(_) | Self::LineEnd(_) => None,
@@ -727,8 +640,8 @@ impl Plan {
         }
     }
 
-    /// The cost table's row for the engine that runs the search. A class
-    /// run back from the end and fancy-regex have none.
+    /// The cost table's row for the engine that runs the search. A chain of
+    /// literals and class runs and fancy-regex have none.
     pub(super) fn cost_row(&self) -> Option<&'static str> {
         match self {
             Self::Shape(ShapeOp::ContainsByte(_) | ShapeOp::ByteSet(_)) => Some("memchr"),
@@ -739,12 +652,24 @@ impl Plan {
                 | ShapeOp::ExactMatch(_)
                 | ShapeOp::StartClasses(_),
             ) => Some("literal"),
-            Self::Shape(ShapeOp::EndRun(_)) => None,
+            Self::Shape(ShapeOp::Chain(chain)) => {
+                (chain.tier() == Tier::Regex).then_some(REGEX_COST_ROW)
+            }
             Self::LiteralOnly { .. } => Some("aho_corasick"),
-            Self::Meta(_) => Some("lazy_dfa_find"),
+            Self::Meta(_) => Some(REGEX_COST_ROW),
             Self::LineEnd(le) => le.inner.cost_row(),
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
             Self::Backtrack(_) => None,
+        }
+    }
+
+    /// The chain that reads the groups of a match itself.
+    #[inline]
+    pub(super) fn chain(&self) -> Option<&Chain> {
+        match self {
+            Self::Shape(ShapeOp::Chain(chain)) => Some(chain),
+            Self::LineEnd(le) => le.inner.chain(),
+            _ => None,
         }
     }
 
@@ -763,15 +688,14 @@ impl Plan {
 
 /// The matches [`Plan::matches`] and [`Plan::java_matches`] find, each search
 /// run as the next one is asked for. On the Regex tier an iterator takes a
-/// cache from the regex's pool when it is made, or at its first `next` under
-/// Java's rule, and gives it back at its first `None` or its drop, so
-/// iterators alive at once each hold one. A
-/// pattern anchored at the start or the end, under the regex crate's rule,
-/// is searched when the iterator is built and holds none.
+/// cache from the regex's pool when it is made and gives it back at its first
+/// `None` or its drop, so iterators alive at once each hold one. A pattern
+/// anchored at the start or the end, under the regex crate's rule, is searched
+/// when the iterator is built and holds none.
 pub(super) struct Matches<'m, 'h> {
     kind: Kind<'m, 'h>,
-    /// The haystack's length when no match is empty: a match that ends there
-    /// is the last, so no search runs after it. `usize::MAX` otherwise.
+    /// Where a match that ends is the last, so no search runs after it: the
+    /// haystack's end, `usize::MAX` where an empty match may follow one there.
     end: usize,
 }
 
@@ -797,12 +721,6 @@ enum Kind<'m, 'h> {
         input: Input<'h>,
         /// Where the last match ended.
         last: Option<usize>,
-    },
-    /// The Regex tier with Java's rule for empty matches, before its first
-    /// search.
-    JavaAt {
-        regex: &'m CachedRegex,
-        hay: &'h [u8],
     },
     /// The Regex tier on a leased cache, with Java's rule for empty matches.
     JavaRun {
@@ -862,10 +780,7 @@ fn next_regex(
         }
         input.set_start(m.end());
         *last = Some(m.end());
-        return Some(Match {
-            start: m.start(),
-            end: m.end(),
-        });
+        return Some(Match::over(m.range()));
     }
 }
 
@@ -878,10 +793,7 @@ fn next_regex(
 )]
 fn next_java(lease: &mut Lease<'_>, input: &mut Input<'_>) -> Option<Match> {
     let m = lease.search(input)?;
-    let m = Match {
-        start: m.start(),
-        end: m.end(),
-    };
+    let m = Match::over(m.range());
     input.set_start(resume(input.haystack(), m));
     Some(m)
 }
@@ -890,9 +802,9 @@ fn next_java(lease: &mut Lease<'_>, input: &mut Input<'_>) -> Option<Match> {
 /// steps, each search asked for the match's end alone.
 #[inline]
 fn count_stepped(mut lease: Lease<'_>, mut input: Input<'_>, mut last: Option<usize>) -> usize {
-    let (regex, cache) = lease.parts();
+    let (regex, chars, cache) = lease.parts();
     let mut n = 0;
-    while let Some(m) = regex.search_half_with(cache, &input) {
+    while let Some(m) = regex.search_half_with(cache, &at_char(chars, &input)) {
         if last == Some(m.offset()) {
             input.set_start(input.start() + 1);
             continue;
@@ -912,22 +824,20 @@ fn count_stepped(mut lease: Lease<'_>, mut input: Input<'_>, mut last: Option<us
     reason = "with #[inline] each step was a call that saved six registers"
 )]
 fn next_run(lease: &mut Lease<'_>, input: &mut Input<'_>) -> Option<Match> {
-    let m = lease.search(input)?;
+    let (regex, _, cache) = lease.parts();
+    let m = regex.search_with(cache, input)?;
     input.set_start(m.end());
-    Some(Match {
-        start: m.start(),
-        end: m.end(),
-    })
+    Some(Match::over(m.range()))
 }
 
 /// How many matches `it` has left on `lease`'s cache, each search asked for
 /// the match's end alone.
 #[inline]
 pub(super) fn count_regex(mut lease: Lease<'_>, mut it: Searcher<'_>) -> usize {
-    let (regex, cache) = lease.parts();
+    let (regex, chars, cache) = lease.parts();
     let mut n = 0;
     while it
-        .advance_half(|input| Ok(regex.search_half_with(cache, input)))
+        .advance_half(|input| Ok(regex.search_half_with(cache, &at_char(chars, input))))
         .is_some()
     {
         n += 1;
@@ -940,7 +850,7 @@ pub(super) fn count_regex(mut lease: Lease<'_>, mut it: Searcher<'_>) -> usize {
 #[inline]
 pub(super) fn count_run(mut lease: Lease<'_>, mut input: Input<'_>) -> usize {
     let len = input.haystack().len();
-    let (regex, cache) = lease.parts();
+    let (regex, _, cache) = lease.parts();
     let mut n = 0;
     while let Some(m) = regex.search_half_with(cache, &input) {
         n += 1;
@@ -958,7 +868,7 @@ impl<'m, 'h> Matches<'m, 'h> {
     /// plan's caller 22 instructions a search.
     #[inline(never)]
     fn regex(regex: &'m CachedRegex, hay: &'h [u8], non_empty: bool) -> Self {
-        let (lease, input) = (regex.lease(hay.len()), Input::new(hay));
+        let (lease, input) = (regex.lease(hay), Input::new(hay));
         if non_empty {
             Self {
                 kind: Kind::RegexRun { lease, input },
@@ -974,18 +884,6 @@ impl<'m, 'h> Matches<'m, 'h> {
                 end: usize::MAX,
             }
         }
-    }
-
-    /// The first search on the Regex tier by Java's rule, which takes the
-    /// cache.
-    #[cold]
-    #[inline(never)]
-    fn start_java(&mut self, regex: &'m CachedRegex, hay: &'h [u8]) -> Option<Match> {
-        let mut lease = regex.lease(hay.len());
-        let mut input = Input::new(hay);
-        let first = next_java(&mut lease, &mut input);
-        self.kind = Kind::JavaRun { lease, input };
-        first
     }
 
     /// No match.
@@ -1008,10 +906,6 @@ impl<'m, 'h> Matches<'m, 'h> {
     #[inline(never)]
     fn next_other(&mut self) -> Option<Match> {
         let found = match &mut self.kind {
-            Kind::JavaAt { regex, hay } => {
-                let (regex, hay) = (*regex, *hay);
-                self.start_java(regex, hay)
-            }
             Kind::Search { plan, hay, it } => it
                 .advance(|input| {
                     Ok(plan
@@ -1020,10 +914,7 @@ impl<'m, 'h> Matches<'m, 'h> {
                         .flatten()
                         .map(|m| regex_automata::Match::new(PatternID::ZERO, m.start..m.end)))
                 })
-                .map(|m| Match {
-                    start: m.start(),
-                    end: m.end(),
-                }),
+                .map(|m| Match::over(m.range())),
             Kind::Java { plan, hay, at } => {
                 let found = plan.find_from(hay, *at).ok().flatten();
                 if let Some(m) = found {
@@ -1033,10 +924,7 @@ impl<'m, 'h> Matches<'m, 'h> {
             }
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
             Kind::Eager(found) => found.next(),
-            Kind::Scan(hits) => hits.next().map(|m| Match {
-                start: m.start,
-                end: m.end,
-            }),
+            Kind::Scan(hits) => hits.next().map(|m| Match::over(m.range())),
             Kind::Byte(_)
             | Kind::Byte2(_)
             | Kind::Byte3(_)
@@ -1094,18 +982,9 @@ impl Iterator for Matches<'_, '_> {
                 }
                 return found;
             }
-            Kind::Byte(hits) => hits.next().map(|i| Match {
-                start: i,
-                end: i + 1,
-            }),
-            Kind::Byte2(hits) => hits.next().map(|i| Match {
-                start: i,
-                end: i + 1,
-            }),
-            Kind::Byte3(hits) => hits.next().map(|i| Match {
-                start: i,
-                end: i + 1,
-            }),
+            Kind::Byte(hits) => hits.next().map(|i| Match::over(i..i + 1)),
+            Kind::Byte2(hits) => hits.next().map(|i| Match::over(i..i + 1)),
+            Kind::Byte3(hits) => hits.next().map(|i| Match::over(i..i + 1)),
             Kind::Literal { finder, hay, at } => {
                 hay.get(*at..).and_then(|rest| finder.find(rest)).map(|i| {
                     let start = *at + i;
@@ -1113,10 +992,7 @@ impl Iterator for Matches<'_, '_> {
                     Match { start, end: *at }
                 })
             }
-            Kind::Set(hits) => hits.next().map(|m| Match {
-                start: m.start(),
-                end: m.end(),
-            }),
+            Kind::Set(hits) => hits.next().map(|m| Match::over(m.range())),
             Kind::Once(found) => {
                 let found = found.take();
                 // `Once` holds no lease, so the kind it leaves needs no drop.
@@ -1141,15 +1017,9 @@ impl Iterator for Matches<'_, '_> {
         let mut acc = init;
         if let Kind::RegexRun { lease, input } = &mut self.kind {
             let len = input.haystack().len();
-            let (regex, cache) = lease.parts();
+            let (regex, _, cache) = lease.parts();
             while let Some(m) = regex.search_with(cache, input) {
-                acc = f(
-                    acc,
-                    Match {
-                        start: m.start(),
-                        end: m.end(),
-                    },
-                );
+                acc = f(acc, Match::over(m.range()));
                 if m.end() == len {
                     break;
                 }
@@ -1158,15 +1028,7 @@ impl Iterator for Matches<'_, '_> {
             return acc;
         }
         if let Kind::Scan(hits) = &mut self.kind {
-            return hits.fold_on(acc, |acc, m| {
-                f(
-                    acc,
-                    Match {
-                        start: m.start(),
-                        end: m.end(),
-                    },
-                )
-            });
+            return hits.fold_on(acc, |acc, m| f(acc, Match::over(m.range())));
         }
         for m in self {
             acc = f(acc, m);
@@ -1358,73 +1220,6 @@ impl LineEnd {
             (short, long) => long.or(short),
         })
     }
-
-    /// Every non-overlapping match in `hay`, whose final line terminator
-    /// starts at `t`, from `from` on, with the regex crate's rule for empty matches.
-    pub(super) fn each_at(
-        &self,
-        hay: &[u8],
-        t: usize,
-        from: usize,
-        f: &mut impl FnMut(Match) -> bool,
-    ) {
-        let (mut lease, mut eol) = match &self.java {
-            JavaEnd::Regex { .. }
-                if matches!(
-                    self.rule_at(hay, t),
-                    EndRule::Ordered { .. } | EndRule::Whole | EndRule::Cut
-                ) =>
-            {
-                (None, None)
-            }
-            JavaEnd::Regex { find, eol, .. } => (
-                Some(find.lease(hay.len())),
-                eol.as_ref().map(|eol| eol.lease(hay.len())),
-            ),
-            JavaEnd::Literals { .. } => (None, None),
-        };
-        let mut it = Searcher::new(Input::new(hay).span(from.min(hay.len())..hay.len()));
-        while let Some(m) = it.advance(|input| {
-            let answer = eol.as_mut().map(|eol| settled(eol.search(input), hay, t));
-            let found = match answer {
-                Some(ControlFlow::Break(found)) => found,
-                _ => lease.as_mut().map_or_else(
-                    || self.find_at(hay, t, input.start()),
-                    |lease| java_end(|slots| lease.search_slots(input, slots)),
-                ),
-            };
-            Ok(found.map(|m| regex_automata::Match::new(PatternID::ZERO, m.start..m.end)))
-        }) {
-            if !f(Match {
-                start: m.start(),
-                end: m.end(),
-            }) {
-                break;
-            }
-        }
-    }
-}
-
-/// Call `f` on each match `find` finds from where the last one left off, by
-/// Java's rule for empty matches, until it returns `false`. Returns `false`
-/// when `find` gave up.
-fn each_java(
-    hay: &[u8],
-    mut find: impl FnMut(usize) -> Result<Option<Match>, BacktrackLimitError>,
-    mut f: impl FnMut(Match) -> bool,
-) -> bool {
-    let mut at = 0;
-    while at <= hay.len() {
-        let Ok(found) = find(at) else {
-            return false;
-        };
-        let Some(m) = found else { break };
-        if !f(m) {
-            break;
-        }
-        at = resume(hay, m);
-    }
-    true
 }
 
 /// `Break` with the answer a search on a [`JavaEnd::Regex`] `eol` gives
@@ -1442,10 +1237,7 @@ fn settled(
     if m.end() < t && hay.get(m.end()) == Some(&b'\n') {
         return ControlFlow::Continue(());
     }
-    ControlFlow::Break(Some(Match {
-        start: m.start(),
-        end: m.end(),
-    }))
+    ControlFlow::Break(Some(Match::over(m.range())))
 }
 
 /// The match a search on a [`JavaEnd::Regex`] `find` writes with `search`:
@@ -1457,10 +1249,7 @@ fn java_end(search: impl FnOnce(&mut [Option<NonMaxUsize>]) -> Option<PatternID>
     let [Some(start), Some(end), marker, _] = slots else {
         return None;
     };
-    Some(Match {
-        start: start.get(),
-        end: marker.unwrap_or(end).get(),
-    })
+    Some(Match::over(start.get()..marker.unwrap_or(end).get()))
 }
 
 /// The backtracking tier passed its limit before a search finished, so what
@@ -1548,10 +1337,7 @@ fn match_set_is(scan: &LiteralScan, start: SetStart, hay: &[u8]) -> bool {
 #[inline(never)]
 fn match_set_find(scan: &LiteralScan, start: SetStart, hay: &[u8]) -> Option<Match> {
     match start {
-        SetStart::Anywhere => scan.find_span_in(hay, 0, hay.len()).map(|m| Match {
-            start: m.start,
-            end: m.end,
-        }),
+        SetStart::Anywhere => scan.find_span_in(hay, 0, hay.len()),
         SetStart::AtStart => match_set_start(scan, hay),
     }
 }
@@ -1560,34 +1346,31 @@ fn match_set_find(scan: &LiteralScan, start: SetStart, hay: &[u8]) -> Option<Mat
 /// the scan prefers, in one anchored walk. The plan builds the scan with
 /// [`LiteralScan::anchored`].
 fn match_set_start(scan: &LiteralScan, hay: &[u8]) -> Option<Match> {
-    scan.find_at_start(hay).map(|m| Match {
-        start: 0,
-        end: m.end(),
-    })
+    scan.find_at_start(hay).map(|m| Match::over(0..m.end()))
 }
 
 // ---------------------------------------------------------------------------
 // Shape dispatch -- one match arm per op, 1-3 instructions each
 // ---------------------------------------------------------------------------
 
-/// Whether each byte of `hay`'s start is in its position's class.
-#[inline]
-fn starts_in(run: &[ByteClass], hay: &[u8]) -> bool {
-    hay.len() >= run.len() && run.iter().zip(hay).all(|(class, b)| class.has(*b))
-}
-
 #[inline]
 fn match_shape_is(op: &ShapeOp, hay: &[u8]) -> bool {
     match op {
         ShapeOp::ContainsByte(b) => memchr::memchr(*b, hay).is_some(),
-        ShapeOp::ByteSet(s) => s.contains_any_in(hay).is_some(),
+        ShapeOp::ByteSet(s) => s.find(hay).is_some(),
         ShapeOp::Contains(f) => f.find(hay).is_some(),
         ShapeOp::StartsWith(lit) => hay.starts_with(lit),
-        ShapeOp::StartClasses(run) => starts_in(run, hay),
+        ShapeOp::StartClasses(run) => each_in(run, hay),
         ShapeOp::EndsWith(lit) => hay.ends_with(lit),
-        ShapeOp::EndRun(run) => run.find_from(hay, 0).is_some(),
+        ShapeOp::Chain(chain) => chain.is_match(hay),
         ShapeOp::ExactMatch(lit) => hay == lit.as_ref(),
     }
+}
+
+/// Whether `hay` starts with `lit` without ASCII case.
+fn folds(hay: &[u8], lit: &[u8]) -> bool {
+    hay.get(..lit.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(lit))
 }
 
 #[allow(
@@ -1597,98 +1380,19 @@ fn match_shape_is(op: &ShapeOp, hay: &[u8]) -> bool {
 #[inline(always)]
 fn match_shape_find(op: &ShapeOp, hay: &[u8]) -> Option<Match> {
     match op {
-        ShapeOp::ContainsByte(b) => memchr::memchr(*b, hay).map(|i| Match {
-            start: i,
-            end: i + 1,
-        }),
-        ShapeOp::ByteSet(s) => s.contains_any_in(hay).map(|i| Match {
-            start: i,
-            end: i + 1,
-        }),
-        ShapeOp::Contains(f) => f.find(hay).map(|i| Match {
-            start: i,
-            end: i + f.needle().len(),
-        }),
-        ShapeOp::StartsWith(lit) => hay.starts_with(lit).then_some(Match {
-            start: 0,
-            end: lit.len(),
-        }),
-        ShapeOp::StartClasses(run) => starts_in(run, hay).then_some(Match {
-            start: 0,
-            end: run.len(),
-        }),
+        ShapeOp::ContainsByte(b) => memchr::memchr(*b, hay).map(|i| Match::over(i..i + 1)),
+        ShapeOp::ByteSet(s) => s.find(hay).map(|i| Match::over(i..i + 1)),
+        ShapeOp::Contains(f) => f.find(hay).map(|i| Match::over(i..i + f.needle().len())),
+        ShapeOp::StartsWith(lit) => hay.starts_with(lit).then_some(Match::over(0..lit.len())),
+        ShapeOp::StartClasses(run) => each_in(run, hay).then_some(Match::over(0..run.len())),
         // `then_some` eagerly evaluates the Match struct, so the subtraction
         // `hay.len() - lit.len()` underflows (panics in debug, wraps in release)
         // when the haystack is shorter than the literal -- even though
         // `ends_with` returns false. `then(closure)` defers evaluation.
-        ShapeOp::EndsWith(lit) => hay.ends_with(lit).then(|| Match {
-            start: hay.len() - lit.len(),
-            end: hay.len(),
-        }),
-        ShapeOp::EndRun(run) => run.find_from(hay, 0),
-        ShapeOp::ExactMatch(lit) => (hay == lit.as_ref()).then_some(Match {
-            start: 0,
-            end: hay.len(),
-        }),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Iteration dispatch -- non-overlapping matches handed to a callback
-// ---------------------------------------------------------------------------
-
-/// Every non-overlapping leftmost-first hit of an unanchored set.
-fn each_set(mut hits: ScanIter<'_, '_, false>, f: &mut impl FnMut(Match) -> bool) {
-    hits.each(|m| {
-        f(Match {
-            start: m.start(),
-            end: m.end(),
-        })
-    });
-}
-
-fn each_byte(hits: impl Iterator<Item = usize>, f: &mut impl FnMut(Match) -> bool) {
-    for i in hits {
-        if !f(Match {
-            start: i,
-            end: i + 1,
-        }) {
-            break;
-        }
-    }
-}
-
-fn each_shape(op: &ShapeOp, hay: &[u8], f: &mut impl FnMut(Match) -> bool) {
-    match op {
-        ShapeOp::ContainsByte(b) => each_byte(memchr::memchr_iter(*b, hay), f),
-        ShapeOp::ByteSet(s) => match s.n() {
-            1 => each_byte(memchr::memchr_iter(s.byte(0), hay), f),
-            2 => each_byte(memchr::memchr2_iter(s.byte(0), s.byte(1), hay), f),
-            3 => each_byte(
-                memchr::memchr3_iter(s.byte(0), s.byte(1), s.byte(2), hay),
-                f,
-            ),
-            _ => {}
-        },
-        ShapeOp::Contains(finder) => {
-            for i in finder.find_iter(hay) {
-                if !f(Match {
-                    start: i,
-                    end: i + finder.needle().len(),
-                }) {
-                    break;
-                }
-            }
-        }
-        // An anchored op has at most one match, so the single find covers it.
-        ShapeOp::StartsWith(_)
-        | ShapeOp::StartClasses(_)
-        | ShapeOp::EndsWith(_)
-        | ShapeOp::EndRun(_)
-        | ShapeOp::ExactMatch(_) => {
-            if let Some(m) = match_shape_find(op, hay) {
-                f(m);
-            }
-        }
+        ShapeOp::EndsWith(lit) => hay
+            .ends_with(lit)
+            .then(|| Match::over(hay.len() - lit.len()..hay.len())),
+        ShapeOp::Chain(chain) => chain.find_in(hay, 0, hay.len()),
+        ShapeOp::ExactMatch(lit) => (hay == lit.as_ref()).then_some(Match::over(0..hay.len())),
     }
 }

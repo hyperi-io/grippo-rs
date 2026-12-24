@@ -12,25 +12,26 @@
 
 use std::borrow::Cow;
 
-use grippo::parse::{FieldSink, Fields};
+use grippo::parse::{FieldSink, Fields, Hint};
 use grippo::scrub::field::{self, CredentialMatcher as RustMatcher, Spellings};
 use grippo::scrub::{
     BUNDLED, GITLEAKS, Layer, MIN_HASH_KEY, Report as RustReport, ScrubScratch,
     Scrubber as RustScrubber,
 };
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::PyTypeError;
 use pyo3::types::{
     PyAnyMethods, PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyList, PyListMethods, PyMapping,
-    PyModule, PyModuleMethods, PyString, PyTuple, PyTypeMethods,
+    PyModule, PyModuleMethods, PyString,
 };
-use pyo3::{Bound, PyAny, PyResult, Python, pyclass, pymethods};
+use pyo3::{Bound, PyAny, PyResult, Python, intern, pyclass, pymethods};
 
+use crate::arguments::{Row, strings, wrong_type};
 use crate::errors::guarded;
 use crate::fields::readable;
 use crate::formats::{field_value, value};
 use crate::indices::Marks;
 use crate::records::LayerPlan;
-use crate::{MASK_VALUE, Report, gil, row_type, text_bytes, text_from_bytes};
+use crate::{MASK_VALUE, Report, gil, released_text, terms_matcher, text_bytes, text_from_bytes};
 
 /// Add the credential matcher and the config constants to the module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -55,10 +56,7 @@ impl<'py> Text<'py> {
         if let Ok(bytes) = value.cast::<PyBytes>() {
             return Ok(Self::Bytes(bytes.clone()));
         }
-        Err(PyTypeError::new_err(format!(
-            "text is str or bytes, not {}",
-            value.get_type().name()?
-        )))
+        Err(wrong_type(value, "text is str or bytes"))
     }
 
     /// The text as UTF-8, a lone surrogate written as `surrogatepass` writes it.
@@ -121,6 +119,7 @@ pub fn scrub_layered<'py>(
 fn field_pairs<'py>(
     fields: &Bound<'py, PyAny>,
 ) -> PyResult<(bool, Vec<(String, Bound<'py, PyAny>)>)> {
+    let py = fields.py();
     if fields.is_instance_of::<PyString>() || fields.is_instance_of::<PyBytes>() {
         return Err(PyTypeError::new_err(
             "fields is a Mapping or an iterable of (name, value) pairs",
@@ -128,7 +127,7 @@ fn field_pairs<'py>(
     }
     let mapped = fields.cast::<PyMapping>().is_ok();
     let items = if mapped {
-        fields.call_method0("items")?
+        fields.call_method0(intern!(py, "items"))?
     } else {
         fields.clone()
     };
@@ -151,13 +150,10 @@ pub fn scrub_fields<'py>(
 ) -> PyResult<(Bound<'py, PyAny>, Report)> {
     let (mapped, pairs) = field_pairs(fields)?;
     let mut held = Fields::new();
-    let mut written = Vec::with_capacity(pairs.len());
     for (name, item) in &pairs {
-        let kept = field_value(item)?;
-        if let Some((bytes, hint)) = &kept {
-            held.field_copy(name, bytes, *hint);
-        }
-        written.push(kept.is_some());
+        // A `None` is held as empty text, so a secret its name holds is still read.
+        let (bytes, hint) = field_value(item)?.unwrap_or((Vec::new(), Hint::Text));
+        held.field_copy(name, &bytes, hint);
     }
     let report = gil::detached(py, || {
         scrubber.with_buffers(|scratch, report| {
@@ -165,27 +161,26 @@ pub fn scrub_fields<'py>(
             Report::from(report)
         })
     });
-    let mut at = 0;
-    let mut rows: Vec<(Bound<'py, PyAny>, Bound<'py, PyAny>)> = Vec::with_capacity(pairs.len());
-    for ((name, _), present) in pairs.iter().zip(written) {
-        if !present {
-            rows.push((PyString::new(py, name).into_any(), py.None().into_bound(py)));
-            continue;
-        }
-        let renamed = held.name_at(at).unwrap_or(name);
-        rows.push((PyString::new(py, renamed).into_any(), value(py, &held, at)?));
-        at += 1;
-    }
+    let rows = pairs.iter().enumerate().map(|(at, (name, item))| {
+        let name = held.name_at(at).unwrap_or(name);
+        let item = if item.is_none() {
+            item.clone()
+        } else {
+            value(py, &held, at)?
+        };
+        PyResult::Ok((name, item))
+    });
     let out: Bound<'py, PyAny> = if mapped {
         let dict = PyDict::new(py);
-        for (name, item) in rows {
+        for row in rows {
+            let (name, item) = row?;
             dict.set_item(name, item)?;
         }
         dict.into_any()
     } else {
         let list = PyList::empty(py);
-        for (name, item) in rows {
-            list.append(PyTuple::new(py, [name, item])?)?;
+        for row in rows {
+            list.append(row?)?;
         }
         list.into_any()
     };
@@ -222,15 +217,16 @@ pub fn find<'py>(
         None
     };
     let at = |offset: usize| places.as_ref().map_or(offset, |p| p.up(offset));
-    let row = row_type(py, "Finding")?;
+    static FINDING: Row = Row::new("grippo._rows", "Finding");
     found
         .iter()
         .map(|(rule, matched, secret)| {
-            row.call1((
+            let fields = (
                 rule.as_str(),
                 (at(matched.0), at(matched.1)),
                 (at(secret.0), at(secret.1)),
-            ))
+            );
+            FINDING.of(py, fields)
         })
         .collect()
 }
@@ -261,24 +257,12 @@ impl CredentialMatcher {
     #[pyo3(signature = (terms=None))]
     fn new(terms: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
         guarded(|| {
-            let Some(terms) = terms else {
-                return Ok(Self {
-                    inner: RustMatcher::default_terms().clone(),
-                });
-            };
-            // One `str` would read as its characters, each a term.
-            if terms.is_instance_of::<PyString>() {
-                return Err(PyTypeError::new_err(
-                    "terms is an iterable of str, not one str",
-                ));
-            }
-            let mut list: Vec<String> = Vec::new();
-            for term in terms.try_iter()? {
-                list.push(term?.extract()?);
-            }
-            RustMatcher::new(list)
-                .map(|inner| Self { inner })
-                .map_err(|e| PyValueError::new_err(e.to_string()))
+            let terms = terms
+                .map(|terms| strings(terms, "terms is an iterable of str, not one str"))
+                .transpose()?;
+            Ok(Self {
+                inner: terms_matcher(terms)?,
+            })
         })
     }
 
@@ -331,11 +315,8 @@ impl CredentialMatcher {
     #[pyo3(signature = (text, mask=MASK_VALUE))]
     fn mask_text(&self, text: &Bound<'_, PyString>, mask: &str) -> PyResult<String> {
         guarded(|| {
-            let raw = crate::fields::hand_over(text)?;
-            let (valid, bytes) = (raw.valid(), raw.bytes());
-            gil::detached_over(text.py(), bytes.len(), || {
-                let hay = crate::fields::resolve(valid, bytes)?;
-                Ok(field::mask_text(&hay, &self.inner, mask).into_owned())
+            released_text(text, |hay| {
+                field::mask_text(hay, &self.inner, mask).into_owned()
             })
         })
     }

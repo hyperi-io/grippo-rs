@@ -6,8 +6,7 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! XML documents to JSON records, and many element paths read in one
-//! pass.
+//! XML documents to JSON records, and many element paths read together.
 
 #![forbid(unsafe_code)]
 

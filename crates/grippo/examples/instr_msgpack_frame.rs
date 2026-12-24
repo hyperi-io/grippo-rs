@@ -13,8 +13,9 @@
 //!   `FrameState` each call.
 //! - `split-reuse`: the same with one `FrameState` for the run.
 //! - `split-each-reuse`, `split-each-chunk`: `split-reuse` and `split-chunk`
-//!   through `frame_each`, each record summed in place as `marker` sums it.
-//! - `rmp-serde`: one record a call read by rmp-serde into `IgnoredAny`.
+//!   through `frame_each`, each record summed in place.
+//! - `rmp-serde`: one record a call read by rmp-serde into `IgnoredAny`, one
+//!   decoder a call.
 //! - `marker`: one record a call walked marker by marker with rmp's
 //!   `read_marker`, skipping each body by its length.
 //! - `split-chunk`, `rmp-serde-chunk`, `marker-chunk`: 320 whole records a
@@ -25,8 +26,7 @@
 //!   the cut record's start when the next read arrives. An iteration is a
 //!   read.
 //!
-//! Setup holds every split arm of grippo's to the stream's records, in order, byte for
-//! byte.
+//! Setup holds every arm to the stream's records, in order, byte for byte.
 //!
 //! Run `instr_msgpack_frame split 200000` under `perf stat -e instructions:u`,
 //! or `scripts/bench_optimised.py --instructions instr_msgpack_frame`.
@@ -41,6 +41,7 @@ use grippo_testkit::corpus;
 mod instr;
 
 use std::hint::black_box;
+use std::io::Cursor;
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -243,48 +244,72 @@ fn each_chunk() -> Vec<&'static [u8]> {
     chunks().iter().map(Vec::as_slice).collect()
 }
 
-/// The bytes of every value rmp-serde reads from the front of `rd`, which it
-/// leaves at the first value it can't finish.
-fn rmp_serde_values(rd: &mut &[u8]) -> u64 {
-    let mut sum = 0;
-    while !rd.is_empty() {
-        let before = *rd;
-        let mut de = rmp_serde::Deserializer::new(&mut *rd);
-        if IgnoredAny::deserialize(&mut de).is_err() {
-            *rd = before;
-            break;
-        }
-        sum += (before.len() - rd.len()) as u64;
+/// Hands `each` the length of every value rmp-serde reads from the front of
+/// `input`, up to the first it can't finish, and returns the bytes read.
+///
+/// One decoder reads the whole input, because each new one allocates.
+fn rmp_serde_values(input: &[u8], mut each: impl FnMut(usize)) -> usize {
+    let mut de = rmp_serde::Deserializer::new(Cursor::new(input));
+    let mut read = 0;
+    while read < input.len() && IgnoredAny::deserialize(&mut de).is_ok() {
+        let end = usize::try_from(de.position()).unwrap();
+        each(end - read);
+        read = end;
     }
-    sum
+    read
 }
 
-/// The bytes of every value the marker walk ends at the front of `rd`.
-fn marker_values(mut rd: &[u8]) -> u64 {
-    let mut sum = 0;
+/// Hands `each` the length of every value the marker walk ends at the front
+/// of `input`, and returns the bytes read.
+fn marker_values(input: &[u8], mut each: impl FnMut(usize)) -> usize {
+    let mut rd = input;
     while !rd.is_empty() {
         let before = rd;
         skip(&mut rd).unwrap();
-        sum += (before.len() - rd.len()) as u64;
+        each(before.len() - rd.len());
     }
-    sum
+    input.len()
+}
+
+/// A walk over `inputs`, one a call: `ends` hands over each record's length
+/// for the check, and `read` returns the bytes read for the count.
+fn walk(
+    name: &'static str,
+    inputs: fn() -> Vec<&'static [u8]>,
+    ends: fn(&[u8], &mut dyn FnMut(usize)) -> usize,
+    read: impl Fn(&[u8]) -> usize + Copy + 'static,
+) -> Arm {
+    Arm::new(name, move || -> Iteration {
+        let inputs = inputs();
+        let mut got = Vec::new();
+        for &input in &inputs {
+            let mut at = 0;
+            ends(input, &mut |n| {
+                got.push(input[at..at + n].to_vec());
+                at += n;
+            });
+        }
+        same_records(name, &inputs, &got);
+        Box::new(move |i: usize| read(black_box(inputs[i % inputs.len()])) as u64)
+    })
 }
 
 fn rmp_serde(name: &'static str, inputs: fn() -> Vec<&'static [u8]>) -> Arm {
-    Arm::new(name, move || -> Iteration {
-        let inputs = inputs();
-        Box::new(move |i: usize| {
-            let mut rd = black_box(inputs[i % inputs.len()]);
-            rmp_serde_values(&mut rd)
-        })
-    })
+    walk(
+        name,
+        inputs,
+        |input, each| rmp_serde_values(input, each),
+        |input| rmp_serde_values(input, |_| {}),
+    )
 }
 
 fn marker(name: &'static str, inputs: fn() -> Vec<&'static [u8]>) -> Arm {
-    Arm::new(name, move || -> Iteration {
-        let inputs = inputs();
-        Box::new(move |i: usize| marker_values(black_box(inputs[i % inputs.len()])))
-    })
+    walk(
+        name,
+        inputs,
+        |input, each| marker_values(input, each),
+        |input| marker_values(input, |_| {}),
+    )
 }
 
 /// rmp-serde over the stream's reads, holding a cut record's bytes until the
@@ -293,13 +318,22 @@ fn rmp_serde_cut() -> Arm {
     Arm::new("rmp-serde-cut", || -> Iteration {
         let reads = reads();
         let mut held: Vec<u8> = Vec::new();
+        let mut got = Vec::new();
+        for read in reads {
+            held.extend_from_slice(read);
+            let mut at = 0;
+            let used = rmp_serde_values(&held, |n| {
+                got.push(held[at..at + n].to_vec());
+                at += n;
+            });
+            held.drain(..used);
+        }
+        same_records("rmp-serde-cut", reads, &got);
         Box::new(move |i: usize| {
             held.extend_from_slice(black_box(reads[i % reads.len()]));
-            let mut rd = held.as_slice();
-            let sum = rmp_serde_values(&mut rd);
-            let used = held.len() - rd.len();
+            let used = rmp_serde_values(&held, |_| {});
             held.drain(..used);
-            sum
+            used as u64
         })
     })
 }

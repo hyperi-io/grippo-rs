@@ -14,6 +14,7 @@ have.
 """
 
 from collections.abc import Mapping
+from typing import TYPE_CHECKING
 
 from grippo import _grippo
 from grippo._grippo import (
@@ -27,10 +28,13 @@ from grippo._grippo import (
 from grippo._rows import PrometheusSample
 from grippo.format import access, http, syslog
 
+if TYPE_CHECKING:
+    from grippo._grippo import _FieldValue
+
 
 def parse(
     name: str, data: bytes | str, settings: Mapping[str, object] | None = None
-) -> dict[str, object] | None:
+) -> "dict[str, _FieldValue] | None":
     """Return the fields of `data` read as the format `name`, or `None`.
 
     `None` means `data` isn't that format. The parser is built on each call,
@@ -40,6 +44,7 @@ def parse(
         ResolveError: For a format this build lacks or settings it rejects.
         ParseError: For a record that is the format and broken.
         TypeError: For a record that is neither `bytes` nor `str`.
+        ValueError: For a decoder such as `base64`, which writes no field.
     """
     return _grippo.format_parser(name, settings).parse(data)
 

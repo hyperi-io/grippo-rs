@@ -18,10 +18,13 @@
 //! [`W3c::names`] and [`W3c::with_names`] save and restore them, for a reader
 //! that picks a file up where it stopped.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::sub::parser::parse::columns::Columns;
+use crate::sub::core::path::needs_quotes;
+use crate::sub::parser::parse::columns::parts;
 use crate::sub::parser::parse::w3c::{Row, names};
 use crate::sub::parser::parse::{FieldSink, FieldValue, Hint};
 
@@ -72,8 +75,9 @@ pub enum W3cLine {
 #[derive(Debug, Clone, Default)]
 pub struct W3c {
     names: Option<Vec<String>>,
-    /// `names` as field-name parts, built at the first record.
-    columns: Option<Columns>,
+    /// `names` as field-name parts, made at the first record, and empty when no name needs
+    /// quoting.
+    parts: Option<Vec<String>>,
 }
 
 impl PartialEq for W3c {
@@ -90,7 +94,7 @@ impl W3c {
     pub const fn new() -> Self {
         Self {
             names: None,
-            columns: None,
+            parts: None,
         }
     }
 
@@ -99,7 +103,7 @@ impl W3c {
     pub const fn with_names(names: Vec<String>) -> Self {
         Self {
             names: Some(names),
-            columns: None,
+            parts: None,
         }
     }
 
@@ -108,7 +112,7 @@ impl W3c {
     pub fn from_config(config: &W3cConfig) -> Self {
         Self {
             names: config.names.clone(),
-            columns: None,
+            parts: None,
         }
     }
 
@@ -134,16 +138,23 @@ impl W3c {
         if let Some(directive) = line.strip_prefix(b"#") {
             if let Some(fields) = directive.strip_prefix(b"Fields:") {
                 self.names = Some(names(fields));
-                self.columns = None;
+                self.parts = None;
             }
             return Ok(W3cLine::Directive);
         }
         let names = self.names.as_deref().ok_or(W3cError::NoFields)?;
-        let columns = self.columns.get_or_insert_with(|| Columns::new(names));
+        let quoted = self.parts.get_or_insert_with(|| {
+            if names.iter().any(|name| needs_quotes(name)) {
+                parts(names.iter().map(Cow::from))
+            } else {
+                Vec::new()
+            }
+        });
+        let parts = if quoted.is_empty() { names } else { quoted };
         let mark = out.mark();
         let mut got = 0;
         for bytes in Row::new(line) {
-            if let Some(part) = columns.part(got) {
+            if let Some(part) = parts.get(got) {
                 let value = FieldValue {
                     bytes,
                     hint: Hint::Text,
@@ -152,10 +163,10 @@ impl W3c {
             }
             got += 1;
         }
-        if got != columns.len() {
+        if got != names.len() {
             out.rollback(mark);
             return Err(W3cError::Columns {
-                expected: columns.len(),
+                expected: names.len(),
                 got,
             });
         }

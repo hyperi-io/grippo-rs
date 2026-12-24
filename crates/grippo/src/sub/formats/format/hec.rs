@@ -36,7 +36,6 @@
 use serde::{Deserialize, Serialize};
 
 use super::ndjson::Ndjson;
-use crate::sub::core::space::json_space;
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, ParseError, Parsed, Parser};
 use crate::sub::signature::signature::Signature;
@@ -121,6 +120,11 @@ impl Parser for Hec {
         Tier::Field
     }
 
+    /// A lenient parser reads past keys that aren't HEC's, so it is only named.
+    fn detectable(&self) -> bool {
+        !self.lenient
+    }
+
     fn signature(&self) -> &Signature {
         &self.signature
     }
@@ -136,8 +140,7 @@ impl Parser for Hec {
         input: &'a [u8],
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Parsed, ParseError> {
-        let trail = input.iter().rev().take_while(|&&b| json_space(b)).count();
-        self.reader.read_dialect(&input[..input.len() - trail], out)
+        self.reader.read_dialect(input, out)
     }
 }
 
@@ -239,6 +242,24 @@ mod tests {
                 &[("event", "1"), ("event", "2"), ("host", "h")],
             ),
             (r#"{"event":null,"host":"h"}"#, &[("host", "h")]),
+            // An event written under `event` keeps the name from `fields`.
+            (
+                r#"{"fields":{"event":"shadow","k":1},"event":true}"#,
+                &[("event", "true"), ("k", "1")],
+            ),
+            (
+                r#"{"event":[1,2],"fields":{"event":"shadow"}}"#,
+                &[("event", "1"), ("event", "2")],
+            ),
+            (
+                r#"{"event":{},"fields":{"event":"shadow"}}"#,
+                &[("event", "{}")],
+            ),
+            // A name `fields` repeats is a list, as `ndjson` has it.
+            (
+                r#"{"event":"ok","fields":{"x":1,"x":2}}"#,
+                &[("message", "ok"), ("x", "1"), ("x", "2")],
+            ),
             (
                 r#"{"event":"x","fields":"y"}"#,
                 &[("message", "x"), ("fields", "y")],
@@ -352,6 +373,7 @@ mod tests {
     fn a_lenient_parser_takes_any_object_with_an_event() {
         // The default's fields, or `None` for no match.
         type Want = Option<&'static [(&'static str, &'static str)]>;
+        assert!(Hec::new().detectable() && !lenient().detectable());
         let rows: &[(&str, Want, Want)] = &[
             (
                 r#"{"event":"x","channel":"c"}"#,
@@ -553,6 +575,12 @@ mod tests {
         r#"{"event":"x","time":1,"time":2,"fields":{"time":3}}"#,
         r#"{"event":"x","fields":{"fields":1,"event":2},"host":"h"}"#,
         r#"{"event":{"event":1},"fields":{"event":2}}"#,
+        r#"{"event":true,"fields":{"event":2,"x":1}}"#,
+        r#"{"fields":{"event":2},"event":[1]}"#,
+        r#"{"fields":{"event":2},"event":{}}"#,
+        r#"{"fields":{"event":2},"event":null}"#,
+        r#"{"event":"ok","fields":{"x":1,"x":2,"host":1,"host":2}}"#,
+        r#"{"event":{"a":1},"fields":{"x":1,"x":2,"a":3},"fields":{"x":4}}"#,
         r#"{"host":"h","foo":1,"event":"x"}"#,
         r#"{"event":42,"fields":{"message":1},"index":"i"}"#,
     ];

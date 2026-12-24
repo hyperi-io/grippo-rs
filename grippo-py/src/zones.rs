@@ -12,17 +12,17 @@
 use std::borrow::Cow;
 
 use grippo::time::{ZoneError, ZoneNames as RustNames};
-use jiff::Timestamp;
 use jiff::civil::{Date, DateTime};
 use jiff::tz::{Offset, TimeZone};
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use jiff::{SignedDuration, Timestamp};
+use pyo3::exceptions::PyValueError;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{
-    PyAnyMethods, PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyModule, PyModuleMethods,
-    PyString, PyType, PyTypeMethods,
+    PyAnyMethods, PyMapping, PyMappingMethods, PyModule, PyModuleMethods, PyString, PyType,
 };
-use pyo3::{Bound, Py, PyAny, PyErr, PyResult, Python, pyclass, pymethods};
+use pyo3::{Bound, Py, PyAny, PyErr, PyResult, Python, intern, pyclass, pymethods};
 
+use crate::arguments::{as_kind, once, text, wrong_type};
 use crate::errors::guarded;
 use crate::fields::readable;
 use crate::timeerrors::time_error;
@@ -93,17 +93,17 @@ impl ZoneNames {
     /// `windows` also reads a Windows zone name such as `AUS Eastern Standard Time`.
     #[new]
     #[pyo3(signature = (*, aliases=None, windows=false))]
-    fn new(aliases: Option<&Bound<'_, PyDict>>, windows: bool) -> PyResult<Self> {
+    fn new(aliases: Option<&Bound<'_, PyMapping>>, windows: bool) -> PyResult<Self> {
         guarded(|| {
             let mut names = RustNames::new();
             if windows {
                 names = names.with_windows_names();
             }
             if let Some(aliases) = aliases {
-                let base = RustNames::new();
-                for (name, zone) in aliases.iter() {
-                    let name = readable(name.cast::<PyString>()?)?.into_owned();
-                    names = names.alias(&name, zone_of(&zone, &base)?);
+                let base = names.clone();
+                for item in aliases.items()? {
+                    let (name, zone): (Bound<'_, PyString>, Bound<'_, PyAny>) = item.extract()?;
+                    names = names.alias(&readable(&name)?, zone_of(&zone, &base)?);
                 }
             }
             Ok(Self { inner: names })
@@ -125,8 +125,13 @@ impl ZoneNames {
     /// force when the stamp was written, and an ambiguous name such as `IST` is an error.
     fn abbreviation(&self, text: &Bound<'_, PyAny>) -> PyResult<Zone> {
         guarded(|| {
-            let bytes = text_of(text)?;
-            let inner = self.inner.abbreviation(&bytes).map_err(zone_error)?;
+            let inner = match zone_held(text)? {
+                Some(held) => held,
+                None => {
+                    let named = self.inner.abbreviation(&text_of(text)?);
+                    named.map_err(zone_error)?
+                }
+            };
             Ok(Zone { inner })
         })
     }
@@ -156,7 +161,7 @@ struct Kinds {
 
 fn kinds(py: Python<'_>) -> PyResult<&'static Kinds> {
     static KINDS: PyOnceLock<Kinds> = PyOnceLock::new();
-    KINDS.get_or_try_init(py, || {
+    once(&KINDS, py, || {
         Ok(Kinds {
             zone_info: py
                 .import("zoneinfo")?
@@ -174,69 +179,60 @@ fn kinds(py: Python<'_>) -> PyResult<&'static Kinds> {
 
 /// A fixed-offset `timezone` as the seconds east of UTC.
 fn timezone_seconds(zone: &Bound<'_, PyAny>) -> PyResult<i32> {
-    let off = zone.call_method1("utcoffset", (zone.py().None(),))?;
-    delta_seconds(&off)
-}
-
-/// The whole seconds of a `timedelta`.
-fn delta_seconds(delta: &Bound<'_, PyAny>) -> PyResult<i32> {
-    let days: i64 = delta.getattr("days")?.extract()?;
-    let seconds: i64 = delta.getattr("seconds")?.extract()?;
-    i32::try_from(days * 86_400 + seconds)
-        .map_err(|_| PyValueError::new_err("an offset beyond 25:59:59 either side of UTC"))
-}
-
-/// The text a zone setting is read from: `str` or `bytes` as given, a `ZoneInfo`'s key,
-/// a `Zone`'s id or offset, or a `timezone`'s offset.
-pub fn text_of<'a>(zone: &'a Bound<'_, PyAny>) -> PyResult<Cow<'a, [u8]>> {
-    if let Ok(text) = zone.cast::<PyString>() {
-        return Ok(match readable(text)? {
-            Cow::Borrowed(s) => Cow::Borrowed(s.as_bytes()),
-            Cow::Owned(s) => Cow::Owned(s.into_bytes()),
-        });
+    let off = zone.call_method1(intern!(zone.py(), "utcoffset"), (zone.py().None(),))?;
+    match delta_parts(&off)? {
+        (seconds, 0) => Ok(seconds),
+        _ => Err(PyValueError::new_err("a zone's offset is whole seconds")),
     }
-    if let Ok(bytes) = zone.cast::<PyBytes>() {
-        return Ok(Cow::Borrowed(bytes.as_bytes()));
+}
+
+/// A `timedelta` as whole seconds, rounded down, and the microseconds past them.
+fn delta_parts(delta: &Bound<'_, PyAny>) -> PyResult<(i32, i64)> {
+    let part = |name: &Bound<'_, PyString>| delta.getattr(name)?.extract::<i64>();
+    let days = i128::from(part(intern!(delta.py(), "days"))?);
+    let seconds = days * 86_400 + i128::from(part(intern!(delta.py(), "seconds"))?);
+    let seconds = i32::try_from(seconds)
+        .map_err(|_| PyValueError::new_err("an offset beyond 25:59:59 either side of UTC"))?;
+    Ok((seconds, part(intern!(delta.py(), "microseconds"))?))
+}
+
+/// The text a zone setting is read from: `str` or `bytes` as given, or a `ZoneInfo`'s key.
+pub fn text_of<'a>(zone: &'a Bound<'_, PyAny>) -> PyResult<Cow<'a, [u8]>> {
+    if let Some(text) = text(zone)? {
+        return Ok(text);
     }
     let py = zone.py();
-    if let Ok(held) = zone.cast::<Zone>() {
-        let inner = &held.get().inner;
-        if let Some(name) = inner.iana_name() {
-            return Ok(Cow::Owned(name.as_bytes().to_vec()));
-        }
-        return inner
-            .to_fixed_offset()
-            .map(|o| Cow::Owned(offset_text(o.seconds()).into_bytes()))
-            .map_err(|_| PyValueError::new_err("a POSIX-rule zone has no text to read again"));
-    }
-    let kinds = kinds(py)?;
-    if zone.is_instance(kinds.zone_info.bind(py))? {
-        let key: Option<String> = zone.getattr("key")?.extract()?;
+    if zone.is_instance(kinds(py)?.zone_info.bind(py))? {
+        let key: Option<String> = zone.getattr(intern!(py, "key"))?.extract()?;
         return key
             .map(|k| Cow::Owned(k.into_bytes()))
             .ok_or_else(|| PyValueError::new_err("a ZoneInfo with no key has no name to read"));
     }
-    if zone.is_instance(kinds.timezone.bind(py))? {
-        return Ok(Cow::Owned(
-            offset_text(timezone_seconds(zone)?).into_bytes(),
-        ));
-    }
-    Err(PyTypeError::new_err(format!(
-        "a zone is a str, bytes, Zone, ZoneInfo or timezone, not {}",
-        zone.get_type().name()?
-    )))
+    let wanted = "a zone is a str, bytes, Zone, ZoneInfo or timezone";
+    Err(wrong_type(zone, wanted))
 }
 
-/// A zone from any of the forms [`text_of`] takes, read through `names`.
-pub fn zone_of(zone: &Bound<'_, PyAny>, names: &RustNames) -> PyResult<TimeZone> {
-    if let Ok(held) = zone.cast::<Zone>() {
-        return Ok(held.get().inner.clone());
+/// The zone a `Zone` or a `timezone` is, with no text to read.
+pub fn zone_held(zone: &Bound<'_, PyAny>) -> PyResult<Option<TimeZone>> {
+    if zone.is_instance_of::<PyString>() {
+        return Ok(None);
+    }
+    if let Some(held) = as_kind::<Zone>(zone) {
+        return Ok(Some(held.get().inner.clone()));
     }
     let py = zone.py();
-    if zone.is_instance(kinds(py)?.timezone.bind(py))? {
-        let offset = Offset::from_seconds(timezone_seconds(zone)?)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        return Ok(TimeZone::fixed(offset));
+    if !zone.is_instance(kinds(py)?.timezone.bind(py))? {
+        return Ok(None);
+    }
+    Offset::from_seconds(timezone_seconds(zone)?)
+        .map(|offset| Some(TimeZone::fixed(offset)))
+        .map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+/// A zone from [`zone_held`] or the text [`text_of`] gives, read through `names`.
+pub fn zone_of(zone: &Bound<'_, PyAny>, names: &RustNames) -> PyResult<TimeZone> {
+    if let Some(held) = zone_held(zone)? {
+        return Ok(held);
     }
     let text = text_of(zone)?;
     names.zone(&text).map_err(zone_error)
@@ -257,7 +253,7 @@ struct Datetimes {
 
 fn datetimes(py: Python<'_>) -> PyResult<&'static Datetimes> {
     static DATETIMES: PyOnceLock<Datetimes> = PyOnceLock::new();
-    DATETIMES.get_or_try_init(py, || {
+    once(&DATETIMES, py, || {
         let module = py.import("datetime")?;
         let class = |name: &str| -> PyResult<Py<PyType>> {
             Ok(module.getattr(name)?.cast_into::<PyType>()?.unbind())
@@ -295,25 +291,30 @@ pub fn datetime<'py>(py: Python<'py>, ts: Timestamp) -> PyResult<Bound<'py, PyAn
 
 /// The instant of an aware `datetime`.
 pub fn instant_of_datetime(value: &Bound<'_, PyAny>) -> PyResult<Timestamp> {
-    let offset = value.call_method0("utcoffset")?;
+    let py = value.py();
+    let offset = value.call_method0(intern!(py, "utcoffset"))?;
     if offset.is_none() {
         return Err(PyValueError::new_err(
             "a naive datetime names no instant: give it a tzinfo",
         ));
     }
-    let field = |name: &str| value.getattr(name)?.extract::<i32>();
+    let field = |name: &Bound<'_, PyString>| value.getattr(name)?.extract::<i32>();
     let civil = DateTime::new(
-        i16::try_from(field("year")?).map_err(range)?,
-        i8::try_from(field("month")?).map_err(range)?,
-        i8::try_from(field("day")?).map_err(range)?,
-        i8::try_from(field("hour")?).map_err(range)?,
-        i8::try_from(field("minute")?).map_err(range)?,
-        i8::try_from(field("second")?).map_err(range)?,
-        field("microsecond")? * 1_000,
+        i16::try_from(field(intern!(py, "year"))?).map_err(range)?,
+        i8::try_from(field(intern!(py, "month"))?).map_err(range)?,
+        i8::try_from(field(intern!(py, "day"))?).map_err(range)?,
+        i8::try_from(field(intern!(py, "hour"))?).map_err(range)?,
+        i8::try_from(field(intern!(py, "minute"))?).map_err(range)?,
+        i8::try_from(field(intern!(py, "second"))?).map_err(range)?,
+        field(intern!(py, "microsecond"))?.saturating_mul(1_000),
     )
     .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Offset::from_seconds(delta_seconds(&offset)?)
-        .and_then(|o| o.to_timestamp(civil))
+    let (seconds, micros) = delta_parts(&offset)?;
+    Offset::from_seconds(seconds)
+        .and_then(|o| {
+            o.to_timestamp(civil)?
+                .checked_sub(SignedDuration::from_micros(micros))
+        })
         .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
@@ -321,16 +322,13 @@ pub fn instant_of_datetime(value: &Bound<'_, PyAny>) -> PyResult<Timestamp> {
 pub fn date_of(value: &Bound<'_, PyAny>) -> PyResult<Date> {
     let py = value.py();
     if !value.is_instance(datetimes(py)?.date.bind(py))? {
-        return Err(PyTypeError::new_err(format!(
-            "a date is a datetime.date, not {}",
-            value.get_type().name()?
-        )));
+        return Err(wrong_type(value, "a date is a datetime.date"));
     }
-    let field = |name: &str| value.getattr(name)?.extract::<i32>();
+    let field = |name: &Bound<'_, PyString>| value.getattr(name)?.extract::<i32>();
     Date::new(
-        i16::try_from(field("year")?).map_err(range)?,
-        i8::try_from(field("month")?).map_err(range)?,
-        i8::try_from(field("day")?).map_err(range)?,
+        i16::try_from(field(intern!(py, "year"))?).map_err(range)?,
+        i8::try_from(field(intern!(py, "month"))?).map_err(range)?,
+        i8::try_from(field(intern!(py, "day"))?).map_err(range)?,
     )
     .map_err(|e| PyValueError::new_err(e.to_string()))
 }

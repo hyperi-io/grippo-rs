@@ -155,13 +155,14 @@ pub fn body_format(content_type: &[u8]) -> Option<&'static str> {
 }
 
 /// Whether `input` opens as an HTTP/1.x message: `HTTP/` for a response, or
-/// a method of capitals and a space for a request.
+/// a method of capitals, hyphens in it, and a space for a request.
 fn opens_http(input: &[u8]) -> bool {
     if input.starts_with(b"HTTP/") {
         return true;
     }
-    let method = input.iter().take_while(|b| b.is_ascii_uppercase()).count();
-    method > 0 && input.get(method) == Some(&b' ')
+    let method = |b: &u8| b.is_ascii_uppercase() || *b == b'-';
+    let end = input.iter().position(|b| !method(b)).unwrap_or_default();
+    input.first() != Some(&b'-') && end > 0 && input[end] == b' '
 }
 
 const fn malformed(reason: &'static str) -> ParseError {
@@ -178,9 +179,10 @@ const fn http_error(e: httparse::Error) -> ParseError {
 }
 
 /// Write each header under `headers.`, returning the body's format and whether
-/// it is chunked, and its declared length.
+/// it is chunked, and its declared length, unread under [`Bound::None`].
 fn headers<'a>(
     list: &[Header<'a>],
+    bound: Bound,
     out: &mut dyn FieldSink<'a>,
 ) -> Result<(Option<&'static str>, bool, Option<usize>), ParseError> {
     let (mut format, mut chunked, mut length) = (None, false, None);
@@ -196,7 +198,7 @@ fn headers<'a>(
                     .split(|&b| b == b',')
                     .any(|c| c.trim_ascii().eq_ignore_ascii_case(b"chunked"));
             }
-            "content-length" => match (content_length(h.value), length) {
+            "content-length" if bound != Bound::None => match (content_length(h.value), length) {
                 (Some(n), None) => length = Some(n),
                 (Some(n), Some(seen)) if n == seen => {}
                 _ => {
@@ -303,12 +305,13 @@ fn message<'a>(
             out.number("status", Number::Int(i64::from(code)));
         }
         if let Some(reason) = res.reason {
-            out.field(
-                "reason",
-                FieldValue::borrowed(reason.as_bytes(), Hint::Text),
-            );
+            let reason = match reason.as_bytes() {
+                b"" => reason_past_ascii(input),
+                reason => reason,
+            };
+            out.field("reason", FieldValue::borrowed(reason, Hint::Text));
         }
-        let found = headers(res.headers, out)?;
+        let found = headers(res.headers, bound, out)?;
         if res.code.is_some_and(bodyless) {
             return if head < input.len() {
                 Err(malformed("bytes after a response that has no body"))
@@ -331,9 +334,17 @@ fn message<'a>(
             }
         }
         write_version(req.version, out);
-        let found = headers(req.headers, out)?;
+        let found = headers(req.headers, bound, out)?;
         body(input, head, found, bound, out)
     }
+}
+
+/// The reason on the status line `input` opens with, which httparse gives as empty when it holds a
+/// byte past ASCII.
+fn reason_past_ascii(input: &[u8]) -> &[u8] {
+    let line = input.split(|b| matches!(b, b'\r' | b'\n')).next();
+    let mut parts = line.unwrap_or_default().splitn(3, |&b| b == b' ');
+    parts.nth(2).unwrap_or_default()
 }
 
 fn write_version(minor: Option<u8>, out: &mut dyn FieldSink<'_>) {
@@ -353,7 +364,7 @@ fn block<'a>(input: &'a [u8], out: &mut dyn FieldSink<'a>) -> Result<Parsed, Par
     if let Status::Complete((head, found)) =
         httparse::parse_headers(input, &mut list).map_err(http_error)?
     {
-        let found = headers(found, out)?;
+        let found = headers(found, Bound::None, out)?;
         return body(input, head, found, Bound::None, out);
     }
     let mut closed: Vec<u8> = Vec::with_capacity(input.len() + 2);
@@ -379,7 +390,7 @@ fn block<'a>(input: &'a [u8], out: &mut dyn FieldSink<'a>) -> Result<Parsed, Par
             }
         })
         .collect();
-    let found = headers(&lent, out)?;
+    let found = headers(&lent, Bound::None, out)?;
     body(input, input.len(), found, Bound::None, out)
 }
 
@@ -530,6 +541,44 @@ mod tests {
                 b"Received: by mx1\nX-Spam: no",
                 Ok((&[("outer.headers.received", "by mx1"), ("outer.headers.x-spam", "no")], None)),
             ),
+            // SSDP's search, one of the methods with a hyphen.
+            (
+                HttpKind::Message,
+                b"M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nST: ssdp:all\r\n\r\n",
+                Ok((
+                    &[
+                        ("outer.method", "M-SEARCH"),
+                        ("outer.path", "*"),
+                        ("outer.version", "1.1"),
+                        ("outer.headers.host", "239.255.255.250:1900"),
+                        ("outer.headers.st", "ssdp:all"),
+                    ],
+                    None,
+                )),
+            ),
+            (HttpKind::Message, b"-X / HTTP/1.1\r\n\r\n", Err("no match")),
+            // A reason past ASCII, in UTF-8 and in Latin-1, and none.
+            (
+                HttpKind::Message,
+                "HTTP/1.1 200 R\u{e9}ussi\r\n\r\n".as_bytes(),
+                Ok((
+                    &[("outer.version", "1.1"), ("outer.status", "200"), ("outer.reason", "R\u{e9}ussi")],
+                    None,
+                )),
+            ),
+            (
+                HttpKind::Message,
+                b"HTTP/1.1 404 Non trouv\xe9\n\n",
+                Ok((
+                    &[("outer.version", "1.1"), ("outer.status", "404"), ("outer.reason", "Non trouv\u{fffd}")],
+                    None,
+                )),
+            ),
+            (
+                HttpKind::Message,
+                b"HTTP/1.1 200\r\n\r\n",
+                Ok((&[("outer.version", "1.1"), ("outer.status", "200"), ("outer.reason", "")], None)),
+            ),
             (HttpKind::Message, b"hello world", Err("no match")),
             (HttpKind::Message, b"get / HTTP/1.1\r\n\r\n", Err("no match")),
             (HttpKind::Message, b"GET / HTTP/1.1\r\nHost: h\r\n", Err("malformed")),
@@ -663,6 +712,18 @@ mod tests {
                         ("outer.headers.content-length", "42"),
                     ],
                     None,
+                )),
+            ),
+            // A header block enforces no length, so one that is no number is text.
+            (
+                HttpKind::Headers,
+                b"Content-Length: unknown\r\nContent-Length: 2\r\n\r\nabc",
+                Ok((
+                    &[
+                        ("outer.headers.content-length", "unknown"),
+                        ("outer.headers.content-length", "2"),
+                    ],
+                    Some(("abc", None)),
                 )),
             ),
             // A header name holding a `.` is one name part, not two.

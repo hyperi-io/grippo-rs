@@ -870,7 +870,7 @@ fn the_tables_name_every_field() {
     for f in FIELDS {
         assert!(
             JUDGED.iter().any(|(n, ..)| *n == f.name),
-            "{} has no judged figure",
+            "{} has no judged figure: add it to JUDGED in this file",
             f.name
         );
     }

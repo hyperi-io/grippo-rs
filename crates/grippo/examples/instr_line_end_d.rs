@@ -73,7 +73,9 @@ fn ours(name: String, i: usize, dialect: Dialect) -> Arm {
     })
 }
 
-fn theirs(name: String, i: usize, spelled: &'static str) -> Arm {
+/// fancy-regex on one spelling of the line end, held to Java's spans on every haystack
+/// but those `differs` numbers.
+fn theirs(name: String, i: usize, spelled: &'static str, differs: &'static [usize]) -> Arm {
     Arm::new(name.clone(), move || -> Iteration {
         let re = fancy_regex::Regex::new(spelled).unwrap();
         let h: Vec<&'static str> = hays()
@@ -87,7 +89,7 @@ fn theirs(name: String, i: usize, spelled: &'static str) -> Arm {
             .filter(|(_, x)| spans_fancy(&re, x) != spans_grippo(&java, x.as_bytes()))
             .map(|(j, _)| j)
             .collect();
-        eprintln!("{name} {spelled:?} differs from Java on haystacks {differ:?}");
+        assert_eq!(differ, differs, "{name} {spelled:?}");
         Box::new(move |_| {
             let mut sum = 0;
             for hay in &h {
@@ -133,7 +135,12 @@ fn main() -> ExitCode {
         arms.push(ours(format!("d{i}-java"), i, Dialect::Java));
         arms.push(ours(format!("d{i}-pcre"), i, Dialect::Pcre));
         for (tag, s) in ["fancy", "fancy-m", "fancy-z"].into_iter().zip(spelled) {
-            arms.push(theirs(format!("d{i}-{tag}"), i, s));
+            let differs: &[usize] = match (i, tag) {
+                (27, "fancy-m") => &[7, 10],
+                (27, _) => &[10],
+                _ => &[],
+            };
+            arms.push(theirs(format!("d{i}-{tag}"), i, s, differs));
         }
     }
     instr::run("instr_line_end_d", &arms)

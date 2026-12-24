@@ -106,6 +106,35 @@ fn old(literals: &[String], boundary: bool, fold: bool) -> Box<dyn Fn(&[u8]) -> 
     })
 }
 
+/// Each literal tried at each position: leftmost, then longest, then first listed.
+fn naive(
+    literals: &[String],
+    boundary: bool,
+    fold: bool,
+    hay: &[u8],
+) -> Vec<(usize, usize, usize)> {
+    let alnum = |i: usize| hay.get(i).is_some_and(u8::is_ascii_alphanumeric);
+    let (mut out, mut at) = (Vec::new(), 0);
+    while at < hay.len() {
+        let best = literals.iter().enumerate().filter_map(|(i, literal)| {
+            let end = at + literal.len();
+            let text = hay.get(at..end)?;
+            let equal =
+                text == literal.as_bytes() || fold && text.eq_ignore_ascii_case(literal.as_bytes());
+            let inside = boundary && (at.checked_sub(1).is_some_and(alnum) || alnum(end));
+            (equal && !inside).then_some((end, Reverse(i)))
+        });
+        match best.max() {
+            Some((end, Reverse(i))) => {
+                out.push((at, end, i));
+                at = end;
+            }
+            None => at += 1,
+        }
+    }
+    out
+}
+
 fn main() -> ExitCode {
     let names = [
         "few",
@@ -120,6 +149,11 @@ fn main() -> ExitCode {
         arms.push(Arm::new(format!("old/{name}"), move || -> Iteration {
             let (literals, boundary, fold) = set(name).expect("a listed workload");
             let find = old(&literals, boundary, fold);
+            for line in LINES {
+                let found = naive(&literals, boundary, fold, line.as_bytes());
+                let want: u64 = found.iter().map(|&(s, e, i)| (s + e + i) as u64).sum();
+                assert_eq!(find(line.as_bytes()), want, "old/{name} on {line:?}");
+            }
             Box::new(move |i| find(black_box(LINES[i % LINES.len()].as_bytes())))
         }));
         arms.push(Arm::new(format!("new/{name}"), move || -> Iteration {
@@ -129,12 +163,22 @@ fn main() -> ExitCode {
                 .ascii_case_insensitive(fold)
                 .build(&literals)
                 .unwrap();
-            Box::new(move |i| {
+            let want: Vec<u64> = LINES
+                .iter()
+                .map(|line| naive(&literals, boundary, fold, line.as_bytes()))
+                .map(|found| found.iter().map(|&(s, e, i)| (s + e + i) as u64).sum())
+                .collect();
+            let mut iteration: Iteration = Box::new(move |i| {
                 found
                     .find_iter(black_box(LINES[i % LINES.len()].as_bytes()))
                     .map(|m| (m.start + m.end + m.index) as u64)
                     .sum()
-            })
+            });
+            // Asked of the counted closure, as a second find_iter call changes its inlining.
+            for (i, want) in want.into_iter().enumerate() {
+                assert_eq!(iteration(i), want, "new/{name} on {:?}", LINES[i]);
+            }
+            iteration
         }));
     }
     instr::run("instr_literalset", &arms)

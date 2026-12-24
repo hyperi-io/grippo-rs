@@ -12,7 +12,8 @@
 `FramingPlan` splits or joins inputs by a config dict: multi-line records,
 container logs, JSON arrays and OTLP exports. A frame over `max_bytes`, bytes
 that don't frame and the end of input inside a frame are items of the stream,
-so one bad frame never ends a long-running reader.
+not exceptions. A MessagePack value that is malformed is the last item, as
+nothing after it says where the next one starts.
 """
 
 from grippo._framing_types import FrameError, WriteError

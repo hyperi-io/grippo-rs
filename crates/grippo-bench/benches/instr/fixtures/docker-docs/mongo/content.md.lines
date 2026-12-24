@@ -1,0 +1,12 @@
+$ docker run --name some-%%REPO%% -d %%IMAGE%%:tag
+$ docker run -it --network some-network --rm %%IMAGE%% mongosh --host some-%%REPO%% test
+$ docker exec -it some-%%REPO%% bash
+$ docker logs some-%%REPO%%
+$ docker run --name some-%%REPO%% -d %%IMAGE%% --profile 1
+$ docker run -it --rm %%IMAGE%% --help
+$ docker run --name some-%%REPO%% -v /my/custom:/etc/mongo -d %%IMAGE%% --config /etc/mongo/mongod.conf
+$ docker run -d --network some-network --name some-%%REPO%% -e MONGO_INITDB_ROOT_USERNAME=mongoadmin -e MONGO_INITDB_ROOT_PASSWORD=secret %%IMAGE%%
+$ docker run -it --rm --network some-network %%IMAGE%% mongosh --host some-mongo -u mongoadmin -p secret --authenticationDatabase admin some-db
+$ docker run --name some-%%REPO%% -e MONGO_INITDB_ROOT_PASSWORD_FILE=/run/secrets/mongo-root -d %%IMAGE%%
+$ docker run --name some-%%REPO%% -v /my/own/datadir:/data/db -d %%IMAGE%%
+$ docker exec some-%%REPO%% sh -c 'exec mongodump -d <database_name> --archive' > /some/path/on/your/host/all-collections.archive

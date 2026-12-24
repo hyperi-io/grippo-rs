@@ -44,6 +44,60 @@ const S3: &str = concat!(
     "- Yes us-east-1 a-field-not-yet-documented",
 );
 
+/// [`S3`] with `quoted` as its request, referer and user agent.
+fn s3_with(quoted: [&str; 3]) -> String {
+    let [request, referer, agent] = quoted;
+    S3.replace("PUT /bucket1/s3-dg.pdf HTTP/1.1", request)
+        .replace("28 \"-\"", &format!("28 \"{referer}\""))
+        .replace("S3Console/0.4 (say \"hi\")", agent)
+}
+
+/// AWS writes a quote inside a request, a referer or a user agent as it is, so each ends where
+/// the columns after it start, and a line that reads two ways is refused.
+#[test]
+fn an_s3_value_keeps_the_quotes_inside_it() {
+    let p = CloudLog::aws_s3();
+    for quoted in [
+        ["GET /b HTTP/1.1", "-", "Client/1 (say \"hi\" today)"],
+        ["GET /b HTTP/1.1", "-", "a \"b\" - c \"d\""],
+        ["GET /b?q=\"x y\" HTTP/1.1", "-", "curl/7.15.1"],
+        ["GET /b?q=\"x\" 200 HTTP/1.1", "http://h/?q=\"a b\"", "\"\""],
+        ["", "", ""],
+    ] {
+        let line = s3_with(quoted);
+        let got = read(&p, &line).unwrap();
+        assert_eq!(got.len(), 27, "{line}");
+        let of = |name: &str| got.iter().find(|(n, _)| n == name).unwrap().1.clone();
+        assert_eq!(
+            ["request_uri", "referer", "user_agent"].map(of),
+            quoted.map(str::to_owned),
+            "{line}"
+        );
+        assert_eq!(of("http_status"), "200", "{line}");
+        assert_eq!(of("source_region"), "us-east-1", "{line}");
+    }
+    // A value it has none of may be a `-` with no quotes.
+    let bare = s3_with(["GET /b HTTP/1.1", "-", "-"]).replace("\"-\"", "-");
+    assert_eq!(read(&p, &bare).unwrap().len(), 27, "{bare}");
+    let bare = s3_with(["GET /b HTTP/1.1", "-", "a \"b\" c"]).replace("\"-\"", "-");
+    assert_eq!(read(&p, &bare).unwrap().len(), 27, "{bare}");
+    let bare = s3_with(["GET /b HTTP/1.1", "x \"y\"", "-"]).replace("\"-\"", "-");
+    assert_eq!(read(&p, &bare).unwrap().len(), 27, "{bare}");
+    // A megabyte of quotes is read once.
+    let quotes = "\"".repeat(1 << 20);
+    assert_eq!(
+        read(&p, &s3_with(["GET /b HTTP/1.1", "-", &quotes]))
+            .unwrap()
+            .len(),
+        27
+    );
+    let two_ways = s3_with(["GET /b HTTP/1.1", "x", "y\" \"z"]);
+    let Err(ParseError::Malformed { offset, .. }) = read(&p, &two_ways) else {
+        panic!("{two_ways}");
+    };
+    assert!(two_ways[offset..].starts_with("\"y\" \"z\""));
+}
+
 /// The fields `p` writes for `line`, by name.
 fn read(p: &CloudLog, line: &str) -> Result<Vec<(String, String)>, ParseError> {
     let mut out = Fields::new();

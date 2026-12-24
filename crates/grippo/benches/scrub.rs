@@ -46,7 +46,8 @@
 
 use std::hint::black_box;
 
-use criterion::{Criterion, Throughput, criterion_group, criterion_main};
+use criterion::measurement::WallTime;
+use criterion::{BenchmarkGroup, Criterion, Throughput, criterion_group, criterion_main};
 use grippo::scrub::{GITLEAKS, Layers, RuleConfig, ScrubRules, Scrubber, field};
 
 /// A log line about 256 bytes long ending in `tail`.
@@ -63,6 +64,31 @@ fn line(n: usize, tail: &str) -> String {
     }
     text.push_str(tail);
     text
+}
+
+/// Time a scrub of every line, counting the lines it changes.
+fn pass<L: AsRef<str>>(
+    g: &mut BenchmarkGroup<'_, WallTime>,
+    name: &str,
+    scrubber: &Scrubber,
+    lines: &[L],
+) {
+    g.bench_function(name, |b| {
+        let mut scratch = scrubber.scratch();
+        let mut report = scrubber.report();
+        b.iter(|| {
+            report.clear();
+            lines
+                .iter()
+                .map(|l| black_box(l.as_ref().as_bytes()))
+                .filter(|l| {
+                    scrubber
+                        .scrub_text_with(l, &mut scratch, &mut report)
+                        .is_some()
+                })
+                .count()
+        });
+    });
 }
 
 fn bench(c: &mut Criterion) {
@@ -116,22 +142,7 @@ fn bench(c: &mut Criterion) {
         g.throughput(Throughput::Bytes(
             lines.iter().map(String::len).sum::<usize>() as u64,
         ));
-        g.bench_function(name, |b| {
-            let mut scratch = scrubber.scratch();
-            let mut report = scrubber.report();
-            b.iter(|| {
-                report.clear();
-                let mut changed = 0_usize;
-                for l in &lines {
-                    changed += usize::from(
-                        scrubber
-                            .scrub_text_with(black_box(l.as_bytes()), &mut scratch, &mut report)
-                            .is_some(),
-                    );
-                }
-                black_box(changed)
-            });
-        });
+        pass(&mut g, name, &scrubber, &lines);
     }
     g.finish();
     #[cfg(all(feature = "scrub-json", feature = "record"))]
@@ -161,22 +172,7 @@ fn bench(c: &mut Criterion) {
                 layered(secret_and_text.without(Layers::TEXT)),
             ),
         ] {
-            g.bench_function(name, |b| {
-                let mut scratch = scrubber.scratch();
-                let mut report = scrubber.report();
-                b.iter(|| {
-                    report.clear();
-                    let mut changed = 0_usize;
-                    for l in &lines {
-                        changed += usize::from(
-                            scrubber
-                                .scrub_text_with(black_box(l.as_bytes()), &mut scratch, &mut report)
-                                .is_some(),
-                        );
-                    }
-                    black_box(changed)
-                });
-            });
+            pass(&mut g, name, &scrubber, &lines);
         }
         g.finish();
     }

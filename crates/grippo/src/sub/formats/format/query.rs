@@ -12,7 +12,8 @@
 //! percent-decoded with `+` as a space, a `%` without two hex digits kept as
 //! written and bytes that aren't UTF-8 as U+FFFD, the WHATWG reading. A name
 //! written twice is written twice, so the sink holds a list. A pair with no
-//! `=` has an empty value, and one with an empty name writes nothing.
+//! `=` has an empty value, and one with an empty name writes nothing. The line
+//! ends that close the input are dropped, where the standard keeps them.
 
 use std::borrow::Cow;
 use std::fmt::Write as _;

@@ -11,20 +11,23 @@
 //! group 0 is asked for.
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::mem;
 use std::ops::{Index, Range};
 
 use regex_automata::util::captures::{Captures as Slots, GroupInfo};
-use regex_automata::util::interpolate;
 use regex_automata::util::iter::Searcher;
 use regex_automata::util::primitives::{NonMaxUsize, PatternID};
 use regex_automata::{Anchored, Input};
 
-use super::cached::Lease;
-use super::dialect;
-use super::plan::{BacktrackLimitError, JavaEnd, Matches, Plan, count_regex, count_run, resume};
-use super::replace::{self, Part};
-use super::{Match, StrMatcher, on_boundaries};
+#[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+use super::broken::Reader;
+use super::cached::{CachedRegex, Lease};
+use super::chain::Chain;
+use super::plan::{
+    BacktrackLimitError, JavaEnd, Matches, Plan, ShapeOp, count_regex, count_run, resume,
+};
+use super::replace::{self, Replacement};
+use super::{Match, StrMatcher, Tier, on_boundaries};
 
 /// The groups of one match. Make one with [`StrMatcher::create_captures`] and
 /// reuse it, so a search allocates nothing.
@@ -53,19 +56,15 @@ impl Captures {
         if index >= self.len {
             return None;
         }
-        self.slots.get_group(index).map(|s| Match {
-            start: s.start,
-            end: s.end,
-        })
+        self.slots.get_group(index).map(|s| Match::over(s.range()))
     }
 
     /// The span of the group called `name`.
     #[must_use]
     pub fn name(&self, name: &str) -> Option<Match> {
-        self.slots.get_group_by_name(name).map(|s| Match {
-            start: s.start,
-            end: s.end,
-        })
+        self.slots
+            .get_group_by_name(name)
+            .map(|s| Match::over(s.range()))
     }
 
     /// Groups in the pattern, counting group 0.
@@ -80,9 +79,23 @@ impl Captures {
     /// reach, writes nothing. Read `rep` with the matcher these groups came
     /// from, and pass the haystack it searched.
     pub fn expand(&self, hay: &[u8], rep: &Replacement, dst: &mut Vec<u8>) {
-        rep.write(hay, |i| self.get(i), self.slots.group_info(), dst);
+        rep.write(hay, |i| self.get(i), dst);
     }
 }
+
+/// Where [`StrMatcher::try_spans_at`] lets a match sit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hold {
+    /// Anywhere from the start position on, the leftmost first.
+    Anywhere,
+    /// At the start position.
+    Start,
+    /// From the start position to the haystack's end: `a|ab` matches all of `ab`.
+    Whole,
+}
+
+/// The most groups [`StrMatcher::try_spans_at`] reads without allocating.
+const INLINE_GROUPS: usize = 16;
 
 /// How a replacement string reads `$` and `\`.
 #[non_exhaustive]
@@ -108,6 +121,8 @@ pub enum ReplaceSyntax {
     /// are groups, `\a \b \f \n \r \t \v \\` and `\0` with up to two octal
     /// digits and `\ddd` are characters, and `$` is text.
     Python,
+    /// [`Self::Python`] for a bytes pattern, where `\200` is the byte 0x80.
+    PythonBytes,
     /// GNU sed's `s` with `-E`: `&` and `\0` are the match, `\1` to `\9`
     /// groups, `\&` an ampersand, `\n \t \a \f \v \r` and `\cX`, `\dNNN`,
     /// `\oNNN` and `\xHH` characters, and `\` before any other character
@@ -194,219 +209,6 @@ pub enum ReplaceError {
     },
 }
 
-/// A replacement read once against one matcher's groups.
-#[derive(Debug, Clone)]
-pub struct Replacement {
-    /// In the regex crate's syntax, or the text to write for `Expand::None`.
-    text: Text,
-    expand: Expand,
-    /// The pieces of a replacement the regex crate's syntax can't hold, which
-    /// replace `text` when they are set.
-    parts: Option<Box<[Part]>>,
-}
-
-/// A replacement's text, held as a `str` when it is UTF-8 so a replace over
-/// a `str` writes it unchecked.
-#[derive(Debug, Clone)]
-enum Text {
-    Str(Box<str>),
-    Bytes(Box<[u8]>),
-}
-
-impl Text {
-    fn new(text: Vec<u8>) -> Self {
-        match String::from_utf8(text) {
-            Ok(text) => Self::Str(text.into_boxed_str()),
-            Err(error) => Self::Bytes(error.into_bytes().into_boxed_slice()),
-        }
-    }
-
-    fn bytes(&self) -> &[u8] {
-        match self {
-            Self::Str(text) => text.as_bytes(),
-            Self::Bytes(text) => text,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Expand {
-    None,
-    WholeMatch,
-    Groups,
-}
-
-impl Replacement {
-    fn bind(text: Vec<u8>) -> Self {
-        if memchr::memchr(b'$', &text).is_none() {
-            return Self {
-                text: Text::new(text),
-                expand: Expand::None,
-                parts: None,
-            };
-        }
-        let (whole, groups) = (Cell::new(false), Cell::new(false));
-        let mut plain: Vec<u8> = Vec::with_capacity(text.len());
-        interpolate::bytes(
-            &text,
-            |index, _| {
-                if index == 0 {
-                    whole.set(true);
-                } else {
-                    groups.set(true);
-                }
-            },
-            |_| {
-                groups.set(true);
-                None
-            },
-            &mut plain,
-        );
-        let (text, expand) = match (whole.get(), groups.get()) {
-            (_, true) => (text, Expand::Groups),
-            (true, false) => (text, Expand::WholeMatch),
-            (false, false) => (plain, Expand::None),
-        };
-        Self {
-            text: Text::new(text),
-            expand,
-            parts: None,
-        }
-    }
-
-    /// A replacement written from `parts`. Text alone is a plain replacement.
-    fn from_parts(parts: Vec<Part>) -> Self {
-        let (mut whole, mut groups) = (false, false);
-        for part in &parts {
-            match part {
-                Part::Group(0) | Part::Before | Part::After => whole = true,
-                Part::Group(_) => groups = true,
-                Part::Text(_) => {}
-            }
-        }
-        if !whole && !groups {
-            let text = parts.into_iter().flat_map(|p| match p {
-                Part::Text(bytes) => bytes,
-                _ => Vec::new(),
-            });
-            return Self {
-                text: Text::new(text.collect()),
-                expand: Expand::None,
-                parts: None,
-            };
-        }
-        Self {
-            text: Text::new(Vec::new()),
-            expand: if groups {
-                Expand::Groups
-            } else {
-                Expand::WholeMatch
-            },
-            parts: Some(parts.into_boxed_slice()),
-        }
-    }
-
-    /// Write the parts of a replacement for the match `group(0)` gives.
-    fn write_parts(
-        parts: &[Part],
-        hay: &[u8],
-        group: impl Fn(usize) -> Option<Match>,
-        dst: &mut Vec<u8>,
-    ) {
-        let whole = group(0);
-        for part in parts {
-            match part {
-                Part::Text(bytes) => dst.extend_from_slice(bytes),
-                Part::Group(i) => {
-                    if let Some(text) = group(*i).and_then(|m| hay.get(m.start..m.end)) {
-                        dst.extend_from_slice(text);
-                    }
-                }
-                Part::Before => {
-                    if let Some(text) = whole.and_then(|m| hay.get(..m.start)) {
-                        dst.extend_from_slice(text);
-                    }
-                }
-                Part::After => {
-                    if let Some(text) = whole.and_then(|m| hay.get(m.end..)) {
-                        dst.extend_from_slice(text);
-                    }
-                }
-            }
-        }
-    }
-
-    fn write(
-        &self,
-        hay: &[u8],
-        group: impl Fn(usize) -> Option<Match>,
-        info: &GroupInfo,
-        dst: &mut Vec<u8>,
-    ) {
-        if self.expand == Expand::None {
-            dst.extend_from_slice(self.text.bytes());
-            return;
-        }
-        if let Some(parts) = &self.parts {
-            Self::write_parts(parts, hay, group, dst);
-            return;
-        }
-        interpolate::bytes(
-            self.text.bytes(),
-            |index, dst| {
-                if let Some(text) = group(index).and_then(|m| hay.get(m.start..m.end)) {
-                    dst.extend_from_slice(text);
-                }
-            },
-            |name| info.to_index(PatternID::ZERO, name),
-            dst,
-        );
-    }
-}
-
-impl Replacement {
-    /// [`Self::write`] into a `String`. `false` when the text isn't UTF-8 or a
-    /// group's span splits a character of `hay`.
-    fn write_str(
-        &self,
-        hay: &str,
-        group: impl Fn(usize) -> Option<Match>,
-        info: &GroupInfo,
-        dst: &mut String,
-    ) -> bool {
-        if let Some(parts) = &self.parts {
-            let mut bytes = Vec::new();
-            Self::write_parts(parts, hay.as_bytes(), group, &mut bytes);
-            return String::from_utf8(bytes).is_ok_and(|text| {
-                dst.push_str(&text);
-                true
-            });
-        }
-        let Text::Str(text) = &self.text else {
-            return false;
-        };
-        if self.expand == Expand::None {
-            dst.push_str(text);
-            return true;
-        }
-        let mut whole = true;
-        interpolate::string(
-            text,
-            |index, dst| {
-                if let Some(m) = group(index) {
-                    match hay.get(m.start..m.end) {
-                        Some(piece) => dst.push_str(piece),
-                        None => whole = false,
-                    }
-                }
-            },
-            |name| info.to_index(PatternID::ZERO, name),
-            dst,
-        );
-        whole
-    }
-}
-
 /// The result of a `str` replace under way: `hay` cut at each match, with
 /// what replaces it written in between.
 struct Pieces<'h> {
@@ -471,7 +273,7 @@ impl Finish for Matches<'_, '_> {
 }
 
 /// The matches of `inner` that start and end on a character boundary of `hay`.
-struct OnBoundaries<'h, I> {
+pub(super) struct OnBoundaries<'h, I> {
     hay: &'h str,
     inner: I,
 }
@@ -496,22 +298,8 @@ impl<I: Finish> Finish for OnBoundaries<'_, I> {
 /// last holds the rest unsplit, so no search runs past it, and the matches
 /// give back a regex cache with it.
 struct Cuts<I> {
-    matches: I,
-    /// Where the piece after the last match starts.
-    last: usize,
-    len: usize,
+    all: AllCuts<I>,
     left: usize,
-}
-
-impl<I: Finish> Cuts<I> {
-    const fn new(matches: I, len: usize, limit: usize) -> Self {
-        Self {
-            matches,
-            last: 0,
-            len,
-            left: limit,
-        }
-    }
 }
 
 impl<I: Finish> Iterator for Cuts<I> {
@@ -524,24 +312,19 @@ impl<I: Finish> Iterator for Cuts<I> {
     )]
     fn next(&mut self) -> Option<Range<usize>> {
         self.left = self.left.checked_sub(1)?;
-        if self.left > 0
-            && let Some(m) = self.matches.next()
-        {
-            let piece = self.last..m.start;
-            self.last = m.end;
-            return Some(piece);
+        if self.left > 0 {
+            return self.all.next();
         }
-        self.left = 0;
-        self.matches.finish();
-        Some(self.last..self.len)
+        self.all.matches.finish();
+        self.all.rest()
     }
 
     /// A limit past the most matches `len` bytes hold never binds, so the
     /// pieces left are the matches left and one.
     #[inline]
     fn count(mut self) -> usize {
-        if self.left > self.len.saturating_add(1) {
-            return self.matches.count() + 1;
+        if self.left > self.all.len.saturating_add(1) {
+            return self.all.count();
         }
         let mut n = 0;
         while self.next().is_some() {
@@ -554,7 +337,8 @@ impl<I: Finish> Iterator for Cuts<I> {
 /// The spans of a haystack between all its matches. `last` past `len` marks
 /// the last piece as given, so no counter runs for each piece. `matches`
 /// must give `None` again after its first `None`.
-struct AllCuts<I> {
+#[derive(Debug)]
+pub(super) struct AllCuts<I> {
     matches: I,
     /// Where the piece after the last match starts.
     last: usize,
@@ -562,12 +346,18 @@ struct AllCuts<I> {
 }
 
 impl<I> AllCuts<I> {
-    const fn new(matches: I, len: usize) -> Self {
+    pub(super) const fn new(matches: I, len: usize) -> Self {
         Self {
             matches,
             last: 0,
             len,
         }
+    }
+
+    /// What the matches found so far leave.
+    #[inline]
+    pub(super) fn rest(&mut self) -> Option<Range<usize>> {
+        (self.last <= self.len).then(|| mem::replace(&mut self.last, self.len + 1)..self.len)
     }
 }
 
@@ -585,12 +375,7 @@ impl<I: Iterator<Item = Match>> Iterator for AllCuts<I> {
             self.last = m.end;
             return Some(piece);
         }
-        if self.last > self.len {
-            return None;
-        }
-        let piece = self.last..self.len;
-        self.last = self.len + 1;
-        Some(piece)
+        self.rest()
     }
 
     #[inline]
@@ -607,6 +392,14 @@ impl<I: Iterator<Item = Match>> Iterator for AllCuts<I> {
 struct CutPieces<'h, C, T: ?Sized> {
     cuts: C,
     hay: &'h T,
+}
+
+impl<'h, I, T: ?Sized + AsRef<[u8]>> CutPieces<'h, Cuts<I>, T> {
+    fn up_to(hay: &'h T, matches: I, limit: usize) -> Self {
+        let all = AllCuts::new(matches, hay.as_ref().len());
+        let cuts = Cuts { all, left: limit };
+        Self { cuts, hay }
+    }
 }
 
 impl<'h, C: Iterator<Item = Range<usize>>, T: ?Sized + Index<Range<usize>, Output = T>> Iterator
@@ -698,25 +491,43 @@ impl StrMatcher {
     /// into `caps`. Returns `false` when the backtracking tier passed its
     /// limit.
     fn captures_from(&self, plan: &Plan, hay: &[u8], from: usize, caps: &mut Captures) -> bool {
-        let input = Input::new(hay).span(from.min(hay.len())..hay.len());
+        self.captures_in::<false>(plan, hay, from, caps)
+    }
+
+    /// [`Self::captures_from`], for the match that starts at `from` alone when `HELD`.
+    fn captures_in<const HELD: bool>(
+        &self,
+        plan: &Plan,
+        hay: &[u8],
+        from: usize,
+        caps: &mut Captures,
+    ) -> bool {
+        if from > hay.len() {
+            caps.slots.set_pattern(None);
+            return true;
+        }
+        let anchored = if HELD { Anchored::Yes } else { Anchored::No };
+        let input = Input::new(hay).span(from..hay.len()).anchored(anchored);
         match plan {
             Plan::Meta(r) => r.search_captures(&input, &mut caps.slots),
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
-            Plan::Backtrack(r) => match r.on(hay).captures_from_pos(hay, from) {
-                Ok(Some(found)) => fill_backtrack(&found, &self.groups.info, caps),
-                Ok(None) => caps.slots.set_pattern(None),
-                Err(_) => return false,
-            },
+            Plan::Backtrack(r) => return self.fill_backtrack::<HELD>(&r.read(hay), from, caps),
             Plan::LineEnd(le) => match (le.terminators.final_in(hay), &le.java) {
-                (None, _) => return self.captures_from(&le.inner, hay, from, caps),
+                (None, _) => return self.captures_in::<HELD>(&le.inner, hay, from, caps),
                 (Some(_), JavaEnd::Regex { find, groups, .. }) => {
                     let re = groups.as_ref().unwrap_or(find);
                     java_captures(&input, caps, |slots| re.search_captures(&input, slots));
                 }
                 (Some(t), JavaEnd::Literals { .. }) => match le.find_at(hay, t, from) {
-                    Some(m) => self.read_groups(&hay[..m.end], m, caps),
-                    None => caps.slots.set_pattern(None),
+                    Some(m) if !HELD || m.start == from => {
+                        self.read_groups(&hay[..m.end], m, caps);
+                    }
+                    _ => caps.slots.set_pattern(None),
                 },
+            },
+            plan if HELD => match plan.find_held(hay, from) {
+                Some(m) => self.read_groups(hay, m, caps),
+                None => caps.slots.set_pattern(None),
             },
             plan => match plan.find_from(hay, from) {
                 Ok(Some(m)) => self.read_groups(hay, m, caps),
@@ -725,6 +536,170 @@ impl StrMatcher {
             },
         }
         true
+    }
+
+    /// Write the span of each group of the first match from `from` that `hold`
+    /// allows into `spans`, group 0 first, and say whether there was one. `^`,
+    /// `\b` and lookbehind see the bytes before `from`, and the end of `hay`
+    /// is the end of the text.
+    ///
+    /// # Errors
+    ///
+    /// [`BacktrackLimitError`] when the search didn't finish, or when a pattern
+    /// at the engine's size limit has no room for the end [`Hold::Whole`] adds.
+    #[inline]
+    pub fn try_spans_at(
+        &self,
+        hay: &[u8],
+        from: usize,
+        hold: Hold,
+        spans: &mut [Option<Match>],
+    ) -> Result<bool, BacktrackLimitError> {
+        if from > hay.len() {
+            return Ok(false);
+        }
+        match hold {
+            Hold::Anywhere => self.spans_in::<false>(hay, from, spans),
+            Hold::Start => self.spans_in::<true>(hay, from, spans),
+            // A chain has one path from a start, so its end settles it.
+            Hold::Whole if self.plan.one_way() && !spans.is_empty() => {
+                let found = self.spans_in::<true>(hay, from, spans)?;
+                Ok(found && spans[0].is_some_and(|m| m.end == hay.len()))
+            }
+            Hold::Whole => self.whole_spans_at(hay, from, spans),
+        }
+    }
+
+    /// [`Self::try_spans_at`] for [`Hold::Whole`].
+    #[inline(never)]
+    fn whole_spans_at(
+        &self,
+        hay: &[u8],
+        from: usize,
+        spans: &mut [Option<Match>],
+    ) -> Result<bool, BacktrackLimitError> {
+        if let [all] = spans
+            && let Some(found) = self.plan.is_literal(&hay[from..])
+        {
+            *all = found.then_some(Match::over(from..hay.len()));
+            return Ok(found);
+        }
+        if matches!(self.plan, Plan::Meta(_))
+            && let Some(whole) = self.whole()
+        {
+            return whole.spans_in::<true>(hay, from, spans);
+        }
+        let mut first = [None];
+        let read = if spans.is_empty() {
+            &mut first
+        } else {
+            &mut *spans
+        };
+        if !self.spans_in::<true>(hay, from, read)? {
+            return Ok(false);
+        }
+        if read[0].is_some_and(|m| m.end == hay.len()) {
+            return Ok(true);
+        }
+        if self.plan.one_way() {
+            return Ok(false);
+        }
+        let whole = self.whole().ok_or(BacktrackLimitError)?;
+        whole.spans_in::<true>(hay, from, spans)
+    }
+
+    /// The matcher whose every match ends the haystack, built at the first call.
+    fn whole(&self) -> Option<&Self> {
+        self.whole
+            .get_or_init(|| self.builder.build_whole(&self.pattern).ok().map(Box::new))
+            .as_deref()
+    }
+
+    #[inline]
+    fn spans_in<const HELD: bool>(
+        &self,
+        hay: &[u8],
+        from: usize,
+        spans: &mut [Option<Match>],
+    ) -> Result<bool, BacktrackLimitError> {
+        if spans.is_empty() || spans.len() > INLINE_GROUPS {
+            return self.spans_by_captures::<HELD>(hay, from, spans);
+        }
+        let anchored = if HELD { Anchored::Yes } else { Anchored::No };
+        let plan = match &self.plan {
+            Plan::LineEnd(le) if le.terminators.final_in(hay).is_none() => &le.inner,
+            plan => plan,
+        };
+        match plan {
+            Plan::Meta(r) => {
+                let input = Input::new(hay).span(from..hay.len()).anchored(anchored);
+                Ok(read_spans(r, &input, spans))
+            }
+            Plan::Shape(ShapeOp::Chain(chain)) if spans.len() > 1 => {
+                Ok(chain.find_spans::<HELD>(hay, from, spans))
+            }
+            plan @ (Plan::LiteralOnly { .. } | Plan::Shape(_)) => {
+                let found = if HELD {
+                    plan.find_held(hay, from)
+                } else {
+                    plan.find_from(hay, from)?
+                };
+                let Some(m) = found else { return Ok(false) };
+                if let [all] = spans {
+                    *all = Some(m);
+                    return Ok(true);
+                }
+                if let Some(r) = &self.groups.anchored {
+                    let input = Input::new(hay).span(m.start..m.end).anchored(Anchored::Yes);
+                    if read_spans(r, &input, spans) {
+                        return Ok(true);
+                    }
+                }
+                spans.fill(None);
+                spans[0] = Some(m);
+                Ok(true)
+            }
+            _ => self.spans_by_captures::<HELD>(hay, from, spans),
+        }
+    }
+
+    /// [`Self::spans_in`] on the plans that need a [`Captures`].
+    #[inline(never)]
+    fn spans_by_captures<const HELD: bool>(
+        &self,
+        hay: &[u8],
+        from: usize,
+        spans: &mut [Option<Match>],
+    ) -> Result<bool, BacktrackLimitError> {
+        let mut caps = self.create_captures();
+        if !self.captures_in::<HELD>(&self.plan, hay, from, &mut caps) {
+            return Err(BacktrackLimitError);
+        }
+        for (i, span) in spans.iter_mut().enumerate() {
+            *span = caps.get(i);
+        }
+        Ok(caps.is_match())
+    }
+
+    /// [`Self::captures_in`] on the backtracking tier.
+    #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+    fn fill_backtrack<const HELD: bool>(
+        &self,
+        reader: &Reader<'_, '_>,
+        from: usize,
+        caps: &mut Captures,
+    ) -> bool {
+        let (info, slots) = (&self.groups.info, caps.slots.slots_mut());
+        slots.fill(None);
+        let found = reader.captures::<HELD>(from, |index, m| {
+            if let Some((start, end)) = info.slots(PatternID::ZERO, index) {
+                slots[start] = m.and_then(|m| NonMaxUsize::new(m.start));
+                slots[end] = m.and_then(|m| NonMaxUsize::new(m.end));
+            }
+        });
+        let pattern = (found == Ok(true)).then_some(PatternID::ZERO);
+        caps.slots.set_pattern(pattern);
+        found.is_ok()
     }
 
     /// The groups of every non-overlapping match, in order. On the Regex tier
@@ -738,26 +713,20 @@ impl StrMatcher {
                 let input = Input::new(hay);
                 if self.non_empty {
                     CapturesKind::Run {
-                        lease: r.lease(hay.len()),
+                        lease: r.lease(hay),
                         input,
                     }
                 } else {
                     CapturesKind::Regex {
-                        lease: r.lease(hay.len()),
+                        lease: r.lease(hay),
                         it: Searcher::new(input),
                     }
                 }
             }
+            Plan::Shape(ShapeOp::Chain(chain)) => CapturesKind::Chain { chain, hay, at: 0 },
             _ => {
-                let mut out: Vec<Captures> = Vec::new();
-                let mut caps = self.create_captures();
-                if !self.each_captures(hay, 0, &mut caps, |c| {
-                    out.push(c.clone());
-                    true
-                }) {
-                    out.clear();
-                }
-                CapturesKind::Eager(out.into_iter())
+                let all = self.all_captures(hay, 0, |_| true);
+                CapturesKind::Eager(all.unwrap_or_default().into_iter())
             }
         };
         CapturesIter {
@@ -820,11 +789,8 @@ impl StrMatcher {
             found = true;
             false
         });
-        if done {
-            Ok(found.then_some(caps))
-        } else {
-            Err(BacktrackLimitError)
-        }
+        done.then_some(found.then_some(caps))
+            .ok_or(BacktrackLimitError)
     }
 
     /// The groups of every non-overlapping match that starts at `start` or
@@ -838,17 +804,7 @@ impl StrMatcher {
         hay: &[u8],
         start: usize,
     ) -> Result<Vec<Captures>, BacktrackLimitError> {
-        let mut out: Vec<Captures> = Vec::new();
-        let mut caps = self.create_captures();
-        let done = self.each_captures(hay, start, &mut caps, |c| {
-            out.push(c.clone());
-            true
-        });
-        if done {
-            Ok(out)
-        } else {
-            Err(BacktrackLimitError)
-        }
+        self.all_captures(hay, start, |_| true)
     }
 
     /// [`Self::try_captures_iter_at`] over UTF-8 text, for the matches that
@@ -862,19 +818,25 @@ impl StrMatcher {
         hay: &str,
         start: usize,
     ) -> Result<Vec<Captures>, BacktrackLimitError> {
+        self.all_captures(hay.as_bytes(), start, |m| on_boundaries(hay, m))
+    }
+
+    /// The groups of every match from `start` on that `keep` takes.
+    fn all_captures(
+        &self,
+        hay: &[u8],
+        start: usize,
+        keep: impl Fn(Match) -> bool,
+    ) -> Result<Vec<Captures>, BacktrackLimitError> {
         let mut out: Vec<Captures> = Vec::new();
         let mut caps = self.create_captures();
-        let done = self.each_captures(hay.as_bytes(), start, &mut caps, |c| {
-            if c.get(0).is_some_and(|m| on_boundaries(hay, m)) {
+        let done = self.each_captures(hay, start, &mut caps, |c| {
+            if c.get(0).is_some_and(&keep) {
                 out.push(c.clone());
             }
             true
         });
-        if done {
-            Ok(out)
-        } else {
-            Err(BacktrackLimitError)
-        }
+        done.then_some(out).ok_or(BacktrackLimitError)
     }
 
     /// [`Self::captures`] over UTF-8 text, for the first match
@@ -896,15 +858,9 @@ impl StrMatcher {
     /// [`Self::find_str`] keeps. A group's span can split a character only in
     /// a pattern read as bytes.
     pub fn captures_iter_str(&self, hay: &str) -> impl Iterator<Item = Captures> {
-        let mut out: Vec<Captures> = Vec::new();
-        let mut caps = self.create_captures();
-        if !self.each_captures_str(hay, &mut caps, |c| {
-            out.push(c.clone());
-            true
-        }) {
-            out.clear();
-        }
-        out.into_iter()
+        self.try_captures_iter_at_str(hay, 0)
+            .unwrap_or_default()
+            .into_iter()
     }
 
     /// [`Self::first_captures`] for a `str`, which only looks further than the
@@ -949,22 +905,12 @@ impl StrMatcher {
     #[must_use]
     pub fn replacement(&self, text: impl AsRef<[u8]>, syntax: ReplaceSyntax) -> Replacement {
         let text = text.as_ref();
-        match syntax {
-            ReplaceSyntax::Literal => Replacement {
-                text: Text::new(text.to_vec()),
-                expand: Expand::None,
-                parts: None,
-            },
-            ReplaceSyntax::Rust => Replacement::bind(text.to_vec()),
-            ReplaceSyntax::Java => {
-                Replacement::bind(dialect::java_replacement(text, self.group_len()))
-            }
-            ReplaceSyntax::JavaScript => self
-                .with_groups(|groups| Replacement::from_parts(replace::javascript(text, groups))),
-            ReplaceSyntax::Python | ReplaceSyntax::Sed => self
-                .try_replacement(text, syntax)
-                .unwrap_or_else(|_| self.replacement(text, ReplaceSyntax::Literal)),
-        }
+        let read = if syntax == ReplaceSyntax::Java {
+            self.with_groups(|groups| replace::java(text, groups, |_| Ok(())))
+        } else {
+            self.try_replacement(text, syntax)
+        };
+        read.unwrap_or_else(|_| replace::literal(text))
     }
 
     /// Run `read` with what a template may refer to in this matcher.
@@ -989,30 +935,22 @@ impl StrMatcher {
     ///
     /// # Errors
     ///
-    /// The [`ReplaceError`] for the first place Java throws.
+    /// The [`ReplaceError`] for the first place the syntax's own engine throws.
     pub fn try_replacement(
         &self,
         text: impl AsRef<[u8]>,
         syntax: ReplaceSyntax,
     ) -> Result<Replacement, ReplaceError> {
         let text = text.as_ref();
-        match syntax {
-            ReplaceSyntax::Java => {
-                dialect::java_replacement_check(text, self.group_len(), |name| {
-                    self.group_index(name).is_some()
-                })?;
-            }
-            ReplaceSyntax::Python => {
-                let parts = self.with_groups(|groups| replace::python(text, groups))?;
-                return Ok(Replacement::from_parts(parts));
-            }
-            ReplaceSyntax::Sed => {
-                let parts = self.with_groups(|groups| replace::sed(text, groups))?;
-                return Ok(Replacement::from_parts(parts));
-            }
-            _ => {}
-        }
-        Ok(self.replacement(text, syntax))
+        self.with_groups(|groups| match syntax {
+            ReplaceSyntax::Literal => Ok(replace::literal(text)),
+            ReplaceSyntax::Rust => Ok(replace::rust(text, groups)),
+            ReplaceSyntax::Java => replace::java(text, groups, Err),
+            ReplaceSyntax::JavaScript => Ok(replace::javascript(text, groups)),
+            ReplaceSyntax::Python => replace::python(text, groups, false),
+            ReplaceSyntax::PythonBytes => replace::python(text, groups, true),
+            ReplaceSyntax::Sed => replace::sed(text, groups),
+        })
     }
 
     /// Replace the first match. Borrows `hay` when nothing matches.
@@ -1090,7 +1028,7 @@ impl StrMatcher {
         if let Some(done) = self.replacen_text(hay, limit, rep)? {
             return Ok(done);
         }
-        let (out, count) = self.try_replacen_counted(hay.as_bytes(), limit, rep)?;
+        let (out, count) = self.replacen_bytes(hay.as_bytes(), Some(hay), limit, rep)?;
         Ok((
             match out {
                 Cow::Borrowed(_) => Cow::Borrowed(hay),
@@ -1111,38 +1049,10 @@ impl StrMatcher {
         limit: usize,
         rep: &Replacement,
     ) -> Result<Option<(Cow<'h, str>, usize)>, BacktrackLimitError> {
-        let Text::Str(text) = &rep.text else {
-            return Ok(None);
-        };
-        let bytes = hay.as_bytes();
         let mut pieces = Pieces::new(hay, limit);
-        let info = &self.groups.info;
-        let complete = if rep.expand == Expand::Groups {
-            let Some(first) = self.plan.try_find(bytes)? else {
-                return Ok(Some((Cow::Borrowed(hay), 0)));
-            };
-            let mut caps = self.create_captures();
-            self.each_captures(bytes, first.start, &mut caps, |c| {
-                let Some(m) = c.get(0) else { return true };
-                pieces.put(m, |dst| rep.write_str(hay, |i| c.get(i), info, dst))
-            })
-        } else if rep.expand == Expand::None {
-            self.each_match(bytes, |m| {
-                pieces.put(m, |dst| {
-                    dst.push_str(text);
-                    true
-                })
-            })
-        } else {
-            self.each_match(bytes, |m| {
-                pieces.put(m, |dst| {
-                    rep.write_str(hay, |i| (i == 0).then_some(m), info, dst)
-                })
-            })
-        };
-        if !complete {
-            return Err(BacktrackLimitError);
-        }
+        self.each_replaced(hay.as_bytes(), rep, |m, group| {
+            pieces.put(m, |dst| rep.write_str(hay, group, dst))
+        })?;
         if !pieces.whole {
             return Ok(None);
         }
@@ -1194,37 +1104,32 @@ impl StrMatcher {
         limit: usize,
         rep: &Replacement,
     ) -> Result<(Cow<'h, [u8]>, usize), BacktrackLimitError> {
+        self.replacen_bytes(hay, None, limit, rep)
+    }
+
+    /// [`Self::try_replacen_counted`]. `text` is `hay` as UTF-8 for a `str` op, which skips an
+    /// empty match inside a character.
+    fn replacen_bytes<'h>(
+        &self,
+        hay: &'h [u8],
+        text: Option<&str>,
+        limit: usize,
+        rep: &Replacement,
+    ) -> Result<(Cow<'h, [u8]>, usize), BacktrackLimitError> {
         let mut out: Option<Vec<u8>> = None;
         let mut last = 0;
         let mut done = 0;
-        let info = &self.groups.info;
-        let mut put = |m: Match, write: &dyn Fn(&mut Vec<u8>)| {
+        self.each_replaced(hay, rep, |m, group| {
+            if m.start == m.end && text.is_some_and(|t| !t.is_char_boundary(m.start)) {
+                return true;
+            }
             let dst = out.get_or_insert_with(|| Vec::with_capacity(hay.len()));
             dst.extend_from_slice(&hay[last..m.start]);
-            write(dst);
+            rep.write(hay, group, dst);
             last = m.end;
             done += 1;
             limit == 0 || done < limit
-        };
-        let complete = if rep.expand == Expand::Groups {
-            let Some(first) = self.plan.try_find(hay)? else {
-                return Ok((Cow::Borrowed(hay), 0));
-            };
-            let mut caps = self.create_captures();
-            self.each_captures(hay, first.start, &mut caps, |c| {
-                let Some(m) = c.get(0) else { return true };
-                put(m, &|dst| rep.write(hay, |i| c.get(i), info, dst))
-            })
-        } else {
-            self.each_match(hay, |m| {
-                put(m, &|dst| {
-                    rep.write(hay, |i| (i == 0).then_some(m), info, dst);
-                })
-            })
-        };
-        if !complete {
-            return Err(BacktrackLimitError);
-        }
+        })?;
         let text = out.map_or(Cow::Borrowed(hay), |mut dst| {
             dst.extend_from_slice(&hay[last..]);
             Cow::Owned(dst)
@@ -1232,12 +1137,32 @@ impl StrMatcher {
         Ok((text, done))
     }
 
+    /// Call `put` on each match `rep` replaces and its groups until it returns `false`. The groups
+    /// past group 0 are read only where `rep` names one.
+    fn each_replaced(
+        &self,
+        hay: &[u8],
+        rep: &Replacement,
+        mut put: impl FnMut(Match, &dyn Fn(usize) -> Option<Match>) -> bool,
+    ) -> Result<(), BacktrackLimitError> {
+        let done = if rep.groups {
+            let Some(first) = self.plan.try_find(hay)? else {
+                return Ok(());
+            };
+            let mut caps = self.create_captures();
+            self.each_captures(hay, first.start, &mut caps, |c| {
+                c.get(0).is_none_or(|m| put(m, &|i| c.get(i)))
+            })
+        } else {
+            self.each_match(hay, |m| put(m, &|i| (i == 0).then_some(m)))
+        };
+        done.then_some(()).ok_or(BacktrackLimitError)
+    }
+
     /// The pieces between every match.
     pub fn split<'h>(&self, hay: &'h [u8]) -> impl Iterator<Item = &'h [u8]> {
-        CutPieces {
-            cuts: AllCuts::new(self.matches_all(hay), hay.len()),
-            hay,
-        }
+        let cuts = AllCuts::new(self.matches_all(hay), hay.len());
+        CutPieces { cuts, hay }
     }
 
     /// At most `limit` pieces: the last one holds the rest of `hay` unsplit,
@@ -1245,13 +1170,8 @@ impl StrMatcher {
     /// limit, `hay` is the one piece, where [`Self::try_splitn`] gives the
     /// error.
     pub fn splitn<'h>(&self, hay: &'h [u8], limit: usize) -> impl Iterator<Item = &'h [u8]> {
-        let matches = self
-            .matches(hay, None, limit.saturating_sub(1))
-            .unwrap_or_else(|_| Matches::none());
-        CutPieces {
-            cuts: Cuts::new(matches, hay.len(), limit),
-            hay,
-        }
+        let matches = self.matches(hay, None, limit.saturating_sub(1));
+        CutPieces::up_to(hay, matches.unwrap_or_else(|_| Matches::none()), limit)
     }
 
     /// [`Self::splitn`], `Err` where the backtracking tier passed its limit
@@ -1266,35 +1186,33 @@ impl StrMatcher {
         limit: usize,
     ) -> Result<impl Iterator<Item = &'h [u8]>, BacktrackLimitError> {
         let matches = self.matches(hay, None, limit.saturating_sub(1))?;
-        Ok(CutPieces {
-            cuts: Cuts::new(matches, hay.len(), limit),
-            hay,
-        })
+        Ok(CutPieces::up_to(hay, matches, limit))
     }
 
     /// [`Self::split`] over UTF-8 text, at the matches [`Self::find_str`]
     /// keeps, giving `&str` pieces.
     pub fn split_str<'h>(&self, hay: &'h str) -> impl Iterator<Item = &'h str> {
-        let inner = self
-            .matches(hay.as_bytes(), Some(hay), usize::MAX)
-            .unwrap_or_else(|_| Matches::none());
-        CutPieces {
-            cuts: AllCuts::new(OnBoundaries { hay, inner }, hay.len()),
-            hay,
-        }
+        let cuts = AllCuts::new(self.on_boundaries(hay, usize::MAX), hay.len());
+        CutPieces { cuts, hay }
     }
 
     /// [`Self::splitn`] over UTF-8 text, at the matches [`Self::find_str`]
     /// keeps, giving `&str` pieces.
     pub fn splitn_str<'h>(&self, hay: &'h str, limit: usize) -> impl Iterator<Item = &'h str> {
-        let inner = self
-            .matches(hay.as_bytes(), Some(hay), limit.saturating_sub(1))
-            .unwrap_or_else(|_| Matches::none());
-        let matches = OnBoundaries { hay, inner };
-        CutPieces {
-            cuts: Cuts::new(matches, hay.len(), limit),
-            hay,
-        }
+        CutPieces::up_to(hay, self.on_boundaries(hay, limit.saturating_sub(1)), limit)
+    }
+
+    /// The first `cap` matches [`Self::find_str`] keeps, none where the backtracking tier passes
+    /// its limit.
+    #[inline]
+    pub(super) fn on_boundaries<'m, 'h>(
+        &'m self,
+        hay: &'h str,
+        cap: usize,
+    ) -> OnBoundaries<'h, Matches<'m, 'h>> {
+        let inner = self.matches(hay.as_bytes(), Some(hay), cap);
+        let inner = inner.unwrap_or_else(|_| Matches::none());
+        OnBoundaries { hay, inner }
     }
 
     /// Make `caps` fit this matcher, rebuilt when its room or names differ.
@@ -1335,8 +1253,10 @@ impl StrMatcher {
             if caps.slots.is_match() {
                 return;
             }
+        } else if let Some(chain) = self.plan.chain() {
+            return chain.read_groups(hay, m, &mut caps.slots);
         }
-        set_whole(m, &self.groups.info, caps);
+        set_whole(m, &self.groups.info, &mut caps.slots);
     }
 
     /// Call `f` on the groups of each match from `from` on, until it returns
@@ -1352,9 +1272,12 @@ impl StrMatcher {
         mut f: impl FnMut(&Captures) -> bool,
     ) -> bool {
         self.fit(caps);
+        if from > hay.len() {
+            return true;
+        }
         if let (Plan::Meta(r), false, true) = (&self.plan, self.java_empty, self.non_empty) {
-            let mut lease = r.lease(hay.len());
-            let mut input = Input::new(hay).span(from.min(hay.len())..hay.len());
+            let mut lease = r.lease(hay);
+            let mut input = Input::new(hay).span(from..hay.len());
             loop {
                 lease.search_captures(&input, &mut caps.slots);
                 let Some(m) = caps.slots.get_match() else {
@@ -1372,7 +1295,7 @@ impl StrMatcher {
             let last = non_empty && c.get(0).is_some_and(|m| m.end == end);
             f(c) && !last
         };
-        if self.java_empty {
+        if self.java_empty && self.tier != Tier::Backtracking {
             self.each_captures_java(hay, from, caps, f)
         } else {
             self.each_captures_on(&self.plan, hay, from, caps, f)
@@ -1388,7 +1311,7 @@ impl StrMatcher {
         mut f: impl FnMut(&Captures) -> bool,
     ) -> bool {
         let mut lease = match &self.plan {
-            Plan::Meta(r) => Some(r.lease(hay.len())),
+            Plan::Meta(r) => Some(r.lease(hay)),
             _ => None,
         };
         let mut at = from;
@@ -1417,7 +1340,7 @@ impl StrMatcher {
     ) -> bool {
         match plan {
             Plan::Meta(r) => {
-                let mut lease = r.lease(hay.len());
+                let mut lease = r.lease(hay);
                 each_search(
                     hay,
                     from,
@@ -1429,16 +1352,14 @@ impl StrMatcher {
             }
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
             Plan::Backtrack(r) => {
-                let (re, mut at, mut last_end) = (r.on(hay), from, None);
+                let (reader, mut at, mut last_end) = (r.read_all(hay), from, None);
                 while at <= hay.len() {
-                    let Ok(found) = re.captures_from_pos(hay, at) else {
+                    if !self.fill_backtrack::<false>(&reader, at, caps) {
                         return false;
-                    };
-                    let Some(found) = found else { break };
-                    fill_backtrack(&found, &self.groups.info, caps);
+                    }
                     let Some(m) = caps.get(0) else { break };
-                    // The regex crate drops an empty match at the last match's end.
-                    if m.start == m.end && last_end == Some(m.end) {
+                    // The regex crate drops an empty match at the last match's end. Java keeps it.
+                    if !self.java_empty && m.start == m.end && last_end == Some(m.end) {
                         at = resume(hay, m);
                         continue;
                     }
@@ -1453,7 +1374,7 @@ impl StrMatcher {
             Plan::LineEnd(le) => match (le.terminators.final_in(hay), &le.java) {
                 (None, _) => self.each_captures_on(&le.inner, hay, from, caps, f),
                 (Some(_), JavaEnd::Regex { find, groups, .. }) => {
-                    let mut lease = groups.as_ref().unwrap_or(find).lease(hay.len());
+                    let mut lease = groups.as_ref().unwrap_or(find).lease(hay);
                     each_search(
                         hay,
                         from,
@@ -1467,32 +1388,22 @@ impl StrMatcher {
                     );
                     true
                 }
-                (Some(t), JavaEnd::Literals { .. }) => {
-                    le.each_at(hay, t, from, &mut |m| {
+                // A `$` holds at the end of what its match ends.
+                (Some(_), JavaEnd::Literals { .. }) => {
+                    for m in plan.matches_from(hay, from) {
                         self.read_groups(&hay[..m.end], m, caps);
-                        f(caps)
-                    });
+                        if !f(caps) {
+                            break;
+                        }
+                    }
                     true
                 }
             },
-            plan if from == 0 => plan.for_each_match(hay, |m| {
-                self.read_groups(hay, m, caps);
-                f(caps)
-            }),
             plan => {
-                // A literal or shape tier finds no empty match, so each search resumes at the last one's end.
-                let mut at = from;
-                while at <= hay.len() {
-                    match plan.find_from(hay, at) {
-                        Ok(Some(m)) => {
-                            self.read_groups(hay, m, caps);
-                            if !f(caps) {
-                                break;
-                            }
-                            at = m.end.max(m.start + 1);
-                        }
-                        Ok(None) => break,
-                        Err(_) => return false,
+                for m in plan.matches_from(hay, from) {
+                    self.read_groups(hay, m, caps);
+                    if !f(caps) {
+                        break;
                     }
                 }
                 true
@@ -1520,6 +1431,12 @@ enum CapturesKind<'m, 'h> {
     Run {
         lease: Lease<'m>,
         input: Input<'h>,
+    },
+    /// A chain, searched from the last match's end.
+    Chain {
+        chain: &'m Chain,
+        hay: &'h [u8],
+        at: usize,
     },
     /// Every match, found up front.
     Eager(std::vec::IntoIter<Captures>),
@@ -1549,6 +1466,14 @@ impl Iterator for CapturesIter<'_, '_> {
                 })
                 .map(|_| false)
             }
+            CapturesKind::Chain { chain, hay, at } => {
+                let caps = self.caps.get_or_insert_with(|| matcher.create_captures());
+                chain.find_in(hay, *at, hay.len()).map(|m| {
+                    chain.read_groups(hay, m, &mut caps.slots);
+                    *at = m.end;
+                    m.end == hay.len()
+                })
+            }
             CapturesKind::Eager(found) => return found.next(),
             CapturesKind::Done => return None,
         };
@@ -1569,6 +1494,10 @@ impl Iterator for CapturesIter<'_, '_> {
         match self.kind {
             CapturesKind::Regex { lease, it } => count_regex(lease, it),
             CapturesKind::Run { lease, input } => count_run(lease, input),
+            CapturesKind::Chain { chain, hay, at } => {
+                let next = |m: &Match| chain.find_in(hay, m.end, hay.len());
+                std::iter::successors(chain.find_in(hay, at, hay.len()), next).count()
+            }
             CapturesKind::Eager(found) => found.len(),
             CapturesKind::Done => 0,
         }
@@ -1624,28 +1553,42 @@ fn java_captures(input: &Input<'_>, caps: &mut Captures, search: impl FnOnce(&mu
     }
 }
 
+/// Search `input` and write each group's span. `spans` holds at most [`INLINE_GROUPS`].
+#[inline]
+pub(super) fn read_spans(r: &CachedRegex, input: &Input<'_>, spans: &mut [Option<Match>]) -> bool {
+    // Most patterns have a few groups, and clearing room for more shows on a short text.
+    if spans.len() <= 4 {
+        read_spans_in::<8>(r, input, spans)
+    } else {
+        read_spans_in::<{ INLINE_GROUPS * 2 }>(r, input, spans)
+    }
+}
+
+#[inline]
+fn read_spans_in<const SLOTS: usize>(
+    r: &CachedRegex,
+    input: &Input<'_>,
+    spans: &mut [Option<Match>],
+) -> bool {
+    let mut slots = [None; SLOTS];
+    let slots = &mut slots[..spans.len() * 2];
+    let found = r.search_slots(input, slots).is_some();
+    for (span, slot) in spans.iter_mut().zip(slots.as_chunks::<2>().0) {
+        *span = match slot {
+            [Some(start), Some(end)] => Some(Match::over(start.get()..end.get())),
+            _ => None,
+        };
+    }
+    found
+}
+
 /// Group 0 at `m` and every other group unset.
-fn set_whole(m: Match, info: &GroupInfo, caps: &mut Captures) {
-    caps.slots.set_pattern(Some(PatternID::ZERO));
-    let slots = caps.slots.slots_mut();
+pub(super) fn set_whole(m: Match, info: &GroupInfo, caps: &mut Slots) {
+    caps.set_pattern(Some(PatternID::ZERO));
+    let slots = caps.slots_mut();
     slots.fill(None);
     if let Some((start, end)) = info.slots(PatternID::ZERO, 0) {
         slots[start] = NonMaxUsize::new(m.start);
         slots[end] = NonMaxUsize::new(m.end);
-    }
-}
-
-#[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
-fn fill_backtrack(found: &fancy_regex::Captures<'_, [u8]>, info: &GroupInfo, caps: &mut Captures) {
-    caps.slots.set_pattern(Some(PatternID::ZERO));
-    let slots = caps.slots.slots_mut();
-    slots.fill(None);
-    for index in 0..info.group_len(PatternID::ZERO) {
-        if let (Some((start, end)), Some(m)) =
-            (info.slots(PatternID::ZERO, index), found.get(index))
-        {
-            slots[start] = NonMaxUsize::new(m.start());
-            slots[end] = NonMaxUsize::new(m.end());
-        }
     }
 }

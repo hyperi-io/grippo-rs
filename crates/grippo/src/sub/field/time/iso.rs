@@ -240,7 +240,7 @@ fn tail(h: &[u8], p: IsoProfile) -> Option<(i64, i32, Option<Offset>)> {
         [sign @ (b'+' | b'-'), h0, h1, minutes @ ..] => {
             let minutes = match minutes {
                 [] => *b"00",
-                [b':', m0, m1] | [m0, m1] => [*m0, *m1],
+                [m0, m1] => [*m0, *m1],
                 _ => return None,
             };
             Some(kernel::offset_hhmm(*sign, [*h0, *h1], minutes)?)
@@ -282,22 +282,7 @@ fn date_only(h: &[u8], d: &TimeDefaults) -> Result<Stamp, TimeError> {
         second: 0,
         nanos: 0,
     };
-    match instant(wall, Zone::Default(d)) {
-        Ok(placed) => Ok(placed.stamp()),
-        Err(Refusal::Date) => date_range(wall.month),
-        // Midnight has no clock to refuse, so what is left is the zone's or the year's.
-        Err(Refusal::Time | Refusal::Other) => general(
-            wall.year,
-            wall.month,
-            wall.day,
-            wall.hour,
-            wall.minute,
-            wall.second,
-            wall.nanos,
-            None,
-            d,
-        ),
-    }
+    finish(wall, None, d)
 }
 
 /// The offset after the clock, if the text has one, and the text's end there.
@@ -335,7 +320,6 @@ fn zone_tail(h: &[u8], i: usize, p: IsoProfile) -> Result<Option<Offset>, TimeEr
     Ok(Some(off))
 }
 
-/// `wall` in the text's zone, else the defaults'.
 #[allow(
     clippy::inline_always,
     reason = "the arithmetic placement is a few instructions at each of its callers"

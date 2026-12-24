@@ -36,7 +36,8 @@ use thiserror::Error;
 
 use super::NameBudget;
 use crate::sub::core::path::{canonical, key_part, keys, needs_quotes, push_key};
-use crate::sub::core::siblings::{Names, WIDE, Wide};
+use crate::sub::core::siblings::{Names, Wide};
+use crate::sub::core::space::json_space;
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, Scope};
 use crate::sub::signature::signature::{Signature, Specificity};
@@ -292,8 +293,7 @@ struct Walk<'s, 'a, 'o> {
     /// The names of each open element's children so far, so a repeat is told
     /// to the sink.
     seen: Vec<Cow<'a, str>>,
-    /// The child names of every frame past [`WIDE`], by where its children
-    /// start in `seen`.
+    /// The child names of the frames that have many.
     wide: Wide,
     /// Local names of the open elements as a field name, kept only when
     /// there are keyed rules to match it against.
@@ -574,7 +574,7 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
             return Ok(false);
         };
         let (start, seen) = (parent.seen, &self.seen);
-        let (Some(first), Some(child)) = (sibling(start), sibling(seen.len())) else {
+        let Some(child) = sibling(seen.len()) else {
             return Err(ParseError::Limit {
                 what: "XML element names in one document",
             });
@@ -583,7 +583,7 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
         let name_of = |i| seen_name(seen, i);
         if parent
             .names
-            .find_or_add(first, name.as_bytes(), child, &mut self.wide, ids, name_of)
+            .find_or_add(name.as_bytes(), child, &mut self.wide, ids, name_of)
             .is_some()
         {
             return Ok(true);
@@ -599,15 +599,8 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
             .pop()
             .ok_or_else(|| malformed(at, "an end tag with no element open"))?;
         self.path.truncate(self.path.len() - frame.path_len);
-        if frame.names.len() > WIDE
-            && let Some(first) = sibling(frame.seen)
-        {
-            let seen = &self.seen;
-            let ids = (frame.seen..seen.len()).filter_map(sibling);
-            let name_of = |i: u32| seen[i as usize].as_bytes();
-            self.wide.forget(first, ids, name_of);
-        }
         self.seen.truncate(frame.seen);
+        self.wide.close(frame.names);
         self.pop_scope(frame.name.len());
         let Text::Joined(start) = frame.text else {
             if frame.has_child && !frame.counts {
@@ -630,10 +623,7 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
     /// Add `piece` to the open element's text. Outside the root only white
     /// space is allowed, and only as plain text.
     fn text(&mut self, piece: Cow<'a, str>, plain: bool, at: usize) -> Result<(), ParseError> {
-        let blank = plain
-            && piece
-                .bytes()
-                .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'));
+        let blank = plain && piece.bytes().all(json_space);
         match piece {
             Cow::Borrowed(run) => self.join(run, Some(run), blank, at),
             Cow::Owned(made) => self.join(&made, None, blank, at),

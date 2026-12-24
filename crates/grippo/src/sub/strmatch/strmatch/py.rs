@@ -15,18 +15,20 @@
 //! construct's name.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::ops::Range;
+use std::sync::{LazyLock, OnceLock};
 
 use super::charset::{self, Set};
 use super::dialect::{
-    self, ATOMIC, BACKREFERENCE, LOOKAROUND, NEST_LIMIT, POSSESSIVE, Read, TOO_DEEP,
-    atomic_iterations, literal,
+    self, ATOMIC, BACKREFERENCE, Interval, LOOKAROUND, NEST_LIMIT, POSSESSIVE, Read, TOO_DEEP,
+    atomic_iterations, coded, digit_run, literal, word_name,
 };
 use super::pcre::{check_empty_retry, proxy_of};
 use super::python_tables as tables;
+use crate::sub::core::escape::{backslash_run, quote_end};
 
-/// The most an interval's count may be here.
-const INTERVAL_MAX: u32 = 1000;
+/// `\w`, kept as its ranges take longer to put in a set than to copy.
+static WORD: LazyLock<Set> = LazyLock::new(|| charset::set(tables::WORD));
 
 /// Why a Unicode `\b` needs the backtracking tier.
 const WORD_BOUNDARY: &str = "a Unicode \\b or \\B is written as lookaround over Python's \\w, \
@@ -45,6 +47,8 @@ struct Flags {
     x: bool,
     /// `re.ASCII`, set for the whole pattern.
     ascii: bool,
+    /// The u flag was written, which the a flag can't join.
+    unicode: bool,
 }
 
 /// What the reader holds for a group that is open.
@@ -71,11 +75,12 @@ enum Member {
     Set(Set),
 }
 
-/// `pattern`, a Python `re` str pattern, in the regex crate's syntax.
-pub(super) fn syntax(pattern: &str) -> Result<Read, &'static str> {
-    let first = read(pattern, false)?;
+/// `pattern`, a Python `re` str pattern, in the regex crate's syntax, with its classes in
+/// [`Read::sets`] when `sets`.
+pub(super) fn syntax(pattern: &str, sets: bool) -> Result<Read, &'static str> {
+    let first = read(pattern, false, sets)?;
     let mut read = if first.0.backtrack.is_some() && first.1 {
-        read(pattern, true)?.0
+        read(pattern, true, sets)?.0
     } else {
         first.0
     };
@@ -86,7 +91,11 @@ pub(super) fn syntax(pattern: &str) -> Result<Read, &'static str> {
 /// `pattern` read once. `lookaround_boundary` writes an ASCII `\b` and `\B`
 /// as lookaround, which fancy-regex reads where it refuses `(?-u:\b)`. The
 /// boolean says whether the pattern has either.
-fn read(pattern: &str, lookaround_boundary: bool) -> Result<(Read, bool), &'static str> {
+fn read(
+    pattern: &str,
+    lookaround_boundary: bool,
+    sets: bool,
+) -> Result<(Read, bool), &'static str> {
     let mut p = Py {
         lookaround_boundary,
         boundary: false,
@@ -96,9 +105,12 @@ fn read(pattern: &str, lookaround_boundary: bool) -> Result<(Read, bool), &'stat
         flags: Flags::default(),
         open: Vec::new(),
         closed: Vec::new(),
-        names: Vec::new(),
+        names: HashMap::new(),
         backtrack: None,
         last_group: None,
+        looks: Vec::new(),
+        lead: 0,
+        sets: sets.then(Vec::new),
     };
     p.sequence()?;
     if !p.open.is_empty() {
@@ -109,6 +121,7 @@ fn read(pattern: &str, lookaround_boundary: bool) -> Result<(Read, bool), &'stat
             text: p.out,
             backtrack: p.backtrack,
             empty_retry: false,
+            sets: p.sets.unwrap_or_default(),
         },
         p.boundary,
     ))
@@ -126,12 +139,19 @@ struct Py<'p> {
     open: Vec<Open>,
     /// For each capture group opened, whether it has closed.
     closed: Vec<bool>,
-    /// A name and its group's number, for each named group opened.
-    names: Vec<(&'p str, usize)>,
+    /// The number of each named group opened, by name.
+    names: HashMap<&'p str, usize>,
     backtrack: Option<&'static str>,
     /// Where the group just closed opens in the output, when it is the last
     /// thing written.
     last_group: Option<usize>,
+    /// Where each closed lookaround sits in the output, those inside another
+    /// left out.
+    looks: Vec<Range<usize>>,
+    /// How much of the output is the flag groups that open the pattern.
+    lead: usize,
+    /// The classes read, where they aren't written out.
+    sets: Option<Vec<Set>>,
 }
 
 impl<'p> Py<'p> {
@@ -159,8 +179,17 @@ impl<'p> Py<'p> {
     /// Write one character, as a class of what it matches under `i`.
     fn push_char(&mut self, c: char) {
         match self.fold_char(c) {
-            Some(set) => self.out.push_str(&charset::render(&set)),
+            Some(set) => self.push_set(set),
             None => literal(c, &mut self.out),
+        }
+    }
+
+    /// Write `set`, whole in a lookbehind, whose width is read from the text.
+    fn push_set(&mut self, set: Set) {
+        if self.in_lookbehind() {
+            self.out.push_str(&charset::render(&set));
+        } else {
+            charset::write_set(&mut self.out, &mut self.sets, set, false);
         }
     }
 
@@ -204,13 +233,12 @@ impl<'p> Py<'p> {
             }
             return out;
         }
-        for class in tables::FOLD {
-            if class.iter().any(|c| has(&set, *c)) {
-                for m in *class {
-                    out.union(&charset::single(*m));
-                }
-            }
-        }
+        let folds: Vec<(char, char)> = tables::FOLD
+            .iter()
+            .filter(|class| class.iter().any(|c| has(&set, *c)))
+            .flat_map(|class| class.iter().map(|c| (*c, *c)))
+            .collect();
+        out.union(&charset::set(&folds));
         out
     }
 
@@ -218,11 +246,11 @@ impl<'p> Py<'p> {
     fn class_set(&self, letter: u8) -> Set {
         let positive = match (letter.to_ascii_lowercase(), self.flags.ascii) {
             (b'd', true) => charset::digits(),
-            (b'd', false) => table(tables::DIGIT),
+            (b'd', false) => charset::set(tables::DIGIT),
             (b'w', true) => charset::word(),
-            (b'w', false) => table(tables::WORD),
+            (b'w', false) => WORD.clone(),
             (_, true) => charset::set([('\t', '\r'), (' ', ' ')]),
-            (_, false) => table(tables::SPACE),
+            (_, false) => charset::set(tables::SPACE),
         };
         if letter.is_ascii_uppercase() {
             charset::negated(positive)
@@ -235,7 +263,7 @@ impl<'p> Py<'p> {
     fn sequence(&mut self) -> Result<(), &'static str> {
         let mut atom = false;
         while let Some(b) = self.byte(0) {
-            if self.flags.x && self.skip_extended() {
+            if self.flags.x && self.skip_extended()? {
                 continue;
             }
             let now = match b {
@@ -303,21 +331,23 @@ impl<'p> Py<'p> {
 
     /// Skip white space and a `#` comment where the x flag is on. Returns
     /// whether it skipped any.
-    fn skip_extended(&mut self) -> bool {
+    fn skip_extended(&mut self) -> Result<bool, &'static str> {
         match self.byte(0) {
             Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C) => {
                 self.at += 1;
-                true
+                Ok(true)
             }
             Some(b'#') => {
-                let end = self
-                    .rest()
-                    .find('\n')
-                    .map_or_else(|| self.rest().len(), |n| n + 1);
-                self.at += end;
-                true
+                self.at = match quote_end(self.src.as_bytes(), self.at, b'\n', |_| None) {
+                    Some((end, _)) => end + 1,
+                    None if backslash_run(self.rest().as_bytes()).is_multiple_of(2) => {
+                        self.src.len()
+                    }
+                    None => return Err(LONE_BACKSLASH),
+                };
+                Ok(true)
             }
-            _ => false,
+            _ => Ok(false),
         }
     }
 
@@ -332,6 +362,10 @@ impl<'p> Py<'p> {
                     && let Some(group) = self.last_group
                 {
                     atomic_iterations(&mut self.out, group, quantifier);
+                    let inside = self.looks.partition_point(|look| look.start < group);
+                    for look in &mut self.looks[inside..] {
+                        *look = look.start + "(?>".len()..look.end + "(?>".len();
+                    }
                 }
                 self.push("+", 1);
             }
@@ -342,52 +376,20 @@ impl<'p> Py<'p> {
     /// Read `{n}`, `{n,}`, `{,m}` or `{n,m}` and its suffix. `None` when the
     /// `{` opens no interval, which Python reads as the brace.
     fn interval(&mut self) -> Result<Option<()>, &'static str> {
-        let rest = self.rest().as_bytes();
-        let digits = |from: usize| {
-            rest[from..]
-                .iter()
-                .take_while(|d| d.is_ascii_digit())
-                .count()
-        };
-        let low = digits(1);
-        let mut end = 1 + low;
-        let mut high: Option<usize> = None;
-        if rest.get(end) == Some(&b',') {
-            let n = digits(end + 1);
-            high = Some(n);
-            end += 1 + n;
-        }
-        if rest.get(end) != Some(&b'}') || (low == 0 && high.is_none()) {
+        let Some(read) = Interval::read(self.rest().as_bytes(), false) else {
             return Ok(None);
-        }
-        if low == 0 && high == Some(0) {
+        };
+        let from_zero = read.low.is_empty();
+        if from_zero && read.high.is_some_and(<[u8]>::is_empty) {
             return Err(
                 "an interval {,} with no count, which Python reads as a repeat from \
                         zero: write *",
             );
         }
-        let number = |bytes: &[u8]| -> u32 {
-            std::str::from_utf8(bytes)
-                .ok()
-                .and_then(|t| t.parse().ok())
-                .unwrap_or(u32::MAX)
-        };
-        let n = if low == 0 { 0 } else { number(&rest[1..=low]) };
-        let m = high.filter(|h| *h > 0).map(|h| number(&rest[end - h..end]));
-        if n > INTERVAL_MAX || m.is_some_and(|m| m > INTERVAL_MAX) {
-            return Err("an interval count past 1000, which this dialect doesn't build");
-        }
-        if m.is_some_and(|m| m < n) {
-            return Err("an interval whose upper count is under its lower");
-        }
-        let text = if low == 0 {
-            format!("{{0{}", &self.rest()[1..=end])
-        } else {
-            self.rest()[..=end].to_owned()
-        };
+        let (n, _) = read.small_counts()?;
         let quantifier = self.out.len();
-        self.out.push_str(&text);
-        self.at += end + 1;
+        self.out.push_str(if from_zero { "{0" } else { "{" });
+        self.push(&self.rest()[1..=read.end], read.end + 1);
         self.suffix(quantifier, n);
         Ok(Some(()))
     }
@@ -451,22 +453,20 @@ impl<'p> Py<'p> {
 
     /// Skip a `(?#...)` comment.
     fn comment(&mut self) -> Result<Option<bool>, &'static str> {
-        let end = self.rest().find(')').ok_or("a (?# comment with no )")?;
-        self.at += end + 1;
+        let (end, _) = quote_end(self.src.as_bytes(), self.at, b')', |_| None)
+            .ok_or("a (?# comment with no )")?;
+        self.at = end + 1;
         Ok(None)
     }
 
     /// Read `(?P<name>`.
     fn named(&mut self) -> Result<Option<bool>, &'static str> {
         let (name, width) = group_name(&self.rest()[4..], '>')?;
-        if self.names.iter().any(|(n, _)| *n == name) {
+        if self.names.contains_key(name) {
             return Err("a group name used twice, which Python rejects");
         }
         let number = self.capture();
-        self.names.push((name, number));
-        if self.in_lookbehind() {
-            return Err("a capture group in a lookbehind, which this dialect doesn't read");
-        }
+        self.names.insert(name, number);
         self.open_group(false, false, number);
         let open = format!("(?<{name}>");
         self.push(&open, 4 + width);
@@ -480,12 +480,7 @@ impl<'p> Py<'p> {
         let name = &rest[..close];
         let width = 4 + close + 1;
         self.check_backreference()?;
-        let known = self
-            .names
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, number)| *number);
-        if !known.is_some_and(|n| self.closed[n - 1]) {
+        if !self.names.get(name).is_some_and(|n| self.closed[n - 1]) {
             return Err("a backreference to a name no closed group has");
         }
         self.need_backtracking(BACKREFERENCE);
@@ -503,7 +498,7 @@ impl<'p> Py<'p> {
             );
         }
         if self.in_lookbehind() {
-            return Err("a backreference in a lookbehind, which Python rejects");
+            return Err("a backreference in a lookbehind, which this dialect doesn't read");
         }
         Ok(())
     }
@@ -520,7 +515,7 @@ impl<'p> Py<'p> {
             None => (&rest[..end], ""),
         };
         let closes = rest.as_bytes()[end] == b')';
-        if on.is_empty() && off.is_empty() {
+        if rest[..end].is_empty() || rest[..end].ends_with('-') {
             return Err("a (? construct Python doesn't have");
         }
         let mut flags = self.flags;
@@ -535,7 +530,7 @@ impl<'p> Py<'p> {
                     's' if set => regex_on.push('s'),
                     's' => regex_off.push('s'),
                     'a' if set && closes => flags.ascii = true,
-                    'u' if set && closes => {}
+                    'u' if set && closes => flags.unicode = true,
                     'a' | 'u' => {
                         return Err("a flag a or u inside a scoped flag group, which this \
                                     dialect doesn't read: set it for the whole pattern");
@@ -545,18 +540,13 @@ impl<'p> Py<'p> {
                 }
             }
         }
-        if on.contains('a') && on.contains('u') {
+        if flags.ascii && flags.unicode {
             return Err("the a and u flags together, which Python rejects");
         }
         if on.chars().any(|f| off.contains(f)) {
             return Err("a flag turned on and off in one group, which Python rejects");
         }
-        if closes
-            && (!only_flag_groups(&self.out)
-                || !self.open.is_empty()
-                || !off.is_empty()
-                || rest.as_bytes()[..end].contains(&b'-'))
-        {
+        if closes && (self.out.len() != self.lead || !self.open.is_empty() || !off.is_empty()) {
             return Err(
                 "a flag group in the middle of the pattern, or one that turns a flag \
                         off with no colon, which Python rejects: put the flags first, or \
@@ -578,14 +568,9 @@ impl<'p> Py<'p> {
                 text.push(')');
             }
             self.out.push_str(&text);
+            self.lead = self.out.len();
             self.at += width;
             return Ok(Some(false));
-        }
-        if self.open.len() >= NEST_LIMIT {
-            return Err(TOO_DEEP);
-        }
-        if on.is_empty() && off.is_empty() {
-            return Err("a (? construct Python doesn't have");
         }
         text.push(':');
         if regex_on.is_empty() && regex_off.is_empty() {
@@ -614,13 +599,26 @@ impl<'p> Py<'p> {
             self.closed[open.number - 1] = true;
         }
         self.push(")", 1);
+        if open.look {
+            let inside = self.looks.partition_point(|look| look.start < open.at);
+            self.looks.truncate(inside);
+            self.looks.push(open.at..self.out.len());
+        }
         self.last_group = Some(open.at);
         Ok(Some(!open.look))
     }
 
-    /// Refuse a lookbehind whose body isn't one width, as Python does.
+    /// Refuse a lookbehind whose body isn't one width, as Python does. The
+    /// lookaround in it is checked already and reads nothing, so it is left out.
     fn check_fixed_width(&self, start: usize) -> Result<(), &'static str> {
-        let body = one_unit_each(&proxy_of(&self.out[start..]));
+        let inside = self.looks.partition_point(|look| look.start < start);
+        let (mut body, mut at) = (String::new(), start);
+        for look in &self.looks[inside..] {
+            body.push_str(&self.out[at..look.start]);
+            at = look.end;
+        }
+        body.push_str(&self.out[at..]);
+        let body = one_unit_each(&proxy_of(&body));
         let hir = regex_syntax::ParserBuilder::new()
             .utf8(false)
             .build()
@@ -637,12 +635,12 @@ impl<'p> Py<'p> {
     /// quantifier may follow.
     fn escape(&mut self) -> Result<Option<bool>, &'static str> {
         let Some(letter) = self.byte(1) else {
-            return Err("a pattern can't end in a backslash");
+            return Err(LONE_BACKSLASH);
         };
         match letter {
             b'd' | b'D' | b'w' | b'W' | b's' | b'S' => {
                 let set = self.class_set(letter);
-                self.out.push_str(&charset::render(&set));
+                self.push_set(set);
                 self.at += 2;
             }
             b'A' => {
@@ -689,7 +687,7 @@ impl<'p> Py<'p> {
             return;
         }
         self.need_backtracking(WORD_BOUNDARY);
-        let w = charset::render(&table(tables::WORD));
+        let w = charset::render(&WORD);
         let text = if not {
             format!("(?:(?<={w})(?={w})|(?<!{w})(?!{w}))")
         } else {
@@ -728,7 +726,7 @@ impl<'p> Py<'p> {
         if negated {
             self.at += 1;
         }
-        let mut literal_part = Set::empty();
+        let mut literal_ranges = Vec::new();
         let mut exact = Set::empty();
         let mut first = true;
         let mut after_set = false;
@@ -744,7 +742,7 @@ impl<'p> Py<'p> {
             let member = self.member(c)?;
             match member {
                 Member::Set(set) => {
-                    exact.union(&set);
+                    charset::add(&mut exact, set);
                     after_set = true;
                     continue;
                 }
@@ -756,17 +754,17 @@ impl<'p> Py<'p> {
                 }
                 Member::Char(a) => {
                     let end = self.range_end(a)?;
-                    literal_part.union(&charset::set([(a, end)]));
+                    literal_ranges.push((a, end));
                 }
             }
             after_set = false;
         }
-        let mut set = self.folded(literal_part);
-        set.union(&exact);
+        let mut set = self.folded(charset::set(&literal_ranges));
+        charset::add(&mut set, exact);
         if negated {
             set.negate();
         }
-        self.out.push_str(&charset::render(&set));
+        self.push_set(set);
         Ok(true)
     }
 
@@ -795,7 +793,7 @@ impl<'p> Py<'p> {
             return Ok(Member::Char(c));
         }
         let Some(letter) = self.byte(1) else {
-            return Err("a pattern can't end in a backslash");
+            return Err(LONE_BACKSLASH);
         };
         match letter {
             b'd' | b'D' | b'w' | b'W' | b's' | b'S' => {
@@ -817,29 +815,14 @@ impl<'p> Py<'p> {
     }
 }
 
+const LONE_BACKSLASH: &str = "a pattern can't end in a backslash";
+
 /// Why a quantifier with nothing to repeat is refused.
 const NOTHING_TO_REPEAT: &str = "a quantifier with nothing before it to repeat, or after an \
      anchor, a flag group or another quantifier";
 
 /// Why a lookbehind of no fixed width is refused.
 const FIXED_WIDTH: &str = "a lookbehind whose body isn't one width, which Python rejects";
-
-/// Whether `out` is nothing but `(?...)` flag groups, the only text a global flag group may follow.
-fn only_flag_groups(mut out: &str) -> bool {
-    while let Some(rest) = out.strip_prefix("(?") {
-        let Some(end) = rest.find(')') else {
-            return false;
-        };
-        if !rest[..end]
-            .bytes()
-            .all(|b| b.is_ascii_alphabetic() || b == b'-')
-        {
-            return false;
-        }
-        out = &rest[end + 1..];
-    }
-    out.is_empty()
-}
 
 /// `text`, the proxy of what the reader wrote, with each class, `\x{..}` escape,
 /// dot and non-ASCII character as one `a`, so a regex length in bytes counts
@@ -884,11 +867,6 @@ fn one_unit_each(text: &str) -> String {
     out
 }
 
-/// `ranges` as a set.
-fn table(ranges: &[(char, char)]) -> Set {
-    charset::from_ranges(ranges)
-}
-
 /// Whether `set` holds `c`.
 fn has(set: &Set, c: char) -> bool {
     set.ranges()
@@ -918,33 +896,19 @@ fn fold_classes() -> &'static HashMap<char, &'static [char]> {
 /// A group name closed by `close` at the start of `text`, and how many bytes
 /// it and the closing character take.
 fn group_name(text: &str, close: char) -> Result<(&str, usize), &'static str> {
-    let len = text
-        .bytes()
-        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-        .count();
-    let name = &text[..len];
-    if name.is_empty() || name.as_bytes()[0].is_ascii_digit() || !text[len..].starts_with(close) {
-        return Err(
-            "a Python group name here is ASCII letters, digits and _, not starting \
-                    with a digit, closed by its bracket",
-        );
-    }
-    Ok((name, len + 1))
+    let name = word_name(text, close).ok_or(
+        "a Python group name here is ASCII letters, digits and _, not starting with a digit, \
+         closed by its bracket",
+    )?;
+    Ok((name, name.len() + 1))
 }
 
 /// `\ooo` at the start of `text`, where the first digit is 1 to 9: an octal
 /// escape when three octal digits follow the backslash, else `None`.
 fn octal_escape(text: &str) -> Result<Option<(char, usize)>, &'static str> {
     let b = text.as_bytes();
-    let octal = |at: usize| b.get(at).is_some_and(|d| (b'0'..=b'7').contains(d));
-    if !(octal(1) && octal(2) && octal(3)) {
-        return Ok(None);
-    }
-    let value = u32::from_str_radix(&text[1..4], 8).unwrap_or(0);
-    if value > 0o377 {
-        return Err("an octal escape past \\377, which Python rejects");
-    }
-    Ok(Some((char::from_u32(value).unwrap_or_default(), 4)))
+    let three = digit_run(&b[1..], 8, 3).len() == 3;
+    three.then(|| octal_run(b)).transpose()
 }
 
 /// The one character the escape at the start of `text` stands for and the
@@ -981,30 +945,18 @@ fn escaped_char(text: &str, in_class: bool) -> Result<(char, usize), &'static st
 /// An octal escape of up to three digits after the backslash, the first of
 /// which is known to be one.
 fn octal_run(b: &[u8]) -> Result<(char, usize), &'static str> {
-    let len = b[1..]
-        .iter()
-        .take(3)
-        .take_while(|d| (b'0'..=b'7').contains(*d))
-        .count();
-    let value = b[1..=len]
-        .iter()
-        .fold(0_u32, |v, d| v * 8 + u32::from(d - b'0'));
-    if value > 0o377 {
-        return Err("an octal escape past \\377, which Python rejects");
-    }
-    Ok((char::from_u32(value).unwrap_or_default(), 1 + len))
+    let run = digit_run(&b[1..], 8, 3);
+    let c = coded(run, 8).filter(|c| u32::from(*c) <= 0o377);
+    let c = c.ok_or("an octal escape past \\377, which Python rejects")?;
+    Ok((c, 1 + run.len()))
 }
 
 /// `\x`, `\u` or `\U` and exactly `digits` hex digits.
 fn hex_escape(text: &str, digits: usize) -> Result<(char, usize), &'static str> {
-    let run = text.get(2..2 + digits).unwrap_or_default();
-    let value = (run.len() == digits && run.bytes().all(|d| d.is_ascii_hexdigit()))
-        .then(|| u32::from_str_radix(run, 16).ok())
-        .flatten()
-        .and_then(char::from_u32)
-        .ok_or(
-            "a Python \\x, \\u or \\U escape needs its hex digits and names a character a \
-                UTF-8 text can hold",
-        )?;
-    Ok((value, 2 + digits))
+    let run = text.as_bytes().get(2..2 + digits);
+    let c = run.and_then(|run| coded(run, 16)).ok_or(
+        "a Python \\x, \\u or \\U escape needs its hex digits and names a character a UTF-8 text \
+         can hold",
+    )?;
+    Ok((c, 2 + digits))
 }

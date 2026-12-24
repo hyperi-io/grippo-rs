@@ -1,0 +1,3001 @@
+lang	stratum	rank	name	version	date	file
+rust	top	1	syn	3.0.10	2026-11-09	
+rust	top	2	hashbrown	0.17.2	2026-11-22	
+rust	top	3	getrandom	0.4.4	2026-12-07	
+rust	top	4	rand_core	0.10.1	2026-09-02	
+rust	top	5	rand	0.10.5	2026-12-09	
+rust	top	6	bitflags	2.13.2	2026-09-10	
+rust	top	7	base64	0.23.1	2026-08-04	
+rust	top	8	thiserror	2.0.21	2026-09-23	
+rust	top	9	thiserror-impl	2.0.21	2026-09-23	
+rust	top	10	windows-sys	0.101.0	2026-11-30	
+rust	top	11	cpufeatures	0.3.2	2026-12-09	
+rust	top	12	quote	1.0.47	2026-07-19	
+rust	top	13	libc	0.2.192	2026-12-20	
+rust	top	14	indexmap	2.15.0	2026-12-12	
+rust	top	15	proc-macro2	1.0.107	2026-07-19	
+rust	top	16	unicode-ident	1.0.27	2026-10-12	
+rust	top	17	memchr	2.8.4	2026-12-06	
+rust	top	18	cfg-if	1.0.5	2026-10-13	
+rust	top	19	itertools	0.16.0	2026-12-13	
+rust	top	20	digest	0.11.3	2026-05-03	
+rust	top	21	block-buffer	0.12.3	2026-12-18	
+rust	top	22	serde_json	1.0.157	2026-12-07	
+rust	top	23	itoa	1.0.19	2026-11-09	
+rust	top	24	serde	1.0.230	2026-12-08	
+rust	top	25	crypto-common	0.2.2	2026-05-19	
+rust	top	26	serde_derive	1.0.230	2026-12-08	
+rust	top	27	sha2	0.11.3	2026-11-30	
+rust	top	28	serde_core	1.0.230	2026-12-08	
+rust	top	29	log	0.4.35	2026-10-30	
+rust	top	30	cc	1.15.0	2026-12-18	
+rust	top	31	rand_chacha	0.10.1	2026-12-20	
+rust	top	32	once_cell	1.21.4	2026-03-12	
+rust	top	33	smallvec	1.16.7	2026-12-19	
+rust	top	34	shlex	2.0.1	2026-05-17	
+rust	top	35	winnow	1.0.5	2026-11-05	
+rust	top	36	autocfg	1.5.2	2026-12-14	
+rust	top	37	regex-syntax	0.8.12	2026-11-19	
+rust	top	38	rustix	1.1.6	2026-10-27	
+rust	top	39	heck	0.5.0	2024-03-12	
+rust	top	40	socket2	0.6.7	2026-12-11	
+rust	top	41	zmij	1.0.23	2026-07-13	
+rust	top	42	foldhash	0.2.0	2025-08-23	
+rust	top	43	regex-automata	0.4.19	2026-11-19	
+rust	top	44	toml_datetime	1.1.3+spec-1.1.0	2026-11-06	
+rust	top	45	linux-raw-sys	0.12.1	2025-12-23	
+rust	top	46	aho-corasick	1.1.5	2026-08-03	
+rust	top	47	equivalent	1.0.3	2026-10-13	
+rust	top	48	find-msvc-tools	0.1.18	2026-12-11	
+rust	top	49	pin-project-lite	0.2.19	2026-12-02	
+rust	top	50	bytes	1.12.2	2026-11-17	
+rust	top	51	http	1.6.0	2026-12-01	
+rust	top	52	zerocopy	0.8.66	2026-11-25	
+rust	top	53	regex	1.13.2	2026-11-19	
+rust	top	54	typenum	1.20.1	2026-05-29	
+rust	top	55	num-traits	0.2.19	2024-05-03	
+rust	top	56	mio	1.2.6	2026-12-11	
+rust	top	57	miniz_oxide	0.9.1	2026-03-13	
+rust	top	58	synstructure	0.14.0	2026-07-30	
+rust	top	59	futures-core	0.3.34	2026-11-02	
+rust	top	60	toml	1.2.3+spec-1.1.0	2026-11-25	
+rust	top	61	rustc-hash	2.1.5	2026-12-15	
+rust	top	62	futures-util	0.3.34	2026-11-02	
+rust	top	63	futures-task	0.3.34	2026-11-02	
+rust	top	64	errno	0.3.15	2026-11-12	
+rust	top	65	version_check	0.9.5	2024-07-25	
+rust	top	66	either	1.19.0	2026-10-06	
+rust	top	67	tokio	1.55.0	2026-12-20	
+rust	top	68	slab	0.4.12	2026-01-31	
+rust	top	69	fastrand	2.5.0	2026-07-19	
+rust	top	70	percent-encoding	2.3.2	2025-08-21	
+rust	top	71	anyhow	1.0.105	2026-11-23	
+rust	top	72	semver	1.0.28	2026-04-04	
+rust	top	73	parking_lot_core	0.10.0	2026-10-21	
+rust	top	74	rustversion	1.0.23	2026-07-07	
+rust	top	75	http-body	1.1.0	2026-07-13	
+rust	top	76	generic-array	1.4.5	2026-08-13	
+rust	top	77	ryu	1.0.23	2026-02-08	
+rust	top	78	toml_edit	0.25.22+spec-1.1.0	2026-12-17	
+rust	top	79	hyper	1.13.1	2026-12-07	
+rust	top	80	parking_lot	0.13.0	2026-10-21	
+rust	top	81	tinystr	0.8.5	2026-10-22	
+rust	top	82	lock_api	0.5.0	2026-10-21	
+rust	top	83	zerovec	0.11.9	2026-10-22	
+rust	top	84	untrusted	0.9.0	2021-07-13	
+rust	top	85	icu_provider	2.4.0	2026-10-22	
+rust	top	86	yoke	0.8.4	2026-10-22	
+rust	top	87	yoke-derive	0.8.4	2026-09-30	
+rust	top	88	rustls	0.23.49	2026-12-18	
+rust	top	89	tracing	0.1.45	2026-12-14	
+rust	top	90	tracing-core	0.1.37	2026-12-11	
+rust	top	91	icu_collections	2.4.0	2026-10-22	
+rust	top	92	zerovec-derive	0.11.7	2026-10-22	
+rust	top	93	futures-channel	0.3.34	2026-11-02	
+rust	top	94	crossbeam-utils	0.8.23	2026-09-05	
+rust	top	95	icu_properties_data	2.4.0	2026-10-22	
+rust	top	96	icu_properties	2.4.0	2026-10-22	
+rust	top	97	futures-sink	0.3.34	2026-11-02	
+rust	top	98	litemap	0.8.3	2026-08-13	
+rust	top	99	writeable	0.6.4	2026-08-13	
+rust	top	100	displaydoc	0.2.7	2026-07-28	
+rust	top	101	scopeguard	1.2.0	2023-07-17	
+rust	top	102	icu_normalizer	2.4.0	2026-10-22	
+rust	top	103	icu_normalizer_data	2.4.0	2026-10-22	
+rust	top	104	rustls-webpki	0.103.17	2026-11-29	
+rust	top	105	zeroize	1.9.2	2026-11-17	
+rust	top	106	idna	1.1.0	2025-08-21	
+rust	top	107	stable_deref_trait	1.2.1	2025-10-09	
+rust	top	108	zerofrom-derive	0.1.8	2026-09-15	
+rust	top	109	url	2.5.9	2026-11-20	
+rust	top	110	strsim	0.11.1	2024-04-02	
+rust	top	111	form_urlencoded	1.2.3	2026-11-20	
+rust	top	112	clap	4.6.10	2026-11-24	
+rust	top	113	pkg-config	0.3.34	2026-11-10	
+rust	top	114	lazy_static	1.5.1	2026-10-01	
+rust	top	115	zerofrom	0.1.8	2026-05-12	
+rust	top	116	const-oid	0.10.3	2026-11-10	
+rust	top	117	windows_x86_64_msvc	0.53.1	2025-10-06	
+rust	top	118	windows-targets	0.53.5	2025-10-06	
+rust	top	119	icu_locale_core	2.4.0	2026-10-22	
+rust	top	120	reqwest	0.13.5	2026-09-08	
+rust	top	121	uuid	1.29.3	2026-11-17	
+rust	top	122	darling_core	0.24.1	2026-08-20	
+rust	top	123	darling	0.24.1	2026-08-20	
+rust	top	124	darling_macro	0.24.1	2026-08-20	
+rust	top	125	futures-io	0.3.34	2026-11-02	
+rust	top	126	idna_adapter	1.2.2	2026-04-27	
+rust	top	127	zerotrie	0.2.5	2026-08-13	
+rust	top	128	potential_utf	0.1.6	2026-08-13	
+rust	top	129	crc32fast	1.5.6	2026-11-24	
+rust	top	130	tokio-macros	2.7.2	2026-07-29	
+rust	top	131	webpki-roots	1.0.12	2026-11-10	
+rust	top	132	serde_spanned	1.1.3	2026-11-06	
+rust	top	133	tempfile	3.27.0	2026-03-11	
+rust	top	134	windows_x86_64_gnu	0.53.1	2025-10-06	
+rust	top	135	phf_shared	0.14.0	2026-06-21	
+rust	top	136	utf8_iter	1.1.0	2026-10-29	
+rust	top	137	windows_aarch64_msvc	0.53.1	2025-10-06	
+rust	top	138	tinyvec	1.13.3	2026-09-13	
+rust	top	139	windows_i686_msvc	0.53.1	2025-10-06	
+rust	top	140	windows_i686_gnu	0.53.1	2025-10-06	
+rust	top	141	subtle	2.6.1	2024-06-24	
+rust	top	142	schemars	1.2.3	2026-10-12	
+rust	top	143	nix	0.32.0	2026-11-17	
+rust	top	144	httparse	1.10.1	2025-03-03	
+rust	top	145	cfg_aliases	0.2.2	2026-07-16	
+rust	top	146	windows_x86_64_gnullvm	0.53.1	2025-10-06	
+rust	top	147	windows_aarch64_gnullvm	0.53.1	2025-10-06	
+rust	top	148	phf	0.14.0	2026-06-21	
+rust	top	149	ppv-lite86	0.2.21	2025-03-09	
+rust	top	150	hmac	0.13.0	2026-03-29	
+rust	top	151	tracing-attributes	0.1.32	2026-12-11	
+rust	top	152	futures-macro	0.3.34	2026-11-02	
+rust	top	153	time	0.3.55	2026-08-01	
+rust	top	154	tower	0.5.3	2026-01-12	
+rust	top	155	clap_lex	1.1.2	2026-11-16	
+rust	top	156	rustls-pki-types	1.16.0	2026-11-10	
+rust	top	157	flate2	1.1.11	2026-11-06	
+rust	top	158	tokio-util	0.7.20	2026-10-09	
+rust	top	159	clap_builder	4.6.10	2026-11-24	
+rust	top	160	tokio-rustls	0.26.6	2026-09-28	
+rust	top	161	nom	8.0.0	2025-01-26	
+rust	top	162	ring	0.17.14	2025-03-11	
+rust	top	163	anstyle	1.0.15	2026-12-02	
+rust	top	164	chrono	0.4.46	2026-12-10	
+rust	top	165	sha1	0.11.0	2026-07-10	
+rust	top	166	signal-hook-registry	1.4.9	2026-12-05	
+rust	top	167	rustc_version	0.4.1	2024-08-28	
+rust	top	168	r-efi	7.2.0	2026-11-13	
+rust	top	169	fnv	1.0.7	2020-05-14	
+rust	top	170	chacha20	0.10.2	2026-08-27	
+rust	top	171	num-bigint	0.5.1	2026-07-05	
+rust	top	172	sync_wrapper	1.0.3	2026-12-05	
+rust	top	173	unicode-width	0.2.3	2026-10-28	
+rust	top	174	zerocopy-derive	0.8.66	2026-11-25	
+rust	top	175	num-integer	0.1.47	2026-08-12	
+rust	top	176	adler2	2.0.1	2025-06-09	
+rust	top	177	atomic-waker	1.1.2	2023-09-25	
+rust	top	178	hyper-util	0.1.22	2026-12-09	
+rust	top	179	tower-http	0.7.1	2026-08-31	
+rust	top	180	time-core	0.1.9	2026-06-30	
+rust	top	181	http-body-util	0.1.5	2026-08-12	
+rust	top	182	deranged	0.5.9	2026-10-13	
+rust	top	183	hyper-rustls	0.27.11	2026-12-15	
+rust	top	184	tower-service	0.3.3	2024-08-13	
+rust	top	185	num-conv	0.2.2	2026-05-18	
+rust	top	186	bit-vec	0.10.2	2026-11-10	
+rust	top	187	futures-executor	0.3.34	2026-11-02	
+rust	top	188	time-macros	0.2.32	2026-07-20	
+rust	top	189	h2	0.4.21	2026-11-24	
+rust	top	190	powerfmt	0.2.1	2026-10-05	
+rust	top	191	want	0.3.2	2026-10-05	
+rust	top	192	simd-adler32	0.3.10	2026-07-14	
+rust	top	193	clap_derive	4.6.9	2026-11-20	
+rust	top	194	ipnet	2.12.3	2026-11-29	
+rust	top	195	hex	0.4.3	2021-03-03	
+rust	top	196	tower-layer	0.3.3	2024-08-13	
+rust	top	197	async-trait	0.1.92	2026-08-08	
+rust	top	198	anstream	1.0.1	2026-12-02	
+rust	top	199	anstyle-parse	1.0.1	2026-12-02	
+rust	top	200	try-lock	0.2.5	2023-12-07	
+rust	top	201	byteorder	1.5.1	2026-12-01	
+rust	top	202	crossbeam-epoch	0.9.21	2026-09-05	
+rust	top	203	walkdir	3.1.1	2026-12-12	
+rust	top	204	iana-time-zone	0.1.65	2026-01-28	
+rust	top	205	bumpalo	3.20.4	2026-11-13	
+rust	top	206	siphasher	1.0.5	2026-12-10	
+rust	top	207	colorchoice	1.0.6	2026-12-02	
+rust	top	208	toml_parser	1.1.7+spec-1.1.0	2026-11-25	
+rust	top	209	mime	0.3.18	2026-11-05	
+rust	top	210	spin	0.12.3	2026-08-17	
+rust	top	211	futures	0.3.34	2026-11-02	
+rust	top	212	anstyle-query	1.1.6	2026-12-02	
+rust	top	213	same-file	1.0.6	2020-01-11	
+rust	top	214	jobserver	0.1.36	2026-12-16	
+rust	top	215	windows-link	0.101.0	2026-11-30	
+rust	top	216	thread_local	1.1.10	2026-07-10	
+rust	top	217	openssl-probe	0.2.2	2026-10-26	
+rust	top	218	utf8parse	0.2.2	2024-06-08	
+rust	top	219	httpdate	1.0.4	2026-12-14	
+rust	top	220	is_terminal_polyfill	1.70.2	2025-10-21	
+rust	top	221	tracing-subscriber	0.3.24	2026-12-14	
+rust	top	222	ahash	0.8.17	2026-12-10	
+rust	top	223	strum_macros	0.28.0	2026-02-22	
+rust	top	224	portable-atomic	1.15.0	2026-08-09	
+rust	top	225	crossbeam-deque	0.8.8	2026-09-05	
+rust	top	226	allocator-api2	0.4.0	2026-11-26	
+rust	top	227	serde_urlencoded	0.7.1	2022-01-17	
+rust	top	228	strum	0.28.0	2026-02-22	
+rust	top	229	rustls-native-certs	0.8.5	2026-10-13	
+rust	top	230	arrayvec	0.7.9	2026-11-28	
+rust	top	231	bit-set	0.11.1	2026-07-10	
+rust	top	232	unicode-segmentation	1.14.0	2026-12-08	
+rust	top	233	redox_syscall	0.10.0	2026-11-21	
+rust	top	234	wasi	0.14.7+wasi-0.2.4	2025-09-15	
+rust	top	235	quick-xml	0.43.0	2026-12-20	
+rust	top	236	libm	0.2.16	2026-03-17	
+rust	top	237	sharded-slab	0.1.7	2023-10-04	
+rust	top	238	wasm-bindgen	0.2.130	2026-10-30	
+rust	top	239	wasm-bindgen-macro-support	0.2.130	2026-10-30	
+rust	top	240	wasm-bindgen-shared	0.2.130	2026-10-30	
+rust	top	241	wasm-bindgen-macro	0.2.130	2026-10-30	
+rust	top	242	proc-macro-crate	3.5.0	2026-03-04	
+rust	top	243	der	0.8.3	2026-10-25	
+rust	top	244	windows_i686_gnullvm	0.53.1	2025-10-06	
+rust	top	245	hybrid-array	0.4.16	2026-12-09	
+rust	top	246	nu-ansi-term	0.50.3	2025-10-10	
+rust	top	247	phf_generator	0.14.0	2026-06-21	
+rust	top	248	vcpkg	0.2.15	2021-06-19	
+rust	top	249	glob	0.3.4	2026-10-08	
+rust	top	250	matchit	0.9.2	2026-04-08	
+rust	top	251	prost	0.14.6	2026-11-12	
+rust	top	252	axum	0.8.9	2026-04-14	
+rust	top	253	js-sys	0.3.107	2026-10-30	
+rust	top	254	axum-core	0.5.6	2025-12-27	
+rust	top	255	zlib-rs	0.6.10	2026-12-15	
+rust	top	256	windows-core	0.101.0	2026-11-30	
+rust	top	257	convert_case	0.12.0	2026-08-27	
+rust	top	258	tracing-log	0.2.0	2023-10-25	
+rust	top	259	rayon	1.12.0	2026-04-14	
+rust	top	260	signature	3.0.0	2026-05-02	
+rust	top	261	prost-derive	0.14.6	2026-11-12	
+rust	top	262	windows-result	0.101.0	2026-11-30	
+rust	top	263	libloading	0.9.1	2026-11-13	
+rust	top	264	rayon-core	1.13.0	2025-08-12	
+rust	top	265	data-encoding	2.11.1	2026-08-03	
+rust	top	266	encoding_rs	0.8.44	2026-10-30	
+rust	top	267	matchers	0.2.0	2024-07-01	
+rust	top	268	unicode-normalization	0.1.26	2026-10-16	
+rust	top	269	quinn-udp	0.6.3	2026-09-30	
+rust	top	270	quinn-proto	0.11.19	2026-09-30	
+rust	top	271	ident_case	1.0.1	2019-03-18	
+rust	top	272	cipher	0.5.3	2026-12-21	
+rust	top	273	md-5	0.11.0	2026-03-27	
+rust	top	274	prettyplease	0.3.0	2026-07-18	
+rust	top	275	spki	0.8.1	2026-10-05	
+rust	top	276	tokio-stream	0.1.19	2026-07-22	
+rust	top	277	quinn	0.11.12	2026-09-14	
+rust	top	278	crossbeam-channel	0.5.17	2026-09-05	
+rust	top	279	half	2.7.1	2025-10-14	
+rust	top	280	minimal-lexical	0.2.1	2021-10-04	
+rust	top	281	core-foundation	0.10.1	2025-05-26	
+rust	top	282	windows-strings	0.101.0	2026-11-30	
+rust	top	283	hashlink	0.12.3	2026-12-09	
+rust	top	284	event-listener	5.4.2	2026-07-27	
+rust	top	285	derive_more	2.1.1	2025-12-22	
+rust	top	286	static_assertions	1.1.0	2019-11-03	
+rust	top	287	lru-slab	0.1.3	2026-09-13	
+rust	top	288	inout	0.2.6	2026-11-07	
+rust	top	289	fixedbitset	0.5.9	2026-11-08	
+rust	top	290	ref-cast	1.0.27	2026-08-19	
+rust	top	291	ref-cast-impl	1.0.27	2026-08-19	
+rust	top	292	base64ct	1.8.3	2026-01-12	
+rust	top	293	bytemuck	1.25.2	2026-07-19	
+rust	top	294	object	0.41.1	2026-12-08	
+rust	top	295	toml_writer	1.2.0+spec-1.1.0	2026-11-04	
+rust	top	296	jiff	1.1.1	2026-12-09	
+rust	top	297	dunce	1.0.5	2024-08-04	
+rust	top	298	dyn-clone	1.0.20	2025-07-27	
+rust	top	299	memoffset	0.9.1	2024-03-26	
+rust	top	300	pin-project-internal	1.2.0	2026-11-19	
+rust	top	301	pin-project	1.2.0	2026-11-19	
+rust	top	302	wit-bindgen	0.64.1	2026-12-11	
+rust	top	303	petgraph	0.8.3	2025-09-30	
+rust	top	304	pkcs8	0.11.0	2026-04-27	
+rust	top	305	windows-implement	0.101.0	2026-11-30	
+rust	top	306	unicase	2.10.0	2026-10-05	
+rust	top	307	windows-interface	0.101.0	2026-11-30	
+rust	top	308	aes	0.9.4	2026-11-02	
+rust	top	309	serde_path_to_error	0.1.20	2025-09-15	
+rust	top	310	ordered-float	5.5.1	2026-10-25	
+rust	top	311	cmake	0.1.58	2026-10-08	
+rust	top	312	simdutf8	0.1.5	2024-09-22	
+rust	top	313	tinyvec_macros	0.1.1	2023-02-02	
+rust	top	314	quick-error	2.0.1	2021-05-07	
+rust	top	315	zstd-safe	8.4.0	2026-11-24	
+rust	top	316	unicode-xid	0.2.6	2024-09-19	
+rust	top	317	rand_pcg	0.10.3	2026-11-18	
+rust	top	318	num-complex	0.4.6	2025-01-25	
+rust	top	319	parking	2.2.1	2024-09-07	
+rust	top	320	core-foundation-sys	0.8.7	2024-08-11	
+rust	top	321	lru	0.19.2	2026-11-23	
+rust	top	322	zstd	0.14.5	2026-11-24	
+rust	top	323	winapi-util	0.1.11	2025-09-07	
+rust	top	324	tungstenite	0.30.0	2026-07-11	
+rust	top	325	derive_more-impl	2.1.1	2025-12-22	
+rust	top	326	hkdf	0.13.0	2026-03-30	
+rust	top	327	phf_macros	0.14.0	2026-06-21	
+rust	top	328	web-sys	0.3.107	2026-10-30	
+rust	top	329	web-time	1.1.0	2024-03-01	
+rust	top	330	pem-rfc7468	1.0.0	2025-11-08	
+rust	top	331	aws-lc-sys	0.48.0	2026-12-12	
+rust	top	332	bstr	1.14.0	2026-11-18	
+rust	top	333	paste	1.0.15	2024-05-07	
+rust	top	334	pem	4.0.1	2026-12-14	
+rust	top	335	zeroize_derive	1.5.0	2026-06-12	
+rust	top	336	aws-lc-rs	1.20.0	2026-12-12	
+rust	top	337	num-iter	0.1.46	2026-07-07	
+rust	top	338	png	0.18.1	2026-02-14	
+rust	top	339	prost-types	0.14.6	2026-11-12	
+rust	top	340	crunchy	0.2.4	2025-06-25	
+rust	top	341	fs_extra	1.3.0	2023-02-03	
+rust	top	342	memmap2	0.9.12	2026-10-21	
+rust	top	343	libsqlite3-sys	0.41.0	2026-12-10	
+rust	top	344	arc-swap	1.9.5	2026-11-09	
+rust	top	345	rustls-platform-verifier	0.7.1	2026-09-24	
+rust	top	346	num-rational	0.4.2	2025-01-25	
+rust	top	347	ctutils	0.4.9	2026-12-06	
+rust	top	348	fallible-iterator	0.3.0	2023-05-22	
+rust	top	349	target-lexicon	0.13.6	2026-11-13	
+rust	top	350	tokio-tungstenite	0.30.0	2026-07-11	
+rust	top	351	winapi	0.3.9	2020-06-26	
+rust	top	352	filetime	0.2.30	2026-11-16	
+rust	top	353	crossbeam-queue	0.3.14	2026-09-05	
+rust	top	354	wasm-bindgen-futures	0.4.80	2026-10-30	
+rust	top	355	wasip2	2.0.2+wasi-0.2.12	2026-12-03	
+rust	top	356	unicode-bidi	0.3.18	2024-12-16	
+rust	top	357	zstd-sys	2.2.0+zstd.1.6.0	2026-11-24	
+rust	top	358	cmov	0.5.4	2026-05-28	
+rust	top	359	fancy-regex	0.22.0	2026-12-21	
+rust	top	360	security-framework	3.7.0	2026-02-20	
+rust	top	361	curve25519-dalek	5.1.0	2026-11-29	
+rust	top	362	windows	0.101.0	2026-11-30	
+rust	top	363	schemars_derive	1.2.3	2026-10-12	
+rust	top	364	phf_codegen	0.14.0	2026-06-21	
+rust	top	365	serde_derive_internals	0.30.0	2026-07-25	
+rust	top	366	jiff-core	1.1.1	2026-12-09	
+rust	top	367	foreign-types	0.5.0	2019-10-13	
+rust	top	368	foreign-types-shared	0.3.1	2022-03-21	
+rust	top	369	num_cpus	1.17.0	2025-05-30	
+rust	top	370	dirs	7.0.0	2026-09-05	
+rust	top	371	dirs-sys	0.5.0	2025-01-11	
+rust	top	372	gimli	0.34.1	2026-12-11	
+rust	top	373	serde_with	3.25.0	2026-11-19	
+rust	top	374	constant_time_eq	0.6.2	2026-11-25	
+rust	top	375	jni-sys	0.4.1	2026-03-22	
+rust	top	376	android_system_properties	0.1.7	2026-12-02	
+rust	top	377	tonic	0.14.11	2026-12-16	
+rust	top	378	aead	0.6.1	2026-06-17	
+rust	top	379	serde_with_macros	3.25.0	2026-11-19	
+rust	top	380	rustc-demangle	0.1.28	2026-10-11	
+rust	top	381	zip	9.10.0	2026-12-18	
+rust	top	382	brotli-decompressor	6.4.2	2026-12-04	
+rust	top	383	universal-hash	0.6.1	2026-02-27	
+rust	top	384	hermit-abi	0.5.3	2026-08-31	
+rust	top	385	combine	4.6.10	2026-12-08	
+rust	top	386	base16ct	1.0.0	2026-01-03	
+rust	top	387	bindgen	0.73.2	2026-11-12	
+rust	top	388	home	0.5.12	2026-11-10	
+rust	top	389	dashmap	6.2.1	2026-05-17	
+rust	top	390	winapi-x86_64-pc-windows-gnu	0.4.0	2018-01-18	
+rust	top	391	crypto-bigint	0.7.12	2026-12-07	
+rust	top	392	winapi-i686-pc-windows-gnu	0.4.0	2018-01-18	
+rust	top	393	unicode-properties	0.1.5	2026-10-31	
+rust	top	394	anstyle-wincon	3.0.12	2026-12-02	
+rust	top	395	iana-time-zone-haiku	0.1.2	2023-05-12	
+rust	top	396	event-listener-strategy	0.5.4	2025-03-27	
+rust	top	397	concurrent-queue	2.5.0	2024-04-26	
+rust	top	398	fdeflate	0.3.7	2024-12-06	
+rust	top	399	serde_repr	0.1.21	2026-07-18	
+rust	top	400	ff	0.14.0	2026-05-30	
+rust	top	401	security-framework-sys	2.17.0	2026-02-20	
+rust	top	402	wasmparser	0.264.0	2026-12-02	
+rust	top	403	mime_guess	2.0.5	2024-06-29	
+rust	top	404	alloc-stdlib	0.3.0	2026-06-14	
+rust	top	405	group	0.14.0	2026-06-01	
+rust	top	406	alloc-no-stdlib	3.0.0	2026-06-14	
+rust	top	407	brotli	9.1.6	2026-12-16	
+rust	top	408	sec1	0.8.1	2026-03-31	
+rust	top	409	elliptic-curve	0.14.3	2026-10-25	
+rust	top	410	termcolor	1.4.1	2024-01-10	
+rust	top	411	embedded-io	0.7.1	2025-10-01	
+rust	top	412	pin-utils	0.1.1	2026-10-01	
+rust	top	413	console	0.16.8	2026-12-07	
+rust	top	414	prost-build	0.14.6	2026-11-12	
+rust	top	415	schannel	0.1.31	2026-12-08	
+rust	top	416	jiff-static	1.1.1	2026-12-09	
+rust	top	417	rand_xorshift	0.5.0	2026-11-18	
+rust	top	418	addr2line	0.27.1	2026-08-01	
+rust	top	419	tracing-serde	0.2.1	2026-12-15	
+rust	top	420	num	0.4.3	2025-01-25	
+rust	top	421	ecdsa	0.17.1	2026-12-09	
+rust	top	422	ctr	0.10.1	2026-05-20	
+rust	top	423	defmt	1.2.0	2026-10-15	
+rust	top	424	ed25519	3.0.0	2026-05-03	
+rust	top	425	whoami	2.1.3	2026-08-11	
+rust	top	426	ed25519-dalek	3.0.0	2026-07-06	
+rust	top	427	rfc6979	0.6.0	2026-06-30	
+rust	top	428	env_logger	0.11.13	2026-12-09	
+rust	top	429	crc	3.4.0	2025-11-26	
+rust	top	430	ureq	3.6.0	2026-12-05	
+rust	top	431	crc-catalog	2.5.0	2026-04-24	
+rust	top	432	openssl-sys	0.9.119	2026-12-19	
+rust	top	433	jni	0.22.5	2026-12-15	
+rust	top	434	async-lock	3.5.0	2026-11-02	
+rust	top	435	once_cell_polyfill	1.70.2	2025-10-21	
+rust	top	436	image	0.25.10	2026-03-10	
+rust	top	437	hyper-timeout	0.5.2	2024-11-03	
+rust	top	438	valuable	0.1.1	2025-01-17	
+rust	top	439	curve25519-dalek-derive	0.1.1	2023-10-31	
+rust	top	440	polyval	0.7.3	2026-07-17	
+rust	top	441	stringprep	0.1.5	2024-05-25	
+rust	top	442	async-stream	0.3.6	2024-10-01	
+rust	top	443	async-stream-impl	0.3.6	2024-10-01	
+rust	top	444	opentelemetry	0.33.1	2026-10-09	
+rust	top	445	outref	0.5.2	2025-01-15	
+rust	top	446	option-ext	0.2.0	2023-01-11	
+rust	top	447	async-channel	2.5.0	2025-07-06	
+rust	top	448	camino	1.2.6	2026-09-15	
+rust	top	449	vsimd	0.8.0	2022-12-28	
+rust	top	450	unsafe-libyaml	0.2.11	2024-03-17	
+rust	top	451	pastey	0.2.3	2026-05-20	
+rust	top	452	opaque-debug	0.4.0	2026-02-06	
+rust	top	453	serde_yaml	0.9.34+deprecated	2024-03-25	
+rust	top	454	pest	2.9.7	2026-11-24	
+rust	top	455	ghash	0.6.0	2026-02-28	
+rust	top	456	ciborium-ll	0.2.2	2024-01-24	
+rust	top	457	ciborium-io	0.2.2	2024-01-24	
+rust	top	458	ciborium	0.2.2	2024-01-24	
+rust	top	459	aes-gcm	0.11.1	2026-08-21	
+rust	top	460	flume	0.12.0	2025-12-08	
+rust	top	461	bs58	0.5.1	2024-03-19	
+rust	top	462	proptest	1.12.0	2026-10-10	
+rust	top	463	compact_str	0.10.0	2026-07-13	
+rust	top	464	tar	0.4.47	2026-12-14	
+rust	top	465	defmt-macros	1.2.0	2026-10-15	
+rust	top	466	ucd-trie	0.1.8	2026-11-18	
+rust	top	467	defmt-parser	1.1.0	2026-10-15	
+rust	top	468	p256	0.14.0	2026-07-03	
+rust	top	469	openssl	0.10.83	2026-12-19	
+rust	top	470	opentelemetry_sdk	0.33.1	2026-10-09	
+rust	top	471	litrs	1.1.0	2026-11-24	
+rust	top	472	unarray	0.1.4	2022-11-30	
+rust	top	473	clang-sys	1.9.1	2026-07-29	
+rust	top	474	new_debug_unreachable	1.0.6	2024-03-15	
+rust	top	475	criterion-plot	0.8.2	2026-02-04	
+rust	top	476	which	8.0.7	2026-12-04	
+rust	top	477	borsh	1.9.0	2026-12-07	
+rust	top	478	xattr	1.7.0	2026-10-28	
+rust	top	479	urlencoding	2.1.3	2023-07-21	
+rust	top	480	futures-lite	2.7.0	2026-12-02	
+rust	top	481	cast	0.3.0	2021-09-04	
+rust	top	482	primeorder	0.14.0	2026-07-03	
+rust	top	483	byteorder-lite	0.1.0	2024-04-07	
+rust	top	484	portable-atomic-util	0.2.8	2026-09-04	
+rust	top	485	zune-core	0.5.5	2026-12-15	
+rust	top	486	rustls-pemfile	2.2.0	2024-09-30	
+rust	top	487	globset	0.4.22	2026-11-22	
+rust	top	488	twox-hash	2.1.5	2026-10-04	
+rust	top	489	atoi	3.1.1	2026-10-16	
+rust	top	490	bincode	3.0.0	2025-12-16	
+rust	top	491	cexpr	0.6.0	2021-10-11	
+rust	top	492	zune-jpeg	0.5.17	2026-12-16	
+rust	top	493	document-features	0.2.12	2025-10-24	
+rust	top	494	async-compression	0.4.54	2026-11-24	
+rust	top	495	criterion	0.8.2	2026-02-04	
+rust	top	496	oorandom	11.1.5	2025-03-07	
+rust	top	497	signal-hook	0.4.6	2026-10-31	
+rust	top	498	block-padding	0.4.2	2026-02-06	
+rust	top	499	sha1_smol	1.0.1	2024-07-21	
+rust	top	500	moxcms	0.9.3	2026-12-11	
+rust	below	540	castaway	0.2.4	2025-07-12	
+rust	below	550	pyo3	0.30.1	2026-10-14	
+rust	below	625	xxhash-rust	0.8.21	2026-11-15	
+rust	below	672	smol_str	0.3.7	2026-10-20	
+rust	below	679	email_address	0.3.1	2026-12-18	
+rust	below	680	winreg	0.56.0	2026-03-14	
+rust	below	708	unicode-general-category	1.1.0	2025-09-16	
+rust	below	720	terminal_size	0.4.4	2026-03-23	
+rust	below	773	predicates	3.1.4	2026-02-11	
+rust	below	793	predicates-tree	1.0.13	2026-02-11	
+rust	below	801	rawpointer	0.2.1	2019-09-12	
+rust	below	867	serial_test_derive	4.0.1	2026-07-25	
+rust	below	895	page_size	0.6.0	2023-08-03	
+rust	below	898	sct	0.7.1	2023-10-24	
+rust	below	920	aws-sdk-sso	1.126.0	2026-12-14	
+rust	below	1076	eyre	0.6.14	2026-08-11	
+rust	below	1142	tracing-futures	0.2.5	2021-02-16	
+rust	below	1168	include_dir	0.7.4	2024-06-17	
+rust	below	1178	urlpattern	0.6.0	2026-02-12	
+rust	below	1225	tauri-winres	0.3.7	2026-10-19	
+rust	below	1229	sdd	4.10.5	2026-12-14	
+rust	below	1244	wayland-cursor	0.31.14	2026-03-31	
+rust	below	1262	dlopen2	0.9.0	2026-07-26	
+rust	below	1279	ratatui-widgets	0.3.2	2026-06-19	
+rust	below	1294	num-modular	0.7.0	2026-10-13	
+rust	below	1299	symbolic-demangle	13.9.0	2026-12-18	
+rust	below	1301	ansi_term	0.12.1	2019-09-02	
+rust	below	1334	process-wrap	11.1.0	2026-12-09	
+rust	below	1360	eventsource-stream	0.2.3	2022-02-17	
+rust	below	1428	doc-comment	0.3.4	2025-10-24	
+rust	below	1436	libappindicator	0.10.0	2026-11-19	
+rust	below	1475	uint	0.10.2	2026-10-02	
+rust	below	1531	gix-tempfile	27.0.0	2026-11-22	
+rust	below	1532	webview2-com	0.39.1	2026-03-11	
+rust	below	1666	objc2-exception-helper	0.1.1	2025-01-22	
+rust	below	1694	strck	1.0.0	2024-10-14	
+rust	below	1777	impl-trait-for-tuples	0.2.3	2024-11-21	
+rust	below	1869	quote-use	0.9.0	2026-09-12	
+rust	below	1913	egui-winit	0.38.1	2026-12-15	
+rust	below	1920	embedded-hal	1.0.0	2024-01-09	
+rust	below	1933	diesel_table_macro_syntax	0.4.0	2026-11-13	
+rust	below	1978	vergen	10.1.0	2026-11-25	
+rust	below	2035	alloy-primitives	1.8.1	2026-12-15	
+rust	below	2063	wasmi_core	2.0.6	2026-12-11	
+rust	below	2064	askama_macros	0.16.1	2026-09-04	
+rust	below	2124	pretty	0.12.5	2025-09-26	
+rust	below	2137	oxc_ecmascript	0.164.0	2026-12-21	
+rust	below	2150	prost-wkt	0.7.2	2026-08-23	
+rust	below	2186	string-interner	0.20.0	2026-04-30	
+rust	below	2253	buf_redux	0.8.4	2019-07-31	
+rust	below	2306	ark-bn254	0.6.0	2026-04-26	
+rust	below	2318	htmlescape	0.3.1	2017-04-02	
+rust	below	2322	symphonia-codec-aac	0.6.1	2026-08-13	
+rust	below	2374	dashu-base	0.6.2	2026-12-06	
+rust	below	2407	fastdivide	0.4.2	2024-11-01	
+rust	below	2424	hayro-cmap	0.1.2	2026-12-07	
+rust	below	2595	datafusion-datasource-parquet	56.0.0	2026-11-24	
+rust	below	2645	i18n-config	0.4.8	2025-07-09	
+rust	below	2673	trust-dns-resolver	0.23.2	2023-10-23	
+rust	below	2674	objc2-avf-audio	0.3.2	2025-10-04	
+rust	below	2681	gix-parallel	0.50.2	2026-11-22	
+rust	below	2691	schemafy_core	0.6.0	2021-10-06	
+rust	below	2697	temporalio-common	1.4.0	2026-12-07	
+rust	below	2699	temporalio-client	1.4.0	2026-12-07	
+rust	below	2720	rustpython-ast	0.4.0	2024-08-06	
+rust	below	2725	im	15.1.0	2022-04-29	
+rust	below	2738	mongodb	3.11.0	2026-12-10	
+rust	below	2742	clap-cargo	0.19.1	2026-11-11	
+rust	below	2757	fast_chemail	0.9.6	2019-02-15	
+rust	below	2781	wasmtime-internal-winch	52.0.0	2026-12-21	
+rust	below	2822	base256emoji	1.0.2	2022-08-03	
+rust	below	2849	entities	1.0.1	2023-04-10	
+rust	below	2876	qrcodegen	1.8.0	2022-04-17	
+rust	below	2926	auditable-info	0.10.1	2026-09-02	
+rust	below	2956	aws-sdk-ssm	1.143.0	2026-12-14	
+rust	below	2984	unreachable	1.0.0	2017-05-09	
+rust	below	2987	refinery	0.10.0	2026-10-02	
+rust	below	3020	verus_builtin_macros	0.0.0-2026-12-20-0236	2026-12-20	
+rust	below	3039	fixed	1.31.0	2026-03-20	
+rust	below	3053	reqwest_mock	0.7.0	2020-05-14	
+rust	below	3055	libz-ng-sys	1.1.33	2026-11-10	
+rust	below	3061	earcutr	0.5.0	2025-05-29	
+rust	below	3067	rustify_derive	0.5.5	2026-03-17	
+rust	below	3082	fallible_collections	0.5.2	2026-06-05	
+rust	below	3098	deno_error	0.7.3	2025-12-09	
+rust	below	3121	async_cell	0.2.3	2025-07-10	
+rust	below	3146	temporalio-macros	1.4.0	2026-12-07	
+rust	below	3158	mlua	0.12.3	2026-11-22	
+rust	below	3167	octocrab	0.55.6	2026-12-18	
+rust	below	3269	genawaiter	0.99.1	2020-03-09	
+rust	below	3285	dial9-macro	0.5.3	2026-12-08	
+rust	below	3311	tree-sitter-swift	0.7.4	2026-10-04	
+rust	below	3332	iroh-dns	1.7.0	2026-12-10	
+rust	below	3350	agent-client-protocol	5.9.0	2026-12-11	
+rust	below	3363	vhost	0.18.1	2026-11-13	
+rust	below	3391	abscissa_derive	0.9.0	2025-11-06	
+rust	below	3413	normalize-path	0.2.3	2026-11-21	
+rust	below	3417	gix-archive	0.40.0	2026-11-22	
+rust	below	3472	text_lines	0.7.1	2026-12-10	
+rust	below	3481	minicbor-derive	0.19.5	2026-07-20	
+rust	below	3504	lance-index	15.0.0	2026-11-30	
+rust	below	3513	chromiumoxide_pdl	0.9.1	2026-02-25	
+rust	below	3550	tink-proto	0.3.0	2024-11-28	
+rust	below	3556	solana-borsh	3.0.2	2026-03-23	
+rust	below	3566	encase	0.13.0	2026-09-19	
+rust	below	3590	gilrs	0.11.2	2026-05-30	
+rust	below	3619	guardian	1.3.0	2025-02-08	
+rust	below	3624	thiserror-impl-no-std	2.0.2	2022-05-27	
+rust	below	3658	jieba-rs	0.12.1	2026-12-14	
+rust	below	3663	bitfields-impl	3.2.4	2026-11-10	
+rust	below	3668	recvmsg	1.0.0	2024-01-12	
+rust	below	3688	typed-index-collections	4.0.0	2026-12-03	
+rust	below	3720	tcp-stream	0.34.19	2026-11-23	
+rust	below	3730	tree-sitter-scala	0.26.15	2026-12-13	
+rust	below	3749	pack1	1.1.0	2026-05-04	
+rust	below	3872	windows-capture	2.0.1	2026-08-08	
+rust	below	3912	bevy_asset	0.20.1	2026-10-28	
+rust	below	3953	nutype_macros	0.8.1	2026-12-16	
+rust	below	3963	aristo-macros	0.8.4	2026-10-20	
+rust	below	3981	tower_governor	0.8.0	2025-08-14	
+rust	below	4006	compare	0.1.0	2016-08-11	
+rust	below	4033	cedarwood	0.6.2	2026-11-30	
+rust	below	4037	bevy_render_macros	0.20.1	2026-10-28	
+rust	below	4041	grep-cli	0.1.13	2026-11-22	
+rust	below	4063	embedded-hal-nb	1.0.0	2024-01-09	
+rust	below	4064	progenitor-impl	0.17.1	2026-12-05	
+rust	below	4072	libp2p-tls	0.7.0	2026-09-11	
+rust	below	4119	winres	0.1.12	2021-09-28	
+rust	below	4186	erasable	1.3.0	2025-01-17	
+rust	below	4200	serde_assert	0.8.0	2024-06-27	
+rust	below	4221	wasm_split_helpers	0.2.3	2026-06-28	
+rust	below	4235	any_ascii	0.3.3	2025-06-29	
+rust	below	4262	proc-macro-nested	0.1.7	2021-01-13	
+rust	below	4276	dircpy	0.3.21	2026-09-30	
+rust	below	4285	dimpl	0.9.0	2026-10-25	
+rust	below	4348	base58	0.2.0	2021-09-21	
+rust	below	4357	actix-multipart-derive	0.8.2	2026-11-08	
+rust	below	4358	bevy_mesh	0.20.1	2026-10-28	
+rust	below	4388	cf-rustracing	1.4.1	2026-10-09	
+rust	below	4410	measured-tokio	0.1.0	2026-10-26	
+rust	below	4441	wasmparser-nostd	0.100.2	2024-04-21	
+rust	below	4444	devise_core	0.5.0	2026-09-26	
+rust	below	4463	cee-scape	0.2.0	2023-09-28	
+rust	below	4486	solana-reward-info	9.0.0	2026-10-21	
+rust	below	4563	core-graphics-helmer-fork	0.24.0	2024-05-23	
+rust	below	4597	cucumber	0.23.0	2026-04-23	
+rust	below	4641	bolero-generator-derive	0.13.5	2026-09-28	
+rust	below	4691	dioxus-html	0.7.10	2026-11-27	
+rust	below	4693	solana-bn254	3.2.1	2026-01-14	
+rust	below	4712	tracelogging	1.2.4	2025-05-16	
+rust	below	4737	libxdo	0.6.0	2017-02-03	
+rust	below	4755	solana-rpc-client-api	4.5.1	2026-12-16	
+rust	below	4780	jxl-jbr	0.2.1	2025-08-17	
+rust	below	4788	spl-associated-token-account	8.0.0	2025-10-29	
+rust	below	4791	tauri-plugin-store	2.5.1	2026-11-10	
+rust	below	4819	solana-loader-v2-interface	3.1.0	2026-09-30	
+rust	below	4856	hash2curve	0.14.0	2026-06-24	
+rust	below	4887	grep	0.4.2	2026-11-22	
+rust	below	5015	bmrng	0.5.2	2021-08-24	
+rust	below	5026	neon	1.1.2	2026-10-02	
+rust	below	5069	hf-xet	1.8.2	2026-12-08	
+rust	below	5099	anstyle-progress	0.1.6	2026-11-07	
+rust	below	5157	lance-namespace-impls	15.0.0	2026-11-30	
+rust	below	5198	rustpython-ruff_python_parser	0.16.10	2026-10-07	
+rust	below	5232	arc-interner	0.7.0	2021-12-01	
+rust	below	5272	aws-nitro-enclaves-nsm-api	0.5.2	2026-07-08	
+rust	below	5275	video-levels	1.0.0	2024-04-25	
+rust	below	5276	dynamo-renderer	12.0.3	2026-12-21	
+rust	below	5318	rasn-ocsp	0.30.0	2026-11-02	
+rust	below	5331	uutils_term_grid	0.8.1	2026-10-23	
+rust	below	5379	wasi-common	46.0.3	2026-12-17	
+rust	below	5391	synoptic	3.0.2	2026-12-15	
+rust	below	5393	openraft-macros	0.10.2	2026-11-30	
+rust	below	5405	clearscreen	5.0.1	2026-12-09	
+rust	below	5432	zeromq	0.7.0	2026-10-27	
+rust	below	5448	stable-vec	0.4.3	2026-08-23	
+rust	below	5450	oxc_transformer_plugins	0.164.0	2026-12-21	
+rust	below	5507	dynamo-parsers	13.1.2	2026-12-21	
+rust	below	5535	smappservice-rs	0.1.3	2025-05-27	
+rust	below	5548	deku_derive	0.21.0	2026-12-07	
+rust	below	5575	turso	0.8.4	2026-12-14	
+rust	below	5592	venial	0.6.1	2025-02-01	
+rust	below	5639	passkey-client	0.6.1	2026-12-07	
+rust	below	5644	com	0.6.0	2021-10-25	
+rust	below	5648	solana-svm-measure	4.5.1	2026-12-16	
+rust	below	5650	xml-no-std	0.8.26	2025-05-08	
+rust	below	5665	aes-keywrap	0.9.2	2026-12-10	
+rust	below	5702	iced_core	0.14.0	2025-12-07	
+rust	below	5717	async-reactor-trait	3.1.1	2025-08-22	
+rust	below	5718	srcsrv	0.2.3	2025-03-07	
+rust	below	5728	always-assert	0.2.0	2024-01-23	
+rust	below	5758	ts_packetfilter_serde	0.7.1	2026-11-06	
+rust	below	5797	ts_hexdump	0.6.1	2026-09-18	
+rust	below	5800	selinux	0.7.2	2026-12-02	
+rust	below	5815	memchr-n	0.1.10	2026-10-21	
+rust	below	5869	cubek-reduce	0.3.1	2026-12-21	
+rust	below	5910	wasm-opt-sys	0.133.0	2026-11-21	
+rust	below	5940	custom_derive	0.1.7	2016-11-21	
+rust	below	5957	enum-display-derive	0.1.1	2021-02-27	
+rust	below	6065	solana-system-transaction	6.0.1	2026-10-28	
+rust	below	6069	restate-sdk	0.14.0	2026-12-16	
+rust	below	6076	oxrdf	0.3.6	2026-12-09	
+rust	below	6077	burn-tch	0.22.1	2026-10-20	
+rust	below	6089	fbinit_macros	0.2.0	2023-12-13	
+rust	below	6096	mlua_derive	0.12.2	2026-10-03	
+rust	below	6138	easy-ext	1.0.3	2026-03-03	
+rust	below	6166	litep2p	0.18.0	2026-12-04	
+rust	below	6214	audio-core	0.2.4	2026-11-28	
+rust	below	6265	libpulse-simple-sys	1.22.0	2025-03-03	
+rust	below	6304	iroh-tickets	1.0.0	2026-06-15	
+rust	below	6414	hidapi-rusb	1.3.3	2023-11-24	
+rust	below	6428	filesize	0.2.0	2020-03-19	
+rust	below	6444	rustcrypto-ff	0.14.0-rc.1	2026-03-31	
+rust	below	6479	ash-window	0.13.0	2024-04-01	
+rust	below	6483	swc_plugin_macro	3.0.0	2026-11-20	
+rust	below	6488	actix-ws	0.5.0	2026-12-20	
+rust	below	6497	browserslist-data	0.4.1	2026-11-26	
+rust	below	6585	tiberius-macros	0.1.0	2026-09-25	
+rust	below	6620	litesvm	0.18.4	2026-12-10	
+rust	below	6634	ucd-parse	0.1.14	2026-11-18	
+rust	below	6681	const-crc32-nostd	1.3.1	2024-02-26	
+rust	below	6688	sp-keystore	0.51.0	2026-12-18	
+rust	below	6760	cargo-credential-libsecret	0.5.11	2026-11-16	
+rust	below	6777	futures_codec	0.5.0	2026-02-06	
+rust	below	6791	hdf5-metno-derive	0.10.2	2026-12-17	
+rust	below	6849	tokio-core	0.1.18	2020-12-05	
+rust	below	6865	multihash-derive-impl	0.1.3	2026-04-27	
+rust	below	6921	async-walkdir	2.2.0	2026-09-28	
+rust	below	6945	deprecate-until	1.1.0	2026-12-16	
+rust	below	6950	diesel-derive-enum	2.1.0	2025-03-25	
+rust	below	6955	mundy	0.2.3	2026-04-30	
+rust	below	6957	eyeball	0.8.8	2024-06-22	
+rust	below	7042	neo-mime-parse	0.1.0	2021-04-27	
+rust	below	7051	libdd-trace-obfuscation	13.0.0	2026-12-15	
+rust	below	7063	precis-tools	0.1.10	2026-09-08	
+rust	below	7070	ra-ap-rustc_abi	0.192.0	2026-12-20	
+rust	below	7084	derive-deftly	1.18.0	2026-12-16	
+rust	below	7102	uiautomation_derive	0.7.11	2026-11-21	
+rust	below	7113	lazy_format	2.0.3	2023-11-29	
+rust	below	7157	zcash_note_encryption	0.5.1	2026-09-30	
+rust	below	7173	oxide-auth	0.6.1	2024-06-02	
+rust	below	7236	blobby	0.4.1	2026-11-07	
+rust	below	7260	livekit-net	0.2.1	2026-12-17	
+rust	below	7276	wasm-logger	0.2.0	2019-11-15	
+rust	below	7313	risc0-core	3.0.2	2026-07-17	
+rust	below	7342	cachemap2	0.3.0	2024-01-19	
+rust	below	7351	nono	0.84.0	2026-12-16	
+rust	below	7372	amplify	4.9.0	2026-12-20	
+rust	below	7413	openvino-sys	0.11.2	2026-11-24	
+rust	below	7466	tar-codec	0.0.22	2026-12-21	
+rust	below	7469	oxrdfio	0.2.8	2026-12-09	
+rust	below	7490	proconio	0.6.0	2026-07-14	
+rust	below	7501	ff_ce	0.14.3	2022-11-30	
+rust	below	7503	lax	0.18.1	2026-06-02	
+rust	below	7548	oxc-css-parser	0.0.29	2026-12-11	
+rust	below	7551	blade-macros	0.3.0	2024-08-28	
+rust	below	7570	kameo	0.22.2	2026-07-18	
+rust	below	7587	google-cloud-aiplatform-v1	1.20.0	2026-12-15	
+rust	below	7601	new_string_template	1.5.3	2024-08-02	
+rust	below	7609	blazesym-c	0.1.12	2026-12-16	
+rust	below	7615	cstr_core	0.2.6	2022-07-19	
+rust	below	7618	gix-encoding	0.1.0	2026-11-22	
+rust	below	7629	google-cloud-iam-credentials-v1	1.14.0	2026-12-15	
+rust	below	7645	swc_ecma_transforms_compat	60.0.3	2026-12-08	
+rust	below	7705	dot-structures	0.1.2	2025-04-24	
+rust	below	7716	risc0-zkvm	3.2.0	2026-12-15	
+rust	below	7729	ascent	0.8.1	2026-08-29	
+rust	below	7732	async-stripe-client-core	1.0.0-rc.10	2026-10-26	
+rust	below	7760	matext4cgmath	0.1.0	2022-04-19	
+rust	below	7905	planus-types	1.3.0	2026-01-25	
+rust	below	7916	qapi	0.15.0	2024-09-09	
+rust	below	7949	allsorts	0.17.0	2026-05-13	
+rust	below	7970	tzf-rs	2.3.1	2026-12-11	
+rust	below	7986	func_wrap	0.1.3	2020-11-23	
+rust	below	8021	swc_ecma_compat_es2022	56.0.3	2026-12-08	
+rust	below	8045	chalk-solve	0.104.0	2026-10-12	
+rust	below	8059	unsize	1.1.0	2021-04-15	
+rust	below	8072	solana-precompiles	2.2.2	2025-05-16	
+rust	below	8164	hdf5-metno-src	0.10.6	2026-12-17	
+rust	below	8166	lingua-mongolian-language-model	1.3.0	2026-03-09	
+rust	below	8181	lingua-kazakh-language-model	1.3.0	2026-03-09	
+rust	below	8280	kv-index	3.1.0	2026-12-17	
+rust	below	8286	adblock	0.13.11	2026-12-21	
+rust	below	8311	mediasoup	0.36.0	2026-12-07	
+rust	below	8343	labyrinth_macros	3.0.2	2026-01-22	
+rust	below	8347	retry-error	0.14.2	2026-12-01	
+rust	below	8372	automerge	0.13.0	2026-12-18	
+rust	below	8384	easy-smt	0.3.3	2026-12-16	
+rust	below	8391	tor-config	0.49.0	2026-12-01	
+rust	below	8410	ical	0.11.0	2024-03-13	
+rust	below	8413	teloxide-macros	0.10.0	2025-06-19	
+rust	below	8446	midly	0.5.3	2023-01-01	
+rust	below	8459	tor-netdoc	0.49.0	2026-12-01	
+rust	below	8466	linfa-clustering	0.9.0	2026-11-23	
+rust	below	8475	cuid-util	0.1.1	2024-08-19	
+rust	below	8502	juniper	0.18.0	2026-10-30	
+rust	below	8503	wgpu-core-deps-linux-android-bsd	31.0.1	2026-12-05	
+rust	below	8521	bitmatch	0.1.1	2020-03-21	
+rust	below	8569	statistical	1.0.0	2019-01-30	
+rust	below	8627	nokhwa-bindings-windows	0.4.6	2026-05-15	
+rust	below	8678	libsql-rusqlite	0.33.0	2026-10-13	
+rust	below	8762	probe-rs	0.32.0	2026-07-22	
+rust	below	8794	re_time_panel	0.47.0	2026-12-16	
+rust	below	8919	rialo-validator-registry-interface	0.28.0	2026-12-16	
+rust	below	8920	plotly	0.14.1	2026-02-15	
+rust	below	8936	hdf5-sys	0.8.1	2021-11-21	
+rust	below	8951	scirs2-interpolate	0.6.6	2026-12-09	
+rust	below	8964	spl-elgamal-registry-interface	0.3.0	2026-10-28	
+rust	below	8978	layout-rs	0.1.3	2025-04-24	
+rust	below	9018	rialo-syngen-dsl	0.28.0	2026-12-16	
+rust	below	9019	rialo-syngen-proc-macro	0.28.0	2026-12-16	
+rust	below	9031	esp32c3	0.35.0	2026-12-03	
+rust	below	9102	rialo-s-spl-discriminator-derive	0.24.0	2026-11-10	
+rust	below	9127	rialo-s-spl-elgamal-registry	0.28.0	2026-12-16	
+rust	below	9129	rialo-s-spl-token-confidential-transfer-ciphertext-arithmetic	0.28.0	2026-12-16	
+rust	below	9145	rialo-s-sdk	0.28.0	2026-12-16	
+rust	below	9147	nokhwa-bindings-linux	0.1.4	2026-05-15	
+rust	below	9158	ra_ap_hir_ty	0.0.373	2026-12-21	
+rust	below	9288	annotated-string	0.4.3	2026-12-03	
+rust	below	9303	laravel-rust-workflow	0.4.0	2026-12-16	
+rust	below	9316	swc_ecma_regexp_visit	1.0.0	2026-11-20	
+rust	below	9391	rialo-s-packet	0.24.0	2026-11-10	
+rust	below	9435	saturating-time	0.6.0	2026-11-04	
+rust	below	9445	frost-ed25519	3.0.0	2026-04-23	
+rust	below	9473	ruby-prism-sys	2.3.0	2026-12-11	
+rust	below	9585	cargo-toml-workspace	7.0.13	2026-12-20	
+rust	below	9604	sp1-lib	6.10.0	2026-10-23	
+rust	below	9615	merman-editor-core	0.13.1	2026-12-19	
+rust	below	9709	google-cloud-monitoring-v3	1.15.0	2026-12-15	
+rust	below	9728	tree-sitter-tags	0.27.3	2026-12-14	
+rust	below	9737	iter-enum	1.3.0	2026-10-01	
+rust	below	9745	samplerate	0.2.4	2021-01-14	
+rust	below	9766	textplots	0.8.7	2025-02-20	
+rust	below	9809	futures-core-preview	0.2.3	2026-10-12	
+rust	below	9817	groth16	0.2.2	2026-11-14	
+rust	below	9836	svm-rs-builds	0.5.32	2026-10-23	
+rust	below	9895	near-config-utils	0.39.3	2026-12-20	
+rust	below	9918	slop-sumcheck	6.10.0	2026-10-23	
+rust	below	9931	extism	1.42.0	2026-12-07	
+rust	below	9942	gdk4-wayland-sys	0.11.5	2026-09-20	
+rust	below	9959	wasmtime-wmemcheck	34.0.2	2026-08-20	
+rust	below	9960	solana-merkle-tree	4.5.1	2026-12-16	
+rust	below	9972	suffix_array	0.5.0	2020-04-25	
+rust	below	10051	blkpg	0.2.0	2025-10-12	
+rust	below	10079	mobc	0.9.0	2025-06-25	
+rust	below	10103	ytsaurus-proto	0.4.0	2026-12-07	
+rust	below	10111	instant-distance	0.6.1	2023-06-26	
+rust	below	10154	tantivy-jieba	0.21.0	2026-10-06	
+rust	below	10191	diesel-derive-newtype	2.1.3	2026-07-01	
+rust	below	10192	uu_whoami	0.13.0	2026-11-20	
+rust	below	10216	enum_index_derive	0.2.0	2017-05-23	
+rust	below	10221	cxx-qt-gen	0.10.0	2026-08-24	
+rust	below	10242	polib	0.3.0	2025-12-13	
+rust	below	10267	stm32g4	0.16.0	2025-05-26	
+rust	below	10276	nalgebra-sparse	0.12.0	2026-05-24	
+rust	below	10301	cranelift-egraph	0.91.1	2026-01-07	
+rust	below	10302	cairo-lang-sierra-type-size	2.22.0	2026-12-03	
+rust	below	10355	logforth	0.34.0	2026-12-20	
+rust	below	10380	surrealdb-parse-common	4.1.2	2026-12-18	
+rust	below	10395	quickjs-jit-macro	0.15.2	2026-12-21	
+rust	below	10405	uu_mv	0.13.0	2026-11-20	
+rust	below	10461	llm-multimodal	2.0.2	2026-12-17	
+rust	below	10602	serde_syn	0.1.0	2019-08-25	
+rust	below	10623	gamut-isobmff	3.0.0	2026-10-16	
+rust	below	10675	biome_json_parser	0.7.3	2026-11-18	
+rust	below	10740	shuttle-rand	0.8.6	2026-04-21	
+rust	below	10759	human-date-parser	0.3.1	2025-03-27	
+rust	below	10792	cargo-public-api	0.53.0	2026-12-01	
+rust	below	10813	twirp-rs	0.3.0	2024-10-03	
+rust	below	10834	katex-rs	0.4.1	2026-12-12	
+rust	below	10867	content-security-policy	0.9.0	2026-09-10	
+rust	below	10877	serde_buf	0.1.3	2026-07-30	
+rust	below	10922	svd-rs	0.14.13	2026-08-11	
+rust	below	10981	librqbit-bencode	9.1.0	2026-10-29	
+rust	below	10989	google-cloud-container-v1	1.16.0	2026-12-15	
+rust	below	11054	gdal	0.19.0	2025-12-23	
+rust	below	11055	lightning-macros	0.2.1	2026-08-31	
+rust	below	11058	lindera-ipadic-neologd	7.4.2	2026-12-11	
+rust	below	11071	surrealdb-librocksdb-sys	0.18.3+11.0.0-4	2026-04-28	
+rust	below	11116	duckscriptsdk	0.11.1	2024-10-16	
+rust	below	11120	clx	3.0.7	2026-12-17	
+rust	below	11130	surrealdb-keyspace-macro	4.1.2	2026-12-18	
+rust	below	11149	pandoc	0.8.11	2023-11-19	
+rust	below	11194	staged-builder-internals	0.2.2	2026-10-13	
+rust	below	11196	leafwing-input-manager	0.22.0	2026-10-15	
+rust	below	11270	deno_tunnel	0.8.1	2026-02-03	
+rust	below	11279	moonpool-core	0.9.0	2026-12-08	
+rust	below	11368	const-gen-derive	1.1.7	2026-02-19	
+rust	below	11381	datalogic-rs	5.9.0	2026-10-22	
+rust	below	11382	ssh-agent-client-rs	1.1.6	2026-12-14	
+rust	below	11390	esp32c5	0.5.0	2026-12-03	
+rust	below	11398	tai64	4.1.0	2024-10-29	
+rust	below	11406	apple-codesign	0.29.0	2024-11-29	
+rust	below	11412	minimp3-sys	0.6.0	2025-08-10	
+rust	below	11493	napi-derive-ohos	1.2.0	2026-05-12	
+rust	below	11563	cairo-lang-test-utils	2.22.0	2026-12-03	
+rust	below	11585	block-pseudorand	0.1.2	2022-03-28	
+rust	below	11593	iced_fonts	0.3.0	2025-12-08	
+rust	below	11625	evm-core	0.44.0	2026-11-27	
+rust	below	11633	affinidi-crypto	0.5.6	2026-12-17	
+rust	below	11696	inline-array	0.1.15	2026-04-14	
+rust	below	11730	subc-os	0.1.74	2026-12-21	
+rust	below	11740	libjpeg-turbo-rs	0.10.2	2026-12-12	
+rust	below	11842	spandoc-attribute	0.1.1	2020-11-11	
+rust	below	11875	unwind	0.4.2	2023-12-22	
+rust	below	11906	miden-crypto	0.36.7	2026-12-05	
+rust	below	11950	jexl-eval	0.4.0	2025-08-08	
+rust	below	11963	sdl3-ttf-src	3.2.3	2025-04-08	
+rust	below	11969	whichever-macros	0.11.0	2026-12-18	
+rust	below	12008	mdbx-sys	14.4.0	2026-09-24	
+rust	below	12018	spirv_headers	1.5.0	2021-05-05	
+rust	below	12068	graphile_worker_task_handler	0.6.0	2026-11-24	
+rust	below	12109	ffi-opaque	2.0.1	2021-03-31	
+rust	below	12145	spider_network_blocker	0.0.86	2026-07-06	
+rust	below	12205	cblas	0.5.0	2025-02-08	
+rust	below	12228	fvm_sdk	4.10.0	2026-12-11	
+rust	below	12254	frame-system-rpc-runtime-api	46.0.0	2026-12-18	
+rust	below	12267	ibc-proto	0.52.0	2025-04-04	
+rust	below	12298	bitness	0.4.0	2020-11-20	
+rust	below	12428	divisors_fixed	0.4.0	2024-03-31	
+rust	below	12452	pyth-lazer-protocol	0.51.0	2026-12-16	
+rust	below	12467	tree-sitter-dockerfile-updated	0.2.0	2025-09-11	
+rust	below	12539	axum-keycloak-auth	0.8.4	2026-11-05	
+rust	below	12562	lang_tester	0.9.0	2024-08-30	
+rust	below	12579	corsa_client	1.15.0	2026-12-21	
+rust	below	12608	zkhash	0.2.0	2024-07-05	
+rust	below	12692	systemctl	0.5.0	2025-06-26	
+rust	below	12705	chromium-roots	0.1.3	2026-11-19	
+rust	below	12723	dimensioned	0.8.0	2022-04-29	
+rust	below	12750	tpuf_icu_locale_core_211	7.0.0	2025-11-13	
+rust	below	12759	line-ending	1.6.0	2026-10-28	
+rust	below	12785	nmea-parser	0.11.0	2024-06-13	
+rust	below	12809	spdlog-macros	0.3.1	2026-03-10	
+rust	below	12857	commoncrypto-sys	0.2.0	2017-01-24	
+rust	below	12862	igd	0.12.1	2023-05-02	
+rust	below	12874	async-select	0.3.0	2025-07-05	
+rust	below	12920	pcx	0.2.5	2026-02-02	
+rust	below	12922	esp-idf-hal	0.48.0	2026-11-23	
+rust	below	13015	teletypewriter	2.0.1	2026-11-15	
+rust	below	13090	bitmask	0.5.0	2019-03-18	
+rust	below	13091	hardware-address	1.0.0	2026-10-03	
+rust	below	13132	virtio-vsock	0.12.0	2026-07-09	
+rust	below	13147	exn	0.4.0	2026-12-13	
+rust	below	13160	tauri-plugin-drag	2.2.0	2026-12-15	
+rust	below	13172	axum-server-mtls	0.1.2	2026-05-01	
+rust	below	13186	dw	0.2.0	2019-10-13	
+rust	below	13191	username	0.2.0	2017-09-13	
+rust	below	13210	composable	1.0.0	2026-08-05	
+rust	below	13215	oq3_syntax	0.7.0	2024-10-30	
+rust	below	13217	rustiq-core	0.0.11	2025-04-09	
+rust	below	13251	solar-ast	0.3.1	2026-11-24	
+rust	below	13272	nettle	7.5.0	2026-04-10	
+rust	below	13307	bevy_remote	0.20.1	2026-10-28	
+rust	below	13337	erydanos	0.2.18	2025-04-30	
+rust	below	13379	vortex-proto	0.86.1	2026-09-11	
+rust	below	13442	jsonrpsee-ws-server	0.15.1	2022-07-29	
+rust	below	13465	actix-web-opentelemetry	0.22.0	2025-04-02	
+rust	below	13501	warg-crypto	0.10.0	2025-07-03	
+rust	below	13505	gcp-sdk-auth	0.3.0	2025-02-21	
+rust	below	13527	metriken-derive	0.6.0	2026-07-20	
+rust	below	13535	vitaminc-encrypt	0.10.0	2026-11-19	
+rust	below	13540	wintab-sys	0.1.0	2026-10-29	
+rust	below	13606	stream_assert	0.1.1	2023-09-06	
+rust	below	13614	statecraft-derive	0.1.0	2026-07-07	
+rust	below	13692	amqprs	2.1.5	2026-03-19	
+rust	below	13707	xee-interpreter	0.2.0	2025-08-21	
+rust	below	13877	async-sqlite	0.8.0	2026-12-05	
+rust	below	13961	subc-presence	0.2.5	2026-12-19	
+rust	below	13963	ns-keyed-archive	0.1.5	2026-04-05	
+rust	below	13979	scnr2	0.5.3	2026-09-07	
+rust	below	14010	ferrohealth-config	0.5.3	2026-12-09	
+rust	below	14013	vi	0.8.0	2025-06-30	
+rust	below	14023	oxiarc-core	0.4.2	2026-09-12	
+rust	below	14027	codes-agency	0.1.9	2022-12-25	
+rust	below	14041	warp-reverse-proxy	2.0.0	2026-06-01	
+rust	below	14066	rio_xml	0.8.6	2026-04-11	
+rust	below	14122	discord_intl_message_utils	0.37.0	2026-12-20	
+rust	below	14141	tock-registers-macros	0.12.0	2026-11-04	
+rust	below	14256	strass	0.2.2	2026-09-22	
+rust	below	14273	wchar-impl	0.11.0	2021-08-09	
+rust	below	14278	opentelemetry-system-metrics	0.32.0	2026-07-08	
+rust	below	14314	points_on_curve	0.7.0	2024-10-16	
+rust	below	14339	vitaminc-context	0.10.0	2026-11-19	
+rust	below	14345	fvm_actor_utils	15.1.0	2026-11-18	
+rust	below	14395	mitex-lexer	0.2.4	2024-06-17	
+rust	below	14448	fehler	1.0.0	2020-04-06	
+rust	below	14560	TinyUFO	0.9.1	2026-11-03	
+rust	below	14591	ubi	0.14.0	2026-12-12	
+rust	below	14606	gfx-auxil	0.10.0	2021-06-19	
+rust	below	14673	gpui_platform_web	0.3.0	2026-12-09	
+rust	below	14723	raffia_macro	0.2.1	2026-12-08	
+rust	below	14748	sc-service	0.65.0	2026-12-18	
+rust	below	14749	zeroconf-macros	0.2.0	2025-11-23	
+rust	below	14784	clippy_utils	0.1.102	2026-11-12	
+rust	below	14846	gfx_gl	0.6.1	2020-02-04	
+rust	below	14882	mslnk	0.1.8	2022-05-27	
+rust	below	14889	image_dds	0.7.2	2025-03-13	
+rust	below	14916	tinyaudio	2.0.0	2025-11-15	
+rust	below	14962	pklrust	0.9.0	2026-03-06	
+rust	below	14979	v8-goose	145.0.2	2026-02-25	
+python	top	1	boto3	1.45.6	2026-12-21	boto3-1.45.6-py3-none-any.whl
+python	top	2	packaging	26.4	2026-11-23	packaging-26.4-py3-none-any.whl
+python	top	3	typing-extensions	4.16.0	2026-07-02	typing_extensions-4.16.0-py3-none-any.whl
+python	top	4	certifi	2026.11.20	2026-11-20	certifi-2026.11.20-py3-none-any.whl
+python	top	5	idna	3.22	2026-12-10	idna-3.22-py3-none-any.whl
+python	top	6	urllib3	2.8.1	2026-12-15	urllib3-2.8.1-py3-none-any.whl
+python	top	7	charset-normalizer	3.5.3	2026-11-23	charset_normalizer-3.5.3-py3-none-any.whl
+python	top	8	requests	2.34.2	2026-05-14	requests-2.34.2-py3-none-any.whl
+python	top	9	cryptography	51.0.1	2026-12-04	cryptography-51.0.1.tar.gz
+python	top	10	pyyaml	6.0.5	2026-12-15	pyyaml-6.0.5.tar.gz
+python	top	11	pluggy	1.7.0	2026-10-15	pluggy-1.7.0-py3-none-any.whl
+python	top	12	cffi	2.1.1	2026-08-03	cffi-2.1.1.tar.gz
+python	top	13	python-dateutil	4.0.0	2026-11-01	python_dateutil-4.0.0-py3-none-any.whl
+python	top	14	pycparser	3.12	2026-10-22	pycparser-3.12-py3-none-any.whl
+python	top	15	pygments	2.21.0	2026-08-17	pygments-2.21.0-py3-none-any.whl
+python	top	16	pydantic	2.14.4	2026-11-19	pydantic-2.14.4-py3-none-any.whl
+python	top	17	pydantic-core	2.50.5	2026-11-19	pydantic_core-2.50.5.tar.gz
+python	top	18	numpy	2.5.5	2026-11-15	numpy-2.5.5.tar.gz
+python	top	19	click	8.5.1	2026-11-06	click-8.5.1-py3-none-any.whl
+python	top	20	setuptools	84.2.1	2026-10-20	setuptools-84.2.1-py3-none-any.whl
+python	top	21	anyio	4.16.0	2026-11-01	anyio-4.16.0-py3-none-any.whl
+python	top	22	typing-inspection	0.4.5	2026-11-04	typing_inspection-0.4.5-py3-none-any.whl
+python	top	23	annotated-types	0.8.0	2026-07-23	annotated_types-0.8.0-py3-none-any.whl
+python	top	24	pytest	9.2.0	2026-10-27	pytest-9.2.0-py3-none-any.whl
+python	top	25	h11	0.16.0	2025-04-24	h11-0.16.0-py3-none-any.whl
+python	top	26	iniconfig	2.3.1	2026-10-06	iniconfig-2.3.1-py3-none-any.whl
+python	top	27	botocore	1.45.6	2026-12-21	botocore-1.45.6-py3-none-any.whl
+python	top	28	six	1.17.0	2024-12-04	six-1.17.0-py2.py3-none-any.whl
+python	top	29	attrs	26.1.0	2026-03-19	attrs-26.1.0-py3-none-any.whl
+python	top	30	markupsafe	3.0.4	2026-10-02	markupsafe-3.0.4.tar.gz
+python	top	31	httpx	0.29.0	2026-11-26	httpx-0.29.0-py3-none-any.whl
+python	top	32	httpcore	1.0.9	2025-04-24	httpcore-1.0.9-py3-none-any.whl
+python	top	33	protobuf	7.37.1	2026-12-18	protobuf-7.37.1-py3-none-any.whl
+python	top	34	python-dotenv	1.2.4	2026-10-01	python_dotenv-1.2.4-py3-none-any.whl
+python	top	35	pyjwt	2.15.1	2026-09-28	pyjwt-2.15.1-py3-none-any.whl
+python	top	36	s3transfer	0.19.5	2026-12-21	s3transfer-0.19.5-py3-none-any.whl
+python	top	37	opentelemetry-api	1.46.2	2026-12-17	opentelemetry_api-1.46.2-py3-none-any.whl
+python	top	38	tzdata	2026.6	2026-10-28	tzdata-2026.6-py2.py3-none-any.whl
+python	top	39	starlette	1.11.2	2026-12-19	starlette-1.11.2-py3-none-any.whl
+python	top	40	pandas	3.1.2	2026-11-30	pandas-3.1.2.tar.gz
+python	top	41	pillow	13.0.0	2026-10-16	pillow-13.0.0-cp314-cp314-win_arm64.whl
+python	top	42	jinja2	3.1.6	2025-03-05	jinja2-3.1.6-py3-none-any.whl
+python	top	43	uvicorn	0.58.0	2026-12-16	uvicorn-0.58.0-py3-none-any.whl
+python	top	44	rpds-py	2026.9.1	2026-10-04	rpds_py-2026.9.1.tar.gz
+python	top	45	jsonschema	4.26.0	2026-01-07	jsonschema-4.26.0-py3-none-any.whl
+python	top	46	platformdirs	4.16.0	2026-12-18	platformdirs-4.16.0-py3-none-any.whl
+python	top	47	referencing	0.37.0	2025-10-13	referencing-0.37.0-py3-none-any.whl
+python	top	48	jsonschema-specifications	2025.9.1	2025-09-08	jsonschema_specifications-2025.9.1-py3-none-any.whl
+python	top	49	pathspec	1.1.1	2026-04-27	pathspec-1.1.1-py3-none-any.whl
+python	top	50	filelock	4.7.0	2026-12-18	filelock-4.7.0-py3-none-any.whl
+python	top	51	jmespath	1.1.0	2026-01-22	jmespath-1.1.0-py3-none-any.whl
+python	top	52	markdown-it-py	4.4.0	2026-12-16	markdown_it_py-4.4.0-py3-none-any.whl
+python	top	53	pip	26.3.1	2026-12-10	pip-26.3.1-py3-none-any.whl
+python	top	54	tomlkit	0.15.3	2026-11-24	tomlkit-0.15.3-py3-none-any.whl
+python	top	55	rich	15.0.0	2026-04-12	rich-15.0.0-py3-none-any.whl
+python	top	56	fsspec	2026.9.0	2026-09-18	fsspec-2026.9.0-py3-none-any.whl
+python	top	57	mdurl	0.1.2	2022-08-14	mdurl-0.1.2-py3-none-any.whl
+python	top	58	annotated-doc	0.0.7	2026-11-18	annotated_doc-0.0.7-py3-none-any.whl
+python	top	59	multidict	7.3.0	2026-12-15	multidict-7.3.0-py3-none-any.whl
+python	top	60	aiobotocore	3.10.0	2026-10-23	aiobotocore-3.10.0-py3-none-any.whl
+python	top	61	yarl	1.25.1	2026-09-15	yarl-1.25.1-py3-none-any.whl
+python	top	62	aiohttp	3.14.5	2026-10-11	aiohttp-3.14.5-py3-none-any.whl
+python	top	63	fastapi	0.168.4	2026-12-21	fastapi-0.168.4-py3-none-any.whl
+python	top	64	websockets	17.4	2026-10-30	websockets-17.4-py3-none-any.whl
+python	top	65	propcache	0.5.4	2026-09-16	propcache-0.5.4-py3-none-any.whl
+python	top	66	python-multipart	0.0.37	2026-12-18	python_multipart-0.0.37-py3-none-any.whl
+python	top	67	frozenlist	1.8.0	2025-10-06	frozenlist-1.8.0-py3-none-any.whl
+python	top	68	sniffio	1.3.1	2024-02-25	sniffio-1.3.1-py3-none-any.whl
+python	top	69	pydantic-settings	2.16.4	2026-12-03	pydantic_settings-2.16.4-py3-none-any.whl
+python	top	70	aiosignal	1.4.0	2025-07-03	aiosignal-1.4.0-py3-none-any.whl
+python	top	71	aiohappyeyeballs	2.7.1	2026-07-01	aiohappyeyeballs-2.7.1-py3-none-any.whl
+python	top	72	googleapis-common-protos	1.76.0	2026-10-22	googleapis_common_protos-1.76.0-py3-none-any.whl
+python	top	73	tqdm	4.70.2	2026-12-15	tqdm-4.70.2-py3-none-any.whl
+python	top	74	pyasn1	0.6.5	2026-10-27	pyasn1-0.6.5-py3-none-any.whl
+python	top	75	pytz	2026.6	2026-10-29	pytz-2026.6-py2.py3-none-any.whl
+python	top	76	httpx2	2.18.1	2026-12-07	httpx2-2.18.1-py3-none-any.whl
+python	top	77	truststore	0.10.5	2026-10-12	truststore-0.10.5-py3-none-any.whl
+python	top	78	httpcore2	2.18.1	2026-12-07	httpcore2-2.18.1-py3-none-any.whl
+python	top	79	wrapt	2.5.2	2026-10-29	wrapt-2.5.2-py3-none-any.whl
+python	top	80	ruff	0.17.8	2026-12-17	ruff-0.17.8.tar.gz
+python	top	81	google-auth	2.63.7	2026-12-15	google_auth-2.63.7-py3-none-any.whl
+python	top	82	lxml	6.2.1	2026-11-29	lxml-6.2.1.tar.gz
+python	top	83	trove-classifiers	2026.9.21.13	2026-09-21	trove_classifiers-2026.9.21.13-py3-none-any.whl
+python	top	84	jiter	0.21.0	2026-12-17	jiter-0.21.0.tar.gz
+python	top	85	sqlalchemy	2.1.10	2026-12-04	sqlalchemy-2.1.10-py3-none-any.whl
+python	top	86	scipy	1.18.1	2026-08-21	scipy-1.18.1-cp313-cp313-macosx_14_0_arm64.whl
+python	top	87	tenacity	9.2.1	2026-10-07	tenacity-9.2.1-py3-none-any.whl
+python	top	88	hatchling	1.33.0	2026-10-28	hatchling-1.33.0-py3-none-any.whl
+python	top	89	pyarrow	27.0.0	2026-12-21	pyarrow-27.0.0.tar.gz
+python	top	90	greenlet	3.5.6	2026-09-14	greenlet-3.5.6.tar.gz
+python	top	91	regex	2026.12.19	2026-12-19	regex-2026.12.19.tar.gz
+python	top	92	pyparsing	3.3.4	2026-12-16	pyparsing-3.3.4-py3-none-any.whl
+python	top	93	psutil	7.2.2	2026-01-28	psutil-7.2.2.tar.gz
+python	top	94	pyasn1-modules	0.4.2	2025-03-28	pyasn1_modules-0.4.2-py3-none-any.whl
+python	top	95	zipp	4.1.2	2026-10-21	zipp-4.1.2-py3-none-any.whl
+python	top	96	openai	3.74.1	2026-12-18	openai-3.74.1-py3-none-any.whl
+python	top	97	watchfiles	1.3.0	2026-09-21	watchfiles-1.3.0.tar.gz
+python	top	98	grpcio-status	1.86.1	2026-12-14	grpcio_status-1.86.1-py3-none-any.whl
+python	top	99	importlib-metadata	10.2.0	2026-11-09	importlib_metadata-10.2.0-py3-none-any.whl
+python	top	100	grpcio	1.86.1	2026-12-14	grpcio-1.86.1.tar.gz
+python	top	101	openpyxl	3.1.5	2024-06-28	openpyxl-3.1.5-py2.py3-none-any.whl
+python	top	102	et-xmlfile	2.0.0	2024-10-25	et_xmlfile-2.0.0-py3-none-any.whl
+python	top	103	wheel	0.48.0	2026-08-11	wheel-0.48.0-py3-none-any.whl
+python	top	104	soupsieve	4.1.6	2026-12-19	soupsieve-4.1.6-py3-none-any.whl
+python	top	105	sse-starlette	4.0.1	2026-12-15	sse_starlette-4.0.1-py3-none-any.whl
+python	top	106	opentelemetry-semantic-conventions	0.67b2	2026-12-17	opentelemetry_semantic_conventions-0.67b2-py3-none-any.whl
+python	top	107	coverage	7.18.0	2026-11-29	coverage-7.18.0-py3-none-any.whl
+python	top	108	opentelemetry-sdk	1.46.2	2026-12-17	opentelemetry_sdk-1.46.2-py3-none-any.whl
+python	top	109	google-api-core	2.46.2	2026-12-15	google_api_core-2.46.2-py3-none-any.whl
+python	top	110	mcp	2.4.0	2026-12-18	mcp-2.4.0-py3-none-any.whl
+python	top	111	distro	1.9.0	2023-12-24	distro-1.9.0-py3-none-any.whl
+python	top	112	beautifulsoup4	4.15.0	2026-06-07	beautifulsoup4-4.15.0-py3-none-any.whl
+python	top	113	shellingham	1.5.4	2023-10-24	shellingham-1.5.4-py2.py3-none-any.whl
+python	top	114	mypy-extensions	1.2.0	2026-11-03	mypy_extensions-1.2.0-py3-none-any.whl
+python	top	115	typer	0.29.5	2026-12-18	typer-0.29.5-py3-none-any.whl
+python	top	116	docstring-parser	0.18.0	2026-04-14	docstring_parser-0.18.0-py3-none-any.whl
+python	top	117	dnspython	2.9.2	2026-11-03	dnspython-2.9.2-py3-none-any.whl
+python	top	118	huggingface-hub	2.8.0	2026-12-17	huggingface_hub-2.8.0-py3-none-any.whl
+python	top	119	wcwidth	0.9.6	2026-12-03	wcwidth-0.9.6-py3-none-any.whl
+python	top	120	defusedxml	0.7.1	2021-03-08	defusedxml-0.7.1-py2.py3-none-any.whl
+python	top	121	editables	0.6	2026-04-14	editables-0.6-py3-none-any.whl
+python	top	122	networkx	3.7	2026-09-21	networkx-3.7-py3-none-any.whl
+python	top	123	colorama	0.4.6	2022-10-25	colorama-0.4.6-py2.py3-none-any.whl
+python	top	124	uvloop	0.24.0	2026-12-08	uvloop-0.24.0.tar.gz
+python	top	125	cachetools	8.0.5	2026-12-01	cachetools-8.0.5-py3-none-any.whl
+python	top	126	opentelemetry-proto	1.46.2	2026-12-17	opentelemetry_proto-1.46.2-py3-none-any.whl
+python	top	127	pytest-asyncio	1.5.0	2026-11-12	pytest_asyncio-1.5.0-py3-none-any.whl
+python	top	128	proto-plus	1.29.0	2026-09-29	proto_plus-1.29.0-py3-none-any.whl
+python	top	129	httptools	0.9.0	2026-10-09	httptools-0.9.0.tar.gz
+python	top	130	fonttools	4.69.1	2026-11-25	fonttools-4.69.1-py3-none-any.whl
+python	top	131	requests-oauthlib	2.0.0	2024-03-22	requests_oauthlib-2.0.0-py2.py3-none-any.whl
+python	top	132	oauthlib	4.0.1	2026-10-31	oauthlib-4.0.1-py3-none-any.whl
+python	top	133	opentelemetry-exporter-otlp-proto-common	1.46.2	2026-12-17	opentelemetry_exporter_otlp_proto_common-1.46.2-py3-none-any.whl
+python	top	134	more-itertools	11.2.1	2026-10-14	more_itertools-11.2.1-py3-none-any.whl
+python	top	135	pytest-cov	7.1.0	2026-03-21	pytest_cov-7.1.0-py3-none-any.whl
+python	top	136	tomli	2.5.0	2026-10-07	tomli-2.5.0-py3-none-any.whl
+python	top	137	werkzeug	3.1.9	2026-09-27	werkzeug-3.1.9-py3-none-any.whl
+python	top	138	redis	8.2.1	2026-12-14	redis-8.2.1-py3-none-any.whl
+python	top	139	hf-xet	1.8.2	2026-12-08	hf_xet-1.8.2.tar.gz
+python	top	140	virtualenv	21.19.0	2026-12-18	virtualenv-21.19.0-py3-none-any.whl
+python	top	141	sortedcontainers	2.4.0	2021-05-16	sortedcontainers-2.4.0-py2.py3-none-any.whl
+python	top	142	s3fs	2026.9.0	2026-09-18	s3fs-2026.9.0-py3-none-any.whl
+python	top	143	exceptiongroup	1.3.2	2026-11-19	exceptiongroup-1.3.2-py3-none-any.whl
+python	top	144	mako	1.4.3	2026-09-22	mako-1.4.3-py3-none-any.whl
+python	top	145	alembic	1.20.1	2026-10-22	alembic-1.20.1-py3-none-any.whl
+python	top	146	msgpack	1.2.4	2026-10-26	msgpack-1.2.4.tar.gz
+python	top	147	opentelemetry-exporter-otlp-proto-http	1.46.2	2026-12-17	opentelemetry_exporter_otlp_proto_http-1.46.2-py3-none-any.whl
+python	top	148	psycopg2-binary	2.9.13	2026-09-10	psycopg2_binary-2.9.13.tar.gz
+python	top	149	cloudpickle	3.1.3	2026-11-18	cloudpickle-3.1.3-py3-none-any.whl
+python	top	150	distlib	0.4.5	2026-12-10	distlib-0.4.5-py2.py3-none-any.whl
+python	top	151	psycopg	3.3.10	2026-12-08	psycopg-3.3.10-py3-none-any.whl
+python	top	152	tiktoken	0.14.0	2026-08-17	tiktoken-0.14.0.tar.gz
+python	top	153	threadpoolctl	3.8.0	2026-11-05	threadpoolctl-3.8.0-py3-none-any.whl
+python	top	154	tabulate	0.10.0	2026-03-04	tabulate-0.10.0-py3-none-any.whl
+python	top	155	orjson	3.13.0	2026-10-07	orjson-3.13.0.tar.gz
+python	top	156	tokenizers	1.0.0	2026-12-16	tokenizers-1.0.0.tar.gz
+python	top	157	psycopg-binary	3.3.10	2026-12-08	psycopg_binary-3.3.10-cp313-cp313-win_amd64.whl
+python	top	158	scikit-learn	1.10.0	2026-12-09	scikit_learn-1.10.0.tar.gz
+python	top	159	execnet	2.1.2	2025-11-12	execnet-2.1.2-py3-none-any.whl
+python	top	160	pytest-xdist	3.9.0	2026-12-11	pytest_xdist-3.9.0-py3-none-any.whl
+python	top	161	prompt-toolkit	3.0.53	2026-07-26	prompt_toolkit-3.0.53-py3-none-any.whl
+python	top	162	pypdf	7.4.2	2026-12-19	pypdf-7.4.2-py3-none-any.whl
+python	top	163	itsdangerous	2.2.0	2024-04-16	itsdangerous-2.2.0-py3-none-any.whl
+python	top	164	email-validator	2.4.0	2026-11-14	email_validator-2.4.0-py3-none-any.whl
+python	top	165	requests-toolbelt	1.0.0	2023-05-01	requests_toolbelt-1.0.0-py2.py3-none-any.whl
+python	top	166	anthropic	2.24.0	2026-12-21	anthropic-2.24.0-py3-none-any.whl
+python	top	167	joblib	1.6.0	2026-08-31	joblib-1.6.0-py3-none-any.whl
+python	top	168	httpx-sse	0.4.3	2025-10-10	httpx_sse-0.4.3-py3-none-any.whl
+python	top	169	uv	0.14.0	2026-12-17	uv-0.14.0.tar.gz
+python	top	170	matplotlib	3.11.2	2026-09-11	matplotlib-3.11.2-cp311-cp311-win_arm64.whl
+python	top	171	mypy	2.5.0	2026-12-16	mypy-2.5.0-py3-none-any.whl
+python	top	172	hpack	4.2.0	2026-06-23	hpack-4.2.0-py3-none-any.whl
+python	top	173	h2	4.4.1	2026-08-03	h2-4.4.1-py3-none-any.whl
+python	top	174	isodate	0.7.2	2024-10-08	isodate-0.7.2-py3-none-any.whl
+python	top	175	hyperframe	6.2.1	2026-12-21	hyperframe-6.2.1-py3-none-any.whl
+python	top	176	python-discovery	1.9.15	2026-12-18	python_discovery-1.9.15-py3-none-any.whl
+python	top	177	zstandard	0.26.0	2026-12-04	zstandard-0.26.0.tar.gz
+python	top	178	kiwisolver	1.5.1	2026-08-28	kiwisolver-1.5.1.tar.gz
+python	top	179	nodeenv	1.12.0	2026-10-31	nodeenv-1.12.0-py3-none-any.whl
+python	top	180	tzlocal	5.4.5	2026-10-22	tzlocal-5.4.5-py3-none-any.whl
+python	top	181	pymupdf	2.3		
+python	top	182	xlsxwriter	3.3.7	2026-12-19	xlsxwriter-3.3.7-py3-none-any.whl
+python	top	183	rsa	4.9.1	2025-04-16	rsa-4.9.1-py3-none-any.whl
+python	top	184	contourpy	1.4.0	2026-09-11	contourpy-1.4.0.tar.gz
+python	top	185	azure-core	1.41.0	2026-05-07	azure_core-1.41.0-py3-none-any.whl
+python	top	186	flask	3.1.3	2026-02-19	flask-3.1.3-py3-none-any.whl
+python	top	187	opentelemetry-instrumentation	0.67b2	2026-12-17	opentelemetry_instrumentation-0.67b2-py3-none-any.whl
+python	top	188	google-cloud-core	2.9.2	2026-12-15	google_cloud_core-2.9.2-py3-none-any.whl
+python	top	189	cycler	0.12.1	2023-10-07	cycler-0.12.1-py3-none-any.whl
+python	top	190	ruamel-yaml	0.19.1	2026-01-02	ruamel_yaml-0.19.1-py3-none-any.whl
+python	top	191	pyopenssl	26.5.1	2026-12-02	pyopenssl-26.5.1-py3-none-any.whl
+python	top	192	blinker	1.9.0	2024-11-08	blinker-1.9.0-py3-none-any.whl
+python	top	193	sympy	1.14.0	2025-04-27	sympy-1.14.0-py3-none-any.whl
+python	top	194	websocket-client	1.9.2	2026-08-31	websocket_client-1.9.2-py3-none-any.whl
+python	top	195	msal	1.40.0	2026-12-09	msal-1.40.0-py3-none-any.whl
+python	top	196	mpmath	1.4.1	2026-03-15	mpmath-1.4.1-py3-none-any.whl
+python	top	197	prometheus-client	0.27.0	2026-12-15	prometheus_client-0.27.0-py3-none-any.whl
+python	top	198	librt	0.17.0	2026-11-19	librt-0.17.0.tar.gz
+python	top	199	bcrypt	5.1.0	2026-12-01	bcrypt-5.1.0.tar.gz
+python	top	200	google-crc32c	1.9.1	2026-12-04	google_crc32c-1.9.1.tar.gz
+python	top	201	pynacl	1.6.2	2026-01-01	pynacl-1.6.2.tar.gz
+python	top	202	jsonpointer	3.12	2026-11-11	jsonpointer-3.12-py3-none-any.whl
+python	top	203	google-genai	3.12.0	2026-12-18	google_genai-3.12.0-py3-none-any.whl
+python	top	204	google-cloud-storage	3.18.2	2026-12-17	google_cloud_storage-3.18.2-py3-none-any.whl
+python	top	205	narwhals	2.31.0	2026-12-08	narwhals-2.31.0-py3-none-any.whl
+python	top	206	chardet	7.7.0	2026-10-18	chardet-7.7.0-py3-none-any.whl
+python	top	207	google-cloud-bigquery	3.47.2	2026-12-10	google_cloud_bigquery-3.47.2-py3-none-any.whl
+python	top	208	jaraco-functools	4.6.0	2026-07-14	jaraco_functools-4.6.0-py3-none-any.whl
+python	top	209	google-resumable-media	2.11.1	2026-12-15	google_resumable_media-2.11.1-py3-none-any.whl
+python	top	210	keyring	25.7.0	2025-11-16	keyring-25.7.0-py3-none-any.whl
+python	top	211	onnxruntime	1.32.0	2026-11-13	onnxruntime-1.32.0-cp311-cp311-win_arm64.whl
+python	top	212	xxhash	4.1.0	2026-11-09	xxhash-4.1.0.tar.gz
+python	top	213	flatbuffers	26.12.11	2026-12-12	flatbuffers-26.12.11-py3-none-any.whl
+python	top	214	langchain-core	1.9.6	2026-12-21	langchain_core-1.9.6-py3-none-any.whl
+python	top	215	jaraco-classes	3.4.0	2024-03-31	jaraco.classes-3.4.0-py3-none-any.whl
+python	top	216	langchain	1.7.1	2026-12-21	langchain-1.7.1-py3-none-any.whl
+python	top	217	docker	7.2.0	2026-07-09	docker-7.2.0-py3-none-any.whl
+python	top	218	authlib	1.10.0	2026-12-21	authlib-1.10.0-py3-none-any.whl
+python	top	219	jeepney	0.9.0	2025-02-27	jeepney-0.9.0-py3-none-any.whl
+python	top	220	asgiref	3.14.0	2026-12-15	asgiref-3.14.0-py3-none-any.whl
+python	top	221	dill	0.4.1	2026-01-19	dill-0.4.1-py3-none-any.whl
+python	top	222	identify	2.6.20	2026-09-26	identify-2.6.20-py2.py3-none-any.whl
+python	top	223	decorator	5.3.2	2026-11-21	decorator-5.3.2-py3-none-any.whl
+python	top	224	secretstorage	3.5.0	2025-11-23	secretstorage-3.5.0-py3-none-any.whl
+python	top	225	jaraco-context	6.1.2	2026-03-20	jaraco_context-6.1.2-py3-none-any.whl
+python	top	226	pre-commit	4.7.0	2026-10-12	pre_commit-4.7.0-py2.py3-none-any.whl
+python	top	227	sentry-sdk	3.1.0	2026-12-10	sentry_sdk-3.1.0-py3-none-any.whl
+python	top	228	asyncpg	0.32.0	2026-10-06	asyncpg-0.32.0.tar.gz
+python	top	229	grpcio-tools	1.86.1	2026-12-14	grpcio_tools-1.86.1.tar.gz
+python	top	230	cfgv	3.5.0	2025-11-19	cfgv-3.5.0-py2.py3-none-any.whl
+python	top	231	mcp-types	2.4.0	2026-12-18	mcp_types-2.4.0-py3-none-any.whl
+python	top	232	webencodings	0.6.1	2026-08-15	webencodings-0.6.1-py3-none-any.whl
+python	top	233	deprecated	3.0.1	2026-10-30	deprecated-3.0.1-py3-none-any.whl
+python	top	234	joserfc	1.8.0	2026-11-03	joserfc-1.8.0-py3-none-any.whl
+python	top	235	python-docx	1.2.0	2025-06-16	python_docx-1.2.0-py3-none-any.whl
+python	top	236	traitlets	5.16.1	2026-08-03	traitlets-5.16.1-py3-none-any.whl
+python	top	237	toml	0.10.2	2020-11-01	toml-0.10.2-py2.py3-none-any.whl
+python	top	238	backoff	2.2.1	2022-10-05	backoff-2.2.1-py3-none-any.whl
+python	top	239	opentelemetry-util-http	0.67b2	2026-12-17	opentelemetry_util_http-0.67b2-py3-none-any.whl
+python	top	240	gitpython	3.2.1	2026-10-14	gitpython-3.2.1-py3-none-any.whl
+python	top	241	azure-identity	1.27.1	2026-12-01	azure_identity-1.27.1-py3-none-any.whl
+python	top	242	rapidfuzz	4.0.1	2026-12-18	rapidfuzz-4.0.1.tar.gz
+python	top	243	ptyprocess	0.7.0	2020-12-28	ptyprocess-0.7.0-py2.py3-none-any.whl
+python	top	244	playwright	1.66.1	2026-12-18	playwright-1.66.1.tar.gz
+python	top	245	docutils	0.23.2	2026-12-17	docutils-0.23.2-py3-none-any.whl
+python	top	246	uritemplate	4.2.0	2025-06-02	uritemplate-4.2.0-py3-none-any.whl
+python	top	247	asn1crypto	1.5.1	2022-03-15	asn1crypto-1.5.1-py2.py3-none-any.whl
+python	top	248	jsonpatch	1.49	2026-12-14	jsonpatch-1.49-py3-none-any.whl
+python	top	249	smmap	5.0.3	2026-03-09	smmap-5.0.3-py3-none-any.whl
+python	top	250	msal-extensions	1.3.1	2025-03-14	msal_extensions-1.3.1-py3-none-any.whl
+python	top	251	aiofiles	25.1.0	2025-10-09	aiofiles-25.1.0-py3-none-any.whl
+python	top	252	gitdb	4.0.12	2025-01-02	gitdb-4.0.12-py3-none-any.whl
+python	top	253	pexpect	4.9.0	2023-11-25	pexpect-4.9.0-py2.py3-none-any.whl
+python	top	254	pypdfium2	5.16.0	2026-12-21	pypdfium2-5.16.0.tar.gz
+python	top	255	pytest-timeout	2.4.0	2025-05-05	pytest_timeout-2.4.0-py3-none-any.whl
+python	top	256	opentelemetry-exporter-otlp-common	0.67b2	2026-12-17	opentelemetry_exporter_otlp_common-0.67b2-py3-none-any.whl
+python	top	257	python-pptx	1.0.2	2024-08-07	python_pptx-1.0.2-py3-none-any.whl
+python	top	258	google-api-python-client	2.204.1	2026-12-10	google_api_python_client-2.204.1-py3-none-any.whl
+python	top	259	structlog	26.1.0	2026-06-06	structlog-26.1.0-py3-none-any.whl
+python	top	260	executing	2.3.0	2026-10-10	executing-2.3.0-py3-none-any.whl
+python	top	261	sqlparse	0.6.1	2026-11-01	sqlparse-0.6.1-py3-none-any.whl
+python	top	262	httplib2	0.32.1	2026-10-28	httplib2-0.32.1-py3-none-any.whl
+python	top	263	fastjsonschema	2.22.3	2026-11-01	fastjsonschema-2.22.3-py3-none-any.whl
+python	top	264	gunicorn	27.0.1	2026-11-12	gunicorn-27.0.1-py3-none-any.whl
+python	top	265	google-auth-httplib2	0.4.4	2026-10-01	google_auth_httplib2-0.4.4-py3-none-any.whl
+python	top	266	babel	2.19.0	2026-11-24	babel-2.19.0-py3-none-any.whl
+python	top	267	tornado	6.6.2	2026-12-02	tornado-6.6.2.tar.gz
+python	top	268	markdown	3.11.4	2026-11-25	markdown-3.11.4-py3-none-any.whl
+python	top	269	griffelib	2.5.0	2026-12-21	griffelib-2.5.0-py3-none-any.whl
+python	top	270	opentelemetry-exporter-otlp-proto-grpc	1.46.2	2026-12-17	opentelemetry_exporter_otlp_proto_grpc-1.46.2-py3-none-any.whl
+python	top	271	brotli	1.2.1	2026-10-22	brotli-1.2.1.tar.gz
+python	top	272	pytest-json-ctrf	0.6.5	2026-11-10	pytest_json_ctrf-0.6.5-py3-none-any.whl
+python	top	273	tinycss2	1.5.1	2025-11-23	tinycss2-1.5.1-py3-none-any.whl
+python	top	274	pyzmq	27.3.0	2026-11-04	pyzmq-27.3.0.tar.gz
+python	top	275	grpc-google-iam-v1	0.14.6	2026-10-22	grpc_google_iam_v1-0.14.6-py3-none-any.whl
+python	top	276	transformers	5.27.1	2026-12-11	transformers-5.27.1-py3-none-any.whl
+python	top	277	google-auth-oauthlib	1.6.0	2026-12-15	google_auth_oauthlib-1.6.0-py3-none-any.whl
+python	top	278	ipython	9.19.1	2026-11-23	ipython-9.19.1-py3-none-any.whl
+python	top	279	jedi	0.20.2	2026-12-08	jedi-0.20.2-py2.py3-none-any.whl
+python	top	280	parso	0.8.8	2026-12-08	parso-0.8.8-py2.py3-none-any.whl
+python	top	281	opentelemetry-exporter-http-transport	0.67b2	2026-12-17	opentelemetry_exporter_http_transport-0.67b2-py3-none-any.whl
+python	top	282	xmltodict	1.1.1	2026-12-08	xmltodict-1.1.1-py3-none-any.whl
+python	top	283	asttokens	3.0.2	2026-07-12	asttokens-3.0.2-py3-none-any.whl
+python	top	284	async-timeout	5.0.1	2024-11-06	async_timeout-5.0.1-py3-none-any.whl
+python	top	285	ast-serialize	0.13.1	2026-10-17	ast_serialize-0.13.1.tar.gz
+python	top	286	matplotlib-inline	0.2.2	2026-05-08	matplotlib_inline-0.2.2-py3-none-any.whl
+python	top	287	paramiko	5.1.0	2026-10-18	paramiko-5.1.0-py3-none-any.whl
+python	top	288	black	26.12.0	2026-12-06	black-26.12.0-py3-none-any.whl
+python	top	289	watchdog	7.1.1	2026-11-21	watchdog-7.1.1.tar.gz
+python	top	290	azure-storage-blob	12.31.1	2026-10-29	azure_storage_blob-12.31.1-py3-none-any.whl
+python	top	291	pure-eval	0.2.4	2026-09-10	pure_eval-0.2.4-py3-none-any.whl
+python	top	292	reportlab	5.1.3	2026-12-01	reportlab-5.1.3-py3-none-any.whl
+python	top	293	snowflake-connector-python	5.4.0	2026-12-11	snowflake_connector_python-5.4.0.tar.gz
+python	top	294	litellm	1.114.2		
+python	top	295	cachecontrol	0.15.0	2026-11-16	cachecontrol-0.15.0-py3-none-any.whl
+python	top	296	stack-data	0.6.3	2023-09-30	stack_data-0.6.3-py3-none-any.whl
+python	top	297	beartype	0.23.1	2026-10-11	beartype-0.23.1-py3-none-any.whl
+python	top	298	aioitertools	0.13.0	2025-11-06	aioitertools-0.13.0-py3-none-any.whl
+python	top	299	pyee	16.1.1	2026-12-20	pyee-16.1.1-py3-none-any.whl
+python	top	300	python-json-logger	4.2.0	2026-08-15	python_json_logger-4.2.0-py3-none-any.whl
+python	top	301	pyproject-hooks	1.3.3	2026-09-16	pyproject_hooks-1.3.3-py3-none-any.whl
+python	top	302	cyclopts	5.8.1	2026-12-18	cyclopts-5.8.1-py3-none-any.whl
+python	top	303	build	1.6.1	2026-09-10	build-1.6.1-py3-none-any.whl
+python	top	304	jupyter-core	5.9.1	2025-10-16	jupyter_core-5.9.1-py3-none-any.whl
+python	top	305	pathable	0.6.0	2026-05-19	pathable-0.6.0-py3-none-any.whl
+python	top	306	jsonschema-path	0.5.0	2026-05-19	jsonschema_path-0.5.0-py3-none-any.whl
+python	top	307	nbformat	5.11.1	2026-08-17	nbformat-5.11.1-py3-none-any.whl
+python	top	308	debugpy	1.8.23	2026-12-18	debugpy-1.8.23-py2.py3-none-any.whl
+python	top	309	cython	3.3.2	2026-11-25	cython-3.3.2-py3-none-any.whl
+python	top	310	sqlglot	30.41.0	2026-12-17	sqlglot-30.41.0-py3-none-any.whl
+python	top	311	jsonref	1.1.0	2023-01-16	jsonref-1.1.0-py3-none-any.whl
+python	top	312	croniter	8.0.1	2026-12-20	croniter-8.0.1-py3-none-any.whl
+python	top	313	types-pyyaml	6.0.12.20261220	2026-12-20	types_pyyaml-6.0.12.20261220-py3-none-any.whl
+python	top	314	lark	1.3.1	2025-10-27	lark-1.3.1-py3-none-any.whl
+python	top	315	langsmith	0.18.2	2026-12-21	langsmith-0.18.2-py3-none-any.whl
+python	top	316	pyperclip	1.11.0	2025-09-26	pyperclip-1.11.0-py3-none-any.whl
+python	top	317	duckdb	2.0.1	2026-11-20	duckdb-2.0.1.tar.gz
+python	top	318	safetensors	0.8.0	2026-06-09	safetensors-0.8.0.tar.gz
+python	top	319	isort	9.0.2	2026-09-28	isort-9.0.2-py3-none-any.whl
+python	top	320	rich-rst	2.2.0	2026-09-27	rich_rst-2.2.0-py3-none-any.whl
+python	top	321	fastuuid	0.14.0	2025-10-19	fastuuid-0.14.0.tar.gz
+python	top	322	slack-sdk	3.53.0	2026-12-18	slack_sdk-3.53.0-py3-none-any.whl
+python	top	323	jupyter-client	8.10.0	2026-08-28	jupyter_client-8.10.0-py3-none-any.whl
+python	top	324	uuid-utils	1.3.0	2026-11-27	uuid_utils-1.3.0.tar.gz
+python	top	325	loguru	0.8.0	2026-11-11	loguru-0.8.0-py3-none-any.whl
+python	top	326	marshmallow	4.4.0	2026-11-04	marshmallow-4.4.0-py3-none-any.whl
+python	top	327	py-key-value-aio	0.5.0	2026-11-17	py_key_value_aio-0.5.0-py3-none-any.whl
+python	top	328	pytest-mock	3.17.0	2026-10-17	pytest_mock-3.17.0-py3-none-any.whl
+python	top	329	opentelemetry-instrumentation-asgi	0.67b2	2026-12-17	opentelemetry_instrumentation_asgi-0.67b2-py3-none-any.whl
+python	top	330	databricks-sdk	0.179.0	2026-12-21	databricks_sdk-0.179.0-py3-none-any.whl
+python	top	331	xlrd	2.0.2	2025-06-14	xlrd-2.0.2-py2.py3-none-any.whl
+python	top	332	nest-asyncio	1.6.0	2024-01-21	nest_asyncio-1.6.0-py3-none-any.whl
+python	top	333	uncalled-for	0.7.0	2026-12-13	uncalled_for-0.7.0-py3-none-any.whl
+python	top	334	google-cloud-aiplatform	2.13.0	2026-12-15	google_cloud_aiplatform-2.13.0-py2.py3-none-any.whl
+python	top	335	pycryptodome	4.8.0	2026-12-13	pycryptodome-4.8.0.tar.gz
+python	top	336	argon2-cffi-bindings	26.2.0	2026-11-13	argon2_cffi_bindings-26.2.0.tar.gz
+python	top	337	awscli	1.46.3	2026-11-05	awscli-1.46.3-py3-none-any.whl
+python	top	338	opentelemetry-instrumentation-fastapi	0.67b2	2026-12-17	opentelemetry_instrumentation_fastapi-0.67b2-py3-none-any.whl
+python	top	339	fastmcp	4.2.10	2026-12-15	fastmcp-4.2.10-py3-none-any.whl
+python	top	340	lz4	4.4.5	2025-11-03	lz4-4.4.5.tar.gz
+python	top	341	awswrangler	3.19.0	2026-12-17	awswrangler-3.19.0-py3-none-any.whl
+python	top	342	tomli-w	1.2.0	2025-01-15	tomli_w-1.2.0-py3-none-any.whl
+python	top	343	pdfminer-six	20260107	2026-01-07	pdfminer_six-20260107-py3-none-any.whl
+python	top	344	multiprocess	0.70.19	2026-01-19	multiprocess-0.70.19-py310-none-any.whl
+python	top	345	pymysql	1.2.4	2026-11-09	pymysql-1.2.4-py3-none-any.whl
+python	top	346	argon2-cffi	25.1.0	2025-06-03	argon2_cffi-25.1.0-py3-none-any.whl
+python	top	347	setuptools-scm	10.3.4	2026-09-23	setuptools_scm-10.3.4-py3-none-any.whl
+python	top	348	caio	1.0.0	2026-12-14	caio-1.0.0.tar.gz
+python	top	349	poetry-core	2.5.0	2026-09-19	poetry_core-2.5.0-py3-none-any.whl
+python	top	350	rfc3339-validator	0.1.4	2021-05-12	rfc3339_validator-0.1.4-py2.py3-none-any.whl
+python	top	351	fastmcp-slim	4.2.10	2026-12-15	fastmcp_slim-4.2.10-py3-none-any.whl
+python	top	352	kubernetes	37.0.3	2026-11-18	kubernetes-37.0.3-py2.py3-none-any.whl
+python	top	353	text-unidecode	1.3	2019-08-30	text_unidecode-1.3-py2.py3-none-any.whl
+python	top	354	openapi-pydantic	0.6.0	2026-10-02	openapi_pydantic-0.6.0-py3-none-any.whl
+python	top	355	graphql-core	3.3.2	2026-11-06	graphql_core-3.3.2-py3-none-any.whl
+python	top	356	python-slugify	9.2.1	2026-12-07	python_slugify-9.2.1-py3-none-any.whl
+python	top	357	aiofile	3.14.0	2026-12-14	aiofile-3.14.0-py3-none-any.whl
+python	top	358	pytokens	0.4.1	2026-01-30	pytokens-0.4.1-py3-none-any.whl
+python	top	359	types-requests	2.33.0.20261030	2026-10-30	types_requests-2.33.0.20261030-py3-none-any.whl
+python	top	360	typedload	2.41	2026-05-23	typedload-2.41-py3-none-any.whl
+python	top	361	aiosqlite	0.22.1	2025-12-23	aiosqlite-0.22.1-py3-none-any.whl
+python	top	362	semver	3.2.2	2026-12-16	semver-3.2.2-py3-none-any.whl
+python	top	363	pymupdf4llm	2.3	2026-12-18	pymupdf4llm-2.3-py3-none-any.whl
+python	top	364	deprecation	2.1.0	2020-04-20	deprecation-2.1.0-py2.py3-none-any.whl
+python	top	365	ipython-pygments-lexers	1.2.0	2026-12-03	ipython_pygments_lexers-1.2.0-py3-none-any.whl
+python	top	366	shapely	2.2.0	2026-10-07	shapely-2.2.0.tar.gz
+python	top	367	termcolor	3.4.0	2026-12-06	termcolor-3.4.0-py3-none-any.whl
+python	top	368	opentelemetry-instrumentation-requests	0.67b2	2026-12-17	opentelemetry_instrumentation_requests-0.67b2-py3-none-any.whl
+python	top	369	cbor2	6.3.0	2026-11-13	cbor2-6.3.0.tar.gz
+python	top	370	vcs-versioning	2.6.0	2026-10-06	vcs_versioning-2.6.0-py3-none-any.whl
+python	top	371	faker	40.83.0	2026-12-17	faker-40.83.0-py3-none-any.whl
+python	top	372	hypothesis	6.177.1	2026-12-17	hypothesis-6.177.1.tar.gz
+python	top	373	pymupdf-layout	2.3	2026-12-18	pymupdf_layout-2.3-py3-none-any.whl
+python	top	374	mdit-py-plugins	0.8.0	2026-12-16	mdit_py_plugins-0.8.0-py3-none-any.whl
+python	top	375	pymongo	4.20.3	2026-12-10	pymongo-4.20.3.tar.gz
+python	top	376	pdfplumber	0.11.11	2026-11-21	pdfplumber-0.11.11-py3-none-any.whl
+python	top	377	bleach	6.4.0	2026-06-05	bleach-6.4.0-py3-none-any.whl
+python	top	378	invoke	3.0.3	2026-04-07	invoke-3.0.3-py3-none-any.whl
+python	top	379	typing-inspect	0.9.0	2023-05-24	typing_inspect-0.9.0-py3-none-any.whl
+python	top	380	numba	0.68.1	2026-10-27	numba-0.68.1.tar.gz
+python	top	381	llvmlite	0.50.0	2026-09-29	llvmlite-0.50.0.tar.gz
+python	top	382	mistune	3.4.0	2026-10-19	mistune-3.4.0-py3-none-any.whl
+python	top	383	polars	2.2.0	2026-11-24	polars-2.2.0-py3-none-any.whl
+python	top	384	opencv-python-headless	5.1.0.95	2026-11-17	opencv_python_headless-5.1.0.95-cp37-abi3-win_arm64.whl
+python	top	385	wsproto	1.3.2	2025-11-20	wsproto-1.3.2-py3-none-any.whl
+python	top	386	types-protobuf	7.37.0.20261218	2026-12-18	types_protobuf-7.37.0.20261218-py3-none-any.whl
+python	top	387	requests-file	3.0.1	2025-10-20	requests_file-3.0.1-py2.py3-none-any.whl
+python	top	388	responses	0.26.3	2026-08-26	responses-0.26.3-py3-none-any.whl
+python	top	389	comm	0.2.3	2025-07-25	comm-0.2.3-py3-none-any.whl
+python	top	390	arrow	1.4.0	2025-10-18	arrow-1.4.0-py3-none-any.whl
+python	top	391	mccabe	0.7.0	2022-01-24	mccabe-0.7.0-py2.py3-none-any.whl
+python	top	392	langchain-protocol	0.0.22	2026-11-19	langchain_protocol-0.0.22-py3-none-any.whl
+python	top	393	opentelemetry-instrumentation-httpx	0.67b2	2026-12-17	opentelemetry_instrumentation_httpx-0.67b2-py3-none-any.whl
+python	top	394	antlr4-python3-runtime	4.13.2	2024-08-03	antlr4_python3_runtime-4.13.2-py3-none-any.whl
+python	top	395	ruamel-yaml-clib	0.2.15	2025-11-16	ruamel_yaml_clib-0.2.15.tar.gz
+python	top	396	toolz	1.2.0	2026-10-07	toolz-1.2.0-py3-none-any.whl
+python	top	397	mmh3	5.3.2	2026-12-03	mmh3-5.3.2.tar.gz
+python	top	398	ipykernel	7.4.0	2026-09-29	ipykernel-7.4.0-py3-none-any.whl
+python	top	399	typeguard	4.7.0	2026-12-06	typeguard-4.7.0-py3-none-any.whl
+python	top	400	linkify-it-py	2.2.3	2026-12-19	linkify_it_py-2.2.3-py3-none-any.whl
+python	top	401	polars-runtime-32	2.2.0	2026-11-24	polars_runtime_32-2.2.0.tar.gz
+python	top	402	psycopg-pool	3.3.4	2026-12-08	psycopg_pool-3.3.4-py3-none-any.whl
+python	top	403	durationpy	0.12	2026-11-24	durationpy-0.12-py3-none-any.whl
+python	top	404	scramp	1.5.0	2026-10-25	scramp-1.5.0-py3-none-any.whl
+python	top	405	argcomplete	3.9.3	2026-12-19	argcomplete-3.9.3-py3-none-any.whl
+python	top	406	importlib-resources	7.1.0	2026-04-12	importlib_resources-7.1.0-py3-none-any.whl
+python	top	407	opentelemetry-exporter-otlp	1.46.2	2026-12-17	opentelemetry_exporter_otlp-1.46.2-py3-none-any.whl
+python	top	408	datasets	5.2.0	2026-11-09	datasets-5.2.0-py3-none-any.whl
+python	top	409	markdownify	1.2.4	2026-11-18	markdownify-1.2.4-py3-none-any.whl
+python	top	410	botocore-stubs	1.43.126	2026-11-06	botocore_stubs-1.43.126-py3-none-any.whl
+python	top	411	py4j	0.10.9.9	2025-01-15	py4j-0.10.9.9-py2.py3-none-any.whl
+python	top	412	nbclient	0.11.0	2026-06-05	nbclient-0.11.0-py3-none-any.whl
+python	top	413	bracex	3.4	2026-12-19	bracex-3.4-py3-none-any.whl
+python	top	414	cssselect2	0.10.1	2026-08-31	cssselect2-0.10.1-py3-none-any.whl
+python	top	415	pydantic-extra-types	2.11.1	2026-03-16	pydantic_extra_types-2.11.1-py3-none-any.whl
+python	top	416	plotly	7.2.0	2026-11-24	plotly-7.2.0-py3-none-any.whl
+python	top	417	nbconvert	7.18.0	2026-12-10	nbconvert-7.18.0-py3-none-any.whl
+python	top	418	psycopg2	2.9.13	2026-09-09	psycopg2-2.9.13.tar.gz
+python	top	419	langgraph	1.3.5	2026-12-18	langgraph-1.3.5-py3-none-any.whl
+python	top	420	deepdiff	9.3.0	2026-12-11	deepdiff-9.3.0-py3-none-any.whl
+python	top	421	smart-open	10.0.5	2026-12-16	smart_open-10.0.5-py3-none-any.whl
+python	top	422	wcmatch	13.0.2	2026-12-19	wcmatch-13.0.2-py3-none-any.whl
+python	top	423	jsonpath-ng	1.18.0	2026-12-14	jsonpath_ng-1.18.0-py3-none-any.whl
+python	top	424	types-s3transfer	0.19.3	2026-10-20	types_s3transfer-0.19.3-py3-none-any.whl
+python	top	425	pandocfilters	1.5.1	2024-01-18	pandocfilters-1.5.1-py2.py3-none-any.whl
+python	top	426	pycodestyle	2.15.0	2026-09-22	pycodestyle-2.15.0-py2.py3-none-any.whl
+python	top	427	jupyterlab-pygments	0.3.0	2023-11-23	jupyterlab_pygments-0.3.0-py3-none-any.whl
+python	top	428	google-cloud-secret-manager	2.34.0	2026-12-07	google_cloud_secret_manager-2.34.0-py3-none-any.whl
+python	top	429	ormsgpack	1.13.1	2026-11-08	ormsgpack-1.13.1.tar.gz
+python	top	430	langgraph-sdk	0.4.17	2026-12-12	langgraph_sdk-0.4.17-py3-none-any.whl
+python	top	431	pyright	1.1.414	2026-09-10	pyright-1.1.414-py3-none-any.whl
+python	top	432	torch	2.16.0		
+python	top	433	pendulum	3.3.0	2026-10-12	pendulum-3.3.0-py3-none-any.whl
+python	top	434	backports-zstd	1.9.0	2026-12-13	backports_zstd-1.9.0.tar.gz
+python	top	435	textual	8.2.8	2026-06-30	textual-8.2.8-py3-none-any.whl
+python	top	436	langgraph-checkpoint	4.4.1	2026-12-16	langgraph_checkpoint-4.4.1-py3-none-any.whl
+python	top	437	av	19.1.0	2026-12-12	av-19.1.0.tar.gz
+python	top	438	click-plugins	1.1.1.2	2025-06-25	click_plugins-1.1.1.2-py2.py3-none-any.whl
+python	top	439	redshift-connector	2.2.1	2026-12-16	redshift_connector-2.2.1-py3-none-any.whl
+python	top	440	langgraph-prebuilt	1.2.0	2026-12-18	langgraph_prebuilt-1.2.0-py3-none-any.whl
+python	top	441	aiohttp-retry	2.9.1	2024-11-06	aiohttp_retry-2.9.1-py3-none-any.whl
+python	top	442	kombu	5.7.0	2026-11-03	kombu-5.7.0-py3-none-any.whl
+python	top	443	installer	1.1.0	2026-10-12	installer-1.1.0-py3-none-any.whl
+python	top	444	pg8000	1.31.8	2026-12-03	pg8000-1.31.8-py3-none-any.whl
+python	top	445	pycryptodomex	3.24.2	2026-11-05	pycryptodomex-3.24.2.tar.gz
+python	top	446	amqp	5.4.2	2026-11-02	amqp-5.4.2-py3-none-any.whl
+python	top	447	billiard	4.3.2	2026-11-02	billiard-4.3.2-py3-none-any.whl
+python	top	448	datadog	0.56.0	2026-11-04	datadog-0.56.0-py2.py3-none-any.whl
+python	top	449	requests-aws4auth	1.4.0	2026-10-09	requests_aws4auth-1.4.0-py3-none-any.whl
+python	top	450	msrest	0.7.1	2022-06-13	msrest-0.7.1-py3-none-any.whl
+python	top	451	boolean-py	5.0	2025-04-03	boolean_py-5.0-py3-none-any.whl
+python	top	452	dulwich	1.2.22	2026-11-25	dulwich-1.2.22-py3-none-any.whl
+python	top	453	license-expression	30.4.4	2025-07-22	license_expression-30.4.4-py3-none-any.whl
+python	top	454	celery	5.7.0	2026-11-05	celery-5.7.0-py3-none-any.whl
+python	top	455	click-repl	0.4.1	2026-10-05	click_repl-0.4.1-py3-none-any.whl
+python	top	456	moto	5.2.7	2026-12-07	moto-5.2.7-py3-none-any.whl
+python	top	457	ty	1.5.0	2026-12-17	ty-1.5.0.tar.gz
+python	top	458	vine	5.1.0	2023-11-05	vine-5.1.0-py3-none-any.whl
+python	top	459	click-didyoumean	0.3.1	2024-03-24	click_didyoumean-0.3.1-py3-none-any.whl
+python	top	460	flask-cors	6.0.5	2026-06-08	flask_cors-6.0.5-py3-none-any.whl
+python	top	461	semantic-version	2.10.0	2022-05-26	semantic_version-2.10.0-py2.py3-none-any.whl
+python	top	462	django	6.1.4	2026-12-02	django-6.1.4-py3-none-any.whl
+python	top	463	humanize	4.17.0	2026-11-12	humanize-4.17.0-py3-none-any.whl
+python	top	464	absl-py	2.5.1	2026-10-09	absl_py-2.5.1-py3-none-any.whl
+python	top	465	stripe	17.2.0	2026-12-17	stripe-17.2.0-py3-none-any.whl
+python	top	466	zope-interface	8.7	2026-10-15	zope_interface-8.7.tar.gz
+python	top	467	pyflakes	4.1.0	2026-10-28	pyflakes-4.1.0-py2.py3-none-any.whl
+python	top	468	types-toml	0.10.8.20260518	2026-05-18	types_toml-0.10.8.20260518-py3-none-any.whl
+python	top	469	simplejson	4.3.0	2026-11-10	simplejson-4.3.0-py3-none-any.whl
+python	top	470	phonenumbers	9.0.46	2026-12-21	phonenumbers-9.0.46-py2.py3-none-any.whl
+python	top	471	py-serializable	2.2.0	2026-11-06	py_serializable-2.2.0-py3-none-any.whl
+python	top	472	dataclasses-json	0.6.7	2024-06-09	dataclasses_json-0.6.7-py3-none-any.whl
+python	top	473	packageurl-python	0.17.6	2025-11-24	packageurl_python-0.17.6-py3-none-any.whl
+python	top	474	cyclonedx-python-lib	11.14.0	2026-11-30	cyclonedx_python_lib-11.14.0-py3-none-any.whl
+python	top	475	prettytable	3.19.0	2026-11-17	prettytable-3.19.0-py3-none-any.whl
+python	top	476	pkginfo	2.0	2026-10-28	pkginfo-2.0-py3-none-any.whl
+python	top	477	imageio	2.39.0	2026-12-21	imageio-2.39.0-py3-none-any.whl
+python	top	478	webcolors	25.10.0	2025-10-31	webcolors-25.10.0-py3-none-any.whl
+python	top	479	grpclib	0.4.9	2025-12-14	grpclib-0.4.9-py3-none-any.whl
+python	top	480	humanfriendly	10.1	2026-12-05	humanfriendly-10.1-py2.py3-none-any.whl
+python	top	481	boto3-stubs	1.45.6	2026-12-21	boto3_stubs-1.45.6-py3-none-any.whl
+python	top	482	posthog	8.20.1	2026-12-21	posthog-8.20.1-py3-none-any.whl
+python	top	483	json-repair	0.64.10	2026-12-01	json_repair-0.64.10-py3-none-any.whl
+python	top	484	ijson	3.6.0	2026-10-12	ijson-3.6.0.tar.gz
+python	top	485	json5	0.17.3	2026-10-09	json5-0.17.3-py3-none-any.whl
+python	top	486	tree-sitter	0.27.0	2026-11-23	tree_sitter-0.27.0.tar.gz
+python	top	487	nltk	3.10.4	2026-10-21	nltk-3.10.4-py3-none-any.whl
+python	top	488	pyspark	4.3.0		
+python	top	489	future	1.0.0	2024-02-21	future-1.0.0-py3-none-any.whl
+python	top	490	filetype	1.2.0	2022-11-02	filetype-1.2.0-py2.py3-none-any.whl
+python	top	491	colorlog	6.12.0	2026-07-23	colorlog-6.12.0-py3-none-any.whl
+python	top	492	google-cloud-resource-manager	1.19.0	2026-10-01	google_cloud_resource_manager-1.19.0-py3-none-any.whl
+python	top	493	types-certifi	2021.10.8.3	2022-06-09	types_certifi-2021.10.8.3-py3-none-any.whl
+python	top	494	pytest-rerunfailures	16.7	2026-09-17	pytest_rerunfailures-16.7-py3-none-any.whl
+python	top	495	modal	1.7.1	2026-12-16	modal-1.7.1-py3-none-any.whl
+python	top	496	olefile	0.47	2023-12-01	olefile-0.47-py2.py3-none-any.whl
+python	top	497	portalocker	4.5.0	2026-12-16	portalocker-4.5.0-py3-none-any.whl
+python	top	498	langchain-openai	1.8.11	2026-12-17	langchain_openai-1.8.11-py3-none-any.whl
+python	top	499	orderly-set	5.5.0	2025-07-10	orderly_set-5.5.0-py3-none-any.whl
+python	top	500	fastapi-cli	0.0.35	2026-12-21	fastapi_cli-0.0.35-py3-none-any.whl
+python	below	508	triton	3.9.0		
+python	below	515	nh3	0.3.8	2026-11-17	nh3-0.3.8.tar.gz
+python	below	523	bytecode	0.19.3	2026-12-15	bytecode-0.19.3-py3-none-any.whl
+python	below	571	strands-agents	1.70.0	2026-12-15	strands_agents-1.70.0-py3-none-any.whl
+python	below	586	setproctitle	1.3.8	2026-10-01	setproctitle-1.3.8.tar.gz
+python	below	605	postgrest	2.34.3	2026-12-17	postgrest-2.34.3-py3-none-any.whl
+python	below	610	findpython	0.9.0	2026-10-23	findpython-0.9.0-py3-none-any.whl
+python	below	617	dask	2026.11.0	2026-11-23	dask-2026.11.0-py3-none-any.whl
+python	below	660	pyodbc	5.5.0	2026-11-08	pyodbc-5.5.0.tar.gz
+python	below	681	gcsfs	2026.12.0	2026-12-10	gcsfs-2026.12.0-py3-none-any.whl
+python	below	788	weasel	1.1.0	2026-12-09	weasel-1.1.0-py3-none-any.whl
+python	below	806	dask-expr	2.0.0	2025-01-21	dask_expr-2.0.0-py3-none-any.whl
+python	below	846	mock	5.2.0	2025-03-03	mock-5.2.0-py3-none-any.whl
+python	below	848	fastcore	2.3.31	2026-12-22	fastcore-2.3.31-py3-none-any.whl
+python	below	865	tld	0.13.2	2026-03-06	tld-0.13.2-py2.py3-none-any.whl
+python	below	907	logfire	6.3.0	2026-12-19	logfire-6.3.0-py3-none-any.whl
+python	below	1006	neo4j	6.4.1	2026-10-15	neo4j-6.4.1-py3-none-any.whl
+python	below	1060	nvidia-curand	10.4.5.76		
+python	below	1091	uritools	7.0.3	2026-12-08	uritools-7.0.3-py3-none-any.whl
+python	below	1100	ipdb	0.13.13	2023-03-09	ipdb-0.13.13-py3-none-any.whl
+python	below	1193	ffmpeg-python	0.2.0	2019-07-06	ffmpeg_python-0.2.0-py3-none-any.whl
+python	below	1233	pydantic-evals	2.83.0	2026-12-19	pydantic_evals-2.83.0-py3-none-any.whl
+python	below	1242	wtforms	3.3.2	2026-11-01	wtforms-3.3.2-py3-none-any.whl
+python	below	1310	azure-storage-file-share	12.27.1	2026-10-29	azure_storage_file_share-12.27.1-py3-none-any.whl
+python	below	1343	ortools	9.15.6755		
+python	below	1362	fetch-use	0.4.0	2026-04-09	fetch_use-0.4.0-py3-none-any.whl
+python	below	1379	types-croniter	8.0.0.20261217	2026-12-17	types_croniter-8.0.0.20261217-py3-none-any.whl
+python	below	1385	google-cloud-dlp	3.40.0	2026-10-01	google_cloud_dlp-3.40.0-py3-none-any.whl
+python	below	1395	tree-sitter-rust	0.24.2	2026-03-27	tree_sitter_rust-0.24.2.tar.gz
+python	below	1426	dash	4.5.2	2026-11-27	dash-4.5.2-py3-none-any.whl
+python	below	1454	pywin32-ctypes	0.2.3	2024-08-14	pywin32_ctypes-0.2.3-py3-none-any.whl
+python	below	1457	google-generativeai	0.8.6	2025-12-16	google_generativeai-0.8.6-py3-none-any.whl
+python	below	1491	highspy	1.16.1	2026-12-02	highspy-1.16.1.tar.gz
+python	below	1553	sqlalchemy-spanner	1.21.1	2026-12-04	sqlalchemy_spanner-1.21.1-py3-none-any.whl
+python	below	1607	dspy	3.5.1	2026-12-18	dspy-3.5.1-py3-none-any.whl
+python	below	1625	allure-pytest	2.16.2	2026-09-29	allure_pytest-2.16.2-py3-none-any.whl
+python	below	1644	eth-keyfile	0.10.0	2026-08-21	eth_keyfile-0.10.0-py3-none-any.whl
+python	below	1665	jieba	0.42.1	2020-01-20	jieba-0.42.1.tar.gz
+python	below	1683	channels-redis	4.3.0	2025-07-22	channels_redis-4.3.0-py3-none-any.whl
+python	below	1699	shellcheck-py	0.12.0.1	2026-12-16	shellcheck_py-0.12.0.1.tar.gz
+python	below	1708	databricks-connect	19.4.0	2026-11-20	databricks_connect-19.4.0-py2.py3-none-any.whl
+python	below	1712	litellm-proxy-extras	0.4.129	2026-12-18	litellm_proxy_extras-0.4.129-py3-none-any.whl
+python	below	1739	litellm-enterprise	0.1.97	2026-12-18	litellm_enterprise-0.1.97-py3-none-any.whl
+python	below	1762	orderedmultidict	1.0.2	2025-11-18	orderedmultidict-1.0.2-py2.py3-none-any.whl
+python	below	1773	llama-index-core	0.14.26	2026-11-13	llama_index_core-0.14.26-py3-none-any.whl
+python	below	1812	pymatting	1.1.16	2026-09-08	pymatting-1.1.16-py3-none-any.whl
+python	below	1822	scipy-stubs	1.18.1.1	2026-09-20	scipy_stubs-1.18.1.1-py3-none-any.whl
+python	below	1838	livekit-blingfire	1.2.1	2026-11-17	livekit_blingfire-1.2.1-cp310-cp310-macosx_11_0_arm64.whl
+python	below	1877	formulas	1.3.4	2026-03-11	formulas-1.3.4-py2.py3-none-any.whl
+python	below	1897	rouge-score	0.1.2	2022-07-22	rouge_score-0.1.2.tar.gz
+python	below	1921	gprof2dot	2026.12.5	2026-12-05	gprof2dot-2026.12.5-py3-none-any.whl
+python	below	1928	flask-session	0.8.0	2024-03-26	flask_session-0.8.0-py3-none-any.whl
+python	below	1944	apache-airflow-providers-cncf-kubernetes	12.0.0	2026-12-08	apache_airflow_providers_cncf_kubernetes-12.0.0-py3-none-any.whl
+python	below	1962	pytest-subtests	0.15.0	2025-10-20	pytest_subtests-0.15.0-py3-none-any.whl
+python	below	2034	nox	2026.10.20	2026-10-20	nox-2026.10.20-py3-none-any.whl
+python	below	2037	snowflake-core	1.15.0	2026-11-10	snowflake_core-1.15.0-py3-none-any.whl
+python	below	2042	fixedint	0.2.0	2022-09-16	fixedint-0.2.0-py2-none-any.whl
+python	below	2111	opentelemetry-exporter-gcp-logging	1.15.0a0	2026-08-19	opentelemetry_exporter_gcp_logging-1.15.0a0-py3-none-any.whl
+python	below	2149	mypy-boto3-kms	1.45.0	2026-12-14	mypy_boto3_kms-1.45.0-py3-none-any.whl
+python	below	2174	apache-airflow-providers-fab	3.12.0	2026-12-08	apache_airflow_providers_fab-3.12.0-py3-none-any.whl
+python	below	2291	dm-tree	0.1.10	2026-03-31	dm_tree-0.1.10.tar.gz
+python	below	2299	gdown	7.0.0	2026-12-17	gdown-7.0.0-py3-none-any.whl
+python	below	2306	zlib-ng	1.1.0	2026-11-04	zlib_ng-1.1.0.tar.gz
+python	below	2322	azure-mgmt-iothubprovisioningservices	2.1.0	2026-10-28	azure_mgmt_iothubprovisioningservices-2.1.0-py3-none-any.whl
+python	below	2331	tilelang	0.1.16		
+python	below	2395	sqlalchemy-redshift	1.0.0	2026-04-28	sqlalchemy_redshift-1.0.0-py3-none-any.whl
+python	below	2398	pgserver	0.1.4	2024-06-08	pgserver-0.1.4-cp312-cp312-macosx_11_0_arm64.whl
+python	below	2405	pynamodb	6.1.0	2025-06-02	pynamodb-6.1.0-py3-none-any.whl
+python	below	2454	rjsmin	1.3.0	2026-10-10	rjsmin-1.3.0.tar.gz
+python	below	2469	vercel-headers	0.8.0	2026-11-13	vercel_headers-0.8.0-py3-none-any.whl
+python	below	2498	pytest-shard	0.1.2	2020-12-11	pytest_shard-0.1.2-py3-none-any.whl
+python	below	2502	tbb	2023.3.0	2026-12-17	tbb-2023.3.0-py3-none-win_amd64.whl
+python	below	2554	azure-mgmt-security	7.0.0	2024-05-20	azure_mgmt_security-7.0.0-py3-none-any.whl
+python	below	2557	tree-sitter-scala	0.26.15	2026-12-13	tree_sitter_scala-0.26.15-cp39-abi3-win_amd64.whl
+python	below	2561	lark-parser	0.12.0	2021-08-30	lark_parser-0.12.0-py2.py3-none-any.whl
+python	below	2565	python-barcode	0.16.1	2025-08-27	python_barcode-0.16.1-py3-none-any.whl
+python	below	2566	kornia-rs	0.2.0	2026-09-26	kornia_rs-0.2.0-cp314-cp314-win_arm64.whl
+python	below	2609	apache-airflow-providers-standard	1.22.1	2026-12-08	apache_airflow_providers_standard-1.22.1-py3-none-any.whl
+python	below	2622	ndindex	1.10.1	2025-11-19	ndindex-1.10.1.tar.gz
+python	below	2639	pystac-ext-pointcloud	1.0.2	2026-11-04	pystac_ext_pointcloud-1.0.2-py3-none-any.whl
+python	below	2659	clickhouse-sqlalchemy	0.3.2	2024-06-12	clickhouse-sqlalchemy-0.3.2.tar.gz
+python	below	2673	undetected-chromedriver	3.5.5	2024-02-17	undetected-chromedriver-3.5.5.tar.gz
+python	below	2687	opentelemetry-instrumentation-haystack	0.64.1	2026-12-14	opentelemetry_instrumentation_haystack-0.64.1-py3-none-any.whl
+python	below	2692	ase	3.30.0	2026-11-27	ase-3.30.0-py3-none-any.whl
+python	below	2735	nibabel	5.5.0	2026-11-09	nibabel-5.5.0-py3-none-any.whl
+python	below	2749	futures	3.4.0	2022-10-31	futures-3.4.0-py2-none-any.whl
+python	below	2751	inline-snapshot	0.38.0	2026-12-13	inline_snapshot-0.38.0-py3-none-any.whl
+python	below	2796	qtpy	2.4.3	2025-02-11	QtPy-2.4.3-py3-none-any.whl
+python	below	2797	jsonata-python	0.7.2	2026-11-13	jsonata_python-0.7.2-py3-none-any.whl
+python	below	2809	traceloop-sdk	0.64.1	2026-12-14	traceloop_sdk-0.64.1-py3-none-any.whl
+python	below	2854	jcs	0.3.0	2026-11-06	jcs-0.3.0-py3-none-any.whl
+python	below	2861	langchain-ollama	1.2.0	2026-11-23	langchain_ollama-1.2.0-py3-none-any.whl
+python	below	2867	taskipy	1.14.1	2024-11-26	taskipy-1.14.1-py3-none-any.whl
+python	below	2877	openlineage-integration-common	1.56.0	2026-12-10	openlineage_integration_common-1.56.0-py3-none-any.whl
+python	below	2879	properdocs	1.6.7	2026-03-20	properdocs-1.6.7-py3-none-any.whl
+python	below	2911	openai-codex	0.179.0	2026-12-17	openai_codex-0.179.0-py3-none-any.whl
+python	below	2925	zipstream-ng	1.9.3	2026-08-20	zipstream_ng-1.9.3-py3-none-any.whl
+python	below	2936	yggdrasil-engine	3.0.1	2026-11-25	yggdrasil_engine-3.0.1.tar.gz
+python	below	2970	mem0ai	2.2.1	2026-09-25	mem0ai-2.2.1-py3-none-any.whl
+python	below	2976	loky	3.7.0	2026-09-29	loky-3.7.0-py3-none-any.whl
+python	below	3013	linkedin-api-client	0.3.0	2023-06-29	linkedin_api_client-0.3.0-py3-none-any.whl
+python	below	3123	microsoft-agents-activity	1.11.0	2026-12-15	microsoft_agents_activity-1.11.0-py3-none-any.whl
+python	below	3170	safety-schemas	0.0.22	2026-11-26	safety_schemas-0.0.22-py3-none-any.whl
+python	below	3179	fast-simplification	0.2.0	2026-08-12	fast_simplification-0.2.0.tar.gz
+python	below	3199	aiodocker	0.27.0	2026-05-27	aiodocker-0.27.0-py3-none-any.whl
+python	below	3203	pyobjc-core	13.1	2026-11-24	pyobjc_core-13.1.tar.gz
+python	below	3213	simple-parsing	0.1.10	2026-12-15	simple_parsing-0.1.10-py3-none-any.whl
+python	below	3246	django-htmx	1.29.0	2026-08-05	django_htmx-1.29.0-py3-none-any.whl
+python	below	3296	m3u8	6.0.0	2024-08-07	m3u8-6.0.0-py3-none-any.whl
+python	below	3323	chispa	0.12.0	2026-03-24	chispa-0.12.0-py3-none-any.whl
+python	below	3345	mozilla-django-oidc	5.0.2	2025-12-19	mozilla_django_oidc-5.0.2-py3-none-any.whl
+python	below	3361	flagsmith	6.7.0	2026-11-23	flagsmith-6.7.0-py3-none-any.whl
+python	below	3374	google-apitools	0.5.35	2025-09-24	google_apitools-0.5.35-py3-none-any.whl
+python	below	3407	dep-logic	0.8.1	2026-11-30	dep_logic-0.8.1-py3-none-any.whl
+python	below	3478	awkward	2.15.1	2026-11-18	awkward-2.15.1-py3-none-any.whl
+python	below	3508	nvidia-cudnn-cu11	9.10.2.21		
+python	below	3511	kgb	7.3	2025-12-11	kgb-7.3-py2.py3-none-any.whl
+python	below	3512	keystoneauth1	5.20.0	2026-11-26	keystoneauth1-5.20.0-py3-none-any.whl
+python	below	3519	zipfile-deflate64	0.2.0	2022-01-05	zipfile-deflate64-0.2.0.tar.gz
+python	below	3543	mizani	0.14.6	2026-09-07	mizani-0.14.6-py3-none-any.whl
+python	below	3574	resiliparse	2.1.0	2026-11-27	resiliparse-2.1.0.tar.gz
+python	below	3648	plaster-pastedeploy	1.0.1	2022-11-07	plaster_pastedeploy-1.0.1-py2.py3-none-any.whl
+python	below	3698	pyasyncore	1.0.5	2026-01-05	pyasyncore-1.0.5-py3-none-any.whl
+python	below	3736	demucs	4.1.0	2026-07-11	demucs-4.1.0-py3-none-any.whl
+python	below	3745	alpaca-py	0.45.0	2026-11-05	alpaca_py-0.45.0-py3-none-any.whl
+python	below	3765	azure-mgmt-devtestlabs	9.0.1	2026-05-18	azure_mgmt_devtestlabs-9.0.1-py3-none-any.whl
+python	below	3766	pylibjpeg-openjpeg	2.6.0	2026-09-23	pylibjpeg_openjpeg-2.6.0.tar.gz
+python	below	3787	pyxtal	1.1.5	2026-09-09	pyxtal-1.1.5-py3-none-any.whl
+python	below	3811	twirp	0.0.7	2022-04-24	twirp-0.0.7-py3-none-any.whl
+python	below	3820	jsonfield	3.2.0	2025-07-04	jsonfield-3.2.0-py3-none-any.whl
+python	below	3835	geojson-pydantic	2.2.0	2026-09-21	geojson_pydantic-2.2.0-py3-none-any.whl
+python	below	3928	bd-materials	0.2.6	2026-11-13	bd_materials-0.2.6-py3-none-any.whl
+python	below	3939	stream-unzip	0.0.101	2026-03-03	stream_unzip-0.0.101.tar.gz
+python	below	3951	paypalrestsdk	1.13.3	2023-11-01	paypalrestsdk-1.13.3-py3-none-any.whl
+python	below	3952	testing-postgresql	1.3.0	2016-02-04	testing.postgresql-1.3.0-py2.py3-none-any.whl
+python	below	3958	mypy-boto3-bedrock	1.45.0	2026-12-14	mypy_boto3_bedrock-1.45.0-py3-none-any.whl
+python	below	3963	ragas	0.4.4	2026-11-14	ragas-0.4.4-py3-none-any.whl
+python	below	3992	django-htmlmin	0.11.0	2019-03-18	django-htmlmin-0.11.0.tar.gz
+python	below	4035	kernels-data	0.16.2	2026-09-15	kernels_data-0.16.2.tar.gz
+python	below	4044	pyinotify	0.9.6	2015-06-04	pyinotify-0.9.6.tar.gz
+python	below	4066	axe-playwright-python	0.1.10	2026-11-30	axe_playwright_python-0.1.10-py3-none-any.whl
+python	below	4070	ecos	2.0.14	2024-06-18	ecos-2.0.14.tar.gz
+python	below	4180	langchain-tests	1.2.0	2026-11-23	langchain_tests-1.2.0-py3-none-any.whl
+python	below	4207	mypy-boto3-sesv2	1.45.2	2026-12-17	mypy_boto3_sesv2-1.45.2-py3-none-any.whl
+python	below	4216	openexr	3.5.5	2026-11-23	openexr-3.5.5-cp311-cp311-win_amd64.whl
+python	below	4285	aistudio-sdk	0.3.9	2026-07-27	aistudio_sdk-0.3.9-py3-none-any.whl
+python	below	4290	colored-traceback	0.4.2	2024-07-13	colored_traceback-0.4.2-py3-none-any.whl
+python	below	4407	nvidia-cufft-cu11	10.9.0.58		
+python	below	4445	mujoco-warp	4.2.0	2026-12-16	mujoco_warp-4.2.0-py3-none-any.whl
+python	below	4455	mediapy	1.2.7	2026-07-01	mediapy-1.2.7-py3-none-any.whl
+python	below	4461	tencentcloud-sdk-python-wsa	3.1.223	2026-12-07	tencentcloud_sdk_python_wsa-3.1.223-py2.py3-none-any.whl
+python	below	4498	ntlm-auth	1.5.0	2020-06-16	ntlm_auth-1.5.0-py2.py3-none-any.whl
+python	below	4502	open-data-contract-standard	3.2.0	2026-09-02	open_data_contract_standard-3.2.0-py3-none-any.whl
+python	below	4535	mypy-boto3-firehose	1.45.0	2026-12-14	mypy_boto3_firehose-1.45.0-py3-none-any.whl
+python	below	4590	kconfiglib	14.1.0	2020-01-31	kconfiglib-14.1.0-py2.py3-none-any.whl
+python	below	4598	pyhwp	0.1b15	2020-05-30	pyhwp-0.1b15.tar.gz
+python	below	4617	python-chess	1.999	2020-10-26	python_chess-1.999-py3-none-any.whl
+python	below	4633	intel-openmp	2026.3.0		
+python	below	4643	virtualenv-clone	0.5.7	2021-09-07	virtualenv_clone-0.5.7-py3-none-any.whl
+python	below	4692	sagemaker-train	1.33.0	2026-12-17	sagemaker_train-1.33.0-py3-none-any.whl
+python	below	4704	nuitka	4.4.4	2026-12-17	nuitka-4.4.4.tar.gz
+python	below	4707	pywinctl	0.4.1	2024-09-23	PyWinCtl-0.4.1-py3-none-any.whl
+python	below	4710	cpplint	2.0.2	2025-04-08	cpplint-2.0.2-py3-none-any.whl
+python	below	4727	mkdocs-techdocs-core	2.0.0	2026-12-03	mkdocs_techdocs_core-2.0.0-py3-none-any.whl
+python	below	4739	seleniumbase	4.60.4	2026-12-19	seleniumbase-4.60.4-py3-none-any.whl
+python	below	4776	pymsalruntime	0.20.8	2026-12-09	pymsalruntime-0.20.8-cp313-cp313-win32.whl
+python	below	4971	pypiwin32	223	2018-02-26	pypiwin32-223-py3-none-any.whl
+python	below	5007	cmakelang	0.6.13	2020-08-19	cmakelang-0.6.13-py3-none-any.whl
+python	below	5055	aeventkit	3.0.1	2026-10-19	aeventkit-3.0.1-py3-none-any.whl
+python	below	5058	py-markdown-table	2.0.0	2026-10-20	py_markdown_table-2.0.0-py3-none-any.whl
+python	below	5098	wordninja	2.0.0	2019-08-10	wordninja-2.0.0.tar.gz
+python	below	5138	typeid-python	0.3.11	2026-10-26	typeid_python-0.3.11.tar.gz
+python	below	5147	python-fsutil	0.19.0	2026-11-27	python_fsutil-0.19.0-py3-none-any.whl
+python	below	5155	pika-stubs	0.1.3	2020-06-10	pika-stubs-0.1.3.tar.gz
+python	below	5193	mplcursors	0.7.1	2026-03-18	mplcursors-0.7.1-py3-none-any.whl
+python	below	5249	hnswlib	0.8.0	2023-12-03	hnswlib-0.8.0.tar.gz
+python	below	5277	phik	0.12.5	2025-07-17	phik-0.12.5.tar.gz
+python	below	5317	jsons	1.6.3	2022-06-09	jsons-1.6.3-py3-none-any.whl
+python	below	5318	grep-ast	0.9.0	2025-05-08	grep_ast-0.9.0-py3-none-any.whl
+python	below	5383	robotframework-robocop	9.5.1	2026-12-09	robotframework_robocop-9.5.1-py3-none-any.whl
+python	below	5501	protoc-gen-validate	1.3.4	2026-12-18	protoc_gen_validate-1.3.4-py3-none-any.whl
+python	below	5509	skia-python	144.1	2026-10-20	skia_python-144.1-cp311-cp311-win_arm64.whl
+python	below	5524	dissect-cstruct	4.7	2025-11-20	dissect_cstruct-4.7-py3-none-any.whl
+python	below	5587	ariadne-codegen	0.19.0	2026-08-28	ariadne_codegen-0.19.0-py3-none-any.whl
+python	below	5605	mypy-boto3-s3tables	1.45.0	2026-12-14	mypy_boto3_s3tables-1.45.0-py3-none-any.whl
+python	below	5635	sbvirtualdisplay	1.4.0	2024-12-16	sbvirtualdisplay-1.4.0-py3-none-any.whl
+python	below	5637	pymupdf-fonts	1.0.5	2021-12-27	pymupdf_fonts-1.0.5-py3-none-any.whl
+python	below	5661	great-expectations-experimental	0.1.20240917055	2024-09-17	great_expectations_experimental-0.1.20240917055-py3-none-any.whl
+python	below	5690	better-exceptions	0.3.3	2021-01-29	better_exceptions-0.3.3-py3-none-any.whl
+python	below	5708	sasl	0.3.1	2021-06-16	sasl-0.3.1.tar.gz
+python	below	5786	types-flask-migrate	4.1.0.20260508	2026-05-08	types_flask_migrate-4.1.0.20260508-py3-none-any.whl
+python	below	5795	gallery-dl	1.32.22	2026-12-04	gallery_dl-1.32.22-py3-none-any.whl
+python	below	5811	problog	2.3.0	2026-09-09	problog-2.3.0.tar.gz
+python	below	5820	pot	0.9.7.post1	2026-07-29	pot-0.9.7.post1.tar.gz
+python	below	5826	textual-dev	1.8.0	2025-10-11	textual_dev-1.8.0-py3-none-any.whl
+python	below	5827	adbc-driver-flightsql	1.13.0	2026-10-26	adbc_driver_flightsql-1.13.0.tar.gz
+python	below	5924	snakemake-interface-common	1.24.1	2026-11-06	snakemake_interface_common-1.24.1-py3-none-any.whl
+python	below	5943	starlette-prometheus	0.10.0	2024-09-03	starlette_prometheus-0.10.0-py3-none-any.whl
+python	below	5950	pygal	3.1.3	2026-06-18	pygal-3.1.3-py3-none-any.whl
+python	below	5968	pyobjc-framework-webkit	13.1	2026-11-24	pyobjc_framework_webkit-13.1.tar.gz
+python	below	5980	robotframework-assertion-engine	5.0.1	2026-06-04	robotframework_assertion_engine-5.0.1-py3-none-any.whl
+python	below	6055	types-boto3-events	1.44.0	2026-11-10	types_boto3_events-1.44.0-py3-none-any.whl
+python	below	6090	mypy-boto3-appconfigdata	1.45.0	2026-12-14	mypy_boto3_appconfigdata-1.45.0-py3-none-any.whl
+python	below	6120	nimble-python	1.6.0	2026-09-07	nimble_python-1.6.0-py3-none-any.whl
+python	below	6154	js2py	0.74	2022-11-06	Js2Py-0.74-py3-none-any.whl
+python	below	6170	asyncmy2	0.2.21	2026-08-02	asyncmy2-0.2.21.tar.gz
+python	below	6209	u-msgpack-python	2.9.0	2026-11-13	u_msgpack_python-2.9.0-py2.py3-none-any.whl
+python	below	6243	openviking	0.5.10		
+python	below	6274	checksumdir	1.3.0	2025-08-15	checksumdir-1.3.0-py3-none-any.whl
+python	below	6438	lzfse	0.4.2.post1	2026-10-16	lzfse-0.4.2.post1.tar.gz
+python	below	6440	plantuml	0.3.0	2019-11-01	plantuml-0.3.0-py3-none-any.whl
+python	below	6467	pgsanity	0.3.0	2025-09-20	pgsanity-0.3.0-py3-none-any.whl
+python	below	6501	mypy-boto3-resource-groups	1.45.0	2026-12-14	mypy_boto3_resource_groups-1.45.0-py3-none-any.whl
+python	below	6510	cn2an	0.5.24	2026-04-22	cn2an-0.5.24-py3-none-any.whl
+python	below	6520	mypy-boto3-pricing	1.45.0	2026-12-14	mypy_boto3_pricing-1.45.0-py3-none-any.whl
+python	below	6617	convertapi	2.0.1	2026-10-20	convertapi-2.0.1-py3-none-any.whl
+python	below	6621	jws	0.1.3	2015-03-10	jws-0.1.3.tar.gz
+python	below	6627	pytest-pytestrail	0.10.5	2020-08-27	pytest_pytestrail-0.10.5-py2.py3-none-any.whl
+python	below	6682	xdrlib3	0.1.1	2023-05-06	xdrlib3-0.1.1-py3-none-any.whl
+python	below	6705	urllib3-secure-extra	0.1.0	2022-08-01	urllib3_secure_extra-0.1.0-py2.py3-none-any.whl
+python	below	6721	ratelimiter	1.2.0.post0	2017-12-12	ratelimiter-1.2.0.post0-py3-none-any.whl
+python	below	6746	email-normalize	3.2.0	2026-07-29	email_normalize-3.2.0-py3-none-any.whl
+python	below	6795	cvxpy-base	1.10.0	2026-12-20	cvxpy_base-1.10.0.tar.gz
+python	below	6832	phonopy	4.14.0	2026-12-06	phonopy-4.14.0-py3-none-any.whl
+python	below	6922	files-com	2.0.75	2026-12-21	files_com-2.0.75-py3-none-any.whl
+python	below	6934	gerbonara	1.6.3	2026-04-25	gerbonara-1.6.3-py3-none-any.whl
+python	below	6946	libpysal	4.15.1	2026-10-22	libpysal-4.15.1-py3-none-any.whl
+python	below	7023	flake8-broken-line	1.0.0	2023-05-31	flake8_broken_line-1.0.0-py3-none-any.whl
+python	below	7029	sanitize-filename	1.3.0	2026-11-16	sanitize_filename-1.3.0-py3-none-any.whl
+python	below	7098	wait-for2	0.4.1	2025-06-13	wait_for2-0.4.1-py3-none-any.whl
+python	below	7121	rply	0.7.8	2021-01-27	rply-0.7.8-py2.py3-none-any.whl
+python	below	7200	scrapegraph-py	2.3.1	2026-07-31	scrapegraph_py-2.3.1-py3-none-any.whl
+python	below	7217	remotezip2	0.0.2	2024-12-01	remotezip2-0.0.2-py3-none-any.whl
+python	below	7243	polygon-api-client	1.16.3	2025-10-30	polygon_api_client-1.16.3-py3-none-any.whl
+python	below	7248	fastapi-utilities	0.3.1	2025-03-25	fastapi_utilities-0.3.1-py3-none-any.whl
+python	below	7261	pyx12	4.1.0	2026-11-06	pyx12-4.1.0-py3-none-any.whl
+python	below	7280	fhconfparser	2024.1	2024-01-24	fhconfparser-2024.1-py3-none-any.whl
+python	below	7292	sqlalchemy-rdsiam	1.0.3	2023-11-08	sqlalchemy_rdsiam-1.0.3-py2.py3-none-any.whl
+python	below	7311	color-matcher	0.6.0	2025-03-30	color_matcher-0.6.0-py3-none-any.whl
+python	below	7325	langgraph-checkpoint-conformance	0.0.3	2026-12-14	langgraph_checkpoint_conformance-0.0.3-py3-none-any.whl
+python	below	7376	pyathenajdbc	3.0.1	2020-12-31	PyAthenaJDBC-3.0.1-py3-none-any.whl
+python	below	7377	pytest-remotedata	0.4.3	2026-10-27	pytest_remotedata-0.4.3-py3-none-any.whl
+python	below	7385	graphene-file-upload	1.3.0	2021-02-20	graphene_file_upload-1.3.0-py3-none-any.whl
+python	below	7403	resolve-robotics-uri-py	0.7.0	2026-11-13	resolve_robotics_uri_py-0.7.0-py3-none-any.whl
+python	below	7411	yake	0.7.3	2026-02-09	yake-0.7.3-py3-none-any.whl
+python	below	7425	protoc-gen-py	0.7.0	2026-10-22	protoc_gen_py-0.7.0-py3-none-any.whl
+python	below	7428	omnibase-core	0.47.96	2026-12-21	omnibase_core-0.47.96-py3-none-any.whl
+python	below	7470	cdifflib	2.0.0	2026-12-16	cdifflib-2.0.0.tar.gz
+python	below	7505	webexteamssdk	1.7	2024-06-14	webexteamssdk-1.7.tar.gz
+python	below	7510	reflex-components-gridjs	0.10.1	2026-12-10	reflex_components_gridjs-0.10.1-py3-none-any.whl
+python	below	7527	imblearn	0.0	2017-01-19	imblearn-0.0-py2.py3-none-any.whl
+python	below	7529	pytest-mypy-plugins	4.1.0	2026-10-23	pytest_mypy_plugins-4.1.0-py3-none-any.whl
+python	below	7530	pagefind	1.6.0	2026-11-01	pagefind-1.6.0-py3-none-any.whl
+python	below	7609	mdanalysis	2.11.0	2026-10-21	mdanalysis-2.11.0.tar.gz
+python	below	7623	pdfservices-sdk	4.3.0	2026-08-10	pdfservices_sdk-4.3.0-py3-none-any.whl
+python	below	7646	djangorestframework-jsonapi	9.0.0	2026-10-27	djangorestframework_jsonapi-9.0.0-py2.py3-none-any.whl
+python	below	7654	appdynamics-proxysupport-linux-x64	17.70.202.0		
+python	below	7697	aiojobs	1.4.0	2025-04-05	aiojobs-1.4.0-py3-none-any.whl
+python	below	7698	types-gunicorn	27.0.1.20261220	2026-12-20	types_gunicorn-27.0.1.20261220-py3-none-any.whl
+python	below	7733	robotframework-datadriver	1.12.0	2026-11-29	robotframework_datadriver-1.12.0-py3-none-any.whl
+python	below	7755	wntr	1.5.0	2026-07-01	wntr-1.5.0.tar.gz
+python	below	7776	python-neutronclient	14.1.0	2026-11-18	python_neutronclient-14.1.0-py3-none-any.whl
+python	below	7851	types-aiobotocore-autoscaling	3.10.0	2026-10-24	types_aiobotocore_autoscaling-3.10.0-py3-none-any.whl
+python	below	7861	xds-protos	1.86.1	2026-12-14	xds_protos-1.86.1-py3-none-any.whl
+python	below	7936	pyobjc-framework-corebluetooth	13.1	2026-11-24	pyobjc_framework_corebluetooth-13.1.tar.gz
+python	below	7952	pyobjc-framework-libdispatch	13.1	2026-11-24	pyobjc_framework_libdispatch-13.1.tar.gz
+python	below	7960	qwen-omni-utils	0.0.9	2026-02-10	qwen_omni_utils-0.0.9-py3-none-any.whl
+python	below	8039	composio-langchain	0.37.0	2026-12-17	composio_langchain-0.37.0-py3-none-any.whl
+python	below	8071	turbohtml	1.17.5	2026-12-19	turbohtml-1.17.5.tar.gz
+python	below	8102	scrapy-zyte-api	0.37.0	2026-11-06	scrapy_zyte_api-0.37.0-py3-none-any.whl
+python	below	8171	sqlalchemy-filters	0.13.0	2023-04-13	sqlalchemy_filters-0.13.0-py3-none-any.whl
+python	below	8213	types-zstd	1.5.7.3.20260722	2026-07-22	types_zstd-1.5.7.3.20260722-py3-none-any.whl
+python	below	8243	cosl	1.12.1	2026-11-25	cosl-1.12.1-py3-none-any.whl
+python	below	8252	redbaron	0.9.2	2019-03-17	redbaron-0.9.2-py2.py3-none-any.whl
+python	below	8283	spanishconjugator	2.3.9474	2024-12-09	spanishconjugator-2.3.9474-py3-none-any.whl
+python	below	8339	nbdime	4.0.4	2026-02-10	nbdime-4.0.4-py3-none-any.whl
+python	below	8348	zope-dottedname	7.1	2026-03-02	zope_dottedname-7.1-py3-none-any.whl
+python	below	8351	uncompyle6	3.9.3	2025-09-29	uncompyle6-3.9.3-py36-none-any.whl
+python	below	8383	django-webtest	1.9.16	2026-12-09	django_webtest-1.9.16-py3-none-any.whl
+python	below	8393	types-aws-xray-sdk	2.16.0.20261204	2026-12-04	types_aws_xray_sdk-2.16.0.20261204-py3-none-any.whl
+python	below	8431	azure-mgmt-cosmosdbforpostgresql	1.0.0	2023-09-20	azure_mgmt_cosmosdbforpostgresql-1.0.0-py3-none-any.whl
+python	below	8441	sphinxcontrib-programoutput	0.20	2026-06-16	sphinxcontrib_programoutput-0.20-py3-none-any.whl
+python	below	8445	pyldap	3.0.0.post1	2018-03-27	pyldap-3.0.0.post1-py3-none-any.whl
+python	below	8513	pqdm	0.2.0	2022-02-14	pqdm-0.2.0-py2.py3-none-any.whl
+python	below	8518	arc-agi	0.9.10	2026-11-12	arc_agi-0.9.10-py3-none-any.whl
+python	below	8523	pytest-timer	1.0.0	2023-12-26	pytest_timer-1.0.0-py3-none-any.whl
+python	below	8595	cdp-sdk	1.54.2	2026-12-16	cdp_sdk-1.54.2-py3-none-any.whl
+python	below	8619	conllu	6.1.1	2026-11-12	conllu-6.1.1-py3-none-any.whl
+python	below	8771	pytest-json	0.4.0	2016-01-18	pytest-json-0.4.0.tar.gz
+python	below	8797	cobs	1.2.3	2026-12-04	cobs-1.2.3.tar.gz
+python	below	8824	juliacall	0.9.37	2026-10-19	juliacall-0.9.37-py3-none-any.whl
+python	below	8891	pygnmi	0.8.15	2025-03-10	pygnmi-0.8.15-py3-none-any.whl
+python	below	8992	pocket-tts	4.0.1	2026-10-21	pocket_tts-4.0.1-py3-none-any.whl
+python	below	9017	cohere-melody	0.15.3	2026-10-20	cohere_melody-0.15.3.tar.gz
+python	below	9028	iminuit	2.33.0	2026-09-17	iminuit-2.33.0.tar.gz
+python	below	9049	channels-rabbitmq	4.0.1	2022-10-28	channels_rabbitmq-4.0.1-py3-none-any.whl
+python	below	9068	s3scanner	2.0.2	2021-11-29	S3Scanner-2.0.2-py3-none-any.whl
+python	below	9076	fireblocks	38.1.0	2026-12-15	fireblocks-38.1.0-py3-none-any.whl
+python	below	9090	python-documentcloud	4.8.1	2026-06-29	python_documentcloud-4.8.1-py2.py3-none-any.whl
+python	below	9142	listcrunch	1.0.1	2020-06-15	listcrunch-1.0.1-py3-none-any.whl
+python	below	9149	zodbpickle	4.6	2026-11-21	zodbpickle-4.6.tar.gz
+python	below	9171	swagger-ui-py	25.7.1	2025-07-01	swagger_ui_py-25.7.1-py3-none-any.whl
+python	below	9183	scale-gp-beta	0.7.0	2026-09-29	scale_gp_beta-0.7.0-py3-none-any.whl
+python	below	9207	gridstatusio	0.16.1	2026-10-15	gridstatusio-0.16.1-py3-none-any.whl
+python	below	9328	python-lzf	0.2.6	2024-06-13	python_lzf-0.2.6.tar.gz
+python	below	9352	fastnumbers	5.2.0	2026-06-28	fastnumbers-5.2.0.tar.gz
+python	below	9402	signalwire	2.1.1	2025-02-04	signalwire-2.1.1-py3-none-any.whl
+python	below	9440	translate-toolkit	3.21.4	2026-12-17	translate_toolkit-3.21.4-py3-none-any.whl
+python	below	9467	alibabacloud-kms20160120	3.3.2	2026-11-04	alibabacloud_kms20160120-3.3.2-py3-none-any.whl
+python	below	9481	pyqir	0.12.9	2026-11-30	pyqir-0.12.9-cp310-abi3-win_arm64.whl
+python	below	9493	cidr-trie	3.1.2	2019-07-05	cidr_trie-3.1.2-py3-none-any.whl
+python	below	9516	bd-warehouse	0.4.0	2026-10-07	bd_warehouse-0.4.0-py3-none-any.whl
+python	below	9518	teptris	0.3.39.0	2026-12-21	teptris-0.3.39.0.tar.gz
+python	below	9520	pegasus-cli	0.17	2026-11-10	pegasus_cli-0.17-py3-none-any.whl
+python	below	9529	grpcio-channelz	1.86.1	2026-12-14	grpcio_channelz-1.86.1-py3-none-any.whl
+python	below	9534	pypi-json	0.5.0.post1	2026-02-19	pypi_json-0.5.0.post1-py3-none-any.whl
+python	below	9542	livekit-plugins-inworld	1.9.6	2026-12-18	livekit_plugins_inworld-1.9.6-py3-none-any.whl
+python	below	9566	agent-framework-copilotstudio	1.0.0b261106	2026-11-07	agent_framework_copilotstudio-1.0.0b261106-py3-none-any.whl
+python	below	9567	tfx-bsl	1.22.0	2026-12-18	tfx_bsl-1.22.0-cp310-cp310-macosx_11_0_arm64.whl
+python	below	9580	agent-framework-mem0	1.0.0b261112	2026-11-12	agent_framework_mem0-1.0.0b261112-py3-none-any.whl
+python	below	9618	icsneopy	1.5.0	2026-11-01	icsneopy-1.5.0-cp310-cp310-win_amd64.whl
+python	below	9648	opencensus-ext-requests	0.8.0	2022-08-03	opencensus_ext_requests-0.8.0-py2.py3-none-any.whl
+python	below	9705	pylint-flask	0.6	2019-01-30	pylint-flask-0.6.tar.gz
+python	below	9727	allure-pytest-default-results	0.1.4	2026-04-06	allure_pytest_default_results-0.1.4-py3-none-any.whl
+python	below	9755	django-activity-stream	2.0.0	2023-10-04	django_activity_stream-2.0.0-py3-none-any.whl
+python	below	9870	azure-communication-callautomation	1.6.1	2026-10-30	azure_communication_callautomation-1.6.1-py3-none-any.whl
+python	below	9886	binsize	0.1.4	2025-01-27	binsize-0.1.4-py3-none-any.whl
+python	below	9891	cmap	0.8.0	2026-10-20	cmap-0.8.0-py3-none-any.whl
+python	below	9933	volcenginesdk-apig	5.0.64	2026-12-15	volcenginesdk_apig-5.0.64-py2.py3-none-any.whl
+python	below	10039	volcenginesdk-vedbm	5.0.64	2026-12-15	volcenginesdk_vedbm-5.0.64-py2.py3-none-any.whl
+python	below	10068	cookies	2.2.1	2014-09-27	cookies-2.2.1-py2.py3-none-any.whl
+python	below	10083	winloop	0.8.4	2026-11-20	winloop-0.8.4.tar.gz
+python	below	10150	django-soft-delete	1.0.23	2026-02-21	django_soft_delete-1.0.23-py3-none-any.whl
+python	below	10162	django-cloudinary-storage	0.3.0	2020-08-23	django_cloudinary_storage-0.3.0-py3-none-any.whl
+python	below	10163	jsonschema2md	1.7.0	2025-08-14	jsonschema2md-1.7.0.tar.gz
+python	below	10247	invisible-watermark	0.2.0	2023-07-06	invisible_watermark-0.2.0-py3-none-any.whl
+python	below	10261	llama-index-postprocessor-cohere-rerank	0.11.0	2026-11-14	llama_index_postprocessor_cohere_rerank-0.11.0-py3-none-any.whl
+python	below	10326	scrublet	0.2.3	2020-12-29	scrublet-0.2.3-py3-none-any.whl
+python	below	10330	pysigma-backend-opensearch	2.2.0	2026-12-17	pysigma_backend_opensearch-2.2.0-py3-none-any.whl
+python	below	10341	gcp-storage-emulator	2026.7.19	2026-07-19	gcp_storage_emulator-2026.7.19-py3-none-any.whl
+python	below	10397	volcenginesdk-advdefence	5.0.64	2026-12-15	volcenginesdk_advdefence-5.0.64-py2.py3-none-any.whl
+python	below	10407	volcenginesdk-cbr	5.0.64	2026-12-15	volcenginesdk_cbr-5.0.64-py2.py3-none-any.whl
+python	below	10424	pvxslibs	1.5.4	2026-12-06	pvxslibs-1.5.4.tar.gz
+python	below	10482	volcenginesdk-iam20210801	5.0.64	2026-12-15	volcenginesdk_iam20210801-5.0.64-py2.py3-none-any.whl
+python	below	10533	mozshellutil	1.0.0	2026-01-19	mozshellutil-1.0.0-py2.py3-none-any.whl
+python	below	10642	flask-swagger	0.2.14	2019-03-26	flask_swagger-0.2.14-py2-none-any.whl
+python	below	10670	babelfish	0.6.1	2024-05-09	babelfish-0.6.1-py3-none-any.whl
+python	below	10693	tatolab-stream	0.72.149	2026-12-13	tatolab_stream-0.72.149-py3-none-any.whl
+python	below	10712	jsl	0.2.4	2016-05-11	jsl-0.2.4.tar.gz
+python	below	10735	tbump	6.11.0	2023-09-09	tbump-6.11.0-py3-none-any.whl
+python	below	10756	django-js-reverse	1.0.0	2026-05-22	django_js_reverse-1.0.0-py3-none-any.whl
+python	below	10777	autogluon-multimodal	1.6.4	2026-12-16	autogluon_multimodal-1.6.4-py3-none-any.whl
+python	below	10782	mypy-boto3-apigatewaymanagementapi	1.45.0	2026-12-14	mypy_boto3_apigatewaymanagementapi-1.45.0-py3-none-any.whl
+python	below	10933	cppheaderparser	2.7.4	2016-11-22	CppHeaderParser-2.7.4.tar.gz
+python	below	10948	dbt-coverage	0.5.0	2026-10-07	dbt_coverage-0.5.0-py3-none-any.whl
+python	below	10969	gitingest	0.3.1	2025-07-31	gitingest-0.3.1-py3-none-any.whl
+python	below	10970	laszip	0.3.0	2025-12-31	laszip-0.3.0.tar.gz
+python	below	11070	cdk-secret-manager-wrapper-layer	2.1.342	2026-12-17	cdk_secret_manager_wrapper_layer-2.1.342-py3-none-any.whl
+python	below	11134	jsoncomment	0.4.2	2019-02-08	jsoncomment-0.4.2-py3-none-any.whl
+python	below	11149	redis-data-structures	0.1.28	2025-09-11	redis_data_structures-0.1.28-py3-none-any.whl
+python	below	11190	extractcode-7z	16.5.210531	2021-05-31	extractcode_7z-16.5.210531-py3-none-win_amd64.whl
+python	below	11199	facets-overview	1.1.1	2023-05-24	facets_overview-1.1.1-py2.py3-none-any.whl
+python	below	11302	obspec-utils	0.9.0	2026-01-28	obspec_utils-0.9.0-py3-none-any.whl
+python	below	11315	comma-deps-gcc-arm-none-eabi	13.2.1.post116	2026-12-01	comma_deps_gcc_arm_none_eabi-13.2.1.post116-py3-none-macosx_11_0_arm64.whl
+python	below	11325	silx	3.1.3	2026-10-06	silx-3.1.3.tar.gz
+python	below	11363	mypy-boto3-comprehendmedical	1.45.0	2026-12-14	mypy_boto3_comprehendmedical-1.45.0-py3-none-any.whl
+python	below	11437	airflow-provider-hightouch	5.0.0	2026-04-24	airflow_provider_hightouch-5.0.0-py3-none-any.whl
+python	below	11442	target-hotglue	0.1.11	2026-02-03	target_hotglue-0.1.11-py3-none-any.whl
+python	below	11475	sap-ai-sdk-core	3.5.0	2026-10-02	sap_ai_sdk_core-3.5.0-py3-none-any.whl
+python	below	11477	behavex-images	3.3.1	2025-08-15	behavex_images-3.3.1-py3-none-any.whl
+python	below	11512	rrcf	0.4.4	2023-04-30	rrcf-0.4.4.tar.gz
+python	below	11568	bqscales	0.3.7	2025-12-10	bqscales-0.3.7-py3-none-any.whl
+python	below	11578	allianceauth-blacklist	0.2.1	2026-05-31	allianceauth_blacklist-0.2.1-py3-none-any.whl
+python	below	11614	glpk	0.4.8	2024-10-07	glpk-0.4.8.tar.gz
+python	below	11673	grpc-requests	0.1.21	2025-03-23	grpc_requests-0.1.21-py3-none-any.whl
+python	below	11684	lc3py	1.1.3	2025-02-12	lc3py-1.1.3-py3-none-macosx_14_0_arm64.whl
+python	below	11795	pan-os-python	1.13.1	2026-07-22	pan_os_python-1.13.1-py2.py3-none-any.whl
+python	below	11818	embedded-postgres	18.6.3	2026-09-07	embedded_postgres-18.6.3-py3-none-macosx_11_0_arm64.whl
+python	below	11858	colcon-metadata	0.3.1	2026-09-13	colcon_metadata-0.3.1-py3-none-any.whl
+python	below	11894	flask-openapi3-scalar	1.44.15	2026-02-07	flask_openapi3_scalar-1.44.15-py3-none-any.whl
+python	below	11943	mozcrash	2.4.0	2026-11-27	mozcrash-2.4.0-py2.py3-none-any.whl
+python	below	11952	llama-index-vector-stores-milvus	1.3.0	2026-11-14	llama_index_vector_stores_milvus-1.3.0-py3-none-any.whl
+python	below	11962	linkml-renderer	0.3.1	2024-06-26	linkml_renderer-0.3.1-py3-none-any.whl
+python	below	11978	pyvcd	0.5.3	2026-12-20	pyvcd-0.5.3-py3-none-any.whl
+python	below	11985	formulae	0.12.0	2026-12-17	formulae-0.12.0-py3-none-any.whl
+python	below	12003	array-api-strict	2.6.1	2026-07-27	array_api_strict-2.6.1-py3-none-any.whl
+python	below	12005	pyorbital	1.14.0	2026-10-12	pyorbital-1.14.0-py3-none-any.whl
+python	below	12035	geckordp	1.0.3	2024-09-03	geckordp-1.0.3-py3-none-any.whl
+python	below	12053	sailthru-client	2.3.5	2018-07-26	sailthru-client-2.3.5.tar.gz
+python	below	12072	crystal-toolkit	2026.7.20	2026-07-21	crystal_toolkit-2026.7.20-py3-none-any.whl
+python	below	12099	twelvedata	1.4.0	2026-04-27	twelvedata-1.4.0-py3-none-any.whl
+python	below	12119	pagefind-bin	1.6.0	2026-11-01	pagefind_bin-1.6.0-py3-none-macosx_12_0_arm64.whl
+python	below	12142	buildozer	1.6.0	2026-05-12	buildozer-1.6.0-py3-none-any.whl
+python	below	12164	azure-search	1.0.0b2	2021-01-22	azure_search-1.0.0b2-py2.py3-none-any.whl
+python	below	12172	stackit-iaas	1.9.1	2026-11-12	stackit_iaas-1.9.1-py3-none-any.whl
+python	below	12211	spdx3-validate	0.0.7	2026-08-10	spdx3_validate-0.0.7-py3-none-any.whl
+python	below	12214	scitokens	1.9.7	2026-03-13	scitokens-1.9.7-py3-none-any.whl
+python	below	12218	pyobjc-framework-imagecapturecore	13.1	2026-11-24	pyobjc_framework_imagecapturecore-13.1.tar.gz
+python	below	12237	openapi3	1.8.2	2023-08-29	openapi3-1.8.2-py2.py3-none-any.whl
+python	below	12238	django-settings-export	1.2.1	2016-11-06	django-settings-export-1.2.1.tar.gz
+python	below	12284	asyncgui	1.0.0	2026-10-18	asyncgui-1.0.0-py3-none-any.whl
+python	below	12292	django-nine	0.2.7	2022-12-05	django_nine-0.2.7-py2.py3-none-any.whl
+python	below	12309	django-ajax-selects	3.0.3	2024-09-14	django_ajax_selects-3.0.3-py3-none-any.whl
+python	below	12369	ai-api-client-sdk	2.6.1	2025-05-14	ai_api_client_sdk-2.6.1-py3-none-any.whl
+python	below	12370	hangul-romanize	0.1.0	2020-04-07	hangul_romanize-0.1.0-py3-none-any.whl
+python	below	12376	pysigma-backend-crowdstrike	4.0.0	2026-12-10	pysigma_backend_crowdstrike-4.0.0-py3-none-any.whl
+python	below	12385	kappa	0.7.0	2017-02-13	kappa-0.7.0-py2-none-any.whl
+python	below	12508	pyobjc-framework-callkit	13.1	2026-11-24	pyobjc_framework_callkit-13.1.tar.gz
+python	below	12538	pulumi-google-native	0.32.0	2023-11-29	pulumi_google_native-0.32.0-py3-none-any.whl
+python	below	12553	django-google-cloud-tasks	2.21.0	2025-05-15	django_google_cloud_tasks-2.21.0-py3-none-any.whl
+python	below	12555	novita-sandbox	2.1.7	2026-12-21	novita_sandbox-2.1.7-py3-none-any.whl
+python	below	12595	picows	2.3.2	2026-11-25	picows-2.3.2.tar.gz
+python	below	12645	bai2	0.15.0	2025-11-04	bai2-0.15.0-py3-none-any.whl
+python	below	12699	pygeotile	1.0.6	2018-03-08	pyGeoTile-1.0.6.tar.gz
+python	below	12778	mavproxy	1.8.75		
+python	below	12787	ansys-mechanical-core	0.13.5	2026-10-26	ansys_mechanical_core-0.13.5-py3-none-any.whl
+python	below	12792	rstream	1.1.2	2026-12-14	rstream-1.1.2-py3-none-any.whl
+python	below	12793	canvas	1.37.0	2026-12-18	canvas-1.37.0-py3-none-any.whl
+python	below	12799	ansys-mapdl-reader	0.56.0	2026-05-19	ansys_mapdl_reader-0.56.0.tar.gz
+python	below	12820	dvclive	3.49.1	2026-06-05	dvclive-3.49.1-py3-none-any.whl
+python	below	12887	glances	5.0.0	2026-12-05	glances-5.0.0-py3-none-any.whl
+python	below	12888	marker-pdf	2.2.1	2026-11-27	marker_pdf-2.2.1-py3-none-any.whl
+python	below	12889	mobsfscan	1.2.0	2026-11-14	mobsfscan-1.2.0-py3-none-any.whl
+python	below	12944	imgui	2.0.0	2023-04-19	imgui-2.0.0.tar.gz
+python	below	12989	fastapi-guard	8.1.2	2026-10-17	fastapi_guard-8.1.2-py3-none-any.whl
+python	below	13025	pyscss	1.4.0	2022-02-23	pyScss-1.4.0.tar.gz
+python	below	13097	cyclonedds	11.1.1	2026-12-15	cyclonedds-11.1.1.tar.gz
+python	below	13141	tinysoundfont	0.3.7	2025-06-03	tinysoundfont-0.3.7.tar.gz
+python	below	13212	pulumiverse-sentry	0.0.9	2024-11-15	pulumiverse_sentry-0.0.9-py3-none-any.whl
+python	below	13230	stftpitchshift	2.0	2023-12-12	stftpitchshift-2.0-py3-none-any.whl
+python	below	13232	tensorflow-io-nightly	0.31.0.dev20230309180344		
+python	below	13256	chalk-remote-call-python	1.11.4	2026-12-16	chalk_remote_call_python-1.11.4.tar.gz
+python	below	13335	surrogate	0.1	2019-04-11	surrogate-0.1.tar.gz
+python	below	13339	jinja2-fragments	1.12.0	2026-04-08	jinja2_fragments-1.12.0-py3-none-any.whl
+python	below	13359	docling-ocr-onnxtr	0.3.1	2026-10-09	docling_ocr_onnxtr-0.3.1-py3-none-any.whl
+python	below	13395	mlx-cpu	0.33.0	2026-12-18	mlx_cpu-0.33.0-py3-none-win_arm64.whl
+python	below	13401	intel-pti	1.3.0	2026-12-17	intel_pti-1.3.0-py2.py3-none-win_amd64.whl
+python	below	13445	sphinx-paramlinks	0.6.1	2026-12-14	sphinx_paramlinks-0.6.1-py3-none-any.whl
+python	below	13468	regions	0.13	2026-10-17	regions-0.13.tar.gz
+python	below	13518	vis-agent	0.10.5	2026-12-07	vis_agent-0.10.5-py3-none-any.whl
+python	below	13525	vcstool	0.3.0	2021-08-09	vcstool-0.3.0-py3-none-any.whl
+python	below	13528	kibana-ql	0.2	2023-04-26	kibana_ql-0.2-py3-none-any.whl
+python	below	13576	puhu	0.4.1	2026-05-25	puhu-0.4.1.tar.gz
+python	below	13577	types-aiobotocore-iot-data	3.10.0	2026-10-24	types_aiobotocore_iot_data-3.10.0-py3-none-any.whl
+python	below	13595	markdown-include-variants	0.0.11	2026-11-18	markdown_include_variants-0.0.11-py3-none-any.whl
+python	below	13608	kapicorp-reclass	2.0.0	2024-08-17	kapicorp_reclass-2.0.0-py3-none-any.whl
+python	below	13612	mypy-boto3-account	1.45.0	2026-12-14	mypy_boto3_account-1.45.0-py3-none-any.whl
+python	below	13617	mypy-boto3-servicecatalog	1.45.0	2026-12-14	mypy_boto3_servicecatalog-1.45.0-py3-none-any.whl
+python	below	13618	arcade-tdk	3.15.5	2026-12-08	arcade_tdk-3.15.5-py3-none-any.whl
+python	below	13625	koji	1.37.0	2026-12-16	koji-1.37.0-py3-none-any.whl
+python	below	13649	cmweather	0.3.2	2024-01-04	cmweather-0.3.2-py3-none-any.whl
+python	below	13706	recce	1.76.0	2026-12-16	recce-1.76.0-py3-none-any.whl
+python	below	13721	nominal-compute	0.1595.0	2026-12-21	nominal_compute-0.1595.0-cp311-abi3-win_amd64.whl
+python	below	13811	pyobjc-framework-inputmethodkit	13.1	2026-11-24	pyobjc_framework_inputmethodkit-13.1.tar.gz
+python	below	13817	sockjs-tornado	1.0.7	2020-04-24	sockjs-tornado-1.0.7.tar.gz
+python	below	13862	sagemaker-scikit-learn-extension	2.5.0	2022-02-18	sagemaker-scikit-learn-extension-2.5.0.tar.gz
+python	below	13871	fastapi-mqtt	3.0.0	2026-10-17	fastapi_mqtt-3.0.0-py3-none-any.whl
+python	below	13905	pytkdocs	0.16.5	2025-03-09	pytkdocs-0.16.5-py3-none-any.whl
+python	below	13944	aicspylibczi	4.0.1	2026-09-18	aicspylibczi-4.0.1.tar.gz
+python	below	13964	geode-common	33.37.0	2026-12-18	geode_common-33.37.0-cp311-cp311-win_amd64.whl
+python	below	13966	sogen	0.0.1.dev8038	2026-12-21	sogen-0.0.1.dev8038-cp310-abi3-win_amd64.whl
+python	below	13968	openfoodfacts	5.4.1	2026-10-20	openfoodfacts-5.4.1-py3-none-any.whl
+python	below	13975	gruut-lang-de	2.0.1	2024-07-03	gruut_lang_de-2.0.1.tar.gz
+python	below	13987	pyrekordbox	0.5.0	2026-10-14	pyrekordbox-0.5.0-py3-none-any.whl
+python	below	14022	hume	0.14.1	2026-08-17	hume-0.14.1-py3-none-any.whl
+python	below	14078	tdl-xoa-driver	1.13.0	2026-12-18	tdl_xoa_driver-1.13.0-py3-none-any.whl
+python	below	14103	cursive	0.4.2	2026-12-17	cursive-0.4.2-py3-none-any.whl
+python	below	14120	qiskit-connector	2.4.6	2026-01-07	qiskit_connector-2.4.6-py3-none-any.whl
+python	below	14122	large-image-converter	1.37.0	2026-11-23	large_image_converter-1.37.0-py3-none-any.whl
+python	below	14167	archunitpython	1.9.0	2026-12-21	archunitpython-1.9.0-py3-none-any.whl
+python	below	14215	fastapi-poe	0.0.83	2026-01-22	fastapi_poe-0.0.83-py3-none-any.whl
+python	below	14228	recognizers-text-number-with-unit	1.0.2a2	2019-11-12	recognizers_text_number_with_unit-1.0.2a2-py3-none-any.whl
+python	below	14316	ramp-packer	2.5.20	2026-11-15	ramp_packer-2.5.20-py3-none-any.whl
+python	below	14354	xeger	0.4.0	2023-08-30	xeger-0.4.0-py3-none-any.whl
+python	below	14355	pymongoexplain	1.2.0	2022-01-07	pymongoexplain-1.2.0-py3-none-any.whl
+python	below	14390	msgpack-numpy-opentensor	0.5.0	2023-10-02	msgpack_numpy_opentensor-0.5.0-py2.py3-none-any.whl
+python	below	14413	ai-edge-model-explorer-adapter	0.2.2		
+python	below	14433	girder-client	5.0.27	2026-12-09	girder_client-5.0.27-py3-none-any.whl
+python	below	14460	types-aiobotocore-iot-jobs-data	3.10.0	2026-10-24	types_aiobotocore_iot_jobs_data-3.10.0-py3-none-any.whl
+python	below	14473	starlette-graphene3	0.6.0	2022-06-01	starlette_graphene3-0.6.0-py3-none-any.whl
+python	below	14477	tqec	0.2.0	2026-03-25	tqec-0.2.0-py3-none-any.whl
+python	below	14499	mypy-boto3-imagebuilder	1.45.0	2026-12-14	mypy_boto3_imagebuilder-1.45.0-py3-none-any.whl
+python	below	14595	exuvia	0.4.140	2026-12-21	exuvia-0.4.140-py3-none-any.whl
+python	below	14599	baycomp	1.0.3	2023-07-22	baycomp-1.0.3.tar.gz
+python	below	14672	launchdarkly-server-sdk-ai	1.2.0	2026-07-17	launchdarkly_server_sdk_ai-1.2.0-py3-none-any.whl
+python	below	14675	passagemath-libbraiding	10.8.17	2026-12-17	passagemath_libbraiding-10.8.17.tar.gz
+python	below	14679	passagemath-bliss	10.8.17	2026-12-17	passagemath_bliss-10.8.17.tar.gz
+python	below	14700	volcenginesdk-mse	5.0.64	2026-12-15	volcenginesdk_mse-5.0.64-py2.py3-none-any.whl
+python	below	14725	pulumi-xyz	1.1.379	2026-10-27	pulumi_xyz-1.1.379-py3-none-any.whl
+python	below	14737	stepmix	3.0.0	2026-05-04	stepmix-3.0.0-py3-none-any.whl
+python	below	14774	torchprofile	0.1.0	2026-03-10	torchprofile-0.1.0-py3-none-any.whl
+python	below	14785	django-admin-lightweight-date-hierarchy	1.3.0	2024-01-07	django_admin_lightweight_date_hierarchy-1.3.0-py3-none-any.whl
+python	below	14792	sceptre-file-resolver	1.0.6	2022-03-07	sceptre_file_resolver-1.0.6-py2.py3-none-any.whl
+python	below	14793	actions-python-core	0.1.3	2023-10-08	actions_python_core-0.1.3-py3-none-any.whl
+python	below	14802	ginza	5.3.1	2026-11-12	ginza-5.3.1-py3-none-any.whl
+python	below	14811	sentry-dramatiq	0.3.3	2023-05-02	sentry_dramatiq-0.3.3-py3-none-any.whl
+python	below	14841	dxpdf	0.8.1	2026-09-14	dxpdf-0.8.1.tar.gz
+python	below	14881	pytest-embedded-jtag	2.12.0	2026-12-04	pytest_embedded_jtag-2.12.0-py3-none-any.whl
+python	below	14908	watermark	2.6.0	2025-12-21	watermark-2.6.0-py3-none-any.whl
+python	below	15000	multiline-log-formatter	0.1.8	2016-01-15	multiline_log_formatter-0.1.8-py2.py3-none-any.whl
+javascript	top	1	semver	7.8.6	2026-11-02	
+javascript	top	2	minimatch	11.0.21	2026-12-21	
+javascript	top	3	ansi-styles	7.0.0	2026-07-26	
+javascript	top	4	debug	4.4.3	2025-09-13	
+javascript	top	5	brace-expansion	5.1.6	2026-12-17	
+javascript	top	6	lru-cache	11.6.4	2026-12-20	
+javascript	top	7	commander	15.1.0	2026-11-07	
+javascript	top	8	ms	2.1.3	2020-12-08	
+javascript	top	9	string-width	9.0.0	2026-11-11	
+javascript	top	10	picomatch	4.0.7	2026-08-24	
+javascript	top	11	strip-ansi	8.0.0	2026-12-17	
+javascript	top	12	ansi-regex	6.6.0	2026-11-08	
+javascript	top	13	supports-color	11.0.0	2026-07-26	
+javascript	top	14	tslib	2.9.1	2026-10-30	
+javascript	top	15	@types/node	26.6.12	2026-12-10	
+javascript	top	16	chalk	6.0.1	2026-09-27	
+javascript	top	17	wrap-ansi	11.0.0	2026-12-16	
+javascript	top	18	emoji-regex	11.0.0	2026-09-15	
+javascript	top	19	balanced-match	5.0.2	2026-12-17	
+javascript	top	20	type-fest	6.0.3	2026-11-19	
+javascript	top	21	ajv	8.20.0	2026-04-24	
+javascript	top	22	glob	15.0.9	2026-12-19	
+javascript	top	23	eslint-visitor-keys	5.0.1	2026-02-20	
+javascript	top	24	undici-types	8.14.1	2026-12-04	
+javascript	top	25	escape-string-regexp	5.0.0	2021-04-17	
+javascript	top	26	readable-stream	4.8.0	2026-10-08	
+javascript	top	27	react-is	19.3.1	2026-10-14	
+javascript	top	28	source-map	0.8.0	2026-07-20	
+javascript	top	29	which	7.0.0	2026-05-08	
+javascript	top	30	json-schema-traverse	1.0.0	2020-12-13	
+javascript	top	31	entities	9.0.0	2026-10-29	
+javascript	top	32	p-limit	7.3.3	2026-09-18	
+javascript	top	33	color-name	2.1.1	2026-07-22	
+javascript	top	34	zod	4.6.7	2026-10-12	
+javascript	top	35	ignore	7.0.18	2026-12-15	
+javascript	top	36	color-convert	3.1.3	2025-11-14	
+javascript	top	37	safe-buffer	5.2.1	2020-05-10	
+javascript	top	38	typescript	7.1.2	2026-12-17	
+javascript	top	39	iconv-lite	0.7.3	2026-07-03	
+javascript	top	40	esbuild	0.28.2	2026-08-08	
+javascript	top	41	yallist	5.0.0	2024-04-09	
+javascript	top	42	glob-parent	7.0.0	2026-11-17	
+javascript	top	43	find-up	8.0.0	2025-09-16	
+javascript	top	44	isexe	4.0.0	2026-02-09	
+javascript	top	45	mime-db	1.54.0	2025-03-18	
+javascript	top	46	postcss	8.5.35	2026-12-11	
+javascript	top	47	path-key	4.0.0	2021-04-09	
+javascript	top	48	locate-path	8.0.0	2025-09-15	
+javascript	top	49	p-locate	7.0.0	2026-02-03	
+javascript	top	50	has-flag	5.0.1	2021-07-19	
+javascript	top	51	ws	8.23.4	2026-12-18	
+javascript	top	52	mime-types	3.0.2	2025-11-20	
+javascript	top	53	signal-exit	4.1.0	2023-07-29	
+javascript	top	54	js-yaml	5.6.1	2026-12-19	
+javascript	top	55	@babel/parser	8.1.9	2026-12-18	
+javascript	top	56	@esbuild/linux-x64	0.28.2	2026-08-08	
+javascript	top	57	nanoid	6.0.2	2026-10-05	
+javascript	top	58	magic-string	1.5.2	2026-12-21	
+javascript	top	59	yargs-parser	22.0.1	2026-12-15	
+javascript	top	60	agent-base	9.0.0	2026-04-01	
+javascript	top	61	yargs	18.2.1	2026-12-08	
+javascript	top	62	https-proxy-agent	9.1.0	2026-06-08	
+javascript	top	63	uuid	14.0.3	2026-10-10	
+javascript	top	64	@babel/types	8.1.8	2026-12-15	
+javascript	top	65	@jridgewell/trace-mapping	0.3.31	2025-09-10	
+javascript	top	66	string_decoder	1.4.0	2026-11-26	
+javascript	top	67	argparse	3.0.5	2026-12-18	
+javascript	top	68	isarray	2.0.5	2019-07-08	
+javascript	top	69	content-type	3.1.1	2026-09-17	
+javascript	top	70	cliui	9.0.1	2025-03-17	
+javascript	top	71	js-tokens	10.0.3	2026-12-14	
+javascript	top	72	cross-spawn	8.0.0	2026-11-29	
+javascript	top	73	@babel/helper-validator-identifier	8.1.8	2026-12-15	
+javascript	top	74	is-fullwidth-code-point	5.1.0	2025-08-31	
+javascript	top	75	@babel/code-frame	8.1.8	2026-12-15	
+javascript	top	76	@jridgewell/sourcemap-codec	1.6.0	2026-08-28	
+javascript	top	77	whatwg-url	17.3.2	2026-12-13	
+javascript	top	78	shebang-regex	4.0.0	2021-08-13	
+javascript	top	79	picocolors	1.1.1	2024-10-16	
+javascript	top	80	undici	8.14.1	2026-12-04	
+javascript	top	81	webidl-conversions	8.0.1	2026-01-02	
+javascript	top	82	acorn	8.19.2	2026-12-11	
+javascript	top	83	shebang-command	2.0.0	2019-09-06	
+javascript	top	84	pnpm	12.30.1	2026-12-17	
+javascript	top	85	cookie	2.0.2	2026-11-05	
+javascript	top	86	hasown	2.0.4	2026-05-28	
+javascript	top	87	tr46	7.0.0	2026-10-04	
+javascript	top	88	detect-libc	2.1.2	2025-10-05	
+javascript	top	89	@babel/helper-string-parser	8.1.8	2026-12-15	
+javascript	top	90	path-to-regexp	9.0.1	2026-12-04	
+javascript	top	91	globals	17.15.1	2026-12-21	
+javascript	top	92	@types/estree	1.0.11	2026-11-25	
+javascript	top	93	yaml	2.9.1	2026-09-11	
+javascript	top	94	json5	2.2.3	2022-12-31	
+javascript	top	95	minipass	7.1.3	2026-02-19	
+javascript	top	96	resolve-from	5.0.0	2019-04-15	
+javascript	top	97	function-bind	1.1.2	2023-10-12	
+javascript	top	98	pretty-format	30.5.1	2026-09-01	
+javascript	top	99	@babel/generator	8.1.9	2026-12-18	
+javascript	top	100	source-map-js	1.3.0	2026-11-29	
+javascript	top	101	resolve	1.22.14	2026-11-03	
+javascript	top	102	fast-deep-equal	3.1.3	2020-06-08	
+javascript	top	103	convert-source-map	2.0.0	2022-10-17	
+javascript	top	104	tinyglobby	0.2.17	2026-05-30	
+javascript	top	105	es-module-lexer	3.0.6	2026-12-14	
+javascript	top	106	negotiator	1.1.0	2026-08-20	
+javascript	top	107	path-exists	5.0.0	2021-08-12	
+javascript	top	108	inherits	2.0.4	2019-06-19	
+javascript	top	109	fs-extra	11.4.1	2026-09-22	
+javascript	top	110	estree-walker	3.0.3	2023-01-20	
+javascript	top	111	graceful-fs	4.2.12	2026-11-12	
+javascript	top	112	@jridgewell/resolve-uri	3.1.3	2026-11-13	
+javascript	top	113	get-intrinsic	1.3.0	2025-02-22	
+javascript	top	114	@babel/traverse	8.1.8	2026-12-15	
+javascript	top	115	es-errors	1.3.0	2024-02-05	
+javascript	top	116	fdir	6.5.0	2025-08-14	
+javascript	top	117	@babel/runtime	8.1.8	2026-12-15	
+javascript	top	118	caniuse-lite	1.0.30001835	2026-12-17	
+javascript	top	119	has-symbols	1.1.0	2024-12-02	
+javascript	top	120	gopd	1.2.0	2024-12-04	
+javascript	top	121	estraverse	5.3.0	2021-10-25	
+javascript	top	122	chokidar	6.0.1	2026-12-10	
+javascript	top	123	@jridgewell/gen-mapping	0.3.13	2025-08-12	
+javascript	top	124	node-fetch	3.3.2	2023-07-25	
+javascript	top	125	statuses	3.0.0	2026-11-30	
+javascript	top	126	escalade	3.2.0	2024-08-29	
+javascript	top	127	punycode	2.3.1	2023-10-30	
+javascript	top	128	is-stream	4.0.1	2024-02-19	
+javascript	top	129	strip-json-comments	5.1.0	2026-11-14	
+javascript	top	130	get-stream	9.0.1	2024-03-16	
+javascript	top	131	@babel/template	8.1.5	2026-12-02	
+javascript	top	132	readdirp	5.1.1	2026-08-06	
+javascript	top	133	es-define-property	1.0.1	2024-12-06	
+javascript	top	134	scheduler	0.28.0	2026-09-09	
+javascript	top	135	vite	8.4.5	2026-12-21	
+javascript	top	136	math-intrinsics	1.1.0	2024-12-19	
+javascript	top	137	electron-to-chromium	1.5.514	2026-12-21	
+javascript	top	138	get-proto	1.0.1	2025-01-02	
+javascript	top	139	dotenv	18.0.10	2026-11-09	
+javascript	top	140	call-bind-apply-helpers	1.0.2	2025-02-12	
+javascript	top	141	dunder-proto	1.0.1	2024-12-17	
+javascript	top	142	browserslist	4.30.0	2026-12-20	
+javascript	top	143	path-scurry	4.1.4	2026-12-18	
+javascript	top	144	yocto-queue	1.2.2	2025-11-11	
+javascript	top	145	node-releases	2.0.70	2026-12-18	
+javascript	top	146	eslint-scope	9.1.3	2026-12-11	
+javascript	top	147	y18n	6.0.0	2026-12-18	
+javascript	top	148	@oxc-project/types	0.164.0	2026-12-21	
+javascript	top	149	onetime	8.0.0	2026-02-02	
+javascript	top	150	qs	6.17.2	2026-12-10	
+javascript	top	151	@babel/core	8.1.9	2026-12-18	
+javascript	top	152	react	19.3.1	2026-10-14	
+javascript	top	153	jiti	2.7.0	2026-05-05	
+javascript	top	154	update-browserslist-db	1.4.0	2026-11-16	
+javascript	top	155	side-channel	1.1.1	2026-06-08	
+javascript	top	156	baseline-browser-mapping	2.11.46	2026-12-20	
+javascript	top	157	is-glob	4.0.3	2021-09-29	
+javascript	top	158	@babel/helper-compilation-targets	8.1.5	2026-12-02	
+javascript	top	159	@babel/helpers	8.1.8	2026-12-15	
+javascript	top	160	@babel/helper-module-imports	8.1.5	2026-12-02	
+javascript	top	161	@babel/compat-data	8.1.7	2026-12-11	
+javascript	top	162	@babel/helper-module-transforms	8.1.8	2026-12-15	
+javascript	top	163	lightningcss	1.33.0	2026-07-20	
+javascript	top	164	camelcase	10.0.1	2026-12-17	
+javascript	top	165	buffer	6.0.3	2020-11-23	
+javascript	top	166	csstype	3.2.4	2026-11-17	
+javascript	top	167	parse5	8.1.1	2026-11-07	
+javascript	top	168	safer-buffer	2.1.2	2018-04-08	
+javascript	top	169	react-dom	19.3.1	2026-10-14	
+javascript	top	170	object-inspect	1.14.0	2026-11-18	
+javascript	top	171	@babel/helper-globals	8.1.7	2026-12-11	
+javascript	top	172	jsesc	3.1.0	2024-12-11	
+javascript	top	173	http-errors	2.0.1	2025-11-20	
+javascript	top	174	@babel/helper-validator-option	8.1.5	2026-12-02	
+javascript	top	175	side-channel-list	1.0.1	2026-04-08	
+javascript	top	176	once	1.4.0	2016-09-06	
+javascript	top	177	tinyexec	1.6.0	2026-12-19	
+javascript	top	178	execa	10.2.1	2026-10-23	
+javascript	top	179	jose	6.3.1	2026-12-08	
+javascript	top	180	base64-js	1.5.1	2020-11-11	
+javascript	top	181	@typescript-eslint/types	8.77.0	2026-12-21	
+javascript	top	182	call-bound	1.0.4	2025-03-03	
+javascript	top	183	encodeurl	3.0.1	2026-11-12	
+javascript	top	184	form-data	4.0.7	2026-12-08	
+javascript	top	185	object-assign	4.1.1	2017-01-16	
+javascript	top	186	aria-query	5.3.2	2024-09-20	
+javascript	top	187	minimist	1.2.8	2023-02-09	
+javascript	top	188	has-tostringtag	1.0.2	2024-02-01	
+javascript	top	189	@radix-ui/react-slot	1.5.4	2026-12-17	
+javascript	top	190	side-channel-weakmap	1.0.2	2024-12-11	
+javascript	top	191	accepts	1.3.9	2026-12-07	
+javascript	top	192	@typescript-eslint/typescript-estree	8.77.0	2026-12-21	
+javascript	top	193	@typescript-eslint/visitor-keys	8.77.0	2026-12-21	
+javascript	top	194	@rolldown/pluginutils	1.1.2	2026-12-09	
+javascript	top	195	fast-uri	4.2.4	2026-11-24	
+javascript	top	196	require-from-string	2.0.2	2018-04-09	
+javascript	top	197	@types/react	19.3.4	2026-12-14	
+javascript	top	198	open	11.0.4	2026-09-14	
+javascript	top	199	is-number	7.0.0	2018-07-04	
+javascript	top	200	type-is	3.0.0	2026-09-21	
+javascript	top	201	side-channel-map	1.0.1	2024-12-11	
+javascript	top	202	depd	2.0.0	2018-10-26	
+javascript	top	203	keyv	6.2.0	2026-12-07	
+javascript	top	204	is-core-module	2.19.0	2026-12-16	
+javascript	top	205	content-disposition	3.1.0	2026-11-18	
+javascript	top	206	finalhandler	2.1.1	2025-12-01	
+javascript	top	207	fill-range	7.1.1	2024-05-21	
+javascript	top	208	espree	11.2.0	2026-03-06	
+javascript	top	209	util-deprecate	1.0.2	2015-10-07	
+javascript	top	210	lightningcss-linux-x64-gnu	1.33.0	2026-07-20	
+javascript	top	211	get-caller-file	2.0.5	2019-03-09	
+javascript	top	212	ini	7.0.0	2026-05-08	
+javascript	top	213	universalify	2.0.1	2023-11-01	
+javascript	top	214	@opentelemetry/core	3.2.0	2026-12-16	
+javascript	top	215	braces	3.0.3	2024-05-21	
+javascript	top	216	on-finished	2.4.2	2026-10-22	
+javascript	top	217	@babel/helper-plugin-utils	8.1.5	2026-12-02	
+javascript	top	218	@jridgewell/remapping	2.3.5	2025-08-12	
+javascript	top	219	@typescript-eslint/scope-manager	8.77.0	2026-12-21	
+javascript	top	220	npm-run-path	6.0.0	2024-08-26	
+javascript	top	221	fresh	3.0.0	2026-12-02	
+javascript	top	222	send	1.2.1	2025-12-15	
+javascript	top	223	to-regex-range	5.0.1	2019-04-07	
+javascript	top	224	serve-static	2.2.1	2025-12-15	
+javascript	top	225	es-set-tostringtag	2.1.0	2025-01-02	
+javascript	top	226	media-typer	2.0.0	2026-05-27	
+javascript	top	227	raw-body	4.0.0	2026-07-12	
+javascript	top	228	chai	6.3.0	2026-09-30	
+javascript	top	229	mime	4.1.2	2026-10-27	
+javascript	top	230	fast-json-stable-stringify	2.1.0	2019-12-14	
+javascript	top	231	@vitest/spy	5.1.2	2026-11-25	
+javascript	top	232	human-signals	8.0.1	2025-03-29	
+javascript	top	233	rimraf	6.1.6	2026-12-20	
+javascript	top	234	ipaddr.js	2.5.0	2026-08-04	
+javascript	top	235	strip-bom	5.0.0	2021-04-16	
+javascript	top	236	micromatch	4.0.8	2024-08-23	
+javascript	top	237	whatwg-mimetype	5.0.0	2026-01-20	
+javascript	top	238	@radix-ui/react-primitive	2.2.4	2026-12-17	
+javascript	top	239	flatted	3.6.1	2026-12-04	
+javascript	top	240	gensync	1.0.0-beta.2	2020-10-27	
+javascript	top	241	cookie-signature	1.2.2	2024-10-29	
+javascript	top	242	is-wsl	3.1.1	2026-02-15	
+javascript	top	243	@eslint-community/eslint-utils	4.10.1	2026-07-22	
+javascript	top	244	esutils	2.0.3	2019-07-31	
+javascript	top	245	fast-glob	3.3.3	2025-01-05	
+javascript	top	246	uri-js	4.4.1	2021-01-10	
+javascript	top	247	eslint	10.17.0	2026-12-11	
+javascript	top	248	imurmurhash	0.1.4	2013-08-24	
+javascript	top	249	http-proxy-agent	9.1.0	2026-06-08	
+javascript	top	250	@smithy/types	4.21.0	2026-12-04	
+javascript	top	251	pathe	2.0.3	2025-02-11	
+javascript	top	252	file-entry-cache	11.1.7	2026-12-18	
+javascript	top	253	body-parser	2.4.0	2026-10-22	
+javascript	top	254	ajv-formats	3.0.1	2024-03-30	
+javascript	top	255	eventemitter3	5.0.4	2026-01-19	
+javascript	top	256	@types/react-dom	19.3.0	2026-09-09	
+javascript	top	257	@typescript-eslint/utils	8.77.0	2026-12-21	
+javascript	top	258	lodash	4.18.1	2026-04-01	
+javascript	top	259	flat-cache	6.1.25	2026-12-18	
+javascript	top	260	is-docker	4.0.0	2025-09-15	
+javascript	top	261	std-env	4.3.0	2026-09-29	
+javascript	top	262	ci-info	4.5.0	2026-11-09	
+javascript	top	263	bytes	3.1.2	2022-01-28	
+javascript	top	264	express	5.3.0	2026-10-09	
+javascript	top	265	setprototypeof	1.2.0	2019-07-18	
+javascript	top	266	range-parser	2.0.0	2026-11-18	
+javascript	top	267	diff	9.0.0	2026-04-13	
+javascript	top	268	@types/json-schema	7.0.15	2023-11-07	
+javascript	top	269	@standard-schema/spec	1.1.0	2025-12-15	
+javascript	top	270	dom-accessibility-api	0.7.1	2025-11-27	
+javascript	top	271	callsites	4.2.0	2024-06-29	
+javascript	top	272	enhanced-resolve	5.27.3	2026-12-15	
+javascript	top	273	pako	3.0.3	2026-10-26	
+javascript	top	274	tough-cookie	6.1.1	2026-12-11	
+javascript	top	275	playwright-core	1.66.1	2026-12-17	
+javascript	top	276	esquery	1.7.0	2025-12-31	
+javascript	top	277	supports-preserve-symlinks-flag	1.0.0	2022-01-03	
+javascript	top	278	require-directory	2.1.1	2015-05-28	
+javascript	top	279	concat-map	0.0.2	2022-10-12	
+javascript	top	280	path-parse	1.0.7	2021-05-25	
+javascript	top	281	tapable	2.3.6	2026-12-05	
+javascript	top	282	levn	0.4.1	2020-04-04	
+javascript	top	283	type-check	0.4.0	2020-04-03	
+javascript	top	284	esrecurse	4.3.0	2020-08-31	
+javascript	top	285	@jest/types	30.5.1	2026-09-01	
+javascript	top	286	parse-json	8.3.0	2025-04-09	
+javascript	top	287	optionator	0.9.4	2024-04-26	
+javascript	top	288	natural-compare	1.4.0	2016-07-22	
+javascript	top	289	toidentifier	1.0.1	2021-11-14	
+javascript	top	290	fast-levenshtein	3.0.0	2020-07-22	
+javascript	top	291	strip-final-newline	4.0.0	2023-12-13	
+javascript	top	292	merge-descriptors	2.0.0	2023-11-16	
+javascript	top	293	jsonfile	6.2.1	2026-04-20	
+javascript	top	294	prelude-ls	1.2.1	2020-04-02	
+javascript	top	295	import-fresh	4.0.1	2026-09-25	
+javascript	top	296	source-map-support	0.5.21	2021-11-19	
+javascript	top	297	vitest	5.1.2	2026-11-25	
+javascript	top	298	prettier	3.10.3	2026-12-14	
+javascript	top	299	is-plain-obj	4.1.0	2022-06-15	
+javascript	top	300	fastq	1.20.5	2026-12-14	
+javascript	top	301	@radix-ui/react-compose-refs	1.1.7	2026-12-07	
+javascript	top	302	es-object-atoms	1.1.2	2026-05-22	
+javascript	top	303	@aws-sdk/types	3.975.2	2026-12-04	
+javascript	top	304	deep-is	0.1.4	2021-09-04	
+javascript	top	305	@eslint-community/regexpp	4.12.4	2026-11-27	
+javascript	top	306	postcss-selector-parser	7.2.1	2026-11-12	
+javascript	top	307	@vitest/mocker	5.1.2	2026-11-25	
+javascript	top	308	acorn-jsx	5.3.2	2021-07-09	
+javascript	top	309	escape-html	1.0.3	2015-09-01	
+javascript	top	310	@vitest/pretty-format	5.1.2	2026-11-25	
+javascript	top	311	@typescript-eslint/parser	8.77.0	2026-12-21	
+javascript	top	312	mdn-data	2.39.0	2026-12-15	
+javascript	top	313	word-wrap	1.2.5	2023-07-22	
+javascript	top	314	tailwindcss	4.3.5	2026-11-06	
+javascript	top	315	tinyrainbow	3.2.1	2026-12-05	
+javascript	top	316	@vitest/utils	5.1.2	2026-11-25	
+javascript	top	317	@eslint/js	10.0.1	2026-02-06	
+javascript	top	318	json-stable-stringify-without-jsonify	1.0.1	2016-12-15	
+javascript	top	319	@opentelemetry/resources	3.2.0	2026-12-16	
+javascript	top	320	reusify	1.1.0	2025-02-25	
+javascript	top	321	@typescript-eslint/tsconfig-utils	8.77.0	2026-12-21	
+javascript	top	322	assertion-error	2.0.1	2023-10-18	
+javascript	top	323	make-dir	5.1.0	2025-09-10	
+javascript	top	324	normalize-path	3.0.0	2018-04-19	
+javascript	top	325	@typescript-eslint/type-utils	8.77.0	2026-12-21	
+javascript	top	326	@humanwhocodes/module-importer	1.0.1	2022-08-18	
+javascript	top	327	@jest/schemas	30.5.0	2026-08-28	
+javascript	top	328	is-unicode-supported	2.1.0	2024-09-09	
+javascript	top	329	is-extglob	2.1.1	2016-12-11	
+javascript	top	330	etag	2.0.0	2026-11-21	
+javascript	top	331	ee-first	1.1.1	2015-05-25	
+javascript	top	332	css-tree	3.2.1	2026-03-05	
+javascript	top	333	restore-cursor	5.1.0	2024-07-26	
+javascript	top	334	parent-module	3.2.0	2025-09-15	
+javascript	top	335	playwright	1.66.1	2026-12-17	
+javascript	top	336	@opentelemetry/api-logs	0.223.0	2026-10-06	
+javascript	top	337	cosmiconfig	10.0.1	2026-08-30	
+javascript	top	338	@typescript-eslint/eslint-plugin	8.77.0	2026-12-21	
+javascript	top	339	@typescript-eslint/project-service	8.77.0	2026-12-21	
+javascript	top	340	unpipe	1.0.0	2015-06-14	
+javascript	top	341	ansi-escapes	7.3.0	2026-02-04	
+javascript	top	342	obug	3.0.0	2026-09-09	
+javascript	top	343	asynckit	0.5.0	2025-12-18	
+javascript	top	344	combined-stream	1.0.8	2019-05-12	
+javascript	top	345	slash	5.1.0	2023-05-09	
+javascript	top	346	cli-cursor	5.0.0	2024-07-26	
+javascript	top	347	ieee754	1.2.1	2020-10-27	
+javascript	top	348	@nodelib/fs.walk	3.0.1	2024-12-01	
+javascript	top	349	@nodelib/fs.scandir	4.0.1	2024-12-01	
+javascript	top	350	delayed-stream	1.0.0	2015-04-30	
+javascript	top	351	clsx	2.1.1	2024-04-23	
+javascript	top	352	@nodelib/fs.stat	4.0.0	2024-12-01	
+javascript	top	353	@eslint/core	1.2.1	2026-04-08	
+javascript	top	354	run-parallel	1.2.0	2021-02-10	
+javascript	top	355	domutils	4.1.2	2026-12-04	
+javascript	top	356	parseurl	1.3.3	2019-04-16	
+javascript	top	357	is-arrayish	0.3.4	2025-09-13	
+javascript	top	358	kleur	4.1.5	2022-06-26	
+javascript	top	359	vary	2.0.0	2026-11-24	
+javascript	top	360	wrappy	1.0.2	2016-05-17	
+javascript	top	361	@types/unist	3.0.3	2024-08-15	
+javascript	top	362	jest-worker	30.5.1	2026-09-01	
+javascript	top	363	lines-and-columns	2.0.4	2023-11-07	
+javascript	top	364	rolldown	1.5.1	2026-12-16	
+javascript	top	365	dequal	2.0.3	2022-07-11	
+javascript	top	366	queue-microtask	1.2.3	2021-03-22	
+javascript	top	367	domhandler	6.0.1	2026-03-17	
+javascript	top	368	proxy-addr	2.0.8	2026-09-15	
+javascript	top	369	expect-type	1.4.0	2026-06-25	
+javascript	top	370	merge2	1.4.1	2020-06-03	
+javascript	top	371	sharp	0.35.6	2026-11-28	
+javascript	top	372	retry	0.13.1	2021-06-21	
+javascript	top	373	@types/chai	5.2.3	2025-10-20	
+javascript	top	374	mkdirp	3.0.1	2023-04-24	
+javascript	top	375	tinybench	6.2.5	2026-11-23	
+javascript	top	376	saxes	6.0.0	2021-11-07	
+javascript	top	377	fflate	0.8.4	2026-12-07	
+javascript	top	378	@sinclair/typebox	0.34.52	2026-07-11	
+javascript	top	379	call-bind	1.0.9	2026-04-09	
+javascript	top	380	proxy-from-env	2.1.0	2026-03-14	
+javascript	top	381	dom-serializer	3.2.0	2026-12-03	
+javascript	top	382	get-tsconfig	4.14.8	2026-12-18	
+javascript	top	383	buffer-from	1.1.2	2021-07-29	
+javascript	top	384	define-lazy-prop	3.0.0	2021-04-14	
+javascript	top	385	rollup	5.2.0	2026-12-21	
+javascript	top	386	has-property-descriptors	1.0.2	2024-02-13	
+javascript	top	387	forwarded	0.2.0	2021-05-31	
+javascript	top	388	@humanwhocodes/retry	0.4.3	2025-05-07	
+javascript	top	389	@radix-ui/react-context	1.3.2	2026-12-07	
+javascript	top	390	jsdom	31.3.0	2026-12-13	
+javascript	top	391	loose-envify	1.4.0	2018-07-10	
+javascript	top	392	@eslint/plugin-kit	0.7.3	2026-09-03	
+javascript	top	393	@aws-sdk/token-providers	3.1195.0	2026-12-21	
+javascript	top	394	doctrine	3.0.0	2018-11-10	
+javascript	top	395	@aws-sdk/core	3.982.2	2026-12-17	
+javascript	top	396	tsconfig-paths	4.2.0	2023-03-29	
+javascript	top	397	cjs-module-lexer	2.3.0	2026-10-05	
+javascript	top	398	@eslint/config-array	0.23.7	2026-11-27	
+javascript	top	399	gaxios	8.4.0	2026-12-08	
+javascript	top	400	define-data-property	1.1.4	2024-02-13	
+javascript	top	401	tldts-core	7.6.10	2026-12-19	
+javascript	top	402	json-parse-even-better-errors	6.0.0	2026-05-08	
+javascript	top	403	@eslint/config-helpers	0.7.0	2026-07-21	
+javascript	top	404	@opentelemetry/semantic-conventions	1.45.0	2026-11-06	
+javascript	top	405	html-encoding-sniffer	7.0.0	2026-09-21	
+javascript	top	406	jest-util	30.5.1	2026-09-01	
+javascript	top	407	@eslint/object-schema	3.0.5	2026-04-08	
+javascript	top	408	extend	3.0.2	2018-07-19	
+javascript	top	409	ts-api-utils	2.5.0	2026-03-19	
+javascript	top	410	@humanfs/node	0.17.0	2026-09-10	
+javascript	top	411	tar-stream	3.3.0	2026-11-23	
+javascript	top	412	json-buffer	3.0.1	2018-09-10	
+javascript	top	413	data-urls	8.0.0	2026-10-04	
+javascript	top	414	which-typed-array	1.1.24	2026-09-18	
+javascript	top	415	object-keys	1.1.1	2019-04-07	
+javascript	top	416	lodash.merge	4.6.2	2019-07-10	
+javascript	top	417	@eslint/eslintrc	3.3.7	2026-09-01	
+javascript	top	418	@smithy/node-http-handler	4.14.2	2026-11-04	
+javascript	top	419	@radix-ui/primitive	1.2.4	2026-12-17	
+javascript	top	420	log-symbols	7.0.1	2025-05-21	
+javascript	top	421	esprima	4.0.1	2018-07-13	
+javascript	top	422	@vitest/expect	5.1.2	2026-11-25	
+javascript	top	423	use-sync-external-store	1.7.0	2026-09-09	
+javascript	top	424	end-of-stream	1.4.5	2025-06-16	
+javascript	top	425	@opentelemetry/api	1.10.0	2026-10-20	
+javascript	top	426	@rolldown/binding-linux-x64-gnu	1.5.1	2026-12-16	
+javascript	top	427	indent-string	6.0.0	2026-11-15	
+javascript	top	428	tldts	7.6.10	2026-12-19	
+javascript	top	429	d3-array	3.2.5	2026-11-03	
+javascript	top	430	define-properties	1.2.1	2023-09-13	
+javascript	top	431	@smithy/core	3.43.3	2026-12-18	
+javascript	top	432	chownr	3.0.0	2024-04-06	
+javascript	top	433	slice-ansi	10.0.1	2026-11-08	
+javascript	top	434	@noble/hashes	2.5.1	2026-12-18	
+javascript	top	435	domelementtype	3.0.0	2026-03-17	
+javascript	top	436	@humanfs/core	0.20.0	2026-09-10	
+javascript	top	437	@aws-sdk/credential-provider-web-identity	3.973.2	2026-12-17	
+javascript	top	438	set-function-length	1.2.2	2024-03-09	
+javascript	top	439	@swc/helpers	0.5.24	2026-11-04	
+javascript	top	440	core-util-is	1.0.3	2021-08-31	
+javascript	top	441	split2	4.2.0	2023-03-26	
+javascript	top	442	@aws-sdk/credential-provider-node	3.973.2	2026-12-17	
+javascript	top	443	@radix-ui/react-use-layout-effect	1.1.6	2026-12-07	
+javascript	top	444	anymatch	3.1.3	2022-11-21	
+javascript	top	445	is-regex	1.2.1	2024-12-12	
+javascript	top	446	p-try	3.0.0	2021-10-04	
+javascript	top	447	@img/sharp-libvips-linux-x64	1.3.5	2026-11-28	
+javascript	top	448	rxjs	7.8.2	2025-02-22	
+javascript	top	449	xmlchars	2.2.0	2019-09-06	
+javascript	top	450	@floating-ui/dom	1.8.1	2026-12-18	
+javascript	top	451	xml-name-validator	5.0.0	2023-11-12	
+javascript	top	452	@opentelemetry/instrumentation	0.303.0	2026-12-16	
+javascript	top	453	for-each	0.3.5	2025-02-11	
+javascript	top	454	schema-utils	4.8.7	2026-12-09	
+javascript	top	455	gcp-metadata	9.3.0	2026-12-08	
+javascript	top	456	w3c-xmlserializer	6.0.0	2026-09-21	
+javascript	top	457	@floating-ui/core	1.8.1	2026-12-18	
+javascript	top	458	@img/sharp-linux-x64	0.35.6	2026-11-28	
+javascript	top	459	available-typed-arrays	1.0.7	2024-02-19	
+javascript	top	460	@aws-sdk/credential-provider-env	3.972.91	2026-12-17	
+javascript	top	461	is-typed-array	1.1.15	2024-12-18	
+javascript	top	462	resolve-pkg-maps	1.0.0	2022-12-14	
+javascript	top	463	async	3.2.6	2024-08-19	
+javascript	top	464	@radix-ui/react-use-controllable-state	1.3.4	2026-12-17	
+javascript	top	465	htmlparser2	12.0.0	2026-03-20	
+javascript	top	466	tsx	4.23.16	2026-12-12	
+javascript	top	467	env-paths	4.0.0	2026-01-24	
+javascript	top	468	@img/colour	1.1.0	2026-03-01	
+javascript	top	469	decimal.js	10.6.0	2025-07-06	
+javascript	top	470	why-is-node-running	3.2.3	2026-10-09	
+javascript	top	471	possible-typed-array-names	1.1.0	2025-02-07	
+javascript	top	472	is-callable	1.2.7	2022-09-23	
+javascript	top	473	write-file-atomic	8.0.0	2026-05-08	
+javascript	top	474	mimic-fn	5.0.0	2023-11-05	
+javascript	top	475	axios	1.22.0	2026-12-02	
+javascript	top	476	@aws-sdk/credential-provider-ini	3.974.2	2026-12-17	
+javascript	top	477	@floating-ui/utils	0.2.13	2026-12-18	
+javascript	top	478	@aws-sdk/nested-clients	3.998.10	2026-12-17	
+javascript	top	479	is-promise	4.0.0	2020-04-27	
+javascript	top	480	google-auth-library	11.4.1	2026-12-14	
+javascript	top	481	follow-redirects	1.16.3	2026-11-08	
+javascript	top	482	@smithy/signature-v4	5.7.6	2026-12-04	
+javascript	top	483	sprintf-js	1.1.3	2023-09-11	
+javascript	top	484	xtend	4.0.2	2019-07-08	
+javascript	top	485	@vitejs/plugin-react	6.3.1	2026-12-02	
+javascript	top	486	merge-stream	2.0.0	2019-05-23	
+javascript	top	487	data-uri-to-buffer	8.0.0	2026-04-01	
+javascript	top	488	@aws-sdk/credential-provider-sso	3.974.2	2026-12-17	
+javascript	top	489	kind-of	6.0.3	2020-01-16	
+javascript	top	490	@emnapi/runtime	1.11.3	2026-07-25	
+javascript	top	491	@smithy/fetch-http-handler	5.8.1	2026-11-05	
+javascript	top	492	lucide-react	1.94.0	2026-12-17	
+javascript	top	493	@smithy/util-utf8	4.5.2	2026-08-15	
+javascript	top	494	hosted-git-info	10.1.1	2026-05-18	
+javascript	top	495	mute-stream	4.0.0	2026-05-08	
+javascript	top	496	ip-address	10.7.8	2026-12-21	
+javascript	top	497	strip-indent	4.1.1	2025-10-12	
+javascript	top	498	deepmerge	4.3.1	2023-03-16	
+javascript	top	499	jackspeak	4.2.3	2026-02-07	
+javascript	top	500	get-east-asian-width	1.7.0	2026-09-17	
+javascript	below	512	ora	10.0.0	2026-10-31	
+javascript	below	529	is-potential-custom-element-name	1.0.1	2021-04-07	
+javascript	below	545	@radix-ui/react-presence	1.1.15	2026-12-17	
+javascript	below	558	@types/babel__template	7.4.4	2023-11-06	
+javascript	below	578	@vitest/runner	4.1.11	2026-08-18	
+javascript	below	588	postgres-array	3.0.4	2025-03-06	
+javascript	below	598	is-map	2.0.3	2024-03-08	
+javascript	below	618	stop-iteration-iterator	1.1.0	2024-12-13	
+javascript	below	630	dayjs	1.11.23	2026-08-17	
+javascript	below	632	@types/babel__generator	7.27.1	2026-12-10	
+javascript	below	668	d3-color	3.1.1	2026-11-03	
+javascript	below	674	globby	17.0.0	2026-12-10	
+javascript	below	695	@types/aria-query	5.0.4	2023-11-06	
+javascript	below	815	decamelize	7.0.0	2026-10-13	
+javascript	below	954	eslint-import-resolver-node	0.4.0	2026-05-15	
+javascript	below	958	webpack-sources	3.8.1	2026-12-19	
+javascript	below	961	type-detect	4.1.0	2024-07-25	
+javascript	below	964	@istanbuljs/schema	0.1.6	2026-04-13	
+javascript	below	969	stringify-entities	4.0.5	2026-11-20	
+javascript	below	975	@inquirer/ansi	3.0.0	2026-12-06	
+javascript	below	993	react-router	8.5.5	2026-12-16	
+javascript	below	1108	@babel/plugin-transform-classes	8.1.8	2026-12-15	
+javascript	below	1208	@babel/plugin-transform-shorthand-properties	8.1.5	2026-12-02	
+javascript	below	1225	recharts	3.11.3	2026-11-29	
+javascript	below	1295	empathic	2.1.0	2026-09-18	
+javascript	below	1377	@aws-sdk/middleware-user-agent	3.972.95	2026-12-17	
+javascript	below	1418	@babel/plugin-syntax-private-property-in-object	7.14.5	2021-06-09	
+javascript	below	1435	@babel/plugin-syntax-bigint	7.8.3	2020-01-13	
+javascript	below	1442	@inquirer/search	6.0.2	2026-12-21	
+javascript	below	1451	@inquirer/expand	7.0.2	2026-12-21	
+javascript	below	1468	@babel/plugin-transform-member-expression-literals	8.1.5	2026-12-02	
+javascript	below	1490	@tsconfig/node10	1.0.14	2026-11-11	
+javascript	below	1507	uint8array-extras	1.6.0	2026-09-26	
+javascript	below	1515	teeny-request	11.2.0	2026-12-08	
+javascript	below	1529	@babel/plugin-transform-dotall-regex	8.1.5	2026-12-02	
+javascript	below	1557	vite-node	6.0.0	2026-03-13	
+javascript	below	1595	linkify-it	6.1.2	2026-12-14	
+javascript	below	1607	@babel/preset-modules	0.2.0	2026-06-17	
+javascript	below	1616	@octokit/graphql	9.0.6	2026-11-26	
+javascript	below	1654	text-table	0.2.0	2013-10-05	
+javascript	below	1660	@smithy/util-defaults-mode-node	4.5.2	2026-08-15	
+javascript	below	1690	@google-cloud/promisify	6.3.0	2026-12-08	
+javascript	below	1719	@types/d3-drag	3.0.7	2023-11-07	
+javascript	below	1745	is-node-process	1.2.0	2023-03-23	
+javascript	below	1810	@prisma/get-platform	7.10.1	2026-10-15	
+javascript	below	1816	shiki	4.7.0	2026-12-21	
+javascript	below	1833	read-pkg-up	11.0.0	2023-11-03	
+javascript	below	1841	@prisma/debug	7.10.1	2026-10-15	
+javascript	below	1873	crypto-random-string	6.0.0	2026-07-23	
+javascript	below	1877	postgres	4.3.0	2026-12-08	
+javascript	below	1909	boxen	9.0.0	2026-09-21	
+javascript	below	1952	@tiptap/extension-paragraph	3.35.3	2026-12-18	
+javascript	below	1969	i18next	27.2.16	2026-12-20	
+javascript	below	1977	pvtsutils	1.3.6	2024-11-22	
+javascript	below	2017	prosemirror-schema-list	1.6.1	2026-11-19	
+javascript	below	2083	ts-jest	29.4.15	2026-10-15	
+javascript	below	2091	react-docgen	8.0.5	2026-12-10	
+javascript	below	2093	@types/d3-quadtree	3.0.6	2023-11-22	
+javascript	below	2150	@mdx-js/react	3.1.1	2025-08-29	
+javascript	below	2158	isbot	5.2.6	2026-12-16	
+javascript	below	2187	github-from-package	0.0.0	2012-12-29	
+javascript	below	2204	@tiptap/extensions	3.35.3	2026-12-18	
+javascript	below	2222	@types/d3-dispatch	3.0.7	2025-07-30	
+javascript	below	2233	metro-cache	0.88.2	2026-12-09	
+javascript	below	2259	brotli	2.2.0	2026-11-29	
+javascript	below	2288	@discoveryjs/json-ext	1.1.0	2026-05-03	
+javascript	below	2370	@opentelemetry/sql-common	0.43.2	2026-12-16	
+javascript	below	2380	compare-versions	6.1.1	2024-07-13	
+javascript	below	2444	@opentelemetry/instrumentation-mysql	0.73.0	2026-12-16	
+javascript	below	2504	configstore	8.0.0	2026-01-24	
+javascript	below	2533	lighthouse-logger	2.0.2	2025-07-23	
+javascript	below	2544	@svgr/babel-plugin-svg-em-dimensions	8.0.0	2023-05-09	
+javascript	below	2558	@yarnpkg/lockfile	1.1.0	2018-09-10	
+javascript	below	2562	path-data-parser	0.1.0	2020-04-11	
+javascript	below	2565	@peculiar/x509	3.1.0	2026-10-27	
+javascript	below	2590	@opentelemetry/instrumentation-koa	0.75.0	2026-12-16	
+javascript	below	2596	md5	2.3.0	2020-08-02	
+javascript	below	2615	@firebase/database-compat	2.1.10	2026-12-14	
+javascript	below	2678	@svgr/babel-plugin-svg-dynamic-title	8.0.0	2023-05-09	
+javascript	below	2681	@fastify/merge-json-schemas	1.0.0	2026-12-07	
+javascript	below	2694	@types/minimatch	6.0.0	2025-07-01	
+javascript	below	2728	tree-dump	1.1.0	2025-09-04	
+javascript	below	2733	date-fns-jalali	4.4.0-2	2026-11-20	
+javascript	below	2771	@azure/core-paging	1.7.0	2026-07-13	
+javascript	below	2794	postcss-reduce-transforms	9.0.6	2026-10-10	
+javascript	below	2796	lodash.get	4.4.2	2016-08-13	
+javascript	below	2899	@vueuse/shared	15.1.0	2026-11-23	
+javascript	below	2928	jsep	1.6.0	2026-10-11	
+javascript	below	2946	css-declaration-sorter	7.4.0	2026-04-07	
+javascript	below	2959	@pnpm/npm-conf	3.0.3	2026-06-11	
+javascript	below	2970	flow-enums-runtime	0.0.6	2021-09-13	
+javascript	below	2990	eslint-utils	3.0.0	2021-05-14	
+javascript	below	3031	@aws-sdk/middleware-endpoint-discovery	3.972.43	2026-12-17	
+javascript	below	3094	class-transformer	0.5.1	2021-11-22	
+javascript	below	3151	tiny-warning	1.0.3	2019-07-09	
+javascript	below	3154	nice-try	5.0.0	2026-10-04	
+javascript	below	3160	is-absolute	1.0.0	2017-07-13	
+javascript	below	3199	@types/html-minifier-terser	7.0.2	2023-11-07	
+javascript	below	3200	@babel/helper-function-name	7.24.7	2024-06-05	
+javascript	below	3220	linebreak	2.2.0	2026-12-06	
+javascript	below	3310	toposort	2.0.2	2018-04-28	
+javascript	below	3323	@commitlint/message	21.2.0	2026-06-30	
+javascript	below	3341	neotraverse	1.0.2	2026-11-11	
+javascript	below	3365	estree-util-to-js	2.0.0	2023-07-31	
+javascript	below	3445	typical	8.0.0	2026-10-23	
+javascript	below	3463	@firebase/app-check-compat	0.5.0	2026-12-09	
+javascript	below	3517	seek-bzip	2.0.0	2020-07-31	
+javascript	below	3582	flru	1.0.2	2019-07-11	
+javascript	below	3611	@anthropic-ai/claude-code-linux-x64	2.1.354	2026-12-21	
+javascript	below	3635	@graphql-tools/executor-graphql-ws	4.0.4	2026-12-16	
+javascript	below	3644	@scure/bip39	2.5.0	2026-12-09	
+javascript	below	3687	yarn	1.22.22	2024-03-09	
+javascript	below	3692	@graphql-tools/load	9.1.5	2026-12-20	
+javascript	below	3776	js-tiktoken	1.0.21	2025-08-09	
+javascript	below	3792	diff-match-patch	1.0.5	2020-05-20	
+javascript	below	3802	union-value	2.0.1	2019-06-20	
+javascript	below	3818	use-composed-ref	1.4.0	2024-12-13	
+javascript	below	3823	docker-compose	1.5.0	2026-09-17	
+javascript	below	3829	@napi-rs/nice-linux-x64-gnu	1.1.1	2025-08-14	
+javascript	below	3845	hast-util-from-html-isomorphic	2.0.0	2023-08-08	
+javascript	below	3846	console-browserify	1.2.0	2019-10-28	
+javascript	below	3882	expo-router	58.1.1	2026-12-16	
+javascript	below	3917	@sentry/vite-plugin	11.29.0	2026-12-21	
+javascript	below	3948	sumchecker	3.0.1	2019-11-25	
+javascript	below	3949	bufferutil	4.2.0	2026-11-07	
+javascript	below	3968	@visx/shape	4.0.0	2026-06-11	
+javascript	below	3970	@visx/curve	4.0.0	2026-06-11	
+javascript	below	3983	streamdown	2.8.3	2026-12-14	
+javascript	below	4112	@graphql-codegen/cli	8.0.0	2026-11-07	
+javascript	below	4163	tlds	1.261.0	2025-10-22	
+javascript	below	4179	@types/readable-stream	4.0.25	2026-09-28	
+javascript	below	4182	typed-rest-client	3.1.3	2026-11-12	
+javascript	below	4196	lit	3.3.3	2026-05-14	
+javascript	below	4208	@visx/event	4.0.0	2026-06-11	
+javascript	below	4263	@vercel/analytics	2.0.1	2026-03-12	
+javascript	below	4264	@schummar/icu-type-parser	1.29.0	2026-11-19	
+javascript	below	4312	esm	3.2.25	2019-05-17	
+javascript	below	4322	semver-truncate	3.0.0	2021-04-28	
+javascript	below	4326	hast-util-has-property	3.0.0	2023-08-01	
+javascript	below	4367	hsl-to-rgb-for-reals	1.1.1	2019-09-24	
+javascript	below	4522	process-on-spawn	1.1.0	2024-11-13	
+javascript	below	4598	@changesets/errors	1.0.0	2026-08-11	
+javascript	below	4618	unifont	1.1.0	2026-12-10	
+javascript	below	4675	@hono/zod-validator	0.9.2	2026-12-21	
+javascript	below	4683	@oxc-resolver/binding-linux-arm64-gnu	11.25.0	2026-12-03	
+javascript	below	4697	react-easy-router	2.2.0	2023-04-10	
+javascript	below	4718	parse-css-color	0.2.1	2022-04-07	
+javascript	below	4728	css-prefers-color-scheme	11.0.1	2026-07-22	
+javascript	below	4733	eslint-plugin-simple-import-sort	14.0.0	2026-07-16	
+javascript	below	4735	@xhmikosr/decompress-unzip	8.2.1	2026-06-12	
+javascript	below	4736	hex-rgb	5.0.0	2021-05-03	
+javascript	below	4791	@changesets/should-skip-package	1.0.1	2026-11-27	
+javascript	below	4815	postcss-values-parser	8.0.0	2026-05-18	
+javascript	below	4830	@types/history	5.0.0	2022-01-18	
+javascript	below	4837	lighthouse	13.9.1	2026-12-19	
+javascript	below	4876	reserved-identifiers	1.2.0	2025-10-25	
+javascript	below	4904	which-command	0.1.0	2026-07-06	
+javascript	below	4914	@types/mocha	10.0.10	2024-11-20	
+javascript	below	4978	@types/wrap-ansi	8.1.0	2023-10-31	
+javascript	below	5025	@types/picomatch	4.0.3	2026-04-03	
+javascript	below	5089	quill-delta	5.1.0	2023-05-22	
+javascript	below	5212	@storybook/addon-actions	9.0.8	2025-06-10	
+javascript	below	5255	is-ssh	2.0.0	2026-12-08	
+javascript	below	5280	@react-dnd/invariant	4.0.2	2022-04-19	
+javascript	below	5323	graphlib	2.1.8	2019-12-03	
+javascript	below	5336	promise-polyfill	8.3.0	2023-01-20	
+javascript	below	5339	async-generator-function	1.0.0	2025-02-14	
+javascript	below	5342	volar-service-emmet	0.0.72	2026-12-04	
+javascript	below	5420	unquote	1.1.1	2017-12-18	
+javascript	below	5451	@sindresorhus/slugify	4.0.1	2026-11-08	
+javascript	below	5454	browser-assert	1.2.1	2015-08-24	
+javascript	below	5469	@tanstack/devtools-client	0.0.8	2026-06-24	
+javascript	below	5473	@nestjs/passport	12.0.2	2026-11-13	
+javascript	below	5493	mv	2.1.1	2015-06-22	
+javascript	below	5513	@walletconnect/universal-provider	2.26.2	2026-12-14	
+javascript	below	5518	lcid	5.1.0	2026-09-22	
+javascript	below	5523	html-whitespace-sensitive-tag-names	3.0.1	2024-09-27	
+javascript	below	5541	@libsql/client	0.18.0	2026-09-02	
+javascript	below	5551	@storybook/addon-controls	9.0.8	2025-06-10	
+javascript	below	5564	@capacitor/ios	9.2.0	2026-12-11	
+javascript	below	5614	@turbo/linux-arm64	2.11.17	2026-12-17	
+javascript	below	5618	@types/jsonfile	6.1.4	2023-11-07	
+javascript	below	5619	character-parser	4.0.0	2021-12-23	
+javascript	below	5676	@surma/rollup-plugin-off-main-thread	2.2.3	2021-11-02	
+javascript	below	5679	pug	3.0.4	2026-03-13	
+javascript	below	5704	@scalar/openapi-parser	0.29.38	2026-12-18	
+javascript	below	5715	pug-code-gen	3.0.4	2026-03-13	
+javascript	below	5806	@urql/exchange-retry	2.0.0	2025-08-09	
+javascript	below	5843	markdownlint	0.42.2	2026-11-18	
+javascript	below	5855	aws-sdk-client-mock	4.1.0	2024-10-15	
+javascript	below	5865	@kubernetes/client-node	2.0.3	2026-12-15	
+javascript	below	5867	aes-js	3.1.2	2018-11-09	
+javascript	below	5951	array-each	1.0.1	2017-02-27	
+javascript	below	5997	@types/conventional-commits-parser	5.0.2	2025-10-24	
+javascript	below	6026	@ant-design/cssinjs	2.2.0	2026-11-16	
+javascript	below	6051	@oxc-parser/binding-darwin-arm64	0.164.0	2026-12-22	
+javascript	below	6105	@stoplight/spectral-runtime	1.1.6	2026-06-30	
+javascript	below	6131	@wdio/types	10.2.0	2026-11-06	
+javascript	below	6181	@vercel/koa	38.0.0	2026-12-21	
+javascript	below	6208	@vercel/otel	2.3.0	2026-11-05	
+javascript	below	6213	rc-slider	11.1.9	2025-09-11	
+javascript	below	6248	update-check	1.5.4	2020-04-13	
+javascript	below	6255	@semantic-release/github	13.0.2	2026-12-18	
+javascript	below	6348	@nx/web	24.1.1	2026-12-03	
+javascript	below	6416	player.style	0.3.5	2026-10-06	
+javascript	below	6486	@auth0/auth0-spa-js	2.32.0	2026-12-16	
+javascript	below	6492	karma-source-map-support	1.4.0	2019-02-08	
+javascript	below	6532	dagre	0.8.5	2019-12-03	
+javascript	below	6538	find-process	2.1.1	2026-03-17	
+javascript	below	6674	@segment/analytics-node	3.1.0	2026-04-29	
+javascript	below	6694	@astrojs/react	7.1.11	2026-12-21	
+javascript	below	6710	@sanity/types	7.1.0	2026-12-15	
+javascript	below	6729	conventional-changelog	8.1.3	2026-08-12	
+javascript	below	6744	@orpc/shared	1.17.4	2026-12-16	
+javascript	below	6749	amm-strategy-backtester	1.1.5	2026-09-10	
+javascript	below	6790	only	0.0.2	2013-03-12	
+javascript	below	6800	@eloqnt/format-json	0.1.2	2026-12-03	
+javascript	below	6931	@dnd-kit/state	0.5.4	2026-12-12	
+javascript	below	6962	compute-lcm	1.1.2	2020-11-29	
+javascript	below	6970	remedial	1.0.8	2018-05-10	
+javascript	below	6978	@types/acorn	6.0.4	2024-10-23	
+javascript	below	6980	unionfs	4.6.0	2025-07-18	
+javascript	below	6999	@nestjs/cache-manager	12.0.5	2026-11-13	
+javascript	below	7051	decompress-targz	4.1.1	2017-07-27	
+javascript	below	7092	algoliasearch-helper	4.0.0	2026-12-14	
+javascript	below	7132	@npmcli/config	11.2.1	2026-11-18	
+javascript	below	7138	inflation	2.1.0	2023-10-14	
+javascript	below	7168	@nestjs/platform-socket.io	12.7.4	2026-12-21	
+javascript	below	7178	lodash._objecttypes	2.4.1	2013-12-03	
+javascript	below	7188	ansi-to-html	0.7.2	2021-10-05	
+javascript	below	7197	@amplitude/plugin-web-vitals-browser	1.2.18	2026-12-21	
+javascript	below	7208	@oclif/plugin-not-found	4.0.14	2026-12-19	
+javascript	below	7221	@turf/center	7.5.1	2026-12-01	
+javascript	below	7229	@napi-rs/canvas-linux-arm64-musl	1.2.1	2026-11-25	
+javascript	below	7245	reduce-function-call	1.0.3	2019-09-12	
+javascript	below	7260	@turf/polygon-to-line	7.5.1	2026-12-01	
+javascript	below	7269	resolve-global	2.0.0	2023-11-06	
+javascript	below	7310	indexof	0.0.1	2012-08-31	
+javascript	below	7312	@ast-grep/cli	0.51.4	2026-12-12	
+javascript	below	7322	@csstools/postcss-alpha-function	2.0.18	2026-11-17	
+javascript	below	7343	html-minifier	5.5.3	2026-12-08	
+javascript	below	7347	sort-object-keys	2.1.0	2026-01-12	
+javascript	below	7385	@types/jasmine	7.0.0	2026-09-29	
+javascript	below	7444	@img/sharp-linux-riscv64	0.35.6	2026-11-28	
+javascript	below	7447	mjml-group	5.4.1	2026-09-10	
+javascript	below	7520	@tanstack/devtools	0.17.2	2026-12-17	
+javascript	below	7601	copyfiles	2.4.1	2020-11-27	
+javascript	below	7608	@edge-runtime/cookies	6.0.0	2024-12-02	
+javascript	below	7665	@types/ssh2-sftp-client	9.0.6	2025-11-30	
+javascript	below	7724	case	1.6.3	2020-03-24	
+javascript	below	7730	@types/ioredis	5.0.0	2022-10-26	
+javascript	below	7749	@orpc/standard-server-node	1.17.4	2026-12-16	
+javascript	below	7768	web-encoding	1.1.5	2021-04-20	
+javascript	below	7805	@storybook/nextjs	11.0.7	2026-12-16	
+javascript	below	7808	@formatjs/intl-displaynames	8.0.7	2026-12-18	
+javascript	below	7810	init-package-json	9.0.1	2026-11-17	
+javascript	below	7861	@react-types/textfield	3.13.0	2026-04-14	
+javascript	below	7867	react-json-view-lite	2.5.0	2025-09-06	
+javascript	below	7873	@browserbasehq/stagehand	4.5.0	2026-11-25	
+javascript	below	7878	@react-stately/calendar	3.10.1	2026-05-28	
+javascript	below	7894	@lydell/node-pty-linux-arm64	1.2.0-beta.19	2026-12-14	
+javascript	below	7898	@prisma/generator	7.10.1	2026-10-15	
+javascript	below	7917	@expressive-code/plugin-shiki	0.44.4	2026-11-17	
+javascript	below	7936	@aws-sdk/client-personalize-events	3.1195.0	2026-12-21	
+javascript	below	7945	@stoplight/spectral-ruleset-bundler	1.8.0	2026-10-01	
+javascript	below	7951	@reown/appkit-common	2.0.0	2026-11-16	
+javascript	below	8052	@lottiefiles/dotlottie-web	0.84.0	2026-12-15	
+javascript	below	8068	magic-bytes.js	1.14.2	2026-12-21	
+javascript	below	8089	babel-template	6.26.0	2017-08-16	
+javascript	below	8121	react-native-mmkv	4.3.2	2026-06-22	
+javascript	below	8172	@supabase/cli-linux-x64-musl	3.7.0	2026-12-17	
+javascript	below	8173	qr.js	0.0.0	2013-03-01	
+javascript	below	8212	@react-aria/tabs	3.12.1	2026-05-28	
+javascript	below	8244	vega-view-transforms	5.2.3	2026-12-16	
+javascript	below	8265	@zag-js/core	1.49.5	2026-12-18	
+javascript	below	8287	@cspell/dict-aws	4.0.18	2026-12-15	
+javascript	below	8296	@openai/agents-openai	0.25.0	2026-12-21	
+javascript	below	8317	@amplitude/rrweb-utils	2.1.2	2026-06-30	
+javascript	below	8353	@turf/envelope	7.5.1	2026-12-01	
+javascript	below	8398	@turf/mask	7.5.1	2026-12-01	
+javascript	below	8402	@sentry/vue	11.29.0	2026-12-21	
+javascript	below	8409	contentful-sdk-core	10.0.1	2026-12-19	
+javascript	below	8412	@cspell/dict-swift	2.0.7	2026-12-15	
+javascript	below	8433	@formatjs/ts-transformer	5.0.0	2026-12-19	
+javascript	below	8524	@microsoft/applicationinsights-core-js	3.4.8	2026-12-15	
+javascript	below	8545	@secretlint/source-creator	15.1.0	2026-12-20	
+javascript	below	8587	eslint-plugin-react-jsx	5.30.9	2026-12-12	
+javascript	below	8623	elysia	1.4.34	2026-12-19	
+javascript	below	8636	subarg	1.0.0	2014-10-03	
+javascript	below	8660	@fontsource/poppins	5.3.1	2026-12-06	
+javascript	below	8695	@hapi/subtext	8.1.7	2026-12-21	
+javascript	below	8712	@sapphire/async-queue	2.0.0	2026-11-15	
+javascript	below	8724	rollup-plugin-typescript2	0.37.0	2026-03-29	
+javascript	below	8745	react-native-view-shot	6.4.1	2026-12-16	
+javascript	below	8759	steno	4.0.2	2023-12-26	
+javascript	below	8771	babel-plugin-jsx-dom-expressions	0.40.14	2026-11-10	
+javascript	below	8806	polyclip-ts	0.16.8	2024-12-17	
+javascript	below	8807	@nestjs/graphql	14.2.2	2026-11-26	
+javascript	below	8837	afinn-165	2.0.2	2022-11-07	
+javascript	below	8899	xml-parser-xo	4.1.7	2026-12-10	
+javascript	below	8901	microseconds	0.2.0	2019-12-29	
+javascript	below	8906	wavesurfer.js	8.1.5	2026-12-21	
+javascript	below	8987	@rc-component/segmented	1.4.0	2026-08-18	
+javascript	below	8991	tx2	1.0.5	2021-11-21	
+javascript	below	9005	path2d-polyfill	3.2.4	2026-11-16	
+javascript	below	9046	@walletconnect/relay-api	1.0.11	2024-08-09	
+javascript	below	9135	@rjsf/utils	6.11.1	2026-11-05	
+javascript	below	9202	@rc-component/steps	1.2.5	2026-11-25	
+javascript	below	9247	@assemblyscript/loader	0.28.21	2026-11-29	
+javascript	below	9257	set-immediate-shim	4.0.0	2025-09-13	
+javascript	below	9308	@types/react-native	0.73.0	2023-12-21	
+javascript	below	9467	@motionone/animation	10.18.0	2024-06-02	
+javascript	below	9484	remark-mdx-frontmatter	6.0.0	2026-09-23	
+javascript	below	9525	oidc-provider	9.16.2	2026-12-19	
+javascript	below	9526	@types/formidable	3.5.1	2026-04-09	
+javascript	below	9554	@jimp/plugin-gaussian	0.22.12	2024-02-23	
+javascript	below	9602	fancy-canvas	2.1.0	2022-11-16	
+javascript	below	9615	video.js	10.10.0	2026-12-17	
+javascript	below	9627	@chakra-ui/utils	2.2.2	2024-10-09	
+javascript	below	9633	@mantine/notifications	9.9.1	2026-12-10	
+javascript	below	9652	@zag-js/color-picker	1.49.5	2026-12-18	
+javascript	below	9666	@jimp/plugins	0.22.12	2024-02-23	
+javascript	below	9669	@zag-js/splitter	1.49.5	2026-12-18	
+javascript	below	9743	@statsig/react-bindings	3.33.9	2026-12-09	
+javascript	below	9771	virtua	0.56.1	2026-12-18	
+javascript	below	9791	@rsbuild/plugin-react	2.1.1	2026-09-28	
+javascript	below	9797	@mastra/pg	1.41.1	2026-12-18	
+javascript	below	9799	log	6.3.2	2024-09-24	
+javascript	below	9828	@nuxt/vite-server	4.7.1	2026-11-30	
+javascript	below	9840	unzip-stream	0.4.0	2026-12-06	
+javascript	below	9878	@hapi/iron	7.0.1	2023-02-11	
+javascript	below	9881	twoslash-protocol	0.3.10	2026-12-21	
+javascript	below	10098	rslog	2.3.0	2026-07-15	
+javascript	below	10125	component-bind	1.0.0	2014-05-27	
+javascript	below	10130	@nangohq/types	0.72.10	2026-12-14	
+javascript	below	10157	vscode-textmate	9.4.1	2026-12-05	
+javascript	below	10266	tailwind-scrollbar	4.0.2	2025-03-29	
+javascript	below	10292	@oxc-resolver/binding-freebsd-x64	11.25.0	2026-12-03	
+javascript	below	10309	@pnpm/git-utils	1000.0.0	2024-11-29	
+javascript	below	10334	@math.gl/sun	4.1.1	2026-11-17	
+javascript	below	10337	use-device-pixel-ratio	2.0.0	2026-12-03	
+javascript	below	10382	@oxlint/binding-darwin-x64	1.99.0	2026-12-21	
+javascript	below	10393	csrf	3.1.0	2019-04-10	
+javascript	below	10399	@sanity/export	7.1.1	2026-11-10	
+javascript	below	10437	@swagger-api/apidom-parser-adapter-openapi-yaml-3-1	1.16.0	2026-11-30	
+javascript	below	10459	@appium/docutils	4.0.3	2026-12-09	
+javascript	below	10501	babel-plugin-transform-es2015-function-name	6.24.1	2017-04-07	
+javascript	below	10543	@pnpm/exe.darwin-arm64	12.0.0	2026-08-26	
+javascript	below	10606	babel-helper-regex	6.26.0	2017-08-16	
+javascript	below	10720	@types/reactcss	1.2.13	2024-12-11	
+javascript	below	10761	@walletconnect/jsonrpc-provider	1.0.14	2024-05-07	
+javascript	below	10777	@metamask/sdk-communication-layer	0.33.1	2025-09-11	
+javascript	below	10830	@wxt-dev/browser	0.3.10	2026-12-06	
+javascript	below	10839	@pulumi/docker	5.3.0	2026-11-12	
+javascript	below	10848	@milkdown/ctx	7.26.1	2026-12-20	
+javascript	below	10852	@paper-design/shaders-react	0.0.84	2026-12-02	
+javascript	below	10859	@react-native-community/cli-debugger-ui	15.1.3	2024-12-12	
+javascript	below	10895	@embedpdf/plugin-render	3.9.0	2026-12-21	
+javascript	below	10900	@expo/multipart-body-parser	2.0.0	2024-12-09	
+javascript	below	10913	babel-plugin-transform-es2015-modules-systemjs	6.24.1	2017-04-07	
+javascript	below	10967	@milkdown/plugin-history	7.26.1	2026-12-20	
+javascript	below	10971	@tanstack/eslint-plugin-router	1.163.0	2026-12-05	
+javascript	below	10989	skmeans	0.11.3	2020-01-29	
+javascript	below	11012	path-platform	0.11.15	2014-12-11	
+javascript	below	11017	@tanstack/vue-query	5.108.9	2026-12-18	
+javascript	below	11019	keyv-file	5.3.5	2026-06-26	
+javascript	below	11030	@stdlib/utils-native-class	0.2.3	2026-02-07	
+javascript	below	11036	@types/invariant	2.2.37	2023-11-07	
+javascript	below	11047	@swagger-api/apidom-parser-adapter-asyncapi-json-3	1.16.0	2026-11-30	
+javascript	below	11097	path-unified	0.2.0	2024-07-01	
+javascript	below	11102	@react-native/eslint-config	0.89.1	2026-12-15	
+javascript	below	11129	embla-carousel-auto-height	8.6.0	2025-04-04	
+javascript	below	11145	@milkdown/plugin-trailing	7.26.1	2026-12-20	
+javascript	below	11155	@mdx-js/rollup	3.1.1	2025-08-29	
+javascript	below	11167	2-thenable	1.0.0	2019-01-16	
+javascript	below	11280	serialize-query-params	2.0.4	2025-11-27	
+javascript	below	11290	@stdlib/string-base-format-tokenize	0.2.4	2026-02-01	
+javascript	below	11326	@stdlib/fs-exists	0.2.3	2026-02-07	
+javascript	below	11359	@aws-crypto/material-management-node	5.0.2	2026-07-23	
+javascript	below	11363	@stdlib/utils-global	0.2.3	2026-02-07	
+javascript	below	11364	@stdlib/regexp-function-name	0.2.3	2026-02-02	
+javascript	below	11406	bootstrap-icons	1.13.2	2026-10-08	
+javascript	below	11421	@iconify-json/logos	1.2.21	2026-11-24	
+javascript	below	11474	@react-native-picker/picker	2.13.4	2026-12-07	
+javascript	below	11475	@parcel/hash	2.9.3	2023-06-25	
+javascript	below	11488	@sanity/media-library-types	2.0.0	2026-12-08	
+javascript	below	11505	zustand-x	6.2.1	2025-10-16	
+javascript	below	11517	unplugin-icons	24.0.1	2026-12-12	
+javascript	below	11534	glsl-resolve	0.0.1	2014-03-12	
+javascript	below	11555	@angular/service-worker	22.3.4	2026-12-17	
+javascript	below	11684	@postman/form-data	3.1.1	2020-10-05	
+javascript	below	11701	@bugsnag/browser	9.1.0	2026-10-09	
+javascript	below	11704	@payloadcms/db-postgres	3.97.0	2026-12-16	
+javascript	below	11766	@cfcs/core	0.1.0	2023-02-24	
+javascript	below	11804	override-require	1.1.1	2016-11-10	
+javascript	below	11821	css-system-font-keywords	1.0.0	2015-10-02	
+javascript	below	11823	tap-parser	18.3.4	2026-05-01	
+javascript	below	11911	@braze/web-sdk	7.2.0	2026-12-07	
+javascript	below	12000	@jsamr/counter-style	2.0.2	2022-01-28	
+javascript	below	12004	http-cookie-agent	9.0.0	2026-12-13	
+javascript	below	12054	@tmcp/adapter-valibot	0.1.7	2026-10-26	
+javascript	below	12055	@typescript/typescript-linux-arm	7.1.2	2026-12-17	
+javascript	below	12084	git-sha1	0.1.2	2014-07-25	
+javascript	below	12149	jest-styled-components	7.4.1	2026-11-04	
+javascript	below	12168	@stdlib/math-base-special-ldexp	0.2.5	2026-02-08	
+javascript	below	12187	@typescript/typescript-linux-loong64	7.1.2	2026-12-17	
+javascript	below	12206	@types/postcss-modules-local-by-default	4.0.2	2023-11-07	
+javascript	below	12232	@readme/better-ajv-errors	2.4.0	2025-10-24	
+javascript	below	12321	react-html-attributes	1.4.6	2019-04-11	
+javascript	below	12350	@vercel/edge	1.3.5	2026-12-16	
+javascript	below	12361	@datadog/mobile-react-native	3.14.0	2026-12-14	
+javascript	below	12457	uniqid	5.4.0	2021-08-18	
+javascript	below	12475	scoped-regex	3.0.0	2021-04-17	
+javascript	below	12483	@embedpdf/plugin-document-manager	2.15.1	2026-09-16	
+javascript	below	12533	regl-splom	1.0.14	2021-01-19	
+javascript	below	12548	tz-lookup	6.1.25	2019-12-05	
+javascript	below	12597	@electron-forge/template-vite	8.1.2	2026-12-17	
+javascript	below	12614	@remix-run/react	2.17.5	2026-06-01	
+javascript	below	12644	@wordpress/icons	21.2.1	2026-12-16	
+javascript	below	12690	@langchain/community	1.1.29	2026-05-27	
+javascript	below	12719	@types/mixpanel-browser	2.66.0	2025-07-18	
+javascript	below	12828	resp-modifier	6.0.2	2016-06-29	
+javascript	below	12830	@react-spring/zdog	10.1.2	2026-06-24	
+javascript	below	12833	@copilotkit/license-verifier	0.5.0	2026-06-18	
+javascript	below	12838	opencc-js	1.4.2	2026-08-22	
+javascript	below	12891	@ngrx/operators	22.0.1	2026-09-10	
+javascript	below	12959	@unocss/preset-attributify	66.14.0	2026-12-07	
+javascript	below	12979	@unocss/transformer-attributify-jsx	66.14.0	2026-12-07	
+javascript	below	12981	@backstage/plugin-permission-common	0.9.14	2026-12-15	
+javascript	below	12983	@flmngr/flmngr-angular	2.0.2	2023-07-29	
+javascript	below	12993	@aws-cdk/cx-api	2.279.0	2026-12-11	
+javascript	below	13004	rework-visit	1.0.0	2013-06-19	
+javascript	below	13045	delaunay-find	0.0.6	2021-05-10	
+javascript	below	13064	@tailwindcss/webpack	4.3.5	2026-11-06	
+javascript	below	13066	@ffmpeg-installer/linux-x64	4.1.0	2018-12-17	
+javascript	below	13107	react-native-animatable	1.4.0	2023-10-26	
+javascript	below	13116	@codegenie/serverless-express	5.0.0	2026-04-16	
+javascript	below	13153	vite-plugin-vuetify	2.1.3	2026-01-19	
+javascript	below	13165	@sentry/esbuild-plugin	11.29.0	2026-12-21	
+javascript	below	13174	@anthropic-ai/sandbox-runtime	0.0.84	2026-12-18	
+javascript	below	13180	varuint-bitcoin	2.0.1	2026-09-08	
+javascript	below	13216	markdown-it-sup	2.0.0	2023-12-05	
+javascript	below	13233	eazy-logger	4.1.0	2025-04-02	
+javascript	below	13256	@loaders.gl/wms	4.5.5	2026-11-17	
+javascript	below	13296	express-openapi-validator	5.9.0	2026-12-21	
+javascript	below	13336	dependency-path	9.2.8	2022-11-09	
+javascript	below	13342	@deepseek-ai/dsh-host-directory-picker	0.0.1-rc.1	2026-08-10	
+javascript	below	13389	estree-to-babel	12.0.1	2026-03-04	
+javascript	below	13424	@compodoc/ngd-transformer	2.1.3	2023-05-11	
+javascript	below	13444	@copilotkit/a2ui-renderer	1.93.1	2026-12-20	
+javascript	below	13448	@tinyhttp/accepts	2.3.3	2026-12-11	
+javascript	below	13470	@graphql-inspector/diff-command	8.0.0	2026-12-08	
+javascript	below	13490	react-native-skia-apple-tvos	154.0.1	2026-10-02	
+javascript	below	13507	@types/is-glob	4.0.4	2023-11-07	
+javascript	below	13517	@launchdarkly/js-client-sdk	4.14.8	2026-12-17	
+javascript	below	13530	@types/helmet	4.0.0	2020-10-20	
+javascript	below	13556	d3-regression	2.2.0	2026-07-07	
+javascript	below	13566	@microsoft/eslint-formatter-sarif	3.1.0	2024-04-12	
+javascript	below	13579	@anthropic-ai/claude-agent-sdk-darwin-arm64	0.3.354	2026-12-21	
+javascript	below	13587	@langchain/langgraph-checkpoint-postgres	1.2.0	2026-12-01	
+javascript	below	13592	react-use-websocket	4.13.0	2025-02-04	
+javascript	below	13743	react-script-hook	1.7.2	2022-09-03	
+javascript	below	13849	ngx-toastr	20.0.5	2026-02-06	
+javascript	below	13878	terra-draw	1.41.0	2026-12-16	
+javascript	below	13923	bun-pty	0.6.3	2026-12-10	
+javascript	below	13926	mipd	0.0.7	2024-03-25	
+javascript	below	13961	transformation-matrix	3.1.0	2025-08-18	
+javascript	below	13972	@deepseek-ai/dsh-tool-str-replace-editor	0.0.1-rc.1	2026-08-10	
+javascript	below	14005	@deepseek-ai/dsh-client-ui-message-feedback	0.0.1-rc.3	2026-08-12	
+javascript	below	14007	@deepseek-ai/dsh-api-workspace-controller	0.1.2-alpha.2	2026-08-30	
+javascript	below	14064	@allurereport/service	3.34.1	2026-12-09	
+javascript	below	14165	@urbit/aura	3.0.0	2025-11-19	
+javascript	below	14192	gh-pages	6.3.0	2025-01-02	
+javascript	below	14218	@allurereport/plugin-awesome	3.34.1	2026-12-09	
+javascript	below	14246	svg.easing.js	2.0.0	2016-04-25	
+javascript	below	14303	@types/recharts	2.0.1	2025-04-05	
+javascript	below	14329	zarrita	0.7.7	2026-11-27	
+javascript	below	14344	rollup-plugin-peer-deps-external	2.2.4	2020-10-20	
+javascript	below	14347	@stdlib/buffer-ctor	0.2.3	2026-02-07	
+javascript	below	14409	babel-helper-remove-or-void	0.4.3	2018-05-14	
+javascript	below	14410	@pnpm/link-bins	1000.3.8	2026-03-24	
+javascript	below	14482	esbuild-linux-arm	0.15.18	2022-12-05	
+javascript	below	14493	@stdlib/assert-has-node-buffer-support	0.2.3	2026-02-07	
+javascript	below	14548	botbuilder	4.23.3	2025-08-27	
+javascript	below	14550	opus-decoder	0.7.12	2026-08-27	
+javascript	below	14566	pegjs	0.10.0	2016-08-19	
+javascript	below	14630	@fluentui/react-aria	9.17.17	2026-11-24	
+javascript	below	14641	@bytecodealliance/componentize-js	0.25.1	2026-12-19	
+javascript	below	14644	d3-cloud	2.0.1	2026-11-27	
+javascript	below	14690	@platformatic/kafka	2.23.0	2026-12-18	
+javascript	below	14694	@deepseek-ai/dsh-config-editor	0.1.7-alpha.1	2026-09-22	
+javascript	below	14725	@deepseek-ai/dsh-host-directory-picker-auto	0.0.1-rc.1	2026-08-10	
+javascript	below	14728	@textlint/text-to-ast	16.2.0	2026-12-21	
+javascript	below	14737	focus-visible	5.2.1	2024-08-12	
+javascript	below	14778	glslify	7.1.1	2020-09-02	
+javascript	below	14821	@fluentui/react-switch	9.7.8	2026-11-24	
+javascript	below	14896	eslint-plugin-antfu	3.3.2	2026-12-07	
+javascript	below	14913	micro-packed	0.12.0	2026-12-09	
+javascript	below	14929	@embedpdf/plugin-i18n	3.9.0	2026-12-21	
+javascript	below	14945	@openclaw/ai	2026.12.17	2026-12-21	

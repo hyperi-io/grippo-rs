@@ -25,7 +25,7 @@ use super::parse::{self, Cmp, Lit, RefusalError};
 #[cfg(not(feature = "expr-cel"))]
 use super::program::no_cel;
 use super::program::{
-    At, Fallback, Frame, Leaf, Lower, Node, Options, Outcome, Program, Roots, with_parse_errors,
+    At, Engine, Fallback, Frame, Leaf, Lower, Node, Options, Outcome, Program, Roots,
 };
 use super::value::EvalError;
 
@@ -78,12 +78,8 @@ pub struct ProgramSet {
     plain: Option<Box<[(usize, usize)]>>,
     /// The filters that refused, by position, and why.
     refused: Vec<(usize, RefusalError)>,
-    /// Whether a root key holding a dot had no probe left, so the set reads
-    /// each path as its own lookup.
-    starved: bool,
     /// The texts the set was compiled from, for [`ProgramSet::outcomes`].
     texts: Box<[Box<str>]>,
-    /// The options they were compiled with.
     options: Options,
     /// Each text compiled by itself, built when a record's shared read
     /// faults, since a read of every path at once can differ from a read of one
@@ -94,7 +90,6 @@ pub struct ProgramSet {
     cel: Vec<(usize, CelProgram)>,
 }
 
-/// Where [`ProgramSet::first`] takes a filter's answer from.
 #[derive(Debug, Clone, Copy)]
 enum Source {
     Index(usize),
@@ -103,14 +98,11 @@ enum Source {
     Cel(usize),
 }
 
-/// The refusal `text` gets in an empty set, when it's refused for anything
-/// but the set's field paths.
 fn refused_alone(text: &str, options: &Options) -> Option<RefusalError> {
     let mut lower = Lower::new(options, text.len(), MAX_SET_FIELDS);
-    let refusal = parse::parse(&lex::lex(text))
+    parse::parse(&lex::lex(text))
         .and_then(|ast| lower.node(ast))
-        .err()?;
-    (!lower.full).then_some(refusal)
+        .err()
 }
 
 impl ProgramSet {
@@ -132,12 +124,12 @@ impl ProgramSet {
         for (i, text) in texts.iter().enumerate() {
             let text = text.as_ref();
             lower.len = text.len();
-            let slots_before = lower.slots.len();
-            let reads_before = lower.read.len();
-            let probes_before = lower.probes.len();
-            let unprobed_before = lower.unprobed.len();
+            let kept = lower.kept();
             let lexed = lex::lex(text);
-            let lowered = match parse::parse(&lexed).and_then(|ast| lower.node(ast)) {
+            let parsed = parse::parse(&lexed);
+            #[cfg(feature = "expr-cel")]
+            let parsed = super::own::lowers(&lexed, options).and(parsed);
+            let lowered = match parsed.and_then(|ast| lower.node(ast)) {
                 Err(refusal) if lower.full => {
                     lower.full = false;
                     match refused_alone(text, options) {
@@ -150,37 +142,35 @@ impl ProgramSet {
             match lowered {
                 Ok(node) => roots.push(Some(node)),
                 Err(r) => {
-                    lower.slots.truncate(slots_before);
-                    lower.read.truncate(reads_before);
-                    lower.probes.truncate(probes_before);
-                    lower.unprobed.truncate(unprobed_before);
+                    lower.undo(kept);
                     roots.push(None);
                     #[cfg(feature = "expr-cel")]
                     let r = match options.fallback {
                         Fallback::Cel if r.cel_runs() => match CelProgram::compile(&lexed, options)
                         {
                             Ok(program) => {
+                                program.reads.reads().for_each(|path| lower.input(path));
                                 cel.push((i, program));
                                 continue;
                             }
                             Err(r) => r,
                         },
-                        _ => with_parse_errors(text, options, r),
+                        _ => r.checked_by_cel(text, options),
                     };
                     #[cfg(not(feature = "expr-cel"))]
                     let r = match options.fallback {
                         Fallback::Cel => no_cel(text, r),
-                        _ => with_parse_errors(text, options, r),
+                        _ => r.checked_by_cel(text, options),
                     };
                     refused.push((i, r));
                 }
             }
         }
         let filter = Program::from_lower(lower);
-        let starved = filter.reads_each_path_alone();
         let mut index: Vec<usize> = Vec::new();
         let mut index_filters: Vec<Vec<usize>> = Vec::new();
-        let mut rows: Vec<(JsonPath, String, Compare)> = Vec::new();
+        let mut paths: Vec<JsonPath> = Vec::new();
+        let mut rows: Vec<(usize, String, Compare)> = Vec::new();
         let mut row_filter = Vec::new();
         let mut residual = Vec::new();
         let mut sources = Vec::new();
@@ -194,18 +184,19 @@ impl ProgramSet {
                     op: Cmp::Eq,
                     lit: Lit::Str(want),
                     ..
-                })) if let Ok(path) = JsonPath::from_keys(filter.keys(slot).iter().cloned())
-                    && index
-                        .iter()
-                        .all(|&s| s == slot || filter.keys(s) != filter.keys(slot)) =>
+                })) if let Some(at) = index.iter().position(|&s| s == slot).or_else(|| {
+                    let keys = filter.keys(slot);
+                    if index.iter().any(|&s| filter.keys(s) == keys) {
+                        return None;
+                    }
+                    paths.push(JsonPath::from_keys(keys.iter().cloned()).ok()?);
+                    sources.push((id, Source::Index(index.len())));
+                    index.push(slot);
+                    index_filters.push(Vec::new());
+                    Some(index.len() - 1)
+                }) =>
                 {
-                    let at = index.iter().position(|&s| s == slot).unwrap_or_else(|| {
-                        sources.push((id, Source::Index(index.len())));
-                        index.push(slot);
-                        index_filters.push(Vec::new());
-                        index.len() - 1
-                    });
-                    rows.push((path, want, Compare::Str));
+                    rows.push((at, want, Compare::Str));
                     row_filter.push(id);
                     index_filters[at].push(id);
                 }
@@ -248,11 +239,10 @@ impl ProgramSet {
             residual,
             index,
             index_filters,
-            literals: LiteralRowSet::new(rows),
+            literals: LiteralRowSet::placed(paths, rows),
             row_filter,
             sources,
             refused,
-            starved,
             texts: texts.iter().map(|t| Box::from(t.as_ref())).collect(),
             options: options.clone(),
             alone: OnceLock::new(),
@@ -265,6 +255,22 @@ impl ProgramSet {
     #[must_use]
     pub fn refused(&self) -> &[(usize, RefusalError)] {
         &self.refused
+    }
+
+    /// Each field path the set's filters read, as its keys, once, in the order the texts first
+    /// read it, as [`Program::reads`] gives one filter's. A refused filter adds none.
+    pub fn reads(&self) -> impl ExactSizeIterator<Item = &[String]> {
+        self.filter.reads()
+    }
+
+    /// [`Engine::Cel`] where cel runs any of the filters.
+    #[must_use]
+    pub const fn engine(&self) -> Engine {
+        #[cfg(feature = "expr-cel")]
+        if !self.cel.is_empty() {
+            return Engine::Cel;
+        }
+        Engine::Lowered
     }
 
     /// Whether raw JSON is read for the indexes with no frame.
@@ -292,14 +298,31 @@ impl ProgramSet {
         {
             return self.matching_plain(record, index_of, out);
         }
-        self.filter.in_frame::<R, _>(|frame| {
+        let doubtful = self.filter.in_frame::<R, _>(|frame| {
             self.filter.prefill(record, frame);
-            self.collect(&mut { record }, frame, out);
+            self.collect(&mut { record }, frame, out)
         });
+        if doubtful {
+            self.matching_alone(record, out);
+        }
+    }
+
+    /// [`ProgramSet::matching_record`] with each filter run on its own, for a
+    /// record a shared read came back malformed on.
+    #[cold]
+    fn matching_alone<'a, R: Record<'a>>(&self, record: R, out: &mut Vec<usize>) {
+        out.clear();
+        self.each_alone(record, |id, outcome| {
+            if outcome == Outcome::True {
+                out.push(id);
+            }
+        });
+        out.sort_unstable();
     }
 
     /// [`ProgramSet::matching_record`] with each index asked from the
-    /// one-pass read, `index_of` giving each path's index.
+    /// one-pass read, `index_of` giving each path's index. [`Record::find_all`]
+    /// gives a path what a read of it alone gives, on a broken record too.
     fn matching_plain<'a, R: Record<'a>>(
         &self,
         record: R,
@@ -366,15 +389,18 @@ impl ProgramSet {
             out.clear();
             return;
         }
-        self.filter.in_frame::<R, _>(|frame| {
+        let doubtful = self.filter.in_frame::<R, _>(|frame| {
             if let Some(mut stage) = self.filter.staged(stage) {
                 self.filter.fill_staged(&mut stage, frame);
-                self.collect(&mut stage, frame, out);
+                self.collect(&mut stage, frame, out)
             } else {
                 self.filter.prefill(record, frame);
-                self.collect(&mut { record }, frame, out);
+                self.collect(&mut { record }, frame, out)
             }
         });
+        if doubtful {
+            self.matching_alone(record, out);
+        }
     }
 
     /// Each filter's [`Outcome`] on `json`, by position, into `out`, which is
@@ -383,9 +409,8 @@ impl ProgramSet {
     /// filter listed by [`ProgramSet::refused`] gives `None`, for the caller
     /// to run itself. A record that isn't closed gives every filter run
     /// [`EvalError::Malformed`]. Every field the set reads is found in one
-    /// pass. Where a read in it is `Malformed`, or a root key holding a dot
-    /// has no probe left, each filter runs on its own instead, reading only
-    /// its own paths as [`Program::eval`] does.
+    /// pass. Where a read in it is `Malformed`, each filter runs on its own
+    /// instead, reading only its own paths as [`Program::eval`] does.
     pub fn outcomes(&self, json: &[u8], out: &mut Vec<Option<Outcome>>) {
         self.outcomes_record(Json::new(Json::without_bom(json)), out);
     }
@@ -398,16 +423,13 @@ impl ProgramSet {
             return;
         }
         self.blank(Outcome::False, out);
-        if self.starved {
-            self.fill_alone(record, out);
-            return;
-        }
-        let faulted = self.filter.in_frame::<R, _>(|frame| {
+        let doubtful = self.filter.in_frame::<R, _>(|frame| {
             self.filter.prefill(record, frame);
             self.fill_outcomes(&mut { record }, frame, out)
         });
-        if faulted {
-            self.fill_alone(record, out);
+        if doubtful {
+            self.blank(Outcome::False, out);
+            self.each_alone(record, |id, outcome| out[id] = Some(outcome));
         }
     }
 
@@ -421,79 +443,101 @@ impl ProgramSet {
         }
     }
 
-    /// The outcome of each filter the set runs, into `out` filled with
-    /// `False`, which is what a string no row names gives an index row.
-    /// Whether any read came back [`EvalError::Malformed`], which a read of
-    /// every path at once and a read of one can differ on.
+    /// The outcome of each filter the set runs, into `out` filled with `False`.
+    /// Whether each filter must read on its own.
     fn fill_outcomes<'a, S: Roots<'a>>(
         &self,
         record: &mut S,
         frame: &mut Frame<At<'a, S>>,
         out: &mut [Option<Outcome>],
     ) -> bool {
-        let malformed = Outcome::Error(EvalError::Malformed);
-        let mut faulted = false;
-        for (at, filters) in self.index_filters.iter().enumerate() {
-            match self.filter.scalar(self.index[at], record, frame) {
-                Ok(Some(Value::Str(s))) => self.literals.rows_for(at, Scalar::Str(&s), |rows| {
-                    for &row in rows {
-                        out[self.row_filter[row]] = Some(Outcome::True);
-                    }
-                }),
-                // A value that reads and isn't a string equals no literal.
-                Ok(_) => {}
-                Err(EvalError::Malformed) => faulted = true,
-                // A path that can't be read fails every row on it alike.
-                Err(error) => {
-                    for &id in filters {
-                        out[id] = Some(Outcome::Error(error));
-                    }
-                }
-            }
-        }
+        self.each_index(
+            |at| self.filter.scalar(self.index[at], record, frame),
+            |id, outcome| out[id] = Some(outcome),
+        );
         for (id, node) in &self.residual {
-            let outcome = self.filter.node(node, record, frame);
-            faulted |= outcome == malformed;
-            out[*id] = Some(outcome);
+            out[*id] = Some(self.filter.node(node, record, frame));
         }
         #[cfg(feature = "expr-cel")]
         for (id, program) in &self.cel {
             out[*id] = Some(program.outcome(record.record()));
         }
-        faulted
+        self.doubtful(record.record(), frame)
     }
 
-    /// Each filter again as its text gives it alone, [`Program::eval_record`]'s
-    /// own read of its own paths, for a filter the set runs. Each is built
-    /// with the set's room for paths, as a text past `MAX_FIELDS` needs. A
-    /// text the set took in lowers alone, so [`EvalError::Other`] is for a
-    /// program that doesn't build, never a stale outcome.
-    fn fill_alone<'a, R: Record<'a>>(&self, record: R, out: &mut [Option<Outcome>]) {
+    /// Whether [`Program::doubtful`] says each filter must read on its own. Never
+    /// where the frame adds nothing to the one-pass read, as
+    /// [`ProgramSet::matching_plain`] says.
+    fn doubtful<'a, R: Record<'a>>(&self, record: R, frame: &Frame<R::At>) -> bool {
+        self.plain.is_none() && self.filter.doubtful(record, frame)
+    }
+
+    /// Gives `found` each index filter whose outcome isn't `False`. `read` gives
+    /// an index's value.
+    fn each_index<'a>(
+        &self,
+        mut read: impl FnMut(usize) -> Result<Option<Value<'a>>, EvalError>,
+        mut found: impl FnMut(usize, Outcome),
+    ) {
+        for (at, filters) in self.index_filters.iter().enumerate() {
+            match read(at) {
+                Ok(Some(Value::Str(s))) => self.literals.rows_for(at, Scalar::Str(&s), |rows| {
+                    for &row in rows {
+                        found(self.row_filter[row], Outcome::True);
+                    }
+                }),
+                // A value that reads and isn't a string equals no literal.
+                Ok(_) => {}
+                // A path that can't be read fails every row on it alike.
+                Err(error) => {
+                    for &id in filters {
+                        found(id, Outcome::Error(error));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Gives `found` each filter's outcome as its text gives it alone,
+    /// [`Program::eval_record`]'s own read of its own paths, and leaves out an
+    /// index filter that is `False`. The filters of one index read one path, so it's
+    /// read once for them all. Each is built with the set's room for paths, as a
+    /// text past `MAX_FIELDS` needs. A text the set took in lowers alone, so
+    /// [`EvalError::Other`] is for a program that doesn't build.
+    #[cold]
+    fn each_alone<'a, R: Record<'a>>(&self, record: R, mut found: impl FnMut(usize, Outcome)) {
         let alone = self.alone.get_or_init(|| {
             let texts = self.texts.iter();
             texts
                 .map(|t| Program::compile_capped(t, &self.options, MAX_SET_FIELDS).ok())
                 .collect()
         });
-        for (slot, program) in out.iter_mut().zip(alone) {
-            if slot.is_some() {
-                *slot = Some(
-                    program
-                        .as_ref()
-                        .map_or(Outcome::Error(EvalError::Other), |program| {
-                            program.eval_record(record)
-                        }),
-                );
-            }
+        let read = |at: usize| {
+            let program = alone[self.index_filters[at][0]].as_ref();
+            program.map_or(Err(EvalError::Other), |p| p.compared(record))
+        };
+        self.each_index(read, &mut found);
+        let ids = self.residual.iter().map(|&(id, _)| id);
+        #[cfg(feature = "expr-cel")]
+        let ids = ids.chain(self.cel.iter().map(|&(id, _)| id));
+        for id in ids {
+            let program = alone[id].as_ref();
+            found(
+                id,
+                program.map_or(Outcome::Error(EvalError::Other), |p| p.eval_record(record)),
+            );
         }
     }
 
+    /// Each filter true on `record` into `out`, and whether each must run on its
+    /// own, as [`ProgramSet::fill_outcomes`] says. A record read a path at a time
+    /// never does, as `first` stops before it could tell.
     fn collect<'a, S: Roots<'a>>(
         &self,
         record: &mut S,
         frame: &mut Frame<At<'a, S>>,
         out: &mut Vec<usize>,
-    ) {
+    ) -> bool {
         out.clear();
         // Each list below is ascending, so one list alone needs no sort.
         let mut lists = 0;
@@ -523,9 +567,10 @@ impl ProgramSet {
         if lists > 1 {
             out.sort_unstable();
         }
+        let record = record.record();
+        Program::reads_at_once(record) && self.doubtful(record, frame)
     }
 
-    /// The filters `index` gives for the value in its slot, if any.
     fn hits<'a, 's, S: Roots<'a>>(
         &'s self,
         at: usize,
@@ -563,12 +608,27 @@ impl ProgramSet {
         {
             return self.first_plain(record, index_of);
         }
-        self.filter.in_frame::<R, _>(|frame| {
-            // Raw JSON is read in the one pass `matching` reads, since a
-            // field read alone can differ from it on a broken record.
+        let (best, doubtful) = self.filter.in_frame::<R, _>(|frame| {
             self.filter.prefill(record, frame);
-            self.first_in(&mut { record }, frame)
-        })
+            let best = self.first_in(&mut { record }, frame);
+            let doubtful = Program::reads_at_once(record) && self.doubtful(record, frame);
+            (best, doubtful)
+        });
+        if doubtful {
+            return self.first_alone(record);
+        }
+        best
+    }
+
+    #[cold]
+    fn first_alone<'a, R: Record<'a>>(&self, record: R) -> Option<usize> {
+        let mut best = None::<usize>;
+        self.each_alone(record, |id, outcome| {
+            if outcome == Outcome::True {
+                best = Some(best.map_or(id, |b| b.min(id)));
+            }
+        });
+        best
     }
 
     /// [`ProgramSet::first_record`] with each index asked from the one-pass
@@ -578,7 +638,7 @@ impl ProgramSet {
         record: R,
         index_of: &[(usize, usize)],
     ) -> Option<usize> {
-        let mut best: Option<usize> = None;
+        let mut best = None::<usize>;
         self.filter.read_all(record, |p, got| {
             let (index, low) = index_of[p];
             // An index whose lowest filter can't beat the best so far isn't asked.

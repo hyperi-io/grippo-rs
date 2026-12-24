@@ -1,16 +1,15 @@
 // Project:   grippo
 // File:      crates/grippo-bench/tests/arm_digests.rs
-// Purpose:   Every batch arm's committed digest is the fold of outcomes a reference reader gives
+// Purpose:   Every batch arm's committed digests are the ones a reference reader gives
 // Language:  Rust
 //
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! The bench checks each arm's output against the digest `sizes.rs` commits. This target rebuilds
-//! that digest from the fixture without grippo: the JSON arms from `serde_json`, the access-log
-//! arms from the `regex` crate and `jiff`, the XML arms from `roxmltree`, and the syslog arms from
-//! a regex reading of RFC 5424 and RFC 3164. A digest folds each record's outcome in order, so a
-//! swapped or offsetting pair of errors changes it.
+//! The bench checks each arm's output against the two digests `sizes.rs` commits: what each record
+//! counts, and the values it leaves. This target rebuilds both from the fixture without grippo: the
+//! JSON arms from `serde_json`, the access-log arms from the `regex` crate and `jiff`, the XML arms
+//! from `roxmltree`, and the syslog arms from a regex reading of RFC 5424 and RFC 3164.
 
 #![cfg(target_os = "linux")]
 #![allow(
@@ -45,234 +44,280 @@ mod w6;
 #[path = "../benches/instr/w7.rs"]
 mod w7;
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use grippo_testkit::cel_int::int_text;
 use grippo_testkit::corpus;
 use grippo_testkit::json_fields::{self, Field, Kind};
-use regex::bytes::Regex;
+use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
+use regex::{Captures, Regex, RegexSet};
 use roxmltree::{Document, Node};
+use serde_json::{Map, Value};
 
-/// What a JSON record gives each sink, read from the JSON alone.
-struct Json {
-    /// The bytes of every field's value.
-    bytes: u64,
-    /// The fields.
-    fields: u64,
-    /// The distinct field names, the cells of a typed row.
-    cells: u64,
+/// What a reference reader says one record gives: the outcome the pass counts, and each value.
+type Read = (u64, Vec<String>);
+
+/// Whether a condition holds, as an outcome.
+fn held(conditions: &[bool]) -> u64 {
+    conditions.iter().filter(|held| **held).count() as u64
 }
 
-fn json(record: &[u8]) -> Json {
-    let fields = json_fields::fields(record).expect("a record json_fields reads");
-    let names: BTreeSet<String> = fields.iter().map(Field::path).collect();
-    Json {
-        bytes: fields.iter().map(|f| f.text.len() as u64).sum(),
-        fields: fields.len() as u64,
-        cells: names.len() as u64,
-    }
+/// The places in `conditions` that hold, as a filter set lists them.
+fn places(conditions: &[bool]) -> String {
+    let at = conditions.iter().enumerate();
+    format!(
+        "{:?}",
+        at.filter(|(_, held)| **held)
+            .map(|(at, _)| at)
+            .collect::<Vec<_>>()
+    )
 }
 
-/// `f` over each record in order.
-fn each<T: AsRef<[u8]>>(records: &[T], f: impl Fn(&Json) -> u64) -> Vec<u64> {
-    records.iter().map(|r| f(&json(r.as_ref()))).collect()
+fn regex(pattern: &str) -> Regex {
+    Regex::new(pattern).unwrap()
 }
 
-/// The sink a W1 or W5 arm name ends in, as the outcome of one JSON record.
-fn by_sink(sink: &str, record: &Json) -> u64 {
-    match sink {
-        "count" | "store" => record.bytes,
-        "fields" => record.fields,
-        "typed" => record.cells,
-        other => panic!("no sink {other}"),
-    }
+fn text(bytes: &[u8]) -> &str {
+    std::str::from_utf8(bytes).unwrap()
 }
 
-fn w1(arm: &str) -> Vec<u64> {
-    let (shape, sink) = arm.split_once('_').expect("shape_sink");
-    let shape = w1::SHAPES
+fn pairs(fields: &[Field]) -> Vec<String> {
+    fields
         .iter()
-        .find(|s| s.name == shape)
-        .expect("a shape");
-    each(&w1::records(shape), |r| by_sink(sink, r))
+        .flat_map(|f| [f.path(), f.text.clone()])
+        .collect()
 }
 
-/// One text capture of a common log line.
-struct Access<'a> {
-    verb: Option<&'a [u8]>,
-    request: Option<&'a [u8]>,
-    version: Option<&'a [u8]>,
-    timestamp: &'a [u8],
-    response: Option<&'a [u8]>,
-    bytes: Option<&'a [u8]>,
+/// A time as microseconds, UTC where it names no zone.
+fn micros(text: &str) -> Option<i64> {
+    let zoned = text.parse::<Timestamp>();
+    let stamp = zoned.or_else(|_| TimeZone::UTC.to_timestamp(text.parse::<DateTime>()?));
+    Some(stamp.ok()?.as_microsecond())
+}
+
+/// `text` as the cell of a column every value of which reads as an integer, a float or a time, in
+/// the order of `reads`, and as text otherwise.
+fn cell(text: &str, [int, float, time]: [bool; 3]) -> Value {
+    if int {
+        Value::from(int_text(text).unwrap())
+    } else if float {
+        Value::from(text.parse::<f64>().unwrap())
+    } else if time {
+        Value::from(micros(text).unwrap())
+    } else {
+        Value::from(text)
+    }
+}
+
+/// What the sink named `sink` makes of records whose fields are `records`.
+fn sunk(sink: &str, records: &[Vec<Field>]) -> Vec<Read> {
+    let mut columns: BTreeMap<String, [bool; 3]> = BTreeMap::new();
+    for field in records.iter().flatten() {
+        let reads = columns.entry(field.path()).or_insert([true; 3]);
+        let number = matches!(field.kind, Kind::Number | Kind::String);
+        reads[0] &= number && int_text(&field.text).is_some();
+        reads[1] &= number && field.text.parse::<f64>().is_ok();
+        reads[2] &= field.kind == Kind::String && micros(&field.text).is_some();
+    }
+    let read = |fields: &Vec<Field>| {
+        let bytes = fields.iter().map(|f| f.text.len() as u64).sum();
+        let row = || -> Map<String, Value> {
+            let cells = fields
+                .iter()
+                .map(|f| (f.path(), cell(&f.text, columns[&f.path()])));
+            cells.collect()
+        };
+        match sink {
+            "count" => (bytes, Vec::new()),
+            "store" => (bytes, pairs(fields)),
+            "fields" => (fields.len() as u64, pairs(fields)),
+            "typed" => {
+                let cells = row()
+                    .into_iter()
+                    .flat_map(|(name, cell)| [name, cell.to_string()]);
+                (row().len() as u64, cells.collect())
+            }
+            other => panic!("no sink {other}"),
+        }
+    };
+    records.iter().map(read).collect()
+}
+
+fn fields(records: &[impl AsRef<[u8]>]) -> Vec<Vec<Field>> {
+    let read = |r: &_| json_fields::fields(AsRef::<[u8]>::as_ref(r)).unwrap();
+    records.iter().map(read).collect()
+}
+
+fn w1(arm: &str) -> Vec<Read> {
+    let (shape, sink) = arm.split_once('_').expect("shape_sink");
+    let shape = w1::SHAPES.iter().find(|s| s.0 == shape).expect("a shape");
+    sunk(sink, &fields(w1::records(shape)))
 }
 
 /// A common log line: the host, ident and user, the time, the request line, the status and the size.
 static ACCESS_LINE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r#"^\S+ \S+ \S+ \[(?<timestamp>[^\]]+)\] ""#,
-        r#"(?:(?<verb>[A-Za-z][A-Za-z-]*) (?<request>\S+)(?: HTTP/(?<version>[0-9.]+))?|.*?)""#,
-        r#" (?:-|(?<response>[0-9]+)) (?:-|(?<bytes>[0-9]+))$"#,
+    regex(concat!(
+        r#"^(?<clientip>\S+) (?<ident>\S+) (?<auth>\S+) \[(?<timestamp>[^\]]+)\] "(?:"#,
+        r"(?<verb>[A-Za-z][A-Za-z-]*) (?<request>\S+)(?: HTTP/(?<httpversion>[0-9.]+))?",
+        r#"|(?<rawrequest>.*?))" (?:-|(?<response>[0-9]+)) (?:-|(?<bytes>[0-9]+))$"#,
     ))
-    .unwrap()
 });
-static DIGITS: LazyLock<Regex> = LazyLock::new(|| Regex::new("[0-9]+").unwrap());
-static QUERY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\?.*$").unwrap());
-static HOST: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new("win-dc-[0-9]+").unwrap());
+static DIGITS: LazyLock<Regex> = LazyLock::new(|| regex("[0-9]+"));
+static QUERY: LazyLock<Regex> = LazyLock::new(|| regex(r"\?.*$"));
 
-fn w2(arm: &str) -> Vec<u64> {
+/// The outcome and values of one parsed line for the W2 arm, each step's as the arm doc names it.
+fn access(arm: &str, line: &Captures<'_>) -> Read {
+    let get = |name: &str| line.name(name).map(|m| m.as_str());
+    let int = |name: &str| get(name).map_or(0, |t| t.parse::<u64>().unwrap());
+    let version = get("httpversion").map_or(0.0, |v| v.parse::<f64>().unwrap_or(0.0));
+    let converted = [int("response"), int("bytes"), version.to_bits()];
+    let conditions = [int("response") >= 400, get("verb") == Some("GET")];
+    let gsub = get("request").map_or_else(String::new, |request| {
+        QUERY
+            .replace(&DIGITS.replace_all(request, "N"), "")
+            .into_owned()
+    });
+    let date = jiff::fmt::strtime::parse("%d/%b/%Y:%H:%M:%S %z", &line["timestamp"])
+        .and_then(|t| t.to_timestamp())
+        .map_or_else(
+            |_| String::new(),
+            |at| at.strftime("%Y-%m-%dT%H:%M:%S.%3fZ").to_string(),
+        );
+    let all = arm == "all";
+    let mut outcome = 1;
+    if all || arm == "gsub" {
+        outcome += gsub.len() as u64;
+    }
+    if all || arm == "convert" {
+        outcome ^= converted.iter().fold(0, |all, one| all ^ one);
+    }
+    if all || arm == "date" {
+        outcome += date.len() as u64;
+    }
+    if all || arm == "conditions" {
+        outcome += held(&conditions);
+    }
+    let names = ACCESS_LINE.capture_names().flatten();
+    let captured = names.filter_map(|n| Some([n.to_owned(), get(n)?.to_owned()]));
+    let mut shown: Vec<String> = captured.flatten().collect();
+    shown.push(match arm {
+        "gsub" => gsub,
+        "date" | "all" => date,
+        _ => String::new(),
+    });
+    shown.push(format!("{converted:?} {conditions:?}"));
+    (outcome, shown)
+}
+
+fn w2(arm: &str) -> Vec<Read> {
     let mut out = Vec::new();
     corpus::for_each_record("access", |r| {
-        let Some(c) = ACCESS_LINE.captures(r.bytes) else {
-            return;
-        };
-        let get = |name: &str| c.name(name).map(|m| m.as_bytes());
-        let at = Access {
-            verb: get("verb"),
-            request: get("request"),
-            version: get("version"),
-            timestamp: get("timestamp").unwrap(),
-            response: get("response"),
-            bytes: get("bytes"),
-        };
-        out.push(access_outcome(arm, &at));
+        out.extend(
+            ACCESS_LINE
+                .captures(text(r.bytes))
+                .map(|line| access(arm, &line)),
+        );
     });
     out
 }
 
-/// The outcome of one parsed line for the W2 arm, each step's outcome as the arm doc names it.
-fn access_outcome(arm: &str, at: &Access<'_>) -> u64 {
-    let int = |text: Option<&[u8]>| -> u64 {
-        text.and_then(|t| std::str::from_utf8(t).ok()?.parse::<i64>().ok())
-            .unwrap_or(0)
-            .cast_unsigned()
-    };
-    let gsub = || {
-        at.request.map_or(0, |request| {
-            let numbered = DIGITS.replace_all(request, &b"N"[..]);
-            QUERY.replace_all(&numbered, &b""[..]).len() as u64
-        })
-    };
-    let convert = || {
-        let version = at
-            .version
-            .and_then(|v| std::str::from_utf8(v).ok()?.parse::<f64>().ok())
-            .unwrap_or(0.0);
-        int(at.response) ^ int(at.bytes) ^ version.to_bits()
-    };
-    let date = || {
-        let stamp = std::str::from_utf8(at.timestamp).unwrap();
-        jiff::fmt::strtime::parse("%d/%b/%Y:%H:%M:%S %z", stamp)
-            .and_then(|t| t.to_timestamp())
-            .map_or(0, |ts| {
-                ts.strftime("%Y-%m-%dT%H:%M:%S.%3fZ").to_string().len() as u64
-            })
-    };
-    let conditions = || {
-        let failed = at.response.is_some_and(|r| int(Some(r)) >= 400);
-        u64::from(failed) + u64::from(at.verb == Some(b"GET"))
-    };
-    let grok = 1_u64;
+fn w5(arm: &str) -> Vec<Read> {
+    let wide = || fields(w5::wide());
     match arm {
-        "grok" => grok,
-        "gsub" => grok + gsub(),
-        "convert" => grok ^ convert(),
-        "date" => grok + date(),
-        "conditions" => grok + conditions(),
-        "all" => ((grok + gsub()) ^ convert()) + date() + conditions(),
-        other => panic!("no W2 arm {other}"),
-    }
-}
-
-fn w5(arm: &str) -> Vec<u64> {
-    let records = |recs: Vec<(Vec<u8>, String)>| -> Vec<Vec<u8>> {
-        recs.into_iter().map(|(bytes, _)| bytes).collect()
-    };
-    match arm {
-        "numbers_count" => each(&records(w5::numbers()), |r| r.bytes),
-        "numbers_typed" => each(&records(w5::numbers()), |r| r.cells),
-        "wide_fields" => each(&records(w5::wide()), |r| 1 + r.fields),
-        "wide_json" => each(&records(w5::wide()), |_| 1),
-        "held_store" => each(&records(w5::wide()), |r| r.bytes),
+        "numbers_count" => sunk("count", &fields(w5::numbers())),
+        "numbers_typed" => sunk("typed", &fields(w5::numbers())),
+        "wide_fields" => {
+            let read = |fields: &Vec<Field>| (1 + fields.len() as u64, pairs(fields));
+            wide().iter().map(read).collect()
+        }
+        "wide_json" => {
+            let at = |f: &Field| f.top() == w5::KEY && f.kind == Kind::Array;
+            assert!(wide().iter().all(|fields| fields.iter().any(at)));
+            wide()
+                .iter()
+                .map(|_| (1, vec!["Some(List)".to_owned()]))
+                .collect()
+        }
+        "held_store" => sunk("store", &wide()),
         other => panic!("no W5 arm {other}"),
     }
 }
 
-/// The flat JSON records of 12 to 20 fields, the twins of W6's `MessagePack` records.
-fn flat15() -> Vec<Vec<u8>> {
-    w1::records(&w1::SHAPES[0])
+/// The fields of an OTLP log record in the order of their protobuf numbers, which is the order
+/// they are read off the wire.
+const OTLP: [&str; 9] = [
+    "timeUnixNano",
+    "severityNumber",
+    "severityText",
+    "body",
+    "attributes",
+    "traceId",
+    "spanId",
+    "observedTimeUnixNano",
+    "eventName",
+];
+
+/// The W6 OTLP records as the fields `ndjson` writes for their OTLP/JSON form, which is what
+/// `Protobuf::otlp` reads a record into, with its ids in lower case.
+fn otlp() -> Vec<Vec<Field>> {
+    let mut out = Vec::new();
+    let of = |value: &Value, key: &str| value[key].as_array().unwrap().clone();
+    corpus::for_each_record_of(&["otlp-logs", "otlp-events"], |r| {
+        let export: Value = serde_json::from_slice(r.bytes).unwrap();
+        let scopes = of(&export, "resourceLogs")
+            .into_iter()
+            .flat_map(|r| of(&r, "scopeLogs"));
+        out.extend(
+            scopes
+                .flat_map(|scope| of(&scope, "logRecords"))
+                .map(|record| {
+                    let mut fields = json_fields::fields(record.to_string().as_bytes()).unwrap();
+                    for id in fields
+                        .iter_mut()
+                        .filter(|f| matches!(f.top(), "traceId" | "spanId"))
+                    {
+                        id.text.make_ascii_lowercase();
+                    }
+                    fields.sort_by_key(|f| OTLP.iter().position(|name| *name == f.top()).unwrap());
+                    fields
+                }),
+        );
+    });
+    out
 }
 
-fn w6(arm: &str) -> Option<Vec<u64>> {
-    let (source, sink) = arm.split_once('_')?;
-    if source != "msgpack" {
-        return None;
-    }
-    let records = flat15();
-    if sink == "typed" {
-        return Some(each(&records, |r| r.cells));
-    }
-    let pairs: Vec<w6::Pairs> = records
-        .iter()
-        .map(|r| {
-            let fields = json_fields::fields(r).unwrap();
-            fields
-                .iter()
-                .map(|f| (f.path(), Some(f.text.clone())))
-                .collect()
-        })
-        .collect();
-    let (column, median) = w6::numeric_column(&pairs);
-    let over = |record: &[u8]| {
-        let fields = json_fields::fields(record).unwrap();
-        let value = fields.iter().find(|f| f.path() == column);
-        u64::from(
-            value
-                .and_then(|f| int_text(&f.text))
-                .is_some_and(|v| v > median),
-        )
+fn w6(arm: &str) -> Vec<Read> {
+    let (source, sink) = arm.split_once('_').expect("source_sink");
+    let mut records = if source == "otlp" {
+        otlp()
+    } else {
+        fields(w1::records(&w1::SHAPES[0]))
     };
-    Some(records.iter().map(|r| json(r).fields + over(r)).collect())
+    if source == "msgpack" {
+        // Each record is written from a `serde_json` map, which holds its keys in order.
+        for record in &mut records {
+            record.sort_by_key(Field::path);
+        }
+    }
+    let mut out = sunk(sink, &records);
+    if sink == "fields" {
+        let (column, least) = w6::over(source);
+        let over: Vec<bool> = records
+            .iter()
+            .map(|r| column_value(r, column).is_some_and(|value| value > least))
+            .collect();
+        assert_eq!(held(&over), 1, "{source}: the records its filter takes");
+        for ((outcome, _), over) in out.iter_mut().zip(over) {
+            *outcome += u64::from(over);
+        }
+    }
+    out
 }
 
 /// The integer a record holds at `column`, read from its JSON.
-fn column_value(record: &[u8], column: &str) -> i64 {
-    let fields = json_fields::fields(record).unwrap();
-    let field = fields.iter().find(|f| f.path() == column).unwrap();
-    assert!(matches!(field.kind, Kind::Number | Kind::String));
-    int_text(&field.text).unwrap()
-}
-
-fn numeric(family: &str, kind: &str) -> Vec<u64> {
-    let n: usize = match family {
-        "numeric12" => 12,
-        other => other.strip_prefix("sep").unwrap().parse().unwrap(),
-    };
-    if kind == "xml" {
-        let events = w7::xml_all();
-        let ids: BTreeSet<i64> = events.iter().filter_map(|e| w7::event_id(e)).collect();
-        let ids: Vec<i64> = ids.into_iter().collect();
-        let thresholds: Vec<i64> = (1..=12).map(|i| ids[(ids.len() - 1) * i / 13]).collect();
-        return events
-            .iter()
-            .map(|e| {
-                let id = w7::event_id(e);
-                thresholds[..n]
-                    .iter()
-                    .filter(|t| id.is_some_and(|id| id > **t))
-                    .count() as u64
-            })
-            .collect();
-    }
-    let flat = w7::flat(true);
-    flat.raw
-        .iter()
-        .map(|r| {
-            let v = column_value(r, &flat.column);
-            flat.thresholds[..n].iter().filter(|t| v > **t).count() as u64
-        })
-        .collect()
+fn column_value(fields: &[Field], column: &str) -> Option<i64> {
+    int_text(&fields.iter().find(|f| f.path() == column)?.text)
 }
 
 /// The first element child of `parent` named `name`.
@@ -282,7 +327,7 @@ fn child<'a, 'i>(parent: Option<Node<'a, 'i>>, name: &str) -> Option<Node<'a, 'i
 
 /// A Sysmon event's twelve filters, read with `roxmltree`: the text of `W4`'s `FILTERS`.
 fn sysmon(event: &[u8]) -> [bool; 12] {
-    let doc = Document::parse(std::str::from_utf8(event).unwrap()).unwrap();
+    let doc = Document::parse(text(event)).unwrap();
     let root = doc.root_element();
     let system = child(Some(root), "System");
     let data = child(Some(root), "EventData");
@@ -311,392 +356,292 @@ fn sysmon(event: &[u8]) -> [bool; 12] {
     ]
 }
 
-fn filters_true(event: &[u8]) -> u64 {
-    sysmon(event).iter().filter(|taken| **taken).count() as u64
-}
+/// What the bundled defaults mask in these events and messages: an email address, a password typed
+/// on a command line, a field named for a credential, and a key's fingerprint.
+static MASKS: LazyLock<[(Regex, &str); 5]> = LazyLock::new(|| {
+    [
+        (
+            regex(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"),
+            "[EMAIL_REDACTED]",
+        ),
+        (
+            regex(r"(--password |/password:|\bPWD=)[^\s<]+"),
+            "${1}[CREDENTIAL_FIELD_REDACTED]",
+        ),
+        (
+            regex(r#"\b((?:session_id|x_forwarded_for_header_value)=")[^"]+"#),
+            "${1}[CREDENTIAL_FIELD_REDACTED]",
+        ),
+        (
+            regex(r"(\bauth=)[0-9]+/[0-9]+"),
+            "${1}[CREDENTIAL_FIELD_REDACTED]",
+        ),
+        (
+            regex(r"\b(key ED25519 SHA256:)[A-Za-z0-9+/]{43}"),
+            "${1}[GENERIC_API_KEY_REDACTED]",
+        ),
+    ]
+});
+static HOST: LazyLock<Regex> = LazyLock::new(|| regex("win-dc-[0-9]+"));
 
-/// Whether a text or an attribute value of the event holds a `win-dc-` host.
-fn holds_host(event: &[u8]) -> bool {
-    let doc = Document::parse(std::str::from_utf8(event).unwrap()).unwrap();
-    doc.descendants().any(|n| {
-        n.text().is_some_and(|t| HOST.is_match(t))
-            || n.attributes().any(|a| HOST.is_match(a.value()))
+/// `text` as the bundled defaults leave it.
+fn masked(text: &str) -> String {
+    MASKS.iter().fold(text.to_owned(), |text, (find, with)| {
+        find.replace_all(&text, *with).into_owned()
     })
 }
 
-/// Whether the event has a `TerminalSessionId`, which the defaults mask as a credential field for
-/// its `session`. Only a process-create event holds one.
-fn holds_session_id(event: &[u8]) -> bool {
-    let doc = Document::parse(std::str::from_utf8(event).unwrap()).unwrap();
-    doc.descendants()
-        .any(|n| n.has_tag_name("Data") && n.attribute("Name") == Some("TerminalSessionId"))
-}
-
-fn w4(arm: &str) -> Vec<u64> {
-    let events = w4::events();
-    let len = |e: &Vec<u8>| e.len() as u64;
-    match arm {
-        "copy" => events.iter().map(len).collect(),
-        "filters" => events.iter().map(|e| len(e) + filters_true(e)).collect(),
-        // The one-rule scrubber masks credential fields as well, so a `TerminalSessionId` counts.
-        "mask" => events
-            .iter()
-            .map(|e| len(e) + u64::from(holds_host(e) || holds_session_id(e)))
-            .collect(),
-        "scrub" | "scoped" => events
-            .iter()
-            .map(|e| len(e) + u64::from(holds_session_id(e)))
-            .collect(),
-        // The one-rule scrubber has masked what the defaults would, so they change nothing.
-        "all" => events
-            .iter()
-            .map(|e| len(e) + filters_true(e) + u64::from(holds_host(e) || holds_session_id(e)))
-            .collect(),
-        other => panic!("no W4 arm {other}"),
-    }
-}
-
-fn w7(arm: &str) -> Option<Vec<u64>> {
-    match arm {
-        "gzip_ndjson30" => {
-            return Some(each(&w7::records_with(28..=36, usize::MAX), |r| r.fields));
-        }
-        "short_count" => return Some(each(&w7::shortest_flat(), |r| r.bytes)),
-        "short_fields" => return Some(each(&w7::shortest_flat(), |r| r.fields)),
-        _ => {}
-    }
-    let (family, kind) = arm.rsplit_once('_')?;
-    match family {
-        "firstset" if kind == "xml" => Some(
-            w7::xml_all()
-                .iter()
-                .filter(|e| w7::event_id(e) == Some(1))
-                .map(|e| filters_true(e))
-                .collect(),
-        ),
-        "rowsfirst" | "rowslast" => Some(rows(family)),
-        "numeric12" | "sep1" | "sep2" | "sep4" | "sep8" => Some(numeric(family, kind)),
-        _ => None,
-    }
-}
-
-/// W7's `rowsfirst` and `rowslast`: the eight `==` rows read first, then the two filters, over the
-/// flat records of the first field's group.
-fn rows(family: &str) -> Vec<u64> {
-    let flat = w7::flat(false);
-    let at = if family == "rowslast" {
-        flat.head.len() - 1
-    } else {
-        0
+fn w4(arm: &str) -> Vec<Read> {
+    let read = |event: &Vec<u8>| {
+        let event = text(event);
+        let filters = if matches!(arm, "filters" | "all") {
+            sysmon(event.as_bytes())
+        } else {
+            [false; 12]
+        };
+        // The one-rule scrubber masks credentials as well, so in `all` it leaves the defaults
+        // nothing to change.
+        let left = match arm {
+            "copy" | "filters" => event.to_owned(),
+            "scrub" | "scoped" => masked(event),
+            _ => masked(&HOST.replace_all(event, "[HOST_REDACTED]")),
+        };
+        let outcome = event.len() as u64 + held(&filters) + u64::from(left != event);
+        (outcome, vec![left, places(&filters)])
     };
-    let field = flat.head[at].path();
-    let seen = flat
-        .head
-        .iter()
-        .find(|f| f.path() == field)
-        .unwrap()
-        .text
-        .clone();
-    flat.raw
-        .iter()
-        .map(|record| {
-            let fields = json_fields::fields(record).unwrap();
-            let row = fields
-                .iter()
-                .find(|f| f.path() == field)
-                .is_some_and(|f| f.text == seen);
-            let value = column_value(record, &flat.column);
-            let held = fields.iter().any(|f| f.path() == flat.first);
-            u64::from(row)
-                + u64::from(held && value > flat.thresholds[3])
-                + u64::from(value > flat.thresholds[8])
-        })
+    w4::events().iter().map(read).collect()
+}
+
+/// `family`'s filters over a column whose value in each record is `values`.
+fn numeric(family: &str, xml: bool, values: impl Iterator<Item = i64>) -> Vec<Read> {
+    let count: usize = family
+        .trim_start_matches(char::is_alphabetic)
+        .parse()
+        .unwrap();
+    let (_, thresholds) = w7::numeric(xml);
+    let taken = |value| thresholds.map(|over| value > over)[..count].to_vec();
+    values
+        .map(taken)
+        .map(|t| (held(&t), vec![places(&t)]))
         .collect()
 }
 
-/// The W6 OTLP records as the fields `ndjson` writes for their OTLP/JSON form, which is what
-/// `Protobuf::otlp` reads a record into.
-fn otlp_json_records() -> Vec<Vec<u8>> {
-    let mut out = Vec::new();
-    for tag in ["otlp-logs", "otlp-events"] {
-        corpus::for_each_record(tag, |r| {
-            let export: serde_json::Value = serde_json::from_slice(r.bytes).unwrap();
-            for resource in export["resourceLogs"].as_array().unwrap() {
-                for scope in resource["scopeLogs"].as_array().unwrap() {
-                    for record in scope["logRecords"].as_array().unwrap() {
-                        out.push(serde_json::to_vec(record).unwrap());
-                    }
-                }
+fn w7(arm: &str) -> Vec<Read> {
+    let (family, kind) = arm.split_once('_').expect("family_kind");
+    match family {
+        "gzip" => {
+            let mut records = fields(w1::records(&w1::SHAPES[1]));
+            for field in records.iter_mut().flatten() {
+                field.keys.insert(0, "ndjson".to_owned());
             }
-        });
+            sunk("fields", &records)
+        }
+        "short" => sunk(kind, &fields(w7::shortest_flat())),
+        "firstset" => {
+            let events = w4::events().iter().filter(|e| w7::event_id(e) == Some(1));
+            let taken = events.map(|e| sysmon(e));
+            taken.map(|t| (held(&t), vec![places(&t)])).collect()
+        }
+        "rowsfirst" | "rowslast" => rows(family == "rowslast"),
+        _ if kind == "xml" => {
+            let ids = w4::events().iter().map(|e| w7::event_id(e).unwrap());
+            numeric(family, true, ids)
+        }
+        _ => {
+            let records = fields(w7::flat(true));
+            let values = records
+                .iter()
+                .map(|r| column_value(r, w7::numeric(false).0).unwrap());
+            numeric(family, false, values)
+        }
     }
-    out
 }
 
-fn w6_otlp(sink: &str) -> Vec<u64> {
-    let records = otlp_json_records();
-    if sink == "typed" {
-        return each(&records, |r| r.cells);
+/// W7's `rowsfirst` and `rowslast`: the eight `==` rows read first, of which the first holds the
+/// first record's value of its `last` or its first field, then the two filters.
+fn rows(last: bool) -> Vec<Read> {
+    let records = fields(w7::flat(false));
+    let field = if last {
+        records[0].last()
+    } else {
+        records[0].first()
     }
-    let pairs: Vec<w6::Pairs> = records
-        .iter()
-        .map(|r| {
-            let fields = json_fields::fields(r).unwrap();
-            fields
-                .iter()
-                .map(|f| (f.path(), Some(f.text.clone())))
-                .collect()
-        })
-        .collect();
-    let (column, median) = w6::numeric_column(&pairs);
-    records
-        .iter()
-        .map(|r| {
-            let fields = json_fields::fields(r).unwrap();
-            let over = fields
-                .iter()
-                .find(|f| f.path() == column)
-                .and_then(|f| int_text(&f.text))
-                .is_some_and(|v| v > median);
-            fields.len() as u64 + u64::from(over)
-        })
-        .collect()
-}
-
-/// A syslog line as RFC 5424 and RFC 3164 read it: the fields it holds and its message.
-struct Syslog {
-    names: Vec<&'static str>,
-    message: String,
+    .unwrap();
+    let (column, under) = w7::ROWS;
+    let read = |record: &Vec<Field>| {
+        let row = record
+            .iter()
+            .any(|f| f.path() == field.path() && f.text == field.text);
+        let over = column_value(record, column) > Some(under);
+        assert!(
+            over && record[0].path() == w7::FIRST,
+            "both filters take every record"
+        );
+        (u64::from(row) + 2, vec![places(&[row])])
+    };
+    records.iter().map(read).collect()
 }
 
 /// One structured data parameter, `name="value"`, the name running to its `=` and the value
 /// holding `\"`, `\\` and `\]` escaped.
-const SD_PARAM: &str = r#"[^="\]]+="(?:[^"\\]|\\.)*""#;
+const SD_PARAM: &str = r#"([^="\]\s][^="\]]*)="((?:[^"\\]|\\.)*)""#;
+static SD_PARAMS: LazyLock<Regex> = LazyLock::new(|| regex(SD_PARAM));
+static SD_ELEMENT: LazyLock<Regex> =
+    LazyLock::new(|| regex(&format!(r"\[([^\s\]]+)((?: {SD_PARAM})*)\]")));
+static SD_ESCAPE: LazyLock<Regex> = LazyLock::new(|| regex(r#"\\(["\\\]])"#));
 
-/// One structured data element, `[id param param]`.
-static SD_ELEMENT: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(&format!(r"\[[^\s\]]+(?: {SD_PARAM})*\]")).unwrap());
-static SD_PARAMS: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(SD_PARAM).unwrap());
-/// `<PRI>1 timestamp host app procid msgid structured-data message`.
-static RFC5424: LazyLock<regex::Regex> = LazyLock::new(|| {
-    let element = format!(r"\[[^\s\]]+(?: {SD_PARAM})*\]");
-    regex::Regex::new(&format!(
-        r"^<(\d{{1,3}})>1 (\S+) (\S+) (\S+) (\S+) (\S+) (-|(?:{element})+)(?: (.*))?$"
-    ))
-    .unwrap()
-});
-/// The shorter header a sender writes after the version: the msgid is nil and no structured data
-/// follows.
-static SHORT_5424: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"^<(\d{1,3})>1 (\S+) (\S+) (\S+) (\S+) - (.*)$").unwrap());
-/// `[<PRI>]Mmm dd hh:mm:ss host rest`.
-static RFC3164: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(
-        r"^(?:<(\d{1,3})>)?(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d\d:\d\d:\d\d (\S+) (.*)$",
-    )
-    .unwrap()
-});
-/// `tag[pid]: message`.
-static TAG: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"^([^\s\[:]+)(?:\[([^\]]*)\])?:(?: (.*))?$").unwrap());
-static PRI_ONLY: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"^<(\d{1,3})>(.*)$").unwrap());
-
-/// Whether a `<PRI>` holds a facility and severity: no more than 191.
-fn pri_ok(pri: &str) -> bool {
-    pri.parse::<u32>().is_ok_and(|p| p <= 191)
-}
-
-/// The fields RFC 5424 and RFC 3164 give a line, as `docs/formats.md` describes them: a nil
-/// value writes no field, structured data writes one for each parameter and one for an element
-/// with none, a line with no `<PRI>` is syslog only when a tag or a nested format follows its host,
-/// and a `<PRI>` ahead of anything else is the PRI and a message.
-fn syslog(line: &str) -> Option<Syslog> {
-    let pri = ["pri", "facility", "severity"];
-    if let Some(c) = RFC5424.captures(line).filter(|c| pri_ok(&c[1])) {
-        let mut names: Vec<&'static str> = [pri.as_slice(), &["version"]].concat();
-        let header = [
-            ("timestamp", 2),
-            ("hostname", 3),
-            ("appname", 4),
-            ("procid", 5),
-            ("msgid", 6),
-        ];
-        names.extend(
-            header
-                .iter()
-                .filter(|(_, at)| &c[*at] != "-")
-                .map(|(n, _)| *n),
-        );
-        if &c[7] != "-" {
-            for element in SD_ELEMENT.find_iter(&c[7]) {
-                let params = SD_PARAMS.find_iter(element.as_str()).count();
-                names.extend(std::iter::repeat_n("structured_data", params.max(1)));
-            }
-        }
-        let message = c.get(8).map_or("", |m| m.as_str());
-        if !message.is_empty() {
-            names.push("message");
-        }
-        return Some(Syslog {
-            names,
-            message: message.to_owned(),
-        });
-    }
-    if let Some(c) = SHORT_5424.captures(line).filter(|c| pri_ok(&c[1])) {
-        let mut names: Vec<&'static str> = [pri.as_slice(), &["version"]].concat();
-        let header = [
-            ("timestamp", 2),
-            ("hostname", 3),
-            ("appname", 4),
-            ("procid", 5),
-        ];
-        names.extend(
-            header
-                .iter()
-                .filter(|(_, at)| &c[*at] != "-")
-                .map(|(n, _)| *n),
-        );
-        names.push("message");
-        return Some(Syslog {
-            names,
-            message: c[6].to_owned(),
-        });
-    }
-    if let Some(c) = RFC3164
-        .captures(line)
-        .filter(|c| c.get(1).is_none_or(|p| pri_ok(p.as_str())))
-    {
-        let mut names: Vec<&'static str> = if c.get(1).is_some() {
-            pri.to_vec()
-        } else {
-            Vec::new()
-        };
-        names.extend(["timestamp", "hostname"]);
-        let rest = &c[3];
-        let nested = rest.starts_with("LEEF:") || rest.starts_with("CEF:");
-        let tag = TAG.captures(rest).filter(|_| !nested);
-        if c.get(1).is_none() && tag.is_none() && !nested {
-            return None;
-        }
-        let message = tag.as_ref().map_or(rest, |t| {
-            names.push("appname");
-            if t.get(2).is_some() {
-                names.push("procid");
-            }
-            t.get(3).map_or("", |m| m.as_str())
-        });
-        if !message.trim().is_empty() {
-            names.push("message");
-        }
-        return Some(Syslog {
-            names,
-            message: message.to_owned(),
-        });
-    }
-    let c = PRI_ONLY.captures(line).filter(|c| pri_ok(&c[1]))?;
-    Some(Syslog {
-        names: vec!["pri", "facility", "severity", "message"],
-        message: c[2].to_owned(),
-    })
-}
-
-/// Five patterns that model what the bundled defaults mask in these syslog messages.
-static MASKED: LazyLock<regex::RegexSet> = LazyLock::new(|| {
-    regex::RegexSet::new([
-        r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+",
-        r"\bPWD=",
-        r"\bkey ED25519 SHA256:[A-Za-z0-9+/]{43}",
-        r"\bauth=[0-9]+/[0-9]+",
-        r#"\b(?:session_id|username)=""#,
-    ])
-    .unwrap()
+/// A syslog line as RFC 5424 and RFC 3164 give it, each group a field, the first that matches
+/// taken: RFC 5424 whole, then with the shorter header a sender writes, whose msgid is nil and which
+/// no structured data follows, then RFC 3164 with a nested format, a tag or neither after its host,
+/// then a `<PRI>` ahead of anything else.
+static SYSLOG: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    let pri = r"<(?<pri>\d{1,3})>";
+    let head = format!(
+        r"^{pri}(?<version>1) (?<timestamp>\S+) (?<hostname>\S+) (?<appname>\S+) (?<procid>\S+)"
+    );
+    let element = SD_ELEMENT.as_str();
+    let old = r"(?<timestamp>[A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d) (?<hostname>\S+)";
+    [
+        format!(r"{head} (?<msgid>\S+) (?<sd>-|(?:{element})+)(?: +(?<message>.*))?$"),
+        format!(r"{head} - (?<message>.*)$"),
+        format!(r"^(?:{pri})?{old} (?<message>(?:LEEF|CEF):.*)$"),
+        format!(
+            r"^(?:{pri})?{old} (?<appname>[^\s\[:]+)(?:\[(?<procid>[^\]]*)\])?:(?: +(?<message>.*))?$"
+        ),
+        format!(r"^{pri}{old} (?<message>.*)$"),
+        format!(r"^{pri}(?<message>.*)$"),
+    ]
+    .iter()
+    .map(|pattern| regex(pattern))
+    .collect()
 });
 
-/// The outcome of one syslog line for W3's arm at `level`: 0 `frame`, 1 `parse`, 2 `literals`,
-/// 3 `has` and 4 `scrub`, each adding a step to the last.
-fn w3_outcome(level: usize, line: &str, literals: &regex::Regex) -> u64 {
-    let Some(read) = syslog(line) else {
-        return 1;
+/// The fields a line holds, as `docs/formats.md` describes them: a nil value writes no field, and
+/// structured data writes one for each parameter and one for an element with none.
+fn syslog(line: &str) -> Option<Vec<(String, String)>> {
+    let read = |pattern: &Regex| {
+        let found = pattern.captures(line)?;
+        let number = found
+            .name("pri")
+            .map(|p| p.as_str().parse::<u32>().unwrap());
+        number.is_none_or(|p| p <= 191).then_some((found, number))
     };
-    let mut sum = 1;
-    if level >= 1 {
-        sum += read.names.len() as u64;
+    let (found, pri) = SYSLOG.iter().find_map(read)?;
+    let mut out: Vec<(String, String)> = Vec::new();
+    if let Some(pri) = pri {
+        let parts = [("pri", pri), ("facility", pri / 8), ("severity", pri % 8)];
+        out.extend(parts.map(|(name, part)| (name.to_owned(), part.to_string())));
     }
-    if level >= 2 {
-        sum += u64::from(literals.is_match(&read.message));
+    for name in [
+        "version",
+        "timestamp",
+        "hostname",
+        "appname",
+        "procid",
+        "msgid",
+    ] {
+        let value = found.name(name).filter(|v| v.as_str() != "-");
+        out.extend(value.map(|v| (name.to_owned(), v.as_str().to_owned())));
     }
-    if level >= 3 {
-        let rules = ["appname", "procid", "msgid", "hostname", "message"];
-        sum += rules
-            .iter()
-            .filter(|rule| read.names.contains(rule))
-            .count() as u64;
+    for element in SD_ELEMENT.captures_iter(found.name("sd").map_or("", |sd| sd.as_str())) {
+        let name = format!("structured_data.{}", &element[1]);
+        let params = SD_PARAMS.captures_iter(&element[2]);
+        let before = out.len();
+        out.extend(params.map(|p| {
+            let value = SD_ESCAPE.replace_all(&p[2], "$1").into_owned();
+            (format!("{name}.{}", &p[1]), value)
+        }));
+        if out.len() == before {
+            out.push((name, String::new()));
+        }
     }
-    if level >= 4 {
-        sum += u64::from(MASKED.is_match(&read.message));
+    let message = found.name("message").map_or("", |m| m.as_str());
+    if !message.trim().is_empty() {
+        out.push(("message".to_owned(), message.to_owned()));
     }
-    sum
+    Some(out)
 }
 
-fn w3(arm: &str) -> Vec<u64> {
+/// W3's arms at their level: 0 `frame`, 1 `parse`, 2 `literals`, 3 `has` and 4 `scrub`, each adding
+/// a step to the last.
+fn w3(arm: &str) -> Vec<Read> {
     let level = ["frame", "parse", "literals", "has", "scrub"]
         .iter()
         .position(|name| *name == arm.trim_end_matches("_coloured"))
         .expect("a W3 arm");
     let coloured = arm.ends_with("_coloured");
-    let literals = regex::Regex::new(&w3::literals().join("|")).unwrap();
+    let literals = RegexSet::new(w3::literals()).unwrap();
     let mut out = Vec::new();
     corpus::for_each_record("syslog", |r| {
-        let mut line = String::from_utf8_lossy(r.bytes).into_owned();
-        let Some(read) = syslog(&line) else {
+        let plain = text(r.bytes);
+        let Some(mut fields) = syslog(plain) else {
             return;
         };
-        if coloured && !read.message.is_empty() && line.ends_with(&read.message) {
-            let at = line.len() - read.message.len();
-            line.insert_str(at, std::str::from_utf8(w3::COLOURED).unwrap());
+        let message = |fields: &[(String, String)]| {
+            let last = fields.last().filter(|(name, _)| name == "message");
+            last.map_or_else(String::new, |(_, text)| text.clone())
+        };
+        let mut line = plain.to_owned();
+        if let Some(head) = plain
+            .strip_suffix(&message(&fields))
+            .filter(|h| coloured && *h != plain)
+        {
+            let shown = format!("{head}{}{}", text(w3::COLOURED), message(&fields));
+            // A line whose message alone says it is syslog stays plain.
+            if let Some(read) = syslog(&shown) {
+                (line, fields) = (shown, read);
+            }
         }
-        out.push(w3_outcome(level, &line, &literals));
+        let literal = level >= 2 && literals.is_match(&message(&fields));
+        let rules = ["appname", "procid", "msgid", "hostname", "message"];
+        let rules = rules.map(|rule| level >= 3 && fields.iter().any(|(name, _)| name == rule));
+        let left = masked(&message(&fields));
+        let changed = level >= 4 && left != message(&fields);
+        if changed {
+            fields.last_mut().unwrap().1 = left;
+        }
+        if level == 0 {
+            fields.clear();
+        }
+        let outcome = 1 + fields.len() as u64 + held(&rules) + held(&[literal, changed]);
+        let mut shown = vec![line];
+        shown.extend(fields.into_iter().flat_map(<[String; 2]>::from));
+        shown.push(format!("{literal} {}", places(&rules)));
+        out.push((outcome, shown));
     });
     out
 }
 
-/// The outcomes of the arm `id` a reference reader gives, one for each record of a pass.
-fn reference(id: &str) -> Option<Vec<u64>> {
-    let (workload, arm) = id.split_once('/')?;
-    match workload {
-        "W1" => Some(w1(arm)),
-        "W2" => Some(w2(arm)),
-        "W3" => Some(w3(arm)),
-        "W4" => Some(w4(arm)),
-        "W5" => Some(w5(arm)),
-        "W6" if arm.starts_with("otlp_") => Some(w6_otlp(&arm["otlp_".len()..])),
-        "W6" => w6(arm),
-        "W7" => w7(arm),
-        _ => None,
-    }
-}
-
 #[test]
-fn every_batch_digest_is_the_fold_of_outcomes_read_apart_from_grippo() {
+fn every_batch_digest_is_the_one_read_apart_from_grippo() {
     corpus::committed_only();
-    let print = std::env::var_os("ARM_DIGESTS_PRINT").is_some();
     let mut wrong = Vec::new();
-    for (id, records, digest) in sizes::passes() {
-        let Some(outcomes) = reference(id) else {
-            wrong.push(format!("{id}: no reference reads this arm"));
-            continue;
+    for (id, records, committed) in sizes::passes() {
+        let (workload, arm) = id.split_once('/').unwrap();
+        let read = match workload {
+            "W1" => w1(arm),
+            "W2" => w2(arm),
+            "W3" => w3(arm),
+            "W4" => w4(arm),
+            "W5" => w5(arm),
+            "W6" => w6(arm),
+            _ => w7(arm),
         };
-        let folded = sizes::digest(outcomes.iter().copied());
-        if print {
-            println!("DIGEST {id} {} {folded}", outcomes.len());
+        let mut shown = sizes::Shown::default();
+        for item in read.iter().flat_map(|(_, items)| items) {
+            shown.text(item);
         }
-        if outcomes.len() != records || folded != digest {
-            wrong.push(format!(
-                "{id}: reads {} records and digest {folded}, sizes.rs commits {records} and {digest}",
-                outcomes.len()
-            ));
+        let digests = [
+            sizes::digest(read.iter().map(|(outcome, _)| *outcome)),
+            shown.0,
+        ];
+        if (read.len(), digests) != (records, committed) {
+            wrong.push(format!("{id}: {} records, {digests:#018x?}", read.len()));
         }
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(
+        wrong.is_empty(),
+        "sizes.rs commits others:\n{}",
+        wrong.join("\n")
+    );
 }

@@ -317,17 +317,14 @@ pub static MANIFEST: LazyLock<Vec<Source>> = LazyLock::new(|| {
 });
 
 /// The file's bytes, or `None` for a local source the cache doesn't hold.
-///
-/// After [`require_local`] a local file the cache lacks panics naming it.
 pub fn load(source: &Source, file: &File) -> Option<Vec<u8>> {
-    let strict = STRICT.load(Ordering::Relaxed);
     let dir = match source.mode {
         Mode::Committed => root(),
-        Mode::Local => cache().or_else(|| unread(strict, source, file))?,
+        Mode::Local => cache()?,
     };
     let path = dir.join(&source.id).join(file.stored());
     if source.mode == Mode::Local && !path.is_file() {
-        return unread(strict, source, file);
+        return None;
     }
     let raw = std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
     if !file.gzip {
@@ -343,26 +340,6 @@ pub fn load(source: &Source, file: &File) -> Option<Vec<u8>> {
         "{path:?} unpacks past {UNPACKED_CAP} bytes"
     );
     Some(out)
-}
-
-static STRICT: AtomicBool = AtomicBool::new(false);
-
-/// A local file the tier lacks when it is loaded: skipped, or a panic naming it when `strict`.
-fn unread<T>(strict: bool, source: &Source, file: &File) -> Option<T> {
-    assert!(
-        !strict,
-        "the local tier lacks {}/{}",
-        source.id,
-        file.stored()
-    );
-    None
-}
-
-/// Make [`files`] panic on a local file the cache lacks, in place of skipping it with a warning.
-///
-/// A bench asked for the local tier calls this, so a partial cache can't give rows over fewer records.
-pub fn require_local() {
-    STRICT.store(true, Ordering::Relaxed);
 }
 
 static COMMITTED_ONLY: AtomicBool = AtomicBool::new(false);
@@ -392,8 +369,8 @@ fn lacking(tagged: &[(&Source, &File)], tier: Option<&Path>) -> Vec<String> {
 ///
 /// Committed files always are, local ones when the cache holds them. Each is
 /// read as the iterator reaches it, so only one is held at a time. Prints one
-/// line naming what the cache lacks, and one for each file gone by the time it
-/// is read.
+/// line to stderr naming what the cache lacks, and one for each file gone by the
+/// time it is read. A bench lists its arms on stdout.
 pub fn files(tag: &str) -> impl Iterator<Item = (&'static Source, &'static File, Vec<u8>)> + use<> {
     let tagged: Vec<(&'static Source, &'static File)> = MANIFEST
         .iter()
@@ -405,18 +382,7 @@ pub fn files(tag: &str) -> impl Iterator<Item = (&'static Source, &'static File,
         .collect();
     let missing = lacking(&tagged, cache().as_deref());
     if !missing.is_empty() {
-        let shown = missing
-            .iter()
-            .take(20)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ");
-        assert!(
-            !STRICT.load(Ordering::Relaxed),
-            "corpus {tag}: the local tier lacks {} files, {shown}",
-            missing.len()
-        );
-        println!(
+        eprintln!(
             "corpus {tag}: {} local files skipped, run scripts/corpus_fetch.py",
             missing.len()
         );
@@ -426,7 +392,7 @@ pub fn files(tag: &str) -> impl Iterator<Item = (&'static Source, &'static File,
         let Some(bytes) = load(source, file) else {
             let name = format!("{}/{}", source.id, file.stored());
             if !missing.contains(&name) {
-                println!("corpus {tag}: {name} went missing after the check, skipped");
+                eprintln!("corpus {tag}: {name} went missing after the check, skipped");
             }
             return None;
         };
@@ -573,8 +539,18 @@ impl Tally {
         if len > self.longest.len() && len <= SCALE_SEED_CAP {
             self.longest = record.bytes.to_vec();
         }
-        let out = catch_unwind(AssertUnwindSafe(f));
-        self.unwound(what, record, out)
+        match catch_unwind(AssertUnwindSafe(f)) {
+            Ok(v) => Some(v),
+            Err(p) => {
+                let msg = p
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| p.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                    .unwrap_or_default();
+                self.problem(what, record, &format!("panicked: {msg}"));
+                None
+            }
+        }
     }
 
     /// Start the cost check's short input at `bytes` instead of `SCALE_BYTES`,
@@ -708,28 +684,8 @@ impl Tally {
         self.problems.push(detail);
     }
 
-    fn unwound<T>(
-        &mut self,
-        what: &str,
-        record: &Record<'_>,
-        out: std::thread::Result<T>,
-    ) -> Option<T> {
-        match out {
-            Ok(v) => Some(v),
-            Err(p) => {
-                let msg = p
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .or_else(|| p.downcast_ref::<&str>().map(|s| (*s).to_owned()))
-                    .unwrap_or_default();
-                self.problem(what, record, &format!("panicked: {msg}"));
-                None
-            }
-        }
-    }
-
     /// Fails on any problem, or on a committed file whose hits fell below its
-    /// floor in `hits.toml` beside the manifest. A missing floor fails too, printing
+    /// floor in this crate's `hits.toml`. A missing floor fails too, printing
     /// the rows to add, and so does a floor for a file and a check this test
     /// ran that never ran together.
     pub fn finish(self, what: &str) {
@@ -772,7 +728,7 @@ impl Tally {
         let shown: Vec<&String> = self.problems.iter().take(20).collect();
         if !absent.is_empty() {
             println!(
-                "{what}: no floor in crates/grippo-bench/benches/instr/fixtures/hits.toml for:\n{}",
+                "{what}: no floor in crates/grippo-testkit/hits.toml for:\n{}",
                 absent.join("\n")
             );
         }
@@ -788,14 +744,14 @@ impl Tally {
         );
         assert!(
             absent.is_empty(),
-            "{what}: no floor in crates/grippo-bench/benches/instr/fixtures/hits.toml for:\n{}",
+            "{what}: no floor in crates/grippo-testkit/hits.toml for:\n{}",
             absent.join("\n")
         );
     }
 }
 
 static FLOORS: LazyLock<BTreeMap<String, usize>> = LazyLock::new(|| {
-    let path = root().join("hits.toml");
+    let path = crate::repo().join("crates/grippo-testkit/hits.toml");
     let body = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
     let table: toml::Table = body.parse().unwrap_or_else(|e| panic!("{path:?}: {e}"));
     table
@@ -854,16 +810,6 @@ fn a_local_tier_that_lacks_a_file_names_it() {
     );
     assert_eq!(lacking(&[(&local, real)], None).len(), 1);
     assert_eq!(load(&local, &gone), None);
-    assert_eq!(unread::<()>(false, &local, &gone), None);
-    let stopped = catch_unwind(|| unread::<()>(true, &local, &gone));
-    let message = stopped
-        .expect_err("a strict load stops")
-        .downcast::<String>()
-        .expect("a formatted message");
-    assert!(
-        message.ends_with(&format!("lacks {}/no/such/file", committed.id)),
-        "{message}"
-    );
 }
 
 #[test]
@@ -993,16 +939,6 @@ const FIXTURE_LICENCES: [(&str, &str); 32] = [
     ("github.com/yt-dlp/yt-dlp", "LICENSES/yt-dlp-Unlicense.txt"),
 ];
 
-/// The string `key` holds in a one-line JSON object, for a value with no
-/// escapes in it, such as a URL or a licence id.
-#[cfg(test)]
-fn json_text<'a>(line: &'a str, key: &str) -> Option<&'a str> {
-    let after = &line[line.find(&format!("\"{key}\""))? + key.len() + 2..];
-    let value = after.trim_start().strip_prefix(':')?.trim_start();
-    let value = value.strip_prefix('"')?;
-    value.find('"').map(|end| &value[..end])
-}
-
 /// A URL's host and first two path segments, `github.com/owner/repo`.
 #[cfg(test)]
 fn repository(url: &str) -> Option<String> {
@@ -1032,10 +968,11 @@ fn every_fixture_row_quoting_a_repository_has_its_licence_text() {
             }
             let text = std::fs::read_to_string(&path).expect("a fixture is UTF-8");
             for line in text.lines() {
-                let Some(repo) = json_text(line, "source").and_then(repository) else {
+                let row: serde_json::Value = serde_json::from_str(line).expect("a row is JSON");
+                let Some(repo) = row["source"].as_str().and_then(repository) else {
                     continue;
                 };
-                let licence = json_text(line, "licence").unwrap_or_default();
+                let licence = row["licence"].as_str().unwrap_or_default();
                 let file = FIXTURE_LICENCES
                     .iter()
                     .find(|(r, _)| *r == repo)

@@ -35,6 +35,9 @@ class Expanded(NamedTuple):
     captures: list[Capture]
 
 
+Capture.__module__ = Expanded.__module__ = "grippo.grok"
+
+
 class GrokError(GrippoError, ValueError):
     """A grok pattern, a definition or a date format that didn't expand."""
 

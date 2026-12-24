@@ -13,14 +13,15 @@
 use grippo::compose as rust;
 use grippo::compose::{Chars as RustChars, ComposeError as RustComposeError, Part as RustPart};
 use pyo3::exceptions::PyValueError;
-use pyo3::types::{PyAnyMethods, PyModule, PyModuleMethods, PyString};
+use pyo3::types::{PyModule, PyModuleMethods};
 use pyo3::{
     Bound, Py, PyAny, PyErr, PyResult, Python, pyclass, pyfunction, pymethods, wrap_pyfunction,
 };
 
+use crate::arguments::{HINTS, named, strings};
 use crate::errors::{classed, guarded};
 use crate::gil::detached;
-use crate::grok::{Grok, build_error, hint_of};
+use crate::grok::{Grok, build_error};
 
 pyo3::import_exception!(grippo._grok, ComposeError);
 
@@ -46,13 +47,8 @@ pub struct Chars {
 
 /// The one character of `text`.
 fn one_char(text: &str) -> PyResult<char> {
-    let mut chars = text.chars();
-    match (chars.next(), chars.next()) {
-        (Some(c), None) => Ok(c),
-        _ => Err(PyValueError::new_err(format!(
-            "{text:?} is not one character"
-        ))),
-    }
+    text.parse()
+        .map_err(|_| PyValueError::new_err(format!("{text:?} is not one character")))
 }
 
 #[pymethods]
@@ -128,9 +124,10 @@ impl Part {
         part(self.inner.clone().named(name))
     }
 
-    /// Hint the named field's value as `hint`: `text`, `int`, `float` or `bool`.
+    /// Hint the named field's value as `hint`: `text`, `int`, `float` or `bool`, and `ip`,
+    /// `timestamp` or `json`, which `build` refuses.
     fn typed(&self, hint: &str) -> PyResult<Self> {
-        Ok(part(self.inner.clone().typed(hint_of(hint)?)))
+        Ok(part(self.inner.clone().typed(named(&HINTS, "hint", hint)?)))
     }
 
     /// A `run` of at least `count` characters.
@@ -190,15 +187,7 @@ const fn compose_until_next() -> Part {
 /// The first of these literals that matches, in the order given.
 #[pyfunction]
 fn compose_one_of(literals: &Bound<'_, PyAny>) -> PyResult<Part> {
-    if literals.is_instance_of::<PyString>() {
-        return Err(pyo3::exceptions::PyTypeError::new_err(
-            "literals is an iterable of str, not one str",
-        ));
-    }
-    let mut all: Vec<String> = Vec::new();
-    for literal in literals.try_iter()? {
-        all.push(literal?.extract()?);
-    }
+    let all = strings(literals, "literals is an iterable of str, not one str")?;
     Ok(part(rust::one_of(all)))
 }
 

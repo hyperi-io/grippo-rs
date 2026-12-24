@@ -10,8 +10,8 @@
 
 Every attribute is `"@name": "value"`, every child element a key whose value
 is an array of that child's values, and text is `"#text"`. A document splits
-into records on its own, and a `<!DOCTYPE>` is refused so no entity is ever
-expanded. `XmlPathSet` reads many paths from a document in one pass instead,
+into records on its own, and a `<!DOCTYPE>` is refused, so a document defines no
+entity. `XmlPathSet` reads many paths from a document in one pass instead,
 with no tree and no JSON.
 """
 
@@ -31,14 +31,13 @@ class XmlError(GrippoError):
 
     Attributes:
         kind: `malformed`, `too_deep`, `record_too_large`,
-            `too_many_attributes`, `doctype`, `encoding` or `soap_fault`.
+            `too_many_attributes`, `doctype`, `encoding`, `soap_fault` or
+            `finished`.
         offset: For `malformed`, the byte where the document went wrong.
         limit: For `too_deep`, `record_too_large` and `too_many_attributes`,
             the cap that was passed.
         label: For `encoding`, the encoding the document declared.
     """
-
-    __module__ = "grippo.xml"
 
     def __init__(
         self,
@@ -75,8 +74,6 @@ class SoapFault(XmlError):
         role: `faultactor`, or 1.2's `Role`, else None.
         detail: The detail as JSON text, else None.
     """
-
-    __module__ = "grippo.xml"
 
     def __init__(
         self,

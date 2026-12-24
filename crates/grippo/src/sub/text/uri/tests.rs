@@ -611,9 +611,121 @@ fn java_hosts_that_read_as_a_server() {
         "http://./a",
         "http://1.2.3.4.5/a",
         "http://h:+80/a",
+        "http://a@b@h:80/a",
+        "http://u:p@my_host/a",
+        "http://u@/a",
     ] {
-        let got = parts(input).map(|p| (p.reading, p.host, p.port));
-        assert_eq!(got, Some((Reading::Uri, None, None)), "input: {input}");
+        let got = parts(input).map(|p| (p.reading, p.user_info, p.host, p.port));
+        let want = Some((Reading::Uri, None, None, None));
+        assert_eq!(got, want, "input: {input}");
+    }
+}
+
+/// The forms JDK 25 takes, and by which reader, with the user info, host, port and decoded path.
+#[test]
+fn java_forms_read_by_the_reader_the_jdk_uses() {
+    use Reading::{Opaque, Uri, Url};
+    type Row = (
+        &'static str,
+        Reading,
+        Option<&'static str>,
+        Option<&'static str>,
+        Option<u32>,
+        Option<&'static str>,
+    );
+    let rows: [Row; 27] = [
+        (
+            "http://[::1%eth0]/%41",
+            Uri,
+            None,
+            Some("[::1%eth0]"),
+            None,
+            Some("/A"),
+        ),
+        (
+            "http://u@[::1%e_0.]:80",
+            Uri,
+            Some("u"),
+            Some("[::1%e_0.]"),
+            Some(80),
+            Some(""),
+        ),
+        (
+            "http://[::1%25!]/%41",
+            Url,
+            None,
+            Some("[::1%25!]"),
+            None,
+            Some("/%41"),
+        ),
+        (
+            "http://[::1%eth0]/?[::1%eth0]",
+            Url,
+            None,
+            Some("[::1%eth0]"),
+            None,
+            Some("/"),
+        ),
+        ("http://a@b@[::1]:80/x", Url, None, None, None, Some("/x")),
+        ("http://a@b@h:x/a b", Url, None, None, None, Some("/a b")),
+        (
+            "http://u@h:80/a b",
+            Url,
+            Some("u"),
+            Some("h"),
+            Some(80),
+            Some("/a b"),
+        ),
+        (
+            "http://h:+80/a b",
+            Url,
+            None,
+            Some("h"),
+            Some(80),
+            Some("/a b"),
+        ),
+        ("http://h:-1/a b", Url, None, Some("h"), None, Some("/a b")),
+        ("http:", Url, None, None, None, None),
+        ("https:#f", Url, None, None, None, None),
+        ("https://", Url, None, None, None, Some("")),
+        ("https://?q", Uri, None, None, None, Some("")),
+        ("foo://#f", Uri, None, None, None, Some("")),
+        ("//#f", Uri, None, None, None, Some("")),
+        ("//h", Uri, None, Some("h"), None, Some("")),
+        ("foo:///", Uri, None, None, None, Some("/")),
+        ("foo://@/p", Uri, None, None, None, Some("/p")),
+        ("foo://:80/p", Uri, None, None, None, Some("/p")),
+        ("foo:?q", Opaque, None, None, None, None),
+        ("urn:[x]", Opaque, None, None, None, None),
+        ("mailto:u[1]@example.com", Opaque, None, None, None, None),
+        ("urn:a?x[2]#z[", Opaque, None, None, None, None),
+        ("?a[1]", Uri, None, None, None, None),
+        ("#a[1]", Uri, None, None, None, None),
+        ("a/b:c", Uri, None, None, None, Some("a/b:c")),
+        ("mailto:a b", Url, None, None, None, Some("a b")),
+    ];
+    for (input, reading, user_info, host, port, path) in rows {
+        let p = parts(input).unwrap_or_else(|| panic!("no parts for {input}"));
+        let got = (p.reading, p.user_info, p.host, p.port);
+        assert_eq!(got, (reading, user_info, host, port), "input: {input}");
+        assert_eq!(p.decoded_path().as_deref(), path, "path of {input}");
+    }
+    for input in [
+        "foo:",
+        "foo:#f",
+        "foo://",
+        "//",
+        ":a",
+        "x://[::1%25!]/p",
+        "http://[::1%]/p",
+        "http://[::1]x/p",
+        "http://[]/p",
+        "urn:%zz",
+        "/a[1]",
+        "http://h:-2/a b",
+        "http://[x]/a b",
+    ] {
+        assert_eq!(parts(input), None, "input: {input}");
     }
 }
 

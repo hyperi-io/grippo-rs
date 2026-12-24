@@ -392,6 +392,8 @@ def test_write_frames_follows_short_writes_and_takes_a_text_file() -> None:
     text = io.StringIO()
     write_frames(["x", "y"], text)
     assert text.getvalue() == "x\ny\n"
+    with pytest.raises(TypeError, match="not one str"):
+        write_frames("xy", text)
 
 
 class Flaky(io.RawIOBase):

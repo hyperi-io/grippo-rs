@@ -20,31 +20,28 @@
 //! does the same for an object below the root, and [`Nulls::Keep`] writes
 //! `null`.
 //!
-//! The record is read once: a serde visitor writes each field as the JSON
-//! library reaches it, with no value tree. A number keeps its exact spelling
-//! and a string is copied only when it holds an escape. A record that fails
-//! anywhere leaves the sink as it was.
-//!
-//! sonic-rs reads the record on `x86_64` and `aarch64`, `serde_json` elsewhere.
+//! The record is read once, by grippo's own readers, with no value tree. A
+//! number keeps its exact spelling and a string is copied only when it holds an
+//! escape. A record that fails anywhere leaves the sink as it was, and a JSON
+//! library then says where: sonic-rs on `x86_64` and `aarch64`, `serde_json`
+//! elsewhere.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::fmt;
 use std::ops::Range;
 
-use memchr::memchr2;
-use serde::de::{DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 use super::NameBudget;
-use crate::sub::core::path::key_part;
 use crate::sub::core::space::{json_space, skip_space};
 use crate::sub::core::tier::Tier;
 use crate::sub::json::json::Brackets;
-use crate::sub::parser::parse::{
-    Decoded, FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, Scope, SinkMark,
-};
+use crate::sub::parser::parse::{Decoded, FieldSink, Hint, ParseError, Parsed, Parser};
 use crate::sub::signature::signature::{Signature, Specificity};
+
+mod walk;
+
+use walk::{Cx, Fail, walk};
 
 /// Containers a record may nest, the root object counted as the first.
 const MAX_DEPTH: u8 = 64;
@@ -425,111 +422,13 @@ impl Ndjson {
     }
 }
 
-/// Why the walk stopped, when the JSON library isn't the one that said so.
-#[derive(Debug, Clone, Copy)]
-enum Fail {
-    /// Nested past [`MAX_DEPTH`].
-    Depth,
-    /// The names written passed the record's budget.
-    Names,
-    /// The cursor and the JSON library disagree about the record's structure.
-    Desync,
-    /// A one-pass HEC read met names it can't settle without the whole event.
-    Slow,
-}
-
-/// What the array being read has met in its own elements.
-#[derive(Debug, Clone, Copy, Default)]
-struct Elements {
-    /// An element came after a `,`, so the array holds two or more.
-    several: bool,
-    /// An element the array can't be written element by element with.
-    stopped: bool,
-    /// An element is an object.
-    object: bool,
-}
-
-/// One record's walk: the sink, and a cursor that shadows the JSON library
-/// through the record so number text and literals can be borrowed from it.
-struct Cx<'s, 'de, const DIALECT: bool> {
-    out: &'s mut dyn FieldSink<'de>,
-    input: &'de [u8],
-    pos: usize,
-    fail: Option<Fail>,
-    mark: SinkMark,
-    /// Bytes of the prefixes this walk has pushed.
-    prefix: usize,
-    /// Name bytes written so far against what the record may write.
-    names: NameBudget,
-    arrays: Arrays,
-    objects: Objects,
-    nulls: Nulls,
-    /// Open arrays and objects written whole, inside which nothing is written.
-    quiet: u8,
-    /// What the innermost open array has met in its elements.
-    elements: Elements,
-    /// What this walk writes, and which keys of the root it notes.
-    walk: Walk,
-    /// The keys of the dialect the walk has named.
-    seen: u8,
-    /// What a one-pass HEC read has written at the root.
-    wrote: u8,
-    /// Whether the root key being read is the first `host`, the one a
-    /// consumer's lookup finds.
-    first_host: bool,
-    /// Whether the key being read holds `quiet` up for its value alone.
-    muted: bool,
-    /// What a dialect read keeps from one walk to the next, none for a plain one.
-    held: Option<&'s mut Held<'de>>,
-}
-
-impl<'s, 'de, const DIALECT: bool> Cx<'s, 'de, DIALECT> {
-    fn new(
-        input: &'de [u8],
-        out: &'s mut dyn FieldSink<'de>,
-        how: &Ndjson,
-        walk: Walk,
-        held: Option<&'s mut Held<'de>>,
-    ) -> Self {
-        let mark = out.mark();
-        Self {
-            out,
-            input,
-            pos: 0,
-            fail: None,
-            mark,
-            prefix: 0,
-            names: NameBudget::new(input.len()),
-            arrays: how.arrays,
-            objects: how.objects,
-            nulls: how.nulls,
-            quiet: 0,
-            elements: Elements::default(),
-            walk,
-            seen: 0,
-            wrote: 0,
-            first_host: false,
-            muted: false,
-            held,
-        }
-    }
-
-    /// What a dialect walk keeps from one walk to the next.
-    fn held(&mut self) -> &mut Held<'de> {
-        self.held
-            .as_deref_mut()
-            .unwrap_or_else(|| unreachable!("invariant: a dialect walk is given its state"))
-    }
-
+/// What a dialect makes of a record's keys, as the walk reads them.
+impl<'a, const DIALECT: bool> Cx<'_, 'a, DIALECT> {
     /// A key of the object `keys` names, as a dialect walk reads it. The walk
     /// stops when the key leaves a name it can't settle.
-    fn dialect_key<E: Error>(
-        &mut self,
-        keys: Keys,
-        name: Cow<'de, str>,
-    ) -> Result<Cow<'de, str>, E> {
+    fn dialect_key(&mut self, keys: Keys, name: Cow<'a, str>) -> Option<Cow<'a, str>> {
         let name = match keys {
-            Keys::Plain => name,
+            Keys::Plain => return Some(name),
             Keys::Root => self.root_key(name),
             Keys::Hoisted => self.hoisted_key(name),
             Keys::Event => self.event_key(name),
@@ -539,17 +438,12 @@ impl<'s, 'de, const DIALECT: bool> Cx<'s, 'de, DIALECT> {
                 name
             }
         };
-        if keys != Keys::Plain && self.fail.is_some() {
-            return Err(self.stop(Fail::Slow));
-        }
-        Ok(name)
+        (self.fail != Fail::Slow).then_some(name)
     }
 
     /// A root key as the walk writes it. Every dialect notes the keys it
-    /// confirms by, and a HEC walk holds `quiet` up over the keys it leaves to
-    /// the other walk. A GELF message loses the `_` of an additional field
-    /// unless the rest is one of GELF's own names.
-    fn root_key(&mut self, name: Cow<'de, str>) -> Cow<'de, str> {
+    /// confirms by, and a HEC walk mutes the keys it leaves to the other walk.
+    fn root_key(&mut self, name: Cow<'a, str>) -> Cow<'a, str> {
         match self.walk {
             Walk::Plain | Walk::Beats => name,
             Walk::Gelf => self.gelf_key(name),
@@ -565,45 +459,22 @@ impl<'s, 'de, const DIALECT: bool> Cx<'s, 'de, DIALECT> {
         }
     }
 
-    /// Hold `quiet` up until [`Cx::unmute`], so the value of the key being read
-    /// writes nothing.
-    const fn mute(&mut self) {
-        self.quiet += 1;
-        self.muted = true;
-    }
-
-    /// Let the next value write again, when the key before it held `quiet` up.
-    const fn unmute(&mut self) {
-        if self.muted {
-            self.quiet -= 1;
-            self.muted = false;
-        }
-    }
-
-    /// Note an element the array holding it can't be written element by
-    /// element with, and write nothing after it. The array takes back what its
-    /// earlier elements wrote when it ends.
-    const fn stop_array(&mut self) {
-        if self.quiet == 0 {
-            self.quiet += 1;
-            self.elements.stopped = true;
-        }
-    }
-
     /// Note a HEC root key and mute its value when it isn't written. A one-pass
     /// read writes the first of a metadata name unless the event or `fields`
     /// took it. The event walk of a two-walk read writes `event` alone, and
     /// the other walk the envelope's keys, each while no earlier name has
     /// taken it.
-    fn hec_key(&mut self, name: Cow<'de, str>) -> Cow<'de, str> {
+    fn hec_key(&mut self, name: Cow<'a, str>) -> Cow<'a, str> {
         let bit = hec_bit(&name);
         let again = self.seen & bit != 0;
         self.seen |= bit;
         let writes = match (self.walk, bit) {
             (Walk::Hec, HEC_EVENT) => {
-                if again {
-                    self.fail.get_or_insert(Fail::Slow);
+                let named = self.names_event();
+                if again || (named && self.wrote & WROTE_FIELDS_KEY != 0) {
+                    self.fail = Fail::Slow;
                 }
+                self.wrote |= if named { WROTE_EVENT_KEY } else { 0 };
                 true
             }
             (Walk::Hec, HEC_FIELDS) => true,
@@ -613,13 +484,18 @@ impl<'s, 'de, const DIALECT: bool> Cx<'s, 'de, DIALECT> {
                 self.wrote |= metadata;
                 free
             }
-            (Walk::HecEvent, bit) => bit == HEC_EVENT,
-            (_, HEC_EVENT | HEC_FOREIGN) => false,
+            (Walk::HecEvent, HEC_EVENT) => {
+                if self.names_event() {
+                    self.held().taken.insert(name.clone());
+                }
+                true
+            }
+            (Walk::HecEvent, _) | (_, HEC_EVENT | HEC_FOREIGN) => false,
             (_, HEC_FIELDS) => true,
             (_, _) => self.held().taken.insert(name.clone()),
         };
         if !writes {
-            self.mute();
+            self.muted = true;
         }
         name
     }
@@ -627,7 +503,7 @@ impl<'s, 'de, const DIALECT: bool> Cx<'s, 'de, DIALECT> {
     /// A key of the `event` object in a one-pass read. The event's names win
     /// over the envelope's, so one that an earlier key wrote can't be settled
     /// here.
-    fn event_key(&mut self, name: Cow<'de, str>) -> Cow<'de, str> {
+    fn event_key(&mut self, name: Cow<'a, str>) -> Cow<'a, str> {
         let bit = tracked(&name);
         let taken = if bit == 0 {
             self.wrote & WROTE_FIELDS_KEY != 0
@@ -635,7 +511,7 @@ impl<'s, 'de, const DIALECT: bool> Cx<'s, 'de, DIALECT> {
             self.wrote & bit != 0
         };
         if taken {
-            self.fail.get_or_insert(Fail::Slow);
+            self.fail = Fail::Slow;
         }
         self.wrote |= bit | WROTE_EVENT_KEY;
         name
@@ -644,15 +520,15 @@ impl<'s, 'de, const DIALECT: bool> Cx<'s, 'de, DIALECT> {
     /// A key of the `fields` object in a one-pass read. One that the event
     /// or an earlier key wrote is dropped. A name the walk doesn't track can
     /// only be checked against an event that is a scalar or hasn't come.
-    fn fields_key(&mut self, name: Cow<'de, str>) -> Cow<'de, str> {
+    fn fields_key(&mut self, name: Cow<'a, str>) -> Cow<'a, str> {
         let bit = tracked(&name);
         if bit != 0 {
             if self.wrote & bit != 0 {
-                self.mute();
+                self.muted = true;
             }
             self.wrote |= bit;
         } else if self.wrote & WROTE_EVENT_KEY != 0 {
-            self.fail.get_or_insert(Fail::Slow);
+            self.fail = Fail::Slow;
         } else if self.seen & HEC_EVENT == 0 {
             self.wrote |= WROTE_FIELDS_KEY;
         }
@@ -661,12 +537,17 @@ impl<'s, 'de, const DIALECT: bool> Cx<'s, 'de, DIALECT> {
 
     /// A key of an object a two-walk read writes at the root: the event's names
     /// are taken in the event walk, and the other walk drops the value of one
-    /// that is.
-    fn hoisted_key(&mut self, name: Cow<'de, str>) -> Cow<'de, str> {
-        let fresh = self.held().taken.insert(name.clone());
-        if self.walk == Walk::HecRest && !fresh {
-            self.mute();
-        }
+    /// that is. A name `fields` repeats is written each time, unless the
+    /// envelope could write it too. Out of line, since few records are read twice.
+    #[inline(never)]
+    fn hoisted_key(&mut self, name: Cow<'a, str>) -> Cow<'a, str> {
+        let rest = self.walk == Walk::HecRest;
+        let taken = &mut self.held().taken;
+        self.muted = if rest && tracked(&name) == 0 {
+            taken.contains(&name)
+        } else {
+            !taken.insert(name.clone()) && rest
+        };
         name
     }
 
@@ -679,8 +560,8 @@ impl<'s, 'de, const DIALECT: bool> Cx<'s, 'de, DIALECT> {
 
     /// Which keys the object under `key` has the walk watch, for an object
     /// that isn't the root.
-    fn nested_keys(&self, key: &str, lead: Lead, depth: u8) -> Keys {
-        if lead != Lead::Colon || depth != 1 {
+    fn nested_keys(&self, key: &str, depth: u8) -> Keys {
+        if depth != 1 {
             return Keys::Plain;
         }
         match (self.walk, key) {
@@ -694,42 +575,22 @@ impl<'s, 'de, const DIALECT: bool> Cx<'s, 'de, DIALECT> {
 
     /// Whether the string or number under the root key `key` is the body the
     /// read hands on, written as `message`: a HEC `event` of either kind, and a
-    /// beats `message` that is a string.
+    /// beats record's first `message` that is a string.
     fn hands_on(&self, key: &str, number: bool) -> bool {
         match self.walk {
             Walk::Hec | Walk::HecEvent => key == "event",
-            Walk::Beats => !number && key == "message",
+            Walk::Beats => {
+                let first = self.held.as_ref().is_none_or(|held| held.body.is_none());
+                !number && key == "message" && first
+            }
             _ => false,
         }
-    }
-
-    /// Write the root scalar that is the read's body as `message`, and keep
-    /// where the body is.
-    fn write_body<E: Error>(&mut self, value: FieldValue<'de>, body: Body) -> Result<(), E> {
-        if self.quiet > 0 {
-            return Ok(());
-        }
-        if self.walk == Walk::Hec {
-            if self.wrote & WROTE_MESSAGE != 0 {
-                return Err(self.stop(Fail::Slow));
-            }
-            self.wrote |= WROTE_MESSAGE;
-        }
-        if !self.names.charge(self.prefix + "message".len()) {
-            return Err(self.stop(Fail::Names));
-        }
-        self.out.body_field("message", value);
-        if self.walk == Walk::HecEvent {
-            self.held().taken.insert(Cow::Borrowed("message"));
-        }
-        self.held().body.get_or_insert(body);
-        Ok(())
     }
 
     /// A GELF root key: note `version`, `short_message` and `host`, and drop
     /// the `_` of an additional field unless the rest is one of GELF's own
     /// names.
-    fn gelf_key(&mut self, name: Cow<'de, str>) -> Cow<'de, str> {
+    fn gelf_key(&mut self, name: Cow<'a, str>) -> Cow<'a, str> {
         self.first_host = false;
         match &*name {
             "version" => self.seen |= SEEN_VERSION,
@@ -759,649 +620,33 @@ impl<'s, 'de, const DIALECT: bool> Cx<'s, 'de, DIALECT> {
     /// when its reader asks for one. A later `host` doesn't count, because a
     /// lookup finds the first.
     const fn note_host(&mut self) {
-        if matches!(self.walk, Walk::Gelf) && self.quiet == 0 && self.first_host {
+        if matches!(self.walk, Walk::Gelf) && self.first_host {
             self.seen |= SEEN_HOST;
         }
     }
 
-    /// Whether a field under `key` is written: not while quiet, and never
-    /// past the record's name budget.
-    fn admit<E: Error>(&mut self, key: &str) -> Result<bool, E> {
-        if self.quiet > 0 {
-            return Ok(false);
-        }
-        if !self.names.charge(self.prefix + key.len()) {
-            return Err(self.stop(Fail::Names));
-        }
-        Ok(true)
-    }
-
-    /// Write one field, unless its name takes the record past its budget.
-    /// The check is spelled out here: through [`Self::admit`] this call costs
-    /// 17 more instructions a field.
-    fn write<E: Error>(&mut self, key: &str, value: FieldValue<'de>) -> Result<(), E> {
-        if self.quiet > 0 {
-            return Ok(());
-        }
-        if !self.names.charge(self.prefix + key.len()) {
-            return Err(self.stop(Fail::Names));
-        }
-        self.out.field(key, value);
-        Ok(())
-    }
-
-    /// [`Self::write`] of text that lives for this call alone, which the sink
-    /// copies.
-    fn write_copy<E: Error>(&mut self, key: &str, text: &str) -> Result<(), E> {
-        if self.admit(key)? {
-            self.out.field_copy(key, text.as_bytes(), Hint::Text);
-        }
-        Ok(())
-    }
-
-    /// Write a container's `text` whole as one [`Hint::Json`] field, rewritten
-    /// by `serde_json` when `compacted`.
-    fn write_whole<E: Error>(
-        &mut self,
-        key: &str,
-        text: &'de [u8],
-        compacted: bool,
-    ) -> Result<(), E> {
-        if !compacted {
-            return self.write(key, FieldValue::borrowed(text, Hint::Json));
-        }
-        let Some(value) = reread(text) else {
-            return Err(self.stop(Fail::Desync));
-        };
-        if self.admit(key)? {
-            let mut written = Ok(());
-            self.out
-                .field_with(key, Hint::Json, text.len(), &mut |buf| {
-                    written = serde_json::to_writer(buf, &value);
-                });
-            if written.is_err() {
-                return Err(self.stop(Fail::Desync));
+    /// Notes that the root scalar the read hands on is written as `message`. The
+    /// walk stops where a one-pass read has written the name.
+    fn take_message(&mut self) -> Option<()> {
+        if self.walk == Walk::Hec {
+            if self.wrote & WROTE_MESSAGE != 0 {
+                return self.stop(Fail::Slow);
             }
+            self.wrote |= WROTE_MESSAGE;
+        } else if self.walk == Walk::HecEvent {
+            self.held().taken.insert(Cow::Borrowed("message"));
         }
-        Ok(())
-    }
-
-    /// The next byte after any whitespace, with the cursor left on it.
-    fn peek(&mut self) -> Option<u8> {
-        // Whitespace is at most a space, so a larger byte is the answer at once.
-        if let Some(&byte) = self.input.get(self.pos)
-            && byte > b' '
-        {
-            return Some(byte);
-        }
-        while self.input.get(self.pos).copied().is_some_and(json_space) {
-            self.pos += 1;
-        }
-        self.input.get(self.pos).copied()
-    }
-
-    /// Step past `byte` when it is next.
-    fn eat(&mut self, byte: u8) -> bool {
-        let found = self.peek() == Some(byte);
-        self.pos += usize::from(found);
-        found
-    }
-
-    /// Step past the string that opens at the cursor, by scanning for its
-    /// closing quote: the way past a string the JSON library had to unescape.
-    fn escaped(&mut self) -> bool {
-        if self.peek() != Some(b'"') {
-            return false;
-        }
-        let mut i = self.pos + 1;
-        loop {
-            let Some(j) = self
-                .input
-                .get(i..)
-                .and_then(|rest| memchr2(b'"', b'\\', rest))
-            else {
-                return false;
-            };
-            if self.input[i + j] == b'"' {
-                self.pos = i + j + 1;
-                return true;
-            }
-            i += j + 2;
-        }
-    }
-
-    /// Step past a string the JSON library borrowed from the record, which
-    /// must be the bytes between the quotes at the cursor.
-    fn borrowed(&mut self, s: &str) -> bool {
-        if self.peek() != Some(b'"') {
-            return false;
-        }
-        let start = self.pos + 1;
-        let end = start + s.len();
-        let fits = self.input.get(end) == Some(&b'"')
-            && (s.is_empty() || self.input[start..end].as_ptr() == s.as_ptr());
-        if fits {
-            self.pos = end + 1;
-        }
-        fits
-    }
-
-    /// Step past the number at the cursor, which the JSON library has just
-    /// validated, returning its text. `None` unless a value can end there.
-    fn number(&mut self) -> Option<(&'de [u8], Hint)> {
-        let start = self.pos;
-        let mut hint = Hint::Int;
-        loop {
-            match self.input.get(self.pos) {
-                Some(b'0'..=b'9' | b'+' | b'-') => {}
-                Some(b'.' | b'e' | b'E') => hint = Hint::Float,
-                Some(b' ' | b'\t' | b'\n' | b'\r' | b',' | b']' | b'}') | None => break,
-                Some(_) => return None,
-            }
-            self.pos += 1;
-        }
-        Some((&self.input[start..self.pos], hint))
-    }
-
-    /// Step past `text` when it is next, returning it as input bytes.
-    fn literal(&mut self, text: &[u8]) -> Option<&'de [u8]> {
-        self.peek();
-        let found = self.input.get(self.pos..self.pos + text.len())?;
-        (found == text).then(|| {
-            self.pos += text.len();
-            found
-        })
-    }
-
-    /// Record why the walk stops and build the error that unwinds it.
-    #[cold]
-    fn stop<E: Error>(&mut self, why: Fail) -> E {
-        self.fail.get_or_insert(why);
-        E::custom("the record can't be read as fields")
-    }
-
-    /// The walk's outcome, with the sink rolled back when it failed. `walked`
-    /// carries the JSON library's error offset.
-    fn finish(mut self, walked: Result<(), usize>) -> Result<(), ParseError> {
-        if DIALECT && matches!(self.fail, Some(Fail::Slow)) {
-            self.out.rollback(self.mark);
-            self.held().slow = true;
-            return Ok(());
-        }
-        let offset = match (self.fail, walked) {
-            (Some(limit @ (Fail::Depth | Fail::Names)), _) => {
-                self.out.rollback(self.mark);
-                return Err(ParseError::Limit {
-                    what: match limit {
-                        Fail::Depth => TOO_DEEP,
-                        _ => "JSON field names longer in total than the record allows",
-                    },
-                });
-            }
-            (None, Ok(())) if self.peek().is_none() => return Ok(()),
-            (None, Err(offset)) => offset,
-            (Some(Fail::Desync | Fail::Slow), _) | (None, Ok(())) => self.pos,
-        };
-        self.out.rollback(self.mark);
-        Err(ParseError::Malformed {
-            offset: offset.min(self.input.len()),
-            reason: "JSON that doesn't parse",
-        })
+        Some(())
     }
 }
 
-/// Run `body` with later fields under `key.`, whatever `body` returns.
-fn nested<'s, 'de, const DIALECT: bool, R>(
-    cx: &mut Cx<'s, 'de, DIALECT>,
-    key: &str,
-    body: impl FnOnce(&mut Cx<'s, 'de, DIALECT>) -> R,
-) -> R {
-    if cx.quiet > 0 {
-        return body(cx);
-    }
-    cx.out.push_scope(key, Scope::First);
-    cx.prefix += key.len() + 1;
-    let result = body(cx);
-    cx.prefix -= key.len() + 1;
-    cx.out.pop_scope();
-    result
-}
-
-/// What the cursor steps past before a value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Lead {
-    /// Nothing: the record's root.
-    Top,
-    /// The `:` after a key.
-    Colon,
-    /// The `,` before every array element but the first.
-    Element,
-}
-
-/// One value, written under `key`, a name part.
-struct Val<'c, 's, 'de, const DIALECT: bool> {
-    cx: &'c mut Cx<'s, 'de, DIALECT>,
-    key: &'c str,
-    lead: Lead,
-    /// Containers already open around this value.
-    depth: u8,
-}
-
-impl<'de, const DIALECT: bool> DeserializeSeed<'de> for Val<'_, '_, 'de, DIALECT> {
-    type Value = ();
-
-    fn deserialize<D: Deserializer<'de>>(mut self, d: D) -> Result<(), D::Error> {
-        match self.lead {
-            Lead::Top => {}
-            Lead::Colon => {
-                if !self.cx.eat(b':') {
-                    return Err(self.cx.stop(Fail::Desync));
-                }
-            }
-            Lead::Element => {
-                let comma = self.cx.eat(b',');
-                self.cx.elements.several |= comma;
-            }
-        }
-        if !matches!(self.cx.peek(), Some(b'-' | b'0'..=b'9')) {
-            return d.deserialize_any(self);
-        }
-        // Validated but never converted: a typed number is rejected when it
-        // overflows, and loses its spelling when it doesn't.
-        IgnoredAny::deserialize(d)?;
-        let Some((text, hint)) = self.cx.number() else {
-            return Err(self.cx.stop(Fail::Desync));
-        };
-        let value = FieldValue::borrowed(text, hint);
-        self.put(value, true, |cx| Body::Span(cx.pos - text.len()..cx.pos))
-    }
-}
-
-impl<'de, const DIALECT: bool> Val<'_, '_, 'de, DIALECT> {
-    /// Note `s` when it is the root's `host`, a string with something in it:
-    /// not an array's element, and not under another key.
-    fn host(&mut self, s: &str) {
-        if DIALECT
-            && self.lead == Lead::Colon
-            && self.depth == 1
-            && self.key == "host"
-            && !s.is_empty()
-        {
-            self.cx.note_host();
-        }
-    }
-
-    /// Whether the scalar under the value's key is the body the read hands on,
-    /// which the root's `event` or `message` can be.
-    fn is_body(&self, number: bool) -> bool {
-        DIALECT && self.lead == Lead::Colon && self.depth == 1 && self.cx.hands_on(self.key, number)
-    }
-
-    /// Write a scalar under the value's key, or as the body the read hands
-    /// on when it is the root's `event` or `message` that says so. `body`
-    /// says where the scalar is, and is called only then.
-    fn put<E: Error>(
-        &mut self,
-        value: FieldValue<'de>,
-        number: bool,
-        body: impl FnOnce(&Cx<'_, 'de, DIALECT>) -> Body,
-    ) -> Result<(), E> {
-        if self.is_body(number) {
-            let body = body(self.cx);
-            return self.cx.write_body(value, body);
-        }
-        self.cx.write(self.key, value)
-    }
-}
-
-impl<'s, 'de, const DIALECT: bool> Visitor<'de> for Val<'_, 's, 'de, DIALECT> {
-    type Value = ();
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a JSON value")
-    }
-
-    fn visit_borrowed_str<E: Error>(mut self, s: &'de str) -> Result<(), E> {
-        if !self.cx.borrowed(s) {
-            return Err(self.cx.stop(Fail::Desync));
-        }
-        self.host(s);
-        let value = FieldValue::borrowed(s.as_bytes(), Hint::Text);
-        self.put(value, false, |cx| {
-            Body::Span(cx.pos - 1 - s.len()..cx.pos - 1)
-        })
-    }
-
-    fn visit_str<E: Error>(mut self, s: &str) -> Result<(), E> {
-        if !self.cx.escaped() {
-            return Err(self.cx.stop(Fail::Desync));
-        }
-        self.host(s);
-        if !self.is_body(false) {
-            return self.cx.write_copy(self.key, s);
-        }
-        let value = FieldValue::owned(s.as_bytes().to_vec(), Hint::Text);
-        self.put(value, false, |_| Body::Owned(s.as_bytes().to_vec()))
-    }
-
-    fn visit_bool<E: Error>(self, v: bool) -> Result<(), E> {
-        let text: &[u8] = if v { b"true" } else { b"false" };
-        let Some(found) = self.cx.literal(text) else {
-            return Err(self.cx.stop(Fail::Desync));
-        };
-        self.cx
-            .write(self.key, FieldValue::borrowed(found, Hint::Bool))
-    }
-
-    fn visit_unit<E: Error>(self) -> Result<(), E> {
-        if self.lead == Lead::Element {
-            self.cx.stop_array();
-        }
-        match self.cx.literal(b"null") {
-            Some(found) if self.cx.nulls == Nulls::Keep => self
-                .cx
-                .write(self.key, FieldValue::borrowed(found, Hint::Json)),
-            Some(_) => Ok(()),
-            None => Err(self.cx.stop(Fail::Desync)),
-        }
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        let Self {
-            cx,
-            key,
-            lead,
-            depth,
-        } = self;
-        if depth == MAX_DEPTH {
-            return Err(cx.stop(Fail::Depth));
-        }
-        if lead == Lead::Element {
-            cx.elements.object = true;
-            if cx.objects == Objects::Flatten {
-                cx.stop_array();
-            }
-        }
-        let below = lead != Lead::Top && cx.quiet == 0;
-        let keys = if !DIALECT {
-            Keys::Plain
-        } else if lead == Lead::Top {
-            cx.root_keys()
-        } else {
-            cx.nested_keys(key, lead, depth)
-        };
-        let start = cx.peek().map(|_| cx.pos);
-        if !cx.eat(b'{') {
-            return Err(cx.stop(Fail::Desync));
-        }
-        let whole = below && cx.objects != Objects::Flatten;
-        let opened = cx.pos;
-        cx.quiet += u8::from(whole);
-        let mut entries = |cx: &mut Cx<'s, 'de, DIALECT>| -> Result<(), A::Error> {
-            while let Some(name) = map.next_key_seed(KeySeed { cx: &mut *cx })? {
-                let name = if DIALECT {
-                    cx.dialect_key(keys, name)?
-                } else {
-                    name
-                };
-                let name = key_part(name);
-                map.next_value_seed(Val {
-                    cx: &mut *cx,
-                    key: &name,
-                    lead: Lead::Colon,
-                    depth: depth + 1,
-                })?;
-                if DIALECT && keys != Keys::Plain {
-                    cx.unmute();
-                }
-            }
-            Ok(())
-        };
-        let walked = if lead == Lead::Top || (DIALECT && keys.at_root()) {
-            entries(cx)
-        } else {
-            nested(cx, key, entries)
-        };
-        cx.quiet -= u8::from(whole);
-        walked?;
-        // An empty object is written whole too, since it has no key to flatten.
-        let empty = below && cx.pos == opened;
-        if !cx.eat(b'}') {
-            return Err(cx.stop(Fail::Desync));
-        }
-        match start {
-            Some(start) if whole || empty => {
-                let text = &cx.input[start..cx.pos];
-                cx.write_whole(key, text, cx.objects == Objects::JsonCompact)
-            }
-            _ => Ok(()),
-        }
-    }
-
-    /// With [`Arrays::Each`], two or more scalars, or objects [`Objects::Json`]
-    /// writes whole, are written element by element, as a list under `key`.
-    /// Any other array is written whole, as [`Arrays::Json`] writes it, since
-    /// names alone can't keep its elements apart: the fields its elements
-    /// wrote are taken back when it ends.
-    // Out of line, so the array's state stays out of the frame every value is read in.
-    #[inline(never)]
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-        let Self {
-            cx,
-            key,
-            lead,
-            depth,
-        } = self;
-        if depth == MAX_DEPTH {
-            return Err(cx.stop(Fail::Depth));
-        }
-        if lead == Lead::Element {
-            cx.stop_array();
-        }
-        let as_json = cx.arrays != Arrays::Each && cx.quiet == 0;
-        let start = cx.peek().map(|_| cx.pos);
-        if !cx.eat(b'[') {
-            return Err(cx.stop(Fail::Desync));
-        }
-        cx.quiet += u8::from(as_json);
-        // Where the fields of the elements start, while they may be written one by one.
-        let list = (cx.quiet == 0).then(|| (cx.out.mark(), cx.names));
-        let outer = std::mem::take(&mut cx.elements);
-        let walked: Result<(), A::Error> = (|| {
-            while seq
-                .next_element_seed(Val {
-                    cx: &mut *cx,
-                    key,
-                    lead: Lead::Element,
-                    depth: depth + 1,
-                })?
-                .is_some()
-            {}
-            Ok(())
-        })();
-        let met = std::mem::replace(&mut cx.elements, outer);
-        cx.quiet -= u8::from(as_json || met.stopped);
-        walked?;
-        if !cx.eat(b']') {
-            return Err(cx.stop(Fail::Desync));
-        }
-        let taken_back = list.filter(|_| met.stopped || !met.several);
-        if let Some((mark, names)) = taken_back {
-            cx.out.rollback(mark);
-            cx.names = names;
-        }
-        match start {
-            Some(start) if as_json || taken_back.is_some() => {
-                let text = &cx.input[start..cx.pos];
-                // An array with an object in it is compacted as
-                // `Objects::JsonCompact` compacts its objects.
-                let compacted = cx.arrays == Arrays::JsonCompact
-                    || (met.object
-                        && cx.arrays == Arrays::Each
-                        && cx.objects == Objects::JsonCompact);
-                cx.write_whole(key, text, compacted)
-            }
-            _ => Ok(()),
-        }
-    }
-}
-
-/// `text` read by the JSON library the parser reads records with, to be written
-/// again by `serde_json`.
+/// `text` read by the JSON library into a value `serde_json` writes again.
 fn reread(text: &[u8]) -> Option<serde_json::Value> {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     let value: serde_json::Value = sonic_rs::from_slice(text).ok()?;
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     let value: serde_json::Value = serde_json::from_slice(text).ok()?;
     Some(value)
-}
-
-/// An object key, borrowed when it holds no escape.
-struct KeySeed<'c, 's, 'de, const DIALECT: bool> {
-    cx: &'c mut Cx<'s, 'de, DIALECT>,
-}
-
-impl<'de, const DIALECT: bool> DeserializeSeed<'de> for KeySeed<'_, '_, 'de, DIALECT> {
-    type Value = Cow<'de, str>;
-
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
-        self.cx.eat(b',');
-        d.deserialize_str(self)
-    }
-}
-
-impl<'de, const DIALECT: bool> Visitor<'de> for KeySeed<'_, '_, 'de, DIALECT> {
-    type Value = Cow<'de, str>;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("an object key")
-    }
-
-    fn visit_borrowed_str<E: Error>(self, s: &'de str) -> Result<Self::Value, E> {
-        if self.cx.borrowed(s) {
-            Ok(Cow::Borrowed(s))
-        } else {
-            Err(self.cx.stop(Fail::Desync))
-        }
-    }
-
-    fn visit_str<E: Error>(self, s: &str) -> Result<Self::Value, E> {
-        if self.cx.escaped() {
-            Ok(Cow::Owned(s.to_owned()))
-        } else {
-            Err(self.cx.stop(Fail::Desync))
-        }
-    }
-}
-
-/// The root seed for a record's walk.
-const fn root<'c, 's, 'de, const DIALECT: bool>(
-    cx: &'c mut Cx<'s, 'de, DIALECT>,
-) -> Val<'c, 's, 'de, DIALECT> {
-    Val {
-        cx,
-        key: "",
-        lead: Lead::Top,
-        depth: 0,
-    }
-}
-
-/// Walk `record` on sonic-rs as `how` reads it, returning which keys of its
-/// dialect it held. A plain reader's walk has no dialect to note.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-fn parse_sonic<'a>(
-    record: &'a [u8],
-    out: &mut dyn FieldSink<'a>,
-    how: &Ndjson,
-) -> Result<u8, ParseError> {
-    if how.dialect == Dialect::Plain {
-        walk_sonic::<false>(record, out, how, Walk::Plain, None)
-    } else {
-        let walk = how.dialect.first_walk();
-        walk_sonic::<true>(record, out, how, walk, Some(&mut Held::default()))
-    }
-}
-
-/// Walk `record` on sonic-rs as `walk` says, returning which keys of its
-/// dialect it held. `DIALECT` is whether the walk is a dialect's, which is the only
-/// walk that notes keys and keeps state.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-fn walk_sonic<'a, const DIALECT: bool>(
-    record: &'a [u8],
-    out: &mut dyn FieldSink<'a>,
-    how: &Ndjson,
-    walk: Walk,
-    held: Option<&mut Held<'a>>,
-) -> Result<u8, ParseError> {
-    let mut cx: Cx<'_, '_, DIALECT> = Cx::new(record, out, how, walk, held);
-    let mut de = sonic_rs::Deserializer::from_slice(record);
-    let walked = root(&mut cx)
-        .deserialize(&mut de)
-        .and_then(|()| de.end())
-        .map_err(|e| e.offset());
-    let seen = cx.seen;
-    cx.finish(walked).map(|()| seen)
-}
-
-/// Walk `record` on `serde_json` as `how` reads it, returning which keys of
-/// its dialect it held.
-#[cfg(any(test, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
-fn parse_serde<'a>(
-    record: &'a [u8],
-    out: &mut dyn FieldSink<'a>,
-    how: &Ndjson,
-) -> Result<u8, ParseError> {
-    if how.dialect == Dialect::Plain {
-        walk_serde::<false>(record, out, how, Walk::Plain, None)
-    } else {
-        let walk = how.dialect.first_walk();
-        walk_serde::<true>(record, out, how, walk, Some(&mut Held::default()))
-    }
-}
-
-/// Walk `record` on `serde_json` as `walk` says, returning which keys of its
-/// dialect it held. `DIALECT` is whether the walk is a dialect's.
-#[cfg(any(test, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
-fn walk_serde<'a, const DIALECT: bool>(
-    record: &'a [u8],
-    out: &mut dyn FieldSink<'a>,
-    how: &Ndjson,
-    walk: Walk,
-    held: Option<&mut Held<'a>>,
-) -> Result<u8, ParseError> {
-    let mut cx: Cx<'_, '_, DIALECT> = Cx::new(record, out, how, walk, held);
-    let mut de = serde_json::Deserializer::from_slice(record);
-    let walked = root(&mut cx)
-        .deserialize(&mut de)
-        .and_then(|()| de.end())
-        .map_err(|e| {
-            // serde_json counts lines and columns from 1, and gives 0 for neither.
-            let line_start = match e.line() {
-                0 | 1 => 0,
-                n => memchr::memchr_iter(b'\n', record)
-                    .nth(n - 2)
-                    .map_or(0, |i| i + 1),
-            };
-            line_start + e.column().saturating_sub(1)
-        });
-    let seen = cx.seen;
-    cx.finish(walked).map(|()| seen)
-}
-
-/// Walk `record` as a dialect reads it, on the JSON library this target reads
-/// records with.
-#[allow(dead_code, reason = "a build with no dialect reads a record this way")]
-fn walk_dialect<'a>(
-    record: &'a [u8],
-    out: &mut dyn FieldSink<'a>,
-    how: &Ndjson,
-    walk: Walk,
-    held: &mut Held<'a>,
-) -> Result<u8, ParseError> {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    return walk_sonic::<true>(record, out, how, walk, Some(held));
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    return walk_serde::<true>(record, out, how, walk, Some(held));
 }
 
 impl Parser for Ndjson {
@@ -1492,10 +737,13 @@ fn brackets(record: &[u8]) -> Brackets {
     crate::sub::json::json::brackets(record, usize::from(MAX_DEPTH))
 }
 
-/// What a walk's `Malformed` on `record` stands for, highest first: the
-/// nesting bound when a container passes it, `Incomplete` when the root
-/// never closes, and else `error`.
+/// What a walk's `error` on `record` stands for. A `Malformed` is, highest
+/// first, the nesting bound when a container passes it, `Incomplete` when the
+/// root never closes, and else itself.
 fn reclassify(record: &[u8], error: ParseError) -> ParseError {
+    if !matches!(error, ParseError::Malformed { .. }) {
+        return error;
+    }
     match brackets(record) {
         Brackets::TooDeep => ParseError::Limit { what: TOO_DEEP },
         Brackets::Open => ParseError::Incomplete { len: record.len() },
@@ -1524,14 +772,9 @@ impl Ndjson {
             return Err(ParseError::Incomplete { len: input.len() });
         }
         let record = input;
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-        let walked = parse_sonic(record, out, self);
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-        let walked = parse_serde(record, out, self);
-        match walked {
+        match walk::<false>(record, out, self, Walk::Plain, None) {
             Ok(_) => Ok(Parsed::Done),
-            Err(error @ ParseError::Malformed { .. }) => Err(reclassify(record, error)),
-            Err(error) => Err(error),
+            Err(error) => Err(reclassify(record, error)),
         }
     }
 
@@ -1562,7 +805,10 @@ impl Ndjson {
         record: &'a [u8],
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Parsed, ParseError> {
-        past_bom(record, |record| self.read_dialect_record(record, out))
+        let trail = record.iter().rev().take_while(|&&b| json_space(b)).count();
+        past_bom(&record[..record.len() - trail], |record| {
+            self.read_dialect_record(record, out)
+        })
     }
 
     /// [`Self::read_dialect`] for a record with no byte order mark before it.
@@ -1586,7 +832,13 @@ impl Ndjson {
         }
         let mark = out.mark();
         let mut held = Held::default();
-        let seen = match walk_dialect(record, out, self, self.dialect.first_walk(), &mut held) {
+        let seen = match walk::<true>(
+            record,
+            out,
+            self,
+            self.dialect.first_walk(),
+            Some(&mut held),
+        ) {
             Ok(seen) => seen,
             Err(error) => return unreadable(record, error),
         };
@@ -1616,7 +868,7 @@ impl Ndjson {
     ) -> Result<Parsed, ParseError> {
         let mark = out.mark();
         let mut held = Held::default();
-        let seen = match walk_dialect(record, out, self, Walk::HecEvent, &mut held) {
+        let seen = match walk::<true>(record, out, self, Walk::HecEvent, Some(&mut held)) {
             Ok(seen) => seen,
             Err(error) => return unreadable(record, error),
         };
@@ -1624,7 +876,7 @@ impl Ndjson {
             out.rollback(mark);
             return Ok(Parsed::NoMatch);
         }
-        if let Err(error) = walk_dialect(record, out, self, Walk::HecRest, &mut held) {
+        if let Err(error) = walk::<true>(record, out, self, Walk::HecRest, Some(&mut held)) {
             out.rollback(mark);
             return unreadable(record, error);
         }
@@ -1633,14 +885,11 @@ impl Ndjson {
 }
 
 /// What a dialect read makes of a walk's error: the limit error, and no match
-/// for a record the JSON library can't read.
+/// for a record that isn't JSON.
 fn unreadable(record: &[u8], error: ParseError) -> Result<Parsed, ParseError> {
-    match error {
-        error @ ParseError::Malformed { .. } => match reclassify(record, error) {
-            limit @ ParseError::Limit { .. } => Err(limit),
-            _ => Ok(Parsed::NoMatch),
-        },
-        other => Err(other),
+    match reclassify(record, error) {
+        ParseError::Malformed { .. } | ParseError::Incomplete { .. } => Ok(Parsed::NoMatch),
+        limit => Err(limit),
     }
 }
 
@@ -1657,9 +906,13 @@ impl Body {
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;
+    use std::fmt;
+
+    use serde::de::{Deserializer, MapAccess, Visitor};
 
     use super::*;
-    use crate::sub::parser::parse::Fields;
+    use crate::sub::core::path::key_part;
+    use crate::sub::parser::parse::{FieldValue, Fields, SinkMark};
 
     /// What the parser takes and refuses at its edges, as docs/formats.md says.
     #[test]
@@ -1763,16 +1016,21 @@ mod tests {
     fn the_names_a_record_writes_are_bounded() {
         let long = "k".repeat(32 * 1024);
         let greedy = format!("{{\"{long}\":[{}1]}}", "1,".repeat(16 * 1024));
+        // A nil makes each array one field, after its numbers were written under the name.
+        let array = format!("\"a\":[{}null]", "1,".repeat(1024));
+        let taken_back = format!("{{\"{long}\":{{{}}}}}", [array.as_str(); 32].join(","));
         let path = "p".repeat(100);
         let plain = format!("{{\"{path}\":[{}1]}}", "1,".repeat(1000));
         for (name, backend) in backends() {
-            let mut out = Fields::new();
-            let got = backend(greedy.as_bytes(), &mut out);
-            assert!(
-                matches!(got, Err(ParseError::Limit { .. })),
-                "{name}: {got:?}"
-            );
-            assert!(out.is_empty(), "{name}");
+            for record in [&greedy, &taken_back] {
+                let mut out = Fields::new();
+                let got = backend(record.as_bytes(), &mut out);
+                assert!(
+                    matches!(got, Err(ParseError::Limit { .. })),
+                    "{name}: {got:?}"
+                );
+                assert!(out.is_empty(), "{name}");
+            }
 
             let mut out = Fields::new();
             let got = backend(plain.as_bytes(), &mut out);
@@ -1820,22 +1078,34 @@ mod tests {
         }
     }
 
-    fn serde_json<'a>(record: &'a [u8], out: &mut dyn FieldSink<'a>) -> Result<(), ParseError> {
-        parse_serde(record, out, &Ndjson::new()).map(|_| ())
+    /// The walk alone as `how` reads a record, which is malformed where the JSON library says.
+    fn walked<'a>(
+        record: &'a [u8],
+        out: &mut dyn FieldSink<'a>,
+        how: &Ndjson,
+    ) -> Result<u8, ParseError> {
+        let walked = if how.dialect == Dialect::Plain {
+            walk::<false>(record, out, how, Walk::Plain, None)
+        } else {
+            let held = &mut Held::default();
+            walk::<true>(record, out, how, how.dialect.first_walk(), Some(held))
+        };
+        walked.map_err(|error| match error {
+            ParseError::Malformed { .. } if brackets(record) == Brackets::TooDeep => {
+                ParseError::Limit { what: TOO_DEEP }
+            }
+            other => other,
+        })
     }
 
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    fn sonic<'a>(record: &'a [u8], out: &mut dyn FieldSink<'a>) -> Result<(), ParseError> {
-        parse_sonic(record, out, &Ndjson::new()).map(|_| ())
-    }
-
-    /// Every way a record is read: each JSON library, then the parser itself.
-    fn backends() -> Vec<(&'static str, Backend)> {
-        let mut all: Vec<(&'static str, Backend)> = vec![("serde_json", serde_json)];
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-        all.push(("sonic-rs", sonic));
-        all.push(("parser", production));
-        all
+    /// Every way a record is read: the walk, then the parser itself.
+    fn backends() -> [(&'static str, Backend); 2] {
+        [
+            ("walk", |record, out| {
+                walked(record, out, &Ndjson::new()).map(|_| ())
+            }),
+            ("parser", production),
+        ]
     }
 
     #[test]
@@ -1918,14 +1188,8 @@ mod tests {
                 want.iter().map(|&(k, v, h)| (k, v.as_bytes(), h)).collect();
             let mut readers: Vec<(&str, Fields<'_>, Result<(), ParseError>)> = Vec::new();
             let mut out = Fields::new();
-            let got = parse_serde(record.as_bytes(), &mut out, how).map(|_| ());
-            readers.push(("serde_json", out, got));
-            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-            {
-                let mut out = Fields::new();
-                let got = parse_sonic(record.as_bytes(), &mut out, how).map(|_| ());
-                readers.push(("sonic-rs", out, got));
-            }
+            let got = walked(record.as_bytes(), &mut out, how).map(|_| ());
+            readers.push(("walk", out, got));
             let mut out = Fields::new();
             let got = how.parse(record.as_bytes(), &mut out).map(|_| ());
             readers.push(("parser", out, got));
@@ -1982,14 +1246,8 @@ mod tests {
         for &(record, want) in cases {
             let mut readers: Vec<(&str, Fields<'_>, Result<(), ParseError>)> = Vec::new();
             let mut out = Fields::new();
-            let got = parse_serde(record.as_bytes(), &mut out, &how).map(|_| ());
-            readers.push(("serde_json", out, got));
-            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-            {
-                let mut out = Fields::new();
-                let got = parse_sonic(record.as_bytes(), &mut out, &how).map(|_| ());
-                readers.push(("sonic-rs", out, got));
-            }
+            let got = walked(record.as_bytes(), &mut out, &how).map(|_| ());
+            readers.push(("walk", out, got));
             let mut out = Fields::new();
             let got = how.parse(record.as_bytes(), &mut out).map(|_| ());
             readers.push(("parser", out, got));
@@ -2077,7 +1335,7 @@ mod tests {
     /// scalar as a field, an object under `key.`, an array of two or more
     /// non-null scalars element by element, and any other array or an empty
     /// object as its own text.
-    fn walk<'a>(
+    fn write_raw<'a>(
         key: &str,
         raw: &'a serde_json::value::RawValue,
         out: &mut dyn FieldSink<'a>,
@@ -2102,7 +1360,7 @@ mod tests {
                 out.push_prefix(key);
                 out.push_prefix(".");
                 for (k, v) in entries {
-                    walk(&k.0, v, out)?;
+                    write_raw(&k.0, v, out)?;
                 }
                 out.pop_prefix();
                 out.pop_prefix();
@@ -2150,7 +1408,7 @@ mod tests {
     ) -> Result<(), serde_json::Error> {
         let Entries(entries) = serde_json::from_slice(record)?;
         for (k, v) in entries {
-            walk(&k.0, v, out)?;
+            write_raw(&k.0, v, out)?;
         }
         Ok(())
     }
@@ -2268,6 +1526,45 @@ mod tests {
                 assert_eq!(last, Some("outer.x"), "{name} on {shown}");
             }
         }
+    }
+
+    /// Where a record that isn't JSON is reported: where sonic-rs stops, or past a number that
+    /// runs on into something else.
+    #[test]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn a_fault_is_reported_where_the_json_library_stops() {
+        let cases: &[(&[u8], usize)] = &[
+            (br#"{"a":1,}"#, 7),
+            (br#"{"a":[1,]}"#, 8),
+            (br#"{"a":01}"#, 5),
+            (br#"{"a":NaN}"#, 5),
+            (br#"{"a":1} {}"#, 8),
+            (br#"{"a":"\uD800"}"#, 11),
+            (br#"{"a":1.}"#, 7),
+            (br#"{"a":-}"#, 6),
+            (br#"{"a":1+2}"#, 6),
+            (br#"{"a":1.5."b":2}"#, 9),
+            (br#"{"a":1e}"#, 7),
+            (br#"{"a":1 "b":2}"#, 7),
+            (br#"{"a" 1}"#, 5),
+            (br#"{"a":tru}"#, 8),
+            (br#"{"a":1,"a"}"#, 10),
+            (br#"{"a":"bad \x escape","b":1}"#, 11),
+            (b"{\"a\":\"line\nbreak\"}", 9),
+            (b"{\"a\":1,\"b\":\"\xff\"}", 12),
+            (br#"{"k":{"deep":[1,{"x":"y"},2,]}}"#, 28),
+            (br#"{"a":1e400,"b":[1e400,{}],"c":!}"#, 30),
+        ];
+        let at = |how: &Ndjson, record: &[u8]| match how.parse(record, &mut Fields::new()) {
+            Err(ParseError::Malformed { offset, .. }) => offset,
+            other => panic!("{other:?} on {}", String::from_utf8_lossy(record)),
+        };
+        let got: Vec<usize> = cases.iter().map(|c| at(&Ndjson::new(), c.0)).collect();
+        let want: Vec<usize> = cases.iter().map(|c| c.1).collect();
+        assert_eq!(got, want);
+        // `serde_json` can't hold 1e400, so the object it would rewrite is where the read ends.
+        let compact = Ndjson::new().objects(Objects::JsonCompact);
+        assert_eq!(at(&compact, br#"{"a":{"b":1e400},"c":!}"#), 16);
     }
 
     /// A sink that counts every field written, kept or taken back.
@@ -2523,8 +1820,8 @@ mod tests {
         for (name, backend) in backends() {
             let mut out = Fields::new();
             let got = backend(record.as_bytes(), &mut out);
-            // The JSON libraries alone say where it broke, and the parser that
-            // its root never closes.
+            // The walk alone says where it broke, and the parser that its root
+            // never closes.
             assert!(
                 matches!(
                     got,
@@ -2553,6 +1850,21 @@ mod tests {
                 });
             }
         });
+    }
+
+    #[test]
+    fn every_json_record_of_the_corpus_matches_the_reference() {
+        let mut read = 0;
+        let tags = ["json", "ndjson", "json-wide", "naughty", "json-suite"];
+        grippo_testkit::corpus::for_each_record_of(&tags, |r| {
+            for record in [r.bytes, &r.bytes[..r.bytes.len() / 2]] {
+                if record.first() == Some(&b'{') {
+                    assert_matches_reference(record);
+                    read += 1;
+                }
+            }
+        });
+        assert!(read > 1_000, "{read}");
     }
 
     /// With `GRIPPO_LINES` naming a JSON Lines file whose records each hold a
@@ -2688,9 +2000,9 @@ mod tests {
     mod precedence {
         use proptest::prelude::*;
 
-        use super::super::{MAX_DEPTH, cut_short, parse_serde, parse_sonic, reclassify};
-        use super::Ndjson;
-        use crate::sub::parser::parse::{FieldSink, Fields, ParseError, Parsed, Parser};
+        use super::super::{MAX_DEPTH, cut_short, reclassify};
+        use super::{Ndjson, walked};
+        use crate::sub::parser::parse::{Fields, ParseError, Parsed, Parser};
         use serde::Deserialize;
         use serde::de::{Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
         use std::fmt;
@@ -2859,10 +2171,6 @@ mod tests {
             root.version && root.short_message && (root.host || !host_required)
         }
 
-        /// One JSON library's walk of a record.
-        type Walker =
-            for<'a, 'o> fn(&'a [u8], &'o mut dyn FieldSink<'a>, &Ndjson) -> Result<u8, ParseError>;
-
         /// Whether `record` opens as an object the readers walk.
         fn opens(record: &[u8]) -> bool {
             let next = record.get(crate::sub::core::space::skip_space(record, 1));
@@ -2871,16 +2179,11 @@ mod tests {
 
         /// What the documented order makes of the walk alone on `record`.
         fn documented(record: &[u8], mode: Mode) -> Outcome {
-            documented_with(record, mode, parse_sonic)
-        }
-
-        /// [`documented`] on the JSON library `walk`.
-        fn documented_with(record: &[u8], mode: Mode, walk: Walker) -> Outcome {
             if !opens(record) {
                 return Outcome::NoMatch;
             }
             let gelf = mode.is_some();
-            let walked = walk(record, &mut Fields::new(), &reader(mode));
+            let walked = walked(record, &mut Fields::new(), &reader(mode));
             match (walked, brackets(record), gelf) {
                 (Ok(_), _, true) if !is_gelf(record, mode) => Outcome::NoMatch,
                 (Ok(_), _, _) => Outcome::Done,
@@ -3284,9 +2587,8 @@ mod tests {
                 })
         }
 
-        /// The readers' cut check and their read of a failed walk, on the JSON
-        /// library `walk`.
-        fn checked_with(record: &[u8], mode: Mode, walk: Walker) -> Outcome {
+        /// The readers' cut check and their read of a failed walk.
+        fn checked(record: &[u8], mode: Mode) -> Outcome {
             if !opens(record) {
                 return Outcome::NoMatch;
             }
@@ -3298,7 +2600,7 @@ mod tests {
                     Outcome::Incomplete(record.len())
                 };
             }
-            let walked = walk(record, &mut Fields::new(), &reader(mode));
+            let walked = walked(record, &mut Fields::new(), &reader(mode));
             let failed = match walked {
                 Ok(_) if gelf && !is_gelf(record, mode) => {
                     return Outcome::NoMatch;
@@ -3484,10 +2786,9 @@ mod tests {
             }
 
             /// A GELF reader's verdict on a record is what its members hold, in
-            /// each mode and on each JSON library.
+            /// each mode.
             #[test]
             fn a_gelf_host_is_read_as_documented((record, held) in gelf_record()) {
-                let walks: [(&str, Walker); 2] = [("sonic", parse_sonic), ("serde_json", parse_serde)];
                 for mode in MODES {
                     let want = held.outcome(mode);
                     prop_assert_eq!(
@@ -3498,27 +2799,15 @@ mod tests {
                         held,
                         String::from_utf8_lossy(&record)
                     );
-                    for (name, walk) in walks {
-                        prop_assert_eq!(
-                            checked_with(&record, mode, walk),
-                            held.outcome(mode),
-                            "{} {:?} {:?} on {}",
-                            name,
-                            mode,
-                            held,
-                            String::from_utf8_lossy(&record)
-                        );
-                    }
+                    prop_assert_eq!(checked(&record, mode), held.outcome(mode));
                 }
             }
 
             /// A fault, a cut or a value past the bound before or after
             /// `host` gives the class the documented order gives for what the
-            /// record holds, on each JSON library, and a rejected read
-            /// writes nothing.
+            /// record holds, and a rejected read writes nothing.
             #[test]
             fn a_damaged_gelf_record_is_read_as_documented((record, damage) in damaged_gelf()) {
-                let walks: [(&str, Walker); 2] = [("sonic", parse_sonic), ("serde_json", parse_serde)];
                 let shown = String::from_utf8_lossy(&record);
                 for mode in MODES {
                     let got = read(&record, mode);
@@ -3535,41 +2824,26 @@ mod tests {
                         ),
                         _ => {}
                     }
-                    for (name, walk) in walks {
-                        prop_assert_eq!(
-                            Class::of(&checked_with(&record, mode, walk)),
-                            damage.class(mode),
-                            "{} {:?} {:?} on {}",
-                            name,
-                            mode,
-                            damage,
-                            shown
-                        );
-                    }
+                    prop_assert_eq!(Class::of(&checked(&record, mode)), damage.class(mode));
                 }
             }
 
-            /// Near the name budget the readers match their copy here, and on
-            /// each JSON library the cut check and the read of a failed walk
-            /// give what the walk alone gives.
+            /// Near the name budget the readers match their copy here, and the
+            /// cut check and the read of a failed walk give what the walk
+            /// alone gives.
             #[test]
             fn the_cut_check_holds_near_the_name_budget(record in near_budget()) {
                 for mode in MODES {
-                    prop_assert_eq!(read(&record, mode), checked_with(&record, mode, parse_sonic));
-                }
-                let walks: [(&str, Walker); 2] = [("sonic", parse_sonic), ("serde_json", parse_serde)];
-                for (name, walk) in walks {
-                    for mode in MODES {
-                        prop_assert_eq!(
-                            checked_with(&record, mode, walk),
-                            documented_with(&record, mode, walk),
-                            "{} {:?} on {} bytes: {}",
-                            name,
-                            mode,
-                            record.len(),
-                            String::from_utf8_lossy(&record[..record.len().min(200)])
-                        );
-                    }
+                    let got = checked(&record, mode);
+                    prop_assert_eq!(&read(&record, mode), &got);
+                    prop_assert_eq!(
+                        got,
+                        documented(&record, mode),
+                        "{:?} on {} bytes: {}",
+                        mode,
+                        record.len(),
+                        String::from_utf8_lossy(&record[..record.len().min(200)])
+                    );
                 }
             }
         }

@@ -60,10 +60,6 @@ use grippo_testkit::corpus;
 #[cfg(target_os = "linux")]
 use gungraun::{LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main};
 
-/// Names the local corpus tier, which a run that sets it reads whole or not at all.
-#[cfg(target_os = "linux")]
-const LOCAL_VAR: &str = "GRIPPO_CORPUS";
-
 /// The target and group names as Gungraun prints them, the front of each arm's `bench_key`.
 #[cfg(target_os = "linux")]
 const MODULE: &str = "instr::app";
@@ -77,13 +73,12 @@ fn arms(workload: &str) -> Vec<Arm> {
     in_workload.flat_map(|(_, _, arms)| arms).collect()
 }
 
-/// Build an arm with the corpus read from `corpus_root()`, not the checkout the bench was built in.
+/// Build an arm with the corpus read from `corpus_root()`, not the checkout the bench was built in,
+/// and the committed tier alone, whose digests `sizes.rs` holds.
 #[cfg(target_os = "linux")]
 fn setup(workload: &str, name: &str) -> Case {
     corpus::set_root(&corpus_root());
-    if std::env::var_os(LOCAL_VAR).is_some() {
-        corpus::require_local();
-    }
+    corpus::committed_only();
     case(workload, &arms(workload), name)
 }
 
@@ -122,9 +117,8 @@ fn setup_w7(name: &str) -> Case {
     setup("W7", name)
 }
 
-/// The harness's config, and the local corpus tier `grippo-testkit` reads from `GRIPPO_CORPUS`.
-///
-/// The harness resolves the committed tier, with this crate's `benches/instr/fixtures` as the cargo fallback.
+/// The harness's config, with this crate's `benches/instr/fixtures` as the cargo fallback for the
+/// corpus.
 #[cfg(target_os = "linux")]
 fn config() -> LibraryBenchmarkConfig {
     let checkout = std::path::Path::new(concat!(
@@ -133,9 +127,7 @@ fn config() -> LibraryBenchmarkConfig {
     ));
     let workloads = table::workloads();
     table::check(&workloads);
-    let mut config = bench_harness::config(Allocator::glibc(), MODULE, &workloads, checkout);
-    config.pass_through_env(LOCAL_VAR);
-    config
+    bench_harness::config(Allocator::glibc(), MODULE, &workloads, checkout)
 }
 
 #[cfg(target_os = "linux")]

@@ -50,6 +50,8 @@
 mod count;
 #[path = "common/instr.rs"]
 mod instr;
+#[path = "common/pairs.rs"]
+mod pairs;
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -63,8 +65,7 @@ use grippo::grok::Grok;
 use grippo::parse::{FieldSink, FieldValue, Hint, Parser};
 use grippo::path::key_part;
 use grippo_testkit::corpus;
-use instr::{Arm, Iteration};
-use regex::bytes::Regex;
+use pairs::{Read, arm, by_regex, counted, queries};
 
 /// Corpus files with RFC 5424 lines that carry structured data.
 const SD_FILES: &[(&str, &str)] = &[
@@ -259,36 +260,6 @@ fn sd_split<'a>(line: &'a [u8], span: Range<usize>, out: &mut dyn FieldSink<'a>)
     }
 }
 
-/// The query strings `instr_logfmt` reads: the WPT URL data's and the
-/// corpus's access logs'.
-fn queries() -> Vec<Vec<u8>> {
-    let mut all = Vec::new();
-    let wpt = corpus::file_bytes("wpt-url", "url/resources/urltestdata.json");
-    let cases: serde_json::Value = serde_json::from_slice(&wpt).unwrap();
-    for case in cases.as_array().unwrap() {
-        if let Some(query) = case
-            .get("search")
-            .and_then(|s| s.as_str())
-            .and_then(|s| s.strip_prefix('?'))
-            && query.contains('=')
-        {
-            all.push(query.as_bytes().to_vec());
-        }
-    }
-    corpus::for_each_record("access", |r| {
-        let Some(at) = r.bytes.iter().position(|&b| b == b'?') else {
-            return;
-        };
-        let rest = &r.bytes[at + 1..];
-        let end = rest.iter().position(|&b| b == b' ' || b == b'"');
-        let query = &rest[..end.unwrap_or(rest.len())];
-        if query.contains(&b'=') {
-            all.push(query.to_vec());
-        }
-    });
-    all
-}
-
 /// Each pair of `query` by `form_urlencoded`, an empty name skipped.
 fn query_form<'a>(query: &'a [u8], out: &mut dyn FieldSink<'a>) {
     for (name, value) in form_urlencoded::parse(query) {
@@ -351,46 +322,12 @@ fn query_split<'a>(query: &'a [u8], out: &mut dyn FieldSink<'a>) {
     }
 }
 
-/// What `parser` writes from a line, counted.
-fn counted(parser: impl Parser + 'static) -> Box<dyn Fn(&[u8]) -> u64> {
-    Box::new(move |line| {
-        let mut out = Count::default();
-        let _ = parser.parse(line, &mut out);
-        out.0
-    })
-}
-
-/// `instr_logfmt`'s `key=value` pattern.
-const PAIR: &str = r#"([^\s=]+)=(?:"((?:[^"\\]|\\.)*)"|(\S*))"#;
-
-/// The value bytes of each pair `re` finds on `line`.
-fn by_regex(re: &Regex, line: &[u8]) -> u64 {
-    re.captures_iter(line)
-        .map(|c| c.get(2).or_else(|| c.get(3)).map_or(0, |m| m.len() as u64))
-        .sum()
-}
-
 /// What `read` writes from a line, counted.
-fn written(read: fn(&[u8], &mut Count)) -> Box<dyn Fn(&[u8]) -> u64> {
+fn written(read: fn(&[u8], &mut Count)) -> Read {
     Box::new(move |line| {
         let mut out = Count::default();
         read(line, &mut out);
         out.0
-    })
-}
-
-/// An arm reading the lines `lines` gives, one an iteration.
-fn arm(
-    name: &'static str,
-    lines: fn() -> Vec<Vec<u8>>,
-    read: impl Fn() -> Box<dyn Fn(&[u8]) -> u64> + 'static,
-) -> Arm {
-    Arm::new(name, move || {
-        let (lines, read) = (lines(), read());
-        let total: u64 = lines.iter().map(|line| read(line)).sum();
-        eprintln!("{name} reads {} lines, {total} value bytes", lines.len());
-        let iteration: Iteration = Box::new(move |i| read(&lines[i % lines.len()]));
-        iteration
     })
 }
 
@@ -466,10 +403,7 @@ fn main() -> ExitCode {
         arm("forti-body-logfmt", forti_body_lines, || {
             counted(Kv::logfmt())
         }),
-        arm("forti-regex", forti_lines, || {
-            let re = Regex::new(PAIR).unwrap();
-            Box::new(move |line| by_regex(&re, line))
-        }),
+        arm("forti-regex", forti_lines, by_regex),
     ];
     instr::run("instr_pairs", &arms)
 }

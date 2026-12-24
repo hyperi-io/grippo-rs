@@ -10,6 +10,7 @@
 //! 16 bytes of HMAC-SHA384 over the secret, so one value hashes the same on
 //! every host that shares the key.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use hmac::{Hmac, KeyInit, Mac};
@@ -125,6 +126,32 @@ pub(super) fn is_token(value: &[u8]) -> bool {
         .strip_prefix(b"[")
         .and_then(|v| v.strip_suffix(b"]"))
         .is_some_and(is_token_inner)
+}
+
+/// Stands for a token in a name [`untokened`] reads: a letter with no case, which
+/// no name holds.
+const TOKEN: char = '\u{a78f}';
+
+/// `name` with each token a scrub wrote in it as the word [`TOKEN`], so a
+/// name reads as no more of a credential once a secret in it is masked.
+pub(super) fn untokened(name: Cow<'_, str>) -> Cow<'_, str> {
+    let (mut out, mut copied, mut from) = (String::new(), 0, 0);
+    while let Some(close) = memchr::memchr(b']', &name.as_bytes()[from..]) {
+        let end = from + close + 1;
+        if let Some(open) = memchr::memrchr(b'[', &name.as_bytes()[from..end])
+            && is_token(&name.as_bytes()[from + open..end])
+        {
+            out.push_str(&name[copied..from + open]);
+            out.extend(['_', TOKEN, '_']);
+            copied = end;
+        }
+        from = end;
+    }
+    if copied == 0 {
+        return name;
+    }
+    out.push_str(&name[copied..]);
+    Cow::Owned(out)
 }
 
 impl Redactor {

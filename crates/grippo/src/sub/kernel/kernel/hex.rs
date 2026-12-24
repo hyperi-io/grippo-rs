@@ -49,15 +49,16 @@ pub fn decode(text: &[u8], out: &mut Vec<u8>, cap: usize) -> Result<(), Failure>
             reason: "an odd number of hex digits",
         });
     }
-    let len = text.len() / 2;
-    if len > cap {
-        return Err(Failure::Limit);
-    }
+    let len = (text.len() / 2).min(cap);
+    let (text, past) = text.split_at(2 * len);
     let start = out.len();
     out.resize(start + len, 0);
     let dst = &mut out[start..];
     let done = vector_steps(text, dst);
-    let result = by_table(&text[done..], &mut dst[done / 2..], done);
+    let mut result = by_table(&text[done..], &mut dst[done / 2..], done);
+    if result.is_ok() && !past.is_empty() {
+        result = Err(Failure::Limit);
+    }
     if result.is_err() {
         out.truncate(start);
     }
@@ -84,58 +85,31 @@ pub(super) fn by_table(text: &[u8], dst: &mut [u8], base: usize) -> Result<(), F
 /// Decodes whole vector steps of `text` into `dst`, half its length. Returns
 /// the digits it took: it stops at a step with a byte that isn't a digit. 0 on
 /// a CPU with no tier.
-#[cfg_attr(
-    not(any(
-        target_arch = "x86_64",
-        all(
-            target_arch = "aarch64",
-            target_endian = "little",
-            target_feature = "neon"
-        )
-    )),
-    expect(clippy::missing_const_for_fn, reason = "the vector tiers aren't const")
+#[allow(
+    clippy::missing_const_for_fn,
+    reason = "const only on a target with no vector tier"
 )]
 fn vector_steps(text: &[u8], dst: &mut [u8]) -> usize {
-    #[cfg(target_arch = "x86_64")]
-    {
-        x86::steps(text, dst)
-    }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_endian = "little",
-        target_feature = "neon"
-    ))]
-    {
-        neon::steps(text, dst)
-    }
-    #[cfg(not(any(
-        target_arch = "x86_64",
-        all(
-            target_arch = "aarch64",
-            target_endian = "little",
-            target_feature = "neon"
-        )
-    )))]
-    {
-        let _ = (text, dst);
-        0
+    cfg_select! {
+        target_arch = "x86_64" => x86::steps(text, dst),
+        all(target_arch = "aarch64", target_endian = "little", target_feature = "neon") => {
+            neon::steps(text, dst)
+        }
+        _ => {
+            let _ = (text, dst);
+            0
+        }
     }
 }
 
 /// Runs `step` over each whole `IN`-digit block of `text`, writing `IN / 2`
 /// bytes a block into `dst`. Returns the digits taken. Inlined, so `step`
 /// inlines into the vector tier's loop.
-#[cfg(any(
-    target_arch = "x86_64",
-    all(
-        target_arch = "aarch64",
-        target_endian = "little",
-        target_feature = "neon"
-    )
-))]
 #[allow(
     clippy::inline_always,
-    reason = "a step can inline only into a caller that has its target features"
+    dead_code,
+    reason = "a step can inline only into a caller that has its target features, and a target with \
+              no tier has none"
 )]
 #[inline(always)]
 fn blocks<const IN: usize, const OUT: usize>(
@@ -160,14 +134,14 @@ pub(super) mod x86 {
     use std::arch::x86_64::{
         __m128i, __m256i, _mm_add_epi8, _mm_and_si128, _mm_cmpeq_epi8, _mm_maddubs_epi16,
         _mm_min_epu8, _mm_movemask_epi8, _mm_or_si128, _mm_packus_epi16, _mm_set1_epi8,
-        _mm_set1_epi16, _mm_storeu_si128, _mm_sub_epi8, _mm256_add_epi8, _mm256_and_si256,
-        _mm256_cmpeq_epi8, _mm256_maddubs_epi16, _mm256_min_epu8, _mm256_movemask_epi8,
-        _mm256_or_si256, _mm256_packus_epi16, _mm256_permute4x64_epi64, _mm256_set1_epi8,
-        _mm256_set1_epi16, _mm256_storeu_si256, _mm256_sub_epi8,
+        _mm_set1_epi16, _mm_sub_epi8, _mm256_add_epi8, _mm256_and_si256, _mm256_cmpeq_epi8,
+        _mm256_maddubs_epi16, _mm256_min_epu8, _mm256_movemask_epi8, _mm256_or_si256,
+        _mm256_packus_epi16, _mm256_permute4x64_epi64, _mm256_set1_epi8, _mm256_set1_epi16,
+        _mm256_sub_epi8,
     };
 
     use super::blocks;
-    use crate::sub::kernel::kernel::x86::{load16, load32};
+    use crate::sub::kernel::kernel::x86::{load16, load32, store16, store32};
 
     /// The AVX2 or SSSE3 steps, whichever this CPU has.
     #[allow(
@@ -269,53 +243,6 @@ pub(super) mod x86 {
             true
         })
     }
-
-    #[allow(
-        unsafe_code,
-        reason = "an unaligned vector store has no safe form that compiles to one store"
-    )]
-    #[inline]
-    #[target_feature(enable = "sse2")]
-    fn store16(dst: &mut [u8; 16], bytes: __m128i) {
-        // SAFETY: `dst` is 16 writable bytes, and this store needs no
-        // alignment.
-        unsafe { _mm_storeu_si128(std::ptr::from_mut(dst).cast(), bytes) }
-    }
-
-    #[allow(
-        unsafe_code,
-        reason = "an unaligned vector store has no safe form that compiles to one store"
-    )]
-    #[inline]
-    #[target_feature(enable = "avx")]
-    fn store32(dst: &mut [u8; 32], bytes: __m256i) {
-        // SAFETY: `dst` is 32 writable bytes, and this store needs no
-        // alignment.
-        unsafe { _mm256_storeu_si256(std::ptr::from_mut(dst).cast(), bytes) }
-    }
-
-    /// One tier's steps, for the tests.
-    #[cfg(test)]
-    pub(in crate::sub::kernel::kernel) type Tier = fn(&[u8], &mut [u8]) -> usize;
-
-    /// Each vector tier this CPU can run, by name, for the tests.
-    #[cfg(test)]
-    #[allow(
-        unsafe_code,
-        reason = "a #[target_feature] function is called only after its feature is detected"
-    )]
-    pub(in crate::sub::kernel::kernel) fn tiers() -> Vec<(&'static str, Tier)> {
-        let mut tiers: Vec<(&'static str, Tier)> = Vec::new();
-        if is_x86_feature_detected!("avx2") {
-            // SAFETY: this CPU has AVX2, by the check on the line above.
-            tiers.push(("avx2", |t, d| unsafe { avx2(t, d) }));
-        }
-        if is_x86_feature_detected!("ssse3") {
-            // SAFETY: this CPU has SSSE3, by the check on the line above.
-            tiers.push(("ssse3", |t, d| unsafe { ssse3(t, d) }));
-        }
-        tiers
-    }
 }
 
 /// The same steps on aarch64, where NEON is part of the base instruction set.
@@ -395,15 +322,5 @@ pub(super) mod neon {
         // SAFETY: `dst` is 16 writable bytes, and this store needs no
         // alignment.
         unsafe { vst1q_u8(dst.as_mut_ptr(), bytes) }
-    }
-
-    /// One tier's steps, for the tests.
-    #[cfg(test)]
-    pub(in crate::sub::kernel::kernel) type Tier = fn(&[u8], &mut [u8]) -> usize;
-
-    /// The vector tier, by name, for the tests.
-    #[cfg(test)]
-    pub(in crate::sub::kernel::kernel) fn tiers() -> Vec<(&'static str, Tier)> {
-        vec![("neon", steps)]
     }
 }

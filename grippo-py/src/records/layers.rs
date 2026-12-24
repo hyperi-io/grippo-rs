@@ -9,44 +9,23 @@
 //! `grippo.record`: `Line`, a text line read as the record `{"message": line}`,
 //! and `LayerPlan`, the layers a chain names read as one record.
 
-use grippo::json::number_form;
-use grippo::record::{
-    Kind, LayerCache, LayerPlan as RustPlan, Line as RustLine, MAX_LAYERS, Miss, Record,
-};
+use grippo::record::{LayerCache, LayerPlan as RustPlan, Line as RustLine, MAX_LAYERS};
 use pyo3::exceptions::PyValueError;
-use pyo3::types::{PyAnyMethods, PyModule, PyModuleMethods, PyString};
+use pyo3::types::{PyAnyMethods, PyModule, PyModuleMethods};
 use pyo3::{Bound, PyAny, PyResult, pyclass, pymethods};
 
+use crate::arguments::{not_one_str, read_each};
 use crate::errors::guarded;
 use crate::expr::json_bytes;
 use crate::formats::{Formats, with_formats};
 use crate::gil::detached_over;
-use crate::paths::{Fault, Read, into_found, keys};
+use crate::paths::{Fault, Read, into_found, keys, read_at};
 
 /// Add `Line` and `LayerPlan` to the module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Line>()?;
     m.add_class::<LayerPlan>()?;
     m.add("RECORD_MAX_LAYERS", MAX_LAYERS)
-}
-
-/// What the record `record` holds at the path `segments`, one key a step.
-fn read_at<'a, R: Record<'a>>(record: R, segments: &[String]) -> Result<Read, Fault> {
-    let at = match record.find(segments) {
-        Ok(at) => at,
-        Err(Miss::MissingRoot | Miss::MissingField | Miss::WrongParentType) => {
-            return Ok(Read::Missing);
-        }
-        Err(_) => return Err(Fault::Malformed),
-    };
-    let text = || record.text(at).map_err(|_| Fault::Malformed);
-    match record.kind(at).map_err(|_| Fault::Malformed)? {
-        Kind::Null => Ok(Read::Null),
-        Kind::List | Kind::Map => Ok(Read::Composite),
-        Kind::Str | Kind::Bool => Ok(Read::Text(text()?.into_owned())),
-        Kind::Number => Ok(Read::Number(number_form(&text()?).into_owned())),
-        _ => Err(Fault::Kind),
-    }
 }
 
 fn unreadable(fault: &Fault) -> pyo3::PyErr {
@@ -221,17 +200,9 @@ impl LayerPlan {
     ) -> PyResult<Vec<Bound<'py, PyAny>>> {
         guarded(|| {
             let py = record.py();
-            // One `str` would read as its characters, each a path.
-            if paths.is_instance_of::<PyString>() {
-                return Err(pyo3::exceptions::PyTypeError::new_err(
-                    "paths is a sequence of key sequences, not one str",
-                ));
-            }
+            not_one_str(paths, "paths is a sequence of key sequences, not one str")?;
             let bytes = json_bytes(record)?;
-            let mut held: Vec<Vec<String>> = Vec::new();
-            for path in paths.try_iter()? {
-                held.push(keys(&path?)?);
-            }
+            let held = read_each(paths.try_iter()?, |path| keys(&path))?;
             let found = detached_over(py, bytes.len(), || self.read_paths(&bytes, &held, checked))
                 .map_err(|f| unreadable(&f))?;
             found.into_iter().map(|read| into_found(py, read)).collect()

@@ -26,11 +26,14 @@
 mod digits;
 #[path = "common/instr.rs"]
 mod instr;
+#[path = "common/numbers.rs"]
+mod numbers;
 
 use std::hint::black_box;
 use std::process::ExitCode;
 
 use instr::{Arm, Iteration};
+use numbers::numbers;
 
 /// The lengths the arms read.
 const LENGTHS: [usize; 8] = [1, 2, 3, 4, 8, 13, 18, 19];
@@ -38,29 +41,11 @@ const LENGTHS: [usize; 8] = [1, 2, 3, 4, 8, 13, 18, 19];
 /// The lengths of a Content-Length value the arms read.
 const SHORT: [usize; 4] = [1, 2, 3, 4];
 
-/// 256 numbers of `len` digits with no leading zero, from a fixed generator.
-fn numbers(len: usize) -> Vec<String> {
-    let mut state = 0x9E37_79B9_7F4A_7C15_u64 ^ len as u64;
-    (0..256)
-        .map(|_| {
-            (0..len)
-                .map(|at| {
-                    state = state
-                        .wrapping_mul(6_364_136_223_846_793_005)
-                        .wrapping_add(1_442_695_040_888_963_407);
-                    let r = u8::try_from((state >> 33) % 10).unwrap();
-                    char::from(b'0' + if at == 0 { 1 + r % 9 } else { r })
-                })
-                .collect()
-        })
-        .collect()
-}
-
-/// An arm that reads each of `numbers(len)` in turn with `read`, after holding
+/// An arm that reads each of 256 numbers in turn with `read`, after holding
 /// `read` to the standard library's answer on all of them.
 fn arm(name: String, len: usize, read: fn(&str) -> u64) -> Arm {
     Arm::new(name, move || -> Iteration {
-        let texts = numbers(len);
+        let texts = numbers(256, len);
         for text in &texts {
             assert_eq!(read(text), text.parse::<u64>().unwrap(), "{text}");
         }
@@ -96,7 +81,7 @@ fn http_standard(text: &str) -> u64 {
 
 fn main() -> ExitCode {
     let mut arms = vec![Arm::new("floor", || -> Iteration {
-        let texts = numbers(4);
+        let texts = numbers(256, 4);
         Box::new(move |i| black_box(&texts[i % texts.len()]).len() as u64)
     })];
     for len in LENGTHS {

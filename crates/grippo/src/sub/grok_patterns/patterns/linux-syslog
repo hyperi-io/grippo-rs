@@ -5,7 +5,8 @@ SYSLOG5424PRI <%{NONNEGINT:syslog5424_pri}>
 # RFC 5424 section 6.3: SD-ELEMENTs are `[id name="value" ...]` where a value escapes `"`, `\` and `]` with a backslash.
 SYSLOG5424SD (?:\[[^\s="\]]+(?: [^\s="\]]+="(?:[^"\\]|\\.)*")*\])+
 SYSLOG5424BASE %{SYSLOG5424PRI}(?<syslog5424_ver>[1-9][0-9]{0,2}) +(?:%{TIMESTAMP_ISO8601:syslog5424_ts}|-) +(?<syslog5424_host>[!-~]{1,255}) +(?:-|(?<syslog5424_app>[!-~]{1,48})) +(?:-|(?<syslog5424_proc>[!-~]{1,128})) +(?:-|(?<syslog5424_msgid>[!-~]{1,32})) +(?:%{SYSLOG5424SD:syslog5424_sd}|-)
-SYSLOG5424LINE %{SYSLOG5424BASE} +%{GREEDYDATA:syslog5424_msg}
+# RFC 5424 section 6: one space, then the message with any spaces it starts with, or neither.
+SYSLOG5424LINE %{SYSLOG5424BASE}(?: %{GREEDYDATA:syslog5424_msg})?
 
 # RFC 3164 section 4: timestamp, optional kernel facility.priority, host, then an optional TAG.
 SYSLOGBASE2 (?:%{SYSLOGTIMESTAMP:timestamp}|%{TIMESTAMP_ISO8601:timestamp8601}) (?:%{SYSLOGFACILITY} )?%{SYSLOGHOST:logsource}(?: %{SYSLOGPROG}:)?

@@ -38,8 +38,9 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::ops::Range;
 
-use crate::sub::core::escape::{Spelling, push_quoted};
-use crate::sub::core::space::{json_space as is_space, skip_space as space};
+use crate::sub::core::escape::{Spelling, backslash_run, push_quoted};
+use crate::sub::core::path::unescaped;
+use crate::sub::core::space::{json_space as is_space, scalar_byte, skip_space as space};
 
 use crate::sub::core::lease::{Lease, Scratch};
 use crate::sub::kernel::kernel::quoted;
@@ -49,8 +50,8 @@ use memchr::{memchr, memrchr};
 use thiserror::Error;
 
 use super::paths::{
-    Kind, Malformed, Raw, checked, close, kind_of, quote_at, scalar_end, string_end, unescape,
-    valid, value_end,
+    Kind, Malformed, Raw, checked, close, kind_of, quote_at, root_end, scalar_end, string_end,
+    unescape, valid, value_end,
 };
 
 /// Why a record can't be indexed, or an edit can't be made.
@@ -79,19 +80,15 @@ pub enum KeyError {
     Tail,
 }
 
-/// Where one member lies in the record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Span {
     /// The key's opening quote.
     key: usize,
     /// Just past the key's closing quote.
     key_end: usize,
-    /// The value's first byte.
     value: usize,
-    /// Just past the value.
     end: usize,
     kind: Kind,
-    /// The key holds a backslash.
     escaped: bool,
 }
 
@@ -484,10 +481,8 @@ impl<'a> Members<'_, 'a> {
         for &span in self.spans {
             let raw = span.raw_key(self.json);
             taken.insert(if span.escaped {
-                let mut decoded = Vec::with_capacity(raw.len());
                 // The read checked the escapes, so this can't fail.
-                let _ = unescape(raw, |part| decoded.extend_from_slice(part));
-                Cow::Owned(decoded)
+                Cow::Owned(unescaped(raw).unwrap_or_default())
             } else {
                 Cow::Borrowed(raw)
             });
@@ -538,11 +533,9 @@ impl<'a> Member<'a> {
         if !self.span.escaped {
             return String::from_utf8_lossy(raw);
         }
-        let mut decoded = Vec::with_capacity(raw.len());
         // The read checked the escapes, so this can't fail.
-        let _ = unescape(raw, |part| decoded.extend_from_slice(part));
         Cow::Owned(
-            String::from_utf8(decoded)
+            String::from_utf8(unescaped(raw).unwrap_or_default())
                 .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
         )
     }
@@ -662,17 +655,12 @@ impl<'v> Text<'v> {
         ) {
             (false, held_escaped) => decodes_to(held_inner, held_escaped, inner),
             (true, false) => decodes_to(inner, true, held_inner),
-            (true, true) => {
-                let mut decoded = Vec::with_capacity(inner.len());
-                unescape(inner, |part| decoded.extend_from_slice(part)).is_ok()
-                    && decodes_to(held_inner, true, &decoded)
-            }
+            (true, true) => unescaped(inner).is_ok_and(|text| decodes_to(held_inner, true, &text)),
         }
     }
 }
 
 impl<'v> From<Raw<'v>> for Text<'v> {
-    /// A value found in a record, written as it was spelled there.
     fn from(raw: Raw<'v>) -> Self {
         Self {
             text: raw.text(),
@@ -845,7 +833,7 @@ fn member(json: &[u8], at: usize) -> Result<Span, KeyError> {
     reason = "the read has one call site per member, so inlining drops a call frame per key"
 )]
 #[inline(always)]
-fn key_end(json: &[u8], at: usize) -> Result<(usize, bool), Malformed> {
+pub(super) fn key_end(json: &[u8], at: usize) -> Result<(usize, bool), Malformed> {
     let inner = json.get(at + 1..).ok_or(Malformed)?;
     if let Some(len) = quoted::stop_or_control(inner)
         && inner[len] == b'"'
@@ -875,11 +863,7 @@ fn key_ok(raw: &[u8], escaped: bool, part: impl FnMut(&[u8])) -> Result<(), Malf
     } else if raw.iter().any(|&b| b < 0x20) {
         return Err(Malformed);
     }
-    if raw.is_ascii() || std::str::from_utf8(raw).is_ok() {
-        Ok(())
-    } else {
-        Err(Malformed)
-    }
+    quoted::text(raw).map(|_| ()).ok_or(Malformed)
 }
 
 /// Whether a string's text between its quotes decodes to `want`, compared as
@@ -902,7 +886,7 @@ fn decodes_to(raw: &[u8], escaped: bool, want: &[u8]) -> bool {
 }
 
 /// Whether the quoted string `raw` decodes to `want`.
-fn string_is(raw: &[u8], want: &[u8]) -> bool {
+pub(crate) fn string_is(raw: &[u8], want: &[u8]) -> bool {
     let Some(inner) = raw.get(1..raw.len().saturating_sub(1)) else {
         return false;
     };
@@ -931,7 +915,8 @@ fn push_key(out: &mut Vec<u8>, kept: &mut bool, name: &str) {
 fn tail(json: &[u8], names: &[&str], spans: &mut Vec<Span>) -> Option<(usize, bool)> {
     spans.clear();
     let close = space_back(json, json.len()).checked_sub(1)?;
-    if json[close] != b'}' {
+    // The names seen are the bits of a word, and a tail read of more gains nothing.
+    if json[close] != b'}' || names.is_empty() || names.len() > 64 {
         return None;
     }
     let wanted = names
@@ -939,25 +924,19 @@ fn tail(json: &[u8], names: &[&str], spans: &mut Vec<Span>) -> Option<(usize, bo
         .enumerate()
         .filter(|(i, name)| !names[..*i].contains(name))
         .count();
-    if wanted == 0 {
-        return None;
-    }
-    let mut seen = 0;
+    let mut seen = 0_u64;
     let mut end = space_back(json, close);
     if json.get(end.checked_sub(1)?) == Some(&b'{') {
         return opened(json, end - 1, close, spans);
     }
     loop {
         let span = member_back(json, end)?;
-        let name = names.iter().find(|name| span.named(json, name))?;
-        if !spans.iter().any(|earlier| earlier.named(json, name)) {
-            seen += 1;
-        }
+        seen |= 1 << names.iter().position(|name| span.named(json, name))?;
         spans.push(span);
         let before = space_back(json, span.key).checked_sub(1)?;
         match json[before] {
             b'{' => return opened(json, before, close, spans),
-            b',' if seen == wanted => {
+            b',' if seen.count_ones() as usize == wanted => {
                 spans.reverse();
                 return Some((close, false));
             }
@@ -977,19 +956,14 @@ fn opened(json: &[u8], open: usize, close: usize, spans: &mut [Span]) -> Option<
     Some((close, true))
 }
 
-/// Whether `b` can be part of a number or a literal.
-const fn is_scalar(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')
-}
-
 /// The member whose value, a string, number or literal, ends just before
 /// `end`, read from the end. Its key and value are checked in full.
 fn member_back(json: &[u8], end: usize) -> Option<Span> {
     let last = *json.get(end.checked_sub(1)?)?;
     let value = if last == b'"' {
         string_back(json, end - 1)?
-    } else if is_scalar(last) {
-        json[..end].iter().rposition(|&b| !is_scalar(b))? + 1
+    } else if scalar_byte(last) {
+        json[..end].iter().rposition(|&b| !scalar_byte(b))? + 1
     } else {
         return None;
     };
@@ -1019,19 +993,10 @@ fn member_back(json: &[u8], end: usize) -> Option<Span> {
 /// The opening quote of the string whose closing quote is at `quote`, proved
 /// by reading forward from it to that same closing quote.
 fn string_back(json: &[u8], quote: usize) -> Option<usize> {
-    let mut at = quote;
-    let open = loop {
-        let candidate = memrchr(b'"', &json[..at])?;
-        let slashes = json[..candidate]
-            .iter()
-            .rev()
-            .take_while(|&&b| b == b'\\')
-            .count();
-        if slashes % 2 == 0 {
-            break candidate;
-        }
-        at = candidate;
-    };
+    let mut open = memrchr(b'"', &json[..quote])?;
+    while backslash_run(&json[..open]) % 2 == 1 {
+        open = memrchr(b'"', &json[..open])?;
+    }
     (string_end(json, open + 1).ok()?.0 == quote).then_some(open)
 }
 
@@ -1055,7 +1020,6 @@ struct Seen {
     decoded: bool,
 }
 
-/// The scratch of [`repeated_key`].
 #[derive(Default)]
 struct Repeats {
     /// Each open container: its opening offset, which names an object's keys
@@ -1187,7 +1151,18 @@ pub fn repeated_key(json: &[u8]) -> Result<Option<RepeatedKey>, KeyError> {
             open.pop();
             at += 1;
         } else {
-            at = value_end(json, at, kind).map_err(|_| bad(at))?;
+            let end = match value_end(json, at, kind) {
+                Ok(end) => end,
+                // A record that is one number or literal ends with the input.
+                Err(_) if open.is_empty() => root_end(json, at, kind).map_err(|_| bad(at))?,
+                Err(_) => return Err(bad(at)),
+            };
+            if matches!(kind, Kind::Bool | Kind::Null)
+                && !matches!(&json[at..end], b"true" | b"false" | b"null")
+            {
+                return Err(bad(at));
+            }
+            at = end;
         }
         // Past a value: close every container that ends here.
         loop {

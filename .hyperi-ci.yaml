@@ -80,7 +80,6 @@ build:
 bench:
   version: 1
   fixtures: crates/grippo-bench/benches/instr/fixtures
-  control_arm: control
   sources:
     - kind: gungraun
       name: instr
@@ -88,3 +87,5 @@ bench:
       target: instr
 release:
   enabled: true
+  names:
+    0.5.11: einstein-rule

@@ -15,8 +15,8 @@ use jiff::tz::{Offset, TimeZone};
 use proptest::prelude::{ProptestConfig, Strategy, TestCaseError, prop, prop_oneof, proptest};
 
 use super::{
-    Clock, JavaPattern, MAX_READINGS, Node, Tok, Year, ZoneRead, ZoneText, Zulu, civil, number,
-    text_zone, tree, year_digits,
+    Clock, JavaPattern, MAX_READINGS, Node, Tok, Year, ZoneRead, ZoneText, Zulu, civil, noon_side,
+    number, text_zone, tree, year_digits,
 };
 use crate::sub::field::time::{
     FormatError, RangeError, Stamp, TextZone, TimeDefaults, TimeError, TimeFormat, num,
@@ -42,6 +42,8 @@ enum Piece {
         max: usize,
     },
     Nanos,
+    /// `N`: nanoseconds since midnight.
+    DayNanos,
     /// `k`: 1 to 24, which jiff has no directive for.
     ClockHour,
     /// `G`: `AD` or `BC`.
@@ -173,6 +175,36 @@ impl Reading {
                             i16::try_from(n + 2000).map_err(|_| TimeError::Shape("a year"))?;
                         tm.set_year(Some(year)).map_err(TimeError::read)?;
                         used
+                    }
+                    Piece::DayNanos => {
+                        let n = run(rest, 0).min(18);
+                        if n == 0 {
+                            return Err(TimeError::Shape("a timestamp in the Java pattern"));
+                        }
+                        let of_day = jiff::SignedDuration::from_nanos(num(&rest[..n]));
+                        let time = jiff::civil::Time::midnight()
+                            .checked_add(of_day)
+                            .map_err(|_| TimeError::Range(RangeError::Hour))?;
+                        // An hour read beside an `a` is on its side of noon.
+                        let read = match (hour_of_day, tm.meridiem()) {
+                            (None, Some(m)) => tm.hour().map(|hour| noon_side(m, hour)),
+                            _ => tm.hour(),
+                        };
+                        let differs = read.is_some_and(|h| h != time.hour())
+                            || tm.minute().is_some_and(|m| m != time.minute())
+                            || tm.second().is_some_and(|s| s != time.second())
+                            || tm
+                                .subsec_nanosecond()
+                                .is_some_and(|ns| ns != time.subsec_nanosecond());
+                        if differs {
+                            return Err(TimeError::Shape("a timestamp in the Java pattern"));
+                        }
+                        // Without the `AM` or `PM` jiff gives a time.
+                        let mut part = BrokenDownTime::from(time);
+                        part.set_meridiem(None);
+                        merge(&mut tm, &part).map_err(TimeError::read)?;
+                        hour_of_day = Some(time.hour());
+                        n
                     }
                     Piece::Nanos => {
                         let n = run(rest, 0).min(9);
@@ -315,7 +347,8 @@ fn lower(toks: &[Tok]) -> Result<Reading, String> {
             } else {
                 Piece::Skip { min: n, max: n }
             }),
-            ('n' | 'N', _) => Some(Piece::Nanos),
+            ('n', _) => Some(Piece::Nanos),
+            ('N', _) => Some(Piece::DayNanos),
             ('y' | 'u' | 'Y', 2) => Some(Piece::Year2),
             ('y' | 'u', _) => Some(Piece::Year),
             ('H', 1 | 2) if meridiem => Some(Piece::HourOfDay),
@@ -354,8 +387,9 @@ fn lower(toks: &[Tok]) -> Result<Reading, String> {
     if !fmt.is_empty() {
         pieces.push(Piece::Strtime(fmt));
     }
-    let hour = has(&['H', 'k', 'h']);
-    let (minute, second, fraction) = (has(&['m']), has(&['s']), has(&['S', 'n', 'N']));
+    let hour = has(&['H', 'k', 'h', 'N']);
+    let (minute, second) = (has(&['m', 'N']), has(&['s', 'N']));
+    let fraction = has(&['S', 'n']);
     let gap = hour && (second || fraction) && !(minute && second);
     let clock = if gap || (has(&['h']) && !meridiem) {
         Clock::Dropped
@@ -410,6 +444,7 @@ const PIECES: Pieces = &[
     ("SSS", &["123", "5", "1234567890"]),
     ("S", &["7"]),
     ("n", &["9196243", "x"]),
+    ("N", &["3600000000005", "86400000000000", "7"]),
     ("XXX", &["+11:00", "Z", "-0530", "+19:00"]),
     ("X", &["Z", "+05"]),
     ("xx", &["+1100", "Z"]),

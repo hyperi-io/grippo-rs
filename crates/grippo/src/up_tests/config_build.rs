@@ -1103,6 +1103,57 @@ fn a_replaced_parser_keeps_its_place_among_the_candidates() {
     }
 }
 
+/// `hec` and `beats` join `auto` where a plan's `candidates` lists them, and
+/// neither registering one again nor giving it settings does that.
+#[cfg(all(
+    feature = "format-hec",
+    feature = "format-beats",
+    feature = "format-ndjson"
+))]
+#[test]
+fn an_opt_in_format_stays_out_of_auto_until_it_is_listed() {
+    let mut formats = Formats::stock();
+    let auto = formats.candidates().len();
+    for name in ["hec", "beats"] {
+        let held = formats.resolve(name, None).unwrap();
+        formats.register(held).unwrap();
+    }
+    assert_eq!(formats.candidates().len(), auto);
+
+    let formats = Formats::stock();
+    let lenient = json!({ "lenient": true });
+    let mut config = ParseConfig::from_chain("auto").unwrap();
+    config.settings.insert("hec".into(), lenient.clone());
+    let err = ParsePlan::compile(&config, &formats).unwrap_err();
+    assert!(
+        matches!(&err, PlanError::StraySettings { key } if key == "hec"),
+        "{err:?}"
+    );
+    // A lenient parser takes any object with an `event`, so `auto` can't pick it.
+    config.candidates = Some(vec!["hec".into(), "ndjson".into()]);
+    let err = ParsePlan::compile(&config, &formats).unwrap_err();
+    assert!(
+        matches!(&err, PlanError::Undetectable { name } if name == "hec"),
+        "{err:?}"
+    );
+    config.settings.clear();
+    let listed = ParsePlan::compile(&config, &formats).unwrap();
+    let record = br#"{"event":"x","host":"h"}"#;
+    assert_eq!(
+        listed.parse(record, &mut Fields::new()).format(),
+        Some("hec")
+    );
+
+    // A hop that names it with settings leaves the values below to the rest.
+    let mut config = ParseConfig::from_chain(r#"hec > field("inner"):auto"#).unwrap();
+    config.chain[0].settings.insert("hec".into(), lenient);
+    let plan = ParsePlan::compile(&config, &formats).unwrap();
+    let nested = br#"{"event":{"inner":"{\"event\":\"x\",\"channel\":\"c\"}"}}"#;
+    let mut out = Fields::new();
+    plan.parse(nested, &mut out);
+    assert!(out.get("ndjson.channel").is_some(), "{out:?}");
+}
+
 /// One parser object a registry gives under two names is one candidate, under
 /// the name the config built it with.
 #[cfg(feature = "format-cef")]

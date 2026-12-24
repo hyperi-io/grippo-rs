@@ -44,10 +44,10 @@ glued = ["-p", "--password="]
 
 [[rules]]
 id = "grippo-sqlcmd-password-flag"
-description = "The password sqlcmd and bcp take after -P, where -p prints statistics. https://learn.microsoft.com/en-us/sql/tools/sqlcmd/sqlcmd-utility"
+description = "The password sqlcmd and bcp take after -P, where -p prints statistics, and the new one sqlcmd takes after -z or -Z. https://learn.microsoft.com/en-us/sql/tools/sqlcmd/sqlcmd-utility"
 keywords = ["sqlcmd", "bcp"]
 
 [rules.command]
 programs = ["sqlcmd", "bcp"]
-glued = ["-P"]
-next = ["-P"]
+glued = ["-P", "-z", "-Z"]
+next = ["-P", "-z", "-Z"]

@@ -395,48 +395,58 @@ pub fn as_to_json(value: Value) -> Value {
     value
 }
 
-/// The local names of the children of the element at `path`, the document's
-/// top level when empty, with how often each occurs, in first-seen order.
-fn children(doc: &str, path: &[String]) -> Vec<(String, usize)> {
-    let (mut reader, mut open, mut counts) = (Reader::from_str(doc), Vec::new(), Vec::new());
-    while let Ok(event) = reader.read_event() {
-        let (Event::Start(start) | Event::Empty(start)) = &event else {
-            match event {
-                Event::End(_) => drop(open.pop()),
-                Event::Eof => break,
-                _ => {}
-            }
-            continue;
-        };
-        let name = start.local_name().as_ref().to_owned();
-        if open == path {
-            match counts.iter_mut().find(|(seen, _)| *seen == name) {
-                Some((_, n)) => *n += 1,
-                None => counts.push((name.clone(), 1)),
+/// The one of `names` that opens first under the element at `path`, which the tree's
+/// sorted keys don't tell.
+fn first_open<'n>(doc: &str, path: &[String], names: &[&'n String]) -> Option<&'n String> {
+    let (mut reader, mut open) = (Reader::from_str(doc), Vec::new());
+    loop {
+        let event = reader.read_event().ok()?;
+        if let Event::Start(start) | Event::Empty(start) = &event {
+            let name = start.local_name();
+            if open == path
+                && let Some(found) = names.iter().find(|n| n.as_str() == name.as_ref())
+            {
+                return Some(found);
             }
         }
-        if matches!(event, Event::Start(_)) {
-            open.push(name);
+        match event {
+            Event::Start(start) => open.push(start.local_name().as_ref().to_owned()),
+            Event::End(_) => drop(open.pop()),
+            Event::Eof => return None,
+            _ => {}
         }
     }
-    counts
 }
 
-/// The path of the record elements `RecordSpec::Auto` picks: the children of
-/// the first element down the spine with a repeated child name. `None` is the
-/// whole document.
-fn record_path(doc: &str) -> Option<Vec<String>> {
-    let mut path = vec![children(doc, &[]).into_iter().next()?.0];
+/// The path of the record elements `RecordSpec::Auto` picks, read off the document's
+/// `tree`: the children of the first element down the spine with a repeated child name.
+/// `None` is the whole document.
+fn record_path(doc: &str, tree: &Value) -> Option<Vec<String>> {
+    let (name, mut at) = tree.as_object()?.iter().next()?;
+    let mut path = vec![name.clone()];
     loop {
-        let counts = children(doc, &path);
-        let (name, n) = counts.iter().rev().max_by_key(|(_, n)| *n)?;
-        path.push(name.clone());
-        if *n >= 2 {
+        let children: Vec<(&String, &Value)> = at
+            .as_object()?
+            .iter()
+            .filter(|(name, _)| !name.starts_with(['@', '#']))
+            .collect();
+        let times = |value: &Value| value.as_array().map_or(1, Vec::len);
+        let most = children.iter().map(|(_, v)| times(v)).max()?;
+        if most >= 2 {
+            let tied = children.iter().filter(|(_, v)| times(v) == most);
+            let tied: Vec<&String> = tied.map(|(name, _)| *name).collect();
+            let name = match tied[..] {
+                [one] => one,
+                _ => first_open(doc, &path, &tied)?,
+            };
+            path.push(name.clone());
             return Some(path);
         }
-        if counts.len() > 1 {
+        let [(name, child)] = children[..] else {
             return None;
-        }
+        };
+        path.push(name.clone());
+        at = child;
     }
 }
 
@@ -446,7 +456,7 @@ fn record_path(doc: &str) -> Option<Vec<String>> {
 pub fn records_by_hand(input: &[u8]) -> Vec<String> {
     let doc = String::from_utf8_lossy(input);
     let mut at = Value::Object(tree::<Value>(&doc));
-    let records = match record_path(&doc) {
+    let records = match record_path(&doc, &at) {
         Some(path) => {
             for name in &path {
                 at = at[name].take();

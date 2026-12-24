@@ -18,6 +18,7 @@ import threading
 import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Callable, Iterator
+from types import MappingProxyType
 
 import grippo
 import pytest
@@ -396,8 +397,10 @@ def test_a_config_serde_or_check_rejects_is_a_value_error(
 
 @pytest.mark.parametrize("config", [3, "auto", ["record"], b"{}"])
 def test_a_config_that_is_no_mapping_is_a_type_error(config: object) -> None:
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="an XmlConfig, a Mapping or None"):
         xml.XmlConfig(config)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="keys are str"):
+        xml.XmlConfig({1: "a"})  # type: ignore[dict-item]
 
 
 @pytest.mark.parametrize("doc", [3, None, ["<a/>"], bytearray(b"<a/>")])
@@ -549,8 +552,12 @@ def test_a_path_set_binds_prefixes_to_namespaces() -> None:
         ["a.p:b", "a.q:b", "a.b"], prefixes={"p": "urn:p", "q": "urn:q"}
     )
     assert paths.read(doc) == ["one", "two", "one"]
+    held = xml.XmlPathSet(["a.p:b"], prefixes=MappingProxyType({"p": "urn:p"}))
+    assert held.read(doc) == ["one"]
     with pytest.raises(ValueError, match="prefix"):
         xml.XmlPathSet(["a.z:b"], prefixes={"p": "urn:p"})
+    with pytest.raises(TypeError, match="str"):
+        xml.XmlPathSet(456, prefixes={1: "urn:p"})
 
 
 @pytest.mark.parametrize(

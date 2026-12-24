@@ -9,27 +9,27 @@
 
 """Check a bench run against the frozen list of rows in docs/data/bench-rows.tsv.
 
-The list has one line a row: its suite (`table` for success_table.py, `how_fast`
+The list has one line a row: its suite (`table` for speed_gate.py, `how_fast`
 for how_fast.py, `py` for grippo-py/benches/how_fast.py), bench and arm, the cargo
 features, the files its input comes from with their sha256, the figures a run
 must fill (`name=value` where the figure must hold that value), and for a Python
 row the digest of grippo's answers.
 
-    scripts/bench_rows.py check success-table/table.tsv how-fast.tsv py.tsv
-    scripts/bench_rows.py check --suite table --only instr_csv success-table/table.tsv
+    scripts/bench_rows.py check how-fast.tsv py.tsv
     hyperi-ai remote run -- python3 scripts/bench_rows.py freeze \\
         --how-fast docs/data/how-fast.tsv --py py.tsv > bench-rows.tsv
 
 `check` fails on a listed row the run lacks, a figure a row lacks, an answer or
 an input whose digest moved, features that moved and a row the list doesn't have.
-Run it in the tree that was measured, because it hashes the inputs there. Every
-suite the list holds needs a run, unless `--suite` names fewer. `--only` holds a
-partial run to its benches.
+Given both runs, it also fails on a page or chart that shows other figures.
+Run it in the tree that was measured, because it hashes the inputs there. It holds
+the two how_fast.py runs to the list, and speed_gate.py holds its own.
 
 `freeze` builds and lists every Rust arm, so it runs where the benches build, and
 takes the how_fast and Python rows from a run of each. Freeze again after a
 deliberate change to a bench or its input, and read the diff. grippo-py's harness
-takes `--rows ''` to give the new answers.
+takes `--rows ''` to give the new answers. `freeze --only instr_new` builds the
+`table` benches it names and keeps every other row as the list has it.
 """
 
 import argparse
@@ -37,9 +37,11 @@ import csv
 import dataclasses
 import functools
 import hashlib
+import math
 import re
 import sys
 import tomllib
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TextIO
@@ -281,18 +283,24 @@ def read_run(path: Path) -> tuple[str, Rows]:
     with path.open(encoding="utf-8", newline="") as handle:
         header = handle.readline().rstrip("\r\n").split("\t")
         handle.seek(0)
-        if "after" in header:
-            found: Rows = {}
-            for cells in csv.DictReader(handle, delimiter="\t"):
-                bench, _, arm = cells["row"].partition("/")
-                found[bench, arm] = cells
-            return "table", found
         rows = list(csv.DictReader(handle, delimiter="\t", quoting=csv.QUOTE_NONE))
     if "grippo_arm" in header:
-        return "how_fast", {how_fast_key(row): row for row in rows}
-    if "grippo_ns" in header:
-        return "py", {(row["job"], row["case"]): row for row in rows}
-    sys.exit(f"{path} is not a TSV of success_table.py or of either how_fast.py")
+        suite, keys = "how_fast", [how_fast_key(row) for row in rows]
+    elif "grippo_ns" in header:
+        suite, keys = "py", [(row["job"], row["case"]) for row in rows]
+    else:
+        sys.exit(f"{path} is not a TSV of either how_fast.py")
+    if twice := [key for key, count in Counter(keys).items() if count > 1]:
+        sys.exit(f"{path} holds {twice[0][0]}/{twice[0][1]} twice")
+    return suite, dict(zip(keys, rows, strict=True))
+
+
+def is_figure(text: str) -> bool:
+    """Return whether `text` is a count or a time: a finite number over 0."""
+    try:
+        return 0 < float(text) < math.inf
+    except ValueError:
+        return False
 
 
 def row_problems(row: Listed, got: Cells | None) -> list[str]:
@@ -306,6 +314,8 @@ def row_problems(row: Listed, got: Cells | None) -> list[str]:
             found.append(f"missing metric: {row.name} has no {name}")
         elif must and got[name] != value:
             found.append(f"moved: {row.name} has {name} {got[name]!r}, not {value!r}")
+        elif not must and not is_figure(got[name]):
+            found.append(f"no figure: {row.name} has {name} {got[name]!r}")
     if row.answer and got.get("answer") != row.answer:
         found.append(
             f"answer moved: {row.name} gives {got.get('answer')!r}, not {row.answer!r}"
@@ -365,15 +375,22 @@ def check(
         for row in rows:
             found += row_problems(row, got.get((row.bench, row.arm)))
         known = {(r.bench, r.arm) for r in listed if r.suite == suite}
-        for (bench, arm), cells in got.items():
-            # A table row with no figure after is a row of the before side alone.
-            before_only = suite == "table" and not (
-                cells.get("after") or cells.get("after_n0")
-            )
-            if (bench, arm) in known or before_only or (only and bench not in only):
+        for bench, arm in got:
+            if (bench, arm) in known or (only and bench not in only):
                 continue
             found.append(f"not on the list: {suite} {bench}/{arm}")
     return found + tree_problems(wanted, root)
+
+
+def unpublished(*runs: Path) -> list[str]:
+    """Return each page and chart that doesn't show the figures of the two `runs`."""
+    paths = {read_run(path)[0]: path for path in runs}
+    pages = how_fast.published(paths["how_fast"], paths["py"])
+    return [
+        f"not this run's figures: {path.relative_to(ROOT)}"
+        for path, text in pages.items()
+        if path.read_text(encoding="utf-8") != text
+    ]
 
 
 def app_arms(source: str, listing: str) -> list[tuple[str, str]]:
@@ -410,21 +427,23 @@ def built(root: Path, kind: str, name: str, features: str) -> Path:
     return st.executable(bo.run(cmd, capture=True, cwd=root), name)
 
 
-def built_arms(root: Path) -> list[tuple[str, str]]:
-    """Build every Rust bench of the `table` suite and return its bench and arm names."""
+def built_arms(root: Path, only: frozenset[str] = frozenset()) -> list[tuple[str, str]]:
+    """Build the `table` suite's Rust benches, or those `only` names, and list arms."""
     found: list[tuple[str, str]] = []
     for name, features in st.examples(root).items():
-        exe = built(root, "example", name, features)
-        found += [(name, arm) for arm in bo.arms(exe, "")]
-    exe = built(root, "bench", "vs_crates", VS_CRATES_FEATURES)
-    found += [("vs_crates", arm) for arm in bv.arms(exe, "")]
-    listing = bo.run(
-        ["cargo", "bench", "-p", "grippo-bench", "--bench", "instr", "--", "--list"],
-        capture=True,
-        cwd=root,
-    )
-    source = (root / APP / "main.rs").read_text(encoding="utf-8")
-    return found + app_arms(source, listing)
+        if not only or name in only:
+            exe = built(root, "example", name, features)
+            found += [(name, arm) for arm in bo.arms(exe, "")]
+    if not only or "vs_crates" in only:
+        exe = built(root, "bench", "vs_crates", VS_CRATES_FEATURES)
+        found += [("vs_crates", arm) for arm in bv.arms(exe, "")]
+    if not only or any(re.fullmatch(r"W\d", name) for name in only):
+        cmd = ["cargo", "bench", "-p", "grippo-bench", "--bench", "instr"]
+        listing = bo.run([*cmd, "--", "--list"], capture=True, cwd=root)
+        source = (root / APP / "main.rs").read_text(encoding="utf-8")
+        arms = app_arms(source, listing)
+        found += [(job, arm) for job, arm in arms if not only or job in only]
+    return found
 
 
 def table_rows(root: Path, arms: Iterable[tuple[str, str]]) -> list[Listed]:
@@ -497,6 +516,14 @@ def py_rows(root: Path, run: Rows) -> list[Listed]:
     ]
 
 
+def refrozen(
+    listed: Iterable[Listed], fresh: Iterable[Listed], benches: frozenset[str]
+) -> list[Listed]:
+    """Return `listed` with the `table` rows of `benches` replaced by `fresh`."""
+    kept = [r for r in listed if r.suite != "table" or r.bench not in benches]
+    return [*kept, *fresh]
+
+
 def parse(argv: Sequence[str] | None) -> argparse.Namespace:
     """Parse the command line."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -504,17 +531,19 @@ def parse(argv: Sequence[str] | None) -> argparse.Namespace:
     checking = modes.add_parser("check", help="hold runs to the list")
     checking.add_argument("runs", nargs="+", type=Path, help="the TSV of each run")
     checking.add_argument("--rows", type=Path, default=ROOT / LIST)
-    checking.add_argument("--suite", default="", help="suites, comma separated")
-    checking.add_argument("--only", default="", help="benches, comma separated")
+    checking.add_argument(
+        "--suite", choices=SUITES[1:], help="the one suite the runs hold"
+    )
     freezing = modes.add_parser("freeze", help="print a new list")
-    freezing.add_argument("--how-fast", type=Path, required=True)
-    freezing.add_argument("--py", type=Path, required=True)
+    freezing.add_argument("--how-fast", type=Path)
+    freezing.add_argument("--py", type=Path)
+    freezing.add_argument("--only", default="", help="table benches to freeze alone")
     args = parser.parse_args(argv)
-    if args.mode == "check":
-        args.suite = [s for s in args.suite.split(",") if s]
-        if unknown := set(args.suite) - set(SUITES):
-            parser.error(f"--suite takes {', '.join(SUITES)}, not {unknown}")
+    if args.mode == "freeze":
         args.only = frozenset(s for s in args.only.split(",") if s)
+        runs = (args.how_fast, args.py)
+        if any(runs) if args.only else not all(runs):
+            parser.error("freeze takes --how-fast and --py, or --only alone")
     return args
 
 
@@ -522,23 +551,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Check runs against the list, or print a new one."""
     args = parse(argv)
     if args.mode == "freeze":
-        how_fast_run, py_run = read_run(args.how_fast)[1], read_run(args.py)[1]
-        rows = table_rows(ROOT, built_arms(ROOT))
-        rows += how_fast_rows(ROOT, how_fast_run) + py_rows(ROOT, py_run)
+        if args.only:
+            arms = built_arms(ROOT, args.only)
+            if missing := args.only - {bench for bench, _ in arms}:
+                sys.exit(f"no table bench gave an arm for {', '.join(sorted(missing))}")
+            fresh = table_rows(ROOT, arms)
+            rows = refrozen(read_list(ROOT / LIST), fresh, args.only)
+        else:
+            how_fast_run, py_run = read_run(args.how_fast)[1], read_run(args.py)[1]
+            rows = table_rows(ROOT, built_arms(ROOT))
+            rows += how_fast_rows(ROOT, how_fast_run) + py_rows(ROOT, py_run)
         write_list(rows, sys.stdout)
         return 0
     listed = read_list(args.rows)
     runs: dict[str, Rows] = {}
     for path in args.runs:
         suite, rows = read_run(path)
-        runs.setdefault(suite, {}).update(rows)
-    suites = args.suite or sorted({r.suite for r in listed}, key=SUITES.index)
-    problems = check(listed, runs, ROOT, suites, args.only)
+        if suite in runs:
+            sys.exit(f"{path} is a second run of {suite}")
+        runs[suite] = rows
+    suites = [args.suite] if args.suite else SUITES[1:]
+    problems = check(listed, runs, ROOT, suites)
+    if not problems and not args.suite:
+        problems = unpublished(*args.runs)
     for problem in problems:
         print(problem)
-    held = sum(
-        r.suite in suites and (not args.only or r.bench in args.only) for r in listed
-    )
+    held = sum(r.suite in suites for r in listed)
     print(f"{held} listed rows checked, {len(problems)} problems")
     return 1 if problems else 0
 

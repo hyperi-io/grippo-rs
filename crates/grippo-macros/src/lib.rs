@@ -1,6 +1,6 @@
 // Project:   grippo
 // File:      crates/grippo-macros/src/lib.rs
-// Purpose:   pattern! and glob!: check a fixed pattern's tier at compile time
+// Purpose:   pattern!, glob! and grok!: a fixed pattern checked or compiled
 // Language:  Rust
 //
 // License:   Apache-2.0
@@ -161,15 +161,32 @@ fn expand(input: TokenStream, kind: Kind) -> Tokens {
         Kind::Regex => quote!(::grippo::__private::StrMatcher),
         Kind::Glob => quote!(::grippo::__private::GlobMatcher),
     };
+    let site = site(&lit, &ty, &quote!(new(#lit)), &Tokens::new());
     quote! {{
         #warning
-        static SITE: ::std::sync::OnceLock<#ty> = ::std::sync::OnceLock::new();
-        SITE.get_or_init(|| match #ty::new(#lit) {
-            ::core::result::Result::Ok(m) => m,
-            ::core::result::Result::Err(e) => {
-                ::core::unreachable!("grippo: {:?} was checked at compile time: {}", #lit, e)
+        #site
+    }}
+}
+
+/// The static that `call` on `ty` fills on first use, with `items` beside it.
+///
+/// They sit in a module, which sees none of the caller's names: a constant `b`
+/// in scope would make each binding `b` here a test against its value.
+fn site(lit: &LitStr, ty: &Tokens, call: &Tokens, items: &Tokens) -> Tokens {
+    quote! {{
+        mod __grippo {
+            #items
+            pub(super) fn site() -> &'static #ty {
+                static SITE: ::std::sync::OnceLock<#ty> = ::std::sync::OnceLock::new();
+                SITE.get_or_init(|| match #ty::#call {
+                    ::core::result::Result::Ok(built) => built,
+                    ::core::result::Result::Err(e) => {
+                        ::core::unreachable!("grippo: {:?} was checked at compile time: {}", #lit, e)
+                    }
+                })
             }
-        })
+        }
+        __grippo::site()
     }}
 }
 
@@ -200,16 +217,7 @@ fn expand_grok(input: TokenStream) -> Tokens {
         }
         return syn::Error::new(lit.span(), note).to_compile_error();
     }
-    let steps = codegen::steps_fn(&Ident::new("__grippo_steps", lit.span()), &ops);
-    quote! {{
-        #steps
-        static SITE: ::std::sync::OnceLock<::grippo::__private::Compiled> =
-            ::std::sync::OnceLock::new();
-        SITE.get_or_init(|| match ::grippo::__private::Compiled::new("grok", #lit, __grippo_steps) {
-            ::core::result::Result::Ok(c) => c,
-            ::core::result::Result::Err(e) => {
-                ::core::unreachable!("grippo: {:?} was compiled at build time: {}", #lit, e)
-            }
-        })
-    }}
+    let steps = codegen::steps_fn(&Ident::new("steps", lit.span()), &ops);
+    let ty = quote!(::grippo::__private::Compiled);
+    site(&lit, &ty, &quote!(new("grok", #lit, steps)), &steps)
 }

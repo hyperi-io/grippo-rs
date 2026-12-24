@@ -24,14 +24,14 @@ class Count(NamedTuple):
     rule: str
     layer: str
     kind: str
-    count: int
+    count: int  # type: ignore[assignment]
 
 
 class StandIn(NamedTuple):
     """How many placeholders of one kind `scrub_value` wrote in values' places."""
 
     kind: str
-    count: int
+    count: int  # type: ignore[assignment]
 
 
 class Skipped(NamedTuple):
@@ -127,6 +127,7 @@ class PrometheusSample(NamedTuple):
     kind: str | None
 
 
+_row: type
 for _row in (Count, StandIn, Skipped, RuleId, Finding):
     _row.__module__ = "grippo"
 

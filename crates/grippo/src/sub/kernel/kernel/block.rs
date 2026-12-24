@@ -1,18 +1,43 @@
 // Project:   grippo
 // File:      crates/grippo/src/sub/kernel/kernel/block.rs
-// Purpose:   A 64-byte block's byte masks on aarch64, one bit a byte
+// Purpose:   A 64-byte block's byte masks, one bit a byte
 // Language:  Rust
 //
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! A 64-byte block's byte masks on aarch64. NEON has no movemask, so each mask
-//! takes a compare and an AND a lane, and three pairwise adds fold 64 lanes of
-//! one bit into 8 bytes, as simdjson's aarch64 code does. x86-64 keeps `wide`'s
-//! 32-byte movemasks where the masks are used.
+//! A 64-byte block's byte masks, by two 32-byte movemasks. NEON has no movemask, so there each mask
+//! takes a compare and an AND a lane, and three pairwise adds fold 64 lanes of one bit into 8 bytes,
+//! as simdjson's aarch64 code does.
+
+#[cfg(not(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+)))]
+use wide::u8x32;
 
 /// The bytes a block holds.
 pub const BLOCK: usize = 64;
+
+/// The bytes of `block` equal to `byte`, one bit each. On x86-64 [`masks`] of one byte costs the
+/// line splitter 3% more instructions a line.
+#[inline]
+#[must_use]
+pub fn eq_mask(block: &[u8; BLOCK], byte: u8) -> u64 {
+    cfg_select! {
+        all(target_arch = "aarch64", target_endian = "little", target_feature = "neon") => {
+            masks(block, [byte], [0])[0]
+        }
+        _ => {
+            let wanted = u8x32::splat(byte);
+            let halves = block.as_chunks::<32>().0.iter().zip([0_u32, 32]);
+            halves.fold(0, |bits, (half, shift)| {
+                bits | u64::from(u8x32::from(*half).simd_eq(wanted).to_bitmask()) << shift
+            })
+        }
+    }
+}
 
 /// For each `i`, the bytes of `block` that equal `wanted[i]` once OR'd with
 /// `fold[i]`, one bit each.
@@ -23,11 +48,30 @@ pub const BLOCK: usize = 64;
 #[inline]
 #[must_use]
 pub fn masks<const N: usize>(block: &[u8; BLOCK], wanted: [u8; N], fold: [u8; N]) -> [u64; N] {
-    // SAFETY: this function builds only with `target_feature = "neon"`, so
-    // every CPU this binary runs on has NEON.
-    unsafe { neon(block, wanted, fold) }
+    cfg_select! {
+        all(target_arch = "aarch64", target_endian = "little", target_feature = "neon") => {
+            // SAFETY: this arm builds only with `target_feature = "neon"`, so
+            // every CPU this binary runs on has NEON.
+            unsafe { neon(block, wanted, fold) }
+        }
+        _ => {
+            let halves = block.as_chunks::<32>().0.iter().zip([0_u32, 32]);
+            halves.fold([0; N], |bits, (half, shift)| {
+                let bytes = u8x32::from(*half);
+                std::array::from_fn(|i| {
+                    let equal = (bytes | u8x32::splat(fold[i])).simd_eq(u8x32::splat(wanted[i]));
+                    bits[i] | u64::from(equal.to_bitmask()) << shift
+                })
+            })
+        }
+    }
 }
 
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 #[inline]
 #[target_feature(enable = "neon")]
 fn neon<const N: usize>(block: &[u8; BLOCK], wanted: [u8; N], fold: [u8; N]) -> [u64; N] {

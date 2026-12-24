@@ -28,7 +28,7 @@ use crate::sub::field::steps::{self, Step};
 pub struct StrptimeFormat {
     text: Box<str>,
     kernel: Option<Kernel>,
-    /// The text compiled to steps, or none where jiff reads it from the text on each call.
+    /// The text compiled to steps, or none where jiff writes a directive and can't read it.
     steps: Option<Box<[Step]>>,
 }
 

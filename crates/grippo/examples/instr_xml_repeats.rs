@@ -29,12 +29,15 @@
 )]
 
 use grippo_testkit::corpus;
+#[path = "common/answers.rs"]
+mod answers;
 #[path = "common/instr.rs"]
 mod instr;
 
 use std::fmt::Write as _;
 use std::process::ExitCode;
 
+use answers::Answers;
 use grippo::format::xml::Xml;
 use grippo::number::NumberReading::Exact;
 use grippo::parse::{FieldBuffers, Fields, Parser};
@@ -53,6 +56,35 @@ fn events() -> &'static [Vec<u8>] {
     });
     assert!(!out.is_empty(), "the corpus has no Sysmon event");
     Vec::leak(out)
+}
+
+/// What `write_json` writes over the records of each `json` arm.
+const WRITTEN: [(&str, u64); 3] = [
+    ("events-json", 0xbed2_7ce1_6e87_a2ce),
+    ("renamed-json-256", 0x1fc8_20e1_d479_6b91),
+    ("renamed-json-2048", 0x5146_0f4a_84a0_b853),
+];
+
+/// Each field's name and text.
+fn pairs(fields: &Fields<'_>) -> Vec<(String, String)> {
+    fields
+        .iter()
+        .map(|(name, v)| {
+            (
+                name.to_owned(),
+                String::from_utf8_lossy(&v.bytes).into_owned(),
+            )
+        })
+        .collect()
+}
+
+/// Holds a `write_to` copy of each record to the record, names and text in order.
+fn held_copies(name: &str, records: &[Fields<'_>]) {
+    for (at, fields) in records.iter().enumerate() {
+        let mut copy = Fields::new();
+        fields.write_to(&mut copy);
+        assert_eq!(pairs(&copy), pairs(fields), "{name}: record {at}");
+    }
 }
 
 /// `doc` parsed into fields.
@@ -83,6 +115,11 @@ fn renamed(n: usize) -> Vec<Fields<'static>> {
     for (i, name) in names.iter().enumerate() {
         fields.rename(n + i, name);
     }
+    let want: Vec<_> = ["r", "q"]
+        .iter()
+        .flat_map(|top| (0..n).map(move |i| (format!("{top}.n{i:05}"), "v".to_owned())))
+        .collect();
+    assert_eq!(pairs(&fields), want, "renamed-{n}: the renamed record");
     vec![fields]
 }
 
@@ -92,13 +129,25 @@ fn deep(n: usize) -> Vec<Fields<'static>> {
     let mut fields = parsed(b"<r><a>1</a><a>2</a><c>3</c></r>");
     fields.rename(1, "q.a");
     fields.rename(2, &format!("q{}", ".d".repeat(n)));
+    let deepest = format!("q{}", ".d".repeat(n));
+    let want = [("r.a", "1"), ("q.a", "2"), (deepest.as_str(), "3")];
+    let want = want.map(|(name, v)| (name.to_owned(), v.to_owned()));
+    assert_eq!(pairs(&fields), want, "deep-{n}: the renamed record");
     vec![fields]
 }
 
 /// `write_json` over each record, the arm's own String kept between them.
 fn json(name: String, records: impl Fn() -> Vec<Fields<'static>> + 'static) -> Arm {
-    Arm::new(name, move || {
+    Arm::new(name.clone(), move || {
         let records = records();
+        let mut answers = Answers::default();
+        for fields in &records {
+            let mut out = String::new();
+            fields.write_json(Exact, &mut out).unwrap();
+            answers.add(out.as_bytes());
+        }
+        let arm = WRITTEN.iter().find(|(arm, _)| *arm == name);
+        answers.held(&name, arm.map_or(0, |&(_, figure)| figure));
         let mut out = String::new();
         Box::new(move |i: usize| {
             out.clear();
@@ -112,8 +161,9 @@ fn json(name: String, records: impl Fn() -> Vec<Fields<'static>> + 'static) -> A
 
 /// `write_to` over each record, into a new `Fields`.
 fn write_to(name: String, records: impl Fn() -> Vec<Fields<'static>> + 'static) -> Arm {
-    Arm::new(name, move || {
+    Arm::new(name.clone(), move || {
         let records = records();
+        held_copies(&name, &records);
         Box::new(move |i: usize| {
             let mut copy = Fields::new();
             records[i % records.len()].write_to(&mut copy);
@@ -125,21 +175,10 @@ fn write_to(name: String, records: impl Fn() -> Vec<Fields<'static>> + 'static) 
 /// The fields of each record as the `(name, text)` pairs a developer holds,
 /// cloned each time.
 fn clone_pairs(name: String, records: impl Fn() -> Vec<Fields<'static>> + 'static) -> Arm {
-    Arm::new(name, move || {
-        let held: Vec<Vec<(String, String)>> = records()
-            .iter()
-            .map(|fields| {
-                fields
-                    .iter()
-                    .map(|(name, v)| {
-                        (
-                            name.to_owned(),
-                            String::from_utf8_lossy(&v.bytes).into_owned(),
-                        )
-                    })
-                    .collect()
-            })
-            .collect();
+    Arm::new(name.clone(), move || {
+        let records = records();
+        held_copies(&name, &records);
+        let held: Vec<Vec<(String, String)>> = records.iter().map(pairs).collect();
         Box::new(move |i: usize| std::hint::black_box(held[i % held.len()].clone()).len() as u64)
             as Iteration
     })
@@ -147,8 +186,9 @@ fn clone_pairs(name: String, records: impl Fn() -> Vec<Fields<'static>> + 'stati
 
 /// The name and value bytes `write_to` copies of each record.
 fn out_bytes(name: String, records: impl Fn() -> Vec<Fields<'static>> + 'static) -> Arm {
-    Arm::new(name, move || {
+    Arm::new(name.clone(), move || {
         let records = records();
+        held_copies(&name, &records);
         Box::new(move |i: usize| {
             let mut copy = Fields::new();
             records[i % records.len()].write_to(&mut copy);
@@ -166,6 +206,13 @@ fn main() -> ExitCode {
         write_to("events-write-to".into(), all_events),
         Arm::new("events-parse", || {
             let recs = events();
+            let mut reused = FieldBuffers::new();
+            for (doc, want) in recs.iter().zip(all_events()) {
+                let mut fields = std::mem::take(&mut reused).open(doc);
+                Xml::new().parse(doc, &mut fields).unwrap();
+                assert_eq!(pairs(&fields), pairs(&want), "events-parse");
+                reused = fields.close();
+            }
             let mut buffers = FieldBuffers::new();
             Box::new(move |i: usize| {
                 let doc = &recs[i % recs.len()];
@@ -180,6 +227,13 @@ fn main() -> ExitCode {
         out_bytes("events-out-bytes".into(), all_events),
         Arm::new("events-retain", || {
             let recs = events();
+            for doc in recs {
+                let mut fields = parsed(doc);
+                let mut want = pairs(&fields);
+                want.retain(|(name, _)| !name.ends_with(".Keywords"));
+                fields.retain(|name, _| !name.ends_with(".Keywords"));
+                assert_eq!(pairs(&fields), want, "events-retain");
+            }
             let mut out = String::new();
             Box::new(move |i: usize| {
                 let mut fields = parsed(&recs[i % recs.len()]);

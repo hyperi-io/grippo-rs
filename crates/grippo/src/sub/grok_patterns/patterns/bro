@@ -6,8 +6,8 @@ BRO_HTTP %{NUMBER:ts}\t%{NOTSPACE:uid}\t%{IP:orig_h}\t%{INT:orig_p}\t%{IP:resp_h
 # dns.log.
 BRO_DNS %{NUMBER:ts}\t%{NOTSPACE:uid}\t%{IP:orig_h}\t%{INT:orig_p}\t%{IP:resp_h}\t%{INT:resp_p}\t%{WORD:proto}\t%{INT:trans_id}\t(?<query>[^\t]*)\t(?<qclass>[^\t]*)\t(?<qclass_name>[^\t]*)\t(?<qtype>[^\t]*)\t(?<qtype_name>[^\t]*)\t(?<rcode>[^\t]*)\t(?<rcode_name>[^\t]*)\t(?<AA>[^\t]*)\t(?<TC>[^\t]*)\t(?<RD>[^\t]*)\t(?<RA>[^\t]*)\t(?<Z>[^\t]*)\t(?<answers>[^\t]*)\t(?<TTLs>[^\t]*)\t(?<rejected>[^\t]*)
 
-# conn.log.
-BRO_CONN %{NUMBER:ts}\t%{NOTSPACE:uid}\t%{IP:orig_h}\t%{INT:orig_p}\t%{IP:resp_h}\t%{INT:resp_p}\t%{WORD:proto}\t(?<service>[^\t]*)\t(?:-|%{NUMBER:duration})\t(?:-|%{NUMBER:orig_bytes})\t(?:-|%{NUMBER:resp_bytes})\t(?<conn_state>[^\t]*)\t(?<local_orig>[^\t]*)\t(?<missed_bytes>[^\t]*)\t(?<history>[^\t]*)\t(?<orig_pkts>[^\t]*)\t(?<orig_ip_bytes>[^\t]*)\t(?<resp_pkts>[^\t]*)\t(?<resp_ip_bytes>[^\t]*)\t(?<tunnel_parents>[^\t]*)
+# conn.log. Older logs have no local_resp, a T, F or `-` before the count missed_bytes, and no ip_proto.
+BRO_CONN %{NUMBER:ts}\t%{NOTSPACE:uid}\t%{IP:orig_h}\t%{INT:orig_p}\t%{IP:resp_h}\t%{INT:resp_p}\t%{WORD:proto}\t(?<service>[^\t]*)\t(?:-|%{NUMBER:duration})\t(?:-|%{NUMBER:orig_bytes})\t(?:-|%{NUMBER:resp_bytes})\t(?<conn_state>[^\t]*)\t(?<local_orig>[^\t]*)\t(?:(?<local_resp>[TF-])\t)?(?<missed_bytes>[0-9]+)\t(?<history>[^\t]*)\t(?<orig_pkts>[^\t]*)\t(?<orig_ip_bytes>[^\t]*)\t(?<resp_pkts>[^\t]*)\t(?<resp_ip_bytes>[^\t]*)\t(?<tunnel_parents>[^\t]*)(?:\t(?<ip_proto>[0-9]+))?
 
 # files.log, where tx_hosts, rx_hosts and conn_uids are comma-separated sets.
 BRO_FILES %{NUMBER:ts}\t%{NOTSPACE:fuid}\t(?<tx_hosts>[^\t]*)\t(?<rx_hosts>[^\t]*)\t(?<conn_uids>[^\t]*)\t(?<source>[^\t]*)\t(?<depth>[^\t]*)\t(?<analyzers>[^\t]*)\t(?<mime_type>[^\t]*)\t(?<filename>[^\t]*)\t(?<duration>[^\t]*)\t(?<local_orig>[^\t]*)\t(?<is_orig>[^\t]*)\t(?<seen_bytes>[^\t]*)\t(?<total_bytes>[^\t]*)\t(?<missing_bytes>[^\t]*)\t(?<overflow_bytes>[^\t]*)\t(?<timedout>[^\t]*)\t(?<parent_fuid>[^\t]*)\t(?<md5>[^\t]*)\t(?<sha1>[^\t]*)\t(?<sha256>[^\t]*)\t(?<extracted>[^\t]*)

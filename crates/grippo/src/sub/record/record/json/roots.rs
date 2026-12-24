@@ -16,7 +16,6 @@ use std::ops::Deref;
 use super::{has_unicode_escape, plain, quote, same_bytes};
 use crate::sub::core::lease::Lease;
 
-/// A root key's quoted spelling and its finder.
 #[derive(Debug)]
 pub(super) struct RootKey {
     quoted: memchr::memmem::Finder<'static>,
@@ -49,7 +48,6 @@ impl RootKey {
     }
 }
 
-/// A plan's root keys.
 #[derive(Debug, Default)]
 pub(super) struct Roots {
     keys: Box<[RootKey]>,
@@ -64,7 +62,6 @@ impl Deref for Roots {
 }
 
 impl Roots {
-    /// The roots named `names`, in order.
     pub(super) fn new(names: &[&str]) -> Self {
         Self {
             keys: names.iter().map(|name| RootKey::new(name)).collect(),
@@ -78,6 +75,10 @@ impl Roots {
         let mut absent = Absent::default();
         let mut escape = None;
         for (r, key) in self.keys.iter().enumerate() {
+            // An escape rules none out, so past the kept hits there is nothing to find.
+            if r >= KEPT_HITS && escape == Some(false) {
+                break;
+            }
             if !key.plain {
                 continue;
             }
@@ -111,20 +112,17 @@ pub(super) struct Absent {
 }
 
 impl Absent {
-    /// Notes that root `r`'s quoted spelling first sits at `at`.
     fn keep_hit(&mut self, r: usize, at: usize) {
         if let Some(slot) = self.hits.get_mut(r) {
             *slot = u32::try_from(at + 1).unwrap_or(0);
         }
     }
 
-    /// Where root `r`'s quoted spelling first sits, if noted.
     pub(super) fn hit(&self, r: usize) -> Option<usize> {
         let kept = *self.hits.get(r)?;
         (kept != 0).then(|| kept as usize - 1)
     }
 
-    /// Notes that root `r` is ruled out.
     fn rule_out(&mut self, r: usize) {
         match r.checked_sub(128) {
             None => self.low |= 1 << r,

@@ -1,6 +1,6 @@
 # Convert
 
-Field text turned into a typed value: an integer, a float at single or double precision, a boolean or an IP address. Each call borrows the text and allocates nothing.
+Field text turned into a typed value: an integer, a float at single or double precision, a boolean or an IP address. Each call borrows the text and allocates nothing, except `java::format_double`, which writes a number and returns a `String`.
 
 The calls sit in these modules:
 
@@ -27,13 +27,14 @@ Each call reads and rejects as follows:
 | `parse_int_as(text, syntax)` | no | the form `syntax` names | what that form doesn't read, a number past `i64` |
 | `parse_float(text, width)` | yes | what Rust's `f64` and `f32` parsers read | hex, a `f` suffix, a decimal comma |
 | `parse_bool(text)` | yes | `true` or `false` in any ASCII case | everything else, `1` and `t` included |
+| `parse_bool_words(text)` | yes | `true`, `yes`, `on`, `1`, `false`, `no`, `off` or `0` in any ASCII case | everything else, `y` and `t` included |
 | `parse_ip(text)` | yes | dotted IPv4 and IPv6, as Rust's `IpAddr` parser reads them | leading zeros in IPv4, an IPv6 zone, brackets, a port |
 | `narrow(value, width)` | - | an `f64` held at `width` | never fails |
 | `truncate(value)` | - | an `f64` cut toward zero to an `i64` | `NaN`, an infinity, anything outside `i64` |
 
 `parse_int` never reads a leading `0` as octal, so a port written `0080` is 80 and `010` is 10. It reads hex digits of either case and rejects `0X`, `-0x1F` and `0x-1F`.
 
-`parse_int_as(text, syntax)` trims nothing and reads the form an `IntSyntax` names. `HexOrDecimal` is `parse_int`'s own, and `DecimalOnly` is a sign and decimal digits. `AutoRadix` takes the base from the prefix: `0b`, `0o` and `0x` read base 2, 8 and 16, and another leading `0` reads base 8, so `010` is 8. Under it a sign may only lead the digits read, so `0x-1F` is -31 and `-0x1F` is refused.
+`parse_int_as(text, syntax)` trims nothing and reads the form an `IntSyntax` names. `HexOrDecimal` is `parse_int`'s own, and `DecimalOnly` is a sign and decimal digits. `AutoRadix` takes the base from the prefix: `0b`, `0o` and `0x` read base 2, 8 and 16, and another leading `0` reads base 8, so `010` is 8. Under it a sign may only lead the digits read, so `0x-1F` is -31 and `-0x1F` is rejected.
 
 `parse_float` reads `1e3`, `.5`, `5.`, `inf` and `NaN`.
 
@@ -43,7 +44,7 @@ Each call reads and rejects as follows:
 
 `parse_ip` returns the trimmed text beside the address, so a caller that writes the value back keeps it as written.
 
-`int(&Value)`, `float(&Value, width)`, `bool(&Value)` and `ip(&Value)` take a `grippo::Value` from a record read. A bool or an integer of the right kind passes as it is, `float` rounds a number to `width`, and a string is read as the text calls above read it. `int` takes a `UInt` that fits `i64` and refuses a float, as `1.0` is refused, so `truncate` is the call that cuts one. `ip` takes a string alone.
+`int(&Value)`, `float(&Value, width)`, `bool(&Value)` and `ip(&Value)` take a `grippo::Value` from a record read. A bool or an integer of the right kind passes as it is, `float` rounds a number to `width`, and a string is read as the text calls above read it. `int` takes a `UInt` that fits `i64` and rejects a float, as `1.0` is rejected, so `truncate` is the call that cuts one. `ip` takes a string alone.
 
 Each error is a `ConvertError` variant: `NotInteger`, `OutOfRange`, `NotFloat`, `NotBoolean` or `NotIp`. The caller adds the field name.
 
@@ -59,16 +60,16 @@ Each error is a `ConvertError` variant: `NotInteger`, `OutOfRange`, `NotFloat`, 
 | `java::parse_bool(text)` | no | - |
 | `java::parse_ip(text)` | no | an IPv6 zone is kept |
 
-- A call that doesn't trim refuses a space either side: `443`, `true` and `10.0.0.1` each fail with one.
-- `java::parse_int` refuses `0X1F`, `+0x1F` and `1.9`, as a JSON double sent to `long` is refused.
-- `java::decode` reads a sign, then `0x`, `0X` or `#` for hex, a `0` with more digits for octal, else decimal. `-0x1F` is -31, `-010` is -8, and `-9223372036854775808` and `-0x8000000000000000` are `i64::MIN`. A sign after the prefix, as in `0x-1F`, is refused.
-- `java::parse_float` trims as Java's `String.trim` does, so a no-break space stays. `inf` is refused because only `NaN` and `Infinity` read, and one `f`, `F`, `d` or `D` may end a decimal.
-- `java::parse_bool` reads `true` and `false` as `String.equalsIgnoreCase` does.
-- `java::parse_ip` reads an IPv6 zone such as `fe80::1%eth0` and keeps it in `text`. An IPv4 zone is refused.
-- `java::format_double(value)` writes `Double.toString`: the shortest decimal that reads back, plain from `0.001` to under `10000000.0` and as `1.0E7` or `1.234E-5` outside it, with a digit after the point. The smallest subnormal is `4.9E-324`, where Rust writes `5e-324`.
+- A call that doesn't trim rejects a space either side: `443`, `true` and `10.0.0.1` each fail with one.
+- `java::parse_int` rejects `0X1F`, `+0x1F` and `1.9`, as a JSON double sent to `long` is rejected.
+- `java::decode` reads a sign, then `0x`, `0X` or `#` for hex, a `0` with more digits for octal, else decimal. `-0x1F` is -31, `-010` is -8, and `-9223372036854775808` and `-0x8000000000000000` are `i64::MIN`. A sign after the prefix, as in `0x-1F`, is rejected.
+- `java::parse_float` trims as Java's `String.trim` does, so a no-break space stays. `inf` is rejected because only `NaN` and `Infinity` read, and one `f`, `F`, `d` or `D` may end a decimal.
+- `java::parse_bool` reads `true` and `false` in any ASCII case. `String.equalsIgnoreCase` also folds U+017F to `s`, which isn't read.
+- `java::parse_ip` reads an IPv6 zone such as `fe80::1%eth0` and keeps it in `text`. An IPv4 zone is rejected.
+- `java::format_double(value)` writes `Double.toString`: the shortest decimal that reads back, plain from `0.001` to under `10000000.0` and as `1.0E7` or `1.234E-5` outside it, with a digit after the point. The smallest subnormal is `4.9E-324`, where Rust writes `5e-324`. Where two shortest decimals are as close as each other the last digit can differ from Java's: 1.00000762939453125 is `1.0000076293945313`, and Java ends it in 2.
 - `java::trim(text)` is `String.trim`: it drops every character up to U+0020 at both ends and keeps a no-break space.
 
-Two Java readings aren't taken: a hex float such as `0x1p3` is refused, and only ASCII digits are read, where Java takes any Unicode decimal digit. A JSON number reaches these calls as its text, so a double sent to `long` fails as Java's does, and `truncate` is for the default reading only.
+Two Java readings aren't taken: a hex float such as `0x1p3` is rejected, and only ASCII digits are read, where Java takes any Unicode decimal digit. A JSON number reaches these calls as its text, so a double sent to `long` fails as Java's does, and `truncate` is for the default reading only.
 
 `convert` is the lenient read a transform asks for by name, and its errors say why. The strict read a typed sink uses is a number reading, below.
 

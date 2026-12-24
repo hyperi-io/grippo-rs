@@ -25,19 +25,20 @@ use jiff::tz::{Offset, TimeZone};
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::types::{
     PyAnyMethods, PyBool, PyBoolMethods, PyBytes, PyBytesMethods, PyDict, PyFloat, PyInt, PyList,
-    PyModule, PyModuleMethods, PyString, PyTuple, PyTypeMethods,
+    PyListMethods, PyModule, PyModuleMethods, PyString, PyTuple, PyTupleMethods,
 };
 use pyo3::{
     Bound, IntoPyObject, PyAny, PyResult, Python, pyclass, pyfunction, pymethods, wrap_pyfunction,
 };
 
+use crate::arguments::{as_kind, each, named, read_each, wrong_type};
 use crate::errors::guarded;
 use crate::fields::{Handover, hand_over};
 use crate::gil::{DETACH_MIN, detached};
 use crate::timeerrors::{format_error, time_error};
 use crate::zones::{
     ZoneNames, date_of, datetime, instant_of_datetime, is_datetime, text_of, timedelta, zone_error,
-    zone_of,
+    zone_held, zone_of,
 };
 
 /// Add the time classes and functions to the module.
@@ -88,21 +89,6 @@ const DIALECTS: [(&str, StrptimeDialect); 7] = [
     ("java_strict", StrptimeDialect::JavaStrict),
     ("chrono", StrptimeDialect::Chrono),
 ];
-
-/// The value `name` stands for in `table`, or a `ValueError` listing the names.
-fn named<T: Copy>(table: &[(&str, T)], what: &str, name: &str) -> PyResult<T> {
-    table
-        .iter()
-        .find(|(known, _)| *known == name)
-        .map(|&(_, value)| value)
-        .ok_or_else(|| {
-            let known: Vec<&str> = table.iter().map(|&(known, _)| known).collect();
-            PyValueError::new_err(format!(
-                "{what} is one of {}, not {name:?}",
-                known.join(", ")
-            ))
-        })
-}
 
 #[pymethods]
 impl TimeFormat {
@@ -229,26 +215,13 @@ impl TimeFormat {
     #[staticmethod]
     #[pyo3(signature = (pattern, *, strict=false))]
     fn java(pattern: &str, strict: bool) -> PyResult<Self> {
-        let dialect = if strict {
-            StrptimeDialect::JavaStrict
-        } else {
-            StrptimeDialect::Java
-        };
-        guarded(|| {
-            RustFormat::strptime(dialect, pattern)
-                .map(|inner| Self { inner })
-                .map_err(|e| format_error(&e))
-        })
+        Self::strptime(pattern, if strict { "java_strict" } else { "java" })
     }
 
     /// A strftime `format` read as chrono reads it, quirks included.
     #[staticmethod]
     fn chrono(format: &str) -> PyResult<Self> {
-        guarded(|| {
-            RustFormat::strptime(StrptimeDialect::Chrono, format)
-                .map(|inner| Self { inner })
-                .map_err(|e| format_error(&e))
-        })
+        Self::strptime(format, "chrono")
     }
 
     /// `iso`, `http_date`, `syslog`, `epoch`, `ms_json_date`, `rfc2822`, `strptime`,
@@ -388,11 +361,7 @@ impl RenderFormat {
     /// prints it.
     #[staticmethod]
     fn java(pattern: &str) -> PyResult<Self> {
-        guarded(|| {
-            RustRender::strftime(StrptimeDialect::Java, pattern)
-                .map(|inner| Self { inner })
-                .map_err(|e| format_error(&e))
-        })
+        Self::strftime(pattern, "java")
     }
 
     /// `rfc3339`, `epoch_seconds`, `epoch_millis`, `epoch_micros`, `epoch_nanos`, `date`,
@@ -577,19 +546,17 @@ fn instant(ns: i128) -> PyResult<Timestamp> {
 
 /// The instant of a `Stamp`, an aware `datetime` or an integer count of nanoseconds.
 pub fn instant_of(at: &Bound<'_, PyAny>) -> PyResult<Timestamp> {
-    if let Ok(stamp) = at.cast::<Stamp>() {
+    if let Some(stamp) = as_kind::<Stamp>(at) {
         return instant(stamp.get().ns);
     }
     if is_datetime(at)? {
         return instant_of_datetime(at);
     }
-    if at.cast::<PyInt>().is_ok() && at.cast::<PyBool>().is_err() {
+    if at.is_instance_of::<PyInt>() && !at.is_instance_of::<PyBool>() {
         return instant(at.extract::<i128>()?);
     }
-    Err(PyTypeError::new_err(format!(
-        "an instant is a Stamp, an aware datetime or an int of nanoseconds, not {}",
-        at.get_type().name()?
-    )))
+    let wanted = "an instant is a Stamp, an aware datetime or an int of nanoseconds";
+    Err(wrong_type(at, wanted))
 }
 
 /// A value to read as a timestamp, held for the call.
@@ -600,7 +567,8 @@ enum Item<'a, 'py> {
     Raw(&'a [u8]),
     /// An `int` or a `float`.
     Number(Number),
-    /// A `bool`, `None`, list or mapping, which no format reads.
+    /// An `int` past 64 bits as its digits, or a `bool`, `None`, list or mapping, which no
+    /// format reads.
     Other(Value<'static>),
 }
 
@@ -626,51 +594,52 @@ impl Item<'_, '_> {
 
 /// What kind of value `value` is, for a reader.
 fn classify<'a, 'py>(value: &'a Bound<'py, PyAny>) -> PyResult<Item<'a, 'py>> {
-    if let Ok(text) = value.cast::<PyString>() {
+    if let Some(text) = as_kind::<PyString>(value) {
         return Ok(Item::Text(hand_over(text)?));
     }
-    if let Ok(bytes) = value.cast::<PyBytes>() {
+    if let Some(bytes) = as_kind::<PyBytes>(value) {
         return Ok(Item::Raw(bytes.as_bytes()));
     }
     if value.is_none() {
         return Ok(Item::Other(Value::Null));
     }
-    if let Ok(flag) = value.cast::<PyBool>() {
+    if let Some(flag) = as_kind::<PyBool>(value) {
         return Ok(Item::Other(Value::Bool(flag.is_true())));
     }
-    if value.cast::<PyInt>().is_ok() {
+    if value.is_instance_of::<PyInt>() {
         if let Ok(n) = value.extract::<i64>() {
             return Ok(Item::Number(Number::Int(n)));
         }
         if let Ok(n) = value.extract::<u64>() {
             return Ok(Item::Number(Number::UInt(n)));
         }
+        // A `f64` would round the last digits off.
+        if let Ok(n) = value.extract::<i128>() {
+            return Ok(Item::Other(Value::Str(Cow::Owned(n.to_string()))));
+        }
         return value
             .extract::<f64>()
             .map(|f| Item::Number(Number::Float(f)))
             .map_err(|_| PyOverflowError::new_err("an int too large to read as a timestamp"));
     }
-    if value.cast::<PyFloat>().is_ok() {
+    if value.is_instance_of::<PyFloat>() {
         return Ok(Item::Number(Number::Float(value.extract()?)));
     }
-    if value.cast::<PyList>().is_ok() || value.cast::<PyTuple>().is_ok() {
+    if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
         return Ok(Item::Other(Value::List(Cow::Borrowed("[]"))));
     }
-    if value.cast::<PyDict>().is_ok() {
+    if value.is_instance_of::<PyDict>() {
         return Ok(Item::Other(Value::Map(Cow::Borrowed("{}"))));
     }
-    Err(PyTypeError::new_err(format!(
-        "a timestamp is a str, bytes, int or float, not {}",
-        value.get_type().name()?
-    )))
+    let wanted = "a timestamp is a str, bytes, int or float";
+    Err(wrong_type(value, wanted))
 }
 
 /// The formats of `formats`, an iterable of `TimeFormat`.
 fn formats_of(formats: &Bound<'_, PyAny>) -> PyResult<Vec<RustFormat>> {
-    formats
-        .try_iter()?
-        .map(|each| Ok(each?.cast::<TimeFormat>()?.get().inner.clone()))
-        .collect()
+    read_each(formats.try_iter()?, |one| {
+        Ok(one.cast::<TimeFormat>()?.get().inner.clone())
+    })
 }
 
 fn dst_of(name: &str) -> PyResult<DstRule> {
@@ -910,13 +879,13 @@ impl Plain<'_> {
 
 /// `value` as a [`Plain`] in one step, a `str` borrowed where Python holds it as UTF-8.
 fn plain_of<'a>(value: &'a Bound<'_, PyAny>) -> PyResult<Plain<'a>> {
-    if let Ok(text) = value.cast::<PyString>() {
+    if let Some(text) = as_kind::<PyString>(value) {
         return Ok(match hand_over(text)? {
             Handover::Utf8(text) => Plain::Text(text.as_bytes()),
             Handover::Encoded(bytes) => Plain::Encoded(bytes.as_bytes().into()),
         });
     }
-    if let Ok(bytes) = value.cast::<PyBytes>() {
+    if let Some(bytes) = as_kind::<PyBytes>(value) {
         return Ok(Plain::Text(bytes.as_bytes()));
     }
     Ok(match classify(value)? {
@@ -1012,13 +981,26 @@ impl TimeReader {
         date: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Stamp> {
         guarded(|| {
-            let zone = zone.map(text_of).transpose()?;
+            let held = zone.map(zone_held).transpose()?.flatten();
+            let zone = zone.filter(|_| held.is_none()).map(text_of).transpose()?;
             let date = date.map(date_of).transpose()?;
             let record = record_of(zone.as_deref(), year, date);
             let item = classify(value)?;
-            read_plain(&self.inner, &Plain::from(&item), &record)
-                .map(Stamp::from)
-                .map_err(|e| time_error(&e))
+            let plain = Plain::from(&item);
+            let read = match held {
+                // grippo takes a record's zone as text, so one already read goes in as a batch's.
+                Some(held) => {
+                    let batch = self.inner.batch(&BatchContext::default().with_zone(held));
+                    read_plain(&batch, &plain, &record).map(|mut stamp| {
+                        if stamp.from == ZoneFrom::Batch {
+                            stamp.from = ZoneFrom::Record;
+                        }
+                        stamp
+                    })
+                }
+                None => read_plain(&self.inner, &plain, &record),
+            };
+            read.map(Stamp::from).map_err(|e| time_error(&e))
         })
     }
 
@@ -1050,17 +1032,17 @@ impl TimeReader {
             if let Some(date) = date {
                 batch = batch.with_date(date_of(date)?);
             }
-            // One `str` would read as its characters, each a text no format reads.
-            if values.is_instance_of::<PyString>() || values.is_instance_of::<PyBytes>() {
-                return Err(PyTypeError::new_err(
-                    "values is an iterable of timestamps, not one str or bytes",
-                ));
+            let wanted = "values is an iterable of timestamps, not one str or bytes";
+            if values.is_instance_of::<PyBytes>() {
+                return Err(PyTypeError::new_err(wanted));
             }
             // The values stay held while the GIL may be released, so no other thread can free a
             // text the reads borrow.
-            let iterator = values.try_iter()?;
-            let mut held: Vec<Bound<'py, PyAny>> = Vec::with_capacity(iterator.size_hint().0);
-            for value in iterator {
+            let room = as_kind::<PyList>(values)
+                .map(PyListMethods::len)
+                .or_else(|| as_kind::<PyTuple>(values).map(PyTupleMethods::len));
+            let mut held: Vec<Bound<'py, PyAny>> = Vec::with_capacity(room.unwrap_or_default());
+            for value in each(values, wanted)? {
                 held.push(value?);
             }
             let mut size = 0;
@@ -1076,7 +1058,7 @@ impl TimeReader {
                     let record = RecordContext::default();
                     plain
                         .iter()
-                        .map(|each| read_plain(&reader, each, &record).ok().map(Stamp::from))
+                        .map(|one| read_plain(&reader, one, &record).ok().map(Stamp::from))
                         .collect()
                 });
                 PyList::new(py, stamps)
@@ -1087,7 +1069,7 @@ impl TimeReader {
                     py,
                     plain
                         .iter()
-                        .map(|each| read_plain(&reader, each, &record).ok().map(Stamp::from)),
+                        .map(|one| read_plain(&reader, one, &record).ok().map(Stamp::from)),
                 )
             }
         })

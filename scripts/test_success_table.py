@@ -9,7 +9,6 @@
 """Run with `python3 -m pytest scripts/test_success_table.py`."""
 
 import json
-import os
 import re
 import subprocess
 import sys
@@ -47,22 +46,14 @@ error[E0432]: unresolved import `grippo::ip::IpSet`
 """
 
 
-def side(
-    name: str, rows: dict[str, st.Reading], why: dict[str, str] | None = None
-) -> st.Side:
-    """Return a Side holding Gungraun-style rows already counted."""
-    return st.Side(name, "0" * 40, counted=rows, why=why or {})
-
-
 def test_gungraun_rows_reads_a_perf_summary() -> None:
     lines = [GUNGRAUN_LINE, "Gungraun result: Ok."]
 
-    got = st.gungraun_rows(lines, {KEY: 200_000}, "app")
+    got = st.gungraun_rows(lines, {KEY: 200_000})
 
     assert list(got) == ["W1/flat15-count"]
     row = got["W1/flat15-count"]
     assert row.warm == pytest.approx(2_759_510_219 / 200_000)
-    assert row.elapsed_ns is None
     assert row.n == 200_000
 
 
@@ -72,10 +63,11 @@ def test_gungraun_rows_reads_a_perf_summary() -> None:
         ("task-clock:u", "ms", 331.297581, 331.297581e6 / 200_000),
         ("task-clock:u", "s", 2.5, 2.5e9 / 200_000),
         ("task-clock", "ms", 331.297581, 331.297581e6 / 200_000),
+        ("task-clock:u", "fortnights", 1.0, None),
     ],
 )
-def test_gungraun_rows_reads_elapsed_in_the_unit_it_is_given(
-    event: str, unit: str, value: float, want_ns: float
+def test_gungraun_rows_reads_cpu_time_in_the_unit_it_is_given(
+    event: str, unit: str, value: float, want_ns: float | None
 ) -> None:
     summary = json.loads(GUNGRAUN_LINE)
     metrics = summary["profiles"][0]["data"]["parts"][0]["metrics"]
@@ -83,36 +75,9 @@ def test_gungraun_rows_reads_elapsed_in_the_unit_it_is_given(
     clock["values"]["new"].update(unit=unit, value=value)
     metrics[event] = clock
 
-    got = st.gungraun_rows([json.dumps(summary)], {KEY: 200_000}, "app", clock=True)
+    got = st.gungraun_rows([json.dumps(summary)], {KEY: 200_000})
 
-    assert got["W1/flat15-count"].elapsed_ns == pytest.approx(want_ns)
-
-
-def test_gungraun_rows_leaves_elapsed_empty_for_a_unit_it_does_not_know() -> None:
-    summary = json.loads(GUNGRAUN_LINE)
-    clock = summary["profiles"][0]["data"]["parts"][0]["metrics"]["task-clock:u"]
-    clock["values"]["new"]["unit"] = "fortnights"
-
-    got = st.gungraun_rows([json.dumps(summary)], {KEY: 1}, "app", clock=True)
-
-    assert got["W1/flat15-count"].elapsed_ns is None
-    assert got["W1/flat15-count"].warm is not None
-
-
-def test_merge_elapsed_fills_the_columns_of_the_rows_it_has() -> None:
-    rows = [
-        {"row": "W1/a", "elapsed_before_ns": "", "elapsed_after_ns": ""},
-        {"row": "instr_csv/grippo", "elapsed_before_ns": "", "elapsed_after_ns": ""},
-    ]
-    found = {"before": {"W1/a": 100.0}, "after": {"W1/a": 90.0}}
-
-    merged = st.merge_elapsed(rows, found)
-
-    assert merged[0]["elapsed_before_ns"] == "100.0"
-    assert merged[0]["elapsed_after_ns"] == "90.0"
-    assert merged[0]["elapsed_delta_pct"] == "-10.00"
-    assert merged[1]["elapsed_before_ns"] == ""
-    assert merged[1]["elapsed_delta_pct"] == ""
+    assert got["W1/flat15-count"].cpu_ns == pytest.approx(want_ns)
 
 
 def test_gungraun_rows_reads_the_event_name_of_a_hybrid_cpu() -> None:
@@ -120,7 +85,7 @@ def test_gungraun_rows_reads_the_event_name_of_a_hybrid_cpu() -> None:
     metrics = summary["profiles"][0]["data"]["parts"][0]["metrics"]
     metrics["cpu_core/instructions/u"] = metrics.pop("instructions:u")
 
-    got = st.gungraun_rows([json.dumps(summary)], {KEY: 200_000}, "app")
+    got = st.gungraun_rows([json.dumps(summary)], {KEY: 200_000})
 
     assert got["W1/flat15-count"].warm == pytest.approx(2_759_510_219 / 200_000)
 
@@ -130,7 +95,7 @@ def test_gungraun_rows_without_instructions_says_what_it_saw() -> None:
     metrics = summary["profiles"][0]["data"]["parts"][0]["metrics"]
     del metrics["instructions:u"]
 
-    got = st.gungraun_rows([json.dumps(summary)], {KEY: 1}, "app")
+    got = st.gungraun_rows([json.dumps(summary)], {KEY: 1})
 
     assert got["W1/flat15-count"].warm is None
     assert "no instructions event, only branch-misses:u, cache-misses:u" in (
@@ -155,7 +120,7 @@ def test_inventory_n_keys_each_arm_by_function_and_id(tmp_path: Path) -> None:
 
 
 def test_gungraun_rows_without_an_inventory_row_says_so() -> None:
-    got = st.gungraun_rows([GUNGRAUN_LINE], {}, "app")
+    got = st.gungraun_rows([GUNGRAUN_LINE], {})
 
     assert got["W1/flat15-count"].warm is None
     assert got["W1/flat15-count"].why == f"no inventory row for {KEY}"
@@ -175,29 +140,6 @@ def test_the_instr_bench_has_a_workload_for_every_function() -> None:
     assert found == set(st.WORKLOADS)
 
 
-def test_a_saved_before_side_loads_back_whole(tmp_path: Path) -> None:
-    before = side("before", {"W1/a": st.Reading(warm=10.0, from_zero=10.0, n=5)})
-    before.why = {"instr_ipset": "did not build on before: no IpSet"}
-    readings = {("before", "instr_csv/grippo"): st.Reading(warm=3.0, n=200)}
-    args = st.parse(["--only", "instr_csv"])
-    args.n_of = {"before": {"app": {"loader::a": 5}}}
-
-    st.save_before(tmp_path, before, readings, {"instr_csv/grippo": 200}, args)
-    args.n_of = {}
-    got, loaded, sizes = st.load_before(tmp_path, args)
-
-    assert sorted(p.name for p in (tmp_path / "before").iterdir()) == [
-        "app.json",
-        "instr_csv.json",
-        "instr_ipset.json",
-    ]
-    assert loaded["before", "W1/a"].warm == 10.0
-    assert loaded["before", "instr_csv/grippo"].n == 200
-    assert sizes == {"instr_csv/grippo": 200}
-    assert got.why == before.why
-    assert args.n_of == {"before": {"app": {"loader::a": 5}}}
-
-
 def test_reason_picks_the_error_line_and_the_one_after() -> None:
     assert st.reason(COMPILE_FAILURE).startswith(
         "error[E0432]: unresolved import `grippo::ip::IpSet` --> crates/grippo/"
@@ -214,6 +156,17 @@ def test_failure_reads_the_stderr_of_a_failed_command() -> None:
 
     assert st.failure(stop).startswith("error[E0432]")
     assert st.failure(SystemExit("perf gave no count")) == "perf gave no count"
+
+
+def test_a_check_that_found_a_difference_fails_its_part(tmp_path: Path) -> None:
+    exe = tmp_path / "vs_crates"
+    exe.write_text("#!/bin/sh\necho 'kv regex hit DIFF'\nexit 1\n", encoding="utf-8")
+    exe.chmod(0o755)
+
+    with pytest.raises(subprocess.CalledProcessError) as stop:
+        st.check_listing(exe)
+
+    assert st.failure(stop.value) == "kv regex hit DIFF"
 
 
 def test_parse_check_keeps_only_grippo_rows_with_a_tier() -> None:
@@ -256,51 +209,67 @@ def test_alternatives_picks_the_cheapest_other_engine() -> None:
     found = st.alternatives(rows)
 
     assert found == {
-        "vs_crates/syslog.grippo.hit": ("grok_crate", 160.0),
+        "vs_crates/syslog.grippo.hit": ("syslog.grok_crate.hit", 160.0),
         "instr_csv/grippo": ("csv", 3.0),
         "instr_protobuf/grippo": ("prost-reflect", 12.0),
     }
 
 
 @pytest.mark.parametrize(
-    ("source", "arms", "same", "apart"),
+    ("source", "groups"),
     [
         (
             "instr_ua",
-            ["grippo/device", "ua_parser/device", "grippo/os", "ua_parser/os"],
-            [("grippo/device", "ua_parser/device"), ("grippo/os", "ua_parser/os")],
-            [("grippo/device", "grippo/os")],
+            {
+                "grippo/device": ["grippo/device", "ua_parser/device"],
+                "grippo/os": ["grippo/os", "ua_parser/os"],
+            },
         ),
         (
             "instr_time",
-            ["clf/grippo-clf", "clf/hand", "clf/chrono-0.4.45-items", "epoch/hand"],
-            [("clf/grippo-clf", "clf/hand"), ("clf/hand", "clf/chrono-0.4.45-items")],
-            [("clf/hand", "epoch/hand")],
+            {
+                "clf/grippo-clf": ["clf/hand", "clf/grippo-clf", "clf/chrono-0.4.45"],
+                "epoch/hand": ["epoch/hand"],
+            },
         ),
         (
             "vs_crates",
-            ["syslog.grippo.hit", "syslog.regex.hit", "syslog.grippo.late_miss"],
-            [("syslog.grippo.hit", "syslog.regex.hit")],
-            [("syslog.grippo.hit", "syslog.grippo.late_miss")],
+            {
+                "syslog.grippo.hit": ["syslog.grippo.hit", "syslog.regex.hit"],
+                "syslog.grippo.late_miss": ["syslog.grippo.late_miss"],
+            },
+        ),
+        (
+            "instr_grok_list",
+            {
+                "grippo": ["grippo", "regex"],
+                "cold-5424": ["cold-5424", "cold-5424-regex"],
+                "cold-5424-first": ["cold-5424-first", "cold-5424-regex-first"],
+            },
+        ),
+        (
+            "instr_json_frame",
+            {
+                "lf-each-chunk": ["lf-each-chunk", "lf-memchr-chunk"],
+                "lf-ndjson-chunk": ["lf-ndjson-chunk", "lf-ndjson-memchr-vec-chunk"],
+            },
         ),
     ],
-    ids=["engine-kind", "kind-impl", "vs-crates"],
 )
-def test_an_arm_and_its_alternatives_are_sized_alike(
-    source: str,
-    arms: list[str],
-    same: list[tuple[str, str]],
-    apart: list[tuple[str, str]],
+def test_a_race_shares_an_n_under_its_grippo_row(
+    source: str, groups: dict[str, list[str]]
 ) -> None:
-    ours = {k for a in arms if (k := st.ours_key(source, a)) is not None}
-    key = {a: st.size_key(source, a, ours) for a in arms}
-    for a, b in same:
-        assert key[a] == key[b]
-    for a, b in apart:
-        assert key[a] != key[b]
+    rows = [f"{source}/{arm}" for arms in groups.values() for arm in arms]
+
+    found = st.sized_together(rows)
+
+    assert {key: sorted(group) for key, group in found.items()} == {
+        f"{source}/{key}": sorted(f"{source}/{arm}" for arm in arms)
+        for key, arms in groups.items()
+    }
 
 
-def test_alternatives_pairs_arms_by_the_path_they_share() -> None:
+def test_alternatives_pairs_the_arms_that_do_the_same_work() -> None:
     def rows(figures: dict[str, float]) -> dict[str, st.Reading]:
         return {k: st.Reading(warm=v) for k, v in figures.items()}
 
@@ -312,12 +281,37 @@ def test_alternatives_pairs_arms_by_the_path_they_share() -> None:
                 "instr_ua/ua_parser/os": 7.0,
                 "instr_ua/grippo/device": 9.0,
                 "instr_ua/ua_parser/device": 8.0,
-                # a miss arm is held against the other miss arms
+                # each side of a miss is another miss, and `each` is grippo's own
                 "instr_grok_list/grippo": 5.0,
+                "instr_grok_list/regex": 6.0,
+                "instr_grok_list/regex-5424": 1.0,
                 "instr_grok_list/each": 4.0,
                 "instr_grok_list/each-miss": 1.0,
                 "instr_grok_list/grippo-miss": 2.0,
                 "instr_grok_list/regex-miss": 3.0,
+                # a job's own regex twin, and an arm that is another job
+                "instr_grok_list/cold-list-first": 9.0,
+                "instr_grok_list/cold-list-regex-first": 5.0,
+                "instr_grok_list/list-syslog": 1.0,
+                # an arm that reads other lines, and grippo's own other reading
+                "instr_logfmt/grippo": 9.0,
+                "instr_logfmt/query": 1.0,
+                "instr_logfmt/pairs": 2.0,
+                "instr_logfmt/split-sink": 8.0,
+                # these skip names and leave escapes in
+                "instr_logfmt/split": 1.0,
+                "instr_logfmt/regex": 1.0,
+                # the csv crate takes the first row as the header, as `grippo` does
+                "instr_csv/grippo_columns": 4.0,
+                "instr_csv/csv": 1.0,
+                # framing alone reads no fields
+                "instr_protobuf/grippo": 4.0,
+                "instr_protobuf/frame": 1.0,
+                "instr_protobuf/prost-reflect": 7.0,
+                # a case races every other side
+                "instr_fields/IPV4-grippo": 4.0,
+                "instr_fields/IPV4-regex": 5.0,
+                "instr_fields/ip-std": 1.0,
                 # kind/impl, with the hand-written arm and a crate
                 "instr_time/clf/grippo-clf": 10.0,
                 "instr_time/clf/hand": 4.0,
@@ -330,6 +324,14 @@ def test_alternatives_pairs_arms_by_the_path_they_share() -> None:
                 "instr_strmatch/find-iter": 8.0,
                 "instr_strmatch/find-iter-regex": 5.0,
                 "instr_strmatch/find-iter-literal-dense": 2.0,
+                # a set's own suffixes
+                "instr_strmatch_set/find-open-5-hit": 9.0,
+                "instr_strmatch_set/find-open-5-hit-joined": 3.0,
+                "instr_strmatch_set/find-open-5-hit-each": 7.0,
+                # one joined regex skips overlaps, so it finds fewer
+                "instr_strmatch_set/find-iter-open-5-hit": 9.0,
+                "instr_strmatch_set/find-iter-open-5-hit-joined": 3.0,
+                "instr_strmatch_set/find-iter-open-5-hit-each": 7.0,
                 # grippo's own refusal path is not an alternative
                 "instr_cel_parse/grippo": 4.0,
                 "instr_cel_parse/refuse": 1.0,
@@ -341,16 +343,23 @@ def test_alternatives_pairs_arms_by_the_path_they_share() -> None:
     assert found == {
         "instr_ua/grippo/os": ("ua_parser/os", 7.0),
         "instr_ua/grippo/device": ("ua_parser/device", 8.0),
-        "instr_grok_list/grippo": ("each", 4.0),
-        "instr_grok_list/grippo-miss": ("each-miss", 1.0),
+        "instr_grok_list/grippo": ("regex", 6.0),
+        "instr_grok_list/grippo-miss": ("regex-miss", 3.0),
+        "instr_grok_list/cold-list-first": ("cold-list-regex-first", 5.0),
+        "instr_logfmt/grippo": ("split-sink", 8.0),
+        "instr_logfmt/pairs": ("split-sink", 8.0),
+        "instr_protobuf/grippo": ("prost-reflect", 7.0),
+        "instr_fields/IPV4-grippo": ("IPV4-regex", 5.0),
         "instr_time/clf/grippo-clf": ("clf/hand", 4.0),
         "instr_set/eq1/lowered/miss": ("eq1/hand/miss", 3.0),
         "instr_strmatch/find-iter": ("find-iter-regex", 5.0),
+        "instr_strmatch_set/find-open-5-hit": ("find-open-5-hit-joined", 3.0),
+        "instr_strmatch_set/find-iter-open-5-hit": ("find-iter-open-5-hit-each", 7.0),
         "instr_cel_parse/grippo": ("cel", 9.0),
     }
 
 
-def test_a_paired_row_is_held_against_its_hand_loop() -> None:
+def test_a_split_races_the_hand_loop_that_hands_records_on_as_it_does() -> None:
     rows = {
         "instr_json_frame/lf-ndjson-chunk": st.Reading(warm=84.0),
         "instr_json_frame/lf-ndjson-each-chunk": st.Reading(warm=73.0),
@@ -361,7 +370,7 @@ def test_a_paired_row_is_held_against_its_hand_loop() -> None:
     found = st.alternatives(rows)
 
     assert found == {
-        "instr_json_frame/lf-ndjson-chunk": ("lf-ndjson-memchr-chunk", 80.0),
+        "instr_json_frame/lf-ndjson-chunk": ("lf-ndjson-memchr-vec-chunk", 85.0),
         "instr_json_frame/lf-ndjson-each-chunk": ("lf-ndjson-memchr-chunk", 80.0),
     }
 
@@ -373,154 +382,6 @@ def test_hybrid_pin_takes_the_first_performance_core(tmp_path: Path) -> None:
     for text, want in [("0-7\n", "0"), ("2,4-5", "2"), ("6", "6")]:
         cpus.write_text(text, encoding="utf-8")
         assert st.hybrid_pin(cpus) == want
-
-
-def test_table_joins_the_sides_and_says_why_a_side_is_empty() -> None:
-    before = side("before", {"W1/a": st.Reading(warm=100.0, from_zero=100.0, n=10)})
-    after = side(
-        "after",
-        {
-            "W1/a": st.Reading(warm=103.0, from_zero=103.0, n=10),
-            "W1/new": st.Reading(warm=5.0, from_zero=5.0, n=10),
-        },
-    )
-    readings = {
-        ("before", "dset/x"): st.Reading(warm=None, why="no arm x"),
-        ("before", "instr_scrub/text-pooled"): st.Reading(warm=None, why="no arm"),
-        ("after", "instr_scrub/text-pooled"): st.Reading(warm=7.0),
-        ("after", "instr_ipset/set/long"): st.Reading(warm=3.0),
-        ("after", "vs_crates/syslog.grippo.hit"): st.Reading(warm=100.0, tier="Field"),
-        ("after", "vs_crates/syslog.regex.hit"): st.Reading(warm=90.0),
-    }
-
-    rows = {r["row"]: r for r in st.table([before, after], readings)}
-
-    assert rows["W1/a"]["delta_pct"] == "3.00"
-    assert rows["W1/a"]["note"] == ""
-    assert rows["W1/new"]["before"] == ""
-    assert rows["W1/new"]["note"] == "no before: the row is not in that tree"
-    assert rows["instr_ipset/set/long"]["note"] == (
-        "no before: grippo::ip::IpSet does not exist at v0.4.0"
-    )
-    assert rows["instr_scrub/text-pooled"]["note"].startswith(
-        "no before: the arm calls scrub_text"
-    )
-    assert rows["dset/x"]["note"].startswith("no before: no arm x")
-    assert rows["vs_crates/syslog.grippo.hit"]["tier_after"] == "Field"
-    assert rows["vs_crates/syslog.grippo.hit"]["alt"] == "regex"
-    assert rows["vs_crates/syslog.grippo.hit"]["vs_alt_pct"] == "11.11"
-
-
-def test_a_source_that_did_not_build_names_why_on_each_of_its_rows() -> None:
-    before = side("before", {}, why={"app": "did not run on before: boom"})
-    after = side("after", {"W1/a": st.Reading(warm=5.0, from_zero=5.0, n=10)})
-
-    rows = st.table([before, after], {})
-
-    assert rows[0]["note"] == "no before: did not run on before: boom"
-
-
-def test_summarise_lists_slower_losing_and_moved_rows(tmp_path: Path) -> None:
-    before = side(
-        "before",
-        {
-            "W1/slow": st.Reading(warm=100.0, from_zero=100.0),
-            "W1/lazy": st.Reading(warm=100.0, from_zero=101.0),
-        },
-    )
-    after = side(
-        "after",
-        {
-            "W1/slow": st.Reading(warm=105.0, from_zero=105.0),
-            "W1/lazy": st.Reading(warm=100.0, from_zero=100.0),
-        },
-    )
-    rows = st.table([before, after], {})
-    out = tmp_path / "table.tsv"
-
-    st.write_tsv(rows, out)
-    text = st.summarise(rows, 2.0)
-
-    header = out.read_text(encoding="utf-8").splitlines()[0].split("\t")
-    assert header == list(st.COLUMNS)
-    assert st.read_tsv(out) == rows
-    assert "rows 2, both sides 2, no before 0, no after 0, neither 0" in text
-    assert "slower than before by more than 2.0%: 1\n  W1/slow 5.00%" in text
-    assert "W1/lazy before 101.0 -> 100.0" in text
-
-
-def test_summarise_skips_a_row_whose_before_is_zero() -> None:
-    before = side(
-        "before",
-        {
-            "W1/zero": st.Reading(warm=0.0, from_zero=0.0),
-            "W1/slow": st.Reading(warm=100.0, from_zero=100.0),
-        },
-    )
-    after = side(
-        "after",
-        {
-            "W1/zero": st.Reading(warm=5.0, from_zero=5.0),
-            "W1/slow": st.Reading(warm=105.0, from_zero=105.0),
-        },
-    )
-    rows = st.table([before, after], {})
-
-    text = st.summarise(rows, 2.0)
-
-    zero = next(r for r in rows if r["row"] == "W1/zero")
-    assert zero["delta_pct"] == ""
-    assert "slower than before by more than 2.0%: 1\n  W1/slow 5.00%" in text
-
-
-def test_lease_command_takes_and_drops_the_same_named_lease() -> None:
-    assert st.lease_command("bench-test", take=True) == [
-        "hyperi-ai",
-        "coord",
-        "lease",
-        "take",
-        "bench-test",
-        "--mode",
-        "exclusive",
-    ]
-    assert st.lease_command("bench-test", take=False) == [
-        "hyperi-ai",
-        "coord",
-        "lease",
-        "drop",
-        "bench-test",
-    ]
-
-
-def test_elapsed_needs_the_bench_host_it_runs_on(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv("HYPERI_AI_BENCH_CPU", raising=False)
-    with pytest.raises(SystemExit):
-        st.parse(["--elapsed", "--reuse", str(tmp_path)])
-    args = st.parse(
-        ["--elapsed", "--reuse", str(tmp_path), "--bench-host", "bench-test"]
-    )
-    assert args.bench_host == "bench-test"
-
-
-def test_summarise_lists_a_row_with_no_before_that_loses(tmp_path: Path) -> None:
-    before = side("before", {})
-    after = side(
-        "after",
-        {
-            "instr_strmatch/find-set-32": st.Reading(warm=4.0, from_zero=4.0, n=10),
-            "instr_strmatch/find-set-32-ac-lf": st.Reading(
-                warm=2.0, from_zero=2.0, n=10
-            ),
-        },
-    )
-    rows = st.table([before, after], {})
-
-    text = st.summarise(rows, 2.0)
-
-    assert "losing to the best alternative on the after side: 1" in text
-    assert "  instr_strmatch/find-set-32 100.00% over find-set-32-ac-lf" in text
 
 
 def test_alternatives_counts_aho_corasick_and_fancy_arms_as_alternatives() -> None:
@@ -535,29 +396,82 @@ def test_alternatives_counts_aho_corasick_and_fancy_arms_as_alternatives() -> No
     assert st.alternatives(rows) == {
         "instr_strmatch/find-set-32": ("find-set-32-ac-lf", 2.0)
     }
-    assert st.ours_key("instr_strmatch", "find-set-32-ac") is None
 
 
-def test_cpu_set_reads_a_pin_list() -> None:
-    assert st.cpu_set("3") == {3}
-    assert st.cpu_set("0-2,5") == {0, 1, 2, 5}
+def test_the_page_counts_what_moved_and_names_each_loss() -> None:
+    before = {
+        "W1/a": st.Reading(warm=1000.0),
+        "W1/control": st.Reading(warm=5.0),
+        "instr_strmatch/slow": st.Reading(warm=100.0),
+        "instr_strmatch/zero": st.Reading(warm=0.0),
+        "instr_strmatch/gone": st.Reading(warm=9.0),
+    }
+    after = {
+        "W1/a": st.Reading(warm=900.0),
+        "W1/control": st.Reading(warm=9.0),
+        "instr_strmatch/slow": st.Reading(warm=105.0),
+        "instr_strmatch/slow-regex": st.Reading(warm=84.0),
+        "instr_strmatch/zero": st.Reading(warm=5.0),
+    }
+
+    rows = st.compared(before, after)
+    text = st.page(
+        rows,
+        ("1.0", "1.1"),
+        {"instr_strmatch/slow": "reads more"},
+        st.drift(before, after),
+    )
+
+    assert "fewer instructions than 1.0 on 1 of 2 bench rows and more on 1." in text
+    assert "On 1 of the 1 rows that race an alternative" in text
+    assert "1 rows are new and 1 are gone." in text
+    assert "| W1/a | 1,000 | 900 | -10.0 |" in text
+    assert "| instr_strmatch/slow | reads more | 100 | 105 | +5.0 |" in text
+    assert "| instr_strmatch/slow | slow-regex | 105 | 84 | +25.0 |" in text
+    assert (
+        "The 1 control arms, which no release changes, moved by +80.0% at most (W1)."
+        in text
+    )
+    assert "W1/control" not in text
+    assert "isn't known" in st.drift(before, {})
 
 
-def test_warm_core_spins_on_the_pinned_cpu_and_restores_its_mask(
-    monkeypatch: pytest.MonkeyPatch,
+def saved(run: Path, warm: float, host: str = "h") -> Path:
+    """Save a run of one row as speed_gate.py does, with a field an older one had."""
+    (run / "before").mkdir(parents=True)
+    row = {"warm": warm, "n": 40, "elapsed_ns": None}
+    part = {"why": "", "rows": {"instr_ua/os": row}, "sizes": {"instr_ua/os": 40}}
+    (run / "before/instr_ua.json").write_text(json.dumps(part), encoding="utf-8")
+    files = {"crates/grippo/examples/instr_ua.rs": "0"}
+    meta = dict.fromkeys(st.SAME, "x") | {"host": host, "files": files}
+    (run / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    return run
+
+
+def test_two_runs_give_every_row_and_the_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls: list[set[int]] = []
-    real = os.sched_setaffinity
+    monkeypatch.setattr(st, "SCRIPTS", tmp_path / "scripts")
+    (tmp_path / "docs/data").mkdir(parents=True)
+    (tmp_path / st.EXCEPTIONS).write_text("row\treason\n", encoding="utf-8")
+    old, new = saved(tmp_path / "v1.0", 80.0), saved(tmp_path / "v1.1", 60.0)
 
-    def record(pid: int, mask: set[int]) -> None:
-        calls.append(set(mask))
-        real(pid, mask)
+    assert st.main([str(old), str(new)]) == 0
 
-    monkeypatch.setattr(os, "sched_setaffinity", record)
-    before = os.sched_getaffinity(0)
-    cpu = min(before)
+    head, row = (tmp_path / st.DATA).read_text(encoding="utf-8").splitlines()
+    assert head.split("\t") == list(st.COLUMNS)
+    assert row.split("\t") == ["instr_ua/os", "", "80.0", "60.0", "-25.00", *[""] * 5]
+    assert (tmp_path / st.PAGE).read_text(encoding="utf-8").startswith("# 1.1 against")
+    assert st.load(old).sizes == {"instr_ua/os": 40}
 
-    st.warm_core(0, str(cpu))
+    for part in ("instr_new", "instr_ua"):
+        unbuilt = {"why": f"did not build: {part!r}", "rows": {}, "sizes": {}}
+        (old / f"before/{part}.json").write_text(json.dumps(unbuilt), encoding="utf-8")
+        if part == "instr_new":
+            assert st.main([str(old), str(new)]) == 0
+    with pytest.raises(SystemExit, match="has no rows for instr_ua"):
+        st.main([str(old), str(new)])
 
-    assert calls == [{cpu}, before]
-    assert os.sched_getaffinity(0) == before
+    elsewhere = saved(tmp_path / "v1.2", 60.0, host="other")
+    with pytest.raises(SystemExit, match="differ in host"):
+        st.main([str(old), str(elsewhere)])

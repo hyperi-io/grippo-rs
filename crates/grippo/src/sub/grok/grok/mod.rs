@@ -15,15 +15,17 @@
 //! field definition, so a pattern expands to exactly the regex the scanners
 //! are held to.
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use thiserror::Error;
 
-use crate::sub::grok::field::{Edge, FIELDS};
+use crate::sub::core::CustomPart;
+use crate::sub::grok::field::{EXTRA, Edge, FIELDS, Field, verbatim};
 use crate::sub::grok::parse::{FieldSink, FieldValue, Hint};
-use crate::sub::grok::path::push_key;
-use crate::sub::grok::strmatch::ascii_set;
+use crate::sub::grok::path::{Path, push_key};
+use crate::sub::grok::strmatch::{ascii_set, posix_end};
 
 mod backtrack;
 mod budget;
@@ -90,6 +92,8 @@ pub struct Library {
     base: Option<&'static HashMap<String, String>>,
     /// The definitions added, which shadow the base.
     defs: HashMap<String, String>,
+    /// The developer's fields by the name each defines, its regex in `defs`.
+    fields: Vec<(String, &'static Field)>,
 }
 
 impl Default for Library {
@@ -102,7 +106,7 @@ impl Default for Library {
                     lib.add_file(file);
                 }
                 lib.add_file(FORMATS);
-                for f in FIELDS {
+                for f in FIELDS.iter().chain(EXTRA) {
                     lib.add(f.name, f.regex);
                 }
                 lib.defs
@@ -110,6 +114,7 @@ impl Default for Library {
         Self {
             base: Some(&STOCK),
             defs: HashMap::new(),
+            fields: Vec::new(),
         }
     }
 }
@@ -121,6 +126,7 @@ impl Library {
         Self {
             base: None,
             defs: HashMap::new(),
+            fields: Vec::new(),
         }
     }
 
@@ -140,7 +146,93 @@ impl Library {
 
     /// Define `name`, replacing any definition it had.
     pub fn add(&mut self, name: impl Into<String>, definition: impl Into<String>) {
-        self.defs.insert(name.into(), definition.into());
+        let name = name.into();
+        self.fields.retain(|(held, _)| *held != name);
+        self.defs.insert(name, definition.into());
+    }
+
+    /// Define a name nothing holds as a field of your own, which reads as the
+    /// field's regex with its scan as the fast way to run it.
+    ///
+    /// [`Grok::custom_parts`] lists the fields of yours a parser uses. A later
+    /// [`Library::add`] of the name puts that definition in the field's place.
+    ///
+    /// ```
+    /// use grippo::field::{Field, Scan};
+    /// use grippo::grok::{Grok, Library};
+    ///
+    /// fn hash(line: &[u8], at: usize) -> Scan {
+    ///     let end = at + 1;
+    ///     if line.get(at) == Some(&b'#') { Scan::Match(end) } else { Scan::NoMatch }
+    /// }
+    /// static HASH: Field = Field::new("HASH", "#", hash);
+    ///
+    /// let mut library = Library::default();
+    /// library.add_field(&HASH)?;
+    /// let grok = Grok::builder("grok:own")
+    ///     .library(library)
+    ///     .pattern("^%{HASH}%{INT:ticket}")
+    ///     .build()?;
+    /// assert_eq!(grok.custom_parts()[0].name, "HASH");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`GrokError::Taken`] when the name has a definition, and
+    /// [`GrokError::Malformed`] for one no `%{NAME}` can hold.
+    pub fn add_field(&mut self, field: &'static Field) -> Result<(), GrokError> {
+        let name = field.name;
+        if self.get(name).is_some() {
+            return Err(GrokError::Taken(name.to_owned()));
+        }
+        if name.is_empty() || name.contains([':', '{', '}', '=', '%']) {
+            return Err(GrokError::Malformed(name.to_owned()));
+        }
+        self.put_field(name.to_owned(), field);
+        Ok(())
+    }
+
+    /// Put a field of your own in place of the definition of its name, for
+    /// every pattern and definition that names it. A stock field with a copy of
+    /// its own keeps the copy: replacing `IPV4` changes `%{IPV4}` and not
+    /// `%{IP}`.
+    ///
+    /// # Errors
+    ///
+    /// [`GrokError::Unknown`] when the name has no definition.
+    pub fn replace_field(&mut self, field: &'static Field) -> Result<(), GrokError> {
+        if self.get(field.name).is_none() {
+            return Err(GrokError::Unknown(field.name.to_owned()));
+        }
+        self.put_field(field.name.to_owned(), field);
+        Ok(())
+    }
+
+    fn put_field(&mut self, name: String, field: &'static Field) {
+        self.add(name.clone(), field.regex);
+        self.fields.push((name, field));
+    }
+
+    /// Whether `name` is grippo's definition still.
+    pub(super) fn is_stock(&self, name: &str) -> bool {
+        self.base.is_some_and(|base| base.contains_key(name)) && !self.defs.contains_key(name)
+    }
+
+    /// The developer's field that defines `name`.
+    pub(super) fn custom(&self, name: &str) -> Option<&'static Field> {
+        let held = self.fields.iter().find(|(held, _)| held == name);
+        held.map(|(_, field)| *field)
+    }
+
+    /// The developer's fields that `expanded` holds.
+    pub(super) fn custom_parts(&self, expanded: &[Expanded]) -> Box<[CustomPart]> {
+        let used = |name: &String| expanded.iter().any(|e| e.custom.contains(name));
+        let stock = |name| self.base.is_some_and(|base| base.contains_key(name));
+        let used = self.fields.iter().filter(|(name, _)| used(name));
+        used.map(|(_, f)| (f.name.to_owned(), stock(f.name)))
+            .map(|(name, replaced)| CustomPart { name, replaced })
+            .collect()
     }
 
     /// Every `NAME definition` line of a pattern file. Blank lines and `#`
@@ -296,6 +388,16 @@ pub struct Expanded {
     /// check `k` is the empty group named `e{k}`, made where the match passes
     /// through it. Empty in the form [`expand`] returns.
     pub(crate) edges: Vec<Edge>,
+    /// The names it holds that a developer's field defines.
+    pub(crate) custom: Vec<String>,
+}
+
+impl Expanded {
+    /// The capture that the regex's group named `group` writes.
+    pub(super) fn capture(&self, group: Option<&str>) -> Option<Capture> {
+        let i: usize = group?.strip_prefix('g')?.parse().ok()?;
+        self.captures.get(i).cloned()
+    }
 }
 
 /// How an expansion writes the lookarounds of the fields it holds.
@@ -315,6 +417,11 @@ pub enum GrokError {
     /// `%{NAME}` with no definition.
     #[error("no grok definition named {0:?}")]
     Unknown(String),
+    /// [`Library::add_field`] of a name that has a definition.
+    #[error(
+        "a grok definition named {0:?} is there already: replace_field puts yours in its place"
+    )]
+    Taken(String),
     /// A definition that reaches itself.
     #[error("grok definition {0:?} refers to itself")]
     Cycle(String),
@@ -325,7 +432,8 @@ pub enum GrokError {
     /// uses the one before it twice doubles at every level.
     #[error("grok expansion passes 1 MiB at {0:?}")]
     TooLarge(String),
-    /// A `%{` with no closing `}`, or a type suffix grok doesn't have.
+    /// A `%{` with no closing `}`, a type suffix grok doesn't have, or a name
+    /// for [`Library::add_field`] that no reference can hold.
     #[error("malformed grok reference {0:?}")]
     Malformed(String),
     /// A `date(FORMAT)` with a directive [`date_pattern`] can't match, or a
@@ -343,6 +451,9 @@ pub enum GrokError {
     /// newlines, or whose `-` in a class follows a range's `-`.
     #[error("{0:?} isn't a run of Oniguruma code points")]
     CodePoints(String),
+    /// A backreference to a name that more than one group before it has.
+    #[error("a backreference to {0:?}, which names more than one group")]
+    Backreference(String),
 }
 
 /// Expand `pattern` against `library`, then apply `dialect`.
@@ -389,7 +500,7 @@ pub(super) fn expand_linear(
     )
 }
 
-/// [`expand`] over `span`, with a PCRE pattern's possessive repeats written
+/// [`expand`] over `span`, with a pattern's possessive repeats written
 /// as asked, the readings in `reads`, and the fields' lookarounds written as
 /// `render` says.
 pub(super) fn expand_as(
@@ -413,11 +524,12 @@ pub(super) fn expand_as(
         out: String::with_capacity(pattern.len() * 4),
         captures: Vec::new(),
         edges: Vec::new(),
+        custom: Vec::new(),
         render,
         stack: Vec::new(),
         onig: dialect == Dialect::Oniguruma,
         atomic: if reads.atomic { &ATOMIC } else { &[] },
-        names: Vec::new(),
+        names: HashMap::new(),
         keep_groups,
         numbered: false,
     };
@@ -434,7 +546,7 @@ pub(super) fn expand_as(
         Span::Whole => ("(?s)\\A(?:", ")\\z"),
     };
     let regex = if dialect == Dialect::Oniguruma {
-        oniguruma(&format!("{head}{}", e.out), tail, reads.classes)?
+        oniguruma(&format!("{head}{}", e.out), tail, reads.classes, possessive)?
     } else if span == Span::Part {
         e.out
     } else {
@@ -447,6 +559,7 @@ pub(super) fn expand_as(
         regex,
         captures: e.captures,
         edges: e.edges,
+        custom: e.custom,
     })
 }
 
@@ -456,14 +569,17 @@ struct Expander<'l> {
     captures: Vec<Capture>,
     /// The checks written as groups so far.
     edges: Vec<Edge>,
+    /// [`Expanded::custom`] so far.
+    custom: Vec<String>,
     render: Render,
     stack: Vec<String>,
     /// Read type suffixes and group names in the Oniguruma dialect's form.
     onig: bool,
     /// The names written as atomic groups: [`ATOMIC`], or none.
     atomic: &'static [&'static str],
-    /// Each named group as written, with the capture it became.
-    names: Vec<(String, usize)>,
+    /// Each named group as written, with the capture it became, or `None` for
+    /// a name two groups have.
+    names: HashMap<String, Option<usize>>,
     /// Leave an unnamed group a capture, not `(?:`.
     keep_groups: bool,
     /// The text holds a numbered backreference, `\1` to `\9`.
@@ -475,27 +591,33 @@ impl Expander<'_> {
     fn text(&mut self, text: &str) -> Result<(), GrokError> {
         let mut rest = text;
         let mut class = 0_usize;
+        let within = self.stack.last();
+        let field = within.is_some_and(|name| self.library.custom(name).is_some());
         while let Some(c) = rest.chars().next() {
             self.within_budget()?;
             let w = c.len_utf8();
             // A backreference by name follows the group's new name.
-            if let Some(name) = backreference(rest)
-                && let Some(&(_, i)) = self.names.iter().rev().find(|(n, _)| n == name)
+            if class == 0
+                && let Some(name) = backreference(rest)
+                && let Some(group) = self.names.get(name)
             {
+                let i = group.ok_or_else(|| GrokError::Backreference(name.to_owned()))?;
                 self.out.push_str("\\k<g");
                 self.out.push_str(&i.to_string());
                 self.out.push('>');
                 rest = &rest[name.len() + 4..];
                 continue;
             }
-            self.numbered |= c == '\\' && matches!(rest.as_bytes().get(1), Some(b'1'..=b'9'));
-            let copied = verbatim(rest, &mut class);
+            self.numbered |=
+                class == 0 && c == '\\' && matches!(rest.as_bytes().get(1), Some(b'1'..=b'9'));
+            let copied = verbatim(rest, &mut class, Dialect::Rust);
             if copied > 0 {
                 self.out.push_str(&rest[..copied]);
                 rest = &rest[copied..];
                 continue;
             }
-            if let Some(after) = rest.strip_prefix("%{") {
+            // `%{2}` in a developer's field is Rust's count of `%`.
+            if let Some(after) = rest.strip_prefix("%{").filter(|_| !field) {
                 let end = after
                     .find('}')
                     .ok_or_else(|| GrokError::Malformed(rest.to_owned()))?;
@@ -529,7 +651,8 @@ impl Expander<'_> {
             });
             if let Some((raw, (name, hint), after)) = group {
                 let i = self.capture(field_path(name), hint);
-                self.names.push((raw.to_owned(), i));
+                let one = (!self.names.contains_key(raw)).then_some(i);
+                self.names.insert(raw.to_owned(), one);
                 self.group(i);
                 rest = after;
                 continue;
@@ -584,6 +707,9 @@ impl Expander<'_> {
                 .get(name)
                 .ok_or_else(|| GrokError::Unknown(name.to_owned()))?,
         };
+        if self.library.custom(name).is_some() {
+            self.custom.push(name.to_owned());
+        }
         if self.stack.iter().any(|s| s == name) {
             return Err(GrokError::Cycle(name.to_owned()));
         }
@@ -640,16 +766,18 @@ fn named_group(rest: &str, onig: bool) -> Option<(&str, &str)> {
         let body = rest
             .strip_prefix("(?P<")
             .or_else(|| rest.strip_prefix("(?<"))?;
-        let end = body.find('>')?;
-        (&body[..end], &body[end + 1..])
+        let name = name_to(body, '>')?;
+        (name, &body[name.len() + 1..])
     };
-    let valid = !name.is_empty()
-        && name.bytes().all(|b| {
-            b.is_ascii_alphanumeric()
-                || matches!(b, b'_' | b'.' | b'[' | b']')
-                || (onig && b == b':')
-        });
-    valid.then_some((name, after))
+    (!name.is_empty() && (onig || !name.contains(':'))).then_some((name, after))
+}
+
+/// The name `tail` starts with, when `close` ends it. A character no name holds
+/// stops the search.
+fn name_to(tail: &str, close: char) -> Option<&str> {
+    let other = |c: char| !c.is_alphanumeric() && !matches!(c, '_' | '.' | '[' | ']' | ':');
+    let end = tail.find(other)?;
+    tail[end..].starts_with(close).then(|| &tail[..end])
 }
 
 /// The strptime dialect a date suffix writes its format in.
@@ -717,9 +845,9 @@ fn capture_name(name: &str) -> (&str, Hint) {
 }
 
 /// A field reference `[a][b]` as the name `a.b`. A key holding `.` or `"` is
-/// quoted, so `[a.b][c]` is `["a.b"].c`.
+/// quoted, so `[a.b][c]` is `["a.b"].c`, and a name spelled that way is itself.
 fn field_path(field: &str) -> String {
-    if !field.starts_with('[') {
+    if !field.starts_with('[') || (field.starts_with("[\"") && Path::parse(field).is_ok()) {
         return field.to_owned();
     }
     let mut name = String::with_capacity(field.len());
@@ -765,12 +893,41 @@ impl Member {
     }
 }
 
+/// The quantifier [`oniguruma`] read last, which decides what one after it is.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Quantified {
+    /// None.
+    #[default]
+    No,
+    /// `*`, `+` or `?`: a `?` after it is lazy and a `+` possessive.
+    Simple,
+    /// `{n,m}`: a `?` after it is lazy.
+    Range,
+    /// One a second quantifier repeats: `{n}`, a lazy or a possessive one.
+    Whole,
+}
+
+impl Quantified {
+    /// Groups what `out` holds from `piece`, for a second quantifier to repeat.
+    fn close(self, out: &mut String, piece: usize) {
+        if self != Self::No {
+            out.insert_str(piece, "(?:");
+            out.push(')');
+        }
+    }
+}
+
 /// Oniguruma's reading of a pattern, in Rust's syntax: the rewrites in
 /// [`Dialect::Oniguruma`], `\h` as a hex digit and `\R` as a line break, or
 /// [`GrokError::CodePoints`] for a `\x{...}` or `\o{...}` that isn't a run of
 /// code points. `tail` closes a wrapper `expanded` opens: it is written as it
 /// is after the rewrites, and a final `$` before it stays a line end.
-fn oniguruma(expanded: &str, tail: &str, classes: Classes) -> Result<String, GrokError> {
+fn oniguruma(
+    expanded: &str,
+    tail: &str,
+    classes: Classes,
+    possessive: Possessive,
+) -> Result<String, GrokError> {
     let mut out = String::with_capacity(expanded.len() + tail.len() + 24);
     out.push_str("(?m)");
     let mut rest = expanded;
@@ -779,8 +936,12 @@ fn oniguruma(expanded: &str, tail: &str, classes: Classes) -> Result<String, Gro
     let mut member = Member::Start;
     // Under `(?x)` Oniguruma skips spaces and `#` comments outside a class.
     let mut extended = false;
-    // The `(?x)` setting each open group restores at its `)`.
+    // The `(?x)` setting each open group restores at its `)`, and where in
+    // `out` it starts.
     let mut groups = Vec::new();
+    // Where in `out` what a quantifier repeats starts.
+    let mut piece = 0;
+    let mut last = Quantified::No;
     // Where in `out` the last `$` outside a class sits, if only what `(?x)`
     // skips has followed it.
     let mut last_dollar = None;
@@ -795,65 +956,16 @@ fn oniguruma(expanded: &str, tail: &str, classes: Classes) -> Result<String, Gro
         if !skipped {
             last_dollar = (c == '$' && depth == 0).then_some(out.len());
         }
+        if depth == 0 && !skipped && !matches!(c, '*' | '+' | '?' | '{' | ')') {
+            piece = out.len();
+        }
+        let before = std::mem::take(&mut last);
+        // A quantifier past what `(?x)` skips is no suffix of the one before.
+        if skipped && before != Quantified::No {
+            last = Quantified::Whole;
+        }
         match c {
-            '\\' => {
-                let next = rest[1..].chars().next();
-                len += next.map_or(0, char::len_utf8);
-                let set = next
-                    .and_then(|n| u8::try_from(n).ok())
-                    .and_then(|n| match classes {
-                        Classes::Ascii => ascii_set(n, depth > 0),
-                        Classes::Unicode => unicode_word(n, depth > 0),
-                    });
-                match (next, set) {
-                    // Under `(?i)` a class of ASCII letters also takes U+017F and
-                    // U+212A, which fold to them, so the case flag is off inside.
-                    (Some('w' | 'W'), Some(set)) if classes == Classes::Ascii && depth == 0 => {
-                        out.push_str("(?-i:");
-                        out.push_str(set);
-                        out.push(')');
-                    }
-                    // `\d`, `\w` and `\s` and their negations are ASCII sets, or
-                    // the Unicode `\w` and `\W` as Oniguruma has them.
-                    (_, Some(set)) => out.push_str(set),
-                    // Oniguruma has no word-boundary escape: the bracket itself.
-                    (Some(angle @ ('<' | '>')), _) => out.push(angle),
-                    (Some('R'), _) if depth == 0 => out.push_str(LINE_BREAK),
-                    // `\h` is a hex digit, which Rust has no escape for.
-                    (Some('h'), _) => {
-                        out.push_str(if depth > 0 {
-                            "0-9A-Fa-f"
-                        } else {
-                            "[0-9A-Fa-f]"
-                        });
-                    }
-                    (Some('H'), _) => out.push_str("[^0-9A-Fa-f]"),
-                    // A property or a hex code point keeps its braces, and an
-                    // octal one or a run of code points becomes an escape each.
-                    (Some(escape @ ('p' | 'P' | 'x' | 'o')), _) if rest[len..].starts_with('{') => {
-                        let end = rest.find('}');
-                        len = end.map_or(rest.len(), |end| end + 1);
-                        let radix = match escape {
-                            'x' => 16,
-                            'o' => 8,
-                            _ => 0,
-                        };
-                        match end.map(|end| &rest[3..end]) {
-                            Some(body) if radix == 8 || (radix == 16 && !one_code_point(body)) => {
-                                let class = (depth > 0).then_some(was);
-                                member = code_points(body, radix, class, &mut out)
-                                    .ok_or_else(|| GrokError::CodePoints(rest[..len].to_owned()))?;
-                            }
-                            _ => out.push_str(&rest[..len]),
-                        }
-                    }
-                    (Some(n), _) => {
-                        out.push('\\');
-                        out.push(n);
-                    }
-                    (None, _) => out.push('\\'),
-                }
-            }
+            '\\' => (len, member) = escape(rest, classes, (depth > 0).then_some(was), &mut out)?,
             '[' => {
                 if let Some((set, end)) = posix(rest).filter(|_| depth > 0) {
                     // A POSIX bracket in a class is a Unicode set, where Rust's is ASCII.
@@ -890,18 +1002,41 @@ fn oniguruma(expanded: &str, tail: &str, classes: Classes) -> Result<String, Gro
                 class_dash(&mut out, was);
             }
             // A `{` that opens no interval is the brace itself.
-            '{' if depth == 0 => match interval(rest) {
-                Some((end, low_left_out)) => {
+            '{' if depth == 0 => {
+                if let Some((end, low_left_out)) = interval(rest) {
+                    before.close(&mut out, piece);
                     out.push_str(if low_left_out { "{0" } else { "{" });
                     out.push_str(&rest[1..end]);
+                    last = if rest[1..end].contains(',') {
+                        Quantified::Range
+                    } else {
+                        Quantified::Whole
+                    };
                     len = end;
+                } else {
+                    piece = out.len();
+                    out.push_str("\\{");
                 }
-                None => out.push_str("\\{"),
-            },
+            }
+            '+' if before == Quantified::Simple => {
+                last = Quantified::Whole;
+                if possessive == Possessive::Kept {
+                    out.push('+');
+                }
+            }
+            '?' if matches!(before, Quantified::Simple | Quantified::Range) => {
+                last = Quantified::Whole;
+                out.push('?');
+            }
+            '*' | '+' | '?' if depth == 0 => {
+                before.close(&mut out, piece);
+                last = Quantified::Simple;
+                out.push(c);
+            }
             '(' if depth == 0 => {
                 let flags = inline_flags(rest, extended);
                 if flags.is_none_or(|(_, _, opens)| opens) {
-                    groups.push(extended);
+                    groups.push((extended, piece));
                 }
                 if let Some((x, end, _)) = flags {
                     extended = x;
@@ -911,7 +1046,7 @@ fn oniguruma(expanded: &str, tail: &str, classes: Classes) -> Result<String, Gro
                 out.push_str(&rest[..len].replace('m', "s"));
             }
             ')' if depth == 0 => {
-                extended = groups.pop().unwrap_or(extended);
+                (extended, piece) = groups.pop().unwrap_or((extended, piece));
                 out.push(')');
             }
             // A comment, which the regex skips as it is.
@@ -942,6 +1077,71 @@ fn oniguruma(expanded: &str, tail: &str, classes: Classes) -> Result<String, Gro
     }
     out.push_str(tail);
     Ok(out)
+}
+
+/// Writes Oniguruma's reading of the escape `rest` starts with, in Rust's
+/// syntax. `class` is what an open class read last. Gives the length of the
+/// escape and what the class has read after it.
+fn escape(
+    rest: &str,
+    classes: Classes,
+    class: Option<Member>,
+    out: &mut String,
+) -> Result<(usize, Member), GrokError> {
+    let next = rest[1..].chars().next();
+    let mut len = 1 + next.map_or(0, char::len_utf8);
+    let mut member = class.map_or(Member::One, Member::then_one);
+    // `\h` is a hex digit, which Rust has no escape for. No set ends a range, so
+    // there its escape goes out as written, which Rust refuses as Oniguruma does.
+    let set = next
+        .and_then(|n| u8::try_from(n).ok())
+        .filter(|_| class != Some(Member::Dash))
+        .and_then(|n| match (n, classes) {
+            (b'h', _) if class.is_some() => Some("0-9A-Fa-f"),
+            (b'h', _) => Some("[0-9A-Fa-f]"),
+            (b'H', _) => Some("[^0-9A-Fa-f]"),
+            (_, Classes::Ascii) => ascii_set(n, class.is_some()),
+            (_, Classes::Unicode) => unicode_word(n, class.is_some()),
+        });
+    match (next, set) {
+        // Under `(?i)` a class of ASCII letters also takes U+017F and
+        // U+212A, which fold to them, so the case flag is off inside.
+        (Some('w' | 'W'), Some(set)) if classes == Classes::Ascii && class.is_none() => {
+            out.push_str("(?-i:");
+            out.push_str(set);
+            out.push(')');
+        }
+        // `\d`, `\w` and `\s` and their negations are ASCII sets, or
+        // the Unicode `\w` and `\W` as Oniguruma has them.
+        (_, Some(set)) => out.push_str(set),
+        // Oniguruma has no word-boundary escape: the bracket itself.
+        (Some(angle @ ('<' | '>')), _) => out.push(angle),
+        (Some('R'), _) if class.is_none() => out.push_str(LINE_BREAK),
+        // A property or a hex code point keeps its braces, and an
+        // octal one or a run of code points becomes an escape each.
+        (Some(escape @ ('p' | 'P' | 'x' | 'o')), _) if rest[len..].starts_with('{') => {
+            let end = rest.find('}');
+            len = end.map_or(rest.len(), |end| end + 1);
+            let radix = match escape {
+                'x' => 16,
+                'o' => 8,
+                _ => 0,
+            };
+            match end.map(|end| &rest[3..end]) {
+                Some(body) if radix == 8 || (radix == 16 && !one_code_point(body)) => {
+                    member = code_points(body, radix, class, out)
+                        .ok_or_else(|| GrokError::CodePoints(rest[..len].to_owned()))?;
+                }
+                _ => out.push_str(&rest[..len]),
+            }
+        }
+        (Some(n), _) => {
+            out.push('\\');
+            out.push(n);
+        }
+        (None, _) => out.push('\\'),
+    }
+    Ok((len, member))
 }
 
 /// Writes a class's `&&`. A `-` read last, as `was` says, is the character and
@@ -1059,7 +1259,7 @@ fn inline_flags(rest: &str, extended: bool) -> Option<(bool, usize, bool)> {
 /// the Unicode set Oniguruma gives it, and how many bytes it took.
 fn posix(rest: &str) -> Option<(String, usize)> {
     let body = rest.strip_prefix("[:")?;
-    let end = body.find(":]")?;
+    let end = posix_end(rest)?;
     let (negated, name) = body[..end]
         .strip_prefix('^')
         .map_or((false, &body[..end]), |name| (true, name));
@@ -1086,7 +1286,7 @@ fn posix(rest: &str) -> Option<(String, usize)> {
     ))
 }
 
-/// How a PCRE pattern's possessive repeats, such as `x*+`, are written.
+/// How a possessive repeat, `x*+` in PCRE and in Oniguruma, is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Possessive {
     /// As written, for the planner and the backtracking engine.
@@ -1097,17 +1297,12 @@ pub(super) enum Possessive {
 
 /// `pattern` in the syntax the expander and the planner read: a PCRE pattern
 /// rewritten, any other as written.
-fn as_rust(pattern: &str, dialect: Dialect, possessive: Possessive) -> std::borrow::Cow<'_, str> {
+fn as_rust(pattern: &str, dialect: Dialect, possessive: Possessive) -> Cow<'_, str> {
     if dialect == Dialect::Pcre {
         pcre(pattern, possessive).into()
     } else {
         pattern.into()
     }
-}
-
-/// `true` when a PCRE pattern holds a possessive repeat.
-pub(super) fn has_possessive(pattern: &str, dialect: Dialect) -> bool {
-    dialect == Dialect::Pcre && pcre(pattern, Possessive::Kept) != pcre(pattern, Possessive::Greedy)
 }
 
 /// What the last character [`pcre`] read was, for telling a repeat's suffix
@@ -1148,7 +1343,7 @@ fn pcre(pattern: &str, possessive: Possessive) -> String {
                     _ => out.push_str(&rest[..len]),
                 }
             }
-            '[' if class => match rest.strip_prefix("[:").and_then(|body| body.find(":]")) {
+            '[' if class => match posix_end(rest).filter(|_| rest.starts_with("[:")) {
                 Some(end) => {
                     len = end + 4;
                     out.push_str(&rest[..len]);
@@ -1210,14 +1405,20 @@ fn pcre(pattern: &str, possessive: Possessive) -> String {
     out
 }
 
-/// `pattern` with each inline definition, `%{NAME:field:type=regex}`, moved
-/// into `library` under its name, and the reference left as `%{NAME:field:type}`.
-pub(super) fn inline_definitions(pattern: &str, library: &mut Library) -> String {
+/// `pattern` with each inline definition, `%{NAME:field:type=regex}`, left as
+/// the reference `%{NAME:field:type}`, and the library its names are read from:
+/// a copy of `library` when it holds one, so no other pattern reads it.
+pub(super) fn inline_definitions<'l>(
+    pattern: &str,
+    library: &'l Library,
+    dialect: Dialect,
+) -> (String, Cow<'l, Library>) {
+    let mut library = Cow::Borrowed(library);
     let mut out = String::with_capacity(pattern.len());
     let mut rest = pattern;
     let mut class = 0_usize;
     while let Some(c) = rest.chars().next() {
-        let copied = verbatim(rest, &mut class);
+        let copied = verbatim(rest, &mut class, dialect);
         let Some(body) = rest.strip_prefix("%{").filter(|_| copied == 0) else {
             let len = copied.max(c.len_utf8());
             out.push_str(&rest[..len]);
@@ -1240,11 +1441,12 @@ pub(super) fn inline_definitions(pattern: &str, library: &mut Library) -> String
         });
         let Some(end) = end else {
             out.push_str(rest);
-            return out;
+            break;
         };
         let inner = &body[..end];
         let head = if let Some((head, definition)) = split_definition(inner) {
-            library.add(head.split(':').next().unwrap_or(head), definition);
+            let name = head.split(':').next().unwrap_or(head);
+            library.to_mut().add(name, definition);
             head.trim_end_matches(':')
         } else {
             inner
@@ -1254,36 +1456,7 @@ pub(super) fn inline_definitions(pattern: &str, library: &mut Library) -> String
         out.push('}');
         rest = &body[end + 1..];
     }
-    out
-}
-
-/// The length of the escape or class text `rest` starts with, which a scan
-/// for references copies as it is, with `class` the depth of the class `rest`
-/// starts in, kept up to date. 0 where `rest` starts outside both.
-fn verbatim(rest: &str, class: &mut usize) -> usize {
-    let Some(c) = rest.chars().next() else {
-        return 0;
-    };
-    if c == '\\' {
-        return 1 + rest[1..].chars().next().map_or(0, char::len_utf8);
-    }
-    if *class > 0 {
-        match c {
-            '[' => *class += 1,
-            ']' => *class -= 1,
-            _ => {}
-        }
-        return c.len_utf8();
-    }
-    if c != '[' {
-        return 0;
-    }
-    *class = 1;
-    // A `]` first in a class, or after `^`, is the bracket itself.
-    1 + ["^]", "^", "]"]
-        .into_iter()
-        .find(|lead| rest[1..].starts_with(lead))
-        .map_or(0, str::len)
+    (out, library)
 }
 
 /// `NAME:field:type=regex` as its reference and its regex. An `=` inside a
@@ -1306,12 +1479,25 @@ fn split_definition(inner: &str) -> Option<(&str, &str)> {
 /// definition is written with it, so those references never reach an alias.
 const ALIAS_MARK: char = '\u{1}';
 
-/// The name of each `%{...}` reference in `text`, with where it starts.
-fn reference_names(text: &str) -> impl Iterator<Item = (usize, &str)> {
-    text.match_indices("%{").filter_map(move |(at, _)| {
-        let body = &text[at + 2..];
-        let end = body.find([':', '}', '='])?;
-        Some((at + 2, &body[..end]))
+/// The name of each `%{...}` reference in `text`, an inline definition's own
+/// included, with where it starts.
+fn reference_names(text: &str, dialect: Dialect) -> impl Iterator<Item = (usize, &str)> {
+    let (mut at, mut class) = (0, 0_usize);
+    std::iter::from_fn(move || {
+        while let Some(c) = text[at..].chars().next() {
+            let rest = &text[at..];
+            let copied = verbatim(rest, &mut class, dialect);
+            let Some(body) = rest.strip_prefix("%{").filter(|_| copied == 0) else {
+                at += copied.max(c.len_utf8());
+                continue;
+            };
+            // With nothing to end one reference, nothing ends those after it.
+            let end = body.find('}')?;
+            let (start, inner) = (at + 2, &body[..end]);
+            at = start + split_definition(inner).map_or(end + 1, |(head, _)| head.len() + 1);
+            return Some((start, inner.split([':', '=']).next().unwrap_or(inner)));
+        }
+        None
     })
 }
 
@@ -1323,11 +1509,15 @@ pub(super) fn layer_aliases(
     patterns: &[String],
     aliases: &Library,
     library: &mut Library,
+    dialect: Dialect,
 ) -> Vec<String> {
-    let point = |text: &str| {
+    if aliases.is_empty() {
+        return patterns.to_vec();
+    }
+    let point = |text: &str, dialect| {
         let mut out = String::with_capacity(text.len() + 4);
         let mut from = 0;
-        for (at, name) in reference_names(text) {
+        for (at, name) in reference_names(text, dialect) {
             if aliases.get(name).is_some() {
                 out.push_str(&text[from..at]);
                 out.push(ALIAS_MARK);
@@ -1338,29 +1528,33 @@ pub(super) fn layer_aliases(
         out
     };
     for (name, def) in aliases.entries() {
-        library.add(format!("{ALIAS_MARK}{name}"), point(def));
+        library.add(format!("{ALIAS_MARK}{name}"), point(def, Dialect::Rust));
     }
-    patterns.iter().map(|p| point(p)).collect()
+    for (name, field) in &aliases.fields {
+        library.put_field(format!("{ALIAS_MARK}{name}"), field);
+    }
+    patterns.iter().map(|p| point(p, dialect)).collect()
 }
 
-/// Define each name the patterns reach that `library` lacks as `definition`.
-pub(super) fn define_unknown(patterns: &[String], library: &mut Library, definition: &str) {
-    let mut todo: Vec<String> = patterns.to_vec();
-    let mut seen = std::collections::HashSet::new();
-    let mut missing = Vec::new();
-    while let Some(text) = todo.pop() {
-        for (_, name) in reference_names(&text) {
-            if name.is_empty() || !seen.insert(name.to_owned()) {
-                continue;
-            }
-            match library.get(name) {
-                Some(def) => todo.push(def.to_owned()),
-                None => missing.push(name.to_owned()),
+/// Define each name `pattern` reaches that `library` lacks as `definition`.
+pub(super) fn define_unknown(
+    pattern: &str,
+    library: &mut Cow<'_, Library>,
+    definition: &str,
+    dialect: Dialect,
+) {
+    let mut todo = vec![(pattern, dialect)];
+    let mut seen = HashSet::new();
+    while let Some((text, dialect)) = todo.pop() {
+        for (_, name) in reference_names(text, dialect) {
+            if !name.is_empty() && seen.insert(name.to_owned()) {
+                todo.extend(library.get(name).map(|def| (def, Dialect::Rust)));
             }
         }
     }
-    for name in missing {
-        library.add(name, definition);
+    seen.retain(|name| library.get(name).is_none());
+    for name in seen {
+        library.to_mut().add(name, definition);
     }
 }
 
@@ -1402,14 +1596,12 @@ fn backreference(rest: &str) -> Option<&str> {
         .strip_prefix("\\k<")
         .map(|t| (t, '>'))
         .or_else(|| rest.strip_prefix("\\k'").map(|t| (t, '\'')))?;
-    tail.find(close).map(|end| &tail[..end])
+    name_to(tail, close)
 }
 
 /// The name in a `(?'name'` group at the start of `rest`.
 fn quoted_name(rest: &str) -> Option<&str> {
-    let tail = rest.strip_prefix("(?'")?;
-    let end = tail.find('\'')?;
-    Some(&tail[..end])
+    name_to(rest.strip_prefix("(?'")?, '\'')
 }
 
 #[cfg(test)]
@@ -1418,6 +1610,8 @@ mod atomic_tests;
 mod classes_tests;
 #[cfg(test)]
 mod cover_tests;
+#[cfg(test)]
+mod list_tests;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(test)]

@@ -1,0 +1,5 @@
+error: grippo: grok!("^%{SEMVER:version}$") doesn't compile to code: no grok definition named "SEMVER". Build it at run time with Grok::builder
+ --> tests/ui/fail/grok_semver.rs:2:34
+  |
+2 |     let _ = grippo_macros::grok!("^%{SEMVER:version}$");
+  |                                  ^^^^^^^^^^^^^^^^^^^^^

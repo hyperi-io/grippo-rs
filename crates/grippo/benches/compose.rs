@@ -17,29 +17,20 @@
     reason = "a bench parser that fails to build is a bench bug"
 )]
 
+#[path = "common/grok_cases.rs"]
+mod grok_cases;
+#[path = "common/sinks.rs"]
+mod sinks;
+
 use std::hint::black_box;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
+use grok_cases::{CASES, OTHER};
 
 use grippo::compose::{Chars, Part, field, literal, run, until_next};
 use grippo::grok::Grok;
-use grippo::parse::{FieldSink, FieldValue, Parser, SinkMark};
-
-/// Counts fields so neither side pays for storing them.
-#[derive(Default)]
-struct Count(usize);
-
-impl<'a> FieldSink<'a> for Count {
-    fn field(&mut self, _name: &str, value: FieldValue<'a>) {
-        self.0 += value.bytes.len();
-    }
-    fn push_prefix(&mut self, _prefix: &str) {}
-    fn pop_prefix(&mut self) {}
-    fn mark(&self) -> SinkMark {
-        SinkMark(0)
-    }
-    fn rollback(&mut self, _mark: SinkMark) {}
-}
+use grippo::parse::{Fields, Parser};
+use sinks::Count;
 
 fn access_log() -> Part {
     let user = || field("EMAILADDRESS").or(field("USERNAME"));
@@ -106,36 +97,16 @@ fn syslog_line() -> Part {
         .then(field("GREEDYDATA").named("message"))
 }
 
-struct Case {
-    name: &'static str,
-    composed: fn() -> Part,
-    pattern: &'static str,
-    hit: &'static [u8],
-    late_miss: &'static [u8],
-}
-
-const OTHER: &[u8] = br#"{"ts":"2026-11-27T08:00:00Z","level":"info","msg":"cache warm","n":42}"#;
-
-const CASES: &[Case] = &[
-    Case {
-        name: "combined_apache",
-        composed: access_log,
-        pattern: "%{COMBINEDAPACHELOG}",
-        hit: br#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif HTTP/1.0" 200 2326 "http://www.example.com/start.html" "Mozilla/4.08 [en] (Win98; I ;Nav)""#,
-        late_miss: br#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif HTTP/1.0" OK 2326"#,
-    },
-    Case {
-        name: "syslog_line",
-        composed: syslog_line,
-        pattern: "%{SYSLOGLINE}",
-        hit: b"Nov 27 08:00:01 host01 sshd[1234]: Accepted publickey for alice from 10.0.0.5 port 50522 ssh2",
-        late_miss: b"Nov 27 08:00:01 host01",
-    },
+/// What [`CASES`] holds of these names, composed by hand.
+const COMPOSED: [(&str, fn() -> Part); 2] = [
+    ("combined_apache", access_log),
+    ("syslog_line", syslog_line),
 ];
 
 fn bench_composed(c: &mut Criterion) {
-    for case in CASES {
-        let composed = (case.composed)().build("compose:bench").unwrap();
+    for (name, part) in COMPOSED {
+        let case = CASES.iter().find(|case| case.name == name).unwrap();
+        let composed = part().build("compose:bench").unwrap();
         let grok = Grok::builder(case.name)
             .pattern(case.pattern)
             .build()
@@ -146,14 +117,14 @@ fn bench_composed(c: &mut Criterion) {
             ("late_miss", case.late_miss),
             ("other", OTHER),
         ] {
-            let (mut a, mut b) = (Count::default(), Count::default());
+            let (mut a, mut b) = (Fields::new(), Fields::new());
             assert_eq!(
                 composed.parse(input, &mut a).unwrap(),
                 grok.parse(input, &mut b).unwrap(),
                 "{} {line}: composed and grok disagree",
                 case.name
             );
-            assert_eq!(a.0, b.0, "{} {line}: field bytes differ", case.name);
+            assert_eq!(a, b, "{} {line}: fields differ", case.name);
             g.throughput(Throughput::Bytes(input.len() as u64));
             for (arm, parser) in [("composed", &composed), ("grok", &grok)] {
                 g.bench_function(format!("{line}/{arm}"), |bench| {

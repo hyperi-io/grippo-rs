@@ -18,6 +18,7 @@ import io
 import itertools
 import pickle
 from collections.abc import Callable
+from types import MappingProxyType
 
 import grippo
 import pytest
@@ -102,6 +103,11 @@ def test_a_panic_is_caught_by_except_exception() -> None:
         (lambda: Scrubber(config="[["), ValueError, "."),
         (lambda: Scrubber(only_rules=["no-such-rule"]), ValueError, "no-such-rule"),
         (lambda: Scrubber(credential_terms=["--"]), ValueError, "."),
+        (
+            lambda: Scrubber(allow=[MappingProxyType({"nope": []})]),
+            ValueError,
+            "no key",
+        ),
         (lambda: Scrubber().scrub_value({}, max_depth=1001), ValueError, "1000"),
         (lambda: ScrubRules(layers=["nope"]), ValueError, "no layer named"),
         (lambda: ScrubRules(layers=["secret"]).policy(layers=["pii"]), ValueError, "."),

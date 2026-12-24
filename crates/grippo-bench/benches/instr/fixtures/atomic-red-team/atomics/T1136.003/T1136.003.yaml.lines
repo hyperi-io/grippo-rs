@@ -1,0 +1,7 @@
+password:
+description: Password for the new Azure AD user being created
+$password = "#{password}"
+$PasswordProfile = New-Object -TypeName Microsoft.Open.AzureAD.Model.PasswordProfile
+$PasswordProfile.Password = $password
+New-AzureADUser -DisplayName $username -PasswordProfile $PasswordProfile -UserPrincipalName $userprincipalname -AccountEnabled $true -MailNickName $username
+az ad user create --display-name $username --password $password --user-principal-name $userprincipalname

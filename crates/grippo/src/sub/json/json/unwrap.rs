@@ -29,8 +29,8 @@
 use std::borrow::Cow;
 
 use super::MAX_DEPTH;
-use super::keys::{KeyError, Spliced};
-use super::paths::{Kind, Raw, checked, kind_of, string_end, valid, value_end};
+use super::keys::{KeyError, Spliced, key_end};
+use super::paths::{Kind, Raw, checked, kind_of, valid, value_end};
 use crate::sub::core::space::{json_space as is_space, skip_space as space};
 
 /// `json` with each string that holds a JSON object or array replaced by that
@@ -160,7 +160,7 @@ impl Walk<'_> {
                 if src.get(at) != Some(&b'"') {
                     return Err(at);
                 }
-                let (quote, _) = string_end(src, at + 1).map_err(|_| at)?;
+                let (quote, _) = key_end(src, at).map_err(|_| at)?;
                 let colon = space(src, quote + 1);
                 if src.get(colon) != Some(&b':') {
                     return Err(colon);
@@ -379,6 +379,9 @@ mod tests {
             (r#"{"a":"{}"} x"#, 11),
             (r#"{"a":"{}","b":[1,}"#, 17),
             (r#"{"a":"{}",1:2}"#, 10),
+            (r#"{"a\q":"{}"}"#, 1),
+            (r#"{"a":"{}","\ud800":1}"#, 10),
+            ("{\"a\":\"{}\",\"\t\":1}", 10),
             (r#"{"a":"{}","b":"c}"#, 14),
         ];
         for (record, offset) in cases {

@@ -323,34 +323,33 @@ const NEVER: u32 = u32::MAX;
 /// more instructions walked than on Teddy.
 const WALK_PATTERNS: usize = 16;
 
-/// The most bytes [`dfa_bytes`] lets a scan's walk take, past which a scan
-/// stays on Teddy: 64 hostile literals of 4 KiB would take 128 MiB.
-const WALK_BUDGET: usize = 1 << 20;
+/// The most bytes a set's automaton takes as a DFA, which reads a byte in one
+/// step where a contiguous NFA takes several.
+pub(crate) const DFA_BYTES: usize = 4 << 20;
 
-/// An estimate, from above, of the bytes aho-corasick's DFA over `literals`
-/// takes: a state a literal byte, each a row of 4-byte ids as wide as the
-/// literals' byte classes rounded up to a power of 2, a match list and
-/// length a literal, and 1 KiB of fixed tables.
-pub(crate) fn dfa_bytes<P: AsRef<[u8]>>(literals: &[P], fold: bool) -> usize {
+/// About the bytes aho-corasick's DFA over `literals` takes: a state for each
+/// node of their trie, each a row of 4-byte ids as wide as the byte classes
+/// they make, rounded up to a power of 2.
+pub(crate) fn dfa_estimate<P: AsRef<[u8]>>(literals: &[P], fold: bool) -> usize {
     let mut seen = [false; 256];
-    let mut states = 3_usize;
-    for l in literals {
-        let l = l.as_ref();
-        states = states.saturating_add(l.len());
-        for &b in l {
-            seen[usize::from(b)] = true;
-            if fold {
-                seen[usize::from(b.to_ascii_lowercase())] = true;
-                seen[usize::from(b.to_ascii_uppercase())] = true;
-            }
-        }
+    let read = |b: &u8| if fold { b.to_ascii_lowercase() } else { *b };
+    let mut sorted: Vec<&[u8]> = literals.iter().map(AsRef::as_ref).collect();
+    for b in sorted.iter().copied().flatten().map(read) {
+        seen[usize::from(b)] = true;
+        seen[usize::from(b.to_ascii_uppercase())] |= fold;
     }
-    let classes = (2 * seen.iter().filter(|&&s| s).count() + 1)
-        .min(256)
-        .next_power_of_two();
-    states
-        .saturating_mul(classes * size_of::<StateID>())
-        .saturating_add(literals.len() * 64 + 1024)
+    sorted.sort_unstable_by(|a, b| a.iter().map(read).cmp(b.iter().map(read)));
+    let mut states = 1_usize;
+    let mut before: &[u8] = &[];
+    for literal in sorted {
+        let both = before.iter().map(read).zip(literal.iter().map(read));
+        let shared = both.take_while(|(a, b)| a == b).count();
+        states = states.saturating_add(literal.len() - shared);
+        before = literal;
+    }
+    // aho-corasick starts a class at each byte seen and at the byte after it.
+    let classes = 1 + seen.windows(2).filter(|w| w[0] || w[1]).count();
+    states.saturating_mul(classes.next_power_of_two() * size_of::<StateID>())
 }
 
 /// aho-corasick's DFA over a set's literals in the caller's order, walked a
@@ -397,17 +396,17 @@ impl Walker {
         Some(Self { dfa, start, owner })
     }
 
-    /// [`Self::new`] for a scan, `None` past [`WALK_BUDGET`].
+    /// [`Self::new`] for a scan, `None` past [`DFA_BYTES`].
     fn bounded<P: AsRef<[u8]>>(
         literals: &[P],
         owner: Box<[PatternID]>,
         kind: MatchKind,
         fold: bool,
     ) -> Option<Self> {
-        if dfa_bytes(literals, fold) > WALK_BUDGET {
+        if dfa_estimate(literals, fold) > DFA_BYTES {
             return None;
         }
-        Self::new(literals, owner, kind, fold)
+        Self::new(literals, owner, kind, fold).filter(|w| w.dfa.memory_usage() <= DFA_BYTES)
     }
 
     /// Every match of `words` in any ASCII case, overlapping ones included,
@@ -445,13 +444,12 @@ impl Walker {
     }
 
     /// Whether `text` holds a word of a walker from [`Self::words`].
-    pub(crate) fn any_in(&self, text: &[u8]) -> bool {
-        let mut found = false;
-        self.each_overlapping(text, |_, _| {
-            found = true;
-            false
-        });
-        found
+    pub(crate) fn any_in(&self, text: impl IntoIterator<Item = u8>) -> bool {
+        let mut sid = self.start;
+        text.into_iter().any(|b| {
+            sid = self.dfa.next_state(Anchored::No, sid, b);
+            self.dfa.is_special(sid) && self.dfa.is_match(sid)
+        })
     }
 
     /// The first match lying wholly inside `hay[from..to]`.
@@ -682,22 +680,14 @@ impl Tuned {
     #[inline(never)]
     fn find_counted<const IDS: bool>(&self, hay: &[u8], from: usize, to: usize) -> Option<Match> {
         let before = self.searched.load(Ordering::Relaxed);
-        if let Some((i, (rung, at))) = RUNGS
-            .iter()
-            .zip(&self.rungs)
-            .enumerate()
-            .rev()
-            .find(|&(i, (_, at))| before + (to - from) >= self.afters[i] && at.get().is_none())
-        {
-            if before < self.afters[i]
+        if let Some(rung) = self.due(before + (to - from)) {
+            if before < self.afters[rung]
                 && let Some(m) = self.probe::<IDS>(hay, from, to)
             {
                 self.searched.fetch_add(m.end() - from, Ordering::Relaxed);
                 return Some(m);
             }
-            if self.claimed.fetch_or(1 << i, Ordering::Relaxed) & (1 << i) == 0 {
-                self.plan(rung, at);
-            }
+            self.claim(rung);
         }
         let found = self.current().find_in::<IDS>(hay, from, to);
         let bytes = found.map_or(to, |m| m.end()) - from;
@@ -740,37 +730,42 @@ impl Tuned {
     #[cold]
     #[inline(never)]
     fn settle(&self, bytes: usize) -> Option<&Planned> {
-        if self.rungs[RUNGS.len() - 1].get().is_some() {
+        if self.planned() {
             return None;
         }
         let searched = self.searched.fetch_add(bytes, Ordering::Relaxed) + bytes;
-        if let Some((i, (rung, at))) = RUNGS
-            .iter()
-            .zip(&self.rungs)
-            .enumerate()
-            .rev()
-            .find(|&(i, (_, at))| searched >= self.afters[i] && at.get().is_none())
-            && self.claimed.fetch_or(1 << i, Ordering::Relaxed) & (1 << i) == 0
-        {
-            self.plan(rung, at);
+        if let Some(rung) = self.due(searched) {
+            self.claim(rung);
         }
-        self.rungs[RUNGS.len() - 1]
-            .get()
-            .is_none()
-            .then(|| self.current())
+        (!self.planned()).then(|| self.current())
     }
 
-    /// Sets `at` to the plan `rung` makes, or the best engine below it when
-    /// the plan scores no better than the caller's order.
+    /// The highest rung `bytes` searched pay for, where it isn't set yet.
+    fn due(&self, bytes: usize) -> Option<usize> {
+        (0..RUNGS.len())
+            .rev()
+            .find(|&i| bytes >= self.afters[i] && self.rungs[i].get().is_none())
+    }
+
+    /// Plans `rung`, on the first thread to ask.
+    fn claim(&self, rung: usize) {
+        if self.claimed.fetch_or(1 << rung, Ordering::Relaxed) & (1 << rung) == 0 {
+            self.plan(rung);
+        }
+    }
+
+    /// Sets `rung` to its plan, or the best engine below it when the plan
+    /// scores no better than the caller's order.
     #[cold]
     #[inline(never)]
-    fn plan(&self, rung: &Rung, at: &OnceLock<Planned>) {
+    fn plan(&self, rung: usize) {
         let literals = self.literals();
-        let planned = teddy_order(&literals, self.prefer, rung.passes).and_then(|order| {
+        let order = teddy_order(&literals, self.prefer, RUNGS[rung].passes);
+        let planned = order.and_then(|order| {
             let owner = order.iter().map(|&i| self.given.owner[i]).collect();
             Planned::new(order.iter().map(|&i| literals[i]), owner, self.prefer)
         });
-        let _ = at.set(planned.unwrap_or_else(|| self.current().clone()));
+        let _ = self.rungs[rung].set(planned.unwrap_or_else(|| self.current().clone()));
     }
 
     /// The literals in the caller's order.
@@ -780,16 +775,6 @@ impl Tuned {
             .zip(&self.ends)
             .map(|(start, &end)| &self.bytes[start..end])
             .collect()
-    }
-
-    /// The walk over the literals in the caller's order, labelled as Teddy's
-    /// matches are.
-    fn build_walker(&self) -> Option<Walker> {
-        let kind = match self.prefer {
-            Prefer::First => MatchKind::LeftmostFirst,
-            Prefer::Longest => MatchKind::LeftmostLongest,
-        };
-        Walker::bounded(&self.literals(), self.given.owner.clone(), kind, false)
     }
 
     /// Whether a [`ScanIter`] can walk the scan: more than
@@ -810,9 +795,7 @@ impl Tuned {
     /// Plans every rung up to `rung` now, as if the bytes had been searched.
     #[cfg(test)]
     pub(crate) fn force(&self, rung: usize) {
-        for (r, at) in RUNGS.iter().zip(&self.rungs).take(rung) {
-            self.plan(r, at);
-        }
+        (0..rung.min(RUNGS.len())).for_each(|r| self.plan(r));
     }
 
     fn memory_usage(&self) -> usize {
@@ -866,7 +849,16 @@ trait Skip {
 
     /// [`Payback::settle`] for the scan's walker, `done` dense bytes counted
     /// since the last and `ahead()` expected in what is left.
-    fn ready(&self, done: u64, ahead: impl FnOnce() -> u64) -> State<'_, Walker>;
+    fn ready(&self, done: u64, ahead: impl FnOnce() -> u64) -> State<'_, Walker> {
+        if let Some(walker) = self.walks().get() {
+            return State::Built(walker);
+        }
+        self.walks()
+            .settle(self.walk_terms(), done, ahead, || self.build_walker())
+    }
+
+    /// The walk over the scan's literals, `None` when the DFA refuses them.
+    fn build_walker(&self) -> Option<Walker>;
 
     /// The scan's walker, bought or not.
     fn walks(&self) -> &Payback<Walker>;
@@ -912,12 +904,14 @@ impl Skip for Tuned {
         walk_terms(self.bytes.len(), self.ends.len())
     }
 
-    fn ready(&self, done: u64, ahead: impl FnOnce() -> u64) -> State<'_, Walker> {
-        if let Some(walker) = self.walks.get() {
-            return State::Built(walker);
-        }
-        self.walks
-            .settle(self.walk_terms(), done, ahead, || self.build_walker())
+    /// The walk over the literals in the caller's order, labelled as Teddy's
+    /// matches are.
+    fn build_walker(&self) -> Option<Walker> {
+        let kind = match self.prefer {
+            Prefer::First => MatchKind::LeftmostFirst,
+            Prefer::Longest => MatchKind::LeftmostLongest,
+        };
+        Walker::bounded(&self.literals(), self.given.owner.clone(), kind, false)
     }
 }
 
@@ -953,12 +947,10 @@ impl Skip for Window {
         walk_terms(bytes, self.teddy.ends.len())
     }
 
-    fn ready(&self, done: u64, ahead: impl FnOnce() -> u64) -> State<'_, Walker> {
-        if let Some(walker) = self.walks.get() {
-            return State::Built(walker);
-        }
-        self.walks
-            .settle(self.walk_terms(), done, ahead, || self.build_walker())
+    /// The walk over the whole literals, ASCII case folded.
+    fn build_walker(&self) -> Option<Walker> {
+        let owner = (0..self.literals.len()).map(PatternID::must).collect();
+        Walker::bounded(&self.literals, owner, MatchKind::LeftmostFirst, true)
     }
 }
 
@@ -1555,7 +1547,7 @@ fn one_find(
 }
 
 /// Every ASCII case of `bytes`.
-fn cases_of(bytes: &[u8]) -> Vec<Vec<u8>> {
+pub(super) fn cases_of(bytes: &[u8]) -> Vec<Vec<u8>> {
     let mut out: Vec<Vec<u8>> = vec![Vec::with_capacity(bytes.len())];
     for &b in bytes {
         if b.is_ascii_alphabetic() {
@@ -1614,43 +1606,37 @@ impl Window {
     /// Out of line, so [`LiteralScan::find_in`] stays small enough to inline.
     #[inline(never)]
     fn find_in(&self, hay: &[u8], from: usize, to: usize) -> Option<Match> {
-        let mut at = from;
-        loop {
-            let start = self.teddy.find_in::<false>(hay, at, to)?.start();
-            if let Some(m) = self.verify(hay, start, to) {
-                return Some(m);
-            }
-            at = start + 1;
-        }
+        self.verified(hay, from, to, |at| self.teddy.find_in::<false>(hay, at, to))
     }
 
     /// [`Self::find_in`] on `engine`, counting nothing.
     #[inline(never)]
     fn find_on(&self, engine: &Planned, hay: &[u8], from: usize, to: usize) -> Option<Match> {
-        let mut at = from;
+        self.verified(hay, from, to, |at| engine.find_in::<false>(hay, at, to))
+    }
+
+    /// The first literal, in order, matching at a start `next` gives and
+    /// ending by `to`.
+    #[inline]
+    fn verified(
+        &self,
+        hay: &[u8],
+        mut at: usize,
+        to: usize,
+        next: impl Fn(usize) -> Option<Match>,
+    ) -> Option<Match> {
         loop {
-            let start = engine.find_in::<false>(hay, at, to)?.start();
-            if let Some(m) = self.verify(hay, start, to) {
-                return Some(m);
+            let start = next(at)?.start();
+            let whole = self.literals.iter().enumerate().find_map(|(i, l)| {
+                let end = start + l.len();
+                (end <= to && hay[start..end].eq_ignore_ascii_case(l))
+                    .then(|| Match::must(i, start..end))
+            });
+            if whole.is_some() {
+                return whole;
             }
             at = start + 1;
         }
-    }
-
-    /// The first literal, in order, matching at `start` and ending by `to`.
-    #[inline]
-    fn verify(&self, hay: &[u8], start: usize, to: usize) -> Option<Match> {
-        self.literals.iter().enumerate().find_map(|(i, l)| {
-            let end = start + l.len();
-            (end <= to && hay[start..end].eq_ignore_ascii_case(l))
-                .then(|| Match::must(i, start..end))
-        })
-    }
-
-    /// The walk over the whole literals, ASCII case folded.
-    fn build_walker(&self) -> Option<Walker> {
-        let owner = (0..self.literals.len()).map(PatternID::must).collect();
-        Walker::bounded(&self.literals, owner, MatchKind::LeftmostFirst, true)
     }
 
     fn memory_usage(&self) -> usize {
@@ -1723,12 +1709,47 @@ impl LiteralScan {
     ///
     /// The automaton refuses the literals.
     pub(crate) fn longest<P: AsRef<[u8]>>(literals: &[P], fold: bool) -> Result<Self, BuildError> {
-        if rule(literals, fold) == Rule::Whole
-            && let Some(tuned) = Tuned::new(literals, Prefer::Longest)
-        {
-            return Ok(Self::Whole(Box::new(tuned)));
+        if let Some(teddy) = Self::longest_teddy(literals, fold) {
+            return Ok(teddy);
         }
         Self::with_kind(literals, fold, MatchKind::LeftmostLongest, None)
+    }
+
+    fn longest_teddy<P: AsRef<[u8]>>(literals: &[P], fold: bool) -> Option<Self> {
+        if rule(literals, fold) != Rule::Whole {
+            return None;
+        }
+        Some(Self::Whole(Box::new(Tuned::new(
+            literals,
+            Prefer::Longest,
+        )?)))
+    }
+
+    /// The scan for `literals` under `kind`: Teddy as in [`Self::longest`], a
+    /// DFA of at most `dfa_bytes`, else a contiguous NFA.
+    ///
+    /// # Errors
+    ///
+    /// The automaton refuses the literals.
+    pub(crate) fn limited<P: AsRef<[u8]>>(
+        literals: &[P],
+        fold: bool,
+        kind: MatchKind,
+        dfa_bytes: usize,
+    ) -> Result<Self, BuildError> {
+        if kind == MatchKind::LeftmostLongest
+            && let Some(teddy) = Self::longest_teddy(literals, fold)
+        {
+            return Ok(teddy);
+        }
+        let build = |automaton| Self::with_kind(literals, fold, kind, automaton);
+        // The DFA has no size limit to set, so its table is sized first.
+        (dfa_estimate(literals, fold) <= dfa_bytes)
+            .then(|| build(Some(AhoCorasickKind::DFA)))
+            .and_then(Result::ok)
+            .filter(|dfa| dfa.memory_usage() <= dfa_bytes)
+            .map_or_else(|| build(Some(AhoCorasickKind::ContiguousNFA)), Ok)
+            .or_else(|_| build(None))
     }
 
     /// The leftmost-first scan for `literals` at the start of a haystack
@@ -1788,12 +1809,13 @@ impl LiteralScan {
         self.search::<true>(hay, from, to)
     }
 
-    /// [`Self::find_in`]'s span, which skips mapping a planned Teddy's pattern
-    /// id back to the caller's.
+    /// [`Self::find_in`] without its pattern id, which skips mapping a planned
+    /// Teddy's back to the caller's.
     #[inline(always)]
     #[allow(clippy::inline_always, reason = "as for find_in")]
-    pub(crate) fn find_span_in(&self, hay: &[u8], from: usize, to: usize) -> Option<Span> {
-        self.search::<false>(hay, from, to).map(|m| m.span())
+    pub(super) fn find_span_in(&self, hay: &[u8], from: usize, to: usize) -> Option<super::Match> {
+        let found = self.search::<false>(hay, from, to);
+        found.map(|m| super::Match::over(m.range()))
     }
 
     /// [`Self::find_in`], with the pattern id the caller's only when `IDS`.
@@ -1866,12 +1888,14 @@ impl LiteralScan {
     /// that doesn't switch or a set the DFA refuses.
     #[cfg(test)]
     pub(crate) fn walker(&self) -> Option<&Walker> {
+        if !self.tuned()?.dense() {
+            return None;
+        }
         match self {
-            Self::Whole(tuned) if tuned.dense() => tuned.walks.force(|| tuned.build_walker()),
-            Self::Window(window) if window.teddy.dense() => {
-                window.walks.force(|| window.build_walker())
-            }
-            _ => None,
+            Self::Window(window) => window.walks.force(|| window.build_walker()),
+            _ => self
+                .tuned()
+                .and_then(|t| t.walks.force(|| t.build_walker())),
         }
     }
 
@@ -1885,25 +1909,28 @@ impl LiteralScan {
         }
     }
 
+    #[cfg(test)]
+    fn tuned(&self) -> Option<&Tuned> {
+        match self {
+            Self::Whole(tuned) => Some(tuned),
+            Self::Window(window) => Some(&window.teddy),
+            Self::One(_) | Self::Rare(_) | Self::Automaton(_) | Self::Nfa(_) => None,
+        }
+    }
+
     /// Plans every rung of the scan's Teddy up to `rung` now.
     #[cfg(test)]
     pub(crate) fn force_rungs(&self, rung: usize) {
-        match self {
-            Self::Whole(tuned) => tuned.force(rung),
-            Self::Window(window) => window.teddy.force(rung),
-            Self::One(_) | Self::Rare(_) | Self::Automaton(_) | Self::Nfa(_) => {}
+        if let Some(tuned) = self.tuned() {
+            tuned.force(rung);
         }
     }
 
     /// How many rungs of the scan's Teddy are planned, `None` without one.
     #[cfg(test)]
     pub(crate) fn rungs_planned(&self) -> Option<usize> {
-        let tuned = match self {
-            Self::Whole(tuned) => tuned,
-            Self::Window(window) => &window.teddy,
-            Self::One(_) | Self::Rare(_) | Self::Automaton(_) | Self::Nfa(_) => return None,
-        };
-        Some(tuned.rungs.iter().filter(|r| r.get().is_some()).count())
+        let set = |t: &Tuned| t.rungs.iter().filter(|r| r.get().is_some()).count();
+        self.tuned().map(set)
     }
 
     /// The automaton aho-corasick built, `None` for Teddy.
@@ -1994,6 +2021,12 @@ impl<'m, 'h, const IDS: bool> ScanIter<'m, 'h, IDS> {
         }
     }
 
+    /// `self` searching from `at`, which no match is before.
+    pub(crate) const fn starting(mut self, at: usize) -> Self {
+        self.at = at;
+        self
+    }
+
     #[cfg(not(test))]
     #[allow(clippy::unused_self, reason = "tests set the rule on the iterator")]
     const fn rule(&self) -> Density {
@@ -2006,7 +2039,7 @@ impl<'m, 'h, const IDS: bool> ScanIter<'m, 'h, IDS> {
     }
 
     /// Runs `f` on each match from here until it breaks: the one loop
-    /// `next`, `fold` and [`Self::each`] share.
+    /// `next` and `fold` share.
     #[inline(always)]
     #[allow(
         clippy::inline_always,
@@ -2128,31 +2161,24 @@ impl<'m, 'h, const IDS: bool> ScanIter<'m, 'h, IDS> {
                         self.dense += run as u64;
                     }
                 }
-                if SETTLED && self.count >= self.need {
+                if self.count >= self.need {
                     self.count = 0;
-                    match s.walks().get() {
-                        Some(w) => {
-                            (self.walker, self.count) = (Some(w), rule.trial);
-                            #[cfg(test)]
-                            {
-                                self.trace.switches += 1;
-                            }
+                    let state = if SETTLED {
+                        s.walks().get().map_or(State::Never, State::Built)
+                    } else {
+                        let bytes = std::mem::take(&mut self.metered);
+                        self.engine = s.teddy().settle(bytes);
+                        let done = std::mem::take(&mut self.dense);
+                        self.seen += done;
+                        let seen = self.seen;
+                        let ahead = move || ((len - at) as u64).saturating_mul(seen) / at as u64;
+                        let state = s.ready(done, ahead);
+                        settles = self.engine.is_none() && !matches!(state, State::Wait);
+                        if settles {
+                            s.teddy().mark_settled();
                         }
-                        None => self.need = NEVER,
-                    }
-                } else if self.count >= self.need {
-                    self.count = 0;
-                    let bytes = std::mem::take(&mut self.metered);
-                    self.engine = s.teddy().settle(bytes);
-                    let done = std::mem::take(&mut self.dense);
-                    self.seen += done;
-                    let seen = self.seen;
-                    let ahead = move || ((len - at) as u64).saturating_mul(seen) / at as u64;
-                    let state = s.ready(done, ahead);
-                    settles = self.engine.is_none() && !matches!(state, State::Wait);
-                    if settles {
-                        s.teddy().mark_settled();
-                    }
+                        state
+                    };
                     match state {
                         State::Built(w) => {
                             (self.walker, self.count) = (Some(w), rule.trial);
@@ -2240,18 +2266,6 @@ impl<'m, 'h, const IDS: bool> ScanIter<'m, 'h, IDS> {
                 }
             }
         }
-    }
-
-    /// Runs `f` on each match until it returns `false`.
-    #[inline]
-    pub(crate) fn each(&mut self, mut f: impl FnMut(Match) -> bool) {
-        self.drive((), |(), m| {
-            if f(m) {
-                ControlFlow::Continue(())
-            } else {
-                ControlFlow::Break(())
-            }
-        });
     }
 
     /// [`Iterator::fold`] through a borrow.

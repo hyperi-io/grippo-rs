@@ -123,7 +123,7 @@ impl OsRule {
 pub struct DeviceRule {
     /// The pattern, in the regex crate's syntax.
     pub regex: String,
-    /// `i` folds ASCII case in the pattern.
+    /// `i` folds Unicode simple case in the pattern.
     pub regex_flag: Option<RegexFlag>,
     /// The family. Without it, group 1.
     pub device_replacement: Option<String>,
@@ -148,7 +148,7 @@ impl DeviceRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[non_exhaustive]
 pub enum RegexFlag {
-    /// Written `i`: the rule folds ASCII case.
+    /// Written `i`: the rule folds Unicode simple case, so KELVIN SIGN is a `k`.
     #[serde(rename = "i")]
     IgnoreCase,
 }
@@ -365,24 +365,42 @@ const MAX_FAN_OUT: usize = 9;
 /// A larger one stays a contiguous NFA, which reads a string in more steps.
 const PREFILTER_DFA_BYTES: usize = 5 << 20;
 
-/// The literals `src` needs, as [`Table::build`] keys its rule on.
-fn required_of(src: &Source<'_>, domain: Domain) -> Required {
-    let plain = literals::rewrite(src.regex);
-    let required = regex_syntax::parse(&plain).map_or(Required::Nothing, |hir| {
-        literals::required(&hir, domain.atom_len())
-    });
-    // Unicode folding pairs ASCII letters with non-ASCII ones, so a folded
-    // rule whose decoded literal has one requires no literal.
-    if src.folded && required.has_non_ascii() {
-        Required::Nothing
-    } else {
-        required
+/// `src`'s matcher, and the literals the pattern it runs needs.
+fn prepare(
+    src: &Source<'_>,
+    domain: Domain,
+    index: usize,
+) -> Result<(StrMatcher, Required), UaError> {
+    let mut pattern = literals::rewrite(src.regex);
+    // An empty regex stays empty so the builder rejects it: a `(?i)` prefix
+    // would turn it into a pattern that matches every string.
+    if src.folded && !pattern.is_empty() {
+        pattern.insert_str(0, "(?i)");
     }
+    let refused = |source| UaError::Pattern {
+        domain,
+        index,
+        source: Box::new(source),
+    };
+    let matcher = StrMatcher::builder()
+        .short_texts()
+        .build(&pattern)
+        .map_err(refused)?;
+    // The matcher reads bytes, and ua-parser refuses a pattern that isn't text's.
+    let hir = regex_syntax::parse(&pattern).map_err(|e| {
+        refused(BuildError::Syntax {
+            pattern,
+            source: Box::new(e),
+            hint: "match whole characters, as a user agent is read as text",
+        })
+    })?;
+    let required = literals::required(&hir, domain.atom_len(), src.folded);
+    Ok((matcher, required))
 }
 
 /// How many clauses list each literal.
-fn fan_out(required: &[Required]) -> HashMap<&[u8], usize> {
-    let mut fan: HashMap<&[u8], usize> = HashMap::new();
+fn fan_out<'r>(required: impl Iterator<Item = &'r Required>) -> HashMap<&'r [u8], usize> {
+    let mut fan: HashMap<&'r [u8], usize> = HashMap::new();
     for r in required {
         match r {
             Required::Nothing => {}
@@ -416,38 +434,26 @@ impl Table {
         prune: bool,
     ) -> Result<Self, UaError> {
         let sources: Vec<Source<'r>> = sources.collect();
-        let required: Vec<Required> = sources.iter().map(|s| required_of(s, domain)).collect();
-        let fan = fan_out(&required);
-        let mut rules = Vec::new();
+        let prepared: Vec<(StrMatcher, Required)> = sources
+            .iter()
+            .enumerate()
+            .map(|(index, src)| prepare(src, domain, index))
+            .collect::<Result<_, _>>()?;
+        let fan = fan_out(prepared.iter().map(|(_, required)| required));
+        let mut fields = Vec::new();
         let mut sigs = Vec::new();
         let mut owner = Vec::new();
         let mut always = Vec::new();
         let mut folded = Vec::new();
         // Whether an exact signature, then a folded one, went into `sigs`.
         let mut cases = [false; 2];
-        for (index, (src, required)) in sources.iter().zip(&required).enumerate() {
+        for (index, (src, (matcher, required))) in sources.iter().zip(&prepared).enumerate() {
             let rule = index_u32(index, domain)?;
-            // ua-parser folds a flagged rule with the regex crate's Unicode
-            // case folding, so `K` also matches the Kelvin sign. The required
-            // literals come from the pattern as written, and fold ASCII.
-            let plain = literals::rewrite(src.regex);
-            // An empty regex stays empty so the builder rejects it: a `(?i)`
-            // prefix would turn it into a pattern that matches every string.
-            let pattern = if src.folded && !plain.is_empty() {
-                format!("(?i){plain}")
-            } else {
-                plain
-            };
-            let matcher = StrMatcher::builder()
-                .build(&pattern)
-                .map_err(|e| UaError::Pattern {
-                    domain,
-                    index,
-                    source: Box::new(e),
-                })?;
             let groups = matcher.group_len() - 1;
-            let fields = Self::fields(domain, &matcher, &src.repl, groups)
-                .ok_or(UaError::MissingGroup { index })?;
+            fields.push(
+                Self::fields(domain, matcher, &src.repl, groups)
+                    .ok_or(UaError::MissingGroup { index })?,
+            );
             let mut done: Vec<Vec<Vec<u8>>> = Vec::new();
             let mut push = |all_of: &[Vec<u8>], any_of: &[Vec<u8>]| -> Result<(), UaError> {
                 let mut all_of: Vec<&Vec<u8>> = all_of.iter().collect();
@@ -489,7 +495,6 @@ impl Table {
                 }
                 Required::Flat { all_of, any_of } => push(all_of, any_of)?,
             }
-            rules.push(Rule { matcher, fields });
         }
         // Every candidate's regex decides, so a folded scan's extra candidates
         // change no answer, and a mix of cases then takes one pass.
@@ -499,8 +504,11 @@ impl Table {
             SignatureSet::new(&sigs)
         }
         .map_err(|source| UaError::Signatures { domain, source })?;
+        let rules = prepared.into_iter().zip(fields);
         Ok(Self {
-            rules,
+            rules: rules
+                .map(|((matcher, _), fields)| Rule { matcher, fields })
+                .collect(),
             set,
             owner,
             always,
@@ -558,11 +566,7 @@ impl Table {
         TableScratch {
             sigs: self.set.scratch(),
             candidates: Vec::with_capacity(self.rules.len().min(64)),
-            caps: self
-                .rules
-                .iter()
-                .map(|r| r.matcher.create_captures())
-                .collect(),
+            caps: vec![None; self.rules.len()],
         }
     }
 
@@ -602,13 +606,14 @@ impl Table {
         }
     }
 
-    /// The first rule that matches `hay`, its groups left in `s.caps`.
-    fn first(&self, hay: &[u8], s: &mut TableScratch) -> Option<usize> {
-        self.candidates(hay, s);
-        s.candidates
-            .iter()
-            .map(|&r| r as usize)
-            .find(|&r| self.rules[r].matcher.captures_into(hay, &mut s.caps[r]))
+    /// The first rule that matches `ua`, its groups left in `s.caps`.
+    fn first(&self, ua: &str, s: &mut TableScratch) -> Option<usize> {
+        self.candidates(ua.as_bytes(), s);
+        s.candidates.iter().map(|&r| r as usize).find(|&r| {
+            let matcher = &self.rules[r].matcher;
+            let caps = s.caps[r].get_or_insert_with(|| matcher.create_captures());
+            matcher.captures_into_str(ua, caps)
+        })
     }
 }
 
@@ -658,11 +663,15 @@ fn borrowed<'a>(field: &'a Field, ua: &'a str, caps: &Captures) -> Option<&'a st
 struct TableScratch {
     sigs: SignatureScratch,
     candidates: Vec<u32>,
-    caps: Vec<Captures>,
+    /// Each rule's groups, made the first time the rule is a candidate.
+    caps: Vec<Option<Captures>>,
 }
 
-/// Per-thread buffers, reused across strings so a lookup allocates only for
-/// a template's text. One from another parser is rebuilt on first use.
+/// Per-thread buffers, reused across strings.
+///
+/// A lookup allocates for a template's text, the first time a rule is tried
+/// and for more candidates than any string before. One from another parser is
+/// rebuilt on first use.
 #[derive(Debug, Clone)]
 pub struct UaScratch {
     /// The parser these buffers were made for.
@@ -851,8 +860,9 @@ impl UaParser {
         }
         let table = self.table(domain);
         let s = &mut scratch.tables[domain as usize];
-        let rule = table.first(ua.as_bytes(), s)?;
-        Some((&table.rules[rule].fields, &s.caps[rule], &mut scratch.buf))
+        let rule = table.first(ua, s)?;
+        let caps = s.caps[rule].as_ref()?;
+        Some((&table.rules[rule].fields, caps, &mut scratch.buf))
     }
 
     /// The browser `ua` names, `None` when no rule matches.

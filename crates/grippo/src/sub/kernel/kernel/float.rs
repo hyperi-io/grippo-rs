@@ -12,6 +12,11 @@
 //! x86-64 processor has for it. The size test on the count is the range test of the constructor
 //! that follows, and the division back is the test that the float is that decimal.
 
+#![allow(
+    clippy::inline_always,
+    reason = "each helper is a few instructions, and a call that stays costs more than the helper"
+)]
+
 /// A count of millionths [`micros`] gives is below this in size: 2^33 whole units, which is the
 /// year 2242 for seconds and inside jiff's range (3.7e17).
 const MICROS: i64 = 8_589_934_592_000_000;
@@ -27,29 +32,26 @@ const WHOLE: i64 = 9_007_199_254_740_992;
 /// `x` as the nearest integer, ties to even, by the instruction C's `llrint` compiles to on x86-64
 /// (`cvtsd2si`). A NaN and an `x` past `i64` give `i64::MIN`, which every caller's size test
 /// refuses.
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-#[allow(
-    unsafe_code,
-    clippy::inline_always,
-    reason = "one instruction, and a call that stays costs more"
-)]
+#[allow(unsafe_code, reason = "one instruction")]
 #[inline(always)]
 #[must_use]
 pub fn nearest(x: f64) -> i64 {
-    use core::arch::x86_64::{_mm_cvtsd_si64, _mm_set_sd};
-    // SAFETY: the cfg compiles this only for a target with SSE2, which the instruction needs.
-    unsafe { _mm_cvtsd_si64(_mm_set_sd(x)) }
+    cfg_select! {
+        all(target_arch = "x86_64", target_feature = "sse2") => {
+            use core::arch::x86_64::{_mm_cvtsd_si64, _mm_set_sd};
+            // SAFETY: the arm builds only for a target with SSE2, which the instruction needs.
+            unsafe { _mm_cvtsd_si64(_mm_set_sd(x)) }
+        }
+        _ => nearest_portable(x),
+    }
 }
 
-/// `x` as the nearest integer, ties to even, where an `x` of 2^63 or more in size gives `i64::MIN`,
-/// as the x86-64 instruction gives it. The comparison is false for a NaN, which takes the same
-/// branch, so every target refuses a NaN and an out-of-range `x` the same way. Every target but
-/// x86-64 with SSE2 reads it, and the tests hold it to the instruction there.
+/// [`nearest`] on every other target, as the instruction gives it. The comparison is false for a
+/// NaN, which takes the same branch as an `x` past `i64`.
 #[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "sse2"))))]
 #[allow(
     clippy::cast_possible_truncation,
-    clippy::inline_always,
-    reason = "the cast is exact below 2^63 in size, and a call that stays costs more"
+    reason = "the cast is exact below 2^63 in size"
 )]
 #[inline(always)]
 #[must_use]
@@ -62,24 +64,8 @@ pub fn nearest_portable(x: f64) -> i64 {
     }
 }
 
-/// [`nearest_portable`], on the targets that have no instruction for it.
-#[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
-#[allow(
-    clippy::inline_always,
-    reason = "a call that stays costs more than the helper it wraps"
-)]
-#[inline(always)]
-#[must_use]
-pub fn nearest(x: f64) -> i64 {
-    nearest_portable(x)
-}
-
 /// `f` as a count of millionths, where `f` is below 2^33 in size and is the decimal of six places
 /// or fewer that `{}` prints for it. None for any other `f`, NaN included.
-#[allow(
-    clippy::inline_always,
-    reason = "the test is a few instructions, and a call that stays costs more"
-)]
 #[inline(always)]
 #[must_use]
 pub fn micros(f: f64) -> Option<i64> {
@@ -87,10 +73,6 @@ pub fn micros(f: f64) -> Option<i64> {
 }
 
 /// [`micros`] for thousandths: `f` is below 2^43 in size and has three places or fewer.
-#[allow(
-    clippy::inline_always,
-    reason = "the test is a few instructions, and a call that stays costs more"
-)]
 #[inline(always)]
 #[must_use]
 pub fn thousandths(f: f64) -> Option<i64> {
@@ -98,10 +80,6 @@ pub fn thousandths(f: f64) -> Option<i64> {
 }
 
 /// [`micros`] for whole units: `f` is below 2^53 in size and a whole number.
-#[allow(
-    clippy::inline_always,
-    reason = "the test is a few instructions, and a call that stays costs more"
-)]
 #[inline(always)]
 #[must_use]
 pub fn whole(f: f64) -> Option<i64> {
@@ -119,8 +97,7 @@ pub fn whole(f: f64) -> Option<i64> {
 #[allow(
     clippy::cast_precision_loss,
     clippy::float_cmp,
-    clippy::inline_always,
-    reason = "the comparison is the test, and a call that stays costs more than the helper"
+    reason = "the comparison is the test"
 )]
 #[inline(always)]
 #[must_use]

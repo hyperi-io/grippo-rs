@@ -19,11 +19,13 @@
 //! caller can hold the tape to a byte budget: an element costs [`NODE_BYTES`]
 //! on top of its name, attributes and text.
 
+use std::collections::HashSet;
 use std::io::Write as _;
 
 use crate::sub::core::escape::{Spelling, push_escaped, push_quoted};
 use crate::sub::core::lease::settle;
 use crate::sub::core::siblings::{Names, Wide, linked};
+use crate::sub::core::space::{json_space, skip_space};
 
 use super::{Arrays, XmlConfig};
 
@@ -212,7 +214,7 @@ impl Tape {
             };
             let firsts = linked(up.first_child, |c| nodes[c as usize].next)
                 .filter(|&c| nodes[c as usize].first == c);
-            first = names.find_or_add(parent, name_of(at), at, &mut self.wide, firsts, name_of);
+            first = names.find_or_add(name_of(at), at, &mut self.wide, firsts, name_of);
         }
         if let Some(first) = first {
             let last = std::mem::replace(&mut self.nodes[first as usize].last_again, at);
@@ -271,6 +273,13 @@ impl Tape {
             self.pieces[node.text_last as usize].1 = piece;
         }
         node.text_last = piece;
+    }
+
+    /// The names of `node`'s children, each once.
+    fn child_names(&self, node: &Node) -> impl Iterator<Item = &[u8]> {
+        linked(node.first_child, |c| self.nodes[c as usize].next)
+            .filter(|&c| self.nodes[c as usize].first == c)
+            .map(|c| self.name(c))
     }
 
     /// The bytes charged so far.
@@ -362,13 +371,6 @@ impl Tape {
     }
 }
 
-/// The record's key for its metadata, and what another key of that name is
-/// written as instead.
-struct Renamed<'a> {
-    taken: &'a str,
-    to: String,
-}
-
 /// One write of a tape.
 struct Writer<'t> {
     tape: &'t Tape,
@@ -376,13 +378,29 @@ struct Writer<'t> {
     /// The slash path of local names to the node being written, kept only
     /// where `single` can match it.
     path: Option<Vec<u8>>,
+    /// Whether an attribute's key or the text's can be another key's name.
+    clash: bool,
+}
+
+/// Whether an XML name can start as `key` does.
+fn named(key: &str) -> bool {
+    let first = key.as_bytes().first();
+    first.is_some_and(|&b| b.is_ascii_alphabetic() || matches!(b, b'_' | b':') || !b.is_ascii())
 }
 
 impl<'t> Writer<'t> {
     fn new(tape: &'t Tape, cfg: &'t XmlConfig, local_path: &str) -> Self {
         let path = (cfg.arrays == Arrays::Always && !cfg.single.is_empty())
             .then(|| local_path.as_bytes().to_vec());
-        Self { tape, cfg, path }
+        let clash = named(&cfg.attr_prefix)
+            || named(&cfg.text_key)
+            || cfg.text_key.starts_with(&cfg.attr_prefix);
+        Self {
+            tape,
+            cfg,
+            path,
+            clash,
+        }
     }
 
     fn value(&mut self, at: u32, out: &mut Vec<u8>) {
@@ -395,40 +413,54 @@ impl<'t> Writer<'t> {
         }
     }
 
-    /// Whether `key` is one of the object's keys.
-    fn holds(&self, at: u32, text: &[u8], key: &str) -> bool {
+    /// Whether two keys of the object at `at` are the same, `meta` being its
+    /// metadata key.
+    fn clashes(&self, at: u32, text: &[u8], meta: Option<&str>) -> bool {
         let (tape, cfg) = (self.tape, self.cfg);
         let node = &tape.nodes[at as usize];
-        let attr = key
-            .strip_prefix(cfg.attr_prefix.as_str())
-            .is_some_and(|name| {
-                tape.attrs[node.attrs.0 as usize..node.attrs.1 as usize]
-                    .iter()
-                    .any(|(k, _)| &tape.arena[k.start..k.end] == name.as_bytes())
-            });
-        attr || (!text.is_empty() && cfg.text_key == key) || {
-            let mut child = node.first_child;
-            let mut found = false;
-            while child != NONE && !found {
-                found =
-                    tape.nodes[child as usize].first == child && tape.name(child) == key.as_bytes();
-                child = tape.nodes[child as usize].next;
-            }
-            found
-        }
+        let attrs = &tape.attrs[node.attrs.0 as usize..node.attrs.1 as usize];
+        let text_key = (!text.is_empty()).then_some(cfg.text_key.as_str());
+        let attr = |key: &[u8]| {
+            key.strip_prefix(cfg.attr_prefix.as_bytes())
+                .is_some_and(|name| {
+                    attrs
+                        .iter()
+                        .any(|(k, _)| &tape.arena[k.start..k.end] == name)
+                })
+        };
+        let set = || meta.into_iter().chain(text_key).map(str::as_bytes);
+        (meta.is_some() && meta == text_key)
+            || set().any(attr)
+            || tape
+                .child_names(node)
+                .any(|name| attr(name) || set().any(|key| key == name))
     }
 
-    /// The name the record's metadata key `taken` moves another key to: the
-    /// name with the fewest `_` before it that no other key of the object uses.
+    /// The name each key of the object is written under, in order, where two
+    /// are the same: the metadata key keeps its own, then the first written
+    /// does, and any other takes the fewest `_` before it that no key has.
     #[cold]
-    fn rename(&self, at: u32, text: &[u8], taken: &str) -> String {
-        // One more name than the object has keys always leaves one free.
-        let node = &self.tape.nodes[at as usize];
-        let keys = (node.attrs.1 - node.attrs.0 + node.names.len()) as usize + 1;
-        (1..=keys + 1)
-            .map(|n| format!("{}{taken}", "_".repeat(n)))
-            .find(|candidate| !self.holds(at, text, candidate))
-            .unwrap_or_default()
+    fn names(&self, at: u32, text: &[u8], meta: Option<&str>) -> Vec<Vec<u8>> {
+        let (tape, cfg) = (self.tape, self.cfg);
+        let node = &tape.nodes[at as usize];
+        let attrs = &tape.attrs[node.attrs.0 as usize..node.attrs.1 as usize];
+        let mut names: Vec<Vec<u8>> = attrs
+            .iter()
+            .filter(|(k, _)| k.start < k.end)
+            .map(|(k, _)| [cfg.attr_prefix.as_bytes(), &tape.arena[k.start..k.end]].concat())
+            .chain(tape.child_names(node).map(<[u8]>::to_vec))
+            .chain((!text.is_empty()).then(|| cfg.text_key.clone().into_bytes()))
+            .collect();
+        let mut kept: HashSet<Vec<u8>> = meta.map(|m| m.as_bytes().to_vec()).into_iter().collect();
+        let mut taken: HashSet<Vec<u8>> = names.iter().chain(&kept).cloned().collect();
+        for name in &mut names {
+            if !kept.insert(name.clone()) {
+                while !taken.insert(name.clone()) {
+                    name.insert(0, b'_');
+                }
+            }
+        }
+        names
     }
 
     fn object(&mut self, at: u32, meta: Option<&Meta<'_>>, out: &mut Vec<u8>) {
@@ -436,37 +468,38 @@ impl<'t> Writer<'t> {
         let node = &tape.nodes[at as usize];
         let mut join = Vec::new();
         let text = tape.element_text(cfg, at, &mut join);
-        // An attribute, element or text key of the record's metadata key's name
-        // is written under another name, so the two stay apart under a reader
-        // that keeps one value a key.
-        let renamed = meta
-            .and(cfg.meta_key.as_deref())
-            .filter(|taken| self.holds(at, text, taken))
-            .map(|taken| Renamed {
-                taken,
-                to: self.rename(at, text, taken),
-            });
+        let meta_key = meta.and(cfg.meta_key.as_deref());
+        // Two keys of one name stay apart, so a reader that keeps one value a
+        // key loses neither.
+        let mut names = ((self.clash || meta_key.is_some()) && self.clashes(at, text, meta_key))
+            .then(|| self.names(at, text, meta_key).into_iter());
         let mut first = true;
         let mut key = |out: &mut Vec<u8>, prefix: &[u8], name: &[u8]| {
             if !first {
                 out.push(b',');
             }
             first = false;
-            match &renamed {
-                Some(r)
-                    if r.taken.len() == prefix.len() + name.len()
-                        && r.taken.as_bytes().starts_with(prefix)
-                        && r.taken.as_bytes().ends_with(name) =>
-                {
-                    string(out, r.to.as_bytes());
-                }
-                _ => string2(out, prefix, name),
+            match names.as_mut().and_then(Iterator::next) {
+                Some(name) => string(out, &name),
+                None => string2(out, prefix, name),
             }
             out.push(b':');
         };
         out.push(b'{');
+        let mut value = 0;
         for (k, v) in &tape.attrs[node.attrs.0 as usize..node.attrs.1 as usize] {
+            if k.start == k.end {
+                // One more value of the key before it, as a list.
+                if out.pop_if(|b| *b == b']').is_none() {
+                    out.insert(value, b'[');
+                }
+                out.push(b',');
+                string(out, &tape.arena[v.start..v.end]);
+                out.push(b']');
+                continue;
+            }
             key(out, cfg.attr_prefix.as_bytes(), &tape.arena[k.start..k.end]);
+            value = out.len();
             string(out, &tape.arena[v.start..v.end]);
         }
         let mut child = node.first_child;
@@ -542,10 +575,9 @@ impl<'t> Writer<'t> {
 
 /// `s` without XML white space at either end.
 fn trim(s: &[u8]) -> &[u8] {
-    let blank = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
-    let start = s.iter().position(|b| !blank(b)).unwrap_or(s.len());
-    let end = s.iter().rposition(|b| !blank(b)).map_or(start, |i| i + 1);
-    &s[start..end]
+    let start = skip_space(s, 0);
+    let end = s.iter().rposition(|&b| !json_space(b));
+    &s[start..end.map_or(start, |i| i + 1)]
 }
 
 fn escaped(out: &mut Vec<u8>, s: &[u8]) {

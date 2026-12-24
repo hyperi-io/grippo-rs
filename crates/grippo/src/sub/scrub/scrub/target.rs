@@ -74,8 +74,7 @@ impl Scrub for TextBytes {
         let Some(out) = scrubber.scrub_text_with(&self.0, scratch, report) else {
             return Ok(false);
         };
-        self.0.clear();
-        self.0.extend_from_slice(&out);
+        self.0 = out;
         Ok(true)
     }
 

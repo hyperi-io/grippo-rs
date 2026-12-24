@@ -197,7 +197,7 @@ mod scrub {
         let m = "[CREDENTIAL_FIELD_REDACTED]";
         assert_eq!(
             s.scrub_xml_with(b"<r><a></r>", &mut scratch, &mut report),
-            Some(format!("<{m}><{m}></{m}>").into_bytes())
+            Some(format!("<redacted>{m}</redacted>").into_bytes())
         );
     }
 

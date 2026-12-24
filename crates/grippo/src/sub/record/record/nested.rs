@@ -29,7 +29,8 @@ use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use crate::sub::core::Value;
+use crate::sub::core::space::json_space;
+use crate::sub::core::{UTF8_BOM, Value};
 use thiserror::Error;
 
 use crate::sub::plan::plan::{Chain, ChainError, FallbackConfig, FormatChoice, HopConfig};
@@ -51,6 +52,10 @@ const MAX_MOUNT_KEYS: usize = 64;
 
 /// A mount progress meaning the path left the next layer's mount.
 const OFF: u8 = u8::MAX;
+
+/// The reasons that name a limit reached.
+pub(in crate::sub::record) const LIMITS: [&str; 2] =
+    ["more hops than MAX_LAYERS", "the field has too many keys"];
 
 /// Why a chain can't be read as layers.
 #[derive(Debug, Error)]
@@ -139,7 +144,7 @@ impl LayerPlan {
             return unsupported(0, "a chain names at least one hop");
         }
         if hops.len() > MAX_LAYERS {
-            return unsupported(MAX_LAYERS, "more hops than MAX_LAYERS");
+            return unsupported(MAX_LAYERS, LIMITS[0]);
         }
         let mut layers: Vec<Layer> = Vec::with_capacity(hops.len());
         for (i, hop) in hops.iter().enumerate() {
@@ -178,7 +183,7 @@ impl LayerPlan {
                     let field = hop.field_name().unwrap_or_default();
                     let mount: Vec<String> = keys(&field).map(Cow::into_owned).collect();
                     if mount.len() > MAX_MOUNT_KEYS {
-                        return unsupported(i, "the field has too many keys");
+                        return unsupported(i, LIMITS[1]);
                     }
                     #[cfg(feature = "xml")]
                     if layers[i - 1]
@@ -269,14 +274,9 @@ impl LayerPlan {
     /// answers every read with [`Miss::Malformed`].
     #[must_use]
     pub fn over<'a, R: Walk<'a>>(&'a self, base: R, cache: &'a LayerCache<'a>) -> Layered<'a, R> {
-        let torn = base.raw_json().is_some_and(|(bytes, _)| {
-            bytes.starts_with(b"\xEF\xBB\xBF")
-                || !if cache.whole {
-                    Json::is_valid(bytes)
-                } else {
-                    Json::is_closed(bytes)
-                }
-        });
+        let torn = base
+            .raw_json()
+            .is_some_and(|(bytes, _)| torn(bytes, cache.whole));
         Layered {
             base,
             layers: self,
@@ -332,7 +332,6 @@ pub struct LayerCache<'a> {
 }
 
 impl<'a> LayerCache<'a> {
-    /// Keeps `key`, a value the record holds, that a walk passed over.
     fn pass(&self, key: Cow<'a, str>) {
         let mut passed = self.passed.lock().unwrap_or_else(PoisonError::into_inner);
         passed.insert(key);
@@ -414,7 +413,6 @@ struct Slot<'a> {
     decoded: OnceLock<Vec<u8>>,
     /// The body its parser handed on, when it decoded one.
     body: OnceLock<Vec<u8>>,
-    /// The fields its parser wrote.
     fields: OnceLock<Fields<'a>>,
     /// `None` when no format read it.
     open: OnceLock<Option<Opened<'a>>>,
@@ -424,7 +422,6 @@ struct Slot<'a> {
 struct Opened<'a> {
     bytes: &'a [u8],
     source: Src<'a>,
-    /// Which of the hop's formats read it.
     format: usize,
     /// The body its parser handed on: a span of `bytes`, or decoded bytes.
     body: Option<&'a [u8]>,
@@ -453,12 +450,7 @@ fn open_bytes<'a>(
     hint: Option<&str>,
     whole: bool,
 ) -> Result<Opened<'a>, Unopened> {
-    // A byte order mark ahead of JSON opens the layer torn, as a first layer with one is.
-    let bom = bytes.starts_with(b"\xEF\xBB\xBF");
-    let first = Json::without_bom(bytes)
-        .iter()
-        .find(|b| !b.is_ascii_whitespace())
-        .copied();
+    let first = first_byte(bytes);
     let mut named = false;
     for (format, f) in formats.iter().enumerate() {
         let read = match &f.read {
@@ -497,13 +489,7 @@ fn open_bytes<'a>(
             format,
             body,
             hint: body_hint,
-            torn: matches!(source, Src::Json(_))
-                && (bom
-                    || !if whole {
-                        Json::is_valid(bytes)
-                    } else {
-                        Json::is_closed(bytes) && (first != Some(b'[') || list_closed(bytes))
-                    }),
+            torn: matches!(source, Src::Json(_)) && torn(bytes, whole),
         });
     }
     Err(if named {
@@ -513,22 +499,25 @@ fn open_bytes<'a>(
     })
 }
 
-/// Whether a JSON list ends with its `]`, ignoring white space.
-fn list_closed(bytes: &[u8]) -> bool {
-    let last = bytes
-        .iter()
-        .rev()
-        .find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'));
-    last == Some(&b']')
+fn first_byte(bytes: &[u8]) -> Option<u8> {
+    let mut bytes = Json::without_bom(bytes).iter().copied();
+    bytes.find(|&b| !json_space(b))
+}
+
+/// Whether a JSON layer opens with a byte order mark or doesn't end as it
+/// began, or under `whole` isn't one whole document.
+fn torn(bytes: &[u8], whole: bool) -> bool {
+    bytes.starts_with(UTF8_BOM)
+        || !match first_byte(bytes) {
+            _ if whole => Json::is_valid(bytes),
+            Some(b'[') => bytes.iter().rfind(|&&b| !json_space(b)) == Some(&b']'),
+            _ => Json::is_closed(bytes),
+        }
 }
 
 impl Opened<'_> {
-    /// What the layer's whole record is: a JSON list, or an object.
     fn root_kind(&self) -> Kind {
-        let first = Json::without_bom(self.bytes)
-            .iter()
-            .find(|b| !b.is_ascii_whitespace());
-        if matches!(self.source, Src::Json(_)) && first == Some(&b'[') {
+        if matches!(self.source, Src::Json(_)) && first_byte(self.bytes) == Some(b'[') {
             Kind::List
         } else {
             Kind::Map
@@ -560,6 +549,19 @@ enum SrcAt<'a> {
     Fields(FieldsAt<'a>),
 }
 
+/// `read_at!(self, at, text)` is the text at `at`, read by the source `at` is in.
+macro_rules! read_at {
+    ($source:expr, $at:expr, $read:ident) => {
+        match ($source.0, $at.0) {
+            (Src::Json(r), SrcAt::Json(at)) => r.$read(at),
+            #[cfg(feature = "xml")]
+            (Src::Xml(r), SrcAt::Xml(at)) => r.$read(at),
+            (Src::Fields(r), SrcAt::Fields(at)) => r.$read(at),
+            _ => Err(Miss::Malformed),
+        }
+    };
+}
+
 impl<'a> Record<'a> for Source<'a> {
     type At = SourceAt<'a>;
 
@@ -583,53 +585,23 @@ impl<'a> Record<'a> for Source<'a> {
     }
 
     fn kind(self, at: SourceAt<'a>) -> Result<Kind, Miss> {
-        match (self.0, at.0) {
-            (Src::Json(r), SrcAt::Json(at)) => r.kind(at),
-            #[cfg(feature = "xml")]
-            (Src::Xml(r), SrcAt::Xml(at)) => r.kind(at),
-            (Src::Fields(r), SrcAt::Fields(at)) => r.kind(at),
-            _ => Err(Miss::Malformed),
-        }
+        read_at!(self, at, kind)
     }
 
     fn value(self, at: SourceAt<'a>) -> Result<Value<'a>, Miss> {
-        match (self.0, at.0) {
-            (Src::Json(r), SrcAt::Json(at)) => r.value(at),
-            #[cfg(feature = "xml")]
-            (Src::Xml(r), SrcAt::Xml(at)) => r.value(at),
-            (Src::Fields(r), SrcAt::Fields(at)) => r.value(at),
-            _ => Err(Miss::Malformed),
-        }
+        read_at!(self, at, value)
     }
 
     fn value_exact(self, at: SourceAt<'a>) -> Result<Value<'a>, Miss> {
-        match (self.0, at.0) {
-            (Src::Json(r), SrcAt::Json(at)) => r.value_exact(at),
-            #[cfg(feature = "xml")]
-            (Src::Xml(r), SrcAt::Xml(at)) => r.value_exact(at),
-            (Src::Fields(r), SrcAt::Fields(at)) => r.value_exact(at),
-            _ => Err(Miss::Malformed),
-        }
+        read_at!(self, at, value_exact)
     }
 
     fn scalar(self, at: SourceAt<'a>) -> Result<Option<Value<'a>>, Miss> {
-        match (self.0, at.0) {
-            (Src::Json(r), SrcAt::Json(at)) => r.scalar(at),
-            #[cfg(feature = "xml")]
-            (Src::Xml(r), SrcAt::Xml(at)) => r.scalar(at),
-            (Src::Fields(r), SrcAt::Fields(at)) => r.scalar(at),
-            _ => Err(Miss::Malformed),
-        }
+        read_at!(self, at, scalar)
     }
 
     fn text(self, at: SourceAt<'a>) -> Result<Cow<'a, str>, Miss> {
-        match (self.0, at.0) {
-            (Src::Json(r), SrcAt::Json(at)) => r.text(at),
-            #[cfg(feature = "xml")]
-            (Src::Xml(r), SrcAt::Xml(at)) => r.text(at),
-            (Src::Fields(r), SrcAt::Fields(at)) => r.text(at),
-            _ => Err(Miss::Malformed),
-        }
+        read_at!(self, at, text)
     }
 }
 
@@ -670,13 +642,7 @@ impl<'a> Walk<'a> for Source<'a> {
     }
 
     fn bytes(self, at: SourceAt<'a>) -> Result<Cow<'a, [u8]>, Miss> {
-        match (self.0, at.0) {
-            (Src::Json(r), SrcAt::Json(at)) => r.bytes(at),
-            #[cfg(feature = "xml")]
-            (Src::Xml(r), SrcAt::Xml(at)) => r.bytes(at),
-            (Src::Fields(r), SrcAt::Fields(at)) => r.bytes(at),
-            _ => Err(Miss::Malformed),
-        }
+        read_at!(self, at, bytes)
     }
 
     fn same_place(self, a: SourceAt<'a>, b: SourceAt<'a>) -> bool {
@@ -690,13 +656,7 @@ impl<'a> Walk<'a> for Source<'a> {
     }
 
     fn mount_bytes(self, at: SourceAt<'a>) -> Result<Cow<'a, [u8]>, Miss> {
-        match (self.0, at.0) {
-            (Src::Json(r), SrcAt::Json(at)) => r.mount_bytes(at),
-            #[cfg(feature = "xml")]
-            (Src::Xml(r), SrcAt::Xml(at)) => r.mount_bytes(at),
-            (Src::Fields(r), SrcAt::Fields(at)) => r.mount_bytes(at),
-            _ => Err(Miss::Malformed),
-        }
+        read_at!(self, at, mount_bytes)
     }
 
     fn mixed_text(self, at: SourceAt<'a>) -> bool {
@@ -735,7 +695,6 @@ impl<'a> Walk<'a> for Source<'a> {
     }
 }
 
-/// A node with its places in another type.
 fn retag<A, B>(n: Node<'_, A>, place: impl Fn(A) -> B) -> Node<'_, B> {
     Node {
         depth: n.depth,
@@ -775,7 +734,6 @@ enum Place<'a, A> {
     Inner(u8, SourceAt<'a>),
 }
 
-/// Where a read starts.
 #[derive(Clone, Copy)]
 enum Start<'a, A> {
     BaseRoot,
@@ -813,7 +771,6 @@ impl<'a, R: Walk<'a>> Layered<'a, R>
 where
     R::At: PartialEq,
 {
-    /// Layer `k`, when it opened.
     fn opened(self, k: usize) -> Option<Opened<'a>> {
         self.cache.slots.get(k)?.open.get().copied().flatten()
     }
@@ -825,7 +782,6 @@ where
             .ok_or(Miss::Malformed)
     }
 
-    /// What layer `k`'s whole record is, when it opened whole.
     fn root_kind(self, k: u8) -> Result<Kind, Miss> {
         self.opened(usize::from(k))
             .filter(|o| !o.torn)
@@ -841,7 +797,6 @@ where
             .ok()
     }
 
-    /// Layer `j`, opened over the body the layer before handed on.
     fn open_body(self, j: usize) -> Option<Opened<'a>> {
         self.open_from(j, |_| {
             let before = self.opened(j.checked_sub(1)?)?;
@@ -976,7 +931,6 @@ where
         self.attribute(self.anchor(index(j))?, path)
     }
 
-    /// The value at `path` from `from`, within its layer.
     fn read<K: AsRef<str>>(
         self,
         from: Start<'a, R::At>,
@@ -994,6 +948,9 @@ where
             // A layer's root sits below the record's, so a key it lacks is a missing field.
             Start::At(Place::Root(k)) => match self.source(k)?.find(path) {
                 Ok(at) => Place::Inner(k, at),
+                Err(Miss::MissingRoot) if self.root_kind(k)? == Kind::List => {
+                    return Err(Miss::WrongParentType);
+                }
                 Err(Miss::MissingRoot) => return Err(Miss::MissingField),
                 Err(miss) => return Err(miss),
             },
@@ -1011,7 +968,6 @@ impl<'a, R: Walk<'a>> Record<'a> for Layered<'a, R>
 where
     R::At: PartialEq,
 {
-    /// A value in the first layer, a layer's whole record, or a value in it.
     type At = LayeredAt<'a, R::At>;
 
     fn find<K: AsRef<str>>(self, path: &[K]) -> Result<Self::At, Miss> {
@@ -1098,7 +1054,6 @@ where
     }
 }
 
-/// A walk's visit over a [`Layered`] record's places.
 type Visit<'v, 'a, A> = dyn FnMut(Node<'a, LayeredAt<'a, A>>) + 'v;
 
 impl<'a, R: Walk<'a>> Walk<'a> for Layered<'a, R>
@@ -1121,7 +1076,6 @@ where
         self.walk_named(visit, &|_, _| {})
     }
 
-    /// Each layer the walk reads hands on its own names.
     fn walk_named<F: FnMut(Node<'a, Self::At>)>(
         self,
         mut visit: F,
@@ -1333,15 +1287,20 @@ where
                 }
                 path.truncate(node.depth);
                 path.push(node.key.clone());
-                let at = placed(&wrap, node.at);
+                let mut at = placed(&wrap, node.at);
                 let key_at = node.key_at.map(|at| placed(&wrap, at));
-                let mounted = mount.filter(|m| {
-                    m.len() == path.len()
+                let mut mounted = mount.filter(|m| {
+                    m.len() >= path.len()
                         && path
                             .iter()
                             .zip(*m)
                             .all(|(key, m)| key.as_deref() == Some(m.as_str()))
                 });
+                if mounted.is_some_and(|m| m.len() > path.len()) {
+                    // A lookup from here goes on into the layer, as `find` does.
+                    at.toward = index(path.len());
+                    mounted = None;
+                }
                 // The layer has one place, the value a lookup's find names, so
                 // any other value at its path leaves the record unread.
                 let found = mounted.is_some_and(|m| {
@@ -1515,7 +1474,6 @@ const fn root_node<'a, A>(
     }
 }
 
-/// A place of one layer's record as a place of the layered record.
 fn placed<'a, A, S>(wrap: &impl Fn(S) -> Place<'a, A>, at: S) -> LayeredAt<'a, A> {
     LayeredAt {
         place: wrap(at),
@@ -1531,8 +1489,10 @@ fn xml_name(key: &str) -> bool {
     !name.is_empty() && !name.contains(['[', ']', ':', '*'])
 }
 
-/// Whether `a` shares any byte in memory with `b`.
 fn overlaps(a: &[u8], b: &[u8]) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
     let (a, b) = (a.as_ptr_range(), b.as_ptr_range());
     a.start.addr() < b.end.addr() && b.start.addr() < a.end.addr()
 }

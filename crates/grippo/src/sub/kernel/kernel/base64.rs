@@ -144,7 +144,8 @@ fn by_vector_then_table(
     // Exact for text that decodes: 4 symbols to 3 bytes, a tail of 2 to 1 and of 3 to 2.
     let decoded = symbols.len() / 4 * 3 + symbols.len() % 4 * 3 / 4;
     if decoded > cap {
-        return Err(Failure::Limit);
+        // The table loop finds which comes first, a byte that isn't base64 or the cap.
+        return by_table(alphabet, text, false, 0, out, limit);
     }
     out.reserve(decoded + SLACK);
     let done = vector_steps(alphabet, symbols, out);
@@ -167,21 +168,25 @@ pub(super) fn by_table(
     let mut held = 0_u32;
     let mut count = 0_usize;
     let mut padding = 0_usize;
-    let mut last = 0_usize;
+    // Where the last symbol sits, then the first padding byte.
+    let (mut last, mut pad) = (0_usize, 0_usize);
     for (i, &byte) in text.iter().enumerate() {
         let at = base + i;
         if skip_space && is_space(byte) {
             continue;
         }
         if byte == b'=' {
+            if padding == 0 {
+                pad = at;
+            }
             padding += 1;
             if padding > 2 {
-                return Err(bad(at, "more than two padding bytes"));
+                return Err(bad(pad, "more than two padding bytes"));
             }
             continue;
         }
         if padding > 0 {
-            return Err(bad(at, "a symbol after the padding"));
+            return Err(bad(pad, "padding before the end"));
         }
         let value = alphabet.decode[usize::from(byte)];
         if value == OUTSIDE {
@@ -200,16 +205,16 @@ pub(super) fn by_table(
             count = 0;
         }
     }
-    let end = base + text.len();
     let tail = match (count, padding) {
         (0, 0) => return Ok(()),
-        (0, _) => return Err(bad(end, "padding after a whole group")),
-        (1, _) => return Err(bad(last, "one symbol left over")),
+        (0, _) => return Err(bad(pad, "padding after a whole group")),
+        (1, 1..) => return Err(bad(pad, "padding after one symbol")),
+        (1, 0) => return Err(bad(last, "one symbol left over")),
         // The last symbol's low 4 or 2 bits are left over, and must be zero.
         (2, _) if held.trailing_zeros() >= 4 => &(held >> 4).to_be_bytes()[3..],
         (3, 0 | 1) if held.trailing_zeros() >= 2 => &(held >> 2).to_be_bytes()[2..],
         (2, _) | (3, 0 | 1) => return Err(bad(last, "bits left over in the last symbol")),
-        _ => return Err(bad(end, "more padding than the group lacks")),
+        _ => return Err(bad(pad, "more padding than the group lacks")),
     };
     if out.len() + tail.len() > limit {
         return Err(Failure::Limit);
@@ -222,41 +227,20 @@ pub(super) fn by_table(
 /// reserved for every byte and [`SLACK`]. Returns how many symbols it took:
 /// it stops at a step with a byte outside the alphabet. 0 on a CPU with no
 /// tier.
-#[cfg_attr(
-    not(any(
-        target_arch = "x86_64",
-        all(
-            target_arch = "aarch64",
-            target_endian = "little",
-            target_feature = "neon"
-        )
-    )),
-    expect(clippy::missing_const_for_fn, reason = "the vector tiers aren't const")
+#[allow(
+    clippy::missing_const_for_fn,
+    reason = "const only on a target with no vector tier"
 )]
 fn vector_steps(alphabet: &Alphabet, symbols: &[u8], out: &mut Vec<u8>) -> usize {
-    #[cfg(target_arch = "x86_64")]
-    {
-        x86::steps(alphabet, symbols, out)
-    }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_endian = "little",
-        target_feature = "neon"
-    ))]
-    {
-        neon::steps(alphabet, symbols, out)
-    }
-    #[cfg(not(any(
-        target_arch = "x86_64",
-        all(
-            target_arch = "aarch64",
-            target_endian = "little",
-            target_feature = "neon"
-        )
-    )))]
-    {
-        let _ = (alphabet, symbols, out);
-        0
+    cfg_select! {
+        target_arch = "x86_64" => x86::steps(alphabet, symbols, out),
+        all(target_arch = "aarch64", target_endian = "little", target_feature = "neon") => {
+            neon::steps(alphabet, symbols, out)
+        }
+        _ => {
+            let _ = (alphabet, symbols, out);
+            0
+        }
     }
 }
 
@@ -264,17 +248,11 @@ fn vector_steps(alphabet: &Alphabet, symbols: &[u8], out: &mut Vec<u8>) -> usize
 /// bytes a block onto `out`: the first `IN / 4 * 3` decoded, the rest for the
 /// next block to overwrite. Returns the symbols taken, with `out` holding
 /// just their bytes. Inlined, so `step` inlines into the vector tier's loop.
-#[cfg(any(
-    target_arch = "x86_64",
-    all(
-        target_arch = "aarch64",
-        target_endian = "little",
-        target_feature = "neon"
-    )
-))]
 #[allow(
     clippy::inline_always,
-    reason = "a step can inline only into a caller that has its target features"
+    dead_code,
+    reason = "a step can inline only into a caller that has its target features, and a target with \
+              no tier has none"
 )]
 #[inline(always)]
 fn blocks<const IN: usize, const OUT: usize>(
@@ -303,19 +281,18 @@ fn blocks<const IN: usize, const OUT: usize>(
 #[cfg(target_arch = "x86_64")]
 pub(super) mod x86 {
     use std::arch::x86_64::{
-        __m128i, __m256i, _mm_add_epi8, _mm_and_si128, _mm_cmpeq_epi8, _mm_madd_epi16,
-        _mm_maddubs_epi16, _mm_movemask_epi8, _mm_or_si128, _mm_set1_epi8, _mm_set1_epi32,
-        _mm_setr_epi8, _mm_setzero_si128, _mm_shuffle_epi8, _mm_srli_epi16, _mm_storeu_si128,
-        _mm256_add_epi8, _mm256_and_si256, _mm256_broadcastsi128_si256, _mm256_cmpeq_epi8,
-        _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_movemask_epi8, _mm256_or_si256,
-        _mm256_permutevar8x32_epi32, _mm256_set1_epi8, _mm256_set1_epi32, _mm256_setr_epi8,
-        _mm256_setr_epi32, _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_srli_epi16,
-        _mm256_storeu_si256,
+        _mm_add_epi8, _mm_and_si128, _mm_cmpeq_epi8, _mm_madd_epi16, _mm_maddubs_epi16,
+        _mm_movemask_epi8, _mm_or_si128, _mm_set1_epi8, _mm_set1_epi32, _mm_setr_epi8,
+        _mm_setzero_si128, _mm_shuffle_epi8, _mm_srli_epi16, _mm256_add_epi8, _mm256_and_si256,
+        _mm256_broadcastsi128_si256, _mm256_cmpeq_epi8, _mm256_madd_epi16, _mm256_maddubs_epi16,
+        _mm256_movemask_epi8, _mm256_or_si256, _mm256_permutevar8x32_epi32, _mm256_set1_epi8,
+        _mm256_set1_epi32, _mm256_setr_epi8, _mm256_setr_epi32, _mm256_setzero_si256,
+        _mm256_shuffle_epi8, _mm256_srli_epi16,
     };
 
     use super::{Alphabet, blocks};
     use crate::sub::kernel::kernel::HIGH;
-    use crate::sub::kernel::kernel::x86::{load16, load32};
+    use crate::sub::kernel::kernel::x86::{load16, load32, store16, store32};
 
     /// The AVX2 or SSSE3 steps, whichever this CPU has.
     #[allow(
@@ -414,53 +391,6 @@ pub(super) mod x86 {
             true
         })
     }
-
-    #[allow(
-        unsafe_code,
-        reason = "an unaligned vector store has no safe form that compiles to one store"
-    )]
-    #[inline]
-    #[target_feature(enable = "sse2")]
-    fn store16(dst: &mut [u8; 16], bytes: __m128i) {
-        // SAFETY: `dst` is 16 writable bytes, and this store needs no
-        // alignment.
-        unsafe { _mm_storeu_si128(std::ptr::from_mut(dst).cast(), bytes) }
-    }
-
-    #[allow(
-        unsafe_code,
-        reason = "an unaligned vector store has no safe form that compiles to one store"
-    )]
-    #[inline]
-    #[target_feature(enable = "avx")]
-    fn store32(dst: &mut [u8; 32], bytes: __m256i) {
-        // SAFETY: `dst` is 32 writable bytes, and this store needs no
-        // alignment.
-        unsafe { _mm256_storeu_si256(std::ptr::from_mut(dst).cast(), bytes) }
-    }
-
-    /// One tier's steps, for the tests.
-    #[cfg(test)]
-    pub(in crate::sub::kernel::kernel) type Tier = fn(&Alphabet, &[u8], &mut Vec<u8>) -> usize;
-
-    /// Each vector tier this CPU can run, by name, for the tests.
-    #[cfg(test)]
-    #[allow(
-        unsafe_code,
-        reason = "a #[target_feature] function is called only after its feature is detected"
-    )]
-    pub(in crate::sub::kernel::kernel) fn tiers() -> Vec<(&'static str, Tier)> {
-        let mut tiers: Vec<(&'static str, Tier)> = Vec::new();
-        if is_x86_feature_detected!("avx2") {
-            // SAFETY: this CPU has AVX2, by the check on the line above.
-            tiers.push(("avx2", |a, s, o| unsafe { avx2(a, s, o) }));
-        }
-        if is_x86_feature_detected!("ssse3") {
-            // SAFETY: this CPU has SSSE3, by the check on the line above.
-            tiers.push(("ssse3", |a, s, o| unsafe { ssse3(a, s, o) }));
-        }
-        tiers
-    }
 }
 
 /// The same steps on aarch64, where NEON is part of the base instruction set.
@@ -555,15 +485,5 @@ pub(super) mod neon {
         // SAFETY: `dst` is 48 writable bytes, and this store needs no
         // alignment.
         unsafe { vst3q_u8(dst.as_mut_ptr(), bytes) }
-    }
-
-    /// One tier's steps, for the tests.
-    #[cfg(test)]
-    pub(in crate::sub::kernel::kernel) type Tier = fn(&Alphabet, &[u8], &mut Vec<u8>) -> usize;
-
-    /// The vector tier, by name, for the tests.
-    #[cfg(test)]
-    pub(in crate::sub::kernel::kernel) fn tiers() -> Vec<(&'static str, Tier)> {
-        vec![("neon", steps)]
     }
 }

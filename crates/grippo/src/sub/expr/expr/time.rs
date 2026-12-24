@@ -63,7 +63,6 @@ impl Timestamp {
         i128::from(self.second) * NANOS + i128::from(self.nano)
     }
 
-    /// The instant `nanos` from the epoch, or `None` past CEL's range.
     fn at(nanos: i128) -> Option<Self> {
         let second = i64::try_from(nanos.div_euclid(NANOS)).ok()?;
         let nano = u32::try_from(nanos.rem_euclid(NANOS)).ok()?;
@@ -91,7 +90,6 @@ impl Duration {
         i128::from(self.second) * NANOS + i128::from(self.nano)
     }
 
-    /// `nanos` as a duration, or `None` past CEL's range.
     fn of(nanos: i128) -> Option<Self> {
         if nanos.abs() > MAX_DURATION {
             return None;
@@ -103,12 +101,10 @@ impl Duration {
     }
 }
 
-/// The error cel raises for an arithmetic result past CEL's range.
 const fn overflow(op: &'static str) -> ExecutionError {
     ExecutionError::Overflow(op, Value::Null, Value::Null)
 }
 
-/// The error cel raises for an operand an operator doesn't take.
 const fn unsupported(op: &'static str) -> ExecutionError {
     ExecutionError::UnsupportedBinaryOperator(op, Value::Null, Value::Null)
 }
@@ -117,54 +113,79 @@ fn function_error(function: &str, message: &str) -> ExecutionError {
     ExecutionError::function_error(function, message)
 }
 
-impl Val for Timestamp {
-    fn get_type(&self) -> &Type {
-        <Self as Val>::cel_type()
-    }
+/// `time_value!(Duration, DURATION_TYPE)` gives the type what cel asks of any value.
+macro_rules! time_value {
+    ($of:ident, $type:ident) => {
+        impl Val for $of {
+            fn get_type(&self) -> &Type {
+                <Self as Val>::cel_type()
+            }
 
-    fn cel_type() -> &'static Type {
-        &TIMESTAMP_TYPE
-    }
+            fn cel_type() -> &'static Type {
+                &$type
+            }
 
-    fn as_adder<'b, 'v>(&'b self) -> Option<&'b (dyn Adder + 'v)>
-    where
-        Self: 'v,
-    {
-        Some(self)
-    }
+            fn as_adder<'b, 'v>(&'b self) -> Option<&'b (dyn Adder + 'v)>
+            where
+                Self: 'v,
+            {
+                Some(self)
+            }
 
-    fn as_comparer(&self) -> Option<&dyn Comparer> {
-        Some(self)
-    }
+            fn as_comparer(&self) -> Option<&dyn Comparer> {
+                Some(self)
+            }
 
-    fn as_subtractor<'b, 'v>(&'b self) -> Option<&'b (dyn Subtractor + 'v)>
-    where
-        Self: 'v,
-    {
-        Some(self)
-    }
+            fn as_subtractor<'b, 'v>(&'b self) -> Option<&'b (dyn Subtractor + 'v)>
+            where
+                Self: 'v,
+            {
+                Some(self)
+            }
 
-    fn as_zeroer(&self) -> Option<&dyn Zeroer> {
-        Some(self)
-    }
+            fn as_zeroer(&self) -> Option<&dyn Zeroer> {
+                Some(self)
+            }
 
-    fn equals(&self, other: &dyn Val) -> bool {
-        other.downcast_ref::<Self>().is_some_and(|o| o == self)
-    }
+            fn equals(&self, other: &dyn Val) -> bool {
+                other.downcast_ref::<Self>().is_some_and(|o| o == self)
+            }
 
-    fn clone_as_boxed<'v>(&self) -> Box<dyn Val + 'v>
-    where
-        Self: 'v,
-    {
-        Box::new(*self)
-    }
+            fn clone_as_boxed<'v>(&self) -> Box<dyn Val + 'v>
+            where
+                Self: 'v,
+            {
+                Box::new(*self)
+            }
 
-    fn as_any(&self) -> Option<&dyn Any> {
-        Some(self)
-    }
+            fn as_any(&self) -> Option<&dyn Any> {
+                Some(self)
+            }
+        }
+
+        impl StaticVal for $of {}
+
+        impl Comparer for $of {
+            fn compare(&self, rhs: &dyn Val) -> Result<Ordering, ExecutionError> {
+                rhs.downcast_ref::<Self>()
+                    .map(|other| self.nanos().cmp(&other.nanos()))
+                    .ok_or(ExecutionError::ValuesNotComparable(
+                        Value::Null,
+                        Value::Null,
+                    ))
+            }
+        }
+
+        impl Zeroer for $of {
+            fn is_zero_value(&self) -> bool {
+                self.nanos() == 0
+            }
+        }
+    };
 }
 
-impl StaticVal for Timestamp {}
+time_value!(Timestamp, TIMESTAMP_TYPE);
+time_value!(Duration, DURATION_TYPE);
 
 impl Adder for Timestamp {
     fn add<'b, 'v>(&'b self, rhs: &(dyn Val + 'v)) -> Result<CowVal<'b, 'v>, ExecutionError>
@@ -191,72 +212,6 @@ impl Subtractor for Timestamp {
     }
 }
 
-impl Comparer for Timestamp {
-    fn compare(&self, rhs: &dyn Val) -> Result<Ordering, ExecutionError> {
-        rhs.downcast_ref::<Self>()
-            .map(|other| self.nanos().cmp(&other.nanos()))
-            .ok_or(ExecutionError::ValuesNotComparable(
-                Value::Null,
-                Value::Null,
-            ))
-    }
-}
-
-impl Zeroer for Timestamp {
-    fn is_zero_value(&self) -> bool {
-        self.nanos() == 0
-    }
-}
-
-impl Val for Duration {
-    fn get_type(&self) -> &Type {
-        <Self as Val>::cel_type()
-    }
-
-    fn cel_type() -> &'static Type {
-        &DURATION_TYPE
-    }
-
-    fn as_adder<'b, 'v>(&'b self) -> Option<&'b (dyn Adder + 'v)>
-    where
-        Self: 'v,
-    {
-        Some(self)
-    }
-
-    fn as_comparer(&self) -> Option<&dyn Comparer> {
-        Some(self)
-    }
-
-    fn as_subtractor<'b, 'v>(&'b self) -> Option<&'b (dyn Subtractor + 'v)>
-    where
-        Self: 'v,
-    {
-        Some(self)
-    }
-
-    fn as_zeroer(&self) -> Option<&dyn Zeroer> {
-        Some(self)
-    }
-
-    fn equals(&self, other: &dyn Val) -> bool {
-        other.downcast_ref::<Self>().is_some_and(|o| o == self)
-    }
-
-    fn clone_as_boxed<'v>(&self) -> Box<dyn Val + 'v>
-    where
-        Self: 'v,
-    {
-        Box::new(*self)
-    }
-
-    fn as_any(&self) -> Option<&dyn Any> {
-        Some(self)
-    }
-}
-
-impl StaticVal for Duration {}
-
 impl Adder for Duration {
     fn add<'b, 'v>(&'b self, rhs: &(dyn Val + 'v)) -> Result<CowVal<'b, 'v>, ExecutionError>
     where
@@ -281,23 +236,6 @@ impl Subtractor for Duration {
         Self::of(self.nanos() - other.nanos())
             .map(CowVal::owned)
             .ok_or(overflow("sub"))
-    }
-}
-
-impl Comparer for Duration {
-    fn compare(&self, rhs: &dyn Val) -> Result<Ordering, ExecutionError> {
-        rhs.downcast_ref::<Self>()
-            .map(|other| self.nanos().cmp(&other.nanos()))
-            .ok_or(ExecutionError::ValuesNotComparable(
-                Value::Null,
-                Value::Null,
-            ))
-    }
-}
-
-impl Zeroer for Duration {
-    fn is_zero_value(&self) -> bool {
-        self.nanos() == 0
     }
 }
 
@@ -426,21 +364,18 @@ pub(super) fn register(env: &mut Env) -> Result<(), DeclarationError> {
     Ok(())
 }
 
-/// The timestamp argument at `at`.
 fn timestamp_arg(args: &[CowVal<'_, '_>], at: usize) -> Result<Timestamp, ExecutionError> {
     args.get(at)
         .and_then(|a| a.downcast_ref::<Timestamp>().copied())
         .ok_or(ExecutionError::MissingArgumentOrTarget)
 }
 
-/// The duration argument at `at`.
 fn duration_arg(args: &[CowVal<'_, '_>], at: usize) -> Result<Duration, ExecutionError> {
     args.get(at)
         .and_then(|a| a.downcast_ref::<Duration>().copied())
         .ok_or(ExecutionError::MissingArgumentOrTarget)
 }
 
-/// The string argument at `at`.
 fn str_arg<'a>(args: &'a [CowVal<'_, '_>], at: usize) -> Result<&'a str, ExecutionError> {
     args.get(at)
         .and_then(|a| a.downcast_ref::<CelString>())
@@ -640,7 +575,6 @@ fn epoch_day(second: i64) -> Result<(UnixEpochDay, i64), ExecutionError> {
     Ok((day, years))
 }
 
-/// The date `second` seconds from the epoch falls on, and its year.
 fn civil_date(second: i64) -> Result<(Date, i64), ExecutionError> {
     let (day, years) = epoch_day(second)?;
     let date = day.to_date();

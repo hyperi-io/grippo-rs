@@ -88,6 +88,17 @@ const CASES: &[(&str, P, Slot<'static>)] = &[
         P::Pointer("/0/message"),
         found(r#""m""#, S),
     ),
+    ("[]", P::Pointer("/18446744073709551616"), ROOT),
+    (
+        r#"{"a":[1]}"#,
+        P::Pointer("/a/18446744073709551616"),
+        FIELD1,
+    ),
+    (
+        r#"{"18446744073709551616":1}"#,
+        P::Pointer("/18446744073709551616"),
+        found("1", N),
+    ),
     (
         r#"{"data":[{"x":1}],"n":1}"#,
         P::Pointer("/data"),
@@ -648,8 +659,18 @@ fn a_read_of_some_slots_is_a_read_of_a_set_of_those_paths() {
 /// cut, empty or faulty in an element nobody reads.
 #[test]
 fn a_masked_array_walk_skips_a_dead_child_between_live_ones() {
-    let texts = ["l[0]", "l[1].k", "l[2]", "l.2.q", "l[4].z", "m[0]"];
-    let all = Paths::new(texts.map(|t| Path::parse(t).unwrap()));
+    let texts = [
+        "l[0]", "l[1].k", "l[2]", "l.2.q", "/l/2/q", "l.2", "l[4].z", "m[0]",
+    ];
+    let path = |text: &str| {
+        let parse = if text.starts_with('/') {
+            Path::from_pointer
+        } else {
+            Path::parse
+        };
+        parse(text).unwrap()
+    };
+    let all = Paths::new(texts.map(path));
     let records = [
         r#"{"l":[10,{"k":1},"x",[7],{"z":3}],"m":[0]}"#,
         r#"{"l":[10,{"k":1},{"q":2},[7],{"z":3}],"m":[]}"#,
@@ -657,6 +678,7 @@ fn a_masked_array_walk_skips_a_dead_child_between_live_ones() {
         r#"{"l":[10,{"k":1},"x""#,
         r#"{"l":[10,tru,"x"],"m":[0]}"#,
         r#"{"l":[10,1,2,3,4,5],"m":[ 1 ]}"#,
+        r#"{"l":[10,1,x],"m":[0]}"#,
         r#"{"l":{"2":{"q":2}},"m":[0]}"#,
         r#"{"l":[1,2,3,4,5,6,7],"m":[0"#,
     ];
@@ -670,7 +692,7 @@ fn a_masked_array_walk_skips_a_dead_child_between_live_ones() {
                 wanted.insert(i);
             }
             let some = all.read_some_with(json.as_bytes(), &mut scratch, &wanted);
-            let alone = Paths::new(chosen.iter().map(|&i| Path::parse(texts[i]).unwrap()));
+            let alone = Paths::new(chosen.iter().map(|&i| path(texts[i])));
             let want = alone.read_with(json.as_bytes(), &mut other);
             for (at, &i) in chosen.iter().enumerate() {
                 assert_eq!(
@@ -733,6 +755,20 @@ fn a_path_deeper_than_the_walk_reads_is_malformed_not_a_stack_overflow() {
         let got = bare(paths.read_with(json.as_bytes(), &mut slots).get(0).unwrap());
         assert_eq!(got, want, "arrays {depth}");
     }
+    // A path past the depth hides no other path's value, before it or after it.
+    let deep = format!("{}1{}", r#"{"a":"#.repeat(200), "}".repeat(200));
+    let paths = Paths::new([
+        Path::from_keys(std::iter::repeat_n("a", 200)).unwrap(),
+        P::Text("b").path(),
+    ]);
+    for json in [
+        format!(r#"{},"b":2}}"#, &deep[..deep.len() - 1]),
+        format!(r#"{{"b":2,{}"#, &deep[1..]),
+    ] {
+        let values = paths.read_with(json.as_bytes(), &mut slots);
+        let got: Vec<Slot<'_>> = values.iter().map(bare).collect();
+        assert_eq!(got, [BAD, found("2", N)], "{json}");
+    }
 }
 
 #[test]
@@ -746,6 +782,14 @@ fn a_key_found_inside_an_object_keeps_its_answer_past_a_later_fault() {
     let values = paths.read_with(br#"{"a":{"b":1,"x":tru"#, &mut slots);
     let got: Vec<Slot<'_>> = values.iter().map(bare).collect();
     assert_eq!(got, [BAD, found("1", N), BAD]);
+    // So does a key two paths reach through one element, spelt as an index and as a pointer.
+    let (index, pointer) = (P::Text("[0].v").path(), Path::from_pointer("/0/v").unwrap());
+    for both in [[&index, &pointer], [&pointer, &index]] {
+        let paths = Paths::new(both.map(Path::clone));
+        let values = paths.read_with(br#"[{"v":1,"#, &mut slots);
+        let got: Vec<Slot<'_>> = values.iter().map(bare).collect();
+        assert_eq!(got, [found("1", N); 2], "{both:?}");
+    }
 }
 
 #[test]
@@ -899,6 +943,10 @@ fn paths_parse_from_text() {
         (
             Path::from_pointer("/01/-/"),
             steps(vec![key("01"), key("-"), key("")]),
+        ),
+        (
+            Path::from_pointer("/99999999999999999999999"),
+            steps(vec![either("99999999999999999999999", usize::MAX)]),
         ),
         (Path::from_pointer(""), steps(vec![])),
         (
@@ -1756,4 +1804,7 @@ fn a_large_read_leaves_no_large_scratch_with_the_thread() {
     let json = br#"{"k3999":1}"#;
     assert_eq!(paths.read(json, |values| values.iter().count()), 4_000);
     assert!(Lease::take(&SLOTS).room() <= crate::sub::core::lease::KEEP_BYTES);
+    // Each key keeps its own slot and no more, so a set's size follows its paths.
+    let words: usize = paths.ends.iter().map(|slots| slots.high.len()).sum();
+    assert!(words <= keys.len(), "{words} words");
 }

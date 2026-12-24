@@ -35,9 +35,12 @@
 //!   `KeyIndex::read` (`forward`), and from a parsed `Value` (`serde_json`).
 //!
 //! `json_literals` finds the first of 1,008 `data_stream.dataset equals` rows
-//! true on each record, hitting the first row, the last, or none: by
-//! `LiteralRowSet::first_with` (`grippo`), and by one sonic-rs lookup and compare
-//! per row in turn (`in_turn`), as a rules table reads them.
+//! true on each record, hitting the first row, the last, or none, three ways:
+//!
+//! - `grippo`: `LiteralRowSet::first_with`
+//! - `hashed`: one sonic-rs lookup, then a `HashMap` of the rows by literal
+//! - `in_turn`: one sonic-rs lookup and compare per row, as a rules table with no
+//!   index reads them
 //!
 //! ```text
 //! cargo bench --bench json_paths --features json,expr
@@ -48,10 +51,12 @@
     reason = "a bench case that fails to build is a bench bug"
 )]
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::hint::black_box;
 
-use criterion::{Criterion, Throughput, criterion_group, criterion_main};
+use criterion::measurement::WallTime;
+use criterion::{BenchmarkGroup, Criterion, Throughput, criterion_group, criterion_main};
 use grippo::json::{
     Compare, Edit, KeyIndex, LiteralRowSet, Park, Path, Paths, Raw, Slot, Slots, Text,
 };
@@ -234,6 +239,54 @@ fn grippo(json: &[u8], paths: &Paths, slots: &mut Slots) -> usize {
         .count()
 }
 
+/// Hold every engine to the value at each path, read from the whole tree.
+fn check(json: &[u8], wanted: &[Vec<String>], paths: &Paths, tree: &PointerTree, what: &str) {
+    let value = |raw: &str| serde_json::from_str::<Value>(raw).unwrap();
+    let record: Value = serde_json::from_slice(json).unwrap();
+    let want: Vec<Value> = wanted
+        .iter()
+        .map(|p| p.iter().fold(&record, |at, k| &at[k]).clone())
+        .collect();
+    let mut slots = Slots::new();
+    let ours: Vec<Value> = paths
+        .read_with(json, &mut slots)
+        .iter()
+        .map(|slot| value(slot.found().unwrap().text()))
+        .collect();
+    assert_eq!(ours, want, "{what}");
+    let each: Vec<Value> = wanted
+        .iter()
+        .map(|p| sonic_rs::get_from_slice(json, p.iter().map(String::as_str)).unwrap())
+        .map(|lazy| value(lazy.as_raw_str()))
+        .collect();
+    assert_eq!(each, want, "{what}");
+    let many: Vec<Value> = sonic_rs::get_many(json, tree)
+        .unwrap()
+        .iter()
+        .map(|lazy| value(lazy.as_ref().unwrap().as_raw_str()))
+        .collect();
+    assert_eq!(many, want, "{what}");
+    assert_eq!(prefix(json, &shared(wanted)), want.len(), "{what}");
+    assert_eq!(dom(json, wanted), want.len(), "{what}");
+}
+
+/// Time `read` summed over `records`.
+fn pass(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    name: &str,
+    records: &[Vec<u8>],
+    mut read: impl FnMut(&[u8]) -> usize,
+) {
+    group.bench_function(name, |b| {
+        b.iter(|| {
+            records
+                .iter()
+                .map(|json| read(black_box(json)))
+                .sum::<usize>()
+        });
+    });
+}
+
 fn bench(c: &mut Criterion) {
     let mut group = c.benchmark_group("json_paths");
     for (shape_name, shape) in [("flat", Shape::Flat), ("nested", Shape::Nested)] {
@@ -263,61 +316,19 @@ fn bench(c: &mut Criterion) {
                 for p in &wanted {
                     tree.add_path(p.iter().map(String::as_str));
                 }
-                let mut slots = Slots::new();
-                for json in &records {
-                    let n = wanted.len();
-                    assert_eq!(
-                        grippo(json, &paths, &mut slots),
-                        n,
-                        "{shape_name} {size} {pick}"
-                    );
-                    assert_eq!(each(json, &wanted), n);
-                    assert_eq!(prefix(json, &plan), n);
-                    assert_eq!(many(json, &tree), n);
-                    assert_eq!(dom(json, &wanted), n);
-                }
                 let name = format!("{shape_name}_{size}/{pick}");
-                group.bench_function(format!("{name}/grippo"), |b| {
-                    b.iter(|| {
-                        let mut n = 0;
-                        for json in &records {
-                            n += grippo(black_box(json), &paths, &mut slots);
-                        }
-                        n
-                    });
-                });
-                group.bench_function(format!("{name}/each"), |b| {
-                    b.iter(|| {
-                        records
-                            .iter()
-                            .map(|j| each(black_box(j), &wanted))
-                            .sum::<usize>()
-                    });
-                });
-                group.bench_function(format!("{name}/prefix"), |b| {
-                    b.iter(|| {
-                        records
-                            .iter()
-                            .map(|j| prefix(black_box(j), &plan))
-                            .sum::<usize>()
-                    });
-                });
-                group.bench_function(format!("{name}/many"), |b| {
-                    b.iter(|| {
-                        records
-                            .iter()
-                            .map(|j| many(black_box(j), &tree))
-                            .sum::<usize>()
-                    });
-                });
-                group.bench_function(format!("{name}/dom"), |b| {
-                    b.iter(|| {
-                        records
-                            .iter()
-                            .map(|j| dom(black_box(j), &wanted))
-                            .sum::<usize>()
-                    });
-                });
+                for json in &records {
+                    check(json, &wanted, &paths, &tree, &name);
+                }
+                let mut slots = Slots::new();
+                let mut arm = |of: &str, read: &mut dyn FnMut(&[u8]) -> usize| {
+                    pass(&mut group, &format!("{name}/{of}"), &records, read);
+                };
+                arm("grippo", &mut |json| grippo(json, &paths, &mut slots));
+                arm("each", &mut |json| each(json, &wanted));
+                arm("prefix", &mut |json| prefix(json, &plan));
+                arm("many", &mut |json| many(json, &tree));
+                arm("dom", &mut |json| dom(json, &wanted));
             }
         }
     }
@@ -346,13 +357,15 @@ fn splice(index: &mut KeyIndex, json: &[u8], edits: &[Edit<'_>], out: &mut Vec<u
         .unwrap()
 }
 
-/// The record parsed, changed by `change` and written back.
-fn serde_edit(json: &[u8], change: impl Fn(&mut serde_json::Map<String, Value>)) -> Vec<u8> {
+/// The record parsed, changed by `change` and written back to `out`, and its length.
+fn serde_edit(json: &[u8], change: Change<'_>, out: &mut Vec<u8>) -> usize {
     let mut value: Value = serde_json::from_slice(json).unwrap();
     if let Value::Object(map) = &mut value {
         change(map);
     }
-    serde_json::to_vec(&value).unwrap()
+    out.clear();
+    serde_json::to_writer(&mut *out, &value).unwrap();
+    out.len()
 }
 
 /// The header values' total length, read from the tail first or forward.
@@ -408,7 +421,8 @@ fn bench_keys(c: &mut Criterion) {
             for (edits, change) in changes {
                 splice(&mut index, json, edits, &mut out);
                 let ours: Value = serde_json::from_slice(&out).unwrap();
-                let theirs: Value = serde_json::from_slice(&serde_edit(json, change)).unwrap();
+                serde_edit(json, change, &mut out);
+                let theirs: Value = serde_json::from_slice(&out).unwrap();
                 assert_eq!(ours, theirs, "{size}");
             }
             assert!(!index.read_tail_first(stamped, &HEADER).unwrap().is_whole());
@@ -421,41 +435,28 @@ fn bench_keys(c: &mut Criterion) {
             ("set_one", &set, &add_source),
         ];
         for (case, edits, change) in cases {
-            group.bench_function(format!("flat_{size}/{case}/grippo"), |b| {
-                b.iter(|| {
-                    plain
-                        .iter()
-                        .map(|json| splice(&mut index, black_box(json), edits, &mut out))
-                        .sum::<usize>()
-                });
+            let name = format!("flat_{size}/{case}");
+            pass(&mut group, &format!("{name}/grippo"), &plain, |json| {
+                splice(&mut index, json, edits, &mut out)
             });
-            group.bench_function(format!("flat_{size}/{case}/serde_json"), |b| {
-                b.iter(|| {
-                    plain
-                        .iter()
-                        .map(|json| serde_edit(black_box(json), change).len())
-                        .sum::<usize>()
-                });
+            pass(&mut group, &format!("{name}/serde_json"), &plain, |json| {
+                serde_edit(json, change, &mut out)
             });
         }
+        let bytes: usize = header.iter().map(Vec::len).sum();
+        group.throughput(Throughput::Bytes(u64::try_from(bytes).unwrap()));
+        let name = format!("flat_{size}/probe_tail");
         for (arm, tail) in [("grippo", true), ("forward", false)] {
-            group.bench_function(format!("flat_{size}/probe_tail/{arm}"), |b| {
-                b.iter(|| {
-                    header
-                        .iter()
-                        .map(|json| probe(&mut index, black_box(json), tail))
-                        .sum::<usize>()
-                });
+            pass(&mut group, &format!("{name}/{arm}"), &header, |json| {
+                probe(&mut index, json, tail)
             });
         }
-        group.bench_function(format!("flat_{size}/probe_tail/serde_json"), |b| {
-            b.iter(|| {
-                header
-                    .iter()
-                    .map(|json| serde_probe(black_box(json)))
-                    .sum::<usize>()
-            });
-        });
+        pass(
+            &mut group,
+            &format!("{name}/serde_json"),
+            &header,
+            serde_probe,
+        );
     }
     group.finish();
 }
@@ -463,20 +464,23 @@ fn bench_keys(c: &mut Criterion) {
 /// Rows in the catalogue case, as many as a dataset catalogue holds.
 const CATALOGUE: usize = 1_008;
 
-/// The first row whose literal is the record's `data_stream.dataset`, read
-/// once per row and compared, as a rules table reads it.
+/// The record's `data_stream.dataset`, handed to `read`.
+fn dataset<T>(json: &[u8], read: impl FnOnce(&str) -> T) -> Option<T> {
+    let value = sonic_rs::get_from_slice(json, ["data_stream", "dataset"]).ok()?;
+    sonic_rs::JsonValueTrait::as_str(&value).map(read)
+}
+
+/// The first row whose literal is the record's dataset, read once per row.
 fn rows_in_turn(json: &[u8], literals: &[String]) -> Option<usize> {
-    literals.iter().position(|want| {
-        sonic_rs::get_from_slice(json, ["data_stream", "dataset"])
-            .ok()
-            .and_then(|v| sonic_rs::JsonValueTrait::as_str(&v).map(|s| s == want))
-            .unwrap_or(false)
-    })
+    literals
+        .iter()
+        .position(|want| dataset(json, |s| s == want).unwrap_or(false))
 }
 
 fn bench_literals(c: &mut Criterion) {
     let mut group = c.benchmark_group("json_literals");
     let literals: Vec<String> = (0..CATALOGUE).map(|i| format!("app{i}.log")).collect();
+    let hashed: HashMap<&str, usize> = literals.iter().map(String::as_str).zip(0..).collect();
     let index = LiteralRowSet::new(literals.iter().map(|l| {
         (
             Path::parse("data_stream.dataset").unwrap(),
@@ -497,21 +501,23 @@ fn bench_literals(c: &mut Criterion) {
             .collect();
         group.throughput(Throughput::Elements(RECORDS as u64));
         let mut slots = Slots::new();
-        group.bench_function(format!("{CATALOGUE}_rows/{case}/grippo"), |b| {
-            b.iter(|| {
-                records
-                    .iter()
-                    .filter_map(|json| index.first_with(black_box(json), &mut slots))
-                    .sum::<usize>()
-            });
+        let look = |json: &[u8]| dataset(json, |s| hashed.get(s).copied()).flatten();
+        for json in &records {
+            assert_eq!(index.first_with(json, &mut slots), row, "{case}");
+            assert_eq!(look(json), row, "{case}");
+            assert_eq!(rows_in_turn(json, &literals), row, "{case}");
+        }
+        // A miss counts as one past the last row, so the sum tells it from row 0.
+        let row = |found: Option<usize>| found.unwrap_or(CATALOGUE);
+        let name = format!("{CATALOGUE}_rows/{case}");
+        pass(&mut group, &format!("{name}/grippo"), &records, |json| {
+            row(index.first_with(json, &mut slots))
         });
-        group.bench_function(format!("{CATALOGUE}_rows/{case}/in_turn"), |b| {
-            b.iter(|| {
-                records
-                    .iter()
-                    .filter_map(|json| rows_in_turn(black_box(json), &literals))
-                    .sum::<usize>()
-            });
+        pass(&mut group, &format!("{name}/hashed"), &records, |json| {
+            row(look(json))
+        });
+        pass(&mut group, &format!("{name}/in_turn"), &records, |json| {
+            row(rows_in_turn(json, &literals))
         });
     }
     group.finish();

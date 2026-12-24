@@ -170,9 +170,9 @@ pub struct FpEstimate {
     pub wrong: u32,
     /// What was counted, as above.
     pub counted: u32,
-    /// The corpus it was counted on, as `t1+t2@9f3a2c1e`: the tiers and the
-    /// first 8 hex of the manifest's sha256. Empty for a worked or judged
-    /// figure.
+    /// The corpus it was counted on: its tiers, as `t1` or `t1+t2`, an `@` and
+    /// the 64 hex digits of a sha256 over its files. Empty for a worked or
+    /// judged figure.
     pub corpus: &'static str,
     /// The date of the count, as `2026-12-06`.
     pub date: &'static str,
@@ -220,7 +220,7 @@ impl FpEstimate {
     }
 }
 
-/// The threshold no estimate is over: every estimate is 100 or less.
+/// The threshold no estimate in the table is over: every one is 100 or less.
 pub const NO_THRESHOLD: u8 = 100;
 
 /// The one line `explain` and the docs print: `fp 8 (worked, checksum +
@@ -242,7 +242,6 @@ impl fmt::Display for FpEstimate {
     }
 }
 
-/// `n` with a comma between each three digits.
 fn grouped(n: u32) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
@@ -255,7 +254,6 @@ fn grouped(n: u32) -> String {
     out
 }
 
-/// The months a date is written with.
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
@@ -288,7 +286,6 @@ pub const fn definition_hash(text: &str) -> u64 {
     xxhash_rust::const_xxh3::xxh3_64(text.as_bytes())
 }
 
-/// One row of the table.
 struct Row {
     name: &'static str,
     estimate: FpEstimate,
@@ -360,7 +357,6 @@ fn row(line: &'static str) -> Option<Row> {
     })
 }
 
-/// The row of `name` of the kind `kind`, counted as one lookup.
 fn find(kind: &str, name: &str) -> Option<&'static Row> {
     LOOKUPS.fetch_add(1, Ordering::Relaxed);
     let table = &*TABLE;

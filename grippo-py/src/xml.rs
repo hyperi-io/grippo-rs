@@ -12,7 +12,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::Arc;
 
 use grippo::xml::{
     Paths, Slot, Slots, XmlConfig as RustConfig, XmlError as RustError, XmlKind, XmlPath,
@@ -20,17 +20,18 @@ use grippo::xml::{
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::types::{
-    PyAnyMethods, PyBytes, PyDict, PyDictMethods, PyList, PyModule, PyModuleMethods, PyString,
+    PyAnyMethods, PyBytes, PyList, PyMapping, PyMappingMethods, PyModule, PyModuleMethods, PyString,
 };
 use pyo3::{
     Bound, PyAny, PyErr, PyResult, Python, pyclass, pyfunction, pymethods, wrap_pyfunction,
 };
 
+use crate::arguments::{not_one_str, wrong_type};
 use crate::errors::{guarded, set_class};
 use crate::expr::json_bytes;
 use crate::fields::readable;
-use crate::gil::{DETACH_MIN, detached, detached_over};
-use crate::mapping::mapping_json;
+use crate::gil::{Serial, detached_over};
+use crate::mapping::{is_mapping, mapping_json};
 use crate::paths::{Read, into_found};
 
 /// Add the XML classes and functions to the module.
@@ -96,13 +97,13 @@ impl XmlConfig {
         if let Ok(built) = config.cast::<Self>() {
             return Ok(Arc::clone(&built.get().inner));
         }
-        let json = mapping_json(config).map_err(|e| {
-            if e.is_instance_of::<PyTypeError>(config.py()) {
-                PyTypeError::new_err("config is an XmlConfig, a Mapping or None")
-            } else {
-                e
-            }
-        })?;
+        if !is_mapping(config) {
+            return Err(wrong_type(
+                config,
+                "config is an XmlConfig, a Mapping or None",
+            ));
+        }
+        let json = mapping_json(config)?;
         let built: RustConfig =
             serde_json::from_slice(&json).map_err(|e| PyValueError::new_err(e.to_string()))?;
         built
@@ -182,7 +183,7 @@ fn is_xml_media_type(content_type: &Bound<'_, PyString>) -> PyResult<bool> {
 /// A document fed in chunks, its records taken out as JSON.
 #[pyclass(frozen, module = "grippo.xml")]
 struct XmlRecords {
-    stream: Mutex<Stream>,
+    stream: Serial<Stream>,
 }
 
 /// The reader, and the error that ended it: it is unusable after one.
@@ -192,18 +193,14 @@ struct Stream {
 }
 
 impl XmlRecords {
-    /// Runs `step` on the reader and returns the records it completed. A
-    /// thread never waits for the lock with the GIL held, because the thread
-    /// holding the lock may be running with the GIL released and need it back
-    /// to finish.
+    /// Runs `step` on the reader and returns the records it completed.
     fn run<'py>(
         &self,
         py: Python<'py>,
         len: usize,
         step: impl FnOnce(&mut RustRecords, &mut Vec<Vec<u8>>) -> Result<(), RustError> + Send,
     ) -> PyResult<Bound<'py, PyList>> {
-        let work = |mut guard: MutexGuard<'_, Stream>| {
-            let stream = &mut *guard;
+        let (out, result) = self.stream.with(py, len, |stream| {
             let mut out = Vec::new();
             let result = match &stream.failed {
                 Some(error) => Err(error.clone()),
@@ -213,21 +210,7 @@ impl XmlRecords {
                 stream.failed = Some(error.clone());
             }
             (out, result)
-        };
-        let lock = || self.stream.lock().unwrap_or_else(PoisonError::into_inner);
-        let free = match self.stream.try_lock() {
-            Ok(guard) => Some(guard),
-            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
-            Err(TryLockError::WouldBlock) => None,
-        };
-        let (out, result) = match free {
-            Some(guard) if len < DETACH_MIN => work(guard),
-            held => {
-                // Let go of the lock first: it is taken again with the GIL released.
-                drop(held);
-                detached(py, || work(lock()))
-            }
-        };
+        });
         result.map_err(|e| xml_error(py, &e))?;
         PyList::new(py, out.iter().map(|r| PyBytes::new(py, r)))
     }
@@ -241,7 +224,7 @@ impl XmlRecords {
         guarded(|| {
             let config = XmlConfig::resolve(config)?;
             Ok(Self {
-                stream: Mutex::new(Stream {
+                stream: Serial::new(Stream {
                     reader: RustRecords::new(config),
                     failed: None,
                 }),
@@ -284,19 +267,14 @@ impl XmlPathSet {
     #[pyo3(signature = (paths, *, prefixes=None, check_names=false))]
     fn new(
         paths: &Bound<'_, PyAny>,
-        prefixes: Option<&Bound<'_, PyDict>>,
+        prefixes: Option<&Bound<'_, PyMapping>>,
         check_names: bool,
     ) -> PyResult<Self> {
         guarded(|| {
-            // One `str` would read as its characters, each a path.
-            if paths.is_instance_of::<PyString>() {
-                return Err(PyTypeError::new_err(
-                    "paths is an iterable of str, not one str",
-                ));
-            }
+            not_one_str(paths, "paths is an iterable of str, not one str")?;
             let mut bound: Vec<(String, String)> = Vec::new();
-            for (prefix, uri) in prefixes.into_iter().flat_map(|d| d.iter()) {
-                bound.push((prefix.extract()?, uri.extract()?));
+            if let Some(prefixes) = prefixes {
+                bound = prefixes.items()?.extract()?;
             }
             let bound: Vec<(&str, &str)> = bound
                 .iter()

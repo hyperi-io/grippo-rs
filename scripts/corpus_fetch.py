@@ -130,6 +130,28 @@ def ex_lines(data: bytes) -> list[str]:
     return data.decode("utf-8").splitlines()
 
 
+def ex_rst_json(data: bytes) -> list[str]:
+    """Return each indented block of a reStructuredText page that is one JSON
+    object or array, written compact on one line."""
+    out = []
+    for block in re.split(r"\n(?=\S)", data.decode("utf-8")):
+        text = block.partition("\n")[2]
+        try:
+            record = json.loads(text)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(record, dict | list):
+            out.append(json.dumps(record, ensure_ascii=False, separators=(",", ":")))
+    return out
+
+
+def ex_shell_lines(data: bytes) -> list[str]:
+    """Return each line with the lines its trailing backslashes continue it
+    onto joined by one space, outer white space dropped."""
+    joined = re.sub(r"[ \t]*\\\r?\n[ \t]*", " ", data.decode("utf-8"))
+    return [line.strip() for line in joined.splitlines()]
+
+
 def ex_json_array(data: bytes) -> list[str]:
     """Return each member of a JSON array, written compact on one line."""
     return [
@@ -169,9 +191,12 @@ def ex_dfdatetime_pairs(data: bytes) -> list[str]:
                 out.append(f"{name}\t{count}\t{m.group(1)}")
         elif m := re.search(r'CopyFromDateTimeString\("([^"]+)"\)', line):
             text = m.group(1) if when.fullmatch(m.group(1)) else None
-        elif m := re.search(rf"assertEqual\(\w+\._timestamp, ({plain})\)", line):
-            if name and text:
-                out.append(f"{name}\t{m.group(1)}\t{text}")
+        elif (
+            (m := re.search(rf"assertEqual\(\w+\._timestamp, ({plain})\)", line))
+            and name
+            and text
+        ):
+            out.append(f"{name}\t{m.group(1)}\t{text}")
     return out
 
 
@@ -241,6 +266,8 @@ EXTRACT = {
     "cel-exprs": ex_cel,
     "nasa-anon": ex_nasa_anon,
     "lines": ex_lines,
+    "rst-json": ex_rst_json,
+    "shell-lines": ex_shell_lines,
     "json-array": ex_json_array,
 }
 
@@ -250,8 +277,9 @@ KEEP_REPEATS = {"nasa-anon"}
 
 def kept(data: bytes, row: dict) -> bytes:
     """The bytes a row keeps: all, all drop A-B (lines A to B, from 1),
-    head N lines, or extract NAME [grep TEXT] [head N], grep keeping the
-    records holding TEXT. Words split as a shell does, so TEXT can be quoted.
+    head N lines, or extract NAME [grep TEXT] [match REGEX] [head N], grep
+    keeping the records holding TEXT and match those REGEX finds. Words split as
+    a shell does, so TEXT and REGEX can be quoted.
     An upstream .gz is read unpacked, and an upstream .zip as its members
     joined. Packing for `gzip = true` is left to the caller."""
     if row["path"].endswith(".gz"):
@@ -275,6 +303,8 @@ def kept(data: bytes, row: dict) -> bytes:
         options = dict(zip(words[2::2], words[3::2], strict=True))
         if "grep" in options:
             lines = [x for x in lines if options["grep"] in x]
+        if "match" in options:
+            lines = [x for x in lines if re.search(options["match"], x)]
         if "head" in options:
             lines = lines[: int(options["head"])]
         return ("\n".join(lines) + "\n").encode("utf-8", "surrogateescape")

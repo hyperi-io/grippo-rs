@@ -29,9 +29,11 @@ use std::sync::Arc;
 use memchr::memmem;
 use serde::{Deserialize, Serialize};
 
+use crate::sub::core::escape::{quote_end, undo_by};
 use crate::sub::core::hex;
 use crate::sub::core::path::{KeyRun, first_key, key_part, key_part_flagged};
 use crate::sub::core::tier::Tier;
+use crate::sub::kernel::kernel::word;
 use crate::sub::parser::parse::{
     FieldBuffers, FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, quoted_span,
     without_trailing_cr,
@@ -1274,6 +1276,9 @@ impl Kv {
         self.parse_record(without_trailing_cr(input), out)
     }
 
+    /// One record under [`KvReading::Pairs`]. Each reading is a call of its own, so the loops of
+    /// one keep their registers.
+    #[inline(never)]
     fn read<'a, D: Scan>(
         &self,
         d: &D,
@@ -1309,18 +1314,8 @@ impl Kv {
             let key = start..i;
             i += n;
             let value = if let Some(&quote) = input.get(i).filter(|&&b| self.is_quote(b)) {
-                let open = i;
-                i += 1;
-                let (end, escaped) = quote_end(input, i, quote);
+                let (Raw { inner, escaped }, end) = quoted_value(input, i, quote)?;
                 i = end;
-                if i >= input.len() {
-                    return Err(ParseError::Malformed {
-                        offset: open,
-                        reason: "a quoted value with no closing quote",
-                    });
-                }
-                let inner = &input[open + 1..i];
-                i += 1;
                 if escaped {
                     if let Some(name) = keys.key(key).filter(|name| !name.is_empty()) {
                         let name = key_part(Cow::Borrowed(name));
@@ -1349,8 +1344,7 @@ impl Kv {
 
     /// [`Self::read`] with the delimiters found by `pair_pattern` and
     /// `separator_pattern`, matched between quote bytes, within the record's
-    /// search budget. A quoted value is passed whole. Out of line, so
-    /// `parse_record` stays small enough to inline the literal readings.
+    /// search budget. A quoted value is passed whole.
     #[cfg(feature = "format-kv-patterns")]
     #[inline(never)]
     fn read_patterned<'a>(
@@ -1420,8 +1414,7 @@ impl Kv {
     }
 
     /// One line under [`KvReading::Line`]. A failure rolls back what it
-    /// wrote. Out of line, so `parse_record` stays small enough to inline the
-    /// pairs readings.
+    /// wrote.
     #[inline(never)]
     fn line<'a, D: Scan>(
         &self,
@@ -1496,11 +1489,7 @@ impl Kv {
             return Ok(());
         }
         if before > 0 {
-            walk.pairs_to(before, |pair| {
-                if pair.value.is_some() {
-                    valued.push(pair.key);
-                }
-            });
+            walk.valued_to(before, &mut valued);
         }
         let escaped = valued
             .iter()
@@ -1634,7 +1623,7 @@ struct Walk<'s, 'k, D> {
 
 impl<'s, D: Scan> Walk<'s, '_, D> {
     /// Every pair of the line in order, or where the line stopped reading.
-    fn pairs(&self, each: impl FnMut(LinePair<'s>)) -> Result<(), (usize, &'static str)> {
+    fn pairs(&self, each: impl FnMut(&LinePair<'s>)) -> Result<(), (usize, &'static str)> {
         let i = self
             .pairs_to(self.h.len(), each)
             .ok_or((0, "a key=value line that starts with no pair"))?;
@@ -1646,29 +1635,51 @@ impl<'s, D: Scan> Walk<'s, '_, D> {
     }
 
     /// The pairs that end by `to`, in order, and where the last one ends, or
-    /// `None` when the line starts with no pair.
-    fn pairs_to(&self, to: usize, mut each: impl FnMut(LinePair<'s>)) -> Option<usize> {
-        let mut pair = self.pair(0)?;
-        let mut i = 0;
-        while pair.end <= to {
+    /// `None` when there is none.
+    #[inline]
+    fn pairs_to(&self, to: usize, mut each: impl FnMut(&LinePair<'s>)) -> Option<usize> {
+        let (mut i, mut last) = (0, None);
+        while let Some(pair) = &self.pair(i)
+            && pair.end <= to
+        {
             each(pair);
-            i = pair.end;
-            let Some(next) = delimiter_at(self.h, &self.kv.pair, i).and_then(|j| self.pair(j))
-            else {
-                break;
+            last = Some(pair.end);
+            // `pair` skips the blanks a delimiter of one space leaves.
+            i = match self.d.pair_at(self.h, pair.end) {
+                0 => match delimiter_at(self.h, &self.kv.pair, pair.end) {
+                    Some(next) => next,
+                    None => break,
+                },
+                n => pair.end + n,
             };
-            pair = next;
         }
-        Some(i)
+        last
+    }
+
+    /// The keys with a value in the pairs that end by `to`, for the rare line
+    /// with a bare key.
+    #[cold]
+    #[inline(never)]
+    fn valued_to(&self, to: usize, valued: &mut Vec<LineKey<'s>>) {
+        self.pairs_to(to, |pair| {
+            if pair.value.is_some() {
+                valued.push(pair.key);
+            }
+        });
     }
 
     /// A pair at `i`: spaces and tabs, a key, the separator unless the key
     /// stands alone, and a value. A bare key's value is read and dropped.
+    #[inline]
     fn pair(&self, i: usize) -> Option<LinePair<'s>> {
         let i = i + run(self.h, i, is_blank);
-        if let Some(pair) = self.plain_pair(i) {
-            return Some(pair);
-        }
+        self.plain_pair(i).or_else(|| self.other_pair(i))
+    }
+
+    /// [`Self::pair`] for a pair [`Self::plain_pair`] leaves, out of line so most pairs save no
+    /// registers for it.
+    #[inline(never)]
+    fn other_pair(&self, i: usize) -> Option<LinePair<'s>> {
         let (key, i) = self.key(i)?;
         let after = self.separator(i);
         if after.is_none() && !self.kv.standalone {
@@ -1687,7 +1698,11 @@ impl<'s, D: Scan> Walk<'s, '_, D> {
     /// the separator, and a value that is plain with word bytes at its edges
     /// or quoted and closed right before a pair delimiter or the end. `None`
     /// for any other pair, which [`Self::key`] and [`Self::value`] read.
-    #[inline]
+    #[allow(
+        clippy::inline_always,
+        reason = "one caller a scan, and a call costs a pair 40 instructions"
+    )]
+    #[inline(always)]
     fn plain_pair(&self, i: usize) -> Option<LinePair<'s>> {
         let (h, class, scan) = (self.h, &self.line.class, self.d);
         let first = *h.get(i)?;
@@ -1710,9 +1725,9 @@ impl<'s, D: Scan> Walk<'s, '_, D> {
             None => (Raw::plain(&h[at..]), at),
             Some(_) if scan.pair_at(h, at) > 0 => (Raw::plain(&h[at..at]), at),
             Some(&quote) if class[usize::from(quote)] & QUOTE != 0 => {
-                let (close, escaped) = quote_end(h, at + 1, quote);
+                let (close, escaped) = quote_end(h, at + 1, quote, Some)?;
                 let end = close + 1;
-                if close >= h.len() || (end < h.len() && scan.pair_at(h, end) == 0) {
+                if end < h.len() && scan.pair_at(h, end) == 0 {
                     return None;
                 }
                 (
@@ -1724,13 +1739,12 @@ impl<'s, D: Scan> Walk<'s, '_, D> {
                 )
             }
             Some(&byte) if is_word(byte) => {
-                let short = h.len().min(at + SHORT);
-                let mut end = at + 1;
-                while end < short && !scan.value_ends(h, end) {
-                    end += 1;
-                }
-                if end == short {
-                    end = self.pair_from(short);
+                let (value, first) = (at + 1, self.kv.pair[0]);
+                let short = h.len().min(value + SHORT);
+                let near = |word| word::equal(word, first);
+                let mut end = value + word::until(&h[value..short], near, |b| b == first);
+                if scan.pair_at(h, end) == 0 {
+                    end = self.pair_from(end);
                 }
                 if !is_word(h[end - 1]) {
                     return None;
@@ -1946,10 +1960,7 @@ impl<'s, D: Scan> Walk<'s, '_, D> {
     #[inline(never)]
     fn closed(&self, i: usize, quote: u8, terms: &[&[u8]]) -> Option<(usize, bool)> {
         let h = self.h;
-        let (close, escaped) = quote_end(h, i + 1, quote);
-        if close >= h.len() {
-            return None;
-        }
+        let (close, escaped) = quote_end(h, i + 1, quote, Some)?;
         let next = close + 1;
         let ends = next + run(h, next, is_blank) == h.len()
             || terms.iter().any(|t| delimiter_at(h, t, next).is_some());
@@ -1967,7 +1978,7 @@ const fn is_space(b: u8) -> bool {
     matches!(b, b'\t'..=b'\r' | b' ')
 }
 
-/// How far [`Walk::plain_pair`] reads a value a byte at a time before memchr
+/// How far [`Walk::plain_pair`] reads a value a word at a time before memchr
 /// finds the rest.
 const SHORT: usize = 16;
 
@@ -2290,36 +2301,17 @@ impl<'a> Raw<'a> {
 /// `inner` with a backslash taking the byte after it as text, and one that
 /// ends it kept.
 fn undo_backslashes(inner: &[u8], buf: &mut Vec<u8>) {
-    let mut rest = inner;
-    while let Some(at) = memchr::memchr(b'\\', rest)
-        && at + 1 < rest.len()
-    {
-        buf.extend_from_slice(&rest[..at]);
-        buf.push(rest[at + 1]);
-        rest = &rest[at + 2..];
-    }
-    buf.extend_from_slice(rest);
+    undo_by(inner, Some, buf);
 }
 
-/// `inner` with `\n`, `\\` and `\"` undone. Any other backslash stays, and
-/// the byte after it reads as any other.
+/// `inner` with `\n`, `\\` and `\"` undone.
 fn undo_line_escapes(inner: &[u8], buf: &mut Vec<u8>) {
-    let mut rest = inner;
-    while let Some(k) = memchr::memchr(b'\\', rest) {
-        buf.extend_from_slice(&rest[..k]);
-        let after = &rest[k + 1..];
-        match after.first() {
-            Some(b'n') => buf.push(b'\n'),
-            Some(&c @ (b'\\' | b'"')) => buf.push(c),
-            _ => {
-                buf.push(b'\\');
-                rest = after;
-                continue;
-            }
-        }
-        rest = &after[1..];
-    }
-    buf.extend_from_slice(rest);
+    let map = |b| match b {
+        b'n' => Some(b'\n'),
+        b'\\' | b'"' => Some(b),
+        _ => None,
+    };
+    undo_by(inner, map, buf);
 }
 
 /// `inner` with the [`KvEscapes::Go`] set undone. A run of `\x` bytes is
@@ -2331,10 +2323,7 @@ fn undo_go_escapes(inner: &[u8], buf: &mut Vec<u8>) {
     while let Some(k) = memchr::memchr(b'\\', rest) {
         let after = &rest[k + 1..];
         let byte = match after {
-            [b'x', digits @ ..] => digits
-                .get(..2)
-                .and_then(hex::value)
-                .and_then(|v| u8::try_from(v).ok()),
+            [b'x', digits @ ..] => hex::pair(digits),
             _ => None,
         };
         if (k > 0 || byte.is_none())
@@ -2402,36 +2391,14 @@ fn settle(buf: &mut Vec<u8>, start: usize) {
 
 /// The quoted value whose `quote` opens at `open`, and where its closing
 /// quote ends.
-#[cfg(feature = "format-kv-patterns")]
 fn quoted_value(input: &[u8], open: usize, quote: u8) -> Result<(Raw<'_>, usize), ParseError> {
-    let (close, escaped) = quote_end(input, open + 1, quote);
-    if close >= input.len() {
-        return Err(ParseError::Malformed {
+    let (close, escaped) =
+        quote_end(input, open + 1, quote, Some).ok_or(ParseError::Malformed {
             offset: open,
             reason: "a quoted value with no closing quote",
-        });
-    }
+        })?;
     let inner = &input[open + 1..close];
     Ok((Raw { inner, escaped }, close + 1))
-}
-
-/// Where the quoted value that opened before `i` closes, or the input's end
-/// when it never does, and whether a backslash escaped anything on the way.
-fn quote_end(input: &[u8], mut i: usize, quote: u8) -> (usize, bool) {
-    let mut escaped = false;
-    // Only the closing quote or a backslash can end a run of plain bytes.
-    loop {
-        let rest = &input[i.min(input.len())..];
-        let Some(j) = memchr::memchr2(quote, b'\\', rest) else {
-            return (input.len(), escaped);
-        };
-        i += j;
-        if input[i] == quote {
-            return (i, escaped);
-        }
-        escaped = true;
-        i += 2;
-    }
 }
 
 /// What `p` makes of `line`: its outcome and the fields written, as key text and
@@ -2710,10 +2677,7 @@ mod reference {
         fn quoted_text(&self, i: usize, terms: &[&[u8]]) -> Option<(&'s str, bool, usize)> {
             let h = self.text.as_bytes();
             let quote = *h.get(i).filter(|&&b| self.kv.is_quote(b))?;
-            let (close, escaped) = quote_end(h, i + 1, quote);
-            if close >= h.len() {
-                return None;
-            }
+            let (close, escaped) = quote_end(h, i + 1, quote, Some)?;
             let next = close + 1;
             let ends = next + run(h, next, |b| b == b' ' || b == b'\t') == h.len()
                 || terms.iter().any(|t| delimiter_at(h, t, next).is_some());
@@ -4435,40 +4399,6 @@ mod writer {
                 "kv writer {label}: {read_n} of {records} corpus records read and round-tripped"
             );
             assert!(read_n > 0, "{label} read no corpus record");
-        }
-    }
-}
-
-#[cfg(test)]
-mod quote_scan {
-    use proptest::prelude::*;
-
-    use super::quote_end;
-
-    /// The loop `quote_end` replaced: one byte at a time.
-    fn byte_walk(input: &[u8], mut i: usize, quote: u8) -> (usize, bool) {
-        let mut escaped = false;
-        while input.get(i).is_some_and(|&b| b != quote) {
-            if input[i] == b'\\' {
-                escaped = true;
-                i += 1;
-            }
-            i += 1;
-        }
-        (i.min(input.len()), escaped)
-    }
-
-    proptest! {
-        /// Quotes, backslashes and plain bytes in any order, from any start.
-        #[test]
-        fn the_quote_scan_agrees_with_a_byte_walk(
-            text in r#"[a"'\\= é]{0,48}"#,
-            start in 0_usize..50,
-            quote in prop::sample::select(vec![b'"', b'\'', b'\\']),
-        ) {
-            let input = text.as_bytes();
-            let start = start.min(input.len());
-            prop_assert_eq!(quote_end(input, start, quote), byte_walk(input, start, quote));
         }
     }
 }

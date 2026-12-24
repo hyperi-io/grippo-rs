@@ -105,6 +105,17 @@ pub(crate) fn frame_of<'b, B>(
     }
 }
 
+/// The scanner for `config`, and the decoder that comes before it when the
+/// stream isn't UTF-8, which then drops the one byte order mark at the start.
+fn readers(config: &StreamConfig) -> (Scanner, Option<Text>) {
+    let mut scanner = Scanner::new(config);
+    let text = Text::new(config.encoding);
+    if text.is_some() {
+        scanner.rule_bom();
+    }
+    (scanner, text)
+}
+
 /// Where a [`Feed`] puts what it frames.
 pub(crate) trait Emit<'a> {
     /// A record the input held whole.
@@ -161,10 +172,11 @@ const JOIN_STEP: usize = 256;
 impl Feed {
     #[inline]
     pub(crate) fn new(config: &StreamConfig) -> Self {
+        let (scanner, text) = readers(config);
         Self {
-            scanner: Scanner::new(config),
+            scanner,
             held: Vec::new(),
-            text: Text::new(config.encoding),
+            text,
             decoded: Vec::new(),
             idle: false,
         }
@@ -193,6 +205,17 @@ impl Feed {
         self.held.len()
     }
 
+    /// Give `each` the whole records at the front of `input` and return the
+    /// bytes they took, none when the feed holds or decodes bytes.
+    #[inline]
+    pub(crate) fn whole<'a>(&mut self, input: &'a [u8], each: impl FnMut(&'a [u8])) -> usize {
+        if self.held.is_empty() && self.text.is_none() {
+            self.scanner.records(input, each)
+        } else {
+            0
+        }
+    }
+
     /// Frame `input`, the next bytes of the stream, `eof` when it is the
     /// last, giving each frame to `emit`.
     #[inline]
@@ -216,9 +239,9 @@ impl Feed {
         self.push_utf8(&decoded, eof, &mut Owned(emit, PhantomData));
         if self.text.as_ref().is_some_and(Text::is_utf8) {
             self.text = None;
-            decoded = Vec::new();
+        } else {
+            self.decoded = decoded;
         }
-        self.decoded = decoded;
     }
 
     /// Frame `input`, UTF-8 the scanner reads as it is.

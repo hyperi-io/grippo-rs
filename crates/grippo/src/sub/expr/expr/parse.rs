@@ -15,6 +15,7 @@ use std::ops::Range;
 use crate::sub::core::{Classify, ErrorClass};
 
 use super::lex::{self, Lexed, Tok, Token};
+use super::program::Options;
 
 /// A field path, one segment a name: `a.b["c-d"]` is `["a", "b", "c-d"]`,
 /// and the count of leading segments written as names and dots, 2 there,
@@ -23,7 +24,6 @@ use super::lex::{self, Lexed, Tok, Token};
 pub(super) struct Path(pub(super) Vec<String>, pub(super) usize);
 
 impl Path {
-    /// The first `len` segments, as written.
     pub(super) fn prefix(&self, len: usize) -> Self {
         Self(self.0[..len].to_vec(), self.1.min(len))
     }
@@ -33,16 +33,12 @@ impl Path {
     pub(super) fn joined(&self) -> Option<String> {
         (self.0.len() >= 2 && self.0.len() <= self.1).then(|| self.0.join("."))
     }
-}
 
-impl Path {
-    /// The selections and indexes after the root name.
     const fn steps(&self) -> usize {
         self.0.len().saturating_sub(1)
     }
 }
 
-/// A literal operand.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Lit {
     Str(String),
@@ -53,7 +49,6 @@ pub(super) enum Lit {
     Null,
 }
 
-/// A comparison, written field first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Cmp {
     Eq,
@@ -78,13 +73,14 @@ impl Cmp {
     }
 }
 
-/// A string method taking one string literal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Method {
     StartsWith,
     EndsWith,
     Contains,
     Matches,
+    /// `matches(x, "re")`, one operand level shallower to cel's parser.
+    GlobalMatches,
 }
 
 /// A function cel applies to a field before a comparison.
@@ -98,7 +94,6 @@ pub(super) enum Func {
     Int,
 }
 
-/// The parsed subset.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Ast {
     Or(Vec<Self>),
@@ -110,7 +105,8 @@ pub(super) enum Ast {
     Cmp(Path, Cmp, Lit),
     /// `size()` or `int()` of a field, compared with a literal.
     Call(Func, Path, Cmp, Lit),
-    Method(Path, Method, String),
+    /// The path, the method, its argument, and the span of its name for a refusal.
+    Method(Path, Method, String, Range<usize>),
     In(Path, Vec<Lit>),
 }
 
@@ -193,17 +189,38 @@ impl RefusalError {
         self.read().kind
     }
 
-    /// This refusal of `text`, settled by cel's parser when it's read.
-    #[cfg(feature = "expr-cel")]
-    pub(crate) fn checked_by_cel(mut self, text: &str, root_presence: bool) -> Self {
+    /// This refusal of `text`, settled by cel's parser when it's read, where the `expr-cel`
+    /// feature brings one.
+    #[cfg_attr(
+        not(feature = "expr-cel"),
+        expect(
+            unused_mut,
+            unused_variables,
+            clippy::missing_const_for_fn,
+            reason = "no cel parser"
+        )
+    )]
+    pub(super) fn checked_by_cel(mut self, text: &str, options: &Options) -> Self {
+        #[cfg(feature = "expr-cel")]
         if matches!(self.kind, ErrorClass::Malformed | ErrorClass::Refused) {
             self.cel = Some(Box::new(CelCheck {
                 text: text.into(),
-                root_presence,
+                root_presence: options.root_presence,
                 read: std::sync::OnceLock::new(),
             }));
         }
         self
+    }
+
+    /// Whether [`Fallback::Cel`](super::Fallback::Cel) runs text the lowering
+    /// refused this way: a form outside the subset, or more field paths than
+    /// a program holds, which cel has no limit on.
+    pub(super) fn cel_runs(&self) -> bool {
+        match self.kind {
+            ErrorClass::Refused => true,
+            ErrorClass::Limit => self.reason == TOO_MANY_FIELDS,
+            _ => false,
+        }
     }
 }
 
@@ -235,49 +252,38 @@ impl std::fmt::Display for RefusalError {
 
 impl std::error::Error for RefusalError {}
 
-impl RefusalError {
-    /// Whether [`Fallback::Cel`](super::Fallback::Cel) runs text the lowering
-    /// refused this way: a form outside the subset, or more field paths than
-    /// a program holds, which cel has no limit on.
-    pub(super) fn cel_runs(&self) -> bool {
-        match self.kind {
-            ErrorClass::Refused => true,
-            ErrorClass::Limit => self.reason == TOO_MANY_FIELDS,
-            _ => false,
-        }
-    }
+/// Whether `word` is one CEL reserves, which can't name a field.
+pub(super) fn reserved(word: &str) -> bool {
+    matches!(
+        word,
+        "as" | "break"
+            | "const"
+            | "continue"
+            | "else"
+            | "false"
+            | "for"
+            | "function"
+            | "if"
+            | "import"
+            | "in"
+            | "let"
+            | "loop"
+            | "package"
+            | "namespace"
+            | "null"
+            | "return"
+            | "true"
+            | "var"
+            | "void"
+            | "while"
+    )
 }
-
-/// CEL's reserved words, which can't name a field.
-pub(super) const RESERVED: &[&str] = &[
-    "as",
-    "break",
-    "const",
-    "continue",
-    "else",
-    "false",
-    "for",
-    "function",
-    "if",
-    "import",
-    "in",
-    "let",
-    "loop",
-    "package",
-    "namespace",
-    "null",
-    "return",
-    "true",
-    "var",
-    "void",
-    "while",
-];
 
 /// Whether `tok` names a field: a name cel doesn't reserve, or any name in
 /// backticks.
 pub(super) fn is_name(tok: &Tok<'_>) -> bool {
     match tok {
-        Tok::Ident(w) => !RESERVED.contains(w),
+        Tok::Ident(w) => !reserved(w),
         Tok::Quoted(_) => true,
         _ => false,
     }
@@ -290,14 +296,12 @@ pub(super) const MAX_CODE_POINTS: usize = 100_000;
 /// Why a text over [`MAX_CODE_POINTS`] is refused.
 pub(super) const TOO_LONG: &str = "text longer than 100,000 code points";
 
-/// The most items a lookup compares one by one: a list of more is found by an
-/// index, built as the count passes it.
-pub(super) const INDEXED: usize = 32;
-
 /// Why operators chained or nested past cel's recursion limit are refused.
 pub(super) const TOO_CHAINED: &str = "operators nested deeper than cel compiles";
 
-/// Whether `text` holds more than [`MAX_CODE_POINTS`].
+/// Why text nested past cel's bracket limit is refused.
+pub(super) const TOO_DEEP: &str = "nesting deeper than cel compiles";
+
 pub(super) fn too_long(text: &str) -> bool {
     text.len() > MAX_CODE_POINTS && text.chars().count() > MAX_CODE_POINTS
 }
@@ -308,34 +312,42 @@ pub(super) fn length_refusal(text: &str) -> Option<RefusalError> {
     too_long(text).then(|| limit(0..text.len(), TOO_LONG))
 }
 
-/// A parser over `lexed`'s tokens, or cel's lex error.
-fn parser<'t, 'a>(lexed: &'t Lexed<'a>) -> Result<Parser<'t, 'a>, RefusalError> {
+/// `read` of the whole of `lexed`, refused where cel's lexer or its limit on operand levels, which
+/// `depth` counts, refuses it.
+fn whole<'t, 'a, T>(
+    lexed: &'t Lexed<'a>,
+    read: impl FnOnce(&mut Parser<'t, 'a>) -> Result<T, RefusalError>,
+    depth: impl FnOnce(&T) -> usize,
+) -> Result<T, RefusalError> {
     if let Some(refusal) = length_refusal(lexed.text) {
         return Err(refusal);
     }
-    let tokens = lexed
-        .strict()
-        .map_err(|e| RefusalError::new(e.span.clone(), e.why.into(), ErrorClass::Malformed))?;
-    Ok(Parser {
-        tokens,
+    if let Some(e) = &lexed.error {
+        return Err(RefusalError::new(
+            e.span.clone(),
+            e.why.into(),
+            ErrorClass::Malformed,
+        ));
+    }
+    let mut p = Parser {
+        tokens: &lexed.tokens,
         at: 0,
         len: lexed.text.len(),
         depth: 0,
         in_then: false,
-    })
-}
-
-/// Parses the whole of `lexed` as the subset.
-pub(super) fn parse(lexed: &Lexed<'_>) -> Result<Ast, RefusalError> {
-    let mut p = parser(lexed)?;
-    let ast = p.or()?;
+    };
+    let out = read(&mut p)?;
     if let Some(t) = p.peek() {
         return Err(refuse(t.span.clone(), "a form outside the lowered subset"));
     }
-    if ast_depth(&ast) > MAX_OPERAND_DEPTH {
+    if depth(&out) > MAX_OPERAND_DEPTH {
         return Err(limit(0..lexed.text.len(), TOO_CHAINED));
     }
-    Ok(ast)
+    Ok(out)
+}
+
+pub(super) fn parse(lexed: &Lexed<'_>) -> Result<Ast, RefusalError> {
+    whole(lexed, Parser::or, ast_depth)
 }
 
 /// A value expression: a predicate, a ternary, a sum, a literal or a field.
@@ -348,17 +360,8 @@ pub(super) enum Value {
     Field(Path),
 }
 
-/// Parses the whole of `lexed` as a value expression.
 pub(super) fn parse_value(lexed: &Lexed<'_>) -> Result<Value, RefusalError> {
-    let mut p = parser(lexed)?;
-    let v = p.value()?;
-    if let Some(t) = p.peek() {
-        return Err(refuse(t.span.clone(), "a form outside the lowered subset"));
-    }
-    if operand_depth(&v) > MAX_OPERAND_DEPTH {
-        return Err(limit(0..lexed.text.len(), TOO_CHAINED));
-    }
-    Ok(v)
+    whole(lexed, Parser::value, operand_depth)
 }
 
 /// Each field path `text` reads as the subset, as a predicate and as a
@@ -434,7 +437,7 @@ fn ast_depth(ast: &Ast) -> usize {
         Ast::Or(terms) | Ast::And(terms) => terms.iter().map(ast_depth).max().unwrap_or(0),
         Ast::Not(inner) => ast_depth(inner),
         Ast::Const(_) => 0,
-        Ast::Has(path, _) => path.steps(),
+        Ast::Has(path, _) | Ast::Method(path, Method::GlobalMatches, ..) => path.steps(),
         Ast::Method(path, ..)
         | Ast::Cmp(path, ..)
         | Ast::In(path, _)
@@ -448,7 +451,9 @@ fn ast_depth(ast: &Ast) -> usize {
 /// index's, a method call's or a list's elements.
 fn leaf_nesting(ast: &Ast) -> usize {
     match ast {
-        Ast::Has(path, _) | Ast::Call(Func::Int | Func::Size, path, ..) => 1 + indexed(path),
+        Ast::Has(path, _)
+        | Ast::Call(Func::Int | Func::Size, path, ..)
+        | Ast::Method(path, Method::GlobalMatches, ..) => 1 + indexed(path),
         Ast::Method(..) => 1,
         Ast::In(path, lits) => indexed(path).max(usize::from(!lits.is_empty())),
         Ast::Cmp(path, ..) | Ast::Call(Func::SizeMethod, path, ..) => indexed(path),
@@ -461,6 +466,14 @@ fn leaf_nesting(ast: &Ast) -> usize {
 /// 1 when `path` has an index step, `a["b"]`, whose key cel reads as an `expr`.
 const fn indexed(path: &Path) -> usize {
     if path.1 < path.0.len() { 1 } else { 0 }
+}
+
+fn one_or<T>(mut terms: Vec<T>, many: fn(Vec<T>) -> T) -> T {
+    if terms.len() == 1 {
+        terms.remove(0)
+    } else {
+        many(terms)
+    }
 }
 
 struct Parser<'t, 'a> {
@@ -505,7 +518,7 @@ impl<'a> Parser<'_, 'a> {
         step: impl FnOnce(&mut Self) -> Result<T, RefusalError>,
     ) -> Result<T, RefusalError> {
         if self.depth == MAX_NESTING {
-            return Err(limit(self.here(), "nesting deeper than cel compiles"));
+            return Err(limit(self.here(), TOO_DEEP));
         }
         let in_then = std::mem::replace(&mut self.in_then, false);
         self.depth += 1;
@@ -543,7 +556,7 @@ impl<'a> Parser<'_, 'a> {
         let start = self.at;
         let pred = self.or();
         if let Err(r) = &pred
-            && r.kind == ErrorClass::Limit
+            && r.kind != ErrorClass::Refused
         {
             return pred.map(Value::Pred);
         }
@@ -573,11 +586,7 @@ impl<'a> Parser<'_, 'a> {
         while self.eat(&Tok::Plus) {
             terms.push(self.atom()?);
         }
-        Ok(if terms.len() == 1 {
-            terms.remove(0)
-        } else {
-            Value::Add(terms)
-        })
+        Ok(one_or(terms, Value::Add))
     }
 
     fn atom(&mut self) -> Result<Value, RefusalError> {
@@ -591,7 +600,7 @@ impl<'a> Parser<'_, 'a> {
                 let start = self.here();
                 let path = self.path()?;
                 if self.depth + indexed(&path) > MAX_NESTING {
-                    return Err(limit(start, "nesting deeper than cel compiles"));
+                    return Err(limit(start, TOO_DEEP));
                 }
                 if self.peek_tok(0) == Some(&Tok::Dot) {
                     return Err(refuse(
@@ -610,11 +619,7 @@ impl<'a> Parser<'_, 'a> {
         while self.eat(&Tok::OrOr) {
             terms.push(self.and()?);
         }
-        Ok(if terms.len() == 1 {
-            terms.remove(0)
-        } else {
-            Ast::Or(terms)
-        })
+        Ok(one_or(terms, Ast::Or))
     }
 
     fn and(&mut self) -> Result<Ast, RefusalError> {
@@ -622,11 +627,7 @@ impl<'a> Parser<'_, 'a> {
         while self.eat(&Tok::AndAnd) {
             terms.push(self.unary()?);
         }
-        Ok(if terms.len() == 1 {
-            terms.remove(0)
-        } else {
-            Ast::And(terms)
-        })
+        Ok(one_or(terms, Ast::And))
     }
 
     fn unary(&mut self) -> Result<Ast, RefusalError> {
@@ -668,7 +669,7 @@ impl<'a> Parser<'_, 'a> {
         let start = self.here();
         let ast = self.leaf_form()?;
         if self.depth + leaf_nesting(&ast) > MAX_NESTING {
-            return Err(limit(start, "nesting deeper than cel compiles"));
+            return Err(limit(start, TOO_DEEP));
         }
         Ok(ast)
     }
@@ -698,7 +699,7 @@ impl<'a> Parser<'_, 'a> {
                     &Tok::Comma,
                     "matches() takes a field path and a string literal",
                 )?;
-                return self.string_call(path, Method::Matches);
+                return self.string_call(path, Method::GlobalMatches, start);
             }
             Some(Tok::Ident("true" | "false")) if !matches!(self.peek_tok(1), Some(t) if cmp_of(t).is_some()) =>
             {
@@ -788,17 +789,21 @@ impl<'a> Parser<'_, 'a> {
         };
         self.at += 1;
         self.expect(&Tok::LParen, "a method name with no call")?;
-        self.string_call(path, method)
+        self.string_call(path, method, span)
     }
 
-    /// The string literal and `)` of `method`'s call on `path`.
-    fn string_call(&mut self, path: Path, method: Method) -> Result<Ast, RefusalError> {
+    fn string_call(
+        &mut self,
+        path: Path,
+        method: Method,
+        span: Range<usize>,
+    ) -> Result<Ast, RefusalError> {
         let Some(Tok::Str(arg)) = self.peek_tok(0).cloned() else {
             return Err(self.wanted("a string method takes one string literal"));
         };
         self.at += 1;
         self.expect(&Tok::RParen, "a string method takes one string literal")?;
-        Ok(Ast::Method(path, method, arg.into_owned()))
+        Ok(Ast::Method(path, method, arg.into_owned(), span))
     }
 
     /// A field, `size(field)`, `field.size()` or `int(field)`.
@@ -839,7 +844,7 @@ impl<'a> Parser<'_, 'a> {
                 // A quoted name, reserved word or not, is cel's only where it
                 // selects a field.
                 (Some(Tok::Dot), Some(tok @ (Tok::Ident(w) | Tok::Quoted(w))), _)
-                    if matches!(tok, Tok::Quoted(_)) || !RESERVED.contains(w) =>
+                    if is_name(tok) =>
                 {
                     if named == segs.len() {
                         named += 1;
@@ -935,7 +940,7 @@ const fn refuse(span: Range<usize>, why: &'static str) -> RefusalError {
     RefusalError::new(span, Cow::Borrowed(why), ErrorClass::Refused)
 }
 
-const fn limit(span: Range<usize>, why: &'static str) -> RefusalError {
+pub(super) const fn limit(span: Range<usize>, why: &'static str) -> RefusalError {
     RefusalError::new(span, Cow::Borrowed(why), ErrorClass::Limit)
 }
 

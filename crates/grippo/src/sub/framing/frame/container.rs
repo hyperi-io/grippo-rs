@@ -21,8 +21,10 @@ use memchr::memchr;
 use serde::{Deserialize, Serialize};
 
 use super::Frame;
-use super::json::{key_is, members};
+use super::json::members;
+use crate::sub::core::escape::backslash_run;
 use crate::sub::core::space::skip_space;
+use crate::sub::json::json::string_is;
 
 /// Which container log format the lines are in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,13 +236,17 @@ fn json_file(line: &[u8]) -> Option<Piece> {
         return None;
     }
     let (mut log, mut name) = (None, None);
-    for entry in members(line, open) {
+    let mut entries = members(line, open);
+    for entry in entries.by_ref() {
         let (key, value) = entry.ok()?;
-        if key_is(&line[key.clone()], "log") {
+        if string_is(&line[key.clone()], b"log") {
             log = Some(value);
-        } else if key_is(&line[key], "stream") {
+        } else if string_is(&line[key], b"stream") {
             name = Some(value);
         }
+    }
+    if skip_space(line, entries.close_end().ok()?) != line.len() {
+        return None;
     }
     let (log, name) = (log?, name?);
     if line[log.start] != b'"' || line[name.start] != b'"' {
@@ -270,9 +276,9 @@ fn json_stream(line: &[u8]) -> Option<usize> {
 
 /// The stream a quoted JSON string names, once decoded.
 fn quoted_stream(quoted: &[u8]) -> Option<usize> {
-    if key_is(quoted, "stdout") {
+    if string_is(quoted, b"stdout") {
         Some(0)
-    } else if key_is(quoted, "stderr") {
+    } else if string_is(quoted, b"stderr") {
         Some(1)
     } else {
         None
@@ -282,7 +288,7 @@ fn quoted_stream(quoted: &[u8]) -> Option<usize> {
 /// Whether a JSON string's body ends in the escape `\n`.
 fn ends_in_newline(body: &[u8]) -> bool {
     body.strip_suffix(b"n")
-        .is_some_and(|rest| rest.iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 1)
+        .is_some_and(|rest| backslash_run(rest) % 2 == 1)
 }
 
 /// Join the lines of `input`, appending each whole line to `out`.

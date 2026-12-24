@@ -1,0 +1,7 @@
+password:
+description: Password of the user to create
+net user /add "#{username}" "#{password}"
+net user /del "#{username}" >nul 2>&1
+New-LocalUser -Name "#{username}" -NoPassword
+if [ $(cat /etc/os-release | grep -i 'Name="ubuntu"') ]; then echo "#{username}:#{password}" | sudo chpasswd; else echo "#{password}" | passwd --stdin #{username}; fi;
+echo "#{password}" | pw usermod #{username} -h 0

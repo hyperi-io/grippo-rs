@@ -11,12 +11,18 @@
 //! 8 s keeps its count.
 //!
 //! A batch arm runs one ordered pass over its fixture an iteration, so its count is the records it
-//! ran before over the records in the pass, rounded up. `PASSES` commits the pass's size and its
-//! digest: each record's outcome folded in order, so a swapped or offsetting pair of errors
-//! changes it. `tests/arm_digests.rs` rebuilds every digest from the fixture with a reader outside
-//! grippo.
+//! ran before over the records in the pass, rounded up. `PASSES` commits the pass's size and two
+//! digests. The counted one folds each record's outcome, a length or a count, in order. The other is
+//! [`Shown`], the values themselves, taken once in setup. `tests/arm_digests.rs` rebuilds both from
+//! the fixture with a reader outside grippo.
 
-use bench_harness::{Arm, BatchIteration, Iteration, row_id};
+use std::ops::Range;
+
+use bench_harness::{
+    Arm, BatchIteration, Iteration, digest_of, row_id, select_all, warm_throwaway,
+};
+use grippo::parse::Fields;
+use grippo_testkit::corpus;
 
 /// Iterations of the control arm every workload carries.
 pub const CONTROL: usize = 87_000_000;
@@ -35,71 +41,72 @@ const SIZES: [(&str, usize); 10] = [
     ("W7/compile_routing", 4_300),
 ];
 
-/// Row id, iterations, records a pass and the pass's digest of every batch arm. An iteration is one
-/// ordered pass over the arm's fixture.
-const PASSES: [(&str, usize, usize, u64); 62] = [
-    ("W1/flat15_count", 980_000, 5, 0x00a9_e61c_892a_d4af),
-    ("W1/flat15_fields", 600_000, 5, 0x9c5b_e33d_907c_ae7a),
-    ("W1/flat15_typed", 158_000, 5, 0x9c5b_e33d_907c_ae7a),
-    ("W1/flat15_store", 340_000, 5, 0x00a9_e61c_892a_d4af),
-    ("W1/flat30_count", 560_000, 5, 0x4cdf_0cfd_48e5_1672),
-    ("W1/flat30_fields", 340_000, 5, 0x9019_4b1f_cd4d_f8a3),
-    ("W1/flat30_typed", 100_000, 5, 0x9019_4b1f_cd4d_f8a3),
-    ("W1/flat30_store", 240_000, 5, 0x4cdf_0cfd_48e5_1672),
-    ("W1/nested15_count", 4_065, 935, 0x3691_8d26_4e64_57d4),
-    ("W1/nested15_fields", 2_460, 935, 0x68b6_9a2f_75e2_8ed6),
-    ("W1/nested15_typed", 642, 935, 0xb564_c179_9f36_d11d),
-    ("W1/nested15_store", 1_498, 935, 0x3691_8d26_4e64_57d4),
-    ("W2/grok", 599, 20_050, 0x714c_8e5f_b177_49fc),
-    ("W2/gsub", 360, 20_050, 0xcc13_fc6d_8a16_2804),
-    ("W2/convert", 275, 20_050, 0xc1ae_6ec1_031d_c34b),
-    ("W2/date", 404, 20_050, 0x8b57_84ea_7e88_33ce),
-    ("W2/conditions", 295, 20_050, 0x0b9d_fcb7_6bd4_898a),
-    ("W2/all", 205, 20_050, 0x7f47_f90c_ad1f_4473),
-    ("W3/frame", 76_581, 1_123, 0xdb4c_07e4_35f1_34bc),
-    ("W3/parse", 10_686, 1_123, 0xfeb3_b7c2_8068_2966),
-    ("W3/literals", 6_590, 1_123, 0xd037_f6cd_82ed_90e5),
-    ("W3/has", 4_364, 1_123, 0x182e_f5e7_e636_d9f8),
-    ("W3/scrub", 437, 1_123, 0xcfcd_b705_7cb1_c49a),
-    ("W3/scrub_coloured", 437, 1_123, 0x4fde_ab21_a0a4_ee58),
-    ("W4/copy", 27_350, 4_022, 0x769d_2c53_3cbc_8e8c),
-    ("W4/filters", 142, 4_022, 0x590b_56b6_671a_6654),
-    ("W4/mask", 50, 4_022, 0xbd08_64f8_10f7_626b),
-    ("W4/scrub", 50, 4_022, 0x667d_4616_ce5e_dd86),
-    ("W4/scoped", 50, 4_022, 0x667d_4616_ce5e_dd86),
-    ("W4/all", 50, 4_022, 0xd644_1715_dca7_d727),
-    ("W5/numbers_count", 875_000, 16, 0x991d_e832_5199_4ed4),
-    ("W5/numbers_typed", 181_250, 16, 0xf645_bc8d_f1c1_fd3c),
-    ("W5/wide_fields", 310_000, 1, 0x5c98_3a6d_582f_111d),
-    ("W5/wide_json", 1_800_000, 1, 0x5ec2_2ba5_6ef5_cb87),
-    ("W5/held_store", 250_000, 1, 0xe430_0e8b_c98c_0288),
-    ("W6/msgpack_typed", 128_000, 5, 0x9c5b_e33d_907c_ae7a),
-    ("W6/msgpack_fields", 500_000, 5, 0xa8e2_6b6b_ba46_b71a),
-    ("W6/otlp_typed", 260_000, 2, 0xa4ca_e150_bdac_55a3),
-    ("W6/otlp_fields", 325_000, 2, 0xa4ca_e150_bdac_55a3),
-    ("W7/firstset_xml", 1_801, 211, 0xf5cc_3a96_3b19_d788),
-    ("W7/numeric12_json", 283_500, 15, 0x23cf_e953_7dd1_6f67),
-    ("W7/numeric12_xml", 1_025, 4_022, 0x8697_b48c_b744_69d5),
-    ("W7/numeric12_fields", 378_000, 15, 0x23cf_e953_7dd1_6f67),
-    ("W7/sep1_json", 511_000, 15, 0x07f1_40f4_81d5_d134),
-    ("W7/sep1_xml", 4_422, 4_022, 0x0be5_da44_2e8b_1261),
-    ("W7/sep1_fields", 2_073_000, 15, 0x07f1_40f4_81d5_d134),
-    ("W7/sep2_json", 256_000, 15, 0xf2f0_8494_0d13_6205),
-    ("W7/sep2_xml", 2_209, 4_022, 0x378a_3c75_bd06_84f0),
-    ("W7/sep2_fields", 1_026_000, 15, 0xf2f0_8494_0d13_6205),
-    ("W7/sep4_json", 130_000, 15, 0x4948_29a9_cbd9_b393),
-    ("W7/sep4_xml", 1_351, 4_022, 0xf105_46e1_2243_8333),
-    ("W7/sep4_fields", 514_000, 15, 0x4948_29a9_cbd9_b393),
-    ("W7/sep8_json", 65_000, 15, 0x7a7f_1030_e903_7008),
-    ("W7/sep8_xml", 639, 4_022, 0xadde_3176_3859_4536),
-    ("W7/sep8_fields", 252_000, 15, 0x7a7f_1030_e903_7008),
-    ("W7/rowsfirst_json", 3_750_000, 4, 0xa57c_6c12_bf14_2499),
-    ("W7/rowsfirst_fields", 3_000_000, 4, 0xa57c_6c12_bf14_2499),
-    ("W7/rowslast_json", 1_325_000, 4, 0xddfb_4236_b4d8_7ee7),
-    ("W7/rowslast_fields", 2_450_000, 4, 0xddfb_4236_b4d8_7ee7),
-    ("W7/gzip_ndjson30", 124_000, 5, 0x9019_4b1f_cd4d_f8a3),
-    ("W7/short_count", 196_722, 61, 0xd143_9c7f_df8d_2d5b),
-    ("W7/short_fields", 106_558, 61, 0x2fae_a2d6_118e_8c92),
+/// Row id, iterations, records a pass, the pass's digest and its [`Shown`] of every batch arm. An
+/// iteration is one ordered pass over the arm's fixture.
+#[rustfmt::skip]
+const PASSES: [(&str, usize, usize, u64, u64); 62] = [
+    ("W1/flat15_count", 980_000, 5, 0x00a9_e61c_892a_d4af, 0),
+    ("W1/flat15_fields", 600_000, 5, 0x9c5b_e33d_907c_ae7a, 0x9bc4_e303_e357_cb9f),
+    ("W1/flat15_typed", 158_000, 5, 0x9c5b_e33d_907c_ae7a, 0xa6fe_875d_68ec_7cd8),
+    ("W1/flat15_store", 340_000, 5, 0x00a9_e61c_892a_d4af, 0x9bc4_e303_e357_cb9f),
+    ("W1/flat30_count", 560_000, 5, 0x4cdf_0cfd_48e5_1672, 0),
+    ("W1/flat30_fields", 340_000, 5, 0x9019_4b1f_cd4d_f8a3, 0x301f_1e3e_422d_386a),
+    ("W1/flat30_typed", 100_000, 5, 0x9019_4b1f_cd4d_f8a3, 0xe3b0_58e7_3546_5f80),
+    ("W1/flat30_store", 240_000, 5, 0x4cdf_0cfd_48e5_1672, 0x301f_1e3e_422d_386a),
+    ("W1/nested15_count", 4_065, 935, 0x3691_8d26_4e64_57d4, 0),
+    ("W1/nested15_fields", 2_460, 935, 0x68b6_9a2f_75e2_8ed6, 0xb987_a619_48f4_91f8),
+    ("W1/nested15_typed", 642, 935, 0xb564_c179_9f36_d11d, 0xfb41_cffe_d634_0c86),
+    ("W1/nested15_store", 1_498, 935, 0x3691_8d26_4e64_57d4, 0xb987_a619_48f4_91f8),
+    ("W2/grok", 599, 20_050, 0x714c_8e5f_b177_49fc, 0x8417_956f_f452_7bd5),
+    ("W2/gsub", 360, 20_050, 0xcc13_fc6d_8a16_2804, 0xd981_8c9a_cbbc_7466),
+    ("W2/convert", 275, 20_050, 0xc1ae_6ec1_031d_c34b, 0x8417_956f_f452_7bd5),
+    ("W2/date", 404, 20_050, 0x8b57_84ea_7e88_33ce, 0x9a1d_9fea_dc29_1d01),
+    ("W2/conditions", 295, 20_050, 0x0b9d_fcb7_6bd4_898a, 0x8417_956f_f452_7bd5),
+    ("W2/all", 205, 20_050, 0x7f47_f90c_ad1f_4473, 0x9a1d_9fea_dc29_1d01),
+    ("W3/frame", 76_581, 1_123, 0xdb4c_07e4_35f1_34bc, 0x631c_0b58_8036_bf69),
+    ("W3/parse", 10_686, 1_123, 0xfeb3_b7c2_8068_2966, 0xd118_78f5_bf14_2aaa),
+    ("W3/literals", 6_590, 1_123, 0xd037_f6cd_82ed_90e5, 0x2ad2_3e1f_933f_1a69),
+    ("W3/has", 4_364, 1_123, 0x182e_f5e7_e636_d9f8, 0x8d7c_0d10_cd2f_91e3),
+    ("W3/scrub", 437, 1_123, 0xcfcd_b705_7cb1_c49a, 0xd578_3c01_78e7_ce59),
+    ("W3/scrub_coloured", 437, 1_123, 0xcfcd_b705_7cb1_c49a, 0xeaa6_00c5_1895_3f8e),
+    ("W4/copy", 27_350, 4_022, 0x769d_2c53_3cbc_8e8c, 0xa1c6_2f7f_f983_b964),
+    ("W4/filters", 142, 4_022, 0x590b_56b6_671a_6654, 0xdcfa_53ec_a153_52cd),
+    ("W4/mask", 50, 4_022, 0x4dd6_87e9_8dd7_21eb, 0x68d0_887b_2e21_4d76),
+    ("W4/scrub", 50, 4_022, 0xcf89_f233_bb7b_db86, 0x9b97_f509_f468_c78d),
+    ("W4/scoped", 50, 4_022, 0xcf89_f233_bb7b_db86, 0x9b97_f509_f468_c78d),
+    ("W4/all", 50, 4_022, 0xd536_f0fc_e04c_d8e4, 0xfe06_7022_f374_11c7),
+    ("W5/numbers_count", 875_000, 16, 0x991d_e832_5199_4ed4, 0),
+    ("W5/numbers_typed", 181_250, 16, 0xf645_bc8d_f1c1_fd3c, 0x24fa_8b8a_7519_83fc),
+    ("W5/wide_fields", 310_000, 1, 0x5c98_3a6d_582f_111d, 0x6e15_6fab_6d01_cbf9),
+    ("W5/wide_json", 1_800_000, 1, 0x5ec2_2ba5_6ef5_cb87, 0x6bad_e5d3_37d4_7ccb),
+    ("W5/held_store", 250_000, 1, 0xe430_0e8b_c98c_0288, 0x6e15_6fab_6d01_cbf9),
+    ("W6/msgpack_typed", 128_000, 5, 0x9c5b_e33d_907c_ae7a, 0xa6fe_875d_68ec_7cd8),
+    ("W6/msgpack_fields", 500_000, 5, 0xa8e2_6b6b_ba46_b71a, 0xe105_d24e_3072_9648),
+    ("W6/otlp_typed", 260_000, 2, 0xa4ca_e150_bdac_55a3, 0x06a2_e8fa_0cdd_d81e),
+    ("W6/otlp_fields", 325_000, 2, 0x6c1d_4462_68f7_ec41, 0xc81b_3eb5_5367_c1a8),
+    ("W7/firstset_xml", 1_801, 211, 0xf5cc_3a96_3b19_d788, 0x24cb_85d1_5cf9_9d9d),
+    ("W7/numeric12_json", 283_500, 15, 0x23cf_e953_7dd1_6f67, 0xb321_f40b_369d_21ef),
+    ("W7/numeric12_xml", 1_025, 4_022, 0x8697_b48c_b744_69d5, 0x1543_f78d_f290_6c2f),
+    ("W7/numeric12_fields", 378_000, 15, 0x23cf_e953_7dd1_6f67, 0xb321_f40b_369d_21ef),
+    ("W7/sep1_json", 511_000, 15, 0x07f1_40f4_81d5_d134, 0xa038_202d_aeba_f540),
+    ("W7/sep1_xml", 4_422, 4_022, 0x0be5_da44_2e8b_1261, 0x127d_5a8c_6f0a_022f),
+    ("W7/sep1_fields", 2_073_000, 15, 0x07f1_40f4_81d5_d134, 0xa038_202d_aeba_f540),
+    ("W7/sep2_json", 256_000, 15, 0xf2f0_8494_0d13_6205, 0xc867_38be_39f3_4061),
+    ("W7/sep2_xml", 2_209, 4_022, 0x378a_3c75_bd06_84f0, 0x176f_b133_b59c_8f6b),
+    ("W7/sep2_fields", 1_026_000, 15, 0xf2f0_8494_0d13_6205, 0xc867_38be_39f3_4061),
+    ("W7/sep4_json", 130_000, 15, 0x4948_29a9_cbd9_b393, 0x633a_07eb_3bbc_a272),
+    ("W7/sep4_xml", 1_351, 4_022, 0xf105_46e1_2243_8333, 0xfabd_9652_ce29_e2c8),
+    ("W7/sep4_fields", 514_000, 15, 0x4948_29a9_cbd9_b393, 0x633a_07eb_3bbc_a272),
+    ("W7/sep8_json", 65_000, 15, 0x7a7f_1030_e903_7008, 0x45c1_a44d_f3ac_e483),
+    ("W7/sep8_xml", 639, 4_022, 0xadde_3176_3859_4536, 0x99b4_e0e1_1a4a_7088),
+    ("W7/sep8_fields", 252_000, 15, 0x7a7f_1030_e903_7008, 0x45c1_a44d_f3ac_e483),
+    ("W7/rowsfirst_json", 3_750_000, 4, 0xfc71_0c84_8a48_eab4, 0x7176_8135_46b7_9e6b),
+    ("W7/rowsfirst_fields", 3_000_000, 4, 0xfc71_0c84_8a48_eab4, 0x7176_8135_46b7_9e6b),
+    ("W7/rowslast_json", 1_325_000, 4, 0x924f_8fe1_1956_027a, 0x4d17_2ca3_15eb_9e1d),
+    ("W7/rowslast_fields", 2_450_000, 4, 0x924f_8fe1_1956_027a, 0x4d17_2ca3_15eb_9e1d),
+    ("W7/gzip_ndjson30", 124_000, 5, 0x9019_4b1f_cd4d_f8a3, 0x4aa5_54d4_6e41_c8c1),
+    ("W7/short_count", 196_722, 61, 0xd143_9c7f_df8d_2d5b, 0),
+    ("W7/short_fields", 106_558, 61, 0x2fae_a2d6_118e_8c92, 0x2613_45e0_77af_5503),
 ];
 
 /// The iteration count in either table for the row id `id`.
@@ -133,16 +140,66 @@ pub fn arm(
 /// # Panics
 ///
 /// When the arm has no entry.
-pub fn batch(
-    workload: &str,
-    name: impl Into<String>,
-    setup: impl Fn() -> BatchIteration + 'static,
-) -> Arm {
+pub fn batch(workload: &str, name: impl Into<String>, setup: impl Fn() -> Pass + 'static) -> Arm {
     let name = name.into();
     let id = row_id(workload, &name);
     let row = PASSES.iter().find(|(have, ..)| *have == id);
-    let &(_, n, b, digest) = row.unwrap_or_else(|| panic!("{id} has no pass entry in sizes.rs"));
-    Arm::batch(name, n, b, setup).expect(digest)
+    let &(_, n, b, digest, want) =
+        row.unwrap_or_else(|| panic!("{id} has no pass entry in sizes.rs"));
+    let checked = move || {
+        let Pass { one, shown } = setup();
+        assert_eq!(
+            shown, want,
+            "{id}: the values differ from the ones sizes.rs commits"
+        );
+        one
+    };
+    Arm::batch(name, n, b, checked)
+        .expect(digest)
+        .non_resettable()
+        .interference_sensitive(false)
+}
+
+/// The tags of the corpus's JSON records.
+pub const JSON: [&str; 2] = ["json", "ndjson"];
+
+/// What `take` makes of the corpus's records under `tags`, in order, `pin` being how many it takes
+/// and how many it refuses.
+///
+/// # Panics
+///
+/// When it takes or refuses another number.
+pub fn pick<T: AsRef<[u8]>>(
+    tags: &[&str],
+    pin: [usize; 2],
+    mut take: impl FnMut(&[u8]) -> Option<T>,
+) -> &'static [T] {
+    let mut out = Vec::new();
+    let seen = corpus::for_each_record_of(tags, |r| out.extend(take(r.bytes)));
+    let got = [out.len(), seen - out.len()];
+    assert_eq!(got, pin, "{tags:?}: the records taken and refused");
+    select_all(&out);
+    Vec::leak(out)
+}
+
+/// A hash of the values a pass produced, each framed by its length.
+#[derive(Default)]
+pub struct Shown(pub u64);
+
+impl Shown {
+    pub fn text(&mut self, item: impl AsRef<[u8]>) {
+        let item = item.as_ref();
+        let len = (item.len() as u64).to_le_bytes();
+        self.0 = digest_of(&[&self.0.to_le_bytes(), &len, item].concat());
+    }
+
+    /// Each field's name and value, in order.
+    pub fn fields(&mut self, fields: &Fields<'_>) {
+        for (name, value) in fields.iter() {
+            self.text(name);
+            self.text(&value.bytes);
+        }
+    }
 }
 
 /// The multiplier of the `FxHash` step, and the digest of a pass before its first record, so a record
@@ -167,24 +224,49 @@ pub fn digest(outcomes: impl IntoIterator<Item = u64>) -> u64 {
     outcomes.into_iter().fold(STEP, chain)
 }
 
-/// Every batch arm's row id, records in a pass and committed digest.
+/// Every batch arm's row id, records in a pass and two committed digests.
 #[allow(
     dead_code,
     reason = "tests/arm_digests.rs rebuilds each digest from it"
 )]
-pub fn passes() -> impl Iterator<Item = (&'static str, usize, u64)> {
+pub fn passes() -> impl Iterator<Item = (&'static str, usize, [u64; 2])> {
     PASSES
         .iter()
-        .map(|&(id, _, records, digest)| (id, records, digest))
+        .map(|&(id, _, records, digest, shown)| (id, records, [digest, shown]))
 }
 
-/// One iteration of a batch arm: `record(i)` for each of the `len` records in order, folded into
-/// the pass's digest, and the number done.
-pub fn pass(len: usize, mut record: impl FnMut(usize) -> u64 + 'static) -> BatchIteration {
-    Box::new(move |_| {
-        let digest = (0..len).fold(STEP, |digest, i| chain(digest, record(i)));
-        (digest, len as u64)
-    })
+/// A batch arm's iteration, and the [`Shown`] of the pass its setup ran.
+pub struct Pass {
+    one: BatchIteration,
+    shown: u64,
+}
+
+/// One iteration of a batch arm: `run` on each of the `len` records in order, its outcomes folded
+/// into the pass's digest, and the number done.
+///
+/// One pass runs here first, uncounted, with `show` hashing what `run` left in `state` after each
+/// record. It warms the arm as well.
+pub fn pass<S: 'static>(
+    len: usize,
+    mut state: S,
+    run: impl Fn(&mut S, usize) -> u64 + 'static,
+    show: impl Fn(&mut S, usize, &mut Shown),
+) -> Pass {
+    // The check and the count share this one copy of the loop, so the check costs the count nothing.
+    let fold = move |state: &mut S, records: Range<usize>| {
+        records.fold(STEP, |digest, i| chain(digest, run(state, i)))
+    };
+    let mut shown = Shown::default();
+    warm_throwaway(|| {
+        for i in 0..len {
+            fold(&mut state, i..i + 1);
+            show(&mut state, i, &mut shown);
+        }
+    });
+    Pass {
+        one: Box::new(move |_| (fold(&mut state, 0..len), len as u64)),
+        shown: shown.0,
+    }
 }
 
 /// The tables and the arms agree both ways: no entry repeats or names no arm, and every arm counts

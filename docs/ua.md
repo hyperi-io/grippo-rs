@@ -21,7 +21,7 @@ let family = client.user_agent.map_or("Other".into(), |ua| ua.family);
 
 `UaParser` is built once and is `Send + Sync`. It has four lookups: `user_agent`, `os`, `device` and `parse` for all three. `None` means no rule matched, which uap-core reports as the family `Other`.
 
-Each lookup takes a buffer from the parser's pool. The `_with` forms (`parse_with`) take your own `UaScratch`, which a hot loop keeps per thread. A `UaScratch` holds the per-rule capture slots and the candidate list, so a lookup on a warm scratch allocates only when a family or `$N` template builds new text or the candidate list outgrows its capacity. A scratch from another parser is rebuilt on first use, and a pooled lookup builds one when the pool is empty.
+Each lookup takes a buffer from the parser's pool. The `_with` forms (`parse_with`) take your own `UaScratch`, which a hot loop keeps per thread. A `UaScratch` holds the per-rule capture slots and the candidate list, so a lookup on a warm scratch allocates only when a family or `$N` template builds new text, a rule is tried for the first time or the candidate list outgrows its capacity. A scratch from another parser is rebuilt on first use, and a pooled lookup builds one when the pool is empty.
 
 The table shows how each answer field fills, with and without a replacement in the rule. It follows ua-parser's resolvers. A `-` is `None`.
 
@@ -37,7 +37,7 @@ A template that expands to nothing gives none, and a replacement that is only sp
 
 ## How a string is read
 
-grippo rewrites each regex before it builds, as ua-parser does. `\d`, `\D`, `\w` and `\W` become their ASCII sets, and a `{0,N}` or `{1,N}` outside a class with N of three digits or more reads as `*` or `+`. The second changes an answer only on a run longer than N and keeps the build small. Everything else reads in the regex crate's syntax, Unicode classes included.
+grippo rewrites each regex before it builds, as ua-parser does. `\d`, `\D`, `\w` and `\W` become their ASCII sets, and a `{0,N}` or `{1,N}` outside a class with N of three digits or more reads as `*` or `+`. The second changes an answer only on a run longer than N and keeps the build small. Everything else reads in the regex crate's syntax, Unicode classes included. A pattern that can match part of a character, such as `(?-u:.)`, is rejected, and an empty match never falls inside one.
 
 A device rule with `regex_flag: 'i'` folds Unicode simple case, as ua-parser's regex does, so a string that spells `k` as KELVIN SIGN matches in both.
 

@@ -626,18 +626,33 @@ fn searches_stay_linear_on_long_lines() {
 
 #[test]
 fn a_match_that_reads_to_the_end_each_time_fails_the_line_with_a_limit() {
-    let line = format!("{}b=1", "a=1 ".repeat(50_000));
     for pattern in [r"\s+(?=.*=)", r"\s(?=.*=)", r"(?<=1)\s(?=.*=)"] {
         let parser = Kv::from_config(&settings(Some(pattern), None)).expect("it builds");
-        let mut out = Fields::new();
-        let started = std::time::Instant::now();
-        let got = parser.parse(line.as_bytes(), &mut out);
-        assert!(
-            matches!(got, Err(ParseError::Limit { .. })),
-            "{pattern}: {got:?}"
-        );
-        assert_eq!(out.len(), 0, "{pattern} wrote fields and failed");
-        assert!(started.elapsed().as_secs() < 5, "{pattern}");
+        let mut counts = Vec::new();
+        for pairs in [500, 2_000] {
+            let line = format!("{}b=1", "a=1 ".repeat(pairs));
+            let mut out = Fields::new();
+            WORK.with(|w| w.set((0, 0)));
+            let got = parser.parse(line.as_bytes(), &mut out);
+            let work = WORK.with(std::cell::Cell::get).0;
+            assert!(
+                matches!(got, Err(ParseError::Limit { .. })),
+                "{pattern}: {got:?}"
+            );
+            assert_eq!(out.len(), 0, "{pattern} wrote fields and failed");
+            assert!(
+                work <= (SEARCH_BUDGET + 1) * line.len(),
+                "{pattern}: {work} bytes for {}",
+                line.len()
+            );
+            counts.extend(grippo_testkit::instructions::user_instructions(|| {
+                let _ = parser.parse(line.as_bytes(), &mut out);
+            }));
+        }
+        // The charge is what a search says it reads, so the instructions hold it to that.
+        if let [small, large] = counts[..] {
+            assert!(large <= 6 * small, "{pattern}: {small} then {large}");
+        }
     }
 }
 

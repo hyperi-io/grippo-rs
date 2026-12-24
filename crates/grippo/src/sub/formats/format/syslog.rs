@@ -29,10 +29,12 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
+use crate::sub::core::escape::{quote_end, undo_by};
 use crate::sub::core::path::{key_part, key_part_flagged};
 use crate::sub::core::terminal::{ESC, after_codes, after_codes_capped, trim_end_codes};
 use crate::sub::core::tier::Tier;
 use crate::sub::field::field::{Scan, field, ipv6_valid};
+use crate::sub::formats::format::NameBudget;
 use crate::sub::kernel::kernel::quoted;
 use crate::sub::parser::parse::{
     FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, Scope, trim_end_by,
@@ -534,54 +536,41 @@ fn sd_name(h: &[u8], i: usize, stop: u8) -> Option<(Cow<'_, str>, usize)> {
     Some((part, end))
 }
 
-/// An RFC 5424 SD-PARAM value, `escaped` when it holds `\"`, `\\` or `\]`, with
-/// those undone. A value with none is borrowed as written, a backslash that
-/// escapes nothing included, so a write-back finds it where it sits.
-fn sd_value(raw: &[u8], escaped: bool) -> FieldValue<'_> {
-    if !escaped {
-        return text(raw);
-    }
-    let mut out = Vec::with_capacity(raw.len());
-    let mut i = 0;
-    while i < raw.len() {
-        if raw[i] == b'\\' && matches!(raw.get(i + 1), Some(b'"' | b'\\' | b']')) {
-            out.push(raw[i + 1]);
-            i += 2;
-        } else {
-            out.push(raw[i]);
-            i += 1;
-        }
-    }
-    FieldValue {
-        bytes: Cow::Owned(out),
-        hint: Hint::Text,
-    }
-}
-
-/// Where the SD-PARAM value opening at `i` closes, and whether it holds an
-/// escape [`sd_value`] undoes. A backslash takes the byte after it.
-fn sd_value_end(h: &[u8], mut i: usize) -> Option<(usize, bool)> {
-    let mut escaped = false;
-    loop {
-        i += memchr::memchr2(b'"', b'\\', h.get(i..)?)?;
-        if h[i] == b'"' {
-            return Some((i, escaped));
-        }
-        escaped |= matches!(h.get(i + 1), Some(b'"' | b'\\' | b']'));
-        i += 2;
+/// The byte an escape in an RFC 5424 PARAM-VALUE stands for.
+const fn sd_escape(b: u8) -> Option<u8> {
+    match b {
+        b'"' | b'\\' | b']' => Some(b),
+        _ => None,
     }
 }
 
 /// One SD-ELEMENT's params from `j`, the space after its id: writes each and
-/// returns where the closing `]` should be.
-fn sd_params<'a>(h: &'a [u8], mut j: usize, out: &mut dyn FieldSink<'a>) -> Option<usize> {
+/// returns where the closing `]` should be. A value with no `\"`, `\\` or `\]` is
+/// borrowed as written, a backslash that escapes nothing included, so a
+/// write-back finds it where it sits. Each param is written under the id, of `id`
+/// bytes, so each charges it to `ids`, and one past what the line allows ends the read.
+fn sd_params<'a>(
+    h: &'a [u8],
+    mut j: usize,
+    id: usize,
+    ids: &mut NameBudget,
+    out: &mut dyn FieldSink<'a>,
+) -> Option<usize> {
     while h.get(j) == Some(&b' ') {
+        ids.charge(id).then_some(())?;
         let (name, eq) = sd_name(h, j + 1, SD_NAME)?;
         if h.get(eq + 1) != Some(&b'"') {
             return None;
         }
-        let (close, escaped) = sd_value_end(h, eq + 2)?;
-        out.field(&name, sd_value(&h[eq + 2..close], escaped));
+        let (close, escaped) = quote_end(h, eq + 2, b'"', sd_escape)?;
+        let raw = &h[eq + 2..close];
+        if escaped {
+            out.field_with(&name, Hint::Text, raw.len(), &mut |buf| {
+                undo_by(raw, sd_escape, buf);
+            });
+        } else {
+            out.field(&name, text(raw));
+        }
         j = close + 1;
     }
     Some(j)
@@ -592,15 +581,18 @@ fn sd_params<'a>(h: &'a [u8], mut j: usize, out: &mut dyn FieldSink<'a>) -> Opti
 /// returns the end, or `None` when it is malformed.
 fn structured_data<'a>(h: &'a [u8], mut i: usize, out: &mut dyn FieldSink<'a>) -> Option<usize> {
     if h.get(i) == Some(&b'-') {
-        return Some(i + 1);
+        // A word such as `-42` is the message of a header with no structured data.
+        let word = h.get(i + 1).is_some_and(u8::is_ascii_graphic);
+        return (!word).then_some(i + 1);
     }
     let mut seen = false;
+    let mut ids = NameBudget::new(h.len());
     while h.get(i) == Some(&b'[') {
         seen = true;
         let (id, id_end) = sd_name(h, i + 1, SD_ID)?;
         out.push_prefix("structured_data.");
         out.push_scope(&id, Scope::First);
-        let params = sd_params(h, id_end, out);
+        let params = sd_params(h, id_end, id.len(), &mut ids, out);
         out.pop_scope();
         out.pop_prefix();
         let j = params?;
@@ -1023,6 +1015,22 @@ fn cisco_code(rest: &[u8]) -> bool {
     })
 }
 
+/// The hostname at `i`, and where the header goes on. A tag, a vendor's code and the last word
+/// aren't one. No hostname holds a comma, a quote or a bracket, so JSON starts the message, and `<`
+/// starts a level some relays write.
+#[inline]
+fn hostname(h: &[u8], i: usize) -> Option<(&[u8], usize)> {
+    let (tok, next) = token(h, i)?;
+    let named = (!tok.ends_with(b":") || ipv6_valid(tok))
+        && !tok.starts_with(b"<")
+        && is_field(h, i)
+        && !tok
+            .iter()
+            .any(|b| matches!(b, b'[' | b'|' | b',' | b'{' | b'"'))
+        && next < h.len();
+    named.then(|| (tok, skip_spaces(h, next)))
+}
+
 /// What follows the hostname: a lone `:`, or a tag. Returns where the message
 /// starts.
 fn after_host<'a>(h: &'a [u8], i: usize, put: &mut impl Put<'a>) -> usize {
@@ -1267,7 +1275,8 @@ fn plain_header<'a>(
     } else {
         start
     };
-    i += clock_marker(h, i);
+    let marker = clock_marker(h, i);
+    i += marker;
     // A line that isn't syslog leaves here on its first bytes, before the
     // three timestamp scans.
     if stamp == Stamp::Needed && !stamp_could_start(&h[i.min(h.len())..]) {
@@ -1288,20 +1297,16 @@ fn plain_header<'a>(
         } else {
             i = skip_spaces(h, end + usize::from(h.get(end) == Some(&b':')));
         }
+    } else {
+        i -= marker;
     }
     // A hostname follows a timestamp: without one, the first word is the
-    // message's. A comma is in no hostname, and `<` starts a level some
-    // relays write.
+    // message's.
     if end.is_some()
-        && let Some((tok, next)) = token(h, i)
-        && (!tok.ends_with(b":") || ipv6_valid(tok))
-        && !tok.starts_with(b"<")
-        && is_field(h, i)
-        && !tok.iter().any(|b| matches!(b, b'[' | b'|' | b','))
-        && h.get(next..).is_some_and(|rest| !rest.is_empty())
+        && let Some((tok, next)) = hostname(h, i)
     {
         out.field("hostname", text(tok));
-        i = skip_spaces(h, next);
+        i = next;
     }
     Some(after_host(h, i, &mut Direct(out)))
 }
@@ -1423,22 +1428,18 @@ fn scan<'a>(h: &'a [u8], start: usize, stamp: Stamp, put: &mut Held<'a>) -> Scan
         } else {
             i = skip_spaces(h, end + usize::from(h.get(end) == Some(&b':')));
         }
+    } else {
+        i -= marker;
     }
     // A hostname follows a timestamp: without one, the first word is the
-    // message's. A comma is in no hostname, and `<` starts a level some
-    // relays write.
+    // message's.
     if end.is_some()
         && router.is_none()
         && origin.is_none()
-        && let Some((tok, next)) = token(h, i)
-        && (!tok.ends_with(b":") || ipv6_valid(tok))
-        && !tok.starts_with(b"<")
-        && is_field(h, i)
-        && !tok.iter().any(|b| matches!(b, b'[' | b'|' | b','))
-        && h.get(next..).is_some_and(|rest| !rest.is_empty())
+        && let Some((tok, next)) = hostname(h, i)
     {
         put.put(Slot::Hostname, tok);
-        i = skip_spaces(h, next);
+        i = next;
     }
     read.body = Some(after_host(h, i, put));
     read
@@ -1578,7 +1579,7 @@ impl Syslog {
         let mut body = skip_spaces(input, body.min(input.len()));
         // RFC 5424 6.4: a BOM marks the message as UTF-8 and isn't part of it.
         if input[body..].starts_with(crate::sub::core::UTF8_BOM) {
-            body += 3;
+            body = skip_spaces(input, body + 3);
         }
         // A NUL ends a frame on some TCP senders.
         let end = body + trim_end_by(&input[body..], b"\n\r\0").len();
@@ -1968,6 +1969,19 @@ mod tests {
             );
             assert_eq!(value, "v", "{line}");
         }
+        // jc's test line, whose second param has a name of 20,012 bytes.
+        let bytes = grippo_testkit::corpus::file_bytes(
+            "jc",
+            "tests/fixtures/generic/syslog-5424-long-sd.out",
+        );
+        let (_, line) = grippo_testkit::corpus::lines(&bytes).next().unwrap();
+        let line = std::str::from_utf8(line).unwrap();
+        let (_, sd) = line.split_once(r#"iut="3" "#).unwrap();
+        let (param, _) = sd.split_once('=').unwrap();
+        assert_eq!(param.len(), 20_012);
+        let (_, f) = parse(line);
+        let name = format!("structured_data.exampleSDID@32473.{param}");
+        assert_eq!(get(&f, &name), Some("Application"));
     }
 
     /// `value` written over `at` of `record`: the record after.
@@ -3424,9 +3438,24 @@ mod tests {
         };
         assert_eq!(&line[span], "1,2024/01/15 09:00:01,0072,TRAFFIC,end");
         assert_eq!(get(&f, "hostname"), None);
-        let line = "<14>Jan 15 09:00:01 <local0.info> 10.1.2.3 text";
-        let (_, f) = parse(line);
-        assert_eq!(get(&f, "hostname"), None);
+        for message in [
+            "<local0.info> 10.1.2.3 text",
+            r#"{"msg":"hello world"}"#,
+            r#"msg="hello world" n=1"#,
+        ] {
+            let line = format!("<14>Jan 15 09:00:01 {message}");
+            for parser in [Syslog::new(), Syslog::new().cisco(true)] {
+                let mut out = Fields::new();
+                let Ok(Parsed::Body { span, format }) = parser.parse(line.as_bytes(), &mut out)
+                else {
+                    panic!("{line}")
+                };
+                assert_eq!(&line[span], message);
+                let json = message.starts_with('{').then_some("ndjson");
+                assert_eq!(format, json, "{line}");
+                assert!(out.get("hostname").is_none(), "{line}");
+            }
+        }
     }
 
     #[test]
@@ -3500,6 +3529,41 @@ mod tests {
         assert_eq!(&line[span], "job done");
         assert_eq!(get(&f, "appname"), Some("cron"));
         assert_eq!(get(&f, "procid"), None);
+
+        // A message that opens with a dash isn't a nil structured data.
+        for (rest, message) in [("-42", "-42"), ("-", ""), ("-\n", ""), ("- -42", "-42")] {
+            let line = format!("<13>1 - h a 7 - {rest}");
+            let (p, f) = parse(&line);
+            let Ok(Parsed::Body { span, .. }) = p else {
+                panic!("{line:?}: {p:?}")
+            };
+            assert_eq!(&line[span], message, "{line:?}");
+            assert_eq!(get(&f, "procid"), Some("7"), "{line:?}");
+        }
+    }
+
+    /// An id is written with each of its params, so a long one over many of them stays in the
+    /// message, and a long one over a few reads as any other.
+    #[test]
+    fn a_structured_data_id_is_bounded_by_what_its_params_write() {
+        for (len, params, read) in [
+            (32, 4096, true),
+            (256, 4096, true),
+            (257, 4096, false),
+            (4096, 4096, false),
+            (4096, 200, true),
+        ] {
+            let elements = format!("[{}{}]", "x".repeat(len), r#" k="""#.repeat(params));
+            let line = format!("<13>1 - h a - - {elements} m");
+            let mut out = Fields::new();
+            let got = Syslog::new().parse(line.as_bytes(), &mut out);
+            let Ok(Parsed::Body { span, .. }) = got else {
+                panic!("{len}: {got:?}")
+            };
+            let named = out.iter().filter(|(n, _)| n.contains("xx")).count();
+            assert_eq!(named, if read { params } else { 0 }, "{len}");
+            assert_eq!(line[span].contains(&elements), !read, "{len}");
+        }
     }
 
     #[test]
@@ -3517,6 +3581,11 @@ mod tests {
             (
                 "<174>May 24 13:09:53 gw01 uvm[0]:  {\"login\":\"admin\"}",
                 "{\"login\":\"admin\"}",
+                Some("ndjson"),
+            ),
+            (
+                "<13>1 - h a - - - \u{FEFF}  {\"x\":1}",
+                "{\"x\":1}",
                 Some("ndjson"),
             ),
             (
@@ -3610,6 +3679,9 @@ mod tests {
                 "<13>last message repeated 5 times",
                 "last message repeated 5 times",
             ),
+            // The clock marker of a timestamp that isn't there.
+            ("<14>.NET started", ".NET started"),
+            ("<14>*Oct is not a time", "*Oct is not a time"),
         ] {
             let (p, f) = parse(line);
             let Ok(Parsed::Body { span, .. }) = p else {

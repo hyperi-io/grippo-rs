@@ -23,11 +23,14 @@
 )]
 
 use grippo_testkit::corpus;
+#[path = "common/answers.rs"]
+mod answers;
 #[path = "common/instr.rs"]
 mod instr;
 
 use std::process::ExitCode;
 
+use answers::Answers;
 use grippo::record::{Found, Reads, Record, Xml, XmlAt};
 use instr::{Arm, Iteration};
 
@@ -65,6 +68,41 @@ const HITS: [&[&str]; 4] = [
     &["Event", "System", "Channel"],
 ];
 
+/// What `find` reads for every path of `PATHS` and `HITS` in each event.
+const FOUND: u64 = 0xf6a0_c4ba_c0bf_ed0c;
+
+/// What a `find` of `path` gives, as text, which every other read here is held to.
+fn found_at(xml: Xml<'_>, path: &[&str]) -> Option<String> {
+    let at = xml.find(path).ok()?;
+    Some(xml.text(at).unwrap().into_owned())
+}
+
+/// Holds `find` itself to the frozen figure.
+fn held_finds() {
+    let mut answers = Answers::default();
+    for event in events() {
+        for path in PATHS.iter().chain(&HITS) {
+            answers.add(format!("{:?}", found_at(Xml::new(event), path)).as_bytes());
+        }
+    }
+    answers.held("find", FOUND);
+}
+
+/// Holds one read of each of `paths`, by slot, to `find`'s.
+fn held(
+    name: &str,
+    paths: &[&[&str]],
+    mut read: impl FnMut(Xml<'static>) -> Vec<(usize, Option<XmlAt>)>,
+) {
+    for event in events() {
+        let xml = Xml::new(event);
+        for (slot, at) in read(xml) {
+            let got = at.map(|at| xml.text(at).unwrap().into_owned());
+            assert_eq!(got, found_at(xml, paths[slot]), "{name}: {:?}", paths[slot]);
+        }
+    }
+}
+
 /// `paths`, read with one `find_all` where `batch` is set and with a `find`
 /// each where it isn't.
 fn arm(name: &'static str, paths: &'static [&'static [&'static str]], batch: bool) -> Arm {
@@ -75,6 +113,15 @@ fn arm(name: &'static str, paths: &'static [&'static [&'static str]], batch: boo
             builder.path(path);
         }
         let reads = builder.build();
+        held_finds();
+        if batch {
+            held(name, paths, |xml| {
+                let mut all = Vec::new();
+                xml.find_all(&reads, |slot, got| all.push((slot, got.ok())));
+                assert_eq!(all.len(), paths.len(), "{name}: paths read");
+                all
+            });
+        }
         Box::new(move |i: usize| {
             let xml = Xml::new(&recs[i % recs.len()]);
             let mut found = 0;
@@ -103,6 +150,11 @@ fn sparse(name: &'static str, n: usize) -> Arm {
         }
         let reads = builder.build();
         let mut frame: Vec<Found<XmlAt>> = vec![None; n];
+        held_finds();
+        held(name, &PATHS[..1], |xml| {
+            let mut frame = vec![None; n];
+            vec![(0, reads.stage(xml, &mut frame).at(first).ok())]
+        });
         Box::new(move |i: usize| {
             let xml = Xml::new(&recs[i % recs.len()]);
             let mut stage = reads.stage(xml, &mut frame);
@@ -119,6 +171,14 @@ fn fill(name: &'static str) -> Arm {
         let slots: Vec<_> = PATHS.iter().map(|path| builder.path(path)).collect();
         let reads = builder.build();
         let mut frame: Vec<Found<XmlAt>> = vec![None; PATHS.len()];
+        held_finds();
+        held(name, &PATHS, |xml| {
+            let mut frame = vec![None; PATHS.len()];
+            let mut stage = reads.stage(xml, &mut frame);
+            stage.fill();
+            let at = slots.iter().map(|&slot| stage.at(slot).ok());
+            at.enumerate().collect()
+        });
         Box::new(move |i: usize| {
             let xml = Xml::new(&recs[i % recs.len()]);
             let mut stage = reads.stage(xml, &mut frame);
@@ -135,6 +195,7 @@ fn fill(name: &'static str) -> Arm {
 fn find_one(name: &'static str) -> Arm {
     Arm::new(name, move || {
         let recs = events();
+        held_finds();
         Box::new(move |i: usize| {
             let xml = Xml::new(&recs[i % recs.len()]);
             u64::from(xml.find(PATHS[0]).is_ok())

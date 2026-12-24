@@ -26,7 +26,7 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 
 use super::ndjson::Ndjson;
-use crate::sub::core::space::json_space;
+use crate::sub::core::escape::{Spelling, push_quoted};
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, ParseError, Parsed, Parser, quoted_span};
 use crate::sub::signature::signature::Signature;
@@ -132,7 +132,7 @@ impl Parser for Gelf {
     ) -> Option<Range<usize>> {
         let text = std::str::from_utf8(value).ok()?;
         let span = quoted_span(input, &at, |b| b == b'"').unwrap_or(at);
-        serde_json::to_writer(&mut *out, text).ok()?;
+        push_quoted(out, text.as_bytes(), Spelling::Named);
         Some(span)
     }
 
@@ -141,8 +141,7 @@ impl Parser for Gelf {
         input: &'a [u8],
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Parsed, ParseError> {
-        let trail = input.iter().rev().take_while(|&&b| json_space(b)).count();
-        self.reader.read_dialect(&input[..input.len() - trail], out)
+        self.reader.read_dialect(input, out)
     }
 }
 

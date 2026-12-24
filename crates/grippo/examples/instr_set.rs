@@ -20,6 +20,7 @@
 //! - `hand`: what a developer writes: two sonic-rs reads and a std `HashMap`
 //!   lookup on each.
 //! - `many`: `hand` with both fields read in one sonic-rs `get_many` pass.
+//! - `short`: `hand` stopping at a dataset hit, as those rows come first.
 //! - `turn`: one sonic-rs read and a compare a row, in turn.
 //!
 //! Then five `has()` rules until the third holds, as a set (`first5`, `set5`)
@@ -27,7 +28,9 @@
 //! sonic-rs read and a compare (`eq/hand`) and the cel crate's interpreter
 //! (`eq/cel`). The one-field filters (`eq1`, `ne`, `has`, `starts`, `in`,
 //! `root`, `num`, `host`) each add the same `cel` arm, and `eq1` runs on
-//! every record above.
+//! every record above. `eq1/many` is `eq1/hand` through `get_many`, which builds
+//! no error for a missing path, and `cel-direct` reads each member straight to
+//! its cel value.
 //!
 //! And the cold arms, each a build from the catalogue's text and one lookup on the
 //! first record, as a short-lived job runs it: `cold-set-986` is `ProgramSet::compile`
@@ -231,6 +234,16 @@ fn set_arms(arms: &mut Vec<Arm>) {
                 id(min_of(probe(&got[0], &dataset), probe(&got[1], &source)))
             })
         }));
+        arms.push(Arm::new(format!("short/{name}"), move || -> Iteration {
+            let (dataset, source) = maps();
+            Box::new(move |_| {
+                let json = black_box(json);
+                let hit = |path: &[&str], map: &HashMap<String, usize>| {
+                    read(json, path).and_then(|v| v.as_str().and_then(|s| map.get(s).copied()))
+                };
+                id(hit(&DATASET, &dataset).or_else(|| hit(&["_source"], &source)))
+            })
+        }));
         arms.push(Arm::new(format!("turn/{name}"), move || -> Iteration {
             let rows = literals();
             Box::new(move |_| {
@@ -309,6 +322,11 @@ fn lowered(arms: &mut Vec<Arm>, name: String, text: &'static str, json: &'static
 
 /// A filter through the cel crate's interpreter as an arm.
 fn interpreted(arms: &mut Vec<Arm>, name: String, text: &'static str, json: &'static [u8]) {
+    let direct = name.replace("cel", "cel-direct");
+    arms.push(Arm::new(direct, move || -> Iteration {
+        let interp = Interp::new(text);
+        Box::new(move |_| u64::from(interp.matches_direct(black_box(json))))
+    }));
     arms.push(Arm::new(name, move || -> Iteration {
         let interp = Interp::new(text);
         Box::new(move |_| u64::from(interp.matches(black_box(json))))
@@ -334,6 +352,17 @@ fn one_arms(arms: &mut Vec<Arm>) {
                         read(black_box(json), &DATASET)
                             .is_some_and(|v| v.as_str() == Some("integration_0.events")),
                     )
+                })
+            },
+        ));
+        arms.push(Arm::new(
+            format!("eq1/many/{name}"),
+            move || -> Iteration {
+                let mut tree = sonic_rs::PointerTree::new();
+                tree.add_path(DATASET);
+                Box::new(move |_| {
+                    let got = sonic_rs::get_many(black_box(json), &tree);
+                    u64::from(got.is_ok_and(|got| got[0].as_str() == Some("integration_0.events")))
                 })
             },
         ));

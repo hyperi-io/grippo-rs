@@ -28,13 +28,16 @@ use std::ops::Range;
 use thiserror::Error;
 
 use crate::sub::core::Value;
+use crate::sub::core::escape::push_quoted_lossy;
+use crate::sub::core::space::json_space;
+use crate::sub::core::value::kind_of;
 use crate::sub::kernel::kernel::json::quote_str;
 
 use crate::sub::record::number::{Number, NumberReading, Whole, number_from_hint, whole};
 use crate::sub::record::parse::{FieldValue, Fields, Hint};
-use crate::sub::record::path::{after_key, below, first_key, keys};
+use crate::sub::record::path::{after_key, below, first_key, keys, needs_quotes};
 
-use super::{Kind, Miss, Node, Reads, Record, Walk, Wanted, json, number};
+use super::{Kind, Miss, Node, Reads, Record, Walk, Wanted, json};
 use tree::NameTree;
 
 /// How deep an object built from dotted names may nest before it's refused
@@ -96,7 +99,7 @@ impl<'a, 'v: 'a> Record<'a> for &'a Fields<'v> {
                 .unwrap_or_default();
             out(
                 i,
-                locate_in(self, named(self, group.iter().copied()), None, path).map(FieldsAt),
+                locate_in(self, || named(self, group.iter().copied()), None, path).map(FieldsAt),
             );
         }
         false
@@ -273,12 +276,10 @@ impl<'a, 'v: 'a> Walk<'a> for &'a Fields<'v> {
     }
 }
 
-/// Every field's name, in write order.
 fn names<'f>(fields: &'f Fields<'_>) -> impl Iterator<Item = &'f str> {
     fields.names()
 }
 
-/// The fields at `positions`, each with its name.
 fn named<'f>(
     fields: &'f Fields<'_>,
     positions: impl Iterator<Item = usize>,
@@ -286,12 +287,10 @@ fn named<'f>(
     positions.map(move |i| (i, name_at(fields, i)))
 }
 
-/// The name of field `i`, which is one of `fields`.
 fn name_at<'f>(fields: &'f Fields<'_>, i: usize) -> &'f str {
     fields.name_at(i).unwrap_or_default()
 }
 
-/// One field's value, as the read rules take it.
 #[derive(Clone, Copy)]
 struct Val<'f> {
     fields: &'f Fields<'f>,
@@ -301,7 +300,6 @@ struct Val<'f> {
 }
 
 impl<'f> Val<'f> {
-    /// The bytes as text.
     fn utf8(self) -> Result<&'f str, Miss> {
         match self.fields.text_at(self.i) {
             Some(Ok(text)) => Ok(text),
@@ -340,11 +338,14 @@ pub(super) fn root_keys(fields: &Fields<'_>, visit: &mut dyn FnMut(&str)) {
     }
 }
 
-/// Whether `raw` is the whole JSON value field `i` holds.
+/// Whether `raw`, a value inside field `i`, is all the JSON it holds: only
+/// white space is beside it.
 fn json_root(fields: &Fields<'_>, i: usize, raw: &str) -> bool {
-    value(fields, i)
-        .and_then(json_text)
-        .is_ok_and(|text| std::ptr::eq(text, raw))
+    let bytes = fields.bytes_at(i).unwrap_or_default();
+    json::span_in(bytes, raw).is_some_and(|span| {
+        let (before, after) = (&bytes[..span.start], &bytes[span.end..]);
+        before.iter().chain(after).all(|&b| json_space(b))
+    })
 }
 
 /// A `Hint::Json` field's text less the whitespace around its value, the
@@ -363,7 +364,6 @@ fn json_text_within(value: Val<'_>, outer: usize) -> Result<&str, Miss> {
     Ok(text.trim_matches(JSON_SPACE))
 }
 
-/// The bytes JSON reads as white space.
 const JSON_SPACE: [char; 4] = [' ', '\t', '\n', '\r'];
 
 /// Whether a `Hint::Json` field in `fields` isn't UTF-8 JSON.
@@ -383,7 +383,6 @@ enum Within<'p> {
 }
 
 impl Within<'_> {
-    /// How many fields it holds.
     const fn len(self, fields: &Fields<'_>) -> usize {
         match self {
             Self::All => fields.len(),
@@ -475,7 +474,7 @@ fn members<'a, F: FnMut(Node<'a, FieldsAt<'a>>)>(
             key_is_value: false,
             key_at: None,
         };
-        let group_names = named(fields, group.iter().copied());
+        let group_names = || named(fields, group.iter().copied());
         let exact: &'a str = match locate_in(fields, group_names, prefix, &[&**key])? {
             Place::One(i) => {
                 one(fields, i, depth, Some(key.clone()), seen, visit)?;
@@ -578,14 +577,19 @@ fn one<'a, F: FnMut(Node<'a, FieldsAt<'a>>)>(
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[doc(hidden)]
 pub enum Spot {
-    /// One field.
     One(usize),
     /// Every field written under the name at this position.
     Many(usize),
     /// Every field below the first `len` bytes of this field's name.
-    Object { witness: usize, len: usize },
+    Object {
+        witness: usize,
+        len: usize,
+    },
     /// A span of a `Hint::Json` field's bytes.
-    Inside { field: usize, span: Range<usize> },
+    Inside {
+        field: usize,
+        span: Range<usize>,
+    },
 }
 
 /// Where `at` sits, by position.
@@ -603,44 +607,57 @@ pub fn spot(fields: &Fields<'_>, at: FieldsAt<'_>) -> Result<Spot, Miss> {
     })
 }
 
+/// An edit inside a JSON field: the field, the span of its bytes and the new text.
+type Inside<T> = (usize, Range<usize>, T);
+
+/// The edits of each field, in order.
+pub(super) fn by_field<T>(edits: &mut [Inside<T>]) -> impl Iterator<Item = &[Inside<T>]> {
+    edits.sort_by_key(|(field, span, _)| (*field, span.start));
+    edits.chunk_by(|a, b| a.0 == b.0)
+}
+
+pub(super) fn splice_inside(bytes: &[u8], edits: &[Inside<Vec<u8>>]) -> Result<Vec<u8>, Miss> {
+    let mut out = Vec::with_capacity(bytes.len() + 16 * edits.len());
+    let texts = edits
+        .iter()
+        .map(|(_, span, text)| Some((span.clone(), text)));
+    json::splice(bytes, texts, &mut out, |out, text| {
+        out.extend_from_slice(text);
+    })?;
+    Ok(out)
+}
+
 /// Sets each value at a [`Spot`] to a string of the bytes given for it. A
 /// list or object becomes one field under its name. Spots come from one walk
 /// of these fields, none inside another.
 #[doc(hidden)]
-pub fn write_strings(fields: &mut Fields<'_>, mut edits: Vec<(Spot, Vec<u8>)>) -> Result<(), Miss> {
-    edits.sort_by_key(|(spot, _)| match spot {
-        Spot::Inside { field, span } => (*field, span.start),
-        _ => (usize::MAX, 0),
-    });
-    let mut k = 0;
-    while let Some((Spot::Inside { field, .. }, _)) = edits.get(k) {
-        let field = *field;
-        let bytes = fields.bytes_at(field).ok_or(Miss::Malformed)?;
-        let mut out = Vec::with_capacity(bytes.len());
-        let mut copied = 0;
-        while let Some((Spot::Inside { field: f, span }, masked)) = edits.get(k)
-            && *f == field
-        {
-            out.extend_from_slice(bytes.get(copied..span.start).ok_or(Miss::Malformed)?);
-            json::push_string(&mut out, masked);
-            copied = span.end;
-            k += 1;
-        }
-        out.extend_from_slice(bytes.get(copied..).ok_or(Miss::Malformed)?);
-        fields.set(field, &out, Hint::Json);
-    }
-    // A spot that can't land fails before any is written.
-    let mut gone = Vec::new();
-    for (spot, _) in &edits[k..] {
-        landing(fields, spot, &mut gone)?;
+pub fn write_strings(fields: &mut Fields<'_>, edits: Vec<(Spot, Vec<u8>)>) -> Result<(), Miss> {
+    // An edit that can't be written fails before any is.
+    let (mut insides, mut dropped) = (Vec::new(), Dropped::default());
+    let landed = edits
+        .into_iter()
+        .filter_map(|(spot, masked)| {
+            if let Spot::Inside { field, span } = spot {
+                let mut text = Vec::with_capacity(masked.len() + 2);
+                push_quoted_lossy(&mut text, &masked);
+                insides.push((field, span, text));
+                return None;
+            }
+            let place = landing(fields, &spot, &mut dropped);
+            Some(place.map(|(i, name)| (i, name.map(str::to_owned), masked)))
+        })
+        .collect::<Result<Vec<_>, Miss>>()?;
+    let written = by_field(&mut insides)
+        .map(|group| {
+            let bytes = fields.bytes_at(group[0].0).ok_or(Miss::Malformed)?;
+            Ok((group[0].0, splice_inside(bytes, group)?))
+        })
+        .collect::<Result<Vec<_>, Miss>>()?;
+    for (field, bytes) in written {
+        fields.set(field, &bytes, Hint::Json);
     }
     let mut names: Vec<Option<String>> = Vec::new();
-    for (spot, masked) in edits.drain(k..) {
-        let (i, name) = landing(fields, &spot, &mut gone)?;
-        let name = name.map(str::to_owned);
-        if i >= fields.len() {
-            return Err(Miss::Malformed);
-        }
+    for (i, name, masked) in landed {
         fields.set(i, &masked, Hint::Text);
         if name.is_some() {
             names.resize(fields.len(), None);
@@ -650,6 +667,7 @@ pub fn write_strings(fields: &mut Fields<'_>, mut edits: Vec<(Spot, Vec<u8>)>) -
     if !names.is_empty() {
         fields.rename_each(|i, _| names.get_mut(i).and_then(Option::take));
     }
+    let gone = dropped.gone;
     if gone.contains(&true) {
         let mut i = 0;
         fields.retain(|_, _| {
@@ -690,14 +708,15 @@ pub fn names_after<'f>(
     fields: &'f Fields<'_>,
     edits: &[(Spot, Vec<u8>)],
 ) -> Result<NamesAfter<'f>, Miss> {
-    let (mut gone, mut named) = (Vec::new(), Vec::new());
+    let (mut dropped, mut named) = (Dropped::default(), Vec::new());
     for (spot, _) in edits {
         if !matches!(spot, Spot::Inside { .. })
-            && let (i, Some(name)) = landing(fields, spot, &mut gone)?
+            && let (i, Some(name)) = landing(fields, spot, &mut dropped)?
         {
             named.push((i, name));
         }
     }
+    let gone = dropped.gone;
     if gone.is_empty() {
         return Ok(NamesAfter::Written(fields));
     }
@@ -713,44 +732,68 @@ pub fn names_after<'f>(
     ))
 }
 
+/// The fields that go when a list or object is replaced whole.
+#[derive(Default)]
+struct Dropped {
+    /// Whether each field goes, empty until one does.
+    gone: Vec<bool>,
+    /// Every field sorted by its name's keys, filled when first read, so a
+    /// name's fields are found with no scan of the record for each edit.
+    order: Vec<usize>,
+}
+
+impl Dropped {
+    /// The fields named `prefix` or below it.
+    fn held(&mut self, fields: &Fields<'_>, prefix: &str) -> &[usize] {
+        let of = |i: usize| keys(name_at(fields, i));
+        if self.order.is_empty() {
+            self.gone.resize(fields.len(), false);
+            self.order.extend(0..fields.len());
+            self.order.sort_by(|&a, &b| of(a).cmp(of(b)));
+        }
+        let from = self.order.partition_point(|&i| of(i).lt(keys(prefix)));
+        let rest = &self.order[from..];
+        let len = rest.partition_point(|&i| of(i).zip(keys(prefix)).all(|(a, b)| a == b));
+        &rest[..len]
+    }
+}
+
 /// Where a spot outside a `Hint::Json` field lands: the field written, with
 /// the name it takes when an object is replaced whole. A list or object
-/// replaced whole marks each field below it in `gone`, which stays empty
-/// until one is.
+/// replaced whole marks each field below it in `dropped`.
 fn landing<'f>(
     fields: &'f Fields<'_>,
     spot: &Spot,
-    gone: &mut Vec<bool>,
+    dropped: &mut Dropped,
 ) -> Result<(usize, Option<&'f str>), Miss> {
     Ok(match *spot {
-        Spot::One(i) => (i, None),
+        Spot::One(i) if i < fields.len() => (i, None),
         Spot::Many(first) => {
             let name = fields.name_at(first).ok_or(Miss::Malformed)?;
-            gone.resize(fields.len(), false);
-            for (i, n) in names(fields).enumerate() {
-                gone[i] |= i != first && same_name(n, name);
+            let mut same = dropped.held(fields, name).to_vec();
+            same.retain(|&i| i != first && same_name(name_at(fields, i), name));
+            for &i in &same {
+                dropped.gone[i] = true;
             }
             (first, None)
         }
         Spot::Object { witness, len } => {
             let prefix = prefix_of(fields, witness, len)?;
-            let mut members =
-                (0..fields.len()).filter(|&i| under(name_at(fields, i), Some(prefix)).is_some());
-            let first = members.next().ok_or(Miss::Malformed)?;
-            gone.resize(fields.len(), false);
-            for i in members {
-                gone[i] = true;
+            let mut members = dropped.held(fields, prefix).to_vec();
+            members.retain(|&i| under(name_at(fields, i), Some(prefix)).is_some());
+            let first = members.iter().copied().min().ok_or(Miss::Malformed)?;
+            members.retain(|&i| i != first);
+            for &i in &members {
+                dropped.gone[i] = true;
             }
             (first, Some(prefix))
         }
-        Spot::Inside { .. } => return Err(Miss::Malformed),
+        Spot::One(_) | Spot::Inside { .. } => return Err(Miss::Malformed),
     })
 }
 
-/// How a field's name stands to a path below the same prefix.
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 enum Relation {
-    /// Unrelated.
     None,
     /// The first key matches and nothing more.
     Root,
@@ -762,18 +805,12 @@ enum Relation {
     Into(usize),
 }
 
-/// Whether a path's first key is one a name spells plain, with no `.`, `[`,
-/// `]` or `"`, so [`relate_plain`] can read a name against it by its bytes.
-fn plain_key(key: &str) -> bool {
-    !key.is_empty() && !key.bytes().any(|b| matches!(b, b'.' | b'[' | b']' | b'"'))
-}
-
 /// [`relate`] for a plain first key and a name that doesn't open with `[`,
 /// whose first key is then its text up to a `.` or a quoted part. A name the
 /// bytes leave open is read by [`relate`].
 fn relate_plain<K: AsRef<str>>(rest: &str, first: &str, path: &[K]) -> Relation {
     let (name, key) = (rest.as_bytes(), first.as_bytes());
-    if name.first() != key.first() || name.get(..key.len()) != Some(key) {
+    if name.get(..key.len()) != Some(key) {
         return Relation::None;
     }
     match name.get(key.len()) {
@@ -833,11 +870,13 @@ fn under<'n>(name: &'n str, prefix: Option<&str>) -> Option<&'n str> {
     let Some(p) = prefix else {
         return Some(name);
     };
-    // An empty prefix is the one key `""` spelled plain, so a quoted part after it is that key.
-    let found = if p.is_empty() {
-        name.strip_prefix('.')
+    // A prefix that ends in an empty key spelled plain is followed by a `.`: a quoted part there
+    // is that key.
+    let rest = name.strip_prefix(p);
+    let found = if p.is_empty() || p.ends_with('.') {
+        rest.and_then(|rest| rest.strip_prefix('.'))
     } else {
-        name.strip_prefix(p).and_then(below)
+        rest.and_then(below)
     };
     match found {
         None if spelled_apart(name, p) => under_keys(name, p),
@@ -869,14 +908,14 @@ fn locate<'a, K: AsRef<str>>(
     prefix: Option<&str>,
     path: &[K],
 ) -> Result<Place<'a>, Miss> {
-    locate_in(fields, names(fields).enumerate(), prefix, path)
+    locate_in(fields, || names(fields).enumerate(), prefix, path)
 }
 
 /// [`locate`] among the fields at `positions`, each with its name, which hold
 /// every name that starts with the path's first key below `prefix`.
-fn locate_in<'a, 'n, K: AsRef<str>>(
+fn locate_in<'a, 'n, K: AsRef<str>, I: Iterator<Item = (usize, &'n str)>>(
     fields: &'a Fields<'_>,
-    positions: impl Iterator<Item = (usize, &'n str)>,
+    positions: impl Fn() -> I,
     prefix: Option<&str>,
     path: &[K],
 ) -> Result<Place<'a>, Miss> {
@@ -885,15 +924,20 @@ fn locate_in<'a, 'n, K: AsRef<str>>(
     }
     let mut exact: Option<(usize, bool)> = None;
     let mut below: Option<(usize, usize)> = None;
+    // The nearest field above that holds JSON, and whether one above doesn't.
     let mut into: Option<(usize, usize)> = None;
+    let mut blocked = false;
     let mut root = false;
     let first = path[0].as_ref();
-    let plain = plain_key(first);
-    for (i, name) in positions {
+    let plain = !needs_quotes(first);
+    for (i, name) in positions() {
         let Some(rest) = under(name, prefix) else {
             continue;
         };
         let relation = if plain && !rest.starts_with('[') {
+            if rest.as_bytes().first() != first.as_bytes().first() {
+                continue;
+            }
             relate_plain(rest, first, path)
         } else {
             relate(rest, path)
@@ -909,7 +953,9 @@ fn locate_in<'a, 'n, K: AsRef<str>>(
                 below.get_or_insert((i, name.len() - rest.len() + taken));
             }
             Relation::Into(keys) => {
-                if into.is_none_or(|(_, k)| keys < k) {
+                if fields.hint_at(i) != Some(Hint::Json) {
+                    blocked = true;
+                } else if into.is_none_or(|(_, nearest)| keys > nearest) {
                     into = Some((i, keys));
                 }
             }
@@ -923,17 +969,19 @@ fn locate_in<'a, 'n, K: AsRef<str>>(
     }
     if let Some((i, keys)) = into {
         let name = name_at(fields, i);
-        let value = value(fields, i)?;
-        let repeated = names(fields)
-            .filter(|n| same_name(n, name))
+        if positions()
+            .filter(|(_, n)| same_name(n, name))
             .nth(1)
-            .is_some();
-        if repeated || value.hint != Hint::Json {
+            .is_some()
+        {
             return Err(Miss::WrongParentType);
         }
-        return json::below(json_text(value)?, &path[keys..]).map(|raw| Place::Json(i, raw));
+        let text = json_text(value(fields, i)?)?;
+        return json::below(text, &path[keys..]).map(|raw| Place::Json(i, raw));
     }
-    Err(if prefix.is_none() && !root {
+    Err(if blocked {
+        Miss::WrongParentType
+    } else if prefix.is_none() && !root {
         Miss::MissingRoot
     } else {
         Miss::MissingField
@@ -957,7 +1005,6 @@ fn value<'f>(fields: &'f Fields<'_>, i: usize) -> Result<Val<'f>, Miss> {
     }
 }
 
-/// The first `len` bytes of the name at position `witness`.
 fn prefix_of<'f>(fields: &'f Fields<'_>, witness: usize, len: usize) -> Result<&'f str, Miss> {
     fields
         .name_at(witness)
@@ -984,15 +1031,10 @@ fn same_name(one: &str, other: &str) -> bool {
     one == other || (spelled_apart(one, other) && keys(one).eq(keys(other)))
 }
 
-/// Whether `name` has a part that may be quoted, so it can spell the same
-/// keys as a name that reads differently.
-fn quotable(name: &str) -> bool {
-    name.as_bytes().contains(&b'[')
-}
-
-/// Whether two different texts might name the same keys.
+/// Whether two different texts might name the same keys: one has a part that
+/// may be quoted.
 fn spelled_apart(one: &str, other: &str) -> bool {
-    quotable(one) || quotable(other)
+    one.as_bytes().contains(&b'[') || other.as_bytes().contains(&b'[')
 }
 
 /// What a field's bytes are under a hint other than `Json`: a number or a
@@ -1015,11 +1057,8 @@ fn hinted(value: Val<'_>) -> Kind {
 /// hint and at most a number's or a JSON value's first bytes.
 fn kind(value: Val<'_>) -> Result<Kind, Miss> {
     if value.hint == Hint::Json {
-        let first = value
-            .bytes
-            .iter()
-            .find(|b| !JSON_SPACE.contains(&char::from(**b)));
-        return json::kind_of(first);
+        let first = value.bytes.iter().copied().find(|&b| !json_space(b));
+        return first.and_then(kind_of).ok_or(Miss::Malformed);
     }
     Ok(hinted(value))
 }
@@ -1044,7 +1083,6 @@ fn read<'a>(
     }
 }
 
-/// A list's or an object's value, its JSON built with numbers under `reading`.
 fn container<'a>(
     fields: &Fields<'_>,
     place: Place<'_>,
@@ -1076,7 +1114,7 @@ fn scalar(value: Val<'_>, reading: NumberReading) -> Result<Option<Value<'_>>, M
             number_from_hint(value.bytes, value.hint).map_or_else(kept, Value::from)
         }
         // Cel, and a reading the core crate adds later.
-        (Hint::Int | Hint::Float, _) => number(text, reading).unwrap_or_else(|_| kept()),
+        (Hint::Int | Hint::Float, _) => reading.value(text).unwrap_or_else(kept),
         (Hint::Bool, _) => match text {
             "true" => Value::Bool(true),
             "false" => Value::Bool(false),
@@ -1086,7 +1124,6 @@ fn scalar(value: Val<'_>, reading: NumberReading) -> Result<Option<Value<'_>>, M
     }))
 }
 
-/// What [`write_json`] writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Form {
     /// A record's text: numbers read as cel, and the text need not be JSON
@@ -1114,7 +1151,7 @@ impl Form {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum FieldsJsonError {
-    /// Names or `Hint::Json` values nest more than 64 containers deep.
+    /// Names nest more than 64 containers deep.
     #[error("the record nests more than {max} containers deep", max = MAX_NESTING)]
     TooDeep,
     /// One key can't hold what the names ask of it. Either a name written
@@ -1146,7 +1183,6 @@ pub enum FieldsJsonError {
     Read(#[from] Miss),
 }
 
-/// The [`Miss`] a read of a record gives for what stopped a write.
 const fn miss(error: FieldsJsonError) -> Miss {
     match error {
         FieldsJsonError::Read(miss) => miss,
@@ -1270,7 +1306,6 @@ fn write_place(
 /// The key a value is written under when names sit below its name.
 const TEXT_KEY: &str = "#text";
 
-/// Appends a `,` where a member was written before, and counts this one.
 fn separate(written: &mut usize, out: &mut String) {
     if *written > 0 {
         out.push(',');
@@ -1380,14 +1415,13 @@ fn write_float(n: f64, out: &mut String) -> Result<(), FieldsJsonError> {
     Ok(())
 }
 
-/// Appends `s` as a JSON string.
 fn write_string(s: &str, out: &mut String) {
     quote_str(out, s);
 }
 
 #[cfg(test)]
 mod json_tests;
-mod stream;
+pub(crate) mod stream;
 #[cfg(test)]
 mod stream_tests;
 #[cfg(test)]

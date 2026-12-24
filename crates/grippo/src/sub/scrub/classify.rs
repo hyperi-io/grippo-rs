@@ -16,14 +16,17 @@ impl Classify for ScrubError {
     /// out or an allowlist the field rule doesn't take.
     fn class(&self) -> ErrorClass {
         match self {
-            Self::Config(_) | Self::CredentialTerm { .. } => ErrorClass::Malformed,
+            Self::Config(_) | Self::CredentialTerm { .. } | Self::Check(..) => {
+                ErrorClass::Malformed
+            }
             Self::Allowlist { class, .. } => *class,
             Self::TooManyPiiChecks { .. } => ErrorClass::Limit,
             Self::Builtin { source } => crate::sub::strmatch::regex_error_class(source.as_ref()),
             Self::UnknownRules { .. }
             | Self::UnknownRegion { .. }
+            | Self::Missing(_)
             | Self::LayersNotCompiled { .. } => ErrorClass::Missing,
-            Self::Skipped { .. } | Self::FieldRuleAllowlist => ErrorClass::Refused,
+            Self::Skipped { .. } | Self::FieldRuleAllowlist | Self::Taken(_) => ErrorClass::Refused,
             Self::Keywords(e) => e.class(),
         }
     }
@@ -99,6 +102,9 @@ mod tests {
                 ErrorClass::Malformed,
             ),
             (ScrubError::FieldRuleAllowlist, ErrorClass::Refused),
+            (ScrubError::Taken("x".into()), ErrorClass::Refused),
+            (ScrubError::Missing("x".into()), ErrorClass::Missing),
+            (ScrubError::Check("x".into(), ""), ErrorClass::Malformed),
             (
                 ScrubError::LayersNotCompiled {
                     asked: Layers::ALL,

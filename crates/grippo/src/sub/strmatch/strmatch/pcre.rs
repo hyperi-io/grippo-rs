@@ -16,14 +16,16 @@
 //! `fancy-regex`'s for what only backtracking reads. Anything outside the
 //! list is refused with the construct's name.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::LazyLock;
 
 use regex_syntax::hir::{Hir, HirKind, Look};
 
 use super::charset::{self, Set};
 use super::dialect::{
-    self, ATOMIC, BACKREFERENCE, JAVA_CATEGORIES, JAVA_SCRIPTS, LOOKAROUND, NEST_LIMIT, POSSESSIVE,
-    Read, TOO_DEEP, literal,
+    self, ATOMIC, BACKREFERENCE, Interval, JAVA_CATEGORIES, JAVA_SCRIPTS, LOOKAROUND, NEST_LIMIT,
+    POSSESSIVE, Read, TOO_DEEP, coded, digit_run, literal, word_name,
 };
 
 /// The most a PCRE2 interval's count may be.
@@ -415,14 +417,13 @@ enum Member {
     Char(char),
     /// A set, whole: a class escape, a property or a POSIX class.
     Set(Set),
-    /// Nothing, such as an `\E`.
-    None,
 }
 
 /// `pattern` in PCRE2's syntax rewritten to the regex crate's, a lookaround
-/// `^` taking a lone `\r` as a line end too when `crlf`.
-pub(super) fn syntax(pattern: &str, crlf: bool) -> Result<Read, &'static str> {
-    let (first, seen) = read(pattern, Asserts::default(), crlf)?;
+/// `^` taking a lone `\r` as a line end too when `crlf`. Its classes are in [`Read::sets`] when
+/// `sets`.
+pub(super) fn syntax(pattern: &str, crlf: bool, sets: bool) -> Result<Read, &'static str> {
+    let (first, seen) = read(pattern, Asserts::default(), crlf, sets)?;
     let fancy = first.backtrack.is_some();
     let caret = seen.caret && (fancy || caret_ends(&first.text));
     let looks = Asserts {
@@ -430,7 +431,7 @@ pub(super) fn syntax(pattern: &str, crlf: bool) -> Result<Read, &'static str> {
         caret,
     };
     let mut read = if looks.boundary || looks.caret {
-        read(pattern, looks, crlf)?.0
+        read(pattern, looks, crlf, sets)?.0
     } else {
         first
     };
@@ -443,7 +444,14 @@ pub(super) fn syntax(pattern: &str, crlf: bool) -> Result<Read, &'static str> {
 /// that is its own proxy and runs on the linear tiers is left to the
 /// engine's parse, marked in `read`.
 pub(super) fn check_empty_retry(read: &mut Read) -> Result<(), &'static str> {
-    let proxy = proxy_of(&read.text);
+    let proxy = proxy_with(
+        &read.text,
+        Some(JsProxy {
+            // A backreference may read text, which an empty one would hide.
+            backref: &|_| "(?:a|)",
+            body: &mut |_, _, _| "",
+        }),
+    );
     if read.backtrack.is_none() && proxy == read.text {
         read.empty_retry = true;
         return Ok(());
@@ -477,23 +485,20 @@ pub(super) fn proxy_of(text: &str) -> String {
 pub(super) struct JsProxy<'a> {
     /// The text for a backreference to the group it names, `1` or `k<name>`.
     pub(super) backref: &'a dyn Fn(&str) -> &'static str,
-    /// Gets the byte range of every lookaround body in the text, at any
-    /// depth.
-    pub(super) bodies: &'a mut Vec<std::ops::Range<usize>>,
+    /// Takes what opens each lookaround, whether it holds another and its body's own proxy,
+    /// innermost first, and returns what stands in the lookaround's place.
+    pub(super) body: &'a mut dyn FnMut(&str, bool, &str) -> &'static str,
 }
 
-/// [`proxy_of`], or with `js` each backreference written as its `backref`, each
-/// lookaround body's range kept, and a capture that may be unset after a
-/// lookaround holding one, so a check still sees that capture.
+/// [`proxy_of`], or with `js` each backreference written as its `backref` and
+/// each lookaround as what `body` returns for it.
 pub(super) fn proxy_with(text: &str, mut js: Option<JsProxy<'_>>) -> String {
     let b = text.as_bytes();
     let mut out = String::with_capacity(text.len());
-    let mut look: Vec<Option<(usize, bool)>> = Vec::new();
-    let mark_captures = |look: &mut Vec<Option<(usize, bool)>>| {
-        for (_, captures) in look.iter_mut().flatten() {
-            *captures = true;
-        }
-    };
+    // Each open group, and for a lookaround what opens it, its number and the output before it
+    // when `js` reads it apart.
+    let mut open: Vec<Option<(&str, usize, String)>> = Vec::new();
+    let mut looks = 0;
     let (mut i, mut after_quantifier) = (0, false);
     while i < b.len() {
         let was_quantifier = std::mem::take(&mut after_quantifier);
@@ -537,41 +542,40 @@ pub(super) fn proxy_with(text: &str, mut js: Option<JsProxy<'_>>) -> String {
                     .iter()
                     .find(|p| rest.starts_with(**p));
                 if let Some(p) = lookaround {
-                    out.push_str("(?:");
                     i += p.len();
-                    look.push(Some((i, false)));
+                    let before = if js.is_some() {
+                        std::mem::take(&mut out)
+                    } else {
+                        out.push_str("(?:");
+                        String::new()
+                    };
+                    looks += 1;
+                    open.push(Some((p, looks, before)));
                 } else if rest.starts_with("(?>") {
                     out.push_str("(?:");
-                    look.push(None);
+                    open.push(None);
                     i += 3;
                 } else if rest.starts_with("(?") {
                     let end = rest.find([')', ':', '>']).map_or(rest.len(), |n| n + 1);
                     out.push_str(&rest[..end]);
                     if !rest[..end].ends_with(')') {
-                        look.push(None);
-                    }
-                    if rest.starts_with("(?<") || rest.starts_with("(?P<") {
-                        mark_captures(&mut look);
+                        open.push(None);
                     }
                     i += end;
                 } else {
                     out.push('(');
-                    mark_captures(&mut look);
-                    look.push(None);
+                    open.push(None);
                     i += 1;
                 }
             }
             b')' => {
-                if let Some((start, captures)) = look.pop().flatten() {
-                    out.push_str("){0}");
-                    if let Some(js) = js.as_mut() {
-                        js.bodies.push(start..i);
-                        if captures {
-                            out.push_str("(?:()|)");
-                        }
+                match (open.pop().flatten(), js.as_mut()) {
+                    (Some((opener, number, before)), Some(js)) => {
+                        let body = std::mem::replace(&mut out, before);
+                        out.push_str((js.body)(opener, number != looks, &body));
                     }
-                } else {
-                    out.push(')');
+                    (Some(_), None) => out.push_str("){0}"),
+                    (None, _) => out.push(')'),
                 }
                 i += 1;
             }
@@ -618,7 +622,15 @@ fn caret_ends(text: &str) -> bool {
         match hir.kind() {
             HirKind::Look(look) => *look == Look::StartLF,
             HirKind::Concat(parts) => {
-                (0..parts.len()).any(|i| ends(&parts[i]) && parts[i + 1..].iter().all(empty))
+                for part in parts.iter().rev() {
+                    if ends(part) {
+                        return true;
+                    }
+                    if !empty(part) {
+                        return false;
+                    }
+                }
+                false
             }
             HirKind::Alternation(branches) => branches.iter().any(ends),
             HirKind::Repetition(r) => r.max != Some(0) && ends(&r.sub),
@@ -635,7 +647,12 @@ fn caret_ends(text: &str) -> bool {
 
 /// `pattern` read once, writing `looks` as lookaround, and the assertions it
 /// has.
-fn read(pattern: &str, looks: Asserts, crlf: bool) -> Result<(Read, Asserts), &'static str> {
+fn read(
+    pattern: &str,
+    looks: Asserts,
+    crlf: bool,
+    sets: bool,
+) -> Result<(Read, Asserts), &'static str> {
     let mut p = Pcre {
         toks: Vec::new(),
         repeats: Vec::new(),
@@ -648,8 +665,11 @@ fn read(pattern: &str, looks: Asserts, crlf: bool) -> Result<(Read, Asserts), &'
         flags: Flags::default(),
         open: Vec::new(),
         closed: Vec::new(),
-        names: Vec::new(),
+        names: HashMap::new(),
+        properties: HashMap::new(),
+        quote_end: 0,
         backtrack: None,
+        sets: sets.then(Vec::new),
     };
     p.sequence()?;
     if !p.open.is_empty() {
@@ -661,6 +681,7 @@ fn read(pattern: &str, looks: Asserts, crlf: bool) -> Result<(Read, Asserts), &'
             text: p.out,
             backtrack: p.backtrack,
             empty_retry: false,
+            sets: p.sets.unwrap_or_default(),
         },
         p.seen,
     ))
@@ -684,9 +705,15 @@ struct Pcre<'p> {
     open: Vec<Open>,
     /// For each capture group opened, whether it has closed.
     closed: Vec<bool>,
-    /// A name and its group's number, for each named group opened.
-    names: Vec<(&'p str, usize)>,
+    /// The number of each named group opened, by name.
+    names: HashMap<&'p str, usize>,
+    /// The set of each property escape read, and whether the i flag was on.
+    properties: HashMap<(&'p str, bool), Set>,
+    /// Where the last `\Q` read in a class ends.
+    quote_end: usize,
     backtrack: Option<&'static str>,
+    /// The classes read, where they aren't written out.
+    sets: Option<Vec<Set>>,
 }
 
 impl<'p> Pcre<'p> {
@@ -704,12 +731,8 @@ impl<'p> Pcre<'p> {
     }
 
     /// Write `set` so no `(?i)` around it folds it again.
-    fn push_set(&mut self, set: &Set) {
-        if self.flags.i {
-            self.out.push_str(&charset::render_exact(set));
-        } else {
-            self.out.push_str(&charset::render(set));
-        }
+    fn push_set(&mut self, set: Set) {
+        charset::write_set(&mut self.out, &mut self.sets, set, self.flags.i);
     }
 
     fn need_backtracking(&mut self, why: &'static str) {
@@ -1110,56 +1133,25 @@ impl<'p> Pcre<'p> {
     /// Read `{n}`, `{n,}` or `{n,m}` and its suffix. `None` when the `{`
     /// opens no interval, which PCRE2 reads as the brace.
     fn interval(&mut self) -> Result<Option<Count>, &'static str> {
-        let rest = self.rest().as_bytes();
-        let digits = |from: usize| {
-            rest[from..]
-                .iter()
-                .take_while(|d| d.is_ascii_digit())
-                .count()
+        let rest = self.rest();
+        let Some(read) = Interval::read(rest.as_bytes(), true) else {
+            return Ok(None);
         };
-        let low = digits(1);
-        let mut end = 1 + low;
-        let mut high = None;
-        if rest.get(end) == Some(&b',') {
-            let n = digits(end + 1);
-            high = Some(&rest[end + 1..end + 1 + n]);
-            end += 1 + n;
-        }
-        if rest.get(end) != Some(&b'}') || (low == 0 && high.is_none_or(<[u8]>::is_empty)) {
-            if rest
-                .get(1)
-                .is_some_and(|b| matches!(b, b' ' | b'\t' | b','))
-            {
-                return Err(
-                    "a { followed by a space or a comma that PCRE2 reads as an interval \
-                            in some versions and as the brace in others: write \\{ for the \
-                            brace, or {n,m} with no spaces",
-                );
-            }
+        let (n, m) = read.counts();
+        if (n, m) == (0, None) && read.low.is_empty() {
             return Ok(None);
         }
-        if low == 0 {
+        if read.low.is_empty() || rest[1..read.end].contains([' ', '\t']) {
             return Err(
-                "an interval with no lower count, {,m}, which PCRE2 reads as an \
-                        interval from version 10.43 and as text before: write {0,m}",
+                "an interval with no lower count or with a space, {,m} or {n }, which PCRE2 reads \
+                        as an interval from version 10.43 and as text before: write {0,m} or {n}",
             );
         }
-        let number = |bytes: &[u8]| -> u32 {
-            std::str::from_utf8(bytes)
-                .ok()
-                .and_then(|t| t.parse().ok())
-                .unwrap_or(u32::MAX)
-        };
-        let (n, m) = (
-            number(&rest[1..=low]),
-            high.filter(|h| !h.is_empty()).map(number),
-        );
         if n > INTERVAL_MAX || m.is_some_and(|m| m > INTERVAL_MAX || m < n) {
             return Err("an interval count past 65535, or an upper count under the lower");
         }
-        let max = if high.is_some() { m } else { Some(n) };
-        let interval = &self.rest()[..=end];
-        self.push(interval, end + 1);
+        let max = if read.high.is_some() { m } else { Some(n) };
+        self.push(&rest[..=read.end], read.end + 1);
         let (lazy, possessive) = self.suffix();
         Ok(Some(Count {
             min: n,
@@ -1252,11 +1244,11 @@ impl<'p> Pcre<'p> {
     fn named(&mut self, skip: usize, quoted: bool) -> Result<Option<bool>, &'static str> {
         let close = if quoted { '\'' } else { '>' };
         let (name, width) = group_name(&self.rest()[skip..], close)?;
-        if self.names.iter().any(|(n, _)| *n == name) {
+        if self.names.contains_key(name) {
             return Err("a group name used twice, which PCRE2 allows only under (?J)");
         }
         let number = self.capture();
-        self.names.push((name, number));
+        self.names.insert(name, number);
         let tok = self.open_tok(Kind::Plain);
         self.open.push(Open {
             outer: self.flags,
@@ -1340,9 +1332,6 @@ impl<'p> Pcre<'p> {
             self.at += width;
             return Ok(Some(false));
         }
-        if self.open.len() >= NEST_LIMIT {
-            return Err(TOO_DEEP);
-        }
         let outer = self.flags;
         text.push(':');
         if regex_on.is_empty() && regex_off.is_empty() {
@@ -1399,8 +1388,7 @@ impl<'p> Pcre<'p> {
             }
             b'd' | b'D' | b'w' | b'W' | b's' | b'S' | b'h' | b'H' | b'v' | b'V' => {
                 self.item(Op::Type(type_index(letter)));
-                let set = space_set(letter);
-                self.push_set(&set);
+                self.push_set(space_set(letter));
                 self.at += 2;
             }
             b'N' if self.byte(2) == Some(b'{') => {
@@ -1418,7 +1406,7 @@ impl<'p> Pcre<'p> {
             b'p' | b'P' => {
                 self.item(Op::Other);
                 let set = self.property()?;
-                self.push_set(&set);
+                self.push_set(set);
             }
             b'1'..=b'9' => self.backreference()?,
             b'k' => self.k_backreference()?,
@@ -1508,9 +1496,16 @@ impl<'p> Pcre<'p> {
             "Lu" | "Ll" | "Lt" if self.flags.i => "L&",
             _ => name,
         };
-        let set = property_set(name)?;
+        let key = (&self.rest()[..width], self.flags.i);
         self.at += width;
-        Ok(if negated { charset::negated(set) } else { set })
+        Ok(match self.properties.entry(key) {
+            Entry::Occupied(known) => known.get().clone(),
+            Entry::Vacant(new) => {
+                let set = property_set(name)?;
+                new.insert(if negated { charset::negated(set) } else { set })
+                    .clone()
+            }
+        })
     }
 
     /// Read `\1` to `\9`.
@@ -1548,12 +1543,7 @@ impl<'p> Pcre<'p> {
         if self.flags.i {
             return Err(CASELESS_BACKREFERENCE);
         }
-        let known = self
-            .names
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, number)| *number);
-        if !known.is_some_and(|n| self.closed[n - 1]) {
+        if !self.names.get(name).is_some_and(|n| self.closed[n - 1]) {
             return Err("a backreference to a name no closed group has");
         }
         self.need_backtracking(BACKREFERENCE);
@@ -1583,10 +1573,15 @@ impl<'p> Pcre<'p> {
                         read",
             );
         }
-        let (inner, width) = group_name_loose(&self.rest()[3..])?;
-        let width = 3 + width;
+        let rest = &self.rest()[3..];
+        let close = rest.find('}').ok_or("a \\g{ with no }")?;
+        let (inner, width) = (&rest[..close], 3 + close + 1);
         if let Some(relative) = inner.strip_prefix('-') {
-            let back: usize = relative.parse().map_err(|_| "a \\g{-n} with no number")?;
+            // `parse` takes a leading `+`, which PCRE2 rejects here.
+            let back = Some(relative).filter(|n| !n.starts_with('+'));
+            let back: usize = back
+                .and_then(|n| n.parse().ok())
+                .ok_or("a \\g{-n} with no number")?;
             let number = (self.closed.len() + 1)
                 .checked_sub(back)
                 .filter(|n| back > 0 && *n > 0)
@@ -1627,9 +1622,17 @@ impl<'p> Pcre<'p> {
                 return Ok(false);
             }
         }
-        let start = self.at;
+        if posix_end(self.rest()).is_some() {
+            return Err(if self.byte(1) == Some(b':') {
+                "a POSIX class name outside a class, [:name:], which PCRE2 rejects: \
+                        write [[:name:]]"
+            } else {
+                COLLATING
+            });
+        }
         self.at += 1;
-        let negated = self.byte(0) == Some(b'^');
+        self.skip_quotes();
+        let negated = !self.quoted() && self.byte(0) == Some(b'^');
         if negated {
             self.at += 1;
         }
@@ -1638,24 +1641,25 @@ impl<'p> Pcre<'p> {
         let mut first = true;
         let mut after_set = false;
         loop {
+            self.skip_quotes();
             let Some(c) = self.rest().chars().next() else {
                 return Err("a [ with no ] to close it");
             };
-            if c == ']' && !first {
+            if !first && self.at_bracket() {
                 self.at += 1;
                 break;
             }
             first = false;
+            let hyphen = c == '-' && !self.quoted();
             let member = self.member(c)?;
-            let hyphen = c == '-';
+            self.skip_quotes();
             match member {
-                Member::None => {}
                 Member::Set(set) => {
                     exact.union(&set);
                     after_set = true;
                     continue;
                 }
-                Member::Char(_) if hyphen && after_set && self.byte(0) != Some(b']') => {
+                Member::Char(_) if hyphen && after_set && !self.at_bracket() => {
                     return Err("a - after a class such as \\d or [:alpha:], which PCRE2 \
                                 rejects as an invalid range: escape it as \\-");
                 }
@@ -1666,14 +1670,7 @@ impl<'p> Pcre<'p> {
             }
             after_set = false;
         }
-        let mut literal_part = charset::from_ranges(&literal_ranges);
-        let body = &self.src[start..self.at];
-        if body.starts_with("[:") && body.ends_with(":]") && body.len() > 4 {
-            return Err(
-                "a POSIX class name outside a class, [:name:], which PCRE2 rejects: \
-                        write [[:name:]]",
-            );
-        }
+        let mut literal_part = charset::set(&literal_ranges);
         let single = match literal_part.ranges() {
             [only] if only.start() == only.end() && exact.ranges().is_empty() && !negated => {
                 Some(only.start())
@@ -1699,24 +1696,52 @@ impl<'p> Pcre<'p> {
             }
             None => self.item(Op::Other),
         }
-        self.push_set(&set);
+        self.push_set(set);
         Ok(true)
+    }
+
+    /// Whether the reader is inside a class's `\Q...\E`.
+    const fn quoted(&self) -> bool {
+        self.at < self.quote_end
+    }
+
+    /// Whether the class closes at the reader.
+    fn at_bracket(&self) -> bool {
+        !self.quoted() && self.byte(0) == Some(b']')
+    }
+
+    /// Go past each `\Q` and `\E` at the reader, which PCRE2 reads a class as if without.
+    fn skip_quotes(&mut self) {
+        while !self.quoted() {
+            if let Some(text) = self.rest().strip_prefix("\\Q") {
+                self.at += 2;
+                self.quote_end = self.at + text.find("\\E").unwrap_or(text.len());
+            } else if self.rest().starts_with("\\E") {
+                self.at += 2;
+            } else {
+                break;
+            }
+        }
     }
 
     /// The end of the range `a` starts when a `-` and a character follow,
     /// else `a` itself, which then stands for one character.
     fn range_end(&mut self, a: char) -> Result<char, &'static str> {
-        if self.byte(0) != Some(b'-') || self.byte(1) == Some(b']') || self.byte(1).is_none() {
+        if self.quoted() || self.byte(0) != Some(b'-') {
             return Ok(a);
         }
+        let hyphen = self.at;
         self.at += 1;
-        let Some(c) = self.rest().chars().next() else {
-            return Err("a [ with no ] to close it");
+        self.skip_quotes();
+        let next = self.rest().chars().next();
+        let Some(c) = next.filter(|_| !self.at_bracket()) else {
+            (self.at, self.quote_end) = (hyphen, hyphen);
+            return Ok(a);
         };
         match self.member(c)? {
             Member::Char(z) if z >= a => Ok(z),
             Member::Char(_) => Err("a class range whose end comes before its start"),
-            Member::Set(_) | Member::None => Err("a range whose end is a class such as \\d or \
+            Member::Set(_) => Err("a range whose end is a class such as \\d or \
                                                    [:alpha:], which PCRE2 rejects"),
         }
     }
@@ -1724,8 +1749,8 @@ impl<'p> Pcre<'p> {
     /// Read one class member starting with `c` at the reader.
     fn member(&mut self, c: char) -> Result<Member, &'static str> {
         match c {
-            '[' => self.posix_class(),
-            '\\' => self.class_escape(),
+            '[' if !self.quoted() => self.posix_class(),
+            '\\' if !self.quoted() => self.class_escape(),
             _ => {
                 self.at += c.len_utf8();
                 Ok(Member::Char(c))
@@ -1735,31 +1760,17 @@ impl<'p> Pcre<'p> {
 
     /// Read `[:name:]` or `[:^name:]` at a `[` in a class, or the bracket.
     fn posix_class(&mut self) -> Result<Member, &'static str> {
-        match self.byte(1) {
-            Some(b'.' | b'=') => {
-                return Err(
-                    "a POSIX collating element or equivalence class, [.x.] or [=x=], \
-                            which PCRE2 rejects",
-                );
-            }
-            Some(b':') => {}
-            _ => {
-                self.at += 1;
-                return Ok(Member::Char('['));
-            }
-        }
-        let rest = &self.rest()[2..];
-        let Some(close) = rest.find(":]") else {
+        let Some(close) = posix_end(self.rest()) else {
             self.at += 1;
             return Ok(Member::Char('['));
         };
+        if self.byte(1) != Some(b':') {
+            return Err(COLLATING);
+        }
+        let rest = &self.rest()[2..];
         let (negated, name) = rest[..close]
             .strip_prefix('^')
             .map_or_else(|| (false, &rest[..close]), |name| (true, name));
-        if !name.bytes().all(|b| b.is_ascii_alphabetic()) {
-            self.at += 1;
-            return Ok(Member::Char('['));
-        }
         let name = if self.flags.i && matches!(name, "upper" | "lower") {
             "alpha"
         } else {
@@ -1783,24 +1794,6 @@ impl<'p> Pcre<'p> {
             return Err("a pattern can't end in a backslash");
         };
         match letter {
-            b'Q' => {
-                let text = &self.src[self.at + 2..];
-                let end = text.find("\\E").unwrap_or(text.len());
-                let mut set = Set::empty();
-                for c in text[..end].chars() {
-                    set.union(&charset::single(c));
-                }
-                self.at += 2 + end + if end < text.len() { 2 } else { 0 };
-                return Ok(if text[..end].is_empty() {
-                    Member::None
-                } else {
-                    Member::Set(set)
-                });
-            }
-            b'E' => {
-                self.at += 2;
-                return Ok(Member::None);
-            }
             b'b' => {
                 self.at += 2;
                 return Ok(Member::Char('\u{8}'));
@@ -1829,15 +1822,33 @@ impl<'p> Pcre<'p> {
     /// `\1` to `\377` in a class, each an octal character of up to three
     /// digits.
     fn class_octal(&mut self) -> Result<Member, &'static str> {
-        let digits = self.rest().as_bytes()[1..]
-            .iter()
-            .take(3)
-            .take_while(|d| (b'0'..=b'7').contains(*d))
-            .count();
-        let value = u32::from_str_radix(&self.rest()[1..=digits], 8).unwrap_or(0);
-        let c = char::from_u32(value).ok_or("an octal escape that names no character")?;
-        self.at += 1 + digits;
+        let run = digit_run(&self.rest().as_bytes()[1..], 8, 3);
+        let c = coded(run, 8).ok_or("an octal escape that names no character")?;
+        self.at += 1 + run.len();
         Ok(Member::Char(c))
+    }
+}
+
+/// Why PCRE2 rejects `[.x.]` and `[=x=]`, in a class or out.
+const COLLATING: &str = "a POSIX collating element or equivalence class, [.x.] or [=x=], \
+     which PCRE2 rejects";
+
+/// How long the name is in the POSIX `[:name:]`, `[.name.]` or `[=name=]` that
+/// `text` starts with. As `check_posix_syntax` in PCRE2's `src/pcre2_compile.c`
+/// does, it looks no further than a `]` or the next `[` and mark.
+pub(crate) fn posix_end(text: &str) -> Option<usize> {
+    let [b'[', mark @ (b':' | b'.' | b'='), name @ ..] = text.as_bytes() else {
+        return None;
+    };
+    let mut i = 0;
+    loop {
+        i += match name.get(i..i + 2)? {
+            [a, b']'] if a == mark => return Some(i),
+            [b'[', b] if b == mark => return None,
+            [b']', _] => return None,
+            br"\\" | br"\]" => 2,
+            _ => 1,
+        };
     }
 }
 
@@ -1864,28 +1875,12 @@ fn space_set(letter: u8) -> Set {
 /// A group name closed by `close` at the start of `text`, and how many bytes
 /// it and the closing character take.
 fn group_name(text: &str, close: char) -> Result<(&str, usize), &'static str> {
-    let len = text
-        .bytes()
-        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-        .count();
-    let name = &text[..len];
-    if name.is_empty()
-        || name.len() > 32
-        || name.as_bytes()[0].is_ascii_digit()
-        || !text[len..].starts_with(close)
-    {
-        return Err(
-            "a PCRE2 group name is ASCII letters, digits and _, not starting with a \
-                    digit, up to 32 long, and closed by its bracket",
-        );
-    }
-    Ok((name, len + 1))
-}
-
-/// The text of a `\g{...}`, a number, a relative number or a name.
-fn group_name_loose(text: &str) -> Result<(&str, usize), &'static str> {
-    let close = text.find('}').ok_or("a \\g{ with no }")?;
-    Ok((&text[..close], close + 1))
+    let name = word_name(text, close).filter(|name| name.len() <= 32);
+    let name = name.ok_or(
+        "a PCRE2 group name is ASCII letters, digits and _, not starting with a digit, up to 32 \
+         long, and closed by its bracket",
+    )?;
+    Ok((name, name.len() + 1))
 }
 
 /// The set for a PCRE2 property name, from the allowlist.
@@ -1926,7 +1921,10 @@ fn escaped_char(text: &str) -> Result<Option<(char, usize)>, &'static str> {
         b'e' => '\u{1b}',
         b'x' => return hex_escape(text).map(Some),
         b'o' => return braced_octal(text).map(Some),
-        b'0' => return Ok(Some(octal_zero(b))),
+        b'0' => {
+            let run = digit_run(&b[1..], 8, 3);
+            return Ok(Some((coded(run, 8).unwrap_or_default(), 1 + run.len())));
+        }
         b'c' => {
             return match b.get(2) {
                 Some(&x) if (0x20..0x7F).contains(&x) => {
@@ -1949,54 +1947,25 @@ fn escaped_char(text: &str) -> Result<Option<(char, usize)>, &'static str> {
 
 /// `\xhh` with one or two hex digits, or `\x{h...h}`.
 fn hex_escape(text: &str) -> Result<(char, usize), &'static str> {
-    let b = text.as_bytes();
-    let (digits, width) = if b.get(2) == Some(&b'{') {
-        let close = text[3..].find('}').ok_or("a \\x{ with no }")?;
-        (&text[3..3 + close], 4 + close)
+    let (digits, width) = if let Some(rest) = text[2..].strip_prefix('{') {
+        let (digits, _) = rest.split_once('}').ok_or("a \\x{ with no }")?;
+        (digits.as_bytes(), 4 + digits.len())
     } else {
-        let n = b[2..]
-            .iter()
-            .take(2)
-            .take_while(|d| d.is_ascii_hexdigit())
-            .count();
-        (&text[2..2 + n], 2 + n)
+        let run = digit_run(&text.as_bytes()[2..], 16, 2);
+        (run, 2 + run.len())
     };
-    let valid = !digits.is_empty() && digits.bytes().all(|d| d.is_ascii_hexdigit());
-    let c = valid
-        .then(|| u32::from_str_radix(digits, 16).ok())
-        .flatten()
-        .and_then(char::from_u32)
-        .ok_or("PCRE2's \\x needs hex digits naming a character")?;
+    let c = coded(digits, 16).ok_or("PCRE2's \\x needs hex digits naming a character")?;
     Ok((c, width))
 }
 
 /// `\o{o...o}`.
 fn braced_octal(text: &str) -> Result<(char, usize), &'static str> {
-    if text.as_bytes().get(2) != Some(&b'{') {
-        return Err("PCRE2's \\o needs braces, \\o{...}");
-    }
-    let close = text[3..].find('}').ok_or("an \\o{ with no }")?;
-    let digits = &text[3..3 + close];
-    let valid = !digits.is_empty() && digits.bytes().all(|d| (b'0'..=b'7').contains(&d));
-    let c = valid
-        .then(|| u32::from_str_radix(digits, 8).ok())
-        .flatten()
-        .and_then(char::from_u32)
-        .ok_or("PCRE2's \\o needs octal digits naming a character")?;
-    Ok((c, 4 + close))
-}
-
-/// `\0`, `\0n` or `\0nn`: a character by octal code.
-fn octal_zero(b: &[u8]) -> (char, usize) {
-    let octal = |at: usize| b.get(at).filter(|d| (b'0'..=b'7').contains(*d)).copied();
-    let mut value = 0_u32;
-    let mut len = 0;
-    for at in [2, 3] {
-        let Some(d) = octal(at) else { break };
-        value = value * 8 + u32::from(d - b'0');
-        len += 1;
-    }
-    (char::from_u32(value).unwrap_or_default(), 2 + len)
+    let rest = text[2..].strip_prefix('{');
+    let rest = rest.ok_or("PCRE2's \\o needs braces, \\o{...}")?;
+    let (digits, _) = rest.split_once('}').ok_or("an \\o{ with no }")?;
+    let c = coded(digits.as_bytes(), 8);
+    let c = c.ok_or("PCRE2's \\o needs octal digits naming a character")?;
+    Ok((c, 4 + digits.len()))
 }
 
 #[cfg(test)]
