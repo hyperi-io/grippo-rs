@@ -570,8 +570,8 @@ def python_read(text: str) -> tuple[list[str], set[str], int]:
 
 JS_NEXT = re.compile(r"//|/\*|[\"'`/{}]")
 JS_STRING = {
-    '"': re.compile(r'"((?:[^"\\\n]|\\.|\\\r?\n)*)"', re.DOTALL),
-    "'": re.compile(r"'((?:[^'\\\n]|\\.|\\\r?\n)*)'", re.DOTALL),
+    '"': re.compile(r'"((?:[^"\\\n]|\\(?:\r\n|.))*)"', re.DOTALL),
+    "'": re.compile(r"'((?:[^'\\\n]|\\(?:\r\n|.))*)'", re.DOTALL),
 }
 JS_TEMPLATE = re.compile(r"(?:[^`\\$]|\\.|\$(?!\{))*", re.DOTALL)
 JS_REGEX = re.compile(

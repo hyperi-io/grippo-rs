@@ -104,7 +104,18 @@ def test_reader_takes_literals_and_leaves_the_rest(
 @pytest.mark.parametrize("lang", regex_jobs.LANGS)
 @pytest.mark.parametrize(
     "text",
-    ["", "\x00", '"never closed', "/* never closed", "`${", "def f(:", 'r#"', "}}}"],
+    [
+        "",
+        "\x00",
+        '"never closed',
+        '"' + "\\\n" * 40,
+        "'" + "\\\n" * 40,
+        "/* never closed",
+        "`${",
+        "def f(:",
+        'r#"',
+        "}}}",
+    ],
 )
 def test_reader_survives_broken_source(lang: str, text: str) -> None:
     patterns, _, _ = regex_jobs.READERS[lang](text)
