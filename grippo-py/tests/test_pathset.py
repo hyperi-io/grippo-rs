@@ -1254,4 +1254,8 @@ def test_a_dict_that_changes_size_as_it_is_read_raises_as_python_does() -> None:
     finally:
         done.set()
         thread.join()
-    assert raised <= {"dictionary changed size during iteration"}
+    # A free-threaded Python has a second message for the same change.
+    assert raised <= {
+        "dictionary changed size during iteration",
+        "dictionary keys changed during iteration",
+    }
