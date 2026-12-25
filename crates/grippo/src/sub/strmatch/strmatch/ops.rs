@@ -1490,13 +1490,13 @@ impl Iterator for CapturesIter<'_, '_> {
 
     /// On the Regex tier, each search asks for the match's end alone.
     #[inline]
-    fn count(self) -> usize {
-        match self.kind {
+    fn count(mut self) -> usize {
+        match &mut self.kind {
             CapturesKind::Regex { lease, it } => count_regex(lease, it),
             CapturesKind::Run { lease, input } => count_run(lease, input),
             CapturesKind::Chain { chain, hay, at } => {
                 let next = |m: &Match| chain.find_in(hay, m.end, hay.len());
-                std::iter::successors(chain.find_in(hay, at, hay.len()), next).count()
+                std::iter::successors(chain.find_in(hay, *at, hay.len()), next).count()
             }
             CapturesKind::Eager(found) => found.len(),
             CapturesKind::Done => 0,

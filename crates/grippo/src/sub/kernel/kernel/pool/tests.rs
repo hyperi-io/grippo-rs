@@ -19,6 +19,9 @@ const _: () = {
     shared::<Pool<Cell<usize>>>();
 };
 
+// A guard moves in registers.
+const _: () = assert!(size_of::<Guard<'_, [u8; 64]>>() <= 2 * size_of::<usize>());
+
 fn value() -> Vec<u8> {
     vec![0; 8]
 }
@@ -413,7 +416,7 @@ fn values_made_while_slots_are_locked_are_dropped() {
 fn a_caller_whose_slot_is_locked_takes_a_spare_from_the_slots_after() {
     let pool = Pool::with_slots(8);
     let shards = pool.shards();
-    *shards[3].0.lock().unwrap() = Some(Box::new(value()));
+    *shards[3].0.lock().unwrap() = Some(Box::new(Owned::new(value(), false)));
     on_a_thread_that_exits(|| {
         ID.set(16);
         let held = shards[0].0.lock().unwrap();

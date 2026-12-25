@@ -801,16 +801,16 @@ fn next_java(lease: &mut Lease<'_>, input: &mut Input<'_>) -> Option<Match> {
 /// How many matches are left from `input`'s start, stepped as [`next_regex`]
 /// steps, each search asked for the match's end alone.
 #[inline]
-fn count_stepped(mut lease: Lease<'_>, mut input: Input<'_>, mut last: Option<usize>) -> usize {
+fn count_stepped(lease: &mut Lease<'_>, input: &mut Input<'_>, last: &mut Option<usize>) -> usize {
     let (regex, chars, cache) = lease.parts();
     let mut n = 0;
-    while let Some(m) = regex.search_half_with(cache, &at_char(chars, &input)) {
-        if last == Some(m.offset()) {
+    while let Some(m) = regex.search_half_with(cache, &at_char(chars, input)) {
+        if *last == Some(m.offset()) {
             input.set_start(input.start() + 1);
             continue;
         }
         input.set_start(m.offset());
-        last = Some(m.offset());
+        *last = Some(m.offset());
         n += 1;
     }
     n
@@ -833,7 +833,7 @@ fn next_run(lease: &mut Lease<'_>, input: &mut Input<'_>) -> Option<Match> {
 /// How many matches `it` has left on `lease`'s cache, each search asked for
 /// the match's end alone.
 #[inline]
-pub(super) fn count_regex(mut lease: Lease<'_>, mut it: Searcher<'_>) -> usize {
+pub(super) fn count_regex(lease: &mut Lease<'_>, it: &mut Searcher<'_>) -> usize {
     let (regex, chars, cache) = lease.parts();
     let mut n = 0;
     while it
@@ -848,8 +848,10 @@ pub(super) fn count_regex(mut lease: Lease<'_>, mut it: Searcher<'_>) -> usize {
 /// How many matches a pattern with no empty match has from `input`'s start
 /// on, each search asked for the match's end alone.
 #[inline]
-pub(super) fn count_run(mut lease: Lease<'_>, mut input: Input<'_>) -> usize {
+pub(super) fn count_run(lease: &mut Lease<'_>, input: &Input<'_>) -> usize {
     let len = input.haystack().len();
+    // Built from its parts, which stay in registers across the loop.
+    let mut input = Input::new(input.haystack()).range(input.get_range());
     let (regex, _, cache) = lease.parts();
     let mut n = 0;
     while let Some(m) = regex.search_half_with(cache, &input) {
@@ -1037,22 +1039,18 @@ impl Iterator for Matches<'_, '_> {
     }
 
     /// The matches left. The Regex tier asks for each match's end alone, and
-    /// memchr and Aho-Corasick count on their own.
+    /// memchr counts on its own. Counted in place, as a moved iterator is loaded
+    /// wider than it was just stored, and each such load waits about 17 cycles.
     #[inline]
-    fn count(self) -> usize {
-        let Self { kind, end } = self;
-        match kind {
-            Kind::Byte(hits) => hits.count(),
-            Kind::Byte2(hits) => hits.count(),
-            Kind::Byte3(hits) => hits.count(),
+    fn count(mut self) -> usize {
+        match &mut self.kind {
+            Kind::Byte(hits) => hits.clone().count(),
+            Kind::Byte2(hits) => hits.clone().count(),
+            Kind::Byte3(hits) => hits.clone().count(),
             Kind::Set(hits) => hits.count(),
-            Kind::Scan(hits) => hits.count(),
-            Kind::Literal {
-                finder,
-                hay,
-                mut at,
-            } => {
-                let step = finder.needle().len();
+            Kind::Scan(hits) => hits.fold_on(0, |n, _| n + 1),
+            Kind::Literal { finder, hay, at } => {
+                let (mut at, step) = (*at, finder.needle().len());
                 let mut n = 0;
                 while let Some(i) = hay.get(at..).and_then(|rest| finder.find(rest)) {
                     at += i + step;
@@ -1062,10 +1060,9 @@ impl Iterator for Matches<'_, '_> {
             }
             Kind::Regex { lease, input, last } => count_stepped(lease, input, last),
             Kind::RegexRun { lease, input } => count_run(lease, input),
-            kind => {
-                let mut rest = Self { kind, end };
+            _ => {
                 let mut n = 0;
-                while rest.next().is_some() {
+                while self.next().is_some() {
                     n += 1;
                 }
                 n
