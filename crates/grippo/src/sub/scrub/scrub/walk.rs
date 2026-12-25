@@ -1228,11 +1228,10 @@ fn flag_name<'a>(
     credentials: &CredentialMatcher,
     words: bool,
 ) -> Option<Flag<'a>> {
-    // A dash past ASCII is 3 bytes, led by 0xE2 or 0xEF.
+    // A dash past ASCII is 3 bytes, led by 0xE2.
     let word = words || flag.last().is_some_and(|&b| b == b'=' || b == b':');
-    let opens = |b: u8| {
-        matches!(b, b'-' | b'/' | 0xE2 | 0xEF) || (word && (b.is_ascii_alphabetic() || b >= 0x80))
-    };
+    let opens =
+        |b: u8| matches!(b, b'-' | b'/' | 0xE2) || (word && (b.is_ascii_alphabetic() || b >= 0x80));
     if !flag.first().is_some_and(|&b| opens(b)) {
         return None;
     }
@@ -1464,7 +1463,7 @@ fn mark_objects<'a, P: Copy>(
         .first()
         .is_some_and(|e| e.depth == 0 && e.key.is_some())
     {
-        mark_members(events, values, (0, events.len()), gate, credential);
+        mark_members(events, values, (0, events.len()), None, gate, credential);
     }
     for i in 0..events.len() {
         let end = events[i].next;
@@ -1485,18 +1484,23 @@ fn mark_objects<'a, P: Copy>(
                 events[second].also = Some(Also::Under(name.into()));
             }
         }
-        if events[i].kind == ValueKind::Map {
-            mark_members(events, values, (i + 1, end), gate, credential);
+        // Only an XML element's text has members of its own, the element's attributes.
+        let text = (events[i].is_string() && i + 1 < end).then_some(i);
+        if text.is_some() || events[i].kind == ValueKind::Map {
+            mark_members(events, values, (i + 1, end), text, gate, credential);
         }
     }
 }
 
 /// [`mark_objects`] for one object, its members the events from `first` to
-/// `end` at the depth of `first`.
+/// `end` at the depth of `first`, or the attributes of an XML element whose
+/// text is the event `own`. Text beside an `@name` that names it, as
+/// `<property name="password">` does, is read under that name.
 fn mark_members<'a, P: Copy>(
     events: &mut [Event<'a, P>],
     values: &impl Values<'a, P>,
     (first, end): (usize, usize),
+    own: Option<usize>,
     gate: &Gate,
     credential: &mut impl FnMut(&str) -> bool,
 ) {
@@ -1510,7 +1514,7 @@ fn mark_members<'a, P: Copy>(
             .map_or(0, |text| gate.kind_anchors(&text))
     };
     let (mut name, mut value, mut anchors) = (None, None, 0);
-    let (mut names, mut held, mut labels) = (0, 0, false);
+    let (mut names, mut held, mut labels, mut text_at) = (0, 0, false, own);
     // The first kind member, read as a credential's name only where no name member is.
     let mut kind = None;
     // The member keyed `kind`, which a Kubernetes object names its kind with.
@@ -1546,9 +1550,19 @@ fn mark_members<'a, P: Copy>(
                 }
             }
             Role::Label => labels = true,
+            Role::Text => text_at = text_at.or(Some(j)),
             Role::Other => {}
         }
         j = events[j].next;
+    }
+    if let Some(at) = text_at.filter(|_| names > 0) {
+        let secret = first_name(events, values, (first, end), "@", credential);
+        let or_any = events[at].also.is_none() && secret.is_none();
+        let any = or_any.then(|| first_name(events, values, (first, end), "@", &mut |_| true));
+        if let Some(name) = secret.or_else(|| any.flatten()) {
+            let also = [Also::Named, Also::Under][usize::from(own.is_some())];
+            events[at].also = Some(also(name));
+        }
     }
     if labels {
         mark_labelled(events, values, (first, end));
@@ -1567,16 +1581,7 @@ fn mark_members<'a, P: Copy>(
         }
     } else if names > 0 && held > 0 {
         // More than one name or value: a name that is a credential's names them all.
-        let mut j = first;
-        let mut credential_name = None;
-        while j < end && credential_name.is_none() {
-            credential_name = (role(&events[j]) == Role::Name)
-                .then(|| text(&events[j]))
-                .flatten()
-                .filter(|name| credential(name))
-                .map(GivenName::from);
-            j = events[j].next;
-        }
+        let credential_name = first_name(events, values, (first, end), "", credential);
         let mut j = first;
         while let Some(name) = credential_name.as_ref()
             && j < end
@@ -1618,6 +1623,30 @@ fn mark_members<'a, P: Copy>(
             j = events[j].next;
         }
     }
+}
+
+/// The text of the first name member, its key opening with `prefix`, that
+/// `accept` takes.
+fn first_name<'a, P: Copy>(
+    events: &[Event<'a, P>],
+    values: &impl Values<'a, P>,
+    (mut j, end): (usize, usize),
+    prefix: &str,
+    accept: &mut impl FnMut(&str) -> bool,
+) -> Option<GivenName<'a>> {
+    while j < end {
+        let e = &events[j];
+        let named = |key: &str| key.starts_with(prefix) && role_of(key) == Role::Name;
+        if e.key.as_deref().is_some_and(named)
+            && let Some(name) = string_of(e, values).and_then(utf8)
+            && !name.is_empty()
+            && accept(&name)
+        {
+            return Some(name.into());
+        }
+        j = e.next;
+    }
+    None
 }
 
 /// Marks every member of a Kubernetes Secret's `data` and `stringData`.

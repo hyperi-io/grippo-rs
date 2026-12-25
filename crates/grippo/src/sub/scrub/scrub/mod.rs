@@ -3597,6 +3597,8 @@ enum Role {
     Kind,
     /// It names the sibling its key starts with, as `cs1Label` names `cs1`.
     Label,
+    /// It holds the text of the XML element its object is, as `#text` does.
+    Text,
     /// None of them.
     Other,
 }
@@ -3605,7 +3607,7 @@ enum Role {
 /// after a separator or a capital, as cloud tags, container env lists, header
 /// lists and `ParameterKey` write them.
 fn role_of(key: &str) -> Role {
-    use Role::{Kind, Label, Name, Other, Value};
+    use Role::{Kind, Label, Name, Other, Text, Value};
     let b = key.as_bytes();
     let words: &[(&str, Role)] = match b.last().map(u8::to_ascii_lowercase) {
         Some(b'e') => &[
@@ -3623,7 +3625,7 @@ fn role_of(key: &str) -> Role {
         ],
         Some(b'r') => &[("header", Name)],
         Some(b'l') => &[("val", Value), ("label", Label)],
-        Some(b't') => &[("object", Kind)],
+        Some(b't') => &[("object", Kind), ("#text", Text)],
         Some(b's') => &[("values", Value), ("class", Kind)],
         _ => return Other,
     };

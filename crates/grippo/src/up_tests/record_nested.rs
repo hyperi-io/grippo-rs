@@ -3937,26 +3937,37 @@ mod key_names {
     /// gitleaks' `aws-access-token` true positive with its last letter changed.
     const KEY2: &str = "AKIALALEMEL33243OLIZ"; // nosemgrep gitleaks:allow
 
-    /// Whether `out` is what `doc` fails closed as: as many names, and every
-    /// name and value masked.
-    fn stands_in(doc: &serde_json::Value, out: &serde_json::Value, mask: &str) -> bool {
+    /// How many masks `out` holds where it is what `doc` fails closed as: lists
+    /// and objects of the same sizes, and every name and value masked.
+    fn stands_in(doc: &serde_json::Value, out: &serde_json::Value, mask: &str) -> Option<u32> {
         use serde_json::Value;
-        let names = |v: &Value| {
-            let (mut todo, mut names, mut only) = (vec![v], 0, true);
+        // Each list's and object's size, the names and values, and whether all are masks.
+        let read = |v: &Value| {
+            let (mut todo, mut sizes, mut held, mut only) = (vec![v], Vec::new(), 0, true);
             while let Some(v) = todo.pop() {
                 match v {
-                    Value::Array(items) => todo.extend(items),
+                    Value::Array(items) => {
+                        sizes.push((true, items.len()));
+                        todo.extend(items);
+                    }
                     Value::Object(map) => {
-                        names += map.len();
+                        sizes.push((false, map.len()));
+                        held += u32::try_from(map.len()).unwrap();
                         only &= map.keys().all(|k| k.starts_with(mask));
                         todo.extend(map.values());
                     }
-                    v => only &= v == mask,
+                    v => {
+                        held += 1;
+                        only &= v == mask;
+                    }
                 }
             }
-            (names, only)
+            // The masks sort apart from the names they stand for.
+            sizes.sort_unstable();
+            (sizes, held, only)
         };
-        out.is_object() && names(out) == (names(doc).0, true)
+        let ((was, ..), (sizes, held, only)) = (read(doc), read(out));
+        (out.is_object() && was == sizes && only).then_some(held)
     }
 
     /// Every corpus JSON object as a `serde_json::Value`, given one key
@@ -4036,8 +4047,8 @@ mod key_names {
                     ("nested", format!("{{\"event\":{doc}}}")),
                 ] {
                     let (was, out, copy, alike, malformed, rows) = scrub(&s, &doc);
-                    let closed = stands_in(&was, &out, &mask) && copy == out;
-                    if !closed || !alike || malformed == 0 || rows != 1 {
+                    let closed = stands_in(&was, &out, &mask).filter(|_| copy == out);
+                    if closed != Some(malformed) || !alike || rows != 1 {
                         fault(&format!("{how} at the {depth} didn't fail closed"));
                     }
                     let (doc, out, copy, _, _, _) = scrub(&observe, &doc);
@@ -4101,7 +4112,8 @@ mod key_names {
             }
             let doc: Value = serde_json::from_str(&beside).unwrap();
             let mut out = doc.clone();
-            if scrub(&mut out) == 0 || !stands_in(&doc, &out, &mask) {
+            let malformed = scrub(&mut out);
+            if stands_in(&doc, &out, &mask) != Some(malformed) {
                 fault("a secret key beside the mask didn't fail closed");
             }
         });
@@ -4400,8 +4412,8 @@ mod key_names {
             let mut value = was.clone();
             report.clear();
             s.scrub_value_with(&mut value, &mut scratch, &mut report);
-            let counted = report.count(FIELD_RULE, FindKind::Malformed) > 0;
-            if !counted || !stands_in(&was, &value, mask) {
+            let malformed = report.count(FIELD_RULE, FindKind::Malformed);
+            if stands_in(&was, &value, mask) != Some(malformed) {
                 fault("a serde value didn't fail closed as an object");
             }
             let mut value: serde_json::Value = serde_json::from_str(&doc).unwrap();

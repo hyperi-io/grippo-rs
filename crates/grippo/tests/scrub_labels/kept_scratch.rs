@@ -76,7 +76,7 @@ impl<'a> Record<'a> {
 
 /// What a scrub made of a record: its `bool`, its bytes and its counts.
 #[derive(Debug, PartialEq, Eq)]
-struct Answer(bool, String, Vec<String>);
+struct Answer(bool, Vec<u8>, Vec<String>);
 
 fn answer(
     s: &Scrubber,
@@ -104,11 +104,12 @@ fn answer(
         "the report and the bool disagree"
     );
     let counts = report.entries().map(|e| format!("{e:?}")).collect();
-    Answer(changed, String::from_utf8_lossy(&out).into_owned(), counts)
+    Answer(changed, out, counts)
 }
 
 /// Every labelled record and a slice of the corpus.
 fn records() -> Vec<Vec<u8>> {
+    corpus::committed_only();
     let mut out: Vec<Vec<u8>> = super::labels()
         .iter()
         .map(|row| row.record().unwrap())

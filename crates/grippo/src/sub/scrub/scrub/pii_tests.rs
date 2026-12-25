@@ -833,6 +833,8 @@ fn a_card_word_inside_an_accented_word_does_not_count() {
         ("cc_number 4111111111111111", true),
         ("visa\u{5361}4111111111111111", true),
         ("myCCs 4111111111111111", true),
+        ("card1 4111111111111111", true),
+        ("pan2 4111111111111111", true),
         ("\u{652f}\u{4ed8}card 4111111111111111", true),
     ] {
         let out = scrub_one(card, text);
