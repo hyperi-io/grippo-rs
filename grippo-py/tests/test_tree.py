@@ -382,7 +382,7 @@ def test_check_weighs_the_tree_cel_takes(
     if nodes is not None:
         assert stats.nodes == nodes
     if lowered:
-        assert check(text) == stats
+        assert check(text) == check(text, whole_record=True) == stats
     else:
         with pytest.raises(Refusal):
             check(text)

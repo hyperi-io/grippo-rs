@@ -116,6 +116,13 @@ fn readers(config: &StreamConfig) -> (Scanner, Option<Text>) {
     (scanner, text)
 }
 
+/// [`StreamConfig::check`], its refusal an [`io::ErrorKind::InvalidInput`].
+fn readable(config: &StreamConfig) -> io::Result<()> {
+    config
+        .check()
+        .map_err(|refused| io::Error::new(io::ErrorKind::InvalidInput, refused))
+}
+
 /// Where a [`Feed`] puts what it frames.
 pub(crate) trait Emit<'a> {
     /// A record the input held whole.
@@ -312,6 +319,10 @@ impl Feed {
 
 /// Read the frames of `config`'s split from `reader`, each one owned.
 ///
+/// A split [`FramingPlan::new`](crate::framing::FramingPlan::new) refuses under the
+/// config's encoding gives one [`io::ErrorKind::InvalidInput`] error holding
+/// the [`FramingConfigError`](crate::framing::FramingConfigError), and no frame.
+///
 /// ```
 /// use grippo::framing::{StreamFrame, frames};
 /// use grippo::framing::{StreamConfig, StreamSplit};
@@ -328,6 +339,7 @@ pub fn frames<R: BufRead>(reader: R, config: &StreamConfig) -> Frames<R> {
         feed: Feed::new(config),
         ready: VecDeque::new(),
         done: false,
+        refused: readable(config).err(),
         failed: None,
     }
 }
@@ -344,6 +356,8 @@ pub struct Frames<R> {
     feed: Feed,
     ready: VecDeque<StreamFrame<Vec<u8>>>,
     done: bool,
+    /// Why the config can't be read, until it is given out.
+    refused: Option<io::Error>,
     /// The kind of the read error just before, until a read succeeds.
     failed: Option<io::ErrorKind>,
 }
@@ -365,6 +379,10 @@ impl<R: BufRead> Iterator for Frames<R> {
     type Item = io::Result<StreamFrame<Vec<u8>>>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        if let Some(refused) = self.refused.take() {
+            self.done = true;
+            return Some(Err(refused));
+        }
         loop {
             if let Some(frame) = self.ready.pop_front() {
                 return Some(Ok(frame));

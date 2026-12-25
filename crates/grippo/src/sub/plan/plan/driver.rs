@@ -1699,7 +1699,10 @@ impl ParsePlan {
                         return Some(won);
                     }
                     Attempt::Stopped => return None,
-                    Attempt::NoMatch => error,
+                    Attempt::NoMatch => {
+                        cx.calls += 1;
+                        error
+                    }
                     Attempt::Error(own) => error.or(Some(own)),
                 };
                 cx.raise(ParseStatus::Fallback, rest, error);

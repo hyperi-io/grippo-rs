@@ -69,7 +69,7 @@ pub struct SyslogConfig {
     /// no `<PRI>` reads when it starts with any timestamp the BSD reader
     /// knows. Off by default, and set by the name `syslog_nopri`.
     pub pri_optional: bool,
-    /// Read Cisco's header forms, as docs/formats.md describes.
+    /// Read Cisco's header forms, as docs/formats-logs-reference.md describes.
     /// Off by default: the check for Cisco evidence costs every line that
     /// opens like one of those headers.
     pub cisco: bool,

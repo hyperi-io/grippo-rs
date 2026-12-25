@@ -1573,6 +1573,7 @@ def check(
     missing_parent_false: bool = False,
     dotted_root_keys: bool = False,
     fallback: bool = False,
+    whole_record: bool = False,
 ) -> Stats:
     """Return what cel's tree of `text` weighs when `Program.compile` takes it with the same keywords.
 

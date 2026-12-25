@@ -57,6 +57,7 @@ Rust calls that return an error where 0.5.10 gave an answer:
 | `json_pointer` on `{"items":[1,]}` | a value |
 | `json_pointer` on `{"a":truefalse}` | `truefalse` |
 | `octet_counted` with `max_bytes: 4`, a stream of `12345` | the 5 bytes as a record |
+| `frames`, its `tokio` twin and `StreamCodec` with `msgpack` or `octet_counted` and an `encoding` other than `utf8` | records of the decoded text |
 | `unwrap_strings` on a key with a bad escape, a control character or bad UTF-8 | the record, unwrapped |
 | `repeated_key` on `{"x":tru}` | `None` |
 | `KeyIndex::read_tail_first` for over 64 names, with a fault at the record's start | the members |
@@ -266,7 +267,7 @@ XML, JSON and records:
 - `splice_text` writes a character past ASCII as a number reference in a US-ASCII, ISO-8859-1 or windows-1252 document.
 - `otlp_protobuf` gives each log record's bytes as the sender wrote them, where it wrote them again in field number order. The fields read from them are the same. Its `resource` and `scope` bytes are the sender's too, with its field order, a field written twice and an explicit zero, so code that compares, hashes or merges them sees a difference. Decoding and encoding them gives the old bytes.
 - A `json::Paths` path over 128 containers deep no longer fails the other paths.
-- `ParseOutcome::error()` gives the fallback parser's error where no earlier one had one, and a named parser that takes nothing gives its call back to `max_invocations`.
+- `ParseOutcome::error()` gives the fallback parser's error where no earlier one had one, and a named or `fallback` parser that takes nothing gives its call back to `max_invocations`.
 - `Fields::write_to` into an empty `Fields` leaves out a repeated element with no field.
 - `framing::frames` gives every `WouldBlock` and `TimedOut` as an item and never ends on one. 0.5.10 ended the stream at the second in a row. Wait for the reader or stop when one comes, as a loop that skips errors, such as `.filter_map(Result::ok)`, now spins on a quiet socket.
 

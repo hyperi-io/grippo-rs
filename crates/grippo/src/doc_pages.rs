@@ -17,7 +17,7 @@ mod adding_a_primitive_page {}
 #[doc = include_str!("../../../docs/async.md")]
 mod async_page {}
 
-#[cfg(all(doctest, feature = "expr-cel"))]
+#[cfg(all(doctest, feature = "expr-cel", feature = "semver"))]
 #[doc = include_str!("../../../docs/cel-fallback.md")]
 mod cel_fallback_page {}
 

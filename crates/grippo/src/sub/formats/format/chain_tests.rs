@@ -1356,6 +1356,26 @@ fn a_bound_that_runs_out_ends_the_record_truncated_with_the_rest_kept() {
     assert!(o.rest().is_none(), "the value isn't a range of the record");
 }
 
+/// The object, three `kv` values and no more: each `leef` that takes nothing
+/// gives its call back.
+#[test]
+fn a_fallback_that_takes_nothing_gives_its_call_back() {
+    for (calls, want) in [(5, ParseStatus::Fallback), (3, ParseStatus::Truncated)] {
+        let plan = config(json!({
+            "chain": [
+                "ndjson",
+                {"each": true, "format": "kv"},
+                {"field": "k", "format": "cef", "fallback": "leef"}
+            ],
+            "max_invocations": calls
+        }));
+        let (o, out) = run(&plan, r#"{"a":"k=zzz","b":"k=zzz","c":"k=zzz"}"#);
+        assert_eq!(o.status(), want, "{calls} calls");
+        let read = usize::from(want == ParseStatus::Fallback) + 2;
+        assert_eq!(out.get_all("kv.k").count(), read, "{calls} calls");
+    }
+}
+
 /// Writes its input `writes` times as a value and then fails, as a parser does
 /// that finds its fault late. `takes_back` rolls its own writes back first,
 /// and `outside` fails by naming a body past the end of its input.
