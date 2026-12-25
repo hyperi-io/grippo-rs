@@ -147,6 +147,10 @@ mod tests {
             ] {
                 let got = ValueProgram::compile_with(text, options).expect_err(text);
                 assert_eq!(got.class(), class, "value {text:?} {:?}", options.fallback);
+                // cel's parser may class the refusal over the lowering's own.
+                if class == ErrorClass::Malformed {
+                    assert_eq!(got.kind, class, "lowering of value {text:?}");
+                }
             }
             // A syntax error past where the lowering stops reading is cel's
             // to class.
@@ -156,7 +160,7 @@ mod tests {
                 "a == 1 b == 2",
                 "a in [1 2]",
                 "a ? 1 2",
-                r#"true "Recursion limit""#,
+                r#"true "Syntax error: OtherError(""#,
                 r#"true "Recursion limit of 96 exceeded 0X""#,
             ] {
                 let got = Program::compile_with(text, options).expect_err(text);
@@ -181,15 +185,17 @@ mod tests {
             r#"true && a.matches("x")"#,
             r#"true && matches(a, "x")"#,
             r#"true && a.b.matches("x") ? 1 : 2"#,
+            r#"a == "matches" && b.matches("x")"#,
         ] {
             // Without `expr-cel` the fallback's refusal is of the whole text.
             let engines = 1 + usize::from(cfg!(feature = "expr-cel"));
             for options in &[&refuse, &cel][..engines] {
                 let got = ValueProgram::compile_with(text, options).expect_err(text);
                 assert_eq!(got.class(), ErrorClass::Refused, "{text}");
+                let call = text.rfind("matches(").unwrap();
                 assert_eq!(
-                    &text[got.span()],
-                    "matches",
+                    got.span(),
+                    call..call + "matches".len(),
                     "{text} {:?}",
                     options.fallback
                 );

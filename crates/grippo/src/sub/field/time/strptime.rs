@@ -16,6 +16,7 @@ use jiff::civil::Weekday;
 use jiff::fmt::strtime::{BrokenDownTime, Meridiem};
 use jiff::tz::Offset;
 
+use super::java::this_year;
 use super::{
     RangeError, Stamp, StrptimeFormat, TextZone, TimeDefaults, TimeError, in_zone, nanos, place,
     resolve_named, run_of, scope, year_for,
@@ -58,9 +59,10 @@ pub(super) fn general(
     let (mut tm, minus) = read(steps, input)?;
     // A zone name is looked up once, for the year and for the instant.
     let mut named = None;
-    if tm.year().is_none() && tm.month().is_some() {
-        let month = tm.month().unwrap_or(1);
-        let day = tm.day().unwrap_or(1);
+    let undated = tm.year().is_none() && tm.iso_week_year().is_none();
+    // A count of seconds needs no year.
+    let counted = tm.timestamp().is_some();
+    if undated && (tm.month().is_some() || (tm.day_of_year().is_some() && !counted)) {
         let zone = match (tm.offset(), tm.iana_time_zone()) {
             (Some(off), _) => Some(TextZone::Fixed(off)),
             (None, Some(name)) => Some(TextZone::Named(
@@ -68,10 +70,11 @@ pub(super) fn general(
             )),
             (None, None) => None,
         };
-        let year = year_for(defaults, zone, month, day)?;
+        let year = match tm.month() {
+            Some(month) => year_for(defaults, zone, month, tm.day().unwrap_or(1))?,
+            None => this_year(defaults, zone)?,
+        };
         tm.set_year(Some(year)).map_err(TimeError::read)?;
-    } else if tm.year().is_none() && tm.day_of_year().is_some() {
-        tm.set_year(defaults.year).map_err(TimeError::read)?;
     } else if tm.hour().is_some()
         && tm.year().is_none()
         && tm.day().is_none()

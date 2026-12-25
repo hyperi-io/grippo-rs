@@ -166,6 +166,10 @@ fn every_kind_reads_as_the_text_places_it() {
         ),
         ("c - --a", "binary - `c - --a` (ident c `c`, ident a `a`)"),
         (
+            "c - --a * b",
+            "binary - `c - --a * b` (ident c `c`, binary * `--a * b` (ident a `a`, ident b `b`))",
+        ),
+        (
             "`x`in[1]",
             "binary in ``x`in[1]` (ident x ``x``, list `[1]` (literal int 1 `1`))",
         ),

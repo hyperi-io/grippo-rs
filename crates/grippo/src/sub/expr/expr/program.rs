@@ -864,7 +864,7 @@ impl Program {
     /// own paths alone: a read in `frame` came back malformed, or a broken record
     /// had each path read on its own, which sees less of it than one pass does.
     pub(super) fn doubtful<'a, R: Record<'a>>(&self, record: R, frame: &Frame<R::At>) -> bool {
-        if self.plan.reads.is_empty() && !self.plan.roots.is_empty() {
+        if self.untraced(record) {
             return record.raw_json().is_some_and(|(bytes, _)| broken(bytes));
         }
         // Between the slots and the probes the frame is empty.
@@ -873,6 +873,29 @@ impl Program {
             .iter()
             .chain(probes.unwrap_or_default());
         read.any(|cell| matches!(cell, Some(Err(Miss::Malformed))))
+    }
+
+    /// Whether `record` is raw JSON read with no plan, so a frame can't say
+    /// which filters a broken record changes.
+    pub(super) fn untraced<'a, R: Record<'a>>(&self, record: R) -> bool {
+        self.plan.reads.is_empty() && !self.plan.roots.is_empty() && record.raw_json().is_some()
+    }
+
+    /// Whether a value `node` reads failed to read, going by `frame`.
+    pub(super) fn used_failed<A: Copy>(&self, node: &Node, frame: &Frame<A>) -> bool {
+        match node {
+            Node::And(all) | Node::Or(all) => all.iter().any(|n| self.used_failed(n, frame)),
+            Node::Not(inner) => self.used_failed(inner, frame),
+            Node::Const(_) => false,
+            Node::Leaf(Leaf::Has { parent, .. }) => self.failed_at(*parent, frame),
+            Node::Leaf(leaf) => leaf.place().is_some_and(|i| self.failed_at(i, frame)),
+        }
+    }
+
+    /// Whether the read at frame place `i`, or of a slot above it, is malformed.
+    pub(super) fn failed_at<A: Copy>(&self, i: usize, frame: &Frame<A>) -> bool {
+        let mut up = std::iter::successors(Some(i), |&i| self.slots.get(i)?.parent);
+        up.any(|i| matches!(self.plan.read_at(frame, i), Some(Err(Miss::Malformed))))
     }
 
     /// Fills `frame` with every field the program reads, in one pass, where

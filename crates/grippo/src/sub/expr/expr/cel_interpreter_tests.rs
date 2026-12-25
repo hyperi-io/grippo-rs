@@ -1661,6 +1661,28 @@ fn long_logic_chains_run_on_a_small_stack() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// `text` without the backticks around its quoted names. One inside a string stays.
+fn unquoted(text: &str) -> String {
+    use super::lex::{self, Tok};
+
+    let mut plain = text.to_owned();
+    let tokens = lex::lex(text).tokens;
+    let quoted = tokens.iter().filter(|t| matches!(t.tok, Tok::Quoted(_)));
+    for token in quoted.rev() {
+        plain.remove(token.span.end - 1);
+        plain.remove(token.span.start);
+    }
+    plain
+}
+
+#[test]
+fn only_a_quoted_name_loses_its_backticks() {
+    assert_eq!(
+        unquoted(r#"`a-b` == size("`") && x.`c` == '`d`'"#),
+        r#"a-b == size("`") && x.c == '`d`'"#
+    );
+}
+
 /// Every single-line expression of the CEL conformance suite that grippo
 /// compiles gives cel's answer on an empty record, wherever cel's answer is
 /// a bool or an error. Counted per file, a hit when grippo compiled it.
@@ -1683,7 +1705,7 @@ fn conformance_expressions_agree_with_cel() {
         let Some(ours) = ours else { return };
         // cel's own panic is cel's bug, not a finding against grippo. cel-rust
         // has no backticks, and each name these lines quote is a plain path too.
-        let plain = text.replace('`', "");
+        let plain = unquoted(text);
         let theirs = std::panic::catch_unwind(|| {
             let program = cel::Program::compile(&plain).map_err(|e| e.to_string())?;
             match program.execute(&cel::Context::default()) {
@@ -1836,6 +1858,17 @@ fn a_list_plus_a_map_is_an_error_as_cel_gives() {
     let bytes = br#"{"a":[1],"b":{"k":1}}"#;
     let program = ValueProgram::compile("a + b").expect("compiles");
     assert_eq!(program.eval(bytes), Err(super::EvalError::TypeMismatch));
+}
+
+/// A sum of arrays is compact where the arrays hold spaces.
+#[test]
+fn a_sum_of_spaced_arrays_is_one_compact_array() {
+    let bytes = br#"{"a":[ 1 ],"b":[2 ],"c":[ 3]}"#;
+    for (text, want) in [("a + b", "[1,2]"), ("a + b + c", "[1,2,3]")] {
+        let program = ValueProgram::compile(text).expect(text);
+        let want = Ok(super::Value::List(want.into()));
+        assert_eq!(program.eval(bytes), want, "{text}");
+    }
 }
 
 /// A chain of operators nests one level each, and cel compiles no more than 96
@@ -2490,8 +2523,8 @@ fn the_fallback_refuses_what_cel_refuses() {
     let program = Program::compile_with("[1].exists(v, has(x))", &options).expect("presence");
     assert_eq!(program.eval(br#"{"x":1}"#), Outcome::True);
     assert_eq!(program.eval(br#"{"y":1}"#), Outcome::False);
-    // The variable is as long as `has(x)` and keeps its line break, so cel's
-    // error past it points where it would in the text.
+    // cel reads a longer text, and its error past `has(x)` still points where
+    // it would in the caller's.
     let refused = Program::compile_with("has(x)\n || 1 +", &options).expect_err("ends early");
     let plain = Program::compile_with("abcdef\n || 1 +", &options).expect_err("ends early");
     assert_eq!(refused.span(), plain.span());
@@ -5616,6 +5649,22 @@ fn any_number_of_root_tests_and_quoted_names_run() {
         };
         assert_eq!(program.eval(last), want, "{head}");
     }
+}
+
+/// Writing a quoted name as a variable makes text longer. Past cel's length
+/// limit on the caller's text it keeps the environment's macros.
+#[cfg(feature = "expr-cel")]
+#[test]
+fn a_rewrite_past_the_length_limit_still_reads_every_macro() {
+    use super::Fallback;
+
+    let options = Options::default().with_fallback(Fallback::Cel);
+    let text = format!(r#"`a` == "{}" || m.all(k, v, v > 0)"#, "x".repeat(99_965));
+    assert_eq!(text.len(), 99_996);
+    let program = Program::compile_with(&text, &options).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(program.eval(br#"{"a":"no","m":{"x":1}}"#), Outcome::True);
+    let checked = super::check(&text, &options).expect("checks");
+    assert_eq!(checked.max_comprehension_depth, 1);
 }
 
 /// A name written as a variable stays a word of its own beside `in`, and what cel

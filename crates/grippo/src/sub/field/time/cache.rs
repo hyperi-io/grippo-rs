@@ -156,6 +156,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_full_shelf_keeps_each_dialect_of_a_text_it_holds() {
+        let cache = FormatCache::new(1);
+        cache.time_format(StrptimeDialect::Jiff, "%H").unwrap();
+        let ask = || cache.time_format(StrptimeDialect::PercentL, "%H").unwrap();
+        assert!(Arc::ptr_eq(&ask(), &ask()));
+    }
+
+    #[test]
     fn a_full_shelf_takes_no_write_lock() {
         let cache = FormatCache::new(1);
         cache.time_format(StrptimeDialect::Jiff, "%H").unwrap();

@@ -9,7 +9,7 @@ Work through these in order:
 1. Build every grok parser, matcher and plan you run, as [some fail to build](#0511-what-fails-to-build).
 2. Handle the [input that's rejected](#0511-input-thats-rejected).
 3. Run your logs through scrub and compare with 0.5.10. Some [values are left](#0511-values-scrub-leaves) and others [masked](#0511-values-scrub-masks).
-4. Check the answers that changed for [patterns](#0511-patterns-and-grok), [parsers](#0511-parsers-xml-and-json), [layers and dates](#0511-layers-and-dates) and [Python](#0511-python).
+4. Check the answers that changed for [patterns](#0511-patterns-and-grok), [parsers](#0511-parsers-xml-and-json), [filters](#0511-filters), [layers and dates](#0511-layers-and-dates) and [Python](#0511-python).
 
 The [last fixes](#0511-fixes-that-need-no-change) and [what's added](#added-in-0511) need nothing from you.
 
@@ -58,6 +58,9 @@ Rust calls that return an error where 0.5.10 gave an answer:
 | `EpochUnit::WebKit` reading `1e-19` | 0 |
 | `ZoneNames::zone("UTC+19")` | 19 hours west |
 | `Path::from_pointer("/99999999999999999999").to_steps()` | a key |
+| `ZoneNames::zone` with `UTC+5:30`, `GMT-19` or `utc+19` | the offset with its sign turned round |
+| a `%G %m-%d` time format with a `TimeDefaults` year, on `2020 03-01` | 1 March of that year |
+| `names` on `x == b'\q'` or `x == b'\u0041'` | `Ok` |
 
 Each of these is rejected too:
 
@@ -271,6 +274,17 @@ XML, JSON and records:
 
 Pass `Fields::rollback` what `mark()` gave. A `SinkMark` built from `len()` drops extra fields from a record with repeated elements.
 
+## 0.5.11: filters
+
+- On a layered record with a bad value, `ProgramSet::matching` and `first` find every filter `outcomes` reports true. They left some out.
+- On the cel fallback, over 1,296 `has()` tests and backtick-quoted root names compile. They were refused as `Limit`.
+- A `ProgramSet` filter of over 64 field paths no longer fails the set with `SetError`. It's listed in `refused()`, or runs on cel under `Fallback::Cel`, so check `refused()`.
+- `timestamp(0).getHours` with a zone it doesn't know is `EvalError::Function`. It was `Overflow`.
+- With `dotted_root_keys`, `a.b == 1` on `{"a":{"b":1},"a.b":}` is `Error(Malformed)`. It was `True`.
+- A record that starts with two byte order marks is `Error(Malformed)` under `whole_record`, and so is a `record::Json` that starts with one. Both were `MissingRoot`.
+- `parse` gives `!!a == b` a root span over the whole text. It started at `a`.
+- `check` marks `matches` in `matches(a, "x")` when regexes are off. It marked the whole text.
+
 ## 0.5.11: layers and dates
 
 Layers:
@@ -285,11 +299,12 @@ Layers:
 
 Dates:
 
-- `N` in a Java-style pattern reads nanoseconds since midnight. `yyyy-MM-dd N` reads `2026-12-09 3600000000005` as 01:00:00.000000005. Write `n` for a fraction of a second.
+- `N` in a Java-style pattern reads nanoseconds since midnight. `yyyy-MM-dd N` reads `2026-12-09 3600000000005` as 01:00:00.000000005. Write `n` for a fraction of a second. Every other clock letter has to agree with `N`, in either order.
 - `yyyy z-'x'` reads `2026 UTC-x`, which it rejected.
 - `ts=%s.%f` reads `ts=-0.5` as half a second before 1970. It read half a second after.
 - With a record date of 2020-01-01, `%G-W%V-%u %H:%M` reads `2026-W50-3 01:00` in the week the text names, not on the record's date.
-- `%j %H:%M` with a `TimeDefaults` year reads `100 01:02`. It failed.
+- `%j %H:%M` reads `100 01:02` in the year `TimeDefaults` or its `now` gives, and is `NoYear` with neither. It failed as `Syntax`.
+- `JulianDay`, `ModifiedJulianDay`, `OleDate` and `Excel1904` read a fraction past 18 digits, which can add a nanosecond.
 - `RenderFormat::Rfc3339` writes an offset of 24 hours or more in UTC, and `RangeError::Hour` no longer prints `0..=23`.
 
 ## 0.5.11: Python

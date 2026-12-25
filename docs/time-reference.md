@@ -120,7 +120,7 @@ The time:
 - `S` to `SSSSSSSSS` - Fraction digits. Any count from 1 to 9 reads, so `.SSS` takes `.25`
 - `S` to `SSSSSSSSS` under `StrptimeDialect::JavaStrict` - Exactly as many digits as letters, as java.time does, so `.SSS` takes `.250` and rejects `.25` and `.2500`
 - `n` - Nanoseconds as a count: `.9196243` is 9,196,243 ns
-- `N` - Nanoseconds since midnight, which any clock read before it has to agree with
+- `N` - Nanoseconds since midnight, which every other clock letter has to agree with, in either order
 
 Zones, era and week year:
 

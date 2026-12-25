@@ -192,9 +192,13 @@ impl Functions {
             return Err(FunctionError::Argument(name.to_owned()));
         }
         let mut functions = self.list().to_vec();
-        functions.retain(|f| *f.name != *name);
+        let held = self.at(name);
         let (name, call) = (name.into(), AssertUnwindSafe(call));
-        functions.push(Arc::new(Function { name, call }));
+        let function = Arc::new(Function { name, call });
+        match held {
+            Some(at) => functions[at] = function,
+            None => functions.push(function),
+        }
         self.0 = Some(Arc::new(functions));
         Ok(())
     }
@@ -285,7 +289,10 @@ impl Function {
         for (value, arg) in given.iter_mut().zip(args) {
             *value = match arg.downcast_ref::<CelString>() {
                 Some(text) => Value::Str(text.inner().into()),
-                None => fallback::from_cel(cel::Value::try_from(&**arg)?).map_err(failed)?,
+                None => match cel::Value::try_from(&**arg)? {
+                    cel::Value::Opaque(_) => return Err(failed(EvalError::TypeMismatch)),
+                    value => fallback::from_cel(value).map_err(failed)?,
+                },
             };
         }
         let value = (self.call.0)(given).map_err(|e| match e {
