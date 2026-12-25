@@ -12,12 +12,12 @@ Check it from one of your own tests. [`check::field`](grok-reference.md#check-yo
 
 Then open an issue with three lines: the job, who needs it, and who will look after it. Wait for a yes before you do the rest.
 
-A grok definition or a list of rules moves into grippo as it is. A Rust `Field` does once it passes grippo's lints, so copy `[workspace.lints]` from grippo's `Cargo.toml` into yours before you write it. A Python function doesn't move: someone has to write it again in Rust.
+A grok definition or a list of rules moves into grippo as it is. A Rust `Field` does once it passes grippo's lints, so copy `[workspace.lints]` from grippo's `Cargo.toml` into yours as `[lints]` before you write it. A Python function doesn't move: someone has to write it again in Rust.
 
 <details><summary>Agent</summary>
 
 - DO: `cargo add --dev grippo --features check`, then call `check::field(&PART, &lines).require()` or `check::function("part", part, &examples).require()` from a `#[test]`. Give it one real line for each form the part reads.
-- DO: search before you write. `grippo::field::FIELDS` lists the fields, `Library::default().names()` the grok names, and `grippo::score::all()` lists the jobs.
+- DO: search before you write. `grippo::field::FIELDS` lists the fields, `Library::default().names()` the grok names, and [scores.tsv](data/scores.tsv) every job.
 - TRAP: a plug-in only its own tests call -> show the project that uses it, or say there is none
 - CHECK: the test passes, and `Grok::custom_parts()` or `Program::custom_parts()` names the part
 - DO: draft the issue and stop. Your person posts it.
@@ -35,12 +35,12 @@ Common is a count of public projects, never an opinion. We read 1,000 packages e
 
 People bring patterns and logs from other languages, so all three count, whichever one you call grippo from.
 
-Don't use a row whose `status` is `not measured`. If there's no row either, say so in your issue and we'll run the count. The survey sees regexes and well-known packages but not hand-written loops. If it misses many, list the projects you read and the line in each that does the job.
+Don't use a row whose `status` is `not measured` or `unread`. If there's no row either, say so in your issue and we'll run the count. The survey sees regexes and well-known packages but not hand-written loops. If it misses many, list the projects you read and the line in each that does the job.
 
 <details><summary>Agent</summary>
 
 - DO: `awk -F'\t' '$2 == "IP address" {e += $9; m += $6} END {print e, m, 100 * e / m}' docs/data/regex-jobs.tsv`, with your job's name
-- DO: for a job with no row, add its name to `JOBS` in `scripts/regex_jobs.py` with a rule for it, run the script, then `--unread F` and judge each drawn pattern by reading it. A rule right less than 80% of the time gives no mark.
+- DO: for a job with no row, add its name to `JOBS` in `scripts/regex_jobs.py` with a rule for it, then run the script with `--unread F`. Read each drawn pattern, put `y` or `n` in its `verdict` column, add the rows to `docs/data/regex-jobs-verdicts.tsv` and run the script again. A rule right less than 80% of the time gives no mark.
 - TRAP: counting a project because it imports the package -> open the call and read what it does
 - DO: ask your person before the first run, because it downloads 3,000 packages
 
@@ -58,7 +58,7 @@ No instruction counter? Time it on an idle machine and say how. A maintainer tak
 
 <details><summary>Agent</summary>
 
-- DO: in a clone of grippo, copy `crates/grippo/examples/instr_fields.rs` to `instr_<job>.rs`, give it an `[[example]]` entry in `crates/grippo/Cargo.toml`, and name its arms `CASE-grippo` and `CASE-<rival>`
+- DO: in a clone of grippo, copy `crates/grippo/examples/instr_fields.rs` to `instr_<job>.rs`, give it an `[[example]]` entry in `crates/grippo/Cargo.toml`, and name its arms `CASE-grippo` and `CASE-<rival>`, with no hyphen in the rival's name
 - DO: `cargo build --release -p grippo --example instr_<job> --features <features>`, then `python3 scripts/scores.py bench target/release/examples/instr_<job>`. It needs Linux `perf` and prints cells for [scores.tsv](data/scores.tsv).
 - DO: for Python, add the case to `grippo-py/benches/readers.py`
 - TRAP: a rival built the slow way, such as a regex compiled on each call -> build it once, outside the loop
@@ -88,7 +88,7 @@ let floors = [FLOOR.common, FLOOR.faster, FLOOR.small];
 println!("floors: {floors:?}, pass mark: {PASS}");
 ```
 
-`grippo::score::all()` lists every job grippo does with its score, and so does Python's `grippo.score`. The code above prints each mark's floor and the pass mark. The first row that fits is your answer:
+`grippo::score::all()` lists each job your build does with its score, and so does Python's `grippo.score`. The code above prints each mark's floor and the pass mark. The first row that fits is your answer:
 
 | Your score | The answer |
 | --- | --- |
