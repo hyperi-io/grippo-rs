@@ -46,7 +46,7 @@ A figure over 1x means grippo takes less, and one under 1x is a loss. Where an a
 | Syslog, login, web access | [Zenodo 20001206](https://zenodo.org/records/20001206) | MIT | servers of two public bodies in Indonesia |
 | Login | [SecRepo](https://www.secrepo.com/) | CC-BY-4.0 | one server's `auth.log` |
 | Web access | [Zenodo 18895701](https://zenodo.org/records/18895701) | CC-BY-4.0 | an online shop |
-| Web access | [NASA, July 1995](https://ita.ee.lbl.gov/html/contrib/NASA-HTTP.html) | freely redistributed | the lines a combined log rule doesn't match |
+| Web access | [NASA's web log](https://ita.ee.lbl.gov/html/contrib/NASA-HTTP.html) | freely redistributed | the lines a combined log rule doesn't match |
 | FortiGate traffic, Suricata events | [Splunk BOTS v1](https://github.com/splunk/botsv1) | CC0 | a security exercise's network |
 | Cisco ASA | [Splunk BOTS v3](https://github.com/splunk/botsv3) | CC0 | the same, two years on |
 | User agents | [uap-core](https://github.com/ua-parser/uap-core) | Apache-2.0 | browser strings its contributors collected |

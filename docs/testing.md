@@ -14,7 +14,7 @@ For the servers whose logs we make, scrub labels, hostile input and the gaps in 
 
 ## The corpus
 
-The corpus sits in `crates/grippo-bench/benches/instr/fixtures/`, inside the bench crate, so that crate's git tree id changes with any fixture and with nothing else. Its `manifest.toml` lists every source: where it came from, the commit it's pinned to, the sha256 of each file, the licence we read and the format tags it feeds. It's the one place to look.
+The corpus sits in `crates/grippo-bench/benches/instr/fixtures/`, inside the bench crate, so that crate's git tree id changes with any fixture and with nothing else. Its `manifest.toml` lists every source: where it came from, the commit it's pinned to, the sha256 of each file, the licence we read and the format tags it feeds.
 
 There are two tiers.
 

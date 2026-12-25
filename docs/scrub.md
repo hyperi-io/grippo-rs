@@ -2,6 +2,8 @@
 
 Scrub finds secrets, credentials and personal data in a record's text and replaces each with a token. Its report counts what it found by rule and never holds a value. It is the Scrub box in [grippo architecture](architecture.md).
 
+Scrub stops a secret that a program logged by accident from leaving in a record. It isn't a defence against someone hiding one on purpose.
+
 Scrub lives in `grippo::scrub`, in `crates/grippo/src/sub/scrub/scrub/`. The bundled rules are `gitleaks.toml` and `grippo.toml` in that directory. These features switch on what it reads. `scrub` includes `record`:
 
 | Feature | Adds |
@@ -49,21 +51,19 @@ assert_eq!(report.count("api-key", FindKind::AllowlistedValue), 1);
 
 ## What scrub promises
 
-Scrub stops a secret that a program logged by accident from leaving in a record. It isn't a defence against someone hiding one on purpose.
-
 Every line holds for masking, under the layers, scope, exceptions and names the caller set. Observe mode reports and changes nothing.
 
 1. In a record, whether JSON, XML, parsed fields or live Python objects, a value under a credential name is masked whole. So is a generic name under one, as in `tls.key`, the second item of a `[name, value]` pair, and a value beside a `name` member that holds one, as in `{"name":"DB_PASSWORD","value":"..."}`. The record comes back unchanged, masked and still valid, or, where it can't be masked safely, replaced by a fixed valid stand-in of the same kind: an object stays an object.
 2. JSON held in a string is read as JSON by the record calls, through 2 such strings. A string that isn't valid JSON is read as text. One with nothing to mask comes back byte for byte. Its inner paths follow the outer path, so scope and exceptions reach inside.
 3. In free text, the value after a credential name and `=` or `:` is masked: a quoted one to its closing quote, a bare one to the next blank or delimiter. Four ordinary forms are read whole: a scheme and its key (`x-api-key: Token abc`), digits in groups (`4111 1111 1111 1111`), a value in a wrapper or over several lines (`Some("...")`), and a name with terminal colour codes before its `=`. Where the end is unclear, the rest of the line is masked. That covers one level of `\"` quotes, the same quotes written `\u0022` or `\u0027`, and a separator written `%3D`, `%3A`, `%253D` or `%253A`.
-4. These are masked with or without a credential name: the bundled key patterns, a password in a URL, `Authorization`, `Bearer` and `Cookie` values, a header quoted in an HTTP client's error, the five signed URL parameters listed below, and, in a command written as one text, passwords given to `mysql`, `sqlcmd` (the new password after `-z` or `-Z` too), `ConvertTo-SecureString`, and `net use` and `net user` where [those two rules](#opt-in-rules) are turned on. So is the value of a flag with a credential name, as in `--password x`, `-Password x` and `-Passw x`, in one text or in a list of arguments.
+4. These are masked with or without a credential name: the bundled key patterns, a password in a URL, `Authorization`, `Bearer` and `Cookie` values, a header quoted in an HTTP client's error, the five [signed URL parameters](#past-the-promise), and, in a command written as one text, passwords given to `mysql`, `sqlcmd` (the new password after `-z` or `-Z` too), `ConvertTo-SecureString`, and `net use` and `net user` where [those two rules](#opt-in-rules) are turned on. So is the value of a flag with a credential name, as in `--password x`, `-Password x` and `-Passw x`, in one text or in a list of arguments.
 5. A value that passes a personal data check the caller turned on is masked, an email written with `%40` included.
 6. Scrubbing twice under the same settings gives the same bytes as scrubbing once. The second report may differ.
 7. No input makes it panic. Time and memory grow in proportion to the input. The report counts finds and never holds a value.
 
-The five signed URL parameters: `sig`, `signature`, `x-amz-signature`, `x-amz-security-token` and `x-goog-signature`, in any case.
-
 ## Past the promise
+
+The five signed URL parameters: `sig`, `signature`, `x-amz-signature`, `x-amz-security-token` and `x-goog-signature`, in any case.
 
 Scrub promises nothing past [those 7 lines](#what-scrub-promises). A password in a list of arguments that no flag names stays, as in `["mysql", "-pSecret"]`, so join the list first. So does one piped into a command, as in `echo Secret | ConvertTo-SecureString`. A quoted one straight before that `|` is masked. In free text, `pass`, `auth` and `token` before a colon are ordinary words when another word stands before them, so `Did not pass: quality` stays. `API token:`, `access token:` and `auth token:` are names, and their values are masked. A credential name straight after another on one line is read as its value, so in `x-api-key: password: Secret` the `Secret` stays. `scrub_text` reads a `\n` written in raw JSON as part of the line. On the line after an empty `X-Api-Key:`, a name in quotes or with a digit in it, such as `db1_password:`, is read as a value too.
 
@@ -256,8 +256,6 @@ The Text and PII layers handle these cases:
 - A Windows command line quotes its way past a key the Text layer reads as written: `-Pass"word"=x` isn't `password=x` to it. Split the line with `windows::normalized` first, as [masking credentials in a command line](windows.md#masking-credentials-in-a-command-line) shows.
 
 ## How a find is confirmed
-
-A rule with keywords runs its regex on text that names one of them, a rule with none on every text.
 
 ```mermaid
 ---

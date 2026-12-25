@@ -163,7 +163,7 @@ A chain is a row of parts, each a literal, a class or a repeated class, where ea
 ## When a chain needs the engine
 
 - The first text that needs the regex engine builds it, so that search takes longer than the next. A second thread that needs it waits for the same build. A pattern too big for the engine still fails when it compiles.
-- A chain is on the `Byte` tier where no text can send it to the engine. Its runs hold ASCII alone, and it starts with `^` or has one part that has to be there: a literal with at most one run before it, as in `[0-9]*:`, or a first class that one character fills, as in `[0-9]+`. One read back from its end is on that tier too, though text past ASCII can send it. Every other chain is on the `Regex` tier, `[0-9]{4}` among them, and `reason()` is `byte:chain` on both.
+- A chain is on the `Byte` tier where no text can send it to the engine. Its runs hold ASCII alone, and it starts with `^` or has one part that has to be there: a literal with at most one run before it, as in `[0-9]*:`, or an opening class that one character fills, as in `[0-9]+`. One read back from its end is on that tier too, though text past ASCII can send it. Every other chain is on the `Regex` tier, `[0-9]{4}` among them, and `reason()` is `byte:chain` on both.
 - Anything else stays on the engine: a run that may give characters back, a lazy run that ends the match, an optional group or one repeated a varying number of times, an alternation, a word boundary, a pattern that can match nothing, and a pattern with no literal whose starts mostly fail, such as `([a-z])([A-Z])`.
 
 ## Quality gates and fall-through
