@@ -344,10 +344,10 @@ pub fn load(source: &Source, file: &File) -> Option<Vec<u8>> {
 
 static COMMITTED_ONLY: AtomicBool = AtomicBool::new(false);
 
-/// Make [`files`] hold the committed tier alone, though the cache holds local files.
+/// Make [`files`] hold the same files on every host, whatever local files the cache holds.
 ///
-/// A test that checks a digest of the committed records calls this, so a developer's cache can't
-/// add records to it.
+/// A tag holds its committed files alone. A `real-` tag holds every one of its files, and one the
+/// cache lacks panics.
 pub fn committed_only() {
     COMMITTED_ONLY.store(true, Ordering::Relaxed);
 }
@@ -372,15 +372,20 @@ fn lacking(tagged: &[(&Source, &File)], tier: Option<&Path>) -> Vec<String> {
 /// line to stderr naming what the cache lacks, and one for each file gone by the
 /// time it is read. A bench lists its arms on stdout.
 pub fn files(tag: &str) -> impl Iterator<Item = (&'static Source, &'static File, Vec<u8>)> + use<> {
+    let fixed = COMMITTED_ONLY.load(Ordering::Relaxed);
+    let real = tag.starts_with("real-");
     let tagged: Vec<(&'static Source, &'static File)> = MANIFEST
         .iter()
         .flat_map(|s| s.files.iter().map(move |f| (s, f)))
         .filter(|(s, f)| {
-            f.tags.iter().any(|t| t == tag)
-                && (s.mode == Mode::Committed || !COMMITTED_ONLY.load(Ordering::Relaxed))
+            f.tags.iter().any(|t| t == tag) && (s.mode == Mode::Committed || real || !fixed)
         })
         .collect();
     let missing = lacking(&tagged, cache().as_deref());
+    assert!(
+        missing.is_empty() || !fixed,
+        "corpus {tag} lacks {missing:?}, run scripts/corpus_fetch.py"
+    );
     if !missing.is_empty() {
         eprintln!(
             "corpus {tag}: {} local files skipped, run scripts/corpus_fetch.py",
