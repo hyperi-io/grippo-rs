@@ -1395,6 +1395,54 @@ fn a_token_ends_at_the_close_of_the_string_it_sits_in() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A quoted literal piped into `ConvertTo-SecureString` masks between its quotes, and nothing before
+/// it does.
+#[test]
+fn a_literal_piped_into_a_secure_string_is_masked() {
+    for (text, want) in [
+        (
+            "$S = \"p4 ss\" | ConvertTo-SecureString -AsPlainText -Force",
+            "$S = \"[M]\" | ConvertTo-SecureString -AsPlainText -Force",
+        ),
+        (
+            "'it''s p4'|convertto-securestring",
+            "'[M]'|convertto-securestring",
+        ),
+        (
+            "\u{201c}p4ss\u{201d} | ConvertTo-SecureString",
+            "\u{201c}[M]\u{201d} | ConvertTo-SecureString",
+        ),
+        (
+            r#"{"c":"$S = \"p4ss\" | ConvertTo-SecureString -Force","n":1}"#,
+            r#"{"c":"$S = \"[M]\" | ConvertTo-SecureString -Force","n":1}"#,
+        ),
+        (
+            "say \"a\" 'p4ss' | ConvertTo-SecureString",
+            "say \"a\" '[M]' | ConvertTo-SecureString",
+        ),
+        (
+            "Get-Content p.txt | ConvertTo-SecureString",
+            "Get-Content p.txt | ConvertTo-SecureString",
+        ),
+        (
+            "it's\nx' | ConvertTo-SecureString",
+            "it's\nx' | ConvertTo-SecureString",
+        ),
+        (
+            "\"a\" | grep b | ConvertTo-SecureString",
+            "\"a\" | grep b | ConvertTo-SecureString",
+        ),
+        (
+            "\"\" | ConvertTo-SecureString",
+            "\"\" | ConvertTo-SecureString",
+        ),
+    ] {
+        let once = masked(text);
+        assert_eq!(once.replace(MASK, "[M]"), want, "{text}");
+        assert_eq!(masked(&once), once, "{text}");
+    }
+}
+
 /// A list whose first line ends in `,`, `[` or `{` masks whole however long, and to the end of a
 /// text cut inside it. In any other layout, a cut that keeps 4,096 bytes more shows no item the
 /// whole text masks.

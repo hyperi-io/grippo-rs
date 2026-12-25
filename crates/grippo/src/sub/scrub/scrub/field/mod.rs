@@ -1823,10 +1823,29 @@ const SECURE_STRING: &str = "convertto-securestring";
 /// `v` is its rarest letter in text.
 const SECURE_STRING_V: usize = 3;
 
+/// The literal in the quotes straight before the `|` that feeds a command at `to`, on its line. A
+/// doubled quote is one in the literal, and both its ends have as many backslashes.
+fn piped(text: &str, from: usize, to: usize) -> Option<Range<usize>> {
+    let fed = text[..to].trim_end_matches(is_blank).strip_suffix('|')?;
+    let fed = fed.trim_end_matches(is_blank);
+    let close = fed.chars().next_back().filter(|&c| is_closing_quote(c))?;
+    let body = text.get(from..fed.len() - close.len_utf8())?;
+    let opens = |c: char| c == close || typographic_closers(c).contains(&close);
+    let run = backslash_run(body.as_bytes());
+    let alone = |&(i, quote): &(usize, &str)| {
+        let same = backslash_run(&body.as_bytes()[..i]) == run;
+        same && !body[..i].ends_with(close) && !body[i + quote.len()..].starts_with(close)
+    };
+    let (open, quote) = body.rmatch_indices(opens).take(64).find(alone)?;
+    let start = from + open + quote.len();
+    let literal = text.get(start..from + body.len() - run)?;
+    (!literal.is_empty() && !literal.contains('\n')).then_some(start..start + literal.len())
+}
+
 /// Masks the plain text given to each `ConvertTo-SecureString`,
 /// quotes and all: every word up to a line break, `;`, `|` or `)` but a
 /// parameter's name, a `-Key` list and a variable, each ending where [`flag_value_end`]
-/// says. An expression in parentheses, a backtick and quotes that touch mask to the end of the line.
+/// says, and a quoted literal piped in. An expression in parentheses, a backtick and quotes that touch mask to the end of the line.
 fn mask_secure_strings(out: &mut Masked<'_, '_>) {
     let text = out.text;
     let bytes = text.as_bytes();
@@ -1847,6 +1866,9 @@ fn mask_secure_strings(out: &mut Masked<'_, '_>) {
     };
     while let Some(found) = find(from) {
         from = found + SECURE_STRING.len();
+        if let Some(literal) = piped(text, out.copied, found) {
+            out.hide(literal);
+        }
         let mut end = out.close(from);
         loop {
             let start = scan_until(text, from, |c| !is_space(c) || c == '\n');

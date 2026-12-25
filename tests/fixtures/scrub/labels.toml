@@ -1673,8 +1673,6 @@ swap = [
 ]
 secrets = ["Pelican-piped"]
 keep = ["-AsPlainText -Force"]
-known_gap = true
-why = "A password piped into ConvertTo-SecureString stays"
 
 [[row]]
 promise = 4

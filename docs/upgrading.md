@@ -193,6 +193,7 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 | `ConvertTo-SecureString ("p"+"w") -Force` | to the line's end |
 | `ConvertTo-SecureString p4ss -ErrorAction Stop` | `Stop` too, as only `-Key` keeps its value |
 | `powershell -c "ConvertTo-SecureString ""p4ss"" -Force"` | to the line's end |
+| `$S = "p4ss" \| ConvertTo-SecureString` | `p4ss` |
 | `sh -c 'mysql -p''p4ss'' db'` | to the line's end |
 | `net use x: \\srv\share 'it''s ok' /user:bob` | to the command's end |
 | `net use x: \\srv\share &quot;p4 ss&quot;` as XML text | `&quot;p4 ss&quot;` |
