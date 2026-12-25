@@ -69,6 +69,10 @@ pub(super) struct CommandScan<'o> {
     from: usize,
     /// The next end a command has, by the strings open at its start.
     ends: [Option<usize>; 8],
+    /// The command that held the secret found last, its program to its end.
+    last: Option<Range<usize>>,
+    /// How far one was read past the names its quoted words hold.
+    read: usize,
 }
 
 impl<'o> CommandScan<'o> {
@@ -77,6 +81,8 @@ impl<'o> CommandScan<'o> {
             open,
             from: 0,
             ends: [None; 8],
+            last: None,
+            read: 0,
         }
     }
 
@@ -143,6 +149,8 @@ struct Word<'a> {
     /// Where a quote in it opens or closes is unclear. One that doesn't close runs to the
     /// command's end.
     open: bool,
+    /// What its last quotes that close hold.
+    within: Range<usize>,
     /// Where a `>`, `<`, `|` or `&` outside its quotes, with no `^`, backtick or backslash before
     /// it, ends it as a password.
     cut: usize,
@@ -163,7 +171,7 @@ impl<'a> Word<'a> {
         }
         let after = |at: usize| char_at(&text[..end], at).0;
         let (mut to, mut open, mut cut, mut last) = (start, false, usize::MAX, 0);
-        let mut escaped = false;
+        let (mut escaped, mut within) = (false, 0..0);
         while to < end && !is_blank(text[to]) {
             let plain = MARKS.until(&text[to..end]);
             if plain > 0 {
@@ -199,6 +207,9 @@ impl<'a> Word<'a> {
                 let stray = before.is_some_and(|b| !matches!(b, b':' | b'='));
                 let read = &text[to..close.unwrap_or(end)];
                 open |= close.is_none() || stray && read.iter().any(|&b| is_blank(b));
+                if close.is_some() {
+                    within = to..to + read.len();
+                }
                 to += read.len();
             }
         }
@@ -208,6 +219,7 @@ impl<'a> Word<'a> {
             bytes,
             quote: quote(bytes),
             open,
+            within,
             cut,
             last,
         })
@@ -479,33 +491,52 @@ impl CommandRule {
     pub(super) fn next(
         &self,
         text: &[u8],
-        from: usize,
+        mut from: usize,
         starts: &[usize],
         scan: &mut CommandScan<'_>,
     ) -> Option<(Range<usize>, Range<usize>)> {
-        let first = starts.partition_point(|&s| s < from);
         let flags = matches!(self.place, Place::Flags { .. });
-        let back = first.checked_sub(1).filter(|_| flags).unwrap_or(first);
-        (back..starts.len()).find_map(|n| {
-            let p = starts[n];
-            // The command read last is read on from its arguments, not found again.
-            let known = Some(scan.from).filter(|&at| p < at);
-            let mut at = known.or_else(|| self.command_at(text, p))?;
-            let end = scan.end(text, at);
-            if at < from {
-                // The word the last secret sat in is read.
-                at = from + text.get(from..end)?.iter().position(|&b| is_blank(b))?;
+        loop {
+            let first = starts.partition_point(|&s| s < from);
+            let last = scan.last.take().filter(|_| flags).into_iter();
+            let last = last.map(|last| (first, Some(last)));
+            let fresh = (first..starts.len()).map(|n| (n, None));
+            let found = last.chain(fresh).find_map(|(n, last)| {
+                let (command, at) = if let Some(last) = last {
+                    // The word the last secret sat in is read.
+                    let rest = text.get(from..last.end)?;
+                    (last, from + rest.iter().position(|&b| is_blank(b))?)
+                } else {
+                    let at = self.command_at(text, starts[n])?;
+                    (starts[n]..scan.end(text, at), at)
+                };
+                let on = command.start < from;
+                let past = (on || command.start >= scan.read).then_some(&mut scan.read);
+                let secret = self.secret(text, at, &starts[n..], command.end, past)?;
+                let start = if on { secret.start } else { command.start };
+                scan.last = Some(command);
+                Some((start..secret.end, secret))
+            })?;
+            // A token stands for the secret a scrub took there, so what it hid stays hidden.
+            if !is_token(text, &found.1) {
+                return Some(found);
             }
-            let next = starts.get(n + 1).map_or(end, |&next| next.min(end));
-            let secret = self.secret(text, at, next, end)?;
-            let start = if p < from { secret.start } else { p };
-            Some((start..secret.end, secret))
-        })
+            from = found.1.end;
+        }
     }
 
-    /// The first secret in the words from `at` of a command that ends at
-    /// `end`, the next one starting at `next`.
-    fn secret(&self, text: &[u8], mut at: usize, next: usize, end: usize) -> Option<Range<usize>> {
+    /// The first secret in the words from `at` of a command that ends at `end` or at the next of
+    /// `starts`. One a quoted word holds is read past, `past` keeping how far.
+    fn secret(
+        &self,
+        text: &[u8],
+        mut at: usize,
+        starts: &[usize],
+        end: usize,
+        mut past: Option<&mut usize>,
+    ) -> Option<Range<usize>> {
+        let after = |at| starts.get(starts.partition_point(|&s| s < at));
+        let mut next = after(at).map_or(end, |&next| next.min(end));
         let (mut arguments, mut shared, mut ready) = (0, false, false);
         let flags = matches!(self.place, Place::Flags { .. });
         // The word after a flag is its password, though it names a program.
@@ -515,10 +546,14 @@ impl CommandRule {
         {
             // An unclear word runs to the end, past every command after it.
             let quoted = if word.open { next } else { word.span().end };
-            let past = word.at < next && word.span().end > next;
-            if past && !text[word.at..quoted].contains(&b'"') {
-                // The next command runs into this one's last word.
-                (word.bytes, word.last) = (&text[word.at..next], text[next - 1]);
+            if word.at < next && word.span().end > next {
+                if let Some(past) = past.as_mut().filter(|_| word.within.contains(&next)) {
+                    next = after(word.span().end).map_or(end, |&next| next.min(end));
+                    **past = next;
+                } else if !text[word.at..quoted].contains(&b'"') {
+                    // The next command runs into this one's last word.
+                    (word.bytes, word.last) = (&text[word.at..next], text[next - 1]);
+                }
             }
             at = word.span().end;
             if matches!(word.bytes, [b'*', b';' | b'&' | b'|' | b'>', ..]) {
@@ -548,7 +583,7 @@ impl CommandRule {
                 Place::Argument(n) => {
                     arguments += usize::from(!word.bytes.starts_with(b"/"));
                     if arguments == *n {
-                        return whole.filter(|s| !is_token(text, s));
+                        return whole;
                     }
                     word.hidden()
                 }
@@ -564,13 +599,8 @@ impl CommandRule {
                     }
                 }
             };
-            if let Some(secret) = secret {
-                if !is_token(text, &secret) {
-                    return Some(secret);
-                }
-                if !flags {
-                    return None;
-                }
+            if secret.is_some() {
+                return secret;
             }
             if !word.open && is_separator(word.last) {
                 return None;

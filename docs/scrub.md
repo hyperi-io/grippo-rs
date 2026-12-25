@@ -761,6 +761,7 @@ The log doesn't say which shell ran a command, so no shell's quoting is followed
 
 - A digit or an escaped `\n`, `\r` or `\t` before a program name doesn't hide it, as in `00035net use` and `\r\nnet use`. A letter does, so `dotnet use` starts no command.
 - A command ends at its line's end, at the close of the string it's in, at a `\n` in a JSON string, at an XML element's `</`, or where the next command starts.
+- A program's name inside a quoted argument doesn't end the command, as in `mysql -u "my mysql user" -phunter2`. Where the command around a quoted one has its own password, that one alone masks, so `mysql -e "mysql -pa" -pb` keeps `a`.
 
 ## Where a password ends
 

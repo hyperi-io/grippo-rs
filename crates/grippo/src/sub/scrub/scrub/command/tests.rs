@@ -568,6 +568,8 @@ fn hostile_commands_scrub_in_linear_time() {
         "-p[A_REDACTED] ",
         "sqlcmd -P a ",
         r#"mysql "mysql -px" -pa "#,
+        r#""a mysql" "b mysql x" "#,
+        r#""a mysql b" -pa "#,
         r#"mysql -p\"a "#,
         r#""mysql "-pa"#,
         "mysql &quot;a",
@@ -964,4 +966,89 @@ fn a_client_password_ends_at_a_redirect_or_the_next_command() {
         ),
         ("sqlcmd -S h -U sa -P &lt;password&gt; -d db", &[]),
     ]);
+}
+
+/// A program's name in a quoted argument doesn't end the command it's in, and a command there masks
+/// its own password where the one around it has none.
+#[test]
+fn a_name_in_a_quoted_argument_leaves_the_command_whole() {
+    check_clients(&[
+        ("mysql -u \"my mysql user\" -phunter2xyz", &["hunter2xyz"]),
+        (
+            "sqlcmd -S \"my sqlcmd db\" -U sa -P hunter2xyz",
+            &["hunter2xyz"],
+        ),
+        ("mysql --host \"mysql prod\" -phunter2xyz", &["hunter2xyz"]),
+        ("mysql -u 'my mysql user' -phunter2xyz", &["hunter2xyz"]),
+        ("mysql -u \"a mysql\" -phunter2xyz", &["hunter2xyz"]),
+        (
+            "mysql -u &quot;my mysql user&quot; -phunter2xyz",
+            &["hunter2xyz"],
+        ),
+        (
+            "mysql -u &#34;my mysql user&#34; -phunter2xyz",
+            &["hunter2xyz"],
+        ),
+        (
+            r#"{"m":"mysql -u \"my mysql user\" -phunter2xyz"}"#,
+            &["hunter2xyz"],
+        ),
+        (
+            r#"1,"mysql -u ""my mysql user"" -phunter2xyz",x"#,
+            &["hunter2xyz"],
+        ),
+        (
+            r#"mysql -e "mysql -pinner1xyz -pinner2xyz" -phunter2xyz -phunter3xyz | mysql -phunter4xyz"#,
+            &["hunter2xyz", "hunter3xyz", "hunter4xyz"],
+        ),
+        (
+            r#"mysql -u "x mysql y" -e "mysql -phunter2xyz -phunter3xyz" db"#,
+            &["hunter2xyz", "hunter3xyz"],
+        ),
+    ]);
+    check(
+        &Net::Use.alone(),
+        &[
+            (
+                r#"net use x: "\\srv\net use" p4ss /user:bob"#,
+                r#"net use x: "\\srv\net use" [M] /user:bob"#,
+            ),
+            (
+                r#"net use x: \\srv\share /user:"my net use bob" p4ss"#,
+                r#"net use x: \\srv\share /user:"my net use bob" [M]"#,
+            ),
+            (
+                r"net use x: \\srv\share /user:'my net use bob' p4ss",
+                r"net use x: \\srv\share /user:'my net use bob' [M]",
+            ),
+            (
+                r"net use x: \\srv\share /user:&quot;my net use bob&quot; p4ss",
+                r"net use x: \\srv\share /user:&quot;my net use bob&quot; [M]",
+            ),
+        ],
+    );
+    check(
+        &Net::Use.alone(),
+        &[(
+            r#"net use x: "\\srv\share"&net use y: \\srv\b p4ss"#,
+            r#"net use x: "\\srv\share"&net use y: \\srv\b [M]"#,
+        )],
+    );
+    check(
+        &Net::User.alone(),
+        &[
+            (
+                r#"net user "my net user bob" p4ss /add"#,
+                r#"net user "my net user bob" [M] /add"#,
+            ),
+            (
+                "net user 'my net user bob' p4ss /add",
+                "net user 'my net user bob' [M] /add",
+            ),
+            (
+                "net user &quot;my net user bob&quot; p4ss /add",
+                "net user &quot;my net user bob&quot; [M] /add",
+            ),
+        ],
+    );
 }
