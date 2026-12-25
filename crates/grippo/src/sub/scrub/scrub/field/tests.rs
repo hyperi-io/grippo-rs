@@ -6076,3 +6076,54 @@ fn a_value_after_a_credential_name_masks_whatever_paired_before() {
         assert_eq!(masked(&want), want, "a second pass: {text:?}");
     }
 }
+
+/// A credential key with no value takes none from a next line that opens with another credential's
+/// whole name. Any other next line is its value.
+#[test]
+fn a_credential_on_the_line_after_an_empty_one_masks() {
+    let mut wrong = Vec::new();
+    for (text, want) in [
+        (
+            "X-Api-Key:\r\nAuthorization: Basic hunter2xyz\r\nAccept: */*",
+            "X-Api-Key:\r\nAuthorization: [M]\r\nAccept: */*",
+        ),
+        (
+            "X-Api-Key: \r\nCookie: a=hunter2; b=p4ss\r\nHost: db1",
+            "X-Api-Key: \r\nCookie: [M]\r\nHost: db1",
+        ),
+        (
+            "Proxy-Authorization:\nAuthorization: Basic hunter2xyz\n",
+            "Proxy-Authorization:\nAuthorization: [M]\n",
+        ),
+        (
+            "db_password:\n\n  api_key=hunter2",
+            "db_password:\n\n  api_key=[M]",
+        ),
+        (
+            "password:\ntoken:\ndbSecret: p4ss",
+            "password:\ntoken:\ndbSecret: [M]",
+        ),
+        (
+            "password:\n  hunter2\nuser: bob",
+            "password:\n  [M]\nuser: bob",
+        ),
+        ("password:\n  a1&password = p4ss", "password:\n  [M] = p4ss"),
+        ("password:\n  hunterpassword=x y", "password:\n  [M] y"),
+        ("password:\n  hunter2Token=x y", "password:\n  [M] y"),
+        ("password:\n  a2-api-key: x", "password:\n  [M] x"),
+        (
+            "password:\n  \"token: a1 p4ss\"\nx",
+            "password:\n  \"[M]\"\nx",
+        ),
+        (
+            "password: |\n  token: a1 b2\n  p4ss\nuser: bob",
+            "password: [M]\nuser: bob",
+        ),
+    ] {
+        let out = masked(text).replace(MASK, "[M]");
+        if out != want || masked(&want.replace("[M]", MASK)).replace(MASK, "[M]") != want {
+            wrong.push(format!("{text:?} {out:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

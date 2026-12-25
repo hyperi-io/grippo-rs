@@ -178,6 +178,7 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 | --- | --- |
 | `{"HTTPHeaders": {"Host": "db1"}}`, or under `v2Headers` | `db1`, as under `requestHeaders` |
 | a secret of different letters past ASCII under a rule's `entropy`, as `k=\u0430\u0431\u0432\u0433` at 1.5 | the secret, its entropy counted by character |
+| an empty `X-Api-Key:` above `Authorization: Basic dXNlcjpwYXNz` | `Basic dXNlcjpwYXNz`, not the word `Authorization:` |
 | `{"m":"[{\"name\":\"DB_PASSWORD\",\"value\":\"hunter2\"}]"}` | `hunter2` |
 | `{"m":"[\"Basic dXNlcjpwYXNz\"]"}` | the scheme and its key |
 | `["password", "username"]` | `username` |

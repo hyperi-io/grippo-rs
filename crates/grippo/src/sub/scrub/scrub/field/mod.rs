@@ -1732,6 +1732,17 @@ fn holds_next(text: &str, head: &Head, end: usize, matcher: &CredentialMatcher) 
         && ends_in_name(&text[head.end..past], matcher)
 }
 
+/// Whether `line` opens with a credential's whole name and separator. A digit may be a secret's.
+fn opens_pair(line: &str, by: &CredentialMatcher) -> bool {
+    let name = &line[..scan_until(line, 0, |c| !is_key_char(c))];
+    let spelled = joined_words(name);
+    let whole = |term: &[u8]| ends_with_term(spelled.as_bytes(), term, false);
+    !name.contains(char::is_numeric)
+        && !by.keeps(&spelled)
+        && by.ending_like(spelled.as_bytes()).any(whole)
+        && key_follows(line)
+}
+
 /// The first blank line after `at`, or the end of `text`.
 fn paragraph_end(text: &[u8], at: usize) -> usize {
     memchr::memchr_iter(b'\n', &text[at..])
@@ -5079,6 +5090,8 @@ fn pair_spans(
         }
         if found == NameMatch::None
             || (separator == Separator::Colon && in_prose(text, &head, matcher))
+            || text[head.key_end..head.end].contains(['\n', '\r'])
+                && opens_pair(&text[head.end..], matcher)
         {
             continue;
         }
