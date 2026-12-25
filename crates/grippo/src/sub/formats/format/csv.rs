@@ -26,13 +26,12 @@
 
 use std::borrow::Cow;
 use std::ops::Range;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use serde::{Deserialize, Serialize};
 
 use crate::sub::core::UTF8_BOM as BOM;
 use crate::sub::core::tier::Tier;
-use crate::sub::formats::format::NameBudget;
 use crate::sub::framing::Frame;
 use crate::sub::kernel::kernel::marks::Marks;
 use crate::sub::parser::parse::columns::parts;
@@ -1224,7 +1223,7 @@ enum Scan {
 /// the same records and errors however it is split.
 #[derive(Debug, Clone)]
 pub struct CsvReader {
-    csv: Csv,
+    csv: Arc<Csv>,
     header_row: bool,
     /// The next record is the header.
     header_due: bool,
@@ -1236,6 +1235,16 @@ pub struct CsvReader {
     max_bytes: usize,
     /// A chunk failed and [`CsvReader::finish`] hasn't ended the stream.
     failed: bool,
+    /// The bytes of the header's names together, and of the longest one.
+    widths: (usize, usize),
+    /// The stream's bytes in records so far, and in the names of their rows.
+    read: usize,
+    names: usize,
+}
+
+fn widths(header: &[String]) -> (usize, usize) {
+    let longest = header.iter().map(String::len).max().unwrap_or(0);
+    (header.iter().map(String::len).sum(), longest)
 }
 
 impl CsvReader {
@@ -1266,7 +1275,10 @@ impl CsvReader {
         let csv = Csv::build(config.clone())?;
         Ok(Self {
             bom: csv.strip_bom.then_some(0),
-            csv,
+            widths: widths(&csv.header),
+            read: 0,
+            names: 0,
+            csv: Arc::new(csv),
             header_row,
             header_due: header_row,
             held: Vec::new(),
@@ -1284,7 +1296,9 @@ impl CsvReader {
     ///
     /// # Errors
     ///
-    /// [`ParseError::Limit`] for a record longer than `max_bytes`, and
+    /// [`ParseError::Limit`] for a record longer than `max_bytes`, and for a
+    /// stream whose rows would be written under more than 1 KiB of column
+    /// names a byte of it, past the first MiB of names.
     /// [`ParseError::Malformed`] for a header row that doesn't parse. The
     /// records before it are in `out`. An error ends the stream: the reader
     /// drops what it held, refuses each chunk after it with
@@ -1331,7 +1345,19 @@ impl CsvReader {
         self.header_due = self.header_row;
         self.bom = self.csv.strip_bom.then_some(0);
         self.failed = false;
+        (self.read, self.names) = (0, 0);
         result
+    }
+
+    /// A reader that parses records as this one does now and holds none of its
+    /// stream, for a caller that parses with this one let go.
+    #[must_use]
+    pub fn parsing(&self) -> Self {
+        Self {
+            csv: Arc::clone(&self.csv),
+            held: Vec::new(),
+            ..*self
+        }
     }
 
     /// Write `record`'s fields into `out`, named by the header in force.
@@ -1362,10 +1388,8 @@ impl CsvReader {
     ///
     /// As [`Self::frame`], [`Self::finish`] and [`Self::parse`]. A stream
     /// that doesn't frame hands nothing to `each`, and one with a record that
-    /// doesn't parse hands on the records before it, as does one whose rows
-    /// take more bytes of column names than 1 KiB a byte of `input`, which is
-    /// [`ParseError::Limit`]. The reader is ready for the next stream either
-    /// way.
+    /// doesn't parse hands on the records before it. The reader is ready for
+    /// the next stream either way.
     pub fn read_all(
         &mut self,
         input: &[u8],
@@ -1376,17 +1400,10 @@ impl CsvReader {
         let ended = self.finish(&mut frames);
         cut?;
         ended?;
-        // Each row is written under the header's names.
-        let mut names = NameBudget::new(input.len().saturating_mul(64));
         let mut buffers = FieldBuffers::new();
         for frame in &frames {
             let mut fields = buffers.open(&frame.bytes);
             self.parse(&frame.bytes, &mut fields)?;
-            if !names.charge(fields.name_bytes()) {
-                return Err(ParseError::Limit {
-                    what: "column names longer in total than the stream allows",
-                });
-            }
             each(&fields);
             buffers = fields.close();
         }
@@ -1441,6 +1458,7 @@ impl CsvReader {
                 if self.header_due {
                     self.take_header(tail)?;
                 } else {
+                    self.charge(tail.len())?;
                     Frame::append(tail, out);
                 }
             }
@@ -1491,14 +1509,34 @@ impl CsvReader {
         if self.header_due {
             return self.take_header(&record);
         }
+        self.charge(record.len())?;
         out.push(Frame::new(record));
+        Ok(())
+    }
+
+    /// Count a record of `len` bytes, and the names its row is written under.
+    /// Names under 1 KiB each never pass the limit.
+    fn charge(&mut self, len: usize) -> Result<(), ParseError> {
+        // A record of `len` bytes has at most `len + 1` fields.
+        let (read, (all, longest)) = (len.saturating_add(1), self.widths);
+        self.read = self.read.saturating_add(read);
+        let names = all.min(read.saturating_mul(longest));
+        self.names = self.names.saturating_add(names);
+        if self.names > self.read.saturating_mul(1 << 10).max(1 << 20) {
+            return Err(ParseError::Limit {
+                what: "column names longer in total than the stream allows",
+            });
+        }
         Ok(())
     }
 
     #[cold]
     fn take_header(&mut self, record: &[u8]) -> Result<(), ParseError> {
         let names = self.csv.values(record, self.csv.trims(true));
-        self.csv.header = parts(names.map_err(|e| e.parse_error(record.len()))?);
+        let header = parts(names.map_err(|e| e.parse_error(record.len()))?);
+        self.widths = widths(&header);
+        self.read = self.read.saturating_add(record.len() + 1);
+        Arc::make_mut(&mut self.csv).header = header;
         self.header_due = false;
         Ok(())
     }
@@ -3144,6 +3182,19 @@ mod tests {
             let got = reader.read_all(stream.as_bytes(), |_| rows += 1);
             assert_eq!(got.is_ok(), whole, "{name}: {got:?}");
             assert_eq!(rows == 1 << 16, whole, "{name}: {rows} rows");
+            // The limit falls at the same record however the stream is cut.
+            let got = [stream.len(), 2, 1].map(|size| {
+                let chunks: Vec<&[u8]> = stream.as_bytes().chunks(size).collect();
+                let config = config(true, ColumnNames::Col0, MIB);
+                let mut frames = Vec::new();
+                let mut reader = CsvReader::from_config(&config).unwrap();
+                let failed = chunks
+                    .iter()
+                    .find_map(|c| reader.frame(c, &mut frames).err());
+                (frames.len(), failed.map(|e| kind(&e)))
+            });
+            assert_eq!(got[0].1.is_none(), whole, "{name}: {got:?}");
+            assert_eq!(got, [got[0]; 3], "{name}");
         }
     }
 
