@@ -4,3 +4,12 @@
 crates/grippo-bench/benches/instr/fixtures/** -text
 # Every perf PR appends a row to the techniques table, so a merge keeps both sides' lines.
 docs/performance.md merge=union
+# Written by our scripts and examples, so a review skips them.
+crates/grippo/src/sub/grok/grok/stock.rs linguist-generated
+crates/grippo-testkit/hits.toml linguist-generated
+docs/data/**/*.tsv linguist-generated
+grippo-py/benches/how-fast.tsv linguist-generated
+scripts/py_re_kinds.json linguist-generated
+# People write these two.
+docs/data/regex-jobs-verdicts.tsv -linguist-generated
+docs/data/speed-exceptions.tsv -linguist-generated
