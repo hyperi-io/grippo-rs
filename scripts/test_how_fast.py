@@ -375,6 +375,34 @@ def test_the_table_gives_the_top_case_the_middle_and_the_range() -> None:
     assert ini[7:] == ["1.0x", "0.9x", "0.8x to 1.0x |"]
 
 
+def test_a_pattern_row_says_how_many_lines_it_matched(tmp_path: Path) -> None:
+    program = tmp_path / "bench"
+    said = "regex/url/access: 40 of 3000 lines hit\\ninstr_real $1 $2 7\\n"
+    program.write_text(f'#!/bin/sh\nprintf "{said}" >&2\n', encoding="utf-8")
+    program.chmod(0o755)
+
+    total, over = how_fast.printed(program, "regex/url/access/grippo", 9)
+
+    pair = how_fast.Pair(
+        "Match a regex", "regex", "a/b", "a/c", how_fast.Equal.ASSERTED
+    )
+    row = how_fast.Row(pair, flat(2.0), flat(3.0), True, f"setup assert{over}")
+    *_, line = how_fast.table_lines([how_fast.Figure.of("Match", "regex", [row])])
+    assert total == 7
+    assert " | 40 of 3,000 | 3.0x | " in line
+
+
+def test_the_engine_table_gives_each_side_of_a_rule_in_turn() -> None:
+    pairs = how_fast.vs_crates_pairs(["syslog.grippo.hit"])
+    cost = how_fast.Reading(1000.4, 2500, 2.5, 2.5, 2.5)
+    shown = "vs_crates check: True over 3000 different lines"
+    rows = [how_fast.Row(pair, cost, cost, True, shown) for pair in pairs]
+
+    *_, line = how_fast.engine_table(rows)
+
+    assert line.startswith("| syslog hit | 3,000 | 1,000 ns, 1,000 | 2,500 ns, 2,500 |")
+
+
 def test_a_readme_row_words_the_top_case_and_refuses_a_loss() -> None:
     top = how_fast.Case(9.49, 7.67, "top", 3000)
     shown = [
@@ -395,7 +423,7 @@ def test_a_readme_row_words_the_top_case_and_refuses_a_loss() -> None:
 def py_row(job: str, case: str, ratio: str, same_as: str = "") -> dict[str, str]:
     spread = {"ratio_low": ratio, "ratio_high": ratio, "same_as": same_as}
     times = {"grippo_ns": "1000.4", "stdlib_ns": "2000" if ratio else ""}
-    counts = {"records": "3000", "instructions_ratio": ratio}
+    counts = {"records": "3000", "matched": "40", "instructions_ratio": ratio}
     return {"job": job, "case": case, "ratio": ratio} | spread | times | counts
 
 
@@ -413,7 +441,10 @@ def test_the_python_readme_takes_the_faster_library_call() -> None:
 
     assert "| Regex | Up to 3x faster on 3x less CPU than `re` |" in readme
     assert any(" | Up to 5x faster on 5x less CPU than " in line for line in readme)
-    assert "| | ISO 8601 time | 1,000 | 2,000 | 2.0x more time | 0.5x |" in page
+    assert (
+        "| | ISO 8601 time | 40 of 3,000 | 1,000 | 2,000 | 2.0x more time | 0.5x |"
+        in page
+    )
     assert not any("Scrub" in line for line in page)
 
 

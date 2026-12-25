@@ -88,7 +88,7 @@ OTHERS = {
     "instr_msgpack_sniff": r"hand-.+",
     "instr_pairs": r"forti-regex|query-form|sd-long-split",
     "instr_paths_small": r".+-(?:many|sonic)(?:-u)?|.+-(?:memmem|skip|value)",
-    "instr_scrub": r"cold-scrub-hand(?:-first)?|value-clone",
+    "instr_scrub": r"cold-scrub-hand(?:-first)?|value-(?:.+-)?clone",
     "instr_set": r"(?:many|short|turn)/.+|cold-set-986-hand.*",
     "instr_strmatch": r"cold-.+-(?:ac|ac-lf|regex)-first|probe-.+",
     "instr_strmatch_set": r"find-iter-.+-joined",

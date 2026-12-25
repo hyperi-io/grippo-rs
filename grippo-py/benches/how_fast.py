@@ -74,6 +74,7 @@ TSV_COLUMNS = (
     "grippo",
     "stdlib",
     "records",
+    "matched",
     "grippo_ns",
     "stdlib_ns",
     "ratio",
@@ -224,6 +225,13 @@ def answered(row: Row) -> str:
         return norm_stdlib(stdlib(item))
 
     return bench_rows.answers(row.case, row.items, ours, theirs)
+
+
+def matched(row: Row) -> str:
+    """Return how many records grippo finds something in, empty for a row of whole files."""
+    if row.count != len(row.items):
+        return ""
+    return str(sum(bool(row.norm_grippo(row.grippo(item))) for item in row.items))
 
 
 class PerfEvent(ctypes.Structure):
@@ -996,6 +1004,7 @@ def main() -> int:
             row.grippo_call,
             row.stdlib_call,
             str(row.count),
+            matched(row),
             f"{result.grippo_ns:.1f}",
             "" if result.stdlib_ns is None else f"{result.stdlib_ns:.1f}",
             "" if result.ratio is None else f"{result.ratio:.2f}",

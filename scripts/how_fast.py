@@ -198,7 +198,13 @@ class Row:
     @property
     def lines(self) -> int:
         """The lines its setup held both arms to, 0 where it didn't say."""
-        said = re.search(r"over (\d+) lines", self.equality)
+        said = re.search(r"over (\d+) (?:different )?lines", self.equality)
+        return int(said[1]) if said else 0
+
+    @property
+    def matched(self) -> int:
+        """The lines its arms found a match in, 0 where the setup didn't say."""
+        said = re.search(r"lines, (\d+) matched", self.equality)
         return int(said[1]) if said else 0
 
 
@@ -981,7 +987,7 @@ def unbuilt(groups: Iterable[Group], built: Mapping[str, Path]) -> list[str]:
 # ---- Measuring.
 
 
-LINES = re.compile(r"(\d+) (?:lines|records)\b")
+LINES = re.compile(r"(?:(?P<hit>\d+) of )?(?P<held>\d+) (?:lines|records)\b")
 
 
 def printed(exe: Path, arm: str, n: int) -> tuple[int | None, str]:
@@ -996,7 +1002,9 @@ def printed(exe: Path, arm: str, n: int) -> tuple[int | None, str]:
     if done.returncode:
         return None, ""
     said = LINES.search(done.stderr)
-    over = f" over {said[1]} lines" if said else ""
+    over = f" over {said['held']} lines" if said else ""
+    if said and said["hit"]:
+        over += f", {said['hit']} matched"
     for line in reversed(done.stderr.splitlines()):
         cells = line.split()
         if len(cells) >= 4 and cells[1] == arm and cells[2] == str(n):
@@ -1006,7 +1014,7 @@ def printed(exe: Path, arm: str, n: int) -> tuple[int | None, str]:
 
 def check_table(exe: Path) -> dict[tuple[str, str, str], tuple[bool, str]]:
     """`vs_crates check`: whether each engine agreed with grippo on a rule and set, and the
-    lines it held them to."""
+    different lines it held them to."""
     done = subprocess.run(
         [str(exe), "check"],
         check=False,
@@ -1017,10 +1025,10 @@ def check_table(exe: Path) -> dict[tuple[str, str, str], tuple[bool, str]]:
     agreed: dict[tuple[str, str, str], tuple[bool, str]] = {}
     for line in done.stdout.splitlines():
         cells = line.split("\t")
-        if len(cells) >= 7 and cells[3].isdigit() and cells[5].isdigit():
-            rule, engine, kind, lines, _, took, fields = cells[:7]
+        if len(cells) == 9 and cells[3].isdigit():
+            rule, engine, kind, lines, _, took, fields, _, different = cells
             same = lines == took == fields
-            agreed[(rule, engine, kind)] = same, f" over {lines} lines"
+            agreed[(rule, engine, kind)] = same, f" over {different} different lines"
     return agreed
 
 
@@ -1110,6 +1118,7 @@ def run_group(group: Group, exe: Path, opts: argparse.Namespace) -> list[Row]:
         why = f"{group.target} list exited {err.returncode}"
         return [Row(p, None, None, False, "-", why) for p in group.pairs]
     pairs = list(group.pairs) + (group.discover(listed) if group.discover else [])
+    pairs = [pair for pair in pairs if re.search(opts.arms, pair.grippo)]
     if opts.pairs:
         pairs = pairs[: opts.pairs]
     if opts.dry and group.discover:
@@ -1242,7 +1251,7 @@ def load_tsv(path: Path) -> list[Row]:
     return rows
 
 
-# The fewest distinct lines a case needs before a top-level figure can come from it.
+# The fewest lines a case needs before a top-level figure can come from it.
 ENOUGH = 2_000
 
 
@@ -1254,13 +1263,16 @@ class Case:
         time: The ratio in elapsed time.
         instructions: The ratio in user instructions, from the same runs.
         name: The pair's name.
-        lines: The distinct lines it runs over, 0 where the run didn't say.
+        lines: The lines it runs over, 0 where the run didn't say. `vs_crates` counts a
+            repeated line once.
+        matched: Those with a match in them, 0 where the run didn't say.
     """
 
     time: float
     instructions: float
     name: str = ""
     lines: int = 0
+    matched: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -1291,7 +1303,8 @@ class Figure:
         for race in races.values():
             least = min(race, key=lambda row: row.time.ratio)
             fewest = min(row.instructions.ratio for row in race)
-            cases.append(Case(least.time.ratio, fewest, least.pair.name, least.lines))
+            held = (least.pair.name, least.lines, least.matched)
+            cases.append(Case(least.time.ratio, fewest, *held))
         return cls(job, alternative, tuple(sorted(cases)))
 
     @property
@@ -1343,6 +1356,7 @@ def table_lines(figures: Iterable[Figure]) -> list[str]:
     for figure in figures:
         top = figure.top
         held = f"{top.lines:,}" if top.lines else ""
+        held = f"{top.matched:,} of {held}" if top.matched else held
         cells = [figure.job, figure.alternative, top.name, held]
         for best, every in (
             (top.time, figure.times),
@@ -1369,6 +1383,37 @@ def table(rows: Iterable[Row]) -> list[str]:
             for line, figure in zip(lines, figures, strict=True)
         ),
     ]
+
+
+def pattern_table(rows: Iterable[Row]) -> list[str]:
+    """The table docs/benchmarks.md gives of each public pattern and word list, over the
+    logs it ran on."""
+    held: dict[tuple[str, str], list[Row]] = {}
+    for row in rows:
+        if row.counted and row.time and lister(row.pair.grippo) == REAL.target:
+            kind, name = row.pair.grippo.split("/")[:2]
+            shown = f"{kind} {name.partition('@')[0]}"
+            held.setdefault((shown, row.pair.alternative), []).append(row)
+    return table_lines(Figure.of(*key, found) for key, found in held.items())
+
+
+def engine_table(rows: Iterable[Row]) -> list[str]:
+    """The table docs/benchmarks.md gives of each rule of `vs_crates` on every engine: ns
+    and instructions a line."""
+    lines = [
+        "| Rule and lines | Lines | grippo | regex | regex, locations reused | grok crate |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    races: dict[str, list[Row]] = {}
+    for row in rows:
+        if row.counted and row.time and ".grippo." in row.pair.grippo:
+            races.setdefault(row.pair.name, []).append(row)
+    for name, race in races.items():
+        sides = [(race[0].time.grippo, race[0].instructions.grippo)]
+        sides += [(row.time.alt, row.instructions.alt) for row in race]
+        cells = [f"{ns:,.0f} ns, {count:,.0f}" for ns, count in sides]
+        lines.append(f"| {name} | {race[0].lines:,} | {' | '.join(cells)} |")
+    return lines
 
 
 def missing(rows: Sequence[Row]) -> list[str]:
@@ -1603,16 +1648,19 @@ def py_lines(cells: Iterable[Mapping[str, str]]) -> tuple[list[str], list[str]]:
         text = up_to(case for case in cases.values() if case.lines >= ENOUGH)
         readme.append(f"| {shown} | {text[0].upper()}{text[1:]} {rival} |")
     page = [
-        "| Job | Case | grippo ns | stdlib ns | grippo takes | Across the passes |",
-        "| --- | --- | ---: | ---: | --- | --- |",
+        "| Job | Case | Lines matched | grippo ns | stdlib ns | grippo takes | Across the passes |",
+        "| --- | --- | ---: | ---: | ---: | --- | --- |",
     ]
     last = ""
     for row in cells:
         job = "" if row["job"] == last else row["job"]
         last = row["job"]
         low, high = (ratio_x(float(row[name])) for name in ("ratio_low", "ratio_high"))
+        lines = f"{int(row['records']):,}"
+        if row["matched"] not in ("", row["records"]):
+            lines = f"{int(row['matched']):,} of {lines}"
         page.append(
-            f"| {job}{' ' if job else ''}| {row['case']} "
+            f"| {job}{' ' if job else ''}| {row['case']} | {lines} "
             f"| {float(row['grippo_ns']):,.0f} | {float(row['stdlib_ns']):,.0f} "
             f"| {py_say(float(row['ratio']))} "
             f"| {low if low == high else f'{low} to {high}'} |"
@@ -1647,7 +1695,11 @@ def published(tsv: Path, py_tsv: Path) -> dict[Path, str]:
             (RUNS, uses),
             ("| Job | Against |", table_lines(figures)),
         ],
-        "docs/benchmarks.md": [(f"| Job | {WHAT} |", table(rows))],
+        "docs/benchmarks.md": [
+            (f"| Job | {WHAT} |", table(rows)),
+            ("| Rule and lines |", engine_table(rows)),
+            ("| Job | Against |", pattern_table(rows)),
+        ],
         "grippo-py/README.md": [(RUNS, takes)],
         "docs/python.md": [("| Job | Case |", page)],
     }
@@ -1814,6 +1866,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, help="write the TSV here")
     parser.add_argument("--revision", default="", help="the revision measured")
     parser.add_argument("--only", default="", help="targets to run, comma separated")
+    parser.add_argument("--arms", default="", help="a regex of grippo arms to run")
     parser.add_argument("--repeats", type=int, default=7, help="ratios a pair")
     parser.add_argument("--pin", default="0", help="the CPU to pin every run to")
     parser.add_argument(

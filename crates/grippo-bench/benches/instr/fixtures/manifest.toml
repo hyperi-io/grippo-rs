@@ -20657,7 +20657,7 @@ url = "https://s3.amazonaws.com/botsdataset/botsv1/json-by-sourcetype/botsv1.iis
 sha256 = "b009878a79061cc3bd1f0c1a732659bfbd67ebd78a7df6985658576ee39f4b71"
 tags = ["real-w3c"]
 unit = "line"
-keep = "extract splunk-raw spread 4000"
+keep = '''extract splunk-raw match '^\d{4}-' spread 4000'''
 
 [[source]]
 id = "flypaper"

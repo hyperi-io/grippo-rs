@@ -47,8 +47,7 @@ use sonic_rs::JsonValueTrait;
 
 const FILTER: &str = r#"data_stream.dataset == "x""#;
 
-/// A record `FILTER` holds on. Every record below misses, so an interpreter arm that
-/// failed on every record would read the same as one that ran.
+/// A record `FILTER` holds on. Every record below misses.
 const HIT: &[u8] = br#"{"data_stream":{"dataset":"x"},"_source":"x"}"#;
 
 const RECORDS: [(&str, &[u8]); 6] = [
@@ -72,15 +71,16 @@ const RECORDS: [(&str, &[u8]); 6] = [
     ),
 ];
 
-/// The one path of [`FILTER`] through `get_many`.
-fn one_path(name: &str, json: &'static [u8]) -> Arm {
-    Arm::new(format!("{name}/many"), move || -> Iteration {
-        let mut tree = sonic_rs::PointerTree::new();
-        tree.add_path(["data_stream", "dataset"]);
-        Box::new(move |_| {
-            let got = sonic_rs::get_many(black_box(json), &tree);
-            u64::from(got.is_ok_and(|got| got[0].as_str() == Some("x")))
-        })
+/// An arm on one record its `test` finds nothing in. `test` has to hold on [`HIT`] first.
+fn miss<T: FnMut(&'static [u8]) -> bool + 'static>(
+    name: String,
+    json: &'static [u8],
+    setup: impl Fn() -> T + 'static,
+) -> Arm {
+    Arm::miss(name.clone(), move || {
+        let mut test = setup();
+        assert!(test(HIT) && !test(json), "{name} tells a hit from a miss");
+        Box::new(move |_| u64::from(test(black_box(json))))
     })
 }
 
@@ -225,34 +225,31 @@ impl Stream {
 fn main() -> ExitCode {
     let mut arms: Vec<Arm> = STREAMS.into_iter().flat_map(Stream::arms).collect();
     for (name, json) in RECORDS {
-        arms.push(Arm::new(format!("{name}/lowered"), move || -> Iteration {
+        arms.push(miss(format!("{name}/lowered"), json, || {
             let program = Program::compile(FILTER).expect("lowers");
-            Box::new(move |_| u64::from(program.matches(black_box(json))))
+            move |json| program.matches(json)
         }));
-        arms.push(Arm::new(format!("{name}/cel"), move || -> Iteration {
+        arms.push(miss(format!("{name}/cel"), json, || {
             let interp = Interp::new(FILTER);
-            assert!(interp.matches(HIT), "the interpreter reads the hit record");
-            Box::new(move |_| u64::from(interp.matches(black_box(json))))
+            move |json| interp.matches(json)
         }));
-        arms.push(one_path(name, json));
-        arms.push(Arm::new(
-            format!("{name}/cel-direct"),
-            move || -> Iteration {
-                let interp = Interp::new(FILTER);
-                assert!(
-                    interp.matches_direct(HIT),
-                    "the interpreter reads the hit record"
-                );
-                Box::new(move |_| u64::from(interp.matches_direct(black_box(json))))
-            },
-        ));
-        arms.push(Arm::new(format!("{name}/hand"), move || -> Iteration {
-            Box::new(move |_| {
-                u64::from(
-                    sonic_rs::get_from_slice(black_box(json), &["data_stream", "dataset"])
-                        .is_ok_and(|v| v.as_str() == Some("x")),
-                )
-            })
+        arms.push(miss(format!("{name}/many"), json, || {
+            let mut tree = sonic_rs::PointerTree::new();
+            tree.add_path(["data_stream", "dataset"]);
+            move |json| {
+                let got = sonic_rs::get_many(json, &tree);
+                got.is_ok_and(|got| got[0].as_str() == Some("x"))
+            }
+        }));
+        arms.push(miss(format!("{name}/cel-direct"), json, || {
+            let interp = Interp::new(FILTER);
+            move |json| interp.matches_direct(json)
+        }));
+        arms.push(miss(format!("{name}/hand"), json, || {
+            |json| {
+                sonic_rs::get_from_slice(json, &["data_stream", "dataset"])
+                    .is_ok_and(|v| v.as_str() == Some("x"))
+            }
         }));
     }
     instr::run("instr_one", &arms)

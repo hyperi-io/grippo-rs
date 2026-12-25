@@ -4,14 +4,14 @@ grippo takes less CPU than the code you'd otherwise write or pull in on most job
 
 ## How fast
 
-The chart shows how many times fewer instructions grippo takes for each job and alternative. The dot is the middle case, where half the cases save more and half less, and the line runs from the lowest case to the highest. The build is the [tuned build](build-optimisation.md) without [PGO or BOLT](build-optimisation.md#profile-guided-builds-and-bolt).
+Every row here runs on real logs that you can fetch with one command and check: `python3 scripts/corpus_fetch.py`. The chart shows how many times faster grippo runs each job than the alternative. The dot is the middle case, where half the cases gain more and half less, and the line runs from the lowest case to the highest. The build is the [tuned build](build-optimisation.md) without [PGO or BOLT](build-optimisation.md#profile-guided-builds-and-bolt).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="img/how-fast-dark.svg">
-  <img alt="Dot plot of instruction savings by job and alternative on a log axis: each dot is the middle case and its line the range of the cases, from jobs where the alternative wins to stock grok patterns against the grok crate" src="img/how-fast-light.svg">
+  <img alt="Dot plot of how many times faster grippo runs by job and alternative on a log axis: each dot is the middle case and its line the range of the cases, from jobs where the alternative can win to stock grok patterns on lines they don't match, against the grok crate" src="img/how-fast-light.svg">
 </picture>
 
-The README gives the middle case by whichever of instructions and CPU cycles saves less. An "up to" is the highest case, read the same way.
+Each figure below, as in the README, is one case: the pattern and log where grippo gains most time, of those with at least 2,000 lines. How much less CPU it uses is the count of instructions in that same case. For grok it's a line that matches. The middle case and the range of every job are in the table under it.
 
 | Job | grippo uses |
 | --- | --- |
@@ -22,7 +22,7 @@ The README gives the middle case by whichever of instructions and CPU cycles sav
 | CEL filters | 6.9x less CPU than the cel crate's interpreter on real logs, up to 9.0x |
 
 <details>
-<summary>Savings by job and alternative, largest first</summary>
+<summary>Every job and alternative: the top case, the middle and the range, largest middle first</summary>
 
 | Job | Against | Fewer instructions | Across its cases | Fewer cycles |
 | --- | --- | ---: | ---: | ---: |
@@ -62,7 +62,23 @@ The README gives the middle case by whichever of instructions and CPU cycles sav
 
 </details>
 
-Where an alternative can be written several ways, its fastest way on each case counts. A figure under 1x is a loss. Splitting a stream against a minimal hand loop isn't in the table. It's under [where alternatives win](#where-alternatives-win).
+A figure over 1x means grippo takes less, and one under 1x is a loss. Where an alternative can be written several ways, its fastest way on each case counts. [how-fast.tsv](data/how-fast.tsv) has every case, the losses included.
+
+### The logs
+
+| Log | Source | Licence | What we read |
+| --- | --- | --- | --- |
+| Syslog, mail and login, web access, iptables | [Honeynet Scan of the Month 34](http://log-sharing.dreamhosters.com/) | "public; use for whatever you want" | a Linux honeypot in 2005 |
+| Syslog, login, web access | [Zenodo 20001206](https://zenodo.org/records/20001206) | MIT | servers of two public bodies in Indonesia |
+| Login | [SecRepo](https://www.secrepo.com/) | CC-BY-4.0 | one server's `auth.log` |
+| Web access | [Zenodo 18895701](https://zenodo.org/records/18895701) | CC-BY-4.0 | an online shop |
+| Web access | [NASA, July 1995](https://ita.ee.lbl.gov/html/contrib/NASA-HTTP.html) | freely redistributed | the lines a combined log rule doesn't match |
+| FortiGate traffic, Suricata events | [Splunk BOTS v1](https://github.com/splunk/botsv1) | CC0 | a security exercise's network |
+| Cisco ASA | [Splunk BOTS v3](https://github.com/splunk/botsv3) | CC0 | the same, two years on |
+| User agents | [uap-core](https://github.com/ua-parser/uap-core) | Apache-2.0 | browser strings its contributors collected |
+| Honeypot sessions (JSON) and campaigns (CSV) | [flypaper](https://github.com/zer0contextlost/flypaper) | CC-BY-4.0 | an SSH and web honeypot in 2026 |
+
+We take up to 4,000 lines of each file, repeats included, spread evenly from its start to its end, and [the manifest](../crates/grippo-bench/benches/instr/fixtures/manifest.toml) pins each download by its sha256. The online shop's log is out of the grok row, because its client addresses were swapped for names such as `IP_000001`, which no grok address matches. The regexes come from [logalize](https://github.com/deponian/logalize) (MIT), the word lists from logalize and the [OWASP CRS](https://github.com/coreruleset/coreruleset) (Apache-2.0), and the sshd patterns from the [CrowdSec hub](https://github.com/crowdsecurity/hub) (MIT). We ran all 15 of logalize's regexes, each on the logs it matches a line of, and all four of its word lists, two of CRS's file-name lists and all 16 sshd patterns. None was chosen by its speed.
 
 ## Grok
 
@@ -90,7 +106,7 @@ grippo delays building its faster engine on a short search, and a long input can
 
 ## CEL filters
 
-A filter on a CEL expression reads the fields it names straight from the record, where the cel crate's interpreter needs the whole record as values first. Real log records save less than our small test records, so the table gives each its own row. A `ProgramSet` of 986 rules is counted against hand-written reads and `HashMap` lookups. More in [CEL filters](benchmarks.md#cel-filters).
+A filter on a CEL expression reads the fields it names straight from the record, where the cel crate's interpreter needs the whole record as values first. The table's cases are one three-term filter over Suricata events and one over honeypot sessions. A `ProgramSet` of 986 rules is counted against hand-written reads and `HashMap` lookups on test records. More in [CEL filters](benchmarks.md#cel-filters).
 
 ## The driver and format detection
 
@@ -102,7 +118,7 @@ Web, syslog and other times read by a format string save the most. jiff takes fe
 
 ## Formats
 
-CSV and W3C log lines are counted two ways: one long stream through one reader on each side, and many small files with a reader for each. Small files save most, because a csv crate reader costs more to build. A file of records of about 9 bytes is the exception: it takes up to 1.1 times the crate's cycles. INI, TOML, MessagePack and protobuf run on the crates they wrap, so they stay about level with them. The key=value parser takes multi-byte delimiters (`a::1 | b::2`), and the syslog reader's Cisco forms are off by default because they cost extra instructions when switched on. See [formats over the crates they wrap](benchmarks.md#formats-over-the-crates-they-wrap).
+The CSV row is one long file through one reader on each side. INI, TOML, MessagePack and protobuf run on the crates they wrap, so they stay about level with them. The key=value parser takes multi-byte delimiters (`a::1 | b::2`), and the syslog reader's Cisco forms are off by default because they cost extra instructions when switched on. See [formats over the crates they wrap](benchmarks.md#formats-over-the-crates-they-wrap).
 
 ## Stream splits against hand-written code
 
@@ -223,11 +239,11 @@ See [every technique](benchmarks.md#techniques) with the code it replaced and it
 
 ## Method
 
-Every table on this page comes from one `scripts/how_fast.py` run, each pair counted on one pinned core. Both arms run in turn at the same number of iterations, and each repeat gives one ratio. A figure is the middle case of a job in `instructions:u` an iteration, with its range across the cases and the middle case in `cycles:u`. A ratio over 1 means grippo takes fewer. Each rival is built once and reuses its buffers, unless building it is the job, and it has to give the same answers. The run stops if one pair can't be counted.
+Every table on this page comes from one `scripts/how_fast.py` run on one pinned core. Both arms run in turn at the same number of iterations, and one run gives both the elapsed time and the user instructions (`instructions:u`). Each repeat gives a ratio and a figure is the median of 7. Each rival is built once and reuses its buffers, unless building it is the job. It has to give the same answers on every line, and a pair that doesn't is not counted. The run stops if one pair can't be counted.
 
 The build is the [tuned build](build-optimisation.md) (release profile, fat LTO, `-C target-cpu=x86-64-v3` with PCLMULQDQ) without PGO or BOLT. The regex crate runs on its default features, and fancy-regex shares grippo's build of regex-automata, which saves it at most 5%. Everything is x86_64 apart from the arm64 rows under [where alternatives win](#where-alternatives-win), counted with `/usr/bin/time -l` the same way. CI runs the NEON paths' tests under emulation. grippo is a library so your binary's build decides how fast it runs.
 
-We count instructions because a count repeats from run to run where elapsed time moves with the CPU. See [the job-by-job table](benchmarks.md#against-what-youd-otherwise-use-job-by-job) for elapsed times, other builds, the revision and date of the run, the history of each result and the commands to rerun them.
+Between two builds of grippo we compare instructions, because a count repeats from run to run where elapsed time moves with the CPU. See [the job-by-job table](benchmarks.md#against-what-youd-otherwise-use-job-by-job) for elapsed times, other builds, the revision and date of the run, the history of each result and the commands to rerun them.
 
 An instruction count misses a load that waits on a store. A record written in 8-byte parts and read back by one 32-byte copy waits about 13 cycles. A parser does this in three ways. It builds a field and then pushes a copy onto the list. It passes a one-byte error beside its value through `?`. Or it copies short input and reads it back wider. The fixes are to make room and write each field in place, keep the error apart from the value and load short input where it lies.
 
