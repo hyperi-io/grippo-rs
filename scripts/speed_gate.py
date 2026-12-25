@@ -9,7 +9,7 @@
 
 """Say whether a step of work may land: right answers first, then its speed.
 
-    speed_gate.py take v0.5.10 ~/gate/v0.5.10
+    speed_gate.py take v0.5.10 ~/gate/v0.5.10 --inputs .
     speed_gate.py step ~/gate/s1 --last ~/gate/v0.5.10 --release ~/gate/v0.5.10
     speed_gate.py step ~/gate/s2 --last ~/gate/s1 --release ~/gate/v0.5.10 --quick
 
@@ -22,6 +22,9 @@ A part is one bench, saved after every arm, so a stopped run goes on from there.
 holds every finding. Exit 0 or 1, and 1 where a part, a listed row or a baseline a
 row is held to has no figure. A quick step's untouched parts are the last step's, and
 a full step into the same directory counts them.
+
+Two runs compare only on one corpus. `--inputs TREE` counts an earlier release's library
+on TREE's bench code and corpus, and a row that library can't run has no baseline.
 
 Every run is counted from one directory, `at` beside the run directories, in one
 environment, as the length of either moves a count. So one gate runs under a
@@ -78,6 +81,8 @@ FASTER_PCT = 5.0
 CLOCK_PCT = 5.0
 SHOWN = 40
 UNREAD = "CPU time not read"
+# The crate that picks each bench's records out of the corpus.
+TESTKIT = "crates/grippo-testkit"
 # The most instructions a counted run retires past its setup, about 2 s on the
 # slower cores of the bench host.
 CAP = 15_000_000_000
@@ -131,6 +136,24 @@ def digests(tree: Path) -> dict[str, str]:
         for p in paths
         if p.is_file() and "target" not in p.parts
     }
+
+
+def input_paths(tree: Path) -> tuple[str, ...]:
+    """Return every file and directory the rows of `tree`'s list take their input from."""
+    listed = br.read_list(tree / br.LIST)
+    return tuple(sorted({TESTKIT, *(path for row in listed for path in row.inputs)}))
+
+
+def give_inputs(src: Path, tree: Path) -> None:
+    """Put the bench code and corpus of `tree` in place of those of `src`."""
+    for path in input_paths(tree):
+        given, place = tree / path, src / path
+        if given.is_dir():
+            shutil.rmtree(place, ignore_errors=True)
+            shutil.copytree(given, place, copy_function=shutil.copyfile)
+        else:
+            place.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(given, place)
 
 
 def load(run: Path) -> Run:
@@ -540,10 +563,12 @@ def take(
     earlier: Sequence[Path],
     jobs: int = 0,
     cpu_time: bool = False,
+    inputs: Path | None = None,
 ) -> None:
     """Count `parts` of the tree `spec` names into `run`, skipping the arms it holds.
 
-    Each row runs the iterations the first of the `earlier` runs to hold it ran.
+    Each row runs the iterations the first of the `earlier` runs to hold it ran, on the
+    bench code and corpus of the `inputs` tree where one is given.
     """
     src = run.parent / "src"
     shim = run.parent / "alloc_count.so"
@@ -552,7 +577,10 @@ def take(
     os.environ.pop("CARGO_BUILD_BUILD_DIR", None)
     os.environ.setdefault("GRIPPO_CORPUS", str(Path.home() / ".cache/grippo-corpus"))
     rev = st.populate(src, spec)
+    if inputs:
+        give_inputs(src, inputs)
     record: dict[str, object] = dict(st.toolchain(src) | st.corpora(src))
+    record["inputs"] = br.input_digest(src, input_paths(inputs or src))
     record["files"] = digests(src)
     if cpu_time:
         record["cpu_time"] = True
@@ -573,7 +601,7 @@ def take(
     bo.run(["cc", "-shared", "-fPIC", "-O2", "-o", str(shim), str(source)])
 
     start = time.monotonic()
-    features = st.examples(src)
+    features = st.examples(inputs or src)
     unbuilt = [
         p for p in todo if p.arms is None or p.why or not (bins / p.name).exists()
     ]
@@ -615,8 +643,11 @@ def take(
 def unheld(now: Run, base: Run, label: str, parts: set[str]) -> list[str]:
     """Return the rows of `now` that `base` should hold a figure for and doesn't.
 
-    A bench the base's tree didn't have, and an arm added to one it did, have none.
+    A bench the base's tree didn't have, an arm added to one it did, and a row its
+    library can't run on this run's inputs have none.
     """
+    given = base.meta.get("inputs")
+    unrun = given is not None and given == now.meta.get("inputs")
     benches = {st.source_of(row) for row in base.rows}
     found = []
     for name in sorted(parts & {st.source_of(row) for row in now.rows}):
@@ -626,6 +657,8 @@ def unheld(now: Run, base: Run, label: str, parts: set[str]) -> list[str]:
         if source.as_posix() not in base.meta.get("files", (source.as_posix(),)):
             continue
         if why := base.why.get(name):
+            if unrun:
+                continue
             found.append(f"no baseline: {name} in the {label} run: {why}")
         elif name not in benches:
             found.append(f"no baseline: the {label} run didn't count {name}")
@@ -634,7 +667,8 @@ def unheld(now: Run, base: Run, label: str, parts: set[str]) -> list[str]:
         if was is None or got.warm is None or st.source_of(row) not in parts:
             continue
         if was.warm is None:
-            found.append(f"no baseline: {row} in the {label} run: {was.why}")
+            if not unrun:
+                found.append(f"no baseline: {row} in the {label} run: {was.why}")
         elif was.n != got.n:
             count = f"{got.n} iterations and {was.n} in the {label} run"
             found.append(f"not comparable: {row} was counted over {count}")
@@ -956,6 +990,9 @@ def parse(argv: Sequence[str] | None) -> argparse.Namespace:
     taking.add_argument("spec", help="a revision, a tar archive or a directory")
     taking.add_argument("run", type=Path)
     taking.add_argument("--sizes-from", type=Path, action="append", default=[])
+    taking.add_argument(
+        "--inputs", type=Path, help="the tree whose bench code and corpus to count on"
+    )
     stepping = modes.add_parser("step", help="count the checkout and hold it")
     stepping.add_argument("run", type=Path)
     stepping.add_argument("--last", type=Path, required=True)
@@ -971,7 +1008,7 @@ def parse(argv: Sequence[str] | None) -> argparse.Namespace:
         )
     args = parser.parse_args(argv)
     args.only = {s for s in args.only.split(",") if s}
-    for name in ("run", "last", "release"):
+    for name in ("run", "last", "release", "inputs"):
         if held := getattr(args, name, None):
             setattr(args, name, held.expanduser().resolve())
     return args
@@ -988,10 +1025,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parts &= args.only or parts
     if args.mode == "step":
         return step(args, listed, parts)
-    take(args.spec, args.run, parts, args.sizes_from, args.jobs, args.cpu_time)
-    problems = broken(load(args.run), {}, listed, br.ROOT, parts, {})
+    given = (args.sizes_from, args.jobs, args.cpu_time, args.inputs)
+    take(args.spec, args.run, parts, *given)
+    run = load(args.run)
+    problems = broken(run, {}, listed, br.ROOT, parts, {})
     for problem in problems[:SHOWN]:
         print(problem)
+    if args.inputs and run.rows:
+        print(f"{len(problems)} problems, whose rows have no baseline in this run")
+        return 0
     if problems:
         print(f"take failed: {len(problems)} problems")
     return int(bool(problems))

@@ -424,7 +424,7 @@ def test_the_page_counts_what_moved_and_names_each_loss() -> None:
 
     assert "fewer instructions than 1.0 on 1 of 2 bench rows and more on 1." in text
     assert "On 1 of the 1 rows that race an alternative" in text
-    assert "1 rows are new and 1 are gone." in text
+    assert "1 rows have no 1.0 figure. 1 have no 1.1 figure." in text
     assert "| W1/a | 1,000 | 900 | -10.0 |" in text
     assert "| instr_strmatch/slow | reads more | 100 | 105 | +5.0 |" in text
     assert "| instr_strmatch/slow | slow-regex | 105 | 84 | +25.0 |" in text
@@ -436,14 +436,25 @@ def test_the_page_counts_what_moved_and_names_each_loss() -> None:
     assert "isn't known" in st.drift(before, {})
 
 
-def saved(run: Path, warm: float, host: str = "h") -> Path:
+# What a gate saves of how it counted, written out so a key `SAME` forgets still shows.
+COUNTED = {
+    "host": "bench",
+    "src": "/gate/src",
+    "rustc": "rustc 1.100.0",
+    "corpus": "c0",
+    "local_corpus": "l0",
+    "inputs": "i0",
+}
+
+
+def saved(run: Path, warm: float, **other: str) -> Path:
     """Save a run of one row as speed_gate.py does, with a field an older one had."""
     (run / "before").mkdir(parents=True)
     row = {"warm": warm, "n": 40, "elapsed_ns": None}
     part = {"why": "", "rows": {"instr_ua/os": row}, "sizes": {"instr_ua/os": 40}}
     (run / "before/instr_ua.json").write_text(json.dumps(part), encoding="utf-8")
     files = {"crates/grippo/examples/instr_ua.rs": "0"}
-    meta = dict.fromkeys(st.SAME, "x") | {"host": host, "files": files}
+    meta = COUNTED | {"files": files} | other
     (run / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
     return run
 
@@ -464,14 +475,23 @@ def test_two_runs_give_every_row_and_the_page(
     assert (tmp_path / st.PAGE).read_text(encoding="utf-8").startswith("# 1.1 against")
     assert st.load(old).sizes == {"instr_ua/os": 40}
 
-    for part in ("instr_new", "instr_ua"):
-        unbuilt = {"why": f"did not build: {part!r}", "rows": {}, "sizes": {}}
-        (old / f"before/{part}.json").write_text(json.dumps(unbuilt), encoding="utf-8")
-        if part == "instr_new":
-            assert st.main([str(old), str(new)]) == 0
-    with pytest.raises(SystemExit, match="has no rows for instr_ua"):
+    unbuilt = json.dumps({"why": "did not build: E0432", "rows": {}, "sizes": {}})
+    (old / "before/instr_new.json").write_text(unbuilt, encoding="utf-8")
+    assert st.main([str(old), str(new)]) == 0
+    page = (tmp_path / st.PAGE).read_text(encoding="utf-8")
+    assert "0 rows have no 1.0 figure: it can't run instr_new." in page
+
+    (new / "before/instr_new.json").write_text(unbuilt, encoding="utf-8")
+    with pytest.raises(SystemExit, match="1.1 has no rows for instr_new"):
         st.main([str(old), str(new)])
 
-    elsewhere = saved(tmp_path / "v1.2", 60.0, host="other")
-    with pytest.raises(SystemExit, match="differ in host"):
-        st.main([str(old), str(elsewhere)])
+
+@pytest.mark.parametrize("key", COUNTED)
+def test_two_runs_that_counted_another_way_give_no_page(
+    tmp_path: Path, key: str
+) -> None:
+    old = saved(tmp_path / "v1.0", 80.0)
+    new = saved(tmp_path / "v1.1", 60.0, **{key: "other"})
+
+    with pytest.raises(SystemExit, match=f"differ in {key}, so"):
+        st.main([str(old), str(new)])
