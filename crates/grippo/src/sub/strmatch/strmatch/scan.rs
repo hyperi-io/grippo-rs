@@ -2340,7 +2340,7 @@ mod tests {
     use crate::strmatch::{StrMatcher, StrMatcherSet};
     use crate::sub::strmatch::shared_tests::corpus::{file_bytes, words};
 
-    /// `n` words of a real web firewall log, as the strmatch bench takes them.
+    /// `n` words of a made-up web firewall log, as the strmatch bench takes them.
     fn firewall_words(n: usize) -> Vec<String> {
         let log = file_bytes("logtriage", "samples/f5-asm/malicious/f5_asm_attacks.log");
         let got = words(&log, n);
@@ -2601,7 +2601,7 @@ mod tests {
         log[..end].to_vec()
     }
 
-    /// The real sshd, nginx and firewall heads, searched for words of each.
+    /// The sshd, nginx and made-up firewall heads, searched for words of each.
     fn corpus_heads() -> Vec<(Vec<String>, Vec<u8>)> {
         let mut out = Vec::new();
         for (source, path) in [
@@ -2623,7 +2623,7 @@ mod tests {
         out
     }
 
-    /// [`every_rung_agrees_with_the_references`] on the real heads.
+    /// [`every_rung_agrees_with_the_references`] on the corpus heads.
     #[test]
     fn every_rung_agrees_on_the_corpus_heads() {
         for (words, hay) in corpus_heads() {

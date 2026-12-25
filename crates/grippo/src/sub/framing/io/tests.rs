@@ -2366,34 +2366,53 @@ mod on_tokio {
     }
 }
 
-/// A reader that gives its data and then fails the same way every time: the
-/// first failure is an item and the second ends the stream, with the record
-/// the data left cut at the end read as the end of input.
+/// A reader that fails again and again gives each failure as an item. The
+/// second in a row ends the stream, with the record the data left cut at the
+/// end read as the end of input, unless the failure is one of waiting.
 #[test]
-fn a_reader_that_keeps_failing_ends_the_stream() {
-    struct Flaky(Option<&'static [u8]>);
-    impl std::io::Read for Flaky {
+fn a_reader_that_keeps_failing_ends_the_stream_unless_it_only_waits() {
+    use std::io::ErrorKind::{ConnectionReset, TimedOut, WouldBlock};
+
+    struct Steps(std::collections::VecDeque<Result<&'static [u8], std::io::ErrorKind>>);
+    impl std::io::Read for Steps {
         fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-            Err(std::io::ErrorKind::ConnectionReset.into())
+            unreachable!("frames reads through fill_buf")
         }
     }
-    impl BufRead for Flaky {
+    impl BufRead for Steps {
         fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
-            self.0
-                .ok_or_else(|| std::io::ErrorKind::ConnectionReset.into())
+            match self.0.front() {
+                Some(&Ok(bytes)) => Ok(bytes),
+                Some(_) => Err(self.0.pop_front().unwrap().unwrap_err().into()),
+                None => Ok(&[]),
+            }
         }
         fn consume(&mut self, _: usize) {
-            self.0 = None;
+            self.0.pop_front();
         }
     }
-    let items: Vec<String> = frames(Flaky(Some(b"a\nb")), &StreamConfig::default())
-        .map(|item| match item {
-            Ok(StreamFrame::Record(bytes)) => String::from_utf8(bytes).unwrap(),
-            Ok(other) => format!("{other:?}"),
-            Err(e) => format!("{:?}", e.kind()),
-        })
-        .collect();
-    assert_eq!(items, ["a", "ConnectionReset", "b"]);
+    let read = |kind| {
+        let steps = [
+            Ok(&b"a\nb"[..]),
+            Err(kind),
+            Err(kind),
+            Err(kind),
+            Ok(b"c\n"),
+        ];
+        frames(Steps(steps.into()), &StreamConfig::default())
+            .map(|item| match item {
+                Ok(StreamFrame::Record(bytes)) => String::from_utf8(bytes).unwrap(),
+                Ok(other) => format!("{other:?}"),
+                Err(e) => format!("{:?}", e.kind()),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(read(ConnectionReset), ["a", "ConnectionReset", "b"]);
+    for kind in [WouldBlock, TimedOut] {
+        let failed = format!("{kind:?}");
+        let failed = failed.as_str();
+        assert_eq!(read(kind), ["a", failed, failed, failed, "bc"]);
+    }
 }
 
 /// The `MessagePack` split: no byte frames a value, so it ends where its

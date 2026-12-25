@@ -559,6 +559,9 @@ fn registry_case(name: &str) -> Option<(Option<Settings>, Vec<Vec<u8>>)> {
             "samples/aws-s3-access/benign/s3_access_normal.log",
         ),
         "aws_vpc_flow" => corpus("logtriage", "samples/vpc-flow/benign/vpc_flow_benign.log"),
+        // The NLB and ELB records are AWS's examples, edited:
+        // <https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-access-logs.html>
+        // and <https://docs.aws.amazon.com/elasticloadbalancing/latest/classic/access-log-collection.html>.
         "aws_nlb" => inline(&[
             b"tls 2.0 2018-12-20T02:59:40 net/nlb/c6e7 g3d4 72.21.218.154:51341 172.100.100.185:443 5 2 98 246 - arn:aws:acm:us-east-2:1:certificate/2a - ECDHE tlsv12 - my-nlb.elb.amazonaws.com - - - 2018-12-20T02:59:30",
         ]),
@@ -614,6 +617,7 @@ fn unregistered() -> Vec<Case> {
     // An array of a `u64` and an `i64` at their ends.
     let ends = [u64::MAX.to_be_bytes(), i64::MIN.to_be_bytes()];
     packed.push([&[0x92, 0xcf][..], &ends[0], &[0xd3], &ends[1]].concat());
+    // nginx's `combined` format: <https://nginx.org/en/docs/http/ngx_http_log_module.html>.
     let combined = r#"$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent""#;
     let header = ["name", "size, kb", "name"].map(str::to_owned).to_vec();
     let csv = CsvConfig {

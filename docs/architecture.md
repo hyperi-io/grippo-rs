@@ -383,7 +383,7 @@ Every dependency except `memchr`, `serde`, `thiserror` and `xxhash-rust` is an o
 | `toml` | Scrub's rule config, and the TOML format |
 | `tracing`, `metrics` | The log and counter facades |
 | `url` | WHATWG URLs |
-| `wide` | SIMD lanes for the JSON scans |
+| `wide` | SIMD lanes for the JSON, CSV and HTTP scans |
 | `xxhash-rust` | Hashes a check's definition for its false-positive row |
 
 </details>

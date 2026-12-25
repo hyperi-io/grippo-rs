@@ -51,21 +51,21 @@ fn names_split_at_their_public_suffix() {
             ("CO.UK", Some("EXAMPLE.CO.UK"), Some("WWW"), Icann),
         ),
         (
-            "211.52.31.172.in-addr.arpa",
+            "9.113.0.203.in-addr.arpa",
             Case::Fold,
             (
                 "in-addr.arpa",
-                Some("172.in-addr.arpa"),
-                Some("211.52.31"),
+                Some("203.in-addr.arpa"),
+                Some("9.113.0"),
                 Icann,
             ),
         ),
         (
-            "ec2-instance-connect.us-east-1.amazonaws.com",
+            "build-cache.us-east-1.amazonaws.com",
             Case::Fold,
             (
                 "us-east-1.amazonaws.com",
-                Some("ec2-instance-connect.us-east-1.amazonaws.com"),
+                Some("build-cache.us-east-1.amazonaws.com"),
                 None,
                 Private,
             ),

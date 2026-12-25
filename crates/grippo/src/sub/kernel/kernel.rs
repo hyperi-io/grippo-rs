@@ -170,6 +170,14 @@ impl ByteClass {
 
     /// How far into `h` whole vector steps go before a byte that is no member
     /// for `IN`, or that is one without it.
+    #[cfg_attr(
+        not(any(target_arch = "x86_64", target_arch = "aarch64")),
+        allow(
+            clippy::unused_self,
+            clippy::missing_const_for_fn,
+            reason = "a target with no vector tier takes no step"
+        )
+    )]
     #[inline]
     fn whole_steps<const IN: bool>(&self, h: &[u8]) -> usize {
         if h.len() < STEP {

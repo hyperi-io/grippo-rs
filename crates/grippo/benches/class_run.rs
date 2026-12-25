@@ -40,6 +40,7 @@ const NOTSPACE: u128 = {
     bits
 };
 
+// The access line is after Apache's example: <https://httpd.apache.org/docs/2.4/logs.html>.
 const LINE: &[u8] = br#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif?session=8f14e45fceea167a5a36dedd4bea2543 HTTP/1.0" 200 2326 "http://www.example.com/start.html" "Mozilla/4.08 [en] (Win98; I ;Nav)""#;
 
 fn bits(set: u128, h: &[u8]) -> usize {

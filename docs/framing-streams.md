@@ -77,7 +77,7 @@ In `json_seq`, a text an RS cuts short, a text with no RS before it, or a number
 | `frames(reader, &config)` | An iterator of frames over any `BufRead` |
 | `write_frames(writer, &config, records)` | Frames each record over any `Write` |
 
-`Scanner::each(&buf, eof, f)` gives `f` every frame the buffer holds and returns the bytes to drop, and `next` takes one `ScanStep` a call. `Writer::frame(record, &mut out)` appends a record framed for the split, and `finish(&mut out)` closes a JSON array. A `StreamFrame` is `Record(B)`, `Oversize { len, cut, head }`, `Malformed { offset, reason }` or `Cut { len }`. `frames` yields `io::Result<StreamFrame<Vec<u8>>>`, where a read error is an item and a second of the same kind in a row ends the stream. `write_frames` also closes the stream and flushes.
+`Scanner::each(&buf, eof, f)` gives `f` every frame the buffer holds and returns the bytes to drop, and `next` takes one `ScanStep` a call. `Writer::frame(record, &mut out)` appends a record framed for the split, and `finish(&mut out)` closes a JSON array. A `StreamFrame` is `Record(B)`, `Oversize { len, cut, head }`, `Malformed { offset, reason }` or `Cut { len }`. `frames` yields `io::Result<StreamFrame<Vec<u8>>>`, where a read error is an item and a second of the same kind in a row ends the stream. `WouldBlock` and `TimedOut` never end it. `write_frames` also closes the stream and flushes.
 
 Use `each` unless you need a step at a time. It runs LF and NUL lines through one scan of the buffer with the scanner's state in locals, which costs less per frame than a call to `next` each. Drop the bytes it returns, read more onto the end of the buffer, and call again. Pass `eof` once the input has ended.
 

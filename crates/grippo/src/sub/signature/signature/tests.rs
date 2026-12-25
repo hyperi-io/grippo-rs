@@ -1448,14 +1448,14 @@ fn a_verify_reads_the_span_its_hit_is_in() {
         (
             "epoch",
             epoch_fraction,
-            r#"{"stamp":1397248033.914,"md5""#,
+            r#"{"stamp":1402916387.529,"md5""#,
             r#"{"stamp":"#,
             true,
         ),
         (
             "millis",
             epoch_fraction,
-            r#"{"stamp":1725443872001,"id""#,
+            r#"{"stamp":1718052946003,"id""#,
             r#"{"stamp":"#,
             false,
         ),
@@ -1485,8 +1485,8 @@ fn a_verify_reads_the_span_its_hit_is_in() {
         (
             "year first",
             year_first,
-            ": 2023 May  2 12:55:19 UTC:",
-            " May",
+            ": 2023 Aug  9 12:41:27 UTC:",
+            " Aug",
             true,
         ),
         (

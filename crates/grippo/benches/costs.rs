@@ -74,7 +74,7 @@ const SAMPLES: &[(&str, &str, bool)] = &[
     ("IPORHOST", "web-01.prod.example.com", false),
     ("URIPROTO", "https", false),
     ("MAC", "00:1a:2b:3c:4d:5e", false),
-    ("UUID", "123e4567-e89b-12d3-a456-426614174000", false),
+    ("UUID", "9b2c4e71-5a08-11d3-8c16-2e7a90b4d5f1", false),
     ("QUOTEDSTRING", "\"GET /index.html HTTP/1.1\"", false),
     ("LOGLEVEL", "WARNING", false),
     ("MONTH", "November", false),
@@ -451,6 +451,8 @@ fn steps() -> Vec<Case> {
 
 /// The line an access log starts with, up to the user agent, and what closes
 /// it.
+/// The line is after Apache's example:
+/// <https://httpd.apache.org/docs/2.4/logs.html>.
 const ACCESS: (&str, &str) = (
     r#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif HTTP/1.0" 200 2326 "http://www.example.com/start.html" ""#,
     "\"",

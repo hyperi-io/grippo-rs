@@ -17,7 +17,7 @@ let p = parts("https://u@ex.com:8443/a/b.php?q=1#f").unwrap();
 assert_eq!(p.reading, Reading::Uri);
 assert_eq!((p.scheme, p.username(), p.host, p.port), (Some("https"), Some("u"), Some("ex.com"), Some(8443)));
 assert_eq!(p.decoded_path().as_deref().and_then(extension), Some("php"));
-assert!(parts("89.160.20.156:8080/maf.html").is_none());
+assert!(parts("203.0.113.24:8080/index.html").is_none());
 ```
 
 `split` is RFC 3986's generic split with nothing checked: scheme, user info, host, port, path, query and fragment. Any text splits. A bare host or a relative reference without `//` comes back as a path. `host` is `Some` whenever there's a `//` authority, even an empty one. The port starts at the authority's last colon. After a bracketed host a colon counts only past the closing bracket.
@@ -48,7 +48,7 @@ The table shows the reading and the parts each input gives. A `-` in the Reading
 | `http://h/a b` | Url | path `/a b` |
 | `http://example.com/a[1]?q=x%20y` | Url | query `q=x%20y`, not decoded |
 | `"https:// "` | Url | scheme, empty path, no host |
-| `89.160.20.156:8080/maf.html` | - | - |
+| `203.0.113.24:8080/index.html` | - | - |
 | `"http://h:80-/ "` | - | - |
 
 A quoted input ends in a space. The quotes aren't part of it.

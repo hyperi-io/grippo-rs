@@ -11,8 +11,9 @@
 //! own, and `CsvReader` and `PrometheusReader` hold the state one stream needs.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::ops::Range;
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use grippo::format::prometheus::{PrometheusLine, PrometheusReader as RustPrometheus};
 use grippo::format::w3c::{W3c, W3cConfig, W3cLine};
@@ -48,11 +49,12 @@ use crate::arguments::{
 };
 use crate::buffers::{give_back, take_buffers};
 use crate::errors::{classed, guarded, set_class};
+use crate::expr::json_value;
 use crate::fields::readable;
 use crate::framing::{FrameState, framed, frames_or_error, instant, released};
 use crate::gil::{Serial, detached, detached_over};
 use crate::indices::Marks;
-use crate::mapping::mapping_json;
+use crate::mapping::{mapping_json, own_text};
 use crate::signature::literals;
 use crate::walk::to_python;
 
@@ -104,7 +106,10 @@ const LAYOUTS: usize = 16;
 type Layouts = crate::layout::Layouts<LAYOUTS>;
 
 /// The stock registry, built once: a plan built with no `formats` shares it.
-static STOCK: LazyLock<RustFormats> = LazyLock::new(stock_formats);
+static STOCK: LazyLock<Registry> = LazyLock::new(|| Registry {
+    formats: stock_formats(),
+    calls: Calls::default(),
+});
 
 /// grippo's stock parsers, and the yaml, toml and msgpack ones its registry leaves to the caller.
 fn stock_formats() -> RustFormats {
@@ -279,8 +284,8 @@ pub fn value<'py>(py: Python<'py>, fields: &Fields<'_>, i: usize) -> PyResult<Bo
             _ => {}
         },
         Hint::Json => {
-            if let Ok(json) = serde_json::from_slice::<Value>(bytes) {
-                return to_python(py, json);
+            if let Ok(json) = json_value(py, serde_json::Deserializer::from_slice(bytes)) {
+                return Ok(json);
             }
         }
         _ => {}
@@ -463,60 +468,141 @@ fn result_of(
 // Formats
 // ---------------------------------------------------------------------------
 
+/// A registered parser or factory, whose callable only this shows to the garbage collector.
+///
+/// Several objects can share one parser, and each would show the callable's one reference again.
+/// So each holds one of these for every callable it can run, and shows that.
+#[pyclass(frozen, module = "grippo")]
+pub struct Registered(Arc<PyParser>);
+
+#[pymethods]
+impl Registered {
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.0.call)
+    }
+}
+
+/// The callables an object can run.
+pub type Calls = Box<[Py<Registered>]>;
+
+thread_local! {
+    /// The callables behind the parsers this thread's innermost [`calls_of`] has resolved.
+    static USED: RefCell<Vec<Py<Registered>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn mark_used(call: &Py<Registered>, py: Python<'_>) {
+    USED.with_borrow_mut(|used| used.push(call.clone_ref(py)));
+}
+
+/// What `run` returns, and the callables behind the parsers it resolved.
+fn calls_of<T>(run: impl FnOnce() -> T) -> (T, Calls) {
+    let outer = USED.take();
+    let out = run();
+    (out, USED.replace(outer).into())
+}
+
+/// The formats, and every callable in them.
+pub struct Registry {
+    formats: RustFormats,
+    calls: Calls,
+}
+
+impl Registry {
+    fn mark_used(&self, parser: &dyn Parser) {
+        let named = |call: &&Py<Registered>| call.get().0.name == parser.name();
+        let used = self.calls.iter().filter(named);
+        used.for_each(|call| Python::attach(|py| mark_used(call, py)));
+    }
+}
+
+impl Resolve for Registry {
+    fn resolve(
+        &self,
+        name: &str,
+        settings: Option<&Value>,
+    ) -> Result<Arc<dyn Parser>, RustResolveError> {
+        let parser = self.formats.resolve(name, settings)?;
+        self.mark_used(&*parser);
+        Ok(parser)
+    }
+
+    fn candidates(&self) -> Vec<Arc<dyn Parser>> {
+        let all = self.formats.candidates();
+        let used = all.iter().filter(|parser| parser.detectable());
+        used.for_each(|parser| self.mark_used(&**parser));
+        all
+    }
+}
+
 /// The parsers a plan resolves a chain's names to.
 #[pyclass(frozen, module = "grippo")]
 pub struct Formats {
     /// Replaced whole by each change, so no lock is held while Python runs.
-    inner: Serial<Arc<RustFormats>>,
+    inner: Mutex<Arc<Registry>>,
 }
 
 impl Formats {
     fn of(formats: RustFormats) -> Self {
-        Self {
-            inner: Serial::new(Arc::new(formats)),
-        }
+        let calls = Calls::default();
+        let inner = Mutex::new(Arc::new(Registry { formats, calls }));
+        Self { inner }
+    }
+
+    /// The formats, locked by a thread attached to Python that runs none until it lets go. A
+    /// collection stops every such thread first, so the formats stay as they are throughout it.
+    fn lock(&self) -> MutexGuard<'_, Arc<Registry>> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The formats as they are now.
-    fn now(&self, py: Python<'_>) -> Arc<RustFormats> {
-        self.inner.with(py, 0, |held| Arc::clone(held))
+    fn now(&self, _attached: Python<'_>) -> Arc<Registry> {
+        Arc::clone(&self.lock())
     }
 
-    /// Makes `change` on a copy, and again on a newer one where the formats changed meanwhile.
+    /// Makes `change` to what `name` holds on a copy, and again on a newer one where the formats
+    /// changed meanwhile.
     fn change(
         &self,
         py: Python<'_>,
+        name: &str,
         change: impl Fn(&mut RustFormats) -> Result<(), RustResolveError>,
     ) -> PyResult<()> {
         loop {
             let before = self.now(py);
-            let mut after = RustFormats::clone(&before);
-            change(&mut after).map_err(|e| resolve_error(&e))?;
-            let after = Arc::new(after);
-            // A parser this drops can run Python, so the old formats leave the lock first.
-            let replaced = self.inner.with(py, 0, |held| {
-                Arc::ptr_eq(held, &before).then(|| std::mem::replace(held, after))
-            });
-            if replaced.is_some() {
+            let mut formats = before.formats.clone();
+            let (changed, new) = calls_of(|| change(&mut formats));
+            changed.map_err(|e| resolve_error(&e))?;
+            let kept = before.calls.iter().filter(|call| call.get().0.name != name);
+            let calls = kept.map(|call| call.clone_ref(py)).chain(new).collect();
+            let after = Arc::new(Registry { formats, calls });
+            // A parser the change drops can run Python. `before` holds it until the lock is let go.
+            let mut held = self.lock();
+            if Arc::ptr_eq(&held, &before) {
+                *held = after;
                 return Ok(());
             }
         }
     }
 }
 
-/// `run` over `formats` as they are now, or over the stock registry for `None`.
+/// `run` over `formats` as they are now, or over the stock registry for `None`, and the callables
+/// behind the parsers it resolved. What keeps the parsers keeps those, and traverses them.
 pub fn with_formats<T>(
     formats: Option<&Bound<'_, Formats>>,
-    run: impl FnOnce(&RustFormats) -> T,
-) -> T {
-    match formats {
+    run: impl FnOnce(&Registry) -> T,
+) -> (T, Calls) {
+    calls_of(|| match formats {
         Some(formats) => run(&formats.get().now(formats.py())),
         None => run(&STOCK),
-    }
+    })
 }
 
 #[pymethods]
 impl Formats {
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        self.lock().calls.iter().try_for_each(|c| visit.call(c))
+    }
+
     /// Every parser this build has, `auto` choosing from them in grippo's order.
     #[staticmethod]
     fn stock() -> Self {
@@ -532,18 +618,18 @@ impl Formats {
     /// Every format name held, sorted.
     fn formats(&self, py: Python<'_>) -> Vec<String> {
         let held = self.now(py);
-        held.formats().into_iter().map(str::to_owned).collect()
+        let names = held.formats.formats().into_iter();
+        names.map(str::to_owned).collect()
     }
 
     /// The parser named `name`, built with `settings` when it takes any.
     #[pyo3(signature = (name, settings=None))]
     fn parser(
-        &self,
-        py: Python<'_>,
+        slf: &Bound<'_, Self>,
         name: &str,
         settings: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<FormatParser> {
-        guarded(|| build_parser(&self.now(py), name, settings))
+        format_parser(name, settings, Some(slf))
     }
 
     /// Add a parser written in Python under `name`, replacing what the name held.
@@ -569,10 +655,13 @@ impl Formats {
         detect: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
         guarded(|| {
+            let py = parse.py();
             let signature = Signature::builder().anchored(literals(detect)?).build();
             let signature = signature.map_err(|e| PyValueError::new_err(e.to_string()))?;
             let parser = Arc::new(PyParser::new(name, callable(parse)?, signature));
-            self.change(parse.py(), |formats| {
+            let call = Py::new(py, Registered(Arc::clone(&parser)))?;
+            self.change(py, name, |formats| {
+                mark_used(&call, py);
                 formats.register(Arc::<PyParser>::clone(&parser))
             })
         })
@@ -586,17 +675,21 @@ impl Formats {
     fn register_factory(&self, format: &str, factory: &Bound<'_, PyAny>) -> PyResult<()> {
         guarded(|| {
             let py = factory.py();
-            let factory = callable(factory)?;
+            let none = Signature::builder().build();
+            let none = none.map_err(|e| PyValueError::new_err(e.to_string()))?;
+            let factory = Arc::new(PyParser::new(format, callable(factory)?, none.clone()));
+            let call = Py::new(py, Registered(Arc::clone(&factory)))?;
             // Held until this call ends, so a second change takes the parser the first one built.
-            let first: Arc<OnceLock<Arc<dyn Parser>>> = Arc::default();
+            let first: Arc<OnceLock<Py<Registered>>> = Arc::default();
             let (built, of) = (Arc::downgrade(&first), format.to_owned());
             let build: Factory = Arc::new(move |name, settings| {
                 let first = built.upgrade();
                 let first = first.filter(|_| settings.is_none() && *name == *of);
-                if let Some(parser) = first.as_ref().and_then(|first| first.get()) {
-                    return Ok(Arc::clone(parser));
-                }
-                Python::attach(|py| {
+                Python::attach(|py| -> Result<Arc<dyn Parser>, _> {
+                    if let Some(made) = first.as_ref().and_then(|first| first.get()) {
+                        mark_used(made, py);
+                        return Ok(Arc::<PyParser>::clone(&made.get().0));
+                    }
                     let reason = |why: String| RustResolveError::Settings {
                         name: name.to_owned(),
                         reason: why,
@@ -608,6 +701,7 @@ impl Formats {
                         None => py.None().into_bound(py),
                     };
                     let made = factory
+                        .call
                         .bind(py)
                         .call1((given,))
                         .map_err(|e| reason(e.to_string()))?;
@@ -616,33 +710,33 @@ impl Formats {
                             "the factory returned a value that isn't callable".to_owned(),
                         ));
                     }
-                    let none = Signature::builder()
-                        .build()
-                        .map_err(|e| reason(e.to_string()))?;
-                    let parser: Arc<dyn Parser> =
-                        Arc::new(PyParser::new(name, made.unbind(), none));
+                    let parser = Arc::new(PyParser::new(name, made.unbind(), none.clone()));
+                    let made = Py::new(py, Registered(Arc::clone(&parser)));
+                    let made = made.map_err(|e| reason(e.to_string()))?;
+                    mark_used(&made, py);
                     if let Some(first) = first {
-                        let _ = first.set(Arc::clone(&parser));
+                        let _ = first.set(made);
                     }
                     Ok(parser)
                 })
             });
-            self.change(py, |formats| {
+            self.change(py, format, |formats| {
+                mark_used(&call, py);
                 formats.register_factory(format, Arc::clone(&build))
             })
         })
     }
 
     fn __contains__(&self, py: Python<'_>, name: &str) -> bool {
-        self.now(py).formats().contains(&name)
+        self.now(py).formats.formats().contains(&name)
     }
 
     fn __len__(&self, py: Python<'_>) -> usize {
-        self.now(py).formats().len()
+        self.now(py).formats.formats().len()
     }
 
     fn __repr__(&self, py: Python<'_>) -> String {
-        format!("Formats({} formats)", self.now(py).formats().len())
+        format!("Formats({} formats)", self.__len__(py))
     }
 }
 
@@ -680,11 +774,10 @@ pub fn field_value(value: &Bound<'_, PyAny>) -> PyResult<Option<(Vec<u8>, Hint)>
         let text = if flag.is_true() { "true" } else { "false" };
         return Ok(Some((text.as_bytes().to_vec(), Hint::Bool)));
     }
-    if value.is_instance_of::<PyInt>() {
-        return Ok(Some((value.str()?.to_string().into_bytes(), Hint::Int)));
-    }
-    if value.is_instance_of::<PyFloat>() {
-        return Ok(Some((value.repr()?.to_string().into_bytes(), Hint::Float)));
+    if let Some(number) = own_text(value)? {
+        let int = value.is_instance_of::<PyInt>();
+        let hint = if int { Hint::Int } else { Hint::Float };
+        return Ok(Some((number.into_bytes(), hint)));
     }
     if let Some(text) = text(value)? {
         return Ok(Some((text.into_owned(), Hint::Text)));
@@ -767,21 +860,6 @@ fn json_object(mapping: &Bound<'_, PyAny>) -> PyResult<Value> {
     serde_json::from_slice(&bytes).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
-fn build_parser(
-    formats: &RustFormats,
-    name: &str,
-    settings: Option<&Bound<'_, PyAny>>,
-) -> PyResult<FormatParser> {
-    let settings = settings.map(json_object).transpose()?;
-    let parser = formats
-        .resolve(name, settings.as_ref())
-        .map_err(|e| resolve_error(&e))?;
-    Ok(FormatParser {
-        parser,
-        layouts: Layouts::new(),
-    })
-}
-
 // ---------------------------------------------------------------------------
 // ParsePlan
 // ---------------------------------------------------------------------------
@@ -791,6 +869,7 @@ fn build_parser(
 struct ParsePlan {
     // The plan holds 32-byte aligned scanners, past the 16 bytes Python gives an object.
     plan: Box<RustPlan>,
+    calls: Calls,
     layouts: Layouts,
 }
 
@@ -872,6 +951,10 @@ fn step_row<'py>(py: Python<'py>, step: &RustStep) -> PyResult<Bound<'py, PyAny>
 
 #[pymethods]
 impl ParsePlan {
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        self.calls.iter().try_for_each(|call| visit.call(call))
+    }
+
     /// `settings` is each parser's settings by the parser's exact name. The
     /// keywords are `ParseConfig`'s other keys, left at grippo's defaults
     /// when `None`.
@@ -1089,14 +1172,14 @@ fn compile(
     config: &ParseConfig,
     formats: Option<&Bound<'_, Formats>>,
 ) -> PyResult<ParsePlan> {
-    let held = formats.map(|f| f.get().now(py));
-    let resolver = held.as_deref().unwrap_or(&*STOCK);
-    detached(py, || RustPlan::compile(config, resolver))
-        .map(|plan| ParsePlan {
-            plan: Box::new(plan),
-            layouts: Layouts::new(),
-        })
-        .map_err(plan_error)
+    let (plan, calls) = with_formats(formats, |registry| {
+        detached(py, || RustPlan::compile(config, registry))
+    });
+    Ok(ParsePlan {
+        plan: Box::new(plan.map_err(plan_error)?),
+        calls,
+        layouts: Layouts::new(),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1107,11 +1190,27 @@ fn compile(
 #[pyclass(frozen, module = "grippo")]
 struct FormatParser {
     parser: Arc<dyn Parser>,
+    calls: Calls,
     layouts: Layouts,
+}
+
+impl FormatParser {
+    const fn of(parser: Arc<dyn Parser>, calls: Calls) -> Self {
+        let layouts = Layouts::new();
+        Self {
+            parser,
+            calls,
+            layouts,
+        }
+    }
 }
 
 #[pymethods]
 impl FormatParser {
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        self.calls.iter().try_for_each(|call| visit.call(call))
+    }
+
     /// The parser's registry name, such as `syslog` or `kv:app`.
     #[getter]
     fn name(&self) -> &str {
@@ -1169,7 +1268,14 @@ fn format_parser(
     settings: Option<&Bound<'_, PyAny>>,
     formats: Option<&Bound<'_, Formats>>,
 ) -> PyResult<FormatParser> {
-    guarded(|| with_formats(formats, |held| build_parser(held, name, settings)))
+    guarded(|| {
+        let settings = settings.map(json_object).transpose()?;
+        let (parser, calls) = with_formats(formats, |registry| {
+            registry.resolve(name, settings.as_ref())
+        });
+        let parser = parser.map_err(|e| resolve_error(&e))?;
+        Ok(FormatParser::of(parser, calls))
+    })
 }
 
 /// The pairs of `line` as `kv` reads it under `settings`, grippo's `KvConfig`
@@ -1204,10 +1310,7 @@ fn kv_pairs(
 fn access_nginx(format: &str) -> PyResult<FormatParser> {
     guarded(|| {
         let parser = access::nginx(format).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(FormatParser {
-            parser: Arc::new(parser),
-            layouts: Layouts::new(),
-        })
+        Ok(FormatParser::of(Arc::new(parser), Calls::default()))
     })
 }
 
@@ -1216,10 +1319,7 @@ fn access_nginx(format: &str) -> PyResult<FormatParser> {
 fn access_apache(format: &str) -> PyResult<FormatParser> {
     guarded(|| {
         let parser = access::apache(format).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(FormatParser {
-            parser: Arc::new(parser),
-            layouts: Layouts::new(),
-        })
+        Ok(FormatParser::of(Arc::new(parser), Calls::default()))
     })
 }
 

@@ -620,9 +620,7 @@ fn to_python<'py>(py: Python<'py>, value: Value<'_>) -> PyResult<Bound<'py, PyAn
         Value::Bool(b) => PyBool::new(py, b).to_owned().into_any(),
         Value::Null => py.None().into_bound(py),
         Value::List(text) | Value::Map(text) => {
-            let mut json = serde_json::Deserializer::from_str(&text);
-            let value = PyJson(py).deserialize(&mut json);
-            value.and_then(|v| json.end().map(|()| v)).map_err(|e| {
+            json_value(py, serde_json::Deserializer::from_str(&text)).map_err(|e| {
                 PyValueError::new_err(format!(
                     "an array or object that isn't JSON or nests past 128 levels: {e}"
                 ))
@@ -634,6 +632,15 @@ fn to_python<'py>(py: Python<'py>, value: Value<'_>) -> PyResult<Bound<'py, PyAn
             )));
         }
     })
+}
+
+/// The one JSON value `json` holds, as [`PyJson`] reads it.
+pub fn json_value<'de, 'py>(
+    py: Python<'py>,
+    mut json: serde_json::Deserializer<impl serde_json::de::Read<'de>>,
+) -> serde_json::Result<Bound<'py, PyAny>> {
+    let value = PyJson(py).deserialize(&mut json)?;
+    json.end().map(|()| value)
 }
 
 /// JSON read into Python objects as grippo reads a record: the first of two
@@ -691,6 +698,8 @@ impl<'de, 'py> Visitor<'de> for PyJson<'py> {
         let dict = PyDict::new(self.0);
         while let Some(key) = map.next_key::<String>()? {
             let value = map.next_value_seed(PyJson(self.0))?;
+            // One key object, so it is hashed once.
+            let key = PyString::new(self.0, &key);
             if !dict.contains(&key).map_err(de::Error::custom)? {
                 dict.set_item(key, value).map_err(de::Error::custom)?;
             }

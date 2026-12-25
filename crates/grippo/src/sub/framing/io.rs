@@ -336,7 +336,8 @@ pub fn frames<R: BufRead>(reader: R, config: &StreamConfig) -> Frames<R> {
 ///
 /// A read error is an item, and the next read tries again. A second error of
 /// the same kind in a row ends the stream as the end of input does, so a
-/// reader that keeps failing doesn't keep the iterator going.
+/// reader that keeps failing doesn't keep the iterator going. A read that would
+/// block or timed out never ends it, as what the reader waits for may still come.
 #[derive(Debug)]
 pub struct Frames<R> {
     reader: R,
@@ -374,7 +375,13 @@ impl<R: BufRead> Iterator for Frames<R> {
             let input = match self.reader.fill_buf() {
                 Ok(input) => input,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) if self.failed != Some(e.kind()) => {
+                Err(e)
+                    if self.failed != Some(e.kind())
+                        || matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) =>
+                {
                     self.failed = Some(e.kind());
                     return Some(Err(e));
                 }

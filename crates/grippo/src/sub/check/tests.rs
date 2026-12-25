@@ -32,6 +32,17 @@ fn rules(report: &Report) -> Vec<&str> {
         .collect()
 }
 
+/// With no line timed there is no speed to give.
+#[test]
+fn a_field_checked_on_no_lines_says_nothing_of_its_speed() {
+    static WORDS: Field = Field::new("WORDS", "[a-z]+", letters);
+    let report = super::field(&WORDS, &[] as &[&str]);
+    assert!(
+        !report.notes.iter().any(|n| n.contains("as fast as")),
+        "{report}"
+    );
+}
+
 /// Each broken part, a line for it, and the rule it has to break first.
 #[test]
 fn a_broken_field_fails_for_its_own_reason() {
@@ -211,7 +222,7 @@ fn every_built_in_field_passes() {
 }
 
 #[test]
-#[ignore = "slow: every record of the corpus"]
+#[ignore = "slow: every record of the corpus, for `hyperi-ci run test --tier full`"]
 fn every_built_in_field_passes_on_every_record() {
     built_ins_pass(usize::MAX);
 }

@@ -9117,7 +9117,7 @@ mod walk {
         words
     }
 
-    /// The longest line of a real key=value firewall log.
+    /// The longest line of a made-up key=value firewall log.
     fn fortigate_line() -> Vec<u8> {
         let log = file_bytes("logtriage", "samples/fortigate/benign/fortigate_normal.log");
         log.split(|&b| b == b'\n')

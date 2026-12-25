@@ -87,7 +87,7 @@ format-http = ["parse", "dep:httparse", "dep:wide"]
 format-msgpack = ["parse", "dep:base64", "dep:rmp", "dep:rmpv"]
 format-protobuf = ["parse", "dep:base64", "dep:prost", "dep:prost-reflect"]
 format-otlp = ["format-protobuf"]
-# The formats that pull in no crate of their own.
+# The formats grippo parses without a parser crate.
 formats-native = [
     "format-cef", "format-syslog", "format-leef", "format-csv", "format-kv", "format-dissect",
     "format-cri", "format-w3c", "format-access", "format-uri", "format-query",

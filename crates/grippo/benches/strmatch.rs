@@ -210,7 +210,7 @@ fn bench_ops(c: &mut Criterion) {
         b.iter(|| std::hint::black_box(re.find_iter(std::hint::black_box(HAYSTACK_SHORT)).count()));
     });
 
-    // The longest line of a real key=value firewall log.
+    // The longest line of a made-up key=value firewall log.
     let log = corpus::file_bytes("logtriage", "samples/fortigate/benign/fortigate_normal.log");
     let line: &[u8] = corpus::lines(&log)
         .map(|(_, l)| l)

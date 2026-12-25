@@ -553,8 +553,8 @@ const ROWS: &[(&str, &str)] = &[
         "Sun, Mar 14, 2021 19:26:53.5 AEST",
     ),
     (
-        "yyyy-MM-dd HH:mm:ss[.SSSSSSSSS][.SSSSSSSS][.SSSSSSS][.SSSSSS][.SSSSS][.SSSS][.SSS][.SS][.S]X",
-        "2016-02-29 10:42:23.125-0700",
+        "dd-MM-yyyy HH:mm:ss[.SSSSSSSSS][.SSSSSSSS][.SSSSSSS][.SSSSSS][.SSSSS][.SSSS][.SSS][.SS][.S]X",
+        "29-02-2024 10:17:36.125-0700",
     ),
     ("yyyy-MM-dd[[ HH]:mm]", "2026-01-15 10:30"),
     ("yyyy-MM-dd[ HH", "2026-01-15 10"),

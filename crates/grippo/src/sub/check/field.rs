@@ -138,8 +138,10 @@ impl Report {
         } else {
             ""
         };
-        self.notes
-            .push(format!("{speed:.1}x as fast as its regex{build}"));
+        if !lines.is_empty() && speed.is_finite() {
+            let note = format!("{speed:.1}x as fast as its regex{build}");
+            self.notes.push(note);
+        }
         let own: Vec<_> = own.into_values().take(32).collect();
         self.made(field, regex, &own)?;
         self.parsed(field, lines, &own);

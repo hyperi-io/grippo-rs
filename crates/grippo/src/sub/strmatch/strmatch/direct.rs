@@ -591,11 +591,11 @@ mod tests {
         r"(?P<g0>\w+)[%](?P<g1>[A-Z]+)[-]\d[-](?P<g2>\d+)[:]\s(?P<g3>\w+)",
     ];
 
-    /// The pair finds meta's pattern, start and end on every line of real
+    /// The pair finds meta's pattern, start and end on every line of
     /// syslog, firewall and access logs, for one pattern and a list, or gives
     /// up and meta has the answer.
     #[test]
-    fn find_is_metas_search_on_real_lines() {
+    fn find_is_metas_search_on_log_lines() {
         let lists: [&[&str]; 2] = [
             SYSLOG,
             &[
@@ -621,7 +621,7 @@ mod tests {
         for regexes in lists {
             let (meta, direct) = built(regexes, syntax::Config::new(), meta::Config::new());
             let direct = direct.unwrap_or_else(|| panic!("{regexes:?} builds"));
-            let (found, _) = agrees("real lines", &meta, &direct, &hays);
+            let (found, _) = agrees("log lines", &meta, &direct, &hays);
             assert!(
                 found > 0 && found < hays.len(),
                 "{regexes:?}: {found} of {}",

@@ -31,7 +31,7 @@ fn allocated(run: impl FnOnce()) -> usize {
 }
 
 #[test]
-fn find_iter_and_split_allocate_nothing_on_real_lines() {
+fn find_iter_and_split_allocate_nothing_on_log_lines() {
     // (pattern, tier)
     let rows: &[(&str, Tier)] = &[
         ("[ =]", Tier::Byte),

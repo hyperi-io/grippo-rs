@@ -1,13 +1,13 @@
 // Project:   grippo
 // File:      crates/grippo-testkit/src/corpus.rs
-// Purpose:   The real-world corpus: manifest, licence checks and one record loop
+// Purpose:   The test corpus: manifest, licence checks and one record loop
 // Language:  Rust
 //
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! `crates/grippo-bench/benches/instr/fixtures/manifest.toml` names every source of real data the
-//! tests read.
+//! `crates/grippo-bench/benches/instr/fixtures/manifest.toml` names every source of data the
+//! tests read. It's real-world data but `logtriage`, whose samples are made up.
 //!
 //! Committed sources sit under `crates/grippo-bench/benches/instr/fixtures/<id>/`. Local ones sit in
 //! the cache `scripts/corpus_fetch.py` fills, and are read only when present.
@@ -1040,6 +1040,49 @@ fn every_fixture_row_quoting_a_repository_has_its_licence_text() {
         .filter(|repo| !used.contains(*repo))
         .collect();
     assert!(unused.is_empty(), "no fixture row quotes {unused:?}");
+}
+
+/// Elastic License 2.0 lets no row of Elastic's integration tests into this
+/// tree, so no fixture, bench, example or corpus source may be labelled as one.
+#[test]
+fn no_fixture_or_bench_row_is_labelled_as_elastics() {
+    let root = crate::repo();
+    let labels = ["elastic-compat", "elastic/"];
+    // The corpus is other people's files as they wrote them.
+    let corpus = root.join("crates/grippo-bench/benches/instr/fixtures");
+    let mut dirs: Vec<PathBuf> = [
+        "tests/fixtures",
+        "crates/grippo/benches",
+        "crates/grippo/examples",
+        "crates/grippo-bench/benches",
+    ]
+    .iter()
+    .map(|dir| root.join(dir))
+    .collect();
+    let mut found = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).expect("a source dir") {
+            let path = entry.expect("a dir entry").path();
+            if path.is_dir() {
+                if path != corpus {
+                    dirs.push(path);
+                }
+                continue;
+            }
+            let bytes = std::fs::read(&path).expect("a source file");
+            let text = String::from_utf8_lossy(&bytes);
+            if labels.iter().any(|label| text.contains(label)) {
+                found.push(path);
+            }
+        }
+    }
+    assert!(found.is_empty(), "labelled as Elastic's: {found:#?}");
+    let sources: Vec<&str> = MANIFEST
+        .iter()
+        .filter(|s| s.url.contains("elastic/integrations"))
+        .map(|s| s.id.as_str())
+        .collect();
+    assert!(sources.is_empty(), "Elastic License 2.0: {sources:?}");
 }
 
 #[test]

@@ -1,5 +1,6 @@
 # What a scrub must take out of a real record and what it must leave, read by
 # crates/grippo/tests/scrub_labels.rs. docs/testing.md, "Scrub labels", names the keys.
+# A record from `logtriage` is made up, not real.
 
 [[row]]
 promise = 1

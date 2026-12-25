@@ -11,7 +11,7 @@
 //! crate's, under Java's `$` where the arm reads it that way.
 //!
 //! - `split`, `find-iter`: the `[ =]` byte set on a 94 B log line, counted.
-//! - `split-long`, `find-iter-long`: the same on the longest line of a real
+//! - `split-long`, `find-iter-long`: the same on the longest line of a made-up
 //!   key=value firewall log.
 //! - `is-match`: a Regex-tier pattern on a hit.
 //! - `find-ci-secret`, `find-ci-password`: `(?i)` keywords on a real sshd
@@ -186,7 +186,7 @@ const SET_17: &str = "error|exception|denied|refused|timeout|invalid|closed|rese
 
 const REGEX: &str = r"user=\w+ action=(login|logout)";
 
-/// The longest line of a real key=value firewall log.
+/// The longest line of a made-up key=value firewall log.
 fn long_line() -> &'static [u8] {
     let log = corpus::file_bytes("logtriage", "samples/fortigate/benign/fortigate_normal.log");
     let line = corpus::lines(&log)

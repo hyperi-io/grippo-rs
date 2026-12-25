@@ -173,11 +173,7 @@ impl SetMatches {
         self.0.is_full()
     }
 
-    /// Whether pattern `index` matched.
-    ///
-    /// # Panics
-    ///
-    /// When the set has no pattern `index`.
+    /// Whether pattern `index` matched, `false` where the set has no such pattern.
     #[inline]
     #[must_use]
     pub fn matched(&self, index: usize) -> bool {

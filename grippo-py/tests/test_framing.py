@@ -422,6 +422,35 @@ def test_frames_reads_a_file_object_and_surfaces_its_errors() -> None:
     assert list(frames(io.StringIO("é\nb\n"))) == ["é".encode(), b"b"]
 
 
+class Slow:
+    """A source whose reads time out between two chunks."""
+
+    def __init__(self, error: type[OSError], codec: str) -> None:
+        self.steps = ["a\nb", error, error, error, "c\n", ""]
+        self.codec = codec
+
+    def read(self, size: int) -> bytes:
+        step = self.steps.pop(0)
+        if isinstance(step, str):
+            return step.encode(self.codec)
+        raise step
+
+
+@pytest.mark.parametrize(
+    ("encoding", "codec"), [(None, "utf-8"), ("utf16le", "utf-16-le")]
+)
+@pytest.mark.parametrize("error", [TimeoutError, BlockingIOError])
+def test_a_source_that_times_out_again_and_again_never_ends(
+    error: type[OSError], encoding: str | None, codec: str
+) -> None:
+    it = frames(Slow(error, codec), encoding=encoding)
+    assert next(it) == b"a"
+    for _ in range(3):
+        with pytest.raises(error):
+            next(it)
+    assert list(it) == [b"bc"]
+
+
 @pytest.mark.parametrize(
     ("data", "kwargs"),
     [

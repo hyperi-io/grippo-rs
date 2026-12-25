@@ -1,4 +1,5 @@
-# Real-world test data: every source, where it came from and on what terms.
+# Test data: every source, where it came from and on what terms. All of it is
+# real-world data but `logtriage`, whose samples are made up.
 #
 # mode = "committed": a subset lives under <id>/ beside this file, at the path given,
 #   with ".lines" added when `keep` extracts. CI reads it with no network.
@@ -13,6 +14,8 @@
 #   must carry them. Every other licence needs no NOTICE line.
 # docs/testing.md says how to add a source.
 
+# Made up, not real: its README says "The samples are synthetic", written to
+# the structure of real exports.
 [[source]]
 id = "logtriage"
 name = "Security log samples by LogTriage"

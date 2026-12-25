@@ -96,6 +96,27 @@ def test_a_cpu_the_wheel_cannot_run_on_is_named(
     assert [each.category for each in said] == [RuntimeWarning] * warned
 
 
+def test_the_avx2_warning_names_the_line_that_imports_grippo(tmp_path: Path) -> None:
+    listing = tmp_path / "modalias"
+    listing.write_text("cpu:type:x86,ven0000:feature:,0000,0081,\n", encoding="ascii")
+    init = Path(grippo.__file__).read_text(encoding="utf-8")
+    # The package's own start, run on a CPU without AVX2.
+    start = init[: init.index("# The musl wheel")]
+    probe = f"{start}_warn_without_avx2({str(listing)!r})\n"
+    (tmp_path / "probe.py").write_text(probe, encoding="utf-8")
+    caller = tmp_path / "caller.py"
+    caller.write_text("\nimport probe\n", encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, str(caller)],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        check=False,
+    )
+    assert f"{caller}:2: RuntimeWarning" in done.stderr
+
+
 def test_a_name_grippo_lacks_is_an_attribute_error() -> None:
     with pytest.raises(AttributeError, match="has no attribute 'nope'"):
         _ = grippo.nope

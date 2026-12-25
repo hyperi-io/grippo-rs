@@ -9,6 +9,12 @@
 use super::*;
 use crate::sub::parser::parse::Fields;
 
+// The records are AWS's examples, edited, from the access log pages:
+// <https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-access-logs.html>,
+// <https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-access-logs.html>,
+// <https://docs.aws.amazon.com/elasticloadbalancing/latest/classic/access-log-collection.html>,
+// <https://docs.aws.amazon.com/AmazonS3/latest/userguide/LogFormat.html>
+// and <https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-records-examples.html>.
 const ALB_OLD: &str = concat!(
     "https 2018-07-02T22:23:00.186641Z app/my-lb/50dc6c495c0c9188 ",
     "192.168.131.39:2817 10.0.0.1:80 0.086 0.048 0.037 200 200 0 57 ",

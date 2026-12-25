@@ -1969,6 +1969,7 @@ fn a_lone_pattern_stops_trying_first_on_a_run_of_misses() {
 /// steps and compiled code alike, and a run of hits turns it back on.
 #[test]
 fn a_run_of_settled_misses_turns_the_first_try_off() {
+    // The access line is after Apache's example: <https://httpd.apache.org/docs/2.4/logs.html>.
     let apache = r#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /a.gif HTTP/1.0" 200 2326 "-" "curl/8""#;
     let apache_late =
         r#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /a.gif HTTP/1.0" OK 2326"#;
@@ -2364,6 +2365,11 @@ fn a_signature_never_rules_out_a_line_the_pattern_matches() {
 
 /// Each of grippo's own definitions reads its format's documented example,
 /// natively where it lowers, and the same as the regex.
+///
+/// The ALB, S3 and VPC flow records are AWS's examples (the S3 checksum one
+/// cut short): <https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-access-logs.html>,
+/// <https://docs.aws.amazon.com/AmazonS3/latest/userguide/LogFormat.html>
+/// and <https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-records-examples.html>.
 #[test]
 #[allow(clippy::too_many_lines, reason = "one table of examples")]
 fn grippo_definitions_read_their_formats_examples() {
@@ -2920,6 +2926,13 @@ fn base_definitions_hold_their_lines_and_report_where_the_bundled_ones_differ() 
 /// Each of grippo's definitions for the linux-syslog, java, httpd, aws and firewalls
 /// files holds its hits and misses, and every line where it answers
 /// differently from the bundled text is printed.
+///
+/// The S3, ELB and `CloudFront` lines follow the examples at
+/// <https://docs.aws.amazon.com/AmazonS3/latest/userguide/LogFormat.html>,
+/// <https://docs.aws.amazon.com/elasticloadbalancing/latest/classic/access-log-collection.html>
+/// and <https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/standard-logs-reference.html>,
+/// the Apache ones those at <https://httpd.apache.org/docs/2.4/logs.html>, and the ASA message text is Cisco's:
+/// <https://www.cisco.com/c/en/us/td/docs/security/asa/syslog/asa-syslog.html>.
 #[cfg(feature = "backtracking")]
 #[test]
 #[allow(clippy::too_many_lines, reason = "one table of 82 definitions")]
@@ -2953,6 +2966,7 @@ fn own_file_definitions_hold_their_lines_and_report_where_the_bundled_ones_diffe
     let rfc5424_nosd = "<165>1 2003-10-11T22:14:15.003Z mymachine.example.com evntslog - ID47";
     let rfc5424_ver0 = "<165>0 2003-10-11T22:14:15.003Z mymachine.example.com evntslog - ID47 -";
     let rfc5424_underscore = "<165>1 2003-10-11T22:14:15.003Z my_machine evntslog - ID47 -";
+    // The `pam_unix` messages are Linux-PAM's own, from `pam_unix_sess.c` and its siblings.
     let pam_open = "Oct 11 22:14:15 host sshd[1]: pam_unix(sshd:session): session opened for user root by (uid=0)";
     let pam_close =
         "Oct 11 22:14:15 host sshd[1]: pam_unix(sshd:session): session closed for user root";
@@ -2974,13 +2988,13 @@ fn own_file_definitions_hold_their_lines_and_report_where_the_bundled_ones_diffe
     let combined =
         format!(r#"{common} "http://example.com/start.html" "Mozilla/4.08 [en] (Win98; I ;Nav)""#);
     let combined_short = common;
-    let err20 = "[Fri Sep 09 10:42:29 2011] [error] [client 72.15.99.187] File does not exist: /usr/local/apache2/htdocs/favicon.ico";
+    let err20 = "[Fri Sep 09 10:42:29 2011] [error] [client 72.15.99.187] File does not exist: /srv/www/htdocs/missing.png";
     let err20_notice = "[Fri Sep 09 10:42:29 2011] [notice] Apache/2.2.15 configured";
     let err20_nobracket = "[Fri Sep 09 10:42:29 2011] error [client 1.2.3.4] x";
     let err24 = "[Fri Sep 09 10:42:29.902022 2011] [core:error] [pid 35708:tid 4328636416] [client 72.15.99.187:50343] AH00124: Request exceeded the limit of 10 internal redirects";
     let err24_authz = "[Thu Mar 10 11:12:13.123456 2016] [authz_core:error] [pid 1:tid 2] [client 10.0.0.1:5000] AH01630: client denied by server configuration: /var/www/";
     let err24_os = "[Thu Mar 10 11:12:13.123456 2016] [core:error] [pid 3:tid 4] (13)Permission denied: [client 1.2.3.4:80] AH00035: access to / denied (filesystem path '/x') because search permissions are missing";
-    let err24_start = "[Thu Mar 10 11:12:13.123456 2016] [mpm_prefork:notice] [pid 1] AH00163: Apache/2.4.7 configured";
+    let err24_start = "[Thu Mar 10 11:12:13.123456 2016] [mpm_prefork:notice] [pid 7] AH00163: Apache/2.4.7 configured";
     let err24_nomodule = "[Thu Mar 10 11:12:13.123456 2016] [:error] [pid 1] AH00001: x";
     let err24_text = "[Fri Sep 09 10:42:29.902022 2011] [core:error] [pid 1:tid 2] [client 1.2.3.4:80] File does not exist: /x";
     let err24_nopid = "[Fri Sep 09 10:42:29.902022 2011] [core:error] [client 1.2.3.4:80] x";
@@ -3144,10 +3158,10 @@ fn own_file_definitions_hold_their_lines_and_report_where_the_bundled_ones_diffe
             "JAVASTACKTRACEPART",
             vec![
                 "\tat com.example.Foo.bar(Foo.java:42)",
-                "    at java.lang.Thread.run(Thread.java:748)",
+                "    at com.example.Worker.run(Worker.java:83)",
                 "\tat com.example.Foo.<init>(Foo.java:10)",
-                "\tat sun.reflect.NativeMethodAccessorImpl.invoke0(Native Method)",
-                "\tat java.base/java.lang.Thread.run(Thread.java:834)",
+                "\tat com.example.NativeCodec.decode0(Native Method)",
+                "\tat java.base/com.example.Worker.run(Worker.java:83)",
                 "\tat app//com.example.Foo.bar(Foo.java:7)",
                 "\tat jdk.internal@17.0.1/jdk.internal.Foo.bar(Foo.java:7)",
                 "\tat Foo.lambda$main$0(Foo.java:5)",
@@ -3184,8 +3198,8 @@ fn own_file_definitions_hold_their_lines_and_report_where_the_bundled_ones_diffe
         ),
         (
             "CATALINALOG",
-            vec!["Jan 9, 2014 7:13:13 AM org.apache.catalina.core.AprLifecycleListener init"],
-            vec!["org.apache.catalina.core.AprLifecycleListener init"],
+            vec!["Jan 9, 2014 7:13:13 AM com.example.core.PoolListener init"],
+            vec!["com.example.core.PoolListener init"],
             vec![],
         ),
         (
@@ -3387,6 +3401,7 @@ fn own_file_definitions_hold_their_lines_and_report_where_the_bundled_ones_diffe
             vec!["Static", ""],
             vec![],
         ),
+        // The message text of the ASA rows is Cisco's: <https://www.cisco.com/c/en/us/td/docs/security/asa/syslog/asa-syslog.html>.
         (
             "CISCOFW104001",
             vec!["(Primary) Switching to ACTIVE - HELLO not heard from mate."],
@@ -3828,6 +3843,7 @@ fn product_file_definitions_hold_their_lines_and_report_where_the_bundled_ones_d
     );
     let cut = |s: &str| s.rsplit_once('\t').unwrap().0.to_owned();
 
+    // The HTTP and TCP lines are the HAProxy manual's: <https://www.haproxy.org/download/2.8/doc/configuration.txt>.
     let hap_http = r#"10.0.1.2:33317 [06/Feb/2009:12:14:14.655] http-in static/srv1 10/0/30/69/109 200 2750 - - ---- 1/1/1/1/0 0/0 {1wt.eu} {} "GET /index.html HTTP/1.1""#;
     let hap_syslog = format!("Feb  6 12:14:14 localhost haproxy[14389]: {hap_http}");
     let hap_iso = format!("2009-02-06T12:14:14+00:00 localhost haproxy[14389]: {hap_http}");
@@ -3855,15 +3871,15 @@ fn product_file_definitions_hold_their_lines_and_report_where_the_bundled_ones_d
     let junos_deny_icmp = junos_deny.replace("6(0)", "1(8)");
 
     let mongo_slow = "query test.foo query: { a: 1 } ntoreturn:0 ntoskip:0 nscanned:10 keyUpdates:0 numYields: 0 locks(micros) r:1234 nreturned:1 reslen:50 5ms";
-    let mongo3 = "2016-01-12T10:00:00.123+0000 I NETWORK  [initandlisten] waiting for connections on port 27017";
+    let mongo3 = "2016-01-12T10:00:00.123+0000 I NETWORK  [listener] accepted 4 connections";
 
     let rails_head = r#"Started GET "/users/1?x=2" for 127.0.0.1 at 2012-01-01 10:00:00 +0000"#;
     let rails_full = format!(
         "{rails_head}\nProcessing by UsersController#show as HTML\n  Parameters: {{\"id\"=>\"1\"}}\n  Rendered users/show.html.erb (1.0ms)\nCompleted 200 OK in 15ms (Views: 10.5ms | ActiveRecord: 2.0ms)"
     );
 
-    let squid = "1157689312.049   5006 10.105.165.40 TCP_MISS/200 4087 GET http://www.example.com/x - DIRECT/93.184.216.34 text/html";
-    let squid_host = squid.replace("10.105.165.40", "proxy.example.com");
+    let squid = "1766620800.049   5006 10.7.4.21 TCP_MISS/200 4087 GET http://www.example.com/x - DIRECT/93.184.216.34 text/html";
+    let squid_host = squid.replace("10.7.4.21", "proxy.example.com");
     let squid_cut = squid.rsplit_once(' ').unwrap().0.to_owned();
 
     let mut rows = vec![
@@ -4300,12 +4316,12 @@ fn product_file_definitions_hold_their_lines_and_report_where_the_bundled_ones_d
         r(
             "MONGO_LOG",
             &[
-                "Jan  3 12:00:00.123 [initandlisten] db version v2.4.1",
+                "Jan  3 12:00:00.123 [conn7] db version v2.4.1",
                 "Mar 21 15:06:24 [conn5] end connection",
             ],
             &[
-                "Thu Jan  3 12:00:00.123 [initandlisten] x",
-                "Jan  3 12:00:00.123 initandlisten x",
+                "Thu Jan  3 12:00:00.123 [conn7] x",
+                "Jan  3 12:00:00.123 conn7 x",
             ],
         ),
         r("MONGO_WORDDASH", &["my-db_1", "users"], &["a.b", "a b", ""]),

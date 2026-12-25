@@ -191,14 +191,32 @@ fn int_text(value: &Bound<'_, PyAny>) -> PyResult<String> {
     Ok(number_form(&int_digits(value)?).into_owned())
 }
 
+/// The text of an int's or a float's own value, whatever its class prints, or `None` for any other.
+///
+/// # Errors
+///
+/// As [`int_text`].
+pub fn own_text(value: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    if value.is_instance_of::<PyInt>() {
+        let small = value.extract::<i64>().ok().map(|n| n.to_string());
+        return small.map_or_else(|| int_digits(value), Ok).map(Some);
+    }
+    let Some(float) = as_kind::<PyFloat>(value) else {
+        return Ok(None);
+    };
+    let float = PyFloat::new(value.py(), float.value());
+    Ok(Some(float.repr()?.to_string()))
+}
+
 /// An int's decimal digits, which a subclass's own `str` leaves alone.
 ///
 /// # Errors
 ///
 /// As [`int_text`].
 pub fn int_digits(value: &Bound<'_, PyAny>) -> PyResult<String> {
-    value
-        .call_method1(intern!(value.py(), "__format__"), ("d",))?
+    let py = value.py();
+    py.get_type::<PyInt>()
+        .call_method1(intern!(py, "__repr__"), (value,))?
         .extract()
 }
 

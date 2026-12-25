@@ -235,7 +235,8 @@ def _warn_without_avx2(features: str) -> None:
             "call can crash Python with an illegal instruction. On a virtual machine, choose "
             "a CPU model that has it, such as x86-64-v3.",
             RuntimeWarning,
-            stacklevel=2,
+            # Past this file, to the import of grippo.
+            stacklevel=3,
         )
 
 

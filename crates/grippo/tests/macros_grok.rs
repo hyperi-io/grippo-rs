@@ -561,6 +561,7 @@ const HITS: [&str; 11] = [
     "key=12 the rest;",
     "10.1.2.3:443 GET /",
     "12-up",
+    // AWS's example: <https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-access-logs.html>.
     concat!(
         "http 2018-07-02T22:23:00.186641Z app/my-loadbalancer/50dc6c495c0c9188 ",
         "192.168.131.39:2817 10.0.0.1:80 0.000 0.001 0.000 200 200 34 366 ",

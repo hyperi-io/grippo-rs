@@ -11,13 +11,14 @@
 
 use grippo::record::{LayerCache, LayerPlan as RustPlan, Line as RustLine, MAX_LAYERS};
 use pyo3::exceptions::PyValueError;
+use pyo3::pyclass::{PyTraverseError, PyVisit};
 use pyo3::types::{PyAnyMethods, PyModule, PyModuleMethods};
 use pyo3::{Bound, PyAny, PyResult, pyclass, pymethods};
 
 use crate::arguments::{not_one_str, read_each};
 use crate::errors::guarded;
 use crate::expr::json_bytes;
-use crate::formats::{Formats, with_formats};
+use crate::formats::{Calls, Formats, with_formats};
 use crate::gil::detached_over;
 use crate::paths::{Fault, Read, into_found, keys, read_at};
 
@@ -98,6 +99,7 @@ impl Line {
 #[pyclass(frozen, module = "grippo.record")]
 pub struct LayerPlan {
     pub(crate) inner: RustPlan,
+    calls: Calls,
     chain: String,
 }
 
@@ -124,6 +126,10 @@ impl LayerPlan {
 
 #[pymethods]
 impl LayerPlan {
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        self.calls.iter().try_for_each(|call| visit.call(call))
+    }
+
     /// The layers `chain` names, as a parse chain does: `ndjson > field("doc"):ndjson`
     /// reads the record as JSON and its field `doc` as JSON, so `doc.a` is the
     /// key `a` of that document. A hop with no selector reads the body the
@@ -136,10 +142,11 @@ impl LayerPlan {
     #[pyo3(signature = (chain, *, formats=None))]
     fn new(chain: &str, formats: Option<&Bound<'_, Formats>>) -> PyResult<Self> {
         guarded(|| {
-            let inner = with_formats(formats, |formats| RustPlan::from_chain(chain, formats))
-                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            let (inner, calls) =
+                with_formats(formats, |registry| RustPlan::from_chain(chain, registry));
             Ok(Self {
-                inner,
+                inner: inner.map_err(|e| PyValueError::new_err(e.to_string()))?,
+                calls,
                 chain: chain.to_owned(),
             })
         })

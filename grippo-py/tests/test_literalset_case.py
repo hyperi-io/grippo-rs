@@ -75,7 +75,7 @@ def oracle(literals: list[str], boundary: bool) -> re.Pattern[str]:
 
 
 @pytest.mark.parametrize("boundary", [True, False])
-def test_real_log_lines_match_re_ignorecase_ascii(boundary: bool) -> None:
+def test_log_lines_match_re_ignorecase_ascii(boundary: bool) -> None:
     lines = corpus_lines()
     assert len(lines) > 1_000, len(lines)
     found = 0
