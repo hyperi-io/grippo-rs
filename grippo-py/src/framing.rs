@@ -14,10 +14,10 @@
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use std::io::{BufReader, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::num::NonZeroUsize;
 use std::ops::Range;
-use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
 use grippo::framing::{
@@ -597,7 +597,44 @@ enum Reading {
         source: Py<PyAny>,
         pull: Mutex<Pull>,
     },
-    Decoded(Mutex<RustFrames<BufReader<PyFileLikeObject>>>),
+    Decoded {
+        source: Arc<Py<PyAny>>,
+        inner: Mutex<RustFrames<Source>>,
+    },
+}
+
+/// A source that needs decoding, read a chunk at a time. It shares its owner's reference, which
+/// the garbage collector is shown.
+struct Source {
+    file: Arc<Py<PyAny>>,
+    chunk: Vec<u8>,
+    at: usize,
+}
+
+impl BufRead for Source {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        if self.at == self.chunk.len() {
+            self.chunk = Python::attach(|py| {
+                let file = self.file.bind(py);
+                let got = file.call_method1(intern!(py, "read"), (READ_SIZE,))?;
+                bytes_of(&got).map(Cow::into_owned)
+            })?;
+            self.at = 0;
+        }
+        Ok(&self.chunk[self.at..])
+    }
+
+    fn consume(&mut self, n: usize) {
+        self.at += n;
+    }
+}
+
+impl Read for Source {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.fill_buf()?.read(buf)?;
+        self.consume(n);
+        Ok(n)
+    }
 }
 
 /// The frames of a file object, one at a time.
@@ -671,7 +708,7 @@ impl Frames {
 
     fn rest_decoded<'py>(
         py: Python<'py>,
-        inner: &Mutex<RustFrames<BufReader<PyFileLikeObject>>>,
+        inner: &Mutex<RustFrames<Source>>,
     ) -> PyResult<Bound<'py, PyList>> {
         let mut items = Vec::new();
         while let Some(item) = Self::next_decoded(py, inner)? {
@@ -682,7 +719,7 @@ impl Frames {
 
     fn next_decoded<'py>(
         py: Python<'py>,
-        inner: &Mutex<RustFrames<BufReader<PyFileLikeObject>>>,
+        inner: &Mutex<RustFrames<Source>>,
     ) -> PyResult<Option<Bound<'py, PyAny>>> {
         let next = reader_locked(inner)?.next();
         let Some(frame) = next.transpose().map_err(PyErr::from)? else {
@@ -714,7 +751,7 @@ impl Frames {
     fn rest<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         guarded(|| match &self.reading {
             Reading::Here { source, pull } => Self::rest_here(py, source, pull),
-            Reading::Decoded(inner) => Self::rest_decoded(py, inner),
+            Reading::Decoded { inner, .. } => Self::rest_decoded(py, inner),
         })
     }
 
@@ -722,7 +759,7 @@ impl Frames {
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
         match &self.reading {
             Reading::Here { source, .. } => visit.call(source),
-            Reading::Decoded(_) => Ok(()),
+            Reading::Decoded { source, .. } => visit.call(&**source),
         }
     }
 
@@ -736,7 +773,7 @@ impl Frames {
         }
         guarded(|| match &self.reading {
             Reading::Here { source, pull } => Self::next_here(py, source, pull),
-            Reading::Decoded(inner) => Self::next_decoded(py, inner),
+            Reading::Decoded { inner, .. } => Self::next_decoded(py, inner),
         })
     }
 }
@@ -793,16 +830,17 @@ fn frames(
                 },
             });
         }
-        let file = PyFileLikeObject::with_requirements(
-            source.clone().unbind(),
-            true,
-            false,
-            false,
-            false,
-        )?;
-        let reader = BufReader::with_capacity(READ_SIZE, file);
+        let source = Arc::new(source.clone().unbind());
+        let reader = Source {
+            file: Arc::clone(&source),
+            chunk: Vec::new(),
+            at: 0,
+        };
         Ok(Frames {
-            reading: Reading::Decoded(Mutex::new(grippo::framing::frames(reader, &config))),
+            reading: Reading::Decoded {
+                source,
+                inner: Mutex::new(grippo::framing::frames(reader, &config)),
+            },
         })
     })
 }
@@ -832,6 +870,14 @@ impl Frame {
             bytes: bytes.unbind(),
             context,
         })
+    }
+
+    /// Shows the garbage collector a `bytes` subclass that keeps its own frame.
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.bytes)?;
+        self.context
+            .iter()
+            .try_for_each(|(_, value)| visit.call(value))
     }
 
     /// What the record sits inside, by name: an OTLP record's `resource` and `scope`, each as

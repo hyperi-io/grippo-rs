@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 from grippo import ParsePlan, StrMatcher
-from grippo.framing import frames
+from grippo.framing import Frame, frames
 
 # Runs `work` in a second thread for as long as `look` runs here.
 BESIDE = """
@@ -203,12 +203,37 @@ def frames_of_their_source() -> object:
     return source
 
 
+def decoded_frames_of_their_source() -> object:
+    source = Source()
+    source.kept = frames(source, encoding="utf16le")
+    return source
+
+
+class Raw(bytes):
+    """Bytes that can hold the frame made of them."""
+
+
+def frame_of_its_own_bytes() -> object:
+    raw, holder = Raw(b"a"), Text("x")
+    raw.kept = (Frame(raw), holder)
+    return holder
+
+
+def frame_inside_its_own_context() -> object:
+    raw, holder = Raw(b"a"), Text("x")
+    raw.kept = (Frame(b"b", {"scope": raw}), holder)
+    return holder
+
+
 @pytest.mark.parametrize(
     "made",
     [
         match_and_text,
         result_in_its_own_fields,
         frames_of_their_source,
+        decoded_frames_of_their_source,
+        frame_of_its_own_bytes,
+        frame_inside_its_own_context,
     ],
 )
 def test_an_object_that_holds_itself_is_collected(made: Callable[[], object]) -> None:
