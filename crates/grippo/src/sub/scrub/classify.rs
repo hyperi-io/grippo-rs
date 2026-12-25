@@ -12,8 +12,9 @@ use crate::sub::scrub::scrub::{ScrubError, SkipReason, UnknownLogFp};
 
 impl Classify for ScrubError {
     /// [`ErrorClass::Missing`] for a rule id or a layer the build doesn't
-    /// hold, and [`ErrorClass::Refused`] for a rule strict mode won't leave
-    /// out or an allowlist the field rule doesn't take.
+    /// hold and for an id to replace that nothing has, and
+    /// [`ErrorClass::Refused`] for a rule strict mode won't leave out, an
+    /// allowlist the field rule doesn't take or an id to add that's taken.
     fn class(&self) -> ErrorClass {
         match self {
             Self::Config(_) | Self::CredentialTerm { .. } | Self::Check(..) => {
@@ -128,6 +129,10 @@ mod tests {
                 ScrubError::Keywords(SignatureError::EmptyLiteral),
                 ErrorClass::Malformed,
             ),
+            (
+                ScrubError::Keywords(SignatureError::TooMany { max: 8 }),
+                ErrorClass::Limit,
+            ),
         ];
         for (error, class) in rows {
             assert_eq!(error.class(), class, "{error}");
@@ -139,6 +144,13 @@ mod tests {
             (SkipReason::BadCommand("x".into()), ErrorClass::Malformed),
             (SkipReason::TooLarge("x".into()), ErrorClass::Limit),
             (SkipReason::BadFieldPath, ErrorClass::Malformed),
+            (
+                SkipReason::NoSecretGroup {
+                    group: 3,
+                    groups: 2,
+                },
+                ErrorClass::Malformed,
+            ),
         ];
         assert_eq!(UnknownLogFp("x".into()).class(), ErrorClass::Missing);
         for (reason, class) in reasons {

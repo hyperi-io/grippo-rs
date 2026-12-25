@@ -29,7 +29,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use super::field::CredentialMatcher;
-use super::held::{HeldJson, opens_json, quoted};
+use super::held::{At, HeldJson, opens_json, quoted};
 use super::logfp::{RecordUnit, UnitOf};
 use super::pii::Gate;
 use super::scope::ScopeLevels;
@@ -296,8 +296,8 @@ fn canonical<'a, P: Copy>(
             out.push(':');
         }
         let e = &events[k];
-        match e.kind {
-            _ if e.opened => out.push_str(&string(values.bytes(e.pos))),
+        let kind = [e.kind, ValueKind::Str][usize::from(e.opened)];
+        match kind {
             ValueKind::Str => out.push_str(&string(values.bytes(e.pos))),
             ValueKind::Scalar => {
                 let mark = out.len();
@@ -399,6 +399,11 @@ impl Scrubber {
         self.scrub_opened(&mut opened, &held, scratch, report, |at, out, part| {
             edits.push((at, out, part));
         })?;
+        // And the names its values were read under.
+        let own = opened.iter_mut().filter(|e| matches!(e.pos, At::Own(_)));
+        for (e, own) in events.iter_mut().zip(own) {
+            e.also = own.also.take();
+        }
         held.write(edits, masked);
         Ok(())
     }
@@ -719,7 +724,7 @@ impl Scrubber {
                         || !self.excepted_at(path, e.also.as_ref(), renamed.as_ref())) =>
                 {
                     let at = (&path[..], renamed.as_ref());
-                    match self.below_opened((events, index), values, at, (scratch, report))? {
+                    match self.below_opened((events, index, kind), values, at, (scratch, report))? {
                         Below::Walk(open, renamed) => {
                             opened.push((e.depth, open, renamed));
                             continue;
@@ -1033,15 +1038,15 @@ impl Scrubber {
         self.excepted_below(path, also, renamed) && !self.observes(self.compiled().rules.len())
     }
 
-    /// A value below a credential list or object the walk went into, one no
-    /// exception covers unless it is a list or object: masked as a credential,
+    /// A value below a credential list or object the walk went into, read as
+    /// `kind`, one no exception covers unless it is a list or object: masked as a credential,
     /// or a list or object to walk into, as an exception covers it or lies
     /// below it.
     #[cold]
     #[inline(never)]
     fn below_opened<'a, 'e, P: Copy>(
         &self,
-        (events, at): (&'e [Event<'a, P>], usize),
+        (events, at, kind): (&'e [Event<'a, P>], usize, ValueKind),
         values: &impl Values<'a, P>,
         (path, renamed): (&[&'e str], Option<&Renamed<'e>>),
         (scratch, report): (&mut ScrubScratch, &mut Report),
@@ -1049,7 +1054,7 @@ impl Scrubber {
         let e = &events[at];
         let mut text = std::mem::take(&mut scratch.number);
         text.clear();
-        let value = match e.kind {
+        let value = match kind {
             ValueKind::List | ValueKind::Map => {
                 let excepted = self.excepted_at(path, e.also.as_ref(), renamed);
                 if excepted || self.excepted_below(path, e.also.as_ref(), renamed) {
@@ -1857,6 +1862,14 @@ impl<'a, P: Copy, V: Values<'a, P>> Values<'a, (usize, P)> for Indexed<V> {
 
     fn held(&self, (_, at): (usize, P)) -> Option<Cow<'a, [u8]>> {
         self.0.held(at)
+    }
+
+    fn opens_json(&self, (_, at): (usize, P)) -> bool {
+        self.0.opens_json(at)
+    }
+
+    fn written(&self, (_, at): (usize, P)) -> Option<&str> {
+        self.0.written(at)
     }
 }
 

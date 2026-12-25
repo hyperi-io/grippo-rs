@@ -268,8 +268,9 @@ pub(super) fn quoted(value: &[u8]) -> String {
 
 /// Writes `text` to `out` with each of `edits`, in order and apart, made.
 pub(super) fn splice(text: &[u8], edits: impl IntoIterator<Item = Edit>, out: &mut Vec<u8>) {
+    let edits = edits.into_iter();
     out.clear();
-    out.reserve(text.len() + 64);
+    out.reserve(text.len() + 32 * edits.size_hint().0);
     let mut copied = 0;
     for (span, value, part) in edits {
         out.extend_from_slice(&text[copied..span.start]);

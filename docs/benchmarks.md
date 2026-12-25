@@ -1699,11 +1699,11 @@ The bench's `json_log_line` group, unpinned on the build host, median of three r
 Each layer rules a value out before its real work:
 
 - The walk reads raw JSON once, checking it as it goes.
-- A value runs the keyword pass only when it holds the first three bytes of some keyword, looked up a byte pair at a time in a table.
+- A value runs the keyword pass only when a search finds some keyword in it, and from there on.
 - The text layer reads a value only when it holds `:`, `=`, `?` or `&`, a `b` or `v` with room after it for a bearer token or a refused header, or a `-` or PowerShell dash that opens a command-line flag. A key there, and a field name with no parent, is spelled only when its letters and digits hold a whole term, so `user` and `receiver` don't pass for `userpw` and `recovery_code`. Text holding a `\b`, `\f`, `\n`, `\r` or `\t` is held only to a term's first three letters and digits (all of `pw`), because that escape decodes to a separator inside a quoted name.
 - A PII check runs its pattern only on a value with as many digits and bytes as its shortest match, and the email check only on one with an `@` or `%`.
 
-What's left on a clean line is the walk, each value's bookkeeping and the keyword table, which reads every byte of every value.
+What's left on a clean line is the walk, each value's bookkeeping and the keyword search, which reads every byte of every value.
 
 ### Lines with terminal codes
 

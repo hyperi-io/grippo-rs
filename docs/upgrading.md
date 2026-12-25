@@ -88,13 +88,16 @@ A name matches in the letters it's written in, and so does an `only_fields` key 
 | U+2011 or U+FF3F between a name's words | only `-` and `_` join |
 | U+FE55, U+FE13 or U+FE66 after a name | no longer a separator |
 | `{"a":["-v","\u2212password","hunter2"]}`, or a flag opened by U+FF0D, U+FE63 or U+FF0F | none of them opens a flag |
-| the `2` and closing curly quote the C runtime splits off a `-Password` in curly quotes | each argument is read on its own |
+| the `2` and closing curly quote the C runtime splits off a `-Password` in curly quotes, in `scrub_argument` or a list of arguments | each argument is read on its own |
 | `{"api": {"key_fingerprint": "<40 hex digits>"}}`, or `fingerprint`, `key_hash` or `hash` under `api` | a digest by its own name |
 | `password: !a !b !c hunter2xyz` | three or more YAML tags |
 | a card split by zero-width or combining characters, or keycaps | not one run |
 | a card in superscript digits | not read as digits |
 | a card or regional id whose keyword is 30 characters back through combining marks or characters that print nothing, such as U+200B, U+200E and U+FE0F | they count |
 | `TerminalSessionId: 2`, `MetadataHttpTokens: required` | no secret |
+| `{"HEADERSET": {"Host": "db1"}}` | `headers` is no word of it |
+| a secret of few different letters past ASCII under a rule's `entropy`, as `k=\u00e9\u00e9` at 0.4 | entropy is counted by character, not by byte |
+| a key on an exception's path, as `bob@example.com` under `except_fields(['users["bob@example.com"].id'])` | masking it would lift the exception from the next scrub |
 | an `only_fields` key over 256 bytes | it matches no field |
 | a key over 256 bytes, `password` only at its start | its last 256 name it |
 | `value="hunter2"; name="...password"`, the name over 256 bytes | a quoted name is read that far |
@@ -141,7 +144,8 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 
 | Input | Masked in 0.5.11 |
 | --- | --- |
-| `{"HTTPHeaders": {"Host": "db1"}}` | `db1`, as under `requestHeaders` |
+| `{"HTTPHeaders": {"Host": "db1"}}`, or under `v2Headers` | `db1`, as under `requestHeaders` |
+| a secret of different letters past ASCII under a rule's `entropy`, as `k=\u0430\u0431\u0432\u0433` at 1.5 | the secret, its entropy counted by character |
 | `{"m":"[{\"name\":\"DB_PASSWORD\",\"value\":\"hunter2\"}]"}` | `hunter2` |
 | `{"m":"[\"Basic dXNlcjpwYXNz\"]"}` | the scheme and its key |
 | `["password", "username"]` | `username` |
@@ -175,7 +179,7 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 
 </details>
 
-JSON held in a string is read as JSON two strings down, so what masks in a record masks there. Keep a header with `except_fields(["HTTPHeaders.Host"])`. In held JSON an escape such as `\u00e9` stays as written, but a string a mask goes into is written with the fewest escapes, so `\/` becomes `/`. The word `Bearer`, the blanks after it and a `'` closing its value stay as written, and two member names that mask alike are told apart.
+JSON held in a string is read as JSON two strings down, so what masks in a record masks there. Keep a header with `except_fields(["HTTPHeaders.Host"])`. In held JSON an escape such as `\u00e9` stays as written, but a string a mask goes into is written with the fewest escapes, so `\/` becomes `/`. The word `Bearer`, the blanks after it and a `'` closing its value stay as written, and so do two member names that mask alike: both become the same token.
 
 Finding where values end has a [reading limit](scrub.md#where-a-text-value-ends), and past it the rest of the text masks. A JSON array on one line reaches it when about 35 or more of its records each hold `password: | # note`, or a `password: ` whose curly quote never closes. Scrub each record on its own to keep the others.
 
