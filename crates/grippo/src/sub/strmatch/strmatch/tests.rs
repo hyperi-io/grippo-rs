@@ -10286,6 +10286,14 @@ fn a_held_search_reads_each_plan_and_dialect() {
             .unwrap()
     );
     assert_eq!(spans[20], Some(Match { start: 19, end: 20 }));
+    // Nothing matches past the end, where `re` would search from the end.
+    let empty = StrMatcher::new("x*").unwrap();
+    for hold in [Hold::Anywhere, Hold::Start, Hold::Whole] {
+        for (from, want) in [(2, true), (3, false)] {
+            let found = empty.try_spans_at(b"ab", from, hold, &mut []).unwrap();
+            assert_eq!(found, want, "{hold:?} from {from}");
+        }
+    }
 }
 
 #[test]
