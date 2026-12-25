@@ -556,7 +556,11 @@ def test_every_page_with_a_figure_takes_it_from_the_run(tmp_path: Path) -> None:
     for name in ("README.md", "grippo-py/README.md"):
         text = pages[how_fast.ROOT / name]
         old = (how_fast.ROOT / name).read_text(encoding="utf-8")
-        assert (text != old, len(text.splitlines())) == (True, len(old.splitlines()))
+        prose, before = (
+            [line for line in page.splitlines() if not line.startswith("|")]
+            for page in (text, old)
+        )
+        assert (text != old, prose) == (True, before)
 
 
 def luminance(colour: str) -> float:
