@@ -651,6 +651,22 @@ fn an_anchored_list_with_a_pattern_on_the_regex_looks_at_the_start_alone() {
     }
 }
 
+/// Runs of misses and of hits switch the whole list's first look on and off
+/// with every answer as before.
+#[test]
+fn a_list_answers_the_same_across_runs_of_misses_and_hits() {
+    let g = list(&["^id=%{INT:n};$".to_owned(), "^%{WORD:w} up$".to_owned()]);
+    for _ in 0..3 {
+        for _ in 0..100 {
+            assert_eq!(read(&g, b"id=x; host down "), Ok(None));
+        }
+        for _ in 0..100 {
+            assert_eq!(parse(&g, b"id=7;").map(|(won, _)| won), Some(0));
+            assert_eq!(parse(&g, b"host up").map(|(won, _)| won), Some(1));
+        }
+    }
+}
+
 /// A miss on a list with a pattern on the regex is the regex's record.
 #[test]
 fn a_miss_of_a_mixed_list_counts_for_the_regex() {

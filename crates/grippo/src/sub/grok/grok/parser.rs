@@ -164,6 +164,8 @@ struct Native {
     plans: Vec<Plan>,
     /// Every pattern can only match from the input's start.
     at_start: bool,
+    /// Every pattern lowered, kept so a missed line scans none for its tier.
+    every: bool,
     captures: Vec<Vec<Capture>>,
     /// How recent lines went for a first try, from `-SCORE_MAX` to
     /// `SCORE_MAX`: up when a first try settled the line, down otherwise.
@@ -208,6 +210,7 @@ impl Native {
         if !any && lowered.iter().any(Result::is_err) {
             return None;
         }
+        let every = lowered.iter().all(Result::is_ok);
         let plans: Vec<Plan> = lowered
             .into_iter()
             .zip(hirs)
@@ -215,6 +218,7 @@ impl Native {
             .collect();
         Some(Self {
             at_start: plans.iter().all(Plan::starts_at_zero),
+            every,
             plans,
             captures,
             score: AtomicI32::new(SCORE_MAX),
@@ -1074,7 +1078,7 @@ impl Parser for Grok {
         if self.backtracking.is_some() {
             return Tier::Backtracking;
         }
-        if self.native.is_some() && self.blocked.iter().all(Option::is_none) {
+        if self.native.as_ref().is_some_and(|n| n.every) {
             Tier::Field
         } else {
             Tier::Regex
@@ -1485,6 +1489,12 @@ impl Grok {
     ) -> Result<Option<usize>, ParseError> {
         if let Some(native) = &self.native {
             if let Some(list) = &self.list {
+                // A missed line is turned down once for the whole list, ahead
+                // of `run_list`'s frame.
+                if list.turns_down(self, input) {
+                    self.tier_missed(tally);
+                    return Ok(None);
+                }
                 return self.run_list((list, native), input, out, tally, regex_ns);
             }
             let line = Line::new(input);
@@ -2520,6 +2530,7 @@ mod score_tests {
             let native = Native {
                 plans: Vec::new(),
                 at_start: true,
+                every: true,
                 captures: Vec::new(),
                 score: AtomicI32::new(-SCORE_MAX),
             };
