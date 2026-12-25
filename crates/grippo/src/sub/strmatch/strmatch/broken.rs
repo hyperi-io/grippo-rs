@@ -274,6 +274,26 @@ impl<'r, 'h> Reader<'r, 'h> {
         near.is_some_and(|near| quoted::text(near).is_some())
     }
 
+    /// Where a copy for a search from `at` starts: for a lookbehind, which may read back any
+    /// distance, at the last byte before it that isn't UTF-8, or at the haystack's own start.
+    fn back(&self, at: usize) -> usize {
+        if !["(?<=", "(?<!"]
+            .iter()
+            .any(|b| self.regex.as_str().contains(b))
+        {
+            return edge(self.hay, at.saturating_sub(NEAR));
+        }
+        let (mut last, mut end) = (0, 0);
+        for chunk in self.hay[..at].utf8_chunks() {
+            end += chunk.valid().len();
+            if !chunk.invalid().is_empty() {
+                last = end;
+                end += chunk.invalid().len();
+            }
+        }
+        last
+    }
+
     /// [`Self::search`] on copies that each end after a byte that isn't UTF-8, as no match and no
     /// lookaround reads across one.
     #[cold]
@@ -284,20 +304,21 @@ impl<'r, 'h> Reader<'r, 'h> {
     ) -> Result<Option<Match>, BacktrackLimitError> {
         let hay = self.hay;
         let mut size = if self.joins() { hay.len() } else { NEAR };
+        let mut start = self.back(at);
         loop {
             let next = edge(hay, hay.len().min(at.saturating_add(size)));
             let end = match std::str::from_utf8(&hay[next..]) {
                 Ok(_) => hay.len(),
                 Err(e) => next + e.valid_up_to() + 1,
             };
-            let text = Text::marked(hay, edge(hay, at.saturating_sub(NEAR))..end);
+            let text = Text::marked(hay, start..end);
             let found = run(&text, text.input(at));
             let found = found.map_err(|_| BacktrackLimitError)?;
             // A match at the end of the copy is the next copy's to find.
             if HELD || end == hay.len() || found.is_some_and(|m| m.start < end) {
                 return Ok(found);
             }
-            (at, size) = (end, size * 2);
+            (at, start, size) = (end, end - 1, size * 2);
         }
     }
 }
@@ -433,6 +454,20 @@ mod tests {
             (put(&format!("@{far}@b{far}@"), b"\x80"), (3003, 6003)),
         ] {
             assert_eq!(m.find(&hay).map(|m| (m.start, m.end)), Some(want));
+        }
+        // A lookbehind that reads back past the stretch a copy holds, and finds no start of text there.
+        for (pattern, line, at) in [
+            (r"(?<=^a{256})b", format!("z{}b", "a".repeat(300)), None),
+            (r"(?<=^a{300})b", format!("{}b", "a".repeat(300)), Some(300)),
+            (r"(?<=a{257})b", format!("{}b", "a".repeat(257)), Some(257)),
+            (r"(?<=a{257})b", format!("@{}b", "a".repeat(257)), Some(258)),
+            (r"(?<=a{257})b", format!("a@{}b", "a".repeat(256)), None),
+            (r"(?<!za{300})b", format!("z{}b", "a".repeat(300)), None),
+        ] {
+            let m = built(pattern, Dialect::Rust).unwrap();
+            let hay = put(&format!("{line}@"), b"\xff");
+            let found = m.try_find_from(&hay, hay.len() - 2).unwrap();
+            assert_eq!(found.map(|m| m.start), at, "{pattern} on {line}");
         }
         for pattern in patterns {
             let plain = if pattern.contains(['.', 'N']) {
