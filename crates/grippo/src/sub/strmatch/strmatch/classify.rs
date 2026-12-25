@@ -1846,7 +1846,8 @@ thread_local! {
 // Reason strings for the shape tier (no hint needed -- success path).
 // ---------------------------------------------------------------------------
 
-/// The reason's prefix is the tier the op lands on: `byte:` or `literal:`.
+/// The reason starts `byte:` or `literal:`, the way the op walks. A chain's tier
+/// is that of the engine it may fall back to.
 fn shape_reason(shape: &ShapeOp) -> &'static str {
     let byte = tier_for_shape(shape) == Tier::Byte;
     match shape {

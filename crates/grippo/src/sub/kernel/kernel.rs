@@ -228,7 +228,7 @@ impl ByteClass {
         }
     }
 
-    /// The same, a byte at a time: the quicker way for a class whose runs
+    /// [`Self::run`] a byte at a time: the quicker way for a class whose runs
     /// are a few bytes.
     #[must_use]
     pub fn run_by_table(&self, h: &[u8]) -> usize {

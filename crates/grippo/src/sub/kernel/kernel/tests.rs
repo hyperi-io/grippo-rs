@@ -154,6 +154,26 @@ fn a_run_of_any_long_character_reads_whole_ones_alone() {
     }
 }
 
+/// `\u{e8}` and `\u{e9}` share a first byte.
+#[cfg(feature = "strmatch")]
+#[test]
+fn a_run_ends_at_a_two_byte_character_out_of_its_class() {
+    use super::run::Run;
+
+    let mut pairs = Box::new([0; 16]);
+    pairs[0xe9 / 128] = 1 << (0xe9 % 128);
+    let run = Run {
+        class: ByteClass::new(0),
+        wide: true,
+        pairs: Some(pairs),
+        long: false,
+        min: 0,
+        max: usize::MAX,
+    };
+    assert_eq!(run.read("\u{e9}\u{e8}".as_bytes()), Ok(2));
+    assert_eq!(run.read_back("\u{e9}\u{e8}".as_bytes()), Ok(0));
+}
+
 #[cfg(feature = "strmatch")]
 #[test]
 fn a_bounded_run_counts_characters_and_not_bytes() {
@@ -189,17 +209,14 @@ fn a_cpu_with_a_tier_takes_whole_steps_by_vector() {
     let class = ByteClass::new(u128::MAX);
     let members = [b'a'; 80];
     let by_vector = super::x86::whole_steps::<true>(&class.low, &members);
-    if std::arch::is_x86_feature_detected!("ssse3") {
-        assert_eq!(by_vector, 80);
-    } else {
-        assert_eq!(by_vector, 0);
-    }
+    let tier = std::arch::is_x86_feature_detected!("ssse3");
+    assert_eq!(by_vector, if tier { 80 } else { 0 });
     // A non-member inside a step stops the steps there.
     let mut broken = members;
     broken[41] = b' ';
     let class = ByteClass::new(!(1 << b' '));
     let stopped = super::x86::whole_steps::<true>(&class.low, &broken);
-    assert!(stopped == 41 || stopped == 0, "{stopped}");
+    assert_eq!(stopped, if tier { 41 } else { 0 });
 }
 
 #[cfg(all(

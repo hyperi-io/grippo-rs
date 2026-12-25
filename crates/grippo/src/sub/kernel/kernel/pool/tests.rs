@@ -172,7 +172,6 @@ fn a_value_given_back_on_another_thread_is_seen_whole() {
                 let next = pool.get(value);
                 if addr(&next) == first {
                     assert_eq!(next[0], 7, "{owner_exits}");
-                    assert!(others.iter().all(|other| addr(other) != first));
                     break;
                 }
                 others.push(next);
@@ -241,14 +240,16 @@ fn a_leaked_guards_value_is_unused_and_drops_with_the_pool() {
         std::mem::forget(pool.get(|| Arc::clone(&value)));
         drop(pool.get(|| Arc::clone(&value)));
     });
-    drop(pool.get(|| Arc::clone(&value)));
-    assert_eq!((pool.made(), pool.spares()), (2, 1));
+    // The second of these looks for an owner's value past the one spare.
+    let both = [(); 2].map(|()| pool.get(|| Arc::clone(&value)));
+    drop(both);
+    assert_eq!((pool.made(), pool.spares()), (3, 2));
     drop(pool);
     assert_eq!(Arc::strong_count(&value), 1);
 }
 
 /// Threads that come and go and send guards to one another each hold a value
-/// alone, and see what its last holder wrote.
+/// alone. Only Miri sees whether what its last holder wrote is ordered.
 #[test]
 fn a_value_has_one_holder_at_a_time() {
     fn hold(value: &mut [u8]) {
@@ -466,8 +467,8 @@ fn nested_takes_keep_one_value_per_slot_and_the_owners() {
                 let (second, third) = (pool.get(value), pool.get(value));
                 inner = [addr(&second), addr(&third)];
             });
-            assert!(!inner.contains(&first) && inner[0] != inner[1]);
             let case = format!("{take:?}, {slots} slots, round {round}");
+            assert!(!inner.contains(&first) && inner[0] != inner[1], "{case}");
             assert_eq!(pool.made() - before, made, "{case}");
             assert_eq!(pool.spares(), slots.min(2), "{case}");
         }
