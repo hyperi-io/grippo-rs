@@ -3834,10 +3834,12 @@ mod tests {
         ] {
             let read = || super::below(text, path);
             assert_eq!(read(), Err(want));
-            // What the lookup asks for its own error, and nothing of ours.
-            let (_, lookup) = requested_by(|| Active::lookup_class(text.as_bytes(), path));
-            let (_, asked) = requested_by(read);
-            assert_eq!(asked, lookup, "{path:?}");
+            // What sonic-rs asks for a lookup of the path and of the key above, and
+            // nothing of ours.
+            let lookup = |path| requested_by(|| Active::lookup_class(text.as_bytes(), path)).1;
+            let above = path.split_last().map_or(&[][..], |(_, above)| above);
+            let lookups = lookup(path) + if above.is_empty() { 0 } else { lookup(above) };
+            assert_eq!(requested_by(read).1, lookups, "{path:?}");
         }
     }
 
