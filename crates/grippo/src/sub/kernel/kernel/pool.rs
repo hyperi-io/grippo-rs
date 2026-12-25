@@ -45,9 +45,9 @@
 
 use std::cell::{Cell, UnsafeCell};
 use std::collections::BTreeSet;
-use std::mem::ManuallyDrop;
 use std::ops::{Deref, DerefMut};
 use std::panic::{RefUnwindSafe, UnwindSafe};
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -189,11 +189,12 @@ pub struct Pool<T> {
     made: AtomicUsize,
 }
 
-/// The owner's value and its flag, which the owner writes twice a take: apart
-/// from the pool, whose `owner` every other thread reads.
+/// A value and its flag. The owner writes its flag twice a take, so its value
+/// is apart from the pool, whose `owner` every other thread reads.
 #[derive(Debug)]
 struct Owned<T> {
-    /// Whether the value is out.
+    /// The owner's: whether the value is out. A slot's: whether its guard
+    /// drops the value rather than giving it back.
     out: AtomicBool,
     value: UnsafeCell<T>,
 }
@@ -208,8 +209,17 @@ unsafe impl<T: Send> Sync for Owned<T> {}
 
 impl<T: UnwindSafe> RefUnwindSafe for Owned<T> {}
 
+impl<T> Owned<T> {
+    const fn new(value: T, out: bool) -> Self {
+        Self {
+            out: AtomicBool::new(out),
+            value: UnsafeCell::new(value),
+        }
+    }
+}
+
 /// One spare value.
-type Slot<T> = Mutex<Option<Box<T>>>;
+type Slot<T> = Mutex<Option<Box<Owned<T>>>>;
 
 /// A `T` on 128-byte line pairs of its own, as threads write these side by side.
 #[derive(Debug)]
@@ -221,7 +231,7 @@ const _: () = assert!(align_of::<Pool<Line<u8>>>() <= 16);
 
 /// What a `try_lock` on a slot found.
 enum Got<T> {
-    Spare(Box<T>),
+    Spare(Box<Owned<T>>),
     Empty,
     Locked,
 }
@@ -282,7 +292,7 @@ impl<T> Pool<T> {
     pub fn get(&self, make: impl FnOnce() -> T) -> Guard<'_, T> {
         let caller = ID.get();
         if let Some(owned) = self.take_owned(caller) {
-            return Guard(Held::Owned(owned));
+            return Guard::owned(owned);
         }
         self.get_slow(caller, make)
     }
@@ -355,20 +365,17 @@ impl<T> Pool<T> {
                 .is_ok()
         {
             // A take inside `make` finds `IN_USE` and goes to the slots.
-            let owned = Owned {
-                value: UnsafeCell::new(self.make(make)),
-                out: AtomicBool::new(true),
-            };
+            let owned = Owned::new(self.make(make), true);
             let owned = self.owned.get_or_init(|| Box::new(Line(owned)));
             self.owner.store(caller, Ordering::Release);
-            return Guard(Held::Owned(&owned.0));
+            return Guard::owned(&owned.0);
         }
         let shards = self.shards();
         let mask = shards.len() - 1;
         let mut locked = false;
         for i in 0..PROBE.min(shards.len()) {
             match take(&shards[(caller + i) & mask].0) {
-                Got::Spare(value) => return self.slot_guard(value, true),
+                Got::Spare(value) => return Guard::spare(self, value),
                 Got::Locked => locked = true,
                 Got::Empty => {}
             }
@@ -376,7 +383,7 @@ impl<T> Pool<T> {
         if let Some(guard) = self.reclaim(caller) {
             return guard;
         }
-        self.slot_guard(Box::new(self.make(make)), !locked)
+        Guard::spare(self, Box::new(Owned::new(self.make(make), locked)))
     }
 
     /// The owner's value, once its thread has exited, where this thread can be
@@ -395,16 +402,7 @@ impl<T> Pool<T> {
         self.owner
             .compare_exchange(owner, caller, Ordering::AcqRel, Ordering::Acquire)
             .ok()?;
-        self.take_owned(caller)
-            .map(|owned| Guard(Held::Owned(owned)))
-    }
-
-    const fn slot_guard(&self, value: Box<T>, keep: bool) -> Guard<'_, T> {
-        Guard(Held::Slot {
-            pool: self,
-            value: ManuallyDrop::new(value),
-            keep,
-        })
+        self.take_owned(caller).map(Guard::owned)
     }
 
     #[cold]
@@ -435,13 +433,13 @@ fn take<T>(slot: &Slot<T>) -> Got<T> {
 }
 
 /// A slot's `value` back into the first empty slot from this thread's on,
-/// among the few `take` looks at, or dropped when they are full or it isn't
-/// to `keep`. Out of line, so the owner's give-back inlines as one store, as
+/// among the few `take` looks at, or dropped when they are full or its flag
+/// says so. Out of line, so the owner's give-back inlines as one store, as
 /// regex-automata's `put_value` (src/util/pool.rs:791-835).
 #[cold]
 #[inline(never)]
-fn give_back<T>(pool: &Pool<T>, value: Box<T>, keep: bool) {
-    if !keep {
+fn give_back<T>(pool: &Pool<T>, value: Box<Owned<T>>) {
+    if value.out.load(Ordering::Relaxed) {
         return;
     }
     let shards = pool.shards();
@@ -461,19 +459,41 @@ fn give_back<T>(pool: &Pool<T>, value: Box<T>, keep: bool) {
 
 /// A value from a [`Pool`], given back when this drops. After
 /// regex-automata's `PoolGuard` (src/util/pool.rs:700-840).
+///
+/// Two words, so it moves in registers. As an enum it went through memory, where a
+/// 16-byte load of the tag's byte store waited 50 cycles a search.
 #[derive(Debug)]
-pub struct Guard<'p, T>(Held<'p, T>);
+pub struct Guard<'p, T> {
+    /// The owner's value, whose `out` this guard's take set, or a leaked box.
+    held: NonNull<Owned<T>>,
+    /// The pool a box goes back to, `None` for the owner's value.
+    pool: Option<&'p Pool<T>>,
+}
 
-#[derive(Debug)]
-enum Held<'p, T> {
-    /// The owner's value, whose `out` this guard's take set.
-    Owned(&'p Owned<T>),
-    /// A slot's value, dropped rather than given back unless `keep`.
-    Slot {
-        pool: &'p Pool<T>,
-        value: ManuallyDrop<Box<T>>,
-        keep: bool,
-    },
+#[allow(unsafe_code, reason = "a guard holds its value alone")]
+// SAFETY: a guard is the one way to its value, as a `Box<T>` is, and gives it
+// back through atomics or a lock.
+unsafe impl<T: Send> Send for Guard<'_, T> {}
+
+#[allow(unsafe_code, reason = "a guard holds its value alone")]
+// SAFETY: a shared guard gives out only `&T`. `T: Send` is for the pool in it.
+unsafe impl<T: Send + Sync> Sync for Guard<'_, T> {}
+
+impl<'p, T> Guard<'p, T> {
+    #[inline]
+    const fn owned(owned: &'p Owned<T>) -> Self {
+        Self {
+            held: NonNull::from_ref(owned),
+            pool: None,
+        }
+    }
+
+    fn spare(pool: &'p Pool<T>, value: Box<Owned<T>>) -> Self {
+        Self {
+            held: NonNull::from_mut(Box::leak(value)),
+            pool: Some(pool),
+        }
+    }
 }
 
 /// Gives the owner's value back when this drops, after [`Pool::with`]'s `f`
@@ -497,12 +517,9 @@ impl<T> Deref for Guard<'_, T> {
 
     #[inline]
     fn deref(&self) -> &T {
-        match &self.0 {
-            // SAFETY: `out` is set until this guard drops, so only its holder
-            // reaches the value.
-            Held::Owned(owned) => unsafe { owned.value.as_ref_unchecked() },
-            Held::Slot { value, .. } => value,
-        }
+        // SAFETY: `held` is live until this guard drops, and only its holder
+        // reaches the value.
+        unsafe { self.held.as_ref().value.as_ref_unchecked() }
     }
 }
 
@@ -510,11 +527,8 @@ impl<T> Deref for Guard<'_, T> {
 impl<T> DerefMut for Guard<'_, T> {
     #[inline]
     fn deref_mut(&mut self) -> &mut T {
-        match &mut self.0 {
-            // SAFETY: as for `deref`.
-            Held::Owned(owned) => unsafe { owned.value.as_mut_unchecked() },
-            Held::Slot { value, .. } => value,
-        }
+        // SAFETY: as for `deref`.
+        unsafe { self.held.as_ref().value.as_mut_unchecked() }
     }
 }
 
@@ -526,12 +540,13 @@ impl<T> Drop for Guard<'_, T> {
     )]
     #[inline(always)]
     fn drop(&mut self) {
-        match &mut self.0 {
-            Held::Owned(owned) => owned.out.store(false, Ordering::Release),
-            Held::Slot { pool, value, keep } => {
-                // SAFETY: only this drop takes the value, and it runs once.
-                give_back(pool, unsafe { ManuallyDrop::take(value) }, *keep);
-            }
+        match self.pool {
+            // SAFETY: the owner's value lives as long as the pool.
+            None => unsafe { self.held.as_ref() }
+                .out
+                .store(false, Ordering::Release),
+            // SAFETY: `spare` leaked this box, and only this drop takes it back.
+            Some(pool) => give_back(pool, unsafe { Box::from_raw(self.held.as_ptr()) }),
         }
     }
 }

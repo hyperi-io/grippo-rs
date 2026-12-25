@@ -60,12 +60,13 @@ pub(crate) enum LiteralScan {
     Nfa(Box<Upgrading>),
 }
 
-/// A leftmost-first noncontiguous NFA, and the DFA aho-corasick builds for
-/// 100 patterns or fewer, else its contiguous NFA, bought through
-/// [`Payback`].
+/// A leftmost-first noncontiguous NFA, and a DFA over it, else a contiguous
+/// NFA where the DFA is past [`DFA_BYTES`], bought through [`Payback`].
 #[derive(Debug, Clone)]
 pub(crate) struct Upgrading {
     nfa: noncontiguous::NFA,
+    /// Whether the DFA is worth a build.
+    dfa: bool,
     terms: Terms,
     fast: Payback<Fast>,
 }
@@ -82,8 +83,12 @@ enum Fast {
 const FAST_COST_PER_HEAP_BYTE: u64 = 4;
 const FAST_SAVING: u32 = 2;
 
-/// Patterns past which aho-corasick builds a contiguous NFA, not a DFA.
+/// Patterns aho-corasick builds a DFA for, whatever it takes.
 const AC_DFA_PATTERNS: usize = 100;
+
+/// Literal bytes past which no DFA is tried. A byte is a row of 512 bytes in most sets, and
+/// literals that share a start share rows, so a table twice too big is built and dropped at worst.
+const DFA_LETTERS: usize = DFA_BYTES / 256;
 
 impl Upgrading {
     /// The noncontiguous NFA for `literals`, matched without ASCII case when
@@ -94,8 +99,10 @@ impl Upgrading {
             .ascii_case_insensitive(fold)
             .build(literals)?;
         let heap = u64::try_from(nfa.memory_usage()).unwrap_or(u64::MAX);
+        let letters: usize = literals.iter().map(|l| l.as_ref().len()).sum();
         Ok(Self {
             nfa,
+            dfa: literals.len() <= AC_DFA_PATTERNS || letters <= DFA_LETTERS,
             terms: Terms {
                 cost: heap.saturating_mul(FAST_COST_PER_HEAP_BYTE),
                 saving: FAST_SAVING,
@@ -133,10 +140,11 @@ impl Upgrading {
     fn settle(&self, bytes: usize) {
         let done = u64::try_from(bytes).unwrap_or(u64::MAX);
         let build = || {
-            if self.nfa.patterns_len() <= AC_DFA_PATTERNS
+            if self.dfa
                 && let Ok(dfa) = aho_corasick::dfa::Builder::new()
                     .match_kind(MatchKind::LeftmostFirst)
                     .build_from_noncontiguous(&self.nfa)
+                && (self.nfa.patterns_len() <= AC_DFA_PATTERNS || dfa.memory_usage() <= DFA_BYTES)
             {
                 return Some(Fast::Dfa(dfa));
             }
@@ -2789,16 +2797,18 @@ mod tests {
     }
 
     /// A set past Teddy's patterns stays on the noncontiguous NFA until the
-    /// bytes searched repay the build, then buys aho-corasick's pick: a DFA
-    /// to 100 patterns, a contiguous NFA past them.
+    /// bytes searched repay the build, then buys a DFA, or a contiguous NFA
+    /// where the DFA would pass [`DFA_BYTES`].
     #[test]
     fn a_long_set_buys_its_automaton_once_it_pays() {
         let hay = file_bytes("logtriage", "samples/f5-asm/malicious/f5_asm_attacks.log");
-        for (n, bought) in [
-            (80, AhoCorasickKind::DFA),
-            (109, AhoCorasickKind::ContiguousNFA),
+        for (n, pad, bought) in [
+            (80, 0, AhoCorasickKind::DFA),
+            (109, 0, AhoCorasickKind::DFA),
+            (109, DFA_LETTERS / 109, AhoCorasickKind::ContiguousNFA),
         ] {
-            let words = firewall_words(n);
+            let mut words = firewall_words(n);
+            words.push("z".repeat(pad * n + 1));
             let scan = LiteralScan::new(&words, false).unwrap();
             assert_eq!(
                 scan.automaton_kind(),

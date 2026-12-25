@@ -1713,7 +1713,11 @@ fn goes_by_inner_literal(hir: &Hir) -> bool {
     {
         return false;
     }
-    let HirKind::Concat(parts) = hir.kind() else {
+    let mut whole = hir;
+    while let HirKind::Capture(group) = whole.kind() {
+        whole = &group.sub;
+    }
+    let HirKind::Concat(parts) = whole.kind() else {
         return false;
     };
     if has_literals(hir, ExtractKind::Prefix) || has_literals(hir, ExtractKind::Suffix) {

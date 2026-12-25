@@ -777,7 +777,12 @@ fn set_is_match_short_circuits_on_first_hit() {
 /// search by that literal, any other is not, and `is_match` answers as `find` does on all of them.
 #[test]
 fn is_match_takes_an_earliest_search_only_for_a_pattern_with_an_inner_literal() {
-    let inner = [r"\d{1,3}(?:\.\d{1,3}){3}\b", r"\w+=\w+\b"];
+    let inner = [
+        r"\d{1,3}(?:\.\d{1,3}){3}\b",
+        r"\w+=\w+\b",
+        r"(\w+=\w+\b)",
+        r"((?P<quad>\d{1,3}(?:\.\d{1,3}){3}\b))",
+    ];
     let others = [
         r"\w+@\w+\.com",
         r"[a-z]+/\d+ HTTP",

@@ -723,18 +723,15 @@ impl Csv {
     ) -> Result<usize, CsvError> {
         let quote = self.quote;
         let mut doubled = false;
-        let mut j = start + 1;
+        let mut quotes = Marks::new(line, [quote]);
+        quotes.skip(start + 1);
         let close = loop {
-            let Some(n) = memchr::memchr(quote, &line[j..]) else {
-                break None;
-            };
-            let at = j + n;
-            if line.get(at + 1) == Some(&quote) {
-                doubled = true;
-                j = at + 2;
-            } else {
-                break Some(at);
+            let at = quotes.next();
+            if at.is_none_or(|at| line.get(at + 1) != Some(&quote)) {
+                break at;
             }
+            doubled = true;
+            quotes.next();
         };
         let Some(close) = close else {
             return match self.quoting {
@@ -918,12 +915,13 @@ impl Csv {
 
 /// Appends `inner` to `out` with each doubled quote made one.
 fn unquote_into(inner: &[u8], quote: u8, out: &mut Vec<u8>) {
-    let mut rest = inner;
-    while let Some(n) = memchr::memchr(quote, rest) {
-        out.extend_from_slice(&rest[..=n]);
-        rest = &rest[(n + 2).min(rest.len())..];
+    let (mut quotes, mut from) = (Marks::new(inner, [quote]), 0);
+    while let Some(at) = quotes.next() {
+        out.extend_from_slice(&inner[from..=at]);
+        // The other quote of the pair, dropped.
+        from = quotes.next().map_or(inner.len(), |at| at + 1);
     }
-    out.extend_from_slice(rest);
+    out.extend_from_slice(&inner[from..]);
 }
 
 /// Takes the columns of a record as `Csv::split_as` reads them.
