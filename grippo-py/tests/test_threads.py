@@ -407,6 +407,7 @@ SHARED = dict(KEPT)
 SHARING = Formats.empty()
 SHARING.register("mine", lambda _: SHARED)
 SHARED_PLAN = ParsePlan("mine", formats=SHARING)
+EVERY_KEPT = Program.compile(f"[{', '.join(KEPT)}].all(x, x == 'x')", fallback=True)
 CHANGING: dict[str, tuple[dict[str, object] | set[str], Callable[[Any], object]]] = {
     "scrub_value": (dict(KEPT), lambda d: SCRUBBER.scrub_value(d)[0]),
     "scrub_value, nested": (
@@ -419,12 +420,15 @@ CHANGING: dict[str, tuple[dict[str, object] | set[str], Callable[[Any], object]]
     ),
     "scrub_fields": (dict(KEPT), lambda d: SCRUBBER.scrub_fields(d)[0]),
     "Frame": (dict.fromkeys(KEPT, b"x"), lambda d: Frame(b"r", d).context),
-    "Program on cel": (dict(KEPT), lambda d: CEL.matches(d) or KEPT),
+    "Program on cel": (dict(KEPT), lambda d: KEPT if EVERY_KEPT.matches(d) else ()),
     "a parser's own dict": (SHARED, lambda _: SHARED_PLAN.parse(b"x").fields),
-    "CredentialMatcher": (set(KEPT), lambda s: CredentialMatcher(s) and KEPT),
+    "CredentialMatcher": (
+        set(KEPT),
+        lambda s: filter(CredentialMatcher(s).matches, KEPT),
+    ),
     "is_credential_name": (
         set(KEPT),
-        lambda s: is_credential_name("a", extra=s) or KEPT,
+        lambda s: (k for k in KEPT if is_credential_name(k, extra=s)),
     ),
 }
 

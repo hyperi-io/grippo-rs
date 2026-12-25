@@ -87,7 +87,7 @@ impl FromStr for JsonPointer {
         let tokens = if text.is_empty() {
             Vec::new()
         } else {
-            pointer_keys(text).map_err(|offset| match offset {
+            pointer_keys(text, |key| key).map_err(|offset| match offset {
                 0 => PointerError::NoSlash(text.to_owned()),
                 _ => PointerError::Tilde { offset },
             })?

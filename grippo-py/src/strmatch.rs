@@ -70,7 +70,7 @@ pub fn with_hay<T: Send>(
 
 /// [`with_hay`], where `f` also takes what `place` makes of the text and its bytes, the text
 /// `None` for `bytes`, while the GIL is held.
-fn with_place<P: Send, T: Send>(
+pub fn with_place<P: Send, T: Send>(
     text: &Bound<'_, PyAny>,
     place: impl FnOnce(Option<&Bound<'_, PyString>>, &[u8]) -> PyResult<P>,
     f: impl FnOnce(Hay<'_>, P) -> T + Send,

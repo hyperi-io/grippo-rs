@@ -14,6 +14,8 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use memchr::memchr3;
+
 use crate::sub::core::dialect::{Dialect, posix_end};
 
 /// A zero-width check on the bytes beside a position.
@@ -156,7 +158,10 @@ impl Edge {
 pub(super) fn checks(regex: &str) -> impl Iterator<Item = (Edge, Range<usize>)> {
     let (mut at, mut class) = (0, 0_usize);
     std::iter::from_fn(move || {
-        while let Some(c) = regex[at..].chars().next() {
+        loop {
+            // Only an escape, a bracket and, outside a class, a group change the reading.
+            let third = if class == 0 { b'(' } else { b']' };
+            at += memchr3(b'\\', b'[', third, &regex.as_bytes()[at..])?;
             let rest = &regex[at..];
             let copied = verbatim(rest, &mut class, Dialect::Rust);
             let start = at;
@@ -166,9 +171,8 @@ pub(super) fn checks(regex: &str) -> impl Iterator<Item = (Edge, Range<usize>)> 
                 at += len;
                 return Some((edge, start..at));
             }
-            at += copied.max(c.len_utf8());
+            at += copied.max(1);
         }
-        None
     })
 }
 

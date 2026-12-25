@@ -20,8 +20,8 @@ use pyo3::{Bound, PyAny, PyResult, Python, pyclass, pymethods};
 use crate::arguments::strings;
 use crate::errors::guarded;
 use crate::gil::detached;
-use crate::indices::Indices;
-use crate::strmatch::{Hay, Options, build_error, with_hay};
+use crate::indices::{Indices, len_of};
+use crate::strmatch::{Hay, Options, build_error, with_hay, with_place};
 
 /// Add `StrMatcherSet` and `GlobMatcher` to the module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -159,15 +159,13 @@ impl StrMatcherSet {
     /// `True` when any pattern matches anywhere in `text`.
     fn is_match(&self, text: &Bound<'_, PyAny>) -> PyResult<bool> {
         guarded(|| {
-            // A `str` subclass may report any length.
-            let units = text
-                .cast_exact::<PyString>()
-                .ok()
-                .and_then(|t| t.len().ok());
-            with_hay(text, |hay| {
-                // No match splits a character of `bytes` or of ASCII, one byte a character.
+            // No match splits a character of `bytes` or of ASCII.
+            let whole = |text: Option<&Bound<'_, PyString>>, bytes: &[u8]| {
+                text.map_or(Ok(true), |t| Ok(len_of(t, bytes)? == bytes.len()))
+            };
+            with_place(text, whole, |hay, whole| {
                 let found = self.inner.is_match(hay.bytes());
-                if !found || matches!(hay, Hay::Bytes(_)) || units == Some(hay.bytes().len()) {
+                if !found || whole {
                     return Ok(found);
                 }
                 Ok(self.first(&hay)?.is_some())
