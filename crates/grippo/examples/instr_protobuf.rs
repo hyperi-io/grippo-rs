@@ -125,15 +125,25 @@ fn exports() -> Vec<DynamicMessage> {
     json_exports().into_iter().map(read).collect()
 }
 
-/// `plan` over each of `exports`, a new state each, held to the corpus's records first.
-fn framed(config: FramingConfig, exports: Vec<Vec<u8>>) -> Iteration {
+/// `plan` over each of `exports`, a new state each, every frame held to the corpus's record
+/// first as `read` decodes it.
+fn framed(
+    config: FramingConfig,
+    exports: Vec<Vec<u8>>,
+    read: fn(&[u8]) -> DynamicMessage,
+) -> Iteration {
     let (plan, now) = (FramingPlan::new(config).unwrap(), Instant::now());
     let mut frames = Vec::new();
     for export in &exports {
         plan.frame(export, &mut FrameState::default(), now, &mut frames)
             .unwrap();
     }
-    assert_eq!(frames.len(), records().len(), "a record a frame");
+    let records = records();
+    assert_eq!(frames.len(), records.len(), "a record a frame");
+    for (frame, record) in frames.iter().zip(records) {
+        assert_eq!(read(&frame.bytes).encode_to_vec(), record);
+        assert!(!frame.context.is_empty(), "a frame with no resource");
+    }
     Box::new(move |_| {
         let (mut frames, mut sum) = (Vec::new(), 0);
         for export in &exports {
@@ -384,12 +394,18 @@ fn main() -> ExitCode {
         }),
         Arm::new("frame", || {
             let exports = exports().into_iter().map(|e| e.encode_to_vec());
-            framed(FramingConfig::OtlpProtobuf, exports.collect())
+            framed(FramingConfig::OtlpProtobuf, exports.collect(), |frame| {
+                DynamicMessage::decode(descriptor(LOG_RECORD), frame).unwrap()
+            })
         }),
         Arm::new("frame-json", || {
             let exports = json_exports().into_iter();
             let texts = exports.map(|e| serde_json::to_vec(&e).unwrap());
-            framed(FramingConfig::OtlpJson, texts.collect())
+            framed(FramingConfig::OtlpJson, texts.collect(), |frame| {
+                let mut json = serde_json::from_slice(frame).unwrap();
+                ids_to_base64(&mut json);
+                DynamicMessage::deserialize(descriptor(LOG_RECORD), json).unwrap()
+            })
         }),
     ];
     instr::run("instr_protobuf", &arms)

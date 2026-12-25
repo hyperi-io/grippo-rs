@@ -308,8 +308,8 @@ rmp-serde = { workspace = true }
 toml = { workspace = true, features = ["parse", "serde", "std"] }
 # Digests what the Rust API answers over the corpus, for the Python binding's parity test.
 sha2 = { workspace = true }
-# The reader the chrono dialect's tests compare against, and the time bench. `now` is for the consumer's copy in it, which reads the clock.
-chrono = { workspace = true, features = ["std", "now"] }
+# The reader the chrono dialect's tests compare against, and the time bench.
+chrono = { workspace = true, features = ["std"] }
 # What the text jobs' tests and bench compare against.
 heck = { workspace = true }
 shellexpand = { workspace = true }

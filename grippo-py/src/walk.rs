@@ -32,7 +32,7 @@ use pyo3::types::{
 use pyo3::{Bound, IntoPyObject, PyAny, PyErr, PyResult, Python};
 use serde_json::{Map, Number, Value};
 
-use crate::arguments::as_kind;
+use crate::arguments::{as_kind, entries};
 use crate::fields::readable;
 use crate::mapping::{int_digits, own_text};
 
@@ -398,7 +398,7 @@ impl<'py> Walk<'_, 'py> {
     fn record(&mut self, dict: &Bound<'py, PyDict>) -> PyResult<Value> {
         let mut out = Map::new();
         let mut alike = false;
-        for (key, item) in dict.copy()?.iter() {
+        for (key, item) in entries(dict, usize::MAX).0 {
             let key = self.key(&key, &item, "");
             let value = self.under(&key, &item, 0);
             // A record's own members are all read, so a cut ends at its value.
@@ -682,24 +682,15 @@ impl<'py> Walk<'_, 'py> {
         parent: &str,
     ) -> PyResult<Value> {
         // The node budget bounds the entries read, so only that many are copied, plus one
-        // so a budget that stops the loop shows as a cut. With no node budget the dict is
-        // copied, so the loop reads a snapshot that no Python code can change. A spent
-        // string budget stops at the first entry.
+        // so a budget that stops the loop shows as a cut. A spent string budget stops at the
+        // first entry.
         let room = if self.strings_spent() {
             Some(0)
         } else {
             self.nodes
         };
-        let entries: Box<dyn Iterator<Item = (Bound<'py, PyAny>, Bound<'py, PyAny>)>> = match room {
-            Some(left) => Box::new(
-                dict.iter()
-                    .take(left.saturating_add(1))
-                    .collect::<Vec<_>>()
-                    .into_iter(),
-            ),
-            None => Box::new(dict.copy()?.iter()),
-        };
-        let len = dict.len();
+        let most = room.map_or(usize::MAX, |left| left.saturating_add(1));
+        let (entries, len) = entries(dict, most);
         let mark = self.mark();
         let mut out = Map::new();
         let mut alike = false;

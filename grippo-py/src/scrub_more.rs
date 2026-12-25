@@ -21,11 +21,11 @@ use grippo::scrub::{
 use pyo3::exceptions::PyTypeError;
 use pyo3::types::{
     PyAnyMethods, PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyList, PyListMethods, PyMapping,
-    PyModule, PyModuleMethods, PyString,
+    PyMappingMethods, PyModule, PyModuleMethods, PyString,
 };
-use pyo3::{Bound, PyAny, PyResult, Python, intern, pyclass, pymethods};
+use pyo3::{Bound, PyAny, PyResult, Python, pyclass, pymethods};
 
-use crate::arguments::{Row, strings, wrong_type};
+use crate::arguments::{Row, items_of, strings, wrong_type};
 use crate::errors::guarded;
 use crate::fields::readable;
 use crate::formats::{field_value, value};
@@ -119,20 +119,19 @@ pub fn scrub_layered<'py>(
 fn field_pairs<'py>(
     fields: &Bound<'py, PyAny>,
 ) -> PyResult<(bool, Vec<(String, Bound<'py, PyAny>)>)> {
-    let py = fields.py();
     if fields.is_instance_of::<PyString>() || fields.is_instance_of::<PyBytes>() {
         return Err(PyTypeError::new_err(
             "fields is a Mapping or an iterable of (name, value) pairs",
         ));
     }
-    let mapped = fields.cast::<PyMapping>().is_ok();
-    let items = if mapped {
-        fields.call_method0(intern!(py, "items"))?
-    } else {
-        fields.clone()
+    let mapping = fields.cast::<PyMapping>();
+    let mapped = mapping.is_ok();
+    let items = match mapping {
+        Ok(mapping) => mapping.items()?.try_iter()?,
+        Err(_) => items_of(fields)?,
     };
     let mut pairs = Vec::new();
-    for item in items.try_iter()? {
+    for item in items {
         let (name, value): (Bound<'py, PyString>, Bound<'py, PyAny>) = item?
             .extract()
             .map_err(|_| PyTypeError::new_err("each field is a (name, value) pair"))?;

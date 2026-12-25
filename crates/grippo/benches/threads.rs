@@ -394,6 +394,7 @@ fn strmatch_arms(c: &mut Criterion, counts: &[usize]) {
         matcher
     };
     let regex = &regex::bytes::Regex::new(pattern).unwrap();
+    assert!(regex.is_match(line), "the arms time a hit");
     let hit = |m: &StrMatcher| m.is_match(black_box(line));
     let by_regex = |r: &regex::bytes::Regex| r.is_match(black_box(line));
     search_arms(
@@ -416,6 +417,7 @@ fn strmatch_arms(c: &mut Criterion, counts: &[usize]) {
     ];
     let set = || StrMatcherSet::new(patterns).unwrap();
     let regex = &regex::bytes::RegexSet::new(patterns).unwrap();
+    assert!(!regex.is_match(line), "the set's arms time a miss");
     let hit = |m: &StrMatcherSet| m.is_match(black_box(line));
     let by_regex = |r: &regex::bytes::RegexSet| r.is_match(black_box(line));
     search_arms(c, counts, "strmatch_set", set, hit, (regex, by_regex));

@@ -338,18 +338,22 @@ impl<'c> Records<'c> {
 
     fn feed(&mut self, chunk: &[u8], out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
         let max = self.cfg.limits.max_record_bytes;
-        self.input.push(chunk, false, &mut self.buf, max)?;
+        let decoded = self.input.push(chunk, false, &mut self.buf, max);
         // A declaration still to be dropped is held, never read.
         if matches!(self.input, Input::Decode { strip: true, .. }) {
+            decoded?;
             return self.guard(0, self.buf.len());
         }
-        self.pump(false, out)
+        // What decoded before a bad byte is read before its error.
+        self.pump(false, out)?;
+        decoded
     }
 
     fn finish(&mut self, out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
         let max = self.cfg.limits.max_record_bytes;
-        self.input.push(&[], true, &mut self.buf, max)?;
-        self.pump(true, out)?;
+        let decoded = self.input.push(&[], true, &mut self.buf, max);
+        self.pump(decoded.is_ok(), out)?;
+        decoded?;
         self.ended(self.base + self.buf.len() as u64)
     }
 

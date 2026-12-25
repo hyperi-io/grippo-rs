@@ -24,7 +24,7 @@ use pyo3::types::{
 };
 use pyo3::{Bound, Py, PyAny, PyErr, PyResult, Python, intern};
 
-use crate::arguments::{as_kind, class, once, wrong_type};
+use crate::arguments::{as_kind, class, entries, once, wrong_type};
 use crate::fields::readable;
 use crate::paths::{Read, into_found};
 
@@ -279,11 +279,18 @@ fn write_json(out: &mut Vec<u8>, value: &Bound<'_, PyAny>, depth: usize) -> PyRe
 fn members<'py>(
     value: &Bound<'py, PyAny>,
 ) -> PyResult<Vec<(Bound<'py, PyString>, Bound<'py, PyAny>)>> {
+    let text = |key: Bound<'py, PyAny>| {
+        key.cast_into::<PyString>()
+            .map_err(|e| wrong_type(&e.into_inner(), "a record's keys are str"))
+    };
+    // No key is looked up here, as the `__hash__` of a `str` subclass is Python code.
+    if let Ok(dict) = value.cast_exact::<PyDict>() {
+        let held = entries(dict, usize::MAX).0.into_iter();
+        return held.map(|(key, member)| Ok((text(key)?, member))).collect();
+    }
     let mut out = Vec::new();
     for key in value.try_iter()? {
-        let text = key?
-            .cast_into::<PyString>()
-            .map_err(|e| wrong_type(&e.into_inner(), "a record's keys are str"))?;
+        let text = text(key?)?;
         if let Some(member) = below(value, &Step::Key(text.clone().unbind()), 0)? {
             out.push((text, member));
         }

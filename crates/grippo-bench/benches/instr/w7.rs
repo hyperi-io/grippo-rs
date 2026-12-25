@@ -46,7 +46,7 @@ use grippo_testkit::corpus;
 use grippo_testkit::json_fields::{self, Kind as JsonKind};
 
 use crate::{sizes, w1, w3, w4};
-use bench_harness::{Arm, Iteration, select_all};
+use bench_harness::{Arm, Iteration, select, select_all};
 
 /// The first field of the JSON records the filter arms read.
 pub const FIRST: &str = "event_simpleName";
@@ -80,9 +80,8 @@ pub const fn numeric(xml: bool) -> (&'static str, [i64; 12]) {
 
 /// The corpus's flat JSON records that open with [`FIRST`]: all of them, or the ones of 12 to 20
 /// fields.
-pub fn flat(all: bool) -> &'static [Vec<u8>] {
-    let pin = if all { [15, 1_881] } else { [4, 1_892] };
-    sizes::pick(&sizes::JSON, pin, |record| {
+pub fn flat(all: bool) -> Vec<Vec<u8>> {
+    sizes::pick(&sizes::JSON, |record| {
         let fields = json_fields::fields(record)?;
         let taken = fields.first()?.path() == FIRST
             && json_fields::is_flat(&fields)
@@ -163,16 +162,13 @@ impl Source {
     /// On XML the Sysmon events, `all` of them or the ones of `EventID` 1, and otherwise the
     /// records of [`flat`].
     fn new(kind: Kindof, all: bool) -> Self {
-        let records = if kind == Kindof::Xml {
+        let mut records = if kind == Kindof::Xml {
             w4::events()
         } else {
             flat(all)
         };
-        let raw: Vec<&'static [u8]> = records
-            .iter()
-            .map(Vec::as_slice)
-            .filter(|r| all || kind != Kindof::Xml || event_id(r) == Some(1))
-            .collect();
+        records.retain(|r| all || kind != Kindof::Xml || event_id(r) == Some(1));
+        let raw: Vec<&'static [u8]> = sizes::inputs(records).iter().map(Vec::as_slice).collect();
         let parse = |record: &&'static [u8]| {
             let mut fields = Fields::new();
             Ndjson::new().parse(record, &mut fields).unwrap();
@@ -298,13 +294,15 @@ fn filter_arm(family: &'static str, kind: Kindof) -> Arm {
     let one_each = matches!(family, "firstcall" | "firstloop")
         || (family == "firstset" && kind != Kindof::Xml);
     if one_each {
-        sizes::arm("W7", name, move || {
+        sizes::arm("W7", name, 1, move || {
             let mut filters = Filters::new(family, kind);
             let len = filters.source.raw.len();
+            for i in 0..len {
+                let first = filters.run(i) == 1 && (filters.stops || filters.matched == [0]);
+                assert!(first, "record {i}: another filter than the first took it");
+            }
             Box::new(move |i: usize| filters.run(i % len)) as Iteration
         })
-        .expect(1)
-        .interference_sensitive(false)
     } else {
         sizes::batch("W7", name, move || {
             let filters = Filters::new(family, kind);
@@ -372,7 +370,7 @@ fn rows_first_arm(family: &'static str, kind: Kindof) -> Arm {
         let options = Options::default().with_root_presence(true);
         let programs =
             rows_programs().map(|text| Program::compile_in(&text, &options, &mut builder).unwrap());
-        let reads = builder.build();
+        let (reads, len) = (builder.build(), source.raw.len());
         let run = move |out: &mut Vec<usize>, i: usize| {
             if kind == Kindof::Json {
                 rows_then_programs(&rows, &programs, &reads, Json::new(source.raw[i]), out)
@@ -380,7 +378,7 @@ fn rows_first_arm(family: &'static str, kind: Kindof) -> Arm {
                 rows_then_programs(&rows, &programs, &reads, &source.parsed[i], out)
             }
         };
-        sizes::pass(flat(false).len(), Vec::new(), run, |out, _, shown| {
+        sizes::pass(len, Vec::new(), run, |out, _, shown| {
             shown.text(format!("{out:?}"));
         })
     })
@@ -401,23 +399,24 @@ fn big_syslog() -> Vec<u8> {
         out.push(b' ');
         out.extend_from_slice(&chunk);
     }
+    select(&out);
     out
 }
 
 /// The flat JSON records of 3 to 8 fields. None runs to 64 bytes: they are the closest the corpus
 /// has.
-pub const SHORT: w1::Shape = ("short", 3..=8, false, [61, 1_835]);
+pub const SHORT: w1::Shape = ("short", 3..=8, false);
 
 /// The `short` records, shortest first.
-pub fn shortest_flat() -> &'static [Vec<u8>] {
-    let mut all = w1::records(&SHORT).to_vec();
+pub fn shortest_flat() -> Vec<Vec<u8>> {
+    let mut all = w1::records(&SHORT);
     all.sort_by_key(Vec::len);
-    Vec::leak(all)
+    all
 }
 
 /// The 64 KB syslog line, one record every iteration, parsed into five fields.
 fn big_syslog_arm() -> Arm {
-    sizes::arm("W7", "big-syslog", || {
+    sizes::arm("W7", "big-syslog", 5, || {
         let plan = ParsePlan::from_chain("syslog", &format::Formats::stock()).unwrap();
         let line = big_syslog();
         let mut fields = Fields::new();
@@ -436,8 +435,6 @@ fn big_syslog_arm() -> Arm {
             fields.len() as u64
         }) as Iteration
     })
-    .expect(5)
-    .interference_sensitive(false)
 }
 
 /// `gzip-ndjson30`: W1's `flat30` records, each gzipped, through `gzip > ndjson`.
@@ -445,7 +442,7 @@ fn gzip_arm() -> Arm {
     sizes::batch("W7", "gzip-ndjson30", || {
         let plan = ParsePlan::from_chain("gzip > ndjson", &format::Formats::stock()).unwrap();
         let records = w1::records(&w1::SHAPES[1]);
-        let zipped: &'static [Vec<u8>] = Vec::leak(records.iter().map(|r| gzip(r)).collect());
+        let zipped = sizes::inputs(records.iter().map(|r| gzip(r)).collect());
         let made = (plan.scratch(), Fields::new());
         let run = move |(scratch, fields): &mut (_, Fields<'static>), i: usize| {
             *fields = Fields::new();
@@ -504,15 +501,13 @@ fn corpus_rules() -> Vec<String> {
 
 /// `compile-routing`: the rules of [`corpus_rules`] compiled as one set.
 fn compile_arm() -> Arm {
-    sizes::arm("W7", "compile-routing", || {
+    sizes::arm("W7", "compile-routing", 1, || {
         let texts = corpus_rules();
         let set = ProgramSet::compile(&texts, &Options::default()).unwrap();
         assert!(set.refused().is_empty(), "{:?}", set.refused());
         Box::new(move |_| u64::from(ProgramSet::compile(&texts, &Options::default()).is_ok()))
     })
-    .expect(1)
     .prepare()
-    .interference_sensitive(false)
 }
 
 /// The filter families on each record kind, then the size arms.

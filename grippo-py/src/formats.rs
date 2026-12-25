@@ -824,7 +824,12 @@ impl Parser for PyParser {
             }
             let mark = out.mark();
             let written = (|| -> PyResult<()> {
-                for pair in got.call_method0(intern!(py, "items"))?.try_iter()? {
+                // A dict's own list, as another thread may change one the parser kept.
+                let items = match got.cast_exact::<PyDict>() {
+                    Ok(dict) => dict.items().into_any(),
+                    Err(_) => got.call_method0(intern!(py, "items"))?,
+                };
+                for pair in items.try_iter()? {
                     let (key, value) = pair?.extract::<(String, Bound<'_, PyAny>)>()?;
                     if let Some((bytes, hint)) = field_value(&value)? {
                         out.field(&key, FieldValue::owned(bytes, hint));

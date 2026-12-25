@@ -7,9 +7,10 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! Sixteen public, private and special-purpose addresses, one an iteration, each
-//! read from its text and tested against three lists: `typical`
-//! (`private`, `loopback` and `192.0.2.0/24`), `names` (eight range names) and
-//! `long` (100 disjoint `/24` networks).
+//! read from its text and tested against four lists: `typical`
+//! (`private`, `loopback` and `192.0.2.0/24`), `names` (eight range names),
+//! `long` (100 disjoint `/24` networks) and `long-half`, the same with every
+//! other address in one of its networks.
 //! Each list runs these arms:
 //!
 //! - `set`: `IpSet` built once, then `contains`.
@@ -17,6 +18,7 @@
 //!   name by std's predicates and parses each CIDR on every call.
 //! - `hand-parsed`: the same matcher over a list read once, the names kept and
 //!   each CIDR parsed in setup.
+//! - `rules`: the list read once as a test an entry, a mask for each network.
 //! - `build`: `IpSet` built for the one address, as when each record brings
 //!   its own list.
 //!
@@ -45,7 +47,7 @@ fn long_net(i: u32, end: &str) -> &'static str {
 }
 
 /// The addresses a list is asked about: for `long-half`, every other one is in a network,
-/// from the first to the hundredth.
+/// from the first to the 99th.
 fn addresses(list: &str) -> [&'static str; 16] {
     let mut out = ADDRESSES;
     if list == "long-half" {
@@ -99,8 +101,8 @@ fn lists() -> Vec<(&'static str, Vec<&'static str>)> {
 
 /// Panics unless `set` and the hand matcher give one answer for each address, in order. They
 /// differ on 255.255.255.255 against the range names, which the hand matcher counts as unicast.
-fn same_answers(name: &str, set: &IpSet, entries: &[&str]) {
-    let rules = hand::rules(entries);
+fn same_answers(name: &str, set: &IpSet, entries: &[&'static str]) {
+    let (rules, nets) = (hand::rules(entries), hand::parsed(entries));
     for address in addresses(name) {
         let ours = address.parse::<IpAddr>().is_ok_and(|ip| set.contains(ip));
         assert_eq!(
@@ -112,7 +114,8 @@ fn same_answers(name: &str, set: &IpSet, entries: &[&str]) {
             continue;
         }
         let theirs = hand::ip_in_networks(address, entries);
-        assert_eq!(ours, theirs, "{name}: {address}");
+        let parsed = hand::ip_in_parsed(address, &nets);
+        assert_eq!((ours, ours), (theirs, parsed), "{name}: {address}");
     }
 }
 

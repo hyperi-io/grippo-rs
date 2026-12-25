@@ -41,15 +41,15 @@ pub const FILTERS: [&str; 12] = [
 pub const MASK: &str = "[[rules]]\nid = \"host\"\nregex = '''(win-dc-[0-9]+)'''\n";
 
 /// Each Sysmon event of the corpus.
-pub fn events() -> &'static [Vec<u8>] {
-    sizes::pick(&["xml-lines"], [4_022, 136], |record| {
+pub fn events() -> Vec<Vec<u8>> {
+    sizes::pick(&["xml-lines"], |record| {
         record.starts_with(b"<Event").then(|| record.to_vec())
     })
 }
 
 fn arm(name: &'static str) -> Arm {
     sizes::batch("W4", name, move || {
-        let recs = events();
+        let recs = sizes::inputs(events());
         // Each step's machinery is built for the arms that run it only, since
         // compiling it varies by a few instructions in a million.
         let rules = matches!(name, "filters" | "all").then(|| {

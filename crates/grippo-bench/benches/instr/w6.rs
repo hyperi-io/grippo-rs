@@ -35,7 +35,7 @@ use prost::Message;
 use prost_reflect::DynamicMessage;
 
 use crate::{sizes, w1};
-use bench_harness::{Arm, select_all};
+use bench_harness::Arm;
 
 /// A JSON value as the `MessagePack` value that spells it.
 fn msgpack_of(value: &serde_json::Value) -> rmpv::Value {
@@ -133,7 +133,6 @@ fn source(name: &str) -> (&'static [Vec<u8>], Vec<Box<dyn Parser>>) {
     } else {
         otlp_records()
     };
-    select_all(&records);
     let parser = |_: &Vec<u8>| -> Box<dyn Parser> {
         if msgpack {
             Box::new(Msgpack::new())
@@ -142,7 +141,7 @@ fn source(name: &str) -> (&'static [Vec<u8>], Vec<Box<dyn Parser>>) {
         }
     };
     let parsers = records.iter().map(parser).collect();
-    (Vec::leak(records), parsers)
+    (sizes::inputs(records), parsers)
 }
 
 fn arm(name: &'static str, sink: &'static str) -> Arm {

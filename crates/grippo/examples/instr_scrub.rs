@@ -140,7 +140,7 @@ const ANSWERS: &[(&str, u64)] = &[
     ("text-typographic", 0x2eab_fa5d_c99f_faee),
     ("text-pooled", 0x7b50_76ae_5856_1f6f),
     ("text-typographic-raw", 0xa94c_e2d2_64a4_61f2),
-    ("logfp-numbers", 0xa17f_97f0_66ef_4a93),
+    ("logfp-numbers", 0x3892_bb4b_4572_2dc6),
     ("text-many-tokens", 0x19aa_86f7_5b91_c071),
     ("text-winpath", 0x3508_1c61_8d5e_71c9),
     ("text-json-escaped", 0xfd17_ba32_b660_1b57),
@@ -154,7 +154,7 @@ const ANSWERS: &[(&str, u64)] = &[
     ("field-path", 0x3fa6_092d_7d03_672c),
     ("argument-words", 0x494f_763f_f766_c0e6),
     ("argument-path", 0x97c1_4d8b_9fb3_598d),
-    ("xml-event", 0x30ea_6f18_523d_5a40),
+    ("xml-event", 0xa215_93f6_c2de_1c7a),
     ("value-clean", 0xb39b_db2e_d667_704e),
     ("value-secret", 0x3dca_5b08_711e_cdf2),
     ("value-tail", 0x9eff_0e38_8b5a_207c),
@@ -974,6 +974,11 @@ fn agent_arm(name: &'static str, file: &'static str, except: &'static [&str]) ->
             .build()
             .unwrap();
         let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+        // The events hold no secret, so a planted one shows what the exceptions leave.
+        let mut planted = serde_json::json!({"event_data": {"Hash": token(), "Image": token()}});
+        scrubber.scrub_in_place_with(&mut planted, &mut scratch, &mut report);
+        let left = ["Hash", "Image"].map(|key| planted["event_data"][key] == token());
+        assert_eq!(left, [!except.is_empty(), false], "{name}");
         hold(name, &events, |event| {
             let mut event = event.clone();
             scrubber.scrub_in_place_with(&mut event, &mut scratch, &mut report);

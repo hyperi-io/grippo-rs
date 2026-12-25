@@ -16,11 +16,12 @@ use grippo::number::NumberReading;
 use grippo::strmatch::Dialect;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::sync::PyOnceLock;
+use pyo3::sync::critical_section::with_critical_section;
 use pyo3::types::{
-    PyAnyMethods, PyBytes, PyBytesMethods, PyInt, PyIterator, PyString, PyStringMethods, PyTuple,
-    PyType, PyTypeMethods,
+    PyAnyMethods, PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyInt, PyIterator, PySet,
+    PyString, PyStringMethods, PyTuple, PyType, PyTypeMethods,
 };
-use pyo3::{Bound, IntoPyObject, Py, PyAny, PyErr, PyResult, PyTypeInfo, Python};
+use pyo3::{Bound, IntoPyObject, Py, PyAny, PyErr, PyResult, PyTypeInfo, Python, intern};
 
 use crate::fields::readable;
 
@@ -38,7 +39,28 @@ pub fn each<'py>(
     wanted: &'static str,
 ) -> PyResult<Bound<'py, PyIterator>> {
     not_one_str(given, wanted)?;
+    items_of(given)
+}
+
+/// The items of `given`, a dict's keys or a set's members copied first, as another thread that
+/// changes one ends a walk of it on free-threaded Python.
+pub fn items_of<'py>(given: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyIterator>> {
+    if let Ok(dict) = given.cast_exact::<PyDict>() {
+        return dict.keys().try_iter();
+    }
+    if given.is_exact_instance_of::<PySet>() {
+        return given.call_method0(intern!(given.py(), "copy"))?.try_iter();
+    }
     given.try_iter()
+}
+
+/// A key and its value, as Python holds them.
+pub type Entry<'py> = (Bound<'py, PyAny>, Bound<'py, PyAny>);
+
+/// The first `most` entries of `dict` and its length, both read before another thread can change
+/// it. No Python code runs here, as that could let another thread in.
+pub fn entries<'py>(dict: &Bound<'py, PyDict>, most: usize) -> (Vec<Entry<'py>>, usize) {
+    with_critical_section(dict, || (dict.iter().take(most).collect(), dict.len()))
 }
 
 /// The `str`s of `given`, as [`each`] reads it.

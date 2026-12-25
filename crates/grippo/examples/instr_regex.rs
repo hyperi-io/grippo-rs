@@ -75,7 +75,8 @@ const CASES: [Case; 15] = [
     case("date", r"^(\d{4})-(\d\d)-(\d\d)", "2026-12-22", At::Start),
     case("date-only", r"^\d{4}-\d\d-\d\d$", "2026-12-22", At::Start),
     case("folded-unicode", "(?i)disk", "Disk", At::End),
-    case("word", r"\bfoo\b", "foo", At::End),
+    // The space ends the filler's last word.
+    case("word", r"\bfoo\b", " foo", At::End),
     Case {
         filler: "-- .. ",
         ..case("words", r"\w+", "disk", At::End)
@@ -225,7 +226,12 @@ impl<R: 'static> Side<R> {
             if mode.is_some_and(|mode| !mode.contains(case.name)) {
                 continue;
             }
-            for len in LENS {
+            // A pattern held at both ends matches a text of its own length alone.
+            let whole = (case.name == "date-only").then_some(case.hit.len());
+            let lens = || LENS.into_iter().chain(whole);
+            let hits = lens().any(|len| case.text(len, true).is_some());
+            assert!(hits, "{} has no hit arm", case.name);
+            for len in lens() {
                 for hit in [true, false] {
                     let Some(text) = case.text(len, hit) else {
                         continue;

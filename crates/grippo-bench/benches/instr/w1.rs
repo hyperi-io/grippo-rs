@@ -26,19 +26,18 @@ use crate::sinks::{Count, HELD, RowSink, Schema, Store};
 use crate::sizes::{self, Pass};
 use bench_harness::Arm;
 
-/// A shape of JSON record: its name, how many fields it holds, whether any is nested, and how many
-/// of the corpus's records have it and don't.
-pub type Shape = (&'static str, RangeInclusive<usize>, bool, [usize; 2]);
+/// A shape of JSON record: its name, how many fields it holds and whether any is nested.
+pub type Shape = (&'static str, RangeInclusive<usize>, bool);
 
 pub const SHAPES: [Shape; 3] = [
-    ("flat15", 12..=20, false, [5, 1_891]),
-    ("flat30", 28..=36, false, [5, 1_891]),
-    ("nested15", 12..=24, true, [935, 961]),
+    ("flat15", 12..=20, false),
+    ("flat30", 28..=36, false),
+    ("nested15", 12..=24, true),
 ];
 
 /// Each JSON record of the corpus that has the shape.
-pub fn records((_, wanted, nested, pin): &Shape) -> &'static [Vec<u8>] {
-    sizes::pick(&sizes::JSON, *pin, |record| {
+pub fn records((_, wanted, nested): &Shape) -> Vec<Vec<u8>> {
+    sizes::pick(&sizes::JSON, |record| {
         let fields = json_fields::fields(record)?;
         (json_fields::is_flat(&fields) != *nested && wanted.contains(&fields.len()))
             .then(|| record.to_vec())
@@ -80,11 +79,13 @@ pub fn through(
                 parse(i, out);
                 out.end_row() as u64
             };
-            sizes::pass(len, RowSink::new(schema), run, |out, _, shown| {
+            sizes::pass(len, RowSink::new(schema), run, move |out, _, shown| {
                 for (name, cell) in out.last().unwrap() {
                     shown.text(name);
                     shown.text(cell.to_string());
                 }
+                // The count starts with no row held, so its flushes fall where N says.
+                *out = RowSink::new(schema);
             })
         }
         _ => {
@@ -105,10 +106,10 @@ pub fn through(
 }
 
 /// [`through`] with the NDJSON parser.
-pub fn json(sink: &str, records: &'static [impl AsRef<[u8]>]) -> Pass {
-    let ndjson = Ndjson::new();
+pub fn json(sink: &str, records: Vec<Vec<u8>>) -> Pass {
+    let (records, ndjson) = (sizes::inputs(records), Ndjson::new());
     through(sink, records.len(), move |i, out| {
-        ndjson.parse(records[i].as_ref(), out).unwrap();
+        ndjson.parse(&records[i], out).unwrap();
     })
 }
 

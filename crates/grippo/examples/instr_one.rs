@@ -178,6 +178,7 @@ impl Stream {
             assert_eq!(test(json), want, "{}/{arm}: record {i}", self.name);
             hits += usize::from(want);
         }
+        assert!(hits > 0, "{}/{arm}: no record hits", self.name);
         eprintln!(
             "{}/{arm}: {hits} of {} records hit",
             self.name,

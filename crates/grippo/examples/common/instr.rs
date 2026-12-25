@@ -62,6 +62,8 @@ pub fn run_lazy(workload: &str, arms: impl FnOnce(Option<&str>) -> Vec<Arm>) -> 
 }
 
 fn drive<A: AsRef<[Arm]>>(workload: &str, arms: impl FnOnce(Option<&str>) -> A) -> ExitCode {
+    // A local corpus file would add records to an arm on the hosts whose cache holds it.
+    grippo_testkit::corpus::committed_only();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("list") {
         for arm in arms(None).as_ref() {

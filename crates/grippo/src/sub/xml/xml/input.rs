@@ -37,6 +37,7 @@ pub(super) enum Input {
 impl Input {
     /// Append `chunk`, as UTF-8, to `buf`. `last` when no more will come.
     /// `max` is the record cap, reported when a chunk is too long to decode.
+    /// On an error `buf` holds what decoded before it.
     pub fn push(
         &mut self,
         chunk: &[u8],
@@ -57,12 +58,13 @@ impl Input {
             Self::Done if !chunk.is_empty() => return Err(XmlError::Finished),
             Self::Sniff(_) | Self::Utf8 | Self::Done => buf.extend_from_slice(chunk),
             Self::Decode { decoder, strip } => {
-                transcode(decoder, chunk, last, buf, max)?;
+                let decoded = transcode(decoder, chunk, last, buf, max);
                 // Until the declaration is dropped nothing is read, so it
                 // sits at the start of the buffer.
                 if *strip && !buf.is_empty() {
                     *strip = !drop_declaration(buf, last);
                 }
+                decoded?;
             }
         }
         if last {

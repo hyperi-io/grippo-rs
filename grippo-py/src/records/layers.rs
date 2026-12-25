@@ -12,10 +12,10 @@
 use grippo::record::{LayerCache, LayerPlan as RustPlan, Line as RustLine, MAX_LAYERS};
 use pyo3::exceptions::PyValueError;
 use pyo3::pyclass::{PyTraverseError, PyVisit};
-use pyo3::types::{PyAnyMethods, PyModule, PyModuleMethods};
+use pyo3::types::{PyModule, PyModuleMethods};
 use pyo3::{Bound, PyAny, PyResult, pyclass, pymethods};
 
-use crate::arguments::{not_one_str, read_each};
+use crate::arguments::{items_of, not_one_str, read_each};
 use crate::errors::guarded;
 use crate::expr::json_bytes;
 use crate::formats::{Calls, Formats, with_formats};
@@ -209,7 +209,7 @@ impl LayerPlan {
             let py = record.py();
             not_one_str(paths, "paths is a sequence of key sequences, not one str")?;
             let bytes = json_bytes(record)?;
-            let held = read_each(paths.try_iter()?, |path| keys(&path))?;
+            let held = read_each(items_of(paths)?, |path| keys(&path))?;
             let found = detached_over(py, bytes.len(), || self.read_paths(&bytes, &held, checked))
                 .map_err(|f| unreadable(&f))?;
             found.into_iter().map(|read| into_found(py, read)).collect()

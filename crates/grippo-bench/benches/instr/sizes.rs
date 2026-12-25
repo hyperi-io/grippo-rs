@@ -16,7 +16,10 @@
 //! [`Shown`], the values themselves, taken once in setup. `tests/arm_digests.rs` rebuilds both from
 //! the fixture with a reader outside grippo.
 
+use std::cell::RefCell;
+use std::hint::black_box;
 use std::ops::Range;
+use std::rc::Rc;
 
 use bench_harness::{
     Arm, BatchIteration, Iteration, digest_of, row_id, select_all, warm_throwaway,
@@ -77,7 +80,7 @@ const PASSES: [(&str, usize, usize, u64, u64); 62] = [
     ("W4/all", 50, 4_022, 0xd536_f0fc_e04c_d8e4, 0xfe06_7022_f374_11c7),
     ("W5/numbers_count", 875_000, 16, 0x991d_e832_5199_4ed4, 0),
     ("W5/numbers_typed", 181_250, 16, 0xf645_bc8d_f1c1_fd3c, 0x24fa_8b8a_7519_83fc),
-    ("W5/wide_fields", 310_000, 1, 0x5c98_3a6d_582f_111d, 0x6e15_6fab_6d01_cbf9),
+    ("W5/wide_fields", 310_000, 1, 0x5c98_3a6d_582f_111d, 0xb29e_dc36_f222_ce40),
     ("W5/wide_json", 1_800_000, 1, 0x5ec2_2ba5_6ef5_cb87, 0x6bad_e5d3_37d4_7ccb),
     ("W5/held_store", 250_000, 1, 0xe430_0e8b_c98c_0288, 0x6e15_6fab_6d01_cbf9),
     ("W6/msgpack_typed", 128_000, 5, 0x9c5b_e33d_907c_ae7a, 0xa6fe_875d_68ec_7cd8),
@@ -118,7 +121,14 @@ fn lookup(id: &str) -> Option<usize> {
         .or_else(|| pass().map(|&(_, n, ..)| n))
 }
 
-/// The record or prepare arm `name` of `workload`, counting its entry in the table.
+thread_local! {
+    /// For each arm declared on this thread, its setup and one iteration held to what it commits,
+    /// which `tests/arm_digests.rs` runs.
+    pub static CHECKS: RefCell<Vec<Box<dyn Fn()>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The record or prepare arm `name` of `workload`, counting its entry in the table and expecting
+/// `digest` of every iteration.
 ///
 /// # Panics
 ///
@@ -126,13 +136,21 @@ fn lookup(id: &str) -> Option<usize> {
 pub fn arm(
     workload: &str,
     name: impl Into<String>,
+    digest: u64,
     setup: impl Fn() -> Iteration + 'static,
 ) -> Arm {
     let name = name.into();
     let id = row_id(workload, &name);
     let n = SIZES.iter().find(|(have, _)| *have == id).map(|&(_, n)| n);
     let n = n.unwrap_or_else(|| panic!("{id} has no iteration count in sizes.rs"));
-    Arm::new(name, n, setup)
+    let setup = Rc::new(setup);
+    let check = Rc::clone(&setup);
+    CHECKS.with_borrow_mut(|checks| {
+        checks.push(Box::new(move || assert_eq!(check()(0), digest, "{id}")));
+    });
+    Arm::new(name, n, move || setup())
+        .expect(digest)
+        .interference_sensitive(false)
 }
 
 /// The batch arm `name` of `workload`, counting its entry in the pass table and expecting its digest.
@@ -146,15 +164,22 @@ pub fn batch(workload: &str, name: impl Into<String>, setup: impl Fn() -> Pass +
     let row = PASSES.iter().find(|(have, ..)| *have == id);
     let &(_, n, b, digest, want) =
         row.unwrap_or_else(|| panic!("{id} has no pass entry in sizes.rs"));
-    let checked = move || {
-        let Pass { one, shown } = setup();
+    let checked = Rc::new(move |warmer: Warmer| {
+        let (one, shown) = setup()(warmer);
         assert_eq!(
             shown, want,
             "{id}: the values differ from the ones sizes.rs commits"
         );
         one
-    };
-    Arm::batch(name, n, b, checked)
+    });
+    let (check, label) = (Rc::clone(&checked), row_id(workload, &name));
+    CHECKS.with_borrow_mut(|checks| {
+        checks.push(Box::new(move || {
+            let done = check(|warm| warm())(0);
+            assert_eq!(done, (digest, b as u64), "{label}: the digest and records");
+        }));
+    });
+    Arm::batch(name, n, b, move || checked(|warm| warm_throwaway(warm)))
         .expect(digest)
         .non_resettable()
         .interference_sensitive(false)
@@ -163,23 +188,17 @@ pub fn batch(workload: &str, name: impl Into<String>, setup: impl Fn() -> Pass +
 /// The tags of the corpus's JSON records.
 pub const JSON: [&str; 2] = ["json", "ndjson"];
 
-/// What `take` makes of the corpus's records under `tags`, in order, `pin` being how many it takes
-/// and how many it refuses.
-///
-/// # Panics
-///
-/// When it takes or refuses another number.
-pub fn pick<T: AsRef<[u8]>>(
-    tags: &[&str],
-    pin: [usize; 2],
-    mut take: impl FnMut(&[u8]) -> Option<T>,
-) -> &'static [T] {
+/// What `take` makes of the corpus's records under `tags`, in order.
+pub fn pick<T>(tags: &[&str], mut take: impl FnMut(&[u8]) -> Option<T>) -> Vec<T> {
     let mut out = Vec::new();
-    let seen = corpus::for_each_record_of(tags, |r| out.extend(take(r.bytes)));
-    let got = [out.len(), seen - out.len()];
-    assert_eq!(got, pin, "{tags:?}: the records taken and refused");
-    select_all(&out);
-    Vec::leak(out)
+    corpus::for_each_record_of(tags, |r| out.extend(take(r.bytes)));
+    out
+}
+
+/// The records an arm reads, in the order it reads them, each folded into its row's fingerprint.
+pub fn inputs(records: Vec<Vec<u8>>) -> &'static [Vec<u8>] {
+    select_all(&records);
+    Vec::leak(records)
 }
 
 /// A hash of the values a pass produced, each framed by its length.
@@ -235,38 +254,39 @@ pub fn passes() -> impl Iterator<Item = (&'static str, usize, [u64; 2])> {
         .map(|&(id, _, records, digest, shown)| (id, records, [digest, shown]))
 }
 
-/// A batch arm's iteration, and the [`Shown`] of the pass its setup ran.
-pub struct Pass {
-    one: BatchIteration,
-    shown: u64,
-}
+/// What runs an arm's warming pass: the harness's own counter in the bench, a plain call in a test.
+pub type Warmer = fn(&mut dyn FnMut());
+
+/// A batch arm once built: it warms, then gives its iteration and the [`Shown`] of one pass.
+pub type Pass = Box<dyn FnOnce(Warmer) -> (BatchIteration, u64)>;
 
 /// One iteration of a batch arm: `run` on each of the `len` records in order, its outcomes folded
 /// into the pass's digest, and the number done.
 ///
-/// One pass runs here first, uncounted, with `show` hashing what `run` left in `state` after each
-/// record. It warms the arm as well.
+/// Two uncounted passes run first. One warms the arm. In the other `show` hashes what `run` left in
+/// `state` after each record, and drops anything there that the count must not start with.
 pub fn pass<S: 'static>(
     len: usize,
     mut state: S,
     run: impl Fn(&mut S, usize) -> u64 + 'static,
-    show: impl Fn(&mut S, usize, &mut Shown),
+    show: impl Fn(&mut S, usize, &mut Shown) + 'static,
 ) -> Pass {
     // The check and the count share this one copy of the loop, so the check costs the count nothing.
     let fold = move |state: &mut S, records: Range<usize>| {
         records.fold(STEP, |digest, i| chain(digest, run(state, i)))
     };
-    let mut shown = Shown::default();
-    warm_throwaway(|| {
+    Box::new(move |warmer| {
+        warmer(&mut || {
+            black_box(fold(&mut state, 0..len));
+        });
+        let mut shown = Shown::default();
         for i in 0..len {
             fold(&mut state, i..i + 1);
             show(&mut state, i, &mut shown);
         }
-    });
-    Pass {
-        one: Box::new(move |_| (fold(&mut state, 0..len), len as u64)),
-        shown: shown.0,
-    }
+        let one = move |_| (fold(&mut state, 0..len), len as u64);
+        (Box::new(one), shown.0)
+    })
 }
 
 /// The tables and the arms agree both ways: no entry repeats or names no arm, and every arm counts

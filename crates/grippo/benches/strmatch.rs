@@ -100,7 +100,7 @@ fn bench_regex_tier(c: &mut Criterion) {
     let mut g = c.benchmark_group("strmatch_regex");
     g.throughput(Throughput::Bytes(HAYSTACK_SHORT.len() as u64));
 
-    let m = StrMatcher::new(r"\w+@\w+\b").unwrap();
+    let m = StrMatcher::new(r"\w+@\w+").unwrap();
     assert_eq!(m.tier(), Tier::Regex);
     g.bench_function("word_at_word_short", |b| {
         b.iter(|| std::hint::black_box(m.is_match(std::hint::black_box(HAYSTACK_SHORT))));
