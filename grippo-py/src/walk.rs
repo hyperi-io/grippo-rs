@@ -33,6 +33,7 @@ use serde_json::{Map, Number, Value};
 
 use crate::arguments::as_kind;
 use crate::fields::readable;
+use crate::mapping::{int_digits, own_text};
 
 const ELIDED: &str = "<elided>";
 
@@ -435,8 +436,8 @@ impl<'py> Walk<'_, 'py> {
     fn key(&mut self, key: &Bound<'py, PyAny>, value: &Bound<'py, PyAny>, parent: &str) -> Key {
         let raw = match key.cast::<PyString>() {
             Ok(s) => Some(lossy(s)),
-            Err(_) => match key.str() {
-                Ok(s) => Some(lossy(&s)),
+            Err(_) => match key_text(key) {
+                Ok(s) => Some(s),
                 Err(err) => {
                     self.stand_in(err);
                     None
@@ -990,6 +991,16 @@ fn number<'py>(py: Python<'py>, n: &Number) -> PyResult<Bound<'py, PyAny>> {
     Ok(PyFloat::new(py, n.as_f64().unwrap_or_default()).into_any())
 }
 
+/// The text of a key that is no `str`: a number's own value, or what `str()` gives.
+fn key_text(key: &Bound<'_, PyAny>) -> PyResult<String> {
+    if !key.is_instance_of::<PyBool>()
+        && let Some(number) = own_text(key)?
+    {
+        return Ok(number);
+    }
+    Ok(lossy(&key.str()?))
+}
+
 /// An int as a JSON number, or as its decimal text past 64 bits.
 fn int(value: &Bound<'_, PyAny>) -> PyResult<Value> {
     if let Ok(i) = value.extract::<i64>() {
@@ -998,7 +1009,7 @@ fn int(value: &Bound<'_, PyAny>) -> PyResult<Value> {
     if let Ok(u) = value.extract::<u64>() {
         return Ok(Value::from(u));
     }
-    Ok(Value::String(lossy(&value.str()?)))
+    int_digits(value).map(Value::String)
 }
 
 /// Strict JSON has no NaN or infinity, so those are written by name.
@@ -1018,9 +1029,8 @@ fn finite(f: f64) -> Value {
     )
 }
 
-/// The text the number rule reads: an int or float as `str()` writes it,
-/// a string as it is, nothing for anything else. A `str()` that raises
-/// passes its error on, so an interrupt is not read as a missing number.
+/// The text the number rule reads: the value of an int or float, a string as
+/// it is, nothing for anything else.
 fn number_text(value: &Bound<'_, PyAny>) -> PyResult<String> {
     if value.is_instance_of::<PyBool>() {
         return Ok(String::new());
@@ -1028,10 +1038,7 @@ fn number_text(value: &Bound<'_, PyAny>) -> PyResult<String> {
     if let Ok(s) = value.cast::<PyString>() {
         return Ok(lossy(s));
     }
-    if value.is_instance_of::<PyInt>() || value.is_instance_of::<PyFloat>() {
-        return Ok(lossy(&value.str()?));
-    }
-    Ok(String::new())
+    Ok(own_text(value)?.unwrap_or_default())
 }
 
 fn is_container(value: &Bound<'_, PyAny>) -> bool {

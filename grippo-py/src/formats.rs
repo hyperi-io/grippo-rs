@@ -52,7 +52,7 @@ use crate::fields::readable;
 use crate::framing::{FrameState, framed, frames_or_error, instant, released};
 use crate::gil::{Serial, detached, detached_over};
 use crate::indices::Marks;
-use crate::mapping::mapping_json;
+use crate::mapping::{mapping_json, own_text};
 use crate::signature::literals;
 use crate::walk::to_python;
 
@@ -680,11 +680,10 @@ pub fn field_value(value: &Bound<'_, PyAny>) -> PyResult<Option<(Vec<u8>, Hint)>
         let text = if flag.is_true() { "true" } else { "false" };
         return Ok(Some((text.as_bytes().to_vec(), Hint::Bool)));
     }
-    if value.is_instance_of::<PyInt>() {
-        return Ok(Some((value.str()?.to_string().into_bytes(), Hint::Int)));
-    }
-    if value.is_instance_of::<PyFloat>() {
-        return Ok(Some((value.repr()?.to_string().into_bytes(), Hint::Float)));
+    if let Some(number) = own_text(value)? {
+        let int = value.is_instance_of::<PyInt>();
+        let hint = if int { Hint::Int } else { Hint::Float };
+        return Ok(Some((number.into_bytes(), hint)));
     }
     if let Some(text) = text(value)? {
         return Ok(Some((text.into_owned(), Hint::Text)));

@@ -1216,12 +1216,17 @@ def test_whole_record_checks_a_mapping_whole() -> None:
         ValueProgram.compile("c", whole_record=True).eval(record)
 
 
-def test_an_int_answers_by_its_own_text() -> None:
+def test_an_int_answers_by_its_own_value() -> None:
     class Short(int):
         def __format__(self, spec: str) -> str:
             return "7"
 
-    assert Program.compile("a == 7").matches({"a": Short(2**70)}) is True
+    class Code(int, enum.Enum):
+        LARGE = 2**70
+
+    for given in (2**70, Short(2**70), Code.LARGE):
+        assert Program.compile("a == 7").matches({"a": given}) is False
+        assert Program.compile("a > 7").matches({"a": given}) is True
 
 
 def test_a_set_with_fallback_reads_a_mapping_whole_only_for_cel() -> None:

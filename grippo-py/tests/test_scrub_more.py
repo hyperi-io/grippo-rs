@@ -14,6 +14,7 @@ that already existed gives on the same input, so a mismatch names the file.
 
 import json
 import xml.etree.ElementTree as ET
+from enum import Enum
 from itertools import islice
 from pathlib import Path
 
@@ -667,6 +668,32 @@ def test_scrub_fields_scrubs_each_field_as_scrub_field_does(
         checked += 1
     if not checked:
         pytest.skip("the kv parser reads no record of this file into plain names")
+
+
+class Loud(float):
+    """A float that prints its class, as numpy's does."""
+
+    def __repr__(self) -> str:
+        return f"Loud({float(self)})"
+
+    __str__ = __repr__
+
+
+class Code(int, Enum):
+    """An int that prints its name."""
+
+    SMALL = 7
+    LARGE = 1 << 70
+
+
+def test_a_number_is_its_value_whatever_its_class_prints() -> None:
+    scrubber = grippo.Scrubber()
+    given = {"f": Loud(1.5), "c": Code.SMALL, "big": Code.LARGE, "nan": Loud("nan")}
+    out, _ = scrubber.scrub_fields(given)
+    assert (out["f"], out["c"], out["big"]) == (1.5, 7, 1 << 70)
+    value, _ = scrubber.scrub_value({**given, Code.SMALL: 1, Loud(2.5): 1})
+    assert (value["f"], value["c"], value["big"]) == (1.5, 7, str(1 << 70))
+    assert (value["7"], value["2.5"]) == (1, 1)
 
 
 def test_scrub_fields_takes_a_mapping_or_pairs_and_answers_in_kind() -> None:

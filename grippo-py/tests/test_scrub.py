@@ -1468,16 +1468,15 @@ class InterruptsAsInt(int):
         raise KeyboardInterrupt
 
 
-@pytest.mark.parametrize(
-    "record",
-    [{Interrupts(): "x"}, {"login": ("password", InterruptsAsInt(5))}],
-    ids=["name", "number"],
-)
-def test_a_keyboard_interrupt_while_reading_a_name_or_number_ends_scrub_value(
-    record: object,
-) -> None:
+def test_a_keyboard_interrupt_while_reading_a_name_ends_scrub_value() -> None:
     with pytest.raises(KeyboardInterrupt):
-        grippo.Scrubber().scrub_value(record)
+        grippo.Scrubber().scrub_value({Interrupts(): "x"})
+
+
+def test_a_number_is_read_without_rendering_it() -> None:
+    number = InterruptsAsInt(5)
+    out, _ = grippo.Scrubber().scrub_value({number: 1, "login": ("a", number)})
+    assert out == {"5": 1, "login": ["a", 5]}
 
 
 @pytest.fixture

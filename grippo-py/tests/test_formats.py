@@ -20,6 +20,7 @@ import pickle
 import struct
 import threading
 from collections.abc import Callable
+from enum import Enum
 
 import grippo
 import pytest
@@ -1063,6 +1064,21 @@ def test_a_python_parser_runs_in_a_chain_with_typed_fields() -> None:
     assert registry.parser("mine").parse(b"MINE z=1") == {
         "key": "z", "n": 1, "ok": True, "f": 1.5, "tags": ["a"],
     }  # fmt: skip
+
+
+def test_a_python_parsers_number_is_its_value_whatever_its_class_prints() -> None:
+    class Loud(float):
+        def __repr__(self) -> str:
+            return "Loud"
+
+    class Code(int, Enum):
+        SEVEN = 7
+
+    registry = Formats.stock()
+    registry.register("mine", lambda record: {"f": Loud(1.5), "c": Code.SEVEN})
+    got = ParsePlan("mine", formats=registry).parse("x").fields
+    assert got == {"f": 1.5, "c": 7}
+    assert [type(value) for value in got.values()] == [float, int]
 
 
 def test_detect_literals_gate_the_python_parser_and_let_auto_pick_it() -> None:
