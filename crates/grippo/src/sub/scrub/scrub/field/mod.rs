@@ -1111,29 +1111,29 @@ fn mask_end(
 /// The end of a bare token an earlier pass wrote as the value of the key at
 /// `head`.
 ///
-/// What follows must close a `'` or `\"` the key opens, or end any value after
-/// `separator` (white space, the
-/// text's end, `,` or `}` after a colon, a `&` before the next pair's key
-/// after an equals sign, or what `enclosed` says closes the pair), or be what
+/// What follows must close a `\"` the key opens or the string holding it, or end
+/// any value after `separator` (white space, the text's end, `,` or `}` after a
+/// colon, a `&` before the next pair's key after an equals sign, or what `enclosed`
+/// says closes the pair), or be what
 /// a `Name(...)` value leaves behind: punctuation up to white space, as in
 /// `[MASK]: unknown user`, or `,` or `;` before the next pair's key, as in
 /// `[MASK],user=bob`. Punctuation and then more, as in `[MASK]!x`, carries
 /// the value on, so it's no end.
 fn bare_mask_end(
-    text: &str,
+    values: &mut Values<'_>,
     head: &Head,
     mask: Mask<'_>,
     separator: Separator,
     enclosed: Enclosed,
 ) -> Option<usize> {
+    let text = values.text;
     let rest = text.get(head.end..)?;
     let cover = Cover::Mask.inside(enclosed.quote);
     let after = &rest[cover.token_at(mask, rest)?..];
-    let closed = |quote| after.starts_with(quote) && text[..head.start].ends_with(quote);
     let ends = after.chars().next().is_none_or(|c| {
         enclosed.closes(c)
-            || closed("\\\"")
-            || closed("'")
+            || (after.starts_with("\\\"") && text[..head.start].ends_with("\\\""))
+            || values.close(head.end) == Some(text.len() - after.len())
             || match separator {
                 Separator::Colon => ends_colon_value(c),
                 Separator::Equals => ends_equals_value(after),
@@ -5025,7 +5025,7 @@ fn pair_spans(
         }
         let open = key_open(text, &head);
         let enclosed = values.open.at(text.as_bytes(), open);
-        if let Some(end) = bare_mask_end(text, &head, mask, separator, enclosed) {
+        if let Some(end) = bare_mask_end(&mut values, &head, mask, separator, enclosed) {
             from = end;
             continue;
         }

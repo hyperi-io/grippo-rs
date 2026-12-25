@@ -1354,6 +1354,42 @@ fn a_pretty_printed_credential_value_masks_whole_however_long() {
     }
 }
 
+/// A value that ends where the string holding its pair closes keeps the code after that string,
+/// and so does the token over it in a second scrub.
+#[test]
+fn a_token_ends_at_the_close_of_the_string_it_sits_in() {
+    let mut wrong = Vec::new();
+    for sep in ["=", ": ", "\u{ff1d}", "\u{ff1a}"] {
+        for (before, value, after) in [
+            ("f('a password", "hunter2Zx9q", "').g()"),
+            (
+                "cidr('2001:db8::/3 password",
+                "hunter2Zx9q 2",
+                "').prefixLength()",
+            ),
+            ("('password", "hunter2Zx9q 2", "').x"),
+            ("(' password", "hunter2Zx9q 2", "').g()"),
+            ("f(' password", "hunter2Zx9q y", "').g()"),
+            ("'a password", "hunter2Zx9q", "'.g() x"),
+            ("f('a password", "hunter2Zx9q", "'+z)"),
+            ("f('a password", "hunter2Zx9q", "', 1).g()"),
+            ("f(\"a password", "hunter2Zx9q", "\").g()"),
+            // A quote a word runs into closes nothing.
+            ("'a password", "hunter2Zx9q'x", ""),
+            ("x password", "hunter2Zx9q'.g()", ""),
+        ] {
+            let text = format!("{before}{sep}{value}{after}");
+            let want = format!("{before}{sep}{MASK}{after}");
+            let (once, twice) = (masked(&text), masked(&want));
+            // A bare value after a colon stops at its first blank.
+            if once.replace(" 2", "").replace(" y", "") != want || twice != want {
+                wrong.push(format!("{text}: {once} then {twice}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// A list whose first line ends in `,`, `[` or `{` masks whole however long, and to the end of a
 /// text cut inside it. In any other layout, a cut that keeps 4,096 bytes more shows no item the
 /// whole text masks.
