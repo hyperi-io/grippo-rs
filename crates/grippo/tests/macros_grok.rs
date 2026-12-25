@@ -221,7 +221,9 @@ fn a_scan_after_a_byte_that_is_not_utf8_never_decides() {
         b"\xffab",
     ];
     for (pattern, parser) in parsers {
-        assert_ne!(parser.steps(b"-ab y"), Steps::Spent, "{pattern}");
+        let clean = parser.steps(b"-ab y");
+        let decided = matches!(clean, Steps::Matched | Steps::NoMatch);
+        assert!(decided, "{pattern}: {clean:?}");
         for line in lines {
             let text = line.escape_ascii();
             assert_eq!(parser.steps(line), Steps::Unsure, "{pattern} on {text}");
@@ -298,6 +300,11 @@ fn a_compiled_loop_over_a_long_line_leaves_the_regex_to_decide() {
         assert_eq!(code, regex, "{pattern}");
         assert!(code.is_some(), "{pattern}");
     }
+    // A branch that fails closes its passes, so the next has the whole cap.
+    let either =
+        grippo_macros::grok!("^(?:(?:abcdefghijklmnopqrst)+aX|(?:abcdefghijklmnopqrst)+aY)$");
+    let line = "abcdefghijklmnopqrst".repeat(70) + "aY";
+    assert_eq!(either.steps(line.as_bytes()), Steps::Matched);
     // The passes of a second loop open inside those of the first.
     let two = grippo_macros::grok!("^(?:ab)+ab(?:cd)+cd$");
     let line = |n| "ab".repeat(n) + &"cd".repeat(n);

@@ -163,10 +163,6 @@ fn pairs(left: (&Library, &str), right: (&Library, &str), readings: usize) -> Ve
 }
 
 fn differs([a, b]: &[Grok; 2], line: &[u8]) -> Option<String> {
-    // fancy-regex finds no atomic group past a byte that isn't UTF-8.
-    if line.contains(&0xff) && a.explain().contains("(?>") {
-        return None;
-    }
     let (left, right) = (ask(a, line), ask(b, line));
     (left != right).then(|| {
         let line = line.escape_ascii();
@@ -235,12 +231,10 @@ fn stock_line() -> impl Strategy<Value = Vec<u8>> {
     })
 }
 
-/// `line` with a byte that isn't UTF-8 at `odd`. fancy-regex 0.21 panics on a
-/// character cut short by the line's end, so text follows it.
+/// `line` with a byte that isn't UTF-8 at `odd`.
 fn broken(mut line: Vec<u8>, odd: Option<usize>) -> Vec<u8> {
     if let Some(at) = odd {
         line.insert(at.min(line.len()), 0xff);
-        line.extend_from_slice(b" end");
     }
     line
 }

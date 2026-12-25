@@ -259,7 +259,8 @@ Where 0.5.10 did otherwise, 0.5.11 gives:
 - `find_within` on a span inside one character finds no empty match for `(?:x|)`, outside `Dialect::Rust`.
 - `replacen_str` given a replacement that isn't UTF-8 no longer writes it inside a character.
 - A custom grok field whose class spells a lookaround, such as `[a(?![0-9])]+`, matches what its regex does. It missed lines.
-- With `const b: u8 = b'x'` in scope, `grok!("^[a-z]+$")` missed `abc`. `pattern!` and `glob!` were the same.
+- With `const b: u8 = b'x'` in scope, `grok!("^[a-z]+$")` missed `abc`. With a constant `m` or `e` in scope, `pattern!` and `glob!` failed to compile.
+- A compiled `grok!` counts open loop passes across all its loops, so `^(?:ab)+ab(?:cd)+cd$` on 100 of each runs on the regex, fields the same.
 - Under `Dialect::Python`, `(?x)a#c\` with a line end and then `b` matches `a`. It matched `ab`.
 - `validate(true)` and `wide_ipv6_zone(true)` keep an `IP`, `IPV6` or `IPORHOST` you defined. 0.5.10 put the stock one back over a `Library::add`. An empty library gains none of the three.
 - A [chain](strmatch.md#chains) such as `([a-z]+)=([0-9]+)` or `"(.*?)"` gives `byte:chain` from `reason()`. For `[0-9]+`, `tier()` gives `Tier::Byte` and `cost()` gives `None`.

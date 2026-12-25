@@ -182,6 +182,7 @@ macro_rules! haystack {
                     // another once a cache of a small `dfa_size_limit` has filled too often.
                     same!(re => re.clone().shortest_match_at(hay, from));
                     same!(re => re.find_at(hay, from).map(|m| m.range()));
+                    same!(re => re.captures_at(hay, from).map(|c| format!("{c:?}")));
                     same!(re => {
                         let mut locs = re.capture_locations();
                         let found = re.captures_read_at(&mut locs, hay, from).map(|m| m.range());
