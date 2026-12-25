@@ -4,7 +4,7 @@ grippo's Python package runs grippo's Rust code through one native module. This 
 
 ## Install and threads
 
-PyPI has one abi3 wheel a platform, for CPython 3.11 and later. It has no wheel or source package for free-threaded Python (3.14t). A call over text or a record of 4096 bytes or more lets go of the GIL while it runs, and so does every scrub, every compile and a filter that runs on cel, so threads share the work.
+PyPI has one abi3 wheel a platform, for CPython 3.11 and later. It has no wheel or source package for free-threaded Python (3.14t). A call over text or a record of 4096 bytes or more lets go of the GIL while it runs, and so does every scrub, every compile and a filter that runs on cel, so threads share the work. In `grippo.re`, `search`, `findall`, `split` and a template `sub` let go on text that long. `match`, `fullmatch`, `finditer`, `scanner` and a `sub` that calls a function keep it.
 
 The Linux x86_64 wheel is built for x86-64-v3 with PCLMULQDQ. It needs an Intel Haswell (2013) or newer CPU, or an AMD Excavator (2015) or newer one. An older CPU, or a VM whose CPU model lacks AVX2, can't run it, and `import grippo` warns you there. The aarch64 Linux, Apple Silicon macOS and Windows x86_64 builds use no target CPU flags.
 

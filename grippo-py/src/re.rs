@@ -595,26 +595,29 @@ impl Pattern {
             return Ok(Some(found));
         };
         let mut window = Window::new(string, text, pos, endpos)?;
-        let found = Self::step(slf, string, text, &mut window, hold)?;
+        // A held search ends with its match, so it never repays the release.
+        let long = match hold {
+            Hold::Anywhere => window.end.saturating_sub(window.from),
+            _ => 0,
+        };
+        let found = Self::step(slf, string, text, &mut window, hold, long)?;
         Ok(found.map(|(_, found)| found.into_any()))
     }
 
     /// The match `hold` allows from `window.from` and the byte it starts at, with
-    /// `window` moved to its end. `text` is the bytes of `string`.
+    /// `window` moved to its end. `text` is the bytes of `string`. The GIL is let
+    /// go of for `long` bytes, which a caller reading a match a step passes as 0:
+    /// taking it back for each match crawls beside a busy thread.
     fn step<'py>(
         slf: &Bound<'py, Self>,
         string: &Bound<'py, PyAny>,
         text: &[u8],
         window: &mut Window,
         hold: Hold,
+        long: usize,
     ) -> PyResult<Option<(usize, Bound<'py, Match>)>> {
         let (this, from) = (slf.get(), window.from);
         let bytes = &text[..window.end];
-        // A held search ends with its match, so it never repays the release.
-        let long = match hold {
-            Hold::Anywhere => bytes.len().saturating_sub(from),
-            _ => 0,
-        };
         let mut at = this.room();
         if !detached_over(slf.py(), long, || this.find(bytes, from, hold, &mut at))? {
             return Ok(None);
@@ -689,7 +692,7 @@ impl Pattern {
         let (pieces, mut done) = (PyList::empty(py), 0);
         while count == 0 || done < count {
             let from = window.from;
-            let next = Self::step(slf, string, text, &mut window, Hold::Anywhere)?;
+            let next = Self::step(slf, string, text, &mut window, Hold::Anywhere, 0)?;
             let Some((start, found)) = next else { break };
             if start > from {
                 pieces.append(piece(string, text, (from, start), bytes)?)?;
@@ -1221,7 +1224,7 @@ impl Scanner {
             };
             let (pattern, string) = (self.pattern.bind(py), self.string.bind(py));
             let text = plain(string, pattern.get().bytes).unwrap_or_default();
-            let found = Pattern::step(pattern, string, text, window, hold)?;
+            let found = Pattern::step(pattern, string, text, window, hold, 0)?;
             if found.is_none() {
                 *next = None;
             }
