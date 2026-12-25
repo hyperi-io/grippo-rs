@@ -1157,10 +1157,11 @@ impl LineEnd {
                     let input = Input::new(hay).span(from..to);
                     java_end(|slots| find.search_slots(&input, slots))
                 };
-                // A `$` reads the terminator past `to`.
+                // A `$` at `t` reads the terminator past `to`, and a first match inside the bound
+                // is the first of those inside it.
                 let past = || within(hay.len()).filter(|m| m.end <= to);
-                let past = (to < hay.len()).then(past).flatten();
-                within(to).into_iter().chain(past).min_by_key(|m| m.start)
+                let past = (t..hay.len()).contains(&to).then(past).flatten();
+                past.or_else(|| within(to))
             }
         }
     }

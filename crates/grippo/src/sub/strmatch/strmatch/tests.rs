@@ -9965,10 +9965,37 @@ mod verified_reads {
     #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
     #[test]
     fn a_bounded_search_reads_the_end_as_a_lookahead_past_the_bound_does() {
-        let build = |p: &str| {
-            let python = StrMatcher::builder().dialect(Dialect::Python);
-            python.backtracking(true).build(p).unwrap()
+        let build = |dialect: Dialect, p: &str| {
+            let matcher = StrMatcher::builder().dialect(dialect);
+            matcher.backtracking(true).build(p).unwrap()
         };
+        let check = |dialect, flags: &str, body: &str, hays: &[&str]| {
+            let m = build(dialect, &format!("{flags}{body}"));
+            assert_ne!(m.tier(), Tier::Backtracking, "{body}");
+            let mut found = 0;
+            for hay in hays {
+                for to in 0..=hay.len() {
+                    let left = hay.len() - to;
+                    let past = format!(r"{flags}(?:{body})(?=[\s\S]{{{left}}})");
+                    let want = build(dialect, &past).find(hay.as_bytes());
+                    let got = m.find_within(hay.as_bytes(), 0, to);
+                    assert_eq!(got, want, "{flags}{body} {hay:?} to {to}");
+                    found += usize::from(got.is_some());
+                }
+            }
+            found
+        };
+        // The bound may split `\r\n`, and both branches may start in one place.
+        for body in [
+            r"a\r|a$",
+            r"a$|a\r",
+            r"ab$|a|x\z",
+            r"a\r\n|a\r|a$",
+            "[a-z]*$",
+        ] {
+            let hays = ["a\r\n", "ab\r\n", "ab\n", "xa\r\n", "xab\r\n", "a"];
+            check(Dialect::Java, "", body, &hays);
+        }
         let mut found = 0;
         for (flags, body) in [
             ("", "[a-z]+$"),
@@ -9988,21 +10015,8 @@ mod verified_reads {
             ("", "abc$"),
             ("", "[a-z]*$"),
         ] {
-            let m = build(&format!("{flags}{body}"));
-            assert_ne!(m.tier(), Tier::Backtracking, "{body}");
-            for hay in ["abc\n", "b\n", "a b\n", "x\nb\n", "abc", "\n", "ab\nab\n"] {
-                for to in 0..=hay.len() {
-                    let left = hay.len() - to;
-                    let want = build(&format!(r"{flags}(?:{body})(?=[\s\S]{{{left}}})"));
-                    let got = m.find_within(hay.as_bytes(), 0, to);
-                    assert_eq!(
-                        got,
-                        want.find(hay.as_bytes()),
-                        "{flags}{body} {hay:?} to {to}"
-                    );
-                    found += usize::from(got.is_some());
-                }
-            }
+            let hays = ["abc\n", "b\n", "a b\n", "x\nb\n", "abc", "\n", "ab\nab\n"];
+            found += check(Dialect::Python, flags, body, &hays);
         }
         assert_eq!(found, 135, "as many as CPython finds");
     }
