@@ -6,11 +6,11 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! Four grok rules and the stock spellings of three, each run by grippo, by the `regex` crate on the regex the rule expands to
-//! (`captures`, and `captures_read` with reused locations), and by the `grok` crate on its own
-//! pattern library, over corpus lines: a hit, a miss that shares the rule's opening, and a
-//! miss that shares nothing. The `_anchored` rules are `^%{NAME}$`, the one spelling grippo has
-//! compiled code for.
+//! Five grok rules and the stock spellings of three over real logs, each run by grippo, by the
+//! `regex` crate on the regex the rule expands to (`captures`, and `captures_read` with reused
+//! locations), and by the `grok` crate on its own pattern library. A line is a hit, a miss that
+//! shares the rule's opening or a miss that shares nothing. The `_anchored` rules are
+//! `^%{NAME}$`, the one spelling grippo has compiled code for.
 //!
 //! The binary is a counter, not a timer: `vs_crates ARM N` runs `N` records of one arm and
 //! exits, so `scripts/bench_vs_crates.py` reads time, CPU time and instructions from the
