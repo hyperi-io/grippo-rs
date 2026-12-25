@@ -48,6 +48,7 @@ use crate::arguments::{
 };
 use crate::buffers::{give_back, take_buffers};
 use crate::errors::{classed, guarded, set_class};
+use crate::expr::json_value;
 use crate::fields::readable;
 use crate::framing::{FrameState, framed, frames_or_error, instant, released};
 use crate::gil::{Serial, detached, detached_over};
@@ -279,8 +280,8 @@ pub fn value<'py>(py: Python<'py>, fields: &Fields<'_>, i: usize) -> PyResult<Bo
             _ => {}
         },
         Hint::Json => {
-            if let Ok(json) = serde_json::from_slice::<Value>(bytes) {
-                return to_python(py, json);
+            if let Ok(json) = json_value(py, serde_json::Deserializer::from_slice(bytes)) {
+                return Ok(json);
             }
         }
         _ => {}

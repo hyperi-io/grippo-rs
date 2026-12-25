@@ -271,6 +271,7 @@ Dates:
 
 - `is_match` and `StrMatcherSet` on a `str` match whole characters, so `(?-u:\xC3)` finds nothing inside a two-byte letter.
 - An `int` or `float` subclass is read by its value, whatever it prints: `scrub_fields` gives 1.5 for `numpy.float64(1.5)`, where it gave the text `np.float64(1.5)`.
+- A parsed field that is a list or a dict keeps the first of two equal keys, as a filter reads it: `[{"z":1,"z":3}]` gives `[{"z": 1}]`, where it gave 3.
 - A CEL filter on a dict reads the fields it names and no other, so a huge int or deep list elsewhere doesn't raise ([records and errors](python-cel.md#records-and-errors)).
 - A grok `:int` value is a sign and ASCII digits, so `1_2` and ` 12 ` stay text.
 - An epoch `int` past 64 bits keeps its last digits. `to_float` gives the nearest `float`, and `to_bool` and `to_ip` fail with `not_boolean` and `not_ip`.

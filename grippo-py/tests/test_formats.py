@@ -1066,6 +1066,44 @@ def test_a_python_parser_runs_in_a_chain_with_typed_fields() -> None:
     }  # fmt: skip
 
 
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ('[{"z": 1, "z": 3}]', [{"z": 1}]),
+        ('[{"b": 1, "a": [{"k": {"x": 1}, "k": 2}], "b": 3}]', [{"b": 1, "a": [{"k": {"x": 1}}]}]),
+        ('[{"k": [1, -2, 9223372036854775808]}]', [{"k": [1, -2, 2**63]}]),
+        ('[{"k": [18446744073709551616, -9223372036854775809]}]', [{"k": [2.0**64, -(2.0**63)]}]),
+        ('[{"k": [1.0, 1e2, 0.1, -0]}]', [{"k": [1.0, 100.0, 0.1, -0.0]}]),
+        ('[{"k": ["\\u00e9\\ud83d\\ude00", true, null]}]', [{"k": ["\u00e9\U0001f600", True, None]}]),
+        ('[{"k": 1e999}]', '[{"k": 1e999}]'),
+    ],
+)  # fmt: skip
+def test_a_list_reads_as_python_with_the_first_of_two_equal_keys(
+    text: str, value: object
+) -> None:
+    got = Formats.stock().parser("ndjson").parse(f'{{"a": {text}}}')
+    # `repr` tells 1 from 1.0 and -0.0 from 0.0, and shows the order of a dict's keys.
+    assert repr(got) == repr({"a": value})
+
+
+@pytest.mark.parametrize(("depth", "reads"), [(127, True), (128, False)])
+def test_a_list_past_the_depth_json_reads_stays_text(depth: int, reads: bool) -> None:
+    registry = Formats.stock()
+    registry.register(
+        "deep", lambda record: {"a": nested(depth), "nan": [float("nan")]}
+    )
+    got = ParsePlan("deep", formats=registry).parse("x").fields
+    assert got["a"] == (nested(depth) if reads else "[" * depth + "]" * depth)
+    assert got["nan"] == "[NaN]"
+
+
+def nested(depth: int) -> list[object]:
+    value: list[object] = []
+    for _ in range(depth - 1):
+        value = [value]
+    return value
+
+
 def test_a_python_parsers_number_is_its_value_whatever_its_class_prints() -> None:
     class Loud(float):
         def __repr__(self) -> str:
