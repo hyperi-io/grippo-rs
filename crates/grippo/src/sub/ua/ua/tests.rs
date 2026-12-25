@@ -871,8 +871,10 @@ fn a_long_rule_is_read_in_linear_work() {
     let work = |groups: usize| {
         let hir = regex_syntax::parse(&"(a)".repeat(groups)).unwrap();
         let want = literals::Required::Clauses(vec![vec![vec![b'a'; groups]]]);
+        // Outside the count too, which a host with no counter never runs.
+        assert_eq!(literals::required(&hir, 3, false), want);
         grippo_testkit::instructions::user_instructions(|| {
-            assert_eq!(literals::required(&hir, 3, false), want);
+            literals::required(&hir, 3, false);
         })
     };
     match (work(8_000), work(64_000)) {

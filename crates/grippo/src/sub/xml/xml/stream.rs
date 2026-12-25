@@ -366,9 +366,8 @@ impl<'c> Records<'c> {
 
     fn finish(&mut self, out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
         let max = self.cfg.limits.max_record_bytes;
-        let decoded = self.input.push(&[], true, &mut self.buf, max);
-        self.pump(decoded.is_ok(), out)?;
-        decoded?;
+        self.input.push(&[], true, &mut self.buf, max)?;
+        self.pump(true, out)?;
         self.ended(self.base + self.buf.len() as u64)
     }
 
@@ -1360,7 +1359,7 @@ impl Spine {
             match self.stage {
                 Stage::Root => {
                     let Some((root, _)) = self.scan.counts.first() else {
-                        return Ok(complete.then_some(Target::Unsplit));
+                        return Ok((complete || self.scan.ended).then_some(Target::Unsplit));
                     };
                     self.path.push(root.clone());
                     self.stage = Stage::Level;
@@ -1483,8 +1482,8 @@ struct Children {
     /// The element at `path` has opened.
     inside: bool,
     counts: Counts,
-    /// The element at `path` has closed. For the top level, its first element
-    /// has opened, which is all the walk needs.
+    /// The element at `path` has closed, or bytes no more can mend follow. For
+    /// the top level, its first element has opened, which is all the walk needs.
     ended: bool,
     /// The event the held bytes stop in, from `at`.
     cut: Option<Cut>,
@@ -1519,10 +1518,14 @@ impl Children {
                 Ok(Event::Eof) => break,
                 Ok(event) => event,
                 Err(_) if doctype(&buf[at..]) => return Err(XmlError::Doctype),
-                Err(e) if last && !self.inside => {
-                    return Err(malformed(at as u64, e.to_string()));
+                Err(e) => {
+                    let stray = stray_bang(&buf[at..]);
+                    if (last || stray) && !self.inside {
+                        return Err(malformed(at as u64, e.to_string()));
+                    }
+                    self.ended = stray;
+                    break;
                 }
-                Err(_) => break,
             };
             let is_start = matches!(event, Event::Start(_));
             match event {
