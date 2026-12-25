@@ -380,9 +380,19 @@ impl<H: Haystack + ?Sized> Regex<H> {
     #[inline]
     #[must_use]
     pub fn captures_at<'h>(&self, haystack: &'h H, start: usize) -> Option<Captures<&'h H>> {
-        let mut slots = self.slots();
-        self.read(haystack, start, &mut slots);
-        slots.is_match().then(|| Captures {
+        let slots = if let Search::Plan(planned) = &self.search {
+            // The search runs first, so a miss makes no slots.
+            let input = haystack.input(start);
+            let found = planned.shared.find(&input)?;
+            let mut slots = self.slots();
+            planned.read_at(input.haystack(), found, &mut slots);
+            slots
+        } else {
+            let mut slots = self.slots();
+            self.read(haystack, start, &mut slots);
+            slots.is_match().then_some(slots)?
+        };
+        Some(Captures {
             haystack,
             slots,
             static_len: self.static_captures_len(),
