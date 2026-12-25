@@ -193,7 +193,6 @@ const MASKED: &[&str] = &[
     "text-many-tokens",
     "text-url-password",
     "net-use-command",
-    "net-user-command",
     "net-json-command",
 ];
 

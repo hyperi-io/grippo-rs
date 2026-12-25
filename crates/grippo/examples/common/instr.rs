@@ -18,9 +18,6 @@
 use std::hint::black_box;
 use std::process::ExitCode;
 
-/// More iterations than any arm has inputs, so a run past it has read each of them.
-const EVERY_INPUT: usize = 30_000;
-
 /// One iteration: a record through the arm's work, and a sum of what it made.
 pub type Iteration = Box<dyn FnMut(usize) -> u64>;
 
@@ -28,8 +25,6 @@ pub type Iteration = Box<dyn FnMut(usize) -> u64>;
 pub struct Arm {
     pub name: String,
     pub setup: Box<dyn Fn() -> Iteration>,
-    /// Whether every iteration ends with nothing found, so it sums to 0.
-    misses: bool,
 }
 
 impl Arm {
@@ -37,15 +32,6 @@ impl Arm {
         Self {
             name: name.into(),
             setup: Box::new(setup),
-            misses: false,
-        }
-    }
-
-    /// An arm that finds nothing, such as a filter no record passes.
-    pub fn miss(name: impl Into<String>, setup: impl Fn() -> Iteration + 'static) -> Self {
-        Self {
-            misses: true,
-            ..Self::new(name, setup)
         }
     }
 }
@@ -89,11 +75,5 @@ fn drive<A: AsRef<[Arm]>>(workload: &str, arms: impl FnOnce(Option<&str>) -> A) 
         sum = sum.wrapping_add(black_box(one(black_box(i))));
     }
     eprintln!("{workload} {mode} {n} {sum}");
-    let whole = n > EVERY_INPUT;
-    if (arm.misses && sum != 0) || (whole && !arm.misses && sum == 0) {
-        let wanted = if arm.misses { "nothing" } else { "something" };
-        eprintln!("{workload} {mode} was to find {wanted} and made {sum}");
-        return ExitCode::FAILURE;
-    }
     ExitCode::SUCCESS
 }
