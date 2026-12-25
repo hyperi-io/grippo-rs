@@ -32,6 +32,7 @@ Each of these built on 0.5.10. Write what's beside it:
 | `[+-\d]` or `[+-\w]`, `Dialect::Oniguruma` | `[+\d-]`, with the `-` last |
 | a `compose` part that spells nothing, such as `one_of([""])` or `literal("").named("x")` | drop the part |
 | a user agent byte pattern such as `(?-u:\xC3)` | a text pattern |
+| a `Signature` with `checked` and a literal, or with `checked` then `verify` and no literal | `verify` with a literal, `checked` with none |
 | `ndjson > each:ndjson > cef` with a plan `fallback` | drop the last hop, which never ran |
 | `settings` for `hec`, named only in `auto` | name `hec` in the chain or `candidates` |
 | `uri: {}` or `query: {}` in a plan | drop the key, as neither takes settings |
@@ -54,6 +55,11 @@ Rust calls that return an error where 0.5.10 gave an answer:
 | `Layered::splice`, a layer replaced twice or beside an edit inside it | one of the two |
 | `write_json`, a name 64 keys deep written twice | the text |
 | `json_pointer` on `{"items":[1,]}` | a value |
+| `json_pointer` on `{"a":truefalse}` | `truefalse` |
+| `octet_counted` with `max_bytes: 4`, a stream of `12345` | the 5 bytes as a record |
+| `unwrap_strings` on a key with a bad escape, a control character or bad UTF-8 | the record, unwrapped |
+| `repeated_key` on `{"x":tru}` | `None` |
+| `KeyIndex::read_tail_first` for over 64 names, with a fault at the record's start | the members |
 | `EpochUnit::WebKit` reading `1e-19` | 0 |
 | `ZoneNames::zone("UTC+19")` | 19 hours west |
 | `Path::from_pointer("/99999999999999999999").to_steps()` | a key |
@@ -71,7 +77,7 @@ Each of these is rejected too:
 Python raises in these:
 
 - `StrMatcher.is_match` past the backtrack limit raises `BacktrackLimitError`, as `search` does.
-- `json.repeated_key('{"x":tru}')` raises `ValueError`. It gave `None`.
+- `json.repeated_key('{"x":tru}')` raises `ValueError`. It gave `None`. `json.unwrap_strings` raises it for a key that isn't valid JSON.
 - `parse_many`, `write_frames` and `Formats.register(detect=...)` given one `str`, and `Signature` given a literal as a list of ints.
 - A path set given a JSON pointer whose number is past an index, `/99999999999999999999`, raises `ValueError`.
 - `time.Zone` given a `timezone` with part of a second in its offset raises `ValueError`.
@@ -212,7 +218,7 @@ Where 0.5.10 did otherwise, 0.5.11 gives:
 | Stock pattern | What differs |
 | --- | --- |
 | `S3_ACCESS_LOG` | `source_region`, `rest` and a client of `-` |
-| `BRO_CONN` | `local_resp` and `ip_proto` |
+| `BRO_CONN` | `local_resp` and `ip_proto`, and `-` for `missed_bytes` misses |
 | `SYSLOG5424LINE` | a line with no message, spaces kept |
 | `GLOG`, `KLOG` | a file name with a blank, `GLOG` no year |
 | `INGRESS_NGINX` | ` : ` between upstream groups |
@@ -235,6 +241,12 @@ How 0.5.11 reads each input, where 0.5.10 read it another way:
 | `<r x="1"><_x>2</_x></r>`, `attr_prefix: _` | `{"_x":"1","__x":["2"]}` |
 | `p:a` and `q:a` in one namespace, `expand` | one key with both values |
 | `json_concat` of `truefalse` | two records |
+| `json_array` of `[truefalse]` | `true`, an error and `false` |
+| `json_file`, a line with a trailing comma, text after it or any other fault | as it came, joined to nothing |
+| `json_seq`, an RS after a backslash in a string | the text ends there and the next one is read |
+| UTF-16 that starts with two byte order marks | the second is text |
+| `repeated_key` on `42` or `true` | `None` |
+| `auto`, with your own `hec` or `beats` registered over the stock one | not tried until `candidates` lists it |
 
 Formats:
 

@@ -24,7 +24,7 @@ const KEPT: usize = 16;
 /// The most empty buffers a [`GotPool`] holds, and the most values one may have
 /// room for when it goes back.
 const POOLED: usize = 8;
-const POOLED_ROOM: usize = 128;
+pub(super) const POOLED_ROOM: usize = 128;
 
 /// What keeping one value for the next hop is charged, on top of any copy,
 /// so a flood of tiny values draws on the budget too.
@@ -337,8 +337,8 @@ pub(super) struct Capture<'s, 'i> {
     /// The sink's position when the capture began.
     began: SinkMark,
     /// The values kept and the sink's position at each mark given out, as a
-    /// sink that drops a field stays where it was.
-    marks: RefCell<Vec<(usize, SinkMark)>>,
+    /// sink that drops a field stays where it was. The driver lends the list.
+    pub(super) marks: RefCell<Vec<(usize, SinkMark)>>,
     budget: &'s Budget,
     /// Keep names, for a trace.
     named: bool,
@@ -748,10 +748,11 @@ mod tests {
     fn a_glob_misses_a_long_name_by_its_end() {
         let glob = Glob::new("*.payload");
         let name = format!("{}.a", "k".repeat(100_000));
-        if let Ok(work) = grippo_testkit::instructions::user_instructions(|| {
+        match grippo_testkit::instructions::user_instructions(|| {
             assert!(!glob.matches(std::hint::black_box(&name)));
         }) {
-            assert!(work < 50_000, "{work} instructions for one name");
+            Ok(work) => assert!(work < 50_000, "{work} instructions for one name"),
+            Err(why) => grippo_testkit::instructions::not_counted("a glob's miss", &why),
         }
     }
 
@@ -889,6 +890,28 @@ mod tests {
         capture.rollback(mark);
         assert_eq!(left(&budget), 1000 - VALUE_COST);
         assert_eq!(capture.into_values().len(), 1);
+    }
+
+    /// A sink that drops a field stays where it was, and a rollback still keeps
+    /// the value captured before its mark.
+    #[test]
+    fn a_rollback_keeps_what_a_sink_dropped_before_the_mark() {
+        use crate::sub::parser::parse::{EditSink, FieldEdits, Fields};
+        let mut edits = FieldEdits::new();
+        edits.exclude = ["a".to_owned()].into();
+        let (mut fields, budget) = (Fields::new(), Budget::new(1000));
+        let mut inner = EditSink::new(&edits, &mut fields);
+        let globs = [Glob::new("*")];
+        let mut capture = Capture::new(&mut inner, Want::Names(&globs), Vec::new(), &budget, false);
+        capture.field("a", FieldValue::borrowed(b"1", Hint::Text));
+        let mark = capture.mark();
+        capture.field("b", FieldValue::borrowed(b"2", Hint::Text));
+        capture.rollback(mark);
+        let kept = capture.into_values();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(&*kept[0].value.bytes, b"1");
+        assert!(fields.is_empty());
+        assert_eq!(left(&budget), 1000 - VALUE_COST);
     }
 
     /// The latch stays thrown through a rollback: the writes a spent budget

@@ -2218,6 +2218,28 @@ mod on_tokio {
         assert_eq!((records, buf.len()), (MB / 2 + 2, 0));
     }
 
+    /// UTF-16 that decodes to several parts in one read gives each record in
+    /// turn, with no more input to prompt it.
+    #[test]
+    fn a_decoder_frames_a_large_utf16_read() {
+        use tokio_util::codec::Decoder;
+        let body: Vec<u8> = (0..20_000)
+            .flat_map(|i| format!("{i}\n").encode_utf16().collect::<Vec<_>>())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let c = StreamConfig {
+            encoding: StreamEncoding::Utf16Le,
+            ..conf(StreamSplit::Lf, MB)
+        };
+        let mut codec = super::super::tokio::StreamCodec::new(&c);
+        let mut buf = bytes::BytesMut::from(body.as_slice());
+        for i in 0..20_000 {
+            let want = StreamFrame::Record(Bytes::from(i.to_string()));
+            assert_eq!(codec.decode(&mut buf).unwrap(), Some(want));
+        }
+        assert_eq!(codec.decode_eof(&mut buf).unwrap(), None);
+    }
+
     #[test]
     fn a_tokio_stream_reads_and_writes_what_the_sync_helpers_do() {
         for &split in SPLITS {

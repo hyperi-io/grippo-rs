@@ -217,8 +217,6 @@ enum Look {
     Start,
     /// `^` under Oniguruma: the start of a line.
     StartLine,
-    /// `$`, at the end of the input.
-    End,
     /// `$` under Oniguruma: before a newline or at the end.
     EndLine,
     /// An [`Edge`]'s lookaround, in a field regex read as steps.
@@ -927,28 +925,16 @@ impl Lowerer<'_> {
                 continue;
             }
             let look = match c {
-                '\\' if rest.starts_with("\\b") => Some((Look::Word, 2)),
-                '^' => Some((
-                    if self.onig() {
-                        Look::StartLine
-                    } else {
-                        Look::Start
-                    },
-                    1,
-                )),
-                '$' => Some((
-                    if self.onig() {
-                        Look::EndLine
-                    } else {
-                        Look::End
-                    },
-                    1,
-                )),
+                '\\' if rest.starts_with("\\b") => Some((Step::Look(Look::Word), 2)),
+                '^' if self.onig() => Some((Step::Look(Look::StartLine), 1)),
+                '^' => Some((Step::Look(Look::Start), 1)),
+                '$' if self.onig() => Some((Step::Look(Look::EndLine), 1)),
+                '$' => Some((Step::End, 1)),
                 _ => None,
             };
-            if let Some((look, len)) = look {
+            if let Some((step, len)) = look {
                 flush(&mut literal, &mut steps);
-                steps.push(Step::Look(look));
+                steps.push(step);
                 rest = &rest[len..];
                 continue;
             }
@@ -1687,9 +1673,13 @@ fn check(
         f = match step {
             Step::Open(_) | Step::Close(_) => f,
             // A check can hold inside a field's characters, so every end of
-            // what comes before it stays open.
+            // what comes before it stays open, but a line ends at a newline.
             Step::Look(look) => Follow {
-                first: anything(),
+                first: if matches!(look, Look::EndLine) {
+                    Set::new([regex_syntax::hir::ClassUnicodeRange::new('\n', '\n')])
+                } else {
+                    anything()
+                },
                 nullable: false,
                 end: false,
                 eoi: true,
@@ -1959,7 +1949,7 @@ fn look_first_w(look: Look, f: &Follow) -> Set {
         }
         // Neither holds after a word character.
         Look::Start | Look::StartLine => Set::empty(),
-        Look::End | Look::EndLine | Look::Edge(_) => anything(),
+        Look::EndLine | Look::Edge(_) => anything(),
     }
 }
 
@@ -2964,7 +2954,6 @@ fn holds(look: Look, h: &[u8], i: usize) -> bool {
         Look::Word => word(char_before(h, i)) != word(char_at(h, i)),
         Look::Start => i == 0,
         Look::StartLine => i == 0 || h[i - 1] == b'\n',
-        Look::End => i == h.len(),
         Look::EndLine => i == h.len() || h[i] == b'\n',
         Look::Edge(edge) => edge.holds(h, i),
     }

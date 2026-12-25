@@ -573,6 +573,29 @@ fn a_rollback_tells_a_repeat_before_its_mark_from_one_after() {
     }
 }
 
+/// A repeat above the ones before a mark leaves them for the rollback, so it
+/// drops the fields under the later one and a field after it reads as before.
+#[test]
+fn a_rollback_past_a_repeat_above_earlier_ones_keeps_them() {
+    let repeat = |fields: &mut Fields<'_>, name: &str| {
+        fields.push_prefix(name);
+        fields.repeat();
+        fields.pop_prefix();
+    };
+    let mut fields = Fields::new();
+    repeat(&mut fields, "a.b");
+    repeat(&mut fields, "a.c");
+    let mark = fields.mark();
+    repeat(&mut fields, "a");
+    fields.field_copy("a.x", b"1", Hint::Text);
+    fields.field_copy("a.y", b"2", Hint::Text);
+    assert_eq!(held(&fields), [(0, "a".to_owned())]);
+    fields.rollback(mark);
+    assert_eq!((fields.len(), fields.mark()), (0, mark));
+    fields.field_copy("a.c.x", b"3", Hint::Text);
+    assert_eq!(held(&fields), [(0, "a.c".to_owned())]);
+}
+
 /// A failed parse rolls back what it wrote, in work that doesn't grow with the
 /// repeats the record holds.
 #[test]
@@ -595,11 +618,14 @@ fn a_rollback_costs_what_it_drops() {
             }
         })
     };
-    if let (Ok(short), Ok(long)) = (work(1_000), work(8_000)) {
-        assert!(
+    match (work(1_000), work(8_000)) {
+        (Ok(short), Ok(long)) => assert!(
             long < 12 * short,
             "{short} instructions, {long} at 8 times the size"
-        );
+        ),
+        (Err(why), _) | (_, Err(why)) => {
+            grippo_testkit::instructions::not_counted("a rollback's cost", &why);
+        }
     }
 }
 

@@ -1697,6 +1697,21 @@ fn a_check_needs_every_member() {
     assert_eq!(tail.check(), Err(KeyError::Tail));
 }
 
+/// A tail read takes up to 64 names, and more read the record forward, which
+/// checks its start.
+#[test]
+fn a_tail_read_takes_64_names() {
+    let names: Vec<String> = (0..65).map(|i| format!("n{i}")).collect();
+    let members: Vec<String> = names.iter().map(|n| format!(r#""{n}":0"#)).collect();
+    let json = format!("{{junk,{}}}", members.join(","));
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut index = KeyIndex::new();
+    let tail = index.read_tail_first(json.as_bytes(), &names[1..]).unwrap();
+    assert_eq!((tail.len(), tail.is_whole()), (64, false));
+    let forward = index.read_tail_first(json.as_bytes(), &names);
+    assert_eq!(forward.unwrap_err(), KeyError::Malformed { offset: 1 });
+}
+
 /// Bytes a change to a record most often makes malformed.
 const BREAKS: &[u8] = b"\"\\ud8c0-.e{}[],: \x00\x7f\xff\xc3";
 

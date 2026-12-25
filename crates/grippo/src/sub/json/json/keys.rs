@@ -193,8 +193,8 @@ impl KeyIndex {
     /// or opening brace before it. The read stops as soon as every name has
     /// been seen, and the members read come back with
     /// [`is_whole`](Members::is_whole) unset. A member it doesn't want, a
-    /// container value, no names, or anything it can't read that way sends it
-    /// to the forward read. Reaching the opening brace reads them all.
+    /// container value, no names or over 64, or anything it can't read that way
+    /// sends it to the forward read. Reaching the opening brace reads them all.
     ///
     /// [`Members::last`] answers the same either way, for a name in `names`.
     /// A tail read checks only the members it reads, so a fault before them
