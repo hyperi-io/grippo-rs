@@ -103,6 +103,7 @@ def test_at_is_a_character_index_of_an_any_of_hit() -> None:
         ({"all_of": [1]}, TypeError),
         ({"all_of": [[65, 66]]}, TypeError),
         ({"any_of": [""]}, ValueError),
+        ({"any_of": ["\udc80"]}, UnicodeEncodeError),
         ({"all_of": [str(n) for n in range(65)]}, ValueError),
         ({"specificity": "vague"}, ValueError),
         ({"priority": 256}, OverflowError),
@@ -113,6 +114,11 @@ def test_a_bad_signature_is_refused(
 ) -> None:
     with pytest.raises(error):
         Signature(**keywords)  # type: ignore[arg-type]
+
+
+def test_a_bytearray_literal_is_its_bytes() -> None:
+    literal = bytearray(b"ERROR")
+    assert Signature(any_of=[literal]).may_match("an ERROR")  # type: ignore[list-item]
 
 
 def test_signature_properties_and_a_literal_free_set() -> None:

@@ -332,12 +332,17 @@ impl XmlPathSet {
                         .collect()
                 })
             });
+            // The read gives no place, so the error holds no offset.
             let reads = reads.map_err(|()| {
-                let error = RustError::Malformed {
-                    offset: 0,
-                    reason: "the document is malformed where a path was read".to_owned(),
-                };
-                xml_error(py, &error)
+                let raised = (|| -> PyResult<PyErr> {
+                    let message = "xml: the document is malformed where a path was read";
+                    let class = py.import("grippo.xml")?.getattr("XmlError")?;
+                    let error = class.call1(("malformed", message))?;
+                    let (offset, reason) = (0, String::new());
+                    set_class(&error, &RustError::Malformed { offset, reason })?;
+                    Ok(PyErr::from_value(error))
+                })();
+                raised.unwrap_or_else(|e| e)
             })?;
             reads.into_iter().map(|read| into_found(py, read)).collect()
         })

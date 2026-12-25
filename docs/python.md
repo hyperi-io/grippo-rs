@@ -131,7 +131,7 @@ These need no `Scrubber`:
 ## Keys and hash keys
 
 - Every layer reads every key in `scrub_value` and counts what it finds once. A key holding a secret becomes the mask, and any other key a layer changes becomes what it writes: `{"bob@example.com": 1}` comes back as `{"[EMAIL_REDACTED]": 1}`.
-- Two keys of one dict that would read the same, two addresses under `redaction="mask"`, would lose a value, so the whole value comes back as the mask, counted once as `malformed`. `redaction="hash"` keeps them apart.
+- Two keys of one dict that would read the same, two addresses under `redaction="mask"`, would lose a value, so every name and value in the dict comes back as `[CREDENTIAL_FIELD_REDACTED]`, the second name ending `_2`. Each counts as `malformed`. `redaction="hash"` keeps them apart.
 - `hash_key` is at least 16 bytes. A shorter key can be found by trying keys against one token, and with it a hashed card number or short id found by trying every value. `short_hash_key=True` takes one, to match tokens an older short key wrote. An empty key is a `ValueError` either way.
 
 ## Rules and policies
@@ -221,6 +221,8 @@ Program.compile('tags.exists(t, t == "hot")', fallback=True).engine  # 'cel'
 `re` compiles every other pattern, and the functions, flags, warnings and errors are the running interpreter's own. `scripts/py_re_kinds.json` holds what each kind costs on both, and a kind that is slower on grippo stays on `re`. The compile counts too: with 20 short searches after it, a kind on grippo costs no more than on `re`.
 
 `re` also searches a `str` of up to 1,024 bytes in UTF-8 with a character past U+07FF, such as Chinese or an emoji, where the pattern has 11 or more copies of `\w`, as `\w{1,20}` does. The first such search on grippo would take over 10 million instructions to build an engine.
+
+`re.Match.group` and the other methods of `re.Pattern` and `re.Match` take either library's object, as `map(re.Match.group, matches)` needs. `type(p) is re.Pattern` is `False`, so test with `isinstance`.
 
 It reads a `str` with a lone surrogate too, a buffer such as a `bytearray`, and a subclass such as `numpy.str_` or `markupsafe.Markup`, so test a match with `m.re == p`, not `m.re is p`.
 

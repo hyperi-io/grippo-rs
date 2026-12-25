@@ -101,9 +101,8 @@ fn expand_vars<'py>(
 #[pyfunction(name = "text_name_words")]
 fn name_words<'py>(name: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyList>> {
     guarded(|| {
-        let words: Vec<_> = grippo::text::name_words(&readable(name)?)
-            .map(str::to_owned)
-            .collect();
+        let hay = readable(name)?;
+        let words: Vec<_> = grippo::text::name_words(&hay).collect();
         PyList::new(name.py(), words)
     })
 }

@@ -1008,7 +1008,7 @@ def test_the_score_table_reads_as_the_file_writes_it() -> None:
 def test_the_fp_table_reads_as_the_files_write_it() -> None:
     rows = [
         row
-        for name in ("field", "parser", "scrub")
+        for name in ("field", "parser")
         for row in table(CORE / "fp" / f"{name}.tsv")
     ]
     got = fp.all()

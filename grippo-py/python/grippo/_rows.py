@@ -13,9 +13,14 @@ plain tuple it holds. `Diag` and `Stats` are the rows of `grippo.expr`, and
 `PrometheusSample` is the row of `grippo.format.PrometheusReader.sample`.
 """
 
-from typing import NamedTuple
+from typing import NamedTuple, TypeAlias
 
 from grippo._paths import Found
+
+# What a format writes for a field: `None` is a JSON null that `nulls` keeps.
+_FieldValue: TypeAlias = (  # noqa: PYI047 - `format` and `syslog` read it
+    str | bytes | int | float | bool | None | list[object] | dict[str, object]
+)
 
 
 class Count(NamedTuple):

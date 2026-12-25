@@ -184,7 +184,8 @@ fn value_of<'a>(value: &'a Bound<'_, PyAny>) -> PyResult<Value<'a>> {
         if let Ok(n) = value.extract::<u64>() {
             return Ok(Value::UInt(n));
         }
-        // Past 64 bits an `int` reads as its digits do.
+        // Past 64 bits an `int` reads as its digits do, and past Python's digit limit it's
+        // `out_of_range`.
         return int_digits(value)
             .map(|digits| Value::Str(Cow::Owned(digits)))
             .map_err(|_| convert_error(RustError::OutOfRange));

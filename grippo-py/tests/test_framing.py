@@ -480,6 +480,18 @@ def test_a_read_that_gives_none_has_nothing_yet(
     assert list(it) == ["b\u00e9".encode()]
 
 
+@pytest.mark.parametrize("error", [OSError, InterruptedError])
+def test_a_decoded_source_that_fails_twice_never_ends(error: type[OSError]) -> None:
+    le = "utf-16-le"
+    steps = Steps("a\nb".encode(le), error, error, "c\n".encode(le))
+    it = frames(steps, encoding="utf16le")  # type: ignore[arg-type]
+    assert next(it) == b"a"
+    for _ in range(2):
+        with pytest.raises(error):
+            next(it)
+    assert list(it) == [b"bc"]
+
+
 def test_a_decoded_source_gives_bytes() -> None:
     it = frames(io.StringIO("A\n"), encoding="utf16le")
     with pytest.raises(TypeError, match="with an encoding gives bytes, not str"):

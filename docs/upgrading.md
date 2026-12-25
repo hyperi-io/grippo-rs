@@ -81,8 +81,11 @@ Python raises in these:
 - `json.repeated_key('{"x":tru}')` raises `ValueError`. It gave `None`.
 - `parse_many`, `write_frames` and `Formats.register(detect=...)` given one `str`, and `Signature` given a literal as a list of ints.
 - A path set given a JSON pointer whose number is past an index, `/99999999999999999999`, raises `ValueError`.
-- `time.Zone` given a `timezone` with part of a second in its offset raises `ValueError`.
+- `time.Zone`, and any `zone=`, given a `timezone` with part of a second in its offset raises `ValueError`.
+- `framing.frames` with `encoding="bom"` over a text-mode source raises `TypeError`.
 - `format.CsvReader.feed` past 1 KiB of column names for each byte of the stream raises `ParseError`, however the stream is split.
+
+To a type checker, `format.parse` and `format.syslog.parse` return `dict[str, _FieldValue] | None`, narrower than `dict[str, object] | None`.
 
 ## 0.5.11: values scrub leaves
 
@@ -177,7 +180,7 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 | `{"m" : "to\tbob@example.com"}` as text | the address, not the `t` of `\t` |
 | `<a><password>hunter2</b>` as XML | all of it, as `<redacted>` |
 | JSON that doesn't parse | all of it, one mask |
-| two keys `scrub_value` masks alike | an object, its names told apart, where 0.5.10 gave one string |
+| two keys `scrub_value` masks alike | every name and value, the names numbered, where 0.5.10 gave one string |
 | `run --password "abc"hunter2 now` | to the line's end |
 | `sh -c 'tool --password 'hunter2' -x'` | to the line's end |
 | `'Authorization: Basic 'hunter2''` | to the line's end |
@@ -333,14 +336,17 @@ Dates:
 
 - `is_match` and `StrMatcherSet` on a `str` match whole characters, so `(?-u:\xC3)` finds nothing inside a two-byte letter.
 - An `int` or `float` subclass is read by its value, whatever it prints: `scrub_fields` gives 1.5 for `numpy.float64(1.5)`, where it gave the text `np.float64(1.5)`.
-- `scrub_value` writes a key that is a number by its value: with `class Code(int, Enum): OK = 7`, `{Code.OK: 1}` gives `{"7": 1}`, where it gave `{"Code.OK": 1}`. A value still masks where what the key prints names a credential.
+- `scrub_value` writes a key that is a number by its value: with `class Code(int, Enum): OK = 7`, `{Code.OK: 1}` gives `{"7": 1}`, where it gave `{"Code.OK": 1}`. A value still masks where what the key prints names a credential. A dict holding that key and `"7"` both comes back as `"<duplicate keys>"`.
+- `scrub_value` counts each `(name, value)` pair in a list against `max_nodes`, so a list of 40,000 credential pairs is elided, where every pair was read.
+- `scrub_fields` masks the name of a `None` field where the name holds a secret.
+- `TimeReader.read(zone=Zone(...))` reads the zone that `Zone` holds, so an `aliases` entry for its name no longer applies.
 - `framing.frames` raises `BlockingIOError` for a `read()` that gives `None`, and the next call reads again. It raised `TypeError`, and a second one ended a stream with an `encoding`.
 - A parsed field that is a list or a dict keeps the first of two equal keys, as a filter reads it: `[{"z":1,"z":3}]` gives `[{"z": 1}]`, where it gave 3.
 - A CEL filter on a dict reads the fields it names and no other, so a huge int or deep list elsewhere doesn't raise ([records and errors](python-cel.md#records-and-errors)).
 - A grok `:int` value is a sign and ASCII digits, so `1_2` and ` 12 ` stay text.
-- An epoch `int` past 64 bits keeps its last digits. `to_float` gives the nearest `float`, and `to_bool` and `to_ip` fail with `not_boolean` and `not_ip`.
+- An epoch `int` past 64 bits keeps its last digits. `to_float` gives the nearest `float`, and `to_bool` and `to_ip` fail with `not_boolean` and `not_ip`. An int past Python's digit limit still fails with `out_of_range`.
 - A `datetime` offset with part of a second is read whole, and `TimeReader.read` takes a `Zone` with a POSIX rule.
-- `IpSet` and `IpNetwork` read an `ipaddress` object by its bytes, so a scope id works.
+- `IpSet` and `IpNetwork` read an `ipaddress` object by its bytes, so a scope id works and an `ip_interface` is read as its address. `IpSet(["10.1.2.0/24"])` contains `ip_interface("10.1.2.3/8")`, which raised `ValueError`.
 - `LiteralRowSet.matching_values` compares `nan` and the infinities as `matching` does.
 - `strip_html` and `percent.decode` give U+FFFD for a lone surrogate in text they leave otherwise unchanged.
 

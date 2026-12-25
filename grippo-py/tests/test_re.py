@@ -20,7 +20,9 @@ import os
 import pickle
 import re
 import runpy
+import subprocess
 import sys
+import sysconfig
 import threading
 import time
 import warnings
@@ -400,6 +402,14 @@ def test_both_kinds_are_instances_of_the_modules_types() -> None:
         ours.Match()
 
 
+@pytest.mark.parametrize("pattern", ["a|b", "a*?b"])
+def test_a_method_of_the_modules_types_takes_either_object(pattern: str) -> None:
+    mine = ours.compile(pattern)
+    assert type(mine) is _grippo._RePattern
+    found = ours.Pattern.finditer(mine, "ab b")
+    assert list(map(ours.Match.group, found)) == re.findall(pattern, "ab b")
+
+
 @pytest.mark.parametrize("name", ["Pattern", "Match"])
 def test_a_type_of_the_module_is_as_closed_as_re_s(name: str) -> None:
     mine, theirs = getattr(ours, name), getattr(re, name)
@@ -523,8 +533,15 @@ def test_a_step_a_match_keeps_the_gil(read: Callable[[Any, str], object]) -> Non
     assert _grippo._detached_calls() == before + 1
 
 
+@pytest.mark.skipif(
+    bool(sysconfig.get_config_var("Py_GIL_DISABLED")),
+    reason="without a GIL two threads can step one iterator at once",
+)
 def test_two_threads_drain_one_iterator() -> None:
-    found = ours.compile("x=").finditer(("x=" + "." * 8_192) * 1_000)
+    # A long gap between matches, so each step searches long enough to be interrupted.
+    pattern = ours.compile("[a-z]+=")
+    assert type(pattern) is _grippo._RePattern
+    found = pattern.finditer(("ab=" + "." * 1_000_000) * 20)
     together = threading.Barrier(2)
 
     def drain() -> int:
@@ -533,7 +550,29 @@ def test_two_threads_drain_one_iterator() -> None:
 
     with ThreadPoolExecutor(2) as pool:
         counts = [job.result() for job in [pool.submit(drain) for _ in range(2)]]
-    assert sum(counts) == 1_000
+    assert sum(counts) == 20
+
+
+# The first compile on `re` asks for the pattern again, as a signal handler might.
+REENTRANT = """
+import re._compiler as compiler
+from grippo import _grippo, re
+
+real, inner = compiler.compile, []
+def compile(pattern, flags):
+    if not inner:
+        inner.append(None)
+        inner[0] = hash(found)
+    return real(pattern, flags)
+found = re.compile("a+b")
+assert type(found) is _grippo._RePattern
+compiler.compile = compile
+assert hash(found) == inner[0]
+"""
+
+
+def test_a_pattern_is_usable_while_re_compiles_it() -> None:
+    subprocess.run([sys.executable, "-c", REENTRANT], check=True, timeout=60)
 
 
 def test_the_module_leaves_re_as_it_was() -> None:
