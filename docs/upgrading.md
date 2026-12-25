@@ -193,6 +193,9 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 | `invalid header field value "abc123def" for key X` | `abc123def` |
 | `invalid HTTP header value "abc123def" for header "X"` | `abc123def` |
 | `{"m" : "to\tbob@example.com"}` as text | the address, not the `t` of `\t` |
+| `{"m":"Bob \u003cbob@example.com\u003e"}` as text, as Go writes `<` | the address alone, where 0.5.10 left `\[EMAIL_REDACTED]`, which isn't JSON |
+| `bob\u002Btag@example.com`, `ren\u00e9@example.com` in JSON as text | the address with its `\u002B`, or with its last letter's `\u00e9` |
+| `{"m":"\u003c4111 1111 1111 1111\u003e"}` as text, or an IBAN or a phone number there | the number |
 | `<a><password>hunter2</b>` as XML | all of it, as `<redacted>` |
 | JSON that doesn't parse | all of it, one mask |
 | two keys `scrub_value` masks alike | every name and value in an object, the names numbered and each mask counted, where 0.5.10 gave one string and counted one |

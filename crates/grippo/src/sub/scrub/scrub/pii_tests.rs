@@ -960,7 +960,7 @@ fn email_candidates_by_regex(body: &Regex, text: &str, on: &mut impl FnMut(Range
                 .range(start..)
                 .anchored(Anchored::Yes);
             if let Some(m) = body.find(input) {
-                on(m.range());
+                on(whole_code(text, start)..m.end());
                 at = m.end();
                 continue;
             }
@@ -998,6 +998,10 @@ const EMAIL_ALPHABET: &[&str] = &[
     "2B",
     "7",
     "@timestamp",
+    r"\u003c",
+    r"\u00e9",
+    r"\u002B",
+    r"\",
 ];
 
 proptest::proptest! {

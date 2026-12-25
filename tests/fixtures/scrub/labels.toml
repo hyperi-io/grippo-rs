@@ -949,6 +949,7 @@ file = "content/en/examples/secret/basicauth-secret.yaml"
 line = 8
 sha256 = "b23ac29032f40306"
 secrets = ["t0p-Secret"]
+keep = ["# required field for"]
 
 [[row]]
 promise = 3
@@ -958,6 +959,7 @@ file = "content/en/examples/secret/bootstrap-token-secret-base64.yaml"
 line = 11
 sha256 = "64bcacfcd4d70cf2"
 secrets = ["a3E0Z2lodnN6emduMXAwcg=="]
+keep = ["token-secret:"]
 
 [[row]]
 promise = 3
@@ -967,6 +969,7 @@ file = "docs/user.md"
 line = 6
 sha256 = "36de4476b44bdee5"
 secrets = ["c2VjcmV0"]
+keep = ["password1:"]
 
 [[row]]
 promise = 3
@@ -1050,6 +1053,7 @@ file = "tests/fixtures/generic/ini-iptelserver.ini"
 line = 31
 sha256 = "2c729d9248c76116"
 secrets = ["Avaya"]
+keep = ["SUPassword="]
 
 [[row]]
 promise = 3
@@ -1059,6 +1063,7 @@ file = "tests/fixtures/generic/ini-iptelserver.ini"
 line = 110
 sha256 = "842ce88da615a013"
 secrets = ["jerry"]
+keep = ["CustomFTPPwd="]
 
 [[row]]
 promise = 3
@@ -1268,6 +1273,7 @@ swap = [
     { from = "SUPassword=Avaya", to = 'SUPassword="Egret no close' },
 ]
 secrets = ["Egret no close"]
+keep = ["SUPassword="]
 
 [[row]]
 promise = 3
@@ -1431,6 +1437,7 @@ file = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/test
 line = 104
 sha256 = "72145baaf0ae0b31"
 secrets = ["RANDOMSIG"]
+keep = ["&sktid=abcdef12-3456-7890-abcd-ef1234567890"]
 
 [[row]]
 promise = 4
@@ -1460,6 +1467,7 @@ file = "tests/fixtures/generic/http_headers--google-com.out"
 line = 25
 sha256 = "168a1cbfd706878a"
 secrets = ["Ae3NU9OU79owVo5-35hp-3J9oKndh-rfsAa-zY1qEjSYgasatkOvi9Cc_P8"]
+keep = ["Set-Cookie:"]
 
 [[row]]
 promise = 4
@@ -1469,6 +1477,7 @@ file = "tests/fixtures/generic/curl_head--ILvs-example-com.out"
 line = 63
 sha256 = "fcf0ffbd33e5e468"
 secrets = ["Ae3NU9Oy-3rzqylRQBgIaeX68Gx3KlkSE8tsoeXZ7xlP6SZ91VmyvVn4vw"]
+keep = ["Set-Cookie:"]
 
 [[row]]
 promise = 4

@@ -109,6 +109,17 @@ name = "values"
 parent = "metadata"
 credential = false
 
+# A parent's name is read as written, its escapes with it.
+[[parent_cases]]
+name = "key"
+parent = "client%5Fauth"
+credential = false
+
+[[parent_cases]]
+name = "key"
+parent = 'tl\x73'
+credential = false
+
 # A name that ends only in a short term's plural can be a count: it keeps a
 # number and masks anything else. Strings here are the value as written.
 [[value_cases]]
