@@ -2046,7 +2046,8 @@ fn an_open_first_try_loses_the_line_to_a_later_plan() {
 
 /// Oniguruma's `x*+`, `x++` and `x?+` never give a character back, in a
 /// definition too, `x{1,2}+` repeats the counted `x` and `x{2}?` is an option.
-/// C Oniguruma 6.9.10 in its Ruby syntax gives each answer.
+/// C Oniguruma 6.9.10 in its Ruby syntax gives each answer, but for `\pL`,
+/// which it reads as a plain `p`.
 #[cfg(feature = "backtracking")]
 #[test]
 fn oniguruma_possessive_repeats_read_as_c_oniguruma_reads_them() {
@@ -5642,6 +5643,19 @@ fn an_equals_sign_in_a_suffix_does_not_start_an_inline_definition() {
     assert_eq!(parse(&g, "123-="), text(&[("n", "123")]));
     let g = grok(&["^%{:ts:date(%Y=%m)}$"]);
     assert!(parse(&g, "2026=12").is_some());
+}
+
+/// In a class `\k` is the letter alone, so what follows it can close the class.
+#[cfg(feature = "backtracking")]
+#[test]
+fn a_named_escape_in_a_class_is_its_letter_alone() {
+    let g = Grok::builder("grok:class")
+        .backtracking_pattern(r"^[\k<a]>\d(?=\z)$")
+        .dialect(Dialect::Oniguruma)
+        .build()
+        .unwrap();
+    assert!(parse(&g, "k>5").is_some());
+    assert_eq!(parse(&g, "k>0-9"), None);
 }
 
 /// A `%{` inside a class, or after a backslash, is text and starts no inline

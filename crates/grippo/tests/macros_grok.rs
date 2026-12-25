@@ -190,6 +190,15 @@ fn compiled_patterns_give_the_regex_fields() {
     }
 }
 
+/// A `\b` between a blank and a word always holds, so the code leaves it out.
+#[test]
+fn a_boundary_after_a_blank_compiles() {
+    let parser = grippo_macros::grok!("^x %{VPC_FLOW_V2}$");
+    let line = b"x 2 123 eni 10.0.0.1 10.0.0.2 1 2 6 3 4 5 6 ACCEPT OK";
+    assert_eq!(parser.steps(line), Steps::Matched);
+    assert_eq!(by_code(parser, line), by_regex("^x %{VPC_FLOW_V2}$", line));
+}
+
 /// A stock `WORD`, `HOSTNAME` or `IPV6` scan asked right after a byte that
 /// isn't UTF-8 matches where its regex doesn't. Compiled code that reaches one
 /// there leaves the line to the regex.

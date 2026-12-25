@@ -27,7 +27,7 @@ const SPACE: &str = r"[ \t\n\x0C\r]";
 /// their ranges, a month to 1-12, so `99/99` doesn't match `%m/%d`.
 ///
 /// A blank jiff would skip before a number matches only where the format has
-/// one, and a `%s` has 11 digits at most after any leading zeros.
+/// one, and a `%s` has 11 digits at most.
 ///
 /// # Errors
 ///

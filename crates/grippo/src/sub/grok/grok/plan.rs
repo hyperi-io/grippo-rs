@@ -2126,17 +2126,29 @@ impl Plan {
             return Err("a pattern that doesn't start with ^");
         }
         // At the start a `\b` holds wherever a word byte follows it.
-        let word = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
         let steps = match self.steps.as_slice() {
             [Step::Look(Look::Word), rest @ ..]
-                if matches!(rest.iter().find(|s| !matches!(s, Step::Open(_))),
-                    Some(Step::Literal(l)) if l.first().is_some_and(word)) =>
+                if word_byte(rest.iter(), <[u8]>::first) == Some(true) =>
             {
                 rest
             }
             all => all,
         };
         convert(steps, None)
+    }
+}
+
+/// Whether the byte `end` takes from the first literal of `steps` is a word
+/// byte, `None` where a literal doesn't come next or the byte isn't ASCII.
+fn word_byte<'a>(
+    mut steps: impl Iterator<Item = &'a Step>,
+    end: fn(&[u8]) -> Option<&u8>,
+) -> Option<bool> {
+    match steps.find(|s| !matches!(s, Step::Open(_) | Step::Close(_))) {
+        Some(Step::Literal(l)) => end(l)
+            .filter(|b| b.is_ascii())
+            .map(|&b| b.is_ascii_alphanumeric() || b == b'_'),
+        _ => None,
     }
 }
 
@@ -2148,6 +2160,14 @@ fn convert(steps: &[Step], after: Option<&Step>) -> Result<Vec<super::spec::Op>,
     let mut ops = Vec::with_capacity(steps.len());
     let mut k = 0;
     while k < steps.len() {
+        // A `\b` between a non-word byte and a word byte always holds.
+        if matches!(steps[k], Step::Look(Look::Word))
+            && word_byte(steps[..k].iter().rev(), <[u8]>::last) == Some(false)
+            && word_byte(steps[k + 1..].iter(), <[u8]>::first) == Some(true)
+        {
+            k += 1;
+            continue;
+        }
         let (capture, step, width) = match (&steps[k], steps.get(k + 2)) {
             (Step::Open(c), Some(Step::Close(d))) if c == d => (Some(*c), &steps[k + 1], 3),
             // A group of several steps writes where it opened and closed.
