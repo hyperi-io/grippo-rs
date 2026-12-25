@@ -1354,6 +1354,69 @@ fn a_pretty_printed_credential_value_masks_whole_however_long() {
     }
 }
 
+/// A list whose first line ends in `,`, `[` or `{` masks whole however long, and to the end of a
+/// text cut inside it. In any other layout, a cut that keeps 4,096 bytes more shows no item the
+/// whole text masks.
+#[test]
+fn a_list_over_many_lines_masks_whole_and_cut_anywhere() {
+    let mut wrong = Vec::new();
+    for (open, between, goes_on) in [
+        ("secrets: [\n ", ",\n ", true),
+        ("secrets: [", ",\n ", true),
+        ("secrets = [", ",\n ", true),
+        ("secrets: [", ",\r\n ", true),
+        ("secrets: [", ", \n ", true),
+        ("secrets: [", ",\n\n ", true),
+        ("secrets: [", ", \"b\", \"c\",\n ", true),
+        ("secrets: {\"k\": ", ",\n \"k\": ", true),
+        ("secrets: {\"k\": {\n", ",\n \"k\": ", true),
+        ("secrets: [[", ",\n 1],\n [", true),
+        ("secrets: [", ", # old\n ", false),
+        ("secrets: [", "\n , ", false),
+        ("secrets: [", ",\n2026-12-25 INFO ", false),
+    ] {
+        for n in [90, 300, 1200] {
+            let items: Vec<String> = (0..n).map(|i| format!("\"quietmeadow{i}x\"")).collect();
+            let close = match open {
+                "secrets: [[" => "]]",
+                "secrets: {\"k\": " => "}",
+                "secrets: {\"k\": {\n" => "}}",
+                _ => "]",
+            };
+            let list = format!("{open}{}{close}", items.join(between));
+            let text = format!("lorem ipsum {list}\nuser=bob ok");
+            let whole = masked(&text);
+            if goes_on
+                && !(whole.starts_with("lorem ipsum secret")
+                    && whole.ends_with("[REDACTED]\nuser=bob ok")
+                    && !whole.contains("quiet"))
+            {
+                wrong.push(format!("{open:?} {between:?} {n}: {whole:.200}"));
+            }
+            for part in 0..=40 {
+                let at = 12 + list.len() * part / 40;
+                let kept = if goes_on {
+                    at
+                } else {
+                    text.len().min(at + 4096)
+                };
+                let cut = masked(&text[..kept]);
+                let shown = |i: usize| {
+                    let item = items[i].as_str();
+                    text[..at].contains(item) && cut.contains(item) && !whole.contains(item)
+                };
+                if (0..n).any(shown) || masked(&cut) != cut || masked(&whole) != whole {
+                    wrong.push(format!("{open:?} {between:?} {n} cut at {at}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // A stray bracket masks its own line alone.
+    let text = "password=[x\nhello, world,\nuser=bob";
+    assert_eq!(masked(text), "password=[REDACTED]\nhello, world,\nuser=bob");
+}
+
 /// A `,` or `;` ends a value before the next pair's key in every spelling
 /// the pair reader takes: any script, quoted, past a gap, after colour
 /// codes, and before any separator.

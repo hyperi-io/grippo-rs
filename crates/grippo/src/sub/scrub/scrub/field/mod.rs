@@ -3734,17 +3734,16 @@ impl<'a> Values<'a> {
     /// before it, opens a string, and the value may span lines, as a
     /// pretty-printed list does. A value that doesn't close runs to the close
     /// of the string holding it, else to the end of its line. Outside a string,
-    /// a `[` or `{` ending its line opens a pretty-printed value, read with no
-    /// limit, and one that doesn't close runs to the end of the text. `None`
-    /// when no `[` or `{` opens the value.
+    /// a value whose first line ends in `,`, `[` or `{` is read with no limit,
+    /// and one that doesn't close runs to the end of the text. `None` when no
+    /// `[` or `{` opens the value.
     fn container(&mut self, from: usize, enclosed: Enclosed) -> Option<usize> {
         let bytes = self.text.as_bytes();
         if !matches!(bytes.get(from), Some(b'[' | b'{')) {
             return None;
         }
-        let rest = &bytes[from + 1..];
-        let blank = rest.iter().position(|&b| b != b' ' && b != b'\t');
-        let spread = !enclosed.quoted() && blank.is_some_and(|i| matches!(rest[i], b'\n' | b'\r'));
+        let first = bytes[from..self.line(from)].trim_ascii_end();
+        let spread = !enclosed.quoted() && matches!(first, [.., b',' | b'[' | b'{']);
         let limit = if spread {
             bytes.len()
         } else {
