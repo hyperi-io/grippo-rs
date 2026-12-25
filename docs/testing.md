@@ -43,6 +43,20 @@ Read the file in the repo itself, not the badge on the GitHub page, which often 
 
 Every committed source's licence text goes under `LICENSES/<project>-<licence>.txt`, as `gitleaks-MIT.txt` does, and the row's `licence_file` names it. That file and the row's name, URL and `changes` are the attribution. NOTICE gets a line only where the licence demands one: an Apache-2.0 project whose own NOTICE file has notices that cover what we take. That row says `needs_notice = true` and holds the notices in `notice`, and the licence test checks NOTICE carries them. NOTICE itself is the owner's to edit.
 
+## Sizing up a log
+
+A big log isn't always a varied one. [LogReducer](https://github.com/hyperi-io/logreducer), our open source log sampler, keeps a couple of examples of each pattern it finds:
+
+```sh
+uvx --python 3.14 logreducer auth.log --stats --max-patterns 20000 -o reduced.txt
+```
+
+It cut SecRepo's `auth.log` from 86,839 lines to 3,847. Leave `--max-patterns` out and it stops at 500 patterns.
+
+- Pattern tests can run on the reduced lines.
+- Benches run on the full log, because its repeats and order change the time.
+- Commit the full file or the part its row's `keep` names, so `--check` can rebuild it.
+
 ## Adding a source
 
 Find it first. Other parser projects' test fixtures and published sample sets are the usual places. The manifest's rows show what's worked. Read its licence as [Reading the licence](#reading-the-licence) says, then add the row.
