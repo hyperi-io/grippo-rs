@@ -165,9 +165,6 @@ fn rendered(kind: &str) -> String {
     if !reasoned.is_empty() {
         parts.push(reasoned_table(kind, &reasoned));
     }
-    if parts.is_empty() {
-        return format!("No {kind} check has an estimate.\n");
-    }
     parts.join("\n")
 }
 
@@ -271,7 +268,6 @@ fn blocks() -> Vec<(&'static str, String)> {
         ("parser", rendered("parser")),
         ("auto", rendered("auto")),
         ("confusion", confusion()),
-        ("scrub", rendered("scrub")),
         ("corpora", corpora()),
     ]
 }
@@ -350,9 +346,6 @@ fn every_published_row_has_its_recount() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/sub/core/fp");
     for ((file, _), text) in KINDS.iter().zip(FILES) {
         let names: Vec<&str> = cells(text).filter_map(|r| r.first().copied()).collect();
-        if names.is_empty() {
-            continue;
-        }
         let sidecar = file.replace(".tsv", ".counts.tsv");
         let counts = std::fs::read_to_string(dir.join(&sidecar)).unwrap_or_else(|e| {
             panic!("{file} publishes rows with no recount beside it, {sidecar}: {e}")

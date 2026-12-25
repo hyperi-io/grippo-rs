@@ -2674,7 +2674,7 @@ def fp_of_in(kind: str, name: str) -> FpEstimate | None:
     """Return the estimate of the check `name` of the kind `kind`."""
 
 def fp_all() -> list[tuple[str, FpEstimate]]:
-    """Return every check with its estimate: fields, then parsers, then scrub rules."""
+    """Return every check with its estimate: fields, then parsers."""
 
 def fp_definition_hash(text: str) -> int:
     """Return the hash a table row keeps of the definition it was counted on."""

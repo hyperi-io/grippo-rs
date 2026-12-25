@@ -231,12 +231,6 @@ A pair that isn't listed is 0 in both columns, rounded. No pair of `gelf` or `le
 </details>
 <!-- fp:confusion:end -->
 
-### Scrub rules
-
-<!-- fp:scrub:begin -->
-No scrub check has an estimate.
-<!-- fp:scrub:end -->
-
 ### Corpora
 
 The data each count ran on, by id and record count.
