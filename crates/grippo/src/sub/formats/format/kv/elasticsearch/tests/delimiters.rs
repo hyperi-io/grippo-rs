@@ -627,11 +627,7 @@ fn a_match_that_reads_to_the_end_each_time_fails_the_line_with_a_limit() {
                 let _ = parser.parse(line.as_bytes(), &mut out);
             }) {
                 Ok(n) => counts.push(n),
-                Err(why) => {
-                    let required = std::env::var_os("GRIPPO_REQUIRE_PMU").is_some();
-                    assert!(!required, "{pattern}: no instruction count, {why}");
-                    eprintln!("{pattern}: SKIPPED, no instruction count, {why}");
-                }
+                Err(why) => grippo_testkit::instructions::not_counted(pattern, &why),
             }
         }
         // The charge is what a search says it reads, so the instructions hold it to that.

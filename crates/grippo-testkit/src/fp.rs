@@ -147,30 +147,6 @@ fn id_of(tiers: &str, files: &[(String, Vec<u8>)]) -> String {
     format!("{tiers}@{}", hex(&all.finalize()))
 }
 
-/// Whether the cache holds the whole local tier.
-///
-/// A cache filled before the manifest last grew holds part of it. That counts as none,
-/// and one line on stderr says how to fetch the rest.
-pub fn local_tier_present() -> bool {
-    let (held, all) = local_files();
-    if held > 0 && held < all {
-        eprintln!(
-            "corpus: {held} of {all} local files are here, so none is counted, run scripts/corpus_fetch.py"
-        );
-    }
-    held == all
-}
-
-/// How many of the local tier's files the cache holds, and how many it has.
-fn local_files() -> (usize, usize) {
-    let local: Vec<bool> = MANIFEST
-        .iter()
-        .filter(|s| s.mode == Mode::Local)
-        .flat_map(|s| s.files.iter().map(move |f| corpus::load(s, f).is_some()))
-        .collect();
-    (local.iter().filter(|&&h| h).count(), local.len())
-}
-
 /// Today's UTC date as the table writes it, or `GRIPPO_FP_DATE` when set.
 pub fn today() -> String {
     std::env::var("GRIPPO_FP_DATE").unwrap_or_else(|_| {
@@ -1876,74 +1852,22 @@ mod tests {
         }
     }
 
-    /// Each tier here, recounted: its id, its records and its note. The local
-    /// tier shows only where the cache holds all of it.
-    fn corpus_rows() -> Vec<(String, usize, &'static str)> {
-        let (mut committed, mut local) = (0usize, 0usize);
-        for s in MANIFEST.iter() {
+    /// The corpus list a recount of the committed tier gives.
+    fn corpus_list() -> String {
+        let mut records = 0;
+        for s in MANIFEST.iter().filter(|s| s.mode == Mode::Committed) {
             for f in &s.files {
-                if let Some(bytes) = corpus::load(s, f) {
-                    let n = match f.unit {
-                        Unit::Line => corpus::lines(&bytes)
-                            .filter(|(at, line)| !is_header(f, *at, line))
-                            .count(),
-                        Unit::File => 1,
-                    };
-                    match s.mode {
-                        Mode::Committed => committed += n,
-                        Mode::Local => local += n,
-                    }
-                }
+                let bytes = corpus::load(s, f).expect("a committed file");
+                records += match f.unit {
+                    Unit::Line => corpus::lines(&bytes)
+                        .filter(|(at, line)| !is_header(f, *at, line))
+                        .count(),
+                    Unit::File => 1,
+                };
             }
         }
-        let mut rows = vec![(
-            corpus_id(CorpusSet::Committed),
-            committed,
-            "the committed tier",
-        )];
-        let (held, all) = local_files();
-        if local > 0 && held == all {
-            rows.push((
-                corpus_id(CorpusSet::WithLocal),
-                committed + local,
-                "the committed and local tiers",
-            ));
-        }
-        rows
-    }
-
-    /// The corpus list a recount gives, against the one `held`: the committed
-    /// tier recounted, and the local tier only while a table names its id,
-    /// recounted where the cache holds it and kept as held where it doesn't.
-    /// Rows sort by id.
-    fn corpus_list(held: &str) -> String {
-        let named: Vec<String> = ["field.tsv", "parser.tsv"]
-            .iter()
-            .filter_map(|t| std::fs::read_to_string(table_path(t)).ok())
-            .flat_map(|t| {
-                t.lines()
-                    .skip(1)
-                    .filter_map(|l| l.split('\t').nth(6).map(str::to_owned))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        let mut rows: BTreeMap<String, String> = corpus_rows()
-            .into_iter()
-            .filter(|(id, ..)| id.starts_with("t1@") || named.contains(id))
-            .map(|(id, records, note)| (id.clone(), format!("{id}\t{records}\t{note}")))
-            .collect();
-        for line in held.lines().skip(1) {
-            let id = line.split('\t').next().unwrap_or("");
-            if !rows.contains_key(id) && named.iter().any(|n| n == id) {
-                rows.insert(id.to_owned(), line.to_owned());
-            }
-        }
-        let mut text = String::from("corpus\trecords\tnote\n");
-        for line in rows.values() {
-            text.push_str(line);
-            text.push('\n');
-        }
-        text
+        let id = corpus_id(CorpusSet::Committed);
+        format!("corpus\trecords\tnote\n{id}\t{records}\tthe committed tier\n")
     }
 
     /// The corpus list the docs print is what a recount of the corpus gives.
@@ -1952,7 +1876,7 @@ mod tests {
         let held = std::fs::read_to_string(table_path("corpora.tsv")).expect("corpora.tsv");
         assert_eq!(
             held,
-            corpus_list(&held),
+            corpus_list(),
             "corpora.tsv isn't what its recount gives: count it again with GRIPPO_FP_OUT"
         );
     }
@@ -1962,7 +1886,7 @@ mod tests {
     #[ignore = "a count run: GRIPPO_FP_OUT=corpora.tsv writes crates/grippo/src/sub/core/fp/corpora.tsv"]
     fn by_hand_count_the_corpus() {
         let path = table_path("corpora.tsv");
-        let text = corpus_list(&std::fs::read_to_string(&path).unwrap_or_default());
+        let text = corpus_list();
         println!("corpora.tsv:\n{text}");
         if std::env::var("GRIPPO_FP_OUT")
             .is_ok_and(|v| v.split(',').any(|f| f == "corpora.tsv" || f == "all"))
@@ -1982,8 +1906,8 @@ mod tests {
     fn a_corpus_id_names_its_tiers() {
         let id = corpus_id(CorpusSet::Committed);
         assert!(id.starts_with("t1@") && id.len() == 3 + 64, "{id}");
-        let (held, all) = local_files();
-        if held == all {
+        let here = |s: &corpus::Source| s.files.iter().all(|f| corpus::load(s, f).is_some());
+        if MANIFEST.iter().all(here) {
             assert!(corpus_id(CorpusSet::WithLocal).starts_with("t1+t2@"));
         }
     }

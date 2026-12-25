@@ -619,7 +619,6 @@ fn each_type_reads_as_the_regex_crates() {
     }
 }
 
-/// A set the regex crate 1.13.2 panics on, for a text its lazy DFA gives up on.
 #[test]
 fn a_set_of_no_patterns_reads_as_the_regex_crates() {
     let theirs = regex::RegexSet::empty();
@@ -640,6 +639,7 @@ fn a_planned_pattern_has_a_cost() {
     );
 }
 
+/// A set the regex crate 1.13.2 panics on, for a text its lazy DFA gives up on.
 #[test]
 fn a_set_with_an_empty_match_answers_on_any_text() {
     let set = ours::RegexSet::new(["^a", r"^\b"]).unwrap();
