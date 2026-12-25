@@ -21,9 +21,11 @@ import pickle
 import re
 import runpy
 import sys
+import threading
 import time
 import warnings
 from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -502,6 +504,36 @@ def test_the_template_functions_of_python_3_11_work() -> None:
         m = pattern.search("ab")
         assert module._subx(pattern, r"\1!")(m) == "ab!"
         assert module._expand(pattern, m, r"\1!") == "ab!"
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda p, text: list(p.finditer(text)),
+        lambda p, text: list(iter(p.scanner(text).search, None)),
+        lambda p, text: p.sub(lambda m: "-", text),
+    ],
+)
+def test_a_step_a_match_keeps_the_gil(read: Callable[[Any, str], object]) -> None:
+    pattern = ours.compile("[a-z]+=")
+    before = _grippo._detached_calls()
+    read(pattern, "ab= " * 5_000)
+    assert _grippo._detached_calls() == before
+    pattern.search("-" * 5_000)
+    assert _grippo._detached_calls() == before + 1
+
+
+def test_two_threads_drain_one_iterator() -> None:
+    found = ours.compile("x=").finditer(("x=" + "." * 8_192) * 1_000)
+    together = threading.Barrier(2)
+
+    def drain() -> int:
+        together.wait()
+        return sum(1 for _ in found)
+
+    with ThreadPoolExecutor(2) as pool:
+        counts = [job.result() for job in [pool.submit(drain) for _ in range(2)]]
+    assert sum(counts) == 1_000
 
 
 def test_the_module_leaves_re_as_it_was() -> None:
