@@ -1001,6 +1001,19 @@ def test_an_address_object_is_its_bytes_and_not_what_it_prints() -> None:
     assert not ip.IpSet(["10.0.0.0/16"]).contains(held)
 
 
+def test_an_address_object_is_asked_for_its_packed_bytes_once() -> None:
+    asked = []
+
+    class Loopback:
+        @property
+        def packed(self) -> bytes:
+            asked.append(1)
+            return bytes(15) + b"\x01"
+
+    assert ip.IpSet(["::1/128"]).contains(Loopback())  # type: ignore[arg-type]
+    assert asked == [1]
+
+
 SET_ROWS = [
     (["private", "8.8.8.0/24"], "mapped", "10.0.0.1", True),
     (["private", "8.8.8.0/24"], "mapped", "8.8.8.8", True),

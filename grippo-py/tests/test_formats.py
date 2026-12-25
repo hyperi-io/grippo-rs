@@ -21,6 +21,7 @@ import struct
 import threading
 from collections.abc import Callable
 from enum import Enum
+from typing import get_type_hints
 
 import grippo
 import pytest
@@ -37,6 +38,7 @@ from grippo import (
     _detached_calls,
 )
 from grippo import format as formats
+from grippo._rows import _FieldValue
 from grippo.framing import FrameError, FrameState, FramingPlan
 
 GOLDEN = json.loads((FIXTURES / "py_formats_parity.json").read_text(encoding="utf-8"))
@@ -1333,3 +1335,8 @@ def test_a_plan_releases_a_held_record_on_flush_and_finish_and_frames_alone_with
             {"chain": "kv", "framing": {"kind": "stream", "max_bytes": 4}}
         ).frame(b"abcdefgh\nok\n")
     assert caught.value.kind == "too_long"
+
+
+@pytest.mark.parametrize("call", [formats.parse, formats.syslog.parse])
+def test_a_parse_call_s_types_resolve(call: Callable[..., object]) -> None:
+    assert get_type_hints(call)["return"] == dict[str, _FieldValue] | None

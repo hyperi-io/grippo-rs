@@ -15,7 +15,7 @@ use grippo::ip::{
     IpSetError as RustSetError,
 };
 use pyo3::exceptions::PyValueError;
-use pyo3::types::{PyAnyMethods, PyModule, PyModuleMethods, PyString};
+use pyo3::types::{PyAnyMethods, PyBytes, PyBytesMethods, PyModule, PyModuleMethods, PyString};
 use pyo3::{Bound, PyAny, PyErr, PyResult, Python, intern, pyclass, pymethods};
 
 use super::{IpNetworkError, IpSetError};
@@ -39,8 +39,12 @@ fn address(value: &Bound<'_, PyAny>) -> PyResult<IpAddr> {
             .parse()
             .map_err(|_| PyValueError::new_err(format!("{text:?} is not an IP address")));
     }
-    if value.hasattr(intern!(value.py(), "packed"))? {
-        return value.extract();
+    if let Some(packed) = value.getattr_opt(intern!(value.py(), "packed"))? {
+        let packed = packed.cast::<PyBytes>()?.as_bytes();
+        let short = <[u8; 4]>::try_from(packed).map(IpAddr::from);
+        if let Ok(address) = short.or_else(|_| <[u8; 16]>::try_from(packed).map(IpAddr::from)) {
+            return Ok(address);
+        }
     }
     let wanted = "an address is a str or an ipaddress address";
     Err(wrong_type(value, wanted))

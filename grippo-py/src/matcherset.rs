@@ -54,7 +54,8 @@ impl StrMatcherSet {
 
     /// The matches in byte offsets, for a `str` those of whole characters.
     ///
-    /// One that splits a character may hide another pattern's, so each pattern then runs alone.
+    /// A match that splits a character may hide one of whole characters that starts inside it,
+    /// so those starts are read from each pattern alone.
     fn all(&self, hay: &Hay<'_>) -> Result<Vec<Hit>, BuildError> {
         let found = self.inner.find_iter(hay.bytes());
         let mut found: Vec<Hit> = found.map(|m| (m.start, m.end, m.index)).collect();
@@ -66,11 +67,32 @@ impl StrMatcherSet {
                 let built = self.patterns.iter().map(|p| builder.build(p));
                 let _ = self.alone.set(built.collect::<Result<_, _>>()?);
             }
-            found.clear();
+            let split = found.extract_if(.., |m| !hay.whole_chars(m.0, m.1));
+            let mut split: Vec<Hit> = split.collect();
+            // Each end becomes the furthest so far, for the search below.
+            let mut furthest = 0;
+            for m in &mut split {
+                furthest = furthest.max(m.1);
+                m.1 = furthest;
+            }
             for (index, one) in self.alone.get().into_iter().flatten().enumerate() {
-                found.extend(one.find_iter_str(s).map(|m| (m.start, m.end, index)));
+                let hidden = one.find_iter_str(s).map(|m| (m.start, m.end, index));
+                found.extend(hidden.filter(|h| {
+                    let before = split.partition_point(|m| m.0 <= h.0);
+                    before > 0 && h.0 < split[before - 1].1
+                }));
             }
             found.sort_by_key(|&(start, _, index)| (start, index));
+            found.dedup();
+            // The matches of one pattern never overlap.
+            let mut ends = vec![0; self.patterns.len()];
+            found.retain(|m| {
+                let free = m.0 >= ends[m.2];
+                if free {
+                    ends[m.2] = m.1;
+                }
+                free
+            });
         }
         Ok(found)
     }
@@ -137,11 +159,16 @@ impl StrMatcherSet {
     /// `True` when any pattern matches anywhere in `text`.
     fn is_match(&self, text: &Bound<'_, PyAny>) -> PyResult<bool> {
         guarded(|| {
-            let units = text.len().ok();
+            // A `str` subclass may report any length.
+            let units = text
+                .cast_exact::<PyString>()
+                .ok()
+                .and_then(|t| t.len().ok());
             with_hay(text, |hay| {
-                // A byte for each unit is `bytes` or ASCII, where no match splits a character.
-                if units == Some(hay.bytes().len()) {
-                    return Ok(self.inner.is_match(hay.bytes()));
+                // No match splits a character of `bytes` or of ASCII, one byte a character.
+                let found = self.inner.is_match(hay.bytes());
+                if !found || matches!(hay, Hay::Bytes(_)) || units == Some(hay.bytes().len()) {
+                    return Ok(found);
                 }
                 Ok(self.first(&hay)?.is_some())
             })?

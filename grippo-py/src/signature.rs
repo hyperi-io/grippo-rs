@@ -12,7 +12,10 @@ use std::borrow::Cow;
 
 use grippo::strmatch::{Signature as RustSignature, SignatureSet as RustSet, Specificity};
 use pyo3::exceptions::PyValueError;
-use pyo3::types::{PyAnyMethods, PyModule, PyModuleMethods};
+use pyo3::types::{
+    PyAnyMethods, PyByteArray, PyByteArrayMethods, PyModule, PyModuleMethods, PyString,
+    PyStringMethods,
+};
 use pyo3::{Bound, Py, PyAny, PyResult, Python, pyclass, pymethods};
 
 use crate::arguments::{each, items_of, named, read_each, text, wrong_type};
@@ -34,6 +37,13 @@ pub fn literals(arg: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<Vec<u8>>> {
     };
     let wanted = "literals is an iterable of str or bytes, not one str";
     read_each(each(arg, wanted)?, |item| {
+        if let Ok(array) = item.cast::<PyByteArray>() {
+            return Ok(array.to_vec());
+        }
+        // Not through `text`, which reads a lone surrogate as U+FFFD, a character never written.
+        if let Ok(word) = item.cast::<PyString>() {
+            return Ok(word.to_str()?.as_bytes().to_vec());
+        }
         let literal = text(&item)?.ok_or_else(|| wrong_type(&item, "a literal is str or bytes"));
         literal.map(Cow::into_owned)
     })

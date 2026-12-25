@@ -19,6 +19,7 @@ import inspect
 import json
 import pickle
 import re
+import subprocess
 import sys
 import threading
 import warnings
@@ -393,6 +394,14 @@ def test_both_kinds_are_instances_of_the_modules_types() -> None:
         ours.Match()
 
 
+@pytest.mark.parametrize("pattern", ["a|b", "a*?b"])
+def test_a_method_of_the_modules_types_takes_either_object(pattern: str) -> None:
+    mine = ours.compile(pattern)
+    assert type(mine) is _grippo._RePattern
+    found = ours.Pattern.finditer(mine, "ab b")
+    assert list(map(ours.Match.group, found)) == re.findall(pattern, "ab b")
+
+
 @pytest.mark.parametrize("name", ["Pattern", "Match"])
 def test_a_type_of_the_module_is_as_closed_as_re_s(name: str) -> None:
     mine, theirs = getattr(ours, name), getattr(re, name)
@@ -529,6 +538,28 @@ def test_two_threads_drain_one_iterator(share: Callable[[Any, str], Any]) -> Non
         counts = [job.result() for job in [pool.submit(drain) for _ in range(2)]]
     faulthandler.cancel_dump_traceback_later()
     assert sum(counts) == 1_000
+
+
+# The first compile on `re` asks for the pattern again, as a signal handler might.
+REENTRANT = """
+import re._compiler as compiler
+from grippo import _grippo, re
+
+real, inner = compiler.compile, []
+def compile(pattern, flags):
+    if not inner:
+        inner.append(None)
+        inner[0] = hash(found)
+    return real(pattern, flags)
+found = re.compile("a+b")
+assert type(found) is _grippo._RePattern
+compiler.compile = compile
+assert hash(found) == inner[0]
+"""
+
+
+def test_a_pattern_is_usable_while_re_compiles_it() -> None:
+    subprocess.run([sys.executable, "-c", REENTRANT], check=True, timeout=60)
 
 
 def test_the_module_leaves_re_as_it_was() -> None:

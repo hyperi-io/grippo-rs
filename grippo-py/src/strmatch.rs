@@ -122,10 +122,16 @@ fn first(m: &RustMatcher, hay: &Hay<'_>) -> Result<Option<Spans>, RustLimit> {
 
 /// The spans of the first `limit` matches in byte offsets, all of them for 0.
 fn each(m: &RustMatcher, hay: &Hay<'_>, limit: usize) -> Result<Vec<Spans>, RustLimit> {
-    if m.group_len() > 1 {
-        return each_at(m, hay, 0, limit);
-    }
     let cap = if limit == 0 { usize::MAX } else { limit };
+    if m.group_len() > 1 {
+        return match hay {
+            // `captures_iter` searches as it's read, and gives no limit error.
+            Hay::Bytes(b) if m.tier() != Tier::Backtracking => {
+                Ok(m.captures_iter(b).take(cap).map(|c| spans_of(&c)).collect())
+            }
+            _ => each_at(m, hay, 0, limit),
+        };
+    }
     Ok(match hay {
         Hay::Str(s) => m.try_find_iter_str(s)?.take(cap).map(whole).collect(),
         Hay::Bytes(b) => m.try_find_iter(b)?.take(cap).map(whole).collect(),

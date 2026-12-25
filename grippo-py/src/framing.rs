@@ -637,7 +637,10 @@ impl BufRead for Source {
                     return Err(wrong_type(&got, "a source with an encoding gives bytes"));
                 }
                 bytes_of(&got).map(Cow::into_owned)
-            })?;
+            })
+            // The core ends a stream at a second error of one kind, but never at this one, and
+            // PyO3 hands the exception back out of it.
+            .map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?;
             self.at = 0;
         }
         Ok(&self.chunk[self.at..])
