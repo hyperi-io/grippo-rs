@@ -102,9 +102,8 @@ def test_splunk_events_are_the_one_line_records_as_logged() -> None:
     assert corpus_fetch.kept(data, row("extract splunk-raw")) == b"one\n"
 
 
-def test_an_asa_message_runs_from_its_tag_to_the_next_unprintable_byte() -> None:
+def test_find_takes_each_match_out_of_binary_data() -> None:
     data = b"\x01Aug 20 fw : %ASA-4-106023: Deny udp\x00\x02%ASA-6-302013: Built\n"
+    keep = r"extract find '%ASA-\d-\d{6}: [\x20-\x7e]+' match Deny spread 9"
 
-    assert corpus_fetch.kept(data, row("extract cisco-asa")) == (
-        b"%ASA-4-106023: Deny udp\n%ASA-6-302013: Built\n"
-    )
+    assert corpus_fetch.kept(data, row(keep)) == b"%ASA-4-106023: Deny udp\n"

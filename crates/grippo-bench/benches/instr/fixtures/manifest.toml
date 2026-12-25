@@ -20651,6 +20651,14 @@ tags = ["real-json"]
 unit = "line"
 keep = "extract splunk-raw spread 4000"
 
+[[source.file]]
+path = "iis.json.gz"
+url = "https://s3.amazonaws.com/botsdataset/botsv1/json-by-sourcetype/botsv1.iis.json.gz"
+sha256 = "b009878a79061cc3bd1f0c1a732659bfbd67ebd78a7df6985658576ee39f4b71"
+tags = ["real-w3c"]
+unit = "line"
+keep = "extract splunk-raw spread 4000"
+
 [[source]]
 id = "flypaper"
 name = "flypaper honeypot sessions"
@@ -20725,7 +20733,7 @@ licence_read = 'README.md, Copyright and License: CC0 Public Domain Dedication'
 needs_notice = false
 mode = "local"
 fetch = "url"
-changes = "Local only. The Cisco ASA messages of the first two index journals, from their %ASA- tag, distinct and taken evenly."
+changes = "Local only. The Cisco ASA, VPC flow, S3 access and load balancer records of the first two index journals, distinct and taken evenly."
 
 [[source.file]]
 path = "cisco-asa-106023"
@@ -20735,7 +20743,7 @@ member = "*/rawdata/journal.gz"
 sha256 = "4b10c89b826af09809410231f26b8d9aaaa8ce89e07a76053c70aa84410dd555"
 tags = ["real-firewall"]
 unit = "line"
-keep = "extract cisco-asa match '^%ASA-\\d-106023' spread 4000"
+keep = '''extract find '%ASA-\d-106023: [\x20-\x7e]+' spread 4000'''
 
 [[source.file]]
 path = "cisco-asa-other"
@@ -20745,4 +20753,34 @@ member = "*/rawdata/journal.gz"
 sha256 = "4b10c89b826af09809410231f26b8d9aaaa8ce89e07a76053c70aa84410dd555"
 tags = ["real-firewall"]
 unit = "line"
-keep = "extract cisco-asa match '^%ASA-\\d-(?!106023)' spread 4000"
+keep = '''extract find '%ASA-\d-(?!106023)\d{6}: [\x20-\x7e]+' spread 4000'''
+
+[[source.file]]
+path = "vpcflow"
+url = "https://botsdataset.s3.amazonaws.com/botsv3/botsv3_data_set.tgz"
+range = "0-102399999"
+member = "*/rawdata/journal.gz"
+sha256 = "4b10c89b826af09809410231f26b8d9aaaa8ce89e07a76053c70aa84410dd555"
+tags = ["real-vpc-flow"]
+unit = "line"
+keep = '''extract find '2 \d{12} eni-[0-9a-f]+(?: \S+){10} (?:OK|NODATA|SKIPDATA)' spread 4000'''
+
+[[source.file]]
+path = "s3-accesslogs"
+url = "https://botsdataset.s3.amazonaws.com/botsv3/botsv3_data_set.tgz"
+range = "0-102399999"
+member = "*/rawdata/journal.gz"
+sha256 = "4b10c89b826af09809410231f26b8d9aaaa8ce89e07a76053c70aa84410dd555"
+tags = ["real-s3"]
+unit = "line"
+keep = '''extract find '[0-9a-f]{64} [\w.-]+ \[[\x20-\x7e]+" -''''
+
+[[source.file]]
+path = "elb-accesslogs"
+url = "https://botsdataset.s3.amazonaws.com/botsv3/botsv3_data_set.tgz"
+range = "0-102399999"
+member = "*/rawdata/journal.gz"
+sha256 = "4b10c89b826af09809410231f26b8d9aaaa8ce89e07a76053c70aa84410dd555"
+tags = ["real-alb"]
+unit = "line"
+keep = '''extract find 'https? \d{4}-\d\d-\d\dT[\d:.]+Z app/[\x20-\x7e]+"''''

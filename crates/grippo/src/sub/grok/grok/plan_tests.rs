@@ -2578,7 +2578,7 @@ fn every_stock_format_agrees_with_the_regex_on_real_lines() {
 }
 
 /// The rules `benches/vs_crates.rs` times, on every fetched line it draws from: grippo
-/// writes what the regex writes. The bench leaves out SotM34's few lines that aren't UTF-8,
+/// writes what the regex writes. The bench leaves out `SotM34`'s few lines that aren't UTF-8,
 /// as the other engines take a `str`, and here they are read as bytes.
 #[test]
 fn the_timed_rules_agree_with_the_regex_on_real_lines() {
@@ -2618,7 +2618,7 @@ fn the_timed_rules_agree_with_the_regex_on_real_lines() {
 
 /// A `.` takes a character, so a message ends at its first byte that isn't UTF-8, and a
 /// pattern that has to reach the line's end refuses the line. The bytes are of the attack on
-/// rpc.statd that SotM34's lines hold.
+/// rpc.statd that `SotM34`'s lines hold.
 #[test]
 fn a_syslog_line_that_is_not_utf8_reads_up_to_its_raw_bytes() {
     let line = b"Nov 27 08:00:01 host01 rpc.statd[1234]: gethostbyname error for \xf7\xff\xbf%8x";

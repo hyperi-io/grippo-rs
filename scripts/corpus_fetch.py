@@ -149,13 +149,6 @@ def ex_splunk_raw(data: bytes) -> list[str]:
     return [raw for raw in raws if "\n" not in raw]
 
 
-def ex_cisco_asa(data: bytes) -> list[str]:
-    """Return each Cisco ASA message in the raw journal of a Splunk index, from its
-    `%ASA-` tag to its first byte that isn't printable."""
-    found = re.findall(rb"%ASA-\d-\d{6}: [\x20-\x7e]+", data)
-    return [message.decode("ascii") for message in found]
-
-
 def ex_rst_json(data: bytes) -> list[str]:
     """Return each indented block of a reStructuredText page that is one JSON
     object or array, written compact on one line."""
@@ -294,7 +287,6 @@ EXTRACT = {
     "lines": ex_lines,
     "log-lines": ex_log_lines,
     "splunk-raw": ex_splunk_raw,
-    "cisco-asa": ex_cisco_asa,
     "rst-json": ex_rst_json,
     "shell-lines": ex_shell_lines,
     "json-array": ex_json_array,
@@ -352,7 +344,8 @@ def kept(data: bytes, row: dict) -> bytes:
     """The bytes a row keeps: all, all drop A-B (lines A to B, from 1),
     head N lines, or extract NAME [grep TEXT] [match REGEX] [head N] [spread N],
     grep keeping the records holding TEXT, match those REGEX finds and spread at
-    most N taken evenly. Words split as a shell does, so TEXT and REGEX can be
+    most N taken evenly. `extract find REGEX` keeps each text it finds in the bytes of a
+    file that isn't lines. Words split as a shell does, so TEXT and REGEX can be
     quoted. `member` names the files to read out of an archive, and a `range` that
     ends inside a line loses that line.
     An upstream .gz is read unpacked, and an upstream .zip as its members
@@ -381,7 +374,11 @@ def kept(data: bytes, row: dict) -> bytes:
             # A big log keeps few of its lines, so the rest go before any is decoded.
             text = words[3].encode()
             data = b"".join(line for line in io.BytesIO(data) if text in line)
-        lines = [x for x in EXTRACT[words[1]](data) if x]
+        if words[1] == "find":
+            found = re.findall(words.pop(2).encode(), data)
+            lines = [text.decode("ascii") for text in found]
+        else:
+            lines = [x for x in EXTRACT[words[1]](data) if x]
         if words[1] not in KEEP_REPEATS:
             lines = list(dict.fromkeys(lines))
         options = dict(zip(words[2::2], words[3::2], strict=True))
