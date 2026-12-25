@@ -1031,6 +1031,27 @@ struct KeyMemo {
     joined: String,
 }
 
+/// The most bytes of keys, each with the `_` joining it to the next, that
+/// name a value past its own and its parent. Every value below a key reads it,
+/// so a longer path would cost its length at each.
+const PATH_LIMIT: usize = 512;
+
+/// The last two keys of `path`, and those above them back to the one that
+/// reaches [`PATH_LIMIT`].
+#[inline]
+fn near<'p, 'k>(path: &'p [&'k str]) -> &'p [&'k str] {
+    let Some((above, _)) = path.split_last_chunk::<2>() else {
+        return path;
+    };
+    let mut left = PATH_LIMIT;
+    let far = above.iter().rposition(|key| {
+        let full = left == 0;
+        left = left.saturating_sub(key.len() + 1);
+        full
+    });
+    &path[far.map_or(0, |i| i + 1)..]
+}
+
 /// `path`'s keys joined by `_`, into `out`.
 fn join_keys(path: &[&str], out: &mut String) {
     out.clear();
@@ -1426,7 +1447,7 @@ impl Scrubber {
         report: &mut Report,
     ) -> Option<Vec<u8>> {
         let read = self.credential_above(path, scratch).unwrap_or(path);
-        self.scrub_field_as(path, (read, path), value, unit, scratch, report)
+        self.scrub_field_as(path, (near(read), near(path)), value, unit, scratch, report)
     }
 
     /// The path of the first key above `path`'s last that names a credential,
@@ -1727,7 +1748,8 @@ impl Scrubber {
         report: &mut Report,
     ) -> Option<Vec<u8>> {
         let (field, excepted) = self.credential_field(path, value, report);
-        field.or_else(|| self.past_field((path, keys), value, excepted, unit, scratch, report))
+        let read = near(path);
+        field.or_else(|| self.past_field((read, keys), value, excepted, unit, scratch, report))
     }
 
     /// Scrub one argument of a command line, `flag` the argument before it.

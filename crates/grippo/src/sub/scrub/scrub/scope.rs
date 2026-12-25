@@ -222,15 +222,21 @@ impl Scrubber {
             scope.fill(0);
         }
         // By an exception, or named in the path of one that matches this far.
-        let mut covered = false;
+        let (mut covered, mut shut) = (false, false);
         each_bit(except, |i| {
             let x = &self.exceptions[i];
             let n = x.segments.len();
             let held = depth >= n || x.segments[depth] == key;
             covered |= held;
+            shut |= held && x.below && len > n;
             // An exact exception covers no path longer than its own.
             held && (x.below || len < n)
         });
+        // Below an exception's `.*` no name is read however deep, as outside the scope.
+        if shut {
+            within = false;
+            scope.fill(0);
+        }
         let settled = if within {
             except.iter().all(|&word| word == 0)
         } else {

@@ -77,7 +77,7 @@ These tests hold the lines, and `every_label_holds` checks lines 1 to 5 on label
 - Line 4: `gitleaks_parity_over_every_vector`, `text_cases_match_the_corpus`, `a_refused_header_value_masks_whole_with_its_quotes_kept`, `a_flag_names_its_argument_alike_in_a_list_and_a_command_line`, `a_flag_names_the_password_a_client_takes`
 - Line 5: `the_production_scrubber_masks_every_card_on_corpus_lines`
 - Line 6: `a_second_scrub_changes_nothing`
-- Line 7: `no_made_up_text_panics_a_scrub`, `rows_of_one_text_scrub_in_linear_work`
+- Line 7: `no_made_up_text_panics_a_scrub`, `rows_of_one_text_scrub_in_linear_work`, `a_deep_record_of_many_values_scrubs_in_linear_time`
 
 ## Which calls run the rules
 
@@ -577,11 +577,11 @@ An attribute isn't read as a pair name, with one exception. `scrub_xml_with` key
 
 `scrub_field_with` reads a value alone. It reads it again with a second set of rules when the path holds the keyword of a rule whose match can hold `=` or a blank, or may leave its keyword out. That second read follows the path's keys joined by `_`, as `api_hash=...`, and as `api hash: ...` when the value opens with a key and a separator. So `{"api": {"hash": ...}}` reads as `api_hash=...` does.
 
-Where more than 24 bytes run from the keyword, the word holding it stands for the path, and every rule keyed anywhere in the path reads it. Each read is scanned on its own, and what one masks is masked whatever another left. So `{"token_note": "api_hash=..."}` masks the value though `token_note=` reads as an allowlisted find. A digest's `MD5:` or `SHA256:` prefix ends no read, so `api_hash=SHA256:...` masks.
+Where more than 24 bytes run from the keyword, the word holding it stands for the path, and every rule keyed anywhere in the path reads it. A path is its last keys, back to the one that reaches 512 bytes. Each read is scanned on its own, and what one masks is masked whatever another left. So `{"token_note": "api_hash=..."}` masks the value though `token_note=` reads as an allowlisted find. A digest's `MD5:` or `SHA256:` prefix ends no read, so `api_hash=SHA256:...` masks.
 
 `scrub_argument_with` reads an argument after its flag the same way. The flag names it for the PII checks as a key does, so `--card-number 4111111111111111` masks.
 
-- The PII checks read every key of the path, so `{"card": {"number": ...}}` is a card as `{"card": ...}` is. An id or count word counts only in the last key.
+- The PII checks read every key of those 512 bytes, so `{"card": {"number": ...}}` is a card as `{"card": ...}` is. An id or count word counts only in the last key.
 - A member that names its object's kind sets an anchor word it holds above every other member. The key is `type`, `kind`, `object`, `method`, `brand`, `scheme`, `class` or `category`, or ends in one. `{"payment_method": "card", "number": ...}` masks the number.
 - An object whose `kind` is `Secret`, as a Kubernetes Secret is, has every member of its `data` and `stringData` masked, keys kept, whatever the credential terms. Only an exception on the member's own path keeps it. `metadata`, `type` and a ConfigMap's `data` stay as they are.
 - A key ending in `Label` names the sibling keyed as the rest of it, so CEF's `cs1Label=Password cs1=...` masks `cs1`. A value both a label and a pair's name name masks when either is a credential.

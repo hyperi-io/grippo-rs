@@ -9662,6 +9662,89 @@ fn a_record_of_many_labels_scrubs_in_linear_time() {
     });
 }
 
+/// A record as many levels deep as it holds values takes twice the work at twice the size, whatever
+/// names a value and whatever the policy.
+#[test]
+fn a_deep_record_of_many_values_scrubs_in_linear_time() {
+    #[cfg(feature = "parse")]
+    use crate::sub::scrub::parse::{FieldSink, FieldValue, Fields, Hint};
+
+    // What each level opens, then each value.
+    let shapes = [
+        (r#""a":{"#, r#""k":"v""#),
+        (r#""a":{"#, r#""k":1"#),
+        (r#""a":{"b":"v","#, r#""api_hash":"v""#),
+        (r#""card":{"n":1,"#, r#""n":1"#),
+        (r#""name":"x","n":1,"value":{"#, r#""n":1"#),
+        (r#""type":"card","n":1,"a":{"#, r#""n":"v""#),
+        (r#""password":{"n":1,"#, r#""n":"v""#),
+        (r#""name":"password","value":{"n":1,"#, r#""n":"v""#),
+    ];
+    let rules = ScrubRules::new(&RuleConfig::default()).unwrap();
+    let policies = [
+        rules.policy(),
+        rules.policy().except_fields(["a.keep", "x.keep"]),
+        rules.policy().except_fields(["a.*", "x.*"]),
+        rules.policy().except_fields(["password.password.keep"]),
+        rules.policy().except_fields(["password.password.*"]),
+        rules.policy().only_fields(["a", "x", "value", "password"]),
+        rules.policy().observe_rules([FIELD_RULE]),
+    ];
+    for s in policies.map(|p| p.build().unwrap()) {
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        for (level, value) in shapes {
+            let record = |n: usize| {
+                let values = vec![value; n].join(",");
+                format!("{{{}{values}{}}}", level.repeat(n), "}".repeat(n))
+            };
+            let held = |n| serde_json::json!({ "m": record(n) }).to_string();
+            let mut scrub = |json: &str| {
+                report.clear();
+                let _ = s.scrub_json_with(json.as_bytes(), &mut scratch, &mut report);
+            };
+            linear_work(1_500, record, &mut scrub);
+            linear_work(1_500, held, scrub);
+            #[cfg(feature = "parse")]
+            linear_work(1_500, record, |json| {
+                let mut fields = Fields::new();
+                fields.field("m", FieldValue::borrowed(json.as_bytes(), Hint::Json));
+                report.clear();
+                s.scrub_fields_with(&mut fields, &mut scratch, &mut report);
+            });
+        }
+        #[cfg(feature = "xml")]
+        linear_work(
+            1_500,
+            |n| {
+                let (open, close) = ("<a>".repeat(n), "</a>".repeat(n));
+                format!("{open}{}{close}", "<k>v</k>".repeat(n))
+            },
+            |xml| {
+                let _ = s.scrub_xml_with(xml.as_bytes(), &mut scratch, &mut report);
+            },
+        );
+    }
+}
+
+/// A value is read under the last keys above it that reach 512 bytes, from every source.
+#[test]
+fn a_value_is_read_under_the_nearest_keys() {
+    let s = Scrubber::new(&RuleConfig::default()).unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    // Eight bytes a key with its joining `_`, the last of them the value's parent.
+    for (keys, masks) in [(64, true), (65, false)] {
+        let mut path = vec!["between"; keys];
+        path.insert(0, "card");
+        path.push("n");
+        let open = format!("{{\"{}\":", path.join("\":{\""));
+        let json = format!("{open}4111111111111111{}", "}".repeat(path.len()));
+        let out = s.scrub_json(json.as_bytes());
+        assert_eq!(out.is_some(), masks, "{keys} keys");
+        let out = s.scrub_field_with(&path, b"4111111111111111", &mut scratch, &mut report);
+        assert_eq!(out.is_some(), masks, "{keys} keys, one field");
+    }
+}
+
 /// What a scrub of twice the members asks the allocator for is under 2.5 times as much: twice for
 /// linear work, four times for quadratic. The values one sibling's or flag's name is read for
 /// share its text, and the values an exemption left read the record's tokens once between them.
