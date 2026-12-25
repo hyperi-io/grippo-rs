@@ -2044,9 +2044,8 @@ impl Scrubber {
         // left alone go back at the end.
         let source = text;
         let (open, hits) = (&mut scratch.spellings.open, &mut scratch.hits);
-        let by = &self.credentials;
         let shadow = (scratch.coded)
-            .then(|| field::blanked(text, open, by, |rest| self.starts_token(rest, hits)))
+            .then(|| field::blanked(text, open, |rest| self.starts_token(rest, hits)))
             .flatten();
         let (shadow, codes) = shadow.unzip();
         let text = shadow.as_deref().unwrap_or(text);
@@ -2091,7 +2090,7 @@ impl Scrubber {
         let word = &text[..text.iter().position(ends).unwrap_or(text.len())];
         c.keywords.for_each_match(word, hits, |m| {
             let rule = c.keyed.get(m.index).filter(|_| m.at == 0);
-            starts |= rule.is_some_and(|&rule| c.rules[rule].starts(word, text));
+            starts |= rule.is_some_and(|&rule| c.rules[rule].starts(word));
         });
         // A bounded read, so a text full of codes stays linear.
         let head = &text[..text.len().min(80)];

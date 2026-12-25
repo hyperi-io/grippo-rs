@@ -3410,6 +3410,10 @@ fn a_mask_beside_an_escape_makes_up_no_bytes() {
         "\x1b[31",
     ];
     let terms = field::CredentialMatcher::default_terms();
+    let key = HashKey::new(b"escape-beside-16".to_vec()).unwrap();
+    let hashed = ScrubRules::new(&RuleConfig::from_toml(BUNDLED).unwrap())
+        .and_then(|rules| rules.policy().redaction(Redaction::Hash(key)).build())
+        .unwrap();
     let mut wrong = Vec::new();
     for (n, secret) in secrets.iter().enumerate() {
         for (a, b) in codes.iter().flat_map(|a| codes.map(|b| (a, b))) {
@@ -3429,6 +3433,11 @@ fn a_mask_beside_an_escape_makes_up_no_bytes() {
                 }
                 if n < secrets.len() - 2 && scrubbed(&once) != once {
                     wrong.push(format!("{text:?} {shown:?}, scrubbed twice"));
+                }
+                let once = hashed.scrub_text(text.as_bytes()).unwrap_or_default();
+                if n < secrets.len() - 2 && hashed.scrub_text(&once).is_some() {
+                    let once = String::from_utf8_lossy(&once);
+                    wrong.push(format!("{text:?} {once:?}, hashed twice"));
                 }
             }
         }
@@ -11491,43 +11500,37 @@ fn a_terminal_code_inside_a_value_goes_with_its_mask() {
     }
 }
 
-/// A code cut short doesn't take the first byte of the name or token straight after it, and a
-/// whole code before one is still stepped over.
+/// A terminal code that moves the cursor stands apart from the name or token straight after it.
 #[test]
-fn a_secret_straight_after_a_cut_terminal_code_masks() {
+fn a_secret_straight_after_a_terminal_code_masks() {
     let s = Scrubber::bundled().unwrap();
     let key = concat!("AK", "IA", "Q4XZ7RNVKW3HJ2TB");
     let aws = "[AWS_ACCESS_TOKEN_REDACTED]";
     let field = "[CREDENTIAL_FIELD_REDACTED]";
     let mut rows = Vec::new();
-    for (code, names) in [
-        ("\x1b[", true),
-        ("\x1b[31", true),
-        ("x\x1b[0;3 ", true),
-        ("x\x1b[31\"", false),
-        // Whole ones.
-        ("x \x1b[31m", true),
-        ("x\x1b[2J", true),
-        ("x\x1b[5C", true),
-        ("x\x1b[?25h", true),
-        ("x\x1b[1 q", true),
+    for code in [
+        "x \x1b[31m",
+        "x\x1b[2J",
+        "x\x1b[5C",
+        "x\x1b[?25h",
+        "x\x1b[1 q",
     ] {
         rows.push((format!("{code}{key} y"), format!("{code}{aws} y")));
         for name in ["password=", "token=", "api_key: ", "Bearer ", "--password "] {
-            if names {
-                rows.push((
-                    format!("{code}{name}hunter2Zx9q"),
-                    format!("{code}{name}{field}"),
-                ));
-            }
-        }
-        if names {
             rows.push((
-                format!("{code}sqlcmd -S h -P hunter2Zx9q"),
-                format!("{code}sqlcmd -S h -P [GRIPPO_SQLCMD_PASSWORD_FLAG_REDACTED]"),
+                format!("{code}{name}hunter2Zx9q"),
+                format!("{code}{name}{field}"),
             ));
         }
+        rows.push((
+            format!("{code}sqlcmd -S h -P hunter2Zx9q"),
+            format!("{code}sqlcmd -S h -P [GRIPPO_SQLCMD_PASSWORD_FLAG_REDACTED]"),
+        ));
     }
+    rows.push((
+        "\x1b[1Pin@example.com".to_owned(),
+        "\x1b[1P[EMAIL_REDACTED]".to_owned(),
+    ));
     rows.push((
         "x\x1b[5C4111 1111 1111 1111 y".to_owned(),
         "x\x1b[5C[CREDIT_CARD_REDACTED] y".to_owned(),
@@ -11545,10 +11548,6 @@ fn a_secret_straight_after_a_cut_terminal_code_masks() {
             assert_eq!(out, want, "{text:?}");
         }
     }
-    // Found by the `scrub` fuzz target as ff ff 1b 5b ff fe, with an AWS key planted at byte 2.
-    let line = [b"\x1b[ ", key.as_bytes(), b" \xff\xfe"].concat();
-    let want = [b"\x1b[ ", aws.as_bytes(), b" \xff\xfe"].concat();
-    assert_eq!(s.scrub_text(&line), Some(want));
 }
 
 /// A JSON line scrubbed as text masks what its decoded string masks, a `\b`

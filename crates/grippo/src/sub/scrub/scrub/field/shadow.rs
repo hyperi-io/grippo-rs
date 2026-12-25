@@ -14,9 +14,10 @@ use std::sync::LazyLock;
 
 use aho_corasick::packed;
 
-use super::{CredentialMatcher, Open};
+use super::Open;
+use crate::sub::core::escape::backslash_run;
 use crate::sub::core::hex::pair;
-use crate::sub::core::terminal::{is_intermediate, sequence_len};
+use crate::sub::core::terminal::sequence_len;
 use crate::sub::scrub::scrub::classes::{class_ranges, range_of};
 
 /// The combining marks.
@@ -108,6 +109,15 @@ fn spelled(bytes: &[u8]) -> Option<u8> {
     pair(bytes.strip_prefix(br"\u00")?)
 }
 
+/// `value`, up to the five backslashes [`blanked`] writes for the `\u0022` or `\u0027` it ends in.
+pub(in crate::sub::scrub::scrub) fn before_quote(text: &[u8], value: Range<usize>) -> Range<usize> {
+    let quote = value.end + leading_run(&text[value.end..]);
+    // A value read as nothing ends short of its start.
+    let run = text.get(value.start..quote).map_or(0, backslash_run);
+    let written = run >= 5 && run % 2 == 1 && matches!(text.get(quote), Some(b'"' | b'\''));
+    value.start..value.end.min(if written { quote - 5 } else { quote })
+}
+
 /// How many backslashes open `bytes`.
 fn leading_run(bytes: &[u8]) -> usize {
     bytes.iter().take_while(|&&b| b == b'\\').count()
@@ -144,22 +154,10 @@ type Codes = Vec<(Range<usize>, Range<usize>)>;
 pub(in crate::sub::scrub::scrub) fn blanked(
     text: &[u8],
     open: &mut Open,
-    matcher: &CredentialMatcher,
     mut starts: impl FnMut(&[u8]) -> bool,
 ) -> Option<(Vec<u8>, Codes)> {
     let (mut shadow, mut codes, mut copied) = (Vec::new(), Codes::new(), 0);
-    for mut from in blanks(text, open) {
-        let mut begins = |at: usize| {
-            let word = |b: &&u8| b.is_ascii_alphanumeric() || b"_-.".contains(b);
-            let name = str::from_utf8(&text[at..][..text[at..].iter().take_while(word).count()]);
-            name.is_ok_and(|name| matcher.matches(name, "")) || starts(&text[at..])
-        };
-        let (last, tail) = (from.end - 1, |b: &&u8| is_intermediate(**b));
-        let code = text[from.clone()].contains(&b'[') && !matches!(text[last], b'm' | b'K');
-        // A code cut short, as `ESC [ 31 password` is, ends before the name or token.
-        if code && !begins(from.end) && begins(last) {
-            from.end = last - text[..last].iter().rev().take_while(tail).count();
-        }
+    for from in blanks(text, open) {
         if codes.is_empty() {
             shadow.reserve(text.len());
         }

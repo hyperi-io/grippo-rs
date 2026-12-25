@@ -59,7 +59,7 @@ use crate::sub::kernel::kernel::ByteClass;
 use crate::sub::kernel::kernel::word::{TOPS, equal};
 use crate::sub::strmatch::strmatch::scan::Walker;
 use crate::sub::text::names::{Digits, next_word};
-pub(super) use shadow::{blanked, code_len, is_mark, may_shadow, restore};
+pub(super) use shadow::{before_quote, blanked, code_len, is_mark, may_shadow, restore};
 
 mod shadow;
 
@@ -1284,8 +1284,11 @@ impl Masked<'_, '_> {
     /// Covers `value`, unless it is a token already.
     fn hide(&mut self, value: Range<usize>) {
         let cover = self.cover(value.start);
-        if !cover.is(self.mask, &self.text[value.clone()]) {
-            self.write(value.clone(), value, cover, "");
+        let bare = before_quote(self.text.as_bytes(), value.clone());
+        // A custom mask may end in backslashes of its own.
+        let is = |value: &Range<usize>| cover.is(self.mask, &self.text[value.clone()]);
+        if !is(&value) && !is(&bare) {
+            self.write(bare.clone(), bare, cover, "");
         }
     }
 
@@ -2416,7 +2419,8 @@ fn mask_flags(out: &mut Masked<'_, '_>, matcher: &CredentialMatcher, spellings: 
             if ran_on(bytes, at..end, limit) {
                 return line.unclear(text, at..end, string);
             }
-            line.runs_on(text, at..end, string, next).unwrap_or(end)
+            let end = line.runs_on(text, at..end, string, next).unwrap_or(end);
+            before_quote(bytes, at..end).end
         };
         if let Some(masked) = mask_end(text, value_start, mask, cover, &mut word_end) {
             from = masked;
@@ -5308,7 +5312,7 @@ pub fn mask_text_with<'a>(
     let shadow = memchr::memchr2(0x1b, b'\\', text.as_bytes())
         // A line break in the mask would end the mask's own token.
         .filter(|&first| !mask.text.contains(is_break) && may_shadow(&text.as_bytes()[first..]))
-        .and_then(|_| blanked(text.as_bytes(), &mut spellings.open, matcher, |_| false))
+        .and_then(|_| blanked(text.as_bytes(), &mut spellings.open, |_| false))
         // A code and a blank are ASCII, so the shadow is as valid as the text.
         .and_then(|(shadow, codes)| Some((String::from_utf8(shadow).ok()?, codes)));
     let Some((shadow, codes)) = shadow else {

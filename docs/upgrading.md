@@ -122,6 +122,8 @@ The command rules follow no shell's quoting, and these show text they masked:
 | `{"c":"net\u0020use x: \\\\srv\\s p4ss"}` as text | a blank written `\u0020` |
 | `net use \\srv\share 2&gt;nul` | `2` numbers a stream |
 | `mysql "-u root -h db now` | no flag takes a value from the open quote |
+| `mysql -h a;b -pp4ss` | a `;` outside quotes ends the command |
+| `sh -c "x -h'y --password a' -pp4ss; z` in `mask_text`, which runs no command rules | the first value ends at the `'` closing its string, and `a` masks |
 | ``net user bob` `` and the password on the next line | a backtick with no blank before it carries no line on |
 | `{"c":"\net use \\\\h\share p4ss"}` as text | `\n` is a line break in JSON |
 | `{"m":"password:\n  a&password = p4ss"}` as text | the value on the next line runs to a blank, so it takes the key glued to it. `a` showed before |
@@ -180,7 +182,6 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 | `net use x: \\srv\share &quot;p4 ss&quot;` as XML text | `&quot;p4 ss&quot;` |
 | `net use x: \\srv\share p@ss&amp;dir` | `p@ss&amp;dir`, not `p@ss` |
 | an `except_fields` key over 256 bytes | its value |
-| `ESC[31password=hunter2`, a colour code cut short | `hunter2` |
 
 </details>
 

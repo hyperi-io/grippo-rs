@@ -65,7 +65,7 @@ The five signed URL parameters: `sig`, `signature`, `x-amz-signature`, `x-amz-se
 
 ## Past the promise
 
-Scrub promises nothing past [those 7 lines](#what-scrub-promises). A password in a list of arguments that no flag names stays, as in `["mysql", "-pSecret"]`, so join the list first. In free text, `pass`, `auth` and `token` before a colon are ordinary words when another word stands before them, so `Did not pass: quality` stays. `API token:`, `access token:` and `auth token:` are names, and their values are masked.
+Scrub promises nothing past [those 7 lines](#what-scrub-promises). A password in a list of arguments that no flag names stays, as in `["mysql", "-pSecret"]`, so join the list first. So does one piped into a command, as in `"Secret" | ConvertTo-SecureString`. In free text, `pass`, `auth` and `token` before a colon are ordinary words when another word stands before them, so `Did not pass: quality` stays. `API token:`, `access token:` and `auth token:` are names, and their values are masked.
 
 In Python, `scrub_fields` and a parser you write read a nested dict's keys as JSON writes them, so a number `Enum` key is its number and not its name. `scrub_value` reads a mapping that isn't a `dict` as its `str()`, so pass `dict(m)`.
 
@@ -763,14 +763,16 @@ The log doesn't say which shell ran a command, so no shell's quoting is followed
 
 - A digit or an escaped `\n`, `\r` or `\t` before a program name doesn't hide it, as in `00035net use` and `\r\nnet use`. A letter does, so `dotnet use` starts no command.
 - A command ends at its line's end, at the close of the string it's in, at a `\n` in a JSON string, at an XML element's `</`, or where the next command starts.
-- A program's name inside a quoted argument doesn't end the command, as in `mysql -u "my mysql user" -phunter2`. A command inside quotes masks its own password, and the one around it masks its own too.
+- A flag inside a quoted argument counts only after a program's name in the same quotes, so `mysql -e "select total -paid from x"` stays and `mysql -e "mysql -pa1b2" -pc3d4` masks both passwords. After a quote that never closes, every flag counts.
+- An apostrophe straight after a letter or a digit opens no quoted argument, so `mysql -u O'Brien -phunter2 -e 'x y'` masks `hunter2`.
 
 ## Where a password ends
 
-- A bare password runs to the next blank, or to a `>`, `<`, `|` or `&` outside quotes with no `^`, backtick or `\` before it, so `p@ss&echo done` masks `p@ss`. An `&` or `|` straight after a `glued` flag starts the password.
+- A bare password runs to the next blank, or to a `>`, `<`, `|` or `&` outside quotes with no `^`, backtick or `\` before it, so `p@ss&echo done` masks `p@ss`. An `&` or `|` straight after a `glued` flag starts the password. The `'` closing a string around the command stays, so `sh -c 'mysql -phunter2'` masks `hunter2`.
 - An XML reference, by name or number, quotes or starts the next command as its character does, so `&quot;p4 ss&quot;` masks whole. Inside a bare password it's data, so `p@ss&amp;dir` masks whole too.
 - A quoted one runs to the next quote like the one that opened it. A letter, a digit or the same quote straight after that makes the end unclear, as in `'it''s ok'`.
-- A word starting or ending with `;`, `&` or `|` ends the command. So does one straight after a password or a closing quote, and a `*` with one of them or a `>` straight after. The `&` of `&>` ends nothing. A `;` ending a password stays in the text.
+- A quote straight after a flag, with a letter or a digit after it, is the password's own, so `mysql -e "mysql -p"hunter2" db"` masks `"hunter2"`.
+- A word starting or ending with `;`, `&` or `|` ends the command, and so does a `*` with one of them or a `>` straight after. For a flag, one of them anywhere outside quotes ends it, unless a `^`, a backtick or a `\` is before it. The `&` of `&>` and `2>&1` ends nothing. A `;` ending a flag's password stays in the text.
 - A token a scrub wrote, `[<RULE>_REDACTED]` or `[<RULE>_<32 hex>]` with an upper-case stem, bare or in quotes, is no password, so a scrubbed line scrubs to itself. `[MY_PASS]` and `[a_b]` are passwords.
 
 ## Where a text value ends
@@ -788,7 +790,7 @@ The log doesn't say which shell ran a command, so no shell's quoting is followed
 - A closed `"` or `'` stays around the mask: `password="x"` becomes `password="[MASK]"`. A custom mask is escaped for the quotes it sits in.
 - A credential pair's value that is exactly a boolean literal holds one bit and stays. The literals are `true`, `false`, `yes`, `no`, `on`, `off`, `0` and `1`, in any case, quoted or bare, so `TrustServerCertificate=no` and `password=yes` are left. A structured field under a credential name is still masked.
 - Free text masks every `PWD=` value, sudo's working directory in `TTY=pts/0 ; PWD=/app ; USER=root` included.
-- A terminal code cut short, such as `ESC[31` without its `m`, hides four things straight after it: a two-word name, so `ESC[31access token: x` keeps `x`, a card number, a one-letter flag such as `-p`, and `mysql` or `mariadb`, whose `m` reads as the code's end.
+- A terminal code cut short, such as `ESC[31` without its `m`, takes the next letter as its end, so a secret straight after one may stay, as in `ESC[31password=hunter2`.
 
 ## Text, names and repeat scrubs
 

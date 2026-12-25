@@ -577,8 +577,18 @@ fn hostile_commands_scrub_in_linear_time() {
         r#"mysql -p""a"" "#,
         r#"\"mysql -p\"\"a\"\" "#,
         r#"sh -c "mysql -p"a" db" "#,
+        "'a'b ",
+        "'x ",
+        "-pa&'",
+        r#"-pa&"mysql "#,
+        r#"\"a \\"b "#,
+        "'mysql ",
     ] {
         scrubs_in_linear_time(&clients, |n: usize| format!("mysql {}", unit.repeat(n)));
+        // The next command is far away.
+        scrubs_in_linear_time(&clients, |n: usize| {
+            format!("mysql {}mysql x", unit.repeat(n))
+        });
         scrubs_in_linear_time(&clients, |n: usize| {
             format!("mysql {}{}", " ".repeat(n), unit.repeat(n))
         });
@@ -858,7 +868,7 @@ fn a_flag_names_the_password_a_client_takes() {
         ("mysql -u \"root -phunter2xyz db", &["hunter2xyz"]),
         (
             "sh -c 'exec mysqldump -uroot -p\"$PW\"' > /all.sql",
-            &["\"$PW\"'"],
+            &["\"$PW\""],
         ),
         (
             r#"{"cmd":"mysql -u root -phunter2xyz db","n":1}"#,
@@ -911,7 +921,6 @@ fn a_flag_names_the_password_a_client_takes() {
             r#"{"m":"{\"k\":\"mysql -p\\\"\\\"hunter2xyz\\\"\\\" db\"}"}"#,
             &[r#"\\\"\\\"hunter2xyz\\\"\\\" db"#],
         ),
-        ("sh -c 'mysql -phunter2xyz' ok", &["hunter2xyz' ok"]),
         // A string open before the command closes at the quote.
         (r#"cmd="mysql -phunter2xyz" other=1"#, &["hunter2xyz"]),
     ]);
@@ -1021,8 +1030,42 @@ fn a_name_in_a_quoted_argument_leaves_the_command_whole() {
         ),
         (
             r#"mysql -e "mysql -e 'mysql -pa1xyz' -pb2xyz" -pc3xyz db"#,
-            &["a1xyz'", "b2xyz", "c3xyz"],
+            &["a1xyz", "b2xyz", "c3xyz"],
         ),
+        // The quotes start part-way through the word.
+        ("mysql -u\"my mysql user\" -phunter2xyz", &["hunter2xyz"]),
+        ("mysql -u'my mysql user' -phunter2xyz", &["hunter2xyz"]),
+        (
+            "mysql -u&quot;my mysql user&quot; -phunter2xyz",
+            &["hunter2xyz"],
+        ),
+        (
+            "mysql -e\"mysql -pinner1xyz\" -phunter2xyz db",
+            &["inner1xyz", "hunter2xyz"],
+        ),
+        (
+            "mysql -e'mysql -pinner1xyz; mysql -pinner2xyz' -phunter2xyz db",
+            &["inner1xyz", "inner2xyz", "hunter2xyz"],
+        ),
+        (
+            "mysql -uroot -e\"select 1; select 2\" -phunter2xyz db",
+            &["hunter2xyz"],
+        ),
+        (
+            "mysql -uroot -e'select 1; select 2' -phunter2xyz db",
+            &["hunter2xyz"],
+        ),
+        ("mysql -p'my mysql passw0rd' db", &["'my mysql passw0rd'"]),
+        (
+            "mysql -p&quot;my mysql passw0rd&quot; db",
+            &["&quot;my mysql passw0rd&quot;"],
+        ),
+        (
+            "sqlcmd -P 'my sqlcmd passw0rd' -S h",
+            &["'my sqlcmd passw0rd'"],
+        ),
+        ("sqlcmd -P 'my sqlcmd' -S h", &["'my sqlcmd'"]),
+        ("mysql \"C:\\mysql\" -phunter2xyz", &["hunter2xyz"]),
         (
             r#"mysql -p"my mysql -pa1xyz" -pb2xyz"#,
             &["\"my mysql -pa1xyz\"", "b2xyz"],
@@ -1081,6 +1124,76 @@ fn a_name_in_a_quoted_argument_leaves_the_command_whole() {
             ),
         ],
     );
+}
+
+/// A quote that closes a string around the command opens nothing and is no part of a password, and
+/// one the password holds is.
+#[test]
+fn a_quote_is_the_passwords_or_the_string_around_the_command() {
+    check_clients(&[
+        ("sh -c 'mysql -phunter2xyz' ok", &["hunter2xyz"]),
+        ("mysql -phunter'2 xyz' db", &["hunter'2 xyz'"]),
+        ("mysql -p' hunter2xyz' db", &["' hunter2xyz'"]),
+        ("sqlcmd -P hunter'2 xyz' -d db", &["hunter'2 xyz'"]),
+        (
+            "sh -c 'mysql -phunter2x'; mariadb --password=' hunter3xyz' db",
+            &["hunter2x", "' hunter3xyz'"],
+        ),
+        (
+            "sh -c 'mysql -h db -v' && mariadb -h'a|b' -e'h' -phunter2xyz",
+            &["hunter2xyz"],
+        ),
+        (r#"mysql -e "mysql -p"hunter2xyz" db""#, &["\"hunter2xyz\""]),
+        (
+            r#"sqlcmd -Q "sqlcmd -P "hunter2xyz" -d db" -z newpass1"#,
+            &["\"hunter2xyz\"", "newpass1"],
+        ),
+        ("mysql -u O'Brien -phunter2xyz -e 'x y'", &["hunter2xyz"]),
+        ("mysql -e \"select total -paid from x\"", &[]),
+        ("mysql -phunter2^& -pnewpass1", &["hunter2^&", "newpass1"]),
+        (
+            "sqlcmd -P hunter2\\; -z newpass1",
+            &["hunter2\\;", "newpass1"],
+        ),
+        ("mysql -e 'mysql -pa123' ' -pbar123'", &["a123"]),
+        // The close of a string the command started in opens nothing.
+        (
+            "sh -c &quot;mysql -h db&quot; -u 'x' && mysql -h &quot;h&quot; -phunter2xyz",
+            &["hunter2xyz"],
+        ),
+        ("mysql \"db\nmysql x -phunter2xyz", &["hunter2xyz"]),
+        (
+            r#"sqlcmd -z &quot;a;hunter2xyz&quot;|mysql -p"a;hunter3xyz""#,
+            &["\"a;hunter3xyz\"", "&quot;a;hunter2xyz&quot;"],
+        ),
+        (
+            "sqlcmd -d&quot;mysql -u r -phunter2xyz&quot; -Q 'select n -zone from y'",
+            &["hunter2xyz"],
+        ),
+        ("mysql -phunter=' 2xyz' db", &["hunter=' 2xyz'"]),
+    ]);
+}
+
+/// Every password 0.5.10 masked in 2,000 made commands masks, and a scrubbed one scrubs to itself.
+/// Each row's `shown` holds the passwords 0.5.10 left in it.
+#[test]
+fn a_made_command_masks_what_0_5_10_masked() {
+    let s = Scrubber::bundled().unwrap();
+    let rows = include_str!("../../../../../../../tests/fixtures/scrub/made_commands.jsonl");
+    let mut wrong = Vec::new();
+    for row in rows.lines() {
+        let row: serde_json::Value = serde_json::from_str(row).unwrap();
+        let (text, shown) = (row["text"].as_str().unwrap(), &row["shown"]);
+        let shown = shown.as_array().unwrap();
+        let once = scrubbed(&s, text);
+        let passwords = text.match_indices("Pw").map(|(at, _)| &text[at..at + 8]);
+        let leaks = |p: &&str| once.contains(p) && !shown.iter().any(|s| s == p);
+        if passwords.filter(leaks).count() > 0 || scrubbed(&s, &once) != once {
+            wrong.push(format!("{text}\n  {once}"));
+        }
+    }
+    assert_eq!(rows.lines().count(), 2_000);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// A `;`, `&` or `|` joined to a password ends its command, so the next command's words stay.
