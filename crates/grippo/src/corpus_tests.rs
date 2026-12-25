@@ -230,10 +230,14 @@ mod parsers {
     #[cfg(feature = "format-leef")]
     #[test]
     fn leef_reads_real_lines() {
-        check(
+        // Joined copies would be one long value.
+        let grow =
+            |seed: &[u8], copies: usize| [seed, &b"\tk=v".repeat(seed.len() * copies / 4)].concat();
+        check_grown(
             "leef",
             &crate::format::leef::Leef::new(),
             &["leef", "mixed"],
+            Some(&grow),
         );
     }
 
@@ -566,11 +570,19 @@ mod parsers {
         ] {
             iis.line(header.as_bytes(), &mut Fields::new()).unwrap();
         }
-        for (tag, layout) in [
-            ("real-alb", "wwwwwwwwwwwwqqwwwqqqwwqq"),
-            ("real-s3", "wwbwwwwwqwwwwwwqqw"),
-            ("real-vpc-flow", "wwwwwwwwwwwwww"),
-            ("real-w3c", "wwwwwwwwwwwwwww"),
+        let (alb, s3, vpc) = (
+            CloudLog::aws_alb(),
+            CloudLog::aws_s3(),
+            CloudLog::aws_vpc_flow(),
+        );
+        for (tag, layout, cloud) in [
+            ("cloud-alb", "wwwwwwwwwwwwqqwwwqqqwwqqqqqqq", Some(&alb)),
+            ("cloud-s3", "wwbwwwwwqwwwwwwqqwwwwwwwww", Some(&s3)),
+            ("cloud-vpc", "wwwwwwwwwwwwww", Some(&vpc)),
+            ("real-alb", "wwwwwwwwwwwwqqwwwqqqwwqq", Some(&alb)),
+            ("real-s3", "wwbwwwwwqwwwwwwqqw", Some(&s3)),
+            ("real-vpc-flow", "wwwwwwwwwwwwww", Some(&vpc)),
+            ("real-w3c", "wwwwwwwwwwwwwww", None),
         ] {
             let columns: Vec<&str> = (layout.bytes())
                 .map(|kind| match kind {
@@ -580,13 +592,11 @@ mod parsers {
                 })
                 .collect();
             let columns = regex::bytes::Regex::new(&format!("^{}$", columns.join(" "))).unwrap();
-            for_each_record(tag, |r| {
+            let n = for_each_record(tag, |r| {
                 let mut out = Fields::new();
-                let read = match tag {
-                    "real-alb" => CloudLog::aws_alb().parse(r.bytes, &mut out).is_ok(),
-                    "real-s3" => CloudLog::aws_s3().parse(r.bytes, &mut out).is_ok(),
-                    "real-vpc-flow" => CloudLog::aws_vpc_flow().parse(r.bytes, &mut out).is_ok(),
-                    _ => iis.line(r.bytes, &mut out).is_ok(),
+                let read = match cloud {
+                    Some(cloud) => cloud.parse(r.bytes, &mut out).is_ok(),
+                    None => iis.line(r.bytes, &mut out).is_ok(),
                 };
                 let found = columns.captures(r.bytes);
                 let found = found.unwrap_or_else(|| panic!("{}: not {tag}", r.at()));
@@ -602,6 +612,8 @@ mod parsers {
                 let same = got.iter().map(|value| &value[..]).eq(want);
                 assert!(read && same, "{}", r.at());
             });
+            // A `real-` tag's files are here only where they have been fetched.
+            assert!(n > 0 || tag.starts_with("real-"), "{tag}: no records");
         }
     }
 
@@ -747,7 +759,13 @@ mod parsers {
     #[test]
     fn http_reads_real_headers() {
         use crate::format::http::{Http, HttpKind};
-        check("http-headers", &Http::new(HttpKind::Headers), &["http"]);
+        // Copies after the blank line would be a body, which no header reader looks at.
+        let grow = |seed: &[u8], copies: usize| {
+            let head = seed.strip_suffix(b"\r\n\r\n").unwrap_or(seed);
+            [head, &b" x".repeat(seed.len() * copies / 2), b"\r\n\r\n"].concat()
+        };
+        let headers = Http::new(HttpKind::Headers);
+        check_grown("http-headers", &headers, &["http"], Some(&grow));
         check("http-message", &Http::new(HttpKind::Message), &["http"]);
     }
 

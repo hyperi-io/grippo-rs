@@ -713,10 +713,12 @@ impl Tally {
             .div_ceil(seed.len())
             .max(SCALE_MIN_COPIES);
         let (short, long) = (build(seed, copies), build(seed, copies * SCALE_FACTOR));
-        // The first runs fill what later ones reuse, and catch a panic where nothing counts.
+        // The first runs fill what later ones reuse, and catch a panic where nothing counts. The
+        // short input runs again on what the long one left.
         if catch_unwind(AssertUnwindSafe(|| {
             run(&short);
             run(&long);
+            run(&short);
         }))
         .is_err()
         {
@@ -1187,6 +1189,36 @@ fn committed_data_stays_under_its_caps_and_matches_the_manifest() {
 }
 
 #[test]
+fn a_cost_that_grows_faster_than_its_input_is_a_problem() {
+    fn linear(bytes: &[u8]) {
+        for byte in bytes {
+            std::hint::black_box(byte);
+        }
+    }
+    fn rereads(bytes: &[u8]) {
+        for at in 0..bytes.len() {
+            linear(&bytes[at..]);
+        }
+    }
+    let problems = |run: &mut dyn FnMut(&[u8])| {
+        let mut tally = Tally::default();
+        tally.scales("sum", b"a line of text", Join::SPACE, run);
+        tally.problems.len()
+    };
+    assert_eq!(problems(&mut linear), 0);
+    let mut longest = 0;
+    let mut panics_after_a_long_input = |bytes: &[u8]| {
+        assert!(bytes.len() >= longest, "{} after {longest}", bytes.len());
+        longest = bytes.len();
+    };
+    assert_eq!(problems(&mut panics_after_a_long_input), 1);
+    match user_instructions(|| ()) {
+        Ok(_) => assert_eq!(problems(&mut rereads), 1),
+        Err(why) => not_counted("a cost that grows", &why),
+    }
+}
+
+#[test]
 fn every_record_loop_reads_a_committed_source() {
     let mut tags: BTreeSet<&str> = BTreeSet::new();
     for s in MANIFEST.iter().filter(|s| s.mode == Mode::Committed) {
@@ -1194,14 +1226,18 @@ fn every_record_loop_reads_a_committed_source() {
             tags.extend(f.tags.iter().map(String::as_str));
         }
     }
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut dirs = vec![workspace.join("crates"), workspace.join("grippo-py")];
+    let root = crate::repo();
+    let mut dirs = vec![root.join("crates"), root.join("grippo-py")];
     let mut code = String::new();
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
-            if path.is_dir() && !path.ends_with("fixtures") && !path.ends_with("target") {
-                dirs.push(path);
+            if path.is_dir() {
+                // A name that starts with a `.` is a tool's own, such as a virtualenv.
+                let name = path.file_name().unwrap().to_string_lossy();
+                if !name.starts_with('.') && name != "fixtures" && name != "target" {
+                    dirs.push(path);
+                }
             } else if path.extension().is_some_and(|x| x == "rs" || x == "py") {
                 code.push_str(&std::fs::read_to_string(&path).unwrap());
             }

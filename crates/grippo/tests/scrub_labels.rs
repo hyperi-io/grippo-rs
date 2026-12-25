@@ -236,14 +236,16 @@ impl Row {
     }
 }
 
+/// The object or list `text` holds as JSON.
+fn held(text: &str) -> Option<serde_json::Value> {
+    let value: Option<serde_json::Value> = serde_json::from_str(text).ok();
+    value.filter(|v| v.is_object() || v.is_array())
+}
+
 /// Whether each value of `after` is of `before`'s kind or a mask, through
 /// each string that holds an object or a list.
 fn kept_kind(before: &serde_json::Value, after: &serde_json::Value) -> bool {
     use serde_json::Value;
-    let held = |text: &str| {
-        let value = serde_json::from_str::<Value>(text).ok();
-        value.filter(|v| v.is_object() || v.is_array())
-    };
     let mask = |v: &Value| v.as_str().is_some_and(|s| s.ends_with("_REDACTED]"));
     match (before, after) {
         _ if mask(after) => true,
@@ -458,11 +460,13 @@ fn a_broken_output_fails() {
     let masked = r#"{"password":"[CREDENTIAL_FIELD_REDACTED]"}"#;
     let cut = r#"{"password":"[CREDENTIAL_FIELD_REDACTED]}"#;
     let list = r#"["[CREDENTIAL_FIELD_REDACTED]"]"#;
+    let emptied = r#"{"password":{}}"#;
     for (after, again, want) in [
         (masked, None, None),
         (masked, Some(list), Some("a second scrub changed it")),
         (cut, None, Some("the output is no longer JSON")),
         (list, None, Some("the output is no longer JSON")),
+        (emptied, None, Some("the output is no longer JSON")),
     ] {
         let got = Scrubbed {
             before: before.into(),

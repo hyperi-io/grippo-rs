@@ -868,7 +868,7 @@ const LEFT: [(usize, &[&str], bool); 6] = [
 /// whole: a string or a number, or with `below` what an object holds.
 fn left_whole(record: &Value, path: &[&str], below: bool) -> Option<Value> {
     let read = |v: Value| match &v {
-        Value::String(s) if s.starts_with(['{', '[']) => serde_json::from_str(s).unwrap_or(v),
+        Value::String(s) => super::held(s).unwrap_or(v),
         _ => v,
     };
     let at = path

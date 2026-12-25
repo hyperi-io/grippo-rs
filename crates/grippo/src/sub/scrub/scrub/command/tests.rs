@@ -96,7 +96,7 @@ fn masked(s: &Scrubber, text: &str) -> String {
 
 /// Each text of `rows` masks to the text beside it. Every row that fails is shown.
 fn check(s: &Scrubber, rows: &[(&str, &str)]) {
-    let token = crate::regex::Regex::new(r"\[[A-Z_]+_REDACTED\]").unwrap();
+    let token = regex::Regex::new(r"\[[A-Z_]+_REDACTED\]").unwrap();
     let mut wrong = Vec::new();
     for &(text, want) in rows {
         let once = scrubbed(s, text);
@@ -1258,7 +1258,7 @@ fn a_star_or_a_drive_may_open_a_password() {
 /// scrubs to itself.
 #[test]
 fn a_made_command_scrubs_to_its_row() {
-    let token = crate::regex::Regex::new(r"\[[A-Z_]+_REDACTED\]").unwrap();
+    let token = regex::Regex::new(r"\[[A-Z_]+_REDACTED\]").unwrap();
     let s = Scrubber::bundled().unwrap();
     let rows = include_str!("../../../../../../../tests/fixtures/scrub/made_commands.jsonl");
     let mut wrong = Vec::new();

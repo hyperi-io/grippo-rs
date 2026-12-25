@@ -358,11 +358,9 @@ mod scrub {
         }
     }
 
-    /// Under a scope, a keyed element is read by its keyed name: its text is
-    /// masked where the scope names that key, and a secret as the key fails
-    /// the record closed where the scope covers it.
     /// The parser and the record reader key an element by the same names: one
     /// that is all white space isn't a key, and a form feed isn't white space.
+    #[cfg(feature = "format-xml")]
     #[test]
     fn a_blank_keyed_name_is_blank_to_both_xml_readers() {
         let rules = [crate::xml::Keyed::new("Event.EventData.Data", "Name")];
@@ -381,14 +379,19 @@ mod scrub {
                 format!(r#"<Event><EventData><Data Name="{name}">v</Data></EventData></Event>"#);
             let mut fields = crate::parse::Fields::new();
             crate::parse::Parser::parse(&parser, doc.as_bytes(), &mut fields).unwrap();
-            let unkeyed = fields.iter().any(|(n, _)| n == "Event.EventData.Data");
-            assert_eq!(!unkeyed, keyed, "parser {name:?}");
+            let path = format!("Event.EventData.{}", if keyed { decoded } else { "Data" });
+            let value = fields.iter().find(|(n, _)| *n == path);
+            let value = value.map(|(_, v)| v.bytes.to_vec());
+            assert_eq!(value.as_deref(), Some(&b"v"[..]), "parser {name:?}");
             let xml = Xml::new(doc.as_bytes()).with_keyed(&rules);
             let at = xml.find(&["Event", "EventData", decoded]);
             assert_eq!(at.is_ok(), keyed, "record {name:?}");
         }
     }
 
+    /// Under a scope, a keyed element is read by its keyed name: its text is
+    /// masked where the scope names that key, and a secret as the key fails
+    /// the record closed where the scope covers it.
     #[test]
     fn a_keyed_element_is_scoped_by_its_keyed_name() {
         // Made at run time, so the source holds nothing a scanner would flag.

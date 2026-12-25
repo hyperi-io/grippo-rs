@@ -29,7 +29,7 @@ use grippo::grok::{Grok, Library};
 use grippo::parse::Fields;
 use grippo::{Value, check};
 use grippo_testkit::corpus;
-use grippo_testkit::instructions::user_instructions;
+use grippo_testkit::instructions::{not_counted, user_instructions};
 use proptest::prelude::*;
 use semver::Version;
 
@@ -275,9 +275,7 @@ fn a_search_costs_twice_as_much_on_twice_the_text() {
                     assert!(twice < 3 * once, "{name} on {seed:?}: {once}, then {twice}");
                 }
                 (Err(why), _) | (_, Err(why)) => {
-                    let required = std::env::var_os("GRIPPO_REQUIRE_PMU").is_some();
-                    assert!(!required, "{name} on {seed:?}: {why}");
-                    eprintln!("{name} on {seed:?}: not counted, {why}");
+                    not_counted(&format!("{name} on {seed:?}"), &why);
                 }
             }
         }
