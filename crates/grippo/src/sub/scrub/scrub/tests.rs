@@ -3475,6 +3475,52 @@ fn holds_only(text: &str, out: &str, codes: &[&str]) -> bool {
     true
 }
 
+/// Go, .NET and Gson write `<`, `>`, `&`, `=`, `'` and `+` as `\uXXXX`, and what
+/// one stands before masks as it does after the character.
+#[test]
+fn personal_data_after_a_json_escape_masks() {
+    let s = Scrubber::bundled().unwrap();
+    for (value, want) in [
+        (
+            r"from Bob \u003cbob@example.com\u003e",
+            r"from Bob \u003c[EMAIL_REDACTED]\u003e",
+        ),
+        (r"\u0026bob@example.com", r"\u0026[EMAIL_REDACTED]"),
+        (r"to\u003dbob%40example.com", r"to\u003d[EMAIL_REDACTED]"),
+        (
+            r"\\u003cbob@example.com\\u003e",
+            r"\\u003c[EMAIL_REDACTED]\\u003e",
+        ),
+        (r"bob\u002Btag@example.com", "[EMAIL_REDACTED]"),
+        (r"ren\u00e9@example.com", "ren[EMAIL_REDACTED]"),
+        (r"ren\\u00e9@example.com", "ren[EMAIL_REDACTED]"),
+        (
+            r"\u003c4111 1111 1111 1111\u003e",
+            r"\u003c[CREDIT_CARD_REDACTED]\u003e",
+        ),
+        (
+            r"\u00274111 1111 1111 1111\u0027",
+            r"\u0027[CREDIT_CARD_REDACTED]\u0027",
+        ),
+        (
+            r"\u003cGB82WEST12345698765432\u003e",
+            r"\u003c[IBAN_REDACTED]\u003e",
+        ),
+        #[cfg(feature = "scrub-phone")]
+        (r"\u0026+61 2 9374 4000", r"\u0026[PHONE_REDACTED]"),
+        (
+            r"\u003c4111 1111 1111 1112\u003e",
+            r"\u003c4111 1111 1111 1112\u003e",
+        ),
+    ] {
+        for record in [r#"{"m":"{v}"}"#, r#"INFO {"m":"{v}","n":1}"#] {
+            let text = record.replace("{v}", value);
+            let (out, _) = scrub(&s, &text);
+            assert_eq!(out.unwrap_or(text), record.replace("{v}", want));
+        }
+    }
+}
+
 /// A mask beside a `\u0022`, a `\n` or a terminal code leaves it whole or takes it whole, whichever
 /// layer wrote the mask.
 #[test]
@@ -3517,12 +3563,13 @@ fn a_mask_beside_an_escape_makes_up_no_bytes() {
         "ConvertTo-SecureString hunter2x9",
     ];
     let codes = [
-        r"\u0022",
-        r"\u0027",
         r"\n",
         r"\t",
+        r"\u0022",
+        r"\u0027",
         r"\u0020",
         r"\u0041",
+        r"\u003c",
         r"\\u0022",
         r"\u001b[5C",
         "\x1b[31m",
@@ -3536,8 +3583,8 @@ fn a_mask_beside_an_escape_makes_up_no_bytes() {
         .unwrap();
     let mut wrong = Vec::new();
     for (n, secret) in secrets.iter().enumerate() {
-        // An address starts at the `u` of an escape straight before it, as in `\u00e9ric@`.
-        let whole = &codes[..if secret.contains('@') { 0 } else { codes.len() }];
+        // Outside JSON the `n` of `\nbob@` may be a letter of the name, as in a Windows path.
+        let whole = &codes[if secret.contains('@') { 2 } else { 0 }..];
         for (a, b) in codes.iter().flat_map(|a| codes.map(|b| (a, b))) {
             for text in [
                 format!("{a}{secret}{b}"),

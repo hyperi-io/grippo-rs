@@ -66,9 +66,6 @@ struct Row {
     secrets: Vec<String>,
     #[serde(default)]
     keep: Vec<String>,
-    /// The secret the scrub leaves today.
-    known_gap: Option<String>,
-    why: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -352,8 +349,8 @@ fn check(row: &Row, s: &Scrubber) -> Vec<String> {
     if row.made_up == row.swap.is_empty() {
         return vec!["made_up and swap go together".to_owned()];
     }
-    if row.known_gap.is_some() != row.why.is_some() {
-        return vec!["known_gap and why go together".to_owned()];
+    if !row.secrets.is_empty() && row.keep.is_empty() {
+        return vec!["nothing to keep, so a mask of it all holds".to_owned()];
     }
     let got = match row.record() {
         Ok(record) => row.scrubbed(s, record),
@@ -363,20 +360,7 @@ fn check(row: &Row, s: &Scrubber) -> Vec<String> {
     if !misnamed.is_empty() {
         return misnamed;
     }
-    let mut broken = row.broken(&got);
-    if let Some(gap) = &row.known_gap {
-        let gap = format!("lost the secret {:?}", joined(gap));
-        let Some(at) = broken.iter().position(|what| *what == gap) else {
-            broken.push("it holds now, so take known_gap and why off".to_owned());
-            return broken;
-        };
-        broken.remove(at);
-        // What the scrub wrote is told beside a failure, never as one.
-        if broken.iter().all(|what| what.starts_with("it wrote")) {
-            broken.clear();
-        }
-    }
-    broken
+    row.broken(&got)
 }
 
 fn labels() -> Vec<Row> {
@@ -447,19 +431,8 @@ fn a_broken_label_fails() {
         ("my-secret-pw => some-", "lost the secret \"some-\""),
         ("docker run => my-secret-pw", "masked \"my-secret-pw\""),
         ("my-secret-pw => absent", "\"absent\" is not in the record"),
-        (
-            "keep = => known_gap = \"my-secret-pw\"\nwhy = \"a gap\"\nkeep =",
-            "it holds now, so take known_gap and why off",
-        ),
+        ("keep = => #", "nothing to keep"),
         ("secrets => #", "nothing to mask, and it wrote"),
-        (
-            "secrets = [\"my-secret-pw\"] => secrets = [\"some-\", \"mysql\"]\nknown_gap = \"mysql\"\nwhy = \"a gap\"",
-            "lost the secret \"some-\"",
-        ),
-        (
-            "secrets = [\"my-secret-pw\"]\n            keep = [\"docker run\"] => secrets = [\"some-\"]\nknown_gap = \"some-\"\nwhy = \"a gap\"\nkeep = [\"my-secret-pw\"]",
-            "masked \"my-secret-pw\"",
-        ),
     ] {
         let got = check(&row(change), &s);
         assert!(got.iter().any(|g| g.starts_with(want)), "{change}: {got:?}");
