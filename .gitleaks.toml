@@ -21,7 +21,7 @@ regexes = [
     '''aL8ei2iereuzee7cuJ6Cahjah1ixee2ah''', # the fake secret in the scrub JSON-list layer tests
     '''abc123def456''', # the fake token in the grippo-py scrub layer and field tests
     '''AKIAZ7Q2XW4RT6YP3MNB''', # the fake AWS key in the scrub terminal code and escape tests # nosemgrep
-    '''SEDOR9BP00L23C6YUH5|tok00\.Gl0fBWnrJ7DcEU-tN|tok00\.GltABOXd_gtG-XVvYX''', # sample tokens in the uri parity tables, copied from published consumer fixtures with their prefix renamed
+    '''SEDOR9BP00L23C6YUH5|tok00\.Gl0fBWnrJ7DcEU-tN|tok00\.GltABOXd_gtG-XVvYX''', # sample tokens in the history of the uri parity tables
 ]
 
 # Each value a default rule finds in the corpus, all public samples: a Kubernetes docs bootstrap token,
