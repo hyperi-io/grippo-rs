@@ -18,7 +18,7 @@
 
 use std::fmt::Write;
 
-use grippo::strmatch::{StrMatcher, StrMatcherSet, Tier};
+use grippo::strmatch::{ReplaceSyntax, StrMatcher, StrMatcherSet, Tier};
 use grippo_testkit::alloc::{self, Counting};
 use grippo_testkit::corpus;
 
@@ -93,6 +93,27 @@ fn find_iter_and_split_allocate_nothing_on_log_lines() {
         }
     }
     assert!(matched >= 1000, "{matched} matches");
+}
+
+/// A replacement that names a group makes the groups' slots once it has a match.
+#[test]
+fn a_replacement_that_matches_nothing_allocates_nothing() {
+    for (pattern, backtracks) in [
+        ("(xyzzy)=", false),
+        #[cfg(feature = "backtracking")]
+        (r"(?<=q)(xyzzy)", true),
+    ] {
+        let builder = StrMatcher::builder();
+        #[cfg(feature = "backtracking")]
+        let builder = builder.backtracking(true);
+        let m = builder.build(pattern).unwrap();
+        assert_eq!(m.tier() == Tier::Backtracking, backtracks, "{pattern}");
+        let rep = m.replacement("<$1>", ReplaceSyntax::Rust);
+        let hay = b"sshd[42]: ann logged in";
+        assert_eq!(&*m.replace_all(hay, &rep), hay);
+        let used = allocated(|| assert_eq!(&*m.replace_all(hay, &rep), hay));
+        assert_eq!(used, 0, "{pattern}");
+    }
 }
 
 /// A set of many regexes holds a bounded cache a thread, however much text that

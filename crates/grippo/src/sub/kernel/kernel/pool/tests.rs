@@ -19,6 +19,16 @@ const _: () = {
     shared::<Pool<Cell<usize>>>();
 };
 
+// A guard isn't `Sync` where its value isn't: `f` would then be ambiguous.
+const _: fn() = || {
+    trait Shared<T> {
+        fn f() {}
+    }
+    impl<T> Shared<()> for T {}
+    impl<T: Sync> Shared<u8> for T {}
+    <Guard<'static, Cell<usize>> as Shared<_>>::f();
+};
+
 // A guard moves in registers.
 const _: () = assert!(size_of::<Guard<'_, [u8; 64]>>() <= 2 * size_of::<usize>());
 

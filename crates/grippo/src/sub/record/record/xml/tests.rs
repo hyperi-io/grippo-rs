@@ -885,6 +885,8 @@ fn a_keyed_rule_names_the_elements_at_its_path() {
             &["@b"],
             Err(Miss::MissingRoot),
         ),
+        // A name may hold a `[`, and with no rules a path reads it as an index alone.
+        (&[], "<r[1]>v</r[1]>", &["r[1]"], Err(Miss::MissingRoot)),
         // Rules that share the start of a path, the first for a path alone.
         (SHARED, shared, &["r", "a", "A"], s("1")),
         (SHARED, shared, &["r", "B", "M"], s("2")),

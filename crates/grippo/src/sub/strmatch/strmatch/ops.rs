@@ -689,10 +689,14 @@ impl StrMatcher {
         from: usize,
         caps: &mut Captures,
     ) -> bool {
-        let (info, slots) = (&self.groups.info, caps.slots.slots_mut());
-        slots.fill(None);
+        let info = &self.groups.info;
+        caps.slots.slots_mut().fill(None);
         let found = reader.captures::<HELD>(from, |index, m| {
+            if caps.slots.slots().is_empty() {
+                caps.slots = Slots::all(info.clone());
+            }
             if let Some((start, end)) = info.slots(PatternID::ZERO, index) {
+                let slots = caps.slots.slots_mut();
                 slots[start] = m.and_then(|m| NonMaxUsize::new(m.start));
                 slots[end] = m.and_then(|m| NonMaxUsize::new(m.end));
             }
@@ -1147,14 +1151,18 @@ impl StrMatcher {
     ) -> Result<(), BacktrackLimitError> {
         let done = if rep.groups {
             // `\G` and `\K` make another match of a search from where one starts.
-            let from = match self.tier {
-                Tier::Backtracking => 0,
+            let (from, mut caps) = match self.tier {
+                // The first match makes the slots, so a miss allocates nothing.
+                Tier::Backtracking => {
+                    let slots = Slots::empty(self.groups.info.clone());
+                    let (len, stamp) = (self.group_count, self.id);
+                    (0, Captures { slots, len, stamp })
+                }
                 _ => match self.plan.try_find(hay)? {
-                    Some(first) => first.start,
+                    Some(first) => (first.start, self.create_captures()),
                     None => return Ok(()),
                 },
             };
-            let mut caps = self.create_captures();
             self.each_captures(hay, from, &mut caps, |c| {
                 c.get(0).is_none_or(|m| put(m, &|i| c.get(i)))
             })

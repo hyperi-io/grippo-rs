@@ -242,6 +242,7 @@ Where 0.5.10 did otherwise, 0.5.11 gives:
 | `(?i:a)+b??a*(?!z)`, `ascii_case_insensitive(true)`, on `ab` | `a`, was `ab` |
 | `a$\|b\z`, Java dialect, `find_within` to 1 of `a\n` | `a` |
 | `[a-z]+$`, Python dialect, `find_within` to 3 of `abc\n` | `abc` |
+| `ab$\|a\|x\z`, Java dialect, `find_within` to 2 of `ab\n` | `ab`, was `a` |
 | `captures_at` from past the end | no match |
 | `(?i)[\Qab\E]` under `Dialect::Pcre` | folds case |
 | `[\E^a]` or `[\Q\E^a]` under `Dialect::Pcre`, on `b` | a match, as the `^` negates. Write `[\^a]` for the two characters |

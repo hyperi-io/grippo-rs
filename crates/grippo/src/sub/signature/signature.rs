@@ -24,6 +24,9 @@ use crate::sub::strmatch::strmatch::scan::{DFA_BYTES, LiteralScan};
 
 /// Checks the bytes around a literal hit: the span and the start of the hit.
 /// It should cost no more than one read of the span.
+///
+/// With [`SignatureBuilder::every_hit`] it is asked at every hit it accepts, so
+/// it should read a few bytes at the hit alone.
 pub type Verify = fn(&[u8], usize) -> bool;
 
 /// Most hits a [`Verify`] refuses on one span for one signature, unless
@@ -906,7 +909,7 @@ struct Live {
 struct SpanMarks {
     /// The span starts with one of the signature's anchors.
     anchored: u32,
-    /// `refused` counts this span's verify calls.
+    /// `refused` counts this span's refusals.
     verified: u32,
     refused: u8,
 }
