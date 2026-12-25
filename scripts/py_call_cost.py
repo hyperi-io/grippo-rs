@@ -448,9 +448,12 @@ def dict_rows(g: Any) -> Iterator[Row]:
     several = g.ProgramSet.compile(texts)
     value = g.ValueProgram.compile('status >= 500 ? "high" : "low"')
     for size, event in (("small", EVENT), ("wide", WIDE_EVENT)):
-        for end, record in (("hit", event), ("miss", event | {"status": 200})):
+        miss = event | {"status": 200, "user": {"name": "bob"}}
+        for end, record in (("hit", event), ("miss", miss)):
             for name, (text, plain) in FILTERS.items():
                 program = g.Program.compile(text)
+                if program.matches(record) != (end == "hit"):
+                    sys.exit(f"{name} {size} {end} isn't a {end}")
                 yield (
                     f"Program.matches dict {name} {size} {end}",
                     program.matches,
@@ -867,6 +870,10 @@ def main() -> int:
         for name, count in table_of(done.stdout).items():
             counts[name] = min(count, counts.get(name, count))
     old = table_of(args.against.read_text(encoding="utf-8")) if args.against else {}
+    if not counts:
+        sys.exit(f"no row starts {args.only!r}")
+    if args.against and not counts.keys() & old.keys():
+        sys.exit(f"{args.against} holds none of the rows counted")
     worse = 0
     for name, count in counts.items():
         if name not in old:

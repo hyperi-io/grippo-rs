@@ -62,7 +62,7 @@ Each row times one call on real records, most of them from [these logs](performa
 
 </details>
 
-The CSV rows time 5,166 whole records. The corpus holds 36 more lines that a line break cuts inside a quoted field, and those are left out.
+The CSV rows time 5,004 records, which are 556 one-line records read nine times. The corpus holds four more with a line break in a quoted field, and those are left out.
 
 The losses are the ISO 8601 rows against `fromisoformat`, the `readlines` rows, a batch of CSV lines and [a CEL filter on a dict](#a-cel-filter-on-a-dict). [Where alternatives win](performance.md#where-alternatives-win) says where the time goes.
 

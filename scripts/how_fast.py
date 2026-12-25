@@ -980,6 +980,11 @@ def build(groups: list[Group]) -> tuple[dict[str, Path], list[str]]:
     return built, unbuilt(groups, built)
 
 
+def unrun(group: Group, why: str) -> list[Row]:
+    """A row with no figure for each pair a target would have run."""
+    return [Row(pair, None, None, False, "-", why) for pair in group.pairs]
+
+
 def unbuilt(groups: Iterable[Group], built: Mapping[str, Path]) -> list[str]:
     """A line for each target with no executable."""
     return [f"{g.target} did not build" for g in groups if g.target not in built]
@@ -1111,13 +1116,11 @@ def run_group(group: Group, exe: Path, opts: argparse.Namespace) -> list[Row]:
 
     The alternatives of one grippo arm run in turn with it, so each has its own ratio
     a repeat against the same grippo counts.
+
+    Raises:
+        subprocess.CalledProcessError: The executable can't list its arms.
     """
-    try:
-        listed = bench_optimised.arms(exe, "")
-    except subprocess.CalledProcessError as err:
-        # An example's setup assertion fails before it lists its arms.
-        why = f"{group.target} list exited {err.returncode}"
-        return [Row(p, None, None, False, "-", why) for p in group.pairs]
+    listed = bench_optimised.arms(exe, "")
     pairs = list(group.pairs) + (group.discover(listed) if group.discover else [])
     pairs = [pair for pair in pairs if re.search(opts.arms, pair.grippo)]
     if opts.pairs:
@@ -1920,6 +1923,8 @@ def main() -> None:
         report(load_tsv(opts.table))
         return
     wanted = set(filter(None, opts.only.split(",")))
+    if unknown := wanted - {g.target for g in GROUPS}:
+        parser.error(f"no target {', '.join(sorted(unknown))}")
     groups = [g for g in GROUPS if not wanted or g.target in wanted]
     if opts.exes:
         built = {exe.name: exe.resolve() for exe in opts.exes.iterdir()}
@@ -1928,6 +1933,9 @@ def main() -> None:
         built, failed = build(groups)
     if opts.build:
         opts.build.mkdir(parents=True, exist_ok=True)
+        for group in GROUPS:
+            # An earlier build's executable would run under this revision's name.
+            (opts.build / group.target).unlink(missing_ok=True)
         for name, exe in built.items():
             shutil.copy2(exe, opts.build / name)
         sys.exit("\n".join(failed) or None)
@@ -1939,10 +1947,7 @@ def main() -> None:
     for group in groups:
         exe = built.get(group.target)
         if exe is None:
-            found = [
-                Row(p, None, None, False, "-", "target did not build")
-                for p in group.pairs
-            ]
+            found = unrun(group, "target did not build")
         else:
             if not warmed:
                 try:
@@ -1958,7 +1963,11 @@ def main() -> None:
                     )
                     bench_optimised.warm(exe, first, warm)
                     warmed = True
-            found = run_group(group, exe, opts)
+            try:
+                found = run_group(group, exe, opts)
+            except subprocess.CalledProcessError as err:
+                failed.append(f"{group.target} list exited {err.returncode}")
+                found = unrun(group, failed[-1])
         rows += found
         for row in found:
             print(f"TSV\t{tsv_line(row, rev)}", flush=True)
@@ -1968,7 +1977,7 @@ def main() -> None:
     )
     print(f"Build: {BUILD_CLASS}\n")
     for line in failed:
-        print(f"not built: {line}")
+        print(f"failed: {line}")
     finish(rows, rev, None if opts.dry else opts.out)
     lost = [
         f"{row.pair.name}: {row.equality} {row.note}" for row in rows if not row.counted

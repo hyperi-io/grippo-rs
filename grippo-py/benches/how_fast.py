@@ -21,9 +21,8 @@ Python loop, so its cost is in both numbers. A scrub row has no standard-library
     python benches/how_fast.py --pin --warm 45 > how-fast.log
     grep -P '^TSV\\t' how-fast.log | cut -f2- > benches/how-fast.tsv
 
-The summary at the end gives each job's lowest and highest stdlib time over grippo
-time, so a ratio over 1 means grippo takes less time. Where the library has two ways
-to do a case, the faster one is the case's ratio.
+A ratio is stdlib over grippo, so over 1 means grippo takes less time.
+`scripts/how_fast.py --docs` writes the README and docs/python.md from the TSV.
 """
 
 import argparse
@@ -898,24 +897,6 @@ def scrub_rows() -> list[Row]:
     ]
 
 
-def settled(results: Iterable[Result]) -> dict[str, dict[str, float]]:
-    """Return each job's cases with the ratio to the library's fastest way."""
-    jobs: dict[str, dict[str, float]] = {}
-    for result in results:
-        if result.ratio is not None:
-            cases = jobs.setdefault(result.row.job, {})
-            case = result.row.same_as or result.row.case
-            cases[case] = min(result.ratio, cases.get(case, math.inf))
-    return jobs
-
-
-def say(ratio: float) -> str:
-    """Return a ratio as the README's words, a loss named as one."""
-    if ratio >= 1:
-        return f"{ratio:.1f}x less time"
-    return f"LOSS: {1 / ratio:.1f}x more time"
-
-
 def environment() -> list[str]:
     """Return the facts a reader needs to repeat the run."""
     model = ""
@@ -935,7 +916,7 @@ def environment() -> list[str]:
 
 
 def main() -> int:
-    """Run every row and print the TSV and the summary."""
+    """Run every row and print the TSV."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--reps", type=int, default=21, help="passes a side")
     parser.add_argument("--only", default="", help="run the jobs holding this text")
@@ -994,10 +975,8 @@ def main() -> int:
         print(f"# {line}")
     print("TSV\t" + "\t".join(TSV_COLUMNS))
     counted = instruction_counter()
-    results = []
     for row, answer in checked:
         result = measure(row, answer, args.reps, counted)
-        results.append(result)
         fields = (
             row.job,
             row.case,
@@ -1016,15 +995,6 @@ def main() -> int:
         )
         print("TSV\t" + "\t".join(fields), flush=True)
 
-    print()
-    print("| Job | Lowest | Highest |")
-    print("| --- | --- | --- |")
-    for job, cases in settled(results).items():
-        low, high = min(cases.values()), max(cases.values())
-        print(f"| {job} | {say(low)} | {say(high)} |")
-    for loss in results:
-        if loss.ratio and loss.ratio < 1:
-            print(f"loss: {loss.row.job}, {loss.row.case}: ratio {loss.ratio:.2f}")
     return 0
 
 

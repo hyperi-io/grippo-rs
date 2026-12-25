@@ -106,6 +106,12 @@ def test_a_broken_run_fails_and_still_shows_the_speeds(
     assert text.endswith(f"FAIL, {len(problems)} problems, 0 failures, 1 reported")
 
 
+def test_a_row_with_no_figure_is_named_once(tmp_path: Path) -> None:
+    now = run(reading(warm=None, why="panicked"))
+
+    assert held(now, tmp_path) == [f"no figure: {ROW}: panicked"]
+
+
 def test_a_step_with_a_lost_row_reads_the_speed_of_the_rest(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
