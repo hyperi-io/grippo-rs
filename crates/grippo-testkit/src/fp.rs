@@ -147,11 +147,10 @@ fn id_of(tiers: &str, files: &[(String, Vec<u8>)]) -> String {
     format!("{tiers}@{}", hex(&all.finalize()))
 }
 
-/// Whether the cache holds the local tier.
+/// Whether the cache holds the whole local tier.
 ///
-/// # Panics
-///
-/// When it holds only part of it, as [`corpus_id`] does.
+/// A cache filled before the manifest last grew holds part of it. That counts as none,
+/// and one line on stderr says how to fetch the rest.
 pub fn local_tier_present() -> bool {
     let local: Vec<bool> = MANIFEST
         .iter()
@@ -159,12 +158,13 @@ pub fn local_tier_present() -> bool {
         .flat_map(|s| s.files.iter().map(move |f| corpus::load(s, f).is_some()))
         .collect();
     let held = local.iter().filter(|&&h| h).count();
-    assert!(
-        held == 0 || held == local.len(),
-        "{held} of {} local corpus files are here: fetch the local tier whole",
-        local.len()
-    );
-    held > 0
+    if held > 0 && held < local.len() {
+        eprintln!(
+            "corpus: {held} of {} local files are here, so none is counted, run scripts/corpus_fetch.py",
+            local.len()
+        );
+    }
+    held == local.len()
 }
 
 /// Today's UTC date as the table writes it, or `GRIPPO_FP_DATE` when set.
@@ -1875,7 +1875,7 @@ mod tests {
     }
 
     /// Each tier here, recounted: its id, its records and its note. The local
-    /// tier shows only where the cache holds it.
+    /// tier shows only where the cache holds the whole of it.
     fn corpus_rows() -> Vec<(String, usize, &'static str)> {
         let (mut committed, mut local) = (0usize, 0usize);
         for s in MANIFEST.iter() {
@@ -1899,7 +1899,7 @@ mod tests {
             committed,
             "the committed tier",
         )];
-        if local > 0 {
+        if local_tier_present() {
             rows.push((
                 corpus_id(CorpusSet::WithLocal),
                 committed + local,

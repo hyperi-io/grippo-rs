@@ -17,7 +17,7 @@ The corpus sits in `crates/grippo-bench/benches/instr/fixtures/`, inside the ben
 There are two tiers.
 
 - Committed. Sources live under `<id>/` beside the manifest, and CI reads them with no network. A big sample is kept gzipped and `for_each_record` unpacks it through flate2, so a test never knows. Small text stays plain so a diff reads. A test caps each source at 512 KiB and the lot at 5 MiB, a gzipped file counted at its packed size. No Git LFS.
-- Local. Sources we can't ship ('you can read it, you can't hand it on'), such as fail2ban's test logs (GPL-2.0) and loghub's 2k samples (research use only). `scripts/corpus_fetch.py` pulls them into a cache outside git. A test reads a local file when the cache has it and prints one skip line when it doesn't.
+- Local. Sources we can't ship ('you can read it, you can't hand it on'), such as fail2ban's test logs (GPL-2.0) and loghub's 2k samples (research use only). The real logs behind the published speed figures are here too, because they're big. `scripts/corpus_fetch.py` pulls them into a cache outside git. A test reads a local file when the cache has it and prints one skip line when it doesn't.
 
 `cargo nextest run --all-features` runs the committed tier. For the local tier:
 
@@ -27,6 +27,8 @@ python3 scripts/corpus_fetch.py --tag access   # just the ones feeding a tag
 python3 scripts/corpus_fetch.py --only loghub-2k
 cargo nextest run --all-features
 ```
+
+The whole tier is about 225 MB to download and takes a few minutes. A cache filled before the manifest last grew still works: a test reads the files it holds, and the corpus counts leave the local tier out until you fetch the rest.
 
 The cache is `$GRIPPO_CORPUS`, else `~/.cache/grippo-corpus`. loghub asks anyone who uses its logs to cite it: Jieming Zhu, Shilin He, Pinjia He, Jinyang Liu and Michael R. Lyu, 'Loghub: A Large Collection of System Log Datasets for AI-driven Log Analytics', ISSRE 2023. Its notice stays with the cache, never in git. `python3 fuzz/seed_from_corpus.py` seeds the `parsers`, `factory` and `framers` fuzz targets from the committed tier.
 
@@ -72,6 +74,11 @@ Add the row. Pin `ref` to a commit, never a branch. Tag each file with the forma
 - `extract lines grep TEXT` to keep the lines holding TEXT, or `match REGEX` for the lines a regex finds
 - `extract shell-lines` to join a command's `\` continued lines first
 - `extract rst-json` for each JSON block of a reStructuredText page, one a line
+- `extract log-lines` for each line of a log
+- `extract splunk-raw` for the events of a Splunk JSON export, or `extract cisco-asa` for the Cisco ASA messages in a Splunk index
+- `spread 4000` after an extract, to keep at most that many distinct lines, taken evenly from the whole file
+
+A row can read part of a download. `member = "logs/auth.log*"` names the files to take out of a tar or zip, and `range = "0-2999999"` fetches those bytes alone. The row's `sha256` is then the hash of that range.
 
 Leave `sha256` as 64 zeros, run `python3 scripts/corpus_fetch.py --only <id> --check`, and copy the real hash out of the error. `--check` rebuilds each committed source from its upstream copy, downloaded when the cache holds none with the row's hash, and fails when the committed copy isn't what the row builds.
 

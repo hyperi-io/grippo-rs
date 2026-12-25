@@ -377,6 +377,10 @@ def kept(data: bytes, row: dict) -> bytes:
     if words[0] == "head":
         return b"\n".join(data.split(b"\n")[: int(words[1])]) + b"\n"
     if words[0] == "extract":
+        if words[1:3] == ["lines", "grep"]:
+            # A big log keeps few of its lines, so the rest go before any is decoded.
+            text = words[3].encode()
+            data = b"".join(line for line in io.BytesIO(data) if text in line)
         lines = [x for x in EXTRACT[words[1]](data) if x]
         if words[1] not in KEEP_REPEATS:
             lines = list(dict.fromkeys(lines))

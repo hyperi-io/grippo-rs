@@ -89,6 +89,12 @@ def test_a_log_line_is_cut_at_a_newline_alone_and_keeps_its_bytes() -> None:
     assert corpus_fetch.kept(data, row("extract log-lines")) == data
 
 
+def test_grep_keeps_the_same_lines_when_it_runs_before_the_split() -> None:
+    data = b"no\rkey 1\nkey 1\nno\nkey 2"
+
+    assert corpus_fetch.kept(data, row("extract lines grep key")) == b"key 1\nkey 2\n"
+
+
 def test_splunk_events_are_the_one_line_records_as_logged() -> None:
     events = [{"result": {"_raw": raw}} for raw in ("one\n", "two\nthree")]
     data = "\n".join(map(json.dumps, [*events, {"preview": True}])).encode()
