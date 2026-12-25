@@ -58,11 +58,12 @@ impl Input {
             Self::Done if !chunk.is_empty() => return Err(XmlError::Finished),
             Self::Sniff(_) | Self::Utf8 | Self::Done => buf.extend_from_slice(chunk),
             Self::Decode { decoder, strip } => {
+                let seen = buf.len();
                 let decoded = transcode(decoder, chunk, last, buf, max);
                 // Until the declaration is dropped nothing is read, so it
                 // sits at the start of the buffer.
                 if *strip && !buf.is_empty() {
-                    *strip = !drop_declaration(buf, last);
+                    *strip = !drop_declaration(buf, seen, last);
                 }
                 decoded?;
             }
@@ -130,15 +131,18 @@ fn transcode(
 }
 
 /// Drop a leading XML declaration from `buf`. `true` once settled: dropped,
-/// or the text clearly holds none.
-fn drop_declaration(buf: &mut Vec<u8>, last: bool) -> bool {
+/// or the text clearly holds none. The first `seen` bytes held no end.
+fn drop_declaration(buf: &mut Vec<u8>, seen: usize, last: bool) -> bool {
     let text = &buf[..];
     if !text.starts_with(b"<?xml") {
         return last || text.len() >= 5 || !b"<?xml".starts_with(text);
     }
-    let close = memchr::memmem::find(text, b"?>");
+    let from = seen.saturating_sub(1);
+    #[cfg(test)]
+    super::stream::READ.set(super::stream::READ.get() + text.len() - from);
+    let close = memchr::memmem::find(&text[from..], b"?>");
     close.map_or(last, |end| {
-        buf.drain(..end + 2);
+        buf.drain(..from + end + 2);
         true
     })
 }
