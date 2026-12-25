@@ -37,6 +37,7 @@ Each of these built on 0.5.10. Write what's beside it:
 | `uri: {}` or `query: {}` in a plan | drop the key, as neither takes settings |
 | an nginx format holding `%{`, or a `%t` with a condition | drop them from the format |
 | an XML path of over 256 elements | shorten it. `XmlPath::parse` refuses it |
+| a glob of 17 or more `{a/,b}` in a row, `literal_leading_dot(true)` | a glob for each, or fewer braces |
 
 `%{NUM}` fails with `GrokError::Unknown` and the backreference with `GrokError::Backreference`. The possessive one is `GrokBuildError::Possessive`. A plan's hop after `each` fails with `PlanError::NoBody`, and the `hec` settings with `PlanError::StraySettings`. A date format fails with `GrokError::Date`, and the empty part with `ComposeError::Shape`.
 
@@ -188,6 +189,12 @@ Where 0.5.10 did otherwise, 0.5.11 gives:
 | `(?<=a)b` with backtracking on the bytes `FF 20 61 62` | a match |
 | `(?<=^a{300})b` with backtracking, `try_find_from` the `b`, a bad byte after it | a match |
 | `(?>x*)` with backtracking on a two-byte letter and `a` | 3 matches, was 2 |
+| `(;).+?\1` with backtracking on `;ab`, the byte `FF` and `cdef;` | no match, as `.` takes no bad byte |
+| `(a)\Kb` with backtracking on `abab`, replaced by `[$1]` | `a[a]a[a]`, was `aba[a]` |
+| `(\Gk)\|(k)=\w+` with backtracking on ` k=x`, replaced by `[$2]` | ` [k]`, was ` []=x` |
+| `a\|b(?<=\Kab)` with backtracking on `ab`, in `split` or `replace` | an answer, was a panic |
+| `(?i:a)+b??a*(?!z)`, `ascii_case_insensitive(true)`, on `ab` | `a`, was `ab` |
+| `a$\|b\z`, Java dialect, `find_within` to 1 of `a\n` | `a` |
 | `[a-z]+$`, Python dialect, `find_within` to 3 of `abc\n` | `abc` |
 | `captures_at` from past the end | no match |
 | `(?i)[\Qab\E]` under `Dialect::Pcre` | folds case |
@@ -402,7 +409,7 @@ Dates:
 - `KvConfig::escapes` other than `basic` under the pairs reading fails `Kv::from_config` with `KvConfigError::EscapesReading`, because the pairs reading takes the byte after a backslash as written whatever the set.
 - `KvConfig::whitespace` `strict` under the pairs reading fails `Kv::from_config` with `KvConfigError::WhitespaceReading`, because the pairs reading splits on the separator with the text around it.
 - A `grok!` pattern the regex can't build fails your crate's build, where it failed on the first line.
-- Under `literal_leading_dot`, a glob that nests `*{...}` more than 4 deep fails to build, where it built with the leading-dot rule broken.
+- Under `literal_leading_dot`, a glob that nests `*{...}` more than 4 deep fails to build before 0.5.11, where 0.4 built it with the leading-dot rule broken. From 0.5.11 it builds to 128 deep.
 
 ### Limits, scrub and Python
 
