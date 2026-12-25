@@ -150,5 +150,5 @@ After an empty match the search moves on one character. CPython first looks for 
 It rejects, by name:
 
 - what CPython rejects: the `L` flag on a str pattern, a flag group in the middle of the pattern or one that turns a flag off with no colon, `a` and `u` together, a lookbehind of more than one width, a backreference to a group that isn't closed, a name used twice, a repeat of a repeat, `\8` and `\9` in a class, an octal past `\377` and a range backwards.
-- what CPython reads and this doesn't: a backreference in a lookbehind, conditionals `(?(1)a|b)`, `\N{name}`, `a` or `u` inside a scoped group, a backreference under `i` (CPython compares by case folding, the backtracking tier as written) and a capture group in a lookbehind.
+- what CPython reads and this doesn't: a backreference in a lookbehind, conditionals `(?(1)a|b)`, `\N{name}`, `a` or `u` inside a scoped group, and a backreference under `i` (CPython compares by case folding, the backtracking tier as written).
 - a pattern that can match empty, with a lazy repeat or an empty branch before another branch, where CPython's retry at the same place would find a longer match.

@@ -867,7 +867,10 @@ fn late_meta(
     if dense::may_pass(hir, limit, both) {
         let regex = build_meta(pattern, hir, engines)?;
         let info = regex.group_info().clone();
-        return Ok((info, LazyLock::new(Box::new(|| regex))));
+        let built: LateRegex = LazyLock::new(Box::new(|| regex));
+        // Forced, as an unforced cell reads as a regex still to be compiled.
+        LazyLock::force(&built);
+        return Ok((info, built));
     }
     let mut names = vec![None];
     group_names(hir, &mut names);

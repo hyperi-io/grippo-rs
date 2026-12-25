@@ -41,6 +41,7 @@ fn fragments_strip_to_their_text() {
         ("<a b='x>y' c=\"open>t</a>", "t"),
         ("<a x\">y>t</a>", "y>t"),
         ("<script src=\"a>b\">if (a<b) x()</script>c", "\nc"),
+        ("<script>x</script a=\">visible\"", ""),
         ("> <div unclosed", "> <div unclosed"),
         ("> <div x &amp;", "> <div x &"),
         ("> <!unclosed", "> <!unclosed"),

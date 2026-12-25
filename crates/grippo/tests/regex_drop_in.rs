@@ -153,6 +153,11 @@ macro_rules! haystack {
                 same!(re => re.captures(hay).map(|c| format!("{c:?} {c:#?}")));
                 same!(re => re.captures_iter(hay).map(|c| format!("{c:?}")).collect::<Vec<_>>());
                 same!(re => re.captures_iter(hay).count());
+                same!(re => {
+                    let mut locs = re.capture_locations();
+                    let found = re.captures_read(&mut locs, hay).map(|m| m.range());
+                    (found, (0..=locs.len()).map(|i| locs.get(i)).collect::<Vec<_>>())
+                });
                 same!(re => re.split(hay).collect::<Vec<_>>());
                 for limit in 0..4 {
                     same!(re => {
@@ -614,6 +619,26 @@ fn each_type_reads_as_the_regex_crates() {
 }
 
 /// A set the regex crate 1.13.2 panics on, for a text its lazy DFA gives up on.
+#[test]
+fn a_set_of_no_patterns_reads_as_the_regex_crates() {
+    let theirs = regex::RegexSet::empty();
+    for set in [ours::RegexSet::empty(), ours::RegexSet::default()] {
+        assert_eq!(set.len(), theirs.len());
+        assert_eq!(set.is_match("a"), theirs.is_match("a"));
+        assert!(!set.matches("a").matched_any());
+    }
+}
+
+#[test]
+fn a_planned_pattern_has_a_cost() {
+    let re = ours::Regex::new("error").unwrap();
+    assert!(
+        re.tier() != Tier::Regex && re.cost().is_some(),
+        "{}",
+        re.tier()
+    );
+}
+
 #[test]
 fn a_set_with_an_empty_match_answers_on_any_text() {
     let set = ours::RegexSet::new(["^a", r"^\b"]).unwrap();

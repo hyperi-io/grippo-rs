@@ -495,8 +495,7 @@ impl StrMatcher {
     /// Every non-overlapping match in order, each found as the iterator is
     /// advanced. On the Regex tier an iterator holds a search cache from when
     /// it is made to its first `None` or its drop, so iterators alive at once
-    /// each take one from the regex's pool. Under Java's rule for empty matches
-    /// it takes the cache at its first `next`. A count reads only match ends, so
+    /// each take one from the regex's pool. A count reads only match ends, so
     /// the first span read after count-only searches may grow that cache once.
     /// A pattern anchored at the start or the end matches once at most, and
     /// on the Regex tier, under the regex crate's rule for empty matches, it is
@@ -1007,7 +1006,7 @@ impl StrMatcherBuilder {
                 (read.text.as_str(), false, read.backtrack, false)
             }
             Dialect::Python => {
-                read = py::syntax(pattern, apart).map_err(refuse)?;
+                read = py::syntax(pattern, apart, self.effective().0).map_err(refuse)?;
                 sets = &read.sets;
                 (read.text.as_str(), false, read.backtrack, read.empty_retry)
             }

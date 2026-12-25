@@ -22,7 +22,10 @@ Each of these built on 0.5.10. Write what's beside it:
 | `a++a` under `Dialect::Oniguruma` | add it with `backtracking_pattern` |
 | `%{NUM}`, where another pattern defined `NUM` inline | define it in each, or in the library |
 | `(?<n>a)(?<n>b)\k<n>` | give each group its own name |
-| `[::]` or `[.a.]` outside a class, `Dialect::Pcre` | `[:]` or `[.a]`, as 0.5.10 read |
+| `[::]`, `[.a.]` or `[=a=]` outside a class, `Dialect::Pcre` | `[:]`, `[.a]` or `[=a]`, as 0.5.10 read |
+| `[[:x9:]]`, `Dialect::Pcre` | `[\[:x9]\]`, as 0.5.10 read |
+| `a(?#\)b` or `(?x)a#c\` with no line end, `Dialect::Python` | drop the `\` |
+| `(?=(a))(?:\|\1)` or `(?=(a))\1??`, `Dialect::Pcre` or `Python` with backtracking | `(?=(a))(?:\1\|)` or `(?=(a))\1?`, which try `\1` first |
 | `a{1 ,2}`, `Dialect::Pcre` | `a{1,2}`, or `a\{1 ,2}` for the text |
 | `(a)\g{-+1}`, `Dialect::Pcre` | `\g{-1}` |
 | `(?a)(?u)` or `(?i-:a)`, `Dialect::Python` | keep one flag, or write `(?i:a)` |
@@ -191,6 +194,9 @@ Where 0.5.10 did otherwise, 0.5.11 gives:
 | `[a-z]+$`, Python dialect, `find_within` to 3 of `abc\n` | `abc` |
 | `captures_at` from past the end | no match |
 | `(?i)[\Qab\E]` under `Dialect::Pcre` | folds case |
+| `[\E^a]` or `[\Q\E^a]` under `Dialect::Pcre`, on `b` | a match, as the `^` negates. Write `[\^a]` for the two characters |
+| `a(?#\)b(?#)c` under `Dialect::Python`, on `ac` | a match, where it matched `abc` |
+| `\d` under `Dialect::Python` with `ascii_classes(true)`, on `\u{663}` | no match, as the option now reaches `\d`, `\w` and `\s` |
 | `[a\E-z]` under `Dialect::Pcre` | a range |
 | `(X[ab&&aB])` as a `regex_flag: i` rule, on `Xb` | a match |
 | `a\/*` on `a/.git`, `literal_leading_dot(true)` | no match |
@@ -243,8 +249,22 @@ Formats:
 - `base64` padding out of place points at the first `=` and names the fault there. `AA==A` was offset 4, `a symbol after the padding`, and is offset 2, `padding before the end`.
 - W3C logs under a `#Software:` line naming IIS or the Windows HTTP Server API keep a quote in a value. 0.5.10 dropped the pair round it, and refused a record where two values together looked like one quoted one.
 - `headers` takes `Content-Length: unknown`, and `M-SEARCH` is read as a method.
-- `uri::java::parts` reads an authority as JDK 25 does: `a@b@h:80` has no host or `user_info`, and `foo:` is `None`.
+- `uri::java::parts` reads an input as JDK 25 does, [as below](#java-uri-parts).
+- `html::strip_html` ends a `script` or `style` element at its end tag's first `>` outside a quoted value: `<script>x</script a=">">after` gives `"\nafter"`, where it gave `"\n\">after"`, and `<script>x</script a=">visible"` gives `""`, where it gave `"\nvisible\""`.
 - Between words, `windows::powershell` skips a backtick before a blank, a line break or the end of the text, as PowerShell's own tokenizer does. One that ends the last word stays.
+
+### Java URI parts
+
+| Input to `uri::java::parts` | 0.5.10 | 0.5.11 |
+| --- | --- | --- |
+| `mongodb://app:s3cret@db-a:27017,db-b:27018/x`, `http://u:p@my_host/a` | `user_info` given | no `user_info`, so no `username()` or `password()` |
+| `a@b@h:80` | a host and `user_info` | neither |
+| `mailto:u[1]@example.com` | `Url` with a path | `Opaque`, no path |
+| `urn:[x]` | `None` | `Opaque` |
+| `http://[::1%eth0]/%41` | `Url`, decoded path `/%41` | `Uri`, decoded path `/A` |
+| `http://h:+80/a b`, `http://h:-1/a b`, `http://h:-0/a b` | `None` | `Url`, port 80, none and 0 |
+| `http://h:80:90/a b`, `http://h::80/a b`, `http://h:80:/a b`, `http://::1/a b` | `Url` | `None` |
+| `foo:`, `//`, `foo://` | `Uri` | `None` |
 
 XML, JSON and records:
 

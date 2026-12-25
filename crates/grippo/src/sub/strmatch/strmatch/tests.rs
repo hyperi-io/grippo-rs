@@ -566,7 +566,7 @@ mod equivalence {
             b"the foo wins",
             b"unfooed and unhappy",
         ];
-        for pattern in [r"\w+@\w+", r"\bfoo\b"] {
+        for pattern in [r"\w+@\w+\b", r"\bfoo\b"] {
             crate::sub::strmatch::strmatch::reset_warn_state_for_tests();
             assert_equivalent(pattern, cases);
         }
@@ -784,17 +784,17 @@ fn is_match_takes_an_earliest_search_only_for_a_pattern_with_an_inner_literal() 
         r"((?P<quad>\d{1,3}(?:\.\d{1,3}){3}\b))",
     ];
     let others = [
-        r"\w+@\w+\.com",
-        r"[a-z]+/\d+ HTTP",
-        r"\w+\.gif",
-        r"\d+$",
-        r"GET /\w+ HTTP",
+        r"\w+@\w+\b\.com",
+        r"[a-z]+/\d+\b HTTP",
+        r"\w+\b\.gif",
+        r"\d+\b$",
+        r"GET /\w+\b HTTP",
         r"(?i)select\b.+\bfrom",
-        r"^\S+ \S+ \S+ \[\d\d/\w{3}/\d{4}",
+        r"^\S+ \S+ \S+ \[\d\d/\w{3}/\d{4}\b",
         r"\d{3} \d+$",
-        r"\.\w+ HTTP/1\.0",
-        r"/images/\w+\.gif HTTP/\d\.\d",
-        r"\d+",
+        r"\.\w+\b HTTP/1\.0",
+        r"/images/\w+\b\.gif HTTP/\d\.\d",
+        r"\b\d+",
         r"user=\w+ action=(login|logout)",
     ];
     let hays = [
@@ -812,8 +812,10 @@ fn is_match_takes_an_earliest_search_only_for_a_pattern_with_an_inner_literal() 
         .chain(others.iter().map(|p| (p, false)))
     {
         let m = StrMatcher::new(pattern).unwrap();
-        let by_inner = matches!(&m.plan, Plan::Meta(r) if r.is_by_inner());
-        assert_eq!(by_inner, expected, "{pattern:?}");
+        let Plan::Meta(regex) = &m.plan else {
+            panic!("{pattern:?} isn't on the Regex tier");
+        };
+        assert_eq!(regex.is_by_inner(), expected, "{pattern:?}");
         for hay in hays {
             assert_eq!(
                 m.is_match(hay.as_bytes()),
@@ -1304,7 +1306,7 @@ fn pattern_accessor_preserves_input_verbatim() {
 fn empty_haystack_against_every_tier() {
     // Every pattern here needs at least one byte, so none matches an empty
     // haystack.
-    for pattern in ["x", "foo", r"^foo$", "foo|bar", r"\w+@\w+"] {
+    for pattern in ["x", "foo", r"^foo$", "foo|bar", r"\w+@\w+\b"] {
         let m = StrMatcher::new(pattern).unwrap();
         assert!(
             !m.is_match(b""),
@@ -6785,6 +6787,24 @@ mod python_dialect {
     }
 
     #[test]
+    fn ascii_classes_narrows_the_class_escapes_alone() {
+        let ascii = |pattern: &str| {
+            let builder = StrMatcher::builder().dialect(Dialect::Python);
+            #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+            let builder = builder.backtracking(true);
+            builder.ascii_classes(true).build(pattern).unwrap()
+        };
+        for pattern in [r"\d", r"\w", r"\s", r"[\d]", r"[\w]", r"[\s]"] {
+            let m = ascii(pattern);
+            assert!(!m.is_match("\u{663}\u{e9}\u{a0}".as_bytes()), "{pattern}");
+        }
+        assert!(ascii(r"(?i)k").is_match("\u{212a}".as_bytes()));
+        // A `\b` stays Unicode, which only the backtracking tier reads.
+        #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+        assert!(!ascii(r"a\b").is_match("a\u{e9}".as_bytes()));
+    }
+
+    #[test]
     fn reads_python_syntax() {
         let rows: &[(&str, &str, &[(usize, usize)])] = &[
             (
@@ -6882,6 +6902,8 @@ mod python_dialect {
             ("(?:aa|a)(?#c){2}+b", "aab", &[]),
             ("(?x)(?:aa|a) {2}+b", "aab", &[]),
             ("(?:x)a{2}+a", "xaaa", &[(0, 4)]),
+            // The repeat's atomic groups move the lookahead the lookbehind holds.
+            ("(?<=(?:(?=a)a){2}+)b", "aab", &[(2, 3)]),
         ];
         for (pattern, hay, want) in rows {
             assert_eq!(&spans(pattern, hay), want, "{pattern:?} on {hay:?}");
@@ -8041,7 +8063,7 @@ mod chains {
             // Only its end is fixed, and its bytes aren't all in the last run.
             r"\.[a-z]+$",
         ] {
-            assert_ne!(reason(pattern), "byte:chain", "{pattern}");
+            assert!(!planned(&StrMatcher::new(pattern).unwrap()), "{pattern}");
         }
     }
 
@@ -8243,7 +8265,15 @@ mod chains {
             let warm = StrMatcher::new(pattern).unwrap();
             assert!(planned(&warm), "{pattern}");
             // Its regex is a lazy DFA from here on.
-            assert_eq!(warm.find(unit.repeat(20_000).as_bytes()), None);
+            let cold = unit.repeat(20_000);
+            warm.plan.chain().unwrap().buy_rung(cold.as_bytes());
+            let missed = |count| {
+                let unaided = alone(StrMatcher::new(pattern).unwrap());
+                unaided
+                    .find((unit.repeat(count) + last).as_bytes())
+                    .is_none()
+            };
+            assert!((0..40).any(missed), "{pattern} never reaches its regex");
             for count in 0..40 {
                 let hay = unit.repeat(count) + last;
                 for m in [&warm, &StrMatcher::new(pattern).unwrap()] {
@@ -9050,9 +9080,8 @@ mod walk {
         }
     }
 
-    /// Test 2: `next`, `fold`, `count`, `each` and the matcher's own loop
-    /// agree, and so does `next` `k` times then `fold`, or `each` stopped
-    /// after `k`.
+    /// Test 2: `next`, `fold`, `count` and the matcher's own loop agree,
+    /// and so does `next` `k` times then `fold`.
     #[test]
     fn entry_points_agree() {
         for (words, hay) in corpus(1024) {
@@ -9341,6 +9370,14 @@ mod walk {
         let mut sets = vec![(folded.to_vec(), true), (firewall_words(64), false)];
         sets.extend([17, 32, 64].map(|n| (words(&log, n), false)));
         sets.push((long_literals(16), false));
+        // Estimated at the budget to the byte, so the table's extra states and matches pass it.
+        let full: Vec<String> = ('@'..='_')
+            .zip(std::iter::repeat_n(512, 31).chain([511]))
+            .map(|(first, len)| format!("{first}{}", "x".repeat(len - 1)))
+            .collect();
+        assert_eq!(dfa_estimate(&full, false), DFA_BYTES);
+        let scan = LiteralScan::new(&full, false).unwrap();
+        assert!(scan.walker().is_none(), "a table past the budget");
         for (set, fold) in &sets {
             let scan = LiteralScan::new(set, *fold).unwrap();
             let used = scan.walker().unwrap().memory_usage();
@@ -9818,20 +9855,19 @@ mod dense_upgrade {
     #[test]
     fn the_rung_is_dense_only_where_meta_would_build_it() {
         for (pattern, dense) in [
-            (r"\w{50}", false),
+            (r"\w{50}\b", false),
             (
                 r"(?:key|token|secret)\s*[:=]\s*([A-Za-z0-9_\-]{16,64})",
                 false,
             ),
-            (r"[a-z]+@[a-z]+\.com", true),
+            (r"[a-z]+@[a-z]+\b\.com", true),
             (KV, true),
-            (r"\p{L}+=\p{N}+", false),
-            (r"\p{L}+", false),
+            (r"\p{L}+=\p{N}+\b", false),
+            (r"\b\p{L}+", false),
         ] {
             let m = pcre(pattern);
-            let Plan::Meta(regex) = &m.plan else { continue };
             built_dense();
-            assert!(rung(regex).force().is_some(), "{pattern}");
+            assert!(rung(regex(&m)).force().is_some(), "{pattern}");
             assert_eq!(built_dense(), Some(dense), "{pattern}");
         }
     }
@@ -10308,13 +10344,30 @@ fn refuses_an_empty_match_a_backreference_could_follow() {
                 .backtracking(true)
                 .build(p)
         };
-        for pattern in [r"(?=(a))(?:|\1)", r"(?=(a))\1??"] {
+        for pattern in [
+            r"(?=(a))(?:|\1)",
+            r"(?=(a))\1??",
+            r"(?<=(a))(?:|\1)",
+            r"(?=(?=(a)))(?:|\1)",
+            r"(?=(?P<x>a))(?:|(?P=x))",
+        ] {
             assert!(
                 matches!(build(pattern), Err(BuildError::Dialect { hint, .. }) if hint == dialect::EMPTY_RETRY),
                 "{pattern:?}"
             );
         }
-        for pattern in [r"(a)\1?", r"(a)(?:|\1)", r"(?=(a))\1", r"(a)?\1*"] {
+        for pattern in [
+            r"(a)\1?",
+            r"(a)(?:|\1)",
+            r"(?=(a))\1",
+            r"(a)?\1*",
+            r"(a*)\1*?",
+            r"()|\1",
+            r"()\b|\1",
+            r"(?<=b)()|\1",
+            r"(?=(a))(?:\1|)",
+            r"(?=(a))\1?",
+        ] {
             assert!(build(pattern).is_ok(), "{pattern:?}");
         }
     }
@@ -10379,7 +10432,7 @@ mod late {
 
     fn read(dialect: Dialect, pattern: &str, sets: bool) -> Result<Read, &'static str> {
         match dialect {
-            Dialect::Python => py::syntax(pattern, sets),
+            Dialect::Python => py::syntax(pattern, sets, false),
             Dialect::Pcre => pcre::syntax(pattern, false, sets),
             _ => js::syntax(pattern, sets),
         }

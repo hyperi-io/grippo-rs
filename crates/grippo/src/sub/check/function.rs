@@ -92,8 +92,11 @@ pub fn function(
             Ok((_, _, Ok(value))) if i < examples.len() => {
                 let args: Vec<String> = args.iter().map(literal).collect();
                 let text = format!("{name}({}) == {}", args.join(", "), literal(&value));
-                let used = Program::compile_with(&text, &options).map(|p| p.eval(b"{}"));
-                let used = used.map_or_else(|why| why.to_string(), |used| format!("{used:?}"));
+                let used = caught(|| {
+                    let used = Program::compile_with(&text, &options).map(|p| p.eval(b"{}"));
+                    used.map_or_else(|why| why.to_string(), |used| format!("{used:?}"))
+                });
+                let used = used.unwrap_or_else(|why| format!("it panicked: {why}"));
                 if used != "True" {
                     report.broke("a filter with it disagrees", &text, 0, "True", &used);
                 }
@@ -111,9 +114,12 @@ fn literal(value: &Value<'_>) -> String {
         Value::Bool(b) => b.to_string(),
         Value::Int(n) => n.to_string(),
         Value::UInt(n) => format!("{n}u"),
+        Value::Float(n) if n.is_nan() => "(0.0 / 0.0)".to_owned(),
         Value::Float(n) if n.is_infinite() => format!("({:?} / 0.0)", n.signum()),
         Value::Float(n) => format!("{n:?}"),
         Value::Str(text) => serde_json::Value::from(&**text).to_string(),
-        Value::List(text) | Value::Map(text) => text.to_string(),
+        // Written out again, as CEL lacks JSON's `\/` and surrogate escapes.
+        Value::List(text) | Value::Map(text) => serde_json::from_str::<serde_json::Value>(text)
+            .map_or_else(|_| text.to_string(), |json| json.to_string()),
     }
 }

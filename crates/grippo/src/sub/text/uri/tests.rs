@@ -630,7 +630,7 @@ fn java_forms_read_by_the_reader_the_jdk_uses() {
         Option<u32>,
         Option<&'static str>,
     );
-    let rows: [Row; 27] = [
+    let rows: [Row; 29] = [
         (
             "http://[::1%eth0]/%41",
             Uri,
@@ -682,6 +682,22 @@ fn java_forms_read_by_the_reader_the_jdk_uses() {
             Some("/a b"),
         ),
         ("http://h:-1/a b", Url, None, Some("h"), None, Some("/a b")),
+        (
+            "http://h:-0/a b",
+            Url,
+            None,
+            Some("h"),
+            Some(0),
+            Some("/a b"),
+        ),
+        (
+            "http://[1]@h/x",
+            Url,
+            Some("[1]"),
+            Some("h"),
+            None,
+            Some("/x"),
+        ),
         ("http:", Url, None, None, None, None),
         ("https:#f", Url, None, None, None, None),
         ("https://", Url, None, None, None, Some("")),
@@ -719,6 +735,11 @@ fn java_forms_read_by_the_reader_the_jdk_uses() {
         "http://[]/p",
         "urn:%zz",
         "/a[1]",
+        "a[1]",
+        "http://h:80:90/a b",
+        "http://h::80/a b",
+        "http://h:80:/a b",
+        "http://::1/a b",
         "http://h:-2/a b",
         "http://[x]/a b",
     ] {

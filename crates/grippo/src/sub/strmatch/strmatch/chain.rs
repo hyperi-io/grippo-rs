@@ -1014,6 +1014,14 @@ impl Chain {
         self.links.at_end || matches!(self.links.seek, Seek::Start)
     }
 
+    /// Searches with the regex until it has bought the rung above its NFA.
+    #[cfg(test)]
+    pub(super) fn buy_rung(&self, hay: &[u8]) {
+        while self.regex.is_nfa(hay) {
+            self.by_regex(hay, 0, hay.len(), Anchored::No);
+        }
+    }
+
     /// Whether a search has needed the regex.
     #[cfg(test)]
     pub(super) fn has_regex(&self) -> bool {

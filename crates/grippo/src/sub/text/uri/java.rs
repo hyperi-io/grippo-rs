@@ -140,7 +140,9 @@ pub fn parts(text: &str) -> Option<JavaParts<'_>> {
         port: uri
             .port
             .filter(|_| server)
-            .and_then(|port| port.parse::<u32>().ok()),
+            // An `int` first, as Java's `-0` is 0.
+            .and_then(|port| port.parse::<i32>().ok())
+            .and_then(|port| u32::try_from(port).ok()),
         path,
         query: uri.query,
         fragment: uri.fragment,
@@ -274,8 +276,10 @@ fn hostname(host: &str) -> bool {
 }
 
 /// Whether the `java.net.URL` fallback parses: a protocol the JDK ships a
-/// handler for and, where it reads a `server`, a bracketed host that is an IPv6
-/// address and a port that is empty or an `i32` from -1, Java's for no port.
+/// handler for and, where it reads a `server`, a host that is an IPv6 address
+/// in brackets or has no colon, and a port that is empty or an `i32` from -1,
+/// Java's for no port. The JDK splits at the first colon, so one left in the
+/// host is in its port, which then doesn't read.
 fn url_parses(uri: &UriRef<'_>, server: bool) -> bool {
     let Some(scheme) = uri.scheme else {
         return false;
@@ -286,7 +290,11 @@ fn url_parses(uri: &UriRef<'_>, server: bool) -> bool {
         .any(|name| scheme.eq_ignore_ascii_case(name))
         && (!server
             || (uri.port.is_none_or(port)
-                && uri
-                    .host
-                    .is_none_or(|host| !host.starts_with('[') || ipv6_reference(host, |_| true))))
+                && uri.host.is_none_or(|host| {
+                    if host.starts_with('[') {
+                        ipv6_reference(host, |_| true)
+                    } else {
+                        !host.contains(':')
+                    }
+                })))
 }

@@ -224,7 +224,12 @@ impl Report {
     /// Runs parsers with the field against ones with its regex as a plain definition.
     fn parsed(&mut self, field: &'static Field, lines: &[&[u8]], own: &[Vec<u8>]) {
         let (mut with, mut plain) = (Library::default(), Library::default());
-        plain.add("CHECKED_REGEX", field.regex);
+        // A field's `%{` is the regex's own, which a definition would read as a reference.
+        let literal = field.regex.split(r"\\").map(|part| {
+            let bare = part.replace(r"\%{", "%{");
+            bare.replace("%{", r"\x25{")
+        });
+        plain.add("CHECKED_REGEX", literal.collect::<Vec<_>>().join(r"\\"));
         // A name grok can't hold fails every build below.
         _ = (with.add_field(field)).or_else(|_| with.replace_field(field));
         let mut lines: Vec<Vec<u8>> = lines.iter().map(|line| line.to_vec()).collect();

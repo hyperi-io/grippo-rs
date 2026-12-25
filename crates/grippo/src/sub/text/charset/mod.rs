@@ -83,7 +83,7 @@ pub enum TranscodeError {
         /// Where the bad sequence starts, counted over every chunk pushed.
         offset: u64,
     },
-    /// A chunk too long for its output room to be sized.
+    /// A chunk too long for its output room to be sized, or a room the allocator refused.
     #[error("a chunk too long to size its decoded output")]
     TooLarge,
     /// A chunk pushed after the one marked last, or after an error.

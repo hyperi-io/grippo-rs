@@ -77,10 +77,10 @@ enum Member {
 
 /// `pattern`, a Python `re` str pattern, in the regex crate's syntax, with its classes in
 /// [`Read::sets`] when `sets`.
-pub(super) fn syntax(pattern: &str, sets: bool) -> Result<Read, &'static str> {
-    let first = read(pattern, false, sets)?;
+pub(super) fn syntax(pattern: &str, sets: bool, ascii_classes: bool) -> Result<Read, &'static str> {
+    let first = read(pattern, false, sets, ascii_classes)?;
     let mut read = if first.0.backtrack.is_some() && first.1 {
-        read(pattern, true, sets)?.0
+        read(pattern, true, sets, ascii_classes)?.0
     } else {
         first.0
     };
@@ -95,8 +95,10 @@ fn read(
     pattern: &str,
     lookaround_boundary: bool,
     sets: bool,
+    ascii_classes: bool,
 ) -> Result<(Read, bool), &'static str> {
     let mut p = Py {
+        ascii_classes,
         lookaround_boundary,
         boundary: false,
         src: pattern,
@@ -128,6 +130,8 @@ fn read(
 }
 
 struct Py<'p> {
+    /// The builder asked for ASCII `\d`, `\w` and `\s`, which leaves `\b` and case folding.
+    ascii_classes: bool,
     /// Write an ASCII `\b` and `\B` as lookaround.
     lookaround_boundary: bool,
     /// An ASCII `\b` or `\B` was read.
@@ -244,7 +248,8 @@ impl<'p> Py<'p> {
 
     /// The set a class escape letter stands for.
     fn class_set(&self, letter: u8) -> Set {
-        let positive = match (letter.to_ascii_lowercase(), self.flags.ascii) {
+        let ascii = self.flags.ascii || self.ascii_classes;
+        let positive = match (letter.to_ascii_lowercase(), ascii) {
             (b'd', true) => charset::digits(),
             (b'd', false) => charset::set(tables::DIGIT),
             (b'w', true) => charset::word(),

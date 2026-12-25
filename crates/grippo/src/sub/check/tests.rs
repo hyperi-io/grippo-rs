@@ -47,7 +47,7 @@ fn a_field_checked_on_no_lines_says_nothing_of_its_speed() {
 #[test]
 fn a_broken_field_fails_for_its_own_reason() {
     static CALLS: AtomicUsize = AtomicUsize::new(0);
-    static BROKEN: [(Field, &str, &str); 11] = [
+    static BROKEN: [(Field, &str, &str); 12] = [
         (
             // It takes `Aa1234`, which no line holds.
             Field::new("LOOSE", "[A-Z]{2}[0-9]{4}", |h, at| match &h[at..] {
@@ -106,9 +106,10 @@ fn a_broken_field_fails_for_its_own_reason() {
             "the scan panicked",
         ),
         (
-            // The length of the short text the check times the scan on.
+            // Its fifth call is the speed pass's, which only the check's own catch covers.
             Field::new("TIMED", "[a-z]+", |h, at| {
-                assert_ne!(h.len(), 257);
+                static TIMES: AtomicUsize = AtomicUsize::new(0);
+                assert_ne!(TIMES.fetch_add(1, Ordering::Relaxed), 4);
                 letters(h, at)
             }),
             "a",
@@ -137,11 +138,66 @@ fn a_broken_field_fails_for_its_own_reason() {
             "ab cd",
             "its regex is broken",
         ),
+        (
+            // Wrong only on the lines the parsers are compared on.
+            Field::new("KEYED", "[a-z]+", |h, at| match letters(h, at) {
+                Scan::Match(end) if h.starts_with(b"key=") && end > at + 1 => Scan::Match(end - 1),
+                scan => scan,
+            }),
+            "ab cd",
+            "a parser with it disagrees",
+        ),
     ];
     for (part, line, rule) in &BROKEN {
         let report = super::field(part, &[line]);
         println!("{report}\n");
         assert_eq!(rules(&report).first(), Some(rule), "{report}");
+        if part.name == "BAD NAME}" {
+            let none_ran = |n: &String| n == "no parser tried ran the scan";
+            assert!(report.notes.iter().any(none_ran), "{report}");
+        }
+    }
+}
+
+/// Two answers that part past what prints are shown where they part.
+#[test]
+fn a_long_difference_prints_where_it_differs() {
+    static TAIL: Field = Field::new("TAIL", "x[a-z]+", |h, at| match letters(h, at) {
+        Scan::Match(end) if h[at] == b'x' && end > at + 1 => {
+            let second = h.starts_with(b"key=") && at > 4;
+            Scan::Match(end - usize::from(second))
+        }
+        _ => Scan::NoMatch,
+    });
+    let line = format!("x{}", "a".repeat(63));
+    let report = super::field(&TAIL, &[&line]);
+    assert_eq!(rules(&report), ["a parser with it disagrees"], "{report}");
+    let shown = |label| {
+        let mut lines = report.problems[0].lines();
+        lines.find_map(|l| l.trim().strip_prefix(label))
+    };
+    let want = shown("expected").and_then(|w| w.rsplit_once(" from "));
+    assert_ne!(
+        want.map(|w| w.0.trim()),
+        shown("got").map(str::trim),
+        "{report}"
+    );
+}
+
+/// A `%{` in a field's regex is a count of `%`, never a reference to a definition.
+#[test]
+fn a_field_that_counts_percent_signs_passes() {
+    static BARE: Field = Field::new("PCT", "[0-9]%{2}", percents);
+    static ESCAPED: Field = Field::new("PCT", r"[0-9]\%{2}", percents);
+    for part in [&BARE, &ESCAPED] {
+        super::field(part, &["load 5%% now"]).require();
+    }
+}
+
+fn percents(line: &[u8], at: usize) -> Scan {
+    match &line[at..] {
+        [digit, b'%', b'%', ..] if digit.is_ascii_digit() => Scan::Match(at + 3),
+        _ => Scan::NoMatch,
     }
 }
 
@@ -167,6 +223,8 @@ fn work_that_grows_with_the_square_is_a_warning() {
         let report = super::field(part, &["ab cd", "key=ab"]);
         println!("{report}\n");
         assert!(report.problems.is_empty(), "{report}");
+        let speed = |n: &String| n.contains("as fast as its regex");
+        assert!(report.notes.iter().any(speed), "{report}");
         report.notes.iter().any(|w| w.contains("length squared"))
     };
     assert!(square(&SQUARE));
@@ -346,10 +404,17 @@ mod functions {
         for n in [1.5, -1.5, f64::INFINITY] {
             function("most", most, &[&[Value::Float(n)]]).require();
         }
-        let broken: [(fn(&[Value<'_>]) -> Answer, &str); 6] = [
+        let broken: [(fn(&[Value<'_>]) -> Answer, &str); 7] = [
             (
                 |args| match args {
                     [Value::Str(_) | Value::UInt(0)] => Ok(Value::Bool(true)),
+                    _ => Err(CallError::Type),
+                },
+                "it took a call like no example",
+            ),
+            (
+                |args| match args {
+                    [Value::Str(_), ..] => Ok(Value::Bool(true)),
                     _ => Err(CallError::Type),
                 },
                 "it took a call like no example",
@@ -388,5 +453,36 @@ mod functions {
                 "a filter with it disagrees"
             ]
         );
+    }
+
+    /// Examples CEL has to be handed otherwise than as they were given.
+    #[test]
+    fn an_example_cel_cannot_take_as_written_is_rewritten() {
+        let nan = |args: &[Value<'_>]| match args {
+            [Value::Float(n)] => Ok(Value::Bool(n.is_nan())),
+            _ => Err(CallError::Type),
+        };
+        function("own", nan, &[&[Value::Float(f64::NAN)]]).require();
+        let listed = |args: &[Value<'_>]| match args {
+            [Value::List(_)] => Ok(Value::Bool(true)),
+            _ => Err(CallError::Type),
+        };
+        let escaped = Value::List(r#"["a\/b", "\ud83d\ude00"]"#.into());
+        function("own", listed, &[&[escaped]]).require();
+    }
+
+    #[test]
+    fn a_panic_in_the_filter_is_reported() {
+        // CEL hands a list over without the space it was given with.
+        let spaced = |args: &[Value<'_>]| match args {
+            [Value::List(text)] => {
+                assert_ne!(&**text, "[1,2]");
+                Ok(Value::Bool(true))
+            }
+            _ => Err(CallError::Type),
+        };
+        let report = function("own", spaced, &[&[Value::List("[1, 2]".into())]]);
+        assert_eq!(rules(&report), ["a filter with it disagrees"], "{report}");
+        assert!(report.problems[0].contains("it panicked"), "{report}");
     }
 }

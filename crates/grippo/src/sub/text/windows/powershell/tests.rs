@@ -116,6 +116,9 @@ fn a_backtick_escapes_the_next_character() {
         assert_eq!(values(text), [want], "{text:?}");
     }
     assert_eq!(raw("a` b c"), ["a` b", "c"]);
+    // A tick that starts a word escapes its first character.
+    assert_eq!(values("`nfoo x"), ["\nfoo", "x"]);
+    assert_eq!(raw("`'a b"), ["`'a", "b"]);
     // Between words it joins two lines, and inside one it takes the break.
     for tick in ["`\n", "`\r\n", "`\r", "` \n", "`\n`\n", "`\n  `\t"] {
         let text = format!("-Password {tick}  hunter2 {tick}-Port 1 {tick}");

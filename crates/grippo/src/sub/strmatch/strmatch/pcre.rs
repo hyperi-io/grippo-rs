@@ -16,6 +16,7 @@
 //! `fancy-regex`'s for what only backtracking reads. Anything outside the
 //! list is refused with the construct's name.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::LazyLock;
@@ -445,12 +446,19 @@ pub(super) fn syntax(pattern: &str, crlf: bool, sets: bool) -> Result<Read, &'st
 /// that is its own proxy and runs on the linear tiers is left to the
 /// engine's parse, marked in `read`.
 pub(super) fn check_empty_retry(read: &mut Read) -> Result<(), &'static str> {
+    // A group captured in a lookaround may hold text an empty match never read, so a
+    // backreference after one may read it. Any other group's text is inside the match.
+    let caught = Cell::new(false);
     let proxy = proxy_with(
         &read.text,
         Some(JsProxy {
-            // A backreference may read text, which an empty one would hide.
-            backref: &|_| "(?:a|)",
-            body: &mut |_, _, _| "",
+            backref: &|_| if caught.get() { "(?:a|)" } else { "(?:)" },
+            body: &mut |_, _, body| {
+                let mut groups = body.split('(').skip(1);
+                let holds = body.contains("(?<") || groups.any(|g| !g.starts_with('?'));
+                caught.set(caught.get() || holds);
+                ""
+            },
         }),
     );
     if read.backtrack.is_none() && proxy == read.text {
