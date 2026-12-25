@@ -321,7 +321,7 @@ fn fields_read_as_a_nested_record_by_dotted_name() {
         ("near", br#"{"b":{"c":"outer"},"d":1}"#, Hint::Json),
         ("near.b", br#"{"c":"inner"}"#, Hint::Json),
         ("top", b"text", Hint::Text),
-        ("top.b", br#"{"c":"inner"}"#, Hint::Json),
+        ("top.b", br#"{"c":{"d":"inner"}}"#, Hint::Json),
         ("top.b.c", b"text", Hint::Text),
     ];
     for (name, bytes, hint) in rows {
@@ -371,7 +371,7 @@ fn fields_read_as_a_nested_record_by_dotted_name() {
         ("near/b/d", Err(Miss::MissingField)),
         ("top/b/c", Ok((string("text"), "text"))),
         ("top/b/d", Err(Miss::MissingField)),
-        ("top/b/c/d", Err(Miss::WrongParentType)),
+        ("top/b/c/d", Ok((string("inner"), "inner"))),
         ("host/x", Err(Miss::WrongParentType)),
         ("tag/x", Err(Miss::WrongParentType)),
         ("cef/ext/a/b/c", Err(Miss::WrongParentType)),

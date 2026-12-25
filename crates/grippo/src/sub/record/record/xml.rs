@@ -238,8 +238,8 @@ impl<'a> Xml<'a> {
     /// quote, invalid UTF-8 and characters XML can't hold as U+FFFD. A
     /// comment or processing instruction takes the bytes as they are, with a
     /// space breaking each `--` or `?>` that would end it. Where the document
-    /// declares an encoding other than UTF-8, a character past ASCII is
-    /// written as its reference.
+    /// declares US-ASCII, ISO-8859-1 or windows-1252, a character past ASCII
+    /// is written as its reference.
     ///
     /// An element with child elements keeps its name and namespace
     /// declarations and loses its other attributes and its children: the
@@ -807,7 +807,8 @@ impl<'a> Record<'a> for Xml<'a> {
                 .and_then(|named| Ok(named && self.selects(lt, &select, &mut 0)?)),
             Step::Attribute(_) => Ok(false),
         };
-        let taken = taken.and_then(|taken| Ok(taken || self.named(top, lt, key)?));
+        let taken = taken
+            .and_then(|taken| Ok(taken || (!self.keyed.is_empty() && self.named(top, lt, key)?)));
         if !taken.map_err(malformed)? {
             return Err(Miss::MissingRoot);
         }
@@ -2078,6 +2079,8 @@ fn push_close(out: &mut Vec<u8>, qname: &[u8]) {
 /// `quote`, so it reads back as it is: invalid UTF-8 and characters XML can't
 /// hold as U+FFFD, and under `ascii` a character past ASCII as its reference.
 fn push_escaped(out: &mut Vec<u8>, value: &[u8], quote: Option<u8>, ascii: bool) {
+    use std::io::Write as _;
+
     for c in String::from_utf8_lossy(value).chars().map(held) {
         let entity: Option<&[u8]> = match c {
             '&' => Some(b"&amp;"),
@@ -2095,7 +2098,7 @@ fn push_escaped(out: &mut Vec<u8>, value: &[u8], quote: Option<u8>, ascii: bool)
         match entity {
             Some(entity) => out.extend_from_slice(entity),
             None if ascii && !c.is_ascii() => {
-                out.extend_from_slice(format!("&#{};", u32::from(c)).as_bytes());
+                let _ = write!(out, "&#{};", u32::from(c));
             }
             None => out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
         }

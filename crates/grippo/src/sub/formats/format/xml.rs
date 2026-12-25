@@ -499,7 +499,7 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
                     && candidate.key.local_name().into_inner() == attribute
                 {
                     let key = self.value(&candidate.value, at)?;
-                    if !key.trim_ascii().is_empty() {
+                    if !key.bytes().all(json_space) {
                         name = key;
                         named_by = Some(candidate.key.into_inner());
                     }

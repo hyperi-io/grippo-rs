@@ -169,7 +169,8 @@ fn a_bad_edit_leaves_every_field_as_it_was() {
         (Spot::One(9), false),
         (Spot::Many(9), false),
         (Spot::Object { witness: 9, len: 1 }, false),
-        (inside(5..90), true),
+        // Past the field, touching the edit beside it.
+        (inside(11..90), true),
     ] {
         let edits = [Spot::One(0), inside(5..11), bad.clone()].map(|spot| (spot, b"m".to_vec()));
         assert_eq!(names_after(&fields, &edits).is_ok(), named, "{bad:?}");

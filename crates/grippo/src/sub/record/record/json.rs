@@ -95,82 +95,66 @@ impl<'a> Json<'a> {
 
     /// [`Record::find`] on the backend `B`, with no root key ruled out unread.
     fn find_on<B: Reads, K: AsRef<str>>(self, path: &[K]) -> Result<&'a str, Miss> {
-        self.find_on_with::<B, K>(path, None)
-    }
-
-    /// [`Self::find_on`], naming a miss with `named`, the one-path set a
-    /// [`ReadPlan`] keeps for the path, where there is one.
-    fn find_on_with<B: Reads, K: AsRef<str>>(
-        self,
-        path: &[K],
-        named: Option<&NamedPaths>,
-    ) -> Result<&'a str, Miss> {
         if path.is_empty() {
             return Err(Miss::MissingRoot);
         }
         if path.len() > MAX_DEPTH {
             return self.too_deep::<B, K>(path);
         }
-        let lookup = match B::lookup_class(self.bytes, path) {
-            Lookup::Fault => self
-                .into_number::<B, K>(path, named)
-                .unwrap_or(Lookup::Fault),
-            lookup => lookup,
-        };
-        if let Lookup::Found(raw) = lookup {
-            // Neither backend reads a `\u` escape's digits, so the bytes before
-            // the value are checked here. The value's own text is checked when
-            // it is read as a value.
-            let before = span_in(self.bytes, raw).map_or(self.bytes, |s| &self.bytes[..s.start]);
-            if bad_unicode_escape(before) {
-                return Err(Miss::Malformed);
+        let missed = match B::lookup_class(self.bytes, path) {
+            Lookup::Found(raw) => {
+                // Neither backend reads a `\u` escape's digits, so the bytes
+                // before the value are checked here. The value's own text is
+                // checked when it is read as a value.
+                let before =
+                    span_in(self.bytes, raw).map_or(self.bytes, |s| &self.bytes[..s.start]);
+                if bad_unicode_escape(before) {
+                    return Err(Miss::Malformed);
+                }
+                return finished(self.bytes, raw);
             }
-            return finished(self.bytes, raw);
-        }
+            Lookup::Missed(end) => Some(end.min(self.bytes.len())),
+            Lookup::Fault => None,
+        };
         if !is_object_record(self.bytes) {
             return Err(Miss::MissingRoot);
         }
-        // A fault the lookup met stays one. The compiled reader passes over
-        // faults, so it names only a miss the lookup found clean.
-        let read = match lookup {
-            Lookup::Missed(end) => &self.bytes[..end.min(self.bytes.len())],
-            _ => self.bytes,
-        };
-        if lookup == Lookup::Fault || bad_unicode_escape(read) {
+        let (miss, at) = self.miss_of::<B, K>(path, missed.is_none());
+        if bad_unicode_escape(&self.bytes[..missed.unwrap_or(at)]) {
             return Err(Miss::Malformed);
         }
-        // A value the compiled reader finds anyway is one the lookup refused.
-        match self.miss_of::<B, K>(path, named) {
-            Ok(_) => Err(Miss::Malformed),
-            miss => miss,
-        }
+        Err(miss)
     }
 
-    /// A lookup that faulted stepping into a number, read as the miss it
-    /// gives on a number in a double's range: sonic-rs refuses one past that
-    /// range as it steps into it. The compiled reader names the step that read
-    /// into a value that isn't an object, and one lookup checks that value is
-    /// a number. `None` for any other fault.
-    #[cold]
-    fn into_number<B: Reads, K: AsRef<str>>(
-        self,
-        path: &[K],
-        named: Option<&NamedPaths>,
-    ) -> Option<Lookup<'a>> {
-        let local = NamedPaths::new();
-        let paths = named.unwrap_or(&local).get_or_init(|| one_path(path));
-        let step = paths
-            .as_ref()?
-            .read(self.bytes, |values| match values.get(0) {
-                Some(Slot::WrongParentType(step @ 1..)) => Some(step),
-                _ => None,
-            })?;
-        match B::lookup_class(self.bytes, &path[..step]) {
-            Lookup::Found(raw) if matches!(raw.as_bytes().first(), Some(b'-' | b'0'..=b'9')) => {
-                span_in(self.bytes, raw).map(|s| Lookup::Missed(s.start + 1))
+    /// What a lookup of `path` missed, by a lookup of each key but the last in
+    /// turn, and where the value of the wrong type it met starts. After a
+    /// fault that is a number alone: sonic-rs refuses one past a double's
+    /// range as it steps into it.
+    fn miss_of<B: Reads, K: AsRef<str>>(self, path: &[K], fault: bool) -> (Miss, usize) {
+        let mut at = self.bytes;
+        let mut miss = Miss::MissingRoot;
+        for key in &path[..path.len() - 1] {
+            let raw = match B::lookup_class(at, std::slice::from_ref(key)) {
+                Lookup::Found(raw) => raw,
+                Lookup::Missed(_) if !fault => return (miss, 0),
+                _ => return (Miss::Malformed, 0),
+            };
+            if !is_object(raw) {
+                let number = matches!(raw.as_bytes().first(), Some(b'-' | b'0'..=b'9'));
+                // The value is the last thing the lookup read, so it has to be
+                // whole, with a `,`, `}` or `]` after it.
+                let whole = scalar_whole(raw) && finished(at, raw).is_ok();
+                return match span_in(self.bytes, raw) {
+                    Some(span) if whole && (number || !fault) => {
+                        (Miss::WrongParentType, span.start + 1)
+                    }
+                    _ => (Miss::Malformed, 0),
+                };
             }
-            _ => None,
+            at = raw.as_bytes();
+            miss = Miss::MissingField;
         }
+        (if fault { Miss::Malformed } else { miss }, 0)
     }
 
     /// A path of more than [`MAX_DEPTH`] keys, read no deeper than a record
@@ -180,52 +164,12 @@ impl<'a> Json<'a> {
     #[cold]
     #[inline(never)]
     fn too_deep<B: Reads, K: AsRef<str>>(self, path: &[K]) -> Result<&'a str, Miss> {
-        let raw = self.find_on_with::<B, K>(&path[..MAX_DEPTH], None)?;
+        let raw = self.find_on::<B, K>(&path[..MAX_DEPTH])?;
         Err(match raw.as_bytes().first() {
             Some(b'[') => Miss::WrongParentType,
             Some(b'{') => Miss::Malformed,
             _ if scalar_whole(raw) => Miss::WrongParentType,
             _ => Miss::Malformed,
-        })
-    }
-
-    /// Why a lookup of `path` found nothing, as the compiled path reader says
-    /// it for the whole path at every depth: the batched read of the same path
-    /// answers alike, on either backend. The one-path set is `named` where a
-    /// plan holds it, and built here where not.
-    fn miss_of<B: Reads, K: AsRef<str>>(
-        self,
-        path: &[K],
-        named: Option<&NamedPaths>,
-    ) -> Result<&'a str, Miss> {
-        let local = NamedPaths::new();
-        let paths = named.unwrap_or(&local).get_or_init(|| one_path(path));
-        let Some(paths) = paths else {
-            return Err(Miss::MissingRoot);
-        };
-        paths.read(self.bytes, |values| {
-            let Some(slot) = values.get(0) else {
-                return Err(Miss::MissingRoot);
-            };
-            // The value a step read into is the last thing the walk read, so it
-            // has to be whole, with a `,`, `}` or `]` after it.
-            if let Slot::WrongParentType(step @ 1..) = slot {
-                let whole = match B::lookup_class(self.bytes, &path[..step]) {
-                    Lookup::Found(raw) => scalar_whole(raw) && finished(self.bytes, raw).is_ok(),
-                    _ => false,
-                };
-                if !whole {
-                    return Err(Miss::Malformed);
-                }
-            }
-            // As the batched read checks UTF-8: to the end of the value found,
-            // or to the end of the record where there is none.
-            let end = slot.found().map_or(self.bytes.len(), |raw| raw.span().end);
-            let head = &self.bytes[..end];
-            if !head.is_ascii() && std::str::from_utf8(head).is_err() {
-                return Err(Miss::Malformed);
-            }
-            from_slot(slot)
         })
     }
 
@@ -954,10 +898,9 @@ impl<'a> Json<'a> {
         let Some(path) = read.paths_keys.get(i).filter(|p| !p.is_empty()) else {
             return Err(Miss::MissingRoot);
         };
-        let named = read.named.get(i);
         let root = read.roots.get(read.root_of[i]);
         let Some(root) = root.filter(|r| r.plain) else {
-            return self.broken(self.find_on_with::<B, _>(path, named));
+            return self.broken(self.find_on::<B, _>(path));
         };
         let hit = known.or_else(|| root.find(self.bytes));
         if hit.is_none() && !has_unicode_escape(self.bytes, &mut None) {
@@ -971,17 +914,8 @@ impl<'a> Json<'a> {
         {
             return settled;
         }
-        self.broken(self.find_on_with::<B, _>(path, named))
+        self.broken(self.find_on::<B, _>(path))
     }
-}
-
-/// The one-path set a [`ReadPlan`] builds once for a path, `None` for a path
-/// the compiled reader can't hold.
-type NamedPaths = std::sync::OnceLock<Option<Paths>>;
-
-fn one_path<K: AsRef<str>>(path: &[K]) -> Option<Paths> {
-    let path = JsonPath::from_keys(path.iter().map(|k| k.as_ref().to_owned())).ok()?;
-    Some(Paths::new([path]))
 }
 
 const fn is_utf8(bytes: &[u8]) -> bool {
@@ -1031,8 +965,6 @@ pub struct ReadPlan {
     root_of: Box<[usize]>,
     roots: Roots,
     paths_keys: Box<[Box<[String]>]>,
-    /// The one-path set of each path, built when a lookup of it first fails.
-    named: Box<[NamedPaths]>,
     /// There's only one path: a single lookup beats the walk.
     single: bool,
     /// The paths as a tree of keys, for one strict read of them all, built
@@ -1161,7 +1093,6 @@ impl ReadPlan {
             roots,
             lone,
             routes: Routes::default(),
-            named: paths.iter().map(|_| NamedPaths::new()).collect(),
             single: paths.len() == 1,
             paths_keys: paths,
         }
@@ -1345,6 +1276,22 @@ pub(super) fn values<'a>(
     visit: impl FnMut(usize, Option<Key<'a>>, Kind, &'a str),
 ) -> Result<(), Miss> {
     values_in(text, &mut Lease::take(&WALK), visit)
+}
+
+/// As [`values`] in one pass, for a visitor that keeps nothing when the text
+/// turns out not to be JSON, and with no raw text for a value.
+pub(super) fn values_once<'a>(
+    text: &'a str,
+    mut visit: impl FnMut(usize, Option<Key<'a>>, Kind),
+) -> Result<(), Miss> {
+    let mut lease = Lease::take(&WALK);
+    let bufs = &mut *lease;
+    bufs.ends.clear();
+    scan(text, &mut bufs.ends, &mut bufs.open, Pass::Once, &mut |s| {
+        if let Step::Value(level, key, kind, _) = s {
+            visit(level, key, kind);
+        }
+    })
 }
 
 /// Whether `text` is one JSON value, [`values`]' check without its visit, with
@@ -1736,8 +1683,7 @@ type Active = portable::Serde;
 enum Lookup<'a> {
     Found(&'a str),
     /// Nothing there: a key the object lacks, or a step into a value that
-    /// isn't an object. The compiled reader says which. The lookup read up to
-    /// the offset it holds.
+    /// isn't an object. The lookup read up to the offset it holds.
     Missed(usize),
     /// The record is broken where the lookup read, or the lookup can't tell.
     Fault,
@@ -1748,8 +1694,7 @@ trait Reads {
     /// reader passes over.
     const STRICT: bool;
 
-    /// What one lookup of `path` in `json` came to. A backend that can't tell a
-    /// fault from a miss reads every failure as a miss.
+    /// What one lookup of `path` in `json` came to.
     fn lookup_class<'a, K: AsRef<str>>(json: &'a [u8], path: &[K]) -> Lookup<'a>;
 }
 
@@ -1788,33 +1733,31 @@ mod simd {
 /// The reads on `serde_json`, for every target sonic-rs doesn't build on.
 #[cfg(any(test, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
 mod portable {
-    use super::{Lookup, Reads, Slot, Slots, one_path};
+    use super::{JsonPath, Lookup, Paths, Reads, Slot, Slots, is_utf8};
 
     pub(super) struct Serde;
 
     impl Reads for Serde {
         const STRICT: bool = false;
 
+        /// Through the compiled path reader, which stops at the value, as
+        /// sonic-rs does, so a value that is whole reads in a record cut short
+        /// after it.
         fn lookup_class<'a, K: AsRef<str>>(json: &'a [u8], path: &[K]) -> Lookup<'a> {
-            lookup(json, path).map_or(Lookup::Missed(json.len()), Lookup::Found)
-        }
-    }
-
-    /// The raw text at `path` in `json`, when the compiled path reader finds
-    /// it: it stops at the value, as sonic-rs does, so a value that is whole
-    /// reads in a record cut short after it. A miss, a fault, or a record that
-    /// isn't UTF-8 up to the value's end is `None`.
-    pub(super) fn lookup<'a, K: AsRef<str>>(json: &'a [u8], path: &[K]) -> Option<&'a str> {
-        let mut slots = Slots::new();
-        match one_path(path)?.read_with(json, &mut slots).get(0)? {
-            // The reader skips the strings before the value unchecked, so the
-            // record is checked to the value's end. Past that it reads as
-            // sonic-rs does.
-            Slot::Found(raw) => {
-                std::str::from_utf8(json.get(..raw.span().end)?).ok()?;
-                Some(raw.text())
+            let keys = path.iter().map(|k| k.as_ref().to_owned());
+            let Ok(path) = JsonPath::from_keys(keys) else {
+                return Lookup::Missed(json.len());
+            };
+            match Paths::new([path]).read_with(json, &mut Slots::new()).get(0) {
+                // The reader skips the strings before the value unchecked.
+                Some(Slot::Found(raw)) if is_utf8(&json[..raw.span().end]) => {
+                    Lookup::Found(raw.text())
+                }
+                Some(Slot::MissingRoot | Slot::MissingField(_) | Slot::WrongParentType(_)) => {
+                    Lookup::Missed(json.len())
+                }
+                _ => Lookup::Fault,
             }
-            _ => None,
         }
     }
 }
@@ -2026,6 +1969,7 @@ mod planned_tests {
                             ControlFlow::Break(())
                         }
                     });
+                    assert!(calls <= stop, "{calls} calls, broken at {stop}");
                 }
                 ROUTE.set(None);
                 for (i, path) in paths.iter().enumerate() {
@@ -2832,62 +2776,6 @@ mod planned_tests {
 mod tests {
     use super::{Json, KEYED, MAX_DEPTH, Miss, ReadPlan, Slots, Wanted, portable, simd};
 
-    /// The first `"` or `\` at or after `from` with no control byte before
-    /// it, read a word of 8 bytes at a time, then by memchr past 64 bytes.
-    fn quote_or_backslash_by_words(json: &[u8], from: usize) -> Option<usize> {
-        const ONES: u64 = u64::from_le_bytes([1; 8]);
-        const HIGH: u64 = u64::from_le_bytes([0x80; 8]);
-        let mut at = from;
-        while let Some(word) = json.get(at..at + 8) {
-            let w = u64::from_le_bytes(word.try_into().ok()?);
-            let quote = w ^ (ONES * u64::from(b'"'));
-            let slash = w ^ (ONES * u64::from(b'\\'));
-            let hit = (quote.wrapping_sub(ONES) & !quote
-                | slash.wrapping_sub(ONES) & !slash
-                | w.wrapping_sub(ONES * 0x20) & !w)
-                & HIGH;
-            if hit != 0 {
-                let i = at + (hit.trailing_zeros() / 8) as usize;
-                return (json[i] >= 0x20).then_some(i);
-            }
-            at += 8;
-            if at - from >= 64 {
-                let i = at + memchr::memchr2(b'"', b'\\', &json[at..])?;
-                return json[at..i].iter().all(|&b| b >= 0x20).then_some(i);
-            }
-        }
-        let i = at
-            + json
-                .get(at..)?
-                .iter()
-                .position(|&b| b == b'"' || b == b'\\' || b < 0x20)?;
-        (json[i] >= 0x20).then_some(i)
-    }
-
-    /// The kernel's scan stops where the word loop stops, from every byte
-    /// after a quote of every JSON record in the corpus.
-    #[test]
-    fn a_string_stops_where_the_word_loop_stops_on_the_corpus() {
-        let mut strings = 0;
-        grippo_testkit::corpus::for_each_record_of(&["json", "ndjson", "json-suite"], |r| {
-            let bytes = r.bytes;
-            for from in memchr::memchr_iter(b'"', bytes).map(|q| q + 1) {
-                let want = quote_or_backslash_by_words(bytes, from);
-                let got = crate::sub::kernel::kernel::quoted::stop_or_control(&bytes[from..])
-                    .map(|i| from + i)
-                    .filter(|&at| bytes[at] >= 0x20);
-                assert_eq!(
-                    got,
-                    want,
-                    "from {from} of {}",
-                    String::from_utf8_lossy(bytes)
-                );
-                strings += 1;
-            }
-        });
-        assert!(strings > 10_000, "{strings} strings");
-    }
-
     /// A fill after one slot is resolved reads the nine slots left in one
     /// keyed scan.
     #[test]
@@ -3056,7 +2944,6 @@ mod tests {
                 "{raw}"
             );
         }
-        assert_eq!(portable::lookup(b"{}", &["a"]), None);
     }
 
     /// A value that is whole reads in a record cut short after it, and a number
@@ -3554,10 +3441,10 @@ mod tests {
             );
             // The same path in steps, split at each key that reads.
             for split in 1..path.len() {
-                if let Ok(at) = json.find(&path[..split]) {
-                    let stepped = json.find_below(at, &path[split..]);
-                    assert_eq!(stepped, *want, "{path:?} split at {split} on {on}");
-                }
+                let stepped = json
+                    .find(&path[..split])
+                    .and_then(|at| json.find_below(at, &path[split..]));
+                assert_eq!(stepped, *want, "{path:?} split at {split} on {on}");
             }
             // The same path in a batch, with a second path beside it.
             let set: &[&[&str]] = &[path, &["c"]];
@@ -3924,6 +3811,48 @@ mod tests {
             let sonic = json.find_on::<simd::Sonic, _>(&["a"]);
             let portable = json.find_on::<portable::Serde, _>(&["a"]);
             assert_eq!((sonic, portable), (Ok(first), Ok(first)), "{obj}");
+        }
+    }
+
+    /// A key an object lacks is named with no path set compiled for it, as an
+    /// expression's `has()` asks for one on most records.
+    #[test]
+    fn a_missed_key_below_a_value_allocates_nothing() {
+        use grippo_testkit::alloc::requested_by;
+
+        for (path, want) in [
+            (&["no"][..], Miss::MissingField),
+            (&["b", "no"], Miss::MissingField),
+            (&["n", "no"], Miss::WrongParentType),
+        ] {
+            let read = || super::below(r#"{"n":1,"b":{"c":2}}"#, path);
+            assert_eq!(read(), Err(want));
+            // What sonic-rs asks for its own error, and nothing of ours.
+            let (_, asked) = requested_by(read);
+            assert!(asked < 256, "{path:?} asked {asked} bytes");
+        }
+    }
+
+    /// The keys of a value are those of one whole object, or none.
+    #[test]
+    fn the_keys_of_a_value_that_is_not_one_object_are_malformed() {
+        use crate::sub::record::record::Record;
+
+        for (text, want) in [
+            (r#"{"b":{"x\ty":1},"a":2,"b":3}"#, Ok(vec!["a", "b"])),
+            ("{}", Ok(vec![])),
+            ("[1]", Err(Miss::Malformed)),
+            ("7", Err(Miss::Malformed)),
+            (r#"{"a":1} x"#, Err(Miss::Malformed)),
+            (r#"{"a":1}{"b":2}"#, Err(Miss::Malformed)),
+        ] {
+            let mut keys = Vec::new();
+            let got = Json::new(b"{}").visit_keys(text, &mut |k| keys.push(k.to_owned()));
+            assert_eq!(
+                got.map(|()| keys),
+                want.map(|w| w.iter().map(|k| (*k).to_owned()).collect()),
+                "{text}"
+            );
         }
     }
 

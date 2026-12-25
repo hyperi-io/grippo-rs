@@ -45,10 +45,10 @@ Rust calls that return an error where 0.5.10 gave an answer:
 
 | Call and input | 0.5.10 gave |
 | --- | --- |
-| `find_below` for `k` in `{"x":"\ud800","k":2}` | `2` |
-| `Record::visit_keys` on an object holding `\ud800` | its keys |
+| `find_below` for `k` in `{"x":"\ud800","k":2}` or in `{"k":2 "j":1}` | `2` |
+| `Record::visit_keys`, and CEL `size()` and `in`, on an object holding `\ud800` or followed by more text | its keys |
 | a read through `LayerPlan::over` of `[{"a":1}` | `MissingRoot` |
-| `Layered::splice`, a layer replaced beside an edit inside it | one of the two |
+| `Layered::splice`, a layer replaced twice or beside an edit inside it | one of the two |
 | `write_json`, a name 64 keys deep written twice | the text |
 | `json_pointer` on `{"items":[1,]}` | a value |
 | `EpochUnit::WebKit` reading `1e-19` | 0 |
@@ -57,8 +57,8 @@ Rust calls that return an error where 0.5.10 gave an answer:
 
 Each of these is rejected too:
 
-- `find_below` past the depth `find` reads, and `Layered::splice` into a layer that never opened or was read from a repeated field.
-- XML that doesn't decode (`XmlError::Malformed`), a chunk after `finish` (`XmlError::Finished`) and a reference to U+FFFE in an attribute.
+- `find_below` given more keys than `find` reads, and `Layered::splice` into a layer that never opened or was read from a repeated field.
+- XML that doesn't decode (`XmlError::Malformed`), a chunk after `finish` (`XmlError::Finished`), a reference to U+FFFE in an attribute and, to `record::Xml`, a form feed in the XML declaration.
 - `record::Xml::splice_text` at a place from another document, and a non-ASCII comment or instruction in a US-ASCII, ISO-8859-1 or windows-1252 document.
 - A `json_seq` text with no RS before it, a `base64` or `hex` bad byte before the cap, and `truefalse` given to `Writer`.
 - An `aws_s3` line whose quoted value could close at two places.
@@ -244,7 +244,7 @@ XML, JSON and records:
 
 - CDATA line ends read as `\n`, and a `carry` of `@id` reads the `id` attribute, not `xmlns:id`.
 - An `XmlError::Malformed` offset counts a byte order mark, and a DOCTYPE is `XmlError::Doctype` as soon as `<!DOCTYPE` is read.
-- `record::Xml` walks a form feed beside a child element as `#text`. A keyed rule's `@id` or `a[1]` is found by that name when no attribute or child matches, and an `XmlAt` found without the rules finds no keyed name.
+- A form feed isn't white space: `record::Xml` walks one beside a child element as `#text`, and one that is a whole comment, a keyed name or part of an instruction's target as itself. A keyed rule's `@id` or `a[1]` is found by that name when no attribute or child matches, and an `XmlAt` found without the rules finds no keyed name.
 - `splice_text` writes a character past ASCII as a number reference in a US-ASCII, ISO-8859-1 or windows-1252 document.
 - `otlp_protobuf` gives each log record's bytes as the sender wrote them, where it wrote them again in field number order. The fields read from them are the same. Its `resource` and `scope` bytes are the sender's too, with its field order, a field written twice and an explicit zero, so code that compares, hashes or merges them sees a difference. Decoding and encoding them gives the old bytes.
 - A `json::Paths` path over 128 containers deep no longer fails the other paths.
