@@ -16,6 +16,8 @@ fn fragments_strip_to_their_text() {
         ("<p>one</p><p>two</p>", "\none\n\ntwo\n"),
         ("<b>bold</b> and <SPAN class=x>span</SPAN>", "bold and span"),
         ("a<br/>b", "a\nb"),
+        ("<ul><li>a</li></ul>", "\n\na\n\n"),
+        ("<pre>a\n  b</pre>", "\na\n  b\n"),
         ("<P>x</P >", "\nx\n"),
         ("< div >x</ div>", "\nx\n"),
         ("x<!-- note -->y", "xy"),
