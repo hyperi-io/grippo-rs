@@ -13,7 +13,7 @@
 
 #![no_main]
 
-use grippo::regex::bytes::Regex as StandIn;
+use grippo::regex::bytes::RegexBuilder as StandIn;
 use grippo::strmatch::{Dialect, Hold, Match, StrMatcher};
 use libfuzzer_sys::fuzz_target;
 use regex::bytes::Regex;
@@ -99,11 +99,19 @@ const PIECES: [&[u8]; 32] = [
     b"_",
 ];
 
+/// What a dialect doesn't read: `\x{..}`, and the `u` flag turned off.
+const REFUSED: [(Dialect, &str); 3] = [
+    (Dialect::Python, r"\x{"),
+    (Dialect::Python, "(?-u:"),
+    (Dialect::Pcre, "(?-u:"),
+];
+
 /// The pattern `picks` stands for: a start, one to five parts and an end.
 fn pattern(picks: &[u8]) -> Option<String> {
     let (&[ends, head], parts) = picks.split_first_chunk().filter(|(_, p)| p.len() > 2)?;
     let text = |b: u8| regex::escape(TEXTS[usize::from(b) % TEXTS.len()]);
-    let mut out = String::from(["", "", "^", "(?s)"][usize::from(ends) % 4]);
+    let starts = ["", "", "^", "(?s)", "(?m)", "(?m)^"];
+    let mut out = String::from(starts[usize::from(ends) % starts.len()]);
     out += &text(head);
     for part in parts.as_chunks::<3>().0.iter().take(5) {
         let class = CLASSES[usize::from(part[0]) % CLASSES.len()];
@@ -183,7 +191,7 @@ fuzz_target!(|data: &[u8]| {
 
     // From any place, held at it, and held to the end as well.
     let ended = regex(&format!(r"(?:{pattern})\z"));
-    for from in (0..=hay.len()).step_by(1 + hay.len() / 8) {
+    for from in (0..hay.len()).step_by(1 + hay.len() / 8).chain([hay.len()]) {
         let from_here = |re: &Regex, held: bool| {
             let found = re.captures_at(hay, from).map(|c| groups(&c));
             found.filter(|m| !held || m[0].is_some_and(|m| m.0 == from))
@@ -198,28 +206,56 @@ fuzz_target!(|data: &[u8]| {
             let found = found.expect("no backtracking");
             let got = found.then(|| spans.into_iter().map(|g| g.map(span)).collect());
             assert_eq!(got, want, "{hold:?} from {from} {}", shown());
+
+            let group0 = want.map(|m| m[0]);
+            let mut one = [None];
+            let found = ours.try_spans_at(hay, from, hold, &mut one);
+            let got = found.expect("no backtracking").then(|| one[0].map(span));
+            assert_eq!(got, group0, "one slot, {hold:?} from {from} {}", shown());
+            let found = ours.try_spans_at(hay, from, hold, &mut []);
+            assert_eq!(
+                found.expect("no backtracking"),
+                group0.is_some(),
+                "no slot, {hold:?} from {from} {}",
+                shown()
+            );
         }
     }
 
-    if !crlf {
-        let stand_in = StandIn::new(&pattern).expect("the stand-in reads it");
-        assert_eq!(stand_in.is_match(hay), first.is_some(), "{}", shown());
-        let found: Vec<Spans> = stand_in
-            .captures_iter(hay)
-            .map(|c| c.iter().map(|g| g.map(|g| (g.start(), g.end()))).collect())
-            .collect();
-        assert_eq!(found, all, "the stand-in {}", shown());
-        // Python and PCRE2 read `$` before a last `\n` too, and `\s` and case by their own tables.
-        if !pattern.contains(['$', '^', 'k', 's', 'W', 'S', 'w', 'd', '\u{e9}'])
-            && let Ok(text) = str::from_utf8(hay)
-            && theirs.find(b"").is_none()
-        {
-            for dialect in [Dialect::Python, Dialect::Pcre] {
-                let Ok(ours) = StrMatcher::builder().dialect(dialect).build(&pattern) else {
-                    continue;
-                };
-                let found: Vec<_> = ours.find_iter_str(text).map(span).collect();
-                assert_eq!(found, whole, "{dialect:?} {}", shown());
+    for hold in [Hold::Anywhere, Hold::Start, Hold::Whole] {
+        let found = ours.try_spans_at(hay, hay.len() + 1, hold, &mut []);
+        assert_eq!(found.ok(), Some(false), "{hold:?} past the end {}", shown());
+    }
+
+    let stand_in = StandIn::new(&pattern).crlf(crlf).build();
+    let stand_in = stand_in.expect("the stand-in reads it");
+    assert_eq!(stand_in.is_match(hay), first.is_some(), "{}", shown());
+    let found: Vec<Spans> = stand_in
+        .captures_iter(hay)
+        .map(|c| c.iter().map(|g| g.map(|g| (g.start(), g.end()))).collect())
+        .collect();
+    assert_eq!(found, all, "the stand-in {}", shown());
+
+    // Python and PCRE2 read `$` before a last `\n` too, and `\s` and case by their own tables.
+    if !crlf
+        && !pattern.starts_with("(?m)")
+        && !pattern.contains(['$', 'k', 's', 'W', 'S', 'w', 'd', '\u{e9}'])
+        && let Ok(text) = str::from_utf8(hay)
+        && theirs.find(b"").is_none()
+    {
+        for dialect in [Dialect::Python, Dialect::Pcre] {
+            match StrMatcher::builder().dialect(dialect).build(&pattern) {
+                Ok(ours) => {
+                    let found: Vec<_> = ours.find_iter_str(text).map(span).collect();
+                    assert_eq!(found, whole, "{dialect:?} {}", shown());
+                }
+                Err(e) => assert!(
+                    REFUSED
+                        .iter()
+                        .any(|&(d, part)| d == dialect && pattern.contains(part)),
+                    "{dialect:?} refuses {}: {e}",
+                    shown()
+                ),
             }
         }
     }
