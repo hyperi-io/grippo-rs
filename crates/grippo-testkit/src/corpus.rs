@@ -481,6 +481,48 @@ pub fn for_each_record_of(tags: &[&str], mut f: impl FnMut(&Record<'_>)) -> usiz
     n
 }
 
+/// Every record tagged `tag`, or those of one source, held for the life of the process, the
+/// files mixed so a run of any length reads each of them.
+///
+/// # Panics
+///
+/// When the corpus holds none.
+pub fn mixed(tag: &str, source: Option<&str>) -> &'static [&'static [u8]] {
+    let mut out: Vec<&'static [u8]> = Vec::new();
+    for_each_record(tag, |r| {
+        if source.is_none_or(|id| id == r.source) {
+            out.push(Vec::leak(r.bytes.to_vec()));
+        }
+    });
+    assert!(
+        !out.is_empty(),
+        "no {tag} record, run scripts/corpus_fetch.py"
+    );
+    mix(&mut out);
+    Vec::leak(out)
+}
+
+/// The sources with a file tagged `tag`, in the manifest's order.
+pub fn sources(tag: &str) -> Vec<&'static str> {
+    let tagged = |s: &&Source| s.files.iter().any(|f| f.tags.iter().any(|t| t == tag));
+    let found = MANIFEST.iter().filter(tagged);
+    found.map(|s| s.id.as_str()).collect()
+}
+
+/// Put `items` in an order that steps about half their length each time.
+pub fn mix<T: Copy>(items: &mut Vec<T>) {
+    let n = items.len();
+    let gcd = |mut a: usize, mut b: usize| {
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    };
+    if let Some(step) = (n / 2..=n + 1).find(|&step| gcd(step, n) == 1) {
+        *items = (0..n).map(|i| items[i * step % n]).collect();
+    }
+}
+
 /// `line` with `é`, then a lone `\xff`, put at its end and in front of its last
 /// `=`, so the last value and the last key each take a valid and an invalid
 /// UTF-8 byte sequence.

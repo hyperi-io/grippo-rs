@@ -18,6 +18,9 @@
 //! - `<split>-chunk`: 320 records a call, one `FrameState` for the run. An
 //!   iteration is 320 records, the corpus repeated where it holds fewer.
 //!
+//! `lf@syslog`, `concat@<source>` and `array@<source>` are the same splits over real logs
+//! alone, a record a line of them, `mixed` for every source.
+//!
 //! An `array` input is a document of its own, so `array-reuse` and
 //! `array-chunk` end the stream after each call. Beside each split, a hand
 //! split of the same inputs, a record and 320 records a call, each checked to
@@ -146,6 +149,13 @@ fn dense_lines() -> &'static [Vec<u8>] {
     Vec::leak(out)
 }
 
+/// The real log lines of `tag`, or of one of its sources.
+fn real(tag: &str, source: Option<&str>) -> &'static [Vec<u8>] {
+    let lines = corpus::mixed(tag, source);
+    eprintln!("{tag}: {} lines", lines.len());
+    Vec::leak(lines.iter().map(|line| line.to_vec()).collect())
+}
+
 /// A stream split, the records it reads and how a stream holds each.
 #[derive(Clone, Copy)]
 struct Kind {
@@ -159,7 +169,7 @@ struct Kind {
     ends: bool,
 }
 
-const KINDS: [Kind; 8] = [
+const KINDS: [Kind; 15] = [
     Kind {
         name: "lf",
         split: StreamSplit::Lf,
@@ -213,6 +223,55 @@ const KINDS: [Kind; 8] = [
         name: "array",
         split: StreamSplit::JsonArray,
         records,
+        wrap: |r| [b"[", r, b"]"].concat(),
+        ends: true,
+    },
+    Kind {
+        name: "lf@syslog",
+        split: StreamSplit::Lf,
+        records: || real("real-syslog", None),
+        wrap: |r| [r, b"\n"].concat(),
+        ends: false,
+    },
+    Kind {
+        name: "concat@mixed",
+        split: StreamSplit::JsonConcat,
+        records: || real("real-json", None),
+        wrap: <[u8]>::to_vec,
+        ends: false,
+    },
+    Kind {
+        name: "array@mixed",
+        split: StreamSplit::JsonArray,
+        records: || real("real-json", None),
+        wrap: |r| [b"[", r, b"]"].concat(),
+        ends: true,
+    },
+    Kind {
+        name: "concat@suricata",
+        split: StreamSplit::JsonConcat,
+        records: || real("real-json", Some("bots-v1")),
+        wrap: <[u8]>::to_vec,
+        ends: false,
+    },
+    Kind {
+        name: "array@suricata",
+        split: StreamSplit::JsonArray,
+        records: || real("real-json", Some("bots-v1")),
+        wrap: |r| [b"[", r, b"]"].concat(),
+        ends: true,
+    },
+    Kind {
+        name: "concat@flypaper",
+        split: StreamSplit::JsonConcat,
+        records: || real("real-json", Some("flypaper")),
+        wrap: <[u8]>::to_vec,
+        ends: false,
+    },
+    Kind {
+        name: "array@flypaper",
+        split: StreamSplit::JsonArray,
+        records: || real("real-json", Some("flypaper")),
         wrap: |r| [b"[", r, b"]"].concat(),
         ends: true,
     },

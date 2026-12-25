@@ -110,7 +110,7 @@ HELPED = {
 }
 # What parts an arm's case from the side that runs it, where every other side of a
 # case races grippo's.
-SIDES = {"instr_time": "/", "instr_fields": "-"}
+SIDES = {"instr_time": "/", "instr_real": "/", "instr_fields": "-"}
 # Where a host mixes core types, the CPUs of the performance cores.
 CORE_CPUS = Path("/sys/devices/cpu_core/cpus")
 GUNGRAUN_ARGS = ("--default-tool=perf", "--output-format=json")
@@ -447,7 +447,11 @@ def rivals(rows: Collection[str]) -> dict[str, list[str]]:
                 against.append(theirs)
 
     for group in how_fast.GROUPS:
-        for pair in group.pairs:
+        pairs = list(group.pairs)
+        if group.discover and group.target not in SIDES:
+            named = (row.partition("/") for row in rows)
+            pairs += group.discover([a for t, _, a in named if t == group.target])
+        for pair in pairs:
             race(group.target, pair.grippo, pair.alt)
     for source, ours, theirs in RACES:
         race(source, ours, theirs)

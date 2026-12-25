@@ -11,9 +11,10 @@
 
 One build of the instruction examples and the `vs_crates` bench. A grippo arm and
 its alternatives run in turn at one N, in the opposite order each repeat, and a
-repeat gives one ratio of alternative over grippo, in instructions:u and in
-cycles:u. A ratio over 1 means grippo runs fewer. A count is what N iterations take
-less what a fifth of N take, so process start, setup and warm-up drop out.
+repeat gives one ratio of alternative over grippo, in elapsed time and in
+instructions:u, both from the same run. A ratio over 1 means grippo takes less. A
+figure is what N iterations take less what a fifth of N take, so process start,
+setup and warm-up drop out.
 
     hyperi-ai remote run -- scripts/how_fast.py --build exes   # on a build host, then copy exes back
     hyperi-ai remote run --bench -- scripts/how_fast.py --exes exes \\
@@ -21,7 +22,7 @@ less what a fifth of N take, so process start, setup and warm-up drop out.
     rg '^TSV\\t' how-fast.log | sed 's/^TSV\\t//' > docs/data/how-fast.tsv
     scripts/how_fast.py --dry        # build, list arms and check equality only
     scripts/how_fast.py --docs      # every published table and chart, from the two TSVs
-    scripts/how_fast.py --table docs/data/how-fast.tsv    # every average, with its rows and losses
+    scripts/how_fast.py --table docs/data/how-fast.tsv    # every figure, with its rows and losses
 
 A pair counts only when both arms give the same result: the example asserts it
 in setup, the two arms print equal checksums at one run length, or
@@ -44,7 +45,7 @@ import sys
 import time
 import tomllib
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Self
@@ -55,7 +56,7 @@ import bench_optimised
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "crates" / "grippo" / "Cargo.toml"
 LOCK = ROOT / "Cargo.lock"
-EVENTS = ("instructions:u", "cycles:u")
+EVENTS = ("instructions:u", "duration_time")
 # The short run is this part of N.
 WARM = 5
 # How many times `--seconds` the slowest arm of a race may take.
@@ -78,11 +79,11 @@ COLUMNS = (
     "ratio",
     "ratio_low",
     "ratio_high",
-    "grippo_cycles",
-    "alt_cycles",
-    "cycles_ratio",
-    "cycles_low",
-    "cycles_high",
+    "grippo_ns",
+    "alt_ns",
+    "time_ratio",
+    "time_low",
+    "time_high",
     "revision",
     "counted",
     "equality",
@@ -188,11 +189,34 @@ class Row:
 
     pair: Pair
     instructions: Reading | None
-    cycles: Reading | None
+    time: Reading | None
     counted: bool
     equality: str
     note: str = ""
     n: int = 0
+
+    @property
+    def lines(self) -> int:
+        """The lines its setup held both arms to, 0 where it didn't say."""
+        said = re.search(r"over (\d+) lines", self.equality)
+        return int(said[1]) if said else 0
+
+
+# What the job of a pair on hand-made or hand-picked input is called. Only the rest back
+# a published figure.
+TEST = ", test input"
+
+
+def on_test_input(group: Group) -> Group:
+    """`group` with the job of each pair that isn't on a real log marked `TEST`.
+
+    An arm on a real log has the log's name after an `@`.
+    """
+    pairs = tuple(
+        pair if "@" in pair.grippo else replace(pair, job=pair.job + TEST)
+        for pair in group.pairs
+    )
+    return replace(group, pairs=pairs)
 
 
 def versus(
@@ -277,7 +301,13 @@ CSV = Group(
     3,
     (
         *versus(
-            "Read CSV", locked("csv"), Equal.ASSERTED, [("grippo-stream", "csv-stream")]
+            "Read CSV",
+            locked("csv"),
+            Equal.ASSERTED,
+            [
+                (f"grippo-stream{file}", f"csv-stream{file}")
+                for file in ("", "@campaigns", "@campaign-ips")
+            ],
         ),
         *versus(
             "Read small CSV files", locked("csv"), Equal.ASSERTED, [("grippo", "csv")]
@@ -448,6 +478,13 @@ def frames(kind: str, hand: str, *, each: bool = False) -> list[tuple[str, str]]
     ]
 
 
+def real_frames(hand: str) -> list[tuple[str, str]]:
+    """The JSON splits beside `hand`, on the test records and on each real log."""
+    logs = ("", "@mixed", "@suricata", "@flypaper")
+    kinds = [f"{split}{log}" for split in ("concat", "array") for log in logs]
+    return [arms for kind in kinds for arms in frames(kind, hand)]
+
+
 JSON_FRAME = Group(
     "instr_json_frame",
     "example",
@@ -461,6 +498,7 @@ JSON_FRAME = Group(
                 *frames("lf", "memchr", each=True),
                 *frames("lf-ndjson", "memchr", each=True),
                 *frames("nul", "memchr", each=True),
+                *frames("lf@syslog", "memchr", each=True),
             ],
         ),
         *versus(
@@ -480,13 +518,13 @@ JSON_FRAME = Group(
             SPLIT,
             SERDE_JSON,
             Equal.SUMS,
-            [*frames("concat", "serde"), *frames("array", "serde")],
+            real_frames("serde"),
         ),
         *versus(
             SPLIT,
             SONIC_STREAM,
             Equal.SUMS,
-            [*frames("concat", "sonic"), *frames("array", "sonic")],
+            real_frames("sonic"),
         ),
     ),
 )
@@ -637,7 +675,6 @@ def strmatch_pairs() -> tuple[Pair, ...]:
 STRMATCH = Group("instr_strmatch", "example", 3_000, strmatch_pairs())
 
 CEL = "Filter JSON records with a CEL expression"
-CEL_REAL = "Filter real JSON records with a CEL expression"
 CEL_SET = "Pick the first of 986 CEL rules that matches"
 SONIC = f"{locked('sonic-rs')} reads, hand-written"
 CEL_INTERP = f"the {locked('cel')} crate's interpreter"
@@ -660,6 +697,10 @@ ONE_RECORDS = (
     "absent",
     "wide_below",
     "wide_absent",
+    "beats",
+    "endpoint",
+    "suricata@bots-v1",
+    "sessions@flypaper",
 )
 SINGLE_FILTERS = ("eq", "ne", "has", "starts", "in", "root", "num", "host")
 
@@ -716,10 +757,7 @@ ONE = Group(
     "instr_one",
     "example",
     5_000,
-    (
-        *cel_pairs(CEL, ((f"{r}/", "") for r in ONE_RECORDS)),
-        *cel_pairs(CEL_REAL, ((f"{r}/", "") for r in ("beats", "endpoint"))),
-    ),
+    (*cel_pairs(CEL, ((f"{r}/", "") for r in ONE_RECORDS)),),
 )
 
 # Rows of `benches/common/time_rows.rs` whose text a developer reads with a crate.
@@ -759,20 +797,25 @@ def time_pairs(listed: list[str]) -> list[Pair]:
     for full in listed:
         row, _, arm = full.partition("/")
         rows.setdefault(row, []).append(arm)
+    if gone := [row for row in TIME_ROWS if row not in rows]:
+        raise SystemExit(f"instr_time has no arm for {gone[0]}")
     pairs = []
-    for row in TIME_ROWS:
-        ours = [a for a in rows.get(row, []) if a.startswith("grippo")]
+    for row, arms in rows.items():
+        name, _, log = row.partition("@")
+        if name not in TIME_ROWS:
+            continue
+        ours = [a for a in arms if a.startswith("grippo")]
         if not ours:
             raise SystemExit(f"instr_time has no grippo arm for {row}")
         pairs += [
             Pair(
-                TIME_JOB,
+                TIME_JOB if log else TIME_JOB + TEST,
                 crate_of(arm),
                 f"{row}/{ours[0]}",
                 f"{row}/{arm}",
                 Equal.ASSERTED,
             )
-            for arm in rows[row]
+            for arm in arms
             if not arm.startswith("grippo")
         ]
     return pairs
@@ -785,58 +828,102 @@ VS_ALTS = (
     ("regex_reuse", f"{locked('regex')}, captures"),
     ("grok_crate", f"{locked('grok')} (Oniguruma)"),
 )
-VS_JOBS = (
-    (GROK, ("syslog", "access", "firewall", "kv")),
-    (
-        GROK_STOCK,
-        ("syslog_anchored", "access_anchored", "firewall_anchored"),
-    ),
-)
-VS_SETS = ("hit", "late_miss", "early_miss")
+GROK_RULES = ("syslog", "access", "firewall", "kv", "iptables")
 
 
-def vs_crates_pairs() -> tuple[Pair, ...]:
+def vs_crates_pairs(listed: list[str]) -> list[Pair]:
     """Each rule and line set on grippo beside each engine, from `vs_crates check`."""
-    return tuple(
-        Pair(
-            job + (MATCHES if kind == "hit" else MISSES),
-            alternative,
-            f"{rule}.grippo.{kind}",
-            f"{rule}.{engine}.{kind}",
-            Equal.CHECK,
-            f"{rule} {kind.replace('_', ' ')}",
-        )
-        for job, rules in VS_JOBS
-        for engine, alternative in VS_ALTS
-        for rule in rules
-        for kind in VS_SETS
-    )
+    pairs = []
+    for arm in listed:
+        rule, engine, lines = arm.split(".")
+        if engine != "grippo":
+            continue
+        job = GROK if rule in GROK_RULES else GROK_STOCK
+        name = f"{rule} {lines.replace('_', ' ')}"
+        pairs += [
+            Pair(
+                job + (MATCHES if lines.startswith("hit") else MISSES),
+                alternative,
+                arm,
+                f"{rule}.{alt}.{lines}",
+                Equal.CHECK,
+                name,
+            )
+            for alt, alternative in VS_ALTS
+        ]
+    return pairs
 
 
-VS_CRATES = Group("vs_crates", "bench", 0, vs_crates_pairs())
+VS_CRATES = Group("vs_crates", "bench", 0, discover=vs_crates_pairs)
+
+GROK_LIST_JOB = "Run a grok pattern list"
+# The sides of an instr_real arm that aren't grippo's, by the arm's first word.
+REAL_ALTS = {
+    "regex": ("Match a regex", {"regex": REGEX}),
+    "words": (WORDS, {"regex": REGEX, "ac": AC, "ac-lf": AC_LF}),
+    "sshd": (
+        GROK_LIST_JOB,
+        {
+            "regex": GROK_LIST_ALT,
+            "set": f"{locked('regex')} RegexSet, then the captures of the first pattern it gives",
+        },
+    ),
+}
+
+
+def real_pairs(listed: list[str]) -> list[Pair]:
+    """Each public rule and log of instr_real on grippo beside every other side."""
+    pairs = []
+    for arm in listed:
+        case, _, side = arm.rpartition("/")
+        job, sides = REAL_ALTS[case.partition("/")[0]]
+        if side == "grippo":
+            continue
+        ending = ""
+        if case.startswith("sshd/"):
+            ending = MATCHES if "/hit" in case else MISSES
+        ours = f"{case}/grippo"
+        pairs.append(Pair(job + ending, sides[side], ours, arm, Equal.ASSERTED, case))
+    return pairs
+
+
+REAL = Group("instr_real", "example", 0, discover=real_pairs)
 
 GROUPS = (
     VS_CRATES,
-    GROK_LIST,
-    STRMATCH,
+    REAL,
     TIME,
-    CSV,
-    LOGFMT,
-    W3C,
-    HTTP,
-    INI,
-    TOML,
-    MSGPACK,
-    PROTOBUF,
     UA,
-    FIELDS_JSON,
-    JSON_FRAME,
-    MSGPACK_FRAME,
-    SET,
-    ONE,
-    IPSET,
-    DIGITS,
+    *map(
+        on_test_input,
+        (
+            GROK_LIST,
+            STRMATCH,
+            CSV,
+            LOGFMT,
+            W3C,
+            HTTP,
+            INI,
+            TOML,
+            MSGPACK,
+            PROTOBUF,
+            FIELDS_JSON,
+            JSON_FRAME,
+            MSGPACK_FRAME,
+            SET,
+            ONE,
+            IPSET,
+            DIGITS,
+        ),
+    ),
 )
+
+
+def lister(arm: str) -> str:
+    """The target whose own list gave `arm`, for a pair no table here names."""
+    if ".grippo." in arm:
+        return VS_CRATES.target
+    return REAL.target if arm.partition("/")[0] in REAL_ALTS else TIME.target
 
 
 # ---- Building.
@@ -894,8 +981,11 @@ def unbuilt(groups: Iterable[Group], built: Mapping[str, Path]) -> list[str]:
 # ---- Measuring.
 
 
-def printed_sum(exe: Path, arm: str, n: int) -> int | None:
-    """The checksum `exe ARM N` prints on stderr, or None when it fails."""
+LINES = re.compile(r"(\d+) (?:lines|records)\b")
+
+
+def printed(exe: Path, arm: str, n: int) -> tuple[int | None, str]:
+    """The checksum `exe ARM N` prints on stderr, None when it fails, and the lines it read."""
     done = subprocess.run(
         [str(exe), arm, str(n)],
         check=False,
@@ -904,16 +994,19 @@ def printed_sum(exe: Path, arm: str, n: int) -> int | None:
         errors="replace",
     )
     if done.returncode:
-        return None
+        return None, ""
+    said = LINES.search(done.stderr)
+    over = f" over {said[1]} lines" if said else ""
     for line in reversed(done.stderr.splitlines()):
         cells = line.split()
         if len(cells) >= 4 and cells[1] == arm and cells[2] == str(n):
-            return int(cells[3]) if cells[3].isdigit() else None
-    return None
+            return int(cells[3]) if cells[3].isdigit() else None, over
+    return None, over
 
 
-def check_table(exe: Path) -> dict[tuple[str, str, str], bool]:
-    """`vs_crates check`: whether each engine agreed with grippo on a rule and set."""
+def check_table(exe: Path) -> dict[tuple[str, str, str], tuple[bool, str]]:
+    """`vs_crates check`: whether each engine agreed with grippo on a rule and set, and the
+    lines it held them to."""
     done = subprocess.run(
         [str(exe), "check"],
         check=False,
@@ -921,12 +1014,13 @@ def check_table(exe: Path) -> dict[tuple[str, str, str], bool]:
         encoding="utf-8",
         errors="replace",
     )
-    agreed: dict[tuple[str, str, str], bool] = {}
+    agreed: dict[tuple[str, str, str], tuple[bool, str]] = {}
     for line in done.stdout.splitlines():
         cells = line.split("\t")
         if len(cells) >= 7 and cells[3].isdigit() and cells[5].isdigit():
             rule, engine, kind, lines, _, took, fields = cells[:7]
-            agreed[(rule, engine, kind)] = lines == took == fields
+            same = lines == took == fields
+            agreed[(rule, engine, kind)] = same, f" over {lines} lines"
     return agreed
 
 
@@ -984,21 +1078,23 @@ def measure(
 
 
 def verdict(
-    pair: Pair, group: Group, exe: Path, checks: dict[tuple[str, str, str], bool]
+    pair: Pair,
+    group: Group,
+    exe: Path,
+    checks: dict[tuple[str, str, str], tuple[bool, str]],
 ) -> tuple[bool, str]:
     """Whether `pair` gives one result on both arms, and how that is known."""
-    if pair.equal is Equal.SUMS:
-        left = printed_sum(exe, pair.grippo, group.check_n)
-        right = printed_sum(exe, pair.alt, group.check_n)
-        if left is None or right is None:
-            return False, "a checksum run failed"
-        return left == right, f"{pair.equal}: {left} and {right} at n={group.check_n}"
     if pair.equal is Equal.CHECK:
         rule, engine, kind = pair.alt.split(".")
-        agreed = checks.get((rule, engine, kind))
-        return bool(agreed), f"{pair.equal}: {agreed}"
-    ran = all(printed_sum(exe, arm, 0) is not None for arm in (pair.grippo, pair.alt))
-    return ran, pair.equal.value if ran else f"{pair.equal}: an arm failed its setup"
+        agreed, over = checks.get((rule, engine, kind), (False, ""))
+        return agreed, f"{pair.equal}: {agreed}{over}"
+    n = group.check_n if pair.equal is Equal.SUMS else 0
+    (left, over), (right, _) = (printed(exe, a, n) for a in (pair.grippo, pair.alt))
+    if left is None or right is None:
+        return False, f"{pair.equal}: an arm failed"
+    if pair.equal is Equal.SUMS:
+        return left == right, f"{pair.equal}: {left} and {right} at n={n}{over}"
+    return True, f"{pair.equal}{over}"
 
 
 def run_group(group: Group, exe: Path, opts: argparse.Namespace) -> list[Row]:
@@ -1039,7 +1135,7 @@ def run_group(group: Group, exe: Path, opts: argparse.Namespace) -> list[Row]:
             for row in race:
                 sides = found[ours], found[row.pair.alt]
                 row.n = n
-                row.instructions, row.cycles = (
+                row.instructions, row.time = (
                     Reading.of(*(side[event] for side in sides)) for event in EVENTS
                 )
         except RuntimeError as err:
@@ -1091,7 +1187,7 @@ def tsv_line(row: Row, rev: str) -> str:
         row.pair.alt,
         str(row.n or ""),
         *side(row.instructions),
-        *side(row.cycles),
+        *side(row.time),
         rev,
         "yes" if row.counted else "no",
         row.equality,
@@ -1146,6 +1242,27 @@ def load_tsv(path: Path) -> list[Row]:
     return rows
 
 
+# The fewest distinct lines a case needs before a top-level figure can come from it.
+ENOUGH = 2_000
+
+
+@dataclass(frozen=True, slots=True, order=True)
+class Case:
+    """One case of a job, alternative over grippo.
+
+    Attributes:
+        time: The ratio in elapsed time.
+        instructions: The ratio in user instructions, from the same runs.
+        name: The pair's name.
+        lines: The distinct lines it runs over, 0 where the run didn't say.
+    """
+
+    time: float
+    instructions: float
+    name: str = ""
+    lines: int = 0
+
+
 @dataclass(frozen=True, slots=True)
 class Figure:
     """A job against an alternative, over the cases the harness holds.
@@ -1153,54 +1270,45 @@ class Figure:
     Attributes:
         job: What the code does.
         alternative: What a developer would use instead.
-        ratios: Alternative over grippo in instructions, one a case, lowest first.
-        cycles: The same cases in CPU cycles, in that order.
-        least: The name of the case with the lowest instruction ratio.
+        cases: Its cases, the lowest in time first.
     """
 
     job: str
     alternative: str
-    ratios: tuple[float, ...]
-    cycles: tuple[float, ...]
-    least: str = ""
+    cases: tuple[Case, ...]
 
     @classmethod
     def of(cls, job: str, alternative: str, rows: Iterable[Row]) -> Self:
         """Read a job's rows, a case for each grippo arm.
 
-        Where an alternative has several arms on a case, the one that runs fewest
-        counts, so grippo is never held against a rival's slower form.
+        Where an alternative has several arms on a case, each count is held against
+        the arm with the least of it, so grippo never meets a rival's slower form.
         """
         races: dict[str, list[Row]] = {}
         for row in rows:
             races.setdefault(row.pair.grippo, []).append(row)
         cases = []
         for race in races.values():
-            least = min(race, key=lambda row: row.instructions.ratio)
-            cycles = min(row.cycles.ratio for row in race if row.cycles)
-            cases.append((least.instructions.ratio, cycles, least.pair.name))
-        ratios, cycles, names = zip(*sorted(cases), strict=True)
-        return cls(job, alternative, ratios, cycles, names[0])
+            least = min(race, key=lambda row: row.time.ratio)
+            fewest = min(row.instructions.ratio for row in race)
+            cases.append(Case(least.time.ratio, fewest, least.pair.name, least.lines))
+        return cls(job, alternative, tuple(sorted(cases)))
 
     @property
-    def middle(self) -> float:
-        """The middle case: half of them save more and half less."""
-        return statistics.median(self.ratios)
+    def top(self) -> Case:
+        """The case highest in time of those on `ENOUGH` lines, or of all if none is."""
+        held = [case for case in self.cases if case.lines >= ENOUGH]
+        return max(held or self.cases)
 
     @property
-    def middle_cycles(self) -> float:
-        """The middle case in cycles."""
-        return statistics.median(self.cycles)
+    def times(self) -> list[float]:
+        """Each case's ratio in time."""
+        return [case.time for case in self.cases]
 
     @property
-    def less(self) -> float:
-        """The middle saving the READMEs give, the lower of the two counts."""
-        return min(self.middle, self.middle_cycles)
-
-    @property
-    def most(self) -> float:
-        """The highest case, each read by the lower of its two counts."""
-        return max(map(min, self.ratios, self.cycles))
+    def instructions(self) -> list[float]:
+        """Each case's ratio in instructions, in the same order."""
+        return [case.instructions for case in self.cases]
 
 
 def ratio_x(ratio: float) -> str:
@@ -1218,27 +1326,31 @@ def grouped(rows: Iterable[Row]) -> dict[tuple[str, str], list[Row]]:
     """The counted rows of each job and alternative."""
     found: dict[tuple[str, str], list[Row]] = {}
     for row in rows:
-        if row.counted and row.instructions:
+        if row.counted and row.instructions and row.time:
             found.setdefault((row.pair.job, row.pair.alternative), []).append(row)
     return found
 
 
 HEAD = (
-    "| Job | Against | Fewer instructions | Across its cases | Fewer cycles |",
-    "| --- | --- | ---: | ---: | ---: |",
+    "| Job | Against | Top case | Its lines | Time | Middle | Range | Instructions | Middle | Range |",
+    "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
 )
 
 
 def table_lines(figures: Iterable[Figure]) -> list[str]:
-    """A Markdown table of `figures`, a row each."""
-    return [
-        *HEAD,
-        *(
-            f"| {f.job} | {f.alternative} | {ratio_x(f.middle)} "
-            f"| {range_x(f.ratios)} | {ratio_x(f.middle_cycles)} |"
-            for f in figures
-        ),
-    ]
+    """A Markdown table of `figures`, a row each, its top case the highest in time."""
+    lines = [*HEAD]
+    for figure in figures:
+        top = figure.top
+        held = f"{top.lines:,}" if top.lines else ""
+        cells = [figure.job, figure.alternative, top.name, held]
+        for best, every in (
+            (top.time, figure.times),
+            (top.instructions, figure.instructions),
+        ):
+            cells += [ratio_x(best), ratio_x(statistics.median(every)), range_x(every)]
+        lines.append(f"| {' | '.join(cells)} |")
+    return lines
 
 
 WHAT = "What you'd use"
@@ -1253,20 +1365,21 @@ def table(rows: Iterable[Row]) -> list[str]:
         f"{head.replace('Against', WHAT)} Cases | Closest case |",
         f"{rule} ---: | --- |",
         *(
-            f"{line} {len(figure.ratios)} | {figure.least} |"
+            f"{line} {len(figure.cases)} | {figure.cases[0].name} |"
             for line, figure in zip(lines, figures, strict=True)
         ),
     ]
 
 
-def missing(rows: Iterable[Row]) -> list[str]:
+def missing(rows: Sequence[Row]) -> list[str]:
     """Each pair the harness lists that a run didn't count."""
     counted = {
         (r.pair.job, r.pair.grippo, r.pair.alt)
         for r in rows
-        if r.counted and r.instructions and r.cycles
+        if r.counted and r.instructions and r.time
     }
-    return [
+    fixed = {pair for group in GROUPS for pair in group.pairs}
+    found = [
         f"{group.target}: {pair.name}"
         for group in GROUPS
         for pair in group.pairs
@@ -1276,22 +1389,23 @@ def missing(rows: Iterable[Row]) -> list[str]:
         for row in TIME_ROWS
         for crate in ("jiff", "chrono")
         if not any(
-            job == TIME_JOB
+            job == TIME_JOB + TEST
             and arm.startswith(f"{row}/")
             and alt.startswith(f"{row}/{crate}-")
             for job, arm, alt in counted
         )
     ]
+    found += [
+        f"uncounted: {r.pair.name}"
+        for r in rows
+        if not r.counted and r.pair not in fixed
+    ]
+    return found
 
 
-FORMATS = (
-    ("Read an INI file", "configparser"),
-    ("Read a TOML file", "toml"),
-    ("Read MessagePack", "rmpv"),
-    ("Read protobuf (OTLP logs)", "prost-reflect"),
-)
 CAPTURES, GROK_CRATE = "the regex crate's captures", "the `grok` crate"
 STOCK = "Run a stock grok pattern (`^%{NAME}$`)"
+GROK_HIT, STOCK_HIT = f"{GROK}{MATCHES}", f"{STOCK}{MATCHES}"
 INTERPRETER = "the cel crate's interpreter"
 # The docs' job and alternative, then the pair tables' own without the crate version.
 # Rows that share the docs' words are one figure over all their cases.
@@ -1308,73 +1422,34 @@ README_ROWS = (
             (GROK_CRATE, "grok (Oniguruma)"),
         )
     ),
-    (
-        "Run a list of grok patterns",
-        "a `RegexSet`, then one regex",
-        "Run a grok pattern list",
-        "regex RegexSet, then the captures of the first pattern it gives",
+    *(
+        (
+            f"Run a list of grok patterns{line}",
+            alternative,
+            GROK_LIST_JOB + line,
+            source,
+        )
+        for line in (MATCHES, MISSES)
+        for alternative, source in (
+            ("one regex a pattern", GROK_LIST_ALT),
+            (
+                "a `RegexSet`, then one regex",
+                "regex RegexSet, then the captures of the first pattern it gives",
+            ),
+        )
     ),
     ("Match a regex", "the regex crate", "Match a regex", REGEX),
     (WORDS, "a regex alternation", WORDS, REGEX),
     *((WORDS, "aho-corasick", WORDS, alternative) for alternative in (AC, AC_LF)),
     (TIME_JOB, "jiff", TIME_JOB, "jiff"),
     (TIME_JOB, "chrono", TIME_JOB, "chrono"),
-    *(
-        (job, "the csv crate", job, "csv")
-        for job in (
-            "Read CSV",
-            "Read small CSV files",
-            "Read W3C log lines",
-            "Read small W3C logs",
-        )
-    ),
-    (
-        "Read W3C log lines",
-        "a hand-written split",
-        "Read W3C log lines",
-        "a hand-written split loop",
-    ),
-    ("Read HTTP headers (no body)", "httparse", "Read an HTTP message", "httparse"),
     ("Read a user agent", "ua-parser", "Read a user agent", "ua-parser"),
-    (
-        "Write parsed fields as JSON",
-        "serde_json `Value` built by hand",
-        "Write parsed fields as JSON",
-        "serde_json Value built by hand, its buffer reused",
-    ),
+    ("Read CSV", "the csv crate", "Read CSV", "csv"),
+    (SPLIT, "a hand-written memchr loop", SPLIT, HAND_MEMCHR),
     (SPLIT, "serde_json", SPLIT, SERDE_JSON),
     (SPLIT, "sonic-rs", SPLIT, SONIC_STREAM),
-    (SPLIT, "rmp-serde", SPLIT, "rmp-serde"),
-    *(
-        (job, alternative, job, source)
-        for alternative, source in (
-            ("hand-written sonic-rs reads", SONIC),
-            (INTERPRETER, CEL_INTERP),
-        )
-        for job in (CEL, CEL_REAL)
-    ),
-    (
-        "Pick a matching CEL rule (`first` and `matching`)",
-        "hand-written sonic-rs reads and `HashMap` lookups",
-        CEL_SET,
-        "two sonic-rs reads and a HashMap lookup, hand-written",
-    ),
-    (IPSET_JOB, IPSET_ALT, IPSET_JOB, IPSET_ALT),
-    (
-        "Read a decimal number",
-        "`str::parse`",
-        "Read a decimal number",
-        "std `str::parse::<u64>`",
-    ),
-    *(
-        (
-            "Read INI, TOML, MessagePack or protobuf",
-            "the crate grippo wraps for each",
-            job,
-            alternative,
-        )
-        for job, alternative in FORMATS
-    ),
+    (CEL, "hand-written sonic-rs reads", CEL, SONIC),
+    (CEL, INTERPRETER, CEL, CEL_INTERP),
 )
 
 
@@ -1388,7 +1463,7 @@ def unversioned(alternative: str) -> str:
 
 def largest_first(figures: Iterable[Figure]) -> list[Figure]:
     """Order the rows the docs show, the largest middle case first."""
-    return sorted(figures, key=lambda figure: -figure.middle)
+    return sorted(figures, key=lambda figure: -statistics.median(figure.times))
 
 
 def readme_figures(rows: Sequence[Row]) -> list[Figure]:
@@ -1407,58 +1482,78 @@ def readme_figures(rows: Sequence[Row]) -> list[Figure]:
     return largest_first(Figure.of(*key, found) for key, found in shown.items())
 
 
-def saving(ratio: float, words: str = "less CPU") -> str:
-    """A saving as the READMEs word it.
+def headline_x(ratio: float) -> str:
+    """A ratio as a top-level line prints it: whole, or one decimal under 3x.
 
     Raises:
-        SystemExit: The ratio is a loss, so the row needs other words.
+        SystemExit: The ratio is no gain, so the line needs other words.
     """
-    if round(ratio, 1) < 1:
-        raise SystemExit(f"a README row reads {ratio:.2f}x {words}: reword it")
-    return f"{ratio_x(ratio)} {words}"
+    if (tenths := round(ratio, 1)) <= 1:
+        raise SystemExit(f"a README row reads {ratio:.2f}x: reword it")
+    return f"{tenths:.1f}x" if tenths < 3 else f"{ratio:.0f}x"
+
+
+def up_to(cases: Iterable[Case]) -> str:
+    """The case highest in time, in the words every top-level line uses.
+
+    Raises:
+        SystemExit: It ran on too few lines, or is no gain.
+    """
+    top = max(case for case in cases)
+    if top.lines < ENOUGH:
+        raise SystemExit(f"{top.name} ran on {top.lines} lines, too few to publish")
+    return (
+        f"up to {headline_x(top.time)} faster on "
+        f"{headline_x(top.instructions)} less CPU than"
+    )
+
+
+# A README row, then each alternative it names and the figures behind it.
+README_LINES = (
+    (
+        "Grok patterns",
+        (
+            ("regex", ((GROK_HIT, CAPTURES), (STOCK_HIT, CAPTURES))),
+            ("the grok crate", ((GROK_HIT, GROK_CRATE), (STOCK_HIT, GROK_CRATE))),
+        ),
+    ),
+    (
+        "Regex and word lists",
+        (
+            (
+                "regex",
+                (("Match a regex", "the regex crate"), (WORDS, "a regex alternation")),
+            ),
+            ("aho-corasick", ((WORDS, "aho-corasick"),)),
+        ),
+    ),
+    (
+        "Timestamps",
+        (("jiff", ((TIME_JOB, "jiff"),)), ("chrono", ((TIME_JOB, "chrono"),))),
+    ),
+    (
+        "Log formats and streams",
+        (
+            ("serde_json", ((SPLIT, "serde_json"),)),
+            ("sonic-rs", ((SPLIT, "sonic-rs"),)),
+        ),
+    ),
+    (
+        "CEL filters",
+        (("the cel crate's interpreter", ((CEL, INTERPRETER),)),),
+    ),
+)
 
 
 def readme_lines(figures: Iterable[Figure]) -> list[str]:
-    """The README's How fast table, on the lower of instructions and cycles."""
+    """The README's How fast table."""
     of = {(f.job, f.alternative): f for f in figures}
-    grok = f"Run a grok pattern{MATCHES}"
-    stock = of[f"{STOCK}{MATCHES}", CAPTURES]
-    jiff, chrono = of[TIME_JOB, "jiff"], of[TIME_JOB, "chrono"]
-    cel, serde = of[CEL_REAL, INTERPRETER], of[SPLIT, "serde_json"]
-    crate_hit = of[grok, GROK_CRATE]
-    crate_miss = of[f"Run a grok pattern{MISSES}", GROK_CRATE]
-    words = {
-        "Grok patterns": (
-            f"{saving(of[grok, CAPTURES].less)} than regex on a line that matches, "
-            f"up to {ratio_x(stock.most)} on a stock format. Against the grok crate, "
-            f"{saving(crate_hit.less, 'less')} on a line that matches and "
-            f"{ratio_x(crate_miss.less)} on one that doesn't"
-        ),
-        "Regex and word lists": (
-            f"{saving(of['Match a regex', 'the regex crate'].less)} than regex on a "
-            f"pattern, {saving(of[WORDS, 'a regex alternation'].less, 'less')} on a "
-            f"word list, and {saving(of[WORDS, 'aho-corasick'].less, 'less')} than "
-            "aho-corasick"
-        ),
-        "Timestamps": (
-            f"{saving(jiff.less)} than jiff (up to {ratio_x(jiff.most)}) and "
-            f"{saving(chrono.less, 'less')} than chrono (up to {ratio_x(chrono.most)})"
-        ),
-        "Log formats and streams": (
-            f"{saving(serde.less)} than serde_json to split a JSON stream (up to "
-            f"{ratio_x(serde.most)}), {saving(of[SPLIT, 'sonic-rs'].less, 'less')} "
-            "than sonic-rs"
-        ),
-        "CEL filters": (
-            f"{saving(cel.less)} than the cel crate's interpreter on real logs, up to "
-            f"{ratio_x(cel.most)}"
-        ),
-    }
-    return [
-        "| Job | grippo uses |",
-        "| --- | --- |",
-        *(f"| {job} | {text} |" for job, text in words.items()),
-    ]
+    lines = ["| Job | grippo runs |", "| --- | --- |"]
+    for job, rivals in README_LINES:
+        said = [f"{up_to(of[key].top for key in keys)} {name}" for name, keys in rivals]
+        text = ", and ".join(said)
+        lines.append(f"| {job} | {text[0].upper()}{text[1:]} |")
+    return lines
 
 
 # ---- The Python tables, from the TSV grippo-py/benches/how_fast.py writes.
@@ -1491,20 +1586,22 @@ def py_say(ratio: float) -> str:
 def py_lines(cells: Iterable[Mapping[str, str]]) -> tuple[list[str], list[str]]:
     """The tables of grippo-py/README.md and docs/python.md.
 
-    Where the library has two ways to do a case, the README takes the faster one.
+    Where the library has two ways to do a case, the README holds each count against
+    the one with the least of it.
     """
     cells = [row for row in cells if row["ratio"]]
-    readme = ["| Job | grippo takes |", "| --- | --- |"]
+    readme = ["| Job | grippo runs |", "| --- | --- |"]
     for shown, job, starts, rival in PY_ROWS:
-        cases: dict[str, float] = {}
+        cases: dict[str, Case] = {}
         for row in cells:
             if row["job"] == job and row["case"].startswith(starts):
-                case = row["same_as"] or row["case"]
-                cases[case] = min(float(row["ratio"]), cases.get(case, math.inf))
-        low, high = saving(min(cases.values()), "less time"), max(cases.values())
-        span = low if ratio_x(high) == low.split()[0] else f"{ratio_x(high)} less time"
-        text = low if span == low else f"{low.split()[0]} to {span}"
-        readme.append(f"| {shown} | {text} than {rival} |")
+                name = row["same_as"] or row["case"]
+                time, fewer = float(row["ratio"]), float(row["instructions_ratio"])
+                if held := cases.get(name):
+                    time, fewer = min(time, held.time), min(fewer, held.instructions)
+                cases[name] = Case(time, fewer, name, int(row["records"]))
+        text = up_to(case for case in cases.values() if case.lines >= ENOUGH)
+        readme.append(f"| {shown} | {text[0].upper()}{text[1:]} {rival} |")
     page = [
         "| Job | Case | grippo ns | stdlib ns | grippo takes | Across the passes |",
         "| --- | --- | ---: | ---: | --- | --- |",
@@ -1533,7 +1630,7 @@ def with_table(text: str, head: str, lines: Iterable[str]) -> str:
 
 TSV = ROOT / "docs" / "data" / "how-fast.tsv"
 PY_TSV = ROOT / "grippo-py" / "benches" / "how-fast.tsv"
-USES, TAKES = "| Job | grippo uses |", "| Job | grippo takes |"
+RUNS = "| Job | grippo "
 
 
 def published(tsv: Path, py_tsv: Path) -> dict[Path, str]:
@@ -1545,13 +1642,13 @@ def published(tsv: Path, py_tsv: Path) -> dict[Path, str]:
         cells = list(csv.DictReader(handle, delimiter="\t", quoting=csv.QUOTE_NONE))
     takes, page = py_lines(cells)
     tables = {
-        "README.md": [(USES, uses)],
+        "README.md": [(RUNS, uses)],
         "docs/performance.md": [
-            (USES, uses),
+            (RUNS, uses),
             ("| Job | Against |", table_lines(figures)),
         ],
         "docs/benchmarks.md": [(f"| Job | {WHAT} |", table(rows))],
-        "grippo-py/README.md": [(TAKES, takes)],
+        "grippo-py/README.md": [(RUNS, takes)],
         "docs/python.md": [("| Job | Case |", page)],
     }
     pages = {}
@@ -1620,7 +1717,7 @@ def chart_svg(figures: list[Figure], theme: Theme) -> str:
     width = LABEL_WIDTH + PLOT_WIDTH + VALUE_WIDTH
     bottom = TOP + ROW_HEIGHT * len(figures)
     height = bottom + FOOT
-    title = "grippo against the alternative, fewer instructions"
+    title = "grippo against the alternative, elapsed time"
     out = [
         (
             f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"'
@@ -1648,11 +1745,12 @@ def chart_svg(figures: list[Figure], theme: Theme) -> str:
     out.append(
         f'<text x="{caption_x:.1f}" y="{bottom + 42}" text-anchor="middle"'
         f' font-size="12" fill="{theme.muted}">'
-        "Fewer instructions: the middle case, and the range (log scale, 1x is equal)</text>"
+        "Times faster: the middle case, and the range (log scale, 1x is equal)</text>"
     )
     for row, figure in enumerate(figures):
         y = TOP + ROW_HEIGHT * row + ROW_HEIGHT / 2
-        x, high = axis_x(figure.middle), axis_x(max(figure.ratios))
+        middle = statistics.median(figure.times)
+        x, high = axis_x(middle), axis_x(max(figure.times))
         out.append(
             f'<text x="{LABEL_WIDTH - 14}" y="{y - 3:.1f}" text-anchor="end"'
             f' font-size="13" fill="{theme.ink}">{chart_text(figure.job)}</text>'
@@ -1663,7 +1761,7 @@ def chart_svg(figures: list[Figure], theme: Theme) -> str:
             f"against {chart_text(figure.alternative)}</text>"
         )
         out.append(
-            f'<line x1="{axis_x(min(figure.ratios)):.1f}" y1="{y:.1f}" x2="{high:.1f}"'
+            f'<line x1="{axis_x(min(figure.times)):.1f}" y1="{y:.1f}" x2="{high:.1f}"'
             f' y2="{y:.1f}"'
             f' stroke="{theme.dot}" stroke-width="2"/>'
         )
@@ -1672,14 +1770,14 @@ def chart_svg(figures: list[Figure], theme: Theme) -> str:
             f'<text x="{high + 11:.1f}" y="{y + 4:.1f}" font-size="13"'
             f' font-weight="600" fill="{theme.ink}" stroke="{theme.canvas}"'
             f' stroke-width="4" stroke-linejoin="round" paint-order="stroke">'
-            f"{ratio_x(figure.middle)}</text>"
+            f"{ratio_x(middle)}</text>"
         )
     out.append("</svg>")
     return "\n".join(out) + "\n"
 
 
 def report(rows: Sequence[Row]) -> None:
-    """Print the table, the pairs left out, the cycles that disagree and the losses."""
+    """Print the table, the pairs left out, the counts that disagree and the losses."""
     print("\n".join(table(rows)))
     uncounted = [r for r in rows if not r.counted]
     print(f"\nPairs counted: {len(rows) - len(uncounted)} of {len(rows)}")
@@ -1687,15 +1785,17 @@ def report(rows: Sequence[Row]) -> None:
         print(f"not counted: {r.pair.job} / {r.pair.name}: {r.equality} {r.note}")
     for key, found in grouped(rows).items():
         figure = Figure.of(*key, found)
-        if (figure.middle >= 1) != (figure.middle_cycles >= 1):
+        time, instructions = map(statistics.median, (figure.times, figure.instructions))
+        if (time >= 1) != (instructions >= 1):
             print(
-                f"cycles differ: {' / '.join(key)}: {figure.middle:.2f} in "
-                f"instructions, {figure.middle_cycles:.2f} in cycles"
+                f"counts differ: {' / '.join(key)}: {time:.2f} in time, "
+                f"{instructions:.2f} in instructions"
             )
     for r in rows:
-        if r.counted and r.instructions and r.instructions.ratio < 1:
-            name = f"{r.pair.job} / {r.pair.alternative} / {r.pair.name}"
-            print(f"grippo loses: {name}: {r.instructions.ratio:.3f}")
+        for unit, got in (("time", r.time), ("instructions", r.instructions)):
+            if r.counted and got and got.ratio < 1:
+                name = f"{r.pair.job} / {r.pair.alternative} / {r.pair.name}"
+                print(f"grippo loses: {name}: {got.ratio:.3f} in {unit}")
 
 
 def finish(rows: list[Row], rev: str, out: Path | None) -> None:
@@ -1745,7 +1845,7 @@ def main() -> None:
         "--table",
         type=Path,
         metavar="TSV",
-        help="print every average, the cycles cross-check and the losses from a TSV",
+        help="print every figure, the counts that disagree and the losses from a TSV",
     )
     opts = parser.parse_args()
     if opts.docs:

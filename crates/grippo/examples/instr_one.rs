@@ -16,6 +16,8 @@
 //! `many` is `hand` through `get_many`, which builds no error for a missing path, and
 //! `cel-direct` reads each member straight to its cel value.
 //!
+//! `suricata@bots-v1/*` and `sessions@flypaper/*` run one over a network sensor's events and
+//! a honeypot's sessions, which anyone can fetch (`scripts/corpus_fetch.py --tag real-json`).
 //! `beats/*` and `endpoint/*` run a three-term filter over real records in turn: 547
 //! Filebeat records of a server's log and 43 endpoint-agent ones. `many` reads the paths in one
 //! `get_many`, and `hand` stops at the first term that fails. Setup holds each arm to
@@ -94,7 +96,7 @@ struct Stream {
     holds: fn(&mut dyn FnMut(usize) -> Option<sonic_rs::LazyValue<'static>>) -> bool,
 }
 
-const STREAMS: [Stream; 2] = [
+const STREAMS: [Stream; 4] = [
     Stream {
         name: "beats",
         source: "filebeat-run1",
@@ -126,6 +128,30 @@ const STREAMS: [Stream; 2] = [
                 && read(2)
                     .as_str()
                     .is_some_and(|s| s.as_bytes().ends_with(b".dmp"))
+        },
+    },
+    Stream {
+        name: "suricata@bots-v1",
+        source: "bots-v1",
+        tag: "real-json",
+        filter: r#"event_type == "flow" && dest_port == 443 && src_ip.startsWith("192.168.")"#,
+        paths: [&["event_type"], &["dest_port"], &["src_ip"]],
+        holds: |read| {
+            read(0).as_str() == Some("flow")
+                && read(1).as_i64() == Some(443)
+                && read(2).as_str().is_some_and(|s| s.starts_with("192.168."))
+        },
+    },
+    Stream {
+        name: "sessions@flypaper",
+        source: "flypaper",
+        tag: "real-json",
+        filter: r#"protocol == "ssh" && duration_s > 60.0 && client_version.contains("libssh")"#,
+        paths: [&["protocol"], &["duration_s"], &["client_version"]],
+        holds: |read| {
+            read(0).as_str() == Some("ssh")
+                && read(1).as_f64().is_some_and(|n| n > 60.0)
+                && read(2).as_str().is_some_and(|s| s.contains("libssh"))
         },
     },
 ];
