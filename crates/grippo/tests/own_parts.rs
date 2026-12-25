@@ -1161,8 +1161,11 @@ fn the_example_keeps_the_office_orders_with_a_good_check_digit() {
 fn the_two_sides_of_the_worked_bench_give_one_answer() {
     #[cfg(feature = "check")]
     grippo::check::field(&part::PART, part::VALUES).require();
-    let (part, rival) = (part::part(), part::rival());
+    // A scan that defers leaves the answer to the regex.
+    let defers = Field::new("DEFERS", part::PART.regex, |_, _| Scan::Defer);
+    let sides = (part::part(&part::PART), part::part(&defers), part::rival());
     for (value, end) in part::VALUES.iter().zip([2, 2, 0, 0]) {
-        assert_eq!((part(value), rival(value)), (end, end), "{value}");
+        let ends = (sides.0(value), sides.1(value), sides.2(value));
+        assert_eq!(ends, (end, end, end), "{value}");
     }
 }

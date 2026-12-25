@@ -219,7 +219,6 @@ fn bench(c: &mut Criterion) {
 }
 
 /// A body handed to a second parser, and a value handed to one.
-#[cfg(feature = "format-ndjson")]
 fn nested(c: &mut Criterion, registry: &Formats) {
     let (syslog, ndjson, cef) = (stock("syslog"), stock("ndjson"), stock("cef"));
 
@@ -284,9 +283,6 @@ fn nested(c: &mut Criterion, registry: &Formats) {
     chain(&mut g, registry, "auto_star", "auto*", &line, 2);
     g.finish();
 }
-
-#[cfg(not(feature = "format-ndjson"))]
-const fn nested(_: &mut Criterion, _: &Formats) {}
 
 /// Words with no byte a stock format's signature looks for.
 #[cfg(feature = "grok")]

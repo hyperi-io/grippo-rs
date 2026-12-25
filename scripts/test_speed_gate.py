@@ -213,13 +213,15 @@ def test_a_library_is_counted_on_the_bench_code_and_corpus_of_another_tree(
     (old / st.CORPUS / "gone.txt").write_text("old", encoding="utf-8")
     inputs = (BENCH, st.CORPUS.as_posix())
     listed = br.Listed("table", "instr_demo", "grippo", "", inputs, "", ("after",))
+    python = dataclasses.replace(listed, suite="py", inputs=("how_fast.py",))
     (new / br.LIST).parent.mkdir(parents=True)
     with (new / br.LIST).open("w", encoding="utf-8") as handle:
-        br.write_list([listed], handle)
+        br.write_list([listed, python], handle)
 
     sg.give_inputs(old, new)
 
     given = sg.input_paths(new)
+    assert "how_fast.py" not in given
     assert br.input_digest(old, given) == br.input_digest(new, given)
     assert (old / library).read_text(encoding="utf-8") == "old"
     manifest = (old / "Cargo.toml").read_text(encoding="utf-8")

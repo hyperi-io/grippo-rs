@@ -148,8 +148,8 @@ def digests(tree: Path) -> dict[str, str]:
 
 
 def input_paths(tree: Path) -> tuple[str, ...]:
-    """Return every file and directory the rows of `tree`'s list take their input from."""
-    listed = br.read_list(tree / br.LIST)
+    """Return every file and directory the rows a gate counts take their input from."""
+    listed = [r for r in br.read_list(tree / br.LIST) if r.suite == "table"]
     return tuple(sorted({TESTKIT, *(path for row in listed for path in row.inputs)}))
 
 

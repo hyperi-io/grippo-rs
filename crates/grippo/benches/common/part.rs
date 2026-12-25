@@ -23,8 +23,8 @@ pub const VALUES: &[&str] = &["#7", "#9, reopened", "#x", "7"];
 
 /// The part's regex on the `regex` crate, held to the start as the scan is. That crate reads no
 /// lookaround, so take out any yours has.
-fn regex() -> Regex {
-    Regex::new(&format!("^(?:{})", PART.regex)).expect("the regex crate reads it")
+fn regex(part: &Field) -> Regex {
+    Regex::new(&format!("^(?:{})", part.regex)).expect("the regex crate reads it")
 }
 
 /// Where `regex` ends in `value`, 0 for no match.
@@ -32,10 +32,10 @@ fn end(regex: &Regex, value: &str) -> usize {
     regex.find(value).map_or(0, |found| found.end())
 }
 
-/// Where the part ends in a value, 0 for no match.
-pub fn part() -> impl Fn(&str) -> usize {
-    let regex = regex();
-    move |value| match (PART.scan)(value.as_bytes(), 0) {
+/// Where `part` ends in a value, 0 for no match.
+pub fn part(part: &Field) -> impl Fn(&str) -> usize {
+    let (scan, regex) = (part.scan, regex(part));
+    move |value| match scan(value.as_bytes(), 0) {
         Scan::Match(end) => end,
         // A grok pattern runs the regex here too, so the part pays for it.
         Scan::Defer => end(&regex, value),
@@ -45,6 +45,6 @@ pub fn part() -> impl Fn(&str) -> usize {
 
 /// Where the rival ends in a value, 0 for no match.
 pub fn rival() -> impl Fn(&str) -> usize {
-    let regex = regex();
+    let regex = regex(&PART);
     move |value| end(&regex, value)
 }
