@@ -96,7 +96,7 @@ fn masked(s: &Scrubber, text: &str) -> String {
 
 /// Each text of `rows` masks to the text beside it. Every row that fails is shown.
 fn check(s: &Scrubber, rows: &[(&str, &str)]) {
-    let token = crate::regex::Regex::new(r"\[[A-Z_]+_REDACTED\]").unwrap();
+    let token = ::regex::Regex::new(r"\[[A-Z_]+_REDACTED\]").unwrap();
     let mut wrong = Vec::new();
     for &(text, want) in rows {
         let once = scrubbed(s, text);
@@ -598,6 +598,18 @@ fn hostile_commands_scrub_in_linear_time() {
         });
         scrubs_in_linear_time(&clients, |n: usize| {
             format!("mysql {}{}", " ".repeat(n), unit.repeat(n))
+        });
+    }
+    // One long run of backslashes, and quotes behind one more each time.
+    for (rule, head) in [(&clients, "mysql -p"), (&s, "net use ")] {
+        scrubs_in_linear_time(rule, |n: usize| format!("{head}{}", r"\".repeat(n * 16)));
+        scrubs_in_linear_time(rule, |n: usize| {
+            let mut text = head.to_owned();
+            for run in (1..).take_while(|run| run * run < n * 32) {
+                text.push_str(&r"\".repeat(run));
+                text.push_str("\"a ");
+            }
+            text
         });
     }
 }
@@ -1156,6 +1168,10 @@ fn a_quote_is_the_passwords_or_the_string_around_the_command() {
             &["\"hunter2xyz\"", "newpass1"],
         ),
         ("mysql -u O'Brien -phunter2xyz -e 'x y'", &["hunter2xyz"]),
+        (
+            "echo 'done!' ; mysql -phunter2xyz -e 'a -paid b'",
+            &["hunter2xyz"],
+        ),
         ("mysql -e \"select total -paid from x\"", &[]),
         ("mysql -phunter2^& -pnewpass1", &["hunter2^&", "newpass1"]),
         (
@@ -1258,7 +1274,7 @@ fn a_star_or_a_drive_may_open_a_password() {
 /// scrubs to itself.
 #[test]
 fn a_made_command_scrubs_to_its_row() {
-    let token = crate::regex::Regex::new(r"\[[A-Z_]+_REDACTED\]").unwrap();
+    let token = ::regex::Regex::new(r"\[[A-Z_]+_REDACTED\]").unwrap();
     let s = Scrubber::bundled().unwrap();
     let rows = include_str!("../../../../../../../tests/fixtures/scrub/made_commands.jsonl");
     let mut wrong = Vec::new();

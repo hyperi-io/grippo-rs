@@ -204,6 +204,8 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 | JSON that doesn't parse | all of it, one mask |
 | two keys `scrub_value` masks alike | every name and value in an object, the names numbered and each mask counted, where 0.5.10 gave one string and counted one |
 | `run --password "abc"hunter2 now` | to the line's end |
+| `cmd="mysql -h db" -port=5432` | `ort=5432`, as a `-p` straight after the string |
+| `password=[x,` ending its line, with no `]` after it | to the end of the text |
 | `sh -c 'tool --password 'hunter2' -x'` | to the line's end |
 | `'Authorization: Basic 'hunter2''` | to the line's end |
 | `password="abc"hunter2`, `Bearer b"hunter2"` | to the line's end |

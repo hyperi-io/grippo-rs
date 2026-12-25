@@ -764,7 +764,7 @@ A switch, `*`, an empty `""` or `''`, `&&` and a redirect such as `2>nul` are no
 The log doesn't say which shell ran a command, so no shell's quoting is followed. Where a password's end is unclear, the rest of the command masks.
 
 - A digit or an escaped `\n`, `\r` or `\t` before a program name doesn't hide it, as in `00035net use` and `\r\nnet use`. A letter does, so `dotnet use` starts no command.
-- A command ends at its line's end, at the close of the string it's in, at an XML element's `</`, or where the next command starts. A `^`, a backtick or a `\` after a blank carries it on to the next line. In a JSON line scrubbed as text, a `\n` is a blank and ends nothing.
+- A command ends at its line's end, at the close of the string it's in, at an XML element's `</`, or where the next command starts. A flag straight after that close goes on with it, so `cmd="mysql -h db" -p5432` masks `5432`. A `^`, a backtick or a `\` after a blank carries it on to the next line. In a JSON line scrubbed as text, a `\n` is a blank and ends nothing.
 - `;`, `&` or `|` ends it at a word's start or end, and straight after a flag's password or a closing quote. One in a `$(...)`, or in a quote that closes later, ends nothing.
 - A flag inside a quoted argument counts only after a program's name in the same quotes, so `mysql -e "select total -paid from x"` stays and `mysql -e "mysql -pa1b2" -pc3d4` masks both passwords. Every flag counts where the quote's close is unclear, as after a path such as `"C:\sql\"`.
 - An apostrophe straight after a letter or a digit opens no quoted argument, so `mysql -u O'Brien -phunter2 -e 'x y'` masks `hunter2`.

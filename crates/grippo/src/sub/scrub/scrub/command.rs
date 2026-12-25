@@ -104,8 +104,8 @@ impl<'o> CommandScan<'o> {
             .get(from..at)
             .and_then(|read| memchr::memrchr(b'\'', read));
         let open = last.map_or(open, |n| {
-            let before = text[..from + n].last();
-            before.is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'\'')
+            let (before, after) = (text[..from + n].last(), &text[from + n + 1..]);
+            !stops(after) && before.is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'\'')
         });
         self.apostrophe = (at, open);
         open
@@ -202,11 +202,11 @@ impl<'a> Word<'a> {
                 continue;
             }
             let (read, len) = char_at(&text[..end], to);
-            let (quote, run) = (&text[to..to + len], backslash_run(&text[start..to]));
-            // No log escapes a quote this deep, and each depth reads on to the end.
-            let close = (matches!(read, b'"' | b'\'') && run < 16)
-                .then(|| next_quote(&text[..end], to + len, quote, run))
-                .flatten()
+            let quote = &text[to..to + len];
+            // Only a quote counts the backslashes before it, so a run of them is read once.
+            let run = matches!(read, b'"' | b'\'').then(|| backslash_run(&text[start..to]));
+            let close = run
+                .and_then(|run| next_quote(&text[..end], to + len, quote, run))
                 .map(|n| n + len)
                 .filter(|&n| closes(&text[..end], n, read));
             let opens = match read {
@@ -239,7 +239,7 @@ impl<'a> Word<'a> {
             last = if len == 1 { read } else { 0 };
             if opens {
                 // One opened inside a word may be the close of a string the command is in.
-                let before = text[start..to - len - run].last();
+                let before = text[start..to - len - run.unwrap_or(0)].last();
                 let stray = before.is_some_and(|b| !matches!(b, b':' | b'='));
                 let read = &text[to..close.unwrap_or(end)];
                 open |= close.is_none() || stray && read.iter().any(|&b| is_blank(b));
@@ -322,9 +322,10 @@ const fn stops(rest: &[u8]) -> bool {
     )
 }
 
-/// Where the next `quote` written with `run` backslashes is, from `at`.
+/// Where the next `quote` written with `run` backslashes is, from `at`. No log escapes one 16 deep,
+/// and each depth reads on to the end.
 fn next_quote(text: &[u8], at: usize, quote: &[u8], run: usize) -> Option<usize> {
-    memchr::memchr_iter(quote[0], &text[at..])
+    memchr::memchr_iter(quote[0], text.get(at..).filter(|_| run < 16)?)
         .map(|n| at + n)
         .find(|&n| text[n..].starts_with(quote) && backslash_run(&text[..n]) == run)
 }
