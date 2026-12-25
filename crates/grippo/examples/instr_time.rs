@@ -10,7 +10,7 @@
 //! them: grippo's reader for the row, and the crates a developer would otherwise reach for. An
 //! arm is named `row/arm`, and every arm of a row reads the same sample slice.
 //!
-//! `<row>@mixed` and `<row>@<source>` are the row on every distinct stamp of its form in the
+//! `<row>@mixed` and `<row>@<source>` are the row on every stamp of its form in the
 //! real logs `scripts/corpus_fetch.py` fetches.
 //!
 //! An arm's setup holds its whole row to jiff's instant on every sample before a call is
@@ -50,7 +50,7 @@ const REAL: [(&str, &[&str], &str); 3] = [
     ),
 ];
 
-/// The distinct stamps `form` reads out of each line of `tags`, or of one source's.
+/// The stamp `form` reads out of each line of `tags`, or of one source's.
 fn stamps(tags: &[&str], form: &str, source: Option<&str>) -> Vec<&'static str> {
     let form = regex::Regex::new(form).unwrap();
     let mut out = Vec::new();
@@ -64,8 +64,6 @@ fn stamps(tags: &[&str], form: &str, source: Option<&str>) -> Vec<&'static str> 
             }
         });
     }
-    out.sort_unstable();
-    out.dedup();
     let mut out = out.into_iter().map(|s| &*s.leak()).collect();
     corpus::mix(&mut out);
     out
@@ -76,6 +74,7 @@ fn real_rows(mode: Option<&str>) -> Vec<rows::Row> {
     let mut out = Vec::new();
     for (name, tags, form) in REAL {
         let mut sources: Vec<&str> = tags.iter().flat_map(|tag| corpus::sources(tag)).collect();
+        sources.sort_unstable();
         sources.dedup();
         sources.push("mixed");
         for source in sources {

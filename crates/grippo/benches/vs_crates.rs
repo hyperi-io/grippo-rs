@@ -30,7 +30,7 @@
     reason = "a grok pattern names its captures in braces"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::hint::black_box;
 use std::process::ExitCode;
 
@@ -498,7 +498,7 @@ fn check() -> ExitCode {
     println!("rule\tfile\tlines\ttook");
     RULES.iter().for_each(coverage);
     let mut clean = true;
-    println!("rule\tengine\tset\tlines\tmean_bytes\ttook_same\tfields_same\tnote");
+    println!("rule\tengine\tset\tlines\tmean_bytes\ttook_same\tfields_same\tnote\tdifferent_lines");
     for rule in RULES {
         let sets: Vec<(Set, Vec<&str>)> = sets(rule)
             .into_iter()
@@ -545,13 +545,14 @@ fn check() -> ExitCode {
                     }
                 }
                 let mean = lines.iter().map(|l| l.len()).sum::<usize>() / lines.len();
+                let different = lines.iter().collect::<HashSet<_>>().len();
                 let note = if which == Which::Grippo {
                     tier.as_str()
                 } else {
                     ""
                 };
                 println!(
-                    "{}\t{}\t{}\t{}\t{mean}\t{same_take}\t{same_fields}\t{note}",
+                    "{}\t{}\t{}\t{}\t{mean}\t{same_take}\t{same_fields}\t{note}\t{different}",
                     rule.name,
                     which.name(),
                     set.name,

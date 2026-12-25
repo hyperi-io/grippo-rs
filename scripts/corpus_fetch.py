@@ -292,8 +292,8 @@ EXTRACT = {
     "json-array": ex_json_array,
 }
 
-# Extracts whose repeated lines are real records, kept as they come.
-KEEP_REPEATS = {"nasa-anon"}
+# Extracts of logged records, whose repeats and order a bench times. The others are sets.
+KEEP_REPEATS = {"nasa-anon", "log-lines", "splunk-raw", "json-array", "find"}
 
 
 def unpacked(data: bytes) -> bytes:
@@ -344,7 +344,8 @@ def kept(data: bytes, row: dict) -> bytes:
     """The bytes a row keeps: all, all drop A-B (lines A to B, from 1),
     head N lines, or extract NAME [grep TEXT] [match REGEX] [head N] [spread N],
     grep keeping the records holding TEXT, match those REGEX finds and spread at
-    most N taken evenly. `extract find REGEX` keeps each text it finds in the bytes of a
+    most N taken evenly. A log's repeated lines stay, and any other extract drops them.
+    `extract find REGEX` keeps each text it finds in the bytes of a
     file that isn't lines. Words split as a shell does, so TEXT and REGEX can be
     quoted. `member` names the files to read out of an archive, and a `range` that
     ends inside a line loses that line.

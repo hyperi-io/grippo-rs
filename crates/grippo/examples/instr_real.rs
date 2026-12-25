@@ -18,6 +18,8 @@
 //! - `sshd/<hit|miss>/<side>`: `CrowdSec`'s 16 sshd patterns, in its order, on the text of
 //!   `sshd` lines that one of them takes, and on those none takes.
 //!
+//! `list` leaves out a pattern or a word list that matches no line of a log.
+//!
 //! `<log>` is a kind of log with every source of it mixed, or `<kind>@<source>` for one
 //! source's lines alone, and so is `hit@<source>`.
 //!
@@ -119,6 +121,12 @@ fn theirs(pattern: &str, letters: Letters) -> Regex {
         .unwrap()
 }
 
+/// Whether `pattern` matches a line of `log`.
+fn matches(pattern: &str, letters: Letters, log: Log) -> bool {
+    let regex = theirs(pattern, letters);
+    log.lines().iter().any(|line| regex.is_match(line))
+}
+
 /// An arm's iteration: `one` on each line in turn.
 fn over(lines: Lines, mut one: impl FnMut(&[u8]) -> u64 + 'static) -> Iteration {
     Box::new(move |i| one(lines[i % lines.len()]))
@@ -152,6 +160,9 @@ fn pattern_arms(arms: &mut Vec<Arm>, name: &str, pattern: &str, letters: Letters
 /// [`pattern_arms`] of an alternation of `words`, and aho-corasick's.
 fn word_arms(arms: &mut Vec<Arm>, name: &str, words: &[String], letters: Letters, log: Log) {
     let escaped: Vec<String> = words.iter().map(|w| regex::escape(w)).collect();
+    if !matches(&escaped.join("|"), letters, log) {
+        return;
+    }
     pattern_arms(arms, name, &escaped.join("|"), letters, log);
     for (side, kind) in [
         ("ac", MatchKind::Standard),
@@ -295,28 +306,37 @@ fn rule_set_words(file: &str) -> Vec<String> {
         .collect()
 }
 
-fn main() -> ExitCode {
+/// The arms of every rule on every log, or where `mode` names an arm, of its rule and log alone.
+fn arms(mode: Option<&str>) -> Vec<Arm> {
+    let wants =
+        |case: &str| mode.is_none_or(|m| m.rsplit_once('/').is_some_and(|(c, _)| c == case));
     let mut arms = Vec::new();
     let (syslog, access) = (Log::each("syslog"), Log::each("access"));
     let logs = [&syslog[..], &access, &Log::each("firewall")].concat();
     for (name, pattern) in rules("pattern") {
         for &log in &logs {
             let case = format!("regex/{name}/{}", log.name());
-            pattern_arms(&mut arms, &case, pattern, Letters::AsWritten, log);
+            if wants(&case) && matches(pattern, Letters::AsWritten, log) {
+                pattern_arms(&mut arms, &case, pattern, Letters::AsWritten, log);
+            }
         }
     }
     for (name, words) in rules("words") {
         let words: Vec<String> = words.split('|').map(str::to_owned).collect();
         for &log in &syslog {
             let case = format!("words/{name}/{}", log.name());
-            word_arms(&mut arms, &case, &words, Letters::AsWritten, log);
+            if wants(&case) {
+                word_arms(&mut arms, &case, &words, Letters::AsWritten, log);
+            }
         }
     }
     for name in ["restricted-files", "lfi-os-files"] {
         let words = rule_set_words(&format!("{name}.data"));
         for &log in &access {
             let case = format!("words/{name}/{}", log.name());
-            word_arms(&mut arms, &case, &words, Letters::AnyCase, log);
+            if wants(&case) {
+                word_arms(&mut arms, &case, &words, Letters::AnyCase, log);
+            }
         }
     }
     for &log in &syslog {
@@ -326,5 +346,9 @@ fn main() -> ExitCode {
         }
         sshd_arms(&mut arms, log, false);
     }
-    instr::run("instr_real", &arms)
+    arms
+}
+
+fn main() -> ExitCode {
+    instr::run_lazy("instr_real", arms)
 }

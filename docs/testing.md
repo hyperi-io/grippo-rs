@@ -78,7 +78,9 @@ Add the row. Pin `ref` to a commit, never a branch. Tag each file with the forma
 - `extract rst-json` for each JSON block of a reStructuredText page, one a line
 - `extract log-lines` for each line of a log
 - `extract splunk-raw` for the events of a Splunk JSON export, or `extract find REGEX` for each text a regex finds in a file that isn't lines
-- `spread 4000` after an extract, to keep at most that many distinct lines, taken evenly from the whole file
+- `spread 4000` after an extract, to keep at most that many lines, taken evenly from the whole file
+
+An extract of a log (`log-lines`, `splunk-raw`, `find`, `json-array`) keeps its repeats and order for the benches. Any other extract is a set of patterns for the tests, so it drops repeats.
 
 A row can read part of a download. `member = "logs/auth.log*"` names the files to take out of a tar or zip, and `range = "0-2999999"` fetches those bytes alone. The row's `sha256` is then the hash of that range.
 

@@ -92,14 +92,24 @@ fn value(name: &str) -> Option<&'static str> {
 /// What a side is called and its reading of one text.
 type Side = (&'static str, Rc<dyn for<'a> Fn(&'a str) -> Cow<'a, str>>);
 
-/// The arms of one job at one size, each side's answers held to grippo's.
+/// The arms of one job at one size, each side's answers held to grippo's. The `clean` and
+/// `kept` texts have nothing to change, and at least one text of any other job has.
 fn sides(job: &str, inputs: &[String], sides: Vec<Side>) -> Vec<Arm> {
-    assert!(!inputs.is_empty(), "{job} has no text");
+    let mut changed = 0;
     for text in inputs {
+        let want = sides[0].1(text);
+        changed += usize::from(want != text.as_str());
         for (name, read) in &sides {
-            assert_eq!(read(text), sides[0].1(text), "{job}-{name} on {text:?}");
+            assert_eq!(read(text), want, "{job}-{name} on {text:?}");
         }
     }
+    let idle = job.starts_with("clean") || job.starts_with("kept");
+    assert_eq!(
+        changed == 0,
+        idle,
+        "{job} changes {changed} of {} texts",
+        inputs.len()
+    );
     let arms = sides.into_iter().map(|(name, read)| {
         arm(format!("{job}-{name}"), inputs, move |t| {
             read(t).len() as u64

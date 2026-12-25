@@ -160,6 +160,12 @@ def test_answers_of_one_length_give_another_digest() -> None:
     assert br.answers("case", ["ab", "cd"], str) != same
 
 
+def test_a_row_whose_every_answer_is_empty_times_no_work() -> None:
+    assert br.answers("case", ["miss", "a=1"], lambda line: "=" in line)
+    with pytest.raises(br.Disagreement, match="case: every answer is empty"):
+        br.answers("case", ["miss", "gone"], lambda line: "=" in line)
+
+
 @pytest.mark.parametrize(
     ("theirs", "says"),
     [

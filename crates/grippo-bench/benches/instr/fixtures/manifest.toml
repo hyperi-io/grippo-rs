@@ -20433,7 +20433,7 @@ licence_read = 'Page: "License / permission to use: public; use for whatever you
 needs_notice = false
 mode = "local"
 fetch = "url"
-changes = "Local only. Distinct lines, taken evenly from the whole of each file."
+changes = "Local only. Lines taken evenly from the whole of each file."
 
 [[source.file]]
 path = "messages"
@@ -20490,7 +20490,7 @@ licence_read = "Record: licence mit-license"
 needs_notice = false
 mode = "local"
 fetch = "url"
-changes = "Local only. Distinct lines, taken evenly from the whole of each file."
+changes = "Local only. Lines taken evenly from the whole of each file."
 
 [[source.file]]
 path = "auth.log"
@@ -20529,7 +20529,7 @@ licence_read = "Record: licence mit-license"
 needs_notice = false
 mode = "local"
 fetch = "url"
-changes = "Local only. Distinct lines, taken evenly from the whole of each file."
+changes = "Local only. Lines taken evenly from the whole of each file."
 
 [[source.file]]
 path = "auth.log.4"
@@ -20591,7 +20591,7 @@ licence_read = 'Page: "licensed under a Creative Commons Attribution 4.0 Interna
 needs_notice = false
 mode = "local"
 fetch = "url"
-changes = "Local only. Distinct lines, taken evenly from the whole of each file."
+changes = "Local only. Lines taken evenly from the whole of each file."
 
 [[source.file]]
 path = "auth.log.gz"
@@ -20611,7 +20611,7 @@ licence_read = 'Record: licence cc-by-4.0'
 needs_notice = false
 mode = "local"
 fetch = "url"
-changes = "Local only. Distinct lines, taken evenly from the whole of each file."
+changes = "Local only. Lines taken evenly from the whole of each file."
 
 [[source.file]]
 path = "domain.access.log"
@@ -20631,7 +20631,7 @@ licence_read = 'README.md, Copyright and License: CC0 Public Domain Dedication'
 needs_notice = false
 mode = "local"
 fetch = "url"
-changes = "Local only. Distinct lines, taken evenly from the first bytes of each file."
+changes = "Local only. Lines taken evenly from the first bytes of each file."
 
 [[source.file]]
 path = "fgt_traffic"
@@ -20669,7 +20669,7 @@ licence_read = 'README.md: Data: [CC-BY-4.0](LICENSE)'
 needs_notice = false
 mode = "local"
 fetch = "url"
-changes = "Local only. Distinct lines, taken evenly from the whole of each file. A CSV file keeps its header, and none of its records spans lines."
+changes = "Local only. Lines taken evenly from the whole of each file. A CSV file keeps its header, and none of its records spans lines."
 
 [[source.file]]
 path = "sessions-2026-12-14.jsonl.gz"
@@ -20733,7 +20733,7 @@ licence_read = 'README.md, Copyright and License: CC0 Public Domain Dedication'
 needs_notice = false
 mode = "local"
 fetch = "url"
-changes = "Local only. The Cisco ASA, VPC flow, S3 access and load balancer records of the first two index journals, distinct and taken evenly."
+changes = "Local only. The Cisco ASA, VPC flow, S3 access and load balancer records of the first two index journals, taken evenly."
 
 [[source.file]]
 path = "cisco-asa-106023"

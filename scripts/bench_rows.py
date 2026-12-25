@@ -141,9 +141,11 @@ def answers(
         The first 16 hex digits of the sha256 of every answer's `repr`.
 
     Raises:
-        Disagreement: Naming the input, where a side raises or the two differ.
+        Disagreement: Naming the input, where a side raises or the two differ, or the
+            row, where every answer is empty and so times no work.
     """
     digest = hashlib.sha256()
+    worked = False
     for at, item in enumerate(items):
         try:
             got = ours(item)
@@ -161,9 +163,12 @@ def answers(
                 f"{case}: input {at} {item!r:.160}: grippo {got!r:.160}, "
                 f"the other side {other!r:.160}"
             )
+        worked = worked or bool(got)
         said = repr(got).encode("utf-8", "surrogatepass")
         digest.update(len(said).to_bytes(8, "little"))
         digest.update(said)
+    if not worked:
+        raise Disagreement(f"{case}: every answer is empty")
     return digest.hexdigest()[:16]
 
 

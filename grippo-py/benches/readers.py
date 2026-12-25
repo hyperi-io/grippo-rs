@@ -16,7 +16,8 @@ A field name is the field's scan at the place its value starts in a line, agains
 `re` on the same pattern with its lookarounds out. `space` and `vars` read 100
 characters, `pairs` a line of `key=value` and the rest a value alone. Every text holds
 a value, so a miss isn't timed here, and neither is a text a lookaround or a 64-bit
-limit has the sides read apart.
+limit has the sides read apart. Each `vars` text has a reference that takes a value, and
+a case that changes none of its texts stops the run.
 """
 
 import ipaddress
@@ -64,6 +65,10 @@ NAME = re.compile(r'"((?:[A-Z][a-z]+){2,})"')
 HEAD = re.compile(r"([A-Z]+)([A-Z][a-z])")
 TAIL = re.compile(r"([a-z0-9])([A-Z])")
 PAIR = re.compile(r'([\w.-]+)=(?:"([^"]*)"|([^\s"]*))')
+PLAIN = re.compile(r"\$\{?([A-Za-z_]\w*)", re.ASCII)
+REGION = "ap-southeast-2"
+# The cases whose answer is their text written another way.
+REWRITES = ("space", "names", "vars")
 
 Place = tuple[str, int]
 
@@ -180,20 +185,21 @@ def sides(case: str) -> tuple[list[Place], dict[str, Callable[[str, int], object
         found = [
             (line, 0)
             for line in logs
-            if reads(read["grippo"], line) and read["re"](line) == read["grippo"](line)
+            if reads(read["grippo"], line)
+            and read["re"](line) == read["grippo"](line) != []
         ]
         found = found[:: -(-len(found) // VALUES)]
     elif case == "vars":
-        env = dict.fromkeys(("AWS_REGION", "HOME", "PORT", "DB_HOST"), "ap-southeast-2")
         whole = "\n".join(records(["env-templates"]))
+        env = dict.fromkeys(PLAIN.findall(whole), REGION)
         read = {
             "grippo": lambda t: text.expand_vars(t, env.get),
             "Template": lambda t: string.Template(t).safe_substitute(env),
         }
+        starts = [max(hit.start() - 33, 0) for hit in PLAIN.finditer(whole)]
+        texts = [whole[at : at + 100] for at in starts]
         found = [
-            place
-            for place in cut(whole)
-            if "$" in place[0] and len({f(place[0]) for f in read.values()}) == 1
+            (t, 0) for t in texts if REGION in read["Template"](t) == read["grippo"](t)
         ]
     else:
         raise ValueError(f"no case {case}")
@@ -223,10 +229,16 @@ def main() -> None:
     found, read = sides(case)
     if len(found) < 16:
         raise SystemExit(f"{case} has {len(found)} values")
+    worked = 0
     for line, at in found:
         answers = {str(f(line, at)) for f in read.values()}
         if len(answers) != 1:
             raise SystemExit(f"{case} reads {line!r} at {at} as {answers}")
+        worked += answers.isdisjoint({"None", "False", "[]", ""}) and (
+            case not in REWRITES or answers != {line}
+        )
+    if not worked:
+        raise SystemExit(f"{case} finds nothing in its {len(found)} values")
     run = read[side]
     for i in range(int(sys.argv[2])):
         run(*found[i % len(found)])

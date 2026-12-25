@@ -73,5 +73,9 @@ fn drive<A: AsRef<[Arm]>>(workload: &str, arms: impl FnOnce(Option<&str>) -> A) 
         sum = sum.wrapping_add(black_box(one(black_box(i))));
     }
     eprintln!("{workload} {mode} {n} {sum}");
+    if n > 0 && sum == 0 {
+        eprintln!("{workload} {mode} made nothing over {n} iterations, so it times no work");
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
 }

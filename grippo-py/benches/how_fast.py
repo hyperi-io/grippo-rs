@@ -664,7 +664,7 @@ def json_rows() -> list[Row]:
     def session(doc: Any) -> bool:
         return (
             doc["protocol"] == "ssh"
-            and doc["duration_s"] > 60.0
+            and (doc["duration_s"] or 0) > 60.0
             and "libssh" in (doc["client_version"] or "")
         )
 
@@ -729,7 +729,7 @@ def json_rows() -> list[Row]:
 
 
 def regex_rows() -> list[Row]:
-    """Return the regex rows: logalize's patterns over syslog and access lines."""
+    """Return the regex rows: logalize's patterns over the logs each finds a match in."""
     rows = []
     for log, lines in (("syslog", syslog_lines()), ("access", access_lines())):
         for name, pattern in rules("pattern"):
@@ -740,7 +740,8 @@ def regex_rows() -> list[Row]:
                 .replace("[:alpha:]", "A-Za-z")
                 .replace(r"\x{b5}", r"\xb5")
             )
-            rows.append(regex_row(f"{name}, {log}", pattern, lines, theirs))
+            if any(map(re.compile(theirs).search, lines)):
+                rows.append(regex_row(f"{name}, {log}", pattern, lines, theirs))
     return rows
 
 
