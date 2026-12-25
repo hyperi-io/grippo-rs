@@ -3409,6 +3409,7 @@ fn a_mask_beside_an_escape_makes_up_no_bytes() {
         "\x1b[2J",
         "\x1b[31",
     ];
+    let terms = field::CredentialMatcher::default_terms();
     let mut wrong = Vec::new();
     for (n, secret) in secrets.iter().enumerate() {
         for (a, b) in codes.iter().flat_map(|a| codes.map(|b| (a, b))) {
@@ -3422,7 +3423,8 @@ fn a_mask_beside_an_escape_makes_up_no_bytes() {
                 let shown = token.replace_all(&once, "[M]");
                 // A header value cut short is closed again.
                 let shown = shown.replace("b'[M]'", "b'[M]");
-                if !holds_only(&text, &shown) {
+                let field = field::mask_text(&text, terms, "[M]").replace("b'[M]'", "b'[M]");
+                if !holds_only(&text, &shown) || !holds_only(&text, &field) {
                     wrong.push(format!("{text:?} {shown:?}"));
                 }
                 if n < secrets.len() - 2 && scrubbed(&once) != once {
@@ -11493,6 +11495,12 @@ fn a_secret_straight_after_a_cut_terminal_code_masks() {
                     format!("{code}{name}{field}"),
                 ));
             }
+        }
+        if names {
+            rows.push((
+                format!("{code}sqlcmd -S h -P hunter2Zx9q"),
+                format!("{code}sqlcmd -S h -P [GRIPPO_SQLCMD_PASSWORD_FLAG_REDACTED]"),
+            ));
         }
     }
     rows.push((

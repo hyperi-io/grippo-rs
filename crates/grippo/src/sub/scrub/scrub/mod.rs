@@ -2087,7 +2087,7 @@ impl Scrubber {
         let word = &text[..text.iter().position(ends).unwrap_or(text.len())];
         c.keywords.for_each_match(word, hits, |m| {
             let rule = c.keyed.get(m.index).filter(|_| m.at == 0);
-            starts |= rule.is_some_and(|&rule| c.rules[rule].starts(word));
+            starts |= rule.is_some_and(|&rule| c.rules[rule].starts(word, text));
         });
         // A bounded read, so a text full of codes stays linear.
         let head = &text[..text.len().min(80)];

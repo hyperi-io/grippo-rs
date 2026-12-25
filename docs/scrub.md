@@ -761,14 +761,14 @@ The log doesn't say which shell ran a command, so no shell's quoting is followed
 
 - A digit or an escaped `\n`, `\r` or `\t` before a program name doesn't hide it, as in `00035net use` and `\r\nnet use`. A letter does, so `dotnet use` starts no command.
 - A command ends at its line's end, at the close of the string it's in, at a `\n` in a JSON string, at an XML element's `</`, or where the next command starts.
-- A program's name inside a quoted argument doesn't end the command, as in `mysql -u "my mysql user" -phunter2`. Where the command around a quoted one has its own password, that one alone masks, so `mysql -e "mysql -pa" -pb` keeps `a`.
+- A program's name inside a quoted argument doesn't end the command, as in `mysql -u "my mysql user" -phunter2`. A command inside quotes masks its own password, and the one around it masks its own too.
 
 ## Where a password ends
 
 - A bare password runs to the next blank, or to a `>`, `<`, `|` or `&` outside quotes with no `^`, backtick or `\` before it, so `p@ss&echo done` masks `p@ss`. An `&` or `|` straight after a `glued` flag starts the password.
 - An XML reference, by name or number, quotes or starts the next command as its character does, so `&quot;p4 ss&quot;` masks whole. Inside a bare password it's data, so `p@ss&amp;dir` masks whole too.
 - A quoted one runs to the next quote like the one that opened it. A letter, a digit or the same quote straight after that makes the end unclear, as in `'it''s ok'`.
-- A word starting or ending with `;`, `&` or `|` ends the command, and so does a `*` with one of them or a `>` straight after. A `;` ending a password stays in the text.
+- A word starting or ending with `;`, `&` or `|` ends the command. So does one straight after a password or a closing quote, and a `*` with one of them or a `>` straight after. The `&` of `&>` ends nothing. A `;` ending a password stays in the text.
 - A token a scrub wrote, `[<RULE>_REDACTED]` or `[<RULE>_<32 hex>]` with an upper-case stem, bare or in quotes, is no password, so a scrubbed line scrubs to itself. `[MY_PASS]` and `[a_b]` are passwords.
 
 ## Where a text value ends
@@ -786,7 +786,7 @@ The log doesn't say which shell ran a command, so no shell's quoting is followed
 - A closed `"` or `'` stays around the mask: `password="x"` becomes `password="[MASK]"`. A custom mask is escaped for the quotes it sits in.
 - A credential pair's value that is exactly a boolean literal holds one bit and stays. The literals are `true`, `false`, `yes`, `no`, `on`, `off`, `0` and `1`, in any case, quoted or bare, so `TrustServerCertificate=no` and `password=yes` are left. A structured field under a credential name is still masked.
 - Free text masks every `PWD=` value, sudo's working directory in `TTY=pts/0 ; PWD=/app ; USER=root` included.
-- A terminal code cut short, such as `ESC[31` without its `m`, hides two things straight after it: a two-word name, so `ESC[31access token: x` keeps `x`, and a card number.
+- A terminal code cut short, such as `ESC[31` without its `m`, hides four things straight after it: a two-word name, so `ESC[31access token: x` keeps `x`, a card number, a one-letter flag such as `-p`, and `mysql` or `mariadb`, whose `m` reads as the code's end.
 
 ## Text, names and repeat scrubs
 

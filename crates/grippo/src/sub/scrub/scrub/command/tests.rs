@@ -969,7 +969,7 @@ fn a_client_password_ends_at_a_redirect_or_the_next_command() {
 }
 
 /// A program's name in a quoted argument doesn't end the command it's in, and a command there masks
-/// its own password where the one around it has none.
+/// its own password beside those of the one around it.
 #[test]
 fn a_name_in_a_quoted_argument_leaves_the_command_whole() {
     check_clients(&[
@@ -999,13 +999,43 @@ fn a_name_in_a_quoted_argument_leaves_the_command_whole() {
         ),
         (
             r#"mysql -e "mysql -pinner1xyz -pinner2xyz" -phunter2xyz -phunter3xyz | mysql -phunter4xyz"#,
-            &["hunter2xyz", "hunter3xyz", "hunter4xyz"],
+            &[
+                "inner1xyz",
+                "inner2xyz",
+                "hunter2xyz",
+                "hunter3xyz",
+                "hunter4xyz",
+            ],
         ),
         (
             r#"mysql -u "x mysql y" -e "mysql -phunter2xyz -phunter3xyz" db"#,
             &["hunter2xyz", "hunter3xyz"],
         ),
+        (
+            r#"docker run --name mysql --health-cmd "mysql -uroot -phunter2xyz" -p3306:3306 mysql:8"#,
+            &["hunter2xyz", "3306:3306"],
+        ),
+        (
+            r#"mysql -e "mysql -phunter2xyz" -psecond1 db"#,
+            &["hunter2xyz", "second1"],
+        ),
+        (
+            r#"mysql -e "mysql -e 'mysql -pa1xyz' -pb2xyz" -pc3xyz db"#,
+            &["a1xyz'", "b2xyz", "c3xyz"],
+        ),
+        (
+            r#"mysql -p"my mysql -pa1xyz" -pb2xyz"#,
+            &["\"my mysql -pa1xyz\"", "b2xyz"],
+        ),
     ]);
+    let s = Scrubber::bundled().unwrap();
+    let once = scrubbed(&s, r#"mysql -e "mysql -phunter2xyz" -p$MYSQL_PWD db"#);
+    let token = "[GRIPPO_MYSQL_PASSWORD_FLAG_REDACTED]";
+    assert_eq!(
+        once,
+        format!(r#"mysql -e "mysql -p{token}" -p$MYSQL_PWD db"#)
+    );
+    assert_eq!(scrubbed(&s, &once), once);
     check(
         &Net::Use.alone(),
         &[
@@ -1074,6 +1104,22 @@ fn a_separator_joined_to_a_password_ends_its_command() {
             r#"{"m":"mysql -phunter2xyz&psql -p54321"}"#,
             &["hunter2xyz"],
         ),
+        (
+            r#"mysql -e "mysql -phunter2xyz"|psql -p5432"#,
+            &["hunter2xyz"],
+        ),
+        (r#"mysql -h "db"|psql -p5432"#, &[]),
+        // The `&` of a redirect ends nothing.
+        (
+            "sqlcmd -S h -P oldpass1&>out.log -z newpass1",
+            &["oldpass1", "newpass1"],
+        ),
+        (
+            "mysql -phunter2xyz&>out.sql -pnewpass1",
+            &["hunter2xyz", "newpass1"],
+        ),
+        ("mysql db &>out.sql -phunter2xyz", &["hunter2xyz"]),
+        ("mysql -h &quot;db&quot;|psql -p5432", &[]),
         // In the password, or escaped, it ends nothing.
         (
             "mysql -phunter;2xyz -pnewpass1",

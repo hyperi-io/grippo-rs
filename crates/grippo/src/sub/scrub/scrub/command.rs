@@ -69,10 +69,18 @@ pub(super) struct CommandScan<'o> {
     from: usize,
     /// The next end a command has, by the strings open at its start.
     ends: [Option<usize>; 8],
-    /// The command that held the secret found last, its program to its end, where it goes on.
-    last: Option<Range<usize>>,
-    /// How far one was read past the names its quoted words hold.
-    read: usize,
+    /// The commands to read on, each inside a word of the one before.
+    held: Vec<Rest>,
+}
+
+/// What is left to read of the command starting at `start`.
+#[derive(Debug)]
+struct Rest {
+    start: usize,
+    at: usize,
+    end: usize,
+    /// The arguments read, whether a share was, and whether a password may be next.
+    read: (usize, bool, bool),
 }
 
 impl<'o> CommandScan<'o> {
@@ -81,8 +89,7 @@ impl<'o> CommandScan<'o> {
             open,
             from: 0,
             ends: [None; 8],
-            last: None,
-            read: 0,
+            held: Vec::new(),
         }
     }
 
@@ -149,8 +156,6 @@ struct Word<'a> {
     /// Where a quote in it opens or closes is unclear. One that doesn't close runs to the
     /// command's end.
     open: bool,
-    /// What its last quotes that close hold.
-    within: Range<usize>,
     /// Where a `>`, `<`, `|` or `&` outside its quotes or a `;` at its end, with no `^`, backtick
     /// or backslash before it, ends it as a password.
     cut: usize,
@@ -171,7 +176,7 @@ impl<'a> Word<'a> {
         }
         let after = |at: usize| char_at(&text[..end], at).0;
         let (mut to, mut open, mut cut, mut last) = (start, false, usize::MAX, 0);
-        let (mut escaped, mut within) = (false, 0..0);
+        let mut escaped = false;
         while to < end && !is_blank(text[to]) {
             let plain = MARKS.until(&text[to..end]);
             if plain > 0 {
@@ -207,9 +212,6 @@ impl<'a> Word<'a> {
                 let stray = before.is_some_and(|b| !matches!(b, b':' | b'='));
                 let read = &text[to..close.unwrap_or(end)];
                 open |= close.is_none() || stray && read.iter().any(|&b| is_blank(b));
-                if close.is_some() {
-                    within = to..to + read.len();
-                }
                 to += read.len();
             }
         }
@@ -222,7 +224,6 @@ impl<'a> Word<'a> {
             bytes,
             quote: quote(bytes),
             open,
-            within,
             cut,
             last,
         })
@@ -250,9 +251,9 @@ impl<'a> Word<'a> {
         self.bytes == b"*" || self.unquoted() == self.quote
     }
 
-    /// Whether it's a redirect, as `<`, `>` and `2>nul` are.
+    /// Whether it's a redirect, as `<`, `>`, `&>` and `2>nul` are.
     fn redirects(&self) -> bool {
-        let at = usize::from(self.bytes[0].is_ascii_digit());
+        let at = usize::from(self.bytes[0].is_ascii_digit() || self.bytes.starts_with(b"&>"));
         matches!(char_at(self.bytes, at).0, b'<' | b'>')
     }
 
@@ -439,7 +440,7 @@ impl CommandRule {
     /// command starting at `at`: the program, `.exe` and a closing quote or
     /// not, then a blank. A digit may run into it, as in `00035net use`, and
     /// so may an escape such as `\n`.
-    fn command_at(&self, text: &[u8], at: usize) -> Option<usize> {
+    pub(super) fn command_at(&self, text: &[u8], at: usize) -> Option<usize> {
         let folded = |at: usize, word: &[u8]| {
             let end = at + word.len();
             text.get(at..end)?.eq_ignore_ascii_case(word).then_some(end)
@@ -489,59 +490,44 @@ impl CommandRule {
 
     /// The first secret at or after `from` a command holds: the match, from
     /// the program to the secret's end, and the secret. A flag rule reads on
-    /// in the command before `from`, so each password a command names is a
-    /// match, the secret alone its match.
+    /// in the command, so each password a command names is a match, the secret
+    /// alone its match. A command in a quoted word is read before the rest of
+    /// the one around it.
     pub(super) fn next(
         &self,
         text: &[u8],
-        mut from: usize,
+        from: usize,
         starts: &[usize],
         scan: &mut CommandScan<'_>,
     ) -> Option<(Range<usize>, Range<usize>)> {
-        let flags = matches!(self.place, Place::Flags { .. });
         loop {
-            let first = starts.partition_point(|&s| s < from);
-            let last = scan.last.take().filter(|_| flags).into_iter();
-            let last = last.map(|last| (first, Some(last)));
-            let fresh = (first..starts.len()).map(|n| (n, None));
-            let found = last.chain(fresh).find_map(|(n, last)| {
-                let (command, at) = if let Some(last) = last {
-                    // The word the last secret sat in is read.
-                    let rest = text.get(from..last.end)?;
-                    (last, from + rest.iter().position(|&b| is_blank(b))?)
-                } else {
-                    let at = self.command_at(text, starts[n])?;
-                    (starts[n]..scan.end(text, at), at)
-                };
-                let on = command.start < from;
-                let past = (on || command.start >= scan.read).then_some(&mut scan.read);
-                let (secret, over) = self.secret(text, at, &starts[n..], command.end, past)?;
-                let start = if on { secret.start } else { command.start };
-                scan.last = (!over).then_some(command);
-                Some((start..secret.end, secret))
-            })?;
-            // A token stands for the secret a scrub took there, so what it hid stays hidden.
-            if !is_token(text, &found.1) {
-                return Some(found);
+            let next = starts.partition_point(|&s| s < from.max(scan.from));
+            let outer = scan.held.last().map_or(usize::MAX, |rest| rest.at);
+            if let Some(&start) = starts.get(next).filter(|&&s| s < outer) {
+                let at = self.command_at(text, start)?;
+                let (end, read) = (scan.end(text, at).min(outer), (0, false, false));
+                scan.held.push(Rest {
+                    start,
+                    at,
+                    end,
+                    read,
+                });
             }
-            from = found.1.end;
+            let start = scan.held.last()?.start;
+            if let Some(secret) = self.secret(text, starts, &mut scan.held) {
+                let start = if start < from { secret.start } else { start };
+                return Some((start..secret.end, secret));
+            }
         }
     }
 
-    /// The first secret in the words from `at` of a command that ends at `end` or at the next of
-    /// `starts`. One a quoted word holds is read past, `past` keeping how far. Then whether a
-    /// separator that ends the secret ends the command too.
-    fn secret(
-        &self,
-        text: &[u8],
-        mut at: usize,
-        starts: &[usize],
-        end: usize,
-        mut past: Option<&mut usize>,
-    ) -> Option<(Range<usize>, bool)> {
-        let after = |at| starts.get(starts.partition_point(|&s| s < at));
-        let mut next = after(at).map_or(end, |&next| next.min(end));
-        let (mut arguments, mut shared, mut ready) = (0, false, false);
+    /// The first secret in the words left of the last command `held`, up to the next of `starts`.
+    /// The command stays in `held` where it reads on.
+    fn secret(&self, text: &[u8], starts: &[usize], held: &mut Vec<Rest>) -> Option<Range<usize>> {
+        let mut rest = held.pop()?;
+        let (mut at, end, (mut arguments, mut shared, mut ready)) = (rest.at, rest.end, rest.read);
+        let next = starts.get(starts.partition_point(|&s| s < at));
+        let next = next.map_or(end, |&next| next.min(end));
         let flags = matches!(self.place, Place::Flags { .. });
         // The word after a flag is its password, though it names a program.
         while (at < next || flags && ready)
@@ -550,14 +536,12 @@ impl CommandRule {
         {
             // An unclear word runs to the end, past every command after it.
             let quoted = if word.open { next } else { word.span().end };
-            if word.at < next && word.span().end > next {
-                if let Some(past) = past.as_mut().filter(|_| word.within.contains(&next)) {
-                    next = after(word.span().end).map_or(end, |&next| next.min(end));
-                    **past = next;
-                } else if !text[word.at..quoted].contains(&b'"') {
-                    // The next command runs into this one's last word.
-                    (word.bytes, word.last) = (&text[word.at..next], text[next - 1]);
-                }
+            let past = word.at < next && word.span().end > next;
+            // A blank past the next one's start is in quotes.
+            let holds = past && !word.open && text[next..quoted].iter().any(|&b| is_blank(b));
+            if past && !holds && !text[word.at..quoted].contains(&b'"') {
+                // The next command runs into this one's last word.
+                (word.bytes, word.last) = (&text[word.at..next], text[next - 1]);
             }
             at = word.span().end;
             if matches!(word.bytes, [b'*', b';' | b'&' | b'|' | b'>', ..]) {
@@ -571,7 +555,7 @@ impl CommandRule {
                     if ready && whole.is_some() && !ends {
                         ready = false;
                         whole
-                    } else if is_separator(first) {
+                    } else if is_separator(first) && !word.redirects() {
                         return None;
                     } else {
                         ready = next.iter().any(|flag| word.is_flag(flag));
@@ -587,7 +571,7 @@ impl CommandRule {
                 Place::Argument(n) => {
                     arguments += usize::from(!word.bytes.starts_with(b"/"));
                     if arguments == *n {
-                        return whole.map(|secret| (secret, true));
+                        return whole.filter(|s| !is_token(text, s));
                     }
                     word.hidden()
                 }
@@ -603,13 +587,23 @@ impl CommandRule {
                     }
                 }
             };
-            if let Some(secret) = secret {
-                let cut = word.bytes.get(word.cut.wrapping_sub(word.at));
-                let over = secret.end <= word.cut && cut.is_some_and(|&b| is_separator(b));
-                return Some((secret, over));
+            // The `&` of `&>` is a redirect.
+            let cut = text.get(word.cut..).filter(|cut| !cut.starts_with(b"&>"));
+            let cut = cut.is_some_and(|cut| cut.first().is_some_and(|&b| is_separator(b)));
+            // One ends the command after a password, or after the quotes the word starts with.
+            let quoted = !word.quote.is_empty() && text[..word.cut.min(end)].ends_with(word.quote);
+            let ends = secret.as_ref().map_or(cut && quoted, |secret| {
+                !flags || cut && secret.end <= word.cut
+            });
+            let ends = ends || !word.open && is_separator(word.last);
+            let secret = secret.filter(|s| !is_token(text, s));
+            if !ends && (holds || secret.is_some()) {
+                (rest.at, rest.read) = (at, (arguments, shared, ready));
+                held.push(rest);
+                return secret;
             }
-            if !word.open && is_separator(word.last) {
-                return None;
+            if ends {
+                return secret;
             }
         }
         None
