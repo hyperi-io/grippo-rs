@@ -846,31 +846,33 @@ impl<'a> FieldSink<'a> for Nothing {
     }
 }
 
-/// The allocation calls each parser makes over its lines, as measured.
+/// The fields each parser writes over its lines, and the allocation calls it makes, as measured.
 const ALLOCS: &str = include_str!("column_allocs.tsv");
 
 #[test]
-fn no_parser_allocates_more_than_its_row() {
-    let mut rows: BTreeMap<&str, usize> = ALLOCS
+fn each_parser_writes_its_rows_fields_in_no_more_allocations() {
+    let mut rows: BTreeMap<&str, (usize, usize)> = ALLOCS
         .lines()
         .filter(|l| !l.starts_with('#'))
         .map(|l| {
             let mut columns = l.split('\t');
             let name = columns.next().expect("a name");
+            let fields: usize = columns.next().expect("fields").parse().expect("a count");
             let (n, aarch64) = (columns.next().expect("a count"), columns.next());
             let n = aarch64
                 .filter(|_| cfg!(target_arch = "aarch64"))
                 .unwrap_or(n);
-            (name, n.parse().expect("a count"))
+            (name, (fields, n.parse().expect("a count")))
         })
         .collect();
     let mut measured = String::new();
     let mut over = Vec::new();
     for case in cases() {
         let mut sink = Nothing::default();
-        let mut calls = 0;
+        let (mut calls, mut fields) = (0, 0);
         // The first pass grows what a parser and the sink keep between lines.
         for _ in 0..2 {
+            sink.written = 0;
             case.reader.restart();
             let pass = || {
                 for line in &case.lines {
@@ -878,11 +880,15 @@ fn no_parser_allocates_more_than_its_row() {
                 }
             };
             ((), calls) = grippo_testkit::alloc::calls_by(pass);
+            fields = sink.written;
         }
-        writeln!(measured, "{}\t{calls}", case.name).expect("writes");
+        writeln!(measured, "{}\t{fields}\t{calls}", case.name).expect("writes");
         match rows.remove(case.name.as_str()) {
-            Some(row) if calls <= row => {}
-            row => over.push(format!("{}: {calls} allocations, row {row:?}", case.name)),
+            Some((want, row)) if fields == want && calls <= row => {}
+            row => over.push(format!(
+                "{}: {fields} fields, {calls} allocations, row {row:?}",
+                case.name
+            )),
         }
     }
     over.extend(rows.keys().map(|n| format!("{n}: a row with no parser")));

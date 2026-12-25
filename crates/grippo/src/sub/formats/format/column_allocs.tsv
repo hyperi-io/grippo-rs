@@ -1,52 +1,52 @@
-# parser	allocation calls over its lines in column_tests.rs, warmed	the same on aarch64, where it differs
+# parser	fields written over its lines in column_tests.rs	allocation calls, warmed	the calls on aarch64, where they differ
 # sonic-rs grows its buffer for an unescaped string by 16 bytes a step on aarch64 and 32 elsewhere, so ndjson and hec differ there.
-aws_alb	0
-aws_elb	0
-aws_nlb	0
-aws_s3	0
-aws_vpc_flow	0
-base64	11
-base64url	11
-beats	55
-cef	0
-charset	11
-charset:windows-1252	11
-cri	0
-csv	0
-dissect	0
-dotenv	2
-gelf	30
-grok	0
-gzip	26
-headers	0
-hec	220	223
-hex	10
-http	0
-ini	416
-kv	0
-leef	0
-ndjson	32	33
-otlp	130
-properties	7
-protobuf	138
-query	15
-rsyslog	11
-snappy	32
-snappy_raw	10
-syslog	0
-syslog_nopri	0
-uri	0
-utf16be	11
-utf16le	11
-utf8	11
-xml	21
-zlib	31
-zstd	15
-msgpack	47
-toml	45
-yaml	137
-prometheus	0
-nginx	0
-logfmt	5
-w3c	16
-csv-reader	0
+aws_alb	133	0
+aws_elb	30	0
+aws_nlb	44	0
+aws_s3	104	0
+aws_vpc_flow	196	0
+base64	0	11
+base64url	0	11
+beats	720	55
+cef	157	0
+charset	0	11
+charset:windows-1252	0	11
+cri	8	0
+csv	452	0
+dissect	119	0
+dotenv	3	2
+gelf	10	30
+grok	136	0
+gzip	0	26
+headers	19	0
+hec	320	220	223
+hex	0	10
+http	31	0
+ini	68	416
+kv	90	0
+leef	89	0
+ndjson	328	32	33
+otlp	2	130
+properties	78	7
+protobuf	2	138
+query	13	15
+rsyslog	0	11
+snappy	0	32
+snappy_raw	0	10
+syslog	110	0
+syslog_nopri	110	0
+uri	16	0
+utf16be	0	11
+utf16le	0	11
+utf8	0	11
+xml	161	21
+zlib	0	31
+zstd	0	15
+msgpack	42	47
+toml	13	45
+yaml	12	137
+prometheus	114	0
+nginx	128	0
+logfmt	35	5
+w3c	75	16
+csv-reader	14	0
