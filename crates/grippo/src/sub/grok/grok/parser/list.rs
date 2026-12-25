@@ -157,8 +157,8 @@ enum Asked {
     Won(usize),
     /// The pattern that matches at the line's start.
     AtStart(usize),
-    /// No pattern matches the line, and whether the steps ran to say so.
-    Missed(bool),
+    /// No pattern matches the line.
+    Missed,
     /// No pattern matches at the line's start.
     NotAtStart,
     /// The steps can't say.
@@ -229,7 +229,7 @@ impl List {
         let mut opens = None;
         // The patterns checked for what each needs, once a line, and those left.
         let (mut checked, mut left) = (0, u64::MAX);
-        let (mut from, mut ran) = (0, false);
+        let mut from = 0;
         while let Some(head) = heads.find(h, Span::from(from..h.len())) {
             let at = head.start;
             for pid in bits(h.get(at).map_or(0, |&b| starts[usize::from(b)]) & left) {
@@ -237,7 +237,6 @@ impl List {
                 if !reads(line, plan) {
                     return Asked::Open;
                 }
-                ran = true;
                 if !plan.starts_at(h, at) {
                     continue;
                 }
@@ -273,7 +272,7 @@ impl List {
             }
             from = at + 1;
         }
-        Asked::Missed(ran)
+        Asked::Missed
     }
 
     /// Each pattern that can start with the line's first byte, at the line's
@@ -342,7 +341,7 @@ impl List {
             }
         }
         if native.at_start {
-            Asked::Missed(true)
+            Asked::Missed
         } else {
             Asked::NotAtStart
         }
@@ -489,10 +488,8 @@ impl Grok {
                     return Ok(Some(pid));
                 }
                 Asked::AtStart(pid) => Some((pid, 0)),
-                Asked::Missed(ran) => {
-                    if !ran {
-                        missed = Went::First;
-                    }
+                Asked::Missed => {
+                    missed = Went::First;
                     None
                 }
                 Asked::NotAtStart => search(),
@@ -566,7 +563,7 @@ impl Grok {
                     native.write(pid, &caps, input, out);
                     return Ok(Some(pid));
                 }
-                Asked::Missed(_) => return Ok(None),
+                Asked::Missed => return Ok(None),
                 Asked::AtStart(_) | Asked::NotAtStart | Asked::Open => {}
             }
         }
