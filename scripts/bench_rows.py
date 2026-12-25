@@ -17,7 +17,8 @@ row the digest of grippo's answers.
 
     scripts/bench_rows.py check how-fast.tsv py.tsv
     hyperi-ai remote run -- python3 scripts/bench_rows.py freeze \\
-        --how-fast docs/data/how-fast.tsv --py py.tsv > bench-rows.tsv
+        --how-fast docs/data/how-fast.tsv --py py.tsv > target/rows.tsv
+    mv target/rows.tsv docs/data/bench-rows.tsv
 
 `check` fails on a listed row the run lacks, a figure a row lacks, an answer or
 an input whose digest moved, features that moved and a row the list doesn't have.
@@ -52,7 +53,7 @@ import how_fast
 import success_table as st
 
 ROOT = Path(__file__).resolve().parent.parent
-LIST = Path("docs/data/bench-rows.tsv")
+LIST = st.LIST
 SUITES = ("table", "how_fast", "py")
 COLUMNS = (
     "suite",

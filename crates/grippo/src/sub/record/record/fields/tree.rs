@@ -21,7 +21,6 @@ use std::cell::Cell;
 
 use crate::sub::core::lease::{recycle, settle};
 use crate::sub::core::siblings::{Names, Wide, linked};
-use crate::sub::parser::parse::fields::within;
 
 use super::{
     Fields, FieldsJsonError, Form, MAX_NESTING, Miss, TEXT_KEY, keys, separate, value,
@@ -234,13 +233,12 @@ impl<'f> NameTree<'f> {
     /// root, or `None` for a field at the root. `fields` is how many fields the
     /// record holds, and `nodes` how many nodes to make room for. Each of
     /// `repeats`, in order, starts another element of its name before the
-    /// field it names, where that field is under the name, which its flag
-    /// says is known.
+    /// field it names, which is under that name.
     pub(super) fn new(
         fields: usize,
         nodes: usize,
         names: impl Iterator<Item = (usize, Option<&'f str>)>,
-        mut repeats: impl Iterator<Item = (usize, &'f str, bool)>,
+        mut repeats: impl Iterator<Item = (usize, &'f str)>,
     ) -> Result<Self, FieldsJsonError> {
         let mut s = SPARE
             .try_with(Cell::take)
@@ -256,13 +254,11 @@ impl<'f> NameTree<'f> {
         let mut prev: &[u8] = &[];
         let mut next = repeats.next();
         for (i, name) in names {
-            while let Some((at, repeated, under)) = next
-                && at <= i
+            while let Some((at, repeated)) = next
+                && at == i
             {
                 next = repeats.next();
-                if name.is_some_and(|name| (under && at == i) || within(name, repeated))
-                    && tree.again(repeated, id(i)?)?
-                {
+                if tree.again(repeated, id(i)?)? {
                     prev = repeated.as_bytes();
                 }
             }

@@ -805,10 +805,7 @@ impl Ndjson {
         record: &'a [u8],
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Parsed, ParseError> {
-        let trail = record.iter().rev().take_while(|&&b| json_space(b)).count();
-        past_bom(&record[..record.len() - trail], |record| {
-            self.read_dialect_record(record, out)
-        })
+        past_bom(record, |record| self.read_dialect_record(record, out))
     }
 
     /// [`Self::read_dialect`] for a record with no byte order mark before it.
@@ -914,7 +911,8 @@ mod tests {
     use crate::sub::core::path::key_part;
     use crate::sub::parser::parse::{FieldValue, Fields, SinkMark};
 
-    /// What the parser takes and refuses at its edges, as docs/formats.md says.
+    /// What the parser takes and refuses at its edges, as
+    /// docs/formats-data-reference.md says.
     #[test]
     fn limits_are_as_documented() {
         let deep = |n: usize| format!("{}1{}", "{\"a\":".repeat(n), "}".repeat(n));
@@ -1016,9 +1014,13 @@ mod tests {
     fn the_names_a_record_writes_are_bounded() {
         let long = "k".repeat(32 * 1024);
         let greedy = format!("{{\"{long}\":[{}1]}}", "1,".repeat(16 * 1024));
-        // A nil makes each array one field, after its numbers were written under the name.
-        let array = format!("\"a\":[{}null]", "1,".repeat(1024));
-        let taken_back = format!("{{\"{long}\":{{{}}}}}", [array.as_str(); 32].join(","));
+        // A nil makes each array one field, after its numbers were written under the name. Each
+        // of these fits the budget of 1 MiB and the two don't.
+        let array = |key: char| {
+            let key = key.to_string().repeat(4096);
+            format!("\"{key}\":[{}null]", "1,".repeat(200))
+        };
+        let taken_back = format!("{{{},{}}}", array('k'), array('m'));
         let path = "p".repeat(100);
         let plain = format!("{{\"{path}\":[{}1]}}", "1,".repeat(1000));
         for (name, backend) in backends() {
@@ -1037,6 +1039,48 @@ mod tests {
             assert!(got.is_ok(), "{name}: {got:?}");
             assert_eq!(out.len(), 1001, "{name}");
         }
+    }
+
+    /// A quoted name takes the `.` before it, so the tree formats charge it as JSON does.
+    #[cfg(feature = "format-yaml")]
+    #[test]
+    fn a_quoted_name_costs_the_same_in_each_tree_format() {
+        use crate::sub::formats::format::yaml::Yaml;
+        // 1040 names of 1009 bytes are the first to pass 1 MiB.
+        for (keys, fits) in [(1039, true), (1040, false)] {
+            let inner: Vec<_> = (0..keys).map(|i| format!("\".{i:04}\":1")).collect();
+            let text = format!("{{\"{}\":{{{}}}}}", "p".repeat(1000), inner.join(","));
+            for parser in [&Ndjson::new() as &dyn Parser, &Yaml::new()] {
+                let got = parser.parse(text.as_bytes(), &mut Fields::new());
+                let name = parser.name();
+                assert_eq!(got.is_ok(), fits, "{name} {keys}: {got:?}");
+            }
+        }
+    }
+
+    /// A sink takes the record's text once it is checked, and reads its values from that.
+    #[cfg(feature = "format-gelf")]
+    #[test]
+    fn a_dialect_read_hands_the_whole_record_on_as_text() {
+        #[derive(Default)]
+        struct Text(usize);
+        impl<'a> FieldSink<'a> for Text {
+            fn field(&mut self, _name: &str, _value: FieldValue<'a>) {}
+            fn push_prefix(&mut self, _prefix: &str) {}
+            fn pop_prefix(&mut self) {}
+            fn mark(&self) -> SinkMark {
+                SinkMark(0)
+            }
+            fn rollback(&mut self, _mark: SinkMark) {}
+            fn input_text(&mut self, text: &'a str) {
+                self.0 = text.len();
+            }
+        }
+        let record = "{\"version\":\"1.1\",\"host\":\"h\",\"short_message\":\"x\"}\n";
+        let mut out = Text::default();
+        let got = Ndjson::gelf(true).read_dialect(record.as_bytes(), &mut out);
+        assert!(!matches!(got, Ok(Parsed::NoMatch) | Err(_)), "{got:?}");
+        assert_eq!(out.0, record.len());
     }
 
     #[test]
@@ -2454,7 +2498,7 @@ mod tests {
             }
         }
 
-        /// What docs/parse.md's table reads from a damaged record: its
+        /// What docs/parse-reference.md's table reads from a damaged record: its
         /// causes in order, applied to what the record holds and never to a
         /// walk.
         #[derive(Debug, Clone, Copy)]
@@ -2721,7 +2765,7 @@ mod tests {
         /// A fault, a cut or a value past the bound anywhere in a record
         /// decides its outcome, and a valid `host` before or after it
         /// doesn't change that. Each row is `(record, ndjson, gelf)` with the
-        /// class docs/parse.md's table gives, and a rejected read writes
+        /// class docs/parse-reference.md's table gives, and a rejected read writes
         /// nothing.
         #[test]
         fn a_valid_host_does_not_rescue_a_damaged_record() {

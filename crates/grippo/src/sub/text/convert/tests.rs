@@ -11,8 +11,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use proptest::prelude::*;
 
 use super::{
-    ConvertError, IpText, Width, narrow, parse_bool, parse_bool_words, parse_float, parse_int,
-    parse_ip, truncate,
+    ConvertError, IntSyntax, IpText, Width, narrow, parse_bool, parse_bool_words, parse_float,
+    parse_int, parse_int_as, parse_ip, truncate,
 };
 
 /// The transforms' integer read, the reference, less its one known divergence.
@@ -87,6 +87,15 @@ fn integers_read_hex_or_decimal_and_never_octal() {
     ];
     for (text, want) in cases {
         assert_eq!(parse_int(text), *want, "{text:?}");
+    }
+}
+
+/// A leading `0` means base 8 only where no sign is before it.
+#[test]
+fn a_signed_leading_zero_is_decimal_under_auto_radix() {
+    for (text, want) in [("0500", 320), ("+0500", 500), ("-0800", -800)] {
+        let got = parse_int_as(text, IntSyntax::AutoRadix);
+        assert_eq!(got, Ok(want), "{text:?}");
     }
 }
 

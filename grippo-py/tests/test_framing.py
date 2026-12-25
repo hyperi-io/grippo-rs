@@ -93,6 +93,17 @@ def digest_items(items: list[object]) -> str:
     return feed.hexdigest()
 
 
+def streams(name: str) -> list[tuple[str, bytes]]:
+    """Return the files as stream setting `name` reads them."""
+    if name != "json_seq":
+        return FILES
+    # A JSON sequence has an RS before each line.
+    return [
+        (key, b"".join(b"\x1e" + line for line in io.BytesIO(raw)))
+        for key, raw in FILES
+    ]
+
+
 def whole(settings: dict[str, object], raw: bytes) -> list[object]:
     scanner = Scanner(**settings)
     return [*scanner.feed(raw), *scanner.feed(b"", eof=True)]
@@ -121,7 +132,7 @@ def test_the_golden_covers_the_files_read() -> None:
 @pytest.mark.parametrize("name", sorted(GOLDEN["streams"]))
 def test_the_scanner_digests_as_rust_does(name: str) -> None:
     settings = GOLDEN["streams"][name]
-    for (key, raw), want in zip(FILES, DIGESTS["scanner"][name], strict=True):
+    for (key, raw), want in zip(streams(name), DIGESTS["scanner"][name], strict=True):
         assert digest_items(whole(settings, raw)) == want, key
         assert digest_items(chunked(settings, raw, 997)) == want, key
         assert digest_items(read_back(settings, raw)) == want, key
@@ -130,7 +141,7 @@ def test_the_scanner_digests_as_rust_does(name: str) -> None:
 @pytest.mark.parametrize("name", sorted(GOLDEN["streams"]))
 def test_a_stream_frames_alike_at_every_read_size(name: str) -> None:
     settings = GOLDEN["streams"][name]
-    for key, raw in FILES:
+    for key, raw in streams(name):
         if len(raw) > 3000:
             continue
         want = whole(settings, raw)
@@ -478,6 +489,18 @@ def test_a_read_that_gives_none_has_nothing_yet(
         with pytest.raises(BlockingIOError, match="nothing to read yet"):
             next(it)
     assert list(it) == ["b\u00e9".encode()]
+
+
+@pytest.mark.parametrize("error", [OSError, InterruptedError])
+def test_a_decoded_source_that_fails_twice_never_ends(error: type[OSError]) -> None:
+    le = "utf-16-le"
+    steps = Steps("a\nb".encode(le), error, error, "c\n".encode(le))
+    it = frames(steps, encoding="utf16le")  # type: ignore[arg-type]
+    assert next(it) == b"a"
+    for _ in range(2):
+        with pytest.raises(error):
+            next(it)
+    assert list(it) == [b"bc"]
 
 
 def test_a_decoded_source_gives_bytes() -> None:

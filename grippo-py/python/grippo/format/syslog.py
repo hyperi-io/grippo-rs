@@ -9,7 +9,6 @@
 """Syslog's facility and severity codes (RFC 5424, Section 6.2.1) and the PRI they make."""
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING
 
 from grippo import _grippo
 from grippo._grippo import SYSLOG_FACILITIES as FACILITIES
@@ -22,9 +21,7 @@ from grippo._grippo import syslog_severity_code as severity_code
 from grippo._grippo import syslog_severity_name as severity_name
 from grippo._grippo import syslog_severity_word as severity_word
 from grippo._grippo import syslog_split_pri as split_pri
-
-if TYPE_CHECKING:
-    from grippo._grippo import _FieldValue
+from grippo._rows import _FieldValue
 
 
 def parse(

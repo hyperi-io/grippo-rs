@@ -523,7 +523,7 @@ static SYSLOG: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     .collect()
 });
 
-/// The fields a line holds, as `docs/formats.md` describes them: a nil value writes no field, and
+/// The fields a line holds, as `docs/formats-logs-reference.md` describes them: a nil value writes no field, and
 /// structured data writes one for each parameter and one for an element with none.
 fn syslog(line: &str) -> Option<Vec<(String, String)>> {
     let read = |pattern: &Regex| {

@@ -32,7 +32,6 @@ use std::collections::BTreeSet;
 use std::process::ExitCode;
 use std::rc::Rc;
 
-use answers::Answers;
 use grippo::text;
 use grippo_testkit::corpus;
 use heck::{ToLowerCamelCase, ToPascalCase, ToSnakeCase};
@@ -245,8 +244,8 @@ fn name_arms(size: usize) -> Vec<Arm> {
 }
 
 /// The lines of `key=value` logs both sides read alike, whose pairs a call returns.
-#[cfg(feature = "format-kv")]
 fn pairs_arms() -> Vec<Arm> {
+    use answers::Answers;
     use grippo::format::kv::Kv;
 
     type Pairs<'a> = Vec<(String, Cow<'a, str>)>;
@@ -316,7 +315,6 @@ fn main() -> ExitCode {
                 arms.extend(name_arms(size));
             }
         }
-        #[cfg(feature = "format-kv")]
         if wants("pairs") {
             arms.extend(pairs_arms());
         }

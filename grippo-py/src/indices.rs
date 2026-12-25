@@ -84,7 +84,7 @@ struct Held {
 thread_local! {
     /// The texts last searched, the latest first.
     static HELD: RefCell<[Option<Held>; 2]> = const { RefCell::new([None, None]) };
-    /// The characters [`byte_of`] has counted.
+    /// The characters [`byte_of`] and [`Indices::of`] have counted.
     static COUNTED: Cell<usize> = const { Cell::new(0) };
 }
 
@@ -109,8 +109,8 @@ impl Held {
     }
 }
 
-/// How many characters this thread has counted to find the byte of an index, which a test
-/// reads before and after a call.
+/// How many characters this thread has counted to find the byte of an index or the index of a
+/// byte, which a test reads before and after a call.
 #[pyfunction]
 #[pyo3(name = "_counted_characters")]
 pub fn counted_characters() -> usize {
@@ -250,11 +250,13 @@ impl<'a> Indices<'a> {
         if self.ascii {
             return byte;
         }
+        let known = self.char;
         if byte >= self.byte {
             self.char += chars_of(&self.text[self.byte..byte]);
         } else {
             self.char -= chars_of(&self.text[byte..self.byte]);
         }
+        COUNTED.set(COUNTED.get().wrapping_add(known.abs_diff(self.char)));
         self.byte = byte;
         self.char
     }

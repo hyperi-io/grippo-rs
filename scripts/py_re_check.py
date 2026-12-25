@@ -24,6 +24,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import platform
 import random
 import re
@@ -463,6 +464,9 @@ def compare(args: argparse.Namespace) -> int:
         flags = rng.choice([0, 0, 0, re.ASCII, re.UNICODE])
         if rng.random() < 0.25:
             pattern = pattern.encode()
+        if built > 1000 * (took + 1):
+            print(f"grippo took {took} patterns of {built}")
+            return 1
         built += 1
         errors = [seen(groups_of, m, pattern, flags) for m in (re, ours)]
         if errors[0] != errors[1]:
@@ -514,6 +518,8 @@ def compare(args: argparse.Namespace) -> int:
 
 FRENCH = "\u00e9choue: h\u00f4te=caf\u00e9-7, dur\u00e9e 42 ms, r\u00e9seau priv\u00e9 (\u00e9tat: ferm\u00e9) apr\u00e8s 3 essais; "
 KINDS = Path(__file__).with_name("py_re_kinds.json")
+# The instructions of `re` and grippo at each length, by call and text.
+Cost = dict[str, list[list[int]]]
 CALLS: dict[str, Callable[[Any, str], Any]] = {
     "search": lambda p, t: p.search(t),
     "match": lambda p, t: p.match(t),
@@ -544,7 +550,8 @@ def texts_of(
         yield "hit", [hit.ljust(n, fill) for n in lengths]
     else:
         yield "hit", [hit.rjust(n, fill) for n in lengths]
-    yield "miss", [fill * n for n in lengths]
+    none = next(c for c in f"{fill} \n" if not re.search(kind["pattern"], c * 4))
+    yield "miss", [none * n for n in lengths]
     if call in ("match", "fullmatch"):
         yield "accented", [(hit + "\u00e9").ljust(n, fill) for n in lengths]
         yield "in French", [hit + (FRENCH * 4)[: max(n - len(hit), 0)] for n in lengths]
@@ -579,34 +586,68 @@ def breaks(rule: dict[str, Any], cost: dict[str, list[list[int]]]) -> list[str]:
     return slow
 
 
-def speed(args: argparse.Namespace) -> int:
-    """Count each kind of pattern on `re` and `grippo.re`, and return 1 where the table is wrong."""
+def costs(table: dict[str, Any], loops: int) -> dict[str, Cost]:
+    """Count each pattern of `table` grippo takes, on `re` and `grippo.re`."""
     from grippo import _grippo
     from grippo import re as ours
 
+    counter, found = Instructions(), {}
+    for kind in table["kinds"]:
+        pattern = kind["pattern"]
+        compiled = [module.compile(pattern) for module in (re, ours)]
+        if not isinstance(compiled[1], _grippo._RePattern):
+            continue
+        cost = found[pattern] = {}
+        for call, run in CALLS.items():
+            for text, subjects in texts_of(call, kind, table["rule"]["lengths"]):
+                cost[f"{call} {text}"] = [
+                    [round(counter.of(loops, run, p, s)) for p in compiled]
+                    for s in subjects
+                ]
+        cost["compile"] = [
+            [round(counter.of(200, compile_cold, m, pattern)) for m in (re, ours)]
+        ]
+    return found
+
+
+def lowest(loops: int, runs: int) -> dict[str, Cost]:
+    """Return the lowest of each count over `runs` processes, as a hash seed moves some."""
+    command = [sys.executable, __file__, "speed", "--in-process", "--loops", str(loops)]
+    found: dict[str, Cost] = {}
+    for seed in range(runs):
+        done = subprocess.run(
+            command,
+            stdout=subprocess.PIPE,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+            env={**os.environ, "PYTHONHASHSEED": str(seed)},
+        )
+        for pattern, cost in json.loads(done.stdout).items():
+            held = found.setdefault(pattern, cost)
+            for call, pairs in cost.items():
+                for low, pair in zip(held[call], pairs, strict=True):
+                    low[:] = map(min, low, pair)
+    return found
+
+
+def speed(args: argparse.Namespace) -> int:
+    """Count each kind of pattern on `re` and `grippo.re`, and return 1 where the table is wrong."""
     table = json.loads(KINDS.read_text(encoding="utf-8"))
-    rule, counter, wrong = table["rule"], Instructions(), 0
+    if args.in_process:
+        print(json.dumps(costs(table, args.loops)))
+        return 0
+    found = lowest(args.loops, args.runs)
+    rule, wrong = table["rule"], 0
     print("compile, re and grippo")
     for kind in table["kinds"]:
         pattern, name = kind["pattern"], kind["kind"]
-        compiled = [module.compile(pattern) for module in (re, ours)]
-        taken = isinstance(compiled[1], _grippo._RePattern)
-        if taken:
-            known, cost = kind["cost"], {}
-            for call, run in CALLS.items():
-                for text, subjects in texts_of(call, kind, rule["lengths"]):
-                    cost[f"{call} {text}"] = [
-                        [round(counter.of(args.loops, run, p, s)) for p in compiled]
-                        for s in subjects
-                    ]
-            cost["compile"] = [
-                [round(counter.of(200, compile_cold, m, pattern)) for m in (re, ours)]
-            ]
-            # One pattern costs `re` 170 more in some runs than in others, so its lowest is kept.
-            for call, pairs in known.items():
-                for old, new in zip(pairs, cost[call], strict=True):
-                    new[0] = min(old[0], new[0])
-            kind["cost"] = cost
+        taken = pattern in found
+        # grippo's `\w` and `\d` are Python 3.14's, so another Python keeps them on `re`.
+        if sys.version_info[:2] != (3, 14) and re.search(r"\\[wd]", pattern):
+            wrong += taken
+            continue
+        kind["cost"] = found.get(pattern, kind["cost"])
         if not kind["cost"]:
             # `re` has had this kind since before it was counted.
             wrong += kind["taken"]
@@ -644,6 +685,8 @@ def main() -> int:
     two.add_argument("--seed", type=int, default=1)
     three = commands.add_parser("speed", help="count instructions a call")
     three.add_argument("--loops", type=int, default=2000)
+    three.add_argument("--runs", type=int, default=5, help="processes to count in")
+    three.add_argument("--in-process", action="store_true", help=argparse.SUPPRESS)
     three.add_argument("--write", action="store_true", help="write the table")
     args = parser.parse_args()
     if args.command == "suite" and args.side:

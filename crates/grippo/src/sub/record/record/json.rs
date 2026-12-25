@@ -1956,11 +1956,15 @@ mod planned_tests {
                     }
                     by_route.push(got);
                 }
-                // Each path given to an `out` that breaks is `find`'s, by either route.
+                // Each path given to an `out` that breaks is `find`'s and given
+                // once, by either route. A read may go on past the break.
                 for (route, stop) in [(SCAN, 1), (SCAN, 2), (SEARCH, 1), (SEARCH, 2)] {
                     ROUTE.set(Some(route));
                     let mut calls = 0;
+                    let mut given = vec![false; paths.len()];
                     json.find_until_on(&plan, &Wanted::all(), false, |i, found| {
+                        assert!(!given[i], "slot {i} given twice");
+                        given[i] = true;
                         assert_eq!(found, json.find(&paths[i]), "{:?}", paths[i]);
                         calls += 1;
                         if calls < stop {
@@ -1969,7 +1973,7 @@ mod planned_tests {
                             ControlFlow::Break(())
                         }
                     });
-                    assert!(calls <= stop, "{calls} calls, broken at {stop}");
+                    assert!(calls >= stop, "{calls} calls, broken at {stop}");
                 }
                 ROUTE.set(None);
                 for (i, path) in paths.iter().enumerate() {
@@ -3818,18 +3822,24 @@ mod tests {
     /// expression's `has()` asks for one on most records.
     #[test]
     fn a_missed_key_below_a_value_allocates_nothing() {
+        use super::{Active, Reads};
         use grippo_testkit::alloc::requested_by;
+
+        let text = r#"{"n":1,"b":{"c":2}}"#;
 
         for (path, want) in [
             (&["no"][..], Miss::MissingField),
             (&["b", "no"], Miss::MissingField),
             (&["n", "no"], Miss::WrongParentType),
         ] {
-            let read = || super::below(r#"{"n":1,"b":{"c":2}}"#, path);
+            let read = || super::below(text, path);
             assert_eq!(read(), Err(want));
-            // What sonic-rs asks for its own error, and nothing of ours.
-            let (_, asked) = requested_by(read);
-            assert!(asked < 256, "{path:?} asked {asked} bytes");
+            // What sonic-rs asks for a lookup of the path and of the key above, and
+            // nothing of ours.
+            let lookup = |path| requested_by(|| Active::lookup_class(text.as_bytes(), path)).1;
+            let above = path.split_last().map_or(&[][..], |(_, above)| above);
+            let lookups = lookup(path) + if above.is_empty() { 0 } else { lookup(above) };
+            assert_eq!(requested_by(read).1, lookups, "{path:?}");
         }
     }
 

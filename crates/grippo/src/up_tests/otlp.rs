@@ -690,6 +690,7 @@ fn protobuf_frames_read_as_a_decode_of_the_export_does() {
             let mut rolls = rolls.into_iter().cycle();
             let mut roll = || rolls.next().unwrap();
             let mut input = respell(&logs, pick.get(&wires), order, &mut roll).concat();
+            let whole = changed.is_empty() && end.is_none();
             for (at, byte) in changed {
                 let at = at.index(input.len());
                 input[at] = byte;
@@ -698,6 +699,8 @@ fn protobuf_frames_read_as_a_decode_of_the_export_does() {
                 input.truncate(end.index(input.len()));
             }
             let want = by_decoding(&input, &parsers);
+            // Both sides count with one scan, so it could refuse what it should read unseen.
+            prop_assert!(!whole || want.is_ok(), "{want:?}");
             let seen = if want.is_ok() { &read } else { &refused };
             seen.set(seen.get() + 1);
             prop_assert_eq!(by_framing(&input, &parsers), want);

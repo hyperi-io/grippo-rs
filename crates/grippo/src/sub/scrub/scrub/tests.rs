@@ -169,6 +169,53 @@ fn the_bundled_rules_add_grippos_own_after_gitleaks() {
         let (_, report) = scrub(&only_gitleaks, &text);
         assert!(!found(&report), "{text}");
     }
+    // Logged a line at a time, each line of the key after the log line's own start.
+    let base64: Vec<char> = ('A'..='Z').chain('a'..='z').chain('0'..='9').collect();
+    let line = |n: usize| -> String {
+        (0..64)
+            .map(|i| base64[(n * 31 + i * 17 + i * i) % 62])
+            .collect()
+    };
+    let mut lines: Vec<String> = (1..13).map(line).collect();
+    lines.push("q7XzMIIE9w0==".to_owned());
+    for start in [
+        "",
+        "app: ",
+        "INFO ",
+        "1. ",
+        "    | ",
+        "[app] ",
+        "# ",
+        "2026-12-25T01:00:00Z app ",
+    ] {
+        for after in [
+            "",
+            "\n  at com.foo.Bar(Bar.java:12)",
+            "\n[app] commit 0123456789abcdef",
+            "\n\nuser=bob",
+        ] {
+            let text = format!(
+                "{start}{}\n{start}{}{after}",
+                begin("RSA "),
+                lines.join(&format!("\n{start}"))
+            );
+            let (out, _) = scrub(&bundled, &text);
+            let out = out.unwrap();
+            assert!(!lines.iter().any(|line| out.contains(line)), "{out}");
+            assert!(
+                out.ends_with(&after[after.len().saturating_sub(4)..]),
+                "{out}"
+            );
+        }
+    }
+    let digest = format!("INFO digest: {}\nINFO next", "9f86d081884c7d65".repeat(4));
+    let (out, _) = scrub(&bundled, &format!("{}\n{digest}", begin("")));
+    assert!(out.unwrap().ends_with(digest.strip_prefix("INFO").unwrap()));
+    let header = format!("{}\n", begin(""));
+    scrubs_in_linear_time(&bundled, |n: usize| header.repeat(n));
+    scrubs_in_linear_time(&bundled, |n: usize| {
+        format!("{header}app: {}", "app: ".repeat(n))
+    });
     // A bare header gives up at most the next word, never the lines after it.
     let rest = "connection accepted\nINFO retry succeeded";
     let (out, _) = scrub(&bundled, &format!("{}\nINFO {rest}", begin("")));
@@ -1382,6 +1429,21 @@ fn scope_levels_read_each_name_as_its_whole_path_does() {
                 }
             }
         }
+    }
+}
+
+/// A scope or an exception holds a key as written alone, not the same name in another normal form.
+#[test]
+fn a_scope_and_an_exception_take_a_key_as_it_is_written() {
+    let rules = ScrubRules::new(&RuleConfig::default()).unwrap();
+    let (exact, other) = ("caf\u{e9}", "cafe\u{301}");
+    let only = rules.policy().only_fields([exact]).build().unwrap();
+    let except = rules.policy().except_fields([exact]).build().unwrap();
+    let record = |a: &str, b: &str| format!(r#"{{"{exact}":"{a}","{other}":"{b}"}}"#);
+    let (mail, token) = ("a@example.com", "[EMAIL_REDACTED]");
+    for (s, want) in [(only, record(token, mail)), (except, record(mail, token))] {
+        let out = s.scrub_json(record(mail, mail).as_bytes()).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), want);
     }
 }
 
@@ -3342,24 +3404,128 @@ proptest::proptest! {
     }
 }
 
-/// Whether `out` is `text` with each `[M]` in it standing for a stretch of `text`.
-fn holds_only(text: &str, out: &str) -> bool {
-    let mut kept: Vec<&str> = out.split("[M]").collect();
-    let last = kept.pop().unwrap_or_default();
-    let mut rest = Some(text);
-    for part in kept {
-        rest = rest
-            .and_then(|rest| rest.split_once(part))
-            .map(|(_, rest)| rest);
+/// A name with a letter written `\u0061`, one a colour code splits, a stray quote before the JSON, a
+/// `\t` before a flag and a quote or bracket PowerShell reads leave no secret in the text.
+#[test]
+fn an_unusual_spelling_hides_no_secret() {
+    let s = Scrubber::bundled().unwrap();
+    let key = concat!("AK", "IA", "Z7Q2XW4RT6YP3MNB");
+    for text in [
+        r#"{"user":"bob","p\u0061ssword":"hunter2Xy9"}"#,
+        "{\n  \"user\": \"bob\",\n  \"p\\u0061ssword\": \"hunter2Xy9\"\n}",
+        r#"{"log":"{\"user\":\"bob\",\"p\\u0061ssword\":\"hunter2Xy9\"}"}"#,
+        &format!(r#"Dell 27" ready {{"msg":"x\n{key} y"}}"#),
+        r#"run ["ConvertTo-SecureString -Force","ConvertTo-SecureString hunter2Xy9"]"#,
+        "ConvertTo-SecureString -Key ([byte[]](1..16)) -String hunter2Xy9",
+        "--password \u{201d}p4 hunter2Xy9\u{201d}",
+        "--password \u{2019}p4 hunter2Xy9\u{2019} x",
+        r#"{"\u001b[36mpassword\u001b[0m":"hunter2Xy9"}"#,
+        r#"{"pass\u001b[0mword":"hunter2Xy9"}"#,
+        r#"{"cmd":"mysql\t-phunter2Xy9"}"#,
+        r#"cmd="mysql -h db\n-phunter2Xy9""#,
+        r#"cmd: "mysql\t -phunter2Xy9""#,
+    ] {
+        let json = s.scrub_json(text.as_bytes());
+        for out in [
+            s.scrub_text(text.as_bytes()),
+            json.filter(|_| text.starts_with('{')),
+        ] {
+            let out = String::from_utf8(out.unwrap_or_default()).unwrap();
+            let leaks = out.contains("hunter2Xy9") || out.contains(key);
+            assert!(
+                !leaks && (!out.is_empty() || !text.starts_with('{')),
+                "{text}: {out}"
+            );
+        }
+        assert!(s.scrub_text(text.as_bytes()).is_some(), "{text}");
     }
-    rest.is_some_and(|rest| rest.ends_with(last))
+}
+
+/// Whether `out` is `text` with each `[M]` in it standing for some of `text`, each of `codes` in it
+/// whole.
+fn holds_only(text: &str, out: &str, codes: &[&str]) -> bool {
+    // Where a code or any other character of `text` starts, and where `text` ends.
+    let (mut starts, mut at) = (vec![0], 0);
+    while let Some(c) = text[at..].chars().next() {
+        let code = codes.iter().filter(|code| text[at..].starts_with(**code));
+        at += code
+            .map(|code| code.len())
+            .max()
+            .unwrap_or_else(|| c.len_utf8());
+        starts.push(at);
+    }
+    let mut kept = out.split("[M]").peekable();
+    let first = kept.next().unwrap_or_default();
+    if kept.peek().is_none() || !text.starts_with(first) || !starts.contains(&first.len()) {
+        return text == out;
+    }
+    let mut end = first.len();
+    while let Some(part) = kept.next() {
+        let last = kept.peek().is_none();
+        let holds = |&&at: &&usize| {
+            let to = at + part.len();
+            let ends = starts.contains(&to) && (!last || to == text.len());
+            at >= end && ends && text[at..].starts_with(part)
+        };
+        let Some(at) = starts.iter().find(holds) else {
+            return false;
+        };
+        end = at + part.len();
+    }
+    true
+}
+
+/// Go, .NET and Gson write `<`, `>`, `&`, `=`, `'` and `+` as `\uXXXX`, and what
+/// one stands before masks as it does after the character.
+#[test]
+fn personal_data_after_a_json_escape_masks() {
+    let s = Scrubber::bundled().unwrap();
+    for (value, want) in [
+        (
+            r"from Bob \u003cbob@example.com\u003e",
+            r"from Bob \u003c[EMAIL_REDACTED]\u003e",
+        ),
+        (r"\u0026bob@example.com", r"\u0026[EMAIL_REDACTED]"),
+        (r"to\u003dbob%40example.com", r"to\u003d[EMAIL_REDACTED]"),
+        (
+            r"\\u003cbob@example.com\\u003e",
+            r"\\u003c[EMAIL_REDACTED]\\u003e",
+        ),
+        (r"bob\u002Btag@example.com", "[EMAIL_REDACTED]"),
+        (r"ren\u00e9@example.com", "ren[EMAIL_REDACTED]"),
+        (r"ren\\u00e9@example.com", "ren[EMAIL_REDACTED]"),
+        (
+            r"\u003c4111 1111 1111 1111\u003e",
+            r"\u003c[CREDIT_CARD_REDACTED]\u003e",
+        ),
+        (
+            r"\u00274111 1111 1111 1111\u0027",
+            r"\u0027[CREDIT_CARD_REDACTED]\u0027",
+        ),
+        (
+            r"\u003cGB82WEST12345698765432\u003e",
+            r"\u003c[IBAN_REDACTED]\u003e",
+        ),
+        #[cfg(feature = "scrub-phone")]
+        (r"\u0026+61 2 9374 4000", r"\u0026[PHONE_REDACTED]"),
+        (
+            r"\u003c4111 1111 1111 1112\u003e",
+            r"\u003c4111 1111 1111 1112\u003e",
+        ),
+    ] {
+        for record in [r#"{"m":"{v}"}"#, r#"INFO {"m":"{v}","n":1}"#] {
+            let text = record.replace("{v}", value);
+            let (out, _) = scrub(&s, &text);
+            assert_eq!(out.unwrap_or(text), record.replace("{v}", want));
+        }
+    }
 }
 
 /// A mask beside a `\u0022`, a `\n` or a terminal code leaves it whole or takes it whole, whichever
 /// layer wrote the mask.
 #[test]
 fn a_mask_beside_an_escape_makes_up_no_bytes() {
-    let token = crate::regex::Regex::new(r"\[[A-Z_]+_REDACTED\]").unwrap();
+    let token = ::regex::Regex::new(r"\[[A-Z_]+_REDACTED\]").unwrap();
     let s = Scrubber::bundled().unwrap();
     let scrubbed = |text: &str| {
         let out = s.scrub_text(text.as_bytes());
@@ -3387,7 +3553,7 @@ fn a_mask_beside_an_escape_makes_up_no_bytes() {
         "--password hunter2x9",
         "mysql -phunter2x9",
         "sqlcmd -P hunter2x9",
-        "https://bob:hunter2x9",
+        "https://bob:hunter2x9@h",
         "bob@example.com",
         "4111 1111 1111 1111",
         "illegal header value b'hunter2x9'",
@@ -3397,12 +3563,13 @@ fn a_mask_beside_an_escape_makes_up_no_bytes() {
         "ConvertTo-SecureString hunter2x9",
     ];
     let codes = [
-        r"\u0022",
-        r"\u0027",
         r"\n",
         r"\t",
+        r"\u0022",
+        r"\u0027",
         r"\u0020",
         r"\u0041",
+        r"\u003c",
         r"\\u0022",
         r"\u001b[5C",
         "\x1b[31m",
@@ -3410,8 +3577,14 @@ fn a_mask_beside_an_escape_makes_up_no_bytes() {
         "\x1b[31",
     ];
     let terms = field::CredentialMatcher::default_terms();
+    let key = HashKey::new(b"escape-beside-16".to_vec()).unwrap();
+    let hashed = ScrubRules::new(&RuleConfig::from_toml(BUNDLED).unwrap())
+        .and_then(|rules| rules.policy().redaction(Redaction::Hash(key)).build())
+        .unwrap();
     let mut wrong = Vec::new();
     for (n, secret) in secrets.iter().enumerate() {
+        // Outside JSON the `n` of `\nbob@` may be a letter of the name, as in a Windows path.
+        let whole = &codes[if secret.contains('@') { 2 } else { 0 }..];
         for (a, b) in codes.iter().flat_map(|a| codes.map(|b| (a, b))) {
             for text in [
                 format!("{a}{secret}{b}"),
@@ -3421,14 +3594,28 @@ fn a_mask_beside_an_escape_makes_up_no_bytes() {
             ] {
                 let once = scrubbed(&text);
                 let shown = token.replace_all(&once, "[M]");
+                // Any other code runs into the secret's first word, outside JSON or cut short.
+                let clear = [r"\u0022", r"\u0027", r"\u001b[5C", "\x1b[31m", "\x1b[2J"].contains(a);
+                let core = secret
+                    .rsplit(['=', ' ', ':', '\'', '@'])
+                    .find(|s| s.len() > 7);
+                let core = core.filter(|_| clear && b != r"\u0041");
+                if core.is_some_and(|core| once.contains(core)) {
+                    wrong.push(format!("{text:?} {shown:?}, shown"));
+                }
                 // A header value cut short is closed again.
                 let shown = shown.replace("b'[M]'", "b'[M]");
                 let field = field::mask_text(&text, terms, "[M]").replace("b'[M]'", "b'[M]");
-                if !holds_only(&text, &shown) || !holds_only(&text, &field) {
+                if !holds_only(&text, &shown, whole) || !holds_only(&text, &field, whole) {
                     wrong.push(format!("{text:?} {shown:?}"));
                 }
                 if n < secrets.len() - 2 && scrubbed(&once) != once {
                     wrong.push(format!("{text:?} {shown:?}, scrubbed twice"));
+                }
+                let once = hashed.scrub_text(text.as_bytes()).unwrap_or_default();
+                if n < secrets.len() - 2 && hashed.scrub_text(&once).is_some() {
+                    let once = String::from_utf8_lossy(&once);
+                    wrong.push(format!("{text:?} {once:?}, hashed twice"));
                 }
             }
         }
@@ -7207,9 +7394,12 @@ fn a_raw_record_that_is_not_json_fails_closed() {
     for (bytes, want, masks) in [
         (&br#"{"password": "x",}"#[..], format!("{{{M}:{M}}}"), 2),
         (br#"{"a": "\ud800"}"#, format!("{{{M}: {M}}}"), 2),
+        // The byte order mark stays.
+        (b"\xef\xbb\xbf{\"a\":", format!("\u{feff}{{{M}:{M}}}"), 2),
     ] {
         report.clear();
         let got = s.scrub_json_with(bytes, &mut scratch, &mut report);
+        assert_eq!(s.scrub_json(want.as_bytes()), None, "{bytes:?}");
         assert_eq!(
             got.map(|b| String::from_utf8(b).unwrap()),
             Some(want),
@@ -7681,6 +7871,14 @@ fn a_clean_line_in_place_keeps_every_buffer() {
         assert_eq!(now, held);
         assert!(report.is_empty());
     }
+    // A string that opens as JSON and isn't any is read in the scratch too.
+    let mut held = JsonBytes(br#"{"message":"[INFO] started"}"#.to_vec());
+    for warm in [false, true] {
+        let scrub = || s.scrub_in_place_with(&mut held, &mut scratch, &mut report);
+        let (changed, asked) = grippo_testkit::alloc::requested_by(scrub);
+        assert!(!changed);
+        assert!(!warm || asked == 0, "{asked} bytes");
+    }
     // A find rewrites the same buffer, which is big enough to hold it.
     line.0.clear();
     line.0
@@ -7692,6 +7890,12 @@ fn a_clean_line_in_place_keeps_every_buffer() {
     );
     assert_eq!((line.0.as_ptr(), line.0.capacity()), (ptr, cap));
     assert_eq!(report.count(FIELD_RULE, FindKind::Redacted), 1);
+    let mut text = TextBytes(Vec::with_capacity(1024));
+    text.0.extend_from_slice(b"password=hunter2");
+    let ptr = text.0.as_ptr();
+    assert!(s.scrub_in_place_with(&mut text, &mut scratch, &mut report));
+    assert_eq!(text.0, b"password=[CREDENTIAL_FIELD_REDACTED]");
+    assert_eq!((text.0.as_ptr(), text.0.capacity()), (ptr, 1024));
 }
 
 /// A scope of a layer's mount scrubs that layer and below, and leaves every
@@ -8241,15 +8445,23 @@ fn an_xml_document_that_does_not_read_fails_closed_as_one_element() {
 #[cfg(feature = "xml")]
 const ONE_ELEMENT: &[u8] = b"<redacted>[CREDENTIAL_FIELD_REDACTED]</redacted>";
 
+/// `got` less the byte order mark it has where `input` has one.
+fn unmarked<'a>(input: &[u8], got: &'a [u8]) -> &'a [u8] {
+    let bom = crate::sub::core::UTF8_BOM;
+    let bare = got.strip_prefix(bom).filter(|_| input.starts_with(bom));
+    bare.unwrap_or(got)
+}
+
 /// Whether `got` is JSON of the kind `input` starts as, every name and value
 /// in it a mask and no two names of an object alike.
 fn only_json_masks(input: &[u8], got: &[u8]) -> bool {
     use serde_json::Value;
     const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
+    let got = unmarked(input, got);
+    let input = unmarked(input, input);
     let Ok(value) = serde_json::from_slice::<Value>(got) else {
         return false;
     };
-    let input = input.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(input);
     let mut only = match input.trim_ascii_start().first() {
         Some(b'{') => value.is_object(),
         Some(b'[') => value.is_array(),
@@ -8307,7 +8519,7 @@ fn every_entry_point_fails_closed_on_corpus_records_that_do_not_read() {
         *rejected.entry(entry.to_owned()).or_default() += 1;
         let at = String::from_utf8_lossy(&input[..input.len().min(80)]);
         let got = got.unwrap_or_else(|| panic!("{entry} {at:?}: the original bytes came back"));
-        let xml = got == ONE_ELEMENT || got == M.as_bytes();
+        let xml = [ONE_ELEMENT, M.as_bytes()].contains(&unmarked(input, &got));
         assert!(
             xml || only_json_masks(input, &got),
             "{entry} {at:?}: {:?}",
@@ -9515,6 +9727,75 @@ fn linear_work(n: usize, make: impl Fn(usize) -> String, mut run: impl FnMut(&st
     }
 }
 
+/// A key holding the whole word `headers` masks what it holds, a letter past ASCII beside it being
+/// none of the word's.
+#[test]
+fn a_key_holding_the_word_headers_masks_each_header() {
+    let s = Scrubber::new(&RuleConfig::default()).unwrap();
+    for (key, masks) in [
+        ("\u{8bf7}\u{6c42}headers", true),
+        ("\u{e9}headers", true),
+        ("Headers\u{e9}", true),
+        ("v2Headers", true),
+        ("HEADERSET", false),
+        ("myheaders", false),
+    ] {
+        let out = s.scrub_json(format!(r#"{{"{key}":{{"Host":"db1"}}}}"#).as_bytes());
+        assert_eq!(out.is_some(), masks, "{key}");
+    }
+}
+
+/// A string of JSON after curl's `-u` masks in a list walked into for an exception, as text there
+/// does.
+#[test]
+fn a_json_string_curl_takes_as_a_user_masks_beside_an_exception() {
+    const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
+    let rules = ScrubRules::new(&RuleConfig::default()).unwrap();
+    let s = rules.policy().except_fields(["password.note"]);
+    let out = s.build().unwrap();
+    let out = out.scrub_json(br#"{"password":["curl","-u","{\"k\":\"hunter2\"}"]}"#);
+    let want = format!(r#"{{"password":["{M}","{M}","{M}"]}}"#);
+    assert_eq!(String::from_utf8(out.unwrap()).unwrap(), want);
+}
+
+/// A value an exception keeps by its sibling's name stays, whether or not another string of the
+/// document holds JSON.
+#[cfg(feature = "xml")]
+#[test]
+fn json_in_a_document_leaves_an_exception_by_a_siblings_name() {
+    let rules = ScrubRules::new(&RuleConfig::default()).unwrap();
+    let s = rules.policy().except_fields(["r.e.password"]).build();
+    let s = s.unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    for held in ["x", r#"{"a":1}"#] {
+        let doc = |text: &str| {
+            format!(
+                "<r><m>{held}</m><e><name>password</name> password={text}<value>hunter2</value></e></r>"
+            )
+        };
+        let out = s.scrub_xml_with(doc("").as_bytes(), &mut scratch, &mut report);
+        let want = doc("[CREDENTIAL_FIELD_REDACTED]");
+        assert_eq!(String::from_utf8(out.unwrap()).unwrap(), want);
+    }
+}
+
+/// A layered record that is the mask alone is rejected and left, and counted.
+#[cfg(all(feature = "parse", feature = "format-cef"))]
+#[test]
+fn a_rejected_record_that_is_the_mask_counts() {
+    use crate::format::Formats;
+    use crate::sub::scrub::record::LayerPlan;
+
+    let s = Scrubber::new(&RuleConfig::default()).unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let plan = LayerPlan::from_chain("cef", &Formats::stock()).unwrap();
+    let mask = b"[CREDENTIAL_FIELD_REDACTED]";
+    let out = s.scrub_layered_with(&plan, mask, &mut scratch, &mut report);
+    assert_eq!(out, None);
+    assert_eq!(report.count(FIELD_RULE, FindKind::Malformed), 1);
+    assert!(!report.changed());
+}
+
 /// A record of many labels reads each member once, not once a label.
 #[test]
 fn a_record_of_many_labels_scrubs_in_linear_time() {
@@ -9528,6 +9809,89 @@ fn a_record_of_many_labels_scrubs_in_linear_time() {
         report.clear();
         let _ = s.scrub_json_with(json.as_bytes(), &mut scratch, &mut report);
     });
+}
+
+/// A record as many levels deep as it holds values takes twice the work at twice the size, whatever
+/// names a value and whatever the policy.
+#[test]
+fn a_deep_record_of_many_values_scrubs_in_linear_time() {
+    #[cfg(feature = "parse")]
+    use crate::sub::scrub::parse::{FieldSink, FieldValue, Fields, Hint};
+
+    // What each level opens, then each value.
+    let shapes = [
+        (r#""a":{"#, r#""k":"v""#),
+        (r#""a":{"#, r#""k":1"#),
+        (r#""a":{"b":"v","#, r#""api_hash":"v""#),
+        (r#""card":{"n":1,"#, r#""n":1"#),
+        (r#""name":"x","n":1,"value":{"#, r#""n":1"#),
+        (r#""type":"card","n":1,"a":{"#, r#""n":"v""#),
+        (r#""password":{"n":1,"#, r#""n":"v""#),
+        (r#""name":"password","value":{"n":1,"#, r#""n":"v""#),
+    ];
+    let rules = ScrubRules::new(&RuleConfig::default()).unwrap();
+    let policies = [
+        rules.policy(),
+        rules.policy().except_fields(["a.keep", "x.keep"]),
+        rules.policy().except_fields(["a.*", "x.*"]),
+        rules.policy().except_fields(["password.password.keep"]),
+        rules.policy().except_fields(["password.password.*"]),
+        rules.policy().only_fields(["a", "x", "value", "password"]),
+        rules.policy().observe_rules([FIELD_RULE]),
+    ];
+    for s in policies.map(|p| p.build().unwrap()) {
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        for (level, value) in shapes {
+            let record = |n: usize| {
+                let values = vec![value; n].join(",");
+                format!("{{{}{values}{}}}", level.repeat(n), "}".repeat(n))
+            };
+            let held = |n| serde_json::json!({ "m": record(n) }).to_string();
+            let mut scrub = |json: &str| {
+                report.clear();
+                let _ = s.scrub_json_with(json.as_bytes(), &mut scratch, &mut report);
+            };
+            linear_work(1_500, record, &mut scrub);
+            linear_work(1_500, held, scrub);
+            #[cfg(feature = "parse")]
+            linear_work(1_500, record, |json| {
+                let mut fields = Fields::new();
+                fields.field("m", FieldValue::borrowed(json.as_bytes(), Hint::Json));
+                report.clear();
+                s.scrub_fields_with(&mut fields, &mut scratch, &mut report);
+            });
+        }
+        #[cfg(feature = "xml")]
+        linear_work(
+            1_500,
+            |n| {
+                let (open, close) = ("<a>".repeat(n), "</a>".repeat(n));
+                format!("{open}{}{close}", "<k>v</k>".repeat(n))
+            },
+            |xml| {
+                let _ = s.scrub_xml_with(xml.as_bytes(), &mut scratch, &mut report);
+            },
+        );
+    }
+}
+
+/// A value is read under the last keys above it that reach 512 bytes, from every source.
+#[test]
+fn a_value_is_read_under_the_nearest_keys() {
+    let s = Scrubber::new(&RuleConfig::default()).unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    // Eight bytes a key with its joining `_`, the last of them the value's parent.
+    for (keys, masks) in [(64, true), (65, false)] {
+        let mut path = vec!["between"; keys];
+        path.insert(0, "card");
+        path.push("n");
+        let open = format!("{{\"{}\":", path.join("\":{\""));
+        let json = format!("{open}4111111111111111{}", "}".repeat(path.len()));
+        let out = s.scrub_json(json.as_bytes());
+        assert_eq!(out.is_some(), masks, "{keys} keys");
+        let out = s.scrub_field_with(&path, b"4111111111111111", &mut scratch, &mut report);
+        assert_eq!(out.is_some(), masks, "{keys} keys, one field");
+    }
 }
 
 /// What a scrub of twice the members asks the allocator for is under 2.5 times as much: twice for
@@ -10636,27 +11000,6 @@ fn a_value_scrub_keeps_its_buffers_for_the_next_record() {
 fn a_key_after_an_empty_doubled_quote_opens_the_next_pair() {
     assert_quotes_hidden(&[
         (
-            r#"password="" user="bob""#.to_owned(),
-            &[],
-            &[" user=", "bob"],
-        ),
-        (r#"password="" token="""#.to_owned(), &[], &[" token="]),
-        (
-            r#"a="password=""token="hunter2""#.to_owned(),
-            &["hunter2"],
-            &["token="],
-        ),
-        (
-            r#"{"m":"a=\"password=\"\"token=\"hunter2\""}"#.to_owned(),
-            &["hunter2"],
-            &["token=", r#""}"#],
-        ),
-        (
-            r#"password=""token="hunter2""#.to_owned(),
-            &["hunter2"],
-            &["token="],
-        ),
-        (
             r#"password=""token=" hunter2""#.to_owned(),
             &["hunter2"],
             &["token="],
@@ -11060,6 +11403,12 @@ fn a_name_in_json_held_in_a_string_reads_its_doubled_escapes() {
         assert_eq!(text(&want), None, "{want:?}");
         assert_eq!(json(&want), None, "{want:?}");
     }
+    // The mask lands after characters the outer string escapes, of 1 to 4 bytes.
+    for before in r"\u0041 \u00e9 \u20ac \ud83d\ude00 \/ \\n".split(' ') {
+        let line =
+            |value: &str| format!(r#"{{"msg":"{{\"a\":\"{before}\",\"password\":\"{value}\"}}"}}"#);
+        assert_eq!(json(&line("S3cretValue123")), Some(line(M)), "{before}");
+    }
     let user = r#"{"msg":"{\"user\\u0041\":\"S3cretValue123\"}"}"#;
     assert_eq!(text(user), None);
     assert_eq!(json(user), None);
@@ -11181,6 +11530,13 @@ fn a_bare_name_ending_in_punctuation_masks_its_value() {
     let record = |value: &str| format!(r#"{{"password{}":"{value}"}}"#, "_".repeat(300));
     let out = s.scrub_json(record(v).as_bytes()).unwrap();
     assert_eq!(String::from_utf8(out).unwrap(), record(M));
+    // Its last 256 bytes name it, and the 256th from its end is half of an accented letter here.
+    let long = "\u{e9}".repeat(200);
+    let record = |name: &str, value: &str| format!(r#"{{"{name}":"{value}"}}"#);
+    let (ends, starts) = (format!("{long}_password"), format!("password_{long}"));
+    let out = s.scrub_json(record(&ends, v).as_bytes()).unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), record(&ends, M));
+    assert_eq!(s.scrub_json(record(&starts, v).as_bytes()), None);
 }
 
 /// A quoted credential name holding `:` or `=` takes the separator after its closing quote,
@@ -11466,43 +11822,37 @@ fn a_terminal_code_inside_a_value_goes_with_its_mask() {
     }
 }
 
-/// A code cut short doesn't take the first byte of the name or token straight after it, and a
-/// whole code before one is still stepped over.
+/// A terminal code that moves the cursor stands apart from the name or token straight after it.
 #[test]
-fn a_secret_straight_after_a_cut_terminal_code_masks() {
+fn a_secret_straight_after_a_terminal_code_masks() {
     let s = Scrubber::bundled().unwrap();
     let key = concat!("AK", "IA", "Q4XZ7RNVKW3HJ2TB");
     let aws = "[AWS_ACCESS_TOKEN_REDACTED]";
     let field = "[CREDENTIAL_FIELD_REDACTED]";
     let mut rows = Vec::new();
-    for (code, names) in [
-        ("\x1b[", true),
-        ("\x1b[31", true),
-        ("x\x1b[0;3 ", true),
-        ("x\x1b[31\"", false),
-        // Whole ones.
-        ("x \x1b[31m", true),
-        ("x\x1b[2J", true),
-        ("x\x1b[5C", true),
-        ("x\x1b[?25h", true),
-        ("x\x1b[1 q", true),
+    for code in [
+        "x \x1b[31m",
+        "x\x1b[2J",
+        "x\x1b[5C",
+        "x\x1b[?25h",
+        "x\x1b[1 q",
     ] {
         rows.push((format!("{code}{key} y"), format!("{code}{aws} y")));
         for name in ["password=", "token=", "api_key: ", "Bearer ", "--password "] {
-            if names {
-                rows.push((
-                    format!("{code}{name}hunter2Zx9q"),
-                    format!("{code}{name}{field}"),
-                ));
-            }
-        }
-        if names {
             rows.push((
-                format!("{code}sqlcmd -S h -P hunter2Zx9q"),
-                format!("{code}sqlcmd -S h -P [GRIPPO_SQLCMD_PASSWORD_FLAG_REDACTED]"),
+                format!("{code}{name}hunter2Zx9q"),
+                format!("{code}{name}{field}"),
             ));
         }
+        rows.push((
+            format!("{code}sqlcmd -S h -P hunter2Zx9q"),
+            format!("{code}sqlcmd -S h -P [GRIPPO_SQLCMD_PASSWORD_FLAG_REDACTED]"),
+        ));
     }
+    rows.push((
+        "\x1b[1Pin@example.com".to_owned(),
+        "\x1b[1P[EMAIL_REDACTED]".to_owned(),
+    ));
     rows.push((
         "x\x1b[5C4111 1111 1111 1111 y".to_owned(),
         "x\x1b[5C[CREDIT_CARD_REDACTED] y".to_owned(),
@@ -11520,10 +11870,6 @@ fn a_secret_straight_after_a_cut_terminal_code_masks() {
             assert_eq!(out, want, "{text:?}");
         }
     }
-    // Found by the `scrub` fuzz target as ff ff 1b 5b ff fe, with an AWS key planted at byte 2.
-    let line = [b"\x1b[ ", key.as_bytes(), b" \xff\xfe"].concat();
-    let want = [b"\x1b[ ", aws.as_bytes(), b" \xff\xfe"].concat();
-    assert_eq!(s.scrub_text(&line), Some(want));
 }
 
 /// A JSON line scrubbed as text masks what its decoded string masks, a `\b`

@@ -8,7 +8,7 @@ The library is built into the `grok` feature. Most of it is derived from the ups
 
 `Library::add` and `add_file` add or replace definitions. `add_json` reads a JSON object of `"NAME": "definition"` pairs.
 
-Where a format's documentation and an older definition of the same name disagree, the documentation wins. `SYSLOG5424SD` reads the structured data RFC 5424 describes and is wider in two places: a name can be longer than 32 characters, and a value can hold a `]` with no backslash. `SYSLOG5424PRI` and `PROG` keep the upstream library's wider reading. `SYSLOG5424PRI` takes any number and `PROG` takes a tag that runs through a `:`. Define the name yourself for a narrower one.
+Where a format's documentation and an older definition of the same name disagree, the documentation wins. `SYSLOG5424SD` reads the structured data RFC 5424 describes and is wider in two places: a name can be longer than 32 characters or hold any character but white space, `=`, `"` and `]`, and a value can hold a `]` with no backslash. `SYSLOG5424PRI` and `PROG` keep the upstream library's wider reading. `SYSLOG5424PRI` takes any number and `PROG` takes a tag that runs through a `:`. Define the name yourself for a narrower one.
 
 `GrokBuilder::aliases(library)` gives a parser definitions of its own. A name in its patterns, or in another alias, finds the alias before the library. A library definition's own references still find the library, so an alias `PORT` changes `%{PORT}` in a pattern and leaves `%{HOSTPORT}` as it was. An alias that reaches itself fails the build with `GrokBuildError::Expand`, holding `GrokError::Cycle`.
 
@@ -125,7 +125,7 @@ A leading `v` is never part of the value, so write `v?` in front:
 
 On `agent/v8.15.0 started` that gives `version` as `8.15.0`.
 
-- It takes no part of a longer version or file name. `10.0.0.1`, `1.2`, `3.15.0rc1`, `1.8.0_292`, `1.2.3.RELEASE` and `app-1.2.3.jar` give no match. Two dots end a version as one ends a sentence, so `1.2.3..1.3.0` gives `1.2.3`.
+- It takes no part of a longer version or file name. `10.0.0.1`, `1.2`, `3.15.0rc1`, `1.8.0_292`, `1.2.3.RELEASE` and `app-1.2.3.jar` give no match. Two dots end a version as one ends a sentence, so `1.2.3..1.3.0` gives `1.2.3`. After a `-` a file extension is part of the pre-release: `app-1.2.3-SNAPSHOT.jar` gives `1.2.3-SNAPSHOT.jar`.
 - A version can follow a `-`, as in `log4j2-1.2.3`, so `10.0.0.1-4.5.6` gives `4.5.6`. It can't follow a `~` or `+` behind a letter or digit, or a `_` behind a digit. So `1.6.8-0ubuntu1~22.10.1` gives no match, and npm's `~1.2.3` gives `1.2.3`.
 - A `_` ends a version unless a digit follows it, so `app_1.2.3_amd64.deb` gives `1.2.3`.
 - What follows a `-` is a pre-release, as the specification has it. So `5.15.0-91-generic` and `1.2.3-4ubuntu1` match whole.

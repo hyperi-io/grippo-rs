@@ -4037,6 +4037,19 @@ mod ops {
             }
         }
 
+        /// With case ignored by the builder too, `(?i:a)` and `a` are one thing repeated twice.
+        #[test]
+        fn a_repeat_beside_another_under_ignored_case_matches_as_written() {
+            let builder = StrMatcher::builder().backtracking(true);
+            let m = builder
+                .ascii_case_insensitive(true)
+                .build(r"(?i:a)+b??a*(?!z)");
+            assert_eq!(
+                m.unwrap().find(b"ab").map(|m| (m.start, m.end)),
+                Some((0, 1))
+            );
+        }
+
         /// With its optimiser on, fancy-regex runs a pattern that ends in a lookahead on the
         /// regex crate. Backtracking, this one runs out of steps on a miss.
         #[test]
@@ -9932,6 +9945,8 @@ mod verified_reads {
             (Python, "(?m)a$", "a\na\n", 3, Some((0, 1))),
             (Java, "[a-z]+$", "ab\r\n", 3, Some((0, 2))),
             (Java, r"a\r|b$", "a\r\n", 2, Some((0, 2))),
+            (Java, r"a$|b\z", "a\n", 1, Some((0, 1))),
+            (Java, r"a$|b\z", "b\n", 1, None),
             (Java, r"(?:abc\r\n|bc)$", "abc\r\n", 4, Some((1, 3))),
         ] {
             let m = StrMatcher::builder()
@@ -10307,6 +10322,14 @@ fn a_held_search_reads_each_plan_and_dialect() {
             .unwrap()
     );
     assert_eq!(spans[20], Some(Match { start: 19, end: 20 }));
+    // Nothing matches past the end, where `re` would search from the end.
+    let empty = StrMatcher::new("x*").unwrap();
+    for hold in [Hold::Anywhere, Hold::Start, Hold::Whole] {
+        for (from, want) in [(2, true), (3, false)] {
+            let found = empty.try_spans_at(b"ab", from, hold, &mut []).unwrap();
+            assert_eq!(found, want, "{hold:?} from {from}");
+        }
+    }
 }
 
 #[test]

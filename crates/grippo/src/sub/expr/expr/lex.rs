@@ -171,6 +171,11 @@ pub(super) fn lex(text: &str) -> Lexed<'_> {
             error: None,
         };
     }
+    lex_whole(text)
+}
+
+/// [`lex`] with no length limit, for text grippo wrote itself.
+pub(super) fn lex_whole(text: &str) -> Lexed<'_> {
     let bytes = text.as_bytes();
     // Most texts have under one token per two bytes, so one allocation holds them.
     let mut out = Vec::with_capacity((text.len() / 2 + 1).min(256));

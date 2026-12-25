@@ -9,7 +9,7 @@ Work through these in order:
 1. Build every grok parser, matcher and plan you run, as [some fail to build](#0511-what-fails-to-build).
 2. Handle the [input that's rejected](#0511-input-thats-rejected).
 3. Run your logs through scrub and compare with 0.5.10. Some [values are left](#0511-values-scrub-leaves) and others [masked](#0511-values-scrub-masks).
-4. Check the answers that changed for [patterns](#0511-patterns-and-grok), [parsers](#0511-parsers-xml-and-json), [layers and dates](#0511-layers-and-dates) and [Python](#0511-python).
+4. Check the answers that changed for [patterns](#0511-patterns-and-grok), [parsers](#0511-parsers-xml-and-json), [filters](#0511-filters), [layers and dates](#0511-layers-and-dates) and [Python](#0511-python).
 
 The [last fixes](#0511-fixes-that-need-no-change) and [what's added](#added-in-0511) need nothing from you.
 
@@ -35,13 +35,17 @@ Each of these built on 0.5.10. Write what's beside it:
 | `[+-\d]` or `[+-\w]`, `Dialect::Oniguruma` | `[+\d-]`, with the `-` last |
 | a `compose` part that spells nothing, such as `one_of([""])` or `literal("").named("x")` | drop the part |
 | a user agent byte pattern such as `(?-u:\xC3)` | a text pattern |
+| a `Signature` with `checked` and a literal, or with `checked` then `verify` and no literal | `verify` with a literal, `checked` with none |
 | `ndjson > each:ndjson > cef` with a plan `fallback` | drop the last hop, which never ran |
 | `settings` for `hec`, named only in `auto` | name `hec` in the chain or `candidates` |
+| a `lenient` `hec` in `candidates` or `register` | name it in the chain |
 | `uri: {}` or `query: {}` in a plan | drop the key, as neither takes settings |
 | an nginx format holding `%{`, or a `%t` with a condition | drop them from the format |
 | an XML path of over 256 elements | shorten it. `XmlPath::parse` refuses it |
+| a glob of 17 or more `{a/,b}` in a row, `literal_leading_dot(true)` | a glob for each, or fewer braces |
+| a PII check that can't run, such as `digits = [0]`, with the PII layer off | mend it or drop it |
 
-`%{NUM}` fails with `GrokError::Unknown` and the backreference with `GrokError::Backreference`. The possessive one is `GrokBuildError::Possessive`. A plan's hop after `each` fails with `PlanError::NoBody`, and the `hec` settings with `PlanError::StraySettings`. A date format fails with `GrokError::Date`, and the empty part with `ComposeError::Shape`.
+`%{NUM}` fails with `GrokError::Unknown` and the backreference with `GrokError::Backreference`. The possessive one is `GrokBuildError::Possessive`. A plan's hop after `each` fails with `PlanError::NoBody`, and the `hec` settings with `PlanError::StraySettings`. A date format fails with `GrokError::Date`, and the empty part with `ComposeError::Shape`. The `lenient` one is `Undetectable`, as `PlanError` or `ResolveError`.
 
 `grok:FW.prod` fails with `ResolveError::BadName`, where it gave `DottedInstance`.
 
@@ -57,27 +61,43 @@ Rust calls that return an error where 0.5.10 gave an answer:
 | `Layered::splice`, a layer replaced twice or beside an edit inside it | one of the two |
 | `write_json`, a name 64 keys deep written twice | the text |
 | `json_pointer` on `{"items":[1,]}` | a value |
+| `json_pointer` on `{"a":truefalse}` | `truefalse` |
+| `octet_counted` with `max_bytes: 4`, a stream of `12345` | the 5 bytes as a record |
+| `frames`, its `tokio` twin and `StreamCodec` with `msgpack` or `octet_counted` and an `encoding` other than `utf8` | records of the decoded text |
+| `unwrap_strings` on a key with a bad escape, a control character or bad UTF-8 | the record, unwrapped |
+| `repeated_key` on `{"x":tru}` | `None` |
+| `KeyIndex::read_tail_first` for over 64 names, with a fault at the record's start | the members |
 | `EpochUnit::WebKit` reading `1e-19` | 0 |
 | `ZoneNames::zone("UTC+19")` | 19 hours west |
 | `Path::from_pointer("/99999999999999999999").to_steps()` | a key |
+| `ZoneNames::zone` with `UTC+5:30`, `GMT-19` or `utc+19` | the offset with its sign turned round |
+| a `%G %m-%d` time format with a `TimeDefaults` year, on `2020 03-01` | 1 March of that year |
+| `names` on `x == b'\q'` or `x == b'\u0041'` | `Ok` |
+| `XmlConfig::check` on a `carry` path `/a//c` or `no/slash`, or an empty `RecordSpec::Path` | `Ok` |
+| an XML element `<#text>` beside text, or `<@x>` beside an attribute `x` | one key twice |
 
 Each of these is rejected too:
 
 - `find_below` given more keys than `find` reads, and `Layered::splice` into a layer that never opened or was read from a repeated field.
-- XML that doesn't decode (`XmlError::Malformed`), a chunk after `finish` (`XmlError::Finished`), a reference to U+FFFE in an attribute and, to `record::Xml`, a form feed in the XML declaration.
+- XML that doesn't decode (`XmlError::Malformed`), a chunk after `finish` or after an error (`XmlError::Finished`), a reference to U+FFFE in an attribute and, to `record::Xml`, a form feed in the XML declaration.
 - `record::Xml::splice_text` at a place from another document, and a non-ASCII comment or instruction in a US-ASCII, ISO-8859-1 or windows-1252 document.
 - A `json_seq` text with no RS before it, a `base64` or `hex` bad byte before the cap, and `truefalse` given to `Writer`.
 - An `aws_s3` line whose quoted value could close at two places.
-- CSV `read_all` past 1 KiB of column names for each byte of the stream, with `ParseError::Limit`.
+- CSV `frame` and `read_all` past 1 KiB of column names for each byte of the stream, with `ParseError::Limit`.
+- An INI file or an `ndjson` record whose field names come to more than 16 times its size and 1 MiB, with `ParseError::Limit`.
 - `HfsPlus` with a fraction, `Excel1904` with a negative count, and a Java-style pattern of 1,024 or more `[`. 100,000 of them overflowed a thread's stack.
 
 Python raises in these:
 
 - `StrMatcher.is_match` past the backtrack limit raises `BacktrackLimitError`, as `search` does.
-- `json.repeated_key('{"x":tru}')` raises `ValueError`. It gave `None`.
+- `json.repeated_key('{"x":tru}')` raises `ValueError`. It gave `None`. `json.unwrap_strings` raises it for a key that isn't valid JSON.
 - `parse_many`, `write_frames` and `Formats.register(detect=...)` given one `str`, and `Signature` given a literal as a list of ints.
 - A path set given a JSON pointer whose number is past an index, `/99999999999999999999`, raises `ValueError`.
-- `time.Zone` given a `timezone` with part of a second in its offset raises `ValueError`.
+- `time.Zone`, and any `zone=`, given a `timezone` with part of a second in its offset raises `ValueError`.
+- `framing.frames` with `encoding="bom"` over a text-mode source raises `TypeError`.
+- `format.CsvReader.feed` past 1 KiB of column names for each byte of the stream raises `ParseError`, however the stream is split.
+
+To a type checker, `format.parse` and `format.syslog.parse` return `dict[str, _FieldValue] | None`, narrower than `dict[str, object] | None`.
 
 ## 0.5.11: values scrub leaves
 
@@ -93,14 +113,21 @@ A name matches in the letters it's written in, and so does an `only_fields` key 
 | a Cyrillic, accented or full-width letter in a name | a different letter |
 | U+2011 or U+FF3F between a name's words | only `-` and `_` join |
 | U+FE55, U+FE13 or U+FE66 after a name | no longer a separator |
-| `{"a":["-v","\u2212password","hunter2"]}` | U+2212 opens no flag |
+| `{"a":["-v","\u2212password","hunter2"]}`, or a flag opened by U+FF0D, U+FE63 or U+FF0F | none of them opens a flag |
+| the `2` and closing curly quote the C runtime splits off a `-Password` in curly quotes, in `scrub_argument` or a list of arguments | each argument is read on its own |
+| the second line of a flag's value in curly quotes | the value ends at the line break |
+| `{"api": {"key_fingerprint": "<40 hex digits>"}}`, or `fingerprint`, `key_hash` or `hash` under `api` | a digest by its own name |
 | `password: !a !b !c hunter2xyz` | three or more YAML tags |
 | a card split by zero-width or combining characters, or keycaps | not one run |
 | a card in superscript digits | not read as digits |
-| a card word 30 characters back through combining marks | they count |
+| a card or regional id whose keyword is 30 characters back through combining marks or characters that print nothing, such as U+200B, U+200E and U+FE0F | they count |
 | `TerminalSessionId: 2`, `MetadataHttpTokens: required` | no secret |
+| `{"HEADERSET": {"Host": "db1"}}` | `headers` is no word of it |
+| a secret of few different letters past ASCII under a rule's `entropy`, as `k=\u00e9\u00e9` at 0.4 | entropy is counted by character, not by byte |
+| a key on an exception's path, as `bob@example.com` under `except_fields(['users["bob@example.com"].id'])` | masking it would lift the exception from the next scrub |
 | an `only_fields` key over 256 bytes | it matches no field |
 | a key over 256 bytes, `password` only at its start | its last 256 name it |
+| a card number or a rule's secret whose naming key, as `card`, is more than 512 bytes of keys above it | the nearest keys name a value, and everything under a `password` key still masks |
 | `value="hunter2"; name="...password"`, the name over 256 bytes | a quoted name is read that far |
 | a key straight after a `\t` in JSON a stray quote breaks | `\t` is an escape only inside a JSON string |
 
@@ -117,12 +144,16 @@ The command rules follow no shell's quoting, and these show text they masked:
 | `{"c":"net\u0020use x: \\\\srv\\s p4ss"}` as text | a blank written `\u0020` |
 | `net use \\srv\share 2&gt;nul` | `2` numbers a stream |
 | `mysql "-u root -h db now` | no flag takes a value from the open quote |
+| `cmd: "net user bob\tp4ss"` as text, under the opt-in rule | outside JSON a `\t` before a word may be a name's, as in `CORP\tom` |
+| `mysql -h db` and `-pp4ss` on the next line, in a record's field | 0.5.10 masked it in records alone. A command ends at its line's end, unless a `\` carries it on |
+| `\Nnet use x: \\srv\share p4ss` | `\N` is no line break |
+| `sh -c "x -h'y --password a' -pp4ss; z` in `mask_text`, which runs no command rules | the first value ends at the `'` closing its string, and `a` masks |
 | ``net user bob` `` and the password on the next line | a backtick with no blank before it carries no line on |
-| `{"c":"\net use \\\\h\share p4ss"}` as text | `\n` is a line break in JSON |
+| `{"c":"\net use \\\\h\share p4ss"}` as text | `\n` is a blank in JSON |
 | `{"m":"password:\n  a&password = p4ss"}` as text | the value on the next line runs to a blank, so it takes the key glued to it. `a` showed before |
 | `ConvertTo-SecureString "a" -AsPlainTextmysql -pp4ss -h db` | the two commands touch, so no `mysql` starts there |
 
-An empty `mysql` password, a share with no password, two variables run together and the bracket after a piped `ConvertTo-SecureString` are left too, as none holds a secret. So is the line after a written `\n` in JSON read as text.
+An empty `mysql` password, a share with no password, two variables run together and the bracket after a piped `ConvertTo-SecureString` are left too, as none holds a secret.
 
 ### JSON held as text in a field
 
@@ -135,6 +166,7 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 | `{"m":"Cookie: a=b\npassword=\n  p4ss"}` | another credential |
 | `{"m":"Cookie: a=b\npassword:\n  - p4ss"}` | another credential, before a YAML list |
 | `{"m":"ConvertTo-SecureString @'\np4ss\n'@"}` | the start of [a here-string](windows.md#typographic-quotes-and-powershell-text) |
+| `{"m":"{\"msg\":\"declined card\",\"ref\":4111111111111111}"}` | a card word in another member, where the number's own key, such as `ref` or `cards`, is no card's |
 
 ## 0.5.11: values scrub masks
 
@@ -144,39 +176,50 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 
 | Input | Masked in 0.5.11 |
 | --- | --- |
-| `{"HTTPHeaders": {"Host": "db1"}}` | `db1`, as under `requestHeaders` |
+| `{"HTTPHeaders": {"Host": "db1"}}`, or under `v2Headers` | `db1`, as under `requestHeaders` |
+| a secret of different letters past ASCII under a rule's `entropy`, as `k=\u0430\u0431\u0432\u0433` at 1.5 | the secret, its entropy counted by character |
 | `{"m":"[{\"name\":\"DB_PASSWORD\",\"value\":\"hunter2\"}]"}` | `hunter2` |
 | `{"m":"[\"Basic dXNlcjpwYXNz\"]"}` | the scheme and its key |
 | `["password", "username"]` | `username` |
 | `msg="password: " a="b" c` | all after `password: ` |
 | `"pass=word"=hunter2` | `hunter2` |
+| a private key with no END line, each line after `app: ` | every line of it |
 | `sqlcmd -U sa -z hunter2` | `hunter2` |
 | `myCCs 4111111111111111` | the card |
+| `<property name="password">hunter2</property>`, or the name in `key`, `field` or `header` | `hunter2`, as under `<password>` |
+| `<add key="password" value="hunter2"/>` | `hunter2` |
+| `{"@name": "password", "#text": "hunter2"}` | `hunter2` |
+| a key holding a Chinese, Japanese, Korean or Russian card word | the card, as after the word in text |
 | `Invalid header value b'abc123def'` | `abc123def`, auth scheme and all |
 | `Illegal header value b'abc'123def'` | `abc'123def`, not `abc` |
 | `or return character(s) in header value: ' abc123def'` | ` abc123def` |
 | `invalid header field value "abc123def" for key X` | `abc123def` |
 | `invalid HTTP header value "abc123def" for header "X"` | `abc123def` |
 | `{"m" : "to\tbob@example.com"}` as text | the address, not the `t` of `\t` |
+| `{"m":"Bob \u003cbob@example.com\u003e"}` as text, as Go writes `<` | the address alone, where 0.5.10 left `\[EMAIL_REDACTED]`, which isn't JSON |
+| `bob\u002Btag@example.com`, `ren\u00e9@example.com` in JSON as text | the address with its `\u002B`, or with its last letter's `\u00e9` |
+| `{"m":"\u003c4111 1111 1111 1111\u003e"}` as text, or an IBAN or a phone number there | the number |
 | `<a><password>hunter2</b>` as XML | all of it, as `<redacted>` |
 | JSON that doesn't parse | all of it, one mask |
+| two keys `scrub_value` masks alike | every name and value in an object, the names numbered and each mask counted, where 0.5.10 gave one string and counted one |
 | `run --password "abc"hunter2 now` | to the line's end |
 | `sh -c 'tool --password 'hunter2' -x'` | to the line's end |
 | `'Authorization: Basic 'hunter2''` | to the line's end |
 | `password="abc"hunter2`, `Bearer b"hunter2"` | to the line's end |
 | `""password"": ""hunter2""`, as in a CSV cell | `""hunter2""` |
 | `ConvertTo-SecureString ("p"+"w") -Force` | to the line's end |
+| `ConvertTo-SecureString p4ss -ErrorAction Stop` | `Stop` too, as only `-Key` keeps its value |
 | `powershell -c "ConvertTo-SecureString ""p4ss"" -Force"` | to the line's end |
+| `$S = "p4ss" \| ConvertTo-SecureString` | `p4ss` |
 | `sh -c 'mysql -p''p4ss'' db'` | to the line's end |
 | `net use x: \\srv\share 'it''s ok' /user:bob` | to the command's end |
 | `net use x: \\srv\share &quot;p4 ss&quot;` as XML text | `&quot;p4 ss&quot;` |
 | `net use x: \\srv\share p@ss&amp;dir` | `p@ss&amp;dir`, not `p@ss` |
 | an `except_fields` key over 256 bytes | its value |
-| `ESC[31password=hunter2`, a colour code cut short | `hunter2` |
 
 </details>
 
-JSON held in a string is read as JSON two strings down, so what masks in a record masks there. Keep a header with `except_fields(["HTTPHeaders.Host"])`. In held JSON an escape such as `\u00e9` stays as written, but a string a mask goes into is written with the fewest escapes, so `\/` becomes `/`. The word `Bearer`, the blanks after it and a `'` closing its value stay as written, and two member names that mask alike are told apart.
+JSON held in a string is read as JSON two strings down, so what masks in a record masks there. Keep a header with `except_fields(["HTTPHeaders.Host"])`. In held JSON an escape such as `\u00e9` stays as written, but a string a mask goes into is written with the fewest escapes, so `\/` becomes `/`. The word `Bearer`, the blanks after it and a `'` closing its value stay as written, and so do two member names that mask alike: both become the same token.
 
 Finding where values end has a [reading limit](scrub.md#where-a-text-value-ends), and past it the rest of the text masks. A JSON array on one line reaches it when about 35 or more of its records each hold `password: | # note`, or a `password: ` whose curly quote never closes. Scrub each record on its own to keep the others.
 
@@ -191,6 +234,12 @@ Where 0.5.10 did otherwise, 0.5.11 gives:
 | `(?<=a)b` with backtracking on the bytes `FF 20 61 62` | a match |
 | `(?<=^a{300})b` with backtracking, `try_find_from` the `b`, a bad byte after it | a match |
 | `(?>x*)` with backtracking on a two-byte letter and `a` | 3 matches, was 2 |
+| `(;).+?\1` with backtracking on `;ab`, the byte `FF` and `cdef;` | no match, as `.` takes no bad byte |
+| `(a)\Kb` with backtracking on `abab`, replaced by `[$1]` | `a[a]a[a]`, was `aba[a]` |
+| `(\Gk)\|(k)=\w+` with backtracking on ` k=x`, replaced by `[$2]` | ` [k]`, was ` []=x` |
+| `a\|b(?<=\Kab)` with backtracking on `ab`, in `split` or `replace` | an answer, was a panic |
+| `(?i:a)+b??a*(?!z)`, `ascii_case_insensitive(true)`, on `ab` | `a`, was `ab` |
+| `a$\|b\z`, Java dialect, `find_within` to 1 of `a\n` | `a` |
 | `[a-z]+$`, Python dialect, `find_within` to 3 of `abc\n` | `abc` |
 | `captures_at` from past the end | no match |
 | `(?i)[\Qab\E]` under `Dialect::Pcre` | folds case |
@@ -218,7 +267,7 @@ Where 0.5.10 did otherwise, 0.5.11 gives:
 | Stock pattern | What differs |
 | --- | --- |
 | `S3_ACCESS_LOG` | `source_region`, `rest` and a client of `-` |
-| `BRO_CONN` | `local_resp` and `ip_proto` |
+| `BRO_CONN` | `local_resp` and `ip_proto`, and `-` for `missed_bytes` misses |
 | `SYSLOG5424LINE` | a line with no message, spaces kept |
 | `GLOG`, `KLOG` | a file name with a blank, `GLOG` no year |
 | `INGRESS_NGINX` | ` : ` between upstream groups |
@@ -236,20 +285,39 @@ How 0.5.11 reads each input, where 0.5.10 read it another way:
 | syslog `<14>.NET started` | the message keeps its dot |
 | syslog `<13>1 - h a 7 - -42` | the message is `-42` |
 | syslog with JSON straight after the timestamp | the JSON is the message |
+| syslog `<13>1 - h a - - - `, a byte order mark, `  {"x":1}` | no leading spaces, and the format is `ndjson` |
+| syslog `<134>Jan 15 09:00:01 devname="HQ-01" action=deny` | no hostname, and all of it is the message |
+| syslog structured data whose ids, counted once a param, pass 16 times the line and 1 MiB | the header alone, and the message starts at the `[` |
+| Prometheus `#HELP x y`, `#TYPE x gauge` or `#UNIT x y` | a directive, not a comment |
+| Prometheus `#HELP` or `#TYPE definitions below` | `Malformed` |
+| MessagePack `[0xc1]` | `Malformed` at 0, not `NoMatch` |
+| a MessagePack key that isn't UTF-8 | the offset is the bad byte's, not 0 |
+| HEC `"fields":{"x":"1","x":"2"}` | `x` twice |
+| an HTTP reason phrase that isn't UTF-8, as Latin-1 text is | `reason` holds its bytes, not nothing |
 | `.properties` or `dotenv` with a key twice | the last value |
 | `dotenv` `KEY= # note` | an empty value |
 | `<r x="1"><_x>2</_x></r>`, `attr_prefix: _` | `{"_x":"1","__x":["2"]}` |
 | `p:a` and `q:a` in one namespace, `expand` | one key with both values |
 | `json_concat` of `truefalse` | two records |
+| `json_array` of `[truefalse]` | `true`, an error and `false` |
+| `json_file`, a line with a trailing comma or text after it | as it came, joined to nothing |
+| `json_seq`, an RS after a backslash in a string | the text ends there and the next one is read |
+| UTF-16 that starts with two byte order marks | the second is text |
+| `repeated_key` on `42` or `true` | `None` |
+| `auto`, with your own `hec` or `beats` registered over the stock one | not tried until `candidates` lists it |
+| XML `<r><a><![CDATA[&#32;]]></a></r>` at the path `r.a` | text, not `Empty` |
+| XML `&#`, 40 zeros and `65;` at a path | `A`, not `Malformed` |
+| `<?xml-stylesheet encoding="windows-1252"?>` before UTF-8 XML | UTF-8, not windows-1252 |
+| a `carry` of `/r/@xmlns` | nothing, not the namespace |
 
 Formats:
 
 - A quoted value in an Apache or nginx format ends at an unescaped quote.
-- MessagePack and protobuf bytes in a list that aren't UTF-8 are base64. OTLP infinities are `Infinity`, and Prometheus reads `#TYPE` as a directive.
+- MessagePack and protobuf bytes in a list that aren't UTF-8 are base64. OTLP infinities are `Infinity`.
 - `base64` padding out of place points at the first `=` and names the fault there. `AA==A` was offset 4, `a symbol after the padding`, and is offset 2, `padding before the end`.
 - W3C logs under a `#Software:` line naming IIS or the Windows HTTP Server API keep a quote in a value. 0.5.10 dropped the pair round it, and refused a record where two values together looked like one quoted one.
 - `headers` takes `Content-Length: unknown`, and `M-SEARCH` is read as a method.
-- `uri::java::parts` reads an input as JDK 25 does, [as below](#java-uri-parts).
+- `uri::java::parts` reads an input as JDK 25 does, [as below](#java-uri-parts). A host zone holding a `-`, as in `[fe80::1%25eth-0]`, gives the `Url` reading.
 - `html::strip_html` ends a `script` or `style` element at its end tag's first `>` outside a quoted value: `<script>x</script a=">">after` gives `"\nafter"`, where it gave `"\n\">after"`, and `<script>x</script a=">visible"` gives `""`, where it gave `"\nvisible\""`.
 - Between words, `windows::powershell` skips a backtick before a blank, a line break or the end of the text, as PowerShell's own tokenizer does. One that ends the last word stays.
 
@@ -257,7 +325,7 @@ Formats:
 
 | Input to `uri::java::parts` | 0.5.10 | 0.5.11 |
 | --- | --- | --- |
-| `mongodb://app:s3cret@db-a:27017,db-b:27018/x`, `http://u:p@my_host/a` | `user_info` given | no `user_info`, so no `username()` or `password()` |
+| `mongodb://app:s3cret@db-a:27017,db-b:27018/x`, `http://u:p@my_host/a`, `bob:x@db_host:5432` | `user_info` given | no `user_info`, so no `username()` or `password()` |
 | `a@b@h:80` | a host and `user_info` | neither |
 | `mailto:u[1]@example.com` | `Url` with a path | `Opaque`, no path |
 | `urn:[x]` | `None` | `Opaque` |
@@ -274,11 +342,22 @@ XML, JSON and records:
 - `splice_text` writes a character past ASCII as a number reference in a US-ASCII, ISO-8859-1 or windows-1252 document.
 - `otlp_protobuf` gives each log record's bytes as the sender wrote them, where it wrote them again in field number order. The fields read from them are the same. Its `resource` and `scope` bytes are the sender's too, with its field order, a field written twice and an explicit zero, so code that compares, hashes or merges them sees a difference. Decoding and encoding them gives the old bytes.
 - A `json::Paths` path over 128 containers deep no longer fails the other paths.
-- `ParseOutcome::error()` gives the fallback parser's error where no earlier one had one, and a named parser that takes nothing gives its call back to `max_invocations`.
+- `ParseOutcome::error()` gives the fallback parser's error where no earlier one had one, and a named or `fallback` parser that takes nothing gives its call back to `max_invocations`.
 - `Fields::write_to` into an empty `Fields` leaves out a repeated element with no field.
 - `framing::frames` gives every `WouldBlock` and `TimedOut` as an item and never ends on one. 0.5.10 ended the stream at the second in a row. Wait for the reader or stop when one comes, as a loop that skips errors, such as `.filter_map(Result::ok)`, now spins on a quiet socket.
 
 Pass `Fields::rollback` what `mark()` gave. A `SinkMark` built from `len()` drops extra fields from a record with repeated elements.
+
+## 0.5.11: filters
+
+- On a layered record with a bad value, `ProgramSet::matching` and `first` find every filter `outcomes` reports true. They left some out.
+- On the cel fallback, over 1,296 `has()` tests and backtick-quoted root names compile. They were refused as `Limit`.
+- A `ProgramSet` filter of over 64 field paths no longer fails the set with `SetError`. It's listed in `refused()`, or runs on cel under `Fallback::Cel`, so check `refused()`.
+- `timestamp(0).getHours` with a zone it doesn't know is `EvalError::Function`. It was `Overflow`.
+- With `dotted_root_keys`, `a.b == 1` on `{"a":{"b":1},"a.b":}` is `Error(Malformed)`. It was `True`.
+- A record that starts with two byte order marks is `Error(Malformed)` under `whole_record`, and so is a `record::Json` that starts with one. Both were `MissingRoot`.
+- `parse` gives `!!a == b` a root span over the whole text. It started at `a`.
+- `check` marks `matches` in `matches(a, "x")` when regexes are off. It marked the whole text.
 
 ## 0.5.11: layers and dates
 
@@ -294,25 +373,29 @@ Layers:
 
 Dates:
 
-- `N` in a Java-style pattern reads nanoseconds since midnight. `yyyy-MM-dd N` reads `2026-12-09 3600000000005` as 01:00:00.000000005. Write `n` for a fraction of a second.
+- `N` in a Java-style pattern reads nanoseconds since midnight. `yyyy-MM-dd N` reads `2026-12-09 3600000000005` as 01:00:00.000000005. Write `n` for a fraction of a second. Every other clock letter has to agree with `N`, in either order.
 - `yyyy z-'x'` reads `2026 UTC-x`, which it rejected.
 - `ts=%s.%f` reads `ts=-0.5` as half a second before 1970. It read half a second after.
 - With a record date of 2020-01-01, `%G-W%V-%u %H:%M` reads `2026-W50-3 01:00` in the week the text names, not on the record's date.
-- `%j %H:%M` with a `TimeDefaults` year reads `100 01:02`. It failed.
+- `%j %H:%M` reads `100 01:02` in the year `TimeDefaults` or its `now` gives, and is `NoYear` with neither. It failed as `Syntax`.
+- `JulianDay`, `ModifiedJulianDay`, `OleDate` and `Excel1904` read a fraction past 18 digits, which can add a nanosecond.
 - `RenderFormat::Rfc3339` writes an offset of 24 hours or more in UTC, and `RangeError::Hour` no longer prints `0..=23`.
 
 ## 0.5.11: Python
 
 - `is_match` and `StrMatcherSet` on a `str` match whole characters, so `(?-u:\xC3)` finds nothing inside a two-byte letter.
 - An `int` or `float` subclass is read by its value, whatever it prints: `scrub_fields` gives 1.5 for `numpy.float64(1.5)`, where it gave the text `np.float64(1.5)`.
-- `scrub_value` writes a key that is a number by its value: with `class Code(int, Enum): OK = 7`, `{Code.OK: 1}` gives `{"7": 1}`, where it gave `{"Code.OK": 1}`. A value still masks where what the key prints names a credential.
+- `scrub_value` writes a key that is a number by its value: with `class Code(int, Enum): OK = 7`, `{Code.OK: 1}` gives `{"7": 1}`, where it gave `{"Code.OK": 1}`. A value still masks where what the key prints names a credential. A dict holding that key and `"7"` both comes back as `"<duplicate keys>"`.
+- `scrub_value` counts each `(name, value)` pair in a list against `max_nodes`, so a list of 40,000 credential pairs is elided, where every pair was read.
+- `scrub_fields` masks the name of a `None` field where the name holds a secret.
+- `TimeReader.read(zone=Zone(...))` reads the zone that `Zone` holds, so an `aliases` entry for its name no longer applies.
 - `framing.frames` raises `BlockingIOError` for a `read()` that gives `None`, and the next call reads again. It raised `TypeError`, and a second one ended a stream with an `encoding`.
 - A parsed field that is a list or a dict keeps the first of two equal keys, as a filter reads it: `[{"z":1,"z":3}]` gives `[{"z": 1}]`, where it gave 3.
 - A CEL filter on a dict reads the fields it names and no other, so a huge int or deep list elsewhere doesn't raise ([records and errors](python-cel.md#records-and-errors)).
 - A grok `:int` value is a sign and ASCII digits, so `1_2` and ` 12 ` stay text.
-- An epoch `int` past 64 bits keeps its last digits. `to_float` gives the nearest `float`, and `to_bool` and `to_ip` fail with `not_boolean` and `not_ip`.
+- An epoch `int` past 64 bits keeps its last digits. `to_float` gives the nearest `float`, and `to_bool` and `to_ip` fail with `not_boolean` and `not_ip`. An int past Python's digit limit still fails with `out_of_range`.
 - A `datetime` offset with part of a second is read whole, and `TimeReader.read` takes a `Zone` with a POSIX rule.
-- `IpSet` and `IpNetwork` read an `ipaddress` object by its bytes, so a scope id works.
+- `IpSet` and `IpNetwork` read an `ipaddress` object by its bytes, so a scope id works and an `ip_interface` is read as its address. `IpSet(["10.1.2.0/24"])` contains `ip_interface("10.1.2.3/8")`, which raised `ValueError`.
 - `LiteralRowSet.matching_values` compares `nan` and the infinities as `matching` does.
 - `strip_html` and `percent.decode` give U+FFFD for a lone surrogate in text they leave otherwise unchanged.
 
@@ -422,7 +505,7 @@ Dates:
 - `KvConfig::escapes` other than `basic` under the pairs reading fails `Kv::from_config` with `KvConfigError::EscapesReading`, because the pairs reading takes the byte after a backslash as written whatever the set.
 - `KvConfig::whitespace` `strict` under the pairs reading fails `Kv::from_config` with `KvConfigError::WhitespaceReading`, because the pairs reading splits on the separator with the text around it.
 - A `grok!` pattern the regex can't build fails your crate's build, where it failed on the first line.
-- Under `literal_leading_dot`, a glob that nests `*{...}` more than 4 deep fails to build, where it built with the leading-dot rule broken.
+- Under `literal_leading_dot`, a glob that nests `*{...}` more than 4 deep fails to build before 0.5.11, where 0.4 built it with the leading-dot rule broken. From 0.5.11 it builds to 128 deep.
 
 ### Limits, scrub and Python
 
@@ -439,7 +522,7 @@ Dates:
 
 **Parse and formats:**
 
-- Three stock grok patterns are wider, as the upstream grok library's legacy patterns have them. `SYSLOG5424PRI` takes any number where it stopped at 191, `PROG` runs through a colon where it stopped before one, and `MONGO3_SEVERITY` is one word character where it took five letters. Lines they dropped or split wrongly now match. `SYSLOG5424SD` still follows RFC 5424.
+- Three stock grok patterns are wider, as the upstream grok library's legacy patterns have them. `SYSLOG5424PRI` takes any number where it stopped at 191, `PROG` runs through a colon where it stopped before one, and `MONGO3_SEVERITY` is one word character where it took five letters. Lines they dropped or split wrongly now match.
 - `chain: auto` with the default `fallback: raw` detects the body of the last parser. A CEF or JSON message inside syslog is parsed where it stayed a plain `message` field. It needs `detect_bodies` on and room under `max_depth`, and `auto*` and `detect_bodies: false` read as before.
 - `Formats::register` and `register_factory` return `ResolveError::Undetectable` when `auto` detects neither the replacement nor any configured variant. A plan with an explicit `candidates` list gets the same check ([parse.md](parse-reference.md#formats)).
 - A JSON reader rejects a raw byte under 0x20 inside a string, and a string with no closing quote. It took the last byte of an unclosed string for the quote.
@@ -515,7 +598,7 @@ Dates:
 - A value under a credential name masks at any depth, and `passcode` is a credential word.
 - A name holding `password`, `passwd`, `passphrase`, `pw`, `authorization` or `authorisation` as a whole word masks its value, as in `password_confirmation` and `user_pw_new`. A later word about the credential, as in `PasswordLastSet`, keeps it.
 - Scrubbed as plain text, an XML element, SQL `IDENTIFIED BY` or a name/value object isn't read as a field. Text rules still match its contents, and field-name rules don't. Parse it first to apply them.
-- A flag and its argument in a JSON string list aren't paired when the list is scrubbed as text. Parse the JSON first.
+- In 0.4 a flag and its argument in a JSON string list aren't paired when the list is scrubbed as text, so parse the JSON first.
 - A closed `"` or `'` stays around the mask in text: `token = "abc123"` becomes `token = "[MASK]"`, where 0.3 wrote `token = [MASK]` ([scrub.md](scrub.md#where-a-text-value-ends)).
 - The `au-abn`, `au-acn`, `au-medicare` and `au-tfn` rules are gone, and naming one fails a strict build. A national id needs your own gitleaks-format rule.
 

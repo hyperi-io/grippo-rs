@@ -20,6 +20,7 @@
 //! apart by any space separator, so full-width and Arabic-Indic digits read as
 //! ASCII ones.
 
+use std::cell::LazyCell;
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
@@ -122,18 +123,15 @@ impl Row {
     /// as a credential name's are, holds one of this row's words.
     fn keyed_by(&self, words: &str) -> bool {
         match self.spelling {
-            Spelling::Whole => words.split('_').any(|w| self.words.iter().any(|x| x == w)),
+            Spelling::Whole => {
+                words.split('_').any(|w| self.words.iter().any(|x| x == w))
+                    || (self.anchor == Anchor::WordOrGrouped
+                        && !words.is_ascii()
+                        && SCRIPT_CARD_WORDS.iter().any(|w| words.contains(w)))
+            }
             Spelling::Across => {
                 (0..words.len()).any(|at| spelled(words, at, &self.words, true).is_some())
             }
-        }
-    }
-
-    /// Whether `value`, a member naming its object's kind, anchors this row.
-    fn kind_of(&self, value: &str) -> bool {
-        match self.spelling {
-            Spelling::Whole => is_one_of(value, &self.words),
-            Spelling::Across => self.keyed_by(&super::field::joined_words(value)),
         }
     }
 }
@@ -219,7 +217,8 @@ fn own(check: &NumberCheck) -> Result<Arc<Row>, ScrubError> {
     let most = check.digits.iter().copied().max().unwrap_or(0);
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
     let letters = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic());
-    let word = |w: &String| w.len() <= PROXIMITY && w.split(' ').all(letters);
+    // Its plural and a `: ` after it fit the window too.
+    let word = |w: &String| w.len() + "es: ".len() <= PROXIMITY && w.split(' ').all(letters);
     let reason = if check.id.is_empty() || !check.id.chars().all(plain) {
         "an id is letters, digits, `-` and `_`"
     } else if check.digits.is_empty() || check.digits.contains(&0) || most > CARD_MOST {
@@ -229,7 +228,7 @@ fn own(check: &NumberCheck) -> Result<Arc<Row>, ScrubError> {
     } else if !check.separators.chars().all(|c| " \t-._".contains(c)) {
         "a separator is a blank, a tab, `-`, `.` or `_`"
     } else if !check.words.iter().all(word) {
-        "a word is ASCII letters and single blanks, 30 characters at most"
+        "a word is ASCII letters and single blanks, 26 characters at most"
     } else if check.check == CheckDigit::None && check.words.is_empty() {
         "with no check digit it needs words"
     } else if let CheckDigit::Weighted {
@@ -317,7 +316,7 @@ pub(super) struct Pii {
 /// The email body, found from a start the scanner has already checked. A
 /// domain's labels part at any dot IDNA reads as one, and its last label
 /// holds a letter.
-const EMAIL_BODY: &str = r"[\w.+\-]+(?:'[\w.+\-]+|%(?:25)?2[Bb][\w.+\-]*)*(?:@|%(?:25)?40)[\w\-]+(?:[.\x{3002}\x{ff0e}\x{ff61}][\w\-]+)*[.\x{3002}\x{ff0e}\x{ff61}][\w\-]*\p{L}[\w\-]*\b";
+const EMAIL_BODY: &str = r"[\w.+\-]+(?:'[\w.+\-]+|(?:%(?:25)?|\\u00)2[Bb][\w.+\-]*)*(?:@|%(?:25)?40)[\w\-]+(?:[.\x{3002}\x{ff0e}\x{ff61}][\w\-]+)*[.\x{3002}\x{ff0e}\x{ff61}][\w\-]*\p{L}[\w\-]*\b";
 
 /// The validators of `rows`, a region's only once `regions` names it.
 pub(super) fn validators<S: AsRef<str>>(
@@ -418,9 +417,14 @@ impl Gate {
         if value.len() > KIND_MAX {
             return 0;
         }
+        let words = LazyCell::new(|| super::field::joined_words(value));
+        let anchors = |row: &Row| match row.spelling {
+            Spelling::Whole => is_one_of(value, &row.words),
+            Spelling::Across => row.keyed_by(&words),
+        };
         self.finds
             .iter()
-            .filter(|(_, row)| row.anchor != Anchor::None && row.kind_of(value))
+            .filter(|(_, row)| row.anchor != Anchor::None && anchors(row))
             .fold(0, |bits, (bit, _)| bits | bit)
     }
 
@@ -525,15 +529,15 @@ impl Gate {
     pub(super) fn starts(&self, text: &[u8]) -> bool {
         let mut starts = false;
         let text = text.utf8_chunks().next().map_or("", |chunk| chunk.valid());
-        digits::numbers(text, &self.finds, |_, m, _| starts |= m.start == 0);
+        digits::numbers(text, &self.finds, true, |_, m, _| starts |= m.start == 0);
         starts
     }
 
     /// The email check's bit, and one for each validator whose check a number
-    /// in `text` passes, its words unread.
+    /// in `text` passes, its words unread and a phone number unparsed.
     pub(super) fn candidates(&self, text: &str) -> u32 {
         let mut found = self.email;
-        digits::numbers(text, &self.finds, |bit, _, _| found |= bit);
+        digits::numbers(text, &self.finds, false, |bit, _, _| found |= bit);
         found
     }
 }
@@ -571,7 +575,7 @@ impl Pii {
             return found;
         }
         let mut near = Near::default();
-        digits::numbers(text, &[(1, Arc::clone(&self.row))], |_, m, grouped| {
+        digits::numbers(text, &[(1, row)], true, |_, m, grouped| {
             if row.anchor == Anchor::None
                 || cx.keyed
                 || (row.anchor == Anchor::WordOrGrouped && grouped)
@@ -748,7 +752,7 @@ pub(super) fn merge_spans(mut spans: Vec<Range<usize>>) -> Vec<Range<usize>> {
 }
 
 /// Card words in scripts written without spaces between words, matched
-/// lower-cased anywhere in the window: Chinese, Japanese, Korean and Russian.
+/// lower-cased anywhere in the window or a key: Chinese, Japanese, Korean and Russian.
 const SCRIPT_CARD_WORDS: [&str; 8] = [
     "\u{5361}\u{53f7}",
     "\u{4fe1}\u{7528}\u{5361}",
@@ -847,20 +851,29 @@ pub(super) fn is_name_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '-' | '.') || is_mark(c) || is_ignorable(c)
 }
 
-/// `true` when the three bytes before `at` are `%` and two hex digits.
+/// `true` when a `%XX` or a `\uXXXX` escape ends at `at`.
 fn after_escape(b: &[u8], at: usize) -> bool {
-    at >= 3 && b[at - 3] == b'%' && pair(&b[at - 2..]).is_some()
+    at >= 3 && b[at - 3] == b'%' && pair(&b[at - 2..]).is_some() || after_code(b, at)
 }
 
-/// Where an address may start: a word
-/// boundary not inside a `%XX` escape, the end of an escape that doesn't
-/// open `%25XX`, or the end of a double-encoded `%25XX`.
+/// `true` when a `\uXXXX` escape ends at `at`.
+pub(super) fn after_code(b: &[u8], at: usize) -> bool {
+    at >= 6
+        && b.get(at - 6) == Some(&b'\\')
+        && (b.get(at - 5..at))
+            .is_some_and(|c| c[0] == b'u' && c[1..].iter().all(u8::is_ascii_hexdigit))
+}
+
+/// Where an address may start: a word boundary not inside an escape, the end
+/// of an escape that doesn't open `%25XX`, or the end of a double-encoded
+/// `%25XX`. A `\uXXXX` that ends the local part is a letter of it.
 fn email_may_start(text: &str, at: usize) -> bool {
     let b = text.as_bytes();
     let hex_follows = pair(&b[at..]).is_some();
     let word = |c: Option<char>| c.is_some_and(is_word);
     let boundary = word(text[..at].chars().next_back()) != word(text[at..].chars().next());
-    let in_escape = at >= 1 && b[at - 1] == b'%' && hex_follows;
+    let in_escape = (at >= 1 && b[at - 1] == b'%' && hex_follows)
+        || (after_code(b, at + 5) && text[at + 5..].starts_with(is_local));
     let opens_double = at >= 3 && &b[at - 3..at] == b"%25" && hex_follows;
     let after_double = at >= 5 && &b[at - 5..at - 2] == b"%25" && pair(&b[at - 2..]).is_some();
     (boundary && !in_escape) || (after_escape(b, at) && !opens_double) || after_double
@@ -889,7 +902,7 @@ fn email_candidates(body: &Regex, text: &str, on: &mut impl FnMut(Range<usize>))
         while at > done {
             match text[..at].chars().next_back() {
                 Some(c) if is_local(c) => at -= c.len_utf8(),
-                Some('%') if escaped_plus_len(&bytes[at - 1..]).is_some() => at -= 1,
+                Some('%' | '\\') if escaped_plus_len(&bytes[at - 1..]).is_some() => at -= 1,
                 Some('\'') if inner_quote(text, at - 1) => at -= 1,
                 _ => break,
             }
@@ -908,7 +921,7 @@ fn email_candidates(body: &Regex, text: &str, on: &mut impl FnMut(Range<usize>))
             }
             let input = Input::new(bytes).range(at..).anchored(Anchored::Yes);
             if let Some(m) = body.find(input) {
-                on(m.range());
+                on(whole_code(text, at)..m.end());
                 done = m.end();
                 search = search.max(done);
             }
@@ -916,6 +929,15 @@ fn email_candidates(body: &Regex, text: &str, on: &mut impl FnMut(Range<usize>))
             // one from `at`, so none matches.
             break;
         }
+    }
+}
+
+/// `at`, or where the backslashes of the `\uXXXX` whose `u` it is start.
+fn whole_code(text: &str, at: usize) -> usize {
+    if after_code(text.as_bytes(), at + 5) {
+        text[..at].trim_end_matches('\\').len()
+    } else {
+        at
     }
 }
 
@@ -932,8 +954,7 @@ fn is_word(c: char) -> bool {
     }
 }
 
-/// Where the body's local part `[\w.+\-]+(?:%(?:25)?2[Bb][\w.+\-]*)*` can
-/// run to from `start`, at its longest.
+/// Where the body's local part can run to from `start`, at its longest.
 fn local_part_end(text: &str, start: usize) -> usize {
     let mut at = start;
     loop {
@@ -950,16 +971,12 @@ fn local_part_end(text: &str, start: usize) -> usize {
     }
 }
 
-/// The length of the `%2B` or double-encoded `%252B` at the start of `rest`,
-/// a `+` a local part may hold.
+/// The length of the `%2B`, double-encoded `%252B` or `\u002B` at the start of
+/// `rest`, a `+` a local part may hold.
 fn escaped_plus_len(rest: &[u8]) -> Option<usize> {
-    [3, 5].into_iter().find(|&n| {
-        rest.len() >= n
-            && rest[0] == b'%'
-            && (n == 3 || &rest[1..3] == b"25")
-            && rest[n - 2] == b'2'
-            && matches!(rest[n - 1], b'B' | b'b')
-    })
+    let opens = [&b"%2"[..], b"%252", b"\\u002"].into_iter();
+    let mut opens = opens.filter(|open| rest.starts_with(open)).map(<[u8]>::len);
+    opens.find_map(|n| matches!(rest.get(n), Some(b'B' | b'b')).then_some(n + 1))
 }
 
 /// `true` when the byte at `at` is an apostrophe between two local-part

@@ -1415,8 +1415,9 @@ impl CsvReader {
     /// field may hold line ends. With `last` the record held at the end of
     /// the stream is read too, and the next chunk starts a new stream.
     ///
-    /// Raises `ParseError` for a record over `max_bytes` or one that doesn't
-    /// read. The records read before it are dropped.
+    /// Raises `ParseError` for a record over `max_bytes`, one that doesn't
+    /// read, or a stream whose rows take more than 1 KiB of column names a
+    /// byte of it, past the first MiB of names. The call's records are dropped.
     #[pyo3(signature = (chunk, *, last=false))]
     fn feed<'py>(
         &self,
@@ -1435,26 +1436,15 @@ impl CsvReader {
                 };
                 // The records are read by the header in force now, with the lock let go.
                 let read = cut.and(ended);
-                read.map(|()| (!frames.is_empty()).then(|| reader.clone()))
+                read.map(|()| (!frames.is_empty()).then(|| reader.parsing()))
             });
             let Some(reader) = read.map_err(|e| raised(py, &e))? else {
                 return Ok(Vec::new());
             };
-            // The most bytes of column names `CsvReader::read_all` lets a stream's rows take.
-            let read: usize = frames.iter().map(|frame| frame.bytes.len()).sum();
-            let (mut names, most) = (0, read.saturating_mul(1 << 10).max(1 << 20));
             let mut out = Vec::with_capacity(frames.len());
             for frame in &frames {
                 let mut fields = take_buffers().open(&frame.bytes);
-                let read = reader.parse(&frame.bytes, &mut fields);
-                names += fields.names().map(str::len).sum::<usize>();
-                let row = match read {
-                    Ok(_) if names > most => Err(raised(
-                        py,
-                        &ParseError::Limit {
-                            what: "column names longer in total than the stream allows",
-                        },
-                    )),
+                let row = match reader.parse(&frame.bytes, &mut fields) {
                     Ok(_) => field_rows(py, &fields, &self.layouts).map(|(dict, _)| dict),
                     Err(e) => Err(raised(py, &e)),
                 };

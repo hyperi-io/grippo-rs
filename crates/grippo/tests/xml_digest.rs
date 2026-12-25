@@ -22,7 +22,9 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use grippo::xml::{Arrays, Envelopes, Namespaces, XmlConfig, XmlRecords, to_json, to_records};
+use grippo::xml::{
+    Arrays, Envelopes, Namespaces, XmlConfig, XmlError, XmlRecords, to_json, to_records,
+};
 use grippo_testkit::corpus::{self, Mode};
 
 /// The digests the writer gave at the commit before the tape, with an
@@ -227,13 +229,13 @@ fn writes_the_bytes_it_wrote_before_the_tape() {
 }
 
 /// `doc` fed `size` bytes at a time.
-fn chunked(doc: &[u8], cfg: &XmlConfig, size: usize) -> Result<Vec<Vec<u8>>, String> {
+fn chunked(doc: &[u8], cfg: &XmlConfig, size: usize) -> Result<Vec<Vec<u8>>, XmlError> {
     let mut records = XmlRecords::new(Arc::new(cfg.clone()));
     let mut out = Vec::new();
     for chunk in doc.chunks(size) {
-        records.feed(chunk, &mut out).map_err(|e| e.to_string())?;
+        records.feed(chunk, &mut out)?;
     }
-    records.finish(&mut out).map_err(|e| e.to_string())?;
+    records.finish(&mut out)?;
     Ok(out)
 }
 
@@ -247,15 +249,9 @@ fn chunks_of_one_and_seven_bytes_give_the_whole_records() {
             .map(Vec::as_slice)
             .chain(DOCS.iter().map(|d| d.as_bytes()))
         {
-            let whole = to_records(doc, &cfg).map_err(|e| e.to_string());
+            let whole = to_records(doc, &cfg);
             for size in [1, 7] {
-                // A cap error may name another offset when the chunk is cut
-                // elsewhere, so errors match by kind.
-                match (&whole, chunked(doc, &cfg, size)) {
-                    (Ok(a), Ok(b)) => assert!(a == &b, "{name} {size}"),
-                    (Err(_), Err(_)) => {}
-                    (a, b) => panic!("{name} {size}: whole {a:?}, chunked {b:?}"),
-                }
+                assert_eq!(chunked(doc, &cfg, size), whole, "{name} {size}");
             }
         }
     }

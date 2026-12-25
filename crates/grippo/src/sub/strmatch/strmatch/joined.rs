@@ -32,7 +32,11 @@ const FEW: usize = 8;
 /// filling an empty cache again can cost what 10,000 of them do.
 const APART: u32 = 1 << 17;
 
-type Asked<T> = Result<T, MatchError>;
+/// The patterns go one by one: the engine gave up, or a search did less than [`APART`] ago.
+#[derive(Debug)]
+pub(super) struct Apart;
+
+type Asked<T> = Result<T, Apart>;
 
 /// The patterns of a set that one engine reads.
 pub(super) struct Joined {
@@ -93,11 +97,10 @@ impl Joined {
 
     /// `search`, or a give-up while the patterns go one by one.
     #[inline]
-    pub(super) fn ask<T>(&self, search: impl FnOnce() -> Asked<T>) -> Asked<T> {
-        let left = self.apart.load(Ordering::Relaxed);
-        if left > 0 {
-            self.apart.store(left - 1, Ordering::Relaxed);
-            return Err(MatchError::gave_up(0));
+    pub(super) fn ask<T>(&self, search: impl FnOnce() -> Result<T, MatchError>) -> Asked<T> {
+        let (order, one) = (Ordering::Relaxed, |left: u32| left.checked_sub(1));
+        if self.apart.try_update(order, order, one).is_ok() {
+            return Err(Apart);
         }
         let found = search();
         let full = |e: &MatchError| matches!(e.kind(), MatchErrorKind::GaveUp { .. });
@@ -106,7 +109,7 @@ impl Joined {
             self.cache().reset(&self.which);
             self.apart.store(APART, Ordering::Relaxed);
         }
-        found
+        found.map_err(|_| Apart)
     }
 
     /// The first match in `hay`. At one start the longest of `words` stands for

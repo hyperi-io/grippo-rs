@@ -94,7 +94,6 @@ fn empty_signature() -> Signature {
 /// fields x name length, which one long key over a long array turns into
 /// gigabytes.
 #[cfg(any(
-    feature = "format-csv",
     feature = "format-ini",
     feature = "format-ndjson",
     feature = "format-syslog",
@@ -111,7 +110,6 @@ struct NameBudget {
 }
 
 #[cfg(any(
-    feature = "format-csv",
     feature = "format-ini",
     feature = "format-ndjson",
     feature = "format-syslog",
@@ -135,6 +133,18 @@ impl NameBudget {
     const fn charge(&mut self, bytes: usize) -> bool {
         self.used = self.used.saturating_add(bytes);
         self.used <= self.max
+    }
+
+    /// The bytes `name` adds under `prefix` bytes of prefix. A quoted name takes the `.` before it.
+    #[cfg(any(
+        feature = "format-ndjson",
+        feature = "format-yaml",
+        feature = "format-toml",
+        feature = "format-msgpack",
+        feature = "format-protobuf"
+    ))]
+    fn width(prefix: usize, name: &str) -> usize {
+        name.len() - usize::from(prefix > 0 && name.starts_with("[\""))
     }
 }
 

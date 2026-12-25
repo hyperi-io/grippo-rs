@@ -33,7 +33,8 @@ class XmlError(GrippoError):
         kind: `malformed`, `too_deep`, `record_too_large`,
             `too_many_attributes`, `doctype`, `encoding`, `soap_fault` or
             `finished`.
-        offset: For `malformed`, the byte where the document went wrong.
+        offset: For `malformed`, the byte where the document went wrong,
+            `None` from `XmlPathSet.read`.
         limit: For `too_deep`, `record_too_large` and `too_many_attributes`,
             the cap that was passed.
         label: For `encoding`, the encoding the document declared.

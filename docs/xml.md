@@ -59,7 +59,7 @@ With `record: auto` the records are the elements named by the most frequent repe
 - One element is carried at a time, so an element entry at or inside another's element is rejected.
 - `carry` and `single` take a slash path, `/feed/entry`, or a dotted one, `feed.entry`. A name holding `.` is quoted: `feed["a.b"]`.
 
-No two keys of an object are the same. The metadata key, `_xml` by default, keeps its name, then an attribute does, then an element, then the text. Any other key of that name gets `_` before it, as many as it takes to match no other key. So `<_xml>` is `__xml`, or `___xml` beside a real `__xml`, and under `text_key: value` the text beside a `<value>` element is `_value`. Under `namespaces: expand` two prefixes of one namespace can give two attributes one key, which is then a list of their values, as a repeated element's is.
+No two keys of an object are the same. The metadata key, `_xml` by default, keeps its name, then an attribute does, then an element, then the text. Any other key of that name gets `_` before it, as many as it takes to match no other key. So `<_xml>` is `__xml`, or `___xml` beside a real `__xml`, and under `text_key: value` the text beside a `<value>` element is `_value`. Under `namespaces: expand` two prefixes of one namespace can give two attributes one key, which is then a list of their values, as a repeated element's is. An element named as an attribute's key or the text's, such as `<@x>` or `<#text>`, is `malformed`.
 
 ## SOAP envelopes
 
@@ -74,7 +74,7 @@ A SOAP 1.1 or 1.2 envelope is unwrapped:
 
 ## Limits and errors
 
-A `<!DOCTYPE>` is rejected, so no declared entity is ever expanded. The predefined entities and character references decode. Malformed XML is an error, never a partial record. An attribute value holding a plain `<` or U+FFFF is read, though XML allows neither. Plain text and CDATA outside the root element are ignored.
+A `<!DOCTYPE>` is rejected, so no declared entity is ever expanded. The predefined entities and character references decode. Malformed XML is an error, never a partial record, and any error ends an `XmlRecords` stream. An attribute value holding a plain `<` or U+FFFF is read, though XML allows neither. Plain text and CDATA outside the root element are ignored.
 
 These caps hold by default:
 
@@ -94,7 +94,7 @@ These caps hold by default:
 
 A UTF-16 byte order mark or a declared encoding is decoded with `charset::Transcoder`, on encoding_rs. Bytes that don't decode are `malformed`, never replaced.
 
-`XmlError::kind()` gives a stable label: `malformed`, `too_deep`, `record_too_large`, `too_many_attributes`, `doctype`, `encoding`, `soap_fault` or `finished`, a chunk fed after `finish`. Map it to a status or a metric label. Don't match on the error's text.
+`XmlError::kind()` gives a stable label: `malformed`, `too_deep`, `record_too_large`, `too_many_attributes`, `doctype`, `encoding`, `soap_fault` or `finished`, a chunk fed after `finish` or after an error. Map it to a status or a metric label. Don't match on the error's text.
 
 A character reference is digits alone and names a character XML 1.1 allows: `&#x1;` reads, and `&#0;`, a surrogate, U+FFFE and U+FFFF are `malformed`. `is_xml_media_type` says whether a content type is XML: `application/xml`, `text/xml` or any `+xml` type.
 

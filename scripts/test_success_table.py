@@ -188,6 +188,14 @@ def test_delta(before: float | None, after: float | None, want: float | None) ->
     assert st.delta(before, after) == want
 
 
+def test_two_counts_over_different_iterations_show_no_change() -> None:
+    was, now = st.Reading(warm=100.0, n=10), st.Reading(warm=90.0, n=20)
+    rows = st.compared({"instr_ua/os": was}, {"instr_ua/os": now})
+
+    assert rows[0].cells()[2:5] == ("100.0", "90.0", "")
+    assert "1 ran another count of iterations" in st.page(rows, ("1", "2"), {}, "")
+
+
 def test_alternatives_picks_the_cheapest_other_engine() -> None:
     rows = {
         "vs_crates/syslog.grippo.hit": st.Reading(warm=100.0),
@@ -402,6 +410,8 @@ def test_the_page_counts_what_moved_and_names_each_loss() -> None:
         "instr_strmatch/slow": st.Reading(warm=100.0),
         "instr_strmatch/zero": st.Reading(warm=0.0),
         "instr_strmatch/gone": st.Reading(warm=9.0),
+        "instr_strmatch/slow-regex": st.Reading(warm=60.0),
+        "instr_strmatch/tie-regex": st.Reading(warm=88.0),
     }
     after = {
         "W1/a": st.Reading(warm=900.0),
@@ -409,6 +419,8 @@ def test_the_page_counts_what_moved_and_names_each_loss() -> None:
         "instr_strmatch/slow": st.Reading(warm=105.0),
         "instr_strmatch/slow-regex": st.Reading(warm=84.0),
         "instr_strmatch/zero": st.Reading(warm=5.0),
+        "instr_strmatch/tie": st.Reading(warm=88.4),
+        "instr_strmatch/tie-regex": st.Reading(warm=88.0),
     }
 
     rows = st.compared(before, after)
@@ -419,8 +431,13 @@ def test_the_page_counts_what_moved_and_names_each_loss() -> None:
         st.drift(before, after),
     )
 
-    assert "fewer instructions than 1.0 on 1 of 2 bench rows and more on 1." in text
-    assert "On 1 of the 1 rows that race an alternative" in text
+    assert "fewer instructions than 1.0 on 1 of its 2 bench rows and more on 1." in text
+    assert "On 1 of the 2 rows that race an alternative" in text
+    assert (
+        "2 more rows run another engine alone, and 1 of them moved by over 2%." in text
+    )
+    assert "| instr_strmatch/slow-regex |" not in text
+    assert "| instr_strmatch/tie |" not in text
     assert "1 rows have no 1.0 figure. 1 have no 1.1 figure." in text
     assert "| W1/a | 1,000 | 900 | -10.0 |" in text
     assert "| instr_strmatch/slow | reads more | 100 | 105 | +5.0 |" in text
@@ -433,6 +450,9 @@ def test_the_page_counts_what_moved_and_names_each_loss() -> None:
     assert "isn't known" in st.drift(before, {})
 
 
+FROZEN = "suite\tbench\tarm\ntable\tinstr_ua\tos\ngroks\tpyproject\tkv\n"
+LOST = {"instr_ua/x": {"warm": None, "why": "perf died"}}
+PANICKED = {"instr_ua/x": {"warm": None, "why": "panicked at a.rs:1"}}
 # What a gate saves of how it counted, written out so a key `SAME` forgets still shows.
 COUNTED = {
     "host": "bench",
@@ -442,6 +462,50 @@ COUNTED = {
     "local_corpus": "l0",
     "inputs": "i0",
 }
+
+
+@pytest.mark.parametrize(
+    ("side", "name", "change", "says"),
+    [
+        (0, "app", {"why": "E0432"}, "1.0 has no rows for app: E0432"),
+        (1, "instr_ua", {"arms": ["os", "x"], "done": ["os"]}, "1.1 has 1 arms of "),
+        (1, "instr_ua", None, "1.1 didn't count instr_ua"),
+        (0, "instr_ua", {"rows": LOST}, "1.0 has no figure for instr_ua/x: perf"),
+        (1, "instr_ua", {"rows": PANICKED}, "1.1 has no figure for instr_ua/x: pan"),
+        (0, "instr_ua", {"rows": PANICKED}, ""),
+    ],
+    ids=["app", "arms", "part", "row", "panic", "earlier library"],
+)
+def test_a_run_with_a_hole_gives_no_page(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    side: int,
+    name: str,
+    change: dict | None,
+    says: str,
+) -> None:
+    monkeypatch.setattr(st, "SCRIPTS", tmp_path / "scripts")
+    (tmp_path / "docs/data").mkdir(parents=True)
+    (tmp_path / st.LIST).write_text(FROZEN, encoding="utf-8")
+    (tmp_path / st.EXCEPTIONS).write_text("row\tfigure\treason\n", encoding="utf-8")
+    runs = [saved(tmp_path / run, 80.0) for run in ("v1.0", "v1.1")]
+    parts = runs[side] / "before"
+    whole = json.loads((parts / "instr_ua.json").read_text(encoding="utf-8"))
+    # A second part keeps a run that lost the first from reading as empty.
+    (parts / "instr_b.json").write_text(json.dumps(whole), encoding="utf-8")
+    if change is None:
+        (parts / f"{name}.json").unlink()
+    else:
+        text = json.dumps(whole | change)
+        (parts / f"{name}.json").write_text(text, encoding="utf-8")
+
+    given = [str(run) for run in runs]
+    if says:
+        with pytest.raises(SystemExit, match=re.escape(says)):
+            st.main(given)
+    else:
+        assert st.main(given) == 0
+    assert (tmp_path / st.PAGE).exists() is not bool(says)
 
 
 def saved(run: Path, warm: float, **other: str) -> Path:
@@ -461,7 +525,11 @@ def test_two_runs_give_every_row_and_the_page(
 ) -> None:
     monkeypatch.setattr(st, "SCRIPTS", tmp_path / "scripts")
     (tmp_path / "docs/data").mkdir(parents=True)
-    (tmp_path / st.EXCEPTIONS).write_text("row\treason\n", encoding="utf-8")
+    (tmp_path / st.LIST).write_text(FROZEN, encoding="utf-8")
+    excused = "row\tfigure\tlimit_pct\treason\ninstr_ua/os\t{}\t9\t{}\n"
+    lines = excused.format("instructions", "reads more")
+    lines += excused.format("bytes allocated", "holds more").partition("\n")[2]
+    (tmp_path / st.EXCEPTIONS).write_text(lines, encoding="utf-8")
     old, new = saved(tmp_path / "v1.0", 80.0), saved(tmp_path / "v1.1", 60.0)
 
     assert st.main([str(old), str(new)]) == 0
@@ -471,6 +539,11 @@ def test_two_runs_give_every_row_and_the_page(
     assert row.split("\t") == ["instr_ua/os", "", "80.0", "60.0", "-25.00", *[""] * 5]
     assert (tmp_path / st.PAGE).read_text(encoding="utf-8").startswith("# 1.1 against")
     assert st.load(old).sizes == {"instr_ua/os": 40}
+
+    slower = saved(tmp_path / "v1.2", 100.0)
+    assert st.main([str(old), str(slower)]) == 0
+    page = (tmp_path / st.PAGE).read_text(encoding="utf-8")
+    assert "| instr_ua/os | reads more | 80 | 100 | +25.0 |" in page
 
     unbuilt = json.dumps({"why": "did not build: E0432", "rows": {}, "sizes": {}})
     (old / "before/instr_new.json").write_text(unbuilt, encoding="utf-8")

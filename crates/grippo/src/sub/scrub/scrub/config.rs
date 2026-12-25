@@ -76,7 +76,8 @@ pub struct NumberCheck {
     /// `.` and `_`. A blank when empty.
     pub separators: String,
     /// One of these sits in the 30 characters before the number or in its
-    /// key, whole or in the plural, in any case. ASCII letters and blanks.
+    /// key, whole or in the plural, in any case. ASCII letters and blanks,
+    /// 26 characters at most.
     pub words: Vec<String>,
     /// The check digit. A check with none needs `words`.
     pub check: CheckDigit,

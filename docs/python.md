@@ -4,7 +4,7 @@ grippo's Python package runs grippo's Rust code through one native module. This 
 
 ## Install and threads
 
-PyPI has one abi3 wheel a platform, for CPython 3.11 and later. It has no wheel or source package for free-threaded Python (3.14t). A call over text or a record of 4096 bytes or more lets go of the GIL while it runs, and so does every scrub, every compile and a filter that runs on cel, so threads share the work.
+PyPI has one abi3 wheel a platform, for CPython 3.11 and later. It has no wheel or source package for free-threaded Python (3.14t). A call over text or a record of 4096 bytes or more lets go of the GIL while it runs, and so does every scrub, every compile and a filter that runs on cel, so threads share the work. In `grippo.re`, `search`, `findall`, `split` and a template `sub` let go on text that long. `match`, `fullmatch`, `finditer`, `scanner` and a `sub` that calls a function keep it.
 
 The Linux x86_64 wheel is built for x86-64-v3 with PCLMULQDQ. It needs an Intel Haswell (2013) or newer CPU, or an AMD Excavator (2015) or newer one. An older CPU, or a VM whose CPU model lacks AVX2, can't run it, and `import grippo` warns you there. The aarch64 Linux, Apple Silicon macOS and Windows x86_64 builds use no target CPU flags.
 
@@ -62,7 +62,7 @@ Each row times one call on real records, most of them from [these logs](performa
 
 </details>
 
-The CSV rows time 5,166 whole records. The corpus holds 36 more lines that a line break cuts inside a quoted field, and those are left out.
+The CSV rows time 5,004 records, which are 556 one-line records read nine times. The corpus holds four more with a line break in a quoted field, and those are left out.
 
 The losses are the ISO 8601 rows against `fromisoformat`, the `readlines` rows, a batch of CSV lines and [a CEL filter on a dict](#a-cel-filter-on-a-dict). [Where alternatives win](performance.md#where-alternatives-win) says where the time goes.
 
@@ -131,7 +131,7 @@ These need no `Scrubber`:
 ## Keys and hash keys
 
 - Every layer reads every key in `scrub_value` and counts what it finds once. A key holding a secret becomes the mask, and any other key a layer changes becomes what it writes: `{"bob@example.com": 1}` comes back as `{"[EMAIL_REDACTED]": 1}`.
-- Two keys of one dict that would read the same, two addresses under `redaction="mask"`, would lose a value, so the whole value comes back as the mask, counted once as `malformed`. `redaction="hash"` keeps them apart.
+- Two keys of one dict that would read the same, two addresses under `redaction="mask"`, would lose a value, so every name and value in the dict comes back as `[CREDENTIAL_FIELD_REDACTED]`, the second name ending `_2`. Each counts as `malformed`. `redaction="hash"` keeps them apart.
 - `hash_key` is at least 16 bytes. A shorter key can be found by trying keys against one token, and with it a hashed card number or short id found by trying every value. `short_hash_key=True` takes one, to match tokens an older short key wrote. An empty key is a `ValueError` either way.
 
 ## Rules and policies
@@ -154,7 +154,7 @@ These need no `Scrubber`:
 
 - `Field(name)` is one of grippo's field parsers, named for the grok pattern it reads: `IPV4`, `IPV6`, `MAC`, `UUID`, `HOSTNAME`, `EMAILADDRESS`, `TIMESTAMP_ISO8601`, `UNIXPATH` and the rest in `FIELD_NAMES`. Each reads exactly as its `regex`, leftmost first, with no regex run unless a non-ASCII digit needs one.
 - `fullmatch(text)` says whether the field, read from the start, takes all of the text. `scan(text, at=0)` gives where it ends from an index, and `find_all(text)` the `(start, end)` of each match. Indices are `str` indices.
-- The first call on a text that isn't ASCII encodes it as UTF-8 once. A `scan(text, at)` or `StrMatcher.search(text, pos)` counts characters from the index last asked about, so a loop through a text costs time in proportion to its length. A text with a lone surrogate is encoded on every call.
+- The first call on a text that isn't ASCII encodes it as UTF-8 once. A `scan(text, at)` or `StrMatcher.search(text, pos)` counts characters from the index last asked about, so a loop through a text, or through two in turn, costs time in proportion to its length. The thread holds those last two texts until others replace them. A text with a lone surrogate is encoded on every call.
 - `Field("IPV6", validate=True)` takes an address whole with no `:` or `.` beside it that would extend it, and `Field("PORT", validate=True)` holds a port to 16 bits. `IPV4` holds each octet to 255 or less with or without it.
 - `LiteralSet(literals, *, boundary=False)` finds every literal in one pass. `find_all(text)` gives `(start, end, index)`: leftmost first, the longest at one start, none overlapping. With `boundary`, a match has no ASCII letter or digit beside it, and a literal that fails that gives way to a shorter one at the same start, as `(?<![A-Za-z0-9])(?:...)(?![A-Za-z0-9])` does with its alternatives longest first.
 
@@ -221,6 +221,8 @@ Program.compile('tags.exists(t, t == "hot")', fallback=True).engine  # 'cel'
 `re` compiles every other pattern, and the functions, flags, warnings and errors are the running interpreter's own. `scripts/py_re_kinds.json` holds what each kind costs on both, and a kind that is slower on grippo stays on `re`. The compile counts too: with 20 short searches after it, a kind on grippo costs no more than on `re`.
 
 `re` also searches a `str` of up to 1,024 bytes in UTF-8 with a character past U+07FF, such as Chinese or an emoji, where the pattern has 11 or more copies of `\w`, as `\w{1,20}` does. The first such search on grippo would take over 10 million instructions to build an engine.
+
+`re.Match.group` and the other methods of `re.Pattern` and `re.Match` take either library's object, as `map(re.Match.group, matches)` needs. `type(p) is re.Pattern` is `False`, so test with `isinstance`.
 
 It reads a `str` with a lone surrogate too, a buffer such as a `bytearray`, and a subclass such as `numpy.str_` or `markupsafe.Markup`, so test a match with `m.re == p`, not `m.re is p`.
 

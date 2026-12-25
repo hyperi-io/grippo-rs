@@ -361,6 +361,8 @@ fn a_check_of_your_own_masks_its_numbers() {
         r#"id = "rs-account", digits = [18], check = "mod97""#,
         r#"id = "us-ssn", digits = [9], gaps = [3, 5], separators = "-", words = ["social security"]"#,
         r#"id = "badge", digits = [4], gaps = [2], words = ["badge"]"#,
+        // As long as a word may be.
+        r#"id = "longest", digits = [5], words = ["abcdefghijklmnopqrstuvwxyz"]"#,
     ] {
         config.add_check(own(keys)).unwrap();
     }
@@ -375,6 +377,8 @@ SIN 046~454~286, 046 454 287 -> SIN <CA_SIN>, 046 454 287
 to 260005601001611379, 260005601001611378 -> to <RS_ACCOUNT>, 260005601001611378
 social security 078-05-1120, 078 05 1120 -> social security <US_SSN>, 078 05 1120
 badge 12 34 56 -> badge <BADGE>
+Abcdefghijklmnopqrstuvwxyz: 12345 -> Abcdefghijklmnopqrstuvwxyz: <LONGEST>
+abcdefghijklmnopqrstuvwxyzes: 12345 -> abcdefghijklmnopqrstuvwxyzes: <LONGEST>
 {"bsn":111222333,"n":111222333} -> {"bsn":"<NL_BSN>","n":111222333}
 {"type":"BSN","number":"111222333"} -> {"type":"BSN","number":"<NL_BSN>"}"#
         .lines()
@@ -423,7 +427,7 @@ id = "x", digits = [0, 8], words = ["w"]
 id = "x", digits = [20], words = ["w"]
 id = "x", digits = [8]
 id = "x", digits = [8], words = ["w  w"]
-id = "x", digits = [8], words = ["a word longer than the thirty read"]
+id = "x", digits = [8], words = ["abcdefghijklmnopqrstuvwxyza"]
 id = "x", digits = [8], gaps = [8], check = "luhn"
 id = "x", digits = [8], separators = "/", check = "luhn"
 id = "x", digits = [2], check = { weighted = { weights = [1], modulus = 11 } }
@@ -457,11 +461,13 @@ id = "x", digits = [1], check = { weighted = { weights = [1], modulus = 9, remai
 /// A check that can't run fails the build whichever layers it has, as one with them all does.
 #[test]
 fn a_bad_check_fails_a_build_with_its_layer_off() {
-    for (add, digits, id) in [
-        (true, "[0]", "x"),
-        (true, "[8]", "email"),
-        (false, "[8]", "x"),
-    ] {
+    type Want = fn(&ScrubError) -> bool;
+    let rows: [(bool, &str, &str, Want); 3] = [
+        (true, "[0]", "x", |e| matches!(e, ScrubError::Check(..))),
+        (true, "[8]", "email", |e| matches!(e, ScrubError::Taken(_))),
+        (false, "[8]", "x", |e| matches!(e, ScrubError::Missing(_))),
+    ];
+    for (add, digits, id, want) in rows {
         let check = own(&format!(
             "id = \"{id}\", digits = {digits}, words = [\"w\"]"
         ));
@@ -473,7 +479,10 @@ fn a_bad_check_fails_a_build_with_its_layer_off() {
         }
         for layers in [Layers::ALL, Layers::ALL.without(Layers::PII)] {
             let built = ScrubRules::builder().layers(layers).build(&config);
-            assert!(built.is_err(), "{digits} {id} {layers:?}");
+            assert!(
+                built.as_ref().is_err_and(want),
+                "{digits} {id} {layers:?}: {built:?}"
+            );
         }
     }
 }
@@ -824,6 +833,8 @@ fn a_card_word_inside_an_accented_word_does_not_count() {
         ("cc_number 4111111111111111", true),
         ("visa\u{5361}4111111111111111", true),
         ("myCCs 4111111111111111", true),
+        ("card1 4111111111111111", true),
+        ("pan2 4111111111111111", true),
         ("\u{652f}\u{4ed8}card 4111111111111111", true),
     ] {
         let out = scrub_one(card, text);
@@ -928,7 +939,9 @@ fn the_gate_names_a_validator_wherever_its_check_passes() {
                 v.id()
             );
             let named = candidates >> k & 1 == 1;
-            assert_eq!(named, own || v.email.is_some(), "{} on {text:?}", v.id());
+            // An address or a phone number is read only once its check runs.
+            let unread = v.email.is_some() || (named && v.id() == "phone");
+            assert_eq!(named, own || unread, "{} on {text:?}", v.id());
             fired[k] += usize::from(own);
         }
     }
@@ -947,7 +960,7 @@ fn email_candidates_by_regex(body: &Regex, text: &str, on: &mut impl FnMut(Range
                 .range(start..)
                 .anchored(Anchored::Yes);
             if let Some(m) = body.find(input) {
-                on(m.range());
+                on(whole_code(text, start)..m.end());
                 at = m.end();
                 continue;
             }
@@ -985,6 +998,10 @@ const EMAIL_ALPHABET: &[&str] = &[
     "2B",
     "7",
     "@timestamp",
+    r"\u003c",
+    r"\u00e9",
+    r"\u002B",
+    r"\",
 ];
 
 proptest::proptest! {
@@ -1246,8 +1263,11 @@ fn a_wide_candidate_that_ends_inside_a_digit_run_leaves_its_prefix_card_found() 
         "\u{e9}4111 1111 1111 1111-1234567890123",
         "card 4111 1111 1111 1111 1234567890123",
     ] {
+        let own = "4111 1111 1111 1111";
+        let at = text.find(own).unwrap();
         let spans = masked_spans(&card, text);
-        assert!(!spans.is_empty(), "{text:?}");
+        let whole = |m: &Range<usize>| m.start <= at && at + own.len() <= m.end;
+        assert!(spans.iter().any(whole), "{text:?}: {spans:?}");
     }
 }
 
@@ -1270,13 +1290,27 @@ fn scrubber_allowing(stopwords: &[&str]) -> crate::sub::scrub::scrub::Scrubber {
         .unwrap()
 }
 
-/// The production scrubber masks every card the pattern can read that no allowlist
-/// exempts on its own, whatever it overlaps: `stopwords` exempt the cards holding one.
+/// Whether a regex finds a card word set apart from other letters and digits in the
+/// [`PROXIMITY`] characters before `at`, or a Chinese one anywhere in them.
+fn after_a_card_word(text: &str, at: usize) -> bool {
+    static WORD: LazyLock<Regex> = LazyLock::new(|| {
+        let words = CARD_WORDS.join("|");
+        Regex::new(&format!(r"(?i)\b(?:{words})s?\b|\x{{5361}}\x{{53f7}}")).unwrap()
+    });
+    let window = text[..at].char_indices().rev().take(PROXIMITY).last();
+    let from = window.map_or(at, |(i, _)| i);
+    WORD.find_iter(&text[..at]).any(|m| m.start() >= from)
+}
+
+/// The production scrubber masks every card the pattern can read, grouped or after a
+/// card word, that no allowlist exempts on its own, whatever it overlaps: `stopwords`
+/// exempt the cards holding one.
 fn production_masks_every_card(
     s: &crate::sub::scrub::scrub::Scrubber,
     stopwords: &[&str],
     text: &str,
 ) {
+    static CARD: LazyLock<Regex> = LazyLock::new(|| Regex::new(&pattern("credit-card")).unwrap());
     let k = s
         .compiled()
         .pii
@@ -1286,7 +1320,9 @@ fn production_masks_every_card(
     let card = &s.compiled().pii[k];
     let mut unit = logfp::Unit::new(logfp::UnitOf::Text, text.as_bytes());
     let (masked, _, _) = s.pii_spans(k, text, Context::default(), &mut unit);
-    for want in card.confirmed_each(text, Context::default()) {
+    let mut wanted = by_pattern(&CARD, card, text);
+    wanted.retain(|m| grouped(&text[m.clone()]) || after_a_card_word(text, m.start));
+    for want in wanted {
         let lower = text[want.clone()].to_lowercase();
         if stopwords.iter().any(|w| lower.contains(w)) {
             continue;
@@ -1644,6 +1680,14 @@ fn plain_text_and_a_key_find_the_same_sensitive_context() {
         ("customer_cc", card),
         ("cardNumber", card),
         ("ccNum", card),
+        ("\u{5361}\u{53f7}", card),
+        ("\u{6211}\u{7684}\u{5361}\u{53f7}", card),
+        ("\u{30ab}\u{30fc}\u{30c9}", card),
+        ("\u{ce74}\u{b4dc}", card),
+        (
+            "\u{41d}\u{43e}\u{43c}\u{435}\u{440} \u{41a}\u{430}\u{440}\u{442}\u{44b}",
+            card,
+        ),
     ] {
         for text in [format!("{name}: {value}"), format!("x {name}={value} y")] {
             let mut report = s.report();
@@ -2001,8 +2045,7 @@ fn the_character_after_a_value_is_read_from_4_bytes() {
 
 /// A digest is left only under a key, read whole, that names a digest, and
 /// with no credential's name in its unit, at any word of any name. A name
-/// with a letter written as an escape, or a colour sequence inside it, is
-/// read whole. A value under a name, or after a flag, is read with it, as
+/// with a colour sequence inside it is read whole. A value under a name, or after a flag, is read with it, as
 /// `name=value` is.
 #[test]
 fn a_digest_needs_its_own_key_and_no_credential_beside_it() {
@@ -2083,9 +2126,8 @@ fn a_digest_needs_its_own_key_and_no_credential_beside_it() {
 
 /// A key the gate says can't anchor a check anchors none, and one it says
 /// can't name a count names none, read whole as [`Pii::keyed_by`] and
-/// [`logfp::counts`] read it: in any case, with a
-/// colour sequence inside a word, or with a letter written as a `\u` escape,
-/// of two parts or three, with no region on and with `au`.
+/// [`logfp::counts`] read it: in any case, with a colour sequence inside a
+/// word, of two parts or three, with no region on and with `au`.
 #[test]
 fn a_key_the_gate_passes_over_anchors_nothing() {
     let parts = [

@@ -13,11 +13,12 @@
 one over N values. `scripts/scores.py bench` counts them for docs/data/scores.tsv.
 
 A field name is the field's scan at the place its value starts in a line, against
-`re` on the same pattern with its lookarounds out. `space` and `vars` read 100
-characters, `pairs` a line of `key=value` and the rest a value alone. Every text holds
-a value, so a miss isn't timed here, and neither is a text a lookaround or a 64-bit
-limit has the sides read apart. Each `vars` text has a reference that takes a value, and
-a case that changes none of its texts stops the run.
+`re` on the field's own regex, lookarounds and all. `space` and `vars` read 100
+characters, `pairs` a line of `key=value` and the rest a value alone. The rivals alone
+pick the texts, so one grippo reads another way stops the run. Every text holds a value,
+so a miss isn't timed here. Each `vars` text has a reference that takes a value, and a
+case that changes none of its texts stops the run. Every side is called through one
+lambda.
 """
 
 import ipaddress
@@ -27,9 +28,12 @@ import sys
 import urllib.parse
 import uuid
 from collections.abc import Callable
+from pathlib import Path
 
 from grippo import FIELDS, convert, format, text, uri
-from how_fast import CORPUS
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+import _corpus
 
 FIELD_CASES = (
     "NOTSPACE",
@@ -65,6 +69,8 @@ NAME = re.compile(r'"((?:[A-Z][a-z]+){2,})"')
 HEAD = re.compile(r"([A-Z]+)([A-Z][a-z])")
 TAIL = re.compile(r"([a-z0-9])([A-Z])")
 PAIR = re.compile(r'([\w.-]+)=(?:"([^"]*)"|([^\s"]*))')
+# A line `PAIR` misreads: it ends a pair with a comma, quotes one with `'` or escapes.
+OTHER_PAIRS = re.compile(r"""['\\]|",""")
 PLAIN = re.compile(r"\$\{?([A-Za-z_]\w*)", re.ASCII)
 REGION = "ap-southeast-2"
 # The cases whose answer is their text written another way.
@@ -75,7 +81,7 @@ Place = tuple[str, int]
 
 def records(tags: list[str]) -> list[str]:
     """Return the records of the committed corpus files with any of `tags`."""
-    return [t for file in CORPUS.committed_files(tags) for t in file.texts()]
+    return [t for file in _corpus.committed_files(tags) for t in file.texts()]
 
 
 def lines() -> list[str]:
@@ -95,13 +101,11 @@ def pattern(name: str) -> re.Pattern[str]:
 
 
 def places(name: str) -> list[Place]:
-    """Return places where the field and `re` take the same value, no value twice."""
-    find, scan = pattern(name), FIELDS[name].scan
+    """Return places where `re` finds the field, no value twice."""
     out: dict[str, Place] = {}
     for line in lines():
-        for hit in find.finditer(line):
-            fresh = hit[0] and hit[0] not in out
-            if fresh and scan(line, hit.start()) == hit.end():
+        for hit in pattern(name).finditer(line):
+            if hit[0] and hit[0] not in out:
                 out[hit[0]] = (line, hit.start())
                 break
         if len(out) == VALUES:
@@ -110,22 +114,22 @@ def places(name: str) -> list[Place]:
 
 
 def values(name: str) -> list[Place]:
-    """Return the values alone, as the field takes them."""
-    scan = FIELDS[name].scan
-    return [(line[at : scan(line, at)], 0) for line, at in places(name)]
+    """Return the values alone, as `re` takes them."""
+    match = pattern(name).match
+    return [(hit[0], 0) for place in places(name) if (hit := match(*place))]
 
 
 def field_sides(name: str) -> dict[str, Callable[[str, int], object]]:
     """Return a field's two sides, each giving where the value ends."""
-    match = pattern(name).match
+    match, scan = pattern(name).match, FIELDS[name].scan
     return {
-        "grippo": FIELDS[name].scan,
+        "grippo": lambda line, at: scan(line, at),
         "re": lambda line, at: m.end() if (m := match(line, at)) else None,
     }
 
 
 def reads(read: Callable[[str], object], value: str) -> bool:
-    """Return False for a value the side refuses, such as a number past 64 bits."""
+    """Return False for a value the side refuses."""
     try:
         read(value)
     except ValueError:
@@ -139,7 +143,8 @@ def sides(case: str) -> tuple[list[Place], dict[str, Callable[[str, int], object
         return places(case), field_sides(case)
     if case == "int":
         read = {"grippo": convert.parse_int, "int": int}
-        found = values("INT")
+        # grippo gives a 64-bit integer.
+        found = [(t, at) for t, at in values("INT") if -(2**63) <= int(t) < 2**63]
     elif case == "ip":
         read = {
             "grippo": lambda t: convert.parse_ip(t).text,
@@ -150,7 +155,7 @@ def sides(case: str) -> tuple[list[Place], dict[str, Callable[[str, int], object
         whole = FIELDS["UUID"].fullmatch
         spelt = pattern("UUID").fullmatch
         read = {
-            "grippo": whole,
+            "grippo": lambda t: whole(t),
             "uuid": lambda t: uuid.UUID(t) is not None,
             "re": lambda t: spelt(t) is not None,
         }
@@ -165,7 +170,7 @@ def sides(case: str) -> tuple[list[Place], dict[str, Callable[[str, int], object
     elif case == "space":
         found = cut("\n".join(records(["prose"])))
         read = {
-            "grippo": text.collapse_whitespace,
+            "grippo": lambda t: text.collapse_whitespace(t),
             "join": lambda t: " ".join(t.split()),
             "re": lambda t: SPACES.sub(" ", t).strip(),
         }
@@ -173,20 +178,19 @@ def sides(case: str) -> tuple[list[Place], dict[str, Callable[[str, int], object
         named = {m for t in records(["audit-json"]) for m in NAME.findall(t)}
         found = [(name, 0) for name in sorted(named)[:VALUES]]
         read = {
-            "grippo": text.to_snake_case,
+            "grippo": lambda t: text.to_snake_case(t),
             "re": lambda t: TAIL.sub(r"\1_\2", HEAD.sub(r"\1_\2", t)).lower(),
         }
     elif case == "pairs":
         read = {
-            "grippo": format.kv_pairs,
+            "grippo": lambda t: format.kv_pairs(t),
             "re": lambda t: [(k, q or v) for k, q, v in PAIR.findall(t)],
         }
         logs = [line for t in records(["kv"]) for line in t.splitlines()]
         found = [
             (line, 0)
             for line in logs
-            if reads(read["grippo"], line)
-            and read["re"](line) == read["grippo"](line) != []
+            if read["re"](line) and not OTHER_PAIRS.search(line)
         ]
         found = found[:: -(-len(found) // VALUES)]
     elif case == "vars":
@@ -198,12 +202,11 @@ def sides(case: str) -> tuple[list[Place], dict[str, Callable[[str, int], object
         }
         starts = [max(hit.start() - 33, 0) for hit in PLAIN.finditer(whole)]
         texts = [whole[at : at + 100] for at in starts]
-        found = [
-            (t, 0) for t in texts if REGION in read["Template"](t) == read["grippo"](t)
-        ]
+        found = [(t, 0) for t in texts if REGION in read["Template"](t)]
     else:
         raise ValueError(f"no case {case}")
-    found = [place for place in found if all(reads(f, place[0]) for f in read.values())]
+    rivals = [f for side, f in read.items() if side != "grippo"]
+    found = [place for place in found if all(reads(f, place[0]) for f in rivals)]
     return found, {side: lambda t, _, f=f: f(t) for side, f in read.items()}
 
 

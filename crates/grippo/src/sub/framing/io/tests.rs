@@ -2127,6 +2127,41 @@ proptest! {
     }
 }
 
+/// The array `["a", 1]` in `MessagePack`.
+const RECORD: [u8; 4] = [0x92, 0xa1, 0x61, 0x01];
+
+/// Each split of counted bytes under each encoding that changes them.
+fn changed_by_decoding() -> Vec<StreamConfig> {
+    let mut configs = Vec::new();
+    for split in [
+        StreamSplit::OctetCounted,
+        #[cfg(feature = "format-msgpack")]
+        StreamSplit::Msgpack,
+    ] {
+        for encoding in [
+            StreamEncoding::Utf16Le,
+            StreamEncoding::Utf16Be,
+            StreamEncoding::Bom,
+        ] {
+            configs.push(StreamConfig {
+                encoding,
+                ..conf(split, MB)
+            });
+        }
+    }
+    configs
+}
+
+#[test]
+fn a_reader_refuses_a_split_its_encoding_changes() {
+    for c in changed_by_decoding() {
+        let mut got = frames(&RECORD[..], &c);
+        let e = got.next().unwrap().unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{c:?}");
+        assert!(got.next().is_none(), "{c:?}");
+    }
+}
+
 #[cfg(feature = "tokio")]
 mod on_tokio {
     use std::future::Future;
@@ -2216,6 +2251,47 @@ mod on_tokio {
             }
         }
         assert_eq!((records, buf.len()), (MB / 2 + 2, 0));
+    }
+
+    #[test]
+    fn a_tokio_reader_refuses_a_split_its_encoding_changes() {
+        use tokio_util::codec::Decoder;
+        for c in changed_by_decoding() {
+            let mut stream = pin!(super::super::tokio::frames(&RECORD[..], &c));
+            let mut cx = Context::from_waker(Waker::noop());
+            let Poll::Ready(Some(Err(e))) = stream.as_mut().poll_next(&mut cx) else {
+                panic!("{c:?} gave no error");
+            };
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{c:?}");
+            let mut codec = super::super::tokio::StreamCodec::new(&c);
+            let mut buf = bytes::BytesMut::from(&RECORD[..]);
+            for _ in 0..2 {
+                let e = codec.decode(&mut buf).unwrap_err();
+                assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{c:?}");
+            }
+        }
+    }
+
+    /// UTF-16 that decodes to several parts in one read gives each record in
+    /// turn, with no more input to prompt it.
+    #[test]
+    fn a_decoder_frames_a_large_utf16_read() {
+        use tokio_util::codec::Decoder;
+        let body: Vec<u8> = (0..20_000)
+            .flat_map(|i| format!("{i}\n").encode_utf16().collect::<Vec<_>>())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let c = StreamConfig {
+            encoding: StreamEncoding::Utf16Le,
+            ..conf(StreamSplit::Lf, MB)
+        };
+        let mut codec = super::super::tokio::StreamCodec::new(&c);
+        let mut buf = bytes::BytesMut::from(body.as_slice());
+        for i in 0..20_000 {
+            let want = StreamFrame::Record(Bytes::from(i.to_string()));
+            assert_eq!(codec.decode(&mut buf).unwrap(), Some(want));
+        }
+        assert_eq!(codec.decode_eof(&mut buf).unwrap(), None);
     }
 
     #[test]

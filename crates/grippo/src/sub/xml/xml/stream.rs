@@ -30,7 +30,7 @@ use crate::sub::core::UTF8_BOM;
 
 use super::input::{Input, sniff};
 use super::paths::{decoded_attribute, utf8_label};
-use super::tape::{Meta, Tape, string};
+use super::tape::{Meta, Tape, named, string};
 use super::{
     EnvelopeSpec, Envelopes, Namespaces, RecordSpec, SoapFault, XmlConfig, XmlError, dialect,
 };
@@ -153,19 +153,22 @@ struct Current {
 
 /// A document fed in chunks, its records taken out as JSON.
 #[derive(Debug)]
-pub struct XmlRecords(Records<'static>);
+pub struct XmlRecords(Option<Records<'static>>);
 
 impl XmlRecords {
     /// Records as `cfg.record` says.
     #[must_use]
     pub fn new(cfg: Arc<XmlConfig>) -> Self {
-        Self(Records::new(Cfg::Shared(cfg)))
+        Self(Some(Records::new(Cfg::Shared(cfg))))
     }
 
     /// The whole document as one record.
     #[cfg(test)]
     pub(super) fn whole(cfg: Arc<XmlConfig>) -> Self {
-        Self(Records::with_target(Cfg::Shared(cfg), Some(Target::Root)))
+        Self(Some(Records::with_target(
+            Cfg::Shared(cfg),
+            Some(Target::Root),
+        )))
     }
 
     /// Read `chunk`, appending each record it completes to `out`.
@@ -175,7 +178,7 @@ impl XmlRecords {
     /// [`XmlError`] when the document is malformed or breaks a cap. The
     /// stream is unusable after an error.
     pub fn feed(&mut self, chunk: &[u8], out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
-        self.0.feed(chunk, out)
+        self.step(|records| records.feed(chunk, out))
     }
 
     /// The document has ended: read what is left.
@@ -185,7 +188,19 @@ impl XmlRecords {
     /// [`XmlError`] as for [`XmlRecords::feed`], and when the document ends
     /// inside an element or holds none.
     pub fn finish(&mut self, out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
-        self.0.finish(out)
+        self.step(|records| records.finish(out))
+    }
+
+    /// One call on the reader, which any error ends.
+    fn step(
+        &mut self,
+        call: impl FnOnce(&mut Records<'static>) -> Result<(), XmlError>,
+    ) -> Result<(), XmlError> {
+        let read = call(self.0.as_mut().ok_or(XmlError::Finished)?);
+        if read.is_err() {
+            self.0 = None;
+        }
+        read
     }
 }
 
@@ -225,7 +240,7 @@ pub(super) struct Records<'c> {
     ns: Vec<(String, String)>,
     /// The element being opened's attributes as written, then as shown, in
     /// `attr_text`.
-    attr_text: String,
+    pub(super) attr_text: String,
     raw_attrs: Vec<(Name, Name)>,
     shown_attrs: Vec<(Name, Name)>,
     record: Option<Current>,
@@ -336,7 +351,7 @@ impl<'c> Records<'c> {
         }
     }
 
-    fn feed(&mut self, chunk: &[u8], out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
+    pub(super) fn feed(&mut self, chunk: &[u8], out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
         let max = self.cfg.limits.max_record_bytes;
         let decoded = self.input.push(chunk, false, &mut self.buf, max);
         // A declaration still to be dropped is held, never read.
@@ -425,6 +440,7 @@ impl<'c> Records<'c> {
         for _ in usize::from(self.base == 0)..from / UTF8_BOM.len() {
             self.text("\u{feff}");
         }
+        self.guard(self.base + from as u64, 0)?;
         let mut reader = reader(&buf[from..]);
         let mut consumed = from;
         loop {
@@ -434,7 +450,7 @@ impl<'c> Records<'c> {
                 Ok(event) => event,
                 Err(_) if doctype(&buf[at..]) => return Err(XmlError::Doctype),
                 Err(e) => {
-                    if last {
+                    if last || stray_bang(&buf[at..]) {
                         return Err(malformed(self.base + at as u64, e.to_string()));
                     }
                     // An event the chunk cut short waits for the rest, held
@@ -559,7 +575,8 @@ impl<'c> Records<'c> {
                 .normalized_value(XmlVersion::Implicit1_0)
                 .map_err(|err| malformed(at, err.to_string()))?;
             // quick-xml lets a reference name these two, which XML doesn't.
-            if matches!(&value, Cow::Owned(v) if v.contains(['\u{FFFE}', '\u{FFFF}'])) {
+            let odd = |s: &str| s.matches(['\u{FFFE}', '\u{FFFF}']).count();
+            if matches!(&value, Cow::Owned(v) if odd(v) > odd(&attr.value)) {
                 return Err(malformed(at, "a bad character reference".to_owned()));
             }
             if key == "xmlns" {
@@ -576,6 +593,11 @@ impl<'c> Records<'c> {
         let qname: &str = qname.as_ref();
         let (prefix, local) = split(qname);
         let display = self.display(qname, prefix, local, true);
+        let (mark, text) = (&self.cfg.attr_prefix, &self.cfg.text_key);
+        if !named(&display) && (*display == **text || display.starts_with(mark)) {
+            let reason = format!("<{qname}> is named as an attribute or the text");
+            return Err(malformed(at, reason));
+        }
         let charged = qname.len()
             + local.len()
             + display.len()
@@ -759,7 +781,7 @@ impl<'c> Records<'c> {
                 && here(&spec.element)
                 && let Some(&(_, value)) = raw.iter().find(|(k, _)| {
                     let key = text_of(text, *k);
-                    !key.starts_with("xmlns:") && split(key).1 == name
+                    !is_xmlns(key) && split(key).1 == name
                 })
             {
                 let value = text_of(text, value);
@@ -1023,8 +1045,15 @@ impl Cut {
     /// Whether the event `buf` starts with may end in the bytes not yet seen.
     fn ends(&mut self, buf: &[u8]) -> bool {
         let from = std::mem::replace(&mut self.seen, buf.len());
-        let close = |end: &[u8]| memmem::find(&buf[from.saturating_sub(2)..], end).is_some();
+        let close = |end: &[u8]| {
+            let tail = &buf[from.saturating_sub(2)..];
+            #[cfg(test)]
+            READ.set(READ.get() + tail.len());
+            memmem::find(tail, end).is_some()
+        };
         match buf {
+            // Read at once, to be refused.
+            _ if stray_bang(buf) => true,
             [b'<', b'!', b'-', ..] => close(b"-->"),
             [b'<', b'!', b'[', ..] => close(b"]]>"),
             [b'<', b'?', ..] => close(b"?>"),
@@ -1040,6 +1069,19 @@ impl Cut {
 /// Whether `buf` starts with a DOCTYPE, whole or not.
 fn doctype(buf: &[u8]) -> bool {
     buf.len() > 8 && buf[..9].eq_ignore_ascii_case(b"<!DOCTYPE")
+}
+
+/// Whether `buf` starts with a `<!` that opens no comment, CDATA section or
+/// DOCTYPE, however many more bytes come.
+fn stray_bang(buf: &[u8]) -> bool {
+    let opens = |open: &[u8]| {
+        let n = open.len().min(buf.len());
+        buf[..n].eq_ignore_ascii_case(&open[..n])
+    };
+    buf.starts_with(b"<!")
+        && ![&b"<!--"[..], b"<![CDATA[", b"<!DOCTYPE"]
+            .into_iter()
+            .any(opens)
 }
 
 fn reader(buf: &[u8]) -> Reader<&[u8]> {

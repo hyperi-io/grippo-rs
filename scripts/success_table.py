@@ -122,6 +122,8 @@ CYCLES = re.compile(r"(?:\w+/)?cycles(?::u|/u)")
 TO_NS = {"ns": 1.0, "us": 1e3, "ms": 1e6, "s": 1e9}
 # A row moved when its count changed by more than this, in percent.
 SAME_PCT = 2.0
+# The frozen list of the rows a run counts.
+LIST = Path("docs/data/bench-rows.tsv")
 DATA = Path("docs/data/release-speed.tsv")
 PAGE = Path("docs/success-table.md")
 # Rows a percentage limit lets through, each with its reason.
@@ -575,12 +577,14 @@ class Taken:
         sizes: The N of each comparison.
         why: Why a bench has no rows, by bench.
         inherited: The run each part a quick step didn't count came from, by bench.
+        parts: How many arms each part has left to count, by bench.
     """
 
     rows: dict[str, Reading] = dataclasses.field(default_factory=dict)
     sizes: dict[str, int] = dataclasses.field(default_factory=dict)
     why: dict[str, str] = dataclasses.field(default_factory=dict)
     inherited: dict[str, str] = dataclasses.field(default_factory=dict)
+    parts: dict[str, int] = dataclasses.field(default_factory=dict)
 
 
 def held(kind: type, record: Mapping[str, Any]) -> dict[str, Any]:
@@ -613,6 +617,8 @@ def load(run: Path, judged: Path | None = None) -> Taken:
         for row, got in record["rows"].items():
             taken.rows[row] = Reading(**held(Reading, got))
         taken.sizes |= record["sizes"]
+        left = set(record.get("arms") or ()) - set(record.get("done", ()))
+        taken.parts[file.stem] = len(left)
     if not taken.rows and not taken.why:
         sys.exit(f"{run / 'before'} holds no readings")
     counted_again = judged / RECOUNT if judged else None
@@ -634,8 +640,14 @@ class Compared:
 
     @property
     def change(self) -> float | None:
-        """Return the change in instructions, in percent."""
-        return delta(self.was.warm, self.now.warm)
+        """Return the change in instructions, in percent, where both ran one N."""
+        return None if self.resized else delta(self.was.warm, self.now.warm)
+
+    @property
+    def resized(self) -> bool:
+        """Say whether the two counts ran different iterations."""
+        both = self.was.warm is not None and self.now.warm is not None
+        return both and self.was.n != self.now.n
 
     @property
     def over_alt(self) -> float | None:
@@ -680,6 +692,7 @@ def drift(before: dict[str, Reading], after: dict[str, Reading]) -> str:
         (abs(change), row.removesuffix(CONTROL), change)
         for row in sorted(before.keys() & after.keys())
         if row.endswith(CONTROL)
+        and before[row].n == after[row].n
         and (change := delta(before[row].warm, after[row].warm)) is not None
     ]
     if not moved:
@@ -727,24 +740,36 @@ def page(
     Args:
         rows: Every row of the two runs.
         names: The earlier release and the later one.
-        why: The reason each excused row takes more.
+        why: The reason each excused row takes more instructions.
         controls: How far the control arms moved, from `drift`.
         unrun: The benches the earlier release can't run.
     """
     old, new = names
 
-    def ran(*figures: float | None) -> list[str]:
-        *counts, pct = figures
-        return [*(f"{c:,.0f}" for c in counts), f"{pct:+.1f}"]
+    def count(figure: float) -> str:
+        return f"{figure:,.0f}"
 
+    def ran(*figures: float) -> list[str]:
+        *counts, pct = figures
+        return [*map(count, counts), f"{pct:+.1f}"]
+
+    others = other_engines({r.row for r in rows})
+    theirs = [r.change for r in rows if r.row in others and r.change is not None]
+    rows = [r for r in rows if r.row not in others]
     changes = [(r, r.change) for r in rows if r.change is not None]
     fewer = sum(c < -SAME_PCT for _, c in changes)
     more = sorted((x for x in changes if x[1] > SAME_PCT), key=lambda x: -x[1])
     raced = [(r, r.over_alt) for r in rows if r.over_alt is not None]
-    lost = sorted((x for x in raced if x[1] > 0), key=lambda x: -x[1])
+    lost = sorted(
+        # Two counts that print alike are a tie.
+        (x for x in raced if x[1] > 0 and count(x[0].now.warm) != count(x[0].alt_warm)),
+        key=lambda x: -x[1],
+    )
     added = sum(r.was.warm is None and r.now.warm is not None for r in rows)
     gone = sum(r.was.warm is not None and r.now.warm is None for r in rows)
 
+    resized = sum(r.resized for r in rows)
+    other_n = f" {resized:,} ran another count of iterations, so they show no change."
     left_out = f": it can't run {', '.join(sorted(unrun))}" if unrun else ""
 
     counts = [f"{old} [instructions]", f"{new} [instructions]", "Change [%]"]
@@ -758,7 +783,7 @@ def page(
         ],
     )
     benches = folded(
-        "Every bench, largest first",
+        "Every bench with a figure on both releases, largest first",
         ["Bench", "Rows [n]", "Fewer [n]", "More [n]", "Median change [%]"],
         by_bench(changes),
     )
@@ -775,11 +800,11 @@ def page(
     )
     return f"""# {new} against {old}
 
-**{new} takes fewer instructions than {old} on {fewer:,} of {len(changes):,} bench rows and more on {len(more):,}. The rest are within {SAME_PCT:g}%. On {len(lost):,} of the {len(raced):,} rows that race an alternative, the alternative takes fewer.**
+**{new} takes fewer instructions than {old} on {fewer:,} of its {len(changes):,} bench rows and more on {len(more):,}. The rest are within {SAME_PCT:g}%. On {len(lost):,} of the {len(raced):,} rows that race an alternative, the alternative takes fewer.**
 
-Both releases ran one set of bench code and inputs, built the same way in one directory on one host: release profile, fat LTO, `-C target-cpu=x86-64-v3` with PCLMULQDQ, and glibc malloc with `tcache_count=4096`. A figure is `instructions:u` an iteration, counted after a warm-up a fifth as long. {added:,} rows have no {old} figure{left_out}. {gone:,} have no {new} figure. {controls}
+Both releases ran one set of bench code and inputs, built the same way in one directory on one host: release profile, fat LTO, `-C target-cpu=x86-64-v3` with PCLMULQDQ, and glibc malloc with `tcache_count=4096`. A figure is `instructions:u` an iteration, counted after a warm-up a fifth as long. {added:,} rows have no {old} figure{left_out}. {gone:,} have no {new} figure.{other_n if resized else ""} {len(theirs):,} more rows run another engine alone, and {sum(abs(c) > SAME_PCT for c in theirs):,} of them moved by over {SAME_PCT:g}%. {controls}
 
-[Every row](data/{DATA.name}) has its [tier](strmatch.md#tiers), its allocations and its alternative. [performance.md](performance.md#where-alternatives-win) says where an alternative wins and why.
+[Every row](data/{DATA.name}) is listed with its [tier](strmatch.md#tiers), its allocations and its alternative where the bench reports them. [performance.md](performance.md#where-alternatives-win) gives the jobs an alternative wins.
 
 ## Whole workloads
 
@@ -799,6 +824,28 @@ Both releases ran one set of bench code and inputs, built the same way in one di
 """
 
 
+def unfit(taken: Taken, listed: Collection[str], earlier: bool) -> str:
+    """Return why a run can't stand behind the page, or empty.
+
+    An `earlier` library may lack what today's bench calls, or answer it another way and
+    panic, which leaves no figure. Any other lost figure is the run's own fault.
+    """
+    for part, why in taken.why.items():
+        if not earlier or part == "app":
+            return f"has no rows for {part}: {why}"
+    for part, source in taken.inherited.items():
+        return f"holds {part} as {source} counted it: take a full step"
+    for part, left in taken.parts.items():
+        if left and part not in taken.why:
+            return f"has {left} arms of {part} left to count"
+    if missing := sorted(set(listed) - taken.parts.keys()):
+        return f"didn't count {', '.join(missing)}"
+    for row, got in taken.rows.items():
+        if got.warm is None and not (earlier and "panicked at" in got.why):
+            return f"has no figure for {row}: {got.why}"
+    return ""
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Write every row and the page."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -813,27 +860,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.exit(f"the runs differ in {key}, so their counts don't compare")
     names = [run.resolve().name.removeprefix("v") for run in runs]
     before, after = load(args.before, args.after), load(args.after, args.after)
-    # The earlier library may lack what today's bench calls, which leaves no figure.
-    unrun, before.why = set(before.why), {}
-    for name, taken in zip(names, (before, after), strict=True):
-        if taken.why:
-            part, why = next(iter(taken.why.items()))
-            sys.exit(f"{name} has no rows for {part}: {why}")
-        if taken.inherited:
-            part, source = next(iter(taken.inherited.items()))
-            sys.exit(f"{name} holds {part} as {source} counted it: take a full step")
-    rows = compared(before.rows, after.rows)
     root = SCRIPTS.parent
+    with (root / LIST).open(encoding="utf-8", newline="") as handle:
+        frozen = csv.DictReader(handle, delimiter="\t", quoting=csv.QUOTE_NONE)
+        listed = {source_of(f"{r['bench']}/") for r in frozen if r["suite"] == "table"}
+    for name, taken in zip(names, (before, after), strict=True):
+        if fault := unfit(taken, listed, earlier=taken is before):
+            sys.exit(f"{name} {fault}")
+    rows = compared(before.rows, after.rows)
     with (root / DATA).open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
         writer.writerow(COLUMNS)
         writer.writerows(r.cells() for r in rows)
     with (root / EXCEPTIONS).open(encoding="utf-8", newline="") as handle:
-        listed = csv.DictReader(handle, delimiter="\t", quoting=csv.QUOTE_NONE)
-        why = {r["row"]: r["reason"] for r in listed}
+        excused = csv.DictReader(handle, delimiter="\t", quoting=csv.QUOTE_NONE)
+        why = {r["row"]: r["reason"] for r in excused if r["figure"] == "instructions"}
     controls = drift(before.rows, after.rows)
     (root / PAGE).write_text(
-        page(rows, names, why, controls, unrun), encoding="utf-8", newline="\n"
+        page(rows, names, why, controls, set(before.why)),
+        encoding="utf-8",
+        newline="\n",
     )
     print(f"{len(rows)} rows to {DATA}, the page to {PAGE}")
     return 0

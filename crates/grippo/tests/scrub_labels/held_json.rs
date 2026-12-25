@@ -458,24 +458,38 @@ fn every_record_call_reads_held_json() {
         .collect();
     assert_eq!(got, [want.clone(), json!({ "log": want }).to_string()]);
     assert_eq!(report.count("credential-field", FindKind::Redacted), 2);
-    // Each place XML writes text, and each way it writes the first byte.
-    for log in [
-        format!("<log>{inner}</log>"),
-        format!("<log>\n  {inner}</log>"),
-        format!("<log>&#x20;{inner}</log>"),
-        format!("<log>&#123;{}</log>", &inner[1..]),
-        format!("<log><![CDATA[{inner}]]></log>"),
-        format!("<log><!-- c -->{inner}</log>"),
-        format!("<log a='{inner}'/>"),
-        format!("{inner}<b/>"),
-        format!("<!--{inner}-->"),
-        format!("<?app {inner}?>"),
+    // Each place XML writes text, and each way it writes the first byte. A reference, a CDATA
+    // section and a comment beside the text go with the text the mask is written in.
+    for (log, masked) in [
+        (format!("<log>{inner}</log>"), format!("<log>{want}</log>")),
+        (
+            format!("<log>\n  {inner}</log>"),
+            format!("<log>\n  {want}</log>"),
+        ),
+        (
+            format!("<log>&#x20;{inner}</log>"),
+            format!("<log> {want}</log>"),
+        ),
+        (
+            format!("<log>&#123;{}</log>", &inner[1..]),
+            format!("<log>{want}</log>"),
+        ),
+        (
+            format!("<log><![CDATA[{inner}]]></log>"),
+            format!("<log>{want}</log>"),
+        ),
+        (
+            format!("<log><!-- c -->{inner}</log>"),
+            format!("<log>{want}</log>"),
+        ),
+        (format!("<log a='{inner}'/>"), format!("<log a='{want}'/>")),
+        (format!("{inner}<b/>"), format!("{want}<b/>")),
+        (format!("<!--{inner}-->"), format!("<!--{want}-->")),
+        (format!("<?app {inner}?>"), format!("<?app {want}?>")),
     ] {
-        let xml = format!("<r>{log}<user>bob</user></r>");
-        let out = s.scrub_xml_with(xml.as_bytes(), &mut scratch, &mut report);
-        let out = String::from_utf8(out.expect(&log)).unwrap();
-        assert!(!out.contains("hunter2"), "{out}");
-        assert!(out.contains("DB_PASSWORD") && out.contains("bob"), "{out}");
+        let xml = |log: &str| format!("<r>{log}<user>bob</user></r>");
+        let out = s.scrub_xml_with(xml(&log).as_bytes(), &mut scratch, &mut report);
+        assert_eq!(String::from_utf8(out.expect(&log)).unwrap(), xml(&masked));
     }
 }
 
@@ -771,9 +785,10 @@ fn node(odd: bool) -> impl Strategy<Value = Node> {
             1 => secret.clone().prop_map(Member::Under),
             1 => secret.clone().prop_map(Member::Named),
             1 => secret.clone().prop_map(Member::NamedInJson),
+            1 => secret.clone().prop_map(Member::Pair),
+            // Last, as a failure shrinks to an earlier arm whatever its weight.
             u32::from(odd) => inner.clone().prop_map(Member::Alike),
             2 * u32::from(odd) => (keys, inner.clone()).prop_map(|(k, n)| Member::Keyed(k, n)),
-            1 => secret.clone().prop_map(Member::Pair),
         ];
         let map = proptest::collection::vec(member, 0..5).prop_map(Node::Map);
         prop_oneof![
@@ -822,7 +837,7 @@ fn policies() -> Vec<Scrubber> {
         policy().only_fields(["msg_0.data_0"]),
         policy().only_fields(below),
         policy().except_fields(below),
-        policy().except_fields(["pin_0", "user_0", "password_1"]),
+        policy().except_fields(["data_0.pin_0", "data_0.user_0", "data_0.password_1"]),
         policy().except_fields(["db_password_0.*", "msg_0.data_0.*"]),
         policy().except_fields([r#"msg_0.data_0["alice@example.com 0"].pin_0"#]),
         policy().observe_rules(["credential-field"]),
@@ -832,6 +847,36 @@ fn policies() -> Vec<Scrubber> {
     let all: Vec<Scrubber> = all.into_iter().map(|p| p.build().unwrap()).collect();
     assert_eq!(all.len(), POLICIES);
     all
+}
+
+/// The policies with an exception below the record's root, each with a path it leaves as it was,
+/// or with `true` leaves everything below.
+const LEFT: [(usize, &[&str], bool); 6] = [
+    (6, &["msg_0", "data_0", "user_0"], false),
+    (6, &["msg_0", "data_0", "pin_0"], false),
+    (7, &["data_0", "pin_0"], false),
+    (7, &["data_0", "password_1"], false),
+    (8, &["msg_0", "data_0"], true),
+    (
+        9,
+        &["msg_0", "data_0", "alice@example.com 0", "pin_0"],
+        false,
+    ),
+];
+
+/// The value at `path` in `record`, through each string holding JSON, that an exception leaves
+/// whole: a string or a number, or with `below` what an object holds.
+fn left_whole(record: &Value, path: &[&str], below: bool) -> Option<Value> {
+    let read = |v: Value| match &v {
+        Value::String(s) if s.starts_with(['{', '[']) => serde_json::from_str(s).unwrap_or(v),
+        _ => v,
+    };
+    let at = path
+        .iter()
+        .try_fold(record.clone(), |v, key| read(v).get(key).cloned())?;
+    let inner = if below { read(at) } else { at };
+    // A list's items sit at the list's path, so an exception below it names none.
+    (inner.is_object() == below && !inner.is_array()).then_some(inner)
 }
 
 proptest! {
@@ -889,6 +934,13 @@ proptest! {
                 for name in ["msg_0", "data_0"].into_iter().filter(|name| before[name].is_string()) {
                     prop_assert_eq!(&once[name], &before[name], "from {}", record);
                 }
+            }
+            // Two names of one object that mask alike fail the record closed, its root's name too.
+            let root = |v: &Value| v.as_object().map(|v| v.keys().cloned().collect::<Vec<_>>());
+            for (_, path, below) in LEFT.into_iter().filter(|(p, ..)| *p == policy && root(&once) == root(&before)) {
+                let was = left_whole(&before, path, below);
+                let is = left_whole(&once, path, below);
+                prop_assert!(was.is_none() || is == was, "{:?} moved from {} to {}", path, record, once);
             }
             Ok(())
         })?;

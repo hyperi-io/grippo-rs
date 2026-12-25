@@ -39,7 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 A tier is the kind of engine a pattern runs on, ranked by the worst case a hostile line can force. Every pattern lands on the cheapest tier that gives the regex's answer, and `StrMatcher::tier()` says which. A matcher uses `Byte`, `Literal`, `LiteralSet` and `Regex` from the crate's `Tier`. `Backtracking` is a fifth, with the `backtracking` feature, and `Fixed` is the glob `*`. `Tier::class()` groups the tiers by worst case and `rank()` orders them for a `min_tier` gate. Cheapest first they are `Fixed`, `Byte`, `Literal`, `LiteralSet`, `Field`, `Regex` and `Backtracking`.
 
-- `Byte` runs `memchr`, `memchr2` or `memchr3`, a one-byte `starts_with`, `ends_with` or `==`, a class test on each leading byte, or a walk along a [chain](#chains) that never needs the regex engine. It takes `x`, `[xy]`, `[xyz]`, `^/`, one byte before `$`, `^[0-7]`, `^[A-Z]{2}-`, `[0-9]+`, `^([a-z]+)=([0-9]+)` and `\w+=\S+$`.
+- `Byte` runs `memchr`, `memchr2` or `memchr3`, a one-byte `starts_with`, `ends_with` or `==`, a class test on each leading byte, or a walk along a [chain](#chains) that needs no regex engine, bar one read back from its end on text past ASCII. It takes `x`, `[xy]`, `[xyz]`, `^/`, one byte before `$`, `^[0-7]`, `^[A-Z]{2}-`, `[0-9]+`, `^([a-z]+)=([0-9]+)` and `\w+=\S+$`.
 - `Literal` runs `memmem::Finder`, or a multi-byte `starts_with`, `ends_with` or `==`. It takes `AKIA`, `^https:`, `error$` and `^GET /`.
 - `LiteralSet` scans two or more literals in one linear pass, on Teddy for small sets and aho-corasick for larger ones. A set anchored at the end keeps this tier but searches on the regex engine. It takes `AKIA|ghp_|sk_live_`, an anchored alternation and the literal sets the extractor finds.
 - `Regex` runs `regex_automata::meta::Regex` with its prefilters. It starts on a lazy DFA and moves to meta's dense DFA once the bytes searched repay the build. Most [chains](#chains) are here too, as some text sends them to the engine. It takes word boundaries, multi-line anchors, optional and repeated groups, and runs that may give characters back.
@@ -113,14 +113,14 @@ config:
 ---
 flowchart LR
   accTitle: L4 Detail -- Strmatch classification
-  accDescr: A pattern with a feature that blocks reduction runs on the regex engine. One that is a single byte, a small byte set or one literal runs as a byte or literal operation. One that is a set of exact literals runs on one literal-set automaton. Anything else runs on the regex engine.
+  accDescr: With no feature that blocks reduction, a single byte, a small byte set or one literal runs as a byte or literal operation, and a set of exact literals runs on one literal-set automaton. Any other pattern is walked where it is a chain, on the Byte or the Regex tier, and runs on the regex engine where it isn't.
   blocked{"<b>Blocking feature?</b>"}
   single{"<b>One byte or literal?</b>"}
   exact{"<b>Exact literal set?</b>"}
-  early(["<b>Regex</b>"])
+  early(["<b>Chain or engine</b><br/><span>Byte or Regex tier</span>"])
   fast(["<b>Byte or Literal</b>"])
   set(["<b>LiteralSet</b>"])
-  late(["<b>Regex</b>"])
+  late(["<b>Chain or engine</b><br/><span>Byte or Regex tier</span>"])
   blocked -->|"no"| single
   blocked -.->|"yes"| early
   single -->|"no"| exact
@@ -157,11 +157,14 @@ A chain is a row of parts, each a literal, a class or a repeated class, where ea
 - A run may also hold the literal after it, where no other end would match if that one fails. `"(.*?)"` ends at the first quote and `<(.*)>` at the line's last `>`.
 - `is_match` drops what can match nothing at either end, so `.*foo.*` is a search for `foo`.
 - The search goes from one place the first literal stands to the next, and reads back over the run before it. A chain with no literal goes to each byte that can start it.
-- A chain with only its end fixed is searched back from there. Its last run has to be unbounded and hold every byte the other parts can, as `\S+` does in `\w+=\S+$`. The `reason()` is `byte:end-run`.
-- The walk reads ASCII and two-byte characters, as most European letters are. A class that holds every longer one, as `.` does, reads those too. The regex engine goes on from any other past ASCII that a run may hold. It takes over where starts keep failing too, unless a literal further on isn't in the text, which ends the search.
+- A chain with only its end fixed is searched back from there. Its last run has to be unbounded and hold every byte the other parts can, as `\S+` does in `\w+=\S+$`. The `reason()` is `byte:end-run`. Where that run takes characters past ASCII, as `\S` does, one that stands in its way sends the search to the regex engine: `a=é`, but not `é a=b`.
+- A forward walk reads ASCII and two-byte characters, as most European letters are. A class that holds every longer one, as `.` does, reads those too. The regex engine goes on from any other past ASCII that a run may hold. It takes over where starts keep failing too, unless a literal further on isn't in the text, which ends the search.
+
+## When a chain needs the engine
+
 - The first text that needs the regex engine builds it, so that search takes longer than the next. A second thread that needs it waits for the same build. A pattern too big for the engine still fails when it compiles.
-- A chain is on the `Byte` tier where no text can send it to the engine. Its runs hold ASCII alone, and it starts with `^` or has one part that has to be there, as `[0-9]+` does. One read back from its end is on that tier whatever its runs hold. Every other chain is on the `Regex` tier, and `reason()` is `byte:chain` on both.
-- Anything else stays on the engine: a run that may give characters back, a lazy run that ends the match, an optional or repeated group, an alternation, a word boundary, a pattern that can match nothing, and a pattern with no literal whose starts mostly fail, such as `([a-z])([A-Z])`.
+- A chain is on the `Byte` tier where no text can send it to the engine. Its runs hold ASCII alone, and it starts with `^` or has one part that has to be there: a literal with at most one run before it, as in `[0-9]*:`, or a first class that one character fills, as in `[0-9]+`. One read back from its end is on that tier too, though text past ASCII can send it. Every other chain is on the `Regex` tier, `[0-9]{4}` among them, and `reason()` is `byte:chain` on both.
+- Anything else stays on the engine: a run that may give characters back, a lazy run that ends the match, an optional group or one repeated a varying number of times, an alternation, a word boundary, a pattern that can match nothing, and a pattern with no literal whose starts mostly fail, such as `([a-z])([A-Z])`.
 
 ## Quality gates and fall-through
 
@@ -261,13 +264,15 @@ flowchart LR
 
 A pattern that falls through to `Regex` logs one WARN per distinct pattern per process, for the first 10 patterns. After that it logs at DEBUG, with one INFO summary. The log lines need the `tracing` feature and use target `grippo::strmatch`. With the `metrics` feature, `grippo_strmatch_regex_fallback_total` counts every matcher built on the `Regex` or `Backtracking` tier, whatever the log level.
 
-## Sets and case folding
+## Sets
 
 `LiteralSet` is the literal half of a set on its own: literals found in one pass on the same tuned scan, with `ascii_case_insensitive` folding `A-Z` and `a-z` and nothing else, and a `boundary` that wants no ASCII letter or digit beside a match. A match is the leftmost and the longest at its start, and a literal that fails the boundary gives way to a shorter one at the same start. `grippo::LiteralSet::new(["db", "db-1"])` builds one, `find_iter` gives `SetMatch` offsets, and Python binds it.
 
 A set of over 100 literals runs on a full DFA of up to 4 MiB, which more than halves a miss's instructions and takes 3 to 4 times as many to build. 1,024 words hold 0.7 MB, or 1.4 MB folded. A set that needs more than 4 MiB runs on an automaton that takes several steps a byte, and finds the same matches.
 
-`StrMatcherSet` compiles many patterns at once, and each keeps its tier. Unanchored `Byte`, `Literal` and `LiteralSet` patterns fold into one shared leftmost-longest automaton, so one scan covers them all. Anchored and `Regex` patterns stay separate, and so does a pattern whose own literals nest, as `a|ab` does. With two or more `Regex` patterns, one engine reads the haystack for every pattern at once, so `is_match` costs what one regex of them all does ([the figures](benchmarks.md#a-set-with-several-regexes)). `Backtracking` patterns are always asked one by one.
+`StrMatcherSet` compiles many patterns at once, and each keeps its tier. Unanchored `Byte`, `Literal` and `LiteralSet` patterns fold into one shared leftmost-longest automaton, so one scan covers them all. Anchored and `Regex` patterns stay separate, and so does a pattern whose own literals nest, as `a|ab` does.
+
+With two or more patterns that search by a regex or by a chain fixed at neither end, one engine reads the haystack for every pattern at once, so `is_match` costs what one regex of them all does ([the figures](benchmarks.md#a-set-with-several-regexes)). Patterns are asked one by one in a set of anchored chains such as `^\w+=`, in one too big for the engine to build, and for 131,072 searches after the engine's cache fills. `Backtracking` patterns always are.
 
 ```rust
 use grippo::strmatch::{StrMatcherSet, Tier};
@@ -287,6 +292,8 @@ assert_eq!(counts.total(), 4);
 ```
 
 `find` returns the leftmost match across the set. At one start the longer literal wins inside the shared automaton, and across the automaton and the separate patterns the lower input index wins. `find_iter` collects non-overlapping matches within one automaton, sorted by start then index, so matches from different patterns may overlap.
+
+## Case folding
 
 `ascii_case_insensitive(true)` folds ASCII case and nothing else on every tier but `Backtracking`, so the Kelvin sign is never `k`. The fold applies before a class is negated, as `(?i)` applies it, so `[^a]` matches neither `a` nor `A`. The backtracking tier folds Unicode.
 
@@ -323,6 +330,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   - A `limit` of 0 replaces every match, as in the regex crate. A count of 0 meaning "replace none" is the caller's to skip.
   - `replace_str`, `replacen_str` and `replace_all_str` take a `&str` and give a `Cow<str>`. An empty match inside a character is skipped, as the regex crate's `str` replace does. A longer match or group that splits a character, or a replacement that isn't UTF-8, is replaced as bytes, and a broken character in the result is written as U+FFFD.
 - `split` and `splitn(hay, limit)` follow the regex crate: `limit` 0 gives no pieces, and the last piece holds the rest unsplit. `java_empty_matches` changes which matches they split at, not this.
+
+## Bytes or whole characters
+
 - The ops that take bytes read the haystack as bytes, as the regex crate's `bytes` API does: `a*` over a two-byte character gives an empty match between its two bytes. The `_str` forms (`is_match_str`, `find_str`, `captures_str`, `split_str` and the rest) take a `&str` and skip every match that doesn't start and end on a character boundary, as the regex crate's `str` API does for an empty one. `split_str` and `splitn_str` give `&str` pieces.
   - A longer match that splits a character is skipped too, except in the replace calls above. Only a pattern written as bytes, such as `(?-u:\xC3)`, can give one.
   - A group's span can split a character only in such a pattern.
@@ -356,7 +366,7 @@ A `Signature` is the cheapest test that says "definitely not this one". It fires
 
 - the span starts with one of its `anchored` literals, when it has any
 - every `all_of` literal appears somewhere
-- one `any_of` literal appears where `verify` accepts it. With literals in `anchored` or `all_of` but none in `any_of`, `verify` is called at position 0. A `verify` with no literal at all fails the build with `SignatureError::VerifyWithoutLiteral`, unless it is set with `checked`, which takes no literal beside it (`SignatureError::CheckedWithLiteral`). `verify` runs at most 8 times a span (`MAX_VERIFY`), and a signature with more hits fires without asking again. `verify_cap(Some(n))` sets another cap, and `verify_cap(None)` asks at every hit
+- one `any_of` literal appears where `verify` accepts it. With literals in `anchored` or `all_of` but none in `any_of`, `verify` is called at position 0. A `verify` with no literal at all fails the build with `SignatureError::VerifyWithoutLiteral`, unless it is set with `checked`, which takes no literal beside it (`SignatureError::CheckedWithLiteral`). `verify` may refuse 8 hits a span (`MAX_VERIFY`), and the next one fires without asking. `verify_cap(Some(n))` sets another cap, and `verify_cap(None)` asks at every hit
 - with `within(n)` set, an `all_of` or `any_of` literal has to lie in the first `n` bytes, for a marker that sits in a header
 - with `ascii_case_insensitive(true)`, every literal, anchored ones included, matches with ASCII case folded and other bytes as given, so the Kelvin sign is never `k`. `verify` sees the span as given
 

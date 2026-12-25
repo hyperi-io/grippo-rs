@@ -1,8 +1,0 @@
-# source: crates/grippo/examples/instr_csv.rs, crates/grippo/examples/instr_logfmt.rs
-subject	baseline	value	unit	measure
-grippo CsvReader, a pass of 557 records		1,184,111	instructions	Instructions
-grippo CsvReader, a pass of 557 records		369,333	cycles	Cycles
-csv crate read_byte_record, the same pass		6,056,065	instructions	Instructions
-csv crate read_byte_record, the same pass		1,045,881	cycles	Cycles
-the regex crate's captures_iter, a logfmt line		35,237	instructions	Instructions
-the regex crate's captures_iter, a logfmt line		8,012	cycles	Cycles

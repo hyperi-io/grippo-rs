@@ -72,6 +72,16 @@ class _Kind(type):
         _Kind.__setattr__(cls, name, None)
 
 
+def _forward(method: str) -> Any:
+    """Return `method` as a function of the object, as `re.Match.group` is."""
+
+    def forward(self: Any, /, *args: object, **kwargs: object) -> Any:
+        return getattr(self, method)(*args, **kwargs)
+
+    forward.__name__ = method
+    return forward
+
+
 def _kind(name: str, *kinds: type) -> Any:
     def refuse(*_args: object, **_kwargs: object) -> None:
         raise TypeError(f"cannot create 're.{name}' instances")
@@ -88,6 +98,9 @@ def _kind(name: str, *kinds: type) -> Any:
         "__class_getitem__": classmethod(types.GenericAlias),
         "_kinds": kinds,
     }
+    for method, theirs in vars(kinds[0]).items():
+        if not method.startswith("_") and callable(theirs):
+            names[method] = _forward(method)
     return _Kind(name, (), names)
 
 

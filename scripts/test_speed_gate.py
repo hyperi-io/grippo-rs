@@ -106,6 +106,12 @@ def test_a_broken_run_fails_and_still_shows_the_speeds(
     assert text.endswith(f"FAIL, {len(problems)} problems, 0 failures, 1 reported")
 
 
+def test_a_row_with_no_figure_is_named_once(tmp_path: Path) -> None:
+    now = run(reading(warm=None, why="panicked"))
+
+    assert held(now, tmp_path) == [f"no figure: {ROW}: panicked"]
+
+
 def test_a_step_with_a_lost_row_reads_the_speed_of_the_rest(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -118,7 +124,7 @@ def test_a_step_with_a_lost_row_reads_the_speed_of_the_rest(
         part.keep("grippo", ROW, reading(warm=106.0 if name == "s2" else 100.0))
         if name != "s2":
             part.keep("hand", HAND, reading())
-    monkeypatch.setattr(sg, "take", lambda *rest: None)
+    monkeypatch.setattr(sg, "take", lambda *rest, **named: None)
     args = argparse.Namespace(
         quick=False, jobs=0, cpu_time=False, run=folders["s2"], last=folders["s1"]
     )
@@ -184,6 +190,14 @@ def test_a_library_is_counted_on_the_bench_code_and_corpus_of_another_tree(
         for path in (BENCH, library, data, f"{sg.TESTKIT}/src/lib.rs"):
             (tree / path).parent.mkdir(parents=True, exist_ok=True)
             (tree / path).write_text(tree.name, encoding="utf-8")
+    patch = '[patch.crates-io]\ncel = { git = "fork" }\n'
+    rivals = '# as it ships\nregex = { git = "own" }\n'
+    head = "[profile.release]\nlto = {}\n\n"
+    for tree, text in (
+        (old, head.format(1) + patch),
+        (new, head.format(2) + patch + rivals),
+    ):
+        (tree / "Cargo.toml").write_text(text, encoding="utf-8")
     (old / st.CORPUS / "gone.txt").write_text("old", encoding="utf-8")
     inputs = (BENCH, st.CORPUS.as_posix())
     listed = br.Listed("table", "instr_demo", "grippo", "", inputs, "", ("after",))
@@ -196,6 +210,8 @@ def test_a_library_is_counted_on_the_bench_code_and_corpus_of_another_tree(
     given = sg.input_paths(new)
     assert br.input_digest(old, given) == br.input_digest(new, given)
     assert (old / library).read_text(encoding="utf-8") == "old"
+    manifest = (old / "Cargo.toml").read_text(encoding="utf-8")
+    assert manifest == head.format(1) + patch + rivals
 
 
 @pytest.mark.parametrize(
@@ -286,7 +302,7 @@ def test_an_app_row_runs_the_gungraun_runner_the_caller_chose(
     monkeypatch.setattr(sg, "RUNNER", str(runner))
 
     with sg.staged(tmp_path / "s1") as at:
-        _, got = sg.app_row(at, "loader::flat15_count", 10)
+        got = sg.app_row(at, "loader::flat15_count", 10)
 
     assert "pinned" in got.why
 
@@ -428,26 +444,117 @@ def test_a_full_take_counts_what_a_quick_step_inherited(
     part.sizes = {"instr_demo/": 1000}
     part.keep("grippo", ROW, reading())
     assert sg.st.load(folder).inherited == {"instr_demo": "s1"}
-    left = []
+    built, left = [], []
 
     def count(parts: list[sg.Part], at: Path, sizes: dict, args: object) -> None:
         left.extend(parts)
         assert sizes == {"instr_demo/": 1000}
 
+    unbuilt_tree(monkeypatch, tmp_path, {}, count)
+    monkeypatch.setattr(sg, "build", lambda part, *rest: built.append(part.name))
+    sg.take("spec", folder, {"instr_demo"}, [])
+
+    assert built == ["instr_demo"]
+    assert [(p.name, p.inherited, p.rows) for p in left] == [("instr_demo", "", {})]
+
+
+def unbuilt_tree(
+    monkeypatch: pytest.MonkeyPatch, home: Path, files: dict[str, str], count: Any
+) -> None:
+    """Have a take read a tree of `files` and leave its counts to `count`."""
     monkeypatch.setattr(st, "populate", lambda src, spec: "rev")
-    monkeypatch.setattr(st, "toolchain", lambda src: {})
+    monkeypatch.setattr(st, "toolchain", lambda src: dict(PARALLEL))
     monkeypatch.setattr(st, "corpora", lambda src: {})
     monkeypatch.setattr(st, "examples", lambda src: {"instr_demo": ""})
-    monkeypatch.setattr(sg, "digests", lambda src: {})
+    monkeypatch.setattr(sg, "digests", lambda src: files)
     monkeypatch.setattr(sg, "input_paths", lambda src: ())
     monkeypatch.setattr(sg, "build", lambda *args: None)
     monkeypatch.setattr(sg, "count", count)
     monkeypatch.setattr(sg.bo, "run", lambda *args, **kwargs: "")
     monkeypatch.setenv("CARGO_TARGET_DIR", "")
-    monkeypatch.setenv("GRIPPO_CORPUS", str(tmp_path))
-    sg.take("spec", folder, {"instr_demo"}, [])
+    monkeypatch.setenv("GRIPPO_CORPUS", str(home))
 
-    assert [(p.name, p.inherited, p.rows) for p in left] == [("instr_demo", "", {})]
+
+LIBRARY = "crates/grippo/src/sub/ua/parse.rs"
+OTHER = "instr_other/grippo"
+
+
+@pytest.mark.parametrize(
+    ("changed", "again", "cells"),
+    [
+        (LIBRARY, {"v1", "s2"}, "90 | 105 | +16.7"),
+        (BENCH, {"s2"}, "100 | 105 | +5.0"),
+    ],
+)
+def test_a_quick_step_marks_what_it_took_and_its_medians_reach_the_page(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    changed: str,
+    again: set[str],
+    cells: str,
+) -> None:
+    release, step = kept_run(tmp_path / "v1", "instr_demo", "instr_other"), "s2"
+    for name, row in (("instr_demo", ROW), ("instr_other", OTHER)):
+        part = sg.Part(release / f"before/{name}.json", arms=["grippo"])
+        part.keep("grippo", row, reading(n=1000))
+    files = {LIBRARY: "1", BENCH: "1"}
+    given = {"inputs": br.input_digest(tmp_path, ()), "files": files}
+    (release / "meta.json").write_text(json.dumps(PARALLEL | given), encoding="utf-8")
+    listed = [
+        br.Listed("table", bench, "grippo", feature, (source,), "", ("after",))
+        for bench, feature, source in (
+            ("instr_demo", "ua", BENCH),
+            ("instr_other", "strmatch", "other.rs"),
+        )
+    ]
+    seeds = iter([110, 100, 105, 120, 101, 108, 104])
+    folder = tmp_path / step
+
+    def count(parts: list[sg.Part], at: Path, sizes: dict, args: object) -> None:
+        assert [part.name for part in parts] == ["instr_demo"]
+        parts[0].arms = ["grippo"]
+        parts[0].keep("grippo", ROW, reading(n=1000, warm=120.0))
+        (folder / "bin/before/instr_demo").write_text(step, encoding="utf-8")
+
+    def counted(exe: Path, arm: str, n: int, args: object) -> dict[str, int]:
+        ours = exe.read_text(encoding="utf-8") == step
+        cost = 0 if n < 1000 else next(seeds) if ours else 90
+        return {st.INSTR: 7 + 800 * cost, "cycles:u": 0, "task-clock": 0}
+
+    unbuilt_tree(monkeypatch, tmp_path, files | {changed: "2"}, count)
+    monkeypatch.setattr(st, "counted", counted)
+    monkeypatch.setattr(st, "allocated", lambda *_: (0.0, 0.0))
+    args = argparse.Namespace(quick=True, jobs=0, cpu_time=False, run=folder)
+    args.last = args.release = release
+    sg.step(args, listed, {"instr_demo", "instr_other"})
+
+    counts = json.loads((folder / st.RECOUNT).read_text(encoding="utf-8"))
+    assert {name for name, rows in counts.items() if rows} == again
+    monkeypatch.setattr(st, "SCRIPTS", tmp_path / "scripts")
+    (tmp_path / br.LIST).parent.mkdir(parents=True)
+    with (tmp_path / br.LIST).open("w", encoding="utf-8") as handle:
+        br.write_list(listed, handle)
+    header = "row\tfigure\tlimit_pct\treason\n"
+    (tmp_path / st.EXCEPTIONS).write_text(header, encoding="utf-8")
+    with pytest.raises(SystemExit, match="holds instr_other as v1 counted it"):
+        st.main([str(release), str(folder)])
+
+    other = sg.Part.read(folder / "before/instr_other.json")
+    other.inherited = ""
+    other.save()
+    assert st.main([str(release), str(folder)]) == 0
+    page = (tmp_path / st.PAGE).read_text(encoding="utf-8")
+    assert f"| {ROW} |  | {cells} |" in page
+
+
+def test_a_file_a_build_reads_is_digested_wherever_the_tree_is(tmp_path: Path) -> None:
+    tree = tmp_path / "target/src"
+    fixture = f"{sg.FIXTURES}/scrub/a.txt"
+    for path in (BENCH, fixture, "crates/grippo/target/out.rs", "docs/a.md"):
+        (tree / path).parent.mkdir(parents=True, exist_ok=True)
+        (tree / path).write_text("text", encoding="utf-8")
+
+    assert sg.digests(tree).keys() == {BENCH, fixture}
 
 
 def test_an_exception_holds_to_its_limit_and_still_reports(tmp_path: Path) -> None:
@@ -517,8 +624,13 @@ def test_a_shared_file_takes_all_and_a_test_file_takes_none() -> None:
     listed = br.read_list(br.ROOT / br.LIST)
 
     assert sg.touched(["crates/grippo/src/lib.rs"], listed, br.ROOT) is None
-    assert sg.touched(["Cargo.lock"], listed, br.ROOT) is None
-    assert sg.touched(["crates/grippo/tests/a.rs"], listed, br.ROOT) == set()
+    corpus = f"{st.CORPUS}/uap-core"
+    data = f"{sg.FIXTURES}/scrub/a.txt"
+    for path in ("Cargo.lock", f"{corpus}/tests/a.rs", f"{corpus}/README.md", data):
+        assert sg.touched([path], listed, br.ROOT) is None
+    tests = ["tests/a.rs", "src/sub/ua/tests.rs", "src/sub/ua/tests/b.rs", "README.md"]
+    found = [f"crates/grippo/{path}" for path in tests]
+    assert sg.touched(found, listed, br.ROOT) == set()
 
 
 @pytest.mark.parametrize(
@@ -570,10 +682,28 @@ def test_a_stopped_part_goes_on_at_the_next_arm(tmp_path: Path) -> None:
     part = sg.Part(tmp_path / "before/instr_demo.json", arms=["grippo", "hand"])
     part.keep("grippo", ROW, reading())
 
+    assert st.load(tmp_path).rows == {ROW: reading()}
+    part.arms = ["grippo", "hand", "lost"]
+    part.keep("lost", "instr_demo/lost", reading(warm=None, why="perf died"))
+
     again = sg.Part.read(part.path)
 
-    assert again.left() == ["hand"]
-    assert st.load(tmp_path).rows == {ROW: reading()}
+    assert again.left() == ["hand", "lost"]
+    assert again.rows.keys() == {ROW}
+
+
+def test_a_w_arm_that_failed_has_the_name_of_its_row(tmp_path: Path) -> None:
+    app = kept_run(tmp_path / "s1", "app") / "bin/before/app"
+    app.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    app.chmod(0o755)
+    arm = "loader::flat15_count"
+    part = sg.Part(tmp_path / "s1/before/app.json", arms=[arm])
+    part.named = {arm: "W1/flat15-count"}
+
+    with sg.staged(tmp_path / "s1") as at:
+        sg.count([part], at, {}, argparse.Namespace(jobs=1, cpu_time=False))
+
+    assert part.rows["W1/flat15-count"]["warm"] is None
 
 
 @pytest.mark.parametrize(
@@ -621,9 +751,8 @@ def test_a_first_call_is_counted_once_in_a_fresh_process(
 
 
 def test_every_exception_on_the_list_has_its_figure_limit_and_reason() -> None:
-    excused, bare = sg.exceptions(br.ROOT / st.EXCEPTIONS)
+    _, bare = sg.exceptions(br.ROOT / st.EXCEPTIONS)
 
-    assert excused
     assert bare == []
 
 

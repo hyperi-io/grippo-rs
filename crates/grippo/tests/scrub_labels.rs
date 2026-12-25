@@ -66,9 +66,6 @@ struct Row {
     secrets: Vec<String>,
     #[serde(default)]
     keep: Vec<String>,
-    #[serde(default)]
-    known_gap: bool,
-    why: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -214,8 +211,8 @@ impl Row {
                 wrong.push(format!("lost the secret {secret:?}"));
             }
         }
-        for keep in &self.keep {
-            if !output.iter().any(|view| view.contains(keep)) {
+        for keep in self.keep.iter().map(|keep| joined(keep)) {
+            if !output.iter().any(|view| view.contains(&keep)) {
                 wrong.push(format!("masked {keep:?}"));
             }
         }
@@ -352,8 +349,8 @@ fn check(row: &Row, s: &Scrubber) -> Vec<String> {
     if row.made_up == row.swap.is_empty() {
         return vec!["made_up and swap go together".to_owned()];
     }
-    if row.known_gap != row.why.is_some() {
-        return vec!["known_gap and why go together".to_owned()];
+    if !row.secrets.is_empty() && row.keep.is_empty() {
+        return vec!["nothing to keep, so a mask of it all holds".to_owned()];
     }
     let got = match row.record() {
         Ok(record) => row.scrubbed(s, record),
@@ -363,16 +360,7 @@ fn check(row: &Row, s: &Scrubber) -> Vec<String> {
     if !misnamed.is_empty() {
         return misnamed;
     }
-    let broken = row.broken(&got);
-    match (row.known_gap, broken.is_empty()) {
-        (true, true) => vec!["it holds now, so take known_gap and why off".to_owned()],
-        // A gap is a secret left behind. Every other failure still counts.
-        (true, false) => broken
-            .into_iter()
-            .filter(|w| !w.starts_with("lost the secret") && !w.starts_with("it wrote"))
-            .collect(),
-        (false, _) => broken,
-    }
+    row.broken(&got)
 }
 
 fn labels() -> Vec<Row> {
@@ -443,17 +431,50 @@ fn a_broken_label_fails() {
         ("my-secret-pw => some-", "lost the secret \"some-\""),
         ("docker run => my-secret-pw", "masked \"my-secret-pw\""),
         ("my-secret-pw => absent", "\"absent\" is not in the record"),
-        (
-            "keep = => known_gap = true\nwhy = \"a gap\"\nkeep =",
-            "it holds now, so take known_gap and why off",
-        ),
+        ("keep = => #", "nothing to keep"),
         ("secrets => #", "nothing to mask, and it wrote"),
-        (
-            "keep = [\"docker run\"] => known_gap = true\nwhy = \"a gap\"\nkeep = [\"my-secret-pw\"]",
-            "masked \"my-secret-pw\"",
-        ),
     ] {
         let got = check(&row(change), &s);
         assert!(got.iter().any(|g| g.starts_with(want)), "{change}: {got:?}");
+    }
+}
+
+/// An output a second scrub changes, and one that is JSON no longer, each fail.
+#[test]
+fn a_broken_output_fails() {
+    let row: Row = toml::from_str(
+        r#"
+            promise = 1
+            call = "scrub_json"
+            source = "made up"
+            file = "none"
+            line = 1
+            sha256 = "none"
+            secrets = ["hunter2"]
+        "#,
+    )
+    .unwrap();
+    let before = r#"{"password":"hunter2"}"#;
+    let masked = r#"{"password":"[CREDENTIAL_FIELD_REDACTED]"}"#;
+    let cut = r#"{"password":"[CREDENTIAL_FIELD_REDACTED]}"#;
+    let list = r#"["[CREDENTIAL_FIELD_REDACTED]"]"#;
+    for (after, again, want) in [
+        (masked, None, None),
+        (masked, Some(list), Some("a second scrub changed it")),
+        (cut, None, Some("the output is no longer JSON")),
+        (list, None, Some("the output is no longer JSON")),
+    ] {
+        let got = Scrubbed {
+            before: before.into(),
+            after: Some(after.into()),
+            again: again.map(Into::into),
+        };
+        let broken = row.broken(&got);
+        let first = broken.first().map(String::as_str);
+        assert_eq!(first.is_some(), want.is_some(), "{after}: {broken:?}");
+        assert!(
+            want.is_none_or(|w| first.is_some_and(|b| b.starts_with(w))),
+            "{broken:?}"
+        );
     }
 }

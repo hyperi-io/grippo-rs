@@ -22,7 +22,7 @@
 
 use std::ops::Range;
 
-use memchr::{memchr, memchr_iter, memmem};
+use memchr::{memchr, memchr_iter, memmem, memrchr, memrchr_iter};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -323,26 +323,31 @@ impl CloudLog {
 }
 
 /// Where the quoted value of the S3 field `name` closes in `rest`, the bytes after its opening
-/// quote. AWS leaves a quote a client sent as it is, so the close is the first quote the next
-/// fields follow as AWS writes them. `None` for a user agent the referer before it could run into.
+/// quote. AWS leaves a quote a client sent as it is, so a request or a referer closes at the first
+/// quote the next fields follow as AWS writes them, and a user agent at the line's last one.
+/// `None` for a user agent the referer before it could run into.
 fn s3_close(name: &str, rest: &[u8]) -> Option<usize> {
-    // The fields before the next quoted one, or the known ones after the last.
-    let (plain, last) = match name {
-        "request_uri" => (6, false),
-        "referer" => (0, false),
-        _ => (10, true),
-    };
-    let end = memchr_iter(b'"', rest).find(|&at| {
+    let ends = |at: &usize| matches!(rest.get(at + 1), None | Some(b' '));
+    if !matches!(name, "request_uri" | "referer") {
+        // A client can write the columns after it into a user agent.
+        let end = memrchr_iter(b'"', rest).find(ends)?;
+        return memmem::find(&rest[..end], b"\" \"")
+            .is_none()
+            .then_some(end);
+    }
+    // The fields before the next quoted one.
+    let plain = if name == "referer" { 0 } else { 6 };
+    // A `-` with no quotes follows a referer only where no quote does.
+    let last = (name == "referer").then(|| memrchr(b'"', rest)).flatten();
+    memchr_iter(b'"', rest).find(|at| {
         let mut words = rest[at + 1..].split(|&b| b == b' ').skip(1);
         // First, so a run of quotes isn't read again from each.
-        matches!(rest.get(at + 1), None | Some(b' '))
+        ends(at)
             && words.by_ref().take(plain).all(|w| !w.contains(&b'"'))
-            && (last
-                || words
-                    .next()
-                    .is_some_and(|w| w == b"-" || w.starts_with(b"\"")))
-    })?;
-    (!last || memmem::find(&rest[..end], b"\" \"").is_none()).then_some(end)
+            && words
+                .next()
+                .is_some_and(|w| w.starts_with(b"\"") || w == b"-" && last.is_none_or(|q| q == *at))
+    })
 }
 
 /// The value starting at `i` and where the next one may start, or `None`

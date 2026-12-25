@@ -13,6 +13,7 @@ the bad arguments.
 """
 
 import re
+from collections.abc import Callable
 
 import pytest
 from _regex_lines import corpus_lines
@@ -28,6 +29,7 @@ from grippo import (
 )
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from test_re import instructions
 
 PATTERNS = [
     r"\d+",
@@ -283,11 +285,15 @@ def test_a_matcher_set_agrees_with_its_matchers_over_the_corpus() -> None:
     ("patterns", "text", "want"),
     [
         ([r"(?-u:\xC3)"], "éa", []),
+        ([r"(?-u:\xC3)"], "é", []),
         ([r"\B"], "é", []),
         # The one that splits `é` hides neither the one that takes it nor the one after.
         ([r"(?-u:\xC3)", "é"], "éa", [(0, 1, 1)]),
         ([r"(?-u:\xA9)a", "a"], "éa", [(1, 2, 1)]),
         ([r"(?-u:\xA9)[a-z]", "[a-z]", "b"], "éab", [(1, 2, 1), (2, 3, 1), (2, 3, 2)]),
+        # A split character leaves the rest of the text read by the set's one rule.
+        ([r"(?-u:\xA9)", "ab", "b"], "ab é", [(0, 2, 1)]),
+        ([r"(?-u:\xA9)", "a", "ab"], "é ab", [(2, 4, 2)]),
     ],
 )
 def test_a_match_of_part_of_a_character_is_none_of_a_str(
@@ -299,9 +305,18 @@ def test_a_match_of_part_of_a_character_is_none_of_a_str(
     assert both.is_match(text) is bool(want)
     alone = StrMatcher(patterns[0])
     assert (alone.search(text), alone.is_match(text)) == (None, False)
+    assert (alone.match(text), alone.fullmatch(text)) == (None, None)
     if patterns[0] != r"\B":
         assert alone.is_match(text.encode())
         assert both.is_match(text.encode())
+
+
+def test_is_match_takes_no_str_subclass_s_length() -> None:
+    class Long(str):
+        def __len__(self) -> int:
+            return len(self.encode())
+
+    assert not StrMatcherSet([r"(?-u:\xC3)"]).is_match(Long("é"))
 
 
 def test_a_matcher_set_refuses_a_bad_argument() -> None:
@@ -495,3 +510,20 @@ def test_an_explicit_flag_wins_over_the_dialects() -> None:
     assert count() == 5
     assert count(java_empty_matches=True) == 5
     assert count(java_empty_matches=False) == 4
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda m, text: m.split(text, maxsplit=1),
+        lambda m, text: m.sub(lambda _: b"-", text, count=1),
+    ],
+)
+def test_a_limit_stops_the_search_of_bytes(
+    read: Callable[[StrMatcher, bytes], object],
+) -> None:
+    matcher = StrMatcher(r"(\w+)@")
+    text = b"a@" * 100_000
+    read(matcher, text)
+    # One match and a copy of the rest: reading every match costs a hundred times this.
+    assert instructions(read, matcher, text) < 2_000_000

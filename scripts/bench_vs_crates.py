@@ -61,7 +61,8 @@ def run_once(exe: Path, arm: str, n: int, args: argparse.Namespace) -> dict[str,
         return {"allocs": float(totals[0][2])}
     start = time.perf_counter()
     if args.perf:
-        got = bo.counts(exe, arm, n, args.pin, EVENTS, tcache=bo.TCACHE)
+        events = tuple(e for e in EVENTS if bo.has_event(e, args.pin))
+        got = bo.counts(exe, arm, n, args.pin, events, tcache=bo.TCACHE)
     else:
         got = {}
         bo.pinned([str(exe), arm, str(n)], args.pin, bo.measured_env(bo.TCACHE))

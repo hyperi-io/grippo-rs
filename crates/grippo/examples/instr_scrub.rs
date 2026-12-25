@@ -40,7 +40,7 @@
 //!   scrubs them with: the bundled and `net` rules, and the ids and hashes of a Windows event
 //!   excepted.
 //! - `value-windows`: the same over 9 real Sysmon events, each a `system` and an `event_data`
-//!   object, so the exceptions meet keys they name. `value-windows-all` has no exceptions.
+//!   object, so 7 of the 20 exceptions name a key. `value-windows-all` has no exceptions.
 //! - `value-tail-clone`, `value-windows-clone`: the copy alone, which those arms pay.
 //! - `fields-clean`: a `Fields` of six values, nothing to mask, scrubbed in place.
 //! - `fields-secret`: a copy of a `Fields` with a token in `msg`, scrubbed in place.
@@ -158,8 +158,8 @@ const ANSWERS: &[(&str, u64)] = &[
     ("value-clean", 0xb39b_db2e_d667_704e),
     ("value-secret", 0x3dca_5b08_711e_cdf2),
     ("value-tail", 0x9eff_0e38_8b5a_207c),
-    ("value-windows", 0x818b_0b3a_da5c_106e),
-    ("value-windows-all", 0x818b_0b3a_da5c_106e),
+    ("value-windows", 0x0a3c_58fb_7232_74b6),
+    ("value-windows-all", 0xeb8b_c054_a927_a948),
     ("net-use-command", 0x67d0_3e7e_bbc8_32b8),
     ("net-user-command", 0xf660_6977_c4b3_76e5),
     ("net-json-command", 0xfaf5_13a5_b10e_53b5),
@@ -193,7 +193,6 @@ const MASKED: &[&str] = &[
     "text-many-tokens",
     "text-url-password",
     "net-use-command",
-    "net-user-command",
     "net-json-command",
 ];
 

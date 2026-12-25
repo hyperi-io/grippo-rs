@@ -106,11 +106,11 @@ impl Written {
             h.span = span;
             true
         });
-        let mut codes = Vec::with_capacity(self.codes.len());
-        for (span, mut code) in std::mem::take(&mut self.codes) {
-            if let Some(to) = moved(edits, &span) {
-                codes.push((to, code));
-                continue;
+        let mut split = Vec::new();
+        self.codes.retain_mut(|(span, code)| {
+            if let Some(to) = moved(edits, span) {
+                *span = to;
+                return true;
             }
             let (mut at, end) = (span.start, span.end..span.end);
             let i = edits.partition_point(|(from, _)| from.end <= at);
@@ -120,12 +120,16 @@ impl Written {
                     && let Some(left) = moved(edits, &(at..cut.start))
                 {
                     let rest = code.end..code.end;
-                    codes.push((left, std::mem::replace(&mut code, rest)));
+                    split.push((left, std::mem::replace(code, rest)));
                 }
                 at = cut.end;
             }
+            false
+        });
+        if !split.is_empty() {
+            self.codes.append(&mut split);
+            self.codes.sort_by_key(|(span, _)| (span.start, span.end));
         }
-        self.codes = codes;
         let mut out = Vec::with_capacity(self.spans.len() + self.edits.len());
         let mut edits = std::mem::take(&mut self.edits).into_iter().peekable();
         // The input and output ends of the last edit taken, which every later

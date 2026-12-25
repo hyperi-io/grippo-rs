@@ -14,9 +14,10 @@ use std::sync::LazyLock;
 
 use aho_corasick::packed;
 
-use super::{CredentialMatcher, Open};
+use super::Open;
+use crate::sub::core::escape::backslash_run;
 use crate::sub::core::hex::pair;
-use crate::sub::core::terminal::{is_intermediate, sequence_len};
+use crate::sub::core::terminal::sequence_len;
 use crate::sub::scrub::scrub::classes::{class_ranges, range_of};
 
 /// The combining marks.
@@ -46,6 +47,20 @@ pub(in crate::sub::scrub::scrub) fn code_len(bytes: &[u8]) -> usize {
         len if open > 0 && len > 0 => open + len,
         _ => 0,
     }
+}
+
+/// `name` less its whole terminal codes.
+#[cold]
+pub(super) fn uncoded(name: &str) -> String {
+    let (mut read, mut copied) = (String::new(), 0);
+    for i in memchr::memchr_iter(0x1b, name.as_bytes()) {
+        let len = code_len(&name.as_bytes()[i..]);
+        if len > 0 {
+            read.push_str(&name[copied..i]);
+            copied = i + len;
+        }
+    }
+    read + &name[copied..]
 }
 
 /// What a shadow blanks in `bytes`, in order: each terminal code, as
@@ -93,7 +108,10 @@ fn blanks(bytes: &[u8], open: &mut Open) -> impl Iterator<Item = Range<usize>> {
             // Of a run of `\`, the last escapes what follows when the run is odd,
             // and in a string inside another when the outer string doubles an escape.
             let doubled = !odd && super::escaped_when_decoded(run) && open.at(bytes, i).json[1];
-            if doubled || odd && (code > 0 || open.at(bytes, i).json[0]) {
+            // Before a flag's dash it's a blank in any string.
+            let flag = len == 2 && matches!(bytes[at + 1..], [b'-', ..] | [b' ', b'-', ..]);
+            let blank = |now: super::Enclosed| now.json[0] || flag && now.quoted();
+            if doubled || odd && (code > 0 || blank(open.at(bytes, i))) {
                 at = last + len;
                 // A doubled escape goes with both its `\`, so none is left against the word after it.
                 return Some(last - usize::from(doubled)..at);
@@ -106,6 +124,15 @@ fn blanks(bytes: &[u8], open: &mut Open) -> impl Iterator<Item = Range<usize>> {
 /// The byte JSON writes as the `\u00XX` at the start of `bytes`.
 fn spelled(bytes: &[u8]) -> Option<u8> {
     pair(bytes.strip_prefix(br"\u00")?)
+}
+
+/// `value`, up to the five backslashes [`blanked`] writes for the `\u0022` or `\u0027` it ends in.
+pub(in crate::sub::scrub::scrub) fn before_quote(text: &[u8], value: Range<usize>) -> Range<usize> {
+    let quote = value.end + leading_run(&text[value.end..]);
+    // A value read as nothing ends short of its start.
+    let run = text.get(value.start..quote).map_or(0, backslash_run);
+    let written = run >= 5 && run % 2 == 1 && matches!(text.get(quote), Some(b'"' | b'\''));
+    value.start..value.end.min(if written { quote - 5 } else { quote })
 }
 
 /// How many backslashes open `bytes`.
@@ -144,22 +171,10 @@ type Codes = Vec<(Range<usize>, Range<usize>)>;
 pub(in crate::sub::scrub::scrub) fn blanked(
     text: &[u8],
     open: &mut Open,
-    matcher: &CredentialMatcher,
     mut starts: impl FnMut(&[u8]) -> bool,
 ) -> Option<(Vec<u8>, Codes)> {
     let (mut shadow, mut codes, mut copied) = (Vec::new(), Codes::new(), 0);
-    for mut from in blanks(text, open) {
-        let mut begins = |at: usize| {
-            let word = |b: &&u8| b.is_ascii_alphanumeric() || b"_-.".contains(b);
-            let name = str::from_utf8(&text[at..][..text[at..].iter().take_while(word).count()]);
-            name.is_ok_and(|name| matcher.matches(name, "")) || starts(&text[at..])
-        };
-        let (last, tail) = (from.end - 1, |b: &&u8| is_intermediate(**b));
-        let code = text[from.clone()].contains(&b'[') && !matches!(text[last], b'm' | b'K');
-        // A code cut short, as `ESC [ 31 password` is, ends before the name or token.
-        if code && !begins(from.end) && begins(last) {
-            from.end = last - text[..last].iter().rev().take_while(tail).count();
-        }
+    for from in blanks(text, open) {
         if codes.is_empty() {
             shadow.reserve(text.len());
         }
@@ -186,7 +201,7 @@ pub(in crate::sub::scrub::scrub) fn blanked(
 
 /// `out`, with the bytes of `text` each of `codes` stands for back in their place.
 pub(in crate::sub::scrub::scrub) fn restore(out: &[u8], text: &[u8], codes: &Codes) -> Vec<u8> {
-    let (mut whole, mut copied) = (Vec::with_capacity(out.len()), 0);
+    let (mut whole, mut copied) = (Vec::with_capacity(out.len() + text.len()), 0);
     for (at, from) in codes {
         whole.extend_from_slice(&out[copied..at.start]);
         whole.extend_from_slice(&text[from.clone()]);

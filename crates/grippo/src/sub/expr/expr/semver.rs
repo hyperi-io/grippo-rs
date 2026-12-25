@@ -75,10 +75,11 @@ pub(super) fn register(env: &mut Env) -> Result<(), DeclarationError> {
 /// The version, `None` too where a number of the pre-release is past `u64`,
 /// which the crate reads and Kubernetes rejects.
 fn read(text: &CelString<'_>, normalize: bool) -> Option<Semver> {
-    let mut text = Cow::Borrowed(text.inner());
-    if normalize {
-        text = Cow::Owned(normalized(&text));
-    }
+    let text = if normalize {
+        normalized(text.inner())
+    } else {
+        Cow::Borrowed(text.inner())
+    };
     let version = semver::Version::parse(&text).ok()?;
     let digits = |id: &str| id.bytes().all(|b| b.is_ascii_digit());
     let past = |id: &str| id.len() > 19 && digits(id) && id.parse::<u64>().is_err();
@@ -88,18 +89,34 @@ fn read(text: &CelString<'_>, normalize: bool) -> Option<Semver> {
 /// `text` as Kubernetes normalises it: no `v` in front, no zeros in front of a
 /// number and `.0` for each number left out. A pre-release or build behind
 /// fewer than three numbers gets none, so it doesn't read.
-fn normalized(text: &str) -> String {
+fn normalized(text: &str) -> Cow<'_, str> {
     let text = text.strip_prefix('v').unwrap_or(text);
-    let number = |part: &str| {
-        let rest = part.trim_start_matches('0');
-        let kept = part.is_empty() || rest.starts_with(|c: char| c.is_ascii_digit());
-        format!("{}{rest}", if kept { "" } else { "0" })
+    let short = !text.contains(['-', '+']);
+    let normal = |part: &str| match part.as_bytes() {
+        [] | [b'1'..=b'9', ..] => true,
+        [b'0', rest @ ..] => !rest.first().is_some_and(u8::is_ascii_digit),
+        _ => false,
     };
-    let mut parts: Vec<String> = text.splitn(3, '.').map(number).collect();
-    if !text.contains(['-', '+']) {
-        parts.resize(3, "0".to_owned());
+    let count = text.splitn(3, '.').count();
+    if (count == 3 || !short) && text.splitn(3, '.').all(normal) {
+        return Cow::Borrowed(text);
     }
-    parts.join(".")
+    // At most a `0` in front of each number, or two `.0` behind one.
+    let mut out = String::with_capacity(text.len() + 5);
+    for (i, part) in text.splitn(3, '.').enumerate() {
+        if i > 0 {
+            out.push('.');
+        }
+        let rest = part.trim_start_matches('0');
+        if !part.is_empty() && !rest.starts_with(|c: char| c.is_ascii_digit()) {
+            out.push('0');
+        }
+        out.push_str(rest);
+    }
+    if short {
+        (count..3).for_each(|_| out.push_str(".0"));
+    }
+    Cow::Owned(out)
 }
 
 fn semver(text: &CelString<'_>) -> Result<Semver, ExecutionError> {
@@ -146,4 +163,31 @@ fn patch(this: &Semver) -> Result<CelInt, ExecutionError> {
 fn int(number: u64) -> Result<CelInt, ExecutionError> {
     let past = |_| ExecutionError::Overflow("int", Value::Null, Value::Null);
     i64::try_from(number).map(CelInt::from).map_err(past)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use super::normalized;
+
+    #[test]
+    fn a_version_is_written_in_normal_form_and_borrowed_where_it_is() {
+        for (text, want, borrowed) in [
+            ("1.2.3", "1.2.3", true),
+            ("v1.2.3", "1.2.3", true),
+            ("0.0.0", "0.0.0", true),
+            ("1.2.3-rc.1", "1.2.3-rc.1", true),
+            ("1-rc", "1-rc", true),
+            ("01.002.3", "1.2.3", false),
+            ("00.1.0", "0.1.0", false),
+            ("1", "1.0.0", false),
+            ("1.2", "1.2.0", false),
+            ("1.x", "1.0x.0", false),
+        ] {
+            let got = normalized(text);
+            assert_eq!(got, want, "{text}");
+            assert_eq!(matches!(got, Cow::Borrowed(_)), borrowed, "{text}");
+        }
+    }
 }

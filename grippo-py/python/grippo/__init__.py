@@ -31,9 +31,7 @@ if TYPE_CHECKING:
         json,
         number,
         path,
-        re,
         record,
-        score,
         text,
         time,
         ua,
@@ -41,6 +39,8 @@ if TYPE_CHECKING:
         windows,
         xml,
     )
+    from grippo import re as re
+    from grippo import score as score
     from grippo._errors import BacktrackLimitError, GrippoError, PanicError, Refusal
     from grippo._formats import (
         ChainError,
@@ -202,11 +202,9 @@ __all__ = [
     "parse_path",
     "path",
     "present_text",
-    "re",
     "read_path",
     "record",
     "rule_token",
-    "score",
     "text",
     "time",
     "ua",
@@ -240,15 +238,15 @@ def _warn_without_avx2(features: str) -> None:
         )
 
 
-# The musl wheel is built for any x86_64 CPU.
-if sys.platform == "linux" and "musl" not in getattr(
-    sys.implementation, "_multiarch", ""
-):
+# The musl wheel is built for any x86_64 CPU, so only the glibc one needs AVX2.
+if getattr(sys.implementation, "_multiarch", "") == "x86_64-linux-gnu":
     _warn_without_avx2("/sys/devices/system/cpu/modalias")
 
 if not TYPE_CHECKING:
     # Where a name that isn't a module comes from, the first that has it.
     _HOMES = ("_grippo", "_errors", "_formats", "_paths", "_regex", "_rows")
+    # Out of `__all__`, as `import *` would replace the caller's `re` or `score`.
+    _BY_NAME = ("re", "score")
 
     def __getattr__(name):
         """Import `name` the first time it is asked for, so one module costs only its own."""
@@ -258,7 +256,7 @@ if not TYPE_CHECKING:
             from importlib.metadata import version
 
             value = version("grippo")
-        elif name in __all__ or name == "_detached_calls":
+        elif name in __all__ or name in _BY_NAME or name == "_detached_calls":
             try:
                 value = import_module(f"grippo.{name}")
             except ModuleNotFoundError as error:
@@ -274,4 +272,4 @@ if not TYPE_CHECKING:
         return value
 
     def __dir__():
-        return [*__all__, "__version__"]
+        return [*__all__, *_BY_NAME, "__version__"]

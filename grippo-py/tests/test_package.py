@@ -37,10 +37,17 @@ from grippo import (
 MANIFEST = Path(__file__).resolve().parents[1] / "Cargo.toml"
 
 
+# `import *` leaves these, which would replace the caller's own `re` and `score`.
+BY_NAME = {"re", "score"}
+
+
 def test_every_public_name_is_exported() -> None:
+    for name in [*grippo.__all__, *BY_NAME]:
+        getattr(grippo, name)
+    public = {n for n in vars(grippo) if not n.startswith("_")}
     # `check` is there once a test has imported it.
-    public = {n for n in dir(grippo) if not n.startswith("_")} - {"check"}
-    assert set(grippo.__all__) == public
+    assert set(grippo.__all__) == public - BY_NAME - {"TYPE_CHECKING", "sys", "check"}
+    assert set(dir(grippo)) >= {*grippo.__all__, *BY_NAME, "__version__"}
     assert len(grippo.__all__) == len(set(grippo.__all__))
     assert "__version__" not in grippo.__all__
 
@@ -58,7 +65,7 @@ def test_each_name_is_the_one_a_type_checker_sees() -> None:
                 if home is grippo
                 else getattr(home, alias.name)
             )
-    assert set(grippo.__all__) == {name for name in seen if name[0] != "_"}
+    assert set(grippo.__all__) | BY_NAME == {n for n in seen if n[0] != "_"}
     assert [name for name in seen if getattr(grippo, name) is not seen[name]] == []
 
 

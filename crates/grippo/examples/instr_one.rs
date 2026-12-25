@@ -77,7 +77,7 @@ fn miss<T: FnMut(&'static [u8]) -> bool + 'static>(
     json: &'static [u8],
     setup: impl Fn() -> T + 'static,
 ) -> Arm {
-    Arm::miss(name.clone(), move || {
+    Arm::new(name.clone(), move || {
         let mut test = setup();
         assert!(test(HIT) && !test(json), "{name} tells a hit from a miss");
         Box::new(move |_| u64::from(test(black_box(json))))

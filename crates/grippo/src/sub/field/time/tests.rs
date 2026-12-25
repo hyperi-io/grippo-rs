@@ -1275,6 +1275,56 @@ const JAVA_ROWS: &[(&str, &str, i8, Option<&str>)] = &[
     ),
     ("yyyy-MM-dd N", "2026-12-09 86400000000000", 0, None),
     ("yyyy-MM-dd HH N", "2026-12-09 02 3600000000005", 0, None),
+    // The order makes no odds.
+    ("yyyy-MM-dd N HH", "2026-12-09 3600000000005 05", 0, None),
+    (
+        "yyyy-MM-dd N HH",
+        "2026-12-09 3600000000005 01",
+        0,
+        Some("2026-12-09T01:00:00.000000005Z"),
+    ),
+    ("yyyy-MM-dd N.SSS", "2026-12-09 3600000000005.123", 0, None),
+    (
+        "yyyy-MM-dd N.SSS",
+        "2026-12-09 3600123000000.123",
+        0,
+        Some("2026-12-09T01:00:00.123Z"),
+    ),
+    ("yyyy-MM-dd N ss", "2026-12-09 3600000000000 01", 0, None),
+    // `hh` with an `a` is the hour of the day, and with none the 12-hour
+    // clock's, which the time `N` gave is kept beside.
+    (
+        "yyyy-MM-dd hh N a",
+        "2026-12-09 01 46800000000000 PM",
+        0,
+        Some("2026-12-09T13:00:00Z"),
+    ),
+    (
+        "yyyy-MM-dd hh N a",
+        "2026-12-09 01 46800000000000 AM",
+        0,
+        None,
+    ),
+    ("yyyy-MM-dd N a", "2026-12-09 3600000000000 PM", 0, None),
+    (
+        "yyyy-MM-dd hh N",
+        "2026-12-09 01 3600000000000",
+        0,
+        Some("2026-12-09T01:00:00Z"),
+    ),
+    (
+        "yyyy-MM-dd hh N",
+        "2026-12-09 01 46800000000000",
+        0,
+        Some("2026-12-09T13:00:00Z"),
+    ),
+    (
+        "yyyy-MM-dd hh N",
+        "2026-12-09 12 43200000000000",
+        0,
+        Some("2026-12-09T12:00:00Z"),
+    ),
+    ("yyyy-MM-dd hh N", "2026-12-09 02 3600000000000", 0, None),
     // A `-` that starts no offset is left after the `UTC`.
     (
         "yyyy-MM-dd HH:mm z-'x'",
@@ -1674,6 +1724,48 @@ fn a_format_list_takes_the_first_that_reads() {
         parse_time_any(&[], b"0", &TimeDefaults::default()),
         Err(TimeError::Shape(_))
     ));
+}
+
+/// The most nested sections a pattern holds builds, and one more doesn't.
+#[test]
+fn a_java_pattern_nests_1_023_sections_and_no_more() {
+    let nested = |n: usize| format!("yyyy{}'x'{}", "[".repeat(n), "]".repeat(n));
+    let built = |n| TimeFormat::strptime(StrptimeDialect::Java, &nested(n));
+    assert!(built(1_023).is_ok());
+    assert!(built(1_024).is_err());
+}
+
+/// The year of a `%j` with none is the defaults', else this one, and a text
+/// that writes an ISO week year never takes either.
+#[test]
+fn a_day_of_the_year_takes_no_year_over_the_texts_own() {
+    let at = |year| TimeDefaults {
+        year,
+        now: Some(utc("2026-12-09T00:00:00Z")),
+        ..TimeDefaults::default()
+    };
+    let read = |format, text: &str, d: &TimeDefaults| {
+        parse_time(&strptime_jiff(format), text.as_bytes(), d)
+    };
+    // Day 100 of 2026 is 10 April, and day 60 of the leap year 2024 is 29 February.
+    let got = read("%j %H:%M", "100 01:02", &at(None));
+    assert_eq!(got.unwrap(), utc("2026-04-10T01:02:00Z"));
+    let got = read("%j %H:%M", "060 01:02", &at(Some(2024)));
+    assert_eq!(got.unwrap(), utc("2024-02-29T01:02:00Z"));
+    let none = TimeDefaults::default();
+    let got = read("%j %H:%M", "100 01:02", &none);
+    assert!(matches!(got, Err(TimeError::NoYear)), "{got:?}");
+    // A count of seconds needs no year.
+    let got = read("%s %j", "86400 100", &none);
+    assert_eq!(got.unwrap(), utc("1970-01-02T00:00:00Z"));
+    for (format, text) in [
+        ("%G %j", "2020 060"),
+        ("%g %j", "20 060"),
+        ("%G %m-%d", "2020 03-01"),
+    ] {
+        let got = read(format, text, &at(Some(2026)));
+        assert!(got.is_err(), "{format}: {got:?}");
+    }
 }
 
 #[test]
@@ -5203,6 +5295,15 @@ fn zone_reads_each_setting_form_and_refuses_the_rest() {
             "{text}"
         );
     }
+    // A POSIX rule after the offset is still read.
+    for text in ["GMT+5EDT,M3.2.0,M11.1.0", "gmt+5edt,M3.2.0,M11.1.0"] {
+        let zone = names.zone(text.as_bytes()).expect(text);
+        assert_eq!(
+            (offset_at(&zone, JANUARY), offset_at(&zone, JULY)),
+            (-5 * 3600, -4 * 3600),
+            "{text}"
+        );
+    }
     let long = "x".repeat(65);
     for text in [
         "",
@@ -5218,6 +5319,9 @@ fn zone_reads_each_setting_form_and_refuses_the_rest() {
         "UTC+19",
         "GMT-19",
         "UTC+18:01",
+        "utc+19",
+        "Gmt+19",
+        "utc+01:00",
         "UTX",
         "utc",
         "z",

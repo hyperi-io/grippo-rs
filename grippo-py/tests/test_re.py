@@ -13,21 +13,24 @@
 
 import array
 import copy
+import faulthandler
 import html
 import inspect
 import json
-import os
 import pickle
 import re
-import runpy
+import subprocess
 import sys
-import time
+import threading
 import warnings
 from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
+from _instructions import instructions
 from _regex_lines import corpus_lines
 from grippo import _grippo
 from grippo import re as ours
@@ -176,14 +179,16 @@ def test_any_other_pattern_is_re_s_own(pattern: Any, flags: int) -> None:
 
 @pytest.mark.parametrize(
     "pattern",
-    [r"\s+", r"[^\s]+", r"\S+", r"\S{2}", r"\w+", r"[\w-]+", r"\w{2,3}", r"\d+"],
+    [r"\s+", r"[^\s]+", r"\S+", r"\S{2,3}", r"\w+", r"[\w-]+", r"\w{2,3}", r"\d+"],
 )
 def test_a_class_has_the_members_it_has_in_re(pattern: str) -> None:
     # A lone surrogate would send the whole text to `re`.
     every = "".join(
         c for c in map(chr, range(sys.maxunicode + 1)) if not "\ud800" <= c <= "\udfff"
     )
-    assert ours.compile(pattern).findall(every) == re.findall(pattern, every)
+    mine = ours.compile(pattern)
+    assert (type(mine) is _grippo._RePattern) is known_here(pattern)
+    assert mine.findall(every) == re.findall(pattern, every)
 
 
 def test_grippo_takes_the_kinds_the_speed_table_says() -> None:
@@ -259,20 +264,6 @@ NARROW = [
 ]
 
 
-def instructions(call: Callable[..., object], *args: object) -> float:
-    """Return the user instructions of one `call`."""
-    pytest.importorskip("fcntl", reason="the counter is Linux's")
-    cost = runpy.run_path(
-        str(Path(__file__).parents[2] / "scripts" / "py_call_cost.py")
-    )
-    try:
-        return cost["Instructions"]().of(1, call, *args)
-    except SystemExit as why:
-        if "GRIPPO_REQUIRE_PMU" in os.environ:
-            raise
-        pytest.skip(str(why))
-
-
 def first_search(pattern: str, text: str) -> object:
     """Search `text` by a pattern no search has built an engine for."""
     ours.purge()
@@ -311,6 +302,8 @@ def each_place(pattern: Any, text: str) -> list[Any]:
         lambda n: each_place(ours.compile(r"\w{1,20}"), "\u00e9 " * 4 * n),
         lambda n: list(ours.compile(r"\w+").finditer("a \u4e2d\u6587 " * n)),
         lambda n: ours.compile(r"\w{1,20}").sub(lambda m: m[0], "ab \u4e2d " * n),
+        # `re` reads a text with a lone surrogate.
+        lambda n: [m.group() for m in ours.finditer("a|b", "a" * n + "\udc80")],
     ],
 )
 def test_twice_the_text_takes_twice_the_work(read: Callable[[int], object]) -> None:
@@ -371,6 +364,9 @@ def test_each_kind_of_text_gives_re_s_answer(pattern: Any, text: Any) -> None:
         lambda p: type(p.sub(p.pattern, text)),
         lambda p: p.subn(p.pattern[:0], text, 1),
         lambda p: p.split(text, 1),
+        lambda p: p.split(text, -1),
+        lambda p: p.subn(p.pattern[:0], text, -1),
+        lambda p: p.subn(lambda m: m[0][:1], text, -1),
         lambda p: p.findall(text, 1, 6),
         lambda p: [view(m) for m in p.finditer(text, 2, 9)],
         lambda p: [view(p.scanner(text, 1).search()), view(p.scanner(text).match())],
@@ -396,6 +392,14 @@ def test_both_kinds_are_instances_of_the_modules_types() -> None:
     assert ours.Pattern[str].__origin__ is ours.Pattern
     with pytest.raises(TypeError, match=r"cannot create 're\.Match' instances"):
         ours.Match()
+
+
+@pytest.mark.parametrize("pattern", ["a|b", "a*?b"])
+def test_a_method_of_the_modules_types_takes_either_object(pattern: str) -> None:
+    mine = ours.compile(pattern)
+    assert type(mine) is _grippo._RePattern
+    found = ours.Pattern.finditer(mine, "ab b")
+    assert list(map(ours.Match.group, found)) == re.findall(pattern, "ab b")
 
 
 @pytest.mark.parametrize("name", ["Pattern", "Match"])
@@ -484,17 +488,6 @@ def test_a_buffer_is_read_as_it_is_now() -> None:
     assert outcome(group, mine) == outcome(group, theirs)
 
 
-def test_reading_each_match_takes_no_longer_with_a_lone_surrogate() -> None:
-    text = "a" * 100_000 + "\udc80"
-    spent = []
-    for module in (ours, re):
-        start = time.perf_counter()
-        assert sum(len(m.group()) for m in module.finditer("a|b", text)) == 100_000
-        spent.append(time.perf_counter() - start)
-    # Reading the text again for each match would take time by the square of its length.
-    assert spent[0] < 20 * spent[1]
-
-
 @pytest.mark.skipif(not hasattr(re, "_subx"), reason="Python 3.11 alone has these")
 def test_the_template_functions_of_python_3_11_work() -> None:
     for module in (ours, re):
@@ -502,6 +495,71 @@ def test_the_template_functions_of_python_3_11_work() -> None:
         m = pattern.search("ab")
         assert module._subx(pattern, r"\1!")(m) == "ab!"
         assert module._expand(pattern, m, r"\1!") == "ab!"
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda p, text: list(p.finditer(text)),
+        lambda p, text: list(iter(p.scanner(text).search, None)),
+        lambda p, text: p.sub(lambda m: "-", text),
+    ],
+)
+def test_a_step_a_match_keeps_the_gil(read: Callable[[Any, str], object]) -> None:
+    pattern = ours.compile("[a-z]+=")
+    before = _grippo._detached_calls()
+    read(pattern, "ab= " * 5_000)
+    assert _grippo._detached_calls() == before
+    pattern.search("-" * 5_000)
+    assert _grippo._detached_calls() == before + 1
+
+
+@pytest.mark.parametrize(
+    "share",
+    [
+        lambda p, text: partial(iter, p.finditer(text)),
+        lambda p, text: partial(iter, p.scanner(text).search, None),
+    ],
+    ids=["finditer", "scanner"],
+)
+def test_two_threads_drain_one_iterator(share: Callable[[Any, str], Any]) -> None:
+    pattern = ours.compile("[a-z]+=")
+    assert type(pattern) is _grippo._RePattern
+    found = share(pattern, ("x=" + "." * 8_192) * 1_000)
+    together = threading.Barrier(2)
+
+    def drain() -> int:
+        together.wait()
+        return sum(1 for _ in found())
+
+    # A thread that waits with the GIL held stops any timeout but this one.
+    faulthandler.dump_traceback_later(60, exit=True)
+    with ThreadPoolExecutor(2) as pool:
+        counts = [job.result() for job in [pool.submit(drain) for _ in range(2)]]
+    faulthandler.cancel_dump_traceback_later()
+    assert sum(counts) == 1_000
+
+
+# The first compile on `re` asks for the pattern again, as a signal handler might.
+REENTRANT = """
+import re._compiler as compiler
+from grippo import _grippo, re
+
+real, inner = compiler.compile, []
+def compile(pattern, flags):
+    if not inner:
+        inner.append(None)
+        inner[0] = hash(found)
+    return real(pattern, flags)
+found = re.compile("a+b")
+assert type(found) is _grippo._RePattern
+compiler.compile = compile
+assert hash(found) == inner[0]
+"""
+
+
+def test_a_pattern_is_usable_while_re_compiles_it() -> None:
+    subprocess.run([sys.executable, "-c", REENTRANT], check=True, timeout=60)
 
 
 def test_the_module_leaves_re_as_it_was() -> None:

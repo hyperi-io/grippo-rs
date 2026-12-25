@@ -14,7 +14,6 @@ have.
 """
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING
 
 from grippo import _grippo
 from grippo._grippo import (
@@ -25,11 +24,8 @@ from grippo._grippo import (
     kv_pairs,
     msgpack_looks_like,
 )
-from grippo._rows import PrometheusSample
+from grippo._rows import PrometheusSample, _FieldValue
 from grippo.format import access, http, syslog
-
-if TYPE_CHECKING:
-    from grippo._grippo import _FieldValue
 
 
 def parse(

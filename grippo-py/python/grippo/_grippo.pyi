@@ -39,6 +39,7 @@ from grippo._rows import (
     Skipped,
     StandIn,
     Stats,
+    _FieldValue,
 )
 from grippo._text_types import (
     Arg,
@@ -955,7 +956,7 @@ class StrMatcher:
         """Return the number of groups, not counting group 0."""
 
     @property
-    def groupindex(self) -> dict[str, int]:
+    def groupindex(self) -> Mapping[str, int]:
         """Return each named group's number."""
 
     @property
@@ -1573,6 +1574,7 @@ def check(
     missing_parent_false: bool = False,
     dotted_root_keys: bool = False,
     fallback: bool = False,
+    whole_record: bool = False,
 ) -> Stats:
     """Return what cel's tree of `text` weighs when `Program.compile` takes it with the same keywords.
 
@@ -1746,7 +1748,8 @@ def convert_to_float(value: object, *, width: int = 64) -> float:
 
     Raises:
         ConvertError: `not_float` for a `bool`, `None`, list, tuple, dict or
-            `str` that isn't a number.
+            `str` that isn't a number, and `out_of_range` for an `int` too large
+            for a `float`.
         TypeError: For a value of any other type.
     """
 
@@ -1754,7 +1757,8 @@ def convert_to_bool(value: object) -> bool:
     """Return `value` as a `bool`: a `bool`, or a `str` read as `parse_bool` reads it.
 
     Raises:
-        ConvertError: `not_boolean` for anything else, a number included.
+        ConvertError: `not_boolean` for anything else, a number included, and
+            `out_of_range` for an `int` past Python's digit limit.
         TypeError: For a value of any other type.
     """
 
@@ -1762,7 +1766,8 @@ def convert_to_ip(value: object) -> IpText:
     """Return `value`, a `str`, as an IP address.
 
     Raises:
-        ConvertError: `not_ip` for anything else.
+        ConvertError: `not_ip` for anything else, and `out_of_range` for an `int`
+            past Python's digit limit.
         TypeError: For a value of a type that isn't `None`, `bool`, `int`,
             `float`, `str`, list, tuple or dict.
     """
@@ -3958,9 +3963,6 @@ SYSLOG_MAX_PRI: int
 _ParseStatus: TypeAlias = Literal[
     "parsed", "fallback", "depth_limit", "truncated", "rejected"
 ]
-_FieldValue: TypeAlias = (
-    str | bytes | int | float | bool | list[object] | dict[str, object]
-)
 
 def missing_feature(name: str) -> str | None:
     """Return the grippo feature a build left out that format `name` needs, or `None`."""
@@ -4286,8 +4288,10 @@ class CsvReader:
         next chunk starts a new stream.
 
         Raises:
-            ParseError: For a record over `max_bytes` or one that doesn't read.
-                The records read before it are dropped.
+            ParseError: For a record over `max_bytes`, one that doesn't read,
+                or a stream whose rows take more than 1 KiB of column names a
+                byte of it, past the first MiB of names. The call's records are
+                dropped.
         """
 
 @final

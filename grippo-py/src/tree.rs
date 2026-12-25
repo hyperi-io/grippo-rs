@@ -275,7 +275,11 @@ fn check_refusal(
 /// made of the text on `Refusal.diags`, spans in `str` indices and `line` and
 /// `col` from 1.
 #[pyfunction]
-#[pyo3(signature = (text, *, allow_regex=false, root_presence=false, missing_parent_false=false, dotted_root_keys=false, fallback=false))]
+#[pyo3(signature = (text, *, allow_regex=false, root_presence=false, missing_parent_false=false, dotted_root_keys=false, fallback=false, whole_record=false))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one keyword argument a setting, as Python callers write them"
+)]
 fn check<'py>(
     py: Python<'py>,
     text: &str,
@@ -284,6 +288,7 @@ fn check<'py>(
     missing_parent_false: bool,
     dotted_root_keys: bool,
     fallback: bool,
+    whole_record: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     guarded(|| {
         let options = options(
@@ -292,7 +297,8 @@ fn check<'py>(
             missing_parent_false,
             dotted_root_keys,
             fallback,
-        );
+        )
+        .with_whole_record(whole_record);
         // The refusal `Program.compile` makes is read with the GIL released too.
         let checked = detached(py, || {
             check_text(text, &options).map_err(|diags| {

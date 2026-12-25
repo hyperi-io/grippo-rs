@@ -68,7 +68,7 @@ def test_a_loop_of_searches_counts_the_text_a_fixed_number_of_times(
     end = () if cut is None else (size - cut,)
     before = _counted_characters()
     assert tokens(mine, text, *end) == expected(theirs, text, *end)
-    assert _counted_characters() - before <= 64 * size
+    assert size // 2 < _counted_characters() - before <= 64 * size
 
 
 @pytest.mark.parametrize("size", SIZES)
@@ -76,19 +76,21 @@ def test_a_loop_of_scans_counts_the_text_a_fixed_number_of_times(size: int) -> N
     text = text_of(size)
     before = _counted_characters()
     found = ints(text)
-    assert _counted_characters() - before <= 64 * size
+    assert size // 2 < _counted_characters() - before <= 64 * size
     assert found[:3] == [(5, 7), (6, 7), (9, 10)]
 
 
 @pytest.mark.parametrize("size", SIZES)
+# A list of texts is matched in a slice of the text, which counts nothing.
+@pytest.mark.parametrize(("pattern", "least"), [("user|ok", 0), ("[0-9]+", 1)])
 def test_a_match_at_each_index_counts_the_text_a_fixed_number_of_times(
-    size: int,
+    pattern: str, least: int, size: int
 ) -> None:
     text = text_of(size)
-    mine, theirs = (module.compile("user|ok") for module in (grippo_re, re))
+    mine, theirs = (module.compile(pattern) for module in (grippo_re, re))
     before = _counted_characters()
     found = [at for at in range(size) if mine.match(text, at)]
-    assert _counted_characters() - before <= 64 * size
+    assert least * size // 2 <= _counted_characters() - before <= 64 * size
     assert found == [at for at in range(size) if theirs.match(text, at)]
 
 
@@ -101,16 +103,16 @@ def test_two_texts_read_in_turn_each_keep_their_place() -> None:
             if found := OURS.search(text, places[i]):
                 spans[i].append(found.span())
                 places[i] = found.end()
-    assert _counted_characters() - before <= 64 * 40_000
+    assert 20_000 < _counted_characters() - before <= 64 * 40_000
     assert spans == [expected(WORD, text)[:3_000] for text in texts]
 
 
-def test_a_place_asked_for_again_counts_nothing() -> None:
+def test_a_place_asked_for_again_counts_the_match_alone() -> None:
     text = text_of(4_000)
     first = OURS.search(text, 1_500, 2_500)
     before = _counted_characters()
     assert OURS.search(text, 1_500, 2_500).span() == first.span()
-    assert _counted_characters() == before
+    assert _counted_characters() - before == first.end() - 1_500
 
 
 def test_any_order_of_places_agrees_with_re() -> None:

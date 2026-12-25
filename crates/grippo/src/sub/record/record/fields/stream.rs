@@ -36,7 +36,6 @@ use crate::sub::core::path::same_bytes;
 use crate::sub::core::siblings::{Names, Wide, bit};
 use crate::sub::kernel::kernel::json::{quote_key, quote_utf8};
 use crate::sub::kernel::kernel::quoted::text;
-use crate::sub::parser::parse::fields::within;
 use crate::sub::record::number::{Number, NumberReading};
 use crate::sub::record::parse::{Fields, Hint};
 use crate::sub::record::record::name_lists::{Known, NameList};
@@ -280,15 +279,11 @@ impl<'f> Stream<'f> {
         for (i, &end) in list.ends.iter().enumerate() {
             let name = list.names.as_bytes().get(start..end).ok_or(Why::Name)?;
             start = end;
-            while let Some((at, repeated, under)) = next
-                && at <= i
+            while let Some((at, repeated)) = next
+                && at == i
             {
                 next = repeats.next();
-                if (under && at == i)
-                    || fields.name_at(i).is_some_and(|name| within(name, repeated))
-                {
-                    self.repeat(repeated, i == 0, out)?;
-                }
+                self.repeat(repeated, i == 0, out)?;
             }
             self.field(fields, i, name, reading, out)?;
             self.prev = name;

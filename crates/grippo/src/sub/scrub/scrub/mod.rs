@@ -8,11 +8,10 @@
 
 //! Secret detection and redaction with gitleaks' rules and gitleaks' answers.
 //!
-//! Each rule's keywords go into one overlapping signature set over the
-//! lower-cased text, so text that names no keyword runs no regex. A table of
-//! the keywords' first three bytes rules most clean text out before the set
-//! runs. A rule's
-//! regex runs ASCII-only, as RE2 does. Its secret is the configured capture
+//! Each rule's keywords go into one overlapping signature set, which reads
+//! ASCII text in either case and any other lower-cased, so text that names no
+//! keyword runs no regex. A search for the first keyword rules most clean text
+//! out before the set runs. A rule's regex runs ASCII-only, as RE2 does. Its secret is the configured capture
 //! group, else the first non-empty one, else the whole match. A secret at or
 //! under the rule's entropy is dropped, and so is one an allowlist matches.
 
@@ -609,6 +608,8 @@ pub struct ScrubScratch {
     opened: Vec<walk::Opened<'static>>,
     /// A raw JSON record's values, empty between calls.
     events: Vec<walk::Event<'static, &'static str>>,
+    /// The values of JSON a string holds, empty between calls.
+    held: Vec<walk::Event<'static, &'static str>>,
     /// A `serde_json::Value`'s values, empty between calls.
     #[cfg(feature = "scrub-json")]
     value_events: Vec<walk::Event<'static, (usize, &'static serde_json::Value)>>,
@@ -682,6 +683,7 @@ impl ScrubScratch {
             context: Vec::new(),
             opened: Vec::new(),
             events: Vec::new(),
+            held: Vec::new(),
             #[cfg(feature = "scrub-json")]
             value_events: Vec::new(),
             #[cfg(feature = "scrub-json")]
@@ -715,6 +717,7 @@ impl ScrubScratch {
         lease::trim(&mut self.context);
         lease::trim(&mut self.opened);
         lease::trim(&mut self.events);
+        lease::trim(&mut self.held);
         #[cfg(feature = "scrub-json")]
         lease::trim(&mut self.value_events);
         #[cfg(feature = "scrub-json")]
@@ -1026,6 +1029,27 @@ struct KeyMemo {
     words: String,
     /// A nested path's keys joined by `_`, reused for its words.
     joined: String,
+}
+
+/// The most bytes of keys, each with the `_` joining it to the next, that
+/// name a value past its own and its parent. Every value below a key reads it,
+/// so a longer path would cost its length at each.
+const PATH_LIMIT: usize = 512;
+
+/// The last two keys of `path`, and those above them back to the one that
+/// reaches [`PATH_LIMIT`].
+#[inline]
+fn near<'p, 'k>(path: &'p [&'k str]) -> &'p [&'k str] {
+    let Some((above, _)) = path.split_last_chunk::<2>() else {
+        return path;
+    };
+    let mut left = PATH_LIMIT;
+    let far = above.iter().rposition(|key| {
+        let full = left == 0;
+        left = left.saturating_sub(key.len() + 1);
+        full
+    });
+    &path[far.map_or(0, |i| i + 1)..]
 }
 
 /// `path`'s keys joined by `_`, into `out`.
@@ -1423,7 +1447,7 @@ impl Scrubber {
         report: &mut Report,
     ) -> Option<Vec<u8>> {
         let read = self.credential_above(path, scratch).unwrap_or(path);
-        self.scrub_field_as(path, (read, path), value, unit, scratch, report)
+        self.scrub_field_as(path, (near(read), near(path)), value, unit, scratch, report)
     }
 
     /// The path of the first key above `path`'s last that names a credential,
@@ -1724,7 +1748,8 @@ impl Scrubber {
         report: &mut Report,
     ) -> Option<Vec<u8>> {
         let (field, excepted) = self.credential_field(path, value, report);
-        field.or_else(|| self.past_field((path, keys), value, excepted, unit, scratch, report))
+        let read = near(path);
+        field.or_else(|| self.past_field((read, keys), value, excepted, unit, scratch, report))
     }
 
     /// Scrub one argument of a command line, `flag` the argument before it.
@@ -2040,9 +2065,8 @@ impl Scrubber {
         // left alone go back at the end.
         let source = text;
         let (open, hits) = (&mut scratch.spellings.open, &mut scratch.hits);
-        let by = &self.credentials;
         let shadow = (scratch.coded)
-            .then(|| field::blanked(text, open, by, |rest| self.starts_token(rest, hits)))
+            .then(|| field::blanked(text, open, |rest| self.starts_token(rest, hits)))
             .flatten();
         let (shadow, codes) = shadow.unzip();
         let text = shadow.as_deref().unwrap_or(text);
@@ -2087,7 +2111,7 @@ impl Scrubber {
         let word = &text[..text.iter().position(ends).unwrap_or(text.len())];
         c.keywords.for_each_match(word, hits, |m| {
             let rule = c.keyed.get(m.index).filter(|_| m.at == 0);
-            starts |= rule.is_some_and(|&rule| c.rules[rule].starts(word, text));
+            starts |= rule.is_some_and(|&rule| c.rules[rule].starts(word));
         });
         // A bounded read, so a text full of codes stays linear.
         let head = &text[..text.len().min(80)];
@@ -3164,6 +3188,10 @@ impl Scrubber {
         let located = ascii && !matches!(pick, Pick::Only(_));
         scratch.spellings.open.restart();
         for &i in &scratch.run {
+            // A command rule reads `text`, where `read` has other blanks.
+            if !ascii {
+                scratch.spellings.open.restart();
+            }
             let hits = (located && c.rules[i].reads_hits()).then(|| {
                 let gate = &scratch.gate_hits;
                 let from = gate.partition_point(|h| h.0 < i);
@@ -3569,6 +3597,8 @@ enum Role {
     Kind,
     /// It names the sibling its key starts with, as `cs1Label` names `cs1`.
     Label,
+    /// It holds the text of the XML element its object is, as `#text` does.
+    Text,
     /// None of them.
     Other,
 }
@@ -3577,7 +3607,7 @@ enum Role {
 /// after a separator or a capital, as cloud tags, container env lists, header
 /// lists and `ParameterKey` write them.
 fn role_of(key: &str) -> Role {
-    use Role::{Kind, Label, Name, Other, Value};
+    use Role::{Kind, Label, Name, Other, Text, Value};
     let b = key.as_bytes();
     let words: &[(&str, Role)] = match b.last().map(u8::to_ascii_lowercase) {
         Some(b'e') => &[
@@ -3595,7 +3625,7 @@ fn role_of(key: &str) -> Role {
         ],
         Some(b'r') => &[("header", Name)],
         Some(b'l') => &[("val", Value), ("label", Label)],
-        Some(b't') => &[("object", Kind)],
+        Some(b't') => &[("object", Kind), ("#text", Text)],
         Some(b's') => &[("values", Value), ("class", Kind)],
         _ => return Other,
     };
@@ -3636,12 +3666,15 @@ fn names_header(key: &str) -> bool {
 }
 
 /// Whether `key` holds `headers`, either case, as a whole word, as
-/// `headers_in`, `requestHeaders` and `HTTPHeaders` do.
+/// `headers_in`, `requestHeaders` and `HTTPHeaders` do. A letter past ASCII
+/// is none of the word's.
 fn holds_headers(key: &str) -> bool {
     let is = |w: &[u8]| w[0] | 0x20 == b'h' && w.eq_ignore_ascii_case(b"headers");
     // Few keys hold the letters, and splitting one into words costs more than looking.
     key.as_bytes().windows(7).any(is)
-        && crate::sub::text::names::name_words(key).any(|word| is(word.as_bytes()))
+        && crate::sub::text::names::name_words(key)
+            .flat_map(|word| word.split(|c: char| !c.is_ascii()))
+            .any(|word| word.eq_ignore_ascii_case("headers"))
 }
 
 /// `r` widened so it neither starts nor ends inside a UTF-8 character, and

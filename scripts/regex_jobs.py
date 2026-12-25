@@ -35,12 +35,17 @@ The verdicts in docs/data/regex-jobs-verdicts.tsv record what each drawn pattern
 does. A job's precision is the share of its drawn patterns that do the job, over
 the three languages together, so each language's rows repeat it. The `unnamed` rows are drawn from the patterns no rule named. A job's `missed` count
 is how many of those do it, out of `unnamed_total` unnamed patterns a language.
+
+A name a Python file imports counts as used, so `from uuid import UUID` for a
+type hint alone counts as reading a UUID. The Python running this parses those
+files, 3.14.4 for the committed table, and one it can't parse adds nothing.
 """
 
 import argparse
 import ast
 import csv
 import hashlib
+import http.client
 import io
 import json
 import math
@@ -83,7 +88,7 @@ DRAW_UNNAMED = 200
 # The precision a job needs before its share is reported.
 BAR = 0.80
 # Raise when extraction changes, so cached results are read again.
-EXTRACT = 2
+EXTRACT = 3
 
 PYPI_LIST = "https://hugovk.dev/top-pypi-packages/top-pypi-packages.min.json"
 NPM_LIST_VERSION = "1.14.0"
@@ -105,7 +110,7 @@ def get(url: str, cap: int = ARCHIVE_CAP) -> bytes:
 
     Raises:
         ValueError: If the body is over `cap` or the address is not https.
-        urllib.error.URLError: If the server cannot be read after three tries.
+        urllib.error.URLError: If the server refuses, or can't be read after three tries.
     """
     if not url.startswith("https://"):
         raise ValueError(f"not an https address: {url}")
@@ -114,18 +119,21 @@ def get(url: str, cap: int = ARCHIVE_CAP) -> bytes:
     while True:
         try:
             with urllib.request.urlopen(request, timeout=60) as reply:
-                if int(reply.headers.get("Content-Length") or 0) > cap:
+                length = int(reply.headers.get("Content-Length") or 0)
+                if length > cap:
                     raise ValueError(f"over the {cap} byte cap")
                 body = reply.read(cap + 1)
             if len(body) > cap:
                 raise ValueError(f"over the {cap} byte cap")
+            if len(body) < length:
+                raise ConnectionError(f"{len(body)} of {length} bytes came")
             return body
         except urllib.error.HTTPError as error:
             if attempt == 2 or (error.code != 429 and error.code < 500):
                 raise
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
+        except (OSError, http.client.HTTPException) as error:
             if attempt == 2:
-                raise
+                raise urllib.error.URLError(str(error)) from error
         attempt += 1
         time.sleep(5 * attempt)
 
@@ -351,8 +359,8 @@ def members(body: bytes) -> Iterator[tuple[str, int, Callable[[], bytes]]]:
                 yield info.name, info.size, lambda i=info: archive.extractfile(i).read()
 
 
-def sources(body: bytes, lang: str, wheel: bool) -> Iterator[bytes]:
-    """Yield the text of each source file the rules keep."""
+def sources(body: bytes, lang: str, wheel: bool) -> Iterator[tuple[str, bytes]]:
+    """Yield the path and text of each source file the rules keep."""
     unpacked = 0
     for path, size, read in members(body):
         # A tarball has one top directory holding the package, a wheel does not.
@@ -366,7 +374,7 @@ def sources(body: bytes, lang: str, wheel: bool) -> Iterator[bytes]:
             return
         data = read()
         if not generated(data, lang):
-            yield data
+            yield inner, data
 
 
 # Rust -----------------------------------------------------------------------
@@ -382,11 +390,16 @@ HOLE = "\x00(\\d+)\x00"
 RUST_CALL = re.compile(
     r"(?:\bRegex(?P<set>Set|SetBuilder|Builder)?\s*::\s*new|"
     r"\b(?:lazy_)?regex(?:_is_match|_captures|_captures_iter|_find|_if|_replace|"
-    r"_replace_all|_switch)?\s*!|#\[regex)"
+    r"_replace_all)?\s*!|#\[regex)"
     r"\s*[(\[{]\s*(?:&\s*)?(?:\[\s*)?"
     r"(?P<args>(?:\x00\d+\x00\s*,?\s*)+|[^\s\]\)])"
 )
-RUST_TEST = re.compile(r"#\[cfg\(test\)\]\s*(?:pub\s+)?mod\s+\w+\s*\{")
+RUST_SWITCH = re.compile(r"\bregex_switch\s*!\s*[(\[{]")
+RUST_ARM = re.compile(r"[(\[{]|(?P<close>[)\]}])|\x00(?P<arm>\d+)\x00\w*\s*=>")
+RUST_TEST = re.compile(
+    r"#\[cfg\((?:test|all\(\s*test\b[^\]]*)\)\]\s*(?:#\[[^\]]*\]\s*)*"
+    r"(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+\w+\s*\{"
+)
 RUST_PATH = re.compile(r"\b[A-Za-z_]\w*(?:::[A-Za-z_]\w*)+|\bparse::<\s*[\w:]+")
 RUST_USE = re.compile(r"\buse\s+([^;]{1,400});")
 ESCAPES = re.compile(r"\\(\r?\n\s*|.)", re.DOTALL)
@@ -421,14 +434,30 @@ def rust_uses(code: str) -> set[str]:
     """Return the paths a file names, `use` groups spelt out one by one."""
     found = {re.sub(r"\s|<", "", m) for m in RUST_PATH.findall(code)}
     for tree in RUST_USE.findall(code):
-        head, brace, rest = tree.partition("{")
-        head = re.sub(r"\s", "", head)
-        if brace:
-            found |= {
-                head + part.split()[0]
-                for part in rest.rstrip("} \n").split(",")
-                if part.split()
-            }
+        heads = [""]
+        for name, mark in re.findall(r"([^{},]*)([{},]|$)", tree):
+            path = heads[-1] + re.sub(r"\s+as\s.*|\s", "", name, flags=re.DOTALL)
+            if mark == "{":
+                heads.append(path)
+            elif len(heads) > 1:
+                found.add(path)
+            if mark == "}" and len(heads) > 1:
+                heads.pop()
+    return found
+
+
+def switch_arms(code: str) -> list[int]:
+    """Return the literal each arm of a `regex_switch!` tests, by its number."""
+    found = []
+    for call in RUST_SWITCH.finditer(code):
+        depth = 1
+        for token in RUST_ARM.finditer(code, call.end()):
+            if token["arm"]:
+                found += [int(token["arm"])] if depth == 1 else []
+            else:
+                depth += -1 if token["close"] else 1
+            if not depth:
+                break
     return found
 
 
@@ -446,7 +475,7 @@ def rust_read(text: str) -> tuple[list[str], set[str], int]:
         return f"\x00{len(literals) - 1}\x00"
 
     code = drop_tests(RUST_SKIP.sub(blank, text.replace("\x00", "")))
-    patterns, built = [], 0
+    patterns, built = [literals[i] for i in switch_arms(code)], 0
     for call in RUST_CALL.finditer(code):
         holes = re.findall(HOLE, call["args"])
         built += not holes
@@ -463,6 +492,14 @@ RE_CALLS = frozenset(
     "compile match search fullmatch sub subn split findall finditer".split()
 )
 PY_MODULES = frozenset(("re", "regex", "re2"))
+PY_VERBOSE = frozenset(f"{m}.{f}" for m in PY_MODULES for f in ("X", "VERBOSE"))
+# A string that isn't raw holds these where the regex means their escapes.
+PY_BLANKS = str.maketrans({"\n": r"\n", "\r": r"\r", "\t": r"\t"})
+
+
+def is_name(node: ast.AST) -> bool:
+    """Say whether a node reads a name or an attribute."""
+    return isinstance(node, ast.Attribute | ast.Name)
 
 
 def dotted(node: ast.expr, names: dict[str, str]) -> str:
@@ -477,7 +514,7 @@ def dotted(node: ast.expr, names: dict[str, str]) -> str:
 
 
 # Each line that binds a name, and the string it binds or None for anything else.
-type Consts = dict[str, list[tuple[int, str | None]]]
+type Consts = dict[str, list[tuple[float, str | None]]]
 
 
 def bound(name: str, line: int, consts: Consts) -> str | None:
@@ -524,16 +561,22 @@ def python_names(tree: ast.Module) -> tuple[dict[str, str], set[str], Consts]:
                 for alias in node.names:
                     names[alias.asname or alias.name] = f"{module}.{alias.name}"
                     uses.add(f"{module}.{alias.name}")
-    assigned = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Assign)
-        and len(node.targets) == 1
-        and isinstance(node.targets[0], ast.Name)
-    ]
-    for node in sorted(assigned, key=lambda found: found.lineno):
-        value = (node.lineno, literal(node.value, consts))
-        consts.setdefault(node.targets[0].id, []).append(value)
+    held: list[tuple[float, str, ast.expr | None]] = []
+    for node in ast.walk(tree):
+        match node:
+            case (
+                ast.Assign(targets=[ast.Name(id=name)], value=value)
+                | ast.AnnAssign(target=ast.Name(id=name), value=ast.expr() as value)
+            ):
+                held.append((node.lineno, name, value))
+            case ast.AugAssign(target=ast.Name(id=name)):
+                held.append((node.lineno, name, None))
+            case ast.arg(arg=name):
+                # A lambda reads its parameter on the line that names it.
+                held.append((node.lineno - 0.5, name, None))
+    for line, name, value in sorted(held, key=lambda found: found[0]):
+        spelt = None if value is None else literal(value, consts)
+        consts.setdefault(name, []).append((line, spelt))
     return names, uses, consts
 
 
@@ -561,8 +604,11 @@ def python_read(text: str) -> tuple[list[str], set[str], int]:
         spelt = literal(argument, consts)
         if spelt is None:
             built += 1
-        else:
-            patterns.append(spelt)
+            continue
+        given = [*node.args[1:], *(k.value for k in node.keywords)]
+        flags = {dotted(n, names) for g in given for n in ast.walk(g) if is_name(n)}
+        verbose = flags & PY_VERBOSE or re.match(r"\(\?[a-zA-Z]*x", spelt)
+        patterns.append(spelt if verbose else spelt.translate(PY_BLANKS))
     return patterns, uses, built
 
 
@@ -595,8 +641,9 @@ JS_CALL = re.compile(
 class JsScanner:
     """One pass over a JavaScript file, telling regex literals from division."""
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, jsx: bool = False) -> None:
         self.text = text
+        self.jsx = jsx
         self.patterns: list[str] = []
         self.uses: set[str] = set()
         self.built = 0
@@ -658,7 +705,8 @@ class JsScanner:
         elif token == "}" and self._stack and self._stack.pop() == "`":
             return self._template(at + 1)
         elif token == "/" and JS_OPENS.search(self._tail):
-            if regex := JS_REGEX.match(text, at):
+            regex = JS_REGEX.match(text, at)
+            if regex and not (self.jsx and regex[1].startswith(">")):
                 self.patterns.append(regex[1])
                 self._keep("R")
                 return regex.end()
@@ -678,9 +726,12 @@ class JsScanner:
         return self.patterns, self.uses, self.built
 
 
-def js_read(text: str) -> tuple[list[str], set[str], int]:
-    """Return a JavaScript file's regex literals, modules used and built count."""
-    return JsScanner(text).scan()
+def js_read(text: str, jsx: bool = False) -> tuple[list[str], set[str], int]:
+    """Return a JavaScript file's regex literals, modules used and built count.
+
+    In a `jsx` file `/>` closes a tag.
+    """
+    return JsScanner(text, jsx).scan()
 
 
 READERS = {"rust": rust_read, "python": python_read, "javascript": js_read}
@@ -709,9 +760,11 @@ def extract(body: bytes, lang: str, wheel: bool) -> dict:
     patterns: dict[str, None] = {}
     uses: set[str] = set()
     built = files = 0
-    for data in sources(body, lang, wheel):
+    for path, data in sources(body, lang, wheel):
         files += 1
-        found, used, unread = READERS[lang](data.decode("utf-8", errors="replace"))
+        jsx = [True] if path.lower().endswith((".jsx", ".tsx")) else []
+        code = data.decode("utf-8", errors="replace")
+        found, used, unread = READERS[lang](code, *jsx)
         patterns |= dict.fromkeys(p[:PATTERN_CAP] for p in found if p)
         uses |= used
         built += unread
@@ -740,8 +793,10 @@ def read_package(job: tuple[Package, Path]) -> dict:
             body = get(archive_url(package))
             result = extract(body, package.lang, package.file.endswith(".whl"))
         except urllib.error.URLError as error:
-            # A server fault may pass, so it is not cached.
-            return {"status": f"not fetched: {error}"}
+            # Only a file that is gone stays gone, so no other fault is cached.
+            if getattr(error, "code", 0) not in (404, 410):
+                return {"status": f"not fetched: {error}"}
+            result = {"status": f"not read: {error}"}
         except (
             ValueError,
             OSError,
@@ -1303,12 +1358,25 @@ def judged(projects: Sequence[Project]) -> tuple[dict, list]:
 
 
 def verdicts() -> dict[tuple[str, str, str], str]:
-    """Return the committed verdicts by (set, lang, pattern)."""
+    """Return the committed verdicts by (set, lang, pattern).
+
+    Raises:
+        ValueError: A job's verdict isn't `y` or `n`, or an unnamed pattern's isn't
+            `none` or names from `JOBS` with `;` between them.
+    """
     if not VERDICTS.is_file():
         return {}
-    return {
-        (r["set"], r["lang"], r["pattern"]): r["verdict"] for r in read_tsv(VERDICTS)
-    }
+    held = {}
+    for row in read_tsv(VERDICTS):
+        name, verdict = row["set"], row["verdict"]
+        if name == "unnamed":
+            known = verdict == "none" or set(verdict.split(";")) <= set(JOBS)
+        else:
+            known = name in JOBS and verdict in ("y", "n")
+        if not known:
+            raise ValueError(f"{name}: {row['pattern']!r} has the verdict {verdict!r}")
+        held[name, row["lang"], row["pattern"]] = verdict
+    return held
 
 
 @dataclass(frozen=True, slots=True)
@@ -1485,6 +1553,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     failed = Counter(h["status"][:60] for h in held if h["status"] != "read")
     for status, count in failed.most_common(8):
         print(f"{count} packages: {status}", file=sys.stderr)
+    if unfetched := sum(h["status"].startswith("not fetched") for h in held):
+        sys.exit(f"{unfetched} packages weren't fetched, so run it again for the table")
 
     drawn, unnamed = judged(projects)
     answers = verdicts()

@@ -20,8 +20,7 @@ A `TimeFormat` says how to read the text:
 | `HttpDate` | grok's `HTTPDATE` |
 | `Syslog` | grok's `SYSLOGTIMESTAMP` |
 | `Rfc2822` | The date form mail and HTTP headers write |
-| `Epoch(unit)` | A count in a unit from seconds to nanoseconds |
-| `FileTime`, `DotNetTicks` | Windows and .NET tick counts |
+| `Epoch(unit)` | A count in a unit from seconds to nanoseconds, or a Windows, .NET or other epoch's, such as `Epoch(EpochUnit::FileTime)` |
 | `MsJsonDate` | `/Date(ms)/`, as .NET writes a JSON date |
 | `Tai64n` | A TAI64N label |
 | `Strptime(format)` | A strptime format in jiff's dialect |

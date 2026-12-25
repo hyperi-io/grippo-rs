@@ -383,7 +383,7 @@ struct Writer<'t> {
 }
 
 /// Whether an XML name can start as `key` does.
-fn named(key: &str) -> bool {
+pub(super) fn named(key: &str) -> bool {
     let first = key.as_bytes().first();
     first.is_some_and(|&b| b.is_ascii_alphabetic() || matches!(b, b'_' | b':') || !b.is_ascii())
 }

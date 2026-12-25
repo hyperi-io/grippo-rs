@@ -2,6 +2,7 @@
 
 import argparse
 import subprocess
+import sys
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from pathlib import Path
@@ -102,10 +103,15 @@ def flat(ratio: float) -> how_fast.Reading:
 
 
 def raced(
-    grippo: str, alt: str, instructions: float, time: float, counted: bool = True
+    grippo: str,
+    alt: str,
+    instructions: float,
+    time: float,
+    counted: bool = True,
+    job: str = "Read CSV",
 ) -> how_fast.Row:
-    """A row of the CSV job against csv, its ratios as given."""
-    pair = how_fast.Pair("Read CSV", "csv 1.4.0", grippo, alt, how_fast.Equal.ASSERTED)
+    """A row of a job against csv, its ratios as given."""
+    pair = how_fast.Pair(job, "csv 1.4.0", grippo, alt, how_fast.Equal.ASSERTED)
     readings = flat(instructions), flat(time)
     return how_fast.Row(pair, *readings, counted, "setup assert over 3000 lines", n=500)
 
@@ -122,12 +128,13 @@ def test_a_repeat_with_no_count_is_no_reading(count: float) -> None:
         how_fast.Reading.of([10.0, count], [30.0, 20.0])
 
 
-def test_a_figure_takes_the_fastest_rival_a_case() -> None:
+def test_a_figure_takes_the_fastest_rival_a_case_of_a_job() -> None:
     rows = [
         raced("a", "slow", 9.0, 9.0),
         raced("a", "fast", 2.0, 3.0),
         raced("b", "slow", 5.0, 1.5),
         raced("c", "slow", 4.0, 7.0),
+        raced("c", "other", 6.0, 8.0, job="Read TOML"),
     ]
 
     got = how_fast.Figure.of("Read CSV", "the csv crate", rows)
@@ -136,6 +143,7 @@ def test_a_figure_takes_the_fastest_rival_a_case() -> None:
         how_fast.Case(1.5, 5.0, "b vs slow", 3000),
         how_fast.Case(3.0, 2.0, "a vs fast", 3000),
         how_fast.Case(7.0, 4.0, "c vs slow", 3000),
+        how_fast.Case(8.0, 6.0, "c vs other", 3000),
     )
 
 
@@ -337,21 +345,49 @@ def test_msgpack_marker_pairs_read_the_split_each_arms() -> None:
     assert ("split-reuse", "marker") not in pairs
 
 
-def test_a_group_whose_example_fails_its_setup_is_left_out_not_fatal(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def ran(monkeypatch: pytest.MonkeyPatch, built: dict[str, Path], *argv: str) -> None:
+    """Run the command over executables that can't list their arms."""
+
     def refuse(exe: Path, mode: str) -> list[str]:
         raise subprocess.CalledProcessError(101, [str(exe), "list"])
 
     monkeypatch.setattr(how_fast.bench_optimised, "arms", refuse)
-    pair = how_fast.Pair(
-        "Read CSV", "csv 1.4.0", "grippo", "csv", how_fast.Equal.ASSERTED
-    )
-    group = how_fast.Group("instr_demo", "example", 3, (pair,))
+    monkeypatch.setattr(how_fast, "build", lambda groups: (built, []))
+    monkeypatch.setattr(sys, "argv", ["how_fast.py", "--revision", "r", *argv])
+    how_fast.main()
 
-    got = how_fast.run_group(group, Path("demo"), argparse.Namespace())
 
-    assert [(r.counted, r.note) for r in got] == [(False, "instr_demo list exited 101")]
+@pytest.mark.parametrize("target", ["instr_time", "instr_csv"])
+def test_a_target_that_cannot_list_its_arms_fails_the_run(
+    target: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit, match="^1 targets and"):
+        ran(monkeypatch, {target: Path("demo")}, "--dry", "--only", target)
+
+    assert f"failed: {target} list exited 101" in capsys.readouterr().out
+
+
+def test_a_target_nobody_has_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        ran(monkeypatch, {}, "--only", "instr_csv,instr_cvs")
+
+    assert stopped.value.code == 2
+
+
+def test_a_build_leaves_no_executable_of_the_one_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exe, exes = tmp_path / "exe", tmp_path / "exes"
+    exe.write_text("new", encoding="utf-8")
+    exes.mkdir()
+    for name in ("instr_csv", "instr_time"):
+        (exes / name).write_text("old", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as stopped:
+        ran(monkeypatch, {"instr_csv": exe}, "--build", str(exes))
+
+    assert stopped.value.code is None
+    assert [each.read_text(encoding="utf-8") for each in exes.iterdir()] == ["new"]
 
 
 def figure(job: str, alternative: str, *ratios: float) -> how_fast.Figure:
@@ -500,6 +536,31 @@ def test_the_chart_rows_and_labels_follow_the_table_order() -> None:
     assert len(ys) == len(shown)
 
 
+@pytest.mark.parametrize(
+    ("ratios", "ends", "count"),
+    [
+        ((0.8, 4.0), (0.5, 5.0), 4),
+        ((3.5, 1525.0), (1.0, 2000.0), 11),
+        ((1.0,), (1.0, 2.0), 2),
+        ((0.3, 0.5), (0.2, 1.0), 3),
+    ],
+)
+def test_the_axis_holds_1x_and_every_case(
+    ratios: tuple[float, ...], ends: tuple[float, float], count: int
+) -> None:
+    ticks = how_fast.axis_ticks(ratios)
+
+    assert (ticks[0], ticks[-1]) == ends
+    assert len(ticks) == count
+
+
+def test_the_longest_label_fits_its_column() -> None:
+    longest = max(len(how_fast.chart_text(row[0])) for row in how_fast.README_ROWS)
+
+    # Arial's mean character is just under 6 px wide at 13 px.
+    assert 6 * longest <= how_fast.LABEL_WIDTH - 14
+
+
 def test_a_row_draws_its_range_and_its_middle_case() -> None:
     svg = how_fast.chart_svg(
         [figure("Split a stream", "a marker walk", 0.7, 0.8, 4)],
@@ -507,15 +568,16 @@ def test_a_row_draws_its_range_and_its_middle_case() -> None:
     )
     root = drawn(svg)
 
+    ticks = how_fast.axis_ticks((0.7, 4))
+    low, middle, high = (how_fast.axis_x(ratio, ticks) for ratio in (0.7, 0.8, 4))
     dot = next(root.iter("{http://www.w3.org/2000/svg}circle"))
-    assert float(dot.get("cx", "0")) == pytest.approx(how_fast.axis_x(0.8), abs=0.05)
+    assert float(dot.get("cx", "0")) == pytest.approx(middle, abs=0.05)
     span = [
         (float(line.get("x1", "0")), float(line.get("x2", "0")))
         for line in root.iter("{http://www.w3.org/2000/svg}line")
         if line.get("stroke-width") == "2"
     ]
-    ends = how_fast.axis_x(0.7), how_fast.axis_x(4)
-    assert span == [pytest.approx(ends, abs=0.05)]
+    assert span == [pytest.approx((low, high), abs=0.05)]
     assert texts(root, "600") == ["0.8x"]
 
 

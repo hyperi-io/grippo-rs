@@ -293,6 +293,14 @@ fn java_parts_read_as_the_jdk_does() {
         ),
         // Decoded once on the URI reading, never on the URL reading.
         (
+            "/a%20b?q=%7B1%7D",
+            Some(Want {
+                query: Some("q={1}"),
+                ..path("/a b")
+            }),
+        ),
+        ("/a b", None),
+        (
             "http://h/p?Extra=%255b%2522x%2522%255d",
             Some(Want {
                 scheme: Some("http"),

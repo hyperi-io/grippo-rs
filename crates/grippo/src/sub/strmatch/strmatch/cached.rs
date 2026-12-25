@@ -723,6 +723,27 @@ mod tests {
             }
         }
         assert!(read >= 25, "{read} matchers");
+        // Where each empty match stands after a broken byte, in Rust and in a dialect that reads characters.
+        for (hay, rust, java) in [
+            (&b"a1,\xff"[..], &[0, 3, 4][..], &[0, 2, 3, 4][..]),
+            (b"\xe2\x82", &[0, 1, 2], &[0, 2]),
+            (b"\xff\xc3\xa9", &[0, 1, 2, 3], &[0, 1, 3]),
+        ] {
+            for (dialect, want) in [(Dialect::Rust, rust), (Dialect::Java, java)] {
+                let m = StrMatcher::builder()
+                    .dialect(dialect)
+                    .build(r"\d*")
+                    .unwrap();
+                let empty = |m: &Match| m.start == m.end;
+                let found: Vec<_> = m.find_iter(hay).filter(empty).map(|m| m.start).collect();
+                let whole = |c: crate::sub::strmatch::strmatch::Captures| c.get(0);
+                let groups = m.captures_iter(hay).filter_map(whole).filter(empty);
+                assert_eq!(found, want, "{dialect:?} on {}", hay.escape_ascii());
+                assert!(groups.map(|m| m.start).eq(found), "{dialect:?} groups");
+                let within = m.find_within(hay, hay.len(), hay.len());
+                assert_eq!(within.map(|m| m.start), Some(hay.len()));
+            }
+        }
         let m = StrMatcher::builder()
             .dialect(Dialect::Java)
             .build(r"\d*")

@@ -96,13 +96,20 @@ fn masked(s: &Scrubber, text: &str) -> String {
 
 /// Each text of `rows` masks to the text beside it. Every row that fails is shown.
 fn check(s: &Scrubber, rows: &[(&str, &str)]) {
-    let wrong: Vec<String> = rows
-        .iter()
-        .filter_map(|&(text, want)| {
-            let got = masked(s, text);
-            (got != want).then(|| format!("{text}\n  got  {got}\n  want {want}"))
-        })
-        .collect();
+    let token = crate::regex::Regex::new(r"\[[A-Z_]+_REDACTED\]").unwrap();
+    let mut wrong = Vec::new();
+    for &(text, want) in rows {
+        let once = scrubbed(s, text);
+        let shown = token.replace_all(&once, "[M]").into_owned();
+        for (way, got) in [("finds", masked(s, text)), ("scrubs", shown)] {
+            if got != want {
+                wrong.push(format!("{text}\n  {way}  {got}\n  want {want}"));
+            }
+        }
+        if scrubbed(s, &once) != once {
+            wrong.push(format!("{once}\n  scrubbed twice"));
+        }
+    }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
@@ -215,10 +222,6 @@ fn net_use_masks_the_password_after_its_share_or_user() {
             (
                 r#"{"c":"net use x: \\\\srv\\share \"p4 ss\"","k":"hello"}"#,
                 r#"{"c":"net use x: \\\\srv\\share [M]","k":"hello"}"#,
-            ),
-            (
-                r#"{"c":"net use /user:bob \\newSecret\nnext echo"}"#,
-                r#"{"c":"net use /user:bob \\newSecret\nnext echo"}"#,
             ),
             (
                 r#"{"c":"net use x: \\\\srv\\share p4ss\nnext","k":"hello"}"#,
@@ -432,8 +435,8 @@ fn net_user_masks_the_password_after_the_name() {
             ("net user bob S3cret<in.txt", "net user bob [M]<in.txt"),
             ("net user bob S3^&cret^^&dir", "net user bob [M]&dir"),
             (
-                "cmd /c net user bob S3cret /add & plink.exe -pw hunter2 bob@host",
-                "cmd /c net user bob [M] /add & plink.exe -pw hunter2 bob@host",
+                "cmd /c net user bob S3cret /add & plink.exe -ssh bob@host",
+                "cmd /c net user bob [M] /add & plink.exe -ssh bob@host",
             ),
             (r#"net user bob "S3&cr|et>x<y"&dir"#, "net user bob [M]&dir"),
             (
@@ -567,7 +570,8 @@ fn hostile_commands_scrub_in_linear_time() {
         "-pa ",
         "-p[A_REDACTED] ",
         "sqlcmd -P a ",
-        r#"mysql "mysql -px" -pa "#,
+        // Eight times the units show a rewind that scans the line.
+        &r#"mysql "mysql -px" -pa "#.repeat(8),
         r#""a mysql" "b mysql x" "#,
         r#""a mysql b" -pa "#,
         r#"mysql -p\"a "#,
@@ -577,8 +581,21 @@ fn hostile_commands_scrub_in_linear_time() {
         r#"mysql -p""a"" "#,
         r#"\"mysql -p\"\"a\"\" "#,
         r#"sh -c "mysql -p"a" db" "#,
+        "'a'b ",
+        "'x ",
+        "-pa&'",
+        r#"-pa&"mysql "#,
+        r#"\"a \\"b "#,
+        &"'mysql ".repeat(8),
+        "'a ",
+        "&quot;a ",
+        r#"\\\\\\\\\\\\\\\\" "#,
     ] {
         scrubs_in_linear_time(&clients, |n: usize| format!("mysql {}", unit.repeat(n)));
+        // The next command is far away.
+        scrubs_in_linear_time(&clients, |n: usize| {
+            format!("mysql {}mysql x", unit.repeat(n))
+        });
         scrubs_in_linear_time(&clients, |n: usize| {
             format!("mysql {}{}", " ".repeat(n), unit.repeat(n))
         });
@@ -911,7 +928,6 @@ fn a_flag_names_the_password_a_client_takes() {
             r#"{"m":"{\"k\":\"mysql -p\\\"\\\"hunter2xyz\\\"\\\" db\"}"}"#,
             &[r#"\\\"\\\"hunter2xyz\\\"\\\" db"#],
         ),
-        ("sh -c 'mysql -phunter2xyz' ok", &["hunter2xyz' ok"]),
         // A string open before the command closes at the quote.
         (r#"cmd="mysql -phunter2xyz" other=1"#, &["hunter2xyz"]),
     ]);
@@ -1023,6 +1039,40 @@ fn a_name_in_a_quoted_argument_leaves_the_command_whole() {
             r#"mysql -e "mysql -e 'mysql -pa1xyz' -pb2xyz" -pc3xyz db"#,
             &["a1xyz'", "b2xyz", "c3xyz"],
         ),
+        // The quotes start part-way through the word.
+        ("mysql -u\"my mysql user\" -phunter2xyz", &["hunter2xyz"]),
+        ("mysql -u'my mysql user' -phunter2xyz", &["hunter2xyz"]),
+        (
+            "mysql -u&quot;my mysql user&quot; -phunter2xyz",
+            &["hunter2xyz"],
+        ),
+        (
+            "mysql -e\"mysql -pinner1xyz\" -phunter2xyz db",
+            &["inner1xyz", "hunter2xyz"],
+        ),
+        (
+            "mysql -e'mysql -pinner1xyz; mysql -pinner2xyz' -phunter2xyz db",
+            &["inner1xyz", "inner2xyz", "hunter2xyz"],
+        ),
+        (
+            "mysql -uroot -e\"select 1; select 2\" -phunter2xyz db",
+            &["hunter2xyz"],
+        ),
+        (
+            "mysql -uroot -e'select 1; select 2' -phunter2xyz db",
+            &["hunter2xyz"],
+        ),
+        ("mysql -p'my mysql passw0rd' db", &["'my mysql passw0rd'"]),
+        (
+            "mysql -p&quot;my mysql passw0rd&quot; db",
+            &["&quot;my mysql passw0rd&quot;"],
+        ),
+        (
+            "sqlcmd -P 'my sqlcmd passw0rd' -S h",
+            &["'my sqlcmd passw0rd'"],
+        ),
+        ("sqlcmd -P 'my sqlcmd' -S h", &["'my sqlcmd'"]),
+        ("mysql \"C:\\mysql\" -phunter2xyz", &["hunter2xyz"]),
         (
             r#"mysql -p"my mysql -pa1xyz" -pb2xyz"#,
             &["\"my mysql -pa1xyz\"", "b2xyz"],
@@ -1081,6 +1131,148 @@ fn a_name_in_a_quoted_argument_leaves_the_command_whole() {
             ),
         ],
     );
+}
+
+/// A quote that closes a string around the command opens nothing and is no part of a password, and
+/// one the password holds is.
+#[test]
+fn a_quote_is_the_passwords_or_the_string_around_the_command() {
+    check_clients(&[
+        ("sh -c 'mysql -phunter2xyz' ok", &["hunter2xyz'"]),
+        ("mysql -phunter'2 xyz' db", &["hunter'2 xyz'"]),
+        ("mysql -p' hunter2xyz' db", &["' hunter2xyz'"]),
+        ("sqlcmd -P hunter'2 xyz' -d db", &["hunter'2 xyz'"]),
+        (
+            "sh -c 'mysql -phunter2x'; mariadb --password=' hunter3xyz' db",
+            &["hunter2x'", "' hunter3xyz'"],
+        ),
+        (
+            "sh -c 'mysql -h db -v' && mariadb -h'a|b' -e'h' -phunter2xyz",
+            &["hunter2xyz"],
+        ),
+        (r#"mysql -e "mysql -p"hunter2xyz" db""#, &["\"hunter2xyz\""]),
+        (
+            r#"sqlcmd -Q "sqlcmd -P "hunter2xyz" -d db" -z newpass1"#,
+            &["\"hunter2xyz\"", "newpass1"],
+        ),
+        ("mysql -u O'Brien -phunter2xyz -e 'x y'", &["hunter2xyz"]),
+        ("mysql -e \"select total -paid from x\"", &[]),
+        ("mysql -phunter2^& -pnewpass1", &["hunter2^&", "newpass1"]),
+        (
+            "sqlcmd -P hunter2\\; -z newpass1",
+            &["hunter2\\;", "newpass1"],
+        ),
+        ("mysql -e 'mysql -pa123' ' -pbar123'", &["a123"]),
+        // The close of a string the command started in opens nothing.
+        (
+            "sh -c &quot;mysql -h db&quot; -u 'x' && mysql -h &quot;h&quot; -phunter2xyz",
+            &["hunter2xyz"],
+        ),
+        ("mysql \"db\nmysql x -phunter2xyz", &["hunter2xyz"]),
+        (
+            r#"sqlcmd -z &quot;a;hunter2xyz&quot;|mysql -p"a;hunter3xyz""#,
+            &["\"a;hunter3xyz\"", "&quot;a;hunter2xyz&quot;"],
+        ),
+        (
+            "sqlcmd -d&quot;mysql -u r -phunter2xyz&quot; -Q 'select n -zone from y'",
+            &["hunter2xyz&quot;"],
+        ),
+        ("mysql -phunter=' 2xyz' db", &["hunter=' 2xyz'"]),
+    ]);
+}
+
+/// A path ending in `\`, a quote that never closes, one a password holds and a `$(...)` hide no flag
+/// after them.
+#[test]
+fn an_unclear_quote_hides_no_flag() {
+    check_clients(&[
+        (
+            "sqlcmd -i \"C:\\sql\\\" -U sa -P \"hunter2xyz\"",
+            &["\"hunter2xyz\""],
+        ),
+        (
+            "bcp -S \"\\\\srv\\s\\\" -Phunter2xyz -d \"x y\"",
+            &["hunter2xyz"],
+        ),
+        ("sqlcmd -i 'C:\\sql\\' -P 'hunter2xyz'", &["'hunter2xyz'"]),
+        (
+            "mysql -h \"db -u root -phunter2xyz -e \"show tables\"",
+            &["hunter2xyz"],
+        ),
+        ("mysql -u'db -p'hunter2xyz' db", &["'hunter2xyz'"]),
+        ("mysql -e \"mysql -phunter2\"xyz\" db", &["hunter2\"xyz\""]),
+        ("mysql -phunter' 2xyz' db", &["hunter' 2xyz'"]),
+        (
+            "mysql -phunter&quot; 2xyz&quot; db",
+            &["hunter&quot; 2xyz&quot;"],
+        ),
+        ("mysql -u root -phunter';2xyz", &["hunter';2xyz"]),
+        (
+            "mysql -h $(hostname|cut -d. -f1) -phunter2xyz",
+            &["hunter2xyz"],
+        ),
+        (
+            "mysql -h $(cat /x; id) -phunter2xyz; psql -p5432",
+            &["hunter2xyz"],
+        ),
+        ("sh -c \"bcp -d\"db -Phunter2xyz\"", &["hunter2xyz\""]),
+        ("sh -c 'bcp -d'db -Phunter2xyz'", &["hunter2xyz'"]),
+        ("sh -c 'bcp -d 'a && b' -Phunter2xyz'", &["hunter2xyz'"]),
+        ("mysql -h db \\\n  -phunter2xyz db", &["hunter2xyz"]),
+    ]);
+    // A JSON string's `\t` or `\n` is a blank in its line, as `scrub_text` reads it.
+    let s = Scrubber::new(&client_config()).unwrap();
+    for text in [
+        r#"{"cmd":"mysql\t-phunter2xyz"}"#,
+        r#"{"cmd":"mysql -u root\t-phunter2xyz"}"#,
+        r#"{"cmd":"mysql -u root \\\n -phunter2xyz"}"#,
+    ] {
+        let once = scrubbed(&s, text);
+        assert!(!once.contains("hunter2xyz"), "{once}");
+        assert_eq!(scrubbed(&s, &once), once);
+    }
+    let once = scrubbed(
+        &s,
+        "{\"c\":\u{a0}\"mysql -h db \\n -phunter2xyz\"} token=\"abcdefgh12345678\"x",
+    );
+    assert!(!once.contains("hunter2xyz"), "{once}");
+    let text = r#"{"c":"net use /user:bob \\newSecret\nnext echo"}"#;
+    let want = r#"{"c":"net use /user:bob \\newSecret\n[WINDOWS_NET_USE_PASSWORD_REDACTED] echo"}"#;
+    assert_eq!(scrubbed(&Net::Use.alone(), text), want);
+}
+
+/// A password may start with a `*`, and after a share may look like a drive.
+#[test]
+fn a_star_or_a_drive_may_open_a_password() {
+    check(
+        &Net::User.alone(),
+        &[("net user carol *s3cret", "net user carol [M]")],
+    );
+    check(
+        &Net::Use.alone(),
+        &[(r"net use \\srv\share x:", r"net use \\srv\share [M]")],
+    );
+}
+
+/// 2,000 made commands scrub to the text beside them, which shows no password 0.5.10 masked, and that
+/// scrubs to itself.
+#[test]
+fn a_made_command_scrubs_to_its_row() {
+    let token = crate::regex::Regex::new(r"\[[A-Z_]+_REDACTED\]").unwrap();
+    let s = Scrubber::bundled().unwrap();
+    let rows = include_str!("../../../../../../../tests/fixtures/scrub/made_commands.jsonl");
+    let mut wrong = Vec::new();
+    for row in rows.lines() {
+        let row: serde_json::Value = serde_json::from_str(row).unwrap();
+        let once = scrubbed(&s, row["text"].as_str().unwrap());
+        if token.replace_all(&once, "[M]") != row["want"].as_str().unwrap()
+            || scrubbed(&s, &once) != once
+        {
+            wrong.push(format!("{row}\n  {once}"));
+        }
+    }
+    assert_eq!(rows.lines().count(), 2_000);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// A `;`, `&` or `|` joined to a password ends its command, so the next command's words stay.

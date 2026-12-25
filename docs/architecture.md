@@ -310,6 +310,7 @@ grippo publishes as one crate, `grippo`, with `grippo-macros` beside it for the 
 
 | Module | Holds | Built by |
 | --- | --- | --- |
+| `check` | Checks for a field or a CEL function you write | `check` |
 | `core` | Tier, cost table, field paths, `Hint`, `Miss`, `Classify` | always |
 | `expr` | CEL lowered to grippo's checks | `expr` |
 | `field` | Field scanners and timestamps | `field`, `format-cri` or `format-syslog` |
@@ -318,7 +319,7 @@ grippo publishes as one crate, `grippo`, with `grippo-macros` beside it for the 
 | `grok` | Grok lowered to native steps, the stock library, compose | `grok` |
 | `grok_patterns` | The common grok pattern definitions, as text | `grok` |
 | `json` | Raw JSON: depth guard, paths, key edits, literal index | `json`, `record`, `framing` or `format-ndjson` |
-| `kernel` | SIMD byte scans, base64 and hex steps, JSON string writing | `field`, `json`, `record`, `strmatch` or `xml` |
+| `kernel` | SIMD byte scans, base64 and hex steps, JSON string writing | always |
 | `parser` | The `Parser` trait, field sinks, results, `Resolve` | `parse` |
 | `plan` | `ParsePlan`: chains, config, detection, capture, trace | `parse` |
 | `record` | A record read by field path | `record` |
@@ -326,12 +327,12 @@ grippo publishes as one crate, `grippo`, with `grippo-macros` beside it for the 
 | `scrub` | Secret, credential and PII redaction | `scrub` |
 | `signature` | Literal signatures and signature sets | `strmatch` |
 | `strmatch` | Regex, glob and replace on the cheapest engine | `strmatch` |
-| `text` | Text helpers: charsets, HTML, URIs, names and escapes | any of six, listed below |
+| `text` | Text helpers: charsets, HTML, URIs, names and escapes | always, some parts behind a feature |
 | `tzdb` | The tz database jiff bundles | `time` or `expr-cel` |
 | `ua` | User agents, operating systems and devices | `ua` |
 | `xml` | XML to JSON records, many paths in one pass | `xml` |
 
-`text` also reads domains, Windows command lines, white space and `${NAME}` references. It builds under `charset`, `convert`, `domain`, `html`, `uri` or `windows`, and `grippo::text` needs no feature.
+In every build `text` escapes line breaks, splits and joins code names, and reads white space and `${NAME}` references. `charset`, `convert`, `domain`, `html`, `uri` and `windows` each add a part.
 
 </details>
 
@@ -377,13 +378,14 @@ Every dependency except `memchr`, `serde`, `thiserror` and `xxhash-rust` is an o
 | `regex-syntax`, `regex-automata` | Parse patterns, and the linear-time regex engine |
 | `rlibphonenumber` | Scrub's phone number check |
 | `schemars` | JSON Schema for the parse config types |
+| `semver` | Version numbers |
 | `serde`, `serde_json`, `sonic-rs` | Config types and JSON |
 | `thiserror` | Derives for the error types |
 | `tokio` and its helper crates | The async framing helpers and `grippo::tokio` |
 | `toml` | Scrub's rule config, and the TOML format |
 | `tracing`, `metrics` | The log and counter facades |
 | `url` | WHATWG URLs |
-| `wide` | SIMD lanes for the JSON, CSV and HTTP scans |
+| `wide` | SIMD lanes for the JSON, CSV, HTTP and framing scans |
 | `xxhash-rust` | Hashes a check's definition for its false-positive row |
 
 </details>
@@ -416,13 +418,12 @@ For privacy, a scrub report counts by rule and never holds a value. For performa
 - Input is bytes, and output goes to a sink the caller holds, so the log parsers build no map per record and a format that doesn't need UTF-8 doesn't check for it. INI is an exception, because it reads its sections into maps first.
 - A build can refuse a pattern by its [tier](strmatch.md#tiers). `GrokBuilder::strict` refuses a grok pattern that can't run on native steps, and `StrMatcherBuilder::min_tier` with `OnBelowMin::Reject` refuses a pattern below a tier. The default policy allows it.
 - `cost::of` gives a primitive's nanoseconds, fixed and per byte, on a hit and on a miss. The table was measured on one x86_64 desktop, so on any other target `cost::of` gives `None`. Data moves the figures, so costs compare in 2x bands.
-- `score::all` lists every job a field scanner or a small reader does, with its score out of 10 for how common, how much faster and how small it is. [scores.tsv](data/scores.tsv) holds the counts behind the marks and how to add a job.
+- `score::all` lists each job a field scanner or a small reader in the build does, with its score out of 10 for how common, how much faster and how small it is. [scores.tsv](data/scores.tsv) holds the counts behind the marks and how to add a job.
 - Scrub is off by default, because most parsing builds don't need it.
 
 ## Diagram map
 
 - [L3 Components -- grippo](architecture.md)
-  - [L4 Detail -- Where a pattern runs](grok.md#what-lowers-to-native-steps)
   - [L4 Detail -- Module dependencies](#components)
   - [L4 Detail -- Regex engine callers](#how-data-flows)
   - [L4 Detail -- Chain parse](parse.md#the-driver)

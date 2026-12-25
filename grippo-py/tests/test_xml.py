@@ -399,6 +399,9 @@ def test_a_config_serde_or_check_rejects_is_a_value_error(
 def test_a_config_that_is_no_mapping_is_a_type_error(config: object) -> None:
     with pytest.raises(TypeError, match="an XmlConfig, a Mapping or None"):
         xml.XmlConfig(config)  # type: ignore[arg-type]
+
+
+def test_a_config_with_a_key_that_is_no_str_is_a_type_error() -> None:
     with pytest.raises(TypeError, match="keys are str"):
         xml.XmlConfig({1: "a"})  # type: ignore[dict-item]
 
@@ -656,3 +659,9 @@ def test_a_small_feed_waiting_on_a_large_one_doesnt_deadlock_the_stream() -> Non
         thread.join(timeout=60)
         assert not thread.is_alive()
     assert len(seen) == 1
+
+
+def test_a_path_read_s_error_gives_no_offset() -> None:
+    with pytest.raises(xml.XmlError) as caught:
+        xml.XmlPathSet(["a"]).read(b"<!DOCTYPE a><a/>")
+    assert (caught.value.kind, caught.value.offset) == ("malformed", None)

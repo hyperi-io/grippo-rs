@@ -9,7 +9,7 @@
 //! The first byte picks a framing and the second a read size, and the rest is
 //! the input. A frame or finish must not panic. A stream framing gives the
 //! same records and the same first error, offset included, whether the input
-//! comes whole or in reads of that size, as `docs/framing.md` says it does. Any other framing
+//! comes whole or in reads of that size, as `docs/framing-streams.md` says it does. Any other framing
 //! gets the input whole and then a line at a time. Seed it with
 //! `python3 fuzz/seed_from_corpus.py`, then run `cargo +nightly fuzz run framers`.
 

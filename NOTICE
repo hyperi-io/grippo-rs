@@ -90,6 +90,11 @@ License, Version 2.0, carry no NOTICE.
 
 Test corpus
 
+tests/fixtures/scrub/windows_events.jsonl holds 9 Sysmon events from Splunk
+Attack Data (https://github.com/splunk/attack_data), licensed under the Apache
+License, Version 2.0, datasets/attack_techniques/T1078/defaultaccount/windows-sysmon.log.
+They are changed: rewritten from XML to JSON, with one made-up user_id.
+
 The test data under crates/grippo-bench/benches/instr/fixtures/ includes excerpts from projects licensed
 under the Apache License, Version 2.0. Where such a project ships a NOTICE
 file, the attribution notices that pertain to the excerpts follow.

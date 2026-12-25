@@ -216,11 +216,13 @@ struct Translate {
     b: GlobBuilder,
     /// The separators, written as they go inside a regex class.
     sep: &'static str,
+    /// The regex text the braces have come to.
+    braced: usize,
 }
 
-/// The most regex text a brace under `literal_leading_dot` may come to: one after another may hold
-/// what is before it twice.
-const BRACE_CAP: usize = 1 << 20;
+/// The most regex text the braces of a glob under `literal_leading_dot` may come to in all: one
+/// after another may hold what is before it twice.
+const BRACE_CAP: usize = 1 << 21;
 
 /// Where reading stopped, and what to change.
 type Stop = (usize, &'static str);
@@ -232,6 +234,7 @@ impl Translate {
             i: 0,
             b,
             sep: if b.either_separator { r"/\\" } else { "/" },
+            braced: 0,
         }
     }
 
@@ -296,7 +299,10 @@ impl Translate {
     fn seq(&mut self, depth: usize, start: bool) -> Result<Ends, Stop> {
         let mut out = String::new();
         let mut ends = Ends::new(start);
+        // Whether the start or a separator is just before.
+        let mut fresh = start;
         while let Some(c) = self.peek() {
+            let starts = std::mem::take(&mut fresh);
             match c {
                 ',' | '}' if depth > 0 => break,
                 '{' => ends = self.braces(depth, &ends)?,
@@ -314,8 +320,9 @@ impl Translate {
                     self.i += count;
                     let next = self.peek();
                     let sep = next.is_some_and(|n| self.is_sep(n));
-                    let last = next.is_none() || depth > 0 && matches!(next, Some(',' | '}'));
-                    let starts = ends.inside.is_empty() && ends.at == [""];
+                    // One that is all of a branch is two `*`, as globset reads it.
+                    let tail = depth > 0 && !out.is_empty() && matches!(next, Some(',' | '}'));
+                    let last = next.is_none() || tail;
                     // `**` that is a whole component spans components, and takes the separator after it.
                     if count > 1 && starts && (sep || last) {
                         // A `**/` that ends the glob reads as a final `**`, as glob 0.3 reads it.
@@ -323,6 +330,7 @@ impl Translate {
                         self.i += usize::from(sep);
                         out.extend(["(?:", &self.run_in().text(), "[", self.sep, "])*"]);
                         if middle {
+                            fresh = true;
                             continue;
                         }
                     }
@@ -339,8 +347,9 @@ impl Translate {
                         c = escaped;
                     }
                     out.push_str(&ends.text());
-                    ends = Ends::new(self.is_sep(c));
-                    if self.is_sep(c) {
+                    fresh = self.is_sep(c);
+                    ends = Ends::new(fresh);
+                    if fresh {
                         out.extend(["[", self.sep, "]"]);
                     } else {
                         out.push_str(&regex_syntax::escape(c.encode_utf8(&mut [0; 4])));
@@ -348,10 +357,11 @@ impl Translate {
                     continue;
                 }
             }
-            // Nothing else asks where a wildcard or a brace ended.
-            if !self.b.literal_leading_dot {
+            // What follows asks nothing of a wildcard or a brace that ends one way.
+            let dot = self.b.literal_leading_dot;
+            if !dot || ends.at.is_empty() || ends.inside.is_empty() {
                 out.push_str(&ends.text());
-                ends = Ends::new(false);
+                ends = Ends::new(dot && ends.inside.is_empty());
             }
         }
         if depth > 0 && self.peek().is_none() {
@@ -374,12 +384,13 @@ impl Translate {
             }
         }
         let all = ends.then(&bodies[0], &bodies[1]);
-        let size = all.at.iter().chain(&all.inside).map(String::len).sum();
-        if self.b.literal_leading_dot && BRACE_CAP < size {
+        let size: usize = all.at.iter().chain(&all.inside).map(String::len).sum();
+        self.braced += size;
+        if self.b.literal_leading_dot && BRACE_CAP < self.braced {
             return Err((
                 at,
-                "too many `{` side by side under literal_leading_dot, where one after another \
-                 doubles the regex: flatten the braces",
+                "too many `{` under literal_leading_dot, where one after another doubles the \
+                 regex: flatten the braces",
             ));
         }
         Ok(all)
@@ -651,7 +662,16 @@ mod tests {
             (dot, "{*,a}?b", ".b", false),
             (dot, "{*,a}?b", "a.b", true),
             (dot, "{**,a}?b", "a/.b", false),
-            (dot, "{**,a}?b", "a/bb", true),
+            (dot, "{**,a}?b", "a/bb", false),
+            (
+                literal.literal_separator(true),
+                "{**,a}.log",
+                "x/y.log",
+                false,
+            ),
+            (literal.literal_separator(true), "{x,**}", "x/y", false),
+            (dot, "{a/**,c}", "a/b/c", true),
+            (dot, "{a/}**", "a/b/c", false),
             (sep, "**/b", "b", true),
             (sep, "a/**", "a/b/c", true),
             (sep, "*.log", "a/b.log", false),
@@ -704,8 +724,20 @@ mod tests {
         let nested = |n: usize| format!("{}a{}", "*{".repeat(n), "}".repeat(n));
         let deep = translate(&nested(100)).unwrap().len();
         assert!(deep <= 100 * 100 * one, "{deep} > 100 x 100 x {one}");
-        let mixed = translate(&"{,a,b/}".repeat(40));
-        assert!(mixed.is_err_and(|(_, hint)| hint.contains("side by side")));
+        // Each `?` and each group of braces past the last adds its own text alone.
+        assert_eq!(
+            translate(&"?".repeat(100_000)).unwrap().len(),
+            r"^[^/\.]$".len() + 4 * 99_999
+        );
+        let group = format!("{}c", "{a/,b}".repeat(12));
+        for glob in [
+            "{,a,b/}".repeat(40),
+            group.repeat(1000),
+            "{*}".repeat(100_000),
+        ] {
+            let refused = translate(&glob);
+            assert!(refused.is_err_and(|(_, hint)| hint.contains("too many `{`")));
+        }
     }
 
     #[test]
@@ -807,10 +839,10 @@ mod tests {
             };
             let mut want = false;
             for one in each {
-                let one = one + &tail;
-                // A `**` read across a brace's edge is two `*`, as globset reads it.
-                if one.contains("**") {
-                    return Ok(());
+                // A `**` beside a brace's edge is two `*`, as globset reads it.
+                let mut one = one + &tail;
+                while one.contains("**") {
+                    one = one.replace("**", "*");
                 }
                 want |= glob03::Pattern::new(&one).unwrap().matches_with(&hay, options);
             }

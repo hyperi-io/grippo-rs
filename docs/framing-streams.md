@@ -44,13 +44,13 @@ A UTF-8 byte order mark (EF BB BF) at the start of the stream is dropped, as Pow
 - `octet_counted` with another encoding than UTF-8 is `FramingConfigError::OctetCountedEncoding`, because a count is of the bytes on the wire and the stream is decoded before it is read.
 - `msgpack` with one is `FramingConfigError::MsgpackEncoding`, because decoding would change its bytes.
 
-Only the plan rejects those two. `frames`, the tokio `frames` and `StreamCodec` don't, so give them a `msgpack` or `octet_counted` stream with `encoding: utf8` only.
+`frames`, the tokio `frames` and `StreamCodec` give `InvalidInput` for those two.
 
 ## JSON splits
 
 The JSON splits read structure only, so the parser that runs next rejects a malformed record. A byte no value starts with is an error and is skipped. In `json_concat`, `truefalse` is two records. A number runs on through letters, so `1true` is one record the parser rejects.
 
-In `json_seq`, a text an RS cuts short, a text with no RS before it, or a number with no whitespace after it is an error, and the framer skips to the next RS (RFC 7464 Section 2.3). An RS ends a text wherever it is, a string and an escape included.
+In `json_seq`, a text an RS cuts short, a text with no RS before it, or a number or literal with no whitespace after it is an error, and the framer skips to the next RS (RFC 7464 Section 2.3). An RS ends a text wherever it is, a string and an escape included.
 
 `json_array` is for a large API response read a piece at a time. Bytes before the `[` are malformed and the rest of the stream is dropped. Bytes after the `]`, a missing comma and a stray comma are malformed too, and in the last two the elements go on. An element over `max_bytes` is oversize and passes unheld.
 

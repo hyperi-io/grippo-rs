@@ -51,7 +51,7 @@ A `KvConfig` with `reading: KvReading::Line`, `extra_quotes: "'"` and `standalon
 
 `Kv::write_into(fields, &mut out)` is the reader's inverse. It appends `name=value` pairs, joined by the pair delimiter, using the same `KvConfig`.
 
-- A value is quoted where it would otherwise split or trim: it holds a delimiter, the separator, a quote, whitespace or a backslash, or it is empty.
+- A value is quoted where it would otherwise split or trim: it holds a delimiter, the separator, a quote or whitespace, or it is empty.
 - The record is read back before it is kept. A key that is empty or holds a delimiter, or a value the line reading can't quote (not UTF-8), gives `KvWriteError::Unreadable` with `out` as it was.
 - Its `field` is one that doesn't read back, the first the check reached, and an earlier field can differ too.
 - A bare key is never written: a flag goes out as `flag=true`.
@@ -64,7 +64,7 @@ Delimiters match between quote bytes on the linear-time regex [tiers](strmatch.m
 
 - The line splits on `pair`, and each part once on its first `separator`: `a=b=c` gives `a` = `b=c`. A match at the start leaves an empty first part, a line with none is one part, and the empty parts at the end are dropped, as Java's `String.split` has it.
 - A part with no separator, an empty part before another, and an empty line are `ParseError::Malformed` with nothing written, where the processor fails the document. `,` and `,,` give no pairs and are no match.
-- There are no quotes, escapes or bare keys: `a="x,y"` with `,` fails at `y"`. `standalone`, `quote`, `extra_quotes`, `whitespace: strict`, `escapes: go`, `next_key` and `escape` fail `Kv::from_config` with `KvConfigError::ElasticsearchReading` or the error the setting has under `pairs`.
+- There are no quotes, escapes or bare keys: `a="x,y"` with `,` fails at `y"`. `standalone`, `quote`, `extra_quotes`, `whitespace: strict`, `escapes: go`, `next_key` and `escape` fail `Kv::from_config` with `KvConfigError::ElasticsearchReading`, `PatternReading` for the last two, or the error the setting has under `pairs`.
 - A key is written as it stands, so `a.b` is the field path `a.b`, and a pair with an empty key writes nothing. The processor fails a kept empty key, and a pair that `include_keys` drops never gets that far.
 - A value is text as written, with nothing trimmed. A line that isn't UTF-8 reads with U+FFFD for each broken sequence.
 - `Kv::write_into` and `escape_value` write no quotes here and reject a value that holds `pair`. A record is written with the literal `pair` and `separator`, and rejected where the patterns don't read it back.
@@ -146,7 +146,7 @@ By default `CsvConfig` reads RFC 4180 and drops a byte order mark. A quote insid
 - `trim` drops the whitespace after unquoting, as `str::trim` drops it. `headers` is a header row's names, `fields` is other records' values.
 - `skip_initial_space` reads as Python's `skipinitialspace` does, so a quote after the spaces opens the field: `1970,  73, "Hi, Mom!"` is `1970`, `73` and `Hi, Mom!`. RFC 4180 counts the spaces as text, so by default the last two are ` "Hi` and ` Mom!"`. A reader splits records the same way.
 - `dialect: elasticsearch` drops a space or tab before an opening quote and between a closing quote and the delimiter, so `a, "b,c" ,d` is `a`, `b,c` and `d`. `trim` then drops the spaces and tabs around an unquoted value, and a quoted value keeps what is inside its quotes. Without `trim` an unquoted value keeps its padding. The delimiter is never padding, so a tab-separated `a\t\tb` has an empty middle field. It can't be set with `skip_initial_space`.
-- Python's `csv` module is the reference for every delimiter: under a space one, a run of spaces is one delimiter. A space quote with `skip_initial_space` is rejected at build.
+- Python's `csv` module is the reference for every delimiter: under a space one with `skip_initial_space`, a run of spaces is one delimiter. A space quote with `skip_initial_space` is rejected at build.
 
 `Csv::record` reads one input as one record and returns its field count, or a `CsvError`:
 
@@ -190,7 +190,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - A record a chunk holds whole is borrowed from it. Only the record still open at a chunk's end is held, copied into one buffer that becomes the record.
 - `max_bytes` (1 MiB) bounds every record, held or not. Past it `frame` returns `ParseError::Limit`, so the reader never holds more. The same input gives the same records and errors however it's split.
 - With `header_row` the first record names the columns. It can't be set beside `header`, and `Csv::from_config` rejects it, because one input can't say whether it's the first. A name is the header as RFC 4180 reads it, written as [the field names](parse-reference.md#field-names) have it, so `say "hi"` is `["say \"hi\""]` and `grippo::path::keys` gives the header back.
-- `read_all(input, |fields| ...)` reads a stream held whole in memory in one call: the same as `frame`, `finish` and `parse` of every record, with the header row read first. Nothing is handed on from a stream that doesn't frame, and the reader is ready for the next stream either way. Each record is written under the header's names, so rows that would take more than 1 KiB of names for each byte of the stream end in `ParseError::Limit`.
+- `read_all(input, |fields| ...)` reads a stream held whole in memory in one call: the same as `frame`, `finish` and `parse` of every record, with the header row read first. Nothing is handed on from a stream that doesn't frame, and the reader is ready for the next stream either way. Each record is written under the header's names, so `frame` ends a stream in `ParseError::Limit` once its rows would take more than 1 KiB of names for each byte of it, past the first MiB of names.
 - A column past the header gets its `columns` name, counted from the row's start, and a short row writes fewer fields.
 - A broken record, text after a closing quote or a quote still open at the end of the stream, still comes out as a record, and `parse` returns the one-record parser's `ParseError::Malformed` for it. A broken header row is `frame`'s or `finish`'s error. Under `lenient` neither is broken: both read as csv-core reads them.
 - An error ends the stream and drops what the reader held. After `finish` the next chunk starts a new stream, its first record the header again, and the records `finish` released still parse under the old names.

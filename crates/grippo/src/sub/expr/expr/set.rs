@@ -81,10 +81,10 @@ pub struct ProgramSet {
     /// The texts the set was compiled from, for [`ProgramSet::outcomes`].
     texts: Box<[Box<str>]>,
     options: Options,
-    /// Each text compiled by itself, built when a record's shared read
-    /// faults, since a read of every path at once can differ from a read of one
-    /// on a record with a fault inside it.
-    alone: OnceLock<Vec<Option<Program>>>,
+    /// Each text compiled by itself, built when a value it uses first fails
+    /// to read, since a read of every path at once can differ from a read of
+    /// one on a record with a fault inside it.
+    alone: Box<[OnceLock<Option<Box<Program>>>]>,
     /// The filters cel runs, by position.
     #[cfg(feature = "expr-cel")]
     cel: Vec<(usize, CelProgram)>,
@@ -245,10 +245,17 @@ impl ProgramSet {
             refused,
             texts: texts.iter().map(|t| Box::from(t.as_ref())).collect(),
             options: options.clone(),
-            alone: OnceLock::new(),
+            alone: texts.iter().map(|_| OnceLock::new()).collect(),
             #[cfg(feature = "expr-cel")]
             cel,
         })
+    }
+
+    /// The filters built on their own so far.
+    #[cfg(all(test, feature = "expr-cel"))]
+    pub(super) fn built(&self) -> Vec<usize> {
+        let built = |&i: &usize| self.alone[i].get().is_some_and(Option::is_some);
+        (0..self.alone.len()).filter(built).collect()
     }
 
     /// The filters that refused, by their position in the texts, and why.
@@ -298,26 +305,10 @@ impl ProgramSet {
         {
             return self.matching_plain(record, index_of, out);
         }
-        let doubtful = self.filter.in_frame::<R, _>(|frame| {
+        self.filter.in_frame::<R, _>(|frame| {
             self.filter.prefill(record, frame);
-            self.collect(&mut { record }, frame, out)
+            self.collect(&mut { record }, frame, out);
         });
-        if doubtful {
-            self.matching_alone(record, out);
-        }
-    }
-
-    /// [`ProgramSet::matching_record`] with each filter run on its own, for a
-    /// record a shared read came back malformed on.
-    #[cold]
-    fn matching_alone<'a, R: Record<'a>>(&self, record: R, out: &mut Vec<usize>) {
-        out.clear();
-        self.each_alone(record, |id, outcome| {
-            if outcome == Outcome::True {
-                out.push(id);
-            }
-        });
-        out.sort_unstable();
     }
 
     /// [`ProgramSet::matching_record`] with each index asked from the
@@ -389,18 +380,15 @@ impl ProgramSet {
             out.clear();
             return;
         }
-        let doubtful = self.filter.in_frame::<R, _>(|frame| {
+        self.filter.in_frame::<R, _>(|frame| {
             if let Some(mut stage) = self.filter.staged(stage) {
                 self.filter.fill_staged(&mut stage, frame);
-                self.collect(&mut stage, frame, out)
+                self.collect(&mut stage, frame, out);
             } else {
                 self.filter.prefill(record, frame);
-                self.collect(&mut { record }, frame, out)
+                self.collect(&mut { record }, frame, out);
             }
         });
-        if doubtful {
-            self.matching_alone(record, out);
-        }
     }
 
     /// Each filter's [`Outcome`] on `json`, by position, into `out`, which is
@@ -409,8 +397,8 @@ impl ProgramSet {
     /// filter listed by [`ProgramSet::refused`] gives `None`, for the caller
     /// to run itself. A record that isn't closed gives every filter run
     /// [`EvalError::Malformed`]. Every field the set reads is found in one
-    /// pass. Where a read in it is `Malformed`, each filter runs on its own
-    /// instead, reading only its own paths as [`Program::eval`] does.
+    /// pass. A filter that used a `Malformed` read runs again on its own,
+    /// reading only its own paths as [`Program::eval`] does.
     pub fn outcomes(&self, json: &[u8], out: &mut Vec<Option<Outcome>>) {
         self.outcomes_record(Json::new(Json::without_bom(json)), out);
     }
@@ -423,14 +411,10 @@ impl ProgramSet {
             return;
         }
         self.blank(Outcome::False, out);
-        let doubtful = self.filter.in_frame::<R, _>(|frame| {
+        self.filter.in_frame::<R, _>(|frame| {
             self.filter.prefill(record, frame);
-            self.fill_outcomes(&mut { record }, frame, out)
+            self.fill_outcomes(&mut { record }, frame, out);
         });
-        if doubtful {
-            self.blank(Outcome::False, out);
-            self.each_alone(record, |id, outcome| out[id] = Some(outcome));
-        }
     }
 
     /// `out` holding `fill` for each filter the set runs and `None` for each
@@ -444,13 +428,12 @@ impl ProgramSet {
     }
 
     /// The outcome of each filter the set runs, into `out` filled with `False`.
-    /// Whether each filter must read on its own.
     fn fill_outcomes<'a, S: Roots<'a>>(
         &self,
         record: &mut S,
         frame: &mut Frame<At<'a, S>>,
         out: &mut [Option<Outcome>],
-    ) -> bool {
+    ) {
         self.each_index(
             |at| self.filter.scalar(self.index[at], record, frame),
             |id, outcome| out[id] = Some(outcome),
@@ -462,10 +445,13 @@ impl ProgramSet {
         for (id, program) in &self.cel {
             out[*id] = Some(program.outcome(record.record()));
         }
-        self.doubtful(record.record(), frame)
+        let record = record.record();
+        if self.doubtful(record, frame) {
+            self.each_again(record, frame, |id, outcome| out[id] = Some(outcome));
+        }
     }
 
-    /// Whether [`Program::doubtful`] says each filter must read on its own. Never
+    /// Whether [`Program::doubtful`] says a filter may differ on its own. Never
     /// where the frame adds nothing to the one-pass read, as
     /// [`ProgramSet::matching_plain`] says.
     fn doubtful<'a, R: Record<'a>>(&self, record: R, frame: &Frame<R::At>) -> bool {
@@ -498,46 +484,67 @@ impl ProgramSet {
         }
     }
 
-    /// Gives `found` each filter's outcome as its text gives it alone,
-    /// [`Program::eval_record`]'s own read of its own paths, and leaves out an
-    /// index filter that is `False`. The filters of one index read one path, so it's
-    /// read once for them all. Each is built with the set's room for paths, as a
-    /// text past `MAX_FIELDS` needs. A text the set took in lowers alone, so
-    /// [`EvalError::Other`] is for a program that doesn't build.
+    /// Gives `found` every index filter's outcome afresh, and each other
+    /// lowered filter's alone where it used a value `frame` failed to read.
+    /// cel reads each of its filters on its own as it is.
     #[cold]
-    fn each_alone<'a, R: Record<'a>>(&self, record: R, mut found: impl FnMut(usize, Outcome)) {
-        let alone = self.alone.get_or_init(|| {
-            let texts = self.texts.iter();
-            texts
-                .map(|t| Program::compile_capped(t, &self.options, MAX_SET_FIELDS).ok())
-                .collect()
-        });
-        let read = |at: usize| {
-            let program = alone[self.index_filters[at][0]].as_ref();
-            program.map_or(Err(EvalError::Other), |p| p.compared(record))
-        };
-        self.each_index(read, &mut found);
-        let ids = self.residual.iter().map(|&(id, _)| id);
-        #[cfg(feature = "expr-cel")]
-        let ids = ids.chain(self.cel.iter().map(|&(id, _)| id));
-        for id in ids {
-            let program = alone[id].as_ref();
-            found(
-                id,
-                program.map_or(Outcome::Error(EvalError::Other), |p| p.eval_record(record)),
-            );
+    fn each_again<'a, R: Record<'a>>(
+        &self,
+        record: R,
+        frame: &mut Frame<R::At>,
+        mut found: impl FnMut(usize, Outcome),
+    ) {
+        let indexed = self.index_filters.iter().flatten();
+        indexed.for_each(|&id| found(id, Outcome::False));
+        self.each_index(|at| self.value_again(at, record, frame), &mut found);
+        let all = self.filter.untraced(record);
+        for (id, node) in &self.residual {
+            if all || self.filter.used_failed(node, frame) {
+                found(*id, self.run_alone(*id, record));
+            }
         }
     }
 
-    /// Each filter true on `record` into `out`, and whether each must run on its
-    /// own, as [`ProgramSet::fill_outcomes`] says. A record read a path at a time
-    /// never does, as `first` stops before it could tell.
+    /// Index `at`'s value from `frame`, or where that read failed, as its
+    /// filters read it alone, one read for them all.
+    fn value_again<'a, R: Record<'a>>(
+        &self,
+        at: usize,
+        record: R,
+        frame: &mut Frame<R::At>,
+    ) -> Result<Option<Value<'a>>, EvalError> {
+        let shared = self.filter.scalar(self.index[at], &mut { record }, frame);
+        if !(self.filter.untraced(record) || self.filter.failed_at(self.index[at], frame)) {
+            return shared;
+        }
+        let program = self.alone(self.index_filters[at][0]);
+        program.map_or(Err(EvalError::Other), |p| p.compared(record))
+    }
+
+    /// The filter `id` compiled by itself, built with the set's room for paths,
+    /// as a text past `MAX_FIELDS` needs.
+    fn alone(&self, id: usize) -> Option<&Program> {
+        let built = self.alone[id].get_or_init(|| {
+            let program = Program::compile_capped(&self.texts[id], &self.options, MAX_SET_FIELDS);
+            program.ok().map(Box::new)
+        });
+        built.as_deref()
+    }
+
+    /// A text the set took in lowers alone, so [`EvalError::Other`] is for a
+    /// program that doesn't build.
+    fn run_alone<'a, R: Record<'a>>(&self, id: usize, record: R) -> Outcome {
+        let program = self.alone(id);
+        program.map_or(Outcome::Error(EvalError::Other), |p| p.eval_record(record))
+    }
+
+    /// Each filter true on `record` into `out`.
     fn collect<'a, S: Roots<'a>>(
         &self,
         record: &mut S,
         frame: &mut Frame<At<'a, S>>,
         out: &mut Vec<usize>,
-    ) -> bool {
+    ) {
         out.clear();
         // Each list below is ascending, so one list alone needs no sort.
         let mut lists = 0;
@@ -568,7 +575,13 @@ impl ProgramSet {
             out.sort_unstable();
         }
         let record = record.record();
-        Program::reads_at_once(record) && self.doubtful(record, frame)
+        if self.doubtful(record, frame) {
+            let mut again = vec![None; self.texts.len()];
+            self.each_again(record, frame, |id, outcome| again[id] = Some(outcome));
+            out.retain(|&id| again[id].is_none());
+            out.extend((0..again.len()).filter(|&id| again[id] == Some(Outcome::True)));
+            out.sort_unstable();
+        }
     }
 
     fn hits<'a, 's, S: Roots<'a>>(
@@ -608,27 +621,14 @@ impl ProgramSet {
         {
             return self.first_plain(record, index_of);
         }
-        let (best, doubtful) = self.filter.in_frame::<R, _>(|frame| {
+        self.filter.in_frame::<R, _>(|frame| {
             self.filter.prefill(record, frame);
-            let best = self.first_in(&mut { record }, frame);
-            let doubtful = Program::reads_at_once(record) && self.doubtful(record, frame);
-            (best, doubtful)
-        });
-        if doubtful {
-            return self.first_alone(record);
-        }
-        best
-    }
-
-    #[cold]
-    fn first_alone<'a, R: Record<'a>>(&self, record: R) -> Option<usize> {
-        let mut best = None::<usize>;
-        self.each_alone(record, |id, outcome| {
-            if outcome == Outcome::True {
-                best = Some(best.map_or(id, |b| b.min(id)));
+            let best = self.first_in::<false, _>(&mut { record }, frame, None);
+            if self.doubtful(record, frame) {
+                return self.first_in::<true, _>(&mut { record }, frame, best);
             }
-        });
-        best
+            best
+        })
     }
 
     /// [`ProgramSet::first_record`] with each index asked from the one-pass
@@ -657,10 +657,17 @@ impl ProgramSet {
         best
     }
 
-    fn first_in<'a, S: Roots<'a>>(
+    /// With `AGAIN`, a lowered filter that used a failed value runs on its own,
+    /// and `shared`, the first walk's answer, says what cel gave up to there.
+    #[cfg_attr(
+        not(feature = "expr-cel"),
+        expect(unused_variables, reason = "only a cel filter reads `shared`")
+    )]
+    fn first_in<'a, const AGAIN: bool, S: Roots<'a>>(
         &self,
         record: &mut S,
         frame: &mut Frame<At<'a, S>>,
+        shared: Option<usize>,
     ) -> Option<usize> {
         let mut best: Option<usize> = None;
         for &(low, source) in &self.sources {
@@ -670,20 +677,39 @@ impl ProgramSet {
             // A filter run on its own is `low`, the lowest any later source
             // gives, so a true one ends the run.
             match source {
-                Source::Index(i) => self.hits(i, record, frame, |rows| {
-                    if let Some(&row) = rows.first() {
-                        let id = self.row_filter[row];
-                        best = Some(best.map_or(id, |b| b.min(id)));
+                Source::Index(i) => {
+                    let lowest = |rows: &[usize]| {
+                        if let Some(&row) = rows.first() {
+                            let id = self.row_filter[row];
+                            best = Some(best.map_or(id, |b| b.min(id)));
+                        }
+                    };
+                    if !AGAIN {
+                        self.hits(i, record, frame, lowest);
+                    } else if let Ok(Some(Value::Str(s))) =
+                        self.value_again(i, record.record(), frame)
+                    {
+                        self.literals.rows_for(i, Scalar::Str(&s), lowest);
                     }
-                }),
+                }
                 Source::Residual(i) => {
-                    if self.filter.node(&self.residual[i].1, record, frame) == Outcome::True {
+                    let (id, node) = &self.residual[i];
+                    let shared = self.filter.node(node, record, frame);
+                    let got = if AGAIN && self.filter.used_failed(node, frame) {
+                        self.run_alone(*id, record.record())
+                    } else {
+                        shared
+                    };
+                    if got == Outcome::True {
                         return Some(low);
                     }
                 }
                 #[cfg(feature = "expr-cel")]
                 Source::Cel(i) => {
-                    if self.cel[i].1.outcome(record.record()) == Outcome::True {
+                    let ran = AGAIN && shared.is_none_or(|b| b >= low);
+                    if (ran && shared == Some(low))
+                        || (!ran && self.cel[i].1.outcome(record.record()) == Outcome::True)
+                    {
                         return Some(low);
                     }
                 }

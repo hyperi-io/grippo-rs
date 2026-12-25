@@ -20,7 +20,7 @@ A mark is how many of its bands, in the evidence's header, a job's figure reache
 
     hyperi-ai remote run --bench -- sh -c 'cargo build --release -p grippo \\
         --example instr_fields --features field,convert,uri &&
-        python3 scripts/scores.py bench target/release/examples/instr_fields'
+        python3 scripts/scores.py bench "$CARGO_TARGET_DIR/release/examples/instr_fields"'
 
 A line is one with code on it, outside tests. A row's `source` lists files, each
 with the items counted in it where the row isn't the whole file. `shared` in the
@@ -54,15 +54,24 @@ TEST_ITEM = re.compile(r"#\[cfg\((?:test|all\(test)")
 
 
 def items(path: Path) -> dict[str, int]:
-    """Return the lines of code in a Rust file by top-level item, tests left out."""
+    """Return the lines of code in a Rust file by top-level item, tests left out.
+
+    rustfmt closes an indented item on a line of its own indent.
+    """
     found: dict[str, int] = {}
     name, held, test = "", 0, False
+    inner = ""
     for line in path.read_text(encoding="utf-8").splitlines():
         code = line.strip()
         if not code or code.startswith("//"):
             continue
-        if TEST_ITEM.match(line):
-            test = True
+        indent = line.removesuffix(line.lstrip())
+        if inner:
+            if indent == inner and code.endswith((";", "}", ",")):
+                inner = ""
+            continue
+        if TEST_ITEM.match(code):
+            test, inner = not indent, indent
             continue
         if line.startswith("#"):
             held += 1
@@ -96,7 +105,8 @@ def files(name: str) -> list[Path]:
     found = sorted(path.rglob("*.rs"))
     if not found:
         raise ValueError(f"no source {name}")
-    return [f for f in found if "tests" not in f.parts and not test_module(f)]
+    ours = [f for f in found if "tests" not in f.relative_to(SOURCE).parts]
+    return [f for f in ours if not test_module(f)]
 
 
 def lines_of(source: str) -> tuple[int, dict[Path, set[str]]]:
@@ -230,6 +240,15 @@ def slope(program: Path, arm: str) -> float:
     return (high - low) / (RUNS[1] - RUNS[0])
 
 
+def case_and_side(arm: str) -> tuple[str, str]:
+    """Return an arm's case and whose arm it is, from `CASE-SIDE` or `SIDE/CASE`."""
+    if "/" in arm:
+        side, _, case = arm.partition("/")
+    else:
+        case, _, side = arm.rpartition("-")
+    return case, side
+
+
 def bench(program: Path) -> None:
     """Print a cell for each case: grippo, its fastest rival and the rival's name."""
     run = subprocess.run(
@@ -241,7 +260,7 @@ def bench(program: Path) -> None:
     )
     cases: dict[str, dict[str, float]] = {}
     for arm in run.stdout.split():
-        case, _, side = arm.rpartition("-")
+        case, side = case_and_side(arm)
         cases.setdefault(case, {})[side] = slope(program, arm)
         print(f"{arm}\t{cases[case][side]:.1f}", file=sys.stderr, flush=True)
     for case, sides in cases.items():

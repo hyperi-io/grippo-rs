@@ -21,6 +21,7 @@ import struct
 import threading
 from collections.abc import Callable
 from enum import Enum
+from typing import get_type_hints
 
 import grippo
 import pytest
@@ -37,6 +38,7 @@ from grippo import (
     _detached_calls,
 )
 from grippo import format as formats
+from grippo._rows import _FieldValue
 from grippo.framing import FrameError, FrameState, FramingPlan
 
 GOLDEN = json.loads((FIXTURES / "py_formats_parity.json").read_text(encoding="utf-8"))
@@ -625,13 +627,22 @@ def test_a_csv_record_over_max_bytes_raises_parse_error() -> None:
         assert reader.feed(b"a\n1\n", last=True) == [{"a": "1"}]
 
 
-def test_a_csv_header_far_longer_than_its_rows_is_refused() -> None:
+def fed(data: bytes, split: str) -> int:
     reader = formats.CsvReader({"header_row": True})
-    long = b"a" * 4096
-    assert len(reader.feed(long + b"\n" + b"x\n" * 100, last=True)) == 100
+    sizes = {"whole": [data], "lines": data.splitlines(keepends=True)}
+    chunks = sizes.get(split, [data[i : i + 1] for i in range(len(data))])
+    count = sum(len(reader.feed(chunk)) for chunk in chunks)
+    return count + len(reader.feed(b"", last=True))
+
+
+@pytest.mark.parametrize("split", ["whole", "lines", "bytes"])
+def test_a_csv_header_far_longer_than_its_rows_is_refused(split: str) -> None:
+    long = b"a" * 4096 + b"\n"
+    assert fed(long + b"x\n" * 100, split) == 100
+    # The header counts as input, so these names stay under 1 KiB a byte.
+    assert fed(b"a" * 3000 + b"\n" + b"x\n" * 1000, split) == 1000
     with pytest.raises(ParseError, match="column names longer"):
-        reader.feed(long + b"\n" + b"x\n" * 4096, last=True)
-    assert reader.feed(b"a\n1\n", last=True) == [{"a": "1"}]
+        fed(long + b"x\n" * 4096, split)
 
 
 PROMETHEUS = [
@@ -1324,3 +1335,8 @@ def test_a_plan_releases_a_held_record_on_flush_and_finish_and_frames_alone_with
             {"chain": "kv", "framing": {"kind": "stream", "max_bytes": 4}}
         ).frame(b"abcdefgh\nok\n")
     assert caught.value.kind == "too_long"
+
+
+@pytest.mark.parametrize("call", [formats.parse, formats.syslog.parse])
+def test_a_parse_call_s_types_resolve(call: Callable[..., object]) -> None:
+    assert get_type_hints(call)["return"] == dict[str, _FieldValue] | None

@@ -937,6 +937,14 @@ fn container_pieces_join_as_their_spec_says() {
             &[],
         ),
         (
+            "json-file: a value past `log` and `stream` isn't checked, so its line joins",
+            container(JsonFile, MB),
+            &[br#"{"log":"a","stream":"stdout"}
+{"log":"b\n","stream":"stdout","n":tru}"#],
+            &[br#"{"log":"ab\n","stream":"stdout"}"#],
+            &[],
+        ),
+        (
             "json-file: a piece with no last piece is released at the end",
             container(JsonFile, MB),
             &[br#"{"log":"a","stream":"stdout"}"#],

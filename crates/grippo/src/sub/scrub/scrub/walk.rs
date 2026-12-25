@@ -29,12 +29,14 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use super::field::CredentialMatcher;
-use super::held::{HeldJson, opens_json, quoted};
+use super::held::{At, HeldJson, opens_json, quoted};
 use super::logfp::{RecordUnit, UnitOf};
 use super::pii::Gate;
 use super::scope::ScopeLevels;
 use super::written::{Held, Written};
-use super::{FieldLayer, FindKind, Layer, Report, Role, Scope, ScrubScratch, Scrubber, role_of};
+use super::{
+    FieldLayer, FindKind, Layer, Report, Role, Scope, ScrubScratch, Scrubber, near, role_of,
+};
 use crate::sub::core::lease::recycle;
 use crate::sub::core::number::number_form;
 use crate::sub::scrub::record::Walk;
@@ -296,8 +298,8 @@ fn canonical<'a, P: Copy>(
             out.push(':');
         }
         let e = &events[k];
-        match e.kind {
-            _ if e.opened => out.push_str(&string(values.bytes(e.pos))),
+        let kind = [e.kind, ValueKind::Str][usize::from(e.opened)];
+        match kind {
             ValueKind::Str => out.push_str(&string(values.bytes(e.pos))),
             ValueKind::Scalar => {
                 let mark = out.len();
@@ -390,7 +392,7 @@ impl Scrubber {
         report: &mut Report,
         masked: impl FnMut(P, Vec<u8>, Part),
     ) -> Result<(), Malformed> {
-        let Some((held, mut opened)) = HeldJson::open(values, events, &mut scratch.json) else {
+        let Some((held, mut opened)) = HeldJson::open(values, events, scratch) else {
             return self.scrub_opened(events, values, scratch, report, masked);
         };
         // The caller reads which of its own events the edits leave.
@@ -399,6 +401,11 @@ impl Scrubber {
         self.scrub_opened(&mut opened, &held, scratch, report, |at, out, part| {
             edits.push((at, out, part));
         })?;
+        // And the names its values were read under.
+        let own = opened.iter_mut().filter(|e| matches!(e.pos, At::Own(_)));
+        for (e, own) in events.iter_mut().zip(own) {
+            e.also = own.also.take();
+        }
         held.write(edits, masked);
         Ok(())
     }
@@ -695,7 +702,10 @@ impl Scrubber {
                 context.push((e.depth, path.len(), name.as_ref()));
             }
             lens.push(path.len());
-            scratch.outer = e.inside.map_or(0, |string| lens[string]);
+            let own = near(path);
+            let far = path.len() - own.len();
+            let outer = e.inside.map_or(0, |string| lens[string]);
+            scratch.outer = outer.saturating_sub(far);
             i += 1;
             if e.opened && self.reads_as_text(e, path, opened) {
                 whole.push(index);
@@ -719,7 +729,7 @@ impl Scrubber {
                         || !self.excepted_at(path, e.also.as_ref(), renamed.as_ref())) =>
                 {
                     let at = (&path[..], renamed.as_ref());
-                    match self.below_opened((events, index), values, at, (scratch, report))? {
+                    match self.below_opened((events, index, kind), values, at, (scratch, report))? {
                         Below::Walk(open, renamed) => {
                             opened.push((e.depth, open, renamed));
                             continue;
@@ -734,12 +744,9 @@ impl Scrubber {
                     if e.key.is_none() && e.also.is_none() {
                         continue;
                     }
-                    let by_name = read_under(path, &[], e.also.as_ref());
-                    let read = by_name.as_deref().unwrap_or(path);
-                    let read = match e.also {
-                        Some(_) => self.credential_read(read, path, None, scratch).0,
-                        None => read,
-                    };
+                    let by_name = read_under((own, 0), &[], e.also.as_ref());
+                    let read = by_name.as_deref().unwrap_or(own);
+                    let read = self.credential_read(read, own, None, scratch);
                     if !self.layers.runs(Layer::Field)
                         || !(e.marked == Marked::Secret || self.credential_at(read, None, scratch))
                     {
@@ -750,12 +757,19 @@ impl Scrubber {
                     let excepted = self.excepted_at(path, e.also.as_ref(), renamed);
                     let opens = !excepted && self.opens(path, e.also.as_ref(), renamed);
                     if excepted || opens {
-                        opened.push((e.depth, opens, renamed_at(path, e.also.as_ref(), renamed)));
+                        let renamed = self.renamed_at(path, e.also.as_ref(), renamed);
+                        opened.push((e.depth, opens, renamed));
                     }
                     if opens {
                         continue;
                     }
-                    let text = canonical(events, index, values);
+                    // Its members are walked too where no token replaces it.
+                    let unwritten = excepted || self.observes(self.compiled().rules.len());
+                    let text = if unwritten {
+                        String::new()
+                    } else {
+                        canonical(events, index, values)
+                    };
                     let field = self.field_token(text.as_bytes(), excepted, report);
                     let kept = matches!(field, FieldLayer::Kept) && !excepted;
                     if kept || matches!(field, FieldLayer::Replaced(_)) {
@@ -765,15 +779,12 @@ impl Scrubber {
                 }
                 ValueKind::Str => {
                     let bytes = values.bytes(e.pos).ok_or(Malformed)?;
-                    let (read, keys) = read_and_keys(path, context, e.also.as_ref());
-                    let read = read.as_deref().unwrap_or(path);
+                    let (read, keys) = read_and_keys((own, far), context, e.also.as_ref());
+                    let read = read.as_deref().unwrap_or(own);
                     let unit = UnitOf::Record(&unit);
-                    let keys = keys.as_deref().unwrap_or(read);
-                    let (read, excepted) = match e.also {
-                        Some(_) => self.credential_read(read, path, Some(&bytes), scratch),
-                        None => (read, false),
-                    };
-                    if excepted || self.lifted(path, e.also.as_ref(), opened) {
+                    let keys = near(keys.as_deref().unwrap_or(read));
+                    let read = self.credential_read(read, own, Some(&bytes), scratch);
+                    if self.lifted(path, e.also.as_ref(), opened) {
                         self.named_excepted((read, keys), &bytes, true, scratch, report)
                     } else {
                         self.scrub_string(e, &bytes, (path, read, keys), unit, scratch, report)
@@ -784,16 +795,13 @@ impl Scrubber {
                     text.clear();
                     let read = values.scalar(e.pos, &mut text);
                     let num = text.as_bytes();
-                    let (under, keys) = read_and_keys(path, context, e.also.as_ref());
-                    let under = under.as_deref().unwrap_or(path);
-                    let keys = keys.as_deref().unwrap_or(under);
-                    let (under, excepted) = match e.also {
-                        Some(_) => self.credential_read(under, path, Some(num), scratch),
-                        None => (under, false),
-                    };
+                    let (under, keys) = read_and_keys((own, far), context, e.also.as_ref());
+                    let under = under.as_deref().unwrap_or(own);
+                    let keys = near(keys.as_deref().unwrap_or(under));
+                    let under = self.credential_read(under, own, Some(num), scratch);
                     let out = read.and_then(|()| {
                         let unit = UnitOf::Record(&unit);
-                        if excepted || self.lifted(path, e.also.as_ref(), opened) {
+                        if self.lifted(path, e.also.as_ref(), opened) {
                             return self.named_excepted((under, keys), num, false, scratch, report);
                         }
                         self.scrub_scalar(e, num, (path, under, keys), unit, scratch, report)
@@ -870,22 +878,22 @@ impl Scrubber {
     /// The path the FIELD layer reads a value a sibling or a flag names under:
     /// `read`, with that name, unless only the record's `path` reads as a
     /// credential, as an empty name never does. A name adds credential meaning
-    /// and never takes it away. `true` when an exception covers `read`, as one
-    /// on `path` would.
+    /// and never takes it away. `read` is `path` itself where nothing names it.
+    #[inline]
     fn credential_read<'r>(
         &self,
         read: &'r [&'r str],
         path: &'r [&'r str],
         value: Option<&[u8]>,
         scratch: &mut ScrubScratch,
-    ) -> (&'r [&'r str], bool) {
-        let excepted = self.excepted_at(read, None, None);
-        if !self.field_credential(read, value, scratch)
+    ) -> &'r [&'r str] {
+        if !std::ptr::eq(read, path)
+            && !self.field_credential(read, value, scratch)
             && self.field_credential(path, value, scratch)
         {
-            (path, excepted)
+            path
         } else {
-            (read, excepted)
+            read
         }
     }
 
@@ -905,12 +913,10 @@ impl Scrubber {
         if !container || (e.key.is_none() && e.also.is_none()) {
             return;
         }
-        let by_name = read_under(path, &[], e.also.as_ref());
-        let read = by_name.as_deref().unwrap_or(path);
-        let read = match e.also {
-            Some(_) => self.credential_read(read, path, None, scratch).0,
-            None => read,
-        };
+        let own = near(path);
+        let by_name = read_under((own, 0), &[], e.also.as_ref());
+        let read = by_name.as_deref().unwrap_or(own);
+        let read = self.credential_read(read, own, None, scratch);
         // Above the scope, its name still renames the values below it.
         if !self.layers.runs(Layer::Field)
             || !(e.marked == Marked::Secret || self.credential_at(read, None, scratch))
@@ -922,11 +928,8 @@ impl Scrubber {
         let excepted = self.excepted_at(path, e.also.as_ref(), renamed);
         // Observed, a value below is read by the other layers as it would be in scope.
         if excepted || !self.observes(self.compiled().rules.len()) {
-            opened.push((
-                e.depth,
-                !excepted,
-                renamed_at(path, e.also.as_ref(), renamed),
-            ));
+            let renamed = self.renamed_at(path, e.also.as_ref(), renamed);
+            opened.push((e.depth, !excepted, renamed));
         }
     }
 
@@ -940,12 +943,44 @@ impl Scrubber {
         opened: &mut Vec<(usize, bool, Option<Renamed<'e>>)>,
     ) {
         if !self.exceptions.is_empty() && e.also.is_some() {
-            push_named(e, path, opened);
+            self.push_named(e, path, opened);
         }
     }
 
-    /// Whether an exception keeps a value below an entry on the `opened`
-    /// stack by any path it reads under, so it is scrubbed as excepted.
+    /// Pushes the list or object of event `e` at `path` on the `opened` stack,
+    /// masked as the entry above it is, with its [`Renamed`] paths.
+    #[cold]
+    #[inline(never)]
+    fn push_named<'e, P: Copy>(
+        &self,
+        e: &'e Event<'_, P>,
+        path: &[&'e str],
+        opened: &mut Vec<Opened<'e>>,
+    ) {
+        let masked = opened.last().is_some_and(|&(_, masked, _)| masked);
+        let renamed = self.renamed_at(path, e.also.as_ref(), renamed_of(opened));
+        opened.push((e.depth, masked, renamed));
+    }
+
+    /// The [`Renamed`] of a list or object at `path`: the renames of the one
+    /// above it, `above`, then its own sibling's or flag's name, `also`, where
+    /// an exception runs that deep. `None` when no name applies.
+    fn renamed_at<'p>(
+        &self,
+        path: &[&'p str],
+        also: Option<&'p Also<'_>>,
+        above: Option<&Renamed<'p>>,
+    ) -> Option<Renamed<'p>> {
+        let deepest = self.exceptions.iter().map(|x| x.segments.len() + 1).max();
+        let mut renames: Renamed<'p> = above.cloned().unwrap_or_default();
+        let also = also.filter(|_| deepest >= Some(path.len()));
+        renames.extend(also.map(|also| (path.len(), Rename::of(also))));
+        (!renames.is_empty()).then_some(renames)
+    }
+
+    /// Whether an exception keeps a value a sibling or a flag names, or one
+    /// below an entry on the `opened` stack, by any path it reads under, so it
+    /// is scrubbed as excepted.
     #[inline]
     fn lifted(
         &self,
@@ -953,7 +988,7 @@ impl Scrubber {
         also: Option<&Also<'_>>,
         opened: &[(usize, bool, Option<Renamed<'_>>)],
     ) -> bool {
-        !opened.is_empty() && self.excepted_at(path, also, renamed_of(opened))
+        (also.is_some() || !opened.is_empty()) && self.excepted_at(path, also, renamed_of(opened))
     }
 
     /// Whether an exception covers the value at `path` by any path it reads
@@ -1033,15 +1068,15 @@ impl Scrubber {
         self.excepted_below(path, also, renamed) && !self.observes(self.compiled().rules.len())
     }
 
-    /// A value below a credential list or object the walk went into, one no
-    /// exception covers unless it is a list or object: masked as a credential,
+    /// A value below a credential list or object the walk went into, read as
+    /// `kind`, one no exception covers unless it is a list or object: masked as a credential,
     /// or a list or object to walk into, as an exception covers it or lies
     /// below it.
     #[cold]
     #[inline(never)]
     fn below_opened<'a, 'e, P: Copy>(
         &self,
-        (events, at): (&'e [Event<'a, P>], usize),
+        (events, at, kind): (&'e [Event<'a, P>], usize, ValueKind),
         values: &impl Values<'a, P>,
         (path, renamed): (&[&'e str], Option<&Renamed<'e>>),
         (scratch, report): (&mut ScrubScratch, &mut Report),
@@ -1049,12 +1084,12 @@ impl Scrubber {
         let e = &events[at];
         let mut text = std::mem::take(&mut scratch.number);
         text.clear();
-        let value = match e.kind {
+        let value = match kind {
             ValueKind::List | ValueKind::Map => {
                 let excepted = self.excepted_at(path, e.also.as_ref(), renamed);
                 if excepted || self.excepted_below(path, e.also.as_ref(), renamed) {
                     scratch.number = text;
-                    let renamed = renamed_at(path, e.also.as_ref(), renamed);
+                    let renamed = self.renamed_at(path, e.also.as_ref(), renamed);
                     return Ok(Below::Walk(!excepted, renamed));
                 }
                 Some(Cow::Owned(canonical(events, at, values).into_bytes()))
@@ -1193,11 +1228,10 @@ fn flag_name<'a>(
     credentials: &CredentialMatcher,
     words: bool,
 ) -> Option<Flag<'a>> {
-    // A dash past ASCII is 3 bytes, led by 0xE2 or 0xEF.
+    // A dash past ASCII is 3 bytes, led by 0xE2.
     let word = words || flag.last().is_some_and(|&b| b == b'=' || b == b':');
-    let opens = |b: u8| {
-        matches!(b, b'-' | b'/' | 0xE2 | 0xEF) || (word && (b.is_ascii_alphabetic() || b >= 0x80))
-    };
+    let opens =
+        |b: u8| matches!(b, b'-' | b'/' | 0xE2) || (word && (b.is_ascii_alphabetic() || b >= 0x80));
     if !flag.first().is_some_and(|&b| opens(b)) {
         return None;
     }
@@ -1320,8 +1354,9 @@ fn any_renaming<'p>(
             }
         }
         states.retain(|&(_, after)| after.is_some());
-        if states.is_empty() {
-            return false;
+        // No key or rename further on moves a reading that left `segments`.
+        if states.iter().all(|&(before, _)| before > n) {
+            break;
         }
     }
     states.iter().any(|&(_, after)| after.is_some_and(&done))
@@ -1339,33 +1374,6 @@ fn close(opened: &mut Vec<(usize, bool, Option<Renamed<'_>>)>) {
     opened.pop();
 }
 
-/// Pushes the list or object of event `e` at `path` on the `opened` stack,
-/// masked as the entry above it is, with its [`Renamed`] paths.
-#[cold]
-#[inline(never)]
-fn push_named<'e, P: Copy>(
-    e: &'e Event<'_, P>,
-    path: &[&'e str],
-    opened: &mut Vec<(usize, bool, Option<Renamed<'e>>)>,
-) {
-    let masked = opened.last().is_some_and(|&(_, masked, _)| masked);
-    let renamed = renamed_at(path, e.also.as_ref(), renamed_of(opened));
-    opened.push((e.depth, masked, renamed));
-}
-
-/// The [`Renamed`] of a list or object at `path`: the renames of the one
-/// above it, `above`, then its own sibling's or flag's name, `also`. `None`
-/// when no name applies.
-fn renamed_at<'p>(
-    path: &[&'p str],
-    also: Option<&'p Also<'_>>,
-    above: Option<&Renamed<'p>>,
-) -> Option<Renamed<'p>> {
-    let mut renames: Renamed<'p> = above.cloned().unwrap_or_default();
-    renames.extend(also.map(|also| (path.len(), Rename::of(also))));
-    (!renames.is_empty()).then_some(renames)
-}
-
 /// What becomes of a value below a credential list or object the walk went into.
 enum Below<'p> {
     /// A list or object to walk into, with its entry on the opened stack:
@@ -1379,24 +1387,25 @@ enum Below<'p> {
 /// The path a value's credential name is read under, its sibling's name
 /// applied and no context word, then the path its PII checks read, with the
 /// context words too. Either is `None` when it is the one before it, `path`
-/// first.
+/// first, the record's keys from `far` on.
 fn read_and_keys<'p>(
-    path: &[&'p str],
+    (path, far): (&[&'p str], usize),
     context: &[InForce<'p>],
     also: Option<&'p Also<'_>>,
 ) -> (Option<Vec<&'p str>>, Option<Vec<&'p str>>) {
-    let read = read_under(path, &[], also);
+    let context = &context[context.partition_point(|&(_, at, _)| at < far)..];
+    let read = read_under((path, far), &[], also);
     let keys = (!context.is_empty())
-        .then(|| read_under(path, context, also))
+        .then(|| read_under((path, far), context, also))
         .flatten();
     (read, keys)
 }
 
-/// The path a value is read under: `path` with each word of `context` at its
-/// place, then its own key replaced by a pair's name, or a
-/// list's name set below it. `None` when it is `path`.
+/// The path a value is read under: `path`, the record's keys from `far` on,
+/// with each word of `context` at its place, then its own key replaced by a
+/// pair's name, or a list's name set below it. `None` when it is `path`.
 fn read_under<'p>(
-    path: &[&'p str],
+    (path, far): (&[&'p str], usize),
     context: &[InForce<'p>],
     also: Option<&'p Also<'_>>,
 ) -> Option<Vec<&'p str>> {
@@ -1406,7 +1415,7 @@ fn read_under<'p>(
     let mut out: Vec<&'p str> = Vec::with_capacity(path.len() + context.len() + 1);
     let mut sets = context.iter().peekable();
     for (i, key) in path.iter().enumerate() {
-        while let Some(&(_, _, word)) = sets.next_if(|&&(_, at, _)| at == i) {
+        while let Some(&(_, _, word)) = sets.next_if(|&&(_, at, _)| at == far + i) {
             out.push(word);
         }
         out.push(*key);
@@ -1454,7 +1463,7 @@ fn mark_objects<'a, P: Copy>(
         .first()
         .is_some_and(|e| e.depth == 0 && e.key.is_some())
     {
-        mark_members(events, values, (0, events.len()), gate, credential);
+        mark_members(events, values, (0, events.len()), None, gate, credential);
     }
     for i in 0..events.len() {
         let end = events[i].next;
@@ -1475,18 +1484,23 @@ fn mark_objects<'a, P: Copy>(
                 events[second].also = Some(Also::Under(name.into()));
             }
         }
-        if events[i].kind == ValueKind::Map {
-            mark_members(events, values, (i + 1, end), gate, credential);
+        // Only an XML element's text has members of its own, the element's attributes.
+        let text = (events[i].is_string() && i + 1 < end).then_some(i);
+        if text.is_some() || events[i].kind == ValueKind::Map {
+            mark_members(events, values, (i + 1, end), text, gate, credential);
         }
     }
 }
 
 /// [`mark_objects`] for one object, its members the events from `first` to
-/// `end` at the depth of `first`.
+/// `end` at the depth of `first`, or the attributes of an XML element whose
+/// text is the event `own`. Text beside an `@name` that names it, as
+/// `<property name="password">` does, is read under that name.
 fn mark_members<'a, P: Copy>(
     events: &mut [Event<'a, P>],
     values: &impl Values<'a, P>,
     (first, end): (usize, usize),
+    own: Option<usize>,
     gate: &Gate,
     credential: &mut impl FnMut(&str) -> bool,
 ) {
@@ -1500,7 +1514,7 @@ fn mark_members<'a, P: Copy>(
             .map_or(0, |text| gate.kind_anchors(&text))
     };
     let (mut name, mut value, mut anchors) = (None, None, 0);
-    let (mut names, mut held, mut labels) = (0, 0, false);
+    let (mut names, mut held, mut labels, mut text_at) = (0, 0, false, own);
     // The first kind member, read as a credential's name only where no name member is.
     let mut kind = None;
     // The member keyed `kind`, which a Kubernetes object names its kind with.
@@ -1536,9 +1550,19 @@ fn mark_members<'a, P: Copy>(
                 }
             }
             Role::Label => labels = true,
+            Role::Text => text_at = text_at.or(Some(j)),
             Role::Other => {}
         }
         j = events[j].next;
+    }
+    if let Some(at) = text_at.filter(|_| names > 0) {
+        let secret = first_name(events, values, (first, end), "@", credential);
+        let or_any = events[at].also.is_none() && secret.is_none();
+        let any = or_any.then(|| first_name(events, values, (first, end), "@", &mut |_| true));
+        if let Some(name) = secret.or_else(|| any.flatten()) {
+            let also = [Also::Named, Also::Under][usize::from(own.is_some())];
+            events[at].also = Some(also(name));
+        }
     }
     if labels {
         mark_labelled(events, values, (first, end));
@@ -1557,16 +1581,7 @@ fn mark_members<'a, P: Copy>(
         }
     } else if names > 0 && held > 0 {
         // More than one name or value: a name that is a credential's names them all.
-        let mut j = first;
-        let mut credential_name = None;
-        while j < end && credential_name.is_none() {
-            credential_name = (role(&events[j]) == Role::Name)
-                .then(|| text(&events[j]))
-                .flatten()
-                .filter(|name| credential(name))
-                .map(GivenName::from);
-            j = events[j].next;
-        }
+        let credential_name = first_name(events, values, (first, end), "", credential);
         let mut j = first;
         while let Some(name) = credential_name.as_ref()
             && j < end
@@ -1608,6 +1623,30 @@ fn mark_members<'a, P: Copy>(
             j = events[j].next;
         }
     }
+}
+
+/// The text of the first name member, its key opening with `prefix`, that
+/// `accept` takes.
+fn first_name<'a, P: Copy>(
+    events: &[Event<'a, P>],
+    values: &impl Values<'a, P>,
+    (mut j, end): (usize, usize),
+    prefix: &str,
+    accept: &mut impl FnMut(&str) -> bool,
+) -> Option<GivenName<'a>> {
+    while j < end {
+        let e = &events[j];
+        let named = |key: &str| key.starts_with(prefix) && role_of(key) == Role::Name;
+        if e.key.as_deref().is_some_and(named)
+            && let Some(name) = string_of(e, values).and_then(utf8)
+            && !name.is_empty()
+            && accept(&name)
+        {
+            return Some(name.into());
+        }
+        j = e.next;
+    }
+    None
 }
 
 /// Marks every member of a Kubernetes Secret's `data` and `stringData`.
@@ -1857,6 +1896,14 @@ impl<'a, P: Copy, V: Values<'a, P>> Values<'a, (usize, P)> for Indexed<V> {
 
     fn held(&self, (_, at): (usize, P)) -> Option<Cow<'a, [u8]>> {
         self.0.held(at)
+    }
+
+    fn opens_json(&self, (_, at): (usize, P)) -> bool {
+        self.0.opens_json(at)
+    }
+
+    fn written(&self, (_, at): (usize, P)) -> Option<&str> {
+        self.0.written(at)
     }
 }
 

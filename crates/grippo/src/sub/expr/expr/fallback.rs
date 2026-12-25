@@ -792,7 +792,7 @@ fn read_via<R>(
         return Err(Unread::Limit(why));
     }
     let (source, written) = rewrite(lexed, root_presence);
-    let relexed = (!written.is_empty()).then(|| lex::lex(&source));
+    let relexed = (!written.is_empty()).then(|| lex::lex_whole(&source));
     let read = relexed.as_ref().unwrap_or(lexed);
     on_stack(nested.levels, || match parse(read, &source) {
         Ok((expr, info)) => Ok(f(Source {
@@ -1737,7 +1737,7 @@ mod pratt_route_tests {
             }
             let (source, written) = rewrite(&lexed, true);
             lines += 1;
-            let relexed = (!written.is_empty()).then(|| lex::lex(&source));
+            let relexed = (!written.is_empty()).then(|| lex::lex_whole(&source));
             let read = relexed.as_ref().unwrap_or(&lexed);
             on_stack(nested.levels, || {
                 let antlr = parser().parse_with_source_info(&source);

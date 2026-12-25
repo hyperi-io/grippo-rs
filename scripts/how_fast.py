@@ -32,6 +32,7 @@ would look better than grippo is.
 """
 
 import argparse
+import bisect
 import csv
 import functools
 import json
@@ -979,6 +980,11 @@ def build(groups: list[Group]) -> tuple[dict[str, Path], list[str]]:
     return built, unbuilt(groups, built)
 
 
+def unrun(group: Group, why: str) -> list[Row]:
+    """A row with no figure for each pair a target would have run."""
+    return [Row(pair, None, None, False, "-", why) for pair in group.pairs]
+
+
 def unbuilt(groups: Iterable[Group], built: Mapping[str, Path]) -> list[str]:
     """A line for each target with no executable."""
     return [f"{g.target} did not build" for g in groups if g.target not in built]
@@ -1110,13 +1116,11 @@ def run_group(group: Group, exe: Path, opts: argparse.Namespace) -> list[Row]:
 
     The alternatives of one grippo arm run in turn with it, so each has its own ratio
     a repeat against the same grippo counts.
+
+    Raises:
+        subprocess.CalledProcessError: The executable can't list its arms.
     """
-    try:
-        listed = bench_optimised.arms(exe, "")
-    except subprocess.CalledProcessError as err:
-        # An example's setup assertion fails before it lists its arms.
-        why = f"{group.target} list exited {err.returncode}"
-        return [Row(p, None, None, False, "-", why) for p in group.pairs]
+    listed = bench_optimised.arms(exe, "")
     pairs = list(group.pairs) + (group.discover(listed) if group.discover else [])
     pairs = [pair for pair in pairs if re.search(opts.arms, pair.grippo)]
     if opts.pairs:
@@ -1291,14 +1295,14 @@ class Figure:
 
     @classmethod
     def of(cls, job: str, alternative: str, rows: Iterable[Row]) -> Self:
-        """Read a job's rows, a case for each grippo arm.
+        """Read the rows, a case for each job and grippo arm.
 
         Where an alternative has several arms on a case, each count is held against
         the arm with the least of it, so grippo never meets a rival's slower form.
         """
-        races: dict[str, list[Row]] = {}
+        races: dict[tuple[str, str], list[Row]] = {}
         for row in rows:
-            races.setdefault(row.pair.grippo, []).append(row)
+            races.setdefault((row.pair.job, row.pair.grippo), []).append(row)
         cases = []
         for race in races.values():
             least = min(race, key=lambda row: row.time.ratio)
@@ -1740,11 +1744,10 @@ THEMES = {
     "dark": Theme("#0D1117", "#E6EDF3", "#8B949E", "#6E7681", "#56B4E9"),
 }
 
-AXIS_MIN = 0.5
-AXIS_MAX = 100.0
-AXIS_TICKS = (0.5, 1, 2, 5, 10, 20, 50, 100)
+# Where the axis may start, end and be marked.
+TICKS = tuple(step * 10.0**power for power in range(-2, 6) for step in (1, 2, 5))
 CHART_FONT = "-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif"
-LABEL_WIDTH = 350
+LABEL_WIDTH = 376
 PLOT_WIDTH = 440
 VALUE_WIDTH = 110
 ROW_HEIGHT = 38
@@ -1752,11 +1755,18 @@ TOP = 16
 FOOT = 64
 
 
-def axis_x(ratio: float) -> float:
-    """Return the x of a ratio on the log axis, clamped to its ends."""
-    clamped = min(max(ratio, AXIS_MIN), AXIS_MAX)
-    span = math.log(AXIS_MAX / AXIS_MIN)
-    return LABEL_WIDTH + PLOT_WIDTH * math.log(clamped / AXIS_MIN) / span
+def axis_ticks(ratios: Iterable[float]) -> tuple[float, ...]:
+    """Return the ticks of the shortest axis that holds 1x and every ratio."""
+    held = (1.0, *ratios)
+    first = bisect.bisect_right(TICKS, min(held)) - 1
+    last = max(bisect.bisect_left(TICKS, max(held)), first + 1)
+    return TICKS[first : last + 1]
+
+
+def axis_x(ratio: float, ticks: Sequence[float]) -> float:
+    """Return the x of a ratio on the log axis from the first of `ticks` to the last."""
+    span = math.log(ticks[-1] / ticks[0])
+    return LABEL_WIDTH + PLOT_WIDTH * math.log(ratio / ticks[0]) / span
 
 
 def chart_text(text: str) -> str:
@@ -1778,17 +1788,18 @@ def chart_svg(figures: list[Figure], theme: Theme) -> str:
         f"<title>{title}</title>",
         f'<rect width="{width}" height="{height}" fill="{theme.canvas}"/>',
     ]
-    for tick in AXIS_TICKS:
-        x = axis_x(tick)
+    ticks = axis_ticks(ratio for figure in figures for ratio in figure.times)
+    for tick in ticks:
+        x = axis_x(tick, ticks)
         out.append(
             f'<line x1="{x:.1f}" y1="{TOP}" x2="{x:.1f}" y2="{bottom}"'
             f' stroke="{theme.grid}" stroke-width="1"/>'
         )
         out.append(
-            f'<text x="{x:.1f}" y="{bottom + 18}" text-anchor="middle" font-size="12"'
+            f'<text x="{x:.1f}" y="{bottom + 18}" text-anchor="middle" font-size="11"'
             f' fill="{theme.muted}">{tick:g}x</text>'
         )
-    x_one = axis_x(1)
+    x_one = axis_x(1, ticks)
     out.append(
         f'<line x1="{x_one:.1f}" y1="{TOP}" x2="{x_one:.1f}" y2="{bottom}"'
         f' stroke="{theme.ink}" stroke-width="1.5"/>'
@@ -1802,7 +1813,10 @@ def chart_svg(figures: list[Figure], theme: Theme) -> str:
     for row, figure in enumerate(figures):
         y = TOP + ROW_HEIGHT * row + ROW_HEIGHT / 2
         middle = statistics.median(figure.times)
-        x, high = axis_x(middle), axis_x(max(figure.times))
+        low, x, high = (
+            axis_x(ratio, ticks)
+            for ratio in (min(figure.times), middle, max(figure.times))
+        )
         out.append(
             f'<text x="{LABEL_WIDTH - 14}" y="{y - 3:.1f}" text-anchor="end"'
             f' font-size="13" fill="{theme.ink}">{chart_text(figure.job)}</text>'
@@ -1813,7 +1827,7 @@ def chart_svg(figures: list[Figure], theme: Theme) -> str:
             f"against {chart_text(figure.alternative)}</text>"
         )
         out.append(
-            f'<line x1="{axis_x(min(figure.times)):.1f}" y1="{y:.1f}" x2="{high:.1f}"'
+            f'<line x1="{low:.1f}" y1="{y:.1f}" x2="{high:.1f}"'
             f' y2="{y:.1f}"'
             f' stroke="{theme.dot}" stroke-width="2"/>'
         )
@@ -1909,6 +1923,8 @@ def main() -> None:
         report(load_tsv(opts.table))
         return
     wanted = set(filter(None, opts.only.split(",")))
+    if unknown := wanted - {g.target for g in GROUPS}:
+        parser.error(f"no target {', '.join(sorted(unknown))}")
     groups = [g for g in GROUPS if not wanted or g.target in wanted]
     if opts.exes:
         built = {exe.name: exe.resolve() for exe in opts.exes.iterdir()}
@@ -1917,6 +1933,9 @@ def main() -> None:
         built, failed = build(groups)
     if opts.build:
         opts.build.mkdir(parents=True, exist_ok=True)
+        for group in GROUPS:
+            # An earlier build's executable would run under this revision's name.
+            (opts.build / group.target).unlink(missing_ok=True)
         for name, exe in built.items():
             shutil.copy2(exe, opts.build / name)
         sys.exit("\n".join(failed) or None)
@@ -1928,10 +1947,7 @@ def main() -> None:
     for group in groups:
         exe = built.get(group.target)
         if exe is None:
-            found = [
-                Row(p, None, None, False, "-", "target did not build")
-                for p in group.pairs
-            ]
+            found = unrun(group, "target did not build")
         else:
             if not warmed:
                 try:
@@ -1947,7 +1963,11 @@ def main() -> None:
                     )
                     bench_optimised.warm(exe, first, warm)
                     warmed = True
-            found = run_group(group, exe, opts)
+            try:
+                found = run_group(group, exe, opts)
+            except subprocess.CalledProcessError as err:
+                failed.append(f"{group.target} list exited {err.returncode}")
+                found = unrun(group, failed[-1])
         rows += found
         for row in found:
             print(f"TSV\t{tsv_line(row, rev)}", flush=True)
@@ -1957,7 +1977,7 @@ def main() -> None:
     )
     print(f"Build: {BUILD_CLASS}\n")
     for line in failed:
-        print(f"not built: {line}")
+        print(f"failed: {line}")
     finish(rows, rev, None if opts.dry else opts.out)
     lost = [
         f"{row.pair.name}: {row.equality} {row.note}" for row in rows if not row.counted

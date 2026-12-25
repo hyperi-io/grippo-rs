@@ -27,13 +27,14 @@ use pyo3::exceptions::{PyIndexError, PyOverflowError, PyValueError};
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{
     PyAnyMethods, PyBool, PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyInt, PyList,
-    PyListMethods, PyModule, PyModuleMethods, PySlice, PyString, PyStringMethods, PyTuple,
-    PyTupleMethods,
+    PyListMethods, PyMappingProxy, PyModule, PyModuleMethods, PySlice, PyString, PyStringMethods,
+    PyTuple, PyTupleMethods,
 };
 use pyo3::{Borrowed, Bound, FromPyObject, Py, PyAny, PyResult, Python};
 use pyo3::{intern, pyclass, pyfunction, pymethods};
 use smallvec::{SmallVec, smallvec};
 
+use crate::arguments::once;
 use crate::errors::guarded;
 use crate::gil::{DETACH_MIN, detached_over};
 use crate::indices::{Indices, byte_of, chars_of, len_of};
@@ -384,7 +385,8 @@ impl Pattern {
             let flags = PyInt::new(py, self.flags);
             compile_on_re(self.pattern.bind(py), &flags).map(Bound::unbind)
         };
-        Ok(self.on_re.get_or_try_init(py, compile)?.bind(py))
+        // With no lock held, as a signal handler may use the pattern while `re` compiles.
+        Ok(once(&self.on_re, py, compile)?.bind(py))
     }
 
     /// The bytes of `string` to search, or `None` for one that is left to `re`.
@@ -595,26 +597,29 @@ impl Pattern {
             return Ok(Some(found));
         };
         let mut window = Window::new(string, text, pos, endpos)?;
-        let found = Self::step(slf, string, text, &mut window, hold)?;
+        // A held search ends with its match, so it never repays the release.
+        let long = match hold {
+            Hold::Anywhere => window.end.saturating_sub(window.from),
+            _ => 0,
+        };
+        let found = Self::step(slf, string, text, &mut window, hold, long)?;
         Ok(found.map(|(_, found)| found.into_any()))
     }
 
     /// The match `hold` allows from `window.from` and the byte it starts at, with
-    /// `window` moved to its end. `text` is the bytes of `string`.
+    /// `window` moved to its end. `text` is the bytes of `string`. The GIL is let
+    /// go of for `long` bytes, which a caller reading a match a step passes as 0:
+    /// taking it back for each match crawls beside a busy thread.
     fn step<'py>(
         slf: &Bound<'py, Self>,
         string: &Bound<'py, PyAny>,
         text: &[u8],
         window: &mut Window,
         hold: Hold,
+        long: usize,
     ) -> PyResult<Option<(usize, Bound<'py, Match>)>> {
         let (this, from) = (slf.get(), window.from);
         let bytes = &text[..window.end];
-        // A held search ends with its match, so it never repays the release.
-        let long = match hold {
-            Hold::Anywhere => bytes.len().saturating_sub(from),
-            _ => 0,
-        };
         let mut at = this.room();
         if !detached_over(slf.py(), long, || this.find(bytes, from, hold, &mut at))? {
             return Ok(None);
@@ -689,7 +694,7 @@ impl Pattern {
         let (pieces, mut done) = (PyList::empty(py), 0);
         while count == 0 || done < count {
             let from = window.from;
-            let next = Self::step(slf, string, text, &mut window, Hold::Anywhere)?;
+            let next = Self::step(slf, string, text, &mut window, Hold::Anywhere, 0)?;
             let Some((start, found)) = next else { break };
             if start > from {
                 pieces.append(piece(string, text, (from, start), bytes)?)?;
@@ -781,8 +786,11 @@ impl Pattern {
                 this.each(bytes, window.from, 0, |_, spans| all.push(spans.clone()))
             })?;
             let part = |m: &Span| piece(string, text, (m.start, m.end), this.bytes);
-            let pieces = all.iter().map(|spans| this.found(py, spans, part));
-            PyList::new(py, pieces.collect::<PyResult<Vec<_>>>()?)
+            let pieces = PyList::empty(py);
+            for spans in &all {
+                pieces.append(this.found(py, spans, part)?)?;
+            }
+            Ok(pieces)
         })
     }
 
@@ -873,8 +881,8 @@ impl Pattern {
 
     /// A dictionary mapping group names to group numbers.
     #[getter]
-    fn groupindex<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.on_re(py)?.getattr("groupindex")
+    fn groupindex<'py>(&self, py: Python<'py>) -> Bound<'py, PyMappingProxy> {
+        PyMappingProxy::new(py, self.names.bind(py).as_mapping())
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
@@ -1221,7 +1229,7 @@ impl Scanner {
             };
             let (pattern, string) = (self.pattern.bind(py), self.string.bind(py));
             let text = plain(string, pattern.get().bytes).unwrap_or_default();
-            let found = Pattern::step(pattern, string, text, window, hold)?;
+            let found = Pattern::step(pattern, string, text, window, hold, 0)?;
             if found.is_none() {
                 *next = None;
             }

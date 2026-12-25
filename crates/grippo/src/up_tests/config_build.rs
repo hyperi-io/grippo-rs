@@ -1104,7 +1104,8 @@ fn a_replaced_parser_keeps_its_place_among_the_candidates() {
 }
 
 /// `hec` and `beats` join `auto` where a plan's `candidates` lists them, and
-/// neither registering one again nor giving it settings does that.
+/// neither registering one, a caller's own included, nor giving it settings
+/// does that.
 #[cfg(all(
     feature = "format-hec",
     feature = "format-beats",
@@ -1117,6 +1118,8 @@ fn an_opt_in_format_stays_out_of_auto_until_it_is_listed() {
     for name in ["hec", "beats"] {
         let held = formats.resolve(name, None).unwrap();
         formats.register(held).unwrap();
+        let sign = Signature::builder().any_of(["own"]).build().unwrap();
+        formats.register(Arc::new(Idle(name, sign))).unwrap();
     }
     assert_eq!(formats.candidates().len(), auto);
 

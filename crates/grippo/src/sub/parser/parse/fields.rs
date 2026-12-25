@@ -122,20 +122,8 @@ impl Repeats {
         (m.copy != IN_FIELD).then(|| &self.names[m.copy..m.copy + m.len])
     }
 
-    /// Drops the copied marks at field `at` whose name is `name` or below
-    /// it: each element held no field.
-    fn drop_empty(&mut self, at: usize, name: &str) {
-        while let Some(&m) = self.marks.last()
-            && m.at == at
-            && self.copied(m).is_some_and(|copied| within(copied, name))
-        {
-            self.marks.pop();
-        }
-    }
-
     /// Starts an element of `name` before field `at`, with the name copied.
     fn push(&mut self, at: usize, name: &str) {
-        self.drop_empty(at, name);
         let copy = self.names.len();
         self.names.push_str(name);
         self.marks.push(Mark {
@@ -147,9 +135,6 @@ impl Repeats {
 
     /// Starts an element of `name` before field `at`, a field in it.
     fn push_filled(&mut self, at: usize, name: &str) {
-        if self.marks.last().is_some_and(|m| m.at == at) {
-            self.drop_empty(at, name);
-        }
         self.marks.push(Mark {
             at,
             len: name.len(),
@@ -516,8 +501,8 @@ impl<'a> Fields<'a> {
         all
     }
 
-    /// Each repeat in write order: the field its element starts at and the
-    /// name it repeats.
+    /// Each repeat whose element holds a field, by the field it starts at: that
+    /// field and the name it repeats.
     pub(crate) fn repeats(&self) -> RepeatStarts<'_, 'a> {
         RepeatStarts {
             fields: self,
@@ -688,12 +673,10 @@ impl<'a> Fields<'a> {
             let (Some(name), Some(hint)) = (self.name_at(i), self.hint_at(i)) else {
                 continue;
             };
-            while let Some((at, repeated, under)) = next.next_if(|&(at, ..)| at <= i) {
-                if (under && at == i) || within(name, repeated) {
-                    out.push_prefix(repeated);
-                    out.repeat_filled();
-                    out.pop_prefix();
-                }
+            while let Some((_, repeated)) = next.next_if(|&(at, _)| at == i) {
+                out.push_prefix(repeated);
+                out.repeat_filled();
+                out.pop_prefix();
             }
             if let Some(number) = self.number_at(i) {
                 out.number(name, number);
@@ -1112,11 +1095,6 @@ impl<'a> Fields<'a> {
         true
     }
 
-    #[cfg(feature = "format-csv")]
-    pub(crate) const fn name_bytes(&self) -> usize {
-        self.b.names.len()
-    }
-
     fn name_start(&self, i: usize) -> usize {
         i.checked_sub(1)
             .and_then(|before| self.b.name_end.get(before))
@@ -1393,15 +1371,16 @@ struct Moved {
     first: usize,
     /// Each mark's start and whether its field is under its name, from `first`.
     starts: Lease<Vec<(usize, bool)>>,
-    /// The marks by start, as offsets from `first`, and the next one to give.
+    /// The marks that hold a field, by start, as offsets from `first`, and the
+    /// next one to give.
     order: Lease<Vec<usize>>,
     next: usize,
 }
 
 impl<'s> Iterator for RepeatStarts<'s, '_> {
-    /// The field the element starts at, the name it repeats, and whether that
-    /// field is known to be under the name.
-    type Item = (usize, &'s str, bool);
+    /// The field the element starts at, which is under the name, and the name
+    /// it repeats.
+    type Item = (usize, &'s str);
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
@@ -1409,7 +1388,7 @@ impl<'s> Iterator for RepeatStarts<'s, '_> {
             let (at, name, held) = self.fields.holds(self.repeats?, self.k)?;
             self.k += 1;
             if held {
-                return Some((at, name, true));
+                return Some((at, name));
             }
         }
         self.moved()
@@ -1421,14 +1400,14 @@ impl<'s> RepeatStarts<'s, '_> {
     /// One that waited past a later mark's field comes after that mark.
     #[cold]
     #[inline(never)]
-    fn moved(&mut self) -> Option<(usize, &'s str, bool)> {
+    fn moved(&mut self) -> Option<(usize, &'s str)> {
         let repeats = self.repeats?;
         if self.moved.is_none() {
             let first = self.k - 1;
             let mut starts = Lease::take(&MOVED);
             self.fields.starts(repeats, first, |_| true, &mut starts);
             let mut order = Lease::take(&MOVED_ORDER);
-            order.extend(0..starts.len());
+            order.extend((0..starts.len()).filter(|&j| starts[j].1));
             order.sort_by_key(|&j| starts[j].0);
             self.moved = Some(Moved {
                 first,
@@ -1440,9 +1419,8 @@ impl<'s> RepeatStarts<'s, '_> {
         let moved = self.moved.as_mut()?;
         let j = *moved.order.get(moved.next)?;
         moved.next += 1;
-        let (start, held) = moved.starts[j];
         let (_, name) = self.fields.mark_of(repeats, moved.first + j)?;
-        Some((start, name, held))
+        Some((moved.starts[j].0, name))
     }
 }
 
