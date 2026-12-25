@@ -17,7 +17,8 @@
 //!
 //! The names carry from one line to the next, so a reader is kept per file.
 //! [`W3c::names`] and [`W3c::with_names`] save and restore them, for a reader
-//! that picks a file up where it stopped.
+//! that picks a file up where it stopped. They don't say IIS wrote it, so a
+//! new reader of an IIS file takes its `#Software:` and `#Fields:` lines first.
 
 use std::borrow::Cow;
 
@@ -109,7 +110,7 @@ impl W3c {
 
     /// A reader that goes on with names saved from an earlier one. It takes
     /// quotes as the W3C draft writes them until a header says IIS wrote the
-    /// file.
+    /// file, so give a new reader of an IIS file its header lines instead.
     #[must_use]
     pub const fn with_names(names: Vec<String>) -> Self {
         Self::named(Some(names))
@@ -319,6 +320,15 @@ mod tests {
         );
         let mut next = W3c::with_names(first.names().unwrap_or_default().to_vec());
         assert_eq!(read(&mut next, "2024-01-01 -").0, Ok(W3cLine::Record(2)));
+        // An IIS file's header lines say its quotes are the client's, and its names alone don't.
+        let mut iis = W3c::new();
+        for line in ["#Software: Microsoft HTTP Server API 2.0", "#Fields: a b"] {
+            read(&mut iis, line).0.unwrap();
+        }
+        let mut named = W3c::with_names(iis.names().unwrap_or_default().to_vec());
+        for (reader, value) in [(&mut iis, "\"x\""), (&mut named, "x")] {
+            assert_eq!(read(reader, "\"x\" y").1[0].1, value);
+        }
         let config = W3cConfig {
             names: first.names().map(<[String]>::to_vec),
         };

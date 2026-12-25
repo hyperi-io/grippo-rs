@@ -85,7 +85,7 @@ An Elastic Beats event has an `@metadata` object that holds a `beat` key.
 
 ## Cloud logs
 
-`format::cloud::CloudLog` names the space-separated fields of AWS's log lines by position. A value is quoted or bracketed where AWS writes it so, and is written without them. `-` is written as it is. A quoted value ends at a `"` followed by a space or the line's end. S3 writes a client's own quotes as they came, so an `aws_s3` value ends at the quote the next field can follow, and a line whose user agent could start at either of two quotes is `Malformed`.
+`format::cloud::CloudLog` names the space-separated fields of AWS's log lines by position. A value is quoted or bracketed where AWS writes it so, and is written without them. `-` is written as it is. A quoted value ends at a `"` followed by a space or the line's end. S3 writes a client's own quotes as they came, so an `aws_s3` value ends at the quote the next field can follow, and a line whose request or user agent could be read two ways is `Malformed`.
 
 | Parser | Constructor | Reads | Required through |
 | --- | --- | --- | --- |
@@ -112,4 +112,4 @@ With `format-w3c`, `format::w3c::W3c` reads a web or proxy server's extended log
 - With names from `W3cConfig` or `with_names` and no header read, a value is read as the W3C draft writes it, its quotes dropped.
 - A record before any `#Fields:` line is `W3cError::NoFields`, and one with a different count of values is `W3cError::Columns`, with nothing written.
 
-The names belong to one file, so keep a reader per file. `names()` and `W3c::with_names` save and restore them for a reader that picks the file up again, and `W3c::from_config` takes them from a `W3cConfig`'s `names`. A reader holds that state from line to line, so it is no parser and no chain names it.
+The names belong to one file, so keep a reader per file. `names()` and `W3c::with_names` save and restore them for a reader that picks the file up again, but don't say IIS wrote it. So give a new reader of an IIS file its `#Software:` and `#Fields:` lines instead. `W3c::from_config` takes the names from a `W3cConfig`'s `names`. A reader holds that state from line to line, so it is no parser and no chain names it.

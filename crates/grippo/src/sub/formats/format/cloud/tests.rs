@@ -76,6 +76,9 @@ fn an_s3_value_keeps_the_quotes_inside_it() {
             "curl\" - FAKEHOST SigV4 FAKE QueryString fake.example TLSv1.3 - - us-east-1 z",
         ],
         ["GET /b HTTP/1.1", "x\" - z", "curl"],
+        // Six words and a quote aren't the columns after a request.
+        ["GET /b?q=\"x\" a b c d e f \"y\"", "-", "curl"],
+        ["GET /b HTTP/1.1", "-", "a \"b\" c d e f g h \"i\""],
     ] {
         let line = s3_with(quoted);
         let got = read(&p, &line).unwrap();
@@ -106,11 +109,25 @@ fn an_s3_value_keeps_the_quotes_inside_it() {
             .len(),
         27
     );
-    let two_ways = s3_with(["GET /b HTTP/1.1", "x", "y\" \"z"]);
-    let Err(ParseError::Malformed { offset, .. }) = read(&p, &two_ways) else {
-        panic!("{two_ways}");
-    };
-    assert!(two_ways[offset..].starts_with("\"y\" \"z\""));
+    for (quoted, value) in [
+        (["GET /b HTTP/1.1", "x", "y\" \"z"], "\"y\" \"z\""),
+        // A client can write a status and the columns after it into a request.
+        (
+            ["GET /b\" 404 - - 0 0 0 \"-\" HTTP/1.1", "-", "curl"],
+            "\"GET",
+        ),
+        (["GET /b\" 404 - - 0 0 0 - HTTP/1.1", "-", "curl"], "\"GET"),
+        (
+            ["GET /b\" 403 - - 1 2 3 \"x HTTP/1.1", "-", "curl"],
+            "\"GET",
+        ),
+    ] {
+        let line = s3_with(quoted);
+        let Err(ParseError::Malformed { offset, .. }) = read(&p, &line) else {
+            panic!("{line}");
+        };
+        assert!(line[offset..].starts_with(value), "{line}");
+    }
 }
 
 /// The fields `p` writes for `line`, by name.

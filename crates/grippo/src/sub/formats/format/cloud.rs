@@ -13,8 +13,9 @@
 //! bracketed (`[06/Feb/2019:00:00:38 +0000]`) and written without them. A
 //! quoted value ends at a `"` followed by a space or the end of the line, so
 //! a quote inside it reads as text unless a space follows it. `-` is written
-//! as it is. S3 leaves a client's quotes as they came, so its values close at
-//! the quote the fields after them follow.
+//! as it is. S3 leaves a client's quotes as they came, so a request or a referer
+//! closes at the quote the fields after it follow, and a user agent at the
+//! line's last one.
 //!
 //! The provider adds fields at the end of a line over time, so a line may
 //! hold fewer fields than the current layout names, down to the format's
@@ -22,7 +23,7 @@
 
 use std::ops::Range;
 
-use memchr::{memchr, memchr_iter, memmem, memrchr, memrchr_iter};
+use memchr::{memchr, memchr_iter, memrchr, memrchr_iter};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -325,29 +326,46 @@ impl CloudLog {
 /// Where the quoted value of the S3 field `name` closes in `rest`, the bytes after its opening
 /// quote. AWS leaves a quote a client sent as it is, so a request or a referer closes at the first
 /// quote the next fields follow as AWS writes them, and a user agent at the line's last one.
-/// `None` for a user agent the referer before it could run into.
+/// `None` for a request that could close at two, or a user agent the referer could run into.
 fn s3_close(name: &str, rest: &[u8]) -> Option<usize> {
-    let ends = |at: &usize| matches!(rest.get(at + 1), None | Some(b' '));
     if !matches!(name, "request_uri" | "referer") {
         // A client can write the columns after it into a user agent.
+        let ends = |at: &usize| matches!(rest.get(at + 1), None | Some(b' '));
         let end = memrchr_iter(b'"', rest).find(ends)?;
-        return memmem::find(&rest[..end], b"\" \"")
-            .is_none()
-            .then_some(end);
+        let agent = &rest[..end];
+        let twice = memchr_iter(b'"', agent).any(|q| agent[q + 1..].starts_with(b" \""));
+        return (!twice).then_some(end);
     }
     // The fields before the next quoted one.
     let plain = if name == "referer" { 0 } else { 6 };
-    // A `-` with no quotes follows a referer only where no quote does.
-    let last = (name == "referer").then(|| memrchr(b'"', rest)).flatten();
-    memchr_iter(b'"', rest).find(|at| {
-        let mut words = rest[at + 1..].split(|&b| b == b' ').skip(1);
-        // First, so a run of quotes isn't read again from each.
-        ends(at)
-            && words.by_ref().take(plain).all(|w| !w.contains(&b'"'))
-            && words
-                .next()
-                .is_some_and(|w| w.starts_with(b"\"") || w == b"-" && last.is_none_or(|q| q == *at))
-    })
+    let last = memrchr(b'"', rest)?;
+    // Whether a quote follows the fields after a close at `at`, or `None` where they don't fit.
+    // Each is a number or `-` but the second, the error code.
+    let quoted = |at: usize| {
+        let after = rest[at + 1..].strip_prefix(b" ")?;
+        let mut n = 0;
+        for (i, &b) in after.iter().enumerate() {
+            match b {
+                b'"' => return (n == plain).then_some(true),
+                b'-' if n == plain => {
+                    // One with no quotes follows a referer only where no quote does.
+                    let bare = matches!(after.get(i + 1), None | Some(b' '));
+                    return (bare && (plain > 0 || at == last)).then_some(false);
+                }
+                _ if n == plain => return None,
+                b' ' => n += 1,
+                b'-' | b'0'..=b'9' => {}
+                _ if n == 1 => {}
+                _ => return None,
+            }
+        }
+        None
+    };
+    let at = memchr_iter(b'"', rest).find(|&at| quoted(at).is_some())?;
+    // The user agent tells on a referer that could close at two.
+    let mut others = memchr_iter(b'"', &rest[at + 1..last.max(at + 1)]);
+    let twice = plain > 0 && others.any(|q| quoted(at + 1 + q) == Some(true));
+    (!twice).then_some(at)
 }
 
 /// The value starting at `i` and where the next one may start, or `None`

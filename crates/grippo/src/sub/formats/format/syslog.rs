@@ -583,9 +583,11 @@ fn sd_params<'a>(
 fn structured_data<'a>(h: &'a [u8], mut i: usize, out: &mut dyn FieldSink<'a>) -> Option<usize> {
     if h.get(i) == Some(&b'-') {
         // A word such as `-42` is the message of a header with no structured data.
-        let word = h
-            .get(i + 1)
-            .is_some_and(|&b| b.is_ascii_graphic() || !b.is_ascii());
+        let after = &h[i + 1..];
+        let word = !after.starts_with(crate::sub::core::UTF8_BOM)
+            && after
+                .first()
+                .is_some_and(|b| b.is_ascii_graphic() || !b.is_ascii());
         return Some(if word { i } else { i + 1 });
     }
     let (mark, start) = (out.mark(), i);
@@ -619,6 +621,11 @@ fn structured_data<'a>(h: &'a [u8], mut i: usize, out: &mut dyn FieldSink<'a>) -
     seen.then_some(i)
 }
 
+/// Whether `word` reads as a process id: a number, or `-` for none.
+fn is_procid(word: &[u8]) -> bool {
+    word == b"-" || word.iter().all(u8::is_ascii_digit)
+}
+
 /// The header some senders write after the version: a timestamp and a
 /// hostname, then an app name when the next word could be one, then the
 /// message. `None` unless a timestamp starts it.
@@ -649,7 +656,7 @@ fn short_header<'a>(h: &'a [u8], start: usize, out: &mut dyn FieldSink<'a>) -> O
         // Senders that stop before the structured data still write a process
         // id and a nil message id.
         if let Some((pid, after_pid)) = token(h, at)
-            && (pid == b"-" || pid.iter().all(u8::is_ascii_digit))
+            && is_procid(pid)
             && let Some(([b'-'], after_msgid)) = token(h, after_pid)
             && after_msgid < h.len()
         {
@@ -683,14 +690,20 @@ fn rfc5424<'a>(h: &'a [u8], start: usize, out: &mut dyn FieldSink<'a>) -> Option
 /// The full RFC 5424 header from `start`: five fields, then structured data.
 fn full_header<'a>(h: &'a [u8], start: usize, out: &mut dyn FieldSink<'a>) -> Option<usize> {
     let mut i = start;
+    let mut ids = [&b""[..]; 2];
     for name in ["timestamp", "hostname", "appname", "procid", "msgid"] {
         let (tok, next) = token(h, i)?;
         if tok != b"-" {
             out.field(name, text(tok));
         }
+        ids = [ids[1], tok];
         i = next;
     }
     let end = structured_data(h, i, out)?;
+    // A word such as `-D` can be the sixth of any text, so the ids before it have to read as ids.
+    if end == i && h[i] == b'-' && !is_procid(ids[0]) && ids[1] != b"-" {
+        return None;
+    }
     Some(if h.get(end) == Some(&b' ') {
         end + 1
     } else {
@@ -3552,6 +3565,7 @@ mod tests {
             ("123 ID47", "-42", "-42"),
             ("123 ID47", "-éteint", "-éteint"),
             ("worker-1 -", "-42", "-42"),
+            ("7 -", "-\u{FEFF}m", "m"),
         ] {
             let line = format!("<13>1 2026-01-01T00:00:00Z h a {head} {rest}");
             let (p, f) = parse(&line);
@@ -3566,6 +3580,17 @@ mod tests {
                 Some(msgid).filter(|&m| m != "-"),
                 "{line:?}"
             );
+        }
+        // The words before a flag or a negative number are a short header's message.
+        for message in ["started with -D flag", "exit code -1", "run cmd --verbose"] {
+            let line = format!("<13>1 2026-01-01T00:00:00Z web01 sshd {message}");
+            let (p, f) = parse(&line);
+            let Ok(Parsed::Body { span, .. }) = p else {
+                panic!("{line:?}: {p:?}")
+            };
+            assert_eq!(&line[span], message);
+            let got = ["appname", "procid", "msgid"].map(|name| get(&f, name));
+            assert_eq!(got, [Some("sshd"), None, None], "{line:?}");
         }
     }
 
@@ -3606,11 +3631,15 @@ mod tests {
 
     #[test]
     fn a_one_that_starts_no_header_is_read_as_bsd() {
-        let line = "<13>1 apples and pears";
-        let (p, f) = parse(line);
-        assert!(matches!(p, Ok(Parsed::Body { .. })), "{p:?}");
-        assert_eq!(get(&f, "version"), None);
-        assert_eq!(get(&f, "pri"), Some("13"));
+        for line in [
+            "<13>1 apples and pears",
+            "<13>1 apples and pears in basket -2",
+        ] {
+            let (p, f) = parse(line);
+            assert!(matches!(p, Ok(Parsed::Body { .. })), "{p:?}");
+            assert_eq!(get(&f, "version"), None, "{line}");
+            assert_eq!(get(&f, "pri"), Some("13"), "{line}");
+        }
     }
 
     #[test]
