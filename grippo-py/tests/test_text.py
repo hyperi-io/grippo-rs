@@ -247,6 +247,8 @@ VALUE_ROWS: list[tuple[str, Any, Any]] = [
     ("to_ip", -(2**64), "not_ip"),
     ("to_float", 3, 3.0),
     ("to_float", 1.25, 1.25),
+    ("to_float", "inf", math.inf),
+    ("to_float", math.inf, math.inf),
     ("to_float", "1e2", 100.0),
     ("to_float", True, "not_float"),
     ("to_float", None, "not_float"),
@@ -994,6 +996,9 @@ def test_an_address_object_is_its_bytes_and_not_what_it_prints() -> None:
     assert not ip.IpSet(["loopback"]).contains(outside)
     assert ip.IpNetwork.parse("fe80::/10").contains(scoped)
     assert ip.IpSet(["fe80::/10"]).contains(scoped)
+    held = ipaddress.ip_interface("10.1.2.3/8")
+    assert ip.IpNetwork.parse("10.1.2.0/24").contains(held)
+    assert not ip.IpSet(["10.0.0.0/16"]).contains(held)
 
 
 SET_ROWS = [

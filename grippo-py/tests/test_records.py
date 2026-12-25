@@ -23,7 +23,6 @@ Each record is read as `json.loads` reads it, and the answer must agree:
 The hand-written rows add the grammar, the refusals and the edges.
 """
 
-import itertools
 import json
 import math
 import threading
@@ -683,7 +682,7 @@ def test_path_parse_refuses(text: str) -> None:
 def test_the_other_ways_to_build_a_path() -> None:
     pointer = gpath.Path.from_pointer("/data/0/a~1b~0c")
     assert pointer.steps() is None
-    assert str(pointer) == 'data.0.["a/b~c"]'.replace(".[", "[") or True
+    assert str(pointer) == "data.0.a/b~c"
     assert gpath.Path.from_pointer("/a/b").steps() == ("a", "b")
     assert gpath.Path.from_pointer("").steps() == ()
     whole = gpath.Path.whole_key_first("a.b.c")
@@ -773,14 +772,12 @@ def test_a_path_set_takes_paths_and_reads_some_of_them() -> None:
 
 
 def test_a_set_of_paths_stops_at_the_first_bad_one() -> None:
-    def paths() -> Iterator[object]:
-        yield gpath.Path.from_pointer("/a/0")
-        raise AssertionError("read past a path that has no steps")
-
+    paths = iter([gpath.Path.from_pointer("/a/0"), "a[", "a"])
     with pytest.raises(ValueError, match="^path .*: no one list of steps$"):
-        PathSet(paths())
+        PathSet(paths)
     with pytest.raises(ValueError, match='^path "a\\[": '):
-        PathSet(itertools.chain(["a["], itertools.repeat("a")))
+        PathSet(paths)
+    assert list(paths) == ["a"]
 
 
 def test_a_bad_record_is_named_before_a_bad_path() -> None:
@@ -924,25 +921,23 @@ BIG = json.dumps({"k": ["x" * 40] * 400, "v": 1})
 @pytest.mark.parametrize(
     "call",
     [
-        lambda: gjson.depth_within(BIG),
-        lambda: gjson.is_valid(BIG),
-        lambda: gjson.repeated_key(BIG),
-        lambda: gjson.read_keys(BIG),
-        lambda: gjson.edit_keys(BIG, [gjson.Edit.strip("v")]),
-        lambda: gjson.LiteralRowSet([("v", "1", "text")]).matching(BIG),
-        lambda: grecord.LayerPlan("ndjson").read(BIG, ["v"]),
-        lambda: PathSet(["v"]).read_some(BIG, [0]),
+        lambda record: gjson.depth_within(record),
+        lambda record: gjson.is_valid(record),
+        lambda record: gjson.repeated_key(record),
+        lambda record: gjson.read_keys(record),
+        lambda record: gjson.edit_keys(record, [gjson.Edit.strip("v")]),
+        lambda record: gjson.LiteralRowSet([("v", "1", "text")]).matching(record),
+        lambda record: grecord.LayerPlan("ndjson").read(record, ["v"]),
+        lambda record: PathSet(["v"]).read_some(record, [0]),
     ],
     ids=["depth", "valid", "repeated", "keys", "edit", "rows", "layers", "some"],
 )
-def test_a_long_record_is_read_with_the_gil_released(call: Any) -> None:
+def test_a_long_record_alone_is_read_with_the_gil_released(call: Any) -> None:
     before = _detached_calls()
-    call()
-    assert _detached_calls() > before
-    before = _detached_calls()
-    small = json.dumps({"v": 1})
-    del small
+    call('{"v": 1}')
     assert _detached_calls() == before
+    call(BIG)
+    assert _detached_calls() > before
 
 
 def test_the_row_set_is_shared_by_threads() -> None:

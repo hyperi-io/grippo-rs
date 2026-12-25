@@ -690,10 +690,10 @@ def test_a_number_is_its_value_whatever_its_class_prints() -> None:
     scrubber = grippo.Scrubber()
     given = {"f": Loud(1.5), "c": Code.SMALL, "big": Code.LARGE, "nan": Loud("nan")}
     out, _ = scrubber.scrub_fields(given)
-    assert (out["f"], out["c"], out["big"]) == (1.5, 7, 1 << 70)
+    assert out == {"f": 1.5, "c": 7, "big": 1 << 70, "nan": "nan"}
     value, _ = scrubber.scrub_value({**given, Code.SMALL: 1, Loud(2.5): 1})
     assert (value["f"], value["c"], value["big"]) == (1.5, 7, str(1 << 70))
-    assert (value["7"], value["2.5"]) == (1, 1)
+    assert (value["nan"], value["7"], value["2.5"]) == ("NaN", 1, 1)
 
 
 class Named(int, Enum):
@@ -731,8 +731,9 @@ def test_a_number_that_prints_a_credentials_name_masks_its_value(key: float) -> 
 def test_a_number_that_is_a_credentials_name_masks_its_value() -> None:
     scrubber = grippo.Scrubber(credential_terms=["3", "password"])
     out, _ = scrubber.scrub_value({Named.NOTE: SECRET, 8.5: "a", 4: "b"})
-    assert out == {"3": out["3"], "8.5": "a", "4": "b"}
-    assert out["3"] != SECRET
+    mask = scrubber.scrub_value({"password": SECRET})[0]["password"]
+    assert mask != SECRET
+    assert out == {"3": mask, "8.5": "a", "4": "b"}
 
 
 class Silent(int):

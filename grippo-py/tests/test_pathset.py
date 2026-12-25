@@ -1239,6 +1239,7 @@ def test_a_set_with_fallback_reads_a_mapping_whole_only_for_cel() -> None:
 
 def test_a_dict_that_changes_size_as_it_is_read_raises_as_python_does() -> None:
     a = dict.fromkeys(map(str, range(200)), 1)
+    fixed = set(a)
     done = threading.Event()
 
     def change() -> None:
@@ -1253,7 +1254,7 @@ def test_a_dict_that_changes_size_as_it_is_read_raises_as_python_does() -> None:
     try:
         for _ in range(5_000):
             try:
-                whole.eval({"a": a})
+                assert whole.eval({"a": a}).keys() - {"new"} == fixed
             except RuntimeError as error:
                 raised.add(str(error))
     finally:

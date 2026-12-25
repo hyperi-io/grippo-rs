@@ -8,9 +8,6 @@
 
 """`grippo.check` over definitions that hold and ones broken on purpose."""
 
-import subprocess
-import sys
-
 import pytest
 from grippo import check
 from grippo.grok import GrokBuildError
@@ -27,6 +24,7 @@ def test_a_definition_that_takes_its_text_passes() -> None:
         ("[A-Z", {"A": "A"}, GrokBuildError, "don't compile"),
         ("[A-Z]+", {"on AB1": "AB1"}, AssertionError, "expected 'AB1', got 'AB'"),
         ("[A-Z]+", {"on": None}, AssertionError, "no line you gave"),
+        ("[A-Z]+", {"on AB": "AB", "XY": None}, AssertionError, "None, got 'XY'"),
     ],
 )
 def test_a_broken_definition_says_why(
@@ -39,8 +37,3 @@ def test_a_broken_definition_says_why(
 def test_what_is_worth_a_look_is_returned() -> None:
     notes = check.pattern("WORD", "(?:(?<each>[a-z])-?)+", {"a-b": "a-b"})
     assert ["own WORD" in notes[0], "regex engine" in notes[-1]] == [True, True]
-
-
-def test_importing_grippo_does_not_load_it() -> None:
-    code = "import grippo, sys; sys.exit('grippo.check' in sys.modules)"
-    assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0

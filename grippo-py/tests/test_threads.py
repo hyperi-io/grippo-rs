@@ -47,6 +47,7 @@ from grippo import (
 )
 from grippo.framing import Frame
 from grippo.grok import Grok
+from grippo.text import collapse_whitespace
 
 GIL_BUILD = not sysconfig.get_config_var("Py_GIL_DISABLED")
 
@@ -103,6 +104,7 @@ BOUNDED = {
     "mask_url_userinfo": lambda t: mask_url_userinfo(t),
     "url_passwords": lambda t: url_passwords(t),
     "url_userinfos": lambda t: url_userinfos(t),
+    "collapse_whitespace": lambda t: collapse_whitespace(t),
 }
 # The scrubbers release the GIL whatever the length.
 ALWAYS = {
