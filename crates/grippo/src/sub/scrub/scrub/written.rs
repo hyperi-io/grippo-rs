@@ -30,8 +30,8 @@ pub(super) struct Written {
     /// by its own rule.
     pub spent: Vec<usize>,
     /// What the call's shadow stands in for, each where it sits in the latest
-    /// text and its bytes in the text read. A code an edit overlaps went into
-    /// the mask.
+    /// text and its bytes in the text read. A code an edit covers went into
+    /// the mask, and the part an edit leaves of one stands for all of it.
     pub codes: Vec<(Range<usize>, Range<usize>)>,
     /// The pass in progress: each input range replaced, and what replaced it
     /// in the pass's output, both in order.
@@ -106,8 +106,26 @@ impl Written {
             h.span = span;
             true
         });
-        self.codes
-            .retain_mut(|(span, _)| moved(edits, span).map(|to| *span = to).is_some());
+        let mut codes = Vec::with_capacity(self.codes.len());
+        for (span, mut code) in std::mem::take(&mut self.codes) {
+            if let Some(to) = moved(edits, &span) {
+                codes.push((to, code));
+                continue;
+            }
+            let (mut at, end) = (span.start, span.end..span.end);
+            let i = edits.partition_point(|(from, _)| from.end <= at);
+            let cuts = edits[i..].iter().map(|(from, _)| from);
+            for cut in cuts.take_while(|cut| cut.start < span.end).chain([&end]) {
+                if at < cut.start
+                    && let Some(left) = moved(edits, &(at..cut.start))
+                {
+                    let rest = code.end..code.end;
+                    codes.push((left, std::mem::replace(&mut code, rest)));
+                }
+                at = cut.end;
+            }
+        }
+        self.codes = codes;
         let mut out = Vec::with_capacity(self.spans.len() + self.edits.len());
         let mut edits = std::mem::take(&mut self.edits).into_iter().peekable();
         // The input and output ends of the last edit taken, which every later

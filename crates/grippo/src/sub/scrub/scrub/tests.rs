@@ -3342,6 +3342,98 @@ proptest::proptest! {
     }
 }
 
+/// Whether `out` is `text` with each `[M]` in it standing for a stretch of `text`.
+fn holds_only(text: &str, out: &str) -> bool {
+    let mut kept: Vec<&str> = out.split("[M]").collect();
+    let last = kept.pop().unwrap_or_default();
+    let mut rest = Some(text);
+    for part in kept {
+        rest = rest
+            .and_then(|rest| rest.split_once(part))
+            .map(|(_, rest)| rest);
+    }
+    rest.is_some_and(|rest| rest.ends_with(last))
+}
+
+/// A mask beside a `\u0022`, a `\n` or a terminal code leaves it whole or takes it whole, whichever
+/// layer wrote the mask.
+#[test]
+fn a_mask_beside_an_escape_makes_up_no_bytes() {
+    let token = crate::regex::Regex::new(r"\[[A-Z_]+_REDACTED\]").unwrap();
+    let s = Scrubber::bundled().unwrap();
+    let scrubbed = |text: &str| {
+        let out = s.scrub_text(text.as_bytes());
+        out.map_or_else(|| text.to_owned(), |out| String::from_utf8(out).unwrap())
+    };
+    for (text, want) in [
+        (r"Bearer abc\u0022", r"Bearer [M]\u0022"),
+        (r"?sig=abc\u0027", r"?sig=[M]\u0027"),
+        (
+            r#"{"m":"{\"k\":\"?sig=abc\u0022\"}"}"#,
+            r#"{"m":"{\"k\":\"?sig=[M]\u0022\"}"}"#,
+        ),
+        (
+            r"{\u0022url\u0022:\u0022https://h/?sig=abcDEF123\u0022,\u0022n\u0022:1}",
+            r"{\u0022url\u0022:\u0022https://h/?sig=[M]\u0022,\u0022n\u0022:1}",
+        ),
+    ] {
+        assert_eq!(token.replace_all(&scrubbed(text), "[M]"), want, "{text}");
+    }
+    let secrets = [
+        "password=hunter2x9",
+        "password: hunter2x9",
+        "Bearer hunter2x9",
+        "?sig=hunter2x9",
+        "--password hunter2x9",
+        "mysql -phunter2x9",
+        "sqlcmd -P hunter2x9",
+        "https://bob:hunter2x9",
+        "bob@example.com",
+        "4111 1111 1111 1111",
+        "illegal header value b'hunter2x9'",
+        concat!("AK", "IA", "Q4XZ7RNVKW3HJ2TB"),
+        // Their second scrub isn't held to the first.
+        "cookie: a=hunter2x9",
+        "ConvertTo-SecureString hunter2x9",
+    ];
+    let codes = [
+        r"\u0022",
+        r"\u0027",
+        r"\n",
+        r"\t",
+        r"\u0020",
+        r"\u0041",
+        r"\\u0022",
+        r"\u001b[5C",
+        "\x1b[31m",
+        "\x1b[2J",
+        "\x1b[31",
+    ];
+    let mut wrong = Vec::new();
+    for (n, secret) in secrets.iter().enumerate() {
+        for (a, b) in codes.iter().flat_map(|a| codes.map(|b| (a, b))) {
+            for text in [
+                format!("{a}{secret}{b}"),
+                format!("{secret}{a}{b} x"),
+                format!(r#"{{"m":"x {secret}{a}{b}","n":1}}"#),
+                format!(r#"{{"m":"{a}{secret}{b}, y{a}"}}"#),
+            ] {
+                let once = scrubbed(&text);
+                let shown = token.replace_all(&once, "[M]");
+                // A header value cut short is closed again.
+                let shown = shown.replace("b'[M]'", "b'[M]");
+                if !holds_only(&text, &shown) {
+                    wrong.push(format!("{text:?} {shown:?}"));
+                }
+                if n < secrets.len() - 2 && scrubbed(&once) != once {
+                    wrong.push(format!("{text:?} {shown:?}, scrubbed twice"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// A rule's groups are read where its match sits, so `$` sees the text after
 /// it, and a mask never splits a backslash escape: masked JSON stays JSON.
 #[test]

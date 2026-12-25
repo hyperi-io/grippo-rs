@@ -786,6 +786,7 @@ The log doesn't say which shell ran a command, so no shell's quoting is followed
 - A closed `"` or `'` stays around the mask: `password="x"` becomes `password="[MASK]"`. A custom mask is escaped for the quotes it sits in.
 - A credential pair's value that is exactly a boolean literal holds one bit and stays. The literals are `true`, `false`, `yes`, `no`, `on`, `off`, `0` and `1`, in any case, quoted or bare, so `TrustServerCertificate=no` and `password=yes` are left. A structured field under a credential name is still masked.
 - Free text masks every `PWD=` value, sudo's working directory in `TTY=pts/0 ; PWD=/app ; USER=root` included.
+- A terminal code cut short, such as `ESC[31` without its `m`, hides two things straight after it: a two-word name, so `ESC[31access token: x` keeps `x`, and a card number.
 
 ## Text, names and repeat scrubs
 
