@@ -363,7 +363,7 @@ A field name splits into words on separators and case changes. It's a credential
 A Luhn-valid number, one whose last digit is the Luhn check digit of the rest, counts as a card in one of two cases.
 
 - It's grouped as cards are printed (4-4-4-4, 4-6-5 or 4-6-4).
-- A card word sits as a whole word or its plural in the 30 characters before it: `card`, `cc`, `visa`, `ccnum` or `cardno`. A card word in Chinese, Japanese, Korean or Russian counts anywhere in them.
+- A card word sits as a whole word or its plural in the 30 characters before it: `card`, `cc`, `visa`, `ccnum` or `cardno`. A card word in Chinese, Japanese, Korean or Russian counts anywhere in them or in a key.
 
 An IBAN needs mod 97 and its country's format. The national check some countries add, such as France's RIB key, isn't run. A phone number starts with `+` or the full-width plus U+FF0B, is parsed with no default region, and is kept when libphonenumber calls it valid.
 
@@ -437,7 +437,7 @@ check = { weighted = { weights = [9, 8, 7, 6, 5, 4, 3, 2, 10], modulus = 11 } }
 ```
 
 - `digits` lists each length the number may have, from 1 to 19 digits. `gaps` counts the digits before each place a single separator may sit, and `separators` is any of a blank, a tab, `-`, `.` and `_`, a blank when not set.
-- `words` are read as [a regional id's](#regional-ids) are, in the 30 characters before the number or in its key. They hold ASCII letters and single blanks, and a blank may be missing in the text. A word that is a credential name too, such as `ssn`, has the field and text layers mask first.
+- `words` are read as [a regional id's](#regional-ids) are, in the 30 characters before the number or in its key. They hold ASCII letters and single blanks, 26 characters at most, and a blank may be missing in the text. A word that is a credential name too, such as `ssn`, has the field and text layers mask first.
 - `check` is `luhn`, `mod97` (ISO 7064 mod 97-10) or `weighted`: each digit times its weight, summed, modulo `modulus`, is `remainder`, 0 when not set. Write a weight of -1 as the modulus less 1, as the BSN's 10 is above. In Rust `CheckDigit::Own` takes a function over the digits. It runs on every number of that length, so keep it to a sum.
 - A check with no check digit needs `words`, or it would mask every number of its length. One with a check digit and no words masks each number that passes, 1 in 11 of any 9 digits here.
 - `add_check` fails with `ScrubError::Taken` when a rule or a check has the id. `replace_check`, or `[[pii.replace]]`, puts a check in the place of the one with its id and fails with `ScrubError::Missing` when there is none. A replaced regional check runs without its region.

@@ -390,7 +390,7 @@ impl Scrubber {
         report: &mut Report,
         masked: impl FnMut(P, Vec<u8>, Part),
     ) -> Result<(), Malformed> {
-        let Some((held, mut opened)) = HeldJson::open(values, events, &mut scratch.json) else {
+        let Some((held, mut opened)) = HeldJson::open(values, events, scratch) else {
             return self.scrub_opened(events, values, scratch, report, masked);
         };
         // The caller reads which of its own events the edits leave.
