@@ -159,6 +159,9 @@ A chain is a row of parts, each a literal, a class or a repeated class, where ea
 - The search goes from one place the first literal stands to the next, and reads back over the run before it. A chain with no literal goes to each byte that can start it.
 - A chain with only its end fixed is searched back from there. Its last run has to be unbounded and hold every byte the other parts can, as `\S+` does in `\w+=\S+$`. The `reason()` is `byte:end-run`. Where that run takes characters past ASCII, as `\S` does, one that stands in its way sends the search to the regex engine: `a=é`, but not `é a=b`.
 - A forward walk reads ASCII and two-byte characters, as most European letters are. A class that holds every longer one, as `.` does, reads those too. The regex engine goes on from any other past ASCII that a run may hold. It takes over where starts keep failing too, unless a literal further on isn't in the text, which ends the search.
+
+## When a chain needs the engine
+
 - The first text that needs the regex engine builds it, so that search takes longer than the next. A second thread that needs it waits for the same build. A pattern too big for the engine still fails when it compiles.
 - A chain is on the `Byte` tier where no text can send it to the engine. Its runs hold ASCII alone, and it starts with `^` or has one part that has to be there: a literal with at most one run before it, as in `[0-9]*:`, or a first class that one character fills, as in `[0-9]+`. One read back from its end is on that tier too, though text past ASCII can send it. Every other chain is on the `Regex` tier, `[0-9]{4}` among them, and `reason()` is `byte:chain` on both.
 - Anything else stays on the engine: a run that may give characters back, a lazy run that ends the match, an optional group or one repeated a varying number of times, an alternation, a word boundary, a pattern that can match nothing, and a pattern with no literal whose starts mostly fail, such as `([a-z])([A-Z])`.
@@ -261,7 +264,7 @@ flowchart LR
 
 A pattern that falls through to `Regex` logs one WARN per distinct pattern per process, for the first 10 patterns. After that it logs at DEBUG, with one INFO summary. The log lines need the `tracing` feature and use target `grippo::strmatch`. With the `metrics` feature, `grippo_strmatch_regex_fallback_total` counts every matcher built on the `Regex` or `Backtracking` tier, whatever the log level.
 
-## Sets and case folding
+## Sets
 
 `LiteralSet` is the literal half of a set on its own: literals found in one pass on the same tuned scan, with `ascii_case_insensitive` folding `A-Z` and `a-z` and nothing else, and a `boundary` that wants no ASCII letter or digit beside a match. A match is the leftmost and the longest at its start, and a literal that fails the boundary gives way to a shorter one at the same start. `grippo::LiteralSet::new(["db", "db-1"])` builds one, `find_iter` gives `SetMatch` offsets, and Python binds it.
 
@@ -289,6 +292,8 @@ assert_eq!(counts.total(), 4);
 ```
 
 `find` returns the leftmost match across the set. At one start the longer literal wins inside the shared automaton, and across the automaton and the separate patterns the lower input index wins. `find_iter` collects non-overlapping matches within one automaton, sorted by start then index, so matches from different patterns may overlap.
+
+## Case folding
 
 `ascii_case_insensitive(true)` folds ASCII case and nothing else on every tier but `Backtracking`, so the Kelvin sign is never `k`. The fold applies before a class is negated, as `(?i)` applies it, so `[^a]` matches neither `a` nor `A`. The backtracking tier folds Unicode.
 
@@ -325,6 +330,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   - A `limit` of 0 replaces every match, as in the regex crate. A count of 0 meaning "replace none" is the caller's to skip.
   - `replace_str`, `replacen_str` and `replace_all_str` take a `&str` and give a `Cow<str>`. An empty match inside a character is skipped, as the regex crate's `str` replace does. A longer match or group that splits a character, or a replacement that isn't UTF-8, is replaced as bytes, and a broken character in the result is written as U+FFFD.
 - `split` and `splitn(hay, limit)` follow the regex crate: `limit` 0 gives no pieces, and the last piece holds the rest unsplit. `java_empty_matches` changes which matches they split at, not this.
+
+## Bytes or whole characters
+
 - The ops that take bytes read the haystack as bytes, as the regex crate's `bytes` API does: `a*` over a two-byte character gives an empty match between its two bytes. The `_str` forms (`is_match_str`, `find_str`, `captures_str`, `split_str` and the rest) take a `&str` and skip every match that doesn't start and end on a character boundary, as the regex crate's `str` API does for an empty one. `split_str` and `splitn_str` give `&str` pieces.
   - A longer match that splits a character is skipped too, except in the replace calls above. Only a pattern written as bytes, such as `(?-u:\xC3)`, can give one.
   - A group's span can split a character only in such a pattern.

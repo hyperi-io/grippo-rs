@@ -257,7 +257,7 @@ The Text and PII layers handle these cases:
 
 ## How a find is confirmed
 
-A rule with keywords runs its regex on text that names one of them, and a rule with none runs on every text.
+A rule with keywords runs its regex on text that names one of them, a rule with none on every text.
 
 ```mermaid
 ---
@@ -790,6 +790,9 @@ The log doesn't say which shell ran a command, so no shell's quoting is followed
 - Finding where values end may read 16 times the text's length plus 4,096 bytes. No real log line tested reads twice its length. Past that limit, a command's value masks to the end of its line, and the first pair's to the end of the text.
 - After `:`, a `,` before white space ends a value its brackets keep open, so `pin: x[1, 2]` keeps `, 2]`. A value a `[` opens masks to its close, so `credentials: [Cred(user=x, source=null)]` masks whole. The next key may be in any script, quoted, or before any spelling of `:` or `=`.
 - A quote straight after `password:` or `password=` that closes the key's own string, as in `msg="password:" a="x"`, leaves the key no value. After a blank, as in `msg="password: " a="x"`, the end is unclear and the value masks to the end of its line. So does a quote after two or more backslashes, as Python's `repr` writes JSON held in JSON.
+
+## What stays beside a text value
+
 - A closed `"` or `'` stays around the mask: `password="x"` becomes `password="[MASK]"`. A custom mask is escaped for the quotes it sits in.
 - A credential pair's value that is exactly a boolean literal holds one bit and stays. The literals are `true`, `false`, `yes`, `no`, `on`, `off`, `0` and `1`, in any case, quoted or bare, so `TrustServerCertificate=no` and `password=yes` are left. A structured field under a credential name is still masked.
 - Free text masks every `PWD=` value, sudo's working directory in `TTY=pts/0 ; PWD=/app ; USER=root` included.
@@ -826,13 +829,13 @@ Headers and schemes:
 - After any other `key:`, a scheme and a credential, as in `X-Upstream: Basic dXNlcjpwYXNz`, mask the credential and keep the scheme. A credential is 8 or more token characters mixing two of lower case, upper case and digits after its first, so `Plan: Basic tier` and `Plan: Basic Enterprise` stay. A structured field holding only a scheme and a credential is masked whole, under any name or none.
 - After a key holding an `auth` word and no other credential word, an outcome word (`SUCCEEDED`, `FAILED`, `denied`, `ok` and the like) stays. So `Authentication: FAILED` is left and `auth_password=FAILED` is masked.
 
-## Flags, pairs and quotes in free text
+## Flags in free text
 
 - `--password x` and `-api-key x` mask the next shell word, unless it is another flag. So does `–Password x` with PowerShell's en dash, em dash or horizontal bar (U+2013, U+2014, U+2015). Quoted and bare pieces with no blank between them are one word, so `--password "a""b"` and `--password a"b"` mask whole.
 - Outside any string a `\"` followed by a letter or digit is a shell's escaped quote, so `--password a\"b` masks whole. A `\"` followed by punctuation still ends the value, as an escaped-JSON string's close does.
 - After `--authorization` or a scheme the credentials are masked too. Any other flag's argument is read as text, so `--cmd "--password x"` masks. `--password=` ending a line or JSON string stays.
 
-Pairs, quotes and plain text:
+## Pairs and quotes in free text
 
 - On a cmdlet that also takes `-PassThru`, a bare `-Pass Foo` masks `Foo` as a password. It over-masks and never leaks, by design.
 - A `name=` naming a credential masks the `value=` right after it. PowerShell module logging writes `ParameterBinding(Connect-Thing): name="AdminPassword"; value="x"` and a config file writes `<add key="DbPassword" value="x"/>`. The keys are `name`, `key`, `field` or `header`, then `value` or `val`, with blanks and at most one `;`, `,` or `&` between them.
