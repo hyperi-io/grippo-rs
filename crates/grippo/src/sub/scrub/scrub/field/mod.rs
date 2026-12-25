@@ -5309,7 +5309,7 @@ pub fn mask_text_with<'a>(
     let shadow = memchr::memchr2(0x1b, b'\\', text.as_bytes())
         // A line break in the mask would end the mask's own token.
         .filter(|&first| !mask.text.contains(is_break) && may_shadow(&text.as_bytes()[first..]))
-        .and_then(|_| blanked(text.as_bytes(), &mut spellings.open, |_| false))
+        .and_then(|_| blanked(text.as_bytes(), &mut spellings.open, matcher, |_| false))
         // A code and a blank are ASCII, so the shadow is as valid as the text.
         .and_then(|(shadow, codes)| Some((String::from_utf8(shadow).ok()?, codes)));
     let Some((shadow, codes)) = shadow else {

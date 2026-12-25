@@ -568,6 +568,8 @@ fn hostile_commands_scrub_in_linear_time() {
         "-p[A_REDACTED] ",
         "sqlcmd -P a ",
         r#"mysql "mysql -px" -pa "#,
+        r#""a mysql" "b mysql x" "#,
+        r#""a mysql b" -pa "#,
         r#"mysql -p\"a "#,
         r#""mysql "-pa"#,
         "mysql &quot;a",
@@ -782,7 +784,7 @@ fn a_flag_names_the_password_a_client_takes() {
         ("mysql -p'hunter</2xyz' db", &["'hunter</2xyz'"]),
         ("<Cmd>mysql -phunter2xyz</Cmd>", &["hunter2xyz"]),
         ("mysql -p\"hunter 2xyz", &["\"hunter 2xyz"]),
-        ("mysql 'db -phunter2xyz;", &["hunter2xyz;"]),
+        ("mysql 'db -phunter2xyz;", &["hunter2xyz"]),
         ("mysql -u root -p[MY_PASS] db", &["[MY_PASS]"]),
         ("mysql --password=\"hunter2xyz\" db", &["\"hunter2xyz\""]),
         ("sqlcmd -S h -U sa -P [a_b]", &["[a_b]"]),
@@ -963,5 +965,181 @@ fn a_client_password_ends_at_a_redirect_or_the_next_command() {
             &["hunter2xyz"],
         ),
         ("sqlcmd -S h -U sa -P &lt;password&gt; -d db", &[]),
+    ]);
+}
+
+/// A program's name in a quoted argument doesn't end the command it's in, and a command there masks
+/// its own password beside those of the one around it.
+#[test]
+fn a_name_in_a_quoted_argument_leaves_the_command_whole() {
+    check_clients(&[
+        ("mysql -u \"my mysql user\" -phunter2xyz", &["hunter2xyz"]),
+        (
+            "sqlcmd -S \"my sqlcmd db\" -U sa -P hunter2xyz",
+            &["hunter2xyz"],
+        ),
+        ("mysql --host \"mysql prod\" -phunter2xyz", &["hunter2xyz"]),
+        ("mysql -u 'my mysql user' -phunter2xyz", &["hunter2xyz"]),
+        ("mysql -u \"a mysql\" -phunter2xyz", &["hunter2xyz"]),
+        (
+            "mysql -u &quot;my mysql user&quot; -phunter2xyz",
+            &["hunter2xyz"],
+        ),
+        (
+            "mysql -u &#34;my mysql user&#34; -phunter2xyz",
+            &["hunter2xyz"],
+        ),
+        (
+            r#"{"m":"mysql -u \"my mysql user\" -phunter2xyz"}"#,
+            &["hunter2xyz"],
+        ),
+        (
+            r#"1,"mysql -u ""my mysql user"" -phunter2xyz",x"#,
+            &["hunter2xyz"],
+        ),
+        (
+            r#"mysql -e "mysql -pinner1xyz -pinner2xyz" -phunter2xyz -phunter3xyz | mysql -phunter4xyz"#,
+            &[
+                "inner1xyz",
+                "inner2xyz",
+                "hunter2xyz",
+                "hunter3xyz",
+                "hunter4xyz",
+            ],
+        ),
+        (
+            r#"mysql -u "x mysql y" -e "mysql -phunter2xyz -phunter3xyz" db"#,
+            &["hunter2xyz", "hunter3xyz"],
+        ),
+        (
+            r#"docker run --name mysql --health-cmd "mysql -uroot -phunter2xyz" -p3306:3306 mysql:8"#,
+            &["hunter2xyz", "3306:3306"],
+        ),
+        (
+            r#"mysql -e "mysql -phunter2xyz" -psecond1 db"#,
+            &["hunter2xyz", "second1"],
+        ),
+        (
+            r#"mysql -e "mysql -e 'mysql -pa1xyz' -pb2xyz" -pc3xyz db"#,
+            &["a1xyz'", "b2xyz", "c3xyz"],
+        ),
+        (
+            r#"mysql -p"my mysql -pa1xyz" -pb2xyz"#,
+            &["\"my mysql -pa1xyz\"", "b2xyz"],
+        ),
+    ]);
+    let s = Scrubber::bundled().unwrap();
+    let once = scrubbed(&s, r#"mysql -e "mysql -phunter2xyz" -p$MYSQL_PWD db"#);
+    let token = "[GRIPPO_MYSQL_PASSWORD_FLAG_REDACTED]";
+    assert_eq!(
+        once,
+        format!(r#"mysql -e "mysql -p{token}" -p$MYSQL_PWD db"#)
+    );
+    assert_eq!(scrubbed(&s, &once), once);
+    check(
+        &Net::Use.alone(),
+        &[
+            (
+                r#"net use x: "\\srv\net use" p4ss /user:bob"#,
+                r#"net use x: "\\srv\net use" [M] /user:bob"#,
+            ),
+            (
+                r#"net use x: \\srv\share /user:"my net use bob" p4ss"#,
+                r#"net use x: \\srv\share /user:"my net use bob" [M]"#,
+            ),
+            (
+                r"net use x: \\srv\share /user:'my net use bob' p4ss",
+                r"net use x: \\srv\share /user:'my net use bob' [M]",
+            ),
+            (
+                r"net use x: \\srv\share /user:&quot;my net use bob&quot; p4ss",
+                r"net use x: \\srv\share /user:&quot;my net use bob&quot; [M]",
+            ),
+        ],
+    );
+    check(
+        &Net::Use.alone(),
+        &[(
+            r#"net use x: "\\srv\share"&net use y: \\srv\b p4ss"#,
+            r#"net use x: "\\srv\share"&net use y: \\srv\b [M]"#,
+        )],
+    );
+    check(
+        &Net::User.alone(),
+        &[
+            (
+                r#"net user "my net user bob" p4ss /add"#,
+                r#"net user "my net user bob" [M] /add"#,
+            ),
+            (
+                "net user 'my net user bob' p4ss /add",
+                "net user 'my net user bob' [M] /add",
+            ),
+            (
+                "net user &quot;my net user bob&quot; p4ss /add",
+                "net user &quot;my net user bob&quot; [M] /add",
+            ),
+        ],
+    );
+}
+
+/// A `;`, `&` or `|` joined to a password ends its command, so the next command's words stay.
+#[test]
+fn a_separator_joined_to_a_password_ends_its_command() {
+    check_clients(&[
+        (
+            "sqlcmd -S h -P hunter2xyz; grep -P pattern1",
+            &["hunter2xyz"],
+        ),
+        (
+            "sqlcmd -S h -P hunter2xyz|grep -P pattern1",
+            &["hunter2xyz"],
+        ),
+        ("mysql -phunter2xyz&psql -p54321", &["hunter2xyz"]),
+        ("mysql -phunter2xyz; psql -p54321", &["hunter2xyz"]),
+        ("mysql -phunter2xyz&& psql -p54321", &["hunter2xyz"]),
+        ("mysql -p\"hunter2xyz\"; psql -p54321", &["\"hunter2xyz\""]),
+        ("mysql \"-phunter2xyz\"; psql -p54321", &["hunter2xyz"]),
+        (
+            r#"{"m":"mysql -phunter2xyz&psql -p54321"}"#,
+            &["hunter2xyz"],
+        ),
+        (
+            r#"mysql -e "mysql -phunter2xyz"|psql -p5432"#,
+            &["hunter2xyz"],
+        ),
+        (r#"mysql -h "db"|psql -p5432"#, &[]),
+        // The `&` of a redirect ends nothing.
+        (
+            "sqlcmd -S h -P oldpass1&>out.log -z newpass1",
+            &["oldpass1", "newpass1"],
+        ),
+        (
+            "mysql -phunter2xyz&>out.sql -pnewpass1",
+            &["hunter2xyz", "newpass1"],
+        ),
+        ("mysql db &>out.sql -phunter2xyz", &["hunter2xyz"]),
+        ("mysql -h &quot;db&quot;|psql -p5432", &[]),
+        // In the password, or escaped, it ends nothing.
+        (
+            "mysql -phunter;2xyz -pnewpass1",
+            &["hunter;2xyz", "newpass1"],
+        ),
+        (
+            "mysql -phunter^&2xyz -pnewpass1",
+            &["hunter^&2xyz", "newpass1"],
+        ),
+        (
+            "sqlcmd -P \"hunter;\" -z \"new|pass1\"",
+            &["\"hunter;\"", "\"new|pass1\""],
+        ),
+        (
+            "sqlcmd -P &quot;hunter2&quot; -z newpass1",
+            &["&quot;hunter2&quot;", "newpass1"],
+        ),
+        (
+            "mysql -phunter2xyz>out.sql -pnewpass1",
+            &["hunter2xyz", "newpass1"],
+        ),
     ]);
 }

@@ -283,15 +283,21 @@ impl<'r, 'h> Reader<'r, 'h> {
         {
             return edge(self.hay, at.saturating_sub(NEAR));
         }
-        let (mut last, mut end) = (0, 0);
-        for chunk in self.hay[..at].utf8_chunks() {
-            end += chunk.valid().len();
-            if !chunk.invalid().is_empty() {
-                last = end;
-                end += chunk.invalid().len();
+        let mut size = NEAR;
+        loop {
+            let (mut last, mut end) = (None, edge(self.hay, at.saturating_sub(size)));
+            for chunk in self.hay[end..at].utf8_chunks() {
+                end += chunk.valid().len();
+                if !chunk.invalid().is_empty() {
+                    last = Some(end);
+                    end += chunk.invalid().len();
+                }
             }
+            if last.is_some() || size >= at {
+                return last.unwrap_or(0);
+            }
+            size *= 2;
         }
-        last
     }
 
     /// [`Self::search`] on copies that each end after a byte that isn't UTF-8, as no match and no
@@ -469,6 +475,21 @@ mod tests {
             let found = m.try_find_from(&hay, hay.len() - 2).unwrap();
             assert_eq!(found.map(|m| m.start), at, "{pattern} on {line}");
         }
+        // Past the first step back, with a character across each place a step can start.
+        for pad in 0..4 {
+            let (fill, n) = ("\u{1f600}".repeat(400) + &"a".repeat(pad), 400 + pad);
+            for (pattern, head, found) in [
+                (format!(r"(?<=^\D{{{n}}})b"), "", true),
+                (format!(r"(?<=^\D{{{n}}})b"), "z@", false),
+                (format!(r"(?<=\D{{{n}}})b"), "z@", true),
+                (format!(r"(?<=\D{{{}}})b", n + 1), "z@", false),
+            ] {
+                let m = built(&pattern, Dialect::Rust).unwrap();
+                let hay = put(&format!("{head}{fill}b@"), b"\xe2\x82");
+                let got = m.try_find_from(&hay, hay.len() - 3).unwrap();
+                assert_eq!(got.is_some(), found, "{pattern} after {head:?}");
+            }
+        }
         for pattern in patterns {
             let plain = if pattern.contains(['.', 'N']) {
                 b'\n'
@@ -494,6 +515,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A caller's own loop over text whose every stretch ends in a byte that isn't UTF-8.
+    #[test]
+    fn a_loop_of_lookbehind_searches_reads_each_stretch_alone() {
+        use std::time::Instant;
+        let m = built(r"(?<=k=)(\w)\1", Dialect::Rust).unwrap();
+        let stretch = put(&format!("{}k=aa@", "x ".repeat(148)), b"\xff");
+        let run = |hay: &[u8]| {
+            let (mut at, mut found) = (0, 0);
+            while let Ok(Some(m)) = m.try_find_from(hay, at) {
+                (at, found) = (m.end, found + 1);
+            }
+            found
+        };
+        // Work that grows with the square of the text takes four times as long for twice of it.
+        let times: Vec<_> = [250, 500, 1000, 2000]
+            .map(|n| {
+                let hay = stretch.repeat(n);
+                let best = (0..3).map(|_| {
+                    let start = Instant::now();
+                    assert_eq!(run(&hay), n);
+                    start.elapsed()
+                });
+                best.min().unwrap_or_default()
+            })
+            .to_vec();
+        assert!(
+            times.windows(2).any(|w| w[1] < w[0] * 3),
+            "{times:?} for twice the stretches each time"
+        );
     }
 
     proptest! {

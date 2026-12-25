@@ -3708,7 +3708,8 @@ def frames(
     Raises:
         ValueError: For a split or a setting grippo lacks.
         TypeError: For a source with no `read` method, or one that returns
-            something other than `bytes` or `str`.
+            something other than `bytes` or `str`. A `str` needs a UTF-8 `encoding`.
+        BlockingIOError: From an item, for a `read()` that gave `None`.
     """
 
 def write_frames(

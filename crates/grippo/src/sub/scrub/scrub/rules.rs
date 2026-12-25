@@ -453,8 +453,9 @@ impl ScrubRulesBuilder {
             .map_err(|(class, reason)| ScrubError::Allowlist { reason, class })?;
         meta.push(RuleMeta::new(FIELD_RULE, Layer::Field));
         meta.push(RuleMeta::new(FIELD_RULE, Layer::Text));
+        let table = pii::table(config)?;
         let mut pii = if layers.runs(Layer::Pii) {
-            pii::validators(pii::table(config)?, &self.regions)
+            pii::validators(table, &self.regions)
                 .map_err(|source| ScrubError::Builtin { source })?
         } else {
             Vec::new()

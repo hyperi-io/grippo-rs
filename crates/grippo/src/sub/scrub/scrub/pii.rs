@@ -97,6 +97,7 @@ impl Row {
     fn of(check: &NumberCheck, region: Option<&'static str>) -> Self {
         let mut digits = check.digits.clone();
         digits.sort_unstable_by(|a, b| b.cmp(a));
+        digits.dedup();
         let gaps = check.gaps.iter().fold(0, |bits, at| bits | 1 << at);
         let separators = match &*check.separators {
             "" => " ".to_owned(),

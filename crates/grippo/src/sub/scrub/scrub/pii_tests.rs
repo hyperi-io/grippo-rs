@@ -8,10 +8,10 @@
 
 use serde_json::Value;
 
-use super::super::Scrubber;
 use super::super::field::CredentialMatcher;
 use super::super::redact::Redactor;
-use super::super::report::{Layer, RuleMeta};
+use super::super::report::{FindKind, Layer, RuleMeta};
+use super::super::{AllowlistConfig, Layers, ScrubRules, Scrubber};
 use super::*;
 
 /// The validators of our rows with `regions` on.
@@ -452,6 +452,56 @@ id = "x", digits = [1], check = { weighted = { weights = [1], modulus = 9, remai
     // An AU number's name is no credential's.
     let is_term = |name: &&str| CredentialMatcher::default_terms().matches(name, "");
     assert!(!["tfn", "medicare"].iter().any(is_term));
+}
+
+/// A check that can't run fails the build whichever layers it has, as one with them all does.
+#[test]
+fn a_bad_check_fails_a_build_with_its_layer_off() {
+    for (add, digits, id) in [
+        (true, "[0]", "x"),
+        (true, "[8]", "email"),
+        (false, "[8]", "x"),
+    ] {
+        let check = own(&format!(
+            "id = \"{id}\", digits = {digits}, words = [\"w\"]"
+        ));
+        let mut config = RuleConfig::default();
+        if add {
+            config.pii.add.push(check);
+        } else {
+            config.pii.replace.push(check);
+        }
+        for layers in [Layers::ALL, Layers::ALL.without(Layers::PII)] {
+            let built = ScrubRules::builder().layers(layers).build(&config);
+            assert!(built.is_err(), "{digits} {id} {layers:?}");
+        }
+    }
+}
+
+/// A length listed twice reads each number once.
+#[test]
+fn a_length_listed_twice_counts_once() {
+    let mut config = RuleConfig::default();
+    config
+        .add_check(own(
+            "id = \"badge\", digits = [4, 6, 4], words = [\"badge\"]",
+        ))
+        .unwrap();
+    let kept = AllowlistConfig {
+        regexes: vec!["1234$".to_owned()],
+        ..AllowlistConfig::default()
+    };
+    let s = ScrubRules::builder()
+        .build(&config)
+        .and_then(|rules| rules.policy().allow_rules(["badge"], kept).build())
+        .unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let out = s
+        .scrub_text_with(b"badge 1234, 123456", &mut scratch, &mut report)
+        .unwrap();
+    assert_eq!(out, b"badge 1234, [BADGE_REDACTED]");
+    assert_eq!(report.count("badge", FindKind::Redacted), 1);
+    assert_eq!(report.count("badge", FindKind::AllowlistedValue), 1);
 }
 
 /// A kind member that is a card word anchors the card check, and one holding

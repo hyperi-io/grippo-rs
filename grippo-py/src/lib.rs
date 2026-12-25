@@ -613,7 +613,7 @@ impl Scrubber {
                     max_strings,
                     max_nodes,
                 };
-                let (mut record, mut stand_ins, settled) = walk::to_json(
+                let (mut record, mut stand_ins, settled, numbered) = walk::to_json(
                     value,
                     limits,
                     self.credentials.as_ref(),
@@ -632,7 +632,7 @@ impl Scrubber {
                     settled.restore(&mut record);
                 });
                 let stand_ins = stand_ins.rows(&record);
-                let out = walk::to_python(py, record)?;
+                let out = walk::to_python(py, record, &numbered)?;
                 Ok((
                     out,
                     Report {

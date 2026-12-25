@@ -225,6 +225,30 @@ fn known_lines_take_the_regex_answer() {
     );
 }
 
+/// A greedy run steps back over the bytes the rest can't start with, by table and by vector.
+#[test]
+fn a_greedy_run_ends_where_the_regex_ends_it() {
+    let patterns = [
+        "k=%{WORD:k} .*S=%{INT:n} ",
+        "k=%{WORD:k} .+S=%{INT:n} ",
+        "k=%{WORD:k} (?<t>[^=]*)=%{INT:n} ",
+        "k=%{WORD:k} .*S=%{INT:n} .*D=%{INT:m}",
+    ];
+    let mut decided = 0;
+    for g in patterns.map(grok) {
+        for gap in [0, 1, 31, 32, 33, 64, 100] {
+            for fill in ["x", "S", "\u{e9}", "a\u{4e2d}"] {
+                let gap = fill.repeat(gap);
+                for tail in ["S=7 ", "S=x S=7 ", "S=7 S=x ", "=7 ", "S=7 D=8", "S=x "] {
+                    let line = format!("k=v {gap}{tail}{gap}S{gap}");
+                    decided += usize::from(agrees(&g, line.as_bytes()).unwrap().is_some());
+                }
+            }
+        }
+    }
+    assert_eq!(decided, 4 * 7 * 4 * 6, "the steps answer every line");
+}
+
 fn pieces() -> Vec<&'static str> {
     vec![
         "10.1.2.3",

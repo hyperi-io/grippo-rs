@@ -635,11 +635,13 @@ impl Rule {
         }
     }
 
-    /// Whether the rule's regex matches at the start of `text`.
-    pub(super) fn starts(&self, text: &[u8]) -> bool {
-        let input = Input::new(text).anchored(Anchored::Yes);
-        let regex = self.matcher.regex();
-        regex.is_some_and(|r| r.engine(text.len()).is_match(input))
+    /// Whether the rule's regex matches at the start of `word`, or its command starts `text`.
+    pub(super) fn starts(&self, word: &[u8], text: &[u8]) -> bool {
+        let input = Input::new(word).anchored(Anchored::Yes);
+        match &self.matcher {
+            Matcher::Regex(r) => r.engine(word.len()).is_match(input),
+            Matcher::Command(c) => c.command_at(text, 0).is_some(),
+        }
     }
 
     /// Whether the keyword gate's hits give the rule where to read.

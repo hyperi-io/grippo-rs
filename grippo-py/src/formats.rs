@@ -56,7 +56,7 @@ use crate::gil::{Serial, detached, detached_over};
 use crate::indices::Marks;
 use crate::mapping::{mapping_json, own_text};
 use crate::signature::literals;
-use crate::walk::to_python;
+use crate::walk::{Numbered, to_python};
 
 pyo3::import_exception!(grippo._formats, PlanError);
 pyo3::import_exception!(grippo._formats, ChainError);
@@ -508,10 +508,12 @@ pub struct Registry {
 }
 
 impl Registry {
-    fn mark_used(&self, parser: &dyn Parser) {
-        let named = |call: &&Py<Registered>| call.get().0.name == parser.name();
-        let used = self.calls.iter().filter(named);
-        used.for_each(|call| Python::attach(|py| mark_used(call, py)));
+    fn mark_used(&self, parser: &Arc<dyn Parser>) {
+        let parser = Arc::as_ptr(parser);
+        let is_it = |call: &&Py<Registered>| std::ptr::addr_eq(Arc::as_ptr(&call.get().0), parser);
+        if let Some(call) = self.calls.iter().find(is_it) {
+            Python::attach(|py| mark_used(call, py));
+        }
     }
 }
 
@@ -522,14 +524,14 @@ impl Resolve for Registry {
         settings: Option<&Value>,
     ) -> Result<Arc<dyn Parser>, RustResolveError> {
         let parser = self.formats.resolve(name, settings)?;
-        self.mark_used(&*parser);
+        self.mark_used(&parser);
         Ok(parser)
     }
 
     fn candidates(&self) -> Vec<Arc<dyn Parser>> {
         let all = self.formats.candidates();
         let used = all.iter().filter(|parser| parser.detectable());
-        used.for_each(|parser| self.mark_used(&**parser));
+        used.for_each(|parser| self.mark_used(parser));
         all
     }
 }
@@ -695,9 +697,8 @@ impl Formats {
                         reason: why,
                     };
                     let given = match settings {
-                        Some(value) => {
-                            to_python(py, value.clone()).map_err(|e| reason(e.to_string()))?
-                        }
+                        Some(value) => to_python(py, value.clone(), &Numbered::default())
+                            .map_err(|e| reason(e.to_string()))?,
                         None => py.None().into_bound(py),
                     };
                     let made = factory

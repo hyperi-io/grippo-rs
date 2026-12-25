@@ -14,9 +14,9 @@ use std::sync::LazyLock;
 
 use aho_corasick::packed;
 
-use super::Open;
+use super::{CredentialMatcher, Open};
 use crate::sub::core::hex::pair;
-use crate::sub::core::terminal::sequence_len;
+use crate::sub::core::terminal::{is_intermediate, sequence_len};
 use crate::sub::scrub::scrub::classes::{class_ranges, range_of};
 
 /// The combining marks.
@@ -144,10 +144,22 @@ type Codes = Vec<(Range<usize>, Range<usize>)>;
 pub(in crate::sub::scrub::scrub) fn blanked(
     text: &[u8],
     open: &mut Open,
+    matcher: &CredentialMatcher,
     mut starts: impl FnMut(&[u8]) -> bool,
 ) -> Option<(Vec<u8>, Codes)> {
     let (mut shadow, mut codes, mut copied) = (Vec::new(), Codes::new(), 0);
-    for from in blanks(text, open) {
+    for mut from in blanks(text, open) {
+        let mut begins = |at: usize| {
+            let word = |b: &&u8| b.is_ascii_alphanumeric() || b"_-.".contains(b);
+            let name = str::from_utf8(&text[at..][..text[at..].iter().take_while(word).count()]);
+            name.is_ok_and(|name| matcher.matches(name, "")) || starts(&text[at..])
+        };
+        let (last, tail) = (from.end - 1, |b: &&u8| is_intermediate(**b));
+        let code = text[from.clone()].contains(&b'[') && !matches!(text[last], b'm' | b'K');
+        // A code cut short, as `ESC [ 31 password` is, ends before the name or token.
+        if code && !begins(from.end) && begins(last) {
+            from.end = last - text[..last].iter().rev().take_while(tail).count();
+        }
         if codes.is_empty() {
             shadow.reserve(text.len());
         }

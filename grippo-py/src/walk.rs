@@ -19,6 +19,7 @@
 //! own `scrub_value`, which reads the key paths this walk writes.
 
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 use grippo::scrub::field::{CredentialMatcher, Spellings};
 use grippo::scrub::{Report, ScrubScratch, Scrubber};
@@ -244,6 +245,27 @@ fn copy_path(edges: &mut Vec<Edge>, path: &mut [PathStep<'_>]) -> Option<usize> 
     up
 }
 
+/// Each key that is a number and prints as something else, by the address of the string the
+/// record holds it as: what it prints, which names it to the scrub, and the number it is.
+#[derive(Default)]
+pub struct Numbered(HashMap<usize, (String, String)>);
+
+impl Numbered {
+    /// `key` as the scrubbed value has it.
+    fn written<'a>(&'a self, key: &'a str) -> &'a str {
+        match self.0.get(&key.as_ptr().addr()) {
+            Some((shown, number)) if shown == key => number,
+            _ => key,
+        }
+    }
+
+    /// Whether two keys of `map` are written alike.
+    fn alike(&self, map: &Map<String, Value>) -> bool {
+        let keys = || map.keys().map(|key| self.written(key));
+        !self.0.is_empty() && keys().collect::<HashSet<_>>().len() < map.len()
+    }
+}
+
 /// Where a container's reading starts, so a container elided whole drops
 /// the tokens and placeholders read inside it.
 #[derive(Clone, Copy)]
@@ -306,6 +328,7 @@ struct Walk<'a, 'py> {
     report: &'a mut Report,
     /// The values [`Walk::token`] scrubs once the record is whole.
     tokens: Vec<Token>,
+    numbered: Numbered,
     /// An error no value stands in for, which ends the walk: one that isn't
     /// an `Exception`, such as `KeyboardInterrupt`, or a `MemoryError`.
     fatal: Option<PyErr>,
@@ -337,7 +360,7 @@ pub fn to_json<'py>(
     scrubber: &Scrubber,
     scratch: &mut ScrubScratch,
     report: &mut Report,
-) -> PyResult<(Value, StandIns, Settled)> {
+) -> PyResult<(Value, StandIns, Settled, Numbered)> {
     let mut walk = Walk {
         default: limits.default,
         max_depth: limits.max_depth,
@@ -354,6 +377,7 @@ pub fn to_json<'py>(
         scratch,
         report,
         tokens: Vec::new(),
+        numbered: Numbered::default(),
         fatal: None,
     };
     let mut json = match value.cast::<PyDict>() {
@@ -367,7 +391,7 @@ pub fn to_json<'py>(
         return Err(fatal);
     }
     let settled = walk.settle(&mut json);
-    Ok((json, walk.stand_ins, settled))
+    Ok((json, walk.stand_ins, settled, walk.numbered))
 }
 
 impl<'py> Walk<'_, 'py> {
@@ -381,6 +405,7 @@ impl<'py> Walk<'_, 'py> {
             self.cut = None;
             alike |= put(&mut out, key.name, value);
         }
+        alike |= self.numbered.alike(&out);
         let read = closed_if(alike, out);
         if alike {
             // The record fails closed, so the tokens and placeholders its members read go too.
@@ -436,8 +461,8 @@ impl<'py> Walk<'_, 'py> {
     fn key(&mut self, key: &Bound<'py, PyAny>, value: &Bound<'py, PyAny>, parent: &str) -> Key {
         let raw = match key.cast::<PyString>() {
             Ok(s) => Some(lossy(s)),
-            Err(_) => match key_text(key) {
-                Ok(s) => Some(s),
+            Err(_) => match key.str() {
+                Ok(s) => Some(lossy(&s)),
                 Err(err) => {
                     self.stand_in(err);
                     None
@@ -454,11 +479,27 @@ impl<'py> Walk<'_, 'py> {
                 credential: false,
             };
         };
+        let (mut name, mut credential) = (raw.clone(), self.names_credential(&raw, parent, value));
+        let number = (!key.is_instance_of::<PyBool>()).then(|| own_text(key));
+        let number = number.unwrap_or(Ok(None)).unwrap_or_else(|err| {
+            self.stand_in(err);
+            None
+        });
+        if let Some(number) = number.filter(|number| *number != raw) {
+            // The scrub reads one name: the number where only that names a credential.
+            let named = !credential && self.names_credential(&number, parent, value);
+            if named || raw.is_empty() {
+                (credential, name) = (credential || named, number);
+            } else {
+                let shown = (raw.clone(), number);
+                self.numbered.0.insert(name.as_ptr().addr(), shown);
+            }
+        }
         Key {
-            credential: self.names_credential(&raw, parent, value),
-            name: raw.clone(),
             raw,
+            name,
             printable: true,
+            credential,
         }
     }
 
@@ -678,6 +719,7 @@ impl<'py> Walk<'_, 'py> {
             }
             alike |= put(&mut out, key.name, value);
         }
+        alike |= self.numbered.alike(&out);
         let elided = || {
             let more = Value::String(format!("{len} more entries"));
             Value::Object(Map::from_iter([(ELIDED.to_owned(), more)]))
@@ -957,8 +999,12 @@ fn closed_if(alike: bool, out: Map<String, Value>) -> Value {
     }
 }
 
-/// `value` back as Python, its keys as `scrub_value_with` wrote them.
-pub fn to_python(py: Python<'_>, value: Value) -> PyResult<Bound<'_, PyAny>> {
+/// `value` back as Python, its keys as `scrub_value_with` wrote them, or the number each is.
+pub fn to_python<'py>(
+    py: Python<'py>,
+    value: Value,
+    numbered: &Numbered,
+) -> PyResult<Bound<'py, PyAny>> {
     Ok(match value {
         Value::Null => py.None().into_bound(py),
         Value::Bool(b) => PyBool::new(py, b).to_owned().into_any(),
@@ -967,14 +1013,14 @@ pub fn to_python(py: Python<'_>, value: Value) -> PyResult<Bound<'_, PyAny>> {
         Value::Array(items) => {
             let list = PyList::empty(py);
             for item in items {
-                list.append(to_python(py, item)?)?;
+                list.append(to_python(py, item, numbered)?)?;
             }
             list.into_any()
         }
         Value::Object(map) => {
             let dict = PyDict::new(py);
             for (key, item) in map {
-                dict.set_item(key, to_python(py, item)?)?;
+                dict.set_item(numbered.written(&key), to_python(py, item, numbered)?)?;
             }
             dict.into_any()
         }
@@ -989,16 +1035,6 @@ fn number<'py>(py: Python<'py>, n: &Number) -> PyResult<Bound<'py, PyAny>> {
         return Ok(u.into_pyobject(py)?.into_any());
     }
     Ok(PyFloat::new(py, n.as_f64().unwrap_or_default()).into_any())
-}
-
-/// The text of a key that is no `str`: a number's own value, or what `str()` gives.
-fn key_text(key: &Bound<'_, PyAny>) -> PyResult<String> {
-    if !key.is_instance_of::<PyBool>()
-        && let Some(number) = own_text(key)?
-    {
-        return Ok(number);
-    }
-    Ok(lossy(&key.str()?))
 }
 
 /// An int as a JSON number, or as its decimal text past 64 bits.

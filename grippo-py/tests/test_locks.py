@@ -377,6 +377,33 @@ def test_a_parser_lives_while_anything_can_run_it() -> None:
     assert left() is None
 
 
+class Factory:
+    """A factory whose parsers don't keep it."""
+
+    def build(self, settings: object) -> Callable[[bytes], dict[str, str]]:
+        return lambda record: {"a": "b"}
+
+
+def test_a_parser_does_not_keep_the_factory_that_made_it() -> None:
+    made, formats = Factory(), Formats.stock()
+    factory = weakref.ref(made)
+    # One name has a parser ready, which its factory's first one replaces.
+    formats.register("ready", lambda record: None)
+    formats.register_factory("ready", made.build)
+    formats.register_factory("made", made.build)
+    kept = (
+        ParsePlan("ready", formats=formats),
+        ParsePlan("made", formats=formats),
+        ParsePlan("made", {"made": {}}, formats=formats),
+        LayerPlan("made", formats=formats),
+        formats.parser("ready"),
+    )
+    del made, formats
+    gc.collect()
+    assert factory() is None
+    assert [plan.parse(b"x").fields for plan in kept[:3]] == [{"a": "b"}] * 3
+
+
 def test_a_replaced_parser_goes_once_no_plan_runs_it() -> None:
     mine, formats = registered()
     left = weakref.ref(mine)
