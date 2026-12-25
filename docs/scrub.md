@@ -762,17 +762,18 @@ A switch, `*`, an empty `""` or `''`, `&&` and a redirect such as `2>nul` are no
 The log doesn't say which shell ran a command, so no shell's quoting is followed. Where a password's end is unclear, the rest of the command masks.
 
 - A digit or an escaped `\n`, `\r` or `\t` before a program name doesn't hide it, as in `00035net use` and `\r\nnet use`. A letter does, so `dotnet use` starts no command.
-- A command ends at its line's end, at the close of the string it's in, at a `\n` in a JSON string, at an XML element's `</`, or where the next command starts.
-- A flag inside a quoted argument counts only after a program's name in the same quotes, so `mysql -e "select total -paid from x"` stays and `mysql -e "mysql -pa1b2" -pc3d4` masks both passwords. After a quote that never closes, every flag counts.
+- A command ends at its line's end, at the close of the string it's in, at an XML element's `</`, or where the next command starts. A `^`, a backtick or a `\` after a blank carries it on to the next line. In a JSON line scrubbed as text, a `\n` is a blank and ends nothing.
+- `;`, `&` or `|` ends it at a word's start or end, and straight after a flag's password or a closing quote. One in a `$(...)`, or in a quote that closes later, ends nothing.
+- A flag inside a quoted argument counts only after a program's name in the same quotes, so `mysql -e "select total -paid from x"` stays and `mysql -e "mysql -pa1b2" -pc3d4` masks both passwords. Every flag counts where the quote's close is unclear, as after a path such as `"C:\sql\"`.
 - An apostrophe straight after a letter or a digit opens no quoted argument, so `mysql -u O'Brien -phunter2 -e 'x y'` masks `hunter2`.
 
 ## Where a password ends
 
-- A bare password runs to the next blank, or to a `>`, `<`, `|` or `&` outside quotes with no `^`, backtick or `\` before it, so `p@ss&echo done` masks `p@ss`. An `&` or `|` straight after a `glued` flag starts the password. The `'` closing a string around the command stays, so `sh -c 'mysql -phunter2'` masks `hunter2`.
+- A bare password runs to the next blank, or to a `>`, `<`, `|` or `&` outside quotes with no `^`, backtick or `\` before it, so `p@ss&echo done` masks `p@ss`. An `&` or `|` straight after a `glued` flag starts the password. A `'` in one holds blanks where another closes it, so `mysql -phunter' 2x' db` masks `hunter' 2x'`. The `'` closing a string around the command masks with it.
 - An XML reference, by name or number, quotes or starts the next command as its character does, so `&quot;p4 ss&quot;` masks whole. Inside a bare password it's data, so `p@ss&amp;dir` masks whole too.
 - A quoted one runs to the next quote like the one that opened it. A letter, a digit or the same quote straight after that makes the end unclear, as in `'it''s ok'`.
 - A quote straight after a flag, with a letter or a digit after it, is the password's own, so `mysql -e "mysql -p"hunter2" db"` masks `"hunter2"`.
-- A word starting or ending with `;`, `&` or `|` ends the command, and so does a `*` with one of them or a `>` straight after. For a flag, one of them anywhere outside quotes ends it, unless a `^`, a backtick or a `\` is before it. The `&` of `&>` and `2>&1` ends nothing. A `;` ending a flag's password stays in the text.
+- A `*` with a `;`, `&`, `|` or `>` straight after ends the command. After a `^`, a backtick or a `\` a separator ends nothing. The `&` of `&>` and `2>&1` ends nothing. A `;` ending a flag's password stays in the text.
 - A token a scrub wrote, `[<RULE>_REDACTED]` or `[<RULE>_<32 hex>]` with an upper-case stem, bare or in quotes, is no password, so a scrubbed line scrubs to itself. `[MY_PASS]` and `[a_b]` are passwords.
 
 ## Where a text value ends
@@ -849,7 +850,7 @@ Pairs, quotes and plain text:
 
 Escapes and characters:
 
-- In JSON, free text reads a letter or digit written `\u00XX` as itself, so `p\u0061ssword` is `password`. `pa\x73sword` and `%70assword` are no credential names. `%5B` and `%5D` read as brackets.
+- In JSON, free text reads a letter or digit written `\u00XX` as itself, so `p\u0061ssword` is `password`. JSON in a JSON string reads the same, and no deeper. `pa\x73sword` and `%70assword` are no credential names. `%5B` and `%5D` read as brackets.
 - A colour or erase code, such as `ESC[31m` or `ESC[K`, raw or as `\u001b`, draws nothing, so the name, value or key it splits reads whole. One inside a value goes with the mask and one beside it stays: `password=ESC[31mhunter2ESC[0m` becomes `password=ESC[31m[MASK]ESC[0m`. Other codes read as blanks.
 - A JSON line's `\n`, `\r` and `\t` read as blanks too.
 - A keyword is searched for in the 30 characters before a value. A token another layer wrote counts as one, whatever its rule id, so `creditcard: seen, 4111111111111111` keeps its anchor once `seen` is masked.

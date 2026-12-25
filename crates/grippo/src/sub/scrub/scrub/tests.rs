@@ -3342,6 +3342,43 @@ proptest::proptest! {
     }
 }
 
+/// A name with a letter written `\u0061`, one a colour code splits, a stray quote before the JSON, a
+/// `\t` before a flag and a quote or bracket PowerShell reads leave no secret in the text.
+#[test]
+fn an_unusual_spelling_hides_no_secret() {
+    let s = Scrubber::bundled().unwrap();
+    let key = concat!("AK", "IA", "Z7Q2XW4RT6YP3MNB");
+    for text in [
+        r#"{"user":"bob","p\u0061ssword":"hunter2Xy9"}"#,
+        "{\n  \"user\": \"bob\",\n  \"p\\u0061ssword\": \"hunter2Xy9\"\n}",
+        r#"{"log":"{\"user\":\"bob\",\"p\\u0061ssword\":\"hunter2Xy9\"}"}"#,
+        &format!(r#"Dell 27" ready {{"msg":"x\n{key} y"}}"#),
+        r#"run ["ConvertTo-SecureString -Force","ConvertTo-SecureString hunter2Xy9"]"#,
+        "ConvertTo-SecureString -Key ([byte[]](1..16)) -String hunter2Xy9",
+        "--password \u{201d}p4 hunter2Xy9\u{201d}",
+        "--password \u{2019}p4 hunter2Xy9\u{2019} x",
+        r#"{"\u001b[36mpassword\u001b[0m":"hunter2Xy9"}"#,
+        r#"{"pass\u001b[0mword":"hunter2Xy9"}"#,
+        r#"{"cmd":"mysql\t-phunter2Xy9"}"#,
+        r#"cmd="mysql -h db\n-phunter2Xy9""#,
+        r#"cmd: "mysql\t -phunter2Xy9""#,
+    ] {
+        let json = s.scrub_json(text.as_bytes());
+        for out in [
+            s.scrub_text(text.as_bytes()),
+            json.filter(|_| text.starts_with('{')),
+        ] {
+            let out = String::from_utf8(out.unwrap_or_default()).unwrap();
+            let leaks = out.contains("hunter2Xy9") || out.contains(key);
+            assert!(
+                !leaks && (!out.is_empty() || !text.starts_with('{')),
+                "{text}: {out}"
+            );
+        }
+        assert!(s.scrub_text(text.as_bytes()).is_some(), "{text}");
+    }
+}
+
 /// Whether `out` is `text` with each `[M]` in it standing for a stretch of `text`.
 fn holds_only(text: &str, out: &str) -> bool {
     let mut kept: Vec<&str> = out.split("[M]").collect();
@@ -3387,7 +3424,7 @@ fn a_mask_beside_an_escape_makes_up_no_bytes() {
         "--password hunter2x9",
         "mysql -phunter2x9",
         "sqlcmd -P hunter2x9",
-        "https://bob:hunter2x9",
+        "https://bob:hunter2x9@h",
         "bob@example.com",
         "4111 1111 1111 1111",
         "illegal header value b'hunter2x9'",
@@ -3425,6 +3462,15 @@ fn a_mask_beside_an_escape_makes_up_no_bytes() {
             ] {
                 let once = scrubbed(&text);
                 let shown = token.replace_all(&once, "[M]");
+                // Any other code runs into the secret's first word, outside JSON or cut short.
+                let clear = [r"\u0022", r"\u0027", r"\u001b[5C", "\x1b[31m", "\x1b[2J"].contains(a);
+                let core = secret
+                    .rsplit(['=', ' ', ':', '\'', '@'])
+                    .find(|s| s.len() > 7);
+                let core = core.filter(|_| clear && b != r"\u0041");
+                if core.is_some_and(|core| once.contains(core)) {
+                    wrong.push(format!("{text:?} {shown:?}, shown"));
+                }
                 // A header value cut short is closed again.
                 let shown = shown.replace("b'[M]'", "b'[M]");
                 let field = field::mask_text(&text, terms, "[M]").replace("b'[M]'", "b'[M]");

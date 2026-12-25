@@ -56,6 +56,11 @@ fn an_empty_matcher_names_nothing() {
 
 #[test]
 fn a_parent_qualifies_only_a_bare_name() {
+    // A caller's term counts though the built-in ones keep the name.
+    let matcher = CredentialMatcher::new(["terminal_session_id"]).unwrap();
+    assert!(matcher.matches("TerminalSessionId", ""));
+    assert_eq!(joined_words("pass\x1b[1;32mword"), "password");
+    assert!(is_credential_name("pass\x1b[0mword", ""));
     let matcher = CredentialMatcher::new(["tls_key"]).unwrap();
     assert!(matcher.matches("KEY", "tls"));
     assert!(!matcher.matches("KEY", ""));
@@ -3000,6 +3005,8 @@ fn long_lines(k: usize) -> Vec<String> {
         format!("msg=\"password: x{}\"", "\\\\".repeat(50_000 * k)),
         "Bearer\x1b[0m ".repeat(10_000 * k),
         "x=\x1b[".repeat(20_000 * k),
+        "password=[x] ".repeat(5_000 * k) + &" ".repeat(50_000 * k),
+        "secret:".to_string() + &"\n".repeat(100_000 * k),
         "token=\\u001b[1".repeat(10_000 * k),
         "X-Upstream: \x1b[1mBasic ".repeat(5_000 * k),
         "msg=\"PWD=\" PWD=/a ".repeat(5_000 * k),
@@ -3709,6 +3716,10 @@ fn a_separator_in_another_form_holds_the_key_and_value_together() {
         (
             "GET /a?next=%252Fcb%253Ftoken%253dhunter2Zx9 HTTP/1.1",
             format!("GET /a?next=%252Fcb%253Ftoken%253d{MASK} HTTP/1.1"),
+        ),
+        (
+            "password%253ahunter2Zx9 end",
+            format!("password%253a{MASK} end"),
         ),
         (
             "x%253D1%2526pin%253A4071 end",

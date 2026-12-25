@@ -3167,6 +3167,10 @@ impl Scrubber {
         let located = ascii && !matches!(pick, Pick::Only(_));
         scratch.spellings.open.restart();
         for &i in &scratch.run {
+            // A command rule reads `text`, where `read` has other blanks.
+            if !ascii {
+                scratch.spellings.open.restart();
+            }
             let hits = (located && c.rules[i].reads_hits()).then(|| {
                 let gate = &scratch.gate_hits;
                 let from = gate.partition_point(|h| h.0 < i);

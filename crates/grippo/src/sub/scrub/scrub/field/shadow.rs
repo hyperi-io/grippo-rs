@@ -49,6 +49,20 @@ pub(in crate::sub::scrub::scrub) fn code_len(bytes: &[u8]) -> usize {
     }
 }
 
+/// `name` less its whole terminal codes.
+#[cold]
+pub(super) fn uncoded(name: &str) -> String {
+    let (mut read, mut copied) = (String::new(), 0);
+    for i in memchr::memchr_iter(0x1b, name.as_bytes()) {
+        let len = code_len(&name.as_bytes()[i..]);
+        if len > 0 {
+            read.push_str(&name[copied..i]);
+            copied = i + len;
+        }
+    }
+    read + &name[copied..]
+}
+
 /// What a shadow blanks in `bytes`, in order: each terminal code, as
 /// [`code_len`] reads one, and inside JSON each `\n`, `\r` or `\t` escape,
 /// whose letter would sit against the word after it, each letter or digit
@@ -94,7 +108,10 @@ fn blanks(bytes: &[u8], open: &mut Open) -> impl Iterator<Item = Range<usize>> {
             // Of a run of `\`, the last escapes what follows when the run is odd,
             // and in a string inside another when the outer string doubles an escape.
             let doubled = !odd && super::escaped_when_decoded(run) && open.at(bytes, i).json[1];
-            if doubled || odd && (code > 0 || open.at(bytes, i).json[0]) {
+            // Before a flag's dash it's a blank in any string.
+            let flag = len == 2 && matches!(bytes[at + 1..], [b'-', ..] | [b' ', b'-', ..]);
+            let blank = |now: super::Enclosed| now.json[0] || flag && now.quoted();
+            if doubled || odd && (code > 0 || blank(open.at(bytes, i))) {
                 at = last + len;
                 // A doubled escape goes with both its `\`, so none is left against the word after it.
                 return Some(last - usize::from(doubled)..at);
@@ -184,7 +201,7 @@ pub(in crate::sub::scrub::scrub) fn blanked(
 
 /// `out`, with the bytes of `text` each of `codes` stands for back in their place.
 pub(in crate::sub::scrub::scrub) fn restore(out: &[u8], text: &[u8], codes: &Codes) -> Vec<u8> {
-    let (mut whole, mut copied) = (Vec::with_capacity(out.len()), 0);
+    let (mut whole, mut copied) = (Vec::with_capacity(out.len() + text.len()), 0);
     for (at, from) in codes {
         whole.extend_from_slice(&out[copied..at.start]);
         whole.extend_from_slice(&text[from.clone()]);

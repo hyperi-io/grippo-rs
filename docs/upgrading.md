@@ -39,6 +39,7 @@ Each of these built on 0.5.10. Write what's beside it:
 | an nginx format holding `%{`, or a `%t` with a condition | drop them from the format |
 | an XML path of over 256 elements | shorten it. `XmlPath::parse` refuses it |
 | a glob of 17 or more `{a/,b}` in a row, `literal_leading_dot(true)` | a glob for each, or fewer braces |
+| a PII check that can't run, such as `digits = [0]`, with the PII layer off | mend it or drop it |
 
 `%{NUM}` fails with `GrokError::Unknown` and the backreference with `GrokError::Backreference`. The possessive one is `GrokBuildError::Possessive`. A plan's hop after `each` fails with `PlanError::NoBody`, and the `hec` settings with `PlanError::StraySettings`. A date format fails with `GrokError::Date`, and the empty part with `ComposeError::Shape`. The `lenient` one is `Undetectable`, as `PlanError` or `ResolveError`.
 
@@ -122,14 +123,16 @@ The command rules follow no shell's quoting, and these show text they masked:
 | `{"c":"net\u0020use x: \\\\srv\\s p4ss"}` as text | a blank written `\u0020` |
 | `net use \\srv\share 2&gt;nul` | `2` numbers a stream |
 | `mysql "-u root -h db now` | no flag takes a value from the open quote |
-| `mysql -h a;b -pp4ss` | a `;` outside quotes ends the command |
+| `cmd: "net user bob\tp4ss"` as text, under the opt-in rule | outside JSON a `\t` before a word may be a name's, as in `CORP\tom` |
+| `mysql -h db` and `-pp4ss` on the next line, in a record's field | 0.5.10 masked it in records alone. A command ends at its line's end, unless a `\` carries it on |
+| `\Nnet use x: \\srv\share p4ss` | `\N` is no line break |
 | `sh -c "x -h'y --password a' -pp4ss; z` in `mask_text`, which runs no command rules | the first value ends at the `'` closing its string, and `a` masks |
 | ``net user bob` `` and the password on the next line | a backtick with no blank before it carries no line on |
-| `{"c":"\net use \\\\h\share p4ss"}` as text | `\n` is a line break in JSON |
+| `{"c":"\net use \\\\h\share p4ss"}` as text | `\n` is a blank in JSON |
 | `{"m":"password:\n  a&password = p4ss"}` as text | the value on the next line runs to a blank, so it takes the key glued to it. `a` showed before |
 | `ConvertTo-SecureString "a" -AsPlainTextmysql -pp4ss -h db` | the two commands touch, so no `mysql` starts there |
 
-An empty `mysql` password, a share with no password, two variables run together and the bracket after a piped `ConvertTo-SecureString` are left too, as none holds a secret. So is the line after a written `\n` in JSON read as text.
+An empty `mysql` password, a share with no password, two variables run together and the bracket after a piped `ConvertTo-SecureString` are left too, as none holds a secret.
 
 ### JSON held as text in a field
 
@@ -176,6 +179,7 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 | `password="abc"hunter2`, `Bearer b"hunter2"` | to the line's end |
 | `""password"": ""hunter2""`, as in a CSV cell | `""hunter2""` |
 | `ConvertTo-SecureString ("p"+"w") -Force` | to the line's end |
+| `ConvertTo-SecureString p4ss -ErrorAction Stop` | `Stop` too, as only `-Key` keeps its value |
 | `powershell -c "ConvertTo-SecureString ""p4ss"" -Force"` | to the line's end |
 | `sh -c 'mysql -p''p4ss'' db'` | to the line's end |
 | `net use x: \\srv\share 'it''s ok' /user:bob` | to the command's end |

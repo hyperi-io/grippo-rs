@@ -68,6 +68,8 @@ pub(super) struct CommandScan<'o> {
     pass: Pass,
     /// The next end a command has, by the strings open at its start.
     ends: [Option<usize>; 8],
+    /// How far `'` is read, and whether the last one opened a string.
+    apostrophe: (usize, bool),
 }
 
 /// How far a flag rule has read the command it's in, left to right.
@@ -77,6 +79,12 @@ struct Pass {
     end: usize,
     /// The close of the open quote, empty at the command's end where it never closes.
     close: Range<usize>,
+    /// Whether it's in a string of `"`, `'` or `\"`, where such a quote inside is unclear.
+    within: [bool; 4],
+    /// Where a separator ends the command again, the close of a quote.
+    hold: usize,
+    /// The end of the last password read.
+    read: usize,
 }
 
 impl<'o> CommandScan<'o> {
@@ -85,7 +93,22 @@ impl<'o> CommandScan<'o> {
             open,
             pass: Pass::default(),
             ends: [None; 8],
+            apostrophe: (0, false),
         }
+    }
+
+    /// Whether the last `'` before `at` opened a string.
+    fn apostrophe(&mut self, text: &[u8], at: usize) -> bool {
+        let (from, open) = self.apostrophe;
+        let last = text
+            .get(from..at)
+            .and_then(|read| memchr::memrchr(b'\'', read));
+        let open = last.map_or(open, |n| {
+            let before = text[..from + n].last();
+            before.is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'\'')
+        });
+        self.apostrophe = (at, open);
+        open
     }
 
     /// The end of the command whose arguments start at `at`: its line's, an
@@ -98,7 +121,9 @@ impl<'o> CommandScan<'o> {
         known.take_if(|end| *end < at);
         *known.get_or_insert_with(|| {
             let whole = |i: usize| backslash_run(&text[..i]).is_multiple_of(2);
-            let after = |i: usize| i == at || matches!(text[i - 1], b' ' | b'\t' | b':' | b'=');
+            let flag = |i: usize| matches!(text[..i], [.., b' ', b'-', b'A'..=b'z']);
+            let after =
+                |i: usize| i == at || flag(i) || matches!(text[i - 1], b' ' | b'\t' | b':' | b'=');
             let argument = |b: &u8| !is_blank(*b) && !b",;)]}>&|".contains(b);
             // For a plain quote and a `\"` one.
             let (mut nested, mut past) = ([false; 2], at);
@@ -126,7 +151,8 @@ impl<'o> CommandScan<'o> {
                 // `'"'"'` is one quote a shell hands on.
                 let shell = text[..i].ends_with(b"'") && next == Some(&b'\'');
                 let opens = !*nested && (word || shell || after(i) && next.is_some_and(argument));
-                let closes = !(*nested || doubled || opens);
+                // A flag straight after it goes on with the command.
+                let closes = !(*nested || doubled || opens || rest.starts_with(b" -"));
                 *nested = opens && !doubled;
                 closes
             };
@@ -162,10 +188,9 @@ impl<'a> Word<'a> {
     fn read(text: &'a [u8], at: usize, end: usize, from: usize) -> Option<Self> {
         let blanks = |&b: &u8| is_blank(b) || matches!(b, b'\n' | b'\r');
         let mut start = at + text[at..end].iter().position(|b| !blanks(b))?;
-        while matches!(text[start..end], [b'^' | b'`', b'\n' | b'\r', ..]) {
+        while matches!(text[start..end], [b'^' | b'`' | b'\\', b'\n' | b'\r', ..]) {
             start += 1 + text[start + 1..end].iter().position(|b| !blanks(b))?;
         }
-        let after = |at: usize| char_at(&text[..end], at).0;
         let (mut to, mut open, mut cut, mut last) = (start, false, usize::MAX, 0);
         // An `&` or `|` that starts the password has no other end it.
         let whole = matches!(char_at(text, from), (b'&' | b'|', 1));
@@ -177,21 +202,29 @@ impl<'a> Word<'a> {
                 continue;
             }
             let (read, len) = char_at(&text[..end], to);
+            let (quote, run) = (&text[to..to + len], backslash_run(&text[start..to]));
+            // No log escapes a quote this deep, and each depth reads on to the end.
+            let close = (matches!(read, b'"' | b'\'') && run < 16)
+                .then(|| next_quote(&text[..end], to + len, quote, run))
+                .flatten()
+                .map(|n| n + len)
+                .filter(|&n| closes(&text[..end], n, read));
             let opens = match read {
-                b'\'' if to > start => {
-                    let password = text[start] == b'-' || from == start;
-                    matches!(text[to - 1], b':' | b'=')
-                        || password && text[to - 1].is_ascii_alphanumeric()
+                b'"' | b'\'' if to == start || matches!(text[to - 1], b':' | b'=') => true,
+                // An apostrophe in a password opens where another closes it.
+                b'"' | b'\'' if text[to] != b'"' => {
+                    let closed = close.is_some_and(|n| !b" \t=:".contains(&text[n - len - 1]));
+                    text[start] == b'-' && (closed || to == start + 2) || from == start && closed
                 }
-                _ => matches!(read, b'"' | b'\''),
+                _ => read == b'"',
             };
             let ends = match read {
                 b'>' | b'<' | b'|' | b'&' => len == 1,
                 b';' => to >= from && stops(&text[to + 1..end]),
-                // The close of a string around the command, which `CommandScan::end` finds for a `"`.
+                // A quote closing past a token a scrub wrote is the string's around it.
                 b'"' | b'\'' => {
-                    let value = to > from && !matches!(text[to - 1], b':' | b'=');
-                    value && text[to] != b'"' && stops(&text[to + len..end])
+                    let token = to > from && super::redact::is_token(&text[from..to]);
+                    token && closes(&text[..end], to + len, read)
                 }
                 _ => false,
             };
@@ -202,17 +235,9 @@ impl<'a> Word<'a> {
                     break;
                 }
             }
-            let quote = &text[to..to + len];
             to += len;
             last = if len == 1 { read } else { 0 };
             if opens {
-                let run = backslash_run(&text[start..to - len]);
-                // No log escapes a quote this deep, and each depth reads on to the end.
-                let close = (run < 16)
-                    .then(|| next_quote(&text[..end], to, quote, run))
-                    .flatten()
-                    .map(|n| n + len)
-                    .filter(|&n| !matches!(after(n), b if b.is_ascii_alphanumeric() || b == read));
                 // One opened inside a word may be the close of a string the command is in.
                 let before = text[start..to - len - run].last();
                 let stray = before.is_some_and(|b| !matches!(b, b':' | b'='));
@@ -304,11 +329,18 @@ fn next_quote(text: &[u8], at: usize, quote: &[u8], run: usize) -> Option<usize>
         .find(|&n| text[n..].starts_with(quote) && backslash_run(&text[..n]) == run)
 }
 
-/// Whether the line `text` ends in is carried on past its break, by a `^` or a
-/// backtick with a blank before it.
+/// Whether a `quote` that ends at `past` closes: a letter, a digit or the same quote straight after
+/// it makes it unclear.
+fn closes(text: &[u8], past: usize, quote: u8) -> bool {
+    let after = char_at(text, past).0;
+    !after.is_ascii_alphanumeric() && after != quote
+}
+
+/// Whether the line `text` ends in is carried on past its break, by a `^`, a backtick or a `\` with
+/// a blank before it.
 fn carries_on(text: &[u8]) -> bool {
     let line = text.strip_suffix(b"\r").unwrap_or(text);
-    matches!(line, [.., b' ' | b'\t', b'^' | b'`'])
+    matches!(line, [.., b' ' | b'\t', b'^' | b'`' | b'\\'])
 }
 
 /// Whether `text` ends in a `^`, a backtick or a backslash that escapes what follows it.
@@ -518,8 +550,15 @@ impl CommandRule {
             let start = *starts.get(starts.partition_point(|&s| s < from))?;
             let at = self.command_at(text, start)?;
             let end = scan.end(text, at);
-            let close = Range::default();
-            (scan.pass, first) = (Pass { at, end, close }, Some(start));
+            let (open, single) = (scan.open.at(text, at), scan.apostrophe(text, start));
+            let within = [open.quoted(), single, open.inner(), single];
+            let pass = Pass {
+                at,
+                end,
+                within,
+                ..Pass::default()
+            };
+            (scan.pass, first) = (pass, Some(start));
         }
     }
 
@@ -532,23 +571,20 @@ impl CommandRule {
         while pass.at < text.len() {
             let (at, close) = (pass.at, pass.close.clone());
             if at == close.start {
-                pass.at = close.end;
+                // A separator straight after it ends the command.
+                (pass.at, pass.read) = (close.end, close.end);
                 continue;
             }
             let open = at < close.start;
-            // A quote straight before a password is its own, as in `"mysql -p"x" db"`.
-            let limit = |from: usize| {
-                let own = text.get(close.end).is_some_and(u8::is_ascii_alphanumeric);
-                let inside = open && !(own && from == close.start);
-                if inside { close.start } else { text.len() }
-            };
+            let limit = if open { close.start } else { text.len() };
             let first = matches!(text[at - 1], b' ' | b'\t' | b'\n' | b'\r');
             let quoted = quote(&text[at..]);
             let from = at + quoted.len();
             let mut flags = glued.iter().chain(next);
             if first && let Some(flag) = flags.find(|flag| text[from..].starts_with(flag)) {
                 let from = from + flag.len();
-                pass.at = Word::read(text, at, limit(from), from)?.span().end;
+                pass.at = Word::read(text, at, limit, from)?.span().end;
+                pass.read = pass.at;
                 let rest = &text[from..pass.at];
                 let value = rest.strip_suffix(quoted).unwrap_or(rest);
                 if glued.contains(flag) && !is_empty(value) {
@@ -557,9 +593,9 @@ impl CommandRule {
                 if value.is_empty() && next.contains(flag) {
                     let from = text.len() - text[pass.at..].trim_ascii_start().len();
                     let ends = |w: &Word<'_>| matches!(char_at(w.bytes, 0).0, b'&' | b'|');
-                    let word = Word::read(text, from, limit(from), from);
+                    let word = Word::read(text, from, limit, from);
                     if let Some(word) = word.filter(|w| !w.redirects() && !ends(w)) {
-                        pass.at = word.span().end;
+                        (pass.at, pass.read) = (word.span().end, word.span().end);
                         if !word.prompts() {
                             return Some(word.span());
                         }
@@ -573,19 +609,37 @@ impl CommandRule {
                 _ if open => {}
                 b'"' | b'\'' if opens(&text[..at], read, &text[at + len..]) => {
                     let (run, body) = (backslash_run(&text[..at]), at + len);
-                    let close = next_quote(text, body, &text[at..body], run);
-                    let named = starts.get(starts.partition_point(|&s| s < body));
-                    pass.close = close.map_or(pass.end..pass.end, |n| n - run..n + len);
-                    let named = named.filter(|&&s| s < pass.close.start);
-                    let named = named.and_then(|&s| self.command_at(text, s));
-                    let inside = pass.close.start.min(named.unwrap_or(usize::MAX));
-                    pass.at = if close.is_some() { inside } else { body };
+                    let next = next_quote(text, body, &text[at..body], run);
+                    (pass.at, pass.hold) = (body, next.unwrap_or(0));
+                    let kind = usize::from(read == b'\'') + 2 * usize::from(run > 0);
+                    // A path's `\"` or a blank before the close makes it unclear, and every flag counts.
+                    let clean = |&n: &usize| {
+                        let first = memchr::memchr(text[at], &text[body..]) == Some(n - body);
+                        (text[at] == b'&' || first && !pass.within[kind])
+                            && (n == body || !is_blank(text[n - 1]))
+                            && closes(text, n + len, read)
+                    };
+                    if let Some(n) = next.filter(clean) {
+                        pass.close = n - run..n + len;
+                        // A program named in it may take each flag in it.
+                        let named = starts.get(starts.partition_point(|&s| s < body));
+                        if named.is_none_or(|&s| s >= pass.close.start) {
+                            pass.at = pass.close.start;
+                        }
+                    }
                 }
                 // The `&` of `&>` and `2>&1` is a redirect.
                 b'&' if text[at + 1..].starts_with(b">") || b"<>".contains(&text[at - 1]) => {}
-                b';' | b'&' | b'|' if (len == 1 || first) && !escaped(&text[..at]) => {
-                    (pass.at, pass.end) = (at, at);
-                    return None;
+                b';' | b'&' | b'|' if !escaped(&text[..at]) => {
+                    let blank = text.get(at + len).is_none_or(u8::is_ascii_whitespace);
+                    let within = &text[at.saturating_sub(256)..at];
+                    let paren = memchr::memrchr2(b'(', b')', within);
+                    let nested = paren.is_some_and(|n| within[..=n].ends_with(b"$("));
+                    let ends = first || at == pass.read || len == 1 && blank;
+                    if ends && !nested && at >= pass.hold {
+                        (pass.at, pass.end) = (at, at);
+                        return None;
+                    }
                 }
                 _ => {}
             }

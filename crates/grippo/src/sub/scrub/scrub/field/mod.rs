@@ -799,7 +799,8 @@ pub(super) fn joined_words_into(name: &str, out: &mut String) {
         out.extend(b.iter().map(|&c| if sep(&c) { '_' } else { char::from(c) }));
         return;
     }
-    let name = untokened(Cow::Borrowed(name));
+    let coded = memchr::memchr(0x1b, b).map(|_| shadow::uncoded(name));
+    let name = untokened(coded.map_or(Cow::Borrowed(name), Cow::Owned));
     out.clear();
     let mut at = 0;
     while let Some(word) = next_word(&name, at, Digits::Apart) {
@@ -1192,7 +1193,7 @@ fn key_follows(after: &str) -> bool {
 }
 
 /// The byte offset of the first char at or after `from` for which `stop` holds, or the text's length.
-fn scan_until(text: &str, from: usize, stop: impl Fn(char) -> bool) -> usize {
+fn scan_until(text: &str, from: usize, mut stop: impl FnMut(char) -> bool) -> usize {
     text[from..]
         .char_indices()
         .find(|&(_, c)| stop(c))
@@ -1879,7 +1880,7 @@ fn mask_secure_strings(out: &mut Masked<'_, '_>) {
             match first {
                 '\n' | ';' | '|' | ')' => break,
                 '-' | '\u{2013}' | '\u{2014}' | '\u{2015}' => {
-                    let name_end = scan_until(text, start, |c| ends(c) || c == ':');
+                    let name_end = scan_until(&text[..end], start, |c| ends(c) || c == ':');
                     from = name_end + usize::from(bytes.get(name_end) == Some(&b':'));
                     // `-Key` takes the bytes of a key as a list, and never the plain text.
                     let list = scan_until(text, from, |c| !is_space(c));
@@ -1887,7 +1888,11 @@ fn mask_secure_strings(out: &mut Masked<'_, '_>) {
                         && bytes.get(list) == Some(&b'(')
                     {
                         let within = &text[..end.max(list)];
-                        let close = scan_until(within, list, |c| matches!(c, ')' | '\n'));
+                        let mut depth = 0;
+                        let close = scan_until(within, list, |c| {
+                            depth += i32::from(c == '(') - i32::from(c == ')');
+                            depth == 0 || c == '\n'
+                        });
                         from = close + usize::from(bytes.get(close) == Some(&b')'));
                     }
                     continue;
@@ -2294,7 +2299,8 @@ fn flag_value_end(
     let bytes = text.as_bytes();
     let outside = quote == InQuote::Outside;
     let opens = |mark| text[from..].starts_with(mark);
-    let end = if opens_typographic_quote(text, from) {
+    let smart = text[from..].starts_with(['\u{201d}', '\u{2019}', '\u{201b}']);
+    let end = if smart || opens_typographic_quote(text, from) {
         closed_end(&text[..limit], from, ahead)
     } else if opens("'") || (outside && opens("\"")) {
         quoted_value_end(text, from, false, ahead)
@@ -2530,7 +2536,7 @@ fn is_key_char(c: char) -> bool {
 }
 
 /// Each typographic quote that opens a string, and those that close it.
-const TYPOGRAPHIC: [(char, &[char]); 10] = [
+const TYPOGRAPHIC: [(char, &[char]); 13] = [
     ('\u{201c}', &['\u{201d}']),
     ('\u{2018}', &['\u{2019}']),
     ('\u{201e}', &['\u{201c}', '\u{201d}']),
@@ -2541,6 +2547,10 @@ const TYPOGRAPHIC: [(char, &[char]); 10] = [
     ('\u{203a}', &['\u{2039}']),
     ('\u{300c}', &['\u{300d}']),
     ('\u{300e}', &['\u{300f}']),
+    // These open the value of a flag alone, as PowerShell reads them.
+    ('\u{201d}', &['\u{201d}']),
+    ('\u{2019}', &['\u{2019}']),
+    ('\u{201b}', &['\u{2019}']),
 ];
 
 /// The quotes that close a value opened with the typographic quote `open`.
@@ -2568,10 +2578,9 @@ fn pairs(open: char, close: char) -> bool {
 
 /// Whether the character at `from` opens a typographic-quoted value.
 fn opens_typographic_quote(text: &str, from: usize) -> bool {
-    text[from..]
-        .chars()
-        .next()
-        .is_some_and(|c| !typographic_closers(c).is_empty())
+    text[from..].chars().next().is_some_and(|c| {
+        !typographic_closers(c).is_empty() && !matches!(c, '\u{201d}' | '\u{2019}' | '\u{201b}')
+    })
 }
 
 /// The end of the value the typographic quote at `from` opens and one of its
@@ -3634,6 +3643,8 @@ struct Values<'a> {
     text: &'a str,
     /// Where the line holding the last value read on one line ends.
     line_end: Option<usize>,
+    /// The last byte of that line that isn't blank.
+    line_last: u8,
     /// The last string close asked about, and whether JSON goes on after it.
     closed: (usize, bool),
     /// The last quote of each kind, `"` then `'`, that no backslash escapes, found on first need.
@@ -3661,6 +3672,7 @@ impl<'a> Values<'a> {
         Self {
             text,
             line_end: None,
+            line_last: 0,
             closed: (0, false),
             closable: None,
             open,
@@ -3746,8 +3758,8 @@ impl<'a> Values<'a> {
         if !matches!(bytes.get(from), Some(b'[' | b'{')) {
             return None;
         }
-        let first = bytes[from..self.line(from)].trim_ascii_end();
-        let spread = !enclosed.quoted() && matches!(first, [.., b',' | b'[' | b'{']);
+        self.line(from);
+        let spread = !enclosed.quoted() && matches!(self.line_last, b',' | b'[' | b'{');
         let limit = if spread {
             bytes.len()
         } else {
@@ -4443,7 +4455,8 @@ impl<'a> Values<'a> {
         let end = self.text[from..]
             .find('\n')
             .map_or(self.text.len(), |i| from + i);
-        self.line_end = Some(end);
+        let line = self.text[from..end].trim_ascii_end();
+        (self.line_end, self.line_last) = (Some(end), line.bytes().last().unwrap_or(0));
         end
     }
 }
@@ -4567,6 +4580,8 @@ pub(super) struct Open {
     changes: Vec<(usize, Enclosed)>,
     /// Open `(` and `[`, outside a double-quoted string and inside one.
     depth: [[usize; 2]; 2],
+    /// Whether a `{` opened a name on the line, and in the string open there, so one after a `,` is one.
+    names: [bool; 2],
     /// Each `[` still open outside a string on the lines above.
     above: usize,
     /// The run last read of an outermost string, then of a `\"` one, its end included.
@@ -4598,7 +4613,7 @@ impl Open {
             let run = backslash_run(before);
             let escaped = run % 2 == 1;
             let glued = b == b'\'' && before.last().is_some_and(u8::is_ascii_alphanumeric);
-            let string = match was.string {
+            let mut string = match was.string {
                 None if matches!(b, b'"' | b'\'') && !glued => Some(b),
                 Some(quote) if !escaped && (b == quote || b == b'\n') => None,
                 string => string,
@@ -4606,10 +4621,18 @@ impl Open {
             match b {
                 b'\n' => {
                     self.above += self.depth[0][1];
+                    self.names[0] = self.names[0]
+                        && matches!(
+                            before[i.saturating_sub(32)..].trim_ascii_end(),
+                            [.., b',' | b'{' | b'[']
+                        );
                     (self.now, self.depth) = Default::default();
                 }
                 b'"' if was.quoted() && closes_inner_string(run) => {
-                    self.now.json[1] = !was.inner() && in_json(&before[..i - run], was.bracket);
+                    let before = before[..i - run].trim_ascii_end();
+                    self.names[1] |= before.ends_with(b"{");
+                    self.now.json[1] =
+                        !was.inner() && in_json(before, was.bracket || self.names[1]);
                     self.now.quote = if was.inner() {
                         InQuote::Plain
                     } else {
@@ -4619,8 +4642,18 @@ impl Open {
                 b'\'' => {}
                 _ if escaped => {}
                 b'"' => {
-                    let opens = !was.quoted();
-                    let listed = was.bracket || self.above > 0;
+                    let before = before.trim_ascii_end();
+                    let object = before.ends_with(b"{");
+                    let word = |&b: &u8| b.is_ascii_alphabetic() || b == b'\\';
+                    // A `"` a word left open before a JSON object is no string's.
+                    let again =
+                        object && was.quoted() && !was.json[0] && text.get(i + 1).is_some_and(word);
+                    if again {
+                        string = Some(b);
+                    }
+                    let opens = !was.quoted() || again;
+                    self.names = [self.names[0] || opens && object, false];
+                    let listed = was.bracket || self.above > 0 || self.names[0];
                     self.now.json = [opens && in_json(before, listed), false];
                     self.now.quote = if opens {
                         InQuote::Plain
@@ -4868,7 +4901,7 @@ fn in_prose(text: &str, head: &Head, matcher: &CredentialMatcher) -> bool {
     let word = &said[at..];
     if word.len() > LONGEST_WORD
         || word.contains(['=', ':'])
-        || said[..at].trim_end().ends_with(':')
+        || said[..at].trim_end_matches(' ').ends_with(':')
         || matcher.matches(word, "")
     {
         return false;
