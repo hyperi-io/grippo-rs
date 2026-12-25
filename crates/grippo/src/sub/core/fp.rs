@@ -278,10 +278,10 @@ fn long_date(date: &str) -> String {
 /// The hash a row keeps of the definition it was counted on, the row's
 /// identity key.
 ///
-/// A definition is a field's regex, or a scrub rule's parts joined by a
-/// newline. The table writes it as 16 hex digits. It names what was counted
-/// and doesn't prove the figure fresh: each lane's recount test does that, by
-/// counting the committed corpus again and failing on any count that moved.
+/// A definition is a field's regex. The table writes it as 16 hex digits. It
+/// names what was counted and doesn't prove the figure fresh: each lane's
+/// recount test does that, by counting the committed corpus again and failing
+/// on any count that moved.
 #[must_use]
 pub const fn definition_hash(text: &str) -> u64 {
     xxhash_rust::const_xxh3::xxh3_64(text.as_bytes())
@@ -380,8 +380,8 @@ pub fn of_in(kind: &str, name: &str) -> Option<FpEstimate> {
     find(kind, name).map(|r| r.estimate)
 }
 
-/// Every check the table holds with its estimate, fields then parsers then
-/// scrub rules, each in file order, for the docs.
+/// Every check the table holds with its estimate, fields then parsers, each in
+/// file order, for the docs.
 pub fn all() -> impl Iterator<Item = (&'static str, FpEstimate)> {
     LOOKUPS.fetch_add(1, Ordering::Relaxed);
     TABLE.rows.iter().map(|r| (r.name, r.estimate))

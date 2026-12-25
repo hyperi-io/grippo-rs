@@ -22,8 +22,8 @@ Each of these built on 0.5.10. Write what's beside it:
 | `a++a` under `Dialect::Oniguruma` | add it with `backtracking_pattern` |
 | `%{NUM}`, where another pattern defined `NUM` inline | define it in each, or in the library |
 | `(?<n>a)(?<n>b)\k<n>` | give each group its own name |
-| `[::]`, `[.a.]` or `[=a=]` outside a class, `Dialect::Pcre` | `[:]`, `[.a]` or `[=a]`, as 0.5.10 read |
-| `[[:x9:]]`, `Dialect::Pcre` | `[\[:x9]\]`, as 0.5.10 read |
+| `[::]`, `[.a.]` or `[=a=]` outside a class, in a `Dialect::Pcre` matcher | `[:]`, `[.a]` or `[=a]`, as 0.5.10 read |
+| `[[:x9:]]`, in a `Dialect::Pcre` matcher | `[\[:x9]\]`, as 0.5.10 read |
 | `a(?#\)b` or `(?x)a#c\` with no line end, `Dialect::Python` | drop the `\` |
 | `(?=(a))(?:\|\1)` or `(?=(a))\1??`, `Dialect::Pcre` or `Python` with backtracking | `(?=(a))(?:\1\|)` or `(?=(a))\1?`, which try `\1` first |
 | `a{1 ,2}`, `Dialect::Pcre` | `a{1,2}`, or `a\{1 ,2}` for the text |
@@ -265,6 +265,8 @@ Where 0.5.10 did otherwise, 0.5.11 gives:
 - `validate(true)` and `wide_ipv6_zone(true)` keep an `IP`, `IPV6` or `IPORHOST` you defined. 0.5.10 put the stock one back over a `Library::add`. An empty library gains none of the three.
 - A [chain](strmatch.md#chains) such as `([a-z]+)=([0-9]+)` or `"(.*?)"` gives `byte:chain` from `reason()`. For `[0-9]+`, `tier()` gives `Tier::Byte` and `cost()` gives `None`.
 - `grippo_strmatch_regex_fallback_total` counts matchers on the `Regex` and `Backtracking` tiers alone, so check any alert on it.
+- Grok under `Dialect::Pcre` reads `[[:]x:]]` as PCRE2 does and no longer matches `x]`.
+- Field estimates were counted again, so check any `over_estimate` threshold. `PORT` rises. `INT`, `NUMBER`, `POSINT`, `NONNEGINT`, `IPV4`, `IPV6`, `IP`, `HOSTNAME`, `IPORHOST`, `HTTPDATE`, `BASE10NUM` and `URIPATH` fall.
 
 | Stock pattern | What differs |
 | --- | --- |

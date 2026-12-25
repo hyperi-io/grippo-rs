@@ -251,7 +251,7 @@ fn fp_of_in(kind: &str, name: &str) -> Option<FpEstimate> {
     fp::of_in(kind, name).map(|inner| FpEstimate { inner })
 }
 
-/// Every check the table holds with its estimate, fields then parsers then scrub rules.
+/// Every check the table holds with its estimate, fields then parsers.
 #[pyfunction]
 #[pyo3(name = "fp_all")]
 fn fp_all() -> Vec<(&'static str, FpEstimate)> {

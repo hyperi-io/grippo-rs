@@ -174,6 +174,18 @@ fn a_pass_needs_every_floor_and_the_overall() {
     }
 }
 
+/// The names `module` of the crate root re-exports.
+fn reexports<'a>(root: &'a str, module: &str) -> impl Iterator<Item = &'a str> {
+    let open = format!("pub mod {module} {{\n");
+    let (_, body) = root.split_once(&open).expect("the module");
+    let (body, _) = body.split_once("\n}\n").expect("the module's end");
+    body.split("pub use ").skip(1).flat_map(|list| {
+        let path = list.split(';').next().expect("a path");
+        let names = path.rsplit("::").next().expect("a name");
+        names.trim_matches(['{', '}']).split(',').map(str::trim)
+    })
+}
+
 /// The functions each value module re-exports in the crate root, as `module.name`.
 fn exported() -> BTreeSet<String> {
     let root = repo("crates/grippo/src/lib.rs");
@@ -182,17 +194,10 @@ fn exported() -> BTreeSet<String> {
     ];
     let mut found = BTreeSet::new();
     for module in modules {
-        let open = format!("pub mod {module} {{\n");
-        let (_, body) = root.split_once(&open).expect("the module");
-        let (body, _) = body.split_once("\n}\n").expect("the module's end");
-        for list in body.split("pub use ").skip(1) {
-            let path = list.split(';').next().expect("a path");
-            let names = path.rsplit("::").next().expect("a name");
-            let names = names.trim_matches(['{', '}']).split(',').map(str::trim);
-            let calls = names.filter(|n| n.starts_with(|c: char| c.is_ascii_lowercase()));
-            // `jiff::tz` is a type's own module, and its types start with a capital.
-            found.extend(calls.map(|name| format!("{module}.{name}")));
-        }
+        // `jiff::tz` is a type's own module, and its types start with a capital.
+        let calls =
+            reexports(&root, module).filter(|n| n.starts_with(|c: char| c.is_ascii_lowercase()));
+        found.extend(calls.map(|name| format!("{module}.{name}")));
     }
     found
 }
@@ -222,15 +227,12 @@ fn every_reader_is_in_one_job_and_every_job_names_real_ones() {
     assert!(missing.is_empty(), "in no row of marks.tsv: {missing:?}");
 
     let root = repo("crates/grippo/src/lib.rs");
-    let names: BTreeSet<&str> = root
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .collect();
     for name in once.difference(&want) {
         let (module, name) = name.split_once('.').expect("a module and a name");
         assert!(module != "field" || cfg!(not(feature = "field")), "{name}");
         // A build without the fields can't name them.
         assert!(
-            module == "field" || names.contains(name),
+            module == "field" || reexports(&root, module).any(|n| n == name),
             "{module}.{name} isn't in the crate root"
         );
     }
