@@ -471,7 +471,7 @@ impl StrMatcher {
         }
         // The bound splits the terminator, and a match may take the part before it.
         let split = self.plan.find_within(hay, from, to);
-        cut.into_iter().chain(split).min_by_key(|m| m.start)
+        split.into_iter().chain(cut).min_by_key(|m| m.start)
     }
 
     /// The most bytes a literal search that finds a match may read besides
