@@ -53,7 +53,7 @@ import how_fast
 import success_table as st
 
 ROOT = Path(__file__).resolve().parent.parent
-LIST = Path("docs/data/bench-rows.tsv")
+LIST = st.LIST
 SUITES = ("table", "how_fast", "py")
 COLUMNS = (
     "suite",

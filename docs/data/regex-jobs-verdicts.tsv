@@ -57,7 +57,7 @@ white space clean-up	javascript	y	\n+
 white space clean-up	python	y	[\r\n]+
 white space clean-up	javascript	y	\s{2,}
 white space clean-up	javascript	y	^[ \t]+$
-white space clean-up	javascript	y	\n$
+white space clean-up	python	y	^[ \t]+$
 identifier check	python	y	^[A-Za-z_][A-Za-z0-9_]*$
 identifier check	python	y	^[a-zA-Z_][a-zA-Z0-9_]{0,127}$
 identifier check	python	y	^[a-zA-Z0-9._-]+$
@@ -388,6 +388,7 @@ date and time	python	y	^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|
 date and time	python	y	(\d{4})-(\d{1,2})-(\d{1,2})
 date and time	python	y	\b\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?\b
 date and time	python	y	(.*T\d\d:\d\d:\d\d)(\.\d+)(.*)
+date and time	python	y	^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$
 number	python	y	^(-?\d+\.?\d*)(fr|%|w|h|vw|vh)?$
 number	python	y	(\d+)
 number	python	y	[0-9]+(\.[0-9]+)?%
@@ -641,6 +642,7 @@ JSON path	javascript	y	^\[(\d+)\]$
 JSON path	python	n	^\[(?P<index>\d+)\]?\s+(?P<percentage_time>\d+\.\d+)\s+(?P<self>\d+\.\d+)\s+(?P<descendants>\d+\.\d+)\s+(?:(?P<called>\d+)(?:\+(?P<called_self>\d+))?)?\s+<cycle\s(?P<cycle>\d+)\sas\sa\swhole>\s\[(\d+)\]$
 JSON path	javascript	y	^\[(\d+)\]
 JSON path	javascript	y	^\[\d+\]$
+JSON path	python	y	\[\d+\]$
 phone number	javascript	y	^\+[1-9]\d{6,14}$
 phone number	javascript	y	^\+[1-9]\d{1,14}$
 phone number	python	y	^\+?[1-9]\d{1,14}$
@@ -902,6 +904,5 @@ ${NAME} references	python	y	\$\{?CONTRACT_REPO_DIR\b
 ${NAME} references	python	n	\{\{\s*(\w+)(:\s*\w+?)?\s*\}\}
 ${NAME} references	python	y	\$([A-Z0-9a-z_]*)(@[^$]*)?(?=\$)
 card number	python	y	\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b
-date and time	python	y	^(?P<year>[0-9][0-9][0-9][0-9])\n                -(?P<month>[0-9][0-9]?)\n                -(?P<day>[0-9][0-9]?)\n                (?:(?:[Tt]|[ \t]+)\n                (?P<hour>[0-9][0-9]?)\n                :(?P<minute>[0-9][0-9])\n                :(?P<second>[0-9][0-9])\n                (?:\.(?P<fraction>[0-9]*))?\n                (?:[ \t]*(?P<tz>Z|(?P<tz_sign>[-+])(?P<tz_hour>[0-9][0-9]?)\n                (?::(?P<tz_minute>[0-9][0-9]))?))?)?$
 email address	python	y	\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b
 number	python	y	^\s*([-+]?[0-9]*\.?[0-9]+([eE][-+]?[0-9]+)?)\s+([-+]?[0-9]*\.?[0-9]+([eE][-+]?[0-9]+)?)
