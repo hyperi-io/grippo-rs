@@ -616,6 +616,22 @@ fn a_first_try_that_never_settles_stays_off() {
     }
 }
 
+/// Settled misses turn an anchored list's first try off, and keep it on for a
+/// list searched from any start.
+#[test]
+fn a_settled_miss_keeps_the_first_try_on_only_off_the_start() {
+    for (patterns, on) in [
+        (["^%{INT:n} %{WORD:w}$", "^x=%{INT:x}$"], false),
+        (["id=%{NOTSPACE:n};", "no=%{NOTSPACE:m};"], true),
+    ] {
+        let g = list(&patterns.map(str::to_owned));
+        for _ in 0..400 {
+            assert_eq!(read(&g, b"x=bad id=1 "), Ok(None));
+        }
+        assert_eq!(g.tries_first(), on, "{patterns:?}");
+    }
+}
+
 /// A list whose patterns all start at the line's start looks nowhere else, one
 /// on the regex among them.
 #[test]

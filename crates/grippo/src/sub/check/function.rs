@@ -90,15 +90,22 @@ pub fn function(
                 report.broke("it refused an example", &call, 0, "a value", &got);
             }
             Ok((_, _, Ok(value))) if i < examples.len() => {
-                let args: Vec<String> = args.iter().map(literal).collect();
-                let text = format!("{name}({}) == {}", args.join(", "), literal(&value));
+                let mut record = Vec::new();
+                let args: Vec<String> = (args.iter().enumerate())
+                    .map(|(at, arg)| literal(arg, &format!("a{at}"), &mut record))
+                    .collect();
+                let want = literal(&value, "want", &mut record);
+                let text = format!("{name}({}) == {want}", args.join(", "));
+                let record = format!("{{{}}}", record.join(","));
                 let used = caught(|| {
-                    let used = Program::compile_with(&text, &options).map(|p| p.eval(b"{}"));
+                    let used = Program::compile_with(&text, &options);
+                    let used = used.map(|p| p.eval(record.as_bytes()));
                     used.map_or_else(|why| why.to_string(), |used| format!("{used:?}"))
                 });
                 let used = used.unwrap_or_else(|why| format!("it panicked: {why}"));
                 if used != "True" {
-                    report.broke("a filter with it disagrees", &text, 0, "True", &used);
+                    let call = format!("{text} on {record}");
+                    report.broke("a filter with it disagrees", &call, 0, "True", &used);
                 }
             }
             Ok(_) => {}
@@ -107,8 +114,9 @@ pub fn function(
     report
 }
 
-/// `value` as CEL writes it, which for text, a list and an object is JSON.
-fn literal(value: &Value<'_>) -> String {
+/// `value` as a filter spells it. A list or a map goes into `record` under
+/// `field`, so the filter reads it as grippo reads any record.
+fn literal(value: &Value<'_>, field: &str, record: &mut Vec<String>) -> String {
     match value {
         Value::Null => "null".to_owned(),
         Value::Bool(b) => b.to_string(),
@@ -118,8 +126,9 @@ fn literal(value: &Value<'_>) -> String {
         Value::Float(n) if n.is_infinite() => format!("({:?} / 0.0)", n.signum()),
         Value::Float(n) => format!("{n:?}"),
         Value::Str(text) => serde_json::Value::from(&**text).to_string(),
-        // Written out again, as CEL lacks JSON's `\/` and surrogate escapes.
-        Value::List(text) | Value::Map(text) => serde_json::from_str::<serde_json::Value>(text)
-            .map_or_else(|_| text.to_string(), |json| json.to_string()),
+        Value::List(text) | Value::Map(text) => {
+            record.push(format!("\"{field}\":{text}"));
+            field.to_owned()
+        }
     }
 }

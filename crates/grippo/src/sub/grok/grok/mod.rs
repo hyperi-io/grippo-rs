@@ -1179,7 +1179,10 @@ fn escape(
             }
         }
         (Some(n), _) => {
-            len = escape_len(rest, n);
+            // A class reads the letter alone, as what follows may close it.
+            if class.is_none() {
+                len = escape_len(rest, n);
+            }
             out.push_str(&rest[..len]);
         }
         (None, _) => out.push('\\'),

@@ -489,7 +489,10 @@ impl Grok {
                 }
                 Asked::AtStart(pid) => Some((pid, 0)),
                 Asked::Missed => {
-                    missed = Went::First;
+                    // An anchored list turns a miss away for less with the first try off.
+                    if !native.at_start {
+                        missed = Went::First;
+                    }
                     None
                 }
                 Asked::NotAtStart => search(),

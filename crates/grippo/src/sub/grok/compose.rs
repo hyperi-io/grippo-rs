@@ -245,8 +245,8 @@ impl Part {
     /// # Errors
     ///
     /// [`ComposeError`] for an unknown field scanner, a field name grok can't
-    /// write, a part that matches nothing, or a method on a part it doesn't
-    /// apply to.
+    /// write, a named part or a whole parser that matches nothing, or a
+    /// method on a part it doesn't apply to.
     pub fn build(&self, name: impl Into<String>) -> Result<Grok, ComposeError> {
         let mut speller = Speller {
             aliases: Library::empty(),

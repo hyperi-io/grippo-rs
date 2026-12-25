@@ -177,11 +177,9 @@ fn a_long_difference_prints_where_it_differs() {
         lines.find_map(|l| l.trim().strip_prefix(label))
     };
     let want = shown("expected").and_then(|w| w.rsplit_once(" from "));
-    assert_ne!(
-        want.map(|w| w.0.trim()),
-        shown("got").map(str::trim),
-        "{report}"
-    );
+    let got = shown("got").expect("the answer it got");
+    let (want, _) = want.expect("the answer it expected");
+    assert_ne!(want.trim(), got.trim(), "{report}");
 }
 
 /// A `%{` in a field's regex is a count of `%`, never a reference to a definition.
@@ -189,9 +187,27 @@ fn a_long_difference_prints_where_it_differs() {
 fn a_field_that_counts_percent_signs_passes() {
     static BARE: Field = Field::new("PCT", "[0-9]%{2}", percents);
     static ESCAPED: Field = Field::new("PCT", r"[0-9]\%{2}", percents);
+    // Here the backslash is escaped, so the `%{` after it is a count of `%`.
+    static SLASHED: Field = Field::new("PCT", r"\\%{2}", |line, at| match &line[at..] {
+        [b'\\', b'%', b'%', ..] => Scan::Match(at + 3),
+        _ => Scan::NoMatch,
+    });
     for part in [&BARE, &ESCAPED] {
         super::field(part, &["load 5%% now"]).require();
     }
+    super::field(&SLASHED, &[r"load \%% now"]).require();
+}
+
+/// A named group keeps every parser off the scan, and the report says so.
+#[test]
+fn a_scan_no_parser_runs_is_noted() {
+    static NAMED: Field = Field::new("NAMED", "(?<n>a)", |h, at| match h.get(at) {
+        Some(b'a') => Scan::Match(at + 1),
+        _ => Scan::NoMatch,
+    });
+    let report = super::field(&NAMED, &["a"]);
+    let none_ran = |n: &String| n == "no parser tried ran the scan";
+    assert!(report.notes.iter().any(none_ran), "{report}");
 }
 
 fn percents(line: &[u8], at: usize) -> Scan {
@@ -220,7 +236,9 @@ fn work_that_grows_with_the_square_is_a_warning() {
     });
     static STEADY: Field = Field::new("STEADY", "[a-z]+", letters);
     let square = |part: &'static Field| {
-        let report = super::field(part, &["ab cd", "key=ab"]);
+        // The long line takes a clock tick or more, so the speed is noted.
+        let long = "ab ".repeat(2_000);
+        let report = super::field(part, &["ab cd", "key=ab", &long]);
         println!("{report}\n");
         assert!(report.problems.is_empty(), "{report}");
         let speed = |n: &String| n.contains("as fast as its regex");
@@ -469,6 +487,15 @@ mod functions {
         };
         let escaped = Value::List(r#"["a\/b", "\ud83d\ude00"]"#.into());
         function("own", listed, &[&[escaped]]).require();
+        let large = Value::List("[18446744073709551615]".into());
+        function("own", listed, &[&[large]]).require();
+        // A filter keeps the first of two equal keys.
+        let first = |args: &[Value<'_>]| match args {
+            [Value::Map(text)] => Ok(Value::Bool(text.contains(":1"))),
+            _ => Err(CallError::Type),
+        };
+        let twice = Value::Map(r#"{"a":1,"a":2}"#.into());
+        function("own", first, &[&[twice]]).require();
     }
 
     #[test]
