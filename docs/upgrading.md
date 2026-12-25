@@ -33,7 +33,7 @@ Each of these built on 0.5.10. Write what's beside it:
 | `settings` for `hec`, named only in `auto` | name `hec` in the chain or `candidates` |
 | `uri: {}` or `query: {}` in a plan | drop the key, as neither takes settings |
 | an nginx format holding `%{`, or a `%t` with a condition | drop them from the format |
-| an XML path of over 256 elements | shorten it. `XmlConfig::check` finds it |
+| an XML path of over 256 elements | shorten it. `XmlPath::parse` refuses it |
 
 `%{NUM}` fails with `GrokError::Unknown` and the backreference with `GrokError::Backreference`. The possessive one is `GrokBuildError::Possessive`. A plan's hop after `each` fails with `PlanError::NoBody`, and the `hec` settings with `PlanError::StraySettings`.
 
@@ -232,7 +232,7 @@ Formats:
 - MessagePack and protobuf bytes in a list that aren't UTF-8 are base64. OTLP infinities are `Infinity`, and Prometheus reads `#TYPE` as a directive.
 - `headers` takes `Content-Length: unknown`, and `M-SEARCH` is read as a method.
 - `uri::java::parts` reads an authority as JDK 25 does: `a@b@h:80` has no host or `user_info`, and `foo:` is `None`.
-- `windows::powershell` skips a backtick that ends a line and keeps one that ends the text.
+- Between words, `windows::powershell` skips a backtick before a blank, a line break or the end of the text, as PowerShell's own tokenizer does. One that ends the last word stays.
 
 XML, JSON and records:
 
@@ -270,6 +270,7 @@ Dates:
 ## 0.5.11: Python
 
 - `is_match` and `StrMatcherSet` on a `str` match whole characters, so `(?-u:\xC3)` finds nothing inside a two-byte letter.
+- An `int` or `float` subclass is read by its value, whatever it prints: `scrub_fields` gives 1.5 for `numpy.float64(1.5)`, where it gave the text `np.float64(1.5)`.
 - A CEL filter on a dict reads the fields it names and no other, so a huge int or deep list elsewhere doesn't raise ([records and errors](python-cel.md#records-and-errors)).
 - A grok `:int` value is a sign and ASCII digits, so `1_2` and ` 12 ` stay text.
 - An epoch `int` past 64 bits keeps its last digits. `to_float` gives the nearest `float`, and `to_bool` and `to_ip` fail with `not_boolean` and `not_ip`.
@@ -281,6 +282,7 @@ Dates:
 ## 0.5.11: fixes that need no change
 
 - Two threads on one `Scanner` or `CsvReader` no longer hang the process.
+- Two read timeouts in a row no longer end `framing::frames`.
 - `CsvReader.feed(..., last=True)` ends the stream whatever it raises, and repeated column names have the `limit` kind.
 - `format.parser("hec").parse` reads an event with a quote or a line end. It raised `ValueError`.
 - `Dialect::Pcre` reads `x{,}` and `x{ x}` as text, and `Dialect::Python` reads a named group in a lookbehind.

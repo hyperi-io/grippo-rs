@@ -596,7 +596,7 @@ A key ending in `name`, `key`, `field` or `header` names a pair's value. A key e
 
 These are read in structured input only, so `[{"Name":"DB_PASSWORD","Value":"x"}]` masks as a JSON field and passes through `scrub_text`.
 
-In a list, an item reads the item after it under its name as `scrub_argument_with` reads a flag, so `["mysql", "--db", "password", s]` masks `s`. A bare word names the next item only in a list holding a flag such as `--db` or a switch with its value such as `--token=abc`, so a list of field names such as `["password", "username"]` names none.
+In a list, an item reads the item after it under its name as `scrub_argument_with` reads a flag, so `["mysql", "--db", "password", s]` masks `s`. A bare word names the next item only in a list holding a flag such as `--db` or a switch with its value such as `--token=abc`, so a list of field names such as `["password", "username", "email"]` names none. A list of two is a name and its value.
 
 In a list running curl, the `user:password` after `-u`, `--user`, `-U` or `--proxy-user`, or glued to `-u` or `-U`, masks its password alone, whatever the credential terms. The curl may sit after `env`, `sudo` or another wrapper within the list's first 8 items. `scrub_argument_with` masks it after those flags from any program.
 
@@ -769,7 +769,6 @@ The log doesn't say which shell ran a command, so no shell's quoting is followed
 - A quoted one runs to the next quote like the one that opened it. A letter, a digit or the same quote straight after that makes the end unclear, as in `'it''s ok'`.
 - A word starting or ending with `;`, `&` or `|` ends the command, and so does a `*` with one of them or a `>` straight after.
 - A token a scrub wrote, `[<RULE>_REDACTED]` or `[<RULE>_<32 hex>]` with an upper-case stem, bare or in quotes, is no password, so a scrubbed line scrubs to itself. `[MY_PASS]` and `[a_b]` are passwords.
-- A rule's read of a text is bounded at four times its length and 1 KiB.
 
 ## Where a text value ends
 
@@ -834,7 +833,7 @@ Pairs, quotes and plain text:
 - A key may stand in any run of quotes, backslashes and backticks that opens and closes it alike, as `""password""` in a CSV cell does.
 - `curl -u ""bob:x""` and a plain text `&quot;password&quot;: &quot;x&quot;` aren't read, so `x` stays.
 - A wrapper such as `Some(...)` inside a `"` or `\"` string never reads past that string's close. A quote left open there stops at the close when a pair or the line's end follows, and masks on over a bare word, so `say "hi password='x" y` masks `y`.
-- A doubled quote with no close masks to the end of its line. It stops at the first doubled quote when a `=`, `:`, `,`, `;`, `}` or `]` comes before the line ends. A backtick escapes no quote.
+- A doubled quote with no close masks to the end of its line. It stops at the first doubled quote when a `=`, `:`, `,`, `;`, `}` or `]` comes before the line ends. Between double quotes a backtick escapes a double quote, and nowhere else.
 
 ## Separators, escapes and terms
 
@@ -859,7 +858,7 @@ Escapes and characters:
 
 - A gap between a card's digits holds up to three spaces, tabs, dashes, dots or underscores, so `4111 - 1111 - 1111 - 1111` and `4111_1111_1111_1111` are cards beside a card word. With no card word, only a 4-4-4-4, 4-6-5 or 4-6-4 grouping of spaces or dashes, the same gap throughout, makes a card. Dots alone never do, since versions and addresses use them.
 - A card isn't found with zero-width characters, combining marks or keycaps between its digits, or in superscript digits.
-- A card has no ASCII letter, digit or `_` beside it, so one set straight after text in a script written without spaces is found, and an IBAN is too. A Chinese, Japanese, Korean or Russian word for a card counts as `card` does. A card word joined to a digit or a letter with case, accented or not, is part of a longer word and doesn't.
+- A card has no ASCII letter, digit or `_` beside it, so one set straight after text in a script written without spaces is found, and an IBAN is too. A Chinese, Japanese, Korean or Russian word for a card counts as `card` does. A card word joined to a letter with case, accented or not, is part of a longer word and doesn't. `card1` and `pan2` do.
 - An IBAN reads in either case, its groups set apart by up to three of the characters a card's are. An id the check rejects is tried again at each shorter end, so `IBAN GB82WEST12345698765432 100 EUR` and `+14155552671 2024-01-01T10:00` are found.
 
 ## Where it differs from gitleaks

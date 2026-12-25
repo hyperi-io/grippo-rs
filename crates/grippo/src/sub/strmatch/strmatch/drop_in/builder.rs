@@ -197,8 +197,8 @@ impl<R: Buildable> Builder<R> {
     }
 
     /// Match Unicode characters and classes, on by default. Off, `\w`, `\d`,
-    /// `\s`, `\b` and case folding are ASCII, and `.` is any byte. A pattern
-    /// that could then match part of a character compiles for bytes alone.
+    /// `\s`, `\b` and case folding are ASCII, and `.` is any byte but a line
+    /// end. A pattern that could then match part of a character compiles for bytes alone.
     pub fn unicode(&mut self, yes: bool) -> &mut Self {
         self.syntax(|c| c.unicode(yes))
     }

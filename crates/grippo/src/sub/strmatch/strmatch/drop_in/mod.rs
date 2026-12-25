@@ -19,7 +19,7 @@
 //! ```
 //!
 //! [`Regex::new`] picks one plan for the pattern. A literal, a set of literals
-//! or a short run of ASCII classes needs no regex engine. Every other pattern,
+//! or a chain of literals and class runs needs no regex engine. Every other pattern,
 //! and every [`RegexSet`], runs on `regex-automata`'s meta engine, built and
 //! called as the regex crate does on its default features. The parser is the
 //! same too, so a pattern the regex crate rejects is rejected here with the

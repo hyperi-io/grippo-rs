@@ -814,8 +814,10 @@ mod tests {
                 }
                 want |= glob03::Pattern::new(&one).unwrap().matches_with(&hay, options);
             }
+            // glob 0.3 reads `\` as a separator too on Windows.
             let ours = GlobMatcher::builder()
                 .backslash_literal(true)
+                .either_separator(cfg!(windows))
                 .literal_separator(true)
                 .literal_leading_dot(dot)
                 .build(&glob)

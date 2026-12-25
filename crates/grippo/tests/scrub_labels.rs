@@ -368,13 +368,13 @@ fn every_label_holds() {
 fn each_promise_has_enough_rows() {
     let rows = labels();
     for promise in 1..=5 {
-        let with_secret = rows
+        let count = rows
             .iter()
             .filter(|r| r.promise == promise && !r.secrets.is_empty())
             .count();
         assert!(
-            with_secret >= LEAST_WITH_SECRET,
-            "promise {promise} has {with_secret} rows with a secret"
+            count >= LEAST_WITH_SECRET,
+            "promise {promise} has {count} rows with a secret"
         );
     }
     let clean = rows.iter().filter(|r| r.secrets.is_empty()).count();

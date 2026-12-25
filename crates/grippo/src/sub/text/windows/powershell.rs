@@ -63,7 +63,8 @@ pub struct Normalized<'a> {
 /// A word is a run of characters between PowerShell white space or line
 /// breaks. A quoted run, with any quote of the string-quote sets, can hold
 /// white space, and `` ` `` escapes the character after it. Between words, a
-/// `` ` `` that ends a line joins it to the next. A quoted run left open takes
+/// `` ` `` before white space, a line break or the end of the text is skipped,
+/// and one that ends the last word stays in it. A quoted run left open takes
 /// the rest of the text. Nothing is allocated.
 #[must_use]
 pub const fn args(text: &str) -> Args<'_> {

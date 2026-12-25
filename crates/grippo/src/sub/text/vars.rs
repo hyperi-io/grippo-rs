@@ -6,7 +6,8 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! `$NAME` and `${NAME}` as Python's `string.Template` reads them.
+//! `$NAME` and `${NAME}` as Python's `string.Template` reads them, and any other name in braces,
+//! such as `${1}` or `${AWS::Region}`, which it doesn't read.
 
 use std::borrow::Cow;
 use std::ops::Range;

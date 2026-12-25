@@ -24,13 +24,13 @@ fn main() -> Result<(), grippo::regex::Error> {
 
 ## What you gain
 
-A pattern that is a byte, a literal, a set of literals or a [chain of literals and class runs](strmatch.md#chains) runs with no regex engine. `error|warn|fatal`, `(?i)error`, `(\w+)=(\d+)` and `[^ ]+$` are such patterns. Every other pattern and every `RegexSet` runs on the engine the regex crate uses. `Regex::tier()` gives `Tier::Regex` for a pattern some text can send to the engine, which most chains are.
+A pattern that is a byte, a literal, a set of literals or a [chain of literals and class runs](strmatch.md#chains) runs with no regex engine. `error|warn|fatal`, `(?i)error`, `(\w+)=(\d+)` and `[^ ]+$` are such patterns. Every other pattern and every `RegexSet` runs on the engine the regex crate uses. `Regex::tier()` gives `Tier::Regex` for a pattern some text can send to the engine, which most chains are. One searched back from the end, such as `[^ ]+$`, is `Tier::Byte`, though a text with a character past ASCII can send it there too.
 
 The engine still does three jobs for a pattern of that kind:
 
 - It reads the groups of any pattern but a chain, on a match alone. Such a pattern with groups builds the engine as it compiles.
 - It answers `shortest_match` on a chain, a set of literals or a literal without case. The first such call builds it.
-- It takes over a chain's search at a character of three bytes or more, unless the run's class holds all of those as `.` and `[^"]` do, or when start after start fails. A chain builds the engine at the first search that needs it.
+- It takes over a chain's search at a character of three bytes or more, unless the run's class holds all of those as `.` and `[^"]` do, or when start after start fails. A search back from the end hands over at any character past ASCII, whatever the class holds. A chain builds the engine at the first search that needs it.
 
 This is the median change in instructions against the regex crate for twelve patterns that need no engine, on texts of 0 to 256 bytes. `examples/instr_regex.rs` holds the patterns and texts behind the tables on this page, built as a release:
 
