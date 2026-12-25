@@ -378,7 +378,6 @@ date and time	javascript	y	^([0-9]{2}):([0-9]{2})(?::([0-9]{2}(?:\.([0-9]{1,3}))
 date and time	python	y	 ([+-]\d{2}:\d{2})$
 date and time	python	y	\n        (?P<year>[0-9]{4})\n        (-\n            (?P<month>[0-9]{2})\n            (-\n                (?P<day>[0-9]+)\n                (T\n                    (?P<hour>[0-9]{2}):\n                    (?P<minute>[0-9]{2})\n                    (:(?P<second>[0-9]{2}(\.[0-9]+)?))?\n                    (?P<tzd>Z|[-+][0-9]{2}:[0-9]{2})?\n                )?\n            )?\n        )?\n        
 date and time	python	n	(?P<first>(?#first token)\S+)(?#whitespace)\s+(?P<second>(?#second token)\S+)(?#whitespace)\s+(?P<third>(?#third token)\S+)(?#optional slash and fourth token)(?:\s*/\s*(?P<fourth>\S+))?
-date and time	python	y	(?ix) # Case-insensitive mode, verbose mode\n        (?:\n            (?P<weekday>(?:{wdy}|{weekday}),[ ])?\n            (?P<day>{day})\n            [ \-]\n            (?P<month>{mon}|{month})\n            [ \-]\n            # This does not support 3-digit years, which are rare and don't\n            # seem to have one canonical interpretation.\n            (?P<year>(?:\d{{2}}|\d{{4}}))\n            [ ]\n            # HH:MM[:SS] GMT\n            (?P<hour>(?:[ 0][0-9]|[01][0-9]|2[0-3]))\n            :(?P<minute>(?:0[0-9]|[1-5][0-9]))\n            (?::(?P<second>\d{{2}}))?\n            [ ]GMT\n        |\n            # Support asctime format, e.g. 'Sun Nov  6 08:49:37 1994'\n            (?P<weekday2>{wdy})[ ]\n            (?P<month2>{mon})[ ]\n            (?P<day2>[ ]\d|\d\d)[ ]\n            (?P<hour2>\d\d):\n            (?P<minute2>\d\d)\n            (?::(?P<second2>\d\d)?)[ ]\n            (?P<year2>\d\d\d\d)\n            (?:[ ]GMT)?  # GMT (Amazon)\n        )\n    
 date and time	python	y	^(?P<date>    (?P<classic>        (?P<year>\d{4})        (?P<monthday>            (?P<monthsep>[/:])?(?P<month>\d{2})            ((?P<daysep>[/:])?(?P<day>\d{2}))        )?    ))?(?P<time>    (?P<timesep>\ )?    (?P<hour>\d{1,2}):(?P<minute>\d{1,2})?(?::(?P<second>\d{1,2}))?    (?P<subsecondsection>        (?:[.|,])        (?P<subsecond>\d{1,9})    )?)?$
 date and time	python	y	^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d{1,6})?Z?([\+\-]\d{2}:?\d{2})?$
 date and time	python	y	^([+-])(\d{2}):(\d{2})$
@@ -428,7 +427,6 @@ number	python	y	^-?[0-9]+(\.[0-9]+)?$
 number	python	y	[-+]?\d*\.\d+|\d+
 number	python	y	-(\d+)$
 number	python	y	\s*(\d+(?:\.\d+)?)\s*
-number	javascript	y	^[0-9]+$
 URL	javascript	y	\[([^\]]+?)\]\((https?:\/\/.*?)\)
 URL	python	y	^runtime://(?P<box>[A-Za-z0-9._-]+)/(?P<runtime>[A-Za-z0-9._-]+)$
 URL	python	y	file://
@@ -903,3 +901,7 @@ ${NAME} references	python	y	\$\{([\w_]+)\}
 ${NAME} references	python	y	\$\{?CONTRACT_REPO_DIR\b
 ${NAME} references	python	n	\{\{\s*(\w+)(:\s*\w+?)?\s*\}\}
 ${NAME} references	python	y	\$([A-Z0-9a-z_]*)(@[^$]*)?(?=\$)
+card number	python	y	\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b
+date and time	python	y	^(?P<year>[0-9][0-9][0-9][0-9])\n                -(?P<month>[0-9][0-9]?)\n                -(?P<day>[0-9][0-9]?)\n                (?:(?:[Tt]|[ \t]+)\n                (?P<hour>[0-9][0-9]?)\n                :(?P<minute>[0-9][0-9])\n                :(?P<second>[0-9][0-9])\n                (?:\.(?P<fraction>[0-9]*))?\n                (?:[ \t]*(?P<tz>Z|(?P<tz_sign>[-+])(?P<tz_hour>[0-9][0-9]?)\n                (?::(?P<tz_minute>[0-9][0-9]))?))?)?$
+email address	python	y	\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b
+number	python	y	^\s*([-+]?[0-9]*\.?[0-9]+([eE][-+]?[0-9]+)?)\s+([-+]?[0-9]*\.?[0-9]+([eE][-+]?[0-9]+)?)
