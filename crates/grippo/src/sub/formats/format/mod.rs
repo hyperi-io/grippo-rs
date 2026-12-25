@@ -94,7 +94,6 @@ fn empty_signature() -> Signature {
 /// fields x name length, which one long key over a long array turns into
 /// gigabytes.
 #[cfg(any(
-    feature = "format-csv",
     feature = "format-ini",
     feature = "format-ndjson",
     feature = "format-syslog",
@@ -111,7 +110,6 @@ struct NameBudget {
 }
 
 #[cfg(any(
-    feature = "format-csv",
     feature = "format-ini",
     feature = "format-ndjson",
     feature = "format-syslog",

@@ -1095,11 +1095,6 @@ impl<'a> Fields<'a> {
         true
     }
 
-    #[cfg(feature = "format-csv")]
-    pub(crate) const fn name_bytes(&self) -> usize {
-        self.b.names.len()
-    }
-
     fn name_start(&self, i: usize) -> usize {
         i.checked_sub(1)
             .and_then(|before| self.b.name_end.get(before))

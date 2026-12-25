@@ -80,7 +80,7 @@ Each of these is rejected too:
 - `record::Xml::splice_text` at a place from another document, and a non-ASCII comment or instruction in a US-ASCII, ISO-8859-1 or windows-1252 document.
 - A `json_seq` text with no RS before it, a `base64` or `hex` bad byte before the cap, and `truefalse` given to `Writer`.
 - An `aws_s3` line whose quoted value could close at two places.
-- CSV `read_all` past 1 KiB of column names for each byte of the stream, with `ParseError::Limit`.
+- CSV `frame` and `read_all` past 1 KiB of column names for each byte of the stream, with `ParseError::Limit`.
 - An INI file or an `ndjson` record whose field names come to more than 16 times its size and 1 MiB, with `ParseError::Limit`.
 - `HfsPlus` with a fraction, `Excel1904` with a negative count, and a Java-style pattern of 1,024 or more `[`. 100,000 of them overflowed a thread's stack.
 
@@ -91,6 +91,7 @@ Python raises in these:
 - `parse_many`, `write_frames` and `Formats.register(detect=...)` given one `str`, and `Signature` given a literal as a list of ints.
 - A path set given a JSON pointer whose number is past an index, `/99999999999999999999`, raises `ValueError`.
 - `time.Zone` given a `timezone` with part of a second in its offset raises `ValueError`.
+- `format.CsvReader.feed` past 1 KiB of column names for each byte of the stream raises `ParseError`, however the stream is split.
 
 ## 0.5.11: values scrub leaves
 

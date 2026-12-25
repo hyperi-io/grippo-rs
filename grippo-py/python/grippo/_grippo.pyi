@@ -4287,8 +4287,10 @@ class CsvReader:
         next chunk starts a new stream.
 
         Raises:
-            ParseError: For a record over `max_bytes` or one that doesn't read.
-                The records read before it are dropped.
+            ParseError: For a record over `max_bytes`, one that doesn't read,
+                or a stream whose rows take more than 1 KiB of column names a
+                byte of it, past the first MiB of names. The call's records are
+                dropped.
         """
 
 @final
