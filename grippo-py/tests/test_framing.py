@@ -451,6 +451,60 @@ def test_a_source_that_times_out_again_and_again_never_ends(
     assert list(it) == [b"bc"]
 
 
+class Steps:
+    """A source whose reads give or raise each of `steps`, then the end."""
+
+    def __init__(self, *steps: object) -> None:
+        self.steps = list(steps)
+
+    def read(self, size: int) -> object:
+        step = self.steps.pop(0) if self.steps else b""
+        if isinstance(step, type):
+            raise step
+        return step
+
+
+@pytest.mark.parametrize(
+    ("encoding", "codec"), [(None, "utf-8"), ("utf16le", "utf-16-le")]
+)
+def test_a_read_that_gives_none_has_nothing_yet(
+    encoding: str | None, codec: str
+) -> None:
+    data = "a\nb\u00e9\n".encode(codec)
+    cut = len(data) - len("\n".encode(codec)) - 1
+    it = frames(Steps(data[:cut], None, None, None, data[cut:]), encoding=encoding)
+    assert next(it) == b"a"
+    for _ in range(3):
+        with pytest.raises(BlockingIOError, match="nothing to read yet"):
+            next(it)
+    assert list(it) == ["b\u00e9".encode()]
+
+
+def test_a_decoded_source_gives_bytes() -> None:
+    it = frames(io.StringIO("A\n"), encoding="utf16le")
+    with pytest.raises(TypeError, match="with an encoding gives bytes, not str"):
+        next(it)
+    with pytest.raises(TypeError, match="gives bytes, not str"):
+        frames(io.StringIO("A\n"), encoding="bom").rest()
+
+
+@pytest.mark.parametrize(
+    ("encoding", "codec"), [(None, "utf-8"), ("utf16le", "utf-16-le")]
+)
+def test_rest_keeps_what_it_read_when_a_read_fails(
+    encoding: str | None, codec: str
+) -> None:
+    one, two, three = (text.encode(codec) for text in ("a\nb\nc", "d\ne", "\n"))
+    it = frames(Steps(one, TimeoutError, two, None, three), encoding=encoding)
+    with pytest.raises(TimeoutError):
+        it.rest()
+    with pytest.raises(BlockingIOError):
+        it.rest()
+    assert next(it) == b"a"
+    assert it.rest() == [b"b", b"cd", b"e"]
+    assert it.rest() == []
+
+
 @pytest.mark.parametrize(
     ("data", "kwargs"),
     [

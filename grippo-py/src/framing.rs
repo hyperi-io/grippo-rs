@@ -25,7 +25,7 @@ use grippo::framing::{
     Frames as RustFrames, FramingConfig, FramingPlan as RustPlan, Scanner as RustScanner,
     StreamConfig, StreamEncoding, StreamFrame, WriteError as RustWriteError, Writer as RustWriter,
 };
-use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyBlockingIOError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::pyclass::{PyTraverseError, PyVisit};
 use pyo3::types::{
     PyAnyMethods, PyByteArray, PyByteArrayMethods, PyBytes, PyBytesMethods, PyDict, PyDictMethods,
@@ -599,8 +599,25 @@ enum Reading {
     },
     Decoded {
         source: Arc<Py<PyAny>>,
-        inner: Mutex<RustFrames<Source>>,
+        inner: Mutex<Decoded>,
     },
+}
+
+/// The frames of a decoded source, the objects a failed `rest` had made ahead of them.
+struct Decoded {
+    ready: VecDeque<Py<PyAny>>,
+    frames: RustFrames<Source>,
+}
+
+/// What `source.read()` gives, `BlockingIOError` for the `None` of a source with nothing yet.
+fn read_from<'py>(source: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let got = source.call_method1(intern!(source.py(), "read"), (READ_SIZE,))?;
+    if got.is_none() {
+        return Err(PyBlockingIOError::new_err(
+            "the source has nothing to read yet",
+        ));
+    }
+    Ok(got)
 }
 
 /// A source that needs decoding, read a chunk at a time. It shares its owner's reference, which
@@ -615,8 +632,10 @@ impl BufRead for Source {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         if self.at == self.chunk.len() {
             self.chunk = Python::attach(|py| {
-                let file = self.file.bind(py);
-                let got = file.call_method1(intern!(py, "read"), (READ_SIZE,))?;
+                let got = read_from(self.file.bind(py))?;
+                if got.is_instance_of::<PyString>() {
+                    return Err(wrong_type(&got, "a source with an encoding gives bytes"));
+                }
                 bytes_of(&got).map(Cow::into_owned)
             })?;
             self.at = 0;
@@ -658,9 +677,7 @@ impl Frames {
             if pull.done {
                 return Ok(None);
             }
-            let got = source
-                .bind(py)
-                .call_method1(intern!(py, "read"), (READ_SIZE,))?;
+            let got = read_from(source.bind(py))?;
             let data = bytes_of(&got)?;
             let eof = data.is_empty();
             let fed = detached_over(py, data.len(), || pull.state.feed(&data, eof));
@@ -685,9 +702,7 @@ impl Frames {
             .collect();
         let read = (|| -> PyResult<()> {
             while !pull.done {
-                let got = source
-                    .bind(py)
-                    .call_method1(intern!(py, "read"), (READ_SIZE,))?;
+                let got = read_from(source.bind(py))?;
                 let data = bytes_of(&got)?;
                 let eof = data.is_empty();
                 let fed = detached_over(py, data.len(), || pull.state.feed(&data, eof));
@@ -706,23 +721,30 @@ impl Frames {
         }
     }
 
-    fn rest_decoded<'py>(
-        py: Python<'py>,
-        inner: &Mutex<RustFrames<Source>>,
-    ) -> PyResult<Bound<'py, PyList>> {
-        let mut items = Vec::new();
-        while let Some(item) = Self::next_decoded(py, inner)? {
-            items.push(item);
+    fn rest_decoded<'py>(py: Python<'py>, inner: &Mutex<Decoded>) -> PyResult<Bound<'py, PyList>> {
+        let mut inner = reader_locked(inner)?;
+        let mut items = VecDeque::new();
+        loop {
+            match Self::next_decoded(py, &mut inner) {
+                Ok(Some(item)) => items.push_back(item.unbind()),
+                Ok(None) => return PyList::new(py, items),
+                Err(error) => {
+                    // The frames made so far wait for the next call.
+                    inner.ready = items;
+                    return Err(error);
+                }
+            }
         }
-        PyList::new(py, items)
     }
 
     fn next_decoded<'py>(
         py: Python<'py>,
-        inner: &Mutex<RustFrames<Source>>,
+        inner: &mut Decoded,
     ) -> PyResult<Option<Bound<'py, PyAny>>> {
-        let next = reader_locked(inner)?.next();
-        let Some(frame) = next.transpose().map_err(PyErr::from)? else {
+        if let Some(item) = inner.ready.pop_front() {
+            return Ok(Some(item.into_bound(py)));
+        }
+        let Some(frame) = inner.frames.next().transpose().map_err(PyErr::from)? else {
             return Ok(None);
         };
         let item = match frame {
@@ -747,7 +769,7 @@ impl Frames {
     /// Every frame still to come, as a list: what `list(frames)` gives, in one call.
     ///
     /// A source that raises from `read()` raises here and the frames made before it stay for
-    /// the next call. A source decoded from another encoding raises with none of them.
+    /// the next call.
     fn rest<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         guarded(|| match &self.reading {
             Reading::Here { source, pull } => Self::rest_here(py, source, pull),
@@ -773,7 +795,7 @@ impl Frames {
         }
         guarded(|| match &self.reading {
             Reading::Here { source, pull } => Self::next_here(py, source, pull),
-            Reading::Decoded { inner, .. } => Self::next_decoded(py, inner),
+            Reading::Decoded { inner, .. } => Self::next_decoded(py, &mut *reader_locked(inner)?),
         })
     }
 }
@@ -781,6 +803,7 @@ impl Frames {
 /// The frames of `source`, a file object read in chunks, with `split`'s settings.
 ///
 /// A source that raises from `read()` raises from the next item, and the next item reads again.
+/// So does one whose `read()` gives `None`, as `BlockingIOError`.
 #[pyfunction]
 #[pyo3(signature = (
     source, split=None, *, max_bytes=None, carriage_returns=None, max_frame_bytes=None,
@@ -839,7 +862,10 @@ fn frames(
         Ok(Frames {
             reading: Reading::Decoded {
                 source,
-                inner: Mutex::new(grippo::framing::frames(reader, &config)),
+                inner: Mutex::new(Decoded {
+                    ready: VecDeque::new(),
+                    frames: grippo::framing::frames(reader, &config),
+                }),
             },
         })
     })
