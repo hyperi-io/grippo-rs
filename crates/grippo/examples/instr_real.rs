@@ -18,7 +18,8 @@
 //! - `sshd/<hit|miss>/<side>`: `CrowdSec`'s 16 sshd patterns, in its order, on the text of
 //!   `sshd` lines that one of them takes, and on those none takes.
 //!
-//! `list` leaves out a pattern or a word list that matches no line of a log.
+//! `list` leaves out a pattern or a word list that matches no line of a log, and every arm
+//! where the logs aren't fetched.
 //!
 //! `<log>` is a kind of log with every source of it mixed, or `<kind>@<source>` for one
 //! source's lines alone, and so is `hit@<source>`.
@@ -146,6 +147,8 @@ fn pattern_arms(arms: &mut Vec<Arm>, name: &str, pattern: &str, letters: Letters
             hits += usize::from(!found.is_empty());
         }
         eprintln!("{case}: {hits} of {} lines hit", lines.len());
+        // The rival starts with no line read, so ours does too.
+        let matcher = ours(&text, letters);
         over(lines, move |line| matcher.find_iter(line).count() as u64)
     }));
     let text = pattern.to_owned();
@@ -265,21 +268,24 @@ fn sshd_arms(arms: &mut Vec<Arm>, log: Log, hit: bool) {
     }
     let case = name.clone();
     arms.push(Arm::new(format!("{name}/grippo"), move || {
-        let builder = Grok::builder("sshd").library(library());
-        let builder = rules("sshd").fold(builder, |b, (_, p)| b.pattern(p));
-        let grok = builder.build().unwrap();
-        let parse = move |line: &[u8]| {
-            let mut out = Count::default();
-            let won = grok.parse_indexed(line, &mut out).unwrap();
-            out.0 + won.map_or(0, |at| at as u64 + 1)
+        let parser = || {
+            let builder = Grok::builder("sshd").library(library());
+            let builder = rules("sshd").fold(builder, |b, (_, p)| b.pattern(p));
+            let grok = builder.build().unwrap();
+            move |line: &[u8]| {
+                let mut out = Count::default();
+                let won = grok.parse_indexed(line, &mut out).unwrap();
+                out.0 + won.map_or(0, |at| at as u64 + 1)
+            }
         };
+        let parse = parser();
         let (lines, mut regexes) = (sshd_lines(log, hit), sshd_regexes());
         for line in lines {
             let want = read_first(&mut regexes, line);
             assert_eq!(parse(line), want, "{}", String::from_utf8_lossy(line));
         }
         eprintln!("{case}: {} lines", lines.len());
-        over(lines, parse)
+        over(lines, parser())
     }));
     arms.push(Arm::new(format!("{name}/regex"), move || {
         let mut regexes = sshd_regexes();
@@ -311,6 +317,10 @@ fn arms(mode: Option<&str>) -> Vec<Arm> {
     let wants =
         |case: &str| mode.is_none_or(|m| m.rsplit_once('/').is_some_and(|(c, _)| c == case));
     let mut arms = Vec::new();
+    let tags = ["real-syslog", "real-access", "real-firewall", "word-list"];
+    if mode.is_none() && !corpus::fetched(&tags) {
+        return arms;
+    }
     let (syslog, access) = (Log::each("syslog"), Log::each("access"));
     let logs = [&syslog[..], &access, &Log::each("firewall")].concat();
     for (name, pattern) in rules("pattern") {

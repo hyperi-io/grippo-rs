@@ -57,10 +57,24 @@ fn pages() -> Vec<String> {
 /// Every page's text.
 const TEXTS: u64 = 0x47f6_4cb2_092f_3110;
 
+/// A page's words as roxmltree reads its text. The page that isn't XML shows its title alone.
+fn words(page: &str) -> Vec<String> {
+    let split = |text: &str| text.split_whitespace().map(str::to_owned).collect();
+    roxmltree::Document::parse(page).map_or_else(
+        |_| split("The constraint validation API Test: element.validity.typeMismatch"),
+        |page| {
+            let texts = page.descendants().filter(roxmltree::Node::is_text);
+            split(&texts.filter_map(|n| n.text()).collect::<String>())
+        },
+    )
+}
+
 fn held_pages() {
     let mut answers = Answers::default();
     for page in pages() {
-        answers.add(strip_html(&page).as_bytes());
+        let text = strip_html(&page);
+        assert!(text.split_whitespace().eq(words(&page)), "{text}");
+        answers.add(text.as_bytes());
     }
     answers.held("html-strip", TEXTS);
 }

@@ -370,6 +370,7 @@ fn same_fields() {
 }
 
 fn main() -> ExitCode {
+    corpus::committed_only();
     same_fields();
     let arms = vec![
         arm("sd", sd_lines, || counted(Syslog::new())),

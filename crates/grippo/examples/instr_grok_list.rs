@@ -84,6 +84,7 @@ mod grok_cases;
 mod instr;
 
 use std::process::ExitCode;
+use std::sync::LazyLock;
 
 use count::{Collect, Count};
 use grok_cases::{CASES, OTHER};
@@ -615,6 +616,15 @@ fn line_with(id: &str, path: &str, needles: &[&[u8]]) -> &'static [u8] {
     Vec::leak(line)
 }
 
+/// The line `cold-list` reads, looked up when an arm runs, as `list` needs no fetched log.
+static COLD_SSHD: LazyLock<&[u8]> = LazyLock::new(|| {
+    line_with(
+        "loghub-2k",
+        "OpenSSH/OpenSSH_2k.log",
+        &[b"Failed password for", b" port "],
+    )
+});
+
 /// The regex text each of `patterns` expands to, as a developer would paste it in.
 fn expanded(patterns: &[&str]) -> Vec<&'static str> {
     let library = Library::default();
@@ -684,15 +694,10 @@ fn regex_fields(patterns: &[&str], line: &[u8]) -> Option<(Vec<(String, Vec<u8>)
 /// as its config, so the expansion is not in the count, and setup holds each `-regex` arm to
 /// grok's field names and bytes. Setup holds each grok arm to its regex arm's answer.
 fn cold_arms(arms: &mut Vec<Arm>) {
-    let sshd = line_with(
-        "loghub-2k",
-        "OpenSSH/OpenSSH_2k.log",
-        &[b"Failed password for", b" port "],
-    );
     let syslog = line_with("own-syslog", "5424/sshd.log", &[b"sshd"]);
     let list = move || {
         let mut out = Count::default();
-        let won = grok().parse_indexed(sshd, &mut out).unwrap();
+        let won = grok().parse_indexed(&COLD_SSHD, &mut out).unwrap();
         out.0 + won.expect("a pattern matches") as u64 + 1
     };
     let stock = move || {
@@ -702,19 +707,19 @@ fn cold_arms(arms: &mut Vec<Arm>) {
         out.0 + won.expect("the line matches") as u64 + 1
     };
     let want = cold::want(move || {
-        let ours = grok_fields(&grok(), sshd);
-        let theirs = regex_fields(&PATTERNS, sshd).expect("a pattern matches the line");
+        let ours = grok_fields(&grok(), &COLD_SSHD);
+        let theirs = regex_fields(&PATTERNS, &COLD_SSHD).expect("a pattern matches the line");
         assert_eq!(ours, theirs, "cold-list");
         list()
     });
     let theirs = cold::want(move || {
         let texts = expanded(&PATTERNS);
-        build_and_search(&texts, sshd).expect("a pattern matches the line")
+        build_and_search(&texts, &COLD_SSHD).expect("a pattern matches the line")
     });
     cold::push(arms, "cold-list", Some(theirs), list);
     cold::push_with(arms, "cold-list-regex", Some(want), move || {
         let texts = expanded(&PATTERNS);
-        Box::new(move || build_and_search(&texts, sshd).expect("a pattern matches the line"))
+        Box::new(move || build_and_search(&texts, &COLD_SSHD).expect("a pattern matches the line"))
     });
     let want = cold::want(move || {
         let grok = Grok::builder("rfc5424").pattern(RFC5424).build().unwrap();

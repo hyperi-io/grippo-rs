@@ -11,7 +11,8 @@
 //! arm is named `row/arm`, and every arm of a row reads the same sample slice.
 //!
 //! `<row>@mixed` and `<row>@<source>` are the row on every stamp of its form in the
-//! real logs `scripts/corpus_fetch.py` fetches.
+//! real logs `scripts/corpus_fetch.py` fetches. `list` and `check` leave them out where the
+//! logs aren't fetched.
 //!
 //! An arm's setup holds its whole row to jiff's instant on every sample before a call is
 //! counted, so an arm that reads a stamp differently stops the run. `instr_time check` prints
@@ -73,6 +74,9 @@ fn stamps(tags: &[&str], form: &str, source: Option<&str>) -> Vec<&'static str> 
 fn real_rows(mode: Option<&str>) -> Vec<rows::Row> {
     let mut out = Vec::new();
     for (name, tags, form) in REAL {
+        if mode.is_none() && !corpus::fetched(tags) {
+            continue;
+        }
         let mut sources: Vec<&str> = tags.iter().flat_map(|tag| corpus::sources(tag)).collect();
         sources.sort_unstable();
         sources.dedup();
@@ -133,7 +137,9 @@ fn main() -> ExitCode {
                 "unwind"
             }
         );
-        return if rows::report(&rows::rows()) {
+        let mut all = rows::rows();
+        all.extend(real_rows(None));
+        return if rows::report(&all) {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE

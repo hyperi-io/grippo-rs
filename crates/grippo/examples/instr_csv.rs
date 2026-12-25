@@ -150,6 +150,7 @@ fn columns_reader() -> CsvReader {
 }
 
 fn main() -> ExitCode {
+    corpus::committed_only();
     same_records(bodies());
     same_records(streams());
     let mut arms = vec![

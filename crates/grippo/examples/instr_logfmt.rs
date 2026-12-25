@@ -237,6 +237,7 @@ fn same_outcomes() {
 }
 
 fn main() -> ExitCode {
+    corpus::committed_only();
     same_fields();
     same_outcomes();
     let arms = vec![

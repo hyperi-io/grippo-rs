@@ -124,3 +124,10 @@ def test_find_takes_each_match_out_of_binary_data() -> None:
     keep = r"extract find '%ASA-\d-\d{6}: [\x20-\x7e]+' match Deny spread 9"
 
     assert corpus_fetch.kept(data, row(keep)) == b"%ASA-4-106023: Deny udp\n"
+
+
+def test_a_cut_of_another_size_than_its_row_says_stops_the_fetch() -> None:
+    assert corpus_fetch.checked(b"one\n", row("all")) == b"one\n"
+    assert corpus_fetch.checked(b"one\n", row("all") | {"bytes": 4}) == b"one\n"
+    with pytest.raises(SystemExit, match="keeps 4 bytes, manifest 9"):
+        corpus_fetch.checked(b"one\n", row("all") | {"bytes": 9})

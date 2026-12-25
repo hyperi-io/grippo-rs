@@ -211,6 +211,11 @@ mod typed {
             cells
         }
 
+        /// Drop the rows held, and keep their buffer.
+        pub fn flush(&mut self) {
+            self.rows.clear();
+        }
+
         /// The row ended last, until a flush drops it.
         #[must_use]
         pub fn last(&self) -> Option<&Map<String, Value>> {

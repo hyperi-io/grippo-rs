@@ -14,8 +14,9 @@
 //!
 //! - put this file and `part.rs` in `benches/part/`, and delete the `#[path]` line above `mod part;`
 //! - in `part.rs`, set `PART` to your part and `VALUES` to text from your own data
-//! - add the dev-dependencies `grippo` (feature `grok`) and `bench-harness`, from git at the `rev` in grippo's `crates/grippo-bench/Cargo.toml`
-//! - add the dev-dependency `regex` from git at the `rev` in grippo's root `Cargo.toml`. The one on crates.io shares grippo's `regex-automata`, which turns on a full DFA that `regex` leaves off, so you'd race another engine
+//! - add `grippo` from crates.io with its `grok` feature, unless you have it
+//! - add the dev-dependency `bench-harness`, from git at the `rev` in grippo's `crates/grippo-bench/Cargo.toml`
+//! - add the dev-dependency `regex` from crates.io, unless you have it, and copy the `regex` line under `[patch.crates-io]` in grippo's root `Cargo.toml` to yours. The crates.io `regex` shares grippo's `regex-automata`, which turns on a full DFA that `regex` leaves off, so you'd race another engine
 //! - add a `[[bench]]` entry with `name = "part"` and `harness = false`
 //! - `cargo install gungraun-runner --version V`, where `V` is the `gungraun` version in your `Cargo.lock`
 //! - run the command above without `-p grippo-bench`

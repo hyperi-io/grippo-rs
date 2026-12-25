@@ -357,6 +357,7 @@ fn same_fields() {
 }
 
 fn main() -> ExitCode {
+    corpus::committed_only();
     same_fields();
     let arms = vec![
         Arm::new("grippo", || {

@@ -175,6 +175,8 @@ pub struct File {
     pub tags: Vec<String>,
     pub unit: Unit,
     pub keep: String,
+    /// The size of what `keep` leaves, so a file cut by an older fetch isn't read as this one.
+    pub bytes: Option<usize>,
     pub gzip: bool,
     /// The outer format a line file was written in, as `syslog` for a LEEF
     /// line carried in syslog. `None` for a file, and for a line file of
@@ -272,8 +274,15 @@ fn read_file(f: &toml::Value, id: &str) -> File {
         .map(|t| t.as_str().expect("a tag is a string").to_owned())
         .collect();
     assert_eq!(text(f, "sha256", &path).len(), 64, "{path}");
+    let real = tags.iter().any(|t| t.starts_with("real-"));
+    let bytes = f.get("bytes").and_then(toml::Value::as_integer);
+    assert!(
+        !real || bytes.is_some(),
+        "manifest: {id}/{path} has no bytes"
+    );
     File {
         keep: text(f, "keep", &path).to_owned(),
+        bytes: bytes.map(|n| usize::try_from(n).expect("bytes is not negative")),
         gzip: f.get("gzip").and_then(toml::Value::as_bool) == Some(true),
         format: f
             .get("format")
@@ -335,7 +344,22 @@ pub static MANIFEST: LazyLock<Vec<Source>> = LazyLock::new(|| {
         .collect()
 });
 
+/// `bytes` read from `path`, held to the size `file`'s manifest row gives.
+fn whole(path: &Path, file: &File, bytes: Vec<u8>) -> Vec<u8> {
+    assert!(
+        file.bytes.is_none_or(|n| n == bytes.len()),
+        "{path:?} holds {} bytes and its manifest row {:?}, run scripts/corpus_fetch.py",
+        bytes.len(),
+        file.bytes
+    );
+    bytes
+}
+
 /// The file's bytes, or `None` for a local source the cache doesn't hold.
+///
+/// # Panics
+///
+/// When the file isn't the size its row gives, as one an older fetch cut isn't.
 pub fn load(source: &Source, file: &File) -> Option<Vec<u8>> {
     let dir = match source.mode {
         Mode::Committed => root(),
@@ -347,7 +371,7 @@ pub fn load(source: &Source, file: &File) -> Option<Vec<u8>> {
     }
     let raw = std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
     if !file.gzip {
-        return Some(raw);
+        return Some(whole(&path, file, raw));
     }
     let mut out = Vec::new();
     flate2::read::GzDecoder::new(raw.as_slice())
@@ -358,17 +382,43 @@ pub fn load(source: &Source, file: &File) -> Option<Vec<u8>> {
         out.len() as u64 <= UNPACKED_CAP,
         "{path:?} unpacks past {UNPACKED_CAP} bytes"
     );
-    Some(out)
+    Some(whole(&path, file, out))
 }
 
 static COMMITTED_ONLY: AtomicBool = AtomicBool::new(false);
+/// Whether [`files`] has read a tag that held whatever local files were here.
+static LOOSE_READ: AtomicBool = AtomicBool::new(false);
 
 /// Make [`files`] hold the same files on every host, whatever local files the cache holds.
 ///
 /// A tag holds its committed files alone. A `real-` tag holds every one of its files, and one the
 /// cache lacks panics.
+///
+/// # Panics
+///
+/// When a tag was read before this.
 pub fn committed_only() {
     COMMITTED_ONLY.store(true, Ordering::Relaxed);
+    let loose = LOOSE_READ.load(Ordering::Relaxed);
+    assert!(!loose, "committed_only() comes before the first read");
+}
+
+/// Whether the cache holds every local file of `tags`, with a line to stderr where it doesn't.
+pub fn fetched(tags: &[&str]) -> bool {
+    let every = MANIFEST
+        .iter()
+        .flat_map(|s| s.files.iter().map(move |f| (s, f)));
+    let tagged: Vec<_> = every
+        .filter(|(_, f)| f.tags.iter().any(|t| tags.contains(&t.as_str())))
+        .collect();
+    let missing = lacking(&tagged, cache().as_deref());
+    if !missing.is_empty() {
+        eprintln!(
+            "corpus {tags:?}: {} local files missing, run scripts/corpus_fetch.py",
+            missing.len()
+        );
+    }
+    missing.is_empty()
 }
 
 /// Each of `tagged` that is a local file the `tier` directory lacks, as `source/path`.
@@ -392,6 +442,7 @@ fn lacking(tagged: &[(&Source, &File)], tier: Option<&Path>) -> Vec<String> {
 /// time it is read. A bench lists its arms on stdout.
 pub fn files(tag: &str) -> impl Iterator<Item = (&'static Source, &'static File, Vec<u8>)> + use<> {
     let fixed = COMMITTED_ONLY.load(Ordering::Relaxed);
+    LOOSE_READ.fetch_or(!fixed, Ordering::Relaxed);
     let real = tag.starts_with("real-");
     let tagged: Vec<(&'static Source, &'static File)> = MANIFEST
         .iter()
@@ -842,11 +893,12 @@ fn a_local_tier_that_lacks_a_file_names_it() {
         mode: Mode::Local,
         files: Vec::new(),
     };
-    let gone = File {
+    let mut gone = File {
         path: "no/such/file".to_owned(),
         tags: Vec::new(),
         unit: real.unit,
         keep: "whole".to_owned(),
+        bytes: None,
         gzip: false,
         format: None,
         headers: 0,
@@ -862,6 +914,12 @@ fn a_local_tier_that_lacks_a_file_names_it() {
     );
     assert_eq!(lacking(&[(&local, real)], None).len(), 1);
     assert_eq!(load(&local, &gone), None);
+    let held = |file: &File| whole(&tier, file, b"four".to_vec());
+    assert_eq!(held(&gone), b"four");
+    gone.bytes = Some(4);
+    assert_eq!(held(&gone), b"four");
+    gone.bytes = Some(5);
+    assert!(catch_unwind(|| held(&gone)).is_err());
 }
 
 #[test]

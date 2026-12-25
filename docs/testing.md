@@ -30,7 +30,7 @@ python3 scripts/corpus_fetch.py --only loghub-2k
 cargo nextest run --all-features
 ```
 
-The whole tier is about 225 MB to download and takes a few minutes. A cache filled before the manifest last grew still works: a test reads the files it holds, and the corpus counts leave the local tier out until you fetch the rest.
+The whole tier is about 225 MB to download and takes a few minutes. A cache filled before the manifest last grew still works: a test reads the files it holds, and the corpus counts leave the local tier out until you fetch the rest. A real log cut by an older fetch script stops the test or bench that reads it, and fetching again mends it.
 
 The cache is `$GRIPPO_CORPUS`, else `~/.cache/grippo-corpus`. loghub asks anyone who uses its logs to cite it: Jieming Zhu, Shilin He, Pinjia He, Jinyang Liu and Michael R. Lyu, 'Loghub: A Large Collection of System Log Datasets for AI-driven Log Analytics', ISSRE 2023. Its notice stays with the cache, never in git. `python3 fuzz/seed_from_corpus.py` seeds the `parsers`, `factory` and `framers` fuzz targets from the committed tier.
 
@@ -82,7 +82,7 @@ Add the row. Pin `ref` to a commit, never a branch. Tag each file with the forma
 
 An extract of a log (`log-lines`, `splunk-raw`, `find`, `json-array`) keeps its repeats and order for the benches. Any other extract is a set of patterns for the tests, so it drops repeats.
 
-A row can read part of a download. `member = "logs/auth.log*"` names the files to take out of a tar or zip, and `range = "0-2999999"` fetches those bytes alone. The row's `sha256` is then the hash of that range.
+A row can read part of a download. `member = "logs/auth.log*"` names the files to take out of a tar or zip, and `range = "0-2999999"` fetches those bytes alone. The row's `sha256` is then the hash of that range. A `real-` row gives `bytes`, the size of what it keeps, which a cached copy is held to.
 
 Leave `sha256` as 64 zeros, run `python3 scripts/corpus_fetch.py --only <id> --check`, and copy the real hash out of the error. `--check` rebuilds each committed source from its upstream copy, downloaded when the cache holds none with the row's hash, and fails when the committed copy isn't what the row builds.
 

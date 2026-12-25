@@ -85,7 +85,7 @@ pub fn through(
                     shown.text(cell.to_string());
                 }
                 // The count starts with no row held, so its flushes fall where N says.
-                *out = RowSink::new(schema);
+                out.flush();
             })
         }
         _ => {

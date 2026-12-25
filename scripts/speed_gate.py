@@ -630,6 +630,8 @@ def take(
     args = argparse.Namespace(tcache=bo.TCACHE, shim=shim, jobs=jobs, cpu_time=cpu_time)
     os.environ["CARGO_TARGET_DIR"] = str(run.parent / "target")
     os.environ.pop("CARGO_BUILD_BUILD_DIR", None)
+    # A bench newer than the library can leave code unused, which isn't the count's to fail.
+    os.environ["CARGO_BUILD_WARNINGS"] = "warn"
     os.environ.setdefault("GRIPPO_CORPUS", str(Path.home() / ".cache/grippo-corpus"))
     rev = st.populate(src, spec)
     if inputs:

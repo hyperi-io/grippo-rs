@@ -997,9 +997,8 @@ fn push_gap_arms(arms: &mut Vec<Arm>) {
             })
         };
         arms.push(Arm::new(name.clone(), move || {
-            let mut one = ours();
-            assert_eq!(one(0), theirs()(0), "{pattern}");
-            one
+            assert_eq!(ours()(0), theirs()(0), "{pattern}");
+            ours()
         }));
         arms.push(Arm::new(format!("{name}-regex"), theirs));
     }

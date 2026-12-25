@@ -12,6 +12,7 @@
 Local sources land in the cache, $GRIPPO_CORPUS or ~/.cache/grippo-corpus,
 at <cache>/<id>/<path>, with `.lines` added where the row extracts. Each
 download is checked against the row's sha256 and a mismatch stops the run.
+So is what a row keeps against its `bytes`, which a reader holds a cached file to.
 Each run rebuilds every file from the upstream copy kept in the cache, which is
 downloaded again when it no longer has the row's sha256, and rewrites only a
 file that differs.
@@ -395,6 +396,13 @@ def kept(data: bytes, row: dict) -> bytes:
     raise SystemExit(f"unknown keep {row['keep']!r}")
 
 
+def checked(data: bytes, row: dict) -> bytes:
+    """Return the bytes a row keeps, or stop where they aren't as many as it says."""
+    if row.get("bytes", len(data)) != len(data):
+        raise SystemExit(f"keeps {len(data)} bytes, manifest {row['bytes']}")
+    return data
+
+
 def stored(row: dict) -> str:
     """Where a row sits under its source's directory: the upstream path with
     a .gz dropped, .lines added for an extract, and .gz for a packed row."""
@@ -526,7 +534,7 @@ def main() -> int:
                 continue
             dest = (CORPUS if committed else cache) / source["id"] / stored(row)
             try:
-                data = kept(fetch(source, row, cache), row)
+                data = checked(kept(fetch(source, row, cache), row), row)
             except (OSError, SystemExit) as e:
                 print(f"FAIL {source['id']}/{row['path']}: {e}", file=sys.stderr)
                 failed += 1

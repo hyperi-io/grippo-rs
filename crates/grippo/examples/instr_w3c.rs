@@ -224,6 +224,7 @@ fn arm(name: &'static str, pass: impl Fn(&[Vec<u8>]) -> u64 + 'static) -> [Arm; 
 }
 
 fn main() -> ExitCode {
+    corpus::committed_only();
     same_fields(&bodies());
     same_fields(&streams());
     let arms = [

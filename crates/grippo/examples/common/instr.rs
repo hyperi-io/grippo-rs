@@ -6,9 +6,10 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! `example MODE N` runs one iteration of the arm `MODE`, `N` times. `N` of 0
-//! does the setup alone, so the instructions at `N` less those at 0, over `N`,
-//! are one iteration's. `example list` prints the arms.
+//! `example MODE N` runs one iteration of the arm `MODE`, `N` times, after one that warms the
+//! arm, so both sides of a pair start with their caches built. `N` of 0 does that and the setup
+//! alone, so the instructions at `N` less those at 0, over `N`, are one iteration's.
+//! `example list` prints the arms.
 //!
 //! `scripts/bench_optimised.py --instructions` runs this under
 //! `perf stat -e instructions:u`.
@@ -25,6 +26,8 @@ pub type Iteration = Box<dyn FnMut(usize) -> u64>;
 pub struct Arm {
     pub name: String,
     pub setup: Box<dyn Fn() -> Iteration>,
+    /// Counted from its first iteration, with none run before it.
+    pub first: bool,
 }
 
 impl Arm {
@@ -32,6 +35,7 @@ impl Arm {
         Self {
             name: name.into(),
             setup: Box::new(setup),
+            first: false,
         }
     }
 }
@@ -70,6 +74,9 @@ fn drive<A: AsRef<[Arm]>>(workload: &str, arms: impl FnOnce(Option<&str>) -> A) 
         return ExitCode::FAILURE;
     };
     let mut one = (arm.setup)();
+    if !arm.first {
+        black_box(one(black_box(0)));
+    }
     let mut sum = 0_u64;
     for i in 0..n {
         sum = sum.wrapping_add(black_box(one(black_box(i))));
