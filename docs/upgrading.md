@@ -232,7 +232,7 @@ Formats:
 
 - A quoted value in an Apache or nginx format ends at an unescaped quote.
 - MessagePack and protobuf bytes in a list that aren't UTF-8 are base64. OTLP infinities are `Infinity`, and Prometheus reads `#TYPE` as a directive.
-- W3C logs under a `#Software:` line naming IIS keep a quote in a value. 0.5.10 dropped the pair round it, and refused a record where two values together looked like one quoted one.
+- W3C logs under a `#Software:` line naming IIS or the Windows HTTP Server API keep a quote in a value. 0.5.10 dropped the pair round it, and refused a record where two values together looked like one quoted one.
 - `headers` takes `Content-Length: unknown`, and `M-SEARCH` is read as a method.
 - `uri::java::parts` reads an authority as JDK 25 does: `a@b@h:80` has no host or `user_info`, and `foo:` is `None`.
 - Between words, `windows::powershell` skips a backtick before a blank, a line break or the end of the text, as PowerShell's own tokenizer does. One that ends the last word stays.

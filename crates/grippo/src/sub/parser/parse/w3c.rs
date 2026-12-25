@@ -14,16 +14,20 @@
 //! whitespace, with `""` inside it for one `"`. An unquoted `-` is a missing
 //! value and reads as empty. A quote that never closes, or closes with more
 //! text after it, is no quote: that value is the plain run up to the next
-//! whitespace. IIS quotes nothing and writes a space as `+`, so a quote in its
-//! file is a byte the client sent, and stays. A line is a record only when it
+//! whitespace. IIS and the Windows HTTP Server API quote nothing and write a
+//! space as `+`, so a quote in their files is a byte the client sent, and
+//! stays. A line is a record only when it
 //! has as many values as the `#Fields:` line has names.
 
 use std::borrow::Cow;
 
 use crate::sub::kernel::kernel::word::{low, until};
 
-/// How IIS names itself in `#Software:`, ahead of its version.
-const IIS: &[u8] = b"Microsoft Internet Information Services";
+/// How IIS and the HTTP Server API under it name themselves in `#Software:`, ahead of a version.
+const IIS: [&[u8]; 2] = [
+    b"Microsoft Internet Information Services",
+    b"Microsoft HTTP Server API",
+];
 
 /// What a file's directives have said so far.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -43,7 +47,8 @@ impl Header {
     /// another writer's, as where two files are joined.
     pub fn directive(&mut self, directive: &[u8]) -> bool {
         if let Some(software) = directive.strip_prefix(b"Software:") {
-            self.opened_by_iis = software.trim_ascii_start().starts_with(IIS);
+            let software = software.trim_ascii_start();
+            self.opened_by_iis = IIS.iter().any(|name| software.starts_with(name));
         }
         let Some(fields) = directive.strip_prefix(b"Fields:") else {
             return false;
@@ -220,6 +225,10 @@ mod tests {
             (&[SOFTWARE, "Version: 1.0", "Fields: a b"], true),
             // A restart writes the whole block again.
             (&[SOFTWARE, "Fields: a b"], true),
+            (
+                &["Software: Microsoft HTTP Server API 2.0", "Fields: a b"],
+                true,
+            ),
             // Another writer's file joined on, with its name and without.
             (&["Software: SGOS 6.7.5.3", "Fields: a b"], false),
             (&[SOFTWARE, "Fields: a b"], true),
