@@ -69,3 +69,22 @@ pub enum Dialect {
     /// refusal by name.
     Pcre,
 }
+
+/// How long the name is in the POSIX `[:name:]`, `[.name.]` or `[=name=]` that
+/// `text` starts with. As `check_posix_syntax` in PCRE2's `src/pcre2_compile.c`
+/// does, it looks no further than a `]` or the next `[` and mark.
+pub(crate) fn posix_end(text: &str) -> Option<usize> {
+    let [b'[', mark @ (b':' | b'.' | b'='), name @ ..] = text.as_bytes() else {
+        return None;
+    };
+    let mut i = 0;
+    loop {
+        i += match name.get(i..i + 2)? {
+            [a, b']'] if a == mark => return Some(i),
+            [b'[', b] if b == mark => return None,
+            [b']', _] => return None,
+            br"\\" | br"\]" => 2,
+            _ => 1,
+        };
+    }
+}

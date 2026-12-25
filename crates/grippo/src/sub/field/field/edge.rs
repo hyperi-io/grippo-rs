@@ -14,7 +14,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use crate::sub::core::dialect::Dialect;
+use crate::sub::core::dialect::{Dialect, posix_end};
 
 /// A zero-width check on the bytes beside a position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,8 +183,11 @@ pub(in crate::sub) fn verbatim(rest: &str, class: &mut usize, dialect: Dialect) 
     if c == '\\' {
         return 1 + rest[1..].chars().next().map_or(0, char::len_utf8);
     }
-    let bracket = dialect == Dialect::Pcre && *class > 0 && !rest.starts_with("[:");
-    if c != '[' || bracket {
+    if dialect == Dialect::Pcre && c == '[' && *class > 0 {
+        let name = posix_end(rest).filter(|_| rest.starts_with("[:"));
+        return name.map_or(1, |end| end + 4);
+    }
+    if c != '[' {
         let copied = if *class > 0 { c.len_utf8() } else { 0 };
         *class = class.saturating_sub(usize::from(c == ']'));
         return copied;

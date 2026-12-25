@@ -862,27 +862,43 @@ mod tests {
         );
     }
 
-    /// Lines that need a DFA at once end the field in the same place or leave
-    /// it to the regex, and one of them builds the DFA.
+    /// A line that finds another thread building the lazy DFA leaves the field
+    /// to the regex at once.
     #[test]
     fn no_line_waits_for_the_lazy_dfa() {
         let field = crate::sub::grok::field::field("IPV6").unwrap_or_else(|| unreachable!());
-        let ends = Ends::new(field);
+        let ends = &Ends::new(field);
         let walk = || ends.only(b"::1 x", 0, &mut 100, None, |p| p == 3);
-        assert!(!ends.dfa.settled());
-        let start = std::sync::Barrier::new(8);
-        let first = std::thread::scope(|s| {
-            let line = || {
-                start.wait();
-                walk()
-            };
-            let lines = [(); 8].map(|()| s.spawn(line));
-            lines.map(|l| l.join().unwrap())
+        let (started, building) = std::sync::mpsc::channel();
+        let (answered, answer) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                let now = Terms { cost: 0, saving: 0 };
+                let build = || {
+                    started.send(()).unwrap();
+                    // A line that waited answers only once this gives up.
+                    let _ = answer.recv_timeout(std::time::Duration::from_secs(10));
+                    lazy(ends.regex)
+                };
+                ends.dfa.settle(now, 1, || 0, build);
+            });
+            building.recv().unwrap();
+            assert_eq!(walk(), End::Unsure);
+            answered.send(()).unwrap();
         });
-        assert!(first.contains(&End::At(3)), "{first:?}");
-        let held = |end: &End| matches!(end, End::At(3) | End::Unsure);
-        assert!(first.iter().all(held), "{first:?}");
         assert_eq!(walk(), End::At(3));
+    }
+
+    /// A pattern builds a cheap field's table with it, and a dear one waits for
+    /// lines.
+    #[test]
+    fn a_pattern_builds_a_cheap_table_alone() {
+        for (pattern, name, built) in [("%{INT:n}7", "INT", true), (r"%{IP}:", "IP", false)] {
+            let grok = crate::sub::grok::grok::Grok::builder("grok:table").pattern(pattern);
+            grok.build().unwrap();
+            let ends = named(name).and_then(of).unwrap();
+            assert_eq!(ends.bought(), built, "{name}");
+        }
     }
 
     /// The place rule reads no further than the budget covers.
@@ -939,11 +955,14 @@ mod tests {
         let walk = || ends.only(b"17 x", 0, &mut 100, None, |p| p == 2);
         assert!(!ends.unique(1 << b' ', false, true, &mut work()));
         let mut walks = 0;
-        while !ends.bought() {
+        while !ends.bought() && walks < 100_000 {
             assert_eq!(walk(), End::At(2));
             walks += 1;
         }
-        assert!((100..100_000).contains(&walks), "{walks} walks");
+        assert!(
+            ends.bought() && (100..100_000).contains(&walks),
+            "{walks} walks"
+        );
         assert_eq!(walk(), End::At(2));
         assert!(ends.unique(1 << b' ', false, true, &mut work()));
     }

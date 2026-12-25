@@ -122,7 +122,8 @@ pub fn literal(text: impl Into<String>) -> Part {
 }
 
 /// The field scanner `name`, such as `IPV4` or `TIMESTAMP_ISO8601`. The
-/// scanners are [`crate::sub::grok::field::FIELDS`].
+/// scanners are [`crate::sub::grok::field::FIELDS`], and `SEMVER` with the
+/// `semver` feature.
 #[must_use]
 pub fn field(name: impl Into<String>) -> Part {
     part(Node::Field(name.into()))
@@ -433,9 +434,11 @@ fn reference(name: &str, capture: Option<Capture<'_>>, out: &mut String) {
     out.push('}');
 }
 
-/// An error where the parts spell no `pattern`.
-const fn filled(pattern: &str) -> Result<(), ComposeError> {
-    if pattern.is_empty() {
+/// An error where the parts spell no more than empty groups.
+fn filled(pattern: &str) -> Result<(), ComposeError> {
+    // Text is escaped, so a bare `|`, `)` or `?` groups or repeats it alone.
+    let groups = |b| matches!(b, b'|' | b')' | b'?');
+    if pattern.replace("(?:", "").bytes().all(groups) {
         return Err(ComposeError::Shape("a part that matches nothing"));
     }
     Ok(())

@@ -22,10 +22,11 @@ use std::fmt::Write as _;
 use thiserror::Error;
 
 use crate::sub::core::CustomPart;
+use crate::sub::core::dialect::posix_end;
 use crate::sub::grok::field::{EXTRA, Edge, FIELDS, Field, verbatim};
 use crate::sub::grok::parse::{FieldSink, FieldValue, Hint};
 use crate::sub::grok::path::{Path, push_key};
-use crate::sub::grok::strmatch::{ascii_set, posix_end};
+use crate::sub::grok::strmatch::ascii_set;
 
 mod backtrack;
 mod budget;
@@ -529,7 +530,7 @@ pub(super) fn expand_as(
         stack: Vec::new(),
         onig: dialect == Dialect::Oniguruma,
         atomic: if reads.atomic { &ATOMIC } else { &[] },
-        names: HashMap::new(),
+        names: vec![HashMap::new()],
         keep_groups,
         numbered: false,
     };
@@ -578,8 +579,9 @@ struct Expander<'l> {
     /// The names written as atomic groups: [`ATOMIC`], or none.
     atomic: &'static [&'static str],
     /// Each named group as written, with the capture it became, or `None` for
-    /// a name two groups have.
-    names: HashMap<String, Option<usize>>,
+    /// a name two groups have: the pattern's, then those of each definition
+    /// being written.
+    names: Vec<HashMap<String, Option<usize>>>,
     /// Leave an unnamed group a capture, not `(?:`.
     keep_groups: bool,
     /// The text holds a numbered backreference, `\1` to `\9`.
@@ -599,7 +601,7 @@ impl Expander<'_> {
             // A backreference by name follows the group's new name.
             if class == 0
                 && let Some(name) = backreference(rest)
-                && let Some(group) = self.names.get(name)
+                && let Some(group) = self.names.iter().rev().find_map(|n| n.get(name))
             {
                 let i = group.ok_or_else(|| GrokError::Backreference(name.to_owned()))?;
                 self.out.push_str("\\k<g");
@@ -651,8 +653,7 @@ impl Expander<'_> {
             });
             if let Some((raw, (name, hint), after)) = group {
                 let i = self.capture(field_path(name), hint);
-                let one = (!self.names.contains_key(raw)).then_some(i);
-                self.names.insert(raw.to_owned(), one);
+                self.name(raw.to_owned(), Some(i));
                 self.group(i);
                 rest = after;
                 continue;
@@ -729,13 +730,25 @@ impl Expander<'_> {
             self.out.push_str("(?>");
         }
         self.stack.push(name.to_owned());
+        // A backreference in a definition reads this expansion's group.
+        self.names.push(HashMap::new());
         self.text(def)?;
+        for (group, i) in self.names.pop().unwrap_or_default() {
+            self.name(group, i);
+        }
         self.stack.pop();
         if atomic {
             self.out.push(')');
         }
         self.out.push(')');
         self.within_budget()
+    }
+
+    /// Files a group's name, which names none once a second group has it.
+    fn name(&mut self, name: String, group: Option<usize>) {
+        if let Some(names) = self.names.last_mut() {
+            names.entry(name).and_modify(|g| *g = None).or_insert(group);
+        }
     }
 
     fn group(&mut self, i: usize) {
@@ -908,13 +921,31 @@ enum Quantified {
 }
 
 impl Quantified {
-    /// Groups what `out` holds from `piece`, for a second quantifier to repeat.
-    fn close(self, out: &mut String, piece: usize) {
+    /// Groups what `out` holds from `piece`, for a second quantifier to
+    /// repeat. The group's start goes in `opens`.
+    fn close(self, out: &mut String, opens: &mut Vec<usize>, piece: usize) {
         if self != Self::No {
-            out.insert_str(piece, "(?:");
+            opens.push(piece);
             out.push(')');
         }
     }
+}
+
+/// `out` with a group opened at each of `opens`, in one pass.
+fn opened(out: String, mut opens: Vec<usize>) -> String {
+    if opens.is_empty() {
+        return out;
+    }
+    opens.sort_unstable();
+    let mut all = String::with_capacity(out.len() + 3 * opens.len());
+    let mut from = 0;
+    for at in opens {
+        all.push_str(&out[from..at]);
+        all.push_str("(?:");
+        from = at;
+    }
+    all.push_str(&out[from..]);
+    all
 }
 
 /// Oniguruma's reading of a pattern, in Rust's syntax: the rewrites in
@@ -942,6 +973,8 @@ fn oniguruma(
     // Where in `out` what a quantifier repeats starts.
     let mut piece = 0;
     let mut last = Quantified::No;
+    // Where in `out` each group a second quantifier needs starts.
+    let mut opens = Vec::new();
     // Where in `out` the last `$` outside a class sits, if only what `(?x)`
     // skips has followed it.
     let mut last_dollar = None;
@@ -965,7 +998,16 @@ fn oniguruma(
             last = Quantified::Whole;
         }
         match c {
-            '\\' => (len, member) = escape(rest, classes, (depth > 0).then_some(was), &mut out)?,
+            '\\' => {
+                (len, member) = escape(rest, classes, (depth > 0).then_some(was), &mut out)?;
+                // A run of code points is an atom each, and a quantifier takes the last.
+                if depth == 0
+                    && rest[1..].starts_with(['x', 'o'])
+                    && let Some(at) = out[piece..].rfind("\\x{")
+                {
+                    piece += at;
+                }
+            }
             '[' => {
                 if let Some((set, end)) = posix(rest).filter(|_| depth > 0) {
                     // A POSIX bracket in a class is a Unicode set, where Rust's is ASCII.
@@ -1004,7 +1046,7 @@ fn oniguruma(
             // A `{` that opens no interval is the brace itself.
             '{' if depth == 0 => {
                 if let Some((end, low_left_out)) = interval(rest) {
-                    before.close(&mut out, piece);
+                    before.close(&mut out, &mut opens, piece);
                     out.push_str(if low_left_out { "{0" } else { "{" });
                     out.push_str(&rest[1..end]);
                     last = if rest[1..end].contains(',') {
@@ -1029,7 +1071,7 @@ fn oniguruma(
                 out.push('?');
             }
             '*' | '+' | '?' if depth == 0 => {
-                before.close(&mut out, piece);
+                before.close(&mut out, &mut opens, piece);
                 last = Quantified::Simple;
                 out.push(c);
             }
@@ -1076,7 +1118,8 @@ fn oniguruma(
         out.replace_range(at..=at, r"(?:\r\n|\n|\r)?$");
     }
     out.push_str(tail);
-    Ok(out)
+    // Every group starts at or before the `$` rewritten above, so its place holds.
+    Ok(opened(out, opens))
 }
 
 /// Writes Oniguruma's reading of the escape `rest` starts with, in Rust's
@@ -1136,12 +1179,42 @@ fn escape(
             }
         }
         (Some(n), _) => {
-            out.push('\\');
-            out.push(n);
+            len = escape_len(rest, n);
+            out.push_str(&rest[..len]);
         }
         (None, _) => out.push('\\'),
     }
     Ok((len, member))
+}
+
+/// The length of the escape of `letter` that `rest` starts with, the digits,
+/// property letter or name it takes among them.
+fn escape_len(rest: &str, letter: char) -> usize {
+    let len = 1 + letter.len_utf8();
+    let tail = &rest[len..];
+    let digits = |most: usize, radix: u32| {
+        let digit = |c: &char| c.is_digit(radix);
+        tail.chars().take(most).take_while(digit).count()
+    };
+    len + match letter {
+        'x' => digits(2, 16),
+        'u' => digits(4, 16),
+        'U' => digits(8, 16),
+        '1'..='9' => digits(usize::MAX, 10),
+        'p' | 'P' => tail.chars().next().map_or(0, char::len_utf8),
+        'k' | 'g' => {
+            let close = match tail.chars().next() {
+                Some('<') => '>',
+                Some('\'') => '\'',
+                _ => return len,
+            };
+            // No name holds a `\`, so the search stops at the next escape.
+            let end = tail[1..].find([close, '\\']);
+            end.filter(|&i| tail[1 + i..].starts_with(close))
+                .map_or(0, |i| i + 2)
+        }
+        _ => 0,
+    }
 }
 
 /// Writes a class's `&&`. A `-` read last, as `was` says, is the character and

@@ -19,7 +19,7 @@ INGRESS_NGINX_LIST [^ ,]+(?:(?:,| :) [^ ,]+)*
 INGRESS_NGINX %{IPORHOST:remote_addr} - %{NOTSPACE:remote_user} \[%{HTTPDATE:time_local}\] "%{DATA:request}" %{INT:status} %{INT:body_bytes_sent} "%{DATA:http_referer}" "%{DATA:http_user_agent}" %{INT:request_length} %{NUMBER:request_time} \[%{DATA:proxy_upstream_name}\] \[%{DATA:proxy_alternative_upstream_name}\] %{INGRESS_NGINX_LIST:upstream_addr} %{INGRESS_NGINX_LIST:upstream_response_length} %{INGRESS_NGINX_LIST:upstream_response_time} %{INGRESS_NGINX_LIST:upstream_status} %{NOTSPACE:req_id}
 
 # VPC flow log, the default version 2 record.
-VPC_FLOW_V2 (?<version>2) %{NOTSPACE:account_id} %{NOTSPACE:interface_id} %{NOTSPACE:srcaddr} %{NOTSPACE:dstaddr} %{NOTSPACE:srcport} %{NOTSPACE:dstport} %{NOTSPACE:protocol} %{NOTSPACE:packets} %{NOTSPACE:bytes} %{NOTSPACE:start} %{NOTSPACE:end} (?<action>ACCEPT|REJECT|-) (?<log_status>OK|NODATA|SKIPDATA)
+VPC_FLOW_V2 \b(?<version>2) %{NOTSPACE:account_id} %{NOTSPACE:interface_id} %{NOTSPACE:srcaddr} %{NOTSPACE:dstaddr} %{NOTSPACE:srcport} %{NOTSPACE:dstport} %{NOTSPACE:protocol} %{NOTSPACE:packets} %{NOTSPACE:bytes} %{NOTSPACE:start} %{NOTSPACE:end} (?<action>ACCEPT|REJECT|-) (?<log_status>OK|NODATA|SKIPDATA)
 
 # Application Load Balancer access log, to the error_reason field. Later
 # fields are added at the end, so the rest of the line is one field.

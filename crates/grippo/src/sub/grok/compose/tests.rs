@@ -561,6 +561,16 @@ fn parts_that_cant_make_a_parser_say_why() {
             literal("a").then(literal("").then(literal("")).named("x")),
             "a part that matches nothing",
         ),
+        (one_of([""]), "a part that matches nothing"),
+        (one_of([""]).named("x"), "a part that matches nothing"),
+        (
+            literal("").or(literal("")).named("x"),
+            "a part that matches nothing",
+        ),
+        (
+            literal("a").then(one_of(["", ""]).optional().named("x")),
+            "a part that matches nothing",
+        ),
         (
             literal("a").or(field("BAD").named("x")).optional(),
             r#"no field scanner is named "BAD""#,
@@ -643,4 +653,15 @@ fn the_page_example_parses_a_syslog_line() {
         Some(4)
     );
     assert_eq!(parse(&parser, b"Nov 27 08:00:01 host01 cron x"), None);
+}
+
+/// `SEMVER` is a scanner like the rest, though `FIELDS` leaves it out.
+#[cfg(feature = "semver")]
+#[test]
+fn the_semver_scanner_is_a_part() {
+    let p = field("SEMVER").named("v").build("compose:semver").unwrap();
+    let mut out = crate::sub::grok::parse::Fields::new();
+    p.parse(b"at 1.2.3-rc.1 now", &mut out).unwrap();
+    let got: Vec<_> = out.iter().map(|(n, v)| (n, v.bytes.into_owned())).collect();
+    assert_eq!(got, [("v", b"1.2.3-rc.1".to_vec())]);
 }

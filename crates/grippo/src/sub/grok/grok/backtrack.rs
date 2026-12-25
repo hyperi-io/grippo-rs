@@ -94,7 +94,8 @@ impl Pattern {
         #[cfg(test)]
         SEARCHES.with(|n| n.set(n.get() + 1));
         let mut slots = scratch::slots(2 * self.groups.len());
-        let found = Reader::new(&self.regex, input).captures::<false>(from, |i, m| {
+        // `run` checks the line first, so one that isn't UTF-8 is searched once.
+        let found = Reader::run(&self.regex, input).captures::<false>(from, |i, m| {
             slots[2 * i] = m.and_then(|m| NonMaxUsize::new(m.start));
             slots[2 * i + 1] = m.and_then(|m| NonMaxUsize::new(m.end));
         });

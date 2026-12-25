@@ -195,15 +195,6 @@ static LINES: LazyLock<Vec<Vec<u8>>> = LazyLock::new(|| {
     all
 });
 
-/// `line` with text after a last byte that isn't UTF-8: fancy-regex panics where
-/// a cut character ends the line.
-fn past_cut(mut line: Vec<u8>) -> Vec<u8> {
-    if line.iter().rev().take(3).any(|&b| b == b'\xff') {
-        line.extend(b" a1");
-    }
-    line
-}
-
 /// A line of up to three pieces: a line of [`LINES`], half of one, or a few
 /// bytes that patterns start and stop on.
 fn line() -> impl Strategy<Value = Vec<u8>> {
@@ -218,7 +209,7 @@ fn line() -> impl Strategy<Value = Vec<u8>> {
         2 => "[ab=x ,.:0-9\u{e9}-]{0,8}".prop_map(String::into_bytes),
         1 => Just(b"\xff\n".to_vec()),
     ];
-    prop::collection::vec(piece, 0..=3).prop_map(|p| past_cut(p.concat()))
+    prop::collection::vec(piece, 0..=3).prop_map(|p| p.concat())
 }
 
 /// A dialect, and a list of small patterns that build in it.
@@ -294,7 +285,6 @@ fn short_line() -> impl Strategy<Value = Vec<u8>> {
         1 => "[aAbx{}+2,<]{0,9}".prop_map(String::into_bytes),
         2 => "(?:1\\.2\\.3\\.4|a1|ab|x=| |-|\u{e9}|12){0,8}".prop_map(String::into_bytes),
         1 => prop::collection::vec(prop::sample::select(b"a1 =\xff\n".to_vec()), 0..6)
-            .prop_map(past_cut),
     ]
 }
 
