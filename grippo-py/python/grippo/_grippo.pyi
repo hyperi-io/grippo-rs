@@ -956,7 +956,7 @@ class StrMatcher:
         """Return the number of groups, not counting group 0."""
 
     @property
-    def groupindex(self) -> Mapping[str, int]:
+    def groupindex(self) -> dict[str, int]:
         """Return each named group's number."""
 
     @property

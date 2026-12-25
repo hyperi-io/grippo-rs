@@ -402,6 +402,7 @@ Dates:
 - `IpSet` and `IpNetwork` read an `ipaddress` object by its bytes, so a scope id works and an `ip_interface` is read as its address. `IpSet(["10.1.2.0/24"])` contains `ip_interface("10.1.2.3/8")`, which raised `ValueError`.
 - `LiteralRowSet.matching_values` compares `nan` and the infinities as `matching` does.
 - `strip_html` and `percent.decode` give U+FFFD for a lone surrogate in text they leave otherwise unchanged.
+- An `XmlError` from `XmlPathSet.read` for a malformed document has `offset` `None` and names no byte, where `offset` was 0.
 
 ## 0.5.11: fixes that need no change
 

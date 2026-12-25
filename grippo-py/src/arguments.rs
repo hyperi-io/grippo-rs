@@ -18,10 +18,10 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::sync::PyOnceLock;
 use pyo3::sync::critical_section::with_critical_section;
 use pyo3::types::{
-    PyAnyMethods, PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyInt, PyIterator, PySet,
+    PyAnyMethods, PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyInt, PyIterator, PyList, PySet,
     PyString, PyStringMethods, PyTuple, PyType, PyTypeMethods,
 };
-use pyo3::{Bound, IntoPyObject, Py, PyAny, PyErr, PyResult, PyTypeInfo, Python, intern};
+use pyo3::{Bound, IntoPyObject, Py, PyAny, PyErr, PyResult, PyTypeInfo, Python};
 
 use crate::fields::readable;
 
@@ -49,7 +49,8 @@ pub fn items_of<'py>(given: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyIterato
         return dict.keys().try_iter();
     }
     if given.is_exact_instance_of::<PySet>() {
-        return given.call_method0(intern!(given.py(), "copy"))?.try_iter();
+        // `list` locks the set and keeps its order, which `set.copy` may not.
+        return given.py().get_type::<PyList>().call1((given,))?.try_iter();
     }
     given.try_iter()
 }

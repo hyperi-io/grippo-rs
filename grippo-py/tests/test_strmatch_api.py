@@ -281,6 +281,14 @@ def test_a_matcher_set_agrees_with_its_matchers_over_the_corpus() -> None:
     assert both.findall(text.encode())[-1] == (13, 18, 2)
 
 
+def test_the_patterns_of_a_set_keep_its_order() -> None:
+    patterns = {f"p{i:04}" for i in range(1_000)}
+    for gone in list(patterns)[20:]:
+        patterns.discard(gone)
+    both = StrMatcherSet(patterns)
+    assert [both.findall(p)[0][2] for p in patterns] == list(range(20))
+
+
 @pytest.mark.parametrize(
     ("patterns", "text", "want"),
     [
@@ -290,6 +298,7 @@ def test_a_matcher_set_agrees_with_its_matchers_over_the_corpus() -> None:
         # The one that splits `é` hides neither the one that takes it nor the one after.
         ([r"(?-u:\xC3)", "é"], "éa", [(0, 1, 1)]),
         ([r"(?-u:\xA9)a", "a"], "éa", [(1, 2, 1)]),
+        ([r"(?-u:\xA9)a", "aa"], "éaaaa", [(1, 3, 1), (3, 5, 1)]),
         ([r"(?-u:\xA9)[a-z]", "[a-z]", "b"], "éab", [(1, 2, 1), (2, 3, 1), (2, 3, 2)]),
         # A split character leaves the rest of the text read by the set's one rule.
         ([r"(?-u:\xA9)", "ab", "b"], "ab é", [(0, 2, 1)]),
@@ -524,6 +533,6 @@ def test_a_limit_stops_the_search_of_bytes(
 ) -> None:
     matcher = StrMatcher(r"(\w+)@")
     text = b"a@" * 100_000
-    read(matcher, text)
+    assert read(matcher, text) in ([b"", b"a", text[2:]], b"-" + text[2:])
     # One match and a copy of the rest: reading every match costs a hundred times this.
     assert instructions(read, matcher, text) < 2_000_000

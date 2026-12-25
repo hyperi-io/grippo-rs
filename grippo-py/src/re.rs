@@ -881,8 +881,13 @@ impl Pattern {
 
     /// A dictionary mapping group names to group numbers.
     #[getter]
-    fn groupindex<'py>(&self, py: Python<'py>) -> Bound<'py, PyMappingProxy> {
-        PyMappingProxy::new(py, self.names.bind(py).as_mapping())
+    fn groupindex<'py>(&self, py: Python<'py>) -> Bound<'py, PyAny> {
+        let names = self.names.bind(py);
+        // With no names `re` gives a plain `dict`.
+        if names.is_empty() {
+            return PyDict::new(py).into_any();
+        }
+        PyMappingProxy::new(py, names.as_mapping()).into_any()
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {

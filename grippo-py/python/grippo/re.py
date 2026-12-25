@@ -72,13 +72,16 @@ class _Kind(type):
         _Kind.__setattr__(cls, name, None)
 
 
-def _forward(method: str) -> Any:
+def _forward(method: str, theirs: Any, ours: Any) -> Any:
     """Return `method` as a function of the object, as `re.Match.group` is."""
+    kind = theirs.__objclass__
 
     def forward(self: Any, /, *args: object, **kwargs: object) -> Any:
-        return getattr(self, method)(*args, **kwargs)
+        # Each of the two methods rejects an object of any other type.
+        return (theirs if type(self) is kind else ours)(self, *args, **kwargs)
 
     forward.__name__ = method
+    forward.__qualname__ = f"{kind.__name__}.{method}"
     return forward
 
 
@@ -100,7 +103,7 @@ def _kind(name: str, *kinds: type) -> Any:
     }
     for method, theirs in vars(kinds[0]).items():
         if not method.startswith("_") and callable(theirs):
-            names[method] = _forward(method)
+            names[method] = _forward(method, theirs, vars(kinds[1])[method])
     return _Kind(name, (), names)
 
 

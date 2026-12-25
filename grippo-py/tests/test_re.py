@@ -402,6 +402,16 @@ def test_a_method_of_the_modules_types_takes_either_object(pattern: str) -> None
     assert list(map(ours.Match.group, found)) == re.findall(pattern, "ab b")
 
 
+def test_a_method_of_the_modules_types_is_as_re_s() -> None:
+    for name, call in [("split", ("a,b", ",")), ("search", ("abc", "x"))]:
+        with pytest.raises(TypeError):
+            getattr(ours.Pattern, name)(*call)
+    assert ours.Pattern.search(re.compile("b"), "abc")
+    assert ours.Match.group.__qualname__ == "Match.group"
+    assert pickle.loads(pickle.dumps(ours.Pattern.search)) is ours.Pattern.search  # noqa: S301
+    assert type(ours.compile("a|b").groupindex) is type(re.compile("a|b").groupindex)
+
+
 @pytest.mark.parametrize("name", ["Pattern", "Match"])
 def test_a_type_of_the_module_is_as_closed_as_re_s(name: str) -> None:
     mine, theirs = getattr(ours, name), getattr(re, name)
@@ -530,7 +540,17 @@ def test_two_threads_drain_one_iterator(share: Callable[[Any, str], Any]) -> Non
 
     def drain() -> int:
         together.wait()
-        return sum(1 for _ in found())
+        matches, count = found(), 0
+        while True:
+            try:
+                next(matches)
+            except StopIteration:
+                return count
+            except ValueError as busy:
+                # With no GIL, a step the other thread is in is rejected and takes nothing.
+                assert "already executing" in str(busy)
+            else:
+                count += 1
 
     # A thread that waits with the GIL held stops any timeout but this one.
     faulthandler.dump_traceback_later(60, exit=True)
