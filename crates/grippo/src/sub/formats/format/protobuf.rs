@@ -677,8 +677,6 @@ mod tests {
         assert_eq!(rows, [("counts".to_owned(), b"{}".to_vec(), Hint::Json)]);
     }
 
-    /// The checked-in OTLP descriptor set is what protox compiles from the
-    /// pinned .proto files. `GRIPPO_WRITE_OTLP=1` rewrites it.
     #[cfg(feature = "format-otlp")]
     #[test]
     fn otlp_writes_a_double_with_no_number_as_its_json_does() {
@@ -697,6 +695,8 @@ mod tests {
         }
     }
 
+    /// The checked-in OTLP descriptor set is what protox compiles from the
+    /// pinned .proto files. `GRIPPO_WRITE_OTLP=1` rewrites it.
     #[cfg(feature = "format-otlp")]
     #[test]
     fn the_otlp_schema_compiles_from_the_pinned_protos() {

@@ -4355,7 +4355,11 @@ class W3cReader:
     """One W3C extended log file, which keeps the names of its last `#Fields:` line."""
 
     def __new__(cls, names: Sequence[str] | None = None) -> Self:
-        """Build a reader that reads by `names` until a `#Fields:` line replaces them."""
+        """Build a reader that reads by `names` until a `#Fields:` line replaces them.
+
+        Names don't say IIS wrote a file, so a new reader of an IIS file takes its `#Software:`
+        and `#Fields:` lines instead.
+        """
 
     @property
     def names(self) -> list[str] | None:

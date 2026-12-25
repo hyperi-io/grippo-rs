@@ -1017,7 +1017,8 @@ impl Kv {
     ///
     /// A value is written as it is when it reads back so, else quoted as
     /// [`Parser::escape_value`] quotes it: a value holding a delimiter, the
-    /// separator, a quote or whitespace, or that is empty. A
+    /// separator, a quote or whitespace, or that is empty, and with `escape` set
+    /// one that ends in an odd run of it or holds nothing else. A
     /// name is the key as written, so `a.b` reads back as the field name
     /// `["a.b"]`. The record is written whole and then read back, and nothing
     /// stays in `out` when it differs:

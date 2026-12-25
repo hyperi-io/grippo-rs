@@ -1557,7 +1557,9 @@ struct W3cReader {
 #[pymethods]
 impl W3cReader {
     /// `names` are the field names a record reads by until a `#Fields:` line
-    /// replaces them. With none, a record before one raises `ParseError`.
+    /// replaces them. With none, a record before one raises `ParseError`. They
+    /// don't say IIS wrote a file, so a new reader of an IIS file takes its
+    /// `#Software:` and `#Fields:` lines instead.
     #[new]
     #[pyo3(signature = (names=None))]
     fn new(names: Option<Vec<String>>) -> PyResult<Self> {

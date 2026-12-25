@@ -701,6 +701,10 @@ mod tests {
                 1,
             ),
             (
+                format!("[app] #{}\n{}", "=".repeat(193), "k=v\n".repeat(6000)),
+                1,
+            ),
+            (
                 format!("[{}]\n{}", "s".repeat(200), "; note\n".repeat(10_000)),
                 0,
             ),

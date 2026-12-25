@@ -1235,16 +1235,23 @@ pub struct CsvReader {
     max_bytes: usize,
     /// A chunk failed and [`CsvReader::finish`] hasn't ended the stream.
     failed: bool,
-    /// The bytes of the header's names together, and of the longest one.
-    widths: (usize, usize),
+    /// The bytes of the header's names up to and with each one.
+    widths: Vec<usize>,
     /// The stream's bytes in records so far, and in the names of their rows.
     read: usize,
     names: usize,
 }
 
-fn widths(header: &[String]) -> (usize, usize) {
-    let longest = header.iter().map(String::len).max().unwrap_or(0);
-    (header.iter().map(String::len).sum(), longest)
+/// None for a header of names up to 1 KiB each, which never pass the limit.
+fn widths(header: &[String]) -> Vec<usize> {
+    if header.iter().all(|name| name.len() <= 1 << 10) {
+        return Vec::new();
+    }
+    let up_to = |total: &mut usize, name: &String| {
+        *total += name.len();
+        Some(*total)
+    };
+    header.iter().scan(0, up_to).collect()
 }
 
 impl CsvReader {
@@ -1340,24 +1347,32 @@ impl CsvReader {
             self.held.extend_from_slice(&BOM[..mark]);
             self.emit(out)
         });
+        self.restart();
+        result
+    }
+
+    /// Stands at the start of a stream.
+    fn restart(&mut self) {
         self.held.clear();
         self.scan = Scan::FieldStart;
         self.header_due = self.header_row;
         self.bom = self.csv.strip_bom.then_some(0);
         self.failed = false;
         (self.read, self.names) = (0, 0);
-        result
     }
 
     /// A reader that parses records as this one does now and holds none of its
     /// stream, for a caller that parses with this one let go.
     #[must_use]
     pub fn parsing(&self) -> Self {
-        Self {
+        let mut reader = Self {
             csv: Arc::clone(&self.csv),
             held: Vec::new(),
+            widths: self.widths.clone(),
             ..*self
-        }
+        };
+        reader.restart();
+        reader
     }
 
     /// Write `record`'s fields into `out`, named by the header in force.
@@ -1458,7 +1473,7 @@ impl CsvReader {
                 if self.header_due {
                     self.take_header(tail)?;
                 } else {
-                    self.charge(tail.len())?;
+                    self.charge(tail)?;
                     Frame::append(tail, out);
                 }
             }
@@ -1509,18 +1524,19 @@ impl CsvReader {
         if self.header_due {
             return self.take_header(&record);
         }
-        self.charge(record.len())?;
+        self.charge(&record)?;
         out.push(Frame::new(record));
         Ok(())
     }
 
-    /// Count a record of `len` bytes, and the names its row is written under.
-    /// Names under 1 KiB each never pass the limit.
-    fn charge(&mut self, len: usize) -> Result<(), ParseError> {
-        // A record of `len` bytes has at most `len + 1` fields.
-        let (read, (all, longest)) = (len.saturating_add(1), self.widths);
-        self.read = self.read.saturating_add(read);
-        let names = all.min(read.saturating_mul(longest));
+    /// Count `record`'s bytes, and the names its row is written under.
+    fn charge(&mut self, record: &[u8]) -> Result<(), ParseError> {
+        self.read = self.read.saturating_add(record.len() + 1);
+        let Some(last) = self.widths.len().checked_sub(1) else {
+            return Ok(());
+        };
+        let field = memchr::memchr_iter(self.csv.delimiter, record).count();
+        let names = self.widths[field.min(last)];
         self.names = self.names.saturating_add(names);
         if self.names > self.read.saturating_mul(1 << 10).max(1 << 20) {
             return Err(ParseError::Limit {
@@ -3196,6 +3212,29 @@ mod tests {
             assert_eq!(got[0].1.is_none(), whole, "{name}: {got:?}");
             assert_eq!(got, [got[0]; 3], "{name}");
         }
+        // A name past the end of every row is written by none of them.
+        let stream = format!("a,{}\n{}", "b".repeat(1 << 16), "x\n".repeat(1 << 16));
+        let mut reader = CsvReader::from_config(&config(true, ColumnNames::Col0, MIB)).unwrap();
+        let mut rows = 0;
+        reader.read_all(stream.as_bytes(), |_| rows += 1).unwrap();
+        assert_eq!(rows, 1 << 16);
+    }
+
+    /// A reader made to parse with stands at the start of a stream, whatever its own is inside.
+    #[test]
+    fn a_reader_to_parse_with_holds_none_of_the_stream() {
+        let mut reader = CsvReader::from_config(&config(true, ColumnNames::Col0, MIB)).unwrap();
+        reader.frame(b"a,b\n1,2\n3,\"4", &mut Vec::new()).unwrap();
+        let mut other = reader.parsing();
+        let mut out = Fields::new();
+        other.parse(b"1,2", &mut out).unwrap();
+        assert_eq!(
+            out.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        assert_eq!(other.held(), 0);
+        let rows = [vec![("c".to_owned(), "5".to_owned())]];
+        assert_eq!(read_all_rows(&mut other, b"c\n5\n"), (rows.to_vec(), None));
     }
 
     /// Every real CSV file, under both quoting rules, reads through `read_all`

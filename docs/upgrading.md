@@ -286,6 +286,7 @@ How 0.5.11 reads each input, where 0.5.10 read it another way:
 | HEC `{"fields":{"event":"x"},"event":true}` | `event` is `true` |
 | syslog `<14>.NET started` | the message keeps its dot |
 | syslog `<13>1 - h a 7 - -42` | the message is `-42` |
+| syslog `<13>1 2026-01-01T00:00:00Z web01 sshd started with -D flag` | no `procid` or `msgid`, and `started with -D flag` is the message |
 | syslog with JSON straight after the timestamp | the JSON is the message |
 | syslog `<13>1 - h a - - - `, a byte order mark, `  {"x":1}` | no leading spaces, and the format is `ndjson` |
 | syslog `<134>Jan 15 09:00:01 devname="HQ-01" action=deny` | no hostname, and all of it is the message |
@@ -340,7 +341,7 @@ XML, JSON and records:
 
 - CDATA line ends read as `\n`, and a `carry` of `@id` reads the `id` attribute, not `xmlns:id`.
 - An `XmlError::Malformed` offset counts a byte order mark, and a DOCTYPE is `XmlError::Doctype` as soon as `<!DOCTYPE` is read.
-- A form feed isn't white space: `record::Xml` walks one beside a child element as `#text`, and one that is a whole comment, a keyed name or part of an instruction's target as itself. A keyed rule's `@id` or `a[1]` is found by that name when no attribute or child matches, and an `XmlAt` found without the rules finds no keyed name.
+- A form feed isn't white space: the `xml` parser names a keyed element by one, and `record::Xml` walks one beside a child element as `#text`, and one that is a whole comment, a keyed name or part of an instruction's target as itself. A keyed rule's `@id` or `a[1]` is found by that name when no attribute or child matches, and an `XmlAt` found without the rules finds no keyed name.
 - `splice_text` writes a character past ASCII as a number reference in a US-ASCII, ISO-8859-1 or windows-1252 document.
 - `otlp_protobuf` gives each log record's bytes as the sender wrote them, where it wrote them again in field number order. The fields read from them are the same. Its `resource` and `scope` bytes are the sender's too, with its field order, a field written twice and an explicit zero, so code that compares, hashes or merges them sees a difference. Decoding and encoding them gives the old bytes.
 - A `json::Paths` path over 128 containers deep no longer fails the other paths.
