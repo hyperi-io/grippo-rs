@@ -282,6 +282,7 @@ Dates:
 
 ## 0.5.11: fixes that need no change
 
+- An object that keeps the `Formats` or `ParsePlan` its own method is registered in is freed once nothing else holds it.
 - Two threads on one `Scanner` or `CsvReader` no longer hang the process.
 - Two read timeouts in a row no longer end `framing::frames`.
 - `CsvReader.feed(..., last=True)` ends the stream whatever it raises, and repeated column names have the `limit` kind.

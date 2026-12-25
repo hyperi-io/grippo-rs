@@ -20,8 +20,9 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from grippo import ParsePlan, StrMatcher
+from grippo import Formats, ParsePlan, StrMatcher
 from grippo.framing import Frame, frames
+from grippo.record import LayerPlan
 
 # Runs `work` in a second thread for as long as `look` runs here.
 BESIDE = """
@@ -153,6 +154,53 @@ finalised(lambda: reader.family)
 kept = [reader.family for _ in range(2_000)]
 assert all(family["name"] == "up" for family in kept)
 """,
+    "formats that change while they are collected": """
+import gc
+from grippo import Formats, ParsePlan
+class Mine:
+    def __init__(self):
+        self.formats = Formats.stock()
+        self.formats.register("mine", self.parse)
+        self.formats.register_factory("made", lambda settings: self.parse)
+        self.plan = ParsePlan("mine > made", {"made": {}}, formats=self.formats)
+    def parse(self, record):
+        return {"a": "b"}
+mine, plans = Mine(), []
+def change():
+    mine.formats.register("mine", mine.parse)
+    plans[:] = [ParsePlan("mine", formats=mine.formats), Mine().plan]
+    assert mine.plan.parse(b"x").fields == {"a": "b"}
+beside(change, gc.collect, 200)
+gc.collect()
+assert [plan.parse(b"x").fields for plan in plans] == [{"a": "b"}] * 2
+""",
+    "a call that runs while its plan is collected": """
+import gc
+from grippo import Formats, ParsePlan
+class Mine:
+    def parse(self, record):
+        gc.collect()
+        return {"a": self.word}
+def once():
+    mine = Mine()
+    mine.word, formats = "b" * 9, Formats.stock()
+    formats.register("mine", mine.parse)
+    mine.plan = ParsePlan("mine", formats=formats)
+    assert mine.plan.parse(b"x" * 5_000).fields == {"a": "b" * 9}
+beside(once, once, 50)
+""",
+    "formats that outlive the interpreter": """
+import grippo
+from grippo import Formats, ParsePlan
+class Mine:
+    def parse(self, record):
+        return {"a": "b"}
+mine, formats = Mine(), Formats.stock()
+formats.register("mine", mine.parse)
+formats.register_factory("made", lambda settings: mine.parse)
+mine.plan = grippo.kept = ParsePlan("mine > made", {"made": {}}, formats=formats)
+mine.formats = formats
+""",
 }
 
 
@@ -225,9 +273,77 @@ def frame_inside_its_own_context() -> object:
     return holder
 
 
+class Mine:
+    """An object with a parser of its own, which can keep what the parser is registered in."""
+
+    kept: Any
+
+    def parse(self, record: bytes) -> dict[str, str]:
+        return {"a": "b"}
+
+    def build(self, settings: object) -> Callable[[bytes], dict[str, str]]:
+        return self.parse
+
+
+def registered() -> tuple[Mine, Formats]:
+    mine, formats = Mine(), Formats.stock()
+    formats.register("mine", mine.parse, detect=["MINE "])
+    formats.register_factory("made", mine.build)
+    return mine, formats
+
+
+def formats_of_their_parser() -> object:
+    mine, mine.kept = registered()
+    return mine
+
+
+def plans_of_their_parser() -> object:
+    mine, formats = registered()
+    mine.kept = [
+        ParsePlan("mine", formats=formats),
+        ParsePlan("auto", formats=formats),
+        ParsePlan("made > made:other", {"made:other": {"a": 1}}, formats=formats),
+    ]
+    return mine
+
+
+def parsers_of_their_parser() -> object:
+    mine, formats = registered()
+    mine.kept = (
+        formats.parser("mine"),
+        formats.parser("made", {"a": 1}),
+        LayerPlan("mine", formats=formats),
+        formats,
+    )
+    return mine
+
+
+def factory_in_place_of_its_parser() -> object:
+    mine, mine.kept = registered()
+    mine.kept.register("made", mine.parse)
+    mine.kept.register_factory("made", mine.build)
+    return mine
+
+
+OWNERS: list[Mine] = []
+SHARED = Formats.stock()
+SHARED.register_factory("made", lambda settings: OWNERS[-1].parse)
+
+
+def plan_of_formats_that_live_on() -> object:
+    OWNERS.append(Mine())
+    OWNERS[-1].kept = ParsePlan("made", {"made": {}}, formats=SHARED)
+    return OWNERS.pop()
+
+
 @pytest.mark.parametrize(
     "made",
     [
+        formats_of_their_parser,
+        plans_of_their_parser,
+        parsers_of_their_parser,
+        factory_in_place_of_its_parser,
+        plan_of_formats_that_live_on,
         match_and_text,
         result_in_its_own_fields,
         frames_of_their_source,
@@ -240,3 +356,38 @@ def test_an_object_that_holds_itself_is_collected(made: Callable[[], object]) ->
     left = weakref.ref(made())
     gc.collect()
     assert left() is None
+
+
+def test_a_parser_lives_while_anything_can_run_it() -> None:
+    mine, formats = registered()
+    left, plan = weakref.ref(mine), ParsePlan("mine", formats=formats)
+    parser, made = formats.parser("mine"), ParsePlan("made", formats=formats)
+    mine.kept = [formats, plan, parser, made, ParsePlan("auto", formats=formats)]
+    del mine, formats
+    record = b"MINE x"
+    for held in (parser, made, plan):
+        gc.collect()
+        got = held.parse(record)
+        assert (got if isinstance(got, dict) else got.fields) == {"a": "b"}
+    del plan, parser, held
+    gc.collect()
+    assert made.parse(record).fields == {"a": "b"}
+    del made
+    gc.collect()
+    assert left() is None
+
+
+def test_a_replaced_parser_goes_once_no_plan_runs_it() -> None:
+    mine, formats = registered()
+    left = weakref.ref(mine)
+    other, plan = (
+        ParsePlan("ndjson", formats=formats),
+        ParsePlan("mine", formats=formats),
+    )
+    formats.register("mine", lambda record: None, detect=["MINE "])
+    formats.register_factory("made", lambda settings: lambda record: None)
+    del mine
+    assert plan.parse("MINE x").fields == {"a": "b"}
+    del plan
+    assert left() is None
+    assert other.parse('{"a": 1}').fields == {"a": 1}
