@@ -644,6 +644,29 @@ fn a_scan_on_a_long_run_reads_only_what_it_needs() {
     }
 }
 
+/// A scan's work grows with the text, not its square, on text unlike the
+/// field's own matches, which [`check::field`](crate::check::field) can't time.
+#[test]
+fn a_scan_s_work_grows_with_the_length() {
+    use std::time::{Duration, Instant};
+    let time = |call: &dyn Fn()| {
+        let start = Instant::now();
+        call();
+        start.elapsed()
+    };
+    for unit in ["a", "1", "1.", "a ", ":", "-", "\u{e9}"] {
+        let short = unit.repeat(1_000 / unit.len());
+        let long = unit.repeat(32_000 / unit.len());
+        for f in every() {
+            let scan = |line: &str| _ = std::hint::black_box((f.scan)(line.as_bytes(), 0));
+            // The same bytes in 32 texts cost a 32nd where work grows with the square.
+            let few = || time(&|| (0..32).for_each(|_| scan(&short)));
+            let slow = || time(&|| scan(&long)) > few().max(Duration::from_micros(30)) * 8;
+            assert!(!(0..5).all(|_| slow()), "{} on {unit:?}", f.name);
+        }
+    }
+}
+
 /// Lines of every field's own kind.
 pub const NON_UTF8_BASES: &[&str] = &[
     "xyz",

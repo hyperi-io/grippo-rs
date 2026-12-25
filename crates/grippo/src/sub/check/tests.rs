@@ -229,8 +229,9 @@ fn every_built_in_field_passes_on_every_record() {
 
 /// Checks every built-in field over the lines its own tests read, random
 /// strings of what fields hold and the first `each` records of each corpus
-/// file. With no limit, a record past 1,000 bytes is read at its first 64
-/// tokens. Only `UNIXPATH` leaves a place to the regex, and only past ASCII.
+/// file. The records after those, and any past 1,000 bytes, are read at their
+/// first 64 tokens. Only `UNIXPATH` leaves a place to the regex, and only past
+/// ASCII.
 fn built_ins_pass(each: usize) {
     use crate::sub::field::field::tests::{KNOWN, NON_UTF8_BASES, drawn};
     use grippo_testkit::corpus::{MANIFEST, for_each_record_of};
@@ -244,7 +245,7 @@ fn built_ins_pass(each: usize) {
         .collect();
     let tags: Vec<&str> = tags.into_iter().collect();
     let mut ended = 0;
-    let (mut read, mut long) = (std::collections::BTreeMap::new(), Vec::new());
+    let (mut read, mut rest) = (std::collections::BTreeMap::new(), Vec::new());
     for_each_record_of(&tags, |r| {
         let file = (r.source.to_owned(), r.file.to_owned());
         let n: &mut usize = read.entry(file).or_default();
@@ -255,24 +256,24 @@ fn built_ins_pass(each: usize) {
             line.push(b'\n');
             ended += 1;
         }
-        if r.bytes.len() > 1000 {
-            long.extend((each == usize::MAX).then_some(line));
-        } else if *n <= each {
+        if *n <= each && r.bytes.len() <= 1000 {
             lines.push(line);
+        } else {
+            rest.push(line);
         }
     });
     let whole = lines.len() - made;
     println!("{ended} records given an end");
     println!(
         "{made} lines of our own, {whole} records at every place, {} at 64",
-        long.len()
+        rest.len()
     );
     assert!(lines.len() > 5000, "the corpus lost its lines");
     let (ascii, wide): (Vec<_>, Vec<_>) = lines.into_iter().partition(|line| line.is_ascii());
     let fields: Vec<_> = crate::sub::field::field::every().collect();
     std::thread::scope(|s| {
         for part in fields.chunks(fields.len().div_ceil(4)) {
-            let (ascii, wide, long) = (&ascii, &wide, &long);
+            let (ascii, wide, rest) = (&ascii, &wide, &rest);
             s.spawn(move || {
                 for f in part {
                     for line in ascii {
@@ -286,7 +287,7 @@ fn built_ins_pass(each: usize) {
                     super::field(f, wide).require();
                     let regex = fancy_regex::Regex::new(f.regex).unwrap();
                     let mut report = Report::new(f.name);
-                    for line in long {
+                    for line in rest {
                         let token = |&at: &usize| at == 0 || line[at - 1] == b' ';
                         for at in (0..line.len()).filter(token).take(64) {
                             report.ask(f, &regex, line, at);
