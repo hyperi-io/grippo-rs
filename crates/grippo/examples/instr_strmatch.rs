@@ -955,7 +955,7 @@ fn push_gap_arms(arms: &mut Vec<Arm>) {
             _ => "find",
         };
         let name = format!("gap-{call}-{name}-{hay}");
-        arms.push(Arm::new(name.clone(), move || -> Iteration {
+        let ours = move || -> Iteration {
             let m = StrMatcher::new(pattern).unwrap();
             let lines = lines();
             for line in lines {
@@ -977,8 +977,8 @@ fn push_gap_arms(arms: &mut Vec<Arm>) {
                     .map(|f| f.end as u64)
                     .sum(),
             })
-        }));
-        arms.push(Arm::new(format!("{name}-regex"), move || -> Iteration {
+        };
+        let theirs = move || -> Iteration {
             let re = regex::bytes::Regex::new(pattern).unwrap();
             let lines = lines();
             let mut locs = re.capture_locations();
@@ -995,7 +995,13 @@ fn push_gap_arms(arms: &mut Vec<Arm>) {
                     .map(|f| f.end() as u64)
                     .sum(),
             })
+        };
+        arms.push(Arm::new(name.clone(), move || {
+            let mut one = ours();
+            assert_eq!(one(0), theirs()(0), "{pattern}");
+            one
         }));
+        arms.push(Arm::new(format!("{name}-regex"), theirs));
     }
 }
 
@@ -1466,7 +1472,7 @@ fn regex_tier_set() -> &'static str {
 /// Asserts the patterns the arms read as Regex tier are. A `-first` arm skips it, because
 /// it builds a matcher ahead of the count.
 fn check_tiers() {
-    for pattern in [REGEX, regex_tier_set()] {
+    for pattern in [REGEX, regex_tier_set(), KEY_VALUE] {
         let tier = StrMatcher::new(pattern).unwrap().tier();
         assert_eq!(tier, Tier::Regex, "{pattern}");
     }

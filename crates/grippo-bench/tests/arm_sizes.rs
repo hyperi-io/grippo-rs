@@ -75,7 +75,7 @@ fn the_shown_hash_moves_with_a_value_and_with_where_one_ends() {
         }
         out.0
     };
-    for other in [["ab", "d"], ["a", "bc"], ["c", "ab"]] {
+    for other in [["ab", "d"], ["a", "bc"], ["c", "ab"], ["zz", "c"]] {
         assert_ne!(shown(&["ab", "c"]), shown(&other), "{other:?}");
     }
 }

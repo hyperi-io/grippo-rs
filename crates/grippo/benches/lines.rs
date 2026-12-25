@@ -140,6 +140,7 @@ fn bench(c: &mut Criterion) {
     let lines: Vec<String> = (0..100).map(measures).collect();
     run::<Count>(c, "lines/measures", "180B", &lines, false);
     run::<Typed>(c, "typed/measures", "180B", &lines, false);
+    #[cfg(all(feature = "convert", feature = "time"))]
     app_sinks(c);
     let mut g = c.benchmark_group("number");
     for (name, text, hint) in [
@@ -240,9 +241,6 @@ fn app_sinks(c: &mut Criterion) {
     });
     g.finish();
 }
-
-#[cfg(not(all(feature = "convert", feature = "time")))]
-fn app_sinks(_: &mut Criterion) {}
 
 /// A CSV body of `rows` rows under a header row. One row in ten has a
 /// quoted message holding the delimiter and a newline.

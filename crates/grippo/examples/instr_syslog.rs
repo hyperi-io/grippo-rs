@@ -86,17 +86,13 @@ const NOPRI: &[&str] = &[
     "12:30:45 host app[1]: hello",
 ];
 
-/// `chain` with the Cisco forms on, or without them where the reader has no
-/// setting for it.
+/// `chain` with the Cisco forms on.
 fn cisco_plan(chain: &str) -> ParsePlan {
-    let formats = format::Formats::stock();
-    let config: Result<ParseConfig, _> = serde_json::from_value(
+    let config: ParseConfig = serde_json::from_value(
         serde_json::json!({"chain": chain, "settings": {"syslog": {"cisco": true}}}),
-    );
-    config
-        .ok()
-        .and_then(|config| ParsePlan::compile(&config, &formats).ok())
-        .unwrap_or_else(|| ParsePlan::from_chain(chain, &formats).unwrap())
+    )
+    .unwrap();
+    ParsePlan::compile(&config, &format::Formats::stock()).unwrap()
 }
 
 /// Each arm's status, names, values and hints over its lines. The two `shaped` arms share a

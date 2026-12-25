@@ -36,7 +36,7 @@ fn asset(line: &[u8], at: usize) -> Scan {
 }
 
 /// grippo's `IPV4`, kept to the office network, 10.0.0.0/8.
-static OFFICE: Field = Field::new(
+pub static OFFICE: Field = Field::new(
     "IPV4",
     r"(?<![0-9])10(?:\.(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]{1,2})){3}(?![0-9])",
     office,
@@ -102,10 +102,10 @@ pub fn office_orders(lines: &[&str]) -> Result<Vec<String>, Box<dyn Error>> {
             let value = fields.get(name).map(|f| f.bytes.into_owned());
             String::from_utf8_lossy(&value.unwrap_or_default()).into_owned()
         };
-        let order = text("order");
-        if valid.matches(format!(r#"{{"order":"{order}"}}"#).as_bytes()) {
+        if valid.matches_record(&fields) {
             kept.push(format!(
-                "{order} from {} on {}",
+                "{} from {} on {}",
+                text("order"),
                 text("client"),
                 text("asset")
             ));

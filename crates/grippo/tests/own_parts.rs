@@ -24,6 +24,7 @@
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use example::OFFICE;
 use grippo::expr::{
     CallError, Engine, EvalError, Fallback, FunctionError, MAX_SET_FIELDS, Options, Outcome,
     Program, ProgramSet, ValueProgram,
@@ -90,20 +91,6 @@ fn library_of(field: &'static Field) -> Library {
 
 const fn never(_: &[u8], _: usize) -> Scan {
     Scan::NoMatch
-}
-
-/// `IPV4` for addresses in 10.0.0.0/8.
-static OFFICE: Field = Field::new(
-    "IPV4",
-    r"(?<![0-9])10(?:\.(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]{1,2})){3}(?![0-9])",
-    office,
-);
-
-fn office(line: &[u8], at: usize) -> Scan {
-    match line.get(at..) {
-        Some(rest) if rest.starts_with(b"10.") => (field("IPV4").unwrap().scan)(line, at),
-        _ => Scan::NoMatch,
-    }
 }
 
 /// Each place in a pattern a field `F` can be: alone, before and after others,
@@ -1151,8 +1138,13 @@ fn the_example_keeps_the_office_orders_with_a_good_check_digit() {
     let kept = example::office_orders(&[
         "SO1234561 from 10.1.2.3 asset AB1234",
         "SO1234562 from 10.1.2.3 asset AB1234",
+        "SO11 from 10.1.2.3 asset AB1234",
         "SO1234561 from 8.8.8.8 asset AB1234",
+        "SO1234561 from 172.16.0.1 asset AB1234",
         "SO1234561 from 10.1.2.3 asset A12345",
+        // Pasted into a JSON record, each of these would hold a good order.
+        r#"SO1234561","a":"b from 10.1.2.3 asset AB1234"#,
+        r"SO123\u0034561 from 10.1.2.3 asset AB1234",
         "no order here",
     ]);
     assert_eq!(kept.unwrap(), ["SO1234561 from 10.1.2.3 on AB1234"]);
@@ -1162,8 +1154,8 @@ fn the_example_keeps_the_office_orders_with_a_good_check_digit() {
 fn the_two_sides_of_the_worked_bench_give_one_answer() {
     #[cfg(feature = "check")]
     grippo::check::field(&part::PART, part::VALUES).require();
-    assert_eq!(
-        (part::part()(), part::rival()()),
-        (part::DIGEST, part::DIGEST)
-    );
+    let (part, rival) = (part::part(), part::rival());
+    for (value, end) in part::VALUES.iter().zip([2, 2, 0, 0]) {
+        assert_eq!((part(value), rival(value)), (end, end), "{value}");
+    }
 }

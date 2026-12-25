@@ -6,9 +6,7 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! What the worked bench counts, held to one answer by a test.
-
-use std::hint::black_box;
+//! What the worked bench counts, held to one answer on each value.
 
 use grippo::field::{Field, Scan};
 use regex::Regex;
@@ -23,35 +21,30 @@ pub static PART: Field = Field::new("TICKET", "#[0-9]", |line, at| match &line[a
 /// some it must turn down.
 pub const VALUES: &[&str] = &["#7", "#9, reopened", "#x", "7"];
 
-/// What each side gives on [`VALUES`]. A test prints the new one when they move.
-pub const DIGEST: u64 = 2 * 31 * 31 * 31 + 2 * 31 * 31;
-
-/// Folds where each value ends, 0 for none, so a side that reads other text shows.
-fn fold(ends: impl Iterator<Item = usize>) -> u64 {
-    ends.fold(0, |d, end| d.wrapping_mul(31).wrapping_add(end as u64))
+/// The part's regex on the `regex` crate, held to the start as the scan is. That crate reads no
+/// lookaround, so take out any yours has.
+fn regex() -> Regex {
+    Regex::new(&format!("^(?:{})", PART.regex)).expect("the regex crate reads it")
 }
 
-/// One pass of the part over the values.
-pub fn part() -> impl Fn() -> u64 {
-    || {
-        let ends = black_box(VALUES).iter().map(|v| {
-            let Scan::Match(end) = (PART.scan)(v.as_bytes(), 0) else {
-                return 0;
-            };
-            end
-        });
-        fold(ends)
+/// Where `regex` ends in `value`, 0 for no match.
+fn end(regex: &Regex, value: &str) -> usize {
+    regex.find(value).map_or(0, |found| found.end())
+}
+
+/// Where the part ends in a value, 0 for no match.
+pub fn part() -> impl Fn(&str) -> usize {
+    let regex = regex();
+    move |value| match (PART.scan)(value.as_bytes(), 0) {
+        Scan::Match(end) => end,
+        // A grok pattern runs the regex here too, so the part pays for it.
+        Scan::Defer => end(&regex, value),
+        _ => 0,
     }
 }
 
-/// One pass of the rival: the part's regex on the `regex` crate, built once.
-/// That crate reads no lookaround, so take out any yours has.
-pub fn rival() -> impl Fn() -> u64 {
-    let regex = Regex::new(&format!("^(?:{})", PART.regex)).expect("the regex crate reads it");
-    move || {
-        let ends = black_box(VALUES)
-            .iter()
-            .map(|v| regex.find(v).map_or(0, |found| found.end()));
-        fold(ends)
-    }
+/// Where the rival ends in a value, 0 for no match.
+pub fn rival() -> impl Fn(&str) -> usize {
+    let regex = regex();
+    move |value| end(&regex, value)
 }

@@ -34,6 +34,7 @@ use std::hint::black_box;
 use cel_interp::Interp;
 use criterion::{Criterion, criterion_group, criterion_main};
 use grippo::expr::{Options, Program, ProgramSet};
+#[cfg(all(feature = "xml", feature = "parse"))]
 use serde_json::Value as Json;
 
 /// scalo's tier-1 `==` form: one path read, the string compared.

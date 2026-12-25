@@ -24,7 +24,8 @@
 
 use std::hint::black_box;
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::measurement::WallTime;
+use criterion::{BenchmarkGroup, Criterion, criterion_group, criterion_main};
 use grippo::__private::ByteClass;
 
 /// ASCII bytes that aren't whitespace.
@@ -51,6 +52,18 @@ fn bits(set: u128, h: &[u8]) -> usize {
 
 fn table(members: &[bool; 256], h: &[u8]) -> usize {
     h.iter().take_while(|&&b| members[usize::from(b)]).count()
+}
+
+/// Times `run` over the tokens of [`LINE`] at `starts`, whose runs sum to `total`.
+fn line_arm(
+    g: &mut BenchmarkGroup<'_, WallTime>,
+    name: &str,
+    (starts, total): (&[usize], usize),
+    run: impl Fn(&[u8]) -> usize,
+) {
+    let sum = || -> usize { starts.iter().map(|&s| run(black_box(&LINE[s..]))).sum() };
+    assert_eq!(sum(), total, "{name}");
+    g.bench_function(name, |b| b.iter(sum));
 }
 
 fn bench(c: &mut Criterion) {
@@ -98,14 +111,10 @@ fn bench(c: &mut Criterion) {
         .collect();
     let total: usize = starts.iter().map(|&s| bits(NOTSPACE, &LINE[s..])).sum();
     let mut g = c.benchmark_group("class_run/line");
-    let mut arm = |name: &str, run: &dyn Fn(&[u8]) -> usize| {
-        let sum = || -> usize { starts.iter().map(|&s| run(black_box(&LINE[s..]))).sum() };
-        assert_eq!(sum(), total, "{name}");
-        g.bench_function(name, |b| b.iter(sum));
-    };
-    arm("bits", &|h| bits(black_box(NOTSPACE), h));
-    arm("table", &|h| table(black_box(&members), h));
-    arm("kernel", &|h| black_box(&class).run(h));
+    let tokens = (starts.as_slice(), total);
+    line_arm(&mut g, "bits", tokens, |h| bits(black_box(NOTSPACE), h));
+    line_arm(&mut g, "table", tokens, |h| table(black_box(&members), h));
+    line_arm(&mut g, "kernel", tokens, |h| black_box(&class).run(h));
     g.finish();
 }
 
