@@ -16,6 +16,7 @@ import copy
 import html
 import inspect
 import json
+import os
 import pickle
 import re
 import runpy
@@ -76,6 +77,8 @@ LEFT: list[tuple[Any, int]] = [
     (r"[a-z]+\s*=", 0),
     (r"-?\s+", 0),
     (rb"\S+", 0),
+    (rb"[--9]+", 0),
+    (rb"[^--9]+", 0),
     ("^([a-z]+): (.+)$", 0),
     (rb"[^,]+", 0),
     ("%|,|!=", 0),
@@ -176,7 +179,10 @@ def test_any_other_pattern_is_re_s_own(pattern: Any, flags: int) -> None:
     [r"\s+", r"[^\s]+", r"\S+", r"\S{2}", r"\w+", r"[\w-]+", r"\w{2,3}", r"\d+"],
 )
 def test_a_class_has_the_members_it_has_in_re(pattern: str) -> None:
-    every = "".join(map(chr, range(sys.maxunicode + 1)))
+    # A lone surrogate would send the whole text to `re`.
+    every = "".join(
+        c for c in map(chr, range(sys.maxunicode + 1)) if not "\ud800" <= c <= "\udfff"
+    )
     assert ours.compile(pattern).findall(every) == re.findall(pattern, every)
 
 
@@ -262,6 +268,8 @@ def instructions(call: Callable[..., object], *args: object) -> float:
     try:
         return cost["Instructions"]().of(1, call, *args)
     except SystemExit as why:
+        if "GRIPPO_REQUIRE_PMU" in os.environ:
+            raise
         pytest.skip(str(why))
 
 

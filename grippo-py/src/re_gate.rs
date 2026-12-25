@@ -338,7 +338,10 @@ impl<'p> Reader<'p> {
                     continue;
                 }
                 '\\' => self.escape()?,
-                '-' if !empty && !self.rest.starts_with(']') => return None,
+                // The matcher reads the `--` that opens a `bytes` class as two of them, not a range.
+                '-' if (!empty || self.rest.starts_with('-')) && !self.rest.starts_with(']') => {
+                    return None;
+                }
                 // `re` warns about a doubled one.
                 c @ ('&' | '~' | '|') if self.rest.starts_with(c) => return None,
                 '[' | ']' | '^' => return None,
