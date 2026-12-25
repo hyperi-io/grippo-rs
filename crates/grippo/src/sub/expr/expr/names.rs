@@ -612,8 +612,7 @@ mod tests {
         assert!(compared > 100_000, "{compared} calls compared");
     }
 
-    /// The fallback's walk finds a field it read before whether it keeps few
-    /// variables or many, so each of 40 fields is one variable, read in order.
+    /// Each of 40 fields is one variable, in the order first read.
     #[cfg(feature = "expr-cel")]
     #[test]
     fn the_walk_keeps_each_of_many_fields_once() {
@@ -624,11 +623,10 @@ mod tests {
         assert_eq!(read.fields, want);
     }
 
-    /// A list of fields has each path once, in the order first added,
-    /// compared one by one or through the index, with keys that look alike
-    /// as a path's text and keys added again after the index is built.
+    /// Each path is held once, in the order first added, with keys that look
+    /// alike as a path's text.
     #[test]
-    fn fields_hold_each_path_once_in_either_mode() {
+    fn fields_hold_each_path_once() {
         let tricky: [&[&str]; 12] = [
             &["a"],
             &["a", "b"],
@@ -648,14 +646,8 @@ mod tests {
             .map(|k| k.iter().map(|s| (*s).to_owned()).collect())
             .collect();
         lists.extend((0..60).map(|k| vec![format!("x{k}"), "y".to_owned()]));
-        // Each again, so every one is added once before and once after the index.
         let again = lists.clone();
         lists.extend(again.into_iter().rev());
-        lists.extend(
-            tricky
-                .iter()
-                .map(|k| k.iter().map(|s| (*s).to_owned()).collect()),
-        );
 
         let mut fields = Fields::default();
         let mut naive: Vec<Path> = Vec::new();

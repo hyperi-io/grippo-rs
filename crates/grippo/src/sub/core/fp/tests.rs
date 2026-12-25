@@ -637,7 +637,6 @@ fn over_estimate_is_strictly_higher() {
     }
 }
 
-/// The grid puts each parser on a row and each format in a column.
 #[test]
 fn the_confusion_grid_rounds_each_share() {
     assert_eq!(percent(1, 3), 33);

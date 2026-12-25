@@ -44,8 +44,12 @@ fn ratio(cell: &str) -> Option<f64> {
     if cell == "-" {
         return None;
     }
-    let ratios = cell.split("; ").map(|case| {
-        let counts = case.split(' ').nth(1).and_then(|c| c.split_once('/'));
+    let ratios = cell.split(';').map(|case| {
+        let counts = case
+            .trim()
+            .split(' ')
+            .nth(1)
+            .and_then(|c| c.split_once('/'));
         let (ours, rival) = counts.expect("a case, grippo/rival and the rival's name");
         let number = |n: &str| n.parse::<f64>().expect("a count");
         number(rival) / number(ours)
@@ -215,18 +219,18 @@ fn every_reader_is_in_one_job_and_every_job_names_real_ones() {
     let fields = std::iter::empty();
     let want: BTreeSet<String> = exported().into_iter().chain(fields).collect();
     let missing: Vec<_> = want.difference(&once).collect();
-    assert!(
-        missing.is_empty(),
-        "in no row of docs/data/scores.tsv: {missing:?}"
-    );
+    assert!(missing.is_empty(), "in no row of marks.tsv: {missing:?}");
 
     let root = repo("crates/grippo/src/lib.rs");
+    let names: BTreeSet<&str> = root
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .collect();
     for name in once.difference(&want) {
         let (module, name) = name.split_once('.').expect("a module and a name");
         assert!(module != "field" || cfg!(not(feature = "field")), "{name}");
         // A build without the fields can't name them.
         assert!(
-            module == "field" || root.contains(name),
+            module == "field" || names.contains(name),
             "{module}.{name} isn't in the crate root"
         );
     }

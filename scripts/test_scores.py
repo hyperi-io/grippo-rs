@@ -75,6 +75,8 @@ def test_a_test_module_is_no_source(tmp_path: Path) -> None:
 def test_a_ratio_is_the_geometric_mean_of_its_cases() -> None:
     assert scores.ratio("-") is None
     assert scores.ratio("a 100/200 regex; b 100/800 std") == 4.0
+    # A mark's band is a whole number, so a ratio on it has to be exact.
+    assert scores.ratio("a 100/500 regex") == 5.0
 
 
 @pytest.mark.parametrize(
