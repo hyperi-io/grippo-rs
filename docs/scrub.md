@@ -768,7 +768,7 @@ The log doesn't say which shell ran a command, so no shell's quoting is followed
 - A bare password runs to the next blank, or to a `>`, `<`, `|` or `&` outside quotes with no `^`, backtick or `\` before it, so `p@ss&echo done` masks `p@ss`. An `&` or `|` straight after a `glued` flag starts the password.
 - An XML reference, by name or number, quotes or starts the next command as its character does, so `&quot;p4 ss&quot;` masks whole. Inside a bare password it's data, so `p@ss&amp;dir` masks whole too.
 - A quoted one runs to the next quote like the one that opened it. A letter, a digit or the same quote straight after that makes the end unclear, as in `'it''s ok'`.
-- A word starting or ending with `;`, `&` or `|` ends the command, and so does a `*` with one of them or a `>` straight after.
+- A word starting or ending with `;`, `&` or `|` ends the command, and so does a `*` with one of them or a `>` straight after. A `;` ending a password stays in the text.
 - A token a scrub wrote, `[<RULE>_REDACTED]` or `[<RULE>_<32 hex>]` with an upper-case stem, bare or in quotes, is no password, so a scrubbed line scrubs to itself. `[MY_PASS]` and `[a_b]` are passwords.
 
 ## Where a text value ends

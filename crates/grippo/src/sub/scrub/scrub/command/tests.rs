@@ -784,7 +784,7 @@ fn a_flag_names_the_password_a_client_takes() {
         ("mysql -p'hunter</2xyz' db", &["'hunter</2xyz'"]),
         ("<Cmd>mysql -phunter2xyz</Cmd>", &["hunter2xyz"]),
         ("mysql -p\"hunter 2xyz", &["\"hunter 2xyz"]),
-        ("mysql 'db -phunter2xyz;", &["hunter2xyz;"]),
+        ("mysql 'db -phunter2xyz;", &["hunter2xyz"]),
         ("mysql -u root -p[MY_PASS] db", &["[MY_PASS]"]),
         ("mysql --password=\"hunter2xyz\" db", &["\"hunter2xyz\""]),
         ("sqlcmd -S h -U sa -P [a_b]", &["[a_b]"]),
@@ -1051,4 +1051,49 @@ fn a_name_in_a_quoted_argument_leaves_the_command_whole() {
             ),
         ],
     );
+}
+
+/// A `;`, `&` or `|` joined to a password ends its command, so the next command's words stay.
+#[test]
+fn a_separator_joined_to_a_password_ends_its_command() {
+    check_clients(&[
+        (
+            "sqlcmd -S h -P hunter2xyz; grep -P pattern1",
+            &["hunter2xyz"],
+        ),
+        (
+            "sqlcmd -S h -P hunter2xyz|grep -P pattern1",
+            &["hunter2xyz"],
+        ),
+        ("mysql -phunter2xyz&psql -p54321", &["hunter2xyz"]),
+        ("mysql -phunter2xyz; psql -p54321", &["hunter2xyz"]),
+        ("mysql -phunter2xyz&& psql -p54321", &["hunter2xyz"]),
+        ("mysql -p\"hunter2xyz\"; psql -p54321", &["\"hunter2xyz\""]),
+        ("mysql \"-phunter2xyz\"; psql -p54321", &["hunter2xyz"]),
+        (
+            r#"{"m":"mysql -phunter2xyz&psql -p54321"}"#,
+            &["hunter2xyz"],
+        ),
+        // In the password, or escaped, it ends nothing.
+        (
+            "mysql -phunter;2xyz -pnewpass1",
+            &["hunter;2xyz", "newpass1"],
+        ),
+        (
+            "mysql -phunter^&2xyz -pnewpass1",
+            &["hunter^&2xyz", "newpass1"],
+        ),
+        (
+            "sqlcmd -P \"hunter;\" -z \"new|pass1\"",
+            &["\"hunter;\"", "\"new|pass1\""],
+        ),
+        (
+            "sqlcmd -P &quot;hunter2&quot; -z newpass1",
+            &["&quot;hunter2&quot;", "newpass1"],
+        ),
+        (
+            "mysql -phunter2xyz>out.sql -pnewpass1",
+            &["hunter2xyz", "newpass1"],
+        ),
+    ]);
 }
