@@ -67,7 +67,7 @@ The five signed URL parameters: `sig`, `signature`, `x-amz-signature`, `x-amz-se
 
 Scrub promises nothing past [those 7 lines](#what-scrub-promises). A password in a list of arguments that no flag names stays, as in `["mysql", "-pSecret"]`, so join the list first. In free text, `pass`, `auth` and `token` before a colon are ordinary words when another word stands before them, so `Did not pass: quality` stays. `API token:`, `access token:` and `auth token:` are names, and their values are masked.
 
-These tests hold the lines, and `every_label_holds` checks lines 1 to 5 on labelled records of real logs:
+These tests hold the lines, and `every_label_holds` checks lines 1 to 5 on labelled log records, real ones and `logtriage`'s made-up ones:
 
 - Line 1: `a_named_value_scrubs_the_same_from_every_source`
 - Line 2: `a_labelled_record_reads_the_same_in_a_string`

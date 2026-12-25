@@ -359,6 +359,8 @@ A hit is a line the rule takes. A late miss starts like the rule and fails part 
 | firewall deny | `%{CISCOFW106023}` | the 1 such line in `logtriage` (161 B) | its 13 other firewall messages (170 B) |
 | key=value | `srcip=%{IP:srcip} srcport=%{INT:srcport} dstip=%{IP:dstip} dstport=%{INT:dstport} proto=%{INT:proto} action="%{WORD:action}"` | 3 traffic lines of `logtriage` (348 B) | 5 event and UTM lines, none with `srcport=` (329 B) |
 
+`logtriage`'s samples are made up, as its README says, so the firewall deny and key=value rows are timed on made-up lines.
+
 `vs_crates check` puts all 546 lines through every engine. They take and refuse the same lines and write the same fields, and the command exits non-zero if an engine fails to build or differs on one line. One binary holds every engine, so a gap between them isn't a gap between two builds.
 
 ## How the crates were timed
@@ -1564,7 +1566,7 @@ The gates: an always-on change adds at most 2% instructions a record on W1 and W
 
 ## W1, a loader
 
-JSON records of the logtriage, azure-activity-examples and cloudevents-audit sources, by field count and nested or flat. `typed` is a `serde_json` map a record, as a column loader holds a row, flushed every 10,000. `store` copies each record into the last 10,000.
+JSON records of the logtriage, azure-activity-examples and cloudevents-audit sources (`logtriage`'s are made up), by field count and nested or flat. `typed` is a `serde_json` map a record, as a column loader holds a row, flushed every 10,000. `store` copies each record into the last 10,000.
 
 | Arm | Instructions a record, build host | Spread | Elapsed a record, quiet desktop | Spread |
 | --- | --- | --- | --- | --- |
@@ -1600,7 +1602,7 @@ The steps add 10,167 instructions over the grok, twice its own cost, and 875 ns,
 
 ## W3, a receiver
 
-Syslog lines from the logtriage and jc sources, each arm adding a step to the last: the line cut from a stream at its LF, the `syslog` parser, the message against 1,008 literals, five `has()` rules, and `Scrubber::bundled()` over the fields. The literals are words of other corpus sources, so a hit is the exception.
+Syslog lines from the jc source and `logtriage`'s made-up samples, each arm adding a step to the last: the line cut from a stream at its LF, the `syslog` parser, the message against 1,008 literals, five `has()` rules, and `Scrubber::bundled()` over the fields. The literals are words of other corpus sources, so a hit is the exception.
 
 | Arm | Instructions a line, build host | Spread | Elapsed a line, quiet desktop | Spread |
 | --- | --- | --- | --- | --- |
@@ -1973,14 +1975,14 @@ A developer without grippo reads a timestamp with `jiff`, `chrono`, `time`, `spe
 
 Crate versions are from the lockfile: jiff 1.1.1, chrono 0.4.46 with chrono-tz 0.10.4, time 0.3.55, speedate 0.19.0 and httpdate 1.0.4. Every arm of a set reads one shared slice of stamps in order, a call each. Before anything is timed each arm is held to jiff's instant on every stamp. An arm that reads one differently stops the run. The check is to the nanosecond except for three cases. `speedate` is held to the microsecond, because it truncates longer fractions. Every `epoch_float` arm is held to the microsecond and the hand reader to the millisecond.
 
-- The stamps come from the corpus and the Elastic integration samples: 24 a set, or 20 for `http_date`. Twelve of the `java_z` stamps are corpus stamps with the zone swapped for `AEST`, `CEST` or `GMT`, and `epoch_float` is a corpus millisecond epoch over 1,000.
+- The stamps come from the corpus: 24 a set, 11 for `http_date` and 15 for `java_z`. Twelve of the `java_z` stamps are corpus stamps with `AEST`, `CEST` or `GMT` added, and `epoch_float` is a corpus millisecond epoch over 1,000.
 - The `invalid_` sets are corpus stamps with a day no month has, such as 29 Feb 2026 and 31 Nov. Every arm refuses every one, and the figure is the cost of refusing.
 - `epoch_int`, `epoch_float` and the sets named for a unit give each arm the number a record holds. Every arm holds the unit as data, as grippo holds it in its format. `parse_value` tests the format and the unit and builds the instant with jiff's constructor for seconds, milliseconds and microseconds. A float of seconds below 2^33 that is a decimal of up to 6 places is a count of microseconds, and a float of milliseconds with 3 places is a count of thousandths. Reading one is one multiply, one `cvtsd2si` and one divide, and the divide is also the test that the double is that decimal. The size test on the rounded count is the constructor's range test so jiff's folds away. Nanoseconds and `Auto` are read in place the same way. A count none of them settles goes to the count kernel in a call that takes the number. Any other float is printed into a 32-byte buffer or split by the count kernel. The `value_` sets give `parse_value` the text of the stamp as a `Value::Str`. `grippo-reader_value` gives `TimeReader::read_value` the same number. The reader reads its first format once, when it is built. So a count reaches the count kernel with no format to test and no list to walk. `grippo-reader_typed` gives the number itself to the reader's typed entry, `read_number`.
 - The `held_` sets give every arm the same `&Value` out of one `&[&Value]` slice so no arm's call can see the value's kind. `held_mixed` alternates an integer and a float. Each crate's arm reads an integer as its integer arms do and a float as its float arms do.
 - `epoch_s_frac` gives each arm the text of a count of seconds with a fraction. The crates parse it to an `f64` and round to the microsecond. grippo reads the whole part and the fraction as digit words, which is exact to the nanosecond.
 - A typed count arm tests the unit in grippo's order: seconds, then milliseconds, then microseconds. The `epoch_int_auto` arms of every crate size the count as `Auto` does and then read it in the unit its size implies so no arm of a row does less than another.
 - Every `epoch_float` arm rounds the float to the microsecond, as a developer writes it. grippo reads the exact decimal the float prints and tests that the double is that decimal, which no other arm does.
-- `speedate` has a fixed grammar so it has an arm only where the text fits. Its default refuses a fraction past 6 digits, which 6 of the 24 `iso_offset` stamps and 8 of the 24 `iso_z` stamps have so its arm truncates.
+- `speedate` has a fixed grammar so it has an arm only where the text fits. Its default refuses a fraction past 6 digits, which 6 of the 24 `iso_offset` stamps and 11 of the 24 `iso_z` stamps have so its arm truncates.
 - `chrono` runs its format items built once, beside `parse_from_str`, and `time` runs its format description built once. Sets with a record zone add `chrono-tz`.
 - Each instruction count runs in its own process, which builds only its own set's stamps so an arm that allocates counts the same whatever other sets exist.
 
@@ -1992,11 +1994,11 @@ Crate versions are from the lockfile: jiff 1.1.1, chrono 0.4.46 with chrono-tz 0
 | ymd_hms_sydney | 24 | Java pattern with TimeDefaults.zone Australia/Sydney, and the strptime Jiff dialect |
 | syslog_noyear | 24 | TimeFormat::Syslog, and the Java pattern `MMM [ ]d HH:mm:ss`, with TimeDefaults.year |
 | clf | 24 | TimeFormat::HttpDate, and the strptime Jiff dialect |
-| http_date | 20 | TimeFormat::Rfc2822, on the IMF-fixdate text an HTTP header carries |
+| http_date | 11 | TimeFormat::Rfc2822, on the IMF-fixdate text an HTTP header carries |
 | epoch_s | 24 | TimeFormat::Epoch(EpochUnit::Seconds) |
 | epoch_ms | 24 | TimeFormat::Epoch(EpochUnit::Millis) |
 | splunk_n | 24 | strptime PercentN dialect, `%Y-%m-%dT%H:%M:%S.%3NZ` |
-| java_z | 24 | Java pattern `yyyy-MM-dd HH:mm:ss z` |
+| java_z | 15 | Java pattern `yyyy-MM-dd HH:mm:ss z` |
 | zone_rotating | 24 | Java pattern, a TimeDefaults.zone built for each record from TimeZone::get or TimeZone::fixed |
 | zone_ignored | 24 | Iso(IsoProfile::GROK), a TimeDefaults.zone built for each record that the offset in the text overrides |
 | any_after_3 | 24 | parse_any over four Java patterns, the fourth reads the text |
@@ -2025,7 +2027,7 @@ Crate versions are from the lockfile: jiff 1.1.1, chrono 0.4.46 with chrono-tz 0
 | invalid_ymd_hms | 24 | Java pattern |
 | invalid_syslog | 24 | TimeFormat::Syslog, and the Java pattern |
 | invalid_clf | 24 | TimeFormat::HttpDate |
-| invalid_http_date | 20 | TimeFormat::Rfc2822 |
+| invalid_http_date | 11 | TimeFormat::Rfc2822 |
 
 | Set | Arm | Instructions | ns, first run | ns, second run | Fewest instructions |
 | --- | --- | --- | --- | --- | --- |

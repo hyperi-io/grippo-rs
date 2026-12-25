@@ -1,6 +1,6 @@
 // Project:   grippo
 // File:      crates/grippo/benches/vs_crates.rs
-// Purpose:   grippo against the regex crate and the grok crate on the same rules and real lines
+// Purpose:   grippo against the regex crate and the grok crate on the same rules and corpus lines
 // Language:  Rust
 //
 // License:   Apache-2.0
@@ -8,7 +8,7 @@
 
 //! Four grok rules and the stock spellings of three, each run by grippo, by the `regex` crate on the regex the rule expands to
 //! (`captures`, and `captures_read` with reused locations), and by the `grok` crate on its own
-//! pattern library, over real corpus lines: a hit, a miss that shares the rule's opening, and a
+//! pattern library, over corpus lines: a hit, a miss that shares the rule's opening, and a
 //! miss that shares nothing. The `_anchored` rules are `^%{NAME}$`, the one spelling grippo has
 //! compiled code for.
 //!
@@ -49,7 +49,7 @@ const LINE_CAP: usize = 2048;
 /// The corpus file `(source, path)` pairs a rule reads, as the manifest names them.
 type Files = &'static [(&'static str, &'static str)];
 
-/// A grok rule and where its real lines come from.
+/// A grok rule and where its lines come from.
 struct Rule {
     name: &'static str,
     pattern: &'static str,

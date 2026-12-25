@@ -370,7 +370,17 @@ const NAMES: [&str; 10] = [
 /// Elasticsearch's `NetworkDirectionUtils` put it in, and no others.
 #[test]
 fn range_names_agree_with_elasticsearch() {
-    let sets: Vec<IpSet> = NAMES.iter().map(|name| set([name])).collect();
+    // A set of several names holds an address that any one of them holds.
+    let unions: [&[&str]; 2] = [
+        &["loopback", "private", "unspecified"],
+        &["multicast", "link_local_unicast", "private", "unicast"],
+    ];
+    let lists: Vec<&[&str]> = NAMES
+        .iter()
+        .map(std::slice::from_ref)
+        .chain(unions)
+        .collect();
+    let sets: Vec<IpSet> = lists.iter().map(|&list| set(list)).collect();
     let (mut rows, mut unread) = (0_usize, Vec::new());
     for line in include_str!("es-names.tsv")
         .lines()
@@ -383,95 +393,15 @@ fn range_names_agree_with_elasticsearch() {
             unread.push(text);
             continue;
         };
-        for (name, set) in NAMES.iter().zip(&sets) {
-            let want = names.split(',').any(|n| n == *name);
-            assert_eq!(set.contains(addr), want, "{text} in {name}");
+        for (list, set) in lists.iter().zip(&sets) {
+            let want = names.split(',').any(|n| list.contains(&n));
+            assert_eq!(set.contains(addr), want, "{text} in {list:?}");
         }
         rows += 1;
     }
     // Elasticsearch drops a zone after `%`. std's reader refuses one.
     assert_eq!(unread, ["10.0.0.1%eth0", "fe80::1%eth0"]);
     assert!(rows > 500, "{rows} addresses");
-}
-
-/// Each direction Elastic's integration tests record from a list of
-/// networks agrees with the set's answers for its two addresses.
-#[test]
-fn directions_agree_with_elastic_integration_tests() {
-    const CYBERARKPAS: &[&str] = &["loopback", "private", "unspecified"];
-    const OPENCANARY: &[&str] = &[
-        "loopback",
-        "unicast",
-        "multicast",
-        "interface_local_multicast",
-        "link_local_unicast",
-        "link_local_multicast",
-        "private",
-        "unspecified",
-    ];
-    // snort's test config and stormshield's pipeline.
-    const PRIVATE: &[&str] = &["private"];
-    let rows: &[(&[&str], &str, &str, &str)] = &[
-        (CYBERARKPAS, "10.0.1.10", "10.0.1.20", "internal"),
-        (CYBERARKPAS, "10.0.1.20", "10.0.1.20", "internal"),
-        (CYBERARKPAS, "10.0.1.20", "127.0.0.1", "internal"),
-        (CYBERARKPAS, "10.0.1.20", "169.254.180.25", "outbound"),
-        (CYBERARKPAS, "10.0.1.20", "67.43.156.15", "outbound"),
-        (CYBERARKPAS, "10.0.2.2", "67.43.156.13", "outbound"),
-        (CYBERARKPAS, "10.0.2.2", "67.43.156.15", "outbound"),
-        (CYBERARKPAS, "10.2.0.6", "10.2.0.3", "internal"),
-        (CYBERARKPAS, "127.0.0.1", "10.0.1.20", "internal"),
-        (CYBERARKPAS, "127.0.0.1", "169.254.180.25", "outbound"),
-        (CYBERARKPAS, "127.0.0.1", "67.43.156.13", "outbound"),
-        (CYBERARKPAS, "127.0.0.1", "67.43.156.15", "outbound"),
-        (CYBERARKPAS, "67.43.156.13", "10.0.1.20", "inbound"),
-        (CYBERARKPAS, "67.43.156.13", "67.43.156.15", "external"),
-        (CYBERARKPAS, "67.43.156.14", "10.0.1.20", "inbound"),
-        (OPENCANARY, "1.128.0.10", "1.128.0.10", "internal"),
-        (OPENCANARY, "1.128.0.10", "1.128.0.1", "internal"),
-        (PRIVATE, "0.0.0.0", "255.255.255.255", "external"),
-        (PRIVATE, "10.100.10.1", "10.100.10.190", "internal"),
-        (PRIVATE, "10.100.10.190", "175.16.199.1", "outbound"),
-        (PRIVATE, "10.100.10.75", "10.100.10.255", "internal"),
-        (PRIVATE, "10.100.20.59", "10.100.10.190", "internal"),
-        (PRIVATE, "10.10.10.88", "10.10.10.1", "internal"),
-        (PRIVATE, "10.11.21.101", "10.11.21.11", "internal"),
-        (PRIVATE, "10.150.10.44", "10.25.10.22", "internal"),
-        (PRIVATE, "10.50.10.88", "175.16.199.1", "outbound"),
-        (PRIVATE, "10.50.20.59", "10.50.10.190", "internal"),
-        (PRIVATE, "175.16.199.1", "10.100.10.190", "inbound"),
-        (PRIVATE, "175.16.199.1", "175.16.199.1", "external"),
-        (PRIVATE, "175.16.199.1", "192.168.115.10", "inbound"),
-        (PRIVATE, "192.168.1.1", "255.255.255.255", "outbound"),
-        (PRIVATE, "192.168.15.10", "175.16.199.1", "outbound"),
-        (PRIVATE, "192.168.202.110", "192.168.27.27", "internal"),
-        (PRIVATE, "192.168.88.10", "175.16.199.1", "outbound"),
-        (PRIVATE, "89.160.20.114", "192.168.3.35", "inbound"),
-        (PRIVATE, "10.11.11.11", "10.10.10.10", "internal"),
-        (PRIVATE, "192.0.2.10", "192.0.2.80", "external"),
-        (PRIVATE, "192.0.2.30", "192.0.2.251", "external"),
-        (PRIVATE, "192.168.0.1", "192.168.1.1", "internal"),
-        (PRIVATE, "192.168.10.25", "198.51.100.20", "outbound"),
-        (PRIVATE, "192.168.10.25", "198.51.100.30", "outbound"),
-        (PRIVATE, "192.168.197.1", "192.168.197.134", "internal"),
-        (PRIVATE, "192.168.197.134", "192.168.36.20", "internal"),
-        (PRIVATE, "192.168.197.134", "192.168.36.4", "internal"),
-        (PRIVATE, "192.168.197.134", "89.160.20.182", "outbound"),
-        (PRIVATE, "192.168.197.2", "0.0.0.0", "outbound"),
-        (PRIVATE, "192.168.236.131", "192.168.236.254", "internal"),
-        (PRIVATE, "203.0.113.1", "203.0.113.50", "external"),
-        (PRIVATE, "89.160.20.128", "1.128.91.48", "external"),
-    ];
-    for &(list, source, destination, want) in rows {
-        let set = set(list);
-        let got = match (set.contains(ip(source)), set.contains(ip(destination))) {
-            (true, true) => "internal",
-            (true, false) => "outbound",
-            (false, true) => "inbound",
-            (false, false) => "external",
-        };
-        assert_eq!(got, want, "{source} to {destination} with {list:?}");
-    }
 }
 
 #[test]

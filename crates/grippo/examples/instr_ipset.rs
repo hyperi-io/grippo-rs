@@ -6,10 +6,10 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! Sixteen addresses from Elastic's integration tests, one an iteration, each
+//! Sixteen public, private and special-purpose addresses, one an iteration, each
 //! read from its text and tested against three lists: `typical`
-//! (`private`, `loopback` and `192.0.2.0/24`), `names` (the eight range names
-//! opencanary's pipeline lists) and `long` (100 disjoint `/24` networks).
+//! (`private`, `loopback` and `192.0.2.0/24`), `names` (eight range names) and
+//! `long` (100 disjoint `/24` networks).
 //! Each list runs these arms:
 //!
 //! - `set`: `IpSet` built once, then `contains`.
@@ -57,19 +57,19 @@ fn addresses(list: &str) -> [&'static str; 16] {
 }
 
 const ADDRESSES: [&str; 16] = [
-    "10.0.1.20",
-    "67.43.156.15",
+    "10.7.4.21",
+    "8.8.4.4",
     "127.0.0.1",
-    "169.254.180.25",
-    "1.128.0.10",
-    "175.16.199.1",
-    "192.168.197.134",
-    "89.160.20.182",
+    "169.254.169.254",
+    "9.9.9.9",
+    "1.1.1.1",
+    "192.168.40.6",
+    "208.67.222.222",
     "255.255.255.255",
     "0.0.0.0",
     "192.0.2.80",
     "203.0.113.50",
-    "fe80::208:9bff:fef3:652b",
+    "fe80::a00:27ff:fe4e:66a1",
     "ff02::1:2",
     "2001:db8::1",
     "fd12:3456::1",

@@ -136,7 +136,7 @@ const BSD_JSON: &str = r#"<134>Oct 30 16:05:54 fw01 {"user":"bob","http":{"statu
 const BSD_TAG_JSON: &str = r#"<134>Oct 30 16:05:54 fw01 app[12]: {"user":"bob","n":1.50}"#;
 const IETF_JSON: &str =
     r#"<165>1 2026-11-28T01:02:03.004Z fw01 app 12 ID47 [meta@32473 seq="3"] {"user":"bob"}"#;
-const SHORT_JSON: &str = r#"<5>1 2021-03-08T18:07:51Z vault01 {"format":"x","n":1}"#;
+const SHORT_JSON: &str = r#"<5>1 2021-06-14T09:41:27Z vault01 {"format":"x","n":1}"#;
 const SPACED_JSON: &str = r#"<174>May 24 13:09:53 gw01 uvm[0]:  {"login":"admin"}"#;
 const CEF: &str = "CEF:0|Acme|Gate|1.0|100|login ok|5|src=10.0.0.1 suser=bob";
 const LEEF: &str = "LEEF:1.0|Acme|Gate|1.0|login|src=10.0.0.1\tusrName=bob";

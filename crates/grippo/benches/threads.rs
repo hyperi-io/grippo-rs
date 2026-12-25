@@ -110,6 +110,7 @@ impl metrics::Recorder for Atomics {
 const SYSLOG_CEF: &[u8] = b"<34>1 2026-11-27T13:55:36.123Z web-01 app 1234 ID47 - \
     CEF:0|Acme|Gate|1.0|100|Login|5|src=10.0.0.1 dst=10.0.0.2 suser=alice msg=ok";
 
+// The access line is after Apache's example: <https://httpd.apache.org/docs/2.4/logs.html>.
 const ACCESS: &[u8] = br#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif HTTP/1.0" 200 2326 "http://www.example.com/start.html" "Mozilla/4.08 [en] (Win98; I ;Nav)""#;
 
 const FLOW: &[u8] = b"10.0.0.1:443 -> 10.0.0.2:51234 tcp";

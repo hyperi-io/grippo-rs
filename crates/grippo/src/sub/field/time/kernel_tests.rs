@@ -1236,7 +1236,7 @@ fn covered() -> Vec<Covered> {
             java("yyyy-MM-dd HH:mm:ss.SSS"),
             FRACTION_SPACE,
             Id::YmdHmsFraction,
-            &["2023-05-24 13:09:53.477", "2024-01-15 14:30:03.000000000"],
+            &["2023-07-19 13:42:08.361", "2024-01-15 14:30:03.000000000"],
         ),
         case(
             "java fraction Z",

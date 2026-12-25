@@ -1,14 +1,15 @@
 #  Project:   grippo
 #  File:      grippo-py/tests/test_records.py
-#  Purpose:   grippo.path, grippo.json and grippo.record read real JSON logs as a dict walk reads them
+#  Purpose:   grippo.path, grippo.json and grippo.record read JSON logs as a dict walk reads them
 #  Language:  Python
 #
 #  License:   Apache-2.0
 #  Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""`grippo.path`, `grippo.json` and `grippo.record` over the real corpus.
+"""`grippo.path`, `grippo.json` and `grippo.record` over the test corpus.
 
-Real data: the committed JSON and NDJSON sources of the corpus manifest.
+The data is the committed JSON and NDJSON sources of the corpus manifest, real
+apart from `logtriage`'s made-up samples.
 Each record is read as `json.loads` reads it, and the answer must agree:
 
 - `read_keys` lists the members `json.loads` builds, with spans that slice each
@@ -58,7 +59,7 @@ Sample = tuple[str, bytes, str, Any]
 
 
 def samples(per_file: int = 25) -> Iterator[Sample]:
-    """Yield `(file, bytes, text, record)` for a sample of each real JSON log.
+    """Yield `(file, bytes, text, record)` for a sample of each JSON log.
 
     A number stays as written and a record that repeats a key is left out, since
     a dict keeps the last of two and grippo the first.
@@ -232,7 +233,7 @@ def test_depth_within_refuses_a_hostile_record_quickly(hostile: str) -> None:
     assert gjson.depth_within(hostile.encode()) is False
 
 
-def test_depth_within_agrees_with_the_nesting_of_real_logs() -> None:
+def test_depth_within_agrees_with_the_nesting_of_logs() -> None:
     for key, raw, text, record in SAMPLES:
         depth = nesting(record)
         assert gjson.depth_within(text, MAX_DEPTH) is (depth <= MAX_DEPTH), key
@@ -327,13 +328,13 @@ def unwrap_oracle(value: Any, level: int, levels: int) -> Any:
 
 def test_unwrap_strings_gives_the_record_a_dict_walk_gives() -> None:
     changed = 0
-    real = [
+    logtriage = [
         (f.key, raw)
         for f in committed_files(["json"])
         if f.key.startswith("logtriage/")
         for raw in f.records()
     ]
-    for key, raw, *_ in [*SAMPLES, *real]:
+    for key, raw, *_ in [*SAMPLES, *logtriage]:
         text = raw.decode("utf-8")
         try:
             parsed = json.loads(text)
@@ -800,7 +801,7 @@ def test_read_some_reads_a_repeated_key_on_wanted_paths_only() -> None:
         reads.read_some(record, [0])
 
 
-def test_real_logs_read_some_as_read_does() -> None:
+def test_logs_read_some_as_read_does() -> None:
     for key, _raw, text, record in OBJECTS:
         paths = [
             ".".join(k) for k in key_paths(record, 8) if all("." not in s for s in k)
@@ -822,7 +823,7 @@ def test_real_logs_read_some_as_read_does() -> None:
 NESTED = 'ndjson > field("doc"):ndjson'
 
 
-def test_layers_read_a_real_record_written_into_a_field() -> None:
+def test_layers_read_a_record_written_into_a_field() -> None:
     plan = grecord.LayerPlan(NESTED)
     assert len(plan) == 2
     assert plan.chain == NESTED
@@ -845,7 +846,7 @@ def test_layers_read_a_real_record_written_into_a_field() -> None:
     assert reads > 1500
 
 
-def test_layers_read_real_key_value_lines_as_the_parser_does() -> None:
+def test_layers_read_key_value_lines_as_the_parser_does() -> None:
     plain = grecord.LayerPlan("kv")
     inside = grecord.LayerPlan('ndjson > field("line"):kv')
     reads = 0

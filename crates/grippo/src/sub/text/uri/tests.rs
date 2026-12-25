@@ -96,11 +96,11 @@ fn java_parts_read_as_the_jdk_does() {
         ("/config/", Some(path("/config/"))),
         ("/", Some(path("/"))),
         (
-            "http://172.16.200.55/virus/eicar.com",
+            "http://10.24.7.61/samples/setup.com",
             Some(Want {
                 scheme: Some("http"),
-                host: Some("172.16.200.55"),
-                path: Some("/virus/eicar.com"),
+                host: Some("10.24.7.61"),
+                path: Some("/samples/setup.com"),
                 extension: Some("com"),
                 ..URI
             }),
@@ -113,27 +113,27 @@ fn java_parts_read_as_the_jdk_does() {
             }),
         ),
         (
-            "/api/v2/monitor/system/usb-log?vdom=root",
+            "/api/v1/status/fan-log?zone=lab",
             Some(Want {
-                query: Some("vdom=root"),
-                ..path("/api/v2/monitor/system/usb-log")
+                query: Some("zone=lab"),
+                ..path("/api/v1/status/fan-log")
             }),
         ),
         (
-            "/api/v2/cmdb/log.analyzer/setting?vdom=root",
+            "/api/v1/config/log.export/setting?zone=lab",
             Some(Want {
-                query: Some("vdom=root"),
-                ..path("/api/v2/cmdb/log.analyzer/setting")
+                query: Some("zone=lab"),
+                ..path("/api/v1/config/log.export/setting")
             }),
         ),
         ("subdomain.domain.tld", Some(path("subdomain.domain.tld"))),
         ("url.com", Some(path("url.com"))),
         (
-            "https://172.16.200.88/dlp/files/report.pdf",
+            "https://10.24.7.92/docs/q3/report.pdf",
             Some(Want {
                 scheme: Some("https"),
-                host: Some("172.16.200.88"),
-                path: Some("/dlp/files/report.pdf"),
+                host: Some("10.24.7.92"),
+                path: Some("/docs/q3/report.pdf"),
                 extension: Some("pdf"),
                 ..URI
             }),
@@ -195,11 +195,11 @@ fn java_parts_read_as_the_jdk_does() {
             }),
         ),
         (
-            "mongodb://mongo-1:27017,mongo-2:27018/?replicaSet=rs0",
+            "mongodb://db-a:27017,db-b:27018/?replicaSet=rs1",
             Some(Want {
                 scheme: Some("mongodb"),
                 path: Some("/"),
-                query: Some("replicaSet=rs0"),
+                query: Some("replicaSet=rs1"),
                 ..URI
             }),
         ),
@@ -263,12 +263,12 @@ fn java_parts_read_as_the_jdk_does() {
             }),
         ),
         (
-            "https://89.160.20.112:12443/api/v1/deployments",
+            "https://203.0.113.24:9443/api/v1/jobs",
             Some(Want {
                 scheme: Some("https"),
-                host: Some("89.160.20.112"),
-                port: Some(12443),
-                path: Some("/api/v1/deployments"),
+                host: Some("203.0.113.24"),
+                port: Some(9443),
+                path: Some("/api/v1/jobs"),
                 ..URI
             }),
         ),
@@ -303,11 +303,11 @@ fn java_parts_read_as_the_jdk_does() {
             }),
         ),
         (
-            "http://example.com/admin/..%2F..%2F..%2Fdirectory/file",
+            "http://example.com/static/..%2F..%2F..%2Fetc/hosts",
             Some(Want {
                 scheme: Some("http"),
                 host: Some("example.com"),
-                path: Some("/admin/../../../directory/file"),
+                path: Some("/static/../../../etc/hosts"),
                 ..URI
             }),
         ),
@@ -527,13 +527,10 @@ fn java_parts_read_as_the_jdk_does() {
         ),
         // Neither reading.
         ("", None),
-        ("89.160.20.156:8080/maf.html", None),
-        ("hxxp://bad[.]example[.]com/malware/drop", None),
-        (
-            "http://[81.2.69.142:80]/vendor/phpunit/src/eval-stdin.php",
-            None,
-        ),
-        ("http://internal-service-alb.example.com:80-/ ", None),
+        ("203.0.113.24:8080/index.html", None),
+        ("hxxp://c2[.]example[.]net/stage/two", None),
+        ("http://[192.0.2.8:80]/cgi-bin/env.sh", None),
+        ("http://web-pool.example.com:80-/ ", None),
         ("h ttp://example.com/a", None),
         ("http://h:80-/ ", None),
         // The rows docs/uri.md shows.
@@ -860,7 +857,7 @@ fn split_takes_any_reference_apart() {
 #[test]
 fn extension_is_the_last_segments_suffix() {
     for (input, want) in [
-        ("/virus/eicar.com", Some("com")),
+        ("/samples/setup.com", Some("com")),
         ("/a/b.tar.gz", Some("gz")),
         ("/config/", None),
         ("/a.b/c", None),

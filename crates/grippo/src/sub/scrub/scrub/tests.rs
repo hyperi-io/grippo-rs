@@ -6212,7 +6212,7 @@ fn a_pair_keeps_its_record_path() {
         assert_every_source_by(s, &[("pairs in a list", rows, checks)]);
         assert_any_order_by(s, &[(&first, checks), (&second, checks)]);
     }
-    // A real WAF record's header pairs, scoped to and excepting the value's own path.
+    // A made-up WAF record's header pairs, scoped to and excepting the value's own path.
     let waf = include_str!(
         "../../../../../../crates/grippo-bench/benches/instr/fixtures/logtriage/samples/aws-waf/benign/aws_waf_normal.json"
     );
@@ -6364,7 +6364,7 @@ fn a_credential_container_keeps_its_name_and_its_exceptions() {
         let s = policy_of(Layers::ALL, only, except);
         assert_any_order_by(&s, &[(text, &[(pointer, want)])]);
     }
-    // A real WAF record's headers: a header the record names `value` under
+    // A made-up WAF record's headers: a header the record names `value` under
     // `headers` stays a credential whatever its sibling names it.
     let waf = include_str!(
         "../../../../../../crates/grippo-bench/benches/instr/fixtures/logtriage/samples/aws-waf/benign/aws_waf_normal.json"
@@ -6654,7 +6654,7 @@ fn an_exception_reads_any_depth_of_names_and_names_above_the_scope() {
 /// `Authorization` value, in scope or not, and with none it masks.
 #[cfg(feature = "scrub-json")]
 #[test]
-fn an_exception_reads_a_real_header_name() {
+fn an_exception_reads_a_header_name() {
     let bytes = crate::sub::scrub::shared_tests::corpus::file_bytes(
         "logtriage",
         "samples/aws-waf/benign/aws_waf_normal.json",

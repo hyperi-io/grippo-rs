@@ -1,6 +1,6 @@
 // Project:   grippo
 // File:      crates/grippo/src/corpus_tests.rs
-// Purpose:   Every parser and reader over the real-world corpus
+// Purpose:   Every parser and reader over the test corpus
 // Language:  Rust
 //
 // License:   Apache-2.0
@@ -11,6 +11,9 @@
 //! where the format writes back, agreement with an oracle where one exists, a
 //! hit count no lower than its floor, and a cost that grows in proportion to
 //! the input (`Tally::scales`).
+//!
+//! The corpus is real-world data but `logtriage`, whose samples are made up. It
+//! alone holds the AWS load balancer, S3, VPC flow and W3C logs.
 
 #![allow(
     unused_imports,
@@ -517,7 +520,7 @@ mod parsers {
 
     #[cfg(feature = "format-cloud")]
     #[test]
-    fn cloud_logs_read_real_lines() {
+    fn cloud_logs_read_made_up_lines() {
         use crate::format::cloud::CloudLog;
         check("aws-alb", &CloudLog::aws_alb(), &["cloud-alb"]);
         check("aws-s3", &CloudLog::aws_s3(), &["cloud-s3"]);
@@ -725,7 +728,7 @@ mod parsers {
     /// lines in order.
     #[cfg(feature = "format-w3c")]
     #[test]
-    fn w3c_reads_real_logs() {
+    fn w3c_reads_made_up_logs() {
         use crate::format::w3c::{W3c, W3cLine};
         let mut tally = Tally::default();
         let mut file = String::new();

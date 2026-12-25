@@ -6,6 +6,8 @@ Hand-written strings test what the author imagined. Real logs carry what nobody 
 
 So every area runs a `for_each_record` loop over at least one real source: each parser, framing, grok and its stock formats, the [field scanners](field.md), `strmatch`, scrub, CEL, JSON, XML, time, convert, uri, ua, domain and the decoders. Hand-written cases are still welcome. They're fast, they pin one specific case, and they say exactly what broke. They're never the primary or only data for an area.
 
+`logtriage`'s samples are made up, as its README says, so they never count as an area's real source. It's the one committed source of AWS load balancer, S3, VPC flow and W3C logs.
+
 A change to an area that has no real source isn't done. Find one, or say in the PR which sources you tried and why none fit.
 
 For the servers whose logs we make, scrub labels, hostile input and the gaps in the corpus, see [what each area's tests check](testing-reference.md).

@@ -2199,6 +2199,8 @@ mod tests {
 
     /// Cisco IOS: (line, sequence, timestamp, hostname, appname, message). A
     /// `%FAC-SEV-MNEMONIC:` code is never the appname: it opens the message.
+    /// The `SYS` and `LINK` messages are IOS's:
+    /// <https://www.cisco.com/c/en/us/td/docs/switches/metro/me3400e/software/release/12-2_58_ex/configuration/guide/Book_ME3400e/swlog.html>.
     #[test]
     fn cisco_headers() {
         let rows = [
@@ -3252,7 +3254,7 @@ mod tests {
             "Jan 15 09:00:01 Disk full on /var",
             "Jan 15 09:00:01 devname=\"HQ-01\" action=deny",
             "Jan 15 09:00:01 {\"x\":1, \"y\":2}",
-            "Jan 15 09:00:01 [initandlisten] waiting for connections",
+            "Jan 15 09:00:01 [pool-1] accepting sessions",
             "Jan 15 09:00:01 sshd[1234]: no hostname",
             "Jan 15 09:00:01 backup: sshd[1]: not an address",
             "Jan 15 09:00:01 1::2::3 sshd[1]: not an address",
@@ -3473,15 +3475,15 @@ mod tests {
         // (line, timestamp, hostname, appname, message)
         let cases = [
             (
-                "<134>1 1647479503.348215340 edge01 flows src=10.0.2.170 dst=10.0.0.34 protocol=udp",
-                Some("1647479503.348215340"),
+                "<134>1 1717986314.507218360 edge01 flows src=10.7.4.21 dst=10.7.9.8 protocol=udp",
+                Some("1717986314.507218360"),
                 Some("edge01"),
                 Some("flows"),
-                "src=10.0.2.170 dst=10.0.0.34 protocol=udp",
+                "src=10.7.4.21 dst=10.7.9.8 protocol=udp",
             ),
             (
-                r#"<5>1 2021-03-08T18:07:51Z vault01 {"format":"x","n":1}"#,
-                Some("2021-03-08T18:07:51Z"),
+                r#"<5>1 2021-06-14T09:41:27Z vault01 {"format":"x","n":1}"#,
+                Some("2021-06-14T09:41:27Z"),
                 Some("vault01"),
                 None,
                 r#"{"format":"x","n":1}"#,

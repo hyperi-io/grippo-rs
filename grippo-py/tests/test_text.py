@@ -532,7 +532,7 @@ def test_uri_split(text: str, want: tuple[Any, ...]) -> None:
 @pytest.mark.parametrize(
     ("path", "want"),
     [
-        ("/virus/eicar.com", "com"),
+        ("/samples/setup.com", "com"),
         ("/a/b.tar.gz", "gz"),
         ("/config/", None),
         ("/a.b/c", None),
@@ -612,19 +612,19 @@ def test_form_percent_decode_is_unquote_plus_where_it_decodes(text: str) -> None
 
 JAVA_ROWS = [
     (
-        "http://172.16.200.55/virus/eicar.com",
-        ("uri", "http", None, "172.16.200.55", None, "/virus/eicar.com", None, None),
+        "http://10.24.7.61/samples/setup.com",
+        ("uri", "http", None, "10.24.7.61", None, "/samples/setup.com", None, None),
     ),
     (
-        "/api/v2/monitor/system/usb-log?vdom=root",
+        "/api/v1/status/fan-log?zone=lab",
         (
             "uri",
             None,
             None,
             None,
             None,
-            "/api/v2/monitor/system/usb-log",
-            "vdom=root",
+            "/api/v1/status/fan-log",
+            "zone=lab",
             None,
         ),
     ),
@@ -637,8 +637,8 @@ JAVA_ROWS = [
         ("opaque", "mailto", None, None, None, None, None, "top"),
     ),
     ("", None),
-    ("89.160.20.156:8080/maf.html", None),
-    ("hxxp://bad[.]example[.]com/malware/drop", None),
+    ("203.0.113.24:8080/index.html", None),
+    ("hxxp://c2[.]example[.]net/stage/two", None),
 ]
 
 

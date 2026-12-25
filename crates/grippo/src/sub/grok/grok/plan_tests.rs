@@ -2456,6 +2456,7 @@ fn the_chain_looks_for_its_rarest_literal_first() {
     const OTHER: &[u8] =
         br#"{"ts":"2026-11-27T08:00:00Z","level":"info","msg":"cache warm","n":42}"#;
     const SYSLOG: &[u8] = b"Nov 27 08:00:01 host01 sshd[1234]: Accepted publickey for alice from 10.0.0.5 port 50522 ssh2";
+    // The access line is after Apache's example: <https://httpd.apache.org/docs/2.4/logs.html>.
     const LATE_MISS: &[u8] =
         br#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif HTTP/1.0" OK 2326"#;
     const HIT: &[u8] = br#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif HTTP/1.0" 200 2326 "http://www.example.com/start.html" "Mozilla/4.08 [en] (Win98; I ;Nav)""#;
