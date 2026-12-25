@@ -714,6 +714,7 @@ def broken(
             "elapsed_after_ns": st.shown(got.cpu_ns),
         }
         for row, got in rows.items()
+        if got.warm is not None
     }
     only = frozenset(r.bench for r in held)
     found += br.check(held, {"table": cells}, root, ["table"], only)

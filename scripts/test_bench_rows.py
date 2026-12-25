@@ -306,3 +306,19 @@ def test_the_committed_list_names_each_row_once() -> None:
 
     assert len(set(keys)) == len(keys)
     assert {suite for suite, _, _ in keys} == set(br.SUITES)
+
+
+def test_a_page_that_shows_another_run_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = [tmp_path / suite for suite in ("how_fast", "py")]
+    shown, old = tmp_path / "shown.md", tmp_path / "old.md"
+    shown.write_text("9.1x\n", encoding="utf-8")
+    old.write_text("8.7x\n", encoding="utf-8")
+    monkeypatch.setattr(br, "ROOT", tmp_path)
+    monkeypatch.setattr(br, "read_run", lambda path: (path.name, {}))
+    monkeypatch.setattr(
+        br.how_fast, "published", lambda *_: dict.fromkeys((shown, old), "9.1x\n")
+    )
+
+    assert br.unpublished(*runs) == ["not this run's figures: old.md"]

@@ -2,6 +2,7 @@
 
 import argparse
 import subprocess
+import sys
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from pathlib import Path
@@ -344,21 +345,49 @@ def test_msgpack_marker_pairs_read_the_split_each_arms() -> None:
     assert ("split-reuse", "marker") not in pairs
 
 
-def test_a_group_whose_example_fails_its_setup_is_left_out_not_fatal(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def ran(monkeypatch: pytest.MonkeyPatch, built: dict[str, Path], *argv: str) -> None:
+    """Run the command over executables that can't list their arms."""
+
     def refuse(exe: Path, mode: str) -> list[str]:
         raise subprocess.CalledProcessError(101, [str(exe), "list"])
 
     monkeypatch.setattr(how_fast.bench_optimised, "arms", refuse)
-    pair = how_fast.Pair(
-        "Read CSV", "csv 1.4.0", "grippo", "csv", how_fast.Equal.ASSERTED
-    )
-    group = how_fast.Group("instr_demo", "example", 3, (pair,))
+    monkeypatch.setattr(how_fast, "build", lambda groups: (built, []))
+    monkeypatch.setattr(sys, "argv", ["how_fast.py", "--revision", "r", *argv])
+    how_fast.main()
 
-    got = how_fast.run_group(group, Path("demo"), argparse.Namespace())
 
-    assert [(r.counted, r.note) for r in got] == [(False, "instr_demo list exited 101")]
+@pytest.mark.parametrize("target", ["instr_time", "instr_csv"])
+def test_a_target_that_cannot_list_its_arms_fails_the_run(
+    target: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit, match="^1 targets and"):
+        ran(monkeypatch, {target: Path("demo")}, "--dry", "--only", target)
+
+    assert f"failed: {target} list exited 101" in capsys.readouterr().out
+
+
+def test_a_target_nobody_has_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        ran(monkeypatch, {}, "--only", "instr_csv,instr_cvs")
+
+    assert stopped.value.code == 2
+
+
+def test_a_build_leaves_no_executable_of_the_one_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exe, exes = tmp_path / "exe", tmp_path / "exes"
+    exe.write_text("new", encoding="utf-8")
+    exes.mkdir()
+    for name in ("instr_csv", "instr_time"):
+        (exes / name).write_text("old", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as stopped:
+        ran(monkeypatch, {"instr_csv": exe}, "--build", str(exes))
+
+    assert stopped.value.code is None
+    assert [each.read_text(encoding="utf-8") for each in exes.iterdir()] == ["new"]
 
 
 def figure(job: str, alternative: str, *ratios: float) -> how_fast.Figure:

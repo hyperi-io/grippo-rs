@@ -79,6 +79,9 @@ def test_a_range_that_ends_inside_a_line_loses_that_line() -> None:
         ("find '[a-z]+'", b"b\0a\0b", b"b\na\nb\n"),
         ("lines", b"b\na\nb\n", b"b\na\n"),
         ("shell-lines", b"b\na\nb\n", b"b\na\n"),
+        ("shell-lines", b"cc -c \\\n  a.c\nld\n", b"cc -c a.c\nld\n"),
+        ("rst-json", b'One::\n\n  {"a":\n   1}\nTwo\n  no\n', b'{"a":1}\n'),
+        ("lines match ^b", b"ab\nba\n", b"ba\n"),
     ],
 )
 def test_a_log_keeps_its_repeats_and_a_set_of_patterns_drops_them(
