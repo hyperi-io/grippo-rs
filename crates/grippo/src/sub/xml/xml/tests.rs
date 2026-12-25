@@ -653,6 +653,24 @@ fn declared_encodings_decode_as_they_stream() {
         assert_eq!(err.class(), ErrorClass::Malformed, "{err}");
     }
 
+    // The records before a bad byte or a bad tag come out however the document is cut.
+    let rows = Arc::new(XmlConfig {
+        record: RecordSpec::try_from("/a/b".to_owned()).unwrap(),
+        ..XmlConfig::default()
+    });
+    for doc in [
+        &b"<?xml version=\"1.0\" encoding=\"ISO-8859-8\"?><a><b>x</b><b>y</b>\xBF</a>"[..],
+        b"<a><b>x</b><b>y</b></c>",
+    ] {
+        for size in [1, doc.len()] {
+            let mut stream = XmlRecords::new(Arc::clone(&rows));
+            let mut out = Vec::new();
+            let fed = doc.chunks(size).try_for_each(|c| stream.feed(c, &mut out));
+            assert!(fed.and_then(|()| stream.finish(&mut out)).is_err());
+            assert_eq!(out.len(), 2, "{} bytes in reads of {size}", doc.len());
+        }
+    }
+
     // An instruction whose target only starts with `xml` declares nothing.
     for pi in [
         r#"<?xml-stylesheet encoding="windows-1252"?>"#,
