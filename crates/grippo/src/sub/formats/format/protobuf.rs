@@ -681,6 +681,24 @@ mod tests {
     /// pinned .proto files. `GRIPPO_WRITE_OTLP=1` rewrites it.
     #[cfg(feature = "format-otlp")]
     #[test]
+    fn otlp_writes_a_double_with_no_number_as_its_json_does() {
+        let p = Protobuf::otlp("opentelemetry.proto.common.v1.AnyValue").unwrap();
+        for (double, want) in [
+            (f64::INFINITY, "Infinity"),
+            (f64::NEG_INFINITY, "-Infinity"),
+            (f64::NAN, "NaN"),
+        ] {
+            // Field 4, `double_value`, as a fixed64.
+            let message = [&[0x21][..], &double.to_le_bytes()].concat();
+            let mut out = Fields::new();
+            p.parse(&message, &mut out).unwrap();
+            let got: Vec<_> = out.iter().map(|(n, v)| (n, v.bytes.to_vec())).collect();
+            assert_eq!(got, [("doubleValue", want.as_bytes().to_vec())]);
+        }
+    }
+
+    #[cfg(feature = "format-otlp")]
+    #[test]
     fn the_otlp_schema_compiles_from_the_pinned_protos() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let protos = root.join("../../proto/opentelemetry-proto");

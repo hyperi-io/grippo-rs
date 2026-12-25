@@ -952,6 +952,17 @@ fn a_function_is_called_plainly_or_on_a_value() {
 }
 
 #[test]
+fn a_replaced_function_keeps_its_place() {
+    let one = |_: &[Value<'_>]| Ok(Value::Int(1));
+    let mut options = with("a", one);
+    options.add_function("b", one).unwrap();
+    options.replace_function("a", one).unwrap();
+    let program = Program::compile_with("b() == a()", &options).unwrap();
+    let names: Vec<&str> = program.custom_parts().iter().map(|p| &*p.name).collect();
+    assert_eq!(names, ["a", "b"]);
+}
+
+#[test]
 fn a_function_takes_and_gives_every_kind_of_value() {
     let mut options = with("same", |args| match args {
         [Value::Null] => Ok(Value::Null),
@@ -1003,6 +1014,7 @@ fn a_function_takes_and_gives_every_kind_of_value() {
         ("bad(6)", EvalError::Function),
         ("bad('x')", EvalError::TypeMismatch),
         ("bad(1, 2)", EvalError::TypeMismatch),
+        ("same(optional.of(1))", EvalError::TypeMismatch),
         // Bytes and a duration have no form in grippo's value.
         ("same(b'x')", EvalError::TypeMismatch),
         ("same(duration('1s'))", EvalError::TypeMismatch),

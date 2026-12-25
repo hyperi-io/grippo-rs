@@ -515,6 +515,8 @@ struct Fields {
     minute: Option<i8>,
     second: Option<i8>,
     nanos: Option<i32>,
+    /// What `N` read: the hour, minute, second and nanoseconds of the day.
+    of_day: Option<(i8, i8, i8, i32)>,
 }
 
 impl Fields {
@@ -528,29 +530,37 @@ impl Fields {
         self.hour_of_day = true;
     }
 
-    /// The clock `count` nanoseconds after midnight, which java.time refuses where a letter
-    /// before it read another.
+    /// The clock `count` nanoseconds after midnight, which every other `N` has to read too.
     fn set_nano_of_day(&mut self, count: i64) -> Result<(), Miss> {
         let secs = count / 1_000_000_000;
-        let hour = bound(Field::Hour, secs / 3600)?;
-        let (h, m, s) = (
-            Some(hour),
-            Some(bound(Field::Minute, secs / 60 % 60)?),
-            Some(bound(Field::Second, secs % 60)?),
-        );
-        let ns = i32::try_from(count % 1_000_000_000).ok();
         let read = (
-            self.hour.or(h),
-            self.minute.or(m),
-            self.second.or(s),
-            self.nanos.or(ns),
+            bound(Field::Hour, secs / 3600)?,
+            bound(Field::Minute, secs / 60 % 60)?,
+            bound(Field::Second, secs % 60)?,
+            i32::try_from(count % 1_000_000_000).map_err(|_| Miss::Shape)?,
         );
-        if read != (h, m, s, ns) {
-            return Err(Miss::Shape);
+        match self.of_day.replace(read) {
+            Some(held) if held != read => Err(Miss::Shape),
+            _ => Ok(()),
         }
-        self.set_hour_of_day(hour);
-        (self.minute, self.second, self.nanos) = (m, s, ns);
-        Ok(())
+    }
+
+    /// Gives the clock the time `N` read, or says another letter read another, whatever their
+    /// order, as java.time does. `h` with no `a` is the 12-hour clock's hour, and `N`'s stands.
+    fn take_nano_of_day(&mut self, twelve_letter: bool) -> bool {
+        let Some((h, m, s, ns)) = self.of_day else {
+            return true;
+        };
+        let twelve = twelve_letter && self.meridiem.is_none();
+        let hour = self.hour.unwrap_or(h);
+        let agrees = (hour == h || (twelve && hour % 12 == h % 12))
+            && self.meridiem.is_none_or(|half| noon_side(half, h) == h)
+            && self.minute.unwrap_or(m) == m
+            && self.second.unwrap_or(s) == s
+            && self.nanos.unwrap_or(ns) == ns;
+        self.set_hour_of_day(h);
+        (self.minute, self.second, self.nanos) = (Some(m), Some(s), Some(ns));
+        agrees
     }
 
     fn set_meridiem(&mut self, m: Meridiem) {
@@ -594,8 +604,8 @@ const fn noon_side(m: Meridiem, hour: i8) -> i8 {
 impl<'i> Path<'i> {
     /// The instant this path read, where it took the whole of `input` and
     /// `seen` holds its letters.
-    fn finish(self, input: &[u8], d: &TimeDefaults, seen: Facts) -> Result<Stamp, TimeError> {
-        if self.at != input.len() {
+    fn finish(mut self, input: &[u8], d: &TimeDefaults, seen: Facts) -> Result<Stamp, TimeError> {
+        if self.at != input.len() || !self.fields.take_nano_of_day(seen.has(Facts::TWELVE)) {
             return Err(miss());
         }
         if self.fields.clock_conflicts() {
@@ -611,11 +621,16 @@ impl<'i> Path<'i> {
                 Some(TextZone::Named(&named))
             }
         };
+        // `hh` with no `a` drops the clock, but not the time `N` gave.
+        let clock = match self.fields.of_day {
+            Some(_) => Clock::Kept,
+            None => seen.clock(),
+        };
         let dt = civil(
             &mut tm,
             (d, zone),
             (seen.year(), self.fields.year_digits),
-            seen.clock(),
+            clock,
         )?;
         place(dt, zone, d)
     }
@@ -920,7 +935,7 @@ fn first_of_year(tm: &mut BrokenDownTime) -> Result<(), jiff::Error> {
 
 /// The year for a text with no date at all: Java's is 1 January this year, in the zone that
 /// places the text.
-fn this_year(d: &TimeDefaults, zone: Option<TextZone<'_>>) -> Result<i16, TimeError> {
+pub(super) fn this_year(d: &TimeDefaults, zone: Option<TextZone<'_>>) -> Result<i16, TimeError> {
     match (d.year, d.now) {
         (Some(year), _) => Ok(year),
         (None, Some(now)) => Ok(today(d, zone, now).year()),

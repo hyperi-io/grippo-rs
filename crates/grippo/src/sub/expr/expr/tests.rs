@@ -1158,6 +1158,103 @@ fn a_set_gives_a_record_with_a_fault_inside_each_outcome_alone() {
     }
 }
 
+/// Records read through layers give a set each filter's outcome alone, though
+/// they read a path at a time.
+#[cfg(feature = "parse")]
+#[test]
+fn a_set_gives_a_layered_record_each_outcome_alone() {
+    use super::{Options, Outcome, Program, ProgramSet};
+    use crate::parse::Parsers;
+    use crate::record::{LayerCache, LayerPlan};
+
+    let chain = r#"ndjson > field("doc"):ndjson"#;
+    let layers = LayerPlan::from_chain(chain, &Parsers::new()).unwrap();
+    let texts = [
+        r#"doc.b == "q""#,
+        "doc.b.x == ''",
+        r#"doc.b.x == "q" || doc.c == "q""#,
+        "has(doc.b.y)",
+    ];
+    let alone: Vec<Program> = texts.iter().map(|t| Program::compile(t).unwrap()).collect();
+    let mut builder = Reads::builder();
+    let options = Options::default();
+    let set = ProgramSet::compile_in(&texts, &options, &mut builder).unwrap();
+    let reads = builder.build();
+    let whole: &[u8] = br#"{"doc":"{\"b\":{\"x\":\"\",\"y\":\"\"},\"c\":\"q\"}"}"#;
+    let faulty: &[u8] = br#"{"doc":"{\"b\":{\"x\":\"\",#y\":\"\"}}"}"#;
+    let mut records = vec![faulty.to_vec()];
+    for at in 0..whole.len() {
+        for change in [0x01_u8, 0x20, 0x7f, 0xff] {
+            let mut record = whole.to_vec();
+            record[at] ^= change;
+            records.push(record);
+        }
+    }
+    let (mut outcomes, mut out, mut opened) = (Vec::new(), Vec::new(), 0);
+    for record in &records {
+        let cache = LayerCache::new();
+        let Ok(layered) = layers.open(record, &cache) else {
+            continue;
+        };
+        opened += 1;
+        let on = String::from_utf8_lossy(record);
+        let each: Vec<Option<Outcome>> =
+            alone.iter().map(|p| Some(p.eval_record(layered))).collect();
+        set.outcomes_record(layered, &mut outcomes);
+        assert_eq!(outcomes, each, "{on}");
+        let want: Vec<usize> = (0..each.len())
+            .filter(|&i| each[i] == Some(Outcome::True))
+            .collect();
+        set.matching_record(layered, &mut out);
+        assert_eq!(out, want, "matching on {on}");
+        let first = set.first_record(layered);
+        assert_eq!(first, want.first().copied(), "first on {on}");
+        let mut frame = vec![None; reads.len()];
+        set.matching_in(&mut reads.stage(layered, &mut frame), &mut out);
+        assert_eq!(out, want, "matching_in on {on}");
+    }
+    assert!(opened > 100, "{opened}");
+}
+
+/// A value that fails to read runs alone only the filters that used it, one
+/// read for the rows of an index, each program built when first needed.
+#[cfg(feature = "expr-cel")]
+#[test]
+fn a_bad_value_runs_alone_only_the_filters_that_used_it() {
+    use super::{Fallback, Options, Outcome, Program, ProgramSet};
+
+    let mut texts = vec![
+        "n == 5".to_owned(),
+        r#"status == "x""#.to_owned(),
+        r#"status == "y""#.to_owned(),
+        "1 + n == 6".to_owned(),
+    ];
+    texts.extend((0..50).map(|i| format!("n > {i}")));
+    let options = Options::default().with_fallback(Fallback::Cel);
+    let set = ProgramSet::compile(&texts, &options).unwrap();
+    let record: &[u8] = br#"{"n":5,"status":#}"#;
+    assert_eq!(set.first(record), Some(0));
+    assert_eq!(set.built(), [0_usize; 0]);
+    let each: Vec<Option<Outcome>> = texts
+        .iter()
+        .map(|t| Some(Program::compile_with(t, &options).unwrap().eval(record)))
+        .collect();
+    let mut outcomes = Vec::new();
+    set.outcomes(record, &mut outcomes);
+    assert_eq!(outcomes, each);
+    let want: Vec<usize> = (0..each.len())
+        .filter(|&i| each[i] == Some(Outcome::True))
+        .collect();
+    let mut out = Vec::new();
+    set.matching(record, &mut out);
+    assert_eq!(out, want);
+    assert_eq!(set.built(), [1]);
+
+    // The first true filter is found past one the bad value fails.
+    let set = ProgramSet::compile(&[r#"status == "x""#, "n > 0"], &options).unwrap();
+    assert_eq!(set.first(record), Some(1));
+}
+
 /// `matches` reads every term of a filter with more of them than it keeps bits
 /// for, and more `has()` probes than the plan reads at once.
 #[test]

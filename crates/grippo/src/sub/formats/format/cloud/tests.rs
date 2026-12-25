@@ -69,6 +69,13 @@ fn an_s3_value_keeps_the_quotes_inside_it() {
         ["GET /b?q=\"x y\" HTTP/1.1", "-", "curl/7.15.1"],
         ["GET /b?q=\"x\" 200 HTTP/1.1", "http://h/?q=\"a b\"", "\"\""],
         ["", "", ""],
+        // A client can write the columns after a value into it.
+        [
+            "GET /b HTTP/1.1",
+            "-",
+            "curl\" - FAKEHOST SigV4 FAKE QueryString fake.example TLSv1.3 - - us-east-1 z",
+        ],
+        ["GET /b HTTP/1.1", "x\" - z", "curl"],
     ] {
         let line = s3_with(quoted);
         let got = read(&p, &line).unwrap();
@@ -83,12 +90,14 @@ fn an_s3_value_keeps_the_quotes_inside_it() {
         assert_eq!(of("source_region"), "us-east-1", "{line}");
     }
     // A value it has none of may be a `-` with no quotes.
-    let bare = s3_with(["GET /b HTTP/1.1", "-", "-"]).replace("\"-\"", "-");
-    assert_eq!(read(&p, &bare).unwrap().len(), 27, "{bare}");
-    let bare = s3_with(["GET /b HTTP/1.1", "-", "a \"b\" c"]).replace("\"-\"", "-");
-    assert_eq!(read(&p, &bare).unwrap().len(), 27, "{bare}");
-    let bare = s3_with(["GET /b HTTP/1.1", "x \"y\"", "-"]).replace("\"-\"", "-");
-    assert_eq!(read(&p, &bare).unwrap().len(), 27, "{bare}");
+    for [referer, agent] in [["-", "-"], ["-", "a \"b\" c"], ["x \"y\"", "-"]] {
+        let bare = s3_with(["GET /b HTTP/1.1", referer, agent]).replace("\"-\"", "-");
+        let got = read(&p, &bare).unwrap();
+        assert_eq!(got.len(), 27, "{bare}");
+        for (name, value) in [("referer", referer), ("user_agent", agent)] {
+            assert!(got.contains(&(name.to_owned(), value.to_owned())), "{bare}");
+        }
+    }
     // A megabyte of quotes is read once.
     let quotes = "\"".repeat(1 << 20);
     assert_eq!(

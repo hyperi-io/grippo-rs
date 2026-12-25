@@ -538,7 +538,14 @@ mod parsers {
     fn cloud_logs_read_made_up_lines() {
         use crate::format::cloud::CloudLog;
         check("aws-alb", &CloudLog::aws_alb(), &["cloud-alb"]);
-        check("aws-s3", &CloudLog::aws_s3(), &["cloud-s3"]);
+        // Copies joined on one line read as a user agent that forges fields, so
+        // the agent grows instead, by quotes a client sent.
+        let grow = |seed: &[u8], copies: usize| {
+            let close = memchr::memrchr(b'"', seed).unwrap_or(seed.len());
+            let sent = b"\" x".repeat(seed.len() * copies / 3);
+            [&seed[..close], &sent, &seed[close..]].concat()
+        };
+        check_grown("aws-s3", &CloudLog::aws_s3(), &["cloud-s3"], Some(&grow));
         check("aws-vpc-flow", &CloudLog::aws_vpc_flow(), &["cloud-vpc"]);
     }
 

@@ -7207,9 +7207,12 @@ fn a_raw_record_that_is_not_json_fails_closed() {
     for (bytes, want, masks) in [
         (&br#"{"password": "x",}"#[..], format!("{{{M}:{M}}}"), 2),
         (br#"{"a": "\ud800"}"#, format!("{{{M}: {M}}}"), 2),
+        // The byte order mark stays.
+        (b"\xef\xbb\xbf{\"a\":", format!("\u{feff}{{{M}:{M}}}"), 2),
     ] {
         report.clear();
         let got = s.scrub_json_with(bytes, &mut scratch, &mut report);
+        assert_eq!(s.scrub_json(want.as_bytes()), None, "{bytes:?}");
         assert_eq!(
             got.map(|b| String::from_utf8(b).unwrap()),
             Some(want),
@@ -7680,6 +7683,14 @@ fn a_clean_line_in_place_keeps_every_buffer() {
         );
         assert_eq!(now, held);
         assert!(report.is_empty());
+    }
+    // A string that opens as JSON and isn't any is read in the scratch too.
+    let mut held = JsonBytes(br#"{"message":"[INFO] started"}"#.to_vec());
+    for warm in [false, true] {
+        let scrub = || s.scrub_in_place_with(&mut held, &mut scratch, &mut report);
+        let (changed, asked) = grippo_testkit::alloc::requested_by(scrub);
+        assert!(!changed);
+        assert!(!warm || asked == 0, "{asked} bytes");
     }
     // A find rewrites the same buffer, which is big enough to hold it.
     line.0.clear();
@@ -8241,15 +8252,23 @@ fn an_xml_document_that_does_not_read_fails_closed_as_one_element() {
 #[cfg(feature = "xml")]
 const ONE_ELEMENT: &[u8] = b"<redacted>[CREDENTIAL_FIELD_REDACTED]</redacted>";
 
+/// `got` less the byte order mark it has where `input` has one.
+fn unmarked<'a>(input: &[u8], got: &'a [u8]) -> &'a [u8] {
+    let bom = crate::sub::core::UTF8_BOM;
+    let bare = got.strip_prefix(bom).filter(|_| input.starts_with(bom));
+    bare.unwrap_or(got)
+}
+
 /// Whether `got` is JSON of the kind `input` starts as, every name and value
 /// in it a mask and no two names of an object alike.
 fn only_json_masks(input: &[u8], got: &[u8]) -> bool {
     use serde_json::Value;
     const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
+    let got = unmarked(input, got);
+    let input = unmarked(input, input);
     let Ok(value) = serde_json::from_slice::<Value>(got) else {
         return false;
     };
-    let input = input.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(input);
     let mut only = match input.trim_ascii_start().first() {
         Some(b'{') => value.is_object(),
         Some(b'[') => value.is_array(),
@@ -8307,7 +8326,7 @@ fn every_entry_point_fails_closed_on_corpus_records_that_do_not_read() {
         *rejected.entry(entry.to_owned()).or_default() += 1;
         let at = String::from_utf8_lossy(&input[..input.len().min(80)]);
         let got = got.unwrap_or_else(|| panic!("{entry} {at:?}: the original bytes came back"));
-        let xml = got == ONE_ELEMENT || got == M.as_bytes();
+        let xml = [ONE_ELEMENT, M.as_bytes()].contains(&unmarked(input, &got));
         assert!(
             xml || only_json_masks(input, &got),
             "{entry} {at:?}: {:?}",
@@ -11059,6 +11078,12 @@ fn a_name_in_json_held_in_a_string_reads_its_doubled_escapes() {
         assert_eq!(json(&line).as_deref(), Some(want.as_str()), "{line:?}");
         assert_eq!(text(&want), None, "{want:?}");
         assert_eq!(json(&want), None, "{want:?}");
+    }
+    // The mask lands after characters the outer string escapes, of 1 to 4 bytes.
+    for before in r"\u0041 \u00e9 \u20ac \ud83d\ude00 \/ \\n".split(' ') {
+        let line =
+            |value: &str| format!(r#"{{"msg":"{{\"a\":\"{before}\",\"password\":\"{value}\"}}"}}"#);
+        assert_eq!(json(&line("S3cretValue123")), Some(line(M)), "{before}");
     }
     let user = r#"{"msg":"{\"user\\u0041\":\"S3cretValue123\"}"}"#;
     assert_eq!(text(user), None);

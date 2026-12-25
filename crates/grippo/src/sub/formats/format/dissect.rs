@@ -208,10 +208,11 @@ impl Dissect {
     /// server writes one a client sent.
     #[cfg(feature = "format-access")]
     pub(super) fn with_escaped_quotes(mut self) -> Self {
-        let mut opened = self.lead.ends_with(b"\"");
+        let odd = |text: &[u8]| memchr::memchr_iter(b'"', text).count() % 2 == 1;
+        let mut inside = odd(&self.lead);
         for key in &mut self.keys {
-            key.quoted = opened && key.then.starts_with(b"\"");
-            opened = key.then.ends_with(b"\"");
+            key.quoted = inside && key.then.starts_with(b"\"");
+            inside ^= odd(&key.then);
         }
         self
     }

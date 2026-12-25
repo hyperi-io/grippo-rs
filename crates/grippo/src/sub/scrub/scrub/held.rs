@@ -13,9 +13,12 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use super::ScrubScratch;
 use super::walk::{Event, Part, ValueKind, Values, utf8, value_kind};
 use crate::sub::core::escape::{Spelling, push_escaped, push_quoted_lossy};
+use crate::sub::core::lease::recycle;
 use crate::sub::core::number::number_form;
+use crate::sub::core::path::escaped;
 use crate::sub::core::space::skip_space;
 use crate::sub::scrub::record::{Json, Kind, Miss, Walk, WalkBufs, Walked};
 
@@ -49,7 +52,7 @@ impl<'v, 'a, P: Copy, V: Values<'a, P>> HeldJson<'v, 'a, P, V> {
     pub(super) fn open(
         values: &'v V,
         events: &[Event<'a, P>],
-        bufs: &mut WalkBufs,
+        scratch: &mut ScrubScratch,
     ) -> Option<(Self, Vec<Event<'a, At<P>>>)> {
         let texts = Vec::new();
         let mut held = Self { values, texts };
@@ -57,7 +60,7 @@ impl<'v, 'a, P: Copy, V: Values<'a, P>> HeldJson<'v, 'a, P, V> {
         let own = |e: &Event<'a, P>| e.clone().moved(At::Own);
         for (i, e) in events.iter().enumerate() {
             if may_open(values, e)
-                && let Some(kind) = held.read(At::Own(e.pos), e.depth, STRINGS, bufs, &mut json)
+                && let Some(kind) = held.read(At::Own(e.pos), e.depth, STRINGS, scratch, &mut json)
             {
                 out.extend(events[copied..=i].iter().map(own));
                 if let Some(string) = out.last_mut() {
@@ -82,13 +85,17 @@ impl<'v, 'a, P: Copy, V: Values<'a, P>> HeldJson<'v, 'a, P, V> {
         pos: At<P>,
         depth: usize,
         strings: usize,
-        bufs: &mut WalkBufs,
+        scratch: &mut ScrubScratch,
         out: &mut Vec<Event<'a, At<P>>>,
     ) -> Option<ValueKind> {
         let text = self.bytes(pos).and_then(utf8);
         let text = text.filter(|t| opens_json(t.as_bytes()))?;
-        let mut json = Vec::new();
-        json_events(text.as_bytes(), bufs, &mut Vec::new(), &mut json).ok()?;
+        let mut json = recycle(std::mem::take(&mut scratch.held));
+        let (bufs, open) = (&mut scratch.json, &mut scratch.stack);
+        if json_events(text.as_bytes(), bufs, open, &mut json).is_err() {
+            scratch.held = recycle(json);
+            return None;
+        }
         // A root list has an event of its own, which the string's stands for.
         let list = usize::from(json.first().is_some_and(|root| root.key().is_none()));
         let index = self.texts.len();
@@ -97,13 +104,14 @@ impl<'v, 'a, P: Copy, V: Values<'a, P>> HeldJson<'v, 'a, P, V> {
             span.map_or(At::In(index, 0, 0), |s| At::In(index, s.start, s.end))
         };
         let (string, depth) = (depth, depth + 1 - list);
-        let members = json.into_iter().skip(list).map(|m| {
+        let members = json.iter().skip(list).map(|m| {
             let key = m.key().map(|key| Cow::Owned(key.to_owned()));
             let mut member = Event::new(depth + m.depth, key, m.kind, place(m.pos));
             (member.key_at, member.inside) = (m.key_at.map(place), Some(string));
             member
         });
         let members: Vec<Event<'a, At<P>>> = members.collect();
+        scratch.held = recycle(json);
         let own = match pos {
             At::Own(_) => index,
             At::In(outer, ..) => self.texts[outer].2,
@@ -113,7 +121,7 @@ impl<'v, 'a, P: Copy, V: Values<'a, P>> HeldJson<'v, 'a, P, V> {
             let (at, pos, depth) = (out.len(), m.pos, m.depth);
             let may = strings > 1 && may_open(self, &m);
             out.push(m);
-            if may && let Some(kind) = self.read(pos, depth, strings - 1, bufs, out) {
+            if may && let Some(kind) = self.read(pos, depth, strings - 1, scratch, out) {
                 (out[at].opened, out[at].kind) = (true, kind);
             }
         }
@@ -279,20 +287,13 @@ pub(super) fn splice(text: &[u8], edits: impl IntoIterator<Item = Edit>, out: &m
 fn place_in(raw: &str, (at, read): &mut (usize, usize), to: usize) -> usize {
     let bytes = raw.as_bytes();
     while *read < to && *at < bytes.len() {
-        let (len, wrote) = match bytes[*at..] {
-            [b'\\', b'u', ..] => match raw[*at..].get(2..6).map(|h| u32::from_str_radix(h, 16)) {
-                Some(Ok(0..0x80)) => (6, 1),
-                Some(Ok(0x80..0x800)) => (6, 2),
-                // A pair of surrogates writes one character.
-                Some(Ok(0xD800..0xE000)) => (12, 4),
-                _ => (6, 3),
-            },
-            [b'\\', ..] => (2, 1),
-            _ => {
-                let rest = &bytes[*at..bytes.len().min(*at + to - *read)];
-                let run = memchr::memchr(b'\\', rest).unwrap_or(rest.len());
-                (run, run)
-            }
+        let rest = &bytes[*at..];
+        let (len, wrote) = if let Some(Ok((c, after))) = rest.strip_prefix(b"\\").map(escaped) {
+            (rest.len() - after.len(), c.len_utf8())
+        } else {
+            let rest = &rest[1..rest.len().min(to - *read)];
+            let run = 1 + memchr::memchr(b'\\', rest).unwrap_or(rest.len());
+            (run, run)
         };
         (*at, *read) = (*at + len, *read + wrote);
     }

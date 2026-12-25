@@ -9,7 +9,7 @@ Work through these in order:
 1. Build every grok parser, matcher and plan you run, as [some fail to build](#0511-what-fails-to-build).
 2. Handle the [input that's rejected](#0511-input-thats-rejected).
 3. Run your logs through scrub and compare with 0.5.10. Some [values are left](#0511-values-scrub-leaves) and others [masked](#0511-values-scrub-masks).
-4. Check the answers that changed for [patterns](#0511-patterns-and-grok), [parsers](#0511-parsers-xml-and-json), [layers and dates](#0511-layers-and-dates) and [Python](#0511-python).
+4. Check the answers that changed for [patterns](#0511-patterns-and-grok), [parsers](#0511-parsers-xml-and-json), [filters](#0511-filters), [layers and dates](#0511-layers-and-dates) and [Python](#0511-python).
 
 The [last fixes](#0511-fixes-that-need-no-change) and [what's added](#added-in-0511) need nothing from you.
 
@@ -34,12 +34,13 @@ Each of these built on 0.5.10. Write what's beside it:
 | a user agent byte pattern such as `(?-u:\xC3)` | a text pattern |
 | `ndjson > each:ndjson > cef` with a plan `fallback` | drop the last hop, which never ran |
 | `settings` for `hec`, named only in `auto` | name `hec` in the chain or `candidates` |
+| a `lenient` `hec` in `candidates` or `register` | name it in the chain |
 | `uri: {}` or `query: {}` in a plan | drop the key, as neither takes settings |
 | an nginx format holding `%{`, or a `%t` with a condition | drop them from the format |
 | an XML path of over 256 elements | shorten it. `XmlPath::parse` refuses it |
 | a glob of 17 or more `{a/,b}` in a row, `literal_leading_dot(true)` | a glob for each, or fewer braces |
 
-`%{NUM}` fails with `GrokError::Unknown` and the backreference with `GrokError::Backreference`. The possessive one is `GrokBuildError::Possessive`. A plan's hop after `each` fails with `PlanError::NoBody`, and the `hec` settings with `PlanError::StraySettings`. A date format fails with `GrokError::Date`, and the empty part with `ComposeError::Shape`.
+`%{NUM}` fails with `GrokError::Unknown` and the backreference with `GrokError::Backreference`. The possessive one is `GrokBuildError::Possessive`. A plan's hop after `each` fails with `PlanError::NoBody`, and the `hec` settings with `PlanError::StraySettings`. A date format fails with `GrokError::Date`, and the empty part with `ComposeError::Shape`. The `lenient` one is `Undetectable`, as `PlanError` or `ResolveError`.
 
 `grok:FW.prod` fails with `ResolveError::BadName`, where it gave `DottedInstance`.
 
@@ -58,6 +59,9 @@ Rust calls that return an error where 0.5.10 gave an answer:
 | `EpochUnit::WebKit` reading `1e-19` | 0 |
 | `ZoneNames::zone("UTC+19")` | 19 hours west |
 | `Path::from_pointer("/99999999999999999999").to_steps()` | a key |
+| `ZoneNames::zone` with `UTC+5:30`, `GMT-19` or `utc+19` | the offset with its sign turned round |
+| a `%G %m-%d` time format with a `TimeDefaults` year, on `2020 03-01` | 1 March of that year |
+| `names` on `x == b'\q'` or `x == b'\u0041'` | `Ok` |
 
 Each of these is rejected too:
 
@@ -67,6 +71,7 @@ Each of these is rejected too:
 - A `json_seq` text with no RS before it, a `base64` or `hex` bad byte before the cap, and `truefalse` given to `Writer`.
 - An `aws_s3` line whose quoted value could close at two places.
 - CSV `read_all` past 1 KiB of column names for each byte of the stream, with `ParseError::Limit`.
+- An INI file or an `ndjson` record whose field names come to more than 16 times its size and 1 MiB, with `ParseError::Limit`.
 - `HfsPlus` with a fraction, `Excel1904` with a negative count, and a Java-style pattern of 1,024 or more `[`. 100,000 of them overflowed a thread's stack.
 
 Python raises in these:
@@ -91,11 +96,13 @@ A name matches in the letters it's written in, and so does an `only_fields` key 
 | a Cyrillic, accented or full-width letter in a name | a different letter |
 | U+2011 or U+FF3F between a name's words | only `-` and `_` join |
 | U+FE55, U+FE13 or U+FE66 after a name | no longer a separator |
-| `{"a":["-v","\u2212password","hunter2"]}` | U+2212 opens no flag |
+| `{"a":["-v","\u2212password","hunter2"]}`, or a flag opened by U+FF0D, U+FE63 or U+FF0F | none of them opens a flag |
+| the `2` and closing curly quote the C runtime splits off a `-Password` in curly quotes | each argument is read on its own |
+| `{"api": {"key_fingerprint": "<40 hex digits>"}}`, or `fingerprint`, `key_hash` or `hash` under `api` | a digest by its own name |
 | `password: !a !b !c hunter2xyz` | three or more YAML tags |
 | a card split by zero-width or combining characters, or keycaps | not one run |
 | a card in superscript digits | not read as digits |
-| a card word 30 characters back through combining marks | they count |
+| a card or regional id whose keyword is 30 characters back through combining marks or characters that print nothing, such as U+200B, U+200E and U+FE0F | they count |
 | `TerminalSessionId: 2`, `MetadataHttpTokens: required` | no secret |
 | an `only_fields` key over 256 bytes | it matches no field |
 | a key over 256 bytes, `password` only at its start | its last 256 name it |
@@ -133,6 +140,7 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 | `{"m":"Cookie: a=b\npassword=\n  p4ss"}` | another credential |
 | `{"m":"Cookie: a=b\npassword:\n  - p4ss"}` | another credential, before a YAML list |
 | `{"m":"ConvertTo-SecureString @'\np4ss\n'@"}` | the start of [a here-string](windows.md#typographic-quotes-and-powershell-text) |
+| `{"m":"{\"msg\":\"declined card\",\"ref\":4111111111111111}"}` | a card word in another member, where the number's own key, such as `ref` or `cards`, is no card's |
 
 ## 0.5.11: values scrub masks
 
@@ -150,6 +158,7 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 | `"pass=word"=hunter2` | `hunter2` |
 | `sqlcmd -U sa -z hunter2` | `hunter2` |
 | `myCCs 4111111111111111` | the card |
+| a key holding a Chinese, Japanese, Korean or Russian card word | the card, as after the word in text |
 | `Invalid header value b'abc123def'` | `abc123def`, auth scheme and all |
 | `Illegal header value b'abc'123def'` | `abc'123def`, not `abc` |
 | `or return character(s) in header value: ' abc123def'` | ` abc123def` |
@@ -158,6 +167,7 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 | `{"m" : "to\tbob@example.com"}` as text | the address, not the `t` of `\t` |
 | `<a><password>hunter2</b>` as XML | all of it, as `<redacted>` |
 | JSON that doesn't parse | all of it, one mask |
+| two keys `scrub_value` masks alike | an object, its names told apart, where 0.5.10 gave one string |
 | `run --password "abc"hunter2 now` | to the line's end |
 | `sh -c 'tool --password 'hunter2' -x'` | to the line's end |
 | `'Authorization: Basic 'hunter2''` | to the line's end |
@@ -237,6 +247,15 @@ How 0.5.11 reads each input, where 0.5.10 read it another way:
 | syslog `<14>.NET started` | the message keeps its dot |
 | syslog `<13>1 - h a 7 - -42` | the message is `-42` |
 | syslog with JSON straight after the timestamp | the JSON is the message |
+| syslog `<13>1 - h a - - - `, a byte order mark, `  {"x":1}` | no leading spaces, and the format is `ndjson` |
+| syslog `<134>Jan 15 09:00:01 devname="HQ-01" action=deny` | no hostname, and all of it is the message |
+| syslog structured data whose ids, counted once a param, pass 16 times the line and 1 MiB | the header alone, and the message starts at the `[` |
+| Prometheus `#HELP x y`, `#TYPE x gauge` or `#UNIT x y` | a directive, not a comment |
+| Prometheus `#HELP` or `#TYPE definitions below` | `Malformed` |
+| MessagePack `[0xc1]` | `Malformed` at 0, not `NoMatch` |
+| a MessagePack key that isn't UTF-8 | the offset is the bad byte's, not 0 |
+| HEC `"fields":{"x":"1","x":"2"}` | `x` twice |
+| an HTTP reason phrase that isn't UTF-8, as Latin-1 text is | `reason` holds its bytes, not nothing |
 | `.properties` or `dotenv` with a key twice | the last value |
 | `dotenv` `KEY= # note` | an empty value |
 | `<r x="1"><_x>2</_x></r>`, `attr_prefix: _` | `{"_x":"1","__x":["2"]}` |
@@ -246,7 +265,7 @@ How 0.5.11 reads each input, where 0.5.10 read it another way:
 Formats:
 
 - A quoted value in an Apache or nginx format ends at an unescaped quote.
-- MessagePack and protobuf bytes in a list that aren't UTF-8 are base64. OTLP infinities are `Infinity`, and Prometheus reads `#TYPE` as a directive.
+- MessagePack and protobuf bytes in a list that aren't UTF-8 are base64. OTLP infinities are `Infinity`.
 - `base64` padding out of place points at the first `=` and names the fault there. `AA==A` was offset 4, `a symbol after the padding`, and is offset 2, `padding before the end`.
 - W3C logs under a `#Software:` line naming IIS or the Windows HTTP Server API keep a quote in a value. 0.5.10 dropped the pair round it, and refused a record where two values together looked like one quoted one.
 - `headers` takes `Content-Length: unknown`, and `M-SEARCH` is read as a method.
@@ -267,6 +286,17 @@ XML, JSON and records:
 
 Pass `Fields::rollback` what `mark()` gave. A `SinkMark` built from `len()` drops extra fields from a record with repeated elements.
 
+## 0.5.11: filters
+
+- On a layered record with a bad value, `ProgramSet::matching` and `first` find every filter `outcomes` reports true. They left some out.
+- On the cel fallback, over 1,296 `has()` tests and backtick-quoted root names compile. They were refused as `Limit`.
+- A `ProgramSet` filter of over 64 field paths no longer fails the set with `SetError`. It's listed in `refused()`, or runs on cel under `Fallback::Cel`, so check `refused()`.
+- `timestamp(0).getHours` with a zone it doesn't know is `EvalError::Function`. It was `Overflow`.
+- With `dotted_root_keys`, `a.b == 1` on `{"a":{"b":1},"a.b":}` is `Error(Malformed)`. It was `True`.
+- A record that starts with two byte order marks is `Error(Malformed)` under `whole_record`, and so is a `record::Json` that starts with one. Both were `MissingRoot`.
+- `parse` gives `!!a == b` a root span over the whole text. It started at `a`.
+- `check` marks `matches` in `matches(a, "x")` when regexes are off. It marked the whole text.
+
 ## 0.5.11: layers and dates
 
 Layers:
@@ -281,11 +311,12 @@ Layers:
 
 Dates:
 
-- `N` in a Java-style pattern reads nanoseconds since midnight. `yyyy-MM-dd N` reads `2026-12-09 3600000000005` as 01:00:00.000000005. Write `n` for a fraction of a second.
+- `N` in a Java-style pattern reads nanoseconds since midnight. `yyyy-MM-dd N` reads `2026-12-09 3600000000005` as 01:00:00.000000005. Write `n` for a fraction of a second. Every other clock letter has to agree with `N`, in either order.
 - `yyyy z-'x'` reads `2026 UTC-x`, which it rejected.
 - `ts=%s.%f` reads `ts=-0.5` as half a second before 1970. It read half a second after.
 - With a record date of 2020-01-01, `%G-W%V-%u %H:%M` reads `2026-W50-3 01:00` in the week the text names, not on the record's date.
-- `%j %H:%M` with a `TimeDefaults` year reads `100 01:02`. It failed.
+- `%j %H:%M` reads `100 01:02` in the year `TimeDefaults` or its `now` gives, and is `NoYear` with neither. It failed as `Syntax`.
+- `JulianDay`, `ModifiedJulianDay`, `OleDate` and `Excel1904` read a fraction past 18 digits, which can add a nanosecond.
 - `RenderFormat::Rfc3339` writes an offset of 24 hours or more in UTC, and `RangeError::Hour` no longer prints `0..=23`.
 
 ## 0.5.11: Python

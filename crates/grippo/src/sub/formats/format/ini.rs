@@ -228,7 +228,12 @@ fn names_fit(text: &str) -> bool {
     let lines = 1 + memchr_iter(b'\n', text.as_bytes()).count();
     let (mut most, mut names, mut section) = (budget, budget, 0);
     most.charge(longest.saturating_mul(lines))
-        || text.lines().map(str::trim).all(|line| {
+        || text.lines().all(|line| {
+            // As configparser reads a line, a comment ends it.
+            let line = line.trim();
+            let line = line
+                .find([';', '#'])
+                .map_or(line, |at| line[..at].trim_end());
             let opens = line.starts_with('[');
             section = if opens { line.len() } else { section };
             opens || line.is_empty() || names.charge(section)
@@ -688,6 +693,22 @@ mod tests {
             let limit = matches!(got, Err(ParseError::Limit { .. }));
             assert_eq!((got.is_ok(), limit), (reads, !reads), "{section}: {got:?}");
             assert_eq!(out.len(), usize::from(reads), "{section}");
+        }
+        // A comment is no part of a name, after a section or on a line of its own.
+        for (text, fields) in [
+            (
+                format!("[app] ;{}\n{}", "=".repeat(193), "k=v\n".repeat(6000)),
+                1,
+            ),
+            (
+                format!("[{}]\n{}", "s".repeat(200), "; note\n".repeat(10_000)),
+                0,
+            ),
+        ] {
+            let mut out = Fields::new();
+            let got = Ini::new(IniSyntax::Ini).parse(text.as_bytes(), &mut out);
+            assert!(got.is_ok(), "{got:?}");
+            assert_eq!(out.len(), fields);
         }
     }
 

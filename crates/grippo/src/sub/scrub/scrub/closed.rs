@@ -43,7 +43,7 @@ pub(super) enum Unread {
 /// `bytes` masked as the kind `unread` names, and how many masks that took,
 /// at least 1. `mask` holds no byte JSON or XML escapes.
 pub(super) fn mask(unread: Unread, bytes: &[u8], mask: &str) -> (Vec<u8>, usize) {
-    let bytes = bytes.strip_prefix(BOM).unwrap_or(bytes);
+    let (bom, bytes) = bytes.split_at(BOM.len() * usize::from(bytes.starts_with(BOM)));
     let masked = match unread {
         Unread::Json => {
             mask_json(bytes, mask).unwrap_or_else(|| match bytes.trim_ascii_start().first() {
@@ -57,7 +57,7 @@ pub(super) fn mask(unread: Unread, bytes: &[u8], mask: &str) -> (Vec<u8>, usize)
         Unread::Whole => mask.to_owned(),
     };
     let masks = masked.matches(mask).count();
-    (masked.into_bytes(), masks)
+    ([bom, masked.as_bytes()].concat(), masks)
 }
 
 /// `json` with every name, string, number and bare word replaced by `mask`,

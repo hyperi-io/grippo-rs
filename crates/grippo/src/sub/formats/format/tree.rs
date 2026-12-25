@@ -43,10 +43,6 @@ pub fn each_scalar<T>(items: &[T], scalar: impl Fn(&T) -> bool) -> bool {
 pub struct Tree<'s, 'a> {
     out: &'s mut dyn FieldSink<'a>,
     /// The document walked, which an error's offset counts from.
-    #[cfg_attr(
-        not(feature = "format-msgpack"),
-        allow(dead_code, reason = "read for a MessagePack key")
-    )]
     pub input: &'s [u8],
     mark: SinkMark,
     /// Containers open, the root counted.
@@ -243,15 +239,14 @@ impl<'s, 'a> Tree<'s, 'a> {
         Cow::Owned(text.into_bytes())
     }
 
-    /// The bytes `name` adds to the prefix it sits under. A quoted name takes the `.` before it.
-    fn width(&self, name: &str) -> usize {
-        name.len() - usize::from(self.prefix > 0 && name.starts_with("[\""))
-    }
-
     /// `name`, charged to the name budget with the prefix it sits under.
     fn charged<'n>(&mut self, name: Option<&'n str>) -> Result<Option<&'n str>, ParseError> {
         match name {
-            Some(name) if !self.names.charge(self.prefix + self.width(name)) => {
+            Some(name)
+                if !self
+                    .names
+                    .charge(self.prefix + NameBudget::width(self.prefix, name)) =>
+            {
                 Err(ParseError::Limit {
                     what: "field names longer in total than the document allows",
                 })
@@ -446,7 +441,7 @@ impl<'s, 'a> Tree<'s, 'a> {
         }
         if let Some(name) = name {
             self.out.push_scope(name, Scope::First);
-            self.prefix += self.width(name) + 1;
+            self.prefix += NameBudget::width(self.prefix, name) + 1;
         }
         None
     }
