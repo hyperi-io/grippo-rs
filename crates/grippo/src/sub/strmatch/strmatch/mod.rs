@@ -679,13 +679,13 @@ impl StrMatcher {
     fn each_match(&self, hay: &[u8], mut f: impl FnMut(Match) -> bool) -> bool {
         #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
         if let Plan::Backtrack(plan) = &self.plan {
-            let reader = plan.read_all(hay);
-            let done = if self.java_empty {
-                reader.each_java(f)
-            } else {
-                reader.each(f)
-            };
-            return done.is_ok();
+            let mut run = plan.read_all(hay, 0, self.java_empty);
+            loop {
+                match run.next(broken::Reader::find) {
+                    Ok(Some(m)) if f(m) => {}
+                    done => return done.is_ok(),
+                }
+            }
         }
         for m in self.matches_all(hay) {
             if !f(m) {
