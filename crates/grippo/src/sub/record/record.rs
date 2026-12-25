@@ -556,7 +556,7 @@ fn text_bytes(text: Cow<'_, str>) -> Cow<'_, [u8]> {
 
 fn json_keys(obj: &str, visit: &mut dyn FnMut(&str)) -> Result<(), Miss> {
     let (mut keys, mut object) = (Vec::new(), false);
-    json::values(obj, |level, key, kind, _| match level {
+    json::values_once(obj, |level, key, kind| match level {
         0 => object = kind == Kind::Map,
         1 => keys.extend(key.map(|(name, _)| name)),
         _ => {}
