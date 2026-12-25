@@ -51,7 +51,7 @@ A `KvConfig` with `reading: KvReading::Line`, `extra_quotes: "'"` and `standalon
 
 `Kv::write_into(fields, &mut out)` is the reader's inverse. It appends `name=value` pairs, joined by the pair delimiter, using the same `KvConfig`.
 
-- A value is quoted where it would otherwise split or trim: it holds a delimiter, the separator, a quote, whitespace or a backslash, or it is empty.
+- A value is quoted where it would otherwise split or trim: it holds a delimiter, the separator, a quote or whitespace, or it is empty.
 - The record is read back before it is kept. A key that is empty or holds a delimiter, or a value the line reading can't quote (not UTF-8), gives `KvWriteError::Unreadable` with `out` as it was.
 - Its `field` is one that doesn't read back, the first the check reached, and an earlier field can differ too.
 - A bare key is never written: a flag goes out as `flag=true`.
@@ -64,7 +64,7 @@ Delimiters match between quote bytes on the linear-time regex [tiers](strmatch.m
 
 - The line splits on `pair`, and each part once on its first `separator`: `a=b=c` gives `a` = `b=c`. A match at the start leaves an empty first part, a line with none is one part, and the empty parts at the end are dropped, as Java's `String.split` has it.
 - A part with no separator, an empty part before another, and an empty line are `ParseError::Malformed` with nothing written, where the processor fails the document. `,` and `,,` give no pairs and are no match.
-- There are no quotes, escapes or bare keys: `a="x,y"` with `,` fails at `y"`. `standalone`, `quote`, `extra_quotes`, `whitespace: strict`, `escapes: go`, `next_key` and `escape` fail `Kv::from_config` with `KvConfigError::ElasticsearchReading` or the error the setting has under `pairs`.
+- There are no quotes, escapes or bare keys: `a="x,y"` with `,` fails at `y"`. `standalone`, `quote`, `extra_quotes`, `whitespace: strict`, `escapes: go`, `next_key` and `escape` fail `Kv::from_config` with `KvConfigError::ElasticsearchReading`, `PatternReading` for the last two, or the error the setting has under `pairs`.
 - A key is written as it stands, so `a.b` is the field path `a.b`, and a pair with an empty key writes nothing. The processor fails a kept empty key, and a pair that `include_keys` drops never gets that far.
 - A value is text as written, with nothing trimmed. A line that isn't UTF-8 reads with U+FFFD for each broken sequence.
 - `Kv::write_into` and `escape_value` write no quotes here and reject a value that holds `pair`. A record is written with the literal `pair` and `separator`, and rejected where the patterns don't read it back.
@@ -146,7 +146,7 @@ By default `CsvConfig` reads RFC 4180 and drops a byte order mark. A quote insid
 - `trim` drops the whitespace after unquoting, as `str::trim` drops it. `headers` is a header row's names, `fields` is other records' values.
 - `skip_initial_space` reads as Python's `skipinitialspace` does, so a quote after the spaces opens the field: `1970,  73, "Hi, Mom!"` is `1970`, `73` and `Hi, Mom!`. RFC 4180 counts the spaces as text, so by default the last two are ` "Hi` and ` Mom!"`. A reader splits records the same way.
 - `dialect: elasticsearch` drops a space or tab before an opening quote and between a closing quote and the delimiter, so `a, "b,c" ,d` is `a`, `b,c` and `d`. `trim` then drops the spaces and tabs around an unquoted value, and a quoted value keeps what is inside its quotes. Without `trim` an unquoted value keeps its padding. The delimiter is never padding, so a tab-separated `a\t\tb` has an empty middle field. It can't be set with `skip_initial_space`.
-- Python's `csv` module is the reference for every delimiter: under a space one, a run of spaces is one delimiter. A space quote with `skip_initial_space` is rejected at build.
+- Python's `csv` module is the reference for every delimiter: under a space one with `skip_initial_space`, a run of spaces is one delimiter. A space quote with `skip_initial_space` is rejected at build.
 
 `Csv::record` reads one input as one record and returns its field count, or a `CsvError`:
 

@@ -1,6 +1,6 @@
 # False-positive estimates
 
-Each grok field and each parser `format::stock()` returns has an estimate of how often its match is wrong. The estimates come from our corpus, so measure on yours. The number runs the other way from a confidence score: higher is worse.
+Each grok field but `SEMVER`, and each parser `format::stock()` returns has an estimate of how often its match is wrong. The estimates come from our corpus, so measure on yours. The number runs the other way from a confidence score: higher is worse.
 
 | Module | Source | Entry point |
 | --- | --- | --- |

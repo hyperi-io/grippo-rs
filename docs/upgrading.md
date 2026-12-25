@@ -22,7 +22,7 @@ Each of these built on 0.5.10. Write what's beside it:
 | `a++a` under `Dialect::Oniguruma` | add it with `backtracking_pattern` |
 | `%{NUM}`, where another pattern defined `NUM` inline | define it in each, or in the library |
 | `(?<n>a)(?<n>b)\k<n>` | give each group its own name |
-| `[::]` or `[.a.]` outside a class, `Dialect::Pcre` | `[:]` or `[.a]`, as 0.5.10 read |
+| `[::]`, `[.a.]` or `[=a=]` outside a class, `Dialect::Pcre` | `[:]`, `[.a]` or `[=a]`, as 0.5.10 read |
 | `a{1 ,2}`, `Dialect::Pcre` | `a{1,2}`, or `a\{1 ,2}` for the text |
 | `(a)\g{-+1}`, `Dialect::Pcre` | `\g{-1}` |
 | `(?a)(?u)` or `(?i-:a)`, `Dialect::Python` | keep one flag, or write `(?i:a)` |
@@ -450,7 +450,7 @@ Dates:
 
 **Parse and formats:**
 
-- Three stock grok patterns are wider, as the upstream grok library's legacy patterns have them. `SYSLOG5424PRI` takes any number where it stopped at 191, `PROG` runs through a colon where it stopped before one, and `MONGO3_SEVERITY` is one word character where it took five letters. Lines they dropped or split wrongly now match. `SYSLOG5424SD` still follows RFC 5424.
+- Three stock grok patterns are wider, as the upstream grok library's legacy patterns have them. `SYSLOG5424PRI` takes any number where it stopped at 191, `PROG` runs through a colon where it stopped before one, and `MONGO3_SEVERITY` is one word character where it took five letters. Lines they dropped or split wrongly now match.
 - `chain: auto` with the default `fallback: raw` detects the body of the last parser. A CEF or JSON message inside syslog is parsed where it stayed a plain `message` field. It needs `detect_bodies` on and room under `max_depth`, and `auto*` and `detect_bodies: false` read as before.
 - `Formats::register` and `register_factory` return `ResolveError::Undetectable` when `auto` detects neither the replacement nor any configured variant. A plan with an explicit `candidates` list gets the same check ([parse.md](parse-reference.md#formats)).
 - A JSON reader rejects a raw byte under 0x20 inside a string, and a string with no closing quote. It took the last byte of an unclosed string for the quote.

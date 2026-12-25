@@ -13,7 +13,7 @@ Everything that isn't a stock format or a decoder:
 | --- | --- | --- |
 | [`backtracking`](strmatch.md#backtracking) | `false` | Lookaround and backreferences, on `fancy-regex` |
 | `charset` | `false` | `charset::Transcoder`: UTF-16 and code pages to UTF-8 |
-| [`check`](grok-reference.md#check-your-own-field) | `false` | For your tests: `check::field`, and `check::function` for CEL |
+| [`check`](grok-reference.md#check-your-own-field) | `false` | For your tests: `check::field`, and `check::function` with `expr-cel` |
 | [`compose`](compose.md) | `false` | Parsers joined from field scanners, with no pattern text |
 | [`convert`](convert.md) | `false` | Field text to a typed integer, float, boolean or IP address |
 | [`domain`](domain.md) | `false` | `domain::split`, a host name at its public suffix |
@@ -108,7 +108,7 @@ One feature for each stock format and each decoder:
 
 </details>
 
-- A `KvConfig` that sets a pattern is `KvConfigError::PatternReading` under line reading. Otherwise it needs `format-kv-patterns`, and without it the error is `PatternsOff`. With it, the patterns run on the linear tiers, and one that needs backtracking is `KvConfigError::Backtracking`. The feature turns on `StrMatcherBuilder::backtracking` only to tell a rejected pattern from a broken one.
+- A `KvConfig` that sets a pattern is `KvConfigError::PatternReading` under line reading. Otherwise it needs `format-kv-patterns`, and without it the error is `PatternsOff`. With it, the patterns run on the linear tiers, and one that needs backtracking is `KvConfigError::Backtracking` under `pairs`. `reading: elasticsearch` takes it. The feature turns on `StrMatcherBuilder::backtracking` only to tell a rejected pattern from a broken one.
 - `format-http`, `format-ini`, `format-msgpack`, `format-otlp`, `format-protobuf`, `format-toml` and `format-yaml` read config files and binary records through a maintained crate. See [what each reads](formats-data-reference.md#config-and-binary-layers).
 
 Each `decode-*` feature is a codec of `decode::Decoder`, which hands on the bytes it decoded ([the decoding layers](parse.md#decoding-layers)). Cargo can't turn a feature on from a chain string, so a chain naming a format or decoder the build left out is rejected when you compile the parse plan. Turn on what your chains name, or `full`. `parse::Parsers` gives `ResolveError::Unknown`, since it holds what you registered and no more. `format::resolve_error(name)` gives `ResolveError::FeatureOff` naming the feature, such as `format-yaml` for `yaml`, so a registry of your own returns it for a name it doesn't hold. `format::missing_feature(name)` names the feature alone.

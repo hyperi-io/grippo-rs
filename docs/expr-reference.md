@@ -61,7 +61,7 @@ Another `Record` is read one path at a time as leaves need them.
 - A root key whose quoted spelling, `"key"`, is nowhere in a record with no `\u` escape is `MissingRoot` with no read, even in a record broken in the middle. A record cut short is `Malformed` first. An empty key, or one holding `"`, `\`, `/` or a control character, is always read. `record::Json::find` keeps the same rule.
 - A value read is checked in full. A value passed over is checked as the scan above does. A bad `\u` escape before the value read is `Malformed` on every target.
 - A value is `Malformed` when the record isn't UTF-8 up to its end. A path that finds nothing is `Malformed` when the record isn't UTF-8 at all.
-- Of two equal keys the first wins. A list or a map that `ValueProgram` returns is the record's text as written, repeated keys included, though grippo reads the first of them. `json::repeated_key` finds one.
+- Of two equal keys the first wins. A list or a map that a lowered `ValueProgram` returns is the record's text as written, repeated keys included, though grippo reads the first of them. `json::repeated_key` finds one.
 - The byte entry points skip a byte order mark at the start. They are `eval`, `matches`, `matching`, `outcomes`, `first` and `ValueProgram::eval`.
 - A record that opens as an object must have `}` as its last byte but white space, or it is `Malformed`. That check reads the two ends only.
   - It rejects a record cut short before a last `}`, and text after the record that doesn't end in one.
