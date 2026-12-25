@@ -361,6 +361,8 @@ fn a_check_of_your_own_masks_its_numbers() {
         r#"id = "rs-account", digits = [18], check = "mod97""#,
         r#"id = "us-ssn", digits = [9], gaps = [3, 5], separators = "-", words = ["social security"]"#,
         r#"id = "badge", digits = [4], gaps = [2], words = ["badge"]"#,
+        // As long as a word may be.
+        r#"id = "longest", digits = [5], words = ["abcdefghijklmnopqrstuvwxyz"]"#,
     ] {
         config.add_check(own(keys)).unwrap();
     }
@@ -375,6 +377,8 @@ SIN 046~454~286, 046 454 287 -> SIN <CA_SIN>, 046 454 287
 to 260005601001611379, 260005601001611378 -> to <RS_ACCOUNT>, 260005601001611378
 social security 078-05-1120, 078 05 1120 -> social security <US_SSN>, 078 05 1120
 badge 12 34 56 -> badge <BADGE>
+Abcdefghijklmnopqrstuvwxyz: 12345 -> Abcdefghijklmnopqrstuvwxyz: <LONGEST>
+abcdefghijklmnopqrstuvwxyzes: 12345 -> abcdefghijklmnopqrstuvwxyzes: <LONGEST>
 {"bsn":111222333,"n":111222333} -> {"bsn":"<NL_BSN>","n":111222333}
 {"type":"BSN","number":"111222333"} -> {"type":"BSN","number":"<NL_BSN>"}"#
         .lines()
@@ -423,7 +427,7 @@ id = "x", digits = [0, 8], words = ["w"]
 id = "x", digits = [20], words = ["w"]
 id = "x", digits = [8]
 id = "x", digits = [8], words = ["w  w"]
-id = "x", digits = [8], words = ["a word longer than the thirty read"]
+id = "x", digits = [8], words = ["abcdefghijklmnopqrstuvwxyza"]
 id = "x", digits = [8], gaps = [8], check = "luhn"
 id = "x", digits = [8], separators = "/", check = "luhn"
 id = "x", digits = [2], check = { weighted = { weights = [1], modulus = 11 } }
@@ -928,7 +932,9 @@ fn the_gate_names_a_validator_wherever_its_check_passes() {
                 v.id()
             );
             let named = candidates >> k & 1 == 1;
-            assert_eq!(named, own || v.email.is_some(), "{} on {text:?}", v.id());
+            // An address or a phone number is read only once its check runs.
+            let unread = v.email.is_some() || (named && v.id() == "phone");
+            assert_eq!(named, own || unread, "{} on {text:?}", v.id());
             fired[k] += usize::from(own);
         }
     }
@@ -1644,6 +1650,14 @@ fn plain_text_and_a_key_find_the_same_sensitive_context() {
         ("customer_cc", card),
         ("cardNumber", card),
         ("ccNum", card),
+        ("\u{5361}\u{53f7}", card),
+        ("\u{6211}\u{7684}\u{5361}\u{53f7}", card),
+        ("\u{30ab}\u{30fc}\u{30c9}", card),
+        ("\u{ce74}\u{b4dc}", card),
+        (
+            "\u{41d}\u{43e}\u{43c}\u{435}\u{440} \u{41a}\u{430}\u{440}\u{442}\u{44b}",
+            card,
+        ),
     ] {
         for text in [format!("{name}: {value}"), format!("x {name}={value} y")] {
             let mut report = s.report();

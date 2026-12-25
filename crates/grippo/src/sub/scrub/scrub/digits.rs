@@ -13,8 +13,8 @@
 //! the window. A window holds the longest number at most, so a text costs
 //! linear time.
 
-use std::ops::Range;
-use std::sync::{Arc, LazyLock};
+use std::ops::{Deref, Range};
+use std::sync::LazyLock;
 
 use crate::sub::kernel::kernel::ByteClass;
 
@@ -199,10 +199,16 @@ impl Read {
 /// Numbers come by start, the longest from a start first, and none starts or
 /// ends inside a run of digits. An ASCII digit at either end has no ASCII
 /// letter, digit or `_` beside it, so a number set straight after a word of a
-/// script written without spaces is found.
+/// script written without spaces is found. Without `parse`, a phone number is
+/// any run of the marks and digits one is written in.
+#[cfg_attr(
+    not(feature = "scrub-phone"),
+    expect(unused_variables, reason = "`parse` is a phone number's alone")
+)]
 pub(super) fn numbers(
     text: &str,
-    finds: &[(u32, Arc<Row>)],
+    finds: &[(u32, impl Deref<Target = Row>)],
+    parse: bool,
     mut on: impl FnMut(u32, Range<usize>, bool),
 ) {
     let least = finds
@@ -220,7 +226,7 @@ pub(super) fn numbers(
                 (Find::Iban, Some('A'..='Z' | 'a'..='z')) => iban(text, at),
                 #[cfg(feature = "scrub-phone")]
                 (Find::Phone, Some(plus @ ('+' | '\u{ff0b}'))) => {
-                    phone(text, at - plus.len_utf8(), at)
+                    phone(text, at - plus.len_utf8(), at, parse)
                 }
                 _ => None,
             };
@@ -328,7 +334,7 @@ fn iban(text: &str, at: usize) -> Option<Range<usize>> {
 /// no digit or `+` before it: 8 to 22 digits, blanks, `-`, `.`, `(` and `)`.
 /// With no default region it is one a carrier could assign.
 #[cfg(feature = "scrub-phone")]
-fn phone(text: &str, start: usize, at: usize) -> Option<Range<usize>> {
+fn phone(text: &str, start: usize, at: usize, parse: bool) -> Option<Range<usize>> {
     use rlibphonenumber::PHONE_NUMBER_UTIL;
     let before = text[..start].chars().next_back();
     if is_plus(before) || before.is_some_and(is_digit) {
@@ -350,9 +356,10 @@ fn phone(text: &str, start: usize, at: usize) -> Option<Range<usize>> {
         .map(|(i, c)| at + i + c.len_utf8())
         .filter(|&end| !text[end..].chars().next().is_some_and(is_digit))
         .find(|&end| {
-            PHONE_NUMBER_UTIL
-                .parse(&text[start..end], None)
-                .is_ok_and(|n| PHONE_NUMBER_UTIL.is_valid_number(&n))
+            !parse
+                || PHONE_NUMBER_UTIL
+                    .parse(&text[start..end], None)
+                    .is_ok_and(|n| PHONE_NUMBER_UTIL.is_valid_number(&n))
         })
         .map(|end| start..end)
 }

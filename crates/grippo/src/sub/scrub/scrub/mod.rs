@@ -609,6 +609,8 @@ pub struct ScrubScratch {
     opened: Vec<walk::Opened<'static>>,
     /// A raw JSON record's values, empty between calls.
     events: Vec<walk::Event<'static, &'static str>>,
+    /// The values of JSON a string holds, empty between calls.
+    held: Vec<walk::Event<'static, &'static str>>,
     /// A `serde_json::Value`'s values, empty between calls.
     #[cfg(feature = "scrub-json")]
     value_events: Vec<walk::Event<'static, (usize, &'static serde_json::Value)>>,
@@ -682,6 +684,7 @@ impl ScrubScratch {
             context: Vec::new(),
             opened: Vec::new(),
             events: Vec::new(),
+            held: Vec::new(),
             #[cfg(feature = "scrub-json")]
             value_events: Vec::new(),
             #[cfg(feature = "scrub-json")]
@@ -715,6 +718,7 @@ impl ScrubScratch {
         lease::trim(&mut self.context);
         lease::trim(&mut self.opened);
         lease::trim(&mut self.events);
+        lease::trim(&mut self.held);
         #[cfg(feature = "scrub-json")]
         lease::trim(&mut self.value_events);
         #[cfg(feature = "scrub-json")]

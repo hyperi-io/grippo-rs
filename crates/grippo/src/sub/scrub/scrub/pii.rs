@@ -20,6 +20,7 @@
 //! apart by any space separator, so full-width and Arabic-Indic digits read as
 //! ASCII ones.
 
+use std::cell::LazyCell;
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
@@ -122,18 +123,15 @@ impl Row {
     /// as a credential name's are, holds one of this row's words.
     fn keyed_by(&self, words: &str) -> bool {
         match self.spelling {
-            Spelling::Whole => words.split('_').any(|w| self.words.iter().any(|x| x == w)),
+            Spelling::Whole => {
+                words.split('_').any(|w| self.words.iter().any(|x| x == w))
+                    || (self.anchor == Anchor::WordOrGrouped
+                        && !words.is_ascii()
+                        && SCRIPT_CARD_WORDS.iter().any(|w| words.contains(w)))
+            }
             Spelling::Across => {
                 (0..words.len()).any(|at| spelled(words, at, &self.words, true).is_some())
             }
-        }
-    }
-
-    /// Whether `value`, a member naming its object's kind, anchors this row.
-    fn kind_of(&self, value: &str) -> bool {
-        match self.spelling {
-            Spelling::Whole => is_one_of(value, &self.words),
-            Spelling::Across => self.keyed_by(&super::field::joined_words(value)),
         }
     }
 }
@@ -219,7 +217,8 @@ fn own(check: &NumberCheck) -> Result<Arc<Row>, ScrubError> {
     let most = check.digits.iter().copied().max().unwrap_or(0);
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
     let letters = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic());
-    let word = |w: &String| w.len() <= PROXIMITY && w.split(' ').all(letters);
+    // Its plural and a `: ` after it fit the window too.
+    let word = |w: &String| w.len() + "es: ".len() <= PROXIMITY && w.split(' ').all(letters);
     let reason = if check.id.is_empty() || !check.id.chars().all(plain) {
         "an id is letters, digits, `-` and `_`"
     } else if check.digits.is_empty() || check.digits.contains(&0) || most > CARD_MOST {
@@ -229,7 +228,7 @@ fn own(check: &NumberCheck) -> Result<Arc<Row>, ScrubError> {
     } else if !check.separators.chars().all(|c| " \t-._".contains(c)) {
         "a separator is a blank, a tab, `-`, `.` or `_`"
     } else if !check.words.iter().all(word) {
-        "a word is ASCII letters and single blanks, 30 characters at most"
+        "a word is ASCII letters and single blanks, 26 characters at most"
     } else if check.check == CheckDigit::None && check.words.is_empty() {
         "with no check digit it needs words"
     } else if let CheckDigit::Weighted {
@@ -418,9 +417,14 @@ impl Gate {
         if value.len() > KIND_MAX {
             return 0;
         }
+        let words = LazyCell::new(|| super::field::joined_words(value));
+        let anchors = |row: &Row| match row.spelling {
+            Spelling::Whole => is_one_of(value, &row.words),
+            Spelling::Across => row.keyed_by(&words),
+        };
         self.finds
             .iter()
-            .filter(|(_, row)| row.anchor != Anchor::None && row.kind_of(value))
+            .filter(|(_, row)| row.anchor != Anchor::None && anchors(row))
             .fold(0, |bits, (bit, _)| bits | bit)
     }
 
@@ -525,15 +529,15 @@ impl Gate {
     pub(super) fn starts(&self, text: &[u8]) -> bool {
         let mut starts = false;
         let text = text.utf8_chunks().next().map_or("", |chunk| chunk.valid());
-        digits::numbers(text, &self.finds, |_, m, _| starts |= m.start == 0);
+        digits::numbers(text, &self.finds, true, |_, m, _| starts |= m.start == 0);
         starts
     }
 
     /// The email check's bit, and one for each validator whose check a number
-    /// in `text` passes, its words unread.
+    /// in `text` passes, its words unread and a phone number unparsed.
     pub(super) fn candidates(&self, text: &str) -> u32 {
         let mut found = self.email;
-        digits::numbers(text, &self.finds, |bit, _, _| found |= bit);
+        digits::numbers(text, &self.finds, false, |bit, _, _| found |= bit);
         found
     }
 }
@@ -571,7 +575,7 @@ impl Pii {
             return found;
         }
         let mut near = Near::default();
-        digits::numbers(text, &[(1, Arc::clone(&self.row))], |_, m, grouped| {
+        digits::numbers(text, &[(1, row)], true, |_, m, grouped| {
             if row.anchor == Anchor::None
                 || cx.keyed
                 || (row.anchor == Anchor::WordOrGrouped && grouped)
@@ -748,7 +752,7 @@ pub(super) fn merge_spans(mut spans: Vec<Range<usize>>) -> Vec<Range<usize>> {
 }
 
 /// Card words in scripts written without spaces between words, matched
-/// lower-cased anywhere in the window: Chinese, Japanese, Korean and Russian.
+/// lower-cased anywhere in the window or a key: Chinese, Japanese, Korean and Russian.
 const SCRIPT_CARD_WORDS: [&str; 8] = [
     "\u{5361}\u{53f7}",
     "\u{4fe1}\u{7528}\u{5361}",

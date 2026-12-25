@@ -87,11 +87,13 @@ A name matches in the letters it's written in, and so does an `only_fields` key 
 | a Cyrillic, accented or full-width letter in a name | a different letter |
 | U+2011 or U+FF3F between a name's words | only `-` and `_` join |
 | U+FE55, U+FE13 or U+FE66 after a name | no longer a separator |
-| `{"a":["-v","\u2212password","hunter2"]}` | U+2212 opens no flag |
+| `{"a":["-v","\u2212password","hunter2"]}`, or a flag opened by U+FF0D, U+FE63 or U+FF0F | none of them opens a flag |
+| the `2` and closing curly quote the C runtime splits off a `-Password` in curly quotes | each argument is read on its own |
+| `{"api": {"key_fingerprint": "<40 hex digits>"}}`, or `fingerprint`, `key_hash` or `hash` under `api` | a digest by its own name |
 | `password: !a !b !c hunter2xyz` | three or more YAML tags |
 | a card split by zero-width or combining characters, or keycaps | not one run |
 | a card in superscript digits | not read as digits |
-| a card word 30 characters back through combining marks | they count |
+| a card or regional id whose keyword is 30 characters back through combining marks or characters that print nothing, such as U+200B, U+200E and U+FE0F | they count |
 | `TerminalSessionId: 2`, `MetadataHttpTokens: required` | no secret |
 | an `only_fields` key over 256 bytes | it matches no field |
 | a key over 256 bytes, `password` only at its start | its last 256 name it |
@@ -129,6 +131,7 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 | `{"m":"Cookie: a=b\npassword=\n  p4ss"}` | another credential |
 | `{"m":"Cookie: a=b\npassword:\n  - p4ss"}` | another credential, before a YAML list |
 | `{"m":"ConvertTo-SecureString @'\np4ss\n'@"}` | the start of [a here-string](windows.md#typographic-quotes-and-powershell-text) |
+| `{"m":"{\"msg\":\"declined card\",\"ref\":4111111111111111}"}` | a card word in another member, where the number's own key, such as `ref` or `cards`, is no card's |
 
 ## 0.5.11: values scrub masks
 
@@ -146,6 +149,7 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 | `"pass=word"=hunter2` | `hunter2` |
 | `sqlcmd -U sa -z hunter2` | `hunter2` |
 | `myCCs 4111111111111111` | the card |
+| a key holding a Chinese, Japanese, Korean or Russian card word | the card, as after the word in text |
 | `Invalid header value b'abc123def'` | `abc123def`, auth scheme and all |
 | `Illegal header value b'abc'123def'` | `abc'123def`, not `abc` |
 | `or return character(s) in header value: ' abc123def'` | ` abc123def` |
@@ -154,6 +158,7 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 | `{"m" : "to\tbob@example.com"}` as text | the address, not the `t` of `\t` |
 | `<a><password>hunter2</b>` as XML | all of it, as `<redacted>` |
 | JSON that doesn't parse | all of it, one mask |
+| two keys `scrub_value` masks alike | an object, its names told apart, where 0.5.10 gave one string |
 | `run --password "abc"hunter2 now` | to the line's end |
 | `sh -c 'tool --password 'hunter2' -x'` | to the line's end |
 | `'Authorization: Basic 'hunter2''` | to the line's end |
