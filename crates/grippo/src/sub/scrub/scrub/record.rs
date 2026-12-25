@@ -357,7 +357,8 @@ impl Scrubber {
 
     /// A record that didn't read, or couldn't be written back, masked as the
     /// kind `unread` names: see [`closed::mask`]. `true` when `out` holds the
-    /// masked record, `false` under observe and for a record masked already.
+    /// masked record, `false` under observe and for a record masked already,
+    /// both counted.
     #[cold]
     #[inline(never)]
     pub(super) fn fail_closed(
@@ -369,11 +370,8 @@ impl Scrubber {
     ) -> bool {
         self.own(report);
         let (masked, n) = closed::mask(unread, bytes, &self.pair_token);
-        if masked == bytes {
-            return false;
-        }
         report.add_n(self.compiled().rules.len(), super::FindKind::Malformed, n);
-        if self.redactor.observes() {
+        if masked == bytes || self.redactor.observes() {
             return false;
         }
         report.set_changed();

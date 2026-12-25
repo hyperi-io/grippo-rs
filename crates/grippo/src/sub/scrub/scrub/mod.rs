@@ -8,11 +8,10 @@
 
 //! Secret detection and redaction with gitleaks' rules and gitleaks' answers.
 //!
-//! Each rule's keywords go into one overlapping signature set over the
-//! lower-cased text, so text that names no keyword runs no regex. A table of
-//! the keywords' first three bytes rules most clean text out before the set
-//! runs. A rule's
-//! regex runs ASCII-only, as RE2 does. Its secret is the configured capture
+//! Each rule's keywords go into one overlapping signature set, which reads
+//! ASCII text in either case and any other lower-cased, so text that names no
+//! keyword runs no regex. A search for the first keyword rules most clean text
+//! out before the set runs. A rule's regex runs ASCII-only, as RE2 does. Its secret is the configured capture
 //! group, else the first non-empty one, else the whole match. A secret at or
 //! under the rule's entropy is dropped, and so is one an allowlist matches.
 
@@ -3643,12 +3642,15 @@ fn names_header(key: &str) -> bool {
 }
 
 /// Whether `key` holds `headers`, either case, as a whole word, as
-/// `headers_in`, `requestHeaders` and `HTTPHeaders` do.
+/// `headers_in`, `requestHeaders` and `HTTPHeaders` do. A letter past ASCII
+/// is none of the word's.
 fn holds_headers(key: &str) -> bool {
     let is = |w: &[u8]| w[0] | 0x20 == b'h' && w.eq_ignore_ascii_case(b"headers");
     // Few keys hold the letters, and splitting one into words costs more than looking.
     key.as_bytes().windows(7).any(is)
-        && crate::sub::text::names::name_words(key).any(|word| is(word.as_bytes()))
+        && crate::sub::text::names::name_words(key)
+            .flat_map(|word| word.split(|c: char| !c.is_ascii()))
+            .any(|word| word.eq_ignore_ascii_case("headers"))
 }
 
 /// `r` widened so it neither starts nor ends inside a UTF-8 character, and

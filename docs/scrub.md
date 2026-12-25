@@ -234,7 +234,7 @@ Each layer finds one kind of thing:
 | PII | `PII` | Personal data: cards, IBANs, emails, phones, national ids |
 
 - The Field layer reads a field name as a credential when it ends in a credential term (`db_password`, `passcode`, `secretAccessKey` or `x-api-key`), or holds `password`, `passwd`, `passphrase`, `pw`, `authorization` or `authorisation` as a whole word, as `password_confirmation` does. A later word that says the name is about the credential, as in `password_min_length`, lifts it. A masked value becomes `[CREDENTIAL_FIELD_REDACTED]`.
-- The Secret layer runs one keyword pass over the lower-cased text and picks the rules worth running. Each rule's regex is ASCII-only, as RE2's is, except that `\s` also reads a space of another script ([Where it differs from gitleaks](#where-it-differs-from-gitleaks)).
+- The Secret layer runs one keyword pass over the text, whatever its case, and picks the rules worth running. Each rule's regex is ASCII-only, as RE2's is, except that `\s` also reads a space of another script ([Where it differs from gitleaks](#where-it-differs-from-gitleaks)).
 - The Text layer finds the value after a credential key (`password=x`, `--password x`, `Authorization: Basic ...`), URL passwords, bearer tokens, signed URL parameters and a header value an HTTP client's error quotes as rejected (`Illegal header value b'...'`). `pass:`, `auth:`, `token:`, `email:` and `phone:` keep their value after an ordinary word. They mask at a line start, after a delimiter, a quote or another pair, joined to a prefix or suffix (`db_pass:`), or after a word that names a credential with it (`API token:`). `pin:` and `otp:` mask after any word, so `Your OTP: 482913` loses its code.
 - The PII layer confirms each find with its check. Phone numbers need `scrub-phone`. An email's apostrophe counts, as in `o'brien@example.ie`. A systemd unit such as `user@1000.service` is no email. A region's ids run once it's named ([Regional ids](#regional-ids)).
 
@@ -313,7 +313,7 @@ config:
 ---
 flowchart TB
   accTitle: L4 Detail -- Scrub secret rule
-  accDescr: One keyword pass over a lower-cased copy of the text marks the rules whose keywords appear, and a rule with no keywords is always marked. A marked rule runs its regex. A find an allowlist matches, or one at or under the rule's entropy, is counted and left in the text. Any other find becomes a token.
+  accDescr: One keyword pass over the text, whatever its case, marks the rules whose keywords appear, and a rule with no keywords is always marked. A marked rule runs its regex. A find an allowlist matches, or one at or under the rule's entropy, is counted and left in the text. Any other find becomes a token.
   subgraph stage_1["Stage 1"]
     direction LR
     pass("<b>Keyword pass</b><br/><span>one signature set</span>")
