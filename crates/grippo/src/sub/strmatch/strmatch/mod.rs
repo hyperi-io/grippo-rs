@@ -120,7 +120,6 @@ use dialect::Terminators;
 #[doc(hidden)]
 pub use dialect::ascii_set;
 use joined::Joined;
-#[cfg(feature = "grok")]
 use plan::{Matches, Plan};
 use regex_syntax::hir::Hir;
 
