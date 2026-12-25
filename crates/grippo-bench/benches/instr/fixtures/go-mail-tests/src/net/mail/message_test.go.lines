@@ -109,7 +109,6 @@ Message-ID: <1234@local.machine.example>
 		`<def!xyz%abc@example.com>`,
 		`<_somename@example.com>`,
 		`<~@example.com>`,
-		`<"..."@test.com>`,
 		`<"john..doe"@example.com>`,
 		`<"john.doe."@example.com>`,
 		`<".john.doe"@example.com>`,

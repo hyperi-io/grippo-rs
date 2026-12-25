@@ -32,7 +32,7 @@ cargo nextest run --all-features
 
 The cache is `$GRIPPO_CORPUS`, else `~/.cache/grippo-corpus`. loghub asks anyone who uses its logs to cite it: Jieming Zhu, Shilin He, Pinjia He, Jinyang Liu and Michael R. Lyu, 'Loghub: A Large Collection of System Log Datasets for AI-driven Log Analytics', ISSRE 2023. Its notice stays with the cache, never in git. `python3 fuzz/seed_from_corpus.py` seeds the `parsers`, `factory` and `framers` fuzz targets from the committed tier.
 
-The `corpus` workflow fetches the local tier and runs every test over both tiers. It runs on each push to main and beta, and on a pull request that touches the corpus, the fetch script or the workflow. The `corpus-upstream` workflow re-checks every source against its upstream each week and opens an issue when one has moved. Pull requests aren't blocked by it, because they check the cached copies by sha256.
+The `corpus` workflow fetches the local tier and runs every test over both tiers. It runs on each push to main and beta, and on a pull request that touches the corpus, the hit floors, the fetch script or the workflow. The `corpus-upstream` workflow re-checks every source against its upstream each week and opens an issue when one has moved. Pull requests aren't blocked by it, because they check the cached copies by sha256.
 
 ## Reading the licence
 
@@ -65,7 +65,7 @@ Find it first. Other parser projects' test fixtures and published sample sets ar
 
 Gzip a sample over about 100 KB: `gzip = true` on the row. The fetch script writes only the local tier, so a committed file is copied into `<id>/` in the corpus as the row builds it, gzipped where the row says.
 
-Add the row. Pin `ref` to a commit, never a branch. Tag each file with the format names the tests iterate by (`syslog`, `cef`, `access`, `json` and so on, the full set is in the manifest). A file no format test should read gets the tag of its kind alone, such as `commands`, `http-headers`, `held-json`, `prose`, `names`, `versions`, `sizes` or `money`, and no `format`. Say what `keep` takes:
+Add the row. Pin `ref` to a commit, never a branch. Tag each file with the format names the tests iterate by (`syslog`, `cef`, `access`, `json` and so on, the full set is in the manifest). A file no format test should read gets the tag of its kind alone, such as `commands`, `http-headers`, `held-json`, `prose`, `names`, `versions` or `sizes`, and no `format`. Some code has to name the tag, or a test fails. Say what `keep` takes:
 
 - `all`
 - `all drop 10-20` to leave out lines 10 to 20
@@ -102,10 +102,11 @@ tally.finish("cef");
 
 Cost is held by `Tally::scales`:
 
-- It joins copies of the longest record into an input of about 1 KB, at least four copies, and one 32 times longer, and runs each 5 times alternately. A record over 4 KiB isn't grown. A long run over a quarter second is timed twice.
-- It fails when the fastest long run costs 256 times the fastest short one or more, the short one counted as at least a microsecond. Linear work costs 32 times, and work that rereads the input from each position 1,024.
+- It joins copies of the longest record into an input of about 1 KB, at least four copies, and one 32 times longer, and counts the user-space instructions each takes. A record over 4 KiB isn't grown.
+- It fails when the long input takes 256 times the short one or more, the short one counted as at least 4,000. Linear work takes 32 times, and work that rereads the input from each position 1,024.
+- A host with no instruction counter checks only for a panic, as the [other growth checks](testing-reference.md#hostile-input) do.
 - `Join` says how copies go together: on one line, on their own lines, as a JSON array, or in whatever wrapper the format needs. A format that stops reading at the first record costs the same at both lengths and passes.
-- Where the code counts work units, as grok's steps do, `Tally::scales_work` takes the units instead of the time. It fails when the long input changes the outcome or spends 40 times the units or more. Time can't fail it, so a stalled host doesn't.
+- Where the code counts work units, as grok's steps do, `Tally::scales_work` takes the units instead of instructions. It fails when the long input changes the outcome or spends 40 times the units or more, on every host.
 - Where the code has a work budget, a test asserts the budget wasn't spent instead.
 
 `Tally::finish` fails on any problem, and on a file whose hit count fell more than 5% below its floor in `crates/grippo-testkit/hits.toml`. A new file with no floor fails too, and prints the row to add.

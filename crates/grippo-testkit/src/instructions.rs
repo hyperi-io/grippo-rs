@@ -10,6 +10,19 @@
 //! machine and a loaded CI runner, so a test can check how work grows without
 //! timing it.
 
+/// Notes that `what` went uncounted.
+///
+/// # Panics
+///
+/// With `GRIPPO_REQUIRE_PMU` set, where a count is required.
+pub fn not_counted(what: &str, why: &str) {
+    assert!(
+        std::env::var_os("GRIPPO_REQUIRE_PMU").is_none(),
+        "{what}: no instruction count under GRIPPO_REQUIRE_PMU, {why}"
+    );
+    eprintln!("SKIPPED {what}: {why}");
+}
+
 /// The user-space instructions `f` retires on this thread.
 ///
 /// Kernel and hypervisor instructions are excluded.

@@ -146,6 +146,21 @@ mod parsers {
             }
         });
         assert!(n > 0, "{check}: no records tagged {tags:?}");
+        // The corpus holds no record these readers take, so their floors are
+        // zero and a record written to the format stands in.
+        let made: &[u8] = match check {
+            "leef" => b"LEEF:1.0|Acme|Box|1.0|100|src=192.0.2.1",
+            "gelf" => br#"{"version":"1.1","host":"h","short_message":"x"}"#,
+            "dotenv" => b"KEY=value",
+            "http-headers" => b"Host: example.com\r\n\r\n",
+            _ => b"",
+        };
+        if !made.is_empty() {
+            assert!(read(parser, made).parsed, "{check}: refused its own format");
+            if seed.is_empty() {
+                seed = made.to_vec();
+            }
+        }
         // With no record parsed there is no valid input to grow, and the hit floors catch that.
         if seed.is_empty() {
             eprintln!(
@@ -1602,7 +1617,9 @@ fn convert_reads_real_tokens_as_std_does() {
                     ..*r
                 };
                 let Some((int, float, ip)) = tally.caught("convert", &at, || {
-                    let _ = parse_bool(token);
+                    if let Ok(std) = token.parse::<bool>() {
+                        assert_eq!(parse_bool(token).ok(), Some(std), "{token:?}");
+                    }
                     (
                         parse_int(token),
                         parse_float(token, Width::Double),
@@ -1611,19 +1628,21 @@ fn convert_reads_real_tokens_as_std_does() {
                 }) else {
                     continue;
                 };
-                if let (Ok(ours), Ok(std)) = (&int, token.parse::<i64>())
-                    && *ours != std
+                if let Ok(std) = token.parse::<i64>()
+                    && int.as_ref().ok() != Some(&std)
                 {
-                    tally.problem("convert", &at, &format!("int {ours}, std {std}"));
+                    tally.problem("convert", &at, &format!("int {int:?}, std {std}"));
                 }
                 if token.parse::<std::net::IpAddr>().is_ok() && ip.is_err() {
                     tally.problem("convert", &at, "an IP std reads was refused");
                 }
-                if let (Ok(ours), Ok(std)) = (float, token.parse::<f64>())
-                    && ours.to_bits() != std.to_bits()
-                    && !(ours.is_nan() && std.is_nan())
+                let same = |ours: f64, std: f64| {
+                    ours.to_bits() == std.to_bits() || ours.is_nan() && std.is_nan()
+                };
+                if let Ok(std) = token.parse::<f64>()
+                    && !float.as_ref().is_ok_and(|&ours| same(ours, std))
                 {
-                    tally.problem("convert", &at, &format!("float {ours}, std {std}"));
+                    tally.problem("convert", &at, &format!("float {float:?}, std {std}"));
                 }
             }
             tally.count("convert", r, true);
@@ -1686,10 +1705,10 @@ fn decoders_give_back_real_lines() {
                 Ok(Parsed::Decoded(out)) => Some(out.bytes().to_vec()),
                 _ => None,
             });
-            if let Some(Some(bytes)) = got {
+            if let Some(bytes) = got {
                 tally.count(d.name(), r, true);
-                if bytes != r.bytes {
-                    tally.problem(d.name(), r, "decoded to other bytes");
+                if bytes.as_deref() != Some(r.bytes) {
+                    tally.problem(d.name(), r, "didn't decode to its bytes");
                 }
             }
         }
@@ -2043,6 +2062,13 @@ fn xml_trim_text_off_adds_only_white_space_on_real_documents() {
             return;
         };
         let trimmed = to_json(r.bytes, &trim);
+        if kept.is_ok() != trimmed.is_ok() {
+            tally.problem(
+                "xml::trim_text",
+                r,
+                "one setting reads it and the other refuses",
+            );
+        }
         let (Ok(kept), Ok(trimmed)) = (kept, trimmed) else {
             return;
         };

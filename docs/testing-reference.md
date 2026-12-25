@@ -32,8 +32,8 @@ Each row has these keys:
 
 - A row with no `secrets` must come back unchanged.
 - Any 3 characters in a row that only the secret holds count as a leak, so a mask that stops short fails.
-- A second scrub must give the same bytes, and a JSON record must stay JSON.
-- A `known_gap` row that holds fails until the mark comes off. Never change a label to fit the output.
+- A second scrub must give the same bytes, and a JSON record must stay JSON, each value and held string of its kind.
+- A `known_gap` row forgives only a secret left behind, and fails once it holds until the mark comes off. Never change a label to fit the output.
 
 ## Hostile input
 
@@ -105,7 +105,6 @@ With the `expr-cel` feature on, every filter and value those tests generate also
 Each lane's test counts the committed corpus again, rebuilds every published row from that count, and fails when a row, a count or the digest of what a check does has moved.
 
 - The digest covers what the check takes of the corpus and what it matches of a fixed probe set: random strings, corpus values cut short, and values set in context. A field's probes are scanned from their start and after a space, `=`, a quote, a letter and a digit.
-- A sampled record with a match no one has judged stops the count.
 - A write stopped between a table and its counts fails the test. The counts file names a hash of both files, and the recount checks the counts.
 - A corpus id is the tiers counted and the sha256 of every file of those tiers: its path, unit, format, tags, header lines and bytes.
 

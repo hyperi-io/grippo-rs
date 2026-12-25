@@ -128,9 +128,6 @@ def test_gungraun_rows_without_an_inventory_row_says_so() -> None:
 
 def test_the_instr_bench_has_a_workload_for_every_function() -> None:
     main = SCRIPTS.parent / "crates/grippo-bench/benches/instr/main.rs"
-    if not main.exists():
-        pytest.skip("this tree has no instr bench")
-
     found = set(
         re.findall(
             r"^fn (\w+)\(arm: Case\)", main.read_text(encoding="utf-8"), re.MULTILINE
