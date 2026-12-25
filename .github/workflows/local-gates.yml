@@ -55,6 +55,6 @@ jobs:
         run: cargo fmt --manifest-path grippo-py/Cargo.toml --check
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: scripts tests
-        run: uv run --no-project --python 3.14 --with pytest pytest -q scripts
+        run: uv run --no-project --python 3.14 --with pytest==9.2.0 pytest -q scripts
       - name: grippo-py ruff format
         run: uvx ruff@0.17.7 format --check grippo-py
