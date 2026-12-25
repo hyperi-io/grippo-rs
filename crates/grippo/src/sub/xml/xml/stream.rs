@@ -442,7 +442,7 @@ impl<'c> Records<'c> {
             let end = from + position(&reader);
             // Text running to the end of the chunk may go on in the next, and
             // waits, held within the cap, until it ends.
-            if !last && end == buf.len() && matches!(event, Event::Text(_) | Event::GeneralRef(_)) {
+            if !last && end == buf.len() && matches!(event, Event::Text(_)) {
                 self.guard(self.base + end as u64, buf.len() - at)?;
                 break;
             }

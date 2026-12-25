@@ -1111,6 +1111,28 @@ fn text_still_open_at_the_end_of_a_chunk_is_held_within_the_cap() {
     }
 }
 
+/// An entity ends at its `;`, so a chunk that ends on one adds nothing held to
+/// the text after it, in a record or between them.
+#[test]
+fn an_entity_at_the_end_of_a_chunk_is_not_held_with_the_text_after_it() {
+    let text = "x".repeat(200);
+    let between = format!("<r>a&#x41;{text}&amp;b<i/></r>");
+    let inside = format!("<r><i>a&#x41;{text}&amp;b</i></r>");
+    let fits = |max: &usize| to_records(inside.as_bytes(), &capped(*max, "/r/i")).is_ok();
+    // The text and `<r>`'s own 3 bytes, and the record with a cut `</i`.
+    let caps = [text.len() + 3, (1..=1024).find(fits).unwrap() + 3];
+    for (doc, max) in [&between, &inside].into_iter().zip(caps) {
+        let cfg = Arc::new(capped(max, "/r/i"));
+        let whole = to_records(doc.as_bytes(), &cfg).unwrap();
+        let whole: Vec<_> = whole.iter().map(|r| String::from_utf8_lossy(r)).collect();
+        for size in 1..=doc.len() {
+            let (out, err) = stream(XmlRecords::new(Arc::clone(&cfg)), doc, size);
+            assert_eq!(err, None, "{doc} in chunks of {size}");
+            assert_eq!(out, whole, "{doc} in chunks of {size}");
+        }
+    }
+}
+
 /// A SOAP Header or Fault and a carried element are read into trees of their
 /// own, which the record cap holds too.
 #[test]
