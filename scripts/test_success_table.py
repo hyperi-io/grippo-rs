@@ -473,8 +473,9 @@ COUNTED = {
         (0, "instr_ua", {"rows": LOST}, "1.0 has no figure for instr_ua/x: perf"),
         (1, "instr_ua", {"rows": PANICKED}, "1.1 has no figure for instr_ua/x: pan"),
         (0, "instr_ua", {"rows": PANICKED}, ""),
+        (0, "instr_ua", {"why": "error: linking failed"}, "1.0 has no rows for ins"),
     ],
-    ids=["app", "arms", "part", "row", "panic", "earlier library"],
+    ids=["app", "arms", "part", "row", "panic", "earlier library", "linker"],
 )
 def test_a_run_with_a_hole_gives_no_page(
     tmp_path: Path,
@@ -545,7 +546,9 @@ def test_two_runs_give_every_row_and_the_page(
     page = (tmp_path / st.PAGE).read_text(encoding="utf-8")
     assert "| instr_ua/os | reads more | 80 | 100 | +25.0 |" in page
 
-    unbuilt = json.dumps({"why": "did not build: E0432", "rows": {}, "sizes": {}})
+    unbuilt = json.dumps(
+        {"why": "did not build: error[E0432]", "rows": {}, "sizes": {}}
+    )
     (old / "before/instr_new.json").write_text(unbuilt, encoding="utf-8")
     assert st.main([str(old), str(new)]) == 0
     page = (tmp_path / st.PAGE).read_text(encoding="utf-8")
