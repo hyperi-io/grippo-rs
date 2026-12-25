@@ -1497,15 +1497,30 @@ fn an_envelope_with_no_content_is_not_held_past_detect_bytes() {
 /// as its bytes say so, never held for the rest.
 #[test]
 fn an_opening_no_markup_starts_is_refused_as_it_arrives() {
-    for (held, next) in [("<!", "x"), ("<!D", "x"), ("<!-", "x"), ("<![", "x")] {
-        let mut reader = XmlRecords::new(Arc::new(capped(1 << 20, "/r")));
-        let mut out = Vec::new();
-        reader.feed(held.as_bytes(), &mut out).unwrap();
-        let got = reader.feed(next.as_bytes(), &mut out);
-        assert!(
-            matches!(got, Err(XmlError::Malformed { offset: 0, .. })),
-            "{held}{next}: {got:?}"
-        );
+    let envelope = format!(r#"<s:Envelope xmlns:s="{SOAP_11}">"#);
+    let cases: [(&str, &str, usize); 6] = [
+        ("/r", "", 0),
+        ("auto", "", 0),
+        ("auto", "<r>", 0),
+        ("auto", "<r><a/><b><c/>", 0),
+        ("auto", "<r><a/><a/>", 2),
+        ("auto", &envelope, 0),
+    ];
+    for (record, before, rows) in cases {
+        for held in ["<!", "<!D", "<!-", "<!["] {
+            let mut reader = XmlRecords::new(Arc::new(capped(1 << 20, record)));
+            let mut out = Vec::new();
+            reader
+                .feed(format!("{before}{held}").as_bytes(), &mut out)
+                .unwrap();
+            let got = reader.feed(b"x", &mut out);
+            assert!(
+                matches!(got, Err(XmlError::Malformed { offset, .. }) if offset == before.len() as u64),
+                "{record} {before}{held}x: {got:?}"
+            );
+            // The records before it are read, as from the whole document.
+            assert_eq!(out.len(), rows, "{before}{held}x");
+        }
     }
 }
 
@@ -1521,6 +1536,13 @@ fn a_stream_that_failed_reads_no_further() {
         }
         assert_eq!(reader.finish(&mut out), Err(XmlError::Finished));
     }
+    // So does an end that comes too early.
+    let mut reader = XmlRecords::new(Arc::new(XmlConfig::default()));
+    let mut out = Vec::new();
+    reader.feed(b"<r>", &mut out).unwrap();
+    let got = reader.finish(&mut out);
+    assert!(matches!(got, Err(XmlError::Malformed { .. })), "{got:?}");
+    assert_eq!(reader.finish(&mut out), Err(XmlError::Finished));
 }
 
 /// XML allows neither U+FFFE nor U+FFFF by reference. One written as itself in

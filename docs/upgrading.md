@@ -74,7 +74,7 @@ Rust calls that return an error where 0.5.10 gave an answer:
 | a `%G %m-%d` time format with a `TimeDefaults` year, on `2020 03-01` | 1 March of that year |
 | `names` on `x == b'\q'` or `x == b'\u0041'` | `Ok` |
 | `XmlConfig::check` on a `carry` path `/a//c` or `no/slash`, or an empty `RecordSpec::Path` | `Ok` |
-| an XML element `<#text>` beside text, or `<@x>` beside an attribute `x` | one key twice |
+| an XML element named as the key of text or of an attribute, such as `<#text>` or `<@x>` | an element, or one key twice |
 
 Each of these is rejected too:
 
