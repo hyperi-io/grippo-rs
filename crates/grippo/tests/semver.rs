@@ -284,7 +284,7 @@ fn a_search_costs_twice_as_much_on_twice_the_text() {
     }
 }
 
-/// A pattern with flags runs on the regex, and one without on native steps.
+/// A folded pattern and a strict one take a version on native steps.
 #[test]
 fn a_folded_pattern_and_a_strict_one_take_a_version() {
     let start = || Grok::builder("grok:version");
@@ -298,11 +298,11 @@ fn a_folded_pattern_and_a_strict_one_take_a_version() {
         ),
         (folded, "V1.2.3-RC.1"),
     ] {
+        let grok = builder.build().unwrap();
+        let plan = grok.explain();
+        assert!(plan.contains("native steps"), "{line:?}: {plan}");
         let mut out = Fields::new();
-        let won = builder
-            .build()
-            .unwrap()
-            .parse_indexed(line.as_bytes(), &mut out);
+        let won = grok.parse_indexed(line.as_bytes(), &mut out);
         assert_eq!(won.unwrap(), Some(0), "{line:?}");
         let value = out.iter().next().map(|(_, value)| value.bytes.to_vec());
         assert_eq!(value.as_deref(), Some(&b"1.2.3-RC.1"[..]), "{line:?}");

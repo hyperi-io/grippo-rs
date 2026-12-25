@@ -2098,7 +2098,7 @@ fn names_grow_linearly() -> Vec<String> {
     broke
 }
 
-/// A set that reads a new field in each filter, a stage that looks a root up for
+/// A set of filters that lower over 32 fields, a stage that looks a root up for
 /// each `has()`, and a set of filters on one field over a longer broken record,
 /// take instructions in step with their count.
 #[cfg(feature = "expr")]
@@ -2106,10 +2106,13 @@ fn sets_and_stages_grow_linearly(label: &str, fallback: grippo::expr::Fallback) 
     use grippo::expr::{Options, Program, ProgramSet};
     use grippo::record::{Json, Reads};
 
-    let filters: Vec<String> = (0..4096).map(|k| format!("f{k} == g{k}")).collect();
+    let filters: Vec<String> = (0..4096)
+        .map(|k| format!("f{} == 'x{k}'", k % 32))
+        .collect();
     let options = Options::default().with_fallback(fallback);
     let compile = |n: usize| {
-        let _ = ProgramSet::compile(&filters[..n], &options);
+        let set = ProgramSet::compile(&filters[..n], &options).unwrap();
+        assert_eq!(set.refused().len(), 0);
     };
     let presence = options.clone().with_root_presence(true);
     let staged = [512, 4096].map(|n| {
@@ -2140,7 +2143,7 @@ fn sets_and_stages_grow_linearly(label: &str, fallback: grippo::expr::Fallback) 
     };
     [
         linear(&format!("{label}set on a broken record"), matching, 512),
-        linear(&format!("{label}set of distinct fields"), compile, 512),
+        linear(&format!("{label}set of many filters"), compile, 512),
         linear(&format!("{label}staged has() of a root"), eval, 512),
     ]
     .into_iter()
