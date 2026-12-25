@@ -77,7 +77,7 @@ fn json_arm(name: &'static str, range: RangeInclusive<usize>, valid: bool) -> Ar
 }
 
 /// Each node of every event: its depth, key and text.
-const WALKED: u64 = 0x4dcf_6a30_ad67_7650;
+const WALKED: u64 = 0x8fc8_99b7_3b9e_efd8;
 
 fn held_walk(events: &[Vec<u8>]) {
     let mut answers = Answers::default();

@@ -286,7 +286,7 @@ fn nested(c: &mut Criterion, registry: &Formats) {
 }
 
 #[cfg(not(feature = "format-ndjson"))]
-fn nested(_: &mut Criterion, _: &Formats) {}
+const fn nested(_: &mut Criterion, _: &Formats) {}
 
 /// Words with no byte a stock format's signature looks for.
 #[cfg(feature = "grok")]

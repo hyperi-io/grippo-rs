@@ -431,6 +431,16 @@ fn checked(name: &str, how: &str, set: &Set, mut iteration: Iteration) -> Iterat
     iteration
 }
 
+/// What `make` gives, once each of its first `n` answers is a new one's too, so nothing it
+/// keeps carries one record's answer to the next.
+fn afresh(n: usize, make: impl Fn() -> Iteration) -> Iteration {
+    let mut one = make();
+    for i in 0..n {
+        assert_eq!(one(i), make()(i), "record {i}");
+    }
+    one
+}
+
 /// The arms every pick of a set runs.
 fn pick_arms(set: &Set, pick: &'static str, keys_of: Keys, arms: &mut Vec<Arm>) {
     let arm = |how: &'static str, make: fn(&[&'static [u8]], Keys) -> Iteration| {
@@ -439,7 +449,7 @@ fn pick_arms(set: &Set, pick: &'static str, keys_of: Keys, arms: &mut Vec<Arm>) 
         Arm::new(name.clone(), move || {
             let inputs = inputs(&set);
             held_pick(&name, how, &inputs, keys_of(&inputs));
-            make(&inputs, keys_of)
+            afresh(inputs.len(), || make(&inputs, keys_of))
         })
     };
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -816,7 +826,7 @@ fn deep_arms(set: &Set, pick: &'static str, shape: Shape, arms: &mut Vec<Arm>) {
                 let at: Vec<String> = p.slots.iter().map(|&k| pointer_of(&paths[k])).collect();
                 held(&name, how, p, &[], &at);
             }
-            make(prepared)
+            afresh(data.len(), || make(prepare(&data, shape)))
         })
     };
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -878,7 +888,9 @@ fn main() -> ExitCode {
         let arm = |how: &'static str, make: fn(&Set) -> Iteration| {
             let name = format!("{}-{how}", set.name);
             let set = set.clone();
-            Arm::new(name.clone(), move || checked(&name, how, &set, make(&set)))
+            Arm::new(name.clone(), move || {
+                checked(&name, how, &set, afresh(8, || make(&set)))
+            })
         };
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         arms.push(arm("value", |set| {

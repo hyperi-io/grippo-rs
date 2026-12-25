@@ -40,7 +40,7 @@ mod count;
 #[path = "common/instr.rs"]
 mod instr;
 
-use count::Count;
+use count::{Collect, Count};
 use instr::{Arm, Iteration};
 
 const ADDRESS: (&str, &[u8]) = (
@@ -65,13 +65,21 @@ fn own() -> Library {
 
 fn grok((pattern, line): (&'static str, &'static [u8]), library: Option<Library>) -> Iteration {
     let in_force = usize::from(library.is_some());
-    let start = Grok::builder("instr").pattern(pattern);
+    let start = || Grok::builder("instr").pattern(pattern);
     // A stock pattern has generated code only with no library given.
-    let grok = match library {
-        Some(library) => start.library(library).build(),
-        None => start.build(),
-    }
-    .unwrap();
+    let stock = start().build().unwrap();
+    let own = library.map(|library| start().library(library).build().unwrap());
+    let read = |grok: &Grok| {
+        let mut out = Collect::default();
+        grok.parse(line, &mut out).unwrap();
+        out
+    };
+    assert_eq!(
+        read(own.as_ref().unwrap_or(&stock)),
+        read(&stock),
+        "{pattern}"
+    );
+    let grok = own.unwrap_or(stock);
     assert_eq!(grok.custom_parts().len(), in_force);
     Box::new(move |_| {
         let mut out = Count::default();

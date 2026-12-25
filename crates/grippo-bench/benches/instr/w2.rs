@@ -40,8 +40,8 @@ use bench_harness::Arm;
 const PATTERN: &str = "^%{COMMONAPACHELOG}$";
 
 /// The corpus's access log lines the pattern reads.
-fn lines(grok: &Grok) -> &'static [Vec<u8>] {
-    sizes::pick(&["access"], [20_050, 18_058], |line| {
+fn lines(grok: &Grok) -> Vec<Vec<u8>> {
+    sizes::pick(&["access"], |line| {
         let parsed = grok.parse(line, &mut Fields::new());
         matches!(parsed, Ok(Parsed::Done)).then(|| line.to_vec())
     })
@@ -168,11 +168,12 @@ pub fn arms() -> Vec<Arm> {
         .map(|name| {
             sizes::batch("W2", name, move || {
                 let grok = Grok::builder("w2").pattern(PATTERN).build().unwrap();
-                let recs = lines(&grok);
+                let recs = sizes::inputs(lines(&grok));
                 let run = move |steps: &mut Steps, i: usize| steps.run(name, &recs[i]);
                 sizes::pass(recs.len(), Steps::new(grok), run, |steps, _, shown| {
                     shown.fields(&steps.fields);
-                    shown.text(std::mem::take(&mut steps.text));
+                    shown.text(&steps.text);
+                    steps.text.clear();
                     shown.text(format!("{:?} {:?}", steps.converts(), steps.conditions()));
                 })
             })

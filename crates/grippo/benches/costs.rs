@@ -148,7 +148,7 @@ fn written(out: &Count) -> usize {
 }
 
 /// The fields that match at the start of any line.
-const ANY_LINE: [&str; 3] = ["DATA", "GREEDYDATA", "SPACE"];
+const ANY_LINE: [&str; 2] = ["GREEDYDATA", "SPACE"];
 
 /// A line of about the length asked for.
 type Lines = Box<dyn Fn(usize) -> Vec<u8>>;

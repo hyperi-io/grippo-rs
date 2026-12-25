@@ -69,7 +69,7 @@ const HITS: [&[&str]; 4] = [
 ];
 
 /// What `find` reads for every path of `PATHS` and `HITS` in each event.
-const FOUND: u64 = 0xf6a0_c4ba_c0bf_ed0c;
+const FOUND: u64 = 0x289e_7971_a480_bcc2;
 
 /// What a `find` of `path` gives, as text, which every other read here is held to.
 fn found_at(xml: Xml<'_>, path: &[&str]) -> Option<String> {

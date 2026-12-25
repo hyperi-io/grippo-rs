@@ -48,8 +48,8 @@ jobs:
         run: cargo package --workspace --no-verify --exclude grippo-testkit
       - name: grippo-bench clippy
         run: cargo clippy -p grippo-bench --all-targets --all-features -- -D warnings
-      - name: Every instr arm has its size table entry
-        run: cargo test -p grippo-bench --test arm_sizes
+      - name: Every instr arm has its size table entry and gives the answer it commits
+        run: cargo test -p grippo-bench --test arm_sizes --test arm_digests
       # grippo-py is its own workspace, so the quality stage's fmt check never reaches it.
       - name: grippo-py rustfmt
         run: cargo fmt --manifest-path grippo-py/Cargo.toml --check

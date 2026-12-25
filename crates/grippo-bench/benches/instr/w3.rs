@@ -51,9 +51,9 @@ pub const COLOURED: &[u8] = b"\x1b[32m INFO\x1b[0m \x1b[2mapp::serve\x1b[0m\x1b[
 /// stream holds between records. A `coloured` line's message, where it ends the
 /// line, opens with [`COLOURED`], as an app logging to a terminal writes it. A line that is
 /// syslog only for the nested format its message opens with stays plain.
-pub fn lines(coloured: bool) -> &'static [Vec<u8>] {
+pub fn lines(coloured: bool) -> Vec<Vec<u8>> {
     let plan = plan(false);
-    sizes::pick(&["syslog"], [1_123, 34], |record| {
+    sizes::pick(&["syslog"], |record| {
         let read = |line: &[u8]| {
             let mut fields = Fields::new();
             let status = plan.parse(line, &mut fields).status();
@@ -119,7 +119,7 @@ const ARMS: [&str; 5] = ["frame", "parse", "literals", "has", "scrub"];
 /// it varies by a few instructions in a million and would blur the arms before it.
 fn arm(level: usize, name: &str, coloured: bool) -> Arm {
     sizes::batch("W3", name, move || {
-        let recs = lines(coloured);
+        let recs = sizes::inputs(lines(coloured));
         let plan = plan(true);
         let now = Instant::now();
         let set = (level >= 2).then(|| StrMatcherSet::new(literals()).unwrap());

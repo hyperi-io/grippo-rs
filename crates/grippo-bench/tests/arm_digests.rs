@@ -9,7 +9,8 @@
 //! The bench checks each arm's output against the two digests `sizes.rs` commits: what each record
 //! counts, and the values it leaves. This target rebuilds both from the fixture without grippo: the
 //! JSON arms from `serde_json`, the access-log arms from the `regex` crate and `jiff`, the XML arms
-//! from `roxmltree`, and the syslog arms from a regex reading of RFC 5424 and RFC 3164.
+//! from `roxmltree`, and the syslog arms from a regex reading of RFC 5424 and RFC 3164. Then it
+//! runs one pass of each arm, so a grippo that gives another answer fails here and not in a bench.
 
 #![cfg(target_os = "linux")]
 #![allow(
@@ -152,7 +153,7 @@ fn fields(records: &[impl AsRef<[u8]>]) -> Vec<Vec<Field>> {
 fn w1(arm: &str) -> Vec<Read> {
     let (shape, sink) = arm.split_once('_').expect("shape_sink");
     let shape = w1::SHAPES.iter().find(|s| s.0 == shape).expect("a shape");
-    sunk(sink, &fields(w1::records(shape)))
+    sunk(sink, &fields(&w1::records(shape)))
 }
 
 /// A common log line: the host, ident and user, the time, the request line, the status and the size.
@@ -223,21 +224,25 @@ fn w2(arm: &str) -> Vec<Read> {
 }
 
 fn w5(arm: &str) -> Vec<Read> {
-    let wide = || fields(w5::wide());
+    let wide = || fields(&w5::wide());
+    let kind = |record: &Vec<Field>| {
+        let at = |f: &Field| f.top() == w5::KEY && f.kind == Kind::Array;
+        record.iter().any(at).then_some("List")
+    };
     match arm {
-        "numbers_count" => sunk("count", &fields(w5::numbers())),
-        "numbers_typed" => sunk("typed", &fields(w5::numbers())),
+        "numbers_count" => sunk("count", &fields(&w5::numbers())),
+        "numbers_typed" => sunk("typed", &fields(&w5::numbers())),
         "wide_fields" => {
-            let read = |fields: &Vec<Field>| (1 + fields.len() as u64, pairs(fields));
+            let read = |fields: &Vec<Field>| {
+                let mut shown = pairs(fields);
+                shown.push(format!("Ok(Some({}))", kind(fields).unwrap()));
+                (1 + fields.len() as u64, shown)
+            };
             wide().iter().map(read).collect()
         }
         "wide_json" => {
-            let at = |f: &Field| f.top() == w5::KEY && f.kind == Kind::Array;
-            assert!(wide().iter().all(|fields| fields.iter().any(at)));
-            wide()
-                .iter()
-                .map(|_| (1, vec!["Some(List)".to_owned()]))
-                .collect()
+            let read = |fields| (1, vec![format!("Some({})", kind(fields).unwrap())]);
+            wide().iter().map(read).collect()
         }
         "held_store" => sunk("store", &wide()),
         other => panic!("no W5 arm {other}"),
@@ -292,7 +297,7 @@ fn w6(arm: &str) -> Vec<Read> {
     let mut records = if source == "otlp" {
         otlp()
     } else {
-        fields(w1::records(&w1::SHAPES[0]))
+        fields(&w1::records(&w1::SHAPES[0]))
     };
     if source == "msgpack" {
         // Each record is written from a `serde_json` map, which holds its keys in order.
@@ -430,25 +435,27 @@ fn w7(arm: &str) -> Vec<Read> {
     let (family, kind) = arm.split_once('_').expect("family_kind");
     match family {
         "gzip" => {
-            let mut records = fields(w1::records(&w1::SHAPES[1]));
+            let mut records = fields(&w1::records(&w1::SHAPES[1]));
             for field in records.iter_mut().flatten() {
                 field.keys.insert(0, "ndjson".to_owned());
             }
             sunk("fields", &records)
         }
-        "short" => sunk(kind, &fields(w7::shortest_flat())),
+        "short" => sunk(kind, &fields(&w7::shortest_flat())),
         "firstset" => {
-            let events = w4::events().iter().filter(|e| w7::event_id(e) == Some(1));
-            let taken = events.map(|e| sysmon(e));
+            let events = w4::events();
+            let ones = events.iter().filter(|e| w7::event_id(e) == Some(1));
+            let taken = ones.map(|e| sysmon(e));
             taken.map(|t| (held(&t), vec![places(&t)])).collect()
         }
         "rowsfirst" | "rowslast" => rows(family == "rowslast"),
         _ if kind == "xml" => {
-            let ids = w4::events().iter().map(|e| w7::event_id(e).unwrap());
+            let events = w4::events();
+            let ids = events.iter().map(|e| w7::event_id(e).unwrap());
             numeric(family, true, ids)
         }
         _ => {
-            let records = fields(w7::flat(true));
+            let records = fields(&w7::flat(true));
             let values = records
                 .iter()
                 .map(|r| column_value(r, w7::numeric(false).0).unwrap());
@@ -460,7 +467,7 @@ fn w7(arm: &str) -> Vec<Read> {
 /// W7's `rowsfirst` and `rowslast`: the eight `==` rows read first, of which the first holds the
 /// first record's value of its `last` or its first field, then the two filters.
 fn rows(last: bool) -> Vec<Read> {
-    let records = fields(w7::flat(false));
+    let records = fields(&w7::flat(false));
     let field = if last {
         records[0].last()
     } else {
@@ -644,4 +651,24 @@ fn every_batch_digest_is_the_one_read_apart_from_grippo() {
         "sizes.rs commits others:\n{}",
         wrong.join("\n")
     );
+}
+
+#[test]
+fn every_arm_gives_what_it_commits() {
+    corpus::committed_only();
+    let workloads = [
+        w1::arms(),
+        w2::arms(),
+        w3::arms(),
+        w4::arms(),
+        w5::arms(),
+        w6::arms(),
+        w7::filters(),
+        w7::compile(),
+    ];
+    let checks = sizes::CHECKS.take();
+    assert_eq!(checks.len(), workloads.iter().flatten().count());
+    for check in checks {
+        check();
+    }
 }

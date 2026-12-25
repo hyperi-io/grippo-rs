@@ -325,6 +325,7 @@ fn interpreted(arms: &mut Vec<Arm>, name: String, text: &'static str, json: &'st
     let direct = name.replace("cel", "cel-direct");
     arms.push(Arm::new(direct, move || -> Iteration {
         let interp = Interp::new(text);
+        assert_eq!(interp.matches_direct(json), interp.matches(json), "{text}");
         Box::new(move |_| u64::from(interp.matches_direct(black_box(json))))
     }));
     arms.push(Arm::new(name, move || -> Iteration {

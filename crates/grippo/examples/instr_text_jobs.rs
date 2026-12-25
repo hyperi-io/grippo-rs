@@ -22,6 +22,8 @@
 //! Run `instr_text_jobs space-100-grippo 200000` under `perf stat -e instructions:u`, or
 //! `scripts/bench_optimised.py instr_text_jobs --instructions`.
 
+#[path = "common/answers.rs"]
+mod answers;
 #[path = "common/instr.rs"]
 mod instr;
 
@@ -30,6 +32,7 @@ use std::collections::BTreeSet;
 use std::process::ExitCode;
 use std::rc::Rc;
 
+use answers::Answers;
 use grippo::text;
 use grippo_testkit::corpus;
 use heck::{ToLowerCamelCase, ToPascalCase, ToSnakeCase};
@@ -80,7 +83,7 @@ fn templates(size: usize) -> Vec<String> {
             out.push(text[from..to].to_owned());
         }
     }
-    out.retain(|t| t.len() >= size && text::expand_vars(t, value) != *t);
+    out.retain(|t| t.len() >= size && by_shellexpand(t) != *t);
     out
 }
 
@@ -174,13 +177,10 @@ fn by_shellexpand(text: &str) -> Cow<'_, str> {
 
 fn vars_arms(size: usize) -> Vec<Arm> {
     let both = regex(r"\$(?:\{([^${}]+)\}|([A-Za-z_][A-Za-z0-9_]*))");
-    // shellexpand puts a default in place of `${A:-b}` and both it and grippo take `$$`, so only
-    // the texts all three read alike are timed.
+    // shellexpand puts a default in place of `${A:-b}` and takes `$$`, so only the texts it and
+    // the regex read alike are timed.
     let mut inputs = templates(size);
-    inputs.retain(|t| {
-        let have = text::expand_vars(t, value);
-        have == by_shellexpand(t) && have == by_regex(&both, t)
-    });
+    inputs.retain(|t| by_shellexpand(t) == by_regex(&both, t));
     sides(
         &format!("vars-{size}"),
         &inputs,
@@ -197,7 +197,7 @@ fn field_names(size: usize) -> Vec<String> {
     let mut found = BTreeSet::new();
     corpus::for_each_record("audit-json", |r| {
         let text = String::from_utf8_lossy(r.bytes);
-        let fields = text.split('"').filter(|f| text::name_words(f).count() > 1);
+        let fields = text.split('"').filter(|f| f.to_snake_case().contains('_'));
         let plain = fields.filter(|f| f.bytes().all(|b| b.is_ascii_alphabetic()) && f.len() < 24);
         found.extend(plain.map(ToPascalCase::to_pascal_case));
     });
@@ -262,7 +262,11 @@ fn pairs_arms() -> Vec<Arm> {
     }
     let mut logfmt = Vec::new();
     corpus::for_each_record("logfmt", |r| logfmt.push(r.bytes.to_vec()));
-    for (job, lines) in [("firewall", firewall), ("logfmt", logfmt)] {
+    // Both sides pick the lines, so a figure of the ones they pick says when that moves.
+    for (job, lines, picked) in [
+        ("firewall", firewall, 0x0454_a35f_15c2_8c0f),
+        ("logfmt", logfmt, 0x66af_8050_48d9_ae47),
+    ] {
         let kv = Rc::new(Kv::default());
         let pattern = regex(r#"([\w.-]+)=(?:"([^"]*)"|([^\s"]*))"#);
         let read = |line| String::from_utf8(line).ok();
@@ -272,7 +276,11 @@ fn pairs_arms() -> Vec<Arm> {
             !pairs.is_empty() && pairs == theirs(&pattern, t)
         });
         inputs.truncate(1_000);
-        assert!(!inputs.is_empty(), "pairs-{job} has no line");
+        let mut answers = Answers::default();
+        for line in &inputs {
+            answers.add(line.as_bytes());
+        }
+        answers.held(job, picked);
         arms.push(arm(format!("pairs-{job}-grippo"), &inputs, move |t| {
             total(&ours(&kv, t))
         }));

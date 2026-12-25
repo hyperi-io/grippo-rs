@@ -74,7 +74,7 @@ fn ours(name: String, i: usize, dialect: Dialect) -> Arm {
 }
 
 /// fancy-regex on one spelling of the line end, held to Java's spans on every haystack
-/// but those `differs` numbers.
+/// but those `differs` numbers. `\Z` is PCRE's line end, so that spelling holds the PCRE arm too.
 fn theirs(name: String, i: usize, spelled: &'static str, differs: &'static [usize]) -> Arm {
     Arm::new(name.clone(), move || -> Iteration {
         let re = fancy_regex::Regex::new(spelled).unwrap();
@@ -90,6 +90,11 @@ fn theirs(name: String, i: usize, spelled: &'static str, differs: &'static [usiz
             .map(|(j, _)| j)
             .collect();
         assert_eq!(differ, differs, "{name} {spelled:?}");
+        if name.ends_with("-z") {
+            let pcre = grippo(Dialect::Pcre, pattern(i));
+            let same = |x: &&str| spans_fancy(&re, x) == spans_grippo(&pcre, x.as_bytes());
+            assert_eq!(h.iter().find(|x| !same(x)), None, "d{i}-pcre");
+        }
         Box::new(move |_| {
             let mut sum = 0;
             for hay in &h {

@@ -60,7 +60,7 @@ fn events() -> &'static [Vec<u8>] {
 
 /// What `write_json` writes over the records of each `json` arm.
 const WRITTEN: [(&str, u64); 3] = [
-    ("events-json", 0xbed2_7ce1_6e87_a2ce),
+    ("events-json", 0x1ee6_006e_ab61_dae5),
     ("renamed-json-256", 0x1fc8_20e1_d479_6b91),
     ("renamed-json-2048", 0x5146_0f4a_84a0_b853),
 ];

@@ -75,10 +75,12 @@ fn one_path(name: &str, json: &'static [u8]) -> Arm {
     Arm::new(format!("{name}/many"), move || -> Iteration {
         let mut tree = sonic_rs::PointerTree::new();
         tree.add_path(["data_stream", "dataset"]);
-        Box::new(move |_| {
-            let got = sonic_rs::get_many(black_box(json), &tree);
-            u64::from(got.is_ok_and(|got| got[0].as_str() == Some("x")))
-        })
+        let read = move |json| {
+            let got = sonic_rs::get_many(json, &tree);
+            got.is_ok_and(|got| got[0].as_str() == Some("x"))
+        };
+        assert!(read(HIT), "the one path reads the hit record");
+        Box::new(move |_| u64::from(read(black_box(json))))
     })
 }
 
@@ -152,6 +154,7 @@ impl Stream {
             assert_eq!(test(json), want, "{}/{arm}: record {i}", self.name);
             hits += usize::from(want);
         }
+        assert!(hits > 0, "{}/{arm}: no record hits", self.name);
         eprintln!(
             "{}/{arm}: {hits} of {} records hit",
             self.name,
