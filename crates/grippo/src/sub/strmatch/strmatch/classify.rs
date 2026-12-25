@@ -970,7 +970,9 @@ fn backtrack(pattern: &str, text: &str, opts: Options) -> Result<Option<Classifi
     } else {
         None
     };
-    let tree = fancy_regex::Expr::parse_tree(&text).map(|tree| tree.expr);
+    // With the flag `build` sets, as the optimiser compares what it reads.
+    let fold = if opts.case_insensitive { "(?i)" } else { "" };
+    let tree = fancy_regex::Expr::parse_tree(&[fold, &text].concat()).map(|tree| tree.expr);
     let optimize = tree.as_ref().is_ok_and(|e| !repeats_rewritten(e));
     let build = |text: &str| {
         let text = if opts.crlf {

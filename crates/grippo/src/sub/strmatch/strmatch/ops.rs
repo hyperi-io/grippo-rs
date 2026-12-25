@@ -1146,11 +1146,16 @@ impl StrMatcher {
         mut put: impl FnMut(Match, &dyn Fn(usize) -> Option<Match>) -> bool,
     ) -> Result<(), BacktrackLimitError> {
         let done = if rep.groups {
-            let Some(first) = self.plan.try_find(hay)? else {
-                return Ok(());
+            // `\G` and `\K` make another match of a search from where one starts.
+            let from = match self.tier {
+                Tier::Backtracking => 0,
+                _ => match self.plan.try_find(hay)? {
+                    Some(first) => first.start,
+                    None => return Ok(()),
+                },
             };
             let mut caps = self.create_captures();
-            self.each_captures(hay, first.start, &mut caps, |c| {
+            self.each_captures(hay, from, &mut caps, |c| {
                 c.get(0).is_none_or(|m| put(m, &|i| c.get(i)))
             })
         } else {
@@ -1352,24 +1357,17 @@ impl StrMatcher {
             }
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
             Plan::Backtrack(r) => {
-                let (reader, mut at, mut last_end) = (r.read_all(hay), from, None);
-                while at <= hay.len() {
-                    if !self.fill_backtrack::<false>(&reader, at, caps) {
-                        return false;
+                let mut run = r.read_all(hay, from, self.java_empty);
+                loop {
+                    let found = run.next(|reader, at| {
+                        let done = self.fill_backtrack::<false>(reader, at, caps);
+                        done.then(|| caps.get(0)).ok_or(BacktrackLimitError)
+                    });
+                    match found {
+                        Ok(Some(_)) if f(caps) => {}
+                        done => return done.is_ok(),
                     }
-                    let Some(m) = caps.get(0) else { break };
-                    // The regex crate drops an empty match at the last match's end. Java keeps it.
-                    if !self.java_empty && m.start == m.end && last_end == Some(m.end) {
-                        at = resume(hay, m);
-                        continue;
-                    }
-                    if !f(caps) {
-                        break;
-                    }
-                    last_end = Some(m.end);
-                    at = resume(hay, m);
                 }
-                true
             }
             Plan::LineEnd(le) => match (le.terminators.final_in(hay), &le.java) {
                 (None, _) => self.each_captures_on(&le.inner, hay, from, caps, f),

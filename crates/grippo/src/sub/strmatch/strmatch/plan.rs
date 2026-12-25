@@ -22,7 +22,7 @@ use regex_automata::util::iter::Searcher;
 use regex_automata::util::primitives::{NonMaxUsize, PatternID};
 
 #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
-use super::broken::Reader;
+use super::broken::{Reader, Run};
 use super::cached::{CachedRegex, LateRegex, Lease, at_char};
 use super::chain::Chain;
 use super::dialect::{KINDS, Terminators};
@@ -183,9 +183,21 @@ impl Backtrack {
         Reader::new(self.regex(hay), hay)
     }
 
-    /// [`Self::read`], for a run of searches.
-    pub(super) fn read_all<'h>(&self, hay: &'h [u8]) -> Reader<'_, 'h> {
-        Reader::run(self.regex(hay), hay)
+    /// One search from `from`, out of line so the other tiers' ops stay small.
+    #[inline(never)]
+    fn find(&self, hay: &[u8], from: usize) -> Result<Option<Match>, BacktrackLimitError> {
+        self.read(hay).find(from)
+    }
+
+    /// [`Self::find`]'s reason, for one `is_match`.
+    #[inline(never)]
+    fn is_match(&self, hay: &[u8]) -> bool {
+        self.read(hay).is_match().unwrap_or(false)
+    }
+
+    /// [`Self::read`], for every match from `from` on, by Java's rule for empty ones when `java`.
+    pub(super) fn read_all<'h>(&self, hay: &'h [u8], from: usize, java: bool) -> Run<'_, 'h> {
+        Run::new(self.regex(hay), hay, from, java)
     }
 
     fn regex(&self, hay: &[u8]) -> &fancy_regex::Regex {
@@ -278,7 +290,7 @@ impl Plan {
             Self::Shape(op) => match_shape_is(op, hay),
             Self::Meta(r) => r.is_match(hay),
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
-            Self::Backtrack(r) => r.read(hay).is_match().unwrap_or(false),
+            Self::Backtrack(r) => r.is_match(hay),
             Self::LineEnd(le) => le.is_match(hay),
         }
     }
@@ -306,7 +318,7 @@ impl Plan {
     pub(super) fn try_find(&self, hay: &[u8]) -> Result<Option<Match>, BacktrackLimitError> {
         match self {
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
-            Self::Backtrack(r) => r.read(hay).find(0),
+            Self::Backtrack(r) => r.find(hay, 0),
             Self::LineEnd(le) if le.terminators.final_in(hay).is_none() => le.inner.try_find(hay),
             _ => Ok(self.find(hay)),
         }
@@ -337,7 +349,7 @@ impl Plan {
             Self::Shape(op) => match_shape_find(op, hay),
             Self::Meta(r) => r.find_text(hay),
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
-            Self::Backtrack(r) => r.read(hay).find(0).ok().flatten(),
+            Self::Backtrack(r) => r.find(hay, 0).ok().flatten(),
             Self::LineEnd(le) => le.find(hay),
         }
     }
@@ -352,7 +364,7 @@ impl Plan {
         Ok(match self {
             _ if from > hay.len() => None,
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
-            Self::Backtrack(r) => r.read(hay).find(from)?,
+            Self::Backtrack(r) => r.find(hay, from)?,
             Self::LineEnd(le) => match le.plain(hay) {
                 Ok(hay) => le.inner.find_from(hay, from)?,
                 Err(t) => le.find_at(hay, t, from),
@@ -458,6 +470,11 @@ impl Plan {
     /// The leftmost match lying wholly inside `hay[from..to]`, read with all
     /// of `hay` in view of `^`, `$` and `\b`. `None` on the backtracking
     /// tier, whose lookaround a span would cut short.
+    #[inline(always)]
+    #[allow(
+        clippy::inline_always,
+        reason = "with #[inline] each `find_from` made a call of 9 instructions"
+    )]
     pub(super) fn find_within(&self, hay: &[u8], from: usize, to: usize) -> Option<Match> {
         let to = to.min(hay.len());
         if from > to {
@@ -1126,7 +1143,9 @@ impl LineEnd {
     }
 
     /// [`Plan::find_within`] for a Java `$`: each `$` reads all of `hay`, and
-    /// the match is searched within `from..to` rather than cut at `to`.
+    /// the match is searched within `from..to` rather than cut at `to`. Out of line, so
+    /// [`Plan::find_within`] stays small enough to inline.
+    #[inline(never)]
     fn find_within(&self, hay: &[u8], from: usize, to: usize) -> Option<Match> {
         let Some(t) = self.terminators.final_in(hay) else {
             return self.inner.find_within(hay, from, to);
@@ -1134,8 +1153,14 @@ impl LineEnd {
         match &self.java {
             JavaEnd::Literals { .. } => self.find_at(hay, t, from).filter(|m| m.end <= to),
             JavaEnd::Regex { find, .. } => {
-                let input = Input::new(hay).span(from..to);
-                java_end(|slots| find.search_slots(&input, slots))
+                let within = |to| {
+                    let input = Input::new(hay).span(from..to);
+                    java_end(|slots| find.search_slots(&input, slots))
+                };
+                // A `$` reads the terminator past `to`.
+                let past = || within(hay.len()).filter(|m| m.end <= to);
+                let past = (to < hay.len()).then(past).flatten();
+                within(to).into_iter().chain(past).min_by_key(|m| m.start)
             }
         }
     }

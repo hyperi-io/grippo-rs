@@ -66,7 +66,7 @@ struct Text<'h> {
 }
 
 impl<'h> Text<'h> {
-    const fn whole(hay: &'h [u8]) -> Self {
+    const fn plain(hay: &'h [u8]) -> Self {
         Self {
             bytes: Cow::Borrowed(hay),
             base: 0,
@@ -104,6 +104,13 @@ impl<'h> Text<'h> {
         let back = |at| self.base + at - self.broken.partition_point(|&(_, text)| text < at);
         Match::over(back(m.start())..back(m.end()))
     }
+
+    /// [`Self::span`] of a whole match from a search from `from`. A `\K` in a lookaround can put
+    /// its start before `from` or past its end, so it is held between the two.
+    fn whole(&self, m: &MatchBytes<'_>, from: usize) -> Match {
+        let Match { start, end } = self.span(m);
+        Match::over(start.max(from).min(end)..end)
+    }
 }
 
 /// A builder for `pattern` with each `.`, `\N` and `\O` as a class, which takes
@@ -117,7 +124,10 @@ pub(crate) fn builder(pattern: &str) -> RegexBuilder {
             _ => None,
         })
     });
-    RegexBuilder::new(&read.unwrap_or(Cow::Borrowed(pattern)))
+    let mut builder = RegexBuilder::new(&read.unwrap_or(Cow::Borrowed(pattern)));
+    // For `Reader::joined`. Every `\z` would leave the regex engine for it.
+    builder.allow_input_assertion_overrides(pattern.contains(r"\G"));
+    builder
 }
 
 /// A regex on one haystack.
@@ -126,9 +136,59 @@ pub(crate) struct Reader<'r, 'h> {
     hay: &'h [u8],
     /// `hay` as every search of a run reads it, `None` for one search.
     text: Option<Text<'h>>,
+    /// Whether `\G` holds where a search starts.
+    joined: bool,
+}
+
+/// The matches of a haystack in order, each found by one search.
+pub(crate) struct Run<'r, 'h> {
+    reader: Reader<'r, 'h>,
+    /// Where the next search starts.
+    at: usize,
+    /// Where the last match ends.
+    last: Option<usize>,
+    /// Whether an empty match stands where the last match ends, as in Java.
+    java: bool,
+}
+
+impl<'r, 'h> Run<'r, 'h> {
+    /// A run from `at` on, which checks `hay` once.
+    pub(crate) fn new(regex: &'r Regex, hay: &'h [u8], at: usize, java: bool) -> Self {
+        Self {
+            reader: Reader::run(regex, hay),
+            at,
+            last: None,
+            java,
+        }
+    }
+
+    /// The next match. `search` gives the match its reader finds from an offset on.
+    #[inline]
+    pub(crate) fn next(
+        &mut self,
+        mut search: impl FnMut(&Reader<'r, 'h>, usize) -> Found,
+    ) -> Found {
+        while let Some(m) = search(&self.reader, self.at)? {
+            let empty = m.start == m.end;
+            // fancy-regex's own rule: `\G` holds after a match that read text, though `\K` left it empty.
+            self.reader.joined = !(empty && m.end == self.at);
+            self.at = if self.java {
+                resume(self.reader.hay, m)
+            } else {
+                m.end + usize::from(empty)
+            };
+            let beside = self.last.replace(m.end) == Some(m.end);
+            if self.java || !(empty && beside) {
+                return Ok(Some(m));
+            }
+        }
+        Ok(None)
+    }
 }
 
 type Searched = Result<Option<Match>, fancy_regex::Error>;
+
+type Found = Result<Option<Match>, BacktrackLimitError>;
 
 impl<'r, 'h> Reader<'r, 'h> {
     /// A reader for one search, which checks the text round it alone.
@@ -137,17 +197,19 @@ impl<'r, 'h> Reader<'r, 'h> {
             regex,
             hay,
             text: None,
+            joined: true,
         }
     }
 
     /// A reader for a run of searches, which checks `hay` once.
     pub(crate) fn run(regex: &'r Regex, hay: &'h [u8]) -> Self {
         let marked = || Text::marked(hay, 0..hay.len());
-        let text = quoted::text(hay).map_or_else(marked, |_| Text::whole(hay));
+        let text = quoted::text(hay).map_or_else(marked, |_| Text::plain(hay));
         Self {
             regex,
             hay,
             text: Some(text),
+            joined: true,
         }
     }
 
@@ -163,10 +225,10 @@ impl<'r, 'h> Reader<'r, 'h> {
     }
 
     /// The leftmost match that starts at `from` or later.
-    pub(crate) fn find(&self, from: usize) -> Result<Option<Match>, BacktrackLimitError> {
+    pub(crate) fn find(&self, from: usize) -> Found {
         self.search::<false>(from, |text, input| {
             let found = self.regex.find_input(input)?;
-            Ok(found.map(|m| text.span(&m)))
+            Ok(found.map(|m| text.whole(&m, from)))
         })
     }
 
@@ -192,68 +254,17 @@ impl<'r, 'h> Reader<'r, 'h> {
         mut put: impl FnMut(usize, Option<Match>),
     ) -> Result<bool, BacktrackLimitError> {
         let found = self.search::<HELD>(from, |text, input| {
-            let Some(found) = self.regex.captures_input(input.anchored(HELD))? else {
+            let Some(found) = self.regex.captures_input(input)? else {
                 return Ok(None);
             };
-            for (index, m) in found.iter().enumerate() {
+            for (index, m) in found.iter().enumerate().skip(1) {
                 put(index, m.map(|m| text.span(&m)));
             }
-            Ok(found.get(0).map(|m| text.span(&m)))
+            let whole = found.get(0).map(|m| text.whole(&m, from));
+            put(0, whole);
+            Ok(whole)
         });
         Ok(found?.is_some())
-    }
-
-    /// [`Self::each`] by Java's rule for empty matches.
-    pub(crate) fn each_java(
-        &self,
-        mut f: impl FnMut(Match) -> bool,
-    ) -> Result<(), BacktrackLimitError> {
-        let mut at = 0;
-        while at <= self.hay.len()
-            && let Some(m) = self.find(at)?
-            && f(m)
-        {
-            at = resume(self.hay, m);
-        }
-        Ok(())
-    }
-
-    /// Call `f` on every match in order until it returns `false`.
-    pub(crate) fn each(&self, mut f: impl FnMut(Match) -> bool) -> Result<(), BacktrackLimitError> {
-        if let Some(text) = &self.text
-            && self.joins()
-        {
-            for m in self.regex.find_iter(&*text.bytes) {
-                if !f(text.span(&m.map_err(|_| BacktrackLimitError)?)) {
-                    break;
-                }
-            }
-            return Ok(());
-        }
-        let (mut at, mut last) = (0, None);
-        while let Some(m) = self.next(at)? {
-            let empty = m.start == m.end;
-            at = m.end + usize::from(empty);
-            if (!empty || last != Some(m.end)) && !f(m) {
-                break;
-            }
-            last = Some(m.end);
-        }
-        Ok(())
-    }
-
-    /// The match from `at` on, an empty one inside a character among them. fancy-regex's own search
-    /// from there steps past the start after the character.
-    fn next(&self, at: usize) -> Result<Option<Match>, BacktrackLimitError> {
-        if let Some(text) = &self.text
-            && edge(self.hay, at) != at
-        {
-            let found = self.regex.find_input(text.input(at).anchored(true));
-            if let Some(m) = found.map_err(|_| BacktrackLimitError)? {
-                return Ok(Some(text.span(&m)));
-            }
-        }
-        self.find(at)
     }
 
     /// What `run` finds from `from` on. A search of the haystack itself is right where the text it
@@ -268,15 +279,28 @@ impl<'r, 'h> Reader<'r, 'h> {
         if at > self.hay.len() || HELD && at != from {
             return Ok(None);
         }
-        if self.text.is_none() && self.overruns() {
+        let mut find = |text: &Text<'_>, input: RegexInput<'_, [u8]>| {
+            #[cfg(test)]
+            RUNS.set(RUNS.get() + 1);
+            let found = run(text, input.continue_from_previous_match_end(self.joined));
+            found.map_err(|_| BacktrackLimitError)
+        };
+        if let Some(text) = &self.text {
+            // Only an empty match stands inside a character.
+            if at != from
+                && let Some(m) = find(text, text.input(from).anchored(true))?
+                && m.start == m.end
+            {
+                return Ok(Some(m));
+            }
+            return find(text, text.input(at).anchored(HELD));
+        }
+        if self.overruns() {
             return self.search_marked::<HELD>(at, run);
         }
-        let whole = Text::whole(self.hay);
-        let text = self.text.as_ref().unwrap_or(&whole);
-        #[cfg(test)]
-        RUNS.set(RUNS.get() + 1);
-        let found = run(text, text.input(at)).map_err(|_| BacktrackLimitError)?;
-        if self.text.is_some() || self.read_right(at, found) {
+        let text = Text::plain(self.hay);
+        let found = find(&text, text.input(at).anchored(HELD))?;
+        if self.read_right(at, found) {
             return Ok(found);
         }
         self.search_marked::<HELD>(at, run)
@@ -338,7 +362,7 @@ impl<'r, 'h> Reader<'r, 'h> {
             let text = Text::marked(hay, start..end);
             #[cfg(test)]
             RUNS.set(RUNS.get() + 1);
-            let found = run(&text, text.input(at));
+            let found = run(&text, text.input(at).anchored(HELD));
             let found = found.map_err(|_| BacktrackLimitError)?;
             // A match at the end of the copy is the next copy's to find.
             if HELD || end == hay.len() || found.is_some_and(|m| m.start < end) {
@@ -351,7 +375,7 @@ impl<'r, 'h> Reader<'r, 'h> {
 
 #[cfg(all(test, feature = "backtracking"))]
 mod tests {
-    use crate::sub::strmatch::strmatch::{BuildError, Dialect, StrMatcher, Tier};
+    use crate::sub::strmatch::strmatch::{BuildError, Dialect, ReplaceSyntax, StrMatcher, Tier};
     use proptest::prelude::*;
 
     /// Every kind of byte that isn't UTF-8: one that starts nothing, stray
@@ -459,6 +483,22 @@ mod tests {
         for (hay, from, at) in [(b"1b\xff1", 2, 2), (b"1\xc3\xa91", 2, 3)] {
             assert_eq!(m.captures_at(hay, from).unwrap().get(0).unwrap().start, at);
         }
+        // `\K` in a lookaround starts no match before the last one's end, or past its own.
+        for (pattern, spans, text) in [
+            (r"a|b(?<=\Kab)", &[(0, 1), (1, 2)][..], "[][]"),
+            (r"a(?=b\K)", &[(1, 1), (3, 3)], "a[]ba[]b"),
+            (r"(a)\Kb", &[(1, 2), (3, 4)], "a[a]a[a]"),
+        ] {
+            let m = built(pattern, Dialect::Rust).unwrap();
+            let hay = if spans[0].0 == 0 { "ab" } else { "abab" };
+            let found: Vec<_> = m
+                .find_iter(hay.as_bytes())
+                .map(|m| (m.start, m.end))
+                .collect();
+            assert_eq!(found, spans, "{pattern}");
+            let rep = m.replacement("[$1]", ReplaceSyntax::Rust);
+            assert_eq!(m.replace_all_str(hay, &rep), text, "{pattern}");
+        }
         // An empty match stands before and after each character and each such byte.
         for (pattern, hay, starts) in [
             ("(?>x*)", &b"a\xff"[..], &[0, 1, 2][..]),
@@ -466,11 +506,23 @@ mod tests {
             ("(?>x*)", b"\xc3\xa9x1", &[0, 2, 4]),
             (r"(?>\Ga*)", b"aab", &[0]),
             (r"(?>\Ga*)", b"\xffaab", &[0]),
+            (r"(\Gk)|(k)=\w+", b" k=hunter2", &[1]),
+            (r"(?>1*)(?!~)", b"\xe2\x82", &[0, 1, 2]),
+            ("(?~\u{e9})", b"\xc3\xa9", &[0, 1, 2]),
+            ("(?~\u{1f600})", b"a\xf0\x9f\x98\x80", &[0, 5]),
             (r"a+(?>x*)(?!a)|a", b"aaa\x80", &[0]),
         ] {
             let m = built(pattern, Dialect::Rust).unwrap();
             let found: Vec<usize> = m.find_iter(hay).map(|m| m.start).collect();
             assert_eq!(found, starts, "{pattern} on {}", hay.escape_ascii());
+            let whole = |c: super::super::Captures| c.get(0).map(|m| m.start);
+            let groups: Vec<usize> = m.captures_iter(hay).filter_map(whole).collect();
+            assert_eq!(
+                groups,
+                starts,
+                "{pattern} on {}, groups",
+                hay.escape_ascii()
+            );
         }
         // Past the stretch a search checks: a broken byte well after the match, and well before it.
         let far = "a".repeat(3000);
@@ -551,7 +603,7 @@ mod tests {
             }
             found
         };
-        // Work that grows with the square of the text takes four times as long for twice of it.
+        // Work that grows with the square of the text takes 16 times as long for 4 times of it.
         let times: Vec<_> = [250, 500, 1000, 2000]
             .map(|n| {
                 let hay = stretch.repeat(n);
@@ -564,7 +616,7 @@ mod tests {
             })
             .to_vec();
         assert!(
-            times.windows(2).any(|w| w[1] < w[0] * 3),
+            times[3] < times[1] * 8,
             "{times:?} for twice the stretches each time"
         );
     }
@@ -589,8 +641,7 @@ mod tests {
                 let got: Vec<_> = m.find_iter(&hay).map(|m| (m.start, m.end)).collect();
                 prop_assert_eq!(&got, &want, "{} on {}", pattern, hay.escape_ascii());
                 let got: Vec<_> = m.captures_iter(&hay).filter_map(|c| c.get(0)).map(|m| (m.start, m.end)).collect();
-                // The groups' search steps over a cut character whole, empty matches in it too.
-                prop_assert!(got == want || pattern == "1*", "{} on {}, groups: {:?}", pattern, hay.escape_ascii(), got);
+                prop_assert_eq!(&got, &want, "{} on {}, groups", pattern, hay.escape_ascii());
             }
         }
     }
