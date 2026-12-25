@@ -24,7 +24,7 @@ row is held to has no figure. A quick step's untouched parts are the last step's
 a full step into the same directory counts them.
 
 Two runs compare only on one corpus. `--inputs TREE` counts an earlier release's library
-on TREE's bench code and corpus, and a row that library can't run has no baseline.
+on TREE's bench code, corpus and patched crates, and a row that library can't run has no baseline.
 
 Every run is counted from one directory, `at` beside the run directories, in one
 environment, as the length of either moves a count. So one gate runs under a
@@ -83,6 +83,8 @@ SHOWN = 40
 UNREAD = "CPU time not read"
 # The crate that picks each bench's records out of the corpus.
 TESTKIT = "crates/grippo-testkit"
+# The `[patch.crates-io]` table of a workspace manifest.
+PATCHES = re.compile(r"^\[patch\.crates-io\]\n(?:(?!\[).*\n)*", re.MULTILINE)
 # The most instructions a counted run retires past its setup, about 2 s on the
 # slower cores of the bench host.
 CAP = 15_000_000_000
@@ -145,7 +147,14 @@ def input_paths(tree: Path) -> tuple[str, ...]:
 
 
 def give_inputs(src: Path, tree: Path) -> None:
-    """Put the bench code and corpus of `tree` in place of those of `src`."""
+    """Put the bench code, corpus and patched crates of `tree` in place of `src`'s.
+
+    A patch says how a rival is built, so both trees build the same rivals.
+    """
+    given, place = (root / "Cargo.toml" for root in (tree, src))
+    if patches := PATCHES.search(given.read_text(encoding="utf-8")):
+        rest = PATCHES.sub("", place.read_text(encoding="utf-8")).rstrip("\n")
+        place.write_text(f"{rest}\n\n{patches[0]}", encoding="utf-8", newline="\n")
     for path in input_paths(tree):
         given, place = tree / path, src / path
         if given.is_dir():
