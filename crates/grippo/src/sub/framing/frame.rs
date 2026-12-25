@@ -179,8 +179,8 @@ enum Held {
     Stream(crate::sub::framing::io::Feed),
     /// A multi-line record being joined.
     MultiLine(Joining),
-    /// The W3C `#Fields:` names in force.
-    W3c(Vec<String>),
+    /// What the W3C directives have said.
+    W3c(crate::sub::parser::parse::w3c::Header),
     /// A container line's pieces, one run per stream.
     #[cfg(feature = "framing")]
     Container(container::Joins),
@@ -802,7 +802,7 @@ fn release(state: &mut FrameState) -> Frame<'static> {
 /// A data line of a W3C extended log as a JSON object of its `#Fields:`
 /// names, in column order, read as the `w3c` parser reads it.
 fn w3c(line: &[u8], state: &mut FrameState, out: &mut Vec<Frame<'_>>) -> Result<(), FrameError> {
-    use crate::sub::parser::parse::w3c::{Row, names};
+    use crate::sub::parser::parse::w3c::{Header, Row};
     let malformed = |reason| FrameError::Malformed { offset: 0, reason };
     let mut end = line.len();
     while end > 0 && matches!(line[end - 1], b'\r' | b'\n') {
@@ -810,22 +810,33 @@ fn w3c(line: &[u8], state: &mut FrameState, out: &mut Vec<Frame<'_>>) -> Result<
     }
     let line = &line[..end];
     if let Some(directive) = line.strip_prefix(b"#") {
-        if let Some(fields) = directive.strip_prefix(b"Fields:") {
-            state.0 = Held::W3c(names(fields));
-        }
+        let mut header = match std::mem::take(&mut state.0) {
+            Held::W3c(header) => header,
+            _ => Header::default(),
+        };
+        header.directive(directive);
+        state.0 = Held::W3c(header);
         return Ok(());
     }
     if line.trim_ascii().is_empty() {
         return Ok(());
     }
-    let Held::W3c(columns) = &state.0 else {
+    let Held::W3c(Header {
+        names: Some(columns),
+        iis,
+        ..
+    }) = &state.0
+    else {
         return Err(malformed("a W3C record before any #Fields line"));
     };
     let wrong = || malformed("a W3C record with another number of values than #Fields has names");
     let mut json = Vec::with_capacity(line.len() + 8 * columns.len());
     json.push(b'{');
     let mut got = 0;
-    for value in Row::new(line) {
+    for value in (Row {
+        rest: line,
+        quotes: !iis,
+    }) {
         let name = columns.get(got).ok_or_else(wrong)?;
         if got > 0 {
             json.push(b',');

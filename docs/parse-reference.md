@@ -161,7 +161,7 @@ The name picks the variant where one type covers several. A key for another vari
   - Each record is borrowed from the export. The resource, scope and schema URLs are copied once, and the frames under them share the copy.
   - `Protobuf::otlp("opentelemetry.proto.logs.v1.LogRecord")` reads one into the fields `ndjson` writes for its OTLP/JSON form.
   - The [tokio stream](framing.md#tokio) splits no OTLP export. Read one whole, and its frames borrow from that buffer.
-- `w3c` reads a `#Fields:` line as the column names, and each data line becomes a JSON object for `ndjson` to parse, its keys in column order. It reads a line as `format::w3c` does: a value in `"` is whole and `-` is empty. A line with another count of values than names, or one before a `#Fields:` line, is `FrameError::Malformed`.
+- `w3c` reads a `#Fields:` line as the column names, and each data line becomes a JSON object for `ndjson` to parse, its keys in column order. It reads a line as `format::w3c` does: a value in `"` is whole, `-` is empty and a quote in an IIS file stays. A line with another count of values than names, or one before a `#Fields:` line, is `FrameError::Malformed`.
 
 ## Framing timeouts
 

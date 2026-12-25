@@ -537,8 +537,13 @@ mod parsers {
         let mut iis = W3c::new();
         let names = "date time s-ip cs-method cs-uri-stem cs-uri-query s-port cs-username c-ip \
             cs(User-Agent) cs(Referer) sc-status sc-substatus sc-win32-status time-taken";
-        let header = format!("#Fields: {names}");
-        iis.line(header.as_bytes(), &mut Fields::new()).unwrap();
+        let fields = format!("#Fields: {names}");
+        for header in [
+            "#Software: Microsoft Internet Information Services 8.5",
+            &fields,
+        ] {
+            iis.line(header.as_bytes(), &mut Fields::new()).unwrap();
+        }
         for (tag, layout) in [
             ("real-alb", "wwwwwwwwwwwwqqwwwqqqwwqq"),
             ("real-s3", "wwbwwwwwqwwwwwwqqw"),
@@ -565,10 +570,9 @@ mod parsers {
                 let found = found.unwrap_or_else(|| panic!("{}: not {tag}", r.at()));
                 let want: Vec<&[u8]> = (found.iter().skip(1))
                     .map(|c| c.unwrap().as_bytes())
-                    // W3C reads a `-` as empty, and takes the quotes a client sent for its own.
+                    // W3C reads a `-` as empty.
                     .map(|v| match v {
                         b"-" if tag == "real-w3c" => b"",
-                        [b'"', inside @ .., b'"'] if tag == "real-w3c" => inside,
                         v => v,
                     })
                     .collect();

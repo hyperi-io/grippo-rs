@@ -14,16 +14,48 @@
 //! whitespace, with `""` inside it for one `"`. An unquoted `-` is a missing
 //! value and reads as empty. A quote that never closes, or closes with more
 //! text after it, is no quote: that value is the plain run up to the next
-//! whitespace. A line is a record only when it has as many values as the
-//! `#Fields:` line has names.
+//! whitespace. IIS quotes nothing and writes a space as `+`, so a quote in its
+//! file is a byte the client sent, and stays. A line is a record only when it
+//! has as many values as the `#Fields:` line has names.
 
 use std::borrow::Cow;
 
 use crate::sub::kernel::kernel::word::{low, until};
 
+/// How IIS names itself in `#Software:`, ahead of its version.
+const IIS: &[u8] = b"Microsoft Internet Information Services";
+
+/// What a file's directives have said so far.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Header {
+    /// The names of the last `#Fields:` line.
+    pub names: Option<Vec<String>>,
+    /// Whether IIS wrote the block that line closed.
+    pub iis: bool,
+    /// Whether IIS opened the block being read.
+    pub opened_by_iis: bool,
+}
+
+impl Header {
+    /// Reads a directive, the bytes after its `#`, and says whether it set the names.
+    ///
+    /// IIS opens each block with `#Software:`. So a `#Fields:` line with none ahead of it is
+    /// another writer's, as where two files are joined.
+    pub fn directive(&mut self, directive: &[u8]) -> bool {
+        if let Some(software) = directive.strip_prefix(b"Software:") {
+            self.opened_by_iis = software.trim_ascii_start().starts_with(IIS);
+        }
+        let Some(fields) = directive.strip_prefix(b"Fields:") else {
+            return false;
+        };
+        self.names = Some(names(fields));
+        self.iis = std::mem::take(&mut self.opened_by_iis);
+        true
+    }
+}
+
 /// The names a `#Fields:` directive gives, from the bytes after its colon.
-#[must_use]
-pub fn names(fields: &[u8]) -> Vec<String> {
+fn names(fields: &[u8]) -> Vec<String> {
     // A name and its separator come to about 8 bytes.
     let mut names = Vec::with_capacity(fields.len() / 8);
     names.extend(
@@ -43,15 +75,10 @@ pub fn names(fields: &[u8]) -> Vec<String> {
 /// The values of one data line, in order.
 #[derive(Debug, Clone)]
 pub struct Row<'a> {
-    rest: &'a [u8],
-}
-
-impl<'a> Row<'a> {
-    /// The values of `line`, without its line end.
-    #[must_use]
-    pub const fn new(line: &'a [u8]) -> Self {
-        Self { rest: line }
-    }
+    /// What is left of the line, without its line end.
+    pub rest: &'a [u8],
+    /// Whether its writer quotes values, which all but IIS may.
+    pub quotes: bool,
 }
 
 impl<'a> Iterator for Row<'a> {
@@ -61,6 +88,7 @@ impl<'a> Iterator for Row<'a> {
         let start = self.rest.iter().position(|b| !b.is_ascii_whitespace())?;
         let rest = &self.rest[start..];
         if rest[0] == b'"'
+            && self.quotes
             && let Some((value, after)) = quoted(rest)
         {
             self.rest = after;
@@ -113,10 +141,15 @@ fn quoted(rest: &[u8]) -> Option<(Cow<'_, [u8]>, &[u8])> {
 mod tests {
     use super::*;
 
-    fn row(line: &str) -> Vec<String> {
-        Row::new(line.as_bytes())
+    fn read(line: &str, quotes: bool) -> Vec<String> {
+        let rest = line.as_bytes();
+        Row { rest, quotes }
             .map(|v| String::from_utf8_lossy(&v).into_owned())
             .collect()
+    }
+
+    fn row(line: &str) -> Vec<String> {
+        read(line, true)
     }
 
     /// The eight-byte scan finds the first `u8::is_ascii_whitespace` byte wherever it
@@ -179,10 +212,44 @@ mod tests {
         }
     }
 
+    /// A quote stays in a value only under a block IIS opened.
+    #[test]
+    fn a_quote_in_an_iis_file_is_the_clients_own() {
+        const SOFTWARE: &str = "Software: Microsoft Internet Information Services 10.0";
+        let blocks: &[(&[&str], bool)] = &[
+            (&[SOFTWARE, "Version: 1.0", "Fields: a b"], true),
+            // A restart writes the whole block again.
+            (&[SOFTWARE, "Fields: a b"], true),
+            // Another writer's file joined on, with its name and without.
+            (&["Software: SGOS 6.7.5.3", "Fields: a b"], false),
+            (&[SOFTWARE, "Fields: a b"], true),
+            (&["Version: 1.0", "Fields: a b"], false),
+            (&[SOFTWARE, "Software: SGOS 6.7.5.3", "Fields: a b"], false),
+        ];
+        let mut header = Header::default();
+        for (block, iis) in blocks {
+            for line in *block {
+                let named = header.directive(line.as_bytes());
+                assert_eq!(named, line.starts_with("Fields:"), "{line}");
+            }
+            let want: [&[&str]; 2] = if *iis {
+                [&["\"x\"", "y"], &["\"x", "y\""]]
+            } else {
+                [&["x", "y"], &["x y"]]
+            };
+            assert_eq!(read(r#""x" y"#, !header.iis), want[0], "{block:?}");
+            assert_eq!(read(r#""x y""#, !header.iis), want[1], "{block:?}");
+        }
+    }
+
     #[test]
     fn a_quoted_value_borrows_unless_it_holds_a_doubled_quote() {
         let line = br#""a b" "c ""d""""#;
-        let got: Vec<Cow<'_, [u8]>> = Row::new(line).collect();
+        let got: Vec<Cow<'_, [u8]>> = Row {
+            rest: line,
+            quotes: true,
+        }
+        .collect();
         assert!(matches!(got[0], Cow::Borrowed(_)));
         assert!(matches!(got[1], Cow::Owned(_)));
     }

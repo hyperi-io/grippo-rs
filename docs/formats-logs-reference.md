@@ -108,6 +108,8 @@ With `format-w3c`, `format::w3c::W3c` reads a web or proxy server's extended log
 - A `#Fields:` line names the columns, and any other `#` line is a directive that writes nothing.
 - A record's values split on ASCII whitespace, with `-` written as an empty field.
 - A value in `"` may hold whitespace, `""` in it is a quote, and a quote that never closes is an ordinary byte.
+- IIS never quotes a value. After a `#Software: Microsoft Internet Information Services` line a quote is a byte the client sent and stays in the value, until a header block without that line.
+- With names from `W3cConfig` or `with_names` and no header read, a value is read as the W3C draft writes it, its quotes dropped.
 - A record before any `#Fields:` line is `W3cError::NoFields`, and one with a different count of values is `W3cError::Columns`, with nothing written.
 
 The names belong to one file, so keep a reader per file. `names()` and `W3c::with_names` save and restore them for a reader that picks the file up again, and `W3c::from_config` takes them from a `W3cConfig`'s `names`. A reader holds that state from line to line, so it is no parser and no chain names it.
