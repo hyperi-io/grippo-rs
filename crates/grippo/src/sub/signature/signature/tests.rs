@@ -307,8 +307,8 @@ fn every_hit_reports_each_firing_hit_with_its_span() {
         (&first_only, &[b"x CEF:0| LEEF:1|"], &[(0, 2)]),
         // Past the cap, each later hit fires unasked.
         (&two, &[b"%%%%"], &[(0, 2), (0, 3)]),
-        // A call that accepts counts toward the cap too.
-        (&two_even, &[b"%%%%"], &[(0, 0), (0, 2), (0, 3)]),
+        // The cap counts refusals, so accepted hits leave the rest to be asked.
+        (&two_even, &[b"%%%%"], &[(0, 0), (0, 2)]),
     ];
     let table = table();
     for (sig, spans, want) in cases {

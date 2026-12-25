@@ -924,7 +924,8 @@ fn container_pieces_join_as_their_spec_says() {
 {"log":"a","stream":"stdin"}
 {"log":"a" "stream":"stdout"}
 {"log":"a","stream":"stdout"} x
-{"log":"a","stream":"stdout",}"#],
+{"log":"a","stream":"stdout",}
+{"log":"a","stream":"stdout","n":tru}"#],
             &[
                 b"not json",
                 br#"{"log":1,"stream":"stdout"}"#,
@@ -933,6 +934,7 @@ fn container_pieces_join_as_their_spec_says() {
                 br#"{"log":"a" "stream":"stdout"}"#,
                 br#"{"log":"a","stream":"stdout"} x"#,
                 br#"{"log":"a","stream":"stdout",}"#,
+                br#"{"log":"a","stream":"stdout","n":tru}"#,
             ],
             &[],
         ),

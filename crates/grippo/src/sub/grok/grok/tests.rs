@@ -2624,6 +2624,18 @@ fn grippo_definitions_read_their_formats_examples() {
         absent.iter().all(|(n, ..)| n != "syslog5424_msg"),
         "{absent:?}"
     );
+    // Structured data ends the line or a space follows it, so a line it breaks off in misses.
+    let open = grok(&["%{SYSLOG5424LINE}"]);
+    for (rest, reads) in [
+        ("-", true),
+        (r#"[a x="1"] An event"#, true),
+        (r#"[a x="1"][b y="un"escaped"] An application event"#, false),
+        ("-garbage", false),
+    ] {
+        let line = rfc5424.replacen("ID47 -", &format!("ID47 {rest}"), 1);
+        assert_eq!(parse(&open, &line).is_some(), reads, "{line}");
+        assert_eq!(parse(&open, &line), parse_by_regex(&open, &line), "{line}");
+    }
 }
 
 /// The third-party pattern files grippo's own definitions replace, kept

@@ -26,12 +26,11 @@ use crate::sub::strmatch::strmatch::scan::{DFA_BYTES, LiteralScan};
 /// It should cost no more than one read of the span.
 pub type Verify = fn(&[u8], usize) -> bool;
 
-/// Most [`Verify`] calls one signature makes on one span, unless
+/// Most hits a [`Verify`] refuses on one span for one signature, unless
 /// [`SignatureBuilder::verify_cap`] says otherwise.
 ///
-/// A signature with more `any_of` hits than this fires without asking again,
-/// so a span full of its literal costs a bounded number of calls and at worst
-/// one parser attempt.
+/// The next `any_of` hit after these fires without asking, so a span full of
+/// its literal costs a bounded number of calls and at worst one parser attempt.
 pub const MAX_VERIFY: u8 = 8;
 
 /// Most `all_of` literals one signature can hold.
@@ -444,7 +443,7 @@ impl SignatureBuilder {
     ///
     /// The check is not made at every hit. The default cap is [`MAX_VERIFY`]
     /// (8): [`SignatureBuilder::verify_cap`] with `Some(n)` is the number of
-    /// calls on a span before the next `any_of` hit fires unverified, so
+    /// refusals in a span before the next `any_of` hit fires unverified, so
     /// `Some(0)` fires the first hit unverified. `None` verifies every hit.
     #[must_use]
     pub const fn verify(mut self, verify: Verify) -> Self {
@@ -486,9 +485,9 @@ impl SignatureBuilder {
         self
     }
 
-    /// Most `verify` calls the signature makes on a span before an `any_of`
-    /// hit fires it unasked, or `None` to ask at every hit, so it fires only
-    /// where `verify` accepts. Default `Some(MAX_VERIFY)`.
+    /// Most hits `verify` refuses on a span before an `any_of` hit fires the
+    /// signature unasked, or `None` to ask at every hit, so it fires only where
+    /// `verify` accepts. Default `Some(MAX_VERIFY)`.
     #[must_use]
     pub const fn verify_cap(mut self, cap: Option<u8>) -> Self {
         self.verify_cap = cap;
@@ -896,8 +895,8 @@ struct Live {
     epoch: u32,
     /// Conditions met, toward [`Use::need`].
     met: u8,
-    /// Verify calls made.
-    calls: u8,
+    /// Verify calls that said no.
+    refused: u8,
     triggered: bool,
 }
 
@@ -907,9 +906,9 @@ struct Live {
 struct SpanMarks {
     /// The span starts with one of the signature's anchors.
     anchored: u32,
-    /// `calls` counts this span's verify calls.
+    /// `refused` counts this span's verify calls.
     verified: u32,
-    calls: u8,
+    refused: u8,
 }
 
 /// Scratch for [`SignatureSet`] scans, reused across spans.
@@ -1298,7 +1297,8 @@ impl SignatureSet {
                 lits.add(key(f.bytes()), false, use_(slot));
             }
             for literal in escape_literals(sig.escapes) {
-                lits.add(key(literal), true, use_(ESCAPE));
+                // Folding also finds `\U00`, no escape, which mustn't use up the one visit.
+                lits.add(key(literal), scan == 1, use_(ESCAPE));
             }
             let every = sig.every_hit && !sig.any_of.is_empty();
             every_hit |= every;
@@ -1797,21 +1797,20 @@ impl SignatureSet {
                     continue;
                 }
                 if from + k >= run.every {
-                    let calls = if POOLED {
+                    let refused = if POOLED {
                         let marks = &mut scratch.marks[i];
                         if marks.verified != span_epoch {
                             marks.verified = span_epoch;
-                            marks.calls = 0;
+                            marks.refused = 0;
                         }
-                        &mut marks.calls
+                        &mut marks.refused
                     } else {
-                        &mut live.calls
+                        &mut live.refused
                     };
-                    if m.verify_cap.is_none_or(|cap| *calls < cap) {
-                        *calls = calls.saturating_add(1);
-                        if m.verify.is_some_and(|v| !v(span, start)) {
-                            continue;
-                        }
+                    let asks = m.verify_cap.is_none_or(|cap| *refused < cap);
+                    if asks && m.verify.is_some_and(|v| !v(span, start)) {
+                        *refused = refused.saturating_add(1);
+                        continue;
                     }
                 }
                 if every {

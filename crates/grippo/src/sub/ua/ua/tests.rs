@@ -875,11 +875,14 @@ fn a_long_rule_is_read_in_linear_work() {
             assert_eq!(literals::required(&hir, 3, false), want);
         })
     };
-    if let (Ok(short), Ok(long)) = (work(8_000), work(64_000)) {
-        assert!(
+    match (work(8_000), work(64_000)) {
+        (Ok(short), Ok(long)) => assert!(
             long < 12 * short,
             "{short} instructions, {long} at 8 times the length"
-        );
+        ),
+        (Err(why), _) | (_, Err(why)) => {
+            grippo_testkit::instructions::not_counted("a long rule's read", &why);
+        }
     }
 }
 

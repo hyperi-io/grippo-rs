@@ -358,7 +358,7 @@ A `Signature` is the cheapest test that says "definitely not this one". It fires
 
 - the span starts with one of its `anchored` literals, when it has any
 - every `all_of` literal appears somewhere
-- one `any_of` literal appears where `verify` accepts it. With literals in `anchored` or `all_of` but none in `any_of`, `verify` is called at position 0. A `verify` with no literal at all fails the build with `SignatureError::VerifyWithoutLiteral`, unless it is set with `checked`, which takes no literal beside it (`SignatureError::CheckedWithLiteral`). `verify` runs at most 8 times a span (`MAX_VERIFY`), and a signature with more hits fires without asking again. `verify_cap(Some(n))` sets another cap, and `verify_cap(None)` asks at every hit
+- one `any_of` literal appears where `verify` accepts it. With literals in `anchored` or `all_of` but none in `any_of`, `verify` is called at position 0. A `verify` with no literal at all fails the build with `SignatureError::VerifyWithoutLiteral`, unless it is set with `checked`, which takes no literal beside it (`SignatureError::CheckedWithLiteral`). `verify` may refuse 8 hits a span (`MAX_VERIFY`), and the next one fires without asking. `verify_cap(Some(n))` sets another cap, and `verify_cap(None)` asks at every hit
 - with `within(n)` set, an `all_of` or `any_of` literal has to lie in the first `n` bytes, for a marker that sits in a header
 - with `ascii_case_insensitive(true)`, every literal, anchored ones included, matches with ASCII case folded and other bytes as given, so the Kelvin sign is never `k`. `verify` sees the span as given
 

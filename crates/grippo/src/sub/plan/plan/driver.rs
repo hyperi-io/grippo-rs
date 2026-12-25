@@ -23,7 +23,7 @@ use std::time::Instant;
 
 use thiserror::Error;
 
-use super::capture::{Budget, Capture, Captured, Glob, GotPool, Promote, Want};
+use super::capture::{Budget, Capture, Captured, Glob, GotPool, POOLED_ROOM, Promote, Want};
 use super::chain::ChainError;
 use super::config::{FallbackConfig, FormatChoice, HopConfig, ParseConfig, Settings};
 use super::trace::{Trace, TraceEvent, TraceFailure, TraceInput, TraceStep};
@@ -430,6 +430,8 @@ pub struct ScanScratch {
     )>,
     /// Buffers for the values a hop keeps for the next.
     got: GotPool,
+    /// The list a [`Capture`] keeps its marks in.
+    marks: Vec<(usize, SinkMark)>,
 }
 
 impl ScanScratch {
@@ -440,6 +442,7 @@ impl ScanScratch {
             body: SignatureScratch::default(),
             ranked: Vec::new(),
             got: GotPool::default(),
+            marks: Vec::new(),
         }
     }
 }
@@ -1202,6 +1205,7 @@ impl ParsePlan {
             body: self.bodies.set.scratch(),
             ranked: Vec::new(),
             got: GotPool::default(),
+            marks: Vec::new(),
         }
     }
 
@@ -1575,6 +1579,7 @@ impl ParsePlan {
             want => {
                 let got = cx.scan.got.take();
                 let mut capture = Capture::new(&mut *out, want, got, budget, traced);
+                capture.marks = std::mem::take(&mut cx.scan.marks).into();
                 let result = call(parser.as_ref(), input, &mut capture, own);
                 let kept = match &result {
                     Ok(Parsed::Done | Parsed::Decoded(_)) => true,
@@ -1586,6 +1591,9 @@ impl ParsePlan {
                     // keeps nothing, so what it captured is given back.
                     capture.rollback(SinkMark(0));
                 }
+                cx.scan.marks = capture.marks.take();
+                cx.scan.marks.clear();
+                cx.scan.marks.shrink_to(POOLED_ROOM);
                 (result, capture.into_values())
             }
         };

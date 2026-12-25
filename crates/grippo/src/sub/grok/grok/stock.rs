@@ -141152,6 +141152,21 @@ fn steps_syslog5424line(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
+        if i != h.len() {
+            {
+                let n: usize = i.saturating_sub(i0) + 16usize;
+                if w.fuel < n {
+                    return Steps::Spent;
+                }
+                w.fuel -= n;
+            }
+            return if forced {
+                w.far = w.far.max(i);
+                Steps::NoMatch
+            } else {
+                Steps::Unsure
+            };
+        }
         match rest0(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 {
@@ -142615,7 +142630,7 @@ fn steps_syslog5424line(
             Steps::Unsure
         };
     }
-    let mut w = crate::sub::grok::__private::Walk::new(h.len(), 48usize);
+    let mut w = crate::sub::grok::__private::Walk::new(h.len(), 49usize);
     match whole(h, 0, caps, true, &mut w) {
         Steps::NoMatch if ::core::str::from_utf8(&h[..w.far]).is_err() => Steps::Unsure,
         other => other,
