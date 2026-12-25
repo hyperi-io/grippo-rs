@@ -21,7 +21,7 @@ Every grind round does the same few jobs, so each one is a script. They run wher
 | `scripts/speed_gate.py` | May a step of a release land? Wrong answers and lost rows fail first, then each row's instructions and allocations are held to the step before and the last release. They're counted in parallel, a process a CPU on all but two. `--cpu-time` counts one arm at a time, so CPU time can be compared. `scripts/alloc_count.c`, preloaded, counts the allocations. `--quick` takes the benches whose features the changed files touch and names the parts it left as the last step counted them. A full step into the same directory counts those, and the release page rejects a run that still holds one. Every run is counted from one directory, since the length of a path moves a count. A stopped run goes on at the next arm. A part that didn't run fails, and so does a row whose baseline has no figure. | `hyperi-ai remote run -- python3 scripts/speed_gate.py step ~/gate/STEP --last ~/gate/BEFORE --release ~/gate/RELEASE` |
 | `scripts/success_table.py` | What did a release change? It joins the runs `speed_gate.py take` kept of two releases into `docs/data/release-speed.tsv` and writes [the release page](success-table.md): what got faster or slower, and each row an alternative wins. The earlier release is counted with `take v0.5.10 ~/gate/v0.5.10 --inputs .`, its library on this tree's bench code and corpus, so every row reads the same input on both sides. A row the earlier library can't run has no figure, and the page says how many. It stops when the runs came from another host, compiler, bench code or corpus. | `python3 scripts/success_table.py ~/gate/v0.5.10 ~/gate/v0.5.11` |
 | `scripts/how_fast.py` | grippo against the alternative a developer would use, one row a job. | `--build DIR` on a build host, then `hyperi-ai remote run --bench -- python3 scripts/how_fast.py --exes DIR --revision SHA > how-fast.log`, its lines that start `TSV` saved without that prefix as `docs/data/how-fast.tsv`. `--docs` then writes every published table and chart from that file and `grippo-py/benches/how-fast.tsv` |
-| `scripts/bench_rows.py` | Does a run still give every row? `docs/data/bench-rows.tsv` lists each row of `speed_gate.py` and both `how_fast.py` harnesses with its features, inputs and their sha256, the figures it must fill and, for a Python row, the digest of its answers. A missing row or figure, an unlisted row, or a moved input or answer fails, and so does a page that shows another run's figures. | `scripts/bench_rows.py check docs/data/how-fast.tsv grippo-py/benches/how-fast.tsv` in the tree measured. After a deliberate bench change, `hyperi-ai remote run -- python3 scripts/bench_rows.py freeze --how-fast HOW_FAST.tsv --py PY.tsv > bench-rows.tsv`. For new arms of a `table` bench alone, `freeze --only BENCH` keeps every other row |
+| `scripts/bench_rows.py` | Does a run still give every row? `docs/data/bench-rows.tsv` lists each row of `speed_gate.py` and both `how_fast.py` harnesses with its features, inputs and their sha256, the figures it must fill and, for a Python row, the digest of its answers. A missing row or figure, an unlisted row, or a moved input or answer fails, and so does a page that shows another run's figures. | `scripts/bench_rows.py check docs/data/how-fast.tsv grippo-py/benches/how-fast.tsv` in the tree measured. After a deliberate bench change, `hyperi-ai remote run -- python3 scripts/bench_rows.py freeze --how-fast HOW_FAST.tsv --py PY.tsv > target/rows.tsv && mv target/rows.tsv docs/data/bench-rows.tsv`. For new arms of a `table` bench alone, `freeze --only BENCH` keeps every other row |
 | `instr_cel_time` | How many instructions a record costs through CEL timestamp and duration filters on the cel fallback, beside other fallback and [lowered](grok.md#what-lowers-to-native-steps) filters that the timestamp work must leave alone. | `hyperi-ai remote run --bench -- scripts/bench_optimised.py instr_cel_time --instructions --features expr-cel` |
 | `instr_extend` | What a [field](grok-reference.md#your-own-fields) or a [CEL function](cel-fallback.md#your-own-functions) of your own costs, each beside grippo's own part doing the same job. | `hyperi-ai remote run --bench -- scripts/bench_optimised.py instr_extend --instructions --features grok,expr-cel` |
 | `instr_int` | What `int(v) > 5` costs over 64 records whose `v` is 1 to 18 digits, with a string compare on the same records as the floor every arm pays. | `hyperi-ai remote run --bench -- scripts/bench_optimised.py instr_int --instructions --features expr` |
@@ -1057,7 +1057,7 @@ Base beta before the walk, in instructions an iteration (`scripts/bench_optimise
 
 ## Building on demand
 
-Three engines wait to build, each priced as the table below sets out. A cold job builds the set and searches once. Against aho-corasick at its defaults, sshd heads, in instructions (the `instr_strmatch` rows of `scripts/speed_gate.py`, bench host, 17 Dec 2026, revision 937ba5777). The two PCRE rows are from 22 Dec 2026 at revision a4bcec2e4, against the regex crate on its default features:
+Three engines wait to build, each priced as the table below sets out. A cold job builds the set and searches once. Against aho-corasick at its defaults, sshd heads, in instructions (the `instr_strmatch` rows of `scripts/speed_gate.py`, bench host, 17 Dec 2026, revision 937ba5777). The two PCRE rows are the 0.5.11 release run's ([every row](data/release-speed.tsv)), against the regex crate on its default features:
 
 | Cold job | grippo | aho-corasick |
 | --- | --- | --- |
@@ -1067,11 +1067,11 @@ Three engines wait to build, each priced as the table below sets out. A cold job
 | 32 words, 64 KiB | 2.22M | 2.68M |
 | 64 words, 64 KiB | 3.40M | 3.80M |
 | 256 words, one line | 1.52M | 1.57M |
-| PCRE kv regex, one firewall line | 352K | regex crate: 441K |
-| PCRE list regex, one line | 290K | regex crate: 280K |
+| PCRE kv regex, one firewall line | 344K | regex crate: 442K |
+| PCRE list regex, one line | 280K | regex crate: 278K |
 
 - Built up front, 32 words at 64 KiB took 3.41M, 256 words 3.65M, the kv regex 2.50M and the list 1.02M.
-- 17 words at 64 KiB takes 8.5% fewer instructions than aho-corasick. The PCRE kv regex takes 20.3% fewer than the regex crate and the list regex 3.6% more.
+- 17 words at 64 KiB takes 8.5% fewer instructions than aho-corasick. The PCRE kv regex takes 22.1% fewer than the regex crate and the list regex 0.7% more.
 - A plain word list skips regex-syntax's parse.
 - Counting from a sixteenth of the build rather than an eighth moved no cold row more than 3.6%.
 
@@ -1316,7 +1316,7 @@ The logfmt arms, instructions a line (build host, grippo at df10da1be, 16 Dec 20
 | a hand-written split, a line | 2,051.0 |
 | the same split naming each field to a sink, escapes undone | 3,006.9 |
 
-logfmt takes 23% fewer instructions than the split that writes the same fields. The plain split writes nothing, so it is the floor. The how-fast table above counted 3,989 for grippo against 3,007 for the same split (0.75, bench host, 13 Dec 2026, revision 18b3ede1d).
+logfmt takes 23% fewer instructions than the split that writes the same fields. The plain split writes nothing, so it is the floor.
 
 ## Formats over the crates they wrap
 
@@ -1370,7 +1370,7 @@ Instructions a string against ua-parser 0.2.2, from `crates/grippo/examples/inst
 
 87% of the rules run on the meta regex engine, nearly all for an unbounded repeat. The always-tried browser rules are `(UC? ?Browser|U3)[ /]?(\d+)\.(\d+)\.(\d+)` and `([MS]?IE) (\d+)\.(\d+)`, whose `U3` and `IE` are under 3 bytes. `UaParser::tier_counts` gives the tier split for any table.
 
-The run behind [Against what you'd otherwise use](#against-what-youd-otherwise-use-job-by-job) has `grippo/device` taking about 2% more instructions than `ua_parser/device`, the other way from the device row above. That run counted strings each rule was still warming up on. A rule starts on the bounded backtracker and buys a DFA once the bytes it has read would repay one. It bought the dense DFA where the rule fits one, which costs millions of instructions and repays them only on long texts. User agent rules now buy the lazy DFA alone. The dense DFA stays for every other matcher: without it, a key=value loop over a long line runs 48% more instructions.
+A rule starts on the bounded backtracker and buys a DFA once the bytes it has read would repay one. User agent rules buy the lazy DFA alone, because the dense one costs millions of instructions and repays them only on long texts. The dense DFA stays for every other matcher: without it, a key=value loop over a long line runs 48% more instructions.
 
 ## Against ripgrep
 

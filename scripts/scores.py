@@ -230,6 +230,15 @@ def slope(program: Path, arm: str) -> float:
     return (high - low) / (RUNS[1] - RUNS[0])
 
 
+def case_and_side(arm: str) -> tuple[str, str]:
+    """Return an arm's case and whose arm it is, from `CASE-SIDE` or `SIDE/CASE`."""
+    if "/" in arm:
+        side, _, case = arm.partition("/")
+    else:
+        case, _, side = arm.rpartition("-")
+    return case, side
+
+
 def bench(program: Path) -> None:
     """Print a cell for each case: grippo, its fastest rival and the rival's name."""
     run = subprocess.run(
@@ -241,7 +250,7 @@ def bench(program: Path) -> None:
     )
     cases: dict[str, dict[str, float]] = {}
     for arm in run.stdout.split():
-        case, _, side = arm.rpartition("-")
+        case, side = case_and_side(arm)
         cases.setdefault(case, {})[side] = slope(program, arm)
         print(f"{arm}\t{cases[case][side]:.1f}", file=sys.stderr, flush=True)
     for case, sides in cases.items():

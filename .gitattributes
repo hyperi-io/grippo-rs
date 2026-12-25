@@ -10,7 +10,6 @@ docs/data/**/*.tsv linguist-generated
 grippo-py/benches/how-fast.tsv linguist-generated
 scripts/py_re_kinds.json linguist-generated
 # People write these.
-docs/data/benchmarks/*.tsv -linguist-generated
 docs/data/regex-jobs-verdicts.tsv -linguist-generated
 docs/data/scores.tsv -linguist-generated
 docs/data/speed-exceptions.tsv -linguist-generated

@@ -1,7 +1,7 @@
 job	readers	common	faster	small
 IP address	field.IPV4 field.IPV6 field.IP convert.ip convert.parse_ip ip.IpNetwork ip.IpSet	7	4	4
 host name	field.HOSTNAME field.IPORHOST domain.split domain.split_with	2	7	7
-code name	field.WORD field.USERNAME field.JAVACLASS	7	7	9
+code name	field.WORD field.USERNAME field.JAVACLASS	4	7	9
 number in text	field.INT field.NUMBER field.POSINT field.NONNEGINT field.PORT field.BASE10NUM field.BASE16NUM	8	7	8
 MAC address	field.MAC	0	5	10
 UUID	field.UUID	6	8	10

@@ -3,6 +3,7 @@
 import io
 import tarfile
 import zipfile
+from pathlib import Path
 
 import pytest
 import regex_jobs
@@ -304,3 +305,41 @@ def test_a_job_under_the_bar_is_not_measured(
     )
 
     assert score.status(job) == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "verdict", "taken"),
+    [
+        ("URL", "y", True),
+        ("URL", "n", True),
+        ("URL", "Y", False),
+        ("URL", "", False),
+        ("URLs", "y", False),
+        ("unnamed", "none", True),
+        ("unnamed", "path;URL", True),
+        ("unnamed", "paths", False),
+        ("unnamed", "path;none", False),
+        ("unnamed", "", False),
+    ],
+)
+def test_a_verdict_is_one_the_survey_counts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    verdict: str,
+    taken: bool,
+) -> None:
+    path = tmp_path / "verdicts.tsv"
+    columns = ("set", "lang", "verdict", "pattern")
+    regex_jobs.write_tsv(path, columns, [(name, "rust", verdict, "a+")])
+    monkeypatch.setattr(regex_jobs, "VERDICTS", path)
+
+    if taken:
+        assert regex_jobs.verdicts() == {(name, "rust", "a+"): verdict}
+    else:
+        with pytest.raises(ValueError, match="has the verdict"):
+            regex_jobs.verdicts()
+
+
+def test_the_committed_verdicts_are_ones_the_survey_counts() -> None:
+    assert regex_jobs.verdicts()

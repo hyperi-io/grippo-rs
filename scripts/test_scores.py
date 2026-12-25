@@ -93,3 +93,15 @@ def test_a_ratio_is_the_geometric_mean_of_its_cases() -> None:
 def test_a_case_that_cannot_be_read_is_no_ratio(cell: str) -> None:
     with pytest.raises(ValueError, match="no case of a bench cell"):
         scores.ratio(cell)
+
+
+@pytest.mark.parametrize(
+    ("arm", "case", "side"),
+    [
+        ("find-set-3-grippo", "find-set-3", "grippo"),
+        ("grippo/user_agent", "user_agent", "grippo"),
+        ("ua_parser/user_agent", "user_agent", "ua_parser"),
+    ],
+)
+def test_an_arm_names_its_case_and_its_side(arm: str, case: str, side: str) -> None:
+    assert scores.case_and_side(arm) == (case, side)
