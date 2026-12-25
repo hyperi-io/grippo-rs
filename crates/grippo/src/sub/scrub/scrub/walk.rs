@@ -1484,10 +1484,16 @@ fn mark_objects<'a, P: Copy>(
                 events[second].also = Some(Also::Under(name.into()));
             }
         }
-        // Only an XML element's text has members of its own, the element's attributes.
-        let text = (events[i].is_string() && i + 1 < end).then_some(i);
-        if text.is_some() || events[i].kind == ValueKind::Map {
-            mark_members(events, values, (i + 1, end), text, gate, credential);
+        // A string's own members, past those of JSON it holds, are an XML element's attributes.
+        let mut own = [end, i + 1][usize::from(events[i].is_string())];
+        while own < end && events[own].inside != events[i].inside {
+            own = events[own].next;
+        }
+        if events[i].kind == ValueKind::Map {
+            mark_members(events, values, (i + 1, own), None, gate, credential);
+        }
+        if own < end {
+            mark_members(events, values, (own, end), Some(i), gate, credential);
         }
     }
 }

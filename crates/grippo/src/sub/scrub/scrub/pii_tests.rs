@@ -532,6 +532,11 @@ fn a_kind_anchors_the_checks_its_words_key() {
     for (value, without, with) in [
         ("card", &["credit-card"][..], &["credit-card"][..]),
         ("Debit Card", &["credit-card"], &["credit-card"]),
+        (
+            "\u{4fe1}\u{7528}\u{5361}",
+            &["credit-card"],
+            &["credit-card"],
+        ),
         ("visa", &["credit-card"], &["credit-card"]),
         ("tfn", none, &["au-tfn"]),
         ("Tax File Number", none, &["au-tfn"]),

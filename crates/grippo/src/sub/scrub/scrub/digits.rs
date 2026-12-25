@@ -280,8 +280,10 @@ fn next_run(text: &str, mut at: usize) -> Option<usize> {
         at += NO_DIGIT.run(&text.as_bytes()[at..]);
         let c = text[at..].chars().next()?;
         let before = text[..at].chars().next_back();
-        if before == Some('u') && after_code(text.as_bytes(), at + 4) {
-            at += 4;
+        // The digits of an escape, as the `08` of `\uff08`, are no number's.
+        let within = before.is_some_and(|c| c == 'u' || c.is_ascii_hexdigit());
+        if within && let Some(n) = (1..=4).find(|n| after_code(text.as_bytes(), at + n)) {
+            at += n;
         } else if is_digit(c) && (!before.is_some_and(is_digit) || after_code(text.as_bytes(), at))
         {
             return Some(at);

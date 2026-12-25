@@ -141,6 +141,39 @@ mod scrub {
 
     const EQUAL_JSON: &str = r##"{"r":{"user":{"@name":"bob","@secret":"s3cr3t-value-0123456789"},"password":"hunter2","creds":{"token":"token-placeholder"},"note":"mail bob@example.com today","vault":{"password":{"@kind":"x","hash":{"@alg":"sha","#text":"abc"}}},"keep":"plain","Data":{"@Name":"Password","#text":"kept-value"}}}"##;
 
+    /// An `@name` names the text of its own element or object, so one in JSON a
+    /// string holds masks what it does in the same JSON outside one.
+    #[test]
+    fn a_name_beside_text_reads_no_further_than_its_own_object() {
+        const FIELD: &str = "[CREDENTIAL_FIELD_REDACTED]";
+        let s = Scrubber::new(&RuleConfig::default()).unwrap();
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        for (value, want) in [
+            (r#"{"@name":"password","id":7}"#, None),
+            (
+                r##"{"@name":"password","#text":"hunter2","user":"bob"}"##,
+                Some(r##"{"@name":"password","#text":"[M]","user":"bob"}"##),
+            ),
+        ] {
+            let want = want.map(|w| w.replace("[M]", FIELD));
+            let held = |v: &str| serde_json::json!({ "m": v }).to_string();
+            for (text, want) in [
+                (value.to_owned(), want.clone()),
+                (held(value), want.as_deref().map(held)),
+            ] {
+                let out = s.scrub_json_with(text.as_bytes(), &mut scratch, &mut report);
+                let out = out.map(|out| String::from_utf8(out).unwrap());
+                assert_eq!(out, want, "{text}");
+            }
+        }
+        // An attribute names its element's text, which may be JSON.
+        let xml = |v: &str| format!(r#"<p name="password">{v}</p>"#);
+        for value in ["hunter2", r#"{"a":"hunter2"}"#, "[1,2]"] {
+            let out = s.scrub_xml_with(xml(value).as_bytes(), &mut scratch, &mut report);
+            assert_eq!(out, Some(xml(FIELD).into_bytes()), "{value}");
+        }
+    }
+
     #[test]
     fn scrub_masks_an_xml_record_as_it_masks_the_equal_json() {
         let s = Scrubber::new(&RuleConfig::default()).unwrap();
