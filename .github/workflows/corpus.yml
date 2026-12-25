@@ -71,7 +71,10 @@ jobs:
         # Risk accepted: hyperi-ci's own action, tracked at main as ci.yml tracks rust-ci.yml.
         uses: hyperi-io/hyperi-ci/.github/actions/setup-nextest@main # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
       - name: Every test, the local tier included
-        run: cargo nextest run --workspace --all-features
+        run: cargo nextest run --all-features
+      # Its answers are committed for the features it asks for, so it builds without the rest.
+      - name: The bench arms
+        run: cargo nextest run -p grippo-bench
       - name: The default build and the one with no feature
         run: cargo nextest run -p grippo && cargo nextest run -p grippo --no-default-features
       - name: Doc tests, which nextest doesn't run
