@@ -1,6 +1,6 @@
 lang	job	status	sampled	read	matching	regex	package	either	share_pct	low_pct	high_pct	regex_share_pct	top_pct	below_pct	precision_pct	precision_low_pct	precision_high_pct	judged	missed	unnamed_judged	missed_low_pct	missed_high_pct	unnamed_total
 rust	strip colour codes	measured	1000	1000	103	0	2	2	1.9	0.5	6.8	0.0	3.7	1.3	95	75	99	19	0	200	0.0	1.9	125
-rust	email address	measured	1000	1000	103	0	0	0	0.0	0.0	3.6	0.0	0.0	0.0	88	66	97	17	0	200	0.0	1.9	125
+rust	email address	measured	1000	1000	103	0	0	0	0.0	0.0	3.6	0.0	0.0	0.0	89	67	97	18	0	200	0.0	1.9	125
 rust	white space clean-up	measured	1000	1000	103	1	0	1	1.0	0.2	5.3	1.0	0.0	1.3	92	80	97	40	7	200	1.7	7.0	125
 rust	identifier check	measured	1000	1000	103	1	0	1	1.0	0.2	5.3	1.0	0.0	1.3	100	91	100	40	10	200	2.7	9.0	125
 rust	split names into words	measured	1000	1000	103	0	18	18	17.5	11.3	25.9	0.0	18.5	17.1	100	90	100	33	0	200	0.0	1.9	125
@@ -32,45 +32,45 @@ rust	log line	not measured	1000	1000	103	0	0	0	0.0	0.0	3.6	0.0	0.0	0.0	50	9	91	2
 rust	user agent	measured	1000	1000	103	1	0	1	1.0	0.2	5.3	1.0	0.0	1.3	81	62	91	26	0	200	0.0	1.9	125
 rust	MAC address	measured	1000	1000	103	0	0	0	0.0	0.0	3.6	0.0	0.0	0.0	100	21	100	1	0	200	0.0	1.9	125
 rust	JSON path	not measured	1000	1000	103	0	0	0	0.0	0.0	3.6	0.0	0.0	0.0	44	19	73	9	1	200	0.1	2.8	125
-rust	card number	not measured	1000	1000	103	0	0	0	0.0	0.0	3.6	0.0	0.0	0.0				0	0	200	0.0	1.9	125
+rust	card number	measured	1000	1000	103	0	0	0	0.0	0.0	3.6	0.0	0.0	0.0	100	21	100	1	0	200	0.0	1.9	125
 rust	phone number	measured	1000	1000	103	0	0	0	0.0	0.0	3.6	0.0	0.0	0.0	100	44	100	3	0	200	0.0	1.9	125
-python	strip colour codes	measured	1000	984	617	14	0	14	2.3	1.4	3.8	2.3	3.2	1.1	95	75	99	19	0	200	0.0	1.9	6629
-python	email address	measured	1000	984	617	10	10	19	3.1	2.0	4.8	1.6	3.5	2.5	88	66	97	17	0	200	0.0	1.9	6629
-python	white space clean-up	measured	1000	984	617	91	133	181	29.3	25.9	33.0	14.7	34.2	23.3	92	80	97	40	7	200	1.7	7.0	6629
-python	identifier check	measured	1000	984	617	81	0	81	13.1	10.7	16.0	13.1	13.5	12.7	100	91	100	40	10	200	2.7	9.0	6629
-python	split names into words	measured	1000	984	617	40	2	42	6.8	5.1	9.1	6.5	7.0	6.5	100	90	100	33	0	200	0.0	1.9	6629
-python	${NAME} references	measured	1000	984	617	21	52	65	10.5	8.4	13.2	3.4	10.2	10.9	85	71	93	40	0	200	0.0	1.9	6629
-python	version number	measured	1000	984	617	80	90	147	23.8	20.6	27.3	13.0	23.7	24.0	90	77	96	40	1	200	0.1	2.8	6629
-python	size such as 10MB	measured	1000	984	617	9	1	10	1.6	0.9	3.0	1.5	1.5	1.8	80	49	94	10	0	200	0.0	1.9	6629
-python	hex colour	measured	1000	984	617	12	3	15	2.4	1.5	4.0	1.9	2.9	1.8	100	85	100	21	0	200	0.0	1.9	6629
-python	message to template	not measured	1000	984	617	0	0	0	0.0	0.0	0.6	0.0	0.0	0.0				0	0	200	0.0	1.9	6629
-python	hide a known secret	not measured	1000	984	617	0	0	0	0.0	0.0	0.6	0.0	0.0	0.0				0	0	200	0.0	1.9	6629
-python	card check digits (Luhn)	packages only	1000	984	617	0	0	0	0.0	0.0	0.6	0.0	0.0	0.0				0	0	200	0.0	1.9	6629
-python	money amount	not measured	1000	984	617	4	0	4	0.6	0.3	1.7	0.6	0.9	0.4	62	31	86	8	0	200	0.0	1.9	6629
-python	bank account (IBAN)	not measured	1000	984	617	0	0	0	0.0	0.0	0.6	0.0	0.0	0.0				0	0	200	0.0	1.9	6629
-python	duration	measured	1000	984	617	7	4	11	1.8	1.0	3.2	1.1	1.8	1.8	100	82	100	18	0	200	0.0	1.9	6629
-python	link in text	measured	1000	984	617	7	1	8	1.3	0.7	2.5	1.1	1.5	1.1	100	72	100	10	0	200	0.0	1.9	6629
-python	natural sort	packages only	1000	984	617	0	0	0	0.0	0.0	0.6	0.0	0.0	0.0				0	0	200	0.0	1.9	6629
-python	media type	measured	1000	984	617	6	0	6	1.0	0.4	2.1	1.0	1.5	0.4	100	90	100	33	0	200	0.0	1.9	6629
-python	shell words	packages only	1000	984	617	0	86	86	13.9	11.4	16.9	0.0	14.3	13.5				0	0	200	0.0	1.9	6629
-python	secret-looking value	measured	1000	984	617	13	0	13	2.1	1.2	3.6	2.1	2.3	1.8	97	87	100	38	3	200	0.5	4.3	6629
-python	IP address	measured	1000	984	617	19	77	87	14.1	11.6	17.1	3.1	18.1	9.1	98	87	100	40	0	200	0.0	1.9	6629
-python	date and time	measured	1000	984	617	51	140	155	25.1	21.9	28.7	8.3	26.9	22.9	95	83	99	40	3	200	0.5	4.3	6629
-python	number	measured	1000	984	617	104	0	104	16.9	14.1	20.0	16.9	18.4	14.9	90	77	96	40	2	200	0.3	3.6	6629
-python	URL	measured	1000	984	617	67	196	209	33.9	30.2	37.7	10.9	35.4	32.0	100	91	100	40	3	200	0.5	4.3	6629
-python	UUID	measured	1000	984	617	9	70	74	12.0	9.7	14.8	1.5	12.6	11.3	100	85	100	22	0	200	0.0	1.9	6629
-python	quoted string	measured	1000	984	617	100	0	100	16.2	13.5	19.3	16.2	16.1	16.4	100	91	100	40	0	200	0.0	1.9	6629
-python	key and value	measured	1000	984	617	6	139	141	22.9	19.7	26.3	1.0	25.4	19.6	100	80	100	15	3	200	0.5	4.3	6629
-python	path	measured	1000	984	617	67	0	67	10.9	8.6	13.6	10.9	11.4	10.2	92	80	97	40	13	200	3.8	10.8	6629
-python	host name	measured	1000	984	617	11	1	12	1.9	1.1	3.4	1.8	1.8	2.2	84	62	94	19	1	200	0.1	2.8	6629
-python	log line	not measured	1000	984	617	2	0	2	0.3	0.1	1.2	0.3	0.3	0.4	50	9	91	2	0	200	0.0	1.9	6629
-python	user agent	measured	1000	984	617	1	0	1	0.2	0.0	0.9	0.2	0.3	0.0	81	62	91	26	0	200	0.0	1.9	6629
-python	MAC address	measured	1000	984	617	1	0	1	0.2	0.0	0.9	0.2	0.3	0.0	100	21	100	1	0	200	0.0	1.9	6629
-python	JSON path	not measured	1000	984	617	2	5	7	1.1	0.6	2.3	0.3	1.2	1.1	44	19	73	9	1	200	0.1	2.8	6629
-python	card number	not measured	1000	984	617	0	0	0	0.0	0.0	0.6	0.0	0.0	0.0				0	0	200	0.0	1.9	6629
-python	phone number	measured	1000	984	617	1	2	3	0.5	0.2	1.4	0.2	0.6	0.4	100	44	100	3	0	200	0.0	1.9	6629
+python	strip colour codes	measured	1000	984	617	14	0	14	2.3	1.4	3.8	2.3	3.2	1.1	95	75	99	19	0	200	0.0	1.9	6634
+python	email address	measured	1000	984	617	11	10	20	3.2	2.1	5.0	1.8	3.8	2.5	89	67	97	18	0	200	0.0	1.9	6634
+python	white space clean-up	measured	1000	984	617	90	133	181	29.3	25.9	33.0	14.6	34.2	23.3	92	80	97	40	7	200	1.7	7.0	6634
+python	identifier check	measured	1000	984	617	81	0	81	13.1	10.7	16.0	13.1	13.5	12.7	100	91	100	40	10	200	2.7	9.0	6634
+python	split names into words	measured	1000	984	617	40	2	42	6.8	5.1	9.1	6.5	7.0	6.5	100	90	100	33	0	200	0.0	1.9	6634
+python	${NAME} references	measured	1000	984	617	21	52	65	10.5	8.4	13.2	3.4	10.2	10.9	85	71	93	40	0	200	0.0	1.9	6634
+python	version number	measured	1000	984	617	79	90	146	23.7	20.5	27.2	12.8	23.7	23.6	90	77	96	40	1	200	0.1	2.8	6634
+python	size such as 10MB	measured	1000	984	617	9	1	10	1.6	0.9	3.0	1.5	1.5	1.8	80	49	94	10	0	200	0.0	1.9	6634
+python	hex colour	measured	1000	984	617	12	3	15	2.4	1.5	4.0	1.9	2.9	1.8	100	85	100	21	0	200	0.0	1.9	6634
+python	message to template	not measured	1000	984	617	0	0	0	0.0	0.0	0.6	0.0	0.0	0.0				0	0	200	0.0	1.9	6634
+python	hide a known secret	not measured	1000	984	617	0	0	0	0.0	0.0	0.6	0.0	0.0	0.0				0	0	200	0.0	1.9	6634
+python	card check digits (Luhn)	packages only	1000	984	617	0	0	0	0.0	0.0	0.6	0.0	0.0	0.0				0	0	200	0.0	1.9	6634
+python	money amount	not measured	1000	984	617	4	0	4	0.6	0.3	1.7	0.6	0.9	0.4	62	31	86	8	0	200	0.0	1.9	6634
+python	bank account (IBAN)	not measured	1000	984	617	0	0	0	0.0	0.0	0.6	0.0	0.0	0.0				0	0	200	0.0	1.9	6634
+python	duration	measured	1000	984	617	7	4	11	1.8	1.0	3.2	1.1	1.8	1.8	100	82	100	18	0	200	0.0	1.9	6634
+python	link in text	measured	1000	984	617	7	1	8	1.3	0.7	2.5	1.1	1.5	1.1	100	72	100	10	0	200	0.0	1.9	6634
+python	natural sort	packages only	1000	984	617	0	0	0	0.0	0.0	0.6	0.0	0.0	0.0				0	0	200	0.0	1.9	6634
+python	media type	measured	1000	984	617	6	0	6	1.0	0.4	2.1	1.0	1.5	0.4	100	90	100	33	0	200	0.0	1.9	6634
+python	shell words	packages only	1000	984	617	0	86	86	13.9	11.4	16.9	0.0	14.3	13.5				0	0	200	0.0	1.9	6634
+python	secret-looking value	measured	1000	984	617	13	0	13	2.1	1.2	3.6	2.1	2.3	1.8	97	87	100	38	3	200	0.5	4.3	6634
+python	IP address	measured	1000	984	617	19	77	87	14.1	11.6	17.1	3.1	18.1	9.1	98	87	100	40	0	200	0.0	1.9	6634
+python	date and time	measured	1000	984	617	50	140	154	25.0	21.7	28.5	8.1	26.9	22.5	95	83	99	40	3	200	0.5	4.3	6634
+python	number	measured	1000	984	617	104	0	104	16.9	14.1	20.0	16.9	18.4	14.9	90	77	96	40	2	200	0.3	3.6	6634
+python	URL	measured	1000	984	617	67	196	209	33.9	30.2	37.7	10.9	35.4	32.0	100	91	100	40	3	200	0.5	4.3	6634
+python	UUID	measured	1000	984	617	9	70	74	12.0	9.7	14.8	1.5	12.6	11.3	100	85	100	22	0	200	0.0	1.9	6634
+python	quoted string	measured	1000	984	617	101	0	101	16.4	13.7	19.5	16.4	16.1	16.7	100	91	100	40	0	200	0.0	1.9	6634
+python	key and value	measured	1000	984	617	6	139	141	22.9	19.7	26.3	1.0	25.4	19.6	100	80	100	15	3	200	0.5	4.3	6634
+python	path	measured	1000	984	617	67	0	67	10.9	8.6	13.6	10.9	11.4	10.2	92	80	97	40	13	200	3.8	10.8	6634
+python	host name	measured	1000	984	617	11	1	12	1.9	1.1	3.4	1.8	1.8	2.2	84	62	94	19	1	200	0.1	2.8	6634
+python	log line	not measured	1000	984	617	2	0	2	0.3	0.1	1.2	0.3	0.3	0.4	50	9	91	2	0	200	0.0	1.9	6634
+python	user agent	measured	1000	984	617	1	0	1	0.2	0.0	0.9	0.2	0.3	0.0	81	62	91	26	0	200	0.0	1.9	6634
+python	MAC address	measured	1000	984	617	1	0	1	0.2	0.0	0.9	0.2	0.3	0.0	100	21	100	1	0	200	0.0	1.9	6634
+python	JSON path	not measured	1000	984	617	2	5	7	1.1	0.6	2.3	0.3	1.2	1.1	44	19	73	9	1	200	0.1	2.8	6634
+python	card number	measured	1000	984	617	1	0	1	0.2	0.0	0.9	0.2	0.3	0.0	100	21	100	1	0	200	0.0	1.9	6634
+python	phone number	measured	1000	984	617	1	2	3	0.5	0.2	1.4	0.2	0.6	0.4	100	44	100	3	0	200	0.0	1.9	6634
 javascript	strip colour codes	measured	1000	993	478	3	10	13	2.7	1.6	4.6	0.6	3.2	2.2	95	75	99	19	0	200	0.0	1.9	5619
-javascript	email address	measured	1000	993	478	5	1	6	1.3	0.6	2.7	1.0	0.8	1.7	88	66	97	17	0	200	0.0	1.9	5619
+javascript	email address	measured	1000	993	478	5	1	6	1.3	0.6	2.7	1.0	0.8	1.7	89	67	97	18	0	200	0.0	1.9	5619
 javascript	white space clean-up	measured	1000	993	478	126	0	126	26.4	22.6	30.5	26.4	26.5	26.2	92	80	97	40	7	200	1.7	7.0	5619
 javascript	identifier check	measured	1000	993	478	30	0	30	6.3	4.4	8.8	6.3	4.4	8.3	100	91	100	40	10	200	2.7	9.0	5619
 javascript	split names into words	measured	1000	993	478	19	0	19	4.0	2.6	6.1	4.0	3.2	4.8	100	90	100	33	0	200	0.0	1.9	5619
@@ -102,5 +102,5 @@ javascript	log line	not measured	1000	993	478	0	0	0	0.0	0.0	0.8	0.0	0.0	0.0	50	9
 javascript	user agent	measured	1000	993	478	14	1	14	2.9	1.8	4.9	2.9	1.2	4.8	81	62	91	26	0	200	0.0	1.9	5619
 javascript	MAC address	measured	1000	993	478	0	0	0	0.0	0.0	0.8	0.0	0.0	0.0	100	21	100	1	0	200	0.0	1.9	5619
 javascript	JSON path	not measured	1000	993	478	7	0	7	1.5	0.7	3.0	1.5	1.6	1.3	44	19	73	9	1	200	0.1	2.8	5619
-javascript	card number	not measured	1000	993	478	0	0	0	0.0	0.0	0.8	0.0	0.0	0.0				0	0	200	0.0	1.9	5619
+javascript	card number	measured	1000	993	478	0	0	0	0.0	0.0	0.8	0.0	0.0	0.0	100	21	100	1	0	200	0.0	1.9	5619
 javascript	phone number	measured	1000	993	478	3	0	3	0.6	0.2	1.8	0.6	0.4	0.9	100	44	100	3	0	200	0.0	1.9	5619
