@@ -175,6 +175,7 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 | `["password", "username"]` | `username` |
 | `msg="password: " a="b" c` | all after `password: ` |
 | `"pass=word"=hunter2` | `hunter2` |
+| a private key with no END line, each line after `app: ` | every line of it |
 | `sqlcmd -U sa -z hunter2` | `hunter2` |
 | `myCCs 4111111111111111` | the card |
 | a key holding a Chinese, Japanese, Korean or Russian card word | the card, as after the word in text |

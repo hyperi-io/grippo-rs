@@ -169,6 +169,53 @@ fn the_bundled_rules_add_grippos_own_after_gitleaks() {
         let (_, report) = scrub(&only_gitleaks, &text);
         assert!(!found(&report), "{text}");
     }
+    // Logged a line at a time, each line of the key after the log line's own start.
+    let base64: Vec<char> = ('A'..='Z').chain('a'..='z').chain('0'..='9').collect();
+    let line = |n: usize| -> String {
+        (0..64)
+            .map(|i| base64[(n * 31 + i * 17 + i * i) % 62])
+            .collect()
+    };
+    let mut lines: Vec<String> = (1..13).map(line).collect();
+    lines.push("q7XzMIIE9w0==".to_owned());
+    for start in [
+        "",
+        "app: ",
+        "INFO ",
+        "1. ",
+        "    | ",
+        "[app] ",
+        "# ",
+        "2026-12-25T01:00:00Z app ",
+    ] {
+        for after in [
+            "",
+            "\n  at com.foo.Bar(Bar.java:12)",
+            "\n[app] commit 0123456789abcdef",
+            "\n\nuser=bob",
+        ] {
+            let text = format!(
+                "{start}{}\n{start}{}{after}",
+                begin("RSA "),
+                lines.join(&format!("\n{start}"))
+            );
+            let (out, _) = scrub(&bundled, &text);
+            let out = out.unwrap();
+            assert!(!lines.iter().any(|line| out.contains(line)), "{out}");
+            assert!(
+                out.ends_with(&after[after.len().saturating_sub(4)..]),
+                "{out}"
+            );
+        }
+    }
+    let digest = format!("INFO digest: {}\nINFO next", "9f86d081884c7d65".repeat(4));
+    let (out, _) = scrub(&bundled, &format!("{}\n{digest}", begin("")));
+    assert!(out.unwrap().ends_with(digest.strip_prefix("INFO").unwrap()));
+    let header = format!("{}\n", begin(""));
+    scrubs_in_linear_time(&bundled, |n: usize| header.repeat(n));
+    scrubs_in_linear_time(&bundled, |n: usize| {
+        format!("{header}app: {}", "app: ".repeat(n))
+    });
     // A bare header gives up at most the next word, never the lines after it.
     let rest = "connection accepted\nINFO retry succeeded";
     let (out, _) = scrub(&bundled, &format!("{}\nINFO {rest}", begin("")));
