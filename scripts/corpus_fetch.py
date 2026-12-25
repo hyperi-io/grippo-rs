@@ -28,6 +28,8 @@ scripts/windows_lab.py. It has no upstream, so --check only re-hashes its files.
 """
 
 import argparse
+import contextlib
+import fnmatch
 import gzip
 import hashlib
 import http.client
@@ -36,13 +38,16 @@ import json
 import os
 import re
 import shlex
+import struct
 import sys
+import tarfile
 import time
 import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -50,6 +55,7 @@ CORPUS = ROOT / "crates" / "grippo-bench" / "benches" / "instr" / "fixtures"
 ATTEMPTS = 3
 STALL_SECONDS = 60
 RETRY_WAIT_SECONDS = 10
+GZIP = b"\x1f\x8b"
 
 
 def cache_dir() -> Path:
@@ -128,6 +134,26 @@ def ex_nasa_anon(data: bytes) -> list[str]:
 def ex_lines(data: bytes) -> list[str]:
     """Return each line as it stands."""
     return data.decode("utf-8").splitlines()
+
+
+def ex_log_lines(data: bytes) -> list[str]:
+    """Return each line of a log, split at a newline alone, its CR dropped."""
+    text = data.decode("utf-8", "surrogateescape")
+    return [line.removesuffix("\r") for line in text.split("\n")]
+
+
+def ex_splunk_raw(data: bytes) -> list[str]:
+    """Return the one-line events of a Splunk JSON export as they were logged."""
+    events = [json.loads(line) for line in data.splitlines()]
+    raws = [event["result"]["_raw"].strip() for event in events if "result" in event]
+    return [raw for raw in raws if "\n" not in raw]
+
+
+def ex_cisco_asa(data: bytes) -> list[str]:
+    """Return each Cisco ASA message in the raw journal of a Splunk index, from its
+    `%ASA-` tag to its first byte that isn't printable."""
+    found = re.findall(rb"%ASA-\d-\d{6}: [\x20-\x7e]+", data)
+    return [message.decode("ascii") for message in found]
 
 
 def ex_rst_json(data: bytes) -> list[str]:
@@ -266,6 +292,9 @@ EXTRACT = {
     "cel-exprs": ex_cel,
     "nasa-anon": ex_nasa_anon,
     "lines": ex_lines,
+    "log-lines": ex_log_lines,
+    "splunk-raw": ex_splunk_raw,
+    "cisco-asa": ex_cisco_asa,
     "rst-json": ex_rst_json,
     "shell-lines": ex_shell_lines,
     "json-array": ex_json_array,
@@ -275,13 +304,64 @@ EXTRACT = {
 KEEP_REPEATS = {"nasa-anon"}
 
 
+def unpacked(data: bytes) -> bytes:
+    """`data` out of its gzip, or as it stands. One cut short gives what it holds."""
+    if data[:2] != GZIP:
+        return data
+    parts = []
+    while data[:2] == GZIP:
+        stream = zlib.decompressobj(31)
+        parts.append(stream.decompress(data))
+        data = stream.unused_data
+    return b"".join(parts)
+
+
+def members(data: bytes, pattern: str) -> bytes:
+    """The files of a tar or zip whose names match `pattern`, unpacked and joined.
+
+    `data` may also be the one zip member a byte range covers, with no directory, or
+    the head of a .tgz, which gives the files it holds whole.
+    """
+    found = {}
+    if data[:2] == GZIP:
+        with (
+            tarfile.open(fileobj=io.BytesIO(data)) as tar,
+            contextlib.suppress(EOFError),
+        ):
+            for info in tar:
+                if info.isfile() and fnmatch.fnmatchcase(info.name, pattern):
+                    found[info.name] = tar.extractfile(info).read()
+    elif zipfile.is_zipfile(io.BytesIO(data)):
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            names = [
+                name for name in z.namelist() if fnmatch.fnmatchcase(name, pattern)
+            ]
+            found = {name: z.read(name) for name in names}
+    else:
+        method, name_size, extra_size = struct.unpack("<8xH16xHH", data[:30])
+        body = 30 + name_size + extra_size
+        name = data[30 : 30 + name_size].decode("utf-8")
+        if method == zipfile.ZIP_DEFLATED and fnmatch.fnmatchcase(name, pattern):
+            found[name] = zlib.decompressobj(-15).decompress(data[body:])
+    if not found:
+        raise SystemExit(f"no member matches {pattern!r}")
+    return b"".join(unpacked(found[name]) for name in sorted(found))
+
+
 def kept(data: bytes, row: dict) -> bytes:
     """The bytes a row keeps: all, all drop A-B (lines A to B, from 1),
-    head N lines, or extract NAME [grep TEXT] [match REGEX] [head N], grep
-    keeping the records holding TEXT and match those REGEX finds. Words split as
-    a shell does, so TEXT and REGEX can be quoted.
+    head N lines, or extract NAME [grep TEXT] [match REGEX] [head N] [spread N],
+    grep keeping the records holding TEXT, match those REGEX finds and spread at
+    most N taken evenly. Words split as a shell does, so TEXT and REGEX can be
+    quoted. `member` names the files to read out of an archive, and a `range` that
+    ends inside a line loses that line.
     An upstream .gz is read unpacked, and an upstream .zip as its members
     joined. Packing for `gzip = true` is left to the caller."""
+    if "member" in row:
+        data = members(data, row["member"])
+    elif "range" in row:
+        data = unpacked(data)
+        data = data[: data.rfind(b"\n") + 1]
     if row["path"].endswith(".gz"):
         data = gzip.decompress(data)
     if row["path"].endswith(".zip"):
@@ -307,6 +387,8 @@ def kept(data: bytes, row: dict) -> bytes:
             lines = [x for x in lines if re.search(options["match"], x)]
         if "head" in options:
             lines = lines[: int(options["head"])]
+        if "spread" in options:
+            lines = lines[:: -(-len(lines) // int(options["spread"])) or 1]
         return ("\n".join(lines) + "\n").encode("utf-8", "surrogateescape")
     raise SystemExit(f"unknown keep {row['keep']!r}")
 
@@ -332,9 +414,9 @@ def url_of(source: dict, row: dict) -> str:
     return f"https://{host}/{repo}/{source['ref']}/{urllib.parse.quote(row['path'])}"
 
 
-def download(url: str) -> bytes:
-    """The body at `url`, an https URL from the manifest. Any other scheme,
-    file:// above all, is refused.
+def download(url: str, span: str = "") -> bytes:
+    """The body at `url`, an https URL from the manifest, or its bytes `span`, as
+    `0-99`. Any other scheme, file:// above all, is refused.
 
     A connect or read that stalls for STALL_SECONDS, a dropped connection and an
     HTTP 429 or 5xx are tried again, ATTEMPTS times in all with a growing wait.
@@ -343,7 +425,10 @@ def download(url: str) -> bytes:
     """
     if urllib.parse.urlparse(url).scheme != "https":
         raise SystemExit(f"{url}: only https URLs are fetched")
-    req = urllib.request.Request(url, headers={"User-Agent": "grippo-corpus-fetch"})
+    headers = {"User-Agent": "grippo-corpus-fetch"}
+    if span:
+        headers["Range"] = f"bytes={span}"
+    req = urllib.request.Request(url, headers=headers)
     for attempt in range(1, ATTEMPTS + 1):
         try:
             # The scheme check above is what this rule asks for.
@@ -375,9 +460,15 @@ def own_intact(source: dict, row: dict) -> bool:
     return hashlib.sha256(data).hexdigest() == row["sha256"]
 
 
+def upstream(source: dict, row: dict, cache: Path) -> Path:
+    """Where a row's download is kept. Rows that read one archive share it."""
+    name = row["sha256"] if "member" in row or "range" in row else row["path"]
+    return cache / source["id"] / "upstream" / name
+
+
 def cached(source: dict, row: dict, cache: Path) -> bytes | None:
     """Return the kept upstream copy, if it still has the row's sha256."""
-    raw = cache / source["id"] / "upstream" / row["path"]
+    raw = upstream(source, row, cache)
     if not raw.is_file():
         return None
     data = raw.read_bytes()
@@ -388,13 +479,13 @@ def fetch(source: dict, row: dict, cache: Path) -> bytes:
     data = cached(source, row, cache)
     if data is not None:
         return data
-    data = download(url_of(source, row))
+    data = download(url_of(source, row), row.get("range", ""))
     digest = hashlib.sha256(data).hexdigest()
     if digest != row["sha256"]:
         raise SystemExit(
             f"{source['id']}/{row['path']}: sha256 {digest}, manifest {row['sha256']}"
         )
-    raw = cache / source["id"] / "upstream" / row["path"]
+    raw = upstream(source, row, cache)
     raw.parent.mkdir(parents=True, exist_ok=True)
     raw.write_bytes(data)
     return data
