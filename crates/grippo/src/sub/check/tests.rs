@@ -211,7 +211,7 @@ fn every_built_in_field_passes() {
 }
 
 #[test]
-#[ignore = "slow: every record of the corpus"]
+#[ignore = "slow: every record of the corpus, for `hyperi-ci run test --tier full`"]
 fn every_built_in_field_passes_on_every_record() {
     built_ins_pass(usize::MAX);
 }

@@ -104,7 +104,7 @@ One feature for each stock format and each decoder:
 | `format-xml` | `false` | `format::xml::Xml`, as `xml` |
 | `format-yaml` | `false` | `format::yaml::Yaml`, as `yaml` |
 | `formats-common` | `false` | CEF, CRI, GELF, KV, LEEF, NDJSON, syslog and XML |
-| `formats-native` | `false` | Every format that pulls in no crate |
+| `formats-native` | `false` | Every format grippo parses without a parser crate |
 
 </details>
 
@@ -115,6 +115,6 @@ Each `decode-*` feature is a codec of `decode::Decoder`, which hands on the byte
 
 ## What a feature turns on
 
-A feature turns on the features and crates its entry in `crates/grippo/Cargo.toml` lists. The format and decoder features turn on `parse`, and `format-gelf`, `format-hec` and `format-beats` turn on `format-ndjson`. `formats-native` turns on every format that pulls in no crate, `formats-common` the formats in its row, and `full` every format and decoder with `grok` and `backtracking`. `semver` turns on `field`, `scrub` turns on `strmatch`, `record` and `windows`, and `tokio` turns on `framing`. `crates/grippo/Cargo.toml` names the crate behind each. `memchr`, `serde`, `thiserror` and `xxhash-rust` are always built.
+A feature turns on the features and crates its entry in `crates/grippo/Cargo.toml` lists. The format and decoder features turn on `parse`, and `format-gelf`, `format-hec` and `format-beats` turn on `format-ndjson`. `formats-native` turns on every format grippo parses without a parser crate, `formats-common` the formats in its row, and `full` every format and decoder with `grok` and `backtracking`. `semver` turns on `field`, `scrub` turns on `strmatch`, `record` and `windows`, and `tokio` turns on `framing`. `crates/grippo/Cargo.toml` names the crate behind each. `memchr`, `serde`, `thiserror` and `xxhash-rust` are always built.
 
 See [how the parts fit together](architecture.md).
