@@ -571,7 +571,9 @@ A number's text is read as `serde_json` writes it, so `1.5e3` and `1500.0` are t
 
 `scrub_record_with` is where another format plugs in. XML does. An element's local name is its key and an attribute's is `@name`, so `<password>` and `secret="..."` mask as the JSON keys `password` and `@secret` do. Text and attributes are scrubbed as strings, since XML has no numbers.
 
-An attribute isn't read as a pair name, with one exception. `scrub_xml_with` keys a Windows event's `Data` by its `Name`. `<Data Name="Password">x</Data>` under `Event.EventData`, under a root `EventData` or as the root masks as `{"Password":"x"}` does. Elsewhere give the record keyed rules, `Xml::new(doc).with_keyed(&[Keyed::new("Event.EventData.Data", "Name")])`. That element is then the key `Password`: `scrub_record_with` masks it as it masks `{"Password":"x"}`, and `splice_text` writes the edits back ([xml.md](xml.md#as-a-record)).
+An element's attributes are members of it, so `<add key="password" value="x"/>` masks as `{"@key": "password", "@value": "x"}` does. Its text is read under its name attribute too, so `<property name="password">x</property>` masks. Both keep their own path, and an exception takes either the path or the name.
+
+`scrub_xml_with` keys a Windows event's `Data` by its `Name`, so its path is `Event.EventData.Password` to a scope too. That holds under `Event.EventData`, under a root `EventData` and as the root. For other elements give the record keyed rules, `Xml::new(doc).with_keyed(&[Keyed::new("Event.EventData.Data", "Name")])`. That element is then the key `Password`: `scrub_record_with` masks it as it masks `{"Password":"x"}`, and `splice_text` writes the edits back ([xml.md](xml.md#as-a-record)).
 
 ## What a value is read under
 
@@ -598,7 +600,7 @@ A key ending in `name`, `key`, `field` or `header` names a pair's value. A key e
 
 These are read in structured input only, so `[{"Name":"DB_PASSWORD","Value":"x"}]` masks as a JSON field and passes through `scrub_text`.
 
-In a list, an item reads the item after it under its name as `scrub_argument_with` reads a flag, so `["mysql", "--db", "password", s]` masks `s`. A bare word names the next item only in a list holding a flag such as `--db` or a switch with its value such as `--token=abc`, so a list of field names such as `["password", "username", "email"]` names none. A list of two is a name and its value.
+In a list, an item reads the item after it under its name as `scrub_argument_with` reads a flag, so `["mysql", "--db", "password", s]` masks `s`. A bare word names the next item only in a list holding a flag such as `--db` or a switch with its value such as `--token=abc`, so a list of field names such as `["password", "username", "email"]` names none. A list of two is a name and its value where it's an item of a list, the record itself or the whole of a string, and `{"list": ["password", s]}` leaves `s`.
 
 In a list running curl, the `user:password` after `-u`, `--user`, `-U` or `--proxy-user`, or glued to `-u` or `-U`, masks its password alone, whatever the credential terms. The curl may sit after `env`, `sudo` or another wrapper within the list's first 8 items. `scrub_argument_with` masks it after those flags from any program.
 

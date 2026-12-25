@@ -176,6 +176,15 @@ mod scrub {
             &["r", "vault", "password"],
             &["r", "keep"],
         ];
+        // `Name` names the element's text, `#text` in the JSON.
+        assert!(!text.contains("kept-value"), "{text}");
+        assert_eq!(
+            read(xml, &["r", "Data"]).ok(),
+            json.find(&["r", "Data", "#text"])
+                .and_then(|at| json.text(at))
+                .ok()
+                .map(|t| Want::Str(t.into_owned()))
+        );
         for path in paths {
             let want = json.find(path).and_then(|at| json.text(at));
             let want = want.map(|t| Want::Str(t.into_owned()));
@@ -184,11 +193,6 @@ mod scrub {
         assert_eq!(
             xml.find(&["r", "vault", "password", "@kind"]),
             Err(Miss::MissingField)
-        );
-        // An attribute naming a credential doesn't make its element's text one.
-        assert_eq!(
-            read(xml, &["r", "Data"]),
-            Ok(Want::Str("kept-value".to_owned()))
         );
         report.clear();
         let clean = b"<r><keep>plain</keep></r>";
@@ -199,6 +203,76 @@ mod scrub {
             s.scrub_xml_with(b"<r><a></r>", &mut scratch, &mut report),
             Some(format!("<redacted>{m}</redacted>").into_bytes())
         );
+    }
+
+    /// An element's text is read under its name attribute, beside its own name and any a sibling
+    /// gives it, and its attributes as an object's members are.
+    #[test]
+    fn a_name_attribute_names_an_elements_text() {
+        const M: &str = "[CREDENTIAL_FIELD_REDACTED]";
+        const CARD: &str = "[CREDIT_CARD_REDACTED]";
+        let s = Scrubber::new(&RuleConfig::default()).unwrap();
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        // The document around `%`, what stands there, and what the scrub writes.
+        for (doc, value, mask) in [
+            (r#"<p name="password">%</p>"#, "hunter2", M),
+            (r#"<a><p Name="DB_PASSWORD" id="1">%</p></a>"#, "hunter2", M),
+            (r#"<a><entry key="db.password">%</entry></a>"#, "hunter2", M),
+            (
+                r#"<a><p id="x" name="host" key="password">%</p></a>"#,
+                "hunter2",
+                M,
+            ),
+            (r#"<a><p name="password">%<b/></p></a>"#, "hunter2", M),
+            (
+                r#"<a><p name="password">%</p></a>"#,
+                r#"{"a":"hunter2"}"#,
+                M,
+            ),
+            (r#"<a><p name="card">%</p></a>"#, "4111111111111111", CARD),
+            (
+                r#"<a><card name="visa">%</card></a>"#,
+                "4111111111111111",
+                CARD,
+            ),
+            (
+                r#"<a><password name="primary">%</password></a>"#,
+                "hunter2",
+                M,
+            ),
+            (r#"<a><password name="">%</password></a>"#, "hunter2", M),
+            (
+                r#"<a><name>password</name><value name="x">%</value></a>"#,
+                "hunter2",
+                M,
+            ),
+            (r#"<a><add key="password" value="%"/></a>"#, "hunter2", M),
+            (r#"<a><p name="host">%</p></a>"#, "hunter2", "hunter2"),
+            (r#"<a><p name="%">hunter2</p></a>"#, "host", "host"),
+            // The name in JSON the text holds names that JSON's value, not the text.
+            (
+                r#"<a><p id="1">%</p></a>"#,
+                r#"{"name":"password","n":1}"#,
+                r#"{"name":"password","n":1}"#,
+            ),
+        ] {
+            let out = s.scrub_xml_with(
+                doc.replace('%', value).as_bytes(),
+                &mut scratch,
+                &mut report,
+            );
+            let want = (value != mask).then(|| doc.replace('%', mask));
+            let out = out.map(|out| String::from_utf8(out).unwrap());
+            assert_eq!(out, want, "{doc} with {value}");
+        }
+        // An exception takes the name, or the element's own path.
+        let doc = br#"<a><p name="password">hunter2</p></a>"#;
+        for (path, left) in [("a.p.password", true), ("a.p", true), ("a.password", false)] {
+            let rules = crate::scrub::ScrubRules::new(&RuleConfig::default()).unwrap();
+            let s = rules.policy().except_fields([path]).build().unwrap();
+            let out = s.scrub_xml_with(doc, &mut s.scratch(), &mut s.report());
+            assert_eq!(out.is_none(), left, "{path}");
+        }
     }
 
     /// Each value a scrub masks, with its new bytes, in document order.
@@ -257,11 +331,11 @@ mod scrub {
             let want = want.map(|t| Want::Str(t.into_owned()));
             assert_eq!(read(scrubbed, &path), want, "{name}");
         }
-        // Unkeyed, the name is an attribute, and only the text is read.
+        // Unkeyed, the attribute names the text.
         let doc =
             br#"<Event><EventData><Data Name="Password">kept-value</Data></EventData></Event>"#;
         let mut report = s.report();
-        assert_eq!(masked(&s, Xml::new(doc), &mut report).len(), 0);
+        assert_eq!(masked(&s, Xml::new(doc), &mut report).len(), 1);
         // `scrub_xml_with` keys a Windows event's `Data` by its `Name`.
         let m = "[CREDENTIAL_FIELD_REDACTED]";
         let mut scratch = s.scratch();

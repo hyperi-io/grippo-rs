@@ -1,5 +1,5 @@
 # What a scrub must take out of a real record and what it must leave, read by
-# crates/grippo/tests/scrub_labels.rs. docs/testing.md, "Scrub labels", names the keys.
+# crates/grippo/tests/scrub_labels.rs. docs/testing-reference.md, "Scrub labels", names the keys.
 # A record from `logtriage` is made up, not real.
 
 [[row]]
@@ -513,8 +513,6 @@ swap = [
 ]
 secrets = ["Heron-in-property"]
 keep = ["com.github.sample"]
-known_gap = true
-why = "Text named by an attribute is read only for a Windows event's Data"
 
 [[row]]
 promise = 2
@@ -1673,7 +1671,7 @@ swap = [
 ]
 secrets = ["Pelican-piped"]
 keep = ["-AsPlainText -Force"]
-known_gap = true
+known_gap = "Pelican-piped"
 why = "A password piped into ConvertTo-SecureString stays"
 
 [[row]]

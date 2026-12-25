@@ -89,6 +89,7 @@ A name matches in the letters it's written in, and so does an `only_fields` key 
 | U+FE55, U+FE13 or U+FE66 after a name | no longer a separator |
 | `{"a":["-v","\u2212password","hunter2"]}`, or a flag opened by U+FF0D, U+FE63 or U+FF0F | none of them opens a flag |
 | the `2` and closing curly quote the C runtime splits off a `-Password` in curly quotes, in `scrub_argument` or a list of arguments | each argument is read on its own |
+| the second line of a flag's value in curly quotes | the value ends at the line break |
 | `{"api": {"key_fingerprint": "<40 hex digits>"}}`, or `fingerprint`, `key_hash` or `hash` under `api` | a digest by its own name |
 | `password: !a !b !c hunter2xyz` | three or more YAML tags |
 | a card split by zero-width or combining characters, or keycaps | not one run |
@@ -154,6 +155,9 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 | `"pass=word"=hunter2` | `hunter2` |
 | `sqlcmd -U sa -z hunter2` | `hunter2` |
 | `myCCs 4111111111111111` | the card |
+| `<property name="password">hunter2</property>`, or the name in `key`, `field` or `header` | `hunter2`, as under `<password>` |
+| `<add key="password" value="hunter2"/>` | `hunter2` |
+| `{"@name": "password", "#text": "hunter2"}` | `hunter2` |
 | a key holding a Chinese, Japanese, Korean or Russian card word | the card, as after the word in text |
 | `Invalid header value b'abc123def'` | `abc123def`, auth scheme and all |
 | `Illegal header value b'abc'123def'` | `abc'123def`, not `abc` |
@@ -163,7 +167,7 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 | `{"m" : "to\tbob@example.com"}` as text | the address, not the `t` of `\t` |
 | `<a><password>hunter2</b>` as XML | all of it, as `<redacted>` |
 | JSON that doesn't parse | all of it, one mask |
-| two keys `scrub_value` masks alike | an object, its names told apart, where 0.5.10 gave one string |
+| two keys `scrub_value` masks alike | an object, its names told apart and each mask counted, where 0.5.10 gave one string and counted one |
 | `run --password "abc"hunter2 now` | to the line's end |
 | `sh -c 'tool --password 'hunter2' -x'` | to the line's end |
 | `'Authorization: Basic 'hunter2''` | to the line's end |
@@ -499,7 +503,7 @@ Dates:
 - A value under a credential name masks at any depth, and `passcode` is a credential word.
 - A name holding `password`, `passwd`, `passphrase`, `pw`, `authorization` or `authorisation` as a whole word masks its value, as in `password_confirmation` and `user_pw_new`. A later word about the credential, as in `PasswordLastSet`, keeps it.
 - Scrubbed as plain text, an XML element, SQL `IDENTIFIED BY` or a name/value object isn't read as a field. Text rules still match its contents, and field-name rules don't. Parse it first to apply them.
-- A flag and its argument in a JSON string list aren't paired when the list is scrubbed as text. Parse the JSON first.
+- In 0.4 a flag and its argument in a JSON string list aren't paired when the list is scrubbed as text, so parse the JSON first.
 - A closed `"` or `'` stays around the mask in text: `token = "abc123"` becomes `token = "[MASK]"`, where 0.3 wrote `token = [MASK]` ([scrub.md](scrub.md#where-a-text-value-ends)).
 - The `au-abn`, `au-acn`, `au-medicare` and `au-tfn` rules are gone, and naming one fails a strict build. A national id needs your own gitleaks-format rule.
 

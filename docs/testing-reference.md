@@ -28,12 +28,12 @@ Each row has these keys:
 - `on` - Opt-in rules and regions to turn on
 - `made_up`, `swap` - Made-up text put in place of the record's own. `{+}` splits a key in a provider's format, so no push scanner reads it as one
 - `secrets`, `keep` - The exact text that must go, and the text that must stay
-- `known_gap`, `why` - The scrub breaks this row today, and how
+- `known_gap`, `why` - The secret the scrub leaves in this row today, and why
 
 - A row with no `secrets` must come back unchanged.
 - Any 3 characters in a row that only the secret holds count as a leak, so a mask that stops short fails.
 - A second scrub must give the same bytes, and a JSON record must stay JSON, each value and held string of its kind.
-- A `known_gap` row forgives only a secret left behind, and fails once it holds until the mark comes off. Never change a label to fit the output.
+- A `known_gap` row forgives only the secret it names, and fails once that masks until the mark comes off. Never change a label to fit the output.
 
 ## Hostile input
 
