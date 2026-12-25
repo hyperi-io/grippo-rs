@@ -38,7 +38,7 @@ use pyo3::{
 use pyo3_file::PyFileLikeObject;
 use serde_json::{Map, Value};
 
-use crate::arguments::{as_kind, each, wrong_type};
+use crate::arguments::{as_kind, each, entries, wrong_type};
 use crate::errors::{classed, guarded};
 use crate::gil::{Serial, detached_over};
 use crate::text_bytes;
@@ -886,7 +886,8 @@ impl Frame {
     fn new(bytes: Bound<'_, PyBytes>, context: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let context = context
             .map(|d| {
-                d.iter()
+                let entries = entries(d, usize::MAX).0.into_iter();
+                entries
                     .map(|(k, v)| Ok((k.extract::<String>()?, v.cast_into::<PyBytes>()?.unbind())))
                     .collect::<PyResult<Vec<_>>>()
             })

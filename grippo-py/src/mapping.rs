@@ -24,7 +24,7 @@ use pyo3::types::{
 };
 use pyo3::{Bound, Py, PyAny, PyErr, PyResult, Python, intern};
 
-use crate::arguments::{as_kind, class, once, wrong_type};
+use crate::arguments::{as_kind, class, items_of, once, wrong_type};
 use crate::fields::readable;
 use crate::paths::{Read, into_found};
 
@@ -280,7 +280,7 @@ fn members<'py>(
     value: &Bound<'py, PyAny>,
 ) -> PyResult<Vec<(Bound<'py, PyString>, Bound<'py, PyAny>)>> {
     let mut out = Vec::new();
-    for key in value.try_iter()? {
+    for key in items_of(value)? {
         let text = key?
             .cast_into::<PyString>()
             .map_err(|e| wrong_type(&e.into_inner(), "a record's keys are str"))?;

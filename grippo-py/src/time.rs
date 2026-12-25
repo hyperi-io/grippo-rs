@@ -31,7 +31,7 @@ use pyo3::{
     Bound, IntoPyObject, PyAny, PyResult, Python, pyclass, pyfunction, pymethods, wrap_pyfunction,
 };
 
-use crate::arguments::{as_kind, each, named, read_each, wrong_type};
+use crate::arguments::{as_kind, each, items_of, named, read_each, wrong_type};
 use crate::errors::guarded;
 use crate::fields::{Handover, hand_over};
 use crate::gil::{DETACH_MIN, detached};
@@ -637,7 +637,7 @@ fn classify<'a, 'py>(value: &'a Bound<'py, PyAny>) -> PyResult<Item<'a, 'py>> {
 
 /// The formats of `formats`, an iterable of `TimeFormat`.
 fn formats_of(formats: &Bound<'_, PyAny>) -> PyResult<Vec<RustFormat>> {
-    read_each(formats.try_iter()?, |one| {
+    read_each(items_of(formats)?, |one| {
         Ok(one.cast::<TimeFormat>()?.get().inner.clone())
     })
 }

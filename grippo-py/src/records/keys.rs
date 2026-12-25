@@ -17,7 +17,7 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::types::{PyAnyMethods, PyBytes, PyModule, PyModuleMethods, PyString};
 use pyo3::{Bound, PyAny, PyErr, PyResult, pyclass, pyfunction, pymethods, wrap_pyfunction};
 
-use crate::arguments::{Row, read_each};
+use crate::arguments::{Row, items_of, read_each};
 use crate::errors::guarded;
 use crate::expr::json_bytes;
 use crate::gil::detached_over;
@@ -349,7 +349,7 @@ fn json_edit_keys<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     guarded(|| {
         let py = record.py();
-        let held = read_each(edits.try_iter()?, |edit| {
+        let held = read_each(items_of(edits)?, |edit| {
             edit.cast_into::<Edit>()
                 .map_err(|_| PyTypeError::new_err("edits is an iterable of grippo.json.Edit"))
         })?;

@@ -26,7 +26,7 @@ use pyo3::{
     Bound, PyAny, PyErr, PyResult, Python, pyclass, pyfunction, pymethods, wrap_pyfunction,
 };
 
-use crate::arguments::{not_one_str, wrong_type};
+use crate::arguments::{items_of, not_one_str, wrong_type};
 use crate::errors::{guarded, set_class};
 use crate::expr::json_bytes;
 use crate::fields::readable;
@@ -281,7 +281,7 @@ impl XmlPathSet {
                 .map(|(prefix, uri)| (prefix.as_str(), uri.as_str()))
                 .collect();
             let mut parsed = Vec::new();
-            for path in paths.try_iter()? {
+            for path in items_of(paths)? {
                 let path = path?;
                 let text = readable(path.cast::<PyString>()?)?;
                 parsed.push(

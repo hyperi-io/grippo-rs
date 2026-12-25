@@ -15,7 +15,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::types::{PyAnyMethods, PyModule, PyModuleMethods};
 use pyo3::{Bound, Py, PyAny, PyResult, Python, pyclass, pymethods};
 
-use crate::arguments::{each, named, read_each, text, wrong_type};
+use crate::arguments::{each, items_of, named, read_each, text, wrong_type};
 use crate::errors::guarded;
 use crate::gil::detached;
 use crate::indices::Indices;
@@ -131,7 +131,7 @@ impl SignatureSet {
     #[new]
     fn new(py: Python<'_>, signatures: &Bound<'_, PyAny>) -> PyResult<Self> {
         guarded(|| {
-            let held = read_each(signatures.try_iter()?, |one| {
+            let held = read_each(items_of(signatures)?, |one| {
                 Ok(one.extract::<Py<Signature>>()?)
             })?;
             let all: Vec<&RustSignature> = held.iter().map(|s| &s.get().inner).collect();
