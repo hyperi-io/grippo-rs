@@ -380,10 +380,6 @@ The firewall rule reads 3,328 events and only 488 different lines, one of them 2
 
 These rows come from the `how_fast.py` run [above](#against-what-youd-otherwise-use-job-by-job), as medians of 7 repeats.
 
-RESULTS_PLACEHOLDER
-
-MALLOCS_PLACEHOLDER
-
 Not run: arm64, PGO and BOLT, and `grok` on its `regex`, `fancy-regex` or `pcre2` engines.
 
 ```sh
@@ -410,8 +406,6 @@ The bench reads the corpus at the path its crate was built from and the fetched 
 | --- | --- |
 
 </details>
-
-PATTERNS_PLACEHOLDER
 
 ## A format as a spec against hand-written code
 
@@ -2164,6 +2158,71 @@ Every count is from the build of 17 Dec 2026.
 - By ns grippo is quicker on 8 of the 18 sets with an ns run and an alternative, ties on `ymd_hms_utc` and `splunk_n`. An alternative is quicker on the other 8. The widest grippo leads are `any_after_3` (84 against 153 ns), `invalid_clf` (32 against 98) and `clf` (23 against 87). The widest losses are `invalid_ymd_hms` (34 against 10), `epoch_ms` (22 against 13) and `invalid_http_date` (33 against 25). `iso_offset` (24 against 22) and `iso_z` (23 against 20) trail `time` by 2 and 3 ns. The ns of `invalid_ymd_hms`, `invalid_iso` and `invalid_form_iso` are from before the `Copy` error.
 
 Not run: the portable build and arm64.
+
+## Where alternatives win, case by case
+
+The [short list](performance.md#where-alternatives-win) is on the performance page. These are the counts behind it.
+
+[Real logs](performance.md#the-logs)
+
+- One pass over `campaigns.csv` takes 3.9 ms against the csv crate's 2.6, and 37.8M instructions against 39.8M. Each of its 2,957 records averages 975 bytes and holds fields with doubled quotes in them. `campaign_ips.csv`, 3,789 records of 93 bytes with none, takes 0.15 ms against 0.34.
+- A filter of three terms over 3,582 Suricata events takes 199 ns an event against 190 for sonic-rs reads that stop at the first false term, and 2,981 instructions against 2,464. The same reads in one `get_many` take 287 ns. Over 2,737 honeypot sessions grippo is 1.2 times faster than the reads that stop and 1.8 times faster than `get_many`.
+- A line split one record a call takes 13 ns against 15 for a `memchr` loop, and 179 instructions against 132. Its repeats run from 0.8 to 1.1 times the loop's speed, so neither is faster. In chunks of 320 lines grippo is 1.5 times faster on 1.4 times fewer instructions.
+
+Regexes and word lists
+
+- A PCRE-style comma-list regex built and run on one line takes 0.7% more instructions than the regex crate ([building on demand](#building-on-demand)).
+- A lazy PCRE-dialect pattern ending in `$` takes 2.8% more than the regex crate, 979 instructions against 952 (`x-pcre-line-end-lazy-for`).
+- Counting the captures of a pattern that can match empty text takes 8% more instructions than the regex crate (`x-empty-captures-count`).
+- A [chain](strmatch.md#chains) takes more than the regex crate through `grippo::regex` where its run meets a character of three bytes or more that its class may not hold, where its starts keep failing on a short text, and in `is_match` on letters past ASCII. For the figures, see [what costs more](regex.md#what-costs-more).
+- One word-list row trails the regex crate by under 1%.
+- A `StrMatcher` on a pattern the regex engine runs takes about 30 instructions more a `find` than the regex crate and 17 more an `is_match`, to pick its plan and engine. It shows on a short search: `^\d+\.\d+\.\d+\.\d+ .* \d+$` takes 341 instructions an access log line against 312, and `(?:Mozilla|Opera)/\d\.\d+ .*(?:Windows|Linux)` 1,410 against 1,380.
+- [`grippo::regex`](regex.md#what-costs-more) on a pattern the regex engine runs takes more instructions than the regex crate, for the pick between a plan and the engine at each call. The medians over texts of 0 to 256 bytes, with a match and without:
+  - `find` 2.0% and 2.1%, `find_iter` 1.6% and 6.0%, `split` 1.2% and 2.5%.
+  - `captures` 5.9% and 7.8%, `captures_iter` 3.5% and 9.1%.
+  - `replace_all` 3.1% on a text with no match, and 4.7% there when the replacement has groups.
+- `grippo::regex` on a set of literals takes up to 3.6% more through `find_iter` where the text has no match and 3.4% more through `captures` where it has one. Compiling a tiny pattern such as `x*` takes up to 2% more.
+
+Grok
+
+- A short job over lines only the regex can read takes more instructions than the regex crate. `cold-5424-stray` builds `^%{SYSLOG5424LINE}$` and reads 64 lines that end in a byte that isn't UTF-8. It takes 6.77M instructions against 5.40M for the regex crate, down from 40.4M when the needs tables built on the 33rd line.
+- The rest is the regex's own DFA. The count jumps 4.1M between 16 and 32 lines where it buys it, and each line before that takes about 56K against about 35K after. The same lines in a loop (`rfc5424-stray`) take 34,518 instructions a line against 34,387. Buying the lazy DFA before the dense one left the count within 0.1% from 8 to 20,000 lines.
+
+Formats and streams
+
+- One record at a time through `frame_each`, grippo takes about 1.3 to 1.4 times the instructions of a hand-written LF, NUL or checked octet-counting loop, and about 1.5 times a MessagePack marker walk. NDJSON lines of about 560 bytes, one a call, take about 1.4 times a `memchr` loop. The cap, `\r` and byte order mark checks cost about 6 instructions a call. Most of the rest is finding the plan's kernel and the state on entry, about 35 a call, and MessagePack running its general scanner. Per record, grippo ties or wins.
+- NDJSON lines averaging about 510 bytes, 320 a call, take about 0.99 times the instructions of a hand-written `memchr` loop that sums their lengths through `frame`, which fills a `Vec`, and 0.93 times a `memchr` loop that fills a `Vec` too. Through `frame_each` they take 0.91 times. On x86_64 a buffer whose first line is 256 bytes or more is searched 256 bytes a test, and shorter lines such as syslog's are masked 64 bytes a block. aarch64 masks every line 64 bytes a block.
+- On arm64, the LF split takes about 1.2 times the instructions of a hand-written `memchr` loop, on short syslog lines and on NDJSON lines alike. NEON has no movemask, so each 64-byte block's mask takes pairwise adds.
+- NDJSON through `frame_each` in chunks takes fewer instructions than a `memchr` loop and about 9% more cycles.
+- A JSON text sequence takes about 10 times the instructions of a `memchr` split at RS, which doesn't find where each value ends.
+- A CSV file of records of about 9 bytes takes up to 1.1 times the csv crate's cycles.
+- `Fields::write_json` takes about 1.8 times the instructions of `serde_json::to_string` over a tree on whole XML documents, 0.7 to 1.0 times on the other sets, and 1.0 to 1.9 times sonic-rs's. Reading NDJSON and writing it takes about 1.1 to 1.8 times a sonic-rs round trip and 0.5 to 0.6 times serde_json's.
+
+CEL
+
+- `eval` and `outcomes` read every field a filter names before they test one, since they tell false from an error. On a wide record a filter of several terms can then take more instructions than hand-written sonic-rs reads that stop at the first false term. Of our two sets of test records, the endpoint ones lose and the Filebeat ones win. `matches` stops as those reads do and is ahead of them on both ([the figures](#techniques)).
+- Against a `ProgramSet` of 986 rules, hand-written code that looks up the first field and stops at a hit takes less than `matching` on the two records where that field hits, and less than `first` on the one where it also comes first. Reading both fields in one `get_many` pass takes less on a record cut off partway. The set takes less on every other record we count.
+- A `ProgramSet` of 986 rules built and asked once takes 5.0M instructions, against 1.2M for two `HashMap`s built by hand from the same text.
+
+Scrubbing
+
+- Building `Scrubber::bundled()` and scrubbing one line takes 407M instructions, against 43M for a hand-written literal gate over the same rules and 239M for a `RegexSet` over them. Neither hand arm checks an entropy floor, an allowlist or PII.
+
+JSON keys
+
+- `KeyIndex::read` of a 185-member record takes 36,807 instructions, 7.6 times the 4,820 of two `memmem` passes for a `_` key and a `\u`, and 21% under a sonic-rs `skip` (46,536). About 200 instructions a member are left, half in the member loop. See [the rows and what is left](#json-keys-against-a-prefilter).
+
+Timestamps
+
+- `parse_value` takes about 6% more instructions than jiff on an integer epoch and 1% more on a float.
+
+The Python binding
+
+- `LiteralSet` takes 2% to 7% more instructions than the aho-corasick build it replaced when it folds case or checks word boundaries, and 3.5% more at 300 literals. Plain sets of 4 and 64 literals take 14% and 36% fewer. The cost is in the iterator around the scan, not the scan.
+- Against Python's standard library, an ISO 8601 time takes twice as long as `datetime.fromisoformat`, and splitting a stream twice as long as `readlines`. Both are the call into Rust and the result object, not the work. A batch of CSV lines takes longer than one `csv.reader` over all of them.
+- A CEL filter on a dict takes 1.1 to 1.5 times the instructions of a Python function that tests the same fields, [counted from one field to 16](python.md#a-cel-filter-on-a-dict). Each field is one lookup in CPython's dict on both sides, and the call into Rust comes on top. On the raw record it takes a seventh to a fourteenth of the time of `json.loads` and that condition. The full table is on [the Python page](python.md#how-fast).
+
+Elapsed time can rank differently from instructions on short inputs. See [elapsed time on a quiet host](#elapsed-time-on-a-quiet-host).
 
 ## Metrics
 
