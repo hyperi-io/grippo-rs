@@ -79,7 +79,7 @@ fn arm<S: Fn(&str) -> usize + 'static>(name: &'static str, side: fn() -> S) -> A
 #[cfg(target_os = "linux")]
 fn arms() -> Vec<Arm> {
     vec![
-        arm("part-grippo", part::part),
+        arm("part-grippo", || part::part(&part::PART)),
         // A change to your scan leaves the rival alone, so a move in its count is the build's.
         arm("part-regex", part::rival).control(),
     ]
