@@ -391,7 +391,7 @@ assert_eq!(hits, [0, 1]);
 
 `best` picks [Specific](parse.md#detection) over Generic, then the higher priority, then the earlier index. A scan with a reused `SignatureScratch` allocates only while its list of `every_hit` hits grows. `is_literal_free` flags a signature with no literal. It never fires in a set. Alone it passes every span, unless it was built with `checked`, which rules out a span its function refuses.
 
-A signature reports its first firing hit. With `every_hit(true)` a set reports each `any_of` hit that fires it, in span and offset order, for a caller that reads on from every hit, such as a header after each `CEF:`. A set with such a signature always runs the automaton.
+A signature reports its first firing hit. With `every_hit(true)` a set reports each `any_of` hit that fires it, in span and offset order, for a caller that reads on from every hit, such as a header after each `CEF:`. Its `verify` is asked at every hit it accepts, so it should read a few bytes at the hit alone. A set with such a signature always runs the automaton.
 
 ```rust
 use grippo::strmatch::{Signature, SignatureSet};

@@ -101,7 +101,7 @@ impl<'a> Json<'a> {
         if path.len() > MAX_DEPTH {
             return self.too_deep::<B, K>(path);
         }
-        let missed = match B::lookup_class(self.bytes, path) {
+        let (miss, end) = match B::lookup_class(self.bytes, path) {
             Lookup::Found(raw) => {
                 // Neither backend reads a `\u` escape's digits, so the bytes
                 // before the value are checked here. The value's own text is
@@ -113,48 +113,42 @@ impl<'a> Json<'a> {
                 }
                 return finished(self.bytes, raw);
             }
-            Lookup::Missed(end) => Some(end.min(self.bytes.len())),
-            Lookup::Fault => None,
+            _ if !is_object_record(self.bytes) => return Err(Miss::MissingRoot),
+            Lookup::Missing(0, end) => (Miss::MissingRoot, end),
+            Lookup::Missing(_, end) => (Miss::MissingField, end),
+            Lookup::Stopped(keys, end) => {
+                let end = self.step_into::<B, K>(&path[..keys], end)?;
+                (Miss::WrongParentType, end)
+            }
         };
-        if !is_object_record(self.bytes) {
-            return Err(Miss::MissingRoot);
-        }
-        let (miss, at) = self.miss_of::<B, K>(path, missed.is_none());
-        if bad_unicode_escape(&self.bytes[..missed.unwrap_or(at)]) {
+        if bad_unicode_escape(&self.bytes[..end.min(self.bytes.len())]) {
             return Err(Miss::Malformed);
         }
         Err(miss)
     }
 
-    /// What a lookup of `path` missed, by a lookup of each key but the last in
-    /// turn, and where the value of the wrong type it met starts. After a
-    /// fault that is a number alone: sonic-rs refuses one past a double's
-    /// range as it steps into it.
-    fn miss_of<B: Reads, K: AsRef<str>>(self, path: &[K], fault: bool) -> (Miss, usize) {
-        let mut at = self.bytes;
-        let mut miss = Miss::MissingRoot;
-        for key in &path[..path.len() - 1] {
-            let raw = match B::lookup_class(at, std::slice::from_ref(key)) {
-                Lookup::Found(raw) => raw,
-                Lookup::Missed(_) if !fault => return (miss, 0),
-                _ => return (Miss::Malformed, 0),
-            };
-            if !is_object(raw) {
-                let number = matches!(raw.as_bytes().first(), Some(b'-' | b'0'..=b'9'));
-                // The value is the last thing the lookup read, so it has to be
-                // whole, with a `,`, `}` or `]` after it.
-                let whole = scalar_whole(raw) && finished(at, raw).is_ok();
-                return match span_in(self.bytes, raw) {
-                    Some(span) if whole && (number || !fault) => {
-                        (Miss::WrongParentType, span.start + 1)
-                    }
-                    _ => (Miss::Malformed, 0),
-                };
-            }
-            at = raw.as_bytes();
-            miss = Miss::MissingField;
+    /// Where a lookup that stopped at the value of `parent` read up to, for a whole value that
+    /// isn't an object, else `Malformed`. With no `end` the lookup met a fault, and then only a
+    /// number will do: sonic-rs refuses one past a double's range as it steps into it.
+    fn step_into<B: Reads, K: AsRef<str>>(
+        self,
+        parent: &[K],
+        end: Option<usize>,
+    ) -> Result<usize, Miss> {
+        if parent.is_empty() {
+            return Err(Miss::Malformed);
         }
-        (if fault { Miss::Malformed } else { miss }, 0)
+        let Lookup::Found(raw) = B::lookup_class(self.bytes, parent) else {
+            return Err(Miss::Malformed);
+        };
+        let number = matches!(raw.as_bytes().first(), Some(b'-' | b'0'..=b'9'));
+        // The value is the last thing the lookup read, so it has to be whole, with a `,`, `}` or
+        // `]` after it.
+        let whole = !is_object(raw) && scalar_whole(raw) && finished(self.bytes, raw).is_ok();
+        match span_in(self.bytes, raw) {
+            Some(span) if whole && (number || end.is_some()) => Ok(end.unwrap_or(span.start + 1)),
+            _ => Err(Miss::Malformed),
+        }
     }
 
     /// A path of more than [`MAX_DEPTH`] keys, read no deeper than a record
@@ -1682,11 +1676,11 @@ type Active = portable::Serde;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Lookup<'a> {
     Found(&'a str),
-    /// Nothing there: a key the object lacks, or a step into a value that
-    /// isn't an object. The lookup read up to the offset it holds.
-    Missed(usize),
-    /// The record is broken where the lookup read, or the lookup can't tell.
-    Fault,
+    /// The object under the first `.0` keys lacks the next one. The lookup read up to `.1`.
+    Missing(usize, usize),
+    /// The value under the first `.0` keys isn't an object, read up to `.1`, or the lookup met a
+    /// fault there or can't tell, and `.1` is `None`.
+    Stopped(usize, Option<usize>),
 }
 
 trait Reads {
@@ -1711,12 +1705,19 @@ mod simd {
         const STRICT: bool = true;
 
         fn lookup_class<'a, K: AsRef<str>>(json: &'a [u8], path: &[K]) -> Lookup<'a> {
-            match sonic_rs::get_from_slice(json, path.iter().map(AsRef::as_ref)) {
-                Ok(v) => borrowed(&v).map_or(Lookup::Fault, Lookup::Found),
-                Err(e) if e.is_not_found() || e.is_unmatched_type() => {
-                    Lookup::Missed(e.offset() + 1)
-                }
-                Err(_) => Lookup::Fault,
+            // sonic-rs takes a key once it has found the value under the ones before it.
+            let mut taken = 0_usize;
+            let keys = path
+                .iter()
+                .map(AsRef::as_ref)
+                .inspect(|_: &&str| taken += 1);
+            let got = sonic_rs::get_from_slice(json, keys);
+            let found = taken.saturating_sub(1);
+            match got {
+                Ok(v) => borrowed(&v).map_or(Lookup::Stopped(found, None), Lookup::Found),
+                Err(e) if e.is_not_found() => Lookup::Missing(found, e.offset() + 1),
+                Err(e) if e.is_unmatched_type() => Lookup::Stopped(found, Some(e.offset() + 1)),
+                Err(_) => Lookup::Stopped(found, None),
             }
         }
     }
@@ -1746,17 +1747,17 @@ mod portable {
         fn lookup_class<'a, K: AsRef<str>>(json: &'a [u8], path: &[K]) -> Lookup<'a> {
             let keys = path.iter().map(|k| k.as_ref().to_owned());
             let Ok(path) = JsonPath::from_keys(keys) else {
-                return Lookup::Missed(json.len());
+                return Lookup::Missing(0, json.len());
             };
             match Paths::new([path]).read_with(json, &mut Slots::new()).get(0) {
                 // The reader skips the strings before the value unchecked.
                 Some(Slot::Found(raw)) if is_utf8(&json[..raw.span().end]) => {
                     Lookup::Found(raw.text())
                 }
-                Some(Slot::MissingRoot | Slot::MissingField(_) | Slot::WrongParentType(_)) => {
-                    Lookup::Missed(json.len())
-                }
-                _ => Lookup::Fault,
+                Some(Slot::MissingRoot) => Lookup::Missing(0, json.len()),
+                Some(Slot::MissingField(keys)) => Lookup::Missing(keys, json.len()),
+                Some(Slot::WrongParentType(keys)) => Lookup::Stopped(keys, Some(json.len())),
+                _ => Lookup::Stopped(0, None),
             }
         }
     }
@@ -3834,11 +3835,12 @@ mod tests {
         ] {
             let read = || super::below(text, path);
             assert_eq!(read(), Err(want));
-            // What sonic-rs asks for a lookup of the path and of the key above, and
-            // nothing of ours.
+            // What sonic-rs asks for a lookup of the path, and of the key above where that
+            // isn't an object, and nothing of ours.
             let lookup = |path| requested_by(|| Active::lookup_class(text.as_bytes(), path)).1;
-            let above = path.split_last().map_or(&[][..], |(_, above)| above);
-            let lookups = lookup(path) + if above.is_empty() { 0 } else { lookup(above) };
+            let into_value = want == Miss::WrongParentType;
+            let above = if into_value { lookup(&path[..1]) } else { 0 };
+            let lookups = lookup(path) + above;
             assert_eq!(requested_by(read).1, lookups, "{path:?}");
         }
     }

@@ -86,10 +86,6 @@ const FAST_SAVING: u32 = 2;
 /// Patterns aho-corasick builds a DFA for, whatever it takes.
 const AC_DFA_PATTERNS: usize = 100;
 
-/// Literal bytes past which no DFA is tried. A byte is a row of 512 bytes in most sets, and
-/// literals that share a start share rows, so a table twice too big is built and dropped at worst.
-const DFA_LETTERS: usize = DFA_BYTES / 256;
-
 impl Upgrading {
     /// The noncontiguous NFA for `literals`, matched without ASCII case when
     /// `fold`.
@@ -99,10 +95,9 @@ impl Upgrading {
             .ascii_case_insensitive(fold)
             .build(literals)?;
         let heap = u64::try_from(nfa.memory_usage()).unwrap_or(u64::MAX);
-        let letters: usize = literals.iter().map(|l| l.as_ref().len()).sum();
         Ok(Self {
             nfa,
-            dfa: literals.len() <= AC_DFA_PATTERNS || letters <= DFA_LETTERS,
+            dfa: literals.len() <= AC_DFA_PATTERNS || dfa_fits(literals, fold, DFA_BYTES),
             terms: Terms {
                 cost: heap.saturating_mul(FAST_COST_PER_HEAP_BYTE),
                 saving: FAST_SAVING,
@@ -335,6 +330,13 @@ const WALK_PATTERNS: usize = 16;
 /// step where a contiguous NFA takes several.
 pub(crate) const DFA_BYTES: usize = 4 << 20;
 
+/// Whether aho-corasick's DFA over `literals` takes `most` bytes or fewer, by [`dfa_estimate`]
+/// where a row of 1 KiB, its widest, for each literal byte would pass it.
+fn dfa_fits<P: AsRef<[u8]>>(literals: &[P], fold: bool, most: usize) -> bool {
+    let rows: usize = literals.iter().map(|l| l.as_ref().len()).sum();
+    rows < most / 1024 || dfa_estimate(literals, fold) <= most
+}
+
 /// About the bytes aho-corasick's DFA over `literals` takes: a state for each
 /// node of their trie, each a row of 4-byte ids as wide as the byte classes
 /// they make, rounded up to a power of 2.
@@ -411,7 +413,7 @@ impl Walker {
         kind: MatchKind,
         fold: bool,
     ) -> Option<Self> {
-        if dfa_estimate(literals, fold) > DFA_BYTES {
+        if !dfa_fits(literals, fold, DFA_BYTES) {
             return None;
         }
         Self::new(literals, owner, kind, fold).filter(|w| w.dfa.memory_usage() <= DFA_BYTES)
@@ -1752,7 +1754,7 @@ impl LiteralScan {
         }
         let build = |automaton| Self::with_kind(literals, fold, kind, automaton);
         // The DFA has no size limit to set, so its table is sized first.
-        (dfa_estimate(literals, fold) <= dfa_bytes)
+        dfa_fits(literals, fold, dfa_bytes)
             .then(|| build(Some(AhoCorasickKind::DFA)))
             .and_then(Result::ok)
             .filter(|dfa| dfa.memory_usage() <= dfa_bytes)
@@ -2802,14 +2804,24 @@ mod tests {
     #[test]
     fn a_long_set_buys_its_automaton_once_it_pays() {
         let hay = file_bytes("logtriage", "samples/f5-asm/malicious/f5_asm_attacks.log");
-        for (n, pad, bought) in [
+        // The last word is every byte past ASCII, so a row of the DFA is 1 KiB.
+        let wide = Vec::from_iter(0x80..=0xFF);
+        for (n, wides, bought) in [
             (80, 0, AhoCorasickKind::DFA),
             (109, 0, AhoCorasickKind::DFA),
-            (109, DFA_LETTERS / 109, AhoCorasickKind::ContiguousNFA),
+            (109, DFA_BYTES / 1024 / 128, AhoCorasickKind::ContiguousNFA),
         ] {
-            let mut words = firewall_words(n);
-            words.push("z".repeat(pad * n + 1));
+            let mut words: Vec<Vec<u8>> = firewall_words(n).into_iter().map(Vec::from).collect();
+            words.push(wide.repeat(wides));
+            words[n].push(b'z');
             let scan = LiteralScan::new(&words, false).unwrap();
+            if let LiteralScan::Nfa(set) = &scan {
+                assert_eq!(
+                    set.dfa,
+                    bought == AhoCorasickKind::DFA,
+                    "{n}: built to be dropped"
+                );
+            }
             assert_eq!(
                 scan.automaton_kind(),
                 Some(AhoCorasickKind::NoncontiguousNFA),
