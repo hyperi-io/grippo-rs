@@ -11372,6 +11372,60 @@ fn a_terminal_code_inside_a_value_goes_with_its_mask() {
     }
 }
 
+/// A code cut short doesn't take the first byte of the name or token straight after it, and a
+/// whole code before one is still stepped over.
+#[test]
+fn a_secret_straight_after_a_cut_terminal_code_masks() {
+    let s = Scrubber::bundled().unwrap();
+    let key = concat!("AK", "IA", "Q4XZ7RNVKW3HJ2TB");
+    let aws = "[AWS_ACCESS_TOKEN_REDACTED]";
+    let field = "[CREDENTIAL_FIELD_REDACTED]";
+    let mut rows = Vec::new();
+    for (code, names) in [
+        ("\x1b[", true),
+        ("\x1b[31", true),
+        ("x\x1b[0;3 ", true),
+        ("x\x1b[31\"", false),
+        // Whole ones.
+        ("x \x1b[31m", true),
+        ("x\x1b[2J", true),
+        ("x\x1b[5C", true),
+        ("x\x1b[?25h", true),
+        ("x\x1b[1 q", true),
+    ] {
+        rows.push((format!("{code}{key} y"), format!("{code}{aws} y")));
+        for name in ["password=", "token=", "api_key: ", "Bearer ", "--password "] {
+            if names {
+                rows.push((
+                    format!("{code}{name}hunter2Zx9q"),
+                    format!("{code}{name}{field}"),
+                ));
+            }
+        }
+    }
+    rows.push((
+        "x\x1b[5C4111 1111 1111 1111 y".to_owned(),
+        "x\x1b[5C[CREDIT_CARD_REDACTED] y".to_owned(),
+    ));
+    rows.push((
+        "\x1b[31ready for bob".to_owned(),
+        "\x1b[31ready for bob".to_owned(),
+    ));
+    let json = |t: &str| serde_json::json!({ "m": t }).to_string();
+    let held: Vec<_> = rows.iter().map(|(t, w)| (json(t), json(w))).collect();
+    for (text, want) in rows.into_iter().chain(held) {
+        for text in [&text, &want] {
+            let out = s.scrub_text(text.as_bytes());
+            let out = out.map_or_else(|| text.clone(), |b| String::from_utf8(b).unwrap());
+            assert_eq!(out, want, "{text:?}");
+        }
+    }
+    // Found by the `scrub` fuzz target as ff ff 1b 5b ff fe, with an AWS key planted at byte 2.
+    let line = [b"\x1b[ ", key.as_bytes(), b" \xff\xfe"].concat();
+    let want = [b"\x1b[ ", aws.as_bytes(), b" \xff\xfe"].concat();
+    assert_eq!(s.scrub_text(&line), Some(want));
+}
+
 /// A JSON line scrubbed as text masks what its decoded string masks, a `\b`
 /// rule's match straight after a `\n`, `\r` or `\t` escape included, and the
 /// escape stays. An escaped `\` before the letter is no escape of it, and a

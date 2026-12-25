@@ -2040,8 +2040,9 @@ impl Scrubber {
         // left alone go back at the end.
         let source = text;
         let (open, hits) = (&mut scratch.spellings.open, &mut scratch.hits);
+        let by = &self.credentials;
         let shadow = (scratch.coded)
-            .then(|| field::blanked(text, open, |rest| self.starts_token(rest, hits)))
+            .then(|| field::blanked(text, open, by, |rest| self.starts_token(rest, hits)))
             .flatten();
         let (shadow, codes) = shadow.unzip();
         let text = shadow.as_deref().unwrap_or(text);

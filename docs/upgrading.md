@@ -164,6 +164,7 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 | `net use x: \\srv\share &quot;p4 ss&quot;` as XML text | `&quot;p4 ss&quot;` |
 | `net use x: \\srv\share p@ss&amp;dir` | `p@ss&amp;dir`, not `p@ss` |
 | an `except_fields` key over 256 bytes | its value |
+| `ESC[31password=hunter2`, a colour code cut short | `hunter2` |
 
 </details>
 
