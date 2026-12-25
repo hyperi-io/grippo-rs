@@ -33,8 +33,8 @@ A filter gives the result cel gives when each root field of the record is a vari
 | `MissingField` | a key below a root is missing |
 | `TypeMismatch` | a method or ordering is on the wrong type |
 | `Malformed` | the JSON is malformed where a field was read |
-| `Overflow` | `int()` is past `i64`'s range |
-| `Conversion` | `int()` of a string that isn't an int |
+| `Overflow` | `int()`, `uint()` or arithmetic is past its type's range |
+| `Conversion` | `int()`, `uint()` or `double()` of a string that holds no such number |
 
 - `&&` and `||` absorb errors as cel does: `false && error` is false and `true || error` is true. `!error` is an error. Of two errors the later one is the result, since cel raises the right-hand one.
 - `==` and `!=` across unrelated types give false and true. An int and a double compare through `f64`, as cel does.

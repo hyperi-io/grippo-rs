@@ -54,7 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Text that calls one runs only on cel, so `Fallback::Refuse` rejects it. Text that calls none still lowers. `f(x, y)` and `x.f(y)` both call it with `x` and `y`. `Program::custom_parts()` lists the functions a program calls and whether each replaced one of cel's. `replace_function` rejects a function such as `getFullYear`, as no `Value` holds a timestamp.
+Text that calls one runs only on cel, so `Fallback::Refuse` rejects it. Text that calls none still lowers. `f(x, y)` and `x.f(y)` both call it with `x` and `y`. `Program::custom_parts()` lists the functions a program calls and whether each replaced one of cel's. `replace_function` rejects a function such as `getFullYear`, as no `Value` holds a timestamp. An argument no `Value` holds, such as bytes, a duration or an optional, is `EvalError::TypeMismatch`.
 
 A function is trusted code. It may be called more than once for a record, so it must have no side effects, and a panic in it reaches the caller. A list it returns has to hold a JSON array and a map a JSON object, or the call is a `Function` error.
 
