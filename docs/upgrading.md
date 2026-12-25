@@ -278,7 +278,7 @@ Formats:
 - `base64` padding out of place points at the first `=` and names the fault there. `AA==A` was offset 4, `a symbol after the padding`, and is offset 2, `padding before the end`.
 - W3C logs under a `#Software:` line naming IIS or the Windows HTTP Server API keep a quote in a value. 0.5.10 dropped the pair round it, and refused a record where two values together looked like one quoted one.
 - `headers` takes `Content-Length: unknown`, and `M-SEARCH` is read as a method.
-- `uri::java::parts` reads an authority as JDK 25 does: `a@b@h:80` has no host or `user_info`, and `foo:` is `None`.
+- `uri::java::parts` reads an authority as JDK 25 does: `a@b@h:80` and `bob:x@db_host:5432` have no host or `user_info`, and `foo:` is `None`. `mailto:a[1]@x.com` is opaque with no path, and a host zone holding a `-`, as in `[fe80::1%25eth-0]`, gives the `Url` reading.
 - Between words, `windows::powershell` skips a backtick before a blank, a line break or the end of the text, as PowerShell's own tokenizer does. One that ends the last word stays.
 
 XML, JSON and records:

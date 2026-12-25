@@ -56,7 +56,7 @@ A quoted input ends in a space. The quotes aren't part of it.
 The `URI` reading follows these rules:
 
 - Every character is in RFC 2396's legal set or is non-ASCII and neither a control nor a space. A `%` needs two hex digits. The path takes no bracket but the query, the fragment and an opaque part do.
-- The first colon before any `/`, `?` or `#` has a scheme name in front of it and something other than a fragment after it. `//` can't end the text.
+- The first colon before any `/`, `?` or `#` has a scheme name in front of it and something other than a fragment after it. `//` can't be all that follows the scheme.
 - A bracket in the authority is legal only as a host's IPv6 literal. Its zone after a `%` is ASCII letters, digits, `_` and `.`.
 - The authority is server-based when it has at most one `@`, its host is a hostname, a dotted IPv4 address (leading zeros allowed) or a bracketed IPv6 literal and its port is empty or digits no greater than `i32::MAX`, as Java's port is an `int`. Otherwise it's a registry authority, which has no user info, host or port. A bracketed host with a port past `i32::MAX` fails both readings.
 - A scheme with a non-empty remainder that doesn't start with `/` is opaque: only the scheme and fragment are set.
