@@ -398,7 +398,13 @@ impl<'py> Walk<'_, 'py> {
     fn record(&mut self, dict: &Bound<'py, PyDict>) -> PyResult<Value> {
         let mut out = Map::new();
         let mut alike = false;
-        for (key, item) in entries(dict, usize::MAX).0 {
+        // `PyDict_Copy` reads a subclass with an order of its own by it, an `OrderedDict` among them.
+        let held = if dict.is_exact_instance_of::<PyDict>() {
+            dict.clone()
+        } else {
+            dict.copy()?
+        };
+        for (key, item) in entries(&held, usize::MAX).0 {
             let key = self.key(&key, &item, "");
             let value = self.under(&key, &item, 0);
             // A record's own members are all read, so a cut ends at its value.

@@ -18,7 +18,7 @@ import sys
 import threading
 import tomllib
 import tracemalloc
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -1373,9 +1373,11 @@ def test_placeholders_under_one_long_deep_path_share_it() -> None:
 
 
 def test_scrub_value_keeps_the_key_order() -> None:
-    record = {"z": 1, "a": {"y": "x", "b": "w"}, "m": [{"q": 1, "c": 2}]}
-    out, _ = grippo.Scrubber().scrub_value(record)
-    assert json.dumps(out) == json.dumps(record)
+    moved = OrderedDict(z=1, a=2)
+    moved.move_to_end("z")
+    for record in [{"z": 1, "a": {"y": "x", "b": "w"}, "m": [{"q": 1, "c": 2}]}, moved]:
+        out, _ = grippo.Scrubber().scrub_value(record)
+        assert json.dumps(out) == json.dumps(record)
 
 
 @pytest.mark.parametrize(

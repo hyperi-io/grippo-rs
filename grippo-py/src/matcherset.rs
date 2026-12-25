@@ -55,7 +55,7 @@ impl StrMatcherSet {
     /// The matches in byte offsets, for a `str` those of whole characters.
     ///
     /// A match that splits a character may hide one of whole characters that starts inside it,
-    /// so those starts are read from each pattern alone.
+    /// so a pattern with such a start is read alone.
     fn all(&self, hay: &Hay<'_>) -> Result<Vec<Hit>, BuildError> {
         let found = self.inner.find_iter(hay.bytes());
         let mut found: Vec<Hit> = found.map(|m| (m.start, m.end, m.index)).collect();
@@ -75,24 +75,24 @@ impl StrMatcherSet {
                 furthest = furthest.max(m.1);
                 m.1 = furthest;
             }
+            let inside = |h: &Hit| {
+                let before = split.partition_point(|m| m.0 <= h.0);
+                before > 0 && h.0 < split[before - 1].1
+            };
+            let mut mended = vec![false; self.patterns.len()];
+            let mut own = Vec::new();
             for (index, one) in self.alone.get().into_iter().flatten().enumerate() {
-                let hidden = one.find_iter_str(s).map(|m| (m.start, m.end, index));
-                found.extend(hidden.filter(|h| {
-                    let before = split.partition_point(|m| m.0 <= h.0);
-                    before > 0 && h.0 < split[before - 1].1
-                }));
-            }
-            found.sort_by_key(|&(start, _, index)| (start, index));
-            found.dedup();
-            // The matches of one pattern never overlap.
-            let mut ends = vec![0; self.patterns.len()];
-            found.retain(|m| {
-                let free = m.0 >= ends[m.2];
-                if free {
-                    ends[m.2] = m.1;
+                let from = own.len();
+                own.extend(one.find_iter_str(s).map(|m| (m.start, m.end, index)));
+                mended[index] = own[from..].iter().any(inside);
+                if !mended[index] {
+                    own.truncate(from);
                 }
-                free
-            });
+            }
+            // All of a mended pattern's matches, as its own never overlap.
+            found.retain(|m| !mended[m.2]);
+            found.append(&mut own);
+            found.sort_by_key(|&(start, _, index)| (start, index));
         }
         Ok(found)
     }
