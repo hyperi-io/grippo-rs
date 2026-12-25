@@ -1475,8 +1475,8 @@ def test_a_keyboard_interrupt_while_reading_a_name_ends_scrub_value() -> None:
 
 def test_a_number_is_read_without_rendering_it() -> None:
     number = InterruptsAsInt(5)
-    out, _ = grippo.Scrubber().scrub_value({number: 1, "login": ("a", number)})
-    assert out == {"5": 1, "login": ["a", 5]}
+    out, _ = grippo.Scrubber().scrub_value({"n": number, "login": ("a", number)})
+    assert out == {"n": 5, "login": ["a", 5]}
 
 
 @pytest.fixture

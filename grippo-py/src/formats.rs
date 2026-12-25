@@ -56,7 +56,7 @@ use crate::gil::{Serial, detached, detached_over};
 use crate::indices::Marks;
 use crate::mapping::{mapping_json, own_text};
 use crate::signature::literals;
-use crate::walk::to_python;
+use crate::walk::{Numbered, to_python};
 
 pyo3::import_exception!(grippo._formats, PlanError);
 pyo3::import_exception!(grippo._formats, ChainError);
@@ -695,9 +695,8 @@ impl Formats {
                         reason: why,
                     };
                     let given = match settings {
-                        Some(value) => {
-                            to_python(py, value.clone()).map_err(|e| reason(e.to_string()))?
-                        }
+                        Some(value) => to_python(py, value.clone(), &Numbered::default())
+                            .map_err(|e| reason(e.to_string()))?,
                         None => py.None().into_bound(py),
                     };
                     let made = factory
