@@ -1112,14 +1112,16 @@ fn feed_until_error(reader: &mut XmlRecords, chunk: &[u8], feeds: usize) -> Opti
 #[test]
 fn text_still_open_at_the_end_of_a_chunk_is_held_within_the_cap() {
     let max = 1024;
-    for (record, opening) in [
-        ("/r/a", &b"<r><a>"[..]),
-        ("/r/a", b"<r><b>"),
-        ("/r/a", b"<r>"),
+    let (text, marks) = ([b'x'; 100], "\u{feff}".repeat(40));
+    for (record, opening, chunk) in [
+        ("/r/a", &b"<r><a>"[..], &text[..]),
+        ("/r/a", b"<r><b>", &text),
+        ("/r/a", b"<r>", &text),
+        ("/r/a", b"<r><a>", marks.as_bytes()),
     ] {
         let mut reader = XmlRecords::new(Arc::new(capped(max, record)));
         reader.feed(opening, &mut Vec::new()).unwrap();
-        let got = feed_until_error(&mut reader, &[b'x'; 100], 100);
+        let got = feed_until_error(&mut reader, chunk, 100);
         assert_eq!(
             got,
             Some(XmlError::RecordTooLarge { max }),
@@ -1257,6 +1259,13 @@ fn open_elements_and_namespaces_count_against_the_cap() {
         let got = to_records(doc.as_bytes(), &cfg).map(|out| out.len());
         assert_eq!(got, want, "{record}");
     }
+    // The refusal comes before every name has been written out.
+    let mut cfg = capped(8192, "/r");
+    cfg.namespaces = Namespaces::Expand;
+    let mut reader = stream::Records::borrowed(&cfg);
+    reader.feed(doc.as_bytes(), &mut Vec::new()).unwrap_err();
+    let written = reader.attr_text.len();
+    assert!(written < 2 * 8192, "{written} bytes of names");
 }
 
 /// A record that opens and closes in one event, or passes the cap only at its
@@ -1484,6 +1493,86 @@ fn an_envelope_with_no_content_is_not_held_past_detect_bytes() {
     }
 }
 
+/// A `<!` that starts no comment, CDATA section or DOCTYPE is refused as soon
+/// as its bytes say so, never held for the rest.
+#[test]
+fn an_opening_no_markup_starts_is_refused_as_it_arrives() {
+    for (held, next) in [("<!", "x"), ("<!D", "x"), ("<!-", "x"), ("<![", "x")] {
+        let mut reader = XmlRecords::new(Arc::new(capped(1 << 20, "/r")));
+        let mut out = Vec::new();
+        reader.feed(held.as_bytes(), &mut out).unwrap();
+        let got = reader.feed(next.as_bytes(), &mut out);
+        assert!(
+            matches!(got, Err(XmlError::Malformed { offset: 0, .. })),
+            "{held}{next}: {got:?}"
+        );
+    }
+}
+
+/// An error ends the stream, whatever is fed or asked of it next.
+#[test]
+fn a_stream_that_failed_reads_no_further() {
+    for first in [&b"<r><a>&x;</a>"[..], b"<r></s>", b"<!DOCTYPE r>"] {
+        let mut reader = XmlRecords::new(Arc::new(capped(1 << 20, "/r/a")));
+        let mut out = Vec::new();
+        reader.feed(first, &mut out).unwrap_err();
+        for next in [&b"y"[..], b""] {
+            assert_eq!(reader.feed(next, &mut out), Err(XmlError::Finished));
+        }
+        assert_eq!(reader.finish(&mut out), Err(XmlError::Finished));
+    }
+}
+
+/// XML allows neither U+FFFE nor U+FFFF by reference. One written as itself in
+/// an attribute is read, whatever else the value needs decoded.
+#[test]
+fn only_a_reference_to_a_noncharacter_is_refused_in_an_attribute() {
+    for (value, read) in [
+        ("\u{ffff}", true),
+        ("&amp;\u{ffff}", true),
+        ("\t\u{fffe}", true),
+        ("&#xFFFF;", false),
+        ("\u{ffff}&#65534;", false),
+    ] {
+        let doc = format!(r#"<r a="{value}"/>"#);
+        let got = to_json(doc.as_bytes(), &XmlConfig::default());
+        assert_eq!(got.is_ok(), read, "{doc:?}: {got:?}");
+    }
+}
+
+/// An element named as an attribute's key or the text's would write that key
+/// twice.
+#[test]
+fn an_element_named_as_an_attribute_or_the_text_is_refused() {
+    let dollar = XmlConfig {
+        attr_prefix: "$".to_owned(),
+        ..XmlConfig::default()
+    };
+    for (doc, cfg) in [
+        ("<r><a>t<#text>u</#text></a></r>", &XmlConfig::default()),
+        (r#"<r><a x="1"><@x>2</@x></a></r>"#, &XmlConfig::default()),
+        (r#"<r><a x="1"><p:@x/></a></r>"#, &XmlConfig::default()),
+        (r#"<r><a x="1"><$x/></a></r>"#, &dollar),
+    ] {
+        let got = to_json(doc.as_bytes(), cfg);
+        assert!(
+            matches!(got, Err(XmlError::Malformed { .. })),
+            "{doc}: {got:?}"
+        );
+    }
+}
+
+/// A namespace declaration is no attribute, so a carry reads none.
+#[test]
+fn a_carry_reads_no_namespace_declaration() {
+    let mut cfg = capped(1 << 20, "/r/a");
+    cfg.carry = vec![("k".to_owned(), "/r/@xmlns".to_owned())];
+    let got = records(r#"<r xmlns="u" xmlns:xmlns="v"><a/></r>"#, &cfg);
+    assert!(!got[0].contains("context"), "{}", got[0]);
+    let got = records(r#"<r xmlns="u" p:xmlns="w"><a/></r>"#, &cfg);
+    assert!(got[0].contains(r#""context":{"k":"w"}"#), "{}", got[0]);
+}
+
 /// A document fed in small chunks hands the XML reader each byte a few times
 /// at most, whatever event the chunks cut short and whether or not the record
 /// element is known.
@@ -1520,6 +1609,28 @@ fn each_byte_is_read_a_few_times_however_it_arrives() {
             assert!(read < 8 * doc.len(), "{shown}: {read} of {}", doc.len());
         }
     }
+    // A declaration to be dropped from decoded text is searched for its end
+    // as it arrives.
+    let plain = "x".repeat(20_000);
+    let doc = format!("<?xml-p {plain}?><r/>");
+    let utf16 = std::iter::once(0xfeff)
+        .chain(doc.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    let mut reader = XmlRecords::new(Arc::new(capped(1 << 20, "/r")));
+    let mut out = Vec::new();
+    stream::READ.set(0);
+    for chunk in utf16.chunks(16) {
+        reader.feed(chunk, &mut out).unwrap();
+    }
+    reader.finish(&mut out).unwrap();
+    let read = stream::READ.get();
+    assert_eq!(out.len(), 1);
+    assert!(
+        read < 8 * doc.len(),
+        "utf-16 declaration: {read} of {}",
+        doc.len()
+    );
 }
 
 /// A root with many distinct children names each once and is one record.

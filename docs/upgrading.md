@@ -58,11 +58,13 @@ Rust calls that return an error where 0.5.10 gave an answer:
 | `EpochUnit::WebKit` reading `1e-19` | 0 |
 | `ZoneNames::zone("UTC+19")` | 19 hours west |
 | `Path::from_pointer("/99999999999999999999").to_steps()` | a key |
+| `XmlConfig::check` on a `carry` path `/a//c` or `no/slash`, or an empty `RecordSpec::Path` | `Ok` |
+| an XML element `<#text>` beside text, or `<@x>` beside an attribute `x` | one key twice |
 
 Each of these is rejected too:
 
 - `find_below` given more keys than `find` reads, and `Layered::splice` into a layer that never opened or was read from a repeated field.
-- XML that doesn't decode (`XmlError::Malformed`), a chunk after `finish` (`XmlError::Finished`), a reference to U+FFFE in an attribute and, to `record::Xml`, a form feed in the XML declaration.
+- XML that doesn't decode (`XmlError::Malformed`), a chunk after `finish` or after an error (`XmlError::Finished`), a reference to U+FFFE in an attribute and, to `record::Xml`, a form feed in the XML declaration.
 - `record::Xml::splice_text` at a place from another document, and a non-ASCII comment or instruction in a US-ASCII, ISO-8859-1 or windows-1252 document.
 - A `json_seq` text with no RS before it, a `base64` or `hex` bad byte before the cap, and `truefalse` given to `Writer`.
 - An `aws_s3` line whose quoted value could close at two places.
@@ -246,6 +248,10 @@ How 0.5.11 reads each input, where 0.5.10 read it another way:
 | `<r x="1"><_x>2</_x></r>`, `attr_prefix: _` | `{"_x":"1","__x":["2"]}` |
 | `p:a` and `q:a` in one namespace, `expand` | one key with both values |
 | `json_concat` of `truefalse` | two records |
+| XML `<r><a><![CDATA[&#32;]]></a></r>` at the path `r.a` | text, not `Empty` |
+| XML `&#`, 40 zeros and `65;` at a path | `A`, not `Malformed` |
+| `<?xml-stylesheet encoding="windows-1252"?>` before UTF-8 XML | UTF-8, not windows-1252 |
+| a `carry` of `/r/@xmlns` | nothing, not the namespace |
 
 Formats:
 
