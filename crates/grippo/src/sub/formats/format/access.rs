@@ -285,6 +285,16 @@ mod tests {
                 "{line}"
             );
         }
+        // Two values in one pair of quotes: the second is still the client's to write.
+        let two = apache(r#""%h %{User-Agent}i" %>s %b"#).unwrap();
+        let got = read(&two, r#""1.1.1.1 x\" 200 5" 404 12"#);
+        let want = [
+            ("remote_host", "1.1.1.1"),
+            ("user_agent", r#"x\" 200 5"#),
+            ("status", "404"),
+            ("bytes_sent", "12"),
+        ];
+        assert_eq!(got, want.map(|(n, v)| (n.to_owned(), v.to_owned())));
         let bytes = grippo_testkit::corpus::file_bytes(
             "logtriage",
             "samples/nginx/malicious/nginx_prompt_injection.log",

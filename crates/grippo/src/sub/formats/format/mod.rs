@@ -136,6 +136,18 @@ impl NameBudget {
         self.used = self.used.saturating_add(bytes);
         self.used <= self.max
     }
+
+    /// The bytes `name` adds under `prefix` bytes of prefix. A quoted name takes the `.` before it.
+    #[cfg(any(
+        feature = "format-ndjson",
+        feature = "format-yaml",
+        feature = "format-toml",
+        feature = "format-msgpack",
+        feature = "format-protobuf"
+    ))]
+    fn width(prefix: usize, name: &str) -> usize {
+        name.len() - usize::from(prefix > 0 && name.starts_with("[\""))
+    }
 }
 
 /// Every stock parser this build enables, the decoders of [`crate::sub::formats::decode`]

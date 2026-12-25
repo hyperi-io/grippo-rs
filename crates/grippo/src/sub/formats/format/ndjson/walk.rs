@@ -260,14 +260,14 @@ impl<'a, const DIALECT: bool> Cx<'_, 'a, DIALECT> {
                         self.note_host();
                     }
                     if self.hands_on(key, false) {
-                        let bytes = escaped.then(|| self.unescaped.clone());
+                        let bytes = escaped.then(|| std::mem::take(&mut self.unescaped));
                         return self.write_body(from + 1..self.at - 1, bytes, Hint::Text);
                     }
                 }
                 if !escaped {
                     return self.write(key, raw, Hint::Text);
                 }
-                self.charge(key.len())?;
+                self.charge(key)?;
                 self.out.field_copy(key, &self.unescaped, Hint::Text);
                 Some(())
             }
@@ -288,9 +288,10 @@ impl<'a, const DIALECT: bool> Cx<'_, 'a, DIALECT> {
                     return self.object(keys, depth + 1);
                 }
                 self.out.push_scope(key, Scope::First);
-                self.prefix += key.len() + 1;
+                let width = NameBudget::width(self.prefix, key) + 1;
+                self.prefix += width;
                 let read = self.object(keys, depth + 1);
-                self.prefix -= key.len() + 1;
+                self.prefix -= width;
                 self.out.pop_scope();
                 read
             }
@@ -369,10 +370,13 @@ impl<'a, const DIALECT: bool> Cx<'_, 'a, DIALECT> {
         Some(())
     }
 
-    /// Counts a name of `len` bytes, before it is written.
+    /// Counts `name`, before it is written.
     #[inline]
-    const fn charge(&mut self, len: usize) -> Option<()> {
-        if self.names.charge(self.prefix + len) {
+    fn charge(&mut self, name: &str) -> Option<()> {
+        if self
+            .names
+            .charge(self.prefix + NameBudget::width(self.prefix, name))
+        {
             Some(())
         } else {
             self.stop(Fail::Names)
@@ -381,7 +385,7 @@ impl<'a, const DIALECT: bool> Cx<'_, 'a, DIALECT> {
 
     #[inline]
     fn write(&mut self, key: &str, text: &'a str, hint: Hint) -> Option<()> {
-        self.charge(key.len())?;
+        self.charge(key)?;
         self.out
             .field(key, FieldValue::borrowed(text.as_bytes(), hint));
         Some(())
@@ -396,7 +400,7 @@ impl<'a, const DIALECT: bool> Cx<'_, 'a, DIALECT> {
         hint: Hint,
     ) -> Option<()> {
         self.take_message()?;
-        self.charge("message".len())?;
+        self.charge("message")?;
         let (value, body) = if let Some(bytes) = bytes {
             (FieldValue::owned(bytes.clone(), hint), Body::Owned(bytes))
         } else {
@@ -418,7 +422,7 @@ impl<'a, const DIALECT: bool> Cx<'_, 'a, DIALECT> {
         let Some(value) = super::reread(text.as_bytes()) else {
             return self.stop(Fail::Rewrite);
         };
-        self.charge(key.len())?;
+        self.charge(key)?;
         let mut written = Ok(());
         self.out
             .field_with(key, Hint::Json, text.len(), &mut |buf| {

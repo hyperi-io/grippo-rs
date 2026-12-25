@@ -578,13 +578,17 @@ fn sd_params<'a>(
 
 /// RFC 5424 STRUCTURED-DATA from `i`: writes `structured_data.<id>.<param>`,
 /// or `structured_data.<id>` as an empty value for an element with no params, and
-/// returns the end, or `None` when it is malformed.
+/// returns the end, or `None` when it is malformed. A `-` that starts a word is
+/// no structured data, so the end is the `-`.
 fn structured_data<'a>(h: &'a [u8], mut i: usize, out: &mut dyn FieldSink<'a>) -> Option<usize> {
     if h.get(i) == Some(&b'-') {
         // A word such as `-42` is the message of a header with no structured data.
-        let word = h.get(i + 1).is_some_and(u8::is_ascii_graphic);
-        return (!word).then_some(i + 1);
+        let word = h
+            .get(i + 1)
+            .is_some_and(|&b| b.is_ascii_graphic() || !b.is_ascii());
+        return Some(if word { i } else { i + 1 });
     }
+    let (mark, start) = (out.mark(), i);
     let mut seen = false;
     let mut ids = NameBudget::new(h.len());
     while h.get(i) == Some(&b'[') {
@@ -595,6 +599,11 @@ fn structured_data<'a>(h: &'a [u8], mut i: usize, out: &mut dyn FieldSink<'a>) -
         let params = sd_params(h, id_end, id.len(), &mut ids, out);
         out.pop_scope();
         out.pop_prefix();
+        // Past what the line allows, the header stands and the message starts at the first `[`.
+        if !ids.charge(0) {
+            out.rollback(mark);
+            return Some(start);
+        }
         let j = params?;
         if h.get(j) != Some(&b']') {
             return None;
@@ -3533,14 +3542,30 @@ mod tests {
         assert_eq!(get(&f, "procid"), None);
 
         // A message that opens with a dash isn't a nil structured data.
-        for (rest, message) in [("-42", "-42"), ("-", ""), ("-\n", ""), ("- -42", "-42")] {
-            let line = format!("<13>1 - h a 7 - {rest}");
+        for (head, rest, message) in [
+            ("7 -", "-42", "-42"),
+            ("7 -", "-", ""),
+            ("7 -", "-\n", ""),
+            ("7 -", "- -42", "-42"),
+            ("7 -", "-éteint", "-éteint"),
+            // With no structured data at all, the header is still five fields.
+            ("123 ID47", "-42", "-42"),
+            ("123 ID47", "-éteint", "-éteint"),
+            ("worker-1 -", "-42", "-42"),
+        ] {
+            let line = format!("<13>1 2026-01-01T00:00:00Z h a {head} {rest}");
             let (p, f) = parse(&line);
             let Ok(Parsed::Body { span, .. }) = p else {
                 panic!("{line:?}: {p:?}")
             };
             assert_eq!(&line[span], message, "{line:?}");
-            assert_eq!(get(&f, "procid"), Some("7"), "{line:?}");
+            let (procid, msgid) = head.split_once(' ').unwrap();
+            assert_eq!(get(&f, "procid"), Some(procid), "{line:?}");
+            assert_eq!(
+                get(&f, "msgid"),
+                Some(msgid).filter(|&m| m != "-"),
+                "{line:?}"
+            );
         }
     }
 
@@ -3556,7 +3581,7 @@ mod tests {
             (4096, 200, true),
         ] {
             let elements = format!("[{}{}]", "x".repeat(len), r#" k="""#.repeat(params));
-            let line = format!("<13>1 - h a - - {elements} m");
+            let line = format!("<13>1 - h a 123 ID47 {elements} m");
             let mut out = Fields::new();
             let got = Syslog::new().parse(line.as_bytes(), &mut out);
             let Ok(Parsed::Body { span, .. }) = got else {
@@ -3564,7 +3589,18 @@ mod tests {
             };
             let named = out.iter().filter(|(n, _)| n.contains("xx")).count();
             assert_eq!(named, if read { params } else { 0 }, "{len}");
-            assert_eq!(line[span].contains(&elements), !read, "{len}");
+            // Past the bound the header still reads and the message starts at the `[`.
+            let message = if read {
+                "m".to_owned()
+            } else {
+                format!("{elements} m")
+            };
+            assert_eq!(&line[span], message, "{len}");
+            for (name, value) in [("procid", "123"), ("msgid", "ID47")] {
+                let written =
+                    |(n, v): (&str, FieldValue<'_>)| n == name && *v.bytes == *value.as_bytes();
+                assert!(out.iter().any(written), "{len}: {name}");
+            }
         }
     }
 

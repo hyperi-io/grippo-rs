@@ -34,11 +34,12 @@ Each of these built on 0.5.10. Write what's beside it:
 | a user agent byte pattern such as `(?-u:\xC3)` | a text pattern |
 | `ndjson > each:ndjson > cef` with a plan `fallback` | drop the last hop, which never ran |
 | `settings` for `hec`, named only in `auto` | name `hec` in the chain or `candidates` |
+| a `lenient` `hec` in `candidates` or `register` | name it in the chain |
 | `uri: {}` or `query: {}` in a plan | drop the key, as neither takes settings |
 | an nginx format holding `%{`, or a `%t` with a condition | drop them from the format |
 | an XML path of over 256 elements | shorten it. `XmlPath::parse` refuses it |
 
-`%{NUM}` fails with `GrokError::Unknown` and the backreference with `GrokError::Backreference`. The possessive one is `GrokBuildError::Possessive`. A plan's hop after `each` fails with `PlanError::NoBody`, and the `hec` settings with `PlanError::StraySettings`. A date format fails with `GrokError::Date`, and the empty part with `ComposeError::Shape`.
+`%{NUM}` fails with `GrokError::Unknown` and the backreference with `GrokError::Backreference`. The possessive one is `GrokBuildError::Possessive`. A plan's hop after `each` fails with `PlanError::NoBody`, and the `hec` settings with `PlanError::StraySettings`. A date format fails with `GrokError::Date`, and the empty part with `ComposeError::Shape`. The `lenient` one is `Undetectable`, as `PlanError` or `ResolveError`.
 
 `grok:FW.prod` fails with `ResolveError::BadName`, where it gave `DottedInstance`.
 
@@ -66,6 +67,7 @@ Each of these is rejected too:
 - A `json_seq` text with no RS before it, a `base64` or `hex` bad byte before the cap, and `truefalse` given to `Writer`.
 - An `aws_s3` line whose quoted value could close at two places.
 - CSV `read_all` past 1 KiB of column names for each byte of the stream, with `ParseError::Limit`.
+- An INI file or an `ndjson` record whose field names come to more than 16 times its size and 1 MiB, with `ParseError::Limit`.
 - `HfsPlus` with a fraction, `Excel1904` with a negative count, and a Java-style pattern of 1,024 or more `[`. 100,000 of them overflowed a thread's stack.
 
 Python raises in these:
@@ -230,6 +232,15 @@ How 0.5.11 reads each input, where 0.5.10 read it another way:
 | syslog `<14>.NET started` | the message keeps its dot |
 | syslog `<13>1 - h a 7 - -42` | the message is `-42` |
 | syslog with JSON straight after the timestamp | the JSON is the message |
+| syslog `<13>1 - h a - - - `, a byte order mark, `  {"x":1}` | no leading spaces, and the format is `ndjson` |
+| syslog `<134>Jan 15 09:00:01 devname="HQ-01" action=deny` | no hostname, and all of it is the message |
+| syslog structured data whose ids, counted once a param, pass 16 times the line and 1 MiB | the header alone, and the message starts at the `[` |
+| Prometheus `#HELP x y`, `#TYPE x gauge` or `#UNIT x y` | a directive, not a comment |
+| Prometheus `#HELP` or `#TYPE definitions below` | `Malformed` |
+| MessagePack `[0xc1]` | `Malformed` at 0, not `NoMatch` |
+| a MessagePack key that isn't UTF-8 | the offset is the bad byte's, not 0 |
+| HEC `"fields":{"x":"1","x":"2"}` | `x` twice |
+| an HTTP reason phrase that isn't UTF-8, as Latin-1 text is | `reason` holds its bytes, not nothing |
 | `.properties` or `dotenv` with a key twice | the last value |
 | `dotenv` `KEY= # note` | an empty value |
 | `<r x="1"><_x>2</_x></r>`, `attr_prefix: _` | `{"_x":"1","__x":["2"]}` |
@@ -239,7 +250,7 @@ How 0.5.11 reads each input, where 0.5.10 read it another way:
 Formats:
 
 - A quoted value in an Apache or nginx format ends at an unescaped quote.
-- MessagePack and protobuf bytes in a list that aren't UTF-8 are base64. OTLP infinities are `Infinity`, and Prometheus reads `#TYPE` as a directive.
+- MessagePack and protobuf bytes in a list that aren't UTF-8 are base64. OTLP infinities are `Infinity`.
 - `base64` padding out of place points at the first `=` and names the fault there. `AA==A` was offset 4, `a symbol after the padding`, and is offset 2, `padding before the end`.
 - W3C logs under a `#Software:` line naming IIS or the Windows HTTP Server API keep a quote in a value. 0.5.10 dropped the pair round it, and refused a record where two values together looked like one quoted one.
 - `headers` takes `Content-Length: unknown`, and `M-SEARCH` is read as a method.
