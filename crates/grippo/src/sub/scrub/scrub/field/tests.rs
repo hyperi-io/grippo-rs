@@ -60,7 +60,9 @@ fn a_parent_qualifies_only_a_bare_name() {
     let matcher = CredentialMatcher::new(["terminal_session_id"]).unwrap();
     assert!(matcher.matches("TerminalSessionId", ""));
     assert_eq!(joined_words("pass\x1b[1;32mword"), "password");
-    assert!(is_credential_name("pass\x1b[0mword", ""));
+    for name in ["pass\x1b[0mword", "sec\x1b[31mret", "tok\x1b[0men"] {
+        assert!(is_credential_name(name, ""), "{name:?}");
+    }
     let matcher = CredentialMatcher::new(["tls_key"]).unwrap();
     assert!(matcher.matches("KEY", "tls"));
     assert!(!matcher.matches("KEY", ""));
@@ -858,7 +860,7 @@ fn a_short_terms_plural_keeps_a_number_and_masks_anything_else() {
 #[test]
 fn an_english_term_in_a_sentence_keeps_its_value_and_masks_as_a_key() {
     let m = MASK;
-    let cases: [(&str, String); 46] = [
+    let cases: [(&str, String); 48] = [
         // `pin` and `otp` mask after any word, prose included.
         ("Your OTP: 482913", format!("Your OTP: {m}")),
         ("Your PIN: 4829", format!("Your PIN: {m}")),
@@ -903,6 +905,11 @@ fn an_english_term_in_a_sentence_keeps_its_value_and_masks_as_a_key() {
         ("x 'token': abc", format!("x 'token': {m}")),
         ("a=1 pass: hunter2", format!("a=1 pass: {m}")),
         ("user: bob pass: hunter2", format!("user: bob pass: {m}")),
+        ("user:\tbob pass: hunter2", format!("user:\tbob pass: {m}")),
+        (
+            "Login:\nBad token: hunter2",
+            format!("Login:\nBad token: {m}"),
+        ),
         ("cfg:pass: hunter2", format!("cfg:pass: {m}")),
         ("Error: pass: hunter2", format!("Error: pass: {m}")),
         (
@@ -1419,6 +1426,18 @@ fn a_literal_piped_into_a_secure_string_is_masked() {
         (
             "say \"a\" 'p4ss' | ConvertTo-SecureString",
             "say \"a\" '[M]' | ConvertTo-SecureString",
+        ),
+        (
+            "\"p4`\"ss\" | ConvertTo-SecureString",
+            "\"[M]\" | ConvertTo-SecureString",
+        ),
+        (
+            "$S = '''p4''ss' | ConvertTo-SecureString",
+            "$S = '[M]' | ConvertTo-SecureString",
+        ),
+        (
+            r#"{"c":"\"p4\"\"ss\" | ConvertTo-SecureString"}"#,
+            r#"{"c":"\"[M]\" | ConvertTo-SecureString"}"#,
         ),
         (
             "Get-Content p.txt | ConvertTo-SecureString",
@@ -3842,6 +3861,11 @@ fn a_name_straight_after_an_escape_reads_as_it_does_after_a_blank() {
         // A path in a CSV cell, and one in quotes in a JSON string, is no JSON.
         r#"7,"C:\new\token=hunter2",ok"#,
         r#"{"m":"ran \"C:\\new\\token=hunter2\""}"#,
+        // So is a cell after JSON on its line, and a value a `\t` and a dash sit in.
+        r#"{"a":1}, "password=abc\temphunter2""#,
+        r#"{"a":1}, "https://u:p\temphunter2@h.example.com""#,
+        r#"msg="password=abc\t-hunter2""#,
+        r#"msg="https://u:p\t-hunter2@h.example.com""#,
     ] {
         assert!(!masked(text).contains("hunter2"), "{text:?}");
     }

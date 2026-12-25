@@ -55,6 +55,7 @@ use crate::sub::core::escape::backslash_run;
 use crate::sub::core::fold::ends_with_fold;
 use crate::sub::core::hex::pair;
 use crate::sub::core::space::{json_space, skip_space};
+use crate::sub::core::terminal::stripped;
 use crate::sub::kernel::kernel::ByteClass;
 use crate::sub::kernel::kernel::word::{TOPS, equal};
 use crate::sub::strmatch::strmatch::scan::Walker;
@@ -581,7 +582,10 @@ impl CredentialMatcher {
         // A name spells a term from its own letters alone, and a parent counts
         // only under a bare name, which a plain name can rule out by its letters.
         let plain = buf.plain() || is_plain(name.as_bytes());
-        if !self.may_name_in(name, plain) && (parent.is_empty() || plain && !may_be_bare(name)) {
+        let read = (!plain).then(|| uncoded(name));
+        if !self.may_name_in(read.as_deref().unwrap_or(name), plain)
+            && (parent.is_empty() || plain && !may_be_bare(name))
+        {
             return NameMatch::None;
         }
         buf.spell(name);
@@ -799,8 +803,7 @@ pub(super) fn joined_words_into(name: &str, out: &mut String) {
         out.extend(b.iter().map(|&c| if sep(&c) { '_' } else { char::from(c) }));
         return;
     }
-    let coded = memchr::memchr(0x1b, b).map(|_| shadow::uncoded(name));
-    let name = untokened(coded.map_or(Cow::Borrowed(name), Cow::Owned));
+    let name = untokened(uncoded(name));
     out.clear();
     let mut at = 0;
     while let Some(word) = next_word(&name, at, Digits::Apart) {
@@ -810,6 +813,12 @@ pub(super) fn joined_words_into(name: &str, out: &mut String) {
         at = word.end;
         out.extend(name[word].chars().flat_map(char::to_lowercase));
     }
+}
+
+/// `name` less its whole terminal codes.
+fn uncoded(name: &str) -> Cow<'_, str> {
+    let kept = stripped(name.as_bytes()).and_then(|kept| String::from_utf8(kept).ok());
+    kept.map_or(Cow::Borrowed(name), Cow::Owned)
 }
 
 /// The words of `term`, as [`joined_words_into`] reads them, with the `_` between them left out.
@@ -1837,20 +1846,37 @@ const SECURE_STRING_V: usize = 3;
 /// The literal in the quotes straight before the `|` that feeds a command at `to`, on its line. A
 /// doubled quote is one in the literal, and both its ends have as many backslashes.
 fn piped(text: &str, from: usize, to: usize) -> Option<Range<usize>> {
-    let fed = text[..to].trim_end_matches(is_blank).strip_suffix('|')?;
-    let fed = fed.trim_end_matches(is_blank);
+    let fed = text.get(from..to)?.trim_end_matches(is_blank);
+    let fed = fed.strip_suffix('|')?.trim_end_matches(is_blank);
+    let line = fed.rfind('\n').map_or(0, |line| line + 1);
+    let (from, fed) = (from + line, &fed[line..]);
     let close = fed.chars().next_back().filter(|&c| is_closing_quote(c))?;
-    let body = text.get(from..fed.len() - close.len_utf8())?;
+    let body = &fed[..fed.len() - close.len_utf8()];
     let opens = |c: char| c == close || typographic_closers(c).contains(&close);
     let run = backslash_run(body.as_bytes());
-    let alone = |&(i, quote): &(usize, &str)| {
-        let same = backslash_run(&body.as_bytes()[..i]) == run;
-        same && !body[..i].ends_with(close) && !body[i + quote.len()..].starts_with(close)
+    let (body, mark) = fed.split_at(body.len() - run);
+    let odd = |text: &str, rest: &str| (text.len() - rest.len()) / mark.len() % 2 == 1;
+    // An even run of quotes is doubled ones, and one after a backtick is in the literal.
+    let closed = odd(fed, fed.trim_end_matches(mark));
+    let clear = |&(i, quote): &(usize, &str)| {
+        let (before, after) = (&body[..i - run], &body[i + quote.len()..]);
+        let past = after.trim_start_matches(mark);
+        let opens = if closed {
+            !past.is_empty() && !before.ends_with('`') && odd(&body[i - run..], past)
+        } else {
+            past.len() == after.len()
+        };
+        opens && !before.ends_with(mark)
     };
-    let (open, quote) = body.rmatch_indices(opens).take(64).find(alone)?;
-    let start = from + open + quote.len();
-    let literal = text.get(start..from + body.len() - run)?;
-    (!literal.is_empty() && !literal.contains('\n')).then_some(start..start + literal.len())
+    let same = |&(i, _): &(usize, &str)| backslash_run(&body.as_bytes()[..i]) == run;
+    let mut quotes = body.rmatch_indices(opens).take(64).filter(same);
+    // Where none is clear, the last one with text after it.
+    let last = |&(i, quote): &(usize, &str)| {
+        closed && !body[i + quote.len()..].trim_start_matches(mark).is_empty()
+    };
+    let (open, quote) = quotes.clone().find(clear).or_else(|| quotes.find(last))?;
+    let start = open + quote.len();
+    (start < body.len()).then_some(from + start..from + body.len())
 }
 
 /// Masks the plain text given to each `ConvertTo-SecureString`,
@@ -4686,7 +4712,11 @@ impl Open {
                     }
                     let opens = !was.quoted() || again;
                     self.names = [self.names[0] || opens && object, false];
-                    let listed = was.bracket || self.above > 0 || self.names[0];
+                    // Past a `,` a name has a `:` after it, where a CSV cell has none.
+                    let named = |n| text[i + n + 2..].trim_ascii_start().starts_with(b":");
+                    let named = |rest| memchr::memchr(b'"', rest).is_some_and(named);
+                    let listed =
+                        was.bracket || self.above > 0 || self.names[0] && named(&text[i + 1..]);
                     self.now.json = [opens && in_json(before, listed), false];
                     self.now.quote = if opens {
                         InQuote::Plain
@@ -4934,7 +4964,7 @@ fn in_prose(text: &str, head: &Head, matcher: &CredentialMatcher) -> bool {
     let word = &said[at..];
     if word.len() > LONGEST_WORD
         || word.contains(['=', ':'])
-        || said[..at].trim_end_matches(' ').ends_with(':')
+        || said[..at].trim_end().ends_with(':')
         || matcher.matches(word, "")
     {
         return false;

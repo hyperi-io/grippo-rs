@@ -49,20 +49,6 @@ pub(in crate::sub::scrub::scrub) fn code_len(bytes: &[u8]) -> usize {
     }
 }
 
-/// `name` less its whole terminal codes.
-#[cold]
-pub(super) fn uncoded(name: &str) -> String {
-    let (mut read, mut copied) = (String::new(), 0);
-    for i in memchr::memchr_iter(0x1b, name.as_bytes()) {
-        let len = code_len(&name.as_bytes()[i..]);
-        if len > 0 {
-            read.push_str(&name[copied..i]);
-            copied = i + len;
-        }
-    }
-    read + &name[copied..]
-}
-
 /// What a shadow blanks in `bytes`, in order: each terminal code, as
 /// [`code_len`] reads one, and inside JSON each `\n`, `\r` or `\t` escape,
 /// whose letter would sit against the word after it, each letter or digit
@@ -108,8 +94,16 @@ fn blanks(bytes: &[u8], open: &mut Open) -> impl Iterator<Item = Range<usize>> {
             // Of a run of `\`, the last escapes what follows when the run is odd,
             // and in a string inside another when the outer string doubles an escape.
             let doubled = !odd && super::escaped_when_decoded(run) && open.at(bytes, i).json[1];
-            // Before a flag's dash it's a blank in any string.
-            let flag = len == 2 && matches!(bytes[at + 1..], [b'-', ..] | [b' ', b'-', ..]);
+            // Before a flag's dash it's a blank in any string. One dash may be a value's.
+            let after = &bytes[at + 1..];
+            let dash = after.strip_prefix(b" ").unwrap_or(after);
+            let valued = || {
+                let mut words = bytes[i.saturating_sub(256)..i].rsplit(|b| b" \t\"".contains(b));
+                words
+                    .next()
+                    .is_some_and(|word| word.contains(&b'=') || word.contains(&b':'))
+            };
+            let flag = len == 2 && dash.starts_with(b"-") && (dash.starts_with(b"--") || !valued());
             let blank = |now: super::Enclosed| now.json[0] || flag && now.quoted();
             if doubled || odd && (code > 0 || blank(open.at(bytes, i))) {
                 at = last + len;
