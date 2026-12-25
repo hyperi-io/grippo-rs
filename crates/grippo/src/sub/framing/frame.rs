@@ -380,6 +380,20 @@ pub enum FramingConfigError {
     MsgpackEncoding,
 }
 
+#[cfg(feature = "framing")]
+impl StreamConfig {
+    /// Refuses a split over bytes that decoding the stream would change.
+    pub(crate) fn check(&self) -> Result<(), FramingConfigError> {
+        match self.split {
+            _ if self.encoding == StreamEncoding::Utf8 => Ok(()),
+            StreamSplit::OctetCounted => Err(FramingConfigError::OctetCountedEncoding),
+            #[cfg(feature = "format-msgpack")]
+            StreamSplit::Msgpack => Err(FramingConfigError::MsgpackEncoding),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// A [`FramingConfig`] built once and shared: it splits or joins each
 /// source's inputs into records, with a [`FrameState`] per source.
 ///
@@ -461,18 +475,8 @@ impl FramingPlan {
             return Err(FramingConfigError::ZeroLimit { key });
         }
         #[cfg(feature = "framing")]
-        if let FramingConfig::Stream(c) = &config
-            && c.split == StreamSplit::OctetCounted
-            && c.encoding != StreamEncoding::Utf8
-        {
-            return Err(FramingConfigError::OctetCountedEncoding);
-        }
-        #[cfg(all(feature = "framing", feature = "format-msgpack"))]
-        if let FramingConfig::Stream(c) = &config
-            && c.split == StreamSplit::Msgpack
-            && c.encoding != StreamEncoding::Utf8
-        {
-            return Err(FramingConfigError::MsgpackEncoding);
+        if let FramingConfig::Stream(c) = &config {
+            c.check()?;
         }
         let start = match &config {
             FramingConfig::MultiLine(MultiLineConfig {

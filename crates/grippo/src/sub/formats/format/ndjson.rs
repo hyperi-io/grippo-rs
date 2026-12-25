@@ -911,7 +911,8 @@ mod tests {
     use crate::sub::core::path::key_part;
     use crate::sub::parser::parse::{FieldValue, Fields, SinkMark};
 
-    /// What the parser takes and refuses at its edges, as docs/formats.md says.
+    /// What the parser takes and refuses at its edges, as
+    /// docs/formats-data-reference.md says.
     #[test]
     fn limits_are_as_documented() {
         let deep = |n: usize| format!("{}1{}", "{\"a\":".repeat(n), "}".repeat(n));
@@ -2497,7 +2498,7 @@ mod tests {
             }
         }
 
-        /// What docs/parse.md's table reads from a damaged record: its
+        /// What docs/parse-reference.md's table reads from a damaged record: its
         /// causes in order, applied to what the record holds and never to a
         /// walk.
         #[derive(Debug, Clone, Copy)]
@@ -2764,7 +2765,7 @@ mod tests {
         /// A fault, a cut or a value past the bound anywhere in a record
         /// decides its outcome, and a valid `host` before or after it
         /// doesn't change that. Each row is `(record, ndjson, gelf)` with the
-        /// class docs/parse.md's table gives, and a rejected read writes
+        /// class docs/parse-reference.md's table gives, and a rejected read writes
         /// nothing.
         #[test]
         fn a_valid_host_does_not_rescue_a_damaged_record() {
