@@ -192,6 +192,7 @@ file = "awscli/examples/iam/create-access-key.rst"
 line = 1
 sha256 = "c16ae952c9e0fd43"
 secrets = ["wJalrXUtnFEMI/K7MDENG/bPxRfiCYzEXAMPLEKEY", "AKIAIOSFODNN7EXAMPLE"]
+keep = ["AccessKey"]
 
 [[row]]
 promise = 1
@@ -201,6 +202,7 @@ file = "awscli/examples/iam/change-password.rst"
 line = 1
 sha256 = "11e889c8201714a6"
 secrets = ["3s0K_;xh4~8XXI", "]35d/{pB9Fo9wJ"]
+keep = ["OldPassword", "NewPassword"]
 
 [[row]]
 promise = 1
@@ -209,7 +211,8 @@ source = "aws-cli-examples"
 file = "awscli/examples/sts/get-session-token.rst"
 line = 1
 sha256 = "04dd756049a8b18c"
-secrets = ["wJalrXUtnFEMI/K7MDENG/bPxRfiCYzEXAMPLEKEY", "AQoEXAMPLEH4aoAH0gNCAPyJxz4BlCFFxWNE1OPTgk5TthT+FvwqnKwRcOIfrRh3c/LTo6UDdyJwOOvEVPvLXCrrrUtdnniCEXAMPLE/IvU1dYUg2RVAJBanLiHb4IgRmpRV3zrkuWJOgQs8IZZaIv2BXIa2R4OlgkBN9bkUDNCJiBeb/AXlzBBko7b15fjrBs2+cTQtpZ3CYWFXG8C5zqx37wnOE49mRl/+OtkIKGO7fAE"]
+secrets = ["ASIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYzEXAMPLEKEY", "AQoEXAMPLEH4aoAH0gNCAPyJxz4BlCFFxWNE1OPTgk5TthT+FvwqnKwRcOIfrRh3c/LTo6UDdyJwOOvEVPvLXCrrrUtdnniCEXAMPLE/IvU1dYUg2RVAJBanLiHb4IgRmpRV3zrkuWJOgQs8IZZaIv2BXIa2R4OlgkBN9bkUDNCJiBeb/AXlzBBko7b15fjrBs2+cTQtpZ3CYWFXG8C5zqx37wnOE49mRl/+OtkIKGO7fAE"]
+keep = ["Credentials"]
 
 [[row]]
 promise = 1
@@ -342,7 +345,7 @@ made_up = true
 swap = [
     { from = '"tdeCredentialPassword": "****"', to = '"tdeCredentialPassword": "Heron/8@rest"' },
 ]
-secrets = ["Heron/8@rest"]
+secrets = ["notasecret", "Heron/8@rest"]
 keep = ["OnenessDB", "MySQL"]
 
 [[row]]
@@ -842,8 +845,12 @@ source = "aws-cli-examples"
 file = "awscli/examples/secretsmanager/get-secret-value.rst"
 line = 1
 sha256 = "e1458da3a31f15c4"
+made_up = true
+swap = [
+    { from = '"SecretString"', to = '"Held"' },
+]
 secrets = ["EXAMPLE-PASSWORD"]
-keep = ["a1b2c3d4-5678-90ab-cdef-EXAMPLE11111", "AWSCURRENT"]
+keep = ["diegor", "a1b2c3d4-5678-90ab-cdef-EXAMPLE11111", "AWSCURRENT"]
 
 [[row]]
 promise = 2
@@ -852,8 +859,14 @@ source = "aws-cli-examples"
 file = "awscli/examples/secretsmanager/batch-get-secret-value.rst"
 line = 1
 sha256 = "ad514746af8406a8"
+made_up = true
+swap = [
+    { from = '{"SecretValues"', to = '{"Records"' },
+    { from = 'EXAMPLE11111","SecretString"', to = 'EXAMPLE11111","Held"' },
+    { from = 'EXAMPLE22222","SecretString"', to = 'EXAMPLE22222","Held"' },
+]
 secrets = ["EXAMPLE-PASSWORD"]
-keep = ["Errors"]
+keep = ["diego_ramirez", "akua_mansa", "Errors"]
 
 [[row]]
 promise = 2
@@ -972,7 +985,7 @@ promise = 3
 call = "scrub_text"
 source = "curl-docs"
 file = "docs/MANUAL.md"
-line = 48
+line = 41
 sha256 = "06d6d228248c0d3e"
 secrets = ["12345"]
 keep = ["foobar", "blablabla", "submit"]
@@ -1008,8 +1021,18 @@ source = "aws-cli-examples"
 file = "awscli/examples/secretsmanager/put-secret-value.rst"
 line = 1
 sha256 = "d16ba9354a0ebb2c"
-secrets = ["EXAMPLE-PASSWORD"]
+secrets = ["diegor", "EXAMPLE-PASSWORD"]
 keep = ["aws secretsmanager put-secret-value"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "aws-cli-examples"
+file = "awscli/examples/secretsmanager/put-secret-value.rst"
+line = 2
+sha256 = "b4f3831279e93a12"
+secrets = ["file://mycreds.json"]
+keep = ["aws secretsmanager put-secret-value", "MyTestSecret"]
 
 [[row]]
 promise = 3
@@ -1018,7 +1041,7 @@ source = "aws-cli-examples"
 file = "awscli/examples/cognito-idp/admin-initiate-auth.rst"
 line = 1
 sha256 = "8ebddaea643191e6"
-secrets = ["My@Example$Password3!"]
+secrets = ["ExampleEncodedClientIdSecretAndUsername=", "My@Example$Password3!"]
 keep = ["us-west-2_EXAMPLE", "192.0.2.1"]
 
 [[row]]
@@ -1319,7 +1342,7 @@ promise = 4
 call = "scrub_text"
 source = "curl-docs"
 file = "docs/MANUAL.md"
-line = 20
+line = 19
 sha256 = "e3fb877480dc97d7"
 secrets = ["passwd"]
 keep = ["http.server.example"]
@@ -1329,7 +1352,7 @@ promise = 4
 call = "scrub_text"
 source = "curl-docs"
 file = "docs/MANUAL.md"
-line = 101
+line = 88
 sha256 = "17d9a073a6aac1fb"
 secrets = ["passwd"]
 keep = ["ldap.example.com", "sub?mail=*"]
@@ -1339,7 +1362,7 @@ promise = 4
 call = "scrub_text"
 source = "curl-docs"
 file = "docs/TheArtOfHttpScripting.md"
-line = 9
+line = 7
 sha256 = "ade8d5d633e68b86"
 secrets = ["password"]
 keep = ["example.org"]
@@ -1349,7 +1372,7 @@ promise = 4
 call = "scrub_text"
 source = "curl-docs"
 file = "docs/TheArtOfHttpScripting.md"
-line = 9
+line = 7
 sha256 = "ade8d5d633e68b86"
 made_up = true
 swap = [
@@ -1375,7 +1398,7 @@ source = "aws-cli-examples"
 file = "awscli/examples/s3/presign.rst"
 line = 1
 sha256 = "3fd5de3d802fb215"
-secrets = ["EXAMPLE1234494d5fba3fed607f98018e1dfc62e2529ae96d844123456"]
+secrets = ["AKIAEXAMPLE123456789", "EXAMPLE1234494d5fba3fed607f98018e1dfc62e2529ae96d844123456"]
 keep = ["amzn-s3-demo-bucket", "X-Amz-Expires=3600"]
 
 [[row]]
@@ -1389,8 +1412,18 @@ made_up = true
 swap = [
     { from = "X-Amz-Signature=", to = "x-goog-signature=" },
 ]
-secrets = ["EXAMPLE1234494d5fba3fed607f98018e1dfc62e2529ae96d844123456"]
+secrets = ["AKIAEXAMPLE123456789", "EXAMPLE1234494d5fba3fed607f98018e1dfc62e2529ae96d844123456"]
 keep = ["X-Amz-Expires=604800"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "aws-cli-examples"
+file = "awscli/examples/iam/update-login-profile.rst"
+line = 1
+sha256 = "7485c79ea201583a"
+secrets = ["<password>"]
+keep = ["aws iam update-login-profile", "Bob"]
 
 [[row]]
 promise = 4
@@ -1446,7 +1479,28 @@ source = "coreruleset"
 file = "tests/regression/tests/REQUEST-921-PROTOCOL-ATTACK/921250.yaml"
 line = 52
 sha256 = "b204bbf97e7ba5af"
-secrets = ["secret"]
+secrets = ["MyVersion=1", "secret"]
+keep = ["Cookie:"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "coreruleset"
+file = "tests/regression/tests/REQUEST-921-PROTOCOL-ATTACK/921250.yaml"
+line = 36
+sha256 = "bd5304924f70014d"
+secrets = ["deadbeef", "PHPSESSID=secret", "qaz"]
+keep = ["Cookie:"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "coreruleset"
+file = "tests/regression/tests/REQUEST-921-PROTOCOL-ATTACK/921250.yaml"
+line = 18
+sha256 = "d30753f25be90a18"
+secrets = ["deadbeef", "PHPSESSID=secret", "qaz"]
+keep = ["Cookie:"]
 
 [[row]]
 promise = 4
@@ -2587,7 +2641,7 @@ promise = 4
 call = "scrub_text"
 source = "curl-docs"
 file = "docs/MANUAL.md"
-line = 78
+line = 67
 sha256 = "f1462e5dcd955c25"
 
 [[row]]
@@ -2595,7 +2649,7 @@ promise = 4
 call = "scrub_text"
 source = "curl-docs"
 file = "docs/MANUAL.md"
-line = 91
+line = 79
 sha256 = "6e737bb8771851c4"
 
 [[row]]
@@ -2603,7 +2657,7 @@ promise = 4
 call = "scrub_text"
 source = "curl-docs"
 file = "docs/TheArtOfHttpScripting.md"
-line = 27
+line = 24
 sha256 = "d710ec6edd325eef"
 
 [[row]]

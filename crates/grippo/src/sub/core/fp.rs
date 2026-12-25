@@ -12,7 +12,7 @@
 //! our reference mix, about that many aren't the thing it names. Higher is
 //! worse. It belongs to the check and was fixed when it was counted, so it
 //! isn't a confidence in one match, and your data will differ from ours.
-//! `docs/false-positives.md` has the mixes the counts use, the four ways a
+//! `docs/false-positives.md` has the mixes the counts use, the three ways a
 //! figure is found and the four things a check relies on.
 //!
 //! ```
@@ -37,7 +37,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub enum Method {
     /// Counted over a corpus whose values carry a label for what they are.
     Labelled,
-    /// Counted over a corpus by a person reviewing a sample of the finds.
+    /// Counted over a corpus by a person reviewing a sample of the finds. No
+    /// bundled figure is found this way.
     Reviewed,
     /// Worked out from the check's own arithmetic, such as a checksum's
     /// chance of passing a wrong number.
@@ -303,11 +304,7 @@ struct Table {
 }
 
 /// Each lane's table, in the order `all` gives them: one writer a file.
-const FILES: [&str; 3] = [
-    include_str!("fp/field.tsv"),
-    include_str!("fp/parser.tsv"),
-    include_str!("fp/scrub.tsv"),
-];
+const FILES: [&str; 2] = [include_str!("fp/field.tsv"), include_str!("fp/parser.tsv")];
 
 /// How many times a check's estimate has been read, so a test can show the
 /// match path reads none.
@@ -367,9 +364,9 @@ fn find(kind: &str, name: &str) -> Option<&'static Row> {
 /// The estimate of the check `name`.
 ///
 /// A name is a kind, a dot and the check: a field scanner as `field.IPV4`, a
-/// stock parser as `parser.syslog`, what `auto` picks as `auto.syslog`, or a
-/// scrub rule as `scrub.credit-card`. `None` means not estimated: a pattern or a
-/// rule of the caller's, or a parser built from settings.
+/// stock parser as `parser.syslog`, or what `auto` picks as `auto.syslog`. `None`
+/// means not estimated: a pattern of the caller's, a parser built from settings,
+/// or a scrub rule.
 #[must_use]
 pub fn of(name: &str) -> Option<FpEstimate> {
     let (kind, name) = name.split_once('.')?;

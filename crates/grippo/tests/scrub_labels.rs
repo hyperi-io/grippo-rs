@@ -17,6 +17,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::mem::discriminant;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -222,14 +223,43 @@ impl Row {
             let again = String::from_utf8_lossy(again);
             wrong.push(format!("a second scrub changed it to {again}"));
         }
-        let json = |bytes: &[u8]| serde_json::from_slice::<serde_json::Value>(bytes).is_ok();
-        if self.call == Call::ScrubJson && json(&got.before) && !json(after) {
-            wrong.push("the output is no longer JSON".to_owned());
+        let json = |bytes: &[u8]| serde_json::from_slice::<serde_json::Value>(bytes).ok();
+        if self.call == Call::ScrubJson
+            && let Some(before) = json(&got.before)
+            && !json(after).is_some_and(|after| {
+                discriminant(&before) == discriminant(&after) && kept_kind(&before, &after)
+            })
+        {
+            wrong.push("the output is no longer JSON of the same kind".to_owned());
         }
         if !wrong.is_empty() {
             wrong.push(format!("it wrote {}", String::from_utf8_lossy(after)));
         }
         wrong
+    }
+}
+
+/// Whether each value of `after` is of `before`'s kind or a mask, through
+/// each string that holds an object or a list.
+fn kept_kind(before: &serde_json::Value, after: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    let held = |text: &str| {
+        let value = serde_json::from_str::<Value>(text).ok();
+        value.filter(|v| v.is_object() || v.is_array())
+    };
+    let mask = |v: &Value| v.as_str().is_some_and(|s| s.ends_with("_REDACTED]"));
+    match (before, after) {
+        _ if mask(after) => true,
+        (Value::String(before), Value::String(after)) => {
+            held(before).is_none_or(|b| held(after).is_some_and(|a| kept_kind(&b, &a)))
+        }
+        (Value::Object(before), Value::Object(after)) => before
+            .iter()
+            .all(|(k, b)| after.get(k).is_none_or(|a| kept_kind(b, a))),
+        (Value::Array(before), Value::Array(after)) => {
+            before.len() == after.len() && before.iter().zip(after).all(|(b, a)| kept_kind(b, a))
+        }
+        _ => discriminant(before) == discriminant(after),
     }
 }
 
@@ -271,7 +301,7 @@ fn unescaped(text: &str) -> String {
 
 /// Whether any 3 characters in a row of `secret` are in `output` and not in
 /// `clean`, the input with each secret taken out. A secret with no such run
-/// leaks when `output` holds it as often as `input`.
+/// leaks when `output` holds it at all.
 fn leaks(secret: &str, input: &str, clean: &str, output: &str) -> bool {
     if !input.contains(secret) {
         return false;
@@ -284,7 +314,7 @@ fn leaks(secret: &str, input: &str, clean: &str, output: &str) -> bool {
         .filter(|run| !clean.contains(run.as_str()))
         .peekable();
     if own.peek().is_none() {
-        return output.matches(secret).count() >= input.matches(secret).count();
+        return output.contains(secret);
     }
     own.any(|run| output.contains(&run))
 }
@@ -336,7 +366,11 @@ fn check(row: &Row, s: &Scrubber) -> Vec<String> {
     let broken = row.broken(&got);
     match (row.known_gap, broken.is_empty()) {
         (true, true) => vec!["it holds now, so take known_gap and why off".to_owned()],
-        (true, false) => Vec::new(),
+        // A gap is a secret left behind. Every other failure still counts.
+        (true, false) => broken
+            .into_iter()
+            .filter(|w| !w.starts_with("lost the secret") && !w.starts_with("it wrote"))
+            .collect(),
         (false, _) => broken,
     }
 }
@@ -414,6 +448,10 @@ fn a_broken_label_fails() {
             "it holds now, so take known_gap and why off",
         ),
         ("secrets => #", "nothing to mask, and it wrote"),
+        (
+            "keep = [\"docker run\"] => known_gap = true\nwhy = \"a gap\"\nkeep = [\"my-secret-pw\"]",
+            "masked \"my-secret-pw\"",
+        ),
     ] {
         let got = check(&row(change), &s);
         assert!(got.iter().any(|g| g.starts_with(want)), "{change}: {got:?}");

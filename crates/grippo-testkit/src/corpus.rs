@@ -7,7 +7,10 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! `crates/grippo-bench/benches/instr/fixtures/manifest.toml` names every source of data the
-//! tests read. It's real-world data but `logtriage`, whose samples are made up.
+//! tests read.
+//!
+//! It's real-world data but `logtriage`, whose samples are made up, and
+//! `lab-hec` and `lab-beats`, real shippers' output over made-up logs.
 //!
 //! Committed sources sit under `crates/grippo-bench/benches/instr/fixtures/<id>/`. Local ones sit in
 //! the cache `scripts/corpus_fetch.py` fills, and are read only when present.
@@ -18,24 +21,44 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use std::time::{Duration, Instant};
 
-/// Licences a committed source may carry. The last is a source whose page
-/// names no licence but says it may be freely redistributed.
+use crate::instructions::{not_counted, user_instructions};
+
 #[cfg(test)]
-const COMMITTABLE: [&str; 11] = [
-    "MIT",
-    "curl",
-    "BSD-2-Clause",
-    "BSD-3-Clause",
-    "Apache-2.0",
-    "CC0-1.0",
-    "CC-BY-3.0",
-    "CC-BY-4.0",
-    "Unicode-3.0",
-    "blessing",
-    "LicenseRef-freely-redistributed",
+const BSD: &str = "Redistribution and use in source and binary";
+
+/// Each licence a committed source may carry, with words its text holds. The
+/// last is a source whose page names no licence but says it may be freely
+/// redistributed.
+#[cfg(test)]
+const COMMITTABLE: [(&str, &str); 11] = [
+    ("MIT", "Permission is hereby granted, free of charge"),
+    ("curl", "Permission to use, copy, modify, and distribute"),
+    ("BSD-2-Clause", BSD),
+    ("BSD-3-Clause", BSD),
+    ("Apache-2.0", "Apache License"),
+    ("CC0-1.0", "publicdomain/zero/1.0"),
+    ("CC-BY-3.0", "Attribution 3.0"),
+    ("CC-BY-4.0", "Attribution 4.0 International"),
+    ("Unicode-3.0", "UNICODE LICENSE V3"),
+    ("blessing", "blessing"),
+    ("LicenseRef-freely-redistributed", "freely redistributed"),
 ];
+
+/// Licences a quoted fixture row may carry and a corpus source may not.
+#[cfg(test)]
+const QUOTABLE: [(&str, &str); 1] = [("Unlicense", "released into the public domain")];
+
+/// Whether `file` is `licence`'s text: named for it, and holding its words.
+#[cfg(test)]
+fn holds_licence(root: &Path, file: &str, licence: &str) -> bool {
+    let named = file == "LICENSE"
+        || (file.starts_with("LICENSES/") && file.ends_with(&format!("-{licence}.txt")));
+    let words = COMMITTABLE.iter().chain(&QUOTABLE);
+    let text = std::fs::read_to_string(root.join(file)).unwrap_or_default();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    named && { words }.any(|&(id, words)| id == licence && text.contains(words))
+}
 
 /// Most bytes one committed source, and all of them, may hold, a gzipped
 /// file counted at its packed size.
@@ -49,23 +72,19 @@ const TOTAL_CAP: u64 = 5 * 1024 * 1024;
 const UNPACKED_CAP: u64 = 256 * 1024 * 1024;
 
 /// The cost check: an input of at least `SCALE_MIN_COPIES` copies of a record
-/// and `SCALE_BYTES` long, and one `SCALE_FACTOR` times longer, each timed
-/// `SCALE_REPS` times, may differ in cost by at most `SCALE_BOUND`. Linear
-/// work differs by `SCALE_FACTOR` (32), work that rereads the input from each
-/// position by its square (1024). The short input holds several copies
-/// because one copy of a record and two of it can take different paths in a
-/// reader. Below `SCALE_FLOOR` a run is too quick for the clock to tell apart.
-/// A seed over `SCALE_SEED_CAP` bytes isn't grown, because 32 times its copies
-/// would run for minutes. A long run over `SCALE_SLOW_RUN` is timed
-/// `SCALE_SLOW_REPS` times, since a stall is small beside it.
+/// and `SCALE_BYTES` long, and one `SCALE_FACTOR` times longer, may differ in
+/// instructions by at most `SCALE_BOUND`. Linear work differs by
+/// `SCALE_FACTOR` (32), work that rereads the input from each position by its
+/// square (1024). The short input holds several copies because one copy of a
+/// record and two of it can take different paths in a reader. A seed over
+/// `SCALE_SEED_CAP` bytes isn't grown, because 32 times its copies would run
+/// for minutes.
 const SCALE_MIN_COPIES: usize = 4;
 const SCALE_BYTES: usize = 1_000;
 const SCALE_FACTOR: usize = 32;
-const SCALE_BOUND: u32 = 256;
-const SCALE_REPS: usize = 5;
-const SCALE_SLOW_REPS: usize = 2;
-const SCALE_SLOW_RUN: Duration = Duration::from_millis(250);
-const SCALE_FLOOR: Duration = Duration::from_micros(1);
+const SCALE_BOUND: u64 = 256;
+/// A short run of fewer instructions is counted as this many.
+const SCALE_FLOOR: u64 = 4_000;
 /// The longest seed a cost check grows.
 pub const SCALE_SEED_CAP: usize = 4 * 1024;
 /// The work check's limit: linear work differs by `SCALE_FACTOR`, a reread of
@@ -570,13 +589,11 @@ impl Tally {
         self.scales(what, &seed, join, run);
     }
 
-    /// Records a problem when `run` costs more than `SCALE_BOUND` times as
-    /// much on an input `SCALE_FACTOR` times longer, built from copies of
-    /// `seed`. A run that reread the input from each position would cost
-    /// `SCALE_FACTOR` squared. Short and long runs alternate and each keeps
-    /// its fastest of `SCALE_REPS`, so a stall on a shared host slows
-    /// neither. An input `run` stops reading early costs the same at either
-    /// length and passes.
+    /// Records a problem when `run` retires `SCALE_BOUND` times the
+    /// instructions on an input `SCALE_FACTOR` times longer, built from copies
+    /// of `seed`. A run that reread the input from each position would retire
+    /// `SCALE_FACTOR` squared. An input `run` stops reading early costs the
+    /// same at either length and passes. Without a counter only a panic fails.
     pub fn scales(&mut self, what: &str, seed: &[u8], join: Join<'_>, run: impl FnMut(&[u8])) {
         self.scales_built(what, seed, |seed, copies| join.repeat(seed, copies), run);
     }
@@ -598,48 +615,36 @@ impl Tally {
             .div_ceil(seed.len())
             .max(SCALE_MIN_COPIES);
         let (short, long) = (build(seed, copies), build(seed, copies * SCALE_FACTOR));
-        let mut time = |input: &[u8]| {
-            let start = Instant::now();
-            let out = catch_unwind(AssertUnwindSafe(|| run(input)));
-            (start.elapsed(), out.is_ok())
-        };
-        let (_, ok_short) = time(&short);
-        let (warm_long, ok_long) = time(&long);
-        if !(ok_short && ok_long) {
+        // The first runs fill what later ones reuse, and catch a panic where nothing counts.
+        if catch_unwind(AssertUnwindSafe(|| {
+            run(&short);
+            run(&long);
+        }))
+        .is_err()
+        {
             self.flag(format!(
                 "{what}: panicked on {copies} copies of a real record"
             ));
             return;
         }
-        let reps = if warm_long > SCALE_SLOW_RUN {
-            SCALE_SLOW_REPS
-        } else {
-            SCALE_REPS
-        };
-        let (mut fast, mut slow) = (Duration::MAX, Duration::MAX);
-        for _ in 0..reps {
-            let ((short_took, ok_short), (long_took, ok_long)) = (time(&short), time(&long));
-            if !(ok_short && ok_long) {
-                self.flag(format!(
-                    "{what}: panicked on a timed run of {copies} copies of a real record"
-                ));
-                return;
+        let mut count = |input: &[u8]| user_instructions(|| run(input));
+        match (count(&short), count(&long)) {
+            (Ok(few), Ok(many)) => {
+                if many >= few.max(SCALE_FLOOR) * SCALE_BOUND {
+                    self.flag(format!(
+                        "{what}: {SCALE_FACTOR}x the input ({} bytes) took {many} instructions against {few}",
+                        long.len()
+                    ));
+                }
             }
-            fast = fast.min(short_took);
-            slow = slow.min(long_took);
-        }
-        if slow >= fast.max(SCALE_FLOOR) * SCALE_BOUND {
-            self.flag(format!(
-                "{what}: {SCALE_FACTOR}x the input ({} bytes) took {slow:?} against {fast:?}",
-                long.len()
-            ));
+            (Err(why), _) | (_, Err(why)) => not_counted(what, &why),
         }
     }
 
-    /// [`Self::scales`] counted in work units instead of time. `run` returns
+    /// [`Self::scales`] counted in the reader's own work units. `run` returns
     /// what it concluded and the units it spent, and the long input must reach
     /// the same conclusion on less than `SCALE_WORK_BOUND` times the units.
-    /// A unit count is exact, so a stalled host can't fail it.
+    /// A unit count needs no counter, so it runs on every host.
     pub fn scales_work<O: PartialEq + std::fmt::Debug>(
         &mut self,
         what: &str,
@@ -844,7 +849,7 @@ fn committed_sources_carry_a_licence_we_may_ship() {
             continue;
         }
         assert!(
-            COMMITTABLE.contains(&s.licence.as_str()),
+            COMMITTABLE.iter().any(|(id, _)| *id == s.licence),
             "{} is committed under {}, which only a local source may carry",
             s.id,
             s.licence
@@ -855,9 +860,10 @@ fn committed_sources_carry_a_licence_we_may_ship() {
             .unwrap_or_else(|| panic!("{} names no licence_file", s.id));
         // Data we generate ourselves ships under the repo's own LICENSE.
         assert!(
-            (file.starts_with("LICENSES/") || file == "LICENSE") && root.join(file).is_file(),
-            "{}: no licence text at {file}",
-            s.id
+            holds_licence(&root, file, &s.licence),
+            "{}: {file} isn't the {} text",
+            s.id,
+            s.licence
         );
     }
 }
@@ -979,10 +985,7 @@ fn every_fixture_row_quoting_a_repository_has_its_licence_text() {
                     .map(|&(_, file)| file)
                     .or_else(|| manifest.get(&repo).copied())
                     .or_else(|| (licence == "Apache-2.0").then_some("LICENSE"));
-                let fits = file.is_some_and(|file| {
-                    root.join(file).is_file()
-                        && (file == "LICENSE" || file.ends_with(&format!("-{licence}.txt")))
-                });
+                let fits = file.is_some_and(|file| holds_licence(&root, file, licence));
                 if fits {
                     used.insert(repo);
                 } else {
@@ -1067,7 +1070,7 @@ fn committed_data_stays_under_its_caps_and_matches_the_manifest() {
             let path = entry.expect("corpus entry").path();
             if path.is_dir() {
                 walk.push(path);
-            } else if path.parent() != Some(root().as_path()) && !named.contains(&path) {
+            } else if path != root().join("manifest.toml") && !named.contains(&path) {
                 stray.push(path);
             }
         }
@@ -1086,7 +1089,31 @@ fn every_record_loop_reads_a_committed_source() {
             tags.extend(f.tags.iter().map(String::as_str));
         }
     }
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut dirs = vec![workspace.join("crates"), workspace.join("grippo-py")];
+    let mut code = String::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() && !path.ends_with("fixtures") && !path.ends_with("target") {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|x| x == "rs" || x == "py") {
+                code.push_str(&std::fs::read_to_string(&path).unwrap());
+            }
+        }
+    }
+    // These say what a file holds beside the tags that are read.
+    let described = [
+        "evtx-text",
+        "evtx-xml",
+        "meraki",
+        "query-strings",
+        "windows-time",
+    ];
     for tag in tags {
         assert!(for_each_record(tag, |_| {}) > 0, "{tag} has no records");
+        // Any other tag nothing names is a misspelling, or a file no test reads.
+        let named = code.contains(&format!("\"{tag}\"")) || described.contains(&tag);
+        assert!(named, "no code names the tag {tag}");
     }
 }

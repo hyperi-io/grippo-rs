@@ -33,16 +33,28 @@ use grippo_testkit::instructions::user_instructions;
 use proptest::prelude::*;
 use semver::Version;
 
-/// Each text the two published suites test, with and without its `v`.
+/// Each text the two published suites test, with and without its `v`, once.
 fn published() -> Vec<String> {
     let mut texts = Vec::new();
     corpus::for_each_record("versions", |r| {
         let line = String::from_utf8_lossy(r.bytes);
-        let quoted = line.split('"').skip(1).step_by(2);
-        let both = quoted.flat_map(|text| [text, text.trim_start_matches('v')]);
-        texts.extend(both.map(str::to_owned));
+        for quoted in line.split('"').skip(1).step_by(2) {
+            // The one escape the suites write.
+            let text = quoted.replace("\\0", "\0");
+            texts.push(text.trim_start_matches('v').to_owned());
+            texts.push(text);
+        }
     });
+    texts.sort_unstable();
+    texts.dedup();
     texts
+}
+
+/// Whether the crate reads `text` and each of its numbers is one the field
+/// takes: a number past 19 digits is the one text only the crate takes.
+fn read_by_both(text: &str) -> bool {
+    let long = text.split(['.', '-', '+']).take(3).any(|n| n.len() > 19);
+    Version::parse(text).is_ok() && !long
 }
 
 /// The committed log lines that hold three numbers with dots between them.
@@ -78,13 +90,15 @@ fn a_published_version_is_taken_where_the_crate_reads_it() {
     let texts = published();
     let mut read = 0;
     for text in &texts {
-        // A number past 19 digits is the one text only the crate takes.
-        let long = text.split(['.', '-', '+']).take(3).any(|n| n.len() > 19);
-        let want = Version::parse(text).is_ok() && !long;
+        let want = read_by_both(text);
         assert_eq!(takes(text), want, "{text:?}");
         read += usize::from(want);
     }
-    assert!(read > 60, "{read} versions of {} texts", texts.len());
+    assert!(read > 30, "{read} versions of {} texts", texts.len());
+    // One text only each suite holds, so neither goes unread.
+    for held in ["8\0", "v1-alpha.beta.gamma"] {
+        assert!(texts.iter().any(|t| t == held), "{held:?} isn't read");
+    }
 }
 
 #[test]
@@ -444,7 +458,7 @@ proptest! {
         version in "[0-2][.][0-2][.][0-2](-[0-9a-b]{1,3}([.][0-9ab-]{1,3}){0,2})?([+]a)?",
     ) {
         for text in [&text, &version] {
-            prop_assert_eq!(takes(text), Version::parse(text).is_ok(), "{:?}", text);
+            prop_assert_eq!(takes(text), read_by_both(text), "{:?}", text);
         }
         let line = format!("{text}{version}{text}");
         if let Some(version) = found(&line) {
