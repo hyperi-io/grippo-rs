@@ -363,7 +363,7 @@ A field name splits into words on separators and case changes. It's a credential
 A Luhn-valid number, one whose last digit is the Luhn check digit of the rest, counts as a card in one of two cases.
 
 - It's grouped as cards are printed (4-4-4-4, 4-6-5 or 4-6-4).
-- A card word sits as a whole word or its plural in the 30 characters before it: `card`, `cc`, `visa`, `ccnum` or `cardno`. A card word in Chinese, Japanese, Korean or Russian counts anywhere in them or in a key.
+- A card word sits as a whole word or its plural in the 30 characters before it: `card`, `creditcard`, `cc`, `pan`, `visa`, `mastercard`, `amex`, `ccnum`, `ccno`, `cardno` or `cardnum`. A card word in Chinese, Japanese, Korean or Russian counts anywhere in them or in a key.
 
 An IBAN needs mod 97 and its country's format. The national check some countries add, such as France's RIB key, isn't run. A phone number starts with `+` or the full-width plus U+FF0B, is parsed with no default region, and is kept when libphonenumber calls it valid.
 

@@ -322,7 +322,7 @@ Formats:
 - `base64` padding out of place points at the first `=` and names the fault there. `AA==A` was offset 4, `a symbol after the padding`, and is offset 2, `padding before the end`.
 - W3C logs under a `#Software:` line naming IIS or the Windows HTTP Server API keep a quote in a value. 0.5.10 dropped the pair round it, and refused a record where two values together looked like one quoted one.
 - `headers` takes `Content-Length: unknown`, and `M-SEARCH` is read as a method.
-- `uri::java::parts` reads an input as JDK 25 does, [as below](#java-uri-parts). A host zone holding a `-`, as in `[fe80::1%25eth-0]`, gives the `Url` reading.
+- `uri::java::parts` reads an input as JDK 25 does, [as below](#java-uri-parts). A host zone holding a `-`, as in `[fe80::1%25eth-0]`, gives the `Url` reading under a scheme Java has a handler for, such as `http`, and `None` under any other.
 - `html::strip_html` ends a `script` or `style` element at its end tag's first `>` outside a quoted value: `<script>x</script a=">">after` gives `"\nafter"`, where it gave `"\n\">after"`, and `<script>x</script a=">visible"` gives `""`, where it gave `"\nvisible\""`.
 - Between words, `windows::powershell` skips a backtick before a blank, a line break or the end of the text, as PowerShell's own tokenizer does. One that ends the last word stays.
 
@@ -330,14 +330,15 @@ Formats:
 
 | Input to `uri::java::parts` | 0.5.10 | 0.5.11 |
 | --- | --- | --- |
-| `mongodb://app:s3cret@db-a:27017,db-b:27018/x`, `http://u:p@my_host/a`, `bob:x@db_host:5432` | `user_info` given | no `user_info`, so no `username()` or `password()` |
-| `a@b@h:80` | a host and `user_info` | neither |
+| `mongodb://app:s3cret@db-a:27017,db-b:27018/x`, `http://u:p@my_host/a`, `http://bob:x@db_host:5432` | `user_info` given | no `user_info`, so no `username()` or `password()` |
+| `http://a@b@h:80/a` | a host and `user_info` | neither |
 | `mailto:u[1]@example.com` | `Url` with a path | `Opaque`, no path |
 | `urn:[x]` | `None` | `Opaque` |
 | `http://[::1%eth0]/%41` | `Url`, decoded path `/%41` | `Uri`, decoded path `/A` |
 | `http://h:+80/a b`, `http://h:-1/a b`, `http://h:-0/a b` | `None` | `Url`, port 80, none and 0 |
 | `http://h:80:90/a b`, `http://h::80/a b`, `http://h:80:/a b`, `http://::1/a b` | `Url` | `None` |
-| `foo:`, `//`, `foo://` | `Uri` | `None` |
+| `foo:`, `foo:#f`, `//`, `foo://` | `Uri` | `None` |
+| `http:`, `https://`, `https:#f` | `Uri` | `Url` |
 
 XML, JSON and records:
 

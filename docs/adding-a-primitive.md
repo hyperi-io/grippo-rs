@@ -8,7 +8,7 @@ Every step works by hand. The folded `Agent` parts are for a coding agent.
 
 Run it as a plug-in in your own project, on your own data, until you trust it. [Your own fields](grok-reference.md#your-own-fields) and [your own functions](cel-fallback.md#your-own-functions) show how. That is the trial period, so grippo has no preview stage: a part that goes in is stable from its first release.
 
-Check it from one of your own tests. [`check::field`](grok-reference.md#check-your-own-field) holds a field to its regex, on your lines and worse ones it makes from them. `check::function` holds a CEL function to its examples. Both sit behind the `check` feature. From Python, [`grippo.check`](python.md) checks a grok definition, and a field's scan is written in Rust only.
+Check it from one of your own tests. [`check::field`](grok-reference.md#check-your-own-field) holds a field to its regex, on your lines and worse ones it makes from them. `check::function` holds a CEL function to its examples. Both sit behind the `check` feature, and `check::function` needs `expr-cel` too. From Python, [`grippo.check`](python.md) checks a grok definition, and a field's scan is written in Rust only.
 
 Then open an issue with three lines: the job, who needs it, and who will look after it. Wait for a yes before you do the rest.
 
@@ -16,7 +16,7 @@ A grok definition or a list of rules moves into grippo as it is. A Rust `Field` 
 
 <details><summary>Agent</summary>
 
-- DO: `cargo add --dev grippo --features check`, then call `check::field(&PART, &lines).require()` or `check::function("part", part, &examples).require()` from a `#[test]`. Give it one real line for each form the part reads.
+- DO: `cargo add --dev grippo --features check` (`check,expr-cel` for a function), then call `check::field(&PART, &lines).require()` or `check::function("part", part, &examples).require()` from a `#[test]`. Give it one real line for each form the part reads.
 - DO: search before you write. `grippo::field::FIELDS` lists the fields, `Library::default().names()` the grok names, and [scores.tsv](data/scores.tsv) every job.
 - TRAP: a plug-in only its own tests call -> show the project that uses it, or say there is none
 - CHECK: the test passes, and `Grok::custom_parts()` or `Program::custom_parts()` names the part
