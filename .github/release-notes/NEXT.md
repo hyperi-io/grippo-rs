@@ -2,7 +2,7 @@
 >
 > Albert Einstein, "On the Method of Theoretical Physics", Herbert Spencer Lecture, Oxford, 10 June 1933
 
-Each job in grippo now has one reader. This release removes the copies and mends the wrong answers that turned up on the way.
+This release removes copied code, most of it in scrub, and mends the wrong answers that turned up on the way.
 
 ### Simpler
 

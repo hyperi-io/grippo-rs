@@ -188,11 +188,15 @@ The build is the [tuned build](build-optimisation.md) (release profile, fat LTO,
 
 Between two builds of grippo we compare instructions, because a count repeats from run to run where elapsed time moves with the CPU. See [the job-by-job table](benchmarks.md#against-what-youd-otherwise-use-job-by-job) for elapsed times, other builds, the revision and date of the run, the history of each result and the commands to rerun them.
 
+## When to count cycles
+
 An instruction count misses a load that waits on a store. A record written in 8-byte parts and read back by one 32-byte copy waits about 13 cycles. A parser does this in three ways. It builds a field and then pushes a copy onto the list. It passes a one-byte error beside its value through `?`. Or it copies short input and reads it back wider. The fixes are to make room and write each field in place, keep the error apart from the value and load short input where it lies.
 
 So count cycles too when a change alters how records or fields are handed over: `scripts/bench_optimised.py instr_csv --instructions --side --base REV --pin 0 --features format-csv`. It prints cycles and branch misses an iteration for each build, and on an Intel core the held loads (`ld_blocks.store_forward`) with the most they can cost. The event also counts some loads that didn't wait, so the cycles decide. Run it on an idle host.
 
 A bench that loops over a small corpus lets the CPU learn its branches. A change that cost 6% more cycles on one looped 320-line NDJSON chunk was level over 419,840 records read once, so settle a small loss on records that don't repeat.
+
+## The harness
 
 The W benches run on [bench-harness](https://github.com/hyperi-io/bench-harness-rs), our public bench harness for Rust on Gungraun. It grew out of Derek's own benches over the years into a generic harness any Rust project can use. A run fails unless every iteration did its work and setup stayed out of the count. Each row records how noisy the CPU was.
 

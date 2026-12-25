@@ -61,6 +61,8 @@ With `record: auto` the records are the elements named by the most frequent repe
 
 No two keys of an object are the same. The metadata key, `_xml` by default, keeps its name, then an attribute does, then an element, then the text. Any other key of that name gets `_` before it, as many as it takes to match no other key. So `<_xml>` is `__xml`, or `___xml` beside a real `__xml`, and under `text_key: value` the text beside a `<value>` element is `_value`. Under `namespaces: expand` two prefixes of one namespace can give two attributes one key, which is then a list of their values, as a repeated element's is.
 
+## SOAP envelopes
+
 A SOAP 1.1 or 1.2 envelope is unwrapped:
 
 - Records come from inside `Body`.
