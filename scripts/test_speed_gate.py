@@ -167,17 +167,29 @@ def test_a_bench_or_an_arm_the_baseline_tree_lacked_needs_no_baseline(
     assert held(run(), tmp_path / "arm", before_the_arm) == []
 
 
-def test_a_row_the_earlier_library_cannot_run_on_the_same_inputs_has_no_baseline(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("why", "change", "excused"),
+    [
+        ("error[E0432]: unresolved import `heck`", {}, True),
+        ("error: the package 'grippo' does not contain this feature: ua", {}, True),
+        ("thread 'main' panicked at x.rs: answers differ", {}, True),
+        ("error: linking with `cc` failed: exit status: 1", {}, False),
+        ("perf scaled a count", {}, False),
+        ("error[E0432]: unresolved import `heck`", {"given": False}, False),
+        ("error[E0432]: unresolved import `heck`", {"inputs": "j"}, False),
+    ],
+    ids=["call", "feature", "answer", "linker", "perf", "a step", "other inputs"],
+)
+def test_only_a_row_the_earlier_library_cannot_run_needs_no_baseline(
+    tmp_path: Path, why: str, change: dict[str, object], excused: bool
 ) -> None:
-    meta = META | {"inputs": "i"}
-    now = run(meta=meta)
-    unbuilt = run(rows={}, why={"instr_demo": "E0432"}, meta=meta)
-    moved = run(reading(warm=None, why="the answers moved"), meta=meta)
+    meta = META | {"inputs": "i", "given": True} | change
+    now = run(meta=META | {"inputs": "i", "given": False})
+    unbuilt = run(rows={}, why={"instr_demo": why}, meta=meta)
+    uncounted = run(reading(warm=None, why=why), meta=meta)
 
-    assert held(now, tmp_path / "bench", unbuilt) == []
-    assert held(now, tmp_path / "arm", moved) == []
-    assert held(run(meta=META | {"inputs": "j"}), tmp_path / "other", unbuilt)
+    assert (held(now, tmp_path / "bench", unbuilt) == []) is excused
+    assert (held(now, tmp_path / "arm", uncounted) == []) is excused
 
 
 def test_a_library_is_counted_on_the_bench_code_and_corpus_of_another_tree(
@@ -369,6 +381,52 @@ def test_a_take_that_lost_a_part_fails(
 
     assert sg.main(["take", ".", str(tmp_path / "s1"), "--only", "app"]) == 1
     assert "no rows: app: did not run: gone" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("why", "status"),
+    [("panicked at x.rs: answers differ", 0), ("perf scaled a count", 1)],
+)
+def test_a_take_on_given_inputs_fails_on_what_the_library_does_not_explain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, why: str, status: int
+) -> None:
+    def take(spec: str, folder: Path, *rest: object) -> None:
+        kept_run(folder)
+        (folder / "meta.json").write_text(json.dumps(PARALLEL), encoding="utf-8")
+        part = sg.Part(folder / "before/instr_csv.json")
+        part.keep("lost", "instr_csv/lost", reading(warm=None, why=why))
+        for row in listed:
+            part.keep(row.arm, f"{row.bench}/{row.arm}", reading())
+        part.save()
+
+    whole = br.read_list(br.ROOT / br.LIST)
+    listed = [r for r in whole if r.suite == "table" and r.bench == "instr_csv"]
+    monkeypatch.setattr(sg, "take", take)
+    monkeypatch.setattr(sg.br, "check", lambda *rest: [])
+    argv = ["take", "v1", str(tmp_path / "v1"), "--inputs", ".", "--only", "instr_csv"]
+
+    assert sg.main(argv) == status
+
+
+def test_a_run_saved_before_it_named_its_inputs_tree_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = kept_run(tmp_path / "v1", "instr_demo")
+    unbuilt_tree(monkeypatch, tmp_path, {}, lambda *rest: None)
+    monkeypatch.setattr(sg, "give_inputs", lambda src, tree: None)
+    meta = folder / "meta.json"
+    sg.take("v1", folder, {"instr_demo"}, [], inputs=tmp_path)
+    whole = json.loads(meta.read_text(encoding="utf-8"))
+    assert whole["given"] is True
+    del whole["given"]
+    meta.write_text(json.dumps(whole), encoding="utf-8")
+
+    sg.take("v1", folder, {"instr_demo"}, [], inputs=tmp_path)
+
+    assert json.loads(meta.read_text(encoding="utf-8")) == whole | {"given": True}
+    monkeypatch.setattr(st, "corpora", lambda src: {"corpus": "other"})
+    with pytest.raises(SystemExit, match="another tree or host"):
+        sg.take("v1", folder, {"instr_demo"}, [], inputs=tmp_path)
 
 
 def counted_again(

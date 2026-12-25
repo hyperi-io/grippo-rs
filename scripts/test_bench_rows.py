@@ -92,6 +92,14 @@ def test_an_input_that_moved_names_the_rows_it_feeds(tree: Path) -> None:
     assert "demo-data.txt" in problem
 
 
+def test_a_directory_a_bench_reads_as_it_runs_is_an_input(tree: Path) -> None:
+    source = tree / br.EXAMPLES / "instr_demo.rs"
+    path = 'concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/scrub/")'
+    source.write_text(f"{SOURCE}const DIR: &str = {path};\n", encoding="utf-8")
+
+    assert "tests/fixtures/scrub" in br.bench_inputs(tree, "instr_demo")
+
+
 def test_moved_features_are_named(tree: Path) -> None:
     listed = br.table_rows(tree, ARMS)
     manifest = tree / "crates/grippo/Cargo.toml"

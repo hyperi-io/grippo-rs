@@ -230,7 +230,15 @@ def matched(row: Row) -> str:
     """Return how many records grippo finds something in, empty for a row of whole files."""
     if row.count != len(row.items):
         return ""
-    return str(sum(bool(row.norm_grippo(row.grippo(item))) for item in row.items))
+
+    def found(item: Any) -> bool:
+        answer = row.norm_grippo(row.grippo(item))
+        # These two hand back the text whether or not they changed it.
+        if row.job == "Scrub":
+            return bool(answer[1])
+        return answer != item if row.job == "Regex sub" else bool(answer)
+
+    return str(sum(map(found, row.items)))
 
 
 class PerfEvent(ctypes.Structure):

@@ -643,8 +643,13 @@ def take(
         record["cpu_time"] = True
     run.mkdir(parents=True, exist_ok=True)
     meta = run / "meta.json"
-    if meta.exists() and json.loads(meta.read_text(encoding="utf-8")) != record:
-        sys.exit(f"{run} holds another tree or host: name a new run directory")
+    # It moves no count, so a run saved without it goes on.
+    given = {"given": inputs is not None}
+    if meta.exists():
+        saved = json.loads(meta.read_text(encoding="utf-8"))
+        if saved | given != record | given:
+            sys.exit(f"{run} holds another tree or host: name a new run directory")
+    record |= given
     meta.write_text(json.dumps(record), encoding="utf-8", newline="\n")
     bins = run / "bin/before"
     bins.mkdir(parents=True, exist_ok=True)
@@ -702,11 +707,10 @@ def take(
 def unheld(now: Run, base: Run, label: str, parts: set[str]) -> list[str]:
     """Return the rows of `now` that `base` should hold a figure for and doesn't.
 
-    A bench the base's tree didn't have, an arm added to one it did, and a row its
-    library can't run on this run's inputs have none.
+    A bench the base's tree didn't have and an arm added to one it did have none. Nor
+    has a row that a library taken on this run's inputs can't run.
     """
-    given = base.meta.get("inputs")
-    unrun = given is not None and given == now.meta.get("inputs")
+    given = base.meta.get("given") and base.meta["inputs"] == now.meta.get("inputs")
     benches = {st.source_of(row) for row in base.rows}
     found = []
     for name in sorted(parts & {st.source_of(row) for row in now.rows}):
@@ -716,9 +720,8 @@ def unheld(now: Run, base: Run, label: str, parts: set[str]) -> list[str]:
         if source.as_posix() not in base.meta.get("files", (source.as_posix(),)):
             continue
         if why := base.why.get(name):
-            if unrun:
-                continue
-            found.append(f"no baseline: {name} in the {label} run: {why}")
+            if not (given and st.UNRUN.search(why)):
+                found.append(f"no baseline: {name} in the {label} run: {why}")
         elif name not in benches:
             found.append(f"no baseline: the {label} run didn't count {name}")
     for row, got in sorted(now.rows.items()):
@@ -726,7 +729,7 @@ def unheld(now: Run, base: Run, label: str, parts: set[str]) -> list[str]:
         if was is None or got.warm is None or st.source_of(row) not in parts:
             continue
         if was.warm is None:
-            if not unrun:
+            if not (given and st.UNRUN.search(was.why)):
                 found.append(f"no baseline: {row} in the {label} run: {was.why}")
         elif was.n != got.n:
             count = f"{got.n} iterations and {was.n} in the {label} run"
@@ -1086,11 +1089,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     take(args.spec, args.run, parts, *given)
     run = load(args.run)
     problems = broken(run, {}, listed, br.ROOT, parts, {})
+    if args.inputs:
+        unrun = [p for p in problems if st.UNRUN.search(p)]
+        problems = [p for p in problems if p not in unrun]
+        print(*unrun[:SHOWN], sep="\n")
+        print(f"{len(unrun)} rows or parts this library can't run have no baseline")
+    if not run.rows:
+        problems.append("no figure: not one row was counted")
     for problem in problems[:SHOWN]:
         print(problem)
-    if args.inputs and run.rows:
-        print(f"{len(problems)} problems, whose rows have no baseline in this run")
-        return 0
     if problems:
         print(f"take failed: {len(problems)} problems")
     return int(bool(problems))

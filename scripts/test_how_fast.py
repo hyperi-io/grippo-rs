@@ -367,6 +367,20 @@ def test_a_target_that_cannot_list_its_arms_fails_the_run(
     assert f"failed: {target} list exited 101" in capsys.readouterr().out
 
 
+def test_a_run_of_chosen_arms_needs_those_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    found = [row for row in every_row() if row.pair in how_fast.CSV.pairs]
+    monkeypatch.setattr(how_fast, "GROUPS", (how_fast.CSV,))
+    monkeypatch.setattr(how_fast, "run_group", lambda *rest: found)
+    built = {how_fast.CSV.target: Path("demo")}
+
+    ran(monkeypatch, built, "--arms", "^grippo-stream")
+    found.clear()
+    with pytest.raises(SystemExit, match="no arm matches"):
+        ran(monkeypatch, built, "--arms", "^gripo")
+
+
 def test_a_target_nobody_has_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(SystemExit) as stopped:
         ran(monkeypatch, {}, "--only", "instr_csv,instr_cvs")

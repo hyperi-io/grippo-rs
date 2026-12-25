@@ -83,6 +83,8 @@ HOW_FAST_FIGURES = (
     "alt_ns",
     "time_ratio",
 )
+# A directory of the tree a bench source reads as it runs.
+READ = re.compile(r'env!\("CARGO_MANIFEST_DIR"\),\s*"/\.\./\.\./([^"]+?)/?"')
 # A module or a data file a bench source pulls in, relative to that source.
 PULLED = re.compile(r'#\[path = "([^"]+)"\]|include_(?:str|bytes)!\(\s*"([^"]+)"')
 
@@ -211,6 +213,7 @@ def pulled_in(root: Path, sources: Iterable[Path]) -> tuple[str, ...]:
             continue
         text = path.read_text(encoding="utf-8")
         corpus = corpus or "grippo_testkit" in text or "corpus::" in text
+        found.update(READ.findall(text))
         todo += [path.parent / (mod or data) for mod, data in PULLED.findall(text)]
     if corpus:
         found.add(st.CORPUS.as_posix())

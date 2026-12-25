@@ -9,8 +9,8 @@
 
 """Write the release page from two runs of speed_gate.py.
 
-    speed_gate.py take v0.5.10 ~/gate/v0.5.10
-    speed_gate.py take v0.5.11 ~/gate/v0.5.11 --sizes-from ~/gate/v0.5.10
+    speed_gate.py take v0.5.10 ~/gate/v0.5.10 --inputs .
+    speed_gate.py take . ~/gate/v0.5.11 --sizes-from ~/gate/v0.5.10
     success_table.py ~/gate/v0.5.10 ~/gate/v0.5.11
 
 A run's directory names its release. Every row goes to `docs/data/release-speed.tsv`
@@ -177,6 +177,11 @@ class Reading:
     ghz: float | None = None
     allocs: float | None = None
     alloc_bytes: float | None = None
+
+
+# What a library says of a bench it can't run: it lacks a call or a feature the bench
+# uses, or answers another way. Any other failure is the host's or the run's.
+UNRUN = re.compile(r"error\[E\d+\]|does not contain this feature|panicked at")
 
 
 def reason(text: str) -> str:
@@ -831,7 +836,7 @@ def unfit(taken: Taken, listed: Collection[str], earlier: bool) -> str:
     panic, which leaves no figure. Any other lost figure is the run's own fault.
     """
     for part, why in taken.why.items():
-        if not earlier or part == "app":
+        if not earlier or part == "app" or not UNRUN.search(why):
             return f"has no rows for {part}: {why}"
     for part, source in taken.inherited.items():
         return f"holds {part} as {source} counted it: take a full step"
@@ -841,7 +846,7 @@ def unfit(taken: Taken, listed: Collection[str], earlier: bool) -> str:
     if missing := sorted(set(listed) - taken.parts.keys()):
         return f"didn't count {', '.join(missing)}"
     for row, got in taken.rows.items():
-        if got.warm is None and not (earlier and "panicked at" in got.why):
+        if got.warm is None and not (earlier and UNRUN.search(got.why)):
             return f"has no figure for {row}: {got.why}"
     return ""
 

@@ -1567,16 +1567,6 @@ README_LINES = (
         ),
     ),
     (
-        "Regex and word lists",
-        (
-            (
-                "regex",
-                (("Match a regex", "the regex crate"), (WORDS, "a regex alternation")),
-            ),
-            ("aho-corasick", ((WORDS, "aho-corasick"),)),
-        ),
-    ),
-    (
         "Timestamps",
         (("jiff", ((TIME_JOB, "jiff"),)), ("chrono", ((TIME_JOB, "chrono"),))),
     ),
@@ -1982,8 +1972,10 @@ def main() -> None:
     lost = [
         f"{row.pair.name}: {row.equality} {row.note}" for row in rows if not row.counted
     ]
-    if not (opts.dry or opts.only or opts.pairs):
+    if not (opts.dry or opts.only or opts.pairs or opts.arms):
         lost += missing(rows)
+    if opts.arms and not rows:
+        lost.append(f"no arm matches {opts.arms}")
     if failed or lost:
         sys.exit(f"{len(failed)} targets and {len(lost)} pairs failed: {lost[:5]}")
 
