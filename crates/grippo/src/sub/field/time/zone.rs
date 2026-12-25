@@ -272,8 +272,8 @@ impl ZoneNames {
             return Ok(zone);
         }
         // `UTC+19` is out of range, and as a POSIX string it would be 19 hours west.
-        let after = after_utc(name.as_bytes());
-        if after.len() < name.len()
+        let after = after_utc(upper);
+        if after.len() < upper.len()
             && let Some((b'+' | b'-', offset)) = after.split_first()
             && offset.iter().all(|b| b.is_ascii_digit() || *b == b':')
         {
