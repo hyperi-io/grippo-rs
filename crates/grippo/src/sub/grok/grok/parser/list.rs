@@ -30,7 +30,7 @@ use regex_syntax::hir::literal::{ExtractKind, Extractor, Seq};
 use regex_syntax::hir::{ClassUnicode, Hir};
 
 use super::{Engine, Grok, Line, Native, Place, Plan, SCORE_MAX, Tally, Went, count};
-use crate::sub::grok::grok::needs::Needs;
+use crate::sub::grok::grok::needs::{Needs, Score};
 use crate::sub::grok::grok::plan::{First, Outcome, add_first, fuel, located, starts_at_start};
 use crate::sub::grok::grok::scratch;
 use crate::sub::grok::parse::{FieldSink, ParseError, Parser};
@@ -106,6 +106,8 @@ pub(super) struct List {
     fill: usize,
     /// A cache fill was searched over fewer than `fill` bytes.
     worn: AtomicBool,
+    /// How often the combined DFA has turned a line down.
+    turns: Score,
     caches: Pool<Held>,
 }
 
@@ -183,6 +185,7 @@ impl List {
                 .unwrap_or(0),
             fill: cache / hirs.len().saturating_sub(1).max(1),
             worn: AtomicBool::new(false),
+            turns: Score::new(),
             caches: Pool::new(),
         }
     }
@@ -368,6 +371,31 @@ impl List {
         })
     }
 
+    /// Whether the combined DFA has been found to build more than it reads.
+    fn worn(&self) -> bool {
+        let worn = self.worn.load(Ordering::Relaxed);
+        #[cfg(test)]
+        let worn = worn || super::WORN.with(std::cell::Cell::get);
+        worn
+    }
+
+    /// Whether one pass of the combined DFA says no pattern matches `h`. It
+    /// runs while enough of the lines it reads are turned down.
+    pub(super) fn turns_down(&self, grok: &Grok, h: &[u8]) -> bool {
+        if self.worn() {
+            return false;
+        }
+        let Some(now) = self.turns.due() else {
+            return false;
+        };
+        let Some(direct) = grok.direct() else {
+            return false;
+        };
+        let down = matches!(direct.is_match(h), Ok(false));
+        self.turns.record(now, down);
+        down
+    }
+
     /// The patterns `h` may match, by what each needs, a bit each. `None`
     /// where two or more of them read the whole line, which the combined DFA
     /// does once, unless that is `worn` out.
@@ -439,9 +467,7 @@ impl Grok {
     /// regexes where few are left to search, else on the combined lazy DFA while
     /// it reads more than it builds.
     pub(super) fn leftmost(&self, list: &List, h: &[u8]) -> Option<(usize, usize)> {
-        let worn = list.worn.load(Ordering::Relaxed);
-        #[cfg(test)]
-        let worn = worn || super::WORN.with(std::cell::Cell::get);
+        let worn = list.worn();
         if let Some(left) = list.left(self, h, worn)
             && let Ok(found) = self.apart(list, h, bits(left))
         {
@@ -454,6 +480,13 @@ impl Grok {
         }
         let m = self.regex.engine(h.len()).search(&Input::new(h));
         m.map(|m| (m.pattern().as_usize(), m.start()))
+    }
+
+    /// Count a line no pattern of the list matches.
+    pub(super) fn tier_missed(&self, tally: &mut Tally<'_>) {
+        // A pattern on the regex leaves the list's misses to the regex.
+        let mixed = Parser::tier(self) != Tier::Field;
+        self.tier(tally, if mixed { Engine::Regex } else { Engine::Field });
     }
 
     /// One record of a list with a pattern that lowers: the pattern that matched.
@@ -512,9 +545,7 @@ impl Grok {
         };
         let Some((pid, start)) = found else {
             native.score(missed);
-            // A pattern on the regex leaves the list's misses to the regex.
-            let mixed = Parser::tier(self) != Tier::Field;
-            self.tier(tally, if mixed { Engine::Regex } else { Engine::Field });
+            self.tier_missed(tally);
             return Ok(None);
         };
         let plan = &native.plans[pid];

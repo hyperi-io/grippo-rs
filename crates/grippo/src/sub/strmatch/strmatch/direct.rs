@@ -189,7 +189,7 @@ impl Direct {
     /// # Errors
     ///
     /// As [`Self::find`].
-    pub(super) fn is_match(&self, h: &[u8]) -> Result<bool, MatchError> {
+    pub(crate) fn is_match(&self, h: &[u8]) -> Result<bool, MatchError> {
         if h.len().wrapping_sub(self.min) > self.span {
             return Ok(false);
         }

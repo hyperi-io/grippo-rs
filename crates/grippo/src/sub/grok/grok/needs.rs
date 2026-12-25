@@ -97,14 +97,14 @@ impl Lit {
 /// `SCORE_MAX`: up when it turned a line away, down when it didn't. Off
 /// at zero, and then one line in [`PROBE_EVERY`] of the pattern's own runs it
 /// anyway so it comes back on once it rejects again.
-struct Score {
+pub(super) struct Score {
     paying: AtomicI32,
     /// Lines seen while off, to find the probe line.
     off_lines: AtomicU32,
 }
 
 impl Score {
-    const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             paying: AtomicI32::new(SCORE_MAX),
             off_lines: AtomicU32::new(0),
@@ -113,7 +113,7 @@ impl Score {
 
     /// The score when this line runs the test: while it pays, and on one
     /// probe line in [`PROBE_EVERY`] after.
-    fn due(&self) -> Option<i32> {
+    pub(super) fn due(&self) -> Option<i32> {
         let now = self.paying.load(Ordering::Relaxed);
         if now > 0 {
             return Some(now);
@@ -127,7 +127,7 @@ impl Score {
 
     /// Score a line the test ran on from `now`: a reject earns `gain`, and a
     /// line it didn't turn away costs `cost`.
-    fn record(&self, now: i32, rejected: bool) {
+    pub(super) fn record(&self, now: i32, rejected: bool) {
         self.score(now, rejected, SCORE_HIT, 1);
     }
 
