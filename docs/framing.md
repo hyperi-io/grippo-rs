@@ -73,7 +73,7 @@ Parse or scrub each record as it comes, because grippo's parsers are sync and ta
 | `json_file` | An object whose `log` has no trailing `\n` | The first piece's object, its `log` joined |
 
 - A `cri` line has the tags of every piece as they wrote them, empty ones and repeats included. A line released before its `F`, by a timeout, a bound or the end of the stream, keeps `P` and the tags it holds. A line released alone is the line that came in.
-- stdout and stderr join apart. A line names its stream apart from whether it can join: a `cri` line by its second word, a `json_file` record by its `stream` string.
+- stdout and stderr join apart. A line names its stream apart from whether it can join: a `cri` line by its second word, a `json_file` record by its `stream` string. The values after `log` and `stream` aren't checked, so a record broken there joins.
 - The tag field is read as the `cri` parser reads it. A line with no space after it, or in neither format, isn't a piece. It goes on as it came, after the lines held on its stream, or on both when it names none, which it releases first, earliest first.
 - A line that would pass `max_bytes` with its tags, or 64 tags, is released as it stands and is still a piece, so `cri` gives it `partial` true. The piece that didn't fit starts the next line. A first piece with more than 64 tags goes on alone, so what a stream holds is bounded by `max_bytes` whatever the tags are. A piece longer than `max_bytes` is a line alone. `max_bytes` and `timeout_ms` are each at least 1.
 - No message byte is dropped, an empty line is dropped, and no line moves ahead of another on its stream. Order holds per stream, not across stdout and stderr: a line held on one stream can come out after later lines of the other.

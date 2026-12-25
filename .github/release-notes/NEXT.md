@@ -6,9 +6,9 @@ This release removes copied code, most of it in scrub, and mends the wrong answe
 
 ### Simpler
 
-- Scrub's code is about 2,100 lines shorter. One reader takes every quoted value and one writer makes each mask.
+- Scrub's code is about 1,800 lines shorter. One reader takes every quoted value and one writer makes each mask.
 - Epoch counts, closing quotes and backslash escapes each have one reader.
-- The generated stock grok parsers are 2,477 lines shorter.
+- The generated stock grok parsers are about 2,500 lines shorter.
 
 ### Faster
 
@@ -17,11 +17,19 @@ Each figure is instructions against 0.5.10, on the same input.
 - Reading a JSON log record takes 12% to 44% fewer.
 - Scrubbing a line of text takes 11% to 74% fewer.
 - CSV takes 38% fewer and W3C logs 35%.
-- A grok list takes up to 35% fewer on a line it matches.
+- A grok list takes up to 35% fewer on a line it matches. A grok pattern that starts with fixed text takes 29% to 49% fewer.
 - A chain of character runs and literals that starts with `^`, such as `^([a-z]+)=([0-9]+)`, runs with no regex engine. Without the `^`, and for text between two markers, grippo tries the same way first and hands the engine only the lines that need it.
 - A CEL filter stops reading a record once its answer is known. In Python it reads only the fields it names.
 
+The speed tables rest on public logs, each pinned to its download so you can check them.
+
 Two costs went up. A set of two or more regexes takes 1.3 to 2.1 times the instructions to build. Scrubbing a record with nothing to mask takes about 2% more.
+
+### Fixed
+
+- A credential under an empty one, as in a header dump with a blank `X-Api-Key:` above `Authorization:`, is masked.
+- An address after a written `\u003c`, as Go writes `<` in JSON, is masked whole and the JSON stays valid.
+- Scrubbing a deeply nested record takes time in step with its size.
 
 ### New
 
