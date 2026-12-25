@@ -35,6 +35,9 @@ The verdicts in docs/data/regex-jobs-verdicts.tsv record what each drawn pattern
 does. A job's precision is the share of its drawn patterns that do the job, over
 the three languages together, so each language's rows repeat it. The `unnamed` rows are drawn from the patterns no rule named. A job's `missed` count
 is how many of those do it, out of `unnamed_total` unnamed patterns a language.
+
+A name a Python file imports counts as used, so `from uuid import UUID` for a
+type hint alone counts as reading a UUID.
 """
 
 import argparse
@@ -1303,12 +1306,25 @@ def judged(projects: Sequence[Project]) -> tuple[dict, list]:
 
 
 def verdicts() -> dict[tuple[str, str, str], str]:
-    """Return the committed verdicts by (set, lang, pattern)."""
+    """Return the committed verdicts by (set, lang, pattern).
+
+    Raises:
+        ValueError: A job's verdict isn't `y` or `n`, or an unnamed pattern's isn't
+            `none` or names from `JOBS` with `;` between them.
+    """
     if not VERDICTS.is_file():
         return {}
-    return {
-        (r["set"], r["lang"], r["pattern"]): r["verdict"] for r in read_tsv(VERDICTS)
-    }
+    held = {}
+    for row in read_tsv(VERDICTS):
+        name, verdict = row["set"], row["verdict"]
+        if name == "unnamed":
+            known = verdict == "none" or set(verdict.split(";")) <= set(JOBS)
+        else:
+            known = name in JOBS and verdict in ("y", "n")
+        if not known:
+            raise ValueError(f"{name}: {row['pattern']!r} has the verdict {verdict!r}")
+        held[name, row["lang"], row["pattern"]] = verdict
+    return held
 
 
 @dataclass(frozen=True, slots=True)

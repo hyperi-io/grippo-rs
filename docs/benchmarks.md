@@ -1057,7 +1057,7 @@ Base beta before the walk, in instructions an iteration (`scripts/bench_optimise
 
 ## Building on demand
 
-Three engines wait to build, each priced as the table below sets out. A cold job builds the set and searches once. Against aho-corasick at its defaults, sshd heads, in instructions (the `instr_strmatch` rows of `scripts/speed_gate.py`, bench host, 17 Dec 2026, revision 937ba5777). The two PCRE rows are from 22 Dec 2026 at revision a4bcec2e4, against the regex crate on its default features:
+Three engines wait to build, each priced as the table below sets out. A cold job builds the set and searches once. Against aho-corasick at its defaults, sshd heads, in instructions (the `instr_strmatch` rows of `scripts/speed_gate.py`, bench host, 17 Dec 2026, revision 937ba5777). The two PCRE rows are the 0.5.11 release run's ([every row](data/release-speed.tsv)), against the regex crate on its default features:
 
 | Cold job | grippo | aho-corasick |
 | --- | --- | --- |
@@ -1067,11 +1067,11 @@ Three engines wait to build, each priced as the table below sets out. A cold job
 | 32 words, 64 KiB | 2.22M | 2.68M |
 | 64 words, 64 KiB | 3.40M | 3.80M |
 | 256 words, one line | 1.52M | 1.57M |
-| PCRE kv regex, one firewall line | 352K | regex crate: 441K |
-| PCRE list regex, one line | 290K | regex crate: 280K |
+| PCRE kv regex, one firewall line | 344K | regex crate: 442K |
+| PCRE list regex, one line | 280K | regex crate: 278K |
 
 - Built up front, 32 words at 64 KiB took 3.41M, 256 words 3.65M, the kv regex 2.50M and the list 1.02M.
-- 17 words at 64 KiB takes 8.5% fewer instructions than aho-corasick. The PCRE kv regex takes 20.3% fewer than the regex crate and the list regex 3.6% more.
+- 17 words at 64 KiB takes 8.5% fewer instructions than aho-corasick. The PCRE kv regex takes 22.1% fewer than the regex crate and the list regex 0.7% more.
 - A plain word list skips regex-syntax's parse.
 - Counting from a sixteenth of the build rather than an eighth moved no cold row more than 3.6%.
 
