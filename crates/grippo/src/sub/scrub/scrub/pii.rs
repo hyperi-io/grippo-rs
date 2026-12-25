@@ -316,7 +316,7 @@ pub(super) struct Pii {
 /// The email body, found from a start the scanner has already checked. A
 /// domain's labels part at any dot IDNA reads as one, and its last label
 /// holds a letter.
-const EMAIL_BODY: &str = r"[\w.+\-]+(?:'[\w.+\-]+|(?:%(?:25)?|\\u00)2[Bb][\w.+\-]*)*(?:@|%(?:25)?40)[\w\-]+(?:[.\x{3002}\x{ff0e}\x{ff61}][\w\-]+)*[.\x{3002}\x{ff0e}\x{ff61}][\w\-]*\p{L}[\w\-]*\b";
+const EMAIL_BODY: &str = r"[\w.+\-]+(?:'[\w.+\-]+|(?:%(?:25)?|\\{1,2}u00)2[Bb][\w.+\-]*)*(?:@|%(?:25)?40)[\w\-]+(?:[.\x{3002}\x{ff0e}\x{ff61}][\w\-]+)*[.\x{3002}\x{ff0e}\x{ff61}][\w\-]*\p{L}[\w\-]*\b";
 
 /// The validators of `rows`, a region's only once `regions` names it.
 pub(super) fn validators<S: AsRef<str>>(
@@ -419,7 +419,9 @@ impl Gate {
         }
         let words = LazyCell::new(|| super::field::joined_words(value));
         let anchors = |row: &Row| match row.spelling {
-            Spelling::Whole => is_one_of(value, &row.words),
+            Spelling::Whole => {
+                is_one_of(value, &row.words) || (!value.is_ascii() && row.keyed_by(&words))
+            }
             Spelling::Across => row.keyed_by(&words),
         };
         self.finds
@@ -721,6 +723,7 @@ fn parts(text: &str, at: usize) -> bool {
     };
     let cased = |c: char| c.is_lowercase() || c.is_uppercase();
     !(cased(a) && cased(b))
+        || after_code(text.as_bytes(), at)
         || (b.is_uppercase() && (a.is_lowercase() || after.next().is_some_and(char::is_lowercase)))
 }
 
@@ -971,10 +974,13 @@ fn local_part_end(text: &str, start: usize) -> usize {
     }
 }
 
-/// The length of the `%2B`, double-encoded `%252B` or `\u002B` at the start of
-/// `rest`, a `+` a local part may hold.
+/// The length of the `%2B` or `\u002B` at the start of `rest`, or of either
+/// encoded twice, a `+` a local part may hold.
 fn escaped_plus_len(rest: &[u8]) -> Option<usize> {
-    let opens = [&b"%2"[..], b"%252", b"\\u002"].into_iter();
+    if !matches!(rest.first(), Some(b'%' | b'\\')) {
+        return None;
+    }
+    let opens = [&b"%2"[..], b"%252", b"\\u002", b"\\\\u002"].into_iter();
     let mut opens = opens.filter(|open| rest.starts_with(open)).map(<[u8]>::len);
     opens.find_map(|n| matches!(rest.get(n), Some(b'B' | b'b')).then_some(n + 1))
 }

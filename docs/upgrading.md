@@ -184,13 +184,13 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 | `["password", "username"]` | `username` |
 | `msg="password: " a="b" c` | all after `password: ` |
 | `"pass=word"=hunter2` | `hunter2` |
-| a private key with no END line, each line after `app: ` | every line of it |
+| a private key with no END line, each line after `app: ` | every line of it, a last one cut short too |
 | `sqlcmd -U sa -z hunter2` | `hunter2` |
 | `myCCs 4111111111111111` | the card |
 | `<property name="password">hunter2</property>`, or the name in `key`, `field` or `header` | `hunter2`, as under `<password>` |
 | `<add key="password" value="hunter2"/>` | `hunter2` |
 | `{"@name": "password", "#text": "hunter2"}` | `hunter2` |
-| a key holding a Chinese, Japanese, Korean or Russian card word | the card, as after the word in text |
+| a key, or a `type` or `kind` member, holding a Chinese, Japanese, Korean or Russian card word | the card, as after the word in text |
 | `Invalid header value b'abc123def'` | `abc123def`, auth scheme and all |
 | `Illegal header value b'abc'123def'` | `abc'123def`, not `abc` |
 | `or return character(s) in header value: ' abc123def'` | ` abc123def` |

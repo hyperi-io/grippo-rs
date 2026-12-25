@@ -208,6 +208,20 @@ fn the_bundled_rules_add_grippos_own_after_gitleaks() {
             );
         }
     }
+    // A size cap cuts the last line of a key short, or the only one, wherever the text ends.
+    for start in ["", "app: ", "[app] "] {
+        for body in [
+            vec![&lines[0], &lines[1], "MIIEowIBAAKCAQ"],
+            vec![&lines[0], "q7XzMIIE9w0KCAQEA0Z3VS5JJcds3x"],
+            vec![&lines[0], r"q7\/zMIIE9w0=="],
+            vec!["MC4CAQAwBQYDK2VwBCIEIN7x9q2"],
+        ] {
+            let body = body.join(&format!("\n{start}"));
+            let (out, _) = scrub(&bundled, &format!("{start}{}\n{start}{body}", begin("")));
+            let want = format!("{start}[GRIPPO_PRIVATE_KEY_UNTERMINATED_REDACTED]");
+            assert_eq!(out, Some(want), "{start}{body}");
+        }
+    }
     let digest = format!("INFO digest: {}\nINFO next", "9f86d081884c7d65".repeat(4));
     let (out, _) = scrub(&bundled, &format!("{}\n{digest}", begin("")));
     assert!(out.unwrap().ends_with(digest.strip_prefix("INFO").unwrap()));
@@ -3492,6 +3506,7 @@ fn personal_data_after_a_json_escape_masks() {
             r"\\u003c[EMAIL_REDACTED]\\u003e",
         ),
         (r"bob\u002Btag@example.com", "[EMAIL_REDACTED]"),
+        (r"bob\\u002Btag@example.com", "[EMAIL_REDACTED]"),
         (r"ren\u00e9@example.com", "ren[EMAIL_REDACTED]"),
         (r"ren\\u00e9@example.com", "ren[EMAIL_REDACTED]"),
         (
@@ -3501,6 +3516,18 @@ fn personal_data_after_a_json_escape_masks() {
         (
             r"\u00274111 1111 1111 1111\u0027",
             r"\u0027[CREDIT_CARD_REDACTED]\u0027",
+        ),
+        (
+            r"\uff084111 1111 1111 1111\uff09",
+            r"\uff08[CREDIT_CARD_REDACTED]\uff09",
+        ),
+        (
+            r"card \ua0004111111111111111",
+            r"card \ua000[CREDIT_CARD_REDACTED]",
+        ),
+        (
+            r"\u003ccard\u003e4111111111111111\u003c/card\u003e",
+            r"\u003ccard\u003e[CREDIT_CARD_REDACTED]\u003c/card\u003e",
         ),
         (
             r"\u003cGB82WEST12345698765432\u003e",
@@ -11849,6 +11876,11 @@ fn a_secret_straight_after_a_terminal_code_masks() {
             format!("{code}sqlcmd -S h -P [GRIPPO_SQLCMD_PASSWORD_FLAG_REDACTED]"),
         ));
     }
+    // A colour code straight after a letter parts a program's name from it.
+    rows.push((
+        "INFO\x1b[31mmysql -phunter2Zx9q".to_owned(),
+        "INFO\x1b[31mmysql -p[GRIPPO_MYSQL_PASSWORD_FLAG_REDACTED]".to_owned(),
+    ));
     rows.push((
         "\x1b[1Pin@example.com".to_owned(),
         "\x1b[1P[EMAIL_REDACTED]".to_owned(),

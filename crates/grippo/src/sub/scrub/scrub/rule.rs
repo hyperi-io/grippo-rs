@@ -635,11 +635,12 @@ impl Rule {
         }
     }
 
-    /// Whether the rule's regex matches at the start of `text`.
+    /// Whether the rule reads from the start of `text`, which one of its
+    /// keywords opens: its regex matches there, or the keyword is a program.
     pub(super) fn starts(&self, text: &[u8]) -> bool {
         let input = Input::new(text).anchored(Anchored::Yes);
         let regex = self.matcher.regex();
-        regex.is_some_and(|r| r.engine(text.len()).is_match(input))
+        regex.is_none_or(|r| r.engine(text.len()).is_match(input))
     }
 
     /// Whether the keyword gate's hits give the rule where to read.
