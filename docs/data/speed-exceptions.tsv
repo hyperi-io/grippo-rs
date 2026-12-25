@@ -46,3 +46,8 @@ instr_time/ymd_hms_sydney/hand	gone		the hand-written reader rendered text where
 instr_time/ymd_hms_utc/hand	gone		the hand-written reader rendered text where grippo's arm returns an instant, so the pair never did the same work
 instr_time/zone_ignored/hand	gone		the hand-written reader rendered text where grippo's arm returns an instant, so the pair never did the same work
 instr_time/zone_rotating/hand	gone		the hand-written reader rendered text where grippo's arm returns an instant, so the pair never did the same work
+py_call_cost/StrMatcherSet.is_match	instructions	23	a match in text that is not ASCII has to fall on whole characters, and the call looks at whether it does
+py_call_cost/StrMatcher.is_match	instructions	5	a match in text that is not ASCII has to fall on whole characters, and the call looks at whether it does
+py_call_cost/StrMatcher.is_match groups	instructions	8	a match in text that is not ASCII has to fall on whole characters, and the call looks at whether it does
+py_call_cost/Field.edges	instructions	21	a lookaround inside a class or after a backslash is text, so the reader steps over both to find the real ones
+py_call_cost/Path.from_pointer	instructions	6	`Path` and `JsonPointer` read a pointer through one reader, which finds each `/` and then each `~`

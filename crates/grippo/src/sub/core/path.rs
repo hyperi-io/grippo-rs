@@ -178,15 +178,15 @@ impl Path {
         if text.is_empty() {
             return Ok(Self::steps(Vec::new()));
         }
-        let keys = pointer_keys(text).map_err(|at| match at {
-            0 => syntax(0, "`/` to start a pointer"),
-            _ => syntax(at, "`~0` or `~1`"),
-        })?;
         let step = |key: String| match index(&key) {
             Some(i) => Step::Either(key, i),
             None => Step::Key(key),
         };
-        Ok(Self::steps(keys.into_iter().map(step).collect()))
+        let steps = pointer_keys(text, step).map_err(|at| match at {
+            0 => syntax(0, "`/` to start a pointer"),
+            _ => syntax(at, "`~0` or `~1`"),
+        })?;
+        Ok(Self::steps(steps))
     }
 
     /// Dotted text read whole key first: `a.b.c` is tried as the one key
@@ -258,7 +258,7 @@ impl Path {
 /// The keys of a JSON pointer that isn't `""`, with `~1` read as `/` and `~0`
 /// as `~`, or the offset where it isn't one: 0 for text that doesn't start
 /// with `/`, else a `~` not followed by `0` or `1`.
-pub(crate) fn pointer_keys(text: &str) -> Result<Vec<String>, usize> {
+pub(crate) fn pointer_keys<T>(text: &str, made: impl Fn(String) -> T) -> Result<Vec<T>, usize> {
     let rest = text.strip_prefix('/').ok_or(0_usize)?;
     let mut at = 1;
     let mut keys = Vec::new();
@@ -275,7 +275,7 @@ pub(crate) fn pointer_keys(text: &str) -> Result<Vec<String>, usize> {
             key.push_str(plain);
             at += part.len() + 1;
         }
-        keys.push(key);
+        keys.push(made(key));
     }
     Ok(keys)
 }

@@ -106,6 +106,10 @@ struct Parts {
 
 impl Parts {
     fn text(&mut self, bytes: &[u8]) {
+        // Most templates are one text, which is then as long as its room.
+        if self.text.is_empty() {
+            self.text.reserve_exact(bytes.len());
+        }
         self.text.extend_from_slice(bytes);
     }
 
@@ -136,6 +140,7 @@ impl Parts {
     }
 
     fn finish(mut self) -> Replacement {
+        self.done.reserve_exact(usize::from(!self.text.is_empty()));
         self.end_text();
         Replacement {
             groups: self.done.iter().any(|p| matches!(p, Part::Group(1..))),
