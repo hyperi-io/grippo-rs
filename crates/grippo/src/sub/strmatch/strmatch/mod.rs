@@ -121,7 +121,6 @@ use dialect::Terminators;
 pub use dialect::ascii_set;
 use joined::Joined;
 #[cfg(feature = "grok")]
-pub(crate) use pcre::posix_end;
 use plan::{Matches, Plan};
 use regex_syntax::hir::Hir;
 

@@ -27,6 +27,7 @@ use super::dialect::{
     self, ATOMIC, BACKREFERENCE, Interval, JAVA_CATEGORIES, JAVA_SCRIPTS, LOOKAROUND, NEST_LIMIT,
     POSSESSIVE, Read, TOO_DEEP, coded, digit_run, literal, word_name,
 };
+use crate::sub::core::dialect::posix_end;
 
 /// The most a PCRE2 interval's count may be.
 const INTERVAL_MAX: u32 = 65535;
@@ -1832,25 +1833,6 @@ impl<'p> Pcre<'p> {
 /// Why PCRE2 rejects `[.x.]` and `[=x=]`, in a class or out.
 const COLLATING: &str = "a POSIX collating element or equivalence class, [.x.] or [=x=], \
      which PCRE2 rejects";
-
-/// How long the name is in the POSIX `[:name:]`, `[.name.]` or `[=name=]` that
-/// `text` starts with. As `check_posix_syntax` in PCRE2's `src/pcre2_compile.c`
-/// does, it looks no further than a `]` or the next `[` and mark.
-pub(crate) fn posix_end(text: &str) -> Option<usize> {
-    let [b'[', mark @ (b':' | b'.' | b'='), name @ ..] = text.as_bytes() else {
-        return None;
-    };
-    let mut i = 0;
-    loop {
-        i += match name.get(i..i + 2)? {
-            [a, b']'] if a == mark => return Some(i),
-            [b'[', b] if b == mark => return None,
-            [b']', _] => return None,
-            br"\\" | br"\]" => 2,
-            _ => 1,
-        };
-    }
-}
 
 /// The text PCRE2 says when a backreference sits under `(?i)`.
 const CASELESS_BACKREFERENCE: &str = "a backreference under (?i), which PCRE2 compares by Unicode \

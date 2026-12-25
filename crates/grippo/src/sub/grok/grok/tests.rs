@@ -2045,7 +2045,7 @@ fn an_open_first_try_loses_the_line_to_a_later_plan() {
 #[cfg(feature = "backtracking")]
 #[test]
 fn oniguruma_possessive_repeats_read_as_c_oniguruma_reads_them() {
-    let rows: [(&str, &str, bool); 20] = [
+    let rows: [(&str, &str, bool); 34] = [
         ("[^ ]*+-", "a-", false),
         ("a++b", "aab", true),
         ("a++a", "aa", false),
@@ -2066,6 +2066,30 @@ fn oniguruma_possessive_repeats_read_as_c_oniguruma_reads_them() {
         ("^(?:ab){2}?b$", "b", true),
         ("^a{1,2}?a$", "aaa", true),
         ("^%{HELD}a$", "aa", false),
+        // A second quantifier repeats an escape whole, and the last of a run.
+        (r"^\x41{2}?$", "", true),
+        (r"^\x41{2}?$", "AA", true),
+        (r"^\x41{2}?$", "A", false),
+        (r"^\u0041{2}?$", "AA", true),
+        (r"^\pL{2}?$", "", true),
+        (r"^\pL{2}?$", "ab", true),
+        (r"^\pL{2}?$", "a", false),
+        (r"^\x{41 42}{2}?$", "A", true),
+        (r"^\x{41 42}{2}?$", "ABB", true),
+        (r"^\x{41 42}{2}?$", "", false),
+        (r"^\x{41 42}{2}?$", "AB", false),
+        (r"^\o{101 102}{2}?$", "A", true),
+        (r"^\p{Lu}{2}?$", "AB", true),
+        (r"^\p{Lu}{2}?$", "A", false),
+    ];
+    // The rows only a backtracking build takes.
+    let refused = [
+        "[^ ]*+-",
+        "a++a",
+        "a?+a",
+        "^a{1,2}++a$",
+        "^(?:ab)*+ab$",
+        "^%{HELD}a$",
     ];
     let mut library = Library::default();
     library.add("HELD", "a++");
@@ -2075,9 +2099,11 @@ fn oniguruma_possessive_repeats_read_as_c_oniguruma_reads_them() {
             all.dialect(Dialect::Oniguruma)
         };
         match start().pattern(pattern).build() {
-            Ok(g) => assert_eq!(parse(&g, line).is_some(), hit, "{pattern} on {line}"),
-            Err(GrokBuildError::Possessive { .. }) => {}
-            Err(e) => panic!("{pattern}: {e}"),
+            Ok(g) if !refused.contains(&pattern) => {
+                assert_eq!(parse(&g, line).is_some(), hit, "{pattern} on {line}");
+            }
+            Err(GrokBuildError::Possessive { .. }) if refused.contains(&pattern) => {}
+            built => panic!("{pattern}: {:?}", built.map(|_| ())),
         }
         // The lookahead puts it on the engine that keeps a possessive repeat.
         for pattern in [pattern.to_owned(), format!("{pattern}(?=)")] {
@@ -6081,3 +6107,115 @@ fn a_dollar_after_an_escaped_backslash_ends_the_line() {
     }
     assert!(super::spec::ops(r"^a\\$").is_ok());
 }
+
+#[test]
+fn a_second_quantifier_repeats_a_backreference_whole() {
+    let tenth = r"^(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\10{2}?$";
+    for (pattern, hits, miss) in [
+        (r"^(?<q>a)\k<q>{2}?$", ["a", "aaa"], "aa"),
+        (r"^(?<q>a)\k'q'{2}?$", ["a", "aaa"], "aa"),
+        (r"^(a)\1{2}?$", ["a", "aaa"], "aa"),
+        (tenth, ["abcdefghij", "abcdefghijjj"], "abcdefghijj"),
+    ] {
+        let g = Grok::builder("grok:back")
+            .backtracking_pattern(pattern)
+            .dialect(Dialect::Oniguruma)
+            .build()
+            .unwrap_or_else(|e| panic!("{pattern}: {e}"));
+        for hit in hits {
+            assert!(parse(&g, hit).is_some(), "{pattern} on {hit}");
+        }
+        assert_eq!(parse(&g, miss), None, "{pattern} on {miss}");
+    }
+}
+
+/// The Oniguruma rewrite costs what a pattern's length does, not its square,
+/// however many quantifiers follow one another.
+#[test]
+fn a_run_of_quantifiers_is_rewritten_in_one_pass() {
+    use std::time::Instant;
+    let flat: fn(usize) -> String = |n| format!("a{}", "*".repeat(n));
+    let nested: fn(usize) -> String = |n| format!("{}a{}", "(".repeat(n / 3), ")**".repeat(n / 3));
+    for shape in [flat, nested] {
+        let times = [10_000, 20_000, 40_000, 80_000].map(|n| {
+            let pattern = shape(n);
+            let best = (0..3).map(|_| {
+                let start = Instant::now();
+                let out = oniguruma(&pattern, "", Classes::Ascii, Possessive::Greedy).unwrap();
+                assert!(out.len() > 2 * pattern.len());
+                start.elapsed()
+            });
+            best.min().unwrap_or_default()
+        });
+        assert!(
+            times.windows(2).any(|w| w[1] < w[0] * 3),
+            "{times:?} for twice the quantifiers each time"
+        );
+    }
+}
+
+/// A PCRE class holds no other class, so a `[` in one opens none and every
+/// reference after it is read.
+#[test]
+fn a_pcre_class_holding_a_bracket_hides_no_reference() {
+    let mut aliases = Library::default();
+    aliases.add("WORD", "[0-9]+");
+    aliases.add("MYID", "[0-9]+");
+    let built = |p: &str| {
+        Grok::builder("grok:class")
+            .pattern(p)
+            .aliases(aliases.clone())
+            .unknown("[0-9]+")
+            .dialect(Dialect::Pcre)
+            .build()
+            .unwrap_or_else(|e| panic!("{p}: {e}"))
+    };
+    for class in ["[^[:]", "[^[]", "[^[:x]", "[^[:alpha:][:]", "[][:#]"] {
+        for name in ["WORD:w", "MYID:w", "NOPE:w", "N:w=[0-9]+"] {
+            let pattern = format!("^{class}+ %{{{name}}}$");
+            let g = built(&pattern);
+            assert_eq!(parse(&g, "# 12"), text(&[("w", "12")]), "{pattern}");
+            assert_eq!(parse(&g, "# abc"), None, "{pattern}");
+        }
+    }
+}
+
+/// Each expansion of a definition has its own group names, so a backreference in
+/// one reads that expansion's group.
+#[cfg(feature = "backtracking")]
+#[test]
+fn a_definition_with_a_backreference_is_used_twice() {
+    let mut library = Library::default();
+    library.add("QS", r#"(?<q>['"])\w+\k<q>"#);
+    library.add("SAME", r"x\k<s>");
+    let built = |p: &str| {
+        Grok::builder("grok:twice")
+            .library(library.clone())
+            .backtracking_pattern(p)
+            .build()
+    };
+    let g = built("^%{QS:a} %{QS:b}$").unwrap();
+    assert!(parse(&g, r#"'x' "y""#).is_some());
+    for line in [r#"'x' "y'"#, r#"'x" 'y'"#] {
+        assert_eq!(parse(&g, line), None, "{line}");
+    }
+    // One use leaves the name to the pattern, and a definition reads a group
+    // written before it.
+    for (pattern, hit, miss) in [
+        (r"^%{QS} \k<q>$", "'x' '", r#"'x' ""#),
+        (r"^(?<s>-)%{SAME}$", "-x-", "-x+"),
+    ] {
+        let g = built(pattern).unwrap();
+        assert!(parse(&g, hit).is_some(), "{pattern} on {hit}");
+        assert_eq!(parse(&g, miss), None, "{pattern} on {miss}");
+    }
+    // Past one use the name is two groups.
+    let both = built(r"^%{QS} %{QS} \k<q>$");
+    assert!(
+        matches!(both, Err(GrokBuildError::Expand { source: GrokError::Backreference(ref n), .. }) if n == "q"),
+        "{both:?}"
+    );
+}
+
+/// A line that isn't UTF-8 is searched once, on one backtrack budget.
+#[cfg(feature = "backtracking")]

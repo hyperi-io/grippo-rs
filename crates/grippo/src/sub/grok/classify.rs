@@ -16,7 +16,8 @@ use crate::sub::grok::grok::{GrokBuildError, GrokError};
 
 impl Classify for GrokError {
     /// [`ErrorClass::Missing`] for a pattern name no definition has, and
-    /// [`ErrorClass::Refused`] for a dialect or a backreference grok doesn't read.
+    /// [`ErrorClass::Refused`] for a dialect or a backreference grok doesn't
+    /// read, or a field name that's defined already.
     fn class(&self) -> ErrorClass {
         match self {
             Self::Unknown(_) => ErrorClass::Missing,
