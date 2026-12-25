@@ -67,6 +67,10 @@ const STEP: usize = 16;
 #[cfg(feature = "strmatch")]
 const NEAR: usize = 8;
 
+/// Bytes a run is read back by table before its vector steps, and the bytes in each.
+#[cfg(feature = "strmatch")]
+const BACK: usize = 32;
+
 /// A set of ASCII bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ByteClass {
@@ -151,6 +155,38 @@ impl ByteClass {
     #[inline(never)]
     fn run_on(&self, h: &[u8]) -> usize {
         self.run(h)
+    }
+
+    /// Bytes at the end of `h` that are members.
+    #[cfg(feature = "strmatch")]
+    #[inline]
+    #[must_use]
+    pub fn run_back(&self, h: &[u8]) -> usize {
+        let len = self.back(&h[h.len() - h.len().min(BACK)..]);
+        if len < BACK {
+            return len;
+        }
+        len + self.back_far(&h[..h.len() - BACK])
+    }
+
+    /// [`Self::run_back`] a byte at a time.
+    #[cfg(feature = "strmatch")]
+    #[inline]
+    fn back(&self, h: &[u8]) -> usize {
+        h.iter().rev().take_while(|&&b| self.has(b)).count()
+    }
+
+    /// [`Self::run_back`] by vector steps.
+    #[cfg(feature = "strmatch")]
+    #[inline(never)]
+    fn back_far(&self, h: &[u8]) -> usize {
+        let mut rest = h;
+        while let Some((before, step)) = rest.split_last_chunk::<BACK>()
+            && self.run(step) == BACK
+        {
+            rest = before;
+        }
+        h.len() - rest.len() + self.back(rest)
     }
 
     /// Bytes at the start of `h` before its first member, all of `h` when it

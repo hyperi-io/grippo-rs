@@ -257,8 +257,8 @@ enum Step {
         /// Characters what follows can start with.
         next: Box<Chars>,
         /// ASCII bytes of the class that what follows can't start with: an
-        /// unbounded lazy run steps over them without trying an end. `None`
-        /// for every other run, and while what follows may match nothing.
+        /// unbounded run steps over them without trying an end. `None` for a
+        /// bounded run, and while what follows may match nothing.
         skip: Option<Box<ByteClass>>,
         /// What follows may match nothing.
         next_nullable: bool,
@@ -1764,7 +1764,6 @@ fn check(
                 class,
                 min,
                 max,
-                lazy,
                 possessive,
                 next,
                 skip,
@@ -1784,7 +1783,7 @@ fn check(
                     }
                 }
                 **next = Chars::new(f.first.clone());
-                *skip = (*lazy && max.is_none() && !f.nullable)
+                *skip = (max.is_none() && !f.nullable)
                     .then(|| Box::new(ByteClass::new(class.ascii & !next.ascii)));
                 *next_nullable = f.nullable;
                 *next_eoi = f.eoi;
@@ -2821,9 +2820,8 @@ fn run_class_step(
     let viable =
         |end: usize| *next_nullable || char_at(h, end).map_or(*next_eoi, |(c, _)| next.has(c));
     let (mut at, mut taken) = (i, 0);
+    // No byte of `skip` is ever an end, so the run steps over it without a try.
     if *lazy {
-        // An ASCII byte of the class that what follows can't start with is
-        // never an end, so the run steps over it without a try.
         loop {
             if let Some(skip) = skip {
                 let from = at;
@@ -2860,6 +2858,9 @@ fn run_class_step(
                 && let Some(done) = take_end(rest, cont, *capture, i..at, ctx)
             {
                 return done;
+            }
+            if let Some(skip) = skip {
+                at -= skip.run_back(&h[i..at]);
             }
             if at == i {
                 return Outcome::NoMatch;

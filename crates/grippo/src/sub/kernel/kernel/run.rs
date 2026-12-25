@@ -12,9 +12,6 @@
 
 use super::ByteClass;
 
-/// Bytes a run is read back by table before its vector steps, and the bytes in each.
-const BACK: usize = 32;
-
 /// Why a run wasn't read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
@@ -67,10 +64,7 @@ impl Run {
     #[inline(always)]
     pub fn read_back(&self, h: &[u8]) -> Result<usize, Stop> {
         let room = &h[h.len() - h.len().min(self.max)..];
-        let mut len = self.back(&room[room.len() - room.len().min(BACK)..]);
-        if len == BACK {
-            len += self.back_far(&room[..room.len() - BACK]);
-        }
+        let len = self.class.run_back(room);
         match room[..room.len() - len].last() {
             Some(b) if self.wide && !b.is_ascii() => self.read_back_past(h, len),
             _ => self.whole(len),
@@ -121,7 +115,9 @@ impl Run {
         {
             rest = &rest[..rest.len() - 2];
             count += 1;
-            let more = self.back(&rest[rest.len() - rest.len().min(self.max - count)..]);
+            let more = self
+                .class
+                .back(&rest[rest.len() - rest.len().min(self.max - count)..]);
             (rest, count) = (&rest[..rest.len() - more], count + more);
         }
         self.whole(count).map(|_| h.len() - rest.len())
@@ -130,26 +126,9 @@ impl Run {
     /// The members that end `h`, however few, `None` where a byte before them may be one too.
     #[inline]
     pub fn held_back(&self, h: &[u8]) -> Option<usize> {
-        let len = self.back(h);
+        let len = self.class.back(h);
         let stop = h[..h.len() - len].last();
         (!self.wide || stop.is_none_or(u8::is_ascii)).then_some(len)
-    }
-
-    #[inline]
-    fn back(&self, h: &[u8]) -> usize {
-        h.iter().rev().take_while(|&&b| self.class.has(b)).count()
-    }
-
-    /// The members that end `h`, by vector steps.
-    #[inline(never)]
-    fn back_far(&self, h: &[u8]) -> usize {
-        let mut rest = h;
-        while let Some((before, step)) = rest.split_last_chunk::<BACK>()
-            && self.class.run(step) == BACK
-        {
-            rest = before;
-        }
-        h.len() - rest.len() + self.back(rest)
     }
 
     /// `len` unless it is too short.
