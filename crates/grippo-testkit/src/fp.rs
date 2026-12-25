@@ -147,18 +147,18 @@ fn id_of(tiers: &str, files: &[(String, Vec<u8>)]) -> String {
     format!("{tiers}@{}", hex(&all.finalize()))
 }
 
-/// Whether the cache holds the local tier.
+/// Whether the cache holds the whole local tier.
 ///
-/// # Panics
-///
-/// When it holds only part of it, as [`corpus_id`] does.
+/// A cache filled before the manifest last grew holds part of it. That counts as none,
+/// and one line on stderr says how to fetch the rest.
 pub fn local_tier_present() -> bool {
     let (held, all) = local_files();
-    assert!(
-        held == 0 || held == all,
-        "{held} of {all} local corpus files are here: fetch the local tier whole"
-    );
-    held > 0
+    if held > 0 && held < all {
+        eprintln!(
+            "corpus: {held} of {all} local files are here, so none is counted, run scripts/corpus_fetch.py"
+        );
+    }
+    held == all
 }
 
 /// How many of the local tier's files the cache holds, and how many it has.

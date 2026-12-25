@@ -542,6 +542,62 @@ mod parsers {
         check("aws-vpc-flow", &CloudLog::aws_vpc_flow(), &["cloud-vpc"]);
     }
 
+    /// Real cloud and IIS lines against a plain regex of each layout, a letter a column: a
+    /// `w`ord, or one in `b`rackets or `q`uotes.
+    #[cfg(all(feature = "format-cloud", feature = "format-w3c"))]
+    #[test]
+    fn cloud_and_iis_lines_read_as_a_regex_reads_them() {
+        use crate::format::{cloud::CloudLog, w3c::W3c};
+        use crate::shared_tests::corpus::for_each_record;
+        let mut iis = W3c::new();
+        let names = "date time s-ip cs-method cs-uri-stem cs-uri-query s-port cs-username c-ip \
+            cs(User-Agent) cs(Referer) sc-status sc-substatus sc-win32-status time-taken";
+        let fields = format!("#Fields: {names}");
+        for header in [
+            "#Software: Microsoft Internet Information Services 8.5",
+            &fields,
+        ] {
+            iis.line(header.as_bytes(), &mut Fields::new()).unwrap();
+        }
+        for (tag, layout) in [
+            ("real-alb", "wwwwwwwwwwwwqqwwwqqqwwqq"),
+            ("real-s3", "wwbwwwwwqwwwwwwqqw"),
+            ("real-vpc-flow", "wwwwwwwwwwwwww"),
+            ("real-w3c", "wwwwwwwwwwwwwww"),
+        ] {
+            let columns: Vec<&str> = (layout.bytes())
+                .map(|kind| match kind {
+                    b'b' => r"\[([^\]]*)\]",
+                    b'q' => r#""([^"]*)""#,
+                    _ => r"(\S+)",
+                })
+                .collect();
+            let columns = regex::bytes::Regex::new(&format!("^{}$", columns.join(" "))).unwrap();
+            for_each_record(tag, |r| {
+                let mut out = Fields::new();
+                let read = match tag {
+                    "real-alb" => CloudLog::aws_alb().parse(r.bytes, &mut out).is_ok(),
+                    "real-s3" => CloudLog::aws_s3().parse(r.bytes, &mut out).is_ok(),
+                    "real-vpc-flow" => CloudLog::aws_vpc_flow().parse(r.bytes, &mut out).is_ok(),
+                    _ => iis.line(r.bytes, &mut out).is_ok(),
+                };
+                let found = columns.captures(r.bytes);
+                let found = found.unwrap_or_else(|| panic!("{}: not {tag}", r.at()));
+                let want: Vec<&[u8]> = (found.iter().skip(1))
+                    .map(|c| c.unwrap().as_bytes())
+                    // W3C reads a `-` as empty.
+                    .map(|v| match v {
+                        b"-" if tag == "real-w3c" => b"",
+                        v => v,
+                    })
+                    .collect();
+                let got: Vec<_> = out.iter().map(|(_, value)| value.bytes).collect();
+                let same = got.iter().map(|value| &value[..]).eq(want);
+                assert!(read && same, "{}", r.at());
+            });
+        }
+    }
+
     #[cfg(feature = "format-access")]
     #[test]
     fn access_formats_read_real_lines() {

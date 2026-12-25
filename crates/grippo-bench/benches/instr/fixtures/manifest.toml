@@ -20348,3 +20348,365 @@ sha256 = "3b2f4bf1ca0d0a87bfac8c14c7236b42b39f444dcc148f751ef7b3f65c89342a"
 tags = ["env-templates"]
 unit = "line"
 keep = "extract lines grep ${"
+
+[[source]]
+id = "sotm34"
+name = "Honeynet Scan of the Month 34 logs, shared by Anton Chuvakin"
+url = "http://log-sharing.dreamhosters.com/"
+ref = "SotM34-anton.tar.gz"
+licence = "LicenseRef-public-use"
+licence_read = 'Page: "License / permission to use: public; use for whatever you want."'
+needs_notice = false
+mode = "local"
+fetch = "url"
+changes = "Local only. Lines taken evenly from the whole of each file."
+
+[[source.file]]
+path = "messages"
+url = "https://log-sharing.dreamhosters.com/SotM34-anton.tar.gz"
+member = "SotM34/syslog/messages*"
+sha256 = "93c345ab7645740f579d92296531a599602feaad0005c64a2e0d3a31b7e3c72c"
+tags = ["real-syslog"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+
+[[source.file]]
+path = "secure"
+url = "https://log-sharing.dreamhosters.com/SotM34-anton.tar.gz"
+member = "SotM34/syslog/secure*"
+sha256 = "93c345ab7645740f579d92296531a599602feaad0005c64a2e0d3a31b7e3c72c"
+tags = ["real-syslog"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+
+[[source.file]]
+path = "maillog"
+url = "https://log-sharing.dreamhosters.com/SotM34-anton.tar.gz"
+member = "SotM34/syslog/maillog*"
+sha256 = "93c345ab7645740f579d92296531a599602feaad0005c64a2e0d3a31b7e3c72c"
+tags = ["real-syslog"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+
+[[source.file]]
+path = "access_log"
+url = "https://log-sharing.dreamhosters.com/SotM34-anton.tar.gz"
+member = "SotM34/http/access_log*"
+sha256 = "93c345ab7645740f579d92296531a599602feaad0005c64a2e0d3a31b7e3c72c"
+tags = ["real-access"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+
+[[source.file]]
+path = "iptablesyslog"
+url = "https://log-sharing.dreamhosters.com/SotM34-anton.tar.gz"
+member = "SotM34/iptables/iptablesyslog"
+sha256 = "93c345ab7645740f579d92296531a599602feaad0005c64a2e0d3a31b7e3c72c"
+tags = ["real-firewall"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+
+[[source]]
+id = "zenodo-20001206-x"
+name = "Web Server Log Dataset, organisation X, a public sector body in Indonesia"
+url = "https://zenodo.org/records/20001206"
+ref = "10.5281/zenodo.20001206"
+licence = "MIT"
+licence_read = "Record: licence mit-license"
+needs_notice = false
+mode = "local"
+fetch = "url"
+changes = "Local only. Lines taken evenly from the whole of each file."
+
+[[source.file]]
+path = "auth.log"
+url = "https://zenodo.org/api/records/20001206/files/organization-x.zip/content"
+member = "organization-x/log/auth.log*"
+sha256 = "1429caba2803c3e8c90e9fb287bc04f6f8249f8bb34712b39127044e134d631f"
+tags = ["real-syslog"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+
+[[source.file]]
+path = "syslog"
+url = "https://zenodo.org/api/records/20001206/files/organization-x.zip/content"
+member = "organization-x/log/syslog*"
+sha256 = "1429caba2803c3e8c90e9fb287bc04f6f8249f8bb34712b39127044e134d631f"
+tags = ["real-syslog"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+
+[[source.file]]
+path = "web-access.log"
+url = "https://zenodo.org/api/records/20001206/files/organization-x.zip/content"
+member = "organization-x/log/apache2/web-access.log*"
+sha256 = "1429caba2803c3e8c90e9fb287bc04f6f8249f8bb34712b39127044e134d631f"
+tags = ["real-access"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+
+[[source]]
+id = "zenodo-20001206-y"
+name = "Web Server Log Dataset, organisation Y, a public sector body in Indonesia"
+url = "https://zenodo.org/records/20001206"
+ref = "10.5281/zenodo.20001206"
+licence = "MIT"
+licence_read = "Record: licence mit-license"
+needs_notice = false
+mode = "local"
+fetch = "url"
+changes = "Local only. Lines taken evenly from the whole of each file."
+
+[[source.file]]
+path = "auth.log.4"
+url = "https://zenodo.org/api/records/20001206/files/organization-y.zip/content"
+range = "75952483-78310522"
+member = "organization-y/log/var/log/auth.log.4.gz"
+sha256 = "d7d3399291751fb29a7bd7b903ab3e0e905bd3079eebfa7f159d7c9dfa6c87db"
+tags = ["real-syslog"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+
+[[source.file]]
+path = "syslog.3"
+url = "https://zenodo.org/api/records/20001206/files/organization-y.zip/content"
+range = "386138536-388402294"
+member = "organization-y/log/var/log/syslog.3.gz"
+sha256 = "b8976d473e3ba347faedb9ff4f1922d601ff2e2adc314be37d299e2b41e7f276"
+tags = ["real-syslog"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+
+[[source.file]]
+path = "sub8.access_log"
+url = "https://zenodo.org/api/records/20001206/files/organization-y.zip/content"
+range = "40481407-40894763"
+member = "organization-y/log/home/sub8.domain1.com/logs/*"
+sha256 = "1d9016a5fda61b934ca113de9f08be8e74d42d8ddc89f173bc3cb179e2b3d6b4"
+tags = ["real-access"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+
+[[source.file]]
+path = "sub14.access_log"
+url = "https://zenodo.org/api/records/20001206/files/organization-y.zip/content"
+range = "11923355-12137809"
+member = "organization-y/log/home/sub14.domain1.com/logs/*"
+sha256 = "69e75f9c4216bdd9b8929d27b6d6cba35974f73ff9c5ad089d9b13907ce72f63"
+tags = ["real-access"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+
+[[source.file]]
+path = "sub22.access_log"
+url = "https://zenodo.org/api/records/20001206/files/organization-y.zip/content"
+range = "32398814-32705122"
+member = "organization-y/log/home/sub22.domain1.com/logs/*"
+sha256 = "5f4e7c38c6e0f0060ed59da1bb3f38678f32067774c257f1fdef68bccda2b510"
+tags = ["real-access"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+
+[[source]]
+id = "secrepo"
+name = "Security Repo by Mike Sconzo"
+url = "https://www.secrepo.com/"
+ref = "auth.log.gz"
+licence = "CC-BY-4.0"
+licence_read = 'Page: "licensed under a Creative Commons Attribution 4.0 International License"'
+needs_notice = false
+mode = "local"
+fetch = "url"
+changes = "Local only. Lines taken evenly from the whole of each file."
+
+[[source.file]]
+path = "auth.log.gz"
+url = "https://www.secrepo.com/auth.log/auth.log.gz"
+sha256 = "b963369529d0ccda482d373d08fef44eda0f212dd6d8f93906d11f02f830e429"
+tags = ["real-syslog"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+
+[[source]]
+id = "zenodo-18895701"
+name = "Access log of an online shop"
+url = "https://zenodo.org/records/18895701"
+ref = "10.5281/zenodo.18895701"
+licence = "CC-BY-4.0"
+licence_read = 'Record: licence cc-by-4.0'
+needs_notice = false
+mode = "local"
+fetch = "url"
+changes = "Local only. Lines taken evenly from the whole of each file."
+
+[[source.file]]
+path = "domain.access.log"
+url = "https://zenodo.org/api/records/18895701/files/domain.access.log-20251208.anonymized.txt/content"
+sha256 = "d60f8cf9a907a7d70df201e8d931b5df6d3d384e21ed058551cc154089b84f59"
+tags = ["real-access"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+
+[[source]]
+id = "bots-v1"
+name = "Splunk Boss of the SOC dataset, version 1"
+url = "https://github.com/splunk/botsv1"
+ref = "botsv1"
+licence = "CC0-1.0"
+licence_read = 'README.md, Copyright and License: CC0 Public Domain Dedication'
+needs_notice = false
+mode = "local"
+fetch = "url"
+changes = "Local only. Lines taken evenly from the first bytes of each file."
+
+[[source.file]]
+path = "fgt_traffic"
+url = "https://s3.amazonaws.com/botsdataset/botsv1/json-by-sourcetype/botsv1.fgt_traffic.json.gz"
+range = "0-2999999"
+sha256 = "ac6c94131b6bb59747a55152332b1703764a3da58326e9ec8e308ce5d0a0ec77"
+tags = ["real-firewall"]
+unit = "line"
+keep = "extract splunk-raw spread 4000"
+
+[[source.file]]
+path = "suricata"
+url = "https://s3.amazonaws.com/botsdataset/botsv1/json-by-sourcetype/botsv1.suricata.json.gz"
+range = "0-2999999"
+sha256 = "80fdfc7a6f5dc9b17b5b4146c19a86826c09073847e9faecd2aad7c6c09343fd"
+tags = ["real-json"]
+unit = "line"
+keep = "extract splunk-raw spread 4000"
+
+[[source.file]]
+path = "iis.json.gz"
+url = "https://s3.amazonaws.com/botsdataset/botsv1/json-by-sourcetype/botsv1.iis.json.gz"
+sha256 = "b009878a79061cc3bd1f0c1a732659bfbd67ebd78a7df6985658576ee39f4b71"
+tags = ["real-w3c"]
+unit = "line"
+keep = '''extract splunk-raw match '^\d{4}-' spread 4000'''
+
+[[source]]
+id = "flypaper"
+name = "flypaper honeypot sessions"
+url = "https://github.com/zer0contextlost/flypaper"
+ref = "493e30ed06c8e5202acda9483421de95232f2552"
+licence = "CC-BY-4.0"
+licence_read = 'README.md: Data: [CC-BY-4.0](LICENSE)'
+needs_notice = false
+mode = "local"
+fetch = "url"
+changes = "Local only. Lines taken evenly from the whole of each file. A CSV file keeps its header, and none of its records spans lines."
+
+[[source.file]]
+path = "sessions-2026-12-14.jsonl.gz"
+url = "https://raw.githubusercontent.com/zer0contextlost/flypaper/493e30ed06c8e5202acda9483421de95232f2552/sessions/2026-12/sessions-2026-12-14.jsonl.gz"
+sha256 = "9bb68736acd2b5e893ba62ba71e9b4bc5f0e7d788e43cf2fb8445f67ab8fd57a"
+tags = ["real-json"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+
+[[source.file]]
+path = "campaigns/campaigns.csv"
+url = "https://raw.githubusercontent.com/zer0contextlost/flypaper/493e30ed06c8e5202acda9483421de95232f2552/campaigns/campaigns.csv"
+sha256 = "d316efa9c010e9149aac44f38b1d063d9300b8bb1c58c96ccae9c4653093e231"
+tags = ["real-csv"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+
+[[source.file]]
+path = "campaigns/campaign_ips.csv.gz"
+url = "https://raw.githubusercontent.com/zer0contextlost/flypaper/493e30ed06c8e5202acda9483421de95232f2552/campaigns/campaign_ips.csv.gz"
+sha256 = "293efadfde76c9ff65efe0bc76f7bdad2a6287489bb457c15ad5c07ffc6be9fc"
+tags = ["real-csv"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+
+[[source]]
+id = "coreruleset-lists"
+name = "OWASP CRS file-name lists"
+url = "https://github.com/coreruleset/coreruleset"
+ref = "e187daa08ae79bdcfe42ea1c06fdf7c8f40cf914"
+licence = "Apache-2.0"
+licence_read = "LICENSE"
+needs_notice = false
+mode = "local"
+fetch = "url"
+changes = "Local only. Unchanged."
+
+[[source.file]]
+path = "restricted-files.data"
+url = "https://raw.githubusercontent.com/coreruleset/coreruleset/e187daa08ae79bdcfe42ea1c06fdf7c8f40cf914/rules/restricted-files.data"
+sha256 = "e03d772a4607931e9d2060aa8856ac489ed3160f994f18401b9ba22bef1f390f"
+tags = ["word-list"]
+unit = "file"
+keep = "all"
+
+[[source.file]]
+path = "lfi-os-files.data"
+url = "https://raw.githubusercontent.com/coreruleset/coreruleset/e187daa08ae79bdcfe42ea1c06fdf7c8f40cf914/rules/lfi-os-files.data"
+sha256 = "97c643710e88d9ff3ad9bf2464fd1e812550048167d95fadf17bcbc40a7b305d"
+tags = ["word-list"]
+unit = "file"
+keep = "all"
+
+[[source]]
+id = "bots-v3"
+name = "Splunk Boss of the SOC v3"
+url = "https://github.com/splunk/botsv3"
+ref = "botsv3"
+licence = "CC0-1.0"
+licence_read = 'README.md, Copyright and License: CC0 Public Domain Dedication'
+needs_notice = false
+mode = "local"
+fetch = "url"
+changes = "Local only. The Cisco ASA, VPC flow, S3 access and load balancer records of the first two index journals, taken evenly."
+
+[[source.file]]
+path = "cisco-asa-106023"
+url = "https://botsdataset.s3.amazonaws.com/botsv3/botsv3_data_set.tgz"
+range = "0-102399999"
+member = "*/rawdata/journal.gz"
+sha256 = "4b10c89b826af09809410231f26b8d9aaaa8ce89e07a76053c70aa84410dd555"
+tags = ["real-firewall"]
+unit = "line"
+keep = '''extract find '%ASA-\d-106023: [\x20-\x7e]+' spread 4000'''
+
+[[source.file]]
+path = "cisco-asa-other"
+url = "https://botsdataset.s3.amazonaws.com/botsv3/botsv3_data_set.tgz"
+range = "0-102399999"
+member = "*/rawdata/journal.gz"
+sha256 = "4b10c89b826af09809410231f26b8d9aaaa8ce89e07a76053c70aa84410dd555"
+tags = ["real-firewall"]
+unit = "line"
+keep = '''extract find '%ASA-\d-(?!106023)\d{6}: [\x20-\x7e]+' spread 4000'''
+
+[[source.file]]
+path = "vpcflow"
+url = "https://botsdataset.s3.amazonaws.com/botsv3/botsv3_data_set.tgz"
+range = "0-102399999"
+member = "*/rawdata/journal.gz"
+sha256 = "4b10c89b826af09809410231f26b8d9aaaa8ce89e07a76053c70aa84410dd555"
+tags = ["real-vpc-flow"]
+unit = "line"
+keep = '''extract find '2 \d{12} eni-[0-9a-f]+(?: \S+){10} (?:OK|NODATA|SKIPDATA)' spread 4000'''
+
+[[source.file]]
+path = "s3-accesslogs"
+url = "https://botsdataset.s3.amazonaws.com/botsv3/botsv3_data_set.tgz"
+range = "0-102399999"
+member = "*/rawdata/journal.gz"
+sha256 = "4b10c89b826af09809410231f26b8d9aaaa8ce89e07a76053c70aa84410dd555"
+tags = ["real-s3"]
+unit = "line"
+keep = '''extract find '[0-9a-f]{64} [\w.-]+ \[[\x20-\x7e]+" -''''
+
+[[source.file]]
+path = "elb-accesslogs"
+url = "https://botsdataset.s3.amazonaws.com/botsv3/botsv3_data_set.tgz"
+range = "0-102399999"
+member = "*/rawdata/journal.gz"
+sha256 = "4b10c89b826af09809410231f26b8d9aaaa8ce89e07a76053c70aa84410dd555"
+tags = ["real-alb"]
+unit = "line"
+keep = '''extract find 'https? \d{4}-\d\d-\d\dT[\d:.]+Z app/[\x20-\x7e]+"''''

@@ -88,7 +88,7 @@ OTHERS = {
     "instr_msgpack_sniff": r"hand-.+",
     "instr_pairs": r"forti-regex|query-form|sd-long-split",
     "instr_paths_small": r".+-(?:many|sonic)(?:-u)?|.+-(?:memmem|skip|value)",
-    "instr_scrub": r"cold-scrub-hand(?:-first)?|value-clone",
+    "instr_scrub": r"cold-scrub-hand(?:-first)?|value-(?:.+-)?clone",
     "instr_set": r"(?:many|short|turn)/.+|cold-set-986-hand.*",
     "instr_strmatch": r"cold-.+-(?:ac|ac-lf|regex)-first|probe-.+",
     "instr_strmatch_set": r"find-iter-.+-joined",
@@ -110,7 +110,7 @@ HELPED = {
 }
 # What parts an arm's case from the side that runs it, where every other side of a
 # case races grippo's.
-SIDES = {"instr_time": "/", "instr_fields": "-"}
+SIDES = {"instr_time": "/", "instr_real": "/", "instr_fields": "-"}
 # Where a host mixes core types, the CPUs of the performance cores.
 CORE_CPUS = Path("/sys/devices/cpu_core/cpus")
 GUNGRAUN_ARGS = ("--default-tool=perf", "--output-format=json")
@@ -129,7 +129,7 @@ EXCEPTIONS = Path("docs/data/speed-exceptions.tsv")
 # The counts a step took again to judge a row, by run, row and figure.
 RECOUNT = "recount.json"
 # What two runs must share for their counts to compare.
-SAME = ("host", "src", "rustc", "local_corpus")
+SAME = ("host", "src", "rustc", "corpus", "local_corpus")
 # How a W workload's control arm ends: one step nothing under test touches.
 CONTROL = "/control"
 # The file that marks a directory as the gate's own, so the gate may clear it.
@@ -447,7 +447,11 @@ def rivals(rows: Collection[str]) -> dict[str, list[str]]:
                 against.append(theirs)
 
     for group in how_fast.GROUPS:
-        for pair in group.pairs:
+        pairs = list(group.pairs)
+        if group.discover and group.target not in SIDES:
+            named = (row.partition("/") for row in rows)
+            pairs += group.discover([a for t, _, a in named if t == group.target])
+        for pair in pairs:
             race(group.target, pair.grippo, pair.alt)
     for source, ours, theirs in RACES:
         race(source, ours, theirs)
@@ -716,6 +720,7 @@ def page(
     names: Sequence[str],
     why: Mapping[str, str],
     controls: str,
+    unrun: Collection[str] = (),
 ) -> str:
     """Return the release page.
 
@@ -724,6 +729,7 @@ def page(
         names: The earlier release and the later one.
         why: The reason each excused row takes more.
         controls: How far the control arms moved, from `drift`.
+        unrun: The benches the earlier release can't run.
     """
     old, new = names
 
@@ -738,6 +744,8 @@ def page(
     lost = sorted((x for x in raced if x[1] > 0), key=lambda x: -x[1])
     added = sum(r.was.warm is None and r.now.warm is not None for r in rows)
     gone = sum(r.was.warm is not None and r.now.warm is None for r in rows)
+
+    left_out = f": it can't run {', '.join(sorted(unrun))}" if unrun else ""
 
     counts = [f"{old} [instructions]", f"{new} [instructions]", "Change [%]"]
     whole = folded(
@@ -769,7 +777,7 @@ def page(
 
 **{new} takes fewer instructions than {old} on {fewer:,} of {len(changes):,} bench rows and more on {len(more):,}. The rest are within {SAME_PCT:g}%. On {len(lost):,} of the {len(raced):,} rows that race an alternative, the alternative takes fewer.**
 
-Both releases were built the same way in one directory on one host: release profile, fat LTO, `-C target-cpu=x86-64-v3` with PCLMULQDQ, and glibc malloc with `tcache_count=4096`. A figure is `instructions:u` an iteration, counted after a warm-up a fifth as long. {added:,} rows are new and {gone:,} are gone. {controls}
+Both releases ran one set of bench code and inputs, built the same way in one directory on one host: release profile, fat LTO, `-C target-cpu=x86-64-v3` with PCLMULQDQ, and glibc malloc with `tcache_count=4096`. A figure is `instructions:u` an iteration, counted after a warm-up a fifth as long. {added:,} rows have no {old} figure{left_out}. {gone:,} have no {new} figure. {controls}
 
 [Every row](data/{DATA.name}) has its [tier](strmatch.md#tiers), its allocations and its alternative. [performance.md](performance.md#where-alternatives-win) says where an alternative wins and why.
 
@@ -799,14 +807,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     runs = (args.before, args.after)
     metas = [json.loads((r / "meta.json").read_text(encoding="utf-8")) for r in runs]
-    for key in SAME:
-        if metas[0][key] != metas[1][key]:
+    # `inputs` is the bench code as well as the corpus, and an older gate saved none.
+    for key in (*SAME, "inputs"):
+        if metas[0].get(key, "") != metas[1].get(key):
             sys.exit(f"the runs differ in {key}, so their counts don't compare")
     names = [run.resolve().name.removeprefix("v") for run in runs]
     before, after = load(args.before, args.after), load(args.after, args.after)
-    # A bench the earlier release never had gives new rows. One it had must build.
-    had = {Path(file).stem for file in metas[0]["files"]}
-    before.why = {part: why for part, why in before.why.items() if part in had}
+    # The earlier library may lack what today's bench calls, which leaves no figure.
+    unrun, before.why = set(before.why), {}
     for name, taken in zip(names, (before, after), strict=True):
         if taken.why:
             part, why = next(iter(taken.why.items()))
@@ -825,7 +833,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         why = {r["row"]: r["reason"] for r in listed}
     controls = drift(before.rows, after.rows)
     (root / PAGE).write_text(
-        page(rows, names, why, controls), encoding="utf-8", newline="\n"
+        page(rows, names, why, controls, unrun), encoding="utf-8", newline="\n"
     )
     print(f"{len(rows)} rows to {DATA}, the page to {PAGE}")
     return 0

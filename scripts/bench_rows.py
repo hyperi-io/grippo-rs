@@ -78,9 +78,9 @@ HOW_FAST_FIGURES = (
     "grippo_median",
     "alt_median",
     "ratio",
-    "grippo_cycles",
-    "alt_cycles",
-    "cycles_ratio",
+    "grippo_ns",
+    "alt_ns",
+    "time_ratio",
 )
 # A module or a data file a bench source pulls in, relative to that source.
 PULLED = re.compile(r'#\[path = "([^"]+)"\]|include_(?:str|bytes)!\(\s*"([^"]+)"')
@@ -141,9 +141,11 @@ def answers(
         The first 16 hex digits of the sha256 of every answer's `repr`.
 
     Raises:
-        Disagreement: Naming the input, where a side raises or the two differ.
+        Disagreement: Naming the input, where a side raises or the two differ, or the
+            row, where every answer is empty and so times no work.
     """
     digest = hashlib.sha256()
+    worked = False
     for at, item in enumerate(items):
         try:
             got = ours(item)
@@ -161,9 +163,12 @@ def answers(
                 f"{case}: input {at} {item!r:.160}: grippo {got!r:.160}, "
                 f"the other side {other!r:.160}"
             )
+        worked = worked or bool(got)
         said = repr(got).encode("utf-8", "surrogatepass")
         digest.update(len(said).to_bytes(8, "little"))
         digest.update(said)
+    if not worked:
+        raise Disagreement(f"{case}: every answer is empty")
     return digest.hexdigest()[:16]
 
 
@@ -481,8 +486,8 @@ def how_fast_rows(root: Path, run: Rows) -> list[Listed]:
         if not (cells["grippo_median"] and cells["alt_median"]):
             sys.exit(f"how_fast {bench}/{arm} has no figures: {cells['note']}")
         key = (cells["job"], cells["grippo_arm"], cells["alt_arm"])
-        # Only the timestamp pairs are found from what an example lists.
-        inputs = bench_inputs(root, targets.get(key, how_fast.TIME.target))
+        target = targets.get(key) or how_fast.lister(cells["grippo_arm"])
+        inputs = bench_inputs(root, target)
         filled = tuple(name for name in HOW_FAST_FIGURES if cells[name])
         rows.append(
             Listed(

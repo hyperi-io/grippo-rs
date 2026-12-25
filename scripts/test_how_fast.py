@@ -102,12 +102,12 @@ def flat(ratio: float) -> how_fast.Reading:
 
 
 def raced(
-    grippo: str, alt: str, instructions: float, cycles: float, counted: bool = True
+    grippo: str, alt: str, instructions: float, time: float, counted: bool = True
 ) -> how_fast.Row:
     """A row of the CSV job against csv, its ratios as given."""
     pair = how_fast.Pair("Read CSV", "csv 1.4.0", grippo, alt, how_fast.Equal.ASSERTED)
-    readings = flat(instructions), flat(cycles)
-    return how_fast.Row(pair, *readings, counted, "setup assert", n=500)
+    readings = flat(instructions), flat(time)
+    return how_fast.Row(pair, *readings, counted, "setup assert over 3000 lines", n=500)
 
 
 def test_a_reading_is_a_ratio_a_repeat() -> None:
@@ -132,9 +132,46 @@ def test_a_figure_takes_the_fastest_rival_a_case() -> None:
 
     got = how_fast.Figure.of("Read CSV", "the csv crate", rows)
 
-    assert (got.ratios, got.cycles) == ((2.0, 4.0, 5.0), (3.0, 7.0, 1.5))
-    assert (got.middle, got.least) == (4.0, "a vs fast")
-    assert (got.less, got.most) == (3.0, 4.0)
+    assert got.cases == (
+        how_fast.Case(1.5, 5.0, "b vs slow", 3000),
+        how_fast.Case(3.0, 2.0, "a vs fast", 3000),
+        how_fast.Case(7.0, 4.0, "c vs slow", 3000),
+    )
+
+
+def test_the_top_case_has_enough_lines_where_any_does() -> None:
+    few, enough = (
+        how_fast.Case(9.0, 9.0, "few", 488),
+        how_fast.Case(4.0, 3.0, "x", 2000),
+    )
+
+    assert how_fast.Figure("a", "b", (enough, few)).top == enough
+    assert how_fast.Figure("a", "b", (few,)).top == few
+    with pytest.raises(SystemExit, match="few ran on 488 lines, too few to publish"):
+        how_fast.up_to([few])
+
+
+@pytest.mark.parametrize(
+    ("ratio", "says"),
+    [
+        (9.49, "9x"),
+        (7.67, "8x"),
+        (3.4, "3x"),
+        (2.96, "3x"),
+        (2.94, "2.9x"),
+        (2.3, "2.3x"),
+        (1.06, "1.1x"),
+        (123.4, "123x"),
+    ],
+)
+def test_a_top_level_figure_is_whole_from_3x_up(ratio: float, says: str) -> None:
+    assert how_fast.headline_x(ratio) == says
+
+
+@pytest.mark.parametrize("ratio", [1.04, 1.0, 0.9])
+def test_a_top_level_figure_is_a_gain(ratio: float) -> None:
+    with pytest.raises(SystemExit, match=f"reads {ratio:.2f}x: reword it"):
+        how_fast.headline_x(ratio)
 
 
 def test_the_arms_of_a_race_take_turns_at_one_n(
@@ -158,7 +195,7 @@ def test_the_arms_of_a_race_take_turns_at_one_n(
 
     assert n == how_fast.SLOWEST * 100
     assert found["grippo"]["instructions:u"] == [10.0, 10.0]
-    assert found["csv"]["cycles:u"] == [30.0, 30.0]
+    assert found["csv"]["duration_time"] == [30.0, 30.0]
     assert [arm for arm, _ in ran[::2]] == ["grippo", "csv", "csv", "grippo"]
     assert {count for _, count in ran} == {n, n // how_fast.WARM}
 
@@ -175,28 +212,67 @@ def test_finish_writes_a_tsv_that_reads_back_before_the_report_can_fail(
     with pytest.raises(RuntimeError, match="report failed"):
         how_fast.finish(rows, "abc123", out)
     (got,) = how_fast.load_tsv(out)
-    assert (got.instructions, got.cycles) == (rows[0].instructions, rows[0].cycles)
-    assert (got.counted, got.n) == (True, 500)
+    assert (got.instructions, got.time) == (rows[0].instructions, rows[0].time)
+    assert (got.counted, got.n, got.lines) == (True, 500, 3000)
+
+
+LISTED = {
+    "vs_crates": [
+        f"{rule}.grippo.{lines}"
+        for rule in ("syslog", "syslog_anchored")
+        for lines in ("hit", "hit@secrepo", "early_miss")
+    ],
+    "instr_real": [
+        *(f"regex/time/syslog@secrepo/{side}" for side in ("grippo", "regex")),
+        *(f"words/bad/syslog/{side}" for side in ("grippo", "regex", "ac", "ac-lf")),
+        *(
+            f"sshd/{kind}/{side}"
+            for kind in ("hit", "miss")
+            for side in ("grippo", "regex", "set")
+        ),
+    ],
+    "instr_time": [
+        f"{row}/{arm}"
+        for row in (*how_fast.TIME_ROWS, "clf@sotm34")
+        for arm in ("grippo-parse", "jiff-1.1.1-x", "chrono-0.4.46-y")
+    ],
+}
 
 
 def every_row() -> list[how_fast.Row]:
-    """Every pair the harness lists, twice as fast, and three times on a time row."""
-    rows = [
-        how_fast.Row(pair, flat(2.0), flat(2.0), True, pair.equal)
+    """Every pair the harness lists, three times as fast on 3,000 lines."""
+    return [
+        how_fast.Row(pair, flat(3.0), flat(3.0), True, "setup assert over 3000 lines")
         for group in how_fast.GROUPS
-        for pair in group.pairs
-    ]
-    rows += [
-        how_fast.Row(pair, flat(3.0), flat(3.0), True, pair.equal)
-        for pair in how_fast.time_pairs(
-            [
-                f"{row}/{arm}"
-                for row in how_fast.TIME_ROWS
-                for arm in ("grippo-parse", "jiff-1.1.1-x", "chrono-0.4.46-y")
-            ]
+        for pair in (
+            *group.pairs,
+            *(group.discover(LISTED[group.target]) if group.discover else ()),
         )
     ]
-    return rows
+
+
+def test_only_a_pair_on_a_real_log_or_a_real_set_keeps_its_job() -> None:
+    jobs = {(row.pair.grippo, row.pair.job) for row in every_row()}
+
+    assert ("clf@sotm34/grippo-parse", how_fast.TIME_JOB) in jobs
+    assert ("clf/grippo-parse", how_fast.TIME_JOB + how_fast.TEST) in jobs
+    assert ("concat@flypaper-reuse", how_fast.SPLIT) in jobs
+    assert ("concat-reuse", how_fast.SPLIT + how_fast.TEST) in jobs
+    assert ("sessions@flypaper/lowered", how_fast.CEL) in jobs
+    assert ("grippo-stream", "Read CSV" + how_fast.TEST) in jobs
+    assert not any(row[0].endswith(how_fast.TEST) for row in how_fast.README_ROWS)
+
+
+@pytest.mark.parametrize(
+    ("arm", "target"),
+    [
+        ("syslog.grippo.hit@secrepo", "vs_crates"),
+        ("words/bad/syslog/grippo", "instr_real"),
+        ("clf@sotm34/grippo-parse", "instr_time"),
+    ],
+)
+def test_a_pair_found_in_a_list_names_its_target(arm: str, target: str) -> None:
+    assert how_fast.lister(arm) == target
 
 
 def test_a_table_needs_every_pair_the_harness_lists() -> None:
@@ -205,8 +281,10 @@ def test_a_table_needs_every_pair_the_harness_lists() -> None:
     assert len(how_fast.readme_figures(rows)) == len(
         {row[:2] for row in how_fast.README_ROWS}
     )
-    for gone in (0, -1):
-        lost = [row for at, row in enumerate(rows) if at != gone % len(rows)]
+    fixed = next(row for row in rows if row.pair.grippo == "grippo-stream")
+    timed = next(row for row in rows if row.pair.grippo.startswith("iso_z/"))
+    for gone in (fixed, timed):
+        lost = [row for row in rows if row is not gone]
         assert len(how_fast.missing(lost)) == 1
         with pytest.raises(SystemExit, match="1 pairs weren't counted"):
             how_fast.readme_figures(lost)
@@ -216,7 +294,7 @@ def test_a_table_needs_every_pair_the_harness_lists() -> None:
 
 
 def test_a_timestamp_row_the_example_lost_stops_the_run() -> None:
-    with pytest.raises(SystemExit, match="no grippo arm for iso_z"):
+    with pytest.raises(SystemExit, match="no arm for iso_z"):
         how_fast.time_pairs(["iso_offset/grippo-parse", "iso_offset/jiff-1.1.1-x"])
 
 
@@ -225,11 +303,13 @@ def test_stream_splits_pair_frame_each_with_the_matched_hand_loop() -> None:
     matched = {
         (grippo, alt)
         for grippo, alt in pairs
-        if grippo.split("-")[0] in {"lf", "nul", "counted", "seq"}
+        if grippo.split("-")[0] in {"lf", "lf@syslog", "nul", "counted", "seq"}
     }
     assert matched == {
         ("lf-each-reuse", "lf-memchr"),
         ("lf-each-chunk", "lf-memchr-chunk"),
+        ("lf@syslog-each-reuse", "lf@syslog-memchr"),
+        ("lf@syslog-each-chunk", "lf@syslog-memchr-chunk"),
         ("lf-ndjson-each-reuse", "lf-ndjson-memchr"),
         ("lf-ndjson-each-chunk", "lf-ndjson-memchr-chunk"),
         ("nul-each-reuse", "nul-memchr"),
@@ -275,7 +355,8 @@ def test_a_group_whose_example_fails_its_setup_is_left_out_not_fatal(
 
 
 def figure(job: str, alternative: str, *ratios: float) -> how_fast.Figure:
-    return how_fast.Figure(job, alternative, ratios, ratios)
+    cases = (how_fast.Case(ratio, ratio, f"{ratio}", 3000) for ratio in ratios)
+    return how_fast.Figure(job, alternative, tuple(cases))
 
 
 def figures() -> list[how_fast.Figure]:
@@ -286,30 +367,64 @@ def figures() -> list[how_fast.Figure]:
     ]
 
 
-def test_the_table_gives_the_middle_case_the_range_and_the_cycles() -> None:
-    assert how_fast.table_lines(figures())[2:] == [
-        "| Run a grok pattern | the `grok` crate | 20.3x | 1.6x to 352x | 20.3x |",
-        "| Read CSV | the csv crate | 5.3x |  | 5.3x |",
-        "| Read INI or TOML | the crates & friends | 0.9x | 0.8x to 1.0x | 0.9x |",
+def test_the_table_gives_the_top_case_the_middle_and_the_range() -> None:
+    grok, csv, ini = (line.split(" | ") for line in how_fast.table_lines(figures())[2:])
+
+    assert grok[2:7] == ["351.7", "3,000", "352x", "20.3x", "1.6x to 352x"]
+    assert csv[1:7] == ["the csv crate", "5.26", "3,000", "5.3x", "5.3x", ""]
+    assert ini[7:] == ["1.0x", "0.9x", "0.8x to 1.0x |"]
+
+
+def test_a_pattern_row_says_how_many_lines_it_matched(tmp_path: Path) -> None:
+    program = tmp_path / "bench"
+    said = "regex/url/access: 40 of 3000 lines hit\\ninstr_real $1 $2 7\\n"
+    program.write_text(f'#!/bin/sh\nprintf "{said}" >&2\n', encoding="utf-8")
+    program.chmod(0o755)
+
+    total, over = how_fast.printed(program, "regex/url/access/grippo", 9)
+
+    pair = how_fast.Pair(
+        "Match a regex", "regex", "a/b", "a/c", how_fast.Equal.ASSERTED
+    )
+    row = how_fast.Row(pair, flat(2.0), flat(3.0), True, f"setup assert{over}")
+    *_, line = how_fast.table_lines([how_fast.Figure.of("Match", "regex", [row])])
+    assert total == 7
+    assert " | 40 of 3,000 | 3.0x | " in line
+
+
+def test_the_engine_table_gives_each_side_of_a_rule_in_turn() -> None:
+    pairs = how_fast.vs_crates_pairs(["syslog.grippo.hit"])
+    cost = how_fast.Reading(1000.4, 2500, 2.5, 2.5, 2.5)
+    shown = "vs_crates check: True over 3000 different lines"
+    rows = [how_fast.Row(pair, cost, cost, True, shown) for pair in pairs]
+
+    *_, line = how_fast.engine_table(rows)
+
+    assert line.startswith("| syslog hit | 3,000 | 1,000 ns, 1,000 | 2,500 ns, 2,500 |")
+
+
+def test_a_readme_row_words_the_top_case_and_refuses_a_loss() -> None:
+    top = how_fast.Case(9.49, 7.67, "top", 3000)
+    shown = [
+        how_fast.Figure(*key, (how_fast.Case(1.2, 9.9, "low", 3000), top))
+        for key in {row[:2]: None for row in how_fast.README_ROWS}
     ]
-
-
-def test_the_readme_gives_the_lower_count_and_refuses_a_loss() -> None:
-    of = {row[:2]: 9.0 for row in how_fast.README_ROWS}
-    shown = [how_fast.Figure(*key, (ratio,), (4.0,)) for key, ratio in of.items()]
 
     lines = how_fast.readme_lines(shown)
 
-    assert lines[-1].startswith("| CEL filters | 4.0x less CPU than the cel crate's")
+    assert lines[-1] == (
+        "| CEL filters | Up to 9x faster on 8x less CPU than the cel crate's interpreter |"
+    )
     losing = [figure(f.job, f.alternative, 0.9) for f in shown]
-    with pytest.raises(SystemExit, match="reads 0.90x less CPU: reword it"):
+    with pytest.raises(SystemExit, match="reads 0.90x: reword it"):
         how_fast.readme_lines(losing)
 
 
 def py_row(job: str, case: str, ratio: str, same_as: str = "") -> dict[str, str]:
     spread = {"ratio_low": ratio, "ratio_high": ratio, "same_as": same_as}
     times = {"grippo_ns": "1000.4", "stdlib_ns": "2000" if ratio else ""}
-    return {"job": job, "case": case, "ratio": ratio} | spread | times
+    counts = {"records": "3000", "matched": "40", "instructions_ratio": ratio}
+    return {"job": job, "case": case, "ratio": ratio} | spread | times | counts
 
 
 def test_the_python_readme_takes_the_faster_library_call() -> None:
@@ -324,9 +439,12 @@ def test_the_python_readme_takes_the_faster_library_call() -> None:
 
     readme, page = how_fast.py_lines(rows)
 
-    assert "| Regex | 3.0x less time than `re` |" in readme
-    assert any(" | 2.0x to 5.0x less time than " in line for line in readme)
-    assert "| | ISO 8601 time | 1,000 | 2,000 | 2.0x more time | 0.5x |" in page
+    assert "| Regex | Up to 3x faster on 3x less CPU than `re` |" in readme
+    assert any(" | Up to 5x faster on 5x less CPU than " in line for line in readme)
+    assert (
+        "| | ISO 8601 time | 40 of 3,000 | 1,000 | 2,000 | 2.0x more time | 0.5x |"
+        in page
+    )
     assert not any("Scrub" in line for line in page)
 
 
@@ -371,7 +489,7 @@ def test_the_chart_rows_and_labels_follow_the_table_order() -> None:
     shown = figures()
     root = drawn(how_fast.chart_svg(shown, how_fast.THEMES["light"]))
 
-    table_cells = [line.split(" | ")[2] for line in how_fast.table_lines(shown)[2:]]
+    table_cells = [line.split(" | ")[5] for line in how_fast.table_lines(shown)[2:]]
     assert texts(root, "600") == table_cells
     ys = [
         float(t.get("y", "0"))
@@ -432,13 +550,17 @@ def test_every_page_with_a_figure_takes_it_from_the_run(tmp_path: Path) -> None:
         "how-fast-dark.svg",
     }
     assert (
-        "| Read CSV | the csv crate | 2.0x |"
+        "| Read a user agent | ua-parser | "
         in pages[how_fast.ROOT / "docs/performance.md"]
     )
     for name in ("README.md", "grippo-py/README.md"):
         text = pages[how_fast.ROOT / name]
         old = (how_fast.ROOT / name).read_text(encoding="utf-8")
-        assert (text != old, len(text.splitlines())) == (True, len(old.splitlines()))
+        prose, before = (
+            [line for line in page.splitlines() if not line.startswith("|")]
+            for page in (text, old)
+        )
+        assert (text != old, prose) == (True, before)
 
 
 def luminance(colour: str) -> float:

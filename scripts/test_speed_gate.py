@@ -22,7 +22,7 @@ import speed_gate as sg
 import success_table as st
 
 ROW, HAND = "instr_demo/grippo", "instr_demo/hand"
-PARALLEL = {"host": "h", "src": "s", "rustc": "r", "local_corpus": "c"}
+PARALLEL = {"host": "h", "src": "s", "rustc": "r", "corpus": "c", "local_corpus": "l"}
 BENCH = "crates/grippo/examples/instr_demo.rs"
 META = PARALLEL | {"cpu_time": True, "files": {BENCH: "1"}}
 INPUT = "crates/grippo/Cargo.toml"
@@ -87,9 +87,12 @@ def test_two_equal_runs_pass(tmp_path: Path) -> None:
         (run(rows={ROW: reading()}), "row gone: instr_demo/hand is in the last run"),
         (run(reading(allocs=None)), "missing figure: instr_demo/grippo has no alloc"),
         (run(rows={}, why={"instr_demo": "E0432"}), "no rows: instr_demo: E0432"),
-        (run(meta=META | {"host": "other"}), "not comparable: the last run"),
+        *(
+            (run(meta=META | {key: "other"}), "not comparable: the last run")
+            for key in PARALLEL
+        ),
     ],
-    ids=["answer", "deleted-row", "gone-row", "figure", "build", "host"],
+    ids=["answer", "deleted-row", "gone-row", "figure", "build", *PARALLEL],
 )
 def test_a_broken_run_fails_and_still_shows_the_speeds(
     tmp_path: Path, now: sg.Run, says: str
@@ -156,6 +159,43 @@ def test_a_bench_or_an_arm_the_baseline_tree_lacked_needs_no_baseline(
     assert held(run(), tmp_path / "bench", before_the_bench) == []
     assert held(run(), tmp_path / "asked", asked_for_it) == []
     assert held(run(), tmp_path / "arm", before_the_arm) == []
+
+
+def test_a_row_the_earlier_library_cannot_run_on_the_same_inputs_has_no_baseline(
+    tmp_path: Path,
+) -> None:
+    meta = META | {"inputs": "i"}
+    now = run(meta=meta)
+    unbuilt = run(rows={}, why={"instr_demo": "E0432"}, meta=meta)
+    moved = run(reading(warm=None, why="the answers moved"), meta=meta)
+
+    assert held(now, tmp_path / "bench", unbuilt) == []
+    assert held(now, tmp_path / "arm", moved) == []
+    assert held(run(meta=META | {"inputs": "j"}), tmp_path / "other", unbuilt)
+
+
+def test_a_library_is_counted_on_the_bench_code_and_corpus_of_another_tree(
+    tmp_path: Path,
+) -> None:
+    old, new = tmp_path / "old", tmp_path / "new"
+    library = "crates/grippo/src/lib.rs"
+    data = f"{st.CORPUS}/log.txt"
+    for tree in (old, new):
+        for path in (BENCH, library, data, f"{sg.TESTKIT}/src/lib.rs"):
+            (tree / path).parent.mkdir(parents=True, exist_ok=True)
+            (tree / path).write_text(tree.name, encoding="utf-8")
+    (old / st.CORPUS / "gone.txt").write_text("old", encoding="utf-8")
+    inputs = (BENCH, st.CORPUS.as_posix())
+    listed = br.Listed("table", "instr_demo", "grippo", "", inputs, "", ("after",))
+    (new / br.LIST).parent.mkdir(parents=True)
+    with (new / br.LIST).open("w", encoding="utf-8") as handle:
+        br.write_list([listed], handle)
+
+    sg.give_inputs(old, new)
+
+    given = sg.input_paths(new)
+    assert br.input_digest(old, given) == br.input_digest(new, given)
+    assert (old / library).read_text(encoding="utf-8") == "old"
 
 
 @pytest.mark.parametrize(
@@ -399,6 +439,7 @@ def test_a_full_take_counts_what_a_quick_step_inherited(
     monkeypatch.setattr(st, "corpora", lambda src: {})
     monkeypatch.setattr(st, "examples", lambda src: {"instr_demo": ""})
     monkeypatch.setattr(sg, "digests", lambda src: {})
+    monkeypatch.setattr(sg, "input_paths", lambda src: ())
     monkeypatch.setattr(sg, "build", lambda *args: None)
     monkeypatch.setattr(sg, "count", count)
     monkeypatch.setattr(sg.bo, "run", lambda *args, **kwargs: "")

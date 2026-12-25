@@ -1,0 +1,58 @@
+# Rules other projects publish, whole, for the benches on real logs. Tab separated: kind, name, text.
+# pattern: deponian/logalize 20ad220, builtins/patterns, MIT. The parts of each are joined.
+# words: deponian/logalize 20ad220, builtins/words, MIT.
+# sshd-name, sshd: crowdsecurity/hub b527fef, parsers/s01-parse/crowdsecurity/sshd-logs.yaml, MIT.
+#   The names it defines, then its nodes in order.
+pattern	rfc3339	(\b[1-9]\d{3}-(?:(?:0[1-9]|1[0-2])-(?:0[1-9]|1\d|2[0-8])|(?:0[13-9]|1[0-2])-(?:29|30)|(?:0[13578]|1[02])-31)|(?:[1-9]\d(?:0[48]|[2468][048]|[13579][26])|(?:[2468][048]|[13579][26])00)-02-29)(T|t)((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?)(Z|z|[+-][01]\d:[0-5]\d\b)
+pattern	time	(\b\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?\b)
+pattern	date-1	(\b(?:\d{4}[-/]\d{2}[-/]\d{2}|\d{2}[-/]\d{2}[-/]\d{4})\b)
+pattern	date-2	(\b\d{1,2}[\t /-](?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)(?:[\t /-]\d{4})?\b)
+pattern	date-3	(\b(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[\t /-]\d{1,2}(?:[\t /-]\d{4})?\b)
+pattern	date-4	(\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Wed|Thu|Fri|Sat|Sun)[\t ]\d{1,2}\b)
+pattern	duration	(^|[^a-zA-Z0-9])(\d+(?:\.\d+)?)((?:\x{b5}s|ms|s|m|h|d)\b)
+pattern	ipv4-address	(\b(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(?:\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)){3})((?::\d{1,5}|/\d{1,2})?\b)
+pattern	ipv6-address	(\[?)((?:(?:(?:[0-9a-fA-F]{1,4}:){6}|::(?:[0-9a-fA-F]{1,4}:){5}|(?:[0-9a-fA-F]{1,4})?::(?:[0-9a-fA-F]{1,4}:){4}|(?:(?:[0-9a-fA-F]{1,4}:){0,1}[0-9a-fA-F]{1,4})?::(?:[0-9a-fA-F]{1,4}:){3}|(?:(?:[0-9a-fA-F]{1,4}:){0,2}[0-9a-fA-F]{1,4})?::(?:[0-9a-fA-F]{1,4}:){2}|(?:(?:[0-9a-fA-F]{1,4}:){0,3}[0-9a-fA-F]{1,4})?::[0-9a-fA-F]{1,4}:|(?:(?:[0-9a-fA-F]{1,4}:){0,4}[0-9a-fA-F]{1,4})?::)(?:[0-9a-fA-F]{1,4}:[0-9a-fA-F]{1,4}|(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})|(?:(?:[0-9a-fA-F]{1,4}:){0,5}[0-9a-fA-F]{1,4})?::[0-9a-fA-F]{1,4}|(?:(?:[0-9a-fA-F]{1,4}:){0,6}[0-9a-fA-F]{1,4})?::)(?:%[0-9A-Za-z._~-]+)?)(\]?)((?::\d{1,5})?)
+pattern	mac-address	(\b(?:[[:xdigit:]]{2}[:-]){5}[[:xdigit:]]{2}\b)
+pattern	url	(^["']?|[^[:alnum:]="']|[^=]["'])([[:alpha:]][[:alnum:]+.-]*)(://)((?:[^\s/?#@"'<>]*@)?)(\[[^\s\]"'<>]*\]|[^\s/?#:"'<>]*)((?::\d{1,5})?)((?:/(?:[^\s?#"'<>]*[^\s?#"'<>.,;:!)\]}])?)?)((?:\?(?:[^\s#"'<>]*[^\s#"'<>.,;:!)\]}])?)?)((?:#(?:[^\s"'<>]*[^\s"'<>.,;:!)\]}])?)?)
+pattern	path	(\B(?:~|\.{1,2})?(?:/[[:alnum:]_.@%+~-]*[[:alnum:]_@%+~-])+/?)
+pattern	uuid	(\b[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}\b)
+pattern	logfmt-general	((?:^|[\t ]+)[^=\t ]+)(=)([^\s]+)
+pattern	logfmt-string	((?:^|[\t ]+)[^=\t ]+)(=)(")(.+?[^\\])(")
+words	bad	alarm|block|close|crit|critical|deny|disable|down|empty|end|err|error|exit|fail|failure|false|fatal|invalid|null|offline|shut|stop|terminate|unable|unreach
+words	good	active|clean|complete|configure|connect|done|enable|finish|found|listen|load|ok|okay|online|open|ready|register|start|succeed|success|successful|successfully|true|valid
+words	info	attempt|debug|detected|ignore|inf|info|readonly
+words	warning	miss|reload|restart|skip|warn|wrn
+sshd-name	IPv4_WORKAROUND	(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)
+sshd-name	IP_WORKAROUND	(?:%{IPV6}|%{IPv4_WORKAROUND})
+sshd-name	SSHD_FAIL_ANCHORED	^Failed %{WORD:sshd_auth_type} for %{USERNAME:sshd_invalid_user} from %{IP:sshd_client_ip} port %{NUMBER:sshd_port} %{WORD:sshd_protocol}
+sshd-name	SSHD_USER_FAIL_ANCHORED	^Failed password for invalid user %{USERNAME:sshd_invalid_user} from %{IP:sshd_client_ip} port %{NUMBER:sshd_port} %{WORD:sshd_protocol}$
+sshd-name	SSHD_DISC_PREAUTH_ANCHORED	^Disconnected from %{IP:sshd_client_ip} port %{NUMBER:sshd_port}\s*(?:\[%{GREEDYDATA:sshd_privsep}\]|)
+sshd-name	SSHD_BAD_VERSION_ANCHORED	^Bad protocol version identification '%{GREEDYDATA}' from %{IP:sshd_client_ip}
+sshd-name	SSHD_AUTH_FAIL	^pam_%{DATA:pam_type}\(sshd:auth\): authentication failure; logname= uid=%{NUMBER:uid}? euid=%{NUMBER:euid}? tty=ssh ruser= rhost=%{IP_WORKAROUND:sshd_client_ip}( %{SPACE}user=%{USERNAME:sshd_invalid_user})?
+sshd-name	SSHD_MAGIC_VALUE_FAILED	^Magic value check failed \(\d+\) on obfuscated handshake from %{IP_WORKAROUND:sshd_client_ip} port \d+
+sshd-name	SSHD_INVALID_USER	^Invalid user\s*%{USERNAME:sshd_invalid_user}? from %{IP_WORKAROUND:sshd_client_ip}( port \d+)?$
+sshd-name	SSHD_INVALID_USER_ALT	^Failed keyboard-interactive/pam for invalid user %{USERNAME:sshd_invalid_user} from %{IP_WORKAROUND:sshd_client_ip}( port \d+)?( ssh2)?$
+sshd-name	SSHD_INVALID_BANNER	^banner exchange: Connection from %{IP_WORKAROUND:sshd_client_ip} port \d+: invalid format
+sshd-name	SSHD_PREAUTH_AUTHENTICATING_USER	^Connection (closed|reset) by( (authenticating|invalid) user %{USERNAME:sshd_invalid_user})? %{IP_WORKAROUND:sshd_client_ip} port \d+ \[preauth\]$
+sshd-name	SSHD_PREAUTH_AUTHENTICATING_USER_ALT	^Disconnected from (authenticating|invalid) user %{USERNAME:sshd_invalid_user} %{IP_WORKAROUND:sshd_client_ip} port \d+ \[preauth\]$
+sshd-name	SSHD_BAD_KEY_NEGOTIATION	^Unable to negotiate with %{IP_WORKAROUND:sshd_client_ip} port \d+: no matching (host key type|key exchange method|MAC) found.
+sshd-name	SSHD_NOT_ALLOWED_USER	^User %{USERNAME:sshd_invalid_user}? from %{IP_WORKAROUND:sshd_client_ip}( port \d+)? not allowed because not listed in AllowUsers
+sshd-name	SSHD_AUTH_TIMEOUT	^(fatal: )?Timeout before authentication for %{IP_WORKAROUND:sshd_client_ip}( port \d+)?
+sshd-name	SSHD_DISPATCH_FATAL	^ssh_dispatch_run_fatal: Connection from %{IP_WORKAROUND:sshd_client_ip}( port \d+)?: message authentication code incorrect \[preauth\]
+sshd-name	SSHD_REFUSED_CONN	^refused connect from.*\((::ffff:)?%{IP_WORKAROUND:sshd_client_ip}\)
+sshd	SSHD_FAIL_ANCHORED	%{SSHD_FAIL_ANCHORED}
+sshd	SSHD_PREAUTH_AUTHENTICATING_USER_ALT	%{SSHD_PREAUTH_AUTHENTICATING_USER_ALT}
+sshd	SSHD_PREAUTH_AUTHENTICATING_USER	%{SSHD_PREAUTH_AUTHENTICATING_USER}
+sshd	SSHD_DISC_PREAUTH_ANCHORED	%{SSHD_DISC_PREAUTH_ANCHORED}
+sshd	SSHD_BAD_VERSION_ANCHORED	%{SSHD_BAD_VERSION_ANCHORED}
+sshd	SSHD_INVALID_USER	%{SSHD_INVALID_USER}
+sshd	SSHD_INVALID_USER_ALT	%{SSHD_INVALID_USER_ALT}
+sshd	SSHD_NOT_ALLOWED_USER	%{SSHD_NOT_ALLOWED_USER}
+sshd	SSHD_INVALID_BANNER	%{SSHD_INVALID_BANNER}
+sshd	SSHD_USER_FAIL_ANCHORED	%{SSHD_USER_FAIL_ANCHORED}
+sshd	SSHD_AUTH_FAIL	%{SSHD_AUTH_FAIL}
+sshd	SSHD_MAGIC_VALUE_FAILED	%{SSHD_MAGIC_VALUE_FAILED}
+sshd	SSHD_BAD_KEY_NEGOTIATION	%{SSHD_BAD_KEY_NEGOTIATION}
+sshd	SSHD_AUTH_TIMEOUT	%{SSHD_AUTH_TIMEOUT}
+sshd	SSHD_DISPATCH_FATAL	%{SSHD_DISPATCH_FATAL}
+sshd	SSHD_REFUSED_CONN	%{SSHD_REFUSED_CONN}

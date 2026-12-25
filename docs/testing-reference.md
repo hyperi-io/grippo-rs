@@ -136,7 +136,7 @@ The reads differential test mutates the corpus's JSON records (cut, flipped byte
 Where the corpus is thin, and what we tried:
 
 - GELF. No GELF messages under a licence we can ship. go-gelf holds its samples inside Go code, and a log shipper's GELF test builds its own. The gelf parser runs over the corpus JSON records instead, which checks it doesn't fall over and nothing more.
-- W3C with quoted values. IIS writes `+` for a space, so the IIS logs in the corpus hold no quote, and a proxy's quoted `cs(User-Agent)` is read from hand-written rows only.
+- W3C with quoted values. IIS never quotes, so a quote in its logs is the client's, and a proxy's quoted `cs(User-Agent)` is read from hand-written rows only.
 - CRI. A handful of lines, lifted from the container parser tests of the OpenTelemetry Collector and a log shipper. The search found no published raw CRI log file.
 - Docker lines with a credential in their JSON. The published ones hold none, so the scrub labels put a made-up one in. The AWS CLI's examples hold the one real layout, a secret's JSON in `SecretString`.
 - psql and a password. The published commands take it from `PGPASSWORD` or a prompt, so none has one on its line.

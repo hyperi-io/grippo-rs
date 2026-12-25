@@ -20,6 +20,9 @@
 //!   rows repeated to 64 KB. The corpus files average 2.5 KB, so building a reader for each
 //!   weighs on `csv`'s count.
 //!
+//! - `grippo-stream@<file>` and `csv-stream@<file>`: one real file, `campaigns` with a JSON
+//!   list quoted in each row and `campaign-ips` with no quotes.
+//!
 //! Before either arm runs, the two are held to the same values, record by
 //! record. Setup prints the records and value bytes each arm reads. Run
 //! `instr_csv grippo 2000` under `perf stat -e instructions:u`, or
@@ -69,6 +72,16 @@ fn streams() -> Vec<Vec<u8>> {
     };
     let files = bodies().into_iter().filter(|body| whole(body));
     files.map(grown).collect()
+}
+
+/// The real files, by the name of their arms.
+const REAL: [(&str, &str); 2] = [
+    ("campaigns", "campaigns/campaigns.csv"),
+    ("campaign-ips", "campaigns/campaign_ips.csv.gz"),
+];
+
+fn real(path: &str) -> Vec<Vec<u8>> {
+    vec![corpus::file_bytes("flypaper", path)]
 }
 
 /// A reader taking each stream's first row as its header.
@@ -139,7 +152,7 @@ fn columns_reader() -> CsvReader {
 fn main() -> ExitCode {
     same_records(bodies());
     same_records(streams());
-    let arms = vec![
+    let mut arms = vec![
         Arm::new("grippo-stream", || {
             let bodies = streams();
             let mut reader = reader();
@@ -182,5 +195,19 @@ fn main() -> ExitCode {
             iteration
         }),
     ];
+    for (name, path) in REAL {
+        arms.push(Arm::new(format!("grippo-stream@{name}"), move || {
+            same_records(real(path));
+            let (bodies, mut reader) = (real(path), reader());
+            eprintln!("{name}: {} lines", grippo_pass(&mut reader, &bodies).0);
+            let iteration: Iteration = Box::new(move |_| grippo_pass(&mut reader, &bodies).1);
+            iteration
+        }));
+        arms.push(Arm::new(format!("csv-stream@{name}"), move || {
+            let (bodies, mut record) = (real(path), ByteRecord::new());
+            let iteration: Iteration = Box::new(move |_| csv_pass(&mut record, &bodies).1);
+            iteration
+        }));
+    }
     instr::run("instr_csv", &arms)
 }

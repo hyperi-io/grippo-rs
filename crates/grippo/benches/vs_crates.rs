@@ -6,16 +6,17 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! Four grok rules and the stock spellings of three, each run by grippo, by the `regex` crate on the regex the rule expands to
-//! (`captures`, and `captures_read` with reused locations), and by the `grok` crate on its own
-//! pattern library, over corpus lines: a hit, a miss that shares the rule's opening, and a
-//! miss that shares nothing. The `_anchored` rules are `^%{NAME}$`, the one spelling grippo has
-//! compiled code for.
+//! Five grok rules and the stock spellings of three over real logs, each run by grippo, by the
+//! `regex` crate on the regex the rule expands to (`captures`, and `captures_read` with reused
+//! locations), and by the `grok` crate on its own pattern library. A line is a hit, a miss that
+//! shares the rule's opening or a miss that shares nothing. The `_anchored` rules are
+//! `^%{NAME}$`, the one spelling grippo has compiled code for.
 //!
 //! The binary is a counter, not a timer: `vs_crates ARM N` runs `N` records of one arm and
 //! exits, so `scripts/bench_vs_crates.py` reads time, CPU time and instructions from the
 //! difference between two run lengths. `vs_crates list` prints the arms and `vs_crates check`
-//! compares every engine's captures on every line.
+//! compares every engine's captures on every line, after a count of the lines each rule takes of
+//! each file it reads.
 //!
 //! Run with `cargo bench --bench vs_crates --features grok`.
 
@@ -29,7 +30,7 @@
     reason = "a grok pattern names its captures in braces"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::hint::black_box;
 use std::process::ExitCode;
 
@@ -40,8 +41,8 @@ use grippo_testkit::corpus;
 use grok_crate::{Grok as GrokCrate, Pattern as GrokCratePattern};
 use regex::{CaptureLocations, Regex};
 
-/// The most lines a set keeps, taken evenly from what the corpus gives.
-const SET_CAP: usize = 128;
+/// The most lines a file gives a set, taken evenly from those that fit it.
+const FILE_CAP: usize = 4_000;
 
 /// The longest line a set keeps.
 const LINE_CAP: usize = 2048;
@@ -55,7 +56,8 @@ struct Rule {
     pattern: &'static str,
     /// Lines the rule takes.
     hits: Files,
-    /// Lines that start like the rule and fail partway.
+    /// Lines that start like the rule and fail partway, none for a rule that takes every line
+    /// of its kind.
     late: Files,
     /// What of a corpus line the rule is run on. The stock spellings are anchored, so they see
     /// the line the way the stage before them leaves it.
@@ -67,14 +69,6 @@ const fn whole(line: &'static str) -> &'static str {
     line
 }
 
-/// The line without a leading `<NN>` syslog priority, as a syslog stage hands it on.
-fn without_priority(line: &'static str) -> &'static str {
-    line.strip_prefix('<')
-        .and_then(|rest| rest.split_once('>'))
-        .filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        .map_or(line, |(_, tail)| tail)
-}
-
 /// A Cisco ASA line from the text after its `%ASA-n-nnnnnn: ` tag, as `CISCO_TAGGED_SYSLOG`
 /// leaves it.
 fn asa_body(line: &'static str) -> &'static str {
@@ -83,65 +77,44 @@ fn asa_body(line: &'static str) -> &'static str {
         .map_or(line, |(_, body)| body)
 }
 
+/// Eight log files, each as rsyslog or syslogd wrote it.
 const SYSLOG_FILES: Files = &[
-    ("own-syslog", "3164/dovecot.log"),
-    ("own-syslog", "3164/named.log"),
-    ("own-syslog", "3164/postfix.log"),
-    ("own-syslog", "3164/sshd.log"),
-    ("own-syslog", "3164/system.log"),
-    ("own-syslog", "3164/vsftpd.log"),
+    ("sotm34", "messages"),
+    ("sotm34", "secure"),
+    ("sotm34", "maillog"),
+    ("zenodo-20001206-x", "auth.log"),
+    ("zenodo-20001206-x", "syslog"),
+    ("zenodo-20001206-y", "auth.log.4"),
+    ("zenodo-20001206-y", "syslog.3"),
+    ("secrepo", "auth.log.gz"),
 ];
 
-const ASA_FILES: Files = &[
-    (
-        "logtriage",
-        "samples/cisco-asa/malicious/cisco_asa_attack.log",
-    ),
-    ("logtriage", "samples/cisco-asa/benign/cisco_asa_normal.log"),
-];
+const ASA_FILES: Files = &[("bots-v3", "cisco-asa-106023")];
 
-const FORTIGATE_FILES: Files = &[
-    ("logtriage", "samples/fortigate/benign/fortigate_normal.log"),
-    (
-        "logtriage",
-        "samples/fortigate/malicious/fortigate_attack.log",
-    ),
-];
+/// Every other message of the same firewalls.
+const ASA_LATE: Files = &[("bots-v3", "cisco-asa-other")];
 
-/// ASA and `FortiGate` lines open with a month and a day, then a year where the syslog rule
-/// wants a time.
-const SYSLOG_LATE: Files = &[
-    (
-        "logtriage",
-        "samples/cisco-asa/malicious/cisco_asa_attack.log",
-    ),
-    ("logtriage", "samples/cisco-asa/benign/cisco_asa_normal.log"),
-    ("logtriage", "samples/fortigate/benign/fortigate_normal.log"),
-    (
-        "logtriage",
-        "samples/fortigate/malicious/fortigate_attack.log",
-    ),
-];
+const FORTIGATE_FILES: Files = &[("bots-v1", "fgt_traffic")];
+
+const IPTABLES_FILES: Files = &[("sotm34", "iptablesyslog")];
 
 const ACCESS_FILES: Files = &[
-    ("own-httpd", "access.log"),
-    ("own-nginx", "access.log"),
-    ("apache-http-logs", "w3af.txt"),
+    ("zenodo-20001206-x", "web-access.log"),
+    ("zenodo-20001206-y", "sub8.access_log"),
+    ("zenodo-20001206-y", "sub14.access_log"),
+    ("zenodo-20001206-y", "sub22.access_log"),
+    ("sotm34", "access_log"),
 ];
 
 /// The common log format ends at the byte count, where the combined one goes on.
-const ACCESS_LATE: Files = &[
-    ("own-httpd", "access-common.log"),
-    ("apache-http-logs", "acunetix.txt"),
-    ("apache-http-logs", "netsparker.txt"),
-];
+const ACCESS_LATE: Files = &[("nasa-http", "NASA_access_log_Jul95.gz")];
 
 const RULES: &[Rule] = &[
     Rule {
         name: "syslog",
         pattern: "%{SYSLOGLINE}",
         hits: SYSLOG_FILES,
-        late: SYSLOG_LATE,
+        late: &[],
         view: whole,
     },
     Rule {
@@ -155,16 +128,23 @@ const RULES: &[Rule] = &[
         name: "firewall",
         pattern: "%{CISCOFW106023}",
         hits: ASA_FILES,
-        // Every other ASA message in the corpus.
-        late: ASA_FILES,
+        late: ASA_LATE,
         view: whole,
     },
     Rule {
         name: "kv",
-        pattern: r#"srcip=%{IP:srcip} srcport=%{INT:srcport} dstip=%{IP:dstip} dstport=%{INT:dstport} proto=%{INT:proto} action="%{WORD:action}""#,
+        pattern: r#"srcip=%{IP:srcip} srcport=%{INT:srcport} srcintf="%{DATA:srcintf}" dstip=%{IP:dstip} dstport=%{INT:dstport} dstintf="%{DATA:dstintf}""#,
         hits: FORTIGATE_FILES,
-        // The event and UTM lines carry a srcip= and no srcport=.
+        // An interface with no quotes round it, or no port.
         late: FORTIGATE_FILES,
+        view: whole,
+    },
+    Rule {
+        name: "iptables",
+        pattern: "IN=%{WORD:in} .*SRC=%{IP:src} DST=%{IP:dst} LEN=%{INT:len} .*PROTO=%{WORD:proto} SPT=%{INT:spt} DPT=%{INT:dpt}",
+        hits: IPTABLES_FILES,
+        // ICMP has no ports.
+        late: IPTABLES_FILES,
         view: whole,
     },
     // The stock spellings. Compiled code is keyed on `^%{NAME}$` alone, so these three run it
@@ -174,8 +154,8 @@ const RULES: &[Rule] = &[
         name: "syslog_anchored",
         pattern: "^%{SYSLOGLINE}$",
         hits: SYSLOG_FILES,
-        late: SYSLOG_LATE,
-        view: without_priority,
+        late: &[],
+        view: whole,
     },
     Rule {
         name: "access_anchored",
@@ -188,32 +168,52 @@ const RULES: &[Rule] = &[
         name: "firewall_anchored",
         pattern: "^%{CISCOFW106023}$",
         hits: ASA_FILES,
-        late: ASA_FILES,
+        late: ASA_LATE,
         view: asa_body,
     },
 ];
 
 /// Real JSON lines, which share nothing with any rule.
-const EARLY: Files = &[("own-nginx", "access.json")];
+const EARLY: Files = &[("bots-v1", "suricata")];
 
-/// The three line sets an arm cycles through.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Hit,
-    LateMiss,
-    EarlyMiss,
+/// The lines an arm cycles through.
+struct Set {
+    /// `hit`, `late_miss`, `early_miss`, or `hit@` and the one source it reads.
+    name: String,
+    files: Vec<(&'static str, &'static str)>,
+    /// Whether the rule takes these lines or refuses them.
+    hit: bool,
 }
 
-impl Kind {
-    const ALL: [Self; 3] = [Self::Hit, Self::LateMiss, Self::EarlyMiss];
-
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Hit => "hit",
-            Self::LateMiss => "late_miss",
-            Self::EarlyMiss => "early_miss",
+/// The sets of `rule`: its hits from every source mixed, its misses, and each source's hits where
+/// it has more than one.
+fn sets(rule: &Rule) -> Vec<Set> {
+    let set = |name: &str, files: Files, hit| Set {
+        name: name.to_owned(),
+        files: files.to_vec(),
+        hit,
+    };
+    let mut out = vec![
+        set("hit", rule.hits, true),
+        set("late_miss", rule.late, false),
+        set("early_miss", EARLY, false),
+    ];
+    out.retain(|set| !set.files.is_empty());
+    let mut by_source: Vec<(&str, Vec<_>)> = Vec::new();
+    for file in rule.hits {
+        match by_source.iter_mut().find(|(id, _)| *id == file.0) {
+            Some((_, files)) => files.push(*file),
+            None => by_source.push((file.0, vec![*file])),
         }
     }
+    if by_source.len() > 1 {
+        out.extend(by_source.into_iter().map(|(id, files)| Set {
+            name: format!("hit@{id}"),
+            files,
+            hit: true,
+        }));
+    }
+    out
 }
 
 /// How an arm's engine is built: the four a developer can reach for.
@@ -390,39 +390,28 @@ impl Engine {
     }
 }
 
-/// The lines of `files` that hold UTF-8, fit [`LINE_CAP`] and that `keep` accepts. Past
-/// [`SET_CAP`] lines each file gives its share of the cap, evenly spaced, so a large file
-/// can't stand for the rest.
+/// The lines of `files` that hold UTF-8, fit [`LINE_CAP`] and that `keep` accepts, at most
+/// [`FILE_CAP`] a file. They come mixed, so a run of any length reads every file.
 fn lines(
-    files: Files,
+    files: &[(&str, &str)],
     view: fn(&'static str) -> &'static str,
     mut keep: impl FnMut(&str) -> bool,
 ) -> Vec<&'static str> {
-    let mut per_file: Vec<Vec<&'static str>> = Vec::new();
+    let mut out = Vec::new();
     for (source, path) in files {
         let bytes: &'static [u8] = Vec::leak(corpus::file_bytes(source, path));
-        per_file.push(
-            corpus::lines(bytes)
-                .map(|(_, line)| line)
-                .filter(|line| line.len() <= LINE_CAP)
-                .filter_map(|line| std::str::from_utf8(line).ok())
-                .map(view)
-                .filter(|text| keep(text))
-                .collect(),
-        );
+        let file: Vec<&'static str> = corpus::lines(bytes)
+            .map(|(_, line)| line)
+            .filter(|line| line.len() <= LINE_CAP)
+            .filter_map(|line| std::str::from_utf8(line).ok())
+            .map(view)
+            .filter(|text| keep(text))
+            .collect();
+        let step = file.len().div_ceil(FILE_CAP).max(1);
+        out.extend(file.into_iter().step_by(step));
     }
-    let total: usize = per_file.iter().map(Vec::len).sum();
-    if total <= SET_CAP {
-        return per_file.into_iter().flatten().collect();
-    }
-    let share = SET_CAP.div_ceil(per_file.len());
-    per_file
-        .into_iter()
-        .flat_map(|file| {
-            let step = file.len().div_ceil(share).max(1);
-            file.into_iter().step_by(step)
-        })
-        .collect()
+    corpus::mix(&mut out);
+    out
 }
 
 /// Whether grippo takes `line`: the answer the other engines are held to.
@@ -430,33 +419,26 @@ fn takes(grok: &Grok, line: &str) -> bool {
     grok.parse(line.as_bytes(), &mut Count::default()).unwrap() == Parsed::Done
 }
 
-/// The lines of one set for `rule`.
-fn set(rule: &Rule, kind: Kind) -> Vec<&'static str> {
+/// The lines of `set` for `rule`.
+fn lines_of(rule: &Rule, set: &Set) -> Vec<&'static str> {
     let reference = Grok::builder(rule.name)
         .pattern(rule.pattern)
         .build()
         .unwrap();
-    let files = match kind {
-        Kind::Hit => rule.hits,
-        Kind::LateMiss => rule.late,
-        Kind::EarlyMiss => EARLY,
-    };
-    let out = lines(files, rule.view, |l| {
-        takes(&reference, l) == (kind == Kind::Hit)
-    });
-    assert!(!out.is_empty(), "{} has no {} line", rule.name, kind.name());
+    let out = lines(&set.files, rule.view, |l| takes(&reference, l) == set.hit);
+    assert!(!out.is_empty(), "{} has no {} line", rule.name, set.name);
     out
 }
 
-fn arm_name(rule: &Rule, which: Which, kind: Kind) -> String {
-    format!("{}.{}.{}", rule.name, which.name(), kind.name())
+fn arm_name(rule: &Rule, which: Which, set: &Set) -> String {
+    format!("{}.{}.{}", rule.name, which.name(), set.name)
 }
 
 fn list() {
     for rule in RULES {
         for which in Which::ALL {
-            for kind in Kind::ALL {
-                println!("{}", arm_name(rule, which, kind));
+            for set in sets(rule) {
+                println!("{}", arm_name(rule, which, &set));
             }
         }
     }
@@ -466,11 +448,11 @@ fn list() {
 fn run(name: &str, n: usize) -> ExitCode {
     for rule in RULES {
         for which in Which::ALL {
-            for kind in Kind::ALL {
-                if arm_name(rule, which, kind) != name {
+            for set in sets(rule) {
+                if arm_name(rule, which, &set) != name {
                     continue;
                 }
-                let lines = set(rule, kind);
+                let lines = lines_of(rule, &set);
                 let mut engine = match Engine::build(which, rule) {
                     Ok(e) => e,
                     Err(e) => {
@@ -492,14 +474,39 @@ fn run(name: &str, n: usize) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// How many lines of each file `rule` takes, of all it holds.
+fn coverage(rule: &Rule) {
+    let grok = Grok::builder(rule.name)
+        .pattern(rule.pattern)
+        .build()
+        .unwrap();
+    for (source, path) in rule.hits {
+        let bytes: &'static [u8] = Vec::leak(corpus::file_bytes(source, path));
+        let held = corpus::lines(bytes).count();
+        let took = corpus::lines(bytes)
+            .filter_map(|(_, line)| std::str::from_utf8(line).ok())
+            .filter(|line| takes(&grok, (rule.view)(line)))
+            .count();
+        println!("{}\t{source}/{path}\t{held}\t{took}", rule.name);
+    }
+}
+
 /// Every engine on every line of every set: do they take and refuse the same lines, and write the
 /// same fields? Prints one row per rule, engine and set, and the first lines that differ. An
 /// engine that fails to build or differs on any line fails the check.
 fn check() -> ExitCode {
+    println!("rule\tfile\tlines\ttook");
+    RULES.iter().for_each(coverage);
     let mut clean = true;
-    println!("rule\tengine\tset\tlines\tmean_bytes\ttook_same\tfields_same\tnote");
+    println!("rule\tengine\tset\tlines\tmean_bytes\ttook_same\tfields_same\tnote\tdifferent_lines");
     for rule in RULES {
-        let sets: Vec<(Kind, Vec<&str>)> = Kind::ALL.iter().map(|k| (*k, set(rule, *k))).collect();
+        let sets: Vec<(Set, Vec<&str>)> = sets(rule)
+            .into_iter()
+            .map(|set| {
+                let lines = lines_of(rule, &set);
+                (set, lines)
+            })
+            .collect();
         let mut grippo = Engine::build(Which::Grippo, rule).unwrap();
         let tier = match &grippo {
             Engine::Grippo(g) => format!("{:?}", g.tier()),
@@ -518,7 +525,7 @@ fn check() -> ExitCode {
                     continue;
                 }
             };
-            for (kind, lines) in &sets {
+            for (set, lines) in &sets {
                 let (mut same_take, mut same_fields) = (0, 0);
                 let mut shown = 0;
                 for line in lines {
@@ -533,21 +540,22 @@ fn check() -> ExitCode {
                             "DIFF\t{}\t{}\t{}\t{line:?}\n\tgrippo {want:?}\n\tother  {got:?}",
                             rule.name,
                             which.name(),
-                            kind.name()
+                            set.name
                         );
                     }
                 }
                 let mean = lines.iter().map(|l| l.len()).sum::<usize>() / lines.len();
+                let different = lines.iter().collect::<HashSet<_>>().len();
                 let note = if which == Which::Grippo {
                     tier.as_str()
                 } else {
                     ""
                 };
                 println!(
-                    "{}\t{}\t{}\t{}\t{mean}\t{same_take}\t{same_fields}\t{note}",
+                    "{}\t{}\t{}\t{}\t{mean}\t{same_take}\t{same_fields}\t{note}\t{different}",
                     rule.name,
                     which.name(),
-                    kind.name(),
+                    set.name,
                     lines.len()
                 );
                 clean &= same_take == lines.len() && same_fields == lines.len();

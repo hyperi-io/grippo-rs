@@ -188,6 +188,15 @@ fn hold<T>(name: &str, inputs: impl IntoIterator<Item = T>, mut left: impl FnMut
     answers.held(name, want.map_or(0, |&(_, figure)| figure));
 }
 
+/// The text arms whose lines each hold a secret.
+const MASKED: &[&str] = &[
+    "text-many-tokens",
+    "text-url-password",
+    "net-use-command",
+    "net-user-command",
+    "net-json-command",
+];
+
 /// Holds what `scrub_text_with` leaves of each of `lines` under `scrubber`, which the arm
 /// doesn't share, so its first iterations find their own as cold as before.
 fn hold_text(name: &str, scrubber: &Scrubber, lines: &[String]) {
@@ -195,9 +204,12 @@ fn hold_text(name: &str, scrubber: &Scrubber, lines: &[String]) {
     hold(name, lines, |line| {
         report.clear();
         let text = line.as_bytes();
-        scrubber
-            .scrub_text_with(text, &mut scratch, &mut report)
-            .unwrap_or_else(|| text.to_vec())
+        let left = scrubber.scrub_text_with(text, &mut scratch, &mut report);
+        assert!(
+            left.is_some() || !MASKED.contains(&name),
+            "{name} masks nothing in {line}"
+        );
+        left.unwrap_or_else(|| text.to_vec())
     });
 }
 

@@ -24,7 +24,7 @@
 //! - `xml-docs`: the 17 whole files tagged `xml`, 16 lists.
 //! - `json-small`: 64 records of 3 to 11 fields, 9 lists.
 //! - `json-mid`: 64 records of 12 to 18 fields, 55 lists.
-//! - `json-wide`: 19 records of over 100 fields, 19 lists, so its stream finds none.
+//! - `json-wide`: 21 records of over 100 fields, 19 lists, so its stream finds two.
 //! - `logfmt`: 25 records, 11 lists.
 
 #![allow(
@@ -182,7 +182,7 @@ const WRITTEN: [(&str, u64); 6] = [
     ("xml-docs", 0x50dd_7770_4f35_1cc5),
     ("json-small", 0x641a_5748_6caf_d3df),
     ("json-mid", 0xc33d_8f34_0796_6a56),
-    ("json-wide", 0xfb25_c1ea_6f77_af3d),
+    ("json-wide", 0x8920_1095_253e_5c2b),
     ("logfmt", 0x761e_84a2_6b5a_5fdf),
 ];
 

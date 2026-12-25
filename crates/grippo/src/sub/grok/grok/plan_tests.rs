@@ -2601,6 +2601,64 @@ fn every_stock_format_agrees_with_the_regex_on_real_lines() {
     tally.finish("grok");
 }
 
+/// The rules `benches/vs_crates.rs` times, on every fetched line it draws from: grippo
+/// writes what the regex writes. The bench leaves out `SotM34`'s few lines that aren't UTF-8,
+/// as the other engines take a `str`, and here they are read as bytes.
+#[test]
+fn the_timed_rules_agree_with_the_regex_on_real_lines() {
+    use crate::sub::grok::shared_tests::corpus::for_each_record;
+    let logs: [(&str, &[&str]); 3] = [
+        ("real-syslog", &["%{SYSLOGLINE}", "^%{SYSLOGLINE}$"]),
+        (
+            "real-access",
+            &["%{COMBINEDAPACHELOG}", "^%{COMBINEDAPACHELOG}$"],
+        ),
+        (
+            "real-firewall",
+            &[
+                "%{CISCOFW106023}",
+                r#"srcip=%{IP:srcip} srcport=%{INT:srcport} srcintf="%{DATA:srcintf}" dstip=%{IP:dstip} dstport=%{INT:dstport} dstintf="%{DATA:dstintf}""#,
+                "IN=%{WORD:in} .*SRC=%{IP:src} DST=%{IP:dst} LEN=%{INT:len} .*PROTO=%{WORD:proto} SPT=%{INT:spt} DPT=%{INT:dpt}",
+            ],
+        ),
+    ];
+    for (tag, patterns) in logs {
+        for pattern in patterns {
+            let g = grok(pattern);
+            let mut hits = 0;
+            let lines = for_each_record(tag, |r| {
+                let fields = parse_fields(&g, r.bytes);
+                assert_eq!(fields, regex_fields(&g, r.bytes), "{pattern}: {}", r.at());
+                hits += usize::from(fields.is_some());
+                if tag == "real-syslog" && std::str::from_utf8(r.bytes).is_err() {
+                    assert_eq!(fields.is_some(), !pattern.starts_with('^'), "{}", r.at());
+                }
+            });
+            assert!(lines == 0 || hits > 0, "{pattern} takes no {tag} line");
+            println!("{pattern}: {hits} of {lines} lines");
+        }
+    }
+}
+
+/// A `.` takes a character, so a message ends at its first byte that isn't UTF-8, and a
+/// pattern that has to reach the line's end refuses the line. The bytes are of the attack on
+/// rpc.statd that `SotM34`'s lines hold.
+#[test]
+fn a_syslog_line_that_is_not_utf8_reads_up_to_its_raw_bytes() {
+    let line = b"Nov 27 08:00:01 host01 rpc.statd[1234]: gethostbyname error for \xf7\xff\xbf%8x";
+    let open = grok("%{SYSLOGLINE}");
+    let fields = parse_fields(&open, line).expect("the line parses");
+    assert_eq!(Some(&fields), regex_fields(&open, line).as_ref());
+    let (name, message) = fields.last().expect("a field");
+    assert_eq!(
+        (name.as_str(), message.as_slice()),
+        ("message", &b"gethostbyname error for "[..])
+    );
+    let whole = grok("^%{SYSLOGLINE}$");
+    assert_eq!(parse_fields(&whole, line), None);
+    assert_eq!(regex_fields(&whole, line), None);
+}
+
 /// The file of lenient-corpus rows to tally. An environment string can't hold
 /// more than 128 KiB, which a corpus of thousands of patterns passes.
 const LENIENT_CORPUS_FILE: &str = "GRIPPO_GROK_CORPUS_FILE";

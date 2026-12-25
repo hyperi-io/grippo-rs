@@ -52,7 +52,7 @@ The date each figure was fixed is in the `.tsv` files under `crates/grippo/src/s
 The estimate for each grok field, on a scale of 0 to 100.
 
 <!-- fp:field:begin -->
-Counted over corpus `t1@c37e66fa`:
+Counted over corpus `t1@c7fd1d9a`:
 
 | Check | Estimate | Found by | Wrong of counted | Note |
 | --- | ---: | --- | --- | --- |
@@ -112,7 +112,7 @@ Set without a count, each for the reason given:
 The estimate for each parser, on a scale of 0 to 100.
 
 <!-- fp:parser:begin -->
-Counted over corpus `t1@c37e66fa`:
+Counted over corpus `t1@c7fd1d9a`:
 
 | Check | Estimate | Found by | Wrong of counted | Note |
 | --- | ---: | --- | --- | --- |
@@ -160,7 +160,7 @@ Set without a count, each for the reason given:
 The estimate for the parser `auto` picks, counted whole.
 
 <!-- fp:auto:begin -->
-Counted over corpus `t1@c37e66fa`:
+Counted over corpus `t1@c7fd1d9a`:
 
 | Check | Estimate | Found by | Wrong of counted | Note |
 | --- | ---: | --- | --- | --- |
@@ -244,7 +244,7 @@ The data each count ran on, by id and record count.
 <!-- fp:corpora:begin -->
 | Corpus | Records | Note |
 | --- | ---: | --- |
-| `t1@c37e66fa503ba268c71c33ecb23775082797fa9cf10626843f255a1b5e060282` | 92,352 | the committed tier |
+| `t1@c7fd1d9a7a2f18c3344ca659b965336245a9185e6b22391e83186bdea12f10ce` | 92,354 | the committed tier |
 <!-- fp:corpora:end -->
 
 See [scrub](scrub.md) for what the scrub layers find.

@@ -6,9 +6,10 @@
 #  License:   Apache-2.0
 #  Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""The committed sources of the corpus manifest, one record at a time."""
+"""The sources of the corpus manifest, one record at a time."""
 
 import gzip
+import os
 import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -21,7 +22,7 @@ FIXTURES = REPO / "tests" / "fixtures"
 
 @dataclass(frozen=True, slots=True)
 class CorpusFile:
-    """One committed corpus file: where it came from and what its records are."""
+    """One corpus file: where it came from and what its records are."""
 
     key: str
     tags: frozenset[str]
@@ -58,10 +59,21 @@ class CorpusFile:
 
 def committed_files(tags: list[str]) -> Iterator[CorpusFile]:
     """Yield each committed file tagged with any of `tags`, in manifest order."""
+    return _files(tags, "committed", CORPUS)
+
+
+def fetched_files(tags: list[str]) -> Iterator[CorpusFile]:
+    """Yield each file scripts/corpus_fetch.py keeps in its cache, by tag."""
+    cache = os.environ.get("GRIPPO_CORPUS")
+    root = Path(cache) if cache else Path.home() / ".cache" / "grippo-corpus"
+    return _files(tags, "local", root)
+
+
+def _files(tags: list[str], mode: str, root: Path) -> Iterator[CorpusFile]:
     manifest = tomllib.loads((CORPUS / "manifest.toml").read_text(encoding="utf-8"))
     wanted = set(tags)
     for source in manifest["source"]:
-        if source["mode"] != "committed":
+        if source["mode"] != mode:
             continue
         for entry in source["file"]:
             if not wanted.intersection(entry["tags"]):
@@ -74,6 +86,6 @@ def committed_files(tags: list[str]) -> Iterator[CorpusFile]:
                 key=f"{source['id']}/{entry['path']}",
                 tags=frozenset(entry["tags"]),
                 whole_file=entry["unit"] == "file",
-                path=CORPUS / source["id"] / stored,
+                path=root / source["id"] / stored,
                 gzipped=gzipped,
             )

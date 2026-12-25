@@ -8,12 +8,13 @@
 
 """Time each grippo call against the standard-library call a developer writes today.
 
-Every row feeds the same real corpus records to both sides. Before anything is
+Every row feeds the same records to both sides, and a row of a job the README names feeds
+them lines of real logs, which scripts/corpus_fetch.py fetches. Before anything is
 timed, each record's two answers are compared and the digest of grippo's answers
 is held to docs/data/bench-rows.tsv. A record the sides read differently, or one
 that either raises on, stops the run and is named. Then the two sides take turns
-over the records, `--reps` passes each, and each pair of passes gives a ratio. The
-TSV holds the medians and the lowest and highest ratio. Both sides run the same
+over the records, `--reps` passes each, and each pair of passes gives a ratio, in time
+and in user instructions. The TSV holds the medians and the lowest and highest ratio. Both sides run the same
 Python loop, so its cost is in both numbers. A scrub row has no standard-library side.
 
     uv build --wheel && uv venv && uv pip install dist/grippo-*.whl
@@ -28,6 +29,7 @@ to do a case, the faster one is the case's ratio.
 import argparse
 import calendar
 import csv
+import ctypes
 import gc
 import importlib.util
 import io
@@ -44,6 +46,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from importlib import metadata
+from operator import itemgetter
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -71,11 +74,13 @@ TSV_COLUMNS = (
     "grippo",
     "stdlib",
     "records",
+    "matched",
     "grippo_ns",
     "stdlib_ns",
     "ratio",
     "ratio_low",
     "ratio_high",
+    "instructions_ratio",
     "same_as",
     "answer",
 )
@@ -109,6 +114,25 @@ def texts(tags: Sequence[str], *, keys: Sequence[str] = ()) -> list[str]:
             continue
         found.extend(entry.texts())
     return found
+
+
+def logs(kind: str, *sources: str) -> list[str]:
+    """Return the UTF-8 lines of the fetched `kind` logs, or of `sources` alone, mixed."""
+    found: list[str] = []
+    for entry in CORPUS.fetched_files([f"real-{kind}"]):
+        if not sources or entry.key.partition("/")[0] in sources:
+            found.extend(entry.texts())
+    step = next(
+        n for n in range(len(found) // 2, len(found)) if math.gcd(n, len(found)) == 1
+    )
+    return [found[i * step % len(found)] for i in range(len(found))]
+
+
+def rules(kind: str) -> list[tuple[str, str]]:
+    """Return the name and text of each public rule of `kind`."""
+    path = ROOT.parent / "crates" / "grippo" / "benches" / "common" / "public_rules.tsv"
+    cells = (line.split("\t") for line in path.read_text(encoding="utf-8").splitlines())
+    return [(each[1], each[2]) for each in cells if each[0] == kind]
 
 
 T = TypeVar("T")
@@ -166,6 +190,7 @@ class Result:
         grippo_ns: grippo's median nanoseconds a record.
         stdlib_ns: The library's, or None with no stdlib side.
         ratios: Stdlib time over grippo time in each pair of passes, lowest first.
+        instructions: The middle ratio in user instructions, None where not counted.
     """
 
     row: Row
@@ -173,6 +198,7 @@ class Result:
     grippo_ns: float
     stdlib_ns: float | None
     ratios: list[float]
+    instructions: float | None
 
     @property
     def ratio(self) -> float | None:
@@ -201,35 +227,85 @@ def answered(row: Row) -> str:
     return bench_rows.answers(row.case, row.items, ours, theirs)
 
 
-def pass_ns(fn: Callable[[Any], Any], items: Sequence[Any]) -> int:
-    """Return the nanoseconds one pass over `items` takes."""
+def matched(row: Row) -> str:
+    """Return how many records grippo finds something in, empty for a row of whole files."""
+    if row.count != len(row.items):
+        return ""
+    return str(sum(bool(row.norm_grippo(row.grippo(item))) for item in row.items))
+
+
+class PerfEvent(ctypes.Structure):
+    """The head of the kernel's perf_event_attr, up to its flags, padded to version 0."""
+
+    _fields_ = (
+        ("type", ctypes.c_uint32),
+        ("size", ctypes.c_uint32),
+        ("config", ctypes.c_uint64),
+        ("sample", ctypes.c_uint64 * 3),
+        ("flags", ctypes.c_uint64),
+        ("rest", ctypes.c_uint64 * 2),
+    )
+
+
+def instruction_counter() -> Callable[[], int]:
+    """Return a read of this thread's user instructions so far.
+
+    Raises:
+        OSError: The kernel gives this process no counter.
+    """
+    perf_event_open = {"x86_64": 298, "aarch64": 241}[platform.machine()]
+    hardware, instructions = 0, 1
+    exclude_kernel_and_hypervisor = 1 << 5 | 1 << 6
+    event = PerfEvent(
+        type=hardware,
+        size=ctypes.sizeof(PerfEvent),
+        config=instructions,
+        flags=exclude_kernel_and_hypervisor,
+    )
+    libc = ctypes.CDLL(None, use_errno=True)
+    counter = libc.syscall(perf_event_open, ctypes.byref(event), 0, -1, -1, 0)
+    if counter < 0:
+        raise OSError(ctypes.get_errno(), "perf_event_open")
+    return lambda: int.from_bytes(os.read(counter, 8), sys.byteorder)
+
+
+def one_pass(
+    fn: Callable[[Any], Any], items: Sequence[Any], counted: Callable[[], int]
+) -> tuple[int, int]:
+    """Return the nanoseconds and the user instructions one pass over `items` takes."""
     clock = time.perf_counter_ns
-    start = clock()
+    before, start = counted(), clock()
     for item in items:
         fn(item)
-    return clock() - start
+    took = clock() - start
+    return took, counted() - before
 
 
-def measure(row: Row, answer: str, reps: int) -> Result:
+def measure(row: Row, answer: str, reps: int, counted: Callable[[], int]) -> Result:
     """Time the sides of a row whose answers are checked, in turn, a pass each."""
     sides = [row.grippo] if row.stdlib is None else [row.grippo, row.stdlib]
     gc.collect()
     gc.disable()
     try:
-        shortest = min(pass_ns(side, row.items) for side in sides)
+        shortest = min(one_pass(side, row.items, counted)[0] for side in sides)
         again = -(-PASS_NS // max(shortest, 1))
         items = list(row.items) * again
-        took: list[list[int]] = [[] for _ in sides]
+        took: list[list[tuple[int, int]]] = [[] for _ in sides]
         for rep in range(reps):
             order = range(len(sides))
             for side in order if rep % 2 == 0 else reversed(order):
-                took[side].append(pass_ns(sides[side], items))
+                took[side].append(one_pass(sides[side], items, counted))
     finally:
         gc.enable()
-    each = [statistics.median(side) / (row.count * again) for side in took]
-    ratios = [] if len(took) == 1 else [b / a for a, b in zip(*took, strict=True)]
-    stdlib_ns = each[1] if ratios else None
-    return Result(row, answer, each[0], stdlib_ns, sorted(ratios))
+    each = [
+        statistics.median(ns for ns, _ in side) / (row.count * again) for side in took
+    ]
+    if len(took) == 1:
+        return Result(row, answer, each[0], None, [], None)
+    pairs = list(zip(*took, strict=True))
+    ratios = sorted(theirs[0] / ours[0] for ours, theirs in pairs)
+    fewer = statistics.median(theirs[1] / ours[1] for ours, theirs in pairs)
+    return Result(row, answer, each[0], each[1], ratios, fewer)
 
 
 def collapse(pairs: Iterable[tuple[str, Any]]) -> dict[str, list[str]]:
@@ -344,18 +420,19 @@ def instant_ns(moment: datetime) -> int:
 
 def time_rows() -> list[Row]:
     """Return the timestamp rows, each over stamps read out of corpus lines."""
-    access = texts(["access"], keys=("nasa-http",))
+    access = logs("access")
     http = [m[1] for line in access if (m := re.search(r"\[([^\]]+)\]", line))]
-    syslog_lines = texts(["syslog"], keys=("own-syslog/3164",))
     syslog = [
         m[1]
-        for line in syslog_lines
-        if (m := re.match(r"<\d+>(\w{3} [ \d]\d \d\d:\d\d:\d\d)", line))
+        for line in logs("syslog")
+        if (m := re.match(r"(\w{3} [ \d]\d \d\d:\d\d:\d\d) ", line))
     ]
-    beats = texts(["json"], keys=("filebeat-run1",))
-    iso = [m[1] for line in beats if (m := re.match(r'\{"@timestamp":"([^"]+)"', line))]
+    iso = [
+        m[1]
+        for line in logs("json", "flypaper")
+        if (m := re.search(r"(\d{4}-\d\d-\d\dT[\d:.]+Z)", line))
+    ]
 
-    http, syslog, iso = (sized(x, 5000, 20000) for x in (http, syslog, iso))
     http_format = gtime.TimeFormat.http_date()
     syslog_format = gtime.TimeFormat.syslog()
     iso_format = gtime.TimeFormat.iso()
@@ -489,12 +566,12 @@ def one_line_records(tags: Sequence[str], keys: Sequence[str]) -> list[str]:
 
 def access_lines() -> list[str]:
     """Return the access log lines the regex rows read."""
-    return sized(texts(["access"], keys=("nasa-http", "apache-http-logs")), 5000, 20000)
+    return logs("access")
 
 
-def syslog_lines(low: int = 5000) -> list[str]:
-    """Return at least `low` syslog lines, for the regex, word and scrub rows."""
-    return sized(texts(["syslog"], keys=("own-syslog",)), low, 20000)
+def syslog_lines() -> list[str]:
+    """Return the syslog lines the regex, word and scrub rows read."""
+    return logs("syslog")
 
 
 def beats_records() -> list[str]:
@@ -582,194 +659,124 @@ def format_rows() -> list[Row]:
     ]
 
 
-def beat_holds(doc: dict[str, Any]) -> bool:
-    """Return whether a parsed beats record meets the beats filter."""
-    return (
-        doc["agent"]["type"] == "filebeat"
-        and doc["log"]["offset"] > 1000
-        and "ERROR" in doc["message"]
-    )
-
-
 def json_rows() -> list[Row]:
     """Return the JSON field and CEL filter rows, the last over parsed records."""
-    beats = beats_records()
-    crowd = sized(texts(["ndjson"], keys=("crowdstrike",)), 2000, 20000)
 
-    beat_paths = ("host.name", "agent.version", "log.file.path", "input.type")
-    crowd_paths = ("event_simpleName", "aid", "name", "timestamp")
-    beat_set = PathSet(beat_paths)
-    crowd_set = PathSet(crowd_paths)
-
-    def beat_dict(record: str) -> Any:
-        doc = json.loads(record)
-        return [
-            doc["host"]["name"],
-            doc["agent"]["version"],
-            doc["log"]["file"]["path"],
-            doc["input"]["type"],
-        ]
-
-    def crowd_dict(record: str) -> Any:
-        doc = json.loads(record)
-        return [doc["event_simpleName"], doc["aid"], doc["name"], doc["timestamp"]]
-
-    beat_filter = Program.compile(
-        'agent.type == "filebeat" && log.offset > 1000 && message.contains("ERROR")'
-    )
-    crowd_filter = Program.compile(
-        'event_platform == "Win" && event_simpleName.startsWith("File")'
-        ' && TargetFileName.endsWith(".dmp")'
-    )
-
-    def beat_test(record: str) -> bool:
-        return beat_holds(json.loads(record))
-
-    def crowd_test(record: str) -> bool:
-        doc = json.loads(record)
+    def flow(doc: Any) -> bool:
         return (
-            doc["event_platform"] == "Win"
-            and doc["event_simpleName"].startswith("File")
-            and doc["TargetFileName"].endswith(".dmp")
+            doc["event_type"] == "flow"
+            and doc["dest_port"] == 443
+            and doc["src_ip"].startswith("192.168.")
         )
 
-    job = "JSON field reads"
-    return [
-        Row(
-            job,
-            "read 4 fields, beats records",
-            f"PathSet({list(beat_paths)}).read(record)",
-            "json.loads(record), then 4 dict reads",
-            beats,
-            len(beats),
-            beat_set.read,
-            beat_dict,
-            lambda found: [str(v) for v in found],
-            lambda values: [str(v) for v in values],
+    def session(doc: Any) -> bool:
+        return (
+            doc["protocol"] == "ssh"
+            and (doc["duration_s"] or 0) > 60.0
+            and "libssh" in (doc["client_version"] or "")
+        )
+
+    cases = (
+        (
+            "network sensor events",
+            logs("json", "bots-v1"),
+            ("event_type", "src_ip", "dest_ip", "proto"),
+            'event_type == "flow" && dest_port == 443 && src_ip.startsWith("192.168.")',
+            flow,
         ),
-        Row(
-            job,
-            "read 4 fields, endpoint records",
-            f"PathSet({list(crowd_paths)}).read(record)",
-            "json.loads(record), then 4 dict reads",
-            crowd,
-            len(crowd),
-            crowd_set.read,
-            crowd_dict,
-            lambda found: [str(v) for v in found],
-            lambda values: [str(v) for v in values],
+        (
+            "honeypot sessions",
+            logs("json", "flypaper"),
+            ("protocol", "src_ip", "start", "as_country"),
+            'protocol == "ssh" && duration_s > 60.0 && client_version.contains("libssh")',
+            session,
         ),
-        Row(
-            "CEL filters",
-            "beats records",
-            "Program.compile(expr).matches(record)",
-            "json.loads(record), then a Python condition",
-            beats,
-            len(beats),
-            beat_filter.matches,
-            beat_test,
-            bool,
-            bool,
-        ),
-        Row(
-            "CEL filters",
-            "endpoint records",
-            "Program.compile(expr).matches(record)",
-            "json.loads(record), then a Python condition",
-            crowd,
-            len(crowd),
-            crowd_filter.matches,
-            crowd_test,
-            bool,
-            bool,
-        ),
-        Row(
-            "CEL over a parsed record",
-            "beats records",
-            "Program.compile(expr).matches(mapping)",
-            "a Python condition on the mapping",
-            [json.loads(record) for record in beats],
-            len(beats),
-            beat_filter.matches,
-            beat_holds,
-            bool,
-            bool,
-        ),
-    ]
+    )
+    rows = []
+    for case, records, paths, expression, holds in cases:
+        program = Program.compile(expression)
+        rows += [
+            Row(
+                "JSON field reads",
+                f"read 4 fields, {case}",
+                f"PathSet({list(paths)}).read(record)",
+                "json.loads(record), then 4 dict reads",
+                records,
+                len(records),
+                PathSet(paths).read,
+                lambda record, read=itemgetter(*paths): read(json.loads(record)),
+                lambda found: [str(v) for v in found],
+                lambda values: [str(v) for v in values],
+            ),
+            Row(
+                "CEL filters",
+                case,
+                "Program.compile(expr).matches(record)",
+                "json.loads(record), then a Python condition",
+                records,
+                len(records),
+                program.matches,
+                lambda record, holds=holds: holds(json.loads(record)),
+                bool,
+                bool,
+            ),
+            Row(
+                "CEL over a parsed record",
+                case,
+                "Program.compile(expr).matches(mapping)",
+                "a Python condition on the mapping",
+                [json.loads(record) for record in records],
+                len(records),
+                program.matches,
+                holds,
+                bool,
+                bool,
+            ),
+        ]
+    return rows
 
 
 def regex_rows() -> list[Row]:
-    """Return the regex rows over access and syslog lines."""
-    access, syslog = access_lines(), syslog_lines()
-    cases = [
-        ("literal, access", r'HTTP/1\.0" 404', access),
-        ("literal list, access", r"(?:GET|POST|HEAD) /", access),
-        ("IPv4 address, access", r"\d{1,3}(?:\.\d{1,3}){3}", access),
-        ("anchored shape, access", r"^\S+ \S+ \S+ \[\d\d/\w{3}/\d{4}", access),
-        ("case-insensitive, access", r"(?i)select\b.+\bfrom", access),
-        (
-            "literal list, syslog",
-            r"(?:Failed|Accepted) (?:password|publickey) for",
-            syslog,
-        ),
-        ("process and pid, syslog", r"\w+(?:-\w+)*\[\d+\]: ", syslog),
-        ("key=value, syslog", r"\b(?:user|rhost|src)=\S+", syslog),
-    ]
-    rows = [regex_row(case, pattern, lines) for case, pattern, lines in cases]
-    # `re` tries the pattern at every byte of a word. At a word's start alone it finds
-    # the same matches.
-    case, pattern, lines = cases[6]
-    named = f"{case}, at a word start"
-    return [*rows, regex_row(named, rf"{pattern}", lines, rf"\b{pattern}", case)]
+    """Return the regex rows: logalize's patterns over the logs each finds a match in."""
+    rows = []
+    for log, lines in (("syslog", syslog_lines()), ("access", access_lines())):
+        for name, pattern in rules("pattern"):
+            # `re` has no POSIX classes and writes a code point another way.
+            theirs = (
+                pattern.replace("[:xdigit:]", "0-9A-Fa-f")
+                .replace("[:alnum:]", "0-9A-Za-z")
+                .replace("[:alpha:]", "A-Za-z")
+                .replace(r"\x{b5}", r"\xb5")
+            )
+            if any(map(re.compile(theirs).search, lines)):
+                rows.append(regex_row(f"{name}, {log}", pattern, lines, theirs))
+    return rows
 
 
 def word_rows() -> list[Row]:
-    """Return the word-list rows over syslog lines and prose."""
-    syslog = syslog_lines(2000)
-    words = [
-        "error",
-        "failed",
-        "failure",
-        "denied",
-        "refused",
-        "invalid",
-        "timeout",
-        "warning",
-        "accepted",
-        "closed",
-        "connection",
-        "session",
-        "authentication",
-        "disconnected",
-        "reset",
-        "unable",
-    ]
-    chapters = [
-        "\n".join(entry.texts())
-        for entry in CORPUS.committed_files(["text"])
-        if "pride-and-prejudice" in entry.key
-    ]
-    names = ["Bennet", "Bingley", "Darcy", "Jane", "Elizabeth", "Lizzy", "Netherfield"]
+    """Return the word-list rows: logalize's lists over syslog lines."""
+    syslog = syslog_lines()
     return [
-        words_row("syslog lines, boundary off", words, syslog, boundary=False),
-        words_row("syslog lines, boundary on", words, syslog, boundary=True),
-        words_row("book chapters, boundary off", names, chapters, boundary=False),
-        words_row("book chapters, boundary on", names, chapters, boundary=True),
+        words_row(f"{name}, syslog, {edge}", words.split("|"), syslog, boundary=whole)
+        for name, words in rules("words")
+        for edge, whole in (("whole words", True), ("anywhere", False))
     ]
 
 
 def grok_rows() -> list[Row]:
-    """Return the grok rows over access and syslog lines."""
-    access = sized(texts(["access"], keys=("nasa-http",)), 5000, 20000)
-    syslog = sized(texts(["syslog"], keys=("own-syslog/3164",)), 5000, 20000)
-    syslog_pattern = (
-        r"<%{POSINT:pri}>%{SYSLOGTIMESTAMP:timestamp} %{SYSLOGHOST:logsource} "
-        r"%{DATA:program}(?:\[%{POSINT:pid}\])?: %{GREEDYDATA:message}"
-    )
-    return [
-        grok_row("Grok patterns", "access log", "%{COMMONAPACHELOG}", access),
-        grok_row("Grok patterns", "syslog line", syslog_pattern, syslog),
-    ]
+    """Return the grok rows over access and syslog lines the patterns take."""
+    rows = []
+    for case, pattern, lines in (
+        ("access log", "%{COMBINEDAPACHELOG}", access_lines()),
+        ("syslog line", "%{SYSLOGLINE}", syslog_lines()),
+    ):
+        takes = grok.Grok("bench", pattern).parse
+        rows.append(
+            grok_row(
+                "Grok patterns", case, pattern, [line for line in lines if takes(line)]
+            )
+        )
+    return rows
 
 
 def whole(
@@ -803,9 +810,9 @@ def batch_rows() -> list[Row]:
     """Return the `parse_many` rows of a grok pattern and of the CSV format."""
     access = grok_rows()[0]
     csv_row = format_rows()[0]
-    many = grok.Grok("bench", "%{COMMONAPACHELOG}").parse_many
+    many = grok.Grok("bench", "%{COMBINEDAPACHELOG}").parse_many
     return [
-        whole(access, 'Grok("bench", "%{COMMONAPACHELOG}").parse_many(lines)', many),
+        whole(access, 'Grok("bench", "%{COMBINEDAPACHELOG}").parse_many(lines)', many),
         whole(
             csv_row,
             'ParsePlan("csv").parse_many(lines)',
@@ -861,7 +868,7 @@ def scrub_rows() -> list[Row]:
     """Return the scrub rows, over records where one in ten holds a token."""
     # Built at run time, so the source holds nothing a secret scanner would flag.
     token = "ghp_" + "".join(chr(ord("a") + i * 7 % 26) for i in range(36))
-    syslog, beats = syslog_lines(2000), beats_records()
+    syslog, beats = syslog_lines(), beats_records()
     lines = [
         line if i % 10 else f"{line} token={token}" for i, line in enumerate(syslog)
     ]
@@ -986,9 +993,10 @@ def main() -> int:
     for line in environment():
         print(f"# {line}")
     print("TSV\t" + "\t".join(TSV_COLUMNS))
+    counted = instruction_counter()
     results = []
     for row, answer in checked:
-        result = measure(row, answer, args.reps)
+        result = measure(row, answer, args.reps, counted)
         results.append(result)
         fields = (
             row.job,
@@ -996,11 +1004,13 @@ def main() -> int:
             row.grippo_call,
             row.stdlib_call,
             str(row.count),
+            matched(row),
             f"{result.grippo_ns:.1f}",
             "" if result.stdlib_ns is None else f"{result.stdlib_ns:.1f}",
             "" if result.ratio is None else f"{result.ratio:.2f}",
             f"{result.ratios[0]:.2f}" if result.ratios else "",
             f"{result.ratios[-1]:.2f}" if result.ratios else "",
+            "" if result.instructions is None else f"{result.instructions:.2f}",
             row.same_as,
             result.answer,
         )

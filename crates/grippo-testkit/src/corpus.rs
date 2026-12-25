@@ -363,10 +363,10 @@ pub fn load(source: &Source, file: &File) -> Option<Vec<u8>> {
 
 static COMMITTED_ONLY: AtomicBool = AtomicBool::new(false);
 
-/// Make [`files`] hold the committed tier alone, though the cache holds local files.
+/// Make [`files`] hold the same files on every host, whatever local files the cache holds.
 ///
-/// A test that checks a digest of the committed records calls this, so a developer's cache can't
-/// add records to it.
+/// A tag holds its committed files alone. A `real-` tag holds every one of its files, and one the
+/// cache lacks panics.
 pub fn committed_only() {
     COMMITTED_ONLY.store(true, Ordering::Relaxed);
 }
@@ -391,15 +391,20 @@ fn lacking(tagged: &[(&Source, &File)], tier: Option<&Path>) -> Vec<String> {
 /// line to stderr naming what the cache lacks, and one for each file gone by the
 /// time it is read. A bench lists its arms on stdout.
 pub fn files(tag: &str) -> impl Iterator<Item = (&'static Source, &'static File, Vec<u8>)> + use<> {
+    let fixed = COMMITTED_ONLY.load(Ordering::Relaxed);
+    let real = tag.starts_with("real-");
     let tagged: Vec<(&'static Source, &'static File)> = MANIFEST
         .iter()
         .flat_map(|s| s.files.iter().map(move |f| (s, f)))
         .filter(|(s, f)| {
-            f.tags.iter().any(|t| t == tag)
-                && (s.mode == Mode::Committed || !COMMITTED_ONLY.load(Ordering::Relaxed))
+            f.tags.iter().any(|t| t == tag) && (s.mode == Mode::Committed || real || !fixed)
         })
         .collect();
     let missing = lacking(&tagged, cache().as_deref());
+    assert!(
+        missing.is_empty() || !fixed,
+        "corpus {tag} lacks {missing:?}, run scripts/corpus_fetch.py"
+    );
     if !missing.is_empty() {
         eprintln!(
             "corpus {tag}: {} local files skipped, run scripts/corpus_fetch.py",
@@ -498,6 +503,48 @@ pub fn for_each_record_of(tags: &[&str], mut f: impl FnMut(&Record<'_>)) -> usiz
         });
     }
     n
+}
+
+/// Every record tagged `tag`, or those of one source, held for the life of the process, the
+/// files mixed so a run of any length reads each of them.
+///
+/// # Panics
+///
+/// When the corpus holds none.
+pub fn mixed(tag: &str, source: Option<&str>) -> &'static [&'static [u8]] {
+    let mut out: Vec<&'static [u8]> = Vec::new();
+    for_each_record(tag, |r| {
+        if source.is_none_or(|id| id == r.source) {
+            out.push(Vec::leak(r.bytes.to_vec()));
+        }
+    });
+    assert!(
+        !out.is_empty(),
+        "no {tag} record, run scripts/corpus_fetch.py"
+    );
+    mix(&mut out);
+    Vec::leak(out)
+}
+
+/// The sources with a file tagged `tag`, in the manifest's order.
+pub fn sources(tag: &str) -> Vec<&'static str> {
+    let tagged = |s: &&Source| s.files.iter().any(|f| f.tags.iter().any(|t| t == tag));
+    let found = MANIFEST.iter().filter(tagged);
+    found.map(|s| s.id.as_str()).collect()
+}
+
+/// Put `items` in an order that steps about half their length each time.
+pub fn mix<T: Copy>(items: &mut Vec<T>) {
+    let n = items.len();
+    let gcd = |mut a: usize, mut b: usize| {
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    };
+    if let Some(step) = (n / 2..=n + 1).find(|&step| gcd(step, n) == 1) {
+        *items = (0..n).map(|i| items[i * step % n]).collect();
+    }
 }
 
 /// `line` with `é`, then a lone `\xff`, put at its end and in front of its last

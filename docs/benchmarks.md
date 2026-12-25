@@ -19,7 +19,7 @@ Every grind round does the same few jobs, so each one is a script. They run wher
 | `scripts/w_ab.py callgrind` | Where does an arm's cost sit, and where did it move? Self cost by function and line an operation, base against working tree. Callgrind's counts never go beside perf's. | `hyperi-ai remote run -- scripts/w_ab.py callgrind --base SHA --filter 'instr::app::receiver::frame'` |
 | `scripts/bench_optimised.py` | The same A/B for the `instr_*` examples, which aren't Gungraun benches yet: instructions an iteration by slope, base against working tree. `--callgrind` counts under Callgrind in place of perf, for a host with no counters. | `hyperi-ai remote run --bench -- scripts/bench_optimised.py instr_scrub --instructions --base SHA --pin 0` |
 | `scripts/speed_gate.py` | May a step of a release land? Wrong answers and lost rows fail first, then each row's instructions and allocations are held to the step before and the last release. They're counted in parallel, a process a CPU on all but two. `--cpu-time` counts one arm at a time, so CPU time can be compared. `scripts/alloc_count.c`, preloaded, counts the allocations. `--quick` takes the benches whose features the changed files touch and names the parts it left as the last step counted them. A full step into the same directory counts those, and the release page rejects a run that still holds one. Every run is counted from one directory, since the length of a path moves a count. A stopped run goes on at the next arm. A part that didn't run fails, and so does a row whose baseline has no figure. | `hyperi-ai remote run -- python3 scripts/speed_gate.py step ~/gate/STEP --last ~/gate/BEFORE --release ~/gate/RELEASE` |
-| `scripts/success_table.py` | What did a release change? It joins the runs `speed_gate.py take` kept of two releases into `docs/data/release-speed.tsv` and writes [the release page](success-table.md): what got faster or slower, and each row an alternative wins. It stops when the runs came from another host, compiler or corpus. | `python3 scripts/success_table.py ~/gate/v0.5.10 ~/gate/v0.5.11` |
+| `scripts/success_table.py` | What did a release change? It joins the runs `speed_gate.py take` kept of two releases into `docs/data/release-speed.tsv` and writes [the release page](success-table.md): what got faster or slower, and each row an alternative wins. The earlier release is counted with `take v0.5.10 ~/gate/v0.5.10 --inputs .`, its library on this tree's bench code and corpus, so every row reads the same input on both sides. A row the earlier library can't run has no figure, and the page says how many. It stops when the runs came from another host, compiler, bench code or corpus. | `python3 scripts/success_table.py ~/gate/v0.5.10 ~/gate/v0.5.11` |
 | `scripts/how_fast.py` | grippo against the alternative a developer would use, one row a job. | `--build DIR` on a build host, then `hyperi-ai remote run --bench -- python3 scripts/how_fast.py --exes DIR --revision SHA > how-fast.log`, its lines that start `TSV` saved without that prefix as `docs/data/how-fast.tsv`. `--docs` then writes every published table and chart from that file and `grippo-py/benches/how-fast.tsv` |
 | `scripts/bench_rows.py` | Does a run still give every row? `docs/data/bench-rows.tsv` lists each row of `speed_gate.py` and both `how_fast.py` harnesses with its features, inputs and their sha256, the figures it must fill and, for a Python row, the digest of its answers. A missing row or figure, an unlisted row, or a moved input or answer fails, and so does a page that shows another run's figures. | `scripts/bench_rows.py check docs/data/how-fast.tsv grippo-py/benches/how-fast.tsv` in the tree measured. After a deliberate bench change, `hyperi-ai remote run -- python3 scripts/bench_rows.py freeze --how-fast HOW_FAST.tsv --py PY.tsv > bench-rows.tsv`. For new arms of a `table` bench alone, `freeze --only BENCH` keeps every other row |
 | `instr_cel_time` | How many instructions a record costs through CEL timestamp and duration filters on the cel fallback, beside other fallback and [lowered](grok.md#what-lowers-to-native-steps) filters that the timestamp work must leave alone. | `hyperi-ai remote run --bench -- scripts/bench_optimised.py instr_cel_time --instructions --features expr-cel` |
@@ -97,9 +97,11 @@ Under 2% slower, it ships. From 2% to 5%, it has to pay for itself. Over 5%, rew
 
 ## Against what you'd otherwise use, job by job
 
-`scripts/how_fast.py` runs each job on grippo and on what a developer would otherwise write or pull in. A case is one rule, format or input run both ways, and it counts when both return the same result. The two arms take turns at one N, and each of 7 repeats gives one ratio of the other code's count over grippo's. A ratio over 1 means grippo takes fewer.
+`scripts/how_fast.py` runs each job on grippo and on what a developer would otherwise write or pull in. A case is one rule, format or input run both ways, and it counts when both return the same result. The two arms take turns at one N, and each of 7 repeats gives one ratio of the other code's cost over grippo's, in elapsed time and in `instructions:u`. A ratio over 1 means grippo takes less.
 
-The figure is the middle case of a job in `instructions:u` an iteration, because one extreme case can carry an average. Its range runs from the lowest case to the highest, and the cycles are the middle case in `cycles:u`. Where an alternative can be written several ways, its fastest way on each case counts. A grok line that matches and one that doesn't are separate jobs.
+The top case is the one with the highest ratio in elapsed time among those with at least 2,000 lines, a grok rule's repeats counted once, and its instructions are the same case's, from the same runs. The middle and the range are over every case. Where an alternative can be written several ways, its fastest way on each case counts. A grok line that matches and one that doesn't are separate jobs.
+
+A job marked `test input` runs on records we wrote or picked, so it backs no claim outside this page. The rest run on [real logs](performance.md#the-logs), up to 4,000 lines a file with their repeats.
 
 Counted on a bench host (an Intel Core i7-1255U, one core pinned), release build with fat LTO, `x86-64-v3` and PCLMULQDQ, no PGO or BOLT. [how-fast.tsv](data/how-fast.tsv) has every pair with its revision, its iterations and the lowest and highest of its repeats. The regex crate runs on its default features. fancy-regex shares grippo's build of regex-automata, which saves it at most 5% of its instructions. [Where alternatives win](performance.md#where-alternatives-win) has the jobs where an alternative takes less.
 
@@ -156,7 +158,7 @@ Counted on a bench host (an Intel Core i7-1255U, one core pinned), release build
 | Read a decimal number | std `str::parse::<u64>` | 1.5x | 1.2x to 3.0x | 1.5x | 8 | kernel/4 vs std/4 |
 | Read a decimal number | std parse of a trimmed Content-Length | 1.7x | 1.7x to 1.8x | 1.6x | 4 | http/4 vs http-std/4 |
 
-`scripts/how_fast.py --table docs/data/how-fast.tsv` prints this table, the jobs where the cycles disagree, and every loss.
+`scripts/how_fast.py --table docs/data/how-fast.tsv` prints this table, the jobs where time and instructions disagree, and every loss.
 
 ## Techniques
 
@@ -345,165 +347,65 @@ It chose its PikeVM for each, with or without its JIT, and didn't build the acce
 
 ## Against the regex and grok crates
 
-`regex` and `grok` are what a Rust developer installs for this job. `crates/grippo/benches/vs_crates.rs` runs four rules, and the anchored stock spelling of three, on grippo, `regex` 1.13.2 and `grok` 2.4.1 (19 Mar 2026, Apache-2.0), over corpus lines.
+`regex` and `grok` are what a Rust developer installs for this job. `crates/grippo/benches/vs_crates.rs` runs five rules, and the anchored stock spelling of three, on grippo and on both over [real logs](performance.md#the-logs).
 
 - `regex` runs each rule's expansion, with the field lookarounds dropped as the grok bench drops them. It runs as `captures`, which builds a `Captures` on every call, and as `captures_read` over locations kept between calls.
 - `grok` runs the rule's text on its pattern library and Oniguruma, the C engine it defaults to. Its `regex` feature isn't benched: the README says that engine "does not support backtracking, so many patterns are unusable".
 
-A hit is a line the rule takes. A late miss starts like the rule and fails part way in. An early miss shares no text with it, and is the same 60 JSON lines of `own-nginx` (224 B) for every rule. All come from the corpus, at most 128 lines a set. A set that runs over takes lines evenly from each file, so no one file sets the cost of a hit.
+A hit is a line the rule takes, up to 4,000 lines a file, and the table counts the different ones. `hit` mixes every source and `hit@SOURCE` is one alone. A late miss starts like the rule and fails part way in. An early miss shares no text with it, and is the same Suricata JSON events for every rule.
 
-| Rule | Pattern | Hits | Late misses |
-| --- | --- | --- | --- |
-| syslog, RFC 3164 | `%{SYSLOGLINE}` | 114 lines of `own-syslog` (127 B) | 22 firewall lines that open with a month and a day, then give a year where the rule wants a time (230 B) |
-| combined access log | `%{COMBINEDAPACHELOG}` | 99 lines of `own-httpd`, `own-nginx` and `apache-http-logs` (139 B) | 49 common-format lines, which stop at the byte count (80 B) |
-| firewall deny | `%{CISCOFW106023}` | the 1 such line in `logtriage` (161 B) | its 13 other firewall messages (170 B) |
-| key=value | `srcip=%{IP:srcip} srcport=%{INT:srcport} dstip=%{IP:dstip} dstport=%{INT:dstport} proto=%{INT:proto} action="%{WORD:action}"` | 3 traffic lines of `logtriage` (348 B) | 5 event and UTM lines, none with `srcport=` (329 B) |
+| Rule | Pattern | Late misses |
+| --- | --- | --- |
+| syslog | `%{SYSLOGLINE}` | none, as no real line fails part way in |
+| access | `%{COMBINEDAPACHELOG}` | NASA's common-format lines, which stop at the byte count |
+| firewall | `%{CISCOFW106023}` | the same firewalls' other messages |
+| kv (FortiGate) | `srcip=%{IP:srcip} srcport=%{INT:srcport} srcintf="%{DATA:srcintf}" dstip=%{IP:dstip} dstport=%{INT:dstport} dstintf="%{DATA:dstintf}"` | events with a bare interface or no port |
+| iptables | `IN=%{WORD:in} .*SRC=%{IP:src} DST=%{IP:dst} LEN=%{INT:len} .*PROTO=%{WORD:proto} SPT=%{INT:spt} DPT=%{INT:dpt}` | ICMP, which has no ports |
 
-`logtriage`'s samples are made up, as its README says, so the firewall deny and key=value rows are timed on made-up lines.
+The first five rows of rules are unanchored, so they measure the step interpreter and the lazy DFA. grippo has compiled code for the stock rules in one spelling, `^%{NAME}$`, and the `_anchored` rows run that. There a firewall line loses its `%ASA-n-nnnnnn: ` tag first, as `CISCO_TAGGED_SYSLOG` drops it.
 
-`vs_crates check` puts all 546 lines through every engine. They take and refuse the same lines and write the same fields, and the command exits non-zero if an engine fails to build or differs on one line. One binary holds every engine, so a gap between them isn't a gap between two builds.
+The firewall rule reads 3,328 events and only 488 different lines, one of them 2,839 times, so its rows back no headline. Eight SotM34 lines aren't in the syslog rows. They're an attack on `rpc.statd` whose raw bytes aren't UTF-8, and the two crates read a `str`. grippo reads the bytes: `%{SYSLOGLINE}` ends the message at the first of them and `^%{SYSLOGLINE}$` refuses the line, as the regex does.
 
-## How the crates were timed
+`vs_crates check` puts every line through every engine. They take and refuse the same lines and write the same fields, and the command exits non-zero if an engine fails to build or differs on one line. One binary holds every engine, so a gap between them isn't a gap between two builds.
 
-Elapsed time is from a 12-core x86_64 desktop, one fast core pinned with `taskset -c 0` after a 45 s warm-up, a desktop session open on the other cores (6 Dec 2026, grippo at ad2caadf). `vs_crates ARM N` runs `N` records of one arm, and the script divides the difference between a run of `N` and one of `N/4` by the records between. Process start, the corpus read and the rule compile drop out. Each of 9 repeats runs every arm, and the tables have medians. The middle half of the repeats spans 1% to 28% of the median on the portable build (median arm 10%) and 4% to 58% on the tuned (median arm 16%). CPU time, from `perf stat`'s `task-clock`, is within 1.3% of elapsed time on every arm, so the tables have elapsed time.
+### The crates in instructions and mallocs
 
-The portable run came first and the tuned run 15 minutes after it. The `grok` crate, which no build flag changes, ran 17% slower in the second (median arm, from 3% faster to 31% slower), so the two builds' times can't be read against each other and each build's ratios can. `instructions:u` can be read across them: the two runs' counts differ by 0.6% at the median arm and 4.4% at most.
+<details>
+<summary>Nanoseconds and instructions a line, every rule on every engine</summary>
 
-Instructions in the table below are from the same script on a 32-core build host. They match the desktop's to 0.02% for grippo and within 7.6% for the crates, which pick SIMD paths at run time. Mallocs are calls a record, counted on the tuned build with jemalloc preloaded and its thread cache off, so Oniguruma's C allocations count.
+| Rule and lines |
+| --- |
 
-Portable is the release profile for plain x86-64: fat LTO, no target flags. Tuned adds `-C target-cpu=x86-64-v3` and PCLMULQDQ ([build-optimisation.md](build-optimisation.md)). The portable binary has 1,049 disassembly lines that use `ymm`, `vpshufb` or `vpmovmskb`, the tuned one 15,910. Neither has PGO or BOLT.
+</details>
+
+These rows come from the `how_fast.py` run [above](#against-what-youd-otherwise-use-job-by-job), as medians of 7 repeats.
+
+Not run: arm64, PGO and BOLT, and `grok` on its `regex`, `fancy-regex` or `pcre2` engines.
 
 ```sh
-cargo bench -p grippo --bench vs_crates --features grok --no-run    # tuned, and cargo prints the executable's path
-cargo bench -p grippo --bench vs_crates --features grok --no-run \
-    --config 'target.x86_64-unknown-linux-gnu.rustflags=["-C", "target-cpu=x86-64", "-C", "target-feature=-pclmulqdq"]'   # portable
+cargo bench -p grippo --bench vs_crates --features grok --no-run    # cargo prints the executable's path
 vs_crates check                                                     # every engine against grippo, line by line
 scripts/bench_vs_crates.py --exe vs_crates --pin 0 --warmup 45      # ns, CPU ns and instructions a record
 scripts/bench_vs_crates.py --exe vs_crates --allocs --records 4000 --repeats 2   # malloc calls, needs libjemalloc
 ```
 
-The bench reads the corpus (`crates/grippo-bench/benches/instr/fixtures`) at the path its crate was built from, so a binary copied to another host needs the corpus at that path there.
+The bench reads the corpus at the path its crate was built from and the fetched logs from the [corpus cache](testing.md), so a binary copied to another host needs both there.
 
-## The crates on hits and misses
+## Public patterns on real logs
 
-ns a record. Best other is the quickest of the other three engines over grippo, so under 1 means grippo lost.
+`crates/grippo/examples/instr_real.rs` runs [rules other projects publish](../crates/grippo/benches/common/public_rules.tsv), whole, on the same logs. An iteration is one line. Each pattern and list runs over every source of a log mixed and over each source alone, and those are its cases.
 
-| Rule, set | Build | grippo | regex | regex, locations reused | grok crate | Best other over grippo |
-| --- | --- | --- | --- | --- | --- | --- |
-| syslog, hit | tuned | 964 | 2,382 | 2,412 | 1,698 | 1.76 |
-| | portable | 898 | 2,055 | 2,025 | 1,420 | 1.58 |
-| syslog, late miss | tuned | 325 | 312 | 308 | 18,210 | 0.95 |
-| | portable | 297 | 288 | 270 | 15,340 | 0.91 |
-| syslog, early miss | tuned | 319 | 300 | 298 | 6,894 | 0.93 |
-| | portable | 258 | 261 | 250 | 5,875 | 0.97 |
-| access, hit | tuned | 1,328 | 3,402 | 3,214 | 2,274 | 1.71 |
-| | portable | 1,176 | 2,916 | 2,834 | 1,739 | 1.48 |
-| access, late miss | tuned | 248 | 258 | 241 | 30,291 | 0.97 |
-| | portable | 226 | 236 | 214 | 31,263 | 0.95 |
-| access, early miss | tuned | 38.6 | 44.6 | 23.0 | 41,323 | 0.60 |
-| | portable | 32.2 | 40.2 | 24.4 | 37,762 | 0.76 |
-| firewall, hit | tuned | 1,462 | 2,709 | 2,499 | 1,604 | 1.10 |
-| | portable | 1,390 | 2,441 | 2,590 | 1,369 | 0.99 |
-| firewall, late miss | tuned | 88.9 | 101 | 76.5 | 2,817 | 0.86 |
-| | portable | 83.1 | 91.2 | 69.2 | 2,522 | 0.83 |
-| firewall, early miss | tuned | 154 | 165 | 146 | 4,773 | 0.94 |
-| | portable | 156 | 148 | 137 | 4,400 | 0.88 |
-| key=value, hit | tuned | 727 | 2,234 | 2,267 | 1,149 | 1.58 |
-| | portable | 765 | 2,048 | 1,972 | 952 | 1.24 |
-| key=value, late miss | tuned | 98.6 | 111 | 82.1 | 800 | 0.83 |
-| | portable | 90.2 | 108 | 76.5 | 653 | 0.85 |
-| key=value, early miss | tuned | 46.0 | 55.0 | 35.1 | 171 | 0.76 |
-| | portable | 41.1 | 54.7 | 31.0 | 153 | 0.75 |
+- `regex`: every match of logalize's 15 patterns, on syslog, access and firewall lines, beside the regex crate reading captures into reused locations.
+- `words`: every match of logalize's four word lists on syslog lines, and of two CRS file-name lists on access lines, ignoring case.
+- `sshd`: CrowdSec's 16 sshd patterns in its order, on the text of `sshd` lines one of them takes and on those none takes.
 
-## What the crates table says
+<details>
+<summary>Every pattern and list: its top case, the middle and the range over the logs</summary>
 
-- These rows are unanchored: they measure the step interpreter and the lazy DFA, not compiled code. The anchored rows are in their own section below.
-- On a hit `regex` takes 1.7 to 3.1 times grippo's time and 2.4 to 3.3 times its instructions, in both forms. `grok` takes 1.2 to 1.8 times on syslog, the access log and key=value, and 1.0 to 1.1 times on the firewall rule.
-- On a miss grippo takes from 6% more to 25% less time than `captures`. `captures_read` takes 3 to 40% less time than grippo and 3 to 28% fewer instructions. `captures` makes 1 malloc a call and `captures_read` none. These are the rows grippo loses.
-- `grok` refuses a line 3.7 to 1,173 times slower than grippo, at 153 ns to 41 us. A late miss on the access log costs it 30 us and 352,626 instructions.
-- The anchored time rows are due a re-time. Anchored instruction counts show grippo ahead (166 to 332 against 335 to 481).
-- Portable and tuned land on the same side of 1 on 11 of the 12 rows. The firewall hit is 1.10 on tuned and 0.99 on portable. A second timing session, 7 repeats with the host busier, agrees on the side of 1 for 20 of 24 rows. It differs on the syslog early miss, the key=value late miss and the firewall hit on tuned, and the firewall hit on portable.
-- `Grok::explain` prices the four hits at 269, 396, 294 and 323 ns at 256 B on native steps. The portable build took 2.4 to 4.7 times that on these lines, 127 to 348 B.
+| Job | Against |
+| --- | --- |
 
-Not run: arm64, PGO and BOLT, and `grok` on its `regex`, `fancy-regex` or `pcre2` engines.
-
-## The crates in instructions and mallocs
-
-Instructions and malloc calls a record, tuned build.
-
-| Rule, set | grippo | regex | regex, locations reused | grok crate | Mallocs: grippo | regex | reused | grok crate |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| syslog, hit | 10,178 | 24,207 | 24,022 | 16,047 | 1.00 | 1.00 | 0.00 | 4.20 |
-| syslog, late miss | 4,236 | 4,304 | 4,116 | 159,193 | 0.00 | 1.00 | 0.00 | 4.00 |
-| syslog, early miss | 3,525 | 3,593 | 3,405 | 59,075 | 0.00 | 1.00 | 0.00 | 4.00 |
-| access, hit | 10,443 | 29,856 | 29,668 | 18,571 | 1.32 | 1.00 | 0.00 | 4.01 |
-| access, late miss | 3,174 | 3,225 | 3,037 | 352,626 | 0.00 | 1.00 | 0.00 | 4.00 |
-| access, early miss | 472 | 526 | 338 | 461,949 | 0.00 | 1.00 | 0.00 | 4.00 |
-| firewall, hit | 9,167 | 30,335 | 30,152 | 16,180 | 1.00 | 1.00 | 0.00 | 4.00 |
-| firewall, late miss | 1,014 | 1,076 | 888 | 25,740 | 0.00 | 1.00 | 0.00 | 4.00 |
-| firewall, early miss | 1,763 | 1,831 | 1,643 | 45,314 | 0.00 | 1.00 | 0.00 | 4.00 |
-| key=value, hit | 6,764 | 19,345 | 19,162 | 11,609 | 0.00 | 1.00 | 0.00 | 4.00 |
-| key=value, late miss | 1,050 | 1,106 | 925 | 7,477 | 0.00 | 1.00 | 0.00 | 3.80 |
-| key=value, early miss | 606 | 668 | 486 | 1,178 | 0.00 | 1.00 | 0.00 | 3.00 |
-
-grippo makes no malloc on a miss. It makes 1 a hit on syslog and the firewall rule, 1.32 on the access log and none on key=value. `captures` makes 1 on every call and `captures_read` none. `grok` makes 3 to 4.2.
-
-## The stock spellings, anchored
-
-grippo has compiled code for the stock rules in one spelling, `^%{NAME}$`. The rows above are unanchored, so they measure the step interpreter and the lazy DFA, not compiled code. This section runs the anchored spelling of the three rules that have one, against the same engines. key=value has no stock spelling.
-
-The anchored rules read a line as the stage before them hands it on. The syslog hits lose their leading `<NN>` priority, as a syslog stage leaves them, and the firewall lines lose their `%ASA-n-nnnnnn: ` tag, as `CISCO_TAGGED_SYSLOG` does. The early misses are the same 60 JSON lines.
-
-| Rule | Pattern | Hits | Late misses |
-| --- | --- | --- | --- |
-| syslog | `^%{SYSLOGLINE}$` | 114 lines of `own-syslog` (123 B) | the 22 firewall lines (230 B) |
-| combined access log | `^%{COMBINEDAPACHELOG}$` | 111 lines of `own-httpd`, `own-nginx` and `apache-http-logs` (117 B) | 111 common-format and scanner lines the anchored rule refuses (208 B) |
-| firewall deny | `^%{CISCOFW106023}$` | the 1 line (113 B) | its 13 other messages (122 B) |
-
-`vs_crates check` puts these through every engine with the other rules. They ran in a second timing session on the same desktop, 7 repeats, with the host busier: the middle half spans 5% to 51% of the median, and the median arm 18% (tuned) and 20% (portable). Compare them with the unanchored rows by instructions, not by time.
-
-ns a record, anchored.
-
-| Rule, set | Build | grippo | regex | regex, locations reused | grok crate | Best other over grippo |
-| --- | --- | --- | --- | --- | --- | --- |
-| syslog, hit | tuned | 237 | 1,869 | 1,815 | 1,272 | 5.36 |
-| | portable | 250 | 2,025 | 1,907 | 1,348 | 5.40 |
-| syslog, late miss | tuned | 35.2 | 44.5 | 26.7 | 5,926 | 0.76 |
-| | portable | 33.7 | 50.4 | 32.5 | 5,377 | 0.96 |
-| syslog, early miss | tuned | 31.4 | 45.1 | 23.0 | 2,612 | 0.73 |
-| | portable | 29.7 | 43.0 | 23.0 | 2,806 | 0.77 |
-| access, hit | tuned | 464 | 2,524 | 2,731 | 1,652 | 3.56 |
-| | portable | 442 | 2,770 | 2,785 | 1,920 | 4.34 |
-| access, late miss | tuned | 65.3 | 69.5 | 55.7 | 5,925 | 0.85 |
-| | portable | 61.0 | 81.4 | 52.6 | 7,073 | 0.86 |
-| access, early miss | tuned | 33.0 | 45.0 | 28.0 | 5,152 | 0.85 |
-| | portable | 30.1 | 43.0 | 24.3 | 5,414 | 0.81 |
-| firewall, hit | tuned | 732 | 2,102 | 2,121 | 1,558 | 2.13 |
-| | portable | 697 | 2,258 | 2,192 | 1,555 | 2.23 |
-| firewall, late miss | tuned | 37.5 | 45.0 | 26.0 | 894 | 0.69 |
-| | portable | 34.1 | 51.4 | 25.7 | 818 | 0.75 |
-| firewall, early miss | tuned | 29.4 | 43.2 | 24.3 | 1,103 | 0.83 |
-| | portable | 34.7 | 42.9 | 24.5 | 1,043 | 0.71 |
-
-Instructions and malloc calls a record, anchored, tuned build, on the build host (10 Dec 2026, grippo at 55003c35, 5 repeats, a second pass within 0.1%).
-
-| Rule, set | grippo | regex | regex, locations reused | grok crate | Mallocs: grippo | regex | reused | grok crate |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| syslog, hit | 2,338 | 19,657 | 19,471 | 12,498 | 0.00 | 1.00 | 0.00 | 4.00 |
-| syslog, late miss | 332 | 593 | 405 | 58,054 | 0.00 | 1.00 | 0.00 | 4.00 |
-| syslog, early miss | 166 | 523 | 335 | 22,931 | 0.00 | 1.00 | 0.00 | 4.00 |
-| access, hit | 4,051 | 24,125 | 23,939 | 16,579 | 0.00 | 1.00 | 0.00 | 4.00 |
-| access, late miss | 199 | 669 | 481 | 68,875 | 0.00 | 1.00 | 0.00 | 4.00 |
-| access, early miss | 194 | 523 | 335 | 61,142 | 0.00 | 1.00 | 0.00 | 4.00 |
-| firewall, hit | 3,978 | 28,564 | 28,381 | 15,514 | 0.00 | 1.00 | 0.00 | 4.00 |
-| firewall, late miss | 208 | 551 | 363 | 5,871 | 0.00 | 1.00 | 0.00 | 3.69 |
-| firewall, early miss | 194 | 523 | 335 | 6,349 | 0.00 | 1.00 | 0.00 | 3.00 |
-
-- On a hit grippo runs 2,338, 4,051 and 3,978 instructions, 8.3, 5.9 and 7.1 times fewer than `captures_read`. In the 6 Dec timings above it takes 237 to 732 ns, 2.1 to 5.4 times faster than the best other engine, on both builds. The headline's 5x faster is elapsed time. Its 8x less CPU is these instruction counts, which reach 8.3 times.
-- grippo makes no malloc on any anchored row. `captures` makes 1 and `grok` 3 to 4.
-- On a miss grippo runs 166 to 332 instructions where `captures_read` takes 335 to 481, 1.2 to 2.4 times fewer. After a run of misses the parser stops trying its steps first, and a line goes to the needs check and the anchored DFA. The ns miss rows above predate that and still show grippo behind. They haven't been re-timed.
-- `grok` refuses a line in 0.8 to 7.1 us, 24 to 180 times grippo's time.
-- `Grok::explain` prices the hits at 269, 396 and 294 ns at 256 B. The anchored hits take 237 to 250, 442 to 464 and 697 to 732 ns on lines of 123, 117 and 113 B. The unanchored gap closes on syslog and the access log. The firewall rule stays 2.4 to 2.5 times over, and we haven't found why.
+</details>
 
 ## A format as a spec against hand-written code
 
@@ -2256,6 +2158,71 @@ Every count is from the build of 17 Dec 2026.
 - By ns grippo is quicker on 8 of the 18 sets with an ns run and an alternative, ties on `ymd_hms_utc` and `splunk_n`. An alternative is quicker on the other 8. The widest grippo leads are `any_after_3` (84 against 153 ns), `invalid_clf` (32 against 98) and `clf` (23 against 87). The widest losses are `invalid_ymd_hms` (34 against 10), `epoch_ms` (22 against 13) and `invalid_http_date` (33 against 25). `iso_offset` (24 against 22) and `iso_z` (23 against 20) trail `time` by 2 and 3 ns. The ns of `invalid_ymd_hms`, `invalid_iso` and `invalid_form_iso` are from before the `Copy` error.
 
 Not run: the portable build and arm64.
+
+## Where alternatives win, case by case
+
+The [short list](performance.md#where-alternatives-win) is on the performance page. These are the counts behind it.
+
+[Real logs](performance.md#the-logs)
+
+- One pass over `campaigns.csv` takes 3.9 ms against the csv crate's 2.6, and 37.8M instructions against 39.8M. Each of its 2,957 records averages 975 bytes and holds fields with doubled quotes in them. `campaign_ips.csv`, 3,789 records of 93 bytes with none, takes 0.15 ms against 0.34.
+- A filter of three terms over 3,582 Suricata events takes 199 ns an event against 190 for sonic-rs reads that stop at the first false term, and 2,981 instructions against 2,464. The same reads in one `get_many` take 287 ns. Over 2,737 honeypot sessions grippo is 1.2 times faster than the reads that stop and 1.8 times faster than `get_many`.
+- A line split one record a call takes 13 ns against 15 for a `memchr` loop, and 179 instructions against 132. Its repeats run from 0.8 to 1.1 times the loop's speed, so neither is faster. In chunks of 320 lines grippo is 1.5 times faster on 1.4 times fewer instructions.
+
+Regexes and word lists
+
+- A PCRE-style comma-list regex built and run on one line takes 0.7% more instructions than the regex crate ([building on demand](#building-on-demand)).
+- A lazy PCRE-dialect pattern ending in `$` takes 2.8% more than the regex crate, 979 instructions against 952 (`x-pcre-line-end-lazy-for`).
+- Counting the captures of a pattern that can match empty text takes 8% more instructions than the regex crate (`x-empty-captures-count`).
+- A [chain](strmatch.md#chains) takes more than the regex crate through `grippo::regex` where its run meets a character of three bytes or more that its class may not hold, where its starts keep failing on a short text, and in `is_match` on letters past ASCII. For the figures, see [what costs more](regex.md#what-costs-more).
+- One word-list row trails the regex crate by under 1%.
+- A `StrMatcher` on a pattern the regex engine runs takes about 30 instructions more a `find` than the regex crate and 17 more an `is_match`, to pick its plan and engine. It shows on a short search: `^\d+\.\d+\.\d+\.\d+ .* \d+$` takes 341 instructions an access log line against 312, and `(?:Mozilla|Opera)/\d\.\d+ .*(?:Windows|Linux)` 1,410 against 1,380.
+- [`grippo::regex`](regex.md#what-costs-more) on a pattern the regex engine runs takes more instructions than the regex crate, for the pick between a plan and the engine at each call. The medians over texts of 0 to 256 bytes, with a match and without:
+  - `find` 2.0% and 2.1%, `find_iter` 1.6% and 6.0%, `split` 1.2% and 2.5%.
+  - `captures` 5.9% and 7.8%, `captures_iter` 3.5% and 9.1%.
+  - `replace_all` 3.1% on a text with no match, and 4.7% there when the replacement has groups.
+- `grippo::regex` on a set of literals takes up to 3.6% more through `find_iter` where the text has no match and 3.4% more through `captures` where it has one. Compiling a tiny pattern such as `x*` takes up to 2% more.
+
+Grok
+
+- A short job over lines only the regex can read takes more instructions than the regex crate. `cold-5424-stray` builds `^%{SYSLOG5424LINE}$` and reads 64 lines that end in a byte that isn't UTF-8. It takes 6.77M instructions against 5.40M for the regex crate, down from 40.4M when the needs tables built on the 33rd line.
+- The rest is the regex's own DFA. The count jumps 4.1M between 16 and 32 lines where it buys it, and each line before that takes about 56K against about 35K after. The same lines in a loop (`rfc5424-stray`) take 34,518 instructions a line against 34,387. Buying the lazy DFA before the dense one left the count within 0.1% from 8 to 20,000 lines.
+
+Formats and streams
+
+- One record at a time through `frame_each`, grippo takes about 1.3 to 1.4 times the instructions of a hand-written LF, NUL or checked octet-counting loop, and about 1.5 times a MessagePack marker walk. NDJSON lines of about 560 bytes, one a call, take about 1.4 times a `memchr` loop. The cap, `\r` and byte order mark checks cost about 6 instructions a call. Most of the rest is finding the plan's kernel and the state on entry, about 35 a call, and MessagePack running its general scanner. Per record, grippo ties or wins.
+- NDJSON lines averaging about 510 bytes, 320 a call, take about 0.99 times the instructions of a hand-written `memchr` loop that sums their lengths through `frame`, which fills a `Vec`, and 0.93 times a `memchr` loop that fills a `Vec` too. Through `frame_each` they take 0.91 times. On x86_64 a buffer whose first line is 256 bytes or more is searched 256 bytes a test, and shorter lines such as syslog's are masked 64 bytes a block. aarch64 masks every line 64 bytes a block.
+- On arm64, the LF split takes about 1.2 times the instructions of a hand-written `memchr` loop, on short syslog lines and on NDJSON lines alike. NEON has no movemask, so each 64-byte block's mask takes pairwise adds.
+- NDJSON through `frame_each` in chunks takes fewer instructions than a `memchr` loop and about 9% more cycles.
+- A JSON text sequence takes about 10 times the instructions of a `memchr` split at RS, which doesn't find where each value ends.
+- A CSV file of records of about 9 bytes takes up to 1.1 times the csv crate's cycles.
+- `Fields::write_json` takes about 1.8 times the instructions of `serde_json::to_string` over a tree on whole XML documents, 0.7 to 1.0 times on the other sets, and 1.0 to 1.9 times sonic-rs's. Reading NDJSON and writing it takes about 1.1 to 1.8 times a sonic-rs round trip and 0.5 to 0.6 times serde_json's.
+
+CEL
+
+- `eval` and `outcomes` read every field a filter names before they test one, since they tell false from an error. On a wide record a filter of several terms can then take more instructions than hand-written sonic-rs reads that stop at the first false term. Of our two sets of test records, the endpoint ones lose and the Filebeat ones win. `matches` stops as those reads do and is ahead of them on both ([the figures](#techniques)).
+- Against a `ProgramSet` of 986 rules, hand-written code that looks up the first field and stops at a hit takes less than `matching` on the two records where that field hits, and less than `first` on the one where it also comes first. Reading both fields in one `get_many` pass takes less on a record cut off partway. The set takes less on every other record we count.
+- A `ProgramSet` of 986 rules built and asked once takes 5.0M instructions, against 1.2M for two `HashMap`s built by hand from the same text.
+
+Scrubbing
+
+- Building `Scrubber::bundled()` and scrubbing one line takes 407M instructions, against 43M for a hand-written literal gate over the same rules and 239M for a `RegexSet` over them. Neither hand arm checks an entropy floor, an allowlist or PII.
+
+JSON keys
+
+- `KeyIndex::read` of a 185-member record takes 36,807 instructions, 7.6 times the 4,820 of two `memmem` passes for a `_` key and a `\u`, and 21% under a sonic-rs `skip` (46,536). About 200 instructions a member are left, half in the member loop. See [the rows and what is left](#json-keys-against-a-prefilter).
+
+Timestamps
+
+- `parse_value` takes about 6% more instructions than jiff on an integer epoch and 1% more on a float.
+
+The Python binding
+
+- `LiteralSet` takes 2% to 7% more instructions than the aho-corasick build it replaced when it folds case or checks word boundaries, and 3.5% more at 300 literals. Plain sets of 4 and 64 literals take 14% and 36% fewer. The cost is in the iterator around the scan, not the scan.
+- Against Python's standard library, an ISO 8601 time takes twice as long as `datetime.fromisoformat`, and splitting a stream twice as long as `readlines`. Both are the call into Rust and the result object, not the work. A batch of CSV lines takes longer than one `csv.reader` over all of them.
+- A CEL filter on a dict takes 1.1 to 1.5 times the instructions of a Python function that tests the same fields, [counted from one field to 16](python.md#a-cel-filter-on-a-dict). Each field is one lookup in CPython's dict on both sides, and the call into Rust comes on top. On the raw record it takes a seventh to a fourteenth of the time of `json.loads` and that condition. The full table is on [the Python page](python.md#how-fast).
+
+Elapsed time can rank differently from instructions on short inputs. See [elapsed time on a quiet host](#elapsed-time-on-a-quiet-host).
 
 ## Metrics
 
