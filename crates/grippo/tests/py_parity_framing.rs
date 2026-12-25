@@ -19,6 +19,7 @@
     reason = "a test: a panic is the failing check"
 )]
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::Instant;
@@ -156,6 +157,15 @@ fn item(feed: &mut Feed, frame: &StreamFrame<Vec<u8>>) {
     }
 }
 
+/// `bytes` as stream setting `name` reads them: a JSON sequence has an RS before each line.
+fn stream_input<'a>(name: &str, bytes: &'a [u8]) -> Cow<'a, [u8]> {
+    if name != "json_seq" {
+        return bytes.into();
+    }
+    let lines = bytes.split_inclusive(|&b| b == b'\n');
+    lines.flat_map(|line| [b"\x1e", line].concat()).collect()
+}
+
 /// The items of `bytes` under each stream setting.
 fn scanner_digests(files: &[(String, Vec<u8>)]) -> Value {
     let mut by_setting = serde_json::Map::new();
@@ -164,7 +174,7 @@ fn scanner_digests(files: &[(String, Vec<u8>)]) -> Value {
         let mut rows = Vec::new();
         for (_, bytes) in files {
             let mut feed = Feed(Sha256::new());
-            for frame in frames(&bytes[..], &config) {
+            for frame in frames(&stream_input(name, bytes)[..], &config) {
                 item(&mut feed, &frame.unwrap());
             }
             rows.push(feed.hex());

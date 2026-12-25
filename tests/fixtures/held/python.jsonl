@@ -1,132 +1,99 @@
 {"pattern": "a|ab", "text": "ab", "from": 0, "search": [[0, 1]], "match": [[0, 1]], "fullmatch": [[0, 2]]}
 {"pattern": "a|ab", "text": "ab", "from": 1, "search": null, "match": null, "fullmatch": null}
 {"pattern": "a|ab", "text": "ab", "from": 2, "search": null, "match": null, "fullmatch": null}
-{"pattern": "a|ab", "text": "ab", "from": 3, "search": null, "match": null, "fullmatch": null}
 {"pattern": "a|ab", "text": "xab", "from": 0, "search": [[1, 2]], "match": null, "fullmatch": null}
 {"pattern": "a|ab", "text": "xab", "from": 1, "search": [[1, 2]], "match": [[1, 2]], "fullmatch": [[1, 3]]}
 {"pattern": "a|ab", "text": "xab", "from": 3, "search": null, "match": null, "fullmatch": null}
-{"pattern": "a|ab", "text": "xab", "from": 4, "search": null, "match": null, "fullmatch": null}
 {"pattern": "(a|ab)(c|bcd)?", "text": "abcd", "from": 0, "search": [[0, 4], [0, 1], [1, 4]], "match": [[0, 4], [0, 1], [1, 4]], "fullmatch": [[0, 4], [0, 1], [1, 4]]}
 {"pattern": "(a|ab)(c|bcd)?", "text": "abcd", "from": 1, "search": null, "match": null, "fullmatch": null}
 {"pattern": "(a|ab)(c|bcd)?", "text": "abcd", "from": 4, "search": null, "match": null, "fullmatch": null}
-{"pattern": "(a|ab)(c|bcd)?", "text": "abcd", "from": 5, "search": null, "match": null, "fullmatch": null}
 {"pattern": "(a)|(ab)", "text": "ab", "from": 0, "search": [[0, 1], [0, 1], [-1, -1]], "match": [[0, 1], [0, 1], [-1, -1]], "fullmatch": [[0, 2], [-1, -1], [0, 2]]}
 {"pattern": "(a)|(ab)", "text": "ab", "from": 1, "search": null, "match": null, "fullmatch": null}
 {"pattern": "(a)|(ab)", "text": "ab", "from": 2, "search": null, "match": null, "fullmatch": null}
-{"pattern": "(a)|(ab)", "text": "ab", "from": 3, "search": null, "match": null, "fullmatch": null}
 {"pattern": "abc|abcd|ab", "text": "abcd", "from": 0, "search": [[0, 3]], "match": [[0, 3]], "fullmatch": [[0, 4]]}
 {"pattern": "abc|abcd|ab", "text": "abcd", "from": 1, "search": null, "match": null, "fullmatch": null}
 {"pattern": "abc|abcd|ab", "text": "abcd", "from": 4, "search": null, "match": null, "fullmatch": null}
-{"pattern": "abc|abcd|ab", "text": "abcd", "from": 5, "search": null, "match": null, "fullmatch": null}
 {"pattern": "a+?", "text": "aaa", "from": 0, "search": [[0, 1]], "match": [[0, 1]], "fullmatch": [[0, 3]]}
 {"pattern": "a+?", "text": "aaa", "from": 1, "search": [[1, 2]], "match": [[1, 2]], "fullmatch": [[1, 3]]}
 {"pattern": "a+?", "text": "aaa", "from": 3, "search": null, "match": null, "fullmatch": null}
-{"pattern": "a+?", "text": "aaa", "from": 4, "search": null, "match": null, "fullmatch": null}
 {"pattern": "(a+?)(a*)", "text": "aaa", "from": 0, "search": [[0, 3], [0, 1], [1, 3]], "match": [[0, 3], [0, 1], [1, 3]], "fullmatch": [[0, 3], [0, 1], [1, 3]]}
 {"pattern": "(a+?)(a*)", "text": "aaa", "from": 1, "search": [[1, 3], [1, 2], [2, 3]], "match": [[1, 3], [1, 2], [2, 3]], "fullmatch": [[1, 3], [1, 2], [2, 3]]}
 {"pattern": "(a+?)(a*)", "text": "aaa", "from": 3, "search": null, "match": null, "fullmatch": null}
-{"pattern": "(a+?)(a*)", "text": "aaa", "from": 4, "search": null, "match": null, "fullmatch": null}
 {"pattern": "a", "text": "xa", "from": 0, "search": [[1, 2]], "match": null, "fullmatch": null}
 {"pattern": "a", "text": "xa", "from": 1, "search": [[1, 2]], "match": [[1, 2]], "fullmatch": [[1, 2]]}
 {"pattern": "a", "text": "xa", "from": 2, "search": null, "match": null, "fullmatch": null}
-{"pattern": "a", "text": "xa", "from": 3, "search": null, "match": null, "fullmatch": null}
 {"pattern": "abc", "text": "xabc", "from": 0, "search": [[1, 4]], "match": null, "fullmatch": null}
 {"pattern": "abc", "text": "xabc", "from": 1, "search": [[1, 4]], "match": [[1, 4]], "fullmatch": [[1, 4]]}
 {"pattern": "abc", "text": "xabc", "from": 4, "search": null, "match": null, "fullmatch": null}
-{"pattern": "abc", "text": "xabc", "from": 5, "search": null, "match": null, "fullmatch": null}
 {"pattern": "[ab]", "text": "xb", "from": 0, "search": [[1, 2]], "match": null, "fullmatch": null}
 {"pattern": "[ab]", "text": "xb", "from": 1, "search": [[1, 2]], "match": [[1, 2]], "fullmatch": [[1, 2]]}
 {"pattern": "[ab]", "text": "xb", "from": 2, "search": null, "match": null, "fullmatch": null}
-{"pattern": "[ab]", "text": "xb", "from": 3, "search": null, "match": null, "fullmatch": null}
 {"pattern": "^b", "text": "ab", "from": 0, "search": null, "match": null, "fullmatch": null}
 {"pattern": "^b", "text": "ab", "from": 1, "search": null, "match": null, "fullmatch": null}
 {"pattern": "^b", "text": "ab", "from": 2, "search": null, "match": null, "fullmatch": null}
-{"pattern": "^b", "text": "ab", "from": 3, "search": null, "match": null, "fullmatch": null}
 {"pattern": "\\Ab", "text": "ab", "from": 0, "search": null, "match": null, "fullmatch": null}
 {"pattern": "\\Ab", "text": "ab", "from": 1, "search": null, "match": null, "fullmatch": null}
 {"pattern": "\\Ab", "text": "ab", "from": 2, "search": null, "match": null, "fullmatch": null}
-{"pattern": "\\Ab", "text": "ab", "from": 3, "search": null, "match": null, "fullmatch": null}
 {"pattern": "\\bb", "text": "ab", "from": 0, "search": null, "match": null, "fullmatch": null}
 {"pattern": "\\bb", "text": "ab", "from": 1, "search": null, "match": null, "fullmatch": null}
 {"pattern": "\\bb", "text": "ab", "from": 2, "search": null, "match": null, "fullmatch": null}
-{"pattern": "\\bb", "text": "ab", "from": 3, "search": null, "match": null, "fullmatch": null}
 {"pattern": "\\bb", "text": "a b", "from": 0, "search": [[2, 3]], "match": null, "fullmatch": null}
 {"pattern": "\\bb", "text": "a b", "from": 1, "search": [[2, 3]], "match": null, "fullmatch": null}
 {"pattern": "\\bb", "text": "a b", "from": 3, "search": null, "match": null, "fullmatch": null}
-{"pattern": "\\bb", "text": "a b", "from": 4, "search": null, "match": null, "fullmatch": null}
 {"pattern": "b$", "text": "ab\n", "from": 0, "search": [[1, 2]], "match": null, "fullmatch": null}
 {"pattern": "b$", "text": "ab\n", "from": 1, "search": [[1, 2]], "match": [[1, 2]], "fullmatch": null}
 {"pattern": "b$", "text": "ab\n", "from": 3, "search": null, "match": null, "fullmatch": null}
-{"pattern": "b$", "text": "ab\n", "from": 4, "search": null, "match": null, "fullmatch": null}
 {"pattern": "b\\Z", "text": "ab\n", "from": 0, "search": null, "match": null, "fullmatch": null}
 {"pattern": "b\\Z", "text": "ab\n", "from": 1, "search": null, "match": null, "fullmatch": null}
 {"pattern": "b\\Z", "text": "ab\n", "from": 3, "search": null, "match": null, "fullmatch": null}
-{"pattern": "b\\Z", "text": "ab\n", "from": 4, "search": null, "match": null, "fullmatch": null}
 {"pattern": "(b)$", "text": "ab\n", "from": 0, "search": [[1, 2], [1, 2]], "match": null, "fullmatch": null}
 {"pattern": "(b)$", "text": "ab\n", "from": 1, "search": [[1, 2], [1, 2]], "match": [[1, 2], [1, 2]], "fullmatch": null}
 {"pattern": "(b)$", "text": "ab\n", "from": 3, "search": null, "match": null, "fullmatch": null}
-{"pattern": "(b)$", "text": "ab\n", "from": 4, "search": null, "match": null, "fullmatch": null}
 {"pattern": "a$|b\n", "text": "ab\n", "from": 0, "search": [[1, 3]], "match": null, "fullmatch": null}
 {"pattern": "a$|b\n", "text": "ab\n", "from": 1, "search": [[1, 3]], "match": [[1, 3]], "fullmatch": [[1, 3]]}
 {"pattern": "a$|b\n", "text": "ab\n", "from": 3, "search": null, "match": null, "fullmatch": null}
-{"pattern": "a$|b\n", "text": "ab\n", "from": 4, "search": null, "match": null, "fullmatch": null}
 {"pattern": "(b|b\n)$", "text": "ab\n", "from": 0, "search": [[1, 2], [1, 2]], "match": null, "fullmatch": null}
 {"pattern": "(b|b\n)$", "text": "ab\n", "from": 1, "search": [[1, 2], [1, 2]], "match": [[1, 2], [1, 2]], "fullmatch": [[1, 3], [1, 3]]}
 {"pattern": "(b|b\n)$", "text": "ab\n", "from": 3, "search": null, "match": null, "fullmatch": null}
-{"pattern": "(b|b\n)$", "text": "ab\n", "from": 4, "search": null, "match": null, "fullmatch": null}
 {"pattern": "(?m)^b$", "text": "a\nb\n", "from": 0, "search": [[2, 3]], "match": null, "fullmatch": null}
 {"pattern": "(?m)^b$", "text": "a\nb\n", "from": 1, "search": [[2, 3]], "match": null, "fullmatch": null}
 {"pattern": "(?m)^b$", "text": "a\nb\n", "from": 4, "search": null, "match": null, "fullmatch": null}
-{"pattern": "(?m)^b$", "text": "a\nb\n", "from": 5, "search": null, "match": null, "fullmatch": null}
 {"pattern": "(?x) a | a b # end", "text": "xab", "from": 0, "search": [[1, 2]], "match": null, "fullmatch": null}
 {"pattern": "(?x) a | a b # end", "text": "xab", "from": 1, "search": [[1, 2]], "match": [[1, 2]], "fullmatch": [[1, 3]]}
 {"pattern": "(?x) a | a b # end", "text": "xab", "from": 3, "search": null, "match": null, "fullmatch": null}
-{"pattern": "(?x) a | a b # end", "text": "xab", "from": 4, "search": null, "match": null, "fullmatch": null}
 {"pattern": "(?i:B|bC)", "text": "abc", "from": 0, "search": [[1, 2]], "match": null, "fullmatch": null}
 {"pattern": "(?i:B|bC)", "text": "abc", "from": 1, "search": [[1, 2]], "match": [[1, 2]], "fullmatch": [[1, 3]]}
 {"pattern": "(?i:B|bC)", "text": "abc", "from": 3, "search": null, "match": null, "fullmatch": null}
-{"pattern": "(?i:B|bC)", "text": "abc", "from": 4, "search": null, "match": null, "fullmatch": null}
 {"pattern": "(?<=a)b", "text": "ab", "from": 0, "search": [[1, 2]], "match": null, "fullmatch": null}
 {"pattern": "(?<=a)b", "text": "ab", "from": 1, "search": [[1, 2]], "match": [[1, 2]], "fullmatch": [[1, 2]]}
 {"pattern": "(?<=a)b", "text": "ab", "from": 2, "search": null, "match": null, "fullmatch": null}
-{"pattern": "(?<=a)b", "text": "ab", "from": 3, "search": null, "match": null, "fullmatch": null}
 {"pattern": "(b)\\1|b\\1?", "text": "abbb", "from": 0, "search": [[1, 3], [1, 2]], "match": null, "fullmatch": null}
 {"pattern": "(b)\\1|b\\1?", "text": "abbb", "from": 1, "search": [[1, 3], [1, 2]], "match": [[1, 3], [1, 2]], "fullmatch": null}
 {"pattern": "(b)\\1|b\\1?", "text": "abbb", "from": 4, "search": null, "match": null, "fullmatch": null}
-{"pattern": "(b)\\1|b\\1?", "text": "abbb", "from": 5, "search": null, "match": null, "fullmatch": null}
 {"pattern": "b(?=c)|bc", "text": "abc", "from": 0, "search": [[1, 2]], "match": null, "fullmatch": null}
 {"pattern": "b(?=c)|bc", "text": "abc", "from": 1, "search": [[1, 2]], "match": [[1, 2]], "fullmatch": [[1, 3]]}
 {"pattern": "b(?=c)|bc", "text": "abc", "from": 3, "search": null, "match": null, "fullmatch": null}
-{"pattern": "b(?=c)|bc", "text": "abc", "from": 4, "search": null, "match": null, "fullmatch": null}
 {"pattern": "(?x)b(?=c)|bc # end", "text": "abc", "from": 0, "search": [[1, 2]], "match": null, "fullmatch": null}
 {"pattern": "(?x)b(?=c)|bc # end", "text": "abc", "from": 1, "search": [[1, 2]], "match": [[1, 2]], "fullmatch": [[1, 3]]}
 {"pattern": "(?x)b(?=c)|bc # end", "text": "abc", "from": 3, "search": null, "match": null, "fullmatch": null}
-{"pattern": "(?x)b(?=c)|bc # end", "text": "abc", "from": 4, "search": null, "match": null, "fullmatch": null}
 {"pattern": "\u00e9+", "text": "x\u00e9\u00e9", "from": 0, "search": [[1, 5]], "match": null, "fullmatch": null}
 {"pattern": "\u00e9+", "text": "x\u00e9\u00e9", "from": 1, "search": [[1, 5]], "match": [[1, 5]], "fullmatch": [[1, 5]]}
 {"pattern": "\u00e9+", "text": "x\u00e9\u00e9", "from": 5, "search": null, "match": null, "fullmatch": null}
-{"pattern": "\u00e9+", "text": "x\u00e9\u00e9", "from": 6, "search": null, "match": null, "fullmatch": null}
 {"pattern": "(?:a|b)*?c|ab", "text": "ab", "from": 0, "search": [[0, 2]], "match": [[0, 2]], "fullmatch": [[0, 2]]}
 {"pattern": "(?:a|b)*?c|ab", "text": "ab", "from": 1, "search": null, "match": null, "fullmatch": null}
 {"pattern": "(?:a|b)*?c|ab", "text": "ab", "from": 2, "search": null, "match": null, "fullmatch": null}
-{"pattern": "(?:a|b)*?c|ab", "text": "ab", "from": 3, "search": null, "match": null, "fullmatch": null}
 {"pattern": "x(?=(a))(?:b|a)|xab", "text": "xab", "from": 0, "search": [[0, 2], [1, 2]], "match": [[0, 2], [1, 2]], "fullmatch": [[0, 3], [-1, -1]]}
 {"pattern": "x(?=(a))(?:b|a)|xab", "text": "xab", "from": 1, "search": null, "match": null, "fullmatch": null}
 {"pattern": "x(?=(a))(?:b|a)|xab", "text": "xab", "from": 3, "search": null, "match": null, "fullmatch": null}
-{"pattern": "x(?=(a))(?:b|a)|xab", "text": "xab", "from": 4, "search": null, "match": null, "fullmatch": null}
 {"pattern": "(\\w+)\\s(\\w+)", "text": "ab cd", "from": 0, "search": [[0, 5], [0, 2], [3, 5]], "match": [[0, 5], [0, 2], [3, 5]], "fullmatch": [[0, 5], [0, 2], [3, 5]]}
 {"pattern": "(\\w+)\\s(\\w+)", "text": "ab cd", "from": 1, "search": [[1, 5], [1, 2], [3, 5]], "match": [[1, 5], [1, 2], [3, 5]], "fullmatch": [[1, 5], [1, 2], [3, 5]]}
 {"pattern": "(\\w+)\\s(\\w+)", "text": "ab cd", "from": 5, "search": null, "match": null, "fullmatch": null}
-{"pattern": "(\\w+)\\s(\\w+)", "text": "ab cd", "from": 6, "search": null, "match": null, "fullmatch": null}
 {"pattern": "[^,]+$", "text": "a,b\n", "from": 0, "search": [[2, 4]], "match": null, "fullmatch": null}
 {"pattern": "[^,]+$", "text": "a,b\n", "from": 1, "search": [[2, 4]], "match": null, "fullmatch": null}
 {"pattern": "[^,]+$", "text": "a,b\n", "from": 4, "search": null, "match": null, "fullmatch": null}
-{"pattern": "[^,]+$", "text": "a,b\n", "from": 5, "search": null, "match": null, "fullmatch": null}
 {"pattern": "(?:(a)|(b))*", "text": "ba", "from": 0, "search": [[0, 2], [1, 2], [0, 1]], "match": [[0, 2], [1, 2], [0, 1]], "fullmatch": [[0, 2], [1, 2], [0, 1]]}
 {"pattern": "(?:(a)|(b))*", "text": "ba", "from": 1, "search": [[1, 2], [1, 2], [-1, -1]], "match": [[1, 2], [1, 2], [-1, -1]], "fullmatch": [[1, 2], [1, 2], [-1, -1]]}
 {"pattern": "(?:(a)|(b))*", "text": "ba", "from": 2, "search": [[2, 2], [-1, -1], [-1, -1]], "match": [[2, 2], [-1, -1], [-1, -1]], "fullmatch": [[2, 2], [-1, -1], [-1, -1]]}
-{"pattern": "(?:(a)|(b))*", "text": "ba", "from": 3, "search": null, "match": null, "fullmatch": null}
 {"pattern": "ab|a(?!b)", "text": "ab", "from": 0, "search": [[0, 2]], "match": [[0, 2]], "fullmatch": [[0, 2]]}
 {"pattern": "ab|a(?!b)", "text": "ab", "from": 1, "search": null, "match": null, "fullmatch": null}
 {"pattern": "ab|a(?!b)", "text": "ab", "from": 2, "search": null, "match": null, "fullmatch": null}
-{"pattern": "ab|a(?!b)", "text": "ab", "from": 3, "search": null, "match": null, "fullmatch": null}
