@@ -1,8 +1,12 @@
 """Tests for regex_jobs: what is read from a package, and what each pattern counts as."""
 
+import http.server
 import io
 import tarfile
+import threading
+import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -100,6 +104,112 @@ def test_reader_takes_literals_and_leaves_the_rest(
     assert sorted(found) == sorted(patterns)
     assert uses <= used
     assert unread == built
+
+
+@pytest.mark.parametrize(
+    ("lang", "text", "patterns"),
+    [
+        ("python", 'P = "^"\nP += r"\\d$"\nre.compile(P)', []),
+        ("python", 'P: str = r"\\d+"\nre.compile(P)', [r"\d+"]),
+        ("python", 'p = "abc"\ndef g(p):\n    re.compile(p)', []),
+        ("python", 'p = "abc"\nf = lambda p: re.compile(p)', []),
+        ("python", r're.compile("[ \n\t]+")', [r"[ \n\t]+"]),
+        ("python", 're.sub("a\\n b", "", s, flags=re.I | re.X)', ["a\n b"]),
+        ("python", 're.compile("(?ix)a\\n b")', ["(?ix)a\n b"]),
+        (
+            "rust",
+            'regex_switch!("s", r"\\d+" => ["n"], "a"i => f("b"),)',
+            [r"\d+", "a"],
+        ),
+        *(
+            (
+                "rust",
+                f'#[cfg({test})]\n{between}mod t {{ fn a() {{ regex!("x") }} }}',
+                [],
+            )
+            for test, between in (
+                ("test", "#[allow(clippy::unwrap_used)]\n"),
+                ("test", "pub(crate) "),
+                ('all(test, feature = "std")', ""),
+            )
+        ),
+        ("javascript", "const e = <p><A x={y} /><B z={w} /></p>;", []),
+        ("javascript", "a = b.replace(/x>/g, '')", ["x>"]),
+    ],
+)
+def test_reader_follows_each_form(lang: str, text: str, patterns: list[str]) -> None:
+    given = f"import re\n{text}" if lang == "python" else text
+    jsx = [True] if lang == "javascript" else []
+
+    assert regex_jobs.READERS[lang](given, *jsx)[0] == patterns
+
+
+def test_nested_use_groups_are_spelt_out() -> None:
+    text = "use a::{b::{c, d as e}, f, self};\nuse g::{h::i};\nuse x}};"
+
+    found = regex_jobs.rust_uses(text)
+
+    assert {"a::b::c", "a::b::d", "a::f", "a::self", "g::h::i"} <= found
+
+
+class Faulty(http.server.BaseHTTPRequestHandler):
+    """A registry that drops a body halfway, or has no such file."""
+
+    def do_GET(self) -> None:
+        self.send_response(404 if "gone" in self.path else 200)
+        self.send_header("Content-Length", "10")
+        self.end_headers()
+        self.wfile.write(b"short")
+
+    def log_message(self, *rest: object) -> None:
+        """Print nothing."""
+
+
+@pytest.mark.parametrize(
+    ("name", "status", "cached"),
+    [("cut", "not fetched", False), ("gone", "not read", True)],
+)
+def test_only_a_file_that_is_gone_is_cached_as_unread(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    status: str,
+    cached: bool,
+) -> None:
+    server = http.server.HTTPServer(("127.0.0.1", 0), Faulty)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    address = f"http://127.0.0.1:{server.server_port}"
+    package = regex_jobs.Package("rust", "top", 1, name, "1.0.0", "2026-01-01")
+    urlopen = urllib.request.urlopen
+
+    def local(request: urllib.request.Request, timeout: float) -> object:
+        return urlopen(f"{address}/{name}", timeout=timeout)
+
+    monkeypatch.setattr(urllib.request, "urlopen", local)
+    monkeypatch.setattr(regex_jobs.time, "sleep", lambda _: None)
+    try:
+        held = regex_jobs.read_package((package, tmp_path))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert held["status"].startswith(status)
+    assert any(tmp_path.rglob("*.json")) is cached
+
+
+def test_no_table_is_written_while_a_package_is_not_fetched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = regex_jobs.Package("rust", "top", 1, "a", "1.0.0", "2026-01-01")
+    monkeypatch.setattr(regex_jobs, "load_sample", lambda: [package])
+    monkeypatch.setattr(regex_jobs, "OUTPUT", tmp_path / "out.tsv")
+    monkeypatch.setattr(regex_jobs, "ProcessPoolExecutor", ThreadPoolExecutor)
+    monkeypatch.setattr(regex_jobs, "read_package", lambda _: {"status": "not fetched"})
+
+    with pytest.raises(SystemExit, match="1 packages weren't fetched"):
+        regex_jobs.main(["--cache", str(tmp_path)])
+
+    assert not (tmp_path / "out.tsv").exists()
 
 
 @pytest.mark.parametrize("lang", regex_jobs.LANGS)

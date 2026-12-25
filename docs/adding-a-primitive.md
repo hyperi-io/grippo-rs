@@ -31,7 +31,7 @@ Common is a count of public projects, never an opinion. We read 1,000 packages e
 1. Find your job in [regex-jobs.tsv](data/regex-jobs.tsv). It has one row a language.
 2. Add up `either` over the three rows, the projects that do the job.
 3. Add up `matching` over the same rows, the projects that match any text.
-4. Divide the first by the second, as a percentage: 133 of 1,198 is 11.1%.
+4. Divide the first by the second, as a percentage: 131 of 1,193 is 11.0%.
 
 People bring patterns and logs from other languages, so all three count, whichever one you call grippo from.
 

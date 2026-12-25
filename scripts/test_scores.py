@@ -14,6 +14,10 @@ use std::fmt;
 #[must_use]
 pub fn reads(text: &str) -> usize {
     // Why, not what.
+    #[cfg(test)]
+    READ.with(|n| {
+        n.set(1);
+    });
     text.len()
 }
 
@@ -38,6 +42,23 @@ mod tests {
 
 def test_the_evidence_and_its_marks_are_up_to_date() -> None:
     assert scores.stale() == []
+
+
+def test_a_count_that_drifted_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    head, columns, rows = scores.recount()
+    row = next(r for r in rows if r["source"] != "-")
+    right = row["lines"]
+    row["lines"] = str(2 * int(right))
+    lines = [*head, "\t".join(columns), *("\t".join(r.values()) for r in rows)]
+    (tmp_path / "scores.tsv").write_text("\n".join(lines), encoding="utf-8")
+    (tmp_path / "marks.tsv").write_text(scores.table(head, rows), encoding="utf-8")
+    monkeypatch.setattr(scores, "EVIDENCE", tmp_path / "scores.tsv")
+    monkeypatch.setattr(scores, "MARKS", tmp_path / "marks.tsv")
+
+    said = f"{row['job']}: {row['lines']} lines written, {right} counted"
+    assert scores.stale() == [said]
 
 
 def test_a_count_from_patterns_is_the_survey_s_own() -> None:

@@ -51,6 +51,7 @@ import tomllib
 from collections import Counter
 from collections.abc import (
     Callable,
+    Collection,
     Generator,
     Iterable,
     Iterator,
@@ -83,6 +84,12 @@ SHOWN = 40
 UNREAD = "CPU time not read"
 # The crate that picks each bench's records out of the corpus.
 TESTKIT = "crates/grippo-testkit"
+# The test data `instr_text` and `instr_scrub` read as well.
+FIXTURES = "tests/fixtures"
+# The Rust tests of a crate, which no bench builds.
+TEST_SOURCE = re.compile(
+    r"crates/[^/]+/(?:(?:src/(?:.*/)?)?tests/.*|src/(?:.*/)?(?:tests|\w+_tests?))\.rs"
+)
 # The `[patch.crates-io]` table of a workspace manifest.
 PATCHES = re.compile(r"^\[patch\.crates-io\]\n(?:(?!\[).*\n)*", re.MULTILINE)
 # The most instructions a counted run retires past its setup, about 2 s on the
@@ -131,12 +138,12 @@ def part(bench: str) -> str:
 
 def digests(tree: Path) -> dict[str, str]:
     """Return the digest of every file of `tree` that a build reads."""
-    roots = ("crates", ".cargo", "Cargo.toml", "Cargo.lock")
+    roots = ("crates", ".cargo", "Cargo.toml", "Cargo.lock", FIXTURES)
     paths = [p for r in roots for p in (tree / r, *(tree / r).rglob("*"))]
     return {
         p.relative_to(tree).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()[:16]
         for p in paths
-        if p.is_file() and "target" not in p.parts
+        if p.is_file() and "target" not in p.relative_to(tree).parts
     }
 
 
@@ -176,7 +183,8 @@ def load(run: Path) -> Run:
 class Part:
     """One part's file, saved after every arm so a stopped run goes on from it.
 
-    `inherited` names the run a quick step took it from uncounted.
+    `inherited` names the run a quick step took it from uncounted, and `named` the row
+    of each Gungraun arm.
     """
 
     path: Path
@@ -184,15 +192,24 @@ class Part:
     why: str = ""
     inherited: str = ""
     arms: list[str] | None = None
+    named: dict[str, str] = dataclasses.field(default_factory=dict)
     done: list[str] = dataclasses.field(default_factory=list)
     rows: dict[str, dict] = dataclasses.field(default_factory=dict)
     sizes: dict[str, int] = dataclasses.field(default_factory=dict)
 
     @classmethod
     def read(cls, path: Path) -> "Part":
-        """Return the part saved at `path`, or an empty one."""
+        """Return the part saved at `path`, or an empty one.
+
+        A row with no figure isn't done, so the next take counts it again.
+        """
         text = path.read_text(encoding="utf-8") if path.exists() else "{}"
-        return cls(path, **st.held(cls, json.loads(text)))
+        part = cls(path, **st.held(cls, json.loads(text)))
+        pairs = zip(part.done, part.rows.items(), strict=True)
+        counted = [(arm, row) for arm, row in pairs if row[1]["warm"] is not None]
+        part.done = [arm for arm, _ in counted]
+        part.rows = dict(row for _, row in counted)
+        return part
 
     @property
     def name(self) -> str:
@@ -205,8 +222,8 @@ class Part:
         return [a for a in self.arms or [] if a not in done]
 
     def row(self, arm: str) -> str:
-        """Return the row name of an arm that gave no row."""
-        return f"{self.name}/{arm}"
+        """Return the row name of an arm."""
+        return self.named.get(arm, f"{self.name}/{arm}")
 
     def keep(self, arm: str, row: str, got: st.Reading) -> None:
         """Add one arm's row and write the file whole, so a stop leaves the last one."""
@@ -358,8 +375,8 @@ def example_row(exe: Path, arm: str, n: int, args: argparse.Namespace) -> st.Rea
     return got
 
 
-def app_row(at: Path, arm: str, n: int) -> tuple[str, st.Reading]:
-    """Return the row of the Gungraun arm `function::id` counted over `n` iterations."""
+def app_row(at: Path, arm: str, n: int) -> st.Reading:
+    """Return the figures of the Gungraun arm `function::id` counted over `n` iterations."""
     env = {k: v for k, v in os.environ.items() if k != "GRIPPO_CORPUS"}
     # The harness counts BENCH_N iterations in place of the arm's own.
     env["BENCH_N"] = str(n)
@@ -372,10 +389,10 @@ def app_row(at: Path, arm: str, n: int) -> tuple[str, st.Reading]:
     try:
         lines = bo.run(cmd, capture=True, env=env).splitlines()
     except subprocess.CalledProcessError as stop:
-        return f"app/{arm}", st.Reading(why=st.failure(stop))
+        return st.Reading(why=st.failure(stop))
     n_of = st.inventory_n(home / "instr-inventory.jsonl")
     rows = st.gungraun_rows(lines, n_of)
-    return next(iter(rows.items()), (f"app/{arm}", st.Reading(why="no Gungraun row")))
+    return next(iter(rows.values()), st.Reading(why="no Gungraun row"))
 
 
 def build(
@@ -390,12 +407,15 @@ def build(
         if part.name == "app":
             exe = st.build_gungraun(src, bins, env)
             verb = "run"
-            listed = bo.run([str(exe), "--bench", "--list"], capture=True).splitlines()
+            listing = bo.run([str(exe), "--bench", "--list"], capture=True)
             part.arms = [
                 line.removeprefix(APP).removesuffix(": benchmark")
-                for line in listed
+                for line in listing.splitlines()
                 if line.endswith(": benchmark")
             ]
+            source = (src / br.APP / "main.rs").read_text(encoding="utf-8")
+            rows = map("/".join, br.app_arms(source, listing))
+            part.named = dict(zip(part.arms, rows, strict=True))
         elif part.name == "vs_crates":
             exe = st.build_bench(src, "grippo", "vs_crates", "grok", env)
             verb = "run"
@@ -409,7 +429,13 @@ def build(
             shutil.copy2(exe, bins / part.name)
             # Listing the arms runs the example's answer checks.
             part.arms = bo.arms(exe, "")
-    except (subprocess.CalledProcessError, SystemExit, KeyError, OSError) as stop:
+    except (
+        subprocess.CalledProcessError,
+        SystemExit,
+        KeyError,
+        OSError,
+        ValueError,
+    ) as stop:
         part.why = f"did not {verb} on before: {st.failure(stop)}"
     part.save()
 
@@ -433,7 +459,7 @@ def count(
         part, _, arm = job
         if part.name == "app":
             # The harness counts the iterations alone, with the setup left out.
-            _, got = app_row(at, arm, 10)
+            got = app_row(at, arm, 10)
             return job, None if got.warm is None else max(got.warm, 1.0), got.why
         try:
             return job, probe(at / part.name, arm, pin(cpu)), ""
@@ -442,10 +468,10 @@ def count(
 
     def read(job: tuple[Part, str, str], cpu: str) -> tuple:
         part, key, arm = job
+        row = part.row(arm)
         if part.name == "app":
-            row, got = app_row(at, arm, sizes[key])
+            got = app_row(at, arm, sizes[key])
         else:
-            row = part.row(arm)
             try:
                 got = example_row(at / part.name, arm, sizes[key], pin(cpu))
             except st.Unreadable as stop:
@@ -536,7 +562,7 @@ def recount(run_dir: Path, run: Run, rows: set[str], jobs: int) -> None:
     def once(row: str, cpu: str) -> dict[str, float | None]:
         source, got, arm = st.source_of(row), run.rows[row], arms[row]
         if source == "app":
-            new = app_row(at, arm, got.n)[1]
+            new = app_row(at, arm, got.n)
         else:
             args = argparse.Namespace(pin=cpu, tcache=bo.TCACHE, shim=shim)
             new = example_row(at / source, arm, got.n, args)
@@ -565,6 +591,24 @@ def recount(run_dir: Path, run: Run, rows: set[str], jobs: int) -> None:
     st.settle(run.rows, run.again)
 
 
+def inherit(last: Path, run: Path, parts: Iterable[str]) -> None:
+    """Copy `parts` of the `last` run into `run`, marked with the run that counted them."""
+    for name in parts:
+        held = last / "before" / f"{name}.json"
+        binary = last / "bin/before" / name
+        if held.exists():
+            record = json.loads(held.read_text(encoding="utf-8"))
+            record["inherited"] = record.get("inherited") or last.name
+            text = json.dumps(record, indent=1)
+            copy = run / "before" / held.name
+            copy.write_text(text, encoding="utf-8", newline="\n")
+        if binary.exists():
+            shutil.copy2(binary, run / "bin/before")
+        if name == "app" and binary.exists():
+            kept = run / "bin/before/corpus"
+            shutil.copytree(binary.with_name("corpus"), kept, dirs_exist_ok=True)
+
+
 def take(
     spec: str,
     run: Path,
@@ -573,11 +617,13 @@ def take(
     jobs: int = 0,
     cpu_time: bool = False,
     inputs: Path | None = None,
+    uncounted: Collection[str] = (),
 ) -> None:
     """Count `parts` of the tree `spec` names into `run`, skipping the arms it holds.
 
     Each row runs the iterations the first of the `earlier` runs to hold it ran, on the
-    bench code and corpus of the `inputs` tree where one is given.
+    bench code and corpus of the `inputs` tree where one is given. The `uncounted` parts
+    come from the last of them.
     """
     src = run.parent / "src"
     shim = run.parent / "alloc_count.so"
@@ -601,6 +647,8 @@ def take(
     bins = run / "bin/before"
     bins.mkdir(parents=True, exist_ok=True)
     (run / "before").mkdir(exist_ok=True)
+    if uncounted:
+        inherit(earlier[-1], run, uncounted)
     held = [Part.read(run / "before" / f"{name}.json") for name in sorted(parts)]
     held = [Part(p.path, sizes=p.sizes) if p.inherited else p for p in held]
     todo = [p for p in held if p.arms is None or p.why or p.left()]
@@ -871,7 +919,8 @@ def touched(
     benches: set[str] = set()
     hit: set[str] = set()
     for path in changed:
-        if re.search(r"/tests/|_tests?\.rs$|/tests\.rs$|\.md$", path):
+        given = path.startswith((f"{st.CORPUS.as_posix()}/", f"{FIXTURES}/"))
+        if not given and (path.endswith(".md") or TEST_SOURCE.fullmatch(path)):
             continue
         example = re.fullmatch(r"crates/grippo/examples/(instr_\w+)\.rs", path)
         module = re.fullmatch(r"crates/grippo/src/sub/(\w+)(?:\.rs|/.*)", path)
@@ -928,25 +977,15 @@ def step(args: argparse.Namespace, listed: list[br.Listed], parts: set[str]) -> 
         if benches is not None:
             # The app bench takes minutes to link, so a full step counts the W rows.
             taken = parts & {part(b) for b in benches} - {"app"}
-            (args.run / "before").mkdir(parents=True, exist_ok=True)
-            (args.run / "bin/before").mkdir(parents=True, exist_ok=True)
+            # A part this run counted is this tree's own, so it stays.
             for name in parts - taken:
-                held = args.last / "before" / f"{name}.json"
-                binary = args.last / "bin/before" / name
-                if held.exists():
-                    part_file = Part.read(held)
-                    part_file.path = args.run / "before" / held.name
-                    part_file.inherited = part_file.inherited or args.last.name
-                    part_file.save()
-                if binary.exists():
-                    shutil.copy2(binary, args.run / "bin/before")
-                if name == "app" and binary.exists():
-                    corpus = binary.with_name("corpus")
-                    kept = args.run / "bin/before/corpus"
-                    shutil.copytree(corpus, kept, dirs_exist_ok=True)
+                mine = Part.read(args.run / "before" / f"{name}.json")
+                if mine.arms is not None and not mine.inherited:
+                    taken.add(name)
         print(f"quick: {len(changed)} files changed, taking {sorted(taken)}")
     earlier = [args.release, args.last]
-    take(str(br.ROOT), args.run, taken, earlier, args.jobs, args.cpu_time)
+    given = (args.run, taken, earlier, args.jobs, args.cpu_time)
+    take(str(br.ROOT), *given, uncounted=parts - taken)
     now = load(args.run)
     runs = {path: load(path) for path in (args.release, args.last)}
     bases = {"release": runs[args.release], "last": runs[args.last]}
@@ -960,12 +999,17 @@ def step(args: argparse.Namespace, listed: list[br.Listed], parts: set[str]) -> 
             for line in speeds(now, base, label, parts, excused)
         ]
 
+    moved = {label: reworked(now, base, listed, parts) for label, base in bases.items()}
     found = compare()
     flagged = {line.split()[1] for _, line in found if "CPU time" not in line}
     if flagged:
         judged = {args.run: now, **runs}
+        # An earlier binary would read this tree's files, so those rows keep one count.
+        kept = {args.release: moved["release"], args.last: moved["last"]}
         for path, run in judged.items():
-            recount(path, run, flagged, args.jobs)
+            left_out = kept.get(path, ()) if path != args.run else ()
+            again = {r for r in flagged if r.partition("/")[0] not in left_out}
+            recount(path, run, again, args.jobs)
         counts = {path.name: run.again for path, run in judged.items()}
         (args.run / st.RECOUNT).write_text(
             json.dumps(counts), encoding="utf-8", newline="\n"
@@ -981,9 +1025,10 @@ def step(args: argparse.Namespace, listed: list[br.Listed], parts: set[str]) -> 
     text, status = verdict(problems, found)
     if inherited := sorted(now.inherited):
         text += f"\nnot counted here, the last step's stand: {', '.join(inherited)}"
-    for label, base in bases.items():
-        if benches := reworked(now, base, listed, parts):
-            text += f"\nbench or its input changed since {label}: {', '.join(benches)}"
+    for label, benches in moved.items():
+        if benches:
+            text += f"\nbench or its input changed since {label}, which keeps one count"
+            text += f" of each row: {', '.join(benches)}"
     everything = "\n".join([*problems, *(line for _, line in found)])
     (args.run / "gate.txt").write_text(
         everything + "\n", encoding="utf-8", newline="\n"

@@ -54,15 +54,24 @@ TEST_ITEM = re.compile(r"#\[cfg\((?:test|all\(test)")
 
 
 def items(path: Path) -> dict[str, int]:
-    """Return the lines of code in a Rust file by top-level item, tests left out."""
+    """Return the lines of code in a Rust file by top-level item, tests left out.
+
+    rustfmt closes an indented item on a line of its own indent.
+    """
     found: dict[str, int] = {}
     name, held, test = "", 0, False
+    inner = ""
     for line in path.read_text(encoding="utf-8").splitlines():
         code = line.strip()
         if not code or code.startswith("//"):
             continue
-        if TEST_ITEM.match(line):
-            test = True
+        indent = line.removesuffix(line.lstrip())
+        if inner:
+            if indent == inner and code.endswith((";", "}", ",")):
+                inner = ""
+            continue
+        if TEST_ITEM.match(code):
+            test, inner = not indent, indent
             continue
         if line.startswith("#"):
             held += 1
@@ -96,7 +105,8 @@ def files(name: str) -> list[Path]:
     found = sorted(path.rglob("*.rs"))
     if not found:
         raise ValueError(f"no source {name}")
-    return [f for f in found if "tests" not in f.parts and not test_module(f)]
+    ours = [f for f in found if "tests" not in f.relative_to(SOURCE).parts]
+    return [f for f in ours if not test_module(f)]
 
 
 def lines_of(source: str) -> tuple[int, dict[Path, set[str]]]:
