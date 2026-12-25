@@ -404,7 +404,8 @@ impl ProgramSet {
     }
 
     /// [`ProgramSet::outcomes`] over `record`: raw JSON, a raw line or the
-    /// fields a parser chain wrote.
+    /// fields a parser chain wrote. A layered record whose JSON layer isn't
+    /// UTF-8 may give a miss where that text alone gives `Malformed`.
     pub fn outcomes_record<'a, R: Record<'a>>(&self, record: R, out: &mut Vec<Option<Outcome>>) {
         if self.filter.torn(record) {
             self.blank(Outcome::Error(EvalError::Malformed), out);
@@ -497,12 +498,16 @@ impl ProgramSet {
         let indexed = self.index_filters.iter().flatten();
         indexed.for_each(|&id| found(id, Outcome::False));
         self.each_index(|at| self.value_again(at, record, frame), &mut found);
-        let all = self.filter.untraced(record);
         for (id, node) in &self.residual {
-            if all || self.filter.used_failed(node, frame) {
+            if self.reruns(node, record, frame) {
                 found(*id, self.run_alone(*id, record));
             }
         }
+    }
+
+    /// Whether the lowered filter `node` may differ read on its own.
+    fn reruns<'a, R: Record<'a>>(&self, node: &Node, record: R, frame: &Frame<R::At>) -> bool {
+        self.filter.untraced(record) || self.filter.used_failed(node, frame)
     }
 
     /// Index `at`'s value from `frame`, or where that read failed, as its
@@ -695,7 +700,7 @@ impl ProgramSet {
                 Source::Residual(i) => {
                     let (id, node) = &self.residual[i];
                     let shared = self.filter.node(node, record, frame);
-                    let got = if AGAIN && self.filter.used_failed(node, frame) {
+                    let got = if AGAIN && self.reruns(node, record.record(), frame) {
                         self.run_alone(*id, record.record())
                     } else {
                         shared

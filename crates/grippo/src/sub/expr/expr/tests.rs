@@ -1079,7 +1079,8 @@ fn a_set_gives_a_record_with_a_fault_inside_each_outcome_alone() {
         .with_root_presence(true)
         .with_dotted_root_keys(true);
     let present = Options::default().with_root_presence(true);
-    let records: [&[u8]; 2] = [
+    let records: [&[u8]; 3] = [
+        br#"{"a":{},"z":"y"}"#,
         br#"{"b":{"x":"","y":""}}"#,
         br#"{"d":["1",2],"b":{"y":{"x":"q"},"x":""},"c":"q","e":-1.5}"#,
     ];
@@ -1105,6 +1106,8 @@ fn a_set_gives_a_record_with_a_fault_inside_each_outcome_alone() {
     let deep = [r#"b.x.y == "q""#];
     // `has()` reads a malformed field again on its own.
     let again = [r#"c < "" || !has(b.x)"#, r#"b.x == "q""#];
+    // A change of `y` isn't UTF-8, and the 65th path leaves the set no plan.
+    let below = [r#"a.c == "z""#, "!has(a.b)"];
     // `matches` stops at the first field that settles one of these.
     let stops = [
         r#"b.x == "" && c == "q""#,
@@ -1123,6 +1126,7 @@ fn a_set_gives_a_record_with_a_fault_inside_each_outcome_alone() {
         (&both, 0, &rows),
         (&both, 64, &rows),
         (&both, 64, &deep),
+        (&both, 64, &below),
     ] {
         let texts: Vec<&str> = probes[..lead]
             .iter()
@@ -1159,7 +1163,7 @@ fn a_set_gives_a_record_with_a_fault_inside_each_outcome_alone() {
 }
 
 /// Records read through layers give a set each filter's outcome alone, though
-/// they read a path at a time.
+/// they read a path at a time. A layer that isn't UTF-8 may not.
 #[cfg(feature = "parse")]
 #[test]
 fn a_set_gives_a_layered_record_each_outcome_alone() {

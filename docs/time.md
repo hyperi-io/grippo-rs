@@ -50,7 +50,7 @@ A syslog timestamp has no year, so set `TimeDefaults::year` or `now`, or the rea
 
 - `zone`, for a text with no offset: UTC, a fixed offset, or with `time-tz` a zone such as `Europe/Berlin` that follows its daylight saving rules.
 - `year`, for a syslog timestamp or a strptime format with a month and no year.
-- `now`, used when `year` is unset, with `year_rule`. `YearRule::Nearest`, the default, takes the year that puts the month and day nearest `now`: a December line read in early January lands in the year before, and a November line read on 1 March is last year's. A March line read on 6 December is next year's, so a backfill sets `year` or `YearRule::ThisYear`. `YearRule::ThisYear` takes the year `now` is in.
+- `now`, used when `year` is unset, with `year_rule`. `YearRule::Nearest`, the default, takes the year that puts the month and day, or the day of the year, nearest `now`: a December line read in early January lands in the year before, and a November line read on 1 March is last year's. A March line read on 6 December is next year's, so a backfill sets `year` or `YearRule::ThisYear`. `YearRule::ThisYear` takes the year `now` is in.
 - `year_rule` reads `now` in the zone that places the stamp, which is the one the text names, else `zone`. `Jan 01 00:30:00 +1100` read at 18:00 UTC on 31 December takes the new year, because it is already 1 January at +11:00. Elasticsearch takes the year in UTC, so it differs for the hours either side of new year where the zone and UTC disagree.
 
 ## Instants to text

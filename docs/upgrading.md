@@ -381,7 +381,7 @@ Dates:
 - `yyyy z-'x'` reads `2026 UTC-x`, which it rejected.
 - `ts=%s.%f` reads `ts=-0.5` as half a second before 1970. It read half a second after.
 - With a record date of 2020-01-01, `%G-W%V-%u %H:%M` reads `2026-W50-3 01:00` in the week the text names, not on the record's date.
-- `%j %H:%M` reads `100 01:02` in the year `TimeDefaults` or its `now` gives, and is `NoYear` with neither. It failed as `Syntax`.
+- `%j %H:%M` reads `100 01:02` in the year of `TimeDefaults`, else the one `year_rule` takes from its `now`, and is `NoYear` with neither. It failed as `Syntax`.
 - `JulianDay`, `ModifiedJulianDay`, `OleDate` and `Excel1904` read a fraction past 18 digits, which can add a nanosecond.
 - `RenderFormat::Rfc3339` writes an offset of 24 hours or more in UTC, and `RangeError::Hour` no longer prints `0..=23`.
 

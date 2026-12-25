@@ -307,7 +307,7 @@ fn kernel_of(ops: &[Op], base: Facts, split: bool) -> Option<Kernel> {
             Op::Step(Step::Month) => Elem::Month,
             Op::Step(Step::MonthAbbrev) => Elem::MonthName,
             Op::Step(Step::Day) => Elem::Day,
-            Op::Step(Step::Hour) => Elem::Hour,
+            Op::Step(Step::Hour(_)) => Elem::Hour,
             Op::Step(Step::Minute) => Elem::Minute,
             Op::Step(Step::Second) => Elem::Second,
             Op::Step(Step::Space) => Elem::Space,
@@ -365,7 +365,8 @@ enum Step {
     WeekdayAbbrev,
     WeekdayName,
     AmPm,
-    Hour,
+    /// `H`, or with `true` an `h` that has no `a`.
+    Hour(bool),
     /// `k`: the clock hour, 1 to 24.
     ClockHour,
     Hour12,
@@ -547,11 +548,11 @@ impl Fields {
 
     /// Gives the clock the time `N` read, or says another letter read another, whatever their
     /// order, as java.time does. `h` with no `a` is the 12-hour clock's hour, and `N`'s stands.
-    fn take_nano_of_day(&mut self, twelve_letter: bool) -> bool {
+    fn take_nano_of_day(&mut self) -> bool {
         let Some((h, m, s, ns)) = self.of_day else {
             return true;
         };
-        let twelve = twelve_letter && self.meridiem.is_none();
+        let twelve = !self.hour_of_day && self.meridiem.is_none();
         let hour = self.hour.unwrap_or(h);
         let agrees = (hour == h || (twelve && hour % 12 == h % 12))
             && self.meridiem.is_none_or(|half| noon_side(half, h) == h)
@@ -605,7 +606,7 @@ impl<'i> Path<'i> {
     /// The instant this path read, where it took the whole of `input` and
     /// `seen` holds its letters.
     fn finish(mut self, input: &[u8], d: &TimeDefaults, seen: Facts) -> Result<Stamp, TimeError> {
-        if self.at != input.len() || !self.fields.take_nano_of_day(seen.has(Facts::TWELVE)) {
+        if self.at != input.len() || !self.fields.take_nano_of_day() {
             return Err(miss());
         }
         if self.fields.clock_conflicts() {
@@ -714,9 +715,14 @@ impl<'i> Path<'i> {
                 });
                 2
             }
-            Step::Hour => {
+            Step::Hour(twelve) => {
                 let (n, used) = number(rest, 2)?;
-                f.set_hour_of_day(bound(Field::Hour, n)?);
+                let hour = bound(Field::Hour, n)?;
+                if twelve {
+                    f.set_hour(hour);
+                } else {
+                    f.set_hour_of_day(hour);
+                }
                 used
             }
             Step::ClockHour => {
@@ -1432,7 +1438,7 @@ fn lower(tok: Tok, ctx: Ctx) -> Result<Step, String> {
         ('a', 1) => Step::AmPm,
         ('h', 1 | 2) if ctx.meridiem => Step::Hour12,
         ('k', 1 | 2) => Step::ClockHour,
-        ('H' | 'h', 1 | 2) => Step::Hour,
+        ('H' | 'h', 1 | 2) => Step::Hour(c == 'h'),
         ('m', 1 | 2) => Step::Minute,
         ('s', 1 | 2) => Step::Second,
         ('S', 1..=9) => Step::Fraction(ctx.exact.then_some(n)),

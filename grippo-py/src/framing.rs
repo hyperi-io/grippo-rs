@@ -856,6 +856,10 @@ fn frames(
                 },
             });
         }
+        // The core gives a split it refuses as the stream's first item.
+        if let Some(Err(why)) = grippo::framing::frames(&b""[..], &config).next() {
+            return Err(PyValueError::new_err(why.to_string()));
+        }
         let source = Arc::new(source.clone().unbind());
         let reader = Source {
             file: Arc::clone(&source),

@@ -16,10 +16,9 @@ use jiff::civil::Weekday;
 use jiff::fmt::strtime::{BrokenDownTime, Meridiem};
 use jiff::tz::Offset;
 
-use super::java::this_year;
 use super::{
     RangeError, Stamp, StrptimeFormat, TextZone, TimeDefaults, TimeError, in_zone, nanos, place,
-    resolve_named, run_of, scope, year_for,
+    resolve_named, run_of, scope, year_for, year_for_day,
 };
 use crate::sub::field::steps::{
     Field, Hand, HandKind, Names, Number, NumberError, Step, read_number, word,
@@ -72,7 +71,7 @@ pub(super) fn general(
         };
         let year = match tm.month() {
             Some(month) => year_for(defaults, zone, month, tm.day().unwrap_or(1))?,
-            None => this_year(defaults, zone)?,
+            None => year_for_day(defaults, zone, tm.day_of_year().unwrap_or(1))?,
         };
         tm.set_year(Some(year)).map_err(TimeError::read)?;
     } else if tm.hour().is_some()
