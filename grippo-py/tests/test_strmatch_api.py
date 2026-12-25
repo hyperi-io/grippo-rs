@@ -283,6 +283,7 @@ def test_a_matcher_set_agrees_with_its_matchers_over_the_corpus() -> None:
     ("patterns", "text", "want"),
     [
         ([r"(?-u:\xC3)"], "éa", []),
+        ([r"(?-u:\xC3)"], "é", []),
         ([r"\B"], "é", []),
         # The one that splits `é` hides neither the one that takes it nor the one after.
         ([r"(?-u:\xC3)", "é"], "éa", [(0, 1, 1)]),
@@ -299,6 +300,7 @@ def test_a_match_of_part_of_a_character_is_none_of_a_str(
     assert both.is_match(text) is bool(want)
     alone = StrMatcher(patterns[0])
     assert (alone.search(text), alone.is_match(text)) == (None, False)
+    assert (alone.match(text), alone.fullmatch(text)) == (None, None)
     if patterns[0] != r"\B":
         assert alone.is_match(text.encode())
         assert both.is_match(text.encode())

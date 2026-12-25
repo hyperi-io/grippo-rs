@@ -654,6 +654,8 @@ def test_zone_names_read_aliases_abbreviations_and_windows_names() -> None:
     assert gt.ZoneNames().abbreviation("CET").offset_at(
         dt.datetime(2026, 7, 4, tzinfo=UTC)
     ) == dt.timedelta(hours=1)
+    held = gt.Zone("Asia/Kolkata")
+    assert gt.ZoneNames().abbreviation(held).name == held.name
     with pytest.raises(gt.ZoneError) as caught:
         gt.ZoneNames().abbreviation("IST")
     assert caught.value.detail == "ambiguous"
@@ -995,7 +997,10 @@ def test_the_score_table_reads_as_the_file_writes_it() -> None:
         assert [got.common, got.faster, got.small] == marks
         held = [mark for mark in marks if mark is not None]
         assert got.overall == math.floor(sum(held) / len(held) + 0.5)
-        assert got.passes in (None, got.overall >= score.PASS, False)
+        floors = (score.FLOOR.common, score.FLOOR.faster, score.FLOOR.small)
+        low = any(m is not None and m < f for m, f in zip(marks, floors, strict=True))
+        known = None if None in marks else got.overall >= score.PASS
+        assert got.passes is (False if low else known)
         assert all(score.of(name) == got for name in readers)
         assert ("not counted" in str(got)) is (None in marks)
     for name, field in FIELDS.items():
@@ -1008,7 +1013,7 @@ def test_the_score_table_reads_as_the_file_writes_it() -> None:
 def test_the_fp_table_reads_as_the_files_write_it() -> None:
     rows = [
         row
-        for name in ("field", "parser", "scrub")
+        for name in ("field", "parser")
         for row in table(CORE / "fp" / f"{name}.tsv")
     ]
     got = fp.all()

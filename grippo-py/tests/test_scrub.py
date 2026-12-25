@@ -33,6 +33,7 @@ import grippo
 import pytest
 from _corpus import CORPUS as CORPUS_DIR
 from _corpus import committed_files
+from _instructions import instructions
 from grippo import (
     MASK_VALUE,
     is_credential_name,
@@ -1637,19 +1638,16 @@ def test_a_dict_past_the_node_budget_is_read_without_copying_it_whole() -> None:
 @pytest.mark.parametrize("nodes", [100_000, None])
 def test_a_dict_past_the_string_budget_is_not_read_again(nodes: int | None) -> None:
     # Copying the wide dict for each of its 2,000 places costs over 100 times the narrow one.
-    def took(entries: int) -> float:
+    def taken(entries: int) -> float:
         shared = {str(i): i for i in range(entries)}
         record = {f"f{i}": shared for i in range(2_000)}
         scrubber = grippo.Scrubber(layers=["field"])
-        times = []
-        for _ in range(3):
-            start = perf_counter()
-            out, _ = scrubber.scrub_value(record, max_strings=0, max_nodes=nodes)
-            times.append(perf_counter() - start)
+        limits = {"max_strings": 0, "max_nodes": nodes}
+        out, _ = scrubber.scrub_value(record, **limits)
         assert out["f1999"] == {"<elided>": f"{entries} more entries"}
-        return min(times)
+        return instructions(lambda: scrubber.scrub_value(record, **limits))
 
-    assert took(20_000) < 10 * took(1)
+    assert taken(20_000) < 10 * taken(1)
 
 
 # Record members are not charged to the node budget, so each case nests its dict.

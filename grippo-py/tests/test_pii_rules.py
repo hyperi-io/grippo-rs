@@ -66,10 +66,12 @@ def test_a_check_of_your_own_is_data() -> None:
             f"check = {{ weighted = {weighted} }}"
         )
 
-    text = "order 111222333, BSN 111222333"
+    # The last fails the weighted sum.
+    text = "order 111222333, BSN 111222333, BSN 111222334"
     for call, rule in (("add", "nl-bsn"), ("replace", "au-tfn")):
         out, _ = scrubber(call, rule).scrub_text(text)
-        assert out == f"order 111222333, BSN [{rule_token(rule)}_REDACTED]"
+        masked = f"[{rule_token(rule)}_REDACTED]"
+        assert out == f"order 111222333, BSN {masked}, BSN 111222334"
     for call, rule in (("add", "au-tfn"), ("replace", "nl-bsn")):
         with pytest.raises(ValueError, match=rule):
             scrubber(call, rule)
