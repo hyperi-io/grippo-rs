@@ -184,6 +184,14 @@ def test_a_library_is_counted_on_the_bench_code_and_corpus_of_another_tree(
         for path in (BENCH, library, data, f"{sg.TESTKIT}/src/lib.rs"):
             (tree / path).parent.mkdir(parents=True, exist_ok=True)
             (tree / path).write_text(tree.name, encoding="utf-8")
+    patch = '[patch.crates-io]\ncel = { git = "fork" }\n'
+    rivals = '# as it ships\nregex = { git = "own" }\n'
+    head = "[profile.release]\nlto = {}\n\n"
+    for tree, text in (
+        (old, head.format(1) + patch),
+        (new, head.format(2) + patch + rivals),
+    ):
+        (tree / "Cargo.toml").write_text(text, encoding="utf-8")
     (old / st.CORPUS / "gone.txt").write_text("old", encoding="utf-8")
     inputs = (BENCH, st.CORPUS.as_posix())
     listed = br.Listed("table", "instr_demo", "grippo", "", inputs, "", ("after",))
@@ -196,6 +204,8 @@ def test_a_library_is_counted_on_the_bench_code_and_corpus_of_another_tree(
     given = sg.input_paths(new)
     assert br.input_digest(old, given) == br.input_digest(new, given)
     assert (old / library).read_text(encoding="utf-8") == "old"
+    manifest = (old / "Cargo.toml").read_text(encoding="utf-8")
+    assert manifest == head.format(1) + patch + rivals
 
 
 @pytest.mark.parametrize(

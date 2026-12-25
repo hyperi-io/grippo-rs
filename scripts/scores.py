@@ -20,7 +20,7 @@ A mark is how many of its bands, in the evidence's header, a job's figure reache
 
     hyperi-ai remote run --bench -- sh -c 'cargo build --release -p grippo \\
         --example instr_fields --features field,convert,uri &&
-        python3 scripts/scores.py bench target/release/examples/instr_fields'
+        python3 scripts/scores.py bench "$CARGO_TARGET_DIR/release/examples/instr_fields"'
 
 A line is one with code on it, outside tests. A row's `source` lists files, each
 with the items counted in it where the row isn't the whole file. `shared` in the

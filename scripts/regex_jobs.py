@@ -37,7 +37,8 @@ the three languages together, so each language's rows repeat it. The `unnamed` r
 is how many of those do it, out of `unnamed_total` unnamed patterns a language.
 
 A name a Python file imports counts as used, so `from uuid import UUID` for a
-type hint alone counts as reading a UUID.
+type hint alone counts as reading a UUID. The Python running this parses those
+files, 3.14.4 for the committed table, and one it can't parse adds nothing.
 """
 
 import argparse

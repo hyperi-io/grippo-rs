@@ -727,21 +727,31 @@ def page(
     Args:
         rows: Every row of the two runs.
         names: The earlier release and the later one.
-        why: The reason each excused row takes more.
+        why: The reason each excused row takes more instructions.
         controls: How far the control arms moved, from `drift`.
         unrun: The benches the earlier release can't run.
     """
     old, new = names
 
-    def ran(*figures: float | None) -> list[str]:
-        *counts, pct = figures
-        return [*(f"{c:,.0f}" for c in counts), f"{pct:+.1f}"]
+    def count(figure: float) -> str:
+        return f"{figure:,.0f}"
 
+    def ran(*figures: float) -> list[str]:
+        *counts, pct = figures
+        return [*map(count, counts), f"{pct:+.1f}"]
+
+    others = other_engines({r.row for r in rows})
+    theirs = [r.change for r in rows if r.row in others and r.change is not None]
+    rows = [r for r in rows if r.row not in others]
     changes = [(r, r.change) for r in rows if r.change is not None]
     fewer = sum(c < -SAME_PCT for _, c in changes)
     more = sorted((x for x in changes if x[1] > SAME_PCT), key=lambda x: -x[1])
     raced = [(r, r.over_alt) for r in rows if r.over_alt is not None]
-    lost = sorted((x for x in raced if x[1] > 0), key=lambda x: -x[1])
+    lost = sorted(
+        # Two counts that print alike are a tie.
+        (x for x in raced if x[1] > 0 and count(x[0].now.warm) != count(x[0].alt_warm)),
+        key=lambda x: -x[1],
+    )
     added = sum(r.was.warm is None and r.now.warm is not None for r in rows)
     gone = sum(r.was.warm is not None and r.now.warm is None for r in rows)
 
@@ -758,7 +768,7 @@ def page(
         ],
     )
     benches = folded(
-        "Every bench, largest first",
+        "Every bench with a figure on both releases, largest first",
         ["Bench", "Rows [n]", "Fewer [n]", "More [n]", "Median change [%]"],
         by_bench(changes),
     )
@@ -775,11 +785,11 @@ def page(
     )
     return f"""# {new} against {old}
 
-**{new} takes fewer instructions than {old} on {fewer:,} of {len(changes):,} bench rows and more on {len(more):,}. The rest are within {SAME_PCT:g}%. On {len(lost):,} of the {len(raced):,} rows that race an alternative, the alternative takes fewer.**
+**{new} takes fewer instructions than {old} on {fewer:,} of its {len(changes):,} bench rows and more on {len(more):,}. The rest are within {SAME_PCT:g}%. On {len(lost):,} of the {len(raced):,} rows that race an alternative, the alternative takes fewer.**
 
-Both releases ran one set of bench code and inputs, built the same way in one directory on one host: release profile, fat LTO, `-C target-cpu=x86-64-v3` with PCLMULQDQ, and glibc malloc with `tcache_count=4096`. A figure is `instructions:u` an iteration, counted after a warm-up a fifth as long. {added:,} rows have no {old} figure{left_out}. {gone:,} have no {new} figure. {controls}
+Both releases ran one set of bench code and inputs, built the same way in one directory on one host: release profile, fat LTO, `-C target-cpu=x86-64-v3` with PCLMULQDQ, and glibc malloc with `tcache_count=4096`. A figure is `instructions:u` an iteration, counted after a warm-up a fifth as long. {added:,} rows have no {old} figure{left_out}. {gone:,} have no {new} figure. {len(theirs):,} more rows run another engine alone, and {sum(abs(c) > SAME_PCT for c in theirs):,} of them moved by over {SAME_PCT:g}%. {controls}
 
-[Every row](data/{DATA.name}) has its [tier](strmatch.md#tiers), its allocations and its alternative. [performance.md](performance.md#where-alternatives-win) says where an alternative wins and why.
+[Every row](data/{DATA.name}) is listed with its [tier](strmatch.md#tiers), its allocations and its alternative where the bench reports them. [performance.md](performance.md#where-alternatives-win) gives the jobs an alternative wins.
 
 ## Whole workloads
 
@@ -830,7 +840,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         writer.writerows(r.cells() for r in rows)
     with (root / EXCEPTIONS).open(encoding="utf-8", newline="") as handle:
         listed = csv.DictReader(handle, delimiter="\t", quoting=csv.QUOTE_NONE)
-        why = {r["row"]: r["reason"] for r in listed}
+        why = {r["row"]: r["reason"] for r in listed if r["figure"] == "instructions"}
     controls = drift(before.rows, after.rows)
     (root / PAGE).write_text(
         page(rows, names, why, controls, unrun), encoding="utf-8", newline="\n"
