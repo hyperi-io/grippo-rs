@@ -105,6 +105,21 @@ impl Shadow {
     }
 }
 
+/// Whether the regex read what the steps did: `won` the pattern and `steps` the
+/// fields. A regex that ran out of backtracks, `None`, didn't.
+#[expect(
+    clippy::option_option,
+    reason = "a limit, no pattern and a pattern are three answers"
+)]
+pub(super) fn agreed<S: PartialEq<R>, R>(
+    regex: Option<Option<usize>>,
+    won: Option<usize>,
+    steps: &S,
+    by_regex: &R,
+) -> bool {
+    regex == Some(won) && steps == by_regex
+}
+
 /// Run the regex first while the steps take more than twice its time: the
 /// native-first latency, any fallback to the regex included, against the
 /// regex-only latency.
@@ -174,6 +189,20 @@ mod tests {
 
     fn shadow() -> Shadow {
         Shadow::new(NonZeroU32::MIN, crate::sub::grok::parse::counter("t", &[]))
+    }
+
+    #[test]
+    fn the_paths_agree_on_the_pattern_and_the_fields() {
+        for (regex, steps, by_regex, want) in [
+            (Some(Some(0)), "a", "a", true),
+            (Some(Some(0)), "a", "b", false),
+            (Some(Some(1)), "a", "a", false),
+            (Some(None), "a", "a", false),
+            (None, "a", "a", false),
+        ] {
+            let got = agreed(regex, Some(0), &steps, &by_regex);
+            assert_eq!(got, want, "{regex:?} {steps} {by_regex}");
+        }
     }
 
     #[test]

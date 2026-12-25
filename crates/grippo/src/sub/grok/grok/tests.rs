@@ -1339,6 +1339,10 @@ fn each_patterns_regex_builds_on_the_first_record_that_needs_it() {
             "{patterns:?}: no line reached fancy-regex"
         );
     }
+    // A record only the second pattern matches builds that one's regex alone.
+    let before = builds();
+    parse_by_regex(&grok(&list), "x 5");
+    assert_eq!(builds() - before, 1);
     let before = builds();
     parse_by_regex(&grok(&list), lines[0]);
     let alone = builds() - before;
@@ -2030,6 +2034,7 @@ fn an_open_first_try_loses_the_line_to_a_later_plan() {
     ]);
     let line = "10.1.2.3.4 p: m";
     assert_eq!(g.first_and_located(line.as_bytes()).unwrap().0, First::Open);
+    assert!(g.tries_pattern(0), "the steps start on");
     for _ in 0..64 {
         assert_eq!(parse(&g, line), parse_by_regex(&g, line));
     }
@@ -2274,49 +2279,62 @@ fn a_blown_backtracking_budget_is_a_limit() {
     ));
 }
 
-/// What the text rules out the tree does, over the stock library and every three pieces in a
-/// row, and most of the library needs no parse.
+/// fancy-regex's optimiser stays off for a repeat it rewrites, however many
+/// groups a reference writes round it. Rewritten, `(?:\d+(?:\.\d+)?)+` reads
+/// `1.2.3`, and `(?:(\d+)+,)\1` misses `12,2`.
 #[cfg(feature = "backtracking")]
 #[test]
-fn the_text_never_misses_a_rewritten_repeat() {
-    use crate::sub::grok::strmatch::repeats_rewritten;
-    let (mut sure, mut rewritten) = (0, 0);
-    let mut check = |regex: &str| {
-        let tree = fancy_regex::Expr::parse_tree(regex);
-        let holds = tree.is_ok_and(|t| repeats_rewritten(&t.expr));
-        let ruled_out = super::plan::keeps_repeats(regex).is_some();
-        assert!(!(holds && ruled_out), "{regex}");
-        sure += usize::from(ruled_out);
-        rewritten += usize::from(holds);
-        (sure, rewritten)
-    };
-    let lib = Library::default();
-    let names: Vec<&str> = lib.names().collect();
-    for name in &names {
-        let e = expand(&format!("%{{{name}:f}}"), &lib, Dialect::Rust).unwrap();
-        check(&e.regex);
+fn a_repeat_the_optimiser_rewrites_is_read_as_written() {
+    let mut library = Library::default();
+    library.add("DEC", r"\d+(?:\.\d+)?");
+    library.add("AB", "a+(?:ba+)?");
+    for (pattern, line, hit) in [
+        (r"^(?=\d)(?:%{DEC})+$", "1.2.3", false),
+        (r"^(?=\d)(?:%{DEC})+$", "1.23", true),
+        (r"^(?=a)(?:(?:%{AB}))+$", "ababa", false),
+        (r"^(?=a)(?:(?:%{AB}))+$", "abaa", true),
+        (r"^(?:(\d+)+,)\1$", "12,2", true),
+        (r"^(?:(\d+)+,)\1$", "12,1", false),
+    ] {
+        let g = Grok::builder("grok:rewritten")
+            .library(library.clone())
+            .backtracking_pattern(pattern)
+            .build()
+            .unwrap();
+        assert_eq!(parse(&g, line).is_some(), hit, "{pattern} on {line}");
     }
-    let (sure, _) = check("a");
-    assert!(4 * sure > 3 * names.len(), "{sure} of {}", names.len());
-    let pieces = "a+ a b?? (?:a+) (?P<g0>a+?) (?:a|b+) (?:ba*)? [^]a]* [[a]]{2} a{2} b? [ab]{2} (?:a+)? a* \\+ \\x61+ (?i) \
-                  (?:) \u{e9}{1,3} a{ (?=a+) (?>a)* a++ a+?+ (?:b(?:a)+)? ) ( | |{2}* }*";
-    let pieces: Vec<&str> = pieces.split_whitespace().collect();
-    let mut found = 0;
-    for x in &pieces {
-        for y in &pieces {
-            for z in &pieces {
-                for wrap in ["", "?", "+", "{0,1}", "*?"] {
-                    found = check(&format!("(?:{x}{y}{z}){wrap}")).1;
-                }
-            }
+}
+
+/// Regexes of the kind an expansion holds: groups in groups, repeated and not.
+fn shapes() -> impl proptest::strategy::Strategy<Value = String> {
+    use proptest::collection::vec;
+    use proptest::sample::select;
+    use proptest::strategy::Strategy;
+    let quant = || select(&["", "", "+", "+", "*", "?", "?", "{2}", "+?"][..]);
+    let atom = (select(&["a", "a", "a", "b", "[ab]"][..]), quant());
+    let atom = atom.prop_map(|(a, q)| format!("{a}{q}"));
+    atom.prop_recursive(5, 24, 3, move |inner| {
+        let open = select(&["(?:", "(?:", "(?:", "(?i:", "(?P<g0>"][..]);
+        let branch = proptest::bool::weighted(0.1);
+        (open, vec(inner, 1..3), branch, quant()).prop_map(|(open, parts, branch, q)| {
+            let parts = parts.join(if branch { "|" } else { "" });
+            format!("{open}{parts}){q}")
+        })
+    })
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(400_000))]
+
+    /// The text shortcut never leaves the optimiser on for a tree it would rewrite.
+    #[test]
+    fn a_repeat_read_from_the_text_is_one_the_tree_keeps(regex in shapes()) {
+        if super::plan::keeps_repeats(&regex).is_some()
+            && let Ok(tree) = fancy_regex::Expr::parse_tree(&regex)
+        {
+            let rewritten = crate::sub::grok::strmatch::repeats_rewritten(&tree.expr);
+            proptest::prop_assert!(!rewritten, "{}", regex);
         }
-    }
-    assert!(found > 1000, "only {found} rewritten");
-    let rewritten = "a*(?:aab)?a+ [ab]{1,3}b?[ab]{1,2} [ab]+b?[ab]{1,2} (?i:a){1,3}A?(?i:a){1,2} a*(?P<g0>a)?a+ a+b??a*";
-    for regex in rewritten.split(' ') {
-        let was = found;
-        found = check(&format!("{regex}(?!z)")).1;
-        assert_eq!(found, was + 1, "{regex}");
     }
 }
 
@@ -2598,6 +2616,8 @@ fn grippo_definitions_read_their_formats_examples() {
     // Another version's record has its own fields in its own order.
     let v3 = "3 123456789010 eni-1235b8ca123456789 172.31.16.139 172.31.16.21 20641 22 6 20 4249 1418530010 1418530070 ACCEPT OK";
     assert_eq!(parse(&grok(&["%{VPC_FLOW_V2}"]), v3), None);
+    let v12 = v3.replacen('3', "12", 1);
+    assert_eq!(parse(&grok(&["%{VPC_FLOW_V2}"]), &v12), None);
     // A message left out isn't one that's empty.
     let absent = parse(&grok(&["^%{SYSLOG5424LINE}$"]), rfc5424).unwrap();
     assert!(
@@ -6108,6 +6128,8 @@ fn a_dollar_after_an_escaped_backslash_ends_the_line() {
     assert!(super::spec::ops(r"^a\\$").is_ok());
 }
 
+/// A second quantifier repeats a backreference whole, by name or by number.
+#[cfg(feature = "backtracking")]
 #[test]
 fn a_second_quantifier_repeats_a_backreference_whole() {
     let tenth = r"^(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\10{2}?$";
@@ -6219,3 +6241,36 @@ fn a_definition_with_a_backreference_is_used_twice() {
 
 /// A line that isn't UTF-8 is searched once, on one backtrack budget.
 #[cfg(feature = "backtracking")]
+#[test]
+fn a_broken_line_is_searched_once() {
+    use crate::sub::grok::strmatch::broken::RUNS;
+    let g = Grok::builder("grok:once")
+        .backtracking_pattern(r"(?<w>a)(?=b)")
+        .build()
+        .unwrap();
+    let mut out = Fields::new();
+    for line in [&b"ab"[..], b"ab\xff", b"\xffab", b"x\xff"] {
+        let before = RUNS.get();
+        g.parse(line, &mut out).unwrap();
+        assert_eq!(RUNS.get() - before, 1, "{}", line.escape_ascii());
+    }
+}
+
+/// An absent repeater reads a line that ends in a cut character.
+#[cfg(feature = "backtracking")]
+#[test]
+fn an_absent_repeater_reads_a_line_ending_in_a_cut_character() {
+    let g = Grok::builder("grok:absent")
+        .backtracking_pattern(r"^(?<m>(?~x))")
+        .build()
+        .unwrap();
+    let mut out = Fields::new();
+    for line in [&b"a\xff"[..], b"a\xf0\x9f", b"a\x80", b"a\xffb"] {
+        let parsed = g.parse(line, &mut out).unwrap();
+        assert!(
+            !matches!(parsed, Parsed::NoMatch),
+            "{}",
+            line.escape_ascii()
+        );
+    }
+}

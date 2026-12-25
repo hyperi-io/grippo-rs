@@ -1705,7 +1705,7 @@ impl Grok {
                 Err(e) => return Err(e),
             };
             let regex_ns = clock.ns();
-            let agreed = regex == Some(won) && by_steps == by_regex;
+            let agreed = super::shadow::agreed(regex, won, &by_steps, &by_regex);
             (regex_ns, agreed)
         };
         shadow.record(steps_ns, regex_ns, agreed);

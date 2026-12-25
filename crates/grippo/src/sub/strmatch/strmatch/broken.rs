@@ -36,6 +36,12 @@ const BROKEN: &[u8] = b"\xC0\x80";
 /// this past it, up to a stray continuation byte, and fails there can leave a lesser match.
 const NEAR: usize = 256;
 
+#[cfg(test)]
+thread_local! {
+    /// Searches this thread's readers have run.
+    pub(crate) static RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `at`, or the end of the character it splits.
 fn edge(hay: &[u8], at: usize) -> usize {
     let inside = |i: usize| hay.get(i).is_some_and(|b| (0x80..0xC0).contains(b));
@@ -164,6 +170,13 @@ impl<'r, 'h> Reader<'r, 'h> {
         })
     }
 
+    /// Whether a search may step past the end: fancy-regex steps by the length a byte claims, and
+    /// its absent repeater panics there.
+    fn overruns(&self) -> bool {
+        let tail = &self.hay[self.hay.len().saturating_sub(3)..];
+        !tail.is_ascii() && self.regex.as_str().contains("(?~") && quoted::text(self.hay).is_none()
+    }
+
     /// Whether the pattern may hold `\G`, whose place is where the last search ended.
     fn joins(&self) -> bool {
         self.regex.as_str().contains(r"\G")
@@ -255,8 +268,13 @@ impl<'r, 'h> Reader<'r, 'h> {
         if at > self.hay.len() || HELD && at != from {
             return Ok(None);
         }
+        if self.text.is_none() && self.overruns() {
+            return self.search_marked::<HELD>(at, run);
+        }
         let whole = Text::whole(self.hay);
         let text = self.text.as_ref().unwrap_or(&whole);
+        #[cfg(test)]
+        RUNS.set(RUNS.get() + 1);
         let found = run(text, text.input(at)).map_err(|_| BacktrackLimitError)?;
         if self.text.is_some() || self.read_right(at, found) {
             return Ok(found);
@@ -318,6 +336,8 @@ impl<'r, 'h> Reader<'r, 'h> {
                 Err(e) => next + e.valid_up_to() + 1,
             };
             let text = Text::marked(hay, start..end);
+            #[cfg(test)]
+            RUNS.set(RUNS.get() + 1);
             let found = run(&text, text.input(at));
             let found = found.map_err(|_| BacktrackLimitError)?;
             // A match at the end of the copy is the next copy's to find.
@@ -415,6 +435,7 @@ mod tests {
             r"(?:\d(?=[ ,])|(?<=b)[a-z ])+",
             r"\d,\K ?",
             r"(\d)?(?(1),|b)",
+            r"(?~x)",
             // The linear tiers.
             r"\d+,",
             r"[ ,]",

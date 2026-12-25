@@ -1377,29 +1377,37 @@ fn quantifier(rest: &str) -> Result<Option<Quant<'_>>, &'static str> {
 /// `Some` when `repeats_rewritten` is certain not to hold for the tree of `regex`, read from its
 /// text for a fraction of the parse, and `None` when only the tree can say.
 pub(super) fn keeps_repeats(regex: &str) -> Option<()> {
+    // The first two are groups the tree leaves out.
     const LOOKS: [&str; 6] = ["(?:", "(?i:", "(?=", "(?!", "(?<=", "(?<!"];
     let known = |c: char| c.is_ascii_punctuation() || "bdnrstwBDSW".contains(c);
     // How many parts the innermost group holds so far, and how its last three repeat: 0 not at
     // all, 1 a class an exact number of times, 2 any other way, 3 none to some and 4 lazily.
     let (mut open, mut parts, mut last, mut rest) = (Vec::new(), 0, [0; 3], regex);
+    // What the last part holds, where it's a group the tree leaves out.
+    let mut bare = None;
     while let Some(c) = rest.chars().next() {
-        let mut group = (0, [0; 3]);
+        let (mut group, mut left_out) = ((0, [0; 3]), false);
         let len = match c {
             '(' => {
-                open.push((parts, last));
+                open.push((
+                    parts,
+                    last,
+                    LOOKS[..2].iter().any(|look| rest.starts_with(look)),
+                ));
                 let named = || Some(rest.strip_prefix("(?P<g")?.split_once('>')?.1);
                 let body = LOOKS.iter().find_map(|look| rest.strip_prefix(look));
-                (parts, last, rest) = (0, [0; 3], body.or_else(named)?);
+                (parts, last, bare, rest) = (0, [0; 3], None, body.or_else(named)?);
                 continue;
             }
             // No rewrite reads a group with branches, so it counts as three parts.
             '|' => {
-                (parts, last, rest) = (3, [0; 3], &rest[1..]);
+                (parts, last, bare, rest) = (3, [0; 3], None, &rest[1..]);
                 continue;
             }
             ')' if parts > 0 => {
-                group = (parts, last);
-                (parts, last) = open.pop()?;
+                // A group around one such group is that group in the tree.
+                group = bare.filter(|_| parts == 1).unwrap_or((parts, last));
+                (parts, last, left_out) = open.pop()?;
                 1
             }
             '[' => class_end(rest).filter(|&end| !rest[1..end].contains('['))?,
@@ -1414,6 +1422,7 @@ pub(super) fn keeps_repeats(regex: &str) -> Option<()> {
             (2, [_, a, b]) => a * b > 0 && q.as_ref().is_some_and(|q| q.max != Some(1)),
             _ => false,
         };
+        bare = (left_out && q.is_none()).then_some(group);
         let kind = match q {
             Some(q) if q.lazy => 4,
             Some(q) if q.min == 0 && q.max.is_some() => 3,
@@ -2126,7 +2135,18 @@ impl Plan {
         if !self.starts_at_zero() {
             return Err("a pattern that doesn't start with ^");
         }
-        convert(&self.steps, None)
+        // At the start a `\b` holds wherever a word byte follows it.
+        let word = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+        let steps = match self.steps.as_slice() {
+            [Step::Look(Look::Word), rest @ ..]
+                if matches!(rest.iter().find(|s| !matches!(s, Step::Open(_))),
+                    Some(Step::Literal(l)) if l.first().is_some_and(word)) =>
+            {
+                rest
+            }
+            all => all,
+        };
+        convert(steps, None)
     }
 }
 
