@@ -273,7 +273,10 @@ impl Function {
     fn run<'b, 'v>(&self, args: &[CowVal<'b, 'v>]) -> Result<CowVal<'b, 'v>, ExecutionError> {
         // The errors the fallback reads as the ones named here.
         let failed = |kind: EvalError| match kind {
-            EvalError::TypeMismatch => ExecutionError::MissingArgumentOrTarget,
+            // Converting an argument gives `Malformed` for an optional at any depth.
+            EvalError::TypeMismatch | EvalError::Malformed => {
+                ExecutionError::MissingArgumentOrTarget
+            }
             EvalError::OutOfRange => ExecutionError::IndexOutOfBounds(cel::Value::Null),
             EvalError::DuplicateKey => ExecutionError::DuplicateKey(cel::Value::Null),
             _ => ExecutionError::function_error(&self.name, "failed"),
@@ -289,10 +292,7 @@ impl Function {
         for (value, arg) in given.iter_mut().zip(args) {
             *value = match arg.downcast_ref::<CelString>() {
                 Some(text) => Value::Str(text.inner().into()),
-                None => match cel::Value::try_from(&**arg)? {
-                    cel::Value::Opaque(_) => return Err(failed(EvalError::TypeMismatch)),
-                    value => fallback::from_cel(value).map_err(failed)?,
-                },
+                None => fallback::from_cel(cel::Value::try_from(&**arg)?).map_err(failed)?,
             };
         }
         let value = (self.call.0)(given).map_err(|e| match e {

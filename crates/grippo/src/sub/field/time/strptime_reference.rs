@@ -17,11 +17,10 @@ use jiff::fmt::strtime::BrokenDownTime;
 use jiff::tz::{Offset, TimeZone};
 
 use super::answers::kind;
-use super::java::this_year;
 use super::kernel::probe;
 use super::{
     FormatError, Stamp, StrptimeDialect, TextZone, TimeDefaults, TimeError, TimeFormat, YearRule,
-    ZoneError, parse as parse_with, resolve_named, year_for,
+    ZoneError, parse as parse_with, resolve_named, year_for, year_for_day,
 };
 use crate::sub::field::steps;
 use crate::sub::tzdb::Spelling;
@@ -105,7 +104,7 @@ pub(super) fn parse(fmt: &str, input: &[u8], defaults: &TimeDefaults) -> Result<
         };
         let year = match tm.month() {
             Some(month) => year_for(defaults, zone, month, tm.day().unwrap_or(1))?,
-            None => this_year(defaults, zone)?,
+            None => year_for_day(defaults, zone, tm.day_of_year().unwrap_or(1))?,
         };
         tm.set_year(Some(year)).map_err(TimeError::read)?;
     }

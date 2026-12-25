@@ -1182,8 +1182,23 @@ fn year_for(
     month: i8,
     day: i8,
 ) -> Result<i16, TimeError> {
-    d.year
-        .map_or_else(|| year_from_now(d, zone, month, day), Ok)
+    d.year.map_or_else(
+        || {
+            year_from_now(d, zone, |year| {
+                jiff::civil::Date::new(year, month, day).ok()
+            })
+        },
+        Ok,
+    )
+}
+
+/// [`year_for`] for a date written as its day of the year.
+fn year_for_day(d: &TimeDefaults, zone: Option<TextZone<'_>>, day: i16) -> Result<i16, TimeError> {
+    let date = |year| {
+        let first = jiff::civil::Date::new(year, 1, 1).ok()?;
+        first.with().day_of_year(day).build().ok()
+    };
+    d.year.map_or_else(|| year_from_now(d, zone, date), Ok)
 }
 
 /// [`year_for`] where the defaults hold no year, kept out of line so a read with one stays short.
@@ -1191,12 +1206,11 @@ fn year_for(
 fn year_from_now(
     d: &TimeDefaults,
     zone: Option<TextZone<'_>>,
-    month: i8,
-    day: i8,
+    date: impl Fn(i16) -> Option<jiff::civil::Date>,
 ) -> Result<i16, TimeError> {
     let now = today(d, zone, d.now.ok_or(TimeError::NoYear)?);
     match d.year_rule {
-        YearRule::Nearest => Ok(nearest_year(now, month, day)),
+        YearRule::Nearest => Ok(nearest_year(now, date)),
         YearRule::ThisYear => Ok(now.year()),
     }
 }
@@ -1211,15 +1225,14 @@ fn today(d: &TimeDefaults, zone: Option<TextZone<'_>>, now: Timestamp) -> jiff::
     }
 }
 
-/// The year that puts month and day nearest `now`, the earlier of two
-/// equally near. A date a year lacks, February 29 in a common one, is not a
-/// candidate, so the search reaches the leap years either side.
-fn nearest_year(now: jiff::civil::Date, month: i8, day: i8) -> i16 {
+/// The year that puts `date` nearest `now`, the earlier of two equally near.
+/// A date a year lacks, February 29 in a common one, is not a candidate, so
+/// the search reaches the leap years either side.
+fn nearest_year(now: jiff::civil::Date, date: impl Fn(i16) -> Option<jiff::civil::Date>) -> i16 {
     let here = now.year();
     (here - 8..=here + 8)
         .filter_map(|year| {
-            let date = jiff::civil::Date::new(year, month, day).ok()?;
-            let days = now.until(date).ok()?.get_days();
+            let days = now.until(date(year)?).ok()?.get_days();
             Some((i64::from(days).abs(), year))
         })
         .min()

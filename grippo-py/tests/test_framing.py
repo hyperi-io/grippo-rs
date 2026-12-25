@@ -639,3 +639,9 @@ def test_a_read_that_iterates_its_own_frames_raises_and_never_hangs(
     worker.join(timeout=10)
     assert not worker.is_alive(), "re-entering the frames deadlocked"
     assert caught
+
+
+@pytest.mark.parametrize("split", ["octet_counted", "msgpack"])
+def test_frames_refuses_at_the_call_a_split_that_decoding_would_change(split):
+    with pytest.raises(ValueError, match="encoding isn't utf8"):
+        frames(io.BytesIO(b"3 abc"), split=split, encoding="utf16le")

@@ -1009,6 +1009,7 @@ fn a_function_takes_and_gives_every_kind_of_value() {
         ("bad('x')", EvalError::TypeMismatch),
         ("bad(1, 2)", EvalError::TypeMismatch),
         ("same(optional.of(1))", EvalError::TypeMismatch),
+        ("same([optional.of(1)])", EvalError::TypeMismatch),
         // Bytes and a duration have no form in grippo's value.
         ("same(b'x')", EvalError::TypeMismatch),
         ("same(duration('1s'))", EvalError::TypeMismatch),

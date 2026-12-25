@@ -1325,6 +1325,12 @@ const JAVA_ROWS: &[(&str, &str, i8, Option<&str>)] = &[
         Some("2026-12-09T12:00:00Z"),
     ),
     ("yyyy-MM-dd hh N", "2026-12-09 02 3600000000000", 0, None),
+    (
+        "yyyy-MM-dd hh HH N",
+        "2026-12-09 01 13 3600000000000",
+        0,
+        None,
+    ),
     // A `-` that starts no offset is left after the `UTC`.
     (
         "yyyy-MM-dd HH:mm z-'x'",
@@ -1735,8 +1741,8 @@ fn a_java_pattern_nests_1_023_sections_and_no_more() {
     assert!(built(1_024).is_err());
 }
 
-/// The year of a `%j` with none is the defaults', else this one, and a text
-/// that writes an ISO week year never takes either.
+/// The year of a `%j` with none is the defaults', else the one `year_rule`
+/// gives, and a text that writes an ISO week year never takes either.
 #[test]
 fn a_day_of_the_year_takes_no_year_over_the_texts_own() {
     let at = |year| TimeDefaults {
@@ -1747,9 +1753,27 @@ fn a_day_of_the_year_takes_no_year_over_the_texts_own() {
     let read = |format, text: &str, d: &TimeDefaults| {
         parse_time(&strptime_jiff(format), text.as_bytes(), d)
     };
-    // Day 100 of 2026 is 10 April, and day 60 of the leap year 2024 is 29 February.
+    // Day 100 is 10 April, and day 60 of the leap year 2024 is 29 February.
     let got = read("%j %H:%M", "100 01:02", &at(None));
+    assert_eq!(got.unwrap(), utc("2027-04-10T01:02:00Z"));
+    let this = TimeDefaults {
+        year_rule: YearRule::ThisYear,
+        ..at(None)
+    };
+    let got = read("%j %H:%M", "100 01:02", &this);
     assert_eq!(got.unwrap(), utc("2026-04-10T01:02:00Z"));
+    // The day nearest `now`, in whichever year has it.
+    for (now, text, want) in [
+        ("2027-01-01T00:00:03Z", "365 23:59", "2026-12-31T23:59:00Z"),
+        ("2025-01-02T00:00:00Z", "366 23:59", "2024-12-31T23:59:00Z"),
+    ] {
+        let d = TimeDefaults {
+            now: Some(utc(now)),
+            ..at(None)
+        };
+        let got = read("%j %H:%M", text, &d);
+        assert_eq!(got.unwrap(), utc(want), "{text} at {now}");
+    }
     let got = read("%j %H:%M", "060 01:02", &at(Some(2024)));
     assert_eq!(got.unwrap(), utc("2024-02-29T01:02:00Z"));
     let none = TimeDefaults::default();
