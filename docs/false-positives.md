@@ -18,10 +18,9 @@ A figure N says that of 100 things a check accepts on our reference mix, at most
 
 A figure is a share of matches, so it moves with how common the true thing is. Fields and formats use an even mix: every labelled kind weighs the same, however many items the corpus holds of it.
 
-A figure is found one of four ways:
+A figure is found one of three ways:
 
 - A labelled figure is counted over values the corpus labels with what they are, such as a Zeek `#types` row. A take of another label is wrong.
-- A reviewed figure comes from a reviewer who judges every match in up to 50 records, reading each record whole.
 - A worked figure is set from the check's own arithmetic, such as the chance a wrong number passes a checksum.
 - A judged figure is set by judgement, with the reason in the note. A scanner that names a character class, such as `GREEDYDATA`, is 100.
 
@@ -53,7 +52,7 @@ The date each figure was fixed is in the `.tsv` files under `crates/grippo/src/s
 The estimate for each grok field, on a scale of 0 to 100.
 
 <!-- fp:field:begin -->
-Counted over corpus `t1@2b9bbd25`:
+Counted over corpus `t1@c7fd1d9a`:
 
 | Check | Estimate | Found by | Wrong of counted | Note |
 | --- | ---: | --- | --- | --- |
@@ -113,7 +112,7 @@ Set without a count, each for the reason given:
 The estimate for each parser, on a scale of 0 to 100.
 
 <!-- fp:parser:begin -->
-Counted over corpus `t1@2b9bbd25`:
+Counted over corpus `t1@c7fd1d9a`:
 
 | Check | Estimate | Found by | Wrong of counted | Note |
 | --- | ---: | --- | --- | --- |
@@ -161,7 +160,7 @@ Set without a count, each for the reason given:
 The estimate for the parser `auto` picks, counted whole.
 
 <!-- fp:auto:begin -->
-Counted over corpus `t1@2b9bbd25`:
+Counted over corpus `t1@c7fd1d9a`:
 
 | Check | Estimate | Found by | Wrong of counted | Note |
 | --- | ---: | --- | --- | --- |
@@ -245,7 +244,7 @@ The data each count ran on, by id and record count.
 <!-- fp:corpora:begin -->
 | Corpus | Records | Note |
 | --- | ---: | --- |
-| `t1@2b9bbd25903d5438a1c38bb7f4d470583872171978ca48c8189e937edfbca019` | 93,588 | the committed tier |
+| `t1@c7fd1d9a7a2f18c3344ca659b965336245a9185e6b22391e83186bdea12f10ce` | 92,354 | the committed tier |
 <!-- fp:corpora:end -->
 
 See [scrub](scrub.md) for what the scrub layers find.

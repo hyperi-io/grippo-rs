@@ -321,6 +321,7 @@ pub(crate) fn is_json_number(text: &[u8]) -> bool {
 /// written.
 ///
 /// ```
+/// # #[cfg(feature = "json-compare-number")] {
 /// use grippo::json::number_form;
 ///
 /// assert_eq!(number_form("1.50"), "1.5");
@@ -328,6 +329,7 @@ pub(crate) fn is_json_number(text: &[u8]) -> bool {
 /// assert_eq!(number_form("-0"), "-0.0");
 /// assert_eq!(number_form("42"), "42");
 /// assert_eq!(number_form("1e400"), "1e400");
+/// # }
 /// ```
 #[cfg(any(feature = "json-compare-number", feature = "record"))]
 #[must_use]

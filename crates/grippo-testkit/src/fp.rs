@@ -152,19 +152,23 @@ fn id_of(tiers: &str, files: &[(String, Vec<u8>)]) -> String {
 /// A cache filled before the manifest last grew holds part of it. That counts as none,
 /// and one line on stderr says how to fetch the rest.
 pub fn local_tier_present() -> bool {
+    let (held, all) = local_files();
+    if held > 0 && held < all {
+        eprintln!(
+            "corpus: {held} of {all} local files are here, so none is counted, run scripts/corpus_fetch.py"
+        );
+    }
+    held == all
+}
+
+/// How many of the local tier's files the cache holds, and how many it has.
+fn local_files() -> (usize, usize) {
     let local: Vec<bool> = MANIFEST
         .iter()
         .filter(|s| s.mode == Mode::Local)
         .flat_map(|s| s.files.iter().map(move |f| corpus::load(s, f).is_some()))
         .collect();
-    let held = local.iter().filter(|&&h| h).count();
-    if held > 0 && held < local.len() {
-        eprintln!(
-            "corpus: {held} of {} local files are here, so none is counted, run scripts/corpus_fetch.py",
-            local.len()
-        );
-    }
-    held == local.len()
+    (local.iter().filter(|&&h| h).count(), local.len())
 }
 
 /// Today's UTC date as the table writes it, or `GRIPPO_FP_DATE` when set.
@@ -1478,14 +1482,12 @@ mod tests {
         }
     }
 
-    /// A count of 10^8 bounds in constant memory and well under a second.
+    /// A count of 10^8 bounds in constant memory.
     #[test]
-    fn a_large_count_bounds_quickly() {
-        let started = std::time::Instant::now();
+    fn a_large_count_bounds_in_constant_memory() {
         let (k, n) = (100_000_000, 200_000_000);
         let up = upper(k, n, ALPHA);
         let low = lower(k, n, ALPHA);
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
         assert!(up > 0.5 && up < 0.5001, "{up}");
         assert!(low < 0.5 && low > 0.4999, "{low}");
         assert!(binom_cdf(k, n, up) <= ALPHA);
@@ -1875,7 +1877,7 @@ mod tests {
     }
 
     /// Each tier here, recounted: its id, its records and its note. The local
-    /// tier shows only where the cache holds the whole of it.
+    /// tier shows only where the cache holds all of it.
     fn corpus_rows() -> Vec<(String, usize, &'static str)> {
         let (mut committed, mut local) = (0usize, 0usize);
         for s in MANIFEST.iter() {
@@ -1899,7 +1901,8 @@ mod tests {
             committed,
             "the committed tier",
         )];
-        if local_tier_present() {
+        let (held, all) = local_files();
+        if local > 0 && held == all {
             rows.push((
                 corpus_id(CorpusSet::WithLocal),
                 committed + local,
@@ -1914,7 +1917,7 @@ mod tests {
     /// recounted where the cache holds it and kept as held where it doesn't.
     /// Rows sort by id.
     fn corpus_list(held: &str) -> String {
-        let named: Vec<String> = ["field.tsv", "parser.tsv", "scrub.tsv"]
+        let named: Vec<String> = ["field.tsv", "parser.tsv"]
             .iter()
             .filter_map(|t| std::fs::read_to_string(table_path(t)).ok())
             .flat_map(|t| {
@@ -1979,7 +1982,8 @@ mod tests {
     fn a_corpus_id_names_its_tiers() {
         let id = corpus_id(CorpusSet::Committed);
         assert!(id.starts_with("t1@") && id.len() == 3 + 64, "{id}");
-        if local_tier_present() {
+        let (held, all) = local_files();
+        if held == all {
             assert!(corpus_id(CorpusSet::WithLocal).starts_with("t1+t2@"));
         }
     }

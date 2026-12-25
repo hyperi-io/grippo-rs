@@ -153,13 +153,13 @@ def ratio(cell: str) -> float | None:
     """
     if cell == "-":
         return None
-    logs = []
+    ratios = []
     for case in cell.split(";"):
         read = CASE.fullmatch(case.strip())
         if not read:
             raise ValueError(f"{case.strip()!r} is no case of a bench cell")
-        logs.append(math.log(int(read["rival"]) / int(read["ours"])))
-    return math.exp(sum(logs) / len(logs))
+        ratios.append(int(read["rival"]) / int(read["ours"]))
+    return math.prod(ratios) ** (1 / len(ratios))
 
 
 def marks(head: list[str], row: dict[str, str]) -> list[str]:

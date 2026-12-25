@@ -10,11 +10,10 @@
 //! through two such strings, and every byte the scrub doesn't mask comes back.
 
 use std::collections::BTreeMap;
-use std::time::Instant;
 
 use grippo::parse::{FieldSink, FieldValue, Fields, Hint};
 use grippo::scrub::{FindKind, HashKey, Redaction, RuleConfig, ScrubRules, Scrubber};
-use grippo_testkit::instructions::user_instructions;
+use grippo_testkit::instructions::{not_counted, user_instructions};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
@@ -987,14 +986,14 @@ fn held_json_scrubs_in_linear_time() {
             };
             // The first run fills what later ones reuse.
             scrub(0);
-            let start = Instant::now();
-            let count = user_instructions(|| scrub(1));
-            println!("{name}, {kib} KiB: {:?}, {count:?}", start.elapsed());
-            count
+            user_instructions(|| scrub(1))
         };
-        let [Ok(small), Ok(middle), Ok(large)] = [64, 256, 1024].map(cost) else {
-            eprintln!("{name}: no instruction counter, so growth isn't checked");
-            continue;
+        let [small, middle, large] = match [64, 256, 1024].map(cost) {
+            [Ok(small), Ok(middle), Ok(large)] => [small, middle, large],
+            [Err(why), ..] | [_, Err(why), _] | [.., Err(why)] => {
+                not_counted(&name, &why);
+                continue;
+            }
         };
         // Four times the bytes take four times the work, or sixteen where each is read again.
         assert!(middle < small * 6 && large < middle * 6, "{name}");

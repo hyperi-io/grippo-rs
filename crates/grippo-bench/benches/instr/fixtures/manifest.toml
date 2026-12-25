@@ -1,5 +1,6 @@
 # Test data: every source, where it came from and on what terms. All of it is
-# real-world data but `logtriage`, whose samples are made up.
+# real-world data but `logtriage`, whose samples are made up, and `lab-hec` and
+# `lab-beats`, real shippers' output over made-up logs.
 #
 # mode = "committed": a subset lives under <id>/ beside this file, at the path given,
 #   with ".lines" added when `keep` extracts. CI reads it with no network.
@@ -3219,7 +3220,7 @@ licence_file = "LICENSES/wpt-BSD-3-Clause.txt"
 needs_notice = false
 mode = "committed"
 fetch = "git"
-changes = "Two files copied unchanged. The hex colour tests, valid and not, and the email type's validation tests, copied unchanged."
+changes = "The URL and IDNA test data and the email type's validation tests, copied unchanged."
 
 [[source.file]]
 path = "url/resources/urltestdata.json"
@@ -3232,20 +3233,6 @@ keep = "all"
 path = "url/resources/toascii.json"
 sha256 = "644eba9d5b593df8095cfa307222f3014542ff9cc02d555f8e5660059d80470f"
 tags = ["domain"]
-unit = "file"
-keep = "all"
-
-[[source.file]]
-path = "css/css-color/parsing/color-computed-hex-color.html"
-sha256 = "8d880c27a0991834e082277244259db9154fcc45969274149a12ab639cfc97cc"
-tags = ["css-colours"]
-unit = "file"
-keep = "all"
-
-[[source.file]]
-path = "css/css-color/parsing/color-invalid-hex-color.html"
-sha256 = "21530ccc6e4348e028eb2c5109be33f1b1d86ac4a8281723bad0fb65773f3816"
-tags = ["css-colours"]
 unit = "file"
 keep = "all"
 
@@ -19406,14 +19393,14 @@ path = "docs/MANUAL.md"
 sha256 = "159895bf6f7b2e9d8e2d36b6c53d63709914d75f3015b01d2ba288118ab42c2b"
 tags = ["commands"]
 unit = "line"
-keep = "extract shell-lines match '^curl '"
+keep = "extract shell-lines match '^curl (?![a-z]+( |$))'"
 
 [[source.file]]
 path = "docs/TheArtOfHttpScripting.md"
 sha256 = "4e6cb82dd200023f04ebde2b280e6db1ecfd10ab63dda02789c15ec02bfe260f"
 tags = ["commands"]
 unit = "line"
-keep = "extract shell-lines match '^curl '"
+keep = "extract shell-lines match '^curl (?![a-z]+( |$))'"
 
 [[source.file]]
 path = "docs/cmdline-opts/oauth2-bearer.md"
@@ -20320,48 +20307,7 @@ path = "src/net/mail/message_test.go"
 sha256 = "2d6054f70b4f8d2c4a8471a0d2a3592d44f94c0eca87f1cc8af9c226a755aa8c"
 tags = ["emails"]
 unit = "line"
-keep = '''extract lines match '^(?!.*(golang\.org|gmail|ulg|foo\.bar|Asem|asjo)).*@([a-z0-9-]+\.)*(example(\.(com|net|org))?|test)\b''''
-
-[[source]]
-id = "price-parser"
-name = "price-parser test prices"
-url = "https://github.com/scrapinghub/price-parser"
-ref = "80bd24fd0daf79ea0917b0ee78eec8a8b4ce9d6d"
-licence = "BSD-3-Clause"
-licence_read = "LICENSE"
-licence_file = "LICENSES/price-parser-BSD-3-Clause.txt"
-needs_notice = false
-mode = "committed"
-fetch = "git"
-changes = "The one-line examples, each a price as a shop page printed it with its currency and amount."
-
-[[source.file]]
-path = "tests/test_price_parsing.py"
-sha256 = "92c72582cca6b9d0201782ddc2665538d9c30602619a4bc06c5afc7fd5f17966"
-tags = ["money"]
-unit = "line"
-keep = '''extract lines match '^    Example\(.*\),''''
-gzip = true
-
-[[source]]
-id = "currency-js"
-name = "currency.js tests"
-url = "https://github.com/scurker/currency.js"
-ref = "72898ce024509ddfbe75d14a07e1a5f4c1bdd03a"
-licence = "MIT"
-licence_read = "license"
-licence_file = "LICENSES/currency.js-MIT.txt"
-needs_notice = false
-mode = "committed"
-fetch = "git"
-changes = "The lines that parse an amount written as a string."
-
-[[source.file]]
-path = "test/test.js"
-sha256 = "d3b0e3380cedac4bc7848c01822cffd6251612f81289773f4f1306d7cbdf1b8c"
-tags = ["money"]
-unit = "line"
-keep = '''extract lines match "currency\(['\"]"'''
+keep = '''extract lines match '^(?!.*(golang\.org|gmail|ulg|foo\.bar|Asem|asjo|@test\.com)).*@([a-z0-9-]+\.)*(example(\.(com|net|org))?|test)\b''''
 
 [[source]]
 id = "envsubst-tests"
@@ -20402,26 +20348,6 @@ sha256 = "3b2f4bf1ca0d0a87bfac8c14c7236b42b39f444dcc148f751ef7b3f65c89342a"
 tags = ["env-templates"]
 unit = "line"
 keep = "extract lines grep ${"
-
-[[source]]
-id = "bootstrap-scss"
-name = "Bootstrap colour variables"
-url = "https://github.com/twbs/bootstrap"
-ref = "25aa8cc0b32f0d1a54be575347e6d84b70b1acd7"
-licence = "MIT"
-licence_read = "LICENSE"
-licence_file = "LICENSES/bootstrap-MIT.txt"
-needs_notice = false
-mode = "committed"
-fetch = "git"
-changes = "The lines holding a hex colour."
-
-[[source.file]]
-path = "scss/_variables.scss"
-sha256 = "b747baa51f23e4ab92ae865084e52f0b88de6587aa30ffd7ec3564291dc9dcee"
-tags = ["css-colours"]
-unit = "line"
-keep = '''extract lines match '#[0-9a-fA-F]{3,8}\b''''
 
 [[source]]
 id = "sotm34"

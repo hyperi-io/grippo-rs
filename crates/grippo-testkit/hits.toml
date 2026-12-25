@@ -4,7 +4,6 @@
 "lab-beats/filebeat-run3-codec-format.txt logfmt" = 547
 "lab-beats/filebeat-run3-codec-format.txt nginx-combined" = 0
 "lab-beats/filebeat-run3-codec-format.txt syslog-no-pri" = 547
-# The chrono dialect against chrono: records with a date chrono reads in one of the test's formats.
 "apache-http-logs/acunetix.txt apache-combined" = 0
 "apache-http-logs/acunetix.txt apache-common" = 6539
 "apache-http-logs/acunetix.txt auto*" = 0

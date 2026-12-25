@@ -11,10 +11,9 @@ use std::fmt::Write as _;
 use super::*;
 
 /// Each table file with the kinds its rows may name.
-const KINDS: [(&str, &[&str]); 3] = [
+const KINDS: [(&str, &[&str]); 2] = [
     ("field.tsv", &["field"]),
     ("parser.tsv", &["parser", "auto"]),
-    ("scrub.tsv", &["scrub"]),
 ];
 
 /// The corpus list: id, records, note.
@@ -637,7 +636,6 @@ fn over_estimate_is_strictly_higher() {
     }
 }
 
-/// The grid puts each parser on a row and each format in a column.
 #[test]
 fn the_confusion_grid_rounds_each_share() {
     assert_eq!(percent(1, 3), 33);

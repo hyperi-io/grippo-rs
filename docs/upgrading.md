@@ -53,6 +53,7 @@ Rust calls that return an error where 0.5.10 gave an answer:
 | `json_pointer` on `{"items":[1,]}` | a value |
 | `EpochUnit::WebKit` reading `1e-19` | 0 |
 | `ZoneNames::zone("UTC+19")` | 19 hours west |
+| `Path::from_pointer("/99999999999999999999").to_steps()` | a key |
 
 Each of these is rejected too:
 
@@ -69,6 +70,7 @@ Python raises in these:
 - `StrMatcher.is_match` past the backtrack limit raises `BacktrackLimitError`, as `search` does.
 - `json.repeated_key('{"x":tru}')` raises `ValueError`. It gave `None`.
 - `parse_many`, `write_frames` and `Formats.register(detect=...)` given one `str`, and `Signature` given a literal as a list of ints.
+- A path set given a JSON pointer whose number is past an index, `/99999999999999999999`, raises `ValueError`.
 - `time.Zone` given a `timezone` with part of a second in its offset raises `ValueError`.
 
 ## 0.5.11: values scrub leaves
@@ -258,6 +260,7 @@ Layers:
 - Where two `Hint::Json` fields sit above a path, `Fields` reads the nearest. With `a` as `{"b":{"c":1}}` and `a.b` as `{"c":2}`, `a.b.c` is 2, where it was 1.
 - `find_below` from a parent `walk` gave reads on into the layer. It gave `WrongParentType`.
 - A key below a JSON list read as a layer, or below a layer whose text opens with a form feed, is `WrongParentType`. It was `MissingField`.
+- A JSON pointer's number past an index, `/a/99999999999999999999`, is `MissingField` on a list. It was `WrongParentType`.
 - `LayerError::class` is `ErrorClass::Limit` for too many hops or a field with too many keys. It was `Refused`.
 - `Layered::splice` writes a raw JSON layer's edit back as JSON, and a replacement for a repeated field reaches every spelling of its name.
 - `write_json` keeps the `x` keys of `a..x` and `a.["x"]` apart. It merged them into one list.

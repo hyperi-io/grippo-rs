@@ -264,7 +264,13 @@ proptest! {
             unescape(raw.as_bytes(), |_| {}).is_ok(),
             "{}", raw
         );
-        for text in [format!("[\"{body}\"]"), format!("[\"{body}\"].b"), format!("[\"{body}\"]b")] {
+        for text in [
+            format!("[\"{body}\"]"),
+            format!("[\"{body}\"].b"),
+            format!("[\"{body}\"][\"c\"]"),
+            format!("[\"{body}\"]b"),
+            format!("[\"{body}\u{1}\"]"),
+        ] {
             prop_assert_eq!(opens_with_a_part(&text), quoted_part(&text).is_some(), "{}", text);
         }
     }
