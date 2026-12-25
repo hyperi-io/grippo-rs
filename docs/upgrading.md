@@ -180,6 +180,7 @@ Where 0.5.10 did otherwise, 0.5.11 gives:
 | `[ab--A]` on `a`, `ascii_case_insensitive(true)` | no match |
 | `(a)*b?(a)+(?=c)` on `aac` | group 1 is the first `a` |
 | `(?<=a)b` with backtracking on the bytes `FF 20 61 62` | a match |
+| `(?<=^a{300})b` with backtracking, `try_find_from` the `b`, a bad byte after it | a match |
 | `(?>x*)` with backtracking on a two-byte letter and `a` | 3 matches, was 2 |
 | `[a-z]+$`, Python dialect, `find_within` to 3 of `abc\n` | `abc` |
 | `captures_at` from past the end | no match |
@@ -244,6 +245,7 @@ XML, JSON and records:
 - A `json::Paths` path over 128 containers deep no longer fails the other paths.
 - `ParseOutcome::error()` gives the fallback parser's error where no earlier one had one, and a named parser that takes nothing gives its call back to `max_invocations`.
 - `Fields::write_to` into an empty `Fields` leaves out a repeated element with no field.
+- `framing::frames` gives every `WouldBlock` and `TimedOut` as an item and never ends on one. 0.5.10 ended the stream at the second in a row. Wait for the reader or stop when one comes, as a loop that skips errors, such as `.filter_map(Result::ok)`, now spins on a quiet socket.
 
 Pass `Fields::rollback` what `mark()` gave. A `SinkMark` built from `len()` drops extra fields from a record with repeated elements.
 
@@ -271,6 +273,8 @@ Dates:
 
 - `is_match` and `StrMatcherSet` on a `str` match whole characters, so `(?-u:\xC3)` finds nothing inside a two-byte letter.
 - An `int` or `float` subclass is read by its value, whatever it prints: `scrub_fields` gives 1.5 for `numpy.float64(1.5)`, where it gave the text `np.float64(1.5)`.
+- `scrub_value` writes a key that is a number by its value: with `class Code(int, Enum): OK = 7`, `{Code.OK: 1}` gives `{"7": 1}`, where it gave `{"Code.OK": 1}`. A value still masks where what the key prints names a credential.
+- `framing.frames` raises `BlockingIOError` for a `read()` that gives `None`, and the next call reads again. It raised `TypeError`, and a second one ended a stream with an `encoding`.
 - A parsed field that is a list or a dict keeps the first of two equal keys, as a filter reads it: `[{"z":1,"z":3}]` gives `[{"z": 1}]`, where it gave 3.
 - A CEL filter on a dict reads the fields it names and no other, so a huge int or deep list elsewhere doesn't raise ([records and errors](python-cel.md#records-and-errors)).
 - A grok `:int` value is a sign and ASCII digits, so `1_2` and ` 12 ` stay text.
@@ -284,7 +288,6 @@ Dates:
 
 - An object that keeps the `Formats` or `ParsePlan` its own method is registered in is freed once nothing else holds it.
 - Two threads on one `Scanner` or `CsvReader` no longer hang the process.
-- Two read timeouts in a row no longer end `framing::frames`.
 - `CsvReader.feed(..., last=True)` ends the stream whatever it raises, and repeated column names have the `limit` kind.
 - `format.parser("hec").parse` reads an event with a quote or a line end. It raised `ValueError`.
 - `Dialect::Pcre` reads `x{,}` and `x{ x}` as text, and `Dialect::Python` reads a named group in a lookbehind.
