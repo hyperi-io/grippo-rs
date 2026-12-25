@@ -118,6 +118,7 @@ A name matches in the letters it's written in, and so does an `only_fields` key 
 | a key on an exception's path, as `bob@example.com` under `except_fields(['users["bob@example.com"].id'])` | masking it would lift the exception from the next scrub |
 | an `only_fields` key over 256 bytes | it matches no field |
 | a key over 256 bytes, `password` only at its start | its last 256 name it |
+| a card number or a rule's secret whose naming key, as `card`, is more than 512 bytes of keys above it | the nearest keys name a value, and everything under a `password` key still masks |
 | `value="hunter2"; name="...password"`, the name over 256 bytes | a quoted name is read that far |
 | a key straight after a `\t` in JSON a stray quote breaks | `\t` is an escape only inside a JSON string |
 
