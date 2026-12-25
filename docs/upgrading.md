@@ -243,7 +243,7 @@ How 0.5.11 reads each input, where 0.5.10 read it another way:
 | `p:a` and `q:a` in one namespace, `expand` | one key with both values |
 | `json_concat` of `truefalse` | two records |
 | `json_array` of `[truefalse]` | `true`, an error and `false` |
-| `json_file`, a line with a trailing comma, text after it or any other fault | as it came, joined to nothing |
+| `json_file`, a line with a trailing comma or text after it | as it came, joined to nothing |
 | `json_seq`, an RS after a backslash in a string | the text ends there and the next one is read |
 | UTF-16 that starts with two byte order marks | the second is text |
 | `repeated_key` on `42` or `true` | `None` |

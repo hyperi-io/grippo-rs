@@ -12,6 +12,7 @@
 //! stdout and stderr apart, into a line of the same format, so the `cri` and
 //! `ndjson` parsers read it as they read a whole one.
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -20,8 +21,10 @@ use memchr::memchr;
 use serde::{Deserialize, Serialize};
 
 use super::Frame;
+use super::json::members;
 use crate::sub::core::escape::backslash_run;
-use crate::sub::json::json::{Kind, read_keys};
+use crate::sub::core::space::skip_space;
+use crate::sub::json::json::string_is;
 
 /// Which container log format the lines are in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,28 +229,60 @@ fn cri(line: &[u8]) -> Option<Piece> {
     })
 }
 
-/// The stream a json-file line names and, where its `log` is a string, the
-/// piece it is. A line that isn't one valid JSON object, or whose `stream`
-/// isn't a string naming one, gives none.
-fn json_file(line: &[u8]) -> Option<(usize, Option<Piece>)> {
-    let read = read_keys(line, |members| {
-        members.check().ok()?;
-        let name = members.last("stream")?.value()?.to_str()?;
-        let stream = stream(name.as_bytes())?;
-        let log = members.last("log").filter(|log| log.kind() == Kind::Str);
-        let piece = log.map(|log| {
-            let quoted = log.value_span();
-            let message = quoted.start + 1..quoted.end - 1;
-            Piece {
-                stream,
-                last: ends_in_newline(&line[message.clone()]),
-                message,
-                tag: 0..0,
-            }
-        });
-        Some((stream, piece))
-    });
-    read.ok()?
+/// A json-file line: an object whose `log` and `stream` are strings.
+fn json_file(line: &[u8]) -> Option<Piece> {
+    let open = skip_space(line, 0);
+    if line.get(open) != Some(&b'{') {
+        return None;
+    }
+    let (mut log, mut name) = (None, None);
+    let mut entries = members(line, open);
+    for entry in entries.by_ref() {
+        let (key, value) = entry.ok()?;
+        if string_is(&line[key.clone()], b"log") {
+            log = Some(value);
+        } else if string_is(&line[key], b"stream") {
+            name = Some(value);
+        }
+    }
+    if skip_space(line, entries.close_end().ok()?) != line.len() {
+        return None;
+    }
+    let (log, name) = (log?, name?);
+    if line[log.start] != b'"' || line[name.start] != b'"' {
+        return None;
+    }
+    let body = log.start + 1..log.end - 1;
+    Some(Piece {
+        stream: quoted_stream(&line[name])?,
+        last: ends_in_newline(&line[body.clone()]),
+        message: body,
+        tag: 0..0,
+    })
+}
+
+/// The stream a json-file line names, whether or not the line can join: the
+/// `stream` string of a line that is one whole JSON object. A line that isn't
+/// valid JSON, or whose `stream` isn't a string naming one, names none.
+fn json_stream(line: &[u8]) -> Option<usize> {
+    #[derive(Deserialize)]
+    struct Named<'a> {
+        #[serde(borrow)]
+        stream: Cow<'a, str>,
+    }
+    let named: Named<'_> = serde_json::from_slice(line).ok()?;
+    stream(named.stream.as_bytes())
+}
+
+/// The stream a quoted JSON string names, once decoded.
+fn quoted_stream(quoted: &[u8]) -> Option<usize> {
+    if string_is(quoted, b"stdout") {
+        Some(0)
+    } else if string_is(quoted, b"stderr") {
+        Some(1)
+    } else {
+        None
+    }
 }
 
 /// Whether a JSON string's body ends in the escape `\n`.
@@ -285,7 +320,7 @@ fn piece<'a>(
 ) {
     let read = match c.format {
         ContainerFormat::Cri => cri(line),
-        ContainerFormat::JsonFile => json_file(line).and_then(|(_, piece)| piece),
+        ContainerFormat::JsonFile => json_file(line),
     };
     let Some(piece) = read else {
         // A line that can't join stands where it came: after the lines it
@@ -356,7 +391,7 @@ fn interrupt<'a>(
 ) {
     let named = match c.format {
         ContainerFormat::Cri => cri_stream(line).map(|(stream, _)| stream),
-        ContainerFormat::JsonFile => json_file(line).map(|(stream, _)| stream),
+        ContainerFormat::JsonFile => json_stream(line),
     };
     let streams: Vec<usize> = (0..2)
         .filter(|&stream| {

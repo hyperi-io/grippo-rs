@@ -924,9 +924,7 @@ fn container_pieces_join_as_their_spec_says() {
 {"log":"a","stream":"stdin"}
 {"log":"a" "stream":"stdout"}
 {"log":"a","stream":"stdout"} x
-{"log":"a","stream":"stdout",}
-{"log":"a","stream":"stdout","n":tru}
-{"log":"b\n","stream":"stdout"}"#],
+{"log":"a","stream":"stdout",}"#],
             &[
                 b"not json",
                 br#"{"log":1,"stream":"stdout"}"#,
@@ -935,9 +933,15 @@ fn container_pieces_join_as_their_spec_says() {
                 br#"{"log":"a" "stream":"stdout"}"#,
                 br#"{"log":"a","stream":"stdout"} x"#,
                 br#"{"log":"a","stream":"stdout",}"#,
-                br#"{"log":"a","stream":"stdout","n":tru}"#,
-                br#"{"log":"b\n","stream":"stdout"}"#,
             ],
+            &[],
+        ),
+        (
+            "json-file: a value past `log` and `stream` isn't checked, so its line joins",
+            container(JsonFile, MB),
+            &[br#"{"log":"a","stream":"stdout"}
+{"log":"b\n","stream":"stdout","n":tru}"#],
+            &[br#"{"log":"ab\n","stream":"stdout"}"#],
             &[],
         ),
         (
