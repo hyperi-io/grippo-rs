@@ -8,8 +8,8 @@
 
 //! One iteration reads one input:
 //!
-//! - `html-strip`: `strip_html` on a row of the Elastic `html_strip` parity table, the rows
-//!   with no escape in them.
+//! - `html-strip`: `strip_html` on one of four whole pages, 2 KB to 12 KB: three chapters of a
+//!   novel and a script test page from web-platform-tests.
 //! - `domain-split`: `domain::split`, case folded, on an input name of the web-platform-tests IDNA
 //!   data.
 //!
@@ -30,29 +30,39 @@ use grippo_testkit::corpus;
 use instr::{Arm, Iteration};
 use serde_json::Value;
 
-/// The table's rows whose input has no escape, as cells.
-fn rows() -> impl Iterator<Item = Vec<&'static str>> {
-    let table = include_str!("../../../tests/fixtures/parity/html_strip/elastic.tsv");
-    let rows = table.lines().filter(|r| !r.starts_with('#')).skip(1);
-    let cells = rows.map(|r| r.split('\t').collect::<Vec<_>>());
-    cells.filter(|c| !c[0].contains('\\'))
-}
+const PAGES: [(&str, &str); 4] = [
+    (
+        "standardebooks-pride-and-prejudice",
+        "src/epub/text/chapter-1.xhtml",
+    ),
+    (
+        "standardebooks-pride-and-prejudice",
+        "src/epub/text/chapter-2.xhtml",
+    ),
+    (
+        "standardebooks-pride-and-prejudice",
+        "src/epub/text/chapter-3.xhtml",
+    ),
+    (
+        "wpt-url",
+        "html/semantics/forms/constraints/form-validation-validity-typeMismatch.html",
+    ),
+];
 
 fn pages() -> Vec<String> {
-    rows().map(|cells| cells[0].to_owned()).collect()
+    let page = |(source, path)| String::from_utf8_lossy(&corpus::file_bytes(source, path)).into();
+    PAGES.map(page).into()
 }
 
-/// Holds `strip_html` to the table: the consumer's output on a `same` row, else grippo's.
+/// Every page's text.
+const TEXTS: u64 = 0x47f6_4cb2_092f_3110;
+
 fn held_pages() {
-    for (page, cells) in pages().iter().zip(rows()) {
-        let want = cells[if cells[3] == "same" { 1 } else { 4 }];
-        let got = strip_html(page)
-            .replace('\\', r"\\")
-            .replace('\t', r"\t")
-            .replace('\n', r"\n")
-            .replace('\r', r"\r");
-        assert_eq!(got, want, "html-strip on {page:?}");
+    let mut answers = Answers::default();
+    for page in pages() {
+        answers.add(strip_html(&page).as_bytes());
     }
+    answers.held("html-strip", TEXTS);
 }
 
 /// Every part of each host's split.

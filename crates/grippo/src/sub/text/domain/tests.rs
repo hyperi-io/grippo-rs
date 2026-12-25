@@ -85,6 +85,22 @@ fn names_split_at_their_public_suffix() {
             Case::Fold,
             ("tld", Some("domain.tld"), None, Unlisted),
         ),
+        // No label is checked, so an underscore, an address and a space split as any name does.
+        (
+            "_dmarc.example.com",
+            Case::Fold,
+            ("com", Some("example.com"), Some("_dmarc"), Icann),
+        ),
+        (
+            "192.0.2.1",
+            Case::Fold,
+            ("1", Some("2.1"), Some("192.0"), Unlisted),
+        ),
+        (
+            "my host.com",
+            Case::Fold,
+            ("com", Some("my host.com"), None, Icann),
+        ),
         ("localhost", Case::Fold, ("localhost", None, None, Unlisted)),
         ("co.uk", Case::Fold, ("co.uk", None, None, Icann)),
         (
