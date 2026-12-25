@@ -147,7 +147,8 @@ impl Iterator for Walk<'_, '_> {
             }
             n += 1;
         }
-        n + self.spans.map_or(0, Iterator::count)
+        // Called on what's in the box, as a `Box` counts one `next` at a time.
+        n + self.spans.map_or(0, |spans| (*spans).count())
     }
 }
 
