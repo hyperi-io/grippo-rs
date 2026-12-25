@@ -27,7 +27,10 @@ Each of these built on 0.5.10. Write what's beside it:
 | `(a)\g{-+1}`, `Dialect::Pcre` | `\g{-1}` |
 | `(?a)(?u)` or `(?i-:a)`, `Dialect::Python` | keep one flag, or write `(?i:a)` |
 | a line end inside `/source/`, `Dialect::JavaScript` | write `\n` |
-| a `date_pattern` format ending in `%n` | end it on a format jiff reads |
+| a `date_pattern` format ending in `%n`, `%t`, `%3.f` or `%-.f` | write `%.f` or `%.3f`, or drop the `%n` or `%t` |
+| `%--Y`, `%999f`, `%-0Y` or `%00Y` in a `date_pattern` format | `%-Y`, `%f` or `%Y` |
+| `[+-\d]` or `[+-\w]`, `Dialect::Oniguruma` | `[+\d-]`, with the `-` last |
+| a `compose` part that spells nothing, such as `one_of([""])` or `literal("").named("x")` | drop the part |
 | a user agent byte pattern such as `(?-u:\xC3)` | a text pattern |
 | `ndjson > each:ndjson > cef` with a plan `fallback` | drop the last hop, which never ran |
 | `settings` for `hec`, named only in `auto` | name `hec` in the chain or `candidates` |
@@ -35,7 +38,7 @@ Each of these built on 0.5.10. Write what's beside it:
 | an nginx format holding `%{`, or a `%t` with a condition | drop them from the format |
 | an XML path of over 256 elements | shorten it. `XmlPath::parse` refuses it |
 
-`%{NUM}` fails with `GrokError::Unknown` and the backreference with `GrokError::Backreference`. The possessive one is `GrokBuildError::Possessive`. A plan's hop after `each` fails with `PlanError::NoBody`, and the `hec` settings with `PlanError::StraySettings`.
+`%{NUM}` fails with `GrokError::Unknown` and the backreference with `GrokError::Backreference`. The possessive one is `GrokBuildError::Possessive`. A plan's hop after `each` fails with `PlanError::NoBody`, and the `hec` settings with `PlanError::StraySettings`. A date format fails with `GrokError::Date`, and the empty part with `ComposeError::Shape`.
 
 `grok:FW.prod` fails with `ResolveError::BadName`, where it gave `DottedInstance`.
 
@@ -191,6 +194,9 @@ Where 0.5.10 did otherwise, 0.5.11 gives:
 | `a\/*` on `a/.git`, `literal_leading_dot(true)` | no match |
 | `{a/**,c}` on `a/b/c`, the glob crate's options | a match |
 | `%{WORD:["a.b"]}` | the field `["a.b"]`, quoted once |
+| `id=%{INT:a=\d{3}}` and `code %{INT:b}` as two patterns, on `code 12345` | `b` is `12345`, was `123`, as an inline definition holds in its own pattern |
+| `v=(?<v>\d{4}?)` on `v=12`, `Dialect::Oniguruma` | a match with `v` empty, as `{4}?` is an optional `{4}` |
+| `(?<é>x)` on `x` | the field `é`, which was left out |
 
 - `find_within` on a span inside one character finds no empty match for `(?:x|)`, outside `Dialect::Rust`.
 - `replacen_str` given a replacement that isn't UTF-8 no longer writes it inside a character.

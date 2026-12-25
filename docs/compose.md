@@ -34,7 +34,7 @@ Each part matches as follows, and mirrors the grok shown:
 | Part | Matches | Grok it mirrors |
 | --- | --- | --- |
 | `literal("GET ")` | Those bytes | `"GET "` |
-| `field("IPV4")` | A [field scanner](field.md) from `grippo::field::FIELDS` | `%{IPV4}` |
+| `field("IPV4")` | A [field scanner](field.md) from `grippo::field::FIELDS`, or `SEMVER` with the `semver` feature | `%{IPV4}` |
 | `run(chars)` | The longest run of `chars` that lets the next part match | `[...]+` |
 | `until(" ")` | The shortest run of anything but a newline, then the literal | `"%{DATA} "` |
 | `until_next()` | The shortest non-newline run that lets the next part match | `%{DATA}` |
