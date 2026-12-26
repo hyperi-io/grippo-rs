@@ -512,7 +512,7 @@ Dates:
 - A dissect pattern with a `\r` or `\n` that misses on the trimmed input is retried on the input as given, so `...\r\n\r\n` matches an HTTP request that ends in its blank line. A line that matches today reads the same. `DissectConfig::trim_line_end` set false skips the trim, so the last key keeps a line end.
 - `strip_html` decodes character references in text with no tag too, as Lucene's `HTMLStripCharFilter` does: `a &lt; b` gives `a < b`, where 0.4 returned it as written.
 - `logfmt` undoes the escapes Go's `strconv.Quote` writes, so `msg="a\tb"` gives a tab where 0.4 kept `\t`. `KvConfig::escapes` picks the set, `basic` for 0.4's reading and `go` for logfmt's.
-- `KvConfig::escapes` other than `basic` under the pairs reading fails `Kv::from_config` with `KvConfigError::EscapesReading`, because the pairs reading takes the byte after a backslash as written whatever the set.
+- `KvConfig::escapes` other than `basic` under the pairs reading fails `Kv::from_config` with `KvConfigError::EscapesReading`, because the pairs reading undoes only `\\` and an escaped quote, whatever the set.
 - `KvConfig::whitespace` `strict` under the pairs reading fails `Kv::from_config` with `KvConfigError::WhitespaceReading`, because the pairs reading splits on the separator with the text around it.
 - A `grok!` pattern the regex can't build fails your crate's build, where it failed on the first line.
 - Under `literal_leading_dot`, a glob that nests `*{...}` more than 4 deep fails to build before 0.5.11, where 0.4 built it with the leading-dot rule broken. From 0.5.11 it builds up to 128 deep, less where the regex grows too large.
