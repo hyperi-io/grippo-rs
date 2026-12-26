@@ -27,6 +27,7 @@ Dissect, key=value, logfmt, query strings, Prometheus text and CSV, as grippo's 
 
 - `KvConfig` also sets the quotes and the delimiters, one byte or several such as `::`, and `standalone` reads a bare key as `true`.
 - Under `reading: line`, a line that isn't pairs is `ParseError::Malformed` with nothing written. With `whitespace: strict` and `standalone: true`, `a= 1` gives `a` empty and `1` = `true`.
+- Under `pairs`, quoted text undoes `\\` and an escaped quote and keeps any other backslash, so `user="ACME\bob"` gives `ACME\bob`.
 - `escapes` is `basic` for `\n`, `\\` and `\"`, or `go` for what Go's `strconv.Quote` writes, as [logfmt](#logfmt) reads it. `go` under `pairs` fails `Kv::from_config` with `KvConfigError::EscapesReading`.
 - `trim_cr` suits a line split at `\n` that leaves the `\r`s: `user=svc result=ok\r` gives `result` = `ok`, and `a="x"\r` reads the quoted value. The whitespace pair takes every `\r` as a delimiter already, and plain text under `line` loses it as `str::trim` does.
 - `pair_pattern` takes a pattern such as `,\s*`. It needs `format-kv-patterns`.

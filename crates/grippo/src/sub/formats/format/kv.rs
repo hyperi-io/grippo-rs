@@ -10,9 +10,10 @@
 //!
 //! Pairs split on runs of the pair delimiter, whitespace by default. Either
 //! delimiter may be several bytes, such as `::` or ` | `. A value may be
-//! quoted, holding delimiters, and a backslash in it takes the byte after it
-//! as text. A token with no separator writes nothing. It is never detected:
-//! a source or a field layer names it.
+//! quoted, holding delimiters. In it `\\` and an escaped quote are undone and
+//! any other backslash stays, so `"ACME\bob"` is `ACME\bob`. A token with no
+//! separator writes nothing. It is never detected: a source or a field layer
+//! names it.
 //!
 //! [`KvReading::Line`] reads the line whole instead: keys quoted too, plain
 //! text trimmed, and a line that doesn't read whole as pairs is an error.
@@ -95,7 +96,7 @@ pub struct KvConfig {
     /// Default none.
     ///
     /// Under `Pairs`, a quoted value still runs to its closing quote, and a
-    /// backslash in it takes the byte after it as text, so a delimiter inside
+    /// backslash before a quote doesn't close it, so a delimiter inside
     /// quotes never splits, and no delimiter match holds a quote. Outside
     /// quotes the patterns read the text as written, backslashes included,
     /// and a value keeps its backslashes.
@@ -317,8 +318,8 @@ pub enum KvConfigError {
     #[error("kv delimiter patterns read under the pairs reading only")]
     PatternReading,
     /// [`KvEscapes`] other than [`KvEscapes::Basic`] under
-    /// [`KvReading::Pairs`], where a backslash in quoted text takes the byte
-    /// after it as written, or [`KvReading::Elasticsearch`], which has none.
+    /// [`KvReading::Pairs`], where quoted text undoes `\\` and an escaped
+    /// quote alone, or [`KvReading::Elasticsearch`], which has none.
     #[error("kv escapes other than basic read under the line reading only")]
     EscapesReading,
     /// A delimiter pattern in a build without the `format-kv-patterns`
@@ -1167,6 +1168,15 @@ impl Kv {
         b == self.quote || self.extra_quotes.contains(&b)
     }
 
+    /// `inner`, from between quotes, with `\\` and an escaped quote undone.
+    fn undo_quotes(&self, inner: &[u8], buf: &mut Vec<u8>) {
+        undo_by(
+            inner,
+            |b| (b == b'\\' || self.is_quote(b)).then_some(b),
+            buf,
+        );
+    }
+
     /// The reading has no quotes, so a value can't be quoted to hold a delimiter.
     const fn quoteless(&self) -> bool {
         matches!(self.delimiters, Delimiters::Elasticsearch(_))
@@ -1320,7 +1330,8 @@ impl Kv {
                 if escaped {
                     if let Some(name) = keys.key(key).filter(|name| !name.is_empty()) {
                         let name = key_part(Cow::Borrowed(name));
-                        Raw { inner, escaped }.write_undone(&name, out, undo_backslashes);
+                        let raw = Raw { inner, escaped };
+                        raw.write_undone(&name, out, |v, buf| self.undo_quotes(v, buf));
                         any = true;
                     }
                     continue;
@@ -1407,7 +1418,8 @@ impl Kv {
             if let Some(name) = keys.key(key)
                 && !name.is_empty()
             {
-                value.write(&key_part(Cow::Borrowed(name)), out, undo_backslashes);
+                let name = key_part(Cow::Borrowed(name));
+                value.write(&name, out, |v, buf| self.undo_quotes(v, buf));
                 any = true;
             }
         }
@@ -2276,7 +2288,7 @@ impl<'a> Raw<'a> {
 
     /// Write the value under `name`, the escapes undone by `undo` in the
     /// sink's own buffer.
-    fn write(self, name: &str, out: &mut dyn FieldSink<'a>, undo: Undo) {
+    fn write(self, name: &str, out: &mut dyn FieldSink<'a>, undo: impl Fn(&[u8], &mut Vec<u8>)) {
         if self.escaped {
             self.write_undone(name, out, undo);
         } else {
@@ -2293,16 +2305,15 @@ impl<'a> Raw<'a> {
         }
     }
 
-    fn write_undone(self, name: &str, out: &mut dyn FieldSink<'_>, undo: Undo) {
+    fn write_undone(
+        self,
+        name: &str,
+        out: &mut dyn FieldSink<'_>,
+        undo: impl Fn(&[u8], &mut Vec<u8>),
+    ) {
         let inner = self.inner;
         out.field_with(name, Hint::Text, inner.len(), &mut |buf| undo(inner, buf));
     }
-}
-
-/// `inner` with a backslash taking the byte after it as text, and one that
-/// ends it kept.
-fn undo_backslashes(inner: &[u8], buf: &mut Vec<u8>) {
-    undo_by(inner, Some, buf);
 }
 
 /// `inner` with `\n`, `\\` and `\"` undone.
@@ -2857,7 +2868,7 @@ mod tests {
     fn firewall_and_logfmt_lines() {
         let (_, got) = pairs(
             &Kv::default(),
-            r#"date=2026-11-26 devname="FG 100" srcip=10.1.2.3 msg="said \"hi\"" lone empty="" x=1"#,
+            r#"date=2026-11-26 devname="FG 100" srcip=10.1.2.3 msg="said \"hi\"" lone empty="" user="ACME\bob" file="C:\\tmp\n" x=1"#,
         )
         .unwrap();
         let want = [
@@ -2866,6 +2877,8 @@ mod tests {
             ("srcip", "10.1.2.3"),
             ("msg", "said \"hi\""),
             ("empty", ""),
+            ("user", r"ACME\bob"),
+            ("file", r"C:\tmp\n"),
             ("x", "1"),
         ];
         assert_eq!(
@@ -4621,7 +4634,7 @@ mod patterns {
     }
 
     /// A quoted value runs to its closing quote whatever the patterns match
-    /// inside it, and a backslash in it takes the next byte as text.
+    /// inside it, and only an escaped quote or backslash in it is undone.
     #[test]
     fn a_quote_wins_over_a_delimiter_pattern() {
         let rows = [
@@ -4641,7 +4654,7 @@ mod patterns {
                 ruled(",", false, Some('\\')),
                 r#"CN="a\"b\, c",DC=example"#,
                 "CN",
-                r#"a"b, c"#,
+                r#"a"b\, c"#,
             ),
         ];
         for (p, line, key, value) in rows {
@@ -4881,18 +4894,18 @@ mod patterns {
                 if n > 0 {
                     line.push_str(join);
                 }
-                // A backslash in quotes takes the next byte as text.
-                let quoted = quoted.replace('\\', "");
+                // Doubled, a backslash in quotes reads back as one.
+                let written = quoted.replace('\\', r"\\");
                 line.push_str(key);
                 line.push('=');
                 if let Some(v) = plain {
                     line.push_str(v);
                 } else {
                     line.push('"');
-                    line.push_str(&quoted);
+                    line.push_str(&written);
                     line.push('"');
                 }
-                want.push((key.clone(), plain.clone().unwrap_or(quoted)));
+                want.push((key.clone(), plain.as_ref().unwrap_or(quoted).clone()));
             }
             proptest::prop_assert_eq!(read(&p, &line).unwrap(), want, "{}", line);
         }
