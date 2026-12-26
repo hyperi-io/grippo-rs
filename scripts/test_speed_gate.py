@@ -155,6 +155,21 @@ def test_a_baseline_with_no_figure_fails_the_gate(
     assert says in text
 
 
+def test_a_baseline_stopped_inside_a_part_fails_the_gate(tmp_path: Path) -> None:
+    folder = kept_run(tmp_path / "v1")
+    (folder / "meta.json").write_text(json.dumps(META), encoding="utf-8")
+    part = sg.Part(folder / "before/instr_demo.json", arms=["hand", "grippo"])
+    part.keep("hand", HAND, reading())
+
+    problems = held(run(), tmp_path, sg.load(folder))
+
+    says = "the last run stopped inside instr_demo, 1 arms short, first grippo"
+    assert problems == [f"no baseline: {says}"]
+    part.arms = ["hand"]
+    part.save()
+    assert held(run(), tmp_path / "whole", sg.load(folder)) == []
+
+
 def test_a_bench_or_an_arm_the_baseline_tree_lacked_needs_no_baseline(
     tmp_path: Path,
 ) -> None:
@@ -326,6 +341,7 @@ def test_a_directory_the_gate_did_not_make_is_kept(tmp_path: Path, name: str) ->
     others = tmp_path / "at/notes"
     others.parent.mkdir()
     others.write_text("kept", encoding="utf-8")
+    others.with_name("tier").symlink_to(tmp_path)
     folder = kept_run(tmp_path / name, "instr_demo")
 
     with pytest.raises(SystemExit, match="name the run another way"):
@@ -341,19 +357,16 @@ def test_a_source_directory_the_gate_did_not_make_is_kept(tmp_path: Path) -> Non
     (tree / "Cargo.toml").write_text("new", encoding="utf-8")
     src.mkdir(parents=True)
     (src / "work.rs").write_text("kept", encoding="utf-8")
+    (src.parent / "at").mkdir()
+    (src.parent / "at/tier").symlink_to(tmp_path)
 
     with pytest.raises(SystemExit, match="isn't the gate's to clear"):
         st.populate(src, str(tree))
     assert (src / "work.rs").read_text(encoding="utf-8") == "kept"
 
-    # One the gate filled is cleared, by its mark or by the `at` of an older gate.
     (src / st.OURS).touch()
-    st.populate(src, str(tree))
-    assert sorted(p.name for p in src.iterdir()) == [st.OURS, "Cargo.toml"]
-    (src / st.OURS).unlink()
-    (src.parent / "at").mkdir()
-    (src.parent / "at/tier").symlink_to(tmp_path)
     assert st.populate(src, str(tree)) == "tree"
+    assert sorted(p.name for p in src.iterdir()) == [st.OURS, "Cargo.toml"]
 
 
 @pytest.mark.parametrize("spec", ["gate/src", "gate/src/crates", "gate"])
@@ -386,20 +399,28 @@ def test_a_take_that_lost_a_part_fails(
 
 
 @pytest.mark.parametrize(
-    ("why", "status"),
-    [("panicked at x.rs: answers differ", 0), ("perf scaled a count", 1)],
+    ("why", "counted", "status"),
+    [
+        ("panicked at x.rs: answers differ", True, 0),
+        ("panicked at x.rs: answers differ", False, 1),
+        ("perf scaled a count", True, 1),
+    ],
+    ids=["an answer", "no figure at all", "perf"],
 )
 def test_a_take_on_given_inputs_fails_on_what_the_library_does_not_explain(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, why: str, status: int
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    why: str,
+    counted: bool,
+    status: int,
 ) -> None:
     def take(spec: str, folder: Path, *rest: object) -> None:
         kept_run(folder)
         (folder / "meta.json").write_text(json.dumps(PARALLEL), encoding="utf-8")
         part = sg.Part(folder / "before/instr_csv.json")
         part.keep("lost", "instr_csv/lost", reading(warm=None, why=why))
-        for row in listed:
+        for row in listed if counted else ():
             part.keep(row.arm, f"{row.bench}/{row.arm}", reading())
-        part.save()
 
     whole = br.read_list(br.ROOT / br.LIST)
     listed = [r for r in whole if r.suite == "table" and r.bench == "instr_csv"]

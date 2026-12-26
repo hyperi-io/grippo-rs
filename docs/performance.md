@@ -1,21 +1,22 @@
 # Performance
 
-grippo takes less CPU than the code you'd otherwise write or pull in on most jobs. The ones where an alternative still wins are under [where alternatives win](#where-alternatives-win). Every figure is x86_64, measured as [method](#method) says. The README's [how fast table](../README.md#how-fast) is the headline. See [benchmarks.md](benchmarks.md) for the individual comparisons and their history.
+grippo takes less CPU than the code you'd otherwise write or pull in on most jobs. The ones where an alternative still wins are under [where alternatives win](#where-alternatives-win). Every figure is x86_64 unless its row says arm64, measured as [method](#method) says. The README's [how fast table](../README.md#how-fast) is the headline. See [benchmarks.md](benchmarks.md) for the individual comparisons and their history.
 
 ## How fast
 
-Every row here runs on real logs that you can fetch with one command and check: `python3 scripts/corpus_fetch.py`. The chart shows how many times faster grippo runs each job than the alternative. The dot is the middle case, where half the cases gain more and half less, and the line runs from the lowest case to the highest. The build is the [tuned build](build-optimisation.md) without [PGO or BOLT](build-optimisation.md#profile-guided-builds-and-bolt).
+Every row here runs on real logs, or for user agents on real browser strings. The repository holds some of them and `python3 scripts/corpus_fetch.py` fetches and checks the rest. The chart shows how many times faster grippo runs each job than the alternative. The dot is the median of a job's cases and the line runs from the lowest case to the highest. The build is the [tuned build](build-optimisation.md) without [PGO or BOLT](build-optimisation.md#profile-guided-builds-and-bolt).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="img/how-fast-dark.svg">
   <img alt="Dot plot of how many times faster grippo runs by job and alternative on a log axis: each dot is the middle case and its line the range of the cases, from jobs where the alternative can win to stock grok patterns on lines they don't match, against the grok crate" src="img/how-fast-light.svg">
 </picture>
 
-Each figure below, as in the README, is one case: the pattern and log where grippo gains most time, of those with at least 2,000 lines. How much less CPU it uses is the count of instructions in that same case. For grok it's a line that matches. The middle case and the range of every job are in the table under it.
+Each figure below, as in the README, is one case: the pattern and log where grippo gains most time, of those with at least 2,000 lines. How much less CPU it uses is the count of instructions in that same case, against whichever form of the alternative takes fewest. For grok it's a line that matches. The middle case and the range of every job are in the table under it.
 
 | Job | grippo runs |
 | --- | --- |
-| Timestamps | Up to 5x faster on 5x less CPU than jiff, and up to 6x faster on 5x less CPU than chrono |
+| Grok patterns | Up to 16x faster on 10x less CPU than regex, and up to 8x faster on 5x less CPU than the grok crate |
+| Timestamps | Up to 5x faster on 5x less CPU than jiff, and up to 7x faster on 5x less CPU than chrono |
 | Log formats and streams | Up to 14x faster on 17x less CPU than serde_json, and up to 7x faster on 7x less CPU than sonic-rs |
 | CEL filters | Up to 4x faster on 3x less CPU than the cel crate's interpreter |
 
@@ -24,19 +25,34 @@ Each figure below, as in the README, is one case: the pattern and log where grip
 
 | Job | Against | Top case | Its lines | Time | Middle | Range | Instructions | Middle | Range |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Run a stock grok pattern (`^%{NAME}$`), on a line it doesn't | the `grok` crate | access_anchored.grippo.late_miss vs access_anchored.grok_crate.late_miss | 4,000 | 579x | 173x | 46.7x to 579x | 369x | 107x | 27.7x to 369x |
+| Run a grok pattern, on a line it doesn't | the `grok` crate | access.grippo.early_miss vs access.grok_crate.early_miss | 3,582 | 331x | 122x | 6.9x to 384x | 417x | 88.9x | 3.7x to 417x |
+| Run a stock grok pattern (`^%{NAME}$`), on a line it matches | the regex crate's captures | access_anchored.grippo.hit@zenodo-20001206-y vs access_anchored.regex_reuse.hit@zenodo-20001206-y | 11,177 | 15.6x | 11.0x | 8.8x to 15.6x | 10.3x | 9.0x | 7.0x to 10.7x |
+| Run a list of grok patterns, on a line it doesn't | one regex a pattern | sshd/miss@secrepo/grippo vs sshd/miss@secrepo/regex | 3,318 | 10.1x | 8.4x | 3.8x to 13.9x | 11.7x | 10.4x | 7.2x to 14.9x |
+| Run a grok pattern, on a line it matches | the regex crate's captures | syslog.grippo.hit@zenodo-20001206-y vs syslog.regex_reuse.hit@zenodo-20001206-y | 7,957 | 8.8x | 7.1x | 1.8x to 8.8x | 6.6x | 5.6x | 3.3x to 6.8x |
+| Run a stock grok pattern (`^%{NAME}$`), on a line it matches | the `grok` crate | syslog_anchored.grippo.hit@zenodo-20001206-x vs syslog_anchored.grok_crate.hit@zenodo-20001206-x | 3,164 | 7.7x | 6.9x | 5.4x to 7.7x | 5.4x | 5.5x | 4.1x to 6.5x |
 | Split a stream into records | serde_json | array@flypaper-chunk vs array@flypaper-serde-chunk | 2,737 | 13.6x | 6.4x | 3.4x to 13.6x | 16.6x | 7.9x | 4.2x to 16.6x |
-| Split a stream into records | sonic-rs | concat@flypaper-chunk vs concat@flypaper-sonic-chunk | 2,737 | 7.0x | 5.6x | 2.8x to 7.0x | 6.8x | 5.9x | 2.5x to 6.8x |
-| Parse a timestamp | chrono | syslog_noyear@zenodo-20001206-x/grippo-syslog vs syslog_noyear@zenodo-20001206-x/chrono-0.4.46-items | 3,165 | 6.2x | 5.3x | 1.3x to 6.2x | 5.5x | 5.4x | 1.5x to 6.6x |
-| Parse a timestamp | jiff | syslog_noyear@zenodo-20001206-x/grippo-syslog vs syslog_noyear@zenodo-20001206-x/jiff-1.1.1-strtime | 3,165 | 4.9x | 4.2x | 1.7x to 4.9x | 4.6x | 4.6x | 1.8x to 5.7x |
-| Filter JSON records with a CEL expression | the cel crate's interpreter | sessions@flypaper/lowered vs sessions@flypaper/cel-direct | 3 of 2,737 | 3.6x | 3.4x | 3.2x to 3.6x | 3.2x | 3.0x | 2.9x to 3.2x |
-| Read a user agent | ua-parser | grippo/user_agent vs ua_parser/user_agent | 14,366 | 1.7x | 1.7x | 1.2x to 1.8x | 1.7x | 1.6x | 1.0x to 1.7x |
-| Read CSV | the csv crate | grippo-stream@campaign-ips vs csv-stream@campaign-ips | 3,789 | 2.3x | 1.5x | 0.7x to 2.3x | 2.2x | 1.6x | 1.1x to 2.2x |
-| Split a stream into records | a hand-written memchr loop | lf@syslog-each-chunk vs lf@syslog-memchr-chunk | 18,996 | 1.5x | 1.3x | 1.1x to 1.5x | 1.4x | 1.1x | 0.7x to 1.4x |
-| Filter JSON records with a CEL expression | hand-written sonic-rs reads | sessions@flypaper/lowered vs sessions@flypaper/hand | 3 of 2,737 | 1.2x | 1.1x | 0.9x to 1.2x | 1.0x | 0.9x | 0.8x to 1.0x |
+| Parse a timestamp | chrono | syslog_noyear@zenodo-20001206-x/grippo-syslog vs syslog_noyear@zenodo-20001206-x/chrono-0.4.46-items | 3,165 | 6.7x | 5.7x | 1.4x to 6.7x | 5.4x | 5.3x | 1.5x to 6.6x |
+| Split a stream into records | sonic-rs | concat@flypaper-chunk vs concat@flypaper-sonic-chunk | 2,737 | 6.8x | 5.7x | 2.8x to 6.8x | 6.9x | 5.9x | 2.4x to 6.9x |
+| Parse a timestamp | jiff | syslog_noyear@zenodo-20001206-x/grippo-syslog vs syslog_noyear@zenodo-20001206-x/jiff-1.1.1-strtime | 3,165 | 5.0x | 4.2x | 1.7x to 5.0x | 4.5x | 4.5x | 1.8x to 5.7x |
+| Filter JSON records with a CEL expression | the cel crate's interpreter | sessions@flypaper/lowered vs sessions@flypaper/cel-direct | 3 of 2,737 | 3.7x | 3.4x | 3.2x to 3.7x | 3.2x | 3.1x | 2.9x to 3.2x |
+| Run a grok pattern, on a line it matches | the `grok` crate | syslog.grippo.hit@sotm34 vs syslog.grok_crate.hit@sotm34 | 3,908 | 4.2x | 3.3x | 1.0x to 4.2x | 3.3x | 3.0x | 1.7x to 3.3x |
+| Run a list of grok patterns, on a line it matches | a `RegexSet`, then one regex | sshd/hit@zenodo-20001206-y/grippo vs sshd/hit@zenodo-20001206-y/set | 2,391 | 2.5x | 2.4x | 0.9x to 6.0x | 2.4x | 2.4x | 1.4x to 5.5x |
+| Run a stock grok pattern (`^%{NAME}$`), on a line it doesn't | the regex crate's captures | access_anchored.grippo.late_miss vs access_anchored.regex_reuse.late_miss | 4,000 | 17.7x | 2.1x | 1.9x to 17.7x | 5.7x | 1.8x | 1.8x to 5.7x |
+| Run a list of grok patterns, on a line it matches | one regex a pattern | sshd/hit@zenodo-20001206-y/grippo vs sshd/hit@zenodo-20001206-y/regex | 2,391 | 1.9x | 1.9x | 0.8x to 4.7x | 2.1x | 2.2x | 1.3x to 4.7x |
+| Run a grok pattern, on a line it doesn't | the regex crate's captures | firewall.grippo.late_miss vs firewall.regex_reuse.late_miss | 3,536 | 6.2x | 1.9x | 1.0x to 15.6x | 4.1x | 1.4x | 1.0x to 4.7x |
+| Read a user agent | ua-parser | grippo/user_agent vs ua_parser/user_agent | 14,366 | 1.7x | 1.7x | 1.2x to 1.7x | 1.7x | 1.6x | 1.0x to 1.7x |
+| Read CSV | the csv crate | grippo-stream@campaign-ips vs csv-stream@campaign-ips | 3,789 | 2.2x | 1.6x | 1.1x to 2.2x | 2.2x | 1.7x | 1.2x to 2.2x |
+| Run a list of grok patterns, on a line it doesn't | a `RegexSet`, then one regex | sshd/miss@secrepo/grippo vs sshd/miss@secrepo/set | 3,318 | 1.6x | 1.5x | 1.4x to 1.6x | 1.7x | 1.7x | 1.6x to 2.2x |
+| Find any of a word list | aho-corasick | words/good/syslog@zenodo-20001206-x/grippo vs words/good/syslog@zenodo-20001206-x/ac-lf | 2,558 of 3,165 | 2.5x | 1.4x | 0.9x to 2.5x | 1.7x | 1.4x | 1.1x to 2.1x |
+| Split a stream into records | a hand-written memchr loop | lf@syslog-each-chunk vs lf@syslog-memchr-chunk | 18,996 | 1.4x | 1.2x | 1.1x to 1.4x | 1.4x | 1.1x | 0.7x to 1.4x |
+| Filter JSON records with a CEL expression | hand-written sonic-rs reads | sessions@flypaper/lowered vs sessions@flypaper/hand | 3 of 2,737 | 1.2x | 1.1x | 0.9x to 1.2x | 1.1x | 0.9x | 0.8x to 1.1x |
+| Find any of a word list | a regex alternation | words/good/syslog@zenodo-20001206-x/grippo vs words/good/syslog@zenodo-20001206-x/regex | 2,558 of 3,165 | 2.0x | 1.0x | 1.0x to 2.0x | 2.0x | 1.0x | 0.5x to 2.0x |
+| Match a regex | the regex crate | regex/logfmt-general/firewall/grippo vs regex/logfmt-general/firewall/regex | 7,556 of 14,684 | 1.0x | 1.0x | 0.8x to 1.0x | 1.0x | 1.0x | 0.8x to 1.0x |
 
 </details>
 
-A figure over 1x means grippo takes less, and one under 1x is a loss. Where an alternative can be written several ways, its fastest way on each case counts. [how-fast.tsv](data/how-fast.tsv) has every case, the losses included.
+A figure over 1x means grippo takes less, and one under 1x is a loss. Where an alternative can be written several ways, each figure is held to the way that takes least of it. A row that runs in chunks of 320 records leaves out the few after the last whole chunk. See every case, losses included, in [how-fast.tsv](data/how-fast.tsv).
 
 ### The logs
 
@@ -52,11 +68,13 @@ A figure over 1x means grippo takes less, and one under 1x is a loss. Where an a
 | User agents | [uap-core](https://github.com/ua-parser/uap-core) | Apache-2.0 | browser strings its contributors collected |
 | Honeypot sessions (JSON) and campaigns (CSV) | [flypaper](https://github.com/zer0contextlost/flypaper) | CC-BY-4.0 | an SSH and web honeypot in 2026 |
 
-We take up to 4,000 lines of each file, repeats included, spread evenly from its start to its end, and [the manifest](../crates/grippo-bench/benches/instr/fixtures/manifest.toml) pins each download by its sha256. The online shop's log is out of the grok row, because its client addresses were swapped for names such as `IP_000001`, which no grok address matches. The regexes come from [logalize](https://github.com/deponian/logalize) (MIT), the word lists from logalize and the [OWASP CRS](https://github.com/coreruleset/coreruleset) (Apache-2.0), and the sshd patterns from the [CrowdSec hub](https://github.com/crowdsecurity/hub) (MIT). We ran all 15 of logalize's regexes, each on the logs it matches a line of, and all four of its word lists, two of CRS's file-name lists and all 16 sshd patterns. None was chosen by its speed.
+We take up to 4,000 lines of each log file, repeats included, spread evenly over what we download. That is the first part of each BOTS file, the first 20,000 requests of NASA's log and the whole of the rest. The user agents are uap-core's whole lists, each string once. [The manifest](../crates/grippo-bench/benches/instr/fixtures/manifest.toml) pins each download by its sha256. The online shop's log is out of the grok row, because its client addresses were swapped for names such as `IP_000001`, which no grok address matches.
+
+The regexes come from [logalize](https://github.com/deponian/logalize) (MIT), the word lists from logalize and the [OWASP CRS](https://github.com/coreruleset/coreruleset) (Apache-2.0), and the sshd patterns from the [CrowdSec hub](https://github.com/crowdsecurity/hub) (MIT). We ran all 15 of logalize's regexes, each on the logs it matches a line of, and all four of its word lists, two of CRS's file-name lists and all 16 sshd patterns. None was chosen by its speed.
 
 ## Grok
 
-A stock format in its anchored spelling (`^%{NAME}$`) runs as compiled code, so it saves more than a pattern of your own. A line the pattern doesn't match is counted apart from one it does, because the two save very different amounts. Against the regex crate grippo saves most on a match, and against the grok crate on a miss.
+Most stock formats in their anchored spelling (`^%{NAME}$`), alone in a parser, run as compiled code, so they save more than the same pattern unanchored. A line the pattern doesn't match is counted apart from one it does, because the two save very different amounts. In the middle case grippo saves most against the regex crate on a match and against the grok crate on a miss.
 
 Compiled stock formats beat a DFA in front of PCRE2-JIT on a hit. PCRE2-JIT run alone beats them on a hit, and on a late miss for the firewall deny line. See [the PCRE2-JIT comparison](benchmarks.md#compiled-stock-formats-against-pcre2-jit).
 
@@ -64,7 +82,7 @@ A profile-guided build trained on your own lines takes more off a grok line, mos
 
 ## Word lists
 
-grippo starts reordering the words of a literal set after 32 KiB of searching and improves the order again after 1 MiB, so reuse a set across searches and later ones take fewer instructions. The order you wrote the words in then stops mattering to a miss ([a literal set in any order](benchmarks.md#a-literal-set-in-any-order)).
+grippo reorders the words of a set of 64 after 32 KiB of searching and again after 1 MiB, so reuse a set across searches and later ones take fewer instructions. A smaller set waits longer and one of eight words or fewer keeps your order ([a literal set in any order](benchmarks.md#a-literal-set-in-any-order)).
 
 ### Building on demand
 
@@ -72,7 +90,7 @@ grippo delays building its faster engine on a short search, and a long input can
 
 ## JSON
 
-`json::Paths` reads a few named fields without building a value tree ([JSON fields from small records](benchmarks.md#json-fields-from-small-records)). Writing parsed fields as JSON builds no tree, which is what it saves over a serde_json `Value` built by hand. A record whose root never closes is rejected after one scan of its brackets, so a truncated line costs far less than a failed parse.
+`json::Paths` reads a few named fields without building a value tree ([JSON fields from small records](benchmarks.md#json-fields-from-small-records)). Writing parsed fields as JSON builds no tree where the fields of one object sit together, which is what it saves over a serde_json `Value` built by hand. A line cut short is most often rejected after one scan of its brackets, which costs far less than a failed parse.
 
 ## XML
 
@@ -80,7 +98,7 @@ grippo delays building its faster engine on a short search, and a long input can
 
 ## CEL filters
 
-A filter on a CEL expression reads the fields it names straight from the record, where the cel crate's interpreter needs the whole record as values first. The table's cases are one three-term filter over Suricata events and one over honeypot sessions. A `ProgramSet` of 986 rules is counted against hand-written reads and `HashMap` lookups on test records. More in [CEL filters](benchmarks.md#cel-filters).
+A filter on a CEL expression tests the fields it names in the record's own bytes. The cel crate's interpreter needs each of them as a cel value first. The table's cases are one three-term filter over Suricata events and one over honeypot sessions. A `ProgramSet` of 986 rules is counted against hand-written reads and `HashMap` lookups on test records. More in [CEL filters](benchmarks.md#cel-filters).
 
 ## The driver and format detection
 
@@ -92,7 +110,7 @@ Web, syslog and other times read by a format string save the most. jiff takes fe
 
 ## Formats
 
-The CSV row is one long file through one reader on each side. INI, TOML, MessagePack and protobuf run on the crates they wrap, so they stay about level with them. The key=value parser takes multi-byte delimiters (`a::1 | b::2`), and the syslog reader's Cisco forms are off by default because they cost extra instructions when switched on. See [formats over the crates they wrap](benchmarks.md#formats-over-the-crates-they-wrap).
+The CSV row is two long files, each through one reader on each side. INI, TOML, MessagePack and protobuf run on the crates they wrap, so they stay about level with them. The key=value parser takes multi-byte delimiters (`a::1 | b::2`), and the syslog reader's Cisco forms are off by default because they cost extra instructions when switched on. See [formats over the crates they wrap](benchmarks.md#formats-over-the-crates-they-wrap).
 
 ## Stream splits against hand-written code
 
@@ -116,57 +134,40 @@ If a grok pattern runs on `regex` when you expected native steps, `grippo_parse_
 
 `GrokBuilder::shadow(n)` is off by default. On a pattern with native steps it runs every `n`th line on the regex as well, and `grippo_parse_shadow_disagree_total{parser}` counts a line where they disagree, which is a bug to report. Each sampled line is timed both ways, and when the steps take more than twice the regex's time (averaged over 16 samples or more) the parser runs the regex first.
 
-See the [driver's counters](parse.md) and the [matcher's](strmatch.md).
+See the [driver's counters](parse-reference.md#counters) and the [matcher's](strmatch.md).
 
 ## Where alternatives win
 
-Something else takes less than grippo on these jobs. CPU is instructions. The first three are on [real logs](#the-logs). [Case by case](benchmarks.md#where-alternatives-win-case-by-case) has the counts and where the cost goes.
+CPU is instructions. The first seven are on [real logs](#the-logs). See the counts [case by case](benchmarks.md#where-alternatives-win-case-by-case).
 
 | Job | How much | Use instead |
 | --- | --- | --- |
-| Read CSV, one of two files (`campaigns`) | 1.5x the time, 1.1x less CPU | the csv crate |
 | Filter Suricata events with a CEL expression | 1.1x the time, 1.2x the CPU | sonic-rs reads that stop at the first false term. Reading every field in one `get_many` takes 1.4x grippo's time |
-| Split lines, one record a call | 1.4x the CPU, about the same time | a `memchr` loop, or grippo in chunks, which is 1.5x faster than the loop |
-| Split counted frames or MessagePack, one record a call | 1.3x to 1.5x the CPU | a hand-written loop, or grippo in chunks |
+| Split lines, one record a call | 1.4x the CPU, 1.1x less time | a `memchr` loop, or grippo in chunks, which is 1.4x faster than the loop |
+| Run a regex that has no typed plan | up to 1.2x the time and the CPU | the regex crate |
+| Look for web file names from a word list | up to 2.1x the CPU, about the same time | the regex crate |
+| Look for a word list that few lines hold | up to 1.1x the time, less CPU | aho-corasick, its match kind set to leftmost-first |
+| Run the Cisco deny rule unanchored, on a line it matches | 1.05x the time, 1.8x less CPU | the grok crate, or cut the `%ASA-n-nnnnnn: ` tag and use `^%{CISCOFW106023}$`, which is 5.7x faster than it |
+| Run 16 sshd patterns, one server's log of three | 1.3x the time, 1.3x less CPU | a regex a pattern, or a `RegexSet` first at 1.1x |
+| Split NDJSON, counted frames or MessagePack, one record a call | 1.4x to 1.8x the CPU | a hand-written loop, or grippo in chunks |
 | Split lines on arm64 | 1.2x the CPU | a `memchr` loop |
-| Split a JSON text sequence | 10x the CPU | a `memchr` split, if you don't need where each value ends |
+| Split a JSON text sequence | up to 8x the CPU | a `memchr` split, if you don't need where each value ends |
 | Read CSV records of about 9 bytes | up to 1.1x the cycles | the csv crate |
-| Write a record as JSON | up to 1.8x the CPU | serde_json or sonic-rs, if you already hold a tree |
+| Write a record as JSON | up to 1.9x the CPU | serde_json or sonic-rs, if you already hold a tree |
 | Read NDJSON and write it again | 1.1x to 1.8x the CPU | sonic-rs |
-| Look for one kind of key in a JSON record of 185 keys | 7.6x the CPU | two `memmem` passes |
-| Read an epoch that is already a number | up to 1.1x the CPU | jiff |
+| Rule out one kind of key in a JSON record of 185 keys | 7.6x the CPU | two `memmem` passes, then read the keys where they hit |
+| Read an epoch that is already a number | up to 1.3x the time and 1.1x the CPU | jiff |
 | Pick from 986 CEL rules when the first field settles it | up to 1.3x the CPU | `HashMap` lookups |
-| Build those rules and ask once | 4.2x the CPU | `HashMap`s |
-| Build the bundled scrubber for one line | 9.5x the CPU | keep one scrubber |
-| Build a list of three grok patterns for one line | 1.6x the CPU | the regex crate, or keep the list |
+| Build those rules and ask once | 4.1x the CPU | `HashMap`s |
+| Build the bundled scrubber for one line | 9.5x the CPU of a keyword filter with fewer checks | keep one scrubber |
+| [Build a list of three grok patterns](benchmarks.md#building-a-grok-list-once) for one line | 1.6x the CPU | the regex crate, or keep the list |
+| Build a `StrMatcherSet` | up to 2x the CPU | one joined regex or a regex a pattern, or keep the set |
 | Read 64 lines that aren't UTF-8 with a new grok parser | 1.3x the CPU | the regex crate |
-| Run a regex that has no typed plan | up to 1.1x the CPU | the regex crate |
-| Python: read an ISO 8601 time | 1.9x the time | `datetime.fromisoformat` |
-| Python: split a stream | 1.1x to 1.6x the time | `readlines` |
-| Python: filter a dict with a CEL expression | 1.3x to 1.4x the time | a Python condition |
-| Python: find a clock time near the start of a line | 1.4x the time | `re` |
-
-## Building a grok list once
-
-A list built from text and used once takes more instructions than the regex crate. `cold-list` builds three sshd patterns and parses a line in 19.4M against 11.9M, with nine tenths of it in `GrokBuilder::build`. A lone stock format skips most of that: `cold-5424` takes 1.73M against 2.69M.
-
-Callgrind's inclusive costs on `cold-list`, which overlap, name the stages the regex crate has no match for: 5.5M in `fancy_regex::Regex::new_options`, which builds each lookaround pattern, 6.7M building the list's combined regex and 6.4M in `regex_syntax::parse`.
-
-Lowering read each field's regex through a fresh parse at every step. Parsing it once for the process took 30.5% off `cold-list` (29.3M to 20.4M), 17.8% off `cold-5424` and 20.3% to 26.3% off the foreign rows. A fresh process saves less because it parses each field once: 24.6% on `cold-list`, 17.3% on `cold-5424` and 6.0% to 10.9% on the foreign rows.
-
-`cold-foreign-*` builds a big stock pattern and reads 128 real lines of other products' logs that it misses. The regex crate's column counts its build from the expanded text, not the expansion. The figures are the rows of those names on [the release page](success-table.md).
-
-| Pattern | grippo | regex crate |
-| --- | --- | --- |
-| `^%{SYSLOGLINE}$` | 14.5M | 4.4M |
-| `%{COMBINEDAPACHELOG}` | 14.0M | 8.9M |
-| `^%{COMBINEDAPACHELOG}$` | 16.8M | 6.8M |
-| `%{HTTPD_ERRORLOG}` | 23.8M | 14.0M |
-| `^%{HTTPD_ERRORLOG}$` | 32.7M | 13.8M |
-
-The first line the regex is asked about is the 33rd, and the needs tables are built on the 73rd. That build is the first-ask cost on the anchored rows. It adds about 7M to the syslog and combined rows and 15.4M to the error row. The unanchored rows don't move between 64 and 200 lines, so no engine is bought in that range.
-
-Building each lookaround pattern on fancy-regex when its first record needs it would take that 5.5M off `cold-list` and leave the loop rows alone. It would move a pattern fancy-regex refuses from failing the build to failing a record, which a test pins, so it waits on a decision.
+| Python: read one ISO 8601 time | 1.9x the time | `datetime.fromisoformat`, or grippo on a batch |
+| Python: split a stream | 1.2x to 1.7x the time | `readlines` |
+| Python: parse a batch of CSV lines | 1.2x the time | one `csv.reader` over all of them |
+| Python: filter a dict with a CEL expression | 1.4x to 1.5x the time | a Python condition |
+| Python: find a clock time near the start of a syslog line | 1.1x the time | `re` |
 
 ## How grippo gets there
 
@@ -183,19 +184,11 @@ See [every technique](benchmarks.md#techniques) with the code it replaced and it
 
 ## Method
 
-Every figure under [How fast](#how-fast) comes from `scripts/how_fast.py` on one pinned core of one host, and [how-fast.tsv](data/how-fast.tsv) names the revision each row ran on. Both arms run in turn at the same number of iterations, and one run gives both the elapsed time and the user instructions (`instructions:u`). Each repeat gives a ratio and a figure is the median of 7. Each rival is built once and reuses its buffers, unless building it is the job. It has to give the same answers on every line, and a pair that doesn't is not counted. The run stops if one pair can't be counted.
+Every figure under [How fast](#how-fast) comes from `scripts/how_fast.py` on one pinned core of one host. See the revision each row ran on in [how-fast.tsv](data/how-fast.tsv). Both arms run in turn at the same number of iterations, and one run gives both the elapsed time and the user instructions (`instructions:u`). Each repeat gives a ratio and a figure is the median of 7. Each rival is built once and reuses its buffers where its API allows, unless building it is the job. Both arms are held to the same answers, by an assertion over the lines or a sum over the run, and a pair that differs isn't counted. The run fails at its end if one pair wasn't counted.
 
-The build is the [tuned build](build-optimisation.md) (release profile, fat LTO, `-C target-cpu=x86-64-v3` with PCLMULQDQ) without PGO or BOLT. The regex crate runs on its default features, and fancy-regex shares grippo's build of regex-automata, which saves it at most 5%. Everything is x86_64 apart from the arm64 rows under [where alternatives win](#where-alternatives-win), counted with `/usr/bin/time -l` the same way. CI runs the NEON paths' tests under emulation. grippo is a library so your binary's build decides how fast it runs.
+The build is the [tuned build](build-optimisation.md) (release profile, fat LTO, `-C target-cpu=x86-64-v3` with PCLMULQDQ) without PGO or BOLT. The regex crate runs on its default features, and fancy-regex shares grippo's build of regex-automata, its full DFA included. The arm64 row under [where alternatives win](#where-alternatives-win) was counted with `/usr/bin/time -l`. grippo is a library so your binary's build decides how fast it runs.
 
 Between two builds of grippo we compare instructions, because a count repeats from run to run where elapsed time moves with the CPU. See [the job-by-job table](benchmarks.md#against-what-youd-otherwise-use-job-by-job) for elapsed times, other builds, the revision and date of the run, the history of each result and the commands to rerun them.
-
-## When to count cycles
-
-An instruction count misses a load that waits on a store. A record written in 8-byte parts and read back by one 32-byte copy waits about 13 cycles. A parser does this in three ways. It builds a field and then pushes a copy onto the list. It passes a one-byte error beside its value through `?`. Or it copies short input and reads it back wider. The fixes are to make room and write each field in place, keep the error apart from the value and load short input where it lies.
-
-So count cycles too when a change alters how records or fields are handed over: `scripts/bench_optimised.py instr_csv --instructions --side --base REV --pin 0 --features format-csv`. It prints cycles and branch misses an iteration for each build, and on an Intel core the held loads (`ld_blocks.store_forward`) with the most they can cost. The event also counts some loads that didn't wait, so the cycles decide. Run it on an idle host.
-
-A bench that loops over a small corpus lets the CPU learn its branches. A change that cost 6% more cycles on one looped 320-line NDJSON chunk was level over 419,840 records read once, so settle a small loss on records that don't repeat.
 
 ## The harness
 

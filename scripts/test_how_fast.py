@@ -446,11 +446,15 @@ def test_the_engine_table_gives_each_side_of_a_rule_in_turn() -> None:
     pairs = how_fast.vs_crates_pairs(["syslog.grippo.hit"])
     cost = how_fast.Reading(1000.4, 2500, 2.5, 2.5, 2.5)
     shown = "vs_crates check: True over 3000 different lines"
-    rows = [how_fast.Row(pair, cost, cost, True, shown) for pair in pairs]
+    # A pair read back from a TSV has no label.
+    rows = [
+        how_fast.Row(how_fast.replace(pair, label=""), cost, cost, True, shown)
+        for pair in pairs
+    ]
 
     *_, line = how_fast.engine_table(rows)
 
-    assert line.startswith("| syslog hit | 3,000 | 1,000 ns, 1,000 | 2,500 ns, 2,500 |")
+    assert line == "| syslog hit | 3,000 | 1,000 ns, 1,000 |" + 3 * " 2,500 ns, 2,500 |"
 
 
 def test_a_readme_row_words_the_top_case_and_refuses_a_loss() -> None:

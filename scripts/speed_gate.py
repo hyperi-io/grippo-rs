@@ -121,13 +121,15 @@ type Excused = dict[tuple[str, str], tuple[float, str]]
 class Run:
     """One run directory: how it was counted, its rows and the parts that failed.
 
-    `again` is the repeated counts of a row, by figure.
+    `unfinished` is the arms each part lists and never counted, and `again` the repeated
+    counts of a row, by figure.
     """
 
     meta: dict
     rows: dict[str, st.Reading]
     why: dict[str, str] = dataclasses.field(default_factory=dict)
     inherited: dict[str, str] = dataclasses.field(default_factory=dict)
+    unfinished: dict[str, list[str]] = dataclasses.field(default_factory=dict)
     again: dict[str, dict[str, list[float]]] = dataclasses.field(default_factory=dict)
 
 
@@ -176,7 +178,13 @@ def load(run: Path) -> Run:
     """Read a run directory."""
     taken = st.load(run)
     meta = json.loads((run / "meta.json").read_text(encoding="utf-8"))
-    return Run(meta, taken.rows, taken.why, taken.inherited)
+    unfinished = {}
+    for path in sorted((run / "before").glob("*.json")):
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        done = set(saved.get("done") or ())
+        if left := [arm for arm in saved.get("arms") or () if arm not in done]:
+            unfinished[path.stem] = left
+    return Run(meta, taken.rows, taken.why, taken.inherited, unfinished)
 
 
 @dataclasses.dataclass(slots=True)
@@ -333,13 +341,14 @@ def staged(run_dir: Path) -> Generator[Path]:
     process starts with, so both are the same for every run.
     """
     at = run_dir.parent / "at"
-    # A directory without the gate's own link is someone else's, or the run itself.
-    if at.exists() and not (at / "tier").is_symlink():
+    # A directory without the gate's own file is someone else's, or the run itself.
+    if at.is_symlink() or (at.exists() and not (at / st.OURS).is_file()):
         sys.exit(
             f"{at} isn't the gate's to clear: move it, or name the run another way"
         )
     shutil.rmtree(at, ignore_errors=True)
     at.mkdir(parents=True)
+    (at / st.OURS).touch()
     home = Path.home()
     tier = os.environ.get("GRIPPO_CORPUS") or home / ".cache/grippo-corpus"
     (at / "tier").symlink_to(tier)
@@ -724,6 +733,9 @@ def unheld(now: Run, base: Run, label: str, parts: set[str]) -> list[str]:
                 found.append(f"no baseline: {name} in the {label} run: {why}")
         elif name not in benches:
             found.append(f"no baseline: the {label} run didn't count {name}")
+        elif left := base.unfinished.get(name):
+            stopped = f"stopped inside {name}, {len(left)} arms short, first {left[0]}"
+            found.append(f"no baseline: the {label} run {stopped}")
     for row, got in sorted(now.rows.items()):
         was = base.rows.get(row)
         if was is None or got.warm is None or st.source_of(row) not in parts:
@@ -1094,7 +1106,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         problems = [p for p in problems if p not in unrun]
         print(*unrun[:SHOWN], sep="\n")
         print(f"{len(unrun)} rows or parts this library can't run have no baseline")
-    if not run.rows:
+    if all(got.warm is None for got in run.rows.values()):
         problems.append("no figure: not one row was counted")
     for problem in problems[:SHOWN]:
         print(problem)
