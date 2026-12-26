@@ -876,6 +876,27 @@ fn a_timestamp_with_no_year_takes_the_nearest_year() {
             "2027-12-01T00:00:00Z",
             "2028-02-29T12:00:00Z",
         ),
+        // 1900 and 2100 are common years, so the leap years round them are 8 years apart.
+        (
+            "Feb 29 12:00:00",
+            "1900-01-01T00:00:00Z",
+            "1896-02-29T12:00:00Z",
+        ),
+        (
+            "Feb 29 12:00:00",
+            "1900-12-31T00:00:00Z",
+            "1904-02-29T12:00:00Z",
+        ),
+        (
+            "Feb 29 12:00:00",
+            "2100-02-28T00:00:00Z",
+            "2096-02-29T12:00:00Z",
+        ),
+        (
+            "Feb 29 12:00:00",
+            "2100-03-01T00:00:00Z",
+            "2104-02-29T12:00:00Z",
+        ),
     ];
     for (text, now, want) in rows {
         let got = parse_time(&TimeFormat::Syslog, text.as_bytes(), &read_at(now)).unwrap();
@@ -1766,6 +1787,11 @@ fn a_day_of_the_year_takes_no_year_over_the_texts_own() {
     for (now, text, want) in [
         ("2027-01-01T00:00:03Z", "365 23:59", "2026-12-31T23:59:00Z"),
         ("2025-01-02T00:00:00Z", "366 23:59", "2024-12-31T23:59:00Z"),
+        // From New Year's Day 2027 day 366 is 730 days ahead in 2028, and 731 back in 2024.
+        ("2026-12-31T00:00:00Z", "366 23:59", "2024-12-31T23:59:00Z"),
+        ("2027-01-01T00:00:00Z", "366 23:59", "2028-12-31T23:59:00Z"),
+        ("2100-06-01T00:00:00Z", "366 23:59", "2096-12-31T23:59:00Z"),
+        ("1901-06-01T00:00:00Z", "366 23:59", "1904-12-31T23:59:00Z"),
     ] {
         let d = TimeDefaults {
             now: Some(utc(now)),

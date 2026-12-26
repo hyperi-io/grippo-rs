@@ -1226,16 +1226,20 @@ fn today(d: &TimeDefaults, zone: Option<TextZone<'_>>, now: Timestamp) -> jiff::
 }
 
 /// The year that puts `date` nearest `now`, the earlier of two equally near.
-/// A date a year lacks, February 29 in a common one, is not a candidate, so
-/// the search reaches the leap years either side.
+/// A year either side is enough unless none of the three has the date, February 29
+/// in a common one, and then the search reaches the leap years past them.
 fn nearest_year(now: jiff::civil::Date, date: impl Fn(i16) -> Option<jiff::civil::Date>) -> i16 {
     let here = now.year();
-    (here - 8..=here + 8)
-        .filter_map(|year| {
-            let days = now.until(date(year)?).ok()?.get_days();
-            Some((i64::from(days).abs(), year))
-        })
-        .min()
+    let nearest = |reach| {
+        (here - reach..=here + reach)
+            .filter_map(|year| {
+                let days = now.until(date(year)?).ok()?.get_days();
+                Some((days.abs(), year))
+            })
+            .min()
+    };
+    nearest(1)
+        .or_else(|| nearest(8))
         .map_or(here, |(_, year)| year)
 }
 
