@@ -55,7 +55,8 @@ fn escape_line_breaks<'py>(
 /// `new` as a `str`, or `text` itself where nothing in it changed, which a lone surrogate read as
 /// U+FFFD did.
 pub fn or_same<'py>(text: &Bound<'py, PyString>, hay: &str, new: &str) -> Bound<'py, PyString> {
-    if new == hay && text.to_str().is_ok() {
+    // Text left alone is mostly `hay` itself.
+    if (std::ptr::eq(new, hay) || new == hay) && text.to_str().is_ok() {
         return text.clone();
     }
     PyString::new(text.py(), new)
