@@ -3484,6 +3484,17 @@ fn rescans(line: &str) {
     }
 }
 
+/// Units a long line repeats to make one stretch be read once for each: values walked to the end
+/// of the text and then cut short, and commands that each look back for a piped literal.
+const REREAD: [&str; 6] = [
+    r"DE89passwordpasswordpassword\u0022Set-Cookie:PWD=",
+    r"Illegal_header_value_b'password=Set-Cookie:password\u0022passwdpasswordmysqldump",
+    r"ENC[Set-Cookie:password\u0022='password=passwordpassword",
+    "password:'\x1b[0m\t1passwordpassword='x'\\u0022Cookie:Bearer",
+    r"4111\u0022Set-Cookie:password0password='x'passwordtoken=",
+    "||||ConvertTo-SecureString",
+];
+
 #[test]
 fn a_long_line_is_masked_in_linear_time() {
     // Each scan counted on its own, so a linear one can't hide a quadratic one.
@@ -3498,10 +3509,13 @@ fn a_long_line_is_masked_in_linear_time() {
             let _ = masked(line);
         },
     ];
-    let rows: Vec<(String, String, String)> = long_lines(0)
-        .into_iter()
-        .zip(long_lines(1))
-        .zip(long_lines(4))
+    let every = |k: usize| {
+        let reread = REREAD.map(|unit| unit.repeat(2_000 * k));
+        long_lines(k).into_iter().chain(reread)
+    };
+    let rows: Vec<(String, String, String)> = every(0)
+        .zip(every(1))
+        .zip(every(4))
         .map(|((empty, once), four)| (empty, once, four))
         .collect();
     // A quadratic scan still passes the time ceiling below on these lengths,
