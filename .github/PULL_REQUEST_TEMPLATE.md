@@ -23,7 +23,7 @@ Paste the whole output here. For a speed change, before and after.
 - Issue where it got a yes: #
 - Projects that do the job, out of those counted:
 - What people use today, and the ratio:
-- Lines added, without tests, as `scripts/scores.py write` counts them:
+- The job's lines without tests, as `scripts/scores.py write` counts them:
 - Published test data, with the licence:
 - Who argued against it, and what they found:
 - Who will look after it:

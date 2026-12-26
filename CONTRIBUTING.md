@@ -138,7 +138,7 @@ A test fails when one of these is stale or short a row:
 - `crates/grippo/src/sub/grok/grok/stock.rs`: `cargo run -p grippo --example grok_stock --features grok > stock.rs`, then copy it over. The generator builds against the file it replaces.
 - The table in `docs/replaces.md`, written by hand from `field::FIELDS`.
 - `crates/grippo/src/sub/core/score/marks.tsv`, from `docs/data/scores.tsv` by `python3 scripts/scores.py write`.
-- The tables in `crates/grippo/src/sub/core/fp/`, by the ignored count tests with `GRIPPO_FP_OUT` set to the table's name.
+- The tables in `crates/grippo/src/sub/core/fp/`, by the ignored count tests with `GRIPPO_FP_OUT` set to `field.tsv`, `parser.tsv`, `corpora.tsv` or `all`. The parser count writes `confusion.tsv` too.
 - `crates/grippo/src/sub/core/cost/x86_64.tsv`, written by the costs bench when `GRIPPO_COSTS_OUT` is set. A test fails when a field or a stock parser has no row in it.
 
 ### Invariants
@@ -178,7 +178,7 @@ make test                             # the suite, under nextest
 cargo build --target wasm32-wasip2    # the no-runtime-dependency gate
 ```
 
-CI decides. Read the result of each CI job, never a local summary. A push that touches `docs/` or `*.md` alone starts no run. A pull request from a branch of this repository always starts one, and a pull request from a fork skips CI until a maintainer runs it.
+CI decides. Read the result of each CI job, never a local summary. A push that touches `docs/` or `*.md` alone starts no CI run. A pull request into `main` or `beta` from a branch of this repository always starts one. A pull request from a fork skips CI until a maintainer runs it.
 
 The `dialect-oracle` workflow holds each regex dialect and replacement syntax to its engine run live. It runs on every push to `main` and `beta`, on a pull request that touches a dialect reader, `scripts/dialect_oracle.py`, `scripts/python_tables.py` or `tests/fixtures/dialect/`, and every night. It fails when an engine no longer gives the committed answers, and it checks the Python character tables against CPython.
 
