@@ -3775,11 +3775,13 @@ impl<'a> Values<'a> {
         }
     }
 
-    /// The end of the value after an equals sign at `from`, where it ends
-    /// before `bound`.
-    fn equals_before(&mut self, from: usize, bound: usize, enclosed: Enclosed) -> Option<Read> {
-        self.bound = self.text.floor_char_boundary(bound);
-        let read = self.equals(from, Header::Plain, enclosed);
+    /// The value after a separator at the start of `to`, where it ends before the end of it.
+    fn read_before(&mut self, to: Range<usize>, by: Separator, enclosed: Enclosed) -> Option<Read> {
+        self.bound = self.text.floor_char_boundary(to.end);
+        let read = match by {
+            Separator::Colon => self.colon(to.start, Header::Plain, enclosed),
+            Separator::Equals => self.equals(to.start, Header::Plain, enclosed),
+        };
         let bound = std::mem::replace(&mut self.bound, self.text.len());
         (bound == self.text.len() || read.end.is_none_or(|end| end < bound)).then_some(read)
     }
@@ -4945,12 +4947,19 @@ fn has_role(text: &str, head: &Head, role: Role) -> bool {
     super::is_role_word(key) && super::role_of(key) == role
 }
 
-/// Whether `gap`, between a name's value and the next key, holds only blanks
-/// and at most one `;`, `,` or `&`.
-fn pairs_across(gap: &str) -> bool {
-    let gap = gap.trim_start_matches(is_blank);
-    let gap = gap.strip_prefix([';', ',', '&']).unwrap_or(gap);
-    gap.trim_start_matches(is_blank).is_empty()
+/// Whether the keys at `heads` are each set apart by an `=` or in quotes.
+fn marked(text: &str, heads: [&Head; 2], separator: Separator) -> bool {
+    separator == Separator::Equals || heads.iter().all(|key| key_open(text, key) < key.start)
+}
+
+/// Whether `gap`, between a name's value and the next key, holds only white space and at most one
+/// `;`, `,` or `&`. Keys not [`marked`] need a line break in it, which a JSON string's escape reads
+/// as two blanks.
+fn pairs_across(gap: &str, marked: bool) -> bool {
+    let rest = gap.trim_start_matches(is_space);
+    let rest = rest.strip_prefix([';', ',', '&']).unwrap_or(rest);
+    (marked || gap.contains('\n') || gap.starts_with("  "))
+        && rest.trim_start_matches(is_space).is_empty()
 }
 
 /// A value as read, without the `\"` or the one pair of quotes around it.
@@ -5043,16 +5052,20 @@ fn paired<'t>(
     separator: Separator,
     values: &mut Values<'_>,
 ) -> Option<Cow<'t, str>> {
-    let name = before.filter(|name| {
-        separator == Separator::Equals
-            && has_role(text, head, Role::Value)
-            && has_role(text, name, Role::Name)
-    })?;
+    let name = before
+        .filter(|name| has_role(text, head, Role::Value) && has_role(text, name, Role::Name))?;
+    let marked = marked(text, [&name, head], separator);
+    // An unmarked `value:` with a line under it holds a map of its own.
+    let after = &text[head.key_end..head.end];
+    if !marked && (after.contains('\n') || after.ends_with("   ")) {
+        return None;
+    }
     let enclosed = values.open.at(text.as_bytes(), key_open(text, &name));
+    let gap = |end| text.get(end..key_open(text, head));
     let end = values
-        .equals_before(name.end, head.end, enclosed)?
+        .read_before(name.end..head.end, separator, enclosed)?
         .end
-        .filter(|&end| end <= head.start && pairs_across(&text[end..head.start]))?;
+        .filter(|&end| gap(end).is_some_and(|gap| pairs_across(gap, marked)))?;
     Some(without_quotes(&text[name.end..end]))
 }
 
@@ -5066,17 +5079,18 @@ fn paired_after<'t>(
     values: &mut Values<'_>,
 ) -> Option<(Span, Cow<'t, str>)> {
     let value = before.filter(|value| {
-        separator == Separator::Equals
-            && has_role(text, head, Role::Name)
+        has_role(text, head, Role::Name)
             && has_role(text, value, Role::Value)
+            && marked(text, [value, head], separator)
     })?;
     let enclosed = values.open.at(text.as_bytes(), key_open(text, &value));
-    let read = values.equals_before(value.end, head.end, enclosed)?;
+    let read = values.read_before(value.end..head.end, separator, enclosed)?;
+    let gap = |end| text.get(end..key_open(text, head));
     let end = read
         .end
-        .filter(|&end| end <= head.start && pairs_across(&text[end..head.start]))?;
+        .filter(|&end| gap(end).is_some_and(|gap| pairs_across(gap, true)))?;
     let name_end = values
-        .equals_before(head.end, head.end + QUOTED_KEY_MAX, enclosed)?
+        .read_before(head.end..head.end + QUOTED_KEY_MAX, separator, enclosed)?
         .end?;
     let span = Span {
         start: value.end,

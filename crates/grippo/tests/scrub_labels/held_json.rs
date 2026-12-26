@@ -232,16 +232,16 @@ fn a_masked_string_keeps_every_other_byte() {
 #[test]
 fn anything_else_stays_text() {
     let s = bundled();
-    let pair = json!([{"name": "DB_PASSWORD", "value": "hunter2"}]);
+    let pair = json!([{"ParameterKey": "DB_PASSWORD", "ParameterValue": "hunter2"}]);
     assert_eq!(scrubbed(&s, &held(&pair, 3)), held(&pair, 3));
     for text in [
-        r#"{"name":"DB_PASSWORD","value":"keep"} "#
+        r#"{"ParameterKey":"DB_PASSWORD","ParameterValue":"keep"} "#
             .trim_end()
             .trim_end_matches('}'),
-        r#"[{"name":"DB_PASSWORD","value":"keep"}] ok"#,
-        r#"{"name":"DB_PASSWORD","value":"keep",}"#,
-        r#"{"name":"DB_PASSWORD","value":"keep","n":"\ud800"}"#,
-        "\u{feff}[{\"name\":\"DB_PASSWORD\",\"value\":\"keep\"}]",
+        r#"[{"ParameterKey":"DB_PASSWORD","ParameterValue":"keep"}] ok"#,
+        r#"{"ParameterKey":"DB_PASSWORD","ParameterValue":"keep",}"#,
+        r#"{"ParameterKey":"DB_PASSWORD","ParameterValue":"keep","n":"\ud800"}"#,
+        "\u{feff}[{\"ParameterKey\":\"DB_PASSWORD\",\"ParameterValue\":\"keep\"}]",
     ] {
         let record = json!({ "msg": text });
         assert_eq!(scrubbed(&s, &record), record);

@@ -598,7 +598,7 @@ A key ending in `name`, `key`, `field` or `header` names a pair's value. A key e
 - A list item `[name, value]` reads its value under the name too, so `[["api_hash", h]]` masks.
 - With no name, a kind member such as `type` or `kind` naming a credential names every value, so `{"type": "password", "value": ...}` masks.
 
-These are read in structured input only, so `[{"Name":"DB_PASSWORD","Value":"x"}]` masks as a JSON field and passes through `scrub_text`.
+In text, only `name`, `key`, `field` or `header` with `value` or `val` straight before or after it is read, as in `{"name":"DB_PASSWORD","value":"x"}`. With no quotes and a colon it's read only with the name on the line before, as YAML writes `- name: DB_PASSWORD` over `value: x`. A map on the lines under `value:` isn't read.
 
 In a list, an item reads the item after it under its name as `scrub_argument_with` reads a flag, so `["mysql", "--db", "password", s]` masks `s`. A bare word names the next item only in a list holding a flag such as `--db` or a switch with its value such as `--token=abc`, so a list of field names such as `["password", "username", "email"]` names none. A list of two is a name and its value where it's an item of a list, the record itself or the whole of a string, and `{"list": ["password", s]}` leaves `s`.
 
@@ -840,7 +840,7 @@ Headers and schemes:
 ## Pairs and quotes in free text
 
 - On a cmdlet that also takes `-PassThru`, a bare `-Pass Foo` masks `Foo` as a password. It over-masks and never leaks, by design.
-- A `name=` naming a credential masks the `value=` right after it. PowerShell module logging writes `ParameterBinding(Connect-Thing): name="AdminPassword"; value="x"` and a config file writes `<add key="DbPassword" value="x"/>`. The keys are `name`, `key`, `field` or `header`, then `value` or `val`, with blanks and at most one `;`, `,` or `&` between them.
+- A `name=` or `"name":` naming a credential masks the `value` right after it. PowerShell module logging writes `ParameterBinding(Connect-Thing): name="AdminPassword"; value="x"` and a config file writes `<add key="DbPassword" value="x"/>`. The keys are `name`, `key`, `field` or `header`, then `value` or `val`, with white space and at most one `;`, `,` or `&` between them.
 - A value in a `"` or `'` string, a flag's or a pair's, ends at that string's close, with or without a space before the next `,` or `}`. In a `\"` string a `\\\"` leaves a flag's or a wrapper's end unclear, so it masks to that string's close.
 - A letter, digit, `$`, `_` or `@` straight after the quote that ends a value, as in `'--password 'x''`, `password="a"x` and `Authorization: b"x"`, leaves its end unclear. The value masks to the end of its line or of the string around it, unless the next pair starts there, as in `password="x"user="bob"`. A cookie's value has no such exception, as it holds pairs of its own.
 - Where the end is unclear and the line ends in another credential's name, as in `password="a"x token=[`, the mask goes on to the first blank line. A value with a clear end takes no line after it.
