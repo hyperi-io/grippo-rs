@@ -109,6 +109,7 @@ A name matches in the letters it's written in, and so does an `only_fields` key 
 | --- | --- |
 | `%70assword=hunter2`, `pa\x73sword=hunter2` | a name spelled with `%XX` or escapes |
 | `api\_key=hunter2`, `password\\=hunter2` | a backslash in or after the name |
+| `infoESC[31mcard 4111111111111111` | a colour code draws nothing, so the card word reads as `infocard` |
 | `name="sec\tret"; value="hunter2"` | a tab written in a quoted name |
 | a Cyrillic, accented or full-width letter in a name | a different letter |
 | U+2011 or U+FF3F between a name's words | only `-` and `_` join |
@@ -184,7 +185,8 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 | `["password", "username"]` | `username` |
 | `msg="password: " a="b" c` | all after `password: ` |
 | `"pass=word"=hunter2` | `hunter2` |
-| a private key with no END line, each line after `app: ` | every line of it, a last one cut short too |
+| a private key with no END line, each line after `app: ` | every line of it, a last one cut short too where it ends in `=`, or has 12 characters or more and the text ends there, a line end after it included |
+| `k=hunter2 ` under a rule of your own with no group, as `k=\w+\s` | `k=hunter2`, the white space after it left |
 | `sqlcmd -U sa -z hunter2` | `hunter2` |
 | `myCCs 4111111111111111` | the card |
 | `<property name="password">hunter2</property>`, or the name in `key`, `field` or `header` | `hunter2`, as under `<password>` |

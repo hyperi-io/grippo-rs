@@ -795,7 +795,7 @@ The log doesn't say which shell ran a command, so no shell's quoting is followed
 - A credential pair's value that is exactly a boolean literal holds one bit and stays. The literals are `true`, `false`, `yes`, `no`, `on`, `off`, `0` and `1`, in any case, quoted or bare, so `TrustServerCertificate=no` and `password=yes` are left. A structured field under a credential name is still masked.
 - Free text masks every `PWD=` value, sudo's working directory in `TTY=pts/0 ; PWD=/app ; USER=root` included.
 - A terminal code cut short, such as `ESC[31` without its `m`, takes the next letter as its end, so a secret straight after one may stay, as in `ESC[31password=hunter2`.
-- A private key cut before its END line masks with a log line's own start before each line, unless that start is over 80 characters or holds a backslash, as `[C:\app] ` does. A last line under 52 characters masks where it ends in `=` or the text ends.
+- A private key cut before its END line masks with a log line's own start before each line, unless that start is over 80 characters or holds a backslash, as `[C:\app] ` does. After such a start, a last line under 64 characters masks where it ends in `=` or the text ends there, a line end after it included. One under 12 can stay without a `=`.
 
 ## Text, names and repeat scrubs
 
@@ -855,7 +855,7 @@ Headers and schemes:
 Escapes and characters:
 
 - In JSON, free text reads a letter or digit written `\u00XX` as itself, so `p\u0061ssword` is `password`. JSON in a JSON string reads the same, and no deeper. `pa\x73sword` and `%70assword` are no credential names. `%5B` and `%5D` read as brackets.
-- A colour or erase code, such as `ESC[31m` or `ESC[K`, raw or as `\u001b`, draws nothing, so the name, value or key it splits reads whole. One inside a value goes with the mask and one beside it stays: `password=ESC[31mhunter2ESC[0m` becomes `password=ESC[31m[MASK]ESC[0m`. Other codes read as blanks.
+- A colour or erase code, such as `ESC[31m` or `ESC[K`, raw or as `\u001b`, draws nothing, so the name, value or key it splits reads whole, and a letter straight before one joins a card word after it, as `infoESC[31mcard` does. One inside a value goes with the mask and one beside it stays: `password=ESC[31mhunter2ESC[0m` becomes `password=ESC[31m[MASK]ESC[0m`. Other codes read as blanks.
 - A JSON line's `\n`, `\r` and `\t` read as blanks too.
 - A keyword is searched for in the 30 characters before a value. A token another layer wrote counts as one, whatever its rule id, so `creditcard: seen, 4111111111111111` keeps its anchor once `seen` is masked.
 - A field's key counts as a word before its value, split at `_`, `-` and case. `{"pan": "4111111111111111"}` and `{"ccNum": ...}` are anchored.

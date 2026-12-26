@@ -849,8 +849,9 @@ impl Rule {
     }
 
     /// The secret within the match at `matched` in `text`: the configured
-    /// group, else the first non-empty group, else the whole match, read from
-    /// the search that found it so `$` and `\b` see the text around it. A
+    /// group, else the first non-empty group, else the whole match without the
+    /// white space that ends it, read from the search that found it so `$` and
+    /// `\b` see the text around it. A
     /// configured group that is empty or took no part gives the whole match,
     /// flagged `true`, so the match is masked rather than kept. `None` when the
     /// configured group doesn't exist.
@@ -867,7 +868,9 @@ impl Rule {
             return Some((matched, false));
         };
         if caps.group_info().group_len(PatternID::ZERO) < 2 {
-            return Some((matched, false));
+            let len = text[matched.clone()].trim_ascii_end().len();
+            let end = [matched.start + len, matched.end][usize::from(len == 0)];
+            return Some((matched.start..end, false));
         }
         // Held to the match's start, the search finds the same match.
         let input = Input::new(text)

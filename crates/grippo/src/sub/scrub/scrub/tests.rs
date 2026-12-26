@@ -209,27 +209,37 @@ fn the_bundled_rules_add_grippos_own_after_gitleaks() {
         }
     }
     // A size cap cuts the last line of a key short, or the only one, wherever the text ends.
-    for start in ["", "app: ", "[app] "] {
-        for body in [
-            vec![&lines[0], &lines[1], "MIIEowIBAAKCAQ"],
-            vec![&lines[0], "q7XzMIIE9w0KCAQEA0Z3VS5JJcds3x"],
-            vec![&lines[0], r"q7\/zMIIE9w0=="],
-            vec!["MC4CAQAwBQYDK2VwBCIEIN7x9q2"],
-        ] {
-            let body = body.join(&format!("\n{start}"));
-            let (out, _) = scrub(&bundled, &format!("{start}{}\n{start}{body}", begin("")));
-            let want = format!("{start}[GRIPPO_PRIVATE_KEY_UNTERMINATED_REDACTED]");
-            assert_eq!(out, Some(want), "{start}{body}");
+    let long = lines.concat();
+    let last = (12..77).map(|len| &long[..len]).chain([r"q7\/zMIIE9w0=="]);
+    let bodies = (0..3).flat_map(|full| last.clone().map(move |last| (full, last)));
+    for (start, (full, last)) in ["", "app: ", "[app] "]
+        .iter()
+        .flat_map(|start| bodies.clone().map(move |body| (start, body)))
+    {
+        let mut body: Vec<&str> = lines[..full].iter().map(String::as_str).collect();
+        body.push(last);
+        let body = body.join(&format!("\n{start}"));
+        for end in ["", "\n", "\r\n"] {
+            let text = format!("{start}{}\n{start}{body}{end}", begin(""));
+            let want = format!("{start}[GRIPPO_PRIVATE_KEY_UNTERMINATED_REDACTED]{end}");
+            assert_eq!(scrub(&bundled, &text).0, Some(want), "{text}");
         }
     }
     let digest = format!("INFO digest: {}\nINFO next", "9f86d081884c7d65".repeat(4));
     let (out, _) = scrub(&bundled, &format!("{}\n{digest}", begin("")));
     assert!(out.unwrap().ends_with(digest.strip_prefix("INFO").unwrap()));
     let header = format!("{}\n", begin(""));
-    scrubs_in_linear_time(&bundled, |n: usize| header.repeat(n));
-    scrubs_in_linear_time(&bundled, |n: usize| {
-        format!("{header}app: {}", "app: ".repeat(n))
-    });
+    for (body, line) in [
+        ("", header.as_str()),
+        ("app: ", "app: "),
+        ("app: MC4CAQAwBQYDK2Vw", "\n"),
+        ("", "\r\n"),
+        ("", "app: q7Xz\n"),
+    ] {
+        scrubs_in_linear_time(&bundled, |n: usize| {
+            format!("{header}{body}{}x y", line.repeat(n))
+        });
+    }
     // A bare header gives up at most the next word, never the lines after it.
     let rest = "connection accepted\nINFO retry succeeded";
     let (out, _) = scrub(&bundled, &format!("{}\nINFO {rest}", begin("")));
