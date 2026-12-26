@@ -82,7 +82,7 @@ Each of these is rejected too:
 - XML that doesn't decode (`XmlError::Malformed`), a chunk after `finish` or after an error (`XmlError::Finished`), a reference to U+FFFE in an attribute and, to `record::Xml`, a form feed in the XML declaration.
 - `record::Xml::splice_text` at a place from another document, and a non-ASCII comment or instruction in a US-ASCII, ISO-8859-1 or windows-1252 document.
 - A `json_seq` text with no RS before it, a `base64` or `hex` bad byte before the cap, and `truefalse` given to `Writer`.
-- An `aws_s3` line whose quoted value could close at two places.
+- An `aws_s3` line whose quoted value could close at two places, bar a referer such as `x" "y` before a user agent written as `-` with no quotes.
 - CSV `frame` and `read_all` past 1 KiB of column names for each byte of the stream, with `ParseError::Limit`.
 - An INI file or an `ndjson` record whose field names come to more than 16 times its size and 1 MiB, with `ParseError::Limit`.
 - `HfsPlus` with a fraction, `Excel1904` with a negative count, and a Java-style pattern of 1,024 or more `[`. 100,000 of them overflowed a thread's stack.
@@ -189,7 +189,7 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 | `k=hunter2 ` under a rule of your own with no group, as `k=\w+\s` | `k=hunter2`, the white space after it left |
 | `sqlcmd -U sa -z hunter2` | `hunter2` |
 | `myCCs 4111111111111111` | the card |
-| `<property name="password">hunter2</property>`, or the name in `key`, `field` or `header` | `hunter2`, as under `<password>` |
+| `<property name="password">hunter2</property>` read as XML (`scrub_xml_with`), or the name in `key`, `field` or `header` | `hunter2`, as under `<password>`. `scrub_text` and `scrub_value` leave that text |
 | `<add key="password" value="hunter2"/>` | `hunter2` |
 | `{"@name": "password", "#text": "hunter2"}` | `hunter2` |
 | a key, or a `type` or `kind` member, holding a Chinese, Japanese, Korean or Russian card word | the card, as after the word in text |
@@ -271,6 +271,7 @@ Where 0.5.10 did otherwise, 0.5.11 gives:
 - A [chain](strmatch.md#chains) such as `([a-z]+)=([0-9]+)` or `"(.*?)"` gives `byte:chain` from `reason()`. For `[0-9]+`, `tier()` gives `Tier::Byte` and `cost()` gives `None`.
 - `grippo_strmatch_regex_fallback_total` counts matchers on the `Regex` and `Backtracking` tiers alone, so check any alert on it.
 - Grok under `Dialect::Pcre` reads `[[:]x:]]` as PCRE2 does and no longer matches `x]`.
+- Building a `StrMatcherSet` takes 1.4 to 2.2 times the instructions it did, and each line read after it takes fewer. So build a set once and keep it.
 - Field estimates were counted again, so check any `over_estimate` threshold. `PORT` rises. `INT`, `NUMBER`, `POSINT`, `NONNEGINT`, `IPV4`, `IPV6`, `IP`, `HOSTNAME`, `IPORHOST`, `HTTPDATE`, `BASE10NUM` and `URIPATH` fall.
 
 | Stock pattern | What differs |

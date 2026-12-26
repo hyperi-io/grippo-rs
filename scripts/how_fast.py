@@ -1380,7 +1380,7 @@ def table(rows: Iterable[Row]) -> list[str]:
         figures := [Figure.of(*key, found) for key, found in grouped(rows).items()]
     )
     return [
-        f"{head.replace('Against', WHAT)} Cases | Closest case |",
+        f"{head.replace('Against', WHAT)} Cases | Lowest case |",
         f"{rule} ---: | --- |",
         *(
             f"{line} {len(figure.cases)} | {figure.cases[0].name} |"
@@ -1410,8 +1410,10 @@ def engine_table(rows: Iterable[Row]) -> list[str]:
     ]
     races: dict[str, list[Row]] = {}
     for row in rows:
-        if row.counted and row.time and ".grippo." in row.pair.grippo:
-            races.setdefault(row.pair.name, []).append(row)
+        rule, ours, lines_read = row.pair.grippo.partition(".grippo.")
+        if row.counted and row.time and ours:
+            name = f"{rule} {lines_read.replace('_', ' ')}"
+            races.setdefault(name, []).append(row)
     for name, race in races.items():
         sides = [(race[0].time.grippo, race[0].instructions.grippo)]
         sides += [(row.time.alt, row.instructions.alt) for row in race]

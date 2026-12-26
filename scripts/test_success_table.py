@@ -438,7 +438,10 @@ def test_the_page_counts_what_moved_and_names_each_loss() -> None:
     )
     assert "| instr_strmatch/slow-regex |" not in text
     assert "| instr_strmatch/tie |" not in text
-    assert "1 rows have no 1.0 figure. 1 have no 1.1 figure." in text
+    assert (
+        "1 rows have no 1.0 figure: it doesn't give this release's answer "
+        "on instr_strmatch/tie. 1 have no 1.1 figure."
+    ) in text
     assert "| W1/a | 1,000 | 900 | -10.0 |" in text
     assert "| instr_strmatch/slow | reads more | 100 | 105 | +5.0 |" in text
     assert "| instr_strmatch/slow | slow-regex | 105 | 84 | +25.0 |" in text

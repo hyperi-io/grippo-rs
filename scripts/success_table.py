@@ -208,12 +208,8 @@ def git(*args: str, cwd: Path | None = None) -> str:
 
 
 def cleared(src: Path) -> None:
-    """Empty the gate's own `src`, or exit where the gate didn't make it.
-
-    A gate that has run here left its `at` beside `src`, with a link named `tier`.
-    """
-    ours = (src / OURS).is_file() or (src.parent / "at/tier").is_symlink()
-    if src.is_symlink() or (src.exists() and not ours):
+    """Empty the gate's own `src`, or exit where the gate didn't make it."""
+    if src.is_symlink() or (src.exists() and not (src / OURS).is_file()):
         sys.exit(f"{src} isn't the gate's to clear: name the run under another parent")
     if src.exists():
         shutil.rmtree(src)
@@ -776,6 +772,16 @@ def page(
     resized = sum(r.resized for r in rows)
     other_n = f" {resized:,} ran another count of iterations, so they show no change."
     left_out = f": it can't run {', '.join(sorted(unrun))}" if unrun else ""
+    apart = [
+        r.row
+        for r in rows
+        if r.was.warm is None
+        and r.now.warm is not None
+        and source_of(r.row) not in unrun
+    ]
+    if apart:
+        left_out += f"{', and' if unrun else ':'} it doesn't give this release's answer"
+        left_out += f" on {', '.join(apart)}"
 
     counts = [f"{old} [instructions]", f"{new} [instructions]", "Change [%]"]
     whole = folded(

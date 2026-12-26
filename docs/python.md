@@ -20,53 +20,72 @@ Each row times one call on real records, most of them from [these logs](performa
 <details>
 <summary>Nanoseconds a record, grippo against the standard library, one row a case</summary>
 
-| Job | Case | grippo ns | stdlib ns | grippo takes | Across the passes |
-| --- | --- | ---: | ---: | --- | --- |
-| Grok patterns | access log | 1,008 | 1,662 | 1.6x less time | 1.5x to 2.0x |
-| | syslog line | 702 | 1,358 | 1.9x less time | 1.9x to 2.0x |
-| Regex | literal, access | 73 | 98 | 1.3x less time | 1.3x to 1.6x |
-| | literal list, access | 135 | 308 | 2.3x less time | 2.2x to 3.4x |
-| | IPv4 address, access | 120 | 935 | 7.8x less time | 3.8x to 7.9x |
-| | anchored shape, access | 134 | 184 | 1.4x less time | 1.4x |
-| | case-insensitive, access | 98 | 1,067 | 10.9x less time | 9.2x to 11.0x |
-| | literal list, syslog | 84 | 423 | 5.0x less time | 4.8x to 6.5x |
-| | process and pid, syslog | 131 | 7,650 | 58.6x less time | 57.4x to 59.9x |
-| | key=value, syslog | 112 | 1,231 | 11.1x less time | 10.9x to 12.2x |
-| | process and pid, syslog, at a word start | 129 | 3,212 | 24.9x less time | 24.7x to 25.9x |
-| Regex findall | IPv4 address, access | 260 | 2,845 | 10.9x less time | 10.7x to 15.1x |
-| Regex sub | IPv4 address, access | 324 | 2,883 | 8.9x less time | 8.8x to 9.7x |
-| Regex findall | key=value, syslog | 150 | 1,289 | 8.6x less time | 8.5x to 9.4x |
-| Regex sub | key=value, syslog | 212 | 1,356 | 6.4x less time | 3.2x to 6.5x |
-| Word lists | syslog lines, boundary off | 171 | 1,865 | 10.9x less time | 10.2x to 11.1x |
-| | syslog lines, boundary on | 396 | 2,411 | 6.1x less time | 2.9x to 6.1x |
-| | book chapters, boundary off | 3,010 | 28,569 | 9.5x less time | 7.8x to 9.6x |
-| | book chapters, boundary on | 15,344 | 137,095 | 8.9x less time | 7.8x to 10.8x |
-| Timestamps | web server log time | 100 | 4,809 | 48.2x less time | 47.4x to 53.5x |
-| | syslog time | 179 | 3,617 | 20.2x less time | 19.9x to 21.6x |
-| | web server log time, cut up | 98 | 347 | 3.5x less time | 3.5x to 4.6x |
-| | syslog time, cut up | 180 | 306 | 1.7x less time | 1.6x to 1.7x |
-| | ISO 8601 time | 102 | 50 | 2.0x more time | 0.3x to 0.5x |
-| | ISO 8601 time, a batch | 80 | 74 | 1.1x more time | 0.8x to 0.9x |
-| | ISO 8601 time, strptime | 103 | 4,236 | 41.1x less time | 39.6x to 42.8x |
-| CSV logs | CSV lines | 547 | 724 | 1.3x less time | 1.3x to 2.3x |
-| Stream splitting | split a stream, bytes.split | 76 | 76 | about the same | 1.0x |
-| | split a stream, readlines | 76 | 37 | 2.0x more time | 0.5x |
-| | split a stream to a list, readlines | 58 | 37 | 1.6x more time | 0.6x to 0.7x |
-| Batches | access log | 1,146 | 1,693 | 1.5x less time | 1.5x to 1.7x |
-| | CSV lines | 565 | 446 | 1.3x more time | 0.5x to 0.8x |
-| JSON field reads | read 4 fields, beats records | 1,579 | 3,645 | 2.3x less time | 2.3x to 3.1x |
-| | read 4 fields, endpoint records | 2,165 | 6,145 | 2.8x less time | 2.8x to 2.9x |
-| CEL filters | beats records | 490 | 3,682 | 7.5x less time | 7.0x to 8.9x |
-| | endpoint records | 435 | 6,109 | 14.0x less time | 9.0x to 16.1x |
-| CEL over a parsed record | beats records | 249 | 214 | 1.2x more time | 0.8x to 0.9x |
+| Job | Case | Lines matched | grippo ns | stdlib ns | grippo takes | Across the passes |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| Grok patterns | access log | 18,746 | 1,465 | 10,115 | 6.9x less time | 6.5x to 7.3x |
+| | syslog line | 18,984 | 821 | 1,320 | 1.6x less time | 1.6x |
+| Regex | rfc3339, syslog | 1,302 of 18,984 | 338 | 4,355 | 12.9x less time | 12.8x to 13.4x |
+| | time, syslog | 18,984 | 282 | 245 | 1.1x more time | 0.8x to 0.9x |
+| | date-1, syslog | 57 of 18,984 | 293 | 2,143 | 7.2x less time | 7.2x to 7.4x |
+| | date-2, syslog | 3 of 18,984 | 141 | 1,555 | 11.0x less time | 10.9x to 11.2x |
+| | date-3, syslog | 8,702 of 18,984 | 252 | 1,440 | 5.7x less time | 5.7x to 5.8x |
+| | duration, syslog | 46 of 18,984 | 289 | 3,747 | 13.0x less time | 12.9x to 13.2x |
+| | ipv4-address, syslog | 8,827 of 18,984 | 540 | 2,414 | 4.5x less time | 4.4x to 4.6x |
+| | ipv6-address, syslog | 113 of 18,984 | 323 | 71,820 | 222x less time | 196x to 239x |
+| | mac-address, syslog | 1 of 18,984 | 301 | 1,822 | 6.0x less time | 6.0x to 6.1x |
+| | url, syslog | 145 of 18,984 | 307 | 4,681 | 15.2x less time | 15.0x to 15.6x |
+| | path, syslog | 1,925 of 18,984 | 171 | 4,865 | 28.4x less time | 27.9x to 28.7x |
+| | uuid, syslog | 63 of 18,984 | 205 | 920 | 4.5x less time | 4.3x to 4.5x |
+| | logfmt-general, syslog | 7,247 of 18,984 | 222 | 3,606 | 16.2x less time | 16.0x to 16.4x |
+| | logfmt-string, syslog | 1,312 of 18,984 | 158 | 4,030 | 25.5x less time | 25.2x to 25.7x |
+| | time, access | 22,723 | 371 | 502 | 1.4x less time | 1.3x to 1.4x |
+| | date-1, access | 21 of 22,723 | 403 | 3,520 | 8.6x less time | 8.6x to 9.3x |
+| | date-2, access | 22,723 | 338 | 457 | 1.4x less time | 1.3x to 1.4x |
+| | duration, access | 7 of 22,723 | 402 | 7,233 | 17.9x less time | 17.7x to 18.1x |
+| | ipv4-address, access | 18,746 of 22,723 | 547 | 880 | 1.6x less time | 1.6x |
+| | url, access | 10,152 of 22,723 | 795 | 5,662 | 7.1x less time | 7.0x to 7.2x |
+| | path, access | 20,703 of 22,723 | 581 | 2,824 | 4.9x less time | 4.8x to 5.0x |
+| | uuid, access | 20 of 22,723 | 175 | 1,622 | 9.3x less time | 9.1x to 9.6x |
+| | logfmt-general, access | 3,556 of 22,723 | 203 | 6,401 | 31.3x less time | 29.5x to 35.0x |
+| Regex findall | IPv4 address, access | 18,746 of 22,723 | 325 | 3,871 | 11.9x less time | 11.6x to 12.0x |
+| Regex sub | IPv4 address, access | 18,746 of 22,723 | 355 | 3,972 | 11.2x less time | 11.1x to 11.2x |
+| Regex findall | key=value, syslog | 1,431 of 18,984 | 174 | 1,208 | 7.0x less time | 6.9x to 7.0x |
+| Regex sub | key=value, syslog | 1,431 of 18,984 | 195 | 1,259 | 6.5x less time | 6.4x to 6.6x |
+| Word lists | bad, syslog, whole words | 3,631 of 18,984 | 327 | 2,874 | 8.8x less time | 8.6x to 9.0x |
+| | bad, syslog, anywhere | 7,615 of 18,984 | 154 | 2,550 | 16.6x less time | 16.2x to 16.8x |
+| | good, syslog, whole words | 568 of 18,984 | 310 | 2,764 | 8.9x less time | 8.7x to 9.0x |
+| | good, syslog, anywhere | 9,335 of 18,984 | 185 | 2,416 | 13.0x less time | 12.9x to 13.1x |
+| | info, syslog, whole words | 1,389 of 18,984 | 316 | 1,890 | 6.0x less time | 5.9x to 6.0x |
+| | info, syslog, anywhere | 1,734 of 18,984 | 106 | 1,094 | 10.1x less time | 6.9x to 10.4x |
+| | warning, syslog, whole words | 58 of 18,984 | 308 | 1,816 | 5.9x less time | 5.8x to 6.0x |
+| | warning, syslog, anywhere | 210 of 18,984 | 94 | 883 | 9.4x less time | 9.2x to 9.6x |
+| Timestamps | web server log time | 22,723 | 117 | 5,621 | 47.8x less time | 46.5x to 49.4x |
+| | syslog time | 18,984 | 234 | 4,217 | 18.0x less time | 17.9x to 18.3x |
+| | web server log time, cut up | 22,723 | 117 | 438 | 3.7x less time | 3.7x to 3.8x |
+| | syslog time, cut up | 18,984 | 234 | 353 | 1.5x less time | 1.5x |
+| | ISO 8601 time | 2,737 | 114 | 60 | 1.9x more time | 0.5x to 0.6x |
+| | ISO 8601 time, a batch | 2,737 | 83 | 92 | 1.1x less time | 1.1x |
+| | ISO 8601 time, strptime | 2,737 | 114 | 5,011 | 43.9x less time | 42.8x to 44.4x |
+| CSV logs | CSV lines | 5,004 | 620 | 908 | 1.5x less time | 1.4x to 1.5x |
+| Stream splitting | split a stream, bytes.split | 37,850 | 79 | 96 | 1.2x less time | 1.2x to 1.3x |
+| | split a stream, readlines | 37,850 | 81 | 50 | 1.7x more time | 0.6x to 0.7x |
+| | split a stream to a list, readlines | 37,850 | 62 | 52 | 1.2x more time | 0.8x to 0.9x |
+| Batches | access log | 18,746 | 1,512 | 10,530 | 7.0x less time | 6.9x to 7.1x |
+| | CSV lines | 5,004 | 657 | 564 | 1.2x more time | 0.8x to 0.9x |
+| JSON field reads | read 4 fields, network sensor events | 3,582 | 716 | 3,505 | 4.9x less time | 4.8x to 5.0x |
+| CEL filters | network sensor events | 64 of 3,582 | 250 | 3,449 | 13.9x less time | 13.7x to 16.0x |
+| CEL over a parsed record | network sensor events | 64 of 3,582 | 156 | 104 | 1.5x more time | 0.7x |
+| JSON field reads | read 4 fields, honeypot sessions | 2,737 | 1,959 | 25,507 | 13.0x less time | 12.7x to 13.5x |
+| CEL filters | honeypot sessions | 3 of 2,737 | 314 | 25,191 | 80.4x less time | 77.9x to 81.7x |
+| CEL over a parsed record | honeypot sessions | 3 of 2,737 | 180 | 129 | 1.4x more time | 0.7x to 0.8x |
 
 </details>
 
 The CSV rows time 5,004 records, which are 556 one-line records read nine times. The corpus holds four more with a line break in a quoted field, and those are left out.
 
-The losses are the ISO 8601 rows against `fromisoformat`, the `readlines` rows, a batch of CSV lines and [a CEL filter on a dict](#a-cel-filter-on-a-dict). [Where alternatives win](performance.md#where-alternatives-win) says where the time goes.
+The losses are one ISO 8601 time against `fromisoformat`, a clock time near the start of a syslog line (`time, syslog`), the `readlines` rows, a batch of CSV lines and [a CEL filter on a dict](#a-cel-filter-on-a-dict). [Where alternatives win](performance.md#where-alternatives-win) says where the time goes.
 
-The ISO 8601 rows stay losses because of what a call returns. `time.parse` gives a `Stamp` that holds the instant, the offset the text named, the offset in force, where the zone came from and how a daylight saving gap or fold resolved. `datetime.fromisoformat` gives a `datetime` that holds the instant. Reading the text is the smaller part of the call. The call into Rust and building the `Stamp` cost about as much as `fromisoformat` takes in all. A batch pays for the call once and still builds one `Stamp` a text, which leaves it about 6 ns a text behind.
+One ISO 8601 time stays a loss because of what a call returns. `time.parse` gives a `Stamp` that holds the instant, the offset the text named, the offset in force, where the zone came from and how a daylight saving gap or fold resolved. `datetime.fromisoformat` gives a `datetime` that holds the instant. Reading the text is the smaller part of the call. The call into Rust and building the `Stamp` cost about as much as `fromisoformat` takes in all. A batch pays for the call once and still builds one `Stamp` a text, which puts it 9 ns a text ahead.
 
 ### A CEL filter on a dict
 
