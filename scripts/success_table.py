@@ -708,7 +708,10 @@ def drift(before: dict[str, Reading], after: dict[str, Reading]) -> str:
 def folded(title: str, head: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
     """Return a Markdown table folded under `title`, its `[...]` columns to the right."""
     rule = ["---:" if name.endswith("]") else "---" for name in head]
-    lines = "\n".join(f"| {' | '.join(line)} |" for line in (head, rule, *rows))
+    lines = "\n".join(
+        "|" + "".join(f" {cell} |" if cell else " |" for cell in line)
+        for line in (head, rule, *rows)
+    )
     return f"<details>\n<summary>{title}</summary>\n\n{lines}\n\n</details>"
 
 

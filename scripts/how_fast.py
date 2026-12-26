@@ -1367,7 +1367,7 @@ def table_lines(figures: Iterable[Figure]) -> list[str]:
             (top.instructions, figure.instructions),
         ):
             cells += [ratio_x(best), ratio_x(statistics.median(every)), range_x(every)]
-        lines.append(f"| {' | '.join(cells)} |")
+        lines.append("|" + "".join(f" {cell} |" if cell else " |" for cell in cells))
     return lines
 
 
