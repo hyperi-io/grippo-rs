@@ -2772,11 +2772,6 @@ fn is_auth_scheme(word: &str) -> bool {
 ///
 /// It finds each separator and reads the key back from it, the same key
 /// [`separator_end`] reads forward to that separator.
-#[inline(always)]
-#[allow(
-    clippy::inline_always,
-    reason = "a call a key cost 3% of the instructions on TOML text"
-)]
 fn next_head(text: &str, from: usize, separator: Separator) -> Option<Head> {
     let bytes = text.as_bytes();
     let byte = match separator {
@@ -3347,22 +3342,6 @@ enum AfterWord {
     Apostrophe,
 }
 
-/// Whether the line at `from`, ending at `line_end`, holds a key and its separator. A `:` may
-/// stand on the line after its key.
-fn holds_pair(text: &str, from: usize, line_end: usize) -> bool {
-    let next = scan_until(text, line_end, |c| !is_colon_gap(c));
-    let colon = separator_len(text.as_bytes(), next, Separator::Colon);
-    let line = &text[..colon.map_or(line_end, |len| next + len)];
-    [Separator::Colon, Separator::Equals]
-        .into_iter()
-        .any(|separator| next_head(line, from, separator).is_some())
-}
-
-/// Whether `line` opens an entry of a YAML list.
-const fn is_entry(line: &[u8]) -> bool {
-    matches!(line, [b'-'] | [b'-', b' ' | b'\t' | b'\r' | b'\n', ..])
-}
-
 /// Where a value ends at the first `"` in `range` that closes the string
 /// `quote` names or the one it sits in: at that quote, or at the `\` of a
 /// `\"` closing a `\"` string. `None` outside any string.
@@ -3861,18 +3840,15 @@ impl<'a> Values<'a> {
     /// pretty-printed list does. A value that doesn't close runs to the close
     /// of the string holding it, else to the end of its line. Outside a string,
     /// a value whose first line ends in `,`, `[` or `{` is read with no limit,
-    /// and one that doesn't close runs to the end of the text. A value whose
-    /// first line is its bracket alone has no limit after a stray quote either.
-    /// `None` when no `[` or `{` opens the value.
+    /// and one that doesn't close runs to the end of the text. `None` when no
+    /// `[` or `{` opens the value.
     fn container(&mut self, from: usize, enclosed: Enclosed) -> Option<usize> {
         let bytes = self.text.as_bytes();
         if !matches!(bytes.get(from), Some(b'[' | b'{')) {
             return None;
         }
-        let line = self.line(from);
-        // A string stops at a line break, so a quote before a bracket ending its line opened none.
-        let quoted = enclosed.quoted() && !self.text[from + 1..line].trim_ascii_start().is_empty();
-        let spread = !quoted && matches!(self.line_last, b',' | b'[' | b'{');
+        self.line(from);
+        let spread = !enclosed.quoted() && matches!(self.line_last, b',' | b'[' | b'{');
         let limit = if spread {
             bytes.len()
         } else {
@@ -3887,7 +3863,7 @@ impl<'a> Values<'a> {
             let b = bytes[at];
             let before = run;
             run = if b == b'\\' { run + 1 } else { 0 };
-            if quoted {
+            if enclosed.quoted() {
                 match b {
                     b'\n' | b'\r' => break,
                     b'"' if before.is_multiple_of(2) => break,
@@ -3924,7 +3900,7 @@ impl<'a> Values<'a> {
             }
             at += 1;
         }
-        if spread && !enclosed.quoted() {
+        if spread {
             return Some(self.text_end());
         }
         Some(self.close(from).unwrap_or_else(|| self.line(from)))
@@ -4119,14 +4095,6 @@ impl<'a> Values<'a> {
     /// stays around the mask.
     fn colon(&mut self, from: usize, header: Header, enclosed: Enclosed) -> Read {
         let text = self.text;
-        // A list on the lines after the key.
-        if is_entry(&text.as_bytes()[from..])
-            && let key = text[..from].trim_ascii_end().len()
-            && let Some(line) = text[key..from].find('\n')
-            && let Some(end) = self.indented_end(key, key + line, enclosed.quote, true)
-        {
-            return Read::whole(end, Cover::Mask);
-        }
         if matches!(text.as_bytes().get(from), Some(b'|' | b'>' | b'!' | b'&'))
             && let Some(read) = self.yaml(from, header, enclosed)
         {
@@ -4196,9 +4164,7 @@ impl<'a> Values<'a> {
             return None;
         }
         if block || at >= end {
-            let end = self
-                .indented_end(at, line_end, enclosed.quote, false)
-                .or_else(|| self.indented_end(at, line_end, enclosed.quote, !block))?;
+            let end = self.indented_end(at, line_end, enclosed.quote)?;
             return Some(Read::whole(end, Cover::Mask));
         }
         // A quote left open runs as it would straight after the colon, the properties with it.
@@ -4224,16 +4190,8 @@ impl<'a> Values<'a> {
     /// `line_end`, indented past its key, blank lines between them included.
     /// A sequence entry's `- ` stands before the key. The lines stop at the
     /// close of the string `quote` says the pair sits in. `None` when no line
-    /// follows indented. In a `list` an entry may stand at the key's own
-    /// indent, a comment ends nothing, and a line holding a pair ends it, as
-    /// that pair reads by its own key.
-    fn indented_end(
-        &mut self,
-        from: usize,
-        line_end: usize,
-        quote: InQuote,
-        list: bool,
-    ) -> Option<usize> {
+    /// follows indented.
+    fn indented_end(&mut self, from: usize, line_end: usize, quote: InQuote) -> Option<usize> {
         let bytes = self.text.as_bytes();
         let indent = |line: &[u8]| line.iter().take_while(|&&b| b == b' ').count();
         let line_start = memchr::memrchr(b'\n', &bytes[..from]).map_or(0, |i| i + 1);
@@ -4248,26 +4206,17 @@ impl<'a> Values<'a> {
             let next = at + 1;
             let next_end = memchr::memchr(b'\n', &bytes[next..]).map_or(bytes.len(), |i| next + i);
             self.open.ahead.read(next_end - at);
-            at = next_end;
             let line = &bytes[next..next_end];
-            let depth = indent(line);
-            let shallow = depth + usize::from(list && is_entry(&line[depth..])) <= key_indent;
-            if line.trim_ascii().is_empty() {
-                continue;
-            }
-            if list && holds_pair(self.text, next, next_end) {
-                break;
-            }
-            if shallow {
-                if list && line[depth..].starts_with(b"#") {
-                    continue;
+            if !line.trim_ascii().is_empty() {
+                if indent(line) <= key_indent {
+                    break;
                 }
-                break;
+                if let Some(close) = close_in(bytes, next..next_end, quote) {
+                    return Some(close);
+                }
+                end = Some(next_end - usize::from(line.ends_with(b"\r")));
             }
-            if let Some(close) = close_in(bytes, next..next_end, quote) {
-                return Some(close);
-            }
-            end = Some(next_end - usize::from(line.ends_with(b"\r")));
+            at = next_end;
         }
         end
     }
@@ -5279,17 +5228,6 @@ fn pair_spans(
                 && opens_pair(&text[head.end..], matcher)
         {
             continue;
-        }
-        // After `=`, the indented line under a key holds its value, unless it holds a pair.
-        let value = text.len() - text[head.end..].trim_ascii_start().len();
-        if separator == Separator::Equals
-            && text[head.end..].starts_with(['\r', '\n'])
-            && text[..value].ends_with([' ', '\t'])
-            && !text[head.start..].starts_with('-')
-            && value < text.len()
-            && !holds_pair(text, value, line_break(text, value, text.len()))
-        {
-            head.end = value;
         }
         let open = key_open(text, &head);
         let enclosed = values.open.at(text.as_bytes(), open);

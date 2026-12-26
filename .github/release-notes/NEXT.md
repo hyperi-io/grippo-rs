@@ -15,9 +15,6 @@ Each figure is instructions against 0.5.11, on the same input.
 
 - A credential in quotes after an auth scheme, under a key ending in an ASCII letter, digit, `-` or `_`, as in `X-Upstream: Basic "dXNlcjpwYXNz"`.
 - A bearer token between three quotes with a space inside, as in `Bearer """a b"""`.
-- `password=` at the end of a line with its value indented on the next. A line that holds a pair stays.
-- A list of plain values under `password:`, a bullet list in ordinary text too. 0.5.11 masked its first dash. A list of pairs reads pair by pair.
-- A list or map that opens at the end of a line after a stray quote, as in `user "bob password=[`.
 - Every line of a here-string given straight to `ConvertTo-SecureString`.
 
 ## Docs
