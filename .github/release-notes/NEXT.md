@@ -30,6 +30,7 @@ The How fast tables rest on public logs, each pinned to its download so you can 
 ## Fixed
 
 - A credential under an empty one, as in a header dump with a blank `X-Api-Key:` above `Authorization:`, is masked.
+- A token in double quotes after `Bearer` is masked, as Rust's `{:?}` writes it: `Bearer "x"` or `Bearer Some("x")`.
 - A private key cut off part way is masked to its last line, behind a log prefix too.
 - `kv` keeps a lone backslash in a quoted value, so `user="ACME\bob"` reads as `ACME\bob`. It read as `ACMEbob`.
 - An address after a written `\u003c`, as Go writes `<` in JSON, is masked whole and the JSON stays valid.
