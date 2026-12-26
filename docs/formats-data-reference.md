@@ -12,8 +12,6 @@ Most parsers write a number as the text it read, with an `Int` or `Float` hint. 
 
 The hint says whole or float, never the spelling. A store that must be exact keeps the bytes.
 
-A sink that reads every value pays for each number it reads, so a record that is mostly numbers costs it most.
-
 ## JSON records
 
 `ndjson` reads one JSON object in one pass and writes each field as it reaches it.
@@ -25,27 +23,25 @@ A sink that reads every value pays for each number it reads, so a record that is
 - An empty object below the root is one field of its text, such as `{}`, hinted `Json`.
 - An empty key, or one holding `.`, `[`, `]` or `"`, is quoted, `["a.b"]` ([field names](parse-reference.md#field-names)).
 
-Reading it:
-
 - A number arrives as the text the record held: `1.50`, `-0`, a 40-digit integer. It's hinted `Float` with a `.` or an exponent and `Int` otherwise, so nothing is rounded. A number past `f64` or `u64`, such as `1e400`, is kept as written. A sink that wants a typed value calls `value.number()` ([Numbers](#numbers)).
 - A string or key is borrowed from the input unless it holds an escape. A lone surrogate escape such as `\ud800` is `Malformed`.
 - A `{` followed by anything but a key or `}` isn't JSON. The parser returns `NoMatch`, so another parser can take the line.
 - A record that fails anywhere writes nothing. Of the three errors, `Limit` beats the other two:
-  - `Limit` is a record that nests past 64 containers (the root object counted, where `serde_json` takes 128) or whose names pass their budget, cut short or not.
-  - `Incomplete { len }` is a record whose root object never closes, read by its brackets and quotes, so it's rejected unread. `len` is the input's length.
-  - `Malformed { offset }` is the byte where the JSON library stopped, in a record whose root closes.
+  - `Limit` is a record that nests past 64 containers (the root object counted, where `serde_json` takes 127) or whose names pass their budget, cut short or not.
+  - `Incomplete { len }` is a record whose root object never closes, read by its brackets and quotes. `len` is the input's length.
+  - `Malformed { offset }` is the byte where reading stopped, in a record whose root closes.
 - The names a record writes are bounded: past the larger of 1 MiB and 16 times the record's size in name bytes, the record is `ParseError::Limit`. Scalars read before a `null` makes their array one field count too.
-- A record's size is the caller's bound: framing's `max_bytes`, or the transport's frame limit.
+- The caller bounds a record's size, at the transport or with a framer that rejects one over `max_bytes`. `multi_line` passes a longer line on whole.
 
-grippo's own readers read the record on every target. The JSON library that finds a fault's `offset` is sonic-rs on x86_64 and aarch64, and serde_json elsewhere.
+grippo parses the record itself on every target. The JSON library that finds a fault's `offset` is sonic-rs on x86_64 and aarch64, and serde_json elsewhere.
 
 ## JSON record options
 
 `Ndjson::new().arrays(Arrays::Json)` writes an array whole instead: one field under its key, its text as the record holds it, hinted `Json`, for a store that keeps an array in one column.
 
-- `Arrays::JsonCompact` writes it as `serde_json` writes the parsed array: no whitespace, `serde_json`'s number and escape forms and its key order, so `[1, 2.50]` is `[1,2.5]`. That parses and copies each array again.
+- `Arrays::JsonCompact` writes it as `serde_json` writes the parsed array: no whitespace, `serde_json`'s number and escape forms and its key order, so `[1, 2.50]` is `[1,2.5]`. That parses and copies each array again, and a number an `f64` can't hold, such as `1e400`, is then `Malformed`.
 - `.nulls(Nulls::Keep)` writes a `null` as the field `null`, hinted `Json`.
-- `.objects(Objects::Json)` does the same for an object below the root, so `{"h":{"a":1}}` gives `h` = `{"a":1}` and not `h.a`. `Objects::JsonCompact` rewrites it as `JsonCompact` does an array.
+- `.objects(Objects::Json)` writes an object below the root whole too, so `{"h":{"a":1}}` gives `h` = `{"a":1}` and not `h.a`. `Objects::JsonCompact` rewrites it as `JsonCompact` does an array.
 - Under either, two or more objects in an array are written each under the array's key, as scalars are.
 - So `{"a":[1,2],"n":null}` with `arrays: json` and `nulls: keep` gives `a` = `[1,2]` and `n` = `null`.
 
@@ -57,7 +53,7 @@ grippo's own readers read the record on every target. The JSON library that find
 - A value is borrowed from the input unless it was put together: a reference resolved, or text either side of a child joined.
 - Namespace prefixes and `xmlns` declarations are dropped, except a prefix that tells two attributes apart: `<a p:id="1" id="2"/>` writes `a.@p:id` and `a.@id`. A name holding `.` is quoted, so `<a.b>` writes `["a.b"]` where `<a><b>` writes `a.b`.
 - `Xml::from_config("xml:events", &config)` takes `keyed` rules: `{ path: "Event.EventData.Data", attribute: "Name" }` names each `Data` element by its `Name` value, so `<Data Name="user">bob</Data>` writes `Event.EventData.user`.
-- It isn't a validating parser. It checks UTF-8, end tags, comments, one attribute name an element, one root with only white space outside it, and every reference.
+- It isn't a validating parser. It checks UTF-8, end tags, comments, no attribute name twice in an element, one root with only white space outside it, and every reference.
 - A reference names a character as XML 1.1 allows one, so `&#x1;` in a command line reads, and `&#0;`, a surrogate, U+FFFE and U+FFFF don't. A control character as a raw byte reads too.
 - A `<!DOCTYPE>` is rejected, so no entity is ever defined.
 - A document that fails anywhere writes nothing. Nesting past 64 elements, more than 256 attributes on one, or names past the JSON parser's budget is `ParseError::Limit`.
@@ -66,7 +62,7 @@ grippo's own readers read the record on every target. The JSON library that find
 
 ## Config and binary layers
 
-These formats run once a file or a message, or they're binary. Each is behind its own feature, off by default, and is named in a chain like any parser. Which of them `Formats::stock()` builds is in [the parser tables](formats.md#the-parsers).
+These formats run once a file or a message, or they're binary. Their features are off by default. A chain names one like any parser, once [`yaml`, `toml` and `msgpack` are registered](formats.md#the-parsers).
 
 | Parser | Built with | Crate |
 | --- | --- | --- |
@@ -87,18 +83,18 @@ These formats run once a file or a message, or they're binary. Each is behind it
 
 The tree formats, YAML, TOML, MessagePack and protobuf, name fields as [`ndjson`](#json-records) does and hold its bounds: 64 containers deep, the root counted, and the name bytes a document may write. A document that fails anywhere writes nothing.
 
-- `yaml` reads YAML 1.2. A document past 1,024 aliases or 10 for each anchor, or whose aliases expand to more than 100 times the events read, is `ParseError::Limit`, as is one past noyalib's node and event counts. An integer is written in decimal and a float in its shortest form. It takes one document an input: split a stream with `multi_line` framing and `start: "---"`. A second document in one input is `Limit`, and a document that is neither a map nor null is no match. A null or empty document is `Done` with no fields.
+- `yaml` reads YAML 1.2. A document past 1,024 aliases or 10 for each anchor, or whose aliases expand to more than 100 times the events read, is `ParseError::Limit`, as is one past noyalib's node and event counts. An integer is written in decimal and a float in its shortest form. It takes one document an input: split a stream with `multi_line` framing, `start: "---"` and a `max_lines` above the longest document. A second document in one input is `Limit`, and a document that is neither a map nor null is no match. A null or empty document is `Done` with no fields.
 - `toml` writes a table's keys in key order, or in the document's when another crate in the build turns on the `toml` crate's `preserve_order`. `[[server]]` tables are one field, `server`, the tables' JSON text. Hex, octal and binary integers are written in decimal up to `i64::MAX` and as written past it, a date or time is hinted `Timestamp`, and `inf` and `nan` are text.
-- `msgpack` borrows strings and binary values. A number or boolean key is written as its text, and an extension value as its data bytes. A top-level array writes each element under its index, so Fluent Bit's `[time, {record}]` is the fields `[0]` and `[1].log`, and a list inside the array is one field a value when it holds two or more scalars and no nil, else one JSON field. In a field of JSON text, binary and extension data that isn't UTF-8 is base64. Bytes after the map or array are `Malformed`, as is the reserved marker 0xc1 anywhere a value starts.
+- `msgpack` borrows strings and binary values. A number or boolean key is written as its text, and an extension value as its data bytes. A top-level array writes each element but a nil under its index, so Fluent Bit's `[time, {record}]` is the fields `[0]` and `[1].log`, and a list inside the array is one field a value when it holds two or more scalars and no nil, else one JSON field. In a field of JSON text, binary and extension data that isn't UTF-8 is base64. Bytes after the map or array are `Malformed`, as is the reserved marker 0xc1 anywhere a value starts.
 - `auto` never picks `msgpack`. A transport that chooses a decoder before it has a chain asks `grippo::format::msgpack_looks_like(payload)` (`grippo.format.msgpack_looks_like` in Python, and `Msgpack::looks_like` calls it): a map or array marker byte (0x80 to 0x9f, 0xdc to 0xdf) on bytes that aren't UTF-8. It needs the `parse` feature and not `format-msgpack`, so it adds no `rmp` or `rmpv` to a build.
-- `protobuf` reads the descriptor set `protoc --descriptor_set_out` writes, in base64 as `descriptors` in settings, with the full name of the message as `message`. An enum writes its value's name, a map field `<field>.<key>` in key order, and bytes their raw bytes, or base64 in a field of JSON text when they aren't UTF-8. A field left at its default writes nothing, unless the schema tracks its presence. In a field of JSON text an `int64` or `uint64` is a string, as protobuf's JSON mapping writes one.
+- `protobuf` reads the descriptor set `protoc --descriptor_set_out` writes, in base64 as `descriptors` in settings, with the full name of the message as `message`. An enum writes its value's name, or its number if the schema names none, a map field `<field>.<key>` in key order, and bytes their raw bytes, or base64 in a field of JSON text when they aren't UTF-8. A field left at its default writes nothing, unless the schema tracks its presence. In a field of JSON text an `int64` or `uint64` is a string, as protobuf's JSON mapping writes one.
 
 ## HTTP messages
 
 `http` writes a request's `method`, `path` and `version`, a response's `version`, `status` and `reason`, and each header as `headers.<name>` with the name in lower case. A method may hold a `-`, as `M-SEARCH` does, and a reason keeps the bytes past ASCII the server sent.
 
-- The body is `Parsed::Body`, bounded by `Content-Length`, with its `format` from `Content-Type`: `ndjson` for JSON, `xml`, `csv`, `yaml`, `toml`, `msgpack` or `protobuf`.
-- A length past the input is `Malformed`, except on a `1xx`, `204` or `304` response, which has no body.
+- The body is `Parsed::Body`, bounded by `Content-Length` or else the input's end, with its `format` from `Content-Type`: `ndjson` for JSON, `xml`, `csv`, `yaml`, `toml`, `msgpack` or `protobuf`. An empty one is `Done`.
+- A length past the input is `Malformed`. A `1xx`, `204` or `304` response has no body, so its length is ignored and any byte after the head is `Malformed`.
 - A response to `HEAD`, or a capture cut short, reads under `incomplete_body`, which hands on what is there.
 - A chunked body writes `chunked` = `true` and the parser returns `Done`, because chunks aren't one span.
 - More than 128 headers is `Limit`.
@@ -109,6 +105,6 @@ The tree formats, YAML, TOML, MessagePack and protobuf, name fields as [`ndjson`
 OTLP is the OpenTelemetry protocol for sending logs, metrics and traces, and grippo reads its logs. `otlp_protobuf` framing is the protobuf twin of [`otlp_json`](parse.md#framing). With `format-otlp`, `Protobuf::otlp(message)` reads an OTLP logs message, a `LogRecord`, `Resource` or `InstrumentationScope`, by the schema built in. The schema is the opentelemetry-proto common, resource and logs files, compiled by protox into a set checked into the crate.
 
 - It writes OTLP/JSON's names and values, so a record reads as `ndjson` reads its JSON form, `Infinity` and `-Infinity` included.
-- `traceId`, `spanId` and `parentSpanId` are in lower-case hex, every other bytes value such as `bytesValue` is in base64, `body.stringValue` is text, and `severityNumber` is its number.
-- Every value is copied, the body too, because prost-reflect decodes into owned values.
+- `traceId` and `spanId` are in lower-case hex, every other bytes value such as `bytesValue` is in base64, `body.stringValue` is text, and `severityNumber` is its number.
+- No value is borrowed from the input, the body included, because prost-reflect decodes into owned values.
 - A zero value writes nothing unless the schema tracks presence. A set `oneof`, `optional` or message field is written at zero, so `intValue: 0` writes `0`.

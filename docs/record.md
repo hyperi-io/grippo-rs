@@ -51,7 +51,7 @@ A read that finds nothing says why:
 | `Malformed` | The record is broken there, or the bytes aren't UTF-8 |
 | `Refused` | `value` or `value_exact` at a layer's whole record |
 
-`value` follows a CEL context built from JSON: a number is an int when it fits `i64`, then a uint, then a double, and `-0` is the double `-0.0`. That is `NumberReading::Cel`, and a filter compared against CEL reads it. `value_exact` is `NumberReading::Exact`, the one for a typed-column sink: an int, then a uint, and past `u64` the text. A `&Fields` value reads under its hint there, as `number_from_hint` does. What each reading makes of each text is in [the number readings](convert.md#number-readings). A source whose values are all strings, `Line` and `Xml`, has one answer for both.
+`value` follows a CEL context built from JSON: a number is an int when it fits `i64`, then a uint, then a double, and `-0` is the double `-0.0`. That is `NumberReading::Cel`, and a filter compared against CEL reads it. `value_exact` is `NumberReading::Exact`, the one for a typed-column sink: an int, then a uint, and outside both the text. A `&Fields` value reads under its hint there, as `number_from_hint` does. What each reading makes of each text is in [the number readings](convert.md#number-readings). A source whose scalars are all strings, `Line` and `Xml`, has one answer for both.
 
 Each source is a handle over borrowed data. A reader generic over `Record` is monomorphised per source, so no read goes through dynamic dispatch.
 
@@ -83,7 +83,7 @@ A pipeline that filters a record and then stores it where the store keeps the la
 
 `Line::new(bytes)` is a line with no parse, read as `{"message": line}`. `Line::named(bytes, "raw")` names the field. Any other root is `MissingRoot`, and a path below the field is `WrongParentType`.
 
-To add a source, implement `Record` on a `Copy` handle, with `kind`, `value` and `value_exact` all. A source with no numbers returns `value` from `value_exact`. `At` is whatever finds the value again cheaply: a byte span, an index, or an enum of those. A format held inside another's field is read with [layers](record-layers.md#layers), and needs no source of its own.
+To add a source, implement `Record` on a `Copy` handle: `At`, `find`, `find_below`, `kind`, `value`, `value_exact` and `text`. A source with no numbers returns `value` from `value_exact`. `At` is whatever finds the value again cheaply: a byte span, an index, or an enum of those. A format held inside another's field is read with [layers](record-layers.md#layers), and needs no source of its own.
 
 ## Parser fields
 
@@ -118,6 +118,6 @@ To add a source, implement `Record` on a `Copy` handle, with `kind`, `value` and
 - A read stops at the value it needs, so a fault past it isn't seen, and a `<!DOCTYPE>` is `Malformed`.
 - `.with_keyed(&rules)` takes the `xml` parser's `xml::Keyed` rules. `<Data Name="User">bob</Data>` is then the member `User`. A walk and `text` show no `@Name`, though a direct lookup of `@Name` still finds it, and `Data` still reaches the element. A blank value keeps the local name. A name spelled as an attribute or an index, `@id` or `a[1]`, is reached where the element holds no such attribute or child.
 
-`At` is an `XmlAt`: an element's `<` and content offset, or an attribute value's span. It belongs to the record it came from, read with the same keyed rules.
+`At` is an `XmlAt`: an element's `<` and content offset, or the span of an attribute value, text, comment or instruction. It belongs to the record it came from, read with the same keyed rules.
 
 See [the scrub page](scrub.md) for masking values on these records.

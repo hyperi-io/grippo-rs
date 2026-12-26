@@ -1,6 +1,6 @@
 # Moving from the regex crate
 
-`grippo::regex` has the [`regex`](https://docs.rs/regex) crate's API and gives its answers. Change the dependency and the import, and the rest of your code stays as it is.
+`grippo::regex` has the [`regex`](https://docs.rs/regex) crate's API and gives its answers. Change the dependency and the import, and the rest of your code stays as it is, bar [the limits](#limits).
 
 ```sh
 cargo add grippo --features regex
@@ -30,9 +30,9 @@ The engine still does three jobs for a pattern of that kind:
 
 - It reads the groups of any pattern but a chain, on a match alone. Such a pattern with groups builds the engine as it compiles.
 - It answers `shortest_match` on a chain, a set of literals or a literal without case. The first such call builds it.
-- It takes over a chain's search at a character of three bytes or more, unless the run's class holds all of those as `.` and `[^"]` do, or when start after start fails. A search back from the end hands over at any character past ASCII, whatever the class holds. A chain builds the engine at the first search that needs it.
+- It takes over a chain's search at a character of three bytes or more, unless the run's class holds all of those as `.` and `[^"]` do, or when start after start fails. A search back from the end hands over at any character past ASCII when the class holds one. A chain builds the engine at the first search that needs it.
 
-This is the median change in instructions against the regex crate for twelve patterns that need no engine, on texts of 0 to 256 bytes. `examples/instr_regex.rs` holds the patterns and texts behind the tables on this page, built as a release:
+This is the median change in instructions against the regex crate for twelve patterns that need no engine, on texts of 0 to 256 bytes. `crates/grippo/examples/instr_regex.rs` holds the patterns and texts behind the tables on this page, built as a release:
 
 | Call | A match [%] | No match [%] |
 | --- | ---: | ---: |
@@ -51,7 +51,7 @@ On the engine, `is_match` takes 4% to 5% fewer instructions. `replace_all` takes
 
 ## What costs more
 
-Each call first picks between the two kinds of search, and what it returns goes through memory once more. On a pattern the engine runs, that costs a fixed count of instructions, so it shows most on a short text with no match. These are the instructions added, as medians over three engine patterns on the same texts:
+Each call first picks between the two kinds of search, and what it returns goes through memory once more. On a pattern the engine runs, that costs a fixed count of instructions, so it shows most on a short text with no match. These are the instructions added, as medians over three engine patterns on the same texts, with a dash where the call takes fewer:
 
 | Call | A match | No match | Cause |
 | --- | --- | --- | --- |
@@ -63,7 +63,7 @@ Each call first picks between the two kinds of search, and what it returns goes 
 | `replace_all` | - | +16 (3.1%) | As `find_iter` |
 | `replace_all` with groups | - | +34 (4.7%) | As `captures_iter` |
 
-Six more rows trail:
+Six other cases cost more:
 
 - A chain whose run meets a character of three bytes or more, such as a curly quote, pays for the walk and then the engine. `(\w+) (\w+)` over French prose takes up to 14% more in `find_iter`. The run of a class that holds all such characters, such as `.` or `[^"]`, reads past them, and only `is_match` takes more: 13% for `"(.*?)"` on a line with a curly quote and 22% on one with Chinese.
 - A chain whose starts keep failing goes to the engine too. `([a-z]+)=([0-9]{3})` on `a=1a=1` repeated takes 45% more on 150 bytes and 12% more on 1,000. `[a-z]{50}a[0-9]` takes 82% and 22% more on the same lengths of `b` with an `a` every 17 bytes.

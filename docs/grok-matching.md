@@ -4,7 +4,7 @@ What a built [`Grok`](grok.md) does with each line, and what turns a line away e
 
 ## How a line is matched
 
-A parser with one pattern tries its native steps from the start of the line, before any regex pass. A match from the start is the leftmost one, so the regex would agree. A list does the same with each pattern that can start with the line's first byte ([Lists](grok.md#lists-and-dialects)).
+A parser with one pattern tries its native steps from the start of the line, before any regex pass, while that first try pays off. A match from the start is the leftmost one, so the regex would agree. A list may first reject a line in one DFA pass, then tries its patterns at the line's start, or at each literal their matches start with ([Lists](grok.md#lists)).
 
 ```mermaid
 ---
@@ -60,19 +60,21 @@ config:
 ---
 flowchart LR
   accTitle: L4 Detail -- Grok match, one pattern
-  accDescr: A parser with one pattern, when recent lines mostly matched, tries its native steps from the start of the line. A match writes the fields. Any other outcome takes the regex path.
+  accDescr: A parser with one pattern, while its first try is on, runs its native steps from the start of the line. A match writes the fields. A miss the steps settle on an anchored pattern is no match. Anything else takes the regex path.
   line(["<b>Line read</b>"])
   first("<b>Steps from the start</b>")
-  hit{"<b>Matched?</b>"}
+  hit{"<b>Outcome?</b>"}
   native(["<b>Fields from steps</b>"])
+  miss(["<b>No match</b>"])
   path(["<b>Regex path</b>"])
   line --> first
   first --> hit
-  hit -->|"yes"| native
-  hit -.->|"no"| path
+  hit -->|"match"| native
+  hit -->|"anchored miss"| miss
+  hit -.->|"otherwise"| path
   class first load
   class hit decision
-  class line,native,path part
+  class line,native,miss,path part
   classDef ingest fill:#FFFFFF,stroke:#0E8A7D,stroke-width:3px,color:#0F172A
   classDef xform fill:#FFFFFF,stroke:#7B4FB0,stroke-width:3px,color:#0F172A
   classDef load fill:#FFFFFF,stroke:#0072B2,stroke-width:3px,color:#0F172A
@@ -86,17 +88,17 @@ flowchart LR
   classDef part fill:#FFFFFF,stroke:#94A3B8,stroke-width:1.5px,color:#0F172A
 ```
 
-*Figure 1. L4 Detail -- Grok match, one pattern. The `no` branch continues in Figure 2.* Up: [L3 Components -- grippo](architecture.md).
+*Figure 1. L4 Detail -- Grok match, one pattern. The regex path continues in Figure 2.* Up: [L3 Components -- grippo](architecture.md).
 
-The first try runs on a small work budget, because steps that fail can backtrack where the regex's lazy DFA (a one-pass matcher) rejects in one pass. Where every pattern starts with `^` (but not under Oniguruma, where `^` matches at each line), a miss the steps settle is the answer and no DFA pass follows it.
+The first try runs on a small work budget, because steps that fail can backtrack where the regex's lazy DFA (a one-pass matcher) rejects in one pass. Where every pattern starts with `^` (but not under Oniguruma, where `^` matches at each line), a miss the steps settle is the answer and no DFA pass follows it, so start a pattern with `^` when the line starts there.
 
-Each parser keeps a score of recent lines. A run of misses turns the first try off, and repeated first tries that ran out of budget do the same. Lines the steps match from the start inside the budget turn it back on. Start a pattern with `^` when the line starts there, because an anchored pattern rejects a miss at its first step.
+Each parser keeps a score of recent lines. A run of misses turns the first try off, and repeated first tries that ran out of budget do the same. Lines the steps match from the start inside the budget turn it back on.
 
-A stock pattern on the stock library takes its first try in compiled code, under the same score. A line the code can't settle counts once against it. While the try is off the code doesn't run, and lines the steps match from the start turn the try back on, as for the steps.
+A lone `^%{NAME}$` that grippo ships compiled code for takes its first try there, on the stock library and under the same score. A line the code can't settle counts once against it. While the try is off the code doesn't run, and lines the steps match from the start turn the try back on, as for the steps.
 
 ## The regex path
 
-A line the steps couldn't settle goes to the regex's lazy DFA. One pass rejects the line, or picks the pattern and where it starts. A list may search with its patterns' own regexes instead ([Lists and dialects](grok.md#lists-and-dialects)).
+A line the steps couldn't settle goes to the regex, which rejects it or picks the pattern and where it starts. A list may search with its patterns' own regexes instead ([Lists](grok.md#lists)).
 
 ```mermaid
 ---
@@ -152,7 +154,7 @@ config:
 ---
 flowchart TB
   accTitle: L4 Detail -- Grok match, regex path
-  accDescr: The regex's lazy DFA looks for a match in a line. With no match the parser stops. On a match the native steps run once from its start. When they decide, their fields are written. When they cannot, the regex's captures are written.
+  accDescr: The regex looks for a match in a line. With no match the parser stops. On a match the native steps run once from its start. When they decide, their fields are written. When they can't, the regex's captures are written.
   subgraph stage_1["Stage 1"]
     direction LR
     line(["<b>Line read</b>"])
@@ -190,10 +192,10 @@ flowchart TB
   style stage_2 fill:none,stroke:#0072B2,stroke-width:1.5px,stroke-dasharray:6 4
 ```
 
-*Figure 2. L4 Detail -- Grok match, regex path. The `no` branches are the paths that leave the native steps.* Up: [L3 Components -- grippo](architecture.md).
+*Figure 2. L4 Detail -- Grok match, regex path. The first `no` is a line the regex rejects, the second a match the steps couldn't settle.* Up: [L3 Components -- grippo](architecture.md).
 
-A line that lacks a literal every match must hold is turned away before any regex pass. A lone pattern gets this check. The literal likeliest to be missing is looked for first, chosen by the rarity of its bytes.
+A line that lacks a literal every match must hold is turned away before any regex pass. A list checks each pattern's literals the same way. The literal likeliest to be missing is looked for first, chosen by the rarity of its bytes.
 
-A line that holds that literal and misses later pays for one more search. Each check keeps a score, and a check that turns away fewer than one line in four switches itself off. It then retries now and then to come back on.
+A line that holds that literal is then searched for the other required literals in order. Each check keeps a score, and a check that turns away fewer than one line in four switches itself off. It then retries now and then to come back on.
 
-On this path the steps run once, from the start the DFA found. Where the first try ran out of budget at that start, the line skips them and takes the regex's captures. On this path the steps get a larger budget, and a line that spends it, or that the steps leave in doubt, takes the regex's captures too. See [what each case costs](benchmarks.md#grok-against-pcre2-jit).
+On this path the steps run once, from the start the DFA found. Where the first try ran out of budget at that start, the line skips them and takes the regex's captures. Their budget here is larger, and a line that spends it, or that the steps leave in doubt, takes the regex's captures too. See [what each case costs](benchmarks.md#grok-against-pcre2-jit).

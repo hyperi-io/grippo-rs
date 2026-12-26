@@ -136,11 +136,11 @@ config:
 ---
 flowchart LR
   accTitle: L4 Detail -- Chain parse
-  accDescr: The driver runs the chain's first hop on a record. A hop chooses a parser, by name or by detection, and runs it. Each body or value the next hop reads goes through that hop the same way. When nothing is left to read, the fields are written.
+  accDescr: The driver runs the chain's first hop on a record. A hop chooses a parser, by name or by detection, and runs it. Each body or value the next hop reads goes through that hop the same way. When nothing is left to read, the record is done.
   pick("<b>Choose parser</b>")
   run("<b>Parse input</b>")
   more{"<b>Next hop reads?</b>"}
-  done(["<b>Fields written</b>"])
+  done(["<b>Record done</b>"])
   pick --> run
   run --> more
   more -->|"nothing"| done
@@ -197,7 +197,7 @@ The first hop, a body hop and a `field` hop have to parse their input. When none
 
 - `raw` keeps what parsed above and reports the unparsed range.
 - `reject` drops the record and everything it wrote.
-- A parser name tries that parser once on the same input. The record then ends `Fallback`, so the caller knows the chain didn't match. Where that parser fails too, `outcome.error()` is the hop's own error, else the fallback's.
+- A parser name tries that parser once on the same input and goes on from it. The record ends `Fallback` or worse, so the caller knows the chain didn't match. Where that parser fails too, `outcome.error()` is the hop's own error, else the fallback's.
 
 ```mermaid
 ---
@@ -253,7 +253,7 @@ config:
 ---
 flowchart LR
   accTitle: L4 Detail -- Hop fallback
-  accDescr: A hop runs its parsers on its input. When one takes it, its fields are kept. When none does, the hop's fallback decides. Raw keeps what parsed above and reports the unparsed range, reject drops the record, and a parser name tries that parser once and ends the record as Fallback.
+  accDescr: A hop runs its parsers on its input. When one takes it, its fields are kept. When none does, the hop's fallback decides. Raw keeps what parsed above and reports the unparsed range, reject drops the record, and a parser name tries that parser once and marks the record Fallback.
   hop(["<b>Hop input</b>"])
   takes{"<b>A parser takes it?</b>"}
   kept(["<b>Fields kept</b>"])

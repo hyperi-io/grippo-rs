@@ -1,6 +1,6 @@
 # False-positive estimates
 
-Each grok field but `SEMVER`, and each parser `format::stock()` returns has an estimate of how often its match is wrong. The estimates come from our corpus, so measure on yours. The number runs the other way from a confidence score: higher is worse.
+Each grok field but `SEMVER`, and each parser in [the parser tables](#parsers) has an estimate of how often its match is wrong. The estimates come from our corpus, so measure on yours. The number runs the other way from a confidence score: higher is worse.
 
 | Module | Source | Entry point |
 | --- | --- | --- |
@@ -14,11 +14,11 @@ Each grok field but `SEMVER`, and each parser `format::stock()` returns has an e
 
 ## Reading a figure
 
-A figure N says that of 100 things a check accepts on our reference mix, at most about N aren't the thing it names. A counted figure is an upper bound, so a check with no wrong values counted still reads above 0. The figure belongs to the check and was fixed when the check was counted. It's no confidence in one match.
+A figure N says that of 100 things a check accepts on our reference mix, at most about N aren't the thing it names. A counted figure is an upper bound, so a check with no wrong values counted still reads above 0. It was fixed when the check was counted and is no confidence in one match. A note's "most wrong on" names the wrong label the check takes the largest share of.
 
 A figure is a share of matches, so it moves with how common the true thing is. Fields and formats use an even mix: every labelled kind weighs the same, however many items the corpus holds of it.
 
-A figure is found one of three ways:
+A bundled figure is found one of three ways:
 
 - A labelled figure is counted over values the corpus labels with what they are, such as a Zeek `#types` row. A take of another label is wrong.
 - A worked figure is set from the check's own arithmetic, such as the chance a wrong number passes a checksum.
@@ -43,7 +43,7 @@ A judged row carries inputs it must take and inputs it must not, and the test ru
 
 ## The tables
 
-The corpus a count ran on has an id: the tiers counted and a sha256 of every file in them. The line above each counted table shows its first 8 hex digits, and [Corpora](#corpora) the whole id.
+The corpus a count ran on has an id: the tiers counted, then one sha256 over every file in them and its manifest entry. The line above each counted table shows its first 8 hex digits, and [Corpora](#corpora) the whole id.
 
 The date each figure was fixed is in the `.tsv` files under `crates/grippo/src/sub/core/fp/`, and an estimate prints it.
 

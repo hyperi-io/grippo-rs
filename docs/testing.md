@@ -14,7 +14,7 @@ For the servers whose logs we make, scrub labels, hostile input and the gaps in 
 
 ## The corpus
 
-The corpus sits in `crates/grippo-bench/benches/instr/fixtures/`, inside the bench crate, so that crate's git tree id changes with any fixture and with nothing else. Its `manifest.toml` lists every source: where it came from, the commit it's pinned to, the sha256 of each file, the licence we read and the format tags it feeds.
+The corpus sits in `crates/grippo-bench/benches/instr/fixtures/`, inside the bench crate. The fixture folder's own git tree id changes with a fixture alone. Its `manifest.toml` lists every source: where it came from, the commit a git source is pinned to, the sha256 of each file, the licence we read and the format tags it feeds.
 
 There are two tiers.
 
@@ -30,9 +30,9 @@ python3 scripts/corpus_fetch.py --only loghub-2k
 cargo nextest run --all-features
 ```
 
-The whole tier is about 225 MB to download and takes a few minutes. A cache filled before the manifest last grew still works: a test reads the files it holds, and the corpus counts leave the local tier out until you fetch the rest. A real log cut by an older fetch script stops the test or bench that reads it, and fetching again mends it.
+The whole tier is a large download, so use `--tag` or `--only` for a part of it. The false-positive counts read the committed tier alone. A real log cut by an older fetch script stops the test or bench that reads it, and fetching again mends it.
 
-The cache is `$GRIPPO_CORPUS`, else `~/.cache/grippo-corpus`. loghub asks anyone who uses its logs to cite it: Jieming Zhu, Shilin He, Pinjia He, Jinyang Liu and Michael R. Lyu, 'Loghub: A Large Collection of System Log Datasets for AI-driven Log Analytics', ISSRE 2023. Its notice stays with the cache, never in git. `python3 fuzz/seed_from_corpus.py` seeds the `parsers`, `factory` and `framers` fuzz targets from the committed tier.
+The cache is `$GRIPPO_CORPUS`, else `~/.cache/grippo-corpus`. loghub asks anyone who uses its logs to cite it: Jieming Zhu, Shilin He, Pinjia He, Jinyang Liu and Michael R. Lyu, 'Loghub: A Large Collection of System Log Datasets for AI-driven Log Analytics', ISSRE 2023. `python3 fuzz/seed_from_corpus.py` seeds the `parsers`, `factory` and `framers` fuzz targets from the committed tier.
 
 The `corpus` workflow fetches the local tier and runs every test over both tiers. It runs on each push to main and beta, and on a pull request that touches the corpus, the hit floors, the fetch script or the workflow. The `corpus-upstream` workflow re-checks every source against its upstream each week and opens an issue when one has moved. Pull requests aren't blocked by it, because they check the cached copies by sha256.
 
@@ -49,17 +49,17 @@ Every committed source's licence text goes under `LICENSES/<project>-<licence>.t
 
 ## Sizing up a log
 
-A big log isn't always a varied one. [LogReducer](https://github.com/hyperi-io/logreducer), our open source log sampler, keeps a couple of examples of each pattern it finds:
+[LogReducer](https://github.com/hyperi-io/logreducer), our open source log sampler, keeps a couple of examples of each pattern in a log:
 
 ```sh
 uvx --python 3.14 logreducer auth.log --stats --max-patterns 20000 -o reduced.txt
 ```
 
-It cut SecRepo's `auth.log` from 86,839 lines to 3,847. Leave `--max-patterns` out and it stops at 500 patterns.
+Set `--max-patterns` high, because without it the sampler stops at a default limit.
 
 - Pattern tests can run on the reduced lines.
-- Benches run on the full log, because its repeats and order change the time.
-- Commit the full file or the part its row's `keep` names, so `--check` can rebuild it.
+- Benches run on the log with its repeats and order, which change the time.
+- A committed source holds what its row's `keep` names, never the reduced file, so `--check` can rebuild it.
 
 ## Adding a source
 
@@ -73,11 +73,11 @@ Add the row. Pin `ref` to a commit, never a branch. Tag each file with the forma
 - `all drop 10-20` to leave out lines 10 to 20
 - `head 400` for the first 400 lines
 - `extract NAME` for an extract rule in the fetch script, which turns something like a Go test file into one record a line
-- `extract lines grep TEXT` to keep the lines holding TEXT, or `match REGEX` for the lines a regex finds
+- `extract lines grep TEXT` to keep the lines holding TEXT, or `extract lines match REGEX` for the lines a regex finds
 - `extract shell-lines` to join a command's `\` continued lines first
 - `extract rst-json` for each JSON block of a reStructuredText page, one a line
 - `extract log-lines` for each line of a log
-- `extract splunk-raw` for the events of a Splunk JSON export, or `extract find REGEX` for each text a regex finds in a file that isn't lines
+- `extract splunk-raw` for the one-line events of a Splunk JSON export, or `extract find REGEX` for each text a regex finds in a file that isn't lines
 - `spread 4000` after an extract, to keep at most that many lines, taken evenly from the whole file
 
 An extract of a log (`log-lines`, `nasa-anon`, `splunk-raw`, `find`, `json-array`) keeps its repeats and order for the benches. Any other extract is a set of patterns for the tests, so it drops repeats.
@@ -111,14 +111,14 @@ tally.finish("cef");
 
 Cost is held by `Tally::scales`:
 
-- It joins copies of the longest record into an input of about 1 KB, at least four copies, and one 32 times longer, and counts the user-space instructions each takes. A record over 4 KiB isn't grown.
+- It joins copies of the longest record into an input of at least 1 KB and four copies, and one 32 times longer, and counts the user-space instructions each takes. A record over 4 KiB isn't grown.
 - It fails when the long input takes 256 times the short one or more, the short one counted as at least 4,000. Linear work takes 32 times, and work that rereads the input from each position 1,024.
-- A host with no instruction counter checks only for a panic, as the [other growth checks](testing-reference.md#hostile-input) do.
+- A host with no instruction counter still runs both inputs and checks only for a panic. With `GRIPPO_REQUIRE_PMU` set, a missing count fails the test.
 - `Join` says how copies go together: on one line, on their own lines, as a JSON array, or in whatever wrapper the format needs. A format that stops reading at the first record costs the same at both lengths and passes.
 - Where the code counts work units, as grok's steps do, `Tally::scales_work` takes the units instead of instructions. It fails when the long input changes the outcome or spends 40 times the units or more, on every host.
 - Where the code has a work budget, a test asserts the budget wasn't spent instead.
 
-`Tally::finish` fails on any problem, and on a file whose hit count fell more than 5% below its floor in `crates/grippo-testkit/hits.toml`. A new file with no floor fails too, and prints the row to add.
+`Tally::finish` fails on any problem, and on a committed file whose hit count fell more than 5% below its floor in `crates/grippo-testkit/hits.toml`. A new committed file with no floor fails too, and prints the row to add.
 
 ## What a test may assert
 

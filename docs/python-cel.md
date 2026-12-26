@@ -12,7 +12,7 @@ The Python binding matches patterns with `StrMatcher` and filters records with `
 
 ## Compiling and evaluating
 
-- `Program.compile(text, *, allow_regex=False, root_presence=False, missing_parent_false=False, dotted_root_keys=False, fallback=False, whole_record=False)` [lowers](grok.md#what-lowers-to-native-steps) a CEL filter to grippo's checks over raw JSON. It has cel's meaning and no interpreter.
+- `Program.compile(text, *, allow_regex=False, root_presence=False, missing_parent_false=False, dotted_root_keys=False, fallback=False, whole_record=False)` [lowers](expr.md#the-subset) a CEL filter to grippo's checks over raw JSON. It has cel's meaning and no interpreter.
 - A form grippo doesn't lower raises `Refusal`. A macro or a comparison of two fields is one. `why` says what the form is and `span` where it sits, in `str` indices. `error_class` is `refused`, `malformed` (the text isn't an expression) or `limit` (text past a size, nesting or field-path limit).
 - `matches()` lowers only with `allow_regex=True`.
 - `fallback=True` runs a form grippo doesn't lower on cel-rust inside grippo. It reads only the field paths the form names, and `engine` says `"lowered"` or `"cel"`. A `Refusal` then means cel can't compile the form either, it calls `matches()` without `allow_regex`, or it passes a limit.
@@ -22,21 +22,21 @@ The Python binding matches patterns with `StrMatcher` and filters records with `
 
 ## Sets
 
-`ProgramSet.compile(texts, ...)` lowers many filters together with the keywords `Program.compile` takes, so each field they read is found once a record. `matching(record)` gives the place of every filter true on the record, in order. A refused filter is never listed, and an error counts as false.
+`ProgramSet.compile(texts, ...)` lowers many filters together with the keywords `Program.compile` takes, so each field they read is found once a record. `matching(record)` gives the place of every filter true on the record, in order. A rejected filter is never listed and an error counts as false.
 
 - `refused()` gives `(index, refusal)` for each text left out. With `fallback=True`, cel runs a text instead and only a text cel can't compile is listed.
 - A text that needs a field path past the 64 a set holds, prefixes included, raises `Refusal`. Its `index` is the text's place.
 
 ## Records and errors
 
-A record is `bytes`, `str` or a parsed `Mapping`. A filter looks up each field it names in a `Mapping` once, the way Python does, and never looks at a key it doesn't name. Each value reads as `PathSet.read_mapping` reads it.
+A record is `bytes`, `str` or a parsed `Mapping`. A filter looks up each field it names in a `Mapping` once, the way Python does. Each value reads as `PathSet.read_mapping` reads it.
 
 - Keys are `str`. A value is a `str`, `bool`, `int`, `float`, `None`, list, tuple or `Mapping`. A value of any other type is an object with no members.
 - An `int` past 64 bits is the number `read_path` gives for its digits.
 - A `float` that isn't finite is written as the string `read_mapping` reads it as (`"nan"`, `"inf"` or `"-inf"`), since JSON has no number for it. An ordering of that field with a number errors, `==` with a number is false and `!=` is true. Every other field still reads.
-- A `Mapping` stops at 64 levels. Raw `bytes` or `str` stops at 128, and deeper is `malformed`.
-- A value read whole, as `size(a)` reads `a`, raises `TypeError` for a key that isn't a `str`. It raises `ValueError` past 64 levels or for an `int` with more digits than Python converts.
-- With `whole_record=True`, or where cel runs a filter, the whole `Mapping` is written as JSON first. A field no filter reads is then checked too.
+- Raw `bytes` or `str` stops at 127 levels, and deeper is `malformed`.
+- A value read whole, as `size(a)` reads `a`, raises `TypeError` for a key that isn't a `str` and `ValueError` past 64 levels. An `int` with more digits than Python converts raises `ValueError` wherever it's read.
+- `whole_record=True` checks that raw JSON is one whole value before reading it. There, or where cel runs a filter, a `Mapping` is written as JSON first and every field is checked.
 
 `Outcome.error` is `None` for true or false. Otherwise it names the error cel would raise:
 

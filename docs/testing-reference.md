@@ -6,11 +6,11 @@ The suites behind each part of grippo. To add real data and a test over it, star
 
 `own-syslog`, `own-httpd`, `own-nginx` and `own-zookeeper` are the output of servers run in containers. `windows-lab` is PowerShell 5.1 and event log output from two Windows images. `lab-hec` is what the OpenTelemetry Collector's Splunk HEC exporter posted, and `lab-beats` is what Filebeat wrote, both run in containers pinned by digest over synthetic logs. We made them, so they're Apache-2.0 and need no upstream (`fetch = "own"` in the manifest). Every CI run reads them, while only the `corpus` workflow sees fail2ban's and loghub's samples, so they cover the same formats where a stock image exists.
 
-`scripts/own_logs.py` builds images pinned by digest: Debian running sshd, postfix, dovecot, named, vsftpd, cron and rsyslog, then httpd, nginx and ZooKeeper. `scripts/own_logs/traffic.py` drives them the same way every run, from RFC 5737 and RFC 3849 addresses, and the logs are kept unchanged. rsyslog writes each program's lines as RFC 3164 with a PRI, as RFC 5424, and in the file format with no PRI. The run stops before it writes anything if a log holds an address or name outside those ranges and example.com, example.org and example.net.
+`scripts/own_logs.py` builds images pinned by digest: Debian running sshd, postfix, dovecot, named, vsftpd, cron and rsyslog, then httpd, nginx and ZooKeeper. `scripts/own_logs/traffic.py` drives them the same way every run, from RFC 5737 and RFC 3849 addresses, and the logs are kept unchanged. rsyslog writes each program's lines as RFC 3164 with a PRI, as RFC 5424, and in the file format with no PRI. Nothing goes into the corpus if a log holds an address or name outside those ranges, loopback, link-local, the `example` domains and a few names the software prints.
 
 ```sh
-python3 scripts/own_logs.py --work <empty dir> --rows rows.toml
-python3 scripts/own_logs.py --reuse --work <that dir> --rows rows.toml   # check and write the kept logs again
+python3 scripts/own_logs.py --work ~/own-logs --rows rows.toml   # an empty directory
+python3 scripts/own_logs.py --reuse --work ~/own-logs --rows rows.toml   # check and write the kept logs again
 ```
 
 A run gives new timestamps, process ids and session ids, so the committed files are one run and the manifest holds their sha256. `scripts/windows_lab_gen.ps1` runs as Administrator on a Windows image. `scripts/windows_lab.py` then swaps the machine name, domain SID and public addresses in the decoded text and writes it back with the same BOM and line ends, so the encodings are as Windows wrote them. `python3 scripts/corpus_fetch.py --check` re-hashes these files.
@@ -29,14 +29,16 @@ Each row has these keys:
 - `made_up`, `swap` - Made-up text put in place of the record's own. `{+}` splits a key in a provider's format, so no push scanner reads it as one
 - `secrets`, `keep` - The exact text that must go, and the text that must stay. A row with `secrets` has both
 
+The test holds each row to these rules:
+
 - A row with no `secrets` must come back unchanged.
-- Any 3 characters in a row that only the secret holds count as a leak, so a mask that stops short fails.
-- A second scrub must give the same bytes, and a JSON record must stay JSON, each value and held string of its kind.
+- Any 3 characters in a row that only the secret holds count as a leak, so a mask that stops short fails. A secret with no such run leaks when it survives whole.
+- A second scrub must give the same bytes, and a `scrub_json` record must stay JSON, each value left unmasked of its kind.
 - Never change a label to fit the output.
 
 ## Hostile input
 
-`crates/grippo/tests/hostile_input.rs` runs every format the build has, and an instance of each one that builds only from settings, over hostile rows on a worker's stack with its bytes counted. A corpus record over its bound on a chain that reaches grok is parsed again, and passes when that warm parse is in bound, because grok's lazy DFA cache grows on a thread as records reach new states, up to 2 MiB, or 64 KiB a regex past 32.
+`crates/grippo/tests/hostile_input.rs` runs every format the build has, and an instance of each one that builds only from settings, over hostile rows on a worker's stack with its bytes counted. On a `grok:` or `auto` chain, a corpus record over its bound that allocated 2 MiB or less is parsed again, and passes when the warm parse is in bound. grok's lazy DFA cache grows on a thread as records reach new states.
 
 Its growth checks count user-space instructions. A host that gives no count (a VM with no PMU, or `perf_event_paranoid` above 2) skips each one with a `SKIPPED` line and a running total. With `GRIPPO_REQUIRE_PMU` set a skip is a failure, so the bench host can't pass a growth check it never ran. The local gate sets it, because the build hosts have a PMU. Hosted CI runners have none, so CI skips every growth check and the local gate is where they run.
 
@@ -50,8 +52,8 @@ The `PairCloses` rule is held to a port of Go's `readNextArg` on Go's `TestCmdAr
 
 Each regex dialect is held to the engine it reads: `java.util.regex` for Java, `pcre2test` for PCRE2, node for JavaScript and CPython for Python. The replacement syntaxes are held to node, CPython and GNU sed. `scripts/dialect_oracle.py <dialect> <mode>` runs the engine and writes its answers under `tests/fixtures/dialect/`.
 
-- `corpus` rewrites the committed fixture from patterns taken from public code under permissive licences, each named by its source line and commit, over a set of haystacks. With `--check` it fails instead when the engine now answers differently.
-- `random` writes answers for seeded random patterns (`--count`, `--seed`, `--out`). The test reads the file named by an environment variable.
+- `corpus` rewrites the committed fixture from patterns taken from public code under permissive licences, each named by its source line and commit, and from ours, over a set of haystacks. With `--check` it fails instead when the engine now answers differently.
+- `random` writes answers for seeded random patterns (`--count`, `--seed`, `--out`).
 - `python-multiline` runs CPython over the multi-line `$` patterns of the corpus and our own, on syslog lines joined by LF and by CRLF.
 - The `java-possessive`, `pcre2-possessive`, `python-possessive`, `pcre2-possess`, `pcre2-casefold` and `js-casefold` dialects hold possessive repeats and case folds.
 
@@ -69,9 +71,9 @@ The `random` mode writes to a file that the test finds through one variable for 
 
 Every engine except Java runs from the PATH and writes its own version into the fixture.
 
-The tests hold the dialect to every match on every haystack of each corpus row it reads. A pattern it can't read is rejected by name, and the test lists the refusals and prints how many it read and rejected. Without the backtracking tier fewer patterns read, because the ones that need it are rejected as well. Java rows of ours also check flag groups inside groups on the backtracking tier, and `\R` giving back its `\n`.
+The tests hold the dialect to every match on every haystack of each corpus row it reads. JavaScript without `u` skips haystacks past U+FFFF. A pattern it can't read is rejected by name, and the test lists the rejections and prints how many it read and rejected. Without the backtracking tier fewer patterns read, because the ones that need it are rejected as well. Java rows of ours also check flag groups inside groups on the backtracking tier, and `\R` giving back its `\n`.
 
-A random fixture fails the test when it holds fewer than 500 patterns, or when the dialect reads too small a share of what the engine reads. The floor is 30% for PCRE2, JavaScript and Python, 20% for Java and 5% where the build has neither the backtracking tier nor `format-kv-patterns`.
+A random fixture fails the test when it holds fewer than 500 patterns, or when the dialect reads too small a share of what the engine reads. The floor is 30% for PCRE2, JavaScript and Python. Java's is 20%, or 5% where the build has neither the backtracking tier nor `format-kv-patterns`.
 
 The replacement fixtures hold templates from the public code each row names, and rows of ours for each syntax. sed reads a pattern as an extended expression, so the rows keep only patterns that sed and the regex crate both read.
 
@@ -85,11 +87,11 @@ The `dialect-oracle` workflow runs each engine on every push to main and beta, o
 
 ## Filter tests
 
-The CEL filter tests in `crates/grippo/src/sub/expr/expr/cel_interpreter_tests.rs` run generated filters, value expressions and sets over generated records through the cel crate's interpreter on the same context, compact and pretty-printed. The two must give the same result every time, and the one-pass and lazy reads of the same bytes must agree.
+The CEL filter tests in `crates/grippo/src/sub/expr/expr/cel_interpreter_tests.rs` run generated filters and value expressions over generated records through the cel crate's interpreter on the same context, filters compact and pretty-printed. A set must agree with its filters run alone. The two must give the same result every time, and the one-pass and lazy reads of the same bytes must agree.
 
 The named cases are the DNS filters of a consuming project, the type, presence and number edges, the `size()` and `int()` edges, a NaN against each ordering, and how deep a `+` chain may go. The `size()` and `int()` edges cover multi-byte strings, empty values, missing fields, a string that isn't an int and a double past `i64`. Every line of the naughty-strings list runs through `size()` on both sides.
 
-With the `expr-cel` feature on, every filter and value those tests generate also runs through the fallback and has to give the [lowered](grok.md#what-lowers-to-native-steps) answer, error kind included. More tests add:
+With the `expr-cel` feature on, every filter and value those tests generate also runs through the fallback and has to give the [lowered](expr.md#the-subset) answer, error kind included. More tests add:
 
 - `has()` of a bare name and root keys holding a dot, under all eight mixes of `root_presence`, `missing_parent_false` and `dotted_root_keys`.
 - The same mixes over each corpus JSON file's own fields on up to 20 of its records, JSONTestSuite's malformed documents included, and the raw JSON fault tables on both engines.
@@ -99,7 +101,7 @@ With the `expr-cel` feature on, every filter and value those tests generate also
 
 ## False-positive recount
 
-[False positives](false-positives.md) publishes an upper bound for each check, found by a float search. Each bound sits past the root the search finds by 1e-9 of the nearer of p and 1 - p, and one float more. That outruns the search's float error and moves no printed figure.
+[False positives](false-positives.md) publishes an upper bound for each counted check, found by a float search. Each bound sits past the root the search finds by 1e-9 of the nearer of p and 1 - p, and one float more. That outruns the search's float error and moves no printed figure.
 
 Each lane's test counts the committed corpus again, rebuilds every published row from that count, and fails when a row, a count or the digest of what a check does has moved.
 
@@ -122,24 +124,24 @@ Each of these runs over generated input beside the corpus, and compares with a r
 - key=value: fixed cases and the corpus, plus generated lines across the delimiter pairs, both whitespace modes and `standalone` on and off. Each is held to a reference reader.
 - Query strings: compared with the form_urlencoded crate on a fixed table and on generated input.
 - Prometheus: generated scrapes are read back and each sample is compared with what was written.
-- CSV: lenient quoting and the byte order mark are checked against csv-core over generated input split every way, and over the corpus's CSV files.
+- CSV: lenient quoting and the byte order mark are checked against csv-core over generated input split at each byte and a byte at a time, and over the corpus's CSV files.
 
 ## User agent and read tests
 
 `crates/grippo/src/sub/ua/ua/tests.rs` reads uap-core's test files from the directory `GRIPPO_UAP_CORE` names. That test is ignored by default and prints a message when the variable is unset. Each string gets the file's expected answer, and ua-parser's answer on the string and on its upper- and lower-cased forms. Generated strings are checked against ua-parser's answer on hand-written rules. Hand-written tables cover a bad pattern, a family template with no group (rejected with `MissingGroup`) and an empty table. `crates/grippo/benches/ua.rs` times each domain against ua-parser from the same directory.
 
-The reads differential test mutates the corpus's JSON records (cut, flipped bytes, bad escapes, control characters, stray punctuation, bytes that aren't UTF-8 and deep nesting) and holds every way of reading a path to what `find` gives for it alone. A second check holds `find` to serde_json. The differential test runs on x86_64 and aarch64, and `PROPTEST_CASES` sets its case count.
+The reads differential test mutates the corpus's JSON records up to 4 KiB (cut, flipped bytes, bad escapes, control characters, stray punctuation, bytes that aren't UTF-8 and deep nesting) and holds every way of reading a path to what `find` gives for it alone. A second check holds `find` to fail on records serde_json rejects. The differential test runs on x86_64 and aarch64, and `PROPTEST_CASES` sets its case count.
 
 ## Gaps
 
 Where the corpus is thin, and what we tried:
 
-- GELF. No GELF messages under a licence we can ship. go-gelf holds its samples inside Go code, and a log shipper's GELF test builds its own. The gelf parser runs over the corpus JSON records instead, which checks it doesn't fall over and nothing more.
+- GELF. No GELF messages under a licence we can ship. go-gelf holds its samples inside Go code, and a log shipper's GELF test builds its own. The gelf parser runs over the corpus JSON records instead.
 - W3C with quoted values. IIS never quotes, so a quote in its logs is the client's, and a proxy's quoted `cs(User-Agent)` is read from hand-written rows only.
 - CRI. A handful of lines, lifted from the container parser tests of the OpenTelemetry Collector and a log shipper. The search found no published raw CRI log file.
 - Docker lines with a credential in their JSON. The published ones hold none, so the scrub labels put a made-up one in. The AWS CLI's examples hold the one real layout, a secret's JSON in `SecretString`.
 - psql and a password. The published commands take it from `PGPASSWORD` or a prompt, so none has one on its line.
 - PEP 440's version list, node-semver's tests and PostgreSQL's own docs. Their licences aren't ones a committed source may have.
-- Protobuf. One [OTLP](formats-data-reference.md#otlp-protobuf) logs export. The protobuf conformance suite is binary and lives in a large repo, so it isn't in the corpus.
+- Protobuf. No binary file: the tests encode [OTLP](formats-data-reference.md#otlp-protobuf) logs from the protocol's examples and the Collector's YAML. The protobuf conformance suite is binary and lives in a large repo, so it isn't in the corpus.
 - compose. It has no input format of its own. Its parts are the field scanners, which the corpus does cover.
 - Java and strftime date patterns. Those corpora are patterns, not data, and still come in through `GRIPPO_JAVA_DATE_FORMATS` and `GRIPPO_STRFTIME_DATE_FORMATS`.
