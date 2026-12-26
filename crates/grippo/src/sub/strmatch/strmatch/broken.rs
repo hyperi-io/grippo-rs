@@ -258,7 +258,12 @@ impl<'r, 'h> Reader<'r, 'h> {
     /// its absent repeater panics there.
     fn overruns(&self) -> bool {
         let tail = &self.hay[self.hay.len().saturating_sub(3)..];
-        !tail.is_ascii() && self.regex.as_str().contains("(?~") && !is_text(self.hay)
+        !tail.is_ascii() && self.is_absent() && !is_text(self.hay)
+    }
+
+    /// Whether the pattern may hold an absent repeater, which reads across a byte that isn't UTF-8.
+    fn is_absent(&self) -> bool {
+        self.regex.as_str().contains("(?~")
     }
 
     /// Whether the pattern may hold `\G`, whose place is where the last search ended.
@@ -365,7 +370,7 @@ impl<'r, 'h> Reader<'r, 'h> {
     }
 
     /// [`Self::search`] on copies that each end after a byte that isn't UTF-8, as no match and no
-    /// lookaround reads across one.
+    /// lookaround reads across one but an absent repeater's.
     #[cold]
     fn search_marked<const HELD: bool>(
         &self,
@@ -373,7 +378,11 @@ impl<'r, 'h> Reader<'r, 'h> {
         mut run: impl FnMut(&Text<'_>, RegexInput<'_, [u8]>) -> Searched,
     ) -> Result<Option<Match>, BacktrackLimitError> {
         let hay = self.hay;
-        let mut size = if self.joins() { hay.len() } else { NEAR };
+        let mut size = if self.joins() || self.is_absent() {
+            hay.len()
+        } else {
+            NEAR
+        };
         let mut start = self.back(at);
         loop {
             let next = edge(hay, hay.len().min(at.saturating_add(size)));
@@ -471,25 +480,40 @@ mod tests {
         }
     }
 
-    /// A match of whole characters needs no search for its place, and one of bytes does.
+    /// A match that takes a character needs no search for its place, and an empty one does. A
+    /// pattern with Unicode off, whose match may split a character, doesn't build.
     #[test]
     fn a_str_match_is_one_on_character_boundaries() {
+        for pattern in [r"(?i-u:[^a])(?=.)", r"(?-u:\xA9)(?=:)"] {
+            assert!(built(pattern, Dialect::Rust).is_err(), "{pattern}");
+        }
         for (pattern, safe) in [
             (r"\w+(?=:)", true),
             (r"\w*(?=:)", false),
-            (r"(?i-u:[^a])(?=.)", false),
-            (r"(?-u:\xA9)(?=:)", false),
+            (r"(?=a-u)a", true),
+            (r"(?<=--user )\w+", true),
         ] {
-            let Ok(m) = built(pattern, Dialect::Rust) else {
-                continue;
-            };
+            let m = built(pattern, Dialect::Rust).unwrap();
             assert_eq!(m.boundary_safe, safe, "{pattern}");
-            for text in ["\u{e9}:", "ab:", ":", "\u{e9}"] {
+            for text in ["\u{e9}:", "ab:", ":", "\u{e9}a-u", "--user \u{e9}"] {
                 assert_eq!(
                     m.is_match_str(text),
                     m.find_str(text).is_some(),
                     "{pattern}"
                 );
+            }
+        }
+    }
+
+    /// An absent repeater reads on past a byte that isn't UTF-8, to an `x` a copy may leave out.
+    #[test]
+    fn an_absent_repeater_reads_the_whole_of_a_broken_text() {
+        let m = built(r"\A(?~x)\z", Dialect::Rust).unwrap();
+        for (line, found) in [("@x", false), ("@y", true)] {
+            for n in [1, 255, 256, 257, 600] {
+                let hay = put(&format!("{}{line}", "a".repeat(n)), b"\xff");
+                assert_eq!(m.try_find(&hay).unwrap().is_some(), found, "{n} {line}");
+                assert_eq!(m.find_iter(&hay).next().is_some(), found, "{n} {line}");
             }
         }
     }
