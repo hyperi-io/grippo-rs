@@ -1838,13 +1838,12 @@ const SECURE_STRING: &str = "convertto-securestring";
 /// `v` is its rarest letter in text.
 const SECURE_STRING_V: usize = 3;
 
-/// The literal in the quotes straight before the `|` that feeds a command at `to`, on its line. A
-/// doubled quote is one in the literal, and both its ends have as many backslashes.
+/// The literal in the quotes straight before the `|` that feeds a command at `to`, where `from`
+/// is on the same line. A doubled quote is one in the literal, and both its ends have as many
+/// backslashes.
 fn piped(text: &str, from: usize, to: usize) -> Option<Range<usize>> {
     let fed = text.get(from..to)?.trim_end_matches(is_blank);
     let fed = fed.strip_suffix('|')?.trim_end_matches(is_blank);
-    let line = fed.rfind('\n').map_or(0, |line| line + 1);
-    let (from, fed) = (from + line, &fed[line..]);
     let close = fed.chars().next_back().filter(|&c| is_closing_quote(c))?;
     let body = &fed[..fed.len() - close.len_utf8()];
     let opens = |c: char| c == close || typographic_closers(c).contains(&close);
@@ -1896,9 +1895,15 @@ fn mask_secure_strings(out: &mut Masked<'_, '_>) {
         let ticked = text[..to].ends_with('`') && text[to..].starts_with(['\r', '\n']);
         to - usize::from(ticked && to > start + 1)
     };
+    // The start of the line, kept between commands so each byte is searched once for it.
+    let (mut line_start, mut seen) = (0, 0);
     while let Some(found) = find(from) {
         from = found + SECURE_STRING.len();
-        if let Some(literal) = piped(text, out.copied, found) {
+        if let Some(last) = memchr::memrchr(b'\n', &bytes[seen..found]) {
+            line_start = seen + last + 1;
+        }
+        seen = found;
+        if let Some(literal) = piped(text, out.copied.max(line_start), found) {
             out.hide(literal);
         }
         let mut end = out.close(from);
@@ -4269,6 +4274,10 @@ impl<'a> Values<'a> {
             Separator::Colon => unquoted_colon_end(&self.text[..limit], from, enclosed),
             Separator::Equals => Some(self.equals_end(from, limit, enclosed)),
         };
+        // What follows may end the value short of this walk, and the next keys walk it again.
+        self.open
+            .ahead
+            .read(end.map_or(0, |end| end.saturating_sub(from)));
         let mut end = end.max(wrapped);
         // A cookie header's first word is a `name=value` pair.
         let cookies = reach.is_none()
