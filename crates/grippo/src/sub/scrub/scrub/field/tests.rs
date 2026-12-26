@@ -5376,6 +5376,10 @@ fn a_value_that_goes_on_past_a_quote_masks_on() {
         ),
         (r#"Bearer ["x"] next"#, r#"Bearer {M}"x"] next"#),
         (
+            r#"Authorization: Bearer """a x1 b""" next"#,
+            "Authorization: {M}",
+        ),
+        (
             r#"a password="x b password="hunter2"#,
             r#"a password="{M}""#,
         ),
