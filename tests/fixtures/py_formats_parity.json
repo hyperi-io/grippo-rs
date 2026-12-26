@@ -988,7 +988,7 @@
     "kv": {
       "attack-data/datasets/attack_techniques/T1190/confluence/nginx_kv_confluence_CVE-2024-21683.log": {
         "records": 9,
-        "sha256": "55c8dc1b7433178ce5abe6b521cdc0398442099e0fb73d14c78264cf58cb18f7"
+        "sha256": "0c6e142dbeeceed7725ca8bafa8fdfde8425a66ee64b3629849797b833872c47"
       },
       "logtriage/samples/auditd/benign/auditd_normal.log": {
         "records": 30,
@@ -1000,11 +1000,11 @@
       },
       "logtriage/samples/f5-asm/benign/f5_asm_normal.log": {
         "records": 3,
-        "sha256": "384cbd610e8256e03c1d4ade893ec4aeacd20c79dccaf9710ae576447b0f05f2"
+        "sha256": "252a340caabdba8657ad09f2ed65b1d6abc9c6c4d45f996a42191d87605bdd69"
       },
       "logtriage/samples/f5-asm/malicious/f5_asm_attacks.log": {
         "records": 5,
-        "sha256": "4ecc5d579a75aba10531d4654d93bec954d58838b67f930c7acb3bda03207988"
+        "sha256": "693078f1b5f35b8352201a687cee7f5360f2277c77df93a951ccb54e45b65712"
       },
       "logtriage/samples/fortigate/benign/fortigate_normal.log": {
         "records": 3,
