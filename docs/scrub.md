@@ -795,7 +795,6 @@ The log doesn't say which shell ran a command, so no shell's quoting is followed
 
 - A closed `"` or `'` stays around the mask: `password="x"` becomes `password="[MASK]"`. A custom mask is escaped for the quotes it sits in.
 - A credential pair's value that is exactly a boolean literal holds one bit and stays. The literals are `true`, `false`, `yes`, `no`, `on`, `off`, `0` and `1`, in any case, quoted or bare, so `TrustServerCertificate=no` and `password=yes` are left. A structured field under a credential name is still masked.
-- `password=` ending its line takes an indented value on the next one, unless that line holds a pair, as `user=bob` or `abc:def` does. A YAML list of plain values under `password:` masks whole, at the key's indent or past it. From the first line that holds a pair, it reads pair by pair. Where a string of JSON holds the list, `scrub_json` masks it whole and `scrub_text` masks its first dash alone.
 - Free text masks every `PWD=` value, sudo's working directory in `TTY=pts/0 ; PWD=/app ; USER=root` included.
 - A terminal code cut short, such as `ESC[31` without its `m`, takes the next letter as its end, so a secret straight after one may stay, as in `ESC[31password=hunter2`.
 - A private key cut before its END line masks with a log line's own start before each line, unless that start is over 80 characters or holds a backslash, as `[C:\app] ` does. After such a start, a last line under 64 characters masks where it ends in `=` or the text ends there, a line end after it included. One under 12 can stay without a `=`.

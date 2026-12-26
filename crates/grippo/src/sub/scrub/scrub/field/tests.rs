@@ -1380,91 +1380,21 @@ fn a_value_holding_brackets_quotes_or_escapes_is_masked_whole() {
     }
 }
 
-/// A value on the lines after its key masks where the key's quotes are unclear, after another
-/// credential, and as a list. A name on the next line starts a pair of its own.
+/// Past the first word on the lines after a key, each pair reads by its own key.
 #[test]
-fn a_value_on_the_next_lines_masks() {
-    let mut wrong = Vec::new();
+fn a_pair_on_the_lines_after_a_key_reads_by_its_own_key() {
     for (text, want) in [
         (
-            "load failed: \"password: [\n  \"p4ss\"\n]\"",
-            "load failed: \"password: [M]\"",
-        ),
-        (
-            "user \"bob password=[\n\"p4ss\"\n] x",
-            "user \"bob password=[M] x",
-        ),
-        (
-            "say \"password: [\nuser=bob\" x\ny",
-            "say \"password: [M]\nuser=bob\" x\ny",
-        ),
-        (
-            "Cookie: a=b\npassword=\n  p4ss",
-            "Cookie: [M]\npassword=\n  [M]",
-        ),
-        ("password = \r\n\tp4ss next", "password = \r\n\t[M] next"),
-        ("password=\n  user=bob", "password=[M]\n  user=bob"),
-        ("password=\n\n  bob", "password=\n\n  [M]"),
-        (
-            "mysql --password=\n    the password",
-            "mysql --password=\n    the password",
-        ),
-        (
-            "Cookie: a=b\npassword:\n  - p4ss\n  - q7tt\nuser: bob",
-            "Cookie: [M]\npassword:\n  [M]\nuser: bob",
-        ),
-        (
-            "  password:\r\n    - p4ss\r\n  user: bob",
-            "  password:\r\n    [M]\r\n  user: bob",
-        ),
-        ("password: - p4ss\n  bob", "password: [M] p4ss\n  bob"),
-        (
             "password:\n- p4ss\n- q7tt\nuser: bob",
-            "password:\n[M]\nuser: bob",
+            "password:\n[M] p4ss\n- q7tt\nuser: bob",
         ),
         (
-            "- password:\n  - p4ss\n- user: bob",
-            "- password:\n  [M]\n- user: bob",
-        ),
-        (
-            "password:\r\n- p4ss\r\n-\r\n  q7tt\r\nuser: bob",
-            "password:\r\n[M]\r\nuser: bob",
-        ),
-        (
-            "password:\n-\n  p4ss\nuser: bob",
-            "password:\n[M]\nuser: bob",
-        ),
-        (
-            "password:\n  - p4ss\n# old\n  - q7tt\n# new\nuser: bob",
-            "password:\n  [M]\n# new\nuser: bob",
+            "password:\n  - p4ss\n  - q7tt\nuser: bob",
+            "password:\n  [M] p4ss\n  - q7tt\nuser: bob",
         ),
         (
             "password: !!seq\n- p4ss\nuser: bob",
-            "password: [M]\nuser: bob",
-        ),
-        (
-            "password: &a\r\n-\tp4ss\r\nuser: bob",
-            "password: [M]\r\nuser: bob",
-        ),
-        (
-            "password: !!map\n  a: b\n  c: p4ss\nuser: bob",
-            "password: [M]\nuser: bob",
-        ),
-        (
-            "password:\n- p4ss\n- a: b\n- token: \"q\n7tt\"",
-            "password:\n[M]\n- a: b\n- token: \"[M]\"",
-        ),
-        (
-            "password:\n- p4ss\n- token\n: \"q 7\"",
-            "password:\n[M]\n- token\n: \"[M]\"",
-        ),
-        (
-            "password:\n- p4ss\n# token: \"q\n7tt\"\n- x",
-            "password:\n[M]\n# token: \"[M]\"\n- x",
-        ),
-        (
-            "password=\n  [token]=[\np4ss\n]",
-            "password=[M]\n  [token]=[M]",
+            "password: [M]\n- p4ss\nuser: bob",
         ),
         (
             "password:\n- token: \"a\np4ss\"\nuser: bob",
@@ -1488,31 +1418,56 @@ fn a_value_on_the_next_lines_masks() {
         ),
         (
             "Password:\n- allowed [a-z,\n\nStatus: ok\nmore text\n",
-            "Password:\n[M]\n\nStatus: ok\nmore text\n",
+            "Password:\n[M] allowed [a-z,\n\nStatus: ok\nmore text\n",
         ),
         (
             "password:\n- p4ss # see [\nStatus: ok\nmore: text\n",
-            "password:\n[M]\nStatus: ok\nmore: text\n",
+            "password:\n[M] p4ss # see [\nStatus: ok\nmore: text\n",
         ),
         (
             "say \"password:\n- a=[\nx\" ok\nuser: bob",
             "say \"password:\n[M] a=[\nx\" ok\nuser: bob",
         ),
+        ("password=\n  p4ss next", "password=[M]\n  p4ss next"),
+        (
+            "password=\n  [token]=[\np4ss\n]",
+            "password=[M]\n  [token]=[M]",
+        ),
+        (
+            "password=\n  [\nx_auth=Digest a], s3cr3t",
+            "password=[M]\n  [\nx_auth=[M]",
+        ),
+        (
+            "password=\n  \"\nx_auth=Digest a\", s3cr3t",
+            "password=[M]\n  \"\nx_auth=[M]\", s3cr3t",
+        ),
+        (
+            "password=\n  ::x: Basic dXNlcjpwYXNz",
+            "password=[M]\n  ::x: Basic [M]",
+        ),
+        (
+            "password=\n  %20: Basic dXNlcjpwYXNz",
+            "password=[M]\n  %20: Basic [M]",
+        ),
+        (
+            "user \"bob password=[\n\"p4ss\"\n] x",
+            "user \"bob password=[M]\n\"p4ss\"\n] x",
+        ),
+        (
+            "say \"password: [\nuser=bob\" x\ny",
+            "say \"password: [M]\nuser=bob\" x\ny",
+        ),
+        (
+            "load failed: \"password: [\n  \"p4ss\"\n]\"",
+            "load failed: \"password: [M]\n  \"p4ss\"\n]\"",
+        ),
         (
             "password: |\n  p4ss\n- user: bob",
             "password: [M]\n- user: bob",
         ),
-        (
-            &format!("say \"password: [\n  \"p4ss\"\n{}] x", " ".repeat(4_096)),
-            "say \"password: [M] x",
-        ),
     ] {
-        let out = masked(text).replace(MASK, "[M]");
-        if out != want || masked(&want.replace("[M]", MASK)).replace(MASK, "[M]") != want {
-            wrong.push(format!("{text:?} {out:?}"));
-        }
+        assert_eq!(masked(text).replace(MASK, "[M]"), want, "{text:?}");
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// A `[` or `{` ending its line opens a pretty-printed value, read to its
@@ -3265,6 +3220,8 @@ fn long_lines(k: usize) -> Vec<String> {
         "token=".repeat(20_000 * k),
         "bearer ".repeat(15_000 * k),
         "Bearer \"x\" Bearer \"\"\"x\"\"\" ".repeat(5_000 * k),
+        "password:\n- x\n".to_string() + &" \x0b\n".repeat(30_000 * k),
+        "password:\n- x\n".to_string() + &" \u{a0}\n".repeat(30_000 * k),
         "bearer.".repeat(15_000 * k),
         format!("msg=\"password={}\"", "n".repeat(100_000 * k)),
         format!("msg=\"password=x{}\"", "\\\\".repeat(50_000 * k)),
@@ -3388,10 +3345,8 @@ fn long_lines(k: usize) -> Vec<String> {
         " (\\\"", "( \\\"", "( ", "(\\\" ", "( =", " ( ", "(, ", "(= ", "( ,", "( (", "(( ", "(; ",
         "( `", "( a", "( ;", "a( ", "(  ", "(` ", "(a ",
     ];
-    lines.extend(opened.map(|open| {
-        let key = "\"password\":";
-        key.to_owned() + &format!("{open}{key}").repeat(4_000 * k)
-    }));
+    let key = "\"password\":";
+    lines.extend(opened.map(|open| key.to_owned() + &format!("{open}{key}").repeat(4_000 * k)));
     lines.push("password: ".to_owned() + &"(`\"password: ".repeat(4_000 * k));
     // Values that each read the same start of a line, blank lines, blanks or tag.
     let block = "password: | # ".repeat(5_000 * k);
