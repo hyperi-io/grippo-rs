@@ -25,7 +25,7 @@ assert!(check(b"192.168.1.255"));
 
 ## What a scan answers
 
-`scan(hay, at)` answers what the regex, anchored at `at`, would: `Match(end)`, `NoMatch` or `Defer`. Bytes before `at` are context, so a `\b` sees the character before the field. A lookaround the upstream definition has, such as `IPV4`'s `(?<![0-9])`, stays in `regex` as written. Each is an `Edge`, and the scan makes the check. The input must be valid UTF-8, which grok checks once per record.
+`scan(hay, at)` answers what the regex, anchored at `at`, would: `Match(end)`, `NoMatch` or `Defer`. Bytes before `at` are context, so a `\b` sees the character before the field. A lookaround the upstream definition has, such as `IPV4`'s `(?<![0-9])`, stays in `regex` as written. Each is an `Edge`, and the scan makes the check. The input can be any bytes. A text field stops at a byte that isn't UTF-8, and grok's [`lossy_utf8`](grok-reference.md#invalid-utf-8) reads one as U+FFFD instead.
 
 On valid UTF-8, `Defer` happens in one place. A `UNIXPATH` segment with a non-ASCII byte is in the path only if the byte is a Unicode letter, mark or digit, so the caller runs the regex for that span. On ASCII input a field never defers. Every numeric field reads `[0-9]`, so a Unicode digit is no digit and never defers. `\w`, `\b` and `\s` use the regex engine's Unicode tables, so a non-ASCII letter or space is answered natively.
 
@@ -33,7 +33,7 @@ A field's answer is the regex's first one, leftmost-first. Inside a longer patte
 
 `Field::new` makes a field of your own from a regex and a scan that keeps to the same rules, and [grok](grok-reference.md#your-own-fields) runs it as it runs these. `Field::score` gives a stock field's three marks out of 10 (`common`, `faster`, `small`). It is `None` for `SEMVER`, and for your own field unless `with_score` set one.
 
-Property tests hold every answer that isn't `Defer` to the regex's, on lines with a byte that isn't UTF-8 too. The regex reads whole characters only, so a text field stops at such a byte and the checked IPv6 fields defer beside one.
+Property tests hold every answer that isn't `Defer` to the regex's, on lines with a byte that isn't UTF-8 too. The checked IPv6 fields defer beside such a byte. A stock `WORD`, `HOSTNAME` or `IPV6` scan you call yourself right after one can match where its regex doesn't. No grippo parser takes that answer.
 
 ## Where the definitions differ
 
