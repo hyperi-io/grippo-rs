@@ -208,7 +208,7 @@ A record's field that holds JSON as text is read as JSON in 0.5.11, so its line 
 | `sh -c 'tool --password 'hunter2' -x'` | to the line's end |
 | `'Authorization: Basic 'hunter2''` | to the line's end |
 | `password="abc"hunter2` | to the line's end |
-| `Bearer "hunter2"`, `Bearer b"hunter2"`, `Bearer Some("hunter2")` | the token with its quotes, where 0.5.10 left it |
+| `Bearer "hunter2"`, `Bearer b"hunter2"`, `Bearer Some("hunter2")`, `Bearer token="hunter2"` | from after `Bearer` to the closing quote, where 0.5.10 left the text in the quotes |
 | `""password"": ""hunter2""`, as in a CSV cell | `""hunter2""` |
 | `ConvertTo-SecureString ("p"+"w") -Force` | to the line's end |
 | `ConvertTo-SecureString p4ss -ErrorAction Stop` | `Stop` too, as only `-Key` keeps its value |
